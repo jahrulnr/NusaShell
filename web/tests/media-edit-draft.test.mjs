@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import * as chat from '../lib/chat.js';
 import { state } from '../lib/store.js';
 import { intakeFor } from '../lib/studio-intake.js';
+import * as studioCaps from '../lib/studio-capabilities.js';
 
 const png = (name) => ({ mediaType: 'image/png', modality: 'image', uri: 'file:///' + name, name });
 
@@ -41,6 +42,7 @@ beforeEach(() => {
     { id: 'img-txt', name: 'Text Image', modelType: 'image', inputModalities: ['text'] },
     { id: 'vid-1', name: 'Video One', modelType: 'video', inputModalities: ['text', 'image', 'audio'] },
   ] }] };
+  studioCaps.clearStudioCaps();
   mockApi({});
 });
 
@@ -90,10 +92,10 @@ test('referenceAction offers an image studio file as a reference', () => {
   assert.deepEqual(act, { label: 'Use as reference', path: '/gen.png' });
 });
 
-test('referenceAction offers a video studio image as the first frame only', () => {
+test('referenceAction offers video studio frames and audio by their roles', () => {
   const video = videoRoom();
   assert.deepEqual(chat.referenceAction(video, png('frame.png')), { label: 'Use as first frame', path: '/frame.png' });
-  assert.equal(chat.referenceAction(video, { mediaType: 'audio/mpeg', name: 'score.mp3', uri: 'file:///score.mp3' }), null);
+  assert.deepEqual(chat.referenceAction(video, { mediaType: 'audio/mpeg', name: 'score.mp3', uri: 'file:///score.mp3' }), { label: 'Use as audio reference', path: '/score.mp3' });
   assert.equal(chat.referenceAction(video, { mediaType: 'video/mp4', name: 'clip.mp4', uri: 'file:///clip.mp4' }), null);
 });
 
@@ -113,12 +115,43 @@ test('useAsReference refuses a third image on a video room without uploading', (
   ];
   // The refusal is intakeFor's own verdict for this room and file.
   const verdict = intakeFor(r, { kind: 'files', mediaType: 'image/png', name: 'third.png' },
-    { inputs: ['text', 'image', 'audio'], held: 2 });
+    { inputs: ['text', 'image', 'audio'], files: r.files });
   assert.equal(verdict.action, 'refuse');
   chat.useAsReference(r, { mediaType: 'image/png', name: 'third.png', uri: 'file:///data/third.png' });
   assert.equal(calls.filter((c) => c.url.includes('/api/uploads')).length, 0, 'a refused result must not upload');
   assert.equal(state.toasts.at(-1).message, 'A video takes a first frame and a last frame, at most two images.');
   assert.equal(r.files.length, 2);
+});
+
+test('an upload that settles after evidence turns unsupported stays staged for the send gate', async () => {
+  let answer;
+  mockApi({
+    'POST /api/uploads': () => new Promise((resolve) => { answer = resolve; }),
+    'GET /api/providers/p/media-capabilities': {
+      studio: { parameters: {}, references: { image: { status: 'unsupported' } } },
+    },
+  });
+  const r = imageRoom();
+  chat.useAsReference(r, { mediaType: 'image/png', name: 'gen.png', uri: 'file:///data/gen.png' });
+  assert.equal(r.files.length, 1, 'the unknown-evidence reference did not stage');
+  const entry = studioCaps.ensureStudioCaps('p', 'img-1', '');
+  await entry.flight;
+  answer([201, { upload: { id: 'u_late', name: 'gen.png', mediaType: 'image/png', size: 4 } }]);
+  await sleep(10);
+  assert.equal(r.files.length, 1, "evidence that landed after staging deleted the owner's file");
+  assert.equal(r.files[0].status, 'ready');
+});
+
+test('an upload whose sniffed type cannot structurally reference the studio leaves', async () => {
+  let answer;
+  mockApi({ 'POST /api/uploads': () => new Promise((resolve) => { answer = resolve; }) });
+  const r = imageRoom();
+  chat.useAsReference(r, { mediaType: 'image/png', name: 'gen.png', uri: 'file:///data/gen.png' });
+  assert.equal(r.files.length, 1);
+  answer([201, { upload: { id: 'u_vid', name: 'gen.png', mediaType: 'video/mp4', size: 4 } }]);
+  await sleep(10);
+  assert.equal(r.files.length, 0, 'a sniffed video remained in an image studio');
+  assert.equal(state.toasts.at(-1).message, 'An image studio takes image files as references.');
 });
 
 test('useAsReference adds the stored file through the workspace upload path', async () => {

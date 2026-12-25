@@ -56,9 +56,45 @@ func (d Deps) bindContactAccess(ctx context.Context, conv *aggregate.Conversatio
 		return ctx, adm, apperror.NewCoded(403, "channel_access", "this contact cannot write studio output", nil)
 	}
 	// The turn's guard scope rides the same bound context: every channel
-	// turn this admits carries its prefilled guard query.
+	// turn this admits carries its prefilled guard query. A verified chat
+	// also names its own browser profile, so a browser grant below the
+	// owner's reach drives that chat's browser, never the owner's.
 	bound := withGuardScope(ctx, newGuardScope(conv.ID(), source, adm))
+	if profile := source.BrowserProfile(); profile != "" {
+		bound = dservice.WithBrowserChat(bound, profile)
+	}
 	return dservice.WithContactBrief(dservice.WithContactAccess(bound, rules), adm.Brief()), adm, nil
+}
+
+// bindRoomScope confines a scoped room's turn — a skill builder room
+// (#318) or a room a sandboxed automation marked (#395): the resolved
+// rules become the turn's contact access — which is what makes the file
+// tools, the network tools, and the sandboxed exec gate behave — the
+// builder marker opens the skill tools to a builder turn alone, and the
+// sandbox scope confines every exec. Every context-building site that
+// cuts a room's tool surface binds it the same way, so the offered list,
+// pending-call admission, hydration, and the executor recheck can never
+// disagree. A marked room that cannot be confined is refused outright:
+// there is no unconfined fallback (ADR-0019 §8).
+func (d Deps) bindRoomScope(ctx context.Context, conv *aggregate.Conversation) (context.Context, error) {
+	if d.RoomScope == nil {
+		return ctx, nil
+	}
+	scope, ok, err := d.RoomScope(conv)
+	if err != nil {
+		return ctx, err
+	}
+	if !ok {
+		return ctx, nil
+	}
+	ctx = dservice.WithContactAccess(ctx, scope.Rules)
+	if !conv.Build().IsZero() {
+		ctx = dservice.WithSkillBuilder(ctx)
+	}
+	if scope.Sandbox != nil {
+		ctx = dservice.WithSandbox(ctx, *scope.Sandbox)
+	}
+	return ctx, nil
 }
 
 // chatRoomDir answers the folder a room works in when it is that chat's own
@@ -110,6 +146,12 @@ func restrictedToolAllowed(ctx context.Context, schema valueobject.ToolSchema) b
 	has := rules.AllowsTool
 	workspace := dservice.WorkspaceDir(ctx) != "" && rules.AllowsFolder(dservice.WorkspaceDir(ctx))
 	if server := schema.MCPServer(); server != "" {
+		// The four own-browser tools act on the owner's browser alone;
+		// a turn that may only drive its chat's browser never reaches
+		// them, whatever the grant says.
+		if server == "browser" && schema.MCPTransport() == "" && !dservice.OwnBrowser(ctx) && dservice.OwnBrowserTool(schema.Name()) {
+			return false
+		}
 		return rules.AllowsMCPServer(server, schema.MCPTransport() == "", schema.MCPTransport())
 	}
 	switch schema.Name() {
@@ -117,15 +159,25 @@ func restrictedToolAllowed(ctx context.Context, schema valueobject.ToolSchema) b
 		return workspace && has(valueobject.AccessReadWorkspace)
 	case "write_file", "apply_patch":
 		return workspace && has(valueobject.AccessWriteWorkspace)
-	case "web_search", "web_fetch", "web_answer", "web_search_media":
+	case "web_search", "web_fetch", "web_answer", "web_search_media",
+		"web_search_products", "web_search_places":
 		return has(valueobject.AccessNetwork)
 	case "memory", "owner":
 		return rules.AllowsOwnerMemory()
-	case "exec", "exec_session", "write_stdin":
-		// The local terminal has no confinement: it runs for the whole
-		// host, or for an explicit exec grant held under every guard
-		// checkpoint (AccessRules.AllowsExec).
-		return rules.AllowsExec()
+	case "exec":
+		// The local terminal has no confinement except a bound sandbox
+		// scope, which only exec honors — a pty session is never
+		// sandboxed. An explicit exec grant runs unconfined; the guard
+		// judges its commands when it is on but never gates the grant.
+		_, sandboxed := dservice.SandboxFrom(ctx)
+		return has(valueobject.AccessExec) || sandboxed
+	case "exec_session", "write_stdin":
+		return has(valueobject.AccessExec)
+	case "skills", "read_skill", "skill_validate", "skill_manage":
+		// The skill tools exist for the rooms that carry them: a review
+		// room is unscoped and never reaches this case, so only a builder
+		// room's bound marker opens them under a confined grant.
+		return dservice.SkillBuilderFrom(ctx)
 	case "update_plan":
 		return false
 	case dservice.ToolMCPSearch, dservice.ToolMCPCall:
@@ -151,22 +203,32 @@ func guardSensitive(ctx context.Context, schema valueobject.ToolSchema, guard va
 	switch schema.Name() {
 	case "exec", "exec_session", "write_stdin":
 		return "exec", true
-	case "web_search", "web_fetch", "web_answer", "web_search_media":
+	case "web_search", "web_fetch", "web_answer", "web_search_media",
+		"web_search_products", "web_search_places":
 		return "network_egress", true
 	case "memory", "owner":
 		return "memory", true
 	}
 	if server := schema.MCPServer(); server != "" {
-		switch {
-		case server == "memory":
-			return "memory", true
-		case server == "browser":
-			return "browser", true
-		case schema.MCPTransport() != "":
-			return "network_egress", true
-		case guard.MarksSensitive(server):
-			return "mcp:" + server, true
-		}
+		return guardSensitiveServer(server, schema.MCPTransport(), guard)
+	}
+	return "", false
+}
+
+// guardSensitiveServer answers the sensitive category an MCP server's
+// calls fall in (ADR-0015 §4), or ok=false: the owner's memory and the
+// chat browser by name, a remote transport as network egress, and any
+// server the owner's guard rules mark sensitive.
+func guardSensitiveServer(server string, transport enum.MCPTransport, guard valueobject.GuardRules) (string, bool) {
+	switch {
+	case server == "memory":
+		return "memory", true
+	case server == "browser":
+		return "browser", true
+	case transport != "":
+		return "network_egress", true
+	case guard.MarksSensitive(server):
+		return "mcp:" + server, true
 	}
 	return "", false
 }

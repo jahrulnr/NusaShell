@@ -155,6 +155,47 @@ func TestContactAccessRepository(t *testing.T) {
 	if _, err := r.db.ExecContext(ctx, `UPDATE contact_channel_rules SET intake='nonsense' WHERE channel='telegram'`); err == nil {
 		t.Fatal("the intake CHECK accepted an unknown mode")
 	}
+	// The replies rule (ADR-0015 §9): a channel without a row is final,
+	// and storing it never rewrites the stranger or intake rules beside
+	// it — nor do their writes touch replies.
+	if replies, err := r.Replies(ctx, "signal"); err != nil || replies != enum.ChannelRepliesFinal {
+		t.Fatalf("default replies %s %v", replies, err)
+	}
+	if err := r.SetReplies(ctx, "telegram", enum.ChannelRepliesProgress); err != nil {
+		t.Fatal(err)
+	}
+	if replies, _ := r.Replies(ctx, "telegram"); replies != enum.ChannelRepliesProgress {
+		t.Fatalf("replies %s", replies)
+	}
+	if intake, _ := r.Intake(ctx, "telegram"); intake != enum.ChannelIntakeSteer {
+		t.Fatalf("storing replies rewrote intake to %s", intake)
+	}
+	if rule, _ := r.UnknownRule(ctx, "telegram"); rule != enum.UnknownSenderRefuse {
+		t.Fatalf("storing replies rewrote the stranger rule to %s", rule)
+	}
+	if err := r.SetIntake(ctx, "telegram", enum.ChannelIntakeQueue); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetUnknownRule(ctx, "telegram", enum.UnknownSenderGuest); err != nil {
+		t.Fatal(err)
+	}
+	if replies, _ := r.Replies(ctx, "telegram"); replies != enum.ChannelRepliesProgress {
+		t.Fatalf("sibling writes rewrote replies to %s", replies)
+	}
+	// A row SetReplies creates for a new channel starts at the defaults
+	// for the rules it did not name.
+	if err := r.SetReplies(ctx, "signal", enum.ChannelRepliesProgress); err != nil {
+		t.Fatal(err)
+	}
+	if intake, _ := r.Intake(ctx, "signal"); intake != enum.ChannelIntakeQueue {
+		t.Fatalf("a replies-created row's intake = %s", intake)
+	}
+	if rule, _ := r.UnknownRule(ctx, "signal"); rule != enum.UnknownSenderRefuse {
+		t.Fatalf("a replies-created row's stranger rule = %s", rule)
+	}
+	if _, err := r.db.ExecContext(ctx, `UPDATE contact_channel_rules SET replies='nonsense' WHERE channel='telegram'`); err == nil {
+		t.Fatal("the replies CHECK accepted an unknown mode")
+	}
 
 	g, err := aggregate.NewContactGroup("whatsapp", "g@g.us", "Group", valueobject.ContactPolicyTrusted, enum.UnknownSenderGuest, time.Unix(10, 0))
 	if err != nil {

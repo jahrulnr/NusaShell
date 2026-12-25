@@ -145,7 +145,9 @@ func (a *App) maintenancePass(ctx context.Context, now time.Time) error {
 		if err := a.shortStep(ctx, now, lastOK, generate); err != nil && passErr == nil {
 			passErr = err
 		}
-		if err := a.learnStep(ctx, now, lastOK, generate); err != nil && passErr == nil {
+		learned, err := a.learnStep(ctx, now, lastOK, generate)
+		stored += learned
+		if err != nil && passErr == nil {
 			passErr = err
 		}
 		if passErr != nil {
@@ -211,21 +213,29 @@ func (a *App) feedbackGroup(ctx context.Context, convID string, rows []drepo.Mes
 	if err != nil {
 		return 0, err
 	}
+	// A room in a local-models-only project is read and marked, never
+	// sent to the model: its suggestions would surface in every thread's
+	// memory review (ADR-0021 point 5).
+	if p.localOnly {
+		return 0, a.markRows(ctx, rows, now)
+	}
 	msgs, err := a.rooms.LoadAt(ctx, convID, 0, 0)
 	if err != nil {
 		return 0, a.groupError(firstErr, err)
 	}
 	// Index the history once: message id → position, and the nearest
-	// earlier owner-input message before each position.
+	// earlier message a sender wrote before each position — the owner, a
+	// contact, or an automation. It is context only; the owner's reason is
+	// the evidence.
 	byID := make(map[string]int, len(msgs))
-	nearestOwner := make([]int, len(msgs))
-	lastOwner := -1
+	nearestInput := make([]int, len(msgs))
+	lastInput := -1
 	for i, m := range msgs {
 		byID[m.ID()] = i
 		if m.Role() == enum.RoleUser && m.UserType().OwnerInput() {
-			lastOwner = i
+			lastInput = i
 		}
-		nearestOwner[i] = lastOwner
+		nearestInput[i] = lastInput
 	}
 	// A rating whose reply left the history is done: mark it, send nothing.
 	var sendable, gone []drepo.MessageFeedbackRow
@@ -254,16 +264,16 @@ func (a *App) feedbackGroup(ctx context.Context, convID string, rows []drepo.Mes
 	for i, row := range sendable {
 		msg := msgs[byID[row.Key.MessageID]]
 		owners[row.Key.MessageID] = row.Feedback.Reason()
-		ownerText := ""
-		if oi := nearestOwner[byID[row.Key.MessageID]]; oi >= 0 {
-			ownerText = a.scrub(clipRunes(msgs[oi].Content(), consolidateContextMax))
+		inputText := ""
+		if oi := nearestInput[byID[row.Key.MessageID]]; oi >= 0 {
+			inputText = a.scrub(clipRunes(msgs[oi].Content(), consolidateContextMax))
 		}
 		if i > 0 {
 			in.WriteString("\n")
 		}
-		fmt.Fprintf(&in, "[reply #%s %s]\n%s\n[context] owner: %s\n[context] reply: %s\n",
+		fmt.Fprintf(&in, "[reply #%s %s]\n%s\n[context] message: %s\n[context] reply: %s\n",
 			row.Key.MessageID, row.Feedback.Verdict().String(), a.scrub(strings.TrimSpace(row.Feedback.Reason())),
-			ownerText, a.scrub(clipRunes(msg.Content(), consolidateContextMax)))
+			inputText, a.scrub(clipRunes(msg.Content(), consolidateContextMax)))
 	}
 	in.WriteString("</feedback>\n")
 

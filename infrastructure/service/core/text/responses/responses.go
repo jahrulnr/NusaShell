@@ -78,7 +78,7 @@ func codexPlanEndpoint(endpoint string) bool {
 // selected by prov; events reach onEvent uniformly either way.
 func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, key string, accountID string, model entity.Model, onEvent event.TurnEventHandler) (retErr error) {
 	stream := prov.StreamMode()
-	body, err := encodeRequest(conv, model, stream, wire.MediaRoot{Dir: coretext.FileRoot(conv, s.fileRoot), Store: s.fileStore, Readers: s.readers})
+	body, err := encodeRequest(conv, model, stream, wire.MediaRoot{Dir: coretext.FileRoot(conv, s.fileRoot), Store: s.fileStore, Readers: s.readers}, prov.Endpoint())
 	if err != nil {
 		return err
 	}
@@ -98,6 +98,7 @@ func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *
 	if err != nil {
 		return err
 	}
+	req.Header.Set("User-Agent", wire.UserAgent())
 	// Bearer auth is canonical on this surface.
 	req.Header.Set("Authorization", "Bearer "+key)
 	req.Header.Set("Content-Type", "application/json")

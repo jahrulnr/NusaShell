@@ -3,7 +3,6 @@ package toolfile
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -13,7 +12,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
@@ -47,15 +45,17 @@ type Transcriber interface {
 
 // MediaDeps is what a file tool needs to route a payload the turn's model
 // cannot read: the vision bridge that describes an image, the transcription
-// role that reads audio, the offline speech engine that transcribes when no
-// cloud role is set, and the per-conversation cache their answers live
-// in. A nil bridge or transcriber only matters when that branch is taken.
+// role that reads audio, the offline speech engine that transcribes when
+// the role assigns no cloud model, and the per-conversation cache their
+// answers live in. A nil bridge or transcriber only matters when that
+// source is picked.
 type MediaDeps struct {
 	Descriptions dservice.MediaDescriptions
 	Vision       dservice.Vision
+	Describer    dservice.DescriptionModelService
 	Transcriber  Transcriber
-	// Offline is the local speech engine — the audio ladder's second
-	// rung, reached only when no cloud transcription role is set.
+	// Offline is the local speech engine — the source the one rule
+	// picks when no cloud transcription role is set.
 	Offline dservice.OfflineTranscriber
 }
 
@@ -258,7 +258,11 @@ func (r mediaRoute) describe(ctx context.Context, path, mediaType string, raw []
 	if text, ok := r.cached(ctx, key); ok {
 		return dservice.ToolResult{Text: text}, nil
 	}
-	text, err := describeImage(ctx, target, mediaType, raw, filepath.Base(path))
+	if r.media.Describer == nil {
+		return dservice.ToolResult{}, errors.New("no media description adapter is wired in this build")
+	}
+	text, err := r.media.Describer.Describe(ctx, target.Provider, target.Key, target.AccountID, target.Model,
+		dservice.Media{MediaType: mediaType, Data: raw, Name: filepath.Base(path)}, descriptionPrompt)
 	if err != nil {
 		return dservice.ToolResult{}, err
 	}
@@ -266,27 +270,34 @@ func (r mediaRoute) describe(ctx context.Context, path, mediaType string, raw []
 	return dservice.ToolResult{Text: text}, nil
 }
 
-// transcribe reads audio through the ladder: the cloud transcription role
-// when one is set, then the offline engine when it and its model resolve,
-// then guidance. The cloud rung's send consent is the same switch that
+// transcribe follows the one speech-source rule: the cloud transcription
+// role when one is set, else the offline engine when it is ready, else
+// guidance. The cloud source's send consent is the same switch that
 // gates descriptions — a transcript sends the file to a third party
-// exactly as a description does. The offline rung sends nothing, so it
-// needs no consent and no role.
+// exactly as a description does. The offline source sends nothing, so
+// it needs no consent and no role.
 func (r mediaRoute) transcribe(ctx context.Context, path, mediaType string, raw []byte, reading dservice.VisionReading) (dservice.ToolResult, error) {
+	identity := ""
 	if r.media.Transcriber != nil {
-		if identity, err := r.media.Transcriber.Identity(ctx); err == nil && strings.TrimSpace(identity) != "" {
-			return r.transcribeCloud(ctx, mediaType, raw, reading, strings.TrimSpace(identity))
+		if id, err := r.media.Transcriber.Identity(ctx); err == nil {
+			identity = strings.TrimSpace(id)
 		}
 	}
-	if r.media.Offline != nil && r.media.Offline.Available() {
+	offlineReady := r.media.Offline != nil && r.media.Offline.Available()
+	switch dservice.ResolveSpeechSource(identity != "", offlineReady) {
+	case dservice.SpeechSourceCloud:
+		return r.transcribeCloud(ctx, mediaType, raw, reading, identity)
+	case dservice.SpeechSourceOffline:
 		return r.transcribeOffline(ctx, mediaType, raw)
+	default:
+		return dservice.ToolResult{}, errors.New("no speech-to-text is set — pick a model in Settings → Models (a cloud model, or an installed offline Whisper model)")
 	}
-	return dservice.ToolResult{}, errors.New("the turn's model does not accept audio and nothing can transcribe it — set a speech-to-text model in Settings → Models or install offline speech-to-text")
 }
 
-// transcribeCloud is the first rung: the transcription role reads the
-// audio. The switch is checked here, inside the rung — an owner who never
-// set the role is not asked to consent to a send that cannot happen.
+// transcribeCloud is the cloud source: the transcription role reads the
+// audio. The switch is checked here, inside the source — an owner who
+// never set the role is not asked to consent to a send that cannot
+// happen.
 func (r mediaRoute) transcribeCloud(ctx context.Context, mediaType string, raw []byte, reading dservice.VisionReading, identity string) (dservice.ToolResult, error) {
 	if !reading.Consent {
 		return dservice.ToolResult{}, errors.New("sending audio to the transcription model is off — turn on media.reading_consent in Settings → Models to let read_media or read_file transcribe it (the switch covers image descriptions and audio transcripts)")
@@ -309,9 +320,9 @@ func (r mediaRoute) transcribeCloud(ctx context.Context, mediaType string, raw [
 	return dservice.ToolResult{Text: text}, nil
 }
 
-// transcribeOffline is the second rung: the local whisper engine reads the
-// audio. Its identity names engine, model, and language so a settings
-// change is a cache miss, never a stale transcript.
+// transcribeOffline is the offline source: the local whisper engine
+// reads the audio. Its identity names engine, model, and language so a
+// settings change is a cache miss, never a stale transcript.
 func (r mediaRoute) transcribeOffline(ctx context.Context, mediaType string, raw []byte) (dservice.ToolResult, error) {
 	key := transcriptionKey(raw, r.offlineIdentity())
 	if text, ok := r.cached(ctx, key); ok {
@@ -390,37 +401,6 @@ func descriptionKey(content []byte, providerID, modelID string) string {
 	return hex.EncodeToString(sum.Sum(nil))
 }
 
-// describeImage asks the vision model about one image. The call is a plain
-// one-message conversation — no tools, no history — and the reply is the
-// description; the tool result is where it lands, so it replays like any
-// other tool output and never poses as an owner or assistant line.
-func describeImage(ctx context.Context, target dservice.VisionTarget, mediaType string, raw []byte, name string) (string, error) {
-	conv, err := aggregate.NewConversation("")
-	if err != nil {
-		return "", err
-	}
-	attachment, err := valueobject.NewAttachment(dataURI(mediaType, raw), mediaType)
-	if err != nil {
-		return "", err
-	}
-	if name := filepath.Base(name); name != "" && name != "." && name != "/" {
-		attachment.SetName(name)
-	}
-	user, err := entity.NewUserMessage(valueobject.UserInput{Text: descriptionPrompt, Attachments: []valueobject.Attachment{attachment}})
-	if err != nil {
-		return "", err
-	}
-	conv.Append(user)
-	if err := target.Service.Send(ctx, conv, target.Provider, target.Key, target.AccountID, target.Model.ApplyUnknownContextDefaults(), nil); err != nil {
-		return "", err
-	}
-	last := conv.Last()
-	if last == nil || strings.TrimSpace(last.Content()) == "" {
-		return "", errors.New("the vision model returned no description")
-	}
-	return strings.TrimSpace(last.Content()), nil
-}
-
 // readRest reads at most limit more bytes from f; a payload over the cap is
 // reported, never truncated silently.
 func readRest(prefix []byte, f io.Reader, limit int64) ([]byte, error) {
@@ -432,10 +412,4 @@ func readRest(prefix []byte, f io.Reader, limit int64) ([]byte, error) {
 		return nil, fmt.Errorf("the payload exceeds the %d MiB limit", limit>>20)
 	}
 	return append(append([]byte{}, prefix...), rest...), nil
-}
-
-// dataURI inlines the bytes the send will carry; the adapters resolve it at
-// send time exactly like a stored data: attachment.
-func dataURI(mediaType string, data []byte) string {
-	return "data:" + mediaType + ";base64," + base64.StdEncoding.EncodeToString(data)
 }

@@ -90,7 +90,8 @@ func (d Deps) syncSystemHead(ctx context.Context, conv *aggregate.Conversation, 
 // binding restored, so committed head state never moves with one turn's
 // audience.
 func (d Deps) headCanonCtx(ctx context.Context, conv *aggregate.Conversation, driver EnvironmentDriver) context.Context {
-	return dservice.WithWorkspaceDir(dservice.WithoutContactAccess(ctx), TurnWorkspace(conv, driver))
+	dir := TurnWorkspace(conv, driver)
+	return dservice.WithWorkspaceDir(dservice.WithoutContactAccess(ctx), dir)
 }
 
 // HeadPrompt answers the system prompt an unscoped turn sends — the

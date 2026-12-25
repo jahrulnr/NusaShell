@@ -43,14 +43,17 @@ type InputDoc struct {
 	AgentOptions  valueobject.ConfigSelections `json:"agentOptions,omitempty"`
 	SystemPayload bool                         `json:"systemPayload,omitempty"`
 	Origin        valueobject.TurnOrigin       `json:"origin"`
-	References    []InputReference             `json:"references,omitempty"`
-	Annotations   []valueobject.Annotation     `json:"annotations,omitempty"`
-	Recording     *valueobject.RecordingRef    `json:"recording,omitempty"`
-	Relay         *valueobject.Relay           `json:"relay,omitempty"`
-	Event         *valueobject.SystemEvent     `json:"event,omitempty"`
-	Handoff       *valueobject.Handoff         `json:"handoff,omitempty"`
-	Chat          *valueobject.ChatSource      `json:"chat,omitempty"`
-	Attachments   []InputAttachment            `json:"attachments,omitempty"`
+	// InputOrigin is where the input's words came from when it differs
+	// from the turn's own — a web steer rescued into the next turn. ""
+	// keeps the turn's origin.
+	InputOrigin enum.TurnOriginKind      `json:"inputOrigin,omitempty"`
+	References  []InputReference         `json:"references,omitempty"`
+	Annotations []valueobject.Annotation `json:"annotations,omitempty"`
+	Relay       *valueobject.Relay       `json:"relay,omitempty"`
+	Event       *valueobject.SystemEvent `json:"event,omitempty"`
+	Handoff     *valueobject.Handoff     `json:"handoff,omitempty"`
+	Chat        *valueobject.ChatSource  `json:"chat,omitempty"`
+	Attachments []InputAttachment        `json:"attachments,omitempty"`
 }
 
 // InputReference is the stored form of one content reference —
@@ -245,9 +248,9 @@ func OwnerInputPayload(j *Send) InputDoc {
 		AgentOptions:  j.Opts.AgentOptions,
 		SystemPayload: j.Opts.SystemPayload,
 		Origin:        j.Opts.Origin,
+		InputOrigin:   j.Opts.InputOrigin,
 		References:    inputReferences(j.Opts.References),
 		Annotations:   j.Opts.Annotations,
-		Recording:     j.Opts.Recording,
 		Relay:         j.Opts.Relay,
 		Event:         j.Opts.Event,
 		Handoff:       j.Opts.Handoff,
@@ -261,9 +264,9 @@ func OwnerInputPayload(j *Send) InputDoc {
 func SteerInputPayload(in *valueobject.UserInput) InputDoc {
 	return InputDoc{
 		Kind:        "steer",
+		InputOrigin: in.Origin,
 		References:  inputReferences(in.References),
 		Annotations: in.Annotations,
-		Recording:   in.Recording,
 		Relay:       in.Relay,
 		Event:       in.Event,
 		Handoff:     in.Handoff,

@@ -12,6 +12,8 @@ import (
 	"net/textproto"
 	"strings"
 	"time"
+
+	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 )
 
 // defaultAPIBase is the public Bot API endpoint; tests point the client at an
@@ -108,6 +110,7 @@ func (a *apiClient) do(ctx context.Context, method string, body io.Reader, conte
 	if err != nil {
 		return a.redact(err)
 	}
+	req.Header.Set("User-Agent", wire.UserAgent())
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
@@ -391,6 +394,7 @@ func (a *apiClient) downloadFile(ctx context.Context, filePath string, limit int
 	if err != nil {
 		return nil, a.redact(err)
 	}
+	req.Header.Set("User-Agent", wire.UserAgent())
 	resp, err := a.http.Do(req)
 	if err != nil {
 		return nil, a.redact(err)

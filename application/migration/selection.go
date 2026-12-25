@@ -13,25 +13,24 @@ var runtimeIsWindows = runtime.GOOS == "windows"
 var effectiveOrder = []domain.SurfaceID{
 	domain.SurfaceAgents, domain.SurfaceMCP, domain.SurfaceSecrets, domain.SurfaceSettings,
 	domain.SurfaceProjects, domain.SurfaceWorkspace, domain.SurfaceConversations,
-	domain.SurfaceLabels, domain.SurfaceUploads, domain.SurfaceBrowserRecordings,
+	domain.SurfaceLabels, domain.SurfaceUploads,
 	domain.SurfaceMessages, domain.SurfaceAutomations, domain.SurfaceAutomationRuns,
 	domain.SurfaceApprovalRules, domain.SurfaceChannelLinks, domain.SurfaceChannelHistory,
 	domain.SurfaceBrowserHistory, domain.SurfaceBrowserLogins, domain.SurfaceWhatsAppDevice,
 }
 
 var dependencies = map[domain.SurfaceID][]domain.SurfaceID{
-	domain.SurfaceSettings:          {domain.SurfaceAgents, domain.SurfaceSecrets},
-	domain.SurfaceAgents:            {domain.SurfaceSecrets},
-	domain.SurfaceMCP:               {domain.SurfaceSecrets},
-	domain.SurfaceConversations:     {domain.SurfaceAgents, domain.SurfaceProjects, domain.SurfaceWorkspace, domain.SurfaceSecrets},
-	domain.SurfaceMessages:          {domain.SurfaceConversations, domain.SurfaceUploads, domain.SurfaceBrowserRecordings},
-	domain.SurfaceLabels:            {domain.SurfaceConversations},
-	domain.SurfaceAutomations:       {domain.SurfaceAgents, domain.SurfaceProjects, domain.SurfaceConversations, domain.SurfaceChannelLinks},
-	domain.SurfaceAutomationRuns:    {domain.SurfaceAutomations, domain.SurfaceConversations},
-	domain.SurfaceApprovalRules:     {domain.SurfaceConversations, domain.SurfaceAgents},
-	domain.SurfaceChannelLinks:      {domain.SurfaceConversations, domain.SurfaceSettings},
-	domain.SurfaceBrowserLogins:     {domain.SurfaceSecrets},
-	domain.SurfaceBrowserRecordings: {domain.SurfaceConversations},
+	domain.SurfaceSettings:       {domain.SurfaceAgents, domain.SurfaceSecrets},
+	domain.SurfaceAgents:         {domain.SurfaceSecrets},
+	domain.SurfaceMCP:            {domain.SurfaceSecrets},
+	domain.SurfaceConversations:  {domain.SurfaceAgents, domain.SurfaceProjects, domain.SurfaceWorkspace, domain.SurfaceSecrets},
+	domain.SurfaceMessages:       {domain.SurfaceConversations, domain.SurfaceUploads},
+	domain.SurfaceLabels:         {domain.SurfaceConversations},
+	domain.SurfaceAutomations:    {domain.SurfaceAgents, domain.SurfaceProjects, domain.SurfaceConversations, domain.SurfaceChannelLinks},
+	domain.SurfaceAutomationRuns: {domain.SurfaceAutomations, domain.SurfaceConversations},
+	domain.SurfaceApprovalRules:  {domain.SurfaceConversations, domain.SurfaceAgents},
+	domain.SurfaceChannelLinks:   {domain.SurfaceConversations, domain.SurfaceSettings},
+	domain.SurfaceBrowserLogins:  {domain.SurfaceSecrets},
 }
 
 // ResolveSelection validates --only and computes its transitive dependency
@@ -53,6 +52,9 @@ func ResolveSelection(only string, onlySet bool) (domain.Selection, error) {
 			}
 			surface := domain.SurfaceID(part)
 			if !domain.IsSelectable(surface) {
+				if surface == domain.SurfaceBrowserRecordings {
+					return domain.Selection{}, withMessage(domain.ErrSelectionConflict, fmt.Sprintf("--only surface %q is excluded by migration policy.", part))
+				}
 				return domain.Selection{}, Usage(fmt.Sprintf("--only surface %q is unknown or policy-excluded.", part))
 			}
 			if seen[surface] {
@@ -93,9 +95,7 @@ func ResolveSelection(only string, onlySet bool) (domain.Selection, error) {
 	}
 	// Messages and labels have no import step of their own — they are written
 	// inside the conversation objects — so they ride along whenever rooms are
-	// imported, whether or not the requester names them. Their own dependency
-	// edges are deliberately not followed here: browser-recordings is not
-	// required to write a room's messages.
+	// imported, whether or not the requester names them.
 	if selected[domain.SurfaceConversations] {
 		selected[domain.SurfaceMessages] = true
 		selected[domain.SurfaceLabels] = true

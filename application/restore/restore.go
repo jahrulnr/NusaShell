@@ -225,8 +225,6 @@ type previewBase struct {
 	declared    []valueobject.BackupCategory
 	entries     []valueobject.BackupFile
 	hasDB       bool // manifest holds storage/nusashell.db — replace needs it
-	fileCount   int
-	bytesTotal  int64
 	stagingPath string
 }
 
@@ -675,12 +673,8 @@ func (a *App) buildBase(ctx context.Context, r *repobackup.ArchiveReader, m valu
 	var roomNames []valueobject.RoomName
 	const convPrefix = "storage/conversations/"
 	const metaSuffix = "/meta.json"
-	var fileCount int
-	var bytesTotal int64
 	hasDB := false
 	for _, f := range mFiles {
-		fileCount++
-		bytesTotal += f.Size
 		if f.Name == "storage/nusashell.db" {
 			hasDB = true
 		}
@@ -747,8 +741,6 @@ func (a *App) buildBase(ctx context.Context, r *repobackup.ArchiveReader, m valu
 		declared:     m.Categories,
 		entries:      mFiles,
 		hasDB:        hasDB,
-		fileCount:    fileCount,
-		bytesTotal:   bytesTotal,
 		stagingPath:  a.dir,
 	}, nil
 }

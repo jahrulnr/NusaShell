@@ -35,6 +35,7 @@ Standard OpenAI chat fields plus:
 | `provider` | Routing prefs: `order`, `only`, `ignore`, `sort`, quantizations, `allow_fallbacks` |
 | `route` | e.g. `"fallback"` |
 | `transforms` | Optional prompt transforms |
+| `reasoning` | `{effort, max_tokens, enabled, exclude, summary}`; `summary` is `auto`, `concise`, or `detailed`. `reasoning_effort` is shorthand for `reasoning.effort`; sending both with different values is refused. `reasoning_effort` beside `reasoning.summary` is accepted |
 | `usage` | Response usage metadata; do not send the deprecated `{ "include": true }` request flag |
 | `plugins` | e.g. web search plugins |
 | Multimodal parts | `image_url`, **`video_url`** (unlike OpenAI), `input_audio` where supported |

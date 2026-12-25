@@ -62,10 +62,11 @@ func (a *App) Consolidate(ctx context.Context, convID string, sealed []entity.Me
 		return 0, err
 	}
 
-	// The conversation as the model reads it. Only the owner's own
-	// messages are evidence; harness notes (checkpoints, injected
-	// records) are left out, and assistant text and tool output ride as
-	// clipped context. Everything is redacted before it leaves.
+	// The conversation as the model reads it. Only the owner's own chat
+	// is evidence. A contact, a group, an automation prompt, or a line of
+	// unknown origin rides as clipped context, like assistant text and
+	// tool output; harness notes (checkpoints, injected records) are left
+	// out. Everything is redacted before it leaves.
 	type line struct {
 		text  string
 		owner bool
@@ -74,13 +75,17 @@ func (a *App) Consolidate(ctx context.Context, convID string, sealed []entity.Me
 	owners := map[string]string{} // message id → its text as the model saw it
 	for _, m := range sealed {
 		switch {
-		case m.Role() == enum.RoleUser && m.UserType().OwnerInput():
+		case m.OwnerChat():
 			text := a.scrub(clipRunes(m.Content(), consolidateOwnerMax))
 			if strings.TrimSpace(text) == "" {
 				continue
 			}
 			owners[m.ID()] = text
 			lines = append(lines, line{text: "[owner #" + m.ID() + "] " + text, owner: true})
+		case m.Role() == enum.RoleUser && m.UserType().OwnerInput():
+			if text := strings.TrimSpace(m.Content()); text != "" {
+				lines = append(lines, line{text: "[other] " + a.scrub(clipRunes(text, consolidateContextMax))})
+			}
 		case m.Role() == enum.RoleAssistant:
 			if text := strings.TrimSpace(m.Content()); text != "" {
 				lines = append(lines, line{text: "[assistant] " + a.scrub(clipRunes(text, consolidateContextMax))})
@@ -196,6 +201,19 @@ func (a *App) suggest(ctx context.Context, p place, owners map[string]string, s 
 		ConversationID: p.convID, MessageID: messageID, Op: op, Name: strings.TrimSpace(s.Name),
 		Description: s.Description, Body: s.Body, Reason: s.Reason, Evidence: quote,
 	}
+	// A switched-on project's suggestions stay inside it: an unnamed
+	// scope resolves to the project, and global is refused outright —
+	// the suggestion would otherwise carry the room's content into a
+	// memory every thread reads (ADR-0021 point 5).
+	scopeWord := s.Scope
+	if p.localOnly {
+		switch scopeWord {
+		case "":
+			scopeWord = "project"
+		case "global":
+			return nil, "global scope"
+		}
+	}
 	var target *aggregate.Memory
 	switch op {
 	case enum.MemoryProposalAdd:
@@ -203,7 +221,7 @@ func (a *App) suggest(ctx context.Context, p place, owners map[string]string, s 
 		if !ok {
 			return nil, "unknown type"
 		}
-		scope, err := p.scope(s.Scope, t)
+		scope, err := p.scope(scopeWord, t)
 		if err != nil {
 			return nil, "unknown scope"
 		}
@@ -214,10 +232,10 @@ func (a *App) suggest(ctx context.Context, p place, owners map[string]string, s 
 	case enum.MemoryProposalUpdate, enum.MemoryProposalStale:
 		// The target is named in one scope: two memories of one name in
 		// different scopes must not be confused.
-		if s.Scope == "" {
+		if scopeWord == "" {
 			return nil, "no scope for the target"
 		}
-		scope, err := p.scope(s.Scope, "")
+		scope, err := p.scope(scopeWord, "")
 		if err != nil {
 			return nil, "unknown scope"
 		}

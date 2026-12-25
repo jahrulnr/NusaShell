@@ -13,10 +13,11 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
+
+	"golang.org/x/sync/singleflight"
 
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
@@ -36,20 +37,31 @@ type Text interface {
 	UtilityWindow(ctx context.Context) (window, maxOutput int, err error)
 }
 
+// Projects lists the projects, so a staged diff can name the ones whose
+// folders it comes from.
+type Projects interface {
+	List(ctx context.Context) ([]aggregate.Project, error)
+}
+
 type Options struct {
 	Git    dservice.Git
 	Places Places
 	Text   Text
+	// Projects is required by Message alone.
+	Projects Projects
 	// Log receives warnings the use case shrugs off; nil means slog.Default.
 	Log *slog.Logger
 }
 
 // App is the source-control use case.
 type App struct {
-	git    dservice.Git
-	places Places
-	text   Text
-	log    *slog.Logger
+	git      dservice.Git
+	places   Places
+	text     Text
+	projects Projects
+	log      *slog.Logger
+	// writing shares one model call between identical Message requests.
+	writing singleflight.Group
 }
 
 // New builds the use case over the host's git, the place's folders, and the
@@ -59,7 +71,7 @@ func New(o Options) *App {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &App{git: o.Git, places: o.Places, text: o.Text, log: log}
+	return &App{git: o.Git, places: o.Places, text: o.Text, projects: o.Projects, log: log}
 }
 
 const (
@@ -79,11 +91,16 @@ const (
 	localTimeout = 30 * time.Second
 	// networkTimeout bounds a pull or a push.
 	networkTimeout = 2 * time.Minute
-	// messageTimeout bounds a commit message, which waits on the utility model.
-	messageTimeout = 2 * time.Minute
+	// messageTimeout bounds the model call behind a commit message. It stays
+	// under the ten minutes the browser waits, and above the provider
+	// adapters' own idle limits, so a slow model finishes and a stalled one
+	// fails with its own error first.
+	messageTimeout = 5 * time.Minute
 )
 
 // RepoView is one of the place's folders and whether the host's git serves it.
+// A discovered nested repository is a RepoView of its own, with Path equal to
+// its root.
 type RepoView struct {
 	Path      string `json:"path"`
 	Available bool   `json:"available"`
@@ -143,9 +160,10 @@ type OpView struct {
 	Status StatusView `json:"status"`
 }
 
-// Repos answers one RepoView per folder of the place, primary first. A folder
-// git does not serve is an answer, not a failure: only the request's own
-// cancellation or deadline fails the list.
+// Repos answers one RepoView per folder of the place, primary first, each
+// followed by the nested repositories found under it. A folder git does not
+// serve is an answer, not a failure: only the request's own cancellation or
+// deadline fails the list.
 func (a *App) Repos(ctx context.Context, p appconversation.Place) ([]RepoView, error) {
 	ctx, cancel := context.WithTimeout(ctx, localTimeout)
 	defer cancel()
@@ -154,18 +172,38 @@ func (a *App) Repos(ctx context.Context, p appconversation.Place) ([]RepoView, e
 		return nil, err
 	}
 	out := make([]RepoView, 0, len(roots))
+	seen := map[string]bool{}
 	for _, root := range roots {
 		view := RepoView{Path: root}
 		repo, err := a.git.Locate(ctx, root)
 		switch {
 		case err == nil:
 			view.Available, view.RepoRoot = true, repo.Root
+			seen[filepath.Clean(repo.Root)] = true
 		case isContextEnd(err):
 			return nil, gitError(err)
 		default:
 			view.Reason, view.Detail = locateReason(err)
 		}
+		found, err := a.git.Discover(ctx, root)
+		var unavailable *dservice.GitUnavailable
+		switch {
+		case isContextEnd(err):
+			return nil, gitError(err)
+		case errors.As(err, &unavailable) && unavailable.Reason == dservice.GitMissingDir:
+		case err != nil:
+			a.log.Warn("nested repository scan failed", "root", root, "error", err)
+		}
 		out = append(out, view)
+		if err == nil {
+			for _, nested := range found.Repos {
+				if seen[filepath.Clean(nested)] {
+					continue
+				}
+				seen[filepath.Clean(nested)] = true
+				out = append(out, RepoView{Path: nested, Available: true, RepoRoot: nested})
+			}
+		}
 	}
 	return out, nil
 }
@@ -395,10 +433,10 @@ func (a *App) Push(ctx context.Context, p appconversation.Place, root string) (O
 // changes. The prompt is sized to the model's context window: the file list
 // and recent commits always fit, and the diff excerpts take what remains.
 // It never commits and never stages.
-func (a *App) Message(ctx context.Context, p appconversation.Place, root string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, messageTimeout)
+func (a *App) Message(request context.Context, p appconversation.Place, root string) (string, error) {
+	ctx, cancel := context.WithTimeout(request, localTimeout)
 	defer cancel()
-	_, repo, err := a.locate(ctx, p, root)
+	listed, repo, err := a.locate(ctx, p, root)
 	if err != nil {
 		return "", err
 	}
@@ -434,9 +472,32 @@ func (a *App) Message(ctx context.Context, p appconversation.Place, root string)
 		return "", gitError(err)
 	}
 	user := messageInput(branch, commits, stats, staged, cut, budget, readLimit)
-	answer, err := a.text.Utility(ctx, p.ConversationID, system, user)
+	// The diff carries the words of every project that holds this repository,
+	// whatever place it was opened from.
+	projects, err := a.projects.List(ctx)
 	if err != nil {
-		return "", textError(err)
+		return "", err
+	}
+	// The call outlives the request that started it: a browser can drop a
+	// silent connection while the model writes, and the same question asked
+	// again joins the running call instead of paying for a second one. The
+	// prompt is part of the key, so a changed index is a new call.
+	call := dservice.WithContentOf(dservice.WithoutProjectContent(context.WithoutCancel(ctx)), dservice.ProjectsHolding(projects, listed, repo.Root)...)
+	key := strings.Join([]string{p.ConversationID, listed, repo.Root, user}, "\x00")
+	written := a.writing.DoChan(key, func() (any, error) {
+		call, cancel := context.WithTimeout(call, messageTimeout)
+		defer cancel()
+		return a.text.Utility(call, p.ConversationID, system, user)
+	})
+	var answer string
+	select {
+	case <-request.Done():
+		return "", appconversation.UtilityError(request.Err())
+	case res := <-written:
+		if res.Err != nil {
+			return "", appconversation.UtilityError(res.Err)
+		}
+		answer = res.Val.(string)
 	}
 	message := cleanMessage(answer)
 	if message == "" {
@@ -476,7 +537,23 @@ func (a *App) placeFolder(ctx context.Context, p appconversation.Place, root str
 			return listed, nil
 		}
 	}
+	for _, listed := range roots {
+		if !within(listed, want) {
+			continue
+		}
+		if repo, err := a.git.Locate(ctx, want); err == nil && filepath.Clean(repo.Root) == want {
+			return want, nil
+		}
+	}
 	return "", notPlaceFolder()
+}
+
+// within reports whether path lies under folder, by its spelling. A nested
+// repository is accepted only when git reports the path as its own root, so
+// a subfolder of another repository or a symlink out of the folder is refused.
+func within(folder, path string) bool {
+	rel, err := filepath.Rel(filepath.Clean(folder), path)
+	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 func notPlaceFolder() error {
@@ -664,51 +741,10 @@ func unavailableSentence(reason string) string {
 	return "git could not read this repository"
 }
 
-// textError keeps the utility model's own answer — a 409 that names the
-// missing model, a provider's failure — and gives a context's end the status it
-// means.
-func textError(err error) error {
-	switch {
-	case errors.Is(err, context.DeadlineExceeded):
-		return apperror.New(504, "the utility model did not answer in time", err)
-	case errors.Is(err, context.Canceled):
-		return apperror.New(408, "the request was canceled", err)
-	}
-	return err
-}
-
 // cleanMessage keeps the commit message a model wrote: without a fence or
 // quotes wrapped around it, and bounded to messageMaxRunes runes.
 func cleanMessage(raw string) string {
-	s := strings.TrimSpace(raw)
-	if len(s) >= 6 && strings.HasPrefix(s, "```") && strings.HasSuffix(s, "```") {
-		inner := s[3 : len(s)-3]
-		if first, rest, found := strings.Cut(inner, "\n"); found && languageWord(first) {
-			inner = rest
-		}
-		s = strings.TrimSpace(inner)
-	}
-	if first, size := utf8.DecodeRuneInString(s); isQuote(first) {
-		if last, lsize := utf8.DecodeLastRuneInString(s); isQuote(last) && len(s) > size+lsize {
-			s = strings.TrimSpace(s[size : len(s)-lsize])
-		}
-	}
-	return clip(s, messageMaxRunes)
-}
-
-// languageWord reports whether a fence's first line only names a language, or
-// names none.
-func languageWord(line string) bool {
-	for _, r := range strings.TrimSpace(line) {
-		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("+-._", r) {
-			return false
-		}
-	}
-	return true
-}
-
-func isQuote(r rune) bool {
-	return strings.ContainsRune(`"'“”‘’`, r)
+	return clip(appconversation.UnwrapAnswer(raw), messageMaxRunes)
 }
 
 // clip keeps at most n runes of s, the ellipsis counted inside n — the cut

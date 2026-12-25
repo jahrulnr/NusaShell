@@ -88,6 +88,21 @@ func (f *fakeConvs) AppendMessage(_ context.Context, id string, msg entity.Messa
 	return true, nil
 }
 
+// PersistStreamMessage mirrors the repository's idempotent commit: the
+// message lands only when no stored message already carries its id.
+func (f *fakeConvs) PersistStreamMessage(_ context.Context, id string, msg entity.Message) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, m := range f.msgs[id] {
+		if m.ID() == msg.ID() {
+			return false, nil
+		}
+	}
+	f.msgs[id] = append(f.msgs[id], msg)
+	f.infos[id] = drepo.ConversationInfo{ID: id, MessageCount: len(f.msgs[id])}
+	return true, nil
+}
+
 func (f *fakeConvs) Clear(_ context.Context, conv *aggregate.Conversation) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -316,6 +331,33 @@ func TestHookIndexesMessageOnce(t *testing.T) {
 	}
 	if vecs.count("c1") != 2 {
 		t.Fatalf("vectors = %d, want 2", vecs.count("c1"))
+	}
+}
+
+func TestPersistStreamMessageIndexesOnce(t *testing.T) {
+	convs, vecs, emb := newFakeConvs(), &fakeVectors{}, &fakeEmbed{model: "prov/m1"}
+	x := New(convs, vecs, emb, func() bool { return true }, nil)
+	watch := x.Watch()
+	at := time.Now()
+	convs.put("c1", msg(t, enum.RoleUser, "hello there", at))
+
+	m := msg(t, enum.RoleAssistant, "streamed reply", at.Add(time.Second))
+	inserted, err := watch.PersistStreamMessage(context.Background(), "c1", m)
+	if err != nil || !inserted {
+		t.Fatalf("persist = %v, %v", inserted, err)
+	}
+	waitFor(t, "the committed reply's vector", func() bool { return vecs.count("c1") == 2 })
+
+	// An idempotent retry reports inserted=false and must not re-index.
+	again := msg(t, enum.RoleAssistant, "streamed reply", at.Add(time.Second))
+	again.SetID(m.ID())
+	inserted, err = watch.PersistStreamMessage(context.Background(), "c1", again)
+	if err != nil || inserted {
+		t.Fatalf("retry persist = %v, %v; want inserted=false", inserted, err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if n := vecs.count("c1"); n != 2 {
+		t.Fatalf("vectors = %d, want 2: a duplicate retry re-indexed", n)
 	}
 }
 

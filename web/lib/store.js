@@ -44,12 +44,14 @@ export const state = {
   modelRoles: null,              // settings models document: role assignments such as image/video/speech
   rooms: {},                   // conversationId (or fresh key) -> Room
   // lastRoomId is the chat room the route last opened — where a
-  // "Reference in message" lands when the owner is not on a chat room.
-  // pendingReferences queues reference candidates per room key until that
-  // room's composer consumes them once.
+  // "Reference in message" lands from a global page; the home draft
+  // takes it directly instead. pendingReferences queues reference
+  // candidates per room key until that room's composer consumes them
+  // once.
   lastRoomId: '',
   pendingReferences: {},
   update: null,
+  desktopUpdate: null,
   usage: [],
   // boss: NusaBoss's status from /api/boss — its room id, heartbeat, open
   // incidents and report deliveries. null until the first successful read.
@@ -61,6 +63,7 @@ export const state = {
   toasts: [],
   preview: null,               // { url, name, line, key, back } — the file preview dialog, back = previews it was opened over
   confirm: null,               // the question being asked, with its resolve — see askConfirm
+  nameConflict: null,          // the file name-conflict question on screen — see askNameConflict
   prefs: loadPrefs(),
 };
 
@@ -237,6 +240,41 @@ export function askConfirm({ title, body = '', confirm = 'Confirm', danger = fal
     state.confirm = { title, body, confirm, danger, resolve };
     emit();
   });
+}
+
+// askNameConflict asks the file name-conflict question — Cancel, Keep
+// both, Replace — and answers { choice, all }: choice is 'keep_both',
+// 'replace', or 'cancel', all the "do the same for the rest" checkbox.
+// Unlike askConfirm the questions QUEUE: a second asker waits for the
+// first answer instead of overwriting it, so no question is ever dropped.
+// info carries { title, body, canReplace, multiple, more }.
+const conflictQueue = [];
+export function askNameConflict(info) {
+  return new Promise((resolve) => {
+    conflictQueue.push({ info, resolve });
+    pumpNameConflict();
+  });
+}
+function pumpNameConflict() {
+  if (state.nameConflict || !conflictQueue.length) return;
+  const q = conflictQueue.shift();
+  state.nameConflict = { ...q.info, all: false, resolve: q.resolve };
+  emit();
+}
+// answerNameConflict resolves the question on screen and shows the next
+// queued one. Called by the host with the button choice and the checkbox.
+export function answerNameConflict(choice) {
+  const q = state.nameConflict;
+  if (!q) return;
+  state.nameConflict = null;
+  const all = q.all === true;
+  emit();
+  q.resolve({ choice, all });
+  pumpNameConflict();
+}
+// setNameConflictAll records the "do the same for the rest" checkbox.
+export function setNameConflictAll(all) {
+  if (state.nameConflict) { state.nameConflict = { ...state.nameConflict, all: !!all }; emit(); }
 }
 
 // UI preferences only (theme, last model choice) — never conversation

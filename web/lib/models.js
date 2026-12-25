@@ -4,6 +4,7 @@
 // turn accepts. It splits into a short base id plus session parameters.
 // The picker shows one row per base; effort and related knobs stay in
 // the session panel.
+import { normalizeSearchText } from './search.js';
 
 const EFFORTS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
 
@@ -66,6 +67,10 @@ export function groupCatalogModels(models, { source = 'agent' } = {}) {
         source,
         fromComposite: false,
         hasShort: false,
+        // away is the server's local-models verdict for the row (ADR-0021):
+        // a group takes the first member's non-empty one — variant members
+        // of one model share provider and endpoint, so they agree.
+        away: m.away || '',
       };
       if (keyed) {
         g.variantGroup = true;
@@ -288,20 +293,16 @@ export function variantRepick(group, selection, key, value) {
   return { id: best.id, member: best, changed };
 }
 
+// hasLocalTextModel answers whether any listed provider model can serve a
+// local-models-only project's text calls: admissible under the wire's `away`
+// verdict and carrying the text modality.
+export const hasLocalTextModel = (s) => (s.providers?.items || []).some((p) =>
+  (p.models || []).some((m) => !m.away && (m.inputModalities || []).includes('text')));
+
 // modelRowId is the short id the picker stores and the turn accepts —
 // never a composite with "[".
 export function modelRowId(id) {
   return parseCompositeModelId(id).base;
-}
-
-// normalizeSearch is the picker's query normal form: lower-case, the
-// separators - _ . / : become spaces, and whitespace runs collapse.
-export function normalizeSearch(text) {
-  return String(text || '')
-    .toLowerCase()
-    .replace(/[-_./:]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
 }
 
 // rankModels filters a flat catalog to the rows matching query and orders
@@ -320,7 +321,7 @@ export function normalizeSearch(text) {
 export function rankModels(models, query, opts) {
   const { scope = '', pins = [], recents = [] } = opts || {};
   const list = (models || []).filter((m) => !scope || m.providerId === scope);
-  const q = normalizeSearch(query);
+  const q = normalizeSearchText(query);
   const tokens = q ? q.split(' ') : [];
   if (!tokens.length) return list;
 
@@ -328,10 +329,10 @@ export function rankModels(models, query, opts) {
   const recentSet = new Set(recents || []);
   const hits = [];
   for (const m of list) {
-    const nameN = normalizeSearch(m.name);
-    const idN = normalizeSearch(m.id);
-    const nameHay = normalizeSearch(`${m.name || ''} ${m.id || ''}`);
-    const provHay = `${nameHay} ${normalizeSearch(m.providerName)}`;
+    const nameN = normalizeSearchText(m.name);
+    const idN = normalizeSearchText(m.id);
+    const nameHay = normalizeSearchText(`${m.name || ''} ${m.id || ''}`);
+    const provHay = `${nameHay} ${normalizeSearchText(m.providerName)}`;
     let tier = -1;
     if (nameN === q || idN === q) tier = 0;
     else if (nameN.startsWith(q) || idN.startsWith(q)) tier = 1;

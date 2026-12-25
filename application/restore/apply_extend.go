@@ -20,7 +20,7 @@ import (
 )
 
 // extendItem is one unit the extend apply moves into the live root:
-// a conversation room, an uploads/picks/recordings/providers/agents
+// a conversation room, an uploads/picks/providers/agents
 // child or file, a browser profile, the whole staged logs tree landing
 // under logs/restored-<ts>/, a payload database file, or a merged work
 // product. rel is always storage-root-relative — it is what the journal
@@ -301,7 +301,6 @@ func (r *applyRun) extendItems(stagedStorage string, work reporestore.ExtendWork
 		{"conversations", valueobject.BackupChats},
 		{"uploads", valueobject.BackupUploads},
 		{"picks", valueobject.BackupUploads},
-		{"recordings", valueobject.BackupLogs},
 	} {
 		if err := children(spec.root, spec.cat); err != nil {
 			return nil, err

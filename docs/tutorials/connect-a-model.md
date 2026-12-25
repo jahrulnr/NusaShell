@@ -6,7 +6,7 @@ Use a provider when you want NusaShell's model runtime to call an API endpoint. 
 
 ## Add a provider
 
-On first run, choose **Connect a provider** and pick a preset, or add a compatible endpoint. To add another provider later, open **Settings → Providers** (the **API providers** tab).
+On first run, sign in with an account or paste an API key; for another compatible endpoint, choose **Other** as the provider. To add another provider later, open **Settings → Providers** (the **API providers** tab).
 
 You will need:
 
@@ -20,7 +20,7 @@ For example, Ollama's OpenAI-compatible endpoint is commonly available at `http:
 
 On a fresh install — or on any role nothing configured can serve — **Settings → Models** offers **OpenRouter** as a connection preset on that role's card: one API key reaches many models, and the free tier is rate-limited rather than unlimited. Connecting one adds its provider; whether its catalog offers a model the role can use is the catalog's answer, and you still pick the model in the role's own select.
 
-To find models with declared zero rates, use **Free models only** — the checkbox in a provider's model list under **Settings → Providers**, and in each role picker under **Settings → Models**. It shows the entries whose provider declares a zero rate card with no other charges; a model can declare zero token rates and still charge per request, image, or other unit, so the marker means *no declared charge at all*. Unlabeled entries may be paid or have unknown pricing. And connecting a provider never assigns a model to a role; pick one in the role's own select.
+To find models with declared zero rates, use **Free models only** — the checkbox in a provider's model list under **Settings → Providers**, and in each role picker under **Settings → Models**. It shows the entries whose provider declares a zero rate card with no other charges; a model can declare zero token rates and still charge per request, image, or other unit, so the marker means *no declared charge at all*. Unlabeled entries may be paid or have unknown pricing. And connecting a provider never assigns a model to a role; pick one in the role's own select. For NanoGPT, Venice, and PPQ the image and embedding models are imported together with the chat models.
 
 ## Choose a model
 
@@ -41,5 +41,19 @@ A reply from a model that declares audio output (for example `openai/gpt-audio`)
 - **Unknown model:** copy the model ID exactly as the endpoint reports it.
 - **Local endpoint unreachable:** make sure its server is running and its address is reachable from the machine running NusaShell.
 - **Need endpoint-specific settings:** see [provider adapters](../adapters.md) and the [CLI guide](../cli-guide.md).
+
+## Try a role from the terminal
+
+With the server running and roles assigned in **Settings → Models**, these
+commands check an image-reading role, embedding role, and speech role:
+
+```sh
+nusashell describe --image ./chart.png --prompt "Read the chart title"
+nusashell embedding "A short test sentence"
+nusashell create --tts --prompt "The speech role is ready"
+```
+
+See [Media and utility calls in the CLI guide](../cli-guide.md#media-and-utility-calls-describe-embedding-rerank-create)
+for role details, overrides, and output behavior.
 
 Next: [send your first message](first-run.md#first-run-checklist), [use an ACP agent](use-an-agent.md), or [organize work into projects](projects-and-folders.md).

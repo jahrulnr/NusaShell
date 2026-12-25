@@ -2,16 +2,22 @@ package enum
 
 // InterruptCause names why a turn was cut, for the room's stored
 // interruption record and the partial reply it left behind. The values
-// are the contract's vocabulary: restart is the process dying under the
-// turn, user is the owner's own stop, caller-gone is a caller that left
-// without a verdict, and transient is a transport failure that cut the
-// stream.
+// are the contract's vocabulary: restart is a planned shutdown cutting
+// the turn, died is the process dying without its teardown — power loss,
+// a kill, a crash; their signature is one — user is the owner's own stop,
+// caller-gone is a caller that left without a verdict, and transient is a
+// transport failure that cut the stream.
 type InterruptCause string
 
 const (
-	// InterruptCauseRestart marks a turn the process died under — the
-	// stored running word a boot finds with no live turn.
+	// InterruptCauseRestart marks a turn a planned shutdown cut — the
+	// teardown ran and recorded it.
 	InterruptCauseRestart InterruptCause = "restart"
+	// InterruptCauseDied marks a turn the process died under without
+	// teardown — the stored running word a boot finds with no live turn.
+	// Power loss, a kill, and a crash share the one signature, so the
+	// cause does not pretend to know which.
+	InterruptCauseDied InterruptCause = "died"
 	// InterruptCauseUser marks the owner's own stop.
 	InterruptCauseUser InterruptCause = "user"
 	// InterruptCauseCallerGone marks a caller that left without a
@@ -28,7 +34,7 @@ func (c InterruptCause) String() string {
 
 func ParseInterruptCause(v string) (InterruptCause, bool) {
 	switch c := InterruptCause(v); c {
-	case InterruptCauseRestart, InterruptCauseUser, InterruptCauseCallerGone, InterruptCauseTransient:
+	case InterruptCauseRestart, InterruptCauseDied, InterruptCauseUser, InterruptCauseCallerGone, InterruptCauseTransient:
 		return c, true
 	}
 	return "", false

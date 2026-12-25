@@ -13,11 +13,7 @@ import (
 
 func offerSandbox(t *testing.T) (home, storage, configPath string) {
 	t.Helper()
-	base, err := os.MkdirTemp("/var/tmp", "offer-test-")
-	if err != nil {
-		t.Skipf("certified /var/tmp is unavailable: %v", err)
-	}
-	t.Cleanup(func() { os.RemoveAll(base) })
+	base := t.TempDir()
 	home = filepath.Join(base, "home")
 	storage = filepath.Join(base, "storage")
 	configPath = filepath.Join(base, "config.json")

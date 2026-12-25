@@ -13,9 +13,10 @@ import (
 )
 
 // ToolEmitter streams incremental output while a call runs — chunks are a
-// live preview for the frontend, NOT the persisted result. It is
-// synchronous: slow consumers apply backpressure on the tool. nil means
-// the caller isn't streaming; the tool may ignore it.
+// live preview for the frontend, not the call's successful result; when a
+// run dies or is canceled mid-tool, the durable prefix may become failure
+// evidence. It is synchronous: slow consumers apply backpressure on the
+// tool. nil means the caller isn't streaming; the tool may ignore it.
 type ToolEmitter func(chunk string)
 
 // ToolResult is the canonical output of one call: Text is raw evidence

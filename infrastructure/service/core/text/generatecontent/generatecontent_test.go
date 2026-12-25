@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -83,6 +84,9 @@ func TestUnaryRoundtrip(t *testing.T) {
 		gotPath = r.URL.Path
 		if r.Header.Get("x-goog-api-key") != "gkey-test" {
 			t.Error("missing x-goog-api-key header")
+		}
+		if got := r.Header.Get("User-Agent"); got != wire.UserAgent() {
+			t.Errorf("User-Agent = %q, want %q", got, wire.UserAgent())
 		}
 		captured = decodeReq(t, r)
 		json.NewEncoder(w).Encode(map[string]any{
@@ -281,7 +285,7 @@ func TestReplayTemplateEmitsTextOnce(t *testing.T) {
 	tc.SetOutput("out")
 	asst.AddToolCall(tc)
 	asst.SetOptionalContent(partsKey, `[{"refill":"text"},{"refill":"functionCall"},{"refill":"text"}]`)
-	contents := encodeMessage(asst, entity.Model{}, wire.MediaRoot{})
+	contents := encodeMessage(asst, entity.Model{}, wire.MediaRoot{}, entity.NewestToolImages([]entity.Message{asst}))
 	if len(contents) != 2 {
 		t.Fatalf("want model turn + functionResponse turn: %+v", contents)
 	}
@@ -293,6 +297,112 @@ func TestReplayTemplateEmitsTextOnce(t *testing.T) {
 	}
 	if texts != 1 {
 		t.Fatalf("stored text emitted %d times — template placeholders must not duplicate it", texts)
+	}
+}
+
+// The wire rejects a part with no data: a stored template entry that is
+// an empty object or an empty unsigned text part must not replay as a
+// bare {} after the functionCall — Gemini answered every multi-step
+// tool turn with a 400 on exactly that shape.
+func TestReplaySkipsEmptyTemplateParts(t *testing.T) {
+	callMsg := func(t *testing.T, template string) entity.Message {
+		t.Helper()
+		asst, _ := entity.NewMessage(enum.RoleAssistant, "")
+		tc, _ := entity.NewToolCall("c1", "exec", `{"cmd":"a"}`, enum.TooltypeOrigin)
+		tc.SetOutput("out")
+		asst.AddToolCall(tc)
+		if template != "" {
+			asst.SetOptionalContent(partsKey, template)
+		}
+		return asst
+	}
+	modelPartsJSON := func(t *testing.T, m entity.Message) any {
+		t.Helper()
+		contents := encodeMessage(m, entity.Model{}, wire.MediaRoot{}, entity.NewestToolImages([]entity.Message{m}))
+		if len(contents) != 2 {
+			t.Fatalf("want model turn + functionResponse turn: %+v", contents)
+		}
+		raw, err := json.Marshal(contents[0].Parts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got any
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatalf("encoded parts not JSON: %s", raw)
+		}
+		return got
+	}
+	wantJSON := func(t *testing.T, s string) any {
+		t.Helper()
+		var want any
+		if err := json.Unmarshal([]byte(s), &want); err != nil {
+			t.Fatal(err)
+		}
+		return want
+	}
+
+	t.Run("signed call then empty text emits only the call", func(t *testing.T) {
+		m := callMsg(t, `[{"functionCall":{"name":"exec","args":{"cmd":"a"},"id":"c1"},"thoughtSignature":"S"},{"text":""}]`)
+		got := modelPartsJSON(t, m)
+		want := wantJSON(t, `[{"functionCall":{"name":"exec","args":{"cmd":"a"},"id":"c1"},"thoughtSignature":"S"}]`)
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("parts = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("unsigned call then empty object emits only the call", func(t *testing.T) {
+		m := callMsg(t, `[{"functionCall":{"name":"exec"}},{}]`)
+		got := modelPartsJSON(t, m)
+		want := wantJSON(t, `[{"functionCall":{"name":"exec","args":{"cmd":"a"}}}]`)
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("parts = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("text and call without a template keep text then call", func(t *testing.T) {
+		asst, _ := entity.NewMessage(enum.RoleAssistant, "hi")
+		tc, _ := entity.NewToolCall("c1", "exec", `{"cmd":"a"}`, enum.TooltypeOrigin)
+		tc.SetOutput("out")
+		asst.AddToolCall(tc)
+		got := modelPartsJSON(t, asst)
+		want := wantJSON(t, `[{"text":"hi"},{"functionCall":{"name":"exec","args":{"cmd":"a"}}}]`)
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("parts = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("empty turn keeps its single fallback part", func(t *testing.T) {
+		asst, _ := entity.NewMessage(enum.RoleAssistant, "")
+		contents := encodeMessage(asst, entity.Model{}, wire.MediaRoot{}, entity.NewestToolImages([]entity.Message{asst}))
+		if len(contents) != 1 || len(contents[0].Parts) != 1 {
+			t.Fatalf("empty turn must keep one fallback part: %+v", contents)
+		}
+	})
+}
+
+// A streamed empty text part carries no data and no signature — decode
+// must not commit it to the replay template, or the next request sends
+// the bare {} Gemini rejects.
+func TestStreamSkipsEmptyTextPartInTemplate(t *testing.T) {
+	svc, prov, _ := newService(t, true, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Write([]byte("data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"name\":\"get_time\",\"args\":{\"tz\":\"UTC\"}},\"thoughtSignature\":\"SIG-CALL\"}]}}]}\n\n"))
+		w.Write([]byte("data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":5,\"candidatesTokenCount\":4}}\n\n"))
+	})
+	conv := newConv(t)
+	m, _ := entity.NewMessage(enum.RoleUser, "go")
+	conv.Append(m)
+	model, _ := entity.NewModel("gemini-3-flash")
+	if err := svc.Send(context.Background(), conv, prov, "gkey-test", "", model, nil); err != nil {
+		t.Fatal(err)
+	}
+	raw := conv.Last().OptionalContent()[partsKey]
+	var template []map[string]any
+	if err := json.Unmarshal([]byte(raw), &template); err != nil {
+		t.Fatalf("template not JSON: %s", raw)
+	}
+	if len(template) != 1 || template[0]["functionCall"] == nil || template[0]["thoughtSignature"] != "SIG-CALL" {
+		t.Fatalf("template kept the empty text part: %s", raw)
 	}
 }
 
@@ -1181,7 +1291,7 @@ func TestOmittedAttachmentPlaceholderNamesFileAndReader(t *testing.T) {
 			}
 			att.SetName(tc.fileName)
 			msg.AddAttachment(att)
-			contents := encodeMessage(msg, model, wire.MediaRoot{Readers: tc.readers})
+			contents := encodeMessage(msg, model, wire.MediaRoot{Readers: tc.readers}, entity.NewestToolImages([]entity.Message{msg}))
 			if len(contents) != 1 || len(contents[0].Parts) != 2 {
 				t.Fatalf("want text plus placeholder, got %#v", contents)
 			}
@@ -1394,5 +1504,97 @@ func TestCloudIdentitySendsBearer(t *testing.T) {
 	}
 	if goog != "" {
 		t.Fatalf("x-goog-api-key = %q, want absent", goog)
+	}
+}
+
+// Only the two newest tool-output images ride a request: an older one is
+// replaced by a note naming its saved copy inside its functionResponse,
+// and an owner-uploaded image in a user message is never touched by the cap.
+func TestOnlyTheTwoNewestToolImagesRide(t *testing.T) {
+	img, readErr := os.ReadFile("../../../../../test/media/image.png")
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	root := t.TempDir()
+	write := func(name string) string {
+		p := filepath.Join(root, name)
+		if err := os.WriteFile(p, img, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	shot1, shot2, shot3, upload := write("shot1.png"), write("shot2.png"), write("shot3.png"), write("upload.png")
+
+	var captured map[string]any
+	svc, prov, _ := newService(t, false, func(w http.ResponseWriter, r *http.Request) {
+		captured = decodeReq(t, r)
+		json.NewEncoder(w).Encode(okBody([]any{map[string]any{"text": "ok"}}))
+	})
+	svc.fileRoot = root
+
+	conv := newConv(t)
+	um, _ := entity.NewMessage(enum.RoleUser, "look")
+	upl, _ := valueobject.NewAttachment("file://"+upload, "image/png")
+	upl.SetName("upload.png")
+	um.AddAttachment(upl)
+	conv.Append(um)
+	for _, spec := range []struct{ call, path, name string }{
+		{"call_1", shot1, "shot1.png"}, {"call_2", shot2, "shot2.png"}, {"call_3", shot3, "shot3.png"},
+	} {
+		m, _ := entity.NewMessage(enum.RoleAssistant, "")
+		tc, _ := entity.NewToolCall(spec.call, "read_media", `{}`, enum.TooltypeOrigin)
+		m.AddToolCall(tc)
+		m.SetToolOutput(spec.call, "loaded "+spec.call)
+		a, _ := valueobject.NewAttachment("file://"+spec.path, "image/png")
+		a.SetName(spec.name)
+		m.SetToolOutputAttachments(spec.call, []valueobject.Attachment{a})
+		conv.Append(m)
+	}
+
+	model, _ := entity.NewModel("gemini-3-flash")
+	model.SetInputModalities([]enum.Modality{enum.ModalityText, enum.ModalityImage})
+	if err := svc.Send(context.Background(), conv, prov, "gkey-test", "", model, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	contents, _ := captured["contents"].([]any)
+	oldest := ""
+	toolImages := 0
+	userImage := false
+	for _, raw := range contents {
+		c, _ := raw.(map[string]any)
+		parts, _ := c["parts"].([]any)
+		answers := false
+		for _, rp := range parts {
+			p, _ := rp.(map[string]any)
+			if fr, ok := p["functionResponse"].(map[string]any); ok {
+				answers = true
+				resp, _ := fr["response"].(map[string]any)
+				if result, _ := resp["result"].(string); strings.Contains(result, "loaded call_1") {
+					oldest = result
+				}
+			}
+		}
+		for _, rp := range parts {
+			p, _ := rp.(map[string]any)
+			if p["inlineData"] == nil {
+				continue
+			}
+			if answers {
+				toolImages++
+			} else {
+				userImage = true
+			}
+		}
+	}
+	if !strings.Contains(oldest, "(older tool image omitted — only the 2 newest tool images are sent") ||
+		!strings.Contains(oldest, `saved at "`+shot1+`"`) {
+		t.Fatalf("oldest tool output must carry the note naming its saved copy: %q", oldest)
+	}
+	if toolImages != entity.ToolImagesOnWire {
+		t.Fatalf("want %d tool-output image parts, got %d", entity.ToolImagesOnWire, toolImages)
+	}
+	if !userImage {
+		t.Fatal("owner-uploaded image must still encode as an inlineData part")
 	}
 }

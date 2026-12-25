@@ -83,7 +83,7 @@ type terminalSession struct {
 	interaction chan struct{}
 	exitCode    int    // written before done closes
 	signal      string // set instead of a negative code when a signal reaped the process
-	oomKilled   bool   // the scope's oom counters confirmed a memory-limit kill
+	oomKilled   bool   // the lease slice's oom counters confirmed an out-of-memory kill
 	exited      atomic.Bool
 	lastUsed    atomic.Int64 // unixnano — store's LRU clock
 	terminated  atomic.Bool
@@ -118,7 +118,7 @@ func sessionEnv(parent []string) []string {
 // must outlive the tool call that opened it, so exec.CommandContext is
 // deliberately not used. Terminate is the only reaper.
 func spawnSession(_ string, id int, req dservice.TerminalOpenRequest, env []string, workloads *workload.Supervisor) (*terminalSession, error) {
-	lease, err := workloads.Lease()
+	lease, err := workloads.Lease(dservice.WorkloadEndsWhole)
 	if err != nil {
 		return nil, err
 	}
@@ -141,7 +141,7 @@ func spawnSession(_ string, id int, req dservice.TerminalOpenRequest, env []stri
 		err = sess.spawnPipes(req.Command)
 	}
 	if err != nil {
-		lease.Finish()
+		lease.Finish(nil)
 		return nil, err
 	}
 	go sess.wait()
@@ -168,7 +168,7 @@ func (s *terminalSession) spawnPipes(command string) error {
 	cmd.Stdout = w
 	cmd.Stderr = w
 	if err := s.lease.Start(cmd); err != nil {
-		s.lease.Finish()
+		s.lease.Finish(nil)
 		r.Close()
 		w.Close()
 		return err
@@ -218,7 +218,7 @@ func (s *terminalSession) spawnPTY(command string) error {
 	cmd.Dir = s.dir
 	cmd.Env = s.env
 	if err := s.lease.Start(cmd); err != nil {
-		s.lease.Finish()
+		s.lease.Finish(nil)
 		master.Close()
 		slave.Close()
 		return err
@@ -255,7 +255,7 @@ func (s *terminalSession) readPTY() {
 // with a stale zero.
 func (s *terminalSession) wait() {
 	err := s.cmd.Wait()
-	s.oomKilled = s.lease.Finish()
+	s.oomKilled = s.lease.Finish(err)
 	switch {
 	case err == nil:
 		s.exitCode = 0

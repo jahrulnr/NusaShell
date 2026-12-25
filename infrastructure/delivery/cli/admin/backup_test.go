@@ -15,11 +15,10 @@ import (
 )
 
 // backupEnv points CONFIG_PATH at a config whose storage.dir is a fresh
-// dir on a lease-certified filesystem and keeps job temp files inside
-// the test's TMPDIR.
+// dir and keeps job temp files inside the test's TMPDIR.
 func backupEnv(t *testing.T) string {
 	t.Helper()
-	storageDir := storageTempDir(t)
+	storageDir := t.TempDir()
 	cfgPath := filepath.Join(t.TempDir(), "config.json")
 	raw, err := json.Marshal(map[string]any{
 		"storage": map[string]string{"dir": storageDir},

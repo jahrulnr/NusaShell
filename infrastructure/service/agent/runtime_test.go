@@ -992,7 +992,7 @@ func TestSessionSystemPrompt(t *testing.T) {
 	if !strings.Contains(string(raw), `"systemPrompt":{"mode":"append"`) || !strings.Contains(got, "NusaShell") {
 		t.Fatalf("session/new = %s", raw)
 	}
-	if !strings.Contains(got, "`skill` MCP server") || !strings.Contains(got, "read_resource") || !strings.Contains(got, "use `list` for discovery") {
+	if !strings.Contains(got, "`skill` MCP server") || !strings.Contains(got, "read_resource") || !strings.Contains(got, "Use `list` for discovery") {
 		t.Fatalf("session instructions do not explain the skill MCP catalog: %s", raw)
 	}
 	for _, name := range []string{"nusashell", "coding-workflow", "playrole"} {
@@ -1041,6 +1041,111 @@ func TestSessionResumesWithChangedMCPServers(t *testing.T) {
 	text := string(raw)
 	if !strings.Contains(text, "lifecycle session/resume") || !strings.Contains(text, `"name":"skill"`) {
 		t.Fatalf("resume did not carry the changed MCP server set: %s", raw)
+	}
+}
+
+// A process restart restores the room's agent session through session/load.
+// The replay that load streams before its response is synchronization noise,
+// never an agent-started held run: the next prompt must not absorb old text
+// and tool calls into its own answer.
+func TestSessionLoadReplayDoesNotOpenHeldRun(t *testing.T) {
+	var mu sync.Mutex
+	wakes := 0
+	opts := Options{ClientName: "nusashell-test", ClientVersion: "0", OnAgentRun: func(string) {
+		mu.Lock()
+		wakes++
+		mu.Unlock()
+	}}
+	rt, in := setupWith(t, "batch-answer-test", opts)
+	if err := in.Agent.SetEnv(map[string]string{"FAKE_ACP_LOAD_REPLAY": "1"}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := rt.Prompt(ctx, in, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	stored := in.Conversation.AgentSession()
+	if stored == "" {
+		t.Fatal("the first prompt did not store an agent session")
+	}
+	rt.Reload(in.Agent.ID())
+
+	user, err := entity.NewMessage(enum.RoleUser, "batch-answer-test again")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Conversation.Append(user)
+	in.Input = user
+	if err := rt.Prompt(ctx, in, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := in.Conversation.AgentSession(); got != stored {
+		t.Fatalf("the restart did not restore the stored session %q, got %q", stored, got)
+	}
+	rt.mu.Lock()
+	s := rt.sessions[in.Conversation.ID()]
+	rt.mu.Unlock()
+	if s == nil {
+		t.Fatal("no live session after the restore prompt")
+	}
+	s.mu.Lock()
+	commandsKnown, commands := s.commandsKnown, slices.Clone(s.commands)
+	s.mu.Unlock()
+	if !commandsKnown || len(commands) != 1 || commands[0].Name != "replay-control" {
+		t.Fatalf("the replay's control update did not reach the live session: known=%v commands=%+v", commandsKnown, commands)
+	}
+	last := in.Conversation.Last()
+	if strings.Contains(last.Content(), "replayed history must not come back") {
+		t.Fatalf("the prompt absorbed load replay: %q", last.Content())
+	}
+	for _, call := range last.ToolCalls() {
+		if call.ID() == "replayed-tool" {
+			t.Fatalf("the prompt absorbed a replayed tool call: %+v", last.ToolCalls())
+		}
+	}
+	time.Sleep(20 * time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	if wakes != 0 {
+		t.Fatalf("load replay fired OnAgentRun %d times", wakes)
+	}
+}
+
+// Unlike session/load, a v1 session/resume reattaches without history
+// replay. Activity it synchronizes before the response is live session
+// state, so the restoration boundary must not drop it.
+func TestSessionResumeKeepsLiveSynchronization(t *testing.T) {
+	rt, in := setup(t, "batch-answer-test")
+	trace := traceTo(t, in.Agent, map[string]string{"FAKE_ACP_RESUME": "1", "FAKE_ACP_RESUME_SYNC": "1", "FAKE_ACP_TRACE_SESSION_PROMPT": "1"})
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := rt.Prompt(ctx, in, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	stored := in.Conversation.AgentSession()
+	if stored == "" {
+		t.Fatal("the first prompt did not store an agent session")
+	}
+	rt.Reload(in.Agent.ID())
+
+	user, err := entity.NewMessage(enum.RoleUser, "batch-answer-test again")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Conversation.Append(user)
+	in.Input = user
+	if err := rt.Prompt(ctx, in, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := in.Conversation.AgentSession(); got != stored {
+		t.Fatalf("the restart did not resume the stored session %q, got %q", stored, got)
+	}
+	if got := readTrace(t, trace); !strings.Contains(got, "lifecycle session/resume ") {
+		t.Fatalf("the restore did not use session/resume: %s", got)
+	}
+	if got := in.Conversation.Last().Content(); !strings.Contains(got, "live resume sync must survive") {
+		t.Fatalf("the resume's live synchronization was dropped: %q", got)
 	}
 }
 
@@ -1784,5 +1889,35 @@ func TestOptionsSourceSeparatesDefaultsFromTheLiveSession(t *testing.T) {
 	_, _, source, err = rt.Options(ctx, in.Agent, in.Conversation.ID())
 	if err != nil || source != dservice.OptionsSourceSession {
 		t.Fatalf("live session source=%q err=%v, want session", source, err)
+	}
+}
+
+// Command resolves the agent's command on the PATH its process launches
+// with and keeps the symlink: callers key installations by the path the
+// command was invoked as, not the file it ultimately points at.
+func TestCommandKeepsSymlinkPath(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real-agent")
+	if err := os.WriteFile(real, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "agent-link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	a, err := aggregate.NewAgent("a", "A", "agent-link", nil, enum.ApprovalPolicyAsk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetEnv(map[string]string{"PATH": dir}); err != nil {
+		t.Fatal(err)
+	}
+	rt := New(Options{ClientName: "nusashell-test", ClientVersion: "0"})
+	got, err := rt.Command(&a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != link {
+		t.Fatalf("Command = %q, want the symlink %q", got, link)
 	}
 }

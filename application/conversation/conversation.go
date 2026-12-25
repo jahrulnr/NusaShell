@@ -17,6 +17,7 @@
 package appconversation
 
 import (
+	"encoding/json"
 	"log/slog"
 	"slices"
 	"time"
@@ -66,6 +67,9 @@ type ConversationApp struct {
 	// turning counts the live turns per room: the gate a pick reads before it
 	// decides to apply now or wait.
 	turning map[string]int
+	// folding counts the history folds running per room (BeginFold/EndFold):
+	// the one signal the projection reads as "Compacting".
+	folding map[string]int
 	// machineTurns counts the consecutive completion turns that spend the wake
 	// budget, and wakeQueued marks a room whose wake turn is queued or running: a
 	// second one would read the same records twice. The records themselves live in
@@ -83,6 +87,14 @@ type ConversationApp struct {
 	// to the worker right now — the drain's one-claim-per-room mark,
 	// exclusive with the continuation's pending/active pair.
 	drainActive map[string]bool
+	// drainOffered names the replay job the drain last posted for each
+	// room and that has not finished: the record stays waiting until that
+	// job's own claim or hold lands, so a second offer in the gap would
+	// post a duplicate whose resolve runs before its claim refuses it.
+	drainOffered map[string]*appjob.Send
+	// drainReserved counts the submissions of each room that are between
+	// their acceptance commit and their own post — see reserveDrain.
+	drainReserved map[string]int
 	// importing reserves room ids for an in-flight import publication:
 	// while marked, submit refuses new work for the room. roomAdmissions
 	// counts the ordinary pre-submit paths already inside a room — an
@@ -108,9 +120,8 @@ type ConversationApp struct {
 	// keeping one of its own. Cleared when the send returns.
 	steering map[string]map[string]*appjob.SteeringInput
 
-	uploads    drepo.Uploads
-	picks      drepo.Picks
-	recordings drepo.Recordings
+	uploads drepo.Uploads
+	picks   drepo.Picks
 	// mediaDescriptions remembers read_media's readings per room; a deleted
 	// room must not leave the text it lifted from its files behind.
 	mediaDescriptions dservice.MediaDescriptions
@@ -200,6 +211,8 @@ func New(
 		continuePending: map[string]bool{},
 		continueActive:  map[string]bool{},
 		drainActive:     map[string]bool{},
+		drainOffered:    map[string]*appjob.Send{},
+		drainReserved:   map[string]int{},
 		importing:       map[string]bool{},
 		roomAdmissions:  map[string]int{},
 		arrivals:        map[string]valueobject.InputArrival{},
@@ -239,6 +252,7 @@ func New(
 	// A harness turn that leaves a warm prompt cache arms the idle fold
 	// through this hook; nil deps (tests) simply never call it.
 	app.deps.CacheWarm = app.armIdleFold
+	app.deps.SlowDown = app.liveSlowDown
 	for _, opt := range opts {
 		opt(app)
 	}
@@ -266,6 +280,13 @@ func WithModelCalls(calls drepo.ModelCalls) Option {
 // folders, and rooms can move between projects.
 func WithProjects(projects drepo.Project) Option {
 	return func(app *ConversationApp) { app.deps.Projects = projects }
+}
+
+// WithLocalGate registers the local-models-only admission check
+// (ADR-0021): resolveProvider asks it before a room's turn reaches a
+// provider. Nil leaves every room unchecked.
+func WithLocalGate(gate appjob.LocalGate) Option {
+	return func(app *ConversationApp) { app.deps.LocalGate = gate }
 }
 
 // WithSkills registers the skills catalog the committed system head
@@ -351,6 +372,15 @@ func WithCredentials(credentials appprovider.CredentialResolver) Option {
 func (app *ConversationApp) UseGuard(g appjob.GuardChecker) {
 	app.mu.Lock()
 	app.deps.Guard = g
+	app.mu.Unlock()
+}
+
+// UseChannelProgress wires the channel progress sink a channel turn's
+// mid-answer text stretches report to (ADR-0015 §9). It is composed after
+// the app like the guard; nil reports nothing.
+func (app *ConversationApp) UseChannelProgress(fn func(convID string, fact valueobject.ChannelTurnFact, text string)) {
+	app.mu.Lock()
+	app.deps.ChannelProgress = fn
 	app.mu.Unlock()
 }
 
@@ -466,6 +496,13 @@ func (app *ConversationApp) UseMCPServers(fn func(ctx context.Context, convID, f
 	app.mu.Unlock()
 }
 
+// GuardRelayedCall is the per-call guard the HTTP MCP relay asks before a
+// contact-scoped turn's bundled call runs: "" lets it run, anything else
+// is the refusal the agent reads as the call's failed result.
+func (app *ConversationApp) GuardRelayedCall(ctx, turn context.Context, server, tool string, args json.RawMessage) string {
+	return app.depsSnapshot().GuardRelayedCall(ctx, turn, server, tool, args)
+}
+
 // Option configures optional collaborators at construction.
 type Option func(*ConversationApp)
 
@@ -521,6 +558,21 @@ func (app *ConversationApp) refreshConfig() {
 		app.mu.Unlock()
 		return
 	}
+}
+
+// liveSlowDown reads conversation.slow_down from the config file on every
+// call: running turns follow it, and the CLI writes the file from another
+// process. A failed read keeps the last good value.
+func (app *ConversationApp) liveSlowDown() time.Duration {
+	var fresh config.Config
+	if app.configPath != "" && fresh.Load(app.configStore, app.configPath) == nil {
+		ccfg := fresh.Conversation
+		ccfg.Normalize()
+		return time.Duration(ccfg.SlowDown)
+	}
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	return time.Duration(app.cfg.SlowDown)
 }
 
 // depsSnapshot returns a shallow copy of deps under app.mu so entry points
@@ -619,7 +671,6 @@ func (app *ConversationApp) armIdleFold(convID string, expiresAt time.Time) {
 				log.Info("idle compaction skipped", "conversation", convID, "err", err)
 				return
 			}
-			app.notifyChanged(convID)
 			log.Info("idle compaction", "conversation", convID)
 		}()
 	})

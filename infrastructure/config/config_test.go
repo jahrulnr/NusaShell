@@ -462,6 +462,55 @@ func TestValidateModelRoleFusion(t *testing.T) {
 	}
 }
 
+// The worker role is what an ephemeral worker spawn resolves to when
+// nothing names a runtime: a provider and model with an optional effort —
+// never an agent or a fusion, because the read envelope bounds only the
+// harness tool surface. Unassigned is the shipped state, so a config that
+// predates the role loads with it empty.
+func TestValidateModelRoleWorker(t *testing.T) {
+	for _, raw := range []string{
+		`{"models":{"worker":{"provider":"p","model":"m"}}}`,
+		`{"models":{"worker":{"provider":"p","model":"m","effort":"low"}}}`,
+		`{"models":{"worker":{"effort":"default"}}}`,
+	} {
+		if _, err := Validate([]byte(raw)); err != nil {
+			t.Fatalf("%s must validate: %v", raw, err)
+		}
+	}
+	c, err := Validate([]byte(`{"models":{"worker":{"provider":" p ","model":" m ","effort":" high "}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Models.Worker.Provider != "p" || c.Models.Worker.Model != "m" || c.Models.Worker.Effort != enum.EffortHigh || !c.Models.Worker.Assigned() {
+		t.Fatalf("worker role = %+v", c.Models.Worker)
+	}
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{`{"models":{"worker":{"agent":"a"}}}`, "models.worker takes a provider and model, not an agent; a worker runs on a provider runtime"},
+		{`{"models":{"worker":{"fusion":"f"}}}`, "models.worker.fusion is only valid for models.threads"},
+		{`{"models":{"worker":{"provider":"p","model":"m","effort":"bogus"}}}`, `models.worker.effort "bogus" is not a known effort`},
+		{`{"models":{"worker":{"effort":"low"}}}`, "models.worker.effort needs a provider and model"},
+	} {
+		_, err := Validate([]byte(tc.raw))
+		if err == nil {
+			t.Fatalf("%s must fail validation", tc.raw)
+		}
+		if got, want := apperror.As(err).Caused(), "error 500: config load failed (caused by: "+tc.want+")"; got != want {
+			t.Fatalf("%s: caused = %q, want %q", tc.raw, got, want)
+		}
+	}
+	// The 0.2.0 shape carries no worker key at all.
+	c, err = Validate([]byte(`{"models":{"threads":{"agent":"codex"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Models.Worker.Assigned() {
+		t.Fatalf("worker role must default unassigned: %+v", c.Models.Worker)
+	}
+}
+
 // Compaction starts well short of the window: the estimate counts characters
 // and a flat figure per attachment, and a fold begun late has little room.
 func TestCompactBudgetDefaultsToEightyPercent(t *testing.T) {
@@ -580,35 +629,20 @@ func TestIdleCompactDefaultsAndValidation(t *testing.T) {
 	}
 }
 
-// conversation.auto_continue_window bounds how long after a cut a room may
-// still continue by itself: five minutes by default, a value under a minute
-// raised to the one-minute floor, and a bad duration string refused.
-func TestAutoContinueWindowDefaultsAndFloor(t *testing.T) {
-	cfg, err := Validate([]byte(`{}`))
+// conversation.auto_continue_window shipped in 0.2.0 and was removed when
+// the crash-loop budget replaced the window: a released install's file may
+// still carry the key, and strict decoding must drop it rather than refuse
+// to boot — while a typo'd key still is.
+func TestAutoContinueWindowRetired(t *testing.T) {
+	cfg, err := Validate([]byte(`{"conversation":{"auto_continue_window":"30m","auto_continue":true}}`))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("the retired window key must be dropped, not refused: %v", err)
 	}
-	if got := cfg.Conversation.AutoContinueWindow; got != Duration(5*time.Minute) {
-		t.Fatalf("zero config auto_continue_window = %v, want 5m", time.Duration(got))
+	if !cfg.Conversation.AutoContinue {
+		t.Fatal("dropping the retired key must not disturb its neighbours")
 	}
 
-	cfg, err = Validate([]byte(`{"conversation":{"auto_continue_window":"30s"}}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := cfg.Conversation.AutoContinueWindow; got != Duration(time.Minute) {
-		t.Fatalf("a 30s window must rise to the 1m floor, got %v", time.Duration(got))
-	}
-
-	cfg, err = Validate([]byte(`{"conversation":{"auto_continue_window":"30m"}}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := cfg.Conversation.AutoContinueWindow; got != Duration(30*time.Minute) {
-		t.Fatalf("an explicit window must be kept, got %v", time.Duration(got))
-	}
-
-	if _, err := Validate([]byte(`{"conversation":{"auto_continue_window":"soon"}}`)); err == nil {
-		t.Fatal("a non-duration window must be refused")
+	if _, err := Validate([]byte(`{"conversation":{"auto_continue_windoo":"30m"}}`)); err == nil {
+		t.Fatal("an unknown key that is not the retired one must still be refused")
 	}
 }

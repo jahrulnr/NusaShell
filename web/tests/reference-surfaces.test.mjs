@@ -159,7 +159,11 @@ test('a project row drags as project and its menu offers the shared row', async 
 async function mountFiles(roomObj) {
   mockApi({
     'GET /api/roots': { roots: ['/w'] },
-    'GET /api/fs/list': { path: '/w', dirs: [{ name: 'sub', path: '/w/sub' }], files: [{ name: 'notes.txt', path: '/w/notes.txt', size: 3 }] },
+    'GET /api/fs/list': { path: '/w', parent: '/', roots: [], total: 2, offset: 0, limit: 500, hasMore: false,
+      entries: [
+        { name: 'sub', path: '/w/sub', kind: 'folder' },
+        { name: 'notes.txt', path: '/w/notes.txt', kind: 'file', size: 3 },
+      ] },
   });
   const host = mount(html`<${SidePane} room=${roomObj} browser=${{ open: false }} pane="files" setPane=${() => {}} />`);
   await until('the file row', () => host.querySelector('[data-file-row="/w/notes.txt"]'));
@@ -187,7 +191,7 @@ test('Files rows drag as file/folder, answer R, and offer the shared menu row', 
     assert.equal(chip.text, 'see ./notes.txt');
     assert.equal(referenceLabel(queued, '/'), './notes.txt');
     // The row's "more" menu carries the shared row.
-    const menuBtn = fileRow.parentElement ? labelled(fileRow, 'Row actions') : null;
+    const menuBtn = fileRow.parentElement ? labelled(fileRow, 'Actions for notes.txt') : null;
     assert.ok(menuBtn, 'the file row lost its more button');
     menuBtn.click();
     await until('the menu row', () => menuRow(host));
@@ -314,8 +318,7 @@ test('no surface file keeps an ad-hoc drag hint or drag wiring', () => {
     // The dnd payload writer may only be imported by the shared wrapper.
     assert.equal(/import\s*\{[^}]*\bsetDrag\b[^}]*\}\s*from\s*'\.\.\/lib\/dnd\.js'/.test(s), false, name + ' still imports setDrag');
   }
-  // browser.js keeps only the live image's explicit draggable="false" opt-out
-  // and its own annotation-drag state setter, neither a reference drag.
-  assert.equal((src('browser.js').match(/draggable=/g) || []).length, 1, 'browser.js gained another draggable attribute');
-  assert.ok(src('browser.js').includes('draggable="false"'), 'the live image lost its drag opt-out');
+  // browser.js only opts out: the live image and a tab's site icon are
+  // pictures the browser would otherwise drag on its own.
+  assert.deepEqual([...new Set(src('browser.js').match(/draggable=\S+/g))], ['draggable="false"'], 'browser.js gained another draggable attribute');
 });

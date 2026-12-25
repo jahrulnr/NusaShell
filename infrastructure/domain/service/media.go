@@ -15,6 +15,7 @@ import (
 type Media struct {
 	MediaType string
 	Data      []byte
+	Name      string // optional attachment display name for model input
 }
 
 // ImageRequest asks for images from a prompt. References turn
@@ -85,6 +86,12 @@ type MusicRequest struct {
 type MusicResult struct {
 	Audio     []byte
 	MediaType string
+}
+
+// DescriptionModelService asks a chat-style model to describe one media input.
+// The application chooses the model; the adapter sends one completion request.
+type DescriptionModelService interface {
+	Describe(ctx context.Context, prov *aggregate.Provider, key, accountID string, model entity.Model, input Media, prompt string) (string, error)
 }
 
 // ImageModelService, SpeechModelService, TranscriptionModelService, and

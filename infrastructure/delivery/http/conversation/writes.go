@@ -164,7 +164,7 @@ func (s *server) delete(c *gin.Context) {
 }
 
 // deleteAll answers DELETE /api/conversations: every thread and the
-// artifacts only threads own (uploads, picks, recordings, views) are
+// artifacts only threads own (uploads, picks, views) are
 // purged. The body must be {"confirm":"DELETE"} — anything else is a
 // 400 confirm_required so an accidental or scripted DELETE without the
 // confirmation never empties the server.

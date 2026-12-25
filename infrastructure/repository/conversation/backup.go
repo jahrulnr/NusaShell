@@ -29,12 +29,13 @@ func (r *ConversationRepository) RoomIDs(ctx context.Context) ([]string, error) 
 }
 
 // SnapshotRoom copies one room's files into dstDir — meta.json, sealed
-// segments, active.jsonl, completions.json, pending-selection.json, and
-// the tool-output subtree — while holding the store lock, so the copy is
-// a state the store itself would load: meta and stream can never disagree
-// the way a raw folder copy can (load.go refuses a room whose counts its
-// stream does not back). The lock is released when the copy ends; the
-// caller zips dstDir afterwards. Store debris — the .lock file, rewrite
+// segments, active.jsonl, a pending stream.jsonl, completions.json,
+// pending-selection.json, and the tool-output subtree — while holding the
+// store lock, so the copy is a state the store itself would load: meta and
+// active history can never disagree the way a raw folder copy can
+// (load.go refuses a room whose counts its message stream does not back).
+// The lock is released when the copy ends; the caller zips dstDir
+// afterwards. Store debris — the .lock file, rewrite
 // payloads and parked segments, atomic-write temps — is left behind.
 func (r *ConversationRepository) SnapshotRoom(ctx context.Context, id, dstDir string) error {
 	if err := validID(id); err != nil {

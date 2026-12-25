@@ -22,6 +22,12 @@ import (
 // Provider replay artifacts, attachment sha256 pins, and error causes stay
 // internal. Tool input/output and attachment uri/name cross as inert text.
 
+// localModelsDTO is the wire shape of drepo.LocalModelsInfo.
+type localModelsDTO struct {
+	Only    bool   `json:"only"`
+	Refused string `json:"refused,omitempty"`
+}
+
 type conversationDTO struct {
 	ID         string `json:"id"`
 	Title      string `json:"title,omitempty"`
@@ -47,6 +53,13 @@ type conversationDTO struct {
 	// ReviewOf is the skill review scope a review room ran a pass for.
 	// Absent = an ordinary room; review rooms never list as threads.
 	ReviewOf string `json:"reviewOf,omitempty"`
+	// Build is the skill build a builder room exists for (#318): Source is
+	// "owner" or the nominating proposal id, Project the reference project
+	// whose folders the builder reads. Absent = an ordinary room.
+	Build *SkillBuildDTO `json:"build,omitempty"`
+	// Sandboxed marks a room whose turns run confined to the project's
+	// folders (#395); the mark never comes off. Absent = unconfined.
+	Sandboxed bool `json:"sandboxed,omitempty"`
 	// SidekickID is a lead's sidekick room, once its first handoff opened it.
 	SidekickID string `json:"sidekickId,omitempty"`
 	// Runtime is the kind the server decided. Clients read it. They do
@@ -66,9 +79,13 @@ type conversationDTO struct {
 	ProjectID       string                              `json:"projectId,omitempty"`
 	Pinned          bool                                `json:"pinned,omitempty"`
 	// Resident marks the permanent resident assistant: no delete, no project.
-	Resident  bool   `json:"resident,omitempty"`
-	MemoryOff bool   `json:"memoryOff,omitempty"`
-	Label     string `json:"label,omitempty"`
+	Resident  bool `json:"resident,omitempty"`
+	MemoryOff bool `json:"memoryOff,omitempty"`
+	// LocalModels is the project's local-models-only projection
+	// (ADR-0021): only marks a switched-on project, refused carries the
+	// gate text when the room's runtime cannot serve it.
+	LocalModels localModelsDTO `json:"localModels"`
+	Label       string         `json:"label,omitempty"`
 	// AutoContinue is the room's pick for resuming an interrupted turn:
 	// inherit follows the server default, on/off override it.
 	AutoContinue string `json:"autoContinue"`
@@ -103,6 +120,11 @@ type conversationDTO struct {
 	// stop, while a fold has no stream and still keeps the owner waiting. Absent
 	// on an idle room, so the wire shape does not change for one.
 	TurnActive bool `json:"turnActive,omitempty"`
+	// Compacting says the room's history is being folded right now — the owner's
+	// /compact, the idle warm-cache fold, or a fold inside a turn. A fold has no
+	// stream, so this is the only signal a viewer gets; the owner's queued
+	// messages wait for it. Absent when not folding.
+	Compacting bool `json:"compacting,omitempty"`
 	// Pending is a pick the room has taken but not applied yet: a turn's
 	// runtime and session options are fixed when it starts, so the pick waits
 	// for the next one. It is always present on a room projection and on the
@@ -316,6 +338,20 @@ func deref(s *string) string {
 	return *s
 }
 
+// SkillBuildDTO is a builder room's marker on the wire (#318).
+type SkillBuildDTO struct {
+	Source  string `json:"source"`
+	Project string `json:"project,omitempty"`
+}
+
+// skillBuildDTO projects the marker; a zero value stays off the wire.
+func skillBuildDTO(b valueobject.SkillBuild) *SkillBuildDTO {
+	if b.IsZero() {
+		return nil
+	}
+	return &SkillBuildDTO{Source: b.Source, Project: b.Project}
+}
+
 // autoContinueWord is the room's pick as the wire spells it: only on and
 // off override, so anything else — including an unprojected zero — reads
 // inherit, the same rule the repository applies to stored meta.
@@ -341,6 +377,8 @@ func toConversation(i drepo.ConversationInfo) conversationDTO {
 		WorkerOf:        i.WorkerOf,
 		WorkerGroup:     i.WorkerGroup,
 		ReviewOf:        i.ReviewOf,
+		Build:           skillBuildDTO(i.Build),
+		Sandboxed:       i.Sandboxed,
 		Runtime:         i.Kind(),
 		AgentID:         i.AgentID,
 		Studio:          i.Studio.String(),
@@ -352,6 +390,7 @@ func toConversation(i drepo.ConversationInfo) conversationDTO {
 		Pinned:          i.Pinned,
 		Resident:        i.Resident,
 		MemoryOff:       i.MemoryOff,
+		LocalModels:     localModelsDTO{Only: i.LocalModels.Only, Refused: i.LocalModels.Refused},
 		Label:           i.Label,
 		AutoContinue:    autoContinueWord(i.AutoContinue),
 		Routing:         i.Routing,
@@ -490,6 +529,14 @@ type messageDTO struct {
 	// it from inputId, which every durable acceptance carries.
 	Steer  bool   `json:"steer,omitempty"`
 	Finish string `json:"finishReason,omitempty"`
+	// Author is which runtime wrote an assistant reply — an agent id or a
+	// provider id, and the model it ran on. Present on assistant messages
+	// whose author was recorded, absent elsewhere.
+	Author *authorDTO `json:"author,omitempty"`
+	// TurnStats is what the completed turn measured, kept on the reply
+	// that closed it: duration and the estimated answer tokens. Present
+	// only on that reply of a completed turn.
+	TurnStats *turnStatsDTO `json:"turnStats,omitempty"`
 	// InterruptCause is why the harness cut this reply; present only on an
 	// interrupted assistant message.
 	InterruptCause string          `json:"interruptCause,omitempty"`
@@ -497,9 +544,6 @@ type messageDTO struct {
 	Attachments    []attachmentDTO `json:"attachments,omitempty"`
 	References     []referenceDTO  `json:"references,omitempty"`
 	Annotations    []annotationDTO `json:"annotations,omitempty"`
-	// Recording is the browser recording a user message attached; only
-	// id and status reach the UI — the summary is model context.
-	Recording *recordingDTO `json:"recording,omitempty"`
 	// SentFiles went to a chat with this reply; Receipt is how far the
 	// chat confirmed it ("delivered" or "read").
 	SentFiles []attachmentDTO `json:"sentFiles,omitempty"`
@@ -513,6 +557,22 @@ type messageDTO struct {
 	// interface omits the key.
 	Feedback  any       `json:"feedback,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
+}
+
+// authorDTO is the runtime that wrote a reply: an agent's id or a
+// provider's id, and the model it ran on. Each part omits when empty.
+type authorDTO struct {
+	AgentID    string `json:"agentId,omitempty"`
+	ProviderID string `json:"providerId,omitempty"`
+	ModelID    string `json:"modelId,omitempty"`
+}
+
+// turnStatsDTO is one completed turn's measurement on the reply that
+// closed it. answerTokens is the server's estimate — bytes/4 of the
+// answer text — never provider accounting.
+type turnStatsDTO struct {
+	DurationMS   int64 `json:"durationMs"`
+	AnswerTokens int   `json:"answerTokens"`
 }
 
 // feedbackDTO is the owner's rating of one reply.
@@ -566,6 +626,12 @@ func toMessage(m entity.Message, ratings map[string]valueobject.MessageFeedback)
 		CreatedAt: m.CreatedAt(),
 	}
 	if m.Role() == enum.RoleAssistant {
+		if a := m.Author(); !a.IsZero() {
+			out.Author = &authorDTO{AgentID: a.AgentID, ProviderID: a.ProviderID, ModelID: a.ModelID}
+		}
+		if s := m.TurnStats(); !s.IsZero() {
+			out.TurnStats = &turnStatsDTO{DurationMS: s.DurationMS, AnswerTokens: s.AnswerTokens}
+		}
 		if fb, ok := ratings[m.ID()]; ok {
 			out.Feedback = feedbackDTO{
 				Verdict:   fb.Verdict().String(),
@@ -648,19 +714,10 @@ func toMessage(m entity.Message, ratings map[string]valueobject.MessageFeedback)
 	for _, an := range m.Annotations() {
 		out.Annotations = append(out.Annotations, annotationDTO{Marker: an.Marker, Comment: an.Comment, Screenshot: an.Screenshot, Descriptor: an.Descriptor})
 	}
-	if rec := m.Recording(); rec != nil {
-		out.Recording = &recordingDTO{ID: rec.ID, Status: rec.Status}
-	}
 	for _, r := range m.References() {
 		out.References = append(out.References, referenceDTO{Kind: r.Kind().String(), ID: r.ID(), Label: r.Label(), URL: r.URL(), Start: r.Start(), End: r.End()})
 	}
 	return out
-}
-
-// recordingDTO is the browser recording a user message carried.
-type recordingDTO struct {
-	ID     string `json:"id"`
-	Status string `json:"status"`
 }
 
 // annotationDTO is a live-page mark a user message carried.

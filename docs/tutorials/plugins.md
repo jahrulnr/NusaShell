@@ -1,68 +1,69 @@
-# Install a plugin from Claude Code, Codex, or Cursor
+# Install a plugin
 
-A plugin is a package that brings skills, slash commands, and MCP servers into NusaShell — written once for Claude Code, Codex, or Cursor, and installed here without rewriting it. NusaShell reads the four package layouts those tools use, keeps one copy per version, and lists everything a plugin brings before you turn it on.
+A plugin adds abilities to every thread: tools, skills, and slash commands. Connect your home, search flights, or add one of the hundreds of packages written for Claude Code, Codex, and Cursor.
 
-## What a plugin brings
+## Install a recommended plugin
 
-- **Skills** join the skill catalog under `<plugin>:<skill>`, the same namespacing Claude Code uses.
-- **Commands** (`commands/*.md`) join the `/` menu as `<plugin>:<command>`. When a command is used, its text is read with a line explaining what `$ARGUMENTS` means, so the model substitutes your arguments instead of printing the placeholder.
-- **MCP servers** start for harness threads — a provider room reaches their tools through `mcp_search` and `mcp_call`, never by tool name — and are handed to every agent session directly, with `${CLAUDE_PLUGIN_ROOT}`, `${PLUGIN_ROOT}`, `${CURSOR_PLUGIN_ROOT}`, the data directory, and `${user_config.KEY}` expanded.
-- **Hooks and agents** are read and listed, but nothing runs them yet — the page marks them *Not used yet*, together with any component the package uses that NusaShell does not support.
+1. Open **Settings → Plugins**.
+2. Pick a plugin under **Recommended** and press **Install**. The card says what the plugin needs, and **How to get these** says where to find it.
+3. Fill in the settings, if the plugin has any. A key or token goes to the vault and is never shown again.
+4. Read what the plugin will do: the programs it starts on this computer, and the addresses it connects to. Press **Turn on**.
+5. Wait for *… is on*. The window says how many tools are ready.
 
-## Install one
+You can close the window at any step. The plugin stays installed and off, and **Finish setup** continues where you stopped.
 
-Open **Settings → Plugins**. A plugin comes from one of three places:
+![The Plugins page: installed plugins first, then recommended ones](../assets/webui/plugins-installed.png)
 
-1. **A Git URL** — the repository root, or a subfolder when the plugin is one of several in a monorepo.
-2. **A folder** on this machine.
-3. **A marketplace** — a catalog that lists plugins; install any entry with one click.
+When **Install** is greyed out, a program such as Git is missing on this computer. The card says which one and where to get it. Restart NusaShell after you install it.
 
-The **Install from a link or folder** dialog takes the URL or path, an optional subfolder, and — for Git — an optional ref or commit. If you know the marketplace a plugin belongs to, you can also install it straight from the marketplace list, which shows for every entry whether it can be installed and why not when it cannot.
+The recommended list comes with NusaShell and changes only when you update the app. Nothing is installed or downloaded until you click.
 
-![The Plugins page: installed plugins above, marketplaces below](../assets/webui/plugins-installed.png)
+## Find more plugins
 
-Anthropic's official marketplace can be added from the same page, so the plugins published there are one click away.
+**More plugins** holds marketplaces, which are lists of plugins made by others. Anthropic's official marketplace is one click away: press **Browse** to download its list, then install from it the same way.
 
-Nothing in an install runs a package script. Files are copied under `<storage>/plugins/cache/<marketplace>/<plugin>/<version>/`, one directory per version, and a plugin's own data lives in `<storage>/plugins/data/<name@marketplace>/`, which survives updates.
+To use another marketplace, open **Add another marketplace** and give its Git URL or a folder.
 
-## Before you enable
+The search box at the top looks through installed plugins, recommended ones, and every marketplace you added.
 
-A plugin that starts programs on this computer shows the command lines first. Read them: an MCP server is a process that runs with your access, and a plugin from a marketplace is code you did not write.
+If you already have a link to a single plugin, use **Install from a link or folder**. Under **Options** you can choose a branch, tag, or commit, and a subfolder. When the link turns out to be a marketplace, NusaShell says so and offers to add it.
 
-If the plugin declares settings (`userConfig`), fill them on the page — or with `nusashell plugin config` — before enabling. A value marked sensitive goes to the vault and never appears in a response body, a skill, or a command text. Enabling with a required setting missing is refused, not silently defaulted.
+Plugins outside the recommended list are not checked by NusaShell. Read the programs and addresses in the setup window before you turn one on.
 
-## Turn it on and use it
+## Update, turn off, or remove
 
-Enabling a plugin publishes its skills and commands immediately and starts its MCP servers; disable it and both disappear again. In a thread, `/` lists the plugin's commands beside the built-in ones, and the model sees its skills like any other skill — provider rooms through the canonical skill tools, ACP agent sessions through the read-only `skill` MCP server, which serves the builtin, learned, and plugin entries.
+- **The switch** on a plugin turns it on or off. Threads lose its tools, skills, and commands when it is off.
+- **Update** fetches the newest version. When a recommended plugin has one, its row says **Update to …**. Nothing updates by itself.
+- **Uninstall** removes the plugin. Tick **Also delete the data it saved** to remove that too.
 
-MCP servers contributed by plugins show their live connection state on the page — connected, with a tool count, or the error that kept it from starting. The same state is at `GET /api/mcp-runtime`, which also covers the owner's own servers.
-
-## Keep it current
-
-- **Update** re-fetches the source the plugin was installed from and reports whether anything changed.
-- **Config** edits the plugin's settings later; sensitive values can be replaced but never read back.
-- **Uninstall** removes the cached versions. The plugin's data directory is kept unless you say otherwise, so reinstalling does not lose its state.
-
-The same operations exist on the command line:
-
-```sh
-nusashell plugin list
-nusashell plugin install https://github.com/owner/repo --ref v1.2.0
-nusashell plugin enable things@anthropic
-nusashell plugin config things@anthropic API_KEY=…   # sensitive keys go to the vault
-nusashell plugin update things@anthropic
-nusashell plugin marketplace add https://github.com/anthropics/claude-plugins
-nusashell plugin uninstall things@anthropic --keep-data
-```
+A plugin that is dropped from the recommended list keeps working for you, but no longer gets updates.
 
 ## When something does not work
 
-- **A plugin installs but its skills do not appear** — check it is enabled; a disabled plugin publishes nothing.
-- **An MCP server shows "Not started"** — the page keeps the error the command produced. Usually a missing binary on the service's `PATH`, or a required setting that was never filled in.
-- **A component is missing from a package** — NusaShell lists unsupported components instead of pretending to run them. Hooks, plugin agents, LSP servers, output styles, and rules are read but not executed yet.
+| What you see | What to do |
+|---|---|
+| **Did not answer** | Check the address in the plugin's settings and that the other side is running. Then press **Retry**. |
+| **Sign-in refused** | The key or token is wrong or has expired. Enter a new one in the settings. |
+| **Could not start** | Open **Details** for the reason. Often a program the plugin needs is missing. |
+| *… is a marketplace, not a plugin package* | Press **Add marketplace** and install the plugin from its list. |
+| Skills do not appear in the `/` menu | Check that the plugin is on. |
+| *Not used yet* | The package has hooks, agents, or other parts that NusaShell reads but does not run. |
+
+## From the command line
+
+```sh
+nusashell plugin marketplace list
+nusashell plugin install kiwi-flights@nusashell-recommended
+nusashell plugin enable kiwi-flights@nusashell-recommended
+nusashell plugin list
+nusashell plugin marketplace add https://github.com/anthropics/claude-plugins-official
+```
+
+The [CLI guide](../cli-guide.md) has every command, where the files are kept, and how versions are chosen.
 
 ## Related guides
 
+- [Connect your email](email.md)
 - [Use an ACP agent](use-an-agent.md)
 - [Connect a model](connect-a-model.md)
 - [Skill improvement](../skills.md)

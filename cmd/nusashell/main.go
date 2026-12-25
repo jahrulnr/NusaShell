@@ -16,10 +16,11 @@ import (
 	deliverymcp "github.com/jahrulnr/nusashell/infrastructure/delivery/mcp"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	repofiletree "github.com/jahrulnr/nusashell/infrastructure/repository/filetree"
+	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 	"github.com/jahrulnr/nusashell/infrastructure/system"
+	"github.com/jahrulnr/nusashell/infrastructure/system/sandbox"
 	"github.com/jahrulnr/nusashell/infrastructure/system/serverlog"
 
-	"go.uber.org/automaxprocs/maxprocs"
 	// Automation schedules name IANA zones; embed the database so hosts
 	// without one (Windows, slim containers) still resolve them.
 	_ "time/tzdata"
@@ -63,12 +64,8 @@ func (w fanoutWriter) Write(p []byte) (int, error) {
 
 func main() {
 	configureServerLog(os.Stderr)
-	// automaxprocs sizes GOMAXPROCS from the container's CPU quota. Its
-	// default logger announces the outcome on every start ("Leaving
-	// GOMAXPROCS=12: CPU quota undefined"), which is noise for a local
-	// harness; the adjustment still applies, the chatter does not.
-	_, _ = maxprocs.Set(maxprocs.Logger(func(string, ...any) {}))
 	admin.UseBuildVersion(version)
+	wire.UseVersion(version)
 	fileTree := repofiletree.NewLocal()
 	args := os.Args[1:]
 	// People repeat the invocation target via habit — the binary name, or
@@ -130,6 +127,14 @@ func main() {
 			os.Exit(admin.Conversations(args[1:], os.Stdout, os.Stderr))
 		case "usage":
 			os.Exit(admin.Usage(args[1:], os.Stdout, os.Stderr))
+		case "describe":
+			os.Exit(admin.Describe(args[1:], os.Stdout, os.Stderr))
+		case "embedding":
+			os.Exit(admin.Embedding(args[1:], os.Stdin, os.Stdout, os.Stderr))
+		case "rerank":
+			os.Exit(admin.Rerank(args[1:], os.Stdout, os.Stderr))
+		case "create":
+			os.Exit(admin.Create(args[1:], os.Stdout, os.Stderr))
 		case "password":
 			os.Exit(admin.Password(args[1:], os.Stdin, os.Stdout, os.Stderr))
 		case "persona":
@@ -159,6 +164,16 @@ func main() {
 			if err := deliverymcp.Relay(context.Background(), os.Stdin, os.Stdout, os.Getenv(deliverymcp.EnvURL), os.Getenv(deliverymcp.EnvToken), args[2]); err != nil {
 				fmt.Fprintln(os.Stderr, admin.CLIName+":", err)
 				os.Exit(1)
+			}
+			return
+		case "sandbox-exec":
+			rest := args[1:]
+			if len(rest) > 0 && rest[0] == "--" {
+				rest = rest[1:]
+			}
+			if err := sandbox.Main(rest); err != nil {
+				fmt.Fprintf(os.Stderr, "nusashell sandbox-exec: %v\n", err)
+				os.Exit(126)
 			}
 			return
 		case "serve":
@@ -199,8 +214,8 @@ Usage:
   ` + admin.CLIName + ` python [args...] run Python; reuse a suitable host interpreter or download a private standalone runtime
   ` + admin.CLIName + ` conversation repair <id> --discard-duplicate|--commit|--finish-rewrite (offline recovery)
   ` + admin.CLIName + ` serve [--port N] WebUI on server.bind:server.port; login per server.auth
-  ` + admin.CLIName + ` serve install|start|stop|status
-                               install the WebUI for the current user; manage the host service
+  ` + admin.CLIName + ` serve install|start|stop|status|shortcut
+                               install the WebUI for the current user; manage the host service and launcher entry
   ` + admin.CLIName + ` mcp <...>        manage MCP servers — list/show/add/set/remove
   ` + admin.CLIName + ` plugin <...>     install plugins packaged for other agent harnesses
   ` + admin.CLIName + ` browser <...>    find or install the Chrome the threads' browser runs — status/install
@@ -220,6 +235,11 @@ Usage:
                                work threads through the MCP endpoint — list/projects/search/export/read/wait/send/stop/spawn/report
   ` + admin.CLIName + ` usage [agent:<id>|provider:<id>] [--refresh]
                                plan usage of agents and providers through the running server — percent used and reset per window
+  ` + admin.CLIName + ` describe <...>  read an image, audio, or video file with a model through the running server — --image|--audio|--video PATH
+  ` + admin.CLIName + ` embedding [TEXT...]
+                               embedding vectors through the running server, as JSON; no TEXT reads one text per stdin line
+  ` + admin.CLIName + ` rerank <...>    rank documents against a query through the running server — --query T --document T...
+  ` + admin.CLIName + ` create <...>    generate one image, video, speech, or music file through the running server — --image|--video|--tts|--music --prompt T
   ` + admin.CLIName + ` uninstall        remove the binary and the WebUI service; config and data stay
   ` + admin.CLIName + ` version          print the build version
   ` + admin.CLIName + ` --help           this text

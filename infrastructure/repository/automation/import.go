@@ -46,6 +46,17 @@ func automationDigest(a *aggregate.Automation) string {
 		fmt.Sprint(nanos(a.ExpiresAt())), fmt.Sprint(a.Enabled()), fmt.Sprint(nanos(a.NextRunAt())),
 		fmt.Sprint(nanos(a.CreatedAt())), fmt.Sprint(nanos(a.UpdatedAt())),
 	}
+	// A checked automation appends its definition behind a fixed word, so a
+	// row without a check keeps the digest it always had and the marker can
+	// never be mistaken for a fusion id.
+	if c := a.Check(); !c.IsZero() {
+		parts = append(parts, "check", string(c.Kind), c.Target, string(c.When), c.Pattern)
+	}
+	// A sandboxed automation appends its mark the same way: an unconfined
+	// row keeps the digest it always had.
+	if a.Sandboxed() {
+		parts = append(parts, "sandboxed", "true")
+	}
 	// A fusion-bound automation appends its id so it never collides with the
 	// pre-fusion digest of an otherwise identical row; a non-fusion row keeps
 	// the digest it always had.

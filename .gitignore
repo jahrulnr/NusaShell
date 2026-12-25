@@ -1,4 +1,5 @@
 .env
+*.log
 bin/
 site/
 .venv-docs/
@@ -13,6 +14,10 @@ web/test-results/
 
 # WebUI check tooling (Biome/Knip); runtime stays vendored, no node_modules in the binary.
 web/node_modules/
+
+# Desktop shell dependencies (`npm ci` in desktop); build output lands in bin/desktop.
+desktop/node_modules/
+.data.*
 
 # A build output never belongs at the repo root: build with
 # `go build -o bin/<name> ./cmd/<name>`, so `bin/` above covers every binary

@@ -9,8 +9,9 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
-// MemoryFilter narrows Memories.List. Empty Scopes means every scope;
-// empty Statuses means the live ones (active and stale). A Query ranks
+// MemoryFilter narrows Memories.List. Nil Scopes means every scope, while
+// a non-nil empty scope list matches none; empty Statuses means the live
+// ones (active and stale). A Query ranks
 // the result by full-text relevance (best first) and drops what does not
 // match; without one the newest change comes first. Offset and Limit
 // pick one page of the matches; Limit is the page size, 1–200.
@@ -59,7 +60,8 @@ type Memories interface {
 	// current text.
 	SetEmbedding(ctx context.Context, id, model string, vector []float32) error
 	// Embeddings answers the vectors model made for the live memories of
-	// the scopes, by memory id; memories without one are absent.
+	// the scopes, by memory id; memories without one are absent. Nil scopes
+	// means every scope, while a non-nil empty list matches none.
 	Embeddings(ctx context.Context, model string, scopes []valueobject.MemoryScope) (map[string][]float32, error)
 }
 

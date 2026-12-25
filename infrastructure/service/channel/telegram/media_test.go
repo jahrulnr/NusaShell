@@ -13,6 +13,7 @@ import (
 	repochannel "github.com/jahrulnr/nusashell/infrastructure/repository/channel"
 	reposecret "github.com/jahrulnr/nusashell/infrastructure/repository/secret"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
+	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 	"github.com/jahrulnr/nusashell/migration"
 )
 
@@ -96,6 +97,15 @@ func TestTelegramInboundMedia(t *testing.T) {
 	gone, _ := byID(got, "42:5")
 	if len(gone.Files) != 0 || gone.Text != "[Voice note could not be downloaded]" {
 		t.Fatalf("failed download = %+v", gone)
+	}
+	api.mu.Lock()
+	uaAPI, uaFile := api.uaAPI, api.uaFile
+	api.mu.Unlock()
+	if uaAPI != wire.UserAgent() {
+		t.Fatalf("Bot API User-Agent = %q, want %q", uaAPI, wire.UserAgent())
+	}
+	if uaFile != wire.UserAgent() {
+		t.Fatalf("file download User-Agent = %q, want %q", uaFile, wire.UserAgent())
 	}
 }
 

@@ -15,6 +15,9 @@ const (
 	// TurnStatusOffline marks that the provider could not be reached and
 	// neither could the network; the turn waits for the connection to return.
 	TurnStatusOffline TurnStatus = "offline"
+	// TurnStatusSlowDown marks the pause the owner asked for before a model
+	// call (conversation.slow_down). The pause length rides in the event.
+	TurnStatusSlowDown TurnStatus = "slow_down"
 )
 
 func (s TurnStatus) String() string {

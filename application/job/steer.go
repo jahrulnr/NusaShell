@@ -3,6 +3,7 @@ package job
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -418,4 +419,59 @@ func (s *SteeringInput) claim() []steeringEntry {
 		}
 	}
 	return out
+}
+
+// claimRun detaches only the leading run of pending entries one sender
+// wrote, oldest-first, flipping each receipt to claimed in the same
+// critical section. Entries behind the run stay pending — a different
+// sender's words are never folded into this sender's line — and nothing
+// is signalled: the caller's next loop iteration claims the next run.
+func (s *SteeringInput) claimRun() []steeringEntry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.pending) == 0 {
+		return nil
+	}
+	n := 1
+	for n < len(s.pending) && sameSender(s.pending[0].input, s.pending[n].input) {
+		n++
+	}
+	out := s.pending[:n:n]
+	s.pending = s.pending[n:]
+	for _, e := range out {
+		if e.receipt != nil {
+			e.receipt.markClaimed()
+		}
+	}
+	return out
+}
+
+// sameSender reports whether a later mailbox entry continues the run the
+// first entry opened: both carry no chat (the owner's own input), or both
+// carry a chat naming the same channel, owner flag, display sender, and
+// actor identity. A quote or a lost-file note belongs to its own message,
+// so a later entry carrying either never joins the run.
+func sameSender(first, later valueobject.UserInput) bool {
+	fc, lc := first.Chat, later.Chat
+	if fc == nil || lc == nil {
+		return fc == nil && lc == nil
+	}
+	if fc.Channel != lc.Channel || fc.Owner != lc.Owner || fc.Sender != lc.Sender {
+		return false
+	}
+	if !sameActor(fc.Actor, lc.Actor) {
+		return false
+	}
+	return lc.Quote == "" && lc.Lost == 0
+}
+
+// sameActor compares the verified sender identities a channel asserted —
+// chat, thread, group flag, and contact identities. Two absent actors are
+// the same sender; one absent is not.
+func sameActor(a, b *valueobject.ChannelActor) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.ChatID == b.ChatID && a.Thread == b.Thread && a.Group == b.Group &&
+		slices.Equal(a.Identities, b.Identities)
 }

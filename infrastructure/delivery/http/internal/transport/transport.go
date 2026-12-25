@@ -41,5 +41,27 @@ func RespondError(c *gin.Context, err error) {
 	body := dtransport.NewProblem(status, code, detail)
 	c.Header("Content-Type", "application/problem+json")
 	c.Abort()
+	// An AppError may carry extra display-safe fields (the plugin check's
+	// masked output); they merge into the problem body beside detail.
+	if extra := apperror.ExtraFields(err); len(extra) > 0 {
+		payload := gin.H{
+			"type":   body.Type,
+			"title":  body.Title,
+			"status": body.Status,
+			"code":   body.Code,
+		}
+		if body.Detail != "" {
+			payload["detail"] = body.Detail
+		}
+		for key, value := range extra {
+			switch key {
+			case "type", "title", "status", "code", "detail":
+			default:
+				payload[key] = value
+			}
+		}
+		c.JSON(status, payload)
+		return
+	}
 	c.JSON(status, body)
 }

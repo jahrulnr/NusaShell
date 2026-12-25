@@ -625,6 +625,21 @@ func (a *App) SetIntake(ctx context.Context, channel, raw string) error {
 	return a.access.SetIntake(ctx, channel, in)
 }
 
+// Replies answers what a channel's chats get back from a turn (ADR-0015 §9).
+func (a *App) Replies(ctx context.Context, channel string) (enum.ChannelReplies, error) {
+	return a.access.Replies(ctx, channel)
+}
+
+// SetReplies changes what a channel's chats get back from a turn: the
+// final reply only, or the progress updates too.
+func (a *App) SetReplies(ctx context.Context, channel, raw string) error {
+	r, ok := enum.ParseChannelReplies(raw)
+	if !ok {
+		return apperror.New(400, "replies must be final or progress", nil)
+	}
+	return a.access.SetReplies(ctx, channel, r)
+}
+
 // Requests answers senders recently turned away.
 func (a *App) Requests(ctx context.Context) ([]valueobject.ContactRequest, error) {
 	return a.access.Requests(ctx)

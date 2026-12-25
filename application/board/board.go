@@ -109,6 +109,10 @@ type Options struct {
 	// models.threads role — agent, provider+model, or fusion), read on
 	// each new-agent assignment.
 	ThreadRoute func() (ThreadRoute, error)
+	// Projects reads the local-models switch a wake's ticket and target
+	// rooms answer to (ADR-0021 point 5); nil means no project can be
+	// under the rule, so every wake carries its lines.
+	Projects drepo.Project
 }
 
 // wakeLineCap bounds one wake text: a burst larger than this keeps the first
@@ -138,12 +142,14 @@ type App struct {
 	boardSearch BoardIndexer
 	spawner     ThreadSpawner
 	threadRoute func() (ThreadRoute, error)
+	projects    drepo.Project
 	wakeDelay   time.Duration
 	now         func() time.Time
 	log         *slog.Logger
 
-	mu       sync.Mutex // serializes read-modify-write mutations in this process
-	onChange func(projectID, ticketID string)
+	mu              sync.Mutex // serializes read-modify-write mutations in this process
+	onChange        func(projectID, ticketID string)
+	onCommentChange func(projectID, ticketID string, change CommentChange)
 
 	wakeMu  sync.Mutex
 	pending map[string]*wakeBatch
@@ -161,12 +167,20 @@ func New(repo drepo.Board, convs ThreadInfo, files drepo.Uploads, waker Waker, o
 	if opts.Log == nil {
 		opts.Log = slog.Default()
 	}
-	return &App{repo: repo, convs: convs, files: files, waker: waker, spawner: opts.Spawner, threadRoute: opts.ThreadRoute, wakeDelay: opts.WakeDelay, now: opts.Now, log: opts.Log, pending: map[string]*wakeBatch{}}
+	return &App{repo: repo, convs: convs, files: files, waker: waker, spawner: opts.Spawner, threadRoute: opts.ThreadRoute, projects: opts.Projects, wakeDelay: opts.WakeDelay, now: opts.Now, log: opts.Log, pending: map[string]*wakeBatch{}}
 }
 
 // OnChange sets the socket broadcast hook. It is called after every
 // committed mutation; nil is allowed.
 func (a *App) OnChange(fn func(projectID, ticketID string)) { a.onChange = fn }
+
+// OnCommentChange sets the hook a committed comment edit or delete fires
+// instead of OnChange, carrying the targeted change clients patch loaded
+// comment pages from. It runs after the board unlocks, once per mutation;
+// nil is allowed.
+func (a *App) OnCommentChange(fn func(projectID, ticketID string, change CommentChange)) {
+	a.onCommentChange = fn
+}
 
 // UseBoardSearch attaches the meaning index: committed writes re-index or
 // drop their ticket's vector, and List merges meaning hits into searches.
@@ -190,6 +204,12 @@ func (a *App) dropIndex(ctx context.Context, ticketID string) {
 func (a *App) changed(projectID, ticketID string) {
 	if a.onChange != nil {
 		a.onChange(projectID, ticketID)
+	}
+}
+
+func (a *App) commentChanged(projectID, ticketID string, change CommentChange) {
+	if a.onCommentChange != nil {
+		a.onCommentChange(projectID, ticketID, change)
 	}
 }
 
@@ -309,6 +329,15 @@ type CommentView struct {
 	Body      string     `json:"body"`
 	Files     []FileView `json:"files"`
 	CreatedAt time.Time  `json:"createdAt"`
+}
+
+// CommentChange is the targeted board.changed payload one committed comment
+// edit or delete carries: the comment id and whether it was deleted. The
+// frame stays identifiers-only like every board.changed — a client that
+// needs the new body reads the comment itself.
+type CommentChange struct {
+	ID      string `json:"id"`
+	Deleted bool   `json:"deleted"`
 }
 
 // ActivityView is one activity row as callers read it.
@@ -536,6 +565,13 @@ func storedTicketError(err error) error {
 	return err
 }
 
+func storedCommentError(err error) error {
+	if errors.Is(err, entity.ErrTicketCommentNotFound) {
+		return apperror.New(404, "comment not found", err)
+	}
+	return err
+}
+
 // resolveTicket resolves "#12", "12", or a ticket id inside the explicit
 // project. A ticket of another project is indistinguishable from a missing one.
 func (a *App) resolveTicket(ctx context.Context, projectID, ref string) (*aggregate.Ticket, error) {
@@ -544,7 +580,7 @@ func (a *App) resolveTicket(ctx context.Context, projectID, ref string) (*aggreg
 	}
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
-		return nil, apperror.New(400, "ticket ref must be #12, 12, or a ticket id", nil)
+		return nil, apperror.New(400, `ticket ref is required: "#12", "12", or the ticket id`, nil)
 	}
 	var t *aggregate.Ticket
 	var err error
@@ -1116,7 +1152,13 @@ func (a *App) refreshWaiting(ctx context.Context, t *aggregate.Ticket, from, to 
 			a.log.Warn("board: could not record a block flip", "ticket", w.ID(), "err", err)
 			continue
 		}
-		a.queueWake(ctx, w, by, activityLines(w, []entity.TicketActivity{act}, nil))
+		// Closing a blocker is as silent here as on its own ticket: the block
+		// lifts and the timeline says so, and when to pick the waiting ticket
+		// up is the owner's call. Only a reopened blocker is news, and only to
+		// a ticket that is still open.
+		if !toStatus.Terminal() && !w.Status().Terminal() {
+			a.queueWake(ctx, w, by, activityLines(w, []entity.TicketActivity{act}, nil))
+		}
 		changed = append(changed, w.ID())
 	}
 	return changed
@@ -1530,6 +1572,112 @@ func (a *App) Comment(ctx context.Context, projectID string, by valueobject.Boar
 	return commentView(*comment), nil
 }
 
+// ownComment resolves the ticket and loads the comment an owner mutation
+// targets, applying the shared refusals: non-owner actors, archived tickets,
+// and comments the owner did not write all fail before any write. The
+// returned comment is the stored row, seq included.
+func (a *App) ownComment(ctx context.Context, projectID string, by valueobject.BoardActor, ref, commentID string) (*aggregate.Ticket, *entity.TicketComment, error) {
+	if !by.IsOwner() {
+		return nil, nil, apperror.New(403, "only the owner can change their own comments", nil)
+	}
+	t, err := a.resolveTicket(ctx, projectID, ref)
+	if err != nil {
+		return nil, nil, err
+	}
+	if t.Archived() {
+		return nil, nil, apperror.New(409, "restore the ticket before changing comments", nil)
+	}
+	comment, err := a.repo.GetComment(ctx, t.ID(), commentID)
+	if err != nil {
+		return nil, nil, storedCommentError(err)
+	}
+	if !comment.Author().IsOwner() {
+		return nil, nil, apperror.New(403, "only the owner can change their own comments", nil)
+	}
+	return t, comment, nil
+}
+
+// EditComment rewrites an owner comment's body. The write keeps the
+// comment's id, author, attachments, and seq; it emits the targeted
+// comment change and re-indexes the ticket but adds no activity, wake, or
+// ticket touch.
+func (a *App) EditComment(ctx context.Context, projectID string, by valueobject.BoardActor, ref, commentID, body string) (CommentView, error) {
+	a.mu.Lock()
+	committed := false
+	ticketID := ""
+	var change CommentChange
+	defer func() {
+		a.mu.Unlock()
+		if committed {
+			a.commentChanged(projectID, ticketID, change)
+		}
+	}()
+	t, comment, err := a.ownComment(ctx, projectID, by, ref, commentID)
+	if err != nil {
+		return CommentView{}, err
+	}
+	if err := comment.EditBody(body); err != nil {
+		return CommentView{}, ruleError(err)
+	}
+	if err := a.repo.SaveComment(ctx, comment); err != nil {
+		return CommentView{}, storedCommentError(err)
+	}
+	committed = true
+	ticketID = t.ID()
+	change = CommentChange{ID: comment.ID(), Deleted: false}
+	a.reindex(ctx, ticketID)
+	return commentView(*comment), nil
+}
+
+// DeleteComment removes an owner comment and the files it carried. The
+// stored files go only after the row is gone; like EditComment it emits
+// the targeted comment change and re-indexes without activity or wake.
+func (a *App) DeleteComment(ctx context.Context, projectID string, by valueobject.BoardActor, ref, commentID string) error {
+	a.mu.Lock()
+	committed := false
+	ticketID := ""
+	var change CommentChange
+	defer func() {
+		a.mu.Unlock()
+		if committed {
+			a.commentChanged(projectID, ticketID, change)
+		}
+	}()
+	t, comment, err := a.ownComment(ctx, projectID, by, ref, commentID)
+	if err != nil {
+		return err
+	}
+	var fileIDs []string
+	for _, f := range comment.Files() {
+		fileIDs = append(fileIDs, f.ID)
+	}
+	if err := a.repo.DeleteComment(ctx, t.ID(), commentID); err != nil {
+		return storedCommentError(err)
+	}
+	a.deleteFiles(ctx, fileIDs)
+	committed = true
+	ticketID = t.ID()
+	change = CommentChange{ID: comment.ID(), Deleted: true}
+	a.reindex(ctx, ticketID)
+	return nil
+}
+
+// GetComment reads one stored comment inside the resolved ticket. Reads
+// carry no owner restriction and archived tickets still answer — the same
+// visibility the ticket detail page has. A missing or wrong-ticket comment
+// is the shared 404.
+func (a *App) GetComment(ctx context.Context, projectID, ref, commentID string) (CommentView, error) {
+	t, err := a.resolveTicket(ctx, projectID, ref)
+	if err != nil {
+		return CommentView{}, err
+	}
+	comment, err := a.repo.GetComment(ctx, t.ID(), commentID)
+	if err != nil {
+		return CommentView{}, storedCommentError(err)
+	}
+	return commentView(*comment), nil
+}
+
 // checkFiles bounds and types incoming attachments before anything is
 // stored — the rule every attach path (create, attach, comment) shares.
 func checkFiles(in []FileInput) ([]FileInput, error) {
@@ -1718,7 +1866,7 @@ func (a *App) Delete(ctx context.Context, projectID string, by valueobject.Board
 	committed = true
 	ticketID = t.ID()
 	a.dropIndex(ctx, ticketID)
-	a.queueWakeTargets(t, by, []string{deleteLine(t, by)}, watchers)
+	a.queueWakeTargets(ctx, t, by, []string{deleteLine(t, by)}, watchers)
 	return nil
 }
 
@@ -1932,16 +2080,61 @@ func (a *App) queueWake(ctx context.Context, t *aggregate.Ticket, by valueobject
 		a.log.Warn("board: could not read watchers for a wake", "ticket", t.ID(), "err", err)
 		return
 	}
-	a.queueWakeTargets(t, by, lines, watchers)
+	a.queueWakeTargets(ctx, t, by, lines, watchers)
 }
 
-func (a *App) queueWakeTargets(t *aggregate.Ticket, by valueobject.BoardActor, lines []string, watchers []string) {
+func (a *App) queueWakeTargets(ctx context.Context, t *aggregate.Ticket, by valueobject.BoardActor, lines []string, watchers []string) {
 	if a.waker == nil || len(lines) == 0 {
 		return
 	}
 	for _, target := range t.WakeTargets(watchers, by) {
-		a.addWakeEntry(target, t.ID(), t.Ref(), lines)
+		a.addWakeEntry(target, t.ID(), t.Ref(), a.wakeLines(ctx, t, target, lines))
 	}
+}
+
+// wakeLines applies ADR-0021 point 5 to one wake: a ticket whose project
+// keeps model calls on this machine reaches only rooms under the same rule
+// with its content; anywhere else the notice stays and the content goes.
+// State that cannot be read is treated as under the rule — the wake keeps
+// its notice rather than risk the content.
+func (a *App) wakeLines(ctx context.Context, t *aggregate.Ticket, convID string, lines []string) []string {
+	withheld := func(why string, err error) []string {
+		a.log.Warn("board: wake content withheld from a room outside the local-models rule", "thread", convID, "ticket", t.ID(), "why", why, "err", err)
+		return []string{fmt.Sprintf("%s changed — its details stay in a project that uses local models only", t.Ref())}
+	}
+	ticketOn, err := a.projectOn(ctx, t.ProjectID())
+	if err != nil {
+		return withheld("ticket project unreadable", err)
+	}
+	if !ticketOn {
+		return lines
+	}
+	info, err := a.convs.Info(ctx, convID)
+	if err != nil {
+		return withheld("waking room unreadable", err)
+	}
+	roomOn, err := a.projectOn(ctx, info.ProjectID)
+	if err != nil {
+		return withheld("room project unreadable", err)
+	}
+	if !roomOn {
+		return withheld("room outside the rule", nil)
+	}
+	return lines
+}
+
+// projectOn reports whether the project's local-models switch is on. A nil
+// projects dependency means the feature is not wired — no project can be
+// under the rule.
+func (a *App) projectOn(ctx context.Context, projectID string) (bool, error) {
+	if a.projects == nil || projectID == "" {
+		return false, nil
+	}
+	p, err := a.projects.Get(ctx, projectID)
+	if err != nil {
+		return false, err
+	}
+	return p.LocalModelsOnly(), nil
 }
 
 func (a *App) addWakeEntry(convID, ticketID, ref string, lines []string) {
@@ -2047,9 +2240,16 @@ func (a *App) flushWake(convID string, expected *wakeBatch) {
 func activityLines(t *aggregate.Ticket, acts []entity.TicketActivity, comment *entity.TicketComment) []string {
 	blockedState := false
 	for _, act := range acts {
+		// A change that closes the ticket is silent as a whole, whatever else
+		// it touched: done and canceled end the work, so a watching thread has
+		// nothing left to act on. A reopen is news again.
+		if act.Kind == enum.TicketActivityStatus && act.Field == "status" {
+			if to, ok := enum.ParseTicketStatus(act.To); ok && to.Terminal() {
+				return nil
+			}
+		}
 		if act.Kind == enum.TicketActivityBlocked && act.Field == "blocked" {
 			blockedState = true
-			break
 		}
 	}
 	lines := make([]string, 0, len(acts))
@@ -2058,16 +2258,6 @@ func activityLines(t *aggregate.Ticket, acts []entity.TicketActivity, comment *e
 		// one board event, not two lines in a wake.
 		if act.Kind == enum.TicketActivityBlocked && act.Field == "blockedReason" && blockedState {
 			continue
-		}
-		// A transition into a closed status ends the ticket's work: the owner
-		// treats "review → done" and "anything → canceled" as finished, so a
-		// watching thread has nothing left to act on and is not woken for it.
-		// A reopen is news again, and any other field the same patch changed
-		// still wakes on its own line.
-		if act.Kind == enum.TicketActivityStatus && act.Field == "status" {
-			if to, ok := enum.ParseTicketStatus(act.To); ok && to.Terminal() {
-				continue
-			}
 		}
 		lines = append(lines, activityLine(t, act, comment))
 	}
@@ -2118,8 +2308,6 @@ func activityLine(t *aggregate.Ticket, act entity.TicketActivity, comment *entit
 			return base + "added blocker " + act.To
 		case "unblockedBy":
 			return base + "removed blocker " + act.From
-		case "autoUnblocked":
-			return base + "unblocked it — " + act.From + " is done"
 		case "autoBlocked":
 			return base + "blocked it again — " + act.To + " reopened"
 		}

@@ -52,8 +52,10 @@ func encodeRequest(conv *aggregate.Conversation, model entity.Model, stream bool
 	if sp := conv.SystemPrompt(); sp != "" {
 		body.System = sp
 	}
-	for _, m := range conv.ModelReplay() {
-		msgs, err := encodeMessage(m, model, fileRoot)
+	history := conv.ModelReplay()
+	keep := entity.NewestToolImages(history)
+	for _, m := range history {
+		msgs, err := encodeMessage(m, model, fileRoot, keep)
 		if err != nil {
 			return nil, err
 		}
@@ -290,7 +292,7 @@ func contentBlocks(content any) []any {
 // ride inside the next user turn. A call's own output attachments ride
 // inside its tool_result block — this wire carries media there natively,
 // no synthetic user message needed.
-func encodeMessage(m entity.Message, model entity.Model, fileRoot wire.MediaRoot) ([]MessageBody, error) {
+func encodeMessage(m entity.Message, model entity.Model, fileRoot wire.MediaRoot, keep map[string]bool) ([]MessageBody, error) {
 	role := "user"
 	if m.Role() == enum.RoleAssistant {
 		role = "assistant"
@@ -326,9 +328,23 @@ func encodeMessage(m entity.Message, model entity.Model, fileRoot wire.MediaRoot
 		var results []any
 		for _, tc := range origin {
 			content := tc.OutputWithUntrustedTagOrInterrupted()
-			if atts := tc.OutputAttachments(); len(atts) > 0 {
+			// A tool-output image outside the request's newest set emits
+			// no block: its note joins the tool_result text instead.
+			var kept []valueobject.Attachment
+			var notes []string
+			for i, a := range tc.OutputAttachments() {
+				if a.Modality() == enum.ModalityImage && !keep[entity.ToolImageKey(tc.ID(), i)] {
+					notes = append(notes, wire.OlderToolImage(a))
+					continue
+				}
+				kept = append(kept, a)
+			}
+			if len(notes) > 0 {
+				content += "\n" + strings.Join(notes, "\n")
+			}
+			if len(kept) > 0 {
 				parts := []any{ContentBlock{Type: "text", Text: content}}
-				for _, a := range atts {
+				for _, a := range kept {
 					parts = append(parts, attachmentBlocks(a, model, fileRoot)...)
 				}
 				results = append(results, ContentBlock{Type: "tool_result", ToolUseID: tc.ID(), Content: parts})

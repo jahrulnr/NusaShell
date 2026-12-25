@@ -5,11 +5,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 )
 
 func provider(t *testing.T, endpoint string) *aggregate.Provider {
@@ -37,9 +39,10 @@ func TestURL(t *testing.T) {
 
 // A pre-signed link on another host must not receive the provider key.
 func TestDownloadKeepsKeyOnProviderHost(t *testing.T) {
-	var auth string
+	var auth, ua string
 	foreign := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		auth = r.Header.Get("Authorization")
+		ua = r.Header.Get("User-Agent")
 		_, _ = w.Write([]byte("data"))
 	}))
 	defer foreign.Close()
@@ -52,6 +55,22 @@ func TestDownloadKeepsKeyOnProviderHost(t *testing.T) {
 	}
 	if auth != "" {
 		t.Fatalf("foreign host received %q", auth)
+	}
+	if ua != wire.UserAgent() {
+		t.Fatalf("foreign host User-Agent = %q, want %q", ua, wire.UserAgent())
+	}
+	// A link on the provider's own host goes through Do: the key rides and
+	// the User-Agent is the same.
+	auth = ""
+	if _, err := c.Download(context.Background(), p, "secret", enum.APIOpenAI,
+		strings.Replace(foreign.URL, "127.0.0.1", "localhost", 1)+"/y", 1<<10); err != nil {
+		t.Fatalf("same-host download: %v", err)
+	}
+	if auth != "Bearer secret" {
+		t.Fatalf("provider host auth = %q, want the key", auth)
+	}
+	if ua != wire.UserAgent() {
+		t.Fatalf("provider host User-Agent = %q, want %q", ua, wire.UserAgent())
 	}
 	if _, err := c.Download(context.Background(), p, "secret", enum.APIOpenAI, foreign.URL+"/x", 2); err == nil {
 		t.Fatal("download past the limit accepted")
@@ -76,5 +95,34 @@ func TestEnvelopeErrorAndMediaType(t *testing.T) {
 	}
 	if got := MediaType("application/octet-stream", []byte("\x89PNG\r\n\x1a\n")); got != "image/png" {
 		t.Fatalf("png sniffed as %s", got)
+	}
+}
+
+// The media client builds its default transport without a Proxy, so a
+// loopback provider is never sent through HTTP_PROXY/HTTPS_PROXY — the
+// same guarantee the text client gives the local-models-only rule
+// (ADR-0021).
+func TestClientIgnoresEnvironmentProxy(t *testing.T) {
+	var hits int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		atomic.AddInt32(&hits, 1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer server.Close()
+
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+	t.Setenv("NO_PROXY", "")
+
+	p := provider(t, server.URL)
+	res, err := New(Options{}).Do(context.Background(), p, "secret", Request{
+		Method: http.MethodGet, Path: "/v1/ping", Log: "proxy-test",
+	})
+	if err != nil {
+		t.Fatalf("loopback media call through dead proxy env: %v", err)
+	}
+	if res.Status != http.StatusOK || atomic.LoadInt32(&hits) != 1 {
+		t.Fatalf("status %d hits %d", res.Status, hits)
 	}
 }

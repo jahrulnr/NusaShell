@@ -75,6 +75,9 @@ func TestUnaryRoundtrip(t *testing.T) {
 		if r.Header.Get("Authorization") != "Bearer sk-test" {
 			t.Error("missing bearer auth")
 		}
+		if got := r.Header.Get("User-Agent"); got != wire.UserAgent() {
+			t.Errorf("User-Agent = %q, want %q", got, wire.UserAgent())
+		}
 		captured = decodeReq(t, r)
 		w.Header().Set("x-request-id", "req-1")
 		json.NewEncoder(w).Encode(map[string]any{
@@ -708,6 +711,101 @@ func TestToolOutputMediaInsideFunctionCallOutput(t *testing.T) {
 	}
 }
 
+// Only the two newest tool-output images ride a request: an older one is
+// replaced by a note naming its saved copy, and an owner-uploaded image in
+// a user message is never touched by the cap.
+func TestOnlyTheTwoNewestToolImagesRide(t *testing.T) {
+	img, readErr := os.ReadFile("../../../../../test/media/image.png")
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	root := t.TempDir()
+	write := func(name string) string {
+		p := filepath.Join(root, name)
+		if err := os.WriteFile(p, img, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	shot1, shot2, shot3, upload := write("shot1.png"), write("shot2.png"), write("shot3.png"), write("upload.png")
+
+	var captured map[string]any
+	svc, prov, _ := newService(t, false, func(w http.ResponseWriter, r *http.Request) {
+		captured = decodeReq(t, r)
+		json.NewEncoder(w).Encode(map[string]any{
+			"id": "r", "status": "completed",
+			"output": []any{map[string]any{"type": "message", "role": "assistant",
+				"content": []any{map[string]any{"type": "output_text", "text": "ok"}}}},
+		})
+	})
+	svc.fileRoot = root
+
+	conv := newConv(t)
+	um, _ := entity.NewMessage(enum.RoleUser, "look")
+	upl, _ := valueobject.NewAttachment("file://"+upload, "image/png")
+	upl.SetName("upload.png")
+	um.AddAttachment(upl)
+	conv.Append(um)
+	for _, spec := range []struct{ call, path, name string }{
+		{"call_1", shot1, "shot1.png"}, {"call_2", shot2, "shot2.png"}, {"call_3", shot3, "shot3.png"},
+	} {
+		m, _ := entity.NewMessage(enum.RoleAssistant, "")
+		tc, _ := entity.NewToolCall(spec.call, "read_media", `{}`, enum.TooltypeOrigin)
+		m.AddToolCall(tc)
+		m.SetToolOutput(spec.call, "loaded "+spec.call)
+		a, _ := valueobject.NewAttachment("file://"+spec.path, "image/png")
+		a.SetName(spec.name)
+		m.SetToolOutputAttachments(spec.call, []valueobject.Attachment{a})
+		conv.Append(m)
+	}
+
+	model, _ := entity.NewModel("gpt-x")
+	model.SetInputModalities([]enum.Modality{enum.ModalityText, enum.ModalityImage})
+	if err := svc.Send(context.Background(), conv, prov, "sk-test", "", model, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	items, _ := captured["input"].([]any)
+	fcos := map[string]any{}
+	userImage := false
+	for _, raw := range items {
+		it, _ := raw.(map[string]any)
+		switch it["type"] {
+		case "function_call_output":
+			fcos[it["call_id"].(string)] = it["output"]
+		case "message":
+			if it["role"] != "user" {
+				continue
+			}
+			content, _ := it["content"].([]any)
+			for _, rp := range content {
+				if p, _ := rp.(map[string]any); p["type"] == "input_image" {
+					userImage = true
+				}
+			}
+		}
+	}
+	oldest, _ := fcos["call_1"].(string)
+	if !strings.Contains(oldest, "(older tool image omitted — only the 2 newest tool images are sent") ||
+		!strings.Contains(oldest, `saved at "`+shot1+`"`) {
+		t.Fatalf("oldest tool output must carry the note naming its saved copy: %q", oldest)
+	}
+	toolImages := 0
+	for _, id := range []string{"call_2", "call_3"} {
+		raw, _ := json.Marshal(fcos[id])
+		toolImages += strings.Count(string(raw), `"input_image"`)
+		if !strings.Contains(string(raw), `"input_image"`) {
+			t.Fatalf("%s lost its image: %s", id, raw)
+		}
+	}
+	if toolImages != entity.ToolImagesOnWire {
+		t.Fatalf("want %d tool-output image parts, got %d", entity.ToolImagesOnWire, toolImages)
+	}
+	if !userImage {
+		t.Fatal("owner-uploaded image must still encode as an image part")
+	}
+}
+
 func TestAudioAttachmentOmitted(t *testing.T) {
 	var captured map[string]any
 	svc, prov, _ := newService(t, false, func(w http.ResponseWriter, r *http.Request) {
@@ -735,7 +833,7 @@ func TestAudioAttachmentOmitted(t *testing.T) {
 	}
 }
 
-func TestEffortClampAndEscapeHatch(t *testing.T) {
+func TestEffortAndEscapeHatch(t *testing.T) {
 	var captured map[string]any
 	svc, prov, _ := newService(t, false, func(w http.ResponseWriter, r *http.Request) {
 		captured = decodeReq(t, r)
@@ -749,13 +847,13 @@ func TestEffortClampAndEscapeHatch(t *testing.T) {
 	m, _ := entity.NewMessage(enum.RoleUser, "hi")
 	conv.Append(m)
 	model, _ := entity.NewModel("gpt-x")
-	model.SetEffort(enum.EffortXHigh) // no wire equivalent → clamp high
+	model.SetEffort(enum.EffortXHigh) // sent as chosen — xhigh is a real wire value
 	model.SetOptionalContent("responses.service_tier", `"flex"`)
 	if err := svc.Send(context.Background(), conv, prov, "sk-test", "", model, nil); err != nil {
 		t.Fatal(err)
 	}
 	reasoning, _ := captured["reasoning"].(map[string]any)
-	if reasoning["effort"] != "high" {
+	if reasoning["effort"] != "xhigh" {
 		t.Fatalf("effort: %+v", reasoning)
 	}
 	// Effort implies a reasoning model — the summary opt-in rides with it
@@ -765,6 +863,33 @@ func TestEffortClampAndEscapeHatch(t *testing.T) {
 	}
 	if captured["service_tier"] != "flex" {
 		t.Fatalf("escape hatch: %+v", captured["service_tier"])
+	}
+}
+
+// Effort reaches the wire as chosen — xhigh and max are real values on
+// this surface, not clamps to high.
+func TestEffortIsSentAsChosen(t *testing.T) {
+	for _, tc := range []struct {
+		effort enum.Effort
+		want   string
+	}{
+		{enum.EffortXHigh, "xhigh"},
+		{enum.EffortMax, "max"},
+		{enum.EffortHigh, "high"},
+		{enum.EffortMinimal, "minimal"},
+	} {
+		t.Run(tc.effort.String(), func(t *testing.T) {
+			conv, _ := aggregate.NewConversation("c")
+			model, _ := entity.NewModel("m")
+			model.SetEffort(tc.effort)
+			body, err := encodeRequest(conv, model, false, wire.MediaRoot{}, "https://example.test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if body.Reasoning == nil || body.Reasoning.Effort != tc.want {
+				t.Fatalf("reasoning = %+v, want effort %q", body.Reasoning, tc.want)
+			}
+		})
 	}
 }
 
@@ -1113,7 +1238,7 @@ func TestOmittedAttachmentPlaceholderNamesFileAndReader(t *testing.T) {
 			}
 			att.SetName(tc.fileName)
 			msg.AddAttachment(att)
-			items, err := encodeMessage(msg, model, wire.MediaRoot{Readers: tc.readers})
+			items, err := encodeMessage(msg, model, wire.MediaRoot{Readers: tc.readers}, entity.NewestToolImages([]entity.Message{msg}))
 			if err != nil {
 				t.Fatal(err)
 			}

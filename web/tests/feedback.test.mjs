@@ -207,3 +207,20 @@ test('a failed save keeps the popup open with the error line and the saved ratin
   assert.equal(isDisabled(popupButton('Send')), false, 'Send is usable again after the failure');
   render(null, host);
 });
+
+// The reply footer reveals nothing on hover: both thumbs stay visible,
+// rated or not — no opacity-0 anywhere in the pair.
+test('the rating thumbs carry no hover-hidden opacity class', () => {
+  ratingApi();
+  mount();
+  const assertVisible = () => {
+    for (const el of [host.querySelector('div'), thumb(host, 'Good answer'), thumb(host, 'Bad answer')]) {
+      assert.ok(el, 'thumb pair rendered');
+      assert.equal(el.getAttribute('class').includes('opacity-0'), false, el.getAttribute('class'));
+    }
+  };
+  assertVisible();
+  msg.feedback = { verdict: 'like', reason: '', updatedAt: 1 };
+  rerender();
+  assertVisible();
+});

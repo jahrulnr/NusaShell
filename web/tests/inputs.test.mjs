@@ -200,7 +200,7 @@ test('a recall answered 409 says the message already started and refetches', asy
   assert.ok(inputLists().length > before, 'the list refetches after the refusal');
 });
 
-test('Edit recalls, then restores text, references, chips, recording — and says what is missing', async () => {
+test('Edit recalls, then restores text, references, chips — and says what is missing', async () => {
   mockApi({
     'POST /api/conversations/c_tray/inputs/in_1/recall': 204,
     'GET /api/conversations/c_tray/inputs': { data: [] },
@@ -216,7 +216,6 @@ test('Edit recalls, then restores text, references, chips, recording — and say
       references: [{ kind: 'file', id: 'f_1', label: 'spec.txt', start: 5, end: 13 }],
       attachments: [{ id: 'u_1', name: 'a.txt', mediaType: 'text/plain', size: 4 }],
       notes: [{ text: '[1] fix this — Save', screenshot: { id: 'u_2', name: 'element-1.png', mediaType: 'image/png', size: 9 } }],
-      recording: { id: 'rec_1', status: 'done', summary: 's' },
       missing: ['gone.png'],
     },
   })];
@@ -229,7 +228,6 @@ test('Edit recalls, then restores text, references, chips, recording — and say
   assert.deepEqual([ref.start, ref.end], [5, 13]);
   assert.deepEqual(r.files.map((f) => f.id), ['u_1', 'u_2'], 'attachment and screenshot are file chips');
   assert.equal(r.files[0].name, 'a.txt');
-  assert.equal(r.recording?.id, 'rec_1');
   assert.equal(state.toasts.at(-1)?.message, "Some parts couldn't be restored: gone.png");
 });
 
@@ -237,7 +235,7 @@ test('Edit recalls, then restores text, references, chips, recording — and say
 
 test('the banner names the held count and the rule that parked them', async () => {
   const held = (id, reason) => item({ inputId: id, status: 'held', text: 'held ' + id, holdReason: reason });
-  for (const [reason, line] of [['failed', 'Held because the last turn failed or was stopped.'], ['aged', 'Held because it waited more than 12 hours.']]) {
+  for (const [reason, line] of [['failed', 'Held because the last turn failed, was stopped, or could not start.'], ['aged', 'Held because it waited more than 12 hours.']]) {
     const r = chat.room('c_banner_' + reason);
     r.id = r.key;
     r.inputItems = [held('in_1', reason)];
@@ -367,4 +365,32 @@ test('a conversation.queued frame carrying inputs refetches the open room\'s lis
   await sleep(40);
   assert.ok(inputLists().length > listsBefore, 'the frame refetched the list');
   assert.equal(r.inputItems[0]?.inputId, 'in_srv');
+});
+
+test('a read answered after the queue drained does not bring the retired row back', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  serveThread('c_1', { messages: [{ id: 'm1', role: 'user', content: 'first' }] }, {
+    'GET /api/conversations/c_1/inputs': async () => {
+      const answer = { data: [item({ inputId: 'in_late', text: 'retired words' })] };
+      await gate;
+      return answer;
+    },
+  });
+  chat.navigate('#/c/c_1');
+  await sleep(60);
+  const r = state.rooms.c_1;
+  ws.serve({ type: 'conversation.queued', conversationId: 'c_1', payload: { waiting: 1, inputs: { waiting: 1 } } });
+  await sleep(10);
+  ws.serve({ type: 'conversation.queued', conversationId: 'c_1', payload: { waiting: 0, inputs: { waiting: 0 } } });
+  await sleep(10);
+  release();
+  await sleep(40);
+  const host = mount(html`<${Tray} room=${r} />`);
+  try {
+    assert.equal(host.textContent.includes('retired words'), false, 'the drained message is not queued again');
+  } finally {
+    render(null, host);
+    host.remove();
+  }
 });

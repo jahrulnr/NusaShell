@@ -283,7 +283,7 @@ func newGuardE2E(t *testing.T, decide func(checkpoint, subject string) stubAnswe
 
 	guardAudit := repoguard.New(db)
 	guardApp := appguard.New(guardAudit, providers,
-		coredecision.New(coremedia.New(coremedia.Options{})), nil, testCredentials{},
+		coredecision.New(coremedia.New(coremedia.Options{})), nil, testCredentials{}, nil,
 		func() (string, string) { return "gw1", "decide-1" }, nil)
 
 	contact, err := aggregate.NewContact("ct_ana", "Ana", valueobject.ContactPolicyTrusted,

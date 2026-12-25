@@ -8,6 +8,7 @@ import (
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 // fakeModel answers a fixed reply and keeps what it was asked.
@@ -31,6 +32,9 @@ func msg(t *testing.T, role enum.Role, id, text string) entity.Message {
 		t.Fatal(err)
 	}
 	m.SetID(id)
+	if role == enum.RoleUser {
+		m.SetOrigin(enum.TurnOriginWeb)
+	}
 	return m
 }
 
@@ -114,6 +118,24 @@ func TestConsolidateTargetsByScope(t *testing.T) {
 	}
 }
 
+// Consolidation reaches memory through the same scope gates as the memory
+// tools: a project-scope suggestion is skipped while that project's memory
+// gate is off, and stored once the owner turns it back on.
+func TestConsolidateSkipsDisabledProjectScope(t *testing.T) {
+	gates := map[string][2]bool{"p_1": {true, false}}
+	app, _, _ := setupWithProjects(t, nil, testProjects{gates: gates})
+	model := &fakeModel{reply: ops(`{"op":"add","type":"project","scope":"project","name":"deploy-day","description":"Owner deploys on Fridays","body":"Fridays, never Mondays.","evidence":"I always deploy on Fridays"}`)}
+	app.UseGenerator(model.generate)
+	ctx := context.Background()
+	if n, err := app.Consolidate(ctx, "c_proj", sealed(t)); err != nil || n != 0 {
+		t.Fatalf("disabled project scope stored suggestions: %d, %v", n, err)
+	}
+	gates["p_1"] = [2]bool{true, true}
+	if n, err := app.Consolidate(ctx, "c_proj", sealed(t)); err != nil || n != 1 {
+		t.Fatalf("re-enabled project scope stored %d, %v", n, err)
+	}
+}
+
 func TestConsolidateRefusesCredentialsAndRedactsInput(t *testing.T) {
 	app, _, _ := setup(t, nil)
 	key := "sk-proj-" + strings.Repeat("a1B2", 10)
@@ -179,6 +201,72 @@ func TestConsolidateBoundsItsWork(t *testing.T) {
 	}
 	if !strings.Contains(model.input, "[owner #m_1]") {
 		t.Fatal("the newest owner words were dropped for context")
+	}
+}
+
+func TestAcceptAddDoesNotWaitForEmbeddingAndDecidesOnce(t *testing.T) {
+	emb := &failingEmbedder{}
+	app, _, _ := setup(t, emb)
+	ctx := context.Background()
+	model := &fakeModel{reply: ops(addDeploy)}
+	app.UseGenerator(model.generate)
+	if _, err := app.Consolidate(ctx, "c_web", sealed(t)); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := app.Proposals(ctx, "pending", 0, 10)
+	if err != nil || len(pending.Items) != 1 {
+		t.Fatalf("pending proposals = %+v, %v", pending, err)
+	}
+	emb.calls = 0
+
+	accepted, err := app.DecideProposal(ctx, pending.Items[0].ID, "accept", nil)
+	if err != nil || accepted.Status != "accepted" || accepted.AcceptedID == "" {
+		t.Fatalf("accept = %+v, %v", accepted, err)
+	}
+	if emb.calls != 0 {
+		t.Fatalf("accept called embedder %d times, want 0", emb.calls)
+	}
+	memories, _, err := app.List(ctx, Filter{})
+	if err != nil || len(memories) != 1 || memories[0].Name != "deploy-day" || memories[0].ID != accepted.AcceptedID {
+		t.Fatalf("accepted memory = %+v, %v", memories, err)
+	}
+	decided, err := app.Proposals(ctx, "decided", 0, 10)
+	if err != nil || len(decided.Items) != 1 || decided.Items[0].Status != "accepted" || decided.Items[0].AcceptedID != memories[0].ID {
+		t.Fatalf("decided proposal = %+v, %v", decided, err)
+	}
+	if _, err := app.DecideProposal(ctx, pending.Items[0].ID, "accept", nil); code(err) != 409 || err.Error() != "this suggestion was already decided" {
+		t.Fatalf("second accept = %v", err)
+	}
+}
+
+func TestAcceptUpdateDoesNotWaitForEmbedding(t *testing.T) {
+	emb := &failingEmbedder{}
+	app, _, _ := setup(t, emb)
+	ctx := context.Background()
+	if _, err := app.Save(ctx, "c_web", SaveInput{Name: "deploy-day", Type: "user", Description: "Owner deploys Mondays", Body: "Mondays."}); err != nil {
+		t.Fatal(err)
+	}
+	emb.calls = 0
+	model := &fakeModel{reply: ops(`{"op":"update","type":"user","scope":"global","name":"deploy-day","description":"Owner deploys Fridays","body":"Fridays.","evidence":"I always deploy on Fridays"}`)}
+	app.UseGenerator(model.generate)
+	if _, err := app.Consolidate(ctx, "c_web", sealed(t)); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := app.Proposals(ctx, "pending", 0, 10)
+	if err != nil || len(pending.Items) != 1 {
+		t.Fatalf("pending proposals = %+v, %v", pending, err)
+	}
+	emb.calls = 0
+	accepted, err := app.DecideProposal(ctx, pending.Items[0].ID, "accept", nil)
+	if err != nil || accepted.Status != "accepted" || accepted.AcceptedID == "" {
+		t.Fatalf("accept update = %+v, %v", accepted, err)
+	}
+	if emb.calls != 0 {
+		t.Fatalf("accept called embedder %d times, want 0", emb.calls)
+	}
+	memories, _, err := app.List(ctx, Filter{})
+	if err != nil || len(memories) != 1 || memories[0].Body != "Fridays." || memories[0].ID != accepted.AcceptedID {
+		t.Fatalf("updated memory = %+v, %v", memories, err)
 	}
 }
 
@@ -275,4 +363,62 @@ func TestConsolidateSkipsHarnessLines(t *testing.T) {
 	if !strings.Contains(model.input, "[owner #m_1]") {
 		t.Fatalf("owner line missing from consolidation input:\n%s", model.input)
 	}
+}
+
+// Only the owner's own chat is evidence: a contact, a group, an automation
+// prompt, or a line of unknown origin rides as context, and a suggestion
+// quoting one is refused.
+func TestConsolidateTakesNoEvidenceFromOthers(t *testing.T) {
+	const quote = "I always deploy on Fridays"
+	actor := func(group bool) *valueobject.ChannelActor {
+		return &valueobject.ChannelActor{ChatID: "62811", Group: group}
+	}
+	for _, c := range []struct {
+		name   string
+		origin enum.TurnOriginKind
+		chat   *valueobject.ChatSource
+		stored int
+	}{
+		{"owner on the web", enum.TurnOriginWeb, nil, 1},
+		{"owner in a private chat", enum.TurnOriginChannel, &valueobject.ChatSource{Channel: "whatsapp", Owner: true, Actor: actor(false)}, 1},
+		{"owner in a group", enum.TurnOriginChannel, &valueobject.ChatSource{Channel: "whatsapp", Owner: true, Actor: actor(true)}, 0},
+		{"contact", enum.TurnOriginChannel, &valueobject.ChatSource{Channel: "whatsapp", Actor: actor(false)}, 0},
+		{"automation", enum.TurnOriginAutomation, nil, 0},
+		{"board spawn", enum.TurnOriginBoard, nil, 0},
+		{"unknown origin", "", nil, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			model := &fakeModel{reply: ops(addDeploy)}
+			app, _, _ := setup(t, nil)
+			app.UseGenerator(model.generate)
+			line := msg(t, enum.RoleUser, "m_9", quote)
+			line.SetOrigin(c.origin)
+			if c.chat != nil {
+				line.SetChat(*c.chat)
+			}
+			// An owner line beside it keeps the pass running.
+			own := msg(t, enum.RoleUser, "m_8", "ok thanks")
+			n, err := app.Consolidate(t.Context(), "c_web", []entity.Message{line, own})
+			if err != nil || n != c.stored {
+				t.Fatalf("stored %d, %v; want %d", n, err, c.stored)
+			}
+			want := "[other] " + quote
+			if c.stored == 1 {
+				want = "[owner #m_9] " + quote
+			}
+			if !strings.Contains(model.input, want) {
+				t.Fatalf("the model read %q, want a line %q", model.input, want)
+			}
+		})
+	}
+	t.Run("nothing from the owner asks nothing", func(t *testing.T) {
+		model := &fakeModel{reply: ops(addDeploy)}
+		app, _, _ := setup(t, nil)
+		app.UseGenerator(model.generate)
+		line := msg(t, enum.RoleUser, "m_9", quote)
+		line.SetOrigin(enum.TurnOriginAutomation)
+		if n, err := app.Consolidate(t.Context(), "c_web", []entity.Message{line}); err != nil || n != 0 || model.calls != 0 {
+			t.Fatalf("stored %d after %d calls, %v; want none", n, model.calls, err)
+		}
+	})
 }

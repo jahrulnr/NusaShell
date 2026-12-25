@@ -21,10 +21,17 @@ An agent reports its available models and session options through ACP. Sign-in a
 
 When the agent asks permission to perform an action, its request appears in the conversation. Review the action and approve or reject it there. The agent's configured approval policy is managed in **Settings → Providers → ACP agents**.
 
+## Update an agent
+
+Open the agent in **Settings → Providers → ACP agents**. The **Updates** section checks for a new version. When there is one, **Update** installs it: NusaShell waits until the agent has finished its work, and your next message starts the new version. The download can take several minutes; you can close the window while it runs. Nothing is installed until you press **Update**.
+
+This works on Linux and macOS (not yet tested on a real Mac) for the Claude and Codex ACP adapters installed with `npm install -g`, and for Cursor, Devin, OpenCode, and Antigravity installed with their own installer. Those four update themselves, so NusaShell can't say beforehand whether a newer version exists: press **Update**, and the section shows **Updated** or **Up to date**. For other agents the section shows the installed version when it can read it, and you update them with their own command. If you point the Claude or Codex adapter at your own program with `CLAUDE_CODE_EXECUTABLE` or `CODEX_PATH`, only the adapter is updated.
+
 ## Troubleshooting
 
 - **Agent not detected:** confirm the command works in a terminal opened as the same user that runs NusaShell. A background service may have a different `PATH` from your interactive shell.
 - **Agent needs sign-in:** run that agent's own login command locally, then retry its model list in NusaShell.
 - **No model appears:** check the agent's CLI configuration and its ACP support.
+- **An update keeps waiting:** the agent still has a running turn, background task, or terminal. Let it finish, or stop it with **Restart** on the agent's page.
 
 Next: [choose between models and agents](connect-a-model.md#choose-a-model), [pair an agent with a model in a fusion](fusions.md), or give a conversation a [project and working folders](projects-and-folders.md).

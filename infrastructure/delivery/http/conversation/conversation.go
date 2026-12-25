@@ -55,7 +55,7 @@ type Writer interface {
 	// opens a fresh one. A lead without one is already reset.
 	ResetSidekick(ctx context.Context, leadID string) error
 	// DeleteAll removes every conversation and purges the artifacts only
-	// threads own (uploads, picks, recordings, views); it answers with
+	// threads own (uploads, picks, views); it answers with
 	// the deleted count, or a partial count plus error.
 	DeleteAll(ctx context.Context) (int, error)
 }
@@ -77,9 +77,11 @@ type LiveTurn interface {
 // TurnLiveness reports whether work is executing in a room right now. It is not
 // the same fact as LiveTurn: that names a turn a client can watch and stop, this
 // one says the room is busy at all — a fold or a fork is work with no stream.
-// Nil leaves the field off the projection.
+// Compacting names the one fold the room is in, the same signal every fold
+// path sets. Nil leaves the fields off the projection.
 type TurnLiveness interface {
 	TurnActive(convID string) bool
+	Compacting(convID string) bool
 }
 
 // QueueDepth reports how many jobs wait behind a room's running turn —
@@ -113,13 +115,12 @@ type InputSurface interface {
 	ResumeAcceptedInput(ctx context.Context, convID, inputID string) error
 	QueueInput(ctx context.Context, convID, providerID, modelID, text string, attachments []valueobject.Attachment, opts appjob.SendOptions, inputID string) (int, bool, error)
 	// InputRestore resolves a stored document's draft-restorable fields —
-	// live upload refs, annotation notes, the recording, and what is
+	// live upload refs, annotation notes, and what is
 	// missing. The list item carries it so a recalled input returns to
 	// the draft as it was sent.
 	InputRestore(ctx context.Context, convID string, doc appjob.InputDoc) (*appconversation.StoredInput, error)
 	Uploaded(ctx context.Context, ids []string) ([]valueobject.Attachment, error)
 	Annotated(ctx context.Context, convID string, in []appconversation.AnnotationInput) ([]valueobject.Annotation, []valueobject.Attachment, error)
-	Recorded(ctx context.Context, convID, id string) (*valueobject.RecordingRef, error)
 }
 
 // Deps wires the use cases; Reads and Writes are optional — nil leaves
@@ -155,6 +156,10 @@ type Deps struct {
 	// Commands serves the slash-command catalog and runs one native
 	// command; nil leaves both routes unregistered.
 	Commands CommandSurface
+	// Hello asks one connected model or agent for its first words — the
+	// wizard's proof the pick really answers; nil leaves the route
+	// unregistered.
+	Hello HelloSurface
 	// Workspace serves reference search and the folders a room works
 	// in; nil leaves its routes unregistered.
 	Workspace WorkspaceSurface
@@ -184,7 +189,7 @@ func Register(api *gin.RouterGroup, d Deps) {
 	if jobs == nil {
 		jobs = context.Background()
 	}
-	s := &server{reads: d.Reads, writes: d.Writes, jobs: jobs, live: d.LiveTurns, queue: d.Queue, turns: d.Turns, continuing: d.Continuing, inputs: d.Inputs, clearActivity: d.ActivityClearer, commands: d.Commands, agent: d.Agent, approvals: d.Approvals, elicitations: d.Elicitations}
+	s := &server{reads: d.Reads, writes: d.Writes, jobs: jobs, live: d.LiveTurns, queue: d.Queue, turns: d.Turns, continuing: d.Continuing, inputs: d.Inputs, clearActivity: d.ActivityClearer, commands: d.Commands, hello: d.Hello, agent: d.Agent, approvals: d.Approvals, elicitations: d.Elicitations}
 	if d.Approvals != nil {
 		a := &approvals{svc: d.Approvals}
 		api.GET("/conversations/:id/approvals", a.list)
@@ -205,6 +210,9 @@ func Register(api *gin.RouterGroup, d Deps) {
 		if d.Reads != nil {
 			api.POST("/conversations/:id/commands", s.runCommand)
 		}
+	}
+	if d.Hello != nil {
+		api.POST("/hello", s.sayHello)
 	}
 	if d.Workspace != nil {
 		registerWorkspace(api, d.Workspace)
@@ -247,6 +255,7 @@ type server struct {
 	reads         Reader
 	writes        Writer
 	commands      CommandSurface
+	hello         HelloSurface
 	agent         AgentSurface
 	live          LiveTurn
 	queue         QueueDepth

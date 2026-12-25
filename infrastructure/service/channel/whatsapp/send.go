@@ -147,14 +147,13 @@ func (c *Channel) SendJSON(ctx context.Context, raw json.RawMessage) (json.RawMe
 			return nil, bad("text needs text")
 		}
 		body := markup.Render(text, markup.WhatsApp)
-		msg = &waE2E.Message{Conversation: &body}
+		msg = c.textMessage(ctx, c.lookup(), jid, body)
 	case "reply":
 		if text == "" || req.MessageID == "" || req.SenderID == "" {
 			return nil, bad("reply needs text, messageId, and senderId")
 		}
 		body := markup.Render(text, markup.WhatsApp)
-		msg = &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: &body, ContextInfo: &waE2E.ContextInfo{
-			StanzaID: new(req.MessageID), Participant: new(req.SenderID), QuotedMessage: &waE2E.Message{Conversation: new(req.QuotedText)}}}}
+		msg = c.quotedTextMessage(ctx, c.lookup(), jid, body, req.MessageID, req.SenderID, req.QuotedText)
 	case "edit":
 		if text == "" || req.MessageID == "" {
 			return nil, bad("edit needs messageId and text")

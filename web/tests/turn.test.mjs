@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { newTurn, applyFrame, snapshotSegments, historyItems, liveHistory, liveSegments, joinText, group, thoughtRuns, foldGhosts, isGhostTool, toolSummary, toolFailed, closeStatus, toolEnding, userLayout, formatDuration, toolClock, provenance, chatOrigin, handoffTitle, relayName, turnEnds, toolRoom, shortHandle, reminderBody, reminderBodies } from '../lib/turn.js';
+import { newTurn, applyFrame, snapshotSegments, historyItems, liveHistory, liveSegments, joinText, group, thoughtRuns, foldGhosts, isGhostTool, toolSummary, toolFailed, closeStatus, toolEnding, userLayout, formatDuration, toolClock, provenance, chatOrigin, handoffTitle, relayName, turnEnds, turnEndDetails, replyPace, toolRoom, shortHandle, reminderBody, reminderBodies } from '../lib/turn.js';
 
 const turn = () => newTurn({ turnId: 't1', requestId: 'r1', conversationId: 'c1', kind: 'send' });
 const frame = (type, payload, seq) => ({ type, payload, seq });
@@ -173,6 +173,8 @@ test('toolSummary names the action and its subject', () => {
   assert.deepEqual(toolSummary('read_file', '{"path":"a.go"}'), { verb: 'Read', detail: 'a.go' });
   assert.deepEqual(toolSummary('web_search', '{"query":"x"}'), { verb: 'Searched web', detail: 'x' });
   assert.deepEqual(toolSummary('web_search_media', '{"query":"cats"}'), { verb: 'Searched media', detail: 'cats' });
+  assert.deepEqual(toolSummary('web_search_products', '{"query":"kbd"}'), { verb: 'Searched products', detail: 'kbd' });
+  assert.deepEqual(toolSummary('web_search_places', '{"query":"coffee bandung"}'), { verb: 'Searched places', detail: 'coffee bandung' });
   // Input still streaming is not JSON yet.
   assert.deepEqual(toolSummary('exec', '{"comm'), { verb: 'Ran', detail: '' });
   assert.deepEqual(toolSummary('custom_tool', '{"thing":"v"}'), { verb: 'custom_tool', detail: 'v' });
@@ -264,8 +266,8 @@ test('an assistant message with only content and tool calls still reads in order
 
 test('group folds consecutive work into one activity item', () => {
   const out = group([
-    { id: 'a', kind: 'text' }, { id: 'b', kind: 'reasoning' }, { id: 'c', kind: 'tool' },
-    { id: 'd', kind: 'text' }, { id: 'e', kind: 'tool' },
+    { id: 'a', kind: 'text', text: 'Checking.' }, { id: 'b', kind: 'reasoning' }, { id: 'c', kind: 'tool' },
+    { id: 'd', kind: 'text', text: 'Done.' }, { id: 'e', kind: 'tool' },
   ]);
   assert.deepEqual(out.map((i) => i.kind), ['text', 'activity', 'text', 'activity']);
   assert.equal(out[1].items.length, 2);
@@ -1216,4 +1218,43 @@ test('steer frames and snapshots keep handoff and chat provenance', () => {
   const s = turn();
   snapshotSegments(s, [{ kind: 'steer', inputId: 'i1', text: 'brief', final: true, userType: 'relay', handoff: { kind: 'next' } }]);
   assert.deepEqual(s.segments[0].handoff, { kind: 'next' });
+});
+
+// The reply footer's pace line: duration always, speed only when the
+// server's token estimate makes one — and the "~" marks it an estimate.
+test('replyPace formats duration and estimated speed', () => {
+  assert.equal(replyPace({ durationMs: 42000, answerTokens: 840 }), '42s · ~20 tok/s');
+  assert.equal(replyPace({ durationMs: 42000, answerTokens: 0 }), '42s');
+  assert.equal(replyPace(null), '');
+  assert.equal(replyPace({ durationMs: 0, answerTokens: 10 }), '');
+});
+
+// turnEndDetails hands the footer the stored reply's author and turn
+// stats alongside its Markdown, source, and rating — reset between turns.
+test('turnEndDetails carries author and stats of the last sourced text', () => {
+  const author = { providerId: 'openrouter', modelId: 'claude-sonnet-4.6' };
+  const stats = { durationMs: 42000, answerTokens: 840 };
+  const items = group(joinText(historyItems([
+    { id: 'u1', role: 'user', content: 'go' },
+    { id: 'm1', role: 'assistant', content: 'first', author, turnStats: stats },
+    { id: 'm2', role: 'assistant', content: 'the reply', author, turnStats: stats },
+    { id: 'u2', role: 'user', content: 'again' },
+    { id: 'm3', role: 'assistant', content: 'older', author, turnStats: stats },
+  ])));
+  const ends = [...turnEndDetails(items).values()];
+  assert.equal(ends.length, 2);
+  assert.equal(ends[0].source, 'm2');
+  assert.deepEqual(ends[0].author, author);
+  assert.deepEqual(ends[0].stats, stats);
+  assert.equal(ends[1].source, 'm3');
+  assert.deepEqual(ends[1].stats, stats);
+
+  // A reply stored before the fields existed carries neither.
+  const old = group(joinText(historyItems([
+    { id: 'u1', role: 'user', content: 'go' },
+    { id: 'm1', role: 'assistant', content: 'old reply' },
+  ])));
+  const [end] = [...turnEndDetails(old).values()];
+  assert.equal(end.author, null);
+  assert.equal(end.stats, null);
 });

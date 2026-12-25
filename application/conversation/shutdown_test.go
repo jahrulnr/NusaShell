@@ -173,6 +173,10 @@ func (a *fakeAgentRuntime) Shutdown(context.Context) error {
 	return nil
 }
 
+func (a *fakeAgentRuntime) Exclusive(ctx context.Context, _ string, fn func(context.Context) error) error {
+	return fn(ctx)
+}
+
 var _ worker.Job = (*wedgeJob)(nil)
 
 // Three accepted messages become three turns in arrival order: the worker's

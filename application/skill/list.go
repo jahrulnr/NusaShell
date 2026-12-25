@@ -29,6 +29,12 @@ type ListDeps struct {
 	// skills.catalog_max_bytes, the value validation and apply enforce. The page
 	// reports what the learned rows it shows leave of it.
 	Budget int
+	// Deletions drops the ownership rows of learned skills whose files were
+	// deleted outside NusaShell before the page joins; nil skips the cleanup.
+	Deletions repository.SkillDeletions
+	// Library is the shared write gate the cleanup runs under; nil runs it
+	// ungated.
+	Library *LibraryWrites
 }
 
 // SkillRow is one line of the Skills page.

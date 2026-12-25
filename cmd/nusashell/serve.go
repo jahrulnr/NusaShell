@@ -31,8 +31,11 @@ import (
 	appboard "github.com/jahrulnr/nusashell/application/board"
 	appbrowser "github.com/jahrulnr/nusashell/application/browser"
 	appchannel "github.com/jahrulnr/nusashell/application/channel"
+	appcomputer "github.com/jahrulnr/nusashell/application/computer"
 	appcontrol "github.com/jahrulnr/nusashell/application/control"
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
+	appenhance "github.com/jahrulnr/nusashell/application/enhance"
+	appfilemanager "github.com/jahrulnr/nusashell/application/filemanager"
 	appgit "github.com/jahrulnr/nusashell/application/git"
 	appguard "github.com/jahrulnr/nusashell/application/guard"
 	appjob "github.com/jahrulnr/nusashell/application/job"
@@ -51,6 +54,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/cli/admin"
 	httpdelivery "github.com/jahrulnr/nusashell/infrastructure/delivery/http"
 	httpboard "github.com/jahrulnr/nusashell/infrastructure/delivery/http/board"
+	httpdesktop "github.com/jahrulnr/nusashell/infrastructure/delivery/http/desktop"
 	httpgit "github.com/jahrulnr/nusashell/infrastructure/delivery/http/git"
 	httpmcp "github.com/jahrulnr/nusashell/infrastructure/delivery/http/mcp"
 	deliverymcp "github.com/jahrulnr/nusashell/infrastructure/delivery/mcp"
@@ -76,33 +80,37 @@ import (
 	repoguard "github.com/jahrulnr/nusashell/infrastructure/repository/guard"
 	repoleaderboard "github.com/jahrulnr/nusashell/infrastructure/repository/leaderboard"
 	repomcpserver "github.com/jahrulnr/nusashell/infrastructure/repository/mcpserver"
-	reporecording "github.com/jahrulnr/nusashell/infrastructure/repository/recording"
 	reporestore "github.com/jahrulnr/nusashell/infrastructure/repository/restore"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/storagelease"
 	repothreadview "github.com/jahrulnr/nusashell/infrastructure/repository/threadview"
 	servicebenchmark "github.com/jahrulnr/nusashell/infrastructure/service/benchmark"
 	servicebrowser "github.com/jahrulnr/nusashell/infrastructure/service/browser"
+	svcnative "github.com/jahrulnr/nusashell/infrastructure/service/browser/native"
+	"github.com/jahrulnr/nusashell/infrastructure/service/browser/pagescript"
 	"github.com/jahrulnr/nusashell/infrastructure/service/channel/telegram"
 	"github.com/jahrulnr/nusashell/infrastructure/service/channel/whatsapp"
 	gitlocal "github.com/jahrulnr/nusashell/infrastructure/service/git"
+	servicenetwork "github.com/jahrulnr/nusashell/infrastructure/service/network"
 	"github.com/jahrulnr/nusashell/infrastructure/service/notify"
 	"github.com/jahrulnr/nusashell/infrastructure/service/shell"
 	toolmcp "github.com/jahrulnr/nusashell/infrastructure/service/tool/mcp"
 	"github.com/jahrulnr/nusashell/infrastructure/service/watch"
 	"github.com/jahrulnr/nusashell/infrastructure/system"
+	"github.com/jahrulnr/nusashell/infrastructure/system/desktopkey"
 	"github.com/jahrulnr/nusashell/infrastructure/system/serverlog"
 	"github.com/jahrulnr/nusashell/migration"
 	"github.com/jahrulnr/nusashell/web"
 )
 
 const serveUsage = `Usage: ` + admin.CLIName + ` serve [--port N] [--open]
-       ` + admin.CLIName + ` serve install|start|stop|status
+       ` + admin.CLIName + ` serve install|start|stop|status|shortcut
 
 Local WebUI — embedded browser UI, HTTP API, and WebSocket turn channel.
 Binds server.bind (127.0.0.1 by default) on server.port. A login is
 required when the server is reachable beyond this machine (server.auth).
 install/start/stop/status manage the host service that runs this same
-binary; ` + admin.CLIName + ` uninstall removes it.
+binary; ` + admin.CLIName + ` uninstall removes it. shortcut syncs the
+NusaShell launcher entry: Desktop when it is installed, the WebUI otherwise.
 
 Flags:
   --port N   port for this process (1..65535)
@@ -286,8 +294,10 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	// Offline speech install progress is a roomless broadcast — every
 	// socket sees the same engine/model/verify frames.
 	eng.offline.UseProgress(func(ev appmedia.OfflineInstallEvent) { hub.OfflineInstall(ev) })
-	planUsage := newPlanUsage(ctx, eng.agentRepo, eng.providerRepo, b.Providers(), hub.PlanUsage)
+	eng.computer.UseProgress(func(ev appcomputer.InstallEvent) { hub.ComputerInstall(ev) })
+	planUsage := newPlanUsage(ctx, eng.agentRepo, eng.providerRepo, b.Providers(), eng.agentQuota, hub.PlanUsage)
 	go planUsage.RefreshAll(ctx)
+	go planUsage.WatchResets(ctx)
 	hub.OnFinished(func(convID, _ string, _ valueobject.TurnOrigin, _ bool, _ error, _ valueobject.TurnFact) {
 		info, err := eng.conversations.Info(ctx, convID)
 		if err != nil {
@@ -364,6 +374,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	eng.contacts.UseDirectory(chats)
 	eng.contacts.UseArchive(chatIndex)
 	hub.OnFinished(chats.TurnFinished)
+	eng.conversations.UseChannelProgress(chats.Progress)
 	// The utility model names a thread after its first turn — an agent
 	// (with an optional model pick) or a provider and model.
 	eng.conversations.UseUtility(func() appconversation.UtilityRole {
@@ -393,7 +404,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		}
 		return c.Models.Guard.Provider, c.Models.Guard.Model
 	}
-	eng.guard = appguard.New(repoguard.New(eng.db), eng.providerRepo, eng.decision, eng.calls, b.Providers(), guardModel, slog.Default())
+	eng.guard = appguard.New(repoguard.New(eng.db), eng.providerRepo, eng.decision, eng.calls, b.Providers(), eng.localGate, guardModel, slog.Default())
 	eng.conversations.UseGuard(eng.guard)
 	// Guard change rows label a contact scope with the contact's current
 	// name, read live like the guard_assigned flag.
@@ -530,8 +541,12 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	)
 	// Rooms an interruption left behind find their continuation here —
 	// the sweep evaluates each stored interruption once, under the same
-	// predicate the idle path runs (ADR-0005 decision 6).
-	eng.conversations.ContinueSweep(ctx)
+	// predicate the idle path runs (ADR-0005 decision 6). It also
+	// materializes pending reply journals before anything reads history;
+	// a failure must stop boot rather than serve over unreconciled rooms.
+	if err := eng.conversations.ContinueSweep(ctx); err != nil {
+		return fmt.Errorf("continue sweep: %w", err)
+	}
 	// Durable owner inputs an interrupted run left behind drain here —
 	// tombstones pruned, orphaned claims recovered, each room's waiting
 	// head offered under the same idle discipline (ADR-0006 §3).
@@ -540,9 +555,6 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	// built-in MCP servers. The model runtime reaches them over an
 	// in-process connection; agents start this binary as a relay that
 	// calls back here with the thread's token.
-	recordings := reporecording.NewStore(filepath.Join(eng.storageDir, "recordings"), slog.Default())
-	stopRecordings := sync.OnceFunc(func() { recordings.Shutdown() })
-	defer stopRecordings()
 	profileDir := browserProfileDir(b.Config().Browser.Dir, eng.storageDir)
 	if strings.TrimSpace(b.Config().Browser.Dir) == "" {
 		var moved bool
@@ -565,7 +577,21 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	// processes for a browser nobody opened; the cold start it bought is
 	// 208 ms–1.95 s, paid once, by the thread that asked. On a machine that has
 	// already lost a session to memory pressure that trade is not close.
-	stopBrowser := sync.OnceFunc(func() { browserMgr.Shutdown() })
+	var chatBrowser *servicebrowser.Manager
+	var chatProxy *servicenetwork.PublicProxy
+	stopBrowser := sync.OnceFunc(func() {
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() { defer wg.Done(); browserMgr.Shutdown() }()
+		if chatBrowser != nil {
+			wg.Add(1)
+			go func() { defer wg.Done(); chatBrowser.Shutdown() }()
+		}
+		wg.Wait()
+		if chatProxy != nil {
+			chatProxy.Close()
+		}
+	})
 	defer stopBrowser()
 	// [[env:NAME]] in typed text resolves against the thread's agent's
 	// saved environment; a model thread has none.
@@ -579,12 +605,73 @@ func serve(args []string, svc system.Service) (serveErr error) {
 			return nil, err
 		}
 		return a.Env(), nil
-	}, repobrowserlogin.New(eng.db, b.Secrets()), recordings, profileSettings)
+	}, repobrowserlogin.New(eng.db, b.Secrets()), profileSettings)
+	defer browsers.StopNative()
+	// The desktop shell registers its private browser bridge as a lease;
+	// while one is live every room's browser calls route to it.
+	browsers.UseNativeConnector(func(ctx context.Context, endpoint, token string) (dservice.NativeBrowser, func(), error) {
+		c, err := svcnative.Connect(ctx, endpoint, token)
+		if err != nil {
+			return nil, nil, err
+		}
+		return c, c.Shutdown, nil
+	})
+	browsers.UseKeyEvents(servicebrowser.KeyEvents)
+	browsers.UsePageScripts(appbrowser.PageScripts{
+		Snapshot:          pagescript.Snapshot,
+		ActionPoint:       pagescript.ActionPoint,
+		Focus:             pagescript.Focus,
+		Fill:              pagescript.Fill,
+		Select:            pagescript.Select,
+		WaitText:          pagescript.WaitText,
+		Find:              pagescript.Find,
+		SnapshotText:      pagescript.SnapshotText,
+		ActionPointDecode: pagescript.ActionPointDecode,
+		FocusDecode:       pagescript.FocusDecode,
+		SelectDecode:      pagescript.SelectDecode,
+		FillDecode:        pagescript.FillDecode,
+		WaitTextDecode:    pagescript.WaitTextDecode,
+		ConsoleTap:        servicebrowser.ConsoleTapJS,
+		ConsoleRead:       servicebrowser.ConsoleRead,
+		WSShim:            pagescript.WSShim,
+		SecretPrep:        pagescript.SecretPrep,
+		SecretFinish:      pagescript.SecretFinish,
+		LoginTap:          servicebrowser.LoginTapJS,
+		LoginDrain:        pagescript.LoginDrain,
+		LoginLocate:       pagescript.LoginLocate,
+		LoginFocus:        pagescript.LoginFocus,
+		LoginCommit:       pagescript.LoginCommit,
+		Annotate: appbrowser.AnnotateScripts{
+			DescribeAt:       pagescript.AnnotateDescribeAt,
+			Picker:           pagescript.AnnotatePicker,
+			PickerOff:        pagescript.AnnotatePickerOff,
+			PickerRead:       pagescript.AnnotatePickerRead,
+			PickerClear:      pagescript.AnnotatePickClear,
+			PickerResultRead: pagescript.AnnotatePickerResultRead,
+			PageInfo:         pagescript.AnnotatePageInfo,
+			MarkerPaint:      pagescript.AnnotateMarkerPaint,
+			RegionPaint:      pagescript.AnnotateRegionPaint,
+			MarkerRemove:     pagescript.AnnotateMarkerRemove,
+		},
+	})
 	browsers.UseAnnotations(eng.uploads, eng.picks)
-	eng.conversations.UseRecordings(recordings)
 	browsers.UseInstaller(browserMgr)
 	browsers.UseHistory(repobrowserhistory.New(eng.db))
 	browsers.UseToolOutputs(eng.toolOutputs)
+	// Contacts' chats drive a browser of their own: separate processes and
+	// profiles beside the owner's, public addresses only, and none of the
+	// owner's logins, secrets, history, or Desktop tabs wired in.
+	if proxy, err := servicenetwork.StartPublicProxy(); err != nil {
+		slog.Warn("contacts' chats have no browser: its proxy did not start", "err", err)
+	} else {
+		chatProxy = proxy
+		chatBrowser = servicebrowser.New(servicebrowser.Options{
+			ExecPath: b.Config().Browser.Exec, InstallDir: filepath.Join(eng.storageDir, "chrome"),
+			ProfileDir: filepath.Clean(profileDir) + "-chats", Idle: 10 * time.Minute,
+			Chats: &servicebrowser.ChatOptions{Proxy: proxy.URL(), MaxBrowsers: 4},
+		})
+		browsers.UseChats(appbrowser.New(chatBrowser, nil, nil, nil))
+	}
 	control := appcontrol.New(context.WithoutCancel(ctx), eng.conversations, hub, eng.conversations, eng.conversations, eng.conversations, eng.uploads, eng.projectRepo, eng.projects, chats, eng.toolOutputs, slog.Default(), eng.agentCatalog, eng.personaRepo,
 		appcontrol.WorkerCaps{MaxConcurrent: b.Config().Conversation.WorkersMaxConcurrent, MaxPerTurn: b.Config().Conversation.WorkersMaxPerTurn})
 	control.UseFusions(eng.fusionRepo, eng.conversations)
@@ -598,6 +685,16 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		r := c.Models.Threads
 		return appcontrol.ThreadDefault{Agent: r.Agent, Provider: r.Provider, Model: r.Model, Effort: r.Effort, Fusion: r.Fusion}, nil
 	})
+	// A worker spawn that names no runtime resolves from the live
+	// models.worker role; unassigned, the spawn is refused.
+	control.UseWorkerDefault(func() (appcontrol.WorkerDefault, error) {
+		c, err := liveConfig()
+		if err != nil {
+			return appcontrol.WorkerDefault{}, err
+		}
+		r := c.Models.Worker
+		return appcontrol.WorkerDefault{Provider: r.Provider, Model: r.Model, Effort: r.Effort}, nil
+	})
 	control.UseThreadSearch(eng.threadSearch)
 	go eng.threadSearch.Run(ctx)
 	go eng.boardSearch.Run(ctx)
@@ -606,8 +703,9 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	// everything that calls it is registered only once it exists: a hook or
 	// goroutine registered earlier would read a nil board.
 	boardApp := appboard.New(eng.boardRepo, eng.conversations, eng.boardFiles, control, appboard.Options{
-		Log:     slog.Default(),
-		Spawner: control,
+		Log:      slog.Default(),
+		Spawner:  control,
+		Projects: eng.projectRepo,
 		// A "new" assignee by the owner spawns on the live models.threads
 		// role, read on each assignment so a Settings change applies
 		// without a restart.
@@ -622,10 +720,19 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	})
 	boardApp.UseBoardSearch(eng.boardSearch)
 	boardApp.OnChange(hub.BoardChanged)
+	boardApp.OnCommentChange(hub.BoardCommentChanged)
 	defer boardApp.Close()
 	// Source control reads the host's git through the place's own folders and
 	// asks the utility model for commit messages; the board is not involved.
-	gitApp := appgit.New(appgit.Options{Git: gitlocal.Local{}, Places: eng.conversations, Text: eng.conversations, Log: slog.Default()})
+	gitApp := appgit.New(appgit.Options{Git: gitlocal.Local{}, Places: eng.conversations, Text: eng.conversations, Projects: eng.projectRepo, Log: slog.Default()})
+	// Instruction rewrites ask the same utility model for one plain answer
+	// and store nothing.
+	enhanceApp := appenhance.New(eng.conversations)
+	// The Files pane's actions protect the owner's home, the storage
+	// dir, and the config dir — and only those roots; their children
+	// stay reachable.
+	fileManager := appfilemanager.New(fileTree,
+		[]string{home, eng.storageDir, filepath.Dir(b.ConfigPath())}, runtime.GOOS)
 	eng.conversations.OnDeleted(func(convID string) {
 		if err := boardApp.ForgetThread(context.Background(), convID); err != nil {
 			slog.Warn("could not forget a deleted thread's board state", "conversation", convID, "err", err)
@@ -685,7 +792,19 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	}
 	// The owner's MCP servers: the model runtime connects to them in the
 	// background, agents get them with the built-in ones in each session.
-	mcpServers := appmcp.New(repomcpserver.New(eng.db, b.Secrets()), mcpRuntime{eng.mcpTools}, slog.Default(), eng.plugins.MCPServers)
+	mcpServers := appmcp.New(repomcpserver.New(eng.db, b.Secrets()), mcpRuntime{eng.mcpTools}, slog.Default(), func(ctx context.Context) ([]aggregate.MCPServer, error) {
+		servers, err := eng.plugins.MCPServers(ctx)
+		if err != nil {
+			return nil, err
+		}
+		extra, err := eng.computer.Contributed(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return append(servers, extra...), nil
+	})
+	eng.computer.UseReload(mcpServers.Reload)
+	eng.plugins.UseServersChanged(mcpServers.Reload)
 	closeMCPTools := sync.OnceFunc(func() { eng.mcpTools.Close() })
 	defer closeMCPTools()
 	go mcpServers.Reload(context.WithoutCancel(ctx))
@@ -754,6 +873,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	eng.conversations.OnDeleted(func(convID string) {
 		_ = approvalRules.DeleteByConversation(context.Background(), convID)
 		browsers.Close(convID)
+		browsers.ForgetNative(convID)
 		mcpPool.Release(convID)
 		grants.Revoke(convID)
 	})
@@ -765,7 +885,12 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	if err != nil {
 		slog.Warn("notifications go out without the NusaShell icon", "err", err)
 	}
-	alerts := appnotify.New(notify.Detect(admin.ProductName, iconPath), func() bool {
+	sender := notify.Detect(admin.ProductName, iconPath)
+	// On macOS only Desktop can show the NusaShell icon; osascript stays the fallback.
+	if runtime.GOOS == "darwin" {
+		sender = notify.ViaDesktop(sender, browsers.NotifyDesktop)
+	}
+	alerts := appnotify.New(sender, func() bool {
 		c, err := liveConfig()
 		if err != nil {
 			return true
@@ -798,13 +923,15 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	// NusaBoss, the resident assistant: its room exists before anything can
 	// address it, and its heartbeat and probes run with the server.
 	appboss.UseDiskProbe(system.DiskSpace)
+	// One probe serves NusaBoss's watchers and automations' pre-run checks.
+	watchProbe := watch.New()
 	boss = appboss.New(appboss.Deps{
 		Rooms: eng.convs, Inbox: eng.conversations, Runner: hub, Chats: channelRepo,
 		Sender: bossSender{chats: chats}, Alerts: alerts, DataDir: eng.storageDir,
 		State: repoboss.New(filepath.Join(eng.storageDir, "boss", "state.json")),
 		// The owner's watchers: checks run without a model, reported as
 		// NusaBoss incidents.
-		Watchers: repoboss.NewWatchers(filepath.Join(eng.storageDir, "boss", "watchers.json")), Probe: watch.New(),
+		Watchers: repoboss.NewWatchers(filepath.Join(eng.storageDir, "boss", "watchers.json")), Probe: watchProbe,
 		Crashes: system.NewHostCrashLog(), BootTime: system.BootTime,
 		Settings: func() (config.BossConfig, error) {
 			c, err := liveConfig()
@@ -856,8 +983,12 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	}()
 	// Automations run through the hub like chats do; on shutdown they stop
 	// before it (the explicit Stop below — this defer covers early exits).
-	automations := appautomation.New(automationRepo, eng.projectRepo, eng.fusionRepo, b.Secrets(), hub, eng.conversations, chats, runWatchers,
-		system.LocalTimezone(), slog.Default())
+	automations := appautomation.New(automationRepo, eng.projectRepo, eng.providers, eng.fusionRepo, b.Secrets(), hub, eng.conversations, chats, runWatchers,
+		appautomation.Checks{Probe: watchProbe, Broke: alerts.AutomationCheckBroke}, system.LocalTimezone(), slog.Default())
+	// A sandboxed automation's save and run pass the host's confinement
+	// check; the list reports the same capability (ADR-0019 §8).
+	automations.UseSandboxGate(eng.sandboxGate)
+	automations.UseSandboxProbe(eng.sandboxProbe)
 	automations.Start(context.WithoutCancel(ctx))
 	stopAutomations := sync.OnceFunc(func() { automations.Stop() })
 	defer stopAutomations()
@@ -901,11 +1032,12 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		FlushWriters: func(phaseCtx context.Context) error {
 			stopChats()
 			stopBoss()
-			stopRecordings()
 			stopBrowser()
 			closeMCPPool()
 			closeMCPTools()
-			return eng.conversations.TerminateChildren(phaseCtx)
+			err := eng.conversations.TerminateChildren(phaseCtx)
+			eng.workloads.Close()
+			return err
 		},
 		// Hijacked WebSocket conns are invisible to http.Server.Shutdown, so
 		// the hub drains them first; a client that missed a frame reconnects
@@ -924,7 +1056,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 			return closeLogger()
 		},
 	})
-	updates, err := newUpdates(svc, ctx, restartHook(shutdown, &restarting))
+	updates, desktopUpdates, err := newUpdates(svc, ctx, restartHook(shutdown, &restarting))
 	if err != nil {
 		return err
 	}
@@ -981,6 +1113,30 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	// The telemetry ledger prunes rows past its 90-day retention at
 	// start and daily after, on the server lifecycle.
 	go eng.telemetry.Run(ctx)
+	// The cost estimator refreshes OpenRouter's public price list daily
+	// and prices calls whose provider or agent reported no cost.
+	go eng.telemetry.RunCostEstimates(ctx)
+	// Skill review rooms are per-pass machinery: the sweep deletes those
+	// older than a day through the idle-guarded delete, so a room mid-pass
+	// is refused and retried by a later sweep. It runs at start and hourly
+	// until the server context ends; each sweep finishes before the next
+	// begins, and shutdown waits on it only through that context.
+	go func() {
+		for {
+			err := appskill.CleanupReviewRooms(ctx, eng.convs, func(delCtx context.Context, convID string) error {
+				_, derr := eng.conversations.DeleteReport(delCtx, convID, true)
+				return derr
+			}, time.Now())
+			if err != nil {
+				slog.Warn("skill review room cleanup", "err", err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Hour):
+			}
+		}
+	}()
 	// The benchmark leaderboard refreshes its LMArena cache daily on the
 	// server lifecycle and serves the tiered snapshot to the WebUI.
 	// Thresholds and overrides arrive as validated config values; an
@@ -1017,6 +1173,17 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		Lifetime:  ctx,
 	})
 	go leaderboardSvc.Run(ctx)
+	// The desktop shell's bridge registration credential: created once
+	// and kept while valid, never logged — only its path is.
+	bridgeKeyPath, err := desktopkey.Path()
+	if err != nil {
+		return fmt.Errorf("desktop browser bridge credential: %w", err)
+	}
+	bridgeKey, err := desktopkey.Ensure(bridgeKeyPath)
+	if err != nil {
+		return fmt.Errorf("desktop browser bridge credential: %w", err)
+	}
+	slog.Info("desktop browser bridge credential ready", "path", bridgeKeyPath)
 	handler := httpdelivery.NewHandler(httpdelivery.Deps{
 		Conversations:      eng.conversations,
 		ConversationWrites: eng.conversations,
@@ -1036,6 +1203,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		WebSearch:          eng.webSearch,
 		Media:              eng.media,
 		Offline:            eng.offline,
+		Computer:           eng.computer,
 		Channels:           chats,
 		Automations:        automations,
 		Hooks:              automations,
@@ -1050,10 +1218,11 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		Fusions:            eng.fusions,
 		Browser:            browsers,
 		BrowserWS:          wsdelivery.NewBrowserHandler(browsers, authorities).Serve,
+		Desktop:            httpdesktop.Deps{Key: bridgeKey, Bridge: browsers},
 		TerminalWS:         terminals.Serve,
 		SignInWS:           terminals.ServeSignIn,
 		Terminals:          eng.conversations,
-		MCP:                httpmcp.Deps{Grants: grants, Catalogs: catalogs},
+		MCP:                httpmcp.Deps{Grants: grants, Catalogs: catalogs, Guard: eng.conversations.GuardRelayedCall},
 		Control:            control,
 		MCPServers:         mcpServers,
 		Plugins:            eng.plugins,
@@ -1061,17 +1230,21 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		Elicitations:       eng.conversations,
 		AgentSurface:       eng.conversations,
 		Commands:           eng.conversations,
+		Hello:              eng.conversations,
 		Workspace:          eng.conversations,
 		Uploads:            eng.conversations,
 		Views:              eng.conversations,
 		Feedback:           eng.conversations,
 		Updates:            updates,
+		DesktopUpdates:     desktopUpdates,
 		Backup:             backups,
 		Restore:            restores,
 		PlanUsage:          planUsage,
 		FileTree:           fileTree,
+		FileManager:        fileManager,
 		FileConsent:        eng.fileSearch,
 		Git:                httpgit.Deps{App: gitApp},
+		Enhance:            enhanceApp,
 		Skills:             learned.Page,
 		// Accepted delete/compaction jobs ride the server lifecycle —
 		// a client that abandons a request can't cancel them, but
@@ -1272,7 +1445,7 @@ func (m mcpRuntime) Load(ctx context.Context, list []aggregate.MCPServer) {
 func (m mcpRuntime) Status() map[string]appmcp.Status {
 	out := map[string]appmcp.Status{}
 	for _, st := range m.reg.Status() {
-		out[st.Name] = appmcp.Status{Connected: st.Connected, Tools: st.Tools, Error: st.Error}
+		out[st.Name] = appmcp.Status{Connected: st.Connected, Starting: st.Starting, Tools: st.Tools, Error: st.Error, ErrorKind: st.ErrorKind}
 	}
 	return out
 }

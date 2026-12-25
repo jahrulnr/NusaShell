@@ -1,0 +1,191 @@
+package pagescript
+
+import (
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// The merged hit-test + describe must carry the chromedp programs
+// byte-for-byte: pickElement finds the element at the point (diving
+// into same-origin frames) and descriptorExtractor reads it, exactly
+// as pickObject + describe do over two CDP calls.
+func TestAnnotateDescribeAtEmbedsPrograms(t *testing.T) {
+	expr := AnnotateDescribeAt(10.5, -3)
+	if !strings.Contains(expr, AnnotatePick) {
+		t.Fatal("merged describe lacks the pickElement program")
+	}
+	if !strings.Contains(expr, AnnotateDescriptor) {
+		t.Fatal("merged describe lacks the descriptorExtractor program")
+	}
+	if !strings.Contains(expr, "10.5") || !strings.Contains(expr, "-3") {
+		t.Fatalf("coordinates missing from merged describe: %s", expr)
+	}
+}
+
+// The picker swallows the whole pointer sequence in the window capture
+// phase — pointerdown/mousedown/pointerup/mouseup/click/dragstart — so
+// the page never sees an interaction while armed; pointermove stays
+// un-prevented to drive the hover outline and the region drag. The
+// install is idempotent, upgrades a picker an older build left behind,
+// and records viewport CSS pixels with a sequence that grows per pick.
+func TestAnnotatePickerInstall(t *testing.T) {
+	p := AnnotatePicker
+	for _, want := range []string{
+		"__nusaAnnotatePicker",     // the installed marker the guard reads
+		"pointerdown", "mousedown", // press: recorded, then cancelled
+		"pointerup", "mouseup", // release: the pick lands here
+		"pointercancel",
+		"'click'", // cancelled, stores nothing
+		"'dragstart'",
+		"'pointermove'", // hover + drag rect, not prevented
+		"'mousemove'",
+		"'mouseout'",     // hides the hover overlay
+		"preventDefault", // the page never sees the sequence
+		"stopPropagation",
+		"stopImmediatePropagation",
+		"__nusaAnnotateOverlay",    // the in-page hover overlay
+		"pointer-events:none",      // it never takes the pointer itself
+		"window.__nusaAnnotate = ", // where the pick lands
+		"kind: 'element'",          // element pick shape
+		"kind: 'region'",           // region pick shape
+		"seq:",                     // pick sequence
+		"clientX", "clientY",       // viewport CSS px
+		annotateLabelJS, // the chip label is the descriptor's own
+		annotateRoleJS,
+	} {
+		if !strings.Contains(p, want) {
+			t.Errorf("picker install lacks %q", want)
+		}
+	}
+	// The chip label reuses the descriptor's role + name/immediate
+	// computation — the same strings AnnotateDescriptor embeds, not a
+	// second copy.
+	if !strings.Contains(AnnotateDescriptor, annotateLabelJS) ||
+		!strings.Contains(AnnotateDescriptor, annotateRoleJS) {
+		t.Error("descriptor no longer embeds the shared role/label programs")
+	}
+	// The guard must come before the listener registration.
+	if strings.Index(p, "__nusaAnnotatePicker") > strings.Index(p, "addEventListener") {
+		t.Error("install guard must precede addEventListener")
+	}
+	// Every swallowed event is a capture-phase window listener.
+	for _, ev := range []string{"pointerdown", "mousedown", "pointerup", "mouseup", "pointercancel", "click", "dragstart", "pointermove", "mousemove", "mouseout"} {
+		if !strings.Contains(p, "'"+ev+"'") {
+			t.Errorf("picker install lacks the %s listener", ev)
+		}
+	}
+	// A recorded pick owns the outline: the hover must not redraw — or
+	// hide — the box or chip while window.__nusaAnnotate stands, since
+	// the box now carries the pending pick's outline. That redraw is
+	// the flicker the pending comment showed.
+	if !strings.Contains(p, "if (window.__nusaAnnotate) return;") {
+		t.Error("picker hover is not suppressed while a pick is recorded")
+	}
+	if strings.Contains(p, "__nusaAnnotate) { hide()") {
+		t.Error("picker hover hides the pending pick's outline")
+	}
+}
+
+// The recorded pick opens the comment card in a shadow root on
+// __nusaAnnotateCard: the pick's outline stays on the picker box, the
+// card tracks the element on scroll/resize, its events never reach the
+// picker listeners, and the answer lands once on
+// window.__nusaAnnotateResult for the status read.
+func TestAnnotatePickerCard(t *testing.T) {
+	p := AnnotatePicker
+	for _, want := range []string{
+		"__nusaAnnotateCard",    // the card host
+		"attachShadow",          // page styles cannot reach the card
+		"__nusaAnnotateResult",  // where the answer lands
+		"action: 'add'",         // submit shape
+		"action: 'cancel'",      // cancel shape
+		"seq: pickSeq",          // the pick's own sequence
+		"Comment for the agent", // textarea placeholder
+		"maxlength=\"2000\"",    // comment cap
+		"Include screenshot",    // the shot checkbox
+		"Add to message",        // submit button
+		"isComposing",           // Enter ignores IME composition
+		"shiftKey",              // Shift+Enter keeps the newline
+		"'keydown'",             // the textarea's key handler
+		"composedPath",          // card events skip the picker listeners
+		"getBoundingClientRect", // the outline tracks the element
+		"isConnected",           // a gone element cancels the card
+		"'scroll'",              // tracking listeners
+		"'resize'",
+		"264",                   // card width
+		"rgba(95,184,166,0.04)", // pending outline fill
+		"pointer-events:auto",   // the card takes clicks the none-host passes through
+		".nac-btns .nac-add{",   // the primary rule out-specifies .nac-btns button
+		"chost.addEventListener(t, (e) => e.stopPropagation())", // the page never sees the card's input
+	} {
+		if !strings.Contains(p, want) {
+			t.Errorf("picker card lacks %q", want)
+		}
+	}
+	// A pick pending means no new press: the pointerdown handler must
+	// return before recording while __nusaAnnotate stands.
+	if !strings.Contains(p, "if (window.__nusaAnnotate) return;\n    if (e.button === 0)") {
+		t.Error("picker records a new pick while one is pending")
+	}
+}
+
+// Disarm removes every listener the install recorded, takes the overlay
+// down, and deletes the recorded pick; the read answers the pick or
+// null.
+func TestAnnotatePickerOffAndRead(t *testing.T) {
+	off := AnnotatePickerOff
+	for _, want := range []string{
+		"removeEventListener",
+		"__nusaAnnotatePicker",
+		"__nusaAnnotateOverlay", // the overlay comes down with the mode
+		"__nusaAnnotateCard",    // the comment card comes down too
+		"delete window.__nusaAnnotate",
+		"delete window.__nusaAnnotateResult",
+	} {
+		if !strings.Contains(off, want) {
+			t.Errorf("picker disarm lacks %q", want)
+		}
+	}
+	read := AnnotatePickerRead
+	if !strings.Contains(read, "__nusaAnnotate") || !strings.Contains(read, "null") {
+		t.Fatalf("picker read = %q", read)
+	}
+	res := AnnotatePickerResultRead
+	if !strings.Contains(res, "__nusaAnnotateResult") || !strings.Contains(res, "null") {
+		t.Fatalf("picker result read = %q", res)
+	}
+}
+
+// Consuming a pick deletes the record — the hover's suppression lifts on
+// the next pointer move — and takes the badge down like MarkerRemove,
+// without disarming the picker.
+func TestAnnotatePickClear(t *testing.T) {
+	c := AnnotatePickClear
+	for _, want := range []string{
+		"delete window.__nusaAnnotate",
+		"delete window.__nusaAnnotateResult",
+		"__nusashell_marker",
+		"__nusaAnnotateCard", // the card leaves with the pick
+		"remove()",
+	} {
+		if !strings.Contains(c, want) {
+			t.Errorf("pick clear lacks %q", want)
+		}
+	}
+	if strings.Contains(c, "__nusaAnnotatePicker") || strings.Contains(c, "removeEventListener") {
+		t.Error("pick clear disarms the picker — it must only consume the pick")
+	}
+}
+
+// Coordinates format like the chromedp path's %g so integer points
+// stay integers in the expression text.
+func TestAnnotateDescribeAtFormatsCoordinates(t *testing.T) {
+	expr := AnnotateDescribeAt(42, 7)
+	if !strings.Contains(expr, "(42,7)") {
+		t.Fatalf("integer coordinates not %%g-shaped: %s", expr)
+	}
+	if got := strconv.FormatFloat(1.5, 'g', -1, 64); got != "1.5" {
+		t.Fatalf("sanity: %s", got)
+	}
+}

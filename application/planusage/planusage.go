@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/http"
 	"net/url"
 	"reflect"
 	"strings"
@@ -22,10 +24,24 @@ import (
 )
 
 const (
-	readTimeout       = 30 * time.Second
-	afterTurnThrottle = time.Minute
-	iconSuccessCache  = 24 * time.Hour
-	iconFailureCache  = time.Hour
+	readTimeout      = 30 * time.Second
+	iconSuccessCache = 24 * time.Hour
+	iconFailureCache = time.Hour
+	// afterTurnThrottle spaces automatic reads of one subject. A click on
+	// the ring still reads at once.
+	afterTurnThrottle = 5 * time.Minute
+	// A subject that answers 429 is left alone for the wait the provider
+	// named, and never less than limitedWaitMin; each 429 in a row doubles
+	// that floor up to limitedWaitMax. A provider's wait is cut at
+	// retryAfterMax so one bad header cannot silence a subject for good.
+	limitedWaitMin = 5 * time.Minute
+	limitedWaitMax = time.Hour
+	retryAfterMax  = 24 * time.Hour
+	// resetCheckEvery is how often the reset watcher looks for windows
+	// whose reset time passed; resetGrace keeps it from firing on a reset
+	// that just ticked over.
+	resetCheckEvery = time.Minute
+	resetGrace      = time.Minute
 )
 
 // Kind identifies which configured subject a usage reading belongs to.
@@ -78,6 +94,12 @@ type entry struct {
 	attempted bool
 	inFlight  *attempt
 	lastStart time.Time
+	// limits counts 429 answers in a row, limitedUntil ends the quiet the
+	// last one started, and limitedErr is what a read refused inside it
+	// answers.
+	limits       int
+	limitedUntil time.Time
+	limitedErr   error
 }
 
 type iconAttempt struct {
@@ -302,8 +324,82 @@ func (a *App) RefreshAll(ctx context.Context) {
 	}
 }
 
+// WatchResets reads a subject again once one of its usage windows has
+// reset, so a ring shows the new window without a turn. It returns when
+// ctx ends.
+func (a *App) WatchResets(ctx context.Context) {
+	ticker := time.NewTicker(resetCheckEvery)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			a.refreshReset(ctx)
+		}
+	}
+}
+
+// refreshReset finds the subjects whose cached reading holds a window
+// whose reset time passed at least resetGrace ago, and reads each once.
+// A subject inside a 429 quiet, mid-read, or inside its retry gap is left
+// for a later tick.
+func (a *App) refreshReset(ctx context.Context) {
+	now := a.now()
+	type subject struct {
+		kind Kind
+		id   string
+	}
+	var due []subject
+	a.mu.Lock()
+	for _, ent := range a.entries {
+		reading := ent.reading
+		if reading.ReadAt.IsZero() || ent.inFlight != nil || now.Before(ent.limitedUntil) {
+			continue
+		}
+		// The gap before a reset-triggered read is the after-turn one —
+		// an hour while the last attempt failed, so a dead provider is
+		// not asked every tick.
+		gap := afterTurnThrottle
+		if reading.Error != "" {
+			gap = limitedWaitMax
+		}
+		if !ent.lastStart.IsZero() && now.Sub(ent.lastStart) < gap {
+			continue
+		}
+		if resetDue(reading, now) {
+			due = append(due, subject{kind: reading.Kind, id: reading.ID})
+		}
+	}
+	a.mu.Unlock()
+	for _, s := range due {
+		_, _ = a.Refresh(ctx, s.kind, s.id)
+	}
+}
+
+// resetDue reports whether the reading predates a window's reset: the
+// read happened before ResetsAt and ResetsAt is at least resetGrace past.
+func resetDue(reading Reading, now time.Time) bool {
+	if reading.ReadAt.IsZero() {
+		return false
+	}
+	due := func(w *valueobject.UsageWindow) bool {
+		return w != nil && !w.ResetsAt.IsZero() &&
+			reading.ReadAt.Before(w.ResetsAt) && !now.Before(w.ResetsAt.Add(resetGrace))
+	}
+	if due(reading.Usage.Primary) || due(reading.Usage.Secondary) {
+		return true
+	}
+	for i := range reading.Usage.Others {
+		if due(&reading.Usage.Others[i]) {
+			return true
+		}
+	}
+	return false
+}
+
 // AfterTurn starts a fire-and-forget read unless this subject's last attempt
-// started less than a minute ago.
+// started less than five minutes ago, or the subject is inside a 429 quiet.
 func (a *App) AfterTurn(kind Kind, id string) {
 	if id == "" || (kind != KindAgent && kind != KindProvider) {
 		return
@@ -311,9 +407,16 @@ func (a *App) AfterTurn(kind Kind, id string) {
 	key := cacheKey(kind, id)
 	a.mu.Lock()
 	ent := a.entries[key]
-	if ent != nil && !ent.lastStart.IsZero() && a.now().Sub(ent.lastStart) < afterTurnThrottle {
-		a.mu.Unlock()
-		return
+	if ent != nil {
+		now := a.now()
+		if !ent.lastStart.IsZero() && now.Sub(ent.lastStart) < afterTurnThrottle {
+			a.mu.Unlock()
+			return
+		}
+		if now.Before(ent.limitedUntil) {
+			a.mu.Unlock()
+			return
+		}
 	}
 	a.mu.Unlock()
 	go func() {
@@ -352,6 +455,16 @@ func (a *App) refreshSubject(ctx context.Context, kind Kind, id, name string, th
 		<-flight.done
 		return withBalanceTone(flight.reading, thresholds), flight.err
 	}
+	// A subject inside a 429 quiet is not asked again until the wait the
+	// provider named — or the backed-off floor — is over. The refusal
+	// answers the cached reading and the quiet's own error; lastStart
+	// stays, so AfterTurn's throttle is not spent on a read that never ran.
+	if a.now().Before(ent.limitedUntil) {
+		out := withBalanceTone(ent.reading, thresholds)
+		err := ent.limitedErr
+		a.mu.Unlock()
+		return out, err
+	}
 	flight := &attempt{done: make(chan struct{})}
 	ent.inFlight = flight
 	ent.lastStart = a.now()
@@ -382,10 +495,37 @@ func (a *App) refreshSubject(ctx context.Context, kind Kind, id, name string, th
 		reading.Usage, reading.ReadAt = usage, a.now()
 	}
 	changed := !reflect.DeepEqual(prev, reading)
+	limited := false
+	var limitedWait time.Duration
+	var limitedCount int
 	if stored {
 		cur.reading = reading
 		cur.attempted = true
 		cur.inFlight = nil
+		var appErr apperror.IAppError
+		if errors.As(err, &appErr) && appErr.StatusCode() == http.StatusTooManyRequests {
+			cur.limits++
+			var retryAfter time.Duration
+			var delayed interface{ RetryAfter() time.Duration }
+			if errors.As(err, &delayed) {
+				retryAfter = delayed.RetryAfter()
+			}
+			// The floor doubles per consecutive 429, capped before the
+			// multiply can overflow; the provider's own wait is cut at
+			// retryAfterMax, and the quiet is whichever asks longer.
+			floor := limitedWaitMin
+			for i := 1; i < cur.limits && floor < limitedWaitMax; i++ {
+				floor *= 2
+			}
+			wait := max(min(retryAfter, retryAfterMax), min(floor, limitedWaitMax))
+			cur.limitedUntil = a.now().Add(wait)
+			cur.limitedErr = err
+			limited, limitedWait, limitedCount = true, wait, cur.limits
+		} else {
+			cur.limits = 0
+			cur.limitedUntil = time.Time{}
+			cur.limitedErr = nil
+		}
 	}
 	// The cache keeps the tone-less reading; every hand-off — the waiter
 	// copy, the notify frame, this return — carries the tone computed
@@ -394,6 +534,9 @@ func (a *App) refreshSubject(ctx context.Context, kind Kind, id, name string, th
 	flight.reading, flight.err = out, err
 	close(flight.done)
 	a.mu.Unlock()
+	if limited {
+		slog.Warn("plan usage check limited", "kind", kind, "id", id, "wait", limitedWait, "limits", limitedCount)
+	}
 	if stored && changed && a.deps.Notify != nil {
 		a.deps.Notify(out)
 	}

@@ -8,7 +8,7 @@ import (
 
 // BackupCategory names one selectable part of a backup archive: the
 // settings documents and stores, the conversation rooms, memories,
-// uploads, credentials and sessions, and logs and recordings.
+// uploads, credentials and sessions, and logs.
 type BackupCategory string
 
 const (
@@ -25,7 +25,7 @@ const (
 	// BackupCredentials is secrets.db, secrets.key, whatsapp.db, and
 	// browser/ — every API key and session the install holds.
 	BackupCredentials BackupCategory = "credentials"
-	// BackupLogs is logs/ and recordings/.
+	// BackupLogs is logs/.
 	BackupLogs BackupCategory = "logs"
 )
 

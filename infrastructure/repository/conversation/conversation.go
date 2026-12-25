@@ -57,6 +57,14 @@ type ConversationRepository struct {
 	mu        sync.Mutex
 	historyMu sync.Mutex // limits concurrent history hydration without blocking metadata reads or writes
 
+	// streamJournalValidated is the advisory journal-validation cache:
+	// convID -> the file stat proven valid by the last Begin/Append,
+	// consulted only under r.mu while the store lock is held. A hit means
+	// the journal is byte-identical to the state that append left, so the
+	// hot path can skip the full revalidation; any detectable change —
+	// inode, size, or mtime — misses and revalidates.
+	streamJournalValidated map[string]os.FileInfo
+
 	lockFile *os.File // opened lazily under r.mu; nil until the first op
 }
 
@@ -390,7 +398,15 @@ func dropTornTail(f *os.File) error {
 		}
 		return nil
 	}
-	if err := f.Truncate(start); err != nil {
+	return cutTail(f, start)
+}
+
+// cutTail shortens an append-mode file to size and makes that durable. It
+// cuts by path: on Windows an O_APPEND handle has no right to shorten its
+// file, so f.Truncate is refused there. The caller's f stays usable — an
+// append always lands on the new end.
+func cutTail(f *os.File, size int64) error {
+	if err := os.Truncate(f.Name(), size); err != nil {
 		return err
 	}
 	return f.Sync()

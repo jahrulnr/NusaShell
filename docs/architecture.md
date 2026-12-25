@@ -348,8 +348,12 @@ is reused. Each iteration:
   `service/runtime`, while launchers, extraction, staging, and cache
   publication belong to `repository/runtime` through the `PythonRuntime`
   repository port.
-- **Call the provider.** `svc.Send(ctx, conv, gw, wireModel, onEvent)` —
-  one attempt. Before the loop, `conv.SetTools` reapplies the room's
+- **Call the provider.** `svc.Send(ctx, conv, gw, wireModel, captureEvent)` —
+  one attempt. `captureEvent` is the ADR-0018 boundary: an event that
+  becomes transcript data is appended to the room's `stream.jsonl` and
+  fsynced before it may reach subscribers; a journal failure suppresses
+  the event, cancels only that attempt, and blocks retry once any reply
+  output is durable. Before the loop, `conv.SetTools` reapplies the room's
   declaration view every turn because a stored conversation can predate
   the catalog; without it "the model invents names it was never offered."
   The view is `roomToolSchemas`: the driver's fixed tools plus the
@@ -367,22 +371,29 @@ is reused. Each iteration:
   contract's status drives a behavior today.
 - **Verify the port contract.** The port promises one assistant append
   per call; `runTurn` diffs `conv.Messages()[before:]` rather than
-  trusting `conv.Last()`, so a misbehaving adapter cannot silently
-  duplicate or drop.
-- **Persist immediately.** Each appended message goes through
-  `AppendMessage`, then `Save` flushes meta (bindings, usage). A crash
-  mid-loop leaves messages and accounting consistent — the paid-for
-  reply survives even if the caller already walked away.
+  trusting `conv.Last()`, so persistence follows the adapter's actual
+  appends and a zero-append return fails loudly.
+- **Persist immediately.** Each appended message goes through the
+  stream-aware commit — a journaled reply adopts the ID its journal
+  reserved, an unjournaled one uses ordinary `AppendMessage` — then
+  `Save` flushes meta (bindings, usage), and only then is `stream.jsonl`
+  cleared. A crash before the clear leaves evidence the next boot can
+  reconcile by that reserved ID instead of duplicating the reply.
 - **Execute pending calls.** `pendingCalls` selects `TooltypeOrigin`
   calls with no output on the last message. For each, the turn checks
   the schema's `CallableByAgent` — the permission decision lives on the
   `ToolSchema` value object and fails closed — then runs
   `tool.Execute(ctx, call, emit)`. Executor failures become the tool's
   output ("the model deserves honest results"); only cancellation aborts
-  the turn. `msg.SetToolOutput` records raw text and fixed latency;
-  `UpdateToolCallOutput` persists a patch
+  the turn. While the executor streams output, each preview chunk is
+  journaled against that already canonical call before publication; a
+  hard death lets boot recovery patch the same call as failed evidence
+  instead of rerunning it. `msg.SetToolOutput` records raw text and fixed
+  latency; `UpdateToolCallOutput` persists a patch
   record keyed by call id — resolvable globally, so a call sealed into an
-  archive segment before its output arrived still patches correctly.
+  archive segment before its output arrived still patches correctly. The
+  preview journal clears after that patch, before the terminal result
+  event publishes.
 - **Loop or stop.** No pending calls ends the turn. Hitting
   `MaxTurnStep` (default 512) returns a 500 and *keeps* the unanswered
   calls in history — "the model did ask," and a retry replays them.
@@ -452,12 +463,19 @@ for the assistant implementing this product, not a restriction on the
 product's event stream.
 
 On disk the whole time: `data/conversations/<id>/` holds `meta.json`,
-`active.jsonl` (the live tail), and numbered sealed segments. Messages
-and `tool_output` patch records share one append-only line stream; writes
-go through tmp+fsync+rename; a truncated final line on read is treated as
-a crash signature and dropped. `Compact` seals a prefix into the next
-numbered segment; `RewriteFrom` truncates `active.jsonl` or repromotes a
-sealed era when the edit target predates it. Details live in
+`active.jsonl` (the live tail), numbered sealed segments, and sometimes
+`stream.jsonl`. Messages and `tool_output` patch records share one
+append-only line stream; line writes and the journal are fsynced, while
+whole-file replacement goes through tmp+fsync+rename. `stream.jsonl` is
+not a second transcript: it is ADR-0018's pre-publication crash evidence
+for events that become transcript data. Canonical history still commits
+first and the journal clears last; at boot, before death-settle or input
+drain, a surviving journal is materialized as an interrupted reply or as
+failed output on the exact tool call it shadowed. A truncated final line
+on read is treated as a crash signature and dropped; interior corruption
+fails closed. `Compact` seals a prefix into the next numbered segment;
+`RewriteFrom` truncates `active.jsonl` or repromotes a sealed era when
+the edit target predates it. Details live in
 [persistence.md](./persistence.md).
 
 ### 7. Agent sessions: held runs, follows, and the reaper
@@ -465,13 +483,30 @@ sealed era when the edit target predates it. Details live in
 An agent room's turns ride the same path to `job.Send`, then branch to
 `runAgentTurn` (`application/job/agent.go`) and the `AgentRuntime` port —
 implemented over ACP in `infrastructure/service/agent/`, one child
-process per agent, one live session per room. What makes the agent path
+process per agent, one live session per room. `runAgentTurn` serializes
+the runtime's callbacks and applies the same ADR-0018 journal before any
+durable transcript event publishes — including text, media, plan entries,
+tool activity, and resolved approval, elicitation, or steer parts — while
+still leaving every `Conversation` mutation to the turn owner under
+ADR-0008. What makes the agent path
 its own lifecycle is that the session outlives the turn: the agent keeps
 working between prompts — background tasks it launched finish and wake
 it — and those wakes arrive as `session/update` notifications with no
 prompt in flight.
 
-The runtime holds them rather than dropping them
+Restoration has a sharper boundary. When a replacement process opens the
+room's stored agent session, ACP v1 `session/load` streams the retained
+history as `session/update` notifications before its response. Those
+frames are synchronization noise, not new work: the room's own transcript
+is authoritative. The runtime therefore drops agent activity whose wire
+position predates the session-open response, while control updates that
+describe the live session surface (commands, config, modes) still apply
+in wire order. Only agent activity after that boundary may open a held
+run. A v1 `session/resume` is different: it reattaches without history
+replay, so activity it synchronizes before answering remains live session
+state and is not dropped.
+
+Post-boundary wakes are held rather than dropped
 (`infrastructure/service/agent/follow.go`). Content updates arriving
 while no turn is claimed open a **held run**: decoded updates buffered
 in order, capped at 2000 per run and 16 runs per session. A run closes
@@ -505,8 +540,10 @@ The turn leaves no trace when there is nothing to follow: `Follow`
 returns nil having appended nothing, the job hands the room's previous
 outcome triple back (the `running` word `startOutcome` stored is
 restored), skips the settle, and publishes no `TurnFact` — no listener
-announces a turn that did not happen. The live journal still opens and
-closes around the attempt, the same as any job-opened turn.
+announces a turn that did not happen. The websocket hub's in-memory live
+journal still opens and closes around the attempt, the same as any
+job-opened turn; that replay buffer is separate from durable
+`stream.jsonl`.
 
 `ReapIdle` reads the same state before stopping a process. Per session
 the runtime tracks the agent-launched background tasks it has seen — a
@@ -622,7 +659,7 @@ content is not duplicated), the `services` map (all four `enum.Style`
 values sharing one `coretext.Options`), the tools (`read_file`,
 `write_file`, `apply_patch`, `read_media`, `exec`, `exec_session`,
 `write_stdin`, `skills`, `read_skill`, `web_search`, `web_fetch`,
-`web_search_media`, plus the
+`web_search_media`, `web_search_products`, `web_search_places`, plus the
 harness-side `workspace` record), `repoagent` and the
 ACP `serviceagent.Runtime`, then `appconversation.New(…, WithAgents(…))`
 and `appagent.New`. The owner's home is the local driver's `FallbackRoot`:

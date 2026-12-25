@@ -62,6 +62,35 @@ func TestStart(t *testing.T) {
 		}
 	})
 
+	t.Run("adds http to a bare local-network host and https to any other", func(t *testing.T) {
+		for _, tc := range []struct{ in, want string }{
+			{"localhost:8080", "http://localhost:8080"},
+			{"127.0.0.1:18080", "http://127.0.0.1:18080"},
+			{"[::1]:8080", "http://[::1]:8080"},
+			{"192.168.1.10/app", "http://192.168.1.10/app"},
+			{"10.0.0.5", "http://10.0.0.5"},
+			{"172.16.3.4", "http://172.16.3.4"},
+			{"172.32.0.1", "https://172.32.0.1"},
+			{"169.254.1.1", "http://169.254.1.1"},
+			{"8.8.8.8", "https://8.8.8.8"},
+			{"nas", "http://nas"},
+			{"printer.local", "http://printer.local"},
+			{"nas.lan", "http://nas.lan"},
+			{"gitlab.telkomsel.co.id/x", "https://gitlab.telkomsel.co.id/x"},
+			{"example.com", "https://example.com"},
+			{"http://192.168.1.10", "http://192.168.1.10"},
+			{"https://nas", "https://nas"},
+		} {
+			app, b := newApp()
+			if err := app.Start(ctx, "c_1", tc.in); err != nil {
+				t.Fatalf("%s: %v", tc.in, err)
+			}
+			if got := b.session.navigated; len(got) != 1 || got[0] != tc.want {
+				t.Fatalf("%s: navigated = %v, want %s", tc.in, got, tc.want)
+			}
+		}
+	})
+
 	t.Run("refuses an address that is not http or https before opening anything", func(t *testing.T) {
 		app, b := newApp()
 		err := app.Start(ctx, "c_1", "file:///etc/passwd")

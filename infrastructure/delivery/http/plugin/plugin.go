@@ -10,6 +10,7 @@ import (
 
 	appplugin "github.com/jahrulnr/nusashell/application/plugin"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/internal/transport"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
@@ -24,8 +25,10 @@ type Service interface {
 	Disable(ctx context.Context, id valueobject.PluginID) (appplugin.View, error)
 	Update(ctx context.Context, id valueobject.PluginID) (appplugin.View, bool, error)
 	Configure(ctx context.Context, id valueobject.PluginID, set map[string]string, unset []string) (appplugin.View, error)
+	StartProgram(ctx context.Context, id valueobject.PluginID) (appplugin.View, error)
 	Uninstall(ctx context.Context, id valueobject.PluginID, keepData bool) error
 	Marketplaces(ctx context.Context) ([]appplugin.MarketplaceView, error)
+	Suggested(ctx context.Context) ([]valueobject.SuggestedMarketplace, error)
 	AddMarketplace(ctx context.Context, source valueobject.PluginSource) (appplugin.MarketplaceView, error)
 	Marketplace(ctx context.Context, name string) (appplugin.MarketplaceView, error)
 	RefreshMarketplace(ctx context.Context, name string) (appplugin.MarketplaceView, error)
@@ -45,6 +48,7 @@ func Register(api *gin.RouterGroup, svc Service) {
 	api.POST("/plugins/:id/disable", s.disable)
 	api.POST("/plugins/:id/update", s.update)
 	api.PATCH("/plugins/:id/config", s.configure)
+	api.POST("/plugins/:id/program", s.program)
 	api.DELETE("/plugins/:id", s.remove)
 	api.GET("/plugin-marketplaces", s.marketplaces)
 	api.POST("/plugin-marketplaces", s.addMarketplace)
@@ -103,6 +107,10 @@ func (s *server) install(c *gin.Context) {
 	var err error
 	switch {
 	case body.Source != nil && body.Marketplace == "" && body.Name == "":
+		if body.Source.Kind == enum.PluginSourceBuiltin {
+			err = apperror.New(400, "a builtin plugin is installed by marketplace and name", nil)
+			break
+		}
 		if validateErr := body.Source.Validate(); validateErr != nil {
 			err = apperror.New(400, "invalid plugin source: "+validateErr.Error(), validateErr)
 			break
@@ -183,6 +191,21 @@ func (s *server) configure(c *gin.Context) {
 	c.JSON(http.StatusOK, v)
 }
 
+// program starts the pinned program's download; the answer is the view with
+// program.state "installing" while it runs in the background.
+func (s *server) program(c *gin.Context) {
+	id, ok := pluginID(c)
+	if !ok {
+		return
+	}
+	v, err := s.svc.StartProgram(c.Request.Context(), id)
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(http.StatusAccepted, v)
+}
+
 func (s *server) remove(c *gin.Context) {
 	id, ok := pluginID(c)
 	if !ok {
@@ -213,7 +236,15 @@ func (s *server) marketplaces(c *gin.Context) {
 	if list == nil {
 		list = []appplugin.MarketplaceView{}
 	}
-	c.JSON(http.StatusOK, gin.H{"data": list})
+	suggested, err := s.svc.Suggested(c.Request.Context())
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	if suggested == nil {
+		suggested = []valueobject.SuggestedMarketplace{}
+	}
+	c.JSON(http.StatusOK, gin.H{"data": list, "suggested": suggested})
 }
 
 func (s *server) addMarketplace(c *gin.Context) {
@@ -222,6 +253,10 @@ func (s *server) addMarketplace(c *gin.Context) {
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
 		transport.RespondError(c, apperror.New(400, "invalid body", err))
+		return
+	}
+	if body.Source.Kind == enum.PluginSourceBuiltin {
+		transport.RespondError(c, apperror.New(400, "a builtin marketplace ships with NusaShell and cannot be added", nil))
 		return
 	}
 	if err := body.Source.Validate(); err != nil {

@@ -15,6 +15,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	appboard "github.com/jahrulnr/nusashell/application/board"
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
@@ -574,6 +575,7 @@ func TestTurnSendValidation(t *testing.T) {
 		{"send with afterSeq", `{"type":"turn.send","requestId":"r","afterSeq":3,"payload":{"content":"x"}}`, "invalid_argument", "r"},
 		{"missing payload", `{"type":"turn.send","requestId":"r"}`, "invalid_argument", "r"},
 		{"payload unknown field", `{"type":"turn.send","requestId":"r","payload":{"content":"x","extra":1}}`, "invalid_argument", "r"},
+		{"retired recordingId field", `{"type":"turn.send","requestId":"r","payload":{"content":"x","recordingId":"rec_1"}}`, "invalid_argument", "r"},
 		{"unknown environment", `{"type":"turn.send","requestId":"r","payload":{"content":"x","environment":"cloud"}}`, "invalid_argument", "r"},
 		{"bad conversationId", `{"type":"turn.send","requestId":"r","conversationId":"a/b","payload":{"content":"x"}}`, "invalid_argument", "r"},
 		{"dotdot conversationId", `{"type":"turn.send","requestId":"r","conversationId":"..","payload":{"content":"x"}}`, "invalid_argument", "r"},
@@ -2118,6 +2120,55 @@ func TestBoardChangedBroadcastsServerLevelNotice(t *testing.T) {
 	}
 	if payload.ProjectID != "p_1" || payload.TicketID != "tk_1" {
 		t.Fatalf("payload = %+v", payload)
+	}
+}
+
+// A comment edit or delete rides the same board.changed frame with the
+// targeted commentChange: an edit carries id and body — the empty string
+// included — while a delete carries id and deleted instead.
+func TestBoardCommentChangedBroadcastsTargetedNotice(t *testing.T) {
+	h := newHub(t, stubSender{})
+	ws := dial(t, h)
+	// The commentChange frame carries identifiers only — the comment body
+	// never leaves the server in an event.
+	h.BoardCommentChanged("p_1", "tk_1", appboard.CommentChange{ID: "cm_1", Deleted: false})
+	f := readFrame(t, ws)
+	if f.Type != "board.changed" || f.ConversationID != "" || f.TurnID != "" || f.Seq != nil {
+		t.Fatalf("board frame = %+v", f)
+	}
+	var payload struct {
+		ProjectID     string         `json:"projectId"`
+		TicketID      string         `json:"ticketId"`
+		CommentChange map[string]any `json:"commentChange"`
+	}
+	if err := json.Unmarshal(f.Payload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.ProjectID != "p_1" || payload.TicketID != "tk_1" {
+		t.Fatalf("payload = %+v", payload)
+	}
+	change := payload.CommentChange
+	if change["id"] != "cm_1" || change["deleted"] != false || len(change) != 2 {
+		t.Fatalf("edit commentChange = %v", change)
+	}
+	if strings.Contains(string(f.Payload), "body") {
+		t.Fatalf("comment body leaked into frame: %s", f.Payload)
+	}
+
+	h.BoardCommentChanged("p_1", "tk_1", appboard.CommentChange{ID: "cm_2", Deleted: true})
+	f = readFrame(t, ws)
+	var deleted struct {
+		CommentChange map[string]any `json:"commentChange"`
+	}
+	if err := json.Unmarshal(f.Payload, &deleted); err != nil {
+		t.Fatal(err)
+	}
+	change = deleted.CommentChange
+	if change["id"] != "cm_2" || change["deleted"] != true || len(change) != 2 {
+		t.Fatalf("delete commentChange = %v", change)
+	}
+	if strings.Contains(string(f.Payload), "body") {
+		t.Fatalf("comment body leaked into frame: %s", f.Payload)
 	}
 }
 

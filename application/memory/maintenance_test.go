@@ -59,7 +59,8 @@ func maintSetup(t *testing.T, msgs map[string][]entity.Message) *maintFixture {
 	*f.on, *f.mode, *f.at = true, "suggest", "03:00"
 	f.app = New(Deps{
 		Memories: repomemory.New(db), Proposals: repomemory.NewProposals(db),
-		Rooms:         maintRooms{rooms: rooms{"c_web": "", "c_proj": "p_1", "c_off": "off"}, msgs: msgs},
+		Projects:      testProjects{},
+		Rooms:         maintRooms{rooms: rooms{"c_web": "", "c_proj": "p_1", "c_off": "off", "c_sbx": "sandboxed"}, msgs: msgs},
 		Redact:        redact.String,
 		Enabled:       func() bool { return *f.on },
 		Consolidation: func() string { return *f.mode },
@@ -136,7 +137,7 @@ func TestMaintenanceStoresSuggestionFromReason(t *testing.T) {
 	}
 	// The model read the index, the rating, the owner's reason, and the
 	// clipped context lines.
-	for _, want := range []string{"<memory_index>", "[reply #m_2 dislike]", noBullets, "[context] owner: Jawaban panjang", "[context] reply: Baik, saya akan"} {
+	for _, want := range []string{"<memory_index>", "[reply #m_2 dislike]", noBullets, "[context] message: Jawaban panjang", "[context] reply: Baik, saya akan"} {
 		if !strings.Contains(f.model.input, want) {
 			t.Fatalf("input missing %q:\n%s", want, f.model.input)
 		}

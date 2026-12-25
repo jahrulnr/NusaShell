@@ -137,28 +137,6 @@ func TestElicitationPart(t *testing.T) {
 	}
 }
 
-// A user message's recording rides on the entity and replays as a
-// context note, not user text.
-func TestUserMessageRecordingReplay(t *testing.T) {
-	m, err := NewUserMessage(valueobject.UserInput{Text: "what happened",
-		Recording: &valueobject.RecordingRef{ID: "rec_9", Status: "completed", Summary: "clicked through checkout"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if m.Recording() == nil || m.Recording().ID != "rec_9" {
-		t.Fatalf("recording = %+v", m.Recording())
-	}
-	replay := m.AsModelReplay()
-	if !strings.Contains(replay.Content(), "<recording-context>") ||
-		!strings.Contains(replay.Content(), "clicked through checkout") ||
-		!strings.Contains(replay.Content(), "browser_get_timeline") {
-		t.Fatalf("replay = %q", replay.Content())
-	}
-	if !strings.Contains(replay.Content(), "what happened") {
-		t.Fatalf("text lost: %q", replay.Content())
-	}
-}
-
 // A reply an external agent wrote replays under its author's name, in the
 // text and in the ordered parts; a provider model's own reply is untouched.
 func TestAgentReplyReplaysUnderItsAuthor(t *testing.T) {

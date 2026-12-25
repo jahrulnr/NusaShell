@@ -18,15 +18,14 @@ func rewriteTestAttachment(t *testing.T, uri string) valueobject.Attachment {
 }
 
 // RewriteFrom replaces the message's whole body — text, references, and
-// attachments — while the marks, recording, and provenance the payload
-// never carried stay exactly as stored, and the tail still drops.
-func TestRewriteFromReplacesBodyKeepsMarksAndRecording(t *testing.T) {
+// attachments — while marks and provenance the payload never carried stay
+// exactly as stored, and the tail still drops.
+func TestRewriteFromReplacesBodyKeepsMarks(t *testing.T) {
 	c := mustConv(t)
 	m, err := entity.NewUserMessage(valueobject.UserInput{
 		Text:        "old prompt",
 		Attachments: []valueobject.Attachment{rewriteTestAttachment(t, "file:///a.png"), rewriteTestAttachment(t, "file:///shot.png")},
 		Annotations: []valueobject.Annotation{{Marker: 1, Screenshot: true, Descriptor: valueobject.AnnotationDescriptor{Kind: enum.AnnotationPage}}},
-		Recording:   &valueobject.RecordingRef{ID: "rec_1", Status: "stopped"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -71,9 +70,6 @@ func TestRewriteFromReplacesBodyKeepsMarksAndRecording(t *testing.T) {
 	}
 	if len(got.Annotations()) != 1 || !got.Annotations()[0].Screenshot {
 		t.Fatalf("annotations changed: %+v", got.Annotations())
-	}
-	if got.Recording() == nil || got.Recording().ID != "rec_1" {
-		t.Fatalf("recording changed: %+v", got.Recording())
 	}
 }
 

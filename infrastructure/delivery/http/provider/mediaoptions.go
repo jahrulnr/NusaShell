@@ -42,6 +42,26 @@ type mediaEndpointDTO struct {
 	Pinnable bool   `json:"pinnable"`
 }
 
+// studioParameterDTO carries the descriptor only for a supported
+// capability — under any other status it is not permission to show or
+// submit the control.
+type studioParameterDTO struct {
+	Status     string              `json:"status"`
+	Descriptor *mediaDescriptorDTO `json:"descriptor,omitempty"`
+}
+
+// studioReferenceDTO carries maxCount only for a supported reference; a
+// supported 0 means the reference has no declared maximum.
+type studioReferenceDTO struct {
+	Status   string `json:"status"`
+	MaxCount *int   `json:"maxCount,omitempty"`
+}
+
+type studioCapabilitiesDTO struct {
+	Parameters map[string]studioParameterDTO `json:"parameters"`
+	References map[string]studioReferenceDTO `json:"references"`
+}
+
 // mediaCapabilitiesDTO answers for one endpoint selection: the exact
 // upstream when ?endpoint= names one, else the options every upstream
 // takes. Provider options exist only for a selected upstream.
@@ -55,16 +75,51 @@ type mediaCapabilitiesDTO struct {
 	Options         []mediaDescriptorDTO  `json:"options"`
 	ProviderOptions []mediaDescriptorDTO  `json:"providerOptions"`
 	Unavailable     []mediaUnavailableDTO `json:"unavailable"`
+	Studio          studioCapabilitiesDTO `json:"studio"`
 	FetchedAt       string                `json:"fetchedAt"`
+}
+
+func toDescriptor(d valueobject.MediaOptionDescriptor) mediaDescriptorDTO {
+	return mediaDescriptorDTO{
+		Key: d.Key, Label: d.Label, Description: d.Description, Warning: d.Warning,
+		Type: string(d.Kind), Values: d.Values, Min: d.Min, Max: d.Max, MaxLength: d.MaxLength,
+	}
 }
 
 func toDescriptors(in []valueobject.MediaOptionDescriptor) []mediaDescriptorDTO {
 	out := make([]mediaDescriptorDTO, 0, len(in))
 	for _, d := range in {
-		out = append(out, mediaDescriptorDTO{
-			Key: d.Key, Label: d.Label, Description: d.Description, Warning: d.Warning,
-			Type: string(d.Kind), Values: d.Values, Min: d.Min, Max: d.Max, MaxLength: d.MaxLength,
-		})
+		out = append(out, toDescriptor(d))
+	}
+	return out
+}
+
+// toStudioCapabilities emits every call-owned parameter and reference key —
+// unknown entries carry only their status. The accessors normalize absent,
+// zero, and unrecognized reports to unknown, so a sparse or malformed
+// report can never smuggle a claim into the answer.
+func toStudioCapabilities(c valueobject.StudioCapabilities) studioCapabilitiesDTO {
+	out := studioCapabilitiesDTO{
+		Parameters: map[string]studioParameterDTO{},
+		References: map[string]studioReferenceDTO{},
+	}
+	for _, key := range []string{"aspectRatio", "size", "resolution", "count", "duration", "generateAudio"} {
+		p := c.Parameter(key)
+		dto := studioParameterDTO{Status: string(p.Status)}
+		if p.Status == valueobject.StudioCapabilitySupported {
+			d := toDescriptor(p.Descriptor)
+			dto.Descriptor = &d
+		}
+		out.Parameters[key] = dto
+	}
+	for _, key := range []string{"image", "firstFrame", "lastFrame", "audio"} {
+		r := c.Reference(key)
+		dto := studioReferenceDTO{Status: string(r.Status)}
+		if r.Status == valueobject.StudioCapabilitySupported {
+			max := r.MaxCount
+			dto.MaxCount = &max
+		}
+		out.References[key] = dto
 	}
 	return out
 }
@@ -120,6 +175,11 @@ func (s *server) mediaCapabilities(c *gin.Context) {
 			out.Unavailable = append(out.Unavailable, mediaUnavailableDTO{Key: u.Key, Reason: u.Reason})
 		}
 	}
+	// Studio evidence is per-selection: the domain selector answers the
+	// endpoint's own report for a named or single endpoint, the safe
+	// common report for an automatic route, and the zero report for an
+	// unserved model or an endpoint that no longer resolves.
+	out.Studio = toStudioCapabilities(caps.StudioForEndpoint(endpoint))
 	c.JSON(200, out)
 }
 

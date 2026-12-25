@@ -9,6 +9,10 @@ import (
 type ConversationConfig struct {
 	MailboxCap  int `json:"mailbox_cap" default:"128"`
 	MaxTurnStep int `json:"max_turn_steps" default:"512"` // heavy coding or debugging may need more steps
+	// SlowDown is how long a turn waits before each model call, so a
+	// tightly rate-limited provider is not answered with 429. Zero is off;
+	// more than a minute is lowered to a minute.
+	SlowDown Duration `json:"slow_down"`
 	// CompactBudgetPct is the share of the model's context window that
 	// triggers compaction — headroom above it stays reserved for the reply,
 	// and for what the estimate misses: it is a count of characters and a
@@ -38,10 +42,6 @@ type ConversationConfig struct {
 	// AutoContinue is the server default for resuming a turn the harness
 	// cut: a room on inherit follows it, on/off override it per room.
 	AutoContinue bool `json:"auto_continue"`
-	// AutoContinueWindow bounds how long after the cut an automatic
-	// continuation may still run — measured from the interruption's own
-	// stamp. A window under a minute is raised to a minute.
-	AutoContinueWindow Duration `json:"auto_continue_window" default:"5m"`
 	// WorkersMaxConcurrent caps how many of one room's ephemeral workers
 	// may be live — running or queued — at once.
 	WorkersMaxConcurrent int `json:"workers_max_concurrent" default:"3"`
@@ -60,6 +60,7 @@ func (c *ConversationConfig) Normalize() {
 	if c.MaxTurnStep < 0 {
 		c.MaxTurnStep = 0
 	}
+	c.SlowDown = min(max(c.SlowDown, 0), Duration(time.Minute))
 	if c.CompactBudgetPct < 0 || c.CompactBudgetPct > 100 {
 		c.CompactBudgetPct = 0
 	}
@@ -80,9 +81,6 @@ func (c *ConversationConfig) Normalize() {
 	ApplyDefaults(c)
 	if c.IdleCompactLead < Duration(30*time.Second) {
 		c.IdleCompactLead = Duration(30 * time.Second)
-	}
-	if c.AutoContinueWindow < Duration(time.Minute) {
-		c.AutoContinueWindow = Duration(time.Minute)
 	}
 }
 

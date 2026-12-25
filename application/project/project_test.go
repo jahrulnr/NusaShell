@@ -66,7 +66,7 @@ func TestCreateValidatesFoldersBeforeStoring(t *testing.T) {
 	repo := &createProjects{}
 	app := New(repo, createWorkspace{missing: "/missing"}, createRooms{})
 
-	_, err := app.Create(t.Context(), "Broken", []string{"/missing"}, "", false)
+	_, err := app.Create(t.Context(), CreateInput{Name: "Broken", Folders: []string{"/missing"}})
 	if apperror.As(err).StatusCode() != 400 {
 		t.Fatalf("missing folder = %v, want 400", err)
 	}
@@ -74,7 +74,7 @@ func TestCreateValidatesFoldersBeforeStoring(t *testing.T) {
 		t.Fatalf("a refused folder was stored: %+v", repo.created)
 	}
 
-	out, err := app.Create(t.Context(), "", []string{"/tmp/../tmp/site"}, "", true)
+	out, err := app.Create(t.Context(), CreateInput{Folders: []string{"/tmp/../tmp/site"}, Pinned: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestCreateValidatesFoldersBeforeStoring(t *testing.T) {
 func TestCreateRequiresAFolder(t *testing.T) {
 	repo := &createProjects{}
 	app := New(repo, createWorkspace{}, createRooms{})
-	_, err := app.Create(t.Context(), "Empty", nil, "", false)
+	_, err := app.Create(t.Context(), CreateInput{Name: "Empty"})
 	if apperror.As(err).StatusCode() != 400 || repo.created != nil {
 		t.Fatalf("empty folders = %v, stored %+v", err, repo.created)
 	}
@@ -117,7 +117,7 @@ func TestInstructionsRoundTripThroughCreateUpdateAndRestore(t *testing.T) {
 	app := New(projects, repoworkspace.NewLocal(), rooms)
 
 	const text = "Run go test ./... before you report.\n\nThen paste the tail."
-	created, err := app.Create(ctx, "Site", []string{dir}, text, false)
+	created, err := app.Create(ctx, CreateInput{Name: "Site", Folders: []string{dir}, Instructions: text})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func TestInstructionsRoundTripThroughCreateUpdateAndRestore(t *testing.T) {
 	if _, err := app.Delete(ctx, created.ID); err != nil {
 		t.Fatal(err)
 	}
-	back, rejoined, err := app.Restore(ctx, created.ID, "Site", []string{dir}, "restored guidance", false, []string{"c_one"})
+	back, rejoined, err := app.Restore(ctx, created.ID, CreateInput{Name: "Site", Folders: []string{dir}, Instructions: "restored guidance"}, []string{"c_one"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,18 +172,71 @@ func TestInstructionsRoundTripThroughCreateUpdateAndRestore(t *testing.T) {
 
 	// Over the cap is a 400 the caller can read, and no row is written.
 	long := strings.Repeat("x", aggregate.ProjectInstructionsMax+1)
-	if _, err := app.Create(ctx, "Big", []string{dir}, long, false); apperror.As(err).StatusCode() != 400 ||
+	if _, err := app.Create(ctx, CreateInput{Name: "Big", Folders: []string{dir}, Instructions: long}); apperror.As(err).StatusCode() != 400 ||
 		!strings.Contains(err.Error(), "project instructions exceed 16 KiB") {
 		t.Fatalf("over-cap create err = %v, want a 400 naming the cap", err)
 	}
 	if _, err := edit(long, false, back.UpdatedAt); apperror.As(err).StatusCode() != 400 {
 		t.Fatalf("over-cap update err = %v, want 400", err)
 	}
-	if _, _, err := app.Restore(ctx, created.ID+"_x", "Big", []string{dir}, long, false, nil); apperror.As(err).StatusCode() != 400 {
+	if _, _, err := app.Restore(ctx, created.ID+"_x", CreateInput{Name: "Big", Folders: []string{dir}, Instructions: long}, nil); apperror.As(err).StatusCode() != 400 {
 		t.Fatalf("over-cap restore err = %v, want 400", err)
 	}
 	list, err := app.List(ctx)
 	if err != nil || len(list) != 1 {
 		t.Fatalf("projects after refused writes = %+v, %v", list, err)
+	}
+}
+
+// The memory gates are independent project fields: create defaults them on
+// when omitted, a full edit replaces them, and delete-undo carries the
+// values the owner had instead of resetting them.
+func TestMemoryGatesRoundTripThroughCreateEditAndRestore(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	db, err := store.Open(ctx, filepath.Join(dir, "app.db"), migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	app := New(repoproject.New(db), repoworkspace.NewLocal(), &recordingRooms{})
+
+	off, on := false, true
+	created, err := app.Create(ctx, CreateInput{Name: "Site", Folders: []string{dir}, MemoryGlobalEnabled: &off, MemoryProjectEnabled: &on})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.MemoryGlobalEnabled || !created.MemoryProjectEnabled {
+		t.Fatalf("created gates = %v/%v", created.MemoryGlobalEnabled, created.MemoryProjectEnabled)
+	}
+	defaulted, err := app.Create(ctx, CreateInput{Name: "Defaulted", Folders: []string{dir}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !defaulted.MemoryGlobalEnabled || !defaulted.MemoryProjectEnabled {
+		t.Fatalf("omitted gates defaulted to %v/%v, want both on", defaulted.MemoryGlobalEnabled, defaulted.MemoryProjectEnabled)
+	}
+
+	name, folders := "Site", []string{dir}
+	edited, err := app.Edit(ctx, created.ID, EditPatch{
+		Name: &name, Folders: &folders, MemoryGlobalEnabled: &on, MemoryProjectEnabled: &off, ReadAt: &created.UpdatedAt,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !edited.MemoryGlobalEnabled || edited.MemoryProjectEnabled {
+		t.Fatalf("edited gates = %v/%v", edited.MemoryGlobalEnabled, edited.MemoryProjectEnabled)
+	}
+	if _, err := app.Delete(ctx, created.ID); err != nil {
+		t.Fatal(err)
+	}
+	restored, _, err := app.Restore(ctx, created.ID, CreateInput{
+		Name: "Site", Folders: []string{dir}, MemoryGlobalEnabled: &on, MemoryProjectEnabled: &off,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !restored.MemoryGlobalEnabled || restored.MemoryProjectEnabled {
+		t.Fatalf("restored gates = %v/%v", restored.MemoryGlobalEnabled, restored.MemoryProjectEnabled)
 	}
 }

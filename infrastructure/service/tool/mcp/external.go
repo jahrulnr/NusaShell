@@ -24,6 +24,8 @@ import (
 
 const connectWait = 30 * time.Second
 
+var errServerRemoved = errors.New("the MCP server was removed")
+
 // External is an MCP server the owner added.
 type External struct {
 	Name      string
@@ -39,8 +41,10 @@ type External struct {
 type ExternalStatus struct {
 	Name      string `json:"name"`
 	Connected bool   `json:"connected"`
+	Starting  bool   `json:"starting,omitempty"` // the first connect has not ended yet
 	Tools     int    `json:"tools"`
 	Error     string `json:"error,omitempty"`
+	ErrorKind string `json:"errorKind,omitempty"`
 }
 
 // Registry holds the tools of the owner's MCP servers for the model
@@ -59,11 +63,18 @@ type Registry struct {
 }
 
 type external struct {
-	cfg    External
-	mu     sync.Mutex // one connect at a time
+	cfg  External
+	ctx  context.Context // ends when the server leaves the set
+	stop context.CancelFunc
+	dial sync.Mutex // one connect at a time, held for as long as it takes
+
+	mu     sync.Mutex // the fields below; never held across the network
 	client *mcp.Client
+	listed []mcp.Tool // the tools the last connect listed, for rebuilds
 	tools  int
+	ready  bool // the first tool list landed; until then the verdict is "starting"
 	err    string
+	kind   string
 }
 
 // NewRegistry returns an empty registry.
@@ -75,37 +86,110 @@ func NewRegistry(outputs drepo.ToolOutput, clientName, version string, log *slog
 		servers: map[string]*external{}, tools: map[string]dservice.Tool{}}
 }
 
-// Load connects to the servers and offers their tools, replacing the
-// previous set. A server that fails to connect offers no tools and reports
-// why in Status.
+// Load swaps in the server set and returns without waiting on the network.
+// A server whose launch did not change keeps its connection and verdict; a
+// new or changed one reports "starting" — connected:false, no error — until
+// its fresh verdict lands. Connects run in the background so the caller —
+// an enable request, the watch tick — never blocks on them.
 func (r *Registry) Load(ctx context.Context, list []External) {
-	next := map[string]*external{}
-	var wg sync.WaitGroup
+	bg := context.WithoutCancel(ctx)
+	r.mu.Lock()
+	old := r.servers
+	next := make(map[string]*external, len(list))
+	reused := make(map[string]bool, len(list))
+	var pending []*external
 	for _, cfg := range list {
+		if e, ok := old[cfg.Name]; ok && e.reusable(cfg) {
+			next[cfg.Name] = e
+			reused[cfg.Name] = true
+			continue
+		}
 		e := &external{cfg: cfg}
+		e.ctx, e.stop = context.WithCancel(bg)
 		next[cfg.Name] = e
-		wg.Go(func() { ; _ = e.connect(ctx, r) })
+		pending = append(pending, e)
 	}
-	wg.Wait()
-	tools := map[string]dservice.Tool{}
+	tools := make(map[string]dservice.Tool, len(r.tools))
+	for name, t := range r.tools {
+		if et, ok := t.(*externalTool); ok && reused[et.server] {
+			tools[name] = t
+		}
+	}
+	r.servers, r.tools = next, tools
+	r.mu.Unlock()
+
+	for name, e := range old {
+		if next[name] != e {
+			e.close()
+		}
+	}
+	// Each server on its own: one that hangs must not hold back the tools of
+	// the others.
+	for _, e := range pending {
+		go func() {
+			if e.connect(bg, r) == nil {
+				e.list(bg)
+				r.offer()
+			}
+		}()
+	}
+}
+
+// reusable reports whether the live external can carry over to a Load: same
+// launch and a connection still up. Anything else reconnects.
+func (e *external) reusable(cfg External) bool {
+	return sameExternal(e.cfg, cfg) && e.up()
+}
+
+func sameExternal(a, b External) bool {
+	return a.Name == b.Name && a.Transport == b.Transport && a.Command == b.Command &&
+		slices.Equal(a.Args, b.Args) && maps.Equal(a.Env, b.Env) && a.URL == b.URL && maps.Equal(a.Headers, b.Headers)
+}
+
+// list asks a freshly connected server for its tools; its verdict is final
+// only after this.
+func (e *external) list(ctx context.Context) {
+	e.mu.Lock()
+	client := e.client
+	e.mu.Unlock()
+	if client == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, connectWait)
+	defer cancel()
+	listed, err := client.Tools(ctx)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.ready = true
+	if err != nil {
+		e.err, e.kind, e.listed = err.Error(), mcp.ErrorKind(err), nil
+		return
+	}
+	e.err, e.kind, e.listed = "", "", listed
+}
+
+// offer rebuilds the offered tools over every server, so name collisions
+// resolve the same way whichever server answered first.
+func (r *Registry) offer() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	tools := make(map[string]dservice.Tool)
 	// Sorted server names: two servers whose names sanitize to the same
 	// wire name must resolve the collision deterministically — map order
 	// would let the plain name rebind to a different server's tool on
 	// every reload.
-	for _, server := range slices.Sorted(maps.Keys(next)) {
-		e := next[server]
-		if e.client == nil {
-			continue
-		}
-		listCtx, cancel := context.WithTimeout(ctx, connectWait)
-		listed, err := e.client.Tools(listCtx)
-		cancel()
-		if err != nil {
-			e.err = err.Error()
-			continue
-		}
-		e.tools = 0
+	for _, server := range slices.Sorted(maps.Keys(r.servers)) {
+		e := r.servers[server]
+		e.mu.Lock()
+		listed := e.listed
+		e.mu.Unlock()
+		count := 0
 		for _, t := range listed {
+			// The computer server never offers listen — it needs the
+			// Mercury host's voice protocol NusaShell does not speak.
+			if e.cfg.Name == dservice.ComputerMCPServer && dservice.ComputerToolHidden(t.Name) {
+				continue
+			}
 			name := toolName(e.cfg.Name, t.Name)
 			if _, taken := tools[name]; taken {
 				// Sanitize+truncate can map two declared names onto one
@@ -134,16 +218,13 @@ func (r *Registry) Load(ctx context.Context, list []External) {
 			}
 			sch = sch.WithExternalMCPServer(e.cfg.Name, e.cfg.Transport)
 			tools[name] = &externalTool{reg: r, server: e.cfg.Name, name: t.Name, schema: sch}
-			e.tools++
+			count++
 		}
+		e.mu.Lock()
+		e.tools = count
+		e.mu.Unlock()
 	}
-	r.mu.Lock()
-	old := r.servers
-	r.servers, r.tools = next, tools
-	r.mu.Unlock()
-	for _, e := range old {
-		e.close()
-	}
+	r.tools = tools
 }
 
 // Tool finds an offered tool.
@@ -172,8 +253,8 @@ func (r *Registry) Status() []ExternalStatus {
 	out := make([]ExternalStatus, 0, len(r.servers))
 	for _, e := range r.servers {
 		e.mu.Lock()
-		st := ExternalStatus{Name: e.cfg.Name, Tools: e.tools, Error: e.err}
-		if e.client != nil {
+		st := ExternalStatus{Name: e.cfg.Name, Tools: e.tools, Error: e.err, ErrorKind: e.kind, Starting: !e.ready && e.err == ""}
+		if e.client != nil && e.ready {
 			select {
 			case <-e.client.Done():
 			default:
@@ -199,22 +280,23 @@ func (r *Registry) Close() {
 }
 
 func (e *external) connect(ctx context.Context, r *Registry) error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.client != nil {
-		select {
-		case <-e.client.Done():
-		default:
-			return nil
-		}
+	e.dial.Lock()
+	defer e.dial.Unlock()
+	if e.ctx.Err() != nil {
+		return errServerRemoved
+	}
+	if e.up() {
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, connectWait)
 	defer cancel()
+	defer context.AfterFunc(e.ctx, cancel)()
 	var conn interface {
 		Read([]byte) (int, error)
 		Write([]byte) (int, error)
 		Close() error
 	}
+	var client *mcp.Client
 	var err error
 	switch e.cfg.Transport {
 	case enum.MCPHTTP, enum.MCPSSE:
@@ -223,23 +305,59 @@ func (e *external) connect(ctx context.Context, r *Registry) error {
 		conn, err = mcp.Spawn(e.cfg.Command, e.cfg.Args, e.cfg.Env)
 	}
 	if err == nil {
-		e.client, err = mcp.Connect(ctx, conn, r.clientName, r.version)
+		client, err = mcp.Connect(ctx, conn, r.clientName, r.version)
 	}
+	e.mu.Lock()
+	if e.ctx.Err() != nil {
+		// Removed while it was connecting: nothing owns this connection.
+		e.mu.Unlock()
+		if err == nil {
+			_ = client.Close()
+		}
+		return errServerRemoved
+	}
+	defer e.mu.Unlock()
 	if err != nil {
-		e.client, e.err = nil, err.Error()
+		cause := err
+		// A remote transport reports the dial or HTTP failure behind the
+		// protocol error; that typed cause is what ErrorKind reads.
+		if l, ok := conn.(interface{ LastError() error }); ok {
+			if le := l.LastError(); le != nil {
+				cause = le
+			}
+		}
+		e.client, e.err, e.kind = nil, err.Error(), mcp.ErrorKind(cause)
 		r.log.Warn("MCP server unavailable", "server", e.cfg.Name, "error", err)
 		return err
 	}
-	e.err = ""
+	e.client, e.err, e.kind = client, "", ""
 	return nil
 }
 
-func (e *external) close() {
+// up reports whether the connection is open.
+func (e *external) up() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.client != nil {
-		_ = e.client.Close()
-		e.client = nil
+	if e.client == nil {
+		return false
+	}
+	select {
+	case <-e.client.Done():
+		return false
+	default:
+		return true
+	}
+}
+
+// close ends the connection, or the attempt to make one.
+func (e *external) close() {
+	e.stop()
+	e.mu.Lock()
+	client := e.client
+	e.client = nil
+	e.mu.Unlock()
+	if client != nil {
+		_ = client.Close()
 	}
 }
 

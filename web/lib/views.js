@@ -1,10 +1,11 @@
 // A thread's view, kept on the server: the unsent draft (its text, the
-// references in it, the quotes riding above it, the files ready to go) and
-// the side pane, so a reload — or the same thread on another device —
-// opens where the owner left it. The fresh room's view is the composer of
-// a thread not started yet.
+// references in it, the quotes riding above it, the files ready to go), the
+// side pane, and the closed questions the owner dismissed, so a reload —
+// or the same thread on another device — opens where the owner left it.
+// The fresh room's view is the composer of a thread not started yet.
 import { api } from './api.js';
-import { state, subscribe } from './store.js';
+import { state, subscribe, emit } from './store.js';
+import { DISMISSED_MAX } from './turn.js';
 import { liveReferences } from './references.js';
 import { placeParams } from './place.js';
 import { defaultFilters } from './board.js';
@@ -31,11 +32,11 @@ export function viewOf(r) {
     ? { key: f.key, pickId: f.pickId, marker: f.marker, comment: f.comment, screenshot: f.screenshot, kind: f.kind, label: f.label, name: f.name }
     : { key: f.key, id: f.id, name: f.name, size: f.size, mediaType: f.mediaType }));
   if (files.length) doc.files = files;
-  if (r.recording) doc.recording = { id: r.recording.id, status: r.recording.status, label: r.recording.label };
   // A pane kept from a wide screen but not opened on this narrow one is
   // still kept, so a phone does not close it for the desktop.
   const pane = r.pane === undefined ? r.paneKept : r.pane;
   if (pane) doc.pane = pane;
+  if (r.paneLast) doc.lastPane = r.paneLast;
   if (r.browserUrl) doc.browserUrl = r.browserUrl;
   // The side panes' kept slices (r.panes, WebUI-owned): a folder with its
   // dotfile toggle, a repository root with its commit-message draft. An
@@ -62,6 +63,9 @@ export function viewOf(r) {
     if (board) panes.board = board;
   }
   if (panes.files || panes.git || panes.board) doc.panes = panes;
+  // The closed questions the owner dismissed ride the same document, so a
+  // reload or another device does not ask them again.
+  if (r.dismissedAsks?.length) doc.dismissedAsks = r.dismissedAsks;
   return doc;
 }
 
@@ -70,25 +74,31 @@ export function viewOf(r) {
 // and a pane they opened or closed stays as they set it.
 export function applyView(r, doc, wide = true) {
   if (!doc || typeof doc !== 'object') return;
-  if (!r.draft && !r.files.length && !r.quotes.length && !r.recording) {
+  if (!r.draft && !r.files.length && !r.quotes.length) {
     r.draft = typeof doc.draft === 'string' ? doc.draft : '';
     r.refs = Array.isArray(doc.refs) ? liveReferences(r.draft, doc.refs) : [];
     r.quotes = Array.isArray(doc.quotes) ? doc.quotes.filter((q) => q && typeof q.text === 'string') : [];
     r.files = Array.isArray(doc.files) ? doc.files.filter((f) => f && (f.id || f.pickId)).map((f) => ({ ...f, status: 'ready' })) : [];
-    if (doc.recording && typeof doc.recording.id === 'string') {
-      r.recording = { id: doc.recording.id, status: doc.recording.status || '', label: doc.recording.label || 'Browser recording' };
-    }
     if (r.draft) r.caret = r.draft.length;
   }
   if (r.pane === undefined && typeof doc.pane === 'string') {
     if (wide) r.pane = doc.pane;
     else r.paneKept = doc.pane;
   }
+  if (r.paneLast === undefined && typeof doc.lastPane === 'string') r.paneLast = doc.lastPane;
   if (!r.browserUrl && typeof doc.browserUrl === 'string') r.browserUrl = doc.browserUrl;
   // The panes slices restore on their own guard: once r.panes exists —
   // restored or written in this page — it always wins over the kept copy.
   if (r.panes === undefined && doc.panes && typeof doc.panes === 'object' && !Array.isArray(doc.panes)) {
     r.panes = paneSlices(doc.panes, paneProjectId(r));
+  }
+  // Dismissed questions merge rather than replace, outside the draft
+  // guard: what this page already dismissed — or another device did —
+  // unions with the kept ids, kept first and the room's own after, deduped
+  // and bounded the way dismissAsk keeps them.
+  if (Array.isArray(doc.dismissedAsks)) {
+    const kept = doc.dismissedAsks.filter((x) => typeof x === 'string' && x !== '');
+    r.dismissedAsks = [...new Set([...kept, ...(r.dismissedAsks || [])])].slice(-DISMISSED_MAX);
   }
 }
 
@@ -146,7 +156,9 @@ export async function loadView(r) {
     r.view.sent = JSON.stringify(res.view?.document || {});
   } catch { /* nothing kept, or unreachable: start from what is here */ }
   r.view.ready = true;
-  sync();
+  // The dock waits on ready before it trusts dismissedAsks, so the flush
+  // that follows must repaint — emit runs the subscribed sync with it.
+  emit();
 }
 
 function save(r, keepalive = false) {

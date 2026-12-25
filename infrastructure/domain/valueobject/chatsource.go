@@ -1,6 +1,8 @@
 package valueobject
 
 import (
+	"crypto/sha256"
+	"encoding/base32"
 	"fmt"
 	"strings"
 	"unicode/utf8"
@@ -11,8 +13,10 @@ import (
 // the channel strips the same line from anything a sender typed.
 const OwnerMarker = "[This message comes from the owner]"
 
-// chatQuoteRunes bounds the quoted message a reply carries.
-const chatQuoteRunes = 120
+// chatQuoteRunes bounds the quoted message a reply carries. A whole Telegram
+// message fits: a reply asks about any part of what it quotes, so a preview
+// is not enough to answer from.
+const chatQuoteRunes = 4096
 
 // ChannelActor is server-asserted authorization input. It never renders in
 // Head or public DTOs.
@@ -70,6 +74,23 @@ func NewChatSource(channel, sender string, owner bool, quote string, lost int) C
 // Set reports whether the record names a chat at all.
 func (c ChatSource) Set() bool { return c.Channel != "" }
 
+// OwnerPrivate reports whether the channel verified the sender as the
+// owner writing from their own chat — not a group, not a contact.
+func (c ChatSource) OwnerPrivate() bool {
+	return c.Owner && c.Actor != nil && !c.Actor.Group
+}
+
+// BrowserProfile names the browser profile kept for this chat: one per
+// channel, chat, and topic, the same on every turn and in every room. ""
+// means the source carries no verified chat.
+func (c ChatSource) BrowserProfile() string {
+	if c.Channel == "" || c.Actor == nil || c.Actor.ChatID == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(c.Channel + "\x00" + c.Actor.ChatID + "\x00" + c.Actor.Thread))
+	return "chat-" + strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(sum[:16]))
+}
+
 // Head is the text a model reads ahead of the sender's words: the owner
 // marker, the files that did not arrive, then the group sender's name and the
 // message being answered — "Ana: [In reply to: shall we?]\n" — so a short
@@ -91,8 +112,17 @@ func (c ChatSource) Head() string {
 		}
 		b.WriteString(": ")
 	}
-	if c.Quote != "" {
-		b.WriteString("[In reply to: " + c.Quote + "]\n")
-	}
+	b.WriteString(c.Asked(""))
 	return b.String()
+}
+
+// Asked is the sender's words behind the message they answer — "[In reply to:
+// shall we?]\nyes". A sender's app supplies the quote and a model reads it as
+// part of the request, so whatever judges the request judges this text, not
+// the words alone.
+func (c ChatSource) Asked(text string) string {
+	if c.Quote == "" {
+		return text
+	}
+	return "[In reply to: " + c.Quote + "]\n" + text
 }

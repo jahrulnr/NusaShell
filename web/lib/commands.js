@@ -6,6 +6,7 @@
 import { useEffect } from '/vendor/preact/htm-preact.mjs';
 import { state, emit, useStore } from './store.js';
 import { api, errorText } from './api.js';
+import { COMPACTING } from './turn.js';
 
 // Thread commands act on this app's own room. They are not a catalog, and
 // they are not an icon table: a row's icon comes from its source.
@@ -13,7 +14,7 @@ const THREAD_COMMANDS = ['clear', 'fork'];
 const SOURCE_ICON = { native: 'slash', agent: 'bot' };
 
 // COMMAND_BUSY is what the composer and the header say while a command runs.
-const COMMAND_BUSY = { compact: 'Compacting', clear: 'Clearing', fork: 'Forking' };
+const COMMAND_BUSY = { compact: COMPACTING, clear: 'Clearing', fork: 'Forking' };
 export const commandBusyLabel = (name) => COMMAND_BUSY[name] || `Running /${name}`;
 
 // parseCommand reads a draft as a command: "/name" and nothing else on the
@@ -72,7 +73,7 @@ function agentName(r) {
 
 // firstEnabled and stepRow keep the menu's keyboard selection on rows that can
 // run. A disabled command stays visible with its reason, but the arrows pass
-// it over: Enter always has something it is allowed to pick.
+// it over: Tab always has something it is allowed to pick.
 export const firstEnabled = (items) => Math.max(0, items.findIndex((c) => c.enabled !== false));
 
 export function stepRow(items, from, step) {

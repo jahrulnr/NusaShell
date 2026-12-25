@@ -2,9 +2,15 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"io"
 	"io/fs"
 )
+
+// ErrLiveDatabase refuses a path that names a SQLite database the server
+// process holds open, or its -wal, -shm, or -journal companion: opening and
+// closing it in-process would drop SQLite's locks on it.
+var ErrLiveDatabase = errors.New("this is a live NusaShell database file: opening it inside the server would drop SQLite's locks, so use the nusashell CLI or API instead")
 
 // Workspace provides storage access inside a selected workspace. A different
 // implementation may place that workspace on another machine; tools do not
@@ -22,7 +28,9 @@ type Workspace interface {
 	// OpenHost opens a regular file by absolute host path, bypassing the
 	// workspace confinement — read tools opt in when a call names an
 	// absolute path; writes never ride it. Remote drivers reject it: an
-	// absolute host path is meaningless off-machine.
+	// absolute host path is meaningless off-machine. A path that names a
+	// live database file (livedb) fails with ErrLiveDatabase before any
+	// handle is opened.
 	OpenHost(ctx context.Context, path string) (io.ReadCloser, fs.FileInfo, error)
 	// HostURI mints the file:// reference for a host-opened file — send-time
 	// resolution re-opens it directly and still enforces the sha256 pin.
@@ -35,6 +43,9 @@ type Workspace interface {
 	Entries(ctx context.Context, dir string, visit func(rel string, isDir bool) error) error
 }
 
+// WorkspaceSession is one open workspace's confined file access. A path
+// that names a live database file (livedb) fails with ErrLiveDatabase
+// before any handle is opened.
 type WorkspaceSession interface {
 	// FS is the session's tree as an fs.FS. It reports a directory it
 	// cannot list as an error, never as an empty listing: a caller reading

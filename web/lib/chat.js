@@ -4,7 +4,7 @@
 import { state, emit, toast, dismissToast, askConfirm, setPref, same } from './store.js';
 import { api, errorText, ApiError, placeFileURL } from './api.js';
 import { TurnSocket, newRequestId } from './socket.js';
-import { newTurn, applyFrame, snapshotSegments, isPrompt, roomSubjects, shortHandle, STEER_INPUT } from './turn.js';
+import { newTurn, applyFrame, snapshotSegments, isPrompt, roomSubjects, shortHandle, STEER_INPUT, COMPACTING } from './turn.js';
 import { forgetQueued, resetQueued, setQueued, queuedFor, queuedNote } from './queued.js';
 import { referencesForSend, referencesToDraft, liveReferences } from './references.js';
 import { parseCommand, isNativeCommand, catalogRow, loadCommands } from './commands.js';
@@ -12,10 +12,12 @@ import { loadView, startViews } from './views.js';
 import { boardChanged } from './board.js';
 import { TAB_IDS } from './telemetry.js';
 import { TAB_IDS as LB_TAB_IDS, DEFAULT_TAB as LB_DEFAULT_TAB } from './leaderboard.js';
-import { intakeFor, mediaKindOf, studioKind } from './studio-intake.js';
+import { classifyStudioReferences, intakeFor, mediaKindOf, studioKind, studioMediumRefusal, studioReferenceNoticeLines } from './studio-intake.js';
+import { classifyStudioParams, clearStudioCaps, peekStudioCaps, studioModelServes, studioParamNoticeText } from './studio-capabilities.js';
 import { placeParams } from './place.js';
 import { recordRecentModel } from './model-prefs.js';
 import { offlineInstallFrame } from './offline.js';
+import { computerInstallFrame } from './computer.js';
 
 // studioKind lives in studio-intake.js with the intake rules that read it;
 // it is re-exported here because the room's studio medium is a chat
@@ -58,6 +60,10 @@ function blankRoom(key, id) {
   return {
     key, id,
     info: null, infoStatus: id ? 'loading' : 'ready', infoError: null,
+    // infoPending marks a first-send admission whose room record has not
+    // landed yet: a 404 on its info read means "not persisted", not
+    // "missing". It clears when the record arrives or the turn ends.
+    infoPending: false,
     sidekick: null, lead: null,
     messages: [], hist: { status: id ? 'loading' : 'ready', error: null, start: 0, total: 0, more: false },
     // scrollAnchor is where the reader left the transcript — { bottom:
@@ -67,6 +73,11 @@ function blankRoom(key, id) {
     // the pages it points into are dropped.
     scrollAnchor: null,
     live: null, pendingOpen: null, settling: false,
+    // settleLive is the terminal turn onTerminal is landing: the history
+    // publish that carries it retires the live copy in the same update, so
+    // the turn never paints in both places. A failed read keeps it for the
+    // next successful refresh.
+    settleLive: null,
     failed: null, steers: [],
     // The durable input queue (ADR-0006) is the server's, not the tab's:
     // queueState mirrors the room record's inputs projection — the waiting
@@ -80,7 +91,7 @@ function blankRoom(key, id) {
     // and its agent's own, with availability. Both follow the room, not a tab.
     // null: no command running; a receipt object while one is (see runCommand).
     command: null, catalog: { status: 'idle', items: [], error: null }, catalogAt: 0,
-    draft: '', refs: [], files: [], sel: {}, ctx: null, recording: null,
+    draft: '', refs: [], files: [], sel: {}, ctx: null,
     // quotes are passages picked from a transcript to answer, each with
     // the owner's reply to it, riding above the draft until it is sent.
     quotes: [],
@@ -97,7 +108,9 @@ function blankRoom(key, id) {
     // the kept view decides; paneKept is a kept one a narrow screen did
     // not open), browserUrl the last page its browser showed, and view the
     // bookkeeping that keeps them, and the draft, on the server (views.js).
-    pane: undefined, paneKept: '', browserUrl: '', view: null,
+    // dismissedAsks the ids of closed questions the owner dismissed from
+    // the dock, kept on the server with the rest of the view.
+    pane: undefined, paneKept: '', browserUrl: '', view: null, dismissedAsks: [],
     // agentOptions is the agent session options of this room: the one list the
     // composer's chip and the picker's Session Mode both read (see
     // loadAgentOptions). A room without an id keeps the agent's own probe here
@@ -155,7 +168,7 @@ export const isBusy = (r) => !!(r.live || r.pendingOpen || r.settling);
 
 // roomBusy is what a composer answers to: the room is working, or a native
 // command it started is still running. A command is not a turn — it has no
-// live turn to hold — so Enter during one queues instead of sending into a
+// live turn to hold — so Ctrl/⌘+Enter during one queues instead of sending into a
 // refusal. isBusy stays the narrower question (a turn is running), which edit,
 // retry, and the header's Compact button ask.
 export const roomBusy = (r) => isBusy(r) || !!r.command;
@@ -229,7 +242,9 @@ export function blindWords(runtime) {
 // rowWorkTitle is the list-row orb title: the same words as the work clause,
 // with no trailing "yet" (D-19). A watched row is not blind, so it has none.
 export function rowWorkTitle(x) {
-  if (!x || x.activeTurnId || !x.turnActive) return '';
+  if (!x) return '';
+  if (x.compacting) return COMPACTING;
+  if (x.activeTurnId || !x.turnActive) return '';
   return blindWords(x.runtime);
 }
 
@@ -241,15 +256,17 @@ export function rowWorkTitle(x) {
 // queue-only line takes the queue icon, and truncation eats the queue tail
 // first because the work clause leads.
 export function roomLine(r, waiting) {
-  const words = workingBlind(r) ? blindWords(r?.info?.runtime) : '';
+  const compacting = !!r?.info?.compacting;
+  const words = compacting ? COMPACTING : workingBlind(r) ? blindWords(r?.info?.runtime) : '';
   const parts = [];
   if (words) parts.push(words);
   if (waiting === null || waiting > 0) parts.push(queuedNote(waiting));
   if (!parts.length) return null;
   return {
-    blind: !!words,
+    blind: !!words && !compacting,
     text: parts.join(' · '),
-    tip: words ? 'This turn is running without a live view; its output appears when it finishes.' : null,
+    tip: compacting ? 'The room is folding its history; queued messages run after it.'
+      : words ? 'This turn is running without a live view; its output appears when it finishes.' : null,
   };
 }
 
@@ -294,6 +311,7 @@ export function shortClass(row, now = Date.now()) {
 // stays interrupted.
 export function rowStatus(x, now = Date.now()) {
   if (!x) return '';
+  if (x.compacting) return COMPACTING;
   const blind = x.turnActive && !x.activeTurnId ? blindWords(x.runtime) : '';
   if (blind && !watching(x)) return blind;
   const life = x.lifecycle || '';
@@ -362,7 +380,29 @@ export function liveStatus(room, now = Date.now()) {
   return { text: 'In progress' };
 }
 
-// honestyCard is the failure card. Null when this room has no failed turn of
+// A dismissal marks one failure occurrence, for both failure cards. A stored
+// outcome is marked by the server's stamp. A live terminal frame has none, and
+// the stored outcome that follows is the same failure, so dismissing the frame
+// hides failures until the next turn.
+const UNSTAMPED = 'live';
+const failureDismissed = (room, f) =>
+  room.failureDismissed === UNSTAMPED || (!!f?.at && room.failureDismissed === f.at);
+
+// failureFor is the cards' source of truth: the live terminal frame while this
+// tab has it, otherwise the outcome the room projection persisted.
+export function failureFor(room) {
+  const f = room.failed ?? (room.info?.lifecycle === 'failed' ? room.info.failure : null);
+  return f && !failureDismissed(room, f) ? f : null;
+}
+
+export function dismissFailure(room) {
+  const f = room.failed ?? room.info?.failure;
+  room.failureDismissed = f?.at || UNSTAMPED;
+  room.failed = null;
+  emit();
+}
+
+// honestyCard is the failure card. Null while a turn runs, when this room has no failed turn of
 // its own, when the newest prompt has an answer and the failure left no
 // partial text, when the line was not saved, or when the server is still
 // retrying (that is a countdown, not a card).
@@ -377,7 +417,7 @@ export function liveStatus(room, now = Date.now()) {
 // Retry — rerunning an agent turn can repeat its side effects — and the card
 // marks itself incomplete.
 export function honestyCard(room, now = Date.now()) {
-  if (!room || room.hideHonesty) return null;
+  if (!room || isBusy(room) || failureDismissed(room, room.failed ?? room.info?.failure)) return null;
   const frame = room.failed?.agentClass ? room.failed : null;
   const life = room.info?.lifecycle;
   const info = room.info?.agentClass && (life === 'failed' || life === 'interrupted') ? room.info : null;
@@ -517,6 +557,12 @@ function applyRoute() {
   } else if (a === 'settings') state.route = { view: 'settings', section: b || 'providers', arg: h.split('/')[2] };
   else if (a === 'telemetry') state.route = { view: 'telemetry', tab: TAB_IDS.includes(b) ? b : 'overview' };
   else if (a === 'leaderboard') state.route = { view: 'leaderboard', tab: LB_TAB_IDS.includes(b) ? b : LB_DEFAULT_TAB };
+  else if (a === 'boss') {
+    // The tray's shortcut is a redirect, never a view: it becomes the
+    // boss room when NusaBoss is on, its Settings card when it is not.
+    void resolveBossHash();
+    return;
+  }
   else state.route = { view: 'home' };
   // Settings' back link returns to the thread (or home) it was opened from.
   if (state.route.view !== 'settings') state.returnTo = location.hash || '#/';
@@ -525,6 +571,23 @@ function applyRoute() {
   if (state.route.view === 'home') fetchContext(freshRoom());
   syncBlindPoll();
   emit();
+}
+
+// resolveBossHash answers the #/boss address once NusaBoss's status is
+// known: the room's own route when the resident assistant is on, the
+// Settings section when it is off or unreadable. The hash is rewritten
+// in place — no hashchange — and applyRoute runs again on the address
+// the app actually owns.
+async function resolveBossHash() {
+  if (!state.boss) await loadBoss();
+  const boss = state.boss;
+  const target = boss && boss.enabled !== false && boss.conversationId
+    ? '#/c/' + encodeURIComponent(boss.conversationId)
+    : '#/settings/boss';
+  // A navigation that landed while the status read ran wins over this.
+  if (location.hash.replace(/^#\/?/, '').split('/')[0] !== 'boss') return;
+  history.replaceState(null, '', target);
+  applyRoute();
 }
 
 // ---------- boot ----------
@@ -801,6 +864,9 @@ export async function loadProviders() {
     const page = await api.providers();
     if (g.status === 'ready' && g.error === null && same(g.items, page.data)) return;
     Object.assign(g, { items: page.data, status: 'ready', error: null });
+    // A replaced catalog can change what a model serves: kept capability
+    // answers belong to the old one and are dropped with it.
+    clearStudioCaps();
   } catch (err) {
     const msg = errorText(err);
     if (g.status === 'error' && g.error === msg) return;
@@ -914,7 +980,8 @@ export async function setPersona(r, id) {
     const model = now.runtime === 'agent'
       ? state.agents.items.find((x) => x.id === now.agentId)?.name || now.agentId
       : state.providers.items.find((x) => x.id === now.providerId)?.models.find((m) => m.id === now.modelId)?.name || now.modelId;
-    toast(moved ? `${p.name}${next}, on ${model}.` : `${p.name}${next}.`);
+    // The pickers show the pick; only its delay needs saying.
+    if (next) toast(moved ? `${p.name}${next}, on ${model}.` : `${p.name}${next}.`);
     if (!isBusy(r)) fetchContext(r, { force: true });
     if (moved) loadCommands(r, { force: true });
   } catch (err) {
@@ -968,7 +1035,7 @@ export async function setFusion(r, id) {
   try {
     applyRoomInfo(await api.annotate(r.id, { fusionId: id }));
     clear();
-    toast(`${f.name}${isBusy(r) ? ' from the next turn' : ''}.`);
+    if (isBusy(r)) toast(`${f.name} from the next turn.`);
     if (!isBusy(r)) fetchContext(r, { force: true });
     loadCommands(r, { force: true });
   } catch (err) {
@@ -1095,10 +1162,18 @@ export async function refreshUsage(kind, subjectId) {
 }
 
 async function checkUpdate() {
+  // Core and Desktop are separate reads: one failing must not hide the other.
   try {
     const u = await api.update();
-    if (same(state.update, u)) return;
-    state.update = u;
+    if (!same(state.update, u)) {
+      state.update = u;
+      emit();
+    }
+  } catch { /* the About page surfaces errors */ }
+  try {
+    const d = await api.desktopUpdate();
+    if (same(state.desktopUpdate, d)) return;
+    state.desktopUpdate = d;
     emit();
   } catch { /* the About page surfaces errors */ }
 }
@@ -1134,6 +1209,10 @@ const fresh = (at) => at && Date.now() - at < ROOM_TTL;
 // one fetch) and TTL-gated: a fresh, un-staled read skips the request
 // entirely. force and a marked stale both defeat the TTL.
 export async function loadInfo(r, { force = false, created = false } = {}) {
+  // A read started for a locally admitted first send marks the room's
+  // info pending before it flies, so a 404 that lands while the worker
+  // is still persisting the record reads as pending, not missing.
+  if (created) r.infoPending = true;
   if (r.infoFlight) {
     // A need that lands mid-flight must not be answered by the older
     // data it returns — queue one follow-up behind the running fetch.
@@ -1146,8 +1225,12 @@ export async function loadInfo(r, { force = false, created = false } = {}) {
     do {
       r.infoAgain = false;
       const shown = [r.info, r.infoStatus, r.infoError, r.queueState];
-      for (let attempt = 0; ; attempt++) {
+      for (;;) {
         const seen = writes;
+        // The pending mark belongs to the request: a read started while the
+        // first send's admission was open classifies its 404 as pending even
+        // when the answer lands after the terminal already cleared the flag.
+        const pending = r.infoPending;
         try {
           const info = await api.conversation(r.id);
           // A change applied here while this read was in flight outranks the
@@ -1171,18 +1254,24 @@ export async function loadInfo(r, { force = false, created = false } = {}) {
           r.infoError = null;
           r.infoAt = Date.now();
           r.infoStale = false;
+          r.infoPending = false;
         } catch (err) {
           // turn.opened mints the room before the worker persists it, so
-          // a first read of a brand-new room can race ahead of that write
-          // and answer 404. One short retry turns the race into a loading
-          // header instead of a "thread not found" screen; a room deleted
-          // in the same window still falls through to notfound.
-          if (created && err.status === 404 && !r.info && attempt === 0) {
-            await new Promise((resolve) => setTimeout(resolve, 200));
-            continue;
+          // reads of a brand-new room can race ahead of that write and
+          // answer 404. A read started during the first send's admission
+          // treats that 404 as pending, not missing — even when it lands
+          // after the terminal cleared the flag — because the record may
+          // still be landing; the refresh the terminal queued reads again
+          // and is the authoritative one. A read started after the clear,
+          // and a room the route opened directly, was already persisted,
+          // so its 404 still means gone.
+          if (err.status === 404 && !r.info && pending) {
+            r.infoStatus = 'loading';
+            r.infoError = null;
+          } else {
+            r.infoStatus = err.status === 404 ? 'notfound' : 'error';
+            r.infoError = errorText(err);
           }
-          r.infoStatus = err.status === 404 ? 'notfound' : 'error';
-          r.infoError = errorText(err);
         }
         break;
       }
@@ -1254,6 +1343,14 @@ async function loadInputs(r) {
       try {
         const res = await api.conversationInputs(r.id);
         if (state.rooms[r.id] !== r) return;
+        // The queue may have drained while the read was in the air: its rows
+        // are retired by then, so the answer is dropped instead of bringing
+        // them back. A follow-up trigger queued meanwhile still wins.
+        const now = inputState(r);
+        if (!(now.waiting > 0 || now.held)) {
+          if (r.inputItems?.length) { r.inputItems = []; emit(); }
+          continue;
+        }
         r.inputItems = Array.isArray(res?.data) ? res.data : [];
         emit();
       } catch { /* the next frame or open reads it again */ }
@@ -1312,6 +1409,10 @@ export async function loadHistory(r, { force = false } = {}) {
       r.histAgain = false;
       r.hist.status = r.messages.length ? 'refreshing' : 'loading';
       emit();
+      // A settle registered after this fetch started does not apply to it:
+      // the page it returns may predate the turn, so only a fetch begun
+      // afterwards may retire the live copy.
+      const settle = r.settleLive;
       try {
         const page = await api.messages(r.id, -HISTORY_PAGE, HISTORY_PAGE);
         if (state.rooms[r.id] !== r) return;
@@ -1352,6 +1453,13 @@ export async function loadHistory(r, { force = false } = {}) {
         r.histAt = Date.now();
         r.histStale = false;
         touchDeep(r);
+        // The page that just landed holds the settled turn, so its live
+        // copy retires in this same update — the exact turn only, never a
+        // newer one, and never on a read that failed.
+        if (settle) {
+          if (r.settleLive === settle) r.settleLive = null;
+          if (r.live === settle) r.live = null;
+        }
       } catch (err) {
         if (err.status === 404) { r.infoStatus = 'notfound'; r.hist.status = 'ready'; }
         else Object.assign(r.hist, { status: r.messages.length ? 'ready' : 'error', error: errorText(err) });
@@ -1359,6 +1467,10 @@ export async function loadHistory(r, { force = false } = {}) {
       }
       emit();
     } while (r.histAgain);
+    // Cleared here, inside the flight, the moment the loop decides it is
+    // done: a need that lands before the caller's finally runs must start
+    // a new fetch, not join one that will never iterate again.
+    if (r.histFlight === flight) r.histFlight = null;
   })();
   r.histFlight = flight;
   try { await flight; } finally { if (r.histFlight === flight) r.histFlight = null; }
@@ -1440,7 +1552,12 @@ export async function fetchContext(r, { keepLive = false, force = false } = {}) 
 // modelId. upstream pins the backend behind an aggregator provider.
 const knownKind = (x) => (x?.runtime === 'agent' || x?.runtime === 'harness' || x?.runtime === 'studio' ? x.runtime : '');
 
-export function selection(r) {
+// resolveSelection is selection() plus what a first send needs to know: when
+// the stale-pick correction replaced the draft's choice, the binding it
+// replaced (from) and the binding the turn actually opens with (to). sendNow
+// carries the pair on the request so turn.opened can point the minted room's
+// inherited sel at the effective binding instead of the dead one.
+function resolveSelection(r) {
   const studio = studioKind(r);
   const p = studio ? {} : state.prefs.lastModel || {};
   // A room carries its own model, effort, and upstream pin: they are stored
@@ -1483,15 +1600,43 @@ export function selection(r) {
     : t?.agent ? { runtime: 'agent', agentId: t.agent, modelId: t.model }
     : t?.provider && t?.model ? { runtime: 'harness', providerId: t.provider, modelId: t.model, effort: t.effort || 'default' } : null;
   const picked = knownKind(r.sel) ? r.sel : null;
-  const base = picked || stored || fallback || (knownKind(p) ? p : {});
+  let base = picked || stored || fallback || (knownKind(p) ? p : {});
+  // A fresh draft's pick — its own sel or the browser's last model — can
+  // name a provider or model the catalog no longer holds, and it outranks
+  // the configured New threads default. Once the catalog has answered, a
+  // stale harness choice is ignored: an explicit provider+model default
+  // takes over while its own pair is live, else the draft shows no model
+  // and the send refuses rather than carrying dead ids. A fusion on the
+  // draft or in the default keeps its own resolution, and a started
+  // thread keeps its binding — the server owns its fallback.
+  const catalogLive = (providerId, modelId) => {
+    const prov = (state.providers.items || []).find((x) => x.id === providerId);
+    return !!prov && (prov.models || []).some((m) => m.id === modelId);
+  };
+  const providerDefault = t?.provider && t?.model
+    ? { runtime: 'harness', providerId: t.provider, modelId: t.model, effort: t.effort || 'default' } : null;
+  const stalePick = !r.id && !studio && state.providers.status === 'ready'
+    && !r.sel.fusionId && !t?.fusion
+    && base.runtime === 'harness' && !catalogLive(base.providerId, base.modelId);
+  const staleFrom = stalePick ? {
+    runtime: base.runtime,
+    agentId: base.agentId,
+    providerId: base.providerId,
+    modelId: base.modelId,
+    effort: base.effort,
+    upstream: base.upstream,
+  } : null;
+  if (stalePick) {
+    base = providerDefault && catalogLive(providerDefault.providerId, providerDefault.modelId) ? providerDefault : {};
+  }
   const agent = base.runtime === 'agent';
-  return {
+  const sel = {
     runtime: agent ? 'agent' : base.runtime === 'harness' ? 'harness' : base.runtime === 'studio' ? 'studio' : '',
     agentId: agent ? (base.agentId || '') : '',
     providerId: agent ? '' : (base.providerId || ''),
     modelId: base.modelId || '',
-    effort: r.sel.effort ?? (stored ? stored.effort || 'default' : fallback ? (fallback.effort || 'default') : p.effort) ?? 'default',
-    upstream: r.sel.upstream ?? (stored ? stored.upstream || '' : fallback ? '' : p.upstream) ?? '',
+    effort: stalePick ? (base.effort || 'default') : r.sel.effort ?? (stored ? stored.effort || 'default' : fallback ? (fallback.effort || 'default') : p.effort) ?? 'default',
+    upstream: stalePick ? '' : r.sel.upstream ?? (stored ? stored.upstream || '' : fallback ? '' : p.upstream) ?? '',
     workspace: r.sel.workspace ?? r.info?.workspace ?? '',
     // The persona: a switch in flight, else one parked for the next turn,
     // else the room's own; a thread not started yet takes the last one the
@@ -1503,6 +1648,24 @@ export function selection(r) {
     // server resolves authoritatively on the first send.
     fusionId: r.sel.fusionId ?? pend?.fusionId ?? info?.fusionId ?? (!r.id && t?.fusion ? t.fusion : ''),
   };
+  return {
+    sel,
+    reconcile: staleFrom ? {
+      from: staleFrom,
+      to: {
+        runtime: sel.runtime,
+        agentId: sel.agentId,
+        providerId: sel.providerId,
+        modelId: sel.modelId,
+        effort: sel.effort,
+        upstream: sel.upstream,
+      },
+    } : null,
+  };
+}
+
+export function selection(r) {
+  return resolveSelection(r).sel;
 }
 
 // studioModel resolves the provider catalog entry the studio selection names.
@@ -1528,6 +1691,52 @@ export function studioOptions(r) {
   return cloneMediaOptions(studioModel(r)?.mediaOptions);
 }
 
+// studioEvidence is the selected model/endpoint's Studio report plus the
+// catalog input modality list. The read keeps the entry's last good answer
+// through a revalidation or a failed refresh — evidence the owner saw does
+// not flash unknown mid-session — while a selection the cache has never
+// answered leaves the report fields absent: unknown evidence, never a
+// positive claim. An endpoint change keys a different read and cannot
+// inherit stale evidence.
+export function studioEvidence(r) {
+  const kind = studioKind(r);
+  if (!kind) return null;
+  const sel = selection(r);
+  const entry = peekStudioCaps(sel.providerId, sel.modelId, studioOptions(r).endpoint || '');
+  const report = entry?.caps?.studio || null;
+  return {
+    kind,
+    inputs: studioModel(r)?.inputModalities || [],
+    parameters: report?.parameters,
+    references: report?.references,
+  };
+}
+
+// studioIntakeState is the state object every reference drop/pick/upload
+// passes to intakeFor: the ordered files already in the draft plus the same
+// evidence send gating later reads.
+export function studioIntakeState(r, files = r.files || []) {
+  const evidence = studioEvidence(r) || {};
+  return { files, inputs: evidence.inputs || [], references: evidence.references };
+}
+
+// studioSendBlock is the local positive-evidence refusal for a studio send
+// or regeneration: blocked parameters first, then blocked references in the
+// exact order the wire would carry them. Unknown state never appears here;
+// it warns beside the staged value but remains sendable, with the server as
+// final validator.
+export function studioSendBlock(r, files = []) {
+  const evidence = studioEvidence(r);
+  if (!evidence) return '';
+  const lines = [];
+  const params = classifyStudioParams(studioParams(r), evidence.parameters, evidence.kind).blocked;
+  const paramText = studioParamNoticeText('blocked', params);
+  if (paramText) lines.push(paramText);
+  const references = classifyStudioReferences(evidence.kind, files, evidence);
+  for (const line of studioReferenceNoticeLines(references)) if (line.type === 'blocked') lines.push(line.text);
+  return lines.join(' ');
+}
+
 // studioParams is the room's current call-owned request fields. They are not
 // reseeded by a model change; zero/absent values mean the model's defaults.
 export function studioParams(r) {
@@ -1550,14 +1759,16 @@ export const studioByName = (a, b) => {
 };
 
 // studioSeed resolves the model a studio room of `kind` runs. The role
-// assigned in Settings → Models is always resolved first — matched by exact
-// provider and model id, where a declared modelType only vetoes (absent
-// accepts, a different one rejects) — so role reports its own outcome even
-// when it does not win the seed. An existing studio room of that kind then
-// keeps the model it is bound to; anything else — a fresh room's mode pill
-// above all — takes the role's pick. A role that is unset or no longer
-// resolves falls back to the first catalog model of exactly that type in
-// studioByName order — never an untyped model guessed to be a media one.
+// assigned in Settings → Models is always resolved first — matched by
+// exact provider and model id, and only when the catalog entry positively
+// serves the kind (studioModelServes: a declared modelType decides, an
+// undeclared one needs declared output modalities) — so role reports its
+// own outcome even when it does not win the seed. An existing studio room
+// of that kind then keeps the model it is bound to; anything else — a
+// fresh room's mode pill above all — takes the role's pick. A role that
+// is unset, broken, or no longer resolves falls back to the first catalog
+// model that serves the kind in studioByName order, skipping broken
+// providers — never an untyped model guessed to be a media one.
 export function studioSeed(r, kind) {
   const providers = state.providers.items || [];
   const role = state.modelRoles?.[kind] || null;
@@ -1576,7 +1787,8 @@ export function studioSeed(r, kind) {
     seed.role.model = model;
     if (!provider) seed.role.problem = 'missing_provider';
     else if (!model) seed.role.problem = 'missing_model';
-    else if (model.modelType && model.modelType !== kind) seed.role.problem = 'wrong_type';
+    else if (provider.broken) seed.role.problem = 'broken_provider';
+    else if (!studioModelServes(model, kind)) seed.role.problem = 'wrong_type';
     else seed.role.resolved = true;
   }
   const info = r?.info;
@@ -1592,23 +1804,55 @@ export function studioSeed(r, kind) {
     return seed;
   }
   for (const p of [...providers].sort(studioByName)) {
-    const m = (p.models || []).filter((x) => x.modelType === kind).sort(studioByName)[0];
+    if (p.broken) continue;
+    const m = (p.models || []).filter((x) => studioModelServes(x, kind)).sort(studioByName)[0];
     if (m) { seed.providerId = p.id; seed.modelId = m.id; seed.model = m; break; }
   }
   return seed;
 }
 
+// AGENT_DRAFT_KEYS are the selection fields an agent draft owns. Entering
+// Studio on a fresh room snapshots them so leaving Studio restores the
+// pick the owner had staged — the studio seed must not eat it.
+// workspace, studioOptions, studioParams, draft text, quotes, references,
+// and files are not part of the snapshot.
+const AGENT_DRAFT_KEYS = ['runtime', 'agentId', 'providerId', 'modelId', 'effort', 'upstream', 'fusionId', 'personaId', 'agentOptions'];
+
 // setStudioMode switches the fresh room's medium and seeds its model from
 // studioSeed: the Settings role first, a deterministic catalog fallback
 // when the role is unset or no longer resolves. Params survive a mode
-// switch; options follow the chosen model.
+// switch; options follow the chosen model. On a fresh room the agent
+// pick staged before Studio is kept and restored on the way back.
 export function setStudioMode(r, kind) {
   kind = ['image', 'video', 'speech', 'music'].includes(kind) ? kind : '';
+  const fresh = !r.id;
+  const prevKind = studioKind(r);
   r.studio = kind;
+  // The Studio entry reopens on the task the room last ran: leaving Studio
+  // for the Agent path is not a reason to forget which task the owner was
+  // composing.
+  if (kind) r.studioLastKind = kind;
   if (!kind) {
-    r.sel = { ...r.sel, runtime: undefined, agentId: undefined, providerId: undefined, modelId: undefined, studioOptions: undefined };
-    emit();
+    if (fresh && prevKind && r.agentDraftSel) {
+      // Leaving Studio restores the agent pick it replaced: every draft
+      // key clears through one patch, then the snapshot's own values go
+      // back through the ordinary selection path.
+      const draft = r.agentDraftSel;
+      delete r.agentDraftSel;
+      const clear = { studioOptions: undefined };
+      for (const k of AGENT_DRAFT_KEYS) clear[k] = undefined;
+      setSelection(r, clear);
+      setSelection(r, draft);
+    } else {
+      r.sel = { ...r.sel, runtime: undefined, agentId: undefined, providerId: undefined, modelId: undefined, studioOptions: undefined };
+      emit();
+    }
     return;
+  }
+  if (fresh && !prevKind) {
+    const draft = {};
+    for (const k of AGENT_DRAFT_KEYS) if (r.sel[k] !== undefined) draft[k] = r.sel[k];
+    r.agentDraftSel = draft;
   }
   const seed = studioSeed(r, kind);
   setSelection(r, {
@@ -1645,6 +1889,68 @@ export function setStudioKindDraft(r, prevKind, nextKind) {
     : 'Files from the Agent draft were cleared.';
 }
 
+// STUDIO_TASKS is the fixed creation-task order inside Studio — the order
+// the task choices render and the order the Studio entry walks for its
+// first available task.
+export const STUDIO_TASKS = ['image', 'video', 'speech', 'music'];
+
+// studioEntryKind names the task the Studio entry opens on: the one this
+// room last ran, else the first whose seed resolves a usable model, else
+// the first task — an empty catalog still lands inside Studio, where the
+// task's unavailable state explains itself, rather than refusing the entry.
+export function studioEntryKind(r) {
+  if (STUDIO_TASKS.includes(r.studioLastKind)) return r.studioLastKind;
+  for (const kind of STUDIO_TASKS) if (studioSeed(r, kind).model) return kind;
+  return 'image';
+}
+
+// studioTaskState is the Studio entry's read of one creation task: which
+// model serves it and whether generation can start, derived from declared
+// capability data alone — the role/catalog seed resolution, never a name.
+// The active task reads the room's effective selection, because a manual
+// pick is what a send would carry; every other task previews the seed it
+// would switch to. checking holds while the first catalog read is in
+// flight so tasks never flash unavailable before evidence exists.
+export function studioTaskState(r, kind) {
+  const items = state.providers.items || [];
+  const checking = state.providers.status === 'loading' && !items.length;
+  if (studioKind(r) === kind) {
+    const sel = selection(r);
+    const provider = items.find((p) => p.id === sel.providerId) || null;
+    const model = provider ? (provider.models || []).find((m) => m.id === sel.modelId) || null : null;
+    return {
+      kind, active: true, checking,
+      available: !!(sel.providerId && sel.modelId),
+      provider, model, providerId: sel.providerId, modelId: sel.modelId,
+      roleProblem: '',
+    };
+  }
+  const seed = studioSeed(r, kind);
+  return {
+    kind, active: false, checking,
+    available: !!seed.model,
+    provider: seed.model ? items.find((p) => p.id === seed.providerId) || null : null,
+    model: seed.model, providerId: seed.providerId, modelId: seed.modelId,
+    roleProblem: seed.role.assigned && !seed.role.resolved ? seed.role.problem : '',
+  };
+}
+
+// studioSeedMissing reports the one seed state the Studio entry's own
+// linked notice explains — a fresh studio room still on its seed, with no
+// model the seed or a manual pick could name — so the composer does not
+// repeat the same sentence without the link. Every other seed notice
+// (a broken role with a working fallback) stays the composer's line.
+export function studioSeedMissing(room) {
+  const kind = studioKind(room);
+  if (!kind || room.id) return false;
+  const seed = studioSeed(room, kind);
+  if (seed.model) return false;
+  const sel = room.sel || {};
+  if ((sel.providerId || '') !== seed.providerId || (sel.modelId || '') !== seed.modelId) return false;
+  const cur = selection(room);
+  return !(cur.providerId && cur.modelId);
+}
+
 // setStudioModel is the one writer for an explicit studio model pick: the
 // binding and, when the pick actually moves onto that binding, the new
 // model's own media options ride one patch, so a stale endpoint or option
@@ -1674,19 +1980,24 @@ export function studioSeedNotice(room) {
   if (!room || room.id || !kind) return '';
   const seed = studioSeed(room, kind);
   const role = seed.role;
-  if (!role.assigned || role.resolved) return '';
   const sel = room.sel || {};
   if ((sel.providerId || '') !== seed.providerId || (sel.modelId || '') !== seed.modelId) return '';
   const title = kind === 'image' ? 'Image' : kind === 'video' ? 'Video' : kind === 'music' ? 'Music' : 'Speech';
+  if (!role.assigned) {
+    return seed.model ? '' : `No ${kind} model is available. Configure one in Settings → Models.`;
+  }
+  if (role.resolved) return '';
   const providerName = role.provider ? role.provider.name || role.provider.id : role.providerId;
   const modelName = role.model ? role.model.name || role.model.id : role.modelId;
   const pointed = modelName ? `${providerName} / ${modelName}` : providerName;
   const problem = role.problem === 'wrong_type'
     ? `is not ${kind === 'image' ? 'an image' : `a ${kind}`} model`
-    : 'is no longer in the catalog';
+    : role.problem === 'broken_provider'
+      ? 'is unavailable because the provider is broken'
+      : 'is no longer in the catalog';
   const tail = seed.model
     ? ` This thread will use ${seed.model.name || seed.modelId} unless you choose another model.`
-    : ` No fallback ${kind} model is available.`;
+    : ` No fallback ${kind} model is available. Configure one in Settings → Models.`;
   return `Settings → Models → ${title} points at ${pointed}, which ${problem}.${tail}`;
 }
 
@@ -1933,8 +2244,8 @@ let writes = 0;
 // would re-render the list (and the header) for the same values, which is
 // what a stream of refreshes does all day. A different key is a change, and
 // the record is applied.
-const RECORD_FIELDS = ['title', 'projectId', 'pinned', 'resident', 'memoryOff', 'label', 'runtime', 'providerId', 'modelId',
-  'agentId', 'studio', 'studioOptions', 'studioParams', 'effort', 'upstream', 'personaId', 'fusionId', 'sidekickId', 'sidekickOf', 'workerOf', 'workerGroup', 'workspace', 'messageCount', 'activeTurnId', 'activeTurnKind', 'pending', 'turnActive',
+const RECORD_FIELDS = ['title', 'projectId', 'pinned', 'resident', 'memoryOff', 'sandboxed', 'label', 'runtime', 'providerId', 'modelId',
+  'agentId', 'studio', 'studioOptions', 'studioParams', 'effort', 'upstream', 'personaId', 'fusionId', 'sidekickId', 'sidekickOf', 'workerOf', 'workerGroup', 'workspace', 'messageCount', 'activeTurnId', 'activeTurnKind', 'pending', 'turnActive', 'compacting',
   'lifecycle', 'agentClass', 'retry', 'retryAt', 'agentMessage',
   // Binding health is a fact about the room a pull can change (a provider or
   // agent deleted elsewhere): without these two, sameRecords() would call the
@@ -2068,14 +2379,14 @@ function turnPayload(r, extra, resend = false) {
 
 // ---------- commands ----------
 
-function command(r, kind, cmd, text) {
+function command(r, kind, cmd, text, meta) {
   const requestId = newRequestId();
   if (!socket.send({ ...cmd, requestId })) {
     toast(text ? 'Not connected — your message was kept. Try again when the connection is back.'
       : 'Not connected — try again when the connection is back.', 'error');
     return null;
   }
-  requests.set(requestId, { key: r.key, kind, text, turnId: cmd.turnId });
+  requests.set(requestId, { key: r.key, kind, text, turnId: cmd.turnId, ...(meta || {}) });
   return requestId;
 }
 
@@ -2083,10 +2394,8 @@ const MAX_FILES = 10;
 const MAX_UPLOAD = 25 * 1024 * 1024;
 
 // restoreDraft puts text the server did not take back at the head of the
-// draft, with its selections (byte offsets into text) and the recording
-// chip a failed send was carrying.
-function restoreDraft(r, text, references, files, recording) {
-  if (recording && !r.recording) r.recording = recording;
+// draft, with its selections (byte offsets into text) and files.
+function restoreDraft(r, text, references, files) {
   prependDraft(r, text, referencesToDraft(text || '', references), files);
 }
 
@@ -2101,7 +2410,7 @@ function prependDraft(r, text, refs, files) {
   r.refs = [...liveReferences(text, refs), ...kept];
 }
 
-// CATALOG_HOLD_MS is how long Enter waits when the first line is a name this
+// CATALOG_HOLD_MS is how long Ctrl/⌘+Enter waits when the first line is a name this
 // room has not classified yet. Past that, the text stays and the owner is told.
 const CATALOG_HOLD_MS = 1000;
 
@@ -2118,7 +2427,7 @@ function commandDecided(r, name) {
 }
 
 // holdForCatalog keeps the draft and dispatches once the catalog answers,
-// with the same rules as a catalog that was already here. A second Enter
+// with the same rules as a catalog that was already here. A second Ctrl/⌘+Enter
 // while this wait is open does nothing. A catalog that fails, or that is
 // still out when the bound ends, is said; the text is not sent and not cleared.
 function holdForCatalog(r, text, refs, files, steerTurnId, queue) {
@@ -2144,7 +2453,6 @@ function holdForCatalog(r, text, refs, files, steerTurnId, queue) {
         r.refs = [];
         r.files = [];
         r.quotes = [];
-        r.recording = null;
         r.caret = 0;
         emit();
       }
@@ -2154,7 +2462,7 @@ function holdForCatalog(r, text, refs, files, steerTurnId, queue) {
   });
 }
 
-// submit is the composer's Enter: steer a turn the server declared
+// submit is the composer's Ctrl/⌘+Enter: steer a turn the server declared
 // steerable, queue behind a busy room, or send now. refs are the draft's
 // selections (editor offsets); files are the uploads attached to the draft.
 // All three modes carry the same message — they differ only in timing.
@@ -2176,8 +2484,8 @@ export function submit(r, text, refs = [], files = [], steerTurnId = '', queue =
   }
   if (cmd && isNativeCommand(r, cmd.name)) {
     // The command is spent from the draft here, once: submit is the only
-    // place that knows the text it sent. What it carried — attachments,
-    // quotes, a recording — belongs to the next message, not to the command.
+    // place that knows the text it sent. What it carried — attachments
+    // and quotes — belongs to the next message, not to the command.
     const sent = String(text || '').trim();
     r.draft = '';
     r.refs = [];
@@ -2196,19 +2504,22 @@ export function submit(r, text, refs = [], files = [], steerTurnId = '', queue =
   files = files.filter((f) => f.status === 'ready');
   const references = referencesForSend(text, refs);
   text = text.trim();
-  if (!text && !files.length && !r.recording) return false;
-  const message = { text, references, files, recording: r.recording };
+  if (!text && !files.length) return false;
+  // Capability evidence gates only positive refusals. A missing, loading,
+  // failed, or unknown report stays unverified and may send; the server
+  // remains the final validator, and a stale answer whose refresh failed is
+  // no evidence at all.
+  const studioBlock = studioSendBlock(r, files);
+  if (studioBlock) {
+    toast(studioBlock, 'error');
+    return false;
+  }
+  const message = { text, references, files };
   const target = steerTurnId && r.live?.turnId === steerTurnId && !r.live.terminal ? r.live : null;
   // Only the declaration sends turn.steer. A live turn whose flag is false
   // or absent, and a turn that has already ended, fall through and become
   // one ordinary send. Nothing was accepted, so there is no toast.
   if (target && canSteer(target)) {
-    if (message.recording) {
-      // A recording belongs to a new message — the server refuses it in
-      // a steer. Keep the draft and the chip; the owner stops the turn.
-      toast('A recording goes with a new message — wait for the turn to end or remove it.', 'info');
-      return false;
-    }
     const inputId = command(r, 'steer', { type: 'turn.steer', conversationId: r.id, turnId: steerTurnId, payload: messagePayload(message) }, text);
     if (!inputId) return false;
     r.steers.push({ ...message, inputId, turnId: steerTurnId, state: 'sending' });
@@ -2244,7 +2555,7 @@ function queueAccepted(r, message) {
     recordRecentModel(payload.modelId);
     loadInputs(r);
   }, (err) => {
-    restoreDraft(r, message.text, message.references, message.files, message.recording);
+    restoreDraft(r, message.text, message.references, message.files);
     if (err instanceof ApiError && err.status === 429 && err.code === 'queue_full') toast("This room's queue is full.", 'error');
     else toast(errorText(err), 'error');
     emit();
@@ -2264,17 +2575,15 @@ function steerUnaccepted(f) {
 }
 
 // messagePayload is the wire body every mode shares: text, selections
-// (byte offsets), uploads, live-page annotations (the items with a
-// pickId), and a browser recording. Annotation screenshots ride after
-// the files, in order.
-function messagePayload({ text, references = [], files = [], recording = null }) {
+// (byte offsets), uploads, and live-page annotations (the items with a
+// pickId). Annotation screenshots ride after the files, in order.
+function messagePayload({ text, references = [], files = [] }) {
   const extra = { content: text };
   if (references.length) extra.references = references;
   const uploads = files.filter((f) => !f.pickId).map((f) => f.id);
   const notes = files.filter((f) => f.pickId).map((f) => ({ pickId: f.pickId, comment: f.comment || undefined, screenshot: !!f.screenshot }));
   if (uploads.length) extra.uploads = uploads;
   if (notes.length) extra.annotations = notes;
-  if (recording?.id) extra.recordingId = recording.id;
   return extra;
 }
 
@@ -2282,7 +2591,8 @@ function messagePayload({ text, references = [], files = [], recording = null })
 // picker's provider/model/workspace selections.
 function sendNow(r, message) {
   const { text } = message;
-  const s = selection(r);
+  const resolved = resolveSelection(r);
+  const s = resolved.sel;
   // A fresh room needs no complete runtime when it carries a fusion: the
   // server resolves the fusion's lead itself, and whatever runtime the
   // client could name rides along as the fallback.
@@ -2296,9 +2606,9 @@ function sendNow(r, message) {
     type: 'turn.send',
     conversationId: r.id || r.draftBrowserId || null,
     payload: turnPayload(r, extra),
-  }, text);
+  }, text, resolved.reconcile ? { reconcile: resolved.reconcile } : null);
   if (!requestId) return false;
-  r.pendingOpen = { requestId, text, references: message.references || [], files: message.files || [], recording: message.recording || null, kind: 'send', modelId: s.modelId };
+  r.pendingOpen = { requestId, text, references: message.references || [], files: message.files || [], kind: 'send', modelId: s.modelId };
   r.failed = null;
   emit();
   return true;
@@ -2335,14 +2645,14 @@ export function uploadInto(list, f, send, receipt = () => ({}), onReady) {
 // settles to ready with the stored id, or to an error, and f.abort cancels it.
 function queueUpload(r, f, send, receipt = () => ({})) {
   uploadInto(r.files, f, send, receipt, (file) => {
-    // A studio room keeps only the references its medium accepts. The
-    // server's sniffed mediaType is the authority — the name and the
-    // browser's guess were only the first check — so a file the draft
-    // cannot use leaves as soon as the upload answers.
-    if (!studioKind(r)) return;
-    const verdict = intakeFor(r, { kind: 'files', mediaType: file.mediaType, name: file.name },
-      { inputs: studioModel(r)?.inputModalities || [], held: r.files.filter((x) => x !== file && !x.pickId && mediaKindOf(x.mediaType || x.name) === 'image').length });
-    if (verdict.action === 'refuse') { removeFile(r, file.key); toast(verdict.message, 'info'); }
+    // A studio room corrects only the structural fact the server sniffed:
+    // a file that cannot occupy any reference role in this medium leaves.
+    // Capability evidence current at settle time must not delete a file the
+    // owner already staged; the strip and send gate explain that state.
+    const medium = studioKind(r);
+    if (!medium) return;
+    const message = studioMediumRefusal(medium, mediaKindOf(file.mediaType || file.name));
+    if (message) { removeFile(r, file.key); toast(message, 'info'); }
   });
 }
 
@@ -2375,17 +2685,26 @@ export function attachWorkspaceFile(r, file, place) {
 
 // referenceAction is the offer a studio reply's media makes when its
 // stored file can feed the room's draft: { label, path } for the local
-// file behind a file:// URI, or null. An image studio offers it only to
-// a model that reads images; a video studio only for an image result —
-// the first frame.
+// file behind a file:// URI, or null. The shared intake rule decides —
+// image references for image/music, positional frames or audio for video —
+// so positive refusal evidence hides the action while unknown stays usable.
 export function referenceAction(room, a) {
   const kind = studioKind(room);
-  if (kind !== 'image' && kind !== 'video') return null;
+  if (kind !== 'image' && kind !== 'video' && kind !== 'music') return null;
   const uri = a?.uri || '';
   if (!uri.startsWith('file://')) return null;
-  if (kind === 'image' && !(studioModel(room)?.inputModalities || []).includes('image')) return null;
-  if (kind === 'video' && mediaKindOf(a.mediaType || a.name || uri) !== 'image') return null;
-  return { label: kind === 'image' ? 'Use as reference' : 'Use as first frame', path: uri.slice('file://'.length) };
+  const path = uri.slice('file://'.length);
+  const name = path.split('/').pop() || a.name || 'file';
+  const medium = mediaKindOf(a.mediaType || a.name || uri);
+  if (studioMediumRefusal(kind, medium)) return null;
+  const verdict = intakeFor(room, { kind: 'file', mediaType: a.mediaType, name, path }, studioIntakeState(room));
+  if (verdict.action !== 'attach') return null;
+  let label = 'Use as reference';
+  if (kind === 'video') {
+    const frames = (room.files || []).filter((f) => !f.pickId && mediaKindOf(f.mediaType || f.name) === 'image').length;
+    label = medium === 'audio' ? 'Use as audio reference' : frames === 0 ? 'Use as first frame' : 'Use as last frame';
+  }
+  return { label, path };
 }
 
 // useAsReference adds a studio result's stored file to the room's draft
@@ -2397,13 +2716,16 @@ export function useAsReference(r, a) {
   if (!uri.startsWith('file://')) { toast('This result has no local file to reuse.', 'error'); return; }
   const path = uri.slice('file://'.length);
   const name = path.split('/').pop() || a.name || 'file';
-  const held = r.files.filter((x) => !x.pickId && mediaKindOf(x.mediaType || x.name) === 'image').length;
-  const verdict = intakeFor(r, { kind: 'files', mediaType: a.mediaType, name },
-    { inputs: studioModel(r)?.inputModalities || [], held });
+  const verdict = intakeFor(r, { kind: 'files', mediaType: a.mediaType, name }, studioIntakeState(r));
   if (verdict.action === 'refuse') { toast(verdict.message, 'info'); return; }
   if (verdict.action !== 'attach') return;
   if (attachWorkspaceFile(r, { name, path, size: 0 }, placeParams(r))) {
-    toast(studioKind(r) === 'video' ? 'Added as first frame.' : 'Added as reference.', 'info');
+    const kind = studioKind(r);
+    const medium = mediaKindOf(a.mediaType || name);
+    const frames = (r.files || []).filter((f) => !f.pickId && mediaKindOf(f.mediaType || f.name) === 'image').length;
+    toast(kind === 'video'
+      ? medium === 'audio' ? 'Added as audio reference.' : frames <= 1 ? 'Added as first frame.' : 'Added as last frame.'
+      : 'Added as reference.', 'info');
   }
 }
 
@@ -2539,7 +2861,7 @@ export function retry(r) {
   if (studioKind(r)) {
     const prompt = waitingPrompt(r);
     if (!prompt) return;
-    editMessage(r, prompt, storedEditBody(prompt));
+    editMessage(r, prompt, storedEditBody(prompt), fileAttachments(prompt));
     return;
   }
   const requestId = command(r, 'resume', { type: 'turn.resume', conversationId: r.id, payload: resumeBody(r) });
@@ -2552,13 +2874,19 @@ export function retry(r) {
 // edit carries the whole replacement: text (trimmed; empty only when kept
 // files or uploads give the message a body), references by byte offset,
 // the file indexes keepAttachments keeps — always sent, [] drops them
-// all — and new upload ids. Annotations and the recording stay with the
-// message; the payload never names them.
-export function editMessage(r, msg, edit) {
+// all — and new upload ids. files is those references in wire order (kept
+// stored files then additions), so a studio regeneration faces the same
+// positive-evidence gate as a new send. Annotations stay with the message; the payload never names them.
+export function editMessage(r, msg, edit, files = []) {
   const text = (edit.text || '').trim();
   const keep = edit.keep || [];
   const uploads = edit.uploads || [];
   if (!text && !keep.length && !uploads.length) return false;
+  const studioBlock = studioSendBlock(r, files);
+  if (studioBlock) {
+    toast(studioBlock, 'error');
+    return false;
+  }
   const extra = { messageId: msg.id, content: text, keepAttachments: keep };
   if (edit.references?.length) extra.references = edit.references;
   if (uploads.length) extra.uploads = uploads;
@@ -2566,7 +2894,7 @@ export function editMessage(r, msg, edit) {
   if (!requestId) return false;
   r.pendingOpen = {
     requestId, text, kind: 'edit', messageId: msg.id,
-    attachments: fileAttachments(msg), annotations: msg.annotations || [], recording: msg.recording || null,
+    attachments: fileAttachments(msg), annotations: msg.annotations || [],
   };
   r.failed = null;
   emit();
@@ -2603,15 +2931,15 @@ export async function recallQueuedInput(r, item) {
 
 // editQueuedInput is the tray row's ↩: recall, then put the item's stored
 // input back into the draft — text, references, attachments and
-// annotation screenshots as file chips, annotation marks as note lines,
-// and the recording. The server resolved what still exists; what it
-// could not restore is named in input.missing and said, not dropped.
+// annotation screenshots as file chips, annotation marks as note lines.
+// The server resolved what still exists; what it could not restore is
+// named in input.missing and said, not dropped.
 export async function editQueuedInput(r, item) {
   if (!await recallQueuedInput(r, item)) return false;
   const input = item.input || {};
   const notes = (Array.isArray(input.notes) ? input.notes : []).map((n) => n?.text).filter(Boolean);
   const text = [item.text, ...notes].filter(Boolean).join('\n');
-  restoreDraft(r, text, input.references, queuedFileChips(item.inputId, input), storedRecording(input.recording));
+  restoreDraft(r, text, input.references, queuedFileChips(item.inputId, input));
   const missing = (Array.isArray(input.missing) ? input.missing : []).filter(Boolean);
   if (missing.length) toast(`Some parts couldn't be restored: ${missing.join(', ')}`, 'info');
   emit();
@@ -2631,15 +2959,6 @@ function queuedFileChips(inputId, input) {
   (Array.isArray(input.attachments) ? input.attachments : []).forEach((a, i) => push('q', a, i));
   (Array.isArray(input.notes) ? input.notes : []).forEach((n, i) => { if (n?.screenshot) push('qs', n.screenshot, i); });
   return files;
-}
-
-// storedRecording maps the kept recording ref back to the draft chip's
-// shape — its summary is the model's note, not the chip's label.
-function storedRecording(raw) {
-  if (!raw || typeof raw !== 'object') return null;
-  const id = raw.id;
-  if (!id) return null;
-  return { id, status: raw.status || '', label: 'Browser recording' };
 }
 
 // resumeHeldInputs is the banner's Resume: each held record returns to
@@ -2755,7 +3074,7 @@ function reattach() {
     }
     if (r.pendingOpen) {
       requests.delete(r.pendingOpen.requestId);
-      restoreDraft(r, r.pendingOpen.text, r.pendingOpen.references, r.pendingOpen.files, r.pendingOpen.recording);
+      restoreDraft(r, r.pendingOpen.text, r.pendingOpen.references, r.pendingOpen.files);
       if (r.pendingOpen.kind === 'resume') {
         r.unconfirmedRetry = { requestId: r.pendingOpen.requestId, failure: r.failed };
       }
@@ -2827,6 +3146,8 @@ function onFrame(f) {
     // Offline speech install progress is roomless: the settings tile reads
     // it through lib/offline.js whether or not this tab has the page open.
     case 'offline.install': return offlineInstallFrame(f.payload);
+    // Computer use install progress rides the same roomless broadcast.
+    case 'computer.install': return computerInstallFrame(f.payload);
     case 'turn.opened': return onOpened(f);
     case 'error': return onError(f);
     case 'conversation.activity': return onActivity(f);
@@ -2873,10 +3194,11 @@ function onFrame(f) {
   }
   // An agent's own account of its context window is the footer's figure and
   // window; each report replaces the last.
-  // Something the agent or the runtime wants the owner to know.
-  if (f.type === 'turn.notice') {
+  // Something the agent or the runtime wants the owner to know. Only a warning
+  // or an error interrupts; an info notice is running commentary.
+  if (f.type === 'turn.notice' && (f.payload.severity === 'warning' || f.payload.severity === 'error')) {
     const text = f.payload.title ? `${f.payload.title}: ${f.payload.text}` : f.payload.text;
-    toast(text, f.payload.severity === 'warning' ? 'warning' : f.payload.severity === 'error' ? 'error' : 'info', 7000);
+    toast(text, f.payload.severity, 7000);
   }
   if (f.type === 'turn.context') {
     // The frame is the agent's used, size, and cost. It does not count the
@@ -2893,6 +3215,10 @@ function onFrame(f) {
   if (f.type !== 'turn.opened' && !r.live.promptRead) {
     r.live.promptRead = true;
     readLivePrompt(r);
+    // The minted record lands around the turn's first streamed frame, so
+    // a pending info read tries again through the ordinary path. The
+    // terminal refresh remains the authoritative read.
+    if (r.infoPending) loadInfo(r);
   }
   const compacting = r.live.phase?.phase === 'compacting';
   if (!applyFrame(r.live, f)) return;
@@ -2961,6 +3287,19 @@ function onOpened(f) {
     // A fresh view just got its server-minted id: move it under that key.
     // minted keeps what a failed first send must hand back to the home view.
     const moved = { ...r, key: f.conversationId, id: f.conversationId, info: null, infoStatus: 'loading', draftBrowserId: '', minted: { projectId: state.newProjectId, browserId: r.draftBrowserId || '' } };
+    // A first send the stale-pick correction rewrote opens on the default,
+    // but the spread above hands the minted room the draft's sel — the dead
+    // pick — which would keep showing and sending it. While the inherited
+    // pick still holds exactly the stale binding captured at send, point it
+    // at the binding the turn opened with; workspace, persona, and any pick
+    // the owner made since all fail or survive the field match untouched.
+    const rec = req.reconcile;
+    const b = moved.sel;
+    if (rec && b && b.runtime === rec.from.runtime && b.agentId === rec.from.agentId
+      && b.providerId === rec.from.providerId && b.modelId === rec.from.modelId
+      && b.effort === rec.from.effort && b.upstream === rec.from.upstream) {
+      moved.sel = { ...b, providerId: rec.to.providerId, modelId: rec.to.modelId, effort: rec.to.effort, upstream: rec.to.upstream };
+    }
     state.rooms[f.conversationId] = moved;
     noteRooms([f.conversationId]);
     state.rooms[FRESH] = blankRoom(FRESH, null);
@@ -2982,13 +3321,11 @@ function onOpened(f) {
   });
   r.live.lastSeq = 0;
   r.agentTime = null;
-  r.hideHonesty = false;
   takeHonesty(r.live, f.payload);
   r.live.userText = req.kind === 'send' || req.kind === 'edit' ? req.text : null;
   r.live.userRefs = req.kind === 'send' ? r.pendingOpen?.references || null : null;
   r.live.userFiles = req.kind === 'send' ? r.pendingOpen?.files || null : req.kind === 'edit' ? r.pendingOpen?.attachments || null : null;
   r.live.userAnnotations = req.kind === 'edit' ? r.pendingOpen?.annotations || null : null;
-  r.live.userRecording = req.kind === 'send' || req.kind === 'edit' ? r.pendingOpen?.recording || null : null;
   r.live.editOf = req.kind === 'edit' ? r.pendingOpen?.messageId : null;
   // An accepted send is the only moment a model becomes a recent: a refused
   // or failed one restores the draft and records nothing.
@@ -3018,7 +3355,7 @@ function onError(f) {
   if (req.kind === 'send' || req.kind === 'edit' || req.kind === 'resume') {
     const mine = r.pendingOpen?.requestId === f.requestId ? r.pendingOpen : null;
     if (mine) r.pendingOpen = null;
-    if (req.kind === 'send') restoreDraft(r, req.text, mine?.references, mine?.files, mine?.recording);
+    if (req.kind === 'send') restoreDraft(r, req.text, mine?.references, mine?.files);
   } else if (req.kind === 'steer') {
     const s = r.steers.find((x) => x.inputId === f.requestId);
     if (s) r.steers = r.steers.filter((x) => x !== s);
@@ -3027,11 +3364,11 @@ function onError(f) {
     // place falls through to the error — the post restores the draft
     // itself when the room refuses it.
     if (s && steerUnaccepted(f) && queueAccepted(r, {
-      text: s.text, references: s.references || [], files: s.files || [], recording: s.recording || null,
+      text: s.text, references: s.references || [], files: s.files || [],
     })) return;
-    if (s) restoreDraft(r, s.text, s.references, s.files, s.recording);
+    if (s) restoreDraft(r, s.text, s.references, s.files);
   } else if (req.kind === 'watch') {
-    if (r.live && !r.live.terminal) { r.live = null; loadHistory(r); }
+    if (r.live && !r.live.terminal) { r.live = null; r.infoPending = false; loadHistory(r); }
   }
   toast(f.message || 'The server rejected the command.', 'error');
   emit();
@@ -3083,6 +3420,7 @@ function onResync(f) {
     onTerminal(r, terminal);
   } else {
     r.live = null;
+    r.infoPending = false;
     for (const s of r.steers) if (s.turnId === f.turnId) s.state = 'unknown';
     loadInfo(r);
     loadHistory(r);
@@ -3153,6 +3491,8 @@ async function onTerminal(r, f) {
   loadAgentOptions(r, { force: true });
   const p = f.payload || {};
   const live = r.live;
+  // This outcome is a new occurrence, whatever was dismissed before it.
+  r.failureDismissed = null;
   // A replayed terminal can confirm a retry whose opening reply was lost.
   const unconfirmed = r.unconfirmedRetry;
   if (unconfirmed && unconfirmed.requestId === f.requestId) {
@@ -3184,7 +3524,7 @@ async function onTerminal(r, f) {
     home.sel = { ...r.sel, ...home.sel };
     prependDraft(home, r.draft, r.refs, r.files);
     home.quotes = [...r.quotes, ...home.quotes];
-    restoreDraft(home, live.userText, live.userRefs, live.userFiles, live.userRecording);
+    restoreDraft(home, live.userText, live.userRefs, live.userFiles);
     home.steers = [...r.steers, ...home.steers];
     // The room is gone, so the server has no next turn to run. The inputs it
     // would have taken come home with the draft.
@@ -3206,21 +3546,23 @@ async function onTerminal(r, f) {
     return;
   }
   r.minted = null;
+  // The admission is over: the refresh below reads authoritatively, so a
+  // 404 now means the record is really gone rather than still landing.
+  r.infoPending = false;
   if (f.type === 'turn.failed') {
     // Never started: the server took no user line for this turn.
     const unstarted = p.userMessagePersisted === false;
     // Leaving: the server is going away, so it cannot say the prompt failed —
     // whatever ran is in history, and a card here would offer work already done.
     const leaving = p.status === 503 && p.code === 'unavailable';
-    if (live?.kind === 'send' && (live.userText || live.userFiles?.length || live.userRecording) && unstarted) {
-      restoreDraft(r, live.userText, live.userRefs, live.userFiles, live.userRecording);
+    if (live?.kind === 'send' && (live.userText || live.userFiles?.length) && unstarted) {
+      restoreDraft(r, live.userText, live.userRefs, live.userFiles);
     }
     if (p.status === 408) {
       // A bare user stop is not a failure. An agent hold on the same
       // terminal keeps the class quartet so honestyCard can name the cause
       // beside the transcript's "— interrupted" divider.
       if (p.agentClass) {
-        r.hideHonesty = false;
         r.failed = { status: p.status, code: p.code, message: p.message || '' };
         takeHonesty(r.failed, p);
         if (p.userMessagePersisted === true) r.failed.userMessagePersisted = true;
@@ -3245,7 +3587,6 @@ async function onTerminal(r, f) {
       r.failed = { status: p.status, code: p.code, message: p.message || '' };
       if (p.afterText === true) r.failed.afterText = true;
       if (p.agentClass) {
-        r.hideHonesty = false;
         takeHonesty(r.failed, p);
         if (p.userMessagePersisted === true) r.failed.userMessagePersisted = true;
       }
@@ -3263,8 +3604,15 @@ async function onTerminal(r, f) {
   r.ctxStale = true;
   const wroteNothing = f.type === 'turn.failed' && p.userMessagePersisted === false;
   emit();
+  // The history refresh owns retiring the live turn: its publish drops the
+  // live copy in the same update that lands the persisted one, so the turn
+  // never paints twice. A read that fails keeps the live transcript so the
+  // watched output is not lost; a send that wrote nothing has no history
+  // to wait for and still clears here — the exact turn only, so a newer
+  // live turn that opened during the refresh is never touched.
+  if (!wroteNothing) r.settleLive = live && live.turnId === f.turnId ? live : null;
   await (wroteNothing ? loadInfo(r) : Promise.all([loadInfo(r), loadHistory(r)]));
-  r.live = null;
+  if (wroteNothing && r.live === live) r.live = null;
   r.settling = false;
   if (!wroteNothing) fetchContext(r, { keepLive: true, force: true });
   // The room is idle again: its native commands come back on.
@@ -3445,7 +3793,6 @@ export async function removeRoom(r) {
     return;
   }
   forgetThread(r.id);
-  toast('Thread deleted.');
   emit();
 }
 
@@ -3646,14 +3993,12 @@ async function applyCommand(r, name, info) {
     r.ctxStale = true;
     await loadHistory(r);
     fetchContext(r, { force: true });
-    toast('Thread cleared.');
     return;
   }
   // compact: the checkpoint the room's worker wrote.
   r.histStale = true;
   await loadHistory(r);
   fetchContext(r, { force: true });
-  toast('History compacted.');
 }
 
 // ---------- quoting a selection ----------

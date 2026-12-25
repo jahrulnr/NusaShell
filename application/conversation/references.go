@@ -51,18 +51,20 @@ func (app *ConversationApp) Roots(ctx context.Context, p Place) (drepo.Workspace
 	if err != nil {
 		return nil, nil, err
 	}
-	return placeRoots(ctx, deps, p, conv, env, projectID)
+
+	ws, roots, _, err := placeRoots(ctx, deps, p, conv, env, projectID)
+	return ws, roots, err
 }
 
 // placeRoots is the folder half of Roots over an already-bound place:
 // the room's turn workspace or the draft's own, the project's folders,
 // then the driver's fallback.
-func placeRoots(ctx context.Context, deps appjob.Deps, p Place, conv *aggregate.Conversation, env enum.Environment, projectID string) (drepo.Workspace, []string, error) {
+func placeRoots(ctx context.Context, deps appjob.Deps, p Place, conv *aggregate.Conversation, env enum.Environment, projectID string) (drepo.Workspace, []string, *aggregate.Project, error) {
 	var roots []string
 	if conv != nil {
 		driver, ok := deps.Environments[env]
 		if !ok || driver == nil {
-			return nil, nil, apperror.New(400, "conversation environment unavailable", nil)
+			return nil, nil, nil, apperror.New(400, "conversation environment unavailable", nil)
 		}
 		if projectID == "" {
 			if dir := appjob.TurnWorkspace(conv, driver); dir != "" {
@@ -71,20 +73,25 @@ func placeRoots(ctx context.Context, deps appjob.Deps, p Place, conv *aggregate.
 		}
 	} else if dir := strings.TrimSpace(p.Workspace); dir != "" && projectID == "" {
 		if !filepath.IsAbs(dir) {
-			return nil, nil, apperror.New(400, "workspace must be an absolute path", nil)
+			return nil, nil, nil, apperror.New(400, "workspace must be an absolute path", nil)
 		}
 		roots = []string{filepath.Clean(dir)}
 	}
 	driver, ok := deps.Environments[env]
 	if !ok || driver == nil {
-		return nil, nil, apperror.New(400, "conversation environment unavailable", nil)
+		return nil, nil, nil, apperror.New(400, "conversation environment unavailable", nil)
 	}
-	if projectID != "" && deps.Projects != nil {
-		proj, err := deps.Projects.Get(ctx, projectID)
+	var proj *aggregate.Project
+	if projectID != "" {
+		if deps.Projects == nil {
+			return nil, nil, nil, apperror.New(503, "projects are unavailable", nil)
+		}
+		got, err := deps.Projects.Get(ctx, projectID)
 		if err != nil && apperror.As(err).StatusCode() != apperror.StatusNotFound {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		if err == nil {
+			proj = got
 			roots = proj.Folders()
 		}
 	}
@@ -93,7 +100,7 @@ func placeRoots(ctx context.Context, deps appjob.Deps, p Place, conv *aggregate.
 			roots = []string{dir}
 		}
 	}
-	return driver.Workspace(), roots, nil
+	return driver.Workspace(), roots, proj, nil
 }
 
 // ReferenceCandidate is something the owner can select in a message.
@@ -172,7 +179,7 @@ func (app *ConversationApp) ReferenceCandidates(ctx context.Context, p Place, qu
 	if err != nil {
 		return nil, false, err
 	}
-	ws, roots, err := placeRoots(ctx, deps, p, conv, env, projectID)
+	ws, roots, proj, err := placeRoots(ctx, deps, p, conv, env, projectID)
 	if err != nil {
 		return nil, false, err
 	}
@@ -235,26 +242,39 @@ func (app *ConversationApp) ReferenceCandidates(ctx context.Context, p Place, qu
 	// filtered, so they join items without passing the substring add —
 	// a memory can match on its body, which name+detail would not see.
 	if memories != nil && want[enum.ReferenceMemory.String()] {
-		hits, total, err := memories.List(ctx, drepo.MemoryFilter{
-			Scopes:   valueobject.MemoryScopes(p.ConversationID, projectID),
-			Statuses: []enum.MemoryStatus{enum.MemoryStatusActive, enum.MemoryStatusStale},
-			Query:    query,
-			Limit:    referencesPerKind,
-		})
-		if err != nil {
-			return nil, false, err
+		memoryGlobal, memoryProject := true, true
+		memoryProjectID := projectID
+		if proj != nil {
+			memoryGlobal = proj.MemoryGlobalEnabled()
+			memoryProject = proj.MemoryProjectEnabled()
+		} else {
+			memoryProjectID = ""
 		}
-		if total > len(hits) {
-			truncated = true
-		}
-		for _, hit := range hits {
-			m := hit.Memory
-			key := enum.ReferenceMemory.String() + "\x00" + m.ID()
-			if seen[key] {
-				continue
+		scopes := valueobject.EnabledMemoryScopes(p.ConversationID, memoryProjectID, memoryGlobal, memoryProject)
+		// A draft can validly have no visible memory scope. Skip the read
+		// explicitly rather than relying on filter representation alone.
+		if len(scopes) > 0 {
+			hits, total, err := memories.List(ctx, drepo.MemoryFilter{
+				Scopes:   scopes,
+				Statuses: []enum.MemoryStatus{enum.MemoryStatusActive, enum.MemoryStatusStale},
+				Query:    query,
+				Limit:    referencesPerKind,
+			})
+			if err != nil {
+				return nil, false, err
 			}
-			seen[key] = true
-			items = append(items, ReferenceCandidate{Kind: enum.ReferenceMemory.String(), ID: m.ID(), Name: m.Name(), Detail: m.Description()})
+			if total > len(hits) {
+				truncated = true
+			}
+			for _, hit := range hits {
+				m := hit.Memory
+				key := enum.ReferenceMemory.String() + "\x00" + m.ID()
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				items = append(items, ReferenceCandidate{Kind: enum.ReferenceMemory.String(), ID: m.ID(), Name: m.Name(), Detail: m.Description()})
+			}
 		}
 	}
 	if automations != nil && want[enum.ReferenceAutomation.String()] {

@@ -8,10 +8,12 @@ package boardsearch
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
 
+	applocalmodel "github.com/jahrulnr/nusashell/application/localmodel"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 )
@@ -84,6 +86,9 @@ func (x *Indexer) Drop(ctx context.Context, ticketID string) {
 // meaning search as unavailable. The threshold and ordering are the
 // caller's domain decision (BoardMeaningFilter).
 func (x *Indexer) Meaning(ctx context.Context, projectID, query string) (string, []dservice.BoardMeaningHit, error) {
+	// The query is the searching thread's words; the board's project is
+	// the content declaration the local-models-only gate reads.
+	ctx = dservice.WithContentOf(ctx, projectID)
 	vecs, model, err := x.embed.Embed(ctx, []string{query}, dservice.EmbedQuery)
 	if err != nil {
 		return "", nil, err
@@ -173,18 +178,37 @@ func (x *Indexer) sweep(ctx context.Context) {
 	model := x.currentModel()
 	var probe *drepo.BoardTicketVector
 	if model == "" {
-		vecs, m, err := x.embed.Embed(ctx, []string{vectorText(live[0])}, dservice.EmbedDocument)
-		if err != nil {
-			x.log.Warn("boardsearch: could not embed", "err", err)
-			return
+		// The probe learns the embedding model on one ticket's text. It
+		// must be a ticket the gate admits: a switched-on project's ticket
+		// under a cloud embedder refuses, so each project's first ticket
+		// is tried in turn until one goes through.
+		seen := map[string]bool{}
+		for _, t := range live {
+			if seen[t.ProjectID] {
+				continue
+			}
+			seen[t.ProjectID] = true
+			pctx := contentCtx(ctx, t.ProjectID)
+			vecs, m, err := x.embed.Embed(pctx, []string{vectorText(t)}, dservice.EmbedDocument)
+			if err != nil {
+				if errors.Is(err, applocalmodel.ErrRefused) {
+					continue
+				}
+				x.log.Warn("boardsearch: could not embed", "err", err)
+				return
+			}
+			if m == "" {
+				return
+			}
+			model = m
+			x.setModel(model)
+			if len(vecs) == 1 {
+				probe = &drepo.BoardTicketVector{TicketID: t.ID, Model: m, Vector: vecs[0], UpdatedAt: x.now()}
+			}
+			break
 		}
-		if m == "" {
-			return
-		}
-		model = m
-		x.setModel(model)
-		if len(vecs) == 1 {
-			probe = &drepo.BoardTicketVector{TicketID: live[0].ID, Model: m, Vector: vecs[0], UpdatedAt: x.now()}
+		if model == "" {
+			return // every live project's first ticket refused — nothing admissible
 		}
 	}
 	rows, err := x.store.BoardTicketVectors(ctx, model, "")
@@ -305,6 +329,28 @@ func (x *Indexer) indexDirty(ctx context.Context, ids map[string]struct{}) map[s
 // embed error or an empty model stops the walk, and what was embedded so
 // far is kept.
 func (x *Indexer) embedRefs(ctx context.Context, refs []drepo.BoardTicketRef, fresh *[]drepo.BoardTicketVector) []drepo.BoardTicketRef {
+	// A batch never mixes projects: each group declares its own content,
+	// so a switched-on project's tickets refuse without dragging the
+	// rest of the sweep down with them.
+	var order []string
+	groups := map[string][]drepo.BoardTicketRef{}
+	for _, t := range refs {
+		if _, ok := groups[t.ProjectID]; !ok {
+			order = append(order, t.ProjectID)
+		}
+		groups[t.ProjectID] = append(groups[t.ProjectID], t)
+	}
+	var failed []drepo.BoardTicketRef
+	for _, pid := range order {
+		failed = append(failed, x.embedGroup(ctx, pid, groups[pid], fresh)...)
+	}
+	return failed
+}
+
+// embedGroup embeds one project's refs in batches; a refused group returns
+// its refs unembedded and quiet — word search keeps working for it.
+func (x *Indexer) embedGroup(ctx context.Context, projectID string, refs []drepo.BoardTicketRef, fresh *[]drepo.BoardTicketVector) []drepo.BoardTicketRef {
+	ctx = contentCtx(ctx, projectID)
 	var failed []drepo.BoardTicketRef
 	for i := 0; i < len(refs); i += embedBatch {
 		end := min(i+embedBatch, len(refs))
@@ -315,7 +361,9 @@ func (x *Indexer) embedRefs(ctx context.Context, refs []drepo.BoardTicketRef, fr
 		}
 		vecs, model, err := x.embed.Embed(ctx, texts, dservice.EmbedDocument)
 		if err != nil {
-			x.log.Warn("boardsearch: could not embed", "err", err)
+			if !errors.Is(err, applocalmodel.ErrRefused) {
+				x.log.Warn("boardsearch: could not embed", "err", err)
+			}
 			return append(failed, refs[i:]...)
 		}
 		if model == "" {
@@ -353,6 +401,15 @@ func (x *Indexer) deleteStale(ctx context.Context, model string) {
 
 // vectorText is the text an embedding sees: the ticket's title, a newline,
 // then its description, cut to the contract's rune bound.
+// contentCtx declares whose content an embed batch carries: the ticket's
+// project, or explicitly none for project-less tickets.
+func contentCtx(ctx context.Context, projectID string) context.Context {
+	if projectID == "" {
+		return dservice.WithoutProjectContent(ctx)
+	}
+	return dservice.WithContentOf(ctx, projectID)
+}
+
 func vectorText(t drepo.BoardTicketRef) string {
 	r := []rune(t.Title + "\n" + t.Body)
 	if len(r) > dservice.ThreadVectorRunes {

@@ -8,6 +8,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
@@ -23,6 +24,18 @@ func (d Deps) Generate(ctx context.Context, convID, providerID, modelID, system,
 // GenerateUsage is Generate that also answers the tokens the provider
 // reported for the call.
 func (d Deps) GenerateUsage(ctx context.Context, convID, providerID, modelID, system, user string) (string, valueobject.Usage, error) {
+	if convID == "" {
+		// A call with no room of its own records no conversation: the
+		// scratch aggregate's generated id would read as a deleted thread.
+		// It declares no project content only when the caller said so —
+		// the gate refuses an undeclared call while a project is on.
+		ctx = valueobject.WithoutCallRoom(ctx)
+	} else {
+		// The call may carry the named room's content (its title, a
+		// utility prompt built from it): bind the id so the gate reads
+		// the room's project, as runTurn does for a turn.
+		ctx = dservice.WithConversationID(ctx, convID)
+	}
 	scratch, err := aggregate.NewConversation(convID)
 	if err != nil {
 		return "", valueobject.Usage{}, err
@@ -52,5 +65,9 @@ func (d Deps) GenerateUsage(ctx context.Context, convID, providerID, modelID, sy
 	if len(msgs) < 2 {
 		return "", scratch.Usage(), apperror.New(502, "the model gave no answer", fmt.Errorf("provider %s model %s appended nothing", providerID, modelID))
 	}
-	return strings.TrimSpace(msgs[len(msgs)-1].Content()), scratch.Usage(), nil
+	last := msgs[len(msgs)-1]
+	if last.FinishReason() == enum.FinishReasonLength {
+		return "", scratch.Usage(), apperror.New(502, "the model's answer was cut at its output limit", nil)
+	}
+	return strings.TrimSpace(last.Content()), scratch.Usage(), nil
 }

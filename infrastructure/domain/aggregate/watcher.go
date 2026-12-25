@@ -87,7 +87,7 @@ func NewWatcher(id, name string, check enum.WatchCheck, target string, now time.
 	}
 	if check == enum.WatchCommand {
 		if strings.TrimSpace(target) == "" {
-			return nil, errors.New("a watcher needs a target")
+			return nil, errors.New("a check needs a target")
 		}
 		if len(target) > MaxWatchTarget {
 			return nil, errors.New("the target is too long")
@@ -120,31 +120,41 @@ func (w *Watcher) SetCheck(check enum.WatchCheck, target string) error {
 	if w.Unsupported() {
 		return errors.New("this watcher is unsupported")
 	}
-	target = strings.TrimSpace(target)
-	switch {
-	case target == "":
-		return errors.New("a watcher needs a target")
-	case len(target) > MaxWatchTarget:
-		return errors.New("the target is too long")
-	}
-	switch check {
-	case enum.WatchTCP:
-		if !validWatchTCPTarget(target) {
-			return errors.New("a TCP check needs host:port with a numeric port from 1 to 65535")
-		}
-	case enum.WatchURL:
-		u, err := url.Parse(target)
-		if err != nil || !u.IsAbs() || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return errors.New("a URL check needs an http or https URL")
-		}
-	default:
-		return errors.New("check is tcp or url")
+	target, err := watchTarget(check, target)
+	if err != nil {
+		return err
 	}
 	if check != w.check || target != w.target {
 		w.reset()
 	}
 	w.check, w.target = check, target
 	return nil
+}
+
+// watchTarget trims and validates a check's target: present, bounded, and
+// shaped for its kind. Watchers and automation pre-run checks share it.
+func watchTarget(check enum.WatchCheck, target string) (string, error) {
+	target = strings.TrimSpace(target)
+	switch {
+	case target == "":
+		return "", errors.New("a check needs a target")
+	case len(target) > MaxWatchTarget:
+		return "", errors.New("the target is too long")
+	}
+	switch check {
+	case enum.WatchTCP:
+		if !validWatchTCPTarget(target) {
+			return "", errors.New("a TCP check needs host:port with a numeric port from 1 to 65535")
+		}
+	case enum.WatchURL:
+		u, err := url.Parse(target)
+		if err != nil || !u.IsAbs() || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return "", errors.New("a URL check needs an http or https URL")
+		}
+	default:
+		return "", errors.New("check is tcp or url")
+	}
+	return target, nil
 }
 
 func validWatchTCPTarget(target string) bool {
@@ -177,26 +187,56 @@ func (w *Watcher) SetEvery(d time.Duration) error {
 // SetFire sets what makes it fire. Match needs a pattern, which must
 // compile; the other conditions take none. A changed condition starts over.
 func (w *Watcher) SetFire(fire enum.WatchFire, pattern string) error {
-	switch fire {
-	case enum.WatchOnMatch:
-		if pattern == "" {
-			return errors.New("a match watcher needs a pattern")
-		}
-		if _, err := regexp.Compile(pattern); err != nil {
-			return fmt.Errorf("the pattern does not compile: %w", err)
-		}
-	case enum.WatchOnFail, enum.WatchOnChange:
-		if pattern != "" {
-			return errors.New("only a match watcher takes a pattern")
-		}
-	default:
-		return errors.New("a watcher fires on fail, match or change")
+	if err := watchFireRule(fire, pattern); err != nil {
+		return err
 	}
 	if fire != w.fireOn || pattern != w.pattern {
 		w.reset()
 	}
 	w.fireOn, w.pattern = fire, pattern
 	return nil
+}
+
+// watchFireRule validates a fire condition and its pattern: match needs a
+// compiling pattern, the other conditions take none. Watchers and automation
+// pre-run checks share it.
+func watchFireRule(fire enum.WatchFire, pattern string) error {
+	switch fire {
+	case enum.WatchOnMatch:
+		if pattern == "" {
+			return errors.New("a match condition needs a pattern")
+		}
+		if _, err := regexp.Compile(pattern); err != nil {
+			return fmt.Errorf("the pattern does not compile: %w", err)
+		}
+	case enum.WatchOnFail, enum.WatchOnChange:
+		if pattern != "" {
+			return errors.New("only a match condition takes a pattern")
+		}
+	default:
+		return errors.New("a check fires on fail, match or change")
+	}
+	return nil
+}
+
+// watchHolds reports whether one probe result meets the fire condition and,
+// for change, the digest the result carries forward as the next baseline —
+// empty for fail and match, which keep none. Change with an empty baseline
+// does not hold: the first look only records what to compare against.
+// Watchers and automation pre-run checks share it.
+func watchHolds(fire enum.WatchFire, pattern string, r valueobject.WatchResult, baseline string) (holds bool, digest string) {
+	switch fire {
+	case enum.WatchOnFail:
+		return !r.Passed, ""
+	case enum.WatchOnMatch:
+		re, err := regexp.Compile(pattern)
+		return err == nil && re.MatchString(r.Output), ""
+	case enum.WatchOnChange:
+		sum := sha256.Sum256([]byte(r.Output))
+		digest = hex.EncodeToString(sum[:])
+		return baseline != "" && digest != baseline, digest
+	}
+	return false, ""
 }
 
 // SetWake sets how soon a firing reaches the resident assistant.
@@ -284,19 +324,8 @@ func (w *Watcher) Observe(r valueobject.WatchResult, now time.Time) WatchChange 
 		return c
 	}
 	c.Mended = prev == enum.WatchBroken
-	holds := false
-	switch w.fireOn {
-	case enum.WatchOnFail:
-		holds = !r.Passed
-	case enum.WatchOnMatch:
-		re, err := regexp.Compile(w.pattern)
-		holds = err == nil && re.MatchString(r.Output)
-	case enum.WatchOnChange:
-		sum := sha256.Sum256([]byte(r.Output))
-		digest := hex.EncodeToString(sum[:])
-		holds = w.digest != "" && digest != w.digest
-		w.digest = digest
-	}
+	holds, digest := watchHolds(w.fireOn, w.pattern, r, w.digest)
+	w.digest = digest
 	w.detail = clipDetail(r.Output)
 	if holds {
 		if prev != enum.WatchFiring {

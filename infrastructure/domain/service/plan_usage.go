@@ -32,6 +32,12 @@ type PlanUsageSource interface {
 	ReadBalance(ctx context.Context, endpoint string, key string) (valueobject.PlanUsage, error)
 }
 
+// AgentQuotaSource asks an agent for its own plan usage over its protocol.
+// It sends no prompt, so it spends none of the plan it reports.
+type AgentQuotaSource interface {
+	Quota(ctx context.Context, agent *aggregate.Agent) (valueobject.PlanUsage, error)
+}
+
 // FaviconSource fetches the site icon for a provider endpoint. The endpoint
 // is the configured API base; the adapter owns how its origin or parent
 // domain is probed.

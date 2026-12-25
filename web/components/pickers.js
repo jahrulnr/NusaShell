@@ -8,7 +8,9 @@ import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact/htm-p
 import { state, useStore, toast } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { selection, setSelection, setFusion, loadProviders, loadAgents, loadAgentModels, isBusy, loadAgentOptions, sessionOptionValue, setSessionOption, agentOptionMap, setStudioModel, studioKind } from '../lib/chat.js';
-import { groupCatalogModels, modelRowId, normalizeSearch, rankModels, shortModelName, variantOptions, variantRepick } from '../lib/models.js';
+import { studioModelServes } from '../lib/studio-capabilities.js';
+import { groupCatalogModels, modelRowId, rankModels, shortModelName, variantOptions, variantRepick } from '../lib/models.js';
+import { normalizeSearchText, searchMatches } from '../lib/search.js';
 import { pinnedModelIds, recentModelIds, togglePinnedModel } from '../lib/model-prefs.js';
 import { readRecentFolders, recordRecentFolder, removeRecentFolder } from '../lib/recent-folders.js';
 import { Icon } from './icons.js';
@@ -17,6 +19,7 @@ import { FolderBrowser } from './folders.js';
 import { WindowedList } from './windowed-list.js';
 import { Button, cx, Popover, Spinner, ErrorBlock, Select, Toggle, fmtTokens, usePopoverTrigger } from './ui.js';
 import { COULD_NOT_CHECK, bindingName, catalogChecked, catalogFailed, chipName, fallbackOffer, isBindingBroken, missingRowTitle } from '../lib/binding.js';
+import { AWAY_REASON } from '../lib/disclosures.js';
 import { sideEffort } from '../lib/fusions.js';
 import { rootOf } from '../lib/place.js';
 
@@ -96,21 +99,30 @@ export const pickerRankStats = { calls: 0 };
 // and only model/fusion/bare rows activate. The callbacks are module-level
 // so WindowedList's layout memo keeps its keyOf dependency stable.
 const pickerItemKey = (item) => item.key;
-const pickerItemSelectable = (item) => item.t === 'model' || item.t === 'fusion' || item.t === 'bare';
+const pickerItemSelectable = (item) => !item.away && (item.t === 'model' || item.t === 'fusion' || item.t === 'bare');
+
+// roomLocalOnly answers whether the room a picker writes for sits under a
+// project's local-models-only rule (ADR-0021): an existing room's info
+// carries the flag; a fresh room's chosen project does.
+const roomLocalOnly = (room, s) => {
+  if (room?.id) return !!room.info?.localModels?.only;
+  const pid = s.newProjectId || '';
+  return !!(pid && (s.projects?.items || []).find((p) => p.id === pid)?.localModelsOnly);
+};
 const PICKER_GROUP_VISIBLE = 5;
 
 // studioCatalogGroups is the studio picker's catalog read: exactly the
-// models of the room's medium, including entries hidden from chat pickers.
+// models that positively serve the room's medium, broken providers out —
+// the same set a fresh studio seed may pick from.
 export function studioCatalogGroups(providers, kind, needle = '') {
-  const hit = (...xs) => !needle || xs.some((x) => String(x || '').toLowerCase().includes(needle));
-  return (providers || []).map((g) => {
-    const models = groupCatalogModels((g.models || []).filter((m) => m.modelType === kind), { source: 'provider' })
-      .filter((m) => hit(m.name, m.id, g.id, g.name));
+  return (providers || []).filter((g) => !g.broken).map((g) => {
+    const models = groupCatalogModels((g.models || []).filter((m) => studioModelServes(m, kind)), { source: 'provider' })
+      .filter((m) => searchMatches([m.name, m.id, g.id, g.name].join(' '), needle));
     return { kind: 'provider', id: g.id, name: g.name || g.id, broken: g.broken, models };
   }).filter((x) => x.models.length);
 }
 
-export function ModelPicker({ room, value, onPick, simple = false, allowFusion = false, placement = 'top-end' }) {
+export function ModelPicker({ room, value, onPick, simple = false, allowFusion = false, placement = 'top-end', localOnly = false }) {
   const s = useStore();
   const [open, setOpen] = useState(false);
   // The agent-gone card asks for this picker by raising room.pickAgents: one
@@ -199,7 +211,7 @@ export function ModelPicker({ room, value, onPick, simple = false, allowFusion =
       aria-label="Retry checking this model" title=${COULD_NOT_CHECK}
       class="text-[12px] text-accent shrink-0 px-1">Retry</button>`}
     <${Popover} open=${open} onClose=${() => setOpen(false)} layer="top" placement=${placement} label="Choose model" scroll="list" class="sm:w-[400px]">
-      <${ModelBody} room=${room} value=${value} onPick=${onPick} simple=${simple} allowFusion=${allowFusion}
+      <${ModelBody} room=${room} value=${value} onPick=${onPick} simple=${simple} allowFusion=${allowFusion} localOnly=${localOnly}
         onClose=${() => setOpen(false)} active=${agentJump} leadInfo=${leadInfo} />
     </${Popover}>
   </div>`;
@@ -211,8 +223,12 @@ export function ModelPicker({ room, value, onPick, simple = false, allowFusion =
 // picker keeps the trigger and the open state; the body mounts with the
 // popover, so its state is per open. `active` is the picker's agent-jump
 // counter — a raise re-arms the agent scope and scroll on the next render.
-export function ModelBody({ room, value, onPick, simple = false, allowFusion = false, onClose, active = 0, leadInfo = { fusionId: '', title: '' }, showEffort = true, showAgentOptions = true }) {
+export function ModelBody({ room, value, onPick, simple = false, allowFusion = false, onClose, active = 0, leadInfo = { fusionId: '', title: '' }, showEffort = true, showAgentOptions = true, localOnly = false }) {
   const s = useStore();
+  // A room picker reads the rule off the room (or the fresh thread's
+  // project); a form field's caller passes it — the automation editor knows
+  // its project, the fusion editor has none.
+  const localRule = simple ? !!localOnly : roomLocalOnly(room, s);
   const [q, setQ] = useState('');
   const bodyRef = useRef();
   const itemsRef = useRef([]);
@@ -324,7 +340,7 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
     const flat = [];
     for (const g of provs.items) {
       const pool = studio
-        ? (g.models || []).filter((m) => m.modelType === studio)
+        ? (g.models || []).filter((m) => studioModelServes(m, studio))
         : (g.models || []).filter((m) => m.listed !== false);
       const rows = groupCatalogModels(pool, { source: 'provider' })
         .map((m) => ({ ...m, providerId: g.id, providerName: g.name || g.id, kind: 'provider', agentId: '' }));
@@ -381,9 +397,7 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
     const out = [];
     const pinSet = new Set(pins);
     const selShort = modelRowId(sel.modelId || '');
-    const searching = normalizeSearch(q) !== '';
-    const needle = q.trim().toLowerCase();
-    const hit = (...xs) => !needle || xs.some((x) => String(x || '').toLowerCase().includes(needle));
+    const searching = normalizeSearchText(q) !== '';
     const info = simple ? {} : room?.info || {};
     const healthRuntime = info.runtime || sel.runtime;
     const broken = isBindingBroken(info);
@@ -396,7 +410,12 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
       : (sel.runtime === (studio ? 'studio' : 'harness')) && r.providerId === sel.providerId
         && (selShort === r.id || (!!r.variantGroup && (r.variantMembers || []).some((m) => m.id === sel.modelId))));
     const rowKey = (r) => r.kind + ':' + (r.agentId || r.providerId) + ':' + r.id;
-    const modelItem = (r, key, showProvider) => ({ key, t: 'model', row: r, showProvider, active: rowActive(r), pinned: pinSet.has(r.id) });
+    // Under a local-models-only rule (ADR-0021) an away row stays listed —
+    // visible, disabled, with its reason — so the owner sees what the
+    // project cannot use rather than finding it gone. Agents are always
+    // away there: NusaShell cannot see where an agent sends content.
+    const awayFor = (r) => !localRule ? '' : (r.kind === 'agent' ? 'agent' : (r.away || ''));
+    const modelItem = (r, key, showProvider) => ({ key, t: 'model', row: r, showProvider, active: rowActive(r), pinned: pinSet.has(r.id), away: awayFor(r) });
 
     if (broken && checked) {
       out.push({
@@ -420,12 +439,13 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
     // form field (simple) picks one runtime, not a pair — unless the caller
     // opts into fusions (the automation editor), where the rows come from
     // the ready catalog only.
+    const fusionMatch = (f) => searchMatches([f.name, f.description, sideLabel(s, f.lead), sideLabel(s, f.sidekick)].join(' '), q);
     const fusionRows = fusionPick
-      ? (s.fusions.status === 'ready' ? s.fusions.items : []).filter((f) => hit(f.name, f.description, sideLabel(s, f.lead), sideLabel(s, f.sidekick)))
-      : !simple && !studio ? s.fusions.items.filter((f) => hit(f.name, f.description, sideLabel(s, f.lead), sideLabel(s, f.sidekick))) : [];
+      ? (s.fusions.status === 'ready' ? s.fusions.items : []).filter(fusionMatch)
+      : !simple && !studio ? s.fusions.items.filter(fusionMatch) : [];
     if (fusionRows.length) {
       out.push({ key: 'fusion:head', t: 'note', note: 'fusion-head' });
-      for (const f of fusionRows) out.push({ key: 'fusion:' + f.id, t: 'fusion', f, active: sel.fusionId === f.id });
+      for (const f of fusionRows) out.push({ key: 'fusion:' + f.id, t: 'fusion', f, active: sel.fusionId === f.id, away: localRule && f.away ? f.away : '' });
     }
 
     if (searching) {
@@ -438,7 +458,7 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
       }
       const ranked = rankModels(catalog.flat, q, { scope, pins, recents });
       for (const r of ranked) {
-        if (r.__bare) out.push({ key: 'q:bare:' + r.agentId, t: 'bare', row: r, active: sel.runtime === 'agent' && sel.agentId === r.agentId && !sel.modelId });
+        if (r.__bare) out.push({ key: 'q:bare:' + r.agentId, t: 'bare', row: r, active: sel.runtime === 'agent' && sel.agentId === r.agentId && !sel.modelId, away: localRule ? 'agent' : '' });
         else if (r.__unknown) out.push({ key: 'q:unknown:' + r.agentId, t: 'note', note: 'agent-unknown', row: r });
         else out.push(modelItem(r, 'q:' + rowKey(r), true));
       }
@@ -504,13 +524,13 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
       for (const r of shown) out.push(modelItem(r, 'grp:' + gk + ':' + rowKey(r), false));
       if (grp.rows.length > PICKER_GROUP_VISIBLE) out.push({ key: 'more:' + gk, t: 'more', grp, expanded: open, total: grp.rows.length });
       if (grp.unknown) out.push({ key: 'ast:' + gk + ':unknown', t: 'note', note: 'agent-unknown', grp });
-      if (grp.bare) out.push({ key: 'bare:' + gk, t: 'bare', grp, active: sel.runtime === 'agent' && sel.agentId === grp.id && !sel.modelId });
+      if (grp.bare) out.push({ key: 'bare:' + gk, t: 'bare', grp, active: sel.runtime === 'agent' && sel.agentId === grp.id && !sel.modelId, away: localRule ? 'agent' : '' });
     }
     if (!loading && !nothing && !catalog.groups.length && !(fusionPick && fusionRows.length > 0)) {
       out.push({ key: 'note:empty', t: 'note', note: 'empty' });
     }
     return out;
-  }, [catalog, q, scope, pinsKey, recentsKey, expandedKey, selKey, roomInfo, simple, allowFusion, studio,
+  }, [catalog, q, scope, pinsKey, recentsKey, expandedKey, selKey, roomInfo, simple, allowFusion, studio, localRule,
     provs.status, provs.error, agents.status, agents.error, s.fusions.items, s.fusions.status]);
   itemsRef.current = items;
 
@@ -680,12 +700,16 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
       case 'model': {
         const r = item.row;
         const name = r.name || r.id;
+        const reason = item.away ? (AWAY_REASON[item.away] || item.away) : '';
         return html`<div class="relative flex items-center">
-          <button type="button" data-model-row
-            class=${cx('w-full flex items-center gap-2 px-3 h-8 text-left hover:bg-hover pr-10', (item.active || hi) && 'bg-hover')}>
+          <button type="button" data-model-row disabled=${!!item.away}
+            title=${reason || undefined}
+            class=${cx('w-full flex items-center gap-2 px-3 h-8 text-left pr-10', item.away ? 'text-faint cursor-not-allowed' : 'hover:bg-hover', (item.active || hi) && 'bg-hover')}>
             ${item.showProvider && html`<span class="text-faint truncate max-w-[34%] shrink-0">${r.providerName}</span>`}
             <span class="flex-1 truncate">${name}</span>
-            ${r.contextWindow > 0 && html`<span class="text-[11px] text-faint">${fmtTokens(r.contextWindow)}</span>`}
+            ${item.away
+              ? html`<span class="text-[11px] text-faint shrink-0">${reason}</span>`
+              : r.contextWindow > 0 && html`<span class="text-[11px] text-faint">${fmtTokens(r.contextWindow)}</span>`}
             ${item.active && html`<${Icon} name="check" size=${14} class="text-accent" />`}
           </button>
           <button type="button" aria-label=${item.pinned ? `Unpin ${name}` : `Pin ${name}`} aria-pressed=${item.pinned}
@@ -695,21 +719,26 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
           </button>
         </div>`;
       }
-      case 'bare':
-        return html`<button type="button"
-          class=${cx('w-full flex items-center gap-2 px-3 h-8 text-left hover:bg-hover', (item.active || hi) && 'bg-hover')}>
-          <span class="flex-1 truncate text-muted">This agent lists no models; it runs its own choice</span>
+      case 'bare': {
+        const reason = item.away ? (AWAY_REASON[item.away] || item.away) : '';
+        return html`<button type="button" disabled=${!!item.away} title=${reason || undefined}
+          class=${cx('w-full flex items-center gap-2 px-3 h-8 text-left', item.away ? 'text-faint cursor-not-allowed' : 'hover:bg-hover', (item.active || hi) && 'bg-hover')}>
+          <span class="flex-1 truncate ${item.away ? '' : 'text-muted'}">This agent lists no models; it runs its own choice</span>
+          ${item.away && html`<span class="text-[11px] text-faint shrink-0">${reason}</span>`}
           ${item.active && html`<${Icon} name="check" size=${14} class="text-accent" />`}
         </button>`;
+      }
       case 'fusion': {
         const f = item.f;
-        return html`<button type="button"
-          class=${cx('w-full flex items-center gap-2 px-3 py-1.5 text-left hover:bg-hover', (item.active || hi) && 'bg-hover')}>
-          <${Icon} name="link" size=${14} class="text-accent shrink-0" />
+        const reason = item.away ? (AWAY_REASON[item.away] || item.away) : '';
+        return html`<button type="button" disabled=${!!item.away} title=${reason || undefined}
+          class=${cx('w-full flex items-center gap-2 px-3 py-1.5 text-left', item.away ? 'text-faint cursor-not-allowed' : 'hover:bg-hover', (item.active || hi) && 'bg-hover')}>
+          <${Icon} name="link" size=${14} class=${item.away ? 'text-faint shrink-0' : 'text-accent shrink-0'} />
           <span class="flex-1 min-w-0">
             <span class="block truncate" title=${f.name}>${f.name}</span>
             <span class="block truncate text-[11px] text-faint">${sideLabel(s, f.lead)} → ${sideLabel(s, f.sidekick)}</span>
           </span>
+          ${item.away && html`<span class="text-[11px] text-faint shrink-0">${reason}</span>`}
           ${item.active && html`<${Icon} name="check" size=${14} class="text-accent" />`}
         </button>`;
       }
@@ -1051,7 +1080,6 @@ export function WorkspaceBody({ room, studio, onDone }) {
     try {
       const d = await api.putMeaningConsent(wsPath, on);
       setConsent({ path: wsPath, enabled: d.enabled === true, busy: false, status: 'ready' });
-      toast(on ? 'This folder may be searched by meaning.' : 'This folder is no longer searched by meaning.');
     } catch (err) {
       setConsent((x) => ({ ...x, busy: false }));
       toast(errorText(err), 'error');
@@ -1071,9 +1099,9 @@ export function WorkspaceBody({ room, studio, onDone }) {
     }
     pick(path);
   };
-  return html`<div class="flex flex-col">
-    ${studio && html`<div class="px-3 pt-2.5 text-xs text-faint truncate">Default: ${base}/${outDir}</div>`}
-    <div role="tablist" aria-label="Folder picker" class="flex gap-1 px-3 pt-2 border-b border-line">
+  return html`<div class="flex flex-col flex-1 min-h-0">
+    ${studio && html`<div class="px-3 pt-2.5 text-xs text-faint truncate shrink-0">Default: ${base}/${outDir}</div>`}
+    <div role="tablist" aria-label="Folder picker" class="flex gap-1 px-3 pt-2 border-b border-line shrink-0">
       ${[['browse', 'Browse'], ['recent', 'Recent']].map(([id, label]) => html`<button key=${id} type="button" role="tab" aria-selected=${tab === id}
         class=${cx('inline-flex items-center h-8 px-2.5 -mb-px border-b-2 text-[13px] whitespace-nowrap', tab === id ? 'border-accent text-fg font-medium' : 'border-transparent text-muted hover:text-fg')}
         onClick=${() => { setTab(id); setRecentError(null); }}>${label}</button>`)}
@@ -1081,8 +1109,8 @@ export function WorkspaceBody({ room, studio, onDone }) {
     ${tab === 'browse'
       ? html`<${FolderBrowser} scroll="panel" start=${sel.workspace || ''} title=${studio ? 'Output directory' : 'Working directory'}
           onPick=${pick} onCancel=${onDone} />`
-      : html`<div class="flex flex-col min-h-0">
-          <div class="h-72 overflow-y-auto py-1">
+      : html`<div class="flex flex-col flex-1 min-h-0">
+          <div class="flex-1 min-h-0 overflow-y-auto py-1">
             ${recentError && html`<div class="p-2"><${ErrorBlock} title=${recentError.title} message=${recentError.message} onRetry=${() => pickRecent(recentError.path)} /></div>`}
             ${!recent.length && !recentError && html`<div class="px-3 py-3 text-faint">No recent folders yet.</div>`}
             ${recent.map((p) => html`<div key=${p} class="flex items-center gap-1 pr-2 hover:bg-hover">
@@ -1095,11 +1123,11 @@ export function WorkspaceBody({ room, studio, onDone }) {
                 onClick=${() => setRecent(removeRecentFolder(p))}><${Icon} name="x" size=${14} /></button>
             </div>`)}
           </div>
-          <div class="flex items-center justify-end gap-2 px-3 py-2 border-t border-line">
+          <div class="flex items-center justify-end gap-2 px-3 py-2 border-t border-line shrink-0">
             <button type="button" onClick=${onDone} class="h-8 px-3 rounded-lg text-muted hover:bg-hover">Cancel</button>
           </div>
         </div>`}
-    ${consent.status === 'ready' && html`<label class="flex items-center gap-4 px-3 py-3 border-t border-line cursor-pointer">
+    ${consent.status === 'ready' && html`<label class="flex items-center gap-4 px-3 py-3 border-t border-line cursor-pointer shrink-0">
       <span class="flex-1 min-w-0">
         <span id="meaning-consent-name" class="block text-[13px] font-medium">Search files by meaning</span>
         <span class="block text-xs text-muted mt-0.5">Sends the text of this folder's files to the embedding model. Off by default.</span>
@@ -1156,17 +1184,26 @@ export function contextRing(room) {
   return { hollow: false, pct, text };
 }
 
+// rootOptions is the room-folder select's options: an "Other folder" row
+// when path sits outside every root, then each root by its last segment.
+export function rootOptions(list, path) {
+  const root = rootOf(list, path);
+  return [
+    ...(!root ? [{ value: '', text: 'Other folder' }] : []),
+    ...list.map((x) => ({ value: x, text: x.split(/[\\/]/).filter(Boolean).pop() || x })),
+  ];
+}
+
 // RootPicker shows the folder in use and switches between the folders it is
-// given when there is more than one. The side pane's Files and Terminal panes
-// pass the thread's folders; the Git pane passes the folders git serves.
+// given when there is more than one. The side pane's Terminal pane passes
+// the thread's folders; the Git pane passes the folders git serves.
 export function RootPicker({ roots, path, onPick }) {
   const list = roots.list || [];
   if (list.length < 2) return html`<span class="flex items-center gap-1.5 min-w-0 text-[12px] text-muted" title=${path}><${Icon} name="folder" size=${13} class="shrink-0" /><bdi class="truncate">${path}</bdi></span>`;
   const root = rootOf(list, path);
   return html`<span class="flex items-center gap-1.5 min-w-0 text-[12px] text-muted">
     <${Icon} name="folder" size=${13} class="shrink-0" />
-    <${Select} dense label="Folder" class="w-40" value=${root} onChange=${onPick}
-      options=${[...(!root ? [{ value: '', text: 'Other folder' }] : []), ...list.map((x) => ({ value: x, text: x.split('/').pop() || x }))]} />
+    <${Select} dense label="Folder" class="w-40" value=${root} onChange=${onPick} options=${rootOptions(list, path)} />
     ${path !== root && html`<bdi class="truncate" title=${path}>${root ? path.slice(root.length) : path}</bdi>`}
   </span>`;
 }

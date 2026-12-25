@@ -5,10 +5,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 )
 
 func TestListModelsRequestShape(t *testing.T) {
-	var gotPath, gotQuery, gotAuth, gotAccount, gotOriginator, gotSKU string
+	var gotPath, gotQuery, gotAuth, gotAccount, gotOriginator, gotSKU, gotUA string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPath = r.URL.Path
 		gotQuery = r.URL.Query().Get("client_version")
@@ -16,6 +18,7 @@ func TestListModelsRequestShape(t *testing.T) {
 		gotAccount = r.Header.Get("ChatGPT-Account-ID")
 		gotOriginator = r.Header.Get("originator")
 		gotSKU = r.Header.Get("OAI-Product-Sku")
+		gotUA = r.Header.Get("User-Agent")
 		w.Write([]byte(`{"models":[{"slug":"gpt-a"}]}`))
 	}))
 	defer srv.Close()
@@ -31,6 +34,9 @@ func TestListModelsRequestShape(t *testing.T) {
 	}
 	if gotOriginator != "codex_cli_rs" || gotSKU != "codex" {
 		t.Fatalf("originator=%q sku=%q", gotOriginator, gotSKU)
+	}
+	if gotUA != wire.UserAgent() {
+		t.Fatalf("User-Agent = %q, want %q", gotUA, wire.UserAgent())
 	}
 
 	if _, err := ListModels(context.Background(), nil, srv.URL, "tok-1", ""); err != nil {

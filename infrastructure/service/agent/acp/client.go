@@ -212,6 +212,22 @@ func (c *Client) Logout(ctx context.Context) error {
 	return c.proc.Call(ctx, "logout", map[string]any{}, nil)
 }
 
+// QuotaStatus asks the agent for its own plan usage. It sends no prompt,
+// so it spends none of the plan it reports.
+func (c *Client) QuotaStatus(ctx context.Context) (QuotaStatus, error) {
+	var res QuotaStatus
+	err := c.proc.Call(ctx, "quota/status", map[string]any{}, &res)
+	return res, err
+}
+
+// AuthStatus asks the agent whether it holds a sign-in and which account
+// is active.
+func (c *Client) AuthStatus(ctx context.Context) (AuthStatus, error) {
+	var res AuthStatus
+	err := c.proc.Call(ctx, "auth/status", map[string]any{}, &res)
+	return res, err
+}
+
 func (c *Client) Capabilities() InitializeResult      { return c.init }
 func (c *Client) AgentInfo() *Implementation          { return c.init.AgentInfo }
 func (c *Client) AuthMethods() []AuthMethod           { return c.init.AuthMethods }

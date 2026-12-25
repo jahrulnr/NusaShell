@@ -1,12 +1,15 @@
-// Outbound mentions: a group reply that names someone as "@<digits>" — the
+// Outbound mentions: a group text that names someone as "@<digits>" — the
 // phone number or LID the contacts directory shows for that participant — goes
 // out as an extended text message whose ContextInfo.MentionedJID names every
 // participant the text marks, with the text marker rewritten to the form
 // WhatsApp expects for that group's addressing mode: a LID user in a
-// lid-addressed group, the phone number otherwise. A marker no participant
-// answers to is left exactly as written, and a group whose participant list
-// cannot be read sends the reply as plain text. Nothing here can fail a send:
-// a mention is never worth losing or delaying a reply over.
+// lid-addressed group, the phone number otherwise. A standalone lowercase
+// "@all" is WhatsApp's native group-wide mention and sets
+// ContextInfo.NonJIDMentions without expanding the participant list. A marker
+// no participant answers to is left exactly as written, and a group whose
+// participant list cannot be read sends person mentions as plain text. Nothing
+// here can fail a send: a mention is never worth losing or delaying a reply
+// over.
 package whatsapp
 
 import (
@@ -14,6 +17,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
@@ -141,8 +146,8 @@ func isLIDServer(jid types.JID) bool {
 }
 
 // marksNumber reports whether the text carries an "@<digits>" marker — the
-// only form a mention can take. Anything else starting with "@", an email
-// address included, costs no lookup.
+// only form a person mention can take. Anything else starting with "@", an
+// email address included, costs no participant lookup.
 func marksNumber(text string) bool {
 	for i := 0; i+1 < len(text); i++ {
 		if text[i] == '@' && text[i+1] >= '0' && text[i+1] <= '9' {
@@ -152,26 +157,98 @@ func marksNumber(text string) bool {
 	return false
 }
 
-// replyMessage is what Send puts on the wire: an extended text message naming
-// the participants the text marks, or plain text when the chat is not a group
-// or nothing resolved.
-func (c *Channel) replyMessage(ctx context.Context, lc lookupClient, jid types.JID, text string) *waE2E.Message {
-	if mentioned, jids := c.mentions(ctx, lc, jid, text); len(jids) > 0 {
+// mentionAllMarked reports whether the text carries the standalone lowercase
+// "@all" token WhatsApp uses for a group-wide mention. Other spellings and
+// tokens embedded in a word stay plain text.
+func mentionAllMarked(text string) bool {
+	for start := 0; ; {
+		i := strings.Index(text[start:], "@all")
+		if i < 0 {
+			return false
+		}
+		i += start
+		end := i + len("@all")
+		before := true
+		if i > 0 {
+			r, _ := utf8.DecodeLastRuneInString(text[:i])
+			before = !mentionNameRune(r)
+		}
+		after := true
+		if end < len(text) {
+			r, _ := utf8.DecodeRuneInString(text[end:])
+			after = !mentionNameRune(r)
+		}
+		if before && after {
+			return true
+		}
+		start = end
+	}
+}
+
+func mentionNameRune(r rune) bool {
+	return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r)
+}
+
+// mentionContext is the mention metadata one text carries, or nil when it
+// carries none. WhatsApp's native group-wide mention is NonJIDMentions=1 with
+// the literal "@all" left in the text; it is not an expanded participant list.
+func mentionContext(jids []string, all bool) *waE2E.ContextInfo {
+	if len(jids) == 0 && !all {
+		return nil
+	}
+	info := &waE2E.ContextInfo{}
+	if len(jids) > 0 {
+		info.MentionedJID = jids
+	}
+	if all {
+		info.NonJIDMentions = new(uint32(1))
+	}
+	return info
+}
+
+// textMessage is what a text send puts on the wire: an extended text message
+// naming the participants or group the text marks, or plain text when the
+// chat is not a group or nothing resolved.
+func (c *Channel) textMessage(ctx context.Context, lc lookupClient, jid types.JID, text string) *waE2E.Message {
+	mentioned, jids, all := c.mentions(ctx, lc, jid, text)
+	if info := mentionContext(jids, all); info != nil {
 		return &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
 			Text:        &mentioned,
-			ContextInfo: &waE2E.ContextInfo{MentionedJID: jids},
+			ContextInfo: info,
 		}}
 	}
 	return &waE2E.Message{Conversation: &text}
 }
 
-// mentions is a reply's text and MentionedJID list for one chat: a direct
-// chat and a text with no "@" need no lookup at all.
-func (c *Channel) mentions(ctx context.Context, lc lookupClient, jid types.JID, text string) (string, []string) {
-	if lc == nil || jid.Server != types.GroupServer || !marksNumber(text) {
-		return text, nil
+// quotedTextMessage is a manual reply's wire shape. Its quote metadata and
+// mention metadata share one ContextInfo, so a mention never replaces the
+// message being quoted.
+func (c *Channel) quotedTextMessage(ctx context.Context, lc lookupClient, jid types.JID, text, messageID, senderID, quoted string) *waE2E.Message {
+	mentioned, jids, all := c.mentions(ctx, lc, jid, text)
+	info := mentionContext(jids, all)
+	if info == nil {
+		info = &waE2E.ContextInfo{}
 	}
-	return applyMentions(text, c.mentionTargets(ctx, lc, jid))
+	info.StanzaID = new(messageID)
+	info.Participant = new(senderID)
+	info.QuotedMessage = &waE2E.Message{Conversation: new(quoted)}
+	return &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: &mentioned, ContextInfo: info}}
+}
+
+// mentions is a text's rewritten body, MentionedJID list, and group-wide
+// mention signal for one chat: a direct chat and a text with no mention token
+// need no lookup at all, and a text carrying only "@all" needs no participant
+// lookup either.
+func (c *Channel) mentions(ctx context.Context, lc lookupClient, jid types.JID, text string) (string, []string, bool) {
+	if lc == nil || jid.Server != types.GroupServer {
+		return text, nil, false
+	}
+	all := mentionAllMarked(text)
+	if !marksNumber(text) {
+		return text, nil, all
+	}
+	mentioned, jids := applyMentions(text, c.mentionTargets(ctx, lc, jid))
+	return mentioned, jids, all
 }
 
 // mentionTargets is the cached participant lookup for one group, fetched

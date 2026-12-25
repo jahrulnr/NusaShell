@@ -1,6 +1,7 @@
 package job
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -143,6 +144,15 @@ type SendOptions struct {
 	// ReviewOf marks a new room as a skill review room for that scope; an
 	// existing room ignores it.
 	ReviewOf string
+	// Build marks a new room as a skill builder room (#318); an existing
+	// room ignores it.
+	Build valueobject.SkillBuild
+	// Sandboxed marks a new room as sandbox-confined (#395): every later
+	// turn runs inside the project's folders and the mark never comes
+	// off. An existing room must already carry the mark — a send that
+	// asks for confinement into an unmarked room refuses rather than
+	// running it unconfined.
+	Sandboxed bool
 	// Title names the room this send creates — a cross-thread spawn, for
 	// one — instead of the first-message default. An existing room
 	// ignores it.
@@ -187,9 +197,6 @@ type SendOptions struct {
 	// Annotations are the marks the owner made on the live page; their
 	// screenshots ride among the attachments.
 	Annotations []valueobject.Annotation
-	// Recording is the browser recording the owner attached; resolved
-	// before the send so the message stores the ref read at send time.
-	Recording *valueobject.RecordingRef
 	// Steering binds an exact-turn input mailbox owned by the caller —
 	// a transport can submit steering into a send that is still queued
 	// on the room worker without touching whatever job is running.
@@ -198,6 +205,11 @@ type SendOptions struct {
 	// an automation, or another thread. The turn records it as context,
 	// never as part of the system prompt.
 	Origin valueobject.TurnOrigin
+	// InputOrigin is where this input's words came from when it differs
+	// from the turn's own — a web steer folded into an automation turn, a
+	// rescued input replayed as a send. "" means the words carry the
+	// turn's origin.
+	InputOrigin enum.TurnOriginKind
 }
 
 // Send is one user turn as a queued command: it validates routing,
@@ -345,13 +357,19 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		fact.fact.Channel = &valueobject.ChannelTurnFact{Source: *j.Opts.Chat}
 	}
 	defer fact.publish()
-	// A pre-dispatch policy or quota refusal holds only this acceptance —
-	// never a silent redrain — and keeps its text for the owner's retry
-	// or cancel. The hold runs before the Live seal like the fact does.
+	// Any failure before the claim holds this acceptance failed — a
+	// deleted route, a refused bind, a storage error — so the queue
+	// never redrains a permanent refusal on every idle; the owner's
+	// resume or cancel decides (ADR-0006 §5 as amended). A cancel,
+	// restart, or caller-gone stays waiting for the boot or idle drain
+	// (ADR-0005). The hold runs before the Live seal like the fact does.
 	var claimID string
-	var accessRefused bool
+	var claimed bool
 	defer func() {
-		if !accessRefused || j.InputID == "" || d.Inputs == nil {
+		if err == nil || claimed || j.InputID == "" || d.Inputs == nil || j.Deferred {
+			return
+		}
+		if interruptedTurn(err) || ctx.Err() != nil {
 			return
 		}
 		err := d.Inputs.HoldInput(context.WithoutCancel(ctx), j.InputID, claimID, time.Now())
@@ -388,7 +406,7 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 			}
 			fresh = true
 		}
-		fact.loaded(conv)
+		fact.loaded(ctx, conv, d.Projects)
 		// A pick taken while this room was busy waits for exactly this moment:
 		// it applies before anything reads the room's runtime, so the turn that
 		// runs next — from any thread — is the one it changes. A brand-new room
@@ -469,7 +487,7 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 				// The room leads the fusion before its runtime resolves, so
 				// the first turn already runs the lead side's settings.
 				if err := conv.SetFusion(j.Opts.Fusion); err != nil {
-					return apperror.New(400, "invalid fusion", err)
+					return roomMoveError(err, "invalid fusion")
 				}
 				if err := BindRuntime(ctx, d, conv, f.Lead().Binding()); err != nil {
 					return err
@@ -501,7 +519,7 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 				if errors.Is(err, aggregate.ErrAgentNeedsLocal) {
 					return apperror.New(400, err.Error(), err)
 				}
-				return apperror.New(400, "invalid agent", err)
+				return roomMoveError(err, "invalid agent")
 			}
 		case j.ProviderID != "":
 			conv.UnbindAgent()
@@ -559,12 +577,31 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 				return err
 			}
 			if err := conv.SetProject(j.Opts.Project); err != nil {
-				return apperror.New(400, "invalid project", err)
+				return roomMoveError(err, "invalid project")
 			}
 		}
 		if fresh && j.Opts.ReviewOf != "" {
 			if err := conv.SetReviewOf(j.Opts.ReviewOf); err != nil {
 				return apperror.New(400, "invalid review room", err)
+			}
+		}
+		if fresh && !j.Opts.Build.IsZero() {
+			if err := conv.SetBuild(j.Opts.Build); err != nil {
+				return apperror.New(400, "invalid skill build room", err)
+			}
+		}
+		if j.Opts.Sandboxed {
+			switch {
+			case fresh:
+				if err := conv.SetSandboxed(); err != nil {
+					return apperror.New(400, "invalid sandboxed room", err)
+				}
+			case !conv.Sandboxed():
+				// A sandboxed send may only continue a marked room: an
+				// existing room without the mark — restored, raced, or
+				// imported before it carried one — would run the turn
+				// unconfined, so the send refuses instead (#395).
+				return apperror.NewCoded(409, "room_sandboxed", "a sandboxed run needs a sandboxed room", nil)
 			}
 		}
 		extra, err := d.applyProject(ctx, conv)
@@ -589,13 +626,12 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 			bound, adm, err = d.bindContactAccess(ctx, conv, driver, source, extra)
 			if err != nil {
 				// Any bind failure — policy or storage — would redrain
-				// forever; hold the acceptance instead.
-				accessRefused = true
+				// forever; the pre-claim hold keeps it once.
 				return err
 			}
 			ctx = bound
 			if scope := guardScopeFrom(ctx); scope != nil {
-				scope.setRequest(j.Message)
+				scope.setRequest(source.Asked(j.Message))
 			}
 			if f := fact.fact.Channel; f != nil {
 				f.Access = adm.Access
@@ -604,6 +640,7 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 					f.Routing = *routing
 				}
 			}
+			onEvent = d.reportChannelProgress(ctx, convID, fact.fact.Channel, onEvent)
 		}
 
 		// The fold gate (ADR-0015 §7): a channel message may join this turn
@@ -624,11 +661,6 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		// folders opened, anchors resolved) before authorization refuses.
 		rt, err := ex.resolve(ctx, d, convID, conv, driver, j.ProviderID, j.ModelID, &j.Opts)
 		if err != nil {
-			if channelTurn && apperror.As(err).Code() == "channel_access" {
-				// A scoped refusal holds like a bind refusal — never a
-				// silent redrain of the same denied acceptance.
-				accessRefused = true
-			}
 			return err
 		}
 
@@ -663,9 +695,9 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 				References:  j.Opts.References,
 				Attachments: j.Attachments,
 				Annotations: j.Opts.Annotations,
-				Recording:   j.Opts.Recording,
 				Handoff:     j.Opts.Handoff,
 				Chat:        j.Opts.Chat,
+				Origin:      cmp.Or(j.Opts.InputOrigin, j.Opts.Origin.Kind),
 			})
 			if err != nil {
 				return apperror.New(400, "invalid references", err)
@@ -725,7 +757,7 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 				}
 			}
 			if err := conv.SetFusion(j.Opts.Fusion); err != nil {
-				return apperror.New(400, "invalid fusion", err)
+				return roomMoveError(err, "invalid fusion")
 			}
 			ex.rememberFresh(conv, j.Opts)
 			// An explicit creation title names the room from its first
@@ -757,9 +789,9 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 					Attachments: j.Attachments,
 					References:  j.Opts.References,
 					Annotations: j.Opts.Annotations,
-					Recording:   j.Opts.Recording,
 					Chat:        j.Opts.Chat,
 					InputID:     inputID,
+					Origin:      cmp.Or(j.Opts.InputOrigin, j.Opts.Origin.Kind),
 				}
 				if _, _, err := d.AcceptOwnerInput(ctx, convID, j.Opts.Origin, "", in, OwnerInputPayload(j)); err != nil {
 					return err
@@ -788,6 +820,7 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 				}
 				return apperror.New(409, "accepted input is no longer pending", err)
 			}
+			claimed = true
 		}
 		// A room whose stored agent is gone cannot run this prompt. Refuse it
 		// before the user line commits; runAgentTurn checks again because the
@@ -806,7 +839,6 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		// so the durable queue never refills an unauthorized input.
 		if channelTurn {
 			if err := d.Contacts.ClaimTurn(ctx, source, adm); err != nil {
-				accessRefused = true
 				return err
 			}
 			// The guard's input checkpoint (ADR-0015 §4) judges the
@@ -816,7 +848,7 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 			// the assistant's own refusal — never a held queue item and
 			// never a transport line.
 			if scope := guardScopeFrom(ctx); scope != nil && scope.on(enum.GuardInput) {
-				subject := j.Message
+				subject := source.Asked(j.Message)
 				if len(j.Attachments) > 0 {
 					names := make([]string, 0, len(j.Attachments))
 					for _, att := range j.Attachments {
@@ -928,4 +960,15 @@ func storedMessage(ctx context.Context, convs repository.Conversation, convID st
 		}
 	}
 	return false
+}
+
+// roomMoveError maps a refused room move: a sandboxed room's attempt to
+// leave its runtime, fusion, or project answers 409 room_sandboxed —
+// the mark is why, and it never comes off (#395). Every other invalid
+// pick stays a 400.
+func roomMoveError(err error, fallback string) error {
+	if errors.Is(err, aggregate.ErrRoomSandboxed) {
+		return apperror.NewCoded(409, "room_sandboxed", err.Error(), err)
+	}
+	return apperror.New(400, fallback, err)
 }

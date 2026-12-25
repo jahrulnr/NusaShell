@@ -1,13 +1,15 @@
 // Projects: named groups of threads that work on the same folders. The
 // first folder is the primary one — every thread in the project works
 // there; agents may also reach the others.
-import { html, useState } from '/vendor/preact/htm-preact.mjs';
+import { html, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, toast, state, emit } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { loadProjects, loadConversations, newThreadIn } from '../lib/chat.js';
 import { Icon } from './icons.js';
 import { Button, Dialog, ErrorBlock, Toggle, cx } from './ui.js';
+import { EnhanceButton } from './enhance.js';
 import { FolderBrowser } from './folders.js';
+import { LOCAL_MODELS_HINT, LOCAL_MODELS_SIDES, LOCAL_MODELS_NO_LOCAL } from '../lib/disclosures.js';
 
 const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
 // The instructions field is the same field shape as inputCls, multiline: it
@@ -40,18 +42,25 @@ export function ProjectEditor() {
   return html`<${ProjectDialog} key=${p ? (p.isNew ? 'new' : p.id) : 'none'} project=${project} onClose=${close} />`;
 }
 
+import { hasLocalTextModel } from '../lib/models.js';
+
 export function ProjectDialog({ project, onClose }) {
   const open = !!project;
   const isNew = !!project?.isNew;
+  const s = useStore();
   const [name, setName] = useState(project?.name || '');
   const [folders, setFolders] = useState(project?.folders || []);
   const [instructions, setInstructions] = useState(project?.instructions || '');
   const [pinned, setPinned] = useState(!!project?.pinned);
+  const [memoryGlobal, setMemoryGlobal] = useState(project?.memoryGlobalEnabled !== false);
+  const [memoryProject, setMemoryProject] = useState(project?.memoryProjectEnabled !== false);
+  const [localOnly, setLocalOnly] = useState(!!project?.localModelsOnly);
   const [browsing, setBrowsing] = useState(isNew);
   const [busy, setBusy] = useState('');
   const [err, setErr] = useState('');
   const [conflict, setConflict] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const instructionsArea = useRef(null);
   const added = isNew ? folders : folders.filter((f) => !(project?.folders || []).includes(f));
   const size = byteLength(instructions);
   const over = size > INSTRUCTIONS_MAX;
@@ -63,17 +72,22 @@ export function ProjectDialog({ project, onClose }) {
   const dirty = !isNew && (name.trim() !== (project?.name || '')
     || folders.join('\n') !== (project?.folders || []).join('\n')
     || pinned !== !!project?.pinned
-    || instructions !== (project?.instructions || ''));
+    || instructions !== (project?.instructions || '')
+    || memoryGlobal !== (project?.memoryGlobalEnabled !== false)
+    || memoryProject !== (project?.memoryProjectEnabled !== false)
+    || localOnly !== !!project?.localModelsOnly);
 
   const save = async () => {
     setBusy('save'); setErr(''); setConflict(false);
     try {
       // A full edit always carries the instructions: the field is the whole
       // of them, so leaving it out of the document would clear them.
-      const doc = { name: name.trim(), folders, pinned, instructions };
+      const doc = {
+        name: name.trim(), folders, pinned, instructions,
+        memoryGlobalEnabled: memoryGlobal, memoryProjectEnabled: memoryProject, localModelsOnly: localOnly,
+      };
       const saved = isNew ? await api.createProject(doc) : await api.updateProject(project.id, { ...doc, updatedAt: project.updatedAt });
       await loadProjects();
-      toast(`Saved ${saved.name}.`);
       onClose();
       if (isNew) newThreadIn(saved.id);
     } catch (e) {
@@ -140,16 +154,40 @@ export function ProjectDialog({ project, onClose }) {
           : html`<div><${Button} onClick=${() => setBrowsing(true)}><${Icon} name="plus" size=${14} /> Add folder</${Button}></div>`}
         ${added.length > 0 && html`<p class="text-xs text-warn">Threads in this project — and the agents they run — will be able to read and change files in ${added.length === 1 ? 'this folder' : 'these folders'}.</p>`}
       </div>
-      <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Instructions</span>
-        <textarea class=${areaCls} rows="6" value=${instructions} disabled=${!!busy}
-          onInput=${(e) => setInstructions(e.target.value)}
-          placeholder='Optional — e.g. "Answer in Indonesian. Run make check before saying a change is done."'></textarea>
+      <div class="flex flex-col gap-1.5 text-[13px]">
+        <label class="flex flex-col gap-1.5"><span class="text-muted">Instructions</span>
+          <textarea ref=${instructionsArea} class=${areaCls} rows="6" value=${instructions} disabled=${!!busy}
+            onInput=${(e) => setInstructions(e.target.value)}
+            placeholder='Optional — e.g. "Answer in Indonesian. Run make check before saying a change is done."'></textarea></label>
+        <${EnhanceButton} key=${isNew ? 'new' : project?.id} kind="project" id=${isNew ? undefined : project?.id} name=${name.trim()} value=${instructions}
+          onChange=${setInstructions} field=${instructionsArea} disabled=${!!busy} projectId=${isNew ? undefined : project?.id} />
         <span class="text-xs text-muted">Every thread in this project follows these from its next turn. Your message in a thread and NusaShell's access rules still come first.</span>
         ${nearCap && html`<span class=${cx('text-xs text-right tabular-nums', over ? 'text-bad' : 'text-faint')}>${fmtKB(size)} / 16 KB${over ? ' · Too long — trim to 16 KB to save.' : ''}</span>`}
-      </label>
+      </div>
+      <div class="flex flex-col gap-3 text-[13px]">
+        <div class="flex items-center justify-between gap-3">
+          <div><div>Enable global memory</div><div class="text-xs text-muted">Agents in this project can use global-scope memories shared across projects.</div></div>
+          <${Toggle} checked=${memoryGlobal} onChange=${setMemoryGlobal} label="Enable global memory" disabled=${!!busy} />
+        </div>
+        <div class="flex items-center justify-between gap-3">
+          <div><div>Enable project memory</div><div class="text-xs text-muted">Agents in this project can use project-scope memories shared by its threads.</div></div>
+          <${Toggle} checked=${memoryProject} onChange=${setMemoryProject} label="Enable project memory" disabled=${!!busy} />
+        </div>
+        <p class="text-xs text-muted -mt-1">Turning a scope off does not delete its saved memories; agents cannot use that scope here until it is on again.</p>
+      </div>
+      <div class="flex flex-col gap-1.5 text-[13px]">
+        <div class="flex items-center justify-between gap-3">
+          <div><div>Local models only</div><div class="text-xs text-muted">${LOCAL_MODELS_HINT}</div></div>
+          <${Toggle} checked=${localOnly} onChange=${setLocalOnly} label="Local models only" disabled=${!!busy} />
+        </div>
+        ${localOnly && html`<div class="flex flex-col gap-1">
+          <p class="text-xs text-muted">${LOCAL_MODELS_SIDES}</p>
+          ${!hasLocalTextModel(s) && html`<p class="text-xs text-warn">${LOCAL_MODELS_NO_LOCAL}</p>`}
+        </div>`}
+      </div>
       <div class="flex items-center justify-between text-[13px]">
         <div><div>Pin to the top</div><div class="text-xs text-muted">Pinned projects lead the sidebar.</div></div>
-        <${Toggle} checked=${pinned} onChange=${setPinned} label="Pin project" />
+        <${Toggle} checked=${pinned} onChange=${setPinned} label="Pin project" disabled=${!!busy} />
       </div>
     </form>
   </${Dialog}>`;
@@ -159,9 +197,13 @@ export function ProjectDialog({ project, onClose }) {
 // the threads the delete released, except ones moved or deleted since.
 async function restoreProject(project, released) {
   try {
-    const r = await api.restoreProject(project.id, { name: project.name, folders: project.folders, instructions: project.instructions || '', pinned: !!project.pinned, released });
+    const r = await api.restoreProject(project.id, {
+      name: project.name, folders: project.folders, instructions: project.instructions || '', pinned: !!project.pinned,
+      memoryGlobalEnabled: project.memoryGlobalEnabled !== false, memoryProjectEnabled: project.memoryProjectEnabled !== false,
+      localModelsOnly: !!project.localModelsOnly, released,
+    });
     await Promise.all([loadProjects(), loadConversations()]);
     const left = released.length - r.rejoined.length;
-    toast(left ? `Restored ${project.name}. ${left} ${left === 1 ? 'thread' : 'threads'} had moved and stayed put.` : `Restored ${project.name}.`);
+    if (left) toast(`Restored ${project.name}. ${left} ${left === 1 ? 'thread' : 'threads'} had moved and stayed put.`);
   } catch (e) { toast(`Could not restore ${project.name}: ${errorText(e)}`, 'error'); }
 }

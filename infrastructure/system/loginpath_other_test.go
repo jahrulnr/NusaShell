@@ -116,6 +116,53 @@ func TestEnvironmentDExpansionForms(t *testing.T) {
 	}
 }
 
+func TestLoginPathCarriesToolchainDirsWithoutEnvironmentD(t *testing.T) {
+	home := t.TempDir()
+	environ := []string{"HOME=" + home, "PATH=/usr/bin:/bin"}
+	got := loginPathIn(home, t.TempDir(), environ, nil)
+	entries := strings.Split(got, ":")
+	for _, want := range []string{
+		filepath.Join(home, ".local", "go", "bin"),
+		filepath.Join(home, ".cargo", "bin"),
+		filepath.Join(home, ".bun", "bin"),
+		filepath.Join(home, ".opencode", "bin"),
+	} {
+		if !hasPathEntry(entries, want) {
+			t.Fatalf("loginPath() missing %q without environment.d: %q", want, got)
+		}
+	}
+}
+
+func TestPathFileListsReadsPathHelperFiles(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "paths")
+	if err := os.WriteFile(file, []byte("/first/bin\n\n# comment\n/second/bin\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pathsDir := filepath.Join(dir, "paths.d")
+	if err := os.MkdirAll(pathsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pathsDir, "10-extra"), []byte("/extra/bin\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := pathFileLists(file, pathsDir)
+	want := []string{"/first/bin:/second/bin", "/extra/bin"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("pathFileLists() = %q, want %q", got, want)
+	}
+}
+
+func TestPlatformPathListsAddsHomebrewOnlyOnDarwin(t *testing.T) {
+	if got := platformPathLists("linux"); len(got) != 0 {
+		t.Fatalf("platformPathLists(linux) = %q, want none", got)
+	}
+	got := platformPathLists("darwin")
+	if len(got) == 0 || got[0] != "/opt/homebrew/bin:/opt/homebrew/sbin" {
+		t.Fatalf("platformPathLists(darwin) = %q, want Homebrew first", got)
+	}
+}
+
 func hasPathEntry(entries []string, want string) bool {
 	return countPathEntry(entries, want) > 0
 }

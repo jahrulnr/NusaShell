@@ -43,9 +43,18 @@ footer). A popover whose anchor can hide while open
 takes its open flag from `usePopoverOpen(show)`, which closes it when the anchor
 hides. Put a group of labelled controls in a two-column grid with the label above
 a `dense` `Select`. `FolderBrowser` names its scroll owner: `scroll="panel"` in a
-popover, where the listing is a fixed `h-72` region that scrolls itself between
-the header and footer; `scroll="list"` in a dialog body, where the list has a
+fixed-height popover, where the listing fills the panel between the header
+and footer and scrolls itself, so the footer sits at the panel's bottom;
+`scroll="list"` in a dialog body, where the list has a
 height cap; there is no default.
+
+Anything that closes on a click outside it must stop the header rows from
+dragging the window while it is open, or NusaShell Desktop takes that click as
+the start of a drag and the page never sees it. One rule in `styles/app.css`
+does this for an open `<dialog>`, a top-layer popover, an open `Select` list,
+and any element with `data-overlay`. An overlay you build yourself carries
+`data-overlay` for as long as it is open. Test it with a real pointer: a click
+sent through DevTools or Playwright skips the drag region and always works.
 
 ## No native widgets
 
@@ -74,7 +83,7 @@ lib/
   api.js              fetch wrapper → ApiError(status, code, message); timeouts
   socket.js           reconnecting turn socket
   chat.js             controller: routing, rooms, every socket command and frame
-  views.js            a thread's draft and side pane, kept on the server
+  views.js            a thread's draft, side pane, and dismissed questions, kept on the server
   turn.js             frames/history → transcript items; tool summaries
   markdown.js         block-incremental Markdown → sanitized DOM
   frontmatter.js      a document's YAML header: validated as a mapping before it becomes a table
@@ -82,6 +91,7 @@ lib/
   board.js            board filters, labels, and the `board.changed` fan-out
   git.js              which folders git serves (per place), the two-list split, row letters, commit gate reasons
   gitdiff.js          line-up of a file's two sides for the diff dialog
+  generate.js         one-shot model requests that outlive their component: commit messages, enhanced instructions
   tickets.js          a project's ticket index; links `#N` in prose
   telemetry.js        the Telemetry page's shared filters, loaders, and pure chart/metric rules
   leaderboard.js      the Leaderboard page's loaders and pure rules (basis labels, grouping, source state, refresh polling)
@@ -94,13 +104,15 @@ lib/
   lru.js              bounded least-recently-used key store
   paged.js            keyed collection controller: offset/cursor paging, prepend place, refreshHead
   search.js           word-match search, pinned/recency ranking, per-item text cache
+  autogrow.js         the textarea auto-grow rule: as tall as its text, up to 40% of the window, measured on a mirror
+  breakpoint.js       useWide, the phone-shell breakpoint (md): a component mounts one layout by it
 components/
   sidebar.js          thread list (paged), new thread, settings
   chat.js             thread header/actions, ChatView, HomeView
   transcript.js       messages, thoughts, tool groups, status, failure card
   selectionbar.js     card over selected message text: reply as a quote, dictate, side chat
   toolcard.js         tool call row + terminal-style input/output card
-  composer.js         draft, send/steer/queue/stop, pending tray, voice input; the control row is attach, the thread-settings chip, the context bar, dictate, stop, send. The stack above the draft scrolls itself past 20vh (30vh from sm), and the draft's auto-grow measure is unchanged
+  composer.js         draft, send/steer/queue/stop, pending tray, voice input; the control row is attach, the thread-settings chip, the context bar, dictate, stop, send. The stack above the draft scrolls itself past 20vh (30vh from sm), and the draft grows through `lib/autogrow.js`
   threadsettings.js   the thread-settings chip and its popover (tabs Model, Workspace, Persona, or Generation and Output for a studio room; Effort, Agent options, and Context sit under Model, and a fresh agent thread reads the agent's own option list until the thread exists), and the context bar
   pickers.js          model picker and its body, workspace browser, folder switcher
   settings.js         providers, general settings (account, password), tools, about/update
@@ -111,19 +123,21 @@ components/
   agents.js           agents: edit, process status, sign-in (in a terminal here)
   terminal.js         xterm terminals: a thread's shell, an agent's sign-in
   board.js            project board pane: list, ticket view, timeline, new ticket
-  git.js              Git tab: status, stage/unstage/discard (+ all), commit message, diff dialog
+  git.js              Git tab: repository picker over the server's discovered repositories (nested ones too; a scan the server cut short or failed is named), status, stage/unstage/discard (+ all), commit message, diff dialog
   mdeditor.js         markdown editor: toolbar, Write/Preview, file intake
-  browser.js          thread's browser: live view, address bar with history, console, agent pointer, marks, recording
+  browser.js          thread's browser: live view, address bar with history, console, agent pointer, marks, the desktop shell's native slot
   fields.js           NumberField, DateTimeField, TimeField
+  enhance.js          the Enhance button under an instruction field: busy, error, Undo, and the changed-meanwhile notice
   player.js           video/audio player for the preview overlay
   zoom.js             the preview overlay's shared zoom view: buttons, keys, Ctrl+wheel, drag-pan
   diagramview.js      the preview overlay's diagram: fresh Pele mount, copy-as-image, source
   windowed-list.js    the shared windowed list: bounded mounted rows, own scroll box, scroll/active restore
+  window-controls.js  the desktop shell's window controls: the header slot + minimize/maximize/close
   ui.js, icons.js     primitives
   avatar-icons.js     Coolicons animal glyphs for thread-row avatars (MIT, copied paths)
 ```
 
-Routes are hash-based: `#/` (new thread), `#/c/<id>`, `#/settings/<section>[/<arg>]`, `#/telemetry/<tab>`, `#/leaderboard/<tab>`; the Skills page uses the arg as its tab: `browse`, `changes`, or `review`.
+Routes are hash-based: `#/` (new thread), `#/boss` (NusaBoss's room, or Settings → Boss when it is off), `#/c/<id>`, `#/settings/<section>[/<arg>]`, `#/telemetry/<tab>`, `#/leaderboard/<tab>`; the Skills page uses the arg as its tab: `browse`, `changes`, or `review`.
 The server answers a browser navigation to any other path with the shell
 and `404`, so the app routes it: a path-style thread link (`/c/<id>`) is
 rewritten to `/#/c/<id>` and opened, and any other path shows the
@@ -131,12 +145,17 @@ not-found view (`MissingView`).
 
 ## Behavior
 
-- **Send, steer, queue, stop.** Idle: Enter sends. While a send turn runs,
-  Enter steers that exact turn (`turn.steer`) and Ctrl/⌘+Enter queues for
-  after it; while anything else keeps the room busy — or its queue already
-  holds inputs — Enter queues too. Stop cancels the room's turn. Send,
-  Queue, and Steer carry the same text, selected references, and
-  attachments. The queue is the server's durable acceptance queue
+- **Toasts.** A toast is for what the screen does not already show: a failure,
+  a warning, an Undo, or a consequence that lands elsewhere or later. A save,
+  delete, commit, or switch the owner can see on the page gets none. An agent's
+  `info` notice (context compaction, for one) is not shown.
+- **Send, steer, queue, stop.** Enter inserts a newline on desktop and mobile.
+  Ctrl/⌘+Enter does the same thing as the composer’s primary button: send in an
+  idle room, steer the exact turn when it accepts steering (`turn.steer`),
+  or queue when the room is otherwise busy or already has queued inputs.
+  The send menu's *Add to queue* is the only explicit queue; it has no
+  keyboard shortcut. Stop cancels the room's turn. Send, Queue, and Steer carry
+  the same text, selected references, and attachments. The queue is the server's durable acceptance queue
   (`POST /api/conversations/:id/inputs`, ADR-0006): it survives a restart,
   drains oldest-first, and a turn that fails or is owner-stopped holds
   what waited — the tray's banner then offers *Resume* or *Cancel* (aged
@@ -157,12 +176,14 @@ not-found view (`MissingView`).
   Commands shows only at the message's start; `/` asks the default kinds
   (never tickets) and `#` asks `kinds=ticket`. The picker opens on the
   first tab with matches, keeps the owner's last pick for the session, and
-  Left/Right switch tabs while Up/Down walk rows. A picked ticket inserts
+  Left/Right switch tabs while Up/Down walk rows. Use Tab or tap to pick;
+  Enter still inserts a newline. A picked ticket inserts
   its `#N` ref, the same selection its board row drags.
 - **Native commands.** `/compact`, `/clear`, and `/fork` are NusaShell's own
-  actions, not turns: a draft whose first line is one of those names runs it
-  (`POST /api/conversations/:id/commands`) and never reaches the model or the
-  agent — a refusal keeps the draft, and only a 200 spends it. The "/" picker's
+  actions, not turns. With one of those names on the draft's first line,
+  Ctrl/⌘+Enter or the Run button executes the command
+  (`POST /api/conversations/:id/commands`) instead of sending it to a model
+  or agent. A refusal keeps the draft; only a 200 spends it. The "/" picker's
   Commands tab lists them beside the agent's commands, each
   row naming its source (NusaShell, or the room's agent) and, when the room
   cannot use it, the server's reason (`/api/commands?conversationId=`), which
@@ -200,14 +221,14 @@ not-found view (`MissingView`).
   is `lib/dnd.js`, with one MIME type per kind (`application/x-nusashell-drag+<kind>`):
   a `dragover` may read only `dataTransfer.types`, and the data is hidden until the drop.
 - **Drafts follow the thread.** A room's unsent draft — text, references,
-  quotes, files that finished uploading, and an attached browser
-  recording (the RecordingBar's *Attach* picker in the live view; it
-  sends as `recordingId` and can never steer) — its open side pane, and the
+  quotes, and files that finished uploading — its open side pane, and the
   browser's last page are saved to the server 0.7 s after a change and on
   leaving the page (`lib/views.js`), and restored when the room first opens
   in a page: after a reload, or on another device. A draft typed before the
   kept one arrived is never replaced, and a pane is not reopened on a
-  narrow screen, where it would cover the transcript.
+  narrow screen, where it would cover the transcript. The closed questions
+  the owner dismissed are kept the same way.
+- **Enhance.** The button under an instruction field (persona, project, guard, contact and group persona, automation prompt) sends the draft to the utility model and puts the rewrite in the field. Nothing is saved until the form's own Save. *Undo* brings back the exact earlier text. An edit made while the request runs wins: the rewrite waits behind *Use it*. The request outlives the component (`lib/generate.js`), and errors show under the field.
 - **Failures.** `turn.failed` (except a user stop) shows a card with
   *Retry* (`turn.resume`, keeps history) and *Dismiss*. A send whose user
   line never persisted returns its text to the draft. When that send was
@@ -221,6 +242,13 @@ not-found view (`MissingView`).
   An unconfirmed retry keeps its earlier error unless a replayed terminal
   frame confirms the retry ran. Every terminal frame re-reads history over
   HTTP.
+- **Questions.** Every question the agent asked that the owner has not
+  answered waits in the dock above the composer (`QuestionDock` in
+  `components/elicitation.js`), so a long turn cannot scroll it out of sight. A
+  pending one answers there; a closed one (expired, withdrawn, unattended,
+  cancelled) stays until *Dismiss*. A multi-select question draws checkboxes and
+  *Next* while more questions wait. Answered and declined questions are a record
+  in the transcript only, and a dismissed closed one moves there too.
 - **Rendering.** Assistant prose is GFM Markdown plus GitHub-style footnotes
   (`[^id]`), sanitized by DOMPurify against a tag allowlist: inline HTML
   such as `<kbd>`, `<del>`, `<dl>`, `<details>` renders, while images are
@@ -238,11 +266,16 @@ not-found view (`MissingView`).
   knows is a chip that opens it: a mention the owner selected opens by its id,
   so it survives a label the list no longer holds, and typed or agent prose
   opens by label. Code spans, existing links, and unknown labels stay text
-  (`lib/mentions.js`).
+  (`lib/mentions.js`). A prompt taller than 11rem folds behind a fade and a
+  *Show more* bar (`PromptText` in `components/transcript.js`); the fold is
+  measured on the rendered text, so it follows the wrap at any width, and an
+  opened prompt stays open when its row is recycled.
 - **Media.** What a tool showed the model (a `read_media` file, a browser
   screenshot) shows in its card and as thumbnails under a folded run of
   tools; message attachments use the same component (`components/media.js`).
-  Anything clicked opens the preview overlay, never a new tab. The overlay
+  Anything clicked opens the preview overlay, never a new tab; when the file
+  names a message reference, the footer offers *Reference in message*, which
+  queues it for the composer and closes. The overlay
   zooms pictures and diagrams through one control (`components/zoom.js`):
   Zoom in/out/reset buttons, `+` `-` `0`, Ctrl+wheel centred on the pointer,
   drag to pan above fit. A rendered diagram opens there too — a fresh
@@ -255,33 +288,109 @@ not-found view (`MissingView`).
   (`components/toolcard.js`): shell commands show as highlighted bash
   "Command in <workspace>", other tools as pretty JSON; long input shows its
   head and long output its tail behind a fade, each expandable in place.
+  An open group is a bounded scroll box: it draws its newest 40 steps, and
+  *Show earlier steps* pages in 40 more, so a run of hundreds of calls never
+  grows the transcript by every step (`Activity` in `components/transcript.js`).
   The result's trailing status line — `(exit N, 4.4s)`, `(no output, exit 0, …)`,
   `(signal: killed, …)`, `(timed out …)`, `(interrupted by user|agent …)`,
   `(nusashell restarted …)`, `(canceled …)` — becomes the card footer and the
   row's own word (`exit 1`, `killed`, `timed out`, `stopped`), with the wall
   time on the row.
+- **Expanding is the reader's gesture.** Opening or closing a disclosure (Thinking, a tool call, a work group, a long prompt's *Show more*) releases the transcript's follow, and an open work group's box stops following its newest step, so what the reader opened stays where it was. *Follow latest* (or *Jump to latest*), or scrolling back to the bottom, resumes follow.
 - **History paging.** A thread opens on its newest 60 messages; older pages
   load automatically as the reader nears the top (skeleton placeholder,
   inline retry on failure) while the line being read stays in place.
-- **Browser panel.** The address bar suggests pages the session's profile
-  visited (recent on focus, matching while typing; arrows and Enter pick,
-  Esc closes), and so does the start form. **Console** opens a drawer
-  under the live view with the page's log, polled every 2 s and starting
-  over with each page, and a prompt that runs JavaScript in the page
-  (Enter runs, Shift+Enter adds a line, ↑/↓ recall). When the agent
-  clicks, hovers, or scrolls, a labeled cursor glides to the spot and
-  fades after 3.5 s of stillness.
+- **Browser panel.** The tab strip always lists the server's tabs, even
+  one, and keeps the active tab in view; closing the last ends the
+  session. A tab shows its site's icon from the server (`tab.icon`), never
+  from the site, and a globe without one. Back and Forward are enabled by `page.canGoBack` and
+  `page.canGoForward`. While `page.error` is set the panel body is the
+  "This site can't be reached" view (`lib/browsererror.js` words the
+  reason) with Reload, on both engines, and the address bar holds
+  `page.error.url`.
+  One toolbar row holds Back, Forward, Reload/Stop, the address bar,
+  Annotate, and the ⋯ Browser options menu — all of them in a
+  draft too, whose browser is already named by the id its first send
+  carries. The address bar takes an address whenever another viewer or
+  the agent does not hold the browser: the driving viewer sends it over
+  the live socket, and anyone else — the socket still connecting
+  included — opens it with the status POST and takes over. It also
+  carries a site chip on the left — a lock for https, "Not secure" for
+  http or an untrusted certificate, read only from `page.url` and the
+  status's `certificate` — whose site-information popover offers
+  "Trust and reload" for a certificate, and a login chip on the right,
+  shown only while the thread can type: "Save login?" opens the save
+  popover (Not now / Save login) while an offer is pending, and the key
+  opens the page's saved logins with a Fill each. The ⋯ menu holds the
+  Profile and Device radio groups, Zoom, Find in page, Show console, and
+  End session. **Find in page** (Ctrl/Cmd+F in the panel, or the shell's
+  `nusashell:browser-find` event for a key pressed in its own tab) is a row
+  under the toolbar (`components/browser-find.js`); the server searches and
+  marks the page. Live-view points map by `page.width` and `page.height`,
+  which a zoom changes, not by the device's size.
+  An HTTP sign-in prompt is a sign-in card over the page
+  area — `role="dialog"`, Esc cancels, Enter submits, a show/hide
+  password toggle, "Use saved login · {username}" for a matching saved
+  login — and an untrusted certificate is a "Your connection is not
+  private" card with Dismiss and Trust and reload; both are
+  panel-scoped overlays, not the app Dialog. The address bar suggests
+  pages the session's profile visited (recent on focus, matching while
+  typing; arrows and Enter pick, Esc closes), and so does the start
+  form. **Console** opens a drawer under the live view with the page's
+  log, polled every 2 s and starting over with each page, and a prompt
+  that runs JavaScript in the page (Enter runs, Shift+Enter adds a
+  line, ↑/↓ recall). When the agent clicks, hovers, or scrolls, a
+  labeled cursor glides to the spot and fades after 3.5 s of stillness.
+  When the status reports `native` — a desktop bridge lease answers —
+  the panel body is instead one `[data-native-browser-slot]` element
+  carrying the thread and active-tab ids that NusaShell Desktop draws
+  its tab over; while an overlay covers the slot, Desktop hides the tab
+  and paints a still of the page as the slot's background, so nothing
+  here may style that element's background. The live-view socket, canvas,
+  and input controls stay off, while the address bar (a status POST), the
+  tab strip, and the toolbar keep working. The same status outside the desktop shell
+  (`inDesktopShell()`) shows "This browser runs in NusaShell Desktop." in
+  place of the slot.
+- **Window controls.** Inside NusaShell Desktop the window has no native
+  frame; each page header's right edge is the drag region, with Minimize,
+  Maximize (a toggle — it restores a maximized window), and Close in a
+  card (`components/window-controls.js`). The slot renders on every
+  header and stays empty in a browser; it fills only where the shell's
+  preload exposed `window.nusashellDesktop.windowControl`
+  (`lib/desktopshell.js`), so a browser never sees the buttons.
 - **Side panels.** On desktop the threads sidebar and the thread's side
-  pane (Browser/Files/Git/Board/Terminal; Board only in a project, Git only
-  when a folder of the place is a repository) drag from a divider on the panel's edge
+  pane (Browser/Files/Git/Board/Terminal/Workers; Board only in a project, Git
+  only when a folder of the place is a repository, Workers only while the thread
+  has workers) drag from a divider on the panel's edge
   next to the chat; the handle also takes arrow keys (Shift for bigger
-  steps, Home/End for the bounds), and the width is remembered. The chat
-  keeps at least the space its CSS reserves. The browser panel's device
-  picker tracks the session's preset from the live-state socket: Responsive
+  steps, Home/End for the bounds), and the width is remembered. Its centre
+  line alone marks hover, drag, and keyboard focus; it draws no outline. The
+  chat keeps at least the space its CSS reserves. When the pane is too narrow
+  for its tabs' words, the tabs keep only their icons: the pane's own width
+  decides, not the window's. If the icons still do not fit, the tab strip
+  scrolls, and the close button stays outside it. The browser panel's device
+  options track the session's preset from the live-state socket: Responsive
   sizes the tab to the pane and follows it as the pane resizes, while the
   fixed presets and Custom keep their viewport. On narrow screens the
   sidebar is a drawer (under `md`) and the side pane an overlay (under
   `lg`), and no divider shows.
+- **Files.** The side pane's Files tab (`components/filespane.js`, state and
+  actions in `lib/files.js`) is a file manager over `/api/fs/*`. The server
+  filters, sorts, and pages (500 rows, `WindowedList`), so the pane never
+  filters what it holds. After an action the pane reads again as many rows as
+  it had loaded and swaps them once; scrolling never reads an earlier page
+  again. The clipboard and the upload queue belong to the page, not to the
+  pane: they survive closing it and changing rooms. The list root holds the
+  keyboard focus and marks one active row; the keys act on the selection, or on
+  the active row when nothing is selected. Opening the menu never changes the
+  selection. A drag from a row is a reference for the composer and a move for a
+  folder row, and only a drag that started in the pane can move. Deleting asks
+  once and goes to the trash; when the server answers `trash_unavailable` a
+  second question asks for a permanent delete, and nothing ever falls back to
+  one by itself. A taken name asks *Keep both* or *Replace*. The editor
+  (`components/texteditor.js`) opens only for files opened from this tab, saves
+  with the digest it read, and keeps the line endings of the lines that did not
+  change.
 - **Git.** The side pane's Git tab is the source control of the thread's
   folders, drawn from `GET /api/git`: it lists the folders git serves (the
   primary folder first, a folder switcher when there are several) and is
@@ -295,16 +404,25 @@ not-found view (`MissingView`).
   reading taken after it, so the pane never guesses a move. A row opens a
   before/after diff that says which two versions it compares (HEAD→index for
   a staged row, index→working tree otherwise, HEAD→working tree for a
-  conflict). Text rows stay aligned with blank space where one side has no
-  line; scrolling either side moves both panels vertically and horizontally
-  (a panel stops at its own edge without pulling the other back), and a
-  changed row's tint spans the full scrollable width. Images (SVG
-  included), audio, video, and PDFs load from the selected revision into the
-  two panels; each media side is bounded to 25 MiB. Discarding asks first and names the file; discarding an
-  untracked path deletes it, and the question says so. The message box is
-  one rounded field with **Generate** as an icon inside it — it asks the
+  conflict). A side the revision does not hold (a new file's before, a
+  deleted file's after) is not drawn: the side that exists takes the full
+  width. From md up, two text sides always get half the width each, however
+  long their lines are: each side scrolls in its own box and the two scroll
+  together both ways, so a row's sides stay level. The dialog opens at the
+  first change. **Wrap** wraps long lines instead of scrolling them sideways;
+  the sides then share one box as one grid, so a wrapped line on one side
+  never pushes the other out of line. A changed row's tint spans its side's
+  full width. Below md each side is its own box and scrolls alone. Images
+  (SVG included), audio, video, and PDFs load from the selected revision into
+  their own panels; each media side is bounded to 25 MiB. Discarding asks
+  first and names the file; discarding an untracked path deletes it, and the
+  question says so. The message box is one rounded field with **Generate** as
+  an icon inside it, and it grows with its text like the composer draft
+  (`lib/autogrow.js`, up to 40% of the window) — it asks the
   utility model for a message from the staged diff and only fills the box
-  (its `409` names Settings → Models when none is assigned); Ctrl/⌘+Enter
+  (its `409` names Settings → Models when none is assigned), and a
+  connection that drops while the model writes is asked again (`rejoin` in
+  `lib/api.js`), which joins the running call; Ctrl/⌘+Enter
   commits through the same gate as the button. **Commit** is disabled
   without a message, without staged changes, or while a conflict is
   unresolved, and a disabled Commit names the reason on hover; Pull is
@@ -314,19 +432,21 @@ not-found view (`MissingView`).
 - **Delete all.** Settings → General → Data holds a "Delete all threads"
   action guarded by typing `DELETE`: `DELETE /api/conversations` removes
   every room (busy turns are preempted, not skipped) and purges uploads,
-  page marks, recordings, and saved views; only after the server confirms
+  page marks, and saved views; only after the server confirms
   does the client drop its rooms, drafts, and lists and return home — a
   failed purge keeps them all (`lib/chat.js:deleteAllRooms`).
 - **Telemetry.** The Telemetry page shows what NusaShell records locally
-  and nothing leaves the machine. **Overview** aggregates the
+  and none of it leaves the machine. **Overview** aggregates the
   `model_calls` ledger (`GET /api/telemetry/usage`): requests, tokens,
   cache hit rate, estimated cost, error rate and latency with deltas
   against the previous period, stacked charts by model and token kind,
   and top models/threads. **Requests** lists every recorded call
   (`GET /api/telemetry/calls`) with usage, cost, TTFT, duration and
-  speed, expandable to the full row. An agent row's speed is an estimate
-  measured over the span its visible answer text arrived in and printed `~x
-  tok/s`; an answer that arrived in one update shows `—`. **Server log** reads the retained
+  speed, expandable to the full row. The thread filter a **Requests →**
+  link sets narrows this tab only, never Overview. An agent row's speed
+  is an estimate measured over the span its visible answer text arrived
+  in and printed `~x tok/s`; an answer that arrived in one update shows
+  `—`. A cost that includes an estimate starts with `~`. **Server log** reads the retained
   slog records (`GET /api/telemetry/server-log`) — the in-memory ring
   of the last 5,000 lines since process start, with a follow mode.
   **Diagnostics** reads the rotating diagnostic log
@@ -341,14 +461,16 @@ not-found view (`MissingView`).
 - **Leaderboard.** The Leaderboard page shows the cached LMArena
   snapshot (`GET /api/leaderboard`) — read-only, the tier itself is the
   server's verdict and the client never computes one. **My models**
-  lists each configured model's effort rows flat — provider mark, model
-  name with "by {provider}", and on the right the LMArena rating with
-  its interval and votes, tier badge, and basis line; unmapped rows sit
-  under a collapsed **Unmapped · N** header that loads on first expand,
-  and ambiguous matches expand to the server's candidates. The page pages
+  lists each configured model's effort rows flat in the server's order,
+  highest rating first — provider mark, model name with "by {provider}",
+  and on the right the LMArena rating with its interval, votes, and tier
+  badge; rows without a rating sit under a collapsed **No LMArena
+  rating · N** header that loads on first expand, and ambiguous matches
+  expand to the server's candidates. The page pages
   and filters on the server (`tab`, `q`, `mapped`, `tier`, `offset`,
   `limit`) and windows its rows at one layout. Tier is a chip row under
-  the title and covers both matched and Unmapped rows. **LMArena** searches the
+  the title; a picked tier is one list (`mapped=all`) without the
+  unrated section. **LMArena** searches the
   whole table on the server and can sort it by rating (`sort=rating`)
   before paging, with server-flagged ambiguous rows badged rather than
   hidden. A first fetch that fails warns beside the first-run CTA; a
@@ -394,7 +516,9 @@ reference demo `tests/growth-demo.test.mjs`:
   the query and ranks pinned and recent hits first. Its per-item text
   cache is keyed on the identity of the `text` function, so `text`
   must be a module-level function or memoized — an inline arrow
-  defeats the cache and rescans every item on each search.
+  defeats the cache and rescans every item on each search. A model
+  picker's search also matches the model's raw id, and every surface
+  that filters models uses `searchMatches` (`lib/search.js`).
 - **Scale** — the yardstick is 5,000 items (web/AGENTS.md → *Data
   growth*): the server's paging, a bounded DOM, search, memoized
   derived data, and state that survives navigation. A change that
@@ -420,8 +544,8 @@ Guards run before any write: `-data-dir` is required and must not equal,
 sit inside, or contain the owner's configured storage dir (exit 2); the
 storage lease must be free, so a running serve makes it exit 1; and an
 existing non-empty dir is refused so a seed stays deterministic. Point it
-at a scratch dir on a durable filesystem — the lease refuses tmpfs, so
-`/tmp` does not qualify and `/var/tmp/nusashell-growth-<name>` is the
+at a scratch dir on a durable filesystem —
+`/var/tmp/nusashell-growth-<name>` is the
 pattern the growth evidence uses — then serve it with
 `CONFIG_PATH=<dir>/config.json` and count the collections through the
 list APIs.
@@ -443,3 +567,12 @@ assert what Markdown rendering and its passes produce in Node
 (`mentions.test.mjs`, `usermark.test.mjs`). What needs a DOM — components and
 `follow.js` — is checked in the browser, and so are geometry, CSS, and the click
 paths, which the shim cannot draw.
+
+Each spawned test-file process is bounded so a runaway test fails instead of
+OOM-killing the host: `WEB_TEST_HEAP_MB` (default 1024) caps the V8 heap
+through `NODE_OPTIONS`, which reaches every child `--test` spawns — worst case
+`WEB_TEST_CONCURRENCY` × heap is 4 GiB at the defaults — and
+`WEB_TEST_TIMEOUT_MS` (default 60000) fails a hung test. Override with
+`make test-web WEB_TEST_HEAP_MB=... WEB_TEST_TIMEOUT_MS=...` (and
+`WEB_TEST_CONCURRENCY=...` for the file count). These are soft limits on the
+V8 heap, not a process RSS limit.

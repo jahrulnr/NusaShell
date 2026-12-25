@@ -43,6 +43,7 @@ conventions:
 │       ├── meta.json           record + counters
 │       ├── 0.jsonl, 1.jsonl …  sealed archive segments (only after Compact)
 │       ├── active.jsonl        the live tail
+│       ├── stream.jsonl        pre-publication crash evidence for a streaming turn (absent when nothing is pending)
 │       ├── pending-selection.json  a pick parked for the next turn (absent when nothing waits)
 │       ├── completions.json    async finishes no turn has read yet, plus the keys already read
 │       └── tool-output/        created on exec; full-output files only when result exceeds budget,
@@ -56,9 +57,9 @@ conventions:
 │   └── <version>_<name>/<convID>/<file>   conversation files, by step
 ├── whatsapp.db                 WhatsApp device keys and sessions (whatsmeow) — created on first pairing
 ├── browser/<profile>/          a browser profile (Chrome user data: cookies, storage, history) — created on first use
+├── browser-chats/<chat-…>/     the browser profile of one contact's chat (beside `browser.dir` when that is set) — never in a backup; delete a folder while the server is stopped to sign that chat out everywhere
 ├── uploads/<id>/               a file the owner attached to a message (or a live-page mark's screenshot): the file and meta.json (name, media type, sha256)
 ├── picks/<id>.json             a mark made on a thread's live page, until a message carries it: descriptor, badge number, screenshot upload
-├── recordings/<id>/            a browser recording: meta.json, events.jsonl, network.jsonl, summary.txt, artifacts/ (downloads) — kept 7 days; live ones are marked interrupted at start
 ├── secrets.db                  sqlite key-value store, values sealed — file 0600
 └── secrets.key                 the AES-256 key that seals secrets.db — file 0600
 ```
@@ -70,6 +71,7 @@ from the canonical `<parent>/<leaf>` of `storage.dir`:
 
 ```text
 <parent>/.<leaf>.nusashell.lock
+<parent>/.<leaf>.nusashell.server.lock
 <parent>/.<leaf>.nusashell.lock.holders/<holder-id>.json
 ```
 
@@ -79,6 +81,11 @@ existence or contents — is authoritative. Each participating process also
 creates and locks one holder record for diagnostics; that record is removed
 on orderly release while the main lease is still held.
 
+`serve` also holds the server sidecar exclusively for its whole life, so a
+second server on the same storage fails with `STORAGE_LEASE_BUSY` before
+opening secrets, SQLite, or any repository. The server sidecar is permanent
+too.
+
 `serve` and every CLI path that opens storage take a nonblocking shared
 lease before opening secrets, SQLite, or any repository, then check the
 generic migration marker before storage access. The migration API also
@@ -87,19 +94,28 @@ fail promptly and the error names live holders verified through the lock on
 their holder records, never through a PID or a port probe. On shutdown the
 storage handles close first and the lease is released last.
 
+The server also refuses to open its own database files through a plain file
+handle. `nusashell.db`, `secrets.db`, `whatsapp.db`, and their
+`-wal`/`-shm`/`-journal` companions are registered in-process when SQLite
+opens them; workspace file access, host file previews, the agent's media
+sniffer, and web artifact respills consult that registry first and are
+refused rather than opening the file — `/api/files` answers
+`409 live_database_file`, the file tools return the same refusal, and
+`search` skips them silently. POSIX record locks belong to the (process, inode)
+pair, so closing any handle on those files would drop every lock SQLite
+holds, including the WAL dead-man-switch lock whose loss lets a later
+process unlink the live `-wal` and `-shm` (ticket #317). Inspect them with
+the `nusashell` CLI or API instead.
+
 A valid `<storage.dir>/migrations/in-progress.json` blocks normal reads and
 writes even after every process holding the migration lease has crashed.
 Only the originating validated migration lifecycle may complete or recover
 that target; there is no force-clear path in ordinary server or CLI startup.
 A malformed marker fails closed as corrupt.
 
-The lease is certified only for local NTFS on Windows, ext4/xfs/btrfs/f2fs on
-Linux, and APFS/HFS+ on macOS. NFS/SMB network shares, FAT/exFAT, tmpfs,
-FUSE, ReFS unless separately verified, unknown filesystems, and platforms
-whose lock adapter is a no-op are rejected before storage opens. tmpfs is
-rejected even when its locks work because RAM-backed storage and migration
-markers disappear at reboot, so it cannot satisfy the durable-storage and
-interrupted-migration recovery contract. The protocol
+Storage may live on any filesystem where the OS file lock works. On tmpfs
+it is lost at reboot, and on a network share two machines can open it at
+once if the share does not enforce locks. The protocol
 cannot detect an older lock-unaware NusaShell binary, a direct SQLite
 client, a backup/restore tool, or another external writer that ignores the
 sidecar; those are outside its guarantee and are never inferred by probing
@@ -110,16 +126,14 @@ by range, and easy to inspect or back up one room at a time. Relational
 state — accounts and sessions today; channels, projects, and automations
 as they arrive — lives in `nusashell.db`.
 
-Uploads, picks, recordings, and thread views are shared roots, not
+Uploads, picks, and thread views are shared roots, not
 per-conversation directories. Deleting one thread removes what is safely
 attributable to the room — its pick records and the screenshot uploads
-those picks own, its recordings (live ones finalized first), its thread
-views, and its media descriptions — while ordinary message uploads stay:
+those picks own, its thread views, and its media descriptions — while ordinary message uploads stay:
 drafts and other rooms may still reference them, so they leave only with
 their retention or a safe global purge. Deleting **every** thread
 (`DELETE /api/conversations`) first deletes each room (preempting a
-running turn), then purges all four stores — finalizing live recorders
-first — so no artifact is left behind; a room that fails to delete aborts
+running turn), then purges all three stores, so no artifact is left behind; a room that fails to delete aborts
 the global purge and leaves the survivors' files intact.
 
 Conversation and message IDs are minted as `<prefix>_<128-bit base32>`
@@ -240,6 +254,7 @@ A `message` line's `data` is a `messageRecord`:
 |---|---|
 | `id`, `role`, `content`, `createdAt` | `role` is `system`/`user`/`developer`/`assistant` |
 | `userType` | `origin` (real user input), `system` (harness-injected), `compaction`, `relay` (another thread's words), `event` (a system event), or `harness` (machine context the harness writes itself — an auto-continue nudge, the typed `owner_question_resolution` record a settled non-blocking `ask_owner` question injects, or a `<system-reminder>` context note announcing a change to standing context) |
+| `origin` | where a user line's words came from: `web`, `channel`, `automation`, `conversation`, `board`, or `event` — the input's origin when it differs from the turn's own. Absent on records written before the field existed, and an unrecognized stored value reads as absent: both mean unknown, never the owner's own chat |
 | `relay`, `event`, `handoff`, `chat` | provenance records, each its own object and never text inside `content`: who relayed the prompt `{id, label, title}` (`worker` marks the parent's task prompt to its worker, omitted when false); the system event `{key, source, severity, title}`; a fusion lead's brief `{kind}` (`first`/`next`/`update`); the linked chat that delivered the line `{channel, sender, owner, quote, lost}`. The head or frame a model reads is rendered from them at request time |
 | `bindingFallback` | a fallback turn's routing provenance `{reason, role, from, to}` on its own system line — the notice clients draw from the record, never by parsing `content` |
 | `guard` | a guard denial (ADR-0015 §4) on its own system line: `{decisionId?, checkpoint, verdict, reason, confidence?, withheld, misconfigured?, checkFailed?, messageId?}`. `content` is the feedback a model reads; a client draws the line from this record. `messageId` names the message judged — the contact's input line (`input`) or the withheld reply (`reply`) — and `verdict` is always `deny`; a record with any other checkpoint or verdict fails the load. `misconfigured` marks a deny that is a configuration gap, not a judgment: no guard model is assigned, so every checkpoint denies (fail-closed). `checkFailed` marks a deny where the guard could not return a judgment — its model call failed, its answer was unreadable, or it refused to judge; the verdict stays `deny` and it is never true together with `misconfigured` |
@@ -251,7 +266,6 @@ A `message` line's `data` is a `messageRecord`:
 | `attachments` | `uri` + `mediaType`, optional `name` and `sha256` pin — stored references (`file://`, `https://`), materialized by adapters at send time. Owner uploads point into `uploads/` |
 | `references` | the owner's selections in `content`: `{kind, id, label, start, end}`, byte offsets; `kind` is `file`, `folder`, `skill`, `mcp`, `command`, `conversation`, or `project`. Checked against `content` on load; an edit of the text drops them |
 | `annotations` | live-page marks the message carried: `{marker, comment, screenshot, descriptor}`; `descriptor.kind` is `element`, `region`, or `page`. Their kept screenshots are the last `attachments`, in order |
-| `recording` | the browser recording a user message attached: `{id, status, summary}` — the summary as it read at send time (a live one's meta brief) |
 | `deliveryFailures` | the chats that refused this reply: `{channel, chat?, reason}` each — a lost message the room states rather than hides |
 | `optionalContent` | adapter-namespaced extras like `completion.reasoning_content`; domain never interprets values |
 
@@ -338,6 +352,64 @@ entity, and rewriting `active.jsonl` atomically; the `deliveryFailures`
 field it writes is part of `messageRecord`, so a rewrite that keeps the
 message re-encodes it too, and a message that is gone from the live tail
 reports not found.
+
+### `stream.jsonl` — streaming crash evidence
+
+`stream.jsonl` is the per-room journal introduced by ADR-0018. It exists
+only while streamed transcript output is ahead of its canonical commit;
+on a healthy finish it is removed. It is **not** a second history:
+projection, export, search, compaction, edit, and provider replay read
+only the canonical message stream. The file is there so a hard death
+cannot erase output the client already watched merely because the turn
+had not reached a model-step boundary.
+
+Each line is one compact JSON object, written with the same append +
+`fsync` discipline as history. The first line carries a header plus the
+first transcript piece. In reply mode the header reserves the assistant
+message ID, author, and start time shared by the interrupted projection
+and the final canonical reply. Pieces then carry only facts that become
+transcript data — text/reasoning fragments, media, plan replacements,
+resolved approval/elicitation/steer parts, tool-call introductions, and
+agent call activity — never transient clock, status, usage, telemetry,
+notice, title, or unresolved request events. A provider tool preview uses
+the second mode: the header names the already canonical owner message and
+origin call, and pieces carry only that call's streamed output. The
+terminal tool result is canonical-only: `UpdateToolCallOutput` lands,
+the journal clears, and only then may the terminal result publish.
+
+The ordering is the contract. Every journaled record is synced before
+its event may publish; a storage failure suppresses the event, latches
+the stream, prevents retrying over an already published reply partial,
+and leaves the durable prefix for recovery. A tool-preview failure also
+refuses the canonical output patch — even when the failed write was the
+settled output chunk emitted after the executor returned — because that
+result was never watched and must not settle ahead of the terminal
+publication path. Direct cards that persist as canonical part patches
+rather than stream pieces follow the same rule in the stronger form: the
+part patch succeeds before resolution publication, or the publication is
+withheld.
+
+Append validation is linear in the hot path. The repository validates a
+journal fully on first use or after any detectable file mutation, then
+uses the validated file stat under the room store lock to append one
+record and advance the cursor. A torn final line is crash debris under
+the same tail rules as history; damage on an earlier line is corruption
+and fails closed instead of being truncated away. Recovery always reads
+the complete journal afresh. Journal creation and removal fsync the room
+directory on Unix-like platforms; Windows currently skips directory
+fsync, so creation/removal power-loss durability is not established there
+even though record contents are file-fsynced.
+
+Canonical success is commit first, outcome save second, journal clear
+last. Startup recovery runs before death-settle, continuation, input
+drain, or request serving. A reply journal materializes one interrupted
+assistant message under the reserved ID; a preview journal patches the
+exact canonical call as failed output with the died marker, unless a
+canonical output patch already won. Both paths are idempotent, neither
+re-executes tools, and unreconciled corruption refuses startup rather
+than silently dropping evidence. Backup snapshots copy the journal under
+the same store lock as the rest of the room, so a restored room can run
+the same recovery.
 
 ### `Compact` — sealing history
 
@@ -662,7 +734,7 @@ admin CLIs that open the store directly never run them.
 |---|---|
 | `owner` | one row: the bcrypt hash of the owner password |
 | `sessions` | login sessions: SHA-256 of the cookie token, the CSRF token, created / last-seen / expiry times (unix seconds) |
-| `projects` | projects: id, name, `folders` (JSON array of absolute paths, first = primary), pinned, created / updated times (unix nanoseconds, compared exactly to refuse stale edits) |
+| `projects` | projects: id, name, `folders` (JSON array of absolute paths, first = primary), pinned, instructions, `memory_global_enabled` / `memory_project_enabled` (integer booleans gating agent memory reach; migration `0065_project_memory_access.sql` defaults existing rows to enabled), `local_models_only` (integer boolean; migration `0071_project_local_models.sql` defaults existing rows to off), created / updated times (unix nanoseconds, compared exactly to refuse stale edits) |
 | `channel_links` | which room a chat talks to: key (`channel`, `chat_id`, `thread_id`) → `conversation_id`, display name, group flag. A chat has one room; a room may have many chats |
 | `channel_inbound` | (`channel`, `message_id`) of messages already taken, so a redelivered message runs once; pruned after a week |
 | `channel_settings` | one JSON document per key: each channel's settings (group policy, receipts, pacing) and the Telegram update offset (`telegram.offset`). Who may talk is not here; it is the contact tables below |
@@ -670,10 +742,10 @@ admin CLIs that open the store directly never run them.
 | `contact_identities` | (`channel`, `external_id`) → `contact_id`: a person's address on a channel — a WhatsApp JID without its device part, a Telegram user id; one contact per address. Deleting a contact deletes its addresses |
 | `contact_groups` | (`channel`, `chat_id`) of each group the assistant may answer in: `name` (mirrors the channel's group title: WhatsApp reports titles on connect, on a rename, and when a message's title is first fetched; Telegram on any group message whose title changed — whether or not the message is answered. Only registered groups are renamed), `brief` (the group's register brief), `model` (serving-model JSON as on `contacts`), `guard` (checkpoint toggles JSON: `input`/`tool`/`reply`; in a group these replace members' own), `ceiling` (a policy), `member_default` (`refuse`/`ask`/`guest`), created time |
 | `access_policies` | owner-defined policies by `id`: `rules` (the grant set as JSON, including its `guard` block — checkpoints, the owner's instructions to the guard, and the sensitive MCP servers; a contact's `access_override` may replace that block whole) |
-| `contact_channel_rules` | per channel, what a stranger's direct chat gets (`unknown_sender`) and what a message that arrives while the room's turn runs does (`intake`: `queue` — the default — or `steer`, ADR-0015 §7); no row is `refuse`/`queue` |
+| `contact_channel_rules` | per channel, what a stranger's direct chat gets (`unknown_sender`) and what a message that arrives while the room's turn runs does (`intake`: `queue` — the default — or `steer`, ADR-0015 §7), and what a chat gets back from a turn it started (`replies`: `final` — the default — or `progress`, ADR-0015 §9); no row is `refuse`/`queue`/`final` |
 | `contact_requests` | senders turned away: (`channel`, `external_id`, `chat_id`), `name`, `chat_name` (the group's title as the channel last reported it; empty in a direct chat), `is_group`, first / last time, `count`; the newest 200 are kept |
 | `guard_decisions` | the guard's audit log (ADR-0015 §4): `id`, `at_ms`, `conversation_id`, `channel`, `contact_id`, `contact_name`, `checkpoint` (`input`/`tool`/`reply`), `decision` (`allow`/`deny` — binary, and a question the guard could not judge is a deny), `reason` (a mechanical summary with the pick's confidence — the decision model returns no prose), `failed` (fail-closed: no model, an error, the timeout, or a refusal), `confidence` (the pick's confidence, 0 when none), latency and token counts, and the guard `model` (`provider/model`). Migration 0037 rewrote older `escalate` rows as `deny` and dropped the `resolution` column: a verdict is final. Migration 0053 added the configuration-change kind (#126): `kind` (`decision` default | `change`), `actor`, `scope_kind` (`policy`/`contact`/`group`), `scope_id`, `checkpoints_before`/`checkpoints_after` (JSON `{input,tool,reply}`, `''` on decision rows), and `guard_assigned` — a change row leaves `checkpoint`/`decision` empty and commits in the same transaction as the owner save it records |
-| `model_calls` | the telemetry ledger (migrations 0034, 0063): one row per model call — a provider request (`runtime` `harness`, `runtime_id` the provider) or one agent turn (`runtime` `agent`, `runtime_id` the agent; studio is never recorded). `at_ms`, `conversation_id`, `model`, `purpose` (`turn`/`compact`/`title`/`guard`/`utility`/`image`/`video`/`speech`/`transcription`/`music` — the media kinds each record one row per generation call, priced per request rather than per token), `stream`, `failed`, `status_code`, `error_kind`, `error` (public message, ≤500 runes), `finish_reason`, token counts (`input` uncached, `cache_read`, `cache_write`, `output`), `cost_usd` (NULL when unpriced — a harness call on a model with no price set, or an agent turn whose agent reports no cost; an agent row otherwise carries the agent-reported per-turn USD cost), `duration_ms`, `ttft_ms`, `output_estimated` (1 when `output` is an estimate), `output_span_ms` (the span its visible answer text arrived over), `request_bytes`, `messages`, `tools`, `tool_schema_bytes`. Rows older than 90 days are pruned at start and daily. Read via `GET /api/telemetry/usage` and `/api/telemetry/calls` |
+| `model_calls` | the telemetry ledger (migrations 0034, 0063, 0073): one row per model call — a provider request (`runtime` `harness`, `runtime_id` the provider) or one agent turn (`runtime` `agent`, `runtime_id` the agent; studio is never recorded). `at_ms`, `conversation_id`, `model`, `purpose` (`turn`/`compact`/`title`/`guard`/`utility`/`image`/`video`/`speech`/`transcription`/`music` — the media kinds each record one row per generation call, priced per request rather than per token), `stream`, `failed`, `status_code`, `error_kind`, `error` (public message, ≤500 runes), `finish_reason`, token counts (`input` uncached, `cache_read`, `cache_write`, `output`), `cost_usd` (NULL when no price is known — a harness call on a model with no price set and no catalog match, or an agent turn whose agent reports no cost; an agent row otherwise carries the agent-reported per-turn USD cost), `cost_estimated` (1 when `cost_usd` is an estimate from OpenRouter's public price list), `duration_ms`, `ttft_ms`, `output_estimated` (1 when `output` is an estimate), `output_span_ms` (the span its visible answer text arrived over), `request_bytes`, `messages`, `tools`, `tool_schema_bytes`. Rows older than 90 days are pruned at start and daily. Read via `GET /api/telemetry/usage` and `/api/telemetry/calls` |
 | `automations` | scheduled prompts: name, prompt, runtime (`agent_id` or `provider_id` + `model_id`), schedule (`schedule_kind` `once`/`cron`, `cron`, `run_at`, `timezone`), `thread` (`new`/`same`) and the kept `conversation_id`, `project_id`, result chat (`notify_channel`, `notify_chat`, `notify_thread`), `expires_at`, `enabled`, `next_run_at`, `version`, created / updated times. Times are unix nanoseconds, `0` = unset. `version` grows on every write and guards claims and saves against each other; `updated_at` changes only on owner edits and refuses an edit based on a stale read |
 | `browser_logins` | logins saved in a browser profile: `profile`, `origin`, `username` (unique together), created / updated times. Passwords live in `secrets.db` under `browser-login/<id>` |
 | `mcp_servers` | the owner's MCP servers: `name` (unique), `transport`, `command`, `args` (JSON), `url`, `enabled`, created / updated times. Environment and header values live in `secrets.db` under `mcp/<id>` |
@@ -695,14 +767,15 @@ estimate — about four characters per token of the visible answer text, read fr
 `agent_message_chunk` and (per message id, replacing earlier content) ACP v2
 `agent_message` updates, the same heuristic as the conversation's context
 estimate — and `output_estimated` is 1. Provider-reported output always wins and
-keeps the flag 0; the estimate is never written over it, and it never feeds cost
-(an agent row carries none). An estimate counts in the token totals — `output`
+keeps the flag 0; the estimate is never written over it, and it never feeds cost. An estimate counts in the token totals — `output`
 is a plain `SUM` — and in the charts exactly like a provider count; the row's own
 flag is the only thing that says which it was, and only a `runtime: agent` row
-can carry one. Input, cache, and cost are never estimated: the
+can carry one. Input and cache counts are never estimated: the
 stream hides the system prompt, compaction, and the agent's own internal model
 calls, and `usage_update` reports are context-window occupancy, not call
 accounting.
+
+A text call with tokens but no reported price gets a cost estimate. NusaShell reads OpenRouter's public model list once a day, without a key and without sending anything about your calls, matches it by model name, and stores the result with `cost_estimated` 1. The estimate is OpenRouter's list price, not what a plan or a free tier charged. A reported cost is never overwritten.
 
 `output_span_ms` is the first visible answer-text update to the last — the only
 honest basis for an agent turn's speed, since the turn's duration also holds
@@ -883,8 +956,11 @@ under `settings`, `memories.json` under `memory`. Each is a
 `valueobject.Exported*` defines; MCP env/header values appear only when
 `credentials` is in the selection, otherwise the documents carry key
 names alone, and automation run history, memory embeddings, and
-proposals are never exported. `hasOwnerPassword` stays false for a
-partial selection because no `nusashell.db` rides along.
+proposals are never exported. Project records carry
+`memoryGlobalEnabled`, `memoryProjectEnabled`, and `localModelsOnly`;
+a document written before a field existed restores the released default
+(memory enabled, local-models-only off). `hasOwnerPassword`
+stays false for a partial selection because no `nusashell.db` rides along.
 
 A `.nsbak` is the zip sealed in the envelope
 `infrastructure/repository/backup/seal.go` defines: magic `NSBAK\x00`,
@@ -910,12 +986,13 @@ startup. Inside it:
   archive's whole `storage/**` plus its config document.
 - `extend/storage/` — the extend mode's staged payload tree: the
   selected categories' file payloads (`conversations/`, `uploads/`,
-  `picks/`, `recordings/`, `logs/`, `providers/`, `agents/`, `browser/`
+  `picks/`, `logs/`, `providers/`, `agents/`, `browser/`
   profiles, `whatsapp.db`), laid out as `storage/<path>` under
   `extend/`. `StageArchiveCategories` always creates
   `extend/storage` — even for a selection that staged zero entries —
   and refuses any entry whose manifest category does not own its
-  storage root.
+  storage root. `recordings/` entries, which archives written by 0.2.0
+  carry, are skipped in both modes: browser recording was removed.
 - `extend/input/` — the extend mode's merge inputs, never published as
   files: `config.json`, the scoped `domains/*.json` documents, the
   whole-archive `storage/nusashell.db` when settings, memory, or the

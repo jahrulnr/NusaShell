@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 )
 
 // Spawn starts a stdio server and returns its stdin/stdout as one stream.
@@ -99,6 +101,20 @@ func (t *tailBuffer) String() string {
 	return string(t.buf)
 }
 
+// StatusError is the server answering an HTTP error status.
+type StatusError struct {
+	Status string
+	Code   int
+	Body   string
+}
+
+func (e *StatusError) Error() string {
+	if e.Body != "" {
+		return fmt.Sprintf("MCP server answered %s: %s", e.Status, e.Body)
+	}
+	return fmt.Sprintf("MCP server answered %s", e.Status)
+}
+
 // remote turns an HTTP transport into the newline-delimited stream Client
 // reads: each written line is a message to send, each message the server
 // sends comes out as a line.
@@ -120,6 +136,7 @@ type remote struct {
 	ready    chan struct{}
 	ctx      context.Context
 	cancel   context.CancelFunc
+	lastErr  error // the transport failure behind the last JSON-RPC error
 }
 
 // Dial connects to an MCP server over streamable HTTP, or over the older
@@ -178,6 +195,15 @@ func (r *remote) emit(msg []byte) {
 	_, _ = r.pw.Write(append(bytes.TrimSpace(msg), '\n'))
 }
 
+// LastError is the transport failure behind the last posted message's
+// JSON-RPC error — the dial or HTTP status the caller would classify,
+// which the protocol error itself does not carry.
+func (r *remote) LastError() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.lastErr
+}
+
 // fail answers a request that could not be posted, so its caller does not
 // wait forever.
 func (r *remote) fail(line []byte, err error) {
@@ -187,6 +213,9 @@ func (r *remote) fail(line []byte, err error) {
 	if json.Unmarshal(line, &m) != nil || m.ID == nil {
 		return
 	}
+	r.mu.Lock()
+	r.lastErr = err
+	r.mu.Unlock()
 	out, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": m.ID, "error": map[string]any{"code": -32000, "message": err.Error()}})
 	r.emit(out)
 }
@@ -210,6 +239,7 @@ func (r *remote) post(line []byte) {
 		r.fail(line, err)
 		return
 	}
+	req.Header.Set("User-Agent", wire.UserAgent())
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	req.Header.Set("MCP-Protocol-Version", ProtocolVersion)
@@ -232,7 +262,7 @@ func (r *remote) post(line []byte) {
 	}
 	if res.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(res.Body, 2048))
-		r.fail(line, fmt.Errorf("MCP server answered %s: %s", res.Status, strings.TrimSpace(string(body))))
+		r.fail(line, &StatusError{Status: res.Status, Code: res.StatusCode, Body: strings.TrimSpace(string(body))})
 		return
 	}
 	if r.legacy || res.StatusCode == http.StatusAccepted {
@@ -273,6 +303,7 @@ func (r *remote) openSSE() error {
 	if err != nil {
 		return err
 	}
+	req.Header.Set("User-Agent", wire.UserAgent())
 	req.Header.Set("Accept", "text/event-stream")
 	for k, v := range r.headers {
 		req.Header.Set(k, v)
@@ -283,7 +314,7 @@ func (r *remote) openSSE() error {
 	}
 	if res.StatusCode >= 300 {
 		res.Body.Close()
-		return fmt.Errorf("MCP server answered %s", res.Status)
+		return &StatusError{Status: res.Status, Code: res.StatusCode}
 	}
 	got := make(chan error, 1)
 	go func() {

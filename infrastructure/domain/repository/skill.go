@@ -250,7 +250,7 @@ type SkillFileDelete interface {
 // SkillWriter writes learned skills into the nusashell root, the only root they
 // live in. It renders the document itself and every digest covers the whole
 // manifest — the rendered SKILL.md plus the supporting files under
-// references/, templates/, and scripts/ — so a change to one supporting file
+// references/, templates/, assets/, and scripts/ — so a change to one supporting file
 // moves the identity a change and an ownership row record. expectDigest is the
 // manifest digest the caller read: empty is create-only, refused when the skill
 // already exists with other content; non-empty replaces only while the manifest
@@ -302,7 +302,7 @@ type SkillWriter interface {
 	// rollback half of an interrupted create, whose pre-image is "no skill".
 	RemoveManifestFiles(ctx context.Context, root enum.SkillRoot, name string, remove map[string]string) error
 	// ReadFiles reads the supporting files of the named skill — every regular
-	// file under references/, templates/, and scripts/ that is not a dotfile —
+	// file under references/, templates/, assets/, and scripts/ that is not a dotfile —
 	// keyed by slash-separated path relative to the skill directory. It
 	// applies the manifest's size limits and refuses symlinks and paths that
 	// would leave the skill directory. A skill with none reads as an empty
@@ -348,6 +348,13 @@ type SkillWriter interface {
 // refuses before either side is written.
 type SkillDeletions interface {
 	DeleteLearned(ctx context.Context, ownership *aggregate.SkillOwnership, retirement *aggregate.SkillProposalRetirement, expectDigest string) error
+	// ForgetMissing drops the ownership row of every learned skill whose file
+	// is gone from the learned root, and retires that name's still-open
+	// proposals in the same transaction. It answers the names it dropped. A
+	// file that is present but does not parse keeps its row, and so does a name
+	// an interrupted delete still hides. A learned root that is itself missing
+	// drops nothing. No file is written.
+	ForgetMissing(ctx context.Context, retirement *aggregate.SkillProposalRetirement) ([]string, error)
 }
 
 // SkillResetResult is what a learned-library reset removed: the discoverable
@@ -388,4 +395,20 @@ type SkillResets interface {
 	// exists — the state ordinary library writes must refuse rather than
 	// race the settlement.
 	CheckResetPending(ctx context.Context) error
+}
+
+// SkillDraftDir is a skill directory staged outside the catalog, read the
+// way the validator needs it.
+type SkillDraftDir struct {
+	Name            string                  // frontmatter name
+	Description     string                  // frontmatter description
+	FrontmatterKeys []string                // every top-level frontmatter key, in file order
+	Body            string                  // SKILL.md after the frontmatter
+	Files           []valueobject.SkillFile // every regular file under dir except SKILL.md: slash path relative to dir, UTF-8 content, Evidence nil
+}
+
+// SkillDrafts reads a staged skill directory. dir is absolute. A missing
+// SKILL.md, unparsable frontmatter, a non-UTF-8 file, or more than 1 MiB in total is an error.
+type SkillDrafts interface {
+	ReadDraft(ctx context.Context, dir string) (SkillDraftDir, error)
 }

@@ -14,7 +14,9 @@ import (
 const interruptSignal = syscall.Signal(2)
 
 func sessionCommand(command string) *exec.Cmd {
-	return exec.Command("cmd", "/C", command)
+	cmd := exec.Command("cmd")
+	cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: cmdLine(command)}
+	return cmd
 }
 
 var errPTYUnsupported = errors.New("tty sessions are unsupported on windows")

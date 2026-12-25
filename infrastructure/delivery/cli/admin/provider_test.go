@@ -14,11 +14,11 @@ import (
 )
 
 // providerEnv points CONFIG_PATH at a config whose storage.dir is a fresh
-// dir on a lease-certified filesystem — the same isolation the other
-// store-backed admin tests get from storageTempDir.
+// dir — the same isolation the other store-backed admin tests get from
+// t.TempDir.
 func providerEnv(t *testing.T) string {
 	t.Helper()
-	storageDir := storageTempDir(t)
+	storageDir := t.TempDir()
 	cfgPath := filepath.Join(t.TempDir(), "config.json")
 	raw, err := json.Marshal(map[string]any{
 		"storage": map[string]string{"dir": storageDir},
@@ -39,6 +39,7 @@ func providerEnv(t *testing.T) string {
 type catalogUpstream struct {
 	mu   sync.Mutex
 	body string
+	hits int
 }
 
 func (c *catalogUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -47,6 +48,7 @@ func (c *catalogUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c.mu.Lock()
+	c.hits++
 	body := c.body
 	c.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
@@ -57,6 +59,12 @@ func (c *catalogUpstream) set(body string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.body = body
+}
+
+func (c *catalogUpstream) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.hits
 }
 
 func runProvider(t *testing.T, args ...string) (int, string, string) {
@@ -325,6 +333,186 @@ func TestProviderModelSetCorruptProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, _, errOut := runModelSet(t, "bad", "m1", "--usable-window", "5")
+	if code != 1 || !strings.Contains(errOut, "is corrupt") {
+		t.Fatalf("corrupt provider: %d %q", code, errOut)
+	}
+}
+
+// addEnvKeyProvider registers gw through `provider add` with an env:
+// key ref — the catalog import runs only while the variable resolves.
+func addEnvKeyProvider(t *testing.T, endpoint, envName string) {
+	t.Helper()
+	args := []string{"add", "gw", "--style", "completion", "--endpoint", endpoint,
+		"--key-env", envName}
+	if code, _, errOut := runProvider(t, args...); code != 0 {
+		t.Fatalf("provider add: %s", errOut)
+	}
+}
+
+const catalogSkipLine = "catalog not refreshed: the key env:NUSASHELL_TEST_KEY does not resolve in this shell — run it where it is set, or refresh from the WebUI"
+
+// A provider whose env: key ref does not resolve in this shell is still
+// editable: the record commits with the new endpoint, the stored ref
+// survives verbatim, the models stay, and the catalog refresh is skipped
+// with a notice naming the ref instead of a "corrupt" refusal.
+func TestProviderSetWithUnresolvedEnvKey(t *testing.T) {
+	providerEnv(t)
+	up := &catalogUpstream{body: `{"data":[{"id":"m1","context_length":4096}]}`}
+	srv := httptest.NewServer(up)
+	defer srv.Close()
+	up2 := &catalogUpstream{body: `{"data":[{"id":"other","context_length":1}]}`}
+	srv2 := httptest.NewServer(up2)
+	defer srv2.Close()
+
+	// The add-time import resolves the key and merges m1; the variable
+	// then disappears, as it does in a shell that never sourced it.
+	t.Setenv("NUSASHELL_TEST_KEY", "k")
+	addEnvKeyProvider(t, srv.URL, "NUSASHELL_TEST_KEY")
+	os.Unsetenv("NUSASHELL_TEST_KEY")
+
+	hits := up.count() + up2.count()
+	code, out, errOut := runProvider(t, "set", "gw", "--endpoint", srv2.URL)
+	if code != 0 || !strings.Contains(out, "updated provider gw") ||
+		!strings.Contains(errOut, catalogSkipLine) {
+		t.Fatalf("set: %d out %q err %q", code, out, errOut)
+	}
+	if got := up.count() + up2.count(); got != hits {
+		t.Fatalf("catalog fetched during skipped refresh: %d -> %d", hits, got)
+	}
+
+	b, err := LoadBoot(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close() }()
+	info, err := b.providers.Get(context.Background(), "gw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Endpoint != srv2.URL {
+		t.Fatalf("endpoint = %q, want %q", info.Endpoint, srv2.URL)
+	}
+	if info.KeyRef != "env:NUSASHELL_TEST_KEY" {
+		t.Fatalf("key ref = %q, want env:NUSASHELL_TEST_KEY", info.KeyRef)
+	}
+	if !info.Broken || info.Unreadable {
+		t.Fatalf("Broken=%v Unreadable=%v, want true/false", info.Broken, info.Unreadable)
+	}
+	if len(info.Models) != 1 || info.Models[0].ID() != "m1" || info.Models[0].ContextWindow() != 4096 {
+		t.Fatalf("models not preserved: %+v", info.Models)
+	}
+}
+
+// The same skip covers a style change: the record commits, the catalog
+// stays exactly as stored — no merge, no prune.
+func TestProviderSetStyleWithUnresolvedEnvKey(t *testing.T) {
+	providerEnv(t)
+	up := &catalogUpstream{body: `{"data":[{"id":"m1","context_length":4096}]}`}
+	srv := httptest.NewServer(up)
+	defer srv.Close()
+
+	t.Setenv("NUSASHELL_TEST_KEY", "k")
+	addEnvKeyProvider(t, srv.URL, "NUSASHELL_TEST_KEY")
+	os.Unsetenv("NUSASHELL_TEST_KEY")
+
+	hits := up.count()
+	code, out, errOut := runProvider(t, "set", "gw", "--style", "generatecontent")
+	if code != 0 || !strings.Contains(out, "updated provider gw") ||
+		!strings.Contains(errOut, catalogSkipLine) {
+		t.Fatalf("set: %d out %q err %q", code, out, errOut)
+	}
+	if up.count() != hits {
+		t.Fatalf("catalog fetched during skipped refresh: %d -> %d", hits, up.count())
+	}
+
+	b, err := LoadBoot(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close() }()
+	info, err := b.providers.Get(context.Background(), "gw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Style.String() != "generatecontent" {
+		t.Fatalf("style = %q, want generatecontent", info.Style)
+	}
+	if len(info.Models) != 1 || info.Models[0].ID() != "m1" {
+		t.Fatalf("models changed without a refresh: %+v", info.Models)
+	}
+}
+
+// `provider model set` takes the same path — the per-model edit commits
+// and the refresh skips with the same notice.
+func TestProviderModelSetWithUnresolvedEnvKey(t *testing.T) {
+	providerEnv(t)
+	up := &catalogUpstream{body: `{"data":[{"id":"m1","context_length":4096}]}`}
+	srv := httptest.NewServer(up)
+	defer srv.Close()
+
+	t.Setenv("NUSASHELL_TEST_KEY", "k")
+	addEnvKeyProvider(t, srv.URL, "NUSASHELL_TEST_KEY")
+	os.Unsetenv("NUSASHELL_TEST_KEY")
+
+	code, out, errOut := runModelSet(t, "gw", "m1", "--usable-window", "2048")
+	if code != 0 || !strings.Contains(out, "usable=2048") ||
+		!strings.Contains(errOut, catalogSkipLine) {
+		t.Fatalf("model set: %d out %q err %q", code, out, errOut)
+	}
+}
+
+// A --key-env flag naming a variable this shell does not have skips the
+// refresh the same way — the notice names the ref being stored.
+func TestProviderSetKeyEnvUnsetFlag(t *testing.T) {
+	providerEnv(t)
+	up := &catalogUpstream{body: `{"data":[{"id":"m1","context_length":4096}]}`}
+	srv := httptest.NewServer(up)
+	defer srv.Close()
+	addCatalogProvider(t, srv.URL, "m1")
+
+	code, out, errOut := runProvider(t, "set", "gw", "--key-env", "NUSASHELL_TEST_KEY2")
+	want := "catalog not refreshed: the key env:NUSASHELL_TEST_KEY2 does not resolve in this shell — run it where it is set, or refresh from the WebUI"
+	if code != 0 || !strings.Contains(out, "updated provider gw") ||
+		!strings.Contains(errOut, want) {
+		t.Fatalf("set: %d out %q err %q", code, out, errOut)
+	}
+}
+
+// A resolvable env: ref refreshes the catalog exactly as before — no
+// skip notice, the merge runs.
+func TestProviderSetRefreshesCatalogWhenKeyResolves(t *testing.T) {
+	providerEnv(t)
+	up := &catalogUpstream{body: `{"data":[{"id":"m1","context_length":4096}]}`}
+	srv := httptest.NewServer(up)
+	defer srv.Close()
+
+	t.Setenv("NUSASHELL_TEST_KEY", "k")
+	addEnvKeyProvider(t, srv.URL, "NUSASHELL_TEST_KEY")
+
+	up.set(`{"data":[{"id":"m1","context_length":4096},{"id":"m2","context_length":8192}]}`)
+	hits := up.count()
+	code, out, errOut := runProvider(t, "set", "gw", "--name", "renamed")
+	if code != 0 || !strings.Contains(out, "updated provider gw") ||
+		strings.Contains(errOut, "catalog not refreshed") ||
+		!strings.Contains(out, "imported 1 model(s)") {
+		t.Fatalf("set: %d out %q err %q", code, out, errOut)
+	}
+	if up.count() != hits+1 {
+		t.Fatalf("catalog fetches = %d, want %d", up.count(), hits+1)
+	}
+}
+
+// An undecodable record still refuses `provider set` — Unreadable, not
+// Broken, is the corrupt check.
+func TestProviderSetCorruptProvider(t *testing.T) {
+	storageDir := providerEnv(t)
+	if err := os.MkdirAll(filepath.Join(storageDir, "providers"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(storageDir, "providers", "bad.json"), []byte(`{"id":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errOut := runProvider(t, "set", "bad", "--endpoint", "https://example.com/v1")
 	if code != 1 || !strings.Contains(errOut, "is corrupt") {
 		t.Fatalf("corrupt provider: %d %q", code, errOut)
 	}

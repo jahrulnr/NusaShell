@@ -8,6 +8,7 @@ import (
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/service/codexcli"
+	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 )
 
 func TestMapCodexModels(t *testing.T) {
@@ -68,6 +69,9 @@ func TestCodexImageModels(t *testing.T) {
 		}
 		if h := r.Header.Get("Authorization"); h != "" {
 			t.Errorf("Authorization = %q, want none (the catalog is public)", h)
+		}
+		if got := r.Header.Get("User-Agent"); got != wire.UserAgent() {
+			t.Errorf("User-Agent = %q, want %q", got, wire.UserAgent())
 		}
 		json.NewEncoder(w).Encode(map[string]any{
 			"data": []map[string]any{

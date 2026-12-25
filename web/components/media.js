@@ -26,21 +26,22 @@ const SIZE = {
 
 function Chip({ icon, name, onClick, title }) {
   const inner = html`<${Icon} name=${icon} size=${13} class="shrink-0 text-muted" /><span class="truncate">${name}</span>`;
-  const cls = 'inline-flex items-center gap-1.5 h-8 max-w-64 px-2.5 rounded-lg border border-line bg-panel text-[13px]';
+  const cls = 'inline-flex items-center gap-1.5 h-8 max-w-64 min-w-0 px-2.5 rounded-lg border border-line bg-panel text-[13px]';
   return onClick
     ? html`<button type="button" onClick=${onClick} title=${title || name} class=${cx(cls, 'hover:bg-hover')}>${inner}</button>`
     : html`<span class=${cls} title=${title || name}>${inner}</span>`;
 }
 
 // MediaMenu is the hover "more" a referenced attachment carries — the same
-// popover the Files rows use, anchored past the media's end edge so it never
-// covers the label or the media itself. The button hides until the wrapper
-// is hovered; the popover stays a sibling so an open menu does not vanish
-// when the pointer leaves. No transform on the wrapper: a transformed
-// element is the containing block for the popover's fixed bottom sheet.
+// popover the Files rows use, in the source row's flex layout beside the
+// media so its space is reserved whether the button shows or not. The button
+// hides until the wrapper is hovered; the popover stays a sibling so an open
+// menu does not vanish when the pointer leaves. No transform on the wrapper:
+// a transformed element is the containing block for the popover's fixed
+// bottom sheet.
 function MediaMenu({ name, candidate }) {
   const [open, setOpen] = useState(false);
-  return html`<span class="absolute inset-y-0 start-full ms-1 flex items-center">
+  return html`<span class="relative shrink-0">
     <${IconButton} icon="more" size=${13} label=${'Attachment actions: ' + name}
       class="size-5 rounded-full border border-line bg-panel text-faint shadow-sm invisible group-hover/ref:visible group-focus-within/ref:visible [@media(pointer:coarse)]:visible"
       onClick=${() => setOpen(!open)} />
@@ -66,23 +67,23 @@ export function Media({ room, a, size = 'message', actions, player }) {
   let view;
   if (!src) view = html`<${Chip} icon=${CHIP_ICON[kind] || 'paperclip'} name=${name} title=${a.uri} />`;
   else if (kind === 'image' && !broken) {
-    view = html`<button type="button" onClick=${(e) => openPreview(src, name, 0, e.currentTarget)} title=${name} class="relative block rounded-xl overflow-hidden border border-line bg-panel">
+    view = html`<button type="button" onClick=${(e) => openPreview(src, name, 0, e.currentTarget, candidate)} title=${name} class="relative block min-w-0 rounded-xl overflow-hidden border border-line bg-panel">
       <img src=${src} alt=${name} loading="lazy" onError=${() => setBroken(true)} class=${cx(SIZE[size].img, 'object-cover')} />
     </button>`;
   } else if (kind === 'video' && !broken) {
     // The first frame stands in for the clip; the overlay plays it.
-    view = html`<button type="button" onClick=${(e) => openPreview(src, name, 0, e.currentTarget)} title=${name} class="relative block rounded-xl overflow-hidden border border-line bg-panel">
+    view = html`<button type="button" onClick=${(e) => openPreview(src, name, 0, e.currentTarget, candidate)} title=${name} class="relative block min-w-0 rounded-xl overflow-hidden border border-line bg-panel">
       <video src=${src + '#t=0.1'} muted playsinline preload="metadata" onError=${() => setBroken(true)} class=${cx(SIZE[size].video, 'object-cover pointer-events-none')}></video>
       <span class="absolute inset-0 flex items-center justify-center bg-black/25 text-white"><${Icon} name="play" size=${size === 'strip' ? 14 : 22} /></span>
     </button>`;
   } else if (kind === 'audio' && player) {
-    view = html`<${Player} kind="audio" src=${src} />`;
+    view = html`<div class="min-w-0 max-w-full"><${Player} kind="audio" src=${src} /></div>`;
   } else {
-    view = html`<${Chip} icon=${broken ? 'alert' : CHIP_ICON[kind] || 'paperclip'} name=${name} onClick=${(e) => openPreview(src, name, 0, e.currentTarget)}
+    view = html`<${Chip} icon=${broken ? 'alert' : CHIP_ICON[kind] || 'paperclip'} name=${name} onClick=${(e) => openPreview(src, name, 0, e.currentTarget, candidate)}
       title=${broken ? name + ' — the file is no longer there' : name} />`;
   }
   const body = candidate
-    ? html`<${ReferenceSource} candidate=${candidate}>${view}<${MediaMenu} name=${name} candidate=${candidate} /></${ReferenceSource}>`
+    ? html`<${ReferenceSource} candidate=${candidate} class="flex items-center gap-1 min-w-0 max-w-full">${view}<${MediaMenu} name=${name} candidate=${candidate} /></${ReferenceSource}>`
     : view;
   if (!actions) return body;
   return html`<div class="flex flex-col items-start gap-1">${body}${actions}</div>`;

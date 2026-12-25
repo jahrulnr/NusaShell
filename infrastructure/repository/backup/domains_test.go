@@ -38,6 +38,8 @@ func seedDomains(t *testing.T, l *testLayout) {
 	if err := p.SetInstructions("project instructions"); err != nil {
 		t.Fatal(err)
 	}
+	p.SetMemoryGlobalEnabled(false)
+	p.SetMemoryProjectEnabled(true)
 	if err := repoproject.New(l.appDB).Create(ctx, p); err != nil {
 		t.Fatal(err)
 	}
@@ -406,6 +408,9 @@ func TestDomainDocRoundTrip(t *testing.T) {
 	if pr.Name != "Backup Project" || pr.Instructions != "project instructions" || len(pr.Folders) != 1 || pr.Folders[0] != "/tmp/ws" {
 		t.Fatalf("project = %+v", pr)
 	}
+	if pr.MemoryGlobalEnabled == nil || *pr.MemoryGlobalEnabled || pr.MemoryProjectEnabled == nil || !*pr.MemoryProjectEnabled {
+		t.Fatalf("project memory gates = %+v/%+v, want false/true", pr.MemoryGlobalEnabled, pr.MemoryProjectEnabled)
+	}
 	if pr.CreatedAt.Location() != time.UTC || pr.UpdatedAt.IsZero() {
 		t.Fatalf("project times = %+v", pr)
 	}
@@ -521,5 +526,81 @@ func TestDomainSnapshotRepoError(t *testing.T) {
 	}
 	if _, err := l.source.Snapshot(l.ctx, *docUnit, discardAdd); err == nil {
 		t.Fatal("Snapshot on a closed database succeeded")
+	}
+}
+
+// TestExportAutomationsCarriesTheCheck: the pre-run check exports as the
+// definition's `check`; an automation without one omits the field, which is
+// also the shape an old document has.
+func TestExportAutomationsCarriesTheCheck(t *testing.T) {
+	l := newTestLayout(t)
+	defer l.close()
+	ctx := l.ctx
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	repo := repoautomation.New(l.appDB)
+
+	checked, err := aggregate.NewAutomation("", "Feed watch", "summarize", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sched, err := valueobject.NewCronSchedule("*/15 * * * *", "UTC")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checked.SetSchedule(sched, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := checked.SetRuntime("", "prov", "model", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := checked.SetCheck(aggregate.AutomationCheck{Kind: enum.WatchURL, Target: "https://example.com/feed", When: enum.WatchOnChange}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Create(ctx, checked); err != nil {
+		t.Fatal(err)
+	}
+	plain, err := aggregate.NewAutomation("", "Plain", "run", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := plain.SetSchedule(sched, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := plain.SetRuntime("", "prov", "model", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Create(ctx, plain); err != nil {
+		t.Fatal(err)
+	}
+
+	_, doc, err := exportAutomations(ctx, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recs := doc.(automationsDocument).Automations
+	if len(recs) != 2 {
+		t.Fatalf("records = %+v", recs)
+	}
+	var withCheck, without *valueobject.ExportedAutomation
+	for i := range recs {
+		if recs[i].Check != nil {
+			withCheck = &recs[i]
+		} else {
+			without = &recs[i]
+		}
+	}
+	if withCheck == nil || without == nil {
+		t.Fatalf("records = %+v", recs)
+	}
+	c := withCheck.Check
+	if c.Kind != "url" || c.Target != "https://example.com/feed" || c.When != "change" || c.Pattern != "" {
+		t.Fatalf("check = %+v", c)
+	}
+	raw, err := json.Marshal(without)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"check"`) {
+		t.Fatalf("an automation without a check must omit the field: %s", raw)
 	}
 }

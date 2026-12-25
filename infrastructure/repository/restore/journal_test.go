@@ -1,12 +1,16 @@
 package reporestore
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	repobackup "github.com/jahrulnr/nusashell/infrastructure/repository/backup"
 )
 
 func TestJournalRoundTrip(t *testing.T) {
@@ -186,6 +190,84 @@ func TestJournalReadFailureSurfaces(t *testing.T) {
 	}
 }
 
+func TestRetiredRecordingsAreSkippedByReplaceAndExtendStaging(t *testing.T) {
+	var buf bytes.Buffer
+	archive := repobackup.NewArchive(&buf)
+	for _, entry := range []struct {
+		category   valueobject.BackupCategory
+		name, body string
+	}{
+		{valueobject.BackupChats, "storage/conversations/c1/meta.json", "meta"},
+		{valueobject.BackupLogs, "storage/logs/app.log", "log"},
+		{valueobject.BackupLogs, "storage/recordings/r1/nested/event.jsonl", "recording"},
+		{valueobject.BackupUploads, "storage/uploads/u1.bin", "upload"},
+	} {
+		if err := archive.Add(entry.category, entry.name, bytes.NewBufferString(entry.body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := archive.Finish(valueobject.BackupManifest{AppVersion: "test", MigrationNumber: 66, CreatedAt: time.Now(), Categories: valueobject.AllBackupCategories}); err != nil {
+		t.Fatal(err)
+	}
+	archivePath := filepath.Join(t.TempDir(), "archive.zip")
+	if err := os.WriteFile(archivePath, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	read, err := repobackup.OpenArchive(archivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+
+	staging := filepath.Join(t.TempDir(), "replace")
+	var staged []valueobject.BackupFile
+	if err := StageArchive(read, staging, OSFS{}, func(f valueobject.BackupFile) { staged = append(staged, f) }); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"conversations/c1/meta.json", "logs/app.log", "uploads/u1.bin"} {
+		if _, err := os.Stat(filepath.Join(staging, "root", filepath.FromSlash(rel))); err != nil {
+			t.Errorf("non-recording entry %s not staged: %v", rel, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(staging, "root", "recordings")); !os.IsNotExist(err) {
+		t.Fatalf("recordings staged: %v", err)
+	}
+	for _, f := range staged {
+		if strings.HasPrefix(f.Name, "storage/recordings/") {
+			t.Fatalf("onFile included retired entry: %+v", f)
+		}
+	}
+	if len(staged) != 3 {
+		t.Fatalf("onFile count = %d, want 3: %+v", len(staged), staged)
+	}
+
+	for _, selected := range []bool{true, false} {
+		entries, err := ExtendEntries(read.Entries(), ExtendSelection{Categories: map[valueobject.BackupCategory]bool{valueobject.BackupLogs: selected}})
+		if err != nil {
+			t.Fatalf("logs selected=%v: %v", selected, err)
+		}
+		for _, f := range entries {
+			if strings.HasPrefix(f.Name, "storage/recordings/") {
+				t.Fatalf("logs selected=%v returned recording: %+v", selected, f)
+			}
+			if f.Category == valueobject.BackupLogs && !selected {
+				t.Fatalf("unselected logs returned: %+v", f)
+			}
+		}
+		if selected {
+			foundLog := false
+			for _, f := range entries {
+				if f.Name == "storage/logs/app.log" {
+					foundLog = true
+				}
+			}
+			if !foundLog {
+				t.Fatal("selected log is absent")
+			}
+		}
+	}
+}
+
 func TestStageArchiveCategories(t *testing.T) {
 	dir := t.TempDir()
 	staging := filepath.Join(dir, "staging")
@@ -237,7 +319,7 @@ func TestStageArchiveCategories(t *testing.T) {
 		}
 		for _, p := range []string{
 			"conversations/c1/meta.json", "uploads/f.bin", "picks/p.bin",
-			"recordings/r1/x.bin", "logs/app.log",
+			"logs/app.log",
 		} {
 			if _, err := os.Stat(filepath.Join(staging, ExtendName, "storage", filepath.FromSlash(p))); err != nil {
 				t.Fatalf("%s not staged: %v", p, err)

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   referenceTrigger, reconcileReferences, liveReferences, referencesForSend,
   referencesFromStored, referencesToDraft, referenceLabel, slug, insertReference,
+  fileCandidate,
 } from '../lib/references.js';
 
 test('the trigger is the @ or / word the caret sits in', () => {
@@ -112,4 +113,10 @@ test('an older selection after the drop moves by what was inserted; one the drop
   // Inserted inside it: the split selection no longer names anything, so it goes.
   const inside = insertReference(text, 8, { kind: 'conversation', id: 'c_1', name: 'otter' }, older);
   assert.deepEqual(inside.refs.map((r) => r.label), ['@otter']);
+});
+
+test('fileCandidate details a path against its holding root on either separator', () => {
+  assert.equal(fileCandidate({ list: ['C:\\work'] }, 'file', { name: 'a.txt', path: 'C:\\work\\src\\a.txt' }).detail, 'src\\a.txt');
+  assert.equal(fileCandidate({ list: ['/'] }, 'file', { name: 'x', path: '/etc/x' }).detail, 'etc/x');
+  assert.equal(fileCandidate({ list: ['/work'] }, 'file', { name: 'a', path: '/work/a' }).detail, 'a');
 });

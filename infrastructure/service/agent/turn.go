@@ -26,6 +26,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/media"
 	"github.com/jahrulnr/nusashell/infrastructure/service/agent/acp"
 	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
+	"github.com/jahrulnr/nusashell/infrastructure/system/livedb"
 )
 
 // maxTurnMedia bounds the files one reply carries, so an agent cannot fill
@@ -85,6 +86,9 @@ type turnSink struct {
 	// cost is the session's cumulative-cost watermark the turn closes into
 	// its finished event; nil for a sink no session owns.
 	cost *agentCost
+	// askedModel is the model the prompt asked for; servedModel reads the
+	// agent's own report against it. Empty for a sink no prompt owns.
+	askedModel string
 }
 
 // turnMeasure is what one prompt's update stream measured. Every stamp is unix
@@ -101,15 +105,19 @@ type turnMeasure struct {
 
 // callRecord is the latest known state of one agent tool call.
 type callRecord struct {
-	id         string
-	title      string
-	name       string
-	kind       string
-	input      string
-	output     string
-	status     string
-	keys       map[string]string
-	inference  string
+	id        string
+	title     string
+	name      string
+	kind      string
+	input     string
+	output    string
+	status    string
+	keys      map[string]string
+	inference string
+	// mcpTool is the MCP tool name the call's structured fields agreed
+	// on — mcp__<server>__<tool> — or "mcp__" once they conflicted. It
+	// feeds only the permission answer; records and output never see it.
+	mcpTool    string
 	at         time.Time
 	emitted    bool   // the tool-call event went out
 	resultSent bool   // the terminal tool_result event went out
@@ -214,26 +222,18 @@ func (t *turnSink) release(input valueobject.UserInput, record *entity.Message, 
 		if delivered != nil {
 			delivered()
 		}
-		// The part names the folded input by its message id — the
-		// accepted record's — so a reloaded transcript can place it
-		// where the turn took it; a fold with no stored line leaves
-		// the join key empty.
-		steerInput := ""
+		// The event carries the part finish assembly stores — for an
+		// accepted record that is the record's own input and message id —
+		// so the live journal and the final transcript cannot diverge.
+		var ev event.TurnEvent
 		if record != nil {
-			steerInput = record.ID()
-		}
-		t.parts = append(t.parts, entity.MessagePart{
-			Kind:             entity.MessagePartSteer,
-			Text:             input.Text,
-			SteerAttachments: input.Attachments,
-			SteerContext:     strings.TrimSpace(valueobject.ReferenceNote(input.References) + "\n\n" + valueobject.AnnotationNote(input.Annotations)),
-			SteerInput:       steerInput,
-		})
-		if record != nil {
-			t.emit(event.NewSteerRecordEvent(*record))
+			ev = event.NewSteerRecordEvent(*record)
 		} else {
-			t.emit(event.NewInputSteerEvent(input))
+			ev = event.NewInputSteerEvent(input)
 		}
+		part, _ := ev.TranscriptPart()
+		t.parts = append(t.parts, part)
+		t.emit(ev)
 	}
 	held := t.held
 	t.held = nil
@@ -408,9 +408,9 @@ func (t *turnSink) apply(u acp.SessionUpdate) {
 		// A plan update replaces the plan: one plan part per turn, kept
 		// where it first appeared.
 		if i := slices.IndexFunc(t.parts, func(p entity.MessagePart) bool { return p.Kind == entity.MessagePartPlan }); i >= 0 {
-			t.parts[i].Text = entries
+			t.parts[i] = entity.NewPlanPart(entries)
 		} else {
-			t.parts = append(t.parts, entity.MessagePart{Kind: entity.MessagePartPlan, Text: entries})
+			t.parts = append(t.parts, entity.NewPlanPart(entries))
 		}
 		t.emit(event.NewPlanEvent(entries))
 	case "usage_update":
@@ -456,6 +456,7 @@ func (t *turnSink) apply(u acp.SessionUpdate) {
 		if u.Kind != "" {
 			c.kind = u.Kind
 		}
+		c.mcpTool = mergeMCPTool(c.mcpTool, u.Name, meta.PermissionRule, meta.ToolName)
 		if raw := strings.TrimSpace(string(u.RawInput)); raw != "" && raw != "null" && raw != "{}" {
 			c.input = raw
 		}
@@ -727,6 +728,9 @@ func (t *turnSink) link(uri, name, mediaType string) (valueobject.Attachment, er
 // needs no more than that. A file that cannot be read answers nil: its name is
 // then the only thing left to go on.
 func headOf(path string) []byte {
+	if livedb.Holds(path) {
+		return nil
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil
@@ -792,7 +796,12 @@ func (t *turnSink) call(id string) *callRecord {
 // neutral acp.subagent.* family.
 type devinMeta struct {
 	InferenceToolName string `json:"cognition.ai/inferenceToolName"`
-	Started           *struct {
+	// PermissionRule and ToolName are the structured MCP tool names a
+	// permission request may carry — mcp__<server>__<tool> only; any other
+	// value is ignored.
+	PermissionRule string `json:"cognition.ai/permissionRule"`
+	ToolName       string `json:"cognition.ai/toolName"`
+	Started        *struct {
 		AgentID      string `json:"agentId"`
 		Title        string `json:"title"`
 		Task         string `json:"task"`
@@ -818,6 +827,23 @@ func parseDevinMeta(raw json.RawMessage) devinMeta {
 		return devinMeta{}
 	}
 	return m
+}
+
+// mergeMCPTool folds the structured fields of one report into the MCP tool
+// name a call already holds. Only mcp__<server>__<tool> values count. Names
+// that differ become "mcp__", which matches no attached server, so the
+// request is refused; that conflict stays for the rest of the call.
+func mergeMCPTool(cur string, fields ...string) string {
+	for _, f := range fields {
+		switch {
+		case !strings.HasPrefix(f, "mcp__"):
+		case cur == "":
+			cur = f
+		case cur != f:
+			return "mcp__"
+		}
+	}
+	return cur
 }
 
 func (m devinMeta) parent() string { return m.Context.ParentAgentID }
@@ -1055,6 +1081,8 @@ func (t *turnSink) permission(ctx context.Context, req acp.PermissionRequest) ac
 		return cancelledPermission()
 	}
 	title, kind, input := tool.Title, tool.Kind, strings.TrimSpace(string(tool.RawInput))
+	meta := parseDevinMeta(tool.Meta)
+	mcpName := ""
 	if tool.ToolCallID != "" {
 		c := t.call(tool.ToolCallID)
 		if title != "" {
@@ -1066,11 +1094,18 @@ func (t *turnSink) permission(ctx context.Context, req acp.PermissionRequest) ac
 		if input != "" && input != "null" && input != "{}" {
 			c.input = input
 		}
+		// The request's names and the record's as they stood before this
+		// request must all agree; any difference stays "mcp__" and is
+		// refused, so a conflicting report never picks a winner.
+		mcpName = mergeMCPTool(c.mcpTool, tool.Name, meta.PermissionRule, meta.ToolName)
+		c.mcpTool = mcpName
 		// The owner sees the call's card before the question about it.
 		if !c.emitted {
 			t.emitCall(c)
 		}
 		title, kind, input = c.title, c.kind, c.input
+	} else {
+		mcpName = mergeMCPTool("", tool.Name, meta.PermissionRule, meta.ToolName)
 	}
 	t.mu.Unlock()
 
@@ -1083,6 +1118,7 @@ func (t *turnSink) permission(ctx context.Context, req acp.PermissionRequest) ac
 		return cancelledPermission()
 	}
 	request = request.WithPaths(approvalPaths(tool, input))
+	request = request.WithTool(mcpName)
 	// The request's ctx ends with the process; the turn's ends with the
 	// owner's cancel. Either one withdraws the question.
 	askCtx, cancel := context.WithCancel(ctx)
@@ -1241,7 +1277,7 @@ func (t *turnSink) finish(res acp.PromptResult, callErr error, cancelled bool) (
 	msg.SetParts(t.parts)
 	msg.SetFinishReason(reason)
 	u := usage(res.Usage)
-	telemetry := t.telemetryLocked(u)
+	telemetry := t.telemetryLocked(u, res.Meta)
 	var costUSD *float64
 	if t.cost != nil {
 		costUSD = t.cost.close()
@@ -1254,8 +1290,8 @@ func (t *turnSink) finish(res acp.PromptResult, callErr error, cancelled bool) (
 // output count is an estimate only when the prompt result reported no output
 // tokens; provider-reported usage always wins. A span needs two text updates to
 // exist at all, and a zero span yields no speed.
-func (t *turnSink) telemetryLocked(u valueobject.Usage) valueobject.AgentTurnTelemetry {
-	out := valueobject.AgentTurnTelemetry{}
+func (t *turnSink) telemetryLocked(u valueobject.Usage, meta json.RawMessage) valueobject.AgentTurnTelemetry {
+	out := valueobject.AgentTurnTelemetry{Model: servedModel(meta, t.askedModel)}
 	if t.promptedAt > 0 && t.measure.firstActivityAt > t.promptedAt {
 		out.TTFTMS = t.measure.firstActivityAt - t.promptedAt
 	}
@@ -1266,6 +1302,77 @@ func (t *turnSink) telemetryLocked(u valueobject.Usage) valueobject.AgentTurnTel
 		out.OutputEstimate = t.measure.visibleChars / 4
 	}
 	return out
+}
+
+// servedModel reads the model an agent says it served the prompt with:
+// _meta.quota.model_usage lists one entry per model the turn spent tokens
+// on. asked is the model the prompt asked for — it narrows several entries
+// to the ones it names, and both it and each entry lose one trailing
+// "[...]" variant suffix ("claude-opus-5-6[1m]" reports as
+// "claude-opus-5-6") before they are compared.
+func servedModel(meta json.RawMessage, asked string) string {
+	if len(meta) == 0 {
+		return ""
+	}
+	var payload struct {
+		Quota struct {
+			ModelUsage []struct {
+				Model      string `json:"model"`
+				TokenCount struct {
+					TotalTokens float64 `json:"totalTokens"`
+				} `json:"token_count"`
+			} `json:"model_usage"`
+		} `json:"quota"`
+	}
+	if err := json.Unmarshal(meta, &payload); err != nil {
+		return ""
+	}
+	type entry struct {
+		model  string
+		tokens float64
+	}
+	var all []entry
+	for _, u := range payload.Quota.ModelUsage {
+		name := stripModelVariant(u.Model)
+		if name == "" {
+			continue
+		}
+		all = append(all, entry{model: name, tokens: u.TokenCount.TotalTokens})
+	}
+	if len(all) == 0 {
+		return ""
+	}
+	if len(all) == 1 {
+		return all[0].model
+	}
+	asked = stripModelVariant(asked)
+	if asked != "" && asked != "default" {
+		var kept []entry
+		for _, e := range all {
+			if e.model == asked || slices.Contains(strings.Split(e.model, "-"), asked) {
+				kept = append(kept, e)
+			}
+		}
+		if len(kept) > 0 {
+			all = kept
+		}
+	}
+	best := all[0]
+	for _, e := range all[1:] {
+		if e.tokens > best.tokens {
+			best = e
+		}
+	}
+	return best.model
+}
+
+// stripModelVariant removes one trailing "[...]" suffix — the context
+// variant an agent appends to a model id, like "[1m]".
+func stripModelVariant(model string) string {
+	if i := strings.LastIndexByte(model, '['); i >= 0 && strings.HasSuffix(model, "]") {
+		return model[:i]
+	}
+	return model
 }
 
 // agentCost is a session's watermark over the cumulative dollar cost its
@@ -1433,28 +1540,10 @@ func (t *turnSink) terminal(u TerminalUpdate) {
 // recordApproval keeps the question and its answer ("" withdrawn) in the
 // message, so the transcript shows the decision after a reload.
 func (t *turnSink) recordApproval(r valueobject.ApprovalRequest, optionID string) {
-	type option struct {
-		ID     string `json:"id"`
-		Name   string `json:"name"`
-		Choice string `json:"choice"`
-	}
-	opts := []option{}
-	for _, o := range r.Options() {
-		opts = append(opts, option{ID: o.ID, Name: o.Name, Choice: o.Choice.String()})
-	}
-	input := r.Input()
-	if len(input) > 2000 {
-		input = strings.ToValidUTF8(input[:2000], "") + "…"
-	}
-	raw, err := json.Marshal(map[string]any{"id": r.ID(), "callId": r.CallID(), "title": r.Title(), "action": r.Action().String(),
-		"input": input, "options": opts, "optionId": optionID})
-	if err != nil {
-		return
-	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if !t.done {
-		t.parts = append(t.parts, entity.MessagePart{Kind: entity.MessagePartApproval, Text: string(raw)})
+		t.parts = append(t.parts, entity.NewApprovalPart(r, optionID))
 	}
 }
 

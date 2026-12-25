@@ -9,7 +9,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -26,6 +25,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	"github.com/jahrulnr/nusashell/infrastructure/system/livedb"
 )
 
 const (
@@ -47,6 +47,11 @@ const (
 // capability as a plain API (OmniRoute, OpenCode), Execute prefers that
 // endpoint with the provider's own credentials and falls back to
 // searchwire on any failure.
+// WebAdmitter decides whether a provider-native search may run under the
+// local-models-only rule (ADR-0021); nil admits — tests and callers that
+// never see switched projects wire none.
+type WebAdmitter func(ctx context.Context, p service.WebProvider) error
+
 type Tool struct {
 	name       string // searchwire's tool name: search, fetch, answer
 	schema     valueobject.ToolSchema
@@ -54,17 +59,19 @@ type Tool struct {
 	outputs    drepo.ToolOutput       // conversation-owned spill store; may be nil
 	settings   service.WebSearchConfigurer
 	agents     service.WebAgentSearcher
+	admit      WebAdmitter
 	httpClient *http.Client // injected transport; nil uses the default client
 
 	// fixed runs a given definition instead of one built from settings —
 	// New's tools, which wrap a definition the caller made.
 	fixed func(context.Context, json.RawMessage) (json.RawMessage, error)
 
-	// searcher is built from the settings it was made for and rebuilt
-	// when they change, so connections are reused between calls.
+	// compiled caches the searchwire tool definition built for the
+	// settings it was made for, so connections and parsed schemas are
+	// reused between calls and rebuilt only when the settings change.
 	searcherMu  sync.Mutex
 	searcherFor service.WebSearchSettings
-	searcher    *searchwire.Searcher
+	compiled    *compiledTool
 
 	// webSearchUnsupported records endpoint|model pairs that answered a
 	// Responses web_search call with zero web_search_call items — the
@@ -75,25 +82,35 @@ type Tool struct {
 }
 
 // Tools adapts the named searchwire capabilities (searchwire.ToolSearch,
-// ToolFetch, ToolAnswer) into domain tools whose behavior follows the
-// owner's live settings: each call reads them, so turning the tools off,
-// adding a key, or changing a limit applies without a restart. A nil
-// settings source runs on the library's defaults. Names advertised to
-// models are prefixed "web_" (web_search, web_fetch, …) so they read as
-// web capabilities rather than generic verbs.
-func Tools(outputs drepo.ToolOutput, settings service.WebSearchConfigurer, agents service.WebAgentSearcher, names ...string) ([]service.Tool, error) {
-	return toolsWithHTTPClient(outputs, settings, agents, nil, names...)
+// ToolFetch, ToolSearchMedia, ToolSearchProducts, ToolSearchPlaces) into
+// domain tools whose behavior follows the owner's live settings: each call
+// reads them, so turning the tools off, adding a key, or changing a limit
+// applies without a restart. A nil settings source runs on the library's
+// defaults. Names advertised to models are prefixed "web_"
+// (web_search, web_fetch, …) so they read as web capabilities rather than
+// generic verbs. The opt-in Serper tools are offered only while a Serper
+// key is configured.
+func Tools(outputs drepo.ToolOutput, settings service.WebSearchConfigurer, agents service.WebAgentSearcher, admit WebAdmitter, names ...string) ([]service.Tool, error) {
+	return toolsWithHTTPClient(outputs, settings, agents, admit, nil, names...)
 }
 
 // toolsWithHTTPClient is the constructor's transport-injection seam: unit
 // tests keep searchwire off the network while production passes nil.
-func toolsWithHTTPClient(outputs drepo.ToolOutput, settings service.WebSearchConfigurer, agents service.WebAgentSearcher, client *http.Client, names ...string) ([]service.Tool, error) {
+func toolsWithHTTPClient(outputs drepo.ToolOutput, settings service.WebSearchConfigurer, agents service.WebAgentSearcher, admit WebAdmitter, client *http.Client, names ...string) ([]service.Tool, error) {
 	want := make(map[string]bool, len(names))
 	for _, name := range names {
 		want[strings.ToLower(strings.TrimSpace(name))] = true
 	}
+	// The seed only gives the opt-in tools their canonical schema
+	// identity; it is never fixed or executed — the live schema and the
+	// run come from the settings-built searcher in configured.
+	seed := searchwire.Config{}
+	if want[searchwire.ToolSearchProducts] || want[searchwire.ToolSearchPlaces] {
+		on := true
+		seed.Serper = searchwire.SerperConfig{Enabled: &on, APIKey: "schema-only"}
+	}
 	var tools []service.Tool
-	for _, def := range searchwire.New(searchwire.Config{}).Tools() {
+	for _, def := range searchwire.New(seed).Tools() {
 		if len(want) > 0 && !want[def.Name] {
 			continue
 		}
@@ -103,6 +120,7 @@ func toolsWithHTTPClient(outputs drepo.ToolOutput, settings service.WebSearchCon
 		}
 		tool.settings = settings
 		tool.agents = agents
+		tool.admit = admit
 		tool.httpClient = client
 		tools = append(tools, tool)
 	}
@@ -138,14 +156,80 @@ func newTool(def searchwire.ToolDef, outputs drepo.ToolOutput) (*Tool, error) {
 
 // Schema is disabled while the owner has the web tools turned off, so
 // the model is not offered them. Settings that cannot be read keep the
-// tools offered; Execute reports the problem.
+// core tools offered on their base schema — Execute reports the problem —
+// while the opt-in Serper tools stay hidden until settings confirm them.
+// A live tool's schema is the one its current sources advertise.
 func (t *Tool) Schema() valueobject.ToolSchema {
-	if t.settings != nil {
-		if st, err := t.settings.WebSearchSettings(context.Background()); err == nil && !st.Enabled {
+	if t.fixed != nil {
+		if t.settings != nil {
+			if st, err := t.settings.WebSearchSettings(context.Background()); err == nil && !st.Enabled {
+				return t.off
+			}
+		}
+		return t.schema
+	}
+	st, err := t.current(context.Background())
+	if err == nil && !st.Enabled {
+		return t.off
+	}
+	if err != nil {
+		if t.name == searchwire.ToolSearchProducts || t.name == searchwire.ToolSearchPlaces {
 			return t.off
 		}
+		return t.schema
 	}
-	return t.schema
+	compiled := t.configured(st)
+	if compiled.err != nil {
+		return t.off
+	}
+	return compiled.schema
+}
+
+// compiledTool is one searchwire tool bound to the settings it was built
+// for: the runner plus the schema those settings advertise. A nil run
+// means the current sources do not offer the tool.
+type compiledTool struct {
+	run    func(context.Context, json.RawMessage) (json.RawMessage, error)
+	schema valueobject.ToolSchema
+	err    error
+}
+
+// configured returns the tool compiled for st: the definition st's
+// sources offer, cached under the mutex so catalog reads and calls share
+// one searcher per settings shape.
+func (t *Tool) configured(st service.WebSearchSettings) *compiledTool {
+	// Backend and provider do not shape the searcher; leave them out of
+	// the comparison so switching backends keeps the connections.
+	key := st
+	key.Enabled, key.Backend, key.Provider, key.ProviderProblem = false, "", service.WebProvider{}, ""
+	t.searcherMu.Lock()
+	defer t.searcherMu.Unlock()
+	if t.compiled != nil && t.searcherFor == key {
+		return t.compiled
+	}
+	cfg := searcherConfig(st)
+	if t.httpClient != nil {
+		cfg.HTTPClient = t.httpClient
+	}
+	next := &compiledTool{schema: t.off}
+	for _, def := range searchwire.New(cfg).Tools() {
+		if def.Name != t.name {
+			continue
+		}
+		next.run = def.Run
+		description := def.Description
+		if t.name == searchwire.ToolSearch {
+			description += " Named sources apply only when this call runs on the built-in metasearch. Provider-native and agent search do not honor this filter."
+		}
+		if schema, err := valueobject.NewToolSchema(t.schema.Name(), description, def.InputSchema, true, enum.ToolPermissionAgent, valueobject.ReadOnly()); err != nil {
+			next.err = err
+		} else {
+			next.schema = schema
+		}
+		break
+	}
+	t.searcherFor, t.compiled = key, next
+	return next
 }
 
 // defaults are the settings without a settings source: every keyless
@@ -162,48 +246,39 @@ func (t *Tool) current(ctx context.Context) (service.WebSearchSettings, error) {
 	return t.settings.WebSearchSettings(ctx)
 }
 
-// run executes the searchwire side: the fixed definition, or the one of a
-// searcher built for st.
+// run executes the searchwire side: the fixed definition, the confined
+// contact's own searcher, or the one compiled for st.
 func (t *Tool) run(ctx context.Context, st service.WebSearchSettings, args json.RawMessage) (json.RawMessage, error) {
 	if t.fixed != nil {
 		return t.fixed(ctx, args)
 	}
-	// Backend and provider do not shape the searcher; leave them out of
-	// the comparison so switching backends keeps the connections.
-	cfg := searcherConfig(st)
-	if t.httpClient != nil {
-		cfg.HTTPClient = t.httpClient
-	}
-	key := st
-	key.Enabled, key.Backend, key.Provider = false, "", service.WebProvider{}
-	var searcher *searchwire.Searcher
 	if service.ConfinedWorkspace(ctx) {
 		// A scoped contact's web calls reach only public addresses through
 		// the dedicated transport — never the owner's proxy or a searcher
 		// another scope cached — and GitHub issue search (an ambient
 		// token) stays off.
+		cfg := searcherConfig(st)
 		timeout := st.Timeout
 		if timeout <= 0 {
 			timeout = LibraryDefaults.Timeout
 		}
 		cfg.HTTPClient = &http.Client{Transport: contactWebTransport, Timeout: timeout}
 		cfg.GitHub = searchwire.GitHubConfig{Enabled: new(bool)}
-		searcher = searchwire.New(cfg)
-	} else {
-		t.searcherMu.Lock()
-		if t.searcher == nil || t.searcherFor != key {
-			t.searcher = searchwire.New(cfg)
-			t.searcherFor = key
+		for _, def := range searchwire.New(cfg).Tools() {
+			if def.Name == t.name {
+				return def.Run(ctx, args)
+			}
 		}
-		searcher = t.searcher
-		t.searcherMu.Unlock()
+		return nil, apperror.New(409, "web search tool is unavailable with the current sources — Settings → Web search", nil)
 	}
-	for _, def := range searcher.Tools() {
-		if def.Name == t.name {
-			return def.Run(ctx, args)
-		}
+	compiled := t.configured(st)
+	if compiled.err != nil {
+		return nil, compiled.err
 	}
-	return nil, fmt.Errorf("searchwire offers no %q tool", t.name)
+	if compiled.run == nil {
+		return nil, apperror.New(409, "web search tool is unavailable with the current sources — Settings → Web search", nil)
+	}
+	return compiled.run(ctx, args)
 }
 
 // searcherConfig maps the settings onto the library's config. The fetch
@@ -225,7 +300,9 @@ func searcherConfig(st service.WebSearchSettings) searchwire.Config {
 		Pixabay:             searchwire.PixabayConfig{Enabled: &st.Pixabay.Enabled, APIKey: st.Pixabay.Key},
 		Pexels:              searchwire.PexelsConfig{Enabled: &st.Pexels.Enabled, APIKey: st.Pexels.Key},
 		YouTube:             searchwire.YouTubeConfig{Enabled: &st.YouTube.Enabled, APIKey: st.YouTube.Key},
-		GitHub:              searchwire.GitHubConfig{Enabled: &st.GitHub.Enabled, Token: st.GitHub.Token, SearchIssues: &st.GitHub.SearchIssues},
+		Google: searchwire.GoogleConfig{Enabled: &st.Google.Enabled, APIKey: st.Google.Key,
+			Services: []searchwire.GoogleService{searchwire.GoogleDeveloperKnowledge, searchwire.GoogleBooks, searchwire.GoogleFactCheck}},
+		GitHub: searchwire.GitHubConfig{Enabled: &st.GitHub.Enabled, Token: st.GitHub.Token, SearchIssues: &st.GitHub.SearchIssues},
 	}
 }
 
@@ -246,19 +323,24 @@ func (t *Tool) Execute(ctx context.Context, call entity.ToolCall, _ service.Tool
 	// confined contact never reaches a provider-native path — its endpoint
 	// could be the installation's own loopback service.
 	confined := service.ConfinedWorkspace(ctx)
+	// Only search and fetch have a provider-native path — no admission,
+	// no provider attempt, no fallback note for the metasearch-only tools.
+	providerCapable := t.name == searchwire.ToolSearch || t.name == searchwire.ToolFetch
 	var (
 		p  service.WebProvider
 		ok bool
 	)
-	switch st.Backend {
-	case service.WebBackendSearchwire:
-	case service.WebBackendProvider:
-		p, ok = st.Provider, st.Provider.Endpoint != ""
-	case service.WebBackendACP:
-		// acp searches through the configured agent alone; it never borrows
-		// the thread's provider, and fetch stays on the metasearch.
-	default:
-		p, ok = service.WebProviderFrom(ctx)
+	if providerCapable {
+		switch st.Backend {
+		case service.WebBackendSearchwire:
+		case service.WebBackendProvider:
+			p, ok = st.Provider, st.Provider.Endpoint != ""
+		case service.WebBackendACP:
+			// acp searches through the configured agent alone; it never borrows
+			// the thread's provider, and fetch stays on the metasearch.
+		default:
+			p, ok = service.WebProviderFrom(ctx)
+		}
 	}
 	var fallbackNote string
 	if st.Backend == service.WebBackendACP && t.name == searchwire.ToolSearch && t.agents != nil && t.fixed == nil {
@@ -290,7 +372,17 @@ func (t *Tool) Execute(ctx context.Context, call entity.ToolCall, _ service.Tool
 		}
 		fallbackNote = "acp failed: " + boundedErrorText(agentErr)
 	}
-	if !confined && ok && p.Endpoint != "" {
+	providerRefused := false
+	if !confined && ok && p.Endpoint != "" && t.admit != nil {
+		if aerr := t.admit(ctx, p); aerr != nil {
+			// A refused provider stays out; the metasearch fallback below
+			// still answers — it is the owner's chosen search service,
+			// not a model call.
+			providerRefused = true
+			fallbackNote = "provider native search refused: " + boundedErrorText(aerr)
+		}
+	}
+	if !confined && ok && p.Endpoint != "" && !providerRefused {
 		var (
 			out     json.RawMessage
 			err     error
@@ -339,7 +431,7 @@ func (t *Tool) Execute(ctx context.Context, call entity.ToolCall, _ service.Tool
 			}
 		}
 	}
-	if fallbackNote == "" && st.Backend == service.WebBackendProvider && st.ProviderProblem != "" {
+	if providerCapable && fallbackNote == "" && st.Backend == service.WebBackendProvider && st.ProviderProblem != "" {
 		// The provider backend's provider could not serve at all — it did
 		// not load or its credential cannot be used — so the metasearch
 		// answers and says why the provider path stayed silent.
@@ -358,7 +450,7 @@ func (t *Tool) Execute(ctx context.Context, call entity.ToolCall, _ service.Tool
 // scrubKeys masks the sources' keys: a source's error can echo its
 // request, and both the error and the document reach the model.
 func scrubKeys(s string, st service.WebSearchSettings) string {
-	for _, k := range []string{st.Brave.Key, st.Serper.Key, st.Tavily.Key, st.Pixabay.Key, st.Pexels.Key, st.YouTube.Key, st.GitHub.Token} {
+	for _, k := range []string{st.Brave.Key, st.Serper.Key, st.Tavily.Key, st.Pixabay.Key, st.Pexels.Key, st.YouTube.Key, st.Google.Key, st.GitHub.Token} {
 		if len(k) >= 4 {
 			s = strings.ReplaceAll(s, k, "[api key]")
 		}
@@ -440,6 +532,9 @@ func (t *Tool) spillBytes(ctx context.Context, call entity.ToolCall, buf []byte)
 // tool-output store, returning the reachable reference. The original file
 // is removed on success so spent artifacts do not accumulate.
 func (t *Tool) respillArtifact(ctx context.Context, call entity.ToolCall, srcPath string) string {
+	if livedb.Holds(srcPath) {
+		return ""
+	}
 	spill := t.reserve(ctx, call)
 	if spill == nil {
 		return ""

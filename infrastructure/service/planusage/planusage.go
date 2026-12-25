@@ -1,6 +1,7 @@
-// Package planusage reads subscription usage from the providers behind the
-// configured ACP agent CLIs and API providers. It reads existing sign-in
-// state only; it never refreshes or writes a credential.
+// Package planusage reads subscription usage from the configured ACP
+// agents and API providers. An agent that reports its own usage is asked
+// over its protocol; the rest are read through the sign-in state their
+// CLIs keep. It never refreshes or writes a credential.
 package planusage
 
 import (
@@ -19,9 +20,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/pelletier/go-toml/v2"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
@@ -30,13 +34,13 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	serviceagent "github.com/jahrulnr/nusashell/infrastructure/service/agent"
+	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 )
 
 const (
 	maxBody        = 1 << 20
 	requestTimeout = 15 * time.Second
 
-	defaultClaudeURL     = "https://api.anthropic.com"
 	defaultCodexURL      = "https://chatgpt.com"
 	defaultCursorURL     = "https://api2.cursor.sh"
 	defaultOpenCodeURL   = "https://opencode.ai"
@@ -45,14 +49,20 @@ const (
 	defaultMoonshotURL   = "https://api.moonshot.ai"
 	defaultMoonshotCNURL = "https://api.moonshot.cn"
 	defaultVercelURL     = "https://ai-gateway.vercel.sh"
+	defaultDevinURL      = "https://server.codeium.com"
 )
 
-// Options carries the adapter's endpoint overrides and process runner. The
-// zero values are the production endpoints and exec.CommandContext.
+// Options carries the adapter's endpoint overrides, process runner, and
+// the agent quota source. The zero values are the production endpoints,
+// exec.CommandContext, and no agent quota reads.
 type Options struct {
-	ClaudeURL     string
+	// Quota asks an agent for its own plan usage; agents whose brand is
+	// claude or codex read through it. Nil leaves those subjects
+	// unsupported.
+	Quota         dservice.AgentQuotaSource
 	CodexURL      string
 	CursorURL     string
+	DevinURL      string
 	OpenCodeURL   string
 	OpenRouterURL string
 	DeepSeekURL   string
@@ -79,14 +89,14 @@ func New(client *http.Client, files drepo.HostCredentials, opts Options) *Source
 	if client == nil {
 		client = http.DefaultClient
 	}
-	if opts.ClaudeURL == "" {
-		opts.ClaudeURL = defaultClaudeURL
-	}
 	if opts.CodexURL == "" {
 		opts.CodexURL = defaultCodexURL
 	}
 	if opts.CursorURL == "" {
 		opts.CursorURL = defaultCursorURL
+	}
+	if opts.DevinURL == "" {
+		opts.DevinURL = defaultDevinURL
 	}
 	if opts.OpenCodeURL == "" {
 		opts.OpenCodeURL = defaultOpenCodeURL
@@ -107,71 +117,104 @@ func New(client *http.Client, files drepo.HostCredentials, opts Options) *Source
 		opts.VercelURL = defaultVercelURL
 	}
 	if opts.Run == nil {
-		opts.Run = func(ctx context.Context, overlay []string, dir string, name string, args ...string) ([]byte, []byte, error) {
-			cmd := exec.Command(name, args...)
-			cmd.Dir = dir
-			env := os.Environ()
-			for _, kv := range overlay {
-				key, _, _ := strings.Cut(kv, "=")
-				replaced := false
-				for i, existing := range env {
-					if strings.HasPrefix(existing, key+"=") {
-						env[i] = kv
-						replaced = true
-						break
-					}
-				}
-				if !replaced {
-					env = append(env, kv)
-				}
-			}
-			cmd.Env = env
-			// The child gets its own process group so a deadline kill reaches
-			// the whole tree; on Windows KillGroup falls back to taskkill /T.
-			startInOwnGroup(cmd)
-			out := &cappedOutput{limit: maxRunOutput, kill: func() { killGroup(cmd) }}
-			errOut := &cappedOutput{limit: maxRunOutput, kill: func() { killGroup(cmd) }}
-			if needles, ok := ctx.Value(killOnOutputKey{}).([]string); ok {
-				for _, needle := range needles {
-					out.needles = append(out.needles, []byte(needle))
-					errOut.needles = append(errOut.needles, []byte(needle))
-				}
-			}
-			cmd.Stdout, cmd.Stderr = out, errOut
-			if err := cmd.Start(); err != nil {
-				return nil, nil, err
-			}
-			wait := make(chan error, 1)
-			go func() { wait <- cmd.Wait() }()
-			select {
-			case err := <-wait:
-				return out.buf.Bytes(), errOut.buf.Bytes(), err
-			case <-ctx.Done():
-				killGroup(cmd)
-				<-wait
-				return out.buf.Bytes(), errOut.buf.Bytes(), ctx.Err()
-			}
-		}
+		opts.Run = RunCommand
 	}
 	return &Source{client: client, files: files, opts: opts}
+}
+
+// RunCommand is the default process runner: it executes name with args in
+// dir, overlays env entries on the process environment, and returns what
+// the command wrote to stdout and stderr, each kept to the first
+// maxRunOutput bytes. A context deadline kills the whole process group.
+func RunCommand(ctx context.Context, overlay []string, dir string, name string, args ...string) ([]byte, []byte, error) {
+	return RunCommandOutput(ctx, overlay, dir, nil, name, args...)
+}
+
+// RunCommandOutput is RunCommand that also hands onOutput every chunk the
+// command writes, as it arrives and past the capture limit. stdout and
+// stderr arrive on separate goroutines, so onOutput must be safe for
+// concurrent use and must not keep the slice.
+func RunCommandOutput(ctx context.Context, overlay []string, dir string, onOutput func([]byte), name string, args ...string) ([]byte, []byte, error) {
+	cmd := exec.Command(name, args...)
+	cmd.Dir = dir
+	env := os.Environ()
+	for _, kv := range overlay {
+		key, _, _ := strings.Cut(kv, "=")
+		replaced := false
+		for i, existing := range env {
+			if strings.HasPrefix(existing, key+"=") {
+				env[i] = kv
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			env = append(env, kv)
+		}
+	}
+	cmd.Env = env
+	// The child gets its own process group so a deadline kill reaches
+	// the whole tree; on Windows KillGroup falls back to taskkill /T.
+	startInOwnGroup(cmd)
+	cmd.WaitDelay = waitDelay
+	out := &cappedOutput{limit: maxRunOutput, kill: func() { killGroup(cmd) }, tap: onOutput}
+	errOut := &cappedOutput{limit: maxRunOutput, kill: func() { killGroup(cmd) }, tap: onOutput}
+	if needles, ok := ctx.Value(killOnOutputKey{}).([]string); ok {
+		for _, needle := range needles {
+			out.needles = append(out.needles, []byte(needle))
+			errOut.needles = append(errOut.needles, []byte(needle))
+		}
+	}
+	cmd.Stdout, cmd.Stderr = out, errOut
+	if err := cmd.Start(); err != nil {
+		return nil, nil, err
+	}
+	wait := make(chan error, 1)
+	go func() {
+		err := cmd.Wait()
+		// A leftover child can hold the output pipes open past the
+		// command's exit; Wait then reports ErrWaitDelay. A clean exit is
+		// not a failure.
+		if errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {
+			err = nil
+		}
+		wait <- err
+	}()
+	select {
+	case err := <-wait:
+		return out.buf.Bytes(), errOut.buf.Bytes(), err
+	case <-ctx.Done():
+		killGroup(cmd)
+		<-wait
+		return out.buf.Bytes(), errOut.buf.Bytes(), ctx.Err()
+	}
 }
 
 // maxRunOutput bounds what the default Run keeps of each output stream; the
 // rest is drained and dropped so the child never blocks on a full pipe.
 const maxRunOutput = 512 << 10
 
+// waitDelay bounds how long Wait may block on output pipes a leftover
+// child still holds after the command itself exited.
+var waitDelay = 10 * time.Second
+
 // cappedOutput keeps the first limit bytes of a stream. When the context
 // carries killOnOutput needles, the first stream that shows one kills the
-// child — the sign-in probe's early exit.
+// child — the sign-in probe's early exit. tap, when set, sees every byte
+// the stream writes, past the capture limit.
 type cappedOutput struct {
 	buf     bytes.Buffer
 	limit   int
 	needles [][]byte
 	kill    func()
+	tap     func([]byte)
 	fired   bool
 }
 
 func (c *cappedOutput) Write(p []byte) (int, error) {
+	if c.tap != nil {
+		c.tap(p)
+	}
 	if rem := c.limit - c.buf.Len(); rem > 0 {
 		if rem > len(p) {
 			rem = len(p)
@@ -317,12 +360,17 @@ func (s *Source) ReadAgent(ctx context.Context, agent *aggregate.Agent) (valueob
 	var usage valueobject.PlanUsage
 	var err error
 	switch brand {
-	case "claude":
-		usage, err = s.readClaude(ctx, env)
-	case "codex":
-		usage, err = s.readCodex(ctx, env)
+	case "claude", "codex":
+		// These agents report their own usage over their protocol; the
+		// sign-in files their CLIs keep are never read.
+		if s.opts.Quota == nil {
+			return valueobject.PlanUsage{Provider: brand}, dservice.ErrPlanUsageUnsupported
+		}
+		usage, err = s.opts.Quota.Quota(ctx, agent)
 	case "cursor":
-		usage, err = s.readCursor(ctx, env)
+		usage, err = s.readCursor(ctx, agent)
+	case "devin":
+		usage, err = s.readDevin(ctx, env)
 	case "opencode":
 		usage, err = s.readOpenCodeAgent(ctx, env)
 	case "antigravity":
@@ -350,18 +398,6 @@ func homeDir(env map[string]string) string {
 	return envValue(env, "USERPROFILE")
 }
 
-func credentialPath(env map[string]string, dirEnv, direct string, fallback ...string) string {
-	if dir := envValue(env, dirEnv); dir != "" {
-		return filepath.Join(dir, direct)
-	}
-	home := homeDir(env)
-	if home == "" {
-		return ""
-	}
-	parts := append([]string{home}, fallback...)
-	return filepath.Join(parts...)
-}
-
 func (s *Source) readCredential(ctx context.Context, path string) ([]byte, bool, error) {
 	if path == "" {
 		return nil, true, nil
@@ -387,7 +423,7 @@ func (s *Source) doJSON(ctx context.Context, provider, method, url string, body 
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", "nusashell")
+	req.Header.Set("User-Agent", wire.UserAgent())
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
@@ -398,6 +434,11 @@ func (s *Source) doJSON(ctx context.Context, provider, method, url string, body 
 	defer res.Body.Close()
 	if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
 		return dservice.ErrPlanUsageExpired
+	}
+	if res.StatusCode == http.StatusTooManyRequests {
+		return wire.WithRetryAfter(
+			apperror.FromStatus(http.StatusTooManyRequests, provider+" is limiting usage checks; NusaShell will try again later", fmt.Errorf("plan usage: %s answered %s", provider, res.Status)),
+			wire.RetryAfter(res.Header.Get("Retry-After")))
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		return fmt.Errorf("plan usage: %s answered %s", provider, res.Status)
@@ -432,106 +473,9 @@ func parseResetRFC3339(value string) (time.Time, error) {
 	return time.Parse(time.RFC3339Nano, value)
 }
 
-func (s *Source) readClaude(ctx context.Context, env map[string]string) (valueobject.PlanUsage, error) {
-	// A configured setup token means Claude turns never touch the OAuth
-	// credential file, so that file's state says nothing about this agent's
-	// sign-in. Name the real cause instead of reporting a misleading expiry.
-	if _, ok := env["CLAUDE_CODE_OAUTH_TOKEN"]; ok {
-		return valueobject.PlanUsage{}, errors.New("this agent signs in with CLAUDE_CODE_OAUTH_TOKEN, a setup token that cannot read plan usage — remove it from the agent's environment and use claude auth login")
-	}
-	path := credentialPath(env, "CLAUDE_CONFIG_DIR", ".credentials.json", ".claude", ".credentials.json")
-	raw, missing, err := s.readCredential(ctx, path)
-	if err != nil {
-		return valueobject.PlanUsage{}, err
-	}
-	if missing {
-		if runtime.GOOS != "darwin" {
-			return valueobject.PlanUsage{}, dservice.ErrPlanUsageSignedOut
-		}
-		raw, _, err = s.opts.Run(ctx, nil, "", "security", "find-generic-password", "-s", "Claude Code-credentials", "-w")
-		if err != nil {
-			return valueobject.PlanUsage{}, dservice.ErrPlanUsageSignedOut
-		}
-	}
-	var cred struct {
-		OAuth struct {
-			AccessToken      string `json:"accessToken"`
-			ExpiresAt        int64  `json:"expiresAt"`
-			SubscriptionType string `json:"subscriptionType"`
-		} `json:"claudeAiOauth"`
-	}
-	if err := json.Unmarshal(raw, &cred); err != nil {
-		return valueobject.PlanUsage{}, fmt.Errorf("plan usage: Claude credential decode: %w", err)
-	}
-	if cred.OAuth.AccessToken == "" {
-		return valueobject.PlanUsage{}, dservice.ErrPlanUsageSignedOut
-	}
-	if cred.OAuth.ExpiresAt > 0 && time.UnixMilli(cred.OAuth.ExpiresAt).Before(time.Now()) {
-		return valueobject.PlanUsage{}, dservice.ErrPlanUsageExpired
-	}
-	var answer struct {
-		FiveHour *struct {
-			Utilization float64 `json:"utilization"`
-			ResetsAt    string  `json:"resets_at"`
-		} `json:"five_hour"`
-		SevenDay *struct {
-			Utilization float64 `json:"utilization"`
-			ResetsAt    string  `json:"resets_at"`
-		} `json:"seven_day"`
-	}
-	err = s.doJSON(ctx, "Claude", http.MethodGet, strings.TrimRight(s.opts.ClaudeURL, "/")+"/api/oauth/usage", nil, map[string]string{
-		"Authorization":  "Bearer " + cred.OAuth.AccessToken,
-		"anthropic-beta": "oauth-2025-04-20",
-	}, &answer)
-	if err != nil {
-		return valueobject.PlanUsage{}, err
-	}
-	usage := valueobject.PlanUsage{Provider: "claude", Plan: cred.OAuth.SubscriptionType}
-	if answer.FiveHour != nil {
-		resets, err := parseResetRFC3339(answer.FiveHour.ResetsAt)
-		if err != nil {
-			return valueobject.PlanUsage{}, fmt.Errorf("plan usage: Claude five_hour resets_at: %w", err)
-		}
-		usage.Primary = &valueobject.UsageWindow{UsedPercent: clampPercent(answer.FiveHour.Utilization), Window: 5 * time.Hour, ResetsAt: resets}
-	}
-	if answer.SevenDay != nil {
-		resets, err := parseResetRFC3339(answer.SevenDay.ResetsAt)
-		if err != nil {
-			return valueobject.PlanUsage{}, fmt.Errorf("plan usage: Claude seven_day resets_at: %w", err)
-		}
-		usage.Secondary = &valueobject.UsageWindow{UsedPercent: clampPercent(answer.SevenDay.Utilization), Window: 7 * 24 * time.Hour, ResetsAt: resets}
-	}
-	return usage, nil
-}
-
-func (s *Source) readCodex(ctx context.Context, env map[string]string) (valueobject.PlanUsage, error) {
-	path := credentialPath(env, "CODEX_HOME", "auth.json", ".codex", "auth.json")
-	raw, missing, err := s.readCredential(ctx, path)
-	if err != nil {
-		return valueobject.PlanUsage{}, err
-	}
-	if missing {
-		return valueobject.PlanUsage{}, dservice.ErrPlanUsageSignedOut
-	}
-	var cred struct {
-		Tokens *struct {
-			AccessToken string `json:"access_token"`
-			AccountID   string `json:"account_id"`
-		} `json:"tokens"`
-	}
-	if err := json.Unmarshal(raw, &cred); err != nil {
-		return valueobject.PlanUsage{}, fmt.Errorf("plan usage: Codex credential decode: %w", err)
-	}
-	if cred.Tokens == nil || cred.Tokens.AccessToken == "" {
-		return valueobject.PlanUsage{}, dservice.ErrPlanUsageSignedOut
-	}
-	return s.fetchCodexWindows(ctx, cred.Tokens.AccessToken, cred.Tokens.AccountID)
-}
-
 // fetchCodexWindows reads the Codex backend's wham/usage rate-limit windows
-// with an already-resolved bearer token and account id. Both the ACP agent
-// reader (token from the CLI's auth.json) and the ChatGPT sign-in provider
-// reader (token from the provider's own sign-in) share this fetch.
+// with an already-resolved bearer token and account id — the ChatGPT
+// sign-in provider reader's fetch.
 func (s *Source) fetchCodexWindows(ctx context.Context, token, accountID string) (valueobject.PlanUsage, error) {
 	if accountID == "" {
 		return valueobject.PlanUsage{}, fmt.Errorf("plan usage: Codex credential has no account id")
@@ -984,11 +928,51 @@ func (s *Source) cursorToken(ctx context.Context, env map[string]string) (string
 	return "", dservice.ErrPlanUsageSignedOut
 }
 
-func (s *Source) readCursor(ctx context.Context, env map[string]string) (valueobject.PlanUsage, error) {
+// cursorRenewTimeout bounds the `cursor-agent models` run that renews an
+// expired sign-in.
+const cursorRenewTimeout = 10 * time.Second
+
+func (s *Source) readCursor(ctx context.Context, agent *aggregate.Agent) (valueobject.PlanUsage, error) {
+	env := agent.Env()
 	token, err := s.cursorToken(ctx, env)
 	if err != nil {
 		return valueobject.PlanUsage{}, err
 	}
+	usage, err := s.fetchCursor(ctx, token)
+	if err == nil || !errors.Is(err, dservice.ErrPlanUsageExpired) || agentBrand(agent.Command(), nil) != "cursor" {
+		return usage, err
+	}
+	// `cursor-agent models` renews an expired session and writes it back
+	// to the agent's own store; status and about do not, and it sends no
+	// prompt. It may exit non-zero and still have renewed, so the run's
+	// result is ignored — only the token it leaves decides. Only the
+	// cursor-agent command itself is run: an npx-style launcher is not.
+	names := make([]string, 0, len(env))
+	for k := range env {
+		names = append(names, k)
+	}
+	slices.Sort(names)
+	overlay := make([]string, 0, len(names))
+	for _, k := range names {
+		overlay = append(overlay, k+"="+env[k])
+	}
+	runCtx, cancel := context.WithTimeout(ctx, cursorRenewTimeout)
+	_, _, _ = s.opts.Run(runCtx, overlay, os.TempDir(), agent.Command(), "models")
+	cancel()
+	if ctx.Err() != nil {
+		return valueobject.PlanUsage{}, ctx.Err()
+	}
+	renewed, err := s.cursorToken(ctx, env)
+	if err != nil {
+		return valueobject.PlanUsage{}, err
+	}
+	if renewed == token {
+		return valueobject.PlanUsage{}, dservice.ErrPlanUsageExpired
+	}
+	return s.fetchCursor(ctx, renewed)
+}
+
+func (s *Source) fetchCursor(ctx context.Context, token string) (valueobject.PlanUsage, error) {
 	base := strings.TrimRight(s.opts.CursorURL, "/")
 	headers := map[string]string{
 		"Authorization": "Bearer " + token,
@@ -1063,6 +1047,125 @@ func (s *Source) readCursor(ctx context.Context, env map[string]string) (valueob
 	return usage, nil
 }
 
+// devinCredentialPath locates the Devin CLI's credentials.toml: under
+// XDG_DATA_HOME when set, %APPDATA% on Windows, and ~/.local/share
+// elsewhere (macOS included).
+func devinCredentialPath(env map[string]string) string {
+	if xdg := envValue(env, "XDG_DATA_HOME"); xdg != "" {
+		return filepath.Join(xdg, "devin", "credentials.toml")
+	}
+	if runtime.GOOS == "windows" {
+		if appData := envValue(env, "APPDATA"); appData != "" {
+			return filepath.Join(appData, "devin", "credentials.toml")
+		}
+		return ""
+	}
+	if home := homeDir(env); home != "" {
+		return filepath.Join(home, ".local", "share", "devin", "credentials.toml")
+	}
+	return ""
+}
+
+// readDevin reads Devin's plan status. The sign-in is the Windsurf API
+// key the Devin CLI keeps in credentials.toml, or WINDSURF_API_KEY in
+// the agent's environment, which wins and skips the file. The answer
+// comes from SeatManagementService/GetPlanStatus — the endpoint Devin's
+// own CLI and web app call; it is not a documented API. GetPlanStatus is
+// chosen over GetUserStatus because the latter carries account identity
+// this read does not need.
+func (s *Source) readDevin(ctx context.Context, env map[string]string) (valueobject.PlanUsage, error) {
+	token := strings.TrimSpace(envValue(env, "WINDSURF_API_KEY"))
+	server := strings.TrimRight(s.opts.DevinURL, "/")
+	if token == "" {
+		var cred struct {
+			WindsurfAPIKey string `toml:"windsurf_api_key"`
+			APIServerURL   string `toml:"api_server_url"`
+		}
+		raw, missing, err := s.readCredential(ctx, devinCredentialPath(env))
+		if err != nil {
+			return valueobject.PlanUsage{}, err
+		}
+		if missing {
+			return valueobject.PlanUsage{}, dservice.ErrPlanUsageSignedOut
+		}
+		if err := toml.Unmarshal(raw, &cred); err != nil {
+			// A TOML error can quote the file's content, so the message
+			// stays generic and the parse error is not wrapped.
+			return valueobject.PlanUsage{}, errors.New("plan usage: Devin credential could not be read")
+		}
+		token = strings.TrimSpace(cred.WindsurfAPIKey)
+		if token == "" {
+			return valueobject.PlanUsage{}, dservice.ErrPlanUsageSignedOut
+		}
+		if u := strings.TrimRight(strings.TrimSpace(cred.APIServerURL), "/"); u != "" {
+			server = u
+		}
+	}
+	u, err := url.Parse(server)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return valueobject.PlanUsage{}, errors.New("plan usage: Devin credential names a server that is not https")
+	}
+	var doc struct {
+		PlanStatus struct {
+			DailyQuotaRemainingPercent  *float64    `json:"dailyQuotaRemainingPercent"`
+			WeeklyQuotaRemainingPercent *float64    `json:"weeklyQuotaRemainingPercent"`
+			DailyQuotaResetAtUnix       stringInt64 `json:"dailyQuotaResetAtUnix"`
+			WeeklyQuotaResetAtUnix      stringInt64 `json:"weeklyQuotaResetAtUnix"`
+			PlanInfo                    struct {
+				PlanName        string `json:"planName"`
+				HideDailyQuota  bool   `json:"hideDailyQuota"`
+				HideWeeklyQuota bool   `json:"hideWeeklyQuota"`
+			} `json:"planInfo"`
+		} `json:"planStatus"`
+	}
+	// x-auth-token is not stripped on redirect the way Authorization is,
+	// so this read uses a client that never follows one.
+	noRedirect := *s.client
+	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	safe := *s
+	safe.client = &noRedirect
+	err = safe.doJSON(ctx, "Devin", http.MethodPost,
+		server+"/exa.seat_management_pb.SeatManagementService/GetPlanStatus",
+		[]byte("{}"),
+		map[string]string{
+			"Content-Type":             "application/json",
+			"Connect-Protocol-Version": "1",
+			"x-auth-token":             token,
+		}, &doc)
+	if err != nil {
+		return valueobject.PlanUsage{}, err
+	}
+	// protojson omits zero values: a missing percent with a reset means
+	// nothing remains (used 100); percent and reset both missing means
+	// the plan has no such window at all.
+	window := func(hidden bool, remaining *float64, reset int64, span time.Duration) *valueobject.UsageWindow {
+		if hidden || (remaining == nil && reset <= 0) {
+			return nil
+		}
+		used := 100.0
+		if remaining != nil {
+			used = clampPercent(100 - *remaining)
+		}
+		var resets time.Time
+		if reset > 0 {
+			resets = time.Unix(reset, 0)
+		}
+		return &valueobject.UsageWindow{UsedPercent: used, Window: span, ResetsAt: resets}
+	}
+	usage := valueobject.PlanUsage{
+		Provider: "devin",
+		Plan:     doc.PlanStatus.PlanInfo.PlanName,
+	}
+	usage.Primary = window(doc.PlanStatus.PlanInfo.HideDailyQuota,
+		doc.PlanStatus.DailyQuotaRemainingPercent, int64(doc.PlanStatus.DailyQuotaResetAtUnix), 24*time.Hour)
+	usage.Secondary = window(doc.PlanStatus.PlanInfo.HideWeeklyQuota,
+		doc.PlanStatus.WeeklyQuotaRemainingPercent, int64(doc.PlanStatus.WeeklyQuotaResetAtUnix), 7*24*time.Hour)
+	if usage.Primary == nil && usage.Secondary == nil {
+		return valueobject.PlanUsage{Provider: "devin"}, dservice.ErrPlanUsageUnsupported
+	}
+	return usage, nil
+}
+
 // antigravityUsageTimeout bounds one `agy usage --json` run; the version
 // probe shares the caller's context.
 const antigravityUsageTimeout = 25 * time.Second
@@ -1097,7 +1200,7 @@ func antigravityVersionAtLeast(version string) bool {
 // vendor credential: the unmodified CLI holds its own sign-in (ADR-0017).
 func (s *Source) readAntigravity(ctx context.Context, a *aggregate.Agent) (valueobject.PlanUsage, error) {
 	command := a.Command()
-	version, err := serviceagent.AgentVersion(ctx, s.opts.Run, command)
+	version, err := serviceagent.AgentVersion(ctx, s.opts.Run, nil, command)
 	if err != nil {
 		return valueobject.PlanUsage{}, fmt.Errorf("plan usage: Antigravity version probe: %w", err)
 	}

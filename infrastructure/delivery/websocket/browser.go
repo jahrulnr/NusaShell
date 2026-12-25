@@ -60,9 +60,9 @@ func (h *BrowserHandler) Serve(c *gin.Context) {
 	frames, drive, err := h.svc.Watch(ctx, convID)
 	if err != nil {
 		cancel()
-		p := dtransport.NewProblem(apperror.As(err).StatusCode(), "not_found", err.Error())
+		status, code, detail := dtransport.ClassifyError(err)
 		c.Header("Content-Type", "application/problem+json")
-		c.AbortWithStatusJSON(apperror.As(err).StatusCode(), p)
+		c.AbortWithStatusJSON(status, dtransport.NewProblem(status, code, detail))
 		return
 	}
 	ws, err := h.upgrader.Upgrade(c.Writer, c.Request, nil)

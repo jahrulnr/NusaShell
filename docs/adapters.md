@@ -106,6 +106,42 @@ Anthropic-compatible view — `anthropic/openai/gpt-…` ids its own
 `anthropic-version`, so asking for the catalog in a `messages` style's wire
 replaced every stored model id with one the provider cannot serve.
 
+### The catalog adapter — `core/text/catalog`
+
+`catalog` is the tolerant reader behind model import. `modelLists` names
+the lists each known host keeps its models in: OpenRouter's `models` with
+`output_modalities=all`; NanoGPT's six, in order — `models`,
+`images/models` (kind image), `embedding-models`, `rerank-models`,
+`audio-models` filtered to `audio_tts` entries that take text alone, and a
+transcription-filtered `models`; Venice's and PPQ's `models?type=all`,
+each keeping only the kinds an adapter here can run. A host outside the
+table — a lookalike hostname included — is asked for `/models` and
+nothing else, and an error in any of a host's lists fails the whole
+import, because a partial list would prune the models it missed.
+
+Every optional field of an entry decodes through an `optional` wrapper,
+so one field in a shape this reader does not know reads as undeclared
+instead of failing the list; `alias_target` takes `{"slug": …}` or a
+bare string, and an unread `pricing` stays unknown rather than free.
+Entries that are not objects, or that carry no usable id, are skipped; a
+body without a `data` array still fails.
+
+A model's kind is read in evidence order: the entry's stated type word
+(`type`, including provider dialects such as `openai/image-generations`
+or Vercel's `reranking`/`evaluation`), its declared output modalities,
+the endpoints it states (`endpoints` and `supported_endpoints` — a chat
+leg first, since it makes the model a chat model outright), the
+capability flags a host declares (Mistral's `completion_chat`,
+`audio_speech`, `audio_transcription`, `embedding` — `completion_chat`
+alone makes it a chat model), its `metadata.tags` (`image-gen`, `embed`,
+`tts`, a `chat` tag likewise making it chat), and only then the id
+guess, whose word list grows only for hosts that state nothing. Venice
+names its models in `model_spec.name` with `model_spec.maxCompletionTokens`
+as the output limit. An entry that declares no input modalities gets
+them from the same flags — Mistral's `vision`/`audio`, Kimi's
+`supports_image_in`/`supports_video_in` — and `max_context_length`
+fills the context window when no other source does.
+
 The sections below cover `completion` in depth; the other three follow the
 same structure, so only their wire-specific mechanics are described after.
 
@@ -130,7 +166,10 @@ immediately and one instance serves all providers (`completion.go`).
   or disabled tools are filtered before marshal.
 - Generation parameters are `*T` fields with `omitempty` throughout: unset
   means "provider default," and a zero is never sent. `enum.Effort` maps to
-  `reasoning_effort` only when `IsUnset()` is false. `max_tokens` is emitted
+  `reasoning_effort` only when `IsUnset()` is false. A model's
+  `reasoningSummary` rides as `reasoning: {"summary": …}` to OpenRouter
+  only, beside `reasoning_effort`, and never with effort `none`: OpenAI's
+  own chat completions has no summary field. `max_tokens` is emitted
   as `max_completion_tokens`; `top_k` is an OpenRouter extension that the
   compatible wire tolerates.
 - `prompt_cache_key` is the conversation id on every chat-completions
@@ -174,10 +213,11 @@ immediately and one instance serves all providers (`completion.go`).
 
 Headers: `Authorization: Bearer <gw.ApiKey()>`, `Content-Type: application/json`,
 plus optional `HTTP-Referer`/`X-Title` (OpenRouter attribution, fed from
-`Options.Referer`/`Options.Title`). One provider quirk is baked in: when the
-endpoint contains `opencode.ai`, the adapter sets `x-opencode-session` to the
-conversation ID. Quirks like this live here precisely so the rest of the
-system never sees them.
+`Options.Referer`/`Options.Title`). Every adapter also sends `wire.UserAgent()`:
+`NusaShell/<version> (+https://github.com/jahrulnr/NusaShell)`. One provider
+quirk is baked in: when the endpoint contains `opencode.ai`, the adapter sets
+`x-opencode-session` to the conversation ID. Quirks like this live here
+precisely so the rest of the system never sees them.
 
 ### Messages, tools, and media on the wire
 
@@ -385,8 +425,10 @@ Streaming is named SSE: text/reasoning deltas stream live,
 loop closes on it rather than waiting for server EOF), with accumulated
 `output_item.done` items as a fallback. `status: "incomplete"` +
 `max_output_tokens` maps to finish reason `length`. Effort maps to
-`reasoning.effort` with `xhigh`/`max` clamped to `high` — the wire ceiling —
-and asks for `reasoning.summary: "auto"` as well so the reasoning actually
+`reasoning.effort` exactly as chosen, `xhigh` and `max` included — which
+levels a model takes is the model's own rule, and an unsupported one comes
+back as the provider's `400` — and asks for `reasoning.summary: "auto"` as
+well so the reasoning actually
 surfaces to the user rather than running silently.
 
 **Attachments cost no upload unless they have to.** An `input_file` part on
@@ -568,8 +610,8 @@ When an agent reports that it compacted its own context (`compaction_update` wit
 |---|---|
 | `core/text/completion` | **Implemented** — the adapter above |
 | `core/text/messages`, `core/text/responses`, `core/text/generatecontent` | **Implemented** — Anthropic Messages, OpenAI Responses, and Gemini generateContent surfaces; all four styles are wired in `cmd/nusashell/wire.go` |
-| `core/image` | **Implemented** — `ImageModelService`: OpenRouter `/images` (with `input_references` for edits), OpenAI-shaped `/images/generations` and multipart `/images/edits`, Gemini `generateContent` with image output |
-| `core/speech` | **Implemented** — `SpeechModelService`: `/audio/speech` (mp3 asked; PCM answers wrapped as WAV), Gemini `generateContent` audio output (L16 → WAV) |
+| `core/image` | **Implemented** — `ImageModelService`: OpenRouter `/images` (with `input_references` for edits), OpenAI-shaped `/images/generations` and multipart `/images/edits` (Muse Image on `api.meta.ai` maps an aspect ratio to a pixel `size` of the same shape and never sends `aspect_ratio`), Venice `image/generate` (`variants`; `width` and `height`, or `resolution` and `aspect_ratio`; references are refused, because Venice edits with separate models), NanoGPT `/images` (JSON, `resolution` for a size tier or pixel size, `input_references` for edits), Z.ai `images/generations` (model, prompt, and a pixel `size` only — an aspect ratio picks the nearest recommended size; count, references, and tiers are refused), MiniMax `images/generations`/`images/edits` (a pixel `size` excludes `aspect_ratio`/`area`, a k-tier rides `area`, `aspect_ratio` fills in otherwise), Gemini `generateContent` with image output |
+| `core/speech` | **Implemented** — `SpeechModelService`: `/audio/speech` (mp3 asked; PCM answers wrapped as WAV), Mistral's variant of it (`voice_id`, JSON `audio_data` answer, no delivery or speed setting), Gemini `generateContent` audio output (L16 → WAV) |
 | `core/music` | **Implemented** — `MusicModelService`: Gemini `generateContent` with the audio response modality, and OpenAI-shaped chat completions with `modalities: ["audio","text"]` streamed and decoded through `coreaudio.DecodeChunks`; other families are refused |
 | `core/transcription` | **Implemented** — `TranscriptionModelService`: multipart `/audio/transcriptions`, Gemini `generateContent` reading audio |
 | `core/video` | **Implemented** — `VideoModelService`: submit → poll → fetch. OpenRouter-shaped JSON `/videos` (`frame_images`, `input_references`), xAI's `videos/generations` (keyed off its host), and Gemini Omni over the Interactions API with the file polled through the Files API |
@@ -620,9 +662,11 @@ backpressure the tool, and chunks are never persisted.
 | `speak` | `tool/media` | Text-to-speech on the speech role's model |
 | `generate_music` | `tool/media` | Text-to-music with optional lyrics, duration, and a reference image on the music role's model |
 | `transcribe` | `tool/media` | Speech-to-text of an audio or video file on the speech-to-text role's model; answers text |
-| `web_search` | `tool/web` (`web.go`) | Searchwire metasearch across Brave/Startpage/Wikipedia/GitHub (+ keyed sources); ranked results with partial-failure reporting |
+| `web_search` | `tool/web` (`web.go`) | Searchwire metasearch across Brave/Startpage/Wikipedia/GitHub (+ keyed sources, and opt-in Serper news/Scholar or Google Developer Knowledge/Books/Fact Check when a call names them); ranked results with partial-failure reporting |
 | `web_fetch` | `tool/web` (`web.go`) | Searchwire fetch — one URL → readable text; truncated output spilled to a `tempFile` for follow-up `read_file` |
-| `web_search_media` | `tool/web` (`web.go`) | Searchwire media search — licensed media metadata (images, audio, video) from Openverse, Wikimedia Commons, and Internet Archive plus keyed Pixabay, Pexels, and YouTube; links, thumbnails, and attribution only, no downloads |
+| `web_search_media` | `tool/web` (`web.go`) | Searchwire media search — licensed media (images, audio, video) from Openverse, Wikimedia Commons, and Internet Archive plus keyed Pixabay, Pexels, YouTube, and the opt-in Serper source; links, thumbnails, a direct file link when the source reports one, paged results, attribution; never downloads files |
+| `web_search_products` | `tool/web` (`web.go`) | Searchwire Serper shopping search — products with merchant, price, rating; offered only while Serper is enabled with a key; each call spends Serper credits |
+| `web_search_places` | `tool/web` (`web.go`) | Searchwire Serper places search — businesses with address, phone, rating, Maps link; offered only while Serper is enabled with a key; each call spends Serper credits |
 | `workspace` | `tool/workspace` | Harness-side hydration record — `ToolPermissionSystem`, pins the turn's working directory into history as a completed call |
 | `skills` | `tool/skill` | `ToolPermissionGeneral`: the full catalog is recorded as hydration at a conversation's start, after compaction, or on a workspace rebind; later changes land as `skills_changed` notices, and the agent can call it when that catalog is missing from context |
 | `read_skill` | `tool/skill` | Agent-callable full SKILL.md read by catalog name, using the turn's selected workspace |
@@ -666,13 +710,17 @@ contact rule engine treats it like the other ambient-privilege built-ins and
 fails closed.
 
 Composition embeds and atomically installs `skill-creator`,
-`nusashell`, `coding-workflow`, `playrole`, and `mcp-creator` into the
+`nusashell`, `coding-workflow`, `playrole`, `mcp-creator`, `computer-use`,
+`hatch-pet`, `morning-brief`, `quick-capture`, and `weekly-review` into the
 application-owned builtin root.
 Shipped files are refreshed from the binary on startup; user customizations
 belong in global or workspace roots. The source trees are
 `assets/skills/skill-creator/`,
 `assets/skills/nusashell/`, `assets/skills/coding-workflow/`,
-`assets/skills/playrole/`, and `assets/skills/mcp-creator/`; nested
+`assets/skills/playrole/`, `assets/skills/mcp-creator/`,
+`assets/skills/computer-use/`, `assets/skills/hatch-pet/`,
+`assets/skills/morning-brief/`, `assets/skills/quick-capture/`, and
+`assets/skills/weekly-review/`; nested
 scripts, references, templates, icons, and licenses are embedded and
 materialized with each skill.
 The command environment provides a lazy Python runtime as described below.
@@ -724,20 +772,37 @@ reference (`secret:websearch/<source>/api_key`, set from Settings → Web
 search); a literal key in the file fails validation. With no reference the
 library reads its own variable (`BRAVE_SEARCH_API_KEY`, `SERPER_API_KEY`,
 `TAVILY_API_KEY`, `GITHUB_TOKEN`, `PIXABAY_API_KEY`, `PEXELS_API_KEY`,
-`YOUTUBE_API_KEY`). Settings → Web search links each source to the provider's
+`YOUTUBE_API_KEY`, `GOOGLE_API_KEY`). `websearch.tavily.enabled` defaults
+to `auto`: Tavily joins the default search whenever a key resolves and
+`off` vetoes it even with a key. Settings → Web search links each source to
+the provider's
 page that creates or manages its key. Resolved settings are cached for two
 seconds; the app's own writes drop the cache, so an edit reaches the next
 call and an edit made with `config set` within two seconds. The searcher is
-rebuilt only when the settings that shape it change. With the switch off,
+rebuilt only when the settings that shape it change — `Schema()` and
+`Execute` share one compiled tool per settings value, so the model catalog
+reads the live Searchwire schema without rebuilding the searcher every
+time. With the switch off,
 `Schema()` answers the disabled schema, so the next step's tool list leaves
 the web tools out, and `Execute` refuses with 409. The tool masks every
 source key in its document and errors before they reach the model.
 Startpage and Wikipedia are always part of the metasearch: the library has
-no switch for them. `web_search_media` always runs the metasearch — it has
-no provider or agent path — over the media sources: `openverse`, `commons`,
-and `internetarchive` are always on with no key, while `pixabay`, `pexels`,
-and `youtube` join once the owner stores a key; the settings surface marks
-the media sources with `media: true`.
+no switch for them.
+
+An enabled Serper source with a resolved key registers more than the
+`serper` web source: the opt-in
+`serpernews`/`serperscholar` search sources, the `serper` media source
+(Google reports no licence for it — treat results accordingly), and the
+`search_products`/`search_places` tool defs. Every opt-in runs only when
+a call names it — a `sources` list on `web_search`/`web_search_media`, or
+the products/places tool itself — so ordinary searches spend no extra
+Serper credits. The Google Cloud key (`websearch.google`) is one
+credential for the opt-in `developerknowledge`, `googlebooks`, and
+`factcheck` text sources plus a YouTube fallback: YouTube with no key of
+its own (`websearch.youtube.key_ref` empty) borrows the Google key while
+`websearch.google.enabled` is on, and a dedicated YouTube key always
+wins. The Google APIs must be enabled in the key's project first —
+nothing probes them.
 
 The `web_*` tools stay one stable surface while their backend is chosen
 by the owner's policy (`websearch.backend`): `searchwire` always runs the
@@ -774,7 +839,10 @@ With `backend=acp`, `web_search` instead asks the configured agent for one
 fresh constrained session and normalizes its cited Markdown answer as
 `resultType: "grounded_answer"` with `backend: "acp"`; failure or zero
 citations falls back to searchwire with an `acp failed:` note, while
-`web_fetch` and `web_search_media` always remain searchwire.
+`web_fetch`, `web_search_media`, `web_search_products`, and
+`web_search_places` always remain searchwire — the last two are never
+registered without an enabled, keyed Serper source, so no backend can
+route them either.
 
 Every document carries a `backend` field (`omniroute`/`opencode`/`acp`/
 `searchwire`) plus a bounded `backendFallback` note when the preferred
@@ -876,10 +944,12 @@ page only points there, and `PUT /api/providers/{id}/media-options` writes
 them one model at a time. They ride every image and video request the model
 serves, and the tool schemas stay unchanged — the model cannot override them.
 A speech or speech-to-text model's defaults are different: they fill only the
-fields a call left empty (voice, delivery, speed; language, vocabulary hint),
-so a caller's own choice always wins. `application/media` checks them against
+fields a call left empty (voice, delivery, speed; language, vocabulary hint —
+Mistral speech takes only `voice`), so a caller's own choice always wins. `application/media` checks them against
 `dservice.MediaCapabilityService` (`core/mediaoption`) before the paid call:
-the service reads OpenRouter's image endpoints route, or for video the
+the service reads OpenRouter's image endpoints route or NanoGPT's
+`images/models/{id}/endpoints` — one implicit endpoint, so `aggregated` is
+false and no upstream can be pinned — or for video the
 model-level `/videos/models` passthrough list plus the text
 `/models/{id}/endpoints` tags, and caches the answer 15 minutes. An option is
 sendable only with a value type — typed by the metadata (enum, range) or by
@@ -978,7 +1048,7 @@ cap, `spill to <path> failed: <err>` when the write itself failed — cut on
 rune boundaries by `ToolCall.OutputWithMiddleTruncateWindow`; the adapter
 supplies bounded stream samples and the spill reference. One status line
 closes the result — `(exit 3, 4.4s)`, `(no output, exit 0, 0.2s)`,
-`(signal: killed, 3.2s)`, `(killed by memory limit, 1.4s)` — always with the wall time, so a 40-second run and a
+`(signal: killed, 3.2s)`, `(killed: out of memory, 1.4s)` — always with the wall time, so a 40-second run and a
 40-millisecond one read differently. A run this tool stopped says who stopped
 it instead: `(timed out after 120s — partial output above; rerun with
 exec_session if it needs longer)`, `(interrupted by user after 12.3s — partial
@@ -992,23 +1062,33 @@ referenced files.
 
 On Linux every local workload — `exec`, `exec_session`, owner shells, agent
 terminals, and locally launched agent processes — starts inside a transient
-systemd `--user` scope carrying a cgroup v2 memory limit
-(`infrastructure/service/workload` over `infrastructure/system`'s scope
-verbs). `terminal.memory.per_job_max` caps one workload with swap disabled,
-so an over-budget run is killed by the kernel OOM killer instead of
-thrashing; left out (or `0`) the cap is automatic — 80% of host RAM.
-`terminal.memory.max_workloads` (default `10`) is how many local workloads
-may be live at once: a launch past it is refused with
-`workload budget exhausted`, naming the live count, the limit and the
-per-job cap. A kill is confirmed only by the scope's `memory.events` oom counters —
-never inferred from the bare signal — and the status line then reads
-`(killed by memory limit, …)`; ordinary exit, timeout, interrupt, and launch
+systemd `--user` scope (`infrastructure/service/workload` over
+`infrastructure/system`'s scope verbs). There is no limit on how many may run
+at once. The kernel bounds what they use together:
+
+- `terminal.memory.max` caps the memory of all workloads of one NusaShell
+  instance; left out (or `0`) it is automatic — 80% of host RAM. The cap sits
+  on a slice named after the instance's data directory, so a second server on
+  the same machine has its own.
+- Past the cap the kernel ends the process using the most. An `exec`, an
+  `exec_session`, and an agent terminal end as a whole. An agent process and
+  an owner shell keep running and lose only the process that ran away; the
+  server logs a warning.
+- If the whole machine runs out first, workloads are chosen before the
+  server: they start with its `oom_score_adj` plus 100.
+- A live workload cannot swap, so a runaway ends quickly instead of slowing
+  the machine down. Files it leaves in a RAM-backed `/tmp` still count toward
+  the cap, but can be swapped out once the command has finished.
+
+A kill is confirmed by the workload's `memory.events` counters, never inferred
+from the bare signal — and the status line then reads
+`(killed: out of memory, …)`; ordinary exit, timeout, interrupt, and launch
 failure keep their own markers. When the host cannot create scopes the
 supervisor reports mode `unavailable` and local launches are refused with the
 probe's cause rather than running unprotected. The boundary never contains
 the server itself and never needs root.
 
-These scopes share the top-level user slice `nusashellworkloads.slice`,
+All instances share the top-level user slice `nusashellworkloads.slice`,
 separate from the server service. If the slice has no CPU quota, NusaShell
 sets a runtime systemd quota equal to half the logical CPUs visible at
 startup (for example, `600%` for twelve CPUs). An existing finite quota is
@@ -1017,11 +1097,12 @@ manager needs both CPU and memory controllers.
 
 On Windows, local commands, pipe-based sessions and locally launched agents
 use nested Job Objects. One parent job caps their combined CPU at half the
-available capacity; each child job uses the per-job memory cap —
-`terminal.memory.per_job_max`, or automatic (80% of physical memory) when
-left out — and rejects allocations beyond its commit budget. When a leader exits, its
-remaining descendants are terminated; this is not reported as a Linux OOM
-kill. A host that refuses Job Objects does not launch these workloads
+available capacity and their combined memory at `terminal.memory.max`, or
+automatic (80% of physical memory) when left out. Past the memory cap Windows
+refuses the next allocation instead of ending a process, so the program that
+asked for it fails with its own error, and that is not reported as an
+out-of-memory kill. When a leader exits, its remaining descendants are
+terminated. A host that refuses Job Objects does not launch these workloads
 unprotected. Windows PTY support and macOS workload isolation remain
 unavailable.
 

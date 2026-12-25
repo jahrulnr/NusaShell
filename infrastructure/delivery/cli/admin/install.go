@@ -20,7 +20,7 @@ import (
 
 const serveAdminUsage = `Usage: ` + CLIName + ` serve [--port N]
        ` + CLIName + ` serve install [--no-service] [--linger] [--no-migrate]
-       ` + CLIName + ` serve start|stop|status
+       ` + CLIName + ` serve start|stop|status|shortcut
 
 The serve family owns the WebUI: run it in the foreground, install it
 for the current user, and manage the host service.
@@ -30,6 +30,10 @@ registers the WebUI service with the host manager — the service runs
 this same binary with "serve" and starts at login. Re-running install
 updates the binary and restarts a running service onto it; install and
 update are one command. ` + CLIName + ` uninstall reverses both.
+
+shortcut sets this user's NusaShell launcher entry: with NusaShell
+Desktop installed it removes the WebUI entry so the menu opens Desktop;
+otherwise it writes the WebUI entry. install does the same.
 
 Flags (install):
   --no-service   copy the CLI only
@@ -47,7 +51,7 @@ Removes the WebUI service registration and the copied binary at
 // as --port stay with the foreground server.
 func IsServeAdmin(arg string) bool {
 	switch arg {
-	case "install", "start", "stop", "status":
+	case "install", "start", "stop", "status", "shortcut":
 		return true
 	default:
 		return false
@@ -119,7 +123,7 @@ func serveInstall(args []string, stdin *os.File, stdout, stderr io.Writer, svc s
 	if !dirOnPath(filepath.Dir(bin)) {
 		fmt.Fprintf(stderr, "%s: %s is not on PATH\n%s\n", CLIName, filepath.Dir(bin), pathAdvice(filepath.Dir(bin)))
 	}
-	if err := installShortcut(localWebURL(configPath)); err != nil {
+	if err := syncShortcut(localWebURL(configPath)); err != nil {
 		fmt.Fprintf(stderr, "%s: %s\n", CLIName, err)
 	}
 	// The migration offer runs before any service registration: the
@@ -200,7 +204,7 @@ func Uninstall(args []string, stdout, stderr io.Writer, svc system.Service) int 
 	return code
 }
 
-// ServeAdmin handles `nusashell serve install|start|stop|status`.
+// ServeAdmin handles `nusashell serve install|start|stop|status|shortcut`.
 func ServeAdmin(args []string, stdin *os.File, stdout, stderr io.Writer, svc system.Service) int {
 	if len(args) == 0 {
 		fmt.Fprint(stderr, serveAdminUsage)
@@ -218,11 +222,32 @@ func ServeAdmin(args []string, stdin *os.File, stdout, stderr io.Writer, svc sys
 			return 2
 		}
 		return serveControl(args[0], stdout, stderr, svc)
+	case "shortcut":
+		if len(args) != 1 {
+			fmt.Fprint(stderr, serveAdminUsage)
+			return 2
+		}
+		return serveShortcut(stderr)
 	default:
 		fmt.Fprintf(stderr, "%s: unknown serve command %q\n", CLIName, args[0])
 		fmt.Fprint(stderr, serveAdminUsage)
 		return 2
 	}
+}
+
+// serveShortcut re-syncs this user's launcher entry — run after
+// NusaShell Desktop comes or goes so the menu opens the right one.
+func serveShortcut(stderr io.Writer) int {
+	configPath, err := userConfigPath()
+	if err != nil {
+		fmt.Fprintln(stderr, CLIName+":", err)
+		return 1
+	}
+	if err := syncShortcut(localWebURL(configPath)); err != nil {
+		fmt.Fprintf(stderr, "%s: %s\n", CLIName, err)
+		return 1
+	}
+	return 0
 }
 
 func serveControl(action string, stdout, stderr io.Writer, svc system.Service) int {
@@ -388,6 +413,15 @@ func desktopEntry(url string) string {
 // Windows — the .url form Windows opens with the default browser.
 func internetShortcut(url string) string {
 	return "[InternetShortcut]\r\nURL=" + url + "\r\n"
+}
+
+// syncShortcut writes the WebUI launcher entry, or removes it when
+// NusaShell Desktop is installed so the menu's NusaShell opens Desktop.
+func syncShortcut(url string) error {
+	if desktopInstalled() {
+		return removeShortcut()
+	}
+	return installShortcut(url)
 }
 
 // installBinary copies the running executable to dest. The same file

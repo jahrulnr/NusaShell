@@ -332,6 +332,7 @@ type importStateInput struct {
 	Workspace        string               `json:"workspace"`
 	Environment      string               `json:"environment"`
 	Pinned           bool                 `json:"pinned"`
+	Sandboxed        bool                 `json:"sandboxed"`
 	CreatedAt        time.Time            `json:"createdAt"`
 	UpdatedAt        time.Time            `json:"updatedAt"`
 	Usage            importStateUsage     `json:"usage"`
@@ -383,6 +384,7 @@ func importStateDigest(comp importComputation) string {
 		ProviderID: doc.ProviderID, ModelID: doc.ModelID,
 		Runtime: doc.Runtime.String(), Workspace: doc.Workspace,
 		Environment: doc.Environment.String(), Pinned: doc.Pinned,
+		Sandboxed: doc.Sandboxed,
 		CreatedAt: doc.CreatedAt, UpdatedAt: doc.UpdatedAt,
 		Usage: importStateUsage{
 			Input: u.InputTokens(), CacheRead: u.CacheReadTokens(),
@@ -452,7 +454,7 @@ func (app *ConversationApp) importPreview(comp importComputation) ImportPreview 
 	prev.Busy = comp.plan.EphemeralWorker || app.importAdmissionBusy(ids...)
 	if prev.WillOverwrite {
 		prev.Warnings = append(prev.Warnings,
-			"overwrite replaces the existing room: its picks and their screenshots, recordings, saved thread view, and media descriptions are removed and nothing merges; uploads not linked to picks remain")
+			"overwrite replaces the existing room: its picks and their screenshots, saved thread view, and media descriptions are removed and nothing merges; uploads not linked to picks remain")
 		if comp.plan.Sidekick != nil {
 			prev.Warnings = append(prev.Warnings,
 				"the attached sidekick room "+comp.plan.Sidekick.ID+" is deleted with the overwrite")
@@ -721,7 +723,8 @@ func importRoomFromDocument(doc ImportDocument) drepo.ImportedRoom {
 		AgentID: doc.AgentID, ProjectID: doc.ProjectID, Workspace: doc.Workspace,
 		ProviderID: doc.ProviderID, ModelID: doc.ModelID,
 		Environment: doc.Environment.String(), Pinned: doc.Pinned,
-		Studio: doc.Studio, StudioOptions: doc.StudioOptions, StudioParams: doc.StudioParams,
+		Sandboxed: doc.Sandboxed,
+		Studio:    doc.Studio, StudioOptions: doc.StudioOptions, StudioParams: doc.StudioParams,
 		Routing: doc.Routing,
 		Usage: drepo.ImportedUsage{
 			InputTokens: u.InputTokens(), CacheReadTokens: u.CacheReadTokens(),

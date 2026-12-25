@@ -156,6 +156,7 @@ func importConversationMeta(conv conversationDTO, exportedAt time.Time) (appconv
 		Workspace:  conv.Workspace,
 		Pinned:     conv.Pinned,
 		Routing:    conv.Routing,
+		Sandboxed:  conv.Sandboxed,
 		CreatedAt:  conv.CreatedAt,
 		UpdatedAt:  conv.UpdatedAt,
 	}
@@ -210,6 +211,12 @@ func importConversationMeta(conv conversationDTO, exportedAt time.Time) (appconv
 		return appconversation.ImportDocument{}, fmt.Errorf("import document: conversation.studio cannot accompany runtime %q", conv.Runtime)
 	}
 	doc.Runtime = conv.Runtime
+	// A sandboxed room keeps its runtime, project, and confinement (#395):
+	// the mark without the project it confines to, or beside a runtime the
+	// sandbox does not cover, is a document no room can honor.
+	if conv.Sandboxed && (conv.Runtime != enum.RuntimeHarness || doc.ProjectID == "") {
+		return appconversation.ImportDocument{}, errors.New("import document: conversation.sandboxed requires runtime \"harness\" and a projectId")
+	}
 	usage, err := valueobject.NewUsage(conv.Usage.InputTokens, conv.Usage.CacheReadTokens, conv.Usage.CacheWriteTokens, conv.Usage.OutputTokens)
 	if err != nil {
 		return appconversation.ImportDocument{}, fmt.Errorf("import document: conversation.usage: %w", err)
@@ -297,6 +304,12 @@ func importMessage(dto messageDTO) (entity.Message, error) {
 		}
 		m.SetInterruptCause(ic)
 	}
+	if dto.Author != nil {
+		m.SetAuthor(valueobject.Author{AgentID: dto.Author.AgentID, ProviderID: dto.Author.ProviderID, ModelID: dto.Author.ModelID})
+	}
+	if dto.TurnStats != nil {
+		m.SetTurnStats(valueobject.TurnStats{DurationMS: dto.TurnStats.DurationMS, AnswerTokens: dto.TurnStats.AnswerTokens})
+	}
 	if len(dto.Parts) > 0 {
 		parts, err := importParts(dto.Parts)
 		if err != nil {
@@ -365,11 +378,6 @@ func importMessage(dto messageDTO) (entity.Message, error) {
 			anns = append(anns, valueobject.Annotation{Marker: a.Marker, Comment: a.Comment, Screenshot: a.Screenshot, Descriptor: a.Descriptor})
 		}
 		m.SetAnnotations(anns)
-	}
-	if dto.Recording != nil {
-		// The export carries id and status only; the model-facing summary
-		// is not part of the wire shape.
-		m.SetRecording(&valueobject.RecordingRef{ID: dto.Recording.ID, Status: dto.Recording.Status})
 	}
 	return m, nil
 }

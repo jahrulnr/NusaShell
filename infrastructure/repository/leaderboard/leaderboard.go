@@ -88,10 +88,11 @@ func (s *Store) Save(ctx context.Context, snap valueobject.SourceSnapshot) error
 		_ = os.Remove(tmp.Name())
 		return werr
 	}
-	dir, err := os.Open(filepath.Dir(s.path))
-	if err != nil {
-		return err
+	// The cache is already in place. Syncing its folder only hardens the
+	// rename, and Windows cannot sync a folder at all.
+	if dir, err := os.Open(filepath.Dir(s.path)); err == nil {
+		_ = dir.Sync()
+		_ = dir.Close()
 	}
-	defer dir.Close()
-	return dir.Sync()
+	return nil
 }

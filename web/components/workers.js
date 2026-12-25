@@ -90,7 +90,7 @@ function WorkerDetail({ room: wr, row, onBack }) {
   const failed = info.lifecycle === 'failed' && !watching(wr);
   const title = wr.info?.title || row?.title || 'Untitled thread';
   return html`<div class="flex-1 min-h-0 flex min-w-0 flex-col">
-    <div class="flex items-center gap-1 h-12 px-2 border-b border-line shrink-0">
+    <div class="flex items-center gap-1 h-12 px-2 border-b border-line shrink-0 window-drag">
       <${IconButton} icon="chevronLeft" label="Back to workers" onClick=${onBack} />
       <div class="flex-1 min-w-0">
         <div class="truncate text-[13px] leading-5">${title}</div>

@@ -493,9 +493,10 @@ func (a *App) archive(ctx context.Context, jobID string, req Request, units []dr
 }
 
 // failJob records the failure when this job still owns the slot. The
-// job's working dir is not its concern — run's deferred cleanup removes
-// it on every exit that did not publish a ready archive. The password
-// never reaches the error text — Seal's errors are I/O only.
+// working dir is removed before the terminal state is visible, so a
+// reader that sees failed or canceled never finds a partial archive on
+// disk. The password never reaches the error text — Seal's errors are
+// I/O only.
 func (a *App) failJob(jobID string, err error) {
 	a.mu.Lock()
 	owner := a.job.ID == jobID && a.job.State == StateRunning
@@ -508,6 +509,7 @@ func (a *App) failJob(jobID string, err error) {
 		}
 		a.job.State = state
 		a.job.Error = err.Error()
+		_ = os.RemoveAll(a.dir)
 		a.dir, a.file = "", ""
 	}
 	a.mu.Unlock()
@@ -516,7 +518,8 @@ func (a *App) failJob(jobID string, err error) {
 }
 
 // dropJob removes the job's dir and returns the state to idle — the
-// shared tail of Discard, expiry, and a completed download.
+// shared tail of Discard and expiry. The dir goes first, under the lock,
+// so an idle reading never races the delete.
 func (a *App) dropJob(jobID string) {
 	a.mu.Lock()
 	if a.job.ID != jobID {
@@ -530,14 +533,12 @@ func (a *App) dropJob(jobID string) {
 	}
 	cancel := a.cancel
 	a.cancel = nil
+	_ = os.RemoveAll(dir)
 	a.dir, a.file = "", ""
 	a.job = Progress{State: StateIdle}
 	a.mu.Unlock()
 	if cancel != nil {
 		cancel()
-	}
-	if dir != "" {
-		_ = os.RemoveAll(dir)
 	}
 }
 
@@ -555,12 +556,10 @@ func (a *App) finishDownload(jobID, dir string) {
 		a.timer = nil
 	}
 	a.cancel = nil
+	_ = os.RemoveAll(dir)
 	a.dir, a.file = "", ""
 	a.job = Progress{State: StateIdle}
 	a.mu.Unlock()
-	if dir != "" {
-		_ = os.RemoveAll(dir)
-	}
 }
 
 // armExpiry schedules the ready archive's discard at ExpiresAt. A job

@@ -26,7 +26,7 @@ globalThis.addEventListener = (type, fn) => {
   listeners.get(type).add(fn);
 };
 globalThis.removeEventListener = (type, fn) => listeners.get(type)?.delete(fn);
-const fire = (type) => { for (const fn of listeners.get(type) || []) fn({ type }); };
+const fire = (type, extra) => { for (const fn of listeners.get(type) || []) fn({ type, ...extra }); };
 // fireEvent drives window/document listeners a test owns — visibilitychange
 // for the queue poll, where the harness alone decides when the tab hides.
 export const fireEvent = fire;

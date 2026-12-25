@@ -2,13 +2,19 @@ package appgit
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	appconversation "github.com/jahrulnr/nusashell/application/conversation"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	gitlocal "github.com/jahrulnr/nusashell/infrastructure/service/git"
 )
@@ -406,7 +412,7 @@ func TestCommitMessagePayloadProof(t *testing.T) {
 		{1_000_000, "/tmp/commit-msg-payload-1m.txt"},
 	} {
 		text := &fakeText{answer: "proof", window: tc.window}
-		app := New(Options{Git: gitlocal.Local{}, Places: &fakePlaces{roots: []string{root}}, Text: text})
+		app := New(Options{Git: gitlocal.Local{}, Places: &fakePlaces{roots: []string{root}}, Text: text, Projects: &fakeProjects{}})
 		if _, err := app.Message(context.Background(), thread, root); err != nil {
 			t.Fatalf("window %d: %v", tc.window, err)
 		}
@@ -415,4 +421,49 @@ func TestCommitMessagePayloadProof(t *testing.T) {
 		}
 		t.Logf("%s: window=%d payload=%d bytes", tc.out, tc.window, len(text.user))
 	}
+}
+
+// A staged diff names whose words it carries, so the local-models-only gate
+// can refuse a cloud model for them and admit every other repository.
+func TestMessageDeclaresWhoseContentTheDiffCarries(t *testing.T) {
+	project := func(id, dir string) aggregate.Project {
+		t.Helper()
+		p, err := aggregate.NewProject(id, id, []string{dir}, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return *p
+	}
+	inside := project("p_inside", filepath.Join(folder, "docs"))
+	elsewhere := project("p_elsewhere", folder+"-other")
+
+	for _, tc := range []struct {
+		name  string
+		place appconversation.Place
+		list  []aggregate.Project
+		want  []string
+	}{
+		{"no project holds the repository", appconversation.Place{Workspace: folder}, []aggregate.Project{elsewhere}, nil},
+		{"a project folder inside the repository", appconversation.Place{Workspace: folder}, []aggregate.Project{elsewhere, inside}, []string{inside.ID()}},
+		{"a thread of no project on that folder", thread, []aggregate.Project{inside}, []string{inside.ID()}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig()
+			r.git.stagedOut, r.text.answer, r.projects.list = "diff --git a/a b/a\n", "Add a", tc.list
+			if _, err := r.app.Message(context.Background(), tc.place, folder); err != nil {
+				t.Fatal(err)
+			}
+			if !r.text.declared || !slices.Equal(r.text.content, tc.want) {
+				t.Fatalf("declared %v %q, want %q", r.text.declared, r.text.content, tc.want)
+			}
+		})
+	}
+
+	t.Run("an unreadable project list sends nothing", func(t *testing.T) {
+		r := newRig()
+		r.git.stagedOut, r.projects.err = "diff --git a/a b/a\n", errors.New("disk")
+		if _, err := r.app.Message(context.Background(), thread, folder); err == nil || r.text.calls != 0 {
+			t.Fatalf("err = %v, model calls = %d", err, r.text.calls)
+		}
+	})
 }

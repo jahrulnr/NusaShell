@@ -23,7 +23,7 @@ func Board(app *appboard.App, readFile func(ctx context.Context, self, spec stri
 		}
 		return map[string]any{"type": "array", "items": items, "description": desc}
 	}
-	ref := str(`Ticket ref: "#12", "12", or the ticket id`)
+	ref := str(`Ticket to act on: its number ("#12" or "12") or its id ("tk_…") — either works`)
 	assignee := str(`"me", "owner", "none", "@label", or a thread id`)
 	assigneeWrite := str(`"me", "owner", "none", "@label", a thread id, or "new" — "new" is not a stored assignee: it spawns a new project room on this thread's runtime and assigns the ticket to that room's label`)
 	return Catalog{

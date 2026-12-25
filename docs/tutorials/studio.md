@@ -4,19 +4,21 @@ A studio room calls a media model directly: you describe what you want, and the 
 
 ## Start a studio room
 
-On the new-thread screen, pick **Image**, **Video**, **Speech**, or **Music** in the control above the composer. **Agent** is the ordinary conversation runtime. The question over the composer changes with the mode: *What should we draw?*, *What should we film?*, *What should it say?*, or *What should it sound like?*
+On the new-thread screen, pick **Studio** in the control above the thread — **Agent** is the ordinary conversation runtime — then pick the creation task: **Image**, **Video**, **Speech**, or **Music**. Each task card names the model that would serve it right now, so the choice never promises a generation no configured model can run. The question over the composer changes with the task: *What should we draw?*, *What should we film?*, *What should it say?*, or *What should it sound like?*
 
-![A new image thread: the mode control, the model chip, the generation chip, and the output folder](../assets/webui/studio-image-home.png)
+A task whose card reads **No model** has no usable model yet. You can still choose it — the screen says what is missing and links to **Settings → Models**, where configuring one makes the task live — but the composer cannot send. The task and model choice survives switching back and forth between Agent and Studio, and so does the draft.
+
+![A new studio thread: the Agent/Studio control, the four task cards naming their models, and the composer with its generation chip](../assets/webui/studio-image-home.png)
 
 The persona chips show in Agent mode only; a studio room has no persona to apply. Once the first message is sent, the room keeps its kind — an image room stays an image room.
 
 ## Pick a model
 
-The model chip lists only models of the room's kind — image models in an image room, and so on — including media models that are not listed for chat. If the list is empty, add one first: see [connect a model](connect-a-model.md) and **Settings → Models**, where a model's type decides which rooms it appears in.
+The task card names the model the task would use — the room's own pick once one is set, else the configured role or the first catalog model that fits. To change it, open the generation chip in the composer and use the panel's **Model** section: it lists only models that serve the room's kind — image models in an image room, and so on — including media models that are not listed for chat. If the list is empty, add one first: see [connect a model](connect-a-model.md) and **Settings → Models**, where a model's type decides which rooms it appears in. Switching the model updates the task card, the accepted references, and the panel's controls at once. To generate one file from a terminal or script without a studio room, use `nusashell create` — see the [CLI guide](../cli-guide.md#media-and-utility-calls-describe-embedding-rerank-create).
 
 ## Set the generation
 
-Beside the model chip, the **generation chip** summarizes what the next request carries; select it to open the panel. The summary reads *Default* until something is set.
+The **generation chip** in the composer names the model and summarizes what the next request carries; select it to open the panel. The summary reads *Default* until something is set.
 
 ![The generation panel for an image model: request parameters above, capability-checked model options below](../assets/webui/studio-generation.png)
 
@@ -38,7 +40,7 @@ What the paperclip accepts depends on the kind and the model:
 
 ## Choose the output folder
 
-Generated files land in the room's working folder. A room without one uses `<NusaBoss workspace>/image`, `video`, `music`, or `audio` after its kind — speech lands in `audio`. The **Output** chip beside the generation chip picks another folder; its tooltip names the default while none is chosen.
+Generated files land in the room's working folder. A room without one uses `<NusaBoss workspace>/image`, `video`, `music`, or `audio` after its kind — speech lands in `audio`. The **Output** tab of the generation chip's panel picks another folder; the chip's tooltip names the default while none is chosen.
 
 ## Read the result
 

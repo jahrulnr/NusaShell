@@ -2,11 +2,13 @@ package appconversation
 
 import (
 	"context"
+	"errors"
 	"io"
 	"io/fs"
 	"path/filepath"
 	"regexp"
 
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
@@ -41,6 +43,9 @@ func (app *ConversationApp) OpenFile(ctx context.Context, p Place, path string) 
 		}
 	}
 	if err != nil {
+		if errors.Is(err, drepo.ErrLiveDatabase) {
+			return nil, nil, "", apperror.NewCoded(409, "live_database_file", drepo.ErrLiveDatabase.Error(), err)
+		}
 		return nil, nil, "", apperror.New(404, "the file is missing, unreadable, or not a regular file", err)
 	}
 	return rc, info, path, nil

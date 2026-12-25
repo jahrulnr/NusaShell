@@ -40,6 +40,18 @@ the WebSocket upgrade — see [WebUI API contract](./api/contract.md).
 when a NusaShell already holds the port, it just opens that server's URL
 instead of failing on the bind.
 
+The Desktop app's native browser registers with this Core as a lease:
+while Desktop is open it `PUT`s its private bridge every 5 s to
+`/api/desktop/browser-bridge` (and `DELETE`s on quit), and every room's
+browser tools — Web UI, the desktop window, channels, automations — use
+Desktop's Chromium tabs instead of chromedp. The lease lives 15 s after
+the last PUT; a Core restart drops it and Desktop re-registers on its
+next tick. The credential is `desktop-bridge.key` in the Core's data
+directory (`$XDG_DATA_HOME/nusashell/`, else `~/.local/share/nusashell/`;
+Windows uses `LOCALAPPDATA` like `serve install`), mode `0600`, created
+at startup when absent — never logged. See
+[Desktop native browser](./api/contract.md#desktop-native-browser).
+
 ### Logging in
 
 `server.auth` decides when the WebUI asks for the owner password:
@@ -80,7 +92,7 @@ Running from source without building also works:
 go run ./cmd/nusashell
 ```
 
-Prebuilt Linux and Windows binaries (amd64 and arm64) come from each GitHub
+Prebuilt Linux, Windows, and macOS binaries (amd64 and arm64) come from each GitHub
 release. The installer downloads the latest one, verifies it against
 `SHA256SUMS`, and runs `nusashell serve install` with any arguments it was
 given:
@@ -95,11 +107,36 @@ irm https://raw.githubusercontent.com/jahrulnr/NusaShell/master/scripts/install.
 powershell -ExecutionPolicy Bypass -File install.ps1 -NoService
 ```
 
+> **Known limitation — macOS is untested.** The release binaries, `scripts/install.sh` (including the NusaShell Desktop offer), the launchd LaunchAgent, and in-app update of Core and Desktop for macOS are built and unit-tested on Linux only. No maintainer has run them on a Mac.
+
+On Linux amd64, Windows x64, and macOS with a graphical session, the
+installers offer **NusaShell Desktop** after Core: on Linux from the signed
+NusaShell APT repository (`sudo apt update && sudo apt upgrade` keeps it
+current), on Windows x64 the newest `desktop-v*` release's NSIS `.exe`
+(per-user, no elevation), on macOS (a login session, where `launchctl
+managername` answers `Aqua`) the newest release's
+`NusaShell-Desktop-<version>-mac-<arm64|x64>.zip`, unpacked into
+`~/Applications/NusaShell.app`. Downloads are checksum-verified before
+install. The macOS app is ad-hoc signed, not notarized: installed through
+`install.sh` or updated from About it opens normally, but a `.dmg`
+downloaded with a browser is quarantined, so macOS asks you to allow it
+once in System Settings → Privacy & Security → Open Anyway. The prompt
+defaults to yes on Enter; `n` installs Core only, and headless or
+non-interactive runs install Core without waiting for input.
+`scripts/install.sh` takes `--desktop` to force the Desktop install and
+fails with a clear error when the machine cannot take it, and
+`--no-desktop` to skip the offer; `scripts/install.ps1` takes the
+equivalent `-Desktop` and `-NoDesktop` switches. The installers consume
+these flags — they are never forwarded to `serve install`. Because
+`irm | iex` cannot pass parameters, the PowerShell automation form is
+`& ([scriptblock]::Create((irm https://raw.githubusercontent.com/jahrulnr/NusaShell/master/scripts/install.ps1))) -Desktop`.
+
 Install that same binary for the current user. `nusashell serve install`
-copies it to `~/.local/bin/nusashell` on Linux and to
+copies it to `~/.local/bin/nusashell` on Linux and macOS and to
 `%LOCALAPPDATA%\NusaShell\bin\nusashell.exe` on Windows, then registers a
 WebUI service with the host's service manager — a systemd user unit where
-systemd is available, a logon Task Scheduler task on Windows. The CLI and
+systemd is available, a launchd LaunchAgent on macOS, a logon Task
+Scheduler task on Windows. The CLI and
 the WebUI are one executable: the service is the binary launched with
 `serve`, and it starts at login. On Windows the install also copies
 `nusashellw.exe` beside the CLI, a small GUI-subsystem launcher, and the
@@ -132,11 +169,13 @@ make install                            # build, install CLI, start WebUI at log
 
 `~/.local/bin` is already on `PATH` for a login shell once the directory
 exists. If the current shell does not see it, install prints the line to add
-(`export` on Linux, PowerShell on Windows). It does not edit shell startup
+(`export` on Linux and macOS, PowerShell on Windows). It does not edit shell startup
 files.
 
 `nusashell serve start`, `stop`, and `status` manage that service through the
-same manager port, and `nusashell uninstall` removes it along with the binary.
+same manager port, `nusashell serve shortcut` re-syncs the menu launcher
+entry described below, and `nusashell uninstall` removes the service and
+the binary.
 Before `start` (and during `install`) the CLI applies the owner-password
 policy the service's config requires: when login is needed and no password
 exists it generates one and prints it once on stdout with the reset hint —
@@ -148,8 +187,8 @@ to. `status` only reports whether the stored password was generated; it
 reads an existing database without creating, migrating, or writing it,
 and mints nothing.
 `--linger` on `serve install` asks the manager to keep the WebUI running
-after logout — on systemd that is `loginctl enable-linger`; Task Scheduler has
-no equivalent. Without it, the service starts at login and stops when the
+after logout — on systemd that is `loginctl enable-linger`; Task Scheduler
+and launchd have no equivalent. Without it, the service starts at login and stops when the
 session ends. Config and data directories are left in place by uninstall.
 
 The install also writes a per-user menu entry: a
@@ -159,6 +198,14 @@ icon under `~/.local/share/icons/hicolor/256x256/apps/`) and a
 Windows. `uninstall` removes both. There is no system-wide unit. The listener
 stays on loopback; open the URL install prints, or use `serve --open`.
 
+When NusaShell Desktop is installed the `NusaShell` launcher entry opens
+Desktop instead of the WebUI — `serve install` and `serve shortcut` write
+the WebUI entry only while Desktop is absent, and removing Desktop leaves
+the menu without a WebUI entry until `nusashell serve shortcut` writes it
+back. On Linux, remove Desktop with `sudo apt remove nusashell-desktop`,
+`sudo rm /etc/apt/sources.list.d/nusashell.list /usr/share/keyrings/nusashell.gpg`,
+then `nusashell serve shortcut`.
+
 On Windows the service is a hidden Task Scheduler logon task:
 
 ```powershell
@@ -166,6 +213,18 @@ schtasks /Run /TN nusashell     # start now
 schtasks /End /TN nusashell     # stop
 nusashell serve status          # Task Scheduler state
 ```
+
+On macOS the service is a per-user launchd LaunchAgent:
+
+- Label `ai.nusashell.agent`; the registration is the plist
+  `~/Library/LaunchAgents/ai.nusashell.agent.plist`.
+- The managed process's stdout and stderr append to
+  `~/Library/Logs/NusaShell/nusashell.log`.
+- `RunAtLoad` starts the service at login, and `KeepAlive` restarts it
+  after a non-zero exit.
+- There is no linger equivalent: `serve install --linger` prints
+  `nusashell: the launchd cannot keep the service running after logout;
+  --linger skipped`.
 
 Two soft dependencies are worth knowing about:
 
@@ -204,14 +263,19 @@ The restart depends on how the WebUI runs:
 - Under a service manager (`nusashell serve install`), the manager restarts the
   unit.
 - In a foreground `nusashell serve`, the process replaces itself with the new
-  binary, which cuts off any turn still streaming.
+  binary, which cuts off any turn still streaming. Output already published
+  to the client is durable through the room's stream journal and is recovered
+  as interrupted history on the next boot; whether the turn continues is the
+  ordinary restart/auto-continue decision.
+
+**NusaShell Desktop** has its own section in About on Windows and macOS. It compares the installed Desktop with the newest `desktop-vX.Y.Z` release. **Install & reopen** downloads the release file for this machine and checks it against that release's `SHA256SUMS`. On Windows it runs `NusaShell-Desktop-<version>-win-x64.exe` silently; on macOS it unpacks `NusaShell-Desktop-<version>-mac-<arm64|x64>.zip`, quits Desktop, and swaps `~/Applications/NusaShell.app`. Either way the Desktop window closes and reopens on the new version, and Core keeps running. On Linux, Desktop comes from the NusaShell APT repository, so `sudo apt update && sudo apt upgrade` updates it.
 
 There is no rollback. If the new binary does not start, install the previous
 release's binary from its GitHub release page with `nusashell serve install`.
-In-app install is available for Linux and Windows release builds (the Windows
-build downloads `nusashell-windows-<arch>.exe` and restarts the logon task);
-a macOS build keeps the check but shows the PowerShell or shell install
-command to run in a terminal. **Skip this version** hides the notice for that
+In-app install is available for Linux, Windows, and macOS release builds
+(the Windows build downloads `nusashell-windows-<arch>.exe` and restarts
+the logon task; the macOS build downloads `nusashell-darwin-<arch>` and
+restarts the LaunchAgent). **Skip this version** hides the notice for that
 release only, and About can show it again.
 
 ## Where things live
@@ -332,13 +396,13 @@ Surfaces (dependencies pull each other in automatically):
 | `automations`, `automation-runs` | definitions with the next run recalculated, terminal run history |
 | `approval-rules` | only rules that map exactly; anything broader is reported, never widened |
 | `channel-links`, `channel-history` | chat links and the searchable WhatsApp message index |
-| `browser-history`, `browser-logins`, `browser-recordings` | exact visit rows, saved logins (passwords re-sealed), recording directories |
+| `browser-history`, `browser-logins` | exact visit rows, saved logins (passwords re-sealed) |
 
 `whatsapp-device` is not migrated: transferring a linked-device identity is
 not supported yet (the surface stays refused by policy), so re-pair the device
 after migrating.
-Sessions, pending approvals, ACP session handles, browser profiles, and
-generated caches are excluded by design — log in again and re-approve.
+Sessions, pending approvals, ACP session handles, browser profiles, browser
+recordings, and generated caches are excluded by design — log in again and re-approve.
 
 Control files land in `<storage>/migrations/nusamation/`: `receipt.json`,
 `id-map.json`, `ledger.jsonl`, and immutable `revisions/`. Keep them; a
@@ -351,8 +415,9 @@ Notes that matter in practice:
 
 - A source with `nusamation.db-wal` or `-shm` is refused (`SOURCE_SNAPSHOT_NOT_CLEAN`):
   stop NusaMation first.
-- Imported recordings keep their original timestamps, so NusaShell's normal
-  seven-day recording retention may sweep old ones at the next start.
+- An import that an earlier release started with the `browser-recordings`
+  surface cannot be resumed or checked with `--verify` here
+  (`MIGRATION_SELECTION_CONFLICT`): finish it with the release that started it.
 - Telegram and channel credentials are re-sealed into the target secret store;
   nothing is printed, and the CLI and control files never contain a secret
   value.
@@ -391,8 +456,10 @@ provider and every agent side by side.
 A *provider* is a configured API endpoint — OpenRouter, OpenAI,
 Anthropic, Gemini, a local server: endpoint, wire style, credential, and a
 catalog of model ids. An aggregator provider such as OpenRouter can also
-pin the *upstream* that serves a model (DeepInfra, Together, …); the WebUI
-picks it per turn. These commands manage them:
+pin the *upstream* that serves a model (DeepInfra, Together, …), and an
+OpenAI (`api.openai.com`) provider uses the same pin for its service tier
+(Standard `default`, Flex `flex`, Fast `priority`, Ultrafast `ultrafast`; unpinned
+follows the OpenAI project's setting). The WebUI picks it per turn. These commands manage them:
 
 ```text
 nusashell provider list                sanitized table of all providers
@@ -451,8 +518,13 @@ Rules that bite:
 - `set` is read-modify-write: flags you pass replace fields, everything
   else keeps its stored value. `--models` swaps the entire catalog rather
   than appending.
-- `set` refuses a *broken* record outright — repair it with a full `add`
-  or `delete` it.
+- `set` and `provider model set` refuse a record that cannot be read —
+  repair it with a full `add` or `delete` it. A provider whose key ref
+  (`env:NAME` or a vaulted secret) does not resolve in the shell running
+  the command is still edited: the ref is kept as stored, and the catalog
+  is not refreshed (`catalog not refreshed: the key … does not resolve in
+  this shell`). `list` still marks it `broken` there, because a process
+  without the key cannot call it.
 - `nusashell provider set` keeps the warn and bad levels; they are set in
   the provider settings dialog.
 - On a TTY, `nusashell provider add <id>` with missing fields drops into the
@@ -540,27 +612,28 @@ The config file holds tunables — never credentials — under these sections:
 |---|---|---|---|
 | `conversation.mailbox_cap` | int | `128` | queued-job capacity per conversation |
 | `conversation.max_turn_steps` | int | `512` | tool-call loop cap per turn |
+| `conversation.slow_down` | duration | `"0s"` | pause before each model call of a provider thread, for a tightly rate-limited provider; a retry waits at least this long too. `0s` is off; more than `1m` is lowered to `1m`. Applies at once, also to running turns |
 | `conversation.compact_budget_pct` | int | `80` | percent of the model's input budget that triggers compaction |
 | `conversation.compact_keep_tail` | int | `4` | messages kept live across a compaction |
 | `conversation.prompt_cache_ttl` | `""`/`"5m"`/`"1h"` | `""` | turns on chat-completions `prompt_cache_options` when the model's catalog (or a manual `promptCacheTtl` on the provider model) declares that token. Empty is off. Applies to the next submitted job; no restart. See [Prompt cache](api/contract.md#prompt-cache) |
 | `conversation.idle_compact` | `"on"`/`"off"` | `"on"` | compacts a provider room shortly before the prompt cache its last turn warmed expires, so the next message does not cache the whole history again. Applies to the next turn that ends. See [Idle compaction](api/contract.md#idle-compaction) |
 | `conversation.idle_compact_lead` | duration | `"60s"` | how long before the cache expires the idle compaction starts; a value under `30s` is raised to `30s` |
 | `conversation.idle_compact_min_tokens` | int | `32000` | smallest estimated context an idle compaction runs for |
-| `conversation.auto_continue` | bool | `false` | server default for resuming an interrupted turn by itself; a room's own `autoContinue` pick (`inherit`, `on`, `off`) follows or overrides it |
-| `conversation.auto_continue_window` | duration | `"5m"` | how long after a restart or network cut an interrupted turn may still resume on its own; a value under `1m` is raised to `1m` |
+| `conversation.auto_continue` | bool | `false` | server default for resuming an interrupted turn by itself; a room's own `autoContinue` pick (`inherit`, `on`, `off`) follows or overrides it. A tool call without terminal output never resumes automatically because the harness would have to run it again |
 | `service.connect_timeout` | duration | `"15s"` | deadline for DNS lookup and TCP connection; the same bound applies to the TLS handshake; read at startup, so changes require a restart |
 | `service.header_timeout` | duration | `"2m0s"` | deadline for the provider's response headers; read at startup, so changes require a restart |
 | `service.idle_timeout` | duration | `"90s"` | per-progress deadline on streaming and unary response bodies; read at startup, so changes require a restart |
+| `terminal.memory.max` | size | `"0B"` | memory that commands, terminals, and local agents may use together, such as `"16GiB"`; `0` is 80% of RAM. Read at startup, so changes require a restart |
 | `agents.idle_timeout` | duration | `"5m0s"` | how long an agent's process may run no turn before the server stops it (at least `1m`); the next message starts it again. Read every minute, so a change needs no restart. An agent set `--auto-start` is never stopped |
 | `storage.dir` | string | `"./data"` | the data directory above |
 | `log.max_lines` | int | `2000` | rotate `active.jsonl` past this many records |
 | `log.max_files` | int | `9` | cap on compressed archives (10 files including active); oldest are pruned |
-| `leaderboard.thresholds.arena.frontier_min` / `.mid_min` | number | unset | LMArena cutoffs in Elo rating units — the only benchmark source: a matched model is `frontier` at/above `frontier_min`, `mid` at/above `mid_min`, `small` below. Both bounds must be set — a match with either unset stays `unknown` (`threshold_unset`), and thresholds are never guessed |
+| `leaderboard.thresholds.arena.frontier_min` / `.mid_min` | number | unset | LMArena cutoffs in Elo rating units — the only benchmark source: a matched model is `frontier` at/above `frontier_min`, `mid` at/above `mid_min`, `small` below. A bound left unset follows the fetched snapshot: 100 points below its best rating for `frontier_min`, 200 below for `mid_min` |
 | `leaderboard.overrides` | map | `{}` | `"<providerId>:<modelId>"` → `frontier`, `mid`, or `small`; an owner override wins over every fetched score and needs no benchmark match |
 | `leaderboard.aliases` | map | `{}` | `"<providerId>:<modelId>:<effort>"` (effort = `default` or an effort level) → the exact upstream Arena display name; pins the Arena row for that provider row, and a pinned name absent from the cache reports `alias_not_found` |
 | `skills.improvement` | `"off"`/`"observe"`/`"suggest"` | `"suggest"` | Mode for the finished-turn loop only (D-37): `off` neither observes nor learns; `observe` logs one `skill_observe` line per eligible finished turn that shows a signal; `suggest` (the default, labelled *Learn* on the Skills page) applies what the loop learns at once, and the owner reverts. Skills admin routes and the Skills page stay up in every mode — choosing `off` does not hide them. Projected and writable through `GET`/`PATCH /api/settings`; an illegal value is `400` naming the key. The hooks read the mode on each finished turn, so changes apply without a restart. See [Skill improvement](skills.md) |
 | `skills.catalog_max_bytes` | int | `32768` | the learned-skill byte budget: the sum of `len(name)+len(description)` over learned skills only. Read live for each `skill_manage` call. A draft or an apply that would take the learned skills over it is refused. The owner's own skills are not counted. An absent leaf takes the default; an explicit `0` means no budget — the loop cannot learn a skill, and `skill list` says so. Negative is refused |
-| `websearch.enabled` | `"on"`/`"off"` | `"on"` | offer `web_search`, `web_fetch`, and `web_search_media` to models; read live |
+| `websearch.enabled` | `"on"`/`"off"` | `"on"` | offer the web tools to models — `web_search`, `web_fetch`, `web_search_media`, and `web_search_products`/`web_search_places` while Serper is enabled with a key; read live |
 | `websearch.backend` | string | `"auto"` | who serves searches: `auto` (the thread's provider when it has web search, else the metasearch), `searchwire` (always the metasearch), `provider` (the provider in `websearch.provider`), `acp` (the agent in `websearch.agent`; fetch stays on the metasearch) |
 | `websearch.provider` / `websearch.model` | string | `""` | the provider for `backend: provider`, and the model it searches through (OpenCode and a ChatGPT plan need one) |
 | `websearch.agent` | string | `""` | configured agent for `backend: acp` |
@@ -570,9 +643,10 @@ The config file holds tunables — never credentials — under these sections:
 | `websearch.max_response_bytes` | int | `0` | page text a fetch keeps; `0` is 20000 |
 | `websearch.max_raw_bytes` | int | `0` | largest download a fetch reads; `0` is 10 MiB |
 | `websearch.user_agent` | string | `""` | User-Agent of every request; empty is the library's |
-| `websearch.<brave\|serper\|tavily\|pixabay\|pexels\|youtube>.enabled` | `"on"`/`"off"` | Brave `"on"`, others `"off"` | use the source; Serper, Tavily, Pixabay, Pexels, and YouTube do nothing without a key |
-| `websearch.<source>.key_ref`, `websearch.github.token_ref` | string | `""` | `env:NAME` or a vault reference — never the key itself; empty reads the source's usual variable (`BRAVE_SEARCH_API_KEY`, `SERPER_API_KEY`, `TAVILY_API_KEY`, `GITHUB_TOKEN`, `PIXABAY_API_KEY`, `PEXELS_API_KEY`, `YOUTUBE_API_KEY`) |
+| `websearch.<brave\|serper\|tavily\|pixabay\|pexels\|youtube\|google>.enabled` | `"on"`/`"off"` (`tavily` also `"auto"`) | Brave `"on"`, Tavily `"auto"`, the rest `"off"` | use the source; Serper, Tavily, Pixabay, Pexels, YouTube, and Google do nothing without a key. Tavily `"auto"` joins the default search whenever a key resolves, `"on"` pins it, `"off"` vetoes it even with a key |
+| `websearch.<source>.key_ref`, `websearch.github.token_ref` | string | `""` | `env:NAME` or a vault reference — never the key itself; empty reads the source's usual variable (`BRAVE_SEARCH_API_KEY`, `SERPER_API_KEY`, `TAVILY_API_KEY`, `GITHUB_TOKEN`, `PIXABAY_API_KEY`, `PEXELS_API_KEY`, `YOUTUBE_API_KEY`, `GOOGLE_API_KEY`) |
 | `websearch.github.enabled` / `websearch.github.search_issues` | `"on"`/`"off"` | `"on"` | search GitHub repositories, and issues and pull requests too |
+| `computer.enabled` / `computer.pace` / `computer.overlay` | bool / `"natural"` or `"fast"` / bool | `false` / `"natural"` / `true` | computer use — whether threads may see this computer's screen and drive its mouse and keyboard through Optimus, how fast Optimus acts, and the pointer ring it shows while driving; read live, and normally set on Settings → Computer use — see [Computer use](tutorials/computer-use.md) |
 
 A source's key is stored from Settings → Web search, which keeps a pasted
 key in the vault and writes only its reference; `config set
@@ -580,8 +654,18 @@ websearch.brave.key_ref env:MY_BRAVE_KEY` points at a variable instead.
 Startpage and Wikipedia are always searched and take no key. Openverse,
 Wikimedia Commons, and Internet Archive are always part of media search and
 take no key; the keyed media sources — Pixabay, Pexels, and YouTube —
-default off and turn on when a key is stored. The `websearch` section is
-read on every tool call, so its changes need no restart.
+default off and turn on when a key is stored. YouTube with no key of its
+own borrows the Google Cloud key while `websearch.google.enabled` is on;
+a dedicated `websearch.youtube.key_ref` always wins. The Google Cloud key
+is one credential for the opt-in text sources — Developer Knowledge,
+Books, and Fact Check — and that YouTube fallback; the APIs must be
+enabled in the key's Google Cloud project first, and nothing probes them.
+An enabled Serper source with a key also registers the opt-in `serpernews`/`serperscholar`
+search sources, the Serper image/video media source (licences unknown —
+Google reports none), and the `web_search_products`/`web_search_places`
+tools; those run only when a call names them, so ordinary searches spend
+no extra Serper credits. The `websearch` section is read on every tool
+call, so its changes need no restart.
 
 Durations decode with `time.ParseDuration` — `"30s"`, `"5m"`, `"1m30s"`
 are all valid; a bare number is raw nanoseconds, which nobody wants, so
@@ -673,6 +757,8 @@ the agent is usable. `restart` and `logout` print the agent's state before
 and after. `authenticate` without `--method` lists the agent's sign-in
 methods. A method that runs in a terminal is refused here: sign in with it
 from Settings → Agents in the web app.
+Updating an agent has no command: open it in Settings → Providers → ACP
+agents in the web app.
 
 Flags for `add`/`set`: `--name`, `--command`, `--arg` (repeat; replaces all
 arguments on `set`), `--clear-args`, `--env NAME=VALUE` (repeat; the value
@@ -845,7 +931,10 @@ nusashell mcp run <conversation|browser>   # started by NusaShell for its agents
 
 Names are 1–32 lowercase letters, digits, `-`/`_`, and may not take a
 reserved built-in name (`conversation`, `browser`, `memory`, `chat`,
-`board`, `skill`, `media`, `fusion`). A provider room reaches a server's tools
+`board`, `skill`, `media`, `fusion`, `computer`). `computer` is the built-in
+computer-use server — present only while Optimus is installed and
+`computer.enabled` is on — so the name stays reserved even when the
+server is absent; see [Computer use](tutorials/computer-use.md). A provider room reaches a server's tools
 through the harness's `mcp_search` and `mcp_call` tools — discovery by
 keyword or `select:<ref>`, execution by ref — never by the tool's own
 name; agent sessions get the server's tools directly over ACP. Building a
@@ -853,6 +942,12 @@ server from scratch — runtime
 probe, language choice, consent before installs, handshake proof — is the
 builtin `mcp-creator` skill's job; see
 [Extending NusaShell](extending.md#building-an-mcp-server).
+
+Computer use — letting a thread see this computer's screen and drive its
+mouse and keyboard through Optimus — is not an `mcp` command's job: it is
+installed, enabled, and tuned on **Settings → Computer use** in the WebUI,
+or with the `computer.*` config keys above. The [Computer use
+tutorial](tutorials/computer-use.md) walks through it.
 
 ## Managing plugins: `nusashell plugin`
 
@@ -884,6 +979,7 @@ nusashell plugin config <name@direct> KEY=VALUE … [--unset KEY]…
 nusashell plugin enable <name@direct> [--yes]
 nusashell plugin disable <name@direct>
 nusashell plugin update <name@direct>
+nusashell plugin program <name@marketplace> [--json]
 nusashell plugin uninstall <name@direct> [--keep-data]
 ```
 
@@ -895,21 +991,46 @@ command the plugin declares and asks before enabling on a terminal; use
 `--yes` in scripts. Installed files are cached under
 `<storage.dir>/plugins/cache`; persistent plugin data lives under
 `<storage.dir>/plugins/data` and survives `uninstall --keep-data`.
+A recommended plugin may pin a program it needs (the email plugin pins
+Himalaya); `plugin install` downloads it in the same command, `plugin
+program <name@marketplace>` retries or installs it later, `plugin show`
+reports its state, and `plugin config` runs the plugin's settings check
+against the real program before storing — a refused check exits non-zero
+and stores nothing.
 
 
 Marketplaces are fetched catalogs in the Claude, Codex, or Cursor marketplace
 formats. `marketplace add` accepts a local directory or a git URL, caches the
 catalog under `<storage.dir>/plugins/marketplaces/<name>`, and refreshes it
 when the same source is added again. `show` lists each entry and whether it is
-installable; npm, archive, command, unknown, escaping, and marketplace-blocked
-entries stay visible with their reason. `remove` is refused while any plugin
-installed from that marketplace remains installed.
+installable; archive, command, unknown, escaping, and marketplace-blocked
+entries stay visible with their reason. An `npm` entry installs when it pins an
+exact version: the host `npm pack` fetches that version from the npm registry,
+its bundled runtime is used as published, and no install script runs. `remove`
+is refused while any plugin installed from that marketplace remains installed.
+
+`nusashell-recommended` is the marketplace that ships inside the binary —
+`marketplace list` marks it `built in` and `marketplace show` lists each
+entry's title, declared needs, and what this machine is missing (a program
+not on `PATH`, or an entry whose `systems` exclude this OS). It cannot be
+added, refreshed, or removed. Install its entries like any other:
+`nusashell plugin install home-assistant@nusashell-recommended`. Entries are
+pinned — an update follows the catalog's new pin, and an entry the catalog
+drops keeps the installed copy working and refuses further updates.
+`marketplace list` also prints an `Also available:` line for each catalog the
+embedded marketplace recommends but you have not added, with the
+`marketplace add` command to fetch it.
 
 `plugin install <name>@<marketplace>` resolves an entry from a known
 marketplace. Relative plugin paths in a git marketplace install from the
 marketplace repository at the marketplace's revision/ref and subdirectory. A
 git URL that is not a marketplace-qualified id still follows the direct-install
-behavior. `plugin update` uses the plugin's stored source; if a marketplace
+behavior. A direct install whose root is a marketplace — a marketplace manifest
+and no plugin manifest — is refused with "… is a marketplace … add it under
+Marketplaces instead"; run `plugin marketplace add` with the same source and
+install its entries. `plugin show` lists any component path the manifest
+declares but the package lacks (for example `skills: ./skills` in a Git
+checkout whose skills exist only in the published npm package). `plugin update` uses the plugin's stored source — except for `nusashell-recommended` entries, which follow the catalog's pin as described above; if another marketplace
 moves a plugin to another source, refresh the marketplace, uninstall the plugin,
 and install the entry again to pick up the move.
 
@@ -961,6 +1082,14 @@ it can host everything else.
 "browser": { "dir": "~/.local/share/nusashell/browser" }
 ```
 
+These commands operate on the Core browser's Chrome profiles. While the
+Desktop app is open and registered, every room's browser calls —
+including these — use the shell's native Chromium tabs instead; see
+[Desktop native browser](./api/contract.md#desktop-native-browser) and
+the [Electron README](https://github.com/jahrulnr/NusaShell/blob/master/desktop/README.md). The opt-in
+[developer MCP preview](https://github.com/jahrulnr/NusaShell/blob/master/desktop/README.md#native-browser-developer-preview)
+is a separate server and does not use Core's Chrome executable or profiles.
+
 ## Chat channels: `nusashell channel`
 
 WhatsApp and Telegram run inside the server, so `nusashell channel` calls
@@ -999,7 +1128,11 @@ included — is not a channel setting; it is `nusashell contacts` below.
 `revoke`, `reaction`, `image`/`video`/`audio`/`document`, `sticker` (WebP),
 `location`, `contact`, `event`, or `poll` (`nusashell channel --help` lists
 each type's fields). A `path` is read by the command and sent as data.
-Sends to one chat are paced like a room's replies. Votes on a poll sent
+Sends to one chat are paced like a room's replies. In a WhatsApp group, a
+`text` or `reply` that writes `@<digits>` — a participant's phone number or
+LID — becomes a real person mention, and a standalone lowercase `@all`
+becomes the native group mention; unknown digits and other spellings stay
+plain text. Media captions and polls carry no mention. Votes on a poll sent
 this way reach the chat's room as text (`[Poll vote: …]`), not as an
 answer to a room's question.
 
@@ -1066,13 +1199,27 @@ Optional flags:
 entries; empty takes every event), `--tz ZONE` (IANA zone; default the
 server's), `--thread new|same`, `--project P`, `--expires TIME`,
 `--notify-channel C --notify-target T`, and `--enabled=false`. `TIME` is RFC
-3339 or `YYYY-MM-DDTHH:MM` in `--tz`.
+3339 or `YYYY-MM-DDTHH:MM` in `--tz`. `--check-url URL` or `--check-tcp
+HOST:PORT` adds a check that runs before the model on a `--cron` automation,
+with `--check-when change|match|fail` (default `change`) and
+`--check-pattern RE` for `match`; without a reason to run, the firing passes
+without a run. `set --no-check` removes it.
 
 `set` reads the automation first, changes only the flags given, and writes it
 back with its `updatedAt`; it never clears an unmentioned field. `pause` and
 `resume` change only `enabled`; `run` fires immediately and prints the run id.
 `webhook <id>` prints the hook path and current secret; `webhook <id> --rotate`
 replaces the secret, after which senders using the old one are refused.
+
+`--sandboxed` confines every run to the project's folders: file tools and
+`exec` reach only those folders behind a private per-room folder, the network
+stays open, and browser, computer use, plugins, memory, skills, and agent or
+fusion runtimes are unavailable. It needs `--project` and a harness runtime —
+an agent or fusion is refused — and a host that cannot confine answers
+`sandbox_unavailable` with the reason. Flipping it in either direction starts
+a new kept thread, so confined and unconfined history never share a room.
+`set --no-sandboxed` turns it off; like every other field `set` carries the
+current value when neither flag is given.
 
 ### `nusashell watcher`
 
@@ -1137,8 +1284,10 @@ session options stay in Settings → Providers → ACP agents.
 allowance is spent, as the running server last read it from the provider
 (the same readings as the rings in the WebUI and `GET /api/usage`). Each
 window shows its percent used and when it resets — `5h`, `7d`, `30d`, or a
-named bucket such as Cursor's `Auto` and `API`. Nothing is sent to a model
-and no agent is started, so it costs no quota to ask.
+named bucket such as Cursor's `Auto` and `API`. Nothing is sent to a model,
+so it costs no quota to ask; a refresh may start the Claude or Codex agent
+to ask it for its usage, or run `cursor-agent models` so Cursor renews an
+expired sign-in.
 
 - `nusashell usage agent:<id>` or `provider:<id>` prints one subject.
 - `--refresh` reads from the provider again first: the named subject, or
@@ -1150,7 +1299,9 @@ A subject whose provider reports no usage prints `no usage meter`. A
 failed read prints its error, and the last good windows are marked stale.
 A window whose reset time has already passed is from the previous window;
 `--refresh` reads the new one. A named subject the server does not know,
-or whose refresh fails, exits 1.
+or whose refresh fails, exits 1. A provider that is limiting usage
+checks is not asked again until its wait is over, so `--refresh` fails
+the same way until then.
 
 The ChatGPT sign-in provider shows the same 5-hour and weekly windows as
 the Codex agent, read with the sign-in NusaShell holds. The endpoint is
@@ -1159,6 +1310,12 @@ not documented by OpenAI.
 The Antigravity agent shows its weekly Gemini quota, and any 5-hour
 window the CLI reports, read through the Antigravity CLI's own `usage`
 command. NusaShell never reads the sign-in token.
+
+The Devin agent shows its daily and weekly quota, read with the sign-in the
+Devin CLI keeps on this machine and sent only to the Devin server that
+sign-in names. The endpoint is the one Devin's own apps use; it is not a
+documented API. A Devin plan billed in credits or ACUs has no such windows
+and shows no usage meter.
 
 A billing-based provider shows its balance and, when set, its warn and
 bad levels; `nusashell usage` prints `balance` and `spend` for these
@@ -1198,13 +1355,125 @@ is set, it also lists messages that match by meaning, with `match: "meaning"`
 and a `score`. Read around a meaning hit before you rely on it.
 `create-project` calls `create_project`: its positional folders must
 be absolute paths of existing directories, the first is primary, and the
-command does not move the calling thread into the project. `spawn --persona` runs the new thread on that persona,
+command does not move the calling thread into the project. The memory gates and **Local models only** are WebUI-only project settings, like the memory gates before them. `spawn --persona` runs the new thread on that persona,
 and on the model it brings when you name no `--agent` or `--provider`. With no runtime at all, it runs on the owner's default thread model (Settings → Models → New threads), which may be a fusion. `send`
 does not wait for the reply; follow it with `wait`. `export` writes JSONL into
 the calling thread's tool-output folder and prints the path. `read` cuts long text;
 `read --seq N` answers that one message whole, with each tool call's input
 and output. Project edit and delete are available through the resident conversation's
 MCP `edit_project` and `delete_project` tools; there is no corresponding CLI command.
+The owner-only **Enable global memory** and **Enable project memory** gates are
+edited in the WebUI project dialog, not through the CLI or the agent-facing
+project tools; agent-created projects keep both gates enabled.
+
+## Media and utility calls: describe, embedding, rerank, create
+
+These four commands call the running NusaShell server; use `--addr HOST:PORT`
+to choose it, else `$NUSASHELL_ADDR` or the configured port. The server exposes
+them at `/api/media/describe`, `/api/media/embeddings`, `/api/media/rerank`, and
+`/api/media/generations`; see the [API contract](api/contract.md).
+
+An optional `--model provider-id/model-id` is split at the first `/` and
+selects a model for this call only; it never changes the configured role.
+Results go to stdout, while model identity and diagnostics go to stderr.
+Usage errors exit 2 before the command calls the server; runtime and server
+errors exit 1. Ctrl-C cancels an in-flight call.
+
+### `nusashell describe`
+
+```sh
+nusashell describe (--image PATH | --audio PATH | --video PATH) [--prompt TEXT] [--model PROVIDER/MODEL]
+```
+
+Reads one file through the configured role: `--image` and `--video` use
+`models.vision`; `--audio` uses `models.transcription`. A vision model must
+declare video input for `--video`. Image and video require `--prompt`; audio
+prints the transcript and refuses `--prompt`. `describe --audio` requires a
+speech-to-text model; it does not use the offline whisper engine. A file is
+sent only when `media.reading_consent` is on in Settings → Models.
+
+- `--image PATH`, `--audio PATH`, `--video PATH` — give exactly one input file.
+- `--prompt TEXT` — question for an image or video.
+- `--model provider-id/model-id` — one-call override; the role stays unchanged.
+
+```sh
+nusashell describe --image ./chart.png --prompt "Read the values" --model openrouter/google/gemini-2.5-flash
+nusashell describe --audio ./voice.m4a
+```
+
+The answer text plus a newline is the only stdout output. `model: <identity>`
+and errors go to stderr.
+
+### `nusashell embedding`
+
+```sh
+nusashell embedding [--model PROVIDER/MODEL] [TEXT...]
+```
+
+Embeds 1–256 non-blank texts with the `models.embedding` role, or a one-call
+`--model` override that does not change that role. If no `TEXT` arguments are
+given, the command reads one text per stdin line. A blank line is an error; a
+final newline does not create another text. If positional text is supplied,
+stdin is not read.
+
+```sh
+nusashell embedding "first text" "second text"
+printf 'alpha\nbeta\n' | nusashell embedding
+```
+
+Stdout is one JSON line with one vector per input in the same order:
+`{"model":"provider/model","vectors":[[...],...]}`. The model identity and
+diagnostics go to stderr; no result data is printed there.
+
+### `nusashell rerank`
+
+```sh
+nusashell rerank --query TEXT --document TEXT [--document TEXT...] [--model PROVIDER/MODEL]
+```
+
+Requires a non-blank query and 1–256 non-blank documents. It uses
+`models.rerank` unless a one-call `--model` override is supplied; the override
+does not change the role. `memory.rerank` does not apply to this command.
+
+```sh
+nusashell rerank --query "reset password" --document "Account recovery steps" --document "Pricing table"
+```
+
+Stdout is one JSON line, with results in descending score order and ties kept
+in input order:
+`{"model":"provider/model","results":[{"index":0,"score":0.91,"document":"..."},...]}`.
+The model identity and diagnostics go to stderr.
+
+### `nusashell create`
+
+```sh
+nusashell create (--image | --video | --tts | --music) --prompt TEXT [--model PROVIDER/MODEL] [--output-dir DIR] [references...]
+```
+
+Creates one file using the matching role: `models.image`, `models.video`,
+`models.speech` for TTS, or `models.music`. `--model provider-id/model-id`
+overrides that role for one call only. `--prompt` is required and is the exact
+text spoken by `--tts`.
+
+- `--reference PATH` is repeatable for `--image` and accepts image files. For
+  `--music`, it accepts at most one image that the track should follow.
+- `--first-frame PATH` and `--last-frame PATH` each accept one image for
+  `--video`.
+- `--audio-reference PATH` is repeatable for `--video` and accepts audio files.
+- References do not apply to TTS. The flags are rejected for other kinds too.
+- `--output-dir DIR` must name an existing directory; the default is the
+  current directory.
+
+```sh
+nusashell create --image --prompt "make it night" --reference ./day.png
+nusashell create --tts --prompt "Words to speak" --output-dir ./out
+```
+
+A generated file is named `nusashell-<kind>-<YYYYMMDD-HHMMSS>-<8 hex>.<ext>`
+using local time; existing files are never overwritten. Stdout contains only the saved path,
+while `model: <identity>`, diagnostics, and video's `waiting for the video —
+this can take minutes` line go to stderr. Video progress is not streamed.
+A partial output file is removed if the response copy fails.
 
 ## Conversations
 
@@ -1236,9 +1505,13 @@ which the agent searches with its own tools when it needs the evidence.
 
 Conversations persist under `storage.dir/conversations/<id>/` — a
 `meta.json` (title, provider or agent, model, usage counters) plus
-append-only JSONL history. Persistence is per-message, so a crash or
-restart loses nothing already streamed. See [Persistence](./persistence.md) for the segment format
-compaction produces.
+append-only JSONL history. While a turn streams, transcript-bearing events
+are also appended to `stream.jsonl` and synced before the client may see
+them; healthy completion clears that file after the canonical commit. A
+crash or restart therefore recovers output already watched as interrupted
+history instead of dropping it. Canonical readers still use the ordinary
+history alone. See [Persistence](./persistence.md) for the journal contract
+and the segment format compaction produces.
 
 If an interrupted compaction leaves one extra sealed segment, stop the app,
 back up the affected conversation directory, then use
@@ -1281,9 +1554,11 @@ model. The current wiring (`cmd/nusashell/wire.go`) registers:
 | `write_stdin` | `agent` | write to / poll a session opened by `exec_session` |
 | `skills` | `general` | report the skills available to the bound workspace; the full catalog is hydrated at a conversation's start, after compaction, or on a workspace rebind and later changes arrive as `skills_changed` notices — call it when that catalog is missing from context |
 | `read_skill` | `agent` | read the full `SKILL.md` of a listed skill by name |
-| `web_search` | `agent` | search the web: the metasearch (Brave, Startpage, Wikipedia, GitHub, and Serper or Tavily with a key) or the provider's own search; see `websearch.*` |
+| `web_search` | `agent` | search the web: the metasearch (Brave, Startpage, Wikipedia, GitHub, and Serper, Tavily, or Google opt-ins with a key) or the provider's own search; the `sources` argument can name an opt-in source — Serper news and Scholar, Google Developer Knowledge, Books, and Fact Check — registered by the configured keys; see `websearch.*` |
 | `web_fetch` | `agent` | fetch one URL and return its readable text |
-| `web_search_media` | `agent` | search licensed media (images, audio, video) metadata — Openverse, Wikimedia Commons, and Internet Archive, plus keyed Pixabay, Pexels, and YouTube; always the built-in metasearch; see `websearch.*` |
+| `web_search_media` | `agent` | search licensed media (images, audio, video) metadata — Openverse, Wikimedia Commons, and Internet Archive, plus keyed Pixabay, Pexels, YouTube, and the opt-in Serper image/video source (licences unknown); always the built-in metasearch; see `websearch.*` |
+| `web_search_products` | `agent` | search shopping offers with prices and ratings through Serper; offered only while Serper is enabled with a key; each call spends Serper credits; see `websearch.*` |
+| `web_search_places` | `agent` | search businesses and other places through Serper — name the area in the query; offered only while Serper is enabled with a key; each call spends Serper credits; see `websearch.*` |
 | `workspace` | `system` | harness-side record that pins the turn's working directory into history |
 
 `summary` (`agent`) is offered only to the compaction request, so ordinary
@@ -1319,16 +1594,22 @@ prompts reading `/dev/tty`, REPLs. One-shot `exec` stays the right tool
 for commands that just run to completion.
 
 Native Linux commands and terminals — and Windows pipe-based sessions —
-share a workload CPU quota separate from the server, with a memory cap on
-each workload. See [the workload limits](./adapters.md#exec-terminal-execution)
+share a CPU quota and a memory cap (`terminal.memory.max`) separate from the
+server. See [the workload limits](./adapters.md#exec-terminal-execution)
 for the default and platform limits.
 
 On Linux, `serve install` deliberately does not copy the installer's shell
 `PATH` into the service unit; the daemon receives the service manager's normal
 environment instead of a frozen snapshot. Agent detection, agent launch, and
-ACP `terminal/create` reconstruct the login `PATH` when they need it from
-`environment.d`, standard user/system bin directories, the active nvm Node,
-and the service environment as one additional source. On Windows the service
+ACP `terminal/create` reconstruct the login `PATH` when they need it from the
+standard user and system bin directories (`~/.local/bin`, `~/bin`, `~/go/bin`,
+`~/.local/go/bin`, `~/.cargo/bin`, `~/.bun/bin`, `~/.opencode/bin`), the active
+nvm Node, and the service environment as one additional source. A user who
+keeps other directories in `~/.config/environment.d/*.conf` can add them there;
+that file is optional and nothing requires it. On macOS the reconstruction also
+adds `/opt/homebrew/bin` and `/opt/homebrew/sbin`, then `/etc/paths` and the
+files in `/etc/paths.d`, because a launchd service gets only the bare system
+`PATH`. On Windows the service
 registration still carries a PATH because the Task Scheduler environment is
 the process-only input to the registry merge.
 `/help` says it plainly: *exec is
@@ -1365,7 +1646,7 @@ on stdout.
 Categories: `settings` (config.json, providers, agents, projects,
 automations, MCP servers, channel settings), `chats` (conversations),
 `memory`, `uploads` (uploads + picks), `credentials` (secrets.db,
-secrets.key, whatsapp.db, browser profiles), `logs` (logs + recordings).
+secrets.key, whatsapp.db, browser profiles), `logs`.
 The default is all six — a full backup. Only a full backup copies
 `nusashell.db` whole; any partial selection exports the DB-backed parts
 of `settings` and `memory` as `domains/*.json` documents instead, so a
@@ -1442,7 +1723,7 @@ the effective room (`id`, `title`, `label`, binding ids, `runtime`),
 `warnings`, `missingUploads` (exported files this install does not
 store — they import as unavailable), and `state`, the opaque token the
 confirm needs. Read the plan before confirming: an overwrite replaces
-the stored room — picks and their screenshots, recordings, the saved
+the stored room — picks and their screenshots, the saved
 thread view, and media descriptions are removed and nothing merges.
 
 `confirm --file PATH --state STATE --yes` sends the **same file** to

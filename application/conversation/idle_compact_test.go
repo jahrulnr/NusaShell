@@ -93,10 +93,20 @@ func TestIdleFoldCompactsBeforeCacheExpiry(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the idle fold never ran")
 	}
+	// The fold announces its start (the room reads Compacting) and its end
+	// (it no longer does) — two transitions, and nothing after the end.
 	waitFold(t, svc, 1)
 	select {
 	case id := <-changed:
-		t.Fatalf("changed hook fired twice: %q", id)
+		if id != "room" {
+			t.Fatalf("changed hook heard %q at the fold's end, want room", id)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the fold's end was never announced")
+	}
+	select {
+	case id := <-changed:
+		t.Fatalf("changed hook fired a third time: %q", id)
 	case <-time.After(200 * time.Millisecond):
 	}
 	info, err := convs.Info(t.Context(), "room")

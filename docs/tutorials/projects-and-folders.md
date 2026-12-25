@@ -13,6 +13,18 @@ A project groups related conversations and the folders they should work in. Use 
 
 Create a conversation from the project in the sidebar, or move an existing conversation into it from that conversation's menu. You can also ask an agent to create a project for existing folders; the agent can then start a new conversation in that project.
 
+## Control project memory
+
+The project editor's **Enable global memory** and **Enable project memory** switches are both on by default. Turn one off when agents in this project should not use that memory scope: global memory is shared across projects, while project memory is shared by this project's threads. Thread-only memory is unaffected.
+
+Turning a switch off does not delete stored memories or hide them from you in **Settings → Memory**. Agents in the project cannot use that scope while it is off, including memories saved before; turning it back on makes them available again. Agents cannot change these switches themselves.
+
+## Keep model calls on this computer
+
+Turn on **Local models only** in the project editor and every model call that carries the project's content — its threads, files, tickets, and automations — must stay on a model on this computer. Cloud providers and models, a model a local server passes on to another server, and agents are refused there, background jobs included, and threads outside the project cannot read the project's threads. Pickers still show the other models, disabled with the reason.
+
+Commands, web tools, the browser, MCP servers, and chat channels can still send data out, and what was sent before the switch is not recalled. When no local model is set up yet, the editor says so — add one in **Settings → Providers**, for example Ollama.
+
 ## Work across folders
 
 The project folders become the workspace for conversations in that project. The primary folder is the working directory; additional folders provide more context to the agent and its file tools.
@@ -21,9 +33,30 @@ You can also choose a project or working directory when starting a conversation.
 
 For a change requested by the owner, the resident NusaBoss thread can use `conversation_edit_project` to rename a project or replace its list of existing folders. It changes the binding, not files on disk. It can also delete a project with `conversation_delete_project`: only the project record goes, the folders on disk and the project's threads stay (the threads are released from the project), and the WebUI's Undo only covers a delete made in the WebUI.
 
+## Manage files from the Files tab
+
+Open the **Files** tab in a conversation's side pane to work with the files on the computer NusaShell runs on. It starts in the conversation's folder; type a path or go up to reach any other one.
+
+- **Create**: select **New**, then **New file** or **New folder**. A new file opens for editing.
+- **Upload**: select **New → Upload files…**, or drop files from your computer on the list or on a folder. Folders cannot be uploaded. A file can be up to 4 GiB.
+- **Rename**: press F2, or use **Rename** in the row's **⋯** menu. Right-click opens the same menu.
+- **Copy or move**: use **Copy** or **Cut**, open the other folder, and select **Paste here**. You can also drag entries onto a folder to move them, and hold Ctrl (Option on a Mac) to copy instead. **Undo** in the message after a move puts them back.
+- **Select several**: Ctrl-click (Cmd-click on a Mac), Shift-click for a range, or Ctrl+A for everything. On a phone, use **Select** in the **⋯** menu, then tap the others.
+- **Find**: type in **Filter this folder**. It searches names in the open folder only, not in the folders below it.
+- **Edit**: open a text file and select **Edit**, then save with Ctrl+S. It works for UTF-8 text up to 1 MB. If the file changed on disk while you were editing, NusaShell asks before it overwrites anything.
+- **Delete**: press Delete, or use **Delete** in the menu. The entry goes to the system trash of the computer NusaShell runs on, and you restore it there. If a place has no trash, NusaShell asks before it deletes for good. Shift+Delete skips the trash.
+
+When a name is already taken, you choose between **Keep both**, which adds a number, and **Replace**. Replace works on files only; folders are never replaced or merged. Your home folder, NusaShell's data folder, and the folders that hold them cannot be renamed, moved, or deleted here.
+
+Renaming or moving a folder does not change the projects and conversations that use it. Update their folder afterwards.
+
 ## Keep the sidebar useful
 
 Pin important projects or conversations, collapse project groups you are not using, and search for a conversation from the sidebar. These changes organize the conversation list without changing the underlying files.
+
+## Correct a ticket comment
+
+On an open ticket, use **Edit comment** to change one of your comments. Its attachments stay in place. Use **Delete comment** and confirm to remove the comment and its attachments. Comments written by threads cannot be edited or deleted here; restore an archived ticket before changing a comment.
 
 ## Manage ticket watchers
 

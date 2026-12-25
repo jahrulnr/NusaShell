@@ -176,10 +176,7 @@ func TestReviewRoomStepCapFollowsSharedConfig(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(workspaceRoot, "notes.txt"), []byte("deploy is green\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	eng, err := compose(cfg, secrets, configPath, workspaceRoot, testCredentials{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	eng := composeTest(t, cfg, secrets, configPath, workspaceRoot, testCredentials{})
 	t.Cleanup(func() {
 		eng.conversations.Shutdown(context.Background())
 		eng.logger.Close()

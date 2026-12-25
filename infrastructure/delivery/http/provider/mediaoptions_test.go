@@ -143,6 +143,144 @@ func TestMediaCapabilitiesRoute(t *testing.T) {
 	}
 }
 
+// The studio block always carries every call-owned key: supported entries
+// bring their descriptor or maxCount, everything else is status-only
+// unknown. A selection the provider does not serve — a gone endpoint, an
+// unsupported model — reports all unknown, as does an automatic route
+// whose endpoints carry no intersecting evidence.
+func TestMediaCapabilitiesStudio(t *testing.T) {
+	one := 1.0
+	four := 4.0
+	studio := valueobject.StudioCapabilities{
+		Parameters: map[string]valueobject.StudioParameterCapability{
+			"size": {Status: valueobject.StudioCapabilitySupported, Descriptor: valueobject.MediaOptionDescriptor{
+				Key: "size", Label: "Size", Kind: valueobject.MediaOptionEnum,
+				Values: []string{"1024x1024", "1536x1024", "1024x1536"},
+			}},
+			"count": {Status: valueobject.StudioCapabilitySupported, Descriptor: valueobject.MediaOptionDescriptor{
+				Key: "n", Label: "Count", Kind: valueobject.MediaOptionInteger, Min: &one, Max: &four,
+			}},
+		},
+		References: map[string]valueobject.StudioReferenceCapability{
+			"image": {Status: valueobject.StudioCapabilitySupported, MaxCount: 16},
+		},
+	}
+	media := &fakeMedia{caps: valueobject.MediaCapabilities{
+		Endpoints: []valueobject.MediaEndpoint{{Name: "OpenAI", Studio: studio}}, // the direct source's one implicit endpoint
+		FetchedAt: time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC),
+	}}
+	r := router(Deps{Reads: &fakeReader{}, Media: media})
+	read := func(path string) (int, map[string]any) {
+		rec := do(r, "GET", path)
+		var out map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return rec.Code, out
+	}
+
+	assertAllUnknown := func(t *testing.T, out map[string]any) {
+		t.Helper()
+		params := out["studio"].(map[string]any)["parameters"].(map[string]any)
+		refs := out["studio"].(map[string]any)["references"].(map[string]any)
+		for _, key := range []string{"aspectRatio", "size", "resolution", "count", "duration", "generateAudio"} {
+			p, ok := params[key].(map[string]any)
+			if !ok || p["status"] != "unknown" || len(p) != 1 {
+				t.Errorf("parameters.%s = %v, want status-only unknown", key, params[key])
+			}
+		}
+		for _, key := range []string{"image", "firstFrame", "lastFrame", "audio"} {
+			r, ok := refs[key].(map[string]any)
+			if !ok || r["status"] != "unknown" || len(r) != 1 {
+				t.Errorf("references.%s = %v, want status-only unknown", key, refs[key])
+			}
+		}
+	}
+
+	code, out := read("/api/providers/or/media-capabilities?model=gpt-image-2.5-sunburst")
+	if code != 200 || out["status"] != "ready" {
+		t.Fatalf("%d %v", code, out)
+	}
+	studioOut := out["studio"].(map[string]any)
+	params := studioOut["parameters"].(map[string]any)
+	if len(params) != 6 {
+		t.Fatalf("parameters %v — all six keys always present", params)
+	}
+	size := params["size"].(map[string]any)
+	if size["status"] != "supported" {
+		t.Fatalf("size = %v", size)
+	}
+	desc := size["descriptor"].(map[string]any)
+	if desc["key"] != "size" || desc["label"] != "Size" || desc["type"] != "enum" ||
+		!reflect.DeepEqual(desc["values"], []any{"1024x1024", "1536x1024", "1024x1536"}) {
+		t.Errorf("size descriptor %v", desc)
+	}
+	count := params["count"].(map[string]any)["descriptor"].(map[string]any)
+	if count["key"] != "n" || count["type"] != "integer" || count["min"] != 1.0 || count["max"] != 4.0 {
+		t.Errorf("count descriptor %v", count)
+	}
+	for _, key := range []string{"aspectRatio", "resolution", "duration", "generateAudio"} {
+		p := params[key].(map[string]any)
+		if p["status"] != "unknown" || len(p) != 1 {
+			t.Errorf("parameters.%s = %v, want status-only unknown", key, p)
+		}
+	}
+	refs := studioOut["references"].(map[string]any)
+	if len(refs) != 4 {
+		t.Fatalf("references %v — all four keys always present", refs)
+	}
+	img := refs["image"].(map[string]any)
+	if img["status"] != "supported" || img["maxCount"] != float64(16) || len(img) != 2 {
+		t.Errorf("image reference %v", img)
+	}
+	for _, key := range []string{"firstFrame", "lastFrame", "audio"} {
+		r := refs[key].(map[string]any)
+		if r["status"] != "unknown" || len(r) != 1 {
+			t.Errorf("references.%s = %v, want status-only unknown", key, r)
+		}
+	}
+
+	// A gone endpoint serves nothing: every studio field is unknown.
+	if _, out = read("/api/providers/or/media-capabilities?model=m&endpoint=bedrock"); out["status"] != "endpoint_unavailable" {
+		t.Fatalf("gone endpoint %v", out)
+	}
+	assertAllUnknown(t, out)
+
+	// An automatic route intersects every endpoint's evidence; endpoints
+	// carrying none intersect to all unknown.
+	media.caps.Aggregated = true
+	media.caps.Endpoints = []valueobject.MediaEndpoint{{Slug: "openai", Tag: "openai"}}
+	if _, out = read("/api/providers/or/media-capabilities?model=m"); out["status"] != "ready" {
+		t.Fatalf("aggregated %v", out)
+	}
+	assertAllUnknown(t, out)
+
+	// A resolved endpoint serves its own report — the same answer
+	// StudioForEndpoint gives.
+	media.caps = valueobject.MediaCapabilities{
+		Endpoints: []valueobject.MediaEndpoint{
+			{Slug: "a", Name: "A", Tag: "a", Studio: studio},
+			{Slug: "b", Name: "B", Tag: "b"},
+		},
+		FetchedAt: time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC),
+	}
+	if _, out = read("/api/providers/or/media-capabilities?model=m&endpoint=a"); out["status"] != "ready" {
+		t.Fatalf("resolved endpoint %v", out)
+	}
+	if got := out["studio"].(map[string]any)["parameters"].(map[string]any)["size"].(map[string]any); got["status"] != "supported" {
+		t.Fatalf("resolved endpoint studio = %v", got)
+	}
+	if _, out = read("/api/providers/or/media-capabilities?model=m&endpoint=zzz"); out["status"] != "endpoint_unavailable" {
+		t.Fatalf("unresolved endpoint %v", out)
+	}
+	assertAllUnknown(t, out)
+
+	// And a model the provider serves no options for claims nothing either.
+	media.caps = valueobject.MediaCapabilities{Reason: "direct provider"}
+	if _, out = read("/api/providers/or/media-capabilities?model=m"); out["status"] != "unsupported" {
+		t.Fatalf("unsupported %v", out)
+	}
+	assertAllUnknown(t, out)
+}
+
 // The aggregator crosses both ways as its enum string; the use case owns
 // the check, so any string reaches it typed.
 func TestAggregatorField(t *testing.T) {

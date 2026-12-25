@@ -28,6 +28,10 @@ type listingRuntime struct {
 
 func (l *listingRuntime) Reload(string) {}
 
+func (l *listingRuntime) Exclusive(ctx context.Context, _ string, fn func(context.Context) error) error {
+	return fn(ctx)
+}
+
 func (l *listingRuntime) Models(context.Context, *aggregate.Agent) ([]dservice.AgentModel, error) {
 	l.calls++
 	return []dservice.AgentModel{}, nil

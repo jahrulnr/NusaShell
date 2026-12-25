@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/gin-gonic/gin"
 
@@ -48,7 +49,7 @@ func TestPluginHTTPFlowUsesRealApplicationAndNeverLeaksSecrets(t *testing.T) {
 	}
 	defer secrets.Close()
 	files := repoplugin.New(db, filepath.Join(root, "plugins"))
-	app := appplugin.New(appplugin.Deps{Plugins: files, Marketplaces: repoplugin.NewMarketplaceRepository(files), Files: files, Fetcher: serviceplugin.NewFetcher(), Secrets: secrets})
+	app := appplugin.New(appplugin.Deps{Plugins: files, Marketplaces: repoplugin.NewMarketplaceRepository(files), Files: files, Fetcher: serviceplugin.NewFetcher(nil), Secrets: secrets})
 	r := gin.New()
 	Register(r.Group("/api"), app)
 
@@ -127,5 +128,80 @@ func TestPluginHTTPFlowUsesRealApplicationAndNeverLeaksSecrets(t *testing.T) {
 	var rowConfig string
 	if err := db.QueryRow(`SELECT config FROM plugins WHERE id='demo@direct'`).Scan(&rowConfig); err == nil && strings.Contains(rowConfig, "secret-token") {
 		t.Fatalf("database row leaked sensitive value: %s", rowConfig)
+	}
+}
+
+func TestPluginMarketplaceRecommendedOverHTTP(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	root := t.TempDir()
+	db, err := store.Open(context.Background(), filepath.Join(root, "nusashell.db"), migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	secrets, err := reposecret.New(filepath.Join(root, "secrets.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer secrets.Close()
+	files := repoplugin.New(db, filepath.Join(root, "plugins"))
+	embedded := fstest.MapFS{
+		".claude-plugin/marketplace.json": {Data: []byte(`{"name":"nusashell-recommended","plugins":[
+			{"name":"demo","source":"./demo","version":"1.0.0","nusashell":{"title":"Demo","needs":[{"kind":"program","name":"Helper","command":"helper-bin","hint":"Install helper-bin."}]}}
+		],"nusashell":{"suggestedMarketplaces":[{"name":"other-market","title":"Other","description":"d","url":"https://example.test/mkt","plugins":3,"downloadMB":1.5}]}}`)},
+		"demo/.claude-plugin/plugin.json": {Data: []byte(`{"name":"demo","version":"1.0.0"}`)},
+	}
+	app := appplugin.New(appplugin.Deps{Plugins: files, Marketplaces: repoplugin.NewMarketplaceRepository(files), Files: files,
+		Fetcher: serviceplugin.NewFetcher(embedded), Secrets: secrets, Recommended: embedded,
+		LookPath: func(string) (string, error) { return "", os.ErrNotExist }, GOOS: "linux"})
+	r := gin.New()
+	Register(r.Group("/api"), app)
+
+	res := request(t, r, http.MethodGet, "/api/plugin-marketplaces", "")
+	if res.status != 200 {
+		t.Fatalf("list = %d %s", res.status, res.body)
+	}
+	var list struct {
+		Data      []map[string]any `json:"data"`
+		Suggested []map[string]any `json:"suggested"`
+	}
+	if err := json.Unmarshal([]byte(res.body), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Data) != 1 || list.Data[0]["name"] != "nusashell-recommended" || list.Data[0]["builtin"] != true {
+		t.Fatalf("data = %s", res.body)
+	}
+	entries, _ := list.Data[0]["entries"].([]any)
+	if len(entries) != 1 {
+		t.Fatalf("entries = %s", res.body)
+	}
+	entry, _ := entries[0].(map[string]any)
+	if entry["title"] != "Demo" || entry["missing"] == nil {
+		t.Fatalf("entry view = %v", entry)
+	}
+	if len(list.Suggested) != 1 || list.Suggested[0]["name"] != "other-market" {
+		t.Fatalf("suggested = %s", res.body)
+	}
+
+	res = request(t, r, http.MethodGet, "/api/plugin-marketplaces/nusashell-recommended", "")
+	if res.status != 200 || !strings.Contains(res.body, `"builtin":true`) {
+		t.Fatalf("show recommended = %d %s", res.status, res.body)
+	}
+
+	res = request(t, r, http.MethodPost, "/api/plugin-marketplaces", `{"source":{"kind":"builtin"}}`)
+	if res.status != 400 {
+		t.Fatalf("builtin marketplace add = %d %s", res.status, res.body)
+	}
+	res = request(t, r, http.MethodDelete, "/api/plugin-marketplaces/nusashell-recommended", "")
+	if res.status != 409 || !strings.Contains(res.body, "plugin_marketplace_builtin") {
+		t.Fatalf("remove recommended = %d %s", res.status, res.body)
+	}
+	res = request(t, r, http.MethodPost, "/api/plugins", `{"source":{"kind":"builtin","path":"demo"}}`)
+	if res.status != 400 {
+		t.Fatalf("builtin plugin install = %d %s", res.status, res.body)
+	}
+	res = request(t, r, http.MethodPost, "/api/plugins", `{"marketplace":"nusashell-recommended","name":"demo"}`)
+	if res.status != 409 {
+		t.Fatalf("install missing program = %d %s", res.status, res.body)
 	}
 }

@@ -11,6 +11,7 @@ import { loadProjectThreads, PROJECT_THREADS } from '../lib/chat.js';
 import { createTicketDetail } from '../lib/ticket-detail.js';
 import { onBoardChanged, ticketCandidate, filterQuery, refQuery, activeFilterChips, defaultFilters, blockedSummary, STATUS, KIND, PRIORITY, STATUS_ORDER, KIND_ORDER, PRIORITY_ORDER } from '../lib/board.js';
 import { neighbour, recentTickets, recordRecent } from '../lib/board-nav.js';
+import { useAutoGrow } from '../lib/autogrow.js';
 import { renderInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
 import { ReferenceSource, ReferenceMenuItem } from './reference-source.js';
 import { openPreview, openFileLink, openDiagramLink, openDiagramKey } from './preview.js';
@@ -179,7 +180,11 @@ export function BoardPane({ projectId, open, room }) {
       ctlRef.current.ctl?.dispose();
       ctlRef.current = {
         ref,
-        ctl: createTicketDetail({ projectId, ref, read: (opts) => api.ticket(projectId, ref, opts) }),
+        ctl: createTicketDetail({
+          projectId, ref,
+          read: (opts) => api.ticket(projectId, ref, opts),
+          readComment: (cid) => api.getTicketComment(projectId, ref, cid),
+        }),
       };
     }
     const ctl = ctlRef.current.ctl;
@@ -323,7 +328,24 @@ export function BoardPane({ projectId, open, room }) {
     // closure: a frame landing between the ready commit and this
     // effect's re-subscribe must still see the loaded ticket.
     const d = latest.current.detail;
-    if (detailRef.current && d.ref === detailRef.current && p.ticketId && d.data?.ticket?.id === p.ticketId) loadDetail(detailRef.current, { quiet: true });
+    if (detailRef.current && d.ref === detailRef.current && p.ticketId && d.data?.ticket?.id === p.ticketId) {
+      // A comment edit or delete patches the loaded row before the quiet
+      // refresh: refreshHead only refetches the newest page, so a change
+      // on an older loaded comment would otherwise stay stale. The frame
+      // carries {id, deleted} only — an edit fetches the comment itself
+      // when its row is loaded. Frames without commentChange take
+      // exactly the old path.
+      if (p.commentChange) {
+        const ctl = ctlRef.current.ref === detailRef.current ? ctlRef.current.ctl : null;
+        const applied = ctl?.applyCommentChange(p.commentChange);
+        // A failed comment fetch keeps the displayed row; its rejection
+        // takes the same quiet-refresh error path a failed reload does.
+        if (applied && typeof applied.catch === 'function') {
+          applied.catch((e) => toast('Could not refresh the ticket: ' + errorText(e), 'error'));
+        }
+      }
+      loadDetail(detailRef.current, { quiet: true });
+    }
   }), [projectId]);
 
   // Pane-scoped keys: Escape walks back, '/' focuses the search.
@@ -596,7 +618,7 @@ function ListPane({ list, filters, setFilters, refreshing, reload, onOpen, onNew
   const selecting = selected.length > 0;
   return html`<div class="flex-1 min-h-0 flex flex-col">
     ${selecting ? html`
-      <div class="flex items-center gap-1.5 min-h-11 px-2 py-1.5 border-b border-line shrink-0 flex-wrap">
+      <div class="flex items-center gap-1.5 min-h-11 px-2 py-1.5 border-b border-line shrink-0 flex-wrap window-drag">
         <span class="text-[13px] font-medium px-1">${selected.length} selected</span>
         <div class="flex-1"></div>
         <${BulkStatusMenu} onPick=${(v) => bulk('status', v)} disabled=${busy} />
@@ -606,7 +628,7 @@ function ListPane({ list, filters, setFilters, refreshing, reload, onOpen, onNew
         <${IconButton} icon="trash" size=${15} label="Delete selected" disabled=${busy} onClick=${() => bulk('delete')} class="size-8 text-bad" />
         <${IconButton} icon="x" size=${15} label="Clear selection" onClick=${() => setSelected([])} class="size-8" />
       </div>` : html`
-      <div class="flex items-center gap-1.5 h-11 px-2 border-b border-line shrink-0">
+      <div class="flex items-center gap-1.5 h-11 px-2 border-b border-line shrink-0 window-drag">
         <div class="relative flex-1 min-w-0">
           <${Icon} name="search" size=${13} class="absolute left-2.5 top-1/2 -translate-y-1/2 text-faint pointer-events-none" />
           <input ref=${searchRef} class=${cx(inputCls, 'pl-7', draft && 'pr-8')} placeholder="Search tickets or #12" aria-label="Search tickets"
@@ -909,7 +931,6 @@ function TicketBody({ detail, projectId, threads, onOpenTicket, reloadQuiet, mut
     setBusy(true);
     try {
       await api.deleteTicket(projectId, t.number);
-      toast(`${t.ref} deleted`, 'success');
       onDeleted(t.number);
     } catch (e) {
       setBusy(false);
@@ -928,7 +949,7 @@ function TicketBody({ detail, projectId, threads, onOpenTicket, reloadQuiet, mut
 
   const readonly = archived || busy;
   return html`<div class="flex-1 min-h-0 flex flex-col">
-    <div class="flex items-center gap-1 h-11 px-2 border-b border-line shrink-0">
+    <div class="flex items-center gap-1 h-11 px-2 border-b border-line shrink-0 window-drag">
       <${IconButton} icon="arrowLeft" size=${15} label="Back to the list" onClick=${onBack} class="size-8" />
       <${ReferenceSource} candidate=${ticketCandidate(t)} class="inline-flex items-center">
         <span class="text-[12px] text-faint font-mono px-1 inline-flex items-center gap-1"><${Icon} name="more" size=${11} class="opacity-60" />${t.ref}</span>
@@ -974,7 +995,7 @@ function TicketBody({ detail, projectId, threads, onOpenTicket, reloadQuiet, mut
         <${Description} t=${t} projectId=${projectId} readonly=${readonly} patch=${patch} reloadQuiet=${reloadQuiet} reloadList=${reloadList} />
       </div>
       <div class="border-t border-line"></div>
-      <${Discussion} ctl=${ctl} projectId=${projectId} t=${t} threads=${threads} scrollRef=${scrollRef} />
+      <${Discussion} ctl=${ctl} projectId=${projectId} t=${t} threads=${threads} scrollRef=${scrollRef} reloadQuiet=${reloadQuiet} />
     </div>
     ${!archived && html`<${Composer} projectId=${projectId} t=${t} reloadQuiet=${reloadQuiet} reloadList=${reloadList} />`}
   </div>`;
@@ -1437,7 +1458,7 @@ function fileIcon(mediaType) {
 const REPLY_WINDOW = 60;
 const REPLY_STEP = 20;
 
-function Discussion({ ctl, projectId, t, threads, scrollRef }) {
+function Discussion({ ctl, projectId, t, threads, scrollRef, reloadQuiet }) {
   const [which, setWhich] = useState('comments');
   const [win, setWin] = useState({ comments: REPLY_WINDOW, history: REPLY_WINDOW });
   const [, bump] = useState(0);
@@ -1540,7 +1561,7 @@ function Discussion({ ctl, projectId, t, threads, scrollRef }) {
     ${which === 'comments' && (crows.length
       ? html`<div class="px-3 pt-3">
           ${crows.length > win.comments && earlier('comments')}
-          ${cWin.map((c) => html`<div key=${c.id} class="pb-2" data-reply-row><${CommentItem} c=${c} projectId=${projectId} t=${t} threads=${threads} /></div>`)}
+          ${cWin.map((c) => html`<div key=${c.id} class="pb-2" data-reply-row><${CommentItem} c=${c} projectId=${projectId} t=${t} threads=${threads} ctl=${ctl} reloadQuiet=${reloadQuiet} /></div>`)}
         </div>`
       : ctotal === 0 && html`<div class="px-3 py-3 text-[12.5px] text-faint">No comments yet.</div>`)}
     ${which === 'history' && (hrows.length
@@ -1552,30 +1573,92 @@ function Discussion({ ctl, projectId, t, threads, scrollRef }) {
   </div>`;
 }
 
-function CommentItem({ c, projectId, t, threads }) {
+function CommentItem({ c, projectId, t, threads, ctl, reloadQuiet }) {
   const [expanded, setExpanded] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState('');
+  const area = useRef();
   const author = c.author?.kind === 'owner' ? 'You' : c.author?.id
     ? threadName(threads.find((x) => x.id === c.author.id) || { label: c.author.name, title: c.author.name })
     : 'a thread';
   const href = c.author?.kind === 'thread' && c.author.id ? '#/c/' + encodeURIComponent(c.author.id) : null;
   const overflowing = descOverflows(c.body);
   const clamped = overflowing && !expanded;
+  // Only the owner edits their own comments, and never on an archived
+  // ticket — the server refuses both, so the controls stay hidden.
+  const own = c.author?.kind === 'owner' && !t?.archived;
+
+  useEffect(() => { if (editing) { area.current?.focus(); area.current?.select?.(); } }, [editing]);
+
+  const beginEdit = () => { setDraft(c.body || ''); setError(''); setEditing(true); };
+  const cancelEdit = () => { setEditing(false); setError(''); };
+  const save = async () => {
+    if (pending) return;
+    setPending(true);
+    setError('');
+    try {
+      const res = await api.editTicketComment(projectId, t.number, c.id, draft);
+      ctl?.applyCommentChange({ id: c.id, body: res?.body ?? draft });
+      setEditing(false);
+      reloadQuiet?.();
+    } catch (e) {
+      setError(errorText(e));
+    }
+    setPending(false);
+  };
+  const remove = async () => {
+    if (pending) return;
+    const yes = await askConfirm({
+      title: 'Delete comment?',
+      body: 'This comment and its attachments will be permanently deleted.',
+      confirm: 'Delete', danger: true,
+    });
+    if (!yes) return;
+    setPending(true);
+    setError('');
+    try {
+      await api.deleteTicketComment(projectId, t.number, c.id);
+      ctl?.applyCommentChange({ id: c.id, deleted: true });
+      reloadQuiet?.();
+    } catch (e) {
+      setError(errorText(e));
+    }
+    setPending(false);
+  };
+
   return html`<div class="rounded-xl border border-line bg-raised overflow-hidden">
     <div class="flex items-center gap-1.5 px-2.5 py-1.5 text-[11.5px] border-b border-line/60 bg-hover/40">
       ${href
         ? html`<a href=${href} class="font-medium text-accent hover:underline">${author}</a>`
         : html`<span class="font-medium text-fg">${author}</span>`}
       <span class="text-faint">· ${relTime(c.createdAt)}</span>
+      ${own && !editing && html`<span class="ml-auto flex items-center">
+        <${IconButton} icon="pencil" size=${12} label="Edit comment" class="size-6" disabled=${pending} onClick=${beginEdit} />
+        <${IconButton} icon="trash" size=${12} label="Delete comment" class="size-6" disabled=${pending} onClick=${remove} />
+      </span>`}
     </div>
     <div class="px-2.5 py-2 flex flex-col gap-2">
-      ${(c.body || '').trim() && html`<div class="relative">
-        <div class=${clamped ? 'overflow-hidden max-h-[11rem]' : ''}>
-          <${Markdown} text=${c.body} class="text-[13px]" />
-        </div>
-        ${clamped && html`<div aria-hidden="true" class="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-linear-to-t from-raised to-transparent"></div>`}
-      </div>`}
-      ${overflowing && html`<div class="-mx-2.5 -mb-2"><${ShowMoreBar} expanded=${expanded} onToggle=${() => setExpanded(!expanded)} /></div>`}
-      ${(c.files || []).length > 0 && html`<${FileChips} files=${c.files} projectId=${projectId} t=${t} />`}
+      ${editing
+        ? html`<div class="flex flex-col gap-1.5">
+            <textarea ref=${area} rows=${3} value=${draft} disabled=${pending} aria-label="Edit comment"
+              class="block w-full rounded-lg bg-raised border border-line px-2.5 py-1.5 text-[13px] outline-none focus:border-accent resize-none"
+              onInput=${(e) => setDraft(e.target.value)} />
+            <div class="flex gap-1.5 justify-end">
+              <${Button} class="h-7 text-[12px]" disabled=${pending} onClick=${cancelEdit}>Cancel<//>
+              <${Button} kind="primary" class="h-7 text-[12px]" busy=${pending} onClick=${save}>Save<//>
+            </div>
+          </div>`
+        : html`${(c.body || '').trim() && html`<div class="relative">
+              <div class=${clamped ? 'overflow-hidden max-h-[11rem]' : ''}>
+                <${Markdown} text=${c.body} class="text-[13px]" />
+              </div>
+              ${clamped && html`<div aria-hidden="true" class="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-linear-to-t from-raised to-transparent"></div>`}
+            </div>`}
+          ${overflowing && html`<div class="-mx-2.5 -mb-2"><${ShowMoreBar} expanded=${expanded} onToggle=${() => setExpanded(!expanded)} /></div>`}
+          ${(c.files || []).length > 0 && html`<${FileChips} files=${c.files} projectId=${projectId} t=${t} />`}`}
+      ${error && html`<div class="text-[12px] text-bad">${error}</div>`}
     </div>
   </div>`;
 }
@@ -1599,17 +1682,13 @@ function Composer({ projectId, t, reloadQuiet, reloadList }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const area = useRef();
+  const mirror = useRef();
   const picker = useRef();
   const root = useRef();
 
-  // auto-grow up to ~8 lines
-  const grow = () => {
-    const el = area.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = Math.min(el.scrollHeight, 8 * 20 + 16) + 'px';
-  };
-  useEffect(grow, [text]);
+  // auto-grow up to ~8 lines (lib/autogrow.js); the mirror shares the box so
+  // wrapping measures the same, capped where the old grow stopped.
+  useAutoGrow(area, mirror, text, projectId + ':' + t.number, 8 * 20 + 16);
 
   const addFiles = (list) => {
     setError('');
@@ -1655,15 +1734,19 @@ function Composer({ projectId, t, reloadQuiet, reloadList }) {
         onClick=${() => picker.current?.click()} />
       <input ref=${picker} type="file" multiple class="hidden" aria-hidden="true" tabindex="-1"
         onChange=${(e) => { addFiles(e.target.files); e.target.value = ''; }} />
-      <textarea ref=${area} rows=${1} value=${text} disabled=${busy}
-        class="flex-1 min-w-0 rounded-lg bg-raised border border-line px-2.5 py-1.5 text-[13px] outline-none focus:border-accent resize-none"
-        placeholder="Comment, or attach evidence…" aria-label="Comment"
-        onInput=${(e) => setText(e.target.value)}
-        onPaste=${(e) => { if (e.clipboardData?.files?.length) { e.preventDefault(); addFiles(e.clipboardData.files); } }}
-        onKeyDown=${(e) => {
-          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send(); }
-          e.stopPropagation();
-        }} />
+      <div class="relative flex-1 min-w-0">
+        <textarea ref=${area} rows=${1} value=${text} disabled=${busy}
+          class="block w-full rounded-lg bg-raised border border-line px-2.5 py-1.5 text-[13px] outline-none focus:border-accent resize-none"
+          placeholder="Comment, or attach evidence…" aria-label="Comment"
+          onInput=${(e) => setText(e.target.value)}
+          onPaste=${(e) => { if (e.clipboardData?.files?.length) { e.preventDefault(); addFiles(e.clipboardData.files); } }}
+          onKeyDown=${(e) => {
+            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send(); }
+            e.stopPropagation();
+          }} />
+        <textarea ref=${mirror} rows=${1} aria-hidden="true" tabIndex=${-1} readOnly
+          class="absolute left-0 top-0 w-full rounded-lg bg-raised border border-line px-2.5 py-1.5 text-[13px] outline-none resize-none invisible pointer-events-none overflow-hidden"></textarea>
+      </div>
       <${Button} kind="primary" class="h-8 px-3 shrink-0" busy=${busy} disabled=${busy || (!text.trim() && !files.length)} onClick=${send}>Send<//>
     </div>
   </div>`;
@@ -1714,7 +1797,6 @@ function NewTicket({ projectId, threads, onCancel, onCreated }) {
       // newAgentError means the ticket committed but the new agent's room
       // did not spawn — warn about the assignment, the create itself landed.
       if (t?.newAgentError) toast(`${t.ref} created — ${t.newAgentError}`, 'warning');
-      else toast(`${t.ref} created`, 'success');
       // Same refresh as the edit path: the spawned room may postdate the
       // project thread list the picker reads. It floats; navigation proceeds.
       if (assignee === 'new') loadProjectThreads(projectId);
@@ -1735,7 +1817,7 @@ function NewTicket({ projectId, threads, onCancel, onCreated }) {
     ...threads.map((x) => ({ value: x.id, text: threadName(x) })),
   ];
   return html`<div class="flex-1 min-h-0 flex flex-col">
-    <div class="flex items-center gap-1 h-11 px-2 border-b border-line shrink-0">
+    <div class="flex items-center gap-1 h-11 px-2 border-b border-line shrink-0 window-drag">
       <${IconButton} icon="arrowLeft" size=${15} label="Cancel" onClick=${onCancel} class="size-8" />
       <span class="text-[13px] font-medium px-1">New ticket</span>
     </div>

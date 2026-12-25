@@ -67,6 +67,9 @@ func TestUnaryRoundtrip(t *testing.T) {
 		if r.Header.Get("Authorization") != "Bearer sk-test" {
 			t.Error("missing auth header")
 		}
+		if got := r.Header.Get("User-Agent"); got != textwire.UserAgent() {
+			t.Errorf("User-Agent = %q, want %q", got, textwire.UserAgent())
+		}
 		body, _ := io.ReadAll(r.Body)
 		json.Unmarshal(body, &captured)
 		json.Unmarshal(body, &raw)
@@ -404,6 +407,108 @@ func TestToolOutputAttachmentsKeepToolBlockContiguous(t *testing.T) {
 	label, _ := parts[0].(map[string]any)["text"].(string)
 	if !strings.Contains(label, "call_1") {
 		t.Fatalf("detached carrier must name its call, got %q", label)
+	}
+}
+
+// Only the two newest tool-output images ride a request: an older one is
+// replaced by a note naming its saved copy inside the tool message, and an
+// owner-uploaded image in a user message is never touched by the cap.
+func TestOnlyTheTwoNewestToolImagesRide(t *testing.T) {
+	img, readErr := os.ReadFile("../../../../../test/media/image.png")
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	root := t.TempDir()
+	write := func(name string) string {
+		p := filepath.Join(root, name)
+		if err := os.WriteFile(p, img, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	shot1, shot2, shot3, upload := write("shot1.png"), write("shot2.png"), write("shot3.png"), write("upload.png")
+
+	var captured RequestBody
+	svc, prov, _ := newService(t, false, func(w http.ResponseWriter, r *http.Request) {
+		json.NewDecoder(r.Body).Decode(&captured)
+		json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{"index": 0,
+				"message": map[string]any{"role": "assistant", "content": "ok"}, "finish_reason": "stop"}},
+		})
+	})
+	svc.fileRoot = root
+
+	conv := newConv(t)
+	um, _ := entity.NewMessage(enum.RoleUser, "look")
+	upl, _ := valueobject.NewAttachment("file://"+upload, "image/png")
+	upl.SetName("upload.png")
+	um.AddAttachment(upl)
+	conv.Append(um)
+	for _, spec := range []struct{ call, path, name string }{
+		{"call_1", shot1, "shot1.png"}, {"call_2", shot2, "shot2.png"}, {"call_3", shot3, "shot3.png"},
+	} {
+		m, _ := entity.NewMessage(enum.RoleAssistant, "")
+		tc, _ := entity.NewToolCall(spec.call, "read_media", `{}`, enum.TooltypeOrigin)
+		m.AddToolCall(tc)
+		m.SetToolOutput(spec.call, "loaded "+spec.call)
+		a, _ := valueobject.NewAttachment("file://"+spec.path, "image/png")
+		a.SetName(spec.name)
+		m.SetToolOutputAttachments(spec.call, []valueobject.Attachment{a})
+		conv.Append(m)
+	}
+
+	model, _ := entity.NewModel("m")
+	model.SetInputModalities([]enum.Modality{enum.ModalityText, enum.ModalityImage})
+	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	var oldest string
+	var carriers []string
+	userImage := false
+	for _, mm := range captured.Messages {
+		parts, _ := mm.Content.([]any)
+		switch mm.Role {
+		case "tool":
+			if mm.ToolCallID == "call_1" {
+				oldest, _ = mm.Content.(string)
+			}
+		case enum.RoleUser.String():
+			if len(parts) == 0 {
+				continue
+			}
+			label, _ := parts[0].(map[string]any)["text"].(string)
+			toolMedia := strings.HasPrefix(label, "Attached output from tool")
+			images := 0
+			for _, rp := range parts {
+				if p, _ := rp.(map[string]any); p["type"] == "image_url" {
+					images++
+				}
+			}
+			if toolMedia {
+				if images != 1 {
+					t.Fatalf("tool media carrier %q carries %d image parts", label, images)
+				}
+				carriers = append(carriers, label)
+			} else if images > 0 {
+				userImage = true
+			}
+		}
+	}
+	if !strings.Contains(oldest, "(older tool image omitted — only the 2 newest tool images are sent") ||
+		!strings.Contains(oldest, `saved at "`+shot1+`"`) {
+		t.Fatalf("oldest tool output must carry the note naming its saved copy: %q", oldest)
+	}
+	if len(carriers) != entity.ToolImagesOnWire {
+		t.Fatalf("want %d tool-media carriers, got %v", entity.ToolImagesOnWire, carriers)
+	}
+	for _, label := range carriers {
+		if !strings.Contains(label, "call_2") && !strings.Contains(label, "call_3") {
+			t.Fatalf("unexpected tool-media carrier: %q", label)
+		}
+	}
+	if !userImage {
+		t.Fatal("owner-uploaded image must still encode as an image part")
 	}
 }
 
@@ -1636,7 +1741,7 @@ func TestOmittedAttachmentPlaceholderNamesFileAndReader(t *testing.T) {
 			}
 			att.SetName(tc.fileName)
 			msg.AddAttachment(att)
-			msgs, err := encodeMessage(msg, model, textwire.MediaRoot{Readers: tc.readers})
+			msgs, err := encodeMessage(msg, model, textwire.MediaRoot{Readers: tc.readers}, entity.NewestToolImages([]entity.Message{msg}))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1857,6 +1962,26 @@ func TestUnreadableAttachmentIsNamed(t *testing.T) {
 		part, _ := raw.(map[string]any)
 		if part["type"] == "file" {
 			t.Fatalf("a file part reached the wire: %#v", part)
+		}
+	}
+}
+
+// On OpenAI the upstream pin is the service tier; a pin left from an
+// aggregator names no tier and must not be sent.
+func TestOpenAIUpstreamPinIsServiceTier(t *testing.T) {
+	conv, _ := aggregate.NewConversation("c1")
+	model, _ := entity.NewModel("m1")
+	for pin, want := range map[string]string{"flex": `"flex"`, "DeepInfra": "", "": ""} {
+		model.SetUpstream(pin)
+		body, err := encodeRequest(conv, model, false, textwire.MediaRoot{}, "https://api.openai.com/v1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := string(body.Extra["service_tier"]); got != want {
+			t.Fatalf("pin %q: service_tier = %s, want %q", pin, got, want)
+		}
+		if _, ok := body.Extra["provider"]; ok {
+			t.Fatalf("pin %q: OpenRouter routing sent to OpenAI", pin)
 		}
 	}
 }

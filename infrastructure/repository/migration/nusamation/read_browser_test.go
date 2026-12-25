@@ -99,29 +99,3 @@ func TestBrowserLoginsReaderSealedAndWrongKey(t *testing.T) {
 		t.Fatalf("wrong key must be fatal")
 	}
 }
-
-func TestBrowserRecordingsReaderManifestAndCorruptMeta(t *testing.T) {
-	ctx := context.Background()
-	root, _ := browserFixture(t)
-	rec := filepath.Join(root, "browser-recordings", "rec1")
-	if err := os.MkdirAll(filepath.Join(rec, "artifacts"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	os.WriteFile(filepath.Join(rec, "meta.json"), []byte(`{"sessionId":"s1","conversationId":"cv1","profile":"default","status":"recording","env":"local"}`), 0o600)
-	os.WriteFile(filepath.Join(rec, "events.jsonl"), []byte("{}\n"), 0o600)
-	os.WriteFile(filepath.Join(rec, "artifacts", "a.txt"), []byte("aa"), 0o600)
-	// A corrupt sibling becomes an item issue, never a crash.
-	bad := filepath.Join(root, "browser-recordings", "bad")
-	os.MkdirAll(bad, 0o700)
-	os.WriteFile(filepath.Join(bad, "meta.json"), []byte("{not json"), 0o600)
-	records, issues, err := (Reader{}).BrowserRecordings(ctx, root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(records) != 1 || len(issues) != 1 {
-		t.Fatalf("records=%d issues=%d", len(records), len(issues))
-	}
-	if len(records[0].Manifest) != 3 || records[0].Conversation == nil {
-		t.Fatalf("manifest = %+v", records[0].Manifest)
-	}
-}

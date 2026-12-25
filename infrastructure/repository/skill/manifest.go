@@ -20,7 +20,7 @@ import (
 
 // manifestClasses are the only directory classes a skill manifest's
 // supporting files may live under, directly inside the skill directory.
-var manifestClasses = []string{"references", "templates", "scripts"}
+var manifestClasses = []string{"references", "templates", "assets", "scripts"}
 
 // manifestFile reports whether a slash-separated skill-relative path sits in
 // a manifest class with no dotfile component — the same shape the domain's
@@ -55,7 +55,7 @@ func manifestSlice(files map[string]string) []valueobject.SkillFile {
 }
 
 // readManifestFiles reads every manifest-eligible supporting file under dir:
-// regular files inside the three classes whose every component is a non-dot
+// regular files inside the classes whose every component is a non-dot
 // name. Dotfiles — including the writer's own temp files — are invisible to
 // the manifest, so the owner's hidden notes are never swept. A symlink or
 // other non-regular entry, an over-cap file, or a class entry that is not a

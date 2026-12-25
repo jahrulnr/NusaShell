@@ -353,3 +353,152 @@ test('P15 refreshHead honors replace:true even when the page shares keys', async
   assert.deepEqual(ids(c.getState().rows), ['a', 'b', 'c', 'd'], 'paging did not continue from the replaced head');
   c.dispose();
 });
+
+test('P16 updateItem patches a loaded row, keeps the rest, and paging continues', async () => {
+  const calls = [];
+  const c = createPagedCollection({ key: 'pu1', paging: 'offset', pageSize: 3, keyOf, fetchPage: offsetFetch(9, calls) });
+  await c.loadFirst();
+  await c.loadNext();
+  let notes = 0;
+  c.subscribe(() => notes++);
+  const gen = c.getState().generation;
+  c.updateItem('r2', (row) => ({ ...row, v: 9 }));
+  const s = c.getState();
+  assert.equal(s.rows.length, 6);
+  assert.equal(s.rows[2].v, 9);
+  assert.equal(s.rows[2].id, 'r2');
+  assert.equal(s.rows[0].id, 'r0');
+  assert.equal(s.hasMore, true, 'the cursor side is preserved');
+  assert.equal(s.status, 'idle');
+  assert.equal(notes, 1, 'one notify for the mutation');
+  assert.equal(s.generation, gen + 1);
+  await c.loadNext();
+  assert.deepEqual(calls, [0, 3, 6], 'the next page still resumes at the held offset');
+  assert.equal(c.getState().rows.length, 9);
+  c.dispose();
+});
+
+test('P17 updateItem with null drops only the matching row', async () => {
+  const calls = [];
+  const c = createPagedCollection({ key: 'pu2', paging: 'offset', pageSize: 3, keyOf, fetchPage: offsetFetch(9, calls) });
+  await c.loadFirst();
+  await c.loadNext();
+  c.updateItem('r2', () => null);
+  const s = c.getState();
+  assert.deepEqual(ids(s.rows), ['r0', 'r1', 'r3', 'r4', 'r5']);
+  assert.equal(s.hasMore, true);
+  await c.loadNext();
+  assert.equal(c.getState().rows.length, 8, 'paging continued from the preserved cursor');
+  assert.deepEqual(calls, [0, 3, 6]);
+  c.dispose();
+});
+
+test('P18 updateItem on an absent key does nothing at all', async () => {
+  const calls = [];
+  const c = createPagedCollection({ key: 'pu3', paging: 'offset', pageSize: 3, keyOf, fetchPage: offsetFetch(9, calls) });
+  await c.loadFirst();
+  await c.loadNext();
+  let notes = 0;
+  c.subscribe(() => notes++);
+  const before = c.getState();
+  c.updateItem('missing', (row) => ({ ...row, v: 1 }));
+  const after = c.getState();
+  assert.equal(notes, 0, 'an absent key never notifies');
+  assert.equal(after.generation, before.generation, 'an absent key never bumps the generation');
+  assert.deepEqual(ids(after.rows), ids(before.rows));
+  assert.equal(after.hasMore, before.hasMore);
+  assert.equal(after.status, before.status);
+  assert.equal(calls.length, 2, 'no fetch for a mutation');
+  c.dispose();
+});
+
+test('P19 a stale loadNext answer cannot resurrect the pre-mutation rows', async () => {
+  const pending = [];
+  const fetchPage = () => new Promise((resolve) => pending.push(resolve));
+  const c = createPagedCollection({ key: 'pu4', paging: 'offset', pageSize: 2, keyOf, fetchPage });
+  const first = c.loadFirst();
+  pending[0]({ items: [{ id: 'a' }, { id: 'b' }], hasMore: true, nextCursor: undefined });
+  await first;
+  const next = c.loadNext();
+  assert.equal(pending.length, 2, 'the second page is in flight');
+  c.updateItem('a', (row) => ({ ...row, v: 9 }));
+  // The stale page-2 answer lands after the mutation: the generation moved
+  // on and the request was aborted, so it is dropped silently.
+  pending[1]({ items: [{ id: 'c' }, { id: 'd' }], hasMore: false, nextCursor: undefined });
+  await next;
+  const s = c.getState();
+  assert.deepEqual(ids(s.rows), ['a', 'b'], 'the stale page appended anyway');
+  assert.equal(s.rows[0].v, 9, 'the mutation was overwritten');
+  assert.equal(s.status, 'idle');
+  c.dispose();
+});
+
+test('P20 a stale refreshHead answer cannot overwrite an updateItem row', async () => {
+  const pending = [];
+  let call = 0;
+  const fetchPage = ({ offset = 0 }) => {
+    call++;
+    if (call <= 2) {
+      const start = offset;
+      const items = [{ id: 'a' }, { id: 'b' }, { id: 'c' }].slice(start, start + 2);
+      return Promise.resolve({ items, hasMore: start + items.length < 3, nextCursor: undefined });
+    }
+    return new Promise((resolve) => pending.push(resolve));
+  };
+  const c = createPagedCollection({ key: 'pu5', paging: 'offset', pageSize: 2, keyOf, fetchPage });
+  await c.loadFirst();
+  await c.loadNext();
+  assert.deepEqual(ids(c.getState().rows), ['a', 'b', 'c']);
+  const rh = c.refreshHead();
+  assert.equal(pending.length, 1, 'the head refresh is in flight');
+  c.updateItem('b', (row) => ({ ...row, v: 7 }));
+  // The stale head page still carries b with its old shape; merged it
+  // would revert v to 0 — the drop keeps the mutation.
+  pending[0]({ items: [{ id: 'a' }, { id: 'b', v: 0 }], hasMore: true, nextCursor: undefined });
+  await rh;
+  const s = c.getState();
+  assert.deepEqual(ids(s.rows), ['a', 'b', 'c']);
+  assert.equal(s.rows[1].v, 7, 'the stale head page overwrote the mutation');
+  assert.equal(s.status, 'idle');
+  c.dispose();
+});
+
+test('P21 updateItem writes the cache a recreated controller restores', async () => {
+  const c = createPagedCollection({ key: 'pu6', paging: 'offset', pageSize: 50, keyOf, fetchPage: offsetFetch(120) });
+  await c.loadFirst();
+  c.updateItem('r7', (row) => ({ ...row, v: 'patched' }));
+  c.dispose();
+  const calls = [];
+  const again = createPagedCollection({ key: 'pu6', paging: 'offset', pageSize: 50, keyOf, fetchPage: offsetFetch(120, calls) });
+  assert.equal(again.getState().rows[7].v, 'patched', 'the cache kept the pre-mutation row');
+  assert.equal(calls.length, 0, 'the restored controller fetched anyway');
+  again.dispose();
+});
+
+test('P22 an absent-key updateItem still drops the in-flight page that could carry the row', async () => {
+  const pending = [];
+  const fetchPage = () => new Promise((resolve) => pending.push(resolve));
+  const c = createPagedCollection({ key: 'pu7', paging: 'offset', pageSize: 2, keyOf, fetchPage });
+  const first = c.loadFirst();
+  pending[0]({ items: [{ id: 'a' }, { id: 'b' }], hasMore: true, nextCursor: undefined });
+  await first;
+  const next = c.loadNext();
+  assert.equal(pending.length, 2, 'the second page is in flight');
+  // 'z' is not loaded, but the in-flight page-2 answer can still carry it —
+  // the mutation must invalidate that answer even though no row matches.
+  c.updateItem('z', (row) => ({ ...row, v: 9 }));
+  pending[1]({ items: [{ id: 'c' }, { id: 'z', v: 0 }], hasMore: false, nextCursor: undefined });
+  await next;
+  const s = c.getState();
+  assert.deepEqual(ids(s.rows), ['a', 'b'], 'the stale page appended anyway');
+  assert.equal(s.status, 'idle', 'the aborted load left the status stuck');
+  // Paging resumes from the held rows: the next read asks the server again
+  // and lands the committed shape, not the stale one.
+  const again = c.loadNext();
+  pending[2]({ items: [{ id: 'c' }, { id: 'z', v: 9 }], hasMore: false, nextCursor: undefined });
+  await again;
+  const after = c.getState();
+  assert.deepEqual(ids(after.rows), ['a', 'b', 'c', 'z']);
+  assert.equal(after.rows[3].v, 9, 'the fresh page carried the mutation');
+  c.dispose();
+});

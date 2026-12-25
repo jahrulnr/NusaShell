@@ -58,16 +58,25 @@ func (a *App) CaptureLogin(c dservice.BrowserLoginCapture) {
 			}
 		}
 	}
-	s, ok := a.browser.Session(c.ConversationID)
-	if !ok {
-		return
-	}
 	p := &pendingLogin{offer: dservice.BrowserLoginOffer{ID: "offer_" + strings.ToLower(rand.Text()[:10]), Origin: origin, Username: c.Username},
 		profile: c.Profile, password: c.Password}
 	a.mu.Lock()
 	a.pending[c.ConversationID] = p
 	a.mu.Unlock()
-	s.SetLoginOffer(&p.offer)
+	a.pushLoginOffer(c.ConversationID, &p.offer)
+}
+
+// pushLoginOffer mirrors an offer into the chromedp session's state
+// frame. Native rooms read a.pending through status directly and must
+// never reach the chromedp manager, so the session lookup happens only
+// off the native path.
+func (a *App) pushLoginOffer(convID string, offer *dservice.BrowserLoginOffer) {
+	if _, ok := a.nativeLive(); ok {
+		return
+	}
+	if s, ok := a.browser.Session(convID); ok {
+		s.SetLoginOffer(offer)
+	}
 }
 
 // DecideLogin saves (with optional edits) or dismisses the offer shown.
@@ -80,9 +89,7 @@ func (a *App) DecideLogin(ctx context.Context, convID, id string, save bool, use
 	}
 	delete(a.pending, convID)
 	a.mu.Unlock()
-	if s, ok := a.browser.Session(convID); ok {
-		s.SetLoginOffer(nil)
-	}
+	a.pushLoginOffer(convID, nil)
 	if !save {
 		return nil
 	}
@@ -103,6 +110,16 @@ func (a *App) DecideLogin(ctx context.Context, convID, id string, save bool, use
 
 // PageLogins lists the saved logins for the page the thread's tab is on.
 func (a *App) PageLogins(ctx context.Context, convID string) ([]LoginView, error) {
+	if nb, ok := a.nativeLive(); ok {
+		_, cur, err := a.nativeTabs(ctx, convID, nb)
+		if err != nil {
+			return nil, err
+		}
+		if cur.ID == "" {
+			return []LoginView{}, nil
+		}
+		return a.pageLoginsFor(ctx, a.nativeProfileOf(convID, cur.ID), cur.Page.URL)
+	}
 	s, ok := a.browser.Session(convID)
 	if !ok || a.logins == nil {
 		return []LoginView{}, nil
@@ -137,6 +154,9 @@ func (a *App) fill(ctx context.Context, convID string, s dservice.BrowserSession
 
 // Autofill fills the saved login the owner picked for this page.
 func (a *App) Autofill(ctx context.Context, convID, id string) (bool, error) {
+	if nb, ok := a.nativeLive(); ok {
+		return a.nativeAutofill(ctx, convID, id, nb)
+	}
 	s, ok := a.browser.Session(convID)
 	if !ok || a.logins == nil {
 		return false, apperror.NewNotFoundError("browser session", nil)
@@ -153,12 +173,19 @@ func (a *App) Autofill(ctx context.Context, convID, id string) (bool, error) {
 }
 
 // VaultFill fills the page's login from the profile's saved login for its
-// origin — the one for username, or the most recent. The caller learns
+// origin — the one for username, or the most recent. An open sign-in
+// prompt is answered from the vault instead of filled. The caller learns
 // only whether a login was filled.
 func (a *App) VaultFill(ctx context.Context, convID, username string) (Result, error) {
+	if nb, ok := a.nativeLive(); ok {
+		return a.nativeVaultFill(ctx, convID, username, nb)
+	}
 	s, err := a.session(ctx, convID)
 	if err != nil {
 		return Result{}, err
+	}
+	if st := s.State(); st.AuthPrompt != nil {
+		return a.vaultAuthAnswer(ctx, convID, s.Profile(), st.AuthPrompt, username, st.Page)
 	}
 	if a.logins == nil {
 		return done(s, "no saved logins")
@@ -185,6 +212,32 @@ func (a *App) VaultFill(ctx context.Context, convID, username string) (Result, e
 		return done(s, "a saved login exists but the page has no matching empty login fields")
 	}
 	return done(s, "no saved login for this page")
+}
+
+// vaultAuthAnswer answers an open sign-in prompt from the profile's
+// saved logins — the one for username, or the first — through
+// AnswerAuth, which carries the credentials to whichever browser path
+// holds the tab. The password travels only inside that call; the result
+// names the login's username and nothing more. page is the state the
+// no-login answer reports.
+func (a *App) vaultAuthAnswer(ctx context.Context, convID, profile string, prompt *dservice.BrowserAuthPrompt, username string, page dservice.BrowserPage) (Result, error) {
+	views, err := a.pageLoginsFor(ctx, profile, prompt.Origin)
+	if err != nil {
+		return Result{}, err
+	}
+	for _, v := range views {
+		if username != "" && v.Username != username {
+			continue
+		}
+		st, _, err := a.AnswerAuth(ctx, convID, AuthAnswer{ID: prompt.ID, LoginID: v.ID})
+		if err != nil {
+			return Result{}, err
+		}
+		return Result{Page: st.Page, Text: "answered the HTTP sign-in for " + prompt.Origin +
+			" with the saved login for " + v.Username + "; the page continues loading"}, nil
+	}
+	return Result{Page: page, Text: "the page waits on an HTTP sign-in for " + prompt.Origin +
+		", but no login is saved for it; ask the owner to answer the prompt in the Browser panel and save the login"}, nil
 }
 
 // Logins lists saved logins of a profile, or all with "".

@@ -1,0 +1,262 @@
+name: desktop
+
+on:
+  push:
+    paths: ['desktop/**', 'infrastructure/repository/appicon/**', '.github/workflows/desktop.yml']
+  pull_request:
+    paths: ['desktop/**', 'infrastructure/repository/appicon/**', '.github/workflows/desktop.yml']
+
+# Desktop releases serialize on master like Core's; every other ref gets one
+# group per run so pull requests neither cancel nor queue behind one another.
+# `queue` stays unused: actionlint v1.7.12 does not know the key, and the
+# release jobs' freshness checks already fail closed for stale attempts.
+concurrency:
+  group: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/master' && 'nusashell-desktop-release') || format('{0}-{1}', github.workflow, github.run_id) }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+# Desktop ships separately from Core: its own tags (desktop-vX.Y.Z, version
+# from desktop/package.json), its own changelog
+# (desktop/CHANGELOG.md), and its own release that is never GitHub's
+# "latest" — the installer and `nusashell update` keep following Core. A
+# release is cut when the package version names a desktop-v tag that does not
+# exist yet and the changelog has notes for that version.
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Install actionlint
+        run: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+      - name: Check workflows
+        run: '"$(go env GOPATH)/bin/actionlint" .github/workflows/*.yml'
+      - run: npm ci
+        working-directory: desktop
+      - run: npm test
+        working-directory: desktop
+
+  tag:
+    name: Tag desktop-v<version>
+    needs: verify
+    # An explicit `if` replaces the implicit success() check, so keep it.
+    if: success() && github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - name: Tag desktop-v$version
+        id: version
+        run: |
+          set -euo pipefail
+          version=$(jq -r .version desktop/package.json)
+          if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "desktop/package.json version must be MAJOR.MINOR.PATCH, got '$version'." >&2
+            exit 1
+          fi
+          tag="desktop-v$version"
+
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            echo "Tag $tag already exists; nothing to release."
+            version=""
+            tag=""
+          else
+            # The message is this version's desktop/CHANGELOG.md
+            # section. No section, or one without notes, means they are still
+            # under [Unreleased].
+            notes=""
+            if [ -f desktop/CHANGELOG.md ]; then
+              notes=$(awk -v v="$version" '
+                /^## / { if (found) exit; if (index($0, "## [" v "]") == 1) found = 1 }
+                found { print }
+              ' desktop/CHANGELOG.md)
+            fi
+            if [ -z "$(sed 1d <<< "$notes" | tr -d '[:space:]')" ]; then
+              echo "desktop/CHANGELOG.md has no notes for $version yet; nothing to release."
+              version=""
+              tag=""
+            else
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              printf '%s\n' "$notes" | git tag -a --cleanup=verbatim -F - "$tag" HEAD
+              git push origin "refs/tags/$tag"
+              echo "Tagged $tag."
+            fi
+          fi
+
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build ${{ matrix.os }}
+    needs: tag
+    # An explicit `if` replaces the implicit success() check, so keep it.
+    if: success() && needs.tag.outputs.version != ''
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        include:
+          - { os: linux, runner: ubuntu-latest }
+          - { os: windows, runner: windows-latest }
+          - { os: mac, runner: macos-latest }
+    steps:
+      # The default ref is the master commit the tag names.
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - run: npm ci
+        working-directory: desktop
+        shell: bash
+      - name: Build ${{ matrix.os }}
+        working-directory: desktop
+        shell: bash
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npx electron-builder --publish never
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: desktop-${{ matrix.os }}
+          path: bin/desktop/NusaShell-Desktop-*
+          if-no-files-found: error
+
+  stage-release:
+    name: Stage desktop release draft
+    needs: [tag, build]
+    # An explicit `if` replaces the implicit success() check, so keep it.
+    if: success() && needs.tag.outputs.version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.tag.outputs.version }}
+      TAG: ${{ needs.tag.outputs.tag }}
+    steps:
+      # The checkout brings the annotated tag, whose message becomes the notes.
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: desktop-*
+          path: dist
+          merge-multiple: true
+      - name: Stage draft release
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          sha256sum NusaShell-Desktop-* > SHA256SUMS
+          # Titled by product and version. The notes are the tag message minus its
+          # "## [x.y.z] - date" heading, which the title already names. GitHub
+          # rejects a release body over 125000 characters, so keep the whole section
+          # in the annotated tag and trim the release copy at a line boundary with
+          # a link to the complete entry in the Desktop changelog on that tag. The
+          # byte budget stays under that limit for multi-byte characters too.
+          git tag -l --format='%(contents)' "$TAG" | sed '1{/^## \[/d}' | sed '/./,$!d' > notes-full.md
+          python3 - "$VERSION" "$TAG" "$GH_REPO" <<'PY'
+          from pathlib import Path
+          import sys
+
+          version, tag, repo = sys.argv[1], sys.argv[2], sys.argv[3]
+          notes = Path("notes-full.md").read_text()
+          limit = 120_000
+          footer = (
+              "\n\n… Release notes truncated — the full list is in "
+              f"[desktop/CHANGELOG.md](https://github.com/{repo}/blob/{tag}/desktop/CHANGELOG.md).\n"
+          )
+          if len(notes.encode()) > limit:
+              budget = limit - len(footer.encode())
+              kept = ""
+              for line in notes.splitlines(keepends=True):
+                  if len((kept + line).encode()) > budget:
+                      break
+                  kept += line
+              notes = kept.rstrip() + footer
+          Path("notes.md").write_text(notes)
+          PY
+          rm notes-full.md
+          title="NusaShell Desktop v$VERSION"
+          if is_draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null); then
+            if [ "$is_draft" != "true" ]; then
+              echo "Release $TAG already exists and is public; refusing to unpublish or rewrite it." >&2
+              exit 1
+            fi
+            gh release edit "$TAG" --draft --latest=false --title "$title" --notes-file notes.md
+          else
+            gh release create "$TAG" --draft --verify-tag --latest=false --title "$title" --notes-file notes.md
+          fi
+          gh release upload "$TAG" NusaShell-Desktop-* SHA256SUMS --clobber
+
+  publish:
+    name: Publish desktop release
+    needs: [tag, stage-release]
+    # An explicit `if` replaces the implicit success() check, so keep it.
+    if: success() && needs.tag.outputs.version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.tag.outputs.version }}
+      TAG: ${{ needs.tag.outputs.tag }}
+    steps:
+      - name: Check release freshness
+        run: |
+          set -euo pipefail
+          # Only desktop-v* tags count: Core's bare semver releases must never
+          # make a Desktop publish look stale, and vice versa.
+          latest=$(gh release list --exclude-drafts --limit 100 --json tagName --jq '.[].tagName' \
+            | { grep -E '^desktop-v[0-9]+\.[0-9]+\.[0-9]+$' || true; } \
+            | sed 's/^desktop-v//' | sort -V | tail -n 1)
+          if [ -n "$latest" ] && [ "$latest" != "$VERSION" ]; then
+            newest=$(printf '%s\n%s\n' "$VERSION" "$latest" | sort -V | tail -n 1)
+            if [ "$newest" != "$VERSION" ]; then
+              echo "Refusing to publish stale release $TAG; newer public desktop release desktop-v$latest exists." >&2
+              exit 1
+            fi
+          fi
+      - name: Publish draft release
+        run: gh release edit "$TAG" --draft=false --latest=false
+
+  pages:
+    name: Deploy Pages with APT repository
+    needs: [tag, publish]
+    # Same gate as publish plus proof it ran: only a Desktop release that
+    # just went public redeploys Pages so apt/ picks up the new .deb.
+    if: >-
+      success() &&
+      needs.publish.result == 'success' &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/master' &&
+      needs.tag.outputs.version != ''
+    uses: ./.github/workflows/pages.yml
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    secrets:
+      APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}

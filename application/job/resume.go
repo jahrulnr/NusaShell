@@ -130,7 +130,7 @@ func (j *Resume) Execute(execCtx context.Context) (err error) {
 		if conv.Terminal() == "completed" && conv.AnsweredSinceInput() {
 			return apperror.New(409, "this turn already has an answer; only a failed turn can be retried", nil)
 		}
-		j.fact.loaded(conv)
+		j.fact.loaded(ctx, conv, d.Projects)
 		if len(conv.Messages()) == 0 {
 			return apperror.New(400, "nothing to resume", nil)
 		}
@@ -204,7 +204,7 @@ func (j *Resume) Execute(execCtx context.Context) (err error) {
 					if m.Role() != enum.RoleUser || !m.UserType().OwnerInput() {
 						continue
 					}
-					scope.setRequest(m.Content())
+					scope.setRequest(m.Chat().Asked(m.Content()))
 					// An input-denied turn stays denied when it resumes: its
 					// guard line sits after the input it judged, so the hard
 					// tool block holds without another guard call.
@@ -230,6 +230,7 @@ func (j *Resume) Execute(execCtx context.Context) (err error) {
 				if routing := conv.Routing(); routing != nil {
 					j.fact.fact.Channel.Routing = *routing
 				}
+				onEvent = d.reportChannelProgress(ctx, convID, j.fact.fact.Channel, onEvent)
 			}
 		}
 		ex, err := executorFor(conv.Runtime())

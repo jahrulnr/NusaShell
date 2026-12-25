@@ -101,13 +101,13 @@ func TestMentionsSkipOwnAccountOncePerParticipant(t *testing.T) {
 // nobody, a direct chat, and a group whose participants cannot be read all go
 // out as plain text. The participant list is fetched once per mentionCacheTTL,
 // and a failed lookup is cached too rather than retried on every reply.
-func TestReplyMessageMentionsOnlyInAGroup(t *testing.T) {
+func TestTextMessageMentionsOnlyInAGroup(t *testing.T) {
 	ctx := t.Context()
 	ch := testLookupChannel()
 	fake := &fakeLookup{loggedIn: true, groupInfo: mentionGroup(types.AddressingModeLID)}
 	group := types.NewJID("120363000000000001", types.GroupServer)
 
-	msg := ch.replyMessage(ctx, fake, group, "@628111000001 please check")
+	msg := ch.textMessage(ctx, fake, group, "@628111000001 please check")
 	ext := msg.GetExtendedTextMessage()
 	if ext == nil || ext.GetText() != "@99887766 please check" || !slices.Equal(ext.GetContextInfo().GetMentionedJID(), []string{"99887766@lid"}) {
 		t.Fatalf("group reply = %+v, want an extended text marking 99887766@lid", msg)
@@ -116,19 +116,19 @@ func TestReplyMessageMentionsOnlyInAGroup(t *testing.T) {
 		t.Fatalf("group reply also carries conversation text: %+v", msg)
 	}
 
-	_ = ch.replyMessage(ctx, fake, group, "@628111000002 hi again")
+	_ = ch.textMessage(ctx, fake, group, "@628111000002 hi again")
 	if fake.groupCalls != 1 {
 		t.Fatalf("participant lookups = %d, want the cached list reused", fake.groupCalls)
 	}
 
 	dm := types.NewJID("628111000001", types.DefaultUserServer)
-	if got := ch.replyMessage(ctx, fake, dm, "@628111000001 hi"); got.GetExtendedTextMessage() != nil || got.GetConversation() != "@628111000001 hi" {
+	if got := ch.textMessage(ctx, fake, dm, "@628111000001 hi"); got.GetExtendedTextMessage() != nil || got.GetConversation() != "@628111000001 hi" {
 		t.Fatalf("direct chat reply = %+v, want plain text", got)
 	}
-	if got := ch.replyMessage(ctx, fake, group, "nobody marked here"); got.GetExtendedTextMessage() != nil || got.GetConversation() != "nobody marked here" {
+	if got := ch.textMessage(ctx, fake, group, "nobody marked here"); got.GetExtendedTextMessage() != nil || got.GetConversation() != "nobody marked here" {
 		t.Fatalf("unmarked group reply = %+v, want plain text", got)
 	}
-	if got := ch.replyMessage(ctx, fake, group, "@628999999999 unknown"); got.GetExtendedTextMessage() != nil || got.GetConversation() != "@628999999999 unknown" {
+	if got := ch.textMessage(ctx, fake, group, "@628999999999 unknown"); got.GetExtendedTextMessage() != nil || got.GetConversation() != "@628999999999 unknown" {
 		t.Fatalf("unknown marker reply = %+v, want plain text", got)
 	}
 	if fake.groupCalls != 1 {
@@ -138,12 +138,119 @@ func TestReplyMessageMentionsOnlyInAGroup(t *testing.T) {
 	failing := &fakeLookup{loggedIn: true, groupErr: errors.New("group not readable")}
 	ch2 := testLookupChannel()
 	other := types.NewJID("120363000000000002", types.GroupServer)
-	reply := ch2.replyMessage(ctx, failing, other, "@628111000001 hello")
+	reply := ch2.textMessage(ctx, failing, other, "@628111000001 hello")
 	if reply.GetExtendedTextMessage() != nil || reply.GetConversation() != "@628111000001 hello" {
 		t.Fatalf("unreadable group reply = %+v, want plain text", reply)
 	}
-	_ = ch2.replyMessage(ctx, failing, other, "@628111000001 hello")
+	_ = ch2.textMessage(ctx, failing, other, "@628111000001 hello")
 	if failing.groupCalls != 1 {
 		t.Fatalf("failed participant lookups = %d, want the failure cached", failing.groupCalls)
+	}
+}
+
+// Only the exact lowercase, standalone token is a group-wide mention. Similar
+// spellings and words merely containing it stay plain text.
+func TestMentionAllMarkedTokenBoundaries(t *testing.T) {
+	for _, text := range []string{
+		"@all please check",
+		"please check @all",
+		"please check @all.",
+		"(@all) urgent",
+		"line one\n@all line two",
+	} {
+		if !mentionAllMarked(text) {
+			t.Fatalf("mentionAllMarked(%q) = false, want true", text)
+		}
+	}
+	for _, text := range []string{
+		"@All please check",
+		"@everyone please check",
+		"hello@all",
+		"@alliance meeting",
+		"mail me at budi@all.example",
+		"no marker here",
+	} {
+		if mentionAllMarked(text) {
+			t.Fatalf("mentionAllMarked(%q) = true, want false", text)
+		}
+	}
+}
+
+// A group text carrying only "@all" becomes the native group-wide mention
+// without reading the participant list. Mixed with a person mention, both
+// signals share one ContextInfo; in a direct chat the token stays plain text.
+func TestTextMessageMentionAll(t *testing.T) {
+	ctx := t.Context()
+	ch := testLookupChannel()
+	fake := &fakeLookup{loggedIn: true, groupInfo: mentionGroup(types.AddressingModeLID)}
+	group := types.NewJID("120363000000000001", types.GroupServer)
+
+	msg := ch.textMessage(ctx, fake, group, "@all please check")
+	ext := msg.GetExtendedTextMessage()
+	if ext == nil || ext.GetText() != "@all please check" || ext.GetContextInfo().GetNonJIDMentions() != 1 || len(ext.GetContextInfo().GetMentionedJID()) != 0 {
+		t.Fatalf("@all group text = %+v, want extended text with NonJIDMentions=1 only", msg)
+	}
+	if fake.groupCalls != 0 {
+		t.Fatalf("participant lookups = %d, want none for @all alone", fake.groupCalls)
+	}
+
+	msg = ch.textMessage(ctx, fake, group, "@all @628111000001 please check")
+	ext = msg.GetExtendedTextMessage()
+	if ext == nil || ext.GetText() != "@all @99887766 please check" || ext.GetContextInfo().GetNonJIDMentions() != 1 ||
+		!slices.Equal(ext.GetContextInfo().GetMentionedJID(), []string{"99887766@lid"}) {
+		t.Fatalf("mixed mention text = %+v, want @all plus 99887766@lid", msg)
+	}
+	if fake.groupCalls != 1 {
+		t.Fatalf("participant lookups = %d, want one for the mixed mention", fake.groupCalls)
+	}
+
+	dm := types.NewJID("628111000001", types.DefaultUserServer)
+	if got := ch.textMessage(ctx, fake, dm, "@all hi"); got.GetExtendedTextMessage() != nil || got.GetConversation() != "@all hi" {
+		t.Fatalf("direct chat @all = %+v, want plain text", got)
+	}
+	for _, text := range []string{"@All hi", "@everyone hi", "hello@all", "@alliance hi"} {
+		if got := ch.textMessage(ctx, fake, group, text); got.GetExtendedTextMessage() != nil || got.GetConversation() != text {
+			t.Fatalf("non-token %q = %+v, want plain text", text, got)
+		}
+	}
+	if fake.groupCalls != 1 {
+		t.Fatalf("participant lookups = %d, want no lookup for a direct chat or non-token", fake.groupCalls)
+	}
+}
+
+// A manual quote and its mentions share one ContextInfo: adding a mention
+// must not replace StanzaID, Participant, or the quoted message.
+func TestQuotedTextMessageMergesMentionsAndQuote(t *testing.T) {
+	ctx := t.Context()
+	ch := testLookupChannel()
+	fake := &fakeLookup{loggedIn: true, groupInfo: mentionGroup(types.AddressingModeLID)}
+	group := types.NewJID("120363000000000001", types.GroupServer)
+
+	msg := ch.quotedTextMessage(ctx, fake, group, "@all @628111000001 please check", "M1", "628111000009@s.whatsapp.net", "quoted text")
+	ext := msg.GetExtendedTextMessage()
+	if ext == nil || ext.GetText() != "@all @99887766 please check" {
+		t.Fatalf("quoted mention text = %+v, want rewritten mention text", msg)
+	}
+	info := ext.GetContextInfo()
+	if info.GetStanzaID() != "M1" || info.GetParticipant() != "628111000009@s.whatsapp.net" || info.GetQuotedMessage().GetConversation() != "quoted text" {
+		t.Fatalf("quoted metadata = %+v, want the original quote preserved", info)
+	}
+	if info.GetNonJIDMentions() != 1 || !slices.Equal(info.GetMentionedJID(), []string{"99887766@lid"}) {
+		t.Fatalf("mention metadata = %+v, want @all and 99887766@lid", info)
+	}
+}
+
+// A participant lookup failure keeps person markers plain, but it does not
+// strip "@all": the group-wide signal needs no participant expansion.
+func TestMentionAllSurvivesParticipantLookupFailure(t *testing.T) {
+	ctx := t.Context()
+	ch := testLookupChannel()
+	failing := &fakeLookup{loggedIn: true, groupErr: errors.New("group not readable")}
+	group := types.NewJID("120363000000000002", types.GroupServer)
+
+	msg := ch.textMessage(ctx, failing, group, "@all @628111000001 please check")
+	ext := msg.GetExtendedTextMessage()
+	if ext == nil || ext.GetText() != "@all @628111000001 please check" || ext.GetContextInfo().GetNonJIDMentions() != 1 || len(ext.GetContextInfo().GetMentionedJID()) != 0 {
+		t.Fatalf("unreadable group mixed mention = %+v, want @all only with the text unchanged", msg)
 	}
 }

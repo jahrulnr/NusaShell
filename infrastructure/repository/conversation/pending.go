@@ -220,10 +220,11 @@ func mergeSelection(stored, next repo.PendingSelection) repo.PendingSelection {
 // relayRecord is the stored provenance of a relayed prompt: the sender, and the
 // name it held when the prompt was written. Plain strings, empty when unknown.
 type relayRecord struct {
-	ID     string `json:"id"`
-	Label  string `json:"label,omitempty"`
-	Title  string `json:"title,omitempty"`
-	Worker bool   `json:"worker,omitempty"`
+	ID       string `json:"id"`
+	Label    string `json:"label,omitempty"`
+	Title    string `json:"title,omitempty"`
+	Worker   bool   `json:"worker,omitempty"`
+	Resident bool   `json:"resident,omitempty"`
 }
 
 // relayOf answers the record for a message's provenance, nil when it carries
@@ -232,7 +233,7 @@ func relayOf(r valueobject.Relay) *relayRecord {
 	if r.ID == "" {
 		return nil
 	}
-	return &relayRecord{ID: r.ID, Label: r.Label, Title: r.Title, Worker: r.Worker}
+	return &relayRecord{ID: r.ID, Label: r.Label, Title: r.Title, Worker: r.Worker, Resident: r.Resident}
 }
 
 // eventRecord is the stored provenance of a system event line.
@@ -280,6 +281,32 @@ func handoffOf(h valueobject.Handoff) *handoffRecord {
 		return nil
 	}
 	return &handoffRecord{Kind: h.Kind.String()}
+}
+
+// checkpointAnchorRecord is what a compaction checkpoint carries forward by
+// code: the requests the room was given and the last open plan.
+type checkpointAnchorRecord struct {
+	Requests []string         `json:"requests,omitempty"`
+	Omitted  int              `json:"omitted,omitempty"`
+	Plan     []planStepRecord `json:"plan,omitempty"`
+}
+
+type planStepRecord struct {
+	Step   string `json:"step"`
+	Status string `json:"status"`
+}
+
+// checkpointAnchorOf answers the record for a message's checkpoint anchor,
+// nil when it carries none.
+func checkpointAnchorOf(a valueobject.CheckpointAnchor) *checkpointAnchorRecord {
+	if !a.Set() {
+		return nil
+	}
+	rec := &checkpointAnchorRecord{Requests: a.Requests, Omitted: a.Omitted}
+	for _, s := range a.Plan {
+		rec.Plan = append(rec.Plan, planStepRecord{Step: s.Step, Status: s.Status})
+	}
+	return rec
 }
 
 // chatRecord is the stored provenance of a line a linked chat delivered.

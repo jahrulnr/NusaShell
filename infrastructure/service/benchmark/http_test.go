@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 )
 
 // stubRetryTiming shrinks the retry schedule for tests that must not
@@ -22,8 +24,10 @@ func stubRetryTiming(t *testing.T, backoff []time.Duration, timeout time.Duratio
 func TestArenaFetchRetriesTransient(t *testing.T) {
 	stubRetryTiming(t, []time.Duration{time.Millisecond, time.Millisecond}, time.Second)
 	var calls atomic.Int32
+	var sawUA atomic.Value
 	page := arenaPageJSON([]arenaRow{{"GPT-5", 1500, "2026-11-22"}}, 1, false)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawUA.Store(r.Header.Get("User-Agent"))
 		if calls.Add(1) < 3 {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
@@ -38,6 +42,9 @@ func TestArenaFetchRetriesTransient(t *testing.T) {
 	}
 	if calls.Load() != 3 {
 		t.Fatalf("requests = %d, want 3 (two 503s then 200)", calls.Load())
+	}
+	if ua := sawUA.Load(); ua != wire.UserAgent() {
+		t.Fatalf("User-Agent = %q, want %q", ua, wire.UserAgent())
 	}
 	if len(got.Entries) != 1 || got.Entries[0].Score != 1500 {
 		t.Fatalf("entries = %+v", got.Entries)

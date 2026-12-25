@@ -1,11 +1,13 @@
 package appconversation
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
@@ -29,7 +31,7 @@ func ownerLiveSend(opts appjob.SendOptions) bool {
 		// failure holds: a verified owner actor on a non-group chat. A
 		// contact's channel send waits behind the hold like any queued
 		// input — it must not wake a backlog it does not own.
-		return opts.Chat != nil && opts.Chat.Actor != nil && opts.Chat.Owner && !opts.Chat.Actor.Group
+		return opts.Chat != nil && opts.Chat.OwnerPrivate()
 	}
 	return false
 }
@@ -162,6 +164,8 @@ func (app *ConversationApp) QueueInput(ctx context.Context, convID, providerID, 
 		Opts:        opts,
 	}
 	j.Result = make(chan error, 1)
+	settle := app.reserveDrain(convID)
+	defer settle(false)
 	created, err := app.acceptOwnerInputAs(ctx, convID, j, inputID)
 	if err != nil {
 		return 0, false, err
@@ -170,7 +174,7 @@ func (app *ConversationApp) QueueInput(ctx context.Context, convID, providerID, 
 		// Dedupe hit: the acceptance already exists — never a second job.
 		// Offer the drain so a record still waiting without a job (a
 		// restart left it) is delivered.
-		app.drainIfPending(convID)
+		settle(false)
 		position, perr := app.inputPosition(ctx, convID, j.InputID)
 		return position, false, perr
 	}
@@ -182,6 +186,7 @@ func (app *ConversationApp) QueueInput(ctx context.Context, convID, providerID, 
 		Handoff:     opts.Handoff,
 		Chat:        opts.Chat,
 		InputID:     j.InputID,
+		Origin:      cmp.Or(opts.InputOrigin, opts.Origin.Kind),
 	}
 	app.noteArrival(convID, arrival, "queued")
 	// The same no-overtake rule as every acceptance: alone in the open
@@ -200,13 +205,14 @@ func (app *ConversationApp) QueueInput(ctx context.Context, convID, providerID, 
 		app.notifyQueue(convID)
 		// A waiting acceptance offers the drain itself: the idle moment
 		// it raced may already have passed (#71).
-		app.drainIfPending(convID)
+		settle(false)
 		return position, true, nil
 	}
 	if _, err := app.admit(convID, j); err != nil {
 		app.recallQueuedInput(ctx, j)
 		return 0, false, err
 	}
+	settle(true)
 	position, err := app.inputPosition(ctx, convID, j.InputID)
 	if err != nil {
 		return 0, false, err
@@ -260,12 +266,12 @@ func (app *ConversationApp) acceptOwnerInputAs(ctx context.Context, convID strin
 		Attachments: j.Attachments,
 		References:  j.Opts.References,
 		Annotations: j.Opts.Annotations,
-		Recording:   j.Opts.Recording,
 		Relay:       j.Opts.Relay,
 		Event:       j.Opts.Event,
 		Handoff:     j.Opts.Handoff,
 		Chat:        j.Opts.Chat,
 		InputID:     inputID,
+		Origin:      cmp.Or(j.Opts.InputOrigin, j.Opts.Origin.Kind),
 	}
 	if in.InputID == "" {
 		id, err := valueobject.NewID("in", "")
@@ -323,6 +329,31 @@ func (app *ConversationApp) recallQueuedInput(ctx context.Context, j *appjob.Sen
 	}
 }
 
+// reserveDrain keeps the drain off a room while a submission commits its
+// acceptance and posts its own job. Between the two the record is already the
+// queue's waiting head, and a worker going idle there would post a second job
+// for it. The caller settles once: posted true when its job reached the
+// worker, whose own idle offers the queue next; false otherwise, which makes
+// the offer the reservation may have turned away. Later calls do nothing.
+func (app *ConversationApp) reserveDrain(convID string) (settle func(posted bool)) {
+	app.mu.Lock()
+	app.drainReserved[convID]++
+	app.mu.Unlock()
+	var once sync.Once
+	return func(posted bool) {
+		once.Do(func() {
+			app.mu.Lock()
+			if app.drainReserved[convID]--; app.drainReserved[convID] == 0 {
+				delete(app.drainReserved, convID)
+			}
+			app.mu.Unlock()
+			if !posted {
+				app.drainIfPending(convID)
+			}
+		})
+	}
+}
+
 // drainIfPending offers the room's head acceptance to the worker when the
 // room is idle and no ADR-0005 continuation owns it — the same one-claim
 // discipline the wake and continue paths keep (ADR-0006 §3). The drain
@@ -363,6 +394,18 @@ func (app *ConversationApp) drainIfPending(convID string) {
 		// it; strict FIFO means nothing behind it may pass.
 		return
 	}
+	// A replay already posted for this head is still running: the record
+	// stays waiting until that job's claim or hold lands, so offering it
+	// again would admit a duplicate whose resolve pays twice before its
+	// own claim refuses it. A submission still posting its own job settles
+	// the offer itself. Both are read after the head: a record seen above
+	// was committed under its reservation.
+	app.mu.Lock()
+	offered, reserved := app.drainOffered[convID], app.drainReserved[convID] > 0
+	app.mu.Unlock()
+	if reserved || offered != nil && offered.InputID == head.InputID() {
+		return
+	}
 	j, err := replayAcceptedInput(deps, convID, head)
 	if err != nil {
 		return
@@ -370,7 +413,22 @@ func (app *ConversationApp) drainIfPending(convID string) {
 	// postIdle's guarded submit is the atomic check: a turn, wake, or
 	// continuation that claimed the room since the read above refuses
 	// this post, and the next idle offers the head again.
-	_, _ = app.postIdle(convID, j)
+	if _, err := app.postIdle(convID, j); err != nil {
+		return
+	}
+	app.mu.Lock()
+	app.drainOffered[convID] = j
+	app.mu.Unlock()
+	// The offer stands until the job's result lands — its claim, hold,
+	// or quiet defer is what moves the record off waiting.
+	go func() {
+		<-j.Result
+		app.mu.Lock()
+		if app.drainOffered[convID] == j {
+			delete(app.drainOffered, convID)
+		}
+		app.mu.Unlock()
+	}()
 }
 
 // replayAcceptedInput rebuilds the submission a durable record describes
@@ -434,9 +492,9 @@ func replayAcceptedInput(deps appjob.Deps, convID string, rec entity.AcceptedInp
 			AgentOptions:   doc.AgentOptions,
 			SystemPayload:  doc.SystemPayload,
 			Origin:         doc.Origin,
+			InputOrigin:    doc.InputOrigin,
 			References:     refs,
 			Annotations:    doc.Annotations,
-			Recording:      doc.Recording,
 			Relay:          doc.Relay,
 			Event:          doc.Event,
 			Handoff:        doc.Handoff,
@@ -542,6 +600,9 @@ func (app *ConversationApp) RecallAcceptedInput(ctx context.Context, convID, inp
 		return err
 	}
 	app.notifyQueue(convID)
+	// A cancelled head unblocks the following sequence, so the drain is
+	// offered now — the same as a resume (ADR-0006 §5).
+	app.drainIfPending(convID)
 	return nil
 }
 
@@ -612,13 +673,11 @@ func (app *ConversationApp) recoverInputs(ctx context.Context) {
 // live upload refs for what still exists, one readable note per
 // annotation — the pick id is gone at resolve time, so a mark returns
 // as text and its screenshot as a file chip, never as a live annotation —
-// the recording ref while it still resolves, and Missing naming
-// everything that could not come back.
+// and Missing naming everything that could not come back.
 type StoredInput struct {
 	References  []appjob.InputReference `json:"references,omitempty"`
 	Attachments []Upload                `json:"attachments,omitempty"`
 	Notes       []InputNote             `json:"notes,omitempty"`
-	Recording   *RecordingRestore       `json:"recording,omitempty"`
 	Missing     []string                `json:"missing,omitempty"`
 }
 
@@ -627,13 +686,6 @@ type StoredInput struct {
 type InputNote struct {
 	Text       string  `json:"text"`
 	Screenshot *Upload `json:"screenshot,omitempty"`
-}
-
-// RecordingRestore is the recording ref a draft chip carries back.
-type RecordingRestore struct {
-	ID      string `json:"id"`
-	Status  string `json:"status"`
-	Summary string `json:"summary,omitempty"`
 }
 
 // InputRestore resolves a stored input document's client-meaningful
@@ -692,14 +744,6 @@ func (app *ConversationApp) InputRestore(ctx context.Context, convID string, doc
 			}
 		}
 		out.Notes = append(out.Notes, note)
-	}
-	if doc.Recording != nil && doc.Recording.ID != "" {
-		rec, err := app.Recorded(ctx, convID, doc.Recording.ID)
-		if err != nil || rec == nil {
-			missing = append(missing, "browser recording")
-		} else {
-			out.Recording = &RecordingRestore{ID: rec.ID, Status: rec.Status, Summary: rec.Summary}
-		}
 	}
 	out.Missing = missing
 	return out, nil

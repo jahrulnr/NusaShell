@@ -3,6 +3,7 @@ package job
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -442,10 +443,12 @@ func (s *streamThenRecoverSvc) Send(_ context.Context, conv *aggregate.Conversat
 	return nil
 }
 
-// Deltas the client already watched do not block a retry: the failed
-// attempt persisted nothing, and the client drops its segment when it sees
-// retry_wait. History carries only the attempt that succeeded.
-func TestRunTurnRetriesAfterStreamedDeltas(t *testing.T) {
+// A transient failure after durable output does not retry: the journal
+// already holds what the owner watched, so a second provider call would
+// double it. One request, no retry_wait, the 502 surfaces, and the first
+// attempt's partial lands as the interrupted reply — reasoning-only
+// output counts the same way.
+func TestRunTurnStreamedReplyBlocksRetry(t *testing.T) {
 	d := Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
@@ -464,32 +467,33 @@ func TestRunTurnRetriesAfterStreamedDeltas(t *testing.T) {
 			deltas++
 		}
 	}
-	if err := d.runTurn(t.Context(), "room", conv, EnvironmentBundle{}, nil, entity.Model{}, svc, onEvent, nil, valueobject.TurnOrigin{}); err != nil {
-		t.Fatal(err)
+	err := d.runTurn(t.Context(), "room", conv, EnvironmentBundle{}, nil, entity.Model{}, svc, onEvent, nil, valueobject.TurnOrigin{})
+	if err == nil {
+		t.Fatal("the failed attempt's error must surface")
 	}
-	if svc.calls != 2 {
-		t.Fatalf("calls = %d, want 2 — a transient failure after deltas still retries", svc.calls)
+	if apperror.As(err).StatusCode() != 502 {
+		t.Fatalf("error = %v, want the upstream 502", err)
 	}
-	if waits != 1 {
-		t.Fatalf("retry_wait announcements = %d, want 1", waits)
+	if svc.calls != 1 {
+		t.Fatalf("calls = %d, want 1 — a journaled reply blocks retry", svc.calls)
 	}
-	if deltas != 2 {
-		t.Fatalf("deltas emitted = %d, want the failed attempt's and the retry's", deltas)
+	if waits != 0 {
+		t.Fatalf("retry_wait announcements = %d, want 0", waits)
+	}
+	if deltas != 1 {
+		t.Fatalf("deltas emitted = %d, want only the first attempt's", deltas)
 	}
 
-	loaded, err := d.Convs.Load(t.Context(), "room")
-	if err != nil {
-		t.Fatal(err)
+	loaded, lerr := d.Convs.Load(t.Context(), "room")
+	if lerr != nil {
+		t.Fatal(lerr)
 	}
 	assistants := assistantLines(loaded.Messages())
 	if len(assistants) != 1 {
-		t.Fatalf("assistant messages = %d, want 1 — the failed attempt left nothing", len(assistants))
+		t.Fatalf("assistant messages = %d, want 1 — the partial attempt", len(assistants))
 	}
-	if m := assistants[0]; m.Content() != "the answer" || m.FinishReason() != enum.FinishReasonStop {
-		t.Fatalf("assistant message = %q/%q, want only the successful attempt", m.Content(), m.FinishReason())
-	}
-	if last := conv.Last(); last == nil || last.Content() != "the answer" {
-		t.Fatalf("in-memory tail = %+v, want the successful reply", conv.Last())
+	if m := assistants[0]; m.Content() != "failed segment" || m.FinishReason() != enum.FinishReasonInterrupted {
+		t.Fatalf("assistant message = %q/%q, want the first attempt's partial", m.Content(), m.FinishReason())
 	}
 }
 
@@ -534,10 +538,10 @@ func TestRunTurnNoRetryAfterAppendedMessage(t *testing.T) {
 }
 
 // The text a failed stream already showed the owner survives the failure
-// as an interrupted reply, in memory and on disk — after the transient
-// retries are spent, since only a persisted message ends them. Without it
-// a Retry regenerates the answer and the partial the reader watched
-// vanishes.
+// as an interrupted reply, in memory and on disk — the journaled partial
+// commits on the first failure, since durable output already ends the
+// retries. Without it a Retry regenerates the answer and the partial the
+// reader watched vanishes.
 func TestRunTurnKeepsStreamedTextOnFailure(t *testing.T) {
 	d := Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
@@ -549,8 +553,8 @@ func TestRunTurnKeepsStreamedTextOnFailure(t *testing.T) {
 	if err := d.runTurn(t.Context(), "room", conv, EnvironmentBundle{}, nil, entity.Model{}, svc, nil, nil, valueobject.TurnOrigin{}); err == nil {
 		t.Fatal("a mid-stream failure must fail the turn")
 	}
-	if want := int32(1 + len(sendRetryBackoff)); svc.calls != want {
-		t.Fatalf("calls = %d, want %d — the transient failure retries before the partial is kept", svc.calls, want)
+	if svc.calls != 1 {
+		t.Fatalf("calls = %d, want 1 — the journaled partial ends retries on the first failure", svc.calls)
 	}
 	check := func(label string, c *aggregate.Conversation) {
 		t.Helper()
@@ -568,29 +572,6 @@ func TestRunTurnKeepsStreamedTextOnFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("reloaded", reloaded)
-}
-
-// Only answer text makes a kept reply: tool-call parts point at calls that
-// never reached history, and reasoning alone has nothing a Retry can replay.
-func TestInterruptedReplyKeepsAnswerTextOnly(t *testing.T) {
-	msg, ok, err := interruptedReply([]entity.MessagePart{
-		{Kind: entity.MessagePartReasoning, Text: "considering"},
-		{Kind: entity.MessagePartText, Text: "Hel"},
-		{Kind: entity.MessagePartToolCall, ToolCallID: "call_1"},
-		{Kind: entity.MessagePartText, Text: "lo"},
-	})
-	if err != nil || !ok {
-		t.Fatalf("ok=%v err=%v, want a kept reply", ok, err)
-	}
-	if msg.Content() != "Hello" || msg.FinishReason() != enum.FinishReasonInterrupted {
-		t.Fatalf("reply = %q/%q, want Hello/interrupted", msg.Content(), msg.FinishReason())
-	}
-	if got := msg.Parts(); len(got) != 3 {
-		t.Fatalf("parts = %+v, want reasoning, text, text with the tool call dropped", got)
-	}
-	if _, ok, _ := interruptedReply([]entity.MessagePart{{Kind: entity.MessagePartReasoning, Text: "thinking"}}); ok {
-		t.Fatal("reasoning without answer text must not be kept")
-	}
 }
 
 // A 413 after emitted output can't compact-and-retry either — the
@@ -671,5 +652,92 @@ func TestRunTurnHonorsRetryAfter(t *testing.T) {
 	}
 	if svc.calls != 1 {
 		t.Fatalf("calls = %d, want 1 — Retry-After forbids an early retry", svc.calls)
+	}
+}
+
+// conversation.slow_down paces every model call: the pause is announced with
+// its length, and a retry waits at least as long as a first call.
+func TestRunTurnSlowDownPacesEveryCall(t *testing.T) {
+	const pause = 20 * time.Millisecond
+	d := Deps{Credentials: testCredentials{},
+		SummaryTool: mustSummaryTool(t),
+		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
+		Config:      config.ConversationConfig{MaxTurnStep: 4, SlowDown: config.Duration(pause)},
+	}
+	conv := seedRoom(t, d.Convs, "room", "hi")
+	svc := &flakySvc{fails: 1, status: 503}
+	var statuses []enum.TurnStatus
+	onEvent := func(e event.TurnEvent) {
+		if e.Kind() == enum.TurnEventStatus {
+			statuses = append(statuses, e.Status())
+			if e.Wait() != pause {
+				t.Errorf("%s wait = %v, want %v", e.Status(), e.Wait(), pause)
+			}
+		}
+	}
+	started := time.Now()
+	if err := d.runTurn(t.Context(), "room", conv, EnvironmentBundle{}, nil, entity.Model{}, svc, onEvent, nil, valueobject.TurnOrigin{}); err != nil {
+		t.Fatal(err)
+	}
+	want := []enum.TurnStatus{enum.TurnStatusSlowDown, enum.TurnStatusRetryWait}
+	if !slices.Equal(statuses, want) {
+		t.Fatalf("statuses = %v, want %v", statuses, want)
+	}
+	if elapsed := time.Since(started); elapsed < 2*pause {
+		t.Fatalf("turn took %v, want at least %v", elapsed, 2*pause)
+	}
+}
+
+// A stop during the pause ends the turn without calling the provider.
+func TestRunTurnSlowDownStops(t *testing.T) {
+	d := Deps{Credentials: testCredentials{},
+		SummaryTool: mustSummaryTool(t),
+		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
+		Config:      config.ConversationConfig{MaxTurnStep: 4, SlowDown: config.Duration(time.Minute)},
+	}
+	conv := seedRoom(t, d.Convs, "room", "hi")
+	svc := &flakySvc{}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	onEvent := func(e event.TurnEvent) {
+		if e.Kind() == enum.TurnEventStatus {
+			cancel()
+		}
+	}
+	err := d.runTurn(ctx, "room", conv, EnvironmentBundle{}, nil, entity.Model{}, svc, onEvent, nil, valueobject.TurnOrigin{})
+	if apperror.As(err).StatusCode() != 408 || svc.calls != 0 {
+		t.Fatalf("err = %v, calls = %d, want a 408 and no call", err, svc.calls)
+	}
+}
+
+// A running turn follows the live setting: clearing it ends the pause already
+// under way, and the next call is not paced.
+func TestRunTurnSlowDownFollowsLiveSetting(t *testing.T) {
+	var live atomic.Int64
+	live.Store(int64(time.Minute))
+	d := Deps{Credentials: testCredentials{},
+		SummaryTool: mustSummaryTool(t),
+		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
+		Config:      config.ConversationConfig{MaxTurnStep: 4},
+		SlowDown:    func() time.Duration { return time.Duration(live.Load()) },
+	}
+	conv := seedRoom(t, d.Convs, "room", "hi")
+	svc := &flakySvc{}
+	var waits []time.Duration
+	onEvent := func(e event.TurnEvent) {
+		if e.Kind() == enum.TurnEventStatus {
+			waits = append(waits, e.Wait())
+			live.Store(0)
+		}
+	}
+	started := time.Now()
+	if err := d.runTurn(t.Context(), "room", conv, EnvironmentBundle{}, nil, entity.Model{}, svc, onEvent, nil, valueobject.TurnOrigin{}); err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(started); elapsed > 10*time.Second || svc.calls != 1 {
+		t.Fatalf("elapsed = %v, calls = %d, want the pause cut short", elapsed, svc.calls)
+	}
+	if want := []time.Duration{time.Minute, 0}; !slices.Equal(waits, want) {
+		t.Fatalf("announced waits = %v, want %v", waits, want)
 	}
 }

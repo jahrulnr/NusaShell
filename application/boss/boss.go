@@ -160,6 +160,8 @@ const (
 	SourceWatching    = "watching"
 	SourceLimited     = "limited"
 	SourceUnavailable = "unavailable"
+	// SourceOff is a source that does not watch because the owner switched it, or NusaBoss, off; it is not broken.
+	SourceOff = "off"
 )
 
 // Heartbeat outcomes.
@@ -576,6 +578,69 @@ func (a *App) configOn() bool {
 	return err != nil || cfg.EnabledOn()
 }
 
+// unwatched answers the sources the owner switched off, from one live read of
+// the settings. A read failure fails open, like the master switch.
+func (a *App) unwatched() map[string]bool {
+	off := map[string]bool{}
+	if a.settings == nil {
+		return off
+	}
+	cfg, err := a.settings()
+	if err != nil {
+		return off
+	}
+	if !cfg.WatchExitOn() {
+		off[SourceNusaShell] = true
+	}
+	if !cfg.WatchTurnsOn() {
+		off[SourceThreads], off[SourceAutomation], off[SourceHarness] = true, true, true
+	}
+	if !cfg.WatchDiskOn() {
+		off[SourceDisk] = true
+	}
+	if !cfg.WatchCrashesOn() {
+		off[SourceCrash] = true
+	}
+	return off
+}
+
+// watching reports whether the owner wants the events of one source.
+func (a *App) watching(source string) bool { return !a.unwatched()[source] }
+
+// dropUnwatched closes what the sources that are off had open and forgets what
+// was counted or read for them, so nothing of it reaches the next heartbeat
+// and switching one on again starts from now. It answers which are off.
+func (a *App) dropUnwatched(ctx context.Context) map[string]bool {
+	off := a.unwatched()
+	if len(off) == 0 {
+		return off
+	}
+	a.mu.Lock()
+	if off[SourceThreads] {
+		clear(a.streaks)
+	}
+	if off[SourceDisk] {
+		a.diskSource = Source{}
+	}
+	if off[SourceCrash] {
+		a.crashSource = Source{}
+		a.crashCursor = a.now()
+		clear(a.crashTimes)
+	}
+	changed := false
+	for key, in := range a.incidents {
+		if off[in.Source] {
+			delete(a.incidents, key)
+			changed = true
+		}
+	}
+	a.mu.Unlock()
+	if changed {
+		a.save(ctx)
+	}
+	return off
+}
+
 // refreshEnabled applies the live master switch. Switching off persists a
 // clean marker and drops open incidents plus undelivered reports; switching
 // on starts a fresh running marker. It answers whether NusaBoss is on.
@@ -595,6 +660,8 @@ func (a *App) refreshEnabled(ctx context.Context) bool {
 		}
 		now := a.now()
 		a.run = drepo.BossRun{Running: true, PID: os.Getpid(), StartedAt: now, AliveAt: now, BootAt: boot}
+		// What crashed while NusaBoss was off is not reported afterwards.
+		a.crashCursor = now
 		a.mu.Unlock()
 		a.save(ctx)
 		return true
@@ -828,12 +895,21 @@ func (a *App) step(ctx context.Context) {
 	unclean := a.unclean
 	a.unclean = nil
 	a.mu.Unlock()
+	off := a.dropUnwatched(ctx)
 	if unclean != nil {
-		a.reportUnclean(ctx, *unclean)
+		if !off[SourceNusaShell] {
+			a.reportUnclean(ctx, *unclean)
+		} else {
+			a.log.Warn("the previous NusaShell process ended without its shutdown; reporting it is off", "pid", unclean.PID, "last_alive", unclean.AliveAt)
+		}
 	}
 	a.syncWorkspace(ctx)
-	a.probeDisk(ctx)
-	a.readCrashes(ctx)
+	if !off[SourceDisk] {
+		a.probeDisk(ctx)
+	}
+	if !off[SourceCrash] {
+		a.readCrashes(ctx)
+	}
 	a.retryDeliveries(ctx)
 	defer a.save(ctx)
 	cfg, err := a.settings()
@@ -1206,7 +1282,7 @@ func (a *App) deliver(ctx context.Context, id string, ev valueobject.SystemEvent
 	}
 	var record *entity.Message
 	if ev.Severity == enum.EventUrgent {
-		taken, rec, err := a.inbox.SteerInput(ctx, id, valueobject.UserInput{Text: body, Event: &ev})
+		taken, rec, err := a.inbox.SteerInput(ctx, id, valueobject.UserInput{Text: body, Event: &ev, Origin: enum.TurnOriginEvent})
 		if err != nil {
 			return "", err
 		}
@@ -1308,6 +1384,9 @@ var diskSpace = func(path string) (uint64, uint64, error) { return 0, 0, errors.
 // UseDiskProbe installs the platform's disk reader.
 func UseDiskProbe(fn func(path string) (free, total uint64, err error)) { diskSpace = fn }
 
+// SourceDisk names the data disk's incidents and its row in Status.
+const SourceDisk = "disk"
+
 // probeDisk watches the data directory: a filesystem about to refuse writes
 // cannot persist the owner's work, which is an urgent event.
 func (a *App) probeDisk(ctx context.Context) {
@@ -1317,13 +1396,13 @@ func (a *App) probeDisk(ctx context.Context) {
 	free, total, err := diskSpace(a.dataDir)
 	if err != nil || total == 0 {
 		a.mu.Lock()
-		a.diskSource = Source{Name: "Data disk", Kind: "disk", State: SourceUnavailable, Detail: "free space of " + a.dataDir + " cannot be read"}
+		a.diskSource = Source{Name: "Data disk", Kind: SourceDisk, State: SourceUnavailable, Detail: "free space of " + a.dataDir + " cannot be read"}
 		a.mu.Unlock()
 		return
 	}
 	pct := 100 * float64(free) / float64(total)
 	a.mu.Lock()
-	a.diskSource = Source{Name: "Data disk", Kind: "disk", State: SourceWatching,
+	a.diskSource = Source{Name: "Data disk", Kind: SourceDisk, State: SourceWatching,
 		Detail: fmt.Sprintf("%s free of %s (%.0f%%) · %s", humanBytes(free), humanBytes(total), pct, a.dataDir)}
 	a.mu.Unlock()
 	const key = "disk.data"
@@ -1333,7 +1412,7 @@ func (a *App) probeDisk(ctx context.Context) {
 		title := fmt.Sprintf("Data disk almost full: %s free (%.1f%%)", humanBytes(free), pct)
 		body := fmt.Sprintf("The filesystem holding the NusaShell data directory %s has %s free of %s (%.1f%%). When it fills, threads stop saving messages and the service can fail. Find what is filling it and act within your role.",
 			a.dataDir, humanBytes(free), humanBytes(total), pct)
-		_, _ = a.Emit(ctx, valueobject.NewSystemEvent(key, "disk", enum.EventUrgent, title), body)
+		_, _ = a.Emit(ctx, valueobject.NewSystemEvent(key, SourceDisk, enum.EventUrgent, title), body)
 		return
 	}
 	if recovered {
@@ -1374,7 +1453,9 @@ func (a *App) TurnFinished(convID, kind string, origin valueobject.TurnOrigin, _
 	a.mu.Unlock()
 	isWatch := convID != "" && watchID != "" && convID == watchID
 	if convID != bossID && !isWatch {
-		a.threadFinished(convID, kind, origin, err, fact)
+		if a.watching(SourceThreads) {
+			a.threadFinished(convID, kind, origin, err, fact)
+		}
 		return
 	}
 	if kind != "send" || origin.Kind != enum.TurnOriginEvent {
@@ -1563,6 +1644,7 @@ func (a *App) deliveryByKeyLocked(key deliveryKey) *drepo.BossDelivery {
 // Status answers the state the web shows.
 func (a *App) Status() Status {
 	enabled := a.refreshEnabled(context.Background())
+	off := a.dropUnwatched(context.Background())
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	ws := ""
@@ -1583,14 +1665,33 @@ func (a *App) Status() Status {
 		out.Deliveries = append(out.Deliveries, Delivery{ID: d.ID, MessageID: d.MessageID, Chat: d.Display, Channel: d.Chat.Channel(),
 			State: d.State, Attempts: d.Attempts, Reason: d.Reason, CreatedAt: d.CreatedAt, NextAt: d.NextAt})
 	}
-	for _, src := range []Source{a.diskSource, a.crashSource} {
+	// Every source is listed from the first read on. One the loop has not
+	// reached yet has no detail, and while NusaBoss is off none of them
+	// watches: a reading from before the switch would pass for a live one.
+	disk, crash := a.diskSource, a.crashSource
+	if disk.Kind == "" && a.dataDir != "" {
+		disk = Source{Name: "Data disk", Kind: SourceDisk, State: SourceWatching}
+	}
+	if crash.Kind == "" && a.crashes != nil {
+		crash = Source{Name: a.crashes.Name(), Kind: SourceCrash, State: SourceWatching}
+	}
+	if !enabled || off[SourceDisk] {
+		disk.State, disk.Detail = SourceOff, ""
+	}
+	if !enabled || off[SourceCrash] {
+		crash.State, crash.Detail = SourceOff, ""
+	}
+	// Every finished turn and automation run reaches the app; the switches
+	// decide whether they are counted.
+	turns := Source{Name: "Failing turns", Kind: "turns", State: SourceWatching,
+		Detail: fmt.Sprintf("A provider or agent failing %d turns in a row, or an automation failing %d runs", threadFailingAfter, threadFailingAfter)}
+	if !enabled || off[SourceThreads] {
+		turns.State = SourceOff
+	}
+	for _, src := range []Source{disk, crash, turns} {
 		if src.Kind != "" {
 			out.Sources = append(out.Sources, src)
 		}
 	}
-	// Every finished turn and automation run reaches the app, so this one is
-	// always watching.
-	out.Sources = append(out.Sources, Source{Name: "Failing turns", Kind: "turns", State: SourceWatching,
-		Detail: fmt.Sprintf("A provider or agent failing %d turns in a row, or an automation failing %d runs", threadFailingAfter, threadFailingAfter)})
 	return out
 }

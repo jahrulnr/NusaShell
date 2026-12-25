@@ -35,6 +35,10 @@ type promptStub struct {
 	fn    func(p dservice.AgentPrompt, n int, onEvent event.TurnEventHandler) error
 }
 
+func (s *promptStub) Exclusive(ctx context.Context, _ string, fn func(context.Context) error) error {
+	return fn(ctx)
+}
+
 func (s *promptStub) Prompt(_ context.Context, p dservice.AgentPrompt, onEvent event.TurnEventHandler, _ dservice.Approver) error {
 	s.mu.Lock()
 	n := s.calls
@@ -419,4 +423,51 @@ func TestAgentTurnReportsNeverRaceTheRoom(t *testing.T) {
 	if err := d.runAgentTurn(t.Context(), conv.ID(), conv, nil, input, nil, nil, valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, ""); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// The agent turn binds the room's identity for the local-models-only gate
+// exactly as runTurn does for provider turns: without it every agent turn
+// reads as undeclared content and is refused while any project is on.
+func TestAgentTurnBindsRoomIdentityForGate(t *testing.T) {
+	var gotID, gotProject string
+	var gotBound, gotProjectBound bool
+	stub := &promptStub{}
+	stub.fn = func(_ dservice.AgentPrompt, _ int, _ event.TurnEventHandler) error {
+		return nil
+	}
+	// Wrap Prompt to capture the ctx — promptStub drops it, so observe via
+	// a runtime that records before delegating.
+	rec := &ctxRecordRuntime{stub: stub, id: &gotID, bound: &gotBound, project: &gotProject, projectBound: &gotProjectBound}
+	d := honestDeps(t, rec)
+	conv, input := agentRoom(t, d, "room-gate", "hello")
+	if err := conv.SetProject("proj1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Convs.Save(t.Context(), conv); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.runAgentTurn(t.Context(), conv.ID(), conv, nil, input, nil, nil, valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !gotBound || gotID != conv.ID() {
+		t.Fatalf("gate ctx conversation = %q bound=%v, want %q bound", gotID, gotBound, conv.ID())
+	}
+	if !gotProjectBound || gotProject != "proj1" {
+		t.Fatalf("gate ctx project = %q bound=%v, want proj1 bound", gotProject, gotProjectBound)
+	}
+}
+
+// ctxRecordRuntime captures the context Prompt receives, then delegates.
+type ctxRecordRuntime struct {
+	dservice.AgentRuntime
+	stub                *promptStub
+	id, project         *string
+	bound, projectBound *bool
+}
+
+func (r *ctxRecordRuntime) Prompt(ctx context.Context, p dservice.AgentPrompt, onEvent event.TurnEventHandler, a dservice.Approver) error {
+	*r.id = dservice.ConversationID(ctx)
+	*r.bound = *r.id != ""
+	*r.project, *r.projectBound = dservice.RoomProject(ctx)
+	return r.stub.Prompt(ctx, p, onEvent, a)
 }

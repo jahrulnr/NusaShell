@@ -52,7 +52,8 @@ func validateResumeHeaders(receipt domain.Receipt, idMap domain.IDMap, ledger []
 			return fmt.Errorf("%w: ledger sequence or headers", domain.ErrStateConflict)
 		}
 		surface := domain.SurfaceID(entry.Surface)
-		if !domain.IsSelectable(surface) || !selected[surface] {
+		// A stored receipt names what its release imported, which may be excluded today.
+		if !selected[surface] {
 			return fmt.Errorf("%w: ledger surface outside selection", domain.ErrStateConflict)
 		}
 	}

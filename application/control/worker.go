@@ -153,6 +153,12 @@ func (a *App) settleWorker(convID string, turnErr error, continued bool) {
 		fmt.Fprintf(&b, "\n\n(The closing text was cut at %d characters; the full reply is in the worker's own thread — read it with conversation_read on %s.)", maxSettlement, convID)
 	}
 	text := b.String()
+	// A worker whose project keeps model calls on this machine reports
+	// only to a parent under the same rule; anywhere else the settlement
+	// keeps its notice and drops the content (ADR-0021 point 5).
+	if err := a.ruleFor(info.WorkerOf).mayRead(ctx, info.ProjectID); err != nil {
+		text = fmt.Sprintf("Worker %s settled: %s. Its report stays in its own thread — this thread is outside the project's local-models rule.", convID, outcome)
+	}
 
 	event := valueobject.NewSystemEvent(workerSettledInputID(convID), "worker", enum.EventRoutine,
 		fmt.Sprintf("Worker %s settled — %s", name, outcome))

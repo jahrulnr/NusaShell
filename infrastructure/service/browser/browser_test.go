@@ -84,7 +84,7 @@ func TestSession(t *testing.T) {
 	if title != "clicked Ada" {
 		t.Fatalf("title after click = %q", title)
 	}
-	if _, _, err := s.Point(ctx, "e999"); err != ErrRefNotFound {
+	if _, _, err := s.Point(ctx, "e999"); err != dservice.ErrRefNotFound {
 		t.Fatalf("stale ref = %v", err)
 	}
 
@@ -165,6 +165,67 @@ func TestSession(t *testing.T) {
 	}
 	if _, ok := m.Session("c1"); ok {
 		t.Fatal("closed session still listed")
+	}
+}
+
+func TestDeviceChangeSurvivesAbandonedScreenshot(t *testing.T) {
+	if _, _, err := resolveExec("", "browser.exec", ""); err != nil {
+		t.Skip("no Chrome or Chromium on this host")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(testPage))
+	}))
+	defer srv.Close()
+
+	m := New(Options{ProfileDir: t.TempDir(), Settings: repobrowserprofile.New(t.TempDir())})
+	defer m.Shutdown()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	sess, err := m.Open(ctx, "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := sess.(*Session)
+	if err := s.Navigate(ctx, srv.URL); err != nil {
+		t.Fatal(err)
+	}
+
+	for i := range 10 {
+		width := 390
+		if i%2 == 1 {
+			width = 412
+		}
+		shotCtx, stopShot := context.WithCancel(ctx)
+		shotDone := make(chan error, 1)
+		go func() {
+			_, err := s.Screenshot(shotCtx)
+			shotDone <- err
+		}()
+		time.Sleep(5 * time.Millisecond)
+		stopShot()
+		if err := s.UpdateDevice(ctx, func(dservice.BrowserDevice) (dservice.BrowserDevice, error) {
+			return dservice.BrowserDevice{Width: width, Height: 844, DPR: 3, Mobile: true}, nil
+		}); err != nil {
+			t.Fatalf("update device to %d: %v", width, err)
+		}
+		select {
+		case <-shotDone:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the abandoned screenshot never returned")
+		}
+		time.Sleep(300 * time.Millisecond)
+		raw, err := s.Eval(ctx, "screen.width")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got int
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatalf("screen.width = %s: %v", raw, err)
+		}
+		if got != width {
+			t.Fatalf("screen.width = %d after switching to %d", got, width)
+		}
 	}
 }
 

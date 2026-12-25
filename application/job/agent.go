@@ -2,6 +2,8 @@ package job
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"slices"
 	"strings"
@@ -130,6 +132,12 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 	}
 	dir := TurnWorkspace(conv, driver)
 	roots := append([]string{dir}, extra...)
+	// The room's identity rides the context for the local-models-only
+	// gate, as runTurn binds it for provider turns: the agent runtime's
+	// Prompt/Follow admit reads the room's project through it, and the
+	// aggregate's own project covers a room not yet persisted.
+	ctx = dservice.WithConversationID(ctx, convID)
+	ctx = dservice.WithRoomProject(ctx, conv.ProjectID())
 	// The runtime calls back from its own goroutines; subscribers expect
 	// one ordered stream. The callback only records the events that would
 	// write the room — usage, the agent's context report, its title — and
@@ -141,9 +149,20 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 	var lastUpdate int64
 	var rateAttempts int
 	var reports turnReports
-	emit := func(ev event.TurnEvent) {
-		mu.Lock()
-		defer mu.Unlock()
+	// stream is the running Prompt/Follow attempt's durable shadow (#302),
+	// nil between attempts. While it is set, emit journals every durable
+	// transcript event before it may publish — the runtime's stream and
+	// the broker callbacks (approvals, elicitations, steer folds) share
+	// this one path, so a resolution the owner watches land mid-prompt is
+	// durable first. streamCancel cuts only the attempt's context, never
+	// the turn's.
+	var stream *replyStream
+	var streamCtx context.Context
+	var streamCancel context.CancelFunc
+	// emitLocked is the mutex-held body every callback shares: record the
+	// events that would write the room, track the last update stamp, then
+	// publish.
+	emitLocked := func(ev event.TurnEvent) {
 		reports.record(ev)
 		switch ev.Kind() {
 		case enum.TurnEventClock:
@@ -155,6 +174,19 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 			onEvent(ev)
 		}
 	}
+	emit := func(ev event.TurnEvent) {
+		mu.Lock()
+		defer mu.Unlock()
+		if stream != nil && !stream.record(streamCtx, ev) {
+			streamCancel()
+			return
+		}
+		emitLocked(ev)
+	}
+	// attached is the restricted turn's MCP servers under their per-turn
+	// aliases; approve answers a request's mcp__<alias>__<tool> name
+	// against it. Filled once the server list is known, before Prompt.
+	var attached []valueobject.MCPAttachment
 	approve := func(actx context.Context, req valueobject.ApprovalRequest) (string, error) {
 		if restricted {
 			// An input-denied turn already serves a request the guard
@@ -167,7 +199,7 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 				}
 				return "", nil
 			}
-			ans, err := rules.ApprovalAnswer(req, dir, roots)
+			ans, err := rules.ApprovalAnswer(req, dir, roots, attached)
 			if err != nil {
 				return ans, err
 			}
@@ -177,15 +209,25 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 				// guard never sees what the policy already denied.
 				return ans, nil
 			}
-			// The guard judges an Execute or Fetch ask the policy already
-			// allowed. A deny is the agent's own permission rejection —
-			// never synthetic tool output, since no tool ran here — and
-			// the request's reject option is how it is said. With none
-			// offered, the ask fails closed on the empty answer.
-			if req.Action() == enum.ToolActionExecute || req.Action() == enum.ToolActionFetch {
+			// The guard judges what the policy allowed — an attached
+			// external server's call, an Execute or Fetch ask — except an
+			// attached bundled call, which the relay judges itself when
+			// the real call arrives. A deny is the agent's own permission
+			// rejection — never synthetic tool output, since no tool ran
+			// here — and the request's reject option is how it is said.
+			// With none offered, the ask fails closed on the empty answer.
+			at, isAttached := req.Attached(attached)
+			judged := req.Action() == enum.ToolActionExecute || req.Action() == enum.ToolActionFetch
+			if isAttached {
+				judged = !at.Bundled()
+			}
+			if judged {
 				if scope := guardScopeFrom(ctx); scope != nil {
 					scope.markTouched()
 					title := req.Title()
+					if isAttached {
+						title = req.Tool()
+					}
 					if title == "" {
 						title = req.Action().String()
 					}
@@ -236,6 +278,37 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 	var releaseMCP func()
 	if !follow && d.MCPServers != nil {
 		servers, releaseMCP = d.MCPServers(ctx, convID, conv.FusionID())
+		// Computer use is owner rooms with a person present only: a
+		// contact-scoped or automation turn's session never gets the
+		// server — the agent's own permission prompts cannot stand in
+		// for the owner's approval.
+		if restricted || origin.Kind == enum.TurnOriginAutomation {
+			servers = slices.DeleteFunc(servers, func(s dservice.MCPServer) bool {
+				return s.Name == dservice.ComputerMCPServer
+			})
+		}
+		if restricted && len(servers) > 0 {
+			// Each server reaches the agent under a name made for this
+			// turn, so a permission request's mcp__<alias>__<tool>
+			// identifies it without trusting the title an agent chose.
+			// The alias fronts the real name: relay child args and env
+			// keep it, and only Name — what the agent reports — changes.
+			// The callback's slice is cloned, never mutated.
+			var nonce [4]byte
+			if _, err := rand.Read(nonce[:]); err != nil {
+				return err
+			}
+			suffix := hex.EncodeToString(nonce[:])
+			clone := slices.Clone(servers)
+			attached = make([]valueobject.MCPAttachment, 0, len(clone))
+			for i := range clone {
+				attached = append(attached, valueobject.MCPAttachment{
+					Alias: clone[i].Name + "_" + suffix, Server: clone[i].Name, Transport: clone[i].Transport,
+				})
+				clone[i].Name = attached[len(attached)-1].Alias
+			}
+			servers = clone
+		}
 	}
 	if releaseMCP != nil {
 		defer releaseMCP()
@@ -284,6 +357,7 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		prevTerminal := conv.Terminal()
 		prevFailure, prevFailed := conv.Failure()
 		prevInterruption, prevInterrupted := conv.Interruption()
+		prevHold, held := CurrentAgentHold(convID)
 		// Each prompt — a follow-up for steering included — is a turn the
 		// agent may die under; it stores running until its outcome lands.
 		if perr := d.startOutcome(ctx, conv); perr != nil {
@@ -376,6 +450,18 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 			})
 		}
 		attempted := conv.ModelID()
+		// One durable shadow per Prompt/Follow attempt (#302): the agent's
+		// streamed transcript events are journaled — synced — before they
+		// may publish, so a hard death mid-prompt never loses what the
+		// owner watched. Arming stream under the shared mutex makes emit
+		// itself the journaling path for every callback source; a journal
+		// refusal suppresses the event and cuts the attempt's own context
+		// — the turn's ctx is never canceled for storage.
+		rs := newReplyStream(d.Convs, convID, valueobject.Author{AgentID: agent.ID(), ModelID: attempted})
+		promptCtx, promptCancel := context.WithCancel(ctx)
+		mu.Lock()
+		stream, streamCtx, streamCancel = rs, promptCtx, promptCancel
+		mu.Unlock()
 		var writeTranscript func(context.Context) (dservice.ThreadTranscript, error)
 		if !follow && !restricted && d.ToolOutputs != nil {
 			inputID := input.ID()
@@ -395,16 +481,25 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 			}
 		}
 		if follow {
-			err = d.AgentRuntime.Follow(ctx, dservice.AgentFollow{Agent: agent, Conversation: conv, Workspace: dir, Elicit: elicit}, emit, approve)
+			err = d.AgentRuntime.Follow(promptCtx, dservice.AgentFollow{Agent: agent, Conversation: conv, Workspace: dir, Elicit: elicit}, emit, approve)
 		} else {
-			err = d.AgentRuntime.Prompt(ctx, dservice.AgentPrompt{Agent: agent, Conversation: conv, Transcript: writeTranscript, Workspace: dir, Input: input, Model: attempted, Persona: persona, ProjectInstructions: projectInstructions, ContactBrief: contactBrief, ExtraFolders: extra, MCPServers: servers, Options: agent.SessionOptions(picks), Elicit: elicit, OnStarted: started, Origin: origin, AlwaysAsk: restricted, GuardFeedback: guardFeedback}, emit, approve)
+			err = d.AgentRuntime.Prompt(promptCtx, dservice.AgentPrompt{Agent: agent, Conversation: conv, Transcript: writeTranscript, Workspace: dir, Input: input, Model: attempted, Persona: persona, ProjectInstructions: projectInstructions, ContactBrief: contactBrief, ExtraFolders: extra, MCPServers: servers, Options: agent.SessionOptions(picks), Elicit: elicit, OnStarted: started, Origin: origin, AlwaysAsk: restricted, GuardFeedback: guardFeedback}, emit, approve)
 		}
+		promptCancel()
+		// The attempt is over: disarm the shadow before the turn's own
+		// events resume, so the bottom-of-turn steering announcements —
+		// which carry transcript parts — can never journal into a reply
+		// that no longer exists.
+		mu.Lock()
+		stream, streamCtx, streamCancel = nil, nil, nil
+		mu.Unlock()
 		stopLive()
 		steering.Wait()
 		mu.Lock()
 		pending := reports.drain()
+		streamErr := rs.err
 		mu.Unlock()
-		if follow && err == nil && len(conv.Messages()) == before {
+		if follow && err == nil && len(conv.Messages()) == before && !rs.started {
 			// The runtime found no held run: it appended nothing, so the
 			// turn owes no outcome, no telemetry row, and no fact. Give
 			// back the outcome triple startOutcome borrowed and leave —
@@ -418,6 +513,9 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 				conv.SetTerminal(prevTerminal)
 			}
 			_ = d.Convs.SaveOutcome(context.WithoutCancel(ctx), conv)
+			if held {
+				NoteAgentHold(convID, prevHold)
+			}
 			settle = false
 			return nil
 		}
@@ -431,12 +529,16 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		if d.Calls != nil {
 			var usage valueobject.Usage
 			var telemetry valueobject.AgentTurnTelemetry
+			var served string
 			var costUSD float64
 			var costSeen bool
 			for _, ev := range pending {
 				if ev.Kind() == enum.TurnEventFinished {
 					usage = usage.Add(ev.Usage())
 					telemetry = ev.AgentTelemetry()
+					if telemetry.Model != "" {
+						served = telemetry.Model
+					}
 					if c := ev.CostUSD(); c != nil {
 						costUSD += *c
 						costSeen = true
@@ -457,6 +559,11 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 				CacheRead:      usage.CacheReadTokens(),
 				CacheWrite:     usage.CacheWriteTokens(),
 				Output:         usage.OutputTokens(),
+			}
+			// The model the agent reports it served the turn with names
+			// the row; the picked name stands in when it reported none.
+			if served != "" {
+				call.Model = served
 			}
 			// The visible-output count is an estimate only when the agent reported
 			// none; the row says so, so no reader mistakes it for accounting.
@@ -481,6 +588,38 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		if d.Log != nil {
 			d.Log.Debug("agent turn return applied", "conversation", convID, "reports", len(pending),
 				"contextUsed", applied.Used(), "contextSize", applied.Size(), "sessionInvalidated", invalidated)
+		}
+		if streamErr != nil {
+			// The journal refused mid-prompt: the storage error ends the
+			// attempt before any suffix it streamed can persist, before a
+			// retry branch can fire, and before the journal clears. The
+			// durable prefix stays for startup recovery. The reports above
+			// already replayed under the runtime's real error — ADR-0008
+			// ordering is unchanged.
+			return streamErr
+		}
+		// The runtime published transcript events but appended no assistant
+		// — the invalid no-message shape. The journal still holds what the
+		// owner watched: materialize it as the interrupted reply before the
+		// terminal word is read, so the partial is history either way. A
+		// nil error becomes the same adapter-contract failure the provider
+		// path reports.
+		if !assistantSince(conv, before) && rs.started {
+			if err == nil {
+				err = apperror.New(500, "adapter produced no message", errors.New("agent appended 0 messages"))
+			}
+			cause := interruptCause(ctx, err)
+			jctx := ctx
+			if ctx.Err() != nil {
+				jctx = context.WithoutCancel(ctx)
+			}
+			partial, ok, perr := readInterruptedReply(jctx, d.Convs, convID, cause)
+			if perr != nil {
+				return perr
+			}
+			if ok {
+				conv.Append(partial)
+			}
 		}
 		if !follow && err != nil && modelNotOffered(err) {
 			if model != "" && priorModel != model {
@@ -509,7 +648,10 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 			}
 			wait, retry := rateLimitWait(delay, rateAttempts, lastUpdate != 0)
 			pauseAgent(agent.ID(), attempted, conv.Upstream(), wait)
-			if retry {
+			// A journaled reply already holds what the owner watched —
+			// replaying the prompt would double it, so the failure
+			// surfaces with the partial instead of retrying.
+			if retry && !rs.started {
 				rateAttempts++
 				hold, _ := HoldFrom(err)
 				hold.Retry = "auto"
@@ -542,17 +684,48 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 			conv.SetTerminal(terminal)
 		}
 		// The runtime appends the reply even when the turn broke off —
-		// partial output is history the owner already watched stream.
+		// partial output is history the owner already watched stream. The
+		// step's last assistant append adopts the journal's reserved id
+		// through the recorder; every other appended message keeps the
+		// ordinary path, so the id is never stamped twice. The journal
+		// clears only after the canonical commit and outcome save landed.
 		persistCtx := ctx
 		if ctx.Err() != nil {
 			persistCtx = context.WithoutCancel(ctx)
 		}
-		for _, m := range conv.Messages()[before:] {
-			if _, perr := d.Convs.AppendMessage(persistCtx, convID, m); perr != nil {
+		added := conv.Messages()[before:]
+		stampIdx := -1
+		for i := range added {
+			if added[i].Role() == enum.RoleAssistant {
+				stampIdx = i
+			}
+		}
+		// Only the reply that closed a completed turn carries the turn's
+		// measurement — a failed or interrupted turn records none.
+		if terminal == "completed" && stampIdx >= 0 {
+			answerBytes := 0
+			for i := range added {
+				if added[i].Role() == enum.RoleAssistant {
+					answerBytes += len(added[i].Content())
+				}
+			}
+			added[stampIdx].SetTurnStats(valueobject.NewTurnStats(time.Since(promptStart), answerBytes))
+		}
+		for i := range added {
+			if i == stampIdx {
+				if perr := rs.persist(persistCtx, &added[i]); perr != nil {
+					return perr
+				}
+				continue
+			}
+			if _, perr := d.Convs.AppendMessage(persistCtx, convID, added[i]); perr != nil {
 				return perr
 			}
 		}
 		if perr := d.Convs.Save(persistCtx, conv); perr != nil {
+			return perr
+		}
+		if perr := rs.clear(persistCtx); perr != nil {
 			return perr
 		}
 		if err != nil {
@@ -565,34 +738,46 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		if steers == nil {
 			return nil
 		}
-		claimed := steers.claim()
-		if len(claimed) == 0 {
-			return nil
-		}
-		// ADR-0006: claim each durable acceptance with its mailbox entry;
-		// a recalled or consumed record is never delivered.
-		if d.Inputs != nil {
-			claimID, err := valueobject.NewID("cl", "")
-			if err != nil {
-				return err
-			}
-			deliverable := claimed[:0]
-			for _, e := range claimed {
-				if e.input.InputID == "" {
-					deliverable = append(deliverable, e)
-					continue
-				}
-				if _, err := d.Inputs.Claim(ctx, e.input.InputID, claimID.String(), time.Now()); err != nil {
-					if inputWithdrawn(err) && e.receipt != nil {
-						e.receipt.markRecalled()
-					}
-					continue
-				}
-				deliverable = append(deliverable, e)
-			}
-			claimed = deliverable
-			if len(claimed) == 0 {
+		// One follow-up prompt carries one sender's run: claimRun detaches
+		// only the leading run of same-sender entries, so two contacts
+		// never merge into one unsigned line. Entries behind the run are
+		// claimed by a later iteration — or rescued by the seal when the
+		// turn ends in error.
+		var claimed []steeringEntry
+		for {
+			run := steers.claimRun()
+			if len(run) == 0 {
 				return nil
+			}
+			// ADR-0006: claim each durable acceptance with its mailbox
+			// entry; a recalled or consumed record is never delivered.
+			// When every entry of the run was withdrawn, the next run is
+			// claimed instead — pending input is never stranded behind
+			// a dead claim.
+			claimed = run[:0]
+			if d.Inputs != nil {
+				claimID, err := valueobject.NewID("cl", "")
+				if err != nil {
+					return err
+				}
+				for _, e := range run {
+					if e.input.InputID == "" {
+						claimed = append(claimed, e)
+						continue
+					}
+					if _, err := d.Inputs.Claim(ctx, e.input.InputID, claimID.String(), time.Now()); err != nil {
+						if inputWithdrawn(err) && e.receipt != nil {
+							e.receipt.markRecalled()
+						}
+						continue
+					}
+					claimed = append(claimed, e)
+				}
+			} else {
+				claimed = run
+			}
+			if len(claimed) > 0 {
+				break
 			}
 		}
 		// One accepted message is one line, forever. An input the accept path
@@ -830,12 +1015,22 @@ func joinedInput(entries []steeringEntry) (entity.Message, error) {
 		nextIn.Annotations = append(nextIn.Annotations, e.input.Annotations...)
 	}
 	nextIn.Text = text.String()
+	// A join never crosses senders (claimRun), so the first entry's chat
+	// source names them all; the line's origin is the entries' common one,
+	// "" when they differ.
+	nextIn.Chat = entries[0].input.Chat
+	nextIn.Origin = entries[0].input.Origin
+	for _, e := range entries[1:] {
+		if e.input.Origin != nextIn.Origin {
+			nextIn.Origin = ""
+			break
+		}
+	}
 	if len(entries) == 1 {
 		nextIn.InputID = entries[0].input.InputID
 		nextIn.Relay = entries[0].input.Relay
 		nextIn.Event = entries[0].input.Event
 		nextIn.Handoff = entries[0].input.Handoff
-		nextIn.Chat = entries[0].input.Chat
 	}
 	return entity.NewUserMessage(nextIn)
 }

@@ -6,10 +6,11 @@
 // leave through onRemove — the composer passes none and they go through
 // removeFile, the same as the chat chips.
 import { html, useState } from '/vendor/preact/htm-preact.mjs';
+import { useStore } from '../lib/store.js';
 import { sourceOf } from '../lib/api.js';
-import { removeFile } from '../lib/chat.js';
+import { removeFile, studioEvidence } from '../lib/chat.js';
 import { attachmentCandidate } from '../lib/references.js';
-import { mediaKindOf } from '../lib/studio-intake.js';
+import { classifyStudioReferences, mediaKindOf, studioReferenceNoticeLines } from '../lib/studio-intake.js';
 import { Icon } from './icons.js';
 import { ReferenceMenuItem, ReferenceSource } from './reference-source.js';
 import { IconButton, Popover, cx, Spinner } from './ui.js';
@@ -62,6 +63,10 @@ function RefItem({ room, f, kindOf, role, onRemove }) {
 }
 
 export function StudioReferences({ room, files, kind, onRemove }) {
+  // The capability cache emits through the store when its answer lands. The
+  // strip subscribes itself because an edit sheet is not a child of the
+  // composer whose settings chip triggered the read.
+  useStore();
   const kindOf = (f) => mediaKindOf(f.mediaType || f.name);
   const images = files.filter((f) => kindOf(f) === 'image');
   const audios = files.filter((f) => kindOf(f) === 'audio');
@@ -73,7 +78,18 @@ export function StudioReferences({ room, files, kind, onRemove }) {
     return '';
   };
   const drop = onRemove || ((f) => removeFile(room, f.key));
-  return html`<div class="flex flex-wrap gap-2 px-3 pt-2.5" role="group" aria-label="References">
+  const evidence = studioEvidence(room) || {};
+  const lines = studioReferenceNoticeLines(classifyStudioReferences(kind, files, evidence));
+  const tiles = html`<div class="flex flex-wrap gap-2" role="group" aria-label="References">
     ${files.map((f) => html`<${RefItem} key=${f.key} room=${room} f=${f} kindOf=${kindOf} role=${role(f)} onRemove=${drop} />`)}
+  </div>`;
+  if (!lines.length) return html`<div class="px-3 pt-2.5">${tiles}</div>`;
+  return html`<div class="flex flex-col gap-1.5 px-3 pt-2.5">
+    ${lines.map((line) => html`<div key=${line.text} class=${cx('flex items-start gap-1.5 text-xs', line.type === 'blocked' ? 'text-bad' : 'text-warn')}
+      role=${line.type === 'blocked' ? 'alert' : 'status'}>
+      <${Icon} name="alert" size=${13} class="mt-px shrink-0" />
+      <span class="min-w-0 flex-1">${line.text}</span>
+    </div>`)}
+    ${tiles}
   </div>`;
 }

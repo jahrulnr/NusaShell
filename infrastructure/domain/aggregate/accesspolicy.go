@@ -26,7 +26,7 @@ func (p AccessPolicy) Rules() valueobject.AccessRules { return p.rules.Clone() }
 // read-only and rejected here.
 func NewAccessPolicy(id valueobject.PolicyID, rules valueobject.AccessRules) (AccessPolicy, error) {
 	if _, ok := valueobject.ParseContactPolicy(id.String()); !ok {
-		return AccessPolicy{}, errors.New("invalid access policy id")
+		return AccessPolicy{}, errors.New("a policy id is 1-80 lowercase letters, digits, or hyphens, starting with a letter")
 	}
 	if _, ok := BuiltinAccessPolicy(id); ok {
 		return AccessPolicy{}, errors.New("built-in access policies are read-only")
@@ -81,8 +81,8 @@ func BuiltinAccessPolicy(id valueobject.PolicyID) (AccessPolicy, bool) {
 	// Trusted and guest work inside the chat's own folder (@room). The
 	// guard is opt-in (#127): they carry their instructions but start
 	// with every checkpoint off. Exec, owner memory, and the browser
-	// stay closed: each delegates only with the whole host
-	// (AccessRules.AllowsHostExec), which no guard verdict replaces.
+	// stay closed: their grants hold no exec or browser category, no
+	// memory category, and no owner memory scope.
 	case valueobject.ContactPolicyTrusted:
 		rules.Tools = []valueobject.AccessCategory{
 			valueobject.AccessReadWorkspace,

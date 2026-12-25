@@ -549,7 +549,6 @@ func TestValidateReportsEveryRuleADraftBreaks(t *testing.T) {
 		Rule(aggregate.SkillRuleBodyShape):          true,
 		Rule(aggregate.SkillRuleProcedureSteps):     true,
 		Rule(aggregate.SkillRuleProcedureVerify):    true,
-		Rule(aggregate.SkillRuleVerified):           true,
 	}
 	got := validateReported(Validate(validateCheck(d, validateFacts(validateQuote))))
 	for r := range want {

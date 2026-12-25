@@ -94,7 +94,7 @@ func testSchema(t *testing.T, name string) valueobject.ToolSchema {
 // The gate is the whole call surface's one classifier: unscoped and
 // unrestricted contexts allow everything; a scoped grant allows exactly
 // the categories it names inside the folders it names, and every
-// unclassified name — exec, plan, unknown — fails closed.
+// unclassified name — plan, unknown — fails closed.
 func TestRestrictedToolAllowedGateTable(t *testing.T) {
 	dir := t.TempDir()
 	ctx := dservice.WithWorkspaceDir(context.Background(), dir)
@@ -119,23 +119,25 @@ func TestRestrictedToolAllowedGateTable(t *testing.T) {
 	rules := contactRules(dir)
 	limited := dservice.WithContactAccess(ctx, rules)
 	for name, want := range map[string]bool{
-		"read_file":        true, // read_workspace + allowed dir
-		"write_file":       true, // write_workspace + allowed dir
-		"apply_patch":      true,
-		"search":           true,
-		"web_search":       true, // network_egress
-		"web_fetch":        true,
-		"web_answer":       true,
-		"web_search_media": true,
-		"memory":           false, // no owner memory scope
-		"owner":            false,
-		"update_plan":      false,
-		"exec":             false, // unsandboxed local exec never delegates
-		"exec_session":     false,
-		"skills":           false,
-		"transcribe":       false, // media generation accepts host paths
-		"media_models":     false,
-		"project_denied":   false,
+		"read_file":           true, // read_workspace + allowed dir
+		"write_file":          true, // write_workspace + allowed dir
+		"apply_patch":         true,
+		"search":              true,
+		"web_search":          true, // network_egress
+		"web_fetch":           true,
+		"web_answer":          true,
+		"web_search_media":    true,
+		"web_search_products": true,
+		"web_search_places":   true,
+		"memory":              false, // no owner memory scope
+		"owner":               false,
+		"update_plan":         false,
+		"exec":                false, // unsandboxed local exec never delegates
+		"exec_session":        false,
+		"skills":              false,
+		"transcribe":          false, // media generation accepts host paths
+		"media_models":        false,
+		"project_denied":      false,
 	} {
 		if got := restrictedToolAllowed(limited, testSchema(t, name)); got != want {
 			t.Errorf("restrictedToolAllowed(%q) = %v, want %v", name, got, want)
@@ -143,17 +145,29 @@ func TestRestrictedToolAllowedGateTable(t *testing.T) {
 	}
 
 	// MCP tools classify by declared server origin first. The browser
-	// server exposes the owner's persistent profiles, vault fill, and
-	// evaluate — a named grant with browser+network alone fails closed;
-	// only a full-host grant (quota narrowing aside) delegates it.
+	// grant opens the chat's own browser below the owner's reach: the
+	// ordinary tools pass on browser+network alone, while the four that
+	// act on the owner's own browser stay refused until the grant covers
+	// the whole host.
 	browser := testSchema(t, "browser_navigate").WithMCPServer("browser")
-	if restrictedToolAllowed(limited, browser) {
-		t.Fatal("browser+network without host exec must not reach the browser server")
+	if !restrictedToolAllowed(limited, browser) {
+		t.Fatal("browser+network must allow the chat browser's tools")
+	}
+	for _, own := range []string{"browser_profile", "browser_vault_fill", "browser_get_annotation", "browser_lock"} {
+		if restrictedToolAllowed(limited, testSchema(t, own).WithMCPServer("browser")) {
+			t.Errorf("%s must stay refused on a confined turn", own)
+		}
 	}
 	hostQuota := unrestricted
 	hostQuota.TurnsPerDay = 5
-	if !restrictedToolAllowed(dservice.WithContactAccess(ctx, hostQuota), browser) {
+	hostCtx := dservice.WithContactAccess(ctx, hostQuota)
+	if !restrictedToolAllowed(hostCtx, browser) {
 		t.Fatal("full-host grant with only quota narrowing must allow browser")
+	}
+	for _, own := range []string{"browser_profile", "browser_vault_fill", "browser_get_annotation", "browser_lock"} {
+		if !restrictedToolAllowed(hostCtx, testSchema(t, own).WithMCPServer("browser")) {
+			t.Errorf("%s must pass under a whole-host grant", own)
+		}
 	}
 	memory := testSchema(t, "memory_search").WithMCPServer("memory")
 	if restrictedToolAllowed(limited, memory) {
@@ -192,20 +206,22 @@ func TestRestrictedToolAllowedBuiltinGrants(t *testing.T) {
 	guest := builtinRules(t, valueobject.ContactPolicyGuest).ForRoom(room)
 	guestCtx := dservice.WithContactAccess(dservice.WithWorkspaceDir(context.Background(), room), guest)
 	for name, want := range map[string]bool{
-		"read_file":        true, // read_workspace inside @room
-		"search":           true,
-		"read_media":       true,
-		"project_context":  true,
-		"write_file":       true, // write_workspace inside @room
-		"apply_patch":      true,
-		"web_search":       false, // no network_egress
-		"web_fetch":        false,
-		"web_answer":       false,
-		"web_search_media": false,
-		"exec":             false, // no whole-host grant
-		"exec_session":     false,
-		"memory":           false, // no owner memory scope
-		"update_plan":      false,
+		"read_file":           true, // read_workspace inside @room
+		"search":              true,
+		"read_media":          true,
+		"project_context":     true,
+		"write_file":          true, // write_workspace inside @room
+		"apply_patch":         true,
+		"web_search":          false, // no network_egress
+		"web_fetch":           false,
+		"web_answer":          false,
+		"web_search_media":    false,
+		"web_search_products": false,
+		"web_search_places":   false,
+		"exec":                false, // no exec grant
+		"exec_session":        false,
+		"memory":              false, // no owner memory scope
+		"update_plan":         false,
 	} {
 		if got := restrictedToolAllowed(guestCtx, testSchema(t, name)); got != want {
 			t.Errorf("guest restrictedToolAllowed(%q) = %v, want %v", name, got, want)
@@ -218,16 +234,18 @@ func TestRestrictedToolAllowedBuiltinGrants(t *testing.T) {
 	trusted := builtinRules(t, valueobject.ContactPolicyTrusted).ForRoom(room)
 	trustedCtx := dservice.WithContactAccess(dservice.WithWorkspaceDir(context.Background(), room), trusted)
 	for name, want := range map[string]bool{
-		"read_file":        true,
-		"write_file":       true,
-		"web_search":       true, // network_egress
-		"web_fetch":        true,
-		"web_answer":       true,
-		"web_search_media": true,
-		"exec":             false, // still no whole-host grant
-		"exec_session":     false,
-		"memory":           false,
-		"update_plan":      false,
+		"read_file":           true,
+		"write_file":          true,
+		"web_search":          true, // network_egress
+		"web_fetch":           true,
+		"web_answer":          true,
+		"web_search_media":    true,
+		"web_search_products": true,
+		"web_search_places":   true,
+		"exec":                false, // no exec grant
+		"exec_session":        false,
+		"memory":              false,
+		"update_plan":         false,
 	} {
 		if got := restrictedToolAllowed(trustedCtx, testSchema(t, name)); got != want {
 			t.Errorf("trusted restrictedToolAllowed(%q) = %v, want %v", name, got, want)
@@ -249,37 +267,126 @@ func TestRestrictedToolAllowedBuiltinGrants(t *testing.T) {
 	}
 }
 
-// An explicit exec grant runs the local terminal only while every guard
-// checkpoint is on (AccessRules.AllowsExec): trusted plus exec admits
-// exec, exec_session, and write_stdin under the full guard and refuses
-// all three the moment the tool checkpoint drops. The built-ins
-// themselves still hold no exec — the table above keeps them closed.
+// An explicit exec grant runs the local terminal whatever the guard
+// checkpoints say: trusted plus exec admits exec, exec_session, and
+// write_stdin with every checkpoint off, with only the tool checkpoint
+// off, and with all on — the guard judges the commands but never gates
+// the grant. Trusted itself holds no exec — the tables above keep it
+// closed.
 func TestRestrictedToolAllowedExecGrant(t *testing.T) {
 	room := t.TempDir()
 	execRules := builtinRules(t, valueobject.ContactPolicyTrusted)
 	execRules.Tools = append(slices.Clone(execRules.Tools), valueobject.AccessExec)
-	// The built-ins start with every checkpoint off (#127); this test is
-	// about the exec grant's full-guard requirement, so it turns them on.
-	execRules.Guard.GuardCheckpoints = valueobject.AllGuardCheckpoints
 
-	full := dservice.WithContactAccess(
-		dservice.WithWorkspaceDir(context.Background(), room),
-		execRules.ForRoom(room))
-	for _, name := range []string{"exec", "exec_session", "write_stdin"} {
-		if !restrictedToolAllowed(full, testSchema(t, name)) {
-			t.Errorf("exec grant under the full guard refused %s", name)
+	for name, cp := range map[string]valueobject.GuardCheckpoints{
+		"guard off":       valueobject.NoGuardCheckpoints,
+		"tool off":        {Input: true, Reply: true},
+		"all checkpoints": valueobject.AllGuardCheckpoints,
+	} {
+		rules := execRules
+		rules.Guard.GuardCheckpoints = cp
+		ctx := dservice.WithContactAccess(
+			dservice.WithWorkspaceDir(context.Background(), room),
+			rules.ForRoom(room))
+		for _, tool := range []string{"exec", "exec_session", "write_stdin"} {
+			if !restrictedToolAllowed(ctx, testSchema(t, tool)) {
+				t.Errorf("exec grant with %s refused %s", name, tool)
+			}
 		}
 	}
 
-	unguarded := execRules
-	unguarded.Guard.Tool = false
-	partial := dservice.WithContactAccess(
+	// Trusted without exec refuses all three even with every checkpoint on.
+	plain := builtinRules(t, valueobject.ContactPolicyTrusted)
+	plain.Guard.GuardCheckpoints = valueobject.AllGuardCheckpoints
+	ctx := dservice.WithContactAccess(
 		dservice.WithWorkspaceDir(context.Background(), room),
-		unguarded.ForRoom(room))
-	for _, name := range []string{"exec", "exec_session", "write_stdin"} {
-		if restrictedToolAllowed(partial, testSchema(t, name)) {
-			t.Errorf("exec grant with the tool checkpoint off allowed %s", name)
+		plain.ForRoom(room))
+	for _, tool := range []string{"exec", "exec_session", "write_stdin"} {
+		if restrictedToolAllowed(ctx, testSchema(t, tool)) {
+			t.Errorf("trusted without exec allowed %s", tool)
 		}
+	}
+}
+
+// A bound sandbox scope is the confined grant's way to exec: the scope
+// confines the local runner, so exec passes the gate while exec_session
+// and write_stdin — never sandboxed — stay refused. An explicit exec
+// grant allows all three without a scope.
+func TestRestrictedToolAllowedSandboxScope(t *testing.T) {
+	dir := t.TempDir()
+	ctx := dservice.WithContactAccess(
+		dservice.WithWorkspaceDir(context.Background(), dir),
+		contactRules(dir))
+	sandboxed := dservice.WithSandbox(ctx, dservice.SandboxScope{ReadWrite: []string{dir}})
+
+	if restrictedToolAllowed(ctx, testSchema(t, "exec")) {
+		t.Fatal("exec without a sandbox scope must stay refused")
+	}
+	if !restrictedToolAllowed(sandboxed, testSchema(t, "exec")) {
+		t.Fatal("exec under a bound sandbox scope must pass the gate")
+	}
+	for _, name := range []string{"exec_session", "write_stdin"} {
+		if restrictedToolAllowed(sandboxed, testSchema(t, name)) {
+			t.Errorf("%s must stay refused under a sandbox scope", name)
+		}
+	}
+
+	// An explicit exec grant allows all three without any scope.
+	execRules := builtinRules(t, valueobject.ContactPolicyTrusted)
+	execRules.Tools = append(slices.Clone(execRules.Tools), valueobject.AccessExec)
+	owner := dservice.WithContactAccess(
+		dservice.WithWorkspaceDir(context.Background(), dir),
+		execRules.ForRoom(dir))
+	for _, name := range []string{"exec", "exec_session", "write_stdin"} {
+		if !restrictedToolAllowed(owner, testSchema(t, name)) {
+			t.Errorf("exec grant refused %s", name)
+		}
+	}
+}
+
+// A confined builder turn opens the skill tools for the builder marker
+// alone; every other confined turn keeps them refused, and exec still
+// needs its sandbox scope.
+func TestRestrictedToolAllowedSkillBuilder(t *testing.T) {
+	dir := t.TempDir()
+	ctx := dservice.WithContactAccess(
+		dservice.WithWorkspaceDir(context.Background(), dir),
+		contactRules(dir))
+	ctx = dservice.WithToolAllowlist(ctx, dservice.BuilderRoomTools)
+	builder := dservice.WithSkillBuilder(ctx)
+	sandboxed := dservice.WithSandbox(builder, dservice.SandboxScope{ReadWrite: []string{dir}})
+
+	for _, name := range []string{"skills", "read_skill", "skill_validate", "skill_manage"} {
+		if restrictedToolAllowed(ctx, testSchema(t, name)) {
+			t.Errorf("%s must stay refused without the builder marker", name)
+		}
+		if !restrictedToolAllowed(builder, testSchema(t, name)) {
+			t.Errorf("%s must pass under the builder marker", name)
+		}
+	}
+	if restrictedToolAllowed(builder, testSchema(t, "exec")) {
+		t.Error("exec must stay refused without a sandbox scope")
+	}
+	if !restrictedToolAllowed(sandboxed, testSchema(t, "exec")) {
+		t.Error("exec must pass under the bound sandbox scope")
+	}
+}
+
+// skill_nominate is allowlist-only: a turn with no bound allowlist —
+// every ordinary room — refuses it, a review room's list admits it, and
+// the builder's list does not.
+func TestRestrictedToolAllowedSkillNominate(t *testing.T) {
+	schema := testSchema(t, "skill_nominate")
+	if restrictedToolAllowed(context.Background(), schema) {
+		t.Fatal("skill_nominate must stay refused with no bound allowlist")
+	}
+	review := dservice.WithToolAllowlist(context.Background(), dservice.ReviewRoomTools)
+	if !restrictedToolAllowed(review, schema) {
+		t.Fatal("skill_nominate must pass inside the review allowlist")
+	}
+	builder := dservice.WithToolAllowlist(context.Background(), dservice.BuilderRoomTools)
+	if restrictedToolAllowed(builder, schema) {
+		t.Fatal("skill_nominate must stay refused inside the builder allowlist")
 	}
 }
 
@@ -732,6 +839,39 @@ func TestResumeUsesOriginalContactAuthority(t *testing.T) {
 			t.Fatalf("authorized=%d claims=%d calls=%d, want 1,0,0", contacts.authorized, contacts.claims, svc.calls)
 		}
 	})
+}
+
+// A channel turn whose source carries a verified chat binds that chat's
+// browser profile to the turn; a source without one binds nothing, so a
+// browser grant can never fall back to the owner's browser.
+func TestBindContactAccessBindsChatBrowserProfile(t *testing.T) {
+	dir := t.TempDir()
+	svc := &scriptedTurn{}
+	contacts := &fakeContactAccess{adm: admittedContact(contactRules(dir))}
+	d := contactJobDeps(t, svc, contacts, dir)
+	conv, err := d.Convs.Load(t.Context(), "room")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	source := channelSource()
+	bound, _, err := d.bindContactAccess(t.Context(), conv, EnvironmentBundle{}, *source, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, ok := dservice.BrowserChatFrom(bound)
+	if want := source.BrowserProfile(); !ok || profile != want || want == "" {
+		t.Fatalf("bound chat browser = %q, %v — want %q", profile, ok, want)
+	}
+
+	plain := valueobject.NewChatSource("telegram", "Ana", false, "", 0)
+	bound, _, err = d.bindContactAccess(t.Context(), conv, EnvironmentBundle{}, plain, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if profile, ok := dservice.BrowserChatFrom(bound); ok {
+		t.Fatalf("a source with no verified chat bound browser profile %q", profile)
+	}
 }
 
 // hydrationSpy is a system tool whose Execute only records that it ran.

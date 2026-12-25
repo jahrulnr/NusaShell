@@ -21,7 +21,7 @@ and say which in the package comment:
 | Per-room directory (`meta.json` + segmented JSONL history) | `conversation/` |
 | Application database (`nusashell.db`, opened by `store/`) | `auth/`, `automation/`, `approvalrule/`, `board/`, `browserhistory/`, `browserlogin/`, `channel/`, `chatindex/` (FTS5), `contact/`, `fusion/`, `mcpserver/`, `memory/` (FTS5), `modelcall/`, `persona/`, `project/`, `threadview/`, and `secret/` (its own SQLite, AES-GCM sealed) |
 | One JSON document per record, written atomically | `agent/`, `provider/`, `boss/`, `pick/`, `config/` |
-| Files and folders the record is | `upload/`, `recording/`, `mediadescription/`, `profile/` (user.md, soul.md), `skill/`, `plugin/`, `browserprofile/`, `binary/`, `runtime/`, `appicon/`, `log/` (rotating JSONL) |
+| Files and folders the record is | `upload/`, `mediadescription/`, `profile/` (user.md, soul.md), `skill/`, `plugin/`, `browserprofile/`, `binary/`, `runtime/`, `appicon/`, `log/` (rotating JSONL) |
 
 Package notes:
 
@@ -34,7 +34,10 @@ Package notes:
   (terminal word, failure, interruption) is one triple written by
   `SaveOutcome`; a new outcome field goes into that triple. A stored
   `running` with no live turn hydrates as an interruption with cause
-  `restart` — reads synthesize it, boot writes nothing.
+  `died` — reads synthesize the outcome. The boot-time death settle writes
+  only the tool stamps (`interrupted — nusashell died before this tool
+  finished`) into JSONL history so the tail becomes continuable; the
+  outcome itself stays read-synthesized.
 - `provider/` stores provider/model records, resolves key references for live
   loads, and offers raw-ref inspection for management. Keep key material out
   of read projections.
@@ -50,8 +53,9 @@ Package notes:
 - `storagelease/` coordinates whole-storage access across NusaShell
   processes; the OS lock is the authority.
 - `secret/` and `log/` are storage implementations, not policy owners.
-- `filetree/` and `hostcredentials/` read host state (directory metadata,
-  agent CLI sign-in material); they write nothing.
+- `filetree/` reads and writes host files for the Files pane's actions
+  (list metadata, create, rename, copy, move, trash, delete, streamed
+  and text bodies); `hostcredentials/` reads agent CLI sign-in material.
 - `workspace/` owns workspace-scoped file access and path confinement.
 
 Boundary validation may protect a filesystem path or storage format (for

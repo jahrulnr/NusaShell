@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/service/workload"
 )
 
@@ -202,9 +203,8 @@ func (p *Process) Start(ctx context.Context) error {
 	cmd.Stderr = stderrW
 	// The workload boundary wraps the launch — a systemd scope on Linux,
 	// Job Objects on Windows — so pipes, pid and exit status are
-	// unchanged. A refused launch (unavailable boundary or spent
-	// aggregate budget) fails the start.
-	lease, err := p.cfg.Workloads.Lease()
+	// unchanged. A refused launch (unavailable boundary) fails the start.
+	lease, err := p.cfg.Workloads.Lease(dservice.WorkloadSurvives)
 	if err != nil {
 		_ = stdinR.Close()
 		_ = stdinW.Close()
@@ -215,7 +215,7 @@ func (p *Process) Start(ctx context.Context) error {
 		return err
 	}
 	if err := lease.Start(cmd); err != nil {
-		lease.Finish()
+		lease.Finish(nil)
 		_ = stdinR.Close()
 		_ = stdinW.Close()
 		_ = stdoutR.Close()
@@ -512,10 +512,10 @@ func (p *Process) readStderr() {
 func (p *Process) wait() {
 	err := p.cmd.Wait()
 	p.exitOnce.Do(func() {
-		if p.lease.Finish() {
-			// The scope's oom counters — not the bare signal — confirm the
-			// kernel OOM killer ended the agent inside its memory budget.
-			p.log.Warn("agent process killed by memory limit", "pid", p.pid)
+		if p.lease.Finish(err) {
+			// The slice's oom counters — not the bare signal — confirm the
+			// kernel OOM killer ended the agent under the shared cap.
+			p.log.Warn("agent process killed: out of memory", "pid", p.pid)
 		}
 		p.mu.Lock()
 		p.closed = true

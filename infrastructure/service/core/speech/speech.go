@@ -7,6 +7,7 @@ package corespeech
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"strings"
 
@@ -89,6 +90,55 @@ func (s *Service) Speak(ctx context.Context, prov *aggregate.Provider, key strin
 			return dservice.Media{}, apperror.New(502, "the model answered with text instead of speech", nil)
 		}
 		return dservice.Media{}, apperror.New(502, "the provider answered no audio", nil)
+	}
+
+	if enum.Mistral.MatchesEndpoint(prov.Endpoint()) {
+		// Mistral names the voice voice_id, takes no delivery or speed
+		// setting, and answers JSON with base64 audio rather than the
+		// bytes themselves.
+		if req.Instructions != "" || req.Speed != nil {
+			return dservice.Media{}, apperror.New(400, "Mistral speech takes a voice, but no delivery or speed setting", nil)
+		}
+		fields := map[string]any{"model": model.ID(), "input": req.Text, "response_format": "mp3"}
+		if req.Voice != "" {
+			fields["voice_id"] = req.Voice
+		}
+		body, err := coremedia.JSON(fields)
+		if err != nil {
+			return dservice.Media{}, err
+		}
+		resp, err := s.c.Do(ctx, prov, key, coremedia.Request{
+			Method: http.MethodPost, Path: "audio/speech", Body: body, ContentType: "application/json",
+			Family: family, Limit: limit*4/3 + 1<<10, Log: "speech",
+		})
+		if err != nil {
+			return dservice.Media{}, err
+		}
+		if err := coremedia.EnvelopeError(resp.Body); err != nil {
+			return dservice.Media{}, err
+		}
+		var answer struct {
+			AudioData string `json:"audio_data"`
+		}
+		if err := json.Unmarshal(resp.Body, &answer); err != nil {
+			return dservice.Media{}, apperror.New(502, "provider answered undecodable audio data", err)
+		}
+		data := answer.AudioData
+		if i := strings.Index(data, ","); strings.HasPrefix(data, "data:") && i >= 0 {
+			data = data[i+1:]
+		}
+		audio, err := base64.StdEncoding.DecodeString(data)
+		if err != nil {
+			return dservice.Media{}, apperror.New(502, "provider answered undecodable audio data", err)
+		}
+		if len(audio) == 0 {
+			return dservice.Media{}, apperror.New(502, "the provider answered no audio", nil)
+		}
+		mt := coremedia.MediaType("", audio)
+		if !strings.HasPrefix(mt, "audio/") {
+			mt = "audio/mpeg"
+		}
+		return dservice.Media{MediaType: mt, Data: audio}, nil
 	}
 
 	voice := req.Voice

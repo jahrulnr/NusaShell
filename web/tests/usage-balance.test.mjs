@@ -226,11 +226,10 @@ test('the Balance alerts row loads the stored pair and sends it back', async () 
     [...doc.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Save').click();
     await until(() => put.length === 1, 'the provider was not saved');
     assert.deepEqual(put[0].balanceThresholds, { warn: '5', bad: '1' });
-    // Let the save tail finish — loadProviders, the toast, and the close's
+    // Let the save tail finish — loadProviders and the close's
     // navigate/applyRoute — before the next test mounts, or its route
     // rewrite lands mid-mount and strips the dialog's arg.
-    await until(() => state.toasts.some((t) => t.message.startsWith('Saved')), 'the save toast never showed');
-    await sleep(30);
+    await sleep(100);
   } finally { render(null, host); host.remove(); }
 });
 
@@ -250,8 +249,7 @@ test('saving with both fields empty sends the clear pair', async () => {
     [...doc.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Save').click();
     await until(() => put.length === 1, 'the provider was not saved');
     assert.deepEqual(put[0].balanceThresholds, { warn: '', bad: '' });
-    await until(() => state.toasts.some((t) => t.message.startsWith('Saved')), 'the save toast never showed');
-    await sleep(30);
+    await sleep(100);
   } finally { render(null, host); host.remove(); }
 });
 

@@ -38,8 +38,8 @@ func (r *Repository) Create(ctx context.Context, p *aggregate.Project) error {
 	if err != nil {
 		return err
 	}
-	_, err = r.db.ExecContext(ctx, `INSERT INTO projects (id, name, folders, pinned, created_at, updated_at, instructions) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		p.ID(), p.Name(), string(folders), p.Pinned(), p.CreatedAt().UnixNano(), p.UpdatedAt().UnixNano(), p.Instructions())
+	_, err = r.db.ExecContext(ctx, `INSERT INTO projects (id, name, folders, pinned, created_at, updated_at, instructions, memory_global_enabled, memory_project_enabled, local_models_only) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.ID(), p.Name(), string(folders), p.Pinned(), p.CreatedAt().UnixNano(), p.UpdatedAt().UnixNano(), p.Instructions(), p.MemoryGlobalEnabled(), p.MemoryProjectEnabled(), p.LocalModelsOnly())
 	if err != nil {
 		if _, getErr := r.Get(ctx, p.ID()); getErr == nil {
 			return apperror.New(409, "project already exists", err)
@@ -60,8 +60,8 @@ func (r *Repository) Import(ctx context.Context, p *aggregate.Project, createdAt
 	createdNS := createdAt.UnixNano()
 	updatedNS := updatedAt.UnixNano()
 	instructions := p.Instructions()
-	_, err = r.db.ExecContext(ctx, `INSERT INTO projects (id, name, folders, pinned, created_at, updated_at, instructions) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		p.ID(), p.Name(), foldersJSON, p.Pinned(), createdNS, updatedNS, instructions)
+	_, err = r.db.ExecContext(ctx, `INSERT INTO projects (id, name, folders, pinned, created_at, updated_at, instructions, memory_global_enabled, memory_project_enabled, local_models_only) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.ID(), p.Name(), foldersJSON, p.Pinned(), createdNS, updatedNS, instructions, p.MemoryGlobalEnabled(), p.MemoryProjectEnabled(), p.LocalModelsOnly())
 	if err == nil {
 		return nil
 	}
@@ -69,7 +69,7 @@ func (r *Repository) Import(ctx context.Context, p *aggregate.Project, createdAt
 	if digestErr != nil {
 		return err
 	}
-	if storedDigest == digestProjectValues(p.ID(), p.Name(), foldersJSON, p.Pinned(), createdNS, updatedNS, instructions) {
+	if storedDigest == digestProjectValues(p.ID(), p.Name(), foldersJSON, p.Pinned(), createdNS, updatedNS, instructions, p.MemoryGlobalEnabled(), p.MemoryProjectEnabled(), p.LocalModelsOnly()) {
 		return nil
 	}
 	return fmt.Errorf("%w: project %q already exists with different content", ErrProjectImportConflict, p.ID())
@@ -79,20 +79,20 @@ func (r *Repository) Import(ctx context.Context, p *aggregate.Project, createdAt
 // column encoding in schema order. Verification compares only this stored
 // representation, never application-normalized values.
 func (r *Repository) ImportDigest(ctx context.Context, id string) (string, error) {
-	row := r.db.QueryRowContext(ctx, `SELECT id, name, folders, pinned, created_at, updated_at, instructions FROM projects WHERE id = ?`, id)
+	row := r.db.QueryRowContext(ctx, `SELECT id, name, folders, pinned, created_at, updated_at, instructions, memory_global_enabled, memory_project_enabled, local_models_only FROM projects WHERE id = ?`, id)
 	var storedID, name, foldersJSON, instructions string
-	var pinned bool
+	var pinned, memoryGlobal, memoryProject, localModelsOnly bool
 	var created, updated int64
-	if err := row.Scan(&storedID, &name, &foldersJSON, &pinned, &created, &updated, &instructions); err != nil {
+	if err := row.Scan(&storedID, &name, &foldersJSON, &pinned, &created, &updated, &instructions, &memoryGlobal, &memoryProject, &localModelsOnly); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", apperror.NewNotFoundError("project "+id, err)
 		}
 		return "", err
 	}
-	return digestProjectValues(storedID, name, foldersJSON, pinned, created, updated, instructions), nil
+	return digestProjectValues(storedID, name, foldersJSON, pinned, created, updated, instructions, memoryGlobal, memoryProject, localModelsOnly), nil
 }
 
-func digestProjectValues(id, name, foldersJSON string, pinned bool, created, updated int64, instructions string) string {
+func digestProjectValues(id, name, foldersJSON string, pinned bool, created, updated int64, instructions string, memoryGlobal, memoryProject, localModelsOnly bool) string {
 	var out bytes.Buffer
 	writeDigestString(&out, id)
 	writeDigestString(&out, name)
@@ -108,6 +108,29 @@ func digestProjectValues(id, name, foldersJSON string, pinned bool, created, upd
 	binary.BigEndian.PutUint64(number[:], uint64(updated))
 	out.Write(number[:])
 	writeDigestString(&out, instructions)
+	// The released digest predates the memory-gate columns. Both gates enabled
+	// is the schema default and the only state those released rows could mean,
+	// so that state adds no suffix and keeps the ledger digest stable; a gate
+	// the owner changed is encoded in schema order and still conflicts/verifies
+	// as a different object.
+	if !memoryGlobal || !memoryProject {
+		if memoryGlobal {
+			out.WriteByte(1)
+		} else {
+			out.WriteByte(0)
+		}
+		if memoryProject {
+			out.WriteByte(1)
+		} else {
+			out.WriteByte(0)
+		}
+	}
+	// Same rule for local_models_only (#394): off is the released default
+	// and adds no suffix, so pre-#394 rows keep their digest; on is one
+	// trailing byte in schema order.
+	if localModelsOnly {
+		out.WriteByte(1)
+	}
 	sum := sha256.Sum256(out.Bytes())
 	return hex.EncodeToString(sum[:])
 }
@@ -124,8 +147,8 @@ func (r *Repository) Update(ctx context.Context, p *aggregate.Project, readAt ti
 	if err != nil {
 		return err
 	}
-	res, err := r.db.ExecContext(ctx, `UPDATE projects SET name = ?, folders = ?, pinned = ?, instructions = ?, updated_at = ? WHERE id = ? AND updated_at = ?`,
-		p.Name(), string(folders), p.Pinned(), p.Instructions(), p.UpdatedAt().UnixNano(), p.ID(), readAt.UnixNano())
+	res, err := r.db.ExecContext(ctx, `UPDATE projects SET name = ?, folders = ?, pinned = ?, instructions = ?, memory_global_enabled = ?, memory_project_enabled = ?, local_models_only = ?, updated_at = ? WHERE id = ? AND updated_at = ?`,
+		p.Name(), string(folders), p.Pinned(), p.Instructions(), p.MemoryGlobalEnabled(), p.MemoryProjectEnabled(), p.LocalModelsOnly(), p.UpdatedAt().UnixNano(), p.ID(), readAt.UnixNano())
 	if err != nil {
 		return err
 	}
@@ -139,7 +162,7 @@ func (r *Repository) Update(ctx context.Context, p *aggregate.Project, readAt ti
 }
 
 func (r *Repository) Get(ctx context.Context, id string) (*aggregate.Project, error) {
-	row := r.db.QueryRowContext(ctx, `SELECT id, name, folders, pinned, created_at, updated_at, instructions FROM projects WHERE id = ?`, id)
+	row := r.db.QueryRowContext(ctx, `SELECT id, name, folders, pinned, created_at, updated_at, instructions, memory_global_enabled, memory_project_enabled, local_models_only FROM projects WHERE id = ?`, id)
 	p, err := scan(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, apperror.NewNotFoundError("project "+id, err)
@@ -148,7 +171,7 @@ func (r *Repository) Get(ctx context.Context, id string) (*aggregate.Project, er
 }
 
 func (r *Repository) List(ctx context.Context) ([]aggregate.Project, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT id, name, folders, pinned, created_at, updated_at, instructions FROM projects ORDER BY pinned DESC, name COLLATE NOCASE, id`)
+	rows, err := r.db.QueryContext(ctx, `SELECT id, name, folders, pinned, created_at, updated_at, instructions, memory_global_enabled, memory_project_enabled, local_models_only FROM projects ORDER BY pinned DESC, name COLLATE NOCASE, id`)
 	if err != nil {
 		return nil, err
 	}
@@ -179,9 +202,9 @@ type scanner interface{ Scan(dest ...any) error }
 
 func scan(s scanner) (*aggregate.Project, error) {
 	var id, name, foldersJSON, instructions string
-	var pinned bool
+	var pinned, memoryGlobal, memoryProject, localModelsOnly bool
 	var created, updated int64
-	if err := s.Scan(&id, &name, &foldersJSON, &pinned, &created, &updated, &instructions); err != nil {
+	if err := s.Scan(&id, &name, &foldersJSON, &pinned, &created, &updated, &instructions, &memoryGlobal, &memoryProject, &localModelsOnly); err != nil {
 		return nil, err
 	}
 	var folders []string
@@ -196,6 +219,9 @@ func scan(s scanner) (*aggregate.Project, error) {
 		return nil, fmt.Errorf("project %q corrupt: %w", id, err)
 	}
 	p.SetPinned(pinned)
+	p.SetMemoryGlobalEnabled(memoryGlobal)
+	p.SetMemoryProjectEnabled(memoryProject)
+	p.SetLocalModelsOnly(localModelsOnly)
 	p.Restore(time.Unix(0, created), time.Unix(0, updated))
 	return p, nil
 }

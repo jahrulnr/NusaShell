@@ -39,6 +39,9 @@ func invalid(err error) error {
 
 // Route intercepts requests matching a rule.
 func (a *App) Route(ctx context.Context, convID string, rule dservice.BrowserRouteRule) (Result, error) {
+	if nb, ok := a.nativeLive(); ok {
+		return a.nativeRoute(ctx, convID, rule, nb)
+	}
 	s, err := a.session(ctx, convID)
 	if err != nil {
 		return Result{}, err
@@ -52,6 +55,9 @@ func (a *App) Route(ctx context.Context, convID string, rule dservice.BrowserRou
 
 // Routes lists the request rules, WebSocket rules, and init scripts.
 func (a *App) Routes(ctx context.Context, convID string) (Result, error) {
+	if nb, ok := a.nativeLive(); ok {
+		return a.nativeRoutes(ctx, convID, nb)
+	}
 	s, err := a.session(ctx, convID)
 	if err != nil {
 		return Result{}, err
@@ -61,6 +67,9 @@ func (a *App) Routes(ctx context.Context, convID string) (Result, error) {
 
 // ClearRoutes removes one rule, or every one when id is empty.
 func (a *App) ClearRoutes(ctx context.Context, convID, id string) (Result, error) {
+	if nb, ok := a.nativeLive(); ok {
+		return a.nativeClearRoutes(ctx, convID, id, nb)
+	}
 	s, err := a.session(ctx, convID)
 	if err != nil {
 		return Result{}, err
@@ -72,11 +81,14 @@ func (a *App) ClearRoutes(ctx context.Context, convID, id string) (Result, error
 // RouteWS points WebSockets the page opens at another endpoint. reload
 // (default true) reloads the page to catch sockets opened at boot.
 func (a *App) RouteWS(ctx context.Context, convID string, rule dservice.BrowserWSRouteRule, reload *bool) (Result, error) {
+	re := reload == nil || *reload
+	if nb, ok := a.nativeLive(); ok {
+		return a.nativeRouteWS(ctx, convID, rule, re, nb)
+	}
 	s, err := a.session(ctx, convID)
 	if err != nil {
 		return Result{}, err
 	}
-	re := reload == nil || *reload
 	st, err := s.AddWSRoute(ctx, rule, re)
 	if err != nil {
 		return Result{}, invalid(err)
@@ -86,11 +98,14 @@ func (a *App) RouteWS(ctx context.Context, convID string, rule dservice.BrowserW
 
 // ClearWSRoutes removes every WebSocket route.
 func (a *App) ClearWSRoutes(ctx context.Context, convID string, reload *bool) (Result, error) {
+	re := reload == nil || *reload
+	if nb, ok := a.nativeLive(); ok {
+		return a.nativeClearWSRoutes(ctx, convID, re, nb)
+	}
 	s, err := a.session(ctx, convID)
 	if err != nil {
 		return Result{}, err
 	}
-	re := reload == nil || *reload
 	n, err := s.ClearWSRoutes(ctx, re)
 	if err != nil {
 		return Result{}, err
@@ -100,6 +115,9 @@ func (a *App) ClearWSRoutes(ctx context.Context, convID string, reload *bool) (R
 
 // AddInitScript installs a script that runs before page scripts.
 func (a *App) AddInitScript(ctx context.Context, convID, source, id string, runImmediately bool) (Result, error) {
+	if nb, ok := a.nativeLive(); ok {
+		return a.nativeAddInitScript(ctx, convID, source, id, runImmediately, nb)
+	}
 	s, err := a.session(ctx, convID)
 	if err != nil {
 		return Result{}, err
@@ -115,6 +133,9 @@ func (a *App) AddInitScript(ctx context.Context, convID, source, id string, runI
 func (a *App) RemoveInitScript(ctx context.Context, convID, id string) (Result, error) {
 	if strings.TrimSpace(id) == "" {
 		return Result{}, apperror.New(400, "id is required", nil)
+	}
+	if nb, ok := a.nativeLive(); ok {
+		return a.nativeRemoveInitScript(ctx, convID, id, nb)
 	}
 	s, err := a.session(ctx, convID)
 	if err != nil {
@@ -159,6 +180,20 @@ func (f NetFilter) matcher() (func(dservice.BrowserNetEntry) bool, error) {
 	}, nil
 }
 
+// netEntries is the room's accumulated network log: the chromedp
+// session's live log, or the native room's drained bridge events.
+func (a *App) netEntries(ctx context.Context, convID string) (Result, []dservice.BrowserNetEntry, error) {
+	if nb, ok := a.nativeLive(); ok {
+		page, entries, err := a.nativeNetEntries(ctx, convID, nb)
+		return Result{Page: page}, entries, err
+	}
+	s, err := a.session(ctx, convID)
+	if err != nil {
+		return Result{}, nil, err
+	}
+	return Result{Page: s.Page()}, s.NetLog(), nil
+}
+
 // NetworkLog returns the newest matching entries after the cursor, oldest
 // first, and the cursor for the next call.
 func (a *App) NetworkLog(ctx context.Context, convID string, f NetFilter) (Result, error) {
@@ -169,16 +204,16 @@ func (a *App) NetworkLog(ctx context.Context, convID string, f NetFilter) (Resul
 	if err != nil {
 		return Result{}, err
 	}
-	s, err := a.session(ctx, convID)
-	if err != nil {
-		return Result{}, err
-	}
 	limit := f.Limit
 	if limit == 0 {
 		limit = netDefaultLimit
 	}
+	base, entries, err := a.netEntries(ctx, convID)
+	if err != nil {
+		return Result{}, err
+	}
 	out := []dservice.BrowserNetEntry{}
-	for _, e := range s.NetLog() {
+	for _, e := range entries {
 		if e.Seq > f.After && match(e) {
 			out = append(out, e)
 		}
@@ -190,7 +225,8 @@ func (a *App) NetworkLog(ctx context.Context, convID string, f NetFilter) (Resul
 	if len(out) > limit {
 		out = out[len(out)-limit:]
 	}
-	return done(s, jsonText(map[string]any{"entries": out, "next": next}))
+	base.Text = jsonText(map[string]any{"entries": out, "next": next})
+	return base, nil
 }
 
 // WaitForResponse returns the newest matching entry already logged after
@@ -200,10 +236,6 @@ func (a *App) WaitForResponse(ctx context.Context, convID string, f NetFilter) (
 		return Result{}, apperror.New(400, "timeout must be 0-30 seconds and after 0 or more", nil)
 	}
 	match, err := f.matcher()
-	if err != nil {
-		return Result{}, err
-	}
-	s, err := a.session(ctx, convID)
 	if err != nil {
 		return Result{}, err
 	}
@@ -217,8 +249,12 @@ func (a *App) WaitForResponse(ctx context.Context, convID string, f NetFilter) (
 	defer tick.Stop()
 	cursor, observed := f.After, 0
 	for {
+		base, entries, err := a.netEntries(ctx, convID)
+		if err != nil {
+			return Result{}, err
+		}
 		var found *dservice.BrowserNetEntry
-		for _, e := range s.NetLog() {
+		for _, e := range entries {
 			if e.Seq <= cursor {
 				continue
 			}
@@ -229,7 +265,8 @@ func (a *App) WaitForResponse(ctx context.Context, convID string, f NetFilter) (
 			}
 		}
 		if found != nil {
-			return done(s, jsonText(found))
+			base.Text = jsonText(found)
+			return base, nil
 		}
 		select {
 		case <-ctx.Done():

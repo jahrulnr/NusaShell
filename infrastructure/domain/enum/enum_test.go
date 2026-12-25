@@ -104,7 +104,7 @@ func TestMatchesEndpointMatchesHostOnly(t *testing.T) {
 // Older callers parse persisted provider ids; unknown values must fail
 // the parse rather than mint a provider.
 func TestParseProviderHostRejectsUnknown(t *testing.T) {
-	for _, v := range []ProviderHost{OpenAI, OpenRouter, OpenCode, Anthropic, Deepseek, Gemini, GLM, TokenRouter} {
+	for _, v := range []ProviderHost{OpenAI, OpenRouter, OpenCode, Anthropic, Deepseek, Gemini, GLM, TokenRouter, NanoGPT, NanoGPTAPI, Venice, PPQ, Mistral, Meta, MiniMax} {
 		if _, ok := ParseProviderHost(v.String()); !ok {
 			t.Fatalf("ParseProviderHost(%q) rejected a known provider", v)
 		}

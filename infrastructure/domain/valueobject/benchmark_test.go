@@ -15,7 +15,13 @@ func TestNameKey(t *testing.T) {
 		"provider prefix stripped":          {"anthropic/claude-sonnet-4.5", "4 5 claude sonnet"},
 		"bare id same key":                  {"claude-sonnet-4.5", "4 5 claude sonnet"},
 		"display name same key":             {"Claude Sonnet 4.5", "4 5 claude sonnet"},
-		"order and punctuation insensitive": {"Claude Sonnet 4.5 (20250929)", "20250929 4 5 claude sonnet"},
+		"order and punctuation insensitive": {"Claude Sonnet 4.5 (20250929)", "4 5 20250929 claude sonnet"},
+		"version order kept":                {"z-ai/glm-5.4", "5 4 glm"},
+		"swapped version differs":           {"GLM-4.5", "4 5 glm"},
+		"family before version":             {"claude-3-5-sonnet-20241022", "3 5 20241022 claude sonnet"},
+		"family after version":              {"Claude Sonnet 3.5 (20241022)", "3 5 20241022 claude sonnet"},
+		"dashed date keeps order":           {"gpt-4.1-2025-04-14", "4 1 2025 04 14 gpt"},
+		"date after mixed token":            {"gpt-4o-2024-08-06", "2024 08 06 4o gpt"},
 		"thinking suffix differs":           {"claude-sonnet-4.5-thinking", "4 5 claude sonnet thinking"},
 		"preview differs":                   {"gemini-2.5-pro-preview", "2 5 gemini preview pro"},
 		"effort token differs":              {"o3 high", "high o3"},
@@ -88,17 +94,18 @@ func TestDecide(t *testing.T) {
 		}
 	})
 
-	t.Run("arena matched but threshold unset", func(t *testing.T) {
+	t.Run("arena matched with unset thresholds", func(t *testing.T) {
 		arena := []BenchmarkEntry{arenaEntry("k", "", 1500)}
 		v := Decide(TierInput{
 			Key:   "k",
 			Arena: arenaInput(arena, now, Thresholds{}),
 		})
-		if v.Tier != TierUnknown || v.Reason != ReasonThresholdUnset {
-			t.Fatalf("verdict = %+v, want unknown/threshold_unset", v)
+		// The only entry is the snapshot's best, so it lands frontier.
+		if v.Tier != TierFrontier || v.Reason != ReasonArena {
+			t.Fatalf("verdict = %+v, want frontier/arena", v)
 		}
-		if v.Source == nil || *v.Source != SourceArena {
-			t.Fatalf("matched source lost: %+v", v)
+		if v.Source == nil || *v.Source != SourceArena || v.Score == nil || *v.Score != 1500 || v.Match == nil {
+			t.Fatalf("match fields = %+v", v)
 		}
 	})
 
@@ -129,6 +136,89 @@ func TestDecide(t *testing.T) {
 		})
 		if v.Reason == ReasonArena {
 			t.Fatalf("empty key matched: %+v", v)
+		}
+	})
+}
+
+func TestDecideDerivedThresholds(t *testing.T) {
+	now := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
+	// Best rating 1547, so the derived cutoffs sit at 1447 (frontier)
+	// and 1347 (mid); each entry keys its own row.
+	entries := []BenchmarkEntry{
+		arenaEntry("k1547", "", 1547),
+		arenaEntry("k1447", "", 1447),
+		arenaEntry("k1446", "", 1446),
+		arenaEntry("k1347", "", 1347),
+		arenaEntry("k1346", "", 1346),
+	}
+	decide := func(key string, th Thresholds) Verdict {
+		return Decide(TierInput{Key: key, Arena: arenaInput(entries, now, th)})
+	}
+
+	t.Run("unset bounds derive from the best rating", func(t *testing.T) {
+		for _, tc := range []struct {
+			key   string
+			score float64
+			want  Tier
+		}{
+			{"k1547", 1547, TierFrontier},
+			{"k1447", 1447, TierFrontier},
+			{"k1446", 1446, TierMid},
+			{"k1347", 1347, TierMid},
+			{"k1346", 1346, TierSmall},
+		} {
+			v := decide(tc.key, Thresholds{})
+			if v.Tier != tc.want || v.Reason != ReasonArena {
+				t.Errorf("%s: verdict = %s/%s, want %s/arena", tc.key, v.Tier, v.Reason, tc.want)
+			}
+			if v.Source == nil || *v.Source != SourceArena || v.Score == nil || *v.Score != tc.score ||
+				v.Match == nil || v.Match.Key != tc.key {
+				t.Errorf("%s: match fields = %+v", tc.key, v)
+			}
+		}
+	})
+
+	t.Run("only frontier bound set", func(t *testing.T) {
+		// frontier_min 1500 is the owner's; mid derives to 1347.
+		th := Thresholds{FrontierMin: new(1500.0)}
+		for _, tc := range []struct {
+			key  string
+			want Tier
+		}{
+			{"k1547", TierFrontier},
+			{"k1447", TierMid},
+			{"k1346", TierSmall},
+		} {
+			if v := decide(tc.key, th); v.Tier != tc.want || v.Reason != ReasonArena {
+				t.Errorf("%s: verdict = %s/%s, want %s/arena", tc.key, v.Tier, v.Reason, tc.want)
+			}
+		}
+	})
+
+	t.Run("only mid bound set", func(t *testing.T) {
+		// mid_min 1400 is the owner's; frontier derives to 1447.
+		th := Thresholds{MidMin: new(1400.0)}
+		for _, tc := range []struct {
+			key  string
+			want Tier
+		}{
+			{"k1447", TierFrontier},
+			{"k1446", TierMid},
+			{"k1347", TierSmall},
+		} {
+			if v := decide(tc.key, th); v.Tier != tc.want || v.Reason != ReasonArena {
+				t.Errorf("%s: verdict = %s/%s, want %s/arena", tc.key, v.Tier, v.Reason, tc.want)
+			}
+		}
+	})
+
+	t.Run("single entry snapshot is frontier", func(t *testing.T) {
+		v := Decide(TierInput{
+			Key:   "solo",
+			Arena: arenaInput([]BenchmarkEntry{arenaEntry("solo", "", 1300)}, now, Thresholds{}),
+		})
+		if v.Tier != TierFrontier || v.Reason != ReasonArena {
+			t.Fatalf("verdict = %+v, want frontier/arena", v)
 		}
 	})
 }

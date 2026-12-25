@@ -103,15 +103,21 @@ func freePort(t *testing.T) int {
 // config is read at start, so restart() picks up a rewrite.
 func newWorkerServerFixture(t *testing.T, perTurn, concurrent int, script func(marker, userText string, stage int, tools []string) scriptAnswer) *workerServerFixture {
 	t.Helper()
+	return newWorkerServerFixtureMode(t, perTurn, concurrent, false, script)
+}
+
+// newStreamingWorkerServerFixture is the same real-server fixture with the
+// provider registered in streaming mode, so a crash test can cut the process
+// after client-visible deltas but before the provider's terminal chunk.
+func newStreamingWorkerServerFixture(t *testing.T, perTurn, concurrent int, script func(marker, userText string, stage int, tools []string) scriptAnswer) *workerServerFixture {
+	t.Helper()
+	return newWorkerServerFixtureMode(t, perTurn, concurrent, true, script)
+}
+
+func newWorkerServerFixtureMode(t *testing.T, perTurn, concurrent int, streaming bool, script func(marker, userText string, stage int, tools []string) scriptAnswer) *workerServerFixture {
+	t.Helper()
 	f := &workerServerFixture{t: t, rec: &e2eRecorder{}}
-	// The storage lease refuses tmpfs, so the fixture cannot live under
-	// t.TempDir's /tmp — /var/tmp sits on the root filesystem here.
-	base, err := os.MkdirTemp("/var/tmp", "nusashell-worker-e2e-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(base) })
-	f.base = base
+	f.base = t.TempDir()
 	f.storage = filepath.Join(f.base, "data")
 	f.home = filepath.Join(f.base, "home")
 	f.config = filepath.Join(f.base, "config.json")
@@ -125,8 +131,8 @@ func newWorkerServerFixture(t *testing.T, perTurn, concurrent int, script func(m
 	}
 	f.provider = httptest.NewServer(workerE2EProvider(f.rec, script))
 	t.Cleanup(f.provider.Close)
-	f.writeConfig(perTurn, concurrent)
-	f.addProvider()
+	f.writeConfig(perTurn, concurrent, true)
+	f.addProvider(streaming)
 	f.start()
 	t.Cleanup(f.stop)
 	return f
@@ -139,7 +145,7 @@ func (f *workerServerFixture) env() []string {
 	)
 }
 
-func (f *workerServerFixture) writeConfig(perTurn, concurrent int) {
+func (f *workerServerFixture) writeConfig(perTurn, concurrent int, autoContinue bool) {
 	cfg := map[string]any{
 		"server": map[string]any{
 			"port": f.port,
@@ -148,9 +154,14 @@ func (f *workerServerFixture) writeConfig(perTurn, concurrent int) {
 		},
 		"storage": map[string]any{"dir": f.storage},
 		"conversation": map[string]any{
-			"auto_continue":          true,
+			"auto_continue":          autoContinue,
 			"workers_max_concurrent": concurrent,
 			"workers_max_per_turn":   perTurn,
+		},
+		// The Worker model role a runtime-less worker spawn resolves to —
+		// the role serve.go reads live, assigned here to the e2e provider.
+		"models": map[string]any{
+			"worker": map[string]any{"provider": "gw-e2e", "model": "m1"},
 		},
 	}
 	raw, err := json.MarshalIndent(cfg, "", "  ")
@@ -164,10 +175,15 @@ func (f *workerServerFixture) writeConfig(perTurn, concurrent int) {
 
 // addProvider registers the scripted endpoint through the real CLI —
 // the same Boot/storage path an operator's `provider add` takes.
-func (f *workerServerFixture) addProvider() {
-	cmd := exec.Command(f.bin, "provider", "add", "gw-e2e",
+func (f *workerServerFixture) addProvider(streaming bool) {
+	args := []string{"provider", "add", "gw-e2e",
 		"--style", "completion", "--endpoint", f.provider.URL,
-		"--model", "m1", "--name", "e2e", "--no-stream", "--key", "e2e-key")
+		"--model", "m1", "--name", "e2e"}
+	if !streaming {
+		args = append(args, "--no-stream")
+	}
+	args = append(args, "--key", "e2e-key")
+	cmd := exec.Command(f.bin, args...)
 	cmd.Env = f.env()
 	cmd.Dir = f.home
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -246,6 +262,17 @@ func (f *workerServerFixture) stop() {
 		_ = f.proc.Process.Kill()
 		<-done
 	}
+	f.proc = nil
+}
+
+// kill is the hard-death crash injection: SIGKILL with no shutdown barrier,
+// the closest a test can get to power loss or an OOM kill.
+func (f *workerServerFixture) kill() {
+	if f.proc == nil || f.proc.ProcessState != nil {
+		return
+	}
+	_ = f.proc.Process.Kill()
+	_ = f.proc.Wait()
 	f.proc = nil
 }
 

@@ -48,6 +48,9 @@ permissions:
 # not collide with the artifact uploaded by the earlier attempt. `queue: max`
 # accepts up to 100 pending runs and GitHub does not guarantee exact queue
 # ordering; freshness checks fail closed for stale release attempts.
+# The Pages artifact also carries the signed APT repository under apt/,
+# built from the latest public Desktop release; desktop.yml redeploys Pages
+# through pages.yml when a Desktop release is published.
 #
 # Jobs run on ubuntu-latest
 # (actions/runner-images#14748). Bump the label on purpose, not by surprise.
@@ -80,6 +83,7 @@ jobs:
       - run: make fmt-check
       - run: make lint-go
       - run: make test
+      - run: make test-install
       - run: make check-web
 
   race:
@@ -163,7 +167,7 @@ jobs:
               # next release still sees those inputs as changed. This lookup and
               # diff happen before the tag push: an API failure must not leave a
               # pushed tag behind without release metadata.
-              base_version=$(gh release list --exclude-drafts --limit 100 --json tagName --jq '.[].tagName' | sort -V | tail -n 1)
+              base_version=$(gh release list --exclude-drafts --limit 100 --json tagName --jq '.[].tagName' | { grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | tail -n 1)
               echo "Latest public release for wiki comparison: ${base_version:-none}"
               if [ -z "$base_version" ]; then
                 wiki_changed=true
@@ -198,7 +202,7 @@ jobs:
     timeout-minutes: 20
     strategy:
       matrix:
-        os: [linux, windows]
+        os: [linux, windows, darwin]
         arch: [amd64, arm64]
     steps:
       - uses: actions/checkout@v7.0.1
@@ -326,7 +330,7 @@ jobs:
       - name: Check release freshness
         run: |
           set -euo pipefail
-          latest=$(gh release list --exclude-drafts --limit 100 --json tagName --jq '.[].tagName' | sort -V | tail -n 1)
+          latest=$(gh release list --exclude-drafts --limit 100 --json tagName --jq '.[].tagName' | { grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | tail -n 1)
           if [ -n "$latest" ] && [ "$latest" != "$VERSION" ]; then
             newest=$(printf '%s\n%s\n' "$VERSION" "$latest" | sort -V | tail -n 1)
             if [ "$newest" != "$VERSION" ]; then
@@ -342,7 +346,23 @@ jobs:
         run: python -m pip install -r requirements-docs.txt
       - name: Build wiki
         run: zensical build --clean --strict
-      - uses: actions/upload-pages-artifact@v5.0.0
+      - name: Build signed APT repository
+        env:
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          tag=$(gh release list --exclude-drafts --limit 100 --json tagName --jq '.[].tagName' \
+            | { grep -E '^desktop-v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | tail -n 1)
+          if [ -z "$tag" ]; then
+            echo "No public Desktop release; deploying without apt/."
+            exit 0
+          fi
+          mkdir -p "$RUNNER_TEMP/deb"
+          gh release download "$tag" -p 'NusaShell-Desktop-*-linux-amd64.deb' -D "$RUNNER_TEMP/deb"
+          sudo apt-get install -y apt-utils
+          deb=$(find "$RUNNER_TEMP/deb" -name 'NusaShell-Desktop-*-linux-amd64.deb' | head -n 1)
+          scripts/build-apt-repo.sh site/apt "$deb"
+      - uses: actions/upload-pages-artifact@v5.0.1
         with:
           name: github-pages-${{ github.run_id }}-${{ github.run_attempt }}
           path: site
@@ -352,7 +372,7 @@ jobs:
           # Mark before the API call: when the outcome is uncertain, the
           # rollback step may re-draft a release that never became public.
           touch "$RUNNER_TEMP/release-publication-attempted"
-          gh release edit "$VERSION" --draft=false
+          gh release edit "$VERSION" --draft=false --latest
       - name: Deploy wiki
         id: deployment
         uses: actions/deploy-pages@v5.0.1
@@ -393,7 +413,7 @@ jobs:
       - name: Check release freshness
         run: |
           set -euo pipefail
-          latest=$(gh release list --exclude-drafts --limit 100 --json tagName --jq '.[].tagName' | sort -V | tail -n 1)
+          latest=$(gh release list --exclude-drafts --limit 100 --json tagName --jq '.[].tagName' | { grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | tail -n 1)
           if [ -n "$latest" ] && [ "$latest" != "$VERSION" ]; then
             newest=$(printf '%s\n%s\n' "$VERSION" "$latest" | sort -V | tail -n 1)
             if [ "$newest" != "$VERSION" ]; then
@@ -402,4 +422,4 @@ jobs:
             fi
           fi
       - name: Publish draft release
-        run: gh release edit "$VERSION" --draft=false
+        run: gh release edit "$VERSION" --draft=false --latest

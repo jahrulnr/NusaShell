@@ -63,10 +63,10 @@ func TestTurnInterruptionRoundTrip(t *testing.T) {
 	}
 }
 
-// A stored running word is a turn the process died under: Load reads it as
-// an interruption caused by the restart, timestamped by the room's last
-// write, with no boot-time write required.
-func TestStoredRunningReadsAsRestartInterruption(t *testing.T) {
+// A stored running word is a turn the process died under without teardown:
+// Load reads it as an interruption caused by the death, timestamped by the
+// room's last write, with no boot-time write required.
+func TestStoredRunningReadsAsDiedInterruption(t *testing.T) {
 	repo := NewConversationRepository(t.TempDir())
 	conv := unsavedRoom(t)
 	conv.SetTerminal("running")
@@ -82,8 +82,8 @@ func TestStoredRunningReadsAsRestartInterruption(t *testing.T) {
 		t.Fatalf("terminal = %q, want the synthesized interrupted", loaded.Terminal())
 	}
 	interruption, ok := loaded.Interruption()
-	if !ok || interruption.Cause != enum.InterruptCauseRestart || interruption.At.IsZero() {
-		t.Fatalf("loaded interruption = %+v, %v; want restart at the room's update time", interruption, ok)
+	if !ok || interruption.Cause != enum.InterruptCauseDied || interruption.At.IsZero() {
+		t.Fatalf("loaded interruption = %+v, %v; want died at the room's update time", interruption, ok)
 	}
 
 	// Info keeps the stored word — a live turn reads the same running —
@@ -95,8 +95,8 @@ func TestStoredRunningReadsAsRestartInterruption(t *testing.T) {
 	if info.Terminal != "running" {
 		t.Fatalf("info terminal = %q, want the stored running", info.Terminal)
 	}
-	if info.Interruption == nil || info.Interruption.Cause != enum.InterruptCauseRestart || !info.Interruption.At.Equal(info.UpdatedAt) {
-		t.Fatalf("info interruption = %+v; want restart at %v", info.Interruption, info.UpdatedAt)
+	if info.Interruption == nil || info.Interruption.Cause != enum.InterruptCauseDied || !info.Interruption.At.Equal(info.UpdatedAt) {
+		t.Fatalf("info interruption = %+v; want died at %v", info.Interruption, info.UpdatedAt)
 	}
 }
 
@@ -169,5 +169,55 @@ func TestMessageInterruptCauseRoundTrip(t *testing.T) {
 	last := msgs[len(msgs)-1]
 	if last.InterruptCause() != enum.InterruptCauseTransient {
 		t.Fatalf("interruptCause = %q", last.InterruptCause())
+	}
+}
+
+// The continuation chain is outcome state beside the triple: it round-trips
+// through Save and through the narrower SaveOutcome, because a crash-loop
+// budget that resets on reload protects nothing.
+func TestContinueChainRoundTrip(t *testing.T) {
+	repo := NewConversationRepository(t.TempDir())
+	conv := unsavedRoom(t)
+	at := time.Date(2026, 12, 8, 2, 0, 0, 0, time.UTC)
+	conv.Interrupt(valueobject.TurnInterruption{Cause: enum.InterruptCauseDied, At: at})
+	conv.MarkContinueAttempted()
+	conv.MarkContinueAttempted()
+	if err := repo.Save(context.Background(), conv); err != nil {
+		t.Fatal(err)
+	}
+
+	loaded, err := repo.Load(context.Background(), conv.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.ContinueChain() != 2 {
+		t.Fatalf("loaded chain = %d, want 2", loaded.ContinueChain())
+	}
+
+	// Marking one more attempt and saving through the outcome-only write
+	// keeps both the chain and the record's attempted flag.
+	loaded.MarkContinueAttempted()
+	if err := repo.SaveOutcome(context.Background(), loaded); err != nil {
+		t.Fatal(err)
+	}
+	again, err := repo.Load(context.Background(), conv.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.ContinueChain() != 3 {
+		t.Fatalf("SaveOutcome chain = %d, want 3", again.ContinueChain())
+	}
+
+	// A completed outcome resets the chain through the same write path.
+	again.SetTerminal("completed")
+	if err := repo.SaveOutcome(context.Background(), again); err != nil {
+		t.Fatal(err)
+	}
+	done, err := repo.Load(context.Background(), conv.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done.ContinueChain() != 0 {
+		t.Fatalf("chain after completed = %d, want 0", done.ContinueChain())
 	}
 }

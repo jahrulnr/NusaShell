@@ -47,7 +47,7 @@ func deleteSetup(t *testing.T) (*App, *fakeRooms, *fakeTurns, *fakeDeleter) {
 	rooms.add("c_boss", enum.RoleUser, "resident")
 	d := &fakeDeleter{report: appconversation.DeleteReport{
 		Messages: 3,
-		Files:    appconversation.DeleteFileReport{Uploads: 1, Picks: 2, Recordings: 0},
+		Files:    appconversation.DeleteFileReport{Uploads: 1, Picks: 2},
 	}}
 	app.deleter = d
 	return app, rooms, turns, d
@@ -89,7 +89,7 @@ func TestDeleteResidentSuccess(t *testing.T) {
 		t.Fatalf("messages = %v", out["messages"])
 	}
 	files, ok := out["files"].(map[string]any)
-	if !ok || files["uploads"] != 1 || files["picks"] != 2 || files["recordings"] != 0 {
+	if !ok || files["uploads"] != 1 || files["picks"] != 2 {
 		t.Fatalf("files = %+v", out["files"])
 	}
 	if _, has := out["interruptedTurn"]; has {

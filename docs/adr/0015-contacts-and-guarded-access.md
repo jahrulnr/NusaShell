@@ -10,6 +10,9 @@ channel feature on its own. Phase 1 is the first to change behavior.
 agent acts on (§4); built-in policies carry default guard instructions (§4);
 chat intake is a setting, `queue` or `steer` (§7).
 
+**Amended — 2026-12-23** (#378): a channel sends only a turn's closing text, or
+its progress too, by a per-channel setting (§9).
+
 **Amended — 2026-12-10** (#50): a channel room works in its own folder under
 `chats.workspace`, and a policy's `folders` may name `@room` for it (§8). The
 built-in policies are unchanged.
@@ -41,6 +44,22 @@ below `owner` holds it.
 `guest` and every new contact group or custom policy start with every
 checkpoint off instead of on; stored policies and groups keep their
 settings, and the built-ins change at the next start (§4).
+
+**Amended — 2026-12-23 (#365):** a contact may use a browser without the
+whole host. The `browser` grant, with `network_egress` beside it, opens a
+browser kept for the sender's chat (§2). Only a grant that covers the whole
+host drives the owner's own browser. Owner memory is unchanged.
+
+**Amended — 2026-12-23** (owner decision): the guard is a recommendation for
+`exec`, not a condition. An explicit `exec` grant works with any checkpoint
+on or off (§2); this replaces the full-guard rule of #209. No built-in below
+`owner` holds the grant, and the owner still gives it by ticking it.
+
+**Amended — 2026-12-23 (#369):** an ACP agent may use the MCP servers a
+contact's turn attaches, the chat's browser included. The agent's permission
+request is matched to an attached server by a name made for that turn, and
+NusaShell's relay runs the guard on every call it carries, asked for or not
+(§2, §4).
 
 ## Context
 
@@ -172,11 +191,20 @@ override single fields of its policy. A policy states:
 - **Tool categories:** read workspace, write workspace, exec, network egress,
   send files, browser, memory, and each MCP server by name. Default deny.
   `exec` runs the local terminal, which has no sandbox: it acts as the owner's
-  account whatever folder it starts in. So below the whole host, an `exec`
-  grant works only while the input, tool, and reply checkpoints (§4) are all
-  on. The guard then judges the request, each command, and the reply that
-  carries its output. Turning any one of them off leaves the grant inert
-  (#209).
+  account whatever folder it starts in. An explicit `exec` grant is enough to
+  run it; the guard does not gate the grant. With the checkpoints (§4) on, the
+  guard judges the request, each command, and the reply that carries its
+  output. With them off, nothing judges a command, so the UI recommends all
+  three beside the grant and blocks nothing.
+  `browser` needs `network_egress` beside it and no MCP server entry. Below
+  the whole host it never reaches the owner's browser: the turn drives a
+  separate browser whose persistent profile belongs to the chat, meaning the
+  channel, chat id, and topic, whatever room the chat is in. Everyone in a
+  group shares the group's profile. That browser holds none of the owner's
+  profiles, saved logins, secrets, history, or Desktop tabs; reaches public
+  addresses only, so NusaShell's own API and the local network stay out of
+  reach; and saves no downloads. A turn that cannot be tied to a chat is
+  refused, never given the owner's browser (#365).
 - **Folders and projects** a contact's rooms may bind to.
 - **Memory scope:** whether `recall` may see the owner's memories. Never, for
   anything below `owner`.
@@ -255,6 +283,16 @@ Enforcement differs by runtime:
   serve contacts (the Chat channels model, a contact's model), Settings shows
   a security notice saying so.
 
+  MCP tools are answered by server, not by kind, because agents commonly
+  report one as kind `other` or with no kind. Each server a contact's turn
+  attaches gets a session name made for that turn (`browser_ab12cd34`). A
+  request whose structured tool name (`mcp__<server>__<tool>`, in ACP `name`
+  or a known `_meta` field) carries that name is allowed while the policy
+  allows the server. A request naming any other MCP server is refused whatever
+  kind it reports: it is one of the agent's own, which may hold the owner's
+  authority, even when it is also called `browser`. A title never identifies a
+  tool. An unknown action with no structured name still never grants (#369).
+
 ### 3. A contact brief says how to treat the person
 
 The brief is free text from the owner: who this person is to them, the
@@ -286,7 +324,7 @@ a group or an override turns one on for the owner.
 
 | Checkpoint | Sees | Runs on |
 |---|---|---|
-| **input** | the contact's message, with the policy and brief | every turn a contact starts |
+| **input** | the contact's message and the message it replies to, with the policy and brief | every turn a contact starts |
 | **tool** | the proposed call (tool and arguments), the request that led to it (quoted as data), the policy | calls in a *sensitive* category only: exec, write outside the bound folders, network egress, send files, memory, any MCP server the policy marks sensitive |
 | **reply** | the outgoing text and files to the contact, and whether this turn touched a sensitive category | every reply to a non-owner contact |
 
@@ -364,8 +402,13 @@ How the feedback travels depends on the runtime:
   message — after the contact's message or the withheld reply; a revision is the model's next round over that history. A
   tool denial is the refused call's own result: the rendered
   `<guard_feedback …>` record, marked failed.
-- **ACP agent.** The agent runs its own tools, so NusaShell cannot write a
-  tool result for it and never invents one. A tool denial answers the agent's
+- **ACP agent.** A call on a bundled MCP server runs in NusaShell's relay, so
+  the relay checks it like a harness call: an input-denied turn's call and a
+  call the guard denies never run, and the agent reads the guard feedback as
+  the call's failed result. The permission request for such a call is answered
+  by the policy alone, so the guard is not asked twice. Every other tool is
+  the agent's own, so NusaShell cannot write a tool result for it and never
+  invents one. A tool denial answers the agent's
   permission request with that request's own reject option — the agent's
   native "no" — or, when the request offers none, the empty answer the ACP
   permission contract treats as cancel. An input denial rides the turn's
@@ -510,16 +553,45 @@ The rules:
   (#208). They grant `read_workspace`, `write_workspace`, and `send_files`
   there, and `trusted` adds `network_egress`. A group whose ceiling is one of
   them therefore confines every member, the owner included, to that folder
-  and that set. Owner memory and the browser are not in either one: they
-  delegate only with the whole host (`AllowsHostExec`), and a guard verdict
-  never stands in for that. Exec is not in either one either: it is granted
-  only by the owner, and works under the full guard (§2).
+  and that set. Owner memory and the browser are not in either one. Owner
+  memory delegates only with the owner scope, and a guard verdict never
+  stands in for that; the browser is granted only by the owner, and opens the
+  chat's own (§2). Exec is not in either one either: it is granted
+  only by the owner (§2).
 - **The binding is made once, and never unmade.** A fresh room gets its folder
   before it is linked; a folder that cannot be created answers the chat with
   the reason and opens no room — never a fallback to the owner's home. An
   existing room adopts the folder on its next channel turn only while it has
   no workspace and no project; a rebind, a rename, or a merge never moves a
   bound room. Deleting or unlinking a room never deletes its folder.
+
+### 9. What a chat gets back: the final reply, or progress too
+
+What a chat receives from a turn it started is a per-channel setting, `final`
+or `progress`, stored beside the intake rule (`contact_channel_rules.replies`).
+The default is `final`.
+
+- **`final`** sends the text the turn closes with, and the files of the reply.
+  Text the assistant wrote before its last tool call stays on the web, for a
+  provider model and an ACP agent alike.
+- **`progress`** also sends each stretch of answer text the turn says before it
+  goes on working. A tool call, a plan, an approval, a question, a file, or a
+  folded message ends a stretch. Each stretch goes out as soon as it ends, as a
+  message of its own; stretches are never joined or held back. Only the
+  channel's own pace (the WhatsApp gap, a Telegram rate limit) can delay one.
+  The final reply always goes last.
+
+Rules that hold in `progress`:
+
+- **Text only.** Reasoning and tool output never leave the web. Files go with
+  the final reply, under its access rules.
+- **Origin only.** Updates go to the chat the turn came from. Chats that mirror
+  the room get the final reply.
+- **The guard wins.** When the turn's reply checkpoint is on (§4), no update is
+  sent and the chat gets the judged final reply only. The checkpoint judges one
+  whole reply; an update sent before it would go around it.
+- **Access is read again.** Before an update is sent, the chat must still be
+  linked to the room and its sender still admitted.
 
 ## Consequences
 
@@ -570,7 +642,8 @@ Each phase ships on its own.
   register, guard) multiplies the cases to reason about and test, for something
   a direct chat already gives.
 - **Enforcement on ACP agents is best effort (§2).** Only what the agent asks
-  permission for is seen.
+  permission for is seen, plus every call it makes on a bundled MCP server,
+  which NusaShell's relay carries.
 
 ## Open questions
 

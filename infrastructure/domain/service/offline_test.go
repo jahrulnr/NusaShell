@@ -45,6 +45,25 @@ func TestOfflineSTTReady(t *testing.T) {
 	}
 }
 
+func TestResolveSpeechSource(t *testing.T) {
+	cases := []struct {
+		name          string
+		cloudAssigned bool
+		offlineReady  bool
+		want          SpeechSource
+	}{
+		{"cloud assigned and offline ready", true, true, SpeechSourceCloud},
+		{"cloud assigned only", true, false, SpeechSourceCloud},
+		{"offline ready only", false, true, SpeechSourceOffline},
+		{"neither", false, false, SpeechSourceUnset},
+	}
+	for _, tc := range cases {
+		if got := ResolveSpeechSource(tc.cloudAssigned, tc.offlineReady); got != tc.want {
+			t.Errorf("%s: ResolveSpeechSource = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestOfflinePlatformSupport(t *testing.T) {
 	if !OfflineSTTSupported("linux", "amd64") || !OfflineSTTSupported("windows", "386") {
 		t.Fatal("catalog platforms must report supported")

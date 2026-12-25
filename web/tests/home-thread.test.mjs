@@ -4,7 +4,7 @@
 // asks its one question in one line, and the send lands as a pending bubble in
 // the transcript the thread will draw — entering once, never replayed.
 import { mockApi, sleep, sockets } from './env.mjs';
-import { doc, installDOM } from './dom.mjs';
+import { doc, installDOM, Ev } from './dom.mjs';
 import { before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -60,6 +60,7 @@ const composerSlot = (host) => {
   return null;
 };
 const scrollerOf = (host) => [...host.querySelectorAll('.overflow-y-auto')].find((n) => composerSlot(host) && !n.contains(composerSlot(host)));
+const placeLine = (host) => host.querySelector('[data-place-line]');
 
 function catalog() {
   state.providers = { status: 'ready', error: null, items: [{ id: 'p', name: 'Provider', models: [
@@ -98,6 +99,7 @@ beforeEach(() => {
   ws.sent.length = 0;
   state.toasts = [];
   state.newProjectId = '';
+  state.projects = { status: 'ready', error: null, items: [] };
   state.personas = { status: 'ready', error: null, items: [] };
   catalog();
   chat.navigate('#/');
@@ -133,7 +135,8 @@ test('a fresh composer asks one question in one line, without the persona picker
     assert.ok(groups.includes('Thread type'), 'the empty state lost its mode choice');
     const typeGroup = [...home.querySelectorAll('[role=radiogroup]')].find((g) => g.getAttribute('aria-label') === 'Thread type');
     const pills = [...typeGroup.querySelectorAll('button')].map((b) => b.textContent);
-    assert.deepEqual(pills, ['Agent', 'Image', 'Video', 'Speech', 'Music'], 'the studio tabs lost their order or the Music tab');
+    assert.deepEqual(pills, ['Agent', 'Studio'], 'the entry is the Agent path beside one Studio path');
+    assert.equal(groups.includes('Studio task'), false, 'the task choice stays closed until Studio is entered');
   } finally { unmount(home); }
 
   const id = 'c_room';
@@ -230,4 +233,281 @@ test('the home transcript fades in, and reduced motion stops both new animations
   const reduced = [...css.matchAll(/@media \(prefers-reduced-motion: reduce\) \{([\s\S]*?)\n\}/g)].map((m) => m[1]).join('\n');
   assert.match(reduced, /\.msg-enter/, 'reduced motion still animates the entering bubble');
   assert.match(reduced, /\.fade-in/, 'reduced motion still animates the fade');
+});
+
+// The fresh composer names where its first send lands — the project it was
+// opened for, else its workspace — read from the same fields submit uses.
+test('the fresh composer names its project, its workspace, or neither', async () => {
+  state.projects = { status: 'ready', error: null, items: [{ id: 'p1', name: 'Website Redesign', folders: ['/work'] }] };
+  const home = mount(html`<${HomeView} />`);
+  try {
+    assert.ok(placeLine(home), 'the fresh composer has no place line');
+    assert.equal(placeLine(home).textContent.trim(), 'No project');
+    assert.equal(home.querySelectorAll('[data-place-line]').length, 1, 'duplicate place lines');
+
+    state.newProjectId = 'p1';
+    emit();
+    await tick();
+    assert.equal(placeLine(home).textContent.trim(), 'Project: Website Redesign');
+
+    // An id the catalog does not hold still says Project — never "No project".
+    state.newProjectId = 'p_gone';
+    emit();
+    await tick();
+    assert.equal(placeLine(home).textContent.trim(), 'Project: p_gone');
+
+    state.newProjectId = '';
+    emit();
+    chat.freshRoom().sel.workspace = '/media/jahrulnr/storage/workspace/NusaShell';
+    emit();
+    await tick();
+    assert.equal(placeLine(home).textContent.trim(), 'No project · /media/jahrulnr/storage/workspace/NusaShell');
+    assert.equal(home.querySelectorAll('[data-place-line]').length, 1, 'duplicate place lines');
+  } finally { unmount(home); }
+});
+
+test('switching the project off keeps the draft and updates the line', async () => {
+  state.projects = { status: 'ready', error: null, items: [{ id: 'p1', name: 'Website Redesign' }] };
+  state.newProjectId = 'p1';
+  const home = mount(html`<${HomeView} />`);
+  try {
+    const ta = messageField(home);
+    ta.value = 'draft survives';
+    ta.dispatchEvent(new Ev('input', { bubbles: true }));
+    await tick();
+    assert.equal(placeLine(home).textContent.trim(), 'Project: Website Redesign');
+    state.newProjectId = '';
+    emit();
+    await tick();
+    assert.equal(placeLine(home).textContent.trim(), 'No project');
+    assert.equal(ta.value, 'draft survives', 'the draft was cleared');
+    assert.equal(home.querySelectorAll('[data-place-line]').length, 1, 'duplicate place lines');
+  } finally { unmount(home); }
+});
+
+test('the place line shows in every studio mode and never on a started thread', async () => {
+  state.projects = { status: 'ready', error: null, items: [{ id: 'p1', name: 'Website Redesign' }] };
+  state.newProjectId = 'p1';
+  const r = chat.freshRoom();
+  const home = mount(html`<${HomeView} />`);
+  try {
+    for (const kind of ['image', 'video', 'speech', 'music']) {
+      chat.setStudioMode(r, kind);
+      await tick();
+      assert.equal(placeLine(home)?.textContent.trim(), 'Project: Website Redesign', kind);
+      assert.equal(home.querySelectorAll('[data-place-line]').length, 1, kind);
+    }
+    chat.setStudioMode(r, '');
+    await tick();
+    assert.equal(placeLine(home)?.textContent.trim(), 'Project: Website Redesign', 'agent mode');
+
+    const id = 'c_place';
+    const thread = mount(html`<${ChatView} id=${id} />`);
+    try {
+      threadRoom(id);
+      await tick();
+      assert.equal(thread.querySelector('[data-place-line]'), null, 'a started thread drew the place line');
+    } finally { unmount(thread); }
+  } finally { unmount(home); }
+});
+
+// mediaCatalog adds declared studio models beside the chat model, so task
+// availability derives from modelType exactly as production seeds do.
+function mediaCatalog() {
+  catalog();
+  state.providers.items[0].models.push(
+    { id: 'img-1', name: 'Image One', modelType: 'image', listed: true },
+    { id: 'vid-1', name: 'Video One', modelType: 'video', listed: true },
+  );
+}
+
+const typePills = (host) => {
+  const group = [...host.querySelectorAll('[role=radiogroup]')].find((g) => g.getAttribute('aria-label') === 'Thread type');
+  return group ? [...group.querySelectorAll('button')] : [];
+};
+const pill = (host, label) => typePills(host).find((b) => b.textContent === label);
+const taskGroup = (host) => [...host.querySelectorAll('[role=radiogroup]')].find((g) => g.getAttribute('aria-label') === 'Studio task') || null;
+const taskCards = (host) => {
+  const group = taskGroup(host);
+  return group ? [...group.querySelectorAll('button')] : [];
+};
+const taskCard = (host, label) => taskCards(host).find((b) => b.textContent.includes(label));
+
+test('the Studio entry opens on the first capable task and shows each task\'s model', async () => {
+  mediaCatalog();
+  const home = mount(html`<${HomeView} />`);
+  try {
+    pill(home, 'Studio').click();
+    await tick();
+    const cards = taskCards(home);
+    assert.equal(cards.length, 4, 'the four creation tasks are inside Studio');
+    assert.deepEqual(cards.map((b) => b.textContent.includes('Image') ? 'image' : b.textContent.includes('Video') ? 'video' : b.textContent.includes('Speech') ? 'speech' : 'music'),
+      ['image', 'video', 'speech', 'music'], 'the task order is fixed');
+    assert.equal(taskCard(home, 'Image').getAttribute('aria-checked'), 'true', 'the first capable task opens active');
+    assert.ok(taskCard(home, 'Image').textContent.includes('Image One'), 'the card names the model that would serve it');
+    assert.ok(taskCard(home, 'Video').textContent.includes('Video One'), 'the video seed is visible before switching');
+    assert.ok(taskCard(home, 'Speech').textContent.includes('No model'), 'a task without a serving model says so');
+    assert.ok(taskCard(home, 'Music').textContent.includes('No model'));
+    assert.equal(messageField(home).getAttribute('placeholder'), 'Describe the image…', 'the composer follows the active task');
+  } finally { unmount(home); }
+});
+
+test('switching tasks re-seeds the composer and the card selection follows', async () => {
+  mediaCatalog();
+  const home = mount(html`<${HomeView} />`);
+  try {
+    pill(home, 'Studio').click();
+    await tick();
+    taskCard(home, 'Video').click();
+    await tick();
+    assert.equal(taskCard(home, 'Video').getAttribute('aria-checked'), 'true');
+    assert.equal(taskCard(home, 'Image').getAttribute('aria-checked'), 'false');
+    assert.equal(messageField(home).getAttribute('placeholder'), 'Describe the video…');
+    assert.equal(chat.freshRoom().sel.modelId, 'vid-1', 'the seed for the new task is the video model');
+    const ta = messageField(home);
+    ta.value = 'a short clip';
+    ta.dispatchEvent(new Ev('input', { bubbles: true }));
+    await tick();
+    const send = [...home.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Send');
+    assert.equal(send.hasAttribute('disabled'), false, 'a capable task offers its send');
+  } finally { unmount(home); }
+});
+
+test('an unavailable task explains itself with a linked next step, once', async () => {
+  mediaCatalog();
+  const home = mount(html`<${HomeView} />`);
+  try {
+    pill(home, 'Studio').click();
+    await tick();
+    taskCard(home, 'Music').click();
+    await tick();
+    assert.equal(taskCard(home, 'Music').getAttribute('aria-checked'), 'true', 'an unavailable task is still a legible choice');
+    const link = [...home.querySelectorAll('a')].find((a) => a.textContent.includes('Configure one in Settings'));
+    assert.ok(link, 'the linked next step is missing');
+    assert.equal(link.getAttribute('href'), '#/settings/models/audio', 'music points at the audio models tab');
+    assert.ok(home.textContent.includes('No music model is available.'), 'the unavailable state is spelled out');
+    assert.equal(home.querySelector('[data-binding-line]'), null,
+      'the composer does not repeat the notice the entry already owns');
+    assert.equal(messageField(home).getAttribute('placeholder'), 'Describe the music…');
+    const ta = messageField(home);
+    ta.value = 'a fanfare';
+    ta.dispatchEvent(new Ev('input', { bubbles: true }));
+    await tick();
+    const send = [...home.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Send');
+    assert.equal(send.hasAttribute('disabled'), true, 'a task with no model must not offer a working send');
+    taskCard(home, 'Speech').click();
+    await tick();
+    const speechLink = [...home.querySelectorAll('a')].find((a) => a.textContent.includes('Configure one in Settings'));
+    assert.equal(speechLink.getAttribute('href'), '#/settings/models/audio', 'speech shares the audio models tab');
+    taskCard(home, 'Video').click();
+    await tick();
+    assert.equal([...home.querySelectorAll('a')].some((a) => a.textContent.includes('Configure one in Settings')), false,
+      'an available task carries no setup notice');
+  } finally { unmount(home); }
+});
+
+test('the Agent round trip restores the last studio task and keeps the draft text', async () => {
+  mediaCatalog();
+  const home = mount(html`<${HomeView} />`);
+  try {
+    const ta = messageField(home);
+    ta.value = 'draft text survives';
+    ta.dispatchEvent(new Ev('input', { bubbles: true }));
+    await tick();
+    pill(home, 'Studio').click();
+    await tick();
+    taskCard(home, 'Video').click();
+    await tick();
+    assert.equal(taskGroup(home) !== null, true);
+    pill(home, 'Agent').click();
+    await tick();
+    assert.equal(taskGroup(home), null, 'the task choice closes outside Studio');
+    assert.equal(messageField(home).value, 'draft text survives', 'the draft text never reset');
+    pill(home, 'Studio').click();
+    await tick();
+    assert.equal(taskCard(home, 'Video').getAttribute('aria-checked'), 'true', 'Studio reopens on the task the room last ran');
+    assert.equal(messageField(home).value, 'draft text survives', 'the draft text survives both directions');
+  } finally { unmount(home); }
+});
+
+test('entering Studio explains the agent files it must clear', async () => {
+  mediaCatalog();
+  const r = chat.freshRoom();
+  r.files.push({ key: 'f1', status: 'ready', mediaType: 'image/png', name: 'shot.png' });
+  const home = mount(html`<${HomeView} />`);
+  try {
+    pill(home, 'Studio').click();
+    await tick();
+    assert.equal(r.files.length, 0, 'agent files cannot be studio references');
+    assert.ok(state.toasts.some((t) => t.message === 'Files from the Agent draft were cleared.'),
+      'the clearing is explained, not silent');
+  } finally { unmount(home); }
+});
+
+test('with no serving models at all Studio still opens and every task is honest', async () => {
+  catalog();
+  const home = mount(html`<${HomeView} />`);
+  try {
+    pill(home, 'Studio').click();
+    await tick();
+    const cards = taskCards(home);
+    assert.equal(cards.length, 4, 'the entry itself is never refused');
+    for (const card of cards) assert.ok(card.textContent.includes('No model'), card.textContent);
+    assert.ok([...home.querySelectorAll('a')].some((a) => a.textContent.includes('Configure one in Settings')),
+      'the empty-catalog state still offers the next step');
+  } finally { unmount(home); }
+});
+
+test('a model pick updates the active task card', async () => {
+  mediaCatalog();
+  state.providers.items[0].models.push({ id: 'img-2', name: 'Image Two', modelType: 'image', listed: true });
+  const r = chat.freshRoom();
+  const home = mount(html`<${HomeView} />`);
+  try {
+    pill(home, 'Studio').click();
+    await tick();
+    assert.ok(taskCard(home, 'Image').textContent.includes('Image One'));
+    chat.setStudioModel(r, 'p', 'img-2');
+    await tick();
+    assert.ok(taskCard(home, 'Image').textContent.includes('Image Two'), 'the card follows the explicit pick');
+    assert.ok(!taskCard(home, 'Video').textContent.includes('Image Two'), 'the pick never leaks onto another task');
+  } finally { unmount(home); }
+});
+
+// #347: the header's one pane control replaces the per-pane buttons. It
+// closes an open side pane and reopens it on the last tab used — browser
+// when the thread never opened one, and never a tab the place stopped
+// offering.
+test('the header toggle opens the side pane on the last-used tab and closes it', async () => {
+  const id = 'c_pane';
+  const r = threadRoom(id);
+  const thread = mount(html`<${ChatView} id=${id} />`);
+  try {
+    await tick();
+    const toggle = () => [...thread.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Toggle right panel');
+    assert.ok(toggle(), 'the header has no right-panel toggle');
+    assert.equal(toggle().getAttribute('title'), 'Right panel');
+    assert.equal(toggle().getAttribute('aria-pressed'), 'false', 'a closed pane reads unpressed');
+    assert.equal(thread.querySelector('[id="thread-sidepane"]'), null, 'the side pane is open before the first click');
+    toggle().click();
+    await tick();
+    assert.equal(r.pane, 'browser', 'with no last-used tab the toggle opens the browser');
+    assert.equal(toggle().getAttribute('aria-pressed'), 'true', 'an open pane reads pressed');
+    assert.ok(thread.querySelector('[id="thread-sidepane"]'), 'the side pane did not open');
+
+    const filesTab = () => thread.querySelector('[role="tab"][aria-label="Files"]');
+    assert.ok(filesTab(), 'the side pane has no Files tab');
+    filesTab().click();
+    await tick();
+    assert.equal(r.pane, 'files');
+    toggle().click();
+    await tick();
+    assert.equal(r.pane, null, 'the toggle did not close the open pane');
+    assert.equal(toggle().getAttribute('aria-pressed'), 'false');
+    assert.equal(thread.querySelector('[id="thread-sidepane"]'), null, 'the side pane stayed mounted after close');
+    toggle().click();
+    await tick();
+    assert.equal(r.pane, 'files', 'the toggle reopened a tab other than the last-used one');
+    assert.equal(toggle().getAttribute('aria-pressed'), 'true');
+  } finally { unmount(thread); }
 });

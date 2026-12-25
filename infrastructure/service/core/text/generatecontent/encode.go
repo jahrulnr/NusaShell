@@ -38,8 +38,10 @@ func encodeRequest(conv *aggregate.Conversation, model entity.Model, fileRoot wi
 	if sp := conv.SystemPrompt(); sp != "" {
 		body.SystemInstruction = &ContentBody{Parts: []any{PartBody{Text: sp}}}
 	}
-	for _, m := range conv.ModelReplay() {
-		for _, c := range encodeMessage(m, model, fileRoot) {
+	history := conv.ModelReplay()
+	keep := entity.NewestToolImages(history)
+	for _, m := range history {
+		for _, c := range encodeMessage(m, model, fileRoot, keep) {
 			// Adjacent same-role contents are invalid — merge by folding
 			// parts into the open turn (parallel functionResponses rely on it).
 			if n := len(body.Contents); n > 0 && body.Contents[n-1].Role == c.Role {
@@ -121,7 +123,7 @@ func thinkingConfig(model entity.Model) *ThinkingConfigBody {
 // conversation system turns are model-conditional on this surface.
 // A call's output attachments ride inlineData parts in the same user
 // turn — this wire carries media there natively.
-func encodeMessage(m entity.Message, model entity.Model, fileRoot wire.MediaRoot) []ContentBody {
+func encodeMessage(m entity.Message, model entity.Model, fileRoot wire.MediaRoot, keep map[string]bool) []ContentBody {
 	origin := m.ToolCalls()
 
 	text := coretext.UserText(m)
@@ -130,7 +132,7 @@ func encodeMessage(m entity.Message, model entity.Model, fileRoot wire.MediaRoot
 		parts := modelParts(m, text, origin)
 		contents := []ContentBody{{Role: "model", Parts: parts}}
 		if len(origin) > 0 {
-			contents = append(contents, toolResultContents(origin, model, fileRoot))
+			contents = append(contents, toolResultContents(origin, model, fileRoot, keep))
 		}
 		return contents
 	}
@@ -162,8 +164,9 @@ func modelParts(m entity.Message, text string, origin []entity.ToolCall) []any {
 	textDone, used := false, 0
 	emitText := func() {
 		// The domain stores one concatenated string. A second text
-		// placeholder must not refill that whole string again.
-		if textDone {
+		// placeholder must not refill that whole string again. An empty
+		// text emits no part — the wire rejects a part with no data.
+		if textDone || text == "" {
 			return
 		}
 		parts = append(parts, PartBody{Text: text})
@@ -198,6 +201,10 @@ func modelParts(m entity.Message, text string, origin []entity.ToolCall) []any {
 		if err := json.Unmarshal(entry, &head); err != nil {
 			continue
 		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(entry, &fields); err == nil && len(fields) == 0 {
+			continue // a stored {} carries no part data — never replay it
+		}
 		switch {
 		case head.Refill == "text":
 			emitText()
@@ -223,10 +230,13 @@ func modelParts(m entity.Message, text string, origin []entity.ToolCall) []any {
 			parts = append(parts, entry) // executableCode etc. — verbatim
 		}
 	}
-	if !textDone && (text != "" || (len(parts) == 0 && len(origin) == 0)) {
-		// An empty text part is only the fallback when the turn carries
-		// nothing else — never filler ahead of functionCall parts.
+	if !textDone && text != "" {
 		emitText()
+	}
+	if len(parts) == 0 && len(origin) == 0 {
+		// The one place an empty text part is legal: a turn that would
+		// otherwise carry no parts at all.
+		parts = append(parts, PartBody{Text: text})
 	}
 	for used < len(origin) {
 		emitCall()
@@ -236,18 +246,32 @@ func modelParts(m entity.Message, text string, origin []entity.ToolCall) []any {
 
 // toolResultContents emits one user turn carrying a functionResponse part
 // per origin call plus any output-media parts after them — parallel calls
-// legally share the turn by the same-role merge rule.
-func toolResultContents(origin []entity.ToolCall, model entity.Model, fileRoot wire.MediaRoot) ContentBody {
+// legally share the turn by the same-role merge rule. A tool-output image
+// outside the request's newest-ToolImagesOnWire set emits no part: its
+// note joins the functionResponse result text instead.
+func toolResultContents(origin []entity.ToolCall, model entity.Model, fileRoot wire.MediaRoot, keep map[string]bool) ContentBody {
 	var parts []any
 	for _, tc := range origin {
 		content := tc.OutputWithUntrustedTagOrInterrupted()
+		var kept []valueobject.Attachment
+		var notes []string
+		for i, a := range tc.OutputAttachments() {
+			if a.Modality() == enum.ModalityImage && !keep[entity.ToolImageKey(tc.ID(), i)] {
+				notes = append(notes, wire.OlderToolImage(a))
+				continue
+			}
+			kept = append(kept, a)
+		}
+		if len(notes) > 0 {
+			content += "\n" + strings.Join(notes, "\n")
+		}
 		resp, _ := json.Marshal(map[string]string{"result": content})
 		fr := &FunctionRespBody{Name: tc.Name(), Response: resp}
 		if id := tc.OptionalContent()[callIDKey]; id != "" {
 			fr.ID = id
 		}
 		parts = append(parts, PartBody{FunctionResponse: fr})
-		for _, a := range tc.OutputAttachments() {
+		for _, a := range kept {
 			parts = append(parts, attachmentParts(a, model, fileRoot)...)
 		}
 	}

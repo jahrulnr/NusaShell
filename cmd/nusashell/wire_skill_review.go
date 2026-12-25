@@ -172,20 +172,6 @@ func (e *engine) launchSkillReview(ctx context.Context, req appskill.ReviewLaunc
 	return res.ConversationID, err
 }
 
-// reviewToolAllowlister is the production Deps.ToolAllowlist resolver: the
-// room's own review mark names which rooms are review rooms, and exactly
-// those get the read-and-manage surface. Every other room stays unbound —
-// and a room without the mark can never reach skill_manage, because the
-// tool itself is allowlist-only.
-func reviewToolAllowlister() func(conv *aggregate.Conversation) ([]string, bool) {
-	return func(conv *aggregate.Conversation) ([]string, bool) {
-		if conv == nil || conv.ReviewOf() == "" {
-			return nil, false
-		}
-		return dservice.ReviewRoomTools, true
-	}
-}
-
 // reviewTurnLimiter is the production Deps.TurnLimits resolver: a review
 // room's turns run under the pass's compaction budget — budget_percent,
 // read live so a Settings change reaches the next pass — while the step

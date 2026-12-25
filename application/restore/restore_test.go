@@ -216,6 +216,58 @@ func rezipManifest(t *testing.T, raw []byte, fn func(*valueobject.BackupManifest
 	return buf.Bytes()
 }
 
+func archiveWithFile(t *testing.T, raw []byte, name string, category valueobject.BackupCategory, body []byte) []byte {
+	t.Helper()
+	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := map[string][]byte{}
+	var manifest valueobject.BackupManifest
+	for _, f := range zr.File {
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries[f.Name] = data
+		if f.Name == "manifest.json" {
+			if err := json.Unmarshal(data, &manifest); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	sum := sha256.Sum256(body)
+	manifest.Files = append(manifest.Files, valueobject.BackupFile{
+		Name: name, Category: category, Size: int64(len(body)), SHA256: hex.EncodeToString(sum[:]),
+	})
+	manifestRaw, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries["manifest.json"] = manifestRaw
+	entries[name] = body
+	var out bytes.Buffer
+	zw := zip.NewWriter(&out)
+	for entryName, data := range entries {
+		w, err := zw.Create(entryName)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
 func stagedUpload(t *testing.T, a *App, name string, body []byte) Intake {
 	t.Helper()
 	intake, err := a.Upload(context.Background(), name, bytes.NewReader(body))

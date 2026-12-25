@@ -1,0 +1,16 @@
+html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; user-select: none; }
+body { position: relative; font: 12px/1.35 system-ui, sans-serif; cursor: default; }
+#pet { position: absolute; left: 24px; bottom: 0; cursor: pointer; }
+#bubble {
+  position: absolute; bottom: 216px; left: 50%; transform: translateX(-50%);
+  box-sizing: border-box; max-width: 224px; padding: 8px 12px; border-radius: 12px;
+  background: #1c211d; color: #b9c4b8; border: 1px solid #47564a; cursor: pointer;
+}
+#bubble[hidden] { display: none; }
+#bubble::after {
+  content: ""; position: absolute; left: 50%; bottom: -6px; width: 10px; height: 10px;
+  transform: translateX(-50%) rotate(45deg); background: inherit;
+  border: solid #47564a; border-width: 0 1px 1px 0;
+}
+#bubble strong, #bubble span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#bubble strong { color: #f2f5ef; font-size: 13px; }

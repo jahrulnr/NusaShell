@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -78,7 +79,9 @@ func (s *Service) MediaCapabilities(ctx context.Context, prov *aggregate.Provide
 	default:
 		return valueobject.MediaCapabilities{}, apperror.New(400, fmt.Sprintf("%s models take no generation options", media), nil)
 	}
-	if !enum.OpenRouter.MatchesEndpoint(prov.Endpoint()) {
+	nanoImage := media == enum.ModelTypeImage &&
+		(enum.NanoGPT.MatchesEndpoint(prov.Endpoint()) || enum.NanoGPTAPI.MatchesEndpoint(prov.Endpoint()))
+	if !enum.OpenRouter.MatchesEndpoint(prov.Endpoint()) && !nanoImage {
 		for host := range directHosts {
 			if host.MatchesEndpoint(prov.Endpoint()) {
 				caps := direct(host, media, model.ID())
@@ -101,15 +104,20 @@ func (s *Service) MediaCapabilities(ctx context.Context, prov *aggregate.Provide
 	}
 	var caps valueobject.MediaCapabilities
 	var err error
-	if media == enum.ModelTypeImage {
+	switch {
+	case nanoImage:
+		caps, err = s.nanoImage(ctx, prov, key, model.ID())
+	case media == enum.ModelTypeImage:
 		caps, err = s.image(ctx, prov, key, model.ID())
-	} else {
+	default:
 		caps, err = s.video(ctx, prov, key, model.ID(), refresh)
 	}
 	if err != nil {
 		return valueobject.MediaCapabilities{}, err
 	}
-	caps.Aggregated = true
+	// NanoGPT's answer is one implicit endpoint, not an aggregator's
+	// upstream list — it stays unaggregated like a direct provider's.
+	caps.Aggregated = !nanoImage
 	caps.FetchedAt = s.now()
 	s.mu.Lock()
 	s.caps[cacheKey] = cached{caps: caps, at: caps.FetchedAt}
@@ -125,6 +133,22 @@ type parameter struct {
 	Max    *float64          `json:"max"`
 }
 
+// inputModality is one entry of an endpoint's or model's
+// input_modalities: the input type and the parameters that shape takes,
+// each in the same shape supported_parameters uses.
+type inputModality struct {
+	Type            string               `json:"type"`
+	SupportedInputs map[string]parameter `json:"supported_inputs"`
+}
+
+// outputModality is one entry of a video model's output_modalities: the
+// output type and the request parameters it accepts, each in the same
+// shape supported_parameters uses.
+type outputModality struct {
+	Type                string               `json:"type"`
+	SupportedParameters map[string]parameter `json:"supported_parameters"`
+}
+
 func (s *Service) image(ctx context.Context, prov *aggregate.Provider, key string, id string) (valueobject.MediaCapabilities, error) {
 	path, err := modelPath(id)
 	if err != nil {
@@ -136,6 +160,7 @@ func (s *Service) image(ctx context.Context, prov *aggregate.Provider, key strin
 			Slug        string               `json:"provider_slug"`
 			Tag         *string              `json:"provider_tag"`
 			Supported   map[string]parameter `json:"supported_parameters"`
+			Inputs      []inputModality      `json:"input_modalities"`
 			Passthrough []string             `json:"allowed_passthrough_parameters"`
 		} `json:"endpoints"`
 	}
@@ -162,6 +187,7 @@ func (s *Service) image(ctx context.Context, prov *aggregate.Provider, key strin
 				ep.Unavailable = append(ep.Unavailable, valueobject.UnavailableMediaOption{Key: k, Reason: untyped})
 			}
 		}
+		ep.Studio = imageStudio(e.Supported, e.Inputs)
 		passthrough(&ep, enum.ModelTypeImage, id, e.Passthrough)
 		caps.Endpoints = append(caps.Endpoints, ep)
 	}
@@ -171,11 +197,139 @@ func (s *Service) image(ctx context.Context, prov *aggregate.Provider, key strin
 	return caps, nil
 }
 
-// videoModel is one entry of OpenRouter's video model list.
+// nanoImage reads NanoGPT's per-model image options. Its endpoint answer
+// carries plain values — resolutions as a string list, aspect_ratio as a
+// string list, an object, or absent — not OpenRouter's typed parameter
+// objects, so every field is read tolerantly: a shape this reader does
+// not know is undeclared, never a failed read.
+func (s *Service) nanoImage(ctx context.Context, prov *aggregate.Provider, key string, id string) (valueobject.MediaCapabilities, error) {
+	path, err := modelPath(id)
+	if err != nil {
+		return valueobject.MediaCapabilities{}, err
+	}
+	var body struct {
+		Endpoints []struct {
+			SupportedParameters json.RawMessage `json:"supported_parameters"`
+			Capabilities        json.RawMessage `json:"capabilities"`
+		} `json:"endpoints"`
+	}
+	found, err := s.get(ctx, prov, key, "images/models/"+path+"/endpoints", &body)
+	if err != nil || !found || len(body.Endpoints) == 0 {
+		return valueobject.MediaCapabilities{Reason: "NanoGPT publishes no image options for this exact model id."}, err
+	}
+	e := body.Endpoints[0]
+	var params, capabilities map[string]json.RawMessage
+	_ = json.Unmarshal(e.SupportedParameters, &params)
+	_ = json.Unmarshal(e.Capabilities, &capabilities)
+
+	ep := valueobject.MediaEndpoint{Name: "NanoGPT"}
+	if resolutions := nanoStrings(params["resolutions"]); len(resolutions) > 0 {
+		d := valueobject.MediaOptionDescriptor{
+			Key: "resolution", Label: labels["resolution"][0], Kind: valueobject.MediaOptionEnum,
+			Values: resolutions, Description: labels["resolution"][1],
+		}
+		ep.Options = append(ep.Options, d)
+	}
+	ep.Studio = nanoStudio(params, capabilities)
+	return valueobject.MediaCapabilities{Endpoints: []valueobject.MediaEndpoint{ep}}, nil
+}
+
+// nanoStudio builds the call-owned report NanoGPT's plain-value endpoint
+// answer supports: aspectRatio, count, and the image reference; size has
+// no published shape and stays unknown.
+func nanoStudio(params, capabilities map[string]json.RawMessage) valueobject.StudioCapabilities {
+	out := valueobject.StudioCapabilities{
+		Parameters: map[string]valueobject.StudioParameterCapability{
+			"size": {Status: valueobject.StudioCapabilityUnknown},
+		},
+		References: map[string]valueobject.StudioReferenceCapability{},
+	}
+	if raw, ok := params["aspect_ratio"]; ok {
+		if vals := nanoStrings(raw); len(vals) > 0 {
+			out.Parameters["aspectRatio"] = valueobject.StudioParameterCapability{
+				Status: valueobject.StudioCapabilitySupported,
+				Descriptor: valueobject.MediaOptionDescriptor{
+					Key: "aspect_ratio", Label: "Aspect ratio", Kind: valueobject.MediaOptionEnum, Values: vals,
+				},
+			}
+		} else {
+			out.Parameters["aspectRatio"] = valueobject.StudioParameterCapability{Status: valueobject.StudioCapabilityUnknown}
+		}
+	} else {
+		out.Parameters["aspectRatio"] = valueobject.StudioParameterCapability{Status: valueobject.StudioCapabilityUnsupported}
+	}
+	if n, ok := nanoNumber(params["max_output_images"]); ok && n >= 1 {
+		max := n
+		if max > 4 {
+			max = 4
+		}
+		out.Parameters["count"] = valueobject.StudioParameterCapability{
+			Status: valueobject.StudioCapabilitySupported,
+			Descriptor: valueobject.MediaOptionDescriptor{
+				Key: "n", Label: "Count", Kind: valueobject.MediaOptionInteger,
+				Min: new(float64(1)), Max: &max,
+			},
+		}
+	} else {
+		out.Parameters["count"] = valueobject.StudioParameterCapability{Status: valueobject.StudioCapabilityUnknown}
+	}
+	maxIn, hasMax := nanoNumber(params["max_input_images"])
+	imageToImage, hasI2I := nanoBool(capabilities["image_to_image"])
+	switch {
+	case hasMax && maxIn >= 1 && maxIn == math.Trunc(maxIn):
+		out.References["image"] = valueobject.StudioReferenceCapability{Status: valueobject.StudioCapabilitySupported, MaxCount: int(maxIn)}
+	case hasI2I && imageToImage:
+		out.References["image"] = valueobject.StudioReferenceCapability{Status: valueobject.StudioCapabilitySupported}
+	case hasI2I:
+		out.References["image"] = valueobject.StudioReferenceCapability{Status: valueobject.StudioCapabilityUnsupported}
+	default:
+		out.References["image"] = valueobject.StudioReferenceCapability{Status: valueobject.StudioCapabilityUnknown}
+	}
+	return out
+}
+
+// nanoStrings reads a plain string list; any other shape reads as absent.
+func nanoStrings(raw json.RawMessage) []string {
+	var v []string
+	if json.Unmarshal(raw, &v) != nil {
+		return nil
+	}
+	return v
+}
+
+// nanoNumber reads a plain number; any other shape reads as absent.
+func nanoNumber(raw json.RawMessage) (float64, bool) {
+	var v float64
+	if json.Unmarshal(raw, &v) != nil {
+		return 0, false
+	}
+	return v, true
+}
+
+// nanoBool reads a plain boolean; any other shape reads as absent.
+func nanoBool(raw json.RawMessage) (bool, bool) {
+	var v bool
+	if json.Unmarshal(raw, &v) != nil {
+		return false, false
+	}
+	return v, true
+}
+
+// videoModel is one entry of OpenRouter's video model list. The studio
+// evidence fields are per model — the endpoint list only names upstreams —
+// and a null or absent list decodes nil while an explicit empty array
+// stays a non-nil empty slice, which the report reads as unsupported.
 type videoModel struct {
-	ID          string   `json:"id"`
-	Seed        *bool    `json:"seed"`
-	Passthrough []string `json:"allowed_passthrough_parameters"`
+	ID                    string           `json:"id"`
+	Seed                  *bool            `json:"seed"`
+	Passthrough           []string         `json:"allowed_passthrough_parameters"`
+	SupportedResolutions  []string         `json:"supported_resolutions"`
+	SupportedAspectRatios []string         `json:"supported_aspect_ratios"`
+	SupportedDurations    []float64        `json:"supported_durations"`
+	SupportedFrameImages  []string         `json:"supported_frame_images"`
+	GenerateAudio         *bool            `json:"generate_audio"`
+	InputModalities       []inputModality  `json:"input_modalities"`
+	OutputModalities      []outputModality `json:"output_modalities"`
 }
 
 func (s *Service) video(ctx context.Context, prov *aggregate.Provider, key string, id string, refresh bool) (valueobject.MediaCapabilities, error) {
@@ -208,12 +362,13 @@ func (s *Service) video(ctx context.Context, prov *aggregate.Provider, key strin
 	if vm.Seed != nil && *vm.Seed {
 		std = append(std, seed)
 	}
+	studio := videoStudio(vm)
 	var caps valueobject.MediaCapabilities
 	for _, e := range body.Data.Endpoints[:min(len(body.Data.Endpoints), maxEndpoints)] {
 		if e.Tag == "" || slices.ContainsFunc(caps.Endpoints, func(x valueobject.MediaEndpoint) bool { return x.Slug == e.Tag }) {
 			continue
 		}
-		ep := valueobject.MediaEndpoint{Slug: e.Tag, Tag: e.Tag, Name: e.Name, Options: std}
+		ep := valueobject.MediaEndpoint{Slug: e.Tag, Tag: e.Tag, Name: e.Name, Options: std, Studio: studio}
 		passthrough(&ep, enum.ModelTypeVideo, id, vm.Passthrough)
 		caps.Endpoints = append(caps.Endpoints, ep)
 	}

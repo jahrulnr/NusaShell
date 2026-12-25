@@ -96,9 +96,13 @@ func (a *Attempt) Record(ctx context.Context, calls drepo.ModelCalls, conv *aggr
 	cacheRead := after.CacheReadTokens() - a.before.CacheReadTokens()
 	cacheWrite := after.CacheWriteTokens() - a.before.CacheWriteTokens()
 	output := after.OutputTokens() - a.before.OutputTokens()
+	conversationID := conv.ID()
+	if valueobject.CallRoomless(ctx) {
+		conversationID = ""
+	}
 	call := valueobject.ModelCall{
 		At:              a.start,
-		ConversationID:  conv.ID(),
+		ConversationID:  conversationID,
 		Runtime:         enum.RuntimeHarness,
 		RuntimeID:       a.provider,
 		Model:           a.model.ID(),

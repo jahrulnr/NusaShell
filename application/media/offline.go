@@ -22,9 +22,9 @@ type OfflineDeps struct {
 	// TTS voice. A read failure answers the zero value — status then
 	// shows the catalog default.
 	Settings func() OfflineSettings
-	// SelectVoice persists the installed voice id as
-	// media.tts_offline_voice — called after a successful install and
-	// with "" on remove. Nil skips the write.
+	// SelectVoice persists "" as media.tts_offline_voice when the
+	// installed voice is removed — installing never changes the
+	// selection. Nil skips the write.
 	SelectVoice func(voiceID string) error
 	// Synthesizer is the offline voice's speech engine; nil means this
 	// build cannot speak offline — SpeakOffline answers not-ready.
@@ -119,7 +119,8 @@ var (
 )
 
 // errOfflineNotReady is SpeakOffline's answer when the offline voice
-// cannot serve — the speak ladder then keeps its cloud error.
+// cannot serve — speakRole asks SpeakReady first, so reaching it means
+// readiness raced the call.
 var errOfflineNotReady = errors.New("offline voice is not ready")
 
 // Offline runs the offline speech install use cases. One install runs at
@@ -380,12 +381,8 @@ func (o *Offline) InstallTTS(ctx context.Context, voiceID string, consent bool) 
 		})
 		switch {
 		case err == nil:
-			if o.selectVoice != nil {
-				if serr := o.selectVoice(voice.ID); serr != nil {
-					o.emitEvent(OfflineInstallEvent{Kind: "tts", Phase: dservice.OfflinePhaseFailed, Error: serr.Error()})
-					return
-				}
-			}
+			// Installing never changes the selection — the owner picks
+			// the voice in Settings → Models.
 			o.emitEvent(OfflineInstallEvent{Kind: "tts", Phase: dservice.OfflinePhaseDone, Message: "Offline voice ready"})
 		case errors.Is(err, context.Canceled) || octx.Err() != nil:
 			o.emitEvent(OfflineInstallEvent{Kind: "tts", Phase: dservice.OfflinePhaseFailed, Error: "install cancelled"})
@@ -443,10 +440,10 @@ func (o *Offline) RemoveTTS() error {
 }
 
 // ttsReady is the single definition of tts.ready — the rule Status
-// reports and the speak ladder asks: the managed piper engine is
-// installed, the named voice is selected, and that voice's files verify
-// on disk. selected is the media.tts_offline_voice value; an empty or
-// unknown id is never ready.
+// reports and SpeakReady asks: the managed piper engine is installed,
+// the named voice is selected, and that voice's files verify on disk.
+// selected is the media.tts_offline_voice value; an empty or unknown id
+// is never ready.
 func (o *Offline) ttsReady(selected string) bool {
 	if o.installer == nil {
 		return false
@@ -455,13 +452,27 @@ func (o *Offline) ttsReady(selected string) bool {
 	return ok && o.installer.PiperInstalled() && o.installer.VoiceInstalled(voice)
 }
 
+// SpeakReady reports whether the offline voice can serve a speak call
+// now — the same readiness SpeakOffline checks before synthesizing, so
+// the speech-source rule can pick it without a trial call.
+func (o *Offline) SpeakReady() bool {
+	if o.installer == nil || o.synthesizer == nil {
+		return false
+	}
+	selected := ""
+	if o.settings != nil {
+		selected = o.settings().Voice
+	}
+	return o.ttsReady(selected)
+}
+
 // SpeakOffline reads req.Text aloud with the installed piper voice — the
-// offline rung of the speak ladder. It answers errOfflineNotReady when
-// the voice cannot serve — no synthesizer, no engine, no selection, or
-// the files absent — so the caller keeps its cloud error. A voice
-// argument naming another voice is a 400; a synthesis failure is the
-// error itself. Instructions and speed are cloud-speech concepts piper
-// does not take; the offline path ignores them.
+// offline source the speech role runs when it assigns no cloud model. It
+// answers errOfflineNotReady when the voice cannot serve — no synthesizer,
+// no engine, no selection, or the files absent. A voice argument naming
+// another voice is a 400; a synthesis failure is the error itself.
+// Instructions and speed are cloud-speech concepts piper does not take;
+// the offline path ignores them.
 func (o *Offline) SpeakOffline(ctx context.Context, req dservice.SpeechRequest) (dservice.Media, error) {
 	if o.installer == nil || o.synthesizer == nil {
 		return dservice.Media{}, errOfflineNotReady

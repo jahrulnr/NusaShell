@@ -8,15 +8,21 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 
 	appplugin "github.com/jahrulnr/nusashell/application/plugin"
+	pluginassets "github.com/jahrulnr/nusashell/assets/plugins"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	repoplugin "github.com/jahrulnr/nusashell/infrastructure/repository/plugin"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
 	serviceplugin "github.com/jahrulnr/nusashell/infrastructure/service/plugin"
+	serviceprogram "github.com/jahrulnr/nusashell/infrastructure/service/program"
 	"github.com/jahrulnr/nusashell/migration"
 	"golang.org/x/term"
 )
@@ -32,6 +38,7 @@ Plugins packaged for Claude Code, Codex, Cursor, or Agent Plugins.
   uninstall <name@marketplace> [--keep-data]
   update <name@marketplace> [--json]
   config <name@marketplace> [KEY=VALUE …] [--unset KEY]…
+  program <name@marketplace> [--json]
   marketplace add <dir|git-url> [--ref R] [--path subdir] [--json]
   marketplace list [--json]
   marketplace show <name> [--json]
@@ -61,7 +68,7 @@ func Plugin(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 0
 	case "marketplace":
 		return pluginMarketplace(args[1:], stdout, stderr)
-	case "list", "show", "install", "enable", "disable", "uninstall", "update", "config":
+	case "list", "show", "install", "enable", "disable", "uninstall", "update", "config", "program":
 	default:
 		fmt.Fprintf(stderr, "%s: unknown plugin command %q\n", CLIName, op)
 		fmt.Fprint(stderr, pluginUsage)
@@ -113,7 +120,7 @@ func Plugin(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	defer db.Close()
 	files := repoplugin.New(db, filepath.Join(b.cfg.Storage.Dir, "plugins"))
-	app := appplugin.New(appplugin.Deps{Plugins: files, Marketplaces: repoplugin.NewMarketplaceRepository(files), Files: files, Fetcher: serviceplugin.NewFetcher(), Secrets: b.Secrets()})
+	app := newPluginApp(files, b)
 	writeJSON := func(v any) {
 		raw, _ := json.MarshalIndent(v, "", "  ")
 		fmt.Fprintln(stdout, string(raw))
@@ -134,13 +141,27 @@ func Plugin(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if v.Problem != "" {
 			fmt.Fprintf(stdout, "  problem: %s\n", v.Problem)
 		}
+		if v.Program != nil {
+			prog := v.Program
+			line := fmt.Sprintf("  program: %s %s — %s", prog.Name, prog.Version, prog.State)
+			if prog.Size > 0 {
+				line += fmt.Sprintf(" (%s)", pluginByteSize(prog.Size))
+			}
+			if prog.Installed != "" {
+				line += ", installed " + prog.Installed
+			}
+			if prog.Error != "" {
+				line += ": " + prog.Error
+			}
+			fmt.Fprintln(stdout, line)
+		}
 		c := v.Components
 		fmt.Fprintf(stdout, "  components: %d skills, %d commands, %d agents, %d hooks, %d MCP servers\n", len(c.Skills), len(c.Commands), len(c.Agents), len(c.Hooks), len(c.MCPServers))
 		if op == "show" {
 			lines := []struct {
 				name  string
 				items []string
-			}{{"skills", c.Skills}, {"commands", c.Commands}, {"agents", c.Agents}, {"hooks", c.Hooks}, {"userConfig", c.UserConfig}, {"unsupported", c.Unsupported}}
+			}{{"skills", c.Skills}, {"commands", c.Commands}, {"agents", c.Agents}, {"hooks", c.Hooks}, {"userConfig", c.UserConfig}, {"unsupported", c.Unsupported}, {"missing", c.Missing}}
 			for _, line := range lines {
 				if len(line.items) > 0 {
 					fmt.Fprintf(stdout, "  %s: %s\n", line.name, strings.Join(line.items, ", "))
@@ -291,6 +312,45 @@ func Plugin(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		for _, row := range v.Config {
 			fmt.Fprintf(stdout, "%s\t%s\t%t\t%t\t%t\t%s\n", row.Key, row.Type, row.Required, row.Sensitive, row.Set, row.Value)
 		}
+	case "program":
+		id, err := valueobject.ParsePluginID(pos[0])
+		if err != nil {
+			printErr(stderr, err)
+			return 2
+		}
+		// Synchronous: joins the running install (or starts it) and prints
+		// progress; a failure exits non-zero — the plugin itself stays
+		// installed, only its program did not land.
+		lastPhase := ""
+		err = app.InstallProgram(ctx, id, func(p dservice.ProgramProgress) {
+			if p.Phase != lastPhase {
+				lastPhase = p.Phase
+				fmt.Fprintln(stderr, p.Message)
+			} else if p.Phase == dservice.ProgramPhaseDownload && p.BytesTotal > 0 {
+				fmt.Fprintf(stderr, "\r%s — %s/%s", p.Message, pluginByteSize(p.BytesFetched), pluginByteSize(p.BytesTotal))
+			}
+		})
+		v, gerr := app.Get(ctx, id)
+		if gerr != nil {
+			printErr(stderr, gerr)
+			return 1
+		}
+		if *asJSON {
+			writeJSON(v)
+		} else if v.Program != nil {
+			prog := v.Program
+			fmt.Fprintf(stdout, "%s %s — %s\n", prog.Name, prog.Version, prog.State)
+			if prog.Error != "" {
+				fmt.Fprintln(stderr, prog.Error)
+			}
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "the plugin is installed but its program is not: %s\n", err)
+			return 1
+		}
+		if v.Program == nil || v.Program.State != "ready" {
+			return 1
+		}
 	case "enable", "disable", "uninstall", "update":
 		id, err := valueobject.ParsePluginID(pos[0])
 		if err != nil {
@@ -361,6 +421,26 @@ func Plugin(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// newPluginApp wires the plugin use case the way serve does: the embedded
+// recommended marketplace, this machine's PATH lookup, and its GOOS.
+// pluginByteSize renders a byte count for the program line — megabytes
+// with one decimal above 1 MB, plain bytes below.
+func pluginByteSize(n int64) string {
+	const mb = 1024 * 1024
+	if n >= mb {
+		return strconv.FormatFloat(float64(n)/mb, 'f', 1, 64) + " MB"
+	}
+	return strconv.FormatInt(n, 10) + " bytes"
+}
+
+func newPluginApp(files *repoplugin.Repository, b *Boot) *appplugin.App {
+	return appplugin.New(appplugin.Deps{Plugins: files, Marketplaces: repoplugin.NewMarketplaceRepository(files), Files: files,
+		Fetcher: serviceplugin.NewFetcher(pluginassets.Recommended()), Secrets: b.Secrets(),
+		Recommended: pluginassets.Recommended(), LookPath: exec.LookPath, GOOS: runtime.GOOS,
+		Programs: serviceprogram.New(filepath.Join(b.cfg.Storage.Dir, "plugins", "programs")),
+		Checker:  serviceplugin.NewChecker()})
+}
+
 func pluginMarketplace(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprint(stderr, pluginUsage)
@@ -412,7 +492,7 @@ func pluginMarketplace(args []string, stdout, stderr io.Writer) int {
 	}
 	defer db.Close()
 	files := repoplugin.New(db, filepath.Join(b.cfg.Storage.Dir, "plugins"))
-	app := appplugin.New(appplugin.Deps{Plugins: files, Marketplaces: repoplugin.NewMarketplaceRepository(files), Files: files, Fetcher: serviceplugin.NewFetcher(), Secrets: b.Secrets()})
+	app := newPluginApp(files, b)
 	writeJSON := func(v any) {
 		raw, _ := json.MarshalIndent(v, "", "  ")
 		fmt.Fprintln(stdout, string(raw))
@@ -428,7 +508,11 @@ func pluginMarketplace(args []string, stdout, stderr io.Writer) int {
 				installable++
 			}
 		}
-		fmt.Fprintf(stdout, "%s  %d entries (%d installable, %d unavailable/unsupported)\n", v.Name, len(v.Entries), installable, len(v.Entries)-installable)
+		builtIn := ""
+		if v.Builtin {
+			builtIn = "  built in"
+		}
+		fmt.Fprintf(stdout, "%s%s  %d entries (%d installable, %d unavailable/unsupported)\n", v.Name, builtIn, len(v.Entries), installable, len(v.Entries)-installable)
 		if v.Problem != "" {
 			fmt.Fprintf(stdout, "  problem: %s\n", v.Problem)
 		}
@@ -443,7 +527,26 @@ func pluginMarketplace(args []string, stdout, stderr io.Writer) int {
 						state += ", enabled"
 					}
 				}
-				fmt.Fprintf(stdout, "  %s  %s\n", entry.Name, state)
+				if entry.UpdateAvailable {
+					state += ", update available"
+				}
+				label := entry.Name
+				if entry.Title != "" {
+					label += " (" + entry.Title + ")"
+				}
+				fmt.Fprintf(stdout, "  %s  %s\n", label, state)
+				for _, need := range entry.Needs {
+					fmt.Fprintf(stdout, "    needs %s: %s\n", need.Kind, need.Name)
+					if need.Hint != "" {
+						fmt.Fprintf(stdout, "      %s\n", need.Hint)
+					}
+				}
+				for _, missing := range entry.Missing {
+					fmt.Fprintf(stdout, "    missing on this machine: %s\n", missing.Name)
+					if missing.Hint != "" {
+						fmt.Fprintf(stdout, "      %s\n", missing.Hint)
+					}
+				}
 			}
 		}
 	}
@@ -478,6 +581,29 @@ func pluginMarketplace(args []string, stdout, stderr io.Writer) int {
 		}
 		for _, v := range list {
 			printMarket(v)
+		}
+		suggested, err := app.Suggested(ctx)
+		if err != nil {
+			printErr(stderr, err)
+			return 1
+		}
+		for _, s := range suggested {
+			label := s.Title
+			if label == "" {
+				label = s.Name
+			}
+			var facts []string
+			if s.Plugins > 0 {
+				word := "plugins"
+				if s.Plugins == 1 {
+					word = "plugin"
+				}
+				facts = append(facts, fmt.Sprintf("%d %s", s.Plugins, word))
+			}
+			if s.DownloadMB > 0 {
+				facts = append(facts, "about "+strconv.FormatFloat(s.DownloadMB, 'f', -1, 64)+" MB")
+			}
+			fmt.Fprintf(stdout, "Also available: nusashell plugin marketplace add %s  (%s)\n", s.URL, strings.Join(append([]string{label}, facts...), ", "))
 		}
 	case "show":
 		v, err := app.Marketplace(ctx, pos[0])

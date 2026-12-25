@@ -288,14 +288,10 @@ wait until then. Still to port, in order:
    `migration/0006_browser_logins.sql` with passwords in the secret store
    under `browser-login/<id>`, the save-login offer in the live view,
    owner autofill, `browser_vault_fill`, Settings → Tools list.
-6. Done: browser recordings — NusaMation's recorder and store in
-   `infrastructure/repository/recording` (the `drepo.Recordings` port),
-   capture in the browser adapter feeding a `dservice.RecordingSink`
-   (page events through the in-page tap, navigations, network lines,
-   downloads), the agent's browser tool calls on the timeline, live-view
-   record/pause/resume/stop, summaries, and the read tools. Page events
-   that start a navigation are sent at once. Annotations (elements picked
-   in the live view) move to item 8 with the composer.
+6. Done, later removed (#358): browser recordings. They were ported from
+   NusaMation, shipped in 0.1.8–0.2.0, and taken out because nobody used
+   them. Annotations (elements picked in the live view) move to item 8
+   with the composer.
 7. Done: agent session surface. ACP `fs/*` and `terminal/*` client
    methods (inside the session's folders; secrets and `.git/hooks`
    refused), session config options and legacy modes (kept per room in
@@ -382,15 +378,9 @@ features Phase 7 left out.
    the live view (`BrowserState.agentPointer`). NusaMation's proxied
    DevTools frontend was left out: the console covers what the owner used
    it for, without exposing the browser's debugging port.
-6. Done: attach a browser recording to a message and the
-   `browser_get_annotation` tool. `valueobject.RecordingRef` rides
-   `UserInput`/`Message`; `turn.send` takes `payload.recordingId` and
-   `ConversationApp.Recorded` resolves it at send time (a live recording
-   gets a meta brief); the message stores the summary and the model/agent
-   reads a bounded `<recording-context>` note. The composer, kept views,
-   and transcript carry the recording chip; a recording alone is a
-   message and `turn.steer` refuses one. `browser_get_annotation` resolves
-   a pick by id to its descriptor JSON and marked screenshot.
+6. Done: the `browser_get_annotation` tool resolves a pick by id to its
+   descriptor JSON and marked screenshot. (Attaching a browser recording
+   to a message was removed with recordings, #358.)
 7. Done: CLI `automation` (list/get/add/set/pause/resume/remove/history/
    run; `set` merges with `updatedAt`), `model <thread> [selector]`
    (`agent:<id>[/<model>]` or `<provider>/<model>`), and `conversations`
@@ -406,7 +396,7 @@ features Phase 7 left out.
    environment), and asks PowerShell for locale-free status.
 9. Done: delete every thread at once (`DELETE /api/conversations` with
    `{"confirm":"DELETE"}`) preempts running turns and then purges the
-   artifacts rooms own — uploads, picks, recordings (live ones finalized),
+   artifacts rooms own — uploads, picks,
    and saved views, fresh-room view included; a failed room aborts the
    global purge and names the ids. `server.public_url` plus
    `serve --open` (existing server detected), and the

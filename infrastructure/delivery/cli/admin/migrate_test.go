@@ -44,11 +44,7 @@ type migrationFixture struct {
 
 func newMigrationFixture(t *testing.T) migrationFixture {
 	t.Helper()
-	base, err := os.MkdirTemp("/var/tmp", "bl34-cli-")
-	if err != nil {
-		t.Skipf("certified /var/tmp is unavailable: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	base := t.TempDir()
 	fixture := migrationFixture{
 		base: base, home: filepath.Join(base, "home"), source: filepath.Join(base, "source"),
 		target: filepath.Join(base, "target"), workspaceRoot: filepath.Join(base, "home", "nusashell", "workspace"),
@@ -438,7 +434,7 @@ func TestMigrateOnlyExpandsDependenciesAndBlocksOrphans(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("closure code=%d stdout=%s stderr=%s", code, stdout, stderr)
 		}
-		if !strings.Contains(stdout, "Selection: messages\n") || !strings.Contains(stdout, "Effective: agents, secrets, projects, workspace, conversations, labels, uploads, browser-recordings, messages\n") {
+		if !strings.Contains(stdout, "Selection: messages\n") || !strings.Contains(stdout, "Effective: agents, secrets, projects, workspace, conversations, labels, uploads, messages\n") {
 			t.Fatalf("closure stdout = %s", stdout)
 		}
 		assertTargetAbsent(t, fixture.target)
@@ -1742,7 +1738,7 @@ func TestMigrateImportEndToEndBrowser(t *testing.T) {
 		"Result: complete",
 		"browser-history: complete (imported 1",
 		"browser-logins: complete (imported 1",
-		"browser-recordings: complete (imported 1",
+		"browser-recordings      1       0     1",
 	} {
 		if !strings.Contains(stdout, want) {
 			t.Fatalf("missing %q in:\n%s", want, stdout)
@@ -1783,42 +1779,6 @@ func TestMigrateImportEndToEndBrowser(t *testing.T) {
 		t.Fatalf("password mismatch")
 	}
 
-	// Recording: directory exists, events/artifact byte-identical, meta rewritten.
-	targetRec := filepath.Join(fixture.target, "recordings", "rec1")
-	eventsRaw, err := os.ReadFile(filepath.Join(targetRec, "events.jsonl"))
-	if err != nil || string(eventsRaw) != events {
-		t.Fatalf("events not byte-identical: %v", err)
-	}
-	artifactRaw, err := os.ReadFile(filepath.Join(targetRec, "artifacts", "shot.txt"))
-	if err != nil || string(artifactRaw) != "artifact-bytes" {
-		t.Fatalf("artifact not byte-identical: %v", err)
-	}
-	metaRaw, err := os.ReadFile(filepath.Join(targetRec, "meta.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var metaDoc struct {
-		ConversationID    string `json:"conversationId"`
-		Status            string `json:"status"`
-		InterruptedReason string `json:"interruptedReason"`
-	}
-	if err := json.Unmarshal(metaRaw, &metaDoc); err != nil {
-		t.Fatal(err)
-	}
-	// The conversation id must be the mapped room id — rooms live as
-	// directories, so read it from the conversations store.
-	rooms, _ := filepath.Glob(filepath.Join(fixture.target, "conversations", "c_*"))
-	if len(rooms) != 1 {
-		t.Fatalf("rooms = %v", rooms)
-	}
-	mappedRoom := filepath.Base(rooms[0])
-	if metaDoc.ConversationID != mappedRoom {
-		t.Fatalf("meta conversationId = %q, want mapped room %q", metaDoc.ConversationID, mappedRoom)
-	}
-	if metaDoc.Status != "interrupted" || metaDoc.InterruptedReason == "" {
-		t.Fatalf("meta status = %q reason %q", metaDoc.Status, metaDoc.InterruptedReason)
-	}
-
 	// Canary scan: the password never appears outside secrets.db.
 	for path := range treeManifest(t, fixture.target) {
 		if strings.HasSuffix(path, "secrets.db") {
@@ -1843,15 +1803,6 @@ func TestMigrateImportEndToEndBrowser(t *testing.T) {
 		t.Fatalf("verify code=%d stdout=%s stderr=%s", code, stdout, stderr)
 	}
 
-	// Tamper the recording: verify fails.
-	eventsFile := filepath.Join(targetRec, "events.jsonl")
-	if err := os.WriteFile(eventsFile, append(eventsRaw, 'x'), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	code, _, _ = migrateArgv(fixture, "--verify")
-	if code != 1 {
-		t.Fatalf("tampered verify code=%d", code)
-	}
 }
 
 func TestMigrateImportArchivedAndRoomUploadIssues(t *testing.T) {

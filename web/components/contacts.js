@@ -9,9 +9,10 @@ import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs
 import { askConfirm, toast, useStore } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { loadAgents, loadProviders } from '../lib/chat.js';
-import { ACP_CONTACT_NOTICE, BROWSER_IDENTITY, GRANT_ABSENT, GRANT_EFFECT, GRANT_INERT, GRANT_MCP_RULE, GRANT_NO_PROMISE, GUARD_MATRIX_ACP, GUARD_MATRIX_PROVIDER, GUARD_OFF, GUARD_OFF_GRANTS } from '../lib/disclosures.js';
+import { ACP_CONTACT_NOTICE, BROWSER_IDENTITY, EXEC_GUARD_ADVICE, GRANT_ABSENT, GRANT_EFFECT, GRANT_INERT, GRANT_MCP_RULE, GRANT_NO_PROMISE, GUARD_MATRIX_ACP, GUARD_MATRIX_PROVIDER, GUARD_OFF, GUARD_OFF_GRANTS } from '../lib/disclosures.js';
 import { Icon } from './icons.js';
 import { cx, Button, Checkbox, ErrorBlock, Select, Spinner, Toggle, relTime } from './ui.js';
+import { EnhanceButton } from './enhance.js';
 
 const CHANNELS = [{ value: 'whatsapp', text: 'WhatsApp' }, { value: 'telegram', text: 'Telegram' }];
 const channelName = (c) => CHANNELS.find((x) => x.value === c)?.text || c;
@@ -945,6 +946,7 @@ function FormSection({ title, children, hint }) {
 // PersonForm is a person's page: the decision first, then everything a
 // contact carries. Every control edits the draft; nothing writes until Save.
 function PersonForm({ entry, record, draft, edit, policies, guardAssigned, chatModel, duplicates, showAll, setShowAll, onBack, onReload }) {
+  const briefArea = useRef(null);
   const owner = draft.policy === 'owner';
   const policyOptions = policies.filter((p) => p.value !== 'owner');
   const policyRules = policies.find((p) => p.value === draft.policy)?.rules;
@@ -1006,10 +1008,14 @@ function PersonForm({ entry, record, draft, edit, policies, guardAssigned, chatM
         <input class=${inputCls} aria-label="Name" value=${draft.name} onInput=${(e) => edit({ name: e.target.value })} placeholder="Ana" /></label>
       <label class="flex flex-col gap-1.5"><span class="text-muted text-[12px]">Notes <span class="text-faint">· for you; the assistant does not read them</span></span>
         <textarea class=${areaCls} aria-label="Notes" rows="2" value=${draft.notes} onInput=${(e) => edit({ notes: e.target.value })}></textarea></label>
-      <label class="flex flex-col gap-1.5"><span class="text-muted text-[12px]">Contact persona</span>
-        <textarea class=${areaCls} aria-label="Contact persona" rows="3" value=${draft.brief} onInput=${(e) => edit({ brief: e.target.value })}
-          placeholder="My manager; formal Indonesian, precise numbers, no small talk"></textarea>
-        <span class="text-[11px] text-faint">How the assistant talks to them — relation, language, register. Shapes tone only; grants nothing.</span></label>
+      <div class="flex flex-col gap-1.5">
+        <label class="flex flex-col gap-1.5"><span class="text-muted text-[12px]">Contact persona</span>
+          <textarea ref=${briefArea} class=${areaCls} aria-label="Contact persona" rows="3" value=${draft.brief} onInput=${(e) => edit({ brief: e.target.value })}
+            placeholder="My manager; formal Indonesian, precise numbers, no small talk"></textarea></label>
+        <${EnhanceButton} key=${'person:' + entry.key} kind="contact-brief" id=${'person:' + entry.key} name=${(draft.name || '').trim()}
+          value=${draft.brief} onChange=${(t) => edit({ brief: t })} field=${briefArea} />
+        <span class="text-[11px] text-faint">How the assistant talks to them — relation, language, register. Shapes tone only; grants nothing.</span>
+      </div>
     </${FormSection}>
 
     <${FormSection} title="Addresses" hint="The same person on each channel.">
@@ -1046,7 +1052,8 @@ function PersonForm({ entry, record, draft, edit, policies, guardAssigned, chatM
         <p class="text-[11px] text-faint">${draft.guardOn ? 'Replaces the policy’s guard entirely.' : 'Inherited from ' + policyName(policies, draft.policy) + '.'}</p>
         ${!guardAssigned && (draft.guardOn ? guardOn(draft.guard) : guardOn(policies.find((p) => p.value === draft.policy)?.rules?.guard)) && html`<p class="rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-[12px] text-warn">No guard model is assigned — every guarded checkpoint denies. Assign one in Settings → Models or turn this guard off.</p>`}
         ${draft.guardOn
-          ? html`<${GuardBlock} value=${draft.guard} baseline=${guardBaseline} onChange=${(g) => edit({ guard: g })} />`
+          ? html`<${GuardBlock} value=${draft.guard} baseline=${guardBaseline} onChange=${(g) => edit({ guard: g })}
+              enhanceId=${'person:' + entry.key} name=${(draft.name || '').trim()} />`
           : html`<${GuardBlock} value=${policyGuard(draft.policy)} baseline=${guardBaseline} readOnly onChange=${() => {}} />`}
       </div>`}
     </${FormSection}>
@@ -1089,6 +1096,7 @@ function IdentityAdd({ onAdd }) {
 
 // GroupForm is a group's page: its audience, then what serves it.
 function GroupForm({ entry, record, draft, edit, policies, guardAssigned, chatModel, showAll, setShowAll, onBack, onReload }) {
+  const briefArea = useRef(null);
   const ceilings = policies.filter((p) => p.value !== 'blocked');
   // The group's stored toggles are the matrix baseline (#126); a group that
   // does not exist yet compares against the all-off default it would get.
@@ -1121,10 +1129,14 @@ function GroupForm({ entry, record, draft, edit, policies, guardAssigned, chatMo
     </${FormSection}>
 
     <${FormSection} title="What serves this group">
-      <label class="flex flex-col gap-1.5"><span class="text-muted text-[12px]">Group persona</span>
-        <textarea class=${areaCls} aria-label="Group persona" rows="3" value=${draft.brief} onInput=${(e) => edit({ brief: e.target.value })}
-          placeholder="The team stand-up; concise, English, no small talk"></textarea>
-        <span class="text-[11px] text-faint">How the assistant talks in this group — relation, language, register. Shapes tone only; grants nothing.</span></label>
+      <div class="flex flex-col gap-1.5">
+        <label class="flex flex-col gap-1.5"><span class="text-muted text-[12px]">Group persona</span>
+          <textarea ref=${briefArea} class=${areaCls} aria-label="Group persona" rows="3" value=${draft.brief} onInput=${(e) => edit({ brief: e.target.value })}
+            placeholder="The team stand-up; concise, English, no small talk"></textarea></label>
+        <${EnhanceButton} key=${'group:' + entry.key} kind="contact-brief" id=${'group:' + entry.key} name=${(draft.name || '').trim()}
+          value=${draft.brief} onChange=${(t) => edit({ brief: t })} field=${briefArea} />
+        <span class="text-[11px] text-faint">How the assistant talks in this group — relation, language, register. Shapes tone only; grants nothing.</span>
+      </div>
       <${ServingModelPicker} value=${draft.model} runtimes=${policies.find((p) => p.value === draft.ceiling)?.rules?.runtimes} chatModel=${chatModel} onChange=${(m) => edit({ model: m })} />
     </${FormSection}>
 
@@ -1192,7 +1204,7 @@ function ServingModelPicker({ value, onChange, runtimes, chatModel }) {
   for (const p of s.providers.items || []) {
     if (p.broken) continue;
     for (const m of p.models || []) {
-      if (m.id && m.listed !== false) options.push({ value: `${p.id}/${m.id}`, text: `${m.name || m.id} — ${p.name || p.id}` });
+      if (m.id && m.listed !== false) options.push({ value: `${p.id}/${m.id}`, text: `${m.name || m.id} — ${p.name || p.id}`, search: m.id });
     }
   }
   // A pick the catalog no longer offers stays visible, so saving an
@@ -1285,9 +1297,10 @@ function GuardMatrix() {
 // sensitive-server list. readOnly renders the same block disabled.
 // baseline is the guard the draft would replace — the runtime matrix shows
 // only while the draft's last active checkpoint goes off against it.
-function GuardBlock({ value, onChange, readOnly = false, baseline }) {
+function GuardBlock({ value, onChange, readOnly = false, baseline, enhanceId, name }) {
   const set = (patch) => onChange({ ...value, ...patch });
   const count = [...(value.prompt || '')].length;
+  const promptArea = useRef(null);
   return html`<div class="flex flex-col gap-3">
     ${GUARD_CHECKS.map((c) => html`<div key=${c.key} class="flex items-center gap-2.5">
       <${Toggle} checked=${!!value[c.key]} label=${c.label} disabled=${readOnly} onChange=${(v) => set({ [c.key]: v })} />
@@ -1295,30 +1308,38 @@ function GuardBlock({ value, onChange, readOnly = false, baseline }) {
     </div>`)}
     ${!guardOn(value) && html`<p class="text-[11px] text-faint">${GUARD_OFF} ${GUARD_OFF_GRANTS}</p>`}
     ${!guardOn(value) && guardOn(baseline) && html`<${GuardMatrix} />`}
-    <label class="flex flex-col gap-1.5"><span class="text-muted">Instructions to the guard <span class="text-faint">· ${count}/4000</span></span>
-      <textarea class=${areaCls} rows="3" disabled=${readOnly} value=${value.prompt || ''} onInput=${(e) => set({ prompt: e.target.value })}
-        placeholder="e.g. Never let them read credential files"></textarea></label>
+    <div class="flex flex-col gap-1.5">
+      <label class="flex flex-col gap-1.5"><span class="text-muted">Instructions to the guard <span class="text-faint">· ${count}/4000</span></span>
+        <textarea ref=${promptArea} class=${areaCls} rows="3" disabled=${readOnly} value=${value.prompt || ''} onInput=${(e) => set({ prompt: e.target.value })}
+          placeholder="e.g. Never let them read credential files"></textarea></label>
+      ${!readOnly && html`<${EnhanceButton} key=${enhanceId} kind="guard" id=${enhanceId} name=${name || ''}
+        value=${value.prompt || ''} onChange=${(t) => set({ prompt: t })} field=${promptArea} />`}
+    </div>
     <${ServerList} label="Sensitive MCP servers" hint="* marks every server sensitive." readOnly=${readOnly}
       value=${value.sensitiveMcp || []} onChange=${(v) => set({ sensitiveMcp: v })} />
   </div>`;
 }
 
-// ExecGrant is the dedicated run-commands box shared by the policy editor
-// and a contact's override (#209): exec left the grant checkbox list
-// because it works only under the full guard, so the box carries its own
-// help text and warns — from the guard the caller passes — while the
-// grant is held but inert.
+// ExecGrant is the dedicated run-commands box a contact's override uses
+// (#209): exec sits outside the grant list, so the box carries its own
+// help text and shows the guard advice — from the guard the caller
+// passes — while the grant is held and any checkpoint is off. The policy
+// editor keeps exec inside its grant list instead, with the same advice
+// on the row.
 function ExecGrant({ checked, guarded, onChange }) {
   return html`<div class="flex flex-col gap-1.5">
     <${Checkbox} checked=${checked} onChange=${onChange}>Run commands on this computer</${Checkbox}>
-    <span class="text-[11px] text-faint">Commands run as you, with no sandbox: anything your account can read, change, or send, a command can too. Each command is judged by the guard, and the grant works only while all three guard checks are on.</span>
-    ${checked && !guarded && html`<p class="rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-[12px] text-warn">Inactive: turn on all three guard checks for commands to run.</p>`}
+    <span class="text-[11px] text-faint">Commands run as you, with no sandbox: anything your account can read, change, or send, a command can too.</span>
+    ${checked && !guarded && html`<p class="text-[11px] text-muted">${EXEC_GUARD_ADVICE}</p>`}
   </div>`;
 }
 
 // PolicyGrants lists what a policy holds, present or absent, and what each
-// grant reaches (docs/risk-surfaces.md). Display only: PolicyForm owns the
-// write path. Every consequence sentence lives in web/lib/disclosures.js.
+// grant reaches (docs/risk-surfaces.md). Built-ins render it read-only;
+// PolicyForm passes editable + onToggleTool so the seven tool categories
+// become checkboxes over the draft's tools list, and the chips and
+// sentences follow the draft at once. Every consequence sentence lives in
+// web/lib/disclosures.js.
 const GRANT_CATEGORIES = [
   { key: 'read_workspace', label: 'Read files' },
   { key: 'write_workspace', label: 'Write files' },
@@ -1331,31 +1352,29 @@ const GRANT_CATEGORIES = [
 const grantList = (v) => (Array.isArray(v) ? v : []);
 const hasGrant = (list, v) => list.includes('*') || list.includes(v);
 // hostExec mirrors valueobject.AllowsHostExec: only the owner policy's rules
-// satisfy it. Browser stays bound to it; exec adds its own full-guard rule
-// in inertGrant (valueobject.AllowsExec).
+// satisfy it. Such a turn drives the owner's own browser.
 export const hostExec = (rules = {}) => GRANT_CATEGORIES.every((c) => hasGrant(grantList(rules.tools), c.key))
   && hasGrant(grantList(rules.mcpServers), '*')
   && hasGrant(grantList(rules.folders), '*')
   && hasGrant(grantList(rules.projects), '*')
   && rules.memoryScope === 'owner';
-// inertGrant mirrors the server's inert tests: memory needs the owner scope,
-// exec the whole host or the exec grant under every guard checkpoint, and
-// browser the whole host alone.
+// inertGrant mirrors the server's inert tests: memory needs the owner scope
+// and browser the network grant beside it. Exec is never inert — the grant
+// works as soon as it is held.
 export const inertGrant = (key, rules) => {
   if (key === 'memory') return rules.memoryScope !== 'owner';
-  if (key === 'exec') {
-    const guarded = rules.guard?.input && rules.guard?.tool && rules.guard?.reply;
-    return !(hostExec(rules) || (hasGrant(grantList(rules.tools), 'exec') && guarded));
-  }
-  return !hostExec(rules);
+  return !hasGrant(grantList(rules.tools), 'network_egress');
 };
 const grantNames = (list, all) => (list.length === 0 ? 'none' : list.includes('*') ? all : list.join(', '));
 
-function PolicyGrants({ rules = {} }) {
+function PolicyGrants({ rules = {}, editable = false, onToggleTool }) {
   const tools = grantList(rules.tools);
+  // The exec advice reads the same three checkpoints ExecGrant's guarded
+  // prop did: it shows while any checkpoint is off.
+  const guarded = !!(rules.guard?.input && rules.guard?.tool && rules.guard?.reply);
   const stateOf = (key) => {
     if (!hasGrant(tools, key)) return 'absent';
-    // Only exec, browser, and memory can be inert — the grants GRANT_INERT
+    // Only browser and memory can be inert — the grants GRANT_INERT
     // names; every other grant works as soon as it is held.
     if (GRANT_INERT[key] && inertGrant(key, rules)) return 'inert';
     return 'granted';
@@ -1375,16 +1394,22 @@ function PolicyGrants({ rules = {} }) {
     { label: 'Memory scope', value: rules.memoryScope === 'owner' ? 'owner' : 'none' },
     { label: 'Daily turns', value: rules.turnsPerDay > 0 ? `${rules.turnsPerDay} a day` : 'unlimited' },
   ];
-  return html`<div class="policy-grants mb-3 rounded-xl border border-line bg-panel px-4 py-3 flex flex-col gap-2.5">
+  // Editable rows indent their consequence under the label text — the
+  // checkbox's box and gap measure 22px.
+  const indent = editable ? 'pl-[22px]' : '';
+  return html`<div class=${cx('policy-grants rounded-xl border border-line bg-panel px-4 py-3 flex flex-col gap-2.5', editable ? '' : 'mb-3')}>
     <span class="text-[12px] font-medium text-muted">Grants</span>
     ${GRANT_CATEGORIES.map((c) => {
       const state = stateOf(c.key);
       return html`<div key=${c.key} class="flex flex-col gap-0.5">
         <div class="flex items-center gap-2 text-[13px]">
-          <span class="flex-1 min-w-0">${c.label}</span>
+          ${editable
+            ? html`<${Checkbox} checked=${tools.includes(c.key)} onChange=${() => onToggleTool?.(c.key)} class="flex-1 min-w-0">${c.label}</${Checkbox}>`
+            : html`<span class="flex-1 min-w-0">${c.label}</span>`}
           <span class=${cx('text-[11px] px-1.5 py-0.5 rounded border shrink-0', chip[state].cls)}>${chip[state].text}</span>
         </div>
-        <p class="text-[11px] text-faint">${sentence[state][c.key]}${c.key === 'browser' && state === 'granted' ? ` ${BROWSER_IDENTITY}` : ''}</p>
+        <p class=${cx('text-[11px] text-faint', indent)}>${sentence[state][c.key]}${c.key === 'browser' && state === 'granted' && hostExec(rules) ? ` ${BROWSER_IDENTITY}` : ''}</p>
+        ${editable && c.key === 'exec' && tools.includes('exec') && !guarded && html`<p class=${cx('text-[11px] text-muted', indent)}>${EXEC_GUARD_ADVICE}</p>`}
       </div>`;
     })}
     <div class="border-t border-line pt-2 flex flex-col gap-1.5">
@@ -1401,9 +1426,10 @@ function PolicyGrants({ rules = {} }) {
 }
 
 // Policies lists the access policies with their guard blocks. The
-// built-ins are read-only; a custom policy's guard block edits here
-// (its other grants ride along unchanged on save). A new policy starts
-// from no grants and every checkpoint off — the guard is opt-in (#127).
+// built-ins are read-only; a custom policy's grants and guard block edit
+// in PolicyForm (its other fields ride along unchanged on save). A new
+// policy starts from no grants and every checkpoint off — the guard is
+// opt-in (#127).
 function Policies({ policies = [], reload }) {
   const [open, setOpen] = useState('');
   const [adding, setAdding] = useState(false);
@@ -1413,7 +1439,7 @@ function Policies({ policies = [], reload }) {
         <p class="text-xs text-muted">What each policy allows — and how the guard judges it. The built-ins cannot change.</p></div>
       ${!adding && html`<${Button} onClick=${() => setAdding(true)}><${Icon} name="plus" size=${14} /> New policy</${Button}>`}
     </div>
-    ${adding && html`<${PolicyForm} onCancel=${() => setAdding(false)}
+    ${adding && html`<${PolicyForm} taken=${policies.map((p) => p.value)} onCancel=${() => setAdding(false)}
       onSave=${async (id, rules) => { await api.saveAccessPolicy(id, rules); toast('Policy saved.'); setAdding(false); reload(); }} />`}
     ${policies.length > 0 && html`<div class="rounded-xl border border-line bg-panel divide-y divide-line">
       ${policies.map((p) => {
@@ -1430,9 +1456,9 @@ function Policies({ policies = [], reload }) {
             <${Icon} name=${open === key ? 'chevronUp' : 'chevronDown'} size=${14} class="text-faint" />
           </button>
           ${open === key && html`<div class="px-4 pb-4 pt-1">
-            <${PolicyGrants} rules=${p.rules || {}} />
             ${p.builtIn
-              ? html`${key === 'owner' && html`<p class="text-xs text-muted mb-3">Dormant — the owner policy guards nothing. These instructions apply only where a group's checkpoints or a contact override turn the guard on for the owner.</p>`}
+              ? html`<${PolicyGrants} rules=${p.rules || {}} />
+                ${key === 'owner' && html`<p class="text-xs text-muted mb-3">Dormant — the owner policy guards nothing. These instructions apply only where a group's checkpoints or a contact override turn the guard on for the owner.</p>`}
                 ${key === 'blocked'
                   ? html`<p class="text-xs text-muted">Blocked contacts are never answered, so the guard never runs.</p>`
                   : html`<${GuardBlock} value=${guard} readOnly onChange=${() => {}} />`}`
@@ -1450,35 +1476,56 @@ function Policies({ policies = [], reload }) {
 // it as the checkbox below and keeps it out of the folder listing.
 const ROOM_FOLDER = '@room';
 
-// PolicyForm edits one custom policy's room grant and guard block; saving
-// sends the policy's full rules with those replaced. A new policy (no id)
-// starts from no grants and every checkpoint off — the guard is opt-in
+// NEW_POLICY_RULES is the fixed part of a policy that does not exist yet —
+// the fields PolicyForm does not edit — so the grants preview and the save
+// body describe the same rules.
+const NEW_POLICY_RULES = { mcpServers: [], projects: [], runtimes: ['harness'], memoryScope: 'none', turnsPerDay: 0 };
+
+// PolicyForm edits one custom policy's tool grants, room grant, and guard
+// block; saving sends the policy's full rules with those replaced. A new
+// policy (no id) is named by the owner — the id is derived from the name,
+// shown under the field, and refused when another policy already holds it —
+// and starts from no grants and every checkpoint off: the guard is opt-in
 // (#127).
-function PolicyForm({ id = '', rules = {}, onSave, onCancel }) {
-  const [pid, setPid] = useState(id);
+function PolicyForm({ id = '', rules = {}, taken = [], onSave, onCancel }) {
+  const [name, setName] = useState('');
+  const pid = id || name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^[^a-z]+/, '').slice(0, 80).replace(/-+$/, '');
   const [guard, setGuard] = useState(() => (id ? guardValue(rules.guard) : guardValue(null)));
   // Every other folder the policy grants rides along untouched; this form only
-  // adds or removes the chat-workspace grant. The exec box edits the tools
-  // list the same way — every other category rides along untouched.
+  // adds or removes the chat-workspace grant. The grant checkboxes edit the
+  // tools list the same way — every other entry and field rides along.
   const [folders, setFolders] = useState(() => (Array.isArray(rules.folders) ? rules.folders : []));
   const [tools, setTools] = useState(() => (Array.isArray(rules.tools) ? rules.tools : []));
+  const toggleTool = (key) => setTools(tools.includes(key) ? tools.filter((t) => t !== key) : [...tools, key]);
   const roomFolder = folders.includes(ROOM_FOLDER);
   const otherFolders = folders.filter((f) => f !== ROOM_FOLDER);
-  const setExec = (v) => setTools(v ? [...new Set([...tools, 'exec'])] : tools.filter((t) => t !== 'exec'));
+  // draftRules is what the grants block previews and the save sends: the
+  // policy's rules with the fields this form edits replaced — a new policy's
+  // fixed fields are the defaults it would be created with.
+  const draftRules = { ...(id ? rules : NEW_POLICY_RULES), tools, folders, guard };
   const [busy, setBusy] = useState(false);
   const save = async () => {
     setBusy(true);
     try {
-      const base = id
-        ? { ...rules, tools, folders, guard }
-        : { tools, mcpServers: [], folders, projects: [], runtimes: ['harness'], memoryScope: 'none', turnsPerDay: 0, guard };
-      await onSave(pid.trim(), base);
+      await onSave(pid, draftRules);
     } catch (e) { toast(errorText(e), 'error'); }
     setBusy(false);
   };
+  // The line under the name field: nothing while the name is empty or is
+  // already its own id; an error when no id can be derived or the id is
+  // taken; otherwise the id the name will save as.
+  const note = !name.trim() ? null
+    : !pid ? { bad: true, text: 'Use at least one letter from a to z.' }
+    : taken.includes(pid) ? { bad: true, text: `A policy named ${pid} already exists. Choose another name.` }
+    : pid !== name ? { bad: false }
+    : null;
   return html`<div class="flex flex-col gap-3 text-[13px]">
-    ${!id && html`<label class="flex flex-col gap-1.5"><span class="text-muted">Policy id</span>
-      <input class=${inputCls} value=${pid} onInput=${(e) => setPid(e.target.value)} placeholder="e.g. family" /></label>`}
+    ${!id && html`<label class="flex flex-col gap-1.5"><span class="text-muted">Name</span>
+      <input class=${inputCls} value=${name} onInput=${(e) => setName(e.target.value)} placeholder="e.g. Family"
+        aria-invalid=${note?.bad || undefined} aria-describedby=${note?.bad ? 'policy-name-note' : undefined} />
+      ${note && html`<span id="policy-name-note" class=${note.bad ? 'text-xs text-bad' : 'text-[11px] text-faint'}>${note.bad ? note.text : html`Saved as <span class="font-mono">${pid}</span>`}</span>`}
+    </label>`}
+    <${PolicyGrants} rules=${draftRules} editable onToggleTool=${toggleTool} />
     <div class="flex flex-col gap-1.5">
       <span class="text-muted">Folders</span>
       <${Checkbox} checked=${roomFolder}
@@ -1486,11 +1533,11 @@ function PolicyForm({ id = '', rules = {}, onSave, onCancel }) {
       <span class="text-[11px] text-faint">Each chat's room works in its own folder; this grants that folder only — combine with Read/Write files.</span>
       ${otherFolders.length > 0 && html`<span class="text-[11px] text-faint break-all">Other folders granted: ${otherFolders.join(', ')}</span>`}
     </div>
-    <${ExecGrant} checked=${tools.includes('exec')} guarded=${guard.input && guard.tool && guard.reply} onChange=${setExec} />
     <span class="text-muted">Guard</span>
-    <${GuardBlock} value=${guard} baseline=${guardValue(rules.guard)} onChange=${setGuard} />
+    <${GuardBlock} value=${guard} baseline=${guardValue(rules.guard)} onChange=${setGuard}
+      enhanceId=${id ? 'policy:' + id : undefined} name=${id || name.trim()} />
     <div class="flex flex-wrap items-center gap-2">
-      <${Button} kind="primary" busy=${busy} disabled=${!pid.trim()} onClick=${save}>Save</${Button}>
+      <${Button} kind="primary" busy=${busy} disabled=${!pid || taken.includes(pid)} onClick=${save}>Save</${Button}>
       <${Button} kind="ghost" onClick=${onCancel}>Cancel</${Button}>
     </div>
   </div>`;

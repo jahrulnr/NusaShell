@@ -18,8 +18,8 @@ const (
 	// The largest phase: a turn unwinds by killing its tool, writing the
 	// head plus the restart suffix, and persisting the reply.
 	barrierTurnsBudget = 12 * time.Second
-	// Recordings, shells, browsers, agents, MCP servers — everything that
-	// holds a file or a process open.
+	// Shells, browsers, agents, MCP servers — everything that holds a file or
+	// a process open.
 	barrierWritersBudget = 5 * time.Second
 	// Terminal frames, connections drained, listener closed.
 	barrierSocketsBudget = 3 * time.Second
@@ -45,7 +45,7 @@ type BarrierSteps struct {
 	// the budget is abandoned and named.
 	StopTurns func(ctx context.Context) error
 	// FlushWriters releases everything still holding a file or a process:
-	// recordings, shell sessions, browsers, agents, MCP servers.
+	// shell sessions, browsers, agents, MCP servers.
 	FlushWriters func(ctx context.Context) error
 	// DrainSockets lands the terminal frames, drains connections and closes
 	// the listener. A client that misses one reconnects and resyncs.

@@ -59,7 +59,8 @@ switch:
 | File speech → text (STT) | [`stt.md`](stt.md) |
 | Text → speech file (TTS) | [`tts.md`](tts.md) |
 | Async video generate (Sora — deprecated) | [`video.md`](video.md) |
-| Live voice / live STT / translate | [`realtime.md`](realtime.md) |
+| Live voice + live video/screen share (`/v1/live/sessions`) | [`live.md`](live.md) |
+| Live voice / live STT / translate (`/v1/realtime`) | [`realtime.md`](realtime.md) |
 | Vectors / RAG embeddings | [`embeddings.md`](embeddings.md) |
 | HTTP errors / retries / tiers | [`errors.md`](errors.md) |
 
@@ -68,9 +69,9 @@ switch:
 1. **Understand media inside a chat turn** → content parts above (not
    generation endpoints).
 2. **Generate an image/audio/video artifact** → dedicated API file.
-3. **Live mic conversation** → `realtime.md` (not request/response STT/TTS).
-4. **Video understanding** → OpenRouter or frame extraction — never
-   `video_url` on OpenAI chat.
+3. **Live mic + optional live camera/screen share** → `live.md` (`/v1/live/sessions`, `gpt-live-1.2`) or `realtime.md` (`/v1/realtime`, not request/response STT/TTS).
+4. **Video understanding in chat/Responses** → OpenRouter or frame extraction — never
+   `video_url` on OpenAI chat (live WebRTC video input belongs to `live.md`).
 5. **New video generation** → prefer OpenRouter (`../openrouter/video.md`);
    OpenAI Videos/Sora is deprecated with a scheduled 2026-09-24 shutdown;
    verify the official status and do not assume an OpenAI replacement.

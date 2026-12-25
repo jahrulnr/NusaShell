@@ -86,6 +86,10 @@ type stubAgentRuntime struct {
 	dservice.AgentRuntime
 }
 
+func (stubAgentRuntime) Exclusive(ctx context.Context, _ string, fn func(context.Context) error) error {
+	return fn(ctx)
+}
+
 func (stubAgentRuntime) Prompt(_ context.Context, p dservice.AgentPrompt, _ event.TurnEventHandler, _ dservice.Approver) error {
 	m, err := entity.NewMessage(enum.RoleAssistant, "agent reply")
 	if err != nil {
@@ -408,6 +412,10 @@ func (g *gateRecorder) EndTurn(convID string) {
 	g.ends = append(g.ends, convID)
 	g.mu.Unlock()
 }
+
+func (g *gateRecorder) BeginFold(string) {}
+
+func (g *gateRecorder) EndFold(string) {}
 
 func (g *gateRecorder) ConsumePending(convID string, acceptedAt time.Time) {
 	g.mu.Lock()

@@ -2,8 +2,10 @@ package job
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
@@ -198,7 +200,7 @@ func TestFactPublishMissIsCounted(t *testing.T) {
 	before := turnFactMisses.Load()
 	surface := &factSurface{turnID: "t_gone", miss: true}
 	fact := newTurnFact(surface, "t_gone", "room", "send", valueobject.TurnOrigin{}, nil)
-	fact.loaded(mustConversation(t))
+	fact.loaded(context.Background(), mustConversation(t), nil)
 	fact.publish()
 	if got := turnFactMisses.Load() - before; got != 1 {
 		t.Fatalf("turnFactMisses delta = %d, want 1", got)
@@ -257,7 +259,7 @@ func TestEventTurnFactCarriesLineAndReply(t *testing.T) {
 
 	origin := valueobject.TurnOrigin{Kind: enum.TurnOriginEvent, Name: "disk"}
 	f := newTurnFact(nil, "", "room", "send", origin, nil)
-	f.loaded(conv)
+	f.loaded(context.Background(), conv, nil)
 	f.eventLine(line)
 	f.fact.Resolution = enum.TurnFactResolved
 	f.publish()
@@ -294,7 +296,7 @@ func TestEventTurnFactReplyIsClosingText(t *testing.T) {
 
 	origin := valueobject.TurnOrigin{Kind: enum.TurnOriginEvent, Name: "disk"}
 	f := newTurnFact(nil, "", "room", "send", origin, nil)
-	f.loaded(conv)
+	f.loaded(context.Background(), conv, nil)
 	f.eventLine(line)
 	f.fact.Resolution = enum.TurnFactResolved
 	f.publish()
@@ -322,11 +324,60 @@ func TestEventTurnWithoutReplyCarriesNone(t *testing.T) {
 
 	origin := valueobject.TurnOrigin{Kind: enum.TurnOriginEvent, Name: "disk"}
 	f := newTurnFact(nil, "", "room", "send", origin, nil)
-	f.loaded(conv)
+	f.loaded(context.Background(), conv, nil)
 	f.eventLine(line)
 	f.fact.Resolution = enum.TurnFactIntended // failed before a runtime ran
 	f.publish()
 	if f.fact.ReplyID != "" || f.fact.ReplyText != "" {
 		t.Fatalf("reply = %q %q; want empty — the older assistant line is not this turn's", f.fact.ReplyID, f.fact.ReplyText)
+	}
+}
+
+// factProjects is the narrow project store the fact's local-only mark
+// reads: every id answers one project with the switch the test set.
+type factProjects struct {
+	repository.Project
+	on  bool
+	err error
+}
+
+func (p factProjects) Get(context.Context, string) (*aggregate.Project, error) {
+	if p.err != nil {
+		return nil, p.err
+	}
+	proj, err := aggregate.NewProject("p1", "P", []string{"/tmp"}, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	proj.SetLocalModelsOnly(p.on)
+	return proj, nil
+}
+
+// The finished-turn fact carries whether the room's project keeps model
+// calls on this machine, so a listener never reads the store for it — and
+// a project it cannot read counts as under the rule.
+func TestFactLoadedMarksLocalOnlyRoom(t *testing.T) {
+	conv := mustConversation(t)
+	if err := conv.SetProject("p1"); err != nil {
+		t.Fatal(err)
+	}
+	bare := mustConversation(t)
+	for _, tc := range []struct {
+		name     string
+		conv     *aggregate.Conversation
+		projects repository.Project
+		want     bool
+	}{
+		{"no projects wired", conv, nil, false},
+		{"switch on", conv, factProjects{on: true}, true},
+		{"switch off", conv, factProjects{}, false},
+		{"unreadable project fails closed", conv, factProjects{err: errors.New("db down")}, true},
+		{"room without a project", bare, factProjects{on: true}, false},
+	} {
+		fact := newTurnFact(nil, "", "room", "send", valueobject.TurnOrigin{}, nil)
+		fact.loaded(context.Background(), tc.conv, tc.projects)
+		if fact.fact.LocalOnly != tc.want {
+			t.Fatalf("%s: LocalOnly = %v, want %v", tc.name, fact.fact.LocalOnly, tc.want)
+		}
 	}
 }

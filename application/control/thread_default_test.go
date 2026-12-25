@@ -140,9 +140,10 @@ func TestSpawnPersonaBindingBeatsThreadDefault(t *testing.T) {
 	}
 }
 
-// A worker is task-scoped: it keeps its caller's runtime and never sees
-// the thread default.
-func TestSpawnWorkerKeepsCallerRuntime(t *testing.T) {
+// A worker never inherits its caller's runtime or the thread default: it
+// resolves from the owner's Worker model — here prov/m1 from the fixture —
+// distinct from both the caller's p0/m0 and the threads fusion.
+func TestSpawnWorkerResolvesWorkerModel(t *testing.T) {
 	app, rooms, turns := setup(t)
 	rooms.mu.Lock()
 	for i := range rooms.infos {
@@ -153,11 +154,11 @@ func TestSpawnWorkerKeepsCallerRuntime(t *testing.T) {
 	rooms.mu.Unlock()
 	useDefault(app, ThreadDefault{Fusion: "f_1"})
 	info, r := spawnThreadDefault(t, app, rooms, turns, "c_self", SpawnInput{Prompt: "go", Lifecycle: "worker"})
-	if info.ProviderID != "p0" || info.ModelID != "m0" || info.FusionID != "" || info.WorkerOf != "c_self" {
-		t.Fatalf("worker room = %+v, want the caller's p0/m0 and no fusion", info)
+	if info.ProviderID != "prov" || info.ModelID != "m1" || info.FusionID != "" || info.WorkerOf != "c_self" {
+		t.Fatalf("worker room = %+v, want the Worker model prov/m1 and no fusion", info)
 	}
-	if r.provider != "p0" || r.model != "m0" || r.opts.Fusion != "" {
-		t.Fatalf("worker run = %+v, want p0/m0 and no fusion", r)
+	if r.provider != "prov" || r.model != "m1" || r.opts.Fusion != "" {
+		t.Fatalf("worker run = %+v, want prov/m1 and no fusion", r)
 	}
 }
 

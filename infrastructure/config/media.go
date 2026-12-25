@@ -14,14 +14,17 @@ type MediaConfig struct {
 	// anything.
 	ReadingConsent bool `json:"reading_consent"`
 	// STTOfflineModel selects which installed whisper model the offline
-	// read_media rung uses — a catalog id such as "ggml-small".
+	// speech-to-text source uses — a catalog id such as "ggml-small".
+	// It runs only when models.transcription assigns no cloud model.
 	STTOfflineModel string `json:"stt_offline_model" default:"ggml-small"`
 	// STTOfflineLanguage hints whisper's decoding language; "auto"
 	// detects it per clip.
 	STTOfflineLanguage string `json:"stt_offline_language" default:"auto"`
-	// TTSOfflineVoice selects which installed piper voice speaks for the
-	// offline rung — a catalog id such as "id_ID-news_tts-medium". A
-	// successful install writes it; remove clears it.
+	// TTSOfflineVoice selects which installed piper voice the offline
+	// speech source uses — a catalog id such as
+	// "id_ID-news_tts-medium". It runs only when models.speech assigns
+	// no cloud model; the owner picks it in Settings → Models, and
+	// removing the voice clears it.
 	TTSOfflineVoice string `json:"tts_offline_voice"`
 }
 

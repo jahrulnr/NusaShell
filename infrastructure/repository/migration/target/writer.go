@@ -279,8 +279,6 @@ func (r *Repository) ImportSurface(ctx context.Context, input domain.SurfaceInpu
 		return r.importBrowserHistorySurface(ctx, input.Payload.BrowserHistory)
 	case domain.SurfaceBrowserLogins:
 		return r.importBrowserLoginsSurface(ctx, input.Payload.BrowserLogins)
-	case domain.SurfaceBrowserRecordings:
-		return r.importBrowserRecordingsSurface(ctx, input.Payload.BrowserRecordings)
 	case domain.SurfaceWhatsAppDevice:
 		return r.importWhatsAppDeviceSurface(ctx, input.Payload.WhatsAppDevice)
 	}
@@ -755,10 +753,6 @@ func (r *Repository) digestFn(kind string) (string, func(context.Context, string
 		return string(domain.SurfaceBrowserLogins), func(ctx context.Context, id string) (string, error) {
 			return repobrowserlogin.New(r.db, r.secrets).ImportDigest(ctx, id)
 		}
-	case "browser-recording":
-		return string(domain.SurfaceBrowserRecordings), func(ctx context.Context, id string) (string, error) {
-			return recordingManifestDigest(filepath.Join(r.run.input.Target.StorageRoot, "recordings", id))
-		}
 	case "whatsapp-device":
 		return string(domain.SurfaceWhatsAppDevice), func(_ context.Context, id string) (string, error) {
 			return whatsappDeviceStructuralDigest(filepath.Join(r.run.input.Target.StorageRoot, "whatsapp.db"))
@@ -939,11 +933,6 @@ func (r *Repository) VerifyRun(ctx context.Context, storageRoot string) (domain.
 			surface = string(domain.SurfaceBrowserLogins)
 			if openDB() {
 				digestOf = repobrowserlogin.New(appDB, secretStore).ImportDigest
-			}
-		case "browser-recording":
-			surface = string(domain.SurfaceBrowserRecordings)
-			digestOf = func(ctx context.Context, id string) (string, error) {
-				return recordingManifestDigest(filepath.Join(storageRoot, "recordings", id))
 			}
 		case "whatsapp-device":
 			surface = string(domain.SurfaceWhatsAppDevice)

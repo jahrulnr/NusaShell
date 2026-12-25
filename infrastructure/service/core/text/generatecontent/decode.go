@@ -44,6 +44,9 @@ func decodeParts(rawParts []json.RawMessage, finishReason string) (entity.Messag
 		if err := json.Unmarshal(raw, &p); err != nil {
 			continue // unparseable part — skip, don't fail the turn
 		}
+		if emptyPart(raw) {
+			continue // {} carries no data and no signature — nothing to store
+		}
 		signed := p.ThoughtSignature != ""
 		switch {
 		case p.FunctionCall != nil:
@@ -111,6 +114,12 @@ func decodeParts(rawParts []json.RawMessage, finishReason string) (entity.Messag
 			keepTemplate = true
 		case p.Text != "" || textPart(raw):
 			text.WriteString(p.Text)
+			if p.Text == "" && !signed {
+				// An empty unsigned text part has no data and no
+				// signature — storing it replays as a bare {} the
+				// wire rejects.
+				continue
+			}
 			// A template that already keeps verbatim parts (a signature,
 			// or a part this adapter does not model) must keep this
 			// text's own bytes too. A refill placeholder drops them, so
@@ -150,6 +159,14 @@ func textPart(raw json.RawMessage) bool {
 		Text *string `json:"text"`
 	}
 	return json.Unmarshal(raw, &probe) == nil && probe.Text != nil
+}
+
+// emptyPart reports a raw part that is literally an empty object — no
+// data and no signature. Storing or replaying one puts a part with no
+// fields on the wire, which the API rejects.
+func emptyPart(raw json.RawMessage) bool {
+	var m map[string]json.RawMessage
+	return json.Unmarshal(raw, &m) == nil && len(m) == 0
 }
 
 // decodeMeta is the by-product of a decode — reasoning rides the template

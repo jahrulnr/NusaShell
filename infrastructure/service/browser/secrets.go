@@ -11,6 +11,8 @@ import (
 	"github.com/chromedp/cdproto/input"
 	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
+
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 )
 
 // Errors of a secret fill.
@@ -136,7 +138,7 @@ func (s *Session) TypeSecret(ctx context.Context, ref, text string, replace bool
 	}
 	if objRes.Result == nil || objRes.Result.ObjectID == "" {
 		if ref != "" {
-			return ErrRefNotFound
+			return dservice.ErrRefNotFound
 		}
 		return fmt.Errorf("%w: no editable element has focus", ErrInvalidAction)
 	}
@@ -187,7 +189,7 @@ func (s *Session) TypeSecret(ctx context.Context, ref, text string, replace bool
 	case "ok":
 	case "missing":
 		if ref != "" {
-			return ErrRefNotFound
+			return dservice.ErrRefNotFound
 		}
 		return fmt.Errorf("%w: no editable element has focus", ErrInvalidAction)
 	case "disabled", "focusmiss":

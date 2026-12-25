@@ -430,6 +430,30 @@ func (r *Repository) SetIntake(ctx context.Context, channel string, intake enum.
 	return err
 }
 
+// Replies implements the repository port.
+func (r *Repository) Replies(ctx context.Context, channel string) (enum.ChannelReplies, error) {
+	var v string
+	err := r.db.QueryRowContext(ctx, `SELECT replies FROM contact_channel_rules WHERE channel=?`, channel).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return enum.ChannelRepliesFinal, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	replies, ok := enum.ParseChannelReplies(v)
+	if !ok {
+		return enum.ChannelRepliesFinal, nil
+	}
+	return replies, nil
+}
+
+// SetReplies implements the repository port.
+func (r *Repository) SetReplies(ctx context.Context, channel string, replies enum.ChannelReplies) error {
+	_, err := r.db.ExecContext(ctx, `INSERT INTO contact_channel_rules(channel,unknown_sender,replies) VALUES(?,?,?)
+		ON CONFLICT(channel) DO UPDATE SET replies=excluded.replies`, channel, string(enum.UnknownSenderRefuse), string(replies))
+	return err
+}
+
 // RecordRequest implements the repository port.
 func (r *Repository) RecordRequest(ctx context.Context, q valueobject.ContactRequest) error {
 	tx, err := r.db.BeginTx(ctx, nil)

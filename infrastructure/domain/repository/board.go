@@ -107,6 +107,16 @@ type Board interface {
 	Counts(ctx context.Context, projectID string) (TicketCounts, error)
 	// AddComment stores the comment and saves the ticket (touched by NoteComment) plus its activity, in one transaction.
 	AddComment(ctx context.Context, t *aggregate.Ticket, c *entity.TicketComment, act entity.TicketActivity) error
+	// GetComment reads one comment of the ticket; an unknown id or a comment
+	// of another ticket answers entity.ErrTicketCommentNotFound.
+	GetComment(ctx context.Context, ticketID, commentID string) (*entity.TicketComment, error)
+	// SaveComment replaces a comment's body; seq and every other stored field
+	// are preserved, and the FTS triggers reindex the new text.
+	SaveComment(ctx context.Context, c *entity.TicketComment) error
+	// DeleteComment removes one comment of the ticket; the FTS triggers drop
+	// its index rows. A missing or wrong-ticket comment answers
+	// entity.ErrTicketCommentNotFound.
+	DeleteComment(ctx context.Context, ticketID, commentID string) error
 	// Comments returns one page of a ticket's comments, oldest first: rows with
 	// seq > after, at most limit (limit <= 0 returns every match). The page
 	// carries the list's total and how many rows remain beyond it.

@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 )
 
 // O1 — NewFlow mints a verifier that decodes to 32 bytes and a consent URL
@@ -49,11 +51,12 @@ func TestO1NewFlowBuildsPKCEURL(t *testing.T) {
 // O2 — Exchange posts the exact JSON body to /api/v1/auth/keys and returns
 // the key.
 func TestO2ExchangePostsCodeAndVerifier(t *testing.T) {
-	var gotMethod, gotPath, gotType, gotBody string
+	var gotMethod, gotPath, gotType, gotBody, gotUA string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotMethod = r.Method
 		gotPath = r.URL.Path
 		gotType = r.Header.Get("Content-Type")
+		gotUA = r.Header.Get("User-Agent")
 		b, _ := io.ReadAll(r.Body)
 		gotBody = string(b)
 		w.Header().Set("Content-Type", "application/json")
@@ -74,6 +77,9 @@ func TestO2ExchangePostsCodeAndVerifier(t *testing.T) {
 	}
 	if gotType != "application/json" {
 		t.Fatalf("Content-Type = %q, want application/json", gotType)
+	}
+	if gotUA != wire.UserAgent() {
+		t.Fatalf("User-Agent = %q, want %q", gotUA, wire.UserAgent())
 	}
 	want := `{"code":"the-code","code_verifier":"the-verifier","code_challenge_method":"S256"}`
 	if gotBody != want {

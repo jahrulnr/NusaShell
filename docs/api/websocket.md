@@ -23,7 +23,7 @@ upgrade — it does not define frames.
 - **Security:** the handshake must satisfy the same rules as unsafe HTTP
   methods — `Host` and `Origin` must match a configured host alias with
   the configured port. Violations are rejected `403` *before* the socket
-  opens; there is no in-band auth and no token.
+  opens; there is no in-band auth for web clients.
 - **One user, many tabs:** the server accepts multiple concurrent
   sockets (the browser may hold several tabs). Turn events are delivered
   to the socket that owns the turn plus any socket that has attached via
@@ -47,9 +47,11 @@ upgrade — it does not define frames.
   `GET /api/usage`. `board.changed` is the
   same kind of nudge for project boards: broadcast to every socket
   whenever a ticket changes, its payload is
-  `{projectId, ticketId}` — identifiers only, never ticket data — so a
-  tab with a board open reloads the list or the ticket it shows instead
-  of replaying frames. It carries no `seq`, belongs to no room, and a
+  `{projectId, ticketId}` — identifiers only, never comment text. A comment
+  edit or deletion also carries `commentChange: {id, deleted}`; a client
+  fetches an edited comment by ID if it is loaded, or removes a deleted
+  one, without re-reading older pages. A tab with a board open also reloads
+  the list or the ticket it shows instead of replaying frames. It carries no `seq`, belongs to no room, and a
   tab that missed it simply reads `GET /api/projects/{id}/tickets` when
   it next looks. `providers.changed` is the same kind of nudge for
   provider records: broadcast to every socket whenever a provider record
@@ -57,7 +59,9 @@ upgrade — it does not define frames.
   `{providerId}`, identifiers only. It carries no `seq`, belongs to no
   room, and a tab that missed it reads `GET /api/providers`.
   `offline.install` is the same kind of broadcast for the offline speech
-  install's progress — see [Offline install](#offline-install). These
+  install's progress — see [Offline install](#offline-install).
+  `computer.install` is the same kind of broadcast for the Optimus
+  install's progress — see [Computer install](#computer-install). These
   notices do not make a tab observe the
   turn's stream; it sees persisted state through HTTP reads.
 - **Reloading a room.** `GET /api/conversations/{id}` and each item of
@@ -108,8 +112,7 @@ Common envelope fields:
     "workspace": "/home/alice/project",
     "references": [{ "kind": "file", "id": "/home/alice/project/cache.go", "label": "/cache.go", "start": 0, "end": 9 }],
     "uploads": ["u_7Q2…"],
-    "annotations": [{ "pickId": "pk_3F…", "comment": "this overflows", "screenshot": true }],
-    "recordingId": "rec_9H…"
+    "annotations": [{ "pickId": "pk_3F…", "comment": "this overflows", "screenshot": true }]
   }
 }
 ```
@@ -130,7 +133,8 @@ Common envelope fields:
   or an automation runs the way the owner set the room up. A successful
   turn stores what it named as the room's effort.
 - `payload.upstream` — optional upstream-backend pin for aggregator
-  routes (e.g. OpenRouter's `provider.order`). Absent or `""` uses the
+  routes (e.g. OpenRouter's `provider.order`), or the service tier of an
+  `api.openai.com` provider (sent as `service_tier`). Absent or `""` uses the
   room's stored pin, which is empty (the provider decides) until one was
   chosen; clearing it is a `PATCH /api/conversations/{id}` with
   `"upstream": ""`. A successful turn stores a pin it named.
@@ -187,7 +191,7 @@ Common envelope fields:
   `duration` 0–600 seconds, and `generateAudio` may be `null`; constructor
   violations are rejected at command validation.
 - `payload.content` — the text. It may be empty only when the message
-  carries uploads, annotations, or a recording. No `file://` or `data:`
+  carries uploads or annotations. No `file://` or `data:`
   URIs cross the socket: files arrive through `POST /api/uploads` first.
 - `payload.references` — optional selections the owner made in `content`
   (`@` and `/` in the composer), each `{kind, id, label, start, end}` with
@@ -214,14 +218,6 @@ Common envelope fields:
   `<annotation-context>` note with one `[N]` line per mark; each kept
   screenshot (the page with badge N painted on it) rides after the
   uploads, in order.
-- `payload.recordingId` — optional id of one of the thread's browser
-  recordings (`GET /api/conversations/{id}/recordings`). A recording from
-  another thread, or an unknown id, is `invalid_argument`. The message
-  stores the id, status, and a summary read at send time — a live
-  recording's is a brief of its counts, since its summary is written at
-  stop — and the model reads a `<recording-context>` note after the
-  text. `turn.steer` rejects a `recordingId`: a recording belongs to a
-  new message.
 - A command that fails **syntactic validation** — unparseable JSON,
   unknown `type`, missing or ill-typed required fields, a non-path-safe
   `conversationId`, empty `content`, or an unknown `effort` or `environment`
@@ -294,8 +290,8 @@ Common envelope fields:
   attachments. Rewritten attachment order: kept files in stored order,
   then the new uploads, then the message's annotation screenshots —
   which are never selectable and stay exactly as stored, along with the
-  message's annotations and recording (the payload carries no
-  `annotations` or `recordingId`; those belong to the stored message).
+  message's annotations (the payload carries no `annotations`; those
+  belong to the stored message).
   A message's file attachments are its stored attachments minus the
   trailing annotation screenshots.
 - `payload.providerId`, `payload.modelId`, `payload.effort`,
@@ -418,8 +414,7 @@ Common envelope fields:
 - The payload uses the same user input as `turn.send`: `content`,
   selected `references` (UTF-8 byte offsets), `uploads`, and
   `annotations`. A message can contain only attachments or
-  annotations. `recordingId` is refused (`invalid_argument` — a
-  recording belongs to a new message; stop the turn and send it).
+  annotations.
 - The command's `requestId` **is the input's `inputId`** — every ack,
   recall, fold frame, and snapshot names it. `requestId` is bounded to
   128 bytes on steering controls (a hard `invalid_argument` past it).
@@ -460,9 +455,9 @@ Common envelope fields:
   was already gone), `invalid_argument` `"that turn does not take
   steering"` (declared not steerable, or the worker refused), and
   `queue_full` when the room's send queue still accepts. The server
-  stored nothing and does not also queue. A malformed payload, a
-  recording, or a room queue that is also full stays an error — no
-  queue action answers those.
+  stored nothing and does not also queue. A malformed payload
+  or a room queue that is also full stays an error — no queue action
+  answers those.
 
 ### `turn.steer_recall` — withdraw a pending steering input
 
@@ -805,10 +800,11 @@ reproduces it.
 
 `plan.usage` — a server-level notice **broadcast to every connected
 socket** when a subject's cached subscription-usage reading changes: after
-a boot or post-turn read, after a manual refresh, or when a read failure
-first makes the reading stale. It carries no `conversationId`, no `seq`,
-and is never journaled; late sockets read the current set with
-`GET /api/usage` instead of replaying frames.
+a boot or post-turn read, once a usage window's reset time has passed,
+after a manual refresh, or when a read failure first makes the reading
+stale. It carries no `conversationId`, no `seq`, and is never journaled;
+late sockets read the current set with `GET /api/usage` instead of
+replaying frames.
 
 ```json
 {
@@ -873,6 +869,31 @@ current phase; `bytesTotal` `0` means the size is not known yet.
 `message` is the installer's own progress text; `error` is set only on
 `failed`.
 
+### Computer install
+
+`computer.install` — a server-level notice **broadcast to every connected
+socket** while an Optimus install runs (`POST /api/computer/install`). It
+carries no `conversationId`, no `seq`, and is never journaled; a tab that
+missed frames reads `GET /api/computer` for the current state. The final
+frame has `phase` `done` or `failed`; `failed` carries `error`.
+
+```json
+{
+  "type": "computer.install",
+  "payload": {
+    "phase": "download",
+    "bytesFetched": 10485760,
+    "bytesTotal": 38797312,
+    "message": "Downloading Optimus 0.5.2"
+  }
+}
+```
+
+`phase` is `download` (byte counts advance), `verify`, `extract`, then
+`done` or `failed`. `bytesFetched`/`bytesTotal` count within `download`;
+`bytesTotal` `0` means the size is not known yet. `message` is the
+installer's own progress text; `error` is set only on `failed`.
+
 ### Stream frames
 
 One turn's frames, in order. Every stream frame carries `conversationId`,
@@ -894,15 +915,18 @@ One turn's frames, in order. Every stream frame carries `conversationId`,
 model produces reasoning: one marker per reasoning stretch, no matter how
 many chunks the provider streams. It is `"retry_wait"` while the harness
 pauses before retrying a transient provider failure (rate limit or upstream
-5xx), and the same `"retry_wait"` while an agent room retries `rate_limited`
-before the first agent update (Agent honesty). It is `"offline"` while a
-provider-unreachable turn waits for this host's network to return; that
-wait does not spend retry attempts. It is `"compacting"` while
-the harness folds history to fit the context window before a model call,
-and `"clock"` when an agent turn's `clock` word changes (payload also
-carries `clock`, and `promptedAt` once the prompt is written). A
-`retry_wait` marker carries `retryAfterMs`, the pause length; the other
-phases carry none of that. Any stream frame that follows ends the wait.
+5xx) that produced no transcript output; once output has streamed, the
+failure ends the turn with that partial rather than discarding it for a
+retry. The same `"retry_wait"` applies while an agent room retries
+`rate_limited` before the first agent update (Agent honesty). It is
+`"offline"` while a provider-unreachable turn waits for this host's
+network to return; that wait does not spend retry attempts. It is
+`"compacting"` while the harness folds history to fit the context window
+before a model call. It is `"slow_down"` while the harness waits the owner's
+`conversation.slow_down` before a model call, and `"clock"` when an agent turn's `clock` word
+changes (payload also carries `clock`, and `promptedAt` once the prompt is written). A
+`retry_wait` or `slow_down` marker carries `retryAfterMs`, the pause length;
+the other phases carry none of that. Any stream frame that follows ends the wait.
 
 ```json
 {
@@ -1233,7 +1257,8 @@ know, which is not part of the reply: `severity` is `info`, `warning`, or
 from an agent's own notices, from its context compaction ("Compacting
 context"), from a session the agent could not restore ("Session
 recovered"), and from an agent that has not yet stopped when the owner's
-message asked it to. Clients show it as a toast; nothing is stored.
+message asked it to. The web client shows a `warning` or `error` as a toast and
+stays quiet on `info`; nothing is stored.
 
 ```json
 {

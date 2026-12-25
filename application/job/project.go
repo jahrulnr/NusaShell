@@ -7,6 +7,7 @@ import (
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
 
 // applyProject points a room that belongs to a project at the project's
@@ -25,8 +26,46 @@ func (d Deps) applyProject(ctx context.Context, conv *aggregate.Conversation) (e
 	if err != nil {
 		return nil, err
 	}
+	if conv.Sandboxed() {
+		// A sandboxed room's file tools and exec must see the same folder
+		// list the sandbox grants (ADR-0019 §8): the project's folders
+		// resolved to real paths, outermost only — the same answer
+		// sandboxFolders gives the turn's rules. The workspace becomes
+		// the outermost folder covering the primary, and the rest ride
+		// as extras.
+		primary, extra = sandboxedProjectFolders(primary, extra)
+	}
 	conv.SetWorkspace(primary)
 	return extra, nil
+}
+
+// sandboxedProjectFolders answers the workspace and extra folders a
+// sandboxed room binds: the project's folders resolved and reduced to
+// the outermost set, with the workspace being the folder that covers
+// the primary. The primary's own spelling may be a dropped nested
+// folder or a link, so the covering folder — never the spelling — is
+// what the room works in.
+func sandboxedProjectFolders(primary string, extra []string) (string, []string) {
+	kept := system.OutermostFolders(append([]string{primary}, extra...))
+	real := system.RealPath(primary)
+	workspace := ""
+	var rest []string
+	for _, folder := range kept {
+		if workspace == "" && system.PathWithin(folder, real) {
+			workspace = folder
+			continue
+		}
+		rest = append(rest, folder)
+	}
+	if workspace == "" {
+		// The primary's real path sits outside every kept folder — its
+		// spelling named a nested link that resolves elsewhere. The room
+		// still works, in the project's first granted folder, rather
+		// than binding a path the rules do not cover.
+		workspace = kept[0]
+		rest = kept[1:]
+	}
+	return workspace, rest
 }
 
 // ProjectInstructions answers the owner's instructions for the room's

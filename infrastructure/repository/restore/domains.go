@@ -384,6 +384,15 @@ func exportedProject(e valueobject.ExportedProject) (aggregate.Project, error) {
 		return aggregate.Project{}, err
 	}
 	p.SetPinned(e.Pinned)
+	if e.MemoryGlobalEnabled != nil {
+		p.SetMemoryGlobalEnabled(*e.MemoryGlobalEnabled)
+	}
+	if e.MemoryProjectEnabled != nil {
+		p.SetMemoryProjectEnabled(*e.MemoryProjectEnabled)
+	}
+	if e.LocalModelsOnly != nil {
+		p.SetLocalModelsOnly(*e.LocalModelsOnly)
+	}
 	p.Restore(e.CreatedAt, e.UpdatedAt)
 	return *p, nil
 }
@@ -424,8 +433,17 @@ func exportedAutomation(e valueobject.ExportedAutomation) (aggregate.Automation,
 	if e.ExpiresAt != nil {
 		expiresAt = *e.ExpiresAt
 	}
-	a.Restore(sched, e.Enabled, nextRunAt, e.ConversationID, e.Events, e.Next, gate, e.Quiet, expiresAt, e.CreatedAt, e.UpdatedAt, e.Version)
+	a.Restore(sched, e.Enabled, nextRunAt, e.ConversationID, e.Events, e.Next, gate, e.Quiet, exportedCheck(e.Check), e.Sandboxed, expiresAt, e.CreatedAt, e.UpdatedAt, e.Version)
 	return *a, nil
+}
+
+// exportedCheck rebuilds a backed-up check definition without validating
+// it — the document was written by a NusaShell that already accepted it.
+func exportedCheck(e *valueobject.ExportedAutomationCheck) aggregate.AutomationCheck {
+	if e == nil {
+		return aggregate.AutomationCheck{}
+	}
+	return aggregate.AutomationCheck{Kind: enum.WatchCheck(e.Kind), Target: e.Target, When: enum.WatchFire(e.When), Pattern: e.Pattern}
 }
 
 func exportedSchedule(e valueobject.ExportedSchedule) (valueobject.Schedule, error) {

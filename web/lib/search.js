@@ -30,6 +30,16 @@ export function normalizeSearchText(text) {
     .trim();
 }
 
+// searchMatches is the one match rule: every whitespace-separated token of
+// the normalized query must appear in the normalized text. An empty query
+// matches everything.
+export function searchMatches(text, query) {
+  const n = normalizeSearchText(text);
+  const tokens = normalizeSearchText(query).split(' ').filter(Boolean);
+  if (tokens.length === 0) return true;
+  return tokens.every((t) => n.includes(t));
+}
+
 export function searchItems(items, query, { text, pinned, recency }) {
   const pinnedFn = pinned || (() => false);
   const recencyFn = recency || (() => 0);
@@ -40,7 +50,7 @@ export function searchItems(items, query, { text, pinned, recency }) {
       const row = { item, index, pinned: !!pinnedFn(item), recency: recencyFn(item) ?? 0, tier: 2 };
       if (tokens.length === 0) return row;
       const norm = normalizedFor(text, item);
-      if (!tokens.every((token) => norm.includes(token))) return null;
+      if (!searchMatches(norm, normalizedQuery)) return null;
       row.tier = norm === normalizedQuery ? 0 : norm.startsWith(normalizedQuery) ? 1 : 2;
       return row;
     })

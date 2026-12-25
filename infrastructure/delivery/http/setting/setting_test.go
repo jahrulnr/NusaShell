@@ -280,6 +280,188 @@ func TestMusicRoleLeaves(t *testing.T) {
 	}
 }
 
+// models.worker is the ephemeral worker role: provider, model, and effort
+// are writable leaves like the other roles', while agent and fusion stay
+// out of the projection and out of the whitelist — a worker runs on a
+// provider runtime only.
+func TestWorkerRoleLeaves(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	app := appsetting.New(repoconfig.NewLocal(), path)
+	r := router(Deps{Reads: app, Writes: app})
+
+	get := func() map[string]any {
+		t.Helper()
+		rec := do(r, "GET", "/api/settings")
+		if rec.Code != 200 {
+			t.Fatalf("GET /api/settings = %d: %s", rec.Code, rec.Body.String())
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc
+	}
+	patch := func(body string) *httptest.ResponseRecorder {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("PATCH", "/api/settings", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Readable before anything is set: the empty role the page shows, with
+	// no agent or fusion keys — those are not projected leaves.
+	doc := get()
+	worker, _ := doc["models"].(map[string]any)["worker"].(map[string]any)
+	if worker["provider"] != "" || worker["model"] != "" {
+		t.Fatalf("GET models.worker = %v, want the empty role", worker)
+	}
+	if _, ok := worker["agent"]; ok {
+		t.Fatalf("GET models.worker.agent crossed the boundary: %v", worker)
+	}
+	if _, ok := worker["fusion"]; ok {
+		t.Fatalf("GET models.worker.fusion crossed the boundary: %v", worker)
+	}
+
+	// Writable in one atomic PATCH, effort included.
+	rec := patch(`{"values":{"models.worker.provider":"openrouter","models.worker.model":"google/gemini-2.5-flash","models.worker.effort":"low"}}`)
+	if rec.Code != 200 {
+		t.Fatalf("PATCH = %d: %s", rec.Code, rec.Body.String())
+	}
+	doc = get()
+	worker, _ = doc["models"].(map[string]any)["worker"].(map[string]any)
+	if worker["provider"] != "openrouter" || worker["model"] != "google/gemini-2.5-flash" || worker["effort"] != "low" {
+		t.Fatalf("doc after PATCH: models.worker = %v", worker)
+	}
+
+	// Agent and fusion are not writable leaves for this role.
+	for _, body := range []string{
+		`{"values":{"models.worker.agent":"claude"}}`,
+		`{"values":{"models.worker.fusion":"pair"}}`,
+	} {
+		if rec := patch(body); rec.Code != 400 {
+			t.Fatalf("%s: want 400, got %d", body, rec.Code)
+		}
+	}
+}
+
+// skills.review.model and skills.builder.model are the skill pass's model
+// picks (#368): provider, model, and an agent leaf that exists only so the
+// page can clear an agent the CLI set — no agent can serve these jobs, so
+// agent+provider together still fails validation. skills.review.cadence is
+// the pass's tool-call count, 0 or more.
+func TestSkillRoleLeaves(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	app := appsetting.New(repoconfig.NewLocal(), path)
+	r := router(Deps{Reads: app, Writes: app})
+
+	get := func() map[string]any {
+		t.Helper()
+		rec := do(r, "GET", "/api/settings")
+		if rec.Code != 200 {
+			t.Fatalf("GET /api/settings = %d: %s", rec.Code, rec.Body.String())
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc
+	}
+	patch := func(body string) *httptest.ResponseRecorder {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("PATCH", "/api/settings", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(rec, req)
+		return rec
+	}
+	skillModel := func(doc map[string]any, section, role string) map[string]any {
+		t.Helper()
+		return doc["skills"].(map[string]any)[section].(map[string]any)["model"].(map[string]any)
+	}
+
+	// Readable before anything is set: both sections project with their
+	// empty leaves and the default cadence, and no fusion or effort keys.
+	doc := get()
+	for _, section := range []string{"review", "builder"} {
+		model := skillModel(doc, section, "model")
+		if model["agent"] != "" || model["provider"] != "" || model["model"] != "" {
+			t.Fatalf("GET skills.%s.model = %v, want the empty role", section, model)
+		}
+		if _, ok := model["fusion"]; ok {
+			t.Fatalf("GET skills.%s.model.fusion crossed the boundary: %v", section, model)
+		}
+		if _, ok := model["effort"]; ok {
+			t.Fatalf("GET skills.%s.model.effort crossed the boundary: %v", section, model)
+		}
+	}
+	if got := doc["skills"].(map[string]any)["review"].(map[string]any)["cadence"]; got != float64(15) {
+		t.Fatalf("GET skills.review.cadence = %v, want the default 15", got)
+	}
+
+	// Writable in one atomic PATCH for both roles at once.
+	rec := patch(`{"values":{"skills.review.model.provider":"openrouter","skills.review.model.model":"qwen/qwen3-coder","skills.builder.model.provider":"openrouter","skills.builder.model.model":"deepseek/deepseek-v3.2"}}`)
+	if rec.Code != 200 {
+		t.Fatalf("PATCH = %d: %s", rec.Code, rec.Body.String())
+	}
+	doc = get()
+	if m := skillModel(doc, "review", "model"); m["provider"] != "openrouter" || m["model"] != "qwen/qwen3-coder" {
+		t.Fatalf("doc after PATCH: skills.review.model = %v", m)
+	}
+	if m := skillModel(doc, "builder", "model"); m["provider"] != "openrouter" || m["model"] != "deepseek/deepseek-v3.2" {
+		t.Fatalf("doc after PATCH: skills.builder.model = %v", m)
+	}
+
+	// The agent leaf is writable so the page can clear a CLI-set agent —
+	// and an agent alone is a valid (if unusable) stored role. It lands in
+	// the same atomic write that clears the provider pair, the way the
+	// page's pick does.
+	if rec := patch(`{"values":{"skills.review.model.agent":"claude","skills.review.model.provider":"","skills.review.model.model":""}}`); rec.Code != 200 {
+		t.Fatalf("PATCH agent = %d: %s", rec.Code, rec.Body.String())
+	}
+	if m := skillModel(get(), "review", "model"); m["agent"] != "claude" || m["provider"] != "" || m["model"] != "" {
+		t.Fatalf("doc after agent PATCH: skills.review.model = %v", m)
+	}
+	// Clearing it writes the empty string back.
+	if rec := patch(`{"values":{"skills.review.model.agent":""}}`); rec.Code != 200 {
+		t.Fatalf("PATCH clear = %d: %s", rec.Code, rec.Body.String())
+	}
+	if m := skillModel(get(), "review", "model"); m["agent"] != "" || m["provider"] != "" || m["model"] != "" {
+		t.Fatalf("doc after clear PATCH: skills.review.model = %v", m)
+	}
+	// The builder role clears the same way.
+	if rec := patch(`{"values":{"skills.builder.model.provider":"","skills.builder.model.model":""}}`); rec.Code != 200 {
+		t.Fatalf("PATCH builder clear = %d: %s", rec.Code, rec.Body.String())
+	}
+	if m := skillModel(get(), "builder", "model"); m["provider"] != "" || m["model"] != "" {
+		t.Fatalf("doc after builder clear PATCH: skills.builder.model = %v", m)
+	}
+
+	// The cadence takes a positive count and an explicit 0 (off); a
+	// negative is refused naming the leaf and writes nothing.
+	for _, v := range []string{"30", "0"} {
+		if rec := patch(`{"values":{"skills.review.cadence":` + v + `}}`); rec.Code != 200 {
+			t.Fatalf("PATCH cadence %s = %d: %s", v, rec.Code, rec.Body.String())
+		}
+	}
+	if got := get()["skills"].(map[string]any)["review"].(map[string]any)["cadence"]; got != float64(0) {
+		t.Fatalf("GET skills.review.cadence = %v, want the stored 0", got)
+	}
+	rec = patch(`{"values":{"skills.review.cadence":-1}}`)
+	if rec.Code != 400 {
+		t.Fatalf("PATCH cadence -1 = %d: %s", rec.Code, rec.Body.String())
+	}
+	if detail := problemDetail(t, rec); !strings.Contains(detail, "skills.review.cadence") {
+		t.Fatalf("detail = %q, want the leaf named", detail)
+	}
+	if got := get()["skills"].(map[string]any)["review"].(map[string]any)["cadence"]; got != float64(0) {
+		t.Fatalf("a refused cadence rewrote the file: %v", got)
+	}
+}
+
 // A wrong-typed leaf must say which leaf and which type in the wire's detail:
 // the public message travels, the cause does not.
 func TestPatchNamesTheLeafAndItsType(t *testing.T) {
@@ -495,53 +677,6 @@ func TestAutoContinueLeafRoundTrips(t *testing.T) {
 	rec = doBody(t, r, "PATCH", "/api/settings", `{"values":{"conversation.auto_continue":"yes"}}`)
 	if rec.Code != 400 {
 		t.Fatalf("string for a boolean leaf = %d, want 400", rec.Code)
-	}
-}
-
-// The auto-continue window is a duration leaf beside the switch: readable
-// with its 5m default, writable as a duration string, raised to the
-// one-minute floor when shorter, and refused when it is not a duration.
-func TestAutoContinueWindowLeafRoundTrips(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.json")
-	app := appsetting.New(repoconfig.NewLocal(), path)
-	r := router(Deps{Reads: app, Writes: app})
-
-	conv := func() map[string]any {
-		t.Helper()
-		rec := do(r, "GET", "/api/settings")
-		if rec.Code != 200 {
-			t.Fatalf("GET = %d: %s", rec.Code, rec.Body.String())
-		}
-		var doc map[string]any
-		if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
-			t.Fatal(err)
-		}
-		section, _ := doc["conversation"].(map[string]any)
-		return section
-	}
-	if got := conv()["auto_continue_window"]; got != "5m0s" {
-		t.Fatalf("GET conversation.auto_continue_window = %v, want the 5m0s default", got)
-	}
-
-	rec := doBody(t, r, "PATCH", "/api/settings", `{"values":{"conversation.auto_continue_window":"30m"}}`)
-	if rec.Code != 200 {
-		t.Fatalf("PATCH = %d: %s", rec.Code, rec.Body.String())
-	}
-	if got := conv()["auto_continue_window"]; got != "30m0s" {
-		t.Fatalf("auto_continue_window after PATCH = %v, want 30m0s", got)
-	}
-
-	rec = doBody(t, r, "PATCH", "/api/settings", `{"values":{"conversation.auto_continue_window":"10s"}}`)
-	if rec.Code != 200 {
-		t.Fatalf("PATCH 10s = %d: %s", rec.Code, rec.Body.String())
-	}
-	if got := conv()["auto_continue_window"]; got != "1m0s" {
-		t.Fatalf("a 10s window must read back at the 1m floor, got %v", got)
-	}
-
-	rec = doBody(t, r, "PATCH", "/api/settings", `{"values":{"conversation.auto_continue_window":"soon"}}`)
-	if rec.Code != 400 {
-		t.Fatalf("non-duration window = %d, want 400", rec.Code)
 	}
 }
 
@@ -792,5 +927,115 @@ func TestPatchServerWriteOwnerPasswordGuard(t *testing.T) {
 	}
 	if got := string(doc["server"]["bind"]); got != `"0.0.0.0"` {
 		t.Fatalf("bind after the password = %s, want the written value", got)
+	}
+}
+
+// The computer-use leaves ride the same settings document: the master
+// switch, the pace (normalized to natural|fast on write), and the
+// overlay flag.
+func TestComputerLeavesRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	app := appsetting.New(repoconfig.NewLocal(), path)
+	r := router(Deps{Reads: app, Writes: app})
+
+	get := func() map[string]any {
+		t.Helper()
+		rec := do(r, "GET", "/api/settings")
+		if rec.Code != 200 {
+			t.Fatalf("GET /api/settings = %d: %s", rec.Code, rec.Body.String())
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc
+	}
+	patch := func(body string) *httptest.ResponseRecorder {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("PATCH", "/api/settings", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(rec, req)
+		return rec
+	}
+
+	doc := get()
+	computer, _ := doc["computer"].(map[string]any)
+	if computer["enabled"] != false || computer["pace"] != "natural" || computer["overlay"] != true {
+		t.Fatalf("GET computer = %v, want the defaults", computer)
+	}
+	if rec := patch(`{"values":{"computer.enabled":true,"computer.pace":"fast","computer.overlay":false}}`); rec.Code != 200 {
+		t.Fatalf("PATCH computer = %d: %s", rec.Code, rec.Body.String())
+	}
+	doc = get()
+	computer, _ = doc["computer"].(map[string]any)
+	if computer["enabled"] != true || computer["pace"] != "fast" || computer["overlay"] != false {
+		t.Fatalf("doc after PATCH: computer = %v", computer)
+	}
+	// An unknown pace normalizes back to natural on write.
+	if rec := patch(`{"values":{"computer.pace":"zzz"}}`); rec.Code != 200 {
+		t.Fatalf("PATCH pace zzz = %d: %s", rec.Code, rec.Body.String())
+	}
+	doc = get()
+	computer, _ = doc["computer"].(map[string]any)
+	if computer["pace"] != "natural" {
+		t.Fatalf("pace after zzz = %v, want natural", computer["pace"])
+	}
+}
+
+// The boss.watch_* leaves are the Watching section's source switches:
+// readable with their on defaults and writable like the other boss leaves,
+// with the config's on/off vocabulary enforced on write.
+func TestBossWatchLeavesRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	app := appsetting.New(repoconfig.NewLocal(), path)
+	r := router(Deps{Reads: app, Writes: app})
+
+	boss := func() map[string]any {
+		t.Helper()
+		rec := do(r, "GET", "/api/settings")
+		if rec.Code != 200 {
+			t.Fatalf("GET = %d: %s", rec.Code, rec.Body.String())
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+			t.Fatal(err)
+		}
+		section, _ := doc["boss"].(map[string]any)
+		return section
+	}
+	if got := boss()["watch_exit"]; got != "on" {
+		t.Fatalf("GET boss.watch_exit = %v, want the on default", got)
+	}
+	if got := boss()["watch_turns"]; got != "on" {
+		t.Fatalf("GET boss.watch_turns = %v, want the on default", got)
+	}
+	if got := boss()["watch_disk"]; got != "on" {
+		t.Fatalf("GET boss.watch_disk = %v, want the on default", got)
+	}
+	if got := boss()["watch_crashes"]; got != "on" {
+		t.Fatalf("GET boss.watch_crashes = %v, want the on default", got)
+	}
+	if rec := doBody(t, r, "PATCH", "/api/settings", `{"values":{"boss.watch_exit":"off","boss.watch_turns":"off","boss.watch_disk":"off","boss.watch_crashes":"off"}}`); rec.Code != 200 {
+		t.Fatalf("PATCH = %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := boss()["watch_exit"]; got != "off" {
+		t.Fatalf("boss.watch_exit after PATCH = %v", got)
+	}
+	if got := boss()["watch_turns"]; got != "off" {
+		t.Fatalf("boss.watch_turns after PATCH = %v", got)
+	}
+	if got := boss()["watch_disk"]; got != "off" {
+		t.Fatalf("boss.watch_disk after PATCH = %v", got)
+	}
+	if got := boss()["watch_crashes"]; got != "off" {
+		t.Fatalf("boss.watch_crashes after PATCH = %v", got)
+	}
+	if rec := doBody(t, r, "PATCH", "/api/settings", `{"values":{"boss.watch_turns":"maybe"}}`); rec.Code != 400 {
+		t.Fatalf("PATCH watch_turns=maybe = %d, want 400", rec.Code)
+	}
+	if got := boss()["watch_turns"]; got != "off" {
+		t.Fatalf("a refused write changed watch_turns: %v", got)
 	}
 }

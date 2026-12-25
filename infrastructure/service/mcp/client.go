@@ -34,6 +34,11 @@ type Client struct {
 	// metadata is ours to trust. An external server's _meta is dropped on
 	// every Call — it could name a file it never wrote.
 	local bool
+
+	// callers, on an in-process client, hands each request's context to
+	// the server so the call reads its own caller's values. Nil for an
+	// external server.
+	callers *callers
 }
 
 // Connect runs the initialize handshake over conn. conn is closed when the
@@ -111,6 +116,10 @@ func (c *Client) request(ctx context.Context, method string, params any, out any
 	ch := make(chan message, 1)
 	c.pending[string(id)] = ch
 	c.mu.Unlock()
+	if c.callers != nil {
+		c.callers.put(string(id), ctx)
+		defer c.callers.drop(string(id))
+	}
 	drop := func() {
 		c.mu.Lock()
 		delete(c.pending, string(id))

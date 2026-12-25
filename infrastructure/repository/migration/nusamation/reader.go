@@ -294,9 +294,6 @@ func scanSelected(ctx context.Context, db *sql.DB, tables map[string]bool, versi
 			return fail("SOURCE_SCHEMA_UNSUPPORTED", "selected source rows cannot be read safely. No target data was changed.")
 		}
 	}
-	if selected[domain.SurfaceBrowserRecordings] {
-		// Inventory already counted recording directories and their files.
-	}
 	if selected[domain.SurfaceWhatsAppDevice] {
 		path := filepath.Join(snapshot.Root, "whatsapp.db")
 		if info, err := os.Lstat(path); err == nil {
@@ -496,8 +493,6 @@ func sourceKind(surface domain.SurfaceID) string {
 		return "channel-message"
 	case domain.SurfaceBrowserHistory:
 		return "browser-history"
-	case domain.SurfaceBrowserRecordings:
-		return "browser-recording"
 	case domain.SurfaceWhatsAppDevice:
 		return "whatsapp-device"
 	default:

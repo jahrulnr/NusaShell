@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 )
 
 func refreshInput() valueobject.OAuthToken {
@@ -27,6 +28,7 @@ func refreshInput() valueobject.OAuthToken {
 
 func TestRefreshSendsExactBodyAndReplacesFields(t *testing.T) {
 	var gotBody map[string]string
+	var gotUA string
 	var hits atomic.Int32
 	exp := time.Now().Add(90 * time.Minute).Unix()
 	newAccess := testJWT(t, map[string]any{"exp": float64(exp)})
@@ -34,6 +36,7 @@ func TestRefreshSendsExactBodyAndReplacesFields(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
+		gotUA = r.Header.Get("User-Agent")
 		raw, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(raw, &gotBody)
 		w.Header().Set("Content-Type", "application/json")
@@ -70,6 +73,9 @@ func TestRefreshSendsExactBodyAndReplacesFields(t *testing.T) {
 	}
 	if out.ClientID != "oaiapp_test123" {
 		t.Fatalf("ClientID = %q", out.ClientID)
+	}
+	if gotUA != wire.UserAgent() {
+		t.Fatalf("User-Agent = %q, want %q", gotUA, wire.UserAgent())
 	}
 }
 

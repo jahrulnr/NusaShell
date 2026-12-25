@@ -104,7 +104,7 @@ func TestContactRoutes(t *testing.T) {
 		t.Fatalf("delete group = %d", code)
 	}
 
-	if code, body := do(t, r, http.MethodGet, "/api/contact-rules/telegram", ""); code != 200 || body["unknownSender"] != "refuse" || body["intake"] != "queue" {
+	if code, body := do(t, r, http.MethodGet, "/api/contact-rules/telegram", ""); code != 200 || body["unknownSender"] != "refuse" || body["intake"] != "queue" || body["replies"] != "final" {
 		t.Fatalf("default rule = %d %v", code, body)
 	}
 	if code, body := do(t, r, http.MethodPut, "/api/contact-rules/telegram", `{"unknownSender":"ask"}`); code != 200 || body["unknownSender"] != "ask" || body["intake"] != "queue" {
@@ -132,7 +132,15 @@ func TestContactRoutes(t *testing.T) {
 	if code, body := do(t, r, http.MethodGet, "/api/contact-rules/whatsapp", ""); code != 200 || body["intake"] != "steer" {
 		t.Fatalf("whatsapp rules = %d %v", code, body)
 	}
-	for _, bad := range []string{`{}`, `{"intake":"fast"}`, `{"unknownSender":"refuse","intake":""}`} {
+	// The replies rule (ADR-0015 §9) rides the same resource: one field
+	// alone, and the stored rules beside it stay put.
+	if code, body := do(t, r, http.MethodPut, "/api/contact-rules/telegram", `{"replies":"progress"}`); code != 200 || body["replies"] != "progress" || body["intake"] != "steer" || body["unknownSender"] != "guest" {
+		t.Fatalf("replies only = %d %v", code, body)
+	}
+	if code, body := do(t, r, http.MethodGet, "/api/contact-rules/telegram", ""); code != 200 || body["replies"] != "progress" || body["intake"] != "steer" || body["unknownSender"] != "guest" {
+		t.Fatalf("stored replies = %d %v", code, body)
+	}
+	for _, bad := range []string{`{}`, `{"intake":"fast"}`, `{"unknownSender":"refuse","intake":""}`, `{"replies":"fast"}`, `{"replies":""}`} {
 		if code, _ := do(t, r, http.MethodPut, "/api/contact-rules/telegram", bad); code != 400 {
 			t.Fatalf("%s = %d, want 400", bad, code)
 		}
@@ -344,7 +352,7 @@ func TestGuardDecisionsRoute(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	Register(r.Group("/api"), appcontact.New(repo, repo, nil))
-	guard := appguard.New(repoguard.New(db), guardProviders{}, guardDecide{}, nil, testCredentials{}, func() (string, string) { return "or", "fast" }, nil)
+	guard := appguard.New(repoguard.New(db), guardProviders{}, guardDecide{}, nil, testCredentials{}, nil, func() (string, string) { return "or", "fast" }, nil)
 	RegisterGuard(r.Group("/api"), guard)
 
 	d := guard.Check(t.Context(), valueobject.GuardQuery{
@@ -390,7 +398,7 @@ func TestGuardDecisionsFilters(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	repo := repoguard.New(db)
-	guard := appguard.New(repo, guardProviders{}, guardDecide{}, nil, testCredentials{}, func() (string, string) { return "or", "fast" }, nil)
+	guard := appguard.New(repo, guardProviders{}, guardDecide{}, nil, testCredentials{}, nil, func() (string, string) { return "or", "fast" }, nil)
 	RegisterGuard(r.Group("/api"), guard)
 
 	// One fresh deny at each checkpoint, one fresh allow, and one row from
@@ -404,7 +412,7 @@ func TestGuardDecisionsFilters(t *testing.T) {
 			t.Fatalf("deny check %s = %+v", checkpoint, d)
 		}
 	}
-	allow := appguard.New(repo, guardProviders{}, guardDecide{choice: "allow"}, nil, testCredentials{}, func() (string, string) { return "or", "fast" }, nil)
+	allow := appguard.New(repo, guardProviders{}, guardDecide{choice: "allow"}, nil, testCredentials{}, nil, func() (string, string) { return "or", "fast" }, nil)
 	if d := allow.Check(t.Context(), valueobject.GuardQuery{
 		Checkpoint: enum.GuardReply, ConversationID: "c_2", Channel: "telegram",
 		ContactID: "contact_1", ContactName: "Ana", Policy: "trusted", Subject: "fine",
@@ -492,7 +500,7 @@ func TestGuardDecisionsChangeRows(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	repo := repoguard.New(db)
-	guard := appguard.New(repo, guardProviders{}, guardDecide{}, nil, testCredentials{}, func() (string, string) { return "", "" }, nil)
+	guard := appguard.New(repo, guardProviders{}, guardDecide{}, nil, testCredentials{}, nil, func() (string, string) { return "", "" }, nil)
 	RegisterGuard(r.Group("/api"), guard)
 
 	chg, ok := valueobject.NewGuardChange("guard_chg", time.Now(), enum.GuardScopeContact, "contact_1",

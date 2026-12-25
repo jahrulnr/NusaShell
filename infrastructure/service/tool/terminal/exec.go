@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -177,9 +178,9 @@ func (tool *ExecTool) Execute(ctx context.Context, call entity.ToolCall, emit se
 	case exit.Signal != "":
 		status = exit.Signal
 		if exit.KilledByMemoryLimit {
-			// The scope's oom counters — not the bare signal — confirm the
-			// kernel OOM killer ended this run inside its memory budget.
-			status = "killed by memory limit"
+			// The slice's oom counters — not the bare signal — confirm the
+			// kernel OOM killer ended this run under the shared memory cap.
+			status = "killed: out of memory"
 		}
 	case exit.Err != nil:
 		status = fmt.Sprintf("%v", exit.Err)
@@ -210,6 +211,20 @@ func (tool *ExecTool) Execute(ctx context.Context, call entity.ToolCall, emit se
 	if elapsed >= longRunHintAfter && !(exit.Code == 0 && !clean) {
 		longRun = longRunHint(elapsed) + "\n"
 	}
+	// A sandboxed run's permission failure gets its reason spelled out:
+	// the model cannot tell a Landlock or AppContainer denial from a
+	// plain file error, so the line names the boundary it hit (ADR-0019
+	// §8). It sits above the status line like the long-run hint.
+	sandboxNote := ""
+	if _, sandboxed := service.SandboxFrom(ctx); sandboxed && exit.Code > 0 && sandboxPermissionDenied(head+tail) {
+		sandboxNote = "This run is sandboxed: commands can read and write only the project's folders, and cannot reach local addresses."
+		if runtime.GOOS == "windows" {
+			// AppContainer refuses cmd's own dir/del and its full-path
+			// type/cd (ADR-0019 §3); programs opening real paths work.
+			sandboxNote += " On Windows, cmd's own dir and del always fail here, and type and cd fail with a full path; use relative paths, another program, or the file tools."
+		}
+		sandboxNote += "\n"
+	}
 	// A process this tool stopped on purpose says who stopped it and how long
 	// it ran first: a bare "(signal: killed)" cannot tell the owner's Stop
 	// from an agent's own cancel or a server restart, and a timeout that reads
@@ -226,7 +241,7 @@ func (tool *ExecTool) Execute(ctx context.Context, call entity.ToolCall, emit se
 			}
 		}
 	}
-	suffix := longRun + line
+	suffix := longRun + sandboxNote + line
 	if total > 0 && lastByte != '\n' {
 		suffix = "\n" + suffix
 	}
@@ -358,4 +373,15 @@ func (s *outputSink) Write(p []byte) (int, error) {
 		s.emit(string(p))
 	}
 	return len(p), nil
+}
+
+// sandboxPermissionDenied reports whether captured output carries a
+// confinement denial — the errno texts Landlock and AppContainer surface
+// for a refused open, connect, or execute.
+func sandboxPermissionDenied(out string) bool {
+	return strings.Contains(out, "Permission denied") ||
+		strings.Contains(out, "Access is denied") ||
+		strings.Contains(out, "Operation not permitted") ||
+		strings.Contains(out, "EACCES") ||
+		strings.Contains(out, "EPERM")
 }

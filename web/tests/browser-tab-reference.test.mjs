@@ -72,7 +72,6 @@ async function mountPanel(r, tabs) {
 
 // tabButton is the strip's tab control for an id; its parent div is the row.
 const tabButton = (host, id) => host.querySelector('[id="browser-tab-' + id + '"]');
-const refButtons = (host) => [...host.querySelectorAll('button')].filter((b) => b.getAttribute('aria-label') === 'Reference in message');
 
 beforeEach(() => {
   calls.length = 0;
@@ -136,17 +135,13 @@ test('a tab with a server id drags as browser_tab through the shared wrapper', a
   } finally { done(); }
 });
 
-test('the synthesized id-less tab is never draggable and offers no reference action', async () => {
-  const r = room('c_tabless');
-  const { host, done } = await mountPanel(r, []);
+test('a single tab is listed and referenced like any other', async () => {
+  const { host, done } = await mountPanel(room('c_tabsingle'), [TABS[0]]);
   try {
-    const tab = host.querySelector('[role="tab"]');
-    assert.ok(tab, 'the single page still shows as a tab');
-    const box = tab.parentElement;
-    assert.notEqual(box.getAttribute('draggable'), 'true', 'no drag without a server id');
-    assert.equal(box.getAttribute('data-reference-kind'), null, 'no reference wrapper without a server id');
-    assert.equal(box.querySelector('button[aria-label="Tab actions"]'), null, 'no reference menu without a server id');
-    assert.equal(refButtons(host).length, 0);
+    assert.equal(host.querySelectorAll('[role="tab"]').length, 1);
+    const box = tabButton(host, 't1').parentElement;
+    assert.equal(box.getAttribute('data-reference-kind'), 'browser_tab');
+    assert.equal(box.getAttribute('draggable'), 'true');
   } finally { done(); }
 });
 
@@ -250,4 +245,15 @@ test('a sent browser_tab chip shows its label and hovers its URL; no URL, no too
 
 test('KIND_LABEL names the kind "Browser tab"', () => {
   assert.equal(KIND_LABEL.browser_tab, 'Browser tab');
+});
+
+test('a tab shows its site icon from the server, and a globe without one or when the image breaks', async () => {
+  const { host, done } = await mountPanel(room('c_tabicon'), [{ ...TABS[0], icon: 'abc' }, TABS[1]]);
+  try {
+    const img = (id) => tabButton(host, id).parentElement.querySelector('img');
+    assert.equal(img('t1').getAttribute('src'), '/api/conversations/c1/browser/tabs/t1/icon/abc');
+    assert.equal(img('t2'), null);
+    img('t1').dispatchEvent(new Ev('Error'));
+    await until('the globe', () => !img('t1'));
+  } finally { done(); }
 });

@@ -43,6 +43,7 @@ type WebSearchConfig struct {
 	Pixabay WebSearchSource `json:"pixabay"`
 	Pexels  WebSearchSource `json:"pexels"`
 	YouTube WebSearchSource `json:"youtube"`
+	Google  WebSearchSource `json:"google"`
 	GitHub  WebSearchGitHub `json:"github"`
 }
 
@@ -93,7 +94,7 @@ func (c *WebSearchConfig) Normalize() {
 		c.Serper.Enabled = webSearchKeyedDefault
 	}
 	if c.Tavily.Enabled == "" {
-		c.Tavily.Enabled = webSearchKeyedDefault
+		c.Tavily.Enabled = "auto"
 	}
 	if c.Pixabay.Enabled == "" {
 		c.Pixabay.Enabled = webSearchKeyedDefault
@@ -104,6 +105,9 @@ func (c *WebSearchConfig) Normalize() {
 	if c.YouTube.Enabled == "" {
 		c.YouTube.Enabled = webSearchKeyedDefault
 	}
+	if c.Google.Enabled == "" {
+		c.Google.Enabled = webSearchKeyedDefault
+	}
 	c.Provider = strings.TrimSpace(c.Provider)
 	c.Model = strings.TrimSpace(c.Model)
 	c.Agent = strings.TrimSpace(c.Agent)
@@ -113,15 +117,20 @@ func (c *WebSearchConfig) Normalize() {
 func (c WebSearchConfig) validate() error {
 	onOff := map[string]string{
 		"websearch.enabled": c.Enabled, "websearch.brave.enabled": c.Brave.Enabled,
-		"websearch.serper.enabled": c.Serper.Enabled, "websearch.tavily.enabled": c.Tavily.Enabled,
+		"websearch.serper.enabled":  c.Serper.Enabled,
 		"websearch.pixabay.enabled": c.Pixabay.Enabled, "websearch.pexels.enabled": c.Pexels.Enabled,
-		"websearch.youtube.enabled": c.YouTube.Enabled,
-		"websearch.github.enabled":  c.GitHub.Enabled, "websearch.github.search_issues": c.GitHub.SearchIssues,
+		"websearch.youtube.enabled": c.YouTube.Enabled, "websearch.google.enabled": c.Google.Enabled,
+		"websearch.github.enabled": c.GitHub.Enabled, "websearch.github.search_issues": c.GitHub.SearchIssues,
 	}
 	for key, v := range onOff {
 		if v != "on" && v != "off" {
 			return fmt.Errorf("%s must be on or off, got %q", key, v)
 		}
+	}
+	switch c.Tavily.Enabled {
+	case "auto", "on", "off":
+	default:
+		return fmt.Errorf("websearch.tavily.enabled must be auto, on, or off, got %q", c.Tavily.Enabled)
 	}
 	switch c.Backend {
 	case "auto", "searchwire":
@@ -165,7 +174,7 @@ func (c WebSearchConfig) validate() error {
 		"websearch.brave.key_ref": c.Brave.KeyRef, "websearch.serper.key_ref": c.Serper.KeyRef,
 		"websearch.tavily.key_ref": c.Tavily.KeyRef, "websearch.github.token_ref": c.GitHub.TokenRef,
 		"websearch.pixabay.key_ref": c.Pixabay.KeyRef, "websearch.pexels.key_ref": c.Pexels.KeyRef,
-		"websearch.youtube.key_ref": c.YouTube.KeyRef,
+		"websearch.youtube.key_ref": c.YouTube.KeyRef, "websearch.google.key_ref": c.Google.KeyRef,
 	}
 	for key, ref := range refs {
 		if ref != "" && !strings.HasPrefix(ref, webSearchRefEnvPrefix) && !strings.HasPrefix(ref, webSearchRefVaultPrefix) {

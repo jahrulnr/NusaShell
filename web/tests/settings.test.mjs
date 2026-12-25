@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { html, render } from '/vendor/preact/htm-preact.mjs';
 import { dismissToast, state } from '../lib/store.js';
 import { errorText } from '../lib/api.js';
-import { readingConsent, roleLeaves, rolePatch, setReadingConsent, setRoleEffort } from '../lib/settings.js';
+import { fallbackHint, readingConsent, roleLeaves, rolePatch, setReadingConsent, setRoleEffort } from '../lib/settings.js';
 import { Models, ROLES, rolePicker } from '../components/models.js';
 
 installDOM();
@@ -222,6 +222,75 @@ test('the threads picker offers fusions, and only the threads role', () => {
   // and a catalog that never read offers nothing at all
   assert.ok(!rolePicker(role('threads'), [], [], null, { status: 'error', items: [], error: 'boom' })
     .some((o) => o.label === 'Fusions'), 'a failed first read invents no fusion options');
+});
+
+// ---------- the skill roles (#368) ----------
+
+// The skill review pass and the skill builder room keep their model picks
+// under skills.*, not models.* — rolePath is what lets one picker write both
+// shapes. clearsAgent keeps the agent leaf in every pick so a CLI-set agent
+// is cleared by the next choice, the empty "Same as …" one included.
+test('the skill roles write their skills.* leaves and clear the agent on every pick', () => {
+  const review = role('skill-review');
+  const builder = role('skill-builder');
+  assert.equal(review.path, 'skills.review.model');
+  assert.equal(builder.path, 'skills.builder.model');
+  assert.equal(review.clearsAgent, true);
+  assert.equal(builder.clearsAgent, true);
+  assert.deepEqual(roleLeaves(review),
+    ['skills.review.model.provider', 'skills.review.model.model', 'skills.review.model.agent']);
+  assert.deepEqual(roleLeaves(builder),
+    ['skills.builder.model.provider', 'skills.builder.model.model', 'skills.builder.model.agent']);
+  assert.deepEqual(rolePatch(review, { agent: '', provider: 'or', model: 'm1', fusion: '' }), {
+    'skills.review.model.provider': 'or',
+    'skills.review.model.model': 'm1',
+    'skills.review.model.agent': '',
+  });
+  assert.deepEqual(rolePatch(builder, { agent: '', provider: '', model: '', fusion: '' }), {
+    'skills.builder.model.provider': '',
+    'skills.builder.model.model': '',
+    'skills.builder.model.agent': '',
+  });
+  // No effort or fusion leaf exists for them, so neither select writes one.
+  assert.equal(setRoleEffort(review, 'high'), null, 'the skill roles take no effort');
+  assert.equal(rolePatch(review, { agent: '', provider: 'or', model: 'm1' })['skills.review.model.effort'], undefined);
+});
+
+// fallbackHint answers what a fallback role really runs on. warn marks the
+// states that cannot run; the "now using" answer stays faint. Order matters:
+// the role's own agent beats its own model, and the fallback's agent beats
+// its model.
+test('fallbackHint names the model a fallback role runs on, or why none can', () => {
+  const review = role('skill-review');
+  const builder = role('skill-builder');
+
+  // a role with no fallback never hints
+  assert.equal(fallbackHint(role('utility'), {}), null);
+
+  // (a) the role's own agent is stored but cannot serve it
+  assert.deepEqual(fallbackHint(review, { skills: { review: { model: { agent: 'claude' } } } }),
+    { warn: true, text: 'An agent cannot run this. Pick a model, or choose “Same as Utility” to clear it.' });
+  assert.deepEqual(fallbackHint(builder, { skills: { builder: { model: { agent: 'claude' } } } }),
+    { warn: true, text: 'An agent cannot run this. Pick a model, or choose “Same as Chat channels” to clear it.' });
+
+  // (b) the role's own provider+model answers for itself — nothing to say
+  assert.equal(fallbackHint(review, { skills: { review: { model: { provider: 'or', model: 'm1' } } } }), null);
+
+  // (c) the fallback is an agent — it cannot serve the skills jobs either
+  assert.deepEqual(fallbackHint(review, { models: { utility: { agent: 'claude' } } }),
+    { warn: true, text: 'Utility is an agent, which cannot run this. Pick a model here.' });
+
+  // (d) the fallback's provider model is what runs — the quiet answer
+  assert.deepEqual(fallbackHint(review, { models: { utility: { provider: 'or', model: 'm1' } } }),
+    { warn: false, text: 'Now using or / m1, from Utility.' });
+  assert.deepEqual(fallbackHint(builder, { models: { chat: { provider: 'or', model: 'm2' } } }),
+    { warn: false, text: 'Now using or / m2, from Chat channels.' });
+
+  // (e) the fallback has no model either — name what stops
+  assert.deepEqual(fallbackHint(review, {}),
+    { warn: true, text: 'Utility has no model, so skill review does not run. Pick a model here or for Utility.' });
+  assert.deepEqual(fallbackHint(builder, { models: { chat: {} } }),
+    { warn: true, text: 'Chat channels has no model, so skill builds do not start. Pick a model here or for Chat channels.' });
 });
 
 // Settings → Notifications: the category rows come from the server's
@@ -557,8 +626,6 @@ test('the idle-compaction leaves sit after prompt_cache_ttl in contract order', 
   ]);
   assert.equal(items[at + 4].key, 'conversation.auto_continue', 'auto-continue no longer follows the new leaves');
   assert.equal(items[at + 4].type, 'bool');
-  assert.equal(items[at + 5].key, 'conversation.auto_continue_window', 'the auto-continue window no longer follows the switch');
-  assert.equal(items[at + 5].type, 'duration');
   assert.equal(items[at + 1].type, 'onoff');
   assert.equal(items[at + 2].type, 'duration');
   assert.equal(items[at + 3].type, 'int');
@@ -652,9 +719,9 @@ test('the Embedding card shows search.backfill and writes it on a flip', async (
     box.dispatchEvent(new Ev('change', { bubbles: true }));
     await until(() => calls.some((c) => c.method === 'PATCH'), 'the untick never reached the server');
     assert.deepEqual(calls.find((c) => c.method === 'PATCH').body, { values: { 'search.backfill': false } });
-    // The answered document is what the box keeps showing: the save's own
-    // toast proves the handler ran through onSaved, not just the request.
-    await until(() => state.toasts.length > 0, 'the save never toasted');
+    // Let the save tail finish before the next test mounts.
+    await sleep(30);
+    assert.equal(state.toasts.length, 0, 'the box says it; no toast on top');
   } finally {
     render(null, host);
     host.remove();
@@ -688,5 +755,62 @@ test('the Embedding backfill box is off when the server sends no leaf', async ()
   } finally {
     render(null, host);
     host.remove();
+  }
+});
+
+// Settings → About: the Desktop section is the server's word. It renders
+// only while the Desktop picture says enabled, and its install button only
+// when the server says this platform can install.
+async function renderAbout(desktopUpdate) {
+  const proto = Object.getPrototypeOf(doc.createElement('div'));
+  proto.showModal = function showModal() { this.open = true; };
+  proto.close = function close() { this.open = false; };
+  doc.body.textContent = '';
+  state.sidebarOpen = false;
+  state.auth = { phase: 'ready', required: false, hasPassword: false, error: null };
+  state.providers = { items: [], status: 'ready', error: null };
+  state.projects = { items: [], status: 'ready', error: null };
+  while (state.toasts[0]) dismissToast(state.toasts[0].id);
+  state.route = { view: 'settings', section: 'about' };
+  state.update = { enabled: true, current: '0.2.0', installable: true };
+  state.desktopUpdate = desktopUpdate;
+  mockApi({ 'GET /api/skills': [404, { code: 'not_found', detail: 'no such skill' }] });
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${SettingsView} />`, host);
+  await until(() => doc.body.textContent.includes('About NusaShell'), 'the About page did not render');
+  return host;
+}
+
+test('About hides the Desktop section when the server reports it disabled', async () => {
+  const host = await renderAbout({ enabled: false, current: '' });
+  try {
+    assert.ok(!doc.body.textContent.includes('Desktop app'), 'a disabled Desktop still rendered its section');
+  } finally {
+    render(null, host);
+    host.remove();
+    state.update = null;
+    state.desktopUpdate = null;
+  }
+});
+
+test('About offers the Desktop install when the server says it can run', async () => {
+  const host = await renderAbout({
+    enabled: true, available: true, installable: true,
+    current: '0.2.0', latest: '0.2.1',
+    releaseUrl: 'https://github.test/r/desktop-v0.2.1',
+    checkedAt: '2026-10-28T01:00:00Z', installCommand: '', error: '',
+  });
+  try {
+    assert.ok(doc.body.textContent.includes('Desktop app'), 'the Desktop section is missing');
+    assert.ok(doc.body.textContent.includes('Update to 0.2.1'), 'the Desktop update title is missing');
+    const install = [...doc.querySelectorAll('button')].find((el) => el.textContent.includes('Install & reopen'));
+    assert.ok(install, 'the Install & reopen button is missing');
+    assert.ok(!doc.body.textContent.includes('sudo apt'), 'an installable Desktop showed the fallback command');
+  } finally {
+    render(null, host);
+    host.remove();
+    state.update = null;
+    state.desktopUpdate = null;
   }
 });

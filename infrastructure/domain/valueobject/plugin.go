@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -14,6 +15,22 @@ import (
 )
 
 var pluginIDPart = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+var npmPackageName = regexp.MustCompile(`^(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*$`)
+var npmExactVersion = regexp.MustCompile(`^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$`)
+
+// DirectMarketplace is the marketplace name direct folder and git installs
+// use; RecommendedMarketplace is the catalog embedded in the binary. Neither
+// can be added, refreshed, or removed as a stored marketplace.
+const (
+	DirectMarketplace      = "direct"
+	RecommendedMarketplace = "nusashell-recommended"
+)
+
+// IsReservedMarketplaceName reports a marketplace name the application owns:
+// "direct" for direct installs and the embedded recommended catalog.
+func IsReservedMarketplaceName(name string) bool {
+	return name == DirectMarketplace || name == RecommendedMarketplace
+}
 
 // PluginID is name@marketplace. Direct folder and git installs use the
 // marketplace "direct".
@@ -48,18 +65,21 @@ func (id PluginID) Marketplace() string { return id.marketplace }
 
 // PluginSource is the install origin retained for update.
 type PluginSource struct {
-	Kind   enum.PluginSourceKind `json:"kind"`
-	Path   string                `json:"path,omitempty"`
-	URL    string                `json:"url,omitempty"`
-	Ref    string                `json:"ref,omitempty"`
-	SHA    string                `json:"sha,omitempty"`
-	Subdir string                `json:"subdir,omitempty"`
+	Kind    enum.PluginSourceKind `json:"kind"`
+	Path    string                `json:"path,omitempty"`
+	URL     string                `json:"url,omitempty"`
+	Ref     string                `json:"ref,omitempty"`
+	SHA     string                `json:"sha,omitempty"`
+	Subdir  string                `json:"subdir,omitempty"`
+	Package string                `json:"package,omitempty"`
+	Version string                `json:"version,omitempty"`
 }
 
 func (s PluginSource) Validate() error {
 	switch s.Kind {
 	case enum.PluginSourcePath:
-		if !path.IsAbs(strings.ReplaceAll(s.Path, "\\", "/")) && !strings.HasPrefix(s.Path, "/") {
+		slash := strings.ReplaceAll(s.Path, "\\", "/")
+		if !path.IsAbs(slash) && !strings.HasPrefix(s.Path, "/") && !filepath.IsAbs(s.Path) {
 			return errors.New("a path plugin source needs an absolute path")
 		}
 	case enum.PluginSourceGit:
@@ -70,8 +90,27 @@ func (s PluginSource) Validate() error {
 		if !(strings.HasPrefix(u, "https://") || strings.HasPrefix(u, "ssh://") || strings.HasPrefix(u, "git@") || strings.HasPrefix(u, "file://")) {
 			return errors.New("a git plugin source URL is https, ssh, git@ or file")
 		}
+	case enum.PluginSourceNPM:
+		if !npmPackageName.MatchString(s.Package) {
+			return errors.New("an npm plugin source needs a package name")
+		}
+		if !npmExactVersion.MatchString(s.Version) {
+			return errors.New("an npm plugin source needs an exact version")
+		}
+	case enum.PluginSourceBuiltin:
+		if s.Path == "" {
+			return errors.New("a builtin plugin source needs its package folder")
+		}
+		slash := strings.ReplaceAll(s.Path, "\\", "/")
+		clean := path.Clean(slash)
+		if path.IsAbs(clean) || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || clean != slash {
+			return errors.New("a builtin plugin source path is a clean relative path inside the embedded marketplace")
+		}
+		if s.URL != "" || s.Ref != "" || s.SHA != "" || s.Subdir != "" || s.Package != "" || s.Version != "" {
+			return errors.New("a builtin plugin source carries only kind and path")
+		}
 	default:
-		return errors.New("plugin source kind is path or git")
+		return errors.New("plugin source kind is path, git, npm, or builtin")
 	}
 	if s.SHA != "" {
 		if len(s.SHA) < 7 || len(s.SHA) > 40 {
@@ -93,16 +132,94 @@ func (s PluginSource) Validate() error {
 	return nil
 }
 
+// Pinned reports whether the source names one immutable package: builtin and
+// npm-exact always do, git only at a full commit SHA, and a path never does —
+// its content can change under the same name.
+func (s PluginSource) Pinned() bool {
+	switch s.Kind {
+	case enum.PluginSourceBuiltin, enum.PluginSourceNPM:
+		return true
+	case enum.PluginSourceGit:
+		return len(s.SHA) == 40 && isHex(s.SHA)
+	default:
+		return false
+	}
+}
+
+func isHex(s string) bool {
+	for _, r := range s {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') && (r < 'A' || r > 'F') {
+			return false
+		}
+	}
+	return s != ""
+}
+
+// SameOrigin reports whether two sources name the same package origin: same
+// kind and the same locator (URL+subdir, package, or path). Only the pin —
+// ref, SHA, or version — may differ, which is what an update follows.
+func (s PluginSource) SameOrigin(o PluginSource) bool {
+	if s.Kind != o.Kind {
+		return false
+	}
+	switch s.Kind {
+	case enum.PluginSourceGit:
+		return s.URL == o.URL && s.Subdir == o.Subdir
+	case enum.PluginSourceNPM:
+		return s.Package == o.Package
+	case enum.PluginSourcePath, enum.PluginSourceBuiltin:
+		return s.Path == o.Path
+	default:
+		return false
+	}
+}
+
+// PluginNeedKind is what an entry needs before it can be used: an account or
+// key with the publisher, an external program on PATH, or a running service.
+type PluginNeedKind string
+
+const (
+	PluginNeedAccount PluginNeedKind = "account"
+	PluginNeedKey     PluginNeedKind = "key"
+	PluginNeedProgram PluginNeedKind = "program"
+	PluginNeedService PluginNeedKind = "service"
+)
+
+// PluginNeed is one prerequisite a marketplace entry declares. Command is set
+// for program needs only — it is the executable looked up on PATH.
+type PluginNeed struct {
+	Kind    PluginNeedKind `json:"kind"`
+	Name    string         `json:"name"`
+	Hint    string         `json:"hint,omitempty"`
+	Command string         `json:"command,omitempty"`
+}
+
 // PluginMarketplaceEntry is one marketplace listing after source resolution.
 // Installable false keeps the entry visible with the reason it cannot install.
 type PluginMarketplaceEntry struct {
 	Name        string       `json:"name"`
+	Title       string       `json:"title,omitempty"`
 	Description string       `json:"description,omitempty"`
 	Version     string       `json:"version,omitempty"`
 	Category    string       `json:"category,omitempty"`
+	Publisher   string       `json:"publisher,omitempty"`
+	Homepage    string       `json:"homepage,omitempty"`
 	Source      PluginSource `json:"source"`
+	Needs       []PluginNeed `json:"needs,omitempty"`
+	Systems     []string     `json:"systems,omitempty"`
 	Installable bool         `json:"installable"`
 	Reason      string       `json:"reason,omitempty"`
+}
+
+// SuggestedMarketplace is a catalog the embedded marketplace recommends the
+// owner add. It is a pointer, not an entry — adding it is a separate act.
+type SuggestedMarketplace struct {
+	Name        string  `json:"name"`
+	Title       string  `json:"title,omitempty"`
+	Description string  `json:"description,omitempty"`
+	URL         string  `json:"url"`
+	Plugins     int     `json:"plugins,omitempty"`
+	DownloadMB  float64 `json:"downloadMB,omitempty"`
 }
 
 // PluginMCPServer is one MCP server declaration, with values still
@@ -129,14 +246,16 @@ func (s PluginMCPServer) NormalizedType() string {
 // PluginVars are what a plugin's text may name: its installed root and its
 // persistent data directory. Every harness's spelling expands.
 type PluginVars struct {
-	Root   string             `json:"root"`
-	Data   string             `json:"data"`
-	Config PluginConfigValues `json:"config,omitempty"`
-	Secret map[string]bool    `json:"secret,omitempty"`
+	Root    string             `json:"root"`
+	Data    string             `json:"data"`
+	Config  PluginConfigValues `json:"config,omitempty"`
+	Secret  map[string]bool    `json:"secret,omitempty"`
+	Program string             `json:"program,omitempty"`
 }
 
 // Expand replaces the plugin variable spellings every harness uses. Unknown
 // ${...} references stay as written for later expansion stages.
+// ${NUSASHELL_PROGRAM} expands only when the pinned program path is set.
 func (v PluginVars) Expand(s string) string {
 	replacer := strings.NewReplacer(
 		"${CLAUDE_PLUGIN_ROOT}", v.Root,
@@ -146,6 +265,9 @@ func (v PluginVars) Expand(s string) string {
 		"${PLUGIN_DATA}", v.Data,
 	)
 	s = replacer.Replace(s)
+	if v.Program != "" {
+		s = strings.ReplaceAll(s, "${NUSASHELL_PROGRAM}", v.Program)
+	}
 	return pluginUserConfigVar.ReplaceAllStringFunc(s, func(token string) string {
 		parts := pluginUserConfigVar.FindStringSubmatch(token)
 		if len(parts) != 2 {
@@ -165,6 +287,9 @@ func (v PluginVars) Env() map[string]string {
 		"CURSOR_PLUGIN_ROOT": v.Root,
 		"CLAUDE_PLUGIN_DATA": v.Data,
 		"PLUGIN_DATA":        v.Data,
+	}
+	if v.Program != "" {
+		out["NUSASHELL_PROGRAM"] = v.Program
 	}
 	for key, value := range v.Config {
 		out["CLAUDE_PLUGIN_OPTION_"+pluginOptionEnvKey(key)] = value
@@ -213,8 +338,20 @@ func (s PluginMCPServer) Launch(v PluginVars, environ []string) PluginMCPServer 
 		}
 	}
 	expand := func(text string) string {
-		text = v.Expand(text)
-		return launchEnvVar.ReplaceAllStringFunc(text, func(token string) string {
+		// user_config values are held behind sentinels while the plugin and
+		// host variable passes run, so a stored value that itself contains
+		// ${...} — a password like a${HOME}b — is never re-expanded.
+		var held []string
+		masked := pluginUserConfigVar.ReplaceAllStringFunc(text, func(token string) string {
+			parts := pluginUserConfigVar.FindStringSubmatch(token)
+			if len(parts) != 2 {
+				return token
+			}
+			held = append(held, v.Config[parts[1]])
+			return "\x00userconfig" + strconv.Itoa(len(held)-1) + "\x00"
+		})
+		masked = v.Expand(masked)
+		masked = launchEnvVar.ReplaceAllStringFunc(masked, func(token string) string {
 			parts := launchEnvVar.FindStringSubmatch(token)
 			if len(parts) != 3 {
 				return token
@@ -224,6 +361,10 @@ func (s PluginMCPServer) Launch(v PluginVars, environ []string) PluginMCPServer 
 			}
 			return parts[2]
 		})
+		for i, value := range held {
+			masked = strings.ReplaceAll(masked, "\x00userconfig"+strconv.Itoa(i)+"\x00", value)
+		}
+		return masked
 	}
 	out := PluginMCPServer{Type: s.Type, Command: expand(s.Command), URL: expand(s.URL)}
 	out.Args = make([]string, len(s.Args))
@@ -336,6 +477,7 @@ type PluginComponents struct {
 	MCPServers  map[string]PluginMCPServer `json:"mcpServers"`
 	UserConfig  []PluginUserConfig         `json:"userConfig,omitempty"`
 	Unsupported []string                   `json:"unsupported,omitempty"`
+	Missing     []string                   `json:"missing,omitempty"`
 }
 
 // PluginManifest is shared package metadata plus the normalized inventory.
@@ -350,6 +492,11 @@ type PluginManifest struct {
 	Keywords    []string          `json:"keywords,omitempty"`
 	Format      enum.PluginFormat `json:"format"`
 	Components  PluginComponents  `json:"components"`
+	// App is the parsed nusashell block; honoured only for builtin sources
+	// (aggregate.Plugin.App). AppProblem reports a block that failed to parse
+	// or validate — the package still installs, the plugin carries the problem.
+	App        *PluginApp `json:"app,omitempty"`
+	AppProblem string     `json:"appProblem,omitempty"`
 }
 
 func (m PluginManifest) Validate() error {

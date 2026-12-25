@@ -28,6 +28,13 @@ const (
 	Moonshot    ProviderHost = "api.moonshot.ai"
 	MoonshotCN  ProviderHost = "api.moonshot.cn"
 	Vercel      ProviderHost = "ai-gateway.vercel.sh"
+	NanoGPT     ProviderHost = "nano-gpt.com"
+	NanoGPTAPI  ProviderHost = "api.nano-gpt.com"
+	Venice      ProviderHost = "api.venice.ai"
+	PPQ         ProviderHost = "api.ppq.ai"
+	Mistral     ProviderHost = "api.mistral.ai"
+	Meta        ProviderHost = "api.meta.ai"
+	MiniMax     ProviderHost = "api.minimax.io"
 )
 
 func (r ProviderHost) String() string {
@@ -51,7 +58,7 @@ func (r ProviderHost) MatchesEndpoint(endpoint string) bool {
 
 func ParseProviderHost(v string) (ProviderHost, bool) {
 	switch r := ProviderHost(v); r {
-	case OpenAI, OpenRouter, OpenCode, ChatGPT, Anthropic, Deepseek, Gemini, GLM, TokenRouter, XAI, Moonshot, MoonshotCN, Vercel:
+	case OpenAI, OpenRouter, OpenCode, ChatGPT, Anthropic, Deepseek, Gemini, GLM, TokenRouter, XAI, Moonshot, MoonshotCN, Vercel, NanoGPT, NanoGPTAPI, Venice, PPQ, Mistral, Meta, MiniMax:
 		return r, true
 	}
 	return "unknown", false

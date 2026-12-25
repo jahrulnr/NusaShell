@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"math"
+	"strings"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
@@ -16,6 +18,50 @@ type BrowserPage struct {
 	Width   int    `json:"width"`
 	Height  int    `json:"height"`
 	Loading bool   `json:"loading"`
+	// CanGoBack and CanGoForward say whether the tab has a history entry
+	// in that direction.
+	CanGoBack    bool `json:"canGoBack"`
+	CanGoForward bool `json:"canGoForward"`
+	// Error is the load that ended on the browser's error page, nil on a
+	// page that loaded. It belongs to the page on screen, so it stays
+	// until another page replaces it. Its address never stands in for URL:
+	// nothing was reached there, so it says nothing about the page's
+	// origin or security.
+	Error *BrowserLoadError `json:"error,omitempty"`
+}
+
+// Address is where the page was meant to be: the address that failed to
+// load on an error page, the page's own URL otherwise.
+func (p BrowserPage) Address() string {
+	if p.Error != nil {
+		return p.Error.URL
+	}
+	return p.URL
+}
+
+// BrowserLoadError is a page that failed to load. Code is Chromium's
+// error name without the net:: prefix, such as ERR_NAME_NOT_RESOLVED. It
+// is state, not a failed call: a browser port reports it on the page.
+type BrowserLoadError struct {
+	URL  string `json:"url"`
+	Code string `json:"code"`
+}
+
+// NewBrowserLoadError is the failure of a load of url. reason is
+// Chromium's error text; one that names no error is ERR_FAILED.
+func NewBrowserLoadError(url, reason string) *BrowserLoadError {
+	code := strings.TrimPrefix(reason, "net::")
+	if !strings.HasPrefix(code, "ERR_") {
+		code = "ERR_FAILED"
+	}
+	return &BrowserLoadError{URL: url, Code: code}
+}
+
+// BrowserLoadAborted reports the error text of a load that was canceled
+// — a stop, a download, a newer navigation — which leaves the page as it
+// was and is no failure of the page.
+func BrowserLoadAborted(reason string) bool {
+	return strings.TrimPrefix(reason, "net::") == "ERR_ABORTED"
 }
 
 // PastedFile is one file a viewer pastes into the page. Data is the file's
@@ -47,6 +93,35 @@ type BrowserDevice struct {
 	Mobile    bool    `json:"mobile"`
 	Touch     bool    `json:"touch"`
 	UserAgent string  `json:"userAgent,omitempty"`
+	// Zoom is the page zoom in percent, 0 at 100%. Width and Height stay the
+	// size of the picture: a zoomed page lays out on Layout's.
+	Zoom int `json:"zoom,omitempty"`
+}
+
+// The page zoom an owner can set, in percent.
+const (
+	MinBrowserZoom = 50
+	MaxBrowserZoom = 200
+)
+
+// Layout is the viewport the page lays out on, in CSS px, and its pixel
+// ratio: zooming in gives it fewer, larger px on the same picture.
+func (d BrowserDevice) Layout() (width, height int, dpr float64) {
+	if d.Zoom == 0 {
+		return d.Width, d.Height, d.DPR
+	}
+	z := float64(d.Zoom) / 100
+	return int(math.Round(float64(d.Width) / z)), int(math.Round(float64(d.Height) / z)), d.DPR * z
+}
+
+// MaxBrowserFindMatches is where counting the matches on a page stops.
+const MaxBrowserFindMatches = 1000
+
+// BrowserFind is the result of a search in the page: how many matches it
+// has, and which one is current, from 1; 0 when there are none.
+type BrowserFind struct {
+	Matches int `json:"matches"`
+	Active  int `json:"active"`
 }
 
 // BrowserLease says who drives the tab's input. The agent always can; a
@@ -71,6 +146,8 @@ type BrowserTab struct {
 	URL    string `json:"url"`
 	Title  string `json:"title"`
 	Active bool   `json:"active"`
+	// Icon is the BrowserIcon.ID of the site's icon, empty when it has none.
+	Icon string `json:"icon,omitempty"`
 }
 
 // BrowserState is everything a viewer shows around the picture.
@@ -79,16 +156,56 @@ type BrowserState struct {
 	Device  BrowserDevice `json:"device"`
 	Lease   BrowserLease  `json:"lease"`
 	Profile string        `json:"profile"`
-	// Tabs lists the thread's tabs when there is more than one, on the active
-	// tab's state.
+	// Native is true while a desktop bridge lease answers the status: the
+	// thread's browser is the desktop shell's Chromium tabs, shown in the
+	// Browser panel of the desktop window.
+	Native bool `json:"native"`
+	// Tabs lists every tab of the thread, a single one included, on the
+	// active tab's state.
 	Tabs []BrowserTab `json:"tabs,omitempty"`
 	// LoginOffer asks the owner whether to save a login the page just
 	// submitted; nil when nothing waits.
 	LoginOffer *BrowserLoginOffer `json:"loginOffer,omitempty"`
-	// Recording is the live recording; nil when none runs.
-	Recording *BrowserRecording `json:"recording,omitempty"`
+	// Certificate is the current tab's pending untrusted certificate;
+	// nil when none waits. AuthPrompt is its open sign-in challenge;
+	// nil when none is open. Both describe the active tab only.
+	Certificate *BrowserCertificate `json:"certificate,omitempty"`
+	AuthPrompt  *BrowserAuthPrompt  `json:"authPrompt,omitempty"`
 	// AgentPointer is where the agent last pointed; nil before it has.
 	AgentPointer *BrowserPointer `json:"agentPointer,omitempty"`
+	// Annotation is the live-lease annotate mode; nil without a lease —
+	// the chromedp live view drives picks itself and reports none.
+	Annotation *BrowserAnnotation `json:"annotation,omitempty"`
+}
+
+// BrowserAnnotation is the annotate mode a live native lease reports:
+// Armed while the in-page picker listens for the owner's click, Pick
+// the last point it recorded (viewport CSS pixels, growing seq), and
+// Result the comment card's answer while one waits.
+type BrowserAnnotation struct {
+	Armed  bool                     `json:"armed"`
+	Pick   *BrowserAnnotationPick   `json:"pick,omitempty"`
+	Result *BrowserAnnotationResult `json:"result,omitempty"`
+}
+
+// BrowserAnnotationPick is one recorded picker pick: an element at a
+// point, or a dragged region's box.
+type BrowserAnnotationPick struct {
+	X      float64 `json:"x"`
+	Y      float64 `json:"y"`
+	Seq    int64   `json:"seq"`
+	Kind   string  `json:"kind"`
+	Width  int     `json:"width,omitempty"`
+	Height int     `json:"height,omitempty"`
+}
+
+// BrowserAnnotationResult is the owner's answer in the page's annotate
+// card: the comment submitted for the pending pick, or its cancel.
+type BrowserAnnotationResult struct {
+	Seq        int    `json:"seq"`
+	Action     string `json:"action"`
+	Comment    string `json:"comment,omitempty"`
+	Screenshot bool   `json:"screenshot"`
 }
 
 // BrowserPointer is a spot the agent acted on, in viewport CSS pixels.
@@ -101,18 +218,29 @@ type BrowserPointer struct {
 	Seq    int64   `json:"seq"`
 }
 
-// BrowserRecording is a live recording as viewers see it.
-type BrowserRecording struct {
-	ID     string `json:"id"`
-	Status string `json:"status"` // recording or paused
-}
-
 // BrowserLoginOffer is a submitted login waiting for the owner's answer;
 // its password stays on the server.
 type BrowserLoginOffer struct {
 	ID       string `json:"id"`
 	Origin   string `json:"origin"`
 	Username string `json:"username"`
+}
+
+// BrowserCertificate is the tab's pending untrusted certificate: the
+// host that presented it and the bridge's error code. The trust decision
+// itself lives in the desktop shell's per-profile store.
+type BrowserCertificate struct {
+	Host string `json:"host"`
+	Code string `json:"code"`
+}
+
+// BrowserAuthPrompt is the tab's open HTTP sign-in challenge: the id an
+// answer names, the origin credentials would go to, and the server's
+// realm. The answer callback never leaves the bridge.
+type BrowserAuthPrompt struct {
+	ID     string `json:"id"`
+	Origin string `json:"origin"`
+	Realm  string `json:"realm"`
 }
 
 // BrowserLoginCapture is a login a page submitted.
@@ -139,6 +267,11 @@ type BrowserProfile struct {
 	Settings valueobject.BrowserProfileSettings `json:"settings"`
 	Running  bool                               `json:"running"` // its browser process is up
 	Tabs     int                                `json:"tabs"`    // sessions open in it
+	// NotApplied names the settings fields the runtime cannot honor —
+	// always present, empty when everything applied. Under a live
+	// desktop lease it lists the process-level fields plus the
+	// extension paths the last profile_apply refused.
+	NotApplied []string `json:"notApplied"`
 }
 
 // BrowserImportRequest names the source profile and the NusaShell profile to
@@ -191,6 +324,8 @@ type Browser interface {
 	Session(conversationID string) (BrowserSession, bool)
 	// Tabs lists the thread's tabs in open order; nil when none runs.
 	Tabs(conversationID string) []BrowserTab
+	// TabIcon returns the icon of the site a tab shows; false when it has none.
+	TabIcon(conversationID, id string) (BrowserIcon, bool)
 	// NewTab opens a tab in the thread's profile (default when none runs), carrying the active tab's device, routes, init scripts and WebSocket routes; it becomes active and loads url when set.
 	NewTab(ctx context.Context, conversationID, url string) (BrowserSession, error)
 	// SelectTab makes a tab active.
@@ -278,6 +413,13 @@ type BrowserWSRouteState struct {
 	Target  string `json:"target"`
 }
 
+// BrowserWSShimRule is one compiled WebSocket rewrite the page shim
+// evaluates: Re is the regexp source, Target the ws(s):// destination.
+type BrowserWSShimRule struct {
+	Re     string `json:"re"`
+	Target string `json:"target"`
+}
+
 // AgentInitScript is one stored init script as reported back to the agent.
 type BrowserInitScript struct {
 	ID     string `json:"id"`
@@ -316,16 +458,14 @@ type BrowserMarkPreview struct {
 	Selector string                      `json:"selector,omitempty"`
 }
 
-// RecordingSink receives what a recording captures: events, network
-// lines, and in-page event batches. Downloads land in DownloadsDir while
-// it records; Done closes when the recording ends.
-type RecordingSink interface {
-	Append(origin, typ string, data any)
-	AppendRaw(origin, typ string, ts int64, raw json.RawMessage)
-	AppendNet(fields map[string]any)
-	AppendDOMBatch(payload []byte)
-	DownloadsDir() string
-	Done() <-chan struct{}
+// BrowserReload is how a tab reloads. Hard bypasses the browser cache, so
+// the page refetches its assets; cookies and storage stay. Wait returns once
+// the page has loaded, or once its load parks on an HTTP sign-in prompt, and
+// reports a page that failed to load; without it the call returns as soon as
+// the browser accepts the reload.
+type BrowserReload struct {
+	Hard bool
+	Wait bool
 }
 
 // BrowserSession is one tab. Coordinates are CSS pixels in the viewport.
@@ -341,8 +481,8 @@ type BrowserSession interface {
 	// State is the page, device, lease, and profile together.
 	State() BrowserState
 	Navigate(ctx context.Context, url string) error
-	// Reload reloads the page and waits for it to load.
-	Reload(ctx context.Context) error
+	// Reload reloads the page as r says.
+	Reload(ctx context.Context, r BrowserReload) error
 	// StopLoading stops the page's current load.
 	StopLoading(ctx context.Context) error
 	// PasteFiles pastes files into the focused file input, or as a paste
@@ -405,8 +545,6 @@ type BrowserSession interface {
 	Release(viewer string)
 	// SetAgentLock keeps viewers' input out while on.
 	SetAgentLock(on bool)
-	// SetRecording shows (or, with nil, clears) the live recording.
-	SetRecording(rec *BrowserRecording)
 	// SetLoginOffer shows (or, with nil, clears) a save-login question.
 	SetLoginOffer(offer *BrowserLoginOffer)
 	// FillLogin fills the page's login form for origin when the tab is
@@ -414,6 +552,11 @@ type BrowserSession interface {
 	// replace it overwrites what is there; otherwise it fills only empty or
 	// matching fields. It reports whether it filled.
 	FillLogin(ctx context.Context, origin, username, password string, replace bool) (bool, error)
+	// AnswerAuth answers the tab's open HTTP sign-in prompt named by id:
+	// cancel declines it and the server's 401 shows; otherwise username
+	// and password go to the prompt's origin and the load continues.
+	// ErrNoAuthPrompt when id is not the open prompt.
+	AnswerAuth(ctx context.Context, id string, cancel bool, username, password string) error
 	// AddRoute intercepts requests matching a rule; rules match first-wins.
 	AddRoute(rule BrowserRouteRule) (BrowserRouteState, error)
 	// ClearRoutes removes one rule, or all with "", and reports how many.
@@ -431,8 +574,6 @@ type BrowserSession interface {
 	InitScripts() []BrowserInitScript
 	// NetLog is the requests seen since the tab opened, oldest first.
 	NetLog() []BrowserNetEntry
-	// Record feeds the tab's events into sink until the sink is done.
-	Record(sink RecordingSink)
 	// Watch streams live frames until ctx ends or the session closes.
 	Watch(ctx context.Context) <-chan BrowserFrame
 	// Done is closed when the session ends.

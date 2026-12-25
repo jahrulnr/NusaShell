@@ -14,32 +14,35 @@ import (
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 )
 
-// maxBody caps the release document. The notes are the only large field, and
-// a release body this size is already far past any changelog section.
-const maxBody = 1 << 20
+// maxBody caps the release listing. The body is a list of up to 100 releases
+// with their notes, so it is far larger than one release document.
+const maxBody = 16 << 20
 
 // GitHub reads releases and downloads their files over HTTPS. The client
 // carries no global timeout: each call is bounded by the context its caller
 // passes, because a binary download legitimately outlasts any fixed deadline.
 type GitHub struct {
-	client  *http.Client
-	baseURL string
-	repo    string
-	agent   string
+	client    *http.Client
+	baseURL   string
+	repo      string
+	tagPrefix string
 }
 
 // NewGitHub binds the adapter to an API base (https://api.github.com in
-// production), an owner/name repository, and the User-Agent GitHub requires.
-func NewGitHub(client *http.Client, baseURL, repo, userAgent string) *GitHub {
-	return &GitHub{client: client, baseURL: strings.TrimRight(baseURL, "/"), repo: repo, agent: userAgent}
+// production), an owner/name repository, and the tag prefix its releases
+// carry ("" for the product's own X.Y.Z tags, "desktop-v" for the Desktop
+// releases).
+func NewGitHub(client *http.Client, baseURL, repo, tagPrefix string) *GitHub {
+	return &GitHub{client: client, baseURL: strings.TrimRight(baseURL, "/"), repo: repo, tagPrefix: tagPrefix}
 }
 
-// Latest asks for /repos/{repo}/releases/latest. GitHub's "latest" already
-// skips drafts and prereleases, so whatever comes back is a published release.
+// Latest lists /repos/{repo}/releases and returns the highest published
+// (not draft, not prerelease) release whose tag is tagPrefix + MAJOR.MINOR.PATCH.
 func (g *GitHub) Latest(ctx context.Context) (valueobject.Release, error) {
-	req, err := g.request(ctx, g.baseURL+"/repos/"+g.repo+"/releases/latest")
+	req, err := g.request(ctx, g.baseURL+"/repos/"+g.repo+"/releases?per_page=100")
 	if err != nil {
 		return valueobject.Release{}, err
 	}
@@ -52,33 +55,54 @@ func (g *GitHub) Latest(ctx context.Context) (valueobject.Release, error) {
 	if res.StatusCode != http.StatusOK {
 		return valueobject.Release{}, fmt.Errorf("release check: GitHub answered %s", res.Status)
 	}
-	var doc struct {
+	var docs []struct {
 		TagName     string    `json:"tag_name"`
 		HTMLURL     string    `json:"html_url"`
 		Body        string    `json:"body"`
 		PublishedAt time.Time `json:"published_at"`
+		Draft       bool      `json:"draft"`
+		Prerelease  bool      `json:"prerelease"`
 		Assets      []struct {
 			Name string `json:"name"`
 			URL  string `json:"browser_download_url"`
 			Size int64  `json:"size"`
 		} `json:"assets"`
 	}
-	if err := json.NewDecoder(io.LimitReader(res.Body, maxBody)).Decode(&doc); err != nil {
+	if err := json.NewDecoder(io.LimitReader(res.Body, maxBody)).Decode(&docs); err != nil {
 		return valueobject.Release{}, fmt.Errorf("release check: decode: %w", err)
 	}
-	version, err := valueobject.ParseVersion(doc.TagName)
-	if err != nil {
-		return valueobject.Release{}, fmt.Errorf("release check: %w", err)
-	}
-	assets := make([]valueobject.Asset, 0, len(doc.Assets))
-	for _, a := range doc.Assets {
-		asset, err := valueobject.NewAsset(a.Name, a.URL, a.Size)
+	var best valueobject.Release
+	var bestVersion valueobject.Version
+	found := false
+	for _, doc := range docs {
+		if doc.Draft || doc.Prerelease || !strings.HasPrefix(doc.TagName, g.tagPrefix) {
+			continue
+		}
+		version, err := valueobject.ParseVersion(strings.TrimPrefix(doc.TagName, g.tagPrefix))
+		if err != nil {
+			continue
+		}
+		if found && !version.NewerThan(bestVersion) {
+			continue
+		}
+		assets := make([]valueobject.Asset, 0, len(doc.Assets))
+		for _, a := range doc.Assets {
+			asset, err := valueobject.NewAsset(a.Name, a.URL, a.Size)
+			if err != nil {
+				return valueobject.Release{}, fmt.Errorf("release check: %w", err)
+			}
+			assets = append(assets, asset)
+		}
+		rel, err := valueobject.NewRelease(version, doc.HTMLURL, doc.Body, doc.PublishedAt, assets)
 		if err != nil {
 			return valueobject.Release{}, fmt.Errorf("release check: %w", err)
 		}
-		assets = append(assets, asset)
+		best, bestVersion, found = rel, version, true
 	}
-	return valueobject.NewRelease(version, doc.HTMLURL, doc.Body, doc.PublishedAt, assets)
+	if !found {
+		return valueobject.Release{}, fmt.Errorf("release check: no published release tagged %sMAJOR.MINOR.PATCH", g.tagPrefix)
+	}
+	return best, nil
 }
 
 // Fetch streams the file at url into dst and refuses anything larger than
@@ -117,6 +141,6 @@ func (g *GitHub) request(ctx context.Context, url string) (*http.Request, error)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", g.agent)
+	req.Header.Set("User-Agent", wire.UserAgent())
 	return req, nil
 }

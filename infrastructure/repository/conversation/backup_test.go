@@ -39,6 +39,9 @@ func TestSnapshotRoom(t *testing.T) {
 		t.Fatal(err)
 	}
 	appendMsgs(t, repo, "c1", "one", "two")
+	if err := repo.BeginStreamJournal(ctx, "c1", rec(t, `{"seq":1,"text":"watched"}`)); err != nil {
+		t.Fatal(err)
+	}
 
 	// A spilled tool-output file is room content and must come along.
 	toolOut, err := NewToolOutputRepository(root)
@@ -77,7 +80,7 @@ func TestSnapshotRoom(t *testing.T) {
 	}
 
 	// The copy holds the room's records and the spilled file…
-	for _, rel := range []string{metaFile, activeFile} {
+	for _, rel := range []string{metaFile, activeFile, streamJournalFile} {
 		if _, err := os.Stat(filepath.Join(dst, rel)); err != nil {
 			t.Fatalf("snapshot missing %s: %v", rel, err)
 		}
@@ -109,6 +112,13 @@ func TestSnapshotRoom(t *testing.T) {
 	}
 	if n := len(loaded.Messages()); n != 2 {
 		t.Fatalf("snapshot holds %d messages, want 2", n)
+	}
+	journal, err := snapRepo.ReadStreamJournal(ctx, "c1")
+	if err != nil {
+		t.Fatalf("snapshot stream journal: %v", err)
+	}
+	if len(journal) != 1 || string(journal[0]) != `{"seq":1,"text":"watched"}` {
+		t.Fatalf("snapshot stream journal = %q", journal)
 	}
 }
 

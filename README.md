@@ -5,7 +5,7 @@
 <h1 align="center">NusaShell</h1>
 
 <p align="center"><strong>Your AI workspace, on your machine.</strong><br>
-Bring models and coding agents into one place. Give every conversation its project, tools, and a home in the browser — or meet it in chat.</p>
+Bring models and coding agents into one place. Give every conversation its project, tools, and a home in the browser or the desktop app — or meet it in chat.</p>
 
 <p align="center">
   <a href="https://jahrulnr.github.io/NusaShell/">Read the NusaShell Guide</a> ·
@@ -25,13 +25,16 @@ Bring models and coding agents into one place. Give every conversation its proje
 
 ---
 
-NusaShell is a local workspace for working with AI. Use an API model or an ACP-compatible agent in the same conversation space, keep work grouped by project, and follow each turn from a live web interface. Connect WhatsApp or Telegram when you want to talk from chat, or let an automation start a conversation on a schedule.
+NusaShell is a local workspace for working with AI. Use an API model or an ACP-compatible agent in the same conversation space, keep work grouped by project, and follow each turn live in the web interface or NusaShell Desktop. Connect WhatsApp or Telegram when you want to talk from chat, or let an automation start a conversation on a schedule.
 
 ## One workspace, your choice of runtime
 
 - **Models and agents side by side.** Connect an API provider such as OpenAI, Anthropic, Gemini, OpenRouter, or Ollama, or use a coding agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com/). Choose the runtime for each conversation.
 - **A clear view of the work.** Follow responses as they stream, inspect reasoning and tool activity, and handle agent approval requests in the web interface.
 - **Projects with real context.** Group conversations around your work and bind each project to the folders the model or agent should use.
+- **It remembers, and it learns.** Models and agents share one memory of how you work and what your projects decided. With a utility model assigned, NusaShell also turns methods that worked into reusable skills, and you can revert any of them.
+- **A team, not one chat.** Give each project a ticket board, assign tickets to agents, and let threads delegate work to each other while you review the results.
+- **A studio for media.** Generate images, video, speech, and music with the models you connect.
 - **Meet the conversation in chat.** Link WhatsApp or Telegram and continue the same work across the web and chat, with control over where replies go.
 - **Let routine work run.** Schedule one-time or recurring prompts and revisit each run in its conversation.
 - **Local by design.** NusaShell runs as a single binary on your computer, with an embedded web interface and local conversation storage. Connect the model endpoints and agent tools that fit your setup.
@@ -59,11 +62,13 @@ Every clip is a real session in the WebUI, not a mock-up.
 
 ### Install a release
 
-**Linux**
+**Linux / macOS**
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/jahrulnr/NusaShell/master/scripts/install.sh | bash
 ```
+
+**Known limitation:** macOS support is untested. NusaShell builds and installs for macOS, including its background service (a launchd LaunchAgent), but no maintainer has run it on a Mac yet. Expect rough edges, and please report what you find.
 
 **Windows** (PowerShell)
 
@@ -72,6 +77,8 @@ irm https://raw.githubusercontent.com/jahrulnr/NusaShell/master/scripts/install.
 ```
 
 The installer downloads the latest release and verifies its SHA-256 checksum. Start NusaShell with `nusashell` and open the local address it prints (default: <http://127.0.0.1:10994>).
+
+**NusaShell Desktop (optional).** On Linux (amd64), Windows (x64), or macOS with a graphical session, the installer then offers the desktop app: press Enter to install it, or `n` to keep Core only. Scripts can choose with `--desktop` / `--no-desktop` (`-Desktop` / `-NoDesktop` on Windows). For updates, removal, and other details, see the [CLI guide](docs/cli-guide.md#install).
 
 Coming from NusaMation? On a fresh install, `nusashell serve install` finds its data directory and offers to migrate it. If you skipped the offer, run `nusashell migrate nusamation --from ~/.nusamation --into <storage.dir>` — step by step in [the migration tutorial](docs/tutorials/migrate-from-nusamation.md), with every flag and exit code in the [CLI guide](docs/cli-guide.md#migrating-from-nusamation).
 

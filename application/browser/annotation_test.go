@@ -25,7 +25,7 @@ func annotationStores(t *testing.T) (*App, drepo.Uploads, drepo.Picks) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	app := New(nil, nil, nil, nil, nil)
+	app := New(nil, nil, nil, nil)
 	app.UseAnnotations(uploads, picks)
 	return app, uploads, picks
 }
@@ -98,46 +98,25 @@ func (b *annotateBrowser) Session(string) (dservice.BrowserSession, bool) {
 	return b.session, b.session != nil
 }
 
-// recWriter records what Append sees, one event per call.
-type recWriter struct {
-	drepo.RecordingWriter
-	events []recEvent
-}
-
-type recEvent struct {
-	origin string
-	typ    string
-	data   any
-}
-
-func (w *recWriter) Append(origin, typ string, data any) {
-	w.events = append(w.events, recEvent{origin, typ, data})
-}
-
-// A mark made while the thread records lands on the timeline by pick id.
-func TestAnnotateNotesTheLiveRecordingByPick(t *testing.T) {
+// A mark on the live page is kept as a pick of its own thread, with the
+// marked screenshot as an upload.
+func TestAnnotateKeepsThePick(t *testing.T) {
 	ctx := context.Background()
 	app, _, _ := annotationStores(t)
 	app.browser = &annotateBrowser{session: annotateSession{}}
-	w := &recWriter{}
-	app.live["c_1"] = w
 
-	pick, err := app.Annotate(ctx, "c_1", AnnotateInput{Kind: "element", X: 10, Y: 20, Marker: 1})
+	pick, err := app.Annotate(ctx, "c_1", AnnotateInput{Kind: "element", X: 10, Y: 20, Marker: 3})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(w.events) != 1 {
-		t.Fatalf("events = %+v", w.events)
+	if pick.PickID == "" || pick.Marker != 3 || pick.Descriptor.Name != "Sign in" || pick.Upload == "" {
+		t.Fatalf("pick = %+v", pick)
 	}
-	ev := w.events[0]
-	if ev.origin != "dom" || ev.typ != "annotation" {
-		t.Fatalf("event = %+v", ev)
+	res, err := app.Annotation(ctx, "c_1", pick.PickID)
+	if err != nil {
+		t.Fatal(err)
 	}
-	data, ok := ev.data.(map[string]any)
-	if !ok || data["pickId"] != pick.PickID {
-		t.Fatalf("pickId = %+v, want %q", ev.data, pick.PickID)
-	}
-	if data["marker"] != pick.Marker || data["kind"] != "element" {
-		t.Fatalf("event data = %+v", data)
+	if !strings.Contains(res.Text, "Sign in") || string(res.Image) != string(pngBytes) {
+		t.Fatalf("stored pick = %q, image %d bytes", res.Text, len(res.Image))
 	}
 }

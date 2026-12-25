@@ -1,10 +1,9 @@
 // Leaderboard page state and rules: the two tabs' ids, the loaders over
 // lib/api.js, and the pure helpers the views need — basis labels, search,
-// model grouping, the source state, and the refresh poll
-// decision. Rendering lives in components/leaderboard.js; this module
-// owns meaning, not markup. The client never computes a tier or a score
-// — both come from the server's verdict. LMArena is the only benchmark
-// source.
+// the source state, and the refresh poll decision. Rendering lives in
+// components/leaderboard.js; this module owns meaning, not markup. The
+// client never computes a tier or a score — both come from the server's
+// verdict. LMArena is the only benchmark source.
 import { api } from './api.js';
 import { createPagedCollection } from './paged.js';
 
@@ -90,21 +89,20 @@ export function createLeaderboardCollection({ tab = DEFAULT_TAB, q = '', mapped 
       let { r, items } = await read(offset);
       let at = offset;
       let replace = false;
-      if (arena) {
-        // A landed fetch rewrites the whole snapshot: rows read under the
-        // old stamp must never append behind the new head. The stamp is
-        // the source's fetchedAt from the last response this key
-        // applied; a changed one turns the page into a replacement —
-        // the offset-0 answer itself, or a fresh offset-0 read when the
-        // discovery came from a later page.
-        const stamp = r?.sources?.[0]?.fetchedAt;
-        if (stamp !== metas.get(key)?.sources?.[0]?.fetchedAt) {
-          replace = true;
-          if (offset > 0) {
-            if (signal?.aborted) return { items: [], hasMore: false };
-            ({ r, items } = await read(0));
-            at = 0;
-          }
+      // A landed fetch rewrites the whole snapshot: rows read under the
+      // old stamp must never append behind the new head. Both tabs order
+      // by the snapshot's rating now, so the check runs for either. The
+      // stamp is the source's fetchedAt from the last response this key
+      // applied; a changed one turns the page into a replacement — the
+      // offset-0 answer itself, or a fresh offset-0 read when the
+      // discovery came from a later page.
+      const stamp = r?.sources?.[0]?.fetchedAt;
+      if (stamp !== metas.get(key)?.sources?.[0]?.fetchedAt) {
+        replace = true;
+        if (offset > 0) {
+          if (signal?.aborted) return { items: [], hasMore: false };
+          ({ r, items } = await read(0));
+          at = 0;
         }
       }
       if (signal?.aborted) return { items: [], hasMore: false };
@@ -144,39 +142,6 @@ export function setLeaderboardView(patch) {
 // snapshot — the page's first-run state, distinct from a fetch that
 // failed. The source's lastError carries a first-fetch failure's reason.
 export const neverFetched = (source) => !source?.fetchedAt;
-
-// ---------- model rows ----------
-
-// UNMAPPED_REASONS are the verdicts that land a row in the Unmapped
-// section — every other reason is a judged row. threshold_unset stays
-// mapped: the source matched, only its cutoffs are missing.
-const UNMAPPED_REASONS = new Set(['unmatched', 'not_fetched', 'alias_not_found', 'ambiguous_match']);
-
-// groupModels splits the server's effort rows into judged and unmapped
-// model groups, preserving server order — the default row first, then
-// catalog effort order. A group is one configured model inside one
-// section: a model whose rows split across the boundary gets a header
-// in each, carrying only that section's rows.
-export function groupModels(models) {
-  const out = { mapped: [], unmapped: [] };
-  const seen = { mapped: new Map(), unmapped: new Map() };
-  for (const m of models || []) {
-    const sec = UNMAPPED_REASONS.has(m.reason) ? 'unmapped' : 'mapped';
-    const key = `${m.providerId}${m.modelId}`;
-    let g = seen[sec].get(key);
-    if (!g) {
-      g = { key, providerId: m.providerId, providerName: m.providerName, modelId: m.modelId, modelName: m.modelName || '', rows: [] };
-      seen[sec].set(key, g);
-      out[sec].push(g);
-    }
-    g.rows.push(m);
-  }
-  return out;
-}
-
-// unmappedCount is the Unmapped header's number: effort rows, not
-// models — the section lists rows.
-export const unmappedCount = (unmapped) => (unmapped || []).reduce((n, g) => n + g.rows.length, 0);
 
 // ---------- basis ----------
 
@@ -239,19 +204,17 @@ export function candidateDetail(c) {
 // ---------- basis ----------
 
 // basisLabel is the verdict's basis line, built only from server
-// fields: the reason picks the label and score/effort/candidates fill
-// it. Every unknown reason stays distinct — a missing threshold, no
-// benchmark match, an ambiguous candidate set, a pinned name absent
-// from the fetch, and a source never fetched ask the owner for
-// different actions.
+// fields: the reason picks the label. It names only why a row has no
+// rating — no benchmark match, an ambiguous candidate set, a pinned
+// name absent from the fetch, a source never fetched — or that the
+// owner set the tier. A rated row needs no line: its rating and effort
+// already show in the row.
 export function basisLabel(m) {
   switch (m.reason) {
     case 'override':
       return 'Owner override';
     case 'arena':
-      return `LMArena · ${fmtRating(m.score)} · ${effortLabel(m.effort)}`;
-    case 'threshold_unset':
-      return m.source === 'arena' ? 'LMArena: threshold not set' : 'Threshold not set';
+      return '';
     case 'unmatched':
       return 'No benchmark match';
     case 'not_fetched':

@@ -71,7 +71,6 @@ func TestContinueEligibility(t *testing.T) {
 		name     string
 		setup    func(t *testing.T, c *Conversation)
 		globalOn bool
-		window   time.Duration
 		ok       bool
 		nudge    bool
 		reason   string
@@ -134,6 +133,44 @@ func TestContinueEligibility(t *testing.T) {
 			reply.AddToolCall(call)
 			c.Append(reply)
 		}, globalOn: true, ok: true, nudge: true},
+		{name: "tool-call step with terminal outputs resumes plain", setup: func(t *testing.T, c *Conversation) {
+			continueInterrupted(t, c, enum.InterruptCauseRestart, at)
+			reply, _ := entity.NewMessage(enum.RoleAssistant, "")
+			reply.SetFinishReason(enum.FinishReasonToolCalls)
+			call, _ := entity.NewToolCall("call_1", "run", "{}", enum.TooltypeOrigin)
+			call.SetOutput("(interrupted by a nusashell restart)")
+			call.SetFailed(true)
+			reply.AddToolCall(call)
+			c.Append(reply)
+		}, globalOn: true, ok: true},
+		{name: "tool-call step with no outputs does not", setup: func(t *testing.T, c *Conversation) {
+			continueInterrupted(t, c, enum.InterruptCauseRestart, at)
+			reply, _ := entity.NewMessage(enum.RoleAssistant, "")
+			reply.SetFinishReason(enum.FinishReasonToolCalls)
+			call, _ := entity.NewToolCall("call_1", "run", "{}", enum.TooltypeOrigin)
+			reply.AddToolCall(call)
+			c.Append(reply)
+		}, globalOn: true, reason: ContinueReasonTail},
+		{name: "tool-call step with one unanswered call does not", setup: func(t *testing.T, c *Conversation) {
+			continueInterrupted(t, c, enum.InterruptCauseRestart, at)
+			reply, _ := entity.NewMessage(enum.RoleAssistant, "")
+			reply.SetFinishReason(enum.FinishReasonToolCalls)
+			answered, _ := entity.NewToolCall("call_1", "run", "{}", enum.TooltypeOrigin)
+			answered.SetOutput("ok")
+			reply.AddToolCall(answered)
+			orphan, _ := entity.NewToolCall("call_2", "run", "{}", enum.TooltypeOrigin)
+			reply.AddToolCall(orphan)
+			c.Append(reply)
+		}, globalOn: true, reason: ContinueReasonTail},
+		{name: "tool-call step without origin calls does not", setup: func(t *testing.T, c *Conversation) {
+			continueInterrupted(t, c, enum.InterruptCauseRestart, at)
+			reply, _ := entity.NewMessage(enum.RoleAssistant, "")
+			reply.SetFinishReason(enum.FinishReasonToolCalls)
+			call, _ := entity.NewToolCall("call_1", "run", "{}", enum.TooltypeDelegated)
+			call.SetOutput("ok")
+			reply.AddToolCall(call)
+			c.Append(reply)
+		}, globalOn: true, reason: ContinueReasonTail},
 		{name: "no interruption", setup: func(t *testing.T, c *Conversation) {
 			continueInputTail(t, c)
 		}, globalOn: true, reason: ContinueReasonNoInterruption},
@@ -150,22 +187,29 @@ func TestContinueEligibility(t *testing.T) {
 			continueInterrupted(t, c, enum.InterruptCauseCallerGone, at)
 			continueReplyTail(t, c)
 		}, globalOn: true, reason: ContinueReasonCause},
-		{name: "window edge inside", setup: func(t *testing.T, c *Conversation) {
-			continueInterrupted(t, c, enum.InterruptCauseRestart, now.Add(-60*time.Minute))
+		{name: "died cause continues", setup: func(t *testing.T, c *Conversation) {
+			continueInterrupted(t, c, enum.InterruptCauseDied, at)
 			continueReplyTail(t, c)
-		}, globalOn: true, window: time.Hour, ok: true, nudge: true},
-		{name: "window passed", setup: func(t *testing.T, c *Conversation) {
-			continueInterrupted(t, c, enum.InterruptCauseRestart, now.Add(-61*time.Minute))
+		}, globalOn: true, ok: true, nudge: true},
+		{name: "no clock reads: a cut days old still continues", setup: func(t *testing.T, c *Conversation) {
+			continueInterrupted(t, c, enum.InterruptCauseRestart, now.Add(-7*24*time.Hour))
 			continueReplyTail(t, c)
-		}, globalOn: true, window: time.Hour, reason: ContinueReasonWindow},
-		{name: "shorter window refuses an older cut", setup: func(t *testing.T, c *Conversation) {
-			continueInterrupted(t, c, enum.InterruptCauseRestart, now.Add(-6*time.Minute))
+		}, globalOn: true, ok: true, nudge: true},
+		{name: "budget under the limit continues", setup: func(t *testing.T, c *Conversation) {
+			continueInterrupted(t, c, enum.InterruptCauseDied, at)
 			continueReplyTail(t, c)
-		}, globalOn: true, window: 5 * time.Minute, reason: ContinueReasonWindow},
-		{name: "longer window keeps a cut that passed the default", setup: func(t *testing.T, c *Conversation) {
-			continueInterrupted(t, c, enum.InterruptCauseTransient, now.Add(-20*time.Minute))
+			c.SetContinueChain(ContinueChainLimit - 1)
+		}, globalOn: true, ok: true, nudge: true},
+		{name: "budget at the limit refuses", setup: func(t *testing.T, c *Conversation) {
+			continueInterrupted(t, c, enum.InterruptCauseDied, at)
 			continueReplyTail(t, c)
-		}, globalOn: true, window: 30 * time.Minute, ok: true, nudge: true},
+			c.SetContinueChain(ContinueChainLimit)
+		}, globalOn: true, reason: ContinueReasonBudget},
+		{name: "budget over the limit refuses", setup: func(t *testing.T, c *Conversation) {
+			continueInterrupted(t, c, enum.InterruptCauseTransient, at)
+			continueReplyTail(t, c)
+			c.SetContinueChain(ContinueChainLimit + 3)
+		}, globalOn: true, reason: ContinueReasonBudget},
 		{name: "permission off", setup: func(t *testing.T, c *Conversation) {
 			continueInterrupted(t, c, enum.InterruptCauseRestart, at)
 			continueReplyTail(t, c)
@@ -189,11 +233,7 @@ func TestContinueEligibility(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c := continueRoom(t)
 			tc.setup(t, c)
-			window := tc.window
-			if window == 0 {
-				window = time.Hour
-			}
-			v := c.ContinueEligibility(now, tc.globalOn, window)
+			v := c.ContinueEligibility(tc.globalOn)
 			if v.OK != tc.ok || v.Nudge != tc.nudge || (!tc.ok && v.Reason != tc.reason) {
 				t.Fatalf("verdict = %+v, want ok=%v nudge=%v reason=%q", v, tc.ok, tc.nudge, tc.reason)
 			}
@@ -215,7 +255,7 @@ func TestContinueEligibilityRuntime(t *testing.T) {
 	}
 	continueInterrupted(t, agent, enum.InterruptCauseRestart, at)
 	continueReplyTail(t, agent)
-	if v := agent.ContinueEligibility(now, true, time.Hour); v.OK || v.Reason != ContinueReasonRuntime {
+	if v := agent.ContinueEligibility(true); v.OK || v.Reason != ContinueReasonRuntime {
 		t.Fatalf("agent room verdict = %+v", v)
 	}
 
@@ -228,7 +268,7 @@ func TestContinueEligibilityRuntime(t *testing.T) {
 	}
 	continueInterrupted(t, studio, enum.InterruptCauseRestart, at)
 	continueReplyTail(t, studio)
-	if v := studio.ContinueEligibility(now, true, time.Hour); v.OK || v.Reason != ContinueReasonRuntime {
+	if v := studio.ContinueEligibility(true); v.OK || v.Reason != ContinueReasonRuntime {
 		t.Fatalf("studio room verdict = %+v", v)
 	}
 }
@@ -243,10 +283,73 @@ func TestMarkContinueAttempted(t *testing.T) {
 	if !ok || !i.Attempted {
 		t.Fatalf("interruption = %+v ok=%v", i, ok)
 	}
-	if v := c.ContinueEligibility(time.Now(), true, time.Hour); v.OK || v.Reason != ContinueReasonAttempted {
+	if v := c.ContinueEligibility(true); v.OK || v.Reason != ContinueReasonAttempted {
 		t.Fatalf("verdict after attempt = %+v", v)
+	}
+	if c.ContinueChain() != 1 {
+		t.Fatalf("chain after one attempt = %d, want 1", c.ContinueChain())
 	}
 	// No interruption: marking is a no-op, not a panic.
 	empty := continueRoom(t)
 	empty.MarkContinueAttempted()
+	if empty.ContinueChain() != 0 {
+		t.Fatalf("chain without interruption = %d, want 0", empty.ContinueChain())
+	}
+}
+
+// The chain budget survives a continuable interruption overwriting the
+// record — that survival is the crash-loop protection — and resets when the
+// chain breaks: a completed or failed outcome, or a cut the owner or a
+// leaving caller caused.
+func TestContinueChainResetSemantics(t *testing.T) {
+	at := time.Now().Add(-time.Minute)
+
+	t.Run("continuable interruptions preserve the chain", func(t *testing.T) {
+		for _, cause := range []enum.InterruptCause{enum.InterruptCauseRestart, enum.InterruptCauseDied, enum.InterruptCauseTransient} {
+			c := continueRoom(t)
+			c.SetContinueChain(4)
+			c.Interrupt(valueobject.TurnInterruption{Cause: cause, At: at})
+			if c.ContinueChain() != 4 {
+				t.Fatalf("chain after %s interruption = %d, want 4", cause, c.ContinueChain())
+			}
+		}
+	})
+
+	t.Run("owner and caller-gone interruptions reset the chain", func(t *testing.T) {
+		for _, cause := range []enum.InterruptCause{enum.InterruptCauseUser, enum.InterruptCauseCallerGone} {
+			c := continueRoom(t)
+			c.SetContinueChain(4)
+			c.Interrupt(valueobject.TurnInterruption{Cause: cause, At: at})
+			if c.ContinueChain() != 0 {
+				t.Fatalf("chain after %s interruption = %d, want 0", cause, c.ContinueChain())
+			}
+		}
+	})
+
+	t.Run("completed resets the chain", func(t *testing.T) {
+		c := continueRoom(t)
+		c.SetContinueChain(4)
+		c.SetTerminal("completed")
+		if c.ContinueChain() != 0 {
+			t.Fatalf("chain after completed = %d, want 0", c.ContinueChain())
+		}
+	})
+
+	t.Run("failed resets the chain", func(t *testing.T) {
+		c := continueRoom(t)
+		c.SetContinueChain(4)
+		c.Fail(valueobject.TurnFailure{Status: 500, Message: "boom", At: at})
+		if c.ContinueChain() != 0 {
+			t.Fatalf("chain after failure = %d, want 0", c.ContinueChain())
+		}
+	})
+
+	t.Run("running keeps the chain", func(t *testing.T) {
+		c := continueRoom(t)
+		c.SetContinueChain(4)
+		c.SetTerminal("running")
+		if c.ContinueChain() != 4 {
+			t.Fatalf("chain after running = %d, want 4", c.ContinueChain())
+		}
+	})
 }

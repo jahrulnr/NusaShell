@@ -9,7 +9,7 @@ import { html, render } from '/vendor/preact/htm-preact.mjs';
 import { state } from '../lib/store.js';
 import { Models, ROLES } from '../components/models.js';
 import { ROLE_OFF } from '../lib/disclosures.js';
-import { STUDIO_ACCEPTS, studioKind } from '../lib/studio-intake.js';
+import { intakeFor, studioKind } from '../lib/studio-intake.js';
 
 installDOM();
 
@@ -71,5 +71,6 @@ test('the Music picker offers music-typed models and the studio kind is known', 
   musicProviders();
   const room = { id: 's1', info: { runtime: 'studio', studio: 'music' } };
   assert.equal(studioKind(room), 'music');
-  assert.deepEqual(STUDIO_ACCEPTS.music, ['image']);
+  assert.equal(intakeFor(room, { kind: 'files', mediaType: 'image/png', name: 'cover.png' }).action, 'attach');
+  assert.equal(intakeFor(room, { kind: 'files', mediaType: 'audio/mpeg', name: 'loop.mp3' }).action, 'refuse');
 });

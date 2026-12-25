@@ -89,9 +89,48 @@ func direct(host enum.ProviderHost, media enum.ModelType, id string) valueobject
 			ep.Options = append(ep.Options, o.option)
 		}
 	}
+	ep.Studio = studioReport(host, media, id)
 	if len(ep.Options) == 0 {
 		return valueobject.MediaCapabilities{Reason: "NusaShell knows no generation option " + directHosts[host] + " documents for this model."}
 	}
 	ep.Name = directHosts[host]
 	return valueobject.MediaCapabilities{Endpoints: []valueobject.MediaEndpoint{ep}}
+}
+
+// studioModels are the exact OpenAI image model ids whose call-owned
+// capability report is verified — evidence for these ids only, never a
+// family or prefix guess. Any other host, media, or id answers the zero
+// report: every capability unknown.
+var studioModels = []string{
+	"gpt-image-2.6-flare",
+	"gpt-image-2.6-sunburst",
+	"gpt-image-2.5-sunburst",
+	"gpt-image-2.5-sunburst-2026-09-08",
+	"gpt-image-2.5-flare",
+	"gpt-image-2.5-flare-2026-09-08",
+}
+
+// studioReport is the verified capability evidence for the listed models —
+// the safe common subset their calls take: the size enum and the 1–4 image
+// count, plus image references up to 16. Everything else stays unknown
+// rather than claimed.
+func studioReport(host enum.ProviderHost, media enum.ModelType, id string) valueobject.StudioCapabilities {
+	if host != enum.OpenAI || media != enum.ModelTypeImage || !slices.Contains(studioModels, id) {
+		return valueobject.StudioCapabilities{}
+	}
+	return valueobject.StudioCapabilities{
+		Parameters: map[string]valueobject.StudioParameterCapability{
+			"size": {Status: valueobject.StudioCapabilitySupported, Descriptor: valueobject.MediaOptionDescriptor{
+				Key: "size", Label: "Size", Kind: valueobject.MediaOptionEnum,
+				Values: []string{"1024x1024", "1536x1024", "1024x1536"},
+			}},
+			"count": {Status: valueobject.StudioCapabilitySupported, Descriptor: valueobject.MediaOptionDescriptor{
+				Key: "n", Label: "Count", Kind: valueobject.MediaOptionInteger,
+				Min: new(float64(1)), Max: new(float64(4)),
+			}},
+		},
+		References: map[string]valueobject.StudioReferenceCapability{
+			"image": {Status: valueobject.StudioCapabilitySupported, MaxCount: 16},
+		},
+	}
 }

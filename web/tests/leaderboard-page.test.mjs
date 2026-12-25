@@ -1,9 +1,8 @@
 // The Leaderboard page's paged contract: one layout per width, a
-// windowed row set, Unmapped collapsed until asked, a debounced search
-// that is the server's q, tab/q/mapped restored on return, grouping
-// memoized on the loaded rows, later-page errors that keep the rows,
-// and the first-run/empty/ambiguous states. Nothing here is a live
-// server — every response comes from the stub below.
+// windowed row set, the unrated section collapsed until asked, a
+// debounced search that is the server's q, tab/q/mapped restored on
+// return, and the first-run/empty/ambiguous states. Nothing here is a
+// live server — every response comes from the stub below.
 import { calls, mockApi, sleep } from './env.mjs';
 import { Ev, doc, installDOM } from './dom.mjs';
 import { fixtureRows, flushPagedCache, mountedRowCount } from './growth.mjs';
@@ -106,6 +105,10 @@ const until = async (ok, message, ms = 2000) => {
   }
 };
 const button = (root, text) => [...root.querySelectorAll('button')].find((el) => el.textContent.trim() === text);
+// unratedToggle finds the unrated section's expand/collapse button by
+// its aria-label — its text is only Show or Hide.
+const unratedToggle = (host) => [...host.querySelectorAll('button')]
+  .find((b) => (b.getAttribute('aria-label') || '').includes('models without an LMArena rating'));
 const denseRows = (host) => [...host.querySelectorAll('.lb-dense [data-windowed-row]')];
 const cardRows = (host) => [...host.querySelectorAll('.lb-cards [data-windowed-row]')];
 const searchBox = (host) => host.querySelector('input');
@@ -204,7 +207,7 @@ test('C2b a tier-filtered 5,000-row Mine collection stays bounded and keeps tier
 
   const chip = (label) => [...host.querySelectorAll('button')].find((b) => b.textContent.trim() === label && b.getAttribute('aria-pressed') !== null);
   chip('Mid').click();
-  await until(() => lbCalls().some((c) => param(c.url, 'tier') === 'mid' && param(c.url, 'mapped') === 'mapped'),
+  await until(() => lbCalls().some((c) => param(c.url, 'tier') === 'mid' && param(c.url, 'mapped') === null),
     'the tier-filtered read never fired');
   await until(() => mountedRowCount(doc) > 0, 'the tiered page did not render');
   assert.ok(mountedRowCount(doc) <= 40, `mounted ${mountedRowCount(doc)} rows under the tier filter`);
@@ -219,24 +222,24 @@ test('C2b a tier-filtered 5,000-row Mine collection stays bounded and keeps tier
 
 // ---------- C3–C4: Unmapped is collapsed and lazy ----------
 
-test('C3 Unmapped is collapsed by default: no unmapped request, header shows the count', async () => {
+test('C3 the unrated section is collapsed by default: no unmapped request, header shows the count', async () => {
   const models = [
     ...fixtureRows(4, (i) => model(i)),
     unmapped(10), unmapped(11), ambiguous(12),
   ];
   await mount(serveLeaderboard({ models }));
-  await until(() => host.textContent.includes('Unmapped · 3'), 'the unmapped header never rendered');
-  assert.ok(!lbCalls().some((c) => param(c.url, 'mapped') === 'unmapped'), 'an unmapped request fired before expanding');
-  assert.ok(!host.textContent.includes('Model 10'), 'an unmapped row rendered while collapsed');
-  assert.ok(button(host, 'Show unmapped'), 'the expand button is missing');
+  await until(() => host.textContent.includes('No LMArena rating · 3'), 'the unrated header never rendered');
+  assert.ok(!lbCalls().some((c) => param(c.url, 'mapped') === 'unmapped'), 'an unrated request fired before expanding');
+  assert.ok(!host.textContent.includes('Model 10'), 'an unrated row rendered while collapsed');
+  assert.ok(unratedToggle(host), 'the expand button is missing');
 });
 
-test('C4 the first expand sends exactly one request: mapped=unmapped at offset 0', async () => {
+test('C4 the first expand sends exactly one request: mapped=unmapped at offset 0, no tier', async () => {
   const models = [...fixtureRows(4, (i) => model(i)), unmapped(10), unmapped(11)];
   await mount(serveLeaderboard({ models }));
-  await until(() => host.textContent.includes('Unmapped · 2'), 'the unmapped header never rendered');
+  await until(() => host.textContent.includes('No LMArena rating · 2'), 'the unrated header never rendered');
   const before = lbCalls().length;
-  button(host, 'Show unmapped').click();
+  unratedToggle(host).click();
   await until(() => lbCalls().length > before, 'the expand never fetched');
   await sleep(50);
   const unmappedCalls = lbCalls().filter((c) => param(c.url, 'mapped') === 'unmapped');
@@ -246,6 +249,7 @@ test('C4 the first expand sends exactly one request: mapped=unmapped at offset 0
   assert.equal(param(c.url, 'offset'), '0');
   assert.equal(param(c.url, 'limit'), '100');
   assert.ok(!param(c.url, 'q'), 'the unmapped request carried a q');
+  assert.ok(!param(c.url, 'tier'), 'the unmapped request carried a tier');
   await until(() => host.textContent.includes('Model 10'), 'the unmapped rows never rendered');
 });
 
@@ -344,8 +348,8 @@ test('C10 a never-fetched page shows the first-run state, not an empty list', as
 test('C11 an ambiguous row shows its candidates', async () => {
   const models = [model(0), ambiguous(10)];
   await mount(serveLeaderboard({ models }));
-  await until(() => host.textContent.includes('Unmapped · 1'), 'the unmapped header never rendered');
-  button(host, 'Show unmapped').click();
+  await until(() => host.textContent.includes('No LMArena rating · 1'), 'the unrated header never rendered');
+  unratedToggle(host).click();
   await until(() => host.textContent.includes('Model 10'), 'the ambiguous row never rendered');
   assert.ok(!host.textContent.includes('Cand A 10'), 'a candidate rendered before expanding');
   const toggle = button(host, '2 candidates');
@@ -460,37 +464,43 @@ test('W1 the My models search says "Search models" and a burst sends q once afte
   assert.equal(qReads().length, 1, 'a second read fired after the burst settled');
 });
 
-test('W2 five tier chips; Mid filters both sections, All clears tier', async () => {
+test('W2 four tier chips; Mid reads one tiered list and hides the unrated section; All restores it', async () => {
   const models = [...fixtureRows(4, (i) => model(i)), unmapped(10), unmapped(11)];
   await mount(serveLeaderboard({ models }));
-  await until(() => host.textContent.includes('Unmapped · 2'), 'the unmapped header never rendered');
-  button(host, 'Show unmapped').click();
-  await until(() => host.textContent.includes('Model 10'), 'the unmapped rows never rendered');
+  await until(() => host.textContent.includes('No LMArena rating · 2'), 'the unrated header never rendered');
+  unratedToggle(host).click();
+  await until(() => host.textContent.includes('Model 10'), 'the unrated rows never rendered');
 
   const chips = tierChips(host);
-  assert.deepEqual(chips.map((b) => b.textContent.trim()), ['All', 'Frontier', 'Mid', 'Small', 'Unknown']);
+  assert.deepEqual(chips.map((b) => b.textContent.trim()), ['All', 'Frontier', 'Mid', 'Small']);
   const pressed = () => chips.filter((b) => b.getAttribute('aria-pressed') === 'true').map((b) => b.textContent.trim());
   assert.deepEqual(pressed(), ['All'], 'All is not pressed initially');
 
+  // Mid is a single read — tier=mid, no mapped — and the unrated
+  // section, though remembered open, renders nothing and fetches nothing.
   button(host, 'Mid').click();
-  await until(() => lbCalls().some((c) => param(c.url, 'tier') === 'mid' && param(c.url, 'mapped') === 'mapped'),
-    'the mapped tier read never fired');
-  await until(() => lbCalls().some((c) => param(c.url, 'tier') === 'mid' && param(c.url, 'mapped') === 'unmapped'),
-    'the unmapped tier read never fired');
+  await until(() => lbCalls().some((c) => param(c.url, 'tier') === 'mid' && param(c.url, 'mapped') === null),
+    'the tier-filtered read never fired');
+  await until(() => !host.textContent.includes('No LMArena rating'), 'the unrated section stayed under a tier');
+  await sleep(50);
+  assert.equal(lbCalls().filter((c) => param(c.url, 'mapped') === 'unmapped').length, 1,
+    'the unrated collection fetched under a tier');
   assert.deepEqual(pressed(), ['Mid'], 'Mid is not the only pressed chip');
 
+  // All clears the tier: the rated-only read returns, and the
+  // remembered-open unrated section comes back with its own refresh.
   const before = lbCalls().length;
   button(host, 'All').click();
   await until(() => lbCalls().length > before, 'clearing the tier never re-read');
   const fresh = lbCalls().slice(before);
   assert.ok(fresh.some((c) => param(c.url, 'mapped') === 'mapped' && !param(c.url, 'tier')),
     'the mapped section kept the tier after All');
-  assert.ok(fresh.some((c) => param(c.url, 'mapped') === 'unmapped' && !param(c.url, 'tier')),
-    'the unmapped section kept the tier after All');
+  await until(() => host.textContent.includes('No LMArena rating · 2'), 'the unrated section did not come back');
+  await until(() => host.textContent.includes('Model 10'), 'the unrated rows did not come back');
   assert.deepEqual(pressed(), ['All']);
 });
 
-test('W3 a row shows mark, name, provider, rating, tier, and basis — no group header, no bare rank', async () => {
+test('W3 a row shows mark, name, provider, rating, and tier — no group header, no bare rank, no basis on a rated row', async () => {
   const models = fixtureRows(6, (i) => model(i));
   await mount(serveLeaderboard({ models }));
   await until(() => mountedRowCount(doc) === 6, 'the rows never rendered');
@@ -499,7 +509,7 @@ test('W3 a row shows mark, name, provider, rating, tier, and basis — no group 
   assert.ok(row.textContent.includes('by Prov 0'), 'the provider line is missing');
   assert.ok(row.textContent.includes(String(Math.round(1000))), 'the rating is missing');
   assert.ok(row.textContent.includes('Mid'), 'the tier badge is missing');
-  assert.ok(row.textContent.includes('LMArena ·'), 'the basis line is missing');
+  assert.ok(!row.textContent.includes('LMArena ·'), 'a rated row grew a basis line');
   // No group headers: nothing renders the old "provider · model" header.
   assert.ok(!host.textContent.includes('Prov 0 · model-0'), 'a group header rendered');
   // No element's whole text is a bare number followed by a period.

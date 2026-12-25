@@ -21,7 +21,7 @@ func newApp(t *testing.T) (*App, *repofusion.Repository) {
 	}
 	t.Cleanup(func() { db.Close() })
 	repo := repofusion.New(db)
-	return New(repo), repo
+	return New(repo, nil), repo
 }
 
 func pairInput() Input {
@@ -149,7 +149,7 @@ func TestWaitSettingsDefaultExplicitAndReset(t *testing.T) {
 
 	// A new use case over the same store — the restart path — reads the
 	// stored values back.
-	reopened := New(repo)
+	reopened := New(repo, nil)
 	views, err := reopened.List(ctx)
 	if err != nil || len(views) != 1 {
 		t.Fatalf("reopened list = %+v, %v", views, err)

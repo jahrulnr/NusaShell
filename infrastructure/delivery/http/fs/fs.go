@@ -1,12 +1,11 @@
-// Package fs is the WebUI's local-filesystem browse boundary — the
-// workspace picker's directory listing (browse, directories only) and the
-// side pane's folder view (list, directories and files with sizes). It
-// never serves file contents. The default directory is the
-// owner's home; navigation ascends to the filesystem root so targets
-// outside home (mounted storage, /apps, Windows drives) stay reachable.
-// The path must be absolute; every entry returned is a joined child of
-// the requested directory — the API never interprets `..` segments or
-// serves file contents.
+// Package fs is the Files pane's boundary — the workspace picker's
+// directory browse (directories only), the pane's paged listing, and
+// its file actions: create, rename, copy, move, trash, delete, upload,
+// and the bounded text read/write. Text contents and uploaded bytes do
+// cross this boundary; the rules — protection, collisions, conflicts,
+// the digest check — live in application/filemanager. Navigation
+// ascends to the filesystem root so targets outside home stay
+// reachable; every action path must be absolute.
 package fs
 
 import (
@@ -20,15 +19,22 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
-	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 
+	"github.com/jahrulnr/nusashell/application/filemanager"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/internal/transport"
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
-// maxEntries bounds one directory listing — picker feeds stay small.
+// maxEntries bounds one browse listing — picker feeds stay small.
 const maxEntries = 1000
+
+// textBodyLimit caps the PUT /fs/text body: 1 MiB of text survives JSON
+// escaping with room to spare.
+const textBodyLimit = 8 << 20
 
 type browseDTO struct {
 	Path      string     `json:"path"`
@@ -49,6 +55,43 @@ type entryDTO struct {
 	Hidden bool   `json:"hidden,omitempty"`
 }
 
+type fileEntryDTO struct {
+	Name       string     `json:"name"`
+	Path       string     `json:"path"`
+	Kind       string     `json:"kind"`
+	Size       *int64     `json:"size,omitempty"`
+	ModifiedAt *time.Time `json:"modifiedAt,omitempty"`
+	Hidden     bool       `json:"hidden,omitempty"`
+}
+
+type fileListingDTO struct {
+	Path    string         `json:"path"`
+	Parent  string         `json:"parent,omitempty"`
+	Roots   []rootDTO      `json:"roots"`
+	Entries []fileEntryDTO `json:"entries"`
+	Total   int            `json:"total"`
+	Offset  int            `json:"offset"`
+	Limit   int            `json:"limit"`
+	HasMore bool           `json:"hasMore"`
+}
+
+type fileFailureDTO struct {
+	Path   string `json:"path"`
+	Code   string `json:"code"`
+	Detail string `json:"detail"`
+}
+
+type fileResultDTO struct {
+	Done   []fileEntryDTO  `json:"done"`
+	Failed *fileFailureDTO `json:"failed,omitempty"`
+}
+
+type textFileDTO struct {
+	Path   string `json:"path"`
+	Text   string `json:"text"`
+	Digest string `json:"digest"`
+}
+
 // ConsentService is the application use case behind the meaning-consent
 // endpoints; nil leaves them unregistered.
 type ConsentService interface {
@@ -61,10 +104,20 @@ type consentDTO struct {
 	Enabled bool   `json:"enabled"`
 }
 
-// Register mounts this boundary's routes under /api.
-func Register(api *gin.RouterGroup, tree drepo.FileTree, consent ConsentService) {
+// Register mounts this boundary's routes under /api. files nil leaves
+// the action routes unmounted — browse and consent still answer.
+func Register(api *gin.RouterGroup, tree drepo.FileTree, files *filemanager.App, consent ConsentService) {
 	api.GET("/fs/browse", func(c *gin.Context) { browse(c, tree) })
-	api.GET("/fs/list", func(c *gin.Context) { list(c, tree) })
+	if files != nil {
+		api.GET("/fs/list", func(c *gin.Context) { listPage(c, files, tree) })
+		api.POST("/fs/entries", func(c *gin.Context) { createEntry(c, files) })
+		api.POST("/fs/rename", func(c *gin.Context) { renameEntry(c, files) })
+		api.POST("/fs/transfer", func(c *gin.Context) { transferEntries(c, files) })
+		api.POST("/fs/delete", func(c *gin.Context) { deleteEntries(c, files) })
+		api.PUT("/fs/upload", func(c *gin.Context) { uploadEntry(c, files) })
+		api.GET("/fs/text", func(c *gin.Context) { readText(c, files) })
+		api.PUT("/fs/text", func(c *gin.Context) { writeText(c, files) })
+	}
 	if consent != nil {
 		api.GET("/fs/meaning-consent", func(c *gin.Context) { getConsent(c, consent) })
 		api.PUT("/fs/meaning-consent", func(c *gin.Context) { putConsent(c, consent) })
@@ -96,61 +149,178 @@ func putConsent(c *gin.Context, consent ConsentService) {
 	c.JSON(http.StatusOK, consentDTO{Path: path, Enabled: enabled})
 }
 
-type listDTO struct {
-	Path      string     `json:"path"`
-	Parent    string     `json:"parent,omitempty"`
-	Dirs      []entryDTO `json:"dirs"`
-	Files     []fileDTO  `json:"files"`
-	Truncated bool       `json:"truncated,omitempty"`
-}
-
-type fileDTO struct {
-	Name string `json:"name"`
-	Path string `json:"path"`
-	Size int64  `json:"size"`
-}
-
-// list answers one directory's folders and files, each sorted by name.
-func list(c *gin.Context, tree drepo.FileTree) {
-	dir := strings.TrimSpace(c.Query("path"))
-	if !filepath.IsAbs(dir) {
-		transport.WriteProblem(c, 400, "invalid_argument", "path must be absolute")
+// respond renders an application error — except the file actions'
+// access_denied, which the shared classifier would fold into a 502
+// upstream_error meant for dead provider credentials. A local OS
+// refusal is a real 403 here.
+func respond(c *gin.Context, err error) {
+	if ae := apperror.As(err); ae.StatusCode() == http.StatusForbidden {
+		code := ae.Code()
+		if code == "" {
+			code = "access_denied"
+		}
+		transport.WriteProblem(c, http.StatusForbidden, code, ae.Error())
 		return
 	}
-	dir = filepath.Clean(dir)
-	ents, err := tree.ReadDir(dir)
+	transport.RespondError(c, err)
+}
+
+// listPage answers one page of a directory for the Files pane.
+func listPage(c *gin.Context, files *filemanager.App, tree drepo.FileTree) {
+	offset, limit, ok := transport.ParsePageParams(c, 500, 1000)
+	if !ok {
+		return
+	}
+	l, err := files.List(c.Request.Context(), c.Query("path"), c.Query("q"),
+		c.Query("hidden") == "1", offset, limit)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			transport.WriteProblem(c, 404, "not_found", "no such directory")
+		// The listing shares browse's path rules and its documented 403:
+		// forbidden_origin, not the actions' access_denied.
+		if ae := apperror.As(err); ae.StatusCode() == http.StatusForbidden {
+			transport.WriteProblem(c, http.StatusForbidden, "forbidden_origin", ae.Error())
 			return
 		}
-		transport.WriteProblem(c, 403, "forbidden_origin", "directory is not readable")
+		respond(c, err)
 		return
 	}
-	out := listDTO{Path: dir, Dirs: []entryDTO{}, Files: []fileDTO{}}
-	if parent := filepath.Dir(dir); parent != dir {
-		out.Parent = parent
+	out := fileListingDTO{
+		Path: l.Path, Parent: l.Parent, Roots: roots(tree),
+		Entries: make([]fileEntryDTO, 0, len(l.Entries)),
+		Total:   l.Total, Offset: l.Offset, Limit: l.Limit, HasMore: l.HasMore,
 	}
-	for _, e := range ents {
-		if len(out.Dirs)+len(out.Files) >= maxEntries {
-			out.Truncated = true
-			break
-		}
-		path := filepath.Join(dir, e.Name())
-		info, err := tree.Stat(path) // follows symlinks
-		if err != nil {
-			continue
-		}
-		switch {
-		case info.IsDir():
-			out.Dirs = append(out.Dirs, entryDTO{Name: e.Name(), Path: path, Hidden: strings.HasPrefix(e.Name(), ".")})
-		case info.Mode().IsRegular():
-			out.Files = append(out.Files, fileDTO{Name: e.Name(), Path: path, Size: info.Size()})
-		}
+	for _, e := range l.Entries {
+		out.Entries = append(out.Entries, entryJSON(e))
 	}
-	sort.Slice(out.Dirs, func(i, j int) bool { return strings.ToLower(out.Dirs[i].Name) < strings.ToLower(out.Dirs[j].Name) })
-	sort.Slice(out.Files, func(i, j int) bool { return strings.ToLower(out.Files[i].Name) < strings.ToLower(out.Files[j].Name) })
 	c.JSON(http.StatusOK, out)
+}
+
+// createEntry makes an empty folder or file.
+func createEntry(c *gin.Context, files *filemanager.App) {
+	var in struct {
+		Dir  string `json:"dir"`
+		Name string `json:"name"`
+		Kind string `json:"kind"`
+	}
+	if !transport.DecodeJSON(c, &in) {
+		return
+	}
+	e, err := files.Create(c.Request.Context(), in.Dir, in.Name, in.Kind)
+	if err != nil {
+		respond(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, entryJSON(e))
+}
+
+// renameEntry renames a file or folder in place.
+func renameEntry(c *gin.Context, files *filemanager.App) {
+	var in struct {
+		Path string `json:"path"`
+		Name string `json:"name"`
+	}
+	if !transport.DecodeJSON(c, &in) {
+		return
+	}
+	e, err := files.Rename(c.Request.Context(), in.Path, in.Name)
+	if err != nil {
+		respond(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, entryJSON(e))
+}
+
+// transferEntries copies or moves entries into a folder.
+func transferEntries(c *gin.Context, files *filemanager.App) {
+	var in struct {
+		Action     string   `json:"action"`
+		Paths      []string `json:"paths"`
+		Dir        string   `json:"dir"`
+		OnConflict string   `json:"onConflict"`
+	}
+	if !transport.DecodeJSON(c, &in) {
+		return
+	}
+	res, err := files.Transfer(c.Request.Context(), in.Action, in.Paths, in.Dir, in.OnConflict)
+	if err != nil {
+		respond(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, resultJSON(res))
+}
+
+// deleteEntries trashes entries — or removes them for good.
+func deleteEntries(c *gin.Context, files *filemanager.App) {
+	var in struct {
+		Paths     []string `json:"paths"`
+		Permanent bool     `json:"permanent"`
+	}
+	if !transport.DecodeJSON(c, &in) {
+		return
+	}
+	res, err := files.Delete(c.Request.Context(), in.Paths, in.Permanent)
+	if err != nil {
+		respond(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, resultJSON(res))
+}
+
+// uploadEntry stores the raw body as a file — the name collision is
+// answered before the body is read.
+func uploadEntry(c *gin.Context, files *filemanager.App) {
+	e, err := files.Upload(c.Request.Context(), c.Query("dir"), c.Query("name"),
+		c.Query("onConflict"), c.Request.Body)
+	if err != nil {
+		respond(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, entryJSON(e))
+}
+
+// readText returns a text file for editing.
+func readText(c *gin.Context, files *filemanager.App) {
+	t, err := files.ReadText(c.Request.Context(), c.Query("path"))
+	if err != nil {
+		respond(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, textFileDTO{Path: t.Path, Text: t.Text, Digest: t.Digest})
+}
+
+// writeText saves a text file when its digest still matches.
+func writeText(c *gin.Context, files *filemanager.App) {
+	var in struct {
+		Path   string `json:"path"`
+		Text   string `json:"text"`
+		Digest string `json:"digest"`
+	}
+	if !transport.DecodeJSONLimit(c, &in, textBodyLimit, "request body exceeds 8 MiB") {
+		return
+	}
+	t, err := files.WriteText(c.Request.Context(), in.Path, in.Text, in.Digest)
+	if err != nil {
+		respond(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, textFileDTO{Path: t.Path, Text: t.Text, Digest: t.Digest})
+}
+
+func entryJSON(e filemanager.Entry) fileEntryDTO {
+	return fileEntryDTO{
+		Name: e.Name, Path: e.Path, Kind: string(e.Kind),
+		Size: e.Size, ModifiedAt: e.ModifiedAt, Hidden: e.Hidden,
+	}
+}
+
+func resultJSON(r filemanager.Result) fileResultDTO {
+	out := fileResultDTO{Done: make([]fileEntryDTO, 0, len(r.Done))}
+	for _, e := range r.Done {
+		out.Done = append(out.Done, entryJSON(e))
+	}
+	if r.Failed != nil {
+		out.Failed = &fileFailureDTO{Path: r.Failed.Path, Code: r.Failed.Code, Detail: r.Failed.Detail}
+	}
+	return out
 }
 
 func browse(c *gin.Context, tree drepo.FileTree) {

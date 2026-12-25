@@ -5,7 +5,6 @@ package appmedia
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -29,29 +28,33 @@ type Assignment struct {
 
 // Roles is the owner's media assignment at one moment.
 type Roles struct {
-	Embedding     Assignment
-	Image         Assignment
-	Video         Assignment
-	Speech        Assignment
-	Transcription Assignment
-	Music         Assignment
+	Embedding      Assignment
+	Image          Assignment
+	Video          Assignment
+	Speech         Assignment
+	Transcription  Assignment
+	Vision         Assignment
+	ReadingConsent bool
+	Music          Assignment
 	// Rerank orders memory recall. RerankEnabled is the owner's memory.rerank
 	// switch: a set role runs nothing while the switch is off.
 	Rerank        Assignment
 	RerankEnabled bool
 }
 
-// OfflineSpeaker is the offline voice rung Speak falls back to when the
-// cloud speech path cannot answer; *Offline satisfies it. It answers
-// errOfflineNotReady when the voice cannot serve, so the cloud error
-// stands.
+// OfflineSpeaker is the installed offline voice the speech role runs
+// when it assigns no cloud model; *Offline satisfies it. SpeakReady
+// reports whether the voice can serve now, so the source rule picks it
+// without a trial call.
 type OfflineSpeaker interface {
 	SpeakOffline(ctx context.Context, req dservice.SpeechRequest) (dservice.Media, error)
+	SpeakReady() bool
 }
 
 // Adapters are the generation families; a nil one means the build
 // cannot do that job.
 type Adapters struct {
+	Description   dservice.DescriptionModelService
 	Embedding     dservice.EmbeddingModelService
 	Rerank        dservice.RerankModelService
 	Image         dservice.ImageModelService
@@ -59,9 +62,13 @@ type Adapters struct {
 	Transcription dservice.TranscriptionModelService
 	Video         dservice.VideoModelService
 	Music         dservice.MusicService
-	// Offline is the installed piper voice — Speak's second rung when
-	// the cloud path has no model or fails. Nil means no offline voice.
+	// Offline is the installed piper voice — Speak's source when the
+	// speech role assigns no cloud model. Nil means no offline voice.
 	Offline OfflineSpeaker
+	// OfflineTranscriber is the installed whisper engine — Transcribe's
+	// source when the transcription role assigns no cloud model. Nil
+	// means no offline transcription.
+	OfflineTranscriber dservice.OfflineTranscriber
 	// Options reports what generation options an image or video model
 	// takes; nil means none can be checked, so none are ever sent.
 	Options dservice.MediaCapabilityService
@@ -75,14 +82,26 @@ type App struct {
 	// calls is the telemetry store each generation call records its
 	// model_calls row into; nil records nothing.
 	calls drepo.ModelCalls
+	// gate is the local-models-only admission check run before credentials
+	// resolve; nil admits — composition always wires it.
+	gate LocalGate
+}
+
+// LocalGate is the narrow admission check a media call runs before it
+// resolves credentials: the content-carrying generation paths admit the
+// (provider, model) pair first so a refused call never reaches the
+// provider, token refresh included. Capability reads carry no content and
+// do not ask.
+type LocalGate interface {
+	Admit(ctx context.Context, prov *aggregate.Provider, model entity.Model) error
 }
 
 // New builds the use case. roles is read on every request, so a change
 // in Settings applies at once. credentials resolves the bearer material
 // each provider call sends. calls is the model_calls recorder — nil
 // keeps generation unrecorded.
-func New(providers drepo.Provider, roles func() (Roles, error), adapters Adapters, credentials appprovider.CredentialResolver, calls drepo.ModelCalls) *App {
-	return &App{providers: providers, roles: roles, adapters: adapters, credentials: credentials, calls: calls}
+func New(providers drepo.Provider, roles func() (Roles, error), adapters Adapters, credentials appprovider.CredentialResolver, calls drepo.ModelCalls, gate LocalGate) *App {
+	return &App{providers: providers, roles: roles, adapters: adapters, credentials: credentials, calls: calls, gate: gate}
 }
 
 // bearer resolves the credential material one provider call sends — the
@@ -121,10 +140,20 @@ func (a *App) GenerateImage(ctx context.Context, req dservice.ImageRequest) ([]d
 
 // GenerateImageWith runs one image request on an explicitly bound model —
 // a studio room's binding. The room's options replace the model's saved
-// options for this request; empty options send none.
+// options for this request; empty options send none. The call-owned fields
+// and references are revalidated against the model's reported studio
+// capabilities before the paid call.
 func (a *App) GenerateImageWith(ctx context.Context, providerID, modelID string, opts valueobject.MediaOptions, req dservice.ImageRequest) ([]dservice.Media, error) {
 	prov, model, err := a.resolveExplicit(ctx, providerID, modelID, enum.ModelTypeImage)
 	if err != nil {
+		return nil, err
+	}
+	params, err := valueobject.NewStudioParams(req.AspectRatio, req.Size, "", req.Count, 0, nil)
+	if err != nil {
+		return nil, apperror.New(400, "invalid studio parameters", err)
+	}
+	if err := a.studioCheck(ctx, providerID, modelID, enum.ModelTypeImage, opts, params,
+		map[string]int{"image": len(req.References)}); err != nil {
 		return nil, err
 	}
 	return a.generateImage(ctx, prov, model, opts, req)
@@ -133,6 +162,11 @@ func (a *App) GenerateImageWith(ctx context.Context, providerID, modelID string,
 func (a *App) generateImage(ctx context.Context, prov *aggregate.Provider, model entity.Model, saved valueobject.MediaOptions, req dservice.ImageRequest) ([]dservice.Media, error) {
 	if a.adapters.Image == nil {
 		return nil, apperror.New(501, "image generation is not available in this build", nil)
+	}
+	if a.gate != nil {
+		if err := a.gate.Admit(ctx, prov, model); err != nil {
+			return nil, err
+		}
 	}
 	bearer, err := a.bearer(ctx, prov)
 	if err != nil {
@@ -156,38 +190,8 @@ func (a *App) generateImage(ctx context.Context, prov *aggregate.Provider, model
 }
 
 func (a *App) Speak(ctx context.Context, req dservice.SpeechRequest) (dservice.Media, error) {
-	if a.adapters.Speech == nil {
-		return a.speakFallback(ctx, req, apperror.New(501, "speech is not available in this build", nil))
-	}
-	prov, model, err := a.resolve(ctx, "speech", enum.ModelTypeSpeech, func(r Roles) Assignment { return r.Speech })
-	if err != nil {
-		return a.speakFallback(ctx, req, err)
-	}
-	out, err := a.speak(ctx, prov, model, model.MediaOptions(), req)
-	if err != nil {
-		return a.speakFallback(ctx, req, err)
-	}
-	return out, nil
-}
-
-// speakFallback is the ladder's second rung: the installed offline
-// voice answers when it can. Its not-ready answer keeps the cloud error
-// — the existing "no speech model" refusal or the call's own failure —
-// while a real offline failure (a voice mismatch, a synthesis error) is
-// the error returned.
-func (a *App) speakFallback(ctx context.Context, req dservice.SpeechRequest, cloudErr error) (dservice.Media, error) {
-	if a.adapters.Offline == nil {
-		return dservice.Media{}, cloudErr
-	}
-	media, err := a.adapters.Offline.SpeakOffline(ctx, req)
-	switch {
-	case err == nil:
-		return media, nil
-	case errors.Is(err, errOfflineNotReady):
-		return dservice.Media{}, cloudErr
-	default:
-		return dservice.Media{}, err
-	}
+	out, _, err := a.speakRole(ctx, req)
+	return out, err
 }
 
 // SpeakWith runs one speech request on an explicitly bound model.
@@ -202,6 +206,11 @@ func (a *App) SpeakWith(ctx context.Context, providerID, modelID string, opts va
 func (a *App) speak(ctx context.Context, prov *aggregate.Provider, model entity.Model, saved valueobject.MediaOptions, req dservice.SpeechRequest) (dservice.Media, error) {
 	if a.adapters.Speech == nil {
 		return dservice.Media{}, apperror.New(501, "speech is not available in this build", nil)
+	}
+	if a.gate != nil {
+		if err := a.gate.Admit(ctx, prov, model); err != nil {
+			return dservice.Media{}, err
+		}
 	}
 	bearer, err := a.bearer(ctx, prov)
 	if err != nil {
@@ -228,33 +237,37 @@ func (a *App) speak(ctx context.Context, prov *aggregate.Provider, model entity.
 	return out, err
 }
 
+// Transcribe runs the transcription role under the one speech-source
+// rule: the assigned cloud model, else the installed offline engine,
+// else the unset refusal. A cloud failure is the answer — it never
+// falls through to offline.
 func (a *App) Transcribe(ctx context.Context, req dservice.TranscriptionRequest) (string, error) {
-	if a.adapters.Transcription == nil {
-		return "", apperror.New(501, "transcription is not available in this build", nil)
-	}
-	prov, model, err := a.resolve(ctx, "speech-to-text", enum.ModelTypeTranscription, func(r Roles) Assignment { return r.Transcription })
+	roles, err := a.roles()
 	if err != nil {
-		return "", err
+		return "", apperror.New(500, "could not read the model settings", err)
 	}
-	bearer, err := a.bearer(ctx, prov)
-	if err != nil {
-		return "", err
+	cloudAssigned := roles.Transcription.ProviderID != "" && roles.Transcription.ModelID != ""
+	offlineReady := a.adapters.OfflineTranscriber != nil && a.adapters.OfflineTranscriber.Available()
+	switch dservice.ResolveSpeechSource(cloudAssigned, offlineReady) {
+	case dservice.SpeechSourceCloud:
+		if a.adapters.Transcription == nil {
+			return "", apperror.New(501, "transcription is not available in this build", nil)
+		}
+		prov, model, err := a.resolveAssignment(ctx, "speech-to-text", enum.ModelTypeTranscription, roles.Transcription)
+		if err != nil {
+			return "", err
+		}
+		return a.transcribe(ctx, prov, model, req)
+	case dservice.SpeechSourceOffline:
+		return a.adapters.OfflineTranscriber.Transcribe(ctx, dservice.OfflineTranscriptionRequest{
+			Audio: req.Audio, Language: req.Language, Model: "",
+		})
+	default:
+		if a.adapters.Transcription == nil {
+			return "", apperror.New(501, "transcription is not available in this build", nil)
+		}
+		return "", apperror.New(409, "no speech-to-text is set — pick a model in Settings → Models (a cloud model, or an installed offline Whisper model)", nil)
 	}
-	// As for speech: a saved default fills only what the caller left empty.
-	o, err := a.options(ctx, prov, bearer.Token, model, enum.ModelTypeTranscription, model.MediaOptions())
-	if err != nil {
-		return "", err
-	}
-	if v, ok := o.Values["language"].(string); ok && req.Language == "" {
-		req.Language = v
-	}
-	if v, ok := o.Values["prompt"].(string); ok && req.Prompt == "" {
-		req.Prompt = v
-	}
-	started := time.Now()
-	out, err := a.adapters.Transcription.Transcribe(ctx, prov, bearer.Token, model, req)
-	a.recordCall(ctx, prov, model, enum.CallPurposeTranscription, 1, started, err)
-	return out, err
 }
 
 func (a *App) GenerateVideo(ctx context.Context, req dservice.VideoRequest, progress dservice.VideoProgress) (dservice.Media, error) {
@@ -269,9 +282,33 @@ func (a *App) GenerateVideo(ctx context.Context, req dservice.VideoRequest, prog
 }
 
 // GenerateVideoWith runs one video request on an explicitly bound model.
+// References carry audio only — image frames ride FirstFrame and
+// LastFrame — and the call-owned fields face the same studio capability
+// check the image path does.
 func (a *App) GenerateVideoWith(ctx context.Context, providerID, modelID string, opts valueobject.MediaOptions, req dservice.VideoRequest, progress dservice.VideoProgress) (dservice.Media, error) {
 	prov, model, err := a.resolveExplicit(ctx, providerID, modelID, enum.ModelTypeVideo)
 	if err != nil {
+		return dservice.Media{}, err
+	}
+	params, err := valueobject.NewStudioParams(req.AspectRatio, "", req.Resolution, 0, req.Duration, req.GenerateAudio)
+	if err != nil {
+		return dservice.Media{}, apperror.New(400, "invalid studio parameters", err)
+	}
+	audio := 0
+	for _, m := range req.References {
+		if modality(m.MediaType) != enum.ModalityAudio {
+			return dservice.Media{}, apperror.New(400, "studio video references must be audio", nil)
+		}
+		audio++
+	}
+	references := map[string]int{"audio": audio}
+	if req.FirstFrame != nil {
+		references["firstFrame"] = 1
+	}
+	if req.LastFrame != nil {
+		references["lastFrame"] = 1
+	}
+	if err := a.studioCheck(ctx, providerID, modelID, enum.ModelTypeVideo, opts, params, references); err != nil {
 		return dservice.Media{}, err
 	}
 	return a.generateVideo(ctx, prov, model, opts, req, progress)
@@ -293,6 +330,11 @@ func (a *App) generateVideo(ctx context.Context, prov *aggregate.Provider, model
 			return dservice.Media{}, apperror.New(400, fmt.Sprintf("the video model %s takes no %s input", model.ID(), mod), nil)
 		}
 	}
+	if a.gate != nil {
+		if err := a.gate.Admit(ctx, prov, model); err != nil {
+			return dservice.Media{}, err
+		}
+	}
 	bearer, err := a.bearer(ctx, prov)
 	if err != nil {
 		return dservice.Media{}, err
@@ -307,28 +349,23 @@ func (a *App) generateVideo(ctx context.Context, prov *aggregate.Provider, model
 }
 
 func (a *App) GenerateMusic(ctx context.Context, req dservice.MusicRequest) (dservice.MusicResult, error) {
-	if a.adapters.Music == nil {
-		return dservice.MusicResult{}, apperror.New(501, "music generation is not available in this build", nil)
-	}
-	roles, err := a.roles()
-	if err != nil {
-		return dservice.MusicResult{}, apperror.New(500, "could not read the model settings", err)
-	}
-	if roles.Music.ProviderID == "" || roles.Music.ModelID == "" {
-		return dservice.MusicResult{}, apperror.New(409, "Music generation is off. Set the Music model in Settings → Models.", nil)
-	}
-	prov, model, err := a.resolveAssignment(ctx, "music", enum.ModelTypeMusic, roles.Music)
-	if err != nil {
-		return dservice.MusicResult{}, err
-	}
-	return a.music(ctx, prov, model, model.MediaOptions(), req)
+	out, _, err := a.musicRole(ctx, req)
+	return out, err
 }
 
 // GenerateMusicWith runs one music request on an explicitly bound model —
-// a studio room's binding.
+// a studio room's binding. Music takes no call-owned parameters; a
+// reference image is the only capability-checked input.
 func (a *App) GenerateMusicWith(ctx context.Context, providerID, modelID string, opts valueobject.MediaOptions, req dservice.MusicRequest) (dservice.MusicResult, error) {
 	prov, model, err := a.resolveExplicit(ctx, providerID, modelID, enum.ModelTypeMusic)
 	if err != nil {
+		return dservice.MusicResult{}, err
+	}
+	references := map[string]int{}
+	if len(req.ReferenceImage) > 0 {
+		references["image"] = 1
+	}
+	if err := a.studioCheck(ctx, providerID, modelID, enum.ModelTypeMusic, opts, valueobject.StudioParams{}, references); err != nil {
 		return dservice.MusicResult{}, err
 	}
 	return a.music(ctx, prov, model, opts, req)
@@ -340,6 +377,11 @@ func (a *App) music(ctx context.Context, prov *aggregate.Provider, model entity.
 	}
 	if len(req.ReferenceImage) > 0 && !model.AcceptsInput(enum.ModalityImage) {
 		return dservice.MusicResult{}, apperror.New(400, fmt.Sprintf("the music model %s takes no reference images", model.ID()), nil)
+	}
+	if a.gate != nil {
+		if err := a.gate.Admit(ctx, prov, model); err != nil {
+			return dservice.MusicResult{}, err
+		}
 	}
 	bearer, err := a.bearer(ctx, prov)
 	if err != nil {
@@ -475,6 +517,33 @@ func (a *App) options(ctx context.Context, prov *aggregate.Provider, key string,
 	return out, nil
 }
 
+// studioCheck enforces the bound model's reported studio capabilities on
+// an explicitly bound media call — a studio room's request. A request
+// asking only for defaults reads nothing and generates as before; any set
+// field or reference count is revalidated against fresh evidence before
+// the paid call, so a capability that changed since the picker read it
+// refuses rather than guesses.
+func (a *App) studioCheck(ctx context.Context, providerID, modelID string, kind enum.ModelType, opts valueobject.MediaOptions, params valueobject.StudioParams, references map[string]int) error {
+	asked := !params.IsZero()
+	for _, n := range references {
+		asked = asked || n != 0
+	}
+	if !asked {
+		return nil
+	}
+	media, caps, err := a.Capabilities(ctx, providerID, modelID, false)
+	if err != nil {
+		return err
+	}
+	if media != kind {
+		return apperror.New(400, "studio model type does not match the requested media", nil)
+	}
+	if err := caps.StudioForEndpoint(opts.Endpoint()).Validate(params, references); err != nil {
+		return apperror.New(400, "studio capabilities do not permit this request: "+err.Error(), err)
+	}
+	return nil
+}
+
 // modelsTab names the Settings → Models tab a media role sits on.
 func modelsTab(media enum.ModelType) string {
 	switch media {
@@ -540,6 +609,11 @@ func (a *App) Embed(ctx context.Context, texts []string, purpose dservice.EmbedP
 	if err != nil {
 		return nil, "", err
 	}
+	if a.gate != nil {
+		if err := a.gate.Admit(ctx, prov, m); err != nil {
+			return nil, "", err
+		}
+	}
 	bearer, err := a.bearer(ctx, prov)
 	if err != nil {
 		return nil, "", err
@@ -568,6 +642,11 @@ func (a *App) Rerank(ctx context.Context, query string, documents []string) ([]f
 	prov, m, err := a.resolveAssignment(ctx, "rerank", enum.ModelTypeRerank, roles.Rerank)
 	if err != nil {
 		return nil, err
+	}
+	if a.gate != nil {
+		if err := a.gate.Admit(ctx, prov, m); err != nil {
+			return nil, err
+		}
 	}
 	bearer, err := a.bearer(ctx, prov)
 	if err != nil {
@@ -608,9 +687,9 @@ func (a *App) resolveAssignment(ctx context.Context, role string, kind enum.Mode
 	return prov, model, nil
 }
 
-// resolveExplicit loads the provider and catalog model a studio room is
-// bound to. There is no role fallback: the binding is the whole route, and
-// it must serve the room's media kind.
+// resolveExplicit loads an explicitly named provider and catalog model. There
+// is no role fallback: the binding is the whole route, and it must serve the
+// requested media kind.
 func (a *App) resolveExplicit(ctx context.Context, providerID, modelID string, kind enum.ModelType) (*aggregate.Provider, entity.Model, error) {
 	if providerID == "" || modelID == "" {
 		return nil, entity.Model{}, apperror.New(409, fmt.Sprintf("the studio room has no %s model bound", kind), nil)
@@ -621,10 +700,15 @@ func (a *App) resolveExplicit(ctx context.Context, providerID, modelID string, k
 	}
 	model, ok := prov.Model(modelID)
 	if !ok {
-		return nil, entity.Model{}, apperror.New(404, fmt.Sprintf("the studio model %s is no longer in provider %s's catalog", modelID, providerID), nil)
+		return nil, entity.Model{}, apperror.New(404, fmt.Sprintf("the model %s is no longer in provider %s's catalog", modelID, providerID), nil)
 	}
 	if !model.ServesType(kind) {
-		return nil, entity.Model{}, apperror.New(400, fmt.Sprintf("the studio binding names %s, which is not a %s model", modelID, kind), nil)
+		article := "a"
+		kindName := string(kind)
+		if len(kindName) > 0 && (kindName[0] == 'a' || kindName[0] == 'e' || kindName[0] == 'i' || kindName[0] == 'o' || kindName[0] == 'u') {
+			article = "an"
+		}
+		return nil, entity.Model{}, apperror.New(400, fmt.Sprintf("%s on %s is not %s %s model", modelID, providerID, article, kind), nil)
 	}
 	return prov, model, nil
 }

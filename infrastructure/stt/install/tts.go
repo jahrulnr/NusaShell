@@ -34,6 +34,8 @@ import (
 	"strings"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/service/download"
+	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 )
 
 const (
@@ -141,7 +143,7 @@ func (in *Installer) installPiperEngine(ctx context.Context, wheel dservice.Offl
 	}
 	defer os.RemoveAll(wheelDir)
 	wheelPath := filepath.Join(wheelDir, wheel.File)
-	if err := downloadToFile(ctx, in.client, wheelURL, wheelPath, func(got, total int64) {
+	if err := download.ToFile(ctx, in.client, wheelURL, wheelPath, func(got, total int64) {
 		if total <= 0 {
 			total = wheel.SizeBytes
 		}
@@ -244,6 +246,7 @@ func (in *Installer) piperWheelURL(ctx context.Context, wheel dservice.OfflinePi
 	if err != nil {
 		return "", err
 	}
+	req.Header.Set("User-Agent", wire.UserAgent())
 	resp, err := in.client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("tts install: pypi lookup: %w", err)
@@ -281,7 +284,7 @@ func (in *Installer) installVoiceFile(ctx context.Context, voice dservice.Offlin
 	tmp := dst + ".part"
 	url := in.voicesBase + "/" + voice.ID + suffix
 	name := voice.ID + suffix
-	if err := downloadToFile(ctx, in.client, url, tmp, func(got, total int64) {
+	if err := download.ToFile(ctx, in.client, url, tmp, func(got, total int64) {
 		if total <= 0 {
 			total = sizeBytes
 		}

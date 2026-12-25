@@ -113,22 +113,45 @@ func (tool *PlanTool) Schema() valueobject.ToolSchema {
 	return tool.schema
 }
 
-func (tool *PlanTool) Execute(ctx context.Context, call entity.ToolCall, _ dservice.ToolEmitter) (dservice.ToolResult, error) {
-	if err := ctx.Err(); err != nil {
-		return dservice.ToolResult{}, err
-	}
+// ParseSteps reads an update_plan input into its steps, refusing what the
+// tool refuses: bad JSON, no steps, an empty step, an unknown status. Steps
+// come back trimmed.
+func ParseSteps(input string) ([]valueobject.PlanStep, error) {
 	var in struct {
-		Explanation string `json:"explanation"`
-		Steps       []struct {
+		Steps []struct {
 			Step   string `json:"step"`
 			Status string `json:"status"`
 		} `json:"steps"`
 	}
-	if err := json.Unmarshal([]byte(call.Input()), &in); err != nil {
-		return dservice.ToolResult{}, fmt.Errorf("invalid update_plan input: %w", err)
+	if err := json.Unmarshal([]byte(input), &in); err != nil {
+		return nil, fmt.Errorf("invalid update_plan input: %w", err)
 	}
 	if len(in.Steps) == 0 {
-		return dservice.ToolResult{}, errors.New("steps must hold at least one step")
+		return nil, errors.New("steps must hold at least one step")
+	}
+	steps := make([]valueobject.PlanStep, len(in.Steps))
+	for i, s := range in.Steps {
+		step := strings.TrimSpace(s.Step)
+		if step == "" {
+			return nil, fmt.Errorf("steps[%d].step is empty", i)
+		}
+		switch s.Status {
+		case "pending", "in_progress", "completed":
+		default:
+			return nil, fmt.Errorf("steps[%d].status %q is not pending, in_progress, or completed", i, s.Status)
+		}
+		steps[i] = valueobject.PlanStep{Step: step, Status: s.Status}
+	}
+	return steps, nil
+}
+
+func (tool *PlanTool) Execute(ctx context.Context, call entity.ToolCall, _ dservice.ToolEmitter) (dservice.ToolResult, error) {
+	if err := ctx.Err(); err != nil {
+		return dservice.ToolResult{}, err
+	}
+	steps, err := ParseSteps(call.Input())
+	if err != nil {
+		return dservice.ToolResult{}, err
 	}
 	// The plan event rides the ACP entries shape — content + status —
 	// so the owner's card renders builtin and agent plans alike.
@@ -136,22 +159,13 @@ func (tool *PlanTool) Execute(ctx context.Context, call entity.ToolCall, _ dserv
 		Content string `json:"content"`
 		Status  string `json:"status"`
 	}
-	entries := make([]entry, len(in.Steps))
+	entries := make([]entry, len(steps))
 	inProgress := 0
-	for i, s := range in.Steps {
-		step := strings.TrimSpace(s.Step)
-		if step == "" {
-			return dservice.ToolResult{}, fmt.Errorf("steps[%d].step is empty", i)
-		}
-		switch s.Status {
-		case "pending", "in_progress", "completed":
-		default:
-			return dservice.ToolResult{}, fmt.Errorf("steps[%d].status %q is not pending, in_progress, or completed", i, s.Status)
-		}
+	for i, s := range steps {
 		if s.Status == "in_progress" {
 			inProgress++
 		}
-		entries[i] = entry{Content: step, Status: s.Status}
+		entries[i] = entry{Content: s.Step, Status: s.Status}
 	}
 	raw, err := json.Marshal(entries)
 	if err != nil {

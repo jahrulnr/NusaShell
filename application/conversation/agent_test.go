@@ -232,6 +232,11 @@ func (a *scriptedAgent) retiredSessions(t *testing.T, want int) []string {
 }
 func (a *scriptedAgent) Warm(context.Context, *aggregate.Agent) error { return nil }
 func (a *scriptedAgent) ReapIdle(time.Duration)                       {}
+
+func (a *scriptedAgent) Exclusive(ctx context.Context, _ string, fn func(context.Context) error) error {
+	return fn(ctx)
+}
+func (a *scriptedAgent) Command(*aggregate.Agent) (string, error) { return "", nil }
 func (a *scriptedAgent) Options(context.Context, *aggregate.Agent, string) ([]dservice.AgentOption, dservice.OptionsState, dservice.OptionsSource, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()

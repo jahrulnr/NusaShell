@@ -6,7 +6,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
@@ -28,19 +27,21 @@ var (
 // internal domain, not a defensive boundary.
 type Conversation struct {
 	id             string
-	providerID     string              // bound provider/account id for resume — strict DDD: aggregate roots reference by id, resolved via Provider repository
-	modelID        string              // bound model id on that providerID — Send may still override per request
-	effort         enum.Effort         // reasoning effort the owner picked for the room; unset = the model's configured effort
-	upstream       string              // aggregator backend the owner pinned for the room; "" = the provider decides
-	personaID      string              // the persona the owner picked for the room; "" = DefaultPersonaID
-	fusionID       string              // the fusion the room leads; "" = the room runs alone
-	sidekickOf     string              // the lead room this room is the sidekick of; "" = an owner's room
-	watchOf        string              // the resident room this room is the heartbeat watch room of; "" = not a watch room
-	workerOf       string              // the parent room this ephemeral worker reports its settlement to; "" = not a worker
-	workerGroup    string              // the optional label the spawner gave this worker set
-	workerEnvelope enum.WorkerEnvelope // the capability boundary the worker's turns run under; "" = unrestricted
-	workerNotify   bool                // the settlement also reaches the parent's origin chat
-	reviewOf       string              // the skill review scope this room ran a pass for; "" = an ordinary room
+	providerID     string                 // bound provider/account id for resume — strict DDD: aggregate roots reference by id, resolved via Provider repository
+	modelID        string                 // bound model id on that providerID — Send may still override per request
+	effort         enum.Effort            // reasoning effort the owner picked for the room; unset = the model's configured effort
+	upstream       string                 // aggregator backend the owner pinned for the room; "" = the provider decides
+	personaID      string                 // the persona the owner picked for the room; "" = DefaultPersonaID
+	fusionID       string                 // the fusion the room leads; "" = the room runs alone
+	sidekickOf     string                 // the lead room this room is the sidekick of; "" = an owner's room
+	watchOf        string                 // the resident room this room is the heartbeat watch room of; "" = not a watch room
+	workerOf       string                 // the parent room this ephemeral worker reports its settlement to; "" = not a worker
+	workerGroup    string                 // the optional label the spawner gave this worker set
+	workerEnvelope enum.WorkerEnvelope    // the capability boundary the worker's turns run under; "" = unrestricted
+	workerNotify   bool                   // the settlement also reaches the parent's origin chat
+	reviewOf       string                 // the skill review scope this room ran a pass for; "" = an ordinary room
+	build          valueobject.SkillBuild // the skill build this room exists for; zero = an ordinary room
+	sandboxed      bool                   // the room's turns run confined to the project's folders (#395); once set it never comes off — the room keeps strangers' text
 	systemPrompt   string
 	head           string            // committed system head; "" = not yet committed
 	announced      map[string]string // section name -> text last announced to the model
@@ -84,6 +85,13 @@ type Conversation struct {
 	// turn was cut and when. Like failure it is room state, not a message:
 	// a turn cut before its reply has no assistant line to carry the cause.
 	interruption *valueobject.TurnInterruption
+	// continueChain counts the automatic continuations this turn chain has
+	// already spent, across every interruption record replacement — the
+	// crash-loop budget (ADR-0005 decision 7 as amended). It survives a
+	// continuable interruption overwriting the last and resets when the
+	// chain breaks: a completed or failed outcome, or a cut the owner or
+	// a leaving caller caused.
+	continueChain int
 	// autoContinue is the room's pick for resuming an interrupted turn;
 	// "" inherits the server default.
 	autoContinue enum.AutoContinue
@@ -193,6 +201,9 @@ func (c Conversation) Fork() (*Conversation, error) {
 	if err := fork.SetProject(c.projectID); err != nil {
 		return nil, err
 	}
+	// The mark copies with the history: a fork of a sandboxed room reads
+	// the same strangers' text, so its turns stay confined too.
+	fork.sandboxed = c.sandboxed
 	fork.memoryOff = c.memoryOff
 	fork.autoContinue = c.autoContinue
 	fork.toolFamilies = slices.Clone(c.toolFamilies)
@@ -300,8 +311,8 @@ func (c *Conversation) CanManualCompact(keepTail int) bool {
 // RewriteFrom replaces a user message's text, references, and attachments
 // and drops every message after it — the edit-and-regenerate primitive:
 // the live history ends at the edited message, so the caller resends the
-// turn from that point. Annotations, the recording, and the line's
-// provenance stay as stored: the input carries none of them. Only
+// turn from that point. Annotations and the line's provenance stay as
+// stored: the input carries none of them. Only
 // messages the aggregate currently holds are candidates; ids outside it
 // report ErrMessageNotFound (sealed archives are the repository's
 // concern — see RewriteFrom on the Conversation port).
@@ -606,6 +617,9 @@ func (c *Conversation) SetTerminal(v string) {
 	if v != "interrupted" {
 		c.interruption = nil
 	}
+	if v == "completed" {
+		c.continueChain = 0
+	}
 }
 
 // Fail records the turn's failed outcome and the public failure behind it.
@@ -613,6 +627,7 @@ func (c *Conversation) Fail(f valueobject.TurnFailure) {
 	c.terminal = "failed"
 	c.failure = &f
 	c.interruption = nil
+	c.continueChain = 0
 }
 
 // Interrupt records the turn's interrupted outcome and what cut it. The
@@ -621,6 +636,9 @@ func (c *Conversation) Interrupt(v valueobject.TurnInterruption) {
 	c.terminal = "interrupted"
 	c.interruption = &v
 	c.failure = nil
+	if v.Cause == enum.InterruptCauseUser || v.Cause == enum.InterruptCauseCallerGone {
+		c.continueChain = 0
+	}
 }
 
 // Failure is the stored outcome behind a failed terminal. ok is false when
@@ -642,6 +660,13 @@ func (c *Conversation) Interruption() (valueobject.TurnInterruption, bool) {
 	}
 	return *c.interruption, true
 }
+
+// ContinueChain is the crash-loop budget already spent on this turn chain —
+// how many automatic continuations have run without the chain breaking.
+func (c *Conversation) ContinueChain() int { return c.continueChain }
+
+// SetContinueChain restores the stored budget on hydration.
+func (c *Conversation) SetContinueChain(n int) { c.continueChain = n }
 
 // SetAutoContinue records the room's pick for resuming an interrupted
 // turn; the empty value inherits the server default.
@@ -684,7 +709,15 @@ const (
 	ContinueReasonWindow         = "window"
 	ContinueReasonPermission     = "permission"
 	ContinueReasonTail           = "tail"
+	ContinueReasonBudget         = "budget"
 )
+
+// ContinueChainLimit is the most automatic continuations one turn chain may
+// spend — opencode's durable-attempt shape (ADR-0005 decision 7 as amended):
+// a turn that keeps dying is terminalized by refusal instead of burning a
+// full context on every boot forever. Manual retries are the owner's and
+// never count.
+const ContinueChainLimit = 10
 
 // ContinueVerdict says whether the harness may continue an interrupted
 // turn by itself, and whether the continuation needs the harness nudge:
@@ -698,12 +731,12 @@ type ContinueVerdict struct {
 
 // ContinueEligibility is the aggregate's half of the auto-continue
 // predicate (ADR-0005 decision 6): the room kind, the stored interruption,
-// its cause and age against the caller's window, the permission resolved
-// against the caller's global, and the tail's shape. The gates only the
-// application can see — a live worker, a non-empty queue, a bound
-// provider — are the engine's, and the window is the configured
-// conversation.auto_continue_window the application read.
-func (c *Conversation) ContinueEligibility(now time.Time, globalOn bool, window time.Duration) ContinueVerdict {
+// its cause, the crash-loop budget, the permission resolved against the
+// caller's global, and the tail's shape. The gates only the application
+// can see — a live worker, a non-empty queue, a bound provider — are the
+// engine's. No clock reads here: an unfinished turn is an obligation that
+// does not decay, however long the machine stayed off.
+func (c *Conversation) ContinueEligibility(globalOn bool) ContinueVerdict {
 	no := func(reason string) ContinueVerdict { return ContinueVerdict{Reason: reason} }
 	if c.Runtime() != enum.RuntimeHarness {
 		return no(ContinueReasonRuntime)
@@ -715,11 +748,11 @@ func (c *Conversation) ContinueEligibility(now time.Time, globalOn bool, window 
 	if i.Attempted {
 		return no(ContinueReasonAttempted)
 	}
-	if i.Cause != enum.InterruptCauseRestart && i.Cause != enum.InterruptCauseTransient {
+	if i.Cause != enum.InterruptCauseRestart && i.Cause != enum.InterruptCauseDied && i.Cause != enum.InterruptCauseTransient {
 		return no(ContinueReasonCause)
 	}
-	if now.Sub(i.At) > window {
-		return no(ContinueReasonWindow)
+	if c.continueChain >= ContinueChainLimit {
+		return no(ContinueReasonBudget)
 	}
 	if !c.AutoContinueOn(globalOn) {
 		return no(ContinueReasonPermission)
@@ -748,6 +781,27 @@ func (c *Conversation) ContinueEligibility(now time.Time, globalOn bool, window 
 			}
 		}
 		return ContinueVerdict{OK: true, Nudge: true}
+	case m.Role() == enum.RoleAssistant && m.FinishReason() == enum.FinishReasonToolCalls:
+		// A cut can land after the provider's tool-call step but before the
+		// next model call. That tail is resumable only when every origin call
+		// already has a terminal output: a missing one is exactly what Resume
+		// would execute again, which decision 8 forbids. The model has not
+		// answered after the tool evidence it can read, so this tail resumes
+		// plain rather than with a nudge.
+		origin := 0
+		for _, call := range m.ToolCalls() {
+			if call.Type() != enum.TooltypeOrigin {
+				continue
+			}
+			origin++
+			if !call.HasOutput() {
+				return no(ContinueReasonTail)
+			}
+		}
+		if origin == 0 {
+			return no(ContinueReasonTail)
+		}
+		return ContinueVerdict{OK: true}
 	case m.Role() == enum.RoleUser && continueTailInput(m.UserType()):
 		// A prompt with no reply: the model has nothing to conclude from,
 		// so a plain resume is correct.
@@ -763,9 +817,10 @@ func continueTailInput(t enum.LLMUserType) bool {
 	return t.OwnerInput() || t == enum.LLMUserTypeRelay || t == enum.LLMUserTypeEvent
 }
 
-// MarkContinueAttempted spends the interruption's one automatic attempt:
-// persisted before the continuation posts, so a crash can never run it
-// twice.
+// MarkContinueAttempted spends the interruption's one automatic attempt and
+// counts it against the chain budget: persisted before the continuation
+// posts, so a crash can neither run it twice nor dodge the budget — a death
+// inside the continued turn is counted by the next boot's read.
 func (c *Conversation) MarkContinueAttempted() {
 	if c.interruption == nil {
 		return
@@ -773,6 +828,7 @@ func (c *Conversation) MarkContinueAttempted() {
 	v := *c.interruption
 	v.Attempted = true
 	c.interruption = &v
+	c.continueChain++
 }
 
 // SetPersona names the persona the room runs. The default one is stored as
@@ -803,6 +859,9 @@ func (c *Conversation) SetFusion(id string) error {
 	if id != "" {
 		if c.studio != "" {
 			return ErrStudioRoom
+		}
+		if c.sandboxed {
+			return ErrRoomSandboxed
 		}
 		if c.sidekickOf != "" {
 			return ErrSidekickLeads
@@ -956,6 +1015,88 @@ func (c *Conversation) SetReviewOf(scope string) error {
 // it opens from the Skills page and Telemetry.
 func (c Conversation) ReviewOf() string { return c.reviewOf }
 
+// SetBuild marks the room as a skill builder room (#318): who started the
+// build and which project's folders it may read as references. It is set
+// once, when the build opens the room, and never changes. A room that is
+// already another system kind — a review, worker, sidekick, watch, or
+// resident room, a fusion lead, or a studio — refuses.
+func (c *Conversation) SetBuild(b valueobject.SkillBuild) error {
+	if c.studio != "" {
+		return ErrStudioRoom
+	}
+	if b.IsZero() {
+		return errors.New("a skill build room needs its build marker")
+	}
+	if c.reviewOf != "" {
+		return errors.New("a skill build room cannot be a review room")
+	}
+	if c.workerOf != "" {
+		return errors.New("a skill build room cannot be a worker")
+	}
+	if c.sidekickOf != "" {
+		return errors.New("a skill build room cannot be a sidekick")
+	}
+	if c.watchOf != "" {
+		return errors.New("a skill build room cannot be a watch room")
+	}
+	if c.resident {
+		return errors.New("a skill build room cannot be the resident room")
+	}
+	if c.fusionID != "" {
+		return errors.New("a skill build room cannot lead a fusion")
+	}
+	if c.build.Source != "" && c.build != b {
+		return errors.New("a skill build room's marker never changes")
+	}
+	c.build = b
+	return nil
+}
+
+// Build is the skill build this room exists for; zero = an ordinary room.
+func (c Conversation) Build() valueobject.SkillBuild { return c.build }
+
+// ErrRoomSandboxed refuses a move that would take a marked room off the
+// runtime, fusion, or project its confinement was bound to (#395).
+var ErrRoomSandboxed = errors.New("a sandboxed room keeps its runtime, fusion, and project")
+
+// SetSandboxed marks the room as sandbox-confined (#395): every later
+// turn — the automation's retries, resumes, and continuations, and what
+// the owner writes there by hand — runs inside the project's folders.
+// It is set once, when the room is created, and never removed, because
+// the room keeps the strangers' text its first turns read. A room that is
+// already another system kind refuses, like a build marker does.
+func (c *Conversation) SetSandboxed() error {
+	if c.studio != "" {
+		return ErrStudioRoom
+	}
+	if c.reviewOf != "" {
+		return errors.New("a sandboxed room cannot be a review room")
+	}
+	if c.workerOf != "" {
+		return errors.New("a sandboxed room cannot be a worker")
+	}
+	if c.sidekickOf != "" {
+		return errors.New("a sandboxed room cannot be a sidekick")
+	}
+	if c.watchOf != "" {
+		return errors.New("a sandboxed room cannot be a watch room")
+	}
+	if c.resident {
+		return errors.New("a sandboxed room cannot be the resident room")
+	}
+	if c.fusionID != "" {
+		return errors.New("a sandboxed room cannot lead a fusion")
+	}
+	if c.agentID != "" {
+		return errors.New("a sandboxed room cannot run on an agent")
+	}
+	c.sandboxed = true
+	return nil
+}
+
+// Sandboxed reports whether the room's turns run confined; absent = false.
+func (c Conversation) Sandboxed() bool { return c.sandboxed }
+
 // PersonaID is the persona the room runs.
 func (c Conversation) PersonaID() string {
 	if c.personaID == "" {
@@ -1012,6 +1153,9 @@ func (c *Conversation) SetEnvironment(environment enum.Environment) error {
 func (c *Conversation) BindAgent(agentID string) error {
 	if c.studio != "" {
 		return ErrStudioRoom
+	}
+	if c.sandboxed && agentID != "" {
+		return ErrRoomSandboxed
 	}
 	if err := valueobject.ValidID(agentID); err != nil {
 		return fmt.Errorf("agent id: %w", err)
@@ -1087,6 +1231,9 @@ func (c Conversation) AgentOptions() valueobject.ConfigSelections {
 // a project the room works in the project's folders rather than its own
 // workspace binding.
 func (c *Conversation) SetProject(projectID string) error {
+	if c.sandboxed && projectID != c.projectID {
+		return ErrRoomSandboxed
+	}
 	if projectID != "" && c.resident {
 		return ErrResidentNoProject
 	}

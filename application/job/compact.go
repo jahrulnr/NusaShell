@@ -14,6 +14,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	"github.com/jahrulnr/nusashell/infrastructure/prompt"
+	toolplan "github.com/jahrulnr/nusashell/infrastructure/service/tool/plan"
 )
 
 // compactAttempts bounds the checkpoint dialogue — a model that cannot
@@ -83,6 +84,10 @@ func fitCompactionInput(history []entity.Message, fits func([]entity.Message) bo
 // fold can take a whole provider call, so the owner is told it is
 // happening. A manual compaction passes nil.
 func (d Deps) compact(ctx context.Context, convID string, conv *aggregate.Conversation, driver EnvironmentDriver, prov *aggregate.Provider, model entity.Model, svc dservice.TextModelService, keepTail int, onEvent event.TurnEventHandler) error {
+	if d.Turns != nil {
+		d.Turns.BeginFold(convID)
+		defer d.Turns.EndFold(convID)
+	}
 	if onEvent != nil {
 		onEvent(event.NewStatusEvent(enum.TurnStatusCompacting, 0))
 	}
@@ -235,25 +240,69 @@ func (d Deps) compact(ctx context.Context, convID string, conv *aggregate.Conver
 		return err
 	}
 
-	next, err := entity.NewMessage(enum.RoleUser,
-		strings.Replace(prompt.UserPrompt("compacted-continue"), "{{compacted_summaries}}", checkpoint, 1))
-	if err != nil {
-		return err
-	}
-	// The checkpoint is a system payload the UI draws as a boundary: it keeps
-	// every system handling and gains its own provenance on the wire.
-	next.SetUserType(enum.LLMUserTypeCompaction)
-
 	// Keep the most recent messages live; the checkpoint is written for
 	// exactly this tail plus it. Tool outputs ride inside their call's
 	// message in this domain, so a message boundary cannot split a
-	// call/result pair.
+	// call/result pair. The boundary does not depend on the checkpoint
+	// text, so it is computed before the checkpoint message: the anchor
+	// reads what this fold seals.
 	dropBefore := len(conv.Messages()) - keepTail
 	if dropBefore <= 0 {
 		// Callers guard foldability, but a checkpoint that seals nothing
 		// is noise — refuse rather than write an empty segment.
 		return apperror.New(500, "nothing to compact", fmt.Errorf("dropBefore %d over %d messages", dropBefore, len(conv.Messages())))
 	}
+
+	// The anchor the checkpoint carries forward by code, never through the
+	// model's summary: the requests the room was given, read from what this
+	// fold seals under the same message view the fold sends, and the newest
+	// plan the fold's visible history recorded — the newest call whose
+	// input parses wins; an unparseable one loses to an older valid call.
+	var plan []valueobject.PlanStep
+	planFound := false
+	for i := len(prefix) - 1; i >= 0 && !planFound; i-- {
+		calls := prefix[i].ToolCalls()
+		for j := len(calls) - 1; j >= 0; j-- {
+			if calls[j].Name() != toolplan.ToolName {
+				continue
+			}
+			if steps, err := toolplan.ParseSteps(calls[j].Input()); err == nil {
+				plan, planFound = steps, true
+				break
+			}
+		}
+	}
+	sealedVisible := conv.Messages()[:dropBefore]
+	if keep := contactMessageFilter(ctx); keep != nil {
+		kept := make([]entity.Message, 0, len(sealedVisible))
+		for _, message := range sealedVisible {
+			if keep(message) {
+				kept = append(kept, message)
+			}
+		}
+		sealedVisible = kept
+	}
+	anchor := entity.NextCheckpointAnchor(sealedVisible, plan, planFound)
+
+	anchorText := ""
+	if len(anchor.Requests) > 0 {
+		anchorText += strings.Replace(prompt.UserPrompt("compacted-requests"), "{{requests}}", anchor.RequestsText(), 1)
+	}
+	if len(anchor.Plan) > 0 {
+		anchorText += strings.Replace(prompt.UserPrompt("compacted-plan"), "{{plan}}", anchor.PlanText(), 1)
+	}
+	next, err := entity.NewMessage(enum.RoleUser,
+		strings.NewReplacer("{{checkpoint_anchor}}", anchorText, "{{compacted_summaries}}", checkpoint).Replace(prompt.UserPrompt("compacted-continue")))
+	if err != nil {
+		return err
+	}
+	// The checkpoint is a system payload the UI draws as a boundary: it keeps
+	// every system handling and gains its own provenance on the wire.
+	next.SetUserType(enum.LLMUserTypeCompaction)
+	if anchor.Set() {
+		next.SetCheckpointAnchor(anchor)
+	}
+
 	tail := conv.Messages()[dropBefore:]
 	if sanitizer, ok := svc.(dservice.CompactionSanitizer); ok {
 		tail = sanitizer.SanitizeCompactedTail(tail)

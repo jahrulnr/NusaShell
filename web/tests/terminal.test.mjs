@@ -52,16 +52,30 @@ const roster = (sessions, extra = {}) => ({
 });
 const sess = (id, cwd, state = 'live') => ({ id, cwd, state, viewers: 0 });
 
-function mount(r = room()) {
+const rootsAB = { status: 'ready', list: ['/work', '/other'] };
+
+function mount(r = room(), rootsArg = roots) {
   const host = doc.createElement('div');
   doc.body.appendChild(host);
-  render(html`<${TerminalPane} room=${r} place=${{}} roots=${roots} active=${true} />`, host);
+  render(html`<${TerminalPane} room=${r} place=${{}} roots=${rootsArg} active=${true} />`, host);
   return { host, r };
 }
 
 const texts = (host) => host.textContent || '';
 const buttons = (host) => [...host.querySelectorAll('button')];
 const click = (el) => el.dispatchEvent(new Ev('click', { bubbles: true }));
+
+// chooseFolder drives the folder picker's slim-select the way a click on an
+// option does; the double keeps the pick protocol in events.afterChange.
+const folderSelect = (host) => [...host.querySelectorAll('select')]
+  .find((s) => s.getAttribute('aria-label') === 'Folder');
+const chooseFolder = async (host, value) => {
+  const sel = await until(() => {
+    const s = folderSelect(host);
+    return s?._slim ? s : null;
+  }, 'the folder select');
+  sel._slim.events.afterChange([{ value }]);
+};
 
 beforeEach(() => {
   doc.body.innerHTML = '';
@@ -157,5 +171,71 @@ test('T6 at the place cap "+" explains why instead of opening a socket', async (
   click(plus);
   await sleep(50);
   assert.equal(sockets.length, before, 'no socket opened at the cap');
+  assert.match(texts(host), /This thread already has 8 terminals\. Kill one to open another\./);
+});
+
+test('T7 picking another folder opens a new terminal there and keeps the old tab', async () => {
+  const sessions = [sess('term_a', '/work')];
+  mockApi({ 'GET /api/terminal/sessions': () => roster(sessions) });
+  const { host, r } = mount(room(), rootsAB);
+  await until(() => sockets.length === 1, 'the attach socket');
+  const url = new URL(sockets[0].url, 'http://localhost');
+  assert.equal(url.searchParams.get('session'), 'term_a');
+  sockets[0].serve({ type: 'ready', cwd: '/work', session: 'term_a', state: 'live' });
+  await chooseFolder(host, '/other');
+  await until(() => sockets.length === 2, 'the folder socket');
+  const url2 = new URL(sockets[1].url, 'http://localhost');
+  assert.equal(url2.searchParams.get('cwd'), '/other');
+  assert.equal(url2.searchParams.get('session'), null, 'a folder pick starts a session, not a reattach');
+  sessions.push(sess('term_b', '/other'));
+  sockets[1].serve({ type: 'ready', cwd: '/other', session: 'term_b', state: 'live' });
+  await until(() => r.panes?.terminal?.session === 'term_b', 'the new session selected');
+  await until(() => buttons(host).some((b) => (b.textContent || '').includes('work'))
+    && buttons(host).some((b) => (b.textContent || '').includes('other')), 'both tabs on the roster');
+});
+
+test('T8 picking the folder already in use opens no socket', async () => {
+  mockApi({ 'GET /api/terminal/sessions': roster([sess('term_a', '/work')]) });
+  const { host } = mount(room(), rootsAB);
+  await until(() => sockets.length === 1, 'the attach socket');
+  sockets[0].serve({ type: 'ready', cwd: '/work', session: 'term_a', state: 'live' });
+  await until(() => folderSelect(host)?._slim, 'the folder select');
+  folderSelect(host)._slim.events.afterChange([{ value: '/work' }]);
+  await sleep(50);
+  assert.equal(sockets.length, 1, 'the current folder is a no-op');
+});
+
+test('T9 a stale ready from an old socket cannot undo the tab selection', async () => {
+  mockApi({ 'GET /api/terminal/sessions': roster([sess('term_a', '/work/one'), sess('term_b', '/work/two')]) });
+  const { host, r } = mount();
+  await until(() => sockets.length === 1, 'the attach socket');
+  assert.equal(new URL(sockets[0].url, 'http://localhost').searchParams.get('session'), 'term_a');
+  sockets[0].serve({ type: 'ready', cwd: '/work/one', session: 'term_a', state: 'live' });
+  const tab = await until(() => buttons(host).find((b) => (b.textContent || '').includes('two')), 'the second tab');
+  click(tab);
+  await until(() => sockets.length === 2, 'the attach socket for term_b');
+  assert.equal(new URL(sockets[1].url, 'http://localhost').searchParams.get('session'), 'term_b');
+  sockets[1].serve({ type: 'ready', cwd: '/work/two', session: 'term_b', state: 'live' });
+  await until(() => r.panes?.terminal?.session === 'term_b', 'term_b selected');
+  // Frames the replaced socket delivers late belong to it, not to the pane.
+  sockets[0].serve({ type: 'ready', cwd: '/work/one', session: 'term_a', state: 'live' });
+  await sleep(50);
+  assert.equal(sockets.length, 2, 'the stale ready opened no reattach');
+  assert.equal(r.panes?.terminal?.session, 'term_b', 'the selection stayed on term_b');
+  sockets[0].serve({ type: 'exit', ok: true, message: 'The shell exited.' });
+  await sleep(50);
+  assert.equal(sockets.length, 2, 'the stale exit opened no reattach');
+  assert.equal(r.panes?.terminal?.session, 'term_b', 'the selection stayed on term_b');
+  assert.ok(!texts(host).includes('The shell exited.'), 'the stale exit left no banner');
+});
+
+test('T10 at the cap a folder pick explains and opens no socket', async () => {
+  const eight = Array.from({ length: 8 }, (_, i) => sess('term_' + i, '/work/' + i));
+  mockApi({ 'GET /api/terminal/sessions': roster(eight, { placeUsed: 8 }) });
+  const { host } = mount(room(), rootsAB);
+  await until(() => sockets.length === 1, 'the attach socket');
+  await chooseFolder(host, '/other');
+  await sleep(50);
+  assert.equal(sockets.length, 1, 'no socket for a folder at the cap');
   assert.match(texts(host), /This thread already has 8 terminals\. Kill one to open another\./);
 });

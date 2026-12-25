@@ -77,6 +77,7 @@ func learnSetup(t *testing.T, rooms *shortRooms) *learnFixture {
 	}
 	f.app = New(Deps{
 		Memories:      repomemory.New(db),
+		Projects:      testProjects{},
 		Proposals:     repomemory.NewProposals(db),
 		Rooms:         rooms,
 		Redact:        redact.String,
@@ -184,6 +185,37 @@ func TestLearnStepDropsBadOps(t *testing.T) {
 	lines := f.lines(t)
 	if len(lines) != 1 || lines[0].ID() != seedID || lines[0].Text() != "Writes formally." {
 		t.Fatalf("bad ops changed the set: %+v", lines)
+	}
+}
+
+// A merge's text is scrubbed like any other op text: a credential in it
+// refuses the whole merge and both lines stay.
+func TestLearnStepMergeWithCredentialRefused(t *testing.T) {
+	f := learnSetup(t, learnRooms(t))
+	keepID := f.seed(t, enum.LearnedKindAbout, "Likes Go.")
+	fromID := f.seed(t, enum.LearnedKindAbout, "Likes Go a lot.")
+	f.model.learnReply = ops(
+		`{"op":"merge","id":"` + keepID + `","from":"` + fromID + `","text":"Likes Go; token sk-abcdef123456"}`,
+	)
+
+	if err := f.app.RunMaintenance(t.Context(), f.now); err != nil {
+		t.Fatal(err)
+	}
+	lines := f.lines(t)
+	if len(lines) != 2 {
+		t.Fatalf("lines = %+v, want both originals kept", lines)
+	}
+	var keep, from bool
+	for _, l := range lines {
+		switch l.ID() {
+		case keepID:
+			keep = l.Text() == "Likes Go."
+		case fromID:
+			from = l.Text() == "Likes Go a lot."
+		}
+	}
+	if !keep || !from {
+		t.Fatalf("the refused merge changed a line: %+v", lines)
 	}
 }
 
@@ -323,10 +355,12 @@ func TestLearnStepRunsAfterShortOnSameWindow(t *testing.T) {
 	if shortMsgs != learnMsgs || !strings.Contains(learnMsgs, "[owner #m_1]") {
 		t.Fatalf("the steps read different windows:\nshort:%s\nlearn:%s", shortMsgs, learnMsgs)
 	}
-	if !strings.Contains(f.model.learnIn, "<learned>") || !strings.Contains(f.model.learnIn, "<owner_messages>") {
+	if !strings.Contains(f.model.learnIn, "<learned about=") || !strings.Contains(f.model.learnIn, "<owner_messages>") {
 		t.Fatalf("the learn prompt lacks its blocks:\n%s", f.model.learnIn)
 	}
-	if len(f.rooms.since) < 2 || !f.rooms.since[len(f.rooms.since)-1].Equal(f.rooms.since[len(f.rooms.since)-2]) {
+	// The learn step's activity scan asks UpdatedSince once more, with the
+	// activity window's own start — the two message windows still match.
+	if len(f.rooms.since) < 2 || !f.rooms.since[0].Equal(f.rooms.since[1]) {
 		t.Fatalf("UpdatedSince asks differ: %v", f.rooms.since)
 	}
 }

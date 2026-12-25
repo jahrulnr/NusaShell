@@ -18,47 +18,6 @@ func testOptions(role Role) Options {
 	return Options{Role: role, Command: "nusashell-test", Version: "test-version"}
 }
 
-func certifiedTempDir(t *testing.T) string {
-	t.Helper()
-	if forced := os.Getenv("NUSASHELL_LEASE_TEST_DIR"); forced != "" {
-		dir, err := os.MkdirTemp(forced, "storagelease-test-")
-		if err != nil {
-			t.Fatalf("NUSASHELL_LEASE_TEST_DIR %q: cannot create temp dir: %v", forced, err)
-		}
-		fs, err := filesystemType(dir)
-		if err != nil {
-			_ = os.RemoveAll(dir)
-			t.Fatalf("NUSASHELL_LEASE_TEST_DIR %q: cannot identify filesystem: %v", forced, err)
-		}
-		t.Logf("lease test dir %s on filesystem %q (forced by NUSASHELL_LEASE_TEST_DIR)", dir, fs)
-		if !certifiedFilesystem(fs) {
-			_ = os.RemoveAll(dir)
-			t.Fatalf("NUSASHELL_LEASE_TEST_DIR %q is on filesystem %q, which is not certified — the override must point at the storage under test", forced, fs)
-		}
-		t.Cleanup(func() { _ = os.RemoveAll(dir) })
-		return dir
-	}
-	candidates := []string{os.TempDir(), "/var/tmp"}
-	if home, err := os.UserHomeDir(); err == nil {
-		candidates = append(candidates, home)
-	}
-	for _, base := range candidates {
-		dir, err := os.MkdirTemp(base, "storagelease-test-")
-		if err != nil {
-			continue
-		}
-		fs, err := filesystemType(dir)
-		if err == nil && certifiedFilesystem(fs) {
-			t.Logf("lease test dir %s on filesystem %q", dir, fs)
-			t.Cleanup(func() { _ = os.RemoveAll(dir) })
-			return dir
-		}
-		_ = os.RemoveAll(dir)
-	}
-	t.Skip("no certified local filesystem is available for the storage-lease test")
-	return ""
-}
-
 func holderFiles(t *testing.T, storage string) []string {
 	t.Helper()
 	parent, leaf := filepath.Dir(storage), filepath.Base(storage)
@@ -83,8 +42,13 @@ func sidecarPath(storage string) string {
 	return filepath.Join(parent, "."+leaf+".nusashell.lock")
 }
 
+func serverSidecarPath(storage string) string {
+	parent, leaf := filepath.Dir(storage), filepath.Base(storage)
+	return filepath.Join(parent, "."+leaf+".nusashell.server.lock")
+}
+
 func TestSharedLeaseLifecycle(t *testing.T) {
-	base := certifiedTempDir(t)
+	base := t.TempDir()
 	storage := filepath.Join(base, "missing parent", "data with spaces")
 	lease, err := Acquire(storage, Shared, testOptions(RoleStorageCLI))
 	if err != nil {
@@ -139,7 +103,7 @@ func TestSharedLeaseLifecycle(t *testing.T) {
 }
 
 func TestExclusiveLeaseAcquiresWhenUncontended(t *testing.T) {
-	base := certifiedTempDir(t)
+	base := t.TempDir()
 	storage := filepath.Join(base, "data")
 	lease, err := Acquire(storage, Exclusive, testOptions(RoleMigrator))
 	if err != nil {
@@ -160,7 +124,7 @@ func TestExclusiveLeaseAcquiresWhenUncontended(t *testing.T) {
 }
 
 func TestExclusiveLeaseRejectedWhileSharedLeaseHeld(t *testing.T) {
-	base := certifiedTempDir(t)
+	base := t.TempDir()
 	storage := filepath.Join(base, "data")
 	child, stdin, waitLine := startHelperProcess(t, storage, "shared", false)
 	select {
@@ -190,8 +154,157 @@ func TestExclusiveLeaseRejectedWhileSharedLeaseHeld(t *testing.T) {
 	}
 }
 
+func TestServerLeaseRejectsSecondServer(t *testing.T) {
+	base := t.TempDir()
+	storage := filepath.Join(base, "data")
+	server, err := Acquire(storage, Shared, testOptions(RoleServer))
+	if err != nil {
+		t.Fatalf("first server acquire: %v", err)
+	}
+	contender, err := Acquire(storage, Shared, testOptions(RoleServer))
+	if contender != nil {
+		_ = contender.Close()
+	}
+	if err == nil {
+		t.Fatal("second server acquired the storage lease")
+	}
+	var leaseErr *Error
+	if !errors.As(err, &leaseErr) || leaseErr.Code != CodeBusy {
+		t.Fatalf("second server error = %v, want STORAGE_LEASE_BUSY", err)
+	}
+	if !strings.Contains(err.Error(), `role "server"`) {
+		t.Fatalf("busy error %q does not name the serving holder", err)
+	}
+	if err := server.Close(); err != nil {
+		t.Fatalf("first server close: %v", err)
+	}
+}
+
+func TestServerLeaseSharesMainSidecarWithStorageCLI(t *testing.T) {
+	base := t.TempDir()
+	storage := filepath.Join(base, "data")
+	server, err := Acquire(storage, Shared, testOptions(RoleServer))
+	if err != nil {
+		t.Fatalf("server acquire: %v", err)
+	}
+	cli, err := Acquire(storage, Shared, testOptions(RoleStorageCLI))
+	if err != nil {
+		_ = server.Close()
+		t.Fatalf("storage-cli acquire beside server: %v", err)
+	}
+	if err := server.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := cli.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestServerLeaseReacquiresAfterClose(t *testing.T) {
+	base := t.TempDir()
+	storage := filepath.Join(base, "data")
+	first, err := Acquire(storage, Shared, testOptions(RoleServer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	second, err := Acquire(storage, Shared, testOptions(RoleServer))
+	if err != nil {
+		t.Fatalf("server reacquire after close: %v", err)
+	}
+	if err := second.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLeaseCloseNeverRemovesEitherSidecar(t *testing.T) {
+	base := t.TempDir()
+	storage := filepath.Join(base, "data")
+	server, err := Acquire(storage, Shared, testOptions(RoleServer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli, err := Acquire(storage, Shared, testOptions(RoleStorageCLI))
+	if err != nil {
+		_ = server.Close()
+		t.Fatal(err)
+	}
+	if err := server.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{sidecarPath(storage), serverSidecarPath(storage)} {
+		if fi, err := os.Lstat(path); err != nil || !fi.Mode().IsRegular() {
+			t.Fatalf("sidecar %s missing or not regular after server close: fi=%v err=%v", path, fi, err)
+		}
+	}
+	if err := cli.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{sidecarPath(storage), serverSidecarPath(storage)} {
+		if _, err := os.Lstat(path); err != nil {
+			t.Fatalf("sidecar %s missing after cli close: %v", path, err)
+		}
+	}
+}
+
+func TestServerLeaseStillExcludesExclusiveMigrator(t *testing.T) {
+	base := t.TempDir()
+	storage := filepath.Join(base, "data")
+	server, err := Acquire(storage, Shared, testOptions(RoleServer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	migrator, err := Acquire(storage, Exclusive, testOptions(RoleMigrator))
+	if migrator != nil {
+		_ = migrator.Close()
+	}
+	if err == nil {
+		t.Fatal("exclusive migrator lease succeeded while a server held shared")
+	}
+	var leaseErr *Error
+	if !errors.As(err, &leaseErr) || leaseErr.Code != CodeBusy {
+		t.Fatalf("migrator contention error = %v, want STORAGE_LEASE_BUSY", err)
+	}
+}
+
+func TestSecondServerBusyErrorListsOnlyServerHolders(t *testing.T) {
+	base := t.TempDir()
+	storage := filepath.Join(base, "data")
+	server, err := Acquire(storage, Shared, testOptions(RoleServer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	cli, err := Acquire(storage, Shared, testOptions(RoleStorageCLI))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cli.Close()
+	contender, err := Acquire(storage, Shared, testOptions(RoleServer))
+	if contender != nil {
+		_ = contender.Close()
+	}
+	if err == nil {
+		t.Fatal("second server acquired while a server and a storage-cli held the storage")
+	}
+	var leaseErr *Error
+	if !errors.As(err, &leaseErr) || leaseErr.Code != CodeBusy {
+		t.Fatalf("second server error = %v, want STORAGE_LEASE_BUSY", err)
+	}
+	message := err.Error()
+	if !strings.Contains(message, `role "server"`) {
+		t.Fatalf("busy error %q does not name the serving holder", message)
+	}
+	if strings.Contains(message, "storage-cli") || strings.Count(message, "pid ") != 1 {
+		t.Fatalf("busy error %q lists a non-server holder", message)
+	}
+}
+
 func TestWriteMarkerRejectsSharedLease(t *testing.T) {
-	base := certifiedTempDir(t)
+	base := t.TempDir()
 	storage := filepath.Join(base, "data")
 	lease, err := Acquire(storage, Shared, testOptions(RoleStorageCLI))
 	if err != nil {
@@ -211,7 +324,7 @@ func TestWriteMarkerRejectsSharedLease(t *testing.T) {
 }
 
 func TestCanonicalPathResolvesRelativeDotSegmentsAndSymlinkAlias(t *testing.T) {
-	base := certifiedTempDir(t)
+	base := t.TempDir()
 	realBase, err := filepath.EvalSymlinks(base)
 	if err != nil {
 		t.Fatal(err)
@@ -258,7 +371,7 @@ func TestCanonicalPathResolvesRelativeDotSegmentsAndSymlinkAlias(t *testing.T) {
 }
 
 func TestExclusiveConflictNamesVerifiedHolderAcrossProcesses(t *testing.T) {
-	base := certifiedTempDir(t)
+	base := t.TempDir()
 	storage := filepath.Join(base, "data")
 	child, stdin, waitLine := startHelperProcess(t, storage, "shared", false)
 	pid := child.Process.Pid
@@ -298,7 +411,7 @@ func TestExclusiveConflictNamesVerifiedHolderAcrossProcesses(t *testing.T) {
 }
 
 func TestProcessDeathReleasesLockAndExclusiveSweepRemovesStaleHolder(t *testing.T) {
-	base := certifiedTempDir(t)
+	base := t.TempDir()
 	storage := filepath.Join(base, "data")
 	child, stdin, waitLine := startHelperProcess(t, storage, "shared", true)
 	_ = stdin.Close()
@@ -335,7 +448,7 @@ func TestProcessDeathReleasesLockAndExclusiveSweepRemovesStaleHolder(t *testing.
 }
 
 func TestMarkerStillBlocksAfterHolderDeathReleasesLock(t *testing.T) {
-	base := certifiedTempDir(t)
+	base := t.TempDir()
 	storage := filepath.Join(base, "data")
 	probe, err := Acquire(storage, Shared, testOptions(RoleStorageCLI))
 	if err != nil {
@@ -476,7 +589,7 @@ func validMarkerRaw(t *testing.T, identity Identity) []byte {
 }
 
 func TestWriteMarkerRequiresExclusiveAndMatchingTarget(t *testing.T) {
-	base := certifiedTempDir(t)
+	base := t.TempDir()
 	storage := filepath.Join(base, "data")
 	shared, err := Acquire(storage, Shared, testOptions(RoleStorageCLI))
 	if err != nil {
@@ -535,7 +648,7 @@ func TestWriteMarkerRequiresExclusiveAndMatchingTarget(t *testing.T) {
 }
 
 func TestCloseMarkerRequiresMatchingExclusiveMarker(t *testing.T) {
-	base := certifiedTempDir(t)
+	base := t.TempDir()
 	storage := filepath.Join(base, "data")
 	shared, err := Acquire(storage, Shared, testOptions(RoleStorageCLI))
 	if err != nil {
@@ -597,7 +710,7 @@ func TestCloseMarkerRequiresMatchingExclusiveMarker(t *testing.T) {
 }
 
 func TestCheckNoMarkerReportsIncompleteWithoutCommand(t *testing.T) {
-	base := certifiedTempDir(t)
+	base := t.TempDir()
 	storage := filepath.Join(base, "data")
 	lease, err := Acquire(storage, Shared, testOptions(RoleServer))
 	if err != nil {
@@ -627,7 +740,7 @@ func TestCheckNoMarkerReportsIncompleteWithoutCommand(t *testing.T) {
 }
 
 func TestCorruptMarkerFailsClosed(t *testing.T) {
-	base := certifiedTempDir(t)
+	base := t.TempDir()
 	storage := filepath.Join(base, "data")
 	lease, err := Acquire(storage, Shared, testOptions(RoleServer))
 	if err != nil {
@@ -660,41 +773,30 @@ func TestCorruptMarkerFailsClosed(t *testing.T) {
 	}
 }
 
-func TestUnsupportedFilesystemFailsBeforeCreatingCoordinationFiles(t *testing.T) {
-	dir, err := os.MkdirTemp("", "storagelease-unsupported-")
+func TestSharedLeaseOnTmpfsStillLocks(t *testing.T) {
+	storage := filepath.Join(t.TempDir(), "data")
+	shared, err := Acquire(storage, Shared, testOptions(RoleStorageCLI))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("shared acquire on t.TempDir (tmpfs on this host): %v", err)
 	}
-	defer os.RemoveAll(dir)
-	fs, err := filesystemType(dir)
-	if err != nil {
-		t.Skipf("cannot identify temporary filesystem: %v", err)
-	}
-	if certifiedFilesystem(fs) {
-		t.Skipf("temporary filesystem %s is certified; no unsupported fixture available", fs)
-	}
-	storage := filepath.Join(dir, "data")
-	lease, err := Acquire(storage, Shared, testOptions(RoleStorageCLI))
-	if lease != nil {
-		_ = lease.Close()
+	contender, err := Acquire(storage, Exclusive, testOptions(RoleMigrator))
+	if contender != nil {
+		_ = contender.Close()
 	}
 	if err == nil {
-		t.Fatalf("Acquire succeeded on unsupported filesystem %s", fs)
+		t.Fatal("exclusive acquire succeeded while a shared lease was held")
 	}
 	var leaseErr *Error
-	if !errors.As(err, &leaseErr) || leaseErr.Code != CodeUnsupported {
-		t.Fatalf("unsupported error = %v, want STORAGE_LEASE_UNSUPPORTED", err)
+	if !errors.As(err, &leaseErr) || leaseErr.Code != CodeBusy {
+		t.Fatalf("exclusive contention error = %v, want STORAGE_LEASE_BUSY", err)
 	}
-	if !strings.Contains(err.Error(), fs) || !strings.Contains(err.Error(), "durable-storage") || !strings.Contains(err.Error(), "persistent local filesystem") || !strings.Contains(err.Error(), "no storage was opened") {
-		t.Fatalf("unsupported message = %q, filesystem %q", err.Error(), fs)
-	}
-	if _, statErr := os.Lstat(sidecarPath(storage)); !os.IsNotExist(statErr) {
-		t.Fatalf("unsupported filesystem still created sidecar: %v", statErr)
+	if err := shared.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 
 func TestSidecarPathErrorsFailClosed(t *testing.T) {
-	base := certifiedTempDir(t)
+	base := t.TempDir()
 	storage := filepath.Join(base, "data")
 	target := filepath.Join(base, "target")
 	if err := os.WriteFile(target, []byte("x"), 0o600); err != nil {

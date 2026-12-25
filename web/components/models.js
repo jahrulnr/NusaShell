@@ -4,10 +4,12 @@
 import { html, useEffect, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, toast } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
-import { readingConsent, rolePatch, setReadingConsent, setRoleEffort, useSettingsDoc } from '../lib/settings.js';
+import { readingConsent, rolePatch, offlineRolePatch, setReadingConsent, setRoleEffort, useSettingsDoc, fallbackHint, getPath, roleValue } from '../lib/settings.js';
+import { offlineSnapshot, subscribeOffline, loadOffline } from '../lib/offline.js';
 import { applyModelSettings, loadAgentModels, loadFusions, setProviderModelOptions, navigate } from '../lib/chat.js';
 import { modelPresets, presetHref } from '../lib/modelpresets.js';
-import { ACP_CONTACT_NOTICE, ROLE_OFF, STUDIO_NEEDS_PROVIDER, WORKER_NEEDS_PROVIDER } from '../lib/disclosures.js';
+import { ACP_CONTACT_NOTICE, ROLE_NEEDS_PROVIDER, ROLE_OFF, STUDIO_NEEDS_PROVIDER } from '../lib/disclosures.js';
+import { SettingField } from './settings.js';
 import { Icon } from './icons.js';
 import { Button, Checkbox, cx, ErrorBlock, Popover, Select, Spinner, TabIntro, Tabs, Toggle, usePopoverTrigger } from './ui.js';
 import { MediaOptions } from './media-options.js';
@@ -26,9 +28,25 @@ export const ROLES = [
   { id: 'chat', tab: 'text', icon: 'message', title: 'Chat channels', agents: true, effort: true, kinds: ['text'],
     desc: 'Answers the threads WhatsApp and Telegram start. An agent or a model, so replies come from the one you chose.',
     none: 'Automatic · first agent, then first provider' },
+  { id: 'worker', tab: 'text', icon: 'bot', title: 'Workers', effort: true, kinds: ['text'],
+    desc: 'Runs the read-only workers a thread spawns to research in parallel. A model only, not an agent. A cheap model or a low effort keeps the fan-out affordable.',
+    none: 'Off · threads cannot spawn workers' },
   { id: 'utility', tab: 'text', icon: 'spark', title: 'Utility', agents: true, kinds: ['text'],
     desc: 'Small jobs for the app: names a thread after its first reply. An agent or a fast, cheap model is enough.',
     none: 'Off' },
+  // The skill pass and the skill builder room keep their model picks under
+  // skills.* — not models.* — so path names the section and clearsAgent
+  // keeps the agent leaf writable for clearing a CLI-set agent. Neither
+  // takes an agent, an effort, or a fusion; each falls back to a models
+  // role while its own pick is empty.
+  { id: 'skill-review', tab: 'text', path: 'skills.review.model', clearsAgent: true, icon: 'refresh', title: 'Skill review', kinds: ['text'],
+    fallback: { role: 'utility', title: 'Utility', stops: 'skill review does not run' },
+    desc: 'Reviews finished work and writes or updates learned skills. Passes run often and can use many tokens. A model only, not an agent.',
+    none: 'Same as Utility' },
+  { id: 'skill-builder', tab: 'text', path: 'skills.builder.model', clearsAgent: true, icon: 'file', title: 'Skill builder', kinds: ['text'],
+    fallback: { role: 'chat', title: 'Chat channels', stops: 'skill builds do not start' },
+    desc: 'Builds a new skill when you or a review pass asks for one: it researches, writes, and checks it. A model only, not an agent.',
+    none: 'Same as Chat channels' },
   { id: 'guard', tab: 'text', icon: 'shield', title: 'Guard', kinds: ['decision'],
     desc: 'A decision model judges what a contact’s turn may do — their message, sensitive tool calls, and the reply — before it happens. It only picks allow or deny; an unsure allow is a deny. OpenRouter serves them, and so does any host that speaks System One (TypeSafe, Liquid, Ollama).',
     none: 'Off · every guarded checkpoint denies' },
@@ -49,8 +67,10 @@ export const ROLES = [
   { id: 'video', options: true, tab: 'video', icon: 'video', title: 'Video', kinds: ['video'],
     desc: 'Makes video from text, images, or sound.', none: 'Off' },
   { id: 'speech', options: true, tab: 'audio', icon: 'volume', title: 'Speech', kinds: ['speech'],
+    offline: { kind: 'tts', select: 'media.tts_offline_voice' },
     desc: 'Reads text aloud: text to speech.', none: 'Off' },
   { id: 'transcription', options: true, tab: 'audio', icon: 'mic', title: 'Speech to text', kinds: ['transcription'],
+    offline: { kind: 'stt', select: 'media.stt_offline_model' },
     desc: 'Turns speech into text: voice input in the composer, and when a thread transcribes an audio or video file.',
     none: 'Off' },
   { id: 'music', options: true, tab: 'audio', icon: 'music', title: 'Music', kinds: ['music'],
@@ -87,6 +107,9 @@ function decode(v) {
   if (v.startsWith('a:')) return { agent: v.slice(2), provider: '', model: '', fusion: '' };
   if (v.startsWith('f:')) return { agent: '', provider: '', model: '', fusion: v.slice(2) };
   if (v.startsWith('p:')) { const [provider, model] = v.slice(2).split('\n'); return { agent: '', provider, model, fusion: '' }; }
+  // 'o:' is an installed offline engine — the pick writes the offline
+  // selection leaf and clears the cloud role in one settings write.
+  if (v.startsWith('o:')) return { agent: '', provider: '', model: '', fusion: '', offline: v.slice(2) };
   return { agent: '', provider: '', model: '', fusion: '' };
 }
 
@@ -119,7 +142,7 @@ export function Models({ arg }) {
     ${(doc.status === 'loading' || lists) && html`<div class="flex flex-col gap-2">${roles.map((r) => html`<div key=${r.id} class="skeleton h-[92px] rounded-xl"></div>`)}</div>`}
     ${doc.status === 'error' && html`<${ErrorBlock} title="Could not load settings" message=${doc.error} onRetry=${reload} />`}
     ${doc.status === 'ready' && !lists && html`<div class="flex flex-col gap-3">
-      ${roles.map((role) => html`<${RoleCard} key=${role.id} role=${role} value=${doc.d.models?.[role.id]}
+      ${roles.map((role) => html`<${RoleCard} key=${role.id} role=${role} value=${roleValue(role, doc.d)}
         d=${doc.d} onSaved=${saved} />`)}
       ${tab.id === 'text' && html`<${ReadingConsent} d=${doc.d} onSaved=${saved} />`}
       ${tab.id === 'audio' && html`<${OfflineSpeech} onSaved=${saved} /><${OfflineVoice} />`}
@@ -128,14 +151,14 @@ export function Models({ arg }) {
 }
 
 // NoProviderSummary is the one install-wide answer an agent-only install
-// gets on Models: every role a provider alone can serve, plus the two
-// provider-bound jobs a thread cannot do without one. Each row pairs a
+// gets on Models: every role a provider alone can serve, plus studio rooms,
+// which cannot open without one. Each row pairs a
 // short label — the only link, named for the role — with the consequence
 // sentence beside it, so the list scans by name instead of reading eleven
-// accent sentences. The rows derive from ROLES and ROLE_OFF so the list
-// cannot drift from the cards below; utility is the exception — it takes
-// an agent since #132, so its row shows only while models.utility is not
-// agent-bound. threads and chat never appear: both run on agents.
+// accent sentences. The rows derive from ROLES and the consequence maps so
+// the list cannot drift from the cards below; utility is the exception — it
+// takes an agent since #132, so its row shows only while models.utility is
+// not agent-bound. threads and chat never appear: both run on agents.
 function NoProviderSummary({ utilityAgent }) {
   const rows = ROLES.filter((r) => !r.agents || r.id === 'utility')
     .filter((r) => r.id !== 'utility' || !utilityAgent);
@@ -151,9 +174,8 @@ function NoProviderSummary({ utilityAgent }) {
     }));
   };
   const items = [
-    ...rows.map((role) => ({ key: role.id, label: role.title, text: ROLE_OFF[role.id], href: tabHref(role), onClick: jump(role) })),
+    ...rows.map((role) => ({ key: role.id, label: role.title, text: ROLE_OFF[role.id] || ROLE_NEEDS_PROVIDER[role.id], href: tabHref(role), onClick: jump(role) })),
     { key: 'studio', label: 'Studio rooms', text: STUDIO_NEEDS_PROVIDER, href: '#/settings/providers' },
-    { key: 'workers', label: 'Ephemeral workers', text: WORKER_NEEDS_PROVIDER, href: '#/settings/providers' },
   ];
   return html`<section aria-label="No API provider connected" class="rounded-xl border border-line bg-panel px-4 py-3.5 mb-5">
     <p class="text-[13px] font-medium">No API provider is connected</p>
@@ -195,7 +217,7 @@ export function rolePicker(role, providers = [], agentList = [], value = null, f
   const shown = (m) => !freeOnly || m.free === true;
   const groups = providers.filter((p) => !p.broken).map((p) => ({
     label: `${p.name || p.id} · API`,
-    options: p.models.filter((m) => shown(m) && roleFits(role, m)).map((m) => ({ value: `p:${p.id}\n${m.id}`, text: roleModelLabel(m) })),
+    options: p.models.filter((m) => shown(m) && roleFits(role, m)).map((m) => ({ value: `p:${p.id}\n${m.id}`, text: roleModelLabel(m), search: m.id })),
   })).filter((g) => g.options.length);
   // Agents and fusions have no declared free API rate card, so the free
   // filter offers models only — a current binding still stays selectable.
@@ -218,9 +240,9 @@ export function rolePicker(role, providers = [], agentList = [], value = null, f
     return [...options, { value: cur, text: `${fusion?.name || value.fusion}${gone ? ' (no longer offered)' : ''}` }];
   }
 
-  // The free filter hides the agent list, but an assigned agent keeps its
-  // own entry rather than vanishing from the select.
-  if (value.agent && freeOnly) {
+  // The free filter, and a role that takes no agent, hide the agent list, but
+  // an assigned agent keeps its own entry and name.
+  if (value.agent && (freeOnly || !role.agents)) {
     const agent = agentList.find((a) => a.id === value.agent);
     if (agent) return [...options, { value: cur, text: agent.name || agent.id }];
   }
@@ -232,6 +254,25 @@ export function rolePicker(role, providers = [], agentList = [], value = null, f
   const found = provider?.models.find((m) => m.id === value.model);
   const text = value.agent || `${found ? (provider?.name || value.provider) : value.provider} · ${found ? roleModelLabel(found) : value.model}`;
   return [...options, { value: cur, text: found ? text : `${text} (not found)` }];
+}
+
+// offlineGroup is what an offline-capable role's picker adds on top of the
+// cloud groups: one "This computer (offline)" group listing the catalog
+// entries the offline status marks installed, and the value the picker
+// shows while the cloud role is empty — the selected entry when the status
+// says the offline source is ready, else nothing, so the picker's own
+// none state stands. The group is absent while nothing is installed, and
+// the client computes nothing beyond what the status reports.
+function offlineGroup(role, snap) {
+  const st = role.offline ? snap.data?.[role.offline.kind] : null;
+  if (!st) return { options: [], current: '' };
+  const entries = (role.offline.kind === 'stt' ? st.models : st.voices) || [];
+  const installed = entries.filter((e) => e.installed);
+  const options = installed.length
+    ? [{ label: 'This computer (offline)', options: installed.map((e) => ({ value: 'o:' + e.id, text: e.label })) }]
+    : [];
+  const selected = st.ready ? (role.offline.kind === 'stt' ? st.selectedModel : st.selectedVoice) : '';
+  return { options, current: selected ? 'o:' + selected : '' };
 }
 
 // ReadingConsent is the one switch behind read_media. Both readings sit under
@@ -254,7 +295,6 @@ function ReadingConsent({ d, onSaved }) {
     setError(null);
     try {
       onSaved(await setReadingConsent(next));
-      toast(next ? 'Files may be sent to a reading model.' : 'Files stay in the app.');
     } catch (e) { setError(errorText(e)); }
     setBusy(false);
   };
@@ -342,7 +382,14 @@ function RoleCard({ role, value, d, onSaved }) {
   const s = useStore();
   const [busy, setBusy] = useState(false);
   const [freeOnly, setFreeOnly] = useState(false);
-  const cur = encode(value);
+  // The two speech roles read the same offline snapshot the Audio tiles
+  // keep; every other card ignores it. An install or remove re-reads the
+  // status, and the subscribed card's offline group follows.
+  const [offSnap, setOffSnap] = useState(offlineSnapshot());
+  useEffect(() => (role.offline ? subscribeOffline(setOffSnap) : () => {}), [role.offline]);
+  const off = offlineGroup(role, offSnap);
+  const cloudSet = !!(value?.provider && value?.model);
+  const cur = role.offline && !cloudSet ? off.current : encode(value);
   const agentId = value?.agent || '';
   const fusionId = value?.fusion || '';
   // A model declares the efforts it accepts; a model with no list keeps the
@@ -364,22 +411,23 @@ function RoleCard({ role, value, d, onSaved }) {
   // Only the thread-opening roles take an effort: an agent carries its own
   // among its session options, and the app's own jobs keep the model default.
   const takesEffort = !!role.effort;
-  const options = rolePicker(role, s.providers.items, s.agents.items, value, s.fusions, freeOnly);
+  const options = [...rolePicker(role, s.providers.items, s.agents.items, value, s.fusions, freeOnly), ...off.options];
   // What the picker actually offers, so the hint below can say which of the
   // two reasons it is: nothing to pick from, or nothing that fits this role.
   const hasProviders = s.providers.items.some((p) => !p.broken);
   const offeredModel = options.some((o) => o.options?.length);
   const offeredAgent = options.some((o) => typeof o.value === 'string' && o.value.startsWith('a:'));
 
-  // name is what the toast calls the choice: the option's text, not its id.
-  const save = async (next, name) => {
+  const save = async (next) => {
     setBusy(true);
-    const vals = rolePatch(role, next);
+    const vals = next.offline ? offlineRolePatch(role, next.offline) : rolePatch(role, next);
     try {
       const d = await api.setSettings(vals);
       applyModelSettings(d);
       onSaved(d);
-      toast(`${role.title}: ${name}.`);
+      // An offline pick moves the offline status's own selection and
+      // readiness, so the snapshot re-reads rather than guessing.
+      if (next.offline) void loadOffline();
     } catch (e) { toast(errorText(e), 'error'); }
     setBusy(false);
   };
@@ -394,7 +442,6 @@ function RoleCard({ role, value, d, onSaved }) {
       const d = await write;
       applyModelSettings(d);
       onSaved(d);
-      toast(`${role.title}: effort ${v || 'provider default'}.`);
     } catch (e) { toast(errorText(e), 'error'); }
     setBusy(false);
   };
@@ -412,7 +459,6 @@ function RoleCard({ role, value, d, onSaved }) {
       const next = await api.setSetting('search.backfill', on);
       applyModelSettings(next);
       onSaved(next);
-      toast(on ? 'Older threads join meaning search too.' : 'Only newer messages join meaning search.');
     } catch (err) { toast(errorText(err), 'error'); }
     setBusy(false);
   };
@@ -434,9 +480,15 @@ function RoleCard({ role, value, d, onSaved }) {
     && !(role.agents && s.agents.items.length)
     && !(role.fusions && (s.fusions.status !== 'ready' || s.fusions.items.length));
 
-  // An agent offers its models only once it runs; ask when one is picked.
-  useEffect(() => { if (agentId) loadAgentModels(agentId); }, [agentId]);
-  const am = agentId ? s.agentModels[agentId] : null;
+  // An agent offers its models only once it runs; ask when one is picked —
+  // and only for a role that takes one: a clearsAgent role can still hold a
+  // CLI-set agent, which its hint names rather than its picker serves.
+  useEffect(() => { if (role.agents && agentId) loadAgentModels(agentId); }, [role.agents, agentId]);
+  const am = role.agents && agentId ? s.agentModels[agentId] : null;
+  // A fallback role says which model it really runs on — its own pick, the
+  // fallback's provider model, or why nothing can serve it — so an empty
+  // pick never reads as off.
+  const hint = fallbackHint(role, d);
 
   return html`<section id=${'role-' + role.id} tabindex="-1" class="rounded-xl border border-line bg-panel px-4 py-3.5 flex flex-col gap-3">
     <div class="flex items-start gap-3">
@@ -453,16 +505,23 @@ function RoleCard({ role, value, d, onSaved }) {
     </div>
     <div class="flex flex-col sm:flex-row gap-2 sm:pl-11">
       <${Select} label=${role.title} search class="flex-1 min-w-0" value=${cur} options=${options}
-        onChange=${(v) => save(decode(v), options.flatMap((o) => o.options || [o]).find((o) => o.value === v)?.text ?? v)} />
+        onChange=${(v) => save(decode(v))} />
       ${!agentId && !fusionId && takesEffort && html`<${Select} label=${role.title + ' effort'} class="sm:w-44" value=${effort}
         options=${effortOptions}
         onChange=${saveEffort} />`}
-      ${agentId && html`<${Select} label=${role.title + ' agent model'} class=${cx('sm:w-56', am?.status === 'loading' && 'opacity-60')}
+      ${role.agents && agentId && html`<${Select} label=${role.title + ' agent model'} class=${cx('sm:w-56', am?.status === 'loading' && 'opacity-60')}
         value=${value.model || ''}
         options=${[{ value: '', text: am?.status === 'loading' ? 'Loading models…' : 'Agent’s default model' },
           ...(am?.list || []).map((m) => ({ value: m.id, text: m.name || m.id }))]}
-        onChange=${(m) => save({ agent: agentId, provider: '', model: m }, (am?.list || []).find((x) => x.id === m)?.name || m || 'Agent’s default model')} />`}
+        onChange=${(m) => save({ agent: agentId, provider: '', model: m })} />`}
     </div>
+    ${hint && html`<p class="text-xs ${hint.warn ? 'text-warn' : 'text-faint'} sm:pl-11">${hint.text}</p>`}
+    ${role.id === 'skill-review' && html`<div class="-mx-4 sm:pl-11">
+      <${SettingField} field=${{ key: 'skills.review.cadence', label: 'Review every', type: 'int',
+        desc: 'Tool calls a thread makes before its next review. A higher number means fewer reviews and fewer tokens. 0 turns review off.' }}
+        value=${getPath(d, 'skills.review.cadence')}
+        onSaved=${(next) => { applyModelSettings(next); onSaved(next); }} />
+    </div>`}
     ${role.id === 'embedding' && html`<label class="sm:pl-11 flex items-center gap-4 min-h-11 cursor-pointer">
       <span class="flex-1 min-w-0">
         <span id="role-embedding-backfill" class="block text-[13px] font-medium">Search older threads by meaning</span>

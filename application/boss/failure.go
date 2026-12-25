@@ -244,7 +244,11 @@ func (a *App) report(ctx context.Context, convID, messageID, text string, urgent
 func (a *App) threadFinished(convID, kind string, origin valueobject.TurnOrigin, err error, fact valueobject.TurnFact) {
 	if fact.FactsLost {
 		room := fact.Title
-		if room == "" {
+		if fact.LocalOnly {
+			// The room's project keeps its content on this machine: the
+			// incident keeps its notice and drops the title (ADR-0021).
+			room = "a thread in a local-models-only project"
+		} else if room == "" {
 			room = convID
 		}
 		title := fmt.Sprintf("A finished %s turn's fact was lost in %s", kind, room)
@@ -273,7 +277,11 @@ func (a *App) threadFinished(convID, kind string, origin valueobject.TurnOrigin,
 		return
 	}
 	room := fact.Title
-	if room == "" {
+	if fact.LocalOnly {
+		// The room's project keeps its content on this machine: the
+		// incident keeps its notice and drops the title (ADR-0021).
+		room = "a thread in a local-models-only project"
+	} else if room == "" {
 		room = "Untitled thread"
 	}
 	originKind := string(origin.Kind)
@@ -320,6 +328,9 @@ func (a *App) threadFinished(convID, kind string, origin valueobject.TurnOrigin,
 // threadFailingAfter runs in a row is an incident NusaBoss is told about.
 func (a *App) AutomationRan(name string, status enum.RunStatus, note string) {
 	if !a.refreshEnabled(context.Background()) {
+		return
+	}
+	if !a.watching(SourceAutomation) {
 		return
 	}
 	key := "automation.failing." + slug(name)

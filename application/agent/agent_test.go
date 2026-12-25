@@ -37,7 +37,11 @@ func (s *stubRuntime) Options(context.Context, *aggregate.Agent, string) ([]dser
 func (s *stubRuntime) Models(context.Context, *aggregate.Agent) ([]dservice.AgentModel, error) {
 	return s.models, s.probe
 }
-func (s *stubRuntime) Reload(string)                      {}
+func (s *stubRuntime) Reload(string) {}
+
+func (s *stubRuntime) Exclusive(ctx context.Context, _ string, fn func(context.Context) error) error {
+	return fn(ctx)
+}
 func (s *stubRuntime) Status(string) dservice.AgentStatus { return s.status }
 func (s *stubRuntime) Warm(_ context.Context, a *aggregate.Agent) error {
 	s.mu.Lock()

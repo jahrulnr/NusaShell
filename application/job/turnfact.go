@@ -1,12 +1,14 @@
 package job
 
 import (
+	"context"
 	"log/slog"
 	"sync/atomic"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
@@ -58,7 +60,7 @@ func newTurnFact(sink TurnSurface, turnID, convID, kind string, origin valueobje
 // started from, and the intended resolution. A turn that ends before this —
 // a canceled context, a load error — keeps none-before-load and counts
 // nothing.
-func (f *turnFact) loaded(conv *aggregate.Conversation) {
+func (f *turnFact) loaded(ctx context.Context, conv *aggregate.Conversation, projects drepo.Project) {
 	if f == nil {
 		return
 	}
@@ -67,10 +69,25 @@ func (f *turnFact) loaded(conv *aggregate.Conversation) {
 	f.storedAgent, f.storedProv, f.storedModel = conv.AgentID(), conv.ProviderID(), conv.ModelID()
 	f.fact.Title = conv.Title()
 	f.fact.SidekickOf, f.fact.WorkerOf, f.fact.WatchOf = conv.SidekickOf(), conv.WorkerOf(), conv.WatchOf()
+	f.fact.LocalOnly = roomUnderLocalRule(ctx, projects, conv.ProjectID())
 	f.fact.Resolution = enum.TurnFactIntended
 	f.fact.BindingSource = enum.TurnBindingStored
 	f.fact.Runtime = conv.Runtime()
 	f.fact.AgentID, f.fact.ProviderID, f.fact.ModelID = f.storedAgent, f.storedProv, f.storedModel
+}
+
+// roomUnderLocalRule reports whether the room's project keeps model calls
+// on this machine. A project that cannot be read answers true — the
+// finished-turn listener withholds what it cannot place (ADR-0021 point 5).
+func roomUnderLocalRule(ctx context.Context, projects drepo.Project, projectID string) bool {
+	if projects == nil || projectID == "" {
+		return false
+	}
+	p, err := projects.Get(ctx, projectID)
+	if err != nil {
+		return true
+	}
+	return p.LocalModelsOnly()
 }
 
 // bound refines the intended binding once this turn's picks are applied:

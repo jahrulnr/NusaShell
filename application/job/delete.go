@@ -53,6 +53,16 @@ func (j *Delete) Execute(context.Context) (err error) {
 			generation = g
 		}
 	}
+	// The sidekick works for this lead alone: it ends before the room's
+	// own storage delete, so a failed delete leaves the lead able to open
+	// a fresh one. Running here — inside the admitted job — is what makes
+	// an idle-guarded delete atomic: a busy room's post is refused before
+	// this ever runs, so its sidekick is never touched.
+	if j.Deps.Sidekicks != nil {
+		if err = j.Deps.Sidekicks.ResetSidekick(context.Background(), j.ConvID()); err != nil {
+			return err
+		}
+	}
 	if err = j.Deps.Convs.Delete(context.Background(), j.ConvID()); err != nil {
 		return err
 	}

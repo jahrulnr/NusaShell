@@ -257,20 +257,25 @@ func (d Deps) askOwner(ctx context.Context, convID string, last *entity.Message,
 		// Park the question and answer at once: the card's part lands
 		// when the resolution settles — possibly after this turn —
 		// through the broker's record callback, which only touches
-		// repository state. A persistence failure there cannot fail a
-		// turn that already moved on, so it logs instead.
+		// repository state. The resolved event publishes only after that
+		// lands; a failure cannot fail a turn that already moved on, so
+		// it logs and withholds the publication instead.
 		lastID := last.ID()
-		d.Elicitations.offer(ctx, convID, e, onEvent, func(res elicitationResolution) {
+		d.Elicitations.offer(ctx, convID, e, onEvent, func(res elicitationResolution) error {
 			part, _, err := askCard(res.req, res.answer, call.ID())
 			if err != nil {
 				if d.Log != nil {
 					d.Log.Warn("ask_owner resolution part failed", "conversation", convID, "question", res.req.ID(), "error", err)
 				}
-				return
+				return err
 			}
-			if err := d.Convs.AppendMessagePart(context.WithoutCancel(ctx), convID, lastID, part); err != nil && d.Log != nil {
-				d.Log.Warn("ask_owner resolution not persisted", "conversation", convID, "question", res.req.ID(), "error", err)
+			if err := d.Convs.AppendMessagePart(context.WithoutCancel(ctx), convID, lastID, part); err != nil {
+				if d.Log != nil {
+					d.Log.Warn("ask_owner resolution not persisted", "conversation", convID, "question", res.req.ID(), "error", err)
+				}
+				return err
 			}
+			return nil
 		})
 		out, err := json.Marshal(askResolution{QuestionID: e.ID(), Outcome: "pending"})
 		if err != nil {
@@ -280,26 +285,74 @@ func (d Deps) askOwner(ctx context.Context, convID string, last *entity.Message,
 	}
 
 	var a valueobject.ElicitationAnswer
+	var answer json.RawMessage
+	persisted := false
 	if noSurface {
 		a = valueobject.ElicitationAnswer{Action: "cancel", ResolvedBy: "unattended"}
 	} else {
-		answer, err := d.Elicitations.ask(ctx, convID, e, onEvent)
+		// The broker publishes elicitation_resolved inside ask, before it
+		// returns — earlier than the card could land on its own. This
+		// wrapper holds that event until askCard has built the canonical
+		// part, AppendMessagePart persisted it onto the asking message,
+		// and the in-memory copy reflects it; a build or storage failure
+		// suppresses the publication and fails the turn honestly. Wire
+		// machine actions map to the canonical cancel the record path
+		// persists, and accepted content canonicalizes through askCard
+		// exactly as the direct path did.
+		var cardErr error
+		var cardAnswer json.RawMessage
+		cardDone := false
+		emit := func(ev event.TurnEvent) {
+			if ev.Kind() != enum.TurnEventElicitationResolved || cardDone {
+				onEvent(ev)
+				return
+			}
+			canonical := ev.Delta()
+			if canonical == "expired" || canonical == "unanswered" {
+				canonical = "cancel"
+			}
+			resolved := valueobject.ElicitationAnswer{Action: canonical, ResolvedBy: ev.ResolvedBy()}
+			if canonical == "accept" {
+				resolved.Content = ev.ElicitationAnswer()
+			}
+			part, ans, err := askCard(ev.Elicitation(), resolved, call.ID())
+			if err == nil {
+				err = d.Convs.AppendMessagePart(context.WithoutCancel(ctx), convID, last.ID(), part)
+			}
+			if err != nil {
+				cardErr = err
+				return
+			}
+			last.SetParts(append(last.Parts(), part))
+			cardAnswer = ans
+			cardDone = true
+			onEvent(ev)
+		}
+		askAnswer, err := d.Elicitations.ask(ctx, convID, e, emit)
 		if err != nil && ctx.Err() == nil {
 			return "", false, err
+		}
+		if cardErr != nil {
+			return "", false, cardErr
 		}
 		// A dead parent ctx returns the unanswered resolution with the
 		// ctx error; the result is still recorded and formatted — the
 		// turn's own cancel check interrupts after this patch lands.
-		a = answer
+		a = askAnswer
+		answer = cardAnswer
+		persisted = cardDone
 	}
-	part, answer, err := askCard(e, a, call.ID())
-	if err != nil {
-		return "", false, err
+	if !persisted {
+		part, canonical, err := askCard(e, a, call.ID())
+		if err != nil {
+			return "", false, err
+		}
+		if err := d.Convs.AppendMessagePart(context.WithoutCancel(ctx), convID, last.ID(), part); err != nil {
+			return "", false, err
+		}
+		last.SetParts(append(last.Parts(), part))
+		answer = canonical
 	}
-	if err := d.Convs.AppendMessagePart(context.WithoutCancel(ctx), convID, last.ID(), part); err != nil {
-		return "", false, err
-	}
-	last.SetParts(append(last.Parts(), part))
 
 	out, err := json.Marshal(askResolution{
 		QuestionID: e.ID(),

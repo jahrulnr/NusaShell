@@ -362,13 +362,15 @@ func (f *fakeRunner) Busy(convID string) bool {
 // fakeContacts admits every identified sender and recognizes the owner by
 // the owner external id, as application/contact would.
 type fakeContacts struct {
-	mu        sync.Mutex
-	queries   []appcontact.ResolveInput
-	refuse    bool
-	ask       bool
-	err       error
-	intake    enum.ChannelIntake
-	intakeErr error
+	mu         sync.Mutex
+	queries    []appcontact.ResolveInput
+	refuse     bool
+	ask        bool
+	err        error
+	intake     enum.ChannelIntake
+	intakeErr  error
+	replies    enum.ChannelReplies
+	repliesErr error
 	// access, when set, replaces the builtin grant every admitted sender
 	// gets — a policy's rules as application/contact would resolve them.
 	access *valueobject.AccessRules
@@ -401,6 +403,20 @@ func (f *fakeContacts) Intake(context.Context, string) (enum.ChannelIntake, erro
 		return enum.ChannelIntakeQueue, nil
 	}
 	return f.intake, nil
+}
+
+// Replies answers the channel's replies rule; tests set it to progress when
+// a case is about mid-turn updates. The zero value is final, as stored.
+func (f *fakeContacts) Replies(context.Context, string) (enum.ChannelReplies, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.repliesErr != nil {
+		return "", f.repliesErr
+	}
+	if f.replies == "" {
+		return enum.ChannelRepliesFinal, nil
+	}
+	return f.replies, nil
 }
 
 func (f *fakeContacts) Resolve(_ context.Context, in appcontact.ResolveInput) (aggregate.Admission, error) {
@@ -1486,16 +1502,24 @@ func TestReplyQuoteReachesTheRoom(t *testing.T) {
 		t.Fatalf("media reply = %q, want %q", got, want)
 	}
 
-	// A long quote is cut, and a message that replies to nothing is as before.
+	// A quote under the bound arrives whole; past it the quote is cut, and
+	// a message that replies to nothing is as before.
 	in = msg("42", "3", "ok")
 	in.Quote = strings.Repeat("x", 300)
 	app.process(ctx, in)
-	want := "[In reply to: " + strings.Repeat("x", 119) + "…]\nok"
+	want := "[In reply to: " + strings.Repeat("x", 300) + "]\nok"
 	if got := runner.calls[2].content; got != want {
+		t.Fatalf("quote = %q", got)
+	}
+	in = msg("42", "4", "ok")
+	in.Quote = strings.Repeat("x", 5000)
+	app.process(ctx, in)
+	want = "[In reply to: " + strings.Repeat("x", 4095) + "…]\nok"
+	if got := runner.calls[3].content; got != want {
 		t.Fatalf("long quote = %q", got)
 	}
-	app.process(ctx, msg("42", "4", "plain"))
-	if got := runner.calls[3].content; got != "plain" {
+	app.process(ctx, msg("42", "5", "plain"))
+	if got := runner.calls[4].content; got != "plain" {
 		t.Fatalf("plain message = %q", got)
 	}
 }

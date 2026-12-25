@@ -43,6 +43,8 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 		text     strings.Builder
 		reason   strings.Builder
 		fns      []*fnAcc
+		// summaryPart is the last summary part streamed: output item, part.
+		summaryPart [2]int
 	)
 	timer := time.NewTimer(s.idle)
 	defer timer.Stop()
@@ -106,9 +108,15 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 				emit(onEvent, event.NewDeltaEvent(se.Delta))
 			case "response.reasoning_summary_text.delta":
 				// Official summary text — published for display, it may
-				// cross to the owner.
-				reason.WriteString(se.Delta)
-				emit(onEvent, event.NewReasoningSummaryEvent(se.Delta))
+				// cross to the owner. Each part is its own titled section,
+				// so a new part starts a new paragraph.
+				delta, part := se.Delta, [2]int{se.OutputIndex, se.SummaryIndex}
+				if reason.Len() > 0 && part != summaryPart {
+					delta = "\n\n" + delta
+				}
+				summaryPart = part
+				reason.WriteString(delta)
+				emit(onEvent, event.NewReasoningSummaryEvent(delta))
 			case "response.reasoning_text.delta":
 				// Raw reasoning remains a distinct ordered content event.
 				reason.WriteString(se.Delta)

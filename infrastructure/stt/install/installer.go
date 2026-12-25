@@ -34,6 +34,7 @@ import (
 	"time"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/service/download"
 )
 
 const (
@@ -202,7 +203,7 @@ func (in *Installer) installEngine(ctx context.Context, report func(dservice.Off
 	}
 	defer cleanup()
 	url := fmt.Sprintf("%s/%s/%s", in.releaseBase, whisperReleaseTag, asset.Name)
-	if err := downloadToFile(ctx, in.client, url, archive, func(got, total int64) {
+	if err := download.ToFile(ctx, in.client, url, archive, func(got, total int64) {
 		reportProgress(report, dservice.OfflinePhaseEngine, got, total, "Downloading whisper.cpp engine")
 	}); err != nil {
 		return fmt.Errorf("stt install: engine download: %w", err)
@@ -355,7 +356,7 @@ func (in *Installer) installModel(ctx context.Context, m dservice.OfflineSpeechM
 	}
 	tmp := in.modelPath(m.ID) + ".download"
 	url := fmt.Sprintf("%s/%s", in.modelsBase, m.File)
-	if err := downloadToFile(ctx, in.client, url, tmp, func(got, total int64) {
+	if err := download.ToFile(ctx, in.client, url, tmp, func(got, total int64) {
 		if total <= 0 {
 			total = m.SizeBytes // known catalog size — keeps the bar determinate
 		}
@@ -429,54 +430,6 @@ func (in *Installer) tempFile(pattern string) (string, func(), error) {
 		return "", nil, err
 	}
 	return name, func() { os.Remove(name) }, nil
-}
-
-// downloadToFile streams url into dst, reporting running byte counts.
-// The caller owns cleanup; ctx cancellation aborts the transfer.
-func downloadToFile(ctx context.Context, client *http.Client, url, dst string, report func(got, total int64)) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return err
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("GET %s: %s", url, resp.Status)
-	}
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-	if err != nil {
-		return err
-	}
-	var total int64 = -1
-	if resp.ContentLength > 0 {
-		total = resp.ContentLength
-	}
-	buf := make([]byte, 256<<10)
-	var got int64
-	for {
-		n, rerr := resp.Body.Read(buf)
-		if n > 0 {
-			if _, err := out.Write(buf[:n]); err != nil {
-				out.Close()
-				return err
-			}
-			got += int64(n)
-			if report != nil {
-				report(got, total)
-			}
-		}
-		if rerr == io.EOF {
-			break
-		}
-		if rerr != nil {
-			out.Close()
-			return rerr
-		}
-	}
-	return out.Close()
 }
 
 func reportProgress(report func(dservice.OfflineInstallProgress), phase string, got, total int64, message string) {

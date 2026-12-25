@@ -17,6 +17,7 @@ import (
 	"time"
 
 	appprovider "github.com/jahrulnr/nusashell/application/provider"
+	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 )
 
 // KeyAuthorizer implements appprovider.KeyAuthorizer for OpenRouter.
@@ -70,6 +71,7 @@ func (a *KeyAuthorizer) Exchange(ctx context.Context, code, codeVerifier string)
 	if err != nil {
 		return "", err
 	}
+	req.Header.Set("User-Agent", wire.UserAgent())
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := a.client.Do(req)
 	if err != nil {

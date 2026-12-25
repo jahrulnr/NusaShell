@@ -96,7 +96,7 @@ func (s *Source) Units(ctx context.Context, sel drepo.BackupSelection) ([]drepo.
 		case valueobject.BackupCredentials:
 			us, err = s.credentialUnits()
 		case valueobject.BackupLogs:
-			us, err = s.pairUnits(cat, "logs", "recordings")
+			us, err = s.pairUnits(cat, "logs")
 		}
 		if err != nil {
 			return nil, err

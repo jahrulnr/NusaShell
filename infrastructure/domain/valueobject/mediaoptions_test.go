@@ -1,7 +1,9 @@
 package valueobject
 
 import (
+	"math"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -72,12 +74,43 @@ func TestDescriptorCheck(t *testing.T) {
 		"number fraction":  {d: MediaOptionDescriptor{Kind: MediaOptionNumber, Min: new(1.5), Max: new(float64(3))}, v: 2.25},
 		"string limit":     {d: MediaOptionDescriptor{Kind: MediaOptionString, MaxLength: 3}, v: "abcd", bad: true},
 		"unknown kind":     {d: MediaOptionDescriptor{Kind: "object"}, v: "x", bad: true},
+		// Numeric kinds with values are a closed decimal allowlist:
+		// membership is numeric, and bounds do not widen it.
+		"integer listed":        {d: MediaOptionDescriptor{Kind: MediaOptionInteger, Values: []string{"4", "6", "8"}}, v: 6.0},
+		"integer decimal form":  {d: MediaOptionDescriptor{Kind: MediaOptionInteger, Values: []string{"4.0"}}, v: 4.0},
+		"integer unlisted":      {d: MediaOptionDescriptor{Kind: MediaOptionInteger, Values: []string{"4", "8"}, Min: new(float64(1)), Max: new(float64(10))}, v: 6.0, bad: true},
+		"integer listed fract":  {d: MediaOptionDescriptor{Kind: MediaOptionInteger, Values: []string{"4"}}, v: 4.5, bad: true},
+		"integer listed string": {d: MediaOptionDescriptor{Kind: MediaOptionInteger, Values: []string{"4"}}, v: "4", bad: true},
+		"number listed":         {d: MediaOptionDescriptor{Kind: MediaOptionNumber, Values: []string{"0.5", "1.5"}}, v: 1.5},
+		"number unlisted":       {d: MediaOptionDescriptor{Kind: MediaOptionNumber, Values: []string{"0.5", "1.5"}}, v: 1.0, bad: true},
+		"integer NaN":           {d: MediaOptionDescriptor{Kind: MediaOptionInteger}, v: math.NaN(), bad: true},
+		"number +Inf":           {d: MediaOptionDescriptor{Kind: MediaOptionNumber}, v: math.Inf(1), bad: true},
+		// Allowlist entries are decimal strings: exponent and leading-dot
+		// forms count, while hex, underscores, and NaN/Inf spellings —
+		// all of which ParseFloat would read — never do.
+		"integer exponent":    {d: MediaOptionDescriptor{Kind: MediaOptionInteger, Values: []string{"1e1"}}, v: 10.0},
+		"number leading dot":  {d: MediaOptionDescriptor{Kind: MediaOptionNumber, Values: []string{".5"}}, v: 0.5},
+		"integer signed":      {d: MediaOptionDescriptor{Kind: MediaOptionInteger, Values: []string{"+4", "-2"}}, v: -2.0},
+		"integer hex entry":   {d: MediaOptionDescriptor{Kind: MediaOptionInteger, Values: []string{"0x4"}}, v: 4.0, bad: true},
+		"integer underscore":  {d: MediaOptionDescriptor{Kind: MediaOptionInteger, Values: []string{"1_0"}}, v: 10.0, bad: true},
+		"integer NaN entry":   {d: MediaOptionDescriptor{Kind: MediaOptionInteger, Values: []string{"NaN"}}, v: 4.0, bad: true},
+		"number Inf entry":    {d: MediaOptionDescriptor{Kind: MediaOptionNumber, Values: []string{"+Inf"}}, v: 4.0, bad: true},
+		"integer space entry": {d: MediaOptionDescriptor{Kind: MediaOptionInteger, Values: []string{" 4"}}, v: 4.0, bad: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := tc.d.Check(tc.v); (err != nil) != tc.bad {
 				t.Fatalf("Check(%v) = %v, want bad=%v", tc.v, err, tc.bad)
 			}
 		})
+	}
+}
+
+// An unlisted numeric value fails with the allowlist spelled out — the
+// same descriptive error an enum member gets.
+func TestDescriptorCheckNumericAllowlistMessage(t *testing.T) {
+	err := MediaOptionDescriptor{Kind: MediaOptionInteger, Values: []string{"4", "6", "8"}}.Check(5.0)
+	if err == nil || err.Error() != "must be one of 4, 6, 8" {
+		t.Fatalf("Check(5) = %v, want \"must be one of 4, 6, 8\"", err)
 	}
 }
 
@@ -116,6 +149,64 @@ func TestCommonNarrowsToEveryEndpoint(t *testing.T) {
 	c.Endpoints = append(c.Endpoints, MediaEndpoint{Slug: "x", Tag: "x"})
 	if got := c.Common(); len(got) != 0 {
 		t.Errorf("common %#v: an endpoint without the option removes it", got)
+	}
+}
+
+// Common narrows numeric options by the same allowlist algebra the
+// studio intersection uses: two allowlists share their decimal values in
+// the first endpoint's order, an allowlist inside a continuous range —
+// in either position — keeps only the listed values inside the bounds,
+// continuous bounds still tighten, and an empty result drops the option.
+// Sources are never mutated.
+func TestCommonNumericAllowlist(t *testing.T) {
+	discrete := func(values ...string) MediaOptionDescriptor {
+		return MediaOptionDescriptor{Key: "n", Kind: MediaOptionInteger, Values: values}
+	}
+	continuous := func(min, max float64) MediaOptionDescriptor {
+		return MediaOptionDescriptor{Key: "n", Kind: MediaOptionInteger, Min: &min, Max: &max}
+	}
+	capsWith := func(a, b MediaOptionDescriptor) MediaCapabilities {
+		return MediaCapabilities{Endpoints: []MediaEndpoint{
+			{Slug: "a", Tag: "a", Options: []MediaOptionDescriptor{a}},
+			{Slug: "b", Tag: "b", Options: []MediaOptionDescriptor{b}},
+		}}
+	}
+
+	got := capsWith(discrete("4", "6", "8"), discrete("8", "6", "10")).Common()
+	if len(got) != 1 || !slices.Equal(got[0].Values, []string{"6", "8"}) || got[0].Min != nil {
+		t.Errorf("discrete ∩ discrete = %#v — shared values, first endpoint's order", got)
+	}
+	got = capsWith(discrete("8", "4", "6"), continuous(1, 10)).Common()
+	if len(got) != 1 || !slices.Equal(got[0].Values, []string{"8", "4", "6"}) {
+		t.Errorf("discrete ∩ continuous = %#v — the discrete endpoint's order", got)
+	}
+	got = capsWith(continuous(1, 10), discrete("8", "4", "6")).Common()
+	if len(got) != 1 || !slices.Equal(got[0].Values, []string{"8", "4", "6"}) {
+		t.Errorf("continuous ∩ discrete = %#v — the discrete endpoint's order", got)
+	}
+	got = capsWith(continuous(1.2, 2.7), continuous(0.5, 3)).Common()
+	if len(got) != 1 || got[0].Min == nil || *got[0].Min != 1.2 || got[0].Max == nil || *got[0].Max != 2.7 {
+		t.Errorf("continuous tightening = %#v — [1.2,2.7] still holds 2", got)
+	}
+	if got := capsWith(discrete("4"), discrete("6")).Common(); len(got) != 0 {
+		t.Errorf("disjoint allowlists = %#v — the option leaves Common", got)
+	}
+	if got := capsWith(continuous(1.2, 1.7), continuous(1.2, 1.7)).Common(); len(got) != 0 {
+		t.Errorf("integer-empty intersection = %#v — [1.2,1.7] holds no whole number", got)
+	}
+	// Option descriptors carry no usability gate, so the algebra itself
+	// must refuse non-decimal entries: they name no value and drop out.
+	if got := capsWith(discrete("0x4", "6"), discrete("6", "8")).Common(); len(got) != 1 ||
+		!slices.Equal(got[0].Values, []string{"6"}) {
+		t.Errorf("non-decimal entry = %#v — hex names no value and drops", got)
+	}
+
+	// Neither source descriptor changed.
+	src := capsWith(discrete("4", "6", "8"), discrete("8", "6", "10"))
+	src.Common()
+	if !slices.Equal(src.Endpoints[0].Options[0].Values, []string{"4", "6", "8"}) ||
+		!slices.Equal(src.Endpoints[1].Options[0].Values, []string{"8", "6", "10"}) {
+		t.Error("Common mutated a source allowlist")
 	}
 }
 

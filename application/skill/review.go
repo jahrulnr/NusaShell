@@ -12,6 +12,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
 // The review pass's result words — the state row's last_result and the log
@@ -206,6 +207,30 @@ func ReviewTrigger(ctx context.Context, deps ReviewDeps, convID string, origin v
 	// turns — event origin or not — never feed the cadence.
 	if conv.ReviewOf() != "" {
 		return
+	}
+	// A sandboxed room's turns read untrusted input under confinement
+	// (#395): they never feed the cadence and never become a pass's
+	// evidence.
+	if conv.Sandboxed() {
+		return
+	}
+	// A room in a local-models-only project never feeds the pass: what a
+	// review proposes is visible to every thread, so the room's content
+	// may not leave the rule (ADR-0021 point 5). An unreadable project
+	// skips the room the same way — a missed pass is cheap, a leak is not.
+	if conv.ProjectID() != "" {
+		if deps.Projects == nil {
+			deps.log().Warn("skill_review_project", "conv", convID, "err", "project store unavailable")
+			return
+		}
+		p, err := deps.Projects.Get(ctx, conv.ProjectID())
+		switch {
+		case err == nil && p.LocalModelsOnly():
+			return
+		case err != nil && apperror.As(err).StatusCode() != apperror.StatusNotFound:
+			deps.log().Warn("skill_review_project", "conv", convID, "err", err)
+			return
+		}
 	}
 	w, ok := TurnWindow(conv.Messages())
 	if !ok || !TurnEligible(w, origin) {

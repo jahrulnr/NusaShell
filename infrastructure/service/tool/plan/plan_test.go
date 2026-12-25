@@ -142,6 +142,33 @@ func TestDispatcherBindUnbind(t *testing.T) {
 	}
 }
 
+// ParseSteps is the read half of the same contract the tool enforces: it
+// trims step text and refuses exactly what Execute refuses, so the fold's
+// plan lookup and the live tool can never disagree about a valid plan.
+func TestParseSteps(t *testing.T) {
+	steps, err := ParseSteps(`{"explanation":"why","steps":[
+{"step":"  read the wiring  ","status":"completed"},
+{"step":"add the tool","status":"in_progress"}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(steps) != 2 || steps[0].Step != "read the wiring" || steps[0].Status != "completed" ||
+		steps[1].Step != "add the tool" || steps[1].Status != "in_progress" {
+		t.Fatalf("steps = %+v", steps)
+	}
+	for name, input := range map[string]string{
+		"bad JSON":       `{"steps":`,
+		"zero steps":     `{"steps":[]}`,
+		"missing steps":  `{"explanation":"none"}`,
+		"empty step":     `{"steps":[{"step":"  ","status":"pending"}]}`,
+		"unknown status": `{"steps":[{"step":"x","status":"done"}]}`,
+	} {
+		if _, err := ParseSteps(input); err == nil {
+			t.Fatalf("%s: expected error", name)
+		}
+	}
+}
+
 // A nil dispatcher cannot be handed to the tool — wiring mistakes fail
 // at construction, not as silent plan drops mid-turn.
 func TestUpdatePlanRejectsNilDispatcher(t *testing.T) {

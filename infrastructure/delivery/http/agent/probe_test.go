@@ -28,6 +28,10 @@ func (s *scriptedProbe) Probe(context.Context, *aggregate.Agent) (dservice.Agent
 	return s.result, s.err
 }
 
+func (s *scriptedProbe) Exclusive(ctx context.Context, _ string, fn func(context.Context) error) error {
+	return fn(ctx)
+}
+
 func postProbe(t *testing.T, r *gin.Engine, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	rec := httptest.NewRecorder()

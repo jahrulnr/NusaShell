@@ -104,11 +104,12 @@ async function until(check, ms = 2000) {
 async function rowsFor(studio, room = chat.freshRoom()) {
   mockApi({
     'GET /api/roots': { roots: ['/w'] },
-    'GET /api/fs/list': { path: '/w', dirs: [], files: [
-      { name: 'a.png', path: '/w/a.png', size: 1 },
-      { name: 'song.mp3', path: '/w/song.mp3', size: 2 },
-      { name: 'notes.txt', path: '/w/notes.txt', size: 3 },
-    ] },
+    'GET /api/fs/list': { path: '/w', parent: '/', roots: [], total: 3, offset: 0, limit: 500, hasMore: false,
+      entries: [
+        { name: 'a.png', path: '/w/a.png', kind: 'file', size: 1 },
+        { name: 'song.mp3', path: '/w/song.mp3', kind: 'file', size: 2 },
+        { name: 'notes.txt', path: '/w/notes.txt', kind: 'file', size: 3 },
+      ] },
   });
   const r = room;
   if (r.id) r.info = { ...r.info, runtime: 'studio', studio, providerId: 'p', modelId: MODELS[studio] };

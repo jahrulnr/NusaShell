@@ -13,41 +13,13 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/repository/storagelease"
 )
 
-// leaseCapableDir finds a temp dir on a filesystem the storage lease
-// accepts (tmpfs and friends are refused as non-durable).
-func leaseCapableDir(t *testing.T) string {
-	t.Helper()
-	candidates := []string{os.TempDir(), "/var/tmp"}
-	if home, err := os.UserHomeDir(); err == nil {
-		candidates = append(candidates, home)
-	}
-	for _, base := range candidates {
-		dir, err := os.MkdirTemp(base, "restore-boot-test-")
-		if err != nil {
-			continue
-		}
-		probe, err := storagelease.Acquire(dir, storagelease.Shared, storagelease.Options{
-			Role: storagelease.RoleServer, Command: "test", Version: "0",
-		})
-		if err != nil {
-			_ = os.RemoveAll(dir)
-			continue
-		}
-		_ = probe.Close()
-		t.Cleanup(func() { _ = os.RemoveAll(dir) })
-		return dir
-	}
-	t.Skip("no lease-capable filesystem available")
-	return ""
-}
-
 // TestApplyPendingRestoreLeaseBusy: while another process holds the
 // storage, the boot hook must not apply — and must not touch the
 // staging area either: the marker, journal, and any existing result
 // record belong to the lease holder, so this boot only warns and
 // serve continues on the install that is actually there.
 func TestApplyPendingRestoreLeaseBusy(t *testing.T) {
-	tmp := leaseCapableDir(t)
+	tmp := t.TempDir()
 	dir := filepath.Join(tmp, "data")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)

@@ -1,8 +1,9 @@
 // Small shared primitives: popover, dialog, select, spinner, state blocks.
 import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import SlimSelect from '/vendor/slim-select/slimselect.es.js';
-import { state, emit, useStore, dismissToast } from '../lib/store.js';
+import { state, emit, useStore, dismissToast, answerNameConflict, setNameConflictAll } from '../lib/store.js';
 import { chooseSide } from '../lib/placement.js';
+import { searchMatches } from '../lib/search.js';
 import { Icon } from './icons.js';
 
 export const cx = (...a) => a.filter(Boolean).join(' ');
@@ -261,6 +262,20 @@ export function Popover({ open, onClose, children, class: cls = '', placement = 
       if (frame) cancelAnimationFrame(frame);
     };
   }, [open, layer, placement, scroll]);
+  // A panel whose box settles after the first placeTop — a utility class
+  // generated in-page, or rows that load in — would keep its stale left and
+  // overflow the window; the observer re-places it on every resize.
+  useEffect(() => {
+    if (!open || !useTop(layer) || typeof ResizeObserver === 'undefined') return;
+    const el = ref.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => {
+      const panel = ref.current;
+      if (panel && placeTop(panel, placement, scroll) === 'gone') onClose();
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [open, layer, placement, scroll]);
   // Flow mode still closes itself. Top mode leaves light dismiss, Escape, and
   // a second popover to the browser, so this listener must not also run.
   useEffect(() => {
@@ -297,7 +312,7 @@ export function Popover({ open, onClose, children, class: cls = '', placement = 
     : {};
   return html`
     <div class="fixed inset-0 z-40 bg-black/40 sm:hidden" aria-hidden="true" onClick=${onClose}></div>
-    <div ref=${ref} role="dialog" aria-label=${label} style=${{ '--panel-room': room, ...flowStyle }}
+    <div ref=${ref} role="dialog" aria-label=${label} data-overlay=${''} style=${{ '--panel-room': room, ...flowStyle }}
       class=${cx('z-50 bg-raised border border-line rounded-xl shadow-pop text-[13px]',
         scroll === 'list' ? 'flex flex-col overflow-hidden' : 'overflow-auto',
         'fixed inset-x-2 bottom-2 max-h-[75dvh] sm:absolute sm:inset-x-auto sm:bottom-auto', pos, cls)}>
@@ -350,17 +365,20 @@ export function Dialog({ open, onClose, title, children, footer, backdrop = fals
   }, [open]);
   // The dialog element is its own backdrop: a click whose target is the
   // element, not anything inside, landed outside the panel.
+  // box-content keeps the borders out of the maximum height, which the panel
+  // inside uses too; otherwise the dialog itself would scroll by 2px. The
+  // content area is positioned so sr-only text in it cannot stretch the dialog.
   const outside = (e) => { if (backdrop && e.target === ref.current) onClose(); };
   const width = size === 'wide' ? 'w-[min(1100px,calc(100vw-24px))]' : 'w-[min(640px,calc(100vw-24px))]';
   return html`<dialog ref=${ref} onClose=${onClose} onCancel=${(e) => { e.preventDefault(); onClose(); }} onClick=${outside}
-    class=${cx('bg-panel text-fg border border-line rounded-2xl shadow-pop p-0 backdrop:bg-black/50 max-h-[min(85dvh,900px)] m-auto', width, cls)}>
+    class=${cx('bg-panel box-content text-fg border border-line rounded-2xl shadow-pop p-0 backdrop:bg-black/50 max-h-[min(85dvh,900px)] m-auto', width, cls)}>
     ${open && html`<div class=${cx('flex flex-col max-h-[min(85dvh,900px)]', contentClass)}>
       <header class="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-line">
         <h2 class="text-[15px] font-semibold">${title}</h2>
         <${IconButton} icon="x" label="Close" onClick=${onClose} />
       </header>
-      <div class=${cx('flex-1 min-h-0 overflow-y-auto px-5 py-4', bodyClass)}>${children}</div>
-      ${footer && html`<footer class="flex items-center justify-end gap-2 px-5 py-3 border-t border-line">${footer}</footer>`}
+      ${children && html`<div class=${cx('flex-1 min-h-0 overflow-y-auto px-5 py-4 relative', bodyClass)}>${children}</div>`}
+      ${footer && html`<footer class="flex flex-wrap items-center justify-end gap-2 px-5 py-3 border-t border-line">${footer}</footer>`}
     </div>`}
   </dialog>`;
 }
@@ -396,6 +414,10 @@ export function Select({ value, options, onChange, search = false, class: cls = 
         // it: the value shows only when the server reflects it back.
         beforeChange: deferSelection ? (sel) => { const v = sel[0]?.value; if (v && v !== el.current._value) { cb.current(v); ss.current.close(); } return false; } : undefined,
         afterChange: (sel) => { const v = sel[0]?.value; if (v !== undefined && v !== el.current._value) { el.current._value = v; cb.current(v); } },
+        // slim-select reads its filter from events, not settings: every
+        // query word must appear in the option text plus the extra
+        // `search` data a model option carries (its raw id).
+        searchFilter: (opt, query) => searchMatches(`${opt.text} ${opt.data?.search ?? ''}`, query),
       },
     });
     // A scroll inside a dialog's container never reaches slim-select's window
@@ -435,7 +457,7 @@ export function selectResync(el, ss, value, options) {
   el._value = value;
   // An entry with options is a labelled group of them. A placeholder option
   // keeps its flag so slim-select can show it as the empty choice's text.
-  const opt = (o) => ({ value: o.value, text: o.text, selected: o.value === value, ...(o.placeholder ? { placeholder: true } : {}) });
+  const opt = (o) => ({ value: o.value, text: o.text, selected: o.value === value, ...(o.placeholder ? { placeholder: true } : {}), ...(o.search ? { data: { search: o.search } } : {}) });
   ss.setData(options.map((o) => (o.options ? { label: o.label, options: o.options.map(opt) } : opt(o))));
   return true;
 }
@@ -451,6 +473,26 @@ export function ConfirmHost() {
     footer=${html`<${Button} kind="ghost" autofocus onClick=${() => answer(false)}>Cancel</${Button}>
       <${Button} kind=${q.danger ? 'danger' : 'primary'} onClick=${() => answer(true)}>${q.confirm}</${Button}>`}>
     ${q.body && html`<p class="text-muted">${q.body}</p>`}
+  </${Dialog}>`;
+}
+
+// NameConflictHost shows the file name-conflict question askNameConflict
+// is asking; the app renders it once and questions queue one behind the
+// other. Three answers — Cancel, Keep both, Replace — plus the upload
+// queue's "do the same for the rest" when more files wait.
+export function NameConflictHost() {
+  const s = useStore();
+  const q = s.nameConflict;
+  if (!q) return null;
+  const answer = (choice) => answerNameConflict(choice);
+  return html`<${Dialog} open=${true} onClose=${() => answer('cancel')} backdrop=${true} title=${q.title} size="sm" class="w-[min(440px,calc(100vw-24px))]"
+    footer=${html`<div class="flex justify-end gap-2">
+      <${Button} kind="ghost" onClick=${() => answer('cancel')}>Cancel</${Button}>
+      <${Button} onClick=${() => answer('keep_both')}>Keep both</${Button}>
+      ${q.canReplace && html`<${Button} kind="danger" onClick=${() => answer('replace')}>Replace</${Button}>`}
+    </div>`}>
+    <p class="text-[13px] text-muted">${q.body}</p>
+    ${q.more && html`<div class="mt-3"><${Checkbox} checked=${!!q.all} onChange=${(e) => setNameConflictAll(e.target.checked)}>Do the same for the rest</${Checkbox}></div>`}
   </${Dialog}>`;
 }
 

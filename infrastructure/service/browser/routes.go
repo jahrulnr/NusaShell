@@ -1,9 +1,17 @@
 package browser
 
 // Network routing for the browser_use agent: Playwright-style page.route on
-// top of CDP's Fetch domain. Rules are session-scoped. Interception is armed
-// when the first rule is added and disarmed when the last one is cleared, so
-// a session that never routes pays no per-request cost.
+// top of CDP's Fetch domain. Rules are session-scoped. Fetch stays armed on
+// every tab for the tab's whole life — the document-only pattern alone
+// catches HTTP sign-in challenges — and widens to every request while a
+// route or profile header rule needs interception, to both stages while a
+// response op exists.
+//
+// The rule decisions — validation, matching, header ops, and the answer a
+// pause gets — live in the domain (dservice.BrowserRouteRule's siblings in
+// infrastructure/domain/service/browser_route.go) so the native bridge runs
+// the same rules. This file keeps the session's rule list, the Fetch domain's
+// armed state, and the mapping from a RouteDecision onto CDP calls.
 //
 // Scope and limits, stated here because they are not obvious from the API:
 //   - Fetch interception covers requests the renderer makes on behalf of the
@@ -21,289 +29,54 @@ package browser
 //     budget is spent stays listed but stops matching until it is cleared.
 
 import (
-	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
-
-	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
-
 	"context"
-	"encoding/base64"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"net/url"
-	"regexp"
-	"strings"
 	"time"
 
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/fetch"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/chromedp"
+
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 // Route actions, named after Playwright's route methods.
 const (
-	RouteFulfill  = "fulfill"
-	RouteAbort    = "abort"
-	RouteDelay    = "delay"
-	RouteContinue = "continue"
+	RouteFulfill  = dservice.RouteFulfill
+	RouteAbort    = dservice.RouteAbort
+	RouteDelay    = dservice.RouteDelay
+	RouteContinue = dservice.RouteContinue
 )
 
 const (
-	// routeRuleCap bounds a session's rule list; every rule is checked on
-	// every paused request while interception is armed.
-	routeRuleCap = 64
-	// routeBodyCap bounds one synthetic response body held in memory.
-	routeBodyCap = 4 << 20
-	// routeHeaderCap bounds the synthetic header list per rule.
-	routeHeaderCap = 64
-	// routeHeaderValueCap bounds one header value.
-	routeHeaderValueCap = 8 << 10
-	// routePatternCap bounds a URL pattern.
-	routePatternCap = 4 << 10
-	// routeDelayCap bounds one deliberate delay.
-	routeDelayCap = 30 * time.Second
-	// routeDispositionTimeout keeps one paused request from sitting unresolved
-	// forever if a CDP call wedges; the fallback continue runs after it.
-	routeDispositionTimeout = 10 * time.Second
-	// routeConcurrency bounds in-flight dispositions so a burst of image
-	// requests cannot spawn unbounded goroutines.
-	routeConcurrency = 16
-	// routePendingCap bounds the response-stage ops held for requests whose
-	// response has not paused yet; past it the map starts over.
-	routePendingCap = 256
+	// The session bounds live in the domain so the native bridge reads
+	// the same values: rule count, pending-response stash, the
+	// disposition pool, and the per-request deadline.
+	routeRuleCap            = dservice.RouteRuleCap
+	routePendingCap         = dservice.RoutePendingCap
+	routeConcurrency        = dservice.RouteConcurrency
+	routeDispositionTimeout = dservice.RouteDispositionTimeout
 )
 
-// RouteError reports an invalid rule (bad pattern, action, header, or body).
-// The HTTP bridge maps it to 400.
-var ErrRouteInvalid = errors.New("invalid route")
+// ErrRouteInvalid reports an invalid rule (bad pattern, action, header, or
+// body). The HTTP bridge maps it to 400. The domain owns the rule; the
+// sentinel is shared so errors.Is sees one identity everywhere.
+var ErrRouteInvalid = dservice.ErrRouteInvalid
 
 type RouteRule = dservice.BrowserRouteRule
 
 type RouteState = dservice.BrowserRouteState
 
-// routeRule is the stored form: the compiled matcher and decoded body live
-// beside the request fields so the pause path does no parsing.
-type routeRule struct {
-	RouteRule
-	id        string
-	re        *regexp.Regexp
-	body      []byte
-	remaining int // -1 unlimited
-	hits      int64
-	lastError string
-}
-
-// resourceTypes is the accepted resourceType vocabulary (lowercase).
-var resourceTypes = map[string]network.ResourceType{
-	"document":           network.ResourceTypeDocument,
-	"stylesheet":         network.ResourceTypeStylesheet,
-	"image":              network.ResourceTypeImage,
-	"media":              network.ResourceTypeMedia,
-	"font":               network.ResourceTypeFont,
-	"script":             network.ResourceTypeScript,
-	"texttrack":          network.ResourceTypeTextTrack,
-	"xhr":                network.ResourceTypeXHR,
-	"fetch":              network.ResourceTypeFetch,
-	"prefetch":           network.ResourceTypePrefetch,
-	"eventsource":        network.ResourceTypeEventSource,
-	"websocket":          network.ResourceTypeWebSocket,
-	"manifest":           network.ResourceTypeManifest,
-	"signedexchange":     network.ResourceTypeSignedExchange,
-	"ping":               network.ResourceTypePing,
-	"cspviolationreport": network.ResourceTypeCSPViolationReport,
-	"preflight":          network.ResourceTypePreflight,
-	"fedcm":              network.ResourceTypeFedCM,
-	"other":              network.ResourceTypeOther,
-}
-
-// routeErrorReasons maps the accepted abort vocabulary (lowercase) onto CDP.
-var routeErrorReasons = map[string]network.ErrorReason{
-	"failed":               network.ErrorReasonFailed,
-	"aborted":              network.ErrorReasonAborted,
-	"timedout":             network.ErrorReasonTimedOut,
-	"accessdenied":         network.ErrorReasonAccessDenied,
-	"connectionclosed":     network.ErrorReasonConnectionClosed,
-	"connectionreset":      network.ErrorReasonConnectionReset,
-	"connectionrefused":    network.ErrorReasonConnectionRefused,
-	"connectionaborted":    network.ErrorReasonConnectionAborted,
-	"connectionfailed":     network.ErrorReasonConnectionFailed,
-	"namenotresolved":      network.ErrorReasonNameNotResolved,
-	"internetdisconnected": network.ErrorReasonInternetDisconnected,
-	"addressunreachable":   network.ErrorReasonAddressUnreachable,
-	"blockedbyclient":      network.ErrorReasonBlockedByClient,
-	"blockedbyresponse":    network.ErrorReasonBlockedByResponse,
-}
-
-// prepareRouteRule validates a rule and returns its stored form.
-func prepareRouteRule(in RouteRule) (*routeRule, error) {
-	re, err := globURL(in.Pattern, in.Regex)
-	if err != nil {
-		return nil, err
-	}
-	r := &routeRule{RouteRule: in, re: re, remaining: -1}
-	if in.Times < 0 {
-		return nil, fmt.Errorf("%w: times must be 0 or positive", ErrRouteInvalid)
-	}
-	if in.Times > 0 {
-		r.remaining = in.Times
-	}
-	if in.Method != "" {
-		m := strings.ToUpper(strings.TrimSpace(in.Method))
-		if !methodToken.MatchString(m) {
-			return nil, fmt.Errorf("%w: invalid method %q", ErrRouteInvalid, in.Method)
-		}
-		r.Method = m
-	}
-	if in.ResourceType != "" {
-		rt, ok := resourceTypes[strings.ToLower(strings.TrimSpace(in.ResourceType))]
-		if !ok {
-			return nil, fmt.Errorf("%w: unknown resourceType %q", ErrRouteInvalid, in.ResourceType)
-		}
-		// Fetch never sees the WebSocket handshake, so a rule here would look
-		// registered and silently never match.
-		if rt == network.ResourceTypeWebSocket {
-			return nil, fmt.Errorf("%w: use browser_route_ws for WebSockets; the Fetch domain does not intercept the handshake", ErrRouteInvalid)
-		}
-		r.ResourceType = string(rt)
-	}
-	r.Action = strings.ToLower(strings.TrimSpace(in.Action))
-	switch r.Action {
-	case RouteFulfill:
-		if r.Status == 0 {
-			r.Status = 200
-		}
-		if r.Status < 100 || r.Status > 599 {
-			return nil, fmt.Errorf("%w: status must be 100-599", ErrRouteInvalid)
-		}
-		if len(in.Headers) > routeHeaderCap {
-			return nil, fmt.Errorf("%w: at most %d headers", ErrRouteInvalid, routeHeaderCap)
-		}
-		headers := make(map[string]string, len(in.Headers))
-		for k, v := range in.Headers {
-			name := strings.TrimSpace(k)
-			if name == "" || !headerToken.MatchString(name) {
-				return nil, fmt.Errorf("%w: invalid header name %q", ErrRouteInvalid, k)
-			}
-			if len(v) > routeHeaderValueCap {
-				return nil, fmt.Errorf("%w: header %q is longer than %d bytes", ErrRouteInvalid, name, routeHeaderValueCap)
-			}
-			if strings.ContainsAny(v, "\r\n") {
-				return nil, fmt.Errorf("%w: header %q contains a line break", ErrRouteInvalid, name)
-			}
-			headers[name] = v
-		}
-		r.Headers = headers
-		if in.BodyBase64 {
-			body, err := base64.StdEncoding.DecodeString(strings.TrimSpace(in.Body))
-			if err != nil {
-				return nil, fmt.Errorf("%w: bodyBase64 is not valid base64", ErrRouteInvalid)
-			}
-			r.body = body
-		} else {
-			r.body = []byte(in.Body)
-		}
-		if len(r.body) > routeBodyCap {
-			return nil, fmt.Errorf("%w: body is larger than %d bytes", ErrRouteInvalid, routeBodyCap)
-		}
-	case RouteAbort:
-		reason := strings.ToLower(strings.TrimSpace(in.ErrorReason))
-		if reason == "" {
-			reason = "failed"
-		}
-		if _, ok := routeErrorReasons[reason]; !ok {
-			return nil, fmt.Errorf("%w: unknown errorReason %q", ErrRouteInvalid, in.ErrorReason)
-		}
-		r.ErrorReason = reason
-	case RouteDelay:
-		if in.DelayMS <= 0 {
-			return nil, fmt.Errorf("%w: delayMs must be positive", ErrRouteInvalid)
-		}
-		if time.Duration(in.DelayMS)*time.Millisecond > routeDelayCap {
-			return nil, fmt.Errorf("%w: delayMs must not exceed %d", ErrRouteInvalid, routeDelayCap.Milliseconds())
-		}
-	case RouteContinue:
-		if in.TargetURL != "" {
-			u, err := url.Parse(strings.TrimSpace(in.TargetURL))
-			if err != nil || !u.IsAbs() {
-				return nil, fmt.Errorf("%w: targetUrl must be absolute", ErrRouteInvalid)
-			}
-			switch strings.ToLower(u.Scheme) {
-			case "http", "https", "ws", "wss":
-			default:
-				return nil, fmt.Errorf("%w: targetUrl scheme must be http, https, ws, or wss", ErrRouteInvalid)
-			}
-			r.TargetURL = u.String()
-		}
-	default:
-		return nil, fmt.Errorf("%w: action must be fulfill, abort, delay, or continue", ErrRouteInvalid)
-	}
-	if len(in.HeaderOps) > 0 {
-		if r.Action != RouteContinue && r.Action != RouteDelay {
-			return nil, fmt.Errorf("%w: headerOps need action continue or delay", ErrRouteInvalid)
-		}
-		if len(in.HeaderOps) > routeHeaderCap {
-			return nil, fmt.Errorf("%w: at most %d headerOps", ErrRouteInvalid, routeHeaderCap)
-		}
-		for _, op := range in.HeaderOps {
-			if err := valueobject.ValidateBrowserHeaderOp(op); err != nil {
-				return nil, fmt.Errorf("%w: headerOps: %v", ErrRouteInvalid, err)
-			}
-		}
-		r.HeaderOps = in.HeaderOps
-	}
-	return r, nil
-}
-
-var (
-	methodToken = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]*$`)
-	// headerToken is the RFC 7230 field-name token set.
-	headerToken = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
-)
-
-func (r *routeRule) matches(method string, rt network.ResourceType, rawURL string) bool {
-	if r.Method != "" && !strings.EqualFold(r.Method, method) {
-		return false
-	}
-	if r.ResourceType != "" && !strings.EqualFold(r.ResourceType, string(rt)) {
-		return false
-	}
-	return r.re.MatchString(rawURL)
-}
-
-func (r *routeRule) state() RouteState {
-	st := RouteState{
-		ID:           r.id,
-		Pattern:      r.Pattern,
-		Regex:        r.Regex,
-		Method:       r.Method,
-		ResourceType: r.ResourceType,
-		Action:       r.Action,
-		Status:       r.Status,
-		Headers:      r.Headers,
-		BodyBytes:    len(r.body),
-		DelayMS:      r.DelayMS,
-		TargetURL:    r.TargetURL,
-		ErrorReason:  r.ErrorReason,
-		Times:        r.Times,
-		Hits:         r.hits,
-		LastError:    r.lastError,
-		HeaderOps:    r.HeaderOps,
-	}
-	st.Remaining = -1
-	if r.remaining >= 0 {
-		st.Remaining = r.remaining
-	}
-	return st
-}
-
 // AddRoute validates and registers one rule, arming interception when needed.
+// The answered state is the rule as registered, before any request matched it.
 func (s *Session) AddRoute(in RouteRule) (RouteState, error) {
-	rule, err := prepareRouteRule(in)
+	rule, err := dservice.NewRouteEntry(in)
 	if err != nil {
 		return RouteState{}, err
 	}
-	rule.id = newID("rt")
+	rule.ID = newID("rt")
 
 	s.routeMu.Lock()
 	if len(s.routes) >= routeRuleCap {
@@ -311,15 +84,16 @@ func (s *Session) AddRoute(in RouteRule) (RouteState, error) {
 		return RouteState{}, fmt.Errorf("%w: at most %d rules per session", ErrRouteInvalid, routeRuleCap)
 	}
 	s.routes = append(s.routes, rule)
+	state := rule.State()
 	s.routeMu.Unlock()
 
 	if err := s.armRoutes(); err != nil {
 		s.routeMu.Lock()
-		s.routes = removeRoute(s.routes, rule.id)
+		s.routes = removeRoute(s.routes, rule.ID)
 		s.routeMu.Unlock()
 		return RouteState{}, err
 	}
-	return rule.state(), nil
+	return state, nil
 }
 
 // ClearRoutes removes one rule by id, or every rule when id is empty, and
@@ -349,15 +123,15 @@ func (s *Session) Routes() []RouteState {
 	defer s.routeMu.Unlock()
 	out := make([]RouteState, 0, len(s.routes))
 	for _, r := range s.routes {
-		out = append(out, r.state())
+		out = append(out, r.State())
 	}
 	return out
 }
 
-func removeRoute(rules []*routeRule, id string) []*routeRule {
+func removeRoute(rules []*dservice.RouteEntry, id string) []*dservice.RouteEntry {
 	out := rules[:0]
 	for _, r := range rules {
-		if r.id != id {
+		if r.ID != id {
 			out = append(out, r)
 		}
 	}
@@ -371,52 +145,64 @@ func (s *Session) armRoutes() error {
 	return s.syncFetchLocked()
 }
 
-// syncFetchLocked enables Fetch interception while a route or a profile
-// header rule needs it, disables it when nothing does, and re-enables it
-// when the response stage is needed or no longer is. The call stays under
-// routeMu so a second add cannot observe a half-armed session and report
-// success before the domain is actually on.
+// fetchMode is how much of the tab's traffic Fetch pauses: documents
+// only — the sign-in prompt minimum — every request, or every request at
+// both stages while a response op exists. fetchOff is the zero value: a
+// session that never synced still arms.
+type fetchMode int
+
+const (
+	fetchOff fetchMode = iota
+	fetchDoc
+	fetchAll
+	fetchAllResponse
+)
+
+// syncFetchLocked re-arms Fetch when the needed pattern set changes.
+// Interception is never disarmed: the document stage alone still catches
+// HTTP sign-in challenges. The call stays under routeMu so a second add
+// cannot observe a half-armed session and report success before the
+// domain is actually on.
 func (s *Session) syncFetchLocked() error {
-	want, response := len(s.routes) > 0 || len(s.identity.headers) > 0, false
-	for _, h := range s.identity.headers {
-		response = response || h.op.Response
-	}
-	for _, r := range s.routes {
-		for _, op := range r.HeaderOps {
-			response = response || op.Response
+	want, response := dservice.NeedsFetch(s.routes, s.identity.headers)
+	mode := fetchDoc
+	if want {
+		mode = fetchAll
+		if response {
+			mode = fetchAllResponse
 		}
 	}
-	if want == s.routeArmed && (!want || response == s.responseArmed) {
+	if mode == s.fetchMode {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, routeDispositionTimeout)
 	defer cancel()
-	if !want {
-		if _, err := chromedp.Call(ctx, fetch.Disable, cdp.Empty{}); err != nil {
-			return fmt.Errorf("%w: %v", ErrUnavailable, err)
-		}
-		s.routeArmed, s.responseArmed = false, false
-		return nil
-	}
-	// Enable without patterns pauses every request at the request stage.
-	// Matching happens in our dispatcher, so a rule change never needs a
-	// re-enable; the response stage is armed only while a response op exists.
-	params := fetch.EnableParams{}
-	if response {
+	params := fetch.EnableParams{HandleAuthRequests: new(true)}
+	switch mode {
+	case fetchDoc:
+		params.Patterns = []*fetch.RequestPattern{{
+			URLPattern:   "*",
+			ResourceType: network.ResourceTypeDocument,
+			RequestStage: fetch.RequestStageRequest,
+		}}
+	case fetchAllResponse:
 		params.Patterns = []*fetch.RequestPattern{
 			{URLPattern: "*", RequestStage: fetch.RequestStageRequest},
 			{URLPattern: "*", RequestStage: fetch.RequestStageResponse},
 		}
 	}
+	// fetchAll carries no patterns: every request pauses at the request
+	// stage, and matching stays in the dispatcher.
 	if _, err := chromedp.Call(ctx, fetch.Enable, params); err != nil {
 		return fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
-	s.routeArmed, s.responseArmed = true, response
-	// The dispatcher outlives a disable/re-enable cycle on the same tab: a
-	// second goroutine would handle every event twice.
+	s.fetchMode = mode
+	// The watchers outlive a pattern change on the same tab: a second
+	// goroutine would handle every event twice.
 	if !s.routeWatching {
 		s.routeWatching = true
 		go s.watchRoutes(s.ctx)
+		go s.watchAuth(s.ctx)
 	}
 	return nil
 }
@@ -443,109 +229,152 @@ func (s *Session) watchRoutes(ctx context.Context) {
 	}
 }
 
+// routePauseOf folds a CDP pause into the transport-free shape the domain
+// decides on. Request headers arrive as JSON values; they become strings
+// the way the continue path always sent them.
+func routePauseOf(ev fetch.EventRequestPaused) dservice.RoutePause {
+	pause := dservice.RoutePause{
+		ID:              string(ev.RequestID),
+		ResponseStatus:  int(ev.ResponseStatusCode),
+		ResponseError:   string(ev.ResponseErrorReason),
+		ResponseHeaders: make([]dservice.HeaderEntry, 0, len(ev.ResponseHeaders)),
+	}
+	for _, h := range ev.ResponseHeaders {
+		pause.ResponseHeaders = append(pause.ResponseHeaders, dservice.HeaderEntry{Name: h.Name, Value: h.Value})
+	}
+	if ev.Request != nil {
+		headers := make(map[string]string, len(ev.Request.Headers))
+		for k, v := range ev.Request.Headers {
+			headers[k] = fmt.Sprint(v)
+		}
+		pause.Request = &dservice.RouteRequest{
+			Method:       ev.Request.Method,
+			ResourceType: string(ev.ResourceType),
+			URL:          ev.Request.URL,
+			Headers:      headers,
+		}
+	}
+	return pause
+}
+
 // dispatchPaused resolves one paused request. A response-stage pause gets
 // the response header ops. A request-stage pause gets the first matching
 // route rule, or none; the profile's request header ops apply either way.
 // It is always released: a request left paused would hang the page, so a
 // failed disposition falls back to a plain continue.
 func (s *Session) dispatchPaused(ctx context.Context, ev fetch.EventRequestPaused) {
-	if ev.ResponseStatusCode != 0 || ev.ResponseErrorReason != "" {
-		s.continueResponse(ctx, ev)
+	pause := routePauseOf(ev)
+	if pause.ResponseStage() {
+		s.continueResponse(ctx, ev.RequestID, pause, s.takeResponseOps(ev.RequestID))
 		return
 	}
-	if ev.Request == nil {
-		_ = s.continueRequest(ctx, ev, "", nil)
+	if pause.Request == nil {
+		_ = sendContinueRequest(ctx, ev.RequestID, dservice.RouteDecision{Action: dservice.RouteActionContinue})
 		return
 	}
-	rule := s.matchRoute(ev.Request.Method, ev.ResourceType, ev.Request.URL)
+	s.routeMu.Lock()
+	rule := dservice.MatchRoute(s.routes, *pause.Request)
+	s.routeMu.Unlock()
 	if rule == nil {
-		_ = s.continueRequest(ctx, ev, "", nil)
+		decision := dservice.DecideRoute(pause, nil, s.identity.headers, nil)
+		_ = sendContinueRequest(ctx, ev.RequestID, decision)
 		return
+	}
+	decision := dservice.DecideRoute(pause, rule, s.identity.headers, nil)
+	if len(decision.ResponseOps) > 0 {
+		s.stashResponseOps(ev.RequestID, decision.ResponseOps)
 	}
 	actx, cancel := context.WithTimeout(ctx, routeDispositionTimeout)
 	var err error
-	switch rule.Action {
-	case RouteFulfill:
-		params := fulfillParams(ev.RequestID, rule)
-		_, err = chromedp.Call(actx, fetch.FulfillRequest, params)
-	case RouteAbort:
+	switch decision.Action {
+	case dservice.RouteActionFulfill:
+		_, err = chromedp.Call(actx, fetch.FulfillRequest, fulfillRequestParams(ev.RequestID, decision))
+	case dservice.RouteActionFail:
 		_, err = chromedp.Call(actx, fetch.FailRequest, fetch.FailRequestParams{
 			RequestID:   ev.RequestID,
-			ErrorReason: routeErrorReasons[rule.ErrorReason],
+			ErrorReason: network.ErrorReason(dservice.RouteErrorReasonWire[decision.ErrorReason]),
 		})
-	case RouteDelay:
-		s.stashResponseOps(ev.RequestID, rule.HeaderOps)
-		timer := time.NewTimer(time.Duration(rule.DelayMS) * time.Millisecond)
-		select {
-		case <-timer.C:
-			err = s.continueRequest(actx, ev, rule.TargetURL, rule.HeaderOps)
-		case <-actx.Done():
-			err = actx.Err()
+	case dservice.RouteActionContinue:
+		if decision.Delay > 0 {
+			timer := time.NewTimer(decision.Delay)
+			select {
+			case <-timer.C:
+				err = sendContinueRequest(actx, ev.RequestID, decision)
+			case <-actx.Done():
+				err = actx.Err()
+			}
+			timer.Stop()
+		} else {
+			err = sendContinueRequest(actx, ev.RequestID, decision)
 		}
-		timer.Stop()
-	case RouteContinue:
-		s.stashResponseOps(ev.RequestID, rule.HeaderOps)
-		err = s.continueRequest(actx, ev, rule.TargetURL, rule.HeaderOps)
 	}
 	cancel()
 	if err != nil {
-		s.noteRouteError(rule.id, err)
+		s.noteRouteError(rule.ID, err)
 		// The paused request still needs an answer; a second failure only
 		// means the id is already gone (navigation, tab close).
 		fctx, fcancel := context.WithTimeout(ctx, routeDispositionTimeout)
-		_ = s.continueRequest(fctx, ev, "", nil)
+		_ = sendContinueRequest(fctx, ev.RequestID, dservice.DecideRoute(pause, nil, s.identity.headers, nil))
 		fcancel()
 	}
-	s.noteRouteHit(rule, ev)
 }
 
-// continueRequest releases a paused request, rewriting its URL when target is
-// set. Its headers change only when an op applies: the profile's matching
-// rules, then the route's request ops. Then the full header list is sent;
-// otherwise the request goes on as the page sent it.
-func (s *Session) continueRequest(ctx context.Context, ev fetch.EventRequestPaused, target string, routeOps []valueobject.BrowserHeaderOp) error {
-	params := fetch.ContinueRequestParams{RequestID: ev.RequestID}
-	if target != "" {
-		params.URL = target
+// sendContinueRequest releases a paused request per the decision: a
+// rewritten URL when set, and the full sorted header list only when an op
+// applied — otherwise the request goes on as the page sent it.
+func sendContinueRequest(ctx context.Context, id fetch.RequestID, decision dservice.RouteDecision) error {
+	params := fetch.ContinueRequestParams{RequestID: id}
+	if decision.URL != "" {
+		params.URL = decision.URL
 	}
-	if ev.Request != nil {
-		ops := append(headerOpsFor(s.identity.headers, ev.Request.URL, false), opsAt(routeOps, false)...)
-		if len(ops) > 0 {
-			h := make(map[string]string, len(ev.Request.Headers))
-			for k, v := range ev.Request.Headers {
-				h[k] = fmt.Sprint(v)
-			}
-			params.Headers = requestHeaderEntries(applyRequestHeaders(h, ops))
-		}
+	if decision.SendHeaders {
+		params.Headers = cdpHeaderEntries(decision.RequestHeaders)
 	}
 	_, err := chromedp.Call(ctx, fetch.ContinueRequest, params)
 	return err
 }
 
-// continueResponse releases a paused response. Its headers change only for a
-// response that came back (an error-reason response goes on as it is) and
-// only when an op applies: the profile's matching response rules, then the
-// response ops of the route rule that continued the request.
-func (s *Session) continueResponse(ctx context.Context, ev fetch.EventRequestPaused) {
-	routeOps := s.takeResponseOps(ev.RequestID)
-	params := fetch.ContinueResponseParams{RequestID: ev.RequestID}
-	if ev.ResponseStatusCode != 0 && ev.ResponseErrorReason == "" && ev.Request != nil {
-		ops := append(headerOpsFor(s.identity.headers, ev.Request.URL, true), routeOps...)
-		if len(ops) > 0 {
-			// Chrome reads a changed header list together with its code.
-			params.ResponseCode = ev.ResponseStatusCode
-			params.ResponseHeaders = applyResponseHeaders(ev.ResponseHeaders, ops)
-		}
+// continueResponse releases a paused response. Its headers change only for
+// a response that came back (an error-reason response goes on as it is)
+// and only when an op applies: the profile's matching response rules, then
+// the response ops of the route rule that continued the request. Chrome
+// reads a changed header list together with its code.
+func (s *Session) continueResponse(ctx context.Context, id fetch.RequestID, pause dservice.RoutePause, routeOps []valueobject.BrowserHeaderOp) {
+	decision := dservice.DecideRoute(pause, nil, s.identity.headers, routeOps)
+	params := fetch.ContinueResponseParams{RequestID: id}
+	if decision.ApplyResponse {
+		params.ResponseCode = int64(decision.ResponseStatus)
+		params.ResponseHeaders = cdpHeaderEntries(decision.ResponseHeaders)
 	}
 	actx, cancel := context.WithTimeout(ctx, routeDispositionTimeout)
 	defer cancel()
 	_, _ = chromedp.Call(actx, fetch.ContinueResponse, params)
 }
 
+// fulfillRequestParams renders the fulfill decision as CDP parameters. The
+// body is already decoded; the Content-Type was inferred at decision time
+// only when the rule did not set one, so an explicit header always wins.
+func fulfillRequestParams(id fetch.RequestID, d dservice.RouteDecision) fetch.FulfillRequestParams {
+	return fetch.FulfillRequestParams{
+		RequestID:       id,
+		ResponseCode:    int64(d.Status),
+		ResponseHeaders: cdpHeaderEntries(d.ResponseHeaders),
+		Body:            d.Body,
+	}
+}
+
+// cdpHeaderEntries renders the decision's plain header pairs as CDP entries.
+func cdpHeaderEntries(in []dservice.HeaderEntry) []*fetch.HeaderEntry {
+	out := make([]*fetch.HeaderEntry, 0, len(in))
+	for _, h := range in {
+		out = append(out, &fetch.HeaderEntry{Name: h.Name, Value: h.Value})
+	}
+	return out
+}
+
 // stashResponseOps keeps the response-stage ops of a request a route rule
 // continued, until the request's response pauses.
 func (s *Session) stashResponseOps(id fetch.RequestID, ops []valueobject.BrowserHeaderOp) {
-	ops = opsAt(ops, true)
 	if len(ops) == 0 {
 		return
 	}
@@ -569,102 +398,15 @@ func (s *Session) takeResponseOps(id fetch.RequestID) []valueobject.BrowserHeade
 	return ops
 }
 
-// opsAt keeps the ops of one stage: response ops, or request ops.
-func opsAt(ops []valueobject.BrowserHeaderOp, response bool) []valueobject.BrowserHeaderOp {
-	var out []valueobject.BrowserHeaderOp
-	for _, op := range ops {
-		if op.Response == response {
-			out = append(out, op)
-		}
-	}
-	return out
-}
-
-// matchRoute returns a copy of the first matching rule and counts the hit.
-// A rule whose times budget is spent no longer matches.
-func (s *Session) matchRoute(method string, rt network.ResourceType, rawURL string) *routeRule {
-	s.routeMu.Lock()
-	defer s.routeMu.Unlock()
-	for _, r := range s.routes {
-		if r.remaining == 0 || !r.matches(method, rt, rawURL) {
-			continue
-		}
-		if r.remaining > 0 {
-			r.remaining--
-		}
-		r.hits++
-		hit := *r
-		hit.Headers = r.Headers
-		return &hit
-	}
-	return nil
-}
-
 // noteRouteError records the last disposition failure for route_list. A rule
 // already cleared since the failure is not resurrected.
 func (s *Session) noteRouteError(id string, err error) {
 	s.routeMu.Lock()
 	defer s.routeMu.Unlock()
 	for _, r := range s.routes {
-		if r.id == id {
-			r.lastError = err.Error()
+		if r.ID == id {
+			r.NoteError(err.Error())
 			return
 		}
 	}
-}
-
-// noteRouteHit is where a recording notes a rule's first hit; recordings
-// are not kept yet.
-func (s *Session) noteRouteHit(rule *routeRule, ev fetch.EventRequestPaused) {}
-
-// fulfillParams builds the CDP fulfillment. The body is already decoded; the
-// Content-Type is only inferred when the rule did not set one, so an explicit
-// header always wins.
-func fulfillParams(id fetch.RequestID, r *routeRule) fetch.FulfillRequestParams {
-	headers := make([]*fetch.HeaderEntry, 0, len(r.Headers)+1)
-	hasType := false
-	for name, value := range r.Headers {
-		if strings.EqualFold(name, "content-type") {
-			hasType = true
-		}
-		// Chrome computes the synthetic body length; a stale Content-Length
-		// from the rule would truncate or hang the response.
-		if strings.EqualFold(name, "content-length") {
-			continue
-		}
-		headers = append(headers, &fetch.HeaderEntry{Name: name, Value: value})
-	}
-	if !hasType && len(r.body) > 0 {
-		headers = append(headers, &fetch.HeaderEntry{Name: "Content-Type", Value: inferredContentType(r.body, r.BodyBase64)})
-	}
-	return fetch.FulfillRequestParams{
-		RequestID:       id,
-		ResponseCode:    r.Status,
-		ResponseHeaders: headers,
-		Body:            r.body,
-	}
-}
-
-// inferredContentType guesses a response type for a synthetic body: JSON when
-// it parses as JSON, octet-stream for base64 payloads, text otherwise.
-func inferredContentType(body []byte, binary bool) string {
-	if binary {
-		return "application/octet-stream"
-	}
-	if json.Valid(body) {
-		return "application/json"
-	}
-	return "text/plain; charset=utf-8"
-}
-
-// globURL compiles a route pattern, wrapping errors as invalid routes.
-func globURL(pattern string, regex bool) (*regexp.Regexp, error) {
-	if len(pattern) > routePatternCap {
-		return nil, fmt.Errorf("%w: pattern is longer than %d bytes", ErrRouteInvalid, routePatternCap)
-	}
-	re, err := valueobject.GlobURL(pattern, regex)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrRouteInvalid, err)
-	}
-	return re, nil
 }

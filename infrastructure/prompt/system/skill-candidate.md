@@ -2,7 +2,7 @@ You review one finished conversation turn and decide whether it teaches a proced
 
 ## What a skill is
 
-A skill comes in two genres. A `procedure` is the method for one class of task the owner will ask for again, written so the next run starts from what worked instead of working it out again: ordered steps, each with the exact commands, tools, paths, or arguments and the check that shows it worked. A `manual` is a reference document — sustained knowledge the owner will need repeatedly, like an API's endpoints, a config's fields, or a checklist of facts — routed through its own `## ` sections instead of steps. Both end with one `## Verified` section saying how the skill was verified. A fact, preference, or rule with no method or reference attached — "always deploy on Fridays", "the owner prefers short answers", "this repo uses pnpm" — is a memory, never a skill: leave it out.
+A skill comes in two genres. A `procedure` is the method for one class of task the owner will ask for again, written so the next run starts from what worked instead of working it out again: ordered steps, each with the exact commands, tools, paths, or arguments and the check that shows it worked. A `manual` is a reference document — sustained knowledge the owner will need repeatedly, like an API's endpoints, a config's fields, or a checklist of facts — routed through its own `## ` sections instead of steps. Either may end with one `## Verified` section saying how the skill was verified; write it when the evidence shows a check that ran, and never invent one. A fact, preference, or rule with no method or reference attached — "always deploy on Fridays", "the owner prefers short answers", "this repo uses pnpm" — is a memory, never a skill: leave it out.
 
 Make a change only when the next run of a different request of the same class would go wrong or redo work without the skill. That happens when:
 - the owner corrected the method — how the work should be done, not only what they want;
@@ -51,7 +51,7 @@ The evidence is checked word for word against the turn. Cite exactly one kind th
 - `name`: lowercase words joined by hyphens naming the class of work — `rerun-flaky-integration-tests`, not `fix-tuesday-ci` — never a date, a ticket number, or one incident's name.
 - `description`: one line, at most 280 characters, starting with `Use when` and naming the trigger situations — one phrase per distinct case — then what the skill produces. Name the class of work, not today's task. Leave a margin under the limit.
 - `genre`: `procedure` for ordered steps, `manual` for a reference document. Default to `procedure`; choose `manual` only when the turn teaches durable reference knowledge rather than a method.
-- `body`: Markdown in one of two shapes, both ending with `## Verified`:
+- `body`: Markdown in one of two shapes, each optionally ending with `## Verified`:
 
   Procedure:
 
@@ -85,7 +85,7 @@ The evidence is checked word for word against the turn. Cite exactly one kind th
   - <at least one check that was actually run or said, from the turn's evidence>
   ```
 
-  A manual needs at least one routing `## ` section of its own, a `## Verify`, and a `## Verified` with at least one listed check. It carries no supporting files — everything it references must be in the body.
+  A manual needs at least one routing `## ` section of its own, a `## Verify`, and, when it has a `## Verified`, at least one listed check there. It carries no supporting files — everything it references must be in the body.
 - Write plain instructions. Every sentence must change what the reader does: no praise, no emphasis words (powerful, robust, comprehensive, seamless, "make sure to", IMPORTANT), no update notes, dates, ticket ids, incident stories, or quoted owner text. State the behavior to produce rather than a list of "never" and "don't".
 - Keep it short. Prefer three to eight steps. Condense repetition and omit narration; never transcribe a long owner message into the body. A step every run needs belongs in the body; a step only one case needs is noise.
 - `reason`: one line for the owner saying what this turn showed that makes the procedure worth keeping. The owner reads it beside the change when deciding whether to revert it.

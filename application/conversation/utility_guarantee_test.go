@@ -2,7 +2,9 @@ package appconversation
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"sync"
 	"sync/atomic"
@@ -62,9 +64,16 @@ func (f *fakeModelCalls) recorded() []valueobject.ModelCall {
 // reached and what the recorded row claims.
 func guaranteeFixture(t *testing.T, roomHits, utilHits *atomic.Int32) (*ConversationApp, *fakeModelCalls) {
 	t.Helper()
-	roomSrv := httptest.NewServer(countingHandler(roomHits))
+	return guaranteeFixtureHandlers(t, countingHandler(roomHits), countingHandler(utilHits))
+}
+
+// guaranteeFixtureHandlers is guaranteeFixture with the two stub upstreams'
+// handlers chosen by the test.
+func guaranteeFixtureHandlers(t *testing.T, roomHandler, utilHandler http.HandlerFunc) (*ConversationApp, *fakeModelCalls) {
+	t.Helper()
+	roomSrv := httptest.NewServer(roomHandler)
 	t.Cleanup(roomSrv.Close)
-	utilSrv := httptest.NewServer(countingHandler(utilHits))
+	utilSrv := httptest.NewServer(utilHandler)
 	t.Cleanup(utilSrv.Close)
 
 	provRoom, err := aggregate.NewProvider("gw1", "stub", roomSrv.URL, enum.StyleCompletion)
@@ -174,5 +183,69 @@ func TestUtilityReachesOnlyTheAssignedProvider(t *testing.T) {
 	row := rows[0]
 	if row.Purpose != enum.CallPurposeUtility || row.RuntimeID != "gw2" || row.Model != "m2" || row.Failed {
 		t.Fatalf("recorded call = purpose %q runtime %q model %q failed %v — want utility/gw2/m2 ok", row.Purpose, row.RuntimeID, row.Model, row.Failed)
+	}
+}
+
+// lengthHandler answers every request with an answer cut at the model's
+// output limit — finish_reason "length" — and counts the hits.
+func lengthHandler(hits *atomic.Int32) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{
+				"message":       map[string]any{"role": "assistant", "content": "partial"},
+				"finish_reason": "length",
+			}},
+			"usage": map[string]any{"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+		})
+	}
+}
+
+// An answer the model cut at its output limit is a failure, not text: the
+// provider path's Utility and GenerateUsage both answer the 502, and the
+// usage the call reported still comes back for the caller's books.
+func TestUtilityProviderLengthFinishIs502(t *testing.T) {
+	var roomHits, utilHits atomic.Int32
+	app, _ := guaranteeFixtureHandlers(t, countingHandler(&roomHits), lengthHandler(&utilHits))
+	app.UseUtility(func() UtilityRole { return UtilityRole{Provider: "gw2", Model: "m2"} })
+
+	if _, err := app.Utility(t.Context(), "room", "system", "user"); apperror.As(err).StatusCode() != 502 {
+		t.Fatalf("Utility on a cut answer = %v, want 502", err)
+	}
+	text, usage, err := app.GenerateUsage(t.Context(), "room", "gw2", "m2", "system", "user")
+	if apperror.As(err).StatusCode() != 502 {
+		t.Fatalf("GenerateUsage on a cut answer = %v, want 502", err)
+	}
+	if text != "" {
+		t.Fatalf("GenerateUsage returned text %q on a cut answer", text)
+	}
+	if usage.Total() != 15 {
+		t.Fatalf("usage = %+v, want the reported 15 total tokens", usage)
+	}
+	if utilHits.Load() != 2 {
+		t.Fatalf("utility provider calls = %d, want 2", utilHits.Load())
+	}
+}
+
+// Utility calls carry no conversation of their own: an empty convID works
+// on the provider path and still lands its telemetry row.
+func TestUtilityProviderEmptyConversationID(t *testing.T) {
+	var roomHits, utilHits atomic.Int32
+	app, calls := guaranteeFixture(t, &roomHits, &utilHits)
+	app.UseUtility(func() UtilityRole { return UtilityRole{Provider: "gw2", Model: "m2"} })
+
+	got, err := app.Utility(t.Context(), "", "system", "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "pong" {
+		t.Fatalf("Utility answer = %q, want pong", got)
+	}
+	rows := calls.recorded()
+	if len(rows) != 1 {
+		t.Fatalf("model_calls rows = %d, want 1", len(rows))
+	}
+	if rows[0].Purpose != enum.CallPurposeUtility || rows[0].Failed || rows[0].ConversationID != "" {
+		t.Fatalf("recorded call = %+v, want one ok utility row with no conversation", rows[0])
 	}
 }

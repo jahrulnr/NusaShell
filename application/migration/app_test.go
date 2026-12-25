@@ -477,9 +477,6 @@ func (f fakeSourceReader) BrowserHistory(ctx context.Context, root string) ([]do
 func (f fakeSourceReader) BrowserLogins(ctx context.Context, root string) ([]domain.BrowserLoginRecord, []domain.Issue, error) {
 	return nil, nil, nil
 }
-func (f fakeSourceReader) BrowserRecordings(ctx context.Context, root string) ([]domain.BrowserRecordingRecord, []domain.Issue, error) {
-	return nil, nil, nil
-}
 func (f fakeSourceReader) WhatsAppDevice(ctx context.Context, root string) ([]domain.WhatsAppDeviceRecord, []domain.Issue, error) {
 	return nil, nil, nil
 }

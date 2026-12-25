@@ -1,6 +1,6 @@
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, state, emit, toast } from '../lib/store.js';
-import { room, freshRoom, rename, removeRoom, runCommand, isBusy, openRoom, navigate, annotateRoom, watching, rowWorkTitle, rowStatus, isBossRoom, personaOf, setStudioMode, setStudioKindDraft, studioKind } from '../lib/chat.js';
+import { room, freshRoom, rename, removeRoom, runCommand, isBusy, openRoom, navigate, annotateRoom, watching, rowWorkTitle, rowStatus, isBossRoom, personaOf, setStudioMode, setStudioKindDraft, studioKind, studioEntryKind, studioSeedMissing, studioTaskState, STUDIO_TASKS } from '../lib/chat.js';
 import { BossStrip } from './boss.js';
 import { useCommands } from '../lib/commands.js';
 import { Icon, Logo } from './icons.js';
@@ -12,16 +12,32 @@ import { setupWizardVisible } from '../lib/setup.js';
 import { takeSetupSignInResult } from '../lib/keysignin.js';
 import { Composer } from './composer.js';
 import { PersonaChips, personaHeading } from './personas.js';
-import { LabelChip, LinksButton } from './links.js';
-import { useBrowser, BrowserButton } from './browser.js';
-import { SidePane, PaneButtons } from './sidepane.js';
+import { LabelChip, LinksMenu } from './links.js';
+import { useBrowser } from './browser.js';
+import { SidePane, paneTabs, paneProjectId } from './sidepane.js';
+import { useGitRepos } from '../lib/git.js';
+import { placeParams } from '../lib/place.js';
 import { SelectionBar } from './selectionbar.js';
+import { WindowControls } from './window-controls.js';
 
 export function MenuButton() {
   return html`<${IconButton} icon="sidebar" label="Open sidebar" class="md:hidden" onClick=${() => { state.sidebarOpen = true; emit(); }} />`;
 }
 
-export function Header({ room: r, browser, pane, setPane }) {
+// PaneToggle is the header's one pane control: it closes an open side
+// pane and reopens it on the last tab used (browser when none was, or
+// when that tab is no longer offered here — a kept pane can outlive the
+// folder or workers it belonged to).
+function PaneToggle({ room: r, pane, setPane }) {
+  const repos = useGitRepos(placeParams(r));
+  const offered = paneTabs(paneProjectId(r), repos, r.workers?.items?.length || 0);
+  const last = r.paneLast && offered.some((t) => t.id === r.paneLast) ? r.paneLast : 'browser';
+  return html`<${IconButton} icon="panelRight" size=${15} label="Toggle right panel" title="Right panel"
+    aria-pressed=${!!pane} active=${!!pane}
+    onClick=${() => setPane(pane ? null : last)} />`;
+}
+
+export function Header({ room: r, pane, setPane }) {
   const [menu, setMenu] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
@@ -50,7 +66,7 @@ export function Header({ room: r, browser, pane, setPane }) {
     const next = draft.trim();
     if (how === 'save' && next && next !== (r.info?.title || '')) rename(r, next);
   };
-  return html`<header class="flex items-center gap-1 h-12 px-2 sm:px-3 border-b border-line shrink-0">
+  return html`<header class="flex items-center gap-1 h-12 px-2 sm:px-3 border-b border-line shrink-0 window-drag">
     <${MenuButton} />
     <div class="flex-1 min-w-0 flex items-center gap-3">
       ${editing
@@ -65,13 +81,16 @@ export function Header({ room: r, browser, pane, setPane }) {
       <${LabelChip} room=${r} />
       ${r.info?.memoryOff && html`<span class="hidden sm:flex items-center gap-1 text-[11px] text-faint shrink-0" title="Memory is off for this thread">
         <${Icon} name="shield" size=${12} /> No memory</span>`}
+      ${r.info?.sandboxed && html`<span class="inline-flex items-center gap-1 h-5 px-1.5 rounded-md bg-accent/15 text-accent text-[10.5px] font-semibold uppercase tracking-[0.06em] shrink-0 max-w-28 sm:max-w-none"
+        title="Commands and file tools reach only this project's folders. No browser, computer use, plugins, memory, or your profile. The internet stays open."><span class="truncate">Sandboxed</span></span>`}
+      ${r.info?.localModels?.only && html`<span class="inline-flex items-center gap-1 h-5 px-1.5 rounded-md bg-accent/15 text-accent text-[10.5px] font-semibold shrink-0 max-w-28 sm:max-w-none"
+        title="Commands, web tools, the browser, MCP servers, and chat channels can still send data out. What was sent before is not recalled."
+        aria-label="Local models only"><${Icon} name="shield" size=${11} class="shrink-0" /><span class="truncate">Local models only</span></span>`}
       ${ws && html`<span class="hidden sm:flex items-center gap-1.5 text-[13px] text-faint min-w-0" title=${ws}>
         <${Icon} name="folder" size=${14} /><span class="truncate max-w-56">${ws.split('/').pop()}</span>
       </span>`}
     </div>
-    ${!editing && html`<${BrowserButton} browser=${browser} />
-    <${PaneButtons} pane=${pane} setPane=${setPane} room=${r} />
-    <${LinksButton} room=${r} />`}
+    ${!editing && html`<${PaneToggle} room=${r} pane=${pane} setPane=${setPane} />`}
     ${!editing && html`<div class="relative">
       <${IconButton} icon="more" label="Thread actions" onClick=${() => setMenu(!menu)} aria-expanded=${menu} />
       <${Popover} open=${menu} onClose=${() => setMenu(false)} placement="bottom-end" label="Thread actions" class="sm:w-56 py-1">
@@ -94,6 +113,7 @@ export function Header({ room: r, browser, pane, setPane }) {
           title="Download the whole thread as JSON" class="w-full flex items-center gap-2.5 px-3 h-9 hover:bg-hover">
           <${Icon} name="download" size=${15} /> Export as JSON
         </a>
+        <${LinksMenu} room=${r} />
         <div class="my-1 border-t border-line"></div>
         ${boss
           ? html`<button type="button" disabled=${isBusy(r) || !!r.command || !r.info?.messageCount}
@@ -107,6 +127,7 @@ export function Header({ room: r, browser, pane, setPane }) {
             </button>`}
       </${Popover}>
     </div>`}
+    <${WindowControls} />
     <${Dialog} open=${confirm} onClose=${() => setConfirm(false)} title="Delete this thread?"
       footer=${html`<${Button} kind="ghost" autofocus onClick=${() => setConfirm(false)}>Keep</${Button}>
         <${Button} kind="danger" onClick=${() => { setConfirm(false); removeRoom(r); }}>Delete</${Button}>`}>
@@ -119,15 +140,16 @@ export function ChatView({ id }) {
   useStore();
   const r = room(id);
   // The pane belongs to the room, so it is kept with the thread's view.
+  // paneLast remembers the tab so the header toggle can reopen it.
   const pane = r.pane || null;
-  const setPane = (p) => { r.pane = p; emit(); };
+  const setPane = (p) => { if (p) r.paneLast = p; r.pane = p; emit(); };
   const browser = useBrowser(r, pane, setPane);
   const scroller = useRef();
   const follow = useFollow(scroller, { key: id, startAway: !!(r.scrollAnchor && !r.scrollAnchor.bottom) });
 
   if (r.infoStatus === 'notfound') {
     return html`<div class="flex flex-col h-full">
-      <header class="flex items-center h-12 px-2 border-b border-line"><${MenuButton} /></header>
+      <header class="flex items-center h-12 px-2 border-b border-line window-drag"><${MenuButton} /><div class="flex-1"></div><${WindowControls} /></header>
       <div class="flex-1 grid place-items-center p-6 text-center">
         <div>
           <p class="font-medium">Thread not found</p>
@@ -140,7 +162,7 @@ export function ChatView({ id }) {
 
   if (state.deleting.includes(r.id)) {
     return html`<div class="flex flex-col h-full min-w-0">
-      <${Header} room=${r} browser=${browser} pane=${pane} setPane=${setPane} />
+      <${Header} room=${r} pane=${pane} setPane=${setPane} />
       <div class="flex-1 grid place-items-center p-6 text-center">
         <div class="flex items-center gap-2 text-muted"><${Spinner} /> Deleting thread…</div>
       </div>
@@ -149,7 +171,7 @@ export function ChatView({ id }) {
 
   return html`<div class="flex h-full min-w-0">
   <div class="flex-1 flex flex-col h-full min-w-0">
-    <${Header} room=${r} browser=${browser} pane=${pane} setPane=${setPane} />
+    <${Header} room=${r} pane=${pane} setPane=${setPane} />
     ${isBossRoom({ id: r.id, ...r.info }) && html`<${BossStrip} room=${r} />`}
     ${r.info?.sidekickOf && html`<${SidekickStrip} />`}
     ${r.info?.workerOf && html`<${WorkerStrip} workerOf=${r.info.workerOf} />`}
@@ -216,7 +238,7 @@ function WorkerStrip({ workerOf }) {
 // home screen under a URL that never resolves.
 export function MissingView({ path }) {
   return html`<div class="flex flex-col h-full">
-    <header class="flex items-center h-12 px-2 border-b border-line"><${MenuButton} /></header>
+    <header class="flex items-center h-12 px-2 border-b border-line window-drag"><${MenuButton} /><div class="flex-1"></div><${WindowControls} /></header>
     <div class="flex-1 grid place-items-center p-6 text-center">
       <div class="max-w-md">
         <p class="font-medium">Page not found</p>
@@ -225,6 +247,62 @@ export function MissingView({ path }) {
         <${Button} class="mt-4" onClick=${() => navigate('#/')}>Go to threads</${Button}>
       </div>
     </div>
+  </div>`;
+}
+
+// STUDIO_TASK_META is the presentation half of the four creation tasks;
+// availability and model facts come from studioTaskState, never from here.
+const STUDIO_TASK_META = {
+  image: { label: 'Image', icon: 'image' },
+  video: { label: 'Video', icon: 'video' },
+  speech: { label: 'Speech', icon: 'volume' },
+  music: { label: 'Music', icon: 'music' },
+};
+const STUDIO_SETTINGS_HREF = { image: '#/settings/models/image', video: '#/settings/models/video', speech: '#/settings/models/audio', music: '#/settings/models/audio' };
+
+// StudioTasks is the creation-task choice inside the Studio entry: one
+// radio per task, each naming the model that would serve it right now —
+// the room's effective selection for the active task, the seed preview
+// for the rest — so a task never implies generation its declared
+// capability data cannot back. A task with no usable model stays
+// selectable: choosing it surfaces the linked next step here and the
+// composer simply cannot send, which is clearer than hiding the task.
+function StudioTasks({ room }) {
+  const kind = studioKind(room);
+  const states = STUDIO_TASKS.map((task) => studioTaskState(room, task));
+  const active = states.find((t) => t.active);
+  const pick = (task) => {
+    if (task === kind) return;
+    const cleared = setStudioKindDraft(room, kind, task);
+    setStudioMode(room, task);
+    if (cleared) toast(cleared, 'info');
+  };
+  return html`<div class="mb-5 px-1">
+    <div role="radiogroup" aria-label="Studio task" class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+      ${states.map((t) => {
+        const meta = STUDIO_TASK_META[t.kind];
+        const on = t.active;
+        const line = t.checking ? 'Checking…'
+          : t.available ? (t.model?.name || t.modelId)
+          : 'No model';
+        const detail = t.available && t.provider ? `${t.provider.name || t.provider.id} / ${t.model?.name || t.modelId}` : line;
+        return html`<button key=${t.kind} type="button" role="radio" aria-checked=${on} onClick=${() => pick(t.kind)}
+          title=${detail}
+          class=${cx('min-w-0 rounded-xl border px-3 py-2 text-left transition-colors',
+            on ? 'border-[color-mix(in_srgb,var(--accent)_55%,var(--line))] bg-[color-mix(in_srgb,var(--accent)_12%,transparent)]'
+              : 'border-line hover:bg-hover',
+            !t.available && !t.checking && !on && 'opacity-60')}>
+          <span class="flex items-center gap-1.5 text-[13px] font-medium">
+            <${Icon} name=${meta.icon} size=${15} class=${on ? 'text-accent' : 'text-muted'} />
+            <span class="truncate">${meta.label}</span>
+          </span>
+          <span class=${cx('mt-0.5 block truncate text-[11px]', on ? 'text-muted' : 'text-faint')}>${line}</span>
+        </button>`;
+      })}
+    </div>
+    ${active && studioSeedMissing(room) && !active.checking && html`<p class="mt-2 text-[12px] text-muted">
+      No ${active.kind} model is available. <a href=${STUDIO_SETTINGS_HREF[active.kind]} class="text-accent hover:underline">Configure one in Settings → Models</a>.
+    </p>`}
   </div>`;
 }
 
@@ -243,7 +321,7 @@ export function HomeView() {
     && (s.providers.status === 'loading' || s.agents.status === 'loading');
   const controls = !setup && !waiting;
   const pane = controls ? r.pane || null : null;
-  const setPane = (p) => { r.pane = p; emit(); };
+  const setPane = (p) => { if (p) r.paneLast = p; r.pane = p; emit(); };
   const browser = useBrowser(r, pane, setPane);
   // The new thread is already a conversation: it keeps the thread view's
   // scroller and composer row, so the first send draws the transcript in
@@ -252,11 +330,9 @@ export function HomeView() {
   const follow = useFollow(scroller, { key: r.key, enabled: controls });
   const kind = studioKind(r);
   const headings = { image: 'What should we draw?', video: 'What should we film?', speech: 'What should it say?', music: 'What should it sound like?' };
-  const modes = [
-    { id: '', label: 'Agent' }, { id: 'image', label: 'Image' },
-    { id: 'video', label: 'Video' }, { id: 'speech', label: 'Speech' },
-    { id: 'music', label: 'Music' },
-  ];
+  // The top-level choice is the path, not the medium: Agent stays its own
+  // mode; the four media tasks live inside the Studio entry.
+  const modes = [{ id: '', label: 'Agent' }, { id: 'studio', label: 'Studio' }];
   // shown: the room the home draws as a conversation. It is the fresh room
   // once its first message is on its way, and for the one frame after the
   // server mints the id it is the room itself — the address change has not
@@ -266,17 +342,15 @@ export function HomeView() {
   const shown = r.live || r.pendingOpen ? r : state.mintingRoom?.live ? state.mintingRoom : null;
   return html`<div class="flex h-full min-w-0">
     <div class="flex-1 min-w-0 flex flex-col h-full">
-      <header class=${cx('flex items-center gap-1 h-12 px-2 sm:px-3 shrink-0', controls && 'border-b border-line', !controls && 'md:hidden')}>
+      <header class=${cx('flex items-center gap-1 h-12 px-2 sm:px-3 shrink-0 window-drag', controls && 'border-b border-line', !controls && 'md:hidden')}>
         <${MenuButton} />
         <div class="flex-1"></div>
-        ${controls && html`<${BrowserButton} browser=${browser} />
-        <${PaneButtons} pane=${pane} setPane=${setPane} room=${r} />`}
+        ${controls && html`<${PaneToggle} room=${r} pane=${pane} setPane=${setPane} />`}
+        <${WindowControls} />
       </header>
       ${!controls && html`<div class="flex-1 min-h-0 overflow-y-auto">
-        <div class="min-h-full flex flex-col justify-center mx-auto w-full max-w-2xl px-3 sm:px-4 py-10">
-          ${setup ? html`<${SetupWizard} resume=${resume} onHold=${() => setHeld(true)} onDone=${() => { setResume(null); setHeld(false); }} />`
-          : html`<div class="flex items-center justify-center gap-2 text-muted"><${Spinner} /> Loading…</div>`}
-        </div>
+        ${setup ? html`<${SetupWizard} resume=${resume} onHold=${() => setHeld(true)} onDone=${() => { setResume(null); setHeld(false); }} />`
+        : html`<div class="min-h-full flex flex-col justify-center mx-auto w-full max-w-2xl px-3 sm:px-4 py-10"><div class="flex items-center justify-center gap-2 text-muted"><${Spinner} /> Loading…</div></div>`}
       </div>`}
       ${controls && html`<div ref=${scroller} class="flex-1 min-h-0 overflow-y-auto">
         ${shown
@@ -285,15 +359,28 @@ export function HomeView() {
           <div data-home-empty class="flex-1 flex flex-col justify-center py-10">
             ${!r.sideOf && html`<div class="flex justify-center mb-5">
               <div role="radiogroup" aria-label="Thread type" class="inline-flex items-center rounded-full border border-line bg-raised p-0.5 shadow-sm">
-                ${modes.map((m) => html`<button key=${m.id || 'agent'} type="button" role="radio" aria-checked=${kind === m.id}
+                ${modes.map((m) => {
+                  const on = m.id === 'studio' ? !!kind : !kind;
+                  return html`<button key=${m.id || 'agent'} type="button" role="radio" aria-checked=${on}
                   onClick=${() => {
-                    const cleared = setStudioKindDraft(r, studioKind(r), m.id);
-                    setStudioMode(r, m.id);
-                    if (cleared) toast(cleared, 'info');
+                    if (m.id === 'studio') {
+                      if (kind) return;
+                      const task = studioEntryKind(r);
+                      const cleared = setStudioKindDraft(r, '', task);
+                      setStudioMode(r, task);
+                      if (cleared) toast(cleared, 'info');
+                    } else {
+                      if (!kind) return;
+                      const cleared = setStudioKindDraft(r, kind, '');
+                      setStudioMode(r, '');
+                      if (cleared) toast(cleared, 'info');
+                    }
                   }}
-                  class=${'h-7 px-3.5 rounded-full text-[13px] transition-colors ' + (kind === m.id ? 'bg-accent text-accent-fg font-medium' : 'text-muted hover:text-fg')}>${m.label}</button>`)}
+                  class=${'h-7 px-3.5 rounded-full text-[13px] transition-colors ' + (on ? 'bg-accent text-accent-fg font-medium' : 'text-muted hover:text-fg')}>${m.label}</button>`;
+                })}
               </div>
             </div>`}
+            ${!r.sideOf && kind && html`<${StudioTasks} room=${r} />`}
             <div class="flex items-center gap-2.5 mb-5 px-1">
               <${Logo} size=${28} />
               <h1 class="text-xl font-semibold tracking-tight">${r.sideOf ? 'Side chat' : headings[kind] || personaHeading(personaOf(r))}</h1>

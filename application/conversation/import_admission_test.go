@@ -26,7 +26,10 @@ func importTestApp(t *testing.T) *ConversationApp {
 	}
 	providers := repoprovider.NewProviderRepository(t.TempDir(), secrets)
 	convs := repoconversation.NewConversationRepository(t.TempDir())
-	return New(convs, providers, map[enum.Environment]appjob.EnvironmentDriver{}, config.NewConfig(), nil, "", nil, nil, WithCredentials(testCredentials{}))
+	app := New(convs, providers, map[enum.Environment]appjob.EnvironmentDriver{}, config.NewConfig(), nil, "", nil, nil, WithCredentials(testCredentials{}))
+	// A room worker still writing would race the removal of its TempDir.
+	t.Cleanup(func() { _ = app.Shutdown(context.Background()) })
+	return app
 }
 
 // importFakeJob is a queuedJob that records what the broker did to it:

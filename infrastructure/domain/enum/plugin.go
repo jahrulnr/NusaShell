@@ -25,8 +25,10 @@ func ParsePluginFormat(v string) (PluginFormat, bool) {
 type PluginSourceKind string
 
 const (
-	PluginSourcePath PluginSourceKind = "path"
-	PluginSourceGit  PluginSourceKind = "git"
+	PluginSourcePath    PluginSourceKind = "path"
+	PluginSourceGit     PluginSourceKind = "git"
+	PluginSourceNPM     PluginSourceKind = "npm"
+	PluginSourceBuiltin PluginSourceKind = "builtin"
 )
 
 func (k PluginSourceKind) String() string { return string(k) }

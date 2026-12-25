@@ -18,29 +18,29 @@ import (
 // permanent — edit/regenerate features address messages by it, never by
 // position (compaction shifts indexes).
 type Message struct {
-	id              string
-	role            enum.Role
-	content         string
-	userType        enum.LLMUserType
-	relay           valueobject.Relay                  // who relayed this prompt; empty id = not relayed
-	event           valueobject.SystemEvent            // the system event this line delivers; unset = none
-	handoff         valueobject.Handoff                // the fusion lead's brief this line carries; unset = none
-	heartbeat       valueobject.HeartbeatRef           // the heartbeat run this assistant line reports; unset = none
-	chat            valueobject.ChatSource             // the linked chat that delivered this line; unset = none
-	bindingFallback *valueobject.BindingFallbackNotice // fallback routing provenance; nil = none
-	guard           *valueobject.GuardFeedback         // guard denial this line records; nil = none
-	finishReason    enum.FinishReason
+	id       string
+	role     enum.Role
+	content  string
+	userType enum.LLMUserType
+	relay    valueobject.Relay       // who relayed this prompt; empty id = not relayed
+	event    valueobject.SystemEvent // the system event this line delivers; unset = none
+	handoff  valueobject.Handoff     // the fusion lead's brief this line carries; unset = none
+	// checkpointAnchor is what this checkpoint carries forward by code;
+	// unset = none.
+	checkpointAnchor valueobject.CheckpointAnchor
+	heartbeat        valueobject.HeartbeatRef           // the heartbeat run this assistant line reports; unset = none
+	chat             valueobject.ChatSource             // the linked chat that delivered this line; unset = none
+	bindingFallback  *valueobject.BindingFallbackNotice // fallback routing provenance; nil = none
+	guard            *valueobject.GuardFeedback         // guard denial this line records; nil = none
+	finishReason     enum.FinishReason
 	// interruptCause is why the harness cut this reply, when it did; unset
 	// on every message a turn finished or never started.
-	interruptCause enum.InterruptCause
-	parts          []MessagePart
-	toolCalls      []ToolCall
-	attachments    []valueobject.Attachment
-	references     []valueobject.Reference
-	annotations    []valueobject.Annotation
-	// recording is the browser recording the owner attached — the ref
-	// holds id/status/summary, replayed to a model as a context note.
-	recording       *valueobject.RecordingRef
+	interruptCause  enum.InterruptCause
+	parts           []MessagePart
+	toolCalls       []ToolCall
+	attachments     []valueobject.Attachment
+	references      []valueobject.Reference
+	annotations     []valueobject.Annotation
 	optionalContent map[string]string
 	createdAt       time.Time
 	// sentFiles and receipt record the reply's trip to a chat: the files
@@ -65,6 +65,13 @@ type Message struct {
 	// author is the runtime that wrote an assistant reply; unset = not
 	// recorded.
 	author valueobject.Author
+	// turnStats is what the completed turn measured, kept on the reply
+	// that closed it; zero = not recorded.
+	turnStats valueobject.TurnStats
+	// origin is where a user line's words came from — web, channel,
+	// automation, conversation, board, or event. "" = unknown, and an
+	// unknown origin is never counted as the owner's own chat.
+	origin enum.TurnOriginKind
 }
 
 // MessagePart records the provider-independent order of assistant text,
@@ -175,6 +182,50 @@ func NewElicitationPart(e valueobject.Elicitation, a valueobject.ElicitationAnsw
 	return MessagePart{Kind: MessagePartElicitation, Text: string(raw)}
 }
 
+// NewApprovalPart records a permission question and its answer — optionID
+// is the chosen option, "" when the request was withdrawn unanswered — as
+// one assistant-message part. The JSON shape is the transcript contract:
+// {id, callId, title, action, input, options, optionId} with the input
+// bounded at 2000 bytes.
+func NewApprovalPart(req valueobject.ApprovalRequest, optionID string) MessagePart {
+	type option struct {
+		ID     string `json:"id"`
+		Name   string `json:"name"`
+		Choice string `json:"choice"`
+	}
+	opts := []option{}
+	for _, o := range req.Options() {
+		opts = append(opts, option{ID: o.ID, Name: o.Name, Choice: o.Choice.String()})
+	}
+	input := req.Input()
+	if len(input) > 2000 {
+		input = strings.ToValidUTF8(input[:2000], "") + "…"
+	}
+	raw, _ := json.Marshal(map[string]any{"id": req.ID(), "callId": req.CallID(), "title": req.Title(), "action": req.Action().String(),
+		"input": input, "options": opts, "optionId": optionID})
+	return MessagePart{Kind: MessagePartApproval, Text: string(raw)}
+}
+
+// NewPlanPart records an agent's current plan: Text holds its JSON entries.
+func NewPlanPart(entries string) MessagePart {
+	return MessagePart{Kind: MessagePartPlan, Text: entries}
+}
+
+// NewSteerPart records input folded into a running turn at the point the
+// turn took it: the text and uploads it carried, its rendered reference
+// and annotation context (replayed to a model, never shown as text), and
+// the stored user line's message id as the join key — "" when the fold
+// has no stored line.
+func NewSteerPart(input valueobject.UserInput, steerRecordID string) MessagePart {
+	return MessagePart{
+		Kind:             MessagePartSteer,
+		Text:             input.Text,
+		SteerAttachments: input.Attachments,
+		SteerContext:     strings.TrimSpace(valueobject.ReferenceNote(input.References) + "\n\n" + valueobject.AnnotationNote(input.Annotations)),
+		SteerInput:       steerRecordID,
+	}
+}
+
 // Media reads the file a media part records; ok is false for any other
 // part or a record that no longer reads.
 func (p MessagePart) Media() (valueobject.Attachment, bool) {
@@ -226,7 +277,6 @@ func NewUserMessage(in valueobject.UserInput) (Message, error) {
 		m.AddAttachment(a)
 	}
 	m.SetAnnotations(in.Annotations)
-	m.SetRecording(in.Recording)
 	if in.Handoff != nil {
 		m.SetHandoff(*in.Handoff)
 	}
@@ -236,6 +286,7 @@ func NewUserMessage(in valueobject.UserInput) (Message, error) {
 	// The request/acceptance id rides into the stored line, "" when the
 	// transport issued none. It is provenance, not a join key.
 	m.SetInputID(in.InputID)
+	m.SetOrigin(in.Origin)
 	return m, nil
 }
 
@@ -297,17 +348,15 @@ func (m *Message) SetAnnotations(anns []valueobject.Annotation) { m.annotations 
 
 func (m Message) Annotations() []valueobject.Annotation { return m.annotations }
 
-// SetRecording records the browser recording the owner attached to this
-// message; a ref the message replays as context.
-func (m *Message) SetRecording(ref *valueobject.RecordingRef) { m.recording = ref }
-
-func (m Message) Recording() *valueobject.RecordingRef { return m.recording }
-
-func (m Message) UserType() enum.LLMUserType      { return m.userType }
-func (m Message) Relay() valueobject.Relay        { return m.relay }
-func (m Message) Event() valueobject.SystemEvent  { return m.event }
-func (m Message) Handoff() valueobject.Handoff    { return m.handoff }
+func (m Message) UserType() enum.LLMUserType     { return m.userType }
+func (m Message) Relay() valueobject.Relay       { return m.relay }
+func (m Message) Event() valueobject.SystemEvent { return m.event }
+func (m Message) Handoff() valueobject.Handoff   { return m.handoff }
+func (m Message) CheckpointAnchor() valueobject.CheckpointAnchor {
+	return m.checkpointAnchor
+}
 func (m Message) Chat() valueobject.ChatSource    { return m.chat }
+func (m Message) Origin() enum.TurnOriginKind     { return m.origin }
 func (m Message) FinishReason() enum.FinishReason { return m.finishReason }
 
 // BindingFallback is the durable routing provenance of a system notice, false
@@ -460,10 +509,45 @@ func (m *Message) SetHandoff(h valueobject.Handoff) {
 	m.handoff = h
 }
 
+// SetCheckpointAnchor records what this checkpoint carries forward by code —
+// the requests the room was given and the last open plan, copied fold after
+// fold without passing through the model's summary.
+func (m *Message) SetCheckpointAnchor(a valueobject.CheckpointAnchor) {
+	m.checkpointAnchor = a
+}
+
 // SetChat records the linked chat that delivered this line. The body is what
 // the sender typed; the head a model reads is rendered from this record.
 func (m *Message) SetChat(c valueobject.ChatSource) {
 	m.chat = c
+}
+
+// SetOrigin records where this line's words came from. It is set at birth
+// from the input and survives an edit; a stored record without one loads
+// as "" — unknown, never the owner's own chat.
+func (m *Message) SetOrigin(k enum.TurnOriginKind) {
+	m.origin = k
+}
+
+// OwnerChat reports whether this line is the owner's own chat — the words
+// memory reads as "the owner speaking". It is an allow-list: a user-role
+// owner-input line counts only when its origin says the words came from
+// the owner's web UI (with no chat source) or from a channel chat the
+// owner sent privately (not a group). Every other origin — automation,
+// conversation, board, event, a channel group or contact, or an unknown
+// "" — is not counted, and a new origin is not counted unless someone
+// adds it here.
+func (m Message) OwnerChat() bool {
+	if m.role != enum.RoleUser || !m.userType.OwnerInput() {
+		return false
+	}
+	switch m.origin {
+	case enum.TurnOriginWeb:
+		return !m.chat.Set()
+	case enum.TurnOriginChannel:
+		return m.chat.OwnerPrivate()
+	}
+	return false
 }
 
 // SetBindingFallback records why this system line exists: the configured role
@@ -532,6 +616,13 @@ func (m *Message) SetAuthor(a valueobject.Author) { m.author = a }
 
 // Author is who wrote this reply, zero when not recorded.
 func (m Message) Author() valueobject.Author { return m.author }
+
+// SetTurnStats records what the turn that closed with this reply
+// measured. Repository hydration and the turn's own stamp only.
+func (m *Message) SetTurnStats(s valueobject.TurnStats) { m.turnStats = s }
+
+// TurnStats is the completed turn's measurement; zero when not recorded.
+func (m Message) TurnStats() valueobject.TurnStats { return m.turnStats }
 
 // InputID is the submitting request's or acceptance id, "" when the
 // message carries none.
@@ -695,10 +786,10 @@ func (m *Message) SetStoredToolOutput(id, output, latency string) error {
 // folded into text for a model that did not run it.
 const delegatedReplayOutput = 2000
 
-// SelectionNote spells out the owner's selections, live-page marks, and
-// recording attached to this message; "" when there are none.
+// SelectionNote spells out the owner's selections and live-page marks;
+// "" when there are none.
 func (m Message) SelectionNote() string {
-	return strings.TrimSpace(valueobject.ReferenceNote(m.references) + "\n\n" + valueobject.AnnotationNote(m.annotations) + "\n\n" + valueobject.RecordingNote(m.recording))
+	return strings.TrimSpace(valueobject.ReferenceNote(m.references) + "\n\n" + valueobject.AnnotationNote(m.annotations))
 }
 
 // AsModelReplay returns the message as a model runtime should replay it:

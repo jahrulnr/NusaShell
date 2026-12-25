@@ -1,8 +1,9 @@
-// FolderBrowser names its scroll owner. Panel mode keeps the listing in a
-// fixed h-72 region that scrolls itself — identical across entry counts and
-// states — with the header and footer outside it, and its path row is an
-// input: Enter or blur navigates, Escape restores, a failed path keeps the
-// typed text. List mode caps the list, and keeps the read-only path row.
+// FolderBrowser names its scroll owner. Panel mode lets the listing fill the
+// space between the header and footer — it grows and scrolls itself, so the
+// footer sits at the panel's bottom — identical across entry counts and
+// states. Both modes give the path row as an input: Enter or blur navigates,
+// Escape restores, a failed path keeps the typed text. List mode only caps
+// the list's height.
 import { calls, mockApi, sleep } from './env.mjs';
 import { installDOM, doc, Ev } from './dom.mjs';
 installDOM();
@@ -35,12 +36,13 @@ const host = () => {
 };
 // scrollers answers every element under node (node included) that scrolls.
 const scrollers = (node) => [node, ...node.querySelectorAll('*')].filter((n) => /(^| )overflow-(y-)?auto( |$)/.test(n.className || ''));
-// region is the fixed-height listing region panel mode renders.
-const region = (node) => [...node.querySelectorAll('*')].find((n) => /\bh-72\b/.test(n.className || ''));
+// region is the fill listing region panel mode renders: it grows between
+// the header and footer and is the panel's own scroll owner.
+const region = (node) => [...node.querySelectorAll('*')].find((n) => /\bflex-1\b/.test(n.className || '') && /\bmin-h-0\b/.test(n.className || '') && /\boverflow-y-auto\b/.test(n.className || ''));
 const browser = (scroll, props = {}) => html`<${FolderBrowser} scroll=${scroll} title="Test" start=${props.start || ''}
   onPick=${props.onPick || (() => {})} onCancel=${() => {}} />`;
 const inPopover = (scroll, props) => html`<${ui.Popover} open=${true} placement="top-start" label="Working directory">${browser(scroll, props)}</${ui.Popover}>`;
-const inBody = (scroll) => html`<div class="px-5">${browser(scroll)}</div>`;
+const inBody = (scroll, props) => html`<div class="px-5">${browser(scroll, props)}</div>`;
 const setInput = (el, value) => { el.value = value; el.dispatchEvent(new Ev('input', { bubbles: true })); };
 const key = (k) => Object.assign(new Ev('keydown', { bubbles: true }), { key: k });
 // pathInput finds the panel-mode path field; the shim's selector parser
@@ -49,8 +51,9 @@ const pathInput = (node) => [...node.querySelectorAll('input')].find((i) => i.ge
 // shown answers the input's text: before any typing the shim carries it as
 // the value attribute; once a test sets .value the property takes over.
 const shown = (el) => el.value !== undefined ? el.value : el.getAttribute('value');
+const isDisabled = (el) => el.disabled === true || el.hasAttribute('disabled');
 
-test('panel mode: the listing is a fixed h-72 region that scrolls itself, with header and footer outside it', async () => {
+test('panel mode: the listing fills the panel between the header and footer and scrolls itself', async () => {
   serveFolders();
   const h = host();
   render(inPopover('panel'), h);
@@ -58,8 +61,12 @@ test('panel mode: the listing is a fixed h-72 region that scrolls itself, with h
   const dialog = doc.querySelector('[role="dialog"]');
   assert.ok(dialog, 'the panel is open');
   const reg = region(dialog);
-  assert.ok(reg, 'the h-72 listing region exists');
+  assert.ok(reg, 'the fill listing region exists');
+  assert.match(reg.className, /\bflex-1\b/, 'the region grows');
+  assert.match(reg.className, /\bmin-h-0\b/, 'the region can shrink');
+  assert.doesNotMatch(reg.className, /\bh-72\b/, 'the region has no fixed height');
   assert.match(reg.className, /overflow-y-auto/, 'the region scrolls itself');
+  assert.match(reg.parentElement.className, /\bflex-1\b/, 'the browser root grows too');
   const input = pathInput(dialog);
   const cancel = [...dialog.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Cancel');
   const use = [...dialog.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Use this folder');
@@ -75,7 +82,8 @@ test('list mode: the list is the only scroll owner, and it is the capped one', a
   await sleep(20);
   const owners = scrollers(h);
   assert.equal(owners.length, 1);
-  assert.match(owners[0].className, /max-h-/, 'the owner is the list under its height cap');
+  assert.match(owners[0].className, /max-h-\[min\(18rem,34dvh\)\]/, 'the owner is the list under its height cap');
+  assert.doesNotMatch(owners[0].className, /\bh-72\b/, 'list mode keeps no fixed height');
   render(null, h);
 });
 
@@ -83,9 +91,9 @@ test('a browser with no scroll mode does not render: the caller names the owner'
   assert.throws(() => render(html`<${FolderBrowser} title="Test" />`, host()), /scroll must be "panel" or "list"/);
 });
 
-// The listing region's height never depends on what it holds: the same
-// h-72 class in every state the contract names.
-test('panel mode: the h-72 region is identical across 0, 3, and 40 entries and in loading and error states', async () => {
+// The listing region's classes never depend on what it holds: the same
+// fill-and-scroll classes in every state the contract names.
+test('panel mode: the fill region is identical across 0, 3, and 40 entries and in loading and error states', async () => {
   const counts = {
     '/empty': [],
     '/three': ['a', 'b', 'c'],
@@ -112,7 +120,9 @@ test('panel mode: the h-72 region is identical across 0, 3, and 40 entries and i
   for (const start of ['/empty', '/three', '/forty', '/missing']) {
     routes();
     const cls = await clsAt(start);
-    assert.match(cls, /\bh-72\b/, `${start} keeps the fixed height`);
+    assert.match(cls, /\bflex-1\b/, `${start} keeps its grow`);
+    assert.match(cls, /\bmin-h-0\b/, `${start} keeps its shrink`);
+    assert.doesNotMatch(cls, /\bh-72\b/, `${start} has no fixed height`);
     assert.match(cls, /overflow-y-auto/, `${start} keeps its own scroller`);
   }
   // Loading: a slow answer still renders the same region.
@@ -121,7 +131,9 @@ test('panel mode: the h-72 region is identical across 0, 3, and 40 entries and i
   render(inPopover('panel', { start: '/three' }), h);
   await sleep(10);
   const cls = region(doc)?.className || '';
-  assert.match(cls, /\bh-72\b/, 'loading keeps the fixed height');
+  assert.match(cls, /\bflex-1\b/, 'loading keeps its grow');
+  assert.match(cls, /\bmin-h-0\b/, 'loading keeps its shrink');
+  assert.doesNotMatch(cls, /\bh-72\b/, 'loading has no fixed height');
   assert.match(cls, /overflow-y-auto/, 'loading keeps its own scroller');
   render(null, h);
 });
@@ -211,12 +223,88 @@ test('panel mode: blur navigates a changed path, and "Use this folder" picks a t
   render(null, h);
 });
 
-test('list mode: the path row stays read-only', async () => {
-  serveFolders();
+test('list mode: the path row is the same input — it shows the path, Enter browses, Escape restores', async () => {
+  mockApi({
+    'GET /api/fs/browse': (call) => {
+      const p = new URL(call.url, 'http://localhost').searchParams.get('path') || '/start';
+      return [200, { path: p, parent: '/', roots: [], truncated: false, entries: [] }];
+    },
+  });
   const h = host();
-  render(inBody('list'), h);
+  render(inBody('list', { start: '' }), h);
   await sleep(20);
-  assert.ok(!pathInput(h), 'no path input in list mode');
-  assert.ok(h.textContent.includes('/a'), 'the path still shows as text');
+  // The path is an input value, not a span label.
+  const input = () => pathInput(h);
+  assert.ok(input(), 'list mode renders the path input');
+  assert.equal(shown(input()), '/start', 'the input shows the current path');
+  assert.ok(![...h.querySelectorAll('span')].some((s) => s.getAttribute('title') === '/start'), 'no span carries the path');
+  // Enter browses the typed path.
+  setInput(input(), '/typed');
+  await sleep(30);
+  input().dispatchEvent(key('Enter'));
+  await sleep(60);
+  assert.equal(shown(input()), '/typed', 'Enter browsed the typed path');
+  // Escape restores the current path.
+  setInput(input(), '/discarded');
+  await sleep(30);
+  input().dispatchEvent(key('Escape'));
+  await sleep(30);
+  assert.equal(shown(input()), '/typed', 'Escape restored the current path');
+  render(null, h);
+});
+
+test('list mode: "Use this folder" picks a typed path after browsing it', async () => {
+  mockApi({
+    'GET /api/fs/browse': (call) => {
+      const p = new URL(call.url, 'http://localhost').searchParams.get('path') || '/start';
+      return [200, { path: p, parent: '/', roots: [], truncated: false, entries: [] }];
+    },
+  });
+  const picked = [];
+  const h = host();
+  render(inBody('list', { start: '', onPick: (p) => picked.push(p) }), h);
+  await sleep(20);
+  const input = () => pathInput(h);
+  setInput(input(), '/picked');
+  await sleep(30);
+  [...h.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Use this folder').click();
+  await sleep(60);
+  assert.deepEqual(picked, ['/picked'], 'the typed path was browsed, then picked');
+  render(null, h);
+});
+
+// At a Windows drive root with other drives beside it, Up opens the drive
+// list — drives are folder rows, the field empties for typing, and the
+// pick button waits for a real folder (#351). No drive buttons live in
+// the header.
+test('panel mode: Up at a drive root lists the drives and the pick button waits', async () => {
+  const winRoots = [{ name: 'C:', path: 'C:\\' }, { name: 'D:', path: 'D:\\' }];
+  mockApi({
+    'GET /api/fs/browse': (call) => {
+      const p = new URL(call.url, 'http://localhost').searchParams.get('path') || 'C:\\';
+      if (p === 'C:\\' || p === 'D:\\') return [200, { path: p, parent: '', roots: winRoots, truncated: false, entries: [] }];
+      return [200, { path: p, parent: '/', roots: [], truncated: false, entries: [] }];
+    },
+  });
+  const h = host();
+  render(inPopover('panel', { start: 'C:\\' }), h);
+  await sleep(30);
+  const dialog = () => doc.querySelector('[role="dialog"]');
+  const up = () => [...dialog().querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Parent folder');
+  const pick = () => [...dialog().querySelectorAll('button')].find((b) => b.textContent.trim() === 'Use this folder');
+  const input = () => pathInput(dialog());
+  await sleep(20);
+  assert.equal(isDisabled(up()), false, 'Up stays enabled at a drive root with drives beside it');
+  assert.equal([...dialog().querySelectorAll('button')].some((b) => ['C:', 'D:', '/'].includes(b.textContent.trim())), false, 'a drive button rendered');
+  up().click();
+  await sleep(20);
+  assert.ok([...dialog().querySelectorAll('button')].some((b) => b.textContent.trim() === 'D:'), 'the D: drive row never rendered');
+  assert.equal(input().getAttribute('placeholder'), 'Drives');
+  assert.equal(shown(input()), '', 'the path field emptied');
+  assert.equal(isDisabled(up()), true, 'Up is disabled in the drive list');
+  assert.equal(isDisabled(pick()), true, 'the pick button is disabled in the drive list');
+  [...dialog().querySelectorAll('button')].find((b) => b.textContent.trim() === 'D:').click();
+  await sleep(40);
+  assert.equal(isDisabled(pick()), false, 'the pick button re-enabled after browsing D:\\');
   render(null, h);
 });

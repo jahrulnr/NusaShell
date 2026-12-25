@@ -602,3 +602,243 @@ func TestImportDigestSeparatesFusionRows(t *testing.T) {
 		t.Fatalf("identical fusion re-import must no-op: %v", err)
 	}
 }
+
+func checkedAuto(t *testing.T, repo *Repository, ctx context.Context, at time.Time) *aggregate.Automation {
+	t.Helper()
+	a := auto(t, "Checked", at)
+	if err := a.SetCheck(aggregate.AutomationCheck{Kind: enum.WatchURL, Target: "https://example.com/feed", When: enum.WatchOnChange}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Create(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+func TestCheckRoundTrip(t *testing.T) {
+	repo, ctx := setup(t)
+	a := checkedAuto(t, repo, ctx, t0)
+	got, err := repo.Get(ctx, a.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := got.Check()
+	if c.IsZero() || c.Kind != enum.WatchURL || c.Target != "https://example.com/feed" || c.When != enum.WatchOnChange {
+		t.Fatalf("check = %+v", c)
+	}
+	// An automation without one reads back zero.
+	plain := auto(t, "Plain", t0)
+	if err := repo.Create(ctx, plain); err != nil {
+		t.Fatal(err)
+	}
+	got, err = repo.Get(ctx, plain.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Check().IsZero() {
+		t.Fatalf("plain check = %+v", got.Check())
+	}
+}
+
+func TestSkipAndCheckState(t *testing.T) {
+	repo, ctx := setup(t)
+	a := checkedAuto(t, repo, ctx, t0)
+	key := a.Check().Key()
+	at := t0.Add(time.Minute)
+
+	// The first look is new; nothing stored yet.
+	st, err := repo.CheckState(ctx, a.ID(), key)
+	if err != nil || st.Status != enum.AutomationCheckNew {
+		t.Fatalf("state = %+v, %v", st, err)
+	}
+
+	// Skip spends the firing like a claim but opens no run.
+	a.Claim(at)
+	ok, err := repo.Skip(ctx, a)
+	if err != nil || !ok {
+		t.Fatalf("skip = %v, %v", ok, err)
+	}
+	if n := len(mustRuns(t, repo, ctx, a.ID())); n != 0 {
+		t.Fatalf("skip opened %d runs", n)
+	}
+	if err := repo.SaveCheck(ctx, a.ID(), key, enum.AutomationCheckIdle, "", at); err != nil {
+		t.Fatal(err)
+	}
+	st, err = repo.CheckState(ctx, a.ID(), key)
+	if err != nil || st.Status != enum.AutomationCheckIdle || st.CheckedAt.IsZero() {
+		t.Fatalf("state = %+v, %v", st, err)
+	}
+
+	// A run going refuses the skip; the firing stays due.
+	r := run(t, a.ID(), at)
+	if ok, err := repo.StartRun(ctx, r, 1); err != nil || !ok {
+		t.Fatalf("start run = %v, %v", ok, err)
+	}
+	a2, err := repo.Get(ctx, a.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a2.Claim(at)
+	if ok, err := repo.Skip(ctx, a2); err != nil || ok {
+		t.Fatalf("skip while running = %v, %v", ok, err)
+	}
+	r.Finish(enum.RunCompleted, "", at.Add(time.Second))
+	if err := repo.SaveRun(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	// A changed version refuses it too: hold one read back while another
+	// write bumps the stored version.
+	stale, _ := repo.Get(ctx, a.ID())
+	stale.Claim(at)
+	fresh, _ := repo.Get(ctx, a.ID())
+	fresh.Claim(at)
+	if err := repo.Update(ctx, fresh, fresh.UpdatedAt()); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := repo.Skip(ctx, stale); err != nil {
+		t.Fatal(err)
+	} else if ok {
+		t.Fatal("skip on a stale version must refuse")
+	}
+	cur, _ := repo.Get(ctx, a.ID())
+	cur.Claim(at)
+	if ok, err := repo.Skip(ctx, cur); err != nil {
+		t.Fatal(err)
+	} else if !ok {
+		t.Fatal("fresh skip refused")
+	}
+
+	// SaveCheck keeps the baseline for the same key, drops it for another.
+	if err := repo.KeepCheckBaseline(ctx, a.ID(), key, "digest-one"); err != nil {
+		t.Fatal(err)
+	}
+	st, _ = repo.CheckState(ctx, a.ID(), key)
+	if st.Baseline != "digest-one" {
+		t.Fatalf("baseline = %q", st.Baseline)
+	}
+	if err := repo.SaveCheck(ctx, a.ID(), key, enum.AutomationCheckStarted, "", at.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	st, _ = repo.CheckState(ctx, a.ID(), key)
+	if st.Baseline != "digest-one" {
+		t.Fatalf("same key lost baseline: %+v", st)
+	}
+	other := "another-definition-key"
+	if err := repo.SaveCheck(ctx, a.ID(), other, enum.AutomationCheckIdle, "", at.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	st, _ = repo.CheckState(ctx, a.ID(), key)
+	if st.Status != enum.AutomationCheckNew || st.Baseline != "" {
+		t.Fatalf("old key state = %+v", st)
+	}
+	st, _ = repo.CheckState(ctx, a.ID(), other)
+	if st.Status != enum.AutomationCheckIdle || st.Baseline != "" {
+		t.Fatalf("new key state = %+v", st)
+	}
+
+	// KeepCheckBaseline writes only while the state belongs to the key.
+	if err := repo.KeepCheckBaseline(ctx, a.ID(), key, "late-digest"); err != nil {
+		t.Fatal(err)
+	}
+	st, _ = repo.CheckState(ctx, a.ID(), other)
+	if st.Baseline != "" {
+		t.Fatalf("outdated key wrote baseline: %+v", st)
+	}
+
+	// None of the state writes touch the automation row.
+	row, err := repo.Get(ctx, a.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.UpdatedAt() != cur.UpdatedAt() {
+		t.Fatalf("updated_at moved: %v vs %v", row.UpdatedAt(), cur.UpdatedAt())
+	}
+}
+
+func mustRuns(t *testing.T, repo *Repository, ctx context.Context, id string) []entity.AutomationRun {
+	t.Helper()
+	runs, err := repo.Runs(ctx, id, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return runs
+}
+
+func TestCheckStateDeleteCascade(t *testing.T) {
+	repo, ctx := setup(t)
+	a := checkedAuto(t, repo, ctx, t0)
+	key := a.Check().Key()
+	if err := repo.SaveCheck(ctx, a.ID(), key, enum.AutomationCheckBroken, "dns", t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Delete(ctx, a.ID()); err != nil {
+		t.Fatal(err)
+	}
+	st, err := repo.CheckState(ctx, a.ID(), key)
+	if err != nil || st.Status != enum.AutomationCheckNew {
+		t.Fatalf("state after delete = %+v, %v", st, err)
+	}
+}
+
+func TestMergeKeepsCheckState(t *testing.T) {
+	repo, ctx := setup(t)
+	a := checkedAuto(t, repo, ctx, t0)
+	key := a.Check().Key()
+	if err := repo.SaveCheck(ctx, a.ID(), key, enum.AutomationCheckIdle, "", t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.KeepCheckBaseline(ctx, a.ID(), key, "base"); err != nil {
+		t.Fatal(err)
+	}
+	// Merge the same definition: the state row survives untouched.
+	if err := repo.Merge(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	st, err := repo.CheckState(ctx, a.ID(), key)
+	if err != nil || st.Status != enum.AutomationCheckIdle || st.Baseline != "base" {
+		t.Fatalf("state after merge = %+v, %v", st, err)
+	}
+	got, _ := repo.Get(ctx, a.ID())
+	if got.Check().Key() != key {
+		t.Fatal("merge lost the check definition")
+	}
+}
+
+// A row without a check digests exactly as it did before checks existed:
+// the four check fields join the digest only when a check is set.
+func TestImportDigestUnchangedWithoutCheck(t *testing.T) {
+	a, err := aggregate.NewAutomation("au_fixed", "Pair", "prompt", t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetRuntime("", "prov", "model", ""); err != nil {
+		t.Fatal(err)
+	}
+	s, err := valueobject.NewCronSchedule("* * * * *", "UTC")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetSchedule(s, t0); err != nil {
+		t.Fatal(err)
+	}
+	// sha256 of the pre-check field list for this row — the value the
+	// importer compared against before #393.
+	const want = "27346d2a04d2e0e3ea25efe3c0de6a40f3633e95a64d406c5129a5cfb9558869"
+	if got := automationDigest(a); got != want {
+		t.Fatalf("digest = %s, want %s", got, want)
+	}
+	// Setting a check changes it, and clearing restores it.
+	if err := a.SetCheck(aggregate.AutomationCheck{Kind: enum.WatchURL, Target: "https://x.example", When: enum.WatchOnChange}); err != nil {
+		t.Fatal(err)
+	}
+	checked := automationDigest(a)
+	if checked == want {
+		t.Fatal("a checked row kept the unchecked digest")
+	}
+	if err := a.SetCheck(aggregate.AutomationCheck{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := automationDigest(a); got != want {
+		t.Fatalf("cleared check digest = %s, want %s", got, want)
+	}
+}

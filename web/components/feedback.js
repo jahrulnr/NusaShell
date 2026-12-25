@@ -12,9 +12,8 @@ import { toast } from '../lib/store.js';
 // FeedbackButtons is the rating pair on an assistant reply's footer, after
 // Copy. The rating itself is the stored message's feedback field — the
 // server's word, handed down as a prop — so a thumb press saves the verdict
-// at once (a Skip still leaves a rating) and the popup then asks why. The
-// active thumb stays visible without hover; the rest appear on hover or
-// focus like the Copy button does.
+// at once (a Skip still leaves a rating) and the popup then asks why. Both
+// thumbs stay visible, rated or not.
 export function FeedbackButtons({ room, messageId, feedback }) {
   const [open, setOpen] = useState(false);
   const [verdict, setVerdict] = useState('like');
@@ -57,16 +56,12 @@ export function FeedbackButtons({ room, messageId, feedback }) {
   const send = () => { void save(true); };
   const skip = () => { void save(false); };
 
-  // The pair hides as one until the row is hovered or anything inside is
-  // focused — the user footer's idiom. Once a verdict is stored the active
-  // thumb stays out; only the inactive one waits for the hover, and a coarse
-  // pointer has no hover, so there it stays out too.
-  const wrapCls = cx('relative inline-flex items-center gap-0.5 transition-opacity',
-    rated || open ? '' : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100 [@media(pointer:coarse)]:opacity-100');
+  // The pair is always visible — the reply footer reveals nothing on
+  // hover. The rated thumb keeps the accent; the other stays faint.
+  const wrapCls = 'relative inline-flex shrink-0 items-center gap-0.5';
   const thumbCls = (v) => cx(
     'inline-flex items-center justify-center size-7 rounded-md transition-colors',
     rated === v ? 'text-accent hover:bg-hover' : 'text-faint hover:text-fg hover:bg-hover',
-    rated && rated !== v && !open ? 'opacity-0 group-hover:opacity-100 focus-within:opacity-100 [@media(pointer:coarse)]:opacity-100' : '',
   );
 
   return html`<div class=${wrapCls}>

@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
-	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	"github.com/jahrulnr/nusashell/infrastructure/prompt"
 )
@@ -35,10 +34,13 @@ func (a *App) ForgetTopic(ctx context.Context, id string) (bool, error) {
 }
 
 // passOwnerLine is one owner message inside the pass window, stamped and
-// already clipped and scrubbed the way the model sees it.
+// already clipped and scrubbed the way the model sees it, with the thread
+// it was written in — the learn step reads its project from there.
 type passOwnerLine struct {
-	at   time.Time
-	text string
+	at     time.Time
+	id     string
+	convID string
+	text   string
 }
 
 // ownerWindowLines reads the pass's owner-message window — the same one
@@ -71,7 +73,19 @@ func (a *App) ownerWindowLines(ctx context.Context, now time.Time, lastOK time.T
 		if err != nil {
 			return nil, nil, "", err
 		}
-		if info.MemoryOff {
+		if info.MemoryOff || info.Sandboxed {
+			continue
+		}
+		// A room in a local-models-only project stays out of the pass:
+		// its lines would reach the global short memory and learned
+		// profile every thread reads (ADR-0021 point 5). A sandboxed
+		// room's lines stay out for the same reason (#395): they are not
+		// the owner's.
+		local, err := a.roomLocalOnly(ctx, info)
+		if err != nil {
+			return nil, nil, "", err
+		}
+		if local {
 			continue
 		}
 		if convID == "" {
@@ -82,7 +96,7 @@ func (a *App) ownerWindowLines(ctx context.Context, now time.Time, lastOK time.T
 			return nil, nil, "", err
 		}
 		for _, m := range msgs {
-			if m.Role() != enum.RoleUser || !m.UserType().OwnerInput() {
+			if !m.OwnerChat() {
 				continue
 			}
 			at := m.CreatedAt()
@@ -94,7 +108,7 @@ func (a *App) ownerWindowLines(ctx context.Context, now time.Time, lastOK time.T
 				continue
 			}
 			owners[m.ID()] = text
-			lines = append(lines, passOwnerLine{at: at, text: "[owner #" + m.ID() + "] " + text})
+			lines = append(lines, passOwnerLine{at: at, id: m.ID(), convID: id, text: text})
 		}
 	}
 	// Over the budget the newest owner lines stay, as consolidation keeps.
@@ -163,7 +177,7 @@ func (a *App) shortStep(ctx context.Context, now time.Time, lastOK time.Time, ge
 	}
 	in.WriteString("</topics>\n\n<owner_messages>\n")
 	for _, l := range kept {
-		in.WriteString(l.text + "\n")
+		in.WriteString("[owner #" + l.id + "] " + l.text + "\n")
 	}
 	in.WriteString("</owner_messages>\n")
 

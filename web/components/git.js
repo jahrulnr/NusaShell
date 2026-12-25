@@ -4,12 +4,14 @@
 // answers and never guesses a state. A path is only operable while the reading
 // holds it, so a move the pane did not see is refused by the server, not by a
 // rule copied here.
-import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
+import { html, useEffect, useLayoutEffect, useMemo, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { api, errorText } from '../lib/api.js';
-import { askConfirm, toast, emit } from '../lib/store.js';
+import { askConfirm, emit } from '../lib/store.js';
 import { changeBadge, changeDeleted, changeName, changeTone, commitBlock, repoChoices, splitChanges, useGitRepos } from '../lib/git.js';
-import { generateKey, pendingGenerate, startGenerate, subscribeGenerate, takeSettled } from '../lib/git-generate.js';
+import { generateKey, pendingGenerate, startGenerate, subscribeGenerate, takeSettled } from '../lib/generate.js';
 import { diffSides } from '../lib/gitdiff.js';
+import { useAutoGrow } from '../lib/autogrow.js';
+import { useWide } from '../lib/breakpoint.js';
 import { Icon } from './icons.js';
 import { cx, Button, IconButton, Spinner, ErrorBlock, Dialog, Popover } from './ui.js';
 import { RootPicker } from './pickers.js';
@@ -23,14 +25,10 @@ import { ReferenceSource, ReferenceMenuItem } from './reference-source.js';
 // build's Tailwind emits no pointer-* variant.
 const revealCls = 'git-row-actions';
 
-const baseName = (path) => String(path || '').replace(/\/+$/, '').split('/').pop() || path;
+// boxCls is the commit message's editor; its measure mirror shares the box and type.
+const boxCls = 'block w-full resize-none bg-transparent border-0 outline-none px-2.5 pt-1.5 pb-1.5 text-[13px] placeholder:text-faint disabled:opacity-60';
 
-// lastLine is the line of git's own output worth a toast: the verdict git
-// writes last ("Already up to date.", "To /path", "Everything up-to-date").
-function lastLine(output) {
-  const lines = String(output || '').trim().split('\n').map((l) => l.trim()).filter(Boolean);
-  return lines.length ? lines[lines.length - 1] : '';
-}
+const baseName = (path) => String(path || '').replace(/\/+$/, '').split('/').pop() || path;
 
 // TransferButton is Pull or Push: a plain icon button, or — when the reading
 // says the branch is behind or ahead — the same button with the count inside
@@ -70,13 +68,14 @@ export function GitPane({ place, room: r, roots }) {
   const [note, setNote] = useState(null);
   const [diff, setDiff] = useState(null);
   const box = useRef(null);
+  const mirror = useRef(null);
   const noteBox = useRef(null);
   const gen = useRef(0);
   const keyRef = useRef('');
   const genKeyRef = useRef('');
   const rootEl = useRef(null);
   // genTick re-renders the pane when a generate settles so pendingGenerate
-  // is read again — the request itself lives in lib/git-generate.js and
+  // is read again — the request itself lives in lib/generate.js and
   // does not need this pane to still be mounted.
   const [, setGenTick] = useState(0);
   // touched marks fields the owner already changed, so the kept view's git
@@ -101,16 +100,6 @@ export function GitPane({ place, room: r, roots }) {
   useEffect(() => {
     if (noteBox.current) noteBox.current.scrollTop = noteBox.current.scrollHeight;
   }, [note]);
-
-  // grow keeps the message box as tall as its text, up to six lines: a
-  // generated message usually carries a body, and clipping it would hide the
-  // very thing the owner is asked to review.
-  const grow = () => {
-    const el = box.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = Math.min(el.scrollHeight || 0, 132) + 'px';
-  };
 
   // The default repository is the place's primary folder when git serves it,
   // else the first one that is served — the server lists roots primary first.
@@ -162,14 +151,7 @@ export function GitPane({ place, room: r, roots }) {
     }
     // A done settle wrote the room's message draft; show it unless the
     // owner has typed since — typing marks touched and wins.
-    if (!touched.current.message) {
-      const text = r?.panes?.git?.message || '';
-      setMessage(text);
-      if (box.current) {
-        box.current.value = text;
-        grow();
-      }
-    }
+    if (!touched.current.message) setMessage(r?.panes?.git?.message || '');
   }), []);
 
   // The kept view's git slice can land after this pane mounted: apply it
@@ -194,6 +176,11 @@ export function GitPane({ place, room: r, roots }) {
   // block is the reason Commit cannot run, for the tooltip a disabled button
   // cannot show itself; '' while the gate is open.
   const block = commitBlock(status, groups, message);
+  // The message box grows with its text, as the composer draft does: a
+  // generated message usually carries a body, and clipping it would hide the
+  // very thing the owner is asked to review. It is mounted only while the pane
+  // has a folder to write for, so that mount is its key.
+  useAutoGrow(box, mirror, message, repos.status === 'error' || !available.length ? '' : key);
 
   // apply takes the reading a mutation answered: the server already re-read
   // the repository after acting, so the pane shows that, not a local guess. A
@@ -256,29 +243,19 @@ export function GitPane({ place, room: r, roots }) {
     const res = await act('commit', '', () => api.gitCommit(place, { root: active, message }));
     if (!res) return;
     writeMessage('');
-    if (box.current) box.current.value = '';
-    grow();
-    toast('Committed ' + (res.hash || '') + (res.subject ? ' — ' + res.subject : ''));
   };
 
   const generate = () => act('generate', '', async () => {
     // The request lives in the controller, keyed by place and repository:
     // it keeps running if this pane unmounts, apply lands the text on the
     // room, and a remount reads pendingGenerate/takeSettled for the state.
-    const job = startGenerate(genKeyRef.current, () => api.gitMessage(place, { root: active }), (text) => keepGit(r, { message: text }));
+    const job = startGenerate(genKeyRef.current, async () => (await api.gitMessage(place, { root: active }))?.message || '', { apply: (text) => keepGit(r, { message: text }) });
     const text = await job.promise;
-    if (typeof text === 'string') {
-      setMessage(text);
-      if (box.current) box.current.value = text;
-      grow();
-    }
+    if (typeof text === 'string') setMessage(text);
     return null;
   });
 
-  const transfer = async (kind) => {
-    const res = await act(kind, '', () => (kind === 'pull' ? api.gitPull : api.gitPush)(place, { root: active }));
-    if (res) toast(lastLine(res.output) || 'Up to date.');
-  };
+  const transfer = (kind) => act(kind, '', () => (kind === 'pull' ? api.gitPull : api.gitPush)(place, { root: active }));
 
   if (repos.status === 'error') {
     return html`<div class="p-3"><${ErrorBlock} title="Could not check this thread's folders" message=${repos.error} onRetry=${repos.reload} /></div>`;
@@ -318,13 +295,14 @@ export function GitPane({ place, room: r, roots }) {
     </div>
 
     <div class="px-2 pt-2 pb-2 shrink-0">
-      <div class="rounded-lg border border-line bg-raised focus-within:border-accent">
-        <textarea ref=${box} rows="2" aria-label="Commit message" placeholder="Message (Ctrl+Enter to commit)" class="block w-full resize-none bg-transparent border-0 outline-none px-2.5 pt-1.5 pb-1.5 text-[13px] placeholder:text-faint disabled:opacity-60"
+      <div class="relative rounded-lg border border-line bg-raised focus-within:border-accent">
+        <textarea ref=${box} rows="2" aria-label="Commit message" placeholder="Message (Ctrl+Enter to commit)" class=${boxCls}
           value=${message} disabled=${generating}
-          onInput=${(e) => { writeMessage(e.target.value); grow(); }}
+          onInput=${(e) => writeMessage(e.target.value)}
           onKeyDown=${(e) => {
             if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) { e.preventDefault(); commit(); }
           }}></textarea>
+        <textarea ref=${mirror} rows="2" aria-hidden="true" tabIndex=${-1} readOnly class=${cx(boxCls, 'absolute left-0 top-0 invisible pointer-events-none overflow-hidden')}></textarea>
         <div class="flex justify-end px-1.5 pb-1.5">
           <span class="inline-flex" title=${genTip}>
             <button type="button" aria-label=${genLabel} onClick=${generate} disabled=${busy || !groups.staged.length}
@@ -443,14 +421,14 @@ function baseline(target) {
 
 function DiffDialog({ place, root, target, onClose }) {
   const [got, setGot] = useState({ status: 'idle', key: '', data: null, error: null });
+  const [wrap, setWrap] = useState(false);
+  const wide = useWide();
   const path = target?.change?.path || '';
   const key = target ? JSON.stringify([root, path, target.staged]) : '';
   const gen = useRef(0);
-  const echoed = useRef({ el: null, top: 0, left: 0 });
   const load = async () => {
     if (!target) return;
     const n = ++gen.current;
-    echoed.current = { el: null, top: 0, left: 0 };
     setGot({ status: 'loading', key, data: null, error: null });
     try {
       const data = await api.gitDiff(place, root, path, target.staged);
@@ -462,33 +440,31 @@ function DiffDialog({ place, root, target, onClose }) {
   useEffect(() => { if (target) load(); }, [key]);
   useEffect(() => () => { gen.current++; }, []);
   const view = got.key === key ? got : { status: target ? 'loading' : 'idle', key, data: null, error: null };
-  const sides = view.data ? diffSides(view.data.before?.text || '', view.data.after?.text || '') : null;
-  const beforeScroll = useRef(null);
-  const afterScroll = useRef(null);
-  // follow copies both axes to the other panel. The write's own scroll event
-  // comes back as an echo: it is recognised by the recorded element and its
-  // post-write position (read after assignment, so a clamp is recorded
-  // truthfully) and dropped instead of bouncing the first panel back.
-  const follow = (from, to) => {
-    const a = from.current, b = to.current;
-    if (!a || !b) return;
-    const last = echoed.current;
-    if (last.el === a && last.top === a.scrollTop && last.left === a.scrollLeft) {
-      echoed.current = { el: null, top: 0, left: 0 };
-      return;
-    }
-    b.scrollTop = a.scrollTop;
-    b.scrollLeft = a.scrollLeft;
-    echoed.current = { el: b, top: b.scrollTop, left: b.scrollLeft };
-  };
+  const d = view.data;
+  const sides = useMemo(() => (d ? diffSides(d.before?.text || '', d.after?.text || '') : null), [d]);
+  // A side the other one lacks is not drawn: a new file's Before and a deleted
+  // file's After would only say "No file" beside the text that exists.
+  const panels = d ? [
+    !(d.before?.missing && !d.after?.missing) && { title: 'Before', side: d.before, rows: sides.left, tone: 'del' },
+    !(d.after?.missing && !d.before?.missing) && { title: 'After', side: d.after, rows: sides.right, tone: 'add' },
+  ].filter(Boolean) : [];
+  const textual = panels.some(textSide);
+  // From md up the text sides share one DiffText — it lays the two out
+  // itself; below md each side is its own box.
+  const boxes = wide && panels.every(textSide) ? [panels] : panels.map((p) => [p]);
   return html`<${Dialog} open=${!!target} onClose=${onClose} size="wide" title=${path || 'Diff'}
     footer=${html`<${Button} onClick=${onClose}>Close<//>`}>
-    <p class="text-[12px] text-muted mb-3">${baseline(target)}</p>
+    <div class="flex items-center justify-between gap-3 mb-3">
+      <p class="text-[12px] text-muted">${baseline(target)}</p>
+      ${textual && html`<button type="button" aria-pressed=${wrap} aria-label="Wrap long lines" title="Wrap long lines" onClick=${() => setWrap(!wrap)}
+        class=${cx('h-6 px-2 shrink-0 rounded-md text-[11.5px] transition-colors', wrap ? 'bg-hover text-fg' : 'text-muted hover:bg-hover hover:text-fg')}>Wrap</button>`}
+    </div>
     ${view.status === 'loading' && html`<div class="flex items-center gap-2 py-6 text-muted text-[13px]" role="status"><${Spinner} size=${12} /> Loading the diff…</div>`}
     ${view.status === 'error' && html`<${ErrorBlock} title="Could not read the diff" message=${view.error} onRetry=${() => load()} />`}
-    ${view.status === 'ready' && sides && html`<div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-      <${DiffPanel} title="Before" side=${view.data.before} rows=${sides.left} tone="del" place=${place} root=${root} path=${path} staged=${target.staged} scrollRef=${beforeScroll} onScroll=${() => follow(beforeScroll, afterScroll)} />
-      <${DiffPanel} title="After" side=${view.data.after} rows=${sides.right} tone="add" place=${place} root=${root} path=${path} staged=${target.staged} scrollRef=${afterScroll} onScroll=${() => follow(afterScroll, beforeScroll)} />
+    ${view.status === 'ready' && sides && html`<div class=${cx('grid gap-3', wide && boxes.length > 1 && 'grid-cols-2')}>
+      ${boxes.map((box) => textSide(box[0])
+        ? html`<${DiffText} key=${box[0].title} columns=${box} wrap=${wrap} />`
+        : html`<${DiffPanel} key=${box[0].title} title=${box[0].title} side=${box[0].side} place=${place} root=${root} path=${path} staged=${target.staged} />`)}
     </div>`}
   <//>`;
 }
@@ -500,15 +476,148 @@ function mediaKind(type = '') {
   return type === 'application/pdf' ? 'pdf' : '';
 }
 
-function DiffPanel({ title, side, rows, tone, place, root, path, staged, scrollRef, onScroll }) {
-  const changed = tone === 'del' ? 'del' : 'add';
+// textSide is a side drawn as lines: present, and neither media nor binary.
+const textSide = (p) => !p.side?.missing && !mediaKind(p.side?.mediaType) && !p.side?.binary;
+
+// diffTint marks a changed row on its side: removed lines red, added green.
+const diffTint = { del: 'bg-bad/10', add: 'bg-ok/10' };
+
+// DiffCell is the one row-cell renderer both layouts share: the line number
+// and the line's text on one row, tinted when the row is a change on that
+// side. border draws the divider between grid columns. Its classes are the
+// plain .diff-* rules in app.css: this renders inside the measured dialog.
+function DiffCell({ column, row, border }) {
+  return html`<span class=${cx('diff-row', border && 'border-l border-line', row.kind === column.tone && diffTint[column.tone])}>
+    <span class="diff-num text-faint">${row.line || ''}</span>
+    <span class="diff-line">${row.text === '' ? ' ' : row.text}</span>
+  </span>`;
+}
+
+// firstChangeRow is the row a diff opens on: the first change with three
+// rows of context above it. A row changed when any column's kind is that
+// column's tone; no change — or a single-side file — is row 0.
+function firstChangeRow(columns) {
+  if (columns.length < 2) return 0;
+  const rows = Math.max(...columns.map((c) => c.rows.length));
+  for (let i = 0; i < rows; i++) {
+    if (columns.some((c) => c.rows[i] && c.rows[i].kind === c.tone)) return Math.max(0, i - 3);
+  }
+  return 0;
+}
+
+// DiffText draws the text sides. With Wrap — or a single side — they stay one
+// grid of rows inside one scroll box, so a wrapped line keeps its row level.
+// Without Wrap and two sides, each side gets half the width and its own
+// scroller: rows are a fixed height so row N is level on both, the two scroll
+// together, and a long line scrolls sideways inside its own side instead of
+// pushing the other off screen.
+function DiffText({ columns, wrap }) {
+  const pair = columns.length === 2 && !wrap;
+  const section = useRef(null);
+  const pre = useRef(null);
+  // opened is the rows array the scroll position was settled for; pos is the
+  // owner's last scroll place, kept across a Wrap toggle; mark is the side
+  // and values this component last wrote to the other scroller.
+  const opened = useRef(null);
+  const pos = useRef({ top: 0, left: 0 });
+  const mark = useRef({ side: -1, top: 0, left: 0 });
+  // scrollers is the pair layout's two <pre>s in column order.
+  const scrollers = () => [...(section.current?.querySelectorAll('pre') || [])];
+  // onPairScroll keeps the pair sides level both ways. The echo of a position
+  // just written is ignored: an event from the side last set that still holds
+  // the written values is the echo, not the owner scrolling — without the
+  // guard a late echo would pull the owner's side back to a stale place.
+  const onPairScroll = (j) => (e) => {
+    const el = e.currentTarget;
+    const top = el.scrollTop || 0;
+    const left = el.scrollLeft || 0;
+    pos.current = { top, left };
+    const m = mark.current;
+    if (m.side === j && top === m.top && left === m.left) return;
+    const other = scrollers()[1 - j];
+    if (!other) return;
+    other.scrollTop = top;
+    other.scrollLeft = left;
+    // A side that cannot scroll as far clamps the value; its echo must still
+    // be recognised, so the mark stores what the other side really took.
+    mark.current = { side: 1 - j, top: other.scrollTop, left: other.scrollLeft };
+  };
+  const recordScroll = (e) => {
+    pos.current = { top: e.currentTarget.scrollTop || 0, left: e.currentTarget.scrollLeft || 0 };
+  };
+  useLayoutEffect(() => {
+    const root = section.current;
+    if (!root) return;
+    const rows = columns[0].rows;
+    const targets = pair ? scrollers() : [pre.current];
+    // cell is the first column's cell element of row n in the current
+    // layout: the row itself in the pair, the row's first cell inside its
+    // contents wrapper in the grid.
+    const cell = (n) => {
+      const code = root.querySelector('pre code');
+      if (!code) return null;
+      if (pair) return code.children[n] || null;
+      const row = [...code.children].filter((c) => c.classList.contains('contents'))[n];
+      return row?.firstElementChild || null;
+    };
+    if (pair) {
+      // The rows' styles are plain CSS in app.css, because this measures
+      // before Tailwind has compiled a new class.
+      // Equal content width: each code is read at its natural width —
+      // max-content is set first so the last measure cannot feed back —
+      // then both are pinned to the wider one, so the two scroll the same.
+      const codes = [...root.querySelectorAll('pre code')];
+      let widest = 0;
+      for (const el of codes) {
+        el.style.width = 'max-content';
+        widest = Math.max(widest, el.scrollWidth || 0);
+      }
+      for (const el of codes) el.style.width = `max(100%, ${widest}px)`;
+    }
+    if (opened.current !== rows) {
+      // Once per opened diff: open on the first change with three rows of
+      // context above it. The offset is measured, not assumed — a wrapped
+      // line above the change is taller than one row.
+      opened.current = rows;
+      const row = firstChangeRow(columns);
+      const a = cell(row);
+      const b = cell(0);
+      const top = a && b ? a.offsetTop - b.offsetTop : 0;
+      pos.current = { top, left: 0 };
+      mark.current = { side: -1, top: 0, left: 0 };
+      for (const el of targets) if (el) el.scrollTop = top;
+      return;
+    }
+    // Same diff, possibly the other layout after a Wrap toggle: keep the
+    // owner's place instead of jumping back to the first change.
+    for (const el of targets) if (el) {
+      el.scrollTop = pos.current.top;
+      el.scrollLeft = pos.current.left;
+    }
+  }, [columns[0].rows, pair]);
+  return html`<section ref=${section} class="min-w-0 rounded-lg border border-line overflow-hidden">
+    ${pair
+      ? html`<div class="grid" style=${{ gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' }}>${columns.map((c, j) => html`<div key=${c.title}
+        class=${cx('min-w-0 flex flex-col', j && 'border-l border-line')}>
+        <div class="flex items-center h-7 px-2.5 bg-raised border-b border-line font-sans text-[11px] uppercase tracking-wide text-faint">${c.title}</div>
+        <pre tabindex="0" role="region" aria-label=${c.title} onScroll=${onPairScroll(j)}
+          class="diff-text font-mono pair"><code>${c.rows.map((row, i) => html`<${DiffCell} key=${i} column=${c} row=${row} />`)}</code></pre>
+      </div>`)}</div>`
+      : html`<pre ref=${pre} onScroll=${recordScroll} class=${cx('diff-text font-mono', wrap && 'wrap')}><code class=${cx('grid', !wrap && 'w-max min-w-full')}
+        style=${{ gridTemplateColumns: `repeat(${columns.length}, ${wrap ? 'minmax(0, 1fr)' : 'minmax(max-content, 1fr)'})` }}>${columns.map((c, j) => html`<span key=${'h' + j}
+        class=${cx('sticky top-0 z-10 flex items-center h-7 px-2.5 bg-raised border-b border-line font-sans text-[11px] uppercase tracking-wide text-faint', j && 'border-l')}>${c.title}</span>`)}${columns[0].rows.map((_, i) => html`<span key=${i} class="contents">${columns.map((c, j) => html`<${DiffCell} key=${j} column=${c} row=${c.rows[i]} border=${j > 0} />`)}</span>`)}</code></pre>`}
+    ${columns.some((c) => c.side.truncated) && html`<p class="px-3 py-2 text-[11px] text-faint">Showing the first 256 KiB.</p>`}
+  </section>`;
+}
+
+// DiffPanel draws a side that is not lines: a media preview, a binary note, or
+// "No file" when the revision holds no path at all.
+function DiffPanel({ title, side, place, root, path, staged }) {
   const kind = mediaKind(side?.mediaType);
   let body;
   if (side?.missing) body = html`<p class="px-3 py-6 text-[13px] text-muted italic">No file</p>`;
   else if (kind) body = html`<${DiffMediaPanel} place=${place} root=${root} path=${path} staged=${staged} side=${title.toLowerCase()} name=${baseName(path)} kind=${kind} />`;
-  else if (side?.binary) body = html`<p class="px-3 py-6 text-[13px] text-muted">Binary file — nothing to show.</p>`;
-  else body = html`<pre ref=${scrollRef} onScroll=${onScroll} class="max-h-[55vh] overflow-auto px-0 py-1 text-[12px] leading-5 font-mono"><code class="block w-max min-w-full">${rows.map((row, i) => html`<span key=${i}
-    class=${cx('flex', row.kind === changed && (tone === 'del' ? 'bg-bad/10' : 'bg-ok/10'))}><span class="w-9 shrink-0 pr-2 text-right text-faint select-none">${row.line || ''}</span><span class="whitespace-pre min-w-0">${row.text === '' ? ' ' : row.text}</span></span>`)}</code></pre>`;
+  else body = html`<p class="px-3 py-6 text-[13px] text-muted">Binary file — nothing to show.</p>`;
   return html`<section class="min-w-0 rounded-lg border border-line overflow-hidden">
     <header class="flex items-center justify-between gap-2 px-2.5 h-7 border-b border-line bg-raised text-[11px] uppercase tracking-wide text-faint">
       <span>${title}</span>

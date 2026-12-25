@@ -107,6 +107,10 @@ func TestListRanksAndFilters(t *testing.T) {
 	if err != nil || len(hits) != 1 || hits[0].Memory.Name() != "deploy-target" {
 		t.Fatalf("scoped search: %v %v", names(hits), err)
 	}
+	hits, total, err = r.List(ctx, drepo.MemoryFilter{Scopes: []valueobject.MemoryScope{}})
+	if err != nil || len(hits) != 0 || total != 0 {
+		t.Fatalf("an explicitly empty scope list must match none, not all: %v total %d, %v", names(hits), total, err)
+	}
 	hits, _, err = r.List(ctx, drepo.MemoryFilter{Types: []enum.MemoryType{enum.MemoryTypeUser}})
 	if err != nil || len(hits) != 1 {
 		t.Fatalf("typed: %v %v", names(hits), err)
@@ -171,6 +175,12 @@ func TestEmbeddingsFollowText(t *testing.T) {
 	got, err := r.Embeddings(ctx, "e1", nil)
 	if err != nil || len(got[m.ID()]) != 3 || got[m.ID()][1] != -1 {
 		t.Fatalf("got %v, %v", got, err)
+	}
+	if got, err = r.Embeddings(ctx, "e1", []valueobject.MemoryScope{valueobject.GlobalMemoryScope()}); err != nil || len(got) != 1 {
+		t.Fatalf("scoped embeddings = %v, %v", got, err)
+	}
+	if got, err = r.Embeddings(ctx, "e1", []valueobject.MemoryScope{}); err != nil || len(got) != 0 {
+		t.Fatalf("an explicitly empty embedding scope list must match none, not all: %v, %v", got, err)
 	}
 	if got, _ := r.Embeddings(ctx, "other-model", nil); len(got) != 0 {
 		t.Fatalf("another model's vectors: %v", got)

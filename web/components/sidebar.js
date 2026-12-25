@@ -249,8 +249,12 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
       ${ts.more && html`<${Spinner} />`} Load more
     </button>`}`;
 
+  // One badge for whichever update is newer news: Core's when both wait.
+  const updateTag = s.update?.available ? `Update available · ${s.update.latest}`
+    : s.desktopUpdate?.available ? `Desktop update · ${s.desktopUpdate.latest}` : null;
+
   return html`<nav aria-label="Threads" class="flex flex-col h-full w-full bg-panel">
-    <div class=${cx('flex shrink-0 items-center gap-2 px-3', compact ? 'flex-col py-2' : 'h-12', desktop && !compact && 'md:max-lg:gap-1 md:max-lg:px-2')}>
+    <div class=${cx('flex shrink-0 items-center gap-2 px-3 window-drag', compact ? 'flex-col py-2' : 'h-12', desktop && !compact && 'md:max-lg:gap-1 md:max-lg:px-2')}>
       <${Logo} size=${22} />
       <span class=${cx('min-w-0 truncate font-semibold tracking-tight', compact && 'hidden')}>NusaShell</span>
       <span class=${cx('size-1.5 shrink-0 rounded-full', !compact && 'ml-1', desktop && !compact && 'md:max-lg:ml-0', s.conn === 'open' ? 'bg-ok' : s.conn === 'connecting' ? 'bg-warn' : 'bg-bad')}
@@ -348,10 +352,10 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
       `}
     </div>
 
-    ${s.update?.available && html`<a href="#/settings/about" aria-label=${compact ? `Update available · ${s.update.latest}` : undefined}
-      data-tip=${compact ? `Update available · ${s.update.latest}` : undefined}
+    ${updateTag && html`<a href="#/settings/about" aria-label=${compact ? updateTag : undefined}
+      data-tip=${compact ? updateTag : undefined}
       class=${cx('flex items-center rounded-lg text-[13px] text-accent hover:bg-hover shrink-0', compact ? 'mx-auto mt-1 size-8 justify-center' : 'gap-2 mx-2 mt-1 px-3 h-9')}>
-      <${Icon} name="download" /><span class=${compact ? 'hidden' : undefined}>Update available · ${s.update.latest}</span>
+      <${Icon} name="download" /><span class=${compact ? 'hidden' : undefined}>${updateTag}</span>
     </a>`}
 
     <div class=${cx('shrink-0 border-t border-line px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]', compact && 'mt-auto')}>

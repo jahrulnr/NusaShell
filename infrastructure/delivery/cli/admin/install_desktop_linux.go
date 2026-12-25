@@ -42,6 +42,21 @@ func refreshIconCache(theme string) {
 	}
 }
 
+// InstalledDesktopPath is the NusaShell Desktop executable when it is
+// installed — the .deb's postinst links its launcher into /usr/bin — and ""
+// otherwise.
+func InstalledDesktopPath() string {
+	const path = "/usr/bin/nusashell-desktop"
+	if _, err := os.Stat(path); err != nil {
+		return ""
+	}
+	return path
+}
+
+// desktopInstalled reports whether NusaShell Desktop is installed. Tests
+// replace it.
+var desktopInstalled = func() bool { return InstalledDesktopPath() != "" }
+
 // removeShortcut deletes the menu entry and the icon it resolves.
 // Missing files are not an error.
 func removeShortcut() error {

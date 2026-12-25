@@ -26,10 +26,10 @@ type createProjectStub struct {
 	pinned  bool
 }
 
-func (s *createProjectStub) Create(_ context.Context, name string, folders []string, instructions string, pinned bool) (appproject.View, error) {
-	s.name, s.folders, s.pinned = name, append([]string(nil), folders...), pinned
+func (s *createProjectStub) Create(_ context.Context, in appproject.CreateInput) (appproject.View, error) {
+	s.name, s.folders, s.pinned = in.Name, append([]string(nil), in.Folders...), in.Pinned
 	at := time.Date(2026, 2, 20, 12, 0, 0, 0, time.UTC)
-	return appproject.View{ID: "p_new", Name: name, Folders: folders, Instructions: instructions, Pinned: pinned, CreatedAt: at, UpdatedAt: at}, nil
+	return appproject.View{ID: "p_new", Name: in.Name, Folders: in.Folders, Instructions: in.Instructions, Pinned: in.Pinned, CreatedAt: at, UpdatedAt: at}, nil
 }
 
 func (s *createProjectStub) Edit(context.Context, string, appproject.EditPatch) (appproject.View, error) {
@@ -80,9 +80,10 @@ func TestCreateProjectToolSchema(t *testing.T) {
 
 // The spawn tool is where a caller learns the worker rule: its description
 // must state that a worker runs on a provider runtime only, that an
-// agent-resolved runtime is refused however it was inherited, and that
-// provider+model is the way out of an agent-bound room; the envelope field
-// repeats the same reason at the boundary it names.
+// agent-resolved runtime is refused however it was named, that a worker
+// with no runtime of its own runs on the owner's Worker model or is
+// refused — never this thread's model — and the envelope field repeats
+// the same reason at the boundary it names.
 func TestSpawnToolDisclosesWorkerRuntimeRule(t *testing.T) {
 	cat := Conversation(nil)
 	for _, tool := range cat.Tools {
@@ -94,7 +95,7 @@ func TestSpawnToolDisclosesWorkerRuntimeRule(t *testing.T) {
 				t.Fatalf("spawn description misses %q: %q", want, tool.Description)
 			}
 		}
-		for _, want := range []string{"resolves to an agent", "named explicitly", "set by its persona", "inherited from the caller", "Pass provider and model"} {
+		for _, want := range []string{"resolves to an agent", "named explicitly", "set by its persona", "Worker model", "never runs on this thread's model"} {
 			if !strings.Contains(tool.Description, want) {
 				t.Fatalf("spawn description misses the resolved-runtime guidance %q: %q", want, tool.Description)
 			}

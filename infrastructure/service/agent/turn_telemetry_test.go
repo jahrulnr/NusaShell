@@ -195,6 +195,22 @@ func TestAgentTelemetryV2UpsertReplacesText(t *testing.T) {
 	}
 }
 
+// The prompt result's _meta.quota.model_usage names the model that served
+// the turn; the finished event's telemetry carries it for the row.
+func TestAgentTelemetryServedModel(t *testing.T) {
+	var events []event.TurnEvent
+	sink := newTelemetrySink(&events)
+	sink.askedModel = "opus"
+	res := acp.PromptResult{
+		StopReason: "end_turn",
+		Meta:       json.RawMessage(`{"quota":{"model_usage":[{"model":"claude-opus-5-6[1m]","token_count":{"totalTokens":1234}}]}}`),
+	}
+	telemetry := finishTelemetry(t, sink, &events, res)
+	if telemetry.Model != "claude-opus-5-6" {
+		t.Fatalf("telemetry model = %q, want claude-opus-5-6", telemetry.Model)
+	}
+}
+
 // Anything that arrived before the prompt write belongs to session setup, not
 // this prompt's wait or answer.
 func TestAgentTelemetryBeforePromptMeasuresNothing(t *testing.T) {

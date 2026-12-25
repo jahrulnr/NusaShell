@@ -2,6 +2,8 @@ package migration_test
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"io/fs"
 	"path/filepath"
 	"strings"
@@ -81,6 +83,225 @@ func columnNames(t *testing.T, migrations fs.FS, path, table string) []string {
 // owner's live database, which applied 0028–0030 before this change
 // existed): the brief and model columns land on both contact tables
 // with their defaults.
+// releasedRecordingInput mirrors the relevant 0.2.0 InputDoc wire shape:
+// Annotations and Attachments were omitempty slices, and Recording was a
+// pointer with omitempty. Nil slices therefore disappear from a recording-only
+// accepted payload rather than becoming JSON null or empty arrays.
+type releasedRecordingInput struct {
+	Kind        string            `json:"kind"`
+	Origin      string            `json:"origin"`
+	Annotations []json.RawMessage `json:"annotations,omitempty"`
+	Recording   *struct {
+		ID      string
+		Status  string
+		Summary string
+	} `json:"recording,omitempty"`
+	Attachments []json.RawMessage `json:"attachments,omitempty"`
+}
+
+func recordingPayload(t *testing.T, recording struct{ ID, Status, Summary string }, attachments, annotations []json.RawMessage) string {
+	t.Helper()
+	body, err := json.Marshal(releasedRecordingInput{Kind: "send", Origin: "owner", Recording: &struct {
+		ID      string
+		Status  string
+		Summary string
+	}{recording.ID, recording.Status, recording.Summary}, Attachments: attachments, Annotations: annotations})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(body)
+}
+
+func migrateFrom66(t *testing.T, seed func(*sql.DB)) *sql.DB {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "migration-0067.db")
+	db, err := store.Open(t.Context(), path, fsUpTo(t, 66))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed(db)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = store.Open(t.Context(), path, migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+func omitRecordingPayloadField(t *testing.T, payload, field string) string {
+	t.Helper()
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(payload), &doc); err != nil {
+		t.Fatal(err)
+	}
+	recording, ok := doc["recording"].(map[string]any)
+	if !ok {
+		t.Fatalf("recording payload = %s", payload)
+	}
+	delete(recording, field)
+	out, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
+}
+
+func insertQueue(t *testing.T, db *sql.DB, id, text, payload string) {
+	t.Helper()
+	if _, err := db.ExecContext(t.Context(), `INSERT INTO input_queue(input_id,room_id,room_generation,origin,room_seq,text,payload,payload_hash,accepted_at,status) VALUES(?,?,?,?,?,?,?,?,?,?)`, id, "room", "gen", "app", 1, text, payload, "hash-"+id, 1, "waiting"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMigration0067BrowserRecordingTakeoutThreadViews(t *testing.T) {
+	db := migrateFrom66(t, func(db *sql.DB) {
+		if _, err := db.Exec(`INSERT INTO thread_views(key,document,updated_at) VALUES('has','{"recording":{"id":"r"},"text":"draft","nested":{"keep":true}}',1),('plain','{"text":"plain","nested":{"keep":true}}',2)`); err != nil {
+			t.Fatal(err)
+		}
+	})
+	var has, plain string
+	if err := db.QueryRow(`SELECT document FROM thread_views WHERE key='has'`).Scan(&has); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT document FROM thread_views WHERE key='plain'`).Scan(&plain); err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(has), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := doc["recording"]; ok || doc["text"] != "draft" || doc["nested"].(map[string]any)["keep"] != true {
+		t.Fatalf("converted document = %s", has)
+	}
+	if plain != `{"text":"plain","nested":{"keep":true}}` {
+		t.Fatalf("unchanged document = %s", plain)
+	}
+}
+
+func TestMigration0067BrowserRecordingTakeoutQueueTextAndRecordingOnly(t *testing.T) {
+	db := migrateFrom66(t, func(db *sql.DB) {
+		insertQueue(t, db, "text", "keep this", recordingPayload(t, struct{ ID, Status, Summary string }{"r1", "done", "sum"}, nil, nil))
+		for _, tc := range []struct {
+			id   string
+			rec  struct{ ID, Status, Summary string }
+			omit string
+		}{
+			{"full", struct{ ID, Status, Summary string }{"r2", "stopped", "summary"}, ""},
+			{"no-summary", struct{ ID, Status, Summary string }{"r3", "done", ""}, "Summary"},
+			{"no-status", struct{ ID, Status, Summary string }{"r4", "", ""}, "Status"},
+		} {
+			payload := recordingPayload(t, tc.rec, nil, nil)
+			if tc.omit != "" {
+				payload = omitRecordingPayloadField(t, payload, tc.omit)
+			}
+			if strings.Contains(payload, `"attachments"`) || strings.Contains(payload, `"annotations"`) {
+				t.Fatalf("released nil slices unexpectedly serialized: %s", payload)
+			}
+			insertQueue(t, db, tc.id, "", payload)
+		}
+		insertQueue(t, db, "attachments", "", recordingPayload(t, struct{ ID, Status, Summary string }{"r5", "done", ""}, []json.RawMessage{json.RawMessage(`{"uri":"u"}`)}, nil))
+		insertQueue(t, db, "annotations", "", recordingPayload(t, struct{ ID, Status, Summary string }{"r6", "done", ""}, nil, []json.RawMessage{json.RawMessage(`{"pickId":"p"}`)}))
+	})
+	rows, err := db.Query(`SELECT input_id,text,payload FROM input_queue ORDER BY input_id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	got := map[string]struct{ text, payload string }{}
+	for rows.Next() {
+		var id string
+		var v struct{ text, payload string }
+		if err := rows.Scan(&id, &v.text, &v.payload); err != nil {
+			t.Fatal(err)
+		}
+		got[id] = v
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if got["text"].text != "keep this" {
+		t.Fatalf("text with recording changed: %#v", got["text"])
+	}
+	for id, want := range map[string]string{"full": "Browser recording r2 (stopped)\n\nsummary", "no-summary": "Browser recording r3 (done)", "no-status": "Browser recording r4", "attachments": "", "annotations": ""} {
+		if got[id].text != want {
+			t.Errorf("%s text = %q want %q", id, got[id].text, want)
+		}
+		if strings.Contains(got[id].payload, `"recording"`) {
+			t.Errorf("%s payload retains recording: %s", id, got[id].payload)
+		}
+	}
+	if strings.Contains(got["text"].payload, `"recording"`) {
+		t.Fatalf("recording key remains: %s", got["text"].payload)
+	}
+}
+
+func TestMigration0067BrowserRecordingTakeoutInvalidAndEmptyDocuments(t *testing.T) {
+	db := migrateFrom66(t, func(db *sql.DB) {
+		for i, doc := range []string{"{invalid", ""} {
+			id := []string{"invalid", "empty"}[i]
+			if _, err := db.Exec(`INSERT INTO thread_views(key,document,updated_at) VALUES(?,?,?)`, id, doc, i); err != nil {
+				t.Fatal(err)
+			}
+			insertQueue(t, db, id, "", doc)
+		}
+	})
+	for _, tc := range []struct{ table, keyCol, id string }{{"thread_views", "key", "invalid"}, {"thread_views", "key", "empty"}, {"input_queue", "input_id", "invalid"}, {"input_queue", "input_id", "empty"}} {
+		var got string
+		if err := db.QueryRow(`SELECT CASE WHEN ? = 'thread_views' THEN (SELECT document FROM thread_views WHERE key=?) ELSE (SELECT payload FROM input_queue WHERE input_id=?) END`, tc.table, tc.id, tc.id).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		want := "{invalid"
+		if tc.id == "empty" {
+			want = ""
+		}
+		if got != want {
+			t.Errorf("%s/%s = %q want %q", tc.table, tc.id, got, want)
+		}
+	}
+}
+
+func TestMigration0067BrowserRecordingTakeoutPreservesNullableDocuments(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(`CREATE TABLE thread_views(key TEXT, document TEXT, updated_at INTEGER); CREATE TABLE input_queue(text TEXT, payload TEXT); INSERT INTO thread_views VALUES('null',NULL,1),('empty','',2),('invalid','{invalid',3); INSERT INTO input_queue VALUES('',NULL),('',''),('','{invalid');`); err != nil {
+		t.Fatal(err)
+	}
+	script, err := fs.ReadFile(migration.Files, "0067_browser_recording_takeout.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(string(script)); err != nil {
+		t.Fatalf("nullable document migration: %v", err)
+	}
+	for _, tc := range []struct {
+		table, column, keyColumn, key string
+		want                          sql.NullString
+	}{
+		{"thread_views", "document", "key", "null", sql.NullString{}},
+		{"thread_views", "document", "key", "empty", sql.NullString{String: "", Valid: true}},
+		{"thread_views", "document", "key", "invalid", sql.NullString{String: "{invalid", Valid: true}},
+		{"input_queue", "payload", "rowid", "1", sql.NullString{}},
+		{"input_queue", "payload", "rowid", "2", sql.NullString{String: "", Valid: true}},
+		{"input_queue", "payload", "rowid", "3", sql.NullString{String: "{invalid", Valid: true}},
+	} {
+		var got sql.NullString
+		query := `SELECT ` + tc.column + ` FROM ` + tc.table + ` WHERE ` + tc.keyColumn + `=?`
+		if err := db.QueryRow(query, tc.key).Scan(&got); err != nil {
+			t.Fatalf("%s row %s: %v", tc.table, tc.key, err)
+		}
+		if got != tc.want {
+			t.Errorf("%s row %s = %#v, want %#v", tc.table, tc.key, got, tc.want)
+		}
+	}
+}
+
 func TestMigration0031AppliesOn0030(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "app.db")
 	db, err := store.Open(context.Background(), path, fsUpTo(t, 30))
@@ -447,6 +668,49 @@ func TestMigration0038AddsChannelIntake(t *testing.T) {
 	}
 	if _, err := db2.ExecContext(ctx, `INSERT INTO contact_channel_rules(channel,unknown_sender,intake) VALUES('telegram','refuse','fast')`); err == nil {
 		t.Fatal("the intake CHECK accepted an unknown mode")
+	}
+	var version int
+	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	// Every migration file runs in order, so the schema ends at the newest
+	// version this build carries.
+	if want := newestVersion(t); version != want {
+		t.Fatalf("user_version = %d, want %d", version, want)
+	}
+}
+
+// 0069 adds the per-channel replies rule (ADR-0015 §9): every existing
+// channel row reads final, the other rules on the row are untouched, and
+// only the two modes are storable.
+func TestMigration0069AddsChannelReplies(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.db")
+	db, err := store.Open(context.Background(), path, fsUpTo(t, 68))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := db.ExecContext(ctx, `INSERT INTO contact_channel_rules(channel,unknown_sender,intake) VALUES('whatsapp','guest','steer')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(ctx, path, migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	var replies, intake, rule string
+	if err := db2.QueryRowContext(ctx, `SELECT replies, intake, unknown_sender FROM contact_channel_rules WHERE channel='whatsapp'`).Scan(&replies, &intake, &rule); err != nil {
+		t.Fatal(err)
+	}
+	if replies != "final" || intake != "steer" || rule != "guest" {
+		t.Fatalf("existing row = %q/%q/%q, want final/steer/guest", replies, intake, rule)
+	}
+	if _, err := db2.ExecContext(ctx, `INSERT INTO contact_channel_rules(channel,unknown_sender,intake,replies) VALUES('telegram','refuse','queue','fast')`); err == nil {
+		t.Fatal("the replies CHECK accepted an unknown mode")
 	}
 	var version int
 	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
@@ -1333,5 +1597,507 @@ func TestMigration0064AddsMemoryLearned(t *testing.T) {
 	}
 	if want := newestVersion(t); version != want {
 		t.Fatalf("user_version = %d, want %d", version, want)
+	}
+}
+
+// Migration 0065 applies on a database at 0064: project rows written by a
+// released install keep both memory scope gates enabled, and the columns
+// are non-null so a project cannot read as an unknown third state.
+func TestMigration0065AddsProjectMemoryAccess(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.db")
+	ctx := context.Background()
+	db, err := store.Open(ctx, path, fsUpTo(t, 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO projects(id,name,folders,pinned,created_at,updated_at,instructions)
+		VALUES('p_old','Old','["/work/old"]',1,100,200,'')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(ctx, path, migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	var memoryGlobal, memoryProject, pinned int
+	var instructions string
+	if err := db2.QueryRowContext(ctx, `SELECT memory_global_enabled, memory_project_enabled, pinned, instructions FROM projects WHERE id='p_old'`).
+		Scan(&memoryGlobal, &memoryProject, &pinned, &instructions); err != nil {
+		t.Fatal(err)
+	}
+	if memoryGlobal != 1 || memoryProject != 1 || pinned != 1 || instructions != "" {
+		t.Fatalf("migrated project memory gates = %d/%d pinned=%d instructions=%q, want 1/1 pinned=1 empty", memoryGlobal, memoryProject, pinned, instructions)
+	}
+	var version int
+	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if want := newestVersion(t); version != want {
+		t.Fatalf("user_version = %d, want %d", version, want)
+	}
+}
+
+// Migration 0066 renames an owner MCP server still named "media" — the name
+// became reserved for the built-in server — and rewrites "media" entries in
+// access grants to the new name, keeping array order.
+func TestMigration0066ReservesMediaMCPName(t *testing.T) {
+	ctx := context.Background()
+	openAt0065 := func(t *testing.T) (string, *sql.DB) {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "app.db")
+		db, err := store.Open(ctx, path, fsUpTo(t, 65))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return path, db
+	}
+	migrate0066 := func(t *testing.T, path string) *sql.DB {
+		t.Helper()
+		db, err := store.Open(ctx, path, migration.Files)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		return db
+	}
+	insertServer := func(t *testing.T, db *sql.DB, id, name string) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, `INSERT INTO mcp_servers(id,name,transport,command,args,url,enabled,created_at,updated_at)
+			VALUES(?,?,'stdio','','[]','',1,100,200)`, id, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insertContact := func(t *testing.T, db *sql.DB, id, override string) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, `INSERT INTO contacts(id,name,notes,policy,created_at,updated_at,brief,model,access_override,enabled,configured)
+			VALUES(?,?,'','trusted',100,200,'','{}',?,1,1)`, id, id, override); err != nil {
+			t.Fatal(err)
+		}
+	}
+	grantNames := func(t *testing.T, db *sql.DB, query, arg string) string {
+		t.Helper()
+		var raw string
+		if err := db.QueryRowContext(ctx, query, arg).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+
+	t.Run("renames media and rewrites grants", func(t *testing.T) {
+		path, db := openAt0065(t)
+		insertServer(t, db, "mcp_MEDIA0000000000000000000000ABCDEF", "media")
+		insertServer(t, db, "mcp_GITHUB0000000000000000000GH", "github")
+		if _, err := db.ExecContext(ctx, `INSERT INTO access_policies(id,rules) VALUES
+			('p1','{"mcpServers":["github","media","*"]}'),
+			('p2','{"mcpServers":["media-owner"]}')`); err != nil {
+			t.Fatal(err)
+		}
+		insertContact(t, db, "c_media", `{"mcpServers":["media"]}`)
+		insertContact(t, db, "c_plain", `{}`)
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		db2 := migrate0066(t, path)
+		var name, id string
+		if err := db2.QueryRowContext(ctx, `SELECT name,id FROM mcp_servers WHERE id='mcp_MEDIA0000000000000000000000ABCDEF'`).Scan(&name, &id); err != nil {
+			t.Fatal(err)
+		}
+		if name != "media-owner" {
+			t.Fatalf("renamed server = %q, want media-owner (id %s unchanged)", name, id)
+		}
+		if got := grantNames(t, db2, `SELECT json_extract(rules,'$.mcpServers') FROM access_policies WHERE id=?`, "p1"); got != `["github","media-owner","*"]` {
+			t.Fatalf("p1 mcpServers = %s, want [\"github\",\"media-owner\",\"*\"]", got)
+		}
+		if got := grantNames(t, db2, `SELECT json_extract(rules,'$.mcpServers') FROM access_policies WHERE id=?`, "p2"); got != `["media-owner"]` {
+			t.Fatalf("p2 mcpServers = %s, want [\"media-owner\"] untouched", got)
+		}
+		if got := grantNames(t, db2, `SELECT json_extract(access_override,'$.mcpServers') FROM contacts WHERE id=?`, "c_media"); got != `["media-owner"]` {
+			t.Fatalf("c_media mcpServers = %s, want [\"media-owner\"]", got)
+		}
+		var override string
+		if err := db2.QueryRowContext(ctx, `SELECT access_override FROM contacts WHERE id='c_plain'`).Scan(&override); err != nil {
+			t.Fatal(err)
+		}
+		if override != "{}" {
+			t.Fatalf("c_plain access_override = %s, want {}", override)
+		}
+	})
+
+	t.Run("media-owner taken falls back to id suffix", func(t *testing.T) {
+		path, db := openAt0065(t)
+		insertServer(t, db, "mcp_MEDIA0000000000000000000000ABCDEF", "media")
+		insertServer(t, db, "mcp_OWNER000000000000000000000OWN", "media-owner")
+		if _, err := db.ExecContext(ctx, `INSERT INTO access_policies(id,rules) VALUES('p1','{"mcpServers":["media","media-owner"]}')`); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		db2 := migrate0066(t, path)
+		var name string
+		if err := db2.QueryRowContext(ctx, `SELECT name FROM mcp_servers WHERE id='mcp_MEDIA0000000000000000000000ABCDEF'`).Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		if name != "media-owner-abcdef" {
+			t.Fatalf("renamed server = %q, want media-owner-abcdef", name)
+		}
+		if got := grantNames(t, db2, `SELECT json_extract(rules,'$.mcpServers') FROM access_policies WHERE id=?`, "p1"); got != `["media-owner-abcdef","media-owner"]` {
+			t.Fatalf("p1 mcpServers = %s, want [\"media-owner-abcdef\",\"media-owner\"]", got)
+		}
+	})
+
+	t.Run("no owner media leaves grants unchanged", func(t *testing.T) {
+		path, db := openAt0065(t)
+		insertServer(t, db, "mcp_GITHUB0000000000000000000GH", "github")
+		if _, err := db.ExecContext(ctx, `INSERT INTO access_policies(id,rules) VALUES('p1','{"mcpServers":["media"]}')`); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		db2 := migrate0066(t, path)
+		if got := grantNames(t, db2, `SELECT json_extract(rules,'$.mcpServers') FROM access_policies WHERE id=?`, "p1"); got != `["media"]` {
+			t.Fatalf("p1 mcpServers = %s, want [\"media\"] unchanged", got)
+		}
+	})
+
+	t.Run("temp table is dropped", func(t *testing.T) {
+		path, db := openAt0065(t)
+		insertServer(t, db, "mcp_MEDIA0000000000000000000000ABCDEF", "media")
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		db2 := migrate0066(t, path)
+		var n int
+		if err := db2.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_temp_master WHERE name='media_rename'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != 0 {
+			t.Fatal("media_rename temp table still exists")
+		}
+	})
+}
+
+// Migration 0068 strips the inert stored "browser" tool grant: the browser
+// grant now opens a per-chat browser below the owner policy, so an
+// owner-defined policy or a contact override may hold one nobody turned on
+// knowingly. Owner-policy contacts keep their override; every other field
+// of a touched document is unchanged.
+func TestMigration0068ChatBrowserGrant(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "app.db")
+	db, err := store.Open(ctx, path, fsUpTo(t, 67))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const customRules = `{"tools":["read_workspace","browser","network_egress"],"mcpServers":["x"],"folders":["/w"],"projects":["p"],"runtimes":["harness"],"memoryScope":"none","turnsPerDay":3}`
+	const plainRules = `{"tools":["read_workspace"],"mcpServers":[],"folders":[],"projects":[],"runtimes":[],"memoryScope":"none","turnsPerDay":0}`
+	if _, err := db.ExecContext(ctx, `INSERT INTO access_policies(id,rules) VALUES('custom',?),('plain',?)`, customRules, plainRules); err != nil {
+		t.Fatal(err)
+	}
+	insertOverride := func(t *testing.T, id, policy, override string) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, `INSERT INTO contacts(id,name,notes,policy,created_at,updated_at,brief,model,access_override,enabled,configured)
+			VALUES(?,?,'',?,100,200,'','{}',?,1,1)`, id, id, policy, override); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insertOverride(t, "c_trusted", "trusted", `{"tools":["read_workspace","browser","network_egress"],"note":"keep"}`)
+	insertOverride(t, "c_owner", "owner", `{"tools":["browser","network_egress"]}`)
+	insertOverride(t, "c_notools", "trusted", `{"folders":["/tmp"]}`)
+	insertOverride(t, "c_only", "guest", `{"tools":["browser"]}`)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(ctx, path, migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db2.Close() })
+
+	// canon renders a JSON document with sorted keys so two spellings of
+	// the same document compare equal.
+	canon := func(t *testing.T, raw string) string {
+		t.Helper()
+		var doc map[string]any
+		if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+			t.Fatalf("%s: %v", raw, err)
+		}
+		out, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	column := func(t *testing.T, query, arg string) string {
+		t.Helper()
+		var raw string
+		if err := db2.QueryRowContext(ctx, query, arg).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+
+	if got, want := column(t, `SELECT rules FROM access_policies WHERE id=?`, "custom"),
+		canon(t, `{"tools":["read_workspace","network_egress"],"mcpServers":["x"],"folders":["/w"],"projects":["p"],"runtimes":["harness"],"memoryScope":"none","turnsPerDay":3}`); canon(t, got) != want {
+		t.Fatalf("custom rules = %s, want browser stripped and every other field kept", got)
+	}
+	if got := column(t, `SELECT rules FROM access_policies WHERE id=?`, "plain"); got != plainRules {
+		t.Fatalf("plain rules = %s, want byte-identical %s", got, plainRules)
+	}
+
+	trusted := `{"tools":["read_workspace","network_egress"],"note":"keep"}`
+	if got, want := column(t, `SELECT access_override FROM contacts WHERE id=?`, "c_trusted"), canon(t, trusted); canon(t, got) != want {
+		t.Fatalf("c_trusted override = %s, want %s", got, trusted)
+	}
+	if got := column(t, `SELECT access_override FROM contacts WHERE id=?`, "c_owner"); got != `{"tools":["browser","network_egress"]}` {
+		t.Fatalf("c_owner override = %s, want the owner contact's browser grant kept", got)
+	}
+	if got := column(t, `SELECT access_override FROM contacts WHERE id=?`, "c_notools"); got != `{"folders":["/tmp"]}` {
+		t.Fatalf("c_notools override = %s, want unchanged", got)
+	}
+	if got, want := column(t, `SELECT access_override FROM contacts WHERE id=?`, "c_only"), `{"tools":[]}`; canon(t, got) != want {
+		t.Fatalf("c_only override = %s, want tools emptied to []", got)
+	}
+}
+
+// 0070 adds the pre-run check columns and state table (#393): an automation
+// row from the previous schema has no check, and its other fields are
+// unchanged.
+func TestMigration0070AddsAutomationChecks(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.db")
+	db, err := store.Open(context.Background(), path, fsUpTo(t, 69))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := db.ExecContext(ctx, `INSERT INTO automations
+		(id, name, prompt, schedule_kind, cron, timezone, thread, enabled, next_run_at, created_at, updated_at, version)
+		VALUES('a1','Nightly','do it','cron','0 3 * * *','UTC','',1,123,100,200,7)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(ctx, path, migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	var name, prompt, cron, kind, target, when, pattern string
+	var version int64
+	if err := db2.QueryRowContext(ctx, `SELECT name, prompt, cron, check_kind, check_target, check_when, check_pattern, version
+		FROM automations WHERE id='a1'`).Scan(&name, &prompt, &cron, &kind, &target, &when, &pattern, &version); err != nil {
+		t.Fatal(err)
+	}
+	if name != "Nightly" || prompt != "do it" || cron != "0 3 * * *" || version != 7 {
+		t.Fatalf("existing row changed: %q %q %q v%d", name, prompt, cron, version)
+	}
+	if kind != "" || target != "" || when != "" || pattern != "" {
+		t.Fatalf("check = %q/%q/%q/%q, want all empty", kind, target, when, pattern)
+	}
+	var n int
+	if err := db2.QueryRowContext(ctx, `SELECT COUNT(*) FROM automation_check_state`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	var version2 int
+	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version2); err != nil {
+		t.Fatal(err)
+	}
+	if want := newestVersion(t); version2 != want {
+		t.Fatalf("user_version = %d, want %d", version2, want)
+	}
+}
+
+// 0071 adds the local-models-only flag to projects (#394): a project row
+// from the previous schema reads as off, and its other fields are
+// unchanged — existing projects keep every provider and agent they have.
+func TestMigration0071AddsProjectLocalModels(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.db")
+	ctx := context.Background()
+	db, err := store.Open(ctx, path, fsUpTo(t, 70))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO projects(id,name,folders,pinned,instructions,memory_global_enabled,memory_project_enabled,created_at,updated_at)
+		VALUES('p_old','Old','["/work/old"]',1,'',1,1,100,200)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(ctx, path, migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	var name, folders, instructions string
+	var pinned, memoryGlobal, memoryProject, localOnly int
+	if err := db2.QueryRowContext(ctx, `SELECT name, folders, pinned, instructions, memory_global_enabled, memory_project_enabled, local_models_only
+		FROM projects WHERE id='p_old'`).Scan(&name, &folders, &pinned, &instructions, &memoryGlobal, &memoryProject, &localOnly); err != nil {
+		t.Fatal(err)
+	}
+	if name != "Old" || folders != `["/work/old"]` || pinned != 1 || instructions != "" || memoryGlobal != 1 || memoryProject != 1 {
+		t.Fatalf("existing row changed: %q %q pinned=%d %q mem=%d/%d", name, folders, pinned, instructions, memoryGlobal, memoryProject)
+	}
+	if localOnly != 0 {
+		t.Fatalf("local_models_only = %d, want 0 — old projects keep their providers", localOnly)
+	}
+	var version int
+	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if want := newestVersion(t); version != want {
+		t.Fatalf("user_version = %d, want %d", version, want)
+	}
+}
+
+// 0072 deletes a stored marketplace row named nusashell-recommended: the name
+// now belongs to the catalog embedded in the binary, which is never stored.
+// Plugins installed from it keep their rows — only the marketplace listing
+// goes away.
+func TestMigration0072DeletesReservedMarketplaceRow(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.db")
+	ctx := context.Background()
+	db, err := store.Open(ctx, path, fsUpTo(t, 71))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO plugin_marketplaces(name,source,install_path,revision,added_at,updated_at)
+		VALUES('nusashell-recommended','{"kind":"path","path":"/tmp/fake-recommended"}','marketplaces/nusashell-recommended','',100,200),
+		      ('local-market','{"kind":"path","path":"/tmp/local"}','marketplaces/local-market','abc',100,200)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO plugins(id,version,source,install_path,enabled,installed_at,updated_at)
+		VALUES('demo@nusashell-recommended','1.0.0','{"kind":"builtin","path":"demo"}','plugins/demo@nusashell-recommended',1,100,200)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(ctx, path, migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	var n int
+	if err := db2.QueryRowContext(ctx, `SELECT COUNT(*) FROM plugin_marketplaces WHERE name='nusashell-recommended'`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("reserved marketplace row survived migration: %d", n)
+	}
+	var installPath, revision string
+	if err := db2.QueryRowContext(ctx, `SELECT install_path, revision FROM plugin_marketplaces WHERE name='local-market'`).Scan(&installPath, &revision); err != nil {
+		t.Fatalf("unrelated marketplace row lost: %v", err)
+	}
+	if installPath != "marketplaces/local-market" || revision != "abc" {
+		t.Fatalf("unrelated marketplace row changed: %q %q", installPath, revision)
+	}
+	var pluginSource, pluginPath string
+	var enabled int
+	if err := db2.QueryRowContext(ctx, `SELECT source, install_path, enabled FROM plugins WHERE id='demo@nusashell-recommended'`).Scan(&pluginSource, &pluginPath, &enabled); err != nil {
+		t.Fatalf("plugin installed from the reserved marketplace lost: %v", err)
+	}
+	if pluginSource != `{"kind":"builtin","path":"demo"}` || pluginPath != "plugins/demo@nusashell-recommended" || enabled != 1 {
+		t.Fatalf("plugin row changed: %q %q enabled=%d", pluginSource, pluginPath, enabled)
+	}
+	var version int
+	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if want := newestVersion(t); version != want {
+		t.Fatalf("user_version = %d, want %d", version, want)
+	}
+}
+
+// 0073 adds cost_estimated to model_calls: a row written at 0072 keeps its
+// reported cost and reads the flag 0 — every existing row holds a reported
+// cost or none.
+func TestMigration0073AddsCostEstimated(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.db")
+	ctx := context.Background()
+	db, err := store.Open(ctx, path, fsUpTo(t, 72))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO model_calls(at_ms,runtime,runtime_id,model,purpose,input,output,cost_usd)
+		VALUES(1,'harness','prov-1','m1','turn',10,5,0.25)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(ctx, path, migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	var cost float64
+	var estimated int
+	if err := db2.QueryRowContext(ctx, `SELECT cost_usd, cost_estimated FROM model_calls`).Scan(&cost, &estimated); err != nil {
+		t.Fatal(err)
+	}
+	if cost != 0.25 || estimated != 0 {
+		t.Fatalf("row after 0073 = cost %v estimated %d, want 0.25/0", cost, estimated)
+	}
+	var version int
+	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if want := newestVersion(t); version != want {
+		t.Fatalf("user_version = %d, want %d", version, want)
+	}
+}
+
+// Migration 0074 applies on a database at 0064 — the schema 0.2.0
+// shipped: automations gains sandboxed defaulting to 0, so every stored
+// automation keeps running unconfined (#395).
+func TestMigration0074AutomationSandboxed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.db")
+	db, err := store.Open(context.Background(), path, fsUpTo(t, 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := db.ExecContext(ctx, `INSERT INTO automations(id,name,prompt,schedule_kind,timezone,thread,enabled,created_at,updated_at)
+		VALUES('a1','Brief','Summarize','cron','UTC','new',1,1,1)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(ctx, path, migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	var sandboxed int
+	if err := db2.QueryRowContext(ctx, `SELECT sandboxed FROM automations WHERE id='a1'`).Scan(&sandboxed); err != nil {
+		t.Fatal(err)
+	}
+	if sandboxed != 0 {
+		t.Fatalf("migrated sandboxed = %d, want 0", sandboxed)
+	}
+	var version int
+	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != 74 {
+		t.Fatalf("user_version = %d, want 74", version)
 	}
 }

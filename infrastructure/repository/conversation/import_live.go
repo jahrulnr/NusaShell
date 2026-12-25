@@ -31,8 +31,8 @@ func importStale(id, detail string) error {
 func importProtected(id string, m metaRecord) error {
 	return apperror.NewCoded(409, "conversation_import_protected",
 		"conversation "+id+" is reserved for a live worker role and cannot be imported over",
-		fmt.Errorf("resident=%v watchOf=%q reviewOf=%q workerOf=%q sidekickOf=%q",
-			m.Resident, m.WatchOf, m.ReviewOf, m.WorkerOf, m.SidekickOf))
+		fmt.Errorf("resident=%v watchOf=%q reviewOf=%q workerOf=%q sidekickOf=%q build=%v",
+			m.Resident, m.WatchOf, m.ReviewOf, m.WorkerOf, m.SidekickOf, m.Build != nil))
 }
 
 // ImportLive publishes one complete imported room into the live store —
@@ -124,9 +124,9 @@ func (r *ConversationRepository) ImportLive(ctx context.Context, room drepo.Impo
 			m.MessageCount != expected.MessageCount {
 			return importStale(room.ID, "stored room no longer matches the previewed version")
 		}
-		// Resident, watch, review, worker, and sidekick rooms belong to a
-		// live role; an import never replaces one.
-		if m.Resident || m.WatchOf != "" || m.ReviewOf != "" || m.WorkerOf != "" || m.SidekickOf != "" {
+		// Resident, watch, review, worker, sidekick, skill build, and
+		// sandboxed rooms belong to a live role; an import never replaces one.
+		if m.Resident || m.WatchOf != "" || m.ReviewOf != "" || m.WorkerOf != "" || m.SidekickOf != "" || m.Build != nil || m.Sandboxed {
 			return importProtected(room.ID, m)
 		}
 	}

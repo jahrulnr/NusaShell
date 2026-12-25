@@ -146,9 +146,9 @@ func formatPoll(id int, poll dservice.TerminalPoll, start time.Time, body string
 	case poll.Signal != "":
 		header = fmt.Sprintf("Process exited (%s)", poll.Signal)
 		if poll.KilledByMemoryLimit {
-			// The scope's oom counters — not the bare signal — confirm the
-			// kernel OOM killer ended this session inside its memory budget.
-			header = "Process exited (killed by memory limit)"
+			// The slice's oom counters — not the bare signal — confirm the
+			// kernel OOM killer ended this session under the shared memory cap.
+			header = "Process exited (killed: out of memory)"
 		}
 	default:
 		header = fmt.Sprintf("Process exited with code %d", poll.ExitCode)

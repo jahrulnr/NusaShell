@@ -5,13 +5,15 @@
 // basis labels, the source state, the poll decision — live in
 // lib/leaderboard.js; this file renders them and never computes a tier
 // or a score. Rows page on the server through lib/paged.js collections
-// (one per tab, query, mapped filter, tier, and arena sort); Unmapped is
-// collapsed until asked, its rows a separate mapped=unmapped collection
-// under the same tier. My models is one flat row layout at every width;
-// only the Arena tab still picks dense or card by width.
+// (one per tab, query, mapped filter, tier, and arena sort); the unrated
+// rows sit in a collapsed "No LMArena rating" section — a separate
+// mapped=unmapped collection that never carries a tier and stays unloaded
+// while a tier chip is picked. My models is one flat row layout at every
+// width; only the Arena tab still picks dense or card by width.
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore } from '../lib/store.js';
 import { errorText } from '../lib/api.js';
+import { useWide } from '../lib/breakpoint.js';
 import {
   TABS, TAB_IDS, DEFAULT_TAB, POLL_INTERVAL_MS,
   startLeaderboardRefresh, neverFetched,
@@ -24,6 +26,7 @@ import { WindowedList } from './windowed-list.js';
 import { cx, Spinner, ErrorBlock, Button, IconButton, Tabs } from './ui.js';
 import { Icon, hasLogo } from './icons.js';
 import { MenuButton } from './chat.js';
+import { WindowControls } from './window-controls.js';
 
 // ---------- shared pieces ----------
 
@@ -43,14 +46,14 @@ const TIER_CLS = {
   unknown: 'border-line text-faint',
 };
 
-// TIER_CHIPS is the My models tier filter: All plus the contract's four
-// verdict tiers, in display order; the value is the server's `tier`.
+// TIER_CHIPS is the My models tier filter: All plus the server's three
+// classifying tiers, in display order; the value is the server's `tier`.
+// 'unknown' gets no chip — unrated rows live in their own section.
 const TIER_CHIPS = [
   { value: '', label: 'All' },
   { value: 'frontier', label: tierLabel('frontier') },
   { value: 'mid', label: tierLabel('mid') },
   { value: 'small', label: tierLabel('small') },
-  { value: 'unknown', label: tierLabel('unknown') },
 ];
 
 // TierBadge is the tier pill plus the visible "override" marker a row
@@ -64,23 +67,6 @@ function TierBadge({ m }) {
 
 function Skeleton({ class: cls = '' }) {
   return html`<div class=${cx('skeleton rounded-xl', cls)}></div>`;
-}
-
-// ---------- width ----------
-
-// WIDE picks the dense grid at md and up; below it the cards render.
-// One layout mounts at a time — the other is never in the DOM.
-const WIDE = '(min-width: 768px)';
-function useWide() {
-  const [wide, setWide] = useState(() => matchMedia(WIDE).matches);
-  useEffect(() => {
-    const mq = matchMedia(WIDE);
-    if (typeof mq.addEventListener !== 'function') return;
-    const on = () => setWide(mq.matches);
-    mq.addEventListener('change', on);
-    return () => mq.removeEventListener('change', on);
-  }, []);
-  return wide;
 }
 
 // ---------- windowed items ----------
@@ -108,6 +94,7 @@ const ARENA_GRID = 'grid grid-cols-[minmax(0,1fr)_5.5rem]';
 
 export function LeaderboardView() {
   const s = useStore();
+  // WIDE picks the dense grid at md and up; below it the cards render.
   const wide = useWide();
   const saved = useRef(null);
   if (!saved.current) saved.current = leaderboardView();
@@ -144,8 +131,11 @@ export function LeaderboardView() {
   }, [tab, q, unmappedOpen, tier, sort]);
 
   const arena = tab === 'all';
-  const activeKey = leaderboardKey(arena ? 'all' : 'mine', q, arena ? 'all' : 'mapped', arena ? '' : tier, arena ? sort : '');
-  const unmappedKey = leaderboardKey('mine', q, 'unmapped', tier);
+  // A picked tier reads one list of that tier — mapped=all so override
+  // rows without a rating still land; no tier keeps the rated-only read.
+  const mineMapped = tier ? 'all' : 'mapped';
+  const activeKey = leaderboardKey(arena ? 'all' : 'mine', q, arena ? 'all' : mineMapped, arena ? '' : tier, arena ? sort : '');
+  const unmappedKey = leaderboardKey('mine', q, 'unmapped');
 
   const getColl = (tabId, query2, mapped, tier2 = '', sort2 = '') => {
     const key = leaderboardKey(tabId, query2, mapped, tier2, sort2);
@@ -167,7 +157,7 @@ export function LeaderboardView() {
   // the loaded marker the LRU restores — without it every revisit would
   // loadFirst and drop the held pages.
   useEffect(() => {
-    const c = getColl(arena ? 'all' : 'mine', q, arena ? 'all' : 'mapped', arena ? '' : tier, arena ? sort : '');
+    const c = getColl(arena ? 'all' : 'mine', q, arena ? 'all' : mineMapped, arena ? '' : tier, arena ? sort : '');
     const push = () => {
       statesRef.current.set(activeKey, c.getState());
       setSnap(c.getState());
@@ -175,22 +165,24 @@ export function LeaderboardView() {
     push();
     const unsub = c.subscribe(push);
     const st = c.getState();
-    if (st.params === undefined) void c.loadFirst({ q, mapped: arena ? 'all' : 'mapped', tier: arena ? '' : tier, sort: arena ? sort : '' });
+    if (st.params === undefined) void c.loadFirst({ q, mapped: arena ? 'all' : mineMapped, tier: arena ? '' : tier, sort: arena ? sort : '' });
     else void c.refreshHead();
     return unsub;
   }, [activeKey]);
 
-  // Unmapped is its own collection, loaded only while the section is
-  // open on the Mine tab — expanding it is the first mapped=unmapped
-  // request, under the same tier as the mapped list. On the arena tab
-  // the section stays closed to fetches even if it was left open.
+  // The unrated section is its own collection, loaded only while the
+  // section is open on the Mine tab with no tier picked — expanding it is
+  // the first mapped=unmapped request, and it never carries a tier. On
+  // the arena tab, or under a tier chip, the section stays closed to
+  // fetches even if it was left open; the remembered open state brings
+  // it back when the tier clears.
   useEffect(() => {
-    if (!unmappedOpen) {
+    if (!unmappedOpen || tier !== '') {
       statesRef.current.delete(unmappedKey);
       return;
     }
     if (arena) return;
-    const c = getColl('mine', q, 'unmapped', tier);
+    const c = getColl('mine', q, 'unmapped');
     const push = () => {
       statesRef.current.set(unmappedKey, c.getState());
       setSnap(c.getState());
@@ -198,10 +190,10 @@ export function LeaderboardView() {
     push();
     const unsub = c.subscribe(push);
     const st = c.getState();
-    if (st.params === undefined) void c.loadFirst({ q, mapped: 'unmapped', tier });
+    if (st.params === undefined) void c.loadFirst({ q, mapped: 'unmapped' });
     else void c.refreshHead();
     return unsub;
-  }, [unmappedOpen, unmappedKey, arena]);
+  }, [unmappedOpen, unmappedKey, arena, tier]);
 
   useEffect(() => () => {
     for (const c of collsRef.current.values()) c.dispose();
@@ -209,7 +201,7 @@ export function LeaderboardView() {
   }, []);
 
   const st = statesRef.current.get(activeKey) || null;
-  const unmappedSt = unmappedOpen ? statesRef.current.get(unmappedKey) || null : null;
+  const unmappedSt = unmappedOpen && tier === '' ? statesRef.current.get(unmappedKey) || null : null;
   const { phase, rows, loaded } = collState(st);
   const pagePhase = !loaded ? 'loading' : rows.length === 0 && phase === 'error' ? 'error' : 'ready';
   const source = st?.sources?.[0];
@@ -218,17 +210,18 @@ export function LeaderboardView() {
   const unmappedLoadNext = () => { void collsRef.current.get(unmappedKey)?.loadNext(); };
   const unmappedRetryFirst = () => {
     const c = collsRef.current.get(unmappedKey);
-    if (c) void c.loadFirst(c.getState().params || { q, mapped: 'unmapped', tier });
+    if (c) void c.loadFirst(c.getState().params || { q, mapped: 'unmapped' });
   };
 
   // The collections a refresh read should touch: the active tab's, plus
-  // Unmapped's while its section is open on Mine. Only loaded ones — a
-  // collapsed, never-visited, or arena-tab collection must not fetch.
+  // the unrated section's while it is open on Mine with no tier picked.
+  // Only loaded ones — a collapsed, never-visited, tier-hidden, or
+  // arena-tab collection must not fetch.
   const liveColls = () => {
     const out = [];
     const a = collsRef.current.get(activeKey);
     if (a && a.getState().params !== undefined) out.push(a);
-    if (unmappedOpen && !arena) {
+    if (unmappedOpen && !arena && tier === '') {
       const u = collsRef.current.get(unmappedKey);
       if (u && u.getState().params !== undefined) out.push(u);
     }
@@ -281,7 +274,7 @@ export function LeaderboardView() {
   const retryFirst = () => {
     const c = collsRef.current.get(activeKey);
     if (!c) return;
-    void c.loadFirst(c.getState().params || { q, mapped: arena ? 'all' : 'mapped', tier: arena ? '' : tier, sort: arena ? sort : '' });
+    void c.loadFirst(c.getState().params || { q, mapped: arena ? 'all' : mineMapped, tier: arena ? '' : tier, sort: arena ? sort : '' });
   };
 
   const tabView = arena
@@ -294,7 +287,7 @@ export function LeaderboardView() {
         restoreKey=${activeKey} unmappedRestoreKey=${unmappedKey} />`;
 
   return html`<div class="flex flex-col h-full">
-    <header class="flex items-center gap-2 h-12 px-2 sm:px-4 border-b border-line shrink-0">
+    <header class="flex items-center gap-2 h-12 px-2 sm:px-4 border-b border-line shrink-0 window-drag">
       <${MenuButton} />
       <span class="font-medium">Leaderboard</span>
       <span class="text-muted text-[13px] hidden sm:inline">Benchmark scores for your models</span>
@@ -303,6 +296,7 @@ export function LeaderboardView() {
         ${pollNote && html`<span class="text-xs text-faint hidden sm:inline">Server is still fetching</span>`}
         <${IconButton} icon="refresh" label="Refresh leaderboard" onClick=${refresh} disabled=${posting || refreshing} />
       </span>
+      <${WindowControls} />
     </header>
     <${Tabs} label="Leaderboard" current=${tab}
       tabs=${TABS.map((t) => ({ ...t, href: `#/leaderboard/${t.id}` }))} class="px-2 sm:px-4 shrink-0" />
@@ -413,7 +407,7 @@ function MineHeader({ query, onQuery, tier, onTier }) {
     <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
       <div class="min-w-0">
         <div class="text-[17px] font-semibold">My models</div>
-        <div class="text-muted text-[13px]">LMArena ratings for the models you have configured.</div>
+        <div class="text-muted text-[13px]">LMArena ratings for the models you have configured, highest first.</div>
       </div>
       <${SearchBox} value=${query} onQuery=${onQuery} placeholder="Search models" class="mb-0 w-full sm:w-64" />
     </div>
@@ -447,34 +441,39 @@ function MineTab({ st, unmappedSt, unmappedOpen, onToggleUnmapped, query, tier,
   const { phase, rows, loaded } = collState(st);
   const counts = st?.counts || null;
   const unmappedN = counts?.unmapped || 0;
+  const q = (query || '').trim();
+  const emptyText = tier !== ''
+    ? (q ? 'No models in this tier match the search.' : 'No models in this tier.')
+    : 'No rated models match the search.';
   return html`<div>
     ${!loaded && rows.length === 0 && phase !== 'error' && html`<div class="flex flex-col gap-2">${[1, 2, 3].map((i) => html`<div key=${i} class="skeleton h-[68px] rounded-xl"></div>`)}</div>`}
     ${loaded && counts?.mine === 0 && html`<p class="text-muted text-[13px] py-8 text-center">No configured models.</p>`}
-    ${loaded && counts?.mine !== 0 && html`${rows.length === 0 && ((query || '').trim() || tier !== '')
-      ? html`<p class="text-muted text-[13px] py-8 text-center">${tier !== '' ? 'No matched models fit these filters.' : 'No models match the search.'}</p>`
+    ${loaded && counts?.mine !== 0 && html`${rows.length === 0 && (q || tier !== '')
+      ? html`<p class="text-muted text-[13px] py-8 text-center">${emptyText}</p>`
        : rows.length > 0 && html`<${ModelRows} st=${st} label="Your models" restoreKey=${restoreKey} />`}
-      ${unmappedN > 0 && html`<div class="mt-6">
+      ${unmappedN > 0 && tier === '' && html`<div class="mt-6">
         <div class="flex items-center justify-between gap-2 pb-2">
-          <span class="text-[13px] font-medium">Unmapped · ${unmappedN}</span>
-          <${Button} kind="ghost" onClick=${onToggleUnmapped} aria-expanded=${unmappedOpen}>${unmappedOpen ? 'Hide unmapped' : 'Show unmapped'}</${Button}>
+          <span class="text-[13px] font-medium">No LMArena rating · ${unmappedN}</span>
+          <${Button} kind="ghost" onClick=${onToggleUnmapped} aria-expanded=${unmappedOpen}
+            aria-label=${unmappedOpen ? 'Hide models without an LMArena rating' : 'Show models without an LMArena rating'}>${unmappedOpen ? 'Hide' : 'Show'}</${Button}>
         </div>
-        ${unmappedOpen && html`<${UnmappedBody} st=${unmappedSt} query=${query} tier=${tier} onShowMore=${onUnmappedShowMore}
+        ${unmappedOpen && html`<${UnmappedBody} st=${unmappedSt} query=${query} onShowMore=${onUnmappedShowMore}
           onRetryFirst=${onUnmappedRetryFirst} restoreKey=${unmappedRestoreKey} />`}
       </div>`}`}
     <${PageFooter} st=${st} onShowMore=${onShowMore} />
   </div>`;
 }
 
-// UnmappedBody is the collapsed section's collection: its own windowed
-// rows, its own paging tail. It mounts only while open, under the same
-// tier the mapped list is filtered by.
-function UnmappedBody({ st, query, tier, onShowMore, onRetryFirst, restoreKey }) {
+// UnmappedBody is the unrated section's collection: its own windowed
+// rows, its own paging tail. It mounts only while open and no tier is
+// picked, and its reads never carry a tier.
+function UnmappedBody({ st, query, onShowMore, onRetryFirst, restoreKey }) {
   const { phase, rows, loaded } = collState(st);
   return html`<div>
     ${!loaded && rows.length === 0 && phase !== 'error' && html`<div class="skeleton h-24 rounded-xl"></div>`}
-    ${phase === 'error' && rows.length === 0 && html`<${ErrorBlock} title="Could not load unmapped models" message=${st?.error || ''} onRetry=${onRetryFirst} />`}
-    ${loaded && rows.length === 0 && ((query || '').trim() || tier !== '') && html`<p class="text-muted text-[13px] py-4 text-center">${tier !== '' ? 'No unmapped models fit these filters.' : 'No models match the search.'}</p>`}
-    ${loaded && rows.length > 0 && html`<${ModelRows} st=${st} label="Unmapped models" restoreKey=${restoreKey} />`}
+    ${phase === 'error' && rows.length === 0 && html`<${ErrorBlock} title="Could not load these models" message=${st?.error || ''} onRetry=${onRetryFirst} />`}
+    ${loaded && rows.length === 0 && (query || '').trim() && html`<p class="text-muted text-[13px] py-4 text-center">No models match the search.</p>`}
+    ${loaded && rows.length > 0 && html`<${ModelRows} st=${st} label="Models without an LMArena rating" restoreKey=${restoreKey} />`}
     <${PageFooter} st=${st} onShowMore=${onShowMore} />
   </div>`;
 }
@@ -494,21 +493,22 @@ const renderModelRow = (m) => html`<${ModelRow} m=${m} />`;
 
 // ProviderMark is the row's 28px provider tile: the provider's logo when
 // the icon set knows its id or lower-cased name, else the name's first
-// letter on a raised tile.
+// letter on a raised tile — providerId stands in when the name is empty.
 function ProviderMark({ m }) {
   const pid = m.providerId || '';
-  const pname = (m.providerName || '').toLowerCase();
+  const pname = (m.providerName || m.providerId || '').toLowerCase();
   const logo = hasLogo(pid) ? pid : hasLogo(pname) ? pname : null;
   return html`<div aria-hidden="true" class="w-7 h-7 rounded-lg bg-raised border border-line flex items-center justify-center shrink-0 overflow-hidden">
     ${logo
       ? html`<${Icon} name=${logo} size=${16} />`
-      : html`<span class="text-[12px] font-semibold text-muted">${(m.providerName || '?').charAt(0).toUpperCase()}</span>`}
+      : html`<span class="text-[12px] font-semibold text-muted">${(m.providerName || m.providerId || '?').charAt(0).toUpperCase()}</span>`}
   </div>`;
 }
 
 // ModelRow is one effort row: mark and model text on the left, rating,
-// tier badge, and basis on the right. The candidates expander is the
-// ambiguous_match affordance the dense row carried.
+// tier badge, and — only when the verdict has one — the basis line on
+// the right. The candidates expander is the ambiguous_match affordance
+// the dense row carried.
 function ModelRow({ m }) {
   const [open, setOpen] = useState(false);
   const cands = m.candidates || [];
@@ -520,7 +520,7 @@ function ModelRow({ m }) {
     <${ProviderMark} m=${m} />
     <div class="min-w-0 flex-1">
       <div class="font-medium truncate text-[13px]">${name}${m.effort && m.effort !== 'default' && html`<span class="text-muted font-normal"> · ${effortLabel(m.effort)}</span>`}</div>
-      <div class="text-[12px] text-muted truncate">by ${m.providerName}</div>
+      <div class="text-[12px] text-muted truncate">by ${m.providerName || m.providerId}</div>
       ${m.matchedDisplay && html`<div class="text-[11px] text-faint truncate" title=${'Matched as: ' + m.matchedDisplay}>Matched as: ${m.matchedDisplay}</div>`}
       ${showCands && html`<button type="button" aria-expanded=${open} onClick=${() => setOpen(!open)}
         class="mt-0.5 inline-flex items-center gap-1 text-[11px] text-accent hover:underline">
@@ -537,7 +537,7 @@ function ModelRow({ m }) {
     <div class="text-right shrink-0 w-[8.5rem] sm:w-56">
       <div class="flex items-center justify-end gap-2"><${TierBadge} m=${m} /><span class="text-[13px] font-medium tabular-nums">${fmtRating(m.arena?.rating)}</span></div>
       ${detail && html`<div class="text-[11px] text-faint">${detail}</div>`}
-      <div class="text-[11px] text-faint truncate" title=${basis}>${basis}</div>
+      ${basis && html`<div class="text-[11px] text-faint truncate" title=${basis}>${basis}</div>`}
     </div>
   </div>`;
 }

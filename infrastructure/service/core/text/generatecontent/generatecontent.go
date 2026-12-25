@@ -110,6 +110,7 @@ func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *
 	if err != nil {
 		return err
 	}
+	req.Header.Set("User-Agent", wire.UserAgent())
 	if prov.Credential().Kind() == enum.CredentialCloudIdentity {
 		// Vertex AI's native surface authenticates with the OAuth2 access
 		// token the cloud identity minted — x-goog-api-key is the API-key

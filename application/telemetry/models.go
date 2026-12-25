@@ -43,6 +43,7 @@ func capModelGroups(groups []valueobject.UsageGroup, limit int) ([]valueobject.U
 		other.Output += g.Output
 		other.CostUSD += g.CostUSD
 		other.Priced += g.Priced
+		other.Estimated += g.Estimated
 		other.DurationMS += g.DurationMS
 		other.TTFTMS += g.TTFTMS
 		other.TTFTCount += g.TTFTCount
@@ -142,6 +143,7 @@ func capUsageSeries(series []valueobject.UsageBucket, kept []valueobject.UsageGr
 		folded.Output += b.Output
 		folded.CostUSD += b.CostUSD
 		folded.Priced += b.Priced
+		folded.Estimated += b.Estimated
 		folded.DurationMS += b.DurationMS
 		folded.TTFTMS += b.TTFTMS
 		folded.TTFTCount += b.TTFTCount
@@ -169,6 +171,7 @@ func (a *App) ModelsPage(ctx context.Context, rangeName, q string, offset, limit
 	if err != nil {
 		return ModelsPageView{}, err
 	}
+	a.estimateCosts(ctx)
 	report, err := a.calls.Usage(ctx, drepo.UsageQuery{From: from, To: to})
 	if err != nil {
 		return ModelsPageView{}, err

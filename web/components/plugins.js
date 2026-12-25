@@ -1,19 +1,69 @@
-// Packages made for Claude Code, Codex, and Cursor: installed plugins,
-// package-specific settings, direct installs, and marketplace browsing.
-import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
+// Packages made for Claude Code, Codex, and Cursor: installed plugins, the
+// recommended catalog, suggested and added marketplaces, direct installs,
+// and the one setup dialog every install and enable passes through.
+import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { api, errorText } from '../lib/api.js';
 import { toast } from '../lib/store.js';
+import { searchItems } from '../lib/search.js';
+import { pollMCPRuntime } from '../lib/mcpruntime.js';
 import { Icon } from './icons.js';
 import { cx, Button, Checkbox, Dialog, ErrorBlock, Spinner, Toggle } from './ui.js';
+import { ConfigField, LONG_COPY, PluginSetup, pluginConfigMissing, pluginNeedsDialog } from './pluginsetup.js';
 
 const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full disabled:opacity-60';
 const card = 'rounded-xl border border-line bg-panel';
-const LONG_COPY = 'Downloading… this can take a minute.';
-const FORMAT = { claude: 'Claude Code', codex: 'Codex', cursor: 'Cursor', 'agent-plugins': 'Agent Plugins', bare: 'Folder' };
+const FORMAT = { claude: 'Claude Code', codex: 'Codex', cursor: 'Cursor', 'agent-plugins': 'Agent Plugins', bare: 'Plain' };
 const arr = (x) => Array.isArray(x) ? x : [];
 const base = (path) => (path || '').split('/').pop().replace(/\.[^.]+$/, '');
 const sourceText = (s) => s?.kind === 'path' ? s.path : [s?.url || '', s?.subdir || ''].filter(Boolean).join(' · ');
+// originText is the direct-install source line on a plugin card: the folder
+// path, the npm package, or the Git URL with its ref/sha pin shortened.
+const originText = (s) => {
+  if (!s) return '';
+  if (s.kind === 'path') return s.path || '';
+  if (s.kind === 'npm') return s.package ? `npm ${s.package}${s.version ? '@' + s.version : ''}` : '';
+  const pins = [s.ref && `ref ${s.ref.slice(0, 12)}`, s.sha && `sha ${s.sha.slice(0, 12)}`].filter(Boolean);
+  return [s.url || '', ...pins, s.subdir || ''].filter(Boolean).join(' · ');
+};
 const count = (x) => arr(x).length;
+const fmtMB = (v) => (Number.isInteger(v) ? String(v) : String(Math.round(v * 10) / 10));
+// programDownloadLine is the recommended card's one-line program summary:
+// what the pinned download is and this machine's build size, both server
+// data — the page never computes the size itself.
+const programDownloadLine = (program) => {
+  const name = program?.title || program?.name || 'the program';
+  const size = program?.size > 0 ? `, ${Math.max(1, Math.round(program.size / 1048576))} MB` : '';
+  return `Downloads ${name} ${program?.version || ''}${size}.`;
+};
+// programStateLine is the installed row's program status word.
+const programStateLine = (program) => {
+  if (program.state === 'ready') return 'ready';
+  if (program.state === 'installing') return 'downloading…';
+  if (program.state === 'unsupported') return 'no build for this system';
+  return 'not downloaded';
+};
+// suggestedFacts is the "316 plugins · about 10 MB download" tail a suggested
+// marketplace carries; each part drops out when the manifest did not say.
+const suggestedFacts = (s) => [
+  s.plugins > 0 ? `${s.plugins} plugin${s.plugins === 1 ? '' : 's'}` : '',
+  s.downloadMB > 0 ? `about ${fmtMB(s.downloadMB)} MB download` : '',
+].filter(Boolean).join(' · ');
+// suggestedLine is the same facts as a sentence under the no-match search
+// button: "316 plugins, about 10 MB to download."
+const suggestedLine = (s) => {
+  const line = [
+    s.plugins > 0 ? `${s.plugins} plugin${s.plugins === 1 ? '' : 's'}` : '',
+    s.downloadMB > 0 ? `about ${fmtMB(s.downloadMB)} MB to download` : '',
+  ].filter(Boolean).join(', ');
+  return line ? `${line}.` : '';
+};
+// displayName is what the owner sees for a plugin everywhere: the catalog
+// title when there is one, else the package name.
+const displayName = (p) => p?.title || p?.name || '';
+const REC_MARKET = 'nusashell-recommended';
+// connectShort words a runtime failure on an installed row; the raw reason
+// stays behind the Details disclosure. Unknown kinds read as a plain failure.
+const connectShort = (kind) => ({ unreachable: 'Did not answer', unauthorized: 'Sign-in refused' })[kind] || 'Could not start';
 
 function Section({ title, desc, children, aside }) {
   return html`<section class="mb-7">
@@ -25,7 +75,7 @@ function Section({ title, desc, children, aside }) {
 
 function Header() {
   return html`<div class="mb-4"><h2 class="text-[17px] font-semibold">Plugins</h2>
-    <p class="text-muted text-[13px] mt-0.5">Packages made for Claude Code, Codex, and Cursor. Their skills and commands join the / menu, and their MCP servers join every thread's tools.</p></div>`;
+    <p class="text-muted text-[13px] mt-0.5">Add abilities to every thread. A plugin can bring skills, commands, and tools.</p></div>`;
 }
 
 function relTime(t) {
@@ -40,46 +90,55 @@ function relTime(t) {
 export function Plugins() {
   const [plugins, setPlugins] = useState({ status: 'loading' });
   const [markets, setMarkets] = useState({ status: 'loading' });
+  const [query, setQuery] = useState('');
+  const [shown, setShown] = useState(50);
+  const [setup, setSetup] = useState(null);
   const [expanded, setExpanded] = useState('');
   const [runtime, setRuntime] = useState({});
   const [catalog, setCatalog] = useState(null);
   const [drafts, setDrafts] = useState({});
   const [busy, setBusy] = useState('');
-  const [installBusy, setInstallBusy] = useState(false);
-  const [enableAsk, setEnableAsk] = useState(null);
   const [removeAsk, setRemoveAsk] = useState(null);
-  const configRefs = useRef({});
+  const [suggestBusy, setSuggestBusy] = useState('');
+  const [openMarket, setOpenMarket] = useState('');
+  // rowErrors holds each expanded row's last refused settings check, keyed
+  // by plugin id — the same red block the setup dialog shows.
+  const [rowErrors, setRowErrors] = useState({});
+  const waitingRef = useRef(false);
 
-  const loadPlugins = () => {
-    api.plugins().then((d) => setPlugins({ status: 'ready', data: arr(d.data) }), (e) => setPlugins({ status: 'error', error: errorText(e) }));
-  };
-  const loadMarkets = () => {
-    api.marketplaces().then((d) => setMarkets({ status: 'ready', data: arr(d.data) }), (e) => setMarkets({ status: 'error', error: errorText(e) }));
-  };
+  const loadPlugins = () => api.plugins().then(
+    (d) => setPlugins({ status: 'ready', data: arr(d.data) }),
+    (e) => setPlugins({ status: 'error', error: errorText(e) }));
+  const loadMarkets = () => api.marketplaces().then(
+    (d) => setMarkets({ status: 'ready', data: arr(d.data), suggested: arr(d.suggested) }),
+    (e) => setMarkets({ status: 'error', error: errorText(e) }));
   const loadAll = () => { loadPlugins(); loadMarkets(); };
   useEffect(loadAll, []);
   useEffect(() => { api.skills({ group: 'plugin', limit: 200 }).then((d) => setCatalog(arr(d.data)), () => setCatalog([])); }, []);
 
   const plist = plugins.data || [];
+  const marketList = markets.data || [];
+  const suggested = markets.suggested || [];
+  const recommended = marketList.find((m) => m.builtin) || null;
+  const recEntries = arr(recommended?.entries);
+  const addedMarkets = marketList.filter((m) => !m.builtin);
+  const byId = useMemo(() => new Map(plist.map((p) => [p.id, p])), [plugins.data]);
+  const recByName = useMemo(() => new Map(recEntries.map((e) => [e.name, e])), [markets.data]);
+  const findPlugin = (market, name) => byId.get(name + '@' + market);
   const enabledCount = plist.filter((p) => p.enabled).length;
-  const expandedPlugin = plist.find((p) => p.id === expanded);
-  const waitingRuntime = expandedPlugin?.enabled && arr(expandedPlugin.components?.mcpServers).some((s) => !runtime[s.runtimeName]);
+  const q = query.trim();
 
-  useEffect(() => {
-    let stop = false, timer;
-    const read = () => api.mcpRuntime().then((d) => { if (!stop) setRuntime(d.data || {}); }, () => {});
-    read();
-    if (waitingRuntime) {
-      const started = Date.now();
-      const tick = () => {
-        if (Date.now() - started > 60_000) return;
-        read();
-        timer = setTimeout(tick, 3000);
-      };
-      timer = setTimeout(tick, 3000);
-    }
-    return () => { stop = true; clearTimeout(timer); };
-  }, [expanded, waitingRuntime, plist.map((p) => p.id + p.enabled).join('|')]);
+  const expandedPlugin = plist.find((p) => p.id === expanded);
+  const waitingRuntime = !!(expandedPlugin?.enabled && arr(expandedPlugin.components?.mcpServers).some((s) => {
+    const r = runtime[s.runtimeName];
+    return !r || r.starting;
+  }));
+  waitingRef.current = waitingRuntime;
+  useEffect(() => pollMCPRuntime({
+    onData: (d) => setRuntime(d),
+    done: () => !waitingRef.current,
+    timeoutMs: 60_000,
+  }), [expanded, waitingRuntime, plist.map((p) => p.id + p.enabled).join('|')]);
 
   const refreshPlugin = async (pid) => {
     const one = await api.plugin(pid);
@@ -87,13 +146,33 @@ export function Plugins() {
     return one;
   };
 
+  // While a pinned program downloads the page re-reads its plugin about
+  // once a second; program.state on the view is the only progress source.
+  const programIds = plist.filter((p) => p.program?.state === 'installing').map((p) => p.id).join('|');
+  useEffect(() => {
+    if (!programIds) return;
+    const timer = setInterval(() => {
+      for (const pid of programIds.split('|')) {
+        api.plugin(pid).then((one) => setPlugins((st) => ({ ...st, data: (st.data || []).map((x) => x.id === pid ? one : x) })), () => {});
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [programIds]);
+
+  const programAction = async (p) => {
+    setBusy('program:' + p.id);
+    try {
+      const view = await api.startProgram(p.id);
+      setPlugins((st) => ({ ...st, data: (st.data || []).map((x) => x.id === p.id ? view : x) }));
+    } catch (e) { toast(errorText(e), 'error'); } finally { setBusy(''); }
+  };
+
   const enable = async (p) => {
     setBusy('enable:' + p.id);
     try {
       await api.enablePlugin(p.id);
       await refreshPlugin(p.id);
-      toast(`${p.name} is enabled.`);
-    } catch (e) { toast(errorText(e), 'error'); } finally { setBusy(''); setEnableAsk(null); }
+    } catch (e) { toast(errorText(e), 'error'); } finally { setBusy(''); }
   };
 
   const togglePlugin = async (p, on) => {
@@ -102,15 +181,31 @@ export function Plugins() {
       try { await api.disablePlugin(p.id); await refreshPlugin(p.id); } catch (e) { toast(errorText(e), 'error'); } finally { setBusy(''); }
       return;
     }
-    if (arr(p.config).some((r) => r.missing)) {
-      setExpanded(p.id);
-      setTimeout(() => configRefs.current[p.id]?.scrollIntoView({ block: 'start', behavior: 'smooth' }), 30);
-      toast('Fill in the required settings first.', 'error');
+    if (pluginNeedsDialog(p)) {
+      setSetup({ plugin: p, label: displayName(p) });
       return;
     }
-    const stdio = arr(p.components?.mcpServers).filter((s) => s.type === 'stdio' && s.command);
-    if (stdio.length) setEnableAsk({ plugin: p, servers: stdio });
-    else enable(p);
+    enable(p);
+  };
+
+  // openSetup resolves a catalog entry to the dialog's target: an install
+  // when the plugin is not installed, the plugin itself when it is.
+  const openSetup = ({ market, entry }) => {
+    const pid = entry.name + '@' + market.name;
+    const p = byId.get(pid);
+    if (entry.installed) {
+      if (p) {
+        setSetup({ plugin: p, label: p.title || entry.title || p.name });
+      } else {
+        api.plugin(pid).then((v) => setSetup({ plugin: v, label: v.title || entry.title || v.name }), (e) => toast(errorText(e), 'error'));
+      }
+      return;
+    }
+    setSetup({ install: {
+      body: { marketplace: market.name, name: entry.name },
+      label: entry.title || entry.name,
+      long: entry.source?.kind === 'git' || entry.source?.kind === 'npm',
+    } });
   };
 
   const updatePlugin = async (p) => {
@@ -124,6 +219,12 @@ export function Plugins() {
 
   const saveConfig = async (p) => {
     const set = {}, unset = [];
+    setRowErrors((m) => {
+      if (!m[p.id]) return m;
+      const next = { ...m };
+      delete next[p.id];
+      return next;
+    });
     for (const row of arr(p.config)) {
       const key = p.id + '\0' + row.key;
       const v = drafts[key];
@@ -146,7 +247,15 @@ export function Plugins() {
         return next;
       });
       toast('Settings saved.');
-    } catch (e) { toast(errorText(e), 'error'); } finally { setBusy(''); }
+    } catch (e) {
+      // A refused program check gets the dialog's display — message, masked
+      // output behind Details, focus back on the form; anything else toasts.
+      if (e?.data?.output || e?.code === 'plugin_check_failed') {
+        setRowErrors((m) => ({ ...m, [p.id]: { message: errorText(e), output: e?.data?.output || '' } }));
+      } else {
+        toast(errorText(e), 'error');
+      }
+    } finally { setBusy(''); }
   };
 
   const clearConfig = async (p, row) => {
@@ -155,7 +264,6 @@ export function Plugins() {
       const one = await api.configurePlugin(p.id, { set: {}, unset: [row.key] });
       setPlugins((st) => ({ ...st, data: (st.data || []).map((x) => x.id === p.id ? one : x) }));
       setDrafts((d) => ({ ...d, [p.id + '\0' + row.key]: undefined }));
-      toast('Settings saved.');
     } catch (e) { toast(errorText(e), 'error'); } finally { setBusy(''); }
   };
 
@@ -164,33 +272,109 @@ export function Plugins() {
     try {
       await api.uninstallPlugin(p.id, !deleteData);
       setRemoveAsk(null);
+      setRowErrors((m) => {
+        if (!m[p.id]) return m;
+        const next = { ...m };
+        delete next[p.id];
+        return next;
+      });
       if (expanded === p.id) setExpanded('');
-      await Promise.all([api.plugins().then((d) => setPlugins({ status: 'ready', data: arr(d.data) })), api.marketplaces().then((d) => setMarkets({ status: 'ready', data: arr(d.data) }))]);
-      toast(`Uninstalled ${p.name}.`);
+      await Promise.all([loadPlugins(), loadMarkets()]);
     } catch (e) { toast(errorText(e), 'error'); } finally { setBusy(''); }
   };
 
-  if (plugins.status === 'loading') return html`<div><${Header} /><div class="flex flex-col gap-3">${[72, 72, 72].map((h, i) => html`<div key=${i} class="skeleton rounded-xl" style=${`height:${h}px`}></div>`)}</div></div>`;
-  if (plugins.status === 'error') return html`<div><${Header} /><${ErrorBlock} title="Could not load plugins" message=${plugins.error} onRetry=${loadPlugins} /></div>`;
+  // Browse on a suggested marketplace: add it, then open its list — nothing
+  // is fetched before that click.
+  const addSuggested = async (s) => {
+    setSuggestBusy(s.name);
+    try {
+      const v = await api.addMarketplace({ kind: 'git', url: s.url });
+      await loadMarkets();
+      setOpenMarket(v.name);
+    } catch (e) { toast(errorText(e), 'error'); } finally { setSuggestBusy(''); }
+  };
+
+  // The flat search list: installed plugins once, then every catalog entry
+  // that is not installed, labelled by where it comes from.
+  const results = useMemo(() => {
+    if (!q) return [];
+    const items = [];
+    for (const p of plist) items.push({ kind: 'plugin', plugin: p, text: [p.title, p.name, p.description, p.marketplace].filter(Boolean).join(' ') });
+    const pushEntries = (m) => {
+      for (const e of arr(m?.entries)) {
+        if (e.installed) continue;
+        items.push({ kind: 'entry', market: m, entry: e, text: [e.title, e.name, e.description, e.category, e.publisher].filter(Boolean).join(' ') });
+      }
+    };
+    pushEntries(recommended);
+    for (const m of addedMarkets) pushEntries(m);
+    return searchItems(items, q, { text: (r) => r.text });
+  }, [q, plugins.data, markets.data]);
+  const visibleResults = results.slice(0, shown);
+
+  const pluginRow = (p, tag) => html`<${PluginRow} key=${p.id} p=${p} tag=${tag} expanded=${expanded === p.id}
+    runtime=${runtime} catalog=${catalog} drafts=${drafts} setDrafts=${setDrafts} busy=${busy} rowError=${rowErrors[p.id]}
+    updateTo=${p.marketplace === REC_MARKET && recByName.get(p.name)?.updateAvailable ? recByName.get(p.name).version : ''}
+    onExpand=${() => setExpanded(expanded === p.id ? '' : p.id)} onToggle=${togglePlugin} onUpdate=${updatePlugin}
+    onSaveConfig=${saveConfig} onClearConfig=${clearConfig} onUninstall=${() => setRemoveAsk({ plugin: p, deleteData: false })}
+    onEnable=${enable} onProgram=${programAction} />`;
+
+  const resultRow = (r) => {
+    if (r.kind === 'plugin') {
+      return html`<div class=${cx(card, 'overflow-hidden')} key=${'p:' + r.plugin.id}>${pluginRow(r.plugin, 'Installed')}</div>`;
+    }
+    return html`<${EntryRow} key=${r.market.name + ':' + r.entry.name} entry=${r.entry}
+      plugin=${null} origin=${r.market.builtin ? 'Recommended' : r.market.name}
+      onOpen=${() => openSetup({ market: r.market, entry: r.entry })} onUpdate=${updatePlugin} busy=${busy} />`;
+  };
+
+  const installedSection = () => {
+    if (plugins.status === 'loading') return html`<${Section} title="Installed"><div class="flex flex-col gap-3">${[72, 72].map((h, i) => html`<div key=${i} class="skeleton rounded-xl" style=${`height:${h}px`}></div>`)}</div></${Section}>`;
+    if (plugins.status === 'error') return html`<${Section} title="Installed"><${ErrorBlock} title="Could not load plugins" message=${plugins.error} onRetry=${loadPlugins} /></${Section}>`;
+    if (!plist.length) return null;
+    return html`<${Section} title="Installed" aside=${html`<span class="text-xs text-faint shrink-0">${enabledCount} enabled</span>`}>
+      <div class=${cx(card, 'divide-y divide-line overflow-hidden')}>${plist.map((p) => pluginRow(p))}</div>
+    </${Section}>`;
+  };
+
+  // Recommended lists only what is not installed — an installed plugin's
+  // row in Installed carries its state, so nothing shows twice.
+  const recommendedSection = () => {
+    const open = recEntries.filter((e) => !e.installed);
+    if (markets.status === 'loading') return html`<${Section} title="Recommended"><div class="skeleton rounded-xl h-24"></div></${Section}>`;
+    if (markets.status === 'error' || !open.length) return null;
+    return html`<${Section} title="Recommended"><div class="flex flex-col gap-2">${open.map((e) => html`<${EntryCard} key=${e.name} entry=${e}
+      plugin=${null}
+      onOpen=${() => openSetup({ market: recommended, entry: e })} onUpdate=${updatePlugin} busy=${busy} />`)}</div></${Section}>`;
+  };
 
   return html`<div>
     <${Header} />
-    <${Section} title="Installed" aside=${html`<span class="text-xs text-faint shrink-0">${enabledCount} enabled</span>`}>
-      ${!plist.length ? html`<div class=${cx(card, 'p-5 text-[13px] text-muted')}>No plugins installed yet. Add a marketplace below, or install one from a Git URL or a folder.</div>` : html`
-        <div class=${cx(card, 'divide-y divide-line overflow-hidden')}>${plist.map((p) => html`<${PluginRow} key=${p.id} p=${p} expanded=${expanded === p.id}
-          runtime=${runtime} catalog=${catalog} drafts=${drafts} setDrafts=${setDrafts} busy=${busy}
-          onExpand=${() => setExpanded(expanded === p.id ? '' : p.id)} onToggle=${togglePlugin} onUpdate=${updatePlugin}
-          onSaveConfig=${saveConfig} onClearConfig=${clearConfig} onUninstall=${() => setRemoveAsk({ plugin: p, deleteData: false })}
-          configRef=${(el) => { configRefs.current[p.id] = el; }} />`)}
-        </div>`}
-    </${Section}>
-    <${DirectInstall} busy=${installBusy} setBusy=${setInstallBusy} onDone=${async (p) => { await loadAll(); setExpanded(p.id); }} />
-    <${Marketplaces} st=${markets} retry=${loadMarkets} reload=${loadAll} />
-    <${Dialog} open=${!!enableAsk} onClose=${() => setEnableAsk(null)} title=${enableAsk ? `Enable ${enableAsk.plugin.name}?` : ''}
-      footer=${html`<${Button} kind="ghost" onClick=${() => setEnableAsk(null)}>Cancel</${Button}><${Button} kind="primary" busy=${busy === 'enable:' + enableAsk?.plugin.id} onClick=${() => enable(enableAsk.plugin)}>Enable</${Button}>`}>
-      ${enableAsk && html`<div><p class="text-muted text-[13px]">This plugin starts these programs on this computer, with your account's permissions:</p>
-        <div class="mt-3 rounded-lg bg-raised border border-line p-3 font-mono text-xs flex flex-col gap-1.5">${enableAsk.servers.map((s) => html`<div key=${s.name} class="break-all">${s.command} ${arr(s.args).join(' ')}</div>`)}</div></div>`}
-    </${Dialog}>
+    <div class="relative mb-4">
+      <div class="absolute left-2.5 top-1/2 -translate-y-1/2 text-faint"><${Icon} name="search" size=${15} /></div>
+      <input class=${cx(inputCls, 'pl-8')} type="search" aria-label="Search plugins" placeholder="Search plugins"
+        value=${query} onInput=${(e) => { setQuery(e.target.value); setShown(50); }} />
+    </div>
+    ${q ? html`
+      ${!results.length ? html`<div class=${cx(card, 'p-5')}>
+        <p class="text-[13px] text-muted">Nothing matches “${q}”.</p>
+        ${!!suggested.length && html`<div class="mt-3 flex flex-col gap-3">${suggested.map((s) => html`<div key=${s.name} class="flex flex-col items-start gap-1">
+          <${Button} onClick=${() => addSuggested(s)}>${`Search ${s.title || s.name}`}</${Button}>
+          ${!!suggestedLine(s) && html`<span class="text-xs text-faint">${suggestedLine(s)}</span>`}
+        </div>`)}</div>`}
+      </div>` : html`
+        <div class="mb-3 text-xs text-muted">${results.length} result${results.length === 1 ? '' : 's'}</div>
+        <div class="flex flex-col gap-2">${visibleResults.map(resultRow)}</div>
+        ${results.length > visibleResults.length && html`<div class="mt-3"><${Button} onClick=${() => setShown(shown + 50)}>Show ${Math.min(50, results.length - visibleResults.length)} more</${Button}></div>`}`}
+    ` : html`
+      ${installedSection()}
+      ${recommendedSection()}
+      <${MorePlugins} st=${markets} suggested=${suggested} suggestBusy=${suggestBusy} onBrowseSuggested=${addSuggested}
+        openMarket=${openMarket} setOpenMarket=${setOpenMarket} reload=${loadAll} findPlugin=${findPlugin}
+        onOpen=${openSetup} onUpdate=${updatePlugin} busy=${busy} />
+      <${DirectInstall} onInstall=${(inst) => setSetup({ install: inst })} />
+    `}
+    ${setup && html`<${PluginSetup} target=${setup} onClose=${() => setSetup(null)} onChanged=${loadAll} />`}
     <${Dialog} open=${!!removeAsk} onClose=${() => setRemoveAsk(null)} title=${removeAsk ? `Uninstall ${removeAsk.plugin.name}?` : ''}
       footer=${html`<${Button} kind="ghost" onClick=${() => setRemoveAsk(null)}>Cancel</${Button}><${Button} kind="danger" busy=${busy === 'uninstall:' + removeAsk?.plugin.id} onClick=${() => uninstall(removeAsk.plugin, removeAsk.deleteData)}>Uninstall</${Button}>`}>
       ${removeAsk && html`<div class="flex flex-col gap-3"><p class="text-muted text-[13px]">Its files are removed. Its skills, commands, and MCP servers leave every thread.</p>
@@ -199,64 +383,110 @@ export function Plugins() {
   </div>`;
 }
 
-function PluginRow({ p, expanded, runtime, catalog, drafts, setDrafts, busy, onExpand, onToggle, onUpdate, onSaveConfig, onClearConfig, onUninstall, configRef }) {
+function PluginRow({ p, expanded, runtime, catalog, drafts, setDrafts, busy, rowError, tag, updateTo, onExpand, onToggle, onUpdate, onSaveConfig, onClearConfig, onUninstall, onEnable, onProgram }) {
   const skills = arr(p.components?.skills), commands = arr(p.components?.commands), mcps = arr(p.components?.mcpServers);
   const chips = [[skills.length, 'skill', 'skills'], [commands.length, 'command', 'commands'], [mcps.length, 'MCP server', 'MCP servers']].filter(([n]) => n);
+  const direct = p.marketplace === 'direct';
+  const recommended = p.marketplace === REC_MARKET;
+  const name = displayName(p) || p.name;
+  const origin = direct ? originText(p.source) : '';
+  const missing = arr(p.components?.missing);
+  const missingText = missing.length ? `Missing from this package: ${missing.join(', ')}.` + (direct ? ' The published package may include them — install it from its marketplace if one exists.' : '') : '';
   return html`<div class="px-4 py-3">
     <div class="flex flex-wrap items-start gap-3">
       <button type="button" class="flex-1 min-w-0 text-left" onClick=${onExpand}>
         <div class="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
-          <span class="font-medium text-[13px]">${p.name}</span>${p.marketplace !== 'direct' && html`<span class="text-xs text-faint">@${p.marketplace}</span>`}
-          <span class="text-[11px] px-1.5 py-0.5 rounded bg-raised text-muted">${FORMAT[p.format] || p.format}</span>
+          <span class="font-medium text-[13px]">${name}</span>${tag && html`<span class="text-[11px] px-1.5 py-0.5 rounded bg-raised text-faint">${tag}</span>`}${recommended ? html`<span class="text-[11px] px-1.5 py-0.5 rounded bg-raised text-muted">Recommended</span>` : !direct && html`<span class="text-xs text-faint">@${p.marketplace}</span>`}
+          ${!recommended && html`<span class="text-[11px] px-1.5 py-0.5 rounded bg-raised text-muted">${FORMAT[p.format] || p.format}</span>`}
           <span class="text-xs text-faint font-mono">${p.version}</span>
         </div>
+        ${origin && html`<div class="text-xs text-faint truncate mt-0.5" title=${origin}>${origin}</div>`}
         ${p.description && html`<div class="text-xs text-muted truncate mt-1">${p.description}</div>`}
         ${!!chips.length && html`<div class="flex flex-wrap gap-1.5 mt-2">${chips.map(([n, one, many]) => html`<span key=${many} class="text-[11px] px-1.5 py-0.5 rounded bg-raised text-muted">${n} ${n === 1 ? one : many}</span>`)}</div>`}
       </button>
-      <div class="ml-auto flex items-center gap-2">${busy === 'enable:' + p.id || busy === 'disable:' + p.id ? html`<${Spinner} size=${14} />` : html`<${Toggle} label=${'Enable ' + p.name} checked=${p.enabled} disabled=${!!p.problem} onChange=${(on) => onToggle(p, on)} />`}</div>
+      <div class="ml-auto flex items-center gap-2 shrink-0">${updateTo && html`<${Button} busy=${busy === 'update:' + p.id} onClick=${() => onUpdate(p)}>${busy === 'update:' + p.id ? 'Updating…' : 'Update to ' + updateTo}</${Button}>`}${busy === 'enable:' + p.id || busy === 'disable:' + p.id ? html`<${Spinner} size=${14} />` : !p.enabled && !p.problem && pluginConfigMissing(p) ? html`<${Button} kind="primary" onClick=${() => onToggle(p, true)}>Finish setup</${Button}>` : html`<${Toggle} label=${'Enable ' + name} checked=${p.enabled} disabled=${!!p.problem} onChange=${(on) => onToggle(p, on)} />`}</div>
     </div>
     ${p.problem && html`<div class="mt-2 text-xs text-warn flex gap-1.5"><${Icon} name="alert" size=${14} class="mt-px" /><span>${p.problem}</span></div>`}
-    ${expanded && html`<${Details} p=${p} runtime=${runtime} catalog=${catalog} drafts=${drafts} setDrafts=${setDrafts} busy=${busy} onUpdate=${onUpdate} onSaveConfig=${onSaveConfig} onClearConfig=${onClearConfig} onUninstall=${onUninstall} configRef=${configRef} />`}
+    ${missingText && html`<div class="mt-2 text-xs text-warn flex gap-1.5"><${Icon} name="alert" size=${14} class="mt-px" /><span>${missingText}</span></div>`}
+    ${expanded && html`<${Details} p=${p} runtime=${runtime} catalog=${catalog} drafts=${drafts} setDrafts=${setDrafts} busy=${busy} rowError=${rowError}
+      onUpdate=${onUpdate} onSaveConfig=${onSaveConfig} onClearConfig=${onClearConfig} onUninstall=${onUninstall} onEnable=${onEnable} onProgram=${onProgram} />`}
   </div>`;
 }
 
-function Details({ p, runtime, catalog, drafts, setDrafts, busy, onUpdate, onSaveConfig, onClearConfig, onUninstall, configRef }) {
+// ProgramLine is the installed row's expanded program status: the pinned
+// name and version with its state word, and Download/Try again while the
+// program is not on disk. The dialog's ProgramStatus owns the in-flight
+// wording; this row only needs the verdict and the way to ask again.
+function ProgramLine({ program, busy, onRetry }) {
+  const name = program.title || program.name || 'program';
+  const meta = `${name} ${program.version}`;
+  if (program.state === 'ready') {
+    return html`<div class="text-[13px] text-muted">${meta} · ready</div>`;
+  }
+  if (program.state === 'installing') {
+    return html`<div class="text-[13px] text-muted flex items-center gap-2"><${Spinner} size=${14} />${meta} · downloading…</div>`;
+  }
+  if (program.state === 'unsupported') {
+    return html`<div class="text-[13px] text-faint">${meta} · no build for this system</div>`;
+  }
+  return html`<div class="text-[13px] text-muted flex flex-wrap items-center gap-x-2 gap-y-1">
+    <span>${meta} · ${programStateLine(program)}</span>
+    ${program.error && html`<span class="text-xs text-bad break-words">${program.error}</span>`}
+    <${Button} busy=${busy === 'program'} onClick=${onRetry}>${program.error ? 'Try again' : 'Download'}</${Button}>
+  </div>`;
+}
+
+function Details({ p, runtime, catalog, drafts, setDrafts, busy, rowError, onUpdate, onSaveConfig, onClearConfig, onUninstall, onEnable, onProgram }) {
   const prefix = p.name + ':';
   const rows = arr(catalog).filter((r) => r.source === 'plugin' && r.name.startsWith(prefix));
   const names = rows.length ? rows : arr(p.components?.skills).concat(arr(p.components?.commands)).map((path) => ({ name: prefix + base(path), command: arr(p.components?.commands).includes(path) }));
   const skillNames = names.filter((r) => !r.command).map((r) => r.name);
   const commandNames = names.filter((r) => r.command).map((r) => r.name);
   const mcps = arr(p.components?.mcpServers);
+  const configRef = useRef(null);
+  // A refused settings check returns focus to the first config input, the
+  // same recovery the setup dialog gives.
+  useEffect(() => {
+    if (rowError) configRef.current?.querySelector('input')?.focus();
+  }, [rowError]);
   const unused = [];
   if (count(p.components?.hooks)) unused.push('hooks');
   if (count(p.components?.agents)) unused.push('agents');
   unused.push(...arr(p.components?.unsupported));
-  return html`<div class="mt-3 pt-3 border-t border-line flex flex-col gap-4" ref=${configRef}>
+  return html`<div class="mt-3 pt-3 border-t border-line flex flex-col gap-4">
     <${NameList} title="Skills" names=${skillNames} />
     <${NameList} title="Commands" names=${commandNames} />
     ${!!mcps.length && html`<div><div class="text-xs text-faint mb-1.5">MCP servers</div><div class="flex flex-col gap-1.5">${mcps.map((s) => {
       const r = runtime[s.runtimeName];
-      return html`<div key=${s.name} class="text-[13px] flex flex-wrap items-center gap-x-2 gap-y-1"><span class="font-mono text-xs">${s.name}</span><${ServerStatus} enabled=${p.enabled} state=${r} /></div>`;
+      return html`<div key=${s.name} class="text-[13px] flex flex-wrap items-center gap-x-2 gap-y-1"><span class="font-mono text-xs">${s.name}</span><${ServerStatus} enabled=${p.enabled} state=${r} onRetry=${() => onEnable(p)} /></div>`;
     })}</div></div>`}
     ${!!unused.length && html`<div class="text-xs text-faint" title="NusaShell reads these but does not run them yet.">Not used yet: ${unused.join(', ')}</div>`}
-    ${!!arr(p.config).length && html`<div><div class="text-xs text-faint mb-2">Config</div><div class="grid gap-3 sm:grid-cols-2">${arr(p.config).map((row) => html`<${ConfigField} key=${row.key} p=${p} row=${row} drafts=${drafts} setDrafts=${setDrafts} onClear=${onClearConfig} />`)}</div>
+    ${p.program && html`<div><div class="text-xs text-faint mb-1.5">Program</div><${ProgramLine} program=${p.program} busy=${'program:' + p.id} onRetry=${() => onProgram(p)} /></div>`}
+    ${!!arr(p.config).length && html`<div><div class="text-xs text-faint mb-2">Config</div><div ref=${configRef} class="grid gap-3 sm:grid-cols-2">${arr(p.config).map((row) => html`<${ConfigField} key=${row.key} p=${p} row=${row} drafts=${drafts} setDrafts=${setDrafts} onClear=${onClearConfig} />`)}</div>
+      ${rowError && html`<div class="mt-3 rounded-lg border border-bad/30 bg-bad/10 p-3">
+        <p class="text-xs text-bad">${rowError.message}</p>
+        ${rowError.output && html`<details class="mt-2 text-xs"><summary class="cursor-pointer text-muted select-none">Details</summary><pre class="mt-1 text-faint whitespace-pre-wrap break-words">${rowError.output}</pre></details>`}
+      </div>`}
       <div class="mt-3"><${Button} kind="primary" busy=${busy === 'config:' + p.id} onClick=${() => onSaveConfig(p)}>Save settings</${Button}></div></div>`}
     <div class="flex flex-wrap gap-2"><${Button} busy=${busy === 'update:' + p.id} onClick=${() => onUpdate(p)}>${busy === 'update:' + p.id ? 'Updating…' : 'Update'}</${Button}><${Button} kind="danger" onClick=${onUninstall}>Uninstall</${Button}></div>
   </div>`;
 }
 
 
-function ServerStatus({ enabled, state: r }) {
+function ServerStatus({ enabled, state: r, onRetry }) {
   const [late, setLate] = useState(false);
   useEffect(() => {
     setLate(false);
-    if (!enabled || r) return;
+    if (!enabled || (r && !r.starting)) return;
     const timer = setTimeout(() => setLate(true), 60_000);
     return () => clearTimeout(timer);
-  }, [enabled, !!r]);
+  }, [enabled, !r || !!r.starting]);
   if (!enabled) return html`<span class="text-xs text-faint">Off</span>`;
   if (r?.connected) return html`<span class="text-xs text-ok flex items-center gap-1"><span class="size-1.5 rounded-full bg-ok"></span>Connected · ${r.tools} tools</span>`;
-  if (r?.error) return html`<span class="text-xs text-bad flex items-center gap-1"><span class="size-1.5 rounded-full bg-bad"></span>${r.error}</span>`;
+  if (r?.error) return html`<span class="text-xs text-bad flex items-center gap-1.5"><span class="size-1.5 rounded-full bg-bad"></span>${connectShort(r.errorKind)}</span>
+    <details class="text-xs"><summary class="cursor-pointer text-muted select-none">Details</summary><span class="text-faint break-all">${r.error}</span></details>
+    <${Button} onClick=${onRetry}>Retry</${Button}>`;
+  if (r && !r.starting) return html`<span class="text-xs text-faint">Not connected. It reconnects the next time a thread uses it.</span>`;
   return html`<span class="text-xs text-faint">${late ? "Not started — check the server's command" : 'Starting…'}</span>`;
 }
 
@@ -265,77 +495,185 @@ function NameList({ title, names }) {
   return html`<div><div class="text-xs text-faint mb-1.5">${title}</div><div class="flex flex-wrap gap-1.5">${names.map((n) => html`<code key=${n} class="text-xs bg-raised rounded px-1.5 py-0.5">${n}</code>`)}</div></div>`;
 }
 
-function ConfigField({ p, row, drafts, setDrafts, onClear }) {
-  const key = p.id + '\0' + row.key;
-  const value = drafts[key] !== undefined ? drafts[key] : row.sensitive ? '' : (row.value || (row.type === 'boolean' ? row.default || '' : ''));
-  const setValue = (v) => setDrafts((d) => ({ ...d, [key]: String(v) }));
-  const label = row.title || row.key;
-  return html`<label class="block min-w-0">
-    <span class="flex items-center gap-2 text-xs text-muted mb-1">${label}${row.required && html`<span class="text-[11px] text-warn">Required</span>`}${row.set && !row.required && html`<button type="button" class="text-accent hover:underline" onClick=${(e) => { e.preventDefault(); onClear(p, row); }}>Clear</button>`}</span>
-    ${row.type === 'boolean' ? html`<${Checkbox} checked=${value === 'true'} onChange=${(v) => setValue(v ? 'true' : 'false')}>${label}</${Checkbox}>` : html`<input class=${inputCls} type=${row.type === 'number' ? 'number' : row.sensitive ? 'password' : 'text'} value=${value}
-      placeholder=${row.sensitive ? row.set ? 'Saved — type to replace' : 'Not set' : row.default || ''} onInput=${(e) => setValue(e.target.value)} />`}
-    ${row.description && html`<span class="block text-xs text-faint mt-1">${row.description}</span>`}
-  </label>`;
+// EntryActions is the one action column every catalog entry shares — the
+// recommended card, the flat search rows, and a marketplace's browse list
+// all render the same server-driven states.
+function EntryActions({ entry, plugin, onOpen, onUpdate, busy }) {
+  const missing = arr(entry.missing);
+  let action = null;
+  if (!entry.installed) {
+    if (entry.installable) {
+      action = missing.length
+        ? html`<${Button} kind="primary" disabled>Install</${Button}>`
+        : html`<${Button} kind="primary" onClick=${onOpen}>Install</${Button}>`;
+    }
+  } else if (!entry.enabled) {
+    action = plugin && pluginConfigMissing(plugin)
+      ? html`<${Button} kind="primary" onClick=${onOpen}>Finish setup</${Button}>`
+      : html`<${Button} kind="primary" onClick=${onOpen}>Turn on</${Button}>`;
+  } else {
+    action = html`<span class="text-[11px] px-1.5 py-0.5 rounded bg-ok/10 text-ok self-start sm:self-end">On</span>`;
+  }
+  return html`<div class="flex flex-col gap-2 items-stretch sm:items-end shrink-0">
+    ${action}
+    ${entry.updateAvailable && plugin && html`<${Button} busy=${busy === 'update:' + plugin.id} onClick=${() => onUpdate(plugin)}>Update to ${entry.version}</${Button}>`}
+  </div>`;
 }
 
-function DirectInstall({ busy, setBusy, onDone }) {
-  const [value, setValue] = useState(''), [ref, setRef] = useState(''), [subfolder, setSubfolder] = useState(''), [open, setOpen] = useState(false);
-  const install = async () => {
-    if (!value.trim()) return;
-    setBusy(true);
-    const source = /^(\/|~|[A-Za-z]:[\\/])/.test(value.trim()) ? { kind: 'path', path: value.trim() } : { kind: 'git', url: value.trim(), ...(ref.trim() && { ref: ref.trim() }), ...(subfolder.trim() && { subdir: subfolder.trim() }) };
-    try { const p = await api.installPlugin({ source }); toast(`Installed ${p.name} — turn it on when you're ready.`); await onDone(p); setValue(''); }
-    catch (e) { toast(errorText(e), 'error'); } finally { setBusy(false); }
+// EntryCard is the recommended catalog's rich row: title, publisher, the
+// needs line with its hints behind a disclosure, and the About link.
+function EntryCard({ entry, plugin, onOpen, onUpdate, busy }) {
+  const [hintsOpen, setHintsOpen] = useState(false);
+  const title = entry.title || entry.name;
+  const needs = arr(entry.needs);
+  const missing = arr(entry.missing);
+  const hintList = [...new Set([...needs.map((n) => n.hint), ...missing.map((m) => m.hint)].filter(Boolean))];
+  const others = [...new Set(arr(entry.otherInstalls).map((id) => id.slice(id.indexOf('@') + 1)))];
+  return html`<div class=${cx(card, 'p-4')}>
+    <div class="flex flex-col sm:flex-row gap-3 items-start">
+      <div class="flex-1 min-w-0">
+        <div class="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
+          <span class="font-medium text-[14px]">${title}</span>
+          ${entry.publisher && html`<span class="text-xs text-faint">by ${entry.publisher}</span>`}
+        </div>
+        ${entry.description && html`<p class="text-[13px] text-muted mt-1">${entry.description}</p>`}
+        ${needs.length > 0 && html`<div class="text-xs text-muted mt-2">Needs: ${needs.map((n) => n.name || n.command || n.kind).join(' · ')}</div>`}
+        ${entry.program && html`<div class="text-xs text-faint mt-1">${programDownloadLine(entry.program)}</div>`}
+        ${!!hintList.length && html`<div class="mt-1.5">
+          <button type="button" class="text-xs text-muted hover:text-fg inline-flex items-center gap-1" aria-expanded=${hintsOpen} onClick=${() => setHintsOpen(!hintsOpen)}>
+            <${Icon} name=${hintsOpen ? 'chevronDown' : 'chevronRight'} size=${13} />How to get these</button>
+          ${hintsOpen && html`<ul class="mt-1.5 flex flex-col gap-1 text-xs text-muted pl-5 list-disc">${hintList.map((h) => html`<li key=${h}>${h}</li>`)}</ul>`}
+        </div>`}
+        <div class="flex flex-wrap items-center gap-x-3 gap-y-1 mt-2">
+          ${entry.homepage && html`<a href=${entry.homepage} target="_blank" rel="noreferrer" class="text-xs text-accent hover:underline">About</a>`}
+          ${!!others.length && html`<span class="text-[11px] text-faint">Also installed from ${others.join(', ')}.</span>`}
+        </div>
+        ${!entry.installable && entry.reason && html`<p class="mt-2 text-xs text-faint">${entry.reason}</p>`}
+        ${missing.map((m) => html`<p key=${m.name} class="mt-2 text-xs text-warn flex gap-1.5"><${Icon} name="alert" size=${14} class="mt-px shrink-0" /><span>${m.hint || m.name}</span></p>`)}
+      </div>
+      <div class="w-full sm:w-auto"><${EntryActions} entry=${entry} plugin=${plugin} onOpen=${onOpen} onUpdate=${onUpdate} busy=${busy} /></div>
+    </div>
+  </div>`;
+}
+
+// EntryRow is the compact catalog row the flat search results and a
+// marketplace's browse list share; origin names where it comes from.
+function EntryRow({ entry, plugin, origin, onOpen, onUpdate, busy }) {
+  const title = entry.title || entry.name;
+  const missing = arr(entry.missing);
+  return html`<div class=${cx(card, 'p-3 flex flex-col sm:flex-row gap-3 items-start')}>
+    <div class="flex-1 min-w-0">
+      <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span class="font-medium text-[13px]">${title}</span>
+        ${entry.publisher && html`<span class="text-[11px] text-faint">by ${entry.publisher}</span>`}
+        ${entry.category && html`<span class="text-[11px] px-1.5 py-0.5 rounded bg-raised text-muted">${entry.category}</span>`}
+        ${entry.version && html`<span class="text-xs text-faint font-mono">${entry.version}</span>`}
+        <span class="text-[11px] px-1.5 py-0.5 rounded bg-raised text-faint">${origin}</span>
+      </div>
+      ${entry.description && html`<p class="text-xs text-muted mt-1 line-clamp-2">${entry.description}</p>`}
+      ${!entry.installable && entry.reason && html`<p class="text-xs text-faint mt-1">${entry.reason}</p>`}
+      ${missing.map((m) => html`<p key=${m.name} class="mt-1 text-xs text-warn flex gap-1.5"><${Icon} name="alert" size=${14} class="mt-px shrink-0" /><span>${m.hint || m.name}</span></p>`)}
+    </div>
+    <${EntryActions} entry=${entry} plugin=${plugin} onOpen=${onOpen} onUpdate=${onUpdate} busy=${busy} />
+  </div>`;
+}
+
+function MorePlugins({ st, suggested, suggestBusy, onBrowseSuggested, openMarket, setOpenMarket, reload, findPlugin, onOpen, onUpdate, busy }) {
+  const [localBusy, setLocalBusy] = useState('');
+  const [addOpen, setAddOpen] = useState(false);
+  const [url, setUrl] = useState('');
+  // The built-in recommended catalog is not an added marketplace: it never
+  // gets Refresh/Remove rows here.
+  const markets = (st.data || []).filter((m) => !m.builtin);
+  const refresh = async (m) => {
+    setLocalBusy('refresh:' + m.name);
+    try { await api.refreshMarketplace(m.name); reload(); } catch (e) { toast(errorText(e), 'error'); } finally { setLocalBusy(''); }
   };
-  return html`<${Section} title="Install from a link or folder"><div class=${cx(card, 'p-4')}>
-    <div class="flex flex-col sm:flex-row gap-2"><input class=${inputCls} placeholder="Git URL or folder path" value=${value} onInput=${(e) => setValue(e.target.value)} /><${Button} kind="primary" busy=${busy} onClick=${install}>Install</${Button}></div>
-    ${busy && html`<p class="text-xs text-muted mt-2">${LONG_COPY}</p>`}
-    <button type="button" class="mt-2 text-xs text-muted hover:text-fg flex items-center gap-1" onClick=${() => setOpen(!open)}><${Icon} name=${open ? 'chevronDown' : 'chevronRight'} size=${13} />Options</button>
-    ${open && html`<div class="grid sm:grid-cols-2 gap-2 mt-2"><input class=${inputCls} placeholder="Ref" value=${ref} onInput=${(e) => setRef(e.target.value)} /><input class=${inputCls} placeholder="Subfolder" value=${subfolder} onInput=${(e) => setSubfolder(e.target.value)} /></div>`}
-  </div></${Section}>`;
-}
-
-function Marketplaces({ st, retry, reload }) {
-  const [busy, setBusy] = useState(''), [url, setUrl] = useState(''), [open, setOpen] = useState('');
-  const add = async (sourceTextValue) => {
-    const v = sourceTextValue.trim(); if (!v) return;
-    setBusy('add');
+  const remove = async (m) => {
+    setLocalBusy('remove:' + m.name);
+    try { await api.removeMarketplace(m.name); reload(); } catch (e) { toast(errorText(e), 'error'); } finally { setLocalBusy(''); }
+  };
+  const add = async () => {
+    const v = url.trim();
+    if (!v) return;
+    setLocalBusy('add');
     const source = /^(\/|~|[A-Za-z]:[\\/])/.test(v) ? { kind: 'path', path: v } : { kind: 'git', url: v };
-    try { await api.addMarketplace(source); setUrl(''); toast('Marketplace added.'); reload(); } catch (e) { toast(errorText(e), 'error'); } finally { setBusy(''); }
+    try { await api.addMarketplace(source); setUrl(''); reload(); } catch (e) { toast(errorText(e), 'error'); } finally { setLocalBusy(''); }
   };
-  const refresh = async (m) => { setBusy('refresh:' + m.name); try { await api.refreshMarketplace(m.name); reload(); } catch (e) { toast(errorText(e), 'error'); } finally { setBusy(''); } };
-  const remove = async (m) => { setBusy('remove:' + m.name); try { await api.removeMarketplace(m.name); reload(); toast(`Removed ${m.name}.`); } catch (e) { toast(errorText(e), 'error'); } finally { setBusy(''); } };
-  const form = html`<div class=${cx(card, 'p-4 mt-3')}><div class="flex flex-col sm:flex-row gap-2"><input class=${inputCls} placeholder="Marketplace Git URL or folder" value=${url} onInput=${(e) => setUrl(e.target.value)} /><${Button} busy=${busy === 'add'} onClick=${() => add(url)}>Add</${Button}></div>${busy === 'add' && html`<p class="text-xs text-muted mt-2">${LONG_COPY}</p>`}</div>`;
-  return html`<${Section} title="Marketplaces">
-    ${st.status === 'loading' ? html`<div class="skeleton rounded-xl h-24"></div>` : st.status === 'error' ? html`<${ErrorBlock} title="Could not load marketplaces" message=${st.error} onRetry=${retry} />` : html`
-      ${!st.data.length && html`<div class=${cx(card, 'p-5')}><p class="text-[13px] text-muted mb-3">No marketplaces yet.</p><${Button} onClick=${() => add('https://github.com/anthropics/claude-plugins-official')}>Add Anthropic's official marketplace</${Button}></div>`}
-      ${!!st.data.length && html`<div class=${cx(card, 'divide-y divide-line')}>${st.data.map((m) => html`<div key=${m.name} class="px-4 py-3">
-        <div class="flex flex-wrap items-start gap-3"><button type="button" class="flex-1 min-w-0 text-left" onClick=${() => setOpen(open === m.name ? '' : m.name)}>
-          <div class="font-medium text-[13px]">${m.name}</div><div class="text-xs text-faint truncate mt-0.5">${sourceText(m.source)}</div>
-          <div class="text-xs text-muted mt-1">${arr(m.entries).length} plugins · updated ${relTime(m.updatedAt)}</div>${m.problem && html`<div class="mt-2 text-xs text-warn flex gap-1.5"><${Icon} name="alert" size=${14} class="mt-px" />${m.problem}</div>`}
-        </button><div class="flex gap-2 ml-auto"><${Button} busy=${busy === 'refresh:' + m.name} onClick=${() => refresh(m)}>Refresh</${Button}><${Button} kind="danger" busy=${busy === 'remove:' + m.name} onClick=${() => remove(m)}>Remove</${Button}></div></div>
-        ${open === m.name && html`<${Browse} m=${m} reload=${reload} />`}
-      </div>`)}</div>`}
-      ${form}`}
+  return html`<${Section} title="More plugins">
+    ${st.status === 'loading' ? html`<div class="skeleton rounded-xl h-24"></div>` : st.status === 'error' ? html`<${ErrorBlock} title="Could not load marketplaces" message=${st.error} onRetry=${reload} />` : html`
+      <div class=${cx(card, 'divide-y divide-line overflow-hidden')}>
+        ${suggested.map((s) => html`<div key=${'s:' + s.name} class="px-4 py-3 flex flex-wrap items-start gap-3">
+          <div class="flex-1 min-w-0">
+            <div class="font-medium text-[13px]">${s.title || s.name}</div>
+            ${s.description && html`<div class="text-xs text-muted mt-0.5">${s.description}</div>`}
+            ${!!suggestedFacts(s) && html`<div class="text-xs text-faint mt-1">${suggestedFacts(s)}</div>`}
+          </div>
+          <${Button} busy=${suggestBusy === s.name} onClick=${() => onBrowseSuggested(s)}>${suggestBusy === s.name ? 'Downloading…' : 'Browse'}</${Button}>
+        </div>`)}
+        ${markets.map((m) => html`<div key=${m.name} class="px-4 py-3">
+          <div class="flex flex-wrap items-start gap-3">
+            <button type="button" class="flex-1 min-w-0 text-left" onClick=${() => setOpenMarket(openMarket === m.name ? '' : m.name)}>
+              <div class="font-medium text-[13px]">${m.name}</div>
+              <div class="text-xs text-faint truncate mt-0.5">${sourceText(m.source)}</div>
+              <div class="text-xs text-muted mt-1">${arr(m.entries).length} plugins${m.updatedAt ? ` · updated ${relTime(m.updatedAt)}` : ''}</div>
+              ${m.problem && html`<div class="mt-2 text-xs text-warn flex gap-1.5"><${Icon} name="alert" size=${14} class="mt-px" />${m.problem}</div>`}
+            </button>
+            <div class="flex gap-2 ml-auto"><${Button} busy=${localBusy === 'refresh:' + m.name} onClick=${() => refresh(m)}>Refresh</${Button}><${Button} kind="danger" busy=${localBusy === 'remove:' + m.name} onClick=${() => remove(m)}>Remove</${Button}></div>
+          </div>
+          ${openMarket === m.name && html`<${Browse} m=${m} findPlugin=${findPlugin} onOpen=${onOpen} onUpdate=${onUpdate} busy=${busy} />`}
+        </div>`)}
+        ${!suggested.length && !markets.length && html`<div class="px-4 py-5 text-[13px] text-muted">No marketplaces yet.</div>`}
+        <div class="px-4 py-3">
+          <button type="button" class="text-xs text-muted hover:text-fg flex items-center gap-1" aria-expanded=${addOpen} onClick=${() => setAddOpen(!addOpen)}>
+            <${Icon} name=${addOpen ? 'chevronDown' : 'chevronRight'} size=${13} />Add another marketplace</button>
+          ${addOpen && html`<div class="flex flex-col sm:flex-row gap-2 mt-2">
+            <input class=${inputCls} placeholder="Marketplace Git URL or folder" value=${url} onInput=${(e) => setUrl(e.target.value)} />
+            <${Button} busy=${localBusy === 'add'} onClick=${add}>Add</${Button}>
+            ${localBusy === 'add' && html`<p class="text-xs text-muted sm:basis-full">${LONG_COPY}</p>`}
+          </div>`}
+        </div>
+      </div>`}
   </${Section}>`;
 }
 
-function Browse({ m, reload }) {
-  const [q, setQ] = useState(''), [shown, setShown] = useState(50), [busy, setBusy] = useState('');
+function Browse({ m, findPlugin, onOpen, onUpdate, busy }) {
+  const [q, setQ] = useState(''), [shown, setShown] = useState(50);
   const needle = q.trim().toLowerCase();
-  const entries = arr(m.entries).slice().sort((a, b) => a.name.localeCompare(b.name)).filter((e) => !needle || [e.name, e.description, e.category].join(' ').toLowerCase().includes(needle));
+  const entries = arr(m.entries).slice().sort((a, b) => a.name.localeCompare(b.name))
+    .filter((e) => !needle || [e.name, e.title, e.description, e.category, e.publisher].filter(Boolean).join(' ').toLowerCase().includes(needle));
   const visible = entries.slice(0, shown);
-  const install = async (e) => {
-    setBusy(e.name);
-    try { const p = await api.installPlugin({ marketplace: m.name, name: e.name }); toast(`Installed ${p.name} — turn it on when you're ready.`); reload(); }
-    catch (err) { toast(errorText(err), 'error'); } finally { setBusy(''); }
+  return html`<div class="mt-3 pt-3 border-t border-line">
+    <input class=${cx(inputCls, 'mb-3')} placeholder=${`Search ${arr(m.entries).length} plugins`} value=${q} onInput=${(e) => { setQ(e.target.value); setShown(50); }} />
+    <div class="flex flex-col gap-2">${visible.map((e) => html`<${EntryRow} key=${e.name} entry=${e}
+      plugin=${e.installed ? findPlugin(m.name, e.name) : null} origin=${m.name}
+      onOpen=${() => onOpen({ market: m, entry: e })} onUpdate=${onUpdate} busy=${busy} />`)}</div>
+    ${entries.length > visible.length && html`<div class="mt-2"><${Button} onClick=${() => setShown(shown + 50)}>Show ${Math.min(50, entries.length - visible.length)} more</${Button}></div>`}
+    ${!entries.length && html`<p class="text-xs text-faint">No plugins match.</p>`}
+  </div>`;
+}
+
+function DirectInstall({ onInstall }) {
+  const [value, setValue] = useState(''), [ref, setRef] = useState(''), [subfolder, setSubfolder] = useState('');
+  const [optsOpen, setOptsOpen] = useState(false), [formOpen, setFormOpen] = useState(false);
+  const typedSource = (typed, withOptions) => /^(\/|~|[A-Za-z]:[\\/])/.test(typed)
+    ? { kind: 'path', path: typed }
+    : { kind: 'git', url: typed, ...(withOptions && ref.trim() && { ref: ref.trim() }), ...(withOptions && subfolder.trim() && { subdir: subfolder.trim() }) };
+  const install = () => {
+    const typed = value.trim();
+    if (!typed) return;
+    const source = typedSource(typed, true);
+    onInstall({ body: { source }, source, long: source.kind === 'git' || source.kind === 'npm' });
   };
-  return html`<div class="mt-3 pt-3 border-t border-line"><input class=${cx(inputCls, 'mb-3')} placeholder=${`Search ${arr(m.entries).length} plugins`} value=${q} onInput=${(e) => { setQ(e.target.value); setShown(50); }} />
-    <div class="flex flex-col gap-2">${visible.map((e) => html`<div key=${e.name} class="rounded-lg border border-line bg-raised/50 p-3 flex flex-col sm:flex-row gap-3 items-start">
-      <div class="flex-1 min-w-0"><div class="flex flex-wrap items-center gap-2"><span class="font-medium text-[13px]">${e.name}</span>${e.category && html`<span class="text-[11px] px-1.5 py-0.5 rounded bg-panel text-muted">${e.category}</span>`}${e.version && html`<span class="text-xs text-faint font-mono">${e.version}</span>`}</div>
-        ${e.description && html`<p class="text-xs text-muted mt-1 line-clamp-2">${e.description}</p>`}${!e.installable && html`<p class="text-xs text-faint mt-1">${e.reason}</p>`}</div>
-      <div class="sm:ml-auto shrink-0">${e.installed && e.enabled ? html`<span class="text-[11px] px-1.5 py-0.5 rounded bg-ok/10 text-ok">On</span>` : e.installed ? html`<span class="text-[11px] px-1.5 py-0.5 rounded bg-panel text-muted">Installed</span>` : e.installable ? html`<${Button} busy=${busy === e.name} onClick=${() => install(e)}>Install</${Button}>` : null}</div>
-    </div>`)}
-    ${entries.length > visible.length && html`<${Button} onClick=${() => setShown(shown + 50)}>Show ${Math.min(50, entries.length - visible.length)} more</${Button}>`}
-    ${!entries.length && html`<p class="text-xs text-faint">No plugins match.</p>`}</div></div>`;
+  return html`<${Section} title="Install from a link or folder"><div class=${card}>
+    <div class="px-4 py-3">
+      <button type="button" class="text-[13px] text-muted hover:text-fg flex items-center gap-1.5" aria-expanded=${formOpen} onClick=${() => setFormOpen(!formOpen)}>
+        <${Icon} name=${formOpen ? 'chevronDown' : 'chevronRight'} size=${14} />Paste a Git URL or folder path</button>
+      ${formOpen && html`<div class="mt-3">
+        <div class="flex flex-col sm:flex-row gap-2"><input class=${inputCls} placeholder="Git URL or folder path" value=${value} onInput=${(e) => setValue(e.target.value)} /><${Button} kind="primary" onClick=${install}>Install</${Button}></div>
+        <button type="button" class="mt-2 text-xs text-muted hover:text-fg flex items-center gap-1" aria-expanded=${optsOpen} onClick=${() => setOptsOpen(!optsOpen)}><${Icon} name=${optsOpen ? 'chevronDown' : 'chevronRight'} size=${13} />Options</button>
+        ${optsOpen && html`<div class="grid sm:grid-cols-2 gap-2 mt-2"><input class=${inputCls} placeholder="Ref" value=${ref} onInput=${(e) => setRef(e.target.value)} /><input class=${inputCls} placeholder="Subfolder" value=${subfolder} onInput=${(e) => setSubfolder(e.target.value)} /></div>`}
+      </div>`}
+    </div>
+  </div></${Section}>`;
 }

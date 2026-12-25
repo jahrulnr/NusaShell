@@ -109,6 +109,75 @@ test('an MCP server row offers the action and R, never a drag', async () => {
   } finally { unmount(host); }
 });
 
+test('the MCP reference menu sits in the row flow beside the toggle, which still enables', async () => {
+  mockApi({
+    'GET /api/mcp-servers': { data: [
+      { id: 's1', name: 'github', transport: 'stdio', command: 'npx', args: ['-y', 'srv'], enabled: true, status: { connected: true, tools: 2 } },
+    ] },
+    'PATCH /api/mcp-servers/s1': {},
+  });
+  const host = mount(html`<${McpServers} />`);
+  try {
+    await until('the server row', () => host.querySelector('[data-reference-kind="mcp"]'));
+    const menus = [...host.querySelectorAll('[aria-label]')].filter((el) => el.getAttribute('aria-label') === 'Server actions: github');
+    assert.equal(menus.length, 1, 'one reference menu per server row');
+    const toggle = labelled(host, 'Enable github');
+    assert.ok(toggle, 'missing enable toggle');
+    const slot = menus[0].parentElement;
+    assert.ok(slot.classList.contains('relative'), 'the menu wrapper stays the popover anchor');
+    assert.ok(!slot.classList.contains('absolute'), 'the menu must not overlay the row');
+    const row = slot.parentElement;
+    assert.equal(row, toggle.parentElement, 'menu and toggle share the row');
+    assert.ok(row.classList.contains('flex'), 'they sit in the row flex layout');
+    const kids = [...row.children];
+    const edit = kids.find((k) => k.classList.contains('flex-1'));
+    assert.ok(edit && kids.indexOf(edit) < kids.indexOf(slot) && kids.indexOf(slot) < kids.indexOf(toggle),
+      'the menu sits between the edit button and the toggle');
+    toggle.click();
+    await until('the enable call', () => calls.some((c) => c.method === 'PATCH' && c.url === '/api/mcp-servers/s1'));
+    const patch = calls.find((c) => c.method === 'PATCH' && c.url === '/api/mcp-servers/s1');
+    assert.deepEqual(patch.body, { enabled: false });
+  } finally { unmount(host); }
+});
+
+test('an MCP server without a name keeps its toggle but offers no reference action', async () => {
+  mockApi({
+    'GET /api/mcp-servers': { data: [
+      { id: 's2', name: '', transport: 'http', url: 'https://mcp.example.com', enabled: true, status: { connected: true, tools: 1 } },
+    ] },
+    'PATCH /api/mcp-servers/s2': {},
+  });
+  const host = mount(html`<${McpServers} />`);
+  try {
+    await until('the server row', () => [...host.querySelectorAll('[role="switch"]')].length === 1);
+    assert.equal(host.querySelector('[data-reference-kind]'), null, 'a nameless server is not a reference source');
+    const menus = [...host.querySelectorAll('[aria-label]')].filter((el) => (el.getAttribute('aria-label') || '').startsWith('Server actions'));
+    assert.equal(menus.length, 0, 'no reference menu without a name');
+    const toggle = host.querySelector('[role="switch"]');
+    assert.ok(toggle, 'the toggle still renders');
+    toggle.click();
+    await until('the enable call', () => calls.some((c) => c.method === 'PATCH' && c.url === '/api/mcp-servers/s2'));
+    const patch = calls.find((c) => c.method === 'PATCH' && c.url === '/api/mcp-servers/s2');
+    assert.deepEqual(patch.body, { enabled: false });
+  } finally { unmount(host); }
+});
+
+test('an enabled server that is still starting says Connecting, not an error', async () => {
+  mockApi({
+    'GET /api/mcp-servers': { data: [
+      { id: 's3', name: 'github', transport: 'http', url: 'https://mcp.example.com', enabled: true, status: { starting: true } },
+    ] },
+  });
+  const host = mount(html`<${McpServers} />`);
+  try {
+    await until('the server row', () => host.querySelector('[data-reference-kind="mcp"]'));
+    const row = host.querySelector('[data-reference-kind="mcp"]');
+    const note = [...row.querySelectorAll('div')].map((d) => d.textContent).find((t) => t.includes('Connecting'));
+    assert.ok(note, 'starting server must say Connecting…');
+    assert.ok(!row.textContent.includes('Not connected'), 'a starting server is not an error');
+  } finally { unmount(host); }
+});
+
 const skillRow = (over = {}) => ({
   name: 'release-notes', description: 'Use when writing release notes',
   source: 'nusashell', group: 'learned', path: '/data/skills/release-notes/SKILL.md',
@@ -144,6 +213,42 @@ test('a skill row with a path offers the action and R; one without renders plain
     const plain = [...host.querySelectorAll('[data-catalog-row]')].find((b) => b.dataset.catalogRow === 'nopath');
     assert.ok(plain, 'the path-less row still renders');
     assert.equal(plain.closest('[data-reference-kind]'), null, 'a skill without a path gets no wrapper');
+  } finally { unmount(host); }
+});
+
+test('the skill reference menu sits in the row flow beside the selection button', async () => {
+  mockApi({
+    'GET /api/skills/release-notes': { data: { name: 'release-notes', digest: 'd1', tree: [] } },
+    'GET /api/skills': skillsPage([skillRow(), skillRow({ name: 'nopath', path: '' })]),
+    'GET /api/skill-changes': { data: [] },
+    'GET /api/settings': {},
+  });
+  const host = mount(html`<${Skills} />`);
+  try {
+    await until('the catalog rows', () => host.querySelectorAll('[data-catalog-row]').length === 2);
+    const wrap = host.querySelector('[data-reference-kind="skill"]');
+    const select = wrap.querySelector('[data-catalog-row="release-notes"]');
+    assert.ok(select, 'missing selection button');
+    const menus = [...host.querySelectorAll('[aria-label]')].filter((el) => el.getAttribute('aria-label') === 'Skill actions: release-notes');
+    assert.equal(menus.length, 1, 'one reference menu per skill row');
+    const slot = menus[0].parentElement;
+    assert.ok(slot.classList.contains('relative'), 'the menu wrapper stays the popover anchor');
+    assert.ok(!slot.classList.contains('absolute'), 'the menu must not overlay the row');
+    assert.equal(slot.parentElement, wrap);
+    assert.equal(select.parentElement, wrap, 'selection button and menu share the row');
+    assert.ok(wrap.classList.contains('flex'), 'they sit in the row flex layout');
+    const kids = [...wrap.children];
+    assert.ok(kids.indexOf(select) < kids.indexOf(slot), 'the menu sits after the selection button');
+    select.click();
+    await until('the selection', () => wrap.querySelector('[data-catalog-row="release-notes"]')?.getAttribute('aria-current') === 'true');
+    keyR(select);
+    assert.deepEqual(state.pendingReferences['c_last'], [
+      { kind: 'skill', id: '/data/skills/release-notes/SKILL.md', name: 'release-notes', detail: 'Use when writing release notes' },
+    ]);
+    state.pendingReferences = {};
+    await openMenu(host, 'Skill actions: release-notes');
+    menuRow(host).click();
+    assert.equal(state.pendingReferences['c_last'].length, 1, 'the menu row queued the same candidate');
   } finally { unmount(host); }
 });
 
@@ -205,4 +310,18 @@ test('the global pages carry no ad-hoc drag wiring', () => {
     const src = readFileSync(new URL('../components/' + f, import.meta.url), 'utf8');
     assert.ok(!/draggable|onDragStart|\bsetDrag\b/.test(src), f + ' has ad-hoc drag wiring');
   }
+});
+
+test('an MCP server still on its first connect says Connecting', async () => {
+  mockApi({
+    'GET /api/mcp-servers': { data: [
+      { id: 's1', name: 'github', transport: 'stdio', command: 'npx', args: ['-y', 'srv'], enabled: true, status: { starting: true, tools: 0 } },
+    ] },
+  });
+  const host = mount(html`<${McpServers} />`);
+  try {
+    await until('the server row', () => host.textContent.includes('github'));
+    assert.ok(host.textContent.includes('Connecting…'), `starting server does not say Connecting: ${host.textContent}`);
+    assert.ok(!host.textContent.includes('Not connected'), 'a starting server must not read as dropped');
+  } finally { unmount(host); }
 });

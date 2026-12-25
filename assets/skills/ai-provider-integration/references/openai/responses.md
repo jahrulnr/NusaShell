@@ -39,7 +39,9 @@ maintaining legacy code.
 - `store: true` (default) persists the response server-side, enabling
   `previous_response_id` chaining. `store: false` for zero-data-retention —
   then send full history each turn.
-- `reasoning.effort`: `minimal|low|medium|high` — reasoning models only.
+- `reasoning.effort`: `none|minimal|low|medium|high|xhigh|max` — reasoning
+  models only, and each model takes a subset (`xhigh`/`max` on newer ones);
+  an unsupported value is a `400`, not remapped.
   `reasoning.summary`: `auto|concise|detailed` (model support varies — do not
   send for models without reasoning-summary support).
 - `text.verbosity`: `low|medium|high` — GPT-5-family output length control;
@@ -57,8 +59,9 @@ maintaining legacy code.
   breakpoints mark reusable boundaries; implicit is the default.
 - `parallel_tool_calls: false` disables parallel tool calls (also a
   cache-affecting setting).
-- `service_tier`: `auto|default|flex|priority` — `flex` is ~50% cheaper with
-  slower/variable latency; `priority` is premium latency.
+- `service_tier`: `auto|default|flex|priority|fast|ultrafast` — `flex` is half
+  price with slower, variable latency; `fast` and `ultrafast` cost more.
+  Model support differs: see [service-tiers.md](service-tiers.md).
 - `prompt`: reusable server-side prompt template reference (`{id, variables,
   version}`) as an alternative to inline instructions.
 - `context_management` (compaction): replaces earlier conversation content
@@ -97,8 +100,9 @@ maintaining legacy code.
 2. Build the request builder: model + instructions + input items.
 3. Parse `output[]` by `type` — dispatch per item type, never assume order.
 4. Record returned `usage` when available.
-5. Add `stream: true` last (see `stream.md`), tools after that (see `tools.md`).
-   Set `strict` on every function tool: an omitted value is normalized to
+5. Add `stream: true` last (see `stream.md`), tools after that (see `tools.md`;
+   for built-in `{"type": "computer"}` loops see `computer-use.md`). Set
+   `strict` on every function tool: an omitted value is normalized to
    strict mode, which makes the model fill every optional argument.
 
 For a dependency-free Go web-chat and one-shot request example, see

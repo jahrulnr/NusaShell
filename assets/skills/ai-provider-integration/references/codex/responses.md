@@ -180,3 +180,8 @@ Details / legacy `POST /responses/compact`: [compact.md](compact.md).
 - [compact.md](compact.md) — legacy `/responses/compact` vs v2 trigger
 - [README.md](README.md) — Codex guide router
 - `../openai/responses.md` — public platform Responses (do not mix)
+- `../openai/service-tiers.md` — Flex is API-key only; this backend and Codex
+  agents over ACP do not take `service_tier: "flex"`
+- Thinking summaries: a ChatGPT-plan turn returns section titles only, even
+  though the request's summary settings are accepted. The API-key surface
+  returns fuller summaries (observed 2026-12-24)

@@ -49,6 +49,38 @@ func portableSelection() []domain.SurfaceID {
 	return out
 }
 
+func TestBrowserRecordingsAreCountedSkippedWhileWorkspaceIsImported(t *testing.T) {
+	root := scratchDir(t)
+	fixtureDB(t, root)
+	for _, id := range []string{"r1", "r2"} {
+		if err := os.MkdirAll(filepath.Join(root, "browser-recordings", id), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	workspace := filepath.Join(root, "workspace")
+	if err := os.MkdirAll(workspace, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "keep.txt"), []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := NewReader().Read(t.Context(), root, portableSelection())
+	if err != nil {
+		t.Fatal(err)
+	}
+	recordings := snapshot.Counts[domain.SurfaceBrowserRecordings]
+	if recordings.Source != 2 || recordings.Skipped != 2 {
+		t.Fatalf("browser recording counts = %+v, want source=skipped=2", recordings)
+	}
+	if recordings.Imported != 0 {
+		t.Fatalf("browser recordings imported = %d", recordings.Imported)
+	}
+	workspaceCounts := snapshot.Counts[domain.SurfaceWorkspace]
+	if workspaceCounts.Source != 1 || workspaceCounts.Imported != 1 {
+		t.Fatalf("workspace counts = %+v, want one imported", workspaceCounts)
+	}
+}
+
 func TestReadImmutableSnapshotFingerprintsFilesWithoutSidecars(t *testing.T) {
 	root := scratchDir(t)
 	fixtureDB(t, root)

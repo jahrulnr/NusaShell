@@ -73,9 +73,6 @@ func (f *fakeInputs) Uploaded(context.Context, []string) ([]valueobject.Attachme
 func (f *fakeInputs) Annotated(context.Context, string, []appconversation.AnnotationInput) ([]valueobject.Annotation, []valueobject.Attachment, error) {
 	return nil, nil, nil
 }
-func (f *fakeInputs) Recorded(context.Context, string, string) (*valueobject.RecordingRef, error) {
-	return nil, nil
-}
 func (f *fakeInputs) InputRestore(ctx context.Context, convID string, doc appjob.InputDoc) (*appconversation.StoredInput, error) {
 	if f.restoreFn != nil {
 		return f.restoreFn(ctx, convID, doc)
@@ -303,7 +300,7 @@ func TestQueueInputBrowserTabReference(t *testing.T) {
 // the references and resolved fields a recalled draft puts back.
 func TestInputItemCarriesHoldReasonAndRestorableInput(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	payload := `{"kind":"send","references":[{"kind":"file","id":"f_1","label":"spec.txt","start":0,"end":9}],"attachments":[{"uri":"file:///up/a.txt","mediaType":"text/plain","name":"a.txt"}],"annotations":[{"Marker":1,"Comment":"here"}],"recording":{"ID":"rec_1","Status":"done"}}`
+	payload := `{"kind":"send","references":[{"kind":"file","id":"f_1","label":"spec.txt","start":0,"end":9}],"attachments":[{"uri":"file:///up/a.txt","mediaType":"text/plain","name":"a.txt"}],"annotations":[{"Marker":1,"Comment":"here"}]}`
 	rec, err := entity.NewAcceptedInput("in_rest", "c_q", "gen1", "app", "", "look at this", payload, nil, time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -313,14 +310,13 @@ func TestInputItemCarriesHoldReasonAndRestorableInput(t *testing.T) {
 	}
 	inputs := &fakeInputs{open: []entity.AcceptedInput{rec}}
 	inputs.restoreFn = func(_ context.Context, _ string, doc appjob.InputDoc) (*appconversation.StoredInput, error) {
-		if len(doc.References) != 1 || len(doc.Attachments) != 1 || len(doc.Annotations) != 1 || doc.Recording == nil {
+		if len(doc.References) != 1 || len(doc.Attachments) != 1 || len(doc.Annotations) != 1 {
 			t.Fatalf("stored doc did not reach InputRestore: %+v", doc)
 		}
 		return &appconversation.StoredInput{
 			References:  doc.References,
 			Attachments: []appconversation.Upload{{ID: "u_1", Name: "a.txt", MediaType: "text/plain", Size: 12}},
 			Notes:       []appconversation.InputNote{{Text: "[1] here"}},
-			Recording:   &appconversation.RecordingRestore{ID: "rec_1", Status: "done"},
 		}, nil
 	}
 	r := gin.New()
@@ -346,9 +342,6 @@ func TestInputItemCarriesHoldReasonAndRestorableInput(t *testing.T) {
 				Notes []struct {
 					Text string `json:"text"`
 				} `json:"notes"`
-				Recording struct {
-					ID string `json:"id"`
-				} `json:"recording"`
 			} `json:"input"`
 		} `json:"data"`
 	}
@@ -370,8 +363,5 @@ func TestInputItemCarriesHoldReasonAndRestorableInput(t *testing.T) {
 	}
 	if len(item.Input.Notes) != 1 || item.Input.Notes[0].Text != "[1] here" {
 		t.Fatalf("notes = %+v", item.Input.Notes)
-	}
-	if item.Input.Recording.ID != "rec_1" {
-		t.Fatalf("recording = %+v", item.Input.Recording)
 	}
 }

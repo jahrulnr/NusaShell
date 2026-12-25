@@ -170,6 +170,37 @@ func TestTabLifecycle(t *testing.T) {
 	}
 }
 
+// A viewer shows a tab opened with an address at once, though Chrome never
+// answers the screenshot taken while that tab leaves its blank page.
+func TestViewerFollowsATabOpenedWithAnAddress(t *testing.T) {
+	m := newTabManager(t)
+	srv := tabServer(t)
+	ctx := tabCtx(t)
+	s1, err := m.Open(ctx, "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	watchCtx, stop := context.WithTimeout(ctx, 10*time.Second)
+	defer stop()
+	first := s1.Watch(watchCtx)
+	opened := make(chan error, 1)
+	go func() {
+		_, err := m.NewTab(ctx, "c1", srv.URL+"/other")
+		opened <- err
+	}()
+	// The first tab's stream ends as the new tab becomes active, before that
+	// tab has left its blank page: the viewer moves on to it right then.
+	for range first {
+	}
+	s2, _ := m.Session("c1")
+	awaitBrowserState(t, s2.Watch(watchCtx), func(st *dservice.BrowserState) bool {
+		return st.Page.URL == srv.URL+"/other" && len(st.Tabs) == 2
+	}, "the new tab's page")
+	if err := <-opened; err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestTabCap: a thread holds at most maxTabsPerThread tabs; the one past it is
 // refused with 409.
 func TestTabCap(t *testing.T) {

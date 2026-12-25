@@ -20,18 +20,27 @@ const MaxBodyBytes = 1 << 20
 // document, and no unknown fields. Answers its own problem and returns
 // ok=false on failure.
 func DecodeJSON(c *gin.Context, v any) bool {
+	return DecodeJSONLimit(c, v, MaxBodyBytes, "request body exceeds 1 MiB")
+}
+
+// DecodeJSONLimit is DecodeJSON with a caller-chosen byte cap — for the
+// one body whose payload legitimately exceeds MaxBodyBytes. It enforces
+// Content-Type application/json, the cap, one JSON document, and no
+// unknown fields. Answers its own problem and returns ok=false on
+// failure.
+func DecodeJSONLimit(c *gin.Context, v any, maxBytes int64, tooLarge string) bool {
 	if mt, _, err := mime.ParseMediaType(c.GetHeader("Content-Type")); err != nil ||
 		mt != "application/json" {
 		WriteProblem(c, 400, "invalid_argument", "Content-Type must be application/json")
 		return false
 	}
-	raw, err := io.ReadAll(io.LimitReader(c.Request.Body, MaxBodyBytes+1))
+	raw, err := io.ReadAll(io.LimitReader(c.Request.Body, maxBytes+1))
 	if err != nil {
 		RespondError(c, err)
 		return false
 	}
-	if len(raw) > MaxBodyBytes {
-		WriteProblem(c, 413, "input_too_large", "request body exceeds 1 MiB")
+	if int64(len(raw)) > maxBytes {
+		WriteProblem(c, 413, "input_too_large", tooLarge)
 		return false
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))

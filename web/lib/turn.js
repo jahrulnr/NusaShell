@@ -297,6 +297,7 @@ export function snapshotSegments(t, parts) {
           status: p.status || 'requested', parent: toolParent(p), keys: toolKeys(p),
           title: typeof p.title === 'string' ? p.title : '', toolKind: typeof p.kind === 'string' ? p.kind : '',
           description: typeof p.description === 'string' ? p.description : '',
+          attachments: p.attachments || [],
         });
         break;
       case 'steer':
@@ -474,6 +475,46 @@ export function elicitationOutcome(action, by) {
   if (action === 'unanswered' || by === 'unanswered' || !action) return 'withdrawn';
   if (action === 'cancel' && by === 'unattended') return 'unattended';
   return 'cancelled';
+}
+
+const ANSWERED = new Set(['answered', 'declined']);
+
+// DISMISSED_MAX bounds the dismissed ids a room keeps, newest last.
+export const DISMISSED_MAX = 200;
+
+export function dismissAsk(room, id) {
+  if (!id) return;
+  room.dismissedAsks = [...(room.dismissedAsks || []).filter((x) => x !== id), id].slice(-DISMISSED_MAX);
+}
+
+// askInline says whether a question draws in the transcript: answered or
+// declined ones are a record there; a closed question nobody answered draws
+// there only once the owner dismissed it from the dock.
+export function askInline(room, seg) {
+  return ANSWERED.has(seg.status) || (seg.status !== 'pending' && !!room.dismissedAsks?.includes(seg.request?.id));
+}
+
+// openAsks lists the room's questions the owner has not answered, live
+// turn first, then the loaded history, one per request id. A pending
+// question waits, and always shows, whatever the view state; a closed one
+// stays until dismissed. While the room's kept view is still loading
+// (`room.view` set, `ready` not yet) a closed one waits too, so a question
+// the server already recorded as dismissed never flashes back into the
+// dock before the kept ids land.
+export function openAsks(room) {
+  const seen = new Set();
+  const out = [];
+  const history = historyItems(room.messages || []).flatMap((m) => m.segments || [m]);
+  const loading = !!(room.view && !room.view.ready);
+  for (const s of [...(room.live?.segments || []), ...history]) {
+    const id = s.request?.id;
+    if (s.kind !== 'elicitation' || seen.has(id)) continue;
+    seen.add(id);
+    if (askInline(room, s)) continue;
+    if (loading && s.status !== 'pending') continue;
+    out.push(s);
+  }
+  return out;
 }
 
 // ownerResolution reads the one harness line the server injects when a
@@ -824,8 +865,8 @@ export function historyItems(messages) {
         // reply into a neighbouring one (user items keep their record on
         // msg instead).
         out.push(m.heartbeat
-          ? { id, kind: 'text', text: part.text, heartbeat: m.heartbeat, source: m.id, feedback: m.feedback ?? null }
-          : { id, kind: 'text', text: part.text, source: m.id, feedback: m.feedback ?? null, ...(withheld.has(m.id) ? { withheld: true } : {}) });
+          ? { id, kind: 'text', text: part.text, heartbeat: m.heartbeat, source: m.id, feedback: m.feedback ?? null, author: m.author ?? null, stats: m.turnStats ?? null }
+          : { id, kind: 'text', text: part.text, source: m.id, feedback: m.feedback ?? null, author: m.author ?? null, stats: m.turnStats ?? null, ...(withheld.has(m.id) ? { withheld: true } : {}) });
       }
       else if (part.kind === 'reasoning' && part.text) out.push({ id, kind: 'reasoning', text: part.text, done: true });
       else if (part.kind === 'plan') {
@@ -926,6 +967,11 @@ export function ghostCountText(n) {
 
 const TURN_EDGE = new Set(['user', 'note', 'compaction', 'event', 'guard']);
 
+// COMPACTING is the one word for a room folding its history: the transcript
+// status, the list row, the room line, and the composer's /compact label all
+// say it, from the server's `compacting` field or a live compacting phase.
+export const COMPACTING = 'Compacting';
+
 // foldGhosts replaces the empty failed tool rows of one turn with a single
 // quiet line, placed after the last tool row that remains. A turn with none
 // is returned as it was. Runs before group(), so the line is not a card.
@@ -971,6 +1017,9 @@ export function group(items) {
   const out = [];
   let cur = null;
   for (const it of items) {
+    // A text with nothing to say is the model's silent step between two tool
+    // calls: it draws no row, so it must not end the work it belongs to.
+    if (it.kind === 'text' && !it.text?.trim() && !it.heartbeat && !it.withheld) continue;
     if (foldsAsWork(it)) {
       if (!cur) { cur = { id: 'g:' + it.id, kind: 'activity', items: [] }; out.push(cur); }
       cur.items.push(it);
@@ -980,6 +1029,19 @@ export function group(items) {
     }
   }
   return out;
+}
+
+// A running turn can have a persisted work prefix in history and its remaining
+// steps in the live journal. They are adjacent parts of one activity, not a
+// transcript boundary; retain the history id so the existing row stays stable.
+export function joinLiveWork(items, liveGroups) {
+  const historyGroup = items.at(-1);
+  const liveFirst = liveGroups[0];
+  if (historyGroup?.kind !== 'activity' || liveFirst?.kind !== 'activity') return { items, liveGroups };
+  return {
+    items: items.slice(0, -1),
+    liveGroups: [{ ...historyGroup, items: [...historyGroup.items, ...liveFirst.items] }, ...liveGroups.slice(1)],
+  };
 }
 
 // thoughtRuns splits one activity group's items at its tool boundaries: each
@@ -1018,12 +1080,27 @@ export function foldHeartbeats(items, { running = false } = {}) {
   // event, or the owner's own prompt. (historyItems emits 'event' for event
   // lines and 'user' for prompts.)
   const NEXT_EXCHANGE = ['event', 'user'];
-  const restartInRun = (runItems) => {
-    const scan = (list) => list.some((x) => {
-      const close = typeof x.output === 'string' ? closeStatus(x.output)?.close : null;
-      if (close?.kind === 'interrupted' && close?.by === 'server') return true;
-      return Array.isArray(x.items) && scan(x.items);
-    });
+  // cutInRun names the server cut a run carries, if any: the restart close
+  // line the runner itself writes, or the died stamp the boot settle leaves
+  // on a call the dead process never settled — the stamp is the call's whole
+  // output, written in exactly these words (application/conversation/
+  // deathsettle.go), so equality is the honest read.
+  const DIED_TOOL_MARK = 'interrupted — nusashell died before this tool finished';
+  const cutInRun = (runItems) => {
+    const scan = (list) => {
+      for (const x of list) {
+        if (typeof x.output === 'string') {
+          if (x.output.trim() === DIED_TOOL_MARK) return 'died';
+          const close = closeStatus(x.output)?.close;
+          if (close?.kind === 'interrupted' && close?.by === 'server') return 'restart';
+        }
+        if (Array.isArray(x.items)) {
+          const nested = scan(x.items);
+          if (nested) return nested;
+        }
+      }
+      return null;
+    };
     return scan(runItems);
   };
   const out = [];
@@ -1057,7 +1134,7 @@ export function foldHeartbeats(items, { running = false } = {}) {
       const nextOpens = j < items.length && NEXT_EXCHANGE.includes(items[j].kind);
       const endSilent = j === items.length && !running;
       if (nextOpens || endSilent) {
-        const reason = restartInRun(runItems) ? 'restart' : 'noreply';
+        const reason = cutInRun(runItems) || 'noreply';
         out.push({ id: 'hbcut:' + it.id, kind: 'heartbeatCut', reason, run: { id: it.id, at: it.msg?.createdAt || '', event: it, items: runItems } });
         fold = null;
         i = j - 1;
@@ -1278,22 +1355,27 @@ function placeTurn(turn, end) {
 // turnEndDetails is turnEnds' walk with the reply's identity kept: each
 // turn-end index maps to the Markdown the turn said, the stored message
 // the last contributing text came from (source — '' on live segments,
-// which carry none), and that message's rating as the items carry it
-// (feedback — null until the server says otherwise). A rating control
-// binds to source; a live turn has none, so it shows none until history
-// lands the stored messages.
+// which carry none), that message's rating as the items carry it
+// (feedback — null until the server says otherwise), and the same
+// message's author and turn stats. A rating control binds to source; a
+// live turn has none, so it shows none until history lands the stored
+// messages.
 export function turnEndDetails(items) {
   const ends = new Map();
   let texts = [];
   let last = -1;
   let source = '';
   let feedback = null;
+  let author = null;
+  let stats = null;
   const close = () => {
-    if (texts.length) ends.set(last, { md: texts.join('\n\n'), source, feedback });
+    if (texts.length) ends.set(last, { md: texts.join('\n\n'), source, feedback, author, stats });
     texts = [];
     last = -1;
     source = '';
     feedback = null;
+    author = null;
+    stats = null;
   };
   items.forEach((it, i) => {
     if (it.kind === 'user' || it.kind === 'event' || it.kind === 'heartbeats' || it.kind === 'routineHeartbeats') { close(); return; }
@@ -1306,6 +1388,8 @@ export function turnEndDetails(items) {
         last = i;
         source = it.source || '';
         feedback = it.feedback ?? null;
+        author = it.author ?? null;
+        stats = it.stats ?? null;
         close();
       }
       return;
@@ -1313,7 +1397,12 @@ export function turnEndDetails(items) {
     // The quiet all-clear is not an answer to copy.
     if (it.kind === 'text' && it.text?.trim() && !isQuietReply(it.text)) {
       texts.push(it.text.trim());
-      if (it.source) { source = it.source; feedback = it.feedback ?? null; }
+      if (it.source) {
+        source = it.source;
+        feedback = it.feedback ?? null;
+        author = it.author ?? null;
+        stats = it.stats ?? null;
+      }
     }
     last = i;
   });
@@ -1344,6 +1433,15 @@ export function formatDuration(ms) {
   const m = Math.floor(s / 60);
   if (m < 60) return `${m}m ${String(s % 60).padStart(2, '0')}s`;
   return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`;
+}
+
+// replyPace is a finished turn's duration and average answer speed. The token
+// count is the server's estimate, so the speed always carries "~".
+export function replyPace(stats) {
+  if (!stats || !stats.durationMs) return '';
+  const took = formatDuration(Math.max(1000, stats.durationMs));
+  const rate = Math.round((stats.answerTokens || 0) / (stats.durationMs / 1000));
+  return rate > 0 ? `${took} · ~${rate} tok/s` : took;
 }
 
 // toolClock answers what a tool row says about time, or '' when it knows
@@ -1382,6 +1480,8 @@ export function toolSummary(name, input) {
     case 'grep': case 'search': return { verb: 'Searched', detail: pick('pattern', 'glob', 'query') };
     case 'web_search': return { verb: 'Searched web', detail: pick('query') };
     case 'web_search_media': return { verb: 'Searched media', detail: pick('query') };
+    case 'web_search_products': return { verb: 'Searched products', detail: pick('query') };
+    case 'web_search_places': return { verb: 'Searched places', detail: pick('query') };
     case 'web_fetch': case 'fetch': return { verb: 'Fetched', detail: pick('url') };
     default: {
       const detail = args ? pick(...Object.keys(args)) : '';

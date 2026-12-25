@@ -94,7 +94,7 @@ func publicErrorFor(err error) (code, message string, exit int) {
 	case errors.Is(err, domain.ErrLeaseBusy):
 		return "STORAGE_LEASE_BUSY", "storage is in use by a lock-aware NusaShell holder; stop it normally and retry. Do not delete the lock sidecar. No target data was changed.", 1
 	case errors.Is(err, domain.ErrLeaseUnsupported):
-		return "STORAGE_LEASE_UNSUPPORTED", "storage filesystem does not meet certified durable cross-process locking requirements. No storage was opened.", 1
+		return "STORAGE_LEASE_UNSUPPORTED", "storage directory could not be locked for cross-process use. No storage was opened.", 1
 	case errors.Is(err, domain.ErrLeasePath):
 		return "STORAGE_LEASE_PATH", "storage lease sidecar or holder path cannot be used safely. No storage was opened.", 1
 	case errors.Is(err, domain.ErrTargetNotEmpty):

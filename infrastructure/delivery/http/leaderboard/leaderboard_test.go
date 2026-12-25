@@ -289,18 +289,17 @@ func TestGetAfterRefresh(t *testing.T) {
 	}
 }
 
-func TestGetThresholdUnsetKeepsScore(t *testing.T) {
+func TestGetUnsetThresholdsStillTier(t *testing.T) {
 	arena := &fakeFetcher{result: valueobject.FetchedBenchmark{Entries: []valueobject.BenchmarkEntry{arenaEntry}}}
 	providers := fakeProviders{list: []aggregate.Provider{
 		providerWithModels(t, "prov_a", "openai/gpt-5"),
 	}}
-	// Arena thresholds unset — the match shows its score but the tier
-	// stays unknown/threshold_unset.
+	// Arena thresholds unset — the derived cutoffs still tier the match.
 	svc := newService(t, arena, providers, appleaderboard.Settings{})
 	svc.Refresh(context.Background())
 	_, body := do(t, router(t, svc), http.MethodGet, "/api/leaderboard")
 	m := modelRow(t, body, "openai/gpt-5")
-	if m["tier"] != "unknown" || m["reason"] != "threshold_unset" {
+	if m["tier"] != "frontier" || m["reason"] != "arena" {
 		t.Fatalf("verdict = %v/%v", m["tier"], m["reason"])
 	}
 	if m["score"] != float64(1500) || m["source"] != "arena" || m["matchedDisplay"] != "GPT-5" {

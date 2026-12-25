@@ -3,11 +3,16 @@ package job
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
 
 type workspaceProjects struct {
@@ -73,6 +78,107 @@ func TestResolveTurnWorkspaceFollowsTheTurnsProjectResolution(t *testing.T) {
 	got, err = ResolveTurnWorkspace(t.Context(), conv, driver, nil)
 	if err != nil || got != fallback {
 		t.Fatalf("unbound room = %q %v, want fallback", got, err)
+	}
+}
+
+// TestApplyProjectSandboxedBindsOutermostFolders is the #395 file-tool
+// half of the nested-folder rule: a marked room's workspace and extras
+// are the same resolved outermost list the sandbox grants, so a file
+// tool can never reach through a spelling the grant dropped.
+func TestApplyProjectSandboxedBindsOutermostFolders(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation needs privileges on Windows")
+	}
+	base := t.TempDir()
+	outer := filepath.Join(base, "outer")
+	sub := filepath.Join(outer, "sub")
+	other := filepath.Join(base, "other")
+	secret := filepath.Join(base, "secret")
+	for _, dir := range []string{outer, other, secret} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	real := func(path string) string { return system.RealPath(path) }
+
+	project, err := aggregate.NewProject("p_test", "", []string{outer, sub, other}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := Deps{Projects: workspaceProjects{project: project}}
+
+	// sub is a real folder inside outer: the room binds outer alone.
+	if err := os.MkdirAll(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	conv := workspaceConversation(t, "", project.ID())
+	if err := conv.SetSandboxed(); err != nil {
+		t.Fatal(err)
+	}
+	extra, err := d.applyProject(t.Context(), conv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := real(outer); conv.Workspace() != want {
+		t.Fatalf("sandboxed workspace = %q, want %q", conv.Workspace(), want)
+	}
+	if want := []string{real(other)}; !slices.Equal(extra, want) {
+		t.Fatalf("sandboxed extras = %v, want %v", extra, want)
+	}
+
+	// The swap: sub becomes a link to a folder outside the project. The
+	// parent chain still covers it, so the binding never names the
+	// link's target.
+	if err := os.RemoveAll(sub); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, sub); err != nil {
+		t.Fatal(err)
+	}
+	conv = workspaceConversation(t, "", project.ID())
+	if err := conv.SetSandboxed(); err != nil {
+		t.Fatal(err)
+	}
+	extra, err = d.applyProject(t.Context(), conv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := real(outer); conv.Workspace() != want {
+		t.Fatalf("swapped workspace = %q, want %q", conv.Workspace(), want)
+	}
+	if want := []string{real(other)}; !slices.Equal(extra, want) {
+		t.Fatalf("swapped extras = %v, want %v", extra, want)
+	}
+
+	// A nested primary folds up to the folder that covers it.
+	project2, err := aggregate.NewProject("p_test2", "", []string{sub, outer}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d2 := Deps{Projects: workspaceProjects{project: project2}}
+	conv = workspaceConversation(t, "", project2.ID())
+	if err := conv.SetSandboxed(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d2.applyProject(t.Context(), conv); err != nil {
+		t.Fatal(err)
+	}
+	if want := real(outer); conv.Workspace() != want {
+		t.Fatalf("nested-primary workspace = %q, want %q", conv.Workspace(), want)
+	}
+
+	// An unmarked room keeps the raw project folders — the resolution
+	// is the sandbox's rule, not every room's.
+	conv = workspaceConversation(t, "", project.ID())
+	extra, err = d.applyProject(t.Context(), conv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if conv.Workspace() != outer {
+		t.Fatalf("unmarked workspace = %q, want the raw primary %q", conv.Workspace(), outer)
+	}
+	if want := []string{sub, other}; !slices.Equal(extra, want) {
+		t.Fatalf("unmarked extras = %v, want the raw extras %v", extra, want)
 	}
 }
 

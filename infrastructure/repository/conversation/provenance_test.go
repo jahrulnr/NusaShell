@@ -98,6 +98,34 @@ func TestChatActorRoundTrip(t *testing.T) {
 	}
 }
 
+func TestResidentRelayRoundTrips(t *testing.T) {
+	dir := t.TempDir()
+	repo := NewConversationRepository(dir)
+	room := newConv(t, "c_receiver")
+	if err := repo.Save(t.Context(), room); err != nil {
+		t.Fatal(err)
+	}
+	m, err := entity.NewUserMessage(valueobject.UserInput{Text: "Make a video"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.SetUserType(enum.LLMUserTypeRelay)
+	r := valueobject.NewRelay("c_resident", "custom-label", "Custom title")
+	r.Resident = true
+	m.SetRelay(r)
+	if _, err := repo.AppendMessage(t.Context(), room.ID(), m); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := NewConversationRepository(dir).Load(t.Context(), room.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs := loaded.Messages()
+	if len(msgs) != 1 || msgs[0].Content() != "Make a video" || !strings.HasPrefix(msgs[0].Relay().Head(), "[From resident NusaBoss (c_resident)]\n") {
+		t.Fatalf("resident relay was not preserved: %+v", msgs)
+	}
+}
+
 // A worker relay's flag is part of the stored provenance: the parent's task
 // prompt reloads still marked, while an ordinary relay — whose record never
 // wrote the field — reads back clear.

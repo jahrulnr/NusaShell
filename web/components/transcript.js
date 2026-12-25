@@ -3,28 +3,28 @@
 // calls fold into collapsible "work" groups between prose.
 import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { renderInto, renderUserInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
-import { historyItems, liveHistory, liveSegments, joinText, group, thoughtRuns, foldGhosts, placeSubagents, applyLiveEnd, toolEnding, userLayout, relayName, chatOrigin, handoffTitle, provenance, turnEndDetails, turnSeconds, isQuietReply, foldHeartbeats, ownerResolution, reminderBody, reminderBodies } from '../lib/turn.js';
+import { historyItems, liveHistory, liveSegments, joinText, group, joinLiveWork, thoughtRuns, foldGhosts, placeSubagents, applyLiveEnd, toolEnding, userLayout, relayName, chatOrigin, handoffTitle, provenance, turnEndDetails, turnSeconds, isQuietReply, foldHeartbeats, ownerResolution, reminderBody, reminderBodies, COMPACTING, askInline, replyPace } from '../lib/turn.js';
 import { queuedFor, watchQueued } from '../lib/queued.js';
-import { ToolRow, SubagentCard, DelegatedRow } from './toolcard.js';
+import { ToolRow, SubagentCard, DelegatedRow, Clip } from './toolcard.js';
 import { Attachments, ToolMedia } from './media.js';
 import { ElicitationCard } from './elicitation.js';
 import { referencesFromStored, reconcileReferences } from '../lib/references.js';
-import { intakeFor, mediaKindOf } from '../lib/studio-intake.js';
+import { intakeFileBatch, mediaKindOf, studioMediumRefusal, studioReferenceAvailable } from '../lib/studio-intake.js';
 import { newRequestId } from '../lib/socket.js';
 import { createLru } from '../lib/lru.js';
 import { StudioReferences } from './studio-references.js';
 import { mentionIndex } from '../lib/mentions.js';
 import { ticketIndex } from '../lib/tickets.js';
 import { paneProjectId } from './sidepane.js';
-import { editMessage, isBusy, retry, selection, loadEarlier, loadHistory, answerApproval, annotationLabel, navigate, waitingPrompt, roomLine, liveStatus, honestyCard, workingBlind, isBossRoom, applyRoomInfo, storedEditBody, fileAttachments, keptFileChip, buildEditBody, uploadInto, studioModel, studioKind, referenceAction, useAsReference } from '../lib/chat.js';
+import { editMessage, isBusy, retry, selection, loadEarlier, loadHistory, answerApproval, annotationLabel, navigate, waitingPrompt, roomLine, liveStatus, honestyCard, failureFor, dismissFailure, workingBlind, isBossRoom, applyRoomInfo, storedEditBody, fileAttachments, keptFileChip, buildEditBody, uploadInto, studioKind, referenceAction, useAsReference, studioEvidence, studioIntakeState } from '../lib/chat.js';
 import { BossIntro } from './boss.js';
 import { emit, state, toast, useStore } from '../lib/store.js';
 import { openPreview, openFileLink, openDiagramLink, openDiagramKey } from './preview.js';
 import { api, errorText } from '../lib/api.js';
 import { Icon } from './icons.js';
-import { cx, Button, Checkbox, ErrorBlock, Marker } from './ui.js';
+import { cx, Button, Checkbox, ErrorBlock, Marker, ShowMoreBar } from './ui.js';
 import { FeedbackButtons } from './feedback.js';
-import { fallbackNoticeText } from '../lib/binding.js';
+import { fallbackNoticeText, replyName } from '../lib/binding.js';
 import { AUTO_CONTINUE_LIMIT } from '../lib/disclosures.js';
 
 // Expansion state survives re-renders and remounts, keyed by item id.
@@ -33,6 +33,13 @@ function useOpen(id, initial = false) {
   const [open, set] = useState(opened.has(id) ? opened.get(id) : initial);
   return [open, (v) => { opened.set(id, v); set(v); }];
 }
+
+// STEP_PAGE is how many steps an open work row draws at once; earlier ones wait
+// behind "Show earlier steps", so a run of hundreds of tool calls stays bounded.
+// stepPages keeps each row's drawn count per item id, so a reader who paged back
+// through a run keeps that view across remounts.
+const STEP_PAGE = 40;
+const stepPages = new Map();
 
 // Rows outside the transcript's reading margin are held as measured
 // placeholders instead of keeping their Markdown, media, and tool DOM alive.
@@ -61,6 +68,10 @@ function observeRow(root, el, call) {
 
 const clamp = (n, min, max) => Math.max(min, Math.min(max, Math.ceil(n)));
 
+// PROMPT_CAP is how tall a prompt renders before it folds behind its Show
+// more bar: the ticket comment's clamp (11rem), in CSS pixels.
+const PROMPT_CAP = 176;
+
 // anchorAt picks the row a restored transcript opens on: the first whose
 // bottom edge still hangs below the viewport's top edge, or the last row
 // when every row sits above it. rowAt(i) answers { key, top, bottom } for
@@ -86,7 +97,9 @@ function estimateRowHeight(it) {
   const media = (it.attachments || it.files || []).length;
   switch (it.kind) {
     case 'text': return clamp(56 + text.length / 2, 48, 6000);
-    case 'user': case 'steer': return clamp(40 + text.length / 5 + media * 112, 40, 1800);
+    // A prompt's text folds at PROMPT_CAP behind its bar, so a long one never
+    // estimates taller than the clamp, the bar, and the bubble's chrome.
+    case 'user': case 'steer': return clamp(Math.min(40 + text.length / 5, PROMPT_CAP + 80) + media * 112, 40, 1800);
     case 'event': case 'note': case 'guard': return clamp(64 + text.length / 4, 56, 2400);
     case 'activity': return 48;
     case 'heartbeats': case 'routineHeartbeats': return 40;
@@ -152,8 +165,8 @@ function RecycledRow({ scroller, estimate, initiallyMounted, rowKey, children })
     return () => { measure(); stop(); };
   }, [scroller]);
   const held = !mounted;
-  // `group` is the hover scope the reply footer's Copy and rating thumbs
-  // reveal in — the same idiom the user message's footer already uses.
+  // `group` scopes the user message footer's hover-reveal — the reply
+  // footer's Copy, rating thumbs, and reply meta are always visible.
   return html`<div ref=${ref} class="group flex flex-col" data-recycled-row data-row-key=${rowKey} data-held=${held ? '' : undefined} style=${held ? `height:${size.current.px}px` : ''}>${mounted ? children : null}</div>`;
 }
 
@@ -213,6 +226,7 @@ function openTicketLink(ev, room) {
   if (!a || ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) return false;
   ev.preventDefault();
   room.pane = 'board';
+  room.paneLast = 'board';
   room.boardOpen = { ref: a.dataset.ticket, at: Date.now() };
   emit();
   return true;
@@ -248,6 +262,36 @@ function UserMarkdown({ text, refs, room }) {
   useLayoutEffect(() => { renderUserInto(ref.current, text, refs, { conversationId, mention, ticket }); }, [text, key, conversationId, mention.key, ticket.key]);
   useEffect(() => () => ref.current && disposeTree(ref.current), []);
   return html`<div ref=${ref} class="md" data-quote="" onClick=${(e) => onMarkdownClick(e, room)} onKeyDown=${openDiagramKey}></div>`;
+}
+
+// PromptText draws a prompt's Markdown behind PROMPT_CAP. Whether it folds is
+// measured on the rendered text — scrollHeight is the content's own height
+// whether or not the box is clamped — so the bar follows the wrap at any
+// width instead of a guess from the character count. The open state is kept
+// per item, like every other expansion here. bleed is the negative margin that
+// runs the bar to the bubble's edges and down over the padding below the text.
+function PromptText({ id, text, refs, room, bleed }) {
+  const [open, setOpen] = useOpen('prompt:' + id);
+  const [overflows, setOverflows] = useState(false);
+  const box = useRef();
+  useLayoutEffect(() => {
+    const el = box.current;
+    const measure = () => setOverflows(el.scrollHeight > PROMPT_CAP);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    ro.observe(el.firstElementChild);
+    return () => ro.disconnect();
+  }, [text]);
+  const clamped = overflows && !open;
+  return html`<div>
+    <div ref=${box} class=${clamped ? 'relative overflow-hidden' : ''} style=${clamped ? { maxHeight: PROMPT_CAP + 'px' } : null}>
+      <${UserMarkdown} text=${text} refs=${refs} room=${room} />
+      ${clamped && html`<div aria-hidden="true" class="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-linear-to-t from-raised to-transparent"></div>`}
+    </div>
+    ${(overflows || open) && html`<div class=${bleed}><${ShowMoreBar} expanded=${open} onToggle=${() => setOpen(!open)} /></div>`}
+  </div>`;
 }
 
 // OriginHead heads a prompt that is not the owner's own words: who sent it,
@@ -396,10 +440,13 @@ function HeartbeatFold({ room, item, renderItem }) {
 function HeartbeatCut({ room, item, renderItem }) {
   const [open, setOpen] = useOpen(item.id);
   const run = item.run;
-  const restart = item.reason === 'restart';
-  const label = restart ? 'cut off by a NusaShell restart' : 'ended without a reply';
-  const title = restart
+  const label = item.reason === 'restart' ? 'cut off by a NusaShell restart'
+    : item.reason === 'died' ? 'cut off — the server died'
+    : 'ended without a reply';
+  const title = item.reason === 'restart'
     ? 'NusaShell restarted during this heartbeat, so it never replied — its checks are inside'
+    : item.reason === 'died'
+    ? 'The server died during this heartbeat, so it never replied — its checks are inside'
     : 'This heartbeat ended without a reply';
   return html`<div data-heartbeat-cut=${item.reason}>
     <button type="button" onClick=${() => setOpen(!open)} aria-expanded=${open}
@@ -422,9 +469,21 @@ function CopyButton({ text, label = 'Copy' }) {
   const [done, setDone] = useState(false);
   return html`<button type="button" title=${label} aria-label=${label}
     onClick=${() => navigator.clipboard?.writeText(text).then(() => { setDone(true); setTimeout(() => setDone(false), 1200); })}
-    class="inline-flex items-center justify-center size-7 rounded-md text-faint hover:text-fg hover:bg-hover">
+    class="inline-flex items-center justify-center size-7 shrink-0 rounded-md text-faint hover:text-fg hover:bg-hover">
     <${Icon} name=${done ? 'check' : 'copy'} size=${14} />
   </button>`;
+}
+
+// ReplyMeta says who answered and how fast. On a narrow row the name is cut
+// first; the time and speed stay whole.
+function ReplyMeta({ author, stats }) {
+  const name = replyName(author, state);
+  const pace = replyPace(stats);
+  if (!name && !pace) return null;
+  return html`<span data-reply-meta class="flex min-w-0 items-center gap-1 ml-2 text-[12px] text-faint tabular-nums">
+    ${name && html`<span class="truncate" title=${name}>${name}</span>`}
+    ${pace && html`<span class="shrink-0 whitespace-nowrap" title="Average over the whole turn, tools included. Token count is estimated.">${name ? '· ' : ''}${pace}</span>`}
+  </span>`;
 }
 
 // Delivery is what a reply took to a chat: the files sent with it, the
@@ -470,6 +529,10 @@ function Annotations({ list }) {
 // Nothing touches the room's files; Save sends buildEditBody's
 // replacement and Cancel drops the draft.
 function EditSheet({ room, msg, text, onClose }) {
+  // Capability evidence can land after the sheet opens; the add affordance
+  // and the strip's notice must follow that answer even when no file is
+  // staged yet (and StudioReferences itself is therefore not mounted).
+  useStore();
   const [draft, setDraft] = useState(() => ({
     text,
     refs: referencesFromStored(msg.content, msg.references),
@@ -489,16 +552,17 @@ function EditSheet({ room, msg, text, onClose }) {
   // The room takes new files the way the composer does: a speech studio
   // none, an image or music studio only when its model reads images, a
   // video studio frames and audio, any other room everything.
-  const mediaInputs = studioModel(room)?.inputModalities || [];
-  const canAdd = !studio || studio === 'video' || ((studio === 'image' || studio === 'music') && mediaInputs.includes('image'));
-  // held counts every image the edited message would carry — kept stored
-  // files plus the draft's added ones — for the video cap.
-  const heldImages = (d, exclude) => {
-    const kept = new Set(d.kept);
-    const n = stored.reduce((sum, a, i) => sum + (kept.has(i) && mediaKindOf(a.mediaType || a.name) === 'image' ? 1 : 0), 0);
-    return n + d.added.filter((f) => f !== exclude && mediaKindOf(f.mediaType || f.name) === 'image').length;
+  const evidence = studio ? studioEvidence(room) : null;
+  const canAdd = !studio || studioReferenceAvailable(studio, evidence || {});
+  // draftFiles is the edited message's reference list in wire order — kept
+  // stored files by their original indexes, then additions — so intake and
+  // the save gate count exactly what regeneration would carry.
+  const draftFiles = (exclude) => {
+    const kept = new Set(draftRef.current.kept);
+    const keptFiles = [...kept].sort((a, b) => a - b).map((i) => keptFileChip(stored[i], i)).filter(Boolean);
+    return [...keptFiles, ...draftRef.current.added.filter((f) => f !== exclude)];
   };
-  const intakeNow = (exclude) => ({ inputs: studioModel(room)?.inputModalities || [], held: heldImages(draftRef.current, exclude) });
+  const intakeNow = (exclude) => studioIntakeState(room, draftFiles(exclude));
   const dropFile = (f) => {
     if (f.kept !== undefined) {
       setDraft((d) => ({ ...d, kept: d.kept.filter((i) => i !== f.kept) }));
@@ -510,21 +574,19 @@ function EditSheet({ room, msg, text, onClose }) {
     if (i >= 0) draftRef.current.added.splice(i, 1);
     bump();
   };
-  const addFiles = (list) => {
-    for (const file of list) {
-      const verdict = intakeFor(room, { kind: 'files', mediaType: file.type, name: file.name }, intakeNow());
-      if (verdict.action === 'refuse') { toast(verdict.message, 'info'); continue; }
-      if (verdict.action !== 'attach') continue;
-      const f = { key: newRequestId(), name: file.name || 'file', size: file.size, mediaType: file.type, preview: URL.createObjectURL(file), status: 'uploading' };
-      draftRef.current.added.push(f);
-      bump();
-      uploadInto(draftRef.current.added, f, (signal) => api.upload(file, signal), () => ({}), (done) => {
-        if (!studio) return;
-        const v = intakeFor(room, { kind: 'files', mediaType: done.mediaType, name: done.name }, intakeNow(done));
-        if (v.action === 'refuse') { dropFile(done); toast(v.message, 'info'); }
-      });
-    }
-  };
+  const addFiles = (list) => intakeFileBatch(room, list, () => intakeNow(), (file) => {
+    const f = { key: newRequestId(), name: file.name || 'file', size: file.size, mediaType: file.type, preview: URL.createObjectURL(file), status: 'uploading' };
+    draftRef.current.added.push(f);
+    bump();
+    uploadInto(draftRef.current.added, f, (signal) => api.upload(file, signal), () => ({}), (done) => {
+      if (!studio) return;
+      // Same correction as the composer draft: the sniffed type may
+      // remove a structurally impossible file, but evidence that changed
+      // after staging stays the owner-visible strip/send-gate state.
+      const message = studioMediumRefusal(studio, mediaKindOf(done.mediaType || done.name));
+      if (message) { dropFile(done); toast(message, 'info'); }
+    });
+  });
   // The files row is the kept stored files in their kept order, then the
   // added ones — the same order the edit sends them in.
   const sheetFiles = [
@@ -532,10 +594,9 @@ function EditSheet({ room, msg, text, onClose }) {
     ...draft.added,
   ];
   const annList = msg.annotations;
-  const rec = msg.recording;
   const pending = draft.added.some((f) => f.status === 'uploading' || f.status === 'error');
   const body = pending ? null : buildEditBody(msg, draft);
-  const save = () => { if (body && editMessage(room, msg, body)) onClose(); };
+  const save = () => { if (body && editMessage(room, msg, body, sheetFiles)) onClose(); };
   return html`<div class="w-full max-w-[85%] rounded-2xl border border-line bg-raised p-2"
     onDragOver=${(e) => { if ([...(e.dataTransfer?.types || [])].includes('Files')) e.preventDefault(); }}
     onDrop=${(e) => {
@@ -548,6 +609,7 @@ function EditSheet({ room, msg, text, onClose }) {
       ${sheetFiles.length > 0 && html`<${StudioReferences} room=${room} files=${sheetFiles} kind=${studio} onRemove=${dropFile} />`}
       ${canAdd && html`<div class=${cx('flex items-center gap-2 px-3 pb-1', !sheetFiles.length && 'pt-1')}>
         <input ref=${fileInput} type="file" multiple class="hidden"
+          accept=${studio === 'image' || studio === 'music' ? 'image/*' : studio === 'video' ? 'image/*,audio/*' : undefined}
           onChange=${(e) => { addFiles([...e.target.files]); e.target.value = ''; }} />
         <button type="button" onClick=${() => fileInput.current?.click()}
           aria-label="Add files to this message" title="Add files to this message"
@@ -556,12 +618,9 @@ function EditSheet({ room, msg, text, onClose }) {
         </button>
       </div>`}
     </div>`}
-    ${(annList?.length || rec) && html`<div class="flex flex-col items-start gap-1 px-3 pb-1">
+    ${annList?.length > 0 && html`<div class="flex flex-col items-start gap-1 px-3 pb-1">
       <${Annotations} list=${annList} />
-      ${rec && html`<span class="inline-flex items-center gap-1.5 h-7 pl-2 pr-2.5 rounded-lg border border-line bg-panel text-[11px] text-muted" title=${'Browser recording ' + rec.id}>
-        <${Icon} name="video" size=${12} /> Browser recording · ${rec.status || 'unknown'}
-      </span>`}
-      <span class="text-xs text-faint">Marks and recording stay with this message.</span>
+      <span class="text-xs text-faint">Marks stay with this message.</span>
     </div>`}
     ${studio && canAdd && html`<p class="px-3 pb-1 text-xs text-faint">Drop files here to add them.</p>`}
     <textarea class="w-full min-h-20 resize-y bg-transparent outline-none px-2 py-1.5 text-[14px]" value=${draft.text} autofocus
@@ -591,7 +650,7 @@ function EditSheet({ room, msg, text, onClose }) {
 // by who sent it. origin is the provenance the line carries (lib/turn.js
 // provenance): the head, the chat line, and the quote are drawn from it, and
 // the text is always the sender's words alone, rendered literally.
-function UserMessage({ room, msg, text, refs, files, annotations, recording, pending, steer, enter = false, origin = {} }) {
+function UserMessage({ id, room, msg, text, refs, files, annotations, pending, steer, enter = false, origin = {} }) {
   const [editing, setEditing] = useState(false);
   // Where this message's uploads belong, and whether it is the owner's to
   // rewrite: the server marks a prompt from another thread (userType 'relay'),
@@ -602,10 +661,9 @@ function UserMessage({ room, msg, text, refs, files, annotations, recording, pen
   // folded into the turn that already consumed it, and the bubble drawn from
   // the journal never offers an edit.
   const canEdit = msg && !steer && own && !isBusy(room);
-  const rec = recording || msg?.recording;
   const attList = files ? files.filter((f) => !f.pickId) : msg?.attachments;
   const annList = annotations || (files ? files.filter((f) => f.pickId) : msg?.annotations);
-  const hasExtras = !!(attList?.length || annList?.length || rec);
+  const hasExtras = !!(attList?.length || annList?.length);
   if (editing) {
     return html`<div class="flex justify-end"><${EditSheet} room=${room} msg=${msg} text=${text} onClose=${() => setEditing(false)} /></div>`;
   }
@@ -619,15 +677,11 @@ function UserMessage({ room, msg, text, refs, files, annotations, recording, pen
   const quote = origin.chat?.quote || '';
   const lost = origin.chat?.lost || 0;
   const shownRefs = referencesFromStored(text, refs || msg?.references);
-  // What the message carried, and the note that it was recorded: a bubble
-  // shows them above it; a block from another thread shows them inside, under
-  // its head, where they read as its own.
+  // What the message carried: a bubble shows its extras above it; a block
+  // from another thread shows them inside, under its head, where they read as its own.
   const block = relay || handoff;
   const extras = html`<${Attachments} room=${room} list=${attList} start=${!!block} />
-    <${Annotations} list=${annList} />
-    ${rec && html`<span class="inline-flex items-center gap-1.5 h-7 pl-2 pr-2.5 rounded-lg border border-line bg-panel text-[11px] text-muted" title=${'Browser recording ' + rec.id}>
-      <${Icon} name="video" size=${12} /> Browser recording · ${rec.status || 'unknown'}
-    </span>`}`;
+    <${Annotations} list=${annList} />`;
   return html`<div class=${cx('group flex flex-col items-end gap-1', enter && 'msg-enter')}>
     ${(chat || steer) && html`<div data-user-meta class="flex items-center gap-1.5 text-[11px] text-faint">
       ${chat && html`<span class="inline-flex items-center gap-1" title=${chat.who ? `Sent by ${chat.who === 'You' ? 'you' : chat.who} through ${chat.channel}` : `Arrived through ${chat.channel}`}>
@@ -640,14 +694,14 @@ function UserMessage({ room, msg, text, refs, files, annotations, recording, pen
     ${(text || hasExtras) && block && html`<div class=${cx('max-w-[85%] min-w-0 sm:min-w-72 rounded-2xl bg-raised border border-accent/25 overflow-hidden break-words', steer && 'border-dashed', pending && 'opacity-70')}>
       ${relay ? html`<${RelayHead} relay=${relay} />` : html`<${HandoffHead} room=${room} handoff=${handoff} />`}
       ${hasExtras && html`<div class="px-3.5 pt-2 pb-1 flex flex-col items-start gap-1">${extras}</div>`}
-      ${text && html`<div class="px-3.5 py-2.5"><${UserMarkdown} text=${text} refs=${shownRefs} room=${room} /></div>`}
+      ${text && html`<div class="px-3.5 py-2.5"><${PromptText} id=${id} text=${text} refs=${shownRefs} room=${room} bleed="-mx-3.5 -mb-2.5" /></div>`}
     </div>`}
     ${(text || quote) && !block && html`<div class=${cx('max-w-[85%] min-w-0 rounded-2xl bg-raised border border-line px-3.5 py-2 break-words', steer && 'border-dashed', pending && 'opacity-70')}>
       ${quote && html`<div data-reply-quote class=${cx('border-l-2 border-accent/60 pl-2.5 text-[13px] leading-snug', text && 'mb-2')}>
         <div class="text-[11px] text-faint">In reply to</div>
         <div class="text-muted line-clamp-3 whitespace-pre-wrap" title=${quote}>${quote}</div>
       </div>`}
-      ${text && html`<${UserMarkdown} text=${text} refs=${shownRefs} room=${room} />`}
+      ${text && html`<${PromptText} id=${id} text=${text} refs=${shownRefs} room=${room} bleed="-mx-3.5 -mb-2" />`}
     </div>`}
     ${lost > 0 && html`<span class="inline-flex items-center gap-1 text-[11px] text-faint">
       <${Icon} name="paperclip" size=${12} />${lost === 1 ? '1 more file' : `${lost} more files`} could not be passed on
@@ -704,8 +758,35 @@ function Thoughts({ room, run, live }) {
 
 function Activity({ room, item, live, cwd }) {
   const [open, setOpen] = useOpen(item.id);
+  const [drawSteps, setDrawSteps] = useState(stepPages.get(item.id) ?? STEP_PAGE);
+  const column = useRef();
+  const following = useRef(true);
+  const drawn = useRef(drawSteps);
+  const height = useRef(0);
   const runs = thoughtRuns(item.items);
   const tools = runs.filter((x) => x.kind === 'tool').map((x) => x.item);
+  // An open column is a scroll box, so the transcript grows by its height, not
+  // by every step. It opens at its newest step and stays there while the reader
+  // is at its bottom; earlier steps paged in above keep the rows being read.
+  useLayoutEffect(() => {
+    const el = column.current;
+    if (!el) return;
+    if (drawn.current !== drawSteps) el.scrollTop += el.scrollHeight - height.current;
+    else if (following.current) el.scrollTop = el.scrollHeight;
+    drawn.current = drawSteps;
+    height.current = el.scrollHeight;
+  });
+  const onScroll = (e) => {
+    const el = e.currentTarget;
+    following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 16;
+  };
+  // A row the reader opens inside the box is their gesture away from its newest step.
+  const onOpenRow = (e) => { if (e.target.closest?.('[aria-expanded]')) following.current = false; };
+  const showEarlier = () => {
+    const next = drawSteps + STEP_PAGE;
+    stepPages.set(item.id, next);
+    setDrawSteps(next);
+  };
   // group() admits only reasoning, tool, and note items, so a thoughts run
   // is the only other entry thoughtRuns can produce here.
   const renderRun = (run, isLast) => {
@@ -727,6 +808,14 @@ function Activity({ room, item, live, cwd }) {
   const timedOut = endings.filter((e) => e.kind === 'timeout').length;
   const toolText = live ? `Working · ${tools.length} ${tools.length === 1 ? 'step' : 'steps'}` : `Used ${tools.length} ${tools.length === 1 ? 'tool' : 'tools'}`;
   const tail = !open && live ? runs.slice(-1) : [];
+  // The newest drawSteps steps, with the thoughts among them; older ones wait
+  // behind "Show earlier steps".
+  let first = runs.length;
+  for (let seen = 0; first > 0 && seen < drawSteps;) {
+    first--;
+    if (runs[first].kind === 'tool') seen++;
+  }
+  const hiddenSteps = Math.max(0, tools.length - drawSteps);
   // What the tools showed the model stays in view while the run is folded.
   const media = open ? [] : tools.flatMap((t) => t.attachments || []);
   return html`<div>
@@ -739,8 +828,12 @@ function Activity({ room, item, live, cwd }) {
         : timedOut > 0 && html`<span class="text-warn text-xs"> · ${timedOut} timed out</span>`}
     </button>
     ${media.length > 0 && html`<div class="ml-[21px] mb-1"><${ToolMedia} room=${room} list=${media} size="strip" /></div>`}
-    ${(open || tail.length > 0) && html`<div class="ml-[7px] pl-4 border-l border-line flex flex-col">
-      ${(open ? runs : tail).map((run, i, list) => renderRun(run, i === list.length - 1))}
+    ${open && html`<div ref=${column} onScroll=${onScroll} onClick=${onOpenRow} class="ml-[7px] pl-4 border-l border-line flex flex-col max-h-[min(26rem,55vh)] overflow-y-auto">
+      ${hiddenSteps > 0 && html`<button type="button" onClick=${showEarlier} class="h-8 shrink-0 text-left text-[12.5px] text-muted hover:text-fg">Show earlier steps (${hiddenSteps})</button>`}
+      ${runs.slice(first).map((run, i, list) => renderRun(run, i === list.length - 1))}
+    </div>`}
+    ${tail.length > 0 && html`<div class="ml-[7px] pl-4 border-l border-line flex flex-col">
+      ${tail.map((run, i, list) => renderRun(run, i === list.length - 1))}
     </div>`}
   </div>`;
 }
@@ -776,34 +869,82 @@ export function GuardLine({ item }) {
   </div>`;
 }
 
-// ApprovalCard is a permission question from the running agent. Allow
-// answers lead; the card keeps the decision once the turn records it.
+// ApprovalCard is a permission question from the running agent. A pending
+// card says what kind of thing is asked, shows the command or target in the
+// tool card's clamped block so the answers stay in reach, and offers the
+// answers. A settled card folds to one line that opens again.
+const APPROVAL_ASK = {
+  execute: 'The agent wants to run a command',
+  edit: 'The agent wants to edit a file',
+  delete: 'The agent wants to delete something',
+  move: 'The agent wants to move something',
+  read: 'The agent wants to read something',
+  search: 'The agent wants to search',
+  fetch: 'The agent wants to fetch from the web',
+  switch_mode: 'The agent wants to change its mode',
+};
+
+// approvalSubject reads what the request is about. A shell request's command
+// is in its input; a stored input can be cut short and no longer parse, so the
+// title, which carries the command too, is the fallback.
+function approvalSubject(r) {
+  let args = null;
+  try { args = JSON.parse(r.input || ''); } catch { /* cut or not JSON */ }
+  const command = r.action === 'execute' && typeof args?.command === 'string' ? args.command : '';
+  return {
+    text: command || r.title || r.action,
+    note: command && typeof args.description === 'string' ? args.description : '',
+    // The raw input is worth a toggle only when it says more than the block.
+    more: !!r.input && !(command && Object.keys(args).every((k) => k === 'command' || k === 'description')),
+  };
+}
+
 export function ApprovalCard({ room, seg }) {
   const r = seg.request;
   const [showInput, setShowInput] = useOpen(seg.id + ':input');
+  const [showAsked, setShowAsked] = useOpen(seg.id + ':asked');
   const chosen = (r.options || []).find((o) => o.id === seg.optionId);
   const allows = (r.options || []).filter((o) => o.choice.startsWith('allow'));
   const rejects = (r.options || []).filter((o) => !o.choice.startsWith('allow'));
   const pending = seg.status === 'pending';
-  return html`<div role=${pending ? 'alert' : null}
-    class=${cx('rounded-xl border px-4 py-3 text-[13px]', pending ? 'border-warn/40 bg-warn/10' : 'border-line bg-panel')}>
-    <div class="flex items-start gap-2.5">
-      <${Icon} name="shield" class=${pending ? 'text-warn mt-0.5' : 'text-faint mt-0.5'} />
-      <div class="flex-1 min-w-0">
-        <div class="font-medium break-words">${pending ? 'The agent asks to run' : 'Permission'}: ${r.title || r.action}</div>
-        <div class="text-faint text-xs mt-0.5">${r.action}${r.input ? html` · <button type="button" class="underline" onClick=${() => setShowInput(!showInput)}>${showInput ? 'hide' : 'show'} input</button>` : ''}</div>
-        ${showInput && r.input && html`<pre class="rawtext mt-2 max-h-48 overflow-auto">${r.input}</pre>`}
-        ${!pending && html`<div class="text-muted mt-1">
-          ${seg.status === 'answered' ? html`Answered: <span class="text-fg">${chosen?.name || seg.optionId}</span>` : 'Withdrawn — the turn ended before an answer.'}
-        </div>`}
-      </div>
+  const { text, note, more } = approvalSubject(r);
+  const shell = r.action === 'execute';
+  const detail = html`<div class="mt-2 flex flex-col gap-2">
+    ${note && html`<p class="text-muted break-words">${note}</p>`}
+    <div data-approval-subject class="rounded-lg border border-line bg-raised px-3 py-2">
+      <${Clip} id=${seg.id + ':subject'} text=${text} mode="head" lang=${shell ? 'bash' : ''} />
     </div>
-    ${pending && html`<div class="flex flex-wrap justify-end gap-2 mt-2.5">
+    ${more && html`<div>
+      <button type="button" class="text-xs text-faint underline" aria-expanded=${showInput} onClick=${() => setShowInput(!showInput)}>${showInput ? 'hide' : 'show'} input</button>
+      ${showInput && html`<pre class="rawtext mt-1.5 max-h-48 overflow-auto">${r.input}</pre>`}
+    </div>`}
+  </div>`;
+
+  if (!pending) {
+    const outcome = seg.status === 'answered' ? chosen?.name || seg.optionId : 'Withdrawn';
+    return html`<div class="rounded-xl border border-line bg-panel px-3 py-2 text-[13px]">
+      <button type="button" aria-expanded=${showAsked} onClick=${() => setShowAsked(!showAsked)} class="w-full flex items-center gap-2 text-left text-muted hover:text-fg">
+        <${Icon} name="shield" size=${14} class="shrink-0 text-faint" />
+        <span class="shrink-0 font-medium text-fg">${outcome}</span>
+        <span class="min-w-0 flex-1 truncate font-mono text-[12px]">${text.split('\n')[0]}</span>
+        <${Icon} name=${showAsked ? 'chevronUp' : 'chevronDown'} size=${14} class="shrink-0" />
+      </button>
+      ${showAsked && html`${seg.status !== 'answered' && html`<p class="text-muted mt-2">The turn ended before an answer.</p>`}${detail}`}
+    </div>`;
+  }
+
+  return html`<div role="alert" class="rounded-xl border border-warn/40 bg-warn/10 px-4 py-3 text-[13px]">
+    <div class="flex items-center gap-2.5">
+      <${Icon} name="shield" class="shrink-0 text-warn" />
+      <div class="min-w-0 font-medium">${APPROVAL_ASK[r.action] || 'The agent asks for permission'}</div>
+    </div>
+    ${detail}
+    <div class="flex flex-wrap justify-end gap-2 mt-2.5">
       ${rejects.map((o) => html`<${Button} key=${o.id} kind="ghost" disabled=${!!seg.answering} busy=${seg.answering === o.id}
         onClick=${() => answerApproval(room, seg, o.id)}>${o.name}</${Button}>`)}
       ${allows.map((o) => html`<${Button} key=${o.id} kind=${o.choice === 'allow_once' ? 'primary' : 'default'} disabled=${!!seg.answering} busy=${seg.answering === o.id}
         onClick=${() => answerApproval(room, seg, o.id)}>${o.name}</${Button}>`)}
-    </div>`}
+    </div>
   </div>`;
 }
 
@@ -843,15 +984,17 @@ function Status({ room }) {
     </div>`;
   }
   const live = room.live;
+  // Seconds left of a pause the server announced with its length.
+  const left = Math.max(0, Math.ceil((((live?.phase?.at || 0) + (live?.phase?.retryAfterMs || 0)) - Date.now()) / 1000));
   let text = 'Working';
   if (room.pendingOpen) text = 'Sending';
   else if (room.settling) text = 'Finishing';
   else if (live?.canceling) text = 'Stopping';
-  else if (live?.phase?.phase === 'retry_wait') {
-    const left = Math.max(0, Math.ceil(((live.phase.at + (live.phase.retryAfterMs || 0)) - Date.now()) / 1000));
-    text = `Provider busy — retrying in ${left}s`;
-  } else if (live?.phase?.phase === 'offline') text = 'Waiting for internet connection';
-  else if (live?.phase?.phase === 'compacting') text = 'Compacting history to fit the context window';
+  else if (live?.phase?.phase === 'retry_wait') text = `Provider busy — retrying in ${left}s`;
+  // Once the pause is over the call is out: back to Working until it answers.
+  else if (live?.phase?.phase === 'slow_down' && left > 0) text = `Slowing down — next call in ${left}s`;
+  else if (live?.phase?.phase === 'offline') text = 'Waiting for internet connection';
+  else if (room.info?.compacting || live?.phase?.phase === 'compacting') text = COMPACTING;
   else if (live?.phase?.phase === 'reasoning') text = 'Thinking';
   const secs = live ? turnSeconds(live) : 0;
   return html`<div class="flex items-center gap-2 text-[13px] text-muted py-1" role="status">
@@ -866,7 +1009,9 @@ function HonestyCard({ room }) {
   useEffect(() => { const t = setInterval(() => tick((n) => n + 1), 1000); return () => clearInterval(t); }, []);
   const card = honestyCard(room);
   if (!card) return null;
-  const dismiss = () => { room.hideHonesty = true; room.failed = null; emit(); };
+  // One click closes the failure: neither the stored-failure card nor the
+  // interrupted card takes this one's place.
+  const dismiss = () => { dismissInterruption(room); dismissFailure(room); };
   return html`<div role="alert" class="rounded-xl border border-bad/30 bg-bad/10 px-4 py-3 text-[13px]">
     <div class="flex items-start gap-2.5">
       <${Icon} name="alert" class="text-bad mt-0.5" />
@@ -884,30 +1029,6 @@ function HonestyCard({ room }) {
       ${card.retry && html`<${Button} onClick=${() => retry(room)}><${Icon} name="refresh" size=${14} /> Retry</${Button}>`}
     </div>
   </div>`;
-}
-
-// failureKey identifies one failure occurrence for dismissal. Persisted
-// failures carry the server's time; live terminal frames may not, so their
-// outcome is the key.
-function failureKey(f) {
-  return f?.at || [f?.status, f?.code, f?.message].map((x) => String(x ?? '')).join('\n');
-}
-
-// failureFor is the card's source of truth: the live terminal frame while
-// this tab has it, otherwise the outcome the room projection persisted. A
-// dismissal marks that occurrence; the next one, even after a reload of the
-// same room state shape, shows again.
-function failureFor(room) {
-  const f = room.failed ?? (room.info?.lifecycle === 'failed' ? room.info.failure : null);
-  if (!f) return null;
-  return room.failureDismissed === failureKey(f) ? null : f;
-}
-
-function dismissFailure(room) {
-  const f = failureFor(room);
-  if (f) room.failureDismissed = failureKey(f);
-  room.failed = null;
-  emit();
 }
 
 export function FailedCard({ room }) {
@@ -979,6 +1100,7 @@ function dismissInterruption(room) {
 
 const INTERRUPTION_TITLES = {
   restart: 'Interrupted by a restart',
+  died: 'Interrupted — the server died',
   transient: 'Interrupted by a network drop',
   user: 'You stopped this turn',
   'caller-gone': 'The turn was cut off',
@@ -1010,7 +1132,7 @@ export function InterruptedCard({ room }) {
       toast(errorText(e));
     }
   };
-  const cut = i.cause === 'restart' || i.cause === 'transient';
+  const cut = i.cause === 'restart' || i.cause === 'died' || i.cause === 'transient';
   let note = '';
   if (room.info?.continuing) note = 'Continuing automatically…';
   else if (provider && cut && !i.attempted) note = `${AUTO_CONTINUE_LIMIT} Sending a message or Continue now cancels a pending attempt.`;
@@ -1087,19 +1209,26 @@ export function Transcript({ room, scroller, onAnchorLost }) {
   })();
   // A run of all-clear heartbeats in history is one row; the live turn is
   // never folded, so a heartbeat in progress is seen as it works.
-  const items = foldHeartbeats(group(joinText(foldGhosts(placeSubagents(applyLiveEnd(hist, r.live), { blind: workingBlind(r) })))), { running: !!(r.live && !r.live.terminal) });
-  const liveGroups = group(joinText(foldGhosts(placeSubagents(liveItems, liveEnd))));
+  let items = foldHeartbeats(group(joinText(foldGhosts(placeSubagents(applyLiveEnd(hist, r.live), { blind: workingBlind(r) })))), { running: !!(r.live && !r.live.terminal) });
+  let liveGroups = group(joinText(foldGhosts(placeSubagents(liveItems, liveEnd))));
+  const liveRunning = !!(r.live && !r.live.terminal);
+  if (liveRunning) ({ items, liveGroups } = joinLiveWork(items, liveGroups));
   // A finished turn ends with a button that copies what it said, as the
   // Markdown it was written in; a running turn gets one once it ends.
   // The same row carries the reply's rating pair — bound to the stored
   // message the last text came from, so a live turn (no stored id yet)
-  // shows none until history lands it.
-  const histEnds = turnEndDetails(items);
+  // shows none until history lands it — and the reply meta: who answered
+  // and how fast, read from the same stored message.
+  // During a live turn, history's last user row is the boundary before the
+  // current answer. Keep copy buttons for earlier turns, but don't treat text
+  // from the unfinished turn as an end just because its live tail is separate.
+  const runningLastUserIndex = liveRunning ? items.findLastIndex((it) => it.kind === 'user') : -1;
+  const histEnds = turnEndDetails(liveRunning ? items.slice(0, runningLastUserIndex + 1) : items);
   const liveEnds = r.live?.terminal ? turnEndDetails(liveGroups) : new Map();
   const withCopy = (ends) => (it, i, live) => {
     const node = renderItem(it, live);
     const end = ends.get(i);
-    return end === undefined ? node : html`${node}<div key=${it.id + ':copy'} class="flex -mt-2 -ml-1.5 items-center gap-0.5"><${CopyButton} text=${end.md} label="Copy response" />${end.source ? html`<${FeedbackButtons} room=${r} messageId=${end.source} feedback=${end.feedback} />` : null}</div>`;
+    return end === undefined ? node : html`${node}<div key=${it.id + ':copy'} class="flex -mt-2 -ml-1.5 min-w-0 items-center gap-0.5"><${CopyButton} text=${end.md} label="Copy response" />${end.source ? html`<${FeedbackButtons} room=${r} messageId=${end.source} feedback=${end.feedback} />` : null}<${ReplyMeta} author=${end.author} stats=${end.stats} /></div>`;
   };
 
   // Older pages load as the reader nears the top, one page for one crossing
@@ -1222,7 +1351,7 @@ export function Transcript({ room, scroller, onAnchorLost }) {
       // that wins over the journal replay is drawn as what it is — steered,
       // dashed, no edit — with its annotations and uploads. The flag decides
       // that, never an id: every durable acceptance carries an inputId.
-      case 'user': return html`<${UserMessage} key=${it.id} room=${r} msg=${it.msg} text=${it.msg.content} steer=${!!it.steer} origin=${provenance(it)} />`;
+      case 'user': return html`<${UserMessage} key=${it.id} id=${it.id} room=${r} msg=${it.msg} text=${it.msg.content} steer=${!!it.steer} origin=${provenance(it)} />`;
       // A steered input is a prompt sent mid-turn, so it renders as the same
       // bubble a sent message does, marked steered. Its provenance comes only
       // from the frame — the same records the history row carries — never
@@ -1236,7 +1365,7 @@ export function Transcript({ room, scroller, onAnchorLost }) {
         if (res) return html`<${HarnessResolution} key=${it.id} res=${res} />`;
         return it.userType === 'event' && it.event
           ? html`<${EventCard} key=${it.id} room=${r} event=${it.event} text=${it.text} steer />`
-          : html`<${UserMessage} key=${it.id} room=${r} text=${it.text} files=${it.attachments} annotations=${it.annotations}
+          : html`<${UserMessage} key=${it.id} id=${it.id} room=${r} text=${it.text} files=${it.attachments} annotations=${it.annotations}
           steer origin=${provenance(it)} />`;
       }
       case 'note': {
@@ -1250,7 +1379,7 @@ export function Transcript({ room, scroller, onAnchorLost }) {
       // thin rule naming it, not a bubble — the summary it kept stays one
       // click behind the line. The flanking rules give the label all the
       // room that is left, so at any width the word stays whole.
-      case 'compaction': return html`<details key=${it.id} class="text-[13px] text-muted">
+      case 'compaction': return html`<details key=${it.id} class="text-[13px] text-muted mb-4">
         <summary class="list-none cursor-pointer py-1" title="History compacted — read the summary it kept">
           <span role="separator" aria-label="History compacted" class="flex items-center gap-3">
             <span class="flex-1 border-t border-line"></span>
@@ -1301,7 +1430,7 @@ export function Transcript({ room, scroller, onAnchorLost }) {
       case 'ghosts': return html`<p key=${it.id} class="text-xs text-faint">${it.text}</p>`;
       case 'resync': return html`<div key=${it.id} class="text-xs text-faint">${it.text}</div>`;
       case 'approval': return html`<${ApprovalCard} key=${it.id} room=${r} seg=${it} />`;
-      case 'elicitation': return html`<${ElicitationCard} key=${it.id} room=${r} seg=${it} />`;
+      case 'elicitation': return askInline(r, it) ? html`<${ElicitationCard} key=${it.id} room=${r} seg=${it} />` : null;
       case 'plan': return html`<${PlanCard} key=${it.id} entries=${it.entries} />`;
       case 'media': return html`<${Attachments} key=${it.id} room=${r} list=${it.attachments} start actions=${mediaAction(r)} player />`;
       case 'delivery': return html`<${Delivery} key=${it.id} room=${r} item=${it} />`;
@@ -1325,7 +1454,7 @@ export function Transcript({ room, scroller, onAnchorLost }) {
   const lastUser = [...r.messages].reverse().find((m) => m.role === 'user');
   const lastAnswer = lastUser && [...r.messages].reverse().find((m) => m.role === 'assistant' && new Date(m.at || 0) >= new Date(lastUser.at || 0));
   const canRegenerate = r.info?.runtime === 'studio' && !!lastUser && !!lastAnswer && !isBusy(r) && !r.live && !r.pendingOpen;
-  const regenerate = () => editMessage(r, lastUser, storedEditBody(lastUser));
+  const regenerate = () => editMessage(r, lastUser, storedEditBody(lastUser), fileAttachments(lastUser));
   return html`<div class="flex flex-col gap-4 py-6">
     ${r.hist.more && html`<div ref=${sentinel} aria-busy=${r.hist.loadingEarlier ? 'true' : 'false'} aria-label="Earlier messages">
       ${r.hist.earlierError
@@ -1349,12 +1478,12 @@ export function Transcript({ room, scroller, onAnchorLost }) {
         ${withCopy(histEnds)(it, i, false)}
       </${RecycledRow}>`;
     })}
-    ${!!(r.pendingOpen?.text || r.pendingOpen?.files?.length || r.pendingOpen?.recording) && r.pendingOpen.kind === 'send' && html`<${UserMessage} room=${r} text=${r.pendingOpen.text} refs=${r.pendingOpen.references} files=${r.pendingOpen.files} recording=${r.pendingOpen.recording} pending enter />`}
-    ${!!(r.live?.userText || r.live?.userFiles?.length || r.live?.userAnnotations?.length || r.live?.userRecording) && html`<${UserMessage} room=${r} text=${r.live.userText} refs=${r.live.userRefs} files=${r.live.userFiles} annotations=${r.live.userAnnotations} recording=${r.live.userRecording} pending=${!r.live.terminal} />`}
+    ${!!(r.pendingOpen?.text || r.pendingOpen?.files?.length) && r.pendingOpen.kind === 'send' && html`<${UserMessage} id=${'pending:' + r.id} room=${r} text=${r.pendingOpen.text} refs=${r.pendingOpen.references} files=${r.pendingOpen.files} pending enter />`}
+    ${!!(r.live?.userText || r.live?.userFiles?.length || r.live?.userAnnotations?.length) && html`<${UserMessage} id=${'live:' + r.id} room=${r} text=${r.live.userText} refs=${r.live.userRefs} files=${r.live.userFiles} annotations=${r.live.userAnnotations} pending=${!r.live.terminal} />`}
     ${liveGroups.map((it, i) => html`<${RecycledRow} key=${'live:' + it.id} rowKey=${'live:' + it.id} scroller=${scroller} estimate=${estimateRowHeight(it)} initiallyMounted=${i >= liveGroups.length - START_ROWS}>
       ${withCopy(liveEnds)(it, i, !r.live.terminal && i === liveGroups.length - 1)}
     </${RecycledRow}>`)}
-    ${(r.live && !r.live.terminal) || r.pendingOpen || r.settling ? html`<${Status} room=${r} />` : null}
+    ${(r.live && !r.live.terminal) || r.pendingOpen || r.settling || r.info?.compacting ? html`<${Status} room=${r} />` : null}
     ${canRegenerate && html`<div class="flex justify-center pt-1">
       <${Button} kind="ghost" onClick=${regenerate} title="Run the last prompt again with the current generation settings">
         <${Icon} name="refresh" size=${14} /> Regenerate

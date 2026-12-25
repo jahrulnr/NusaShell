@@ -234,8 +234,17 @@ func (s *Service) Snapshot(ctx context.Context) (Snapshot, error) {
 			}
 		}
 	}
+	// Highest rating first, unrated rows last; ties and unrated rows read
+	// by provider, then model, and the stable sort keeps a model's effort
+	// rows in order.
 	sort.SliceStable(out.Models, func(i, j int) bool {
 		a, b := out.Models[i], out.Models[j]
+		if (a.Arena != nil) != (b.Arena != nil) {
+			return a.Arena != nil
+		}
+		if a.Arena != nil && a.Arena.Score != b.Arena.Score {
+			return a.Arena.Score > b.Arena.Score
+		}
 		if a.ProviderID != b.ProviderID {
 			return a.ProviderID < b.ProviderID
 		}
@@ -299,10 +308,11 @@ type Page struct {
 }
 
 // Page answers one filtered, paged slice of the snapshot. The snapshot's
-// own order is the contract's: mine rows are already provider, model,
-// then effort order, and arena rows stay in cache order unless Sort asks
-// for rating order, so filtering preserves both. Counts come from the
-// whole snapshot, before Q, Mapped, and Tiers narrow the page.
+// own order is the contract's: mine rows already run from the highest
+// rating down, unrated rows last, and arena rows stay in cache order
+// unless Sort asks for rating order, so filtering preserves both.
+// Counts come from the whole snapshot, before Q, Mapped, and Tiers
+// narrow the page.
 func (s *Service) Page(ctx context.Context, q Query) (Page, error) {
 	snap, err := s.Snapshot(ctx)
 	if err != nil {

@@ -10,7 +10,7 @@ import {
   TABS, RANGES, RANGE_LABELS, PURPOSE_LABELS, RUNTIME_LABELS, filters, setFilters,
   modelValue, parseModelValue, loadUsage, loadCalls, loadGuard, loadServerLog, loadDiagnostics, loadSystem,
   modelsPage, setModelsQuery, loadMoreModels, onModelsPage,
-  fmtCount, fmtUsd, fmtBytes, fmtMs, fmtUptime, fmtRate, fmtPct, totalsMetric, delta, speed,
+  fmtCount, fmtUsd, fmtCost, fmtBytes, fmtMs, fmtUptime, fmtRate, fmtPct, totalsMetric, delta, speed,
   seriesColor, seriesVar, modelKey, foldSeries, breakdownSeries, bucketTotals, bucketLabel, bucketTitle,
   clockTime, dayTime,
 } from '../lib/telemetry.js';
@@ -19,6 +19,7 @@ import { cx, Spinner, ErrorBlock, Button, IconButton, Select, Toggle, Tabs, fmtT
 const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
 import { Icon } from './icons.js';
 import { MenuButton } from './chat.js';
+import { WindowControls } from './window-controls.js';
 import { StackedBars, Sparkline } from './charts.js';
 import { OptionSearch } from './option-search.js';
 
@@ -76,12 +77,12 @@ const VERDICT_OPTIONS = [
 // useModelOptions loads the model pick list from a usage read WITHOUT
 // the model filter (a filtered read would collapse the list to the one
 // chosen model). Re-runs when the surrounding filters change.
-function useModelOptions(deps) {
+function useModelOptions(deps, extra = {}) {
   const [models, setModels] = useState([]);
   const key = deps.join('|');
   useEffect(() => {
     let alive = true;
-    loadUsage({ ...filters, runtimeId: '', model: '' })
+    loadUsage({ ...filters, runtimeId: '', model: '' }, extra)
       .then((u) => { if (alive) setModels(u.models || []); })
       .catch(() => {});
     return () => { alive = false; };
@@ -169,7 +170,7 @@ export function TelemetryView() {
     system: html`<${SystemTab} key=${nonce} onLoaded=${onLoaded} />`,
   }[tab] || html`<${OverviewTab} key=${nonce} onLoaded=${onLoaded} />`;
   return html`<div class="flex flex-col h-full">
-    <header class="flex items-center gap-2 h-12 px-2 sm:px-4 border-b border-line shrink-0">
+    <header class="flex items-center gap-2 h-12 px-2 sm:px-4 border-b border-line shrink-0 window-drag">
       <${MenuButton} />
       <span class="font-medium">Telemetry</span>
       <span class="text-muted text-[13px] hidden sm:inline">Recorded on this machine only</span>
@@ -179,6 +180,7 @@ export function TelemetryView() {
           : html`<${Spinner} size=${13} />`}
         <${IconButton} icon="refresh" label="Refresh" onClick=${refresh} />
       </span>
+      <${WindowControls} />
     </header>
     <${Tabs} label="Telemetry" current=${tab}
       tabs=${TABS.map((t) => ({ ...t, href: `#/telemetry/${t.id}` }))} class="px-2 sm:px-4 shrink-0" />
@@ -190,11 +192,16 @@ export function TelemetryView() {
 
 // ---------- overview ----------
 
-const MODEL_GRID = 'grid grid-cols-[minmax(0,1fr)_3.25rem_3.5rem_3.5rem_3.75rem_4rem] items-center gap-x-2 w-full py-1.5 text-left px-1 -mx-1 text-[13px]';
+// The Top models columns. In a card narrower than 36rem the name takes its
+// own line above the numbers; five fixed columns beside it would leave it no
+// room.
+const MODEL_GRID = 'grid grid-cols-5 @xl:grid-cols-[minmax(0,1fr)_3.25rem_3.5rem_3.5rem_3.75rem_4rem] gap-x-2 w-full px-1 -mx-1';
+const MODEL_ROW = cx(MODEL_GRID, 'items-center gap-y-1 py-1.5 text-left text-[13px]');
+const MODEL_NAME = 'col-span-5 @xl:col-span-1 flex items-baseline gap-2 min-w-0';
 
 function ModelTableHead() {
-  return html`<div class="grid grid-cols-[minmax(0,1fr)_3.25rem_3.5rem_3.5rem_3.75rem_4rem] items-baseline gap-x-2 text-[11px] text-faint pb-1.5 whitespace-nowrap">
-    <span>Model</span><span class="text-right">Requests</span><span class="text-right">Tokens</span>
+  return html`<div class=${cx(MODEL_GRID, 'items-baseline text-[11px] text-faint pb-1.5 whitespace-nowrap')}>
+    <span class="hidden @xl:block">Model</span><span class="text-right">Requests</span><span class="text-right">Tokens</span>
     <span class="text-right">Cost</span><span class="text-right">Latency</span><span class="text-right">Errors</span>
   </div>`;
 }
@@ -202,18 +209,18 @@ function ModelTableHead() {
 // ModelTableRow is one model-group row of the Top models card — the
 // report's capped rows and the filter page's rows share it.
 function ModelTableRow({ m, rank, onPick }) {
-  return html`<button type="button" onClick=${() => onPick(m)} class=${cx(MODEL_GRID, 'rounded-md hover:bg-hover')}>
-    <span class="flex items-baseline gap-2 min-w-0">
+  return html`<button type="button" onClick=${() => onPick(m)} class=${cx(MODEL_ROW, 'rounded-md hover:bg-hover')}>
+    <span class=${MODEL_NAME}>
       <span class="text-faint tabular-nums shrink-0 text-[11px] w-4 text-right">${rank}</span>
       <span class="size-2 rounded-sm shrink-0 self-center" style=${{ background: seriesColor(modelKey(m)) }}></span>
-      <span class="min-w-0">
-        <span class="block font-medium truncate">${m.model}</span>
-        <span class="block text-[11px] text-faint truncate">${m.runtimeId}</span>
+      <span class="flex-1 min-w-0 flex @xl:block items-baseline gap-2">
+        <span class="block font-medium truncate shrink-0 max-w-full" title=${m.model}>${m.model}</span>
+        <span class="block min-w-0 text-[11px] text-faint truncate">${m.runtimeId}</span>
       </span>
     </span>
     <span class="tabular-nums text-right whitespace-nowrap">${fmtCount(m.requests)}</span>
     <span class="tabular-nums text-right whitespace-nowrap">${fmtTokens(totalsMetric(m, 'tokens'))}</span>
-    <span class="tabular-nums text-right whitespace-nowrap">${fmtUsd(m.costUsd)}</span>
+    <span class="tabular-nums text-right whitespace-nowrap">${fmtCost(m.costUsd, m.estimatedRequests > 0)}</span>
     <span class="tabular-nums text-muted text-right whitespace-nowrap">${fmtMs(m.avgDurationMs)}</span>
     <span class="text-right whitespace-nowrap">${m.failed > 0 && html`<span class="text-[11px] text-bad tabular-nums">${m.failed === 1 ? '1 error' : `${m.failed} errors`}</span>`}</span>
   </button>`;
@@ -222,17 +229,17 @@ function ModelTableRow({ m, rank, onPick }) {
 // ModelsOtherRow is the folded tail of the capped breakdown: the same
 // columns as a model row, its totals summed, not clickable.
 function ModelsOtherRow({ other }) {
-  return html`<div class=${cx(MODEL_GRID, 'rounded-md')}>
-    <span class="flex items-baseline gap-2 min-w-0">
+  return html`<div class=${cx(MODEL_ROW, 'rounded-md')}>
+    <span class=${MODEL_NAME}>
       <span class="text-faint tabular-nums shrink-0 text-[11px] w-4 text-right"></span>
       <span class="size-2 rounded-sm shrink-0 self-center" style=${{ background: 'var(--series-other)' }}></span>
-      <span class="min-w-0">
+      <span class="flex-1 min-w-0">
         <span class="block font-medium truncate">Other · ${other.count} models</span>
       </span>
     </span>
     <span class="tabular-nums text-right whitespace-nowrap">${fmtCount(other.requests)}</span>
     <span class="tabular-nums text-right whitespace-nowrap">${fmtTokens(totalsMetric(other, 'tokens'))}</span>
-    <span class="tabular-nums text-right whitespace-nowrap">${fmtUsd(other.costUsd)}</span>
+    <span class="tabular-nums text-right whitespace-nowrap">${fmtCost(other.costUsd, other.estimatedRequests > 0)}</span>
     <span class="tabular-nums text-muted text-right whitespace-nowrap">${fmtMs(other.avgDurationMs)}</span>
     <span class="text-right whitespace-nowrap">${other.failed > 0 && html`<span class="text-[11px] text-bad tabular-nums">${other.failed === 1 ? '1 error' : `${other.failed} errors`}</span>`}</span>
   </div>`;
@@ -243,7 +250,7 @@ function ModelsOtherRow({ other }) {
 // the server's rows when ready, Load more while a page remains.
 function ModelsFilterRows({ onPick }) {
   const mq = modelsPage;
-  return html`<div>
+  return html`<div class="@container">
     <${ModelTableHead} />
     ${mq.state === 'loading' && mq.rows.length === 0
       ? html`<div class="flex justify-center py-6"><${Spinner} size=${16} /></div>`
@@ -263,7 +270,7 @@ function OverviewTab({ onLoaded }) {
   const [, setTick] = useState(0);
   const bump = useCallback(() => setTick((t) => t + 1), []);
   const [doc, setDoc] = useState({ status: 'loading' });
-  const models = useModelOptions([filters.range, filters.runtime, filters.purpose, filters.conversation]);
+  const models = useModelOptions([filters.range, filters.runtime, filters.purpose]);
   // The models filter lives in lib/telemetry.js; subscribe so loader
   // answers re-render, and re-ask on a range change (the answer is
   // range-scoped, so the lib drops it as stale anyway).
@@ -278,7 +285,7 @@ function OverviewTab({ onLoaded }) {
       (e) => setDoc((d) => (d.status === 'ready' ? { ...d, refreshing: false } : { status: 'error', error: errorText(e) })),
     );
   }, [onLoaded]);
-  useEffect(load, [load, filters.range, filters.runtime, filters.runtimeId, filters.model, filters.purpose, filters.conversation]);
+  useEffect(load, [load, filters.range, filters.runtime, filters.runtimeId, filters.model, filters.purpose]);
 
   if (doc.status === 'loading') {
     return html`<div>
@@ -321,7 +328,7 @@ function OverviewTab({ onLoaded }) {
       <${StatCard} label="Cache hit rate" value=${fmtRate(totalsMetric(t, 'cacheHitRate'))}
         deltaCur=${totalsMetric(t, 'cacheHitRate') ?? 0} deltaPrev=${totalsMetric(p, 'cacheHitRate') ?? 0} tone="good"
         sparkValues=${spark('cacheHitRate')} />
-      <${StatCard} label="Est. cost" value=${fmtUsd(t.costUsd)}
+      <${StatCard} label="Est. cost" value=${fmtCost(t.costUsd, t.estimatedRequests > 0)}
         sub=${t.pricedRequests < t.requests ? `${fmtCount(t.pricedRequests)} of ${fmtCount(t.requests)} priced` : null}
         deltaCur=${t.costUsd ?? 0} deltaPrev=${p.costUsd ?? 0} sparkValues=${spark('cost')} />
       <${StatCard} label="Error rate" value=${fmtRate(totalsMetric(t, 'errorRate'))}
@@ -340,7 +347,7 @@ function OverviewTab({ onLoaded }) {
       <${ChartCard} title="Token breakdown" buckets=${u.buckets} labels=${labels} series=${breakdownSeries(u)} format=${fmtTokens} />
       ${t.pricedRequests === 0
         ? html`<${Card} title="Est. cost by model">
-            <p class="text-muted text-[13px] py-8 text-center">No model in this range has a price set — prices come from Settings → Providers.</p>
+            <p class="text-muted text-[13px] py-8 text-center">No model in this range has a known price.</p>
           </${Card}>`
         : html`<${ChartCard} title="Est. cost by model" buckets=${u.buckets} labels=${labels} series=${foldSeries(u, 'cost')} format=${fmtUsd} />`}
       <${Card} title="Requests by purpose">
@@ -367,7 +374,7 @@ function OverviewTab({ onLoaded }) {
           ? html`<${ModelsFilterRows} onPick=${pickModel} />`
           : (u.models || []).length === 0
             ? html`<p class="text-muted text-[13px] py-6 text-center">No models recorded in this range.</p>`
-            : html`<div>
+            : html`<div class="@container">
               <${ModelTableHead} />
               ${(u.models || []).map((m, i) => html`<${ModelTableRow} key=${modelKey(m)} m=${m} rank=${i + 1} onPick=${pickModel} />`)}
               ${u.modelsOther && html`<${ModelsOtherRow} other=${u.modelsOther} />`}
@@ -416,7 +423,7 @@ function RequestsTab({ onLoaded }) {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState(null);
   const [expanded, setExpanded] = useState(null);
-  const models = useModelOptions([filters.range, filters.runtime, filters.purpose, filters.conversation]);
+  const models = useModelOptions([filters.range, filters.runtime, filters.purpose, filters.conversation], { conversation: filters.conversation || undefined });
 
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
@@ -541,7 +548,7 @@ function RequestsTab({ onLoaded }) {
                 <td class="py-2 px-2 whitespace-nowrap" title=${`${fmtCount(c.input)} input · ${fmtCount(c.cacheRead)} cache read · ${fmtCount(c.cacheWrite)} cache write`}>${fmtTok((c.input || 0) + (c.cacheRead || 0) + (c.cacheWrite || 0))}</td>
                 <td class="py-2 px-2 whitespace-nowrap">${fmtTok(c.cacheRead)}</td>
                 <td class="py-2 px-2 whitespace-nowrap">${fmtTok(c.output)}</td>
-                <td class="py-2 px-2 whitespace-nowrap">${fmtUsd(c.costUsd)}</td>
+                <td class="py-2 px-2 whitespace-nowrap">${fmtCost(c.costUsd, c.costEstimated)}</td>
                 <td class="py-2 px-2 whitespace-nowrap">${c.ttftMs ? fmtMs(c.ttftMs) : '—'}</td>
                 <td class="py-2 px-2 whitespace-nowrap">
                   <div>${fmtMs(c.durationMs)}</div>

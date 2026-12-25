@@ -38,12 +38,14 @@ info:
     `401 unauthenticated`; repeated failures are throttled, then
     `429 too_many_attempts`.
 
-    `/api/health`, `/api/auth/*`, `/api/mcp/*`, and `/api/hooks/*` are
-    reachable without a session — the first is liveness, the second is how a
-    login happens, the third carries a per-thread MCP token of its own, and
-    the last authenticates each delivery with the addressed automation's
-    webhook secret. Everything outside `/api` is the WebUI page and its
-    assets, which the login screen needs.
+    `/api/health`, `/api/auth/*`, `/api/mcp/*`, `/api/hooks/*`, and
+    `/api/desktop/browser-bridge` are reachable without a session — the
+    first is liveness, the second is how a login happens, the third
+    carries a per-thread MCP token of its own, the fourth authenticates
+    each delivery with the addressed automation's webhook secret, and the
+    last carries the desktop shell's own bridge credential. Everything
+    outside `/api` is the WebUI page and its assets, which the login
+    screen needs.
 
     Two header checks apply to every request whatever the auth mode, and
     stand in for a session layer on a listener that has none:
@@ -54,9 +56,12 @@ info:
     - Unsafe methods (`POST`, `PUT`, `PATCH`, `DELETE`) and the WebSocket
       upgrade: `Origin` must be present and match one configured host
       alias with the configured port. Otherwise `403 forbidden_origin`.
-      Non-browser clients must set `Origin` explicitly; `/api/hooks/*` is
-      the only exemption because outside services commonly call it through
-      a tunnel or proxy and every delivery is secret-authenticated.
+      Non-browser clients must set `Origin` explicitly; `/api/hooks/*`
+      and `/api/desktop/browser-bridge` are the exemptions — the first
+      because outside services commonly call it through a tunnel or
+      proxy, the second because Electron's main process sends no `Origin`
+      at all (a presented one is still checked) — and every delivery on
+      both is authenticated by its own secret.
 
     ## Errors
 
@@ -132,7 +137,7 @@ tags:
   - name: fusion
     description: Fusions — a lead runtime and one persistent sidekick runtime working one thread together.
   - name: browser
-    description: A thread's browser - live view, annotations, saved logins, recordings, and installing one.
+    description: A thread's browser - live view, annotations, saved logins, and installing one.
   - name: workspace
     description: Files, references, and uploads inside a thread's folders.
   - name: git
@@ -145,6 +150,8 @@ tags:
     description: Web search settings, source keys, and a test search or fetch.
   - name: media
     description: Media the owner calls directly, starting with speech to text.
+  - name: enhance
+    description: Rewriting one of the owner's instruction texts with the utility model.
 
 # Every operation needs an owner session unless it says `security: []`,
 # but only when `server.auth` requires a login at all (see the security
@@ -395,7 +402,7 @@ paths:
       description: |
         Removes every room — each delete preempts a running turn rather
         than skipping it — then purges the artifacts only rooms own:
-        uploads, page-mark picks, browser recordings, and saved views
+        uploads, page-mark picks, and saved views
         (the fresh-room view included). When any room fails to delete,
         the global purge is skipped so survivors keep their files; the
         error names the failed ids. On success the cross-thread activity
@@ -1016,10 +1023,12 @@ paths:
     get:
       operationId: discoverProviderUpstreams
       tags: [providers]
-      summary: List the upstreams an aggregator provider can serve a model from
+      summary: List what a model's upstream pin can name
       description: |
-        Reads the provider's per-model endpoint list (OpenRouter-style
-        aggregators) and returns the routable upstream backends. Direct
+        For OpenRouter-style aggregators, reads the provider's per-model
+        endpoint list and returns the routable upstream backends. An
+        `api.openai.com` provider answers its service tiers (`default`,
+        `flex`, `priority`, `ultrafast`), the same for every model. Other
         providers answer an empty list. The picker echoes `slug` back as
         `payload.upstream` on `turn.send`.
       parameters:
@@ -1030,7 +1039,7 @@ paths:
           description: Model id within the provider's catalog (e.g. "openai/gpt-5").
       responses:
         "200":
-          description: Routable upstream providers, deduplicated in provider order.
+          description: Upstream backends or service tiers, in provider order.
           content:
             application/json:
               schema:
@@ -1056,13 +1065,17 @@ paths:
     get:
       operationId: getMediaCapabilities
       tags: [providers]
-      summary: Generation options an image or video model takes
+      summary: Generation options a media model takes
       description: |
         Reads which generation options the provider publishes for one
-        image or video model, for the Settings editor of `mediaOptions`.
-        OpenRouter is read live — `/images/models/{id}/endpoints` for
-        images; `/videos/models` with `/models/{id}/endpoints` for video —
-        and cached in memory for 15 minutes. An option is offered only
+        media model — image, video, speech, speech-to-text, or music —
+        for the Settings editor of `mediaOptions`. A speech,
+        speech-to-text, or music model answers the fields its adapter
+        sends on one implicit endpoint, typed from the adapter, with no
+        read. OpenRouter is read live for image and video —
+        `/images/models/{id}/endpoints` for images; `/videos/models`
+        with `/models/{id}/endpoints` for video — and cached in memory
+        for 15 minutes. An option is offered only
         with a value type: enum and range options come typed from the
         metadata; a provider-specific option needs a type NusaShell
         verified for that model and upstream, and is otherwise listed in
@@ -1070,7 +1083,9 @@ paths:
         routing: `options` holds only what every upstream takes, and no
         provider-specific option applies. OpenAI and xAI publish no
         option metadata; their answer comes from a catalog typed from
-        their documentation, with no read and `aggregated: false`. Any
+        their documentation, with no read and `aggregated: false`. NanoGPT
+        image models are read live from NanoGPT (`aggregated: false`),
+        cached the same way. Any
         other provider (self-hosted aggregators such as OmniRoute, 9router, or LiteLLM
         included), or an id the provider does not publish, answers
         `status: unsupported`.
@@ -1079,7 +1094,7 @@ paths:
           in: query
           required: true
           schema: { type: string }
-          description: Model id in the provider's catalog; it must be an image or video model (else `400`).
+          description: Model id in the provider's catalog; it must be an image, video, speech, speech-to-text, or music model (else `400`).
         - name: endpoint
           in: query
           required: false
@@ -1492,7 +1507,8 @@ paths:
 
         Timing: writes land in the config file. `conversation.*` values are
         picked up by the next submitted job (the app re-reads that section
-        per post), `models.*` by the next chat thread or title; `server.*`, `service.*`, and `log.*` apply on next
+        per post; `conversation.slow_down` also reaches turns already
+        running), `models.*` by the next chat thread or title; `server.*`, `service.*`, and `log.*` apply on next
         process start.
 
         A `server.*` write whose candidate would require the owner login
@@ -1638,54 +1654,276 @@ paths:
     get:
       operationId: listFilesystem
       tags: [fs]
-      summary: Directory listing with files, for the folder and file pickers
+      summary: One page of a directory, for the Files pane
       description: |
-        Lists one absolute directory — its subdirectories and its regular
-        files (symlinks are followed), each sorted by name without regard to
-        case. Hidden directories carry `hidden: true`. A listing is cut at
-        the server's entry cap, and `truncated` says so. `parent` is
-        omitted at the filesystem root. A relative `path` is `400`; a
-        directory that does not exist is `404`; one that cannot be read
-        is `403`.
+        Folders first, then regular files, each by name without case.
+        Symlinks are followed; an entry that is neither a folder nor a
+        regular file, or a link that leads nowhere, is left out. `q` and
+        `hidden` apply before paging, so `total` counts what matched. A
+        relative `path` is `400`; a missing directory is `404`; one that
+        cannot be read is `403`.
       parameters:
-        - name: path
-          in: query
-          required: true
-          schema: { type: string }
-          description: Absolute directory path.
+        - { name: path, in: query, required: true, schema: { type: string }, description: Absolute directory path. }
+        - { name: q, in: query, required: false, schema: { type: string }, description: Keep the names that hold every word of this. }
+        - { name: hidden, in: query, required: false, schema: { type: string, enum: ["1"] }, description: Include dotfiles. }
+        - { name: offset, in: query, required: false, schema: { type: integer, minimum: 0, default: 0 } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 1000, default: 500 } }
       responses:
         "200":
-          description: The directory's contents.
+          description: The page.
           content:
             application/json:
-              schema:
-                type: object
-                required: [path, dirs, files]
-                properties:
-                  path: { type: string }
-                  parent: { type: string }
-                  dirs:
-                    type: array
-                    items:
-                      type: object
-                      required: [name, path]
-                      properties:
-                        name: { type: string }
-                        path: { type: string }
-                        hidden: { type: boolean }
-                  files:
-                    type: array
-                    items:
-                      type: object
-                      required: [name, path, size]
-                      properties:
-                        name: { type: string }
-                        path: { type: string }
-                        size: { type: integer, format: int64 }
-                  truncated: { type: boolean }
+              schema: { $ref: "#/components/schemas/FileListing" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/fs/entries:
+    post:
+      operationId: createFileEntry
+      tags: [fs]
+      summary: Create an empty folder or file
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [dir, name, kind]
+              properties:
+                dir: { type: string, description: Absolute path of the folder it goes in. }
+                name: { type: string }
+                kind: { type: string, enum: [folder, file] }
+      responses:
+        "201":
+          description: The new entry.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FileEntry" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403":
+          description: "`Host`/`Origin` check failed, or the operating system refused (`access_denied`)."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: "The name is taken (`name_exists`)."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "507":
+          description: "The disk is full (`no_space`)."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+
+  /api/fs/rename:
+    post:
+      operationId: renameFileEntry
+      tags: [fs]
+      summary: Rename a file or folder in place
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [path, name]
+              properties:
+                path: { type: string }
+                name: { type: string }
+      responses:
+        "200":
+          description: The entry under its new name.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FileEntry" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403":
+          description: "`Host`/`Origin` check failed, or the operating system refused (`access_denied`)."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: "The name is taken (`name_exists`)."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+
+  /api/fs/transfer:
+    post:
+      operationId: transferFileEntries
+      tags: [fs]
+      summary: Copy or move entries into a folder
+      description: |
+        With `onConflict: fail` nothing is done when any name is taken.
+        `replace` overwrites files only; folders are never replaced or
+        merged. `keep_both` adds a number before the extension. Copying an
+        entry into the folder it is in always keeps both. `source_kept` in
+        `failed` means a move to another disk made the copy but could not
+        remove the original.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action, paths, dir]
+              properties:
+                action: { type: string, enum: [copy, move] }
+                paths: { type: array, minItems: 1, maxItems: 1000, items: { type: string } }
+                dir: { type: string }
+                onConflict: { type: string, enum: [fail, replace, keep_both], default: fail }
+      responses:
+        "200":
+          description: What was done, and where it stopped.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FileResult" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403":
+          description: "`Host`/`Origin` check failed, or the operating system refused (`access_denied`)."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: "A name is taken (`name_exists`), or `replace` met a folder (`folder_conflict`)."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+
+  /api/fs/delete:
+    post:
+      operationId: deleteFileEntries
+      tags: [fs]
+      summary: Move entries to the system trash, or delete them for good
+      description: |
+        `trash_unavailable` in `failed` means this place has no trash; the
+        client asks the owner before it sends `permanent: true`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [paths]
+              properties:
+                paths: { type: array, minItems: 1, maxItems: 1000, items: { type: string } }
+                permanent: { type: boolean, default: false }
+      responses:
+        "200":
+          description: What was removed, and where it stopped.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FileResult" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403":
+          description: "`Host`/`Origin` check failed, or the operating system refused (`access_denied`)."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/fs/upload:
+    put:
+      operationId: uploadFileEntry
+      tags: [fs]
+      summary: Store the raw body as a file
+      description: |
+        The body streams to a temporary file beside the target and appears
+        under its name only when it is complete.
+      parameters:
+        - { name: dir, in: query, required: true, schema: { type: string } }
+        - { name: name, in: query, required: true, schema: { type: string } }
+        - { name: onConflict, in: query, required: false, schema: { type: string, enum: [fail, replace, keep_both], default: fail } }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        "201":
+          description: The stored file.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FileEntry" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403":
+          description: "`Host`/`Origin` check failed, or the operating system refused (`access_denied`)."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: "The name is taken (`name_exists`), or `replace` met a folder (`folder_conflict`)."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "413": { $ref: "#/components/responses/InputTooLarge" }
+        "507":
+          description: "The disk is full (`no_space`)."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+
+  /api/fs/text:
+    get:
+      operationId: readTextFile
+      tags: [fs]
+      summary: A text file, for editing
+      parameters:
+        - { name: path, in: query, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The text and the digest a save names.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TextFile" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403":
+          description: "`Host`/`Origin` check failed, or the operating system refused (`access_denied`)."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "413": { $ref: "#/components/responses/InputTooLarge" }
+    put:
+      operationId: writeTextFile
+      tags: [fs]
+      summary: Save a text file
+      description: The write is atomic, keeps the file's mode, and follows a link to its target.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TextFile" }
+      responses:
+        "200":
+          description: The file as stored.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TextFile" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403":
+          description: "`Host`/`Origin` check failed, or the operating system refused (`access_denied`)."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: "The file changed since it was read (`file_changed`)."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "413": { $ref: "#/components/responses/InputTooLarge" }
+        "507":
+          description: "The disk is full (`no_space`)."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
 
   /api/fs/meaning-consent:
     get:
@@ -2147,6 +2385,83 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/UpdateProgress" }
 
+  /api/update/desktop:
+    get:
+      operationId: getDesktopUpdate
+      tags: [updates]
+      summary: Cached newest Desktop-release picture
+      description: |
+        The same picture as `GET /api/update`, for NusaShell Desktop:
+        releases tagged `desktop-vX.Y.Z`, compared with the version of the
+        installed Desktop executable, read on every request. `enabled` is
+        false when Desktop is not installed or this platform does not update
+        it here (Linux updates it through apt); `installable` is true on
+        Windows x64 and macOS when this server is the installed binary.
+        `installCommand` is the Windows installer with `-Desktop`,
+        `install.sh` with `--desktop` on macOS, or
+        `sudo apt update && sudo apt upgrade` on Linux.
+      responses:
+        "200":
+          description: The Desktop update picture.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Update" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/update/desktop/check:
+    post:
+      operationId: checkDesktopUpdate
+      tags: [updates]
+      summary: Forced Desktop release lookup
+      description: Runs the Desktop release lookup now and answers the resulting picture; the installed Desktop version is read on the request.
+      responses:
+        "200":
+          description: The Desktop update picture after a fresh lookup.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Update" }
+
+  /api/update/desktop/install:
+    post:
+      operationId: startDesktopUpdate
+      tags: [updates]
+      summary: Start the in-app install of the latest Desktop release
+      description: |
+        Starts one background job like `/api/update/install`, with the same
+        `409` refusals: download the release file for this machine, verify
+        it against `SHA256SUMS`, and put it in place. On Windows
+        `NusaShell-Desktop-<version>-win-x64.exe` runs silently; on macOS
+        `NusaShell-Desktop-<version>-mac-<arm64|x64>.zip` is unpacked and
+        swapped in for `~/Applications/NusaShell.app`. Either way a running
+        Desktop is closed and reopened. Core does not restart, so `restart`
+        is `installer` and `succeeded` means the install step finished.
+      responses:
+        "202":
+          description: The install started; the body is its first progress state.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UpdateProgress" }
+        "409":
+          description: Refused — `update_busy`, `update_disabled`, `update_not_available`, or `update_unknown`.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "500":
+          description: The install could not start (`update_failed`).
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+    get:
+      operationId: getDesktopUpdateProgress
+      tags: [updates]
+      summary: Progress of the current or most recent Desktop install
+      responses:
+        "200":
+          description: The Desktop install's progress; `idle` when none has run since the process started.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UpdateProgress" }
+
   /api/projects:
     get:
       operationId: listProjects
@@ -2175,7 +2490,7 @@ paths:
         content:
           application/json:
             schema: { $ref: "#/components/schemas/ProjectWrite" }
-            example: { name: "web", folders: ["/home/me/web"], pinned: false }
+            example: { name: "web", folders: ["/home/me/web"], pinned: false, memoryGlobalEnabled: true, memoryProjectEnabled: true }
       responses:
         "201":
           description: The new project.
@@ -2206,12 +2521,14 @@ paths:
     put:
       operationId: updateProject
       tags: [projects]
-      summary: Replace a project's name, folders, instructions, and pin
+      summary: Replace a project's name, folders, instructions, memory gates, and pin
       description: |
         A full edit. `updatedAt` must be the value of the project the edit
         started from; a project saved since is refused `409`, so a stale tab
         cannot overwrite a newer folder list. The body is the whole of the
-        project, so an omitted or empty `instructions` clears them.
+        project, so an omitted or empty `instructions` clears them. Both
+        memory booleans are required; omitting either is `400` rather than
+        an accidental memory disable.
       requestBody:
         required: true
         content:
@@ -2284,7 +2601,7 @@ paths:
       summary: Undo a project's deletion
       description: |
         Recreates the project under its old id with the name, folders,
-        instructions, and pin sent — a restore carries the instructions back.
+        instructions, memory gates, and pin sent — a restore carries them back.
         The threads in `released` rejoin it while they are still outside any
         project; one that joined another project meanwhile stays there. A
         project with that id existing again is `409`.
@@ -2304,6 +2621,15 @@ paths:
                     The project's standing guidance, restored with it; omitted
                     or empty means none. At most 16384 UTF-8 bytes; over-cap is
                     `400`, never truncated.
+                memoryGlobalEnabled:
+                  type: boolean
+                  description: Restored agent access to global-scope memory in this project; omitted defaults to true.
+                memoryProjectEnabled:
+                  type: boolean
+                  description: Restored agent access to project-scope memory in this project; omitted defaults to true.
+                localModelsOnly:
+                  type: boolean
+                  description: Restored local-models-only rule for this project; omitted defaults to false.
                 released: { type: array, items: { type: string }, description: The ids the delete answered with. }
               additionalProperties: false
       responses:
@@ -2533,6 +2859,59 @@ paths:
         "413": { $ref: "#/components/responses/InputTooLarge" }
         "500": { $ref: "#/components/responses/Internal" }
 
+  /api/projects/{projectId}/tickets/{ref}/comments/{commentId}:
+    parameters:
+      - { name: projectId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: ref, in: path, required: true, schema: { type: string, minLength: 1 }, description: Ticket number or ticket id. }
+      - { name: commentId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    get:
+      operationId: getTicketComment
+      tags: [board]
+      summary: Read one ticket comment
+      responses:
+        "200":
+          description: The comment; file entries carry no host path.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TicketComment" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+    patch:
+      operationId: editTicketComment
+      tags: [board]
+      summary: Edit an owner-authored comment
+      description: Replaces the body only; attachments and comment identity are preserved. A body may be empty only when attachments remain. Archived tickets refuse changes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [body]
+              properties:
+                body: { type: string }
+      responses:
+        "200":
+          description: The updated comment; file entries carry no host path.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TicketComment" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { description: The comment was not authored by the owner. }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: The ticket is archived. }
+        "500": { $ref: "#/components/responses/Internal" }
+    delete:
+      operationId: deleteTicketComment
+      tags: [board]
+      summary: Delete an owner-authored comment and its attachments
+      responses:
+        "204": { description: The comment was deleted. }
+        "403": { description: The comment was not authored by the owner. }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: The ticket is archived. }
+        "500": { $ref: "#/components/responses/Internal" }
+
   /api/projects/{projectId}/tickets/{ref}/archive:
     parameters:
       - { name: projectId, in: path, required: true, schema: { type: string, minLength: 1 } }
@@ -2636,11 +3015,13 @@ paths:
       tags: [board]
       summary: Download a ticket or comment file
       description: |
-        Answered with the file's stored media type and
-        `X-Content-Type-Options: nosniff`. PDF, plain text, and image (except
-        SVG), video, and audio types are sent `inline` under a
-        `Content-Security-Policy: sandbox` header so active content cannot run
-        in the server's origin; everything else is an `attachment`.
+        Served by the same rule as `GET /api/files`: images, video, audio
+        and PDF display inline, and any other text file displays inline as
+        `text/plain`, unless `download=1`; everything else downloads.
+        Always `nosniff`, and under a sandboxing Content-Security-Policy
+        except on PDF, so active content cannot run in the server's origin.
+      parameters:
+        - { name: download, in: query, schema: { type: string, enum: ["1"] } }
       responses:
         "200":
           description: The file bytes.
@@ -2794,7 +3175,7 @@ paths:
       operationId: refreshUsage
       tags: [usage]
       summary: Force one usage read
-      description: Reads the subject now and answers the resulting cached reading.
+      description: Reads the subject now and answers the resulting cached reading. While the provider is limiting usage checks it answers 429 without calling the provider.
       responses:
         "200":
           description: The resulting reading.
@@ -2804,6 +3185,11 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "429":
+          description: The provider is limiting usage checks; the cached reading is unchanged except for its error.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
         "500": { $ref: "#/components/responses/Internal" }
 
   /api/agents/detect:
@@ -2875,6 +3261,44 @@ paths:
                     items: { $ref: "#/components/schemas/AgentHarness" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "500": { $ref: "#/components/responses/Internal" }
+
+  /api/hello:
+    post:
+      operationId: sayHello
+      tags: [conversations]
+      summary: Prove a model or agent answers
+      description: |
+        Asks one connected model or agent for its first words — proof
+        that it answers, which a model list is not (some providers list
+        models without checking the key). Body `{providerId, modelId,
+        language}` or `{agentId, modelId, language}`: exactly one of
+        `providerId` and `agentId`; `modelId` is required with a provider
+        and optional with an agent, whose own default runs then.
+        `language` is an optional BCP 47 tag for the greeting (`id-ID`);
+        an absent or malformed one means `en`. `200 {reply, latencyMs}`:
+        `reply` is plain text of at most 280 characters. A body naming
+        both, neither, or a provider without a model is `400`; an unknown
+        provider or agent `404`; an empty answer `502`. A provider or
+        agent failure is the usual problem document with its own
+        message. The server gives up after 90 s, and an abandoned request
+        cancels the call. It makes one billed model call (recorded in
+        telemetry as `utility`) and stores no conversation.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/HelloInput" }
+      responses:
+        "200":
+          description: The greeting and how long the call took.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Hello" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "408": { $ref: "#/components/responses/Interrupted" }
+        "502": { $ref: "#/components/responses/UpstreamError" }
 
   /api/agents/probe:
     post:
@@ -3111,6 +3535,59 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "500": { $ref: "#/components/responses/Internal" }
 
+  /api/agents/{agentId}/update:
+    parameters:
+      - { name: agentId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    get:
+      operationId: getAgentUpdate
+      tags: [agents]
+      summary: Whether the agent's installation has an update
+      description: |
+        The first read starts a check in the background and answers
+        `checking`; read again to get its result. A finished result stands
+        for 10 seconds, and a read after that starts a new check. Reading
+        never starts the agent and never installs anything.
+      responses:
+        "200":
+          description: Where the installation stands.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AgentUpdate" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+    post:
+      operationId: updateAgent
+      tags: [agents]
+      summary: Install the agent's available update
+      description: |
+        Takes no body. `202` means accepted, not installed: the update waits
+        with no time limit until no agent on this installation is working,
+        stops their processes, installs the version the check reported or
+        runs the agent's own updater, and reads the installation again.
+        Messages sent meanwhile wait and then start the new version. Poll
+        the `GET` for the result. Every agent that runs from the same
+        installation shows the same progress.
+
+        `409` with code `agent_update_unavailable` when the last check did
+        not end in `available` or `unchecked`, `agent_update_running` while
+        a check or update runs, and `agent_signing_in` while a sign-in
+        terminal of the agent is open.
+      responses:
+        "202":
+          description: Accepted.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AgentUpdate" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
   /api/agents/{agentId}/restart:
     parameters:
       - { name: agentId, in: path, required: true, schema: { type: string, minLength: 1 } }
@@ -3208,10 +3685,16 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [data, timezone]
+                required: [data, timezone, sandbox]
                 properties:
                   data: { type: array, items: { $ref: "#/components/schemas/Automation" } }
                   timezone: { type: string, example: "Asia/Jakarta" }
+                  sandbox:
+                    type: object
+                    required: [available]
+                    properties:
+                      available: { type: boolean, description: "Whether this host can confine a sandboxed run." }
+                      reason: { type: string, description: "Why not, when available is false." }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "500": { $ref: "#/components/responses/Internal" }
     post:
@@ -3651,10 +4134,12 @@ paths:
       description: |
         For channels that send on request (WhatsApp): text, a reply, an
         edit, a revoke, a reaction, media, a sticker, a location, a contact,
-        an event, or a poll, as `nusashell channel whatsapp send` does. The
-        body is one JSON object whose keys depend on the kind; its size is
-        bounded by the channel's file limit. A failure to send is `502
-        send_failed`.
+        an event, or a poll, as `nusashell channel whatsapp send` does. In a
+        WhatsApp group, text/reply `@<digits>` person markers and the
+        standalone lowercase `@all` token become native mentions; see
+        `contract.md`. The body is one JSON object whose keys depend on the
+        kind; its size is bounded by the channel's file limit. A failure to
+        send is `502 send_failed`.
       requestBody:
         required: true
         content:
@@ -3943,10 +4428,14 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Plugin" }
-        "400": { $ref: "#/components/responses/BadRequest" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+          description: "A `source` of kind `builtin` is refused: a builtin plugin is installed by marketplace and name."
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
-        "409": { $ref: "#/components/responses/Conflict" }
+        "409":
+          $ref: "#/components/responses/Conflict"
+          description: "Already installed from another source, or code `plugin_source_is_marketplace`: a direct source whose root is a marketplace (marketplace manifest, no plugin manifest) — add it as a marketplace instead."
         "500": { $ref: "#/components/responses/Internal" }
 
   /api/plugins/{pluginId}:
@@ -4062,6 +4551,30 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: "Code `plugin_program_missing` when the plugin's check needs its pinned program and it is not installed; code `plugin_check_failed` is `422` instead."
+        "422":
+          description: "Code `plugin_check_failed`: the manifest's settings check ran the pinned program and it refused the new values. `detail` is the plain reason; the problem body also carries `output`, the bounded, secret-masked program output. Nothing was stored."
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/plugins/{pluginId}/program:
+    parameters:
+      - { name: pluginId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    post:
+      operationId: installPluginProgram
+      tags: [plugins]
+      summary: Install the pinned program a builtin plugin declares
+      description: Starts the download in the background and answers `202` with the plugin view; `program.state` reports `installing`, then `ready` or back to `missing` with `program.error`. Plugins without a `nusashell` program block answer `400`; a platform with no pinned build answers `409` code `plugin_program_unsupported`.
+      responses:
+        "202":
+          description: The plugin view while the program downloads.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Plugin" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
         "500": { $ref: "#/components/responses/Internal" }
 
   /api/plugin-marketplaces:
@@ -4069,16 +4582,18 @@ paths:
       operationId: listPluginMarketplaces
       tags: [plugins]
       summary: List plugin marketplaces
+      description: "`data` lists the embedded `nusashell-recommended` catalog first (`builtin: true`, never stored), then stored marketplaces. `suggested` lists catalogs the embedded marketplace recommends, minus any whose name is already added."
       responses:
         "200":
-          description: Every marketplace.
+          description: Every marketplace plus the suggested catalogs.
           content:
             application/json:
               schema:
                 type: object
-                required: [data]
+                required: [data, suggested]
                 properties:
                   data: { type: array, items: { $ref: "#/components/schemas/PluginMarketplace" } }
+                  suggested: { type: array, items: { $ref: "#/components/schemas/SuggestedMarketplace" } }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "500": { $ref: "#/components/responses/Internal" }
     post:
@@ -4100,9 +4615,13 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/PluginMarketplace" }
-        "400": { $ref: "#/components/responses/BadRequest" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+          description: "A `source` of kind `builtin` is refused, and a fetched manifest naming `nusashell-recommended` is refused before storing."
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
-        "409": { $ref: "#/components/responses/Conflict" }
+        "409":
+          $ref: "#/components/responses/Conflict"
+          description: "Same name from another source, or code `plugin_marketplace_builtin` when the fetched manifest claims the reserved name `nusashell-recommended`."
         "500": { $ref: "#/components/responses/Internal" }
 
   /api/plugin-marketplaces/{marketplaceName}:
@@ -4129,7 +4648,9 @@ paths:
         "204": { description: Removed. }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
-        "409": { $ref: "#/components/responses/Conflict" }
+        "409":
+          $ref: "#/components/responses/Conflict"
+          description: "Plugins installed from it remain, or code `plugin_marketplace_builtin` for the embedded `nusashell-recommended`."
         "500": { $ref: "#/components/responses/Internal" }
 
   /api/plugin-marketplaces/{marketplaceName}/refresh:
@@ -4147,7 +4668,9 @@ paths:
               schema: { $ref: "#/components/schemas/PluginMarketplace" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
-        "409": { $ref: "#/components/responses/Conflict" }
+        "409":
+          $ref: "#/components/responses/Conflict"
+          description: "Code `plugin_marketplace_builtin` for the embedded `nusashell-recommended`, which cannot be refreshed."
         "500": { $ref: "#/components/responses/Internal" }
 
   /api/mcp-runtime:
@@ -4172,8 +4695,13 @@ paths:
                       required: [connected, tools]
                       properties:
                         connected: { type: boolean }
+                        starting: { type: boolean, description: "The first connect has not ended yet." }
                         tools: { type: integer, minimum: 0 }
                         error: { type: string }
+                        errorKind:
+                          type: string
+                          enum: [unreachable, unauthorized, failed]
+                          description: How the last connect failed — the server did not answer, refused the credentials, or failed some other way. Present only with `error`.
               example:
                 data:
                   playwright_playwright: { connected: true, tools: 25 }
@@ -4387,7 +4915,7 @@ paths:
                 required: [enabled, available, backend, sidekick, categories]
                 properties:
                   enabled: { type: boolean }
-                  available: { type: boolean, description: "Whether a backend (notify-send, gdbus, osascript, PowerShell) was found." }
+                  available: { type: boolean, description: "Whether a backend (notify-send, gdbus, osascript, PowerShell) was found. On macOS the backend is `desktop+osascript`: NusaShell Desktop first while it is connected, osascript otherwise." }
                   backend: { type: string }
                   reason: { type: string, description: Why notifications are unavailable. }
                   sidekick:
@@ -4618,10 +5146,10 @@ paths:
     get:
       operationId: getContactRule
       tags: [contacts]
-      summary: A channel's stranger rule and mid-turn intake
+      summary: A channel's stranger rule, mid-turn intake, and replies
       responses:
         "200":
-          description: The channel's rules; `refuse` and `queue` when never set.
+          description: The channel's rules; `refuse`, `queue`, and `final` when never set.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ContactRule" }
@@ -4629,7 +5157,7 @@ paths:
     put:
       operationId: setContactRule
       tags: [contacts]
-      summary: Set a channel's stranger rule, its mid-turn intake, or both
+      summary: Set a channel's stranger rule, mid-turn intake, or replies
       description: >
         Each field present is applied on its own; at least one is required.
         `unknownSender` — `refuse` turns them away; `ask` turns them away and
@@ -4637,7 +5165,10 @@ paths:
         as a guest. `intake` — `queue` makes every message its own durable
         input run in order; `steer` lets an eligible plain-text message fold
         into the room's running turn, which decides at hand-off whether the
-        sender may join (ADR-0015 §7). The answer is the full stored state.
+        sender may join (ADR-0015 §7). `replies` — `final` sends a chat the
+        text a turn closes with; `progress` also sends what the assistant says
+        while it works, except in a turn whose reply the guard checks
+        (ADR-0015 §9). The answer is the full stored state.
       requestBody:
         required: true
         content:
@@ -4648,6 +5179,7 @@ paths:
               properties:
                 unknownSender: { type: string, enum: [refuse, ask, guest] }
                 intake: { type: string, enum: [queue, steer] }
+                replies: { type: string, enum: [final, progress] }
       responses:
         "200":
           description: The stored rules.
@@ -4872,8 +5404,8 @@ paths:
         For an agent row whose agent is Devin, `input`, `cacheRead`,
         `cacheWrite`, and `output` come from ACP `PromptResponse.usage`, which
         covers only the prompt turn's last model request — a turn that ran
-        several requests is undercounted — and `costUsd` stays null because
-        Devin reports no cost.
+        several requests is undercounted — and Devin reports no cost, so its
+        `costUsd` is an estimate over those counts or null.
         `before` pages older rows (a call id); `next` is
         the last row's id when a full page came back, else `null`. `status`
         filters to successful (`ok`) or failed (`error`) calls. A room that no
@@ -4980,8 +5512,9 @@ paths:
         local cache only — it never fetches upstream; `refreshing` reports
         whether a refresh is in flight. `tab` picks the rows: `mine`
         (default) pages every configured model row's capability tier —
-        one row per model at one effort, ordered by provider, model, then
-        effort — and `arena` pages the deduplicated cache entries in cache
+        one row per model at one effort, highest Arena rating first and
+        rows without one last, ties in provider, model, then effort
+        order — and `arena` pages the deduplicated cache entries in cache
         order by default. `q` is case-insensitive — on `mine` it is split on
         whitespace and every word must appear in `modelName`, `modelId`, or
         `providerName`; on `arena` it is a substring of `modelDisplay` or
@@ -5644,7 +6177,7 @@ paths:
         replacement commits through the live-publication seam and then
         cleans the old incarnation's attributable artifacts; warnings on
         the result name what an overwrite removed (picks and their
-        screenshots, recordings, saved thread view, media descriptions —
+        screenshots, saved thread view, media descriptions —
         uploads not linked to picks remain) and what could not be carried
         (`missingUploads`, unavailable references). Requires a same-origin
         `Origin` header.
@@ -6097,8 +6630,9 @@ paths:
       description: |
         What the composer's menus offer from the server: the files and folders
         of the place's workspace (honoring `.gitignore`), skills, MCP
-        servers, the memories the place's scopes see (`kind: "memory"`,
-        `id` the memory id, `name` its name, `detail` its description), the
+        servers, the memories the place's enabled scopes see (`kind: "memory"`,
+        `id` the memory id, `name` its name, `detail` its description; a
+        project's memory gates close their scopes here too), the
         automations whose name matches (`kind: "automation"`, `id` the
         automation id, `name` its name), and — when `conversationId` names a
         room whose browser has open tabs — one `browser_tab` row per tab
@@ -6170,9 +6704,11 @@ paths:
       description: |
         Streams one file. `path` is a local path, a `~` path, or a `file:`
         URL; a relative path resolves in the place's workspace. Images,
-        video, audio and PDF display inline unless `download=1`; everything
+        video, audio and PDF display inline, and any other text file
+        displays inline as `text/plain`, unless `download=1`; everything
         else downloads. The file is served `nosniff` under a sandboxing
-        Content-Security-Policy. This serves the owner's own machine to them:
+        Content-Security-Policy (not on PDF). This serves the owner's own
+        machine to them:
         any regular file the server can read, inside the place's folders or not.
       parameters:
         - { name: path, in: query, required: true, schema: { type: string } }
@@ -6188,6 +6724,7 @@ paths:
               schema: { type: string, format: binary }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409": { $ref: "#/components/responses/LiveDatabaseFile" }
         "404": { $ref: "#/components/responses/NotFound" }
 
   /api/conversations/{conversationId}/files:
@@ -6209,6 +6746,7 @@ paths:
               schema: { type: string, format: binary }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409": { $ref: "#/components/responses/LiveDatabaseFile" }
         "404": { $ref: "#/components/responses/NotFound" }
 
   /api/git:
@@ -6259,7 +6797,9 @@ paths:
       tags: [git]
       summary: One repository's branch, upstream position, and changed paths
       description: |
-        `root` is one of the place's folders, as `GET /api/git` lists it. Every
+        `root` is one of the place's folders, as `GET /api/git` lists it, or a
+        nested repository the scan lists under one of them (accepted only when
+        git reports that path as its own root). Any other folder is `400`. Every
         change path is relative to `repoRoot`. A folder git does not serve is
         `409 conflict` with the reason in `detail`.
       parameters:
@@ -6612,8 +7152,11 @@ paths:
         sized to the model's context window, and answers a commit message. It
         only fills the message: nothing is staged, committed, or saved. With
         no staged changes the answer is `409 conflict`. Without a utility
-        model the `409` says so, naming Settings → Models, and that answer
-        passes through unchanged.
+        model the answer is `409 utility_unassigned`.
+
+        The model has five minutes, then the answer is `504`. The call
+        outlives a dropped connection: the same request with the same staged
+        changes joins the call still running.
       parameters:
         - $ref: "#/components/parameters/PlaceConversation"
         - $ref: "#/components/parameters/PlaceProject"
@@ -6646,6 +7189,54 @@ paths:
         "502": { $ref: "#/components/responses/UpstreamError" }
         "504": { $ref: "#/components/responses/UpstreamTimeout" }
 
+  /api/enhance:
+    post:
+      operationId: enhanceInstructions
+      tags: [enhance]
+      summary: Rewrite one of the owner's instruction texts
+      description: |
+        The utility model rewrites the draft for the instruction field `kind`
+        names — a persona, a project's instructions, the guard's instructions,
+        a contact brief, or an automation prompt — and answers the rewritten
+        text. Nothing is stored; the owner saves it in the form. `name` is
+        what the text belongs to, as context only. `kind` picks the system
+        prompt and the field's length limit; text over that limit, an empty
+        text, or an unknown kind is `400`. Without a utility model the answer
+        is `409 utility_unassigned`; no answer in two minutes is `504`; an
+        empty, cut-off, or over-limit answer is `502`. Text is never
+        truncated.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind, text]
+              additionalProperties: false
+              properties:
+                kind:
+                  type: string
+                  enum: [persona, project, guard, contact-brief, automation]
+                text: { type: string, minLength: 1 }
+                name: { type: string }
+      responses:
+        "200":
+          description: The rewritten text.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [text]
+                properties:
+                  text: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "408": { $ref: "#/components/responses/Interrupted" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/UpstreamError" }
+        "504": { $ref: "#/components/responses/UpstreamTimeout" }
+
   /api/conversations/{conversationId}/terminal:
     parameters:
       - $ref: "#/components/parameters/ConversationId"
@@ -6666,7 +7257,7 @@ paths:
       operationId: getThreadView
       tags: [conversations]
       summary: What the owner left in a thread's view
-      description: The WebUI's own document — the unsent draft and the side pane — kept so a reload or another device opens the thread as it was. `{}` with `updatedAt` 0 when nothing is kept.
+      description: The WebUI's own document — the unsent draft, the side pane, and the closed questions the owner dismissed — kept so a reload or another device opens the thread as it was. `{}` with `updatedAt` 0 when nothing is kept.
       responses:
         "200":
           description: The kept view.
@@ -6823,10 +7414,13 @@ paths:
         files), keys, navigation, reload/stop, and a device preset. State
         carries `page.loading` for the main frame. The agent can lock input
         (`browser_lock`); a takeover ends the lock. Same-origin rule as `/api/ws`.
+        A desktop-native room has no live view — the upgrade answers `501
+        not_implemented` before it starts.
       responses:
         "101": { description: Switching protocols. }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
 
   /api/conversations/{conversationId}/browser:
     parameters:
@@ -6849,7 +7443,10 @@ paths:
       description: |
         Starts the thread's browser for its owner, on `url` when one is
         given and on a blank tab otherwise, and answers as the status read
-        does. A bare host gets `https://`; only `http` and `https` addresses
+        does. A bare host gets `https://`, except a host on the local
+        network — `localhost`, an IP in a loopback, private, or link-local
+        range, a single-label name, or a `.local`/`.lan` name — which gets
+        `http://`; only `http` and `https` addresses
         are accepted, anything else is `400` before a browser starts. The
         agent's browser tools open the same session, so a page the owner
         opens is the one the agent then sees. When no Chrome or Chromium can
@@ -6882,6 +7479,204 @@ paths:
       responses:
         "204": { description: Closed; also when none was open. }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
+  /api/conversations/{conversationId}/browser/history:
+    parameters:
+      - $ref: "#/components/parameters/ConversationId"
+    post:
+      operationId: stepBrowserHistory
+      tags: [browser]
+      summary: Move one entry back or forward in the tab's history
+      description: |
+        Steps the current tab's history one entry and answers as the
+        status read does. Any delta but -1 or 1 is `400 invalid_argument`;
+        no entry to move to answers the status unchanged. With no browser
+        open the call answers `409 conflict` (`the thread has no browser
+        open`); a desktop-native room with no tab answers `404 not_found`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [delta]
+              properties:
+                delta: { type: integer, enum: [-1, 1] }
+            example: { delta: -1 }
+      responses:
+        "200":
+          description: The browser status, unchanged when there is no entry to move to.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BrowserStatus" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
+
+  /api/conversations/{conversationId}/browser/reload:
+    parameters:
+      - $ref: "#/components/parameters/ConversationId"
+    post:
+      operationId: reloadBrowser
+      tags: [browser]
+      summary: Reload the current tab
+      description: |
+        Reloads the current tab and answers as the status read does, without
+        waiting for the page to load. The body is optional; `hard: true`
+        bypasses the browser cache, so the page refetches its assets, and
+        leaves cookies, storage, and the profile alone. An unknown field is
+        `400 invalid_argument`. With no browser open the call answers `409
+        conflict` (`the thread has no browser open`); a desktop-native room
+        with no tab answers `404 not_found`.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                hard: { type: boolean, default: false, description: Bypass the browser cache. }
+            example: { hard: true }
+      responses:
+        "200":
+          description: The browser status.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BrowserStatus" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
+
+  /api/conversations/{conversationId}/browser/stop:
+    parameters:
+      - $ref: "#/components/parameters/ConversationId"
+    post:
+      operationId: stopBrowserLoad
+      tags: [browser]
+      summary: Stop the current tab's load
+      description: Stops the current tab's load, closes an open sign-in prompt, and answers as the status read does. With no browser open the call answers `409 conflict` (`the thread has no browser open`); a desktop-native room with no tab answers `404 not_found`.
+      responses:
+        "200":
+          description: The browser status.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BrowserStatus" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
+
+  /api/conversations/{conversationId}/browser/zoom:
+    parameters:
+      - $ref: "#/components/parameters/ConversationId"
+    put:
+      operationId: setBrowserZoom
+      tags: [browser]
+      summary: Set the page zoom
+      description: |
+        Sets the page zoom in percent and answers as the status read does.
+        The device keeps its size; the page lays out on fewer or more CSS
+        px. A device preset or an agent's explicit viewport brings the zoom
+        back to 100. With no browser open the call answers `409 conflict`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [percent]
+              properties:
+                percent: { type: integer, minimum: 50, maximum: 200 }
+            example: { percent: 125 }
+      responses:
+        "200":
+          description: The browser status with the new zoom.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BrowserStatus" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/conversations/{conversationId}/browser/find:
+    parameters:
+      - $ref: "#/components/parameters/ConversationId"
+    post:
+      operationId: findInBrowserPage
+      tags: [browser]
+      summary: Find text in the page
+      description: |
+        Marks the text's matches in the page and scrolls the current one
+        into view. The search ignores case and reads only visible text, not
+        form fields or iframes. An empty query removes the marks.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [query]
+              properties:
+                query: { type: string, maxLength: 200 }
+                step: { type: integer, enum: [-1, 0, 1], default: 0, description: "1 moves to the next match, -1 to the previous one, 0 stays." }
+            example: { query: invoice, step: 1 }
+      responses:
+        "200":
+          description: How many matches the page has and which is current.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [matches, active]
+                properties:
+                  matches: { type: integer, minimum: 0, maximum: 1000, description: Counted up to 1000. }
+                  active: { type: integer, minimum: 0, description: "The current match, from 1; 0 without matches." }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/conversations/{conversationId}/browser/device:
+    parameters:
+      - $ref: "#/components/parameters/ConversationId"
+    put:
+      operationId: setBrowserDevicePreset
+      tags: [browser]
+      summary: Apply a named device preset
+      description: |
+        Applies one of the device presets the live view's `emulate` frame
+        accepts — `responsive`, `desktop`, `mobile`, or `tablet` (`custom`
+        is refused) — and answers as the status read does. Anything else
+        is `400 invalid_argument`. With no browser open the call answers
+        `409 conflict` (`the thread has no browser open`); a
+        desktop-native room with no tab answers `404 not_found`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [preset]
+              properties:
+                preset: { type: string, enum: [responsive, desktop, mobile, tablet] }
+            example: { preset: mobile }
+      responses:
+        "200":
+          description: The browser status with the new device.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BrowserStatus" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
 
   /api/conversations/{conversationId}/browser/annotate:
     parameters:
@@ -6968,6 +7763,50 @@ paths:
         "204": { description: Cleared. }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
 
+  /api/conversations/{conversationId}/browser/annotate/mode:
+    parameters:
+      - $ref: "#/components/parameters/ConversationId"
+    put:
+      operationId: setBrowserAnnotateMode
+      tags: [browser]
+      summary: Arm or disarm the native in-page pick listener
+      description: |
+        Arms (`armed: true`) or disarms (`armed: false`) the capture-phase
+        pointer and click listeners a desktop-native tab installs for
+        annotation picks; the status read then reports `annotation.armed`,
+        and each recorded pick — an `element` click or a `region` drag —
+        lands on `annotation.pick {x, y, seq, kind, width?, height?}`.
+        While armed, hovering outlines the element under the pointer and
+        the page does not receive those pointer events. The listener does
+        not survive
+        navigation — the next status read re-installs it while the room
+        stays armed — and disarm, tab close sweeping, or the lease ending
+        ends it. Without a live desktop bridge lease the mode belongs to
+        the chromedp live view and the call answers `409 conflict`
+        (`annotate mode is driven by the live view outside Desktop`); a
+        native room with no tab answers `404 not_found`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [armed]
+              properties:
+                armed: { type: boolean }
+              additionalProperties: false
+            example: { armed: true }
+      responses:
+        "200":
+          description: The status read, annotation field included.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BrowserStatus" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
   /api/conversations/{conversationId}/browser/logins:
     parameters:
       - $ref: "#/components/parameters/ConversationId"
@@ -6988,72 +7827,150 @@ paths:
                   data: { type: array, items: { $ref: "#/components/schemas/BrowserLogin" } }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
 
-  /api/conversations/{conversationId}/recordings:
+  /api/conversations/{conversationId}/browser/login-offer:
     parameters:
       - $ref: "#/components/parameters/ConversationId"
-    get:
-      operationId: listRecordings
+    post:
+      operationId: decideLoginOffer
       tags: [browser]
-      summary: A thread's browser recordings
-      description: Recordings are kept in `recordings/` under the data folder for 7 days.
+      summary: Save or dismiss the login offer the status shows
+      description: |
+        The REST twin of the live view's `login` frame, for the pane in
+        both modes. `save` true stores the login — `username` and
+        `password` override the captured values when present — and
+        `save` false dismisses the offer; either way the answer is the
+        status read. An unknown offer id answers `404 not_found`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, save]
+              additionalProperties: false
+              properties:
+                id: { type: string, minLength: 1, maxLength: 128 }
+                save: { type: boolean }
+                username: { type: string, maxLength: 256 }
+                password: { type: string, maxLength: 1024 }
       responses:
         "200":
-          description: The thread's recordings.
+          description: The browser status, `loginOffer` cleared.
           content:
             application/json:
-              schema:
-                type: object
-                required: [data]
-                properties:
-                  data: { type: array, items: { $ref: "#/components/schemas/Recording" } }
-        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
-
-  /api/conversations/{conversationId}/recordings/{recordingId}/summary:
-    parameters:
-      - $ref: "#/components/parameters/ConversationId"
-      - { name: recordingId, in: path, required: true, schema: { type: string, minLength: 1 } }
-    get:
-      operationId: getRecordingSummary
-      tags: [browser]
-      summary: A recording's summary text
-      description: Written when the recording stops; until then the body says so. Never cached.
-      responses:
-        "200":
-          description: The summary.
-          content:
-            text/plain:
-              schema: { type: string }
+              schema: { $ref: "#/components/schemas/BrowserStatus" }
+        "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
 
-  /api/conversations/{conversationId}/recordings/{recordingId}/events:
+  /api/conversations/{conversationId}/browser/certificate:
     parameters:
       - $ref: "#/components/parameters/ConversationId"
-      - { name: recordingId, in: path, required: true, schema: { type: string, minLength: 1 } }
-    get:
-      operationId: listRecordingEvents
+    post:
+      operationId: trustBrowserCertificate
       tags: [browser]
-      summary: A recording's timeline
-      description: Clicks, typing, scrolls, console errors, navigations, network lines, downloads, and the agent's browser tool calls, with secrets masked. Page through it with `after` set to the previous `next`.
-      parameters:
-        - { name: after, in: query, schema: { type: integer, minimum: 0, default: 0 }, description: Return events after this sequence number. }
-        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 1000, default: 200 } }
-        - { name: types, in: query, schema: { type: string }, description: Comma-separated event types to keep. }
+      summary: Trust the untrusted certificate that stopped the tab's load
+      description: |
+        Desktop native browser only. Trusts the certificate the status
+        read reports as `certificate` — the desktop shell keeps the
+        approval per profile, host, and certificate fingerprint, so a
+        changed certificate on that host is untrusted again. The tab is
+        not reloaded; navigate again to retry the page. Answers the
+        status read.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [host, trust]
+              additionalProperties: false
+              properties:
+                host: { type: string, minLength: 1, maxLength: 253 }
+                trust: { type: boolean, description: "Must be true; anything else is 400 invalid_argument." }
       responses:
         "200":
-          description: A page of the timeline.
+          description: The browser status.
           content:
             application/json:
-              schema:
-                type: object
-                required: [events, next, done]
-                properties:
-                  events: { type: array, items: { $ref: "#/components/schemas/RecordingEvent" } }
-                  next: { type: integer, description: Cursor for the next page. }
-                  done: { type: boolean, description: Whether the end was reached. }
+              schema: { $ref: "#/components/schemas/BrowserStatus" }
+        "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
+
+  /api/conversations/{conversationId}/browser/auth:
+    parameters:
+      - $ref: "#/components/parameters/ConversationId"
+    post:
+      operationId: answerBrowserAuth
+      tags: [browser]
+      summary: Answer the sign-in prompt the status shows
+      description: |
+        Answers the prompt the status read
+        reports as `authPrompt`. Exactly one answer kind: `cancel` true
+        declines the challenge (the server's own 401 page shows); a
+        saved `loginId` for the prompt's origin answers with its stored
+        credentials; or `username` and `password` answer with a typed
+        login, which `save` true stores for the prompt's origin before
+        the answer — a refused store answers `500` and the prompt stays
+        open. Any other shape is `400 invalid_argument`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              additionalProperties: false
+              properties:
+                id: { type: string, minLength: 1, maxLength: 128 }
+                cancel: { type: boolean }
+                loginId: { type: string, maxLength: 128 }
+                username: { type: string, maxLength: 256 }
+                password: { type: string, maxLength: 1024 }
+                save: { type: boolean }
+      responses:
+        "200":
+          description: The browser status.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BrowserStatus" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/conversations/{conversationId}/browser/logins/{loginId}/autofill:
+    parameters:
+      - $ref: "#/components/parameters/ConversationId"
+      - { name: loginId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    post:
+      operationId: autofillLogin
+      tags: [browser]
+      summary: Fill a saved login into the page
+      description: |
+        The REST twin of the live view's `autofill` frame. Takes no
+        body — a stray body is `400 invalid_argument`. The login must
+        belong to the tab's profile and the page's origin, else `409
+        conflict` (`that login is not for this page`); a page with no
+        matching login form answers `409` (`the page has no login form
+        to fill`). An unknown login id or a thread with no browser
+        answers `404 not_found`.
+      responses:
+        "200":
+          description: The browser status after the fill.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BrowserStatus" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
 
   /api/browser/history:
     get:
@@ -7118,6 +8035,7 @@ paths:
                         ts: { type: integer, format: int64, description: Unix ms. }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
 
   /api/conversations/{conversationId}/browser/eval:
     parameters:
@@ -7154,6 +8072,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
 
   /api/conversations/{conversationId}/browser/tabs:
     parameters:
@@ -7162,7 +8081,7 @@ paths:
       operationId: listConversationBrowserTabs
       tags: [browser]
       summary: The thread's browser tabs
-      description: "The tabs in open order, the active one flagged. A thread holds at most 10 tabs in its profile; a page's popup is a tab too, attached after the browser opened it: its first request can leave before the opener's header rules, routes, and scripts reach it. Empty when no browser runs."
+      description: "The tabs in open order, the active one flagged. A thread holds at most 10 tabs in its profile; a page's popup is a tab too, attached after the browser opened it: its first request can leave before the opener's header rules, routes, and scripts reach it. While a desktop bridge lease is live a popup needs a click or key press in the page within the last 5 s. Empty when no browser runs."
       responses:
         "200":
           description: The tabs.
@@ -7186,7 +8105,7 @@ paths:
             schema:
               type: object
               properties:
-                url: { type: string, description: "An http or https address; a bare host gets https://." }
+                url: { type: string, description: "An http or https address; a bare host gets https://, except a local-network host — localhost, a loopback/private/link-local IP, a single-label name, or a .local/.lan name — which gets http://." }
       responses:
         "201":
           description: The thread's browser state, with the new tab active.
@@ -7224,6 +8143,27 @@ paths:
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
 
+  /api/conversations/{conversationId}/browser/tabs/{tab}/icon/{icon}:
+    parameters:
+      - { name: conversationId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: tab, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: icon, in: path, required: true, schema: { type: string, minLength: 1 }, description: "The tab's `icon`." }
+    get:
+      operationId: getConversationBrowserTabIcon
+      tags: [browser]
+      summary: A tab's site icon
+      description: The image the tab's `icon` names, at most 256 KB, loaded through the tab's own browser profile. Once the tab shows another icon this address is `404`.
+      responses:
+        "200":
+          description: The image, cacheable for good.
+          headers:
+            Cache-Control: { schema: { type: string } }
+          content:
+            image/*:
+              schema: { type: string, format: binary }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
   /api/conversations/{conversationId}/browser/tabs/{tab}:
     parameters:
       - { name: conversationId, in: path, required: true, schema: { type: string, minLength: 1 } }
@@ -7232,7 +8172,7 @@ paths:
       operationId: closeConversationBrowserTab
       tags: [browser]
       summary: Close a tab
-      description: The most recently active remaining tab becomes active. Closing the last tab ends the thread's browser. Closing the tab a recording runs on ends that recording's events.
+      description: The most recently active remaining tab becomes active. Closing the last tab ends the thread's browser.
       responses:
         "204": { description: Closed. }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
@@ -7243,7 +8183,7 @@ paths:
       operationId: listBrowserProfiles
       tags: [browser]
       summary: Browser profiles with their settings
-      description: The default profile first, then every named profile folder (one with Chrome data or stored settings). Profiles keep their own cookies and logins across threads and restarts, under `browser/` in the data folder. `running` says the profile's browser is up; `tabs` counts the threads' tabs open in it.
+      description: The default profile first, then every named profile folder (one with Chrome data or stored settings). Profiles keep their own cookies and logins across threads and restarts, under `browser/` in the data folder — under a live desktop lease they are the Desktop partitions instead. `running` says the profile's browser is up (under a lease, that a native tab of it is open now); `tabs` counts the threads' tabs open in it (under a lease, the distinct threads holding one). `notApplied` names the settings fields this runtime cannot apply.
       responses:
         "200":
           description: The profiles.
@@ -7263,7 +8203,7 @@ paths:
       operationId: saveBrowserProfile
       tags: [browser]
       summary: Replace a profile's settings
-      description: The whole settings object is replaced. The import record (`source`) is kept from the stored settings and cannot be set here. The settings apply when the profile's browser next starts; a running browser keeps its launch flags until the profile is restarted.
+      description: The whole settings object is replaced. The import record (`source`) is kept from the stored settings and cannot be set here. The settings apply when the profile's browser next starts — under a live desktop lease, when a tab of the profile next opens; a running browser keeps its launch flags until the profile is restarted.
       requestBody:
         required: true
         content:
@@ -7285,7 +8225,7 @@ paths:
       operationId: deleteBrowserProfile
       tags: [browser]
       summary: Delete a profile
-      description: Stops its browser, removes its folder (cookies, storage, and settings), forgets its saved logins, and purges its address-bar history. The default profile cannot be deleted.
+      description: Stops its browser, removes its folder (cookies, storage, and settings), forgets its saved logins, and purges its address-bar history. Under a live desktop lease it first closes the profile's native tabs in every thread and clears the partition's storage; the partition folder stays on disk. The default profile cannot be deleted.
       responses:
         "204": { description: Deleted. }
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -7299,7 +8239,7 @@ paths:
       operationId: restartBrowserProfile
       tags: [browser]
       summary: Restart a profile's browser
-      description: Closes the tabs open in the profile and stops its browser gracefully, so the next use starts it with the current settings. Nothing running is a no-op.
+      description: Closes the tabs open in the profile and stops its browser gracefully, so the next use starts it with the current settings. Under a live desktop lease it closes the profile's native tabs in every thread instead. Nothing running is a no-op.
       responses:
         "204": { description: Restarted. }
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -7322,6 +8262,7 @@ paths:
                 properties:
                   data: { type: array, items: { $ref: "#/components/schemas/BrowserImportSource" } }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
 
   /api/browser/imports:
     post:
@@ -7348,6 +8289,7 @@ paths:
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "409": { $ref: "#/components/responses/Conflict" }
         "500": { $ref: "#/components/responses/Internal" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
         "503": { $ref: "#/components/responses/Unavailable" }
 
   /api/conversations/{conversationId}/browser/profile:
@@ -7357,7 +8299,7 @@ paths:
       operationId: switchConversationBrowserProfile
       tags: [browser]
       summary: Move the thread's tab to another profile
-      description: The page reloads in the profile at the same address and device; the previous tab ends. Answers the browser state, as the status read does.
+      description: The page reloads in the profile at the same address and device; the previous tab ends. Under a live desktop lease the native tab closes and reopens at the same URL in the target profile — the page reloads there. Answers the browser state, as the status read does.
       requestBody:
         required: true
         content:
@@ -7380,6 +8322,7 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
 
   /api/browser/logins:
     get:
@@ -7493,6 +8436,106 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
 
+  /api/desktop/browser-bridge:
+    put:
+      operationId: registerDesktopBrowserBridge
+      tags: [desktop]
+      summary: Install or refresh the desktop native-browser lease
+      description: |
+        The desktop shell's registration for its private native-browser
+        bridge. While a lease is live, every room's browser calls route to
+        the shell's Chromium tabs instead of chromedp — see contract.md,
+        Desktop native browser.
+
+        Auth is `Authorization: Bearer <desktop-bridge.key>` — the
+        credential `nusashell serve` maintains in the Core's data
+        directory. The route needs no owner session and no CSRF token
+        (it is exempt from the session middleware like `/api/hooks/*`),
+        and it is exempt from the unsafe-method `Origin` requirement only
+        when no `Origin` header is sent — Electron's main process is a
+        non-browser client; a presented `Origin` is still checked and
+        `Host` always applies. Body is at most 1024 bytes, one JSON
+        document, no unknown fields.
+
+        A same endpoint+token as the live registration refreshes the
+        lease; anything else runs the bridge's MCP handshake and replaces
+        the previous registration (last writer wins).
+      security: []
+      parameters:
+        - { name: Authorization, in: header, required: true, schema: { type: string }, description: "`Bearer <desktop-bridge.key>` — the credential file `nusashell serve` maintains; never logged or returned." }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [endpoint, token]
+              additionalProperties: false
+              properties:
+                endpoint:
+                  type: string
+                  description: "The bridge's MCP URL — `http://127.0.0.1:<port>/mcp`; anything else is `400 invalid_argument` (`desktop browser bridge endpoint is invalid`)."
+                  example: "http://127.0.0.1:4100/mcp"
+                token:
+                  type: string
+                  pattern: "^[0-9a-f]{64}$"
+                  description: The bridge's per-run bearer — 64 lowercase hex.
+      responses:
+        "204":
+          description: Lease installed or refreshed.
+        "400":
+          description: "`invalid_argument` — `desktop browser bridge request is invalid` for a malformed body or token, `desktop browser bridge endpoint is invalid` for a refused endpoint."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "401":
+          description: "`unauthenticated` — `desktop browser bridge credential is not accepted`."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "413": { $ref: "#/components/responses/InputTooLarge" }
+        "503":
+          description: "`unavailable` — `desktop browser bridge did not answer the MCP handshake`."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+    delete:
+      operationId: releaseDesktopBrowserBridge
+      tags: [desktop]
+      summary: Release the desktop native-browser lease
+      description: |
+        Drops the lease the token names; a non-matching token is a no-op,
+        so the answer is always `204`. Same bearer credential, session
+        exemption, and Origin rule as the `PUT`.
+      security: []
+      parameters:
+        - { name: Authorization, in: header, required: true, schema: { type: string }, description: "`Bearer <desktop-bridge.key>`." }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              additionalProperties: false
+              properties:
+                token:
+                  type: string
+                  pattern: "^[0-9a-f]{64}$"
+                  description: The bridge's per-run bearer — 64 lowercase hex.
+      responses:
+        "204":
+          description: Lease released, or no matching lease — a no-op.
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401":
+          description: "`unauthenticated` — `desktop browser bridge credential is not accepted`."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "413": { $ref: "#/components/responses/InputTooLarge" }
+
   /api/skills:
     get:
       operationId: listSkills
@@ -7518,8 +8561,12 @@ paths:
         and `workspace` are `owner`). The file digest is not on the row:
         the detail read carries it, and a level move or a delete sends it
         back unchanged. `budget.used` counts the whole catalog, never the
-        page.
-        Reading writes nothing. Skills admin routes are always mounted when
+        page. Opening the list first forgets every learned skill whose file
+        is gone from `<storage.dir>/skills`: its ownership row is removed
+        and any change still pending for that name is retired with a
+        `superseded:` cause. A file that is present but cannot be read as a
+        skill keeps its row and is named in `diagnostics`. No skill file is
+        written. Skills admin routes are always mounted when
         the skill ports are wired (D-37); `skills.improvement` does not hide
         them. A build without those ports answers `404` with code
         `route_not_mounted`. A client matches that code. Matching the
@@ -7775,6 +8822,43 @@ paths:
             schema: { $ref: "#/components/schemas/SkillMoveBody" }
       responses:
         "204": { description: The level moved. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+  /api/skill-builds:
+    post:
+      operationId: startSkillBuild
+      tags: [skills]
+      summary: Start a skill builder room
+      description: |
+        Starts a skill builder room for one class of task and answers
+        `202 {conversationId}` at once; the room's first turn runs the
+        build in the background — it researches with `web_search` and
+        `web_fetch`, writes the skill in its own staging folder, runs its
+        scripts through sandboxed `exec`, validates with `skill_validate`,
+        and submits through `skill_manage`. `topic` is one line of at most
+        200 characters; `brief` is optional context of at most 8000
+        characters; `project` optionally names a reference project whose
+        folders the sandboxed `exec` may read. `409 busy` while another
+        build runs; `409 builder_unavailable` when no model can serve it
+        (`skills.builder.model`, else `models.chat`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SkillBuildBody" }
+      responses:
+        "202":
+          description: The builder room was started.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [conversationId]
+                properties:
+                  conversationId: { type: string, description: The builder room's id. }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
@@ -8115,7 +9199,8 @@ paths:
         (how the owner likes to be answered). `enabled` is memory and
         `memory.learn` both on; the stored lists answer either way.
         A line is `id`, `text`, `evidence` — the owner words it came
-        from — and `updatedAt`. Lines never expire on their own; the
+        from, or the line of the activity list — and `updatedAt`. Lines
+        never expire on their own; the
         owner forgets or promotes them, at most 12 per kind.
       responses:
         "200":
@@ -8176,10 +9261,19 @@ paths:
       description: >
         Effective settings. Key values never leave; a keyed source reports
         where its key lives. Keyed sources are `brave`, `serper`, `tavily`,
-        `github`, `pixabay`, `pexels`, and `youtube`; `startpage` and
-        `wikipedia` are always on for page search, and `openverse`,
+        `github`, `pixabay`, `pexels`, `youtube`, and `google`; `startpage`
+        and `wikipedia` are always on for page search, and `openverse`,
         `commons`, and `internetarchive` are always on for media search —
-        the media sources report `media` as `true`. Reading starts no agent.
+        the media sources report `media` as `true`. `google` is a shared
+        credential, not a media source: its key also covers `youtube`
+        while `youtube` has no key of its own (`youtube` then reports
+        `needsKey` as `false`) and the opt-in Google text sources
+        `developerknowledge`, `googlebooks`, and `factcheck`. An enabled
+        `serper` source with a resolved key registers opt-in
+        `serpernews`/`serperscholar` search sources, the `serper` media
+        source, and the `web_search_products`/`web_search_places` tools —
+        each runs only when a call names it, so ordinary searches spend
+        no extra Serper credits. Reading starts no agent.
       responses:
         "200":
           description: The settings.
@@ -8197,8 +9291,10 @@ paths:
         `model`, `agent`, `agent_options`, `limit`, `timeout`,
         `max_response_bytes`, `max_raw_bytes`, `user_agent`, `brave.enabled`,
         `serper.enabled`, `tavily.enabled`, `pixabay.enabled`,
-        `pexels.enabled`, `youtube.enabled`, `github.enabled`, or
-        `github.search_issues`. `backend=acp` requires a non-empty `agent`
+        `pexels.enabled`, `youtube.enabled`, `google.enabled`,
+        `github.enabled`, or `github.search_issues`. `tavily.enabled`
+        accepts `auto` (default: use Tavily when its key resolves), `on`,
+        or `off`. `backend=acp` requires a non-empty `agent`
         in the resulting configuration. Setting `agent` to an unknown
         configured id is `400` before anything is written.
       requestBody:
@@ -8220,7 +9316,7 @@ paths:
 
   /api/websearch/keys/{source}:
     parameters:
-      - { name: source, in: path, required: true, schema: { type: string, enum: [brave, serper, tavily, github, pixabay, pexels, youtube] } }
+      - { name: source, in: path, required: true, schema: { type: string, enum: [brave, serper, tavily, github, pixabay, pexels, youtube, google] } }
     put:
       operationId: setWebSearchKey
       tags: [websearch]
@@ -8271,7 +9367,9 @@ paths:
       description: |
         Runs the real tool. A failed call is an answer (`error` in the
         body), not an HTTP error. `tool` is `search`, `fetch`, or `media`;
-        `media` takes `query` and `limit` like `search`. With `backend=acp`
+        `media` takes `query` and `limit` — `limit` is the per-kind page
+        size, 1 to 20 and default 5 when omitted, and there is no `page`
+        field: the test always asks page 1. With `backend=acp`
         and `tool=search`, the test runs the configured agent path like a
         production search, including its Searchwire fallback. An empty
         query or URL, or an unknown tool, is `400`. A tool that is not
@@ -8345,6 +9443,204 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
+
+  /api/media/describe:
+    post:
+      operationId: describeMedia
+      tags: [media]
+      summary: Describe or transcribe one media file
+      description: |
+        Multipart fields: required `kind` (`image`, `video`, or `audio`), exactly one
+        `file`, optional `prompt`, and optional `model` (`provider-id/model-id`, split
+        at the first slash). The file part must carry an explicit matching media type;
+        missing or `application/octet-stream` is `400`. The prompt is passed through
+        unchanged and application rules decide whether it applies. File caps are
+        10 MiB for image, 50 MiB for audio, and 100 MiB for video; multipart body cap
+        is the selected file cap plus 1 MiB framing.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [kind, file]
+              properties:
+                kind: { type: string, enum: [image, video, audio] }
+                prompt: { type: string }
+                model: { type: string, description: "Optional provider-id/model-id, split at the first slash." }
+                file: { type: string, format: binary, description: "One file with an image/*, video/*, or audio/* media type matching kind." }
+      responses:
+        "200":
+          description: The description or transcript and the model identity.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [text, model]
+                properties:
+                  text: { type: string }
+                  model: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "413": { $ref: "#/components/responses/InputTooLarge" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
+        "502": { $ref: "#/components/responses/UpstreamError" }
+
+  /api/media/embeddings:
+    post:
+      operationId: embedTexts
+      tags: [media]
+      summary: Embed text documents
+      description: |
+        JSON body at most 1 MiB: optional `model` (`provider-id/model-id`, split at
+        the first slash) and 1–256 non-blank `texts`. Vectors preserve input order.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [texts]
+              additionalProperties: false
+              properties:
+                model: { type: string }
+                texts:
+                  type: array
+                  minItems: 1
+                  maxItems: 256
+                  items: { type: string, minLength: 1 }
+      responses:
+        "200":
+          description: One vector per text, in input order.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [model, vectors]
+                properties:
+                  model: { type: string }
+                  vectors:
+                    type: array
+                    items:
+                      type: array
+                      items: { type: number, format: float }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "413": { $ref: "#/components/responses/InputTooLarge" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
+        "502": { $ref: "#/components/responses/UpstreamError" }
+
+  /api/media/rerank:
+    post:
+      operationId: rerankDocuments
+      tags: [media]
+      summary: Rank documents against a query
+      description: |
+        JSON body at most 1 MiB: optional `model` (`provider-id/model-id`, split at
+        the first slash), a non-blank `query`, and 1–256 non-blank `documents`.
+        Results are ranked by score descending, with original index ascending for ties.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [query, documents]
+              additionalProperties: false
+              properties:
+                model: { type: string }
+                query: { type: string, minLength: 1 }
+                documents:
+                  type: array
+                  minItems: 1
+                  maxItems: 256
+                  items: { type: string, minLength: 1 }
+      responses:
+        "200":
+          description: Ranked documents with their original index and score.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [model, results]
+                properties:
+                  model: { type: string }
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      required: [index, score, document]
+                      properties:
+                        index: { type: integer }
+                        score: { type: number, format: double }
+                        document: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "413": { $ref: "#/components/responses/InputTooLarge" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
+        "502": { $ref: "#/components/responses/UpstreamError" }
+
+  /api/media/generations:
+    post:
+      operationId: generateMedia
+      tags: [media]
+      summary: Generate image, video, speech, or music
+      description: |
+        Multipart fields: `kind` (`image`, `video`, `tts`, or `music`), non-blank
+        `prompt`, optional `model` (`provider-id/model-id`, split at the first slash),
+        and files valid for the selected kind. Image accepts repeatable image `reference`
+        files; video accepts one image `first_frame`, one image `last_frame`, and
+        repeatable audio `audio_reference` files; tts accepts no files; music accepts
+        at most one image `reference`. Per-file caps are 10 MiB for images, 50 MiB for
+        audio, and 100 MiB for video. Body caps are 20 MiB for image/music, 100 MiB
+        for video, and 1 MiB for tts. Wrong or inapplicable file fields are `400`;
+        an oversized body or file is `413`. Video progress is not streamed.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [kind, prompt]
+              properties:
+                kind: { type: string, enum: [image, video, tts, music] }
+                prompt: { type: string, minLength: 1 }
+                model: { type: string }
+                reference:
+                  type: array
+                  items: { type: string, format: binary }
+                  description: Image files for image generation; at most one image file for music.
+                first_frame: { type: string, format: binary, description: "Optional first image frame for video." }
+                last_frame: { type: string, format: binary, description: "Optional last image frame for video." }
+                audio_reference:
+                  type: array
+                  items: { type: string, format: binary }
+                  description: Audio files referenced by video generation.
+      responses:
+        "200":
+          description: Generated media bytes. The model header is omitted when identity is empty.
+          headers:
+            X-NusaShell-Model:
+              schema: { type: string }
+              description: Provider/model identity, or `offline` for local TTS.
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+            image/*:
+              schema: { type: string, format: binary }
+            audio/*:
+              schema: { type: string, format: binary }
+            video/*:
+              schema: { type: string, format: binary }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "413": { $ref: "#/components/responses/InputTooLarge" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
+        "502": { $ref: "#/components/responses/UpstreamError" }
 
   /api/media/offline:
     get:
@@ -8490,6 +9786,79 @@ paths:
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "409": { $ref: "#/components/responses/Conflict" }
 
+  /api/computer:
+    get:
+      operationId: getComputerStatus
+      tags: [computer]
+      summary: Computer use status
+      description: |
+        The whole computer-use surface in one document: platform support,
+        the pinned and installed Optimus versions, the owner's
+        `computer.*` settings, the licence, the model runtime's connection
+        to the built-in `computer` MCP server, and the permissions
+        readiness probe.
+      responses:
+        "200":
+          description: The computer use status.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ComputerStatus"
+    delete:
+      operationId: removeComputer
+      tags: [computer]
+      summary: Remove Optimus and turn computer use off
+      description: |
+        Deletes the staged Optimus install and turns `computer.enabled`
+        off. Refused while an install runs.
+      responses:
+        "204": { description: Removed. }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
+
+  /api/computer/install:
+    post:
+      operationId: installComputer
+      tags: [computer]
+      summary: Install the pinned Optimus release
+      description: |
+        Starts the pinned Optimus download, digest verify, and extract in
+        the background and answers `202` at once; progress and the final
+        `done`/`failed` ride `computer.install` frames on `/api/ws`.
+      responses:
+        "202":
+          description: The install started.
+          content:
+            application/json:
+              schema:
+                type: object
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
+
+  /api/computer/permissions:
+    post:
+      operationId: requestComputerPermissions
+      tags: [computer]
+      summary: Ask Optimus for the OS permissions the desktop needs
+      description: |
+        Asks the connected Optimus server to raise the permissions the
+        desktop needs — on macOS the Accessibility and Screen Recording
+        prompts for the Optimus app — and answers the readiness probe.
+        A tool-side failure still answers `200` with the error as
+        `text`.
+      responses:
+        "200":
+          description: The readiness answer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ComputerReadiness"
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
 components:
   securitySchemes:
     cookieAuth:
@@ -8586,13 +9955,16 @@ components:
     PluginSource:
       type: object
       required: [kind]
+      description: "Install origin. `builtin` names a package inside the marketplace embedded in the binary; it is produced by the server for entries of `nusashell-recommended` and is refused (`400`) when sent by a client."
       properties:
-        kind: { type: string, enum: [path, git] }
-        path: { type: string, description: Absolute package or marketplace directory for a path source. }
+        kind: { type: string, enum: [path, git, npm, builtin] }
+        path: { type: string, description: "Absolute package or marketplace directory for a path source; the embedded package folder for a builtin source." }
         url: { type: string, description: Git URL for a git source. }
         ref: { type: string }
         sha: { type: string }
         subdir: { type: string, description: Repository-relative package subdirectory. }
+        package: { type: string, description: "npm package name for an npm source; scoped names allowed." }
+        version: { type: string, description: "Exact npm version for an npm source; ranges and tags are refused." }
     PluginInstallBody:
       type: object
       description: Either `{source}` for a direct install or `{marketplace, name}` for a marketplace entry.
@@ -8633,6 +10005,9 @@ components:
         command: { type: string }
         args: { type: array, items: { type: string } }
         url: { type: string }
+        address:
+          type: string
+          description: "http/sse servers only: the launch URL with non-secret user-config values filled in and sensitive values rendered `•••`; omitted while required config is missing. Never contains a secret value."
     PluginComponents:
       type: object
       properties:
@@ -8642,6 +10017,10 @@ components:
         hooks: { type: array, items: { type: string } }
         userConfig: { type: array, items: { type: string } }
         unsupported: { type: array, items: { type: string } }
+        missing:
+          type: array
+          description: "Declared component paths the package does not contain, as `<key>: <declared path>`; reported, never fatal."
+          items: { type: string }
         mcpServers: { type: array, items: { $ref: "#/components/schemas/PluginMcpServer" } }
     Plugin:
       type: object
@@ -8649,6 +10028,7 @@ components:
       properties:
         id: { type: string, description: "name@marketplace" }
         name: { type: string }
+        title: { type: string, description: "The recommended catalog's display name; present only for plugins from the built-in recommended marketplace." }
         marketplace: { type: string }
         version: { type: string }
         format: { type: string, enum: [claude, codex, cursor, agent-plugins, bare] }
@@ -8658,8 +10038,63 @@ components:
         problem: { type: string }
         components: { $ref: "#/components/schemas/PluginComponents" }
         config: { type: array, items: { $ref: "#/components/schemas/PluginConfigRow" } }
+        program:
+          $ref: "#/components/schemas/PluginProgram"
+          description: "The pinned program a builtin plugin's nusashell block declares; absent for every other plugin."
+        presets:
+          description: "The manifest's provider presets for its settings, sent as data."
+        requiredWhen:
+          type: array
+          description: "The app block's conditional requirements: a `requires` setting is required while the `setting` boolean is on — sent as data so a client can preview it before values are stored."
+          items:
+            type: object
+            required: [setting, requires]
+            properties:
+              setting: { type: string, description: "The boolean setting that turns the requirement on." }
+              requires: { type: string, description: "The setting that becomes required." }
+        review:
+          type: string
+          description: "The manifest's one-line note on what enabling costs, at most 200 characters."
         installedAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
+    PluginProgram:
+      type: object
+      required: [name, version, state, size]
+      properties:
+        name: { type: string }
+        title: { type: string }
+        version: { type: string, description: "The pinned program version — also the install folder name." }
+        license: { type: string }
+        homepage: { type: string }
+        size: { type: integer, format: int64, description: "Pinned archive size in bytes for this machine's build; 0 when no build matches." }
+        state: { type: string, enum: [missing, installing, ready, unsupported] }
+        installed: { type: string, description: "Any staged version whose tree holds the command — may differ from the pinned version." }
+        received: { type: integer, format: int64, description: "Download bytes so far while installing." }
+        total: { type: integer, format: int64, description: "Expected download bytes while installing." }
+        phase: { type: string, description: "Current install phase: download, verify, or extract." }
+        error: { type: string, description: "Why the last install attempt failed." }
+        checks:
+          type: boolean
+          description: "The manifest declares a settings check run before config is stored."
+        servers:
+          type: array
+          description: "Each stdio server's resolved launch line — command and args as the runtime will start them, argsWhen applied, sensitive config rendered `•••`; omitted while required config is still missing. Env is never part of the answer."
+          items:
+            type: object
+            required: [name, command]
+            properties:
+              name: { type: string }
+              command: { type: string }
+              args: { type: array, items: { type: string } }
+    PluginProgramEntry:
+      type: object
+      required: [version, size]
+      properties:
+        title: { type: string }
+        version: { type: string }
+        license: { type: string }
+        homepage: { type: string }
+        size: { type: integer, format: int64, description: "This machine's build size in bytes; 0 when the manifest pins no build for it." }
     PluginEnableResult:
       type: object
       required: [view, mcpCommands]
@@ -8674,31 +10109,87 @@ components:
               name: { type: string }
               command: { type: string }
               args: { type: array, items: { type: string } }
+        mcpAddresses:
+          type: array
+          description: "One entry per enabled remote (http/sse) MCP server the plugin contributes, with the masked launch address."
+          items:
+            type: object
+            required: [name, address]
+            properties:
+              name: { type: string }
+              address: { type: string }
+    PluginNeed:
+      type: object
+      required: [kind, name]
+      properties:
+        kind: { type: string, enum: [account, key, program, service] }
+        name: { type: string }
+        hint: { type: string }
+        command: { type: string, description: "Program needs only: the executable looked up on PATH." }
+    PluginMissingNeed:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string }
+        hint: { type: string }
     PluginMarketplaceEntry:
       type: object
       required: [name, source, installable, installed, enabled]
       properties:
         name: { type: string }
+        title: { type: string, description: Display title from the entry's `nusashell` block, when declared. }
         description: { type: string }
         version: { type: string }
         category: { type: string }
+        publisher: { type: string, description: Marketplace author name, string or object form. }
+        homepage: { type: string, description: https homepage only; anything else is dropped. }
         source: { $ref: "#/components/schemas/PluginSource" }
+        needs: { type: array, items: { $ref: "#/components/schemas/PluginNeed" } }
         installable: { type: boolean }
-        reason: { type: string }
+        reason: { type: string, description: "Why the entry cannot install on this machine, e.g. `Not available on Windows.` or missing programs."
+        }
+        missing:
+          type: array
+          description: "Requirements this machine does not meet — absent programs for git/npm sources and program needs — in plain words."
+          items: { $ref: "#/components/schemas/PluginMissingNeed" }
         installed: { type: boolean }
         installedVersion: { type: string }
         enabled: { type: boolean }
+        updateAvailable:
+          type: boolean
+          description: "Recommended entries only: installed, the stored source is the same origin as the entry's, and the entry pins a different version."
+        otherInstalls:
+          type: array
+          description: "Plugin ids of the same plugin name installed under other marketplaces, e.g. `demo@direct`."
+          items: { type: string }
+        program:
+          $ref: "#/components/schemas/PluginProgramEntry"
+          description: "Builtin recommended entries only: the pinned program the package needs. The entry is `installable: false` with a reason when the manifest pins no build for this machine."
     PluginMarketplace:
       type: object
-      required: [name, source, entries, addedAt, updatedAt]
+      required: [name, source, entries]
       properties:
         name: { type: string }
+        builtin:
+          type: boolean
+          description: "True for `nusashell-recommended`, the catalog embedded in the binary. It is never stored: `addedAt`/`updatedAt` are empty and add, refresh, and remove are refused with `409` code `plugin_marketplace_builtin`."
         source: { $ref: "#/components/schemas/PluginSource" }
         revision: { type: string }
         problem: { type: string }
         entries: { type: array, items: { $ref: "#/components/schemas/PluginMarketplaceEntry" } }
         addedAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
+    SuggestedMarketplace:
+      type: object
+      description: "A catalog the embedded marketplace recommends the owner add. A pointer, not an entry — adding it is a separate act."
+      required: [name, url]
+      properties:
+        name: { type: string }
+        title: { type: string }
+        description: { type: string }
+        url: { type: string }
+        plugins: { type: integer }
+        downloadMB: { type: number }
     SkillRow:
       type: object
       required: [name, description, source, group, path, level, tracked, changed, changedCause]
@@ -8764,7 +10255,7 @@ components:
         diagnostics:
           type: array
           items: { type: string }
-          description: The catalog's own diagnostics, then one line for each ownership row whose file no longer reads as a skill.
+          description: The catalog's own diagnostics, then one line for each ownership row that remains although its file does not read as a skill.
         reset:
           $ref: "#/components/schemas/SkillResetSummary"
         budget:
@@ -9046,6 +10537,20 @@ components:
         reason:
           type: string
           description: The owner's reason, optional. It may not open with `superseded:`, the prefix the loop writes for the changes it retires.
+    SkillBuildBody:
+      type: object
+      required: [topic]
+      additionalProperties: false
+      properties:
+        topic:
+          type: string
+          description: The class of task the skill covers — one line of at most 200 characters.
+        brief:
+          type: string
+          description: Why the build exists and what is already known — at most 8000 characters.
+        project:
+          type: string
+          description: An optional reference project id whose folders the sandboxed exec may read.
     Health:
       type: object
       required: [status]
@@ -9134,7 +10639,7 @@ components:
           description: "The `media.stt_offline_language` hint; `auto` detects per clip."
         ready:
           type: boolean
-          description: "Engine installed and the selected model installed — the offline read_media rung can answer."
+          description: "Engine installed and the selected model installed — speech to text runs offline when no cloud transcription model is assigned."
         installing: { type: boolean, description: "An STT install is running." }
     OfflineTTSStatus:
       type: object
@@ -9156,8 +10661,74 @@ components:
           description: "The catalog id `media.tts_offline_voice` names, or empty."
         ready:
           type: boolean
-          description: "Engine installed and the selected voice installed — the offline speak rung can answer."
+          description: "Engine installed and the selected voice installed — text to speech runs offline when no cloud speech model is assigned."
         installing: { type: boolean, description: "A TTS install is running." }
+
+    ComputerLicence:
+      type: object
+      required: [name, url]
+      properties:
+        name: { type: string, description: "The licence's display name, e.g. `MIT`." }
+        url: { type: string, format: uri, description: "Where the licence text lives." }
+    ComputerRuntime:
+      type: object
+      required: [connected, tools]
+      properties:
+        connected:
+          type: boolean
+          description: "The model runtime holds a live connection to the built-in `computer` MCP server."
+        tools:
+          type: integer
+          description: "How many tools the connected server offers; `listen` is never offered."
+        error:
+          type: string
+          description: "Why the server could not start; absent when it did or was never asked."
+    ComputerReadiness:
+      type: object
+      required: [checked, ready, text]
+      properties:
+        checked:
+          type: boolean
+          description: "False until the server is connected and the screen probe has run."
+        ready:
+          type: boolean
+          description: "False when the server has no reachable screen — the look probe could not enumerate a display — or a probe call failed; `text` then carries the error."
+        text:
+          type: string
+          description: "The probe's answer — the permissions state once the screen answered, or the error that stopped it."
+    ComputerStatus:
+      type: object
+      required: [platform, supported, pinnedVersion, installedVersion, updateAvailable, installing, enabled, pace, overlay, licence, runtime, readiness]
+      properties:
+        platform:
+          type: string
+          description: "`goos/goarch` of the server, e.g. `linux/amd64`."
+        supported:
+          type: boolean
+          description: "False where no pinned Optimus asset exists for the platform."
+        pinnedVersion:
+          type: string
+          description: "The Optimus release NusaShell installs, e.g. `0.5.2`."
+        installedVersion:
+          type: string
+          description: "The staged release on disk; empty when nothing usable is installed."
+        updateAvailable:
+          type: boolean
+          description: "An installed version that differs from `pinnedVersion`."
+        installing: { type: boolean, description: "An Optimus install is running." }
+        enabled:
+          type: boolean
+          description: "The `computer.enabled` setting — the server is contributed to the runtime only while installed and enabled."
+        pace:
+          type: string
+          enum: [natural, fast]
+          description: "The `computer.pace` setting."
+        overlay:
+          type: boolean
+          description: "The `computer.overlay` setting — the pointer ring while a thread drives the pointer."
+        licence: { $ref: "#/components/schemas/ComputerLicence" }
+        runtime: { $ref: "#/components/schemas/ComputerRuntime" }
+        readiness: { $ref: "#/components/schemas/ComputerReadiness" }
 
     Problem:
       type: object
@@ -9172,7 +10743,7 @@ components:
         status: { type: integer, example: 404 }
         code:
           type: string
-          enum: [invalid_argument, agent_unavailable, nothing_to_compact, nothing_to_clear, nothing_to_fork, forbidden_origin, unauthenticated, csrf, too_many_attempts, not_found, route_not_mounted, interrupted, busy, confirmation_required, conflict, gone, input_too_large, queue_full, internal, upstream_error, quota_exhausted, agent_credential, unavailable, upstream_timeout, owner_password_required]
+          enum: [invalid_argument, agent_unavailable, nothing_to_compact, nothing_to_clear, nothing_to_fork, forbidden_origin, unauthenticated, csrf, too_many_attempts, not_found, route_not_mounted, interrupted, busy, builder_unavailable, confirmation_required, conflict, gone, input_too_large, queue_full, internal, upstream_error, quota_exhausted, agent_credential, unavailable, upstream_timeout, not_implemented, owner_password_required, live_database_file, utility_unassigned]
           description: Stable machine code for programmatic routing.
         detail:
           type: string
@@ -9506,9 +11077,57 @@ components:
           description: "Metadata badges, drawn apart from the status: no resolvable name; only an opaque WhatsApp LID; a duplicate candidate (see `duplicates`); a recorded group the live list no longer shows; a channel whose live list is unavailable and did not confirm this entry; a configured serving model the catalog no longer offers."
         duplicates: { type: array, items: { type: string }, description: "Keys of entries that may be the same person or group. The owner merges; the directory never does." }
         request: { $ref: "#/components/schemas/ContactRequest", description: The newest pending request for this entry, when one is waiting. }
+    FileEntry:
+      type: object
+      required: [name, path, kind]
+      properties:
+        name: { type: string }
+        path: { type: string }
+        kind: { type: string, enum: [folder, file] }
+        size: { type: integer, format: int64, description: A file's size in bytes. }
+        modifiedAt: { type: string, format: date-time }
+        hidden: { type: boolean, description: The name starts with a dot. }
+    FileListing:
+      type: object
+      required: [path, roots, entries, total, offset, limit, hasMore]
+      properties:
+        path: { type: string }
+        parent: { type: string, description: Omitted at a file system root. }
+        roots:
+          type: array
+          items:
+            type: object
+            required: [name, path]
+            properties:
+              name: { type: string }
+              path: { type: string }
+        entries: { type: array, items: { $ref: "#/components/schemas/FileEntry" } }
+        total: { type: integer }
+        offset: { type: integer }
+        limit: { type: integer }
+        hasMore: { type: boolean }
+    FileResult:
+      type: object
+      required: [done]
+      properties:
+        done: { type: array, items: { $ref: "#/components/schemas/FileEntry" }, description: The entries handled before a failure stopped the rest. }
+        failed:
+          type: object
+          required: [path, code, detail]
+          properties:
+            path: { type: string }
+            code: { type: string, description: A problem code from the error catalog. }
+            detail: { type: string }
+    TextFile:
+      type: object
+      required: [path, text, digest]
+      properties:
+        path: { type: string }
+        text: { type: string }
+        digest: { type: string, description: Names the version of the file this text is. }
     ContactRule:
       type: object
-      required: [channel, unknownSender, intake]
+      required: [channel, unknownSender, intake, replies]
       properties:
         channel: { type: string }
         unknownSender: { type: string, enum: [refuse, ask, guest] }
@@ -9516,6 +11135,10 @@ components:
           type: string
           enum: [queue, steer]
           description: What a message that arrives while the room's turn runs does (ADR-0015 §7). `queue` (default) keeps turns isolated; `steer` lets an eligible plain-text message join the running turn when that turn's gate admits its sender.
+        replies:
+          type: string
+          enum: [final, progress]
+          description: What a chat gets back from a turn it started (ADR-0015 §9). `final` (default) is the text the turn closes with; `progress` adds the answer text written before each tool call or other interruption. A turn whose reply the guard checks sends its final reply only.
     ContactRequest:
       type: object
       required: [channel, externalId, chatId, chatName, name, group, firstAt, lastAt, count]
@@ -9536,6 +11159,9 @@ components:
     AccessCategory:
       type: string
       enum: [read_workspace, write_workspace, exec, network_egress, send_files, browser, memory]
+      description: >-
+        `browser` works only with `network_egress` beside it and needs no `mcpServers` entry. A grant that covers the
+        whole host drives the owner's own browser; any other grant drives a separate browser that belongs to the chat.
     AccessRuntime:
       type: string
       enum: [harness, agent, studio]
@@ -9637,7 +11263,7 @@ components:
     TelemetryTotals:
       type: object
       description: "Aggregated model-call totals over one set of rows. `input` is uncached input. `costUsd` is null when no call in the set carried a price. `avgTtftMs` is 0 when no call had a TTFT sample."
-      required: [requests, failed, input, cacheRead, cacheWrite, output, costUsd, pricedRequests, avgDurationMs, avgTtftMs]
+      required: [requests, failed, input, cacheRead, cacheWrite, output, costUsd, pricedRequests, estimatedRequests, avgDurationMs, avgTtftMs]
       properties:
         requests: { type: integer, format: int64 }
         failed: { type: integer, format: int64 }
@@ -9647,6 +11273,7 @@ components:
         output: { type: integer, format: int64 }
         costUsd: { type: number, format: double, nullable: true }
         pricedRequests: { type: integer, format: int64 }
+        estimatedRequests: { type: integer, format: int64, description: "Calls whose cost is an estimate from OpenRouter's public price list; a subset of pricedRequests." }
         avgDurationMs: { type: integer, format: int64 }
         avgTtftMs: { type: integer, format: int64 }
     TelemetrySeriesRow:
@@ -9694,7 +11321,7 @@ components:
             deleted: { type: boolean }
     TelemetryCall:
       type: object
-      required: [id, at, conversationId, title, deleted, runtime, runtimeId, model, purpose, stream, failed, statusCode, errorKind, error, finishReason, input, cacheRead, cacheWrite, output, outputEstimated, outputSpanMs, costUsd, durationMs, ttftMs, requestBytes, messages, tools, toolSchemaBytes]
+      required: [id, at, conversationId, title, deleted, runtime, runtimeId, model, purpose, stream, failed, statusCode, errorKind, error, finishReason, input, cacheRead, cacheWrite, output, outputEstimated, outputSpanMs, costUsd, costEstimated, durationMs, ttftMs, requestBytes, messages, tools, toolSchemaBytes]
       properties:
         id: { type: integer, format: int64 }
         at: { type: string, format: date-time }
@@ -9717,7 +11344,8 @@ components:
         output: { type: integer }
         outputEstimated: { type: boolean, description: "True when output is an estimate for an ACP agent turn; never feeds cost." }
         outputSpanMs: { type: integer, format: int64, description: "Agent rows: first to last visible answer-text update, the basis of the speed estimate; 0 when unmeasurable." }
-        costUsd: { type: number, format: double, nullable: true, description: "Null when unpriced — a harness call on a model with no price set, or an agent turn whose agent reports no cost. An agent row otherwise carries the agent-reported per-turn cost in USD." }
+        costUsd: { type: number, format: double, nullable: true, description: "Reported by the provider's rate card or the agent, or estimated (see costEstimated). Null when no price is known." }
+        costEstimated: { type: boolean, description: "True when costUsd is estimated from OpenRouter's public price list because neither the provider nor the agent reported a price." }
         durationMs: { type: integer, format: int64 }
         ttftMs: { type: integer, format: int64 }
         requestBytes: { type: integer }
@@ -9809,7 +11437,7 @@ components:
       properties:
         source: { type: string, enum: [arena] }
         modelDisplay: { type: string }
-        key: { type: string, description: "Normalized match key — sorted lowercase alphanumeric tokens of the base name (effort tokens excluded)." }
+        key: { type: string, description: "Normalized match key — lowercase alphanumeric tokens of the base name (effort tokens excluded): all-digit tokens first in the order written, then the other tokens sorted." }
         score: { type: number, format: double }
         effort: { type: string, enum: [none, minimal, low, medium, high, xhigh, max], description: "Arena reasoning effort parsed from the upstream name; absent when unstated." }
         submitted: { type: string, description: "The row's upstream publish date (the Arena leaderboard_publish_date)." }
@@ -9829,7 +11457,7 @@ components:
         voteCount: { type: integer, nullable: true }
     LeaderboardModel:
       type: object
-      description: "One provider row's leaderboard verdict — a model at one effort. `tier`/`reason`/`source`/`score`/`matchedDisplay` describe the deciding match — owner override first, then LMArena (key+effort, or the owner's alias pin on the exact upstream display). An `override` still shows the benchmark match's fields when exactly one unambiguous match exists; `ambiguous_match` sets `source` to the candidates' source with `score`/`matchedDisplay` null and `candidates` listing every entry it could have meant (`[]` otherwise). `arena` is the verdict's own matched entry (null when unmatched, ambiguous, or an override with several candidates)."
+      description: "One provider row's leaderboard verdict — a model at one effort. `tier`/`reason`/`source`/`score`/`matchedDisplay` describe the deciding match — owner override first, then LMArena (key+effort, or the owner's alias pin on the exact upstream display). A match always gets a tier: a cutoff the owner did not set is derived from the cached snapshot — `frontier` within 100 points of its best rating, `mid` within 200. An `override` still shows the benchmark match's fields when exactly one unambiguous match exists; `ambiguous_match` sets `source` to the candidates' source with `score`/`matchedDisplay` null and `candidates` listing every entry it could have meant (`[]` otherwise). `arena` is the verdict's own matched entry (null when unmatched, ambiguous, or an override with several candidates)."
       required: [providerId, providerName, modelId, modelName, effort, tier, reason, source, score, matchedDisplay, arena, candidates]
       properties:
         providerId: { type: string }
@@ -9838,7 +11466,7 @@ components:
         modelName: { type: string }
         effort: { type: string, enum: [default, none, minimal, low, medium, high, xhigh, max], description: "\"default\" for the effort-unset row, else the effort level." }
         tier: { type: string, enum: [frontier, mid, small, unknown] }
-        reason: { type: string, enum: [override, arena, threshold_unset, unmatched, not_fetched, ambiguous_match, alias_not_found] }
+        reason: { type: string, enum: [override, arena, unmatched, not_fetched, ambiguous_match, alias_not_found] }
         source: { type: string, enum: [arena], nullable: true }
         score: { type: number, format: double, nullable: true, description: "Point estimate of the deciding match; null when none." }
         matchedDisplay: { type: string, nullable: true, description: "Upstream display the deciding match used; null when no single match." }
@@ -10135,7 +11763,7 @@ components:
             properties:
               name: { type: string, example: systemd journal }
               kind: { type: string, enum: [disk, crash, turns] }
-              state: { type: string, enum: [watching, limited, unavailable] }
+              state: { type: string, enum: [watching, limited, unavailable, off], description: '`off` does not watch: its switch in Settings is off, or NusaBoss is.' }
               detail: { type: string }
     Conversation:
       type: object
@@ -10222,6 +11850,15 @@ components:
         reviewOf:
           type: string
           description: Present on a skill review room — the review scope (a project id or `conv:<id>`) its pass ran for. Review rooms are left out of the room list; each pass opens its own, reached from the Skills page and Telemetry.
+        build:
+          type: object
+          description: Present on a skill builder room (#318) — `source` is `owner` or the id of the review room that nominated it, `project` the reference project whose folders the builder reads.
+          properties:
+            source: { type: string }
+            project: { type: string }
+        sandboxed:
+          type: boolean
+          description: "Present and true on a room a sandboxed automation marked (#395): every turn — the automation's retries, resumes, and continuations, and the owner's own messages — runs confined to the project's folders. The mark never comes off; a move to an agent, a fusion, or another project answers `409 room_sandboxed`, and fork, import, and resume carry it."
         workspace:
           type: string
           description: Directory the room's tools work in according to its selected environment; empty defers to that driver's default workspace.
@@ -10260,6 +11897,18 @@ components:
           type: string
           enum: [send, edit]
           description: Command that opened activeTurnId. Present only together with that field.
+        compacting:
+          type: boolean
+          description: The room's history is being folded right now — the owner's /compact, the idle warm-cache fold, or a fold inside a turn. A fold has no stream, so this is the one signal a viewer gets; queued messages wait for it. Present on detail and on list items only while true.
+        localModels:
+          type: object
+          description: The room's local-models-only state (ADR-0021); present on detail.
+          required: [only]
+          properties:
+            only: { type: boolean, description: The room's project has localModelsOnly on. }
+            refused:
+              type: string
+              description: The gate's refusal text when the room's current runtime is not admissible under the static rule (no probe); absent when it is admissible or the project is off.
         waiting:
           type: integer
           minimum: 0
@@ -10335,11 +11984,12 @@ components:
         carries open records only, so `status` is `waiting` or `held`;
         `holdReason` names the rule that held it — `aged` (past the hold
         window) or `failed` (the room's last turn ended failed or
-        owner-stopped). `targetTurnId` names the turn a steer targeted
+        owner-stopped, or a queued send failed before dispatch).
+        `targetTurnId` names the turn a steer targeted
         when it was accepted; a record is not listed while that turn is still live in this process, `origin` is the acceptance's provenance
         kind. `input` carries the restorable submission resolved for the
-        draft — references, live upload refs, annotation notes, the
-        recording, and `missing` naming what could not be restored — so
+        draft — references, live upload refs, annotation notes,
+        and `missing` naming what could not be restored — so
         a recalled input returns to the draft as it was sent.
       properties:
         inputId:
@@ -10366,8 +12016,7 @@ components:
         in `missing` instead. `notes` is one readable line per stored
         annotation — the pick id is gone, so a mark restores as text,
         never as a live annotation — with its screenshot as an upload
-        ref when it still exists. `recording` appears only while the
-        recording still resolves; what cannot come back is named in
+        ref when it still exists. What cannot come back is named in
         `missing`, never silently dropped.
       properties:
         references:
@@ -10398,17 +12047,10 @@ components:
             properties:
               text: { type: string, description: "The mark as a readable draft line — badge number, the owner's comment, and what the mark named." }
               screenshot: { $ref: "#/components/schemas/Upload" }
-        recording:
-          type: object
-          required: [id, status]
-          properties:
-            id: { type: string }
-            status: { type: string }
-            summary: { type: string }
         missing:
           type: array
           items: { type: string }
-          description: Names of stored parts that no longer resolve — deleted uploads, a gone recording, an unpaired annotation screenshot.
+          description: Names of stored parts that no longer resolve — deleted uploads, an unpaired annotation screenshot.
       additionalProperties: false
 
     QueuedInput:
@@ -10495,7 +12137,6 @@ components:
               pickId: { type: string }
               comment: { type: string }
               screenshot: { type: boolean }
-        recordingId: { type: string }
       additionalProperties: false
 
     Page:
@@ -10633,6 +12274,21 @@ components:
           type: string
           enum: [stop, tool_calls, length, content_filter, interrupted]
           description: Present on assistant messages that ended a provider call.
+        author:
+          type: object
+          description: 'Present on `role: "assistant"` messages whose author was recorded: the runtime that wrote the reply — an agent''s id or a provider''s id — and the model it ran on. Absent on every other message and on replies stored before the field existed.'
+          properties:
+            agentId: { type: string }
+            providerId: { type: string }
+            modelId: { type: string }
+        turnStats:
+          type: object
+          description: 'Present only on the assistant reply that closed a completed turn — never on failed or interrupted turns. `durationMs` is the whole turn''s wall time, tool calls and waits included; `answerTokens` is the server''s estimate of the answer text''s tokens (bytes/4 of the text the turn showed), not provider accounting.'
+          required: [durationMs, answerTokens]
+          properties:
+            durationMs: { type: integer, format: int64 }
+            answerTokens: { type: integer }
+          additionalProperties: false
         toolCalls:
           type: array
           items: { $ref: "#/components/schemas/ToolCallRef" }
@@ -10668,13 +12324,6 @@ components:
               descriptor:
                 type: object
                 description: What the page said about the mark (kind element, region, or page; selector, tag, name, rect, page URL, viewport, style, …).
-        recording:
-          type: object
-          required: [id, status]
-          description: The browser recording a user message attached; the summary is model context and is not served.
-          properties:
-            id: { type: string }
-            status: { type: string }
         deliveryFailures:
           type: array
           description: 'The chats that refused this reply, recorded on the reply itself, so a client draws a refusal line from the record instead of inferring delivery from the absence of a receipt.'
@@ -10727,7 +12376,7 @@ components:
         channel: { type: string, description: 'The channel that delivered it — `whatsapp` or `telegram`.' }
         sender: { type: string, description: The sender's display name in a group; empty in a private chat. }
         owner: { type: boolean, description: "The sender resolved to the owner's contact. A hint for the model, not authentication." }
-        quote: { type: string, description: 'The message this one replies to, on one line, at most 120 runes; empty when it replies to nothing.' }
+        quote: { type: string, description: 'The message this one replies to, on one line, at most 4096 runes; empty when it replies to nothing.' }
         lost: { type: integer, description: Files the sender attached that could not be passed on. }
       additionalProperties: false
 
@@ -11160,7 +12809,7 @@ components:
 
     Model:
       type: object
-      required: [id, promptCacheTtl, addedBy, free]
+      required: [id, promptCacheTtl, addedBy, free, listed]
       description: |
         One catalog entry. Generation parameters that are unset are simply
         absent — "absent" means "don't send" and lets the provider default
@@ -11185,6 +12834,21 @@ components:
           type: string
           enum: [default, none, minimal, low, medium, high, xhigh, max]
           description: Reasoning effort; `default`/absent omits it from the wire.
+        reasoningSummary:
+          type: string
+          enum: [auto, concise, detailed]
+          description: |
+            How detailed the published thinking summary should be; sent as
+            `reasoning.summary` on `responses`, and on `completion` only to
+            OpenRouter (`openrouter.ai`). Never sent with effort `none`.
+            Absent asks for `auto` on `responses` when an effort is set and
+            for nothing otherwise.
+        verbosity:
+          type: string
+          enum: [low, medium, high]
+          description: |
+            Length of the answer, not of the thinking — `text.verbosity` on
+            `responses`, `verbosity` on `completion`. Absent sends nothing.
         modelType:
           type: string
           enum: [text, embedding, video, image, speech, music, transcription, audio, rerank, decision, realtime]
@@ -11265,6 +12929,17 @@ components:
           type: boolean
           readOnly: true
           description: True only for a declared zero rate card with no other charges.
+        listed:
+          type: boolean
+          readOnly: true
+          description: True when the chat model picker offers this entry.
+        away:
+          type: string
+          enum: [cloud_provider, forwards, cloud_model]
+          readOnly: true
+          description: |
+            Why a project with **Local models only** cannot use this model.
+            Absent when it can. Not part of the write model.
         inputModalities:
           type: array
           items: { $ref: "#/components/schemas/Modality" }
@@ -11313,6 +12988,21 @@ components:
         effort:
           type: string
           enum: [default, none, minimal, low, medium, high, xhigh, max]
+        reasoningSummary:
+          type: string
+          enum: [auto, concise, detailed]
+          description: |
+            How detailed the published thinking summary should be; sent as
+            `reasoning.summary` on `responses`, and on `completion` only to
+            OpenRouter (`openrouter.ai`). Never sent with effort `none`.
+            Absent asks for `auto` on `responses` when an effort is set and
+            for nothing otherwise.
+        verbosity:
+          type: string
+          enum: [low, medium, high]
+          description: |
+            Length of the answer, not of the thinking — `text.verbosity` on
+            `responses`, `verbosity` on `completion`. Absent sends nothing.
         modelType:
           type: string
           enum: [text, embedding, video, image, speech, music, transcription, audio, rerank, decision, realtime]
@@ -11371,17 +13061,20 @@ components:
     MediaOptions:
       type: object
       description: |
-        Generation defaults for an image or video model, and the voice and
-        language defaults for a speech or speech-to-text model. An image or
+        Generation defaults for an image or video model, the voice and
+        language defaults for a speech or speech-to-text model, and the
+        duration default for a music model. An image or
         video request carries every saved value after a check against the
         provider's live capabilities; a value that cannot be checked, or
         that the selected upstream does not take, stops the request before
         any paid call rather than being dropped, and `generate_image` /
-        `generate_video` cannot override them. A speech-to-text or speech
-        request uses a saved value only for a field the call left empty
-        (`voice`, `instructions`, `speed`, `language`, `prompt`), so a
-        caller's own choice wins. An absent key is the provider default; a
-        present value — `false`, `0`, `"auto"` — is sent.
+        `generate_video` cannot override them. A speech-to-text, speech,
+        or music request uses a saved value only for a field the call
+        left empty (`voice`, `instructions`, `speed`, `language`,
+        `prompt`, `duration`; Mistral speech takes only `voice`), so a
+        caller's own choice wins. An absent
+        key is the provider default; a present value — `false`, `0`,
+        `"auto"` — is sent.
       properties:
         endpoint:
           type: string
@@ -11420,7 +13113,7 @@ components:
         description: { type: string }
         warning: { type: string }
         type: { type: string, enum: [enum, integer, number, boolean, string] }
-        values: { type: array, items: { type: string }, description: enum members }
+        values: { type: array, items: { type: string }, description: "enum members; on integer/number a closed allowlist of decimal strings — min/max alone describe a continuous range only when values is empty" }
         min: { type: number }
         max: { type: number }
         maxLength: { type: integer, description: string bytes }
@@ -11428,7 +13121,7 @@ components:
 
     MediaCapabilities:
       type: object
-      required: [media, status, aggregated, endpoint, endpoints, options, providerOptions, unavailable, fetchedAt]
+      required: [media, status, aggregated, endpoint, endpoints, options, providerOptions, unavailable, fetchedAt, studio]
       properties:
         media:
           type: string
@@ -11473,6 +13166,68 @@ components:
             additionalProperties: false
           description: Options the selected upstream lists that NusaShell never sends, with the reason.
         fetchedAt: { type: string, format: date-time }
+        studio: { $ref: "#/components/schemas/StudioCapabilities" }
+      additionalProperties: false
+
+    StudioCapabilities:
+      type: object
+      required: [parameters, references]
+      description: |
+        Studio capabilities report verified support for exposing
+        call-owned controls. An unknown capability is not evidence for
+        exposing a new control, but it is not a denial either: an
+        explicitly supplied value is passed to the provider, while an
+        unsupported capability or a value outside a supported
+        descriptor/maxCount is rejected before the paid call. maxCount 0
+        means the supported reference has no declared maximum.
+      properties:
+        parameters:
+          type: object
+          required: [aspectRatio, size, resolution, count, duration, generateAudio]
+          properties:
+            aspectRatio: { $ref: "#/components/schemas/StudioParameterCapability" }
+            size: { $ref: "#/components/schemas/StudioParameterCapability" }
+            resolution: { $ref: "#/components/schemas/StudioParameterCapability" }
+            count: { $ref: "#/components/schemas/StudioParameterCapability" }
+            duration: { $ref: "#/components/schemas/StudioParameterCapability" }
+            generateAudio: { $ref: "#/components/schemas/StudioParameterCapability" }
+          additionalProperties: false
+        references:
+          type: object
+          required: [image, firstFrame, lastFrame, audio]
+          properties:
+            image: { $ref: "#/components/schemas/StudioReferenceCapability" }
+            firstFrame: { $ref: "#/components/schemas/StudioReferenceCapability" }
+            lastFrame: { $ref: "#/components/schemas/StudioReferenceCapability" }
+            audio: { $ref: "#/components/schemas/StudioReferenceCapability" }
+          additionalProperties: false
+      additionalProperties: false
+
+    StudioParameterCapability:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [unknown, supported, unsupported]
+        descriptor:
+          $ref: "#/components/schemas/MediaOptionDescriptor"
+          description: Present only on a supported parameter.
+      additionalProperties: false
+
+    StudioReferenceCapability:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [unknown, supported, unsupported]
+        maxCount:
+          type: integer
+          minimum: 0
+          description: |
+            Declared upper bound, present only on a supported reference;
+            0 means the supported reference has no declared maximum.
       additionalProperties: false
 
     Modality:
@@ -11639,6 +13394,10 @@ components:
               type: integer
               minimum: 0
               description: Provider-call cap per turn before `500 internal`.
+            slow_down:
+              type: string
+              description: Pause before each model call of a provider thread; `0s` (default) is off, more than `1m` is lowered to `1m`. A retry waits at least this long too. Unlike the other `conversation.*` values, a running turn follows it.
+              example: "5s"
             compact_budget_pct:
               type: integer
               minimum: 0
@@ -11662,11 +13421,7 @@ components:
               description: Smallest estimated context, in tokens, an idle compaction runs for (default 32000).
             auto_continue:
               type: boolean
-              description: Server default a room's inherit pick follows for resuming interrupted turns (default false); a room overrides it with its own autoContinue pick — inherit, on, or off.
-            auto_continue_window:
-              type: string
-              description: How long after a restart or network cut an interrupted turn may resume on its own; a value under `1m` is raised to `1m`. Default `5m`.
-              example: "5m"
+              description: Server default a room's inherit pick follows for resuming interrupted turns (default false); a room overrides it with its own autoContinue pick — inherit, on, or off. Automatic continuation requires a safe tail — an interrupted reply, an unanswered input, or a tool-call step whose origin calls all have terminal output; a call without output is never re-run.
             workers_max_concurrent:
               type: integer
               minimum: 0
@@ -11726,8 +13481,8 @@ components:
           additionalProperties: false
         skills:
           type: object
-          required: [improvement]
-          description: Skill improvement mode. Finished-turn hooks read it live; a PATCH applies on the next finished turn without a restart.
+          required: [improvement, review, builder]
+          description: Skill improvement mode and the skills jobs' own settings. Finished-turn hooks read them live; a PATCH applies on the next finished turn, review pass, or build without a restart.
           properties:
             improvement:
               type: string
@@ -11738,6 +13493,24 @@ components:
                 `suggest` may propose. Skills admin routes stay mounted in
                 every mode (D-37); pending proposals stay decidable. Any other
                 value is `400` and `detail` names `skills.improvement`.
+            review:
+              type: object
+              required: [cadence, model]
+              description: The skill review pass's cadence and model pick.
+              properties:
+                cadence:
+                  type: integer
+                  minimum: 0
+                  description: Tool calls a thread makes before its next review; a higher number means fewer reviews, `0` turns the pass off. Read live.
+                model: { $ref: "#/components/schemas/SkillModelRole" }
+              additionalProperties: false
+            builder:
+              type: object
+              required: [model]
+              description: The skill builder room's model pick.
+              properties:
+                model: { $ref: "#/components/schemas/SkillModelRole" }
+              additionalProperties: false
           additionalProperties: false
         memory:
           type: object
@@ -11771,7 +13544,7 @@ components:
           additionalProperties: false
         models:
           type: object
-          required: [threads, chat, utility, embedding, rerank, transcription, image, video, speech, music]
+          required: [threads, chat, worker, utility, embedding, rerank, transcription, image, video, speech, music]
           description: The model for each job the app runs on its own; read when the job runs, so a change applies at once. An empty role is unassigned.
           properties:
             threads:
@@ -11808,6 +13581,18 @@ components:
                   enum: ["", default, none, minimal, low, medium, high, xhigh, max]
                   description: Reasoning effort the chat role starts on; only with a provider+model binding — an agent carries its own.
               additionalProperties: false
+            worker:
+              type: object
+              required: [provider, model]
+              description: What an ephemeral worker runs on when its spawn names no provider and model and its persona brings none — a provider and model with an optional effort. No `agent` or `fusion` (a worker's read envelope bounds only the harness tool surface); unassigned, a worker spawn is refused `409` and never falls back to `threads` or the parent room's model.
+              properties:
+                provider: { type: string }
+                model: { type: string }
+                effort:
+                  type: string
+                  enum: ["", default, none, minimal, low, medium, high, xhigh, max]
+                  description: Reasoning effort a worker starts on; needs a provider and model.
+              additionalProperties: false
             utility: { $ref: "#/components/schemas/UtilityModelRole" }
             embedding: { $ref: "#/components/schemas/ModelRole" }
             rerank: { $ref: "#/components/schemas/ModelRole" }
@@ -11840,6 +13625,22 @@ components:
       required: [provider, model]
       description: A provider model for an app job — provider-only, never an agent. `embedding` (vectors for memory) and `rerank` (reorders memory search, only while `memory.rerank` is on) are used by memory. `guard` judges what a contact's turn may do (ADR-0015 §4) — a provider and model, no effort. `transcription` (speech to text) is stored for later, and `image`, `video`, `speech`, `music` (media generation) pick the model each media role and studio kind runs. Settings offers each only the models whose `modelType` is the matching kind; a rerank role never takes an untyped model.
       properties:
+        provider: { type: string }
+        model: { type: string }
+      additionalProperties: false
+
+    SkillModelRole:
+      type: object
+      required: [agent, provider, model]
+      description: >-
+        The model for a skills job — the review pass (`skills.review.model`)
+        or the builder room (`skills.builder.model`). Names an agent the CLI
+        may have set — the page clears it, since no agent can serve these
+        jobs, which need the harness tool surface — or a `provider`+`model`
+        pair, never both. Empty follows the role's fallback: `models.utility`
+        for review, `models.chat` for the builder.
+      properties:
+        agent: { type: string }
         provider: { type: string }
         model: { type: string }
       additionalProperties: false
@@ -11898,7 +13699,7 @@ components:
         version: { type: string }
         bytesDone: { type: integer, minimum: 0 }
         bytesTotal: { type: integer, minimum: 0 }
-        restart: { type: string, enum: [service, process, ""], description: "`service`: the service manager restarts the WebUI. `process`: a foreground run replaces itself." }
+        restart: { type: string, enum: [service, process, installer, ""], description: "`service`: the service manager restarts the WebUI. `process`: a foreground run replaces itself. `installer`: an install step outside this executable put the release in place; the server keeps running." }
         error: { type: string, description: "Why the install failed; empty otherwise." }
       additionalProperties: false
 
@@ -12091,7 +13892,7 @@ components:
             additionalProperties: false
         counts:
           type: object
-          description: "Extend mode only — staged items placed per backup category (`chats` counts rooms, `uploads` covers `uploads/` and `picks/`, `logs` covers `recordings/` children and the whole staged logs tree under `logs/restored-<timestamp>`, `settings`/`credentials` count their payload items) plus the merged domain-document totals (`projects`, `automations`, `mcp_servers`, `channel_settings`, `memories`). Absent for replace."
+          description: "Extend mode only — staged items placed per backup category (`chats` counts rooms, `uploads` covers `uploads/` and `picks/`, `logs` covers the whole staged logs tree under `logs/restored-<timestamp>`, `settings`/`credentials` count their payload items) plus the merged domain-document totals (`projects`, `automations`, `mcp_servers`, `channel_settings`, `memories`). Absent for replace."
           additionalProperties: { type: integer, minimum: 0 }
         skipped:
           type: array
@@ -12199,7 +14000,7 @@ components:
 
     Project:
       type: object
-      required: [id, name, folders, pinned, instructions, threads, createdAt, updatedAt]
+      required: [id, name, folders, pinned, instructions, memoryGlobalEnabled, memoryProjectEnabled, localModelsOnly, threads, createdAt, updatedAt]
       properties:
         id: { type: string, example: "p_ITVTPFHGKREMTNTBZ76CAX34BV" }
         name: { type: string }
@@ -12215,6 +14016,22 @@ components:
             when cleared. It is owner context, never a grant — the owner's
             current message and NusaShell's safety and access rules take
             precedence, and it widens no tool, contact, or folder access.
+        memoryGlobalEnabled:
+          type: boolean
+          description: Whether agents in this project's threads may reach global-scope memories. Off does not delete owner-visible memories.
+        memoryProjectEnabled:
+          type: boolean
+          description: Whether agents in this project's threads may reach memories scoped to this project. Thread-scope memory is unaffected.
+        localModelsOnly:
+          type: boolean
+          description: |
+            Whether every model call carrying this project's content must
+            stay on models on this computer. On, cloud providers/models,
+            forwarded models, and agents are refused with
+            `409 local_models_only`; the project's thread content is not
+            handed to rooms outside the rule. Commands, web tools, the
+            browser, MCP servers, and chat channels can still send data
+            out, and content sent before the switch is not recalled.
         threads: { type: integer, minimum: 0, description: Threads in the project; filled by the list. }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time, description: The conflict token of a full edit. }
@@ -12232,10 +14049,19 @@ components:
             never truncated. It is owner context, not an access grant: the
             owner's current message and NusaShell's safety and access rules
             take precedence.
+        memoryGlobalEnabled:
+          type: boolean
+          description: Whether agents in this project may reach global-scope memories; omitted defaults to true.
+        memoryProjectEnabled:
+          type: boolean
+          description: Whether agents in this project may reach project-scope memories; omitted defaults to true.
+        localModelsOnly:
+          type: boolean
+          description: Whether model calls carrying this project's content must stay on this computer; omitted defaults to false.
       additionalProperties: false
     ProjectUpdate:
       type: object
-      required: [updatedAt]
+      required: [memoryGlobalEnabled, memoryProjectEnabled, localModelsOnly, updatedAt]
       properties:
         name: { type: string }
         folders: { type: array, items: { type: string } }
@@ -12246,6 +14072,15 @@ components:
             Replaces the project's standing guidance; omitted or empty clears
             it. At most 16384 UTF-8 bytes; over-cap is `400`, never truncated.
             It is owner context, not an access grant.
+        memoryGlobalEnabled:
+          type: boolean
+          description: Required in a full edit. Whether agents in this project may reach global-scope memories.
+        memoryProjectEnabled:
+          type: boolean
+          description: Required in a full edit. Whether agents in this project may reach project-scope memories.
+        localModelsOnly:
+          type: boolean
+          description: Required in a full edit. Whether model calls carrying this project's content must stay on this computer.
         updatedAt: { type: string, format: date-time, description: "The `updatedAt` of the project the edit started from." }
       additionalProperties: false
 
@@ -12626,6 +14461,27 @@ components:
         authNeeded: { type: boolean }
         canLogout: { type: boolean }
 
+    AgentUpdate:
+      type: object
+      required: [state, installedVersion, latestVersion, message, progress, elapsedSeconds]
+      properties:
+        state:
+          type: string
+          enum: [checking, unknown, current, unchecked, available, waiting, updating, updated, error]
+          description: |
+            `checking`, `waiting` (for the agent to finish its work) and
+            `updating` are in progress. `unknown` means NusaShell does not
+            recognize how the agent was installed and cannot update it; it is
+            never "up to date". `unchecked` means the agent updates itself
+            and NusaShell does not know whether a newer version exists; an
+            update can be started. `updated` is written only after the new
+            version was read back from disk.
+        installedVersion: { type: string, description: Empty when it is not known. }
+        latestVersion: { type: string, description: Empty when it is not known. }
+        message: { type: string, description: A sentence for the owner; empty when the state says enough. }
+        progress: { type: integer, nullable: true, minimum: 0, maximum: 100, description: "The percentage the agent's own updater reports; null when it reports none." }
+        elapsedSeconds: { type: integer, minimum: 0, description: "How long the update has been running; 0 unless `state` is `updating`." }
+
     AgentHarness:
       type: object
       required: [id, label, binaries, install, login, acpArgs, freeLabel, quotaNote, termsNote, docsUrl, verifiedAt]
@@ -12757,6 +14613,11 @@ components:
           properties:
             when: { type: string, enum: [always, changed] }
         quiet: { type: boolean, description: "A completed run sends no chat message; a failed one still notifies." }
+        sandboxed:
+          type: boolean
+          description: "Runs are confined to the project's folders (ADR-0019 §8): file tools and exec reach only those folders behind a private per-room folder, the network stays open, and browser, computer use, plugins, memory, skills, and agent or fusion runtimes are unavailable. Needs a project and a harness runtime; a host that cannot confine refuses the save and every run."
+        check: { $ref: "#/components/schemas/AutomationCheck", description: "The pre-run check a cron automation looks at before the model; absent when it has none." }
+        checkState: { $ref: "#/components/schemas/AutomationCheckState", description: "Where the check stood after its last look; present exactly when the automation has a check." }
         expiresAt: { type: string, format: date-time }
         enabled: { type: boolean }
         expired: { type: boolean }
@@ -12792,9 +14653,31 @@ components:
           properties:
             when: { type: string, enum: [always, changed], default: always }
         quiet: { type: boolean, default: false, description: "No chat message on success; failures still notify." }
+        sandboxed:
+          type: boolean
+          default: false
+          description: "Confine every run to the project's folders; needs `projectId` and a harness runtime — an agent or fusion is rejected, and flipping it starts a new kept thread."
+        check: { $ref: "#/components/schemas/AutomationCheck", description: "A pre-run check for a cron automation; absent or null means none." }
         expiresAt: { type: string, format: date-time }
         enabled: { type: boolean, default: true }
       additionalProperties: false
+    AutomationCheck:
+      type: object
+      required: [kind, target, when]
+      description: "A cheap check that runs before the model when a cron firing is due; when its condition does not hold the firing passes without a run."
+      properties:
+        kind: { type: string, enum: [tcp, url], description: "`tcp` connects to `target` (`host:port`); `url` GETs an http or https address without following redirects." }
+        target: { type: string }
+        when: { type: string, enum: [change, match, fail], description: "`change` starts a run when the answer differs from the last handled one, `match` when it matches `pattern`, `fail` when the check fails." }
+        pattern: { type: string, description: "Regular expression required by `match` and refused by the other conditions." }
+    AutomationCheckState:
+      type: object
+      required: [status]
+      description: "Read-only: where the check stood after its last look."
+      properties:
+        status: { type: string, enum: [new, idle, started, broken], description: "`new` never looked, `idle` found nothing to do, `started` started a run, `broken` could not look." }
+        detail: { type: string, description: "Why a broken check could not look." }
+        checkedAt: { type: string, format: date-time }
     AutomationUpdate:
       allOf:
         - $ref: "#/components/schemas/AutomationWrite"
@@ -12916,8 +14799,10 @@ components:
           required: [connected, tools]
           properties:
             connected: { type: boolean }
+            starting: { type: boolean, description: "The first connect has not ended yet." }
             tools: { type: integer }
             error: { type: string }
+            errorKind: { type: string, enum: [unreachable, unauthorized, failed] }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
     McpServerWrite:
@@ -13134,6 +15019,56 @@ components:
             controller: { type: string, description: The viewer that took over. }
             agentLock: { type: boolean }
         profile: { type: string }
+        native: { type: boolean, description: "True while a desktop bridge lease answers; then tabs lists every tab, one entry included, with the active one marked." }
+        tabs: { type: array, items: { $ref: "#/components/schemas/BrowserTab" }, description: "Every tab of the thread, one entry included." }
+        annotation:
+          type: object
+          description: "The annotate mode — present only while a desktop bridge lease is live. `armed` while the in-page picker listens for the owner's pointer; `pick` is the last pick it recorded — element or region — absent until the first pick and after disarm or navigation."
+          required: [armed]
+          properties:
+            armed: { type: boolean }
+            pick:
+              type: object
+              required: [x, y, seq, kind]
+              properties:
+                x: { type: number, description: Viewport CSS pixels; for a region, the rectangle's left edge. }
+                y: { type: number, description: Viewport CSS pixels; for a region, the rectangle's top edge. }
+                seq: { type: integer, format: int64, description: Grows with every recorded pick. }
+                kind: { type: string, enum: [element, region], description: "element: a click pick at x,y. region: a drag pick — x,y is the top-left corner." }
+                width: { type: integer, minimum: 1, description: Region only. }
+                height: { type: integer, minimum: 1, description: Region only. }
+            result:
+              type: object
+              description: "The comment the owner submitted in the page's annotate card (`action` `add` or `cancel`) — present only while a native pick's card answer waits; absent when none is pending."
+              required: [seq, action, screenshot]
+              properties:
+                seq: { type: integer, description: The pick's sequence. }
+                action: { type: string, enum: [add, cancel] }
+                comment: { type: string }
+                screenshot: { type: boolean }
+        loginOffer:
+          type: object
+          description: "A login the page just submitted, waiting for the owner's save or dismiss — present in both modes while one waits, the same object the live view's state frame carries. Answer it with POST …/browser/login-offer."
+          required: [id, origin, username]
+          properties:
+            id: { type: string }
+            origin: { type: string }
+            username: { type: string }
+        certificate:
+          type: object
+          description: "The current tab's untrusted certificate that stopped its last load — desktop native browser only, absent when none waits. Trust it with POST …/browser/certificate."
+          required: [host, code]
+          properties:
+            host: { type: string }
+            code: { type: string, description: The bridge's certificate error code, such as net::ERR_CERT_AUTHORITY_INVALID. }
+        authPrompt:
+          type: object
+          description: "A sign-in the current tab waits on, absent when none is open. Answer it with POST …/browser/auth."
+          required: [id, origin, realm]
+          properties:
+            id: { type: string }
+            origin: { type: string }
+            realm: { type: string }
     BrowserHeaderOp:
       type: object
       description: One header change. `set` replaces every header of the name, `add` appends to it (Cookie joins with `; `, others with `, `, or creates it), `remove` drops it. Names match case-insensitively.
@@ -13177,12 +15112,13 @@ components:
         source: { $ref: "#/components/schemas/BrowserProfileSource" }
     BrowserProfile:
       type: object
-      required: [name, settings, running, tabs]
+      required: [name, settings, running, tabs, notApplied]
       properties:
         name: { type: string }
         settings: { $ref: "#/components/schemas/BrowserProfileSettings" }
-        running: { type: boolean, description: The profile's browser process is up. }
-        tabs: { type: integer, minimum: 0, description: Threads' tabs open in the profile. }
+        running: { type: boolean, description: "The profile's browser process is up; under a live desktop lease, at least one native tab of the profile is open now." }
+        tabs: { type: integer, minimum: 0, description: "Threads' tabs open in the profile; under a live desktop lease, the distinct threads holding a native tab in it." }
+        notApplied: { type: array, items: { type: string }, description: "Settings fields this runtime cannot apply — always present. Empty under chromedp; under a live desktop lease it lists exec, window, and args plus any extension path the Desktop could not load, reported after the profile's tabs first opened." }
     BrowserImportSource:
       type: object
       required: [kind, browser, label, userDataDir, running]
@@ -13222,14 +15158,16 @@ components:
         url: { type: string }
         title: { type: string }
         active: { type: boolean, description: "The tab the browser tools and the live view act on." }
+        icon: { type: string, description: "Names the site's icon for the tab icon route; absent when the site has none." }
     BrowserState:
       type: object
       description: The thread's open browser, as the status read reports it.
-      required: [page, device, lease, profile]
+      required: [page, device, lease, profile, native]
       properties:
-        tabs: { type: array, items: { $ref: "#/components/schemas/BrowserTab" }, description: "The thread's tabs, on the active tab's state only, and only when there is more than one." }
-        page: { type: object, properties: { url: { type: string }, title: { type: string }, width: { type: integer }, height: { type: integer }, loading: { type: boolean, description: Whether the main frame is loading. } } }
-        device: { type: object, description: preset, width, height, dpr, mobile, touch, and userAgent when set. }
+        native: { type: boolean, description: "True while a desktop bridge lease answers: the thread's browser is the desktop shell's Chromium tabs, shown in the Browser panel of the desktop window." }
+        tabs: { type: array, items: { $ref: "#/components/schemas/BrowserTab" }, description: "Every tab of the thread, one entry included, on the active tab's state." }
+        page: { type: object, properties: { url: { type: string }, title: { type: string }, width: { type: integer }, height: { type: integer }, loading: { type: boolean, description: Whether the main frame is loading. }, canGoBack: { type: boolean, description: Whether the tab has an earlier history entry. }, canGoForward: { type: boolean, description: Whether the tab has a later history entry. }, error: { type: object, required: [url, code], description: 'Present while the tab shows a page that failed to load.', properties: { url: { type: string, description: The address that failed. }, code: { type: string, description: 'Chromium''s error name without net::, for example ERR_NAME_NOT_RESOLVED.' } } } } }
+        device: { type: object, description: preset, width, height, dpr, mobile, touch, userAgent when set, and zoom in percent when it is not 100. }
         lease: { type: object, properties: { controller: { type: string }, agentLock: { type: boolean } } }
         profile: { type: string }
     BrowserLogin:
@@ -13261,37 +15199,6 @@ components:
               label: { type: string }
               detail: { type: string, description: "The exact download or command, shown before anything runs." }
               needsRoot: { type: boolean }
-    Recording:
-      type: object
-      required: [id, sessionId, conversationId, profile, status, createdAt, startedAt, lastSeq, counts]
-      properties:
-        id: { type: string }
-        sessionId: { type: string }
-        conversationId: { type: string }
-        profile: { type: string }
-        status: { type: string }
-        env: { type: string }
-        createdAt: { type: integer, format: int64, description: Unix milliseconds. }
-        startedAt: { type: integer, format: int64 }
-        endedAt: { type: integer, format: int64 }
-        lastSeq: { type: integer, format: int64 }
-        counts:
-          type: object
-          properties:
-            events: { type: integer, format: int64 }
-            annotations: { type: integer, format: int64 }
-            errors: { type: integer, format: int64 }
-        interruptedReason: { type: string }
-        truncated: { type: boolean }
-    RecordingEvent:
-      type: object
-      required: [seq, ts, origin, type]
-      properties:
-        seq: { type: integer, format: int64 }
-        ts: { type: integer, format: int64, description: Unix milliseconds. }
-        origin: { type: string }
-        type: { type: string }
-        data: { description: The event's own payload. }
     Memory:
       type: object
       required: [id, scope, type, name, description, body, source, status, freshness, createdAt, updatedAt, verifiedAt, recalls]
@@ -13615,6 +15522,25 @@ components:
           properties:
             overwritten: { type: boolean, description: Whether the confirm actually replaced stored content — false on a no-op or a create. }
 
+    HelloInput:
+      type: object
+      description: |
+        Exactly one of `providerId` and `agentId` names who greets.
+        `modelId` is required with a provider and optional with an agent,
+        whose own default runs then. `language` is an optional BCP 47 tag
+        for the greeting; an absent or malformed one means `en`.
+      properties:
+        providerId: { type: string, description: The provider to ask; exclusive with agentId. }
+        agentId: { type: string, description: The agent to ask; exclusive with providerId. }
+        modelId: { type: string, description: Required with providerId; with agentId, empty keeps the agent's own default. }
+        language: { type: string, description: "BCP 47 tag for the greeting's language, e.g. `id-ID`; absent or malformed means `en`." }
+    Hello:
+      type: object
+      required: [reply, latencyMs]
+      properties:
+        reply: { type: string, description: The model's greeting — plain text of at most 280 characters. }
+        latencyMs: { type: integer, format: int64, description: How long the call took. }
+
   responses:
     BadRequest:
       description: Invalid request — malformed id, out-of-range parameter, unknown enum, unknown setting leaf, or a rejected `null`.
@@ -13720,6 +15646,22 @@ components:
             status: 409
             code: "owner_password_required"
             detail: "this change makes the server require a login but no owner password is set — set one first"
+    LiveDatabaseFile:
+      description: >-
+        The path names a SQLite database the server process holds open —
+        `nusashell.db`, `secrets.db`, `whatsapp.db`, or a `-wal`, `-shm`,
+        or `-journal` companion. Opening it through a plain file handle
+        would drop SQLite's locks, so the file is refused; inspect it with
+        the `nusashell` CLI or API instead.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+          example:
+            type: "urn:nusashell:problem:live_database_file"
+            title: "Conflict"
+            status: 409
+            code: "live_database_file"
+            detail: "this is a live NusaShell database file: opening it inside the server would drop SQLite's locks, so use the nusashell CLI or API instead"
     Internal:
       description: Engine or deployment fault — missing adapter, persistence failure, tool loop limit.
       content:
@@ -13731,6 +15673,17 @@ components:
             status: 500
             code: "internal"
             detail: "job failed"
+    NotImplemented:
+      description: The desktop native browser preview does not support this operation — while a lease is live the browser surface answers only the operations the contract's Desktop native browser section lists; paste files, profile import, and the live view stay `501`.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+          example:
+            type: "urn:nusashell:problem:not_implemented"
+            title: "Not Implemented"
+            status: 501
+            code: "not_implemented"
+            detail: "the desktop browser preview does not support this operation"
     UpstreamError:
       description: The provider call failed at the wire — including dead credentials (upstream 401/403) and truncated streams. Detail is display-safe.
       content:

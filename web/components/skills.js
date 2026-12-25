@@ -10,46 +10,36 @@ import { renderInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
 import { openFileLink, openDiagramLink, openDiagramKey } from './preview.js';
 import { bytesText } from '../lib/browserprofiles.js';
 import { createPagedCollection } from '../lib/paged.js';
+import { useWide } from '../lib/breakpoint.js';
 import { WindowedList } from './windowed-list.js';
+import { OptionSearch } from './option-search.js';
 import { Icon } from './icons.js';
 import { Button, Dialog, ErrorBlock, IconButton, Popover, Select, Spinner, Tabs, cx, relTime } from './ui.js';
 import { ReferenceMenuItem, ReferenceSource } from './reference-source.js';
 import {
+  BUILD_BRIEF_LABEL, BUILD_BRIEF_PLACEHOLDER, BUILD_HEADING, BUILD_OPEN_THREAD, BUILD_PROJECT_HINT,
+  BUILD_PROJECT_LABEL, BUILD_PROJECT_NONE, BUILD_START, BUILD_STARTED, BUILD_STARTING, BUILD_SUB,
+  BUILD_TOPIC_LABEL, BUILD_TOPIC_PLACEHOLDER,
   CHANGE_AFTER, CHANGE_BEFORE, CHANGE_READ_FAILED, CHANGE_REVERTED, CHANGE_UNREADABLE,
   CHANGES_EMPTY, CHANGES_FAILED, CHANGES_HEADING, CHANGES_READING, CHANGES_SUB,
   DELETE_ACTION, DELETE_BUSY, DELETE_KEEP,
-  MODE_LABEL, MODE_NO_MODEL, MODE_READ_FAILED, MODE_UPDATED, MODE_VALUES,
+  MODE_LABEL, MODE_NO_MODEL, MODE_READ_FAILED, MODE_VALUES,
   REVERT_ACTION, REVERT_KEEP, REVERT_REASON, REVERT_REASON_HINT, REVIEW_HEADING, REVIEW_NEVER, REVIEW_OPEN_THREAD,
   REVIEW_SUB, REVIEW_SINCE, REVIEW_VIEW_CHANGE, SKILL_GONE, UNTRACKED_REASON,
   SKILL_COMMAND, SKILL_DETAIL_FAILED, SKILL_DETAIL_GONE, SKILL_FILE_FAILED, SKILL_FILE_TRUNCATED, SKILL_FILES,
   SKILL_FORMATTED, SKILL_GROUPS, SKILL_GROUPS_LABEL, SKILL_NOT_PREVIEWABLE_BINARY, SKILL_NOT_PREVIEWABLE_OVERSIZE,
   SKILL_RAW, SKILL_SELECT_HINT, SKILL_TREE_EMPTY, SKILL_TREE_TRUNCATED,
   SKILLS_CLEAR_FILTER, SKILLS_NO_MATCH, SKILLS_SEARCH, SKILLS_SEARCH_PLACEHOLDER,
-  buildSkillTree, changeTitle, defaultSkillFile, deleteConfirmBody, deleteConfirmTitle, deleteFailure, deleteWaitNote, deletedNotice,
+  buildSkillTree, changeTitle, defaultSkillFile, deleteConfirmBody, deleteConfirmTitle, deleteFailure, deleteWaitNote,
   findSkillNode, frontmatterRows, modeSaveNote, modeSentence, noteSkillsRoute, previewKind, resetConfirmBody,
   resetFailure, resetNotice, resetStripNote, resetSummaryReady, resetWaitNote, reviewLine, skillGroupLabel,
   revertBody, revertFailure, revertTitle, revertedNotice, savedImprovement, skillBodyText,
+  skillBuildDraftState, keepSkillBuildDraft,
   skillDeletable, skillLabel, skillMovable, skillMoveFailure, skillMoveUnknown, skillRouteMissing, sourceLabel, utilityAssigned, workspaceChoices,
   RESET_ACTION, RESET_BUSY, RESET_KEEP, RESET_RELOAD, RESET_TITLE,
 } from '../lib/skills.js';
 
 const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
-
-// WIDE is the app's phone-shell breakpoint: below it the catalog pages its
-// loaded rows in document flow instead of nesting the windowed list's own
-// scroller inside the Settings scroll. One layout mounts at a time.
-const WIDE = '(min-width: 768px)';
-function useWide() {
-  const [wide, setWide] = useState(() => matchMedia(WIDE).matches);
-  useEffect(() => {
-    const mq = matchMedia(WIDE);
-    if (typeof mq.addEventListener !== 'function') return;
-    const on = () => setWide(mq.matches);
-    mq.addEventListener('change', on);
-    return () => mq.removeEventListener('change', on);
-  }, []);
-  return wide;
-}
 
 // SKILL_TABS are the Skills page's tabs, one per route arg: a bare
 // #/settings/skills and an unknown arg open Browse; the others sit at
@@ -62,6 +52,8 @@ const SKILL_TABS = [
 
 export function Skills({ arg }) {
   const s = useStore();
+  // Below md the catalog pages its loaded rows in document flow instead of
+  // nesting the windowed list's own scroller inside the Settings scroll.
   const wide = useWide();
   const tab = SKILL_TABS.find((t) => t.id === arg) || SKILL_TABS[0];
   const [workspace, setWorkspace] = useState('');
@@ -324,9 +316,7 @@ export function Skills({ arg }) {
     setUnknown(false);
     try {
       await api.moveSkillLevel(session.name, { workspace: session.workspace, level, digest: session.digest });
-      const name = session.name;
       setSession(null);
-      toast(level === 'agent' ? `The loop may change ${name}.` : `Only you can change ${name}.`);
       await reloadCatalog();
       setChangesRev((n) => n + 1);
     } catch (err) {
@@ -492,6 +482,8 @@ export function Skills({ arg }) {
     ${tab.id === 'review' && !reviewPending && !reviewFailed && html`<${ReviewSection} rows=${meta.review}
       onViewChange=${(id) => { setFocusChange(id); navigate('#/settings/skills/changes'); }} />`}
 
+    ${tab.id === 'review' && html`<${BuildSection} projects=${s.projects.items} />`}
+
     ${tab.id === 'browse' && !settled && html`<div aria-busy="true" class="flex flex-col gap-2">${[0, 1, 2].map((i) => html`<div key=${i} class="skeleton h-[68px] rounded-xl"></div>`)}</div>`}
 
     ${tab.id === 'browse' && settled && html`<div class="skills-pane" data-view=${sel && view === 'detail' ? 'detail' : 'list'}>
@@ -590,7 +582,7 @@ const skillItemKey = (item) => (item?.header ? '/' + item.group : skillRowKey(it
 // vanish on pointer leave.
 function SkillRefMenu({ name, candidate }) {
   const [open, setOpen] = useState(false);
-  return html`<span class="absolute end-1.5 top-1/2 -translate-y-1/2">
+  return html`<span class="relative shrink-0">
     <${IconButton} icon="more" size=${13} label=${'Skill actions: ' + name}
       class="size-6 rounded-full border border-line bg-panel text-faint shadow-sm invisible group-hover/ref:visible group-focus-within/ref:visible [@media(pointer:coarse)]:visible"
       onClick=${() => setOpen(!open)} />
@@ -619,7 +611,7 @@ function SkillRow({ row, selected, onClick }) {
     ${row.tracked === false && html`<span class="block text-xs text-muted">${UNTRACKED_REASON}</span>`}
   </button>`;
   return candidate
-    ? html`<${ReferenceSource} candidate=${candidate} drag=${false}>${btn}<${SkillRefMenu} name=${row.name} candidate=${candidate} /></${ReferenceSource}>`
+    ? html`<${ReferenceSource} candidate=${candidate} drag=${false} class="flex items-center gap-1">${btn}<${SkillRefMenu} name=${row.name} candidate=${candidate} /></${ReferenceSource}>`
     : btn;
 }
 
@@ -890,7 +882,6 @@ function ModeStrip() {
       const doc = await api.setSetting('skills.improvement', next);
       const value = savedImprovement(doc) || next;
       setMode({ status: 'ready', value, utility: utilityAssigned(doc), error: '', refused: '' });
-      toast(MODE_UPDATED);
     } catch (err) {
       setMode((m) => ({ ...m, value: prev, refused: errorText(err) }));
     } finally {
@@ -951,7 +942,6 @@ function DeleteSkill({ row, digest, workspace, onGone, onReload }) {
       await api.deleteSkill(row.name, { workspace, digest });
       setOpen(false);
       onGone(row.name);
-      toast(deletedNotice(row.name));
     } catch (err) {
       const outcome = deleteFailure(err);
       if (outcome.kind === 'gone') {
@@ -1035,7 +1025,7 @@ function ReviewSection({ rows, onViewChange }) {
     ${rows.length === 0 && html`<p class="mt-3 rounded-xl border border-dashed border-line px-4 py-5 text-[13px] text-muted">${REVIEW_NEVER}</p>`}
     ${rows.length > 0 && html`<ul class="mt-3 rounded-xl border border-line bg-panel divide-y divide-line">
       ${rows.map((row) => html`<li key=${row.scope} class="px-4 py-3.5">
-        <div class="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+        <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div class="min-w-0 flex flex-col gap-1">
             <div class="flex flex-wrap items-center gap-2">
               <span class="text-[13px] font-medium break-words">${row.label || row.scope}</span>
@@ -1044,13 +1034,102 @@ function ReviewSection({ rows, onViewChange }) {
             <p class="text-[13px] text-muted break-words">${reviewLine(row)}</p>
             ${(row.progress || []).filter((p) => p.iterations > 0).map((p) => html`<p key=${p.roomId} class="text-xs text-faint">${p.name} — ${p.iterations} ${REVIEW_SINCE}</p>`)}
           </div>
-          <div class="flex w-full sm:w-auto flex-col sm:flex-row gap-2 shrink-0">
-            ${row.roomId && html`<a class="text-xs text-accent hover:underline self-center sm:self-auto" href=${'#/c/' + encodeURIComponent(row.roomId)}>${REVIEW_OPEN_THREAD}</a>`}
+          <div class="flex w-full sm:w-auto flex-col sm:flex-row sm:items-center gap-2 shrink-0">
+            ${row.roomId && html`<a class="text-xs text-accent hover:underline self-center" href=${'#/c/' + encodeURIComponent(row.roomId)}>${REVIEW_OPEN_THREAD}</a>`}
             ${row.lastChangeId && html`<${Button} class="w-full sm:w-auto" onClick=${() => onViewChange?.(row.lastChangeId)}>${REVIEW_VIEW_CHANGE}</${Button}>`}
           </div>
         </div>
       </li>`)}
     </ul>`}
+  </section>`;
+}
+
+// BuildSection is the owner's way to start a skill build without waiting
+// for the review pass: a topic, an optional brief, and an optional
+// reference project picked through the shared searchable picker — the
+// project list grows without bound, so the picker windows its rows and the
+// caller filters. The draft and the last started room's link are kept in
+// lib/skills.js, so leaving the page and coming back lands where the owner
+// left it. A refused start keeps the draft; an accepted one clears it.
+function BuildSection({ projects }) {
+  const kept = skillBuildDraftState();
+  const [topic, setTopic] = useState(kept.topic);
+  const [brief, setBrief] = useState(kept.brief);
+  const [project, setProject] = useState(kept.project);
+  const [started, setStarted] = useState(kept.started);
+  const [query, setQuery] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [fault, setFault] = useState('');
+
+  useEffect(() => {
+    keepSkillBuildDraft({ topic, brief, project, started });
+  }, [topic, brief, project, started]);
+
+  const projectItems = useMemo(() => {
+    const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    return (projects || [])
+      .filter((p) => words.every((w) => (p.name || '').toLowerCase().includes(w)))
+      .map((p) => ({ value: p.id, text: p.name }));
+  }, [projects, query]);
+
+  const projectText = project
+    ? ((projects || []).find((p) => p.id === project)?.name || project)
+    : BUILD_PROJECT_NONE;
+
+  const start = async () => {
+    const t = topic.trim();
+    if (!t || busy) return;
+    setBusy(true);
+    setFault('');
+    try {
+      const r = await api.startSkillBuild({ topic: t, brief: brief.trim(), project });
+      setStarted(r?.conversationId || '');
+      setTopic('');
+      setBrief('');
+      setProject('');
+      setQuery('');
+    } catch (err) {
+      setFault(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // An edit clears a shown refusal, so a stale error never sits beside a
+  // draft it did not refuse; the kept started link may show again after.
+  const edit = (set) => (v) => { set(v); setFault(''); };
+
+  return html`<section aria-label=${BUILD_HEADING} class="mb-6">
+    <h3 class="text-[15px] font-semibold">${BUILD_HEADING}</h3>
+    <p class="text-xs text-faint mt-0.5">${BUILD_SUB}</p>
+    <form class="mt-3 rounded-xl border border-line bg-panel px-4 py-3.5 flex flex-col gap-3" onSubmit=${(e) => { e.preventDefault(); void start(); }}>
+      <label class="flex flex-col gap-1">
+        <span class="text-[13px] font-medium">${BUILD_TOPIC_LABEL}</span>
+        <input class=${inputCls} maxlength="200" value=${topic} placeholder=${BUILD_TOPIC_PLACEHOLDER}
+          onInput=${(e) => edit(setTopic)(e.target.value)} />
+      </label>
+      <label class="flex flex-col gap-1">
+        <span class="text-[13px] font-medium">${BUILD_BRIEF_LABEL}</span>
+        <textarea class=${cx(inputCls, 'h-auto min-h-16 py-2 resize-y')} maxlength="8000" rows="3" value=${brief}
+          placeholder=${BUILD_BRIEF_PLACEHOLDER} onInput=${(e) => edit(setBrief)(e.target.value)} />
+      </label>
+      <div class="flex flex-col gap-1">
+        <span class="text-[13px] font-medium">${BUILD_PROJECT_LABEL}</span>
+        <${OptionSearch} label=${BUILD_PROJECT_LABEL} value=${project} text=${projectText}
+          none=${{ value: '', text: BUILD_PROJECT_NONE }} items=${projectItems} query=${query} onQuery=${setQuery}
+          status="ready" placeholder="Search projects" emptyText="No projects match."
+          onPick=${edit(setProject)} />
+        <p class="text-xs text-faint">${BUILD_PROJECT_HINT}</p>
+      </div>
+      ${fault && html`<p role="alert" class="text-[13px] text-bad">${fault}</p>`}
+      <div class="flex flex-wrap items-center gap-3">
+        <${Button} kind="primary" type="submit" busy=${busy} disabled=${!topic.trim()}>${busy ? BUILD_STARTING : BUILD_START}</${Button}>
+        ${!fault && started && html`<span class="flex items-center gap-2 text-[13px]">
+          <span class="text-muted">${BUILD_STARTED}</span>
+          <a class="text-accent hover:underline" href=${'#/c/' + encodeURIComponent(started)}>${BUILD_OPEN_THREAD}</a>
+        </span>`}
+      </div>
+    </form>
   </section>`;
 }
 

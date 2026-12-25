@@ -21,6 +21,23 @@ func ParseAutomationThread(v string) (AutomationThread, bool) {
 	return "", false
 }
 
+// AutomationCheckStatus is where an automation's pre-run check stood after
+// its last look.
+type AutomationCheckStatus string
+
+const (
+	// AutomationCheckNew never looked.
+	AutomationCheckNew AutomationCheckStatus = "new"
+	// AutomationCheckIdle looked and found nothing to do.
+	AutomationCheckIdle AutomationCheckStatus = "idle"
+	// AutomationCheckStarted looked and its firing started a run.
+	AutomationCheckStarted AutomationCheckStatus = "started"
+	// AutomationCheckBroken could not look; its reason is in the detail.
+	AutomationCheckBroken AutomationCheckStatus = "broken"
+)
+
+func (s AutomationCheckStatus) String() string { return string(s) }
+
 // RunStatus is where one automation run stands.
 type RunStatus string
 

@@ -21,6 +21,8 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	repoautomation "github.com/jahrulnr/nusashell/infrastructure/repository/automation"
+	repoproject "github.com/jahrulnr/nusashell/infrastructure/repository/project"
+	repoprovider "github.com/jahrulnr/nusashell/infrastructure/repository/provider"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
 	"github.com/jahrulnr/nusashell/migration"
 )
@@ -185,6 +187,11 @@ func (f *fakeAlerts) AutomationRan(_ string, s enum.RunStatus, _ string) {
 
 func setup(t *testing.T) (*App, *fakeRunner, *fakeRooms, *fakeChats, *time.Time) {
 	t.Helper()
+	return setupWithChecks(t, Checks{})
+}
+
+func setupWithChecks(t *testing.T, checks Checks) (*App, *fakeRunner, *fakeRooms, *fakeChats, *time.Time) {
+	t.Helper()
 	db, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "app.db"), migration.Files)
 	if err != nil {
 		t.Fatal(err)
@@ -193,7 +200,7 @@ func setup(t *testing.T) (*App, *fakeRunner, *fakeRooms, *fakeChats, *time.Time)
 	runner := &fakeRunner{}
 	rooms := &fakeRooms{known: map[string]bool{}, fusionOf: map[string]string{}, titles: map[string]string{}}
 	chats := &fakeChats{}
-	app := New(repoautomation.New(db), nil, nil, &fakeSecrets{values: map[string]string{}}, runner, rooms, chats, &fakeAlerts{}, "UTC", nil)
+	app := New(repoautomation.New(db), nil, nil, nil, &fakeSecrets{values: map[string]string{}}, runner, rooms, chats, &fakeAlerts{}, checks, "UTC", nil)
 	now := time.Date(2026, 11, 22, 8, 0, 0, 0, time.UTC)
 	app.now = func() time.Time { return now }
 	return app, runner, rooms, chats, &now
@@ -903,6 +910,248 @@ func TestQuietRunMarkersAndFailureAlert(t *testing.T) {
 	}
 }
 
+// fusionMap is a FusionReader over stored aggregates, for tests that need
+// a fusion's real sides.
+type fusionMap map[string]*aggregate.Fusion
+
+func (f fusionMap) Get(_ context.Context, id string) (*aggregate.Fusion, error) {
+	fu, ok := f[id]
+	if !ok {
+		return nil, apperror.NewNotFoundError("fusion "+id, nil)
+	}
+	return fu, nil
+}
+
+// setupProjects is setup with real project and provider stores, for the
+// local-models-only chain rule. The providers are a loopback Ollama-style
+// endpoint with a plain local model — a save inside a switched-on project
+// passes the static rule — and a cloud endpoint that does not.
+func setupProjects(t *testing.T) (*App, drepo.Project, *fakeRunner, fusionMap, *time.Time) {
+	t.Helper()
+	db, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "app.db"), migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	projects := repoproject.New(db)
+	secrets := &fakeSecrets{values: map[string]string{}}
+	providers := repoprovider.NewProviderRepository(t.TempDir(), secrets)
+	for _, spec := range []struct{ id, endpoint string }{
+		{"local", "http://localhost:11434"},
+		{"cloud", "https://openrouter.ai/api"},
+	} {
+		prov, err := aggregate.NewProvider(spec.id, spec.id, spec.endpoint, enum.StyleCompletion)
+		if err != nil {
+			t.Fatal(err)
+		}
+		model, err := entity.NewModel("qwen3:8b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		prov.SetModels([]entity.Model{model, mustModel(t, "qwen3:8b-cloud")})
+		if err := providers.Save(context.Background(), &prov); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fusions := fusionMap{}
+	runner := &fakeRunner{}
+	rooms := &fakeRooms{known: map[string]bool{}, fusionOf: map[string]string{}, titles: map[string]string{}}
+	app := New(repoautomation.New(db), projects, providers, fusions, secrets, runner, rooms, &fakeChats{}, &fakeAlerts{}, Checks{}, "UTC", nil)
+	now := time.Date(2026, 11, 22, 8, 0, 0, 0, time.UTC)
+	app.now = func() time.Time { return now }
+	return app, projects, runner, fusions, &now
+}
+
+func mustModel(t *testing.T, id string) entity.Model {
+	t.Helper()
+	m, err := entity.NewModel(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func localProject(t *testing.T, projects drepo.Project, id string, on bool) {
+	t.Helper()
+	p, err := aggregate.NewProject(id, "Project "+id, []string{"/tmp/" + id}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.SetLocalModelsOnly(on)
+	if err := projects.Create(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// modelInput is cronInput bound to the setup's local provider and model:
+// an automation inside a local-models-only project cannot name an agent.
+func modelInput(name, prompt, projectID string) Input {
+	in := cronInput(name, prompt)
+	in.AgentID = ""
+	in.ProviderID = "local"
+	in.ModelID = "qwen3:8b"
+	in.ProjectID = projectID
+	return in
+}
+
+func setNextModel(t *testing.T, app *App, v View, next, projectID string) View {
+	t.Helper()
+	in := modelInput(v.Name, v.Prompt, projectID)
+	in.Next = next
+	got, err := app.Update(context.Background(), v.ID, in, v.UpdatedAt)
+	if err != nil {
+		t.Fatalf("set next of %q: %v", v.Name, err)
+	}
+	return got
+}
+
+func TestChainRefusedOutOfLocalModelsOnlyProject(t *testing.T) {
+	app, projects, runner, _, now := setupProjects(t)
+	ctx := context.Background()
+	localProject(t, projects, "pa", true)
+	localProject(t, projects, "pb", false)
+	outside := mustCreate(t, app, modelInput("Outside", "outside prompt", "pb"))
+	inside := mustCreate(t, app, modelInput("Inside", "inside prompt", "pa"))
+	setNextModel(t, app, inside, outside.ID, "pa")
+	runner.replies = [][]string{{"the inside reply"}, {"ack"}}
+	*now = now.Add(time.Minute)
+	if _, err := app.RunNow(ctx, inside.ID); err != nil {
+		t.Fatal(err)
+	}
+	app.wg.Wait()
+	calls := runner.snapshot()
+	if len(calls) != 1 {
+		t.Fatalf("the chain must not start an outside run: %d calls", len(calls))
+	}
+	runs, err := app.Runs(ctx, inside.ID)
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("inside runs = %+v, %v", runs, err)
+	}
+	if !strings.Contains(runs[0].Note, "local models only") {
+		t.Fatalf("the run must show why the chain did not start: %q", runs[0].Note)
+	}
+	oruns, err := app.Runs(ctx, outside.ID)
+	if err != nil || len(oruns) != 0 {
+		t.Fatalf("outside runs = %+v, %v", oruns, err)
+	}
+}
+
+func TestChainAllowedBetweenLocalModelsOnlyProjects(t *testing.T) {
+	app, projects, runner, _, now := setupProjects(t)
+	ctx := context.Background()
+	localProject(t, projects, "pa", true)
+	localProject(t, projects, "pb", true)
+	a := mustCreate(t, app, modelInput("A", "a prompt", "pa"))
+	b := mustCreate(t, app, modelInput("B", "b prompt", "pb"))
+	setNextModel(t, app, a, b.ID, "pa")
+	runner.replies = [][]string{{"reply a"}, {"reply b"}}
+	*now = now.Add(time.Minute)
+	if _, err := app.RunNow(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	app.wg.Wait()
+	if calls := runner.snapshot(); len(calls) != 2 {
+		t.Fatalf("a switched-on chain to another switched-on project must run: %d calls", len(calls))
+	}
+}
+
+func TestChainStopsWhenTheProjectCannotBeRead(t *testing.T) {
+	app, projects, runner, _, now := setupProjects(t)
+	ctx := context.Background()
+	localProject(t, projects, "pa", true)
+	a := mustCreate(t, app, modelInput("A", "a prompt", "pa"))
+	b := mustCreate(t, app, modelInput("B", "b prompt", ""))
+	setNextModel(t, app, a, b.ID, "pa")
+	// The project vanishes after the save: the chain rule cannot prove
+	// either side, so it must not guess "outside the rule".
+	if err := projects.Delete(ctx, "pa"); err != nil {
+		t.Fatal(err)
+	}
+	runner.replies = [][]string{{"reply a"}, {"reply b"}}
+	*now = now.Add(time.Minute)
+	if _, err := app.RunNow(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	app.wg.Wait()
+	if calls := runner.snapshot(); len(calls) != 1 {
+		t.Fatalf("an unreadable project must stop the chain: %d calls", len(calls))
+	}
+	runs, err := app.Runs(ctx, a.ID)
+	if err != nil || len(runs) != 1 || !strings.Contains(runs[0].Note, "could not be read") {
+		t.Fatalf("the run must show why the chain did not start: %+v, %v", runs, err)
+	}
+}
+
+func TestSaveRefusesAgentRuntimeInLocalModelsOnlyProject(t *testing.T) {
+	app, projects, _, fusions, _ := setupProjects(t)
+	ctx := context.Background()
+	localProject(t, projects, "pa", true)
+
+	// An agent automation: the refusal must not dereference a nil provider.
+	in := cronInput("Agent", "agent prompt")
+	in.ProjectID = "pa"
+	if _, err := app.Create(ctx, in); err == nil || !strings.Contains(err.Error(), "agents are not available") {
+		t.Fatalf("agent automation in a switched-on project must refuse with the gate text, got %v", err)
+	}
+
+	// A fusion whose lead is an agent: same refusal, same nil provider.
+	agentBinding, err := valueobject.NewAgentBinding("fake-agent", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentSide, err := valueobject.NewFusionSide(agentBinding, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	harnessBinding, err := valueobject.NewHarnessBinding("local", "qwen3:8b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	harnessSide, err := valueobject.NewFusionSide(harnessBinding, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fu, err := aggregate.NewFusion("fu1", "Fusion", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fu.SetPair(agentSide, harnessSide); err != nil {
+		t.Fatal(err)
+	}
+	fusions["fu1"] = fu
+	in = modelInput("Fusion", "fusion prompt", "pa")
+	in.ProviderID, in.ModelID, in.FusionID = "", "", "fu1"
+	if _, err := app.Create(ctx, in); err == nil || !strings.Contains(err.Error(), "agents are not available") {
+		t.Fatalf("fusion with an agent side in a switched-on project must refuse with the gate text, got %v", err)
+	}
+}
+
+func TestSaveRefusesCloudRuntimeInLocalModelsOnlyProject(t *testing.T) {
+	app, projects, _, _, _ := setupProjects(t)
+	ctx := context.Background()
+	localProject(t, projects, "pa", true)
+
+	// A cloud provider's model.
+	in := modelInput("Cloud", "cloud prompt", "pa")
+	in.ProviderID, in.ModelID = "cloud", "qwen3:8b"
+	if _, err := app.Create(ctx, in); err == nil || !strings.Contains(err.Error(), "runs outside this machine") {
+		t.Fatalf("cloud provider in a switched-on project must refuse, got %v", err)
+	}
+
+	// A local endpoint serving a cloud-tagged model.
+	in = modelInput("Tagged", "tagged prompt", "pa")
+	in.ModelID = "qwen3:8b-cloud"
+	if _, err := app.Create(ctx, in); err == nil || !strings.Contains(err.Error(), "runs outside this machine") {
+		t.Fatalf("a cloud-tagged model in a switched-on project must refuse, got %v", err)
+	}
+
+	// The plain local pair saves.
+	in = modelInput("Local", "local prompt", "pa")
+	if _, err := app.Create(ctx, in); err != nil {
+		t.Fatalf("the local pair must save: %v", err)
+	}
+}
+
 func TestChainCycleAndDepthRejected(t *testing.T) {
 	app, _, _, _, _ := setup(t)
 	ctx := context.Background()
@@ -1077,5 +1326,574 @@ func TestFusionAutomationMissingFailsBeforeDispatch(t *testing.T) {
 	}
 	if len(runner.snapshot()) != 0 {
 		t.Fatal("a missing fusion must fail before any turn is dispatched")
+	}
+}
+
+// --- pre-run checks (#393) ---
+
+type probeCall struct {
+	check  enum.WatchCheck
+	target string
+}
+
+type fakeProbe struct {
+	mu      sync.Mutex
+	calls   []probeCall
+	result  valueobject.WatchResult
+	block   chan struct{}
+	started chan struct{}
+}
+
+func (p *fakeProbe) Probe(ctx context.Context, check enum.WatchCheck, target string) valueobject.WatchResult {
+	p.mu.Lock()
+	p.calls = append(p.calls, probeCall{check, target})
+	block, started, res := p.block, p.started, p.result
+	p.mu.Unlock()
+	if block != nil {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		select {
+		case <-block:
+			return res
+		case <-ctx.Done():
+			return valueobject.WatchResult{Err: "the probe was stopped"}
+		}
+	}
+	return res
+}
+
+func (p *fakeProbe) count() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.calls)
+}
+
+func (p *fakeProbe) setResult(r valueobject.WatchResult) {
+	p.mu.Lock()
+	p.result = r
+	p.mu.Unlock()
+}
+
+func (p *fakeProbe) setBlock(b chan struct{}) {
+	p.mu.Lock()
+	p.block = b
+	p.mu.Unlock()
+}
+
+type fakeBroke struct {
+	mu    sync.Mutex
+	calls [][2]string
+}
+
+func (f *fakeBroke) record(name, detail string) {
+	f.mu.Lock()
+	f.calls = append(f.calls, [2]string{name, detail})
+	f.mu.Unlock()
+}
+
+func (f *fakeBroke) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.calls)
+}
+
+func checkInput(name, prompt string) Input {
+	in := cronInput(name, prompt)
+	in.Cron = "* * * * *"
+	in.Check = &Check{Kind: "url", Target: "https://example.com/feed", When: "change"}
+	return in
+}
+
+func waitRunnerCalls(t *testing.T, r *fakeRunner, n int) []call {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if c := r.snapshot(); len(c) >= n {
+			return c
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return r.snapshot()
+}
+
+func checkStateOf(t *testing.T, app *App, ctx context.Context, id string) string {
+	t.Helper()
+	v, err := app.Get(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.CheckState == nil {
+		return ""
+	}
+	return v.CheckState.Status
+}
+
+func TestCheckRunsOnlyWhenTheAnswerChanges(t *testing.T) {
+	probe := &fakeProbe{result: valueobject.WatchResult{Passed: true, Output: "feed-v1"}}
+	broke := &fakeBroke{}
+	app, runner, _, _, now := setupWithChecks(t, Checks{Probe: probe, Broke: broke.record})
+	ctx := context.Background()
+	v := mustCreate(t, app, checkInput("Feed", "Summarize the feed"))
+
+	// First look: no baseline, so the run starts and its output is fenced.
+	*now = time.Date(2026, 11, 22, 8, 1, 5, 0, time.UTC)
+	app.Tick(ctx)
+	app.wg.Wait()
+	calls := runner.snapshot()
+	if len(calls) != 1 {
+		t.Fatalf("calls = %+v", calls)
+	}
+	p := calls[0].prompt
+	if !strings.Contains(p, "feed-v1") || !strings.Contains(p, "```") {
+		t.Fatalf("the check output must join the run message fenced:\n%s", p)
+	}
+	if strings.Contains(p, "example.com") {
+		t.Fatalf("the check target must not reach the model:\n%s", p)
+	}
+	if got := checkStateOf(t, app, ctx, v.ID); got != "started" {
+		t.Fatalf("state = %q", got)
+	}
+	if c := probe.calls[0]; c.check != enum.WatchURL || c.target != "https://example.com/feed" {
+		t.Fatalf("probe = %+v", c)
+	}
+
+	// Same answer after the completed run: nothing starts, the firing
+	// passes, and the next one advances.
+	*now = time.Date(2026, 11, 22, 8, 2, 5, 0, time.UTC)
+	app.Tick(ctx)
+	app.wg.Wait()
+	if calls = runner.snapshot(); len(calls) != 1 {
+		t.Fatalf("an unchanged answer started a run: %+v", calls)
+	}
+	runs, err := app.Runs(ctx, v.ID)
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("runs = %+v, %v", runs, err)
+	}
+	if got := checkStateOf(t, app, ctx, v.ID); got != "idle" {
+		t.Fatalf("state = %q", got)
+	}
+	got, _ := app.Get(ctx, v.ID)
+	if got.NextRunAt == nil || !got.NextRunAt.Equal(time.Date(2026, 11, 22, 8, 3, 0, 0, time.UTC)) {
+		t.Fatalf("the skipped firing must advance the schedule: %v", got.NextRunAt)
+	}
+
+	// A different answer starts the next run.
+	probe.setResult(valueobject.WatchResult{Passed: true, Output: "feed-v2"})
+	*now = time.Date(2026, 11, 22, 8, 3, 5, 0, time.UTC)
+	app.Tick(ctx)
+	app.wg.Wait()
+	calls = runner.snapshot()
+	if len(calls) != 2 || !strings.Contains(calls[1].prompt, "feed-v2") {
+		t.Fatalf("calls = %+v", calls)
+	}
+}
+
+func TestCheckFailedRunLeavesTheChangePending(t *testing.T) {
+	probe := &fakeProbe{result: valueobject.WatchResult{Passed: true, Output: "feed-v1"}}
+	app, runner, _, _, now := setupWithChecks(t, Checks{Probe: probe})
+	ctx := context.Background()
+	v := mustCreate(t, app, checkInput("Feed", "Summarize"))
+	runner.err = apperror.New(502, "upstream is down", nil)
+
+	*now = time.Date(2026, 11, 22, 8, 1, 5, 0, time.UTC)
+	app.Tick(ctx)
+	app.wg.Wait()
+	if calls := runner.snapshot(); len(calls) != 1 {
+		t.Fatalf("calls = %+v", calls)
+	}
+	runs, _ := app.Runs(ctx, v.ID)
+	if len(runs) != 1 || runs[0].Status != "failed" {
+		t.Fatalf("runs = %+v", runs)
+	}
+
+	// The same answer starts again: a failed run never became the baseline.
+	*now = time.Date(2026, 11, 22, 8, 2, 5, 0, time.UTC)
+	app.Tick(ctx)
+	app.wg.Wait()
+	if calls := runner.snapshot(); len(calls) != 2 {
+		t.Fatalf("a failed run must leave the change pending: %+v", calls)
+	}
+}
+
+func TestCheckBrokenAlertsOnceAndAgainAfterRecovery(t *testing.T) {
+	probe := &fakeProbe{result: valueobject.WatchResult{Err: "dns lookup failed"}}
+	broke := &fakeBroke{}
+	app, runner, _, _, now := setupWithChecks(t, Checks{Probe: probe, Broke: broke.record})
+	ctx := context.Background()
+	v := mustCreate(t, app, checkInput("Feed", "Summarize"))
+
+	for i, minute := range []int{1, 2, 3} {
+		*now = time.Date(2026, 11, 22, 8, minute, 5, 0, time.UTC)
+		app.Tick(ctx)
+		app.wg.Wait()
+		_ = i
+	}
+	if calls := runner.snapshot(); len(calls) != 0 {
+		t.Fatalf("a broken check started runs: %+v", calls)
+	}
+	if got := checkStateOf(t, app, ctx, v.ID); got != "broken" {
+		t.Fatalf("state = %q", got)
+	}
+	if broke.count() != 1 || broke.calls[0][0] != "Feed" {
+		t.Fatalf("broke = %+v", broke.calls)
+	}
+	runs, _ := app.Runs(ctx, v.ID)
+	if len(runs) != 0 {
+		t.Fatalf("broken firings wrote run rows: %+v", runs)
+	}
+
+	// It works in between, then breaks again: one more alert.
+	probe.setResult(valueobject.WatchResult{Passed: true, Output: "feed-v1"})
+	*now = time.Date(2026, 11, 22, 8, 4, 5, 0, time.UTC)
+	app.Tick(ctx)
+	app.wg.Wait()
+	if calls := runner.snapshot(); len(calls) != 1 {
+		t.Fatalf("recovery did not start the pending run: %+v", calls)
+	}
+	probe.setResult(valueobject.WatchResult{Err: "dns lookup failed"})
+	*now = time.Date(2026, 11, 22, 8, 5, 5, 0, time.UTC)
+	app.Tick(ctx)
+	app.wg.Wait()
+	if broke.count() != 2 {
+		t.Fatalf("broke after recovery = %d, want 2", broke.count())
+	}
+}
+
+func TestCheckProbeNeverRunsForRunNowOrChain(t *testing.T) {
+	probe := &fakeProbe{result: valueobject.WatchResult{Passed: true, Output: "x"}}
+	app, runner, _, _, _ := setupWithChecks(t, Checks{Probe: probe})
+	ctx := context.Background()
+	checked := mustCreate(t, app, checkInput("Checked", "Look"))
+	parent := mustCreate(t, app, Input{Name: "Parent", Prompt: "Go", AgentID: "fake", Schedule: "cron",
+		Cron: "0 9 * * *", Thread: "new", Enabled: new(true), Next: checked.ID})
+
+	if _, err := app.RunNow(ctx, checked.ID); err != nil {
+		t.Fatal(err)
+	}
+	app.wg.Wait()
+	if _, err := app.RunNow(ctx, parent.ID); err != nil {
+		t.Fatal(err)
+	}
+	app.wg.Wait()
+	if probe.count() != 0 {
+		t.Fatalf("Run now and a chained start probed %d times", probe.count())
+	}
+	calls := runner.snapshot()
+	if len(calls) != 3 {
+		t.Fatalf("calls = %+v", calls)
+	}
+	// The chained run carried the parent's reply, not a check result.
+	if !strings.Contains(calls[2].prompt, "The final reply of automation") {
+		t.Fatalf("chained content = %q", calls[2].prompt)
+	}
+}
+
+func TestCheckBlockingProbeDoesNotDelayAnotherAutomation(t *testing.T) {
+	probe := &fakeProbe{
+		result:  valueobject.WatchResult{Passed: true, Output: "v1"},
+		block:   make(chan struct{}),
+		started: make(chan struct{}, 1),
+	}
+	app, runner, _, _, now := setupWithChecks(t, Checks{Probe: probe})
+	ctx := context.Background()
+	mustCreate(t, app, checkInput("Slow", "Look"))
+	mustCreate(t, app, cronInput("Plain", "Run"))
+	*now = time.Date(2026, 11, 22, 9, 0, 5, 0, time.UTC)
+	app.Tick(ctx)
+	select {
+	case <-probe.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the probe never ran")
+	}
+	// The unchecked automation's run started while the probe is still blocked.
+	calls := waitRunnerCalls(t, runner, 1)
+	if len(calls) != 1 || calls[0].prompt != "Run" {
+		t.Fatalf("calls = %+v", calls)
+	}
+	close(probe.block)
+	probe.setBlock(nil)
+	app.wg.Wait()
+}
+
+func TestCheckSecondTickDoesNotStartASecondProbe(t *testing.T) {
+	probe := &fakeProbe{
+		result:  valueobject.WatchResult{Passed: true, Output: "v1"},
+		block:   make(chan struct{}),
+		started: make(chan struct{}, 1),
+	}
+	app, _, _, _, now := setupWithChecks(t, Checks{Probe: probe})
+	ctx := context.Background()
+	mustCreate(t, app, checkInput("Feed", "Look"))
+	*now = time.Date(2026, 11, 22, 8, 1, 5, 0, time.UTC)
+	app.Tick(ctx)
+	<-probe.started
+	app.Tick(ctx)
+	time.Sleep(50 * time.Millisecond)
+	if probe.count() != 1 {
+		t.Fatalf("probes = %d, want 1", probe.count())
+	}
+	close(probe.block)
+	probe.setBlock(nil)
+	app.wg.Wait()
+}
+
+func TestCheckOwnerEditDuringProbeDiscardsTheResult(t *testing.T) {
+	probe := &fakeProbe{
+		result:  valueobject.WatchResult{Passed: true, Output: "v1"},
+		block:   make(chan struct{}),
+		started: make(chan struct{}, 1),
+	}
+	app, runner, _, _, now := setupWithChecks(t, Checks{Probe: probe})
+	ctx := context.Background()
+	in := checkInput("Feed", "Summarize")
+	v := mustCreate(t, app, in)
+	*now = time.Date(2026, 11, 22, 8, 1, 5, 0, time.UTC)
+	app.Tick(ctx)
+	<-probe.started
+
+	edit := in
+	edit.Name = "Renamed"
+	if _, err := app.Update(ctx, v.ID, edit, v.UpdatedAt); err != nil {
+		t.Fatal(err)
+	}
+	close(probe.block)
+	probe.setBlock(nil)
+	app.wg.Wait()
+
+	if calls := runner.snapshot(); len(calls) != 0 {
+		t.Fatalf("the stale look started a run: %+v", calls)
+	}
+	if got := checkStateOf(t, app, ctx, v.ID); got != "new" {
+		t.Fatalf("state = %q, want new — the look belonged to the old version", got)
+	}
+	got, _ := app.Get(ctx, v.ID)
+	if got.NextRunAt == nil || !got.NextRunAt.Equal(time.Date(2026, 11, 22, 8, 1, 0, 0, time.UTC)) {
+		t.Fatalf("the firing must stay due: %v", got.NextRunAt)
+	}
+}
+
+func TestCheckStopDuringProbeLeavesTheFiringDue(t *testing.T) {
+	probe := &fakeProbe{
+		result:  valueobject.WatchResult{Passed: true, Output: "v1"},
+		block:   make(chan struct{}),
+		started: make(chan struct{}, 1),
+	}
+	app, runner, _, _, now := setupWithChecks(t, Checks{Probe: probe})
+	ctx := context.Background()
+	v := mustCreate(t, app, checkInput("Feed", "Summarize"))
+	*now = time.Date(2026, 11, 22, 8, 1, 5, 0, time.UTC)
+	app.Start(ctx)
+	select {
+	case <-probe.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the probe never ran")
+	}
+	app.Stop()
+	if calls := runner.snapshot(); len(calls) != 0 {
+		t.Fatalf("a stopped check started a run: %+v", calls)
+	}
+	got, err := app.Get(ctx, v.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.NextRunAt == nil || !got.NextRunAt.Equal(time.Date(2026, 11, 22, 8, 1, 0, 0, time.UTC)) {
+		t.Fatalf("the firing must stay due: %v", got.NextRunAt)
+	}
+}
+
+func TestCheckOutputContainingBackticksGetsALongerFence(t *testing.T) {
+	output := "before\n```\ncode\n```\nafter"
+	probe := &fakeProbe{result: valueobject.WatchResult{Passed: true, Output: output}}
+	app, runner, _, _, now := setupWithChecks(t, Checks{Probe: probe})
+	ctx := context.Background()
+	mustCreate(t, app, checkInput("Feed", "Summarize"))
+	*now = time.Date(2026, 11, 22, 8, 1, 5, 0, time.UTC)
+	app.Tick(ctx)
+	app.wg.Wait()
+	calls := runner.snapshot()
+	if len(calls) != 1 {
+		t.Fatalf("calls = %+v", calls)
+	}
+	want := "\n````\n" + output + "\n````"
+	if !strings.Contains(calls[0].prompt, want) {
+		t.Fatalf("the fence must outgrow the backticks inside the output:\n%s", calls[0].prompt)
+	}
+}
+
+// sandboxedInput is modelInput with the sandbox switch on: the shape a
+// sandboxed automation's save takes — harness runtime, a project, the
+// flag.
+func sandboxedInput(name, prompt, projectID string) Input {
+	in := modelInput(name, prompt, projectID)
+	in.Sandboxed = true
+	return in
+}
+
+// A sandboxed save passes the aggregate's runtime/project validation and
+// then the host gate: the gate's refusal reaches the caller unchanged —
+// a 409 sandbox_unavailable, never a silent unconfined save.
+func TestSandboxedSaveGate(t *testing.T) {
+	app, projects, _, _, _ := setupProjects(t)
+	localProject(t, projects, "p_box", false)
+
+	gateErr := apperror.NewCoded(409, "sandbox_unavailable", "this host cannot confine exec", nil)
+	var gated []string
+	app.UseSandboxGate(func(_ context.Context, projectID string) error {
+		gated = append(gated, projectID)
+		return gateErr
+	})
+	app.UseSandboxProbe(func() (bool, string) { return false, "this host cannot confine exec" })
+
+	// The gate refuses: nothing is stored.
+	if _, err := app.Create(context.Background(), sandboxedInput("Boxed", "tidy", "p_box")); !errors.Is(err, gateErr) {
+		t.Fatalf("sandboxed create err = %v, want the gate's refusal", err)
+	}
+	if len(gated) != 1 || gated[0] != "p_box" {
+		t.Fatalf("gate saw %v, want [p_box]", gated)
+	}
+
+	// Without the project the aggregate refuses before the gate runs.
+	in := sandboxedInput("NoProject", "tidy", "")
+	in.ProviderID, in.ModelID = "local", "qwen3:8b"
+	if _, err := app.Create(context.Background(), in); err == nil || apperror.As(err).StatusCode() != 400 {
+		t.Fatalf("sandboxed without project = %v, want 400", err)
+	}
+
+	// An agent runtime refuses the same way — the sandbox is a harness
+	// surface.
+	in = cronInput("AgentBoxed", "tidy")
+	in.ProjectID = "p_box"
+	in.Sandboxed = true
+	if _, err := app.Create(context.Background(), in); err == nil || apperrowCheck(err) != 400 {
+		t.Fatalf("sandboxed agent = %v, want 400", err)
+	}
+
+	// Gate open: the save lands sandboxed.
+	app.UseSandboxGate(func(context.Context, string) error { return nil })
+	v, err := app.Create(context.Background(), sandboxedInput("Boxed", "tidy", "p_box"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !v.Sandboxed || v.ProjectID != "p_box" {
+		t.Fatalf("view = %+v", v)
+	}
+
+	// The probe feeds SandboxProbe for the list's sandbox field.
+	if ok, reason := app.SandboxProbe(); ok || reason != "this host cannot confine exec" {
+		t.Fatalf("probe = %v, %q", ok, reason)
+	}
+}
+
+func apperrowCheck(err error) int { return apperror.As(err).StatusCode() }
+
+// A sandboxed run re-checks the gate live: a host that was able at save
+// time but cannot now fails the run before any room or model work, and a
+// passing run carries Sandboxed and the project into SendOptions.
+func TestSandboxedRunGateAndOptions(t *testing.T) {
+	app, projects, runner, _, _ := setupProjects(t)
+	localProject(t, projects, "p_box", false)
+
+	fail := false
+	app.UseSandboxGate(func(context.Context, string) error {
+		if fail {
+			return apperror.NewCoded(409, "sandbox_unavailable", "exec lost confinement", nil)
+		}
+		return nil
+	})
+
+	v := mustCreate(t, app, sandboxedInput("Boxed", "tidy the project", "p_box"))
+	fail = true
+	if _, err := app.RunNow(context.Background(), v.ID); err != nil {
+		t.Fatal(err)
+	}
+	app.wg.Wait()
+	if calls := runner.snapshot(); len(calls) != 0 {
+		t.Fatalf("a refused run still reached the runner: %+v", calls)
+	}
+	runs, err := app.Runs(context.Background(), v.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 || runs[0].Status != string(enum.RunFailed) || !strings.Contains(runs[0].Note, "exec lost confinement") {
+		t.Fatalf("runs = %+v, want one failed run naming the gate", runs)
+	}
+
+	// Gate open again: the run reaches the runner with the sandbox mark
+	// and the project on the send options.
+	fail = false
+	if _, err := app.RunNow(context.Background(), v.ID); err != nil {
+		t.Fatal(err)
+	}
+	app.wg.Wait()
+	calls := runner.snapshot()
+	if len(calls) != 1 {
+		t.Fatalf("calls = %+v", calls)
+	}
+	if !calls[0].opts.Sandboxed {
+		t.Fatal("SendOptions.Sandboxed = false, want the mark carried")
+	}
+	if calls[0].opts.Project != "p_box" {
+		t.Fatalf("SendOptions.Project = %q", calls[0].opts.Project)
+	}
+	if calls[0].opts.Agent != "" || calls[0].opts.Fusion != "" {
+		t.Fatalf("sandboxed run bound agent/fusion: %+v", calls[0].opts)
+	}
+}
+
+// Flipping the sandbox switch in either direction clears the kept thread:
+// the next run opens a fresh room, so a thread that ran unconfined never
+// continues under the mark and vice versa.
+func TestSandboxedFlipClearsThread(t *testing.T) {
+	app, projects, runner, _, _ := setupProjects(t)
+	localProject(t, projects, "p_box", false)
+	app.UseSandboxGate(func(context.Context, string) error { return nil })
+
+	in := modelInput("Flipper", "tidy", "p_box")
+	in.Schedule = "webhook"
+	in.Thread = "same"
+	v, err := app.Create(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.RunNow(context.Background(), v.ID); err != nil {
+		t.Fatal(err)
+	}
+	app.wg.Wait()
+	calls := runner.snapshot()
+	if len(calls) != 1 {
+		t.Fatalf("calls = %+v", calls)
+	}
+	first := calls[0].convID
+
+	// Flip the sandbox on: the kept thread drops.
+	in.Sandboxed = true
+	v, err = app.Update(context.Background(), v.ID, in, v.UpdatedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.ConversationID != "" {
+		t.Fatalf("sandboxed view kept conversation %q", v.ConversationID)
+	}
+	if _, err := app.RunNow(context.Background(), v.ID); err != nil {
+		t.Fatal(err)
+	}
+	app.wg.Wait()
+	calls = runner.snapshot()
+	if len(calls) != 2 || calls[1].convID == first || !calls[1].opts.Sandboxed {
+		t.Fatalf("second run = %+v, want a fresh sandboxed room", calls)
+	}
+
+	// Flip it back off with an agent rebind in the same edit — one PUT's
+	// business, refused by neither half.
+	in.Sandboxed = false
+	in.AgentID, in.ProviderID, in.ModelID = "claude", "", ""
+	v, err = app.Update(context.Background(), v.ID, in, v.UpdatedAt)
+	if err != nil {
+		t.Fatalf("un-sandbox + agent rebind = %v", err)
+	}
+	if v.Sandboxed || v.AgentID != "claude" {
+		t.Fatalf("view after rebind = %+v", v)
 	}
 }

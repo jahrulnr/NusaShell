@@ -34,6 +34,10 @@ func (r *ConversationRepository) Clear(ctx context.Context, conv *aggregate.Conv
 	}
 	defer unlock()
 
+	// A cleared room never carries the old journal forward; even a failed
+	// swap may only cost one later revalidation, never leave a stat cached
+	// for history this operation is trying to retire.
+	delete(r.streamJournalValidated, conv.ID())
 	// Reading the record first both validates the archive it is about to
 	// replace and finishes any earlier swap left behind.
 	meta, err := r.readMeta(conv.ID())

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeSearchText, searchItems } from '../lib/search.js';
+import { normalizeSearchText, searchItems, searchMatches } from '../lib/search.js';
 
 test('S1 normalizeSearchText folds case and separator runs into single spaces', () => {
   assert.equal(normalizeSearchText('Model-Name_v1.2/x:y'), 'model name v1 2 x y');
@@ -60,6 +60,24 @@ test('S6 the normalized text is computed once per item per text function', () =>
   searchItems(items, 'a', { text });
   searchItems(items, 'b', { text });
   assert.equal(calls, 3);
+});
+
+test('searchMatches AND-matches each normalized query token in any order', () => {
+  const yes = [
+    ['DeepSeek V4 Flash', 'deepseek flash'],
+    ['DeepSeek V4 Flash', 'flash deepseek'],
+    ['DeepSeek V4.1 Flash', 'v4.1 flash'],
+    ['TypeSafe: Jev 1.13 typesafe/jev-1.13', 'typesafe/jev-1.13'],
+    ['TypeSafe: Jev 1.13', 'typesafe/jev-1.13'],
+    ['anything', ''],
+    ['anything', '   '],
+  ];
+  for (const [text, q] of yes) assert.equal(searchMatches(text, q), true, `"${q}" should match "${text}"`);
+  const no = [
+    ['DeepSeek V3', 'deepseek flash'],
+    ['TypeSafe: Jev 1.13', 'typesafe/jev-2'],
+  ];
+  for (const [text, q] of no) assert.equal(searchMatches(text, q), false, `"${q}" should not match "${text}"`);
 });
 
 test('S6b a different text function identity gets its own cache', () => {

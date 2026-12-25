@@ -52,11 +52,46 @@ func (a *studioMusicAdapter) Generate(_ context.Context, _ *aggregate.Provider, 
 
 type studioCaps struct{}
 
+// studioCaps answers the options and studio evidence the fixture's models
+// document: the quality option every seeded binding carries, and a studio
+// report covering every parameter and reference the tests send — explicit
+// bound sends are revalidated against it before the adapter runs.
 func (studioCaps) MediaCapabilities(_ context.Context, _ *aggregate.Provider, _ string, _ entity.Model, _ enum.ModelType, _ bool) (valueobject.MediaCapabilities, error) {
-	return valueobject.MediaCapabilities{Aggregated: true, Endpoints: []valueobject.MediaEndpoint{{
-		Slug: "openai", Tag: "openai",
-		Options: []valueobject.MediaOptionDescriptor{{Key: "quality", Kind: valueobject.MediaOptionEnum, Values: []string{"auto", "high", "low"}}},
-	}}}, nil
+	one, four, maxDur := 1.0, 4.0, 600.0
+	return valueobject.MediaCapabilities{
+		Endpoints: []valueobject.MediaEndpoint{{
+			Slug: "openai", Tag: "openai",
+			Options: []valueobject.MediaOptionDescriptor{{Key: "quality", Kind: valueobject.MediaOptionEnum, Values: []string{"auto", "high", "low"}}},
+			Studio: valueobject.StudioCapabilities{
+				Parameters: map[string]valueobject.StudioParameterCapability{
+					"aspectRatio": {Status: valueobject.StudioCapabilitySupported, Descriptor: valueobject.MediaOptionDescriptor{
+						Key: "aspect_ratio", Kind: valueobject.MediaOptionEnum, Values: []string{"16:9", "9:16", "1:1"},
+					}},
+					"size": {Status: valueobject.StudioCapabilitySupported, Descriptor: valueobject.MediaOptionDescriptor{
+						Key: "size", Kind: valueobject.MediaOptionEnum, Values: []string{"1024x1024", "512x512"},
+					}},
+					"resolution": {Status: valueobject.StudioCapabilitySupported, Descriptor: valueobject.MediaOptionDescriptor{
+						Key: "resolution", Kind: valueobject.MediaOptionString,
+					}},
+					"count": {Status: valueobject.StudioCapabilitySupported, Descriptor: valueobject.MediaOptionDescriptor{
+						Key: "n", Kind: valueobject.MediaOptionInteger, Min: &one, Max: &four,
+					}},
+					"duration": {Status: valueobject.StudioCapabilitySupported, Descriptor: valueobject.MediaOptionDescriptor{
+						Key: "duration", Kind: valueobject.MediaOptionInteger, Min: &one, Max: &maxDur,
+					}},
+					"generateAudio": {Status: valueobject.StudioCapabilitySupported, Descriptor: valueobject.MediaOptionDescriptor{
+						Key: "generate_audio", Kind: valueobject.MediaOptionBoolean,
+					}},
+				},
+				References: map[string]valueobject.StudioReferenceCapability{
+					"image":      {Status: valueobject.StudioCapabilitySupported, MaxCount: 16},
+					"firstFrame": {Status: valueobject.StudioCapabilitySupported, MaxCount: 1},
+					"lastFrame":  {Status: valueobject.StudioCapabilitySupported, MaxCount: 1},
+					"audio":      {Status: valueobject.StudioCapabilitySupported, MaxCount: 4},
+				},
+			},
+		}},
+	}, nil
 }
 
 type studioFixture struct {
@@ -122,7 +157,7 @@ func newStudioFixture(t *testing.T) studioFixture {
 	musicAdapter := &studioMusicAdapter{}
 	d.Media = appmedia.New(d.Providers, func() (appmedia.Roles, error) { return appmedia.Roles{}, nil }, appmedia.Adapters{
 		Image: images, Video: videos, Speech: speechAdapter, Music: musicAdapter, Options: studioCaps{},
-	}, testCredentials{}, nil)
+	}, testCredentials{}, nil, nil)
 	root := t.TempDir()
 	d.StudioRoot = func() (string, error) { return root, nil }
 	return studioFixture{deps: d, images: images, videos: videos, speech: speechAdapter, music: musicAdapter, root: root}

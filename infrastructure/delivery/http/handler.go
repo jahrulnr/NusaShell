@@ -17,10 +17,13 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/jahrulnr/nusashell/application/filemanager"
+
 	httpbackup "github.com/jahrulnr/nusashell/infrastructure/delivery/http/backup"
 	httpboard "github.com/jahrulnr/nusashell/infrastructure/delivery/http/board"
 	httpboss "github.com/jahrulnr/nusashell/infrastructure/delivery/http/boss"
 	httpcontact "github.com/jahrulnr/nusashell/infrastructure/delivery/http/contact"
+	httpdesktop "github.com/jahrulnr/nusashell/infrastructure/delivery/http/desktop"
 	httpfusion "github.com/jahrulnr/nusashell/infrastructure/delivery/http/fusion"
 	httppersona "github.com/jahrulnr/nusashell/infrastructure/delivery/http/persona"
 	httpprofile "github.com/jahrulnr/nusashell/infrastructure/delivery/http/profile"
@@ -33,8 +36,10 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/automation"
 	httpbrowser "github.com/jahrulnr/nusashell/infrastructure/delivery/http/browser"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/channel"
+	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/computer"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/control"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/conversation"
+	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/enhance"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/feedback"
 	fsboundary "github.com/jahrulnr/nusashell/infrastructure/delivery/http/fs"
 	httpgit "github.com/jahrulnr/nusashell/infrastructure/delivery/http/git"
@@ -108,6 +113,9 @@ type Deps struct {
 	// Offline serves the offline speech install/status surface; nil
 	// leaves the routes unregistered.
 	Offline httpmedia.OfflineService
+	// Computer serves the computer-use install/status surface; nil
+	// leaves the routes unregistered.
+	Computer computer.Service
 	// Channels serves chat channels; nil leaves the routes unregistered.
 	Channels channel.Service
 	// Automations manages scheduled prompts; nil leaves the routes
@@ -141,6 +149,9 @@ type Deps struct {
 	// unregistered. BrowserWS upgrades the live view.
 	Browser   httpbrowser.Service
 	BrowserWS gin.HandlerFunc
+	// Desktop serves the desktop shell's browser-bridge registration.
+	// It mounts unconditionally — the credential compare is the gate.
+	Desktop httpdesktop.Deps
 	// TerminalWS upgrades the owner's terminal and SignInWS an agent's
 	// interactive sign-in; nil leaves each unregistered. Terminals is
 	// the session list and kill the pane's tab strip reads.
@@ -175,9 +186,15 @@ type Deps struct {
 	AgentSurface conversation.AgentSurface
 	// Commands serves the slash-command catalog and runs one native command.
 	Commands conversation.CommandSurface
+	// Hello asks one connected model or agent for its first words; nil
+	// leaves the route unregistered.
+	Hello conversation.HelloSurface
 	// Updates answers GET /api/update and POST /api/update/check; nil
 	// leaves both routes unregistered.
 	Updates update.Checker
+	// DesktopUpdates answers the /api/update/desktop routes; nil leaves them
+	// unregistered.
+	DesktopUpdates update.Checker
 	// Backup serves the storage archive's preflight, job, download, and
 	// discard; nil registers nothing.
 	Backup httpbackup.Service
@@ -185,12 +202,19 @@ type Deps struct {
 	// nil registers nothing.
 	Restore  httprestore.Service
 	FileTree drepo.FileTree
+	// FileManager serves the Files pane's actions — list, create,
+	// rename, transfer, delete, upload, text; nil leaves them
+	// unregistered while browse and consent still answer.
+	FileManager *filemanager.App
 	// FileConsent serves GET/PUT /api/fs/meaning-consent; nil leaves them
 	// unregistered.
 	FileConsent fsboundary.ConsentService
 
 	// Git is a thread's source control; nil registers nothing.
 	Git httpgit.Deps
+	// Enhance rewrites one of the owner's instruction texts with the
+	// utility model; nil registers nothing.
+	Enhance enhance.Service
 	// Jobs is the server-lifecycle context for accepted background work
 	// (delete, compact) — decoupled from any single request so a client
 	// disconnect can't cancel accepted work; nil means Background.
@@ -256,6 +280,7 @@ func NewHandler(d Deps) *gin.Engine {
 		Views:           d.Views,
 		Agent:           d.AgentSurface,
 		Commands:        d.Commands,
+		Hello:           d.Hello,
 		ActivityClearer: d.Control,
 	})
 	feedback.Register(api, d.Feedback)
@@ -269,6 +294,7 @@ func NewHandler(d Deps) *gin.Engine {
 	httpwebsearch.Register(api, d.WebSearch)
 	httpmedia.Register(api, d.Media)
 	httpmedia.RegisterOffline(api, d.Offline)
+	computer.Register(api, d.Computer)
 	channel.Register(api, d.Channels)
 	automation.Register(api, d.Automations)
 	hook.Register(api, d.Hooks)
@@ -288,11 +314,12 @@ func NewHandler(d Deps) *gin.Engine {
 	provider.Register(api, provider.Deps{Reads: d.Providers, Writes: d.ProviderWrites, SignIn: d.ProviderSignIn, Media: d.MediaOptions, Jobs: d.Jobs})
 	setting.Register(api, setting.Deps{Reads: d.Settings, Writes: d.SettingsWriter})
 	tool.Register(api, tool.Deps{Tools: d.Tools})
-	update.Register(api, update.Deps{Checks: d.Updates})
+	update.Register(api, update.Deps{Checks: d.Updates, Desktop: d.DesktopUpdates})
 	httpbackup.Register(api, httpbackup.Deps{Backup: d.Backup})
 	httprestore.Register(api, httprestore.Deps{Restore: d.Restore})
 	httpmcp.Register(api, d.MCP)
 	httpbrowser.Register(api, d.Browser)
+	httpdesktop.Register(api, d.Desktop)
 	if d.TerminalWS != nil {
 		api.GET("/conversations/:id/terminal", d.TerminalWS)
 		api.GET("/terminal", d.TerminalWS)
@@ -307,9 +334,10 @@ func NewHandler(d Deps) *gin.Engine {
 	httpmcpserver.Register(api, d.MCPServers)
 	httpplugin.Register(api, d.Plugins)
 	if d.FileTree != nil {
-		fsboundary.Register(api, d.FileTree, d.FileConsent)
+		fsboundary.Register(api, d.FileTree, d.FileManager, d.FileConsent)
 	}
 	httpgit.Register(api, d.Git)
+	enhance.Register(api, d.Enhance)
 	if d.WS != nil {
 		api.GET("/ws", d.WS)
 	}

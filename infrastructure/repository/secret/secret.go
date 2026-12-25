@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
+	"github.com/jahrulnr/nusashell/infrastructure/system/livedb"
 
 	_ "modernc.org/sqlite"
 )
@@ -58,6 +59,7 @@ func New(path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
+	livedb.Register(path)
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		return nil, err

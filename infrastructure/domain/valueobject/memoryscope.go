@@ -74,3 +74,26 @@ func MemoryScopes(conversationID, projectID string) []MemoryScope {
 	}
 	return append(out, GlobalMemoryScope())
 }
+
+// EnabledMemoryScopes returns the scopes a thread sees after its project's
+// memory gates close whole scopes. The room scope is not a project gate: it
+// stays visible whenever the thread can hold memory at all. A draft has no
+// room scope, so closing both project gates can validly leave no visible
+// scope at all.
+func EnabledMemoryScopes(conversationID, projectID string, globalEnabled, projectEnabled bool) []MemoryScope {
+	out := make([]MemoryScope, 0, 3)
+	for _, scope := range MemoryScopes(conversationID, projectID) {
+		switch scope.Kind() {
+		case enum.MemoryScopeGlobal:
+			if !globalEnabled {
+				continue
+			}
+		case enum.MemoryScopeProject:
+			if !projectEnabled {
+				continue
+			}
+		}
+		out = append(out, scope)
+	}
+	return out
+}

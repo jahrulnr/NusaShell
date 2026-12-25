@@ -232,8 +232,14 @@ When owner observation is unavailable, routine notifications are still sent but 
 
 ### 6.4 macOS
 
-- Continue the current `osascript display notification` arguments.
-- Ignore Key for replacement and return `OSID=0`, `ReplacementUnsupported`, nil after a successful send.
+- While NusaShell Desktop holds the native browser lease, send through it
+  first: Core calls the bridge tool `native_desktop_notify` with the title
+  and body (cut to 256 and 4096 characters), and Desktop shows an Electron
+  notification that carries the NusaShell name and icon; a click opens the
+  Desktop window. The backend reports itself as `desktop+osascript`.
+- With no live lease, or when the Desktop call fails, continue the current
+  `osascript display notification` arguments.
+- Ignore Key for replacement on both paths and return `OSID=0`, `ReplacementUnsupported`, nil after a successful send.
 - Do not add identifier/TTL behavior or a helper.
 
 Because macOS replacement is unsupported, application-level rollup keys do not stop OS history accumulation there. This platform difference is intentional and must be reported honestly in acceptance evidence.

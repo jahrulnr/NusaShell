@@ -126,6 +126,7 @@ func (c *Client) Do(ctx context.Context, prov *aggregate.Provider, key string, r
 	if err != nil {
 		return Response{}, apperror.New(400, "invalid provider endpoint", err)
 	}
+	req.Header.Set("User-Agent", wire.UserAgent())
 	if r.Family == enum.APIGemini {
 		// x-goog-api-key is canonical on this surface — Bearer often fails.
 		req.Header.Set("x-goog-api-key", key)
@@ -325,6 +326,7 @@ func (c *Client) Download(ctx context.Context, prov *aggregate.Provider, key str
 	if err != nil {
 		return Response{}, apperror.New(502, "provider answered an unusable media URL", err)
 	}
+	req.Header.Set("User-Agent", wire.UserAgent())
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {

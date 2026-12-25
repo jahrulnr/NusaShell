@@ -45,6 +45,7 @@ func Memory(app *appmemory.App) Catalog {
 					"names":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Memory names to read"},
 					"query":        str("What to search for"),
 					"type":         str("Only this type: user, feedback, project, reference"),
+					"scope":        str("Only this scope for names or query: global, project, or thread"),
 					"includeStale": flag("Also search memories marked stale"),
 				})},
 			{Name: "mark", Description: oneLine(`Record what you found when you checked a memory against the present:

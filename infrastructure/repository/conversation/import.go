@@ -42,6 +42,7 @@ func importedMeta(room ImportedRoom) metaRecord {
 		ModelID:        room.ModelID,
 		Environment:    room.Environment,
 		Pinned:         room.Pinned,
+		Sandboxed:      room.Sandboxed,
 		AgentOptions:   room.AgentOptions,
 		Studio:         room.Studio.String(),
 		Usage:          usageRecord{InputTokens: room.Usage.InputTokens, CacheReadTokens: room.Usage.CacheReadTokens, CacheWriteTokens: room.Usage.CacheWriteTokens, OutputTokens: room.Usage.OutputTokens},

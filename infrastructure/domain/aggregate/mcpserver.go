@@ -20,7 +20,7 @@ var ErrMCPServerChanged = errors.New("MCP server was changed elsewhere")
 // ReservedMCPNames are the built-in servers a room can get. fusion is
 // conditional — attached only while a thread leads a fusion — but its name is
 // still reserved because an owner server may never occupy a built-in name.
-var ReservedMCPNames = []string{"conversation", "browser", "memory", "chat", "board", "skill", "fusion"}
+var ReservedMCPNames = []string{"conversation", "browser", "memory", "chat", "board", "skill", "media", "fusion", "computer"}
 
 var (
 	mcpName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
@@ -48,14 +48,35 @@ type MCPServer struct {
 // NewMCPServer builds an enabled server; an empty id mints one. Set the
 // launch with SetStdio or SetRemote before saving.
 func NewMCPServer(id, name string, now time.Time) (*MCPServer, error) {
+	return newMCPServer(id, name, now, true)
+}
+
+// NewContributedMCPServer builds a server a feature contributes to the
+// runtime (the built-in computer server). The reserved-name rule binds
+// owner- and plugin-managed servers only — a contributed server IS the
+// built-in, so it may carry the reserved name; the syntax rule still
+// applies.
+func NewContributedMCPServer(id, name string, now time.Time) (*MCPServer, error) {
+	return newMCPServer(id, name, now, false)
+}
+
+func newMCPServer(id, name string, now time.Time, checkReserved bool) (*MCPServer, error) {
 	vo, err := valueobject.NewID("mcp", id)
 	if err != nil {
 		return nil, err
 	}
 	s := &MCPServer{id: vo.String(), transport: enum.MCPStdio, enabled: true, env: map[string]string{}, headers: map[string]string{}, createdAt: now, updatedAt: now}
-	if err := s.Rename(name); err != nil {
-		return nil, err
+	if checkReserved {
+		if err := s.Rename(name); err != nil {
+			return nil, err
+		}
+		return s, nil
 	}
+	name = strings.TrimSpace(name)
+	if !mcpName.MatchString(name) {
+		return nil, fmt.Errorf("MCP server name %q: use 1-32 lowercase letters, digits, - or _", name)
+	}
+	s.name = name
 	return s, nil
 }
 

@@ -54,6 +54,14 @@ type ContactAccess interface {
 	// default unknown-sender rule when it has none; an existing row keeps
 	// its unknown_sender.
 	SetIntake(ctx context.Context, channel string, intake enum.ChannelIntake) error
+	// Replies answers what a channel's chats get back from a turn (ADR-0015
+	// §9); a channel with no row, or a stored value that no longer parses,
+	// is final.
+	Replies(ctx context.Context, channel string) (enum.ChannelReplies, error)
+	// SetReplies stores a channel's replies mode, creating the row with the
+	// default unknown-sender rule when it has none; an existing row keeps
+	// its other fields.
+	SetReplies(ctx context.Context, channel string, replies enum.ChannelReplies) error
 	// RecordRequest upserts by (channel, externalId, chatId): count+1,
 	// last_at, name refreshed when non-empty; keeps the newest 200 rows overall.
 	RecordRequest(ctx context.Context, r valueobject.ContactRequest) error

@@ -24,6 +24,10 @@ type refuseThenRun struct {
 	models []string
 }
 
+func (r *refuseThenRun) Exclusive(ctx context.Context, _ string, fn func(context.Context) error) error {
+	return fn(ctx)
+}
+
 func (r *refuseThenRun) Prompt(_ context.Context, p dservice.AgentPrompt, _ event.TurnEventHandler, _ dservice.Approver) error {
 	r.models = append(r.models, p.Model)
 	if p.Model == "grok-4.7-high" {

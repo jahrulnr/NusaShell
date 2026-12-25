@@ -9,8 +9,8 @@ import (
 )
 
 // SkillFile is one supporting file of a learned skill: a text file living
-// under the skill's directory beside SKILL.md — references/, templates/, or
-// scripts/. Path is relative to the skill directory and uses slash
+// under the skill's directory beside SKILL.md — references/, templates/,
+// assets/, or scripts/. Path is relative to the skill directory and uses slash
 // separators; Content is the exact text the file carries. Evidence is the
 // citation the change that wrote the file rests on — provenance recorded
 // with the proposal, never part of the file's identity: the manifest digest
@@ -25,8 +25,8 @@ type SkillFile struct {
 // SkillFileEvidence is the citation one supporting file carries: the same
 // kinds a skill-level citation proves — the owner's words, a rewrite, two
 // owner turns, or a call that ran — judged against the same turn facts. A
-// scripts/ file rests on a call that executed; references/ and templates/
-// rest on the owner's own words, never raw tool output.
+// scripts/ file rests on a call that executed; references/, templates/, and
+// assets/ rest on the owner's own words, never raw tool output.
 type SkillFileEvidence struct {
 	Kind  string   `json:"kind"`
 	Quote string   `json:"quote,omitempty"`

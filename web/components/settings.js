@@ -7,12 +7,13 @@ import { api, errorText, setCsrf } from '../lib/api.js';
 import { loadProviders, loadUsage, navigate, deleteAllRooms, loadBoss, bossHeartbeat } from '../lib/chat.js';
 import { useSettingsDoc, getPath } from '../lib/settings.js';
 import { ensureSkillsRoute, skillsRouteState, watchSkillsRoute } from '../lib/skills.js';
-import { API_STYLES, AGGREGATORS, STYLE_SHORT, MODEL_TYPES, UNUSED_MODEL_TYPES, PROMPT_CACHE_TTLS, promptCacheTtlValue, credentialBadge, signInLabel, providersForTab, presetsForTab, presetsWithoutProviders, connectLabel, presetProviderDocument, PROVIDERS_PAGE_INTRO, OAUTH_PROVIDERS_INTRO, OAUTH_PROVIDERS_EMPTY } from '../lib/providers.js';
+import { API_STYLES, AGGREGATORS, STYLE_SHORT, MODEL_TYPES, UNUSED_MODEL_TYPES, PROMPT_CACHE_TTLS, promptCacheTtlValue, REASONING_SUMMARIES, VERBOSITIES, credentialBadge, signInLabel, providersForTab, presetsForTab, presetsWithoutProviders, connectLabel, presetProviderDocument, PROVIDERS_PAGE_INTRO, OAUTH_PROVIDERS_INTRO, OAUTH_PROVIDERS_EMPTY } from '../lib/providers.js';
 import { useProviderSignIn } from '../lib/signin.js';
 import { keySignInLabel, KEY_SIGN_IN_HINT } from '../lib/keysignin.js';
 import { Icon } from './icons.js';
 import { cx, Button, Checkbox, Dialog, Select, TabIntro, Tabs, Toggle, ErrorBlock, Spinner, fmtTokens } from './ui.js';
 import { MenuButton } from './chat.js';
+import { WindowControls } from './window-controls.js';
 import { fmtUsd } from '../lib/telemetry.js';
 import { Agents } from './agents.js';
 import { Channels } from './channels.js';
@@ -23,6 +24,9 @@ import { Memory } from './memory.js';
 import { Skills } from './skills.js';
 import { WebSearch } from './websearch.js';
 import { Plugins } from './plugins.js';
+import { Computer } from './computer.js';
+import { DesktopPet } from './pet.js';
+import { hasDesktopPet } from '../lib/desktopshell.js';
 import { McpServers, BrowserSetup, BrowserLogins } from './mcp.js';
 import { BrowserProfiles } from './browserprofiles.js';
 import { Models } from './models.js';
@@ -34,7 +38,7 @@ import { Markdown } from './transcript.js';
 import { settleInstall } from '../lib/install.js';
 import { modelPresets, presetProvider, presetHref } from '../lib/modelpresets.js';
 import { AUTO_CONTINUE_LIMIT } from '../lib/disclosures.js';
-import { normalizeSearch } from '../lib/models.js';
+import { searchMatches } from '../lib/search.js';
 import { providerDialogKept, keepProviderDialog } from '../lib/provider-dialog-state.js';
 import { WindowedList } from './windowed-list.js';
 
@@ -53,7 +57,8 @@ export const SECTION_GROUPS = [
     { id: 'web', label: 'Web search', icon: 'globe', desc: 'Sources, keys, limits' },
     { id: 'memory', label: 'Memory', icon: 'layers', desc: 'What threads remember' },
     { id: 'skills', label: 'Skills', icon: 'file', desc: 'Who may change each skill' },
-    { id: 'plugins', label: 'Plugins', icon: 'plug', desc: 'Claude Code, Codex, Cursor packages' },
+    { id: 'plugins', label: 'Plugins', icon: 'plug', desc: 'Skills, commands, and tools' },
+    { id: 'computer', label: 'Computer use', icon: 'fit', desc: 'See the screen, click, and type' },
   ] },
   { label: 'Reach', items: [
     { id: 'channels', label: 'Channels', icon: 'message', desc: 'WhatsApp, Telegram' },
@@ -64,6 +69,7 @@ export const SECTION_GROUPS = [
     { id: 'profile', label: 'Profile', icon: 'user', desc: 'You, and the assistant you want' },
     { id: 'personas', label: 'Personas', icon: 'compass', desc: 'How threads work: agent, creator, …' },
     { id: 'boss', label: 'NusaBoss', icon: 'shield', desc: 'Resident assistant, heartbeat' },
+    { id: 'pet', label: 'Desktop pet', icon: 'bot', desc: 'A companion that shows threads working' },
     { id: 'general', label: 'General', icon: 'sliders', desc: 'Appearance, limits, account' },
     { id: 'backup', label: 'Backup & restore', icon: 'download', desc: 'Save this install to a file, or restore one' },
     { id: 'about', label: 'About', icon: 'info', desc: 'Version and updates' },
@@ -86,10 +92,13 @@ function useSkillsRoute() {
 
 // Skills has a row only once the server has answered for it. Until then the
 // row is absent: a row that appears and then vanishes is worse than one that
-// arrives a moment late.
+// arrives a moment late. The desktop pet has one only inside the desktop
+// shell, which is the one place it can appear.
 function groupsFor(route) {
-  if (route === 'offered') return SECTION_GROUPS;
-  return SECTION_GROUPS.map((g) => ({ ...g, items: g.items.filter((item) => item.id !== 'skills') }));
+  const absent = new Set();
+  if (route !== 'offered') absent.add('skills');
+  if (!hasDesktopPet()) absent.add('pet');
+  return SECTION_GROUPS.map((g) => ({ ...g, items: g.items.filter((item) => !absent.has(item.id)) }));
 }
 
 // SettingsNav is the sidebar while Settings is open: back to the threads,
@@ -126,8 +135,8 @@ export function SettingsView() {
   const page = sectionOf(s.route.section);
   // The route itself when the page owns it as a tab, else the page's own.
   const section = page.also?.includes(s.route.section) ? s.route.section : page.id;
-  const hidden = skillsRoute === 'missing' && section === 'skills';
-  // A link to a page this server does not have lands on the first page,
+  const hidden = (skillsRoute === 'missing' && section === 'skills') || (section === 'pet' && !hasDesktopPet());
+  // A link to a page this server or shell does not have lands on the first page,
   // not on an empty one. replaceState keeps Back from returning to the dead link.
   useEffect(() => {
     if (!hidden) return;
@@ -136,10 +145,12 @@ export function SettingsView() {
     navigate(first);
   }, [hidden]);
   return html`<div class="flex flex-col h-full">
-    <header class="flex items-center gap-1 h-12 px-2 sm:px-4 border-b border-line shrink-0">
+    <header class="flex items-center gap-1 h-12 px-2 sm:px-4 border-b border-line shrink-0 window-drag">
       <${MenuButton} />
       <span class="text-muted">Settings</span>
       ${!hidden && html`<span class="text-faint mx-1">/</span><span class="font-medium">${page.label}</span>`}
+      <div class="flex-1"></div>
+      <${WindowControls} />
     </header>
     <div class="flex-1 min-h-0 overflow-y-auto">
       <div class=${cx('mx-auto w-full px-4 sm:px-6 py-6 sm:py-8', section === 'skills' ? 'max-w-[76rem]' : 'max-w-3xl')}>
@@ -152,10 +163,12 @@ export function SettingsView() {
         ${section === 'memory' && html`<${Memory} />`}
         ${!hidden && section === 'skills' && html`<${Skills} arg=${s.route.arg} />`}
         ${section === 'plugins' && html`<${Plugins} />`}
+        ${section === 'computer' && html`<${Computer} />`}
         ${section === 'web' && html`<${WebSearch} />`}
         ${section === 'general' && html`<${General} />`}
         ${section === 'boss' && html`<${BossSettings} />`}
         ${section === 'profile' && html`<${Profile} />`}
+        ${!hidden && section === 'pet' && html`<${DesktopPet} />`}
         ${section === 'personas' && html`<${Personas} arg=${s.route.arg} />`}
         ${section === 'tools' && html`<${Tools} />`}
         ${section === 'backup' && html`<${BackupPage} />`}
@@ -418,8 +431,8 @@ function SignInView({ view }) {
 }
 
 function stripModel(m) {
-  // variant is derived from the model id on read; the write schema refuses it.
-  const { listed, free, variant, ...rest } = m;
+  // Read-only facts the server derives; the write schema refuses them.
+  const { listed, free, variant, away, ...rest } = m;
   // An empty or unknown token is not a declaration. Absent clears it.
   if (rest.promptCacheTtl !== '5m' && rest.promptCacheTtl !== '1h') delete rest.promptCacheTtl;
   // requestUsd is server-owned like free/listed: the write schema is
@@ -494,7 +507,8 @@ function ProviderDialog({ provider, onClose }) {
       const msg = `Saved ${res.name || res.id}` +
         (added ? ` · imported ${added} model${added === 1 ? '' : 's'}` : '') +
         (removed ? ` · removed ${removed} stale model${removed === 1 ? '' : 's'}` : '');
-      toast(msg + '.', 'info', undefined, null, { wide: true });
+      // The dialog closing says it saved; the model counts are the news.
+      if (added || removed) toast(msg + '.', 'info', undefined, null, { wide: true });
       if (res.catalogError) toast('Saved, but the model catalog could not be fetched: ' + res.catalogError, 'error');
       onClose();
     } catch (e) { setErr(errorText(e)); }
@@ -527,7 +541,6 @@ function ProviderDialog({ provider, onClose }) {
       await api.deleteProvider(f.id);
       await loadProviders();
       await loadUsage();
-      toast(`Removed ${f.name || f.id}.`);
       onClose();
     } catch (e) { setErr(errorText(e)); setConfirmDelete(false); }
     setBusy('');
@@ -557,7 +570,6 @@ function ProviderDialog({ provider, onClose }) {
     try {
       await api.signOutProvider(f.id);
       await loadProviders();
-      toast(`Signed out of ${f.name || f.id}.`);
     } catch (e) { setErr(errorText(e)); }
     setBusy('');
   };
@@ -571,14 +583,10 @@ function ProviderDialog({ provider, onClose }) {
     () => (freeOnly ? models.filter((m) => m.free === true) : models),
     [models, freeOnly],
   );
-  const shown = useMemo(() => {
-    const words = normalizeSearch(q).split(' ').filter(Boolean);
-    if (!words.length) return freeModels;
-    return freeModels.filter((m) => {
-      const hay = normalizeSearch(m.id + ' ' + (m.name || ''));
-      return words.every((w) => hay.includes(w));
-    });
-  }, [freeModels, q]);
+  const shown = useMemo(
+    () => freeModels.filter((m) => searchMatches(m.id + ' ' + (m.name || ''), q)),
+    [freeModels, q],
+  );
   const badge = credentialBadge(provider?.credential);
   // An account sign-in owns the credential block: the api-key field and
   // its clear checkbox stay for none/api_key, and an oauth provider gets
@@ -779,6 +787,23 @@ function AddModel({ models, onAdd }) {
 
 const EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 
+// DraftInput is one typed model value. The raw text lives in its own state
+// and is parsed into the model when the field is left: the provider dialog
+// re-renders on every store tick (a running room streams frames into the
+// store), and Preact writes a controlled input's value back on each render —
+// bound straight to the saved number, the field wiped what was being typed.
+function DraftInput({ label, value, placeholder, inputmode, hint, parse, onCommit }) {
+  const show = (v) => (v === undefined || v === null ? '' : String(v));
+  const [text, setText] = useState(() => show(value));
+  useEffect(() => setText(show(value)), [value]);
+  return html`<label class="flex flex-col gap-1">
+    <span class="text-xs text-muted">${label}</span>
+    <input class=${inputCls} inputmode=${inputmode} value=${text} placeholder=${placeholder}
+      onInput=${(e) => setText(e.target.value)} onChange=${(e) => onCommit(parse(e.target.value))} />
+    ${hint && html`<span class="text-xs text-faint">${hint}</span>`}
+  </label>`;
+}
+
 // ModelRow: one catalog entry with an inline editor for the per-model
 // overrides the provider document carries (API style pin, defaults, limits).
 function ModelRow({ model: m, providerStyle, onChange, onRemove }) {
@@ -791,17 +816,14 @@ function ModelRow({ model: m, providerStyle, onChange, onRemove }) {
     if (v === '' || v === undefined || v === null || Number.isNaN(v)) delete next[k]; else next[k] = v;
     onChange(next);
   };
-  const num = (k, int) => (e) => {
-    const t = e.target.value.trim();
+  const parseNum = (int) => (raw) => {
+    const t = raw.trim();
     // A comma decimal (0,7) is read as 0.7; parseFloat alone would give 0.
-    put(k, t === '' ? '' : int ? parseInt(t, 10) : parseFloat(t.replace(',', '.')));
+    return t === '' ? '' : int ? parseInt(t, 10) : parseFloat(t.replace(',', '.'));
   };
-  const field = (label, k, opts = {}) => html`<label class="flex flex-col gap-1">
-    <span class="text-xs text-muted">${label}</span>
-    <input class=${inputCls} inputmode=${opts.int ? 'numeric' : 'decimal'} value=${m[k] ?? ''} placeholder=${opts.ph || 'Provider default'}
-      onChange=${num(k, opts.int)} />
-    ${opts.hint && html`<span class="text-xs text-faint">${opts.hint}</span>`}
-  </label>`;
+  const field = (label, k, opts = {}) => html`<${DraftInput} label=${label} value=${m[k]}
+    inputmode=${opts.int ? 'numeric' : 'decimal'} placeholder=${opts.ph || 'Provider default'} hint=${opts.hint}
+    parse=${parseNum(opts.int)} onCommit=${(v) => put(k, v)} />`;
   return html`<div class=${cx(m.listed === false && !open && 'opacity-50')}>
     <div class="flex items-center gap-2 px-3 h-9">
       <button type="button" data-model-toggle onClick=${() => setOpen(!open)} aria-expanded=${open} class="flex-1 min-w-0 flex items-center gap-2 text-left">
@@ -835,10 +857,8 @@ function ModelRow({ model: m, providerStyle, onChange, onRemove }) {
         <span class="text-xs text-faint">Imported from the provider's catalog when it declares one. The type decides where a model can be used — a type no role uses yet appears in no picker.</span>
         ${UNUSED_MODEL_TYPES.has(m.modelType) && html`<span class="text-xs text-faint">A model with this type stays out of every picker.</span>`}
       </label>
-      <label class="flex flex-col gap-1">
-        <span class="text-xs text-muted">Display name</span>
-        <input class=${inputCls} value=${m.name ?? ''} placeholder=${m.id} onChange=${(e) => put('name', e.target.value.trim())} />
-      </label>
+      <${DraftInput} label="Display name" value=${m.name} placeholder=${m.id}
+        parse=${(raw) => raw.trim()} onCommit=${(v) => put('name', v)} />
       ${kind && html`<p class="sm:col-span-2 text-xs text-muted border-t border-line pt-3">
         ${set > 0 ? `${set} option${set === 1 ? '' : 's'} saved. ` : ''}${media ? 'Generation options' : 'Voice and language defaults'} are set where the model is used:
         <a class="underline" href=${'#/settings/models/' + MEDIA_TAB[kind]}>Models → ${MEDIA_TAB[kind][0].toUpperCase() + MEDIA_TAB[kind].slice(1)}</a>.
@@ -855,6 +875,16 @@ function ModelRow({ model: m, providerStyle, onChange, onRemove }) {
           options=${[{ value: 'default', text: 'Provider default' }, ...EFFORTS.map((e) => ({ value: e, text: e[0].toUpperCase() + e.slice(1) }))]}
           onChange=${(v) => put('effort', v === 'default' ? '' : v)} />
       </label>
+      ${['responses', 'completion'].includes(m.style || providerStyle) && html`<label class="flex flex-col gap-1">
+        <span class="text-xs text-muted">Thinking summary</span>
+        <${Select} label="Thinking summary" value=${m.reasoningSummary || ''} options=${REASONING_SUMMARIES} onChange=${(v) => put('reasoningSummary', v)} />
+        ${(m.style || providerStyle) === 'completion' && html`<span class="text-xs text-faint">Sent to OpenRouter only.</span>`}
+      </label>`}
+      ${['responses', 'completion'].includes(m.style || providerStyle) && html`<label class="flex flex-col gap-1">
+        <span class="text-xs text-muted">Answer verbosity</span>
+        <${Select} label="Answer verbosity" value=${m.verbosity || ''} options=${VERBOSITIES} onChange=${(v) => put('verbosity', v)} />
+        <span class="text-xs text-faint">Length of the answer, not of the thinking. GPT-5 and newer.</span>
+      </label>`}
       ${field('Context window (tokens)', 'contextWindow', { int: true, ph: 'Unknown' })}
       ${field('Usable window (tokens)', 'usableContextWindow', { int: true, ph: 'Same as maximum',
         hint: 'Below the maximum; compaction budgets from it. Leave empty to use the maximum.' })}
@@ -878,6 +908,7 @@ const mediaKind = (m) => m.modelType in MEDIA_TAB ? m.modelType
 export const FIELDS = [
   { group: 'Conversation', note: 'Applies to the next turn.', items: [
     { key: 'conversation.max_turn_steps', label: 'Max steps per turn', desc: 'Model calls one turn may make before it stops.', type: 'int' },
+    { key: 'conversation.slow_down', label: 'Slow down', desc: 'Pause before each model call, for providers with a tight rate limit, e.g. 5s. 0s is off; at most 1m. Applies at once, also to running turns.', type: 'duration' },
     { key: 'conversation.compact_budget_pct', label: 'Auto-compact threshold', desc: 'Percent of the context window that triggers compaction.', type: 'int', suffix: '%' },
     { key: 'conversation.compact_keep_tail', label: 'Messages kept on compaction', desc: 'Most recent messages left verbatim.', type: 'int' },
     { key: 'conversation.mailbox_cap', label: 'Room queue size', desc: 'Pending jobs a thread may hold.', type: 'int' },
@@ -886,7 +917,6 @@ export const FIELDS = [
     { key: 'conversation.idle_compact_lead', label: 'Idle compaction lead', desc: 'How long before the cache expires the compaction starts, e.g. 60s. At least 30s.', type: 'duration' },
     { key: 'conversation.idle_compact_min_tokens', label: 'Idle compaction minimum', desc: 'Smallest context, in tokens, worth compacting when idle.', type: 'int' },
     { key: 'conversation.auto_continue', label: 'Auto continue interrupted turns', desc: `${AUTO_CONTINUE_LIMIT} Off by default. Each room can override it from its interruption card.`, type: 'bool' },
-    { key: 'conversation.auto_continue_window', label: 'Auto continue window', desc: 'How long after a restart or network cut an interrupted turn may resume on its own, e.g. 5m (the default). At least 1m.', type: 'duration' },
   ] },
   { group: 'Agents', note: 'Checked every minute.', items: [
     { key: 'agents.idle_timeout', label: 'Stop idle agents after', desc: 'How long an agent may run no turn before it stops; the next message starts it again. At least 1m, e.g. 5m. Agents set to start with the server stay.', type: 'duration' },
@@ -1089,7 +1119,7 @@ function General() {
 }
 
 // DeleteAllData purges every thread and its files — uploads, page picks,
-// browser recordings, saved views — after the owner types DELETE. A
+// saved views — after the owner types DELETE. A
 // failed purge reports honestly; nothing local is cleared on error.
 function DeleteAllData() {
   const [open, setOpen] = useState(false);
@@ -1108,7 +1138,7 @@ function DeleteAllData() {
     }
   };
   return html`<section>
-    <${SectionTitle} title="Data" desc="Deleting threads removes their history, uploads, page marks, browser recordings, and saved views — everywhere, permanently." />
+    <${SectionTitle} title="Data" desc="Deleting threads removes their history, uploads, page marks, and saved views — everywhere, permanently." />
     <${Card}>
       <${Row} title="Delete all threads" desc="Every conversation and its artifacts. Running turns are cancelled first.">
         <${Button} kind="danger" onClick=${() => setOpen(true)}>Delete all…</${Button}>
@@ -1116,7 +1146,7 @@ function DeleteAllData() {
     </${Card}>
     ${open && html`<${Dialog} open title="Delete all threads?" onClose=${() => !st.busy && setOpen(false)} class="w-[min(420px,calc(100vw-24px))]">
       <div class="flex flex-col gap-3">
-        <p class="text-[13px] text-muted">This deletes every thread, its history, uploads, page marks, browser recordings, and saved views. There is no undo.</p>
+        <p class="text-[13px] text-muted">This deletes every thread, its history, uploads, page marks, and saved views. There is no undo.</p>
         <label class="flex flex-col gap-1.5 text-[13px]">
           <span class="text-muted">Type <code class="font-mono">DELETE</code> to confirm.</span>
           <input class=${inputCls} value=${text} onInput=${(e) => setText(e.target.value)} autocomplete="off" spellcheck=${false} autofocus />
@@ -1142,15 +1172,22 @@ const BOSS_DELIVERY = {
 };
 
 const BOSS_SOURCE = {
-  watching: ['Watching', 'text-ok'],
   limited: ['Partly', 'text-warn'],
   unavailable: ['Not available', 'text-faint'],
+};
+
+// SOURCE_SWITCH maps a watching source to the settings leaf its toggle
+// writes and the toggle's label; every source row is a switch.
+const SOURCE_SWITCH = {
+  disk: ['boss.watch_disk', 'Watch the data disk'],
+  crash: ['boss.watch_crashes', 'Watch the host crash log'],
+  turns: ['boss.watch_turns', 'Watch failing turns'],
 };
 
 const SOURCE_DESC = {
   disk: 'Urgent below 1 GiB or 2% free — NusaBoss is told at once.',
   crash: 'A process killed for memory, or one crashing 3 times in 10 minutes, is urgent; other crashes wait for the next heartbeat.',
-  turns: 'NusaBoss is told once a runtime or an automation keeps failing; if NusaBoss itself fails, NusaShell messages you directly.',
+  turns: 'NusaBoss is told once and looks for the cause. If NusaBoss itself fails, NusaShell messages you directly, also when this is off.',
 };
 
 // PROFILE_FILES are the two files the Profile page edits, soul first: who the
@@ -1182,7 +1219,6 @@ function Profile() {
       const next = await api.saveProfile({ [key]: drafts[key] });
       setLoad({ status: 'ready', doc: next });
       setDrafts((d) => ({ ...d, [key]: undefined }));
-      toast('Saved. Every thread reads it from the next message.');
     } catch (e) { toast(errorText(e), 'error'); }
     setBusy('');
   };
@@ -1295,9 +1331,9 @@ function LearnedAboutYou({ onProfile }) {
     setLearnBusy(false);
   };
 
-  const lineRow = (l, promote) => html`<div key=${l.id} class="flex items-start gap-3 px-4 py-3">
-    <p class="flex-1 min-w-0 text-[13px] leading-relaxed">${l.text}</p>
-    <div class="flex items-center gap-1.5 shrink-0">
+  const lineRow = (l, promote) => html`<div key=${l.id} class="flex items-start gap-3 max-sm:flex-col max-sm:gap-1.5 px-4 py-3">
+    <p class="flex-1 min-w-0 text-[13px] leading-relaxed break-words max-sm:w-full">${l.text}</p>
+    <div class="flex items-center gap-1.5 shrink-0 max-sm:-ml-3">
       <${Button} kind="ghost" disabled=${busy.has(l.id) || memoryOff} onClick=${() => act(l, 'forget')}>Forget</${Button}>
       <${Button} kind="ghost" disabled=${busy.has(l.id) || memoryOff} onClick=${() => act(l, promote)}>${promote === 'user.md' ? 'Move to user.md' : 'Move to soul.md'}</${Button}>
     </div>
@@ -1352,14 +1388,9 @@ function BossSettings() {
   const b = s.boss;
   const hb = b?.heartbeat || {};
   const afterSave = (d) => { saved(d); loadBoss(); };
-  const toggle = async (v) => {
-    setBusy('toggle');
-    try { afterSave(await api.setSetting('boss.heartbeat', v ? 'on' : 'off')); } catch (e) { toast(errorText(e), 'error'); }
-    setBusy('');
-  };
-  const toggleBoss = async (v) => {
-    setBusy('master');
-    try { afterSave(await api.setSetting('boss.enabled', v ? 'on' : 'off')); } catch (e) { toast(errorText(e), 'error'); }
+  const setSwitch = async (key, v) => {
+    setBusy(key);
+    try { afterSave(await api.setSetting(key, v ? 'on' : 'off')); } catch (e) { toast(errorText(e), 'error'); }
     setBusy('');
   };
   const check = async () => {
@@ -1381,7 +1412,7 @@ function BossSettings() {
           class="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-line bg-raised text-[13px] hover:bg-hover shrink-0"><${Icon} name="message" size=${14} /> Open</a>`} />
       ${doc.status === 'ready' && html`<${Card} class="mt-3">
         <${Row} title="NusaBoss" desc="Off stops every watcher, the heartbeat, and every incident trigger. The thread stays.">
-          <${Toggle} checked=${!off} disabled=${busy === 'master'} onChange=${toggleBoss} label="NusaBoss" />
+          <${Toggle} checked=${!off} disabled=${busy === 'boss.enabled'} onChange=${(v) => setSwitch('boss.enabled', v)} label="NusaBoss" />
         </${Row}>
       </${Card}>`}
     </section>
@@ -1402,7 +1433,7 @@ function BossSettings() {
       <${SectionTitle} title="Heartbeat" desc="A scheduled check for what raises no alert of its own — stuck threads, automations that did not run, tightening resources. A check due while NusaBoss is working is skipped, not queued." />
       <${Card}>
         <${Row} title="Check in on its own" desc=${hb.on && hb.nextAt ? 'Next check at ' + new Date(hb.nextAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + '.' : 'Each check is one model turn in the NusaBoss thread.'}>
-          <${Toggle} checked=${getPath(doc.d, 'boss.heartbeat') !== 'off'} disabled=${off || busy === 'toggle'} onChange=${toggle} label="Heartbeat" />
+          <${Toggle} checked=${getPath(doc.d, 'boss.heartbeat') !== 'off'} disabled=${off || busy === 'boss.heartbeat'} onChange=${(v) => setSwitch('boss.heartbeat', v)} label="Heartbeat" />
         </${Row}>
         <${SettingField} field=${{ key: 'boss.heartbeat_interval', label: 'Every', desc: 'Time between checks, at least 5m, e.g. 30m or 1h.', type: 'duration' }}
           value=${getPath(doc.d, 'boss.heartbeat_interval')} onSaved=${afterSave} />
@@ -1416,14 +1447,20 @@ function BossSettings() {
       <${Card}>
         ${!b && s.bossLoad?.status === 'error' && html`<div class="p-3"><${ErrorBlock} title="Could not load NusaBoss" message=${s.bossLoad.error} onRetry=${loadBoss} /></div>`}
         ${!b && s.bossLoad?.status !== 'error' && html`<div class="px-4 py-3.5"><div class="skeleton h-4 w-1/2" data-boss-loading></div></div>`}
-        ${b && html`<${Row} title="NusaShell itself" desc="An exit without a clean shutdown — a crash, an out-of-memory kill, a power loss — is reported when it starts again.">
-          <span class="text-[12px] font-medium text-ok">Watching</span>
+        ${b && doc.status === 'ready' && html`<${Row} title="NusaShell itself" desc="An exit without a clean shutdown — a crash, an out-of-memory kill, a power loss — is reported when it starts again.">
+          <${Toggle} checked=${getPath(doc.d, 'boss.watch_exit') !== 'off'}
+            disabled=${off || busy === 'boss.watch_exit'}
+            onChange=${(v) => setSwitch('boss.watch_exit', v)} label="Watch NusaShell itself" />
         </${Row}>`}
         ${(b?.sources || []).map((src) => {
-          const [label, tone] = BOSS_SOURCE[src.state] || BOSS_SOURCE.unavailable;
+          const [label, tone] = BOSS_SOURCE[src.state] || [];
+          const sw = SOURCE_SWITCH[src.kind];
           return html`<${Row} key=${src.kind} title=${src.name}
-            desc=${html`${src.detail && html`<span class=${cx('block', src.state !== 'watching' && 'text-warn')}>${src.detail}</span>`}<span class="block">${SOURCE_DESC[src.kind] || ''}</span>`}>
-            <span class=${cx('text-[12px] font-medium', tone)}>${label}</span>
+            desc=${html`${src.detail && html`<span class=${cx('block', (src.state === 'limited' || src.state === 'unavailable') && 'text-warn')}>${src.detail}</span>`}<span class="block">${SOURCE_DESC[src.kind] || ''}</span>`}>
+            ${label && html`<span class=${cx('text-[12px] font-medium', tone)}>${label}</span>`}
+            ${sw && doc.status === 'ready' && html`<${Toggle} checked=${getPath(doc.d, sw[0]) !== 'off'}
+                disabled=${off || busy === sw[0]}
+                onChange=${(v) => setSwitch(sw[0], v)} label=${sw[1]} />`}
           </${Row}>`;
         })}
       </${Card}>
@@ -1547,6 +1584,26 @@ function Tools() {
   </div>`;
 }
 
+// UpdateProgress is the install bar both update sections share. doneText is
+// what a succeeded job says; restartText, when given, replaces the running
+// text while the job sits on the restart phase — the Desktop installer is not
+// this server restarting.
+function UpdateProgress({ prog, doneText, restartText }) {
+  if (!prog) return null;
+  const pct = prog.bytesTotal ? Math.round((prog.bytesDone / prog.bytesTotal) * 100) : null;
+  const text = prog.state === 'failed'
+    ? html`<span class="text-bad">${prog.error || 'Install failed.'}</span>`
+    : prog.state === 'succeeded'
+      ? doneText
+      : prog.phase === 'restart' && restartText
+        ? restartText
+        : `${prog.phase || 'Working'}${pct != null ? ` · ${pct}%` : ''}`;
+  return html`<div class="flex flex-col gap-1.5" role="status">
+    <div class="h-1.5 rounded-full bg-line overflow-hidden"><div class="h-full bg-accent transition-all" style=${{ width: (pct ?? (prog.state === 'succeeded' ? 100 : 5)) + '%' }}></div></div>
+    <div class="text-xs text-muted">${text}</div>
+  </div>`;
+}
+
 // ---------------- About ----------------
 
 function About() {
@@ -1598,7 +1655,6 @@ function About() {
     setBusy('');
   };
 
-  const pct = prog?.bytesTotal ? Math.round((prog.bytesDone / prog.bytesTotal) * 100) : null;
   return html`<div class="flex flex-col gap-8">
     <section>
       <${SectionTitle} title="About NusaShell" desc="A local agent harness. Everything runs on this machine." />
@@ -1619,10 +1675,7 @@ function About() {
               ? html`<${Button} kind="primary" busy=${busy === 'install'} disabled=${!!busy} onClick=${install}><${Icon} name="download" size=${14} /> Install & restart</${Button}>`
               : html`<code class="text-xs text-muted">${u.installCommand}</code>`}
           </div>
-          ${prog && html`<div class="flex flex-col gap-1.5" role="status">
-            <div class="h-1.5 rounded-full bg-line overflow-hidden"><div class="h-full bg-accent transition-all" style=${{ width: (pct ?? (prog.state === 'succeeded' ? 100 : 5)) + '%' }}></div></div>
-            <div class="text-xs text-muted">${prog.state === 'failed' ? html`<span class="text-bad">${prog.error || 'Install failed.'}</span>` : prog.state === 'succeeded' ? 'Installed — restarting the server…' : `${prog.phase || 'Working'}${pct != null ? ` · ${pct}%` : ''}`}</div>
-          </div>`}
+          <${UpdateProgress} prog=${prog} doneText="Installed — restarting the server…" />
           ${stuck && html`<div class="flex items-center justify-between gap-3 rounded-lg border border-line bg-panel px-3 py-2 text-[13px]">
             <span class="text-muted">The server did not report a new version. Reload to check where the update stands.</span>
             <${Button} onClick=${() => location.reload()}><${Icon} name="refresh" size=${14} /> Reload</${Button}>
@@ -1636,5 +1689,80 @@ function About() {
         </div>`}
       </${Card}>
     </section>
+    <${DesktopUpdate} />
   </div>`;
+}
+
+// DesktopUpdate is About's second section: the NusaShell Desktop app's own
+// release line. It shows only when the server reports `enabled` — Desktop is
+// installed and this platform updates it here (Windows); Linux updates it
+// through apt. A succeeded install means the NSIS installer finished; the Desktop window
+// closes and reopens itself, so this page keeps running and just re-reads.
+function DesktopUpdate() {
+  const s = useStore();
+  const d = s.desktopUpdate;
+  const [busy, setBusy] = useState('');
+  const [prog, setProg] = useState(null);
+
+  const check = async () => {
+    setBusy('check');
+    try { state.desktopUpdate = await api.checkDesktopUpdate(); emit(); } catch (e) { toast(errorText(e), 'error'); }
+    setBusy('');
+  };
+  const install = async () => {
+    const ok = await askConfirm({
+      title: 'Update Desktop app?',
+      body: `NusaShell will download Desktop ${d?.latest ? 'v' + d.latest : 'the latest release'}, verify it, and run its installer. The Desktop window closes and reopens on the new version; Core and your threads keep running.`,
+      confirm: 'Update',
+    });
+    if (!ok) return;
+    setBusy('install');
+    try {
+      let p = await api.installDesktopUpdate();
+      setProg(p);
+      while (p?.state === 'running') {
+        await new Promise((r) => setTimeout(r, 1000));
+        // A poll that fails ends the loop quietly: the Desktop window may be
+        // closing for its installer, and the page has nothing left to say.
+        try { p = await api.desktopInstallProgress(); } catch { break; }
+        setProg(p);
+      }
+      if (p?.state === 'succeeded') {
+        state.desktopUpdate = await api.desktopUpdate();
+        emit();
+      } else if (p?.state === 'failed') {
+        toast('Desktop update failed: ' + (p.error || 'the installer reported an error'), 'error');
+      }
+    } catch (e) { toast(errorText(e), 'error'); }
+    setBusy('');
+  };
+
+  if (!d?.enabled) return null;
+  return html`<section>
+    <${SectionTitle} title="Desktop app" desc="The NusaShell window app on this computer. Updating it leaves Core and your threads running." />
+    <${Card}>
+      <${Row} title="Version"><span class="font-mono text-[13px]">${d.current || '—'}</span></${Row}>
+      <${Row} title="Latest release"
+        desc=${d.error ? d.error : d.checkedAt ? 'Checked ' + new Date(d.checkedAt).toLocaleString() : 'Not checked yet'}>
+        ${d.latest && html`<span class="font-mono text-[13px]">${d.latest}</span>`}
+        <${Button} busy=${busy === 'check'} disabled=${!!busy} onClick=${check}>Check now</${Button}>
+      </${Row}>
+      ${d.available && html`<div class="px-4 py-3.5 flex flex-col gap-3">
+        <div class="flex items-center justify-between gap-4">
+          <div><div class="text-[13px] font-medium">Update to ${d.latest}</div>
+            ${d.releaseUrl && html`<a class="text-xs text-accent underline" href=${d.releaseUrl} target="_blank" rel="noopener noreferrer">Release notes</a>`}</div>
+          ${d.installable
+            ? html`<${Button} kind="primary" busy=${busy === 'install'} disabled=${!!busy} onClick=${install}><${Icon} name="download" size=${14} /> Install & reopen</${Button}>`
+            : html`<code class="text-xs text-muted">${d.installCommand}</code>`}
+        </div>
+        <${UpdateProgress} prog=${prog} doneText="Updated — Desktop reopens on the new version." restartText="Running the installer…" />
+        ${d.notes && html`<details class="text-[13px]" open>
+          <summary class="cursor-pointer text-muted">What's new</summary>
+          <div class="mt-2 max-h-72 overflow-y-auto overflow-x-hidden min-w-0">
+            <${Markdown} text=${d.notes} />
+          </div>
+        </details>`}
+      </div>`}
+    </${Card}>
+  </section>`;
 }

@@ -3,7 +3,6 @@ package appconversation
 import (
 	"context"
 	"encoding/json"
-	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -21,7 +20,6 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	repopick "github.com/jahrulnr/nusashell/infrastructure/repository/pick"
-	reporecording "github.com/jahrulnr/nusashell/infrastructure/repository/recording"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
 	repothreadview "github.com/jahrulnr/nusashell/infrastructure/repository/threadview"
 	repoupload "github.com/jahrulnr/nusashell/infrastructure/repository/upload"
@@ -337,14 +335,6 @@ func TestDeleteAllPurgesArtifacts(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	recRoot := t.TempDir()
-	recs := reporecording.NewStore(recRoot, slog.Default())
-	t.Cleanup(recs.Shutdown)
-	app.UseRecordings(recs)
-	if _, err := recs.Start("s1", "r1", "default", "local", func(s string) string { return s }); err != nil {
-		t.Fatal(err)
-	}
-
 	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "app.db"), migration.Files)
 	if err != nil {
 		t.Fatal(err)
@@ -390,7 +380,7 @@ func TestDeleteAllPurgesArtifacts(t *testing.T) {
 		t.Fatal("delete-all did not preempt the busy room")
 	}
 
-	for name, root := range map[string]string{"uploads": uploadRoot, "picks": pickRoot, "recordings": recRoot} {
+	for name, root := range map[string]string{"uploads": uploadRoot, "picks": pickRoot} {
 		entries, rerr := os.ReadDir(root)
 		if rerr != nil || len(entries) > 0 {
 			t.Fatalf("%s root not emptied: entries=%d err=%v", name, len(entries), rerr)
@@ -465,9 +455,8 @@ func TestDeleteAllFailureKeepsArtifacts(t *testing.T) {
 }
 
 // DeleteReport on an idle room removes the room and reports what went:
-// the message count, the room's pick and its screenshot upload, and its
-// recording — while an unrelated upload, another room's pick, and another
-// room's recording all survive.
+// the message count, the room's pick and its screenshot upload, while an
+// unrelated upload and another room's pick survive.
 func TestDeleteReportCleansRoomArtifacts(t *testing.T) {
 	app, _ := fixture(t, okHandler)
 	ctx := t.Context()
@@ -507,19 +496,6 @@ func TestDeleteReportCleansRoomArtifacts(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	recs := reporecording.NewStore(t.TempDir(), slog.Default())
-	t.Cleanup(recs.Shutdown)
-	app.UseRecordings(recs)
-	mineRec, err := recs.Start("s1", "r1", "default", "local", func(s string) string { return s })
-	if err != nil {
-		t.Fatal(err)
-	}
-	otherRec, err := recs.Start("s2", "r2", "default", "local", func(s string) string { return s })
-	if err != nil {
-		t.Fatal(err)
-	}
-	mineRecID, otherRecID := mineRec.Meta().ID, otherRec.Meta().ID
-
 	report, err := app.DeleteReport(ctx, "r1", true)
 	if err != nil {
 		t.Fatal(err)
@@ -527,7 +503,7 @@ func TestDeleteReportCleansRoomArtifacts(t *testing.T) {
 	if report.Messages < 2 {
 		t.Fatalf("messages = %d, want the room's stored count", report.Messages)
 	}
-	if report.Files.Picks != 1 || report.Files.Uploads != 1 || report.Files.Recordings != 1 {
+	if report.Files.Picks != 1 || report.Files.Uploads != 1 {
 		t.Fatalf("files = %+v", report.Files)
 	}
 	if _, err := app.deps.Convs.Load(ctx, "r1"); apperror.As(err).StatusCode() != 404 {
@@ -548,12 +524,6 @@ func TestDeleteReportCleansRoomArtifacts(t *testing.T) {
 	}
 	if _, err := picks.Get(ctx, theirs.ID); err != nil {
 		t.Fatalf("the other room's pick must stay: %v", err)
-	}
-	if _, err := recs.Get(mineRecID); err == nil {
-		t.Fatal("the room's recording must be gone")
-	}
-	if _, err := recs.Get(otherRecID); err != nil {
-		t.Fatalf("the other room's recording must stay: %v", err)
 	}
 	waitWorkers(t, app, 0)
 }
@@ -635,4 +605,86 @@ func TestDeleteReportIdleRefusesBusyRoom(t *testing.T) {
 		t.Fatalf("idle delete once quiet: %v", err)
 	}
 	waitWorkers(t, app, 0)
+}
+
+// An idle-guarded delete refused on a busy lead must leave the pair
+// untouched: the sidekick reset lives inside the admitted delete job, so
+// the refusal never reaches it. Once the lead goes idle the same guarded
+// delete takes the sidekick down with it.
+func TestIdleGuardedDeleteLeavesBusyLeadAndSidekick(t *testing.T) {
+	release := make(chan struct{})
+	var gate atomic.Bool
+	entered := make(chan struct{})
+	var enteredOnce sync.Once
+	app, _ := fixtureAt(t, t.TempDir(), func(w http.ResponseWriter, r *http.Request) {
+		if gate.Load() {
+			enteredOnce.Do(func() { close(entered) })
+			<-release
+		}
+		okHandler(w, r)
+	}, nil)
+	ctx := t.Context()
+
+	for _, room := range []struct{ id, lead string }{{"lead", ""}, {"side", "lead"}} {
+		conv, err := aggregate.NewConversation(room.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if room.lead != "" {
+			if err := conv.SetSidekickOf(room.lead); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := app.deps.Convs.Save(ctx, conv); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	gate.Store(true)
+	sent := make(chan error, 1)
+	go func() {
+		_, err := app.Send(ctx, "lead", "gw1", "m1", "hold", nil, appjob.SendOptions{}, nil)
+		sent <- err
+	}()
+	select {
+	case <-entered: // the lead is provably holding its upstream
+	case <-time.After(10 * time.Second):
+		t.Fatal("lead send did not reach the upstream")
+	}
+
+	if _, err := app.DeleteReport(ctx, "lead", true); err == nil ||
+		apperror.As(err).StatusCode() != apperror.StatusConflict {
+		t.Fatalf("busy lead's idle delete = %v, want 409", err)
+	}
+	for _, id := range []string{"lead", "side"} {
+		if _, err := app.deps.Convs.Info(ctx, id); err != nil {
+			t.Fatalf("room %s must survive the refused delete: %v", id, err)
+		}
+	}
+
+	// The refused delete canceled nothing: the running turn finishes,
+	// and the sidekick still takes work.
+	close(release)
+	select {
+	case err := <-sent:
+		if err != nil {
+			t.Fatalf("lead send after release: %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("lead send did not finish after release")
+	}
+	waitIdle(t, app, "lead")
+	if _, err := app.Send(ctx, "side", "gw1", "m1", "still here", nil, appjob.SendOptions{}, nil); err != nil {
+		t.Fatalf("sidekick send after the refusal: %v", err)
+	}
+	waitIdle(t, app, "side")
+
+	if _, err := app.DeleteReport(ctx, "lead", true); err != nil {
+		t.Fatalf("idle delete of the now-quiet lead: %v", err)
+	}
+	for _, id := range []string{"lead", "side"} {
+		if _, err := app.deps.Convs.Info(ctx, id); apperror.As(err).StatusCode() != apperror.StatusNotFound {
+			t.Fatalf("room %s must be gone after the admitted delete: %v", id, err)
+		}
+	}
 }

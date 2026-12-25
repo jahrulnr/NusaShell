@@ -76,22 +76,22 @@ func TestWindowsWorkloadChild(t *testing.T) {
 }
 
 // TestWindowsWorkloadMemoryAndIO proves a supervised workload keeps its
-// pipes, environment, stdin and true exit status while its Job Object
-// enforces the per-job commit limit on it and its descendants.
+// pipes, environment, stdin and true exit status while the shared Job
+// Object enforces the total memory limit on it and its descendants.
 func TestWindowsWorkloadMemoryAndIO(t *testing.T) {
 	// The limit must fit the harness's own commit — leader plus child are
 	// two test binaries — while staying below their baseline plus the
 	// child's 128 MiB probe, which is therefore always denied.
-	s := New(128<<20, 10, nil)
+	s := New(128<<20, "test-instance", nil)
 	t.Cleanup(s.Close)
 	if s.Mode() != dservice.WorkloadHard {
 		t.Skipf("Windows Job Objects unavailable: %v", s.probeErr)
 	}
-	lease, err := s.Lease()
+	lease, err := s.Lease(dservice.WorkloadEndsWhole)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer lease.Finish()
+	defer lease.Finish(nil)
 	cmd := exec.Command(os.Args[0], "-test.run=^TestWindowsWorkloadChild$")
 	cmd.Env = append(os.Environ(), windowsChildRole+"=parent-memory")
 	cmd.Stdin = strings.NewReader("workload-marker")
@@ -107,26 +107,26 @@ func TestWindowsWorkloadMemoryAndIO(t *testing.T) {
 		!strings.Contains(output.String(), "descendant-commit-denied") {
 		t.Fatalf("exit = %v; output = %q", err, output.String())
 	}
-	if lease.Finish() {
+	if lease.Finish(err) {
 		t.Fatal("Windows memory limit rejection is not a confirmed OOM kill")
 	}
 }
 
-// TestWindowsWorkloadCancelReapsDescendant proves the memory job's
+// TestWindowsWorkloadCancelReapsDescendant proves the private job's
 // KILL_ON_JOB_CLOSE reaches a descendant that outlives its leader — the
 // leader's own Wait returns while the job watcher still holds the job
 // open, and canceling the context kills the whole tree.
 func TestWindowsWorkloadCancelReapsDescendant(t *testing.T) {
-	s := New(128<<20, 10, nil)
+	s := New(128<<20, "test-instance", nil)
 	t.Cleanup(s.Close)
 	if s.Mode() != dservice.WorkloadHard {
 		t.Skipf("Windows Job Objects unavailable: %v", s.probeErr)
 	}
-	lease, err := s.Lease()
+	lease, err := s.Lease(dservice.WorkloadEndsWhole)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer lease.Finish()
+	defer lease.Finish(nil)
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestWindowsWorkloadChild$")

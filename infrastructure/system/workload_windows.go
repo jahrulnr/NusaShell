@@ -13,22 +13,28 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// WindowsWorkloadGroup owns a CPU-capped Job Object for the daemon's lifetime.
-// The daemon itself is never assigned to the job.
+// WindowsWorkloadGroup owns a Job Object for the daemon's lifetime —
+// the shared parent every workload enrolls in, carrying the CPU rate
+// bound and the total memory cap all workloads share. The daemon itself
+// is never assigned to the job.
 type WindowsWorkloadGroup struct{ job windows.Handle }
 
-// NewWindowsWorkloadGroup builds the shared job with half the available CPU.
-// Its non-inheritable handle keeps the group alive until the daemon exits.
-func NewWindowsWorkloadGroup() (*WindowsWorkloadGroup, error) {
+// NewWindowsWorkloadGroup builds the shared job with the total memory
+// limit and half the available CPU. Its non-inheritable handle keeps the
+// group alive until the daemon exits.
+func NewWindowsWorkloadGroup(memoryMax int64) (*WindowsWorkloadGroup, error) {
+	if memoryMax <= 0 || int64(uintptr(memoryMax)) != memoryMax {
+		return nil, fmt.Errorf("invalid Windows job memory limit: %d", memoryMax)
+	}
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("create workload CPU job: %w", err)
 	}
-	limits := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{}
-	limits.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+	limits := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{JobMemoryLimit: uintptr(memoryMax)}
+	limits.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | windows.JOB_OBJECT_LIMIT_JOB_MEMORY
 	if _, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&limits)), uint32(unsafe.Sizeof(limits))); err != nil {
 		_ = windows.CloseHandle(job)
-		return nil, fmt.Errorf("configure workload CPU job lifetime: %w", err)
+		return nil, fmt.Errorf("configure workload job lifetime and memory: %w", err)
 	}
 	// JOBOBJECT_CPU_RATE_CONTROL_INFORMATION uses 1/100 of a percent.
 	const enableHardCap = 0x1 | 0x4
@@ -40,17 +46,16 @@ func NewWindowsWorkloadGroup() (*WindowsWorkloadGroup, error) {
 	return &WindowsWorkloadGroup{job: job}, nil
 }
 
-// Start enrolls a suspended command in the shared CPU job and a private memory
-// job, then resumes it. The returned stop function closes the memory job,
-// killing its descendants; the leader's exit also closes it, including when
-// the caller is waiting on output pipes inherited by a child.
-func (g *WindowsWorkloadGroup) Start(cmd *exec.Cmd, memoryMax int64) (func(), error) {
-	if memoryMax <= 0 || int64(uintptr(memoryMax)) != memoryMax {
-		return nil, fmt.Errorf("invalid Windows job memory limit: %d", memoryMax)
-	}
+// Start enrolls a suspended command in the shared CPU job and a private
+// job that only carries KILL_ON_JOB_CLOSE — the memory limit lives on
+// the shared parent, so the kernel bounds their total — then resumes it.
+// The returned stop function closes the private job, killing its
+// descendants; the leader's exit also closes it, including when the
+// caller is waiting on output pipes inherited by a child.
+func (g *WindowsWorkloadGroup) Start(cmd *exec.Cmd) (func(), error) {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
-		return nil, fmt.Errorf("create workload memory job: %w", err)
+		return nil, fmt.Errorf("create workload process job: %w", err)
 	}
 	stop := sync.OnceFunc(func() { _ = windows.CloseHandle(job) })
 	started := false
@@ -59,10 +64,10 @@ func (g *WindowsWorkloadGroup) Start(cmd *exec.Cmd, memoryMax int64) (func(), er
 			stop()
 		}
 	}()
-	limits := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{JobMemoryLimit: uintptr(memoryMax)}
-	limits.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | windows.JOB_OBJECT_LIMIT_JOB_MEMORY
+	limits := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{}
+	limits.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
 	if _, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&limits)), uint32(unsafe.Sizeof(limits))); err != nil {
-		return nil, fmt.Errorf("set workload memory limit: %w", err)
+		return nil, fmt.Errorf("set workload process job lifetime: %w", err)
 	}
 	var attr syscall.SysProcAttr
 	if cmd.SysProcAttr != nil {
@@ -84,7 +89,7 @@ func (g *WindowsWorkloadGroup) Start(cmd *exec.Cmd, memoryMax int64) (func(), er
 		if err := windows.AssignProcessToJobObject(g.job, process); err != nil {
 			assignErr = fmt.Errorf("assign workload CPU job: %w", err)
 		} else if err := windows.AssignProcessToJobObject(job, process); err != nil {
-			assignErr = fmt.Errorf("assign workload memory job: %w", err)
+			assignErr = fmt.Errorf("assign workload process job: %w", err)
 		} else {
 			assignErr = windows.DuplicateHandle(windows.CurrentProcess(), process, windows.CurrentProcess(), &wait, windows.SYNCHRONIZE, false, 0)
 		}

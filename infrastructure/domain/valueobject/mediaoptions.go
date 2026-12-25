@@ -7,6 +7,7 @@ import (
 	"math"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -23,8 +24,28 @@ const (
 
 var mediaOptionKey = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,63}$`)
 
-// MediaOptions are the generation defaults the owner set on one image or
-// video model. Endpoint pins one upstream of an aggregating provider ("" =
+// decimalLiteral is the only lexical form a numeric allowlist entry may
+// take: an optional sign, digits with an optional fraction, an optional
+// exponent. ParseFloat also accepts hex floats, underscores, and the
+// NaN/Inf spellings — none of which is a decimal string.
+var decimalLiteral = regexp.MustCompile(`^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$`)
+
+// parseDecimalValue reads one allowlist entry as a finite number spelled
+// in decimal form; hex, underscores, NaN, Inf, and malformed literals
+// are not values.
+func parseDecimalValue(s string) (float64, bool) {
+	if !decimalLiteral.MatchString(s) {
+		return 0, false
+	}
+	f, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0, false
+	}
+	return f, true
+}
+
+// MediaOptions are the generation defaults the owner set on one media
+// model. Endpoint pins one upstream of an aggregating provider ("" =
 // the provider routes). Values go at the request's top level; provider
 // options are kept per upstream slug and only the pinned slug's set is
 // ever sent, so switching the pin never loses another upstream's values.
@@ -184,8 +205,8 @@ type MediaOptionDescriptor struct {
 	Description string
 	Warning     string // a cost, privacy, or retrieval consequence to show beside it
 	Kind        MediaOptionKind
-	Values      []string // enum members
-	Min, Max    *float64 // integer and number bounds; nil = unbounded
+	Values      []string // enum members; on integer/number a closed allowlist of decimal strings
+	Min, Max    *float64 // integer and number bounds; nil = unbounded; a range only when Values is empty
 	MaxLength   int      // string bytes; 0 = MediaOptionMaxString
 }
 
@@ -215,8 +236,21 @@ func (d MediaOptionDescriptor) Check(v any) error {
 		if !ok {
 			return errors.New("must be a number")
 		}
+		if math.IsNaN(n) || math.IsInf(n, 0) {
+			return errors.New("must be a finite number")
+		}
 		if d.Kind == MediaOptionInteger && n != math.Trunc(n) {
 			return errors.New("must be a whole number")
+		}
+		if len(d.Values) > 0 {
+			// A closed numeric allowlist: decimal strings compare by
+			// value, never by formatting.
+			for _, s := range d.Values {
+				if f, ok := parseDecimalValue(s); ok && f == n {
+					return nil
+				}
+			}
+			return fmt.Errorf("must be one of %s", strings.Join(d.Values, ", "))
 		}
 		if (d.Min != nil && n < *d.Min) || (d.Max != nil && n > *d.Max) {
 			return fmt.Errorf("must be within %s", d.bounds())
@@ -238,6 +272,112 @@ func (d MediaOptionDescriptor) bounds() string {
 	return "[" + lo + ", " + hi + "]"
 }
 
+// intersectDescriptors narrows one option's descriptor to what every
+// endpoint accepts: the same option key and kind, enum members every
+// endpoint lists in the first endpoint's order, numeric allowlists
+// sharing their decimal values or filtered inside continuous bounds, the
+// tightest numeric bounds that still hold an integer when the kind
+// demands one, the smallest positive string length. Either source is
+// never mutated.
+func intersectDescriptors(first MediaOptionDescriptor, rest ...MediaOptionDescriptor) (MediaOptionDescriptor, bool) {
+	d := first
+	d.Values = slices.Clone(d.Values)
+	for _, o := range rest {
+		if o.Key != d.Key || o.Kind != d.Kind {
+			return MediaOptionDescriptor{}, false
+		}
+		switch d.Kind {
+		case MediaOptionEnum:
+			d.Values = slices.DeleteFunc(d.Values, func(v string) bool { return !slices.Contains(o.Values, v) })
+			if len(d.Values) == 0 {
+				return MediaOptionDescriptor{}, false
+			}
+		case MediaOptionInteger, MediaOptionNumber:
+			// Values on a numeric kind is a closed decimal allowlist;
+			// empty Values leaves min/max as the continuous range.
+			switch {
+			case len(d.Values) > 0 && len(o.Values) > 0:
+				allowed := numericAllowlist(o.Values)
+				d.Values = slices.DeleteFunc(d.Values, func(s string) bool {
+					f, ok := parseDecimalValue(s)
+					return !ok || !slices.Contains(allowed, f)
+				})
+				if len(d.Values) == 0 {
+					return MediaOptionDescriptor{}, false
+				}
+			case len(d.Values) > 0:
+				d.Values = slices.DeleteFunc(d.Values, func(s string) bool {
+					f, ok := parseDecimalValue(s)
+					return !ok || (o.Min != nil && f < *o.Min) || (o.Max != nil && f > *o.Max)
+				})
+				if len(d.Values) == 0 {
+					return MediaOptionDescriptor{}, false
+				}
+			case len(o.Values) > 0:
+				vals := slices.DeleteFunc(slices.Clone(o.Values), func(s string) bool {
+					f, ok := parseDecimalValue(s)
+					return !ok || (d.Min != nil && f < *d.Min) || (d.Max != nil && f > *d.Max)
+				})
+				if len(vals) == 0 {
+					return MediaOptionDescriptor{}, false
+				}
+				d.Values = vals
+			default:
+				if o.Min != nil && (d.Min == nil || *o.Min > *d.Min) {
+					d.Min = o.Min
+				}
+				if o.Max != nil && (d.Max == nil || *o.Max < *d.Max) {
+					d.Max = o.Max
+				}
+				if d.Min != nil && d.Max != nil && *d.Min > *d.Max {
+					return MediaOptionDescriptor{}, false
+				}
+				// An integer interval holding no whole number —
+				// [1.2,1.7] — accepts nothing: the intersection is
+				// empty even though min <= max.
+				if d.Kind == MediaOptionInteger && !intervalHasInteger(d.Min, d.Max) {
+					return MediaOptionDescriptor{}, false
+				}
+			}
+			if len(d.Values) > 0 {
+				// A discrete result is the allowlist alone; bounds
+				// would read as a range the values do not promise.
+				d.Min, d.Max = nil, nil
+			}
+		case MediaOptionString:
+			if o.MaxLength > 0 && (d.MaxLength == 0 || o.MaxLength < d.MaxLength) {
+				d.MaxLength = o.MaxLength
+			}
+		}
+	}
+	return d, true
+}
+
+// numericAllowlist parses a numeric descriptor's values for membership
+// tests; entries that are not decimal numbers simply never match.
+func numericAllowlist(values []string) []float64 {
+	out := make([]float64, 0, len(values))
+	for _, s := range values {
+		if f, ok := parseDecimalValue(s); ok {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// intervalHasInteger reports whether the bounds — nil unbounded — hold a
+// whole number.
+func intervalHasInteger(min, max *float64) bool {
+	lo, hi := math.Inf(-1), math.Inf(1)
+	if min != nil {
+		lo = *min
+	}
+	if max != nil {
+		hi = *max
+	}
+	return math.Ceil(lo) <= math.Floor(hi)
+}
+
 // UnavailableMediaOption is an option a provider lists that NusaShell
 // cannot send: its type is unverified, or the endpoint cannot be pinned.
 type UnavailableMediaOption struct {
@@ -257,6 +397,10 @@ type MediaEndpoint struct {
 	Options         []MediaOptionDescriptor // top-level request fields
 	ProviderOptions []MediaOptionDescriptor // filed under Slug
 	Unavailable     []UnavailableMediaOption
+	// Studio is the endpoint's evidence report for call-owned studio
+	// parameters and references. The zero value is every capability
+	// unknown; only a source with verified evidence populates it.
+	Studio StudioCapabilities
 }
 
 // MediaCapabilities is what a provider reports one media model can take.
@@ -283,7 +427,10 @@ func (c MediaCapabilities) Endpoint(slug string) (MediaEndpoint, bool) {
 
 // Common is the top-level options every endpoint takes, narrowed to what
 // all of them accept — the only ones safe to send while the provider
-// routes. A key whose type differs between endpoints is left out.
+// routes. A key an endpoint lacks, whose type differs, or whose evidence
+// cannot intersect is left out; the narrowing is the same descriptor
+// algebra the studio report intersects by, so one contract cannot diverge
+// by caller.
 func (c MediaCapabilities) Common() []MediaOptionDescriptor {
 	if len(c.Endpoints) == 0 {
 		return nil
@@ -291,30 +438,17 @@ func (c MediaCapabilities) Common() []MediaOptionDescriptor {
 	var out []MediaOptionDescriptor
 next:
 	for _, d := range c.Endpoints[0].Options {
-		d.Values = slices.Clone(d.Values)
+		rest := make([]MediaOptionDescriptor, 0, len(c.Endpoints)-1)
 		for _, e := range c.Endpoints[1:] {
 			i := slices.IndexFunc(e.Options, func(o MediaOptionDescriptor) bool { return o.Key == d.Key })
-			if i < 0 || e.Options[i].Kind != d.Kind {
+			if i < 0 {
 				continue next
 			}
-			o := e.Options[i]
-			if d.Kind == MediaOptionEnum {
-				d.Values = slices.DeleteFunc(d.Values, func(v string) bool { return !slices.Contains(o.Values, v) })
-				if len(d.Values) == 0 {
-					continue next
-				}
-			}
-			if o.Min != nil && (d.Min == nil || *o.Min > *d.Min) {
-				d.Min = o.Min
-			}
-			if o.Max != nil && (d.Max == nil || *o.Max < *d.Max) {
-				d.Max = o.Max
-			}
-			if o.MaxLength > 0 && (d.MaxLength == 0 || o.MaxLength < d.MaxLength) {
-				d.MaxLength = o.MaxLength
-			}
+			rest = append(rest, e.Options[i])
 		}
-		out = append(out, d)
+		if common, ok := intersectDescriptors(d, rest...); ok {
+			out = append(out, common)
+		}
 	}
 	return out
 }

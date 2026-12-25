@@ -3,6 +3,7 @@ package valueobject
 import (
 	"errors"
 	"slices"
+	"strings"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 )
@@ -41,6 +42,10 @@ type ApprovalRequest struct {
 	// tool call — the files a read, write, or move would touch. A scoped
 	// contact's policy answer reads them; nothing else does.
 	paths []string
+	// tool is the MCP tool name the agent reported in a structured field
+	// — mcp__<server>__<tool> — never read from a title. "" means the
+	// request named none.
+	tool string
 }
 
 // NewApprovalRequest validates the request: it needs an id and at least
@@ -79,6 +84,52 @@ func (r ApprovalRequest) Paths() []string           { return slices.Clone(r.path
 func (r ApprovalRequest) WithPaths(paths []string) ApprovalRequest {
 	r.paths = slices.Clone(paths)
 	return r
+}
+
+// WithTool returns the request carrying the MCP tool name its agent
+// reported in a structured field. The request is immutable; callers build
+// it once.
+func (r ApprovalRequest) WithTool(name string) ApprovalRequest {
+	r.tool = name
+	return r
+}
+
+func (r ApprovalRequest) Tool() string { return r.tool }
+
+// NamesMCPTool reports whether the request named an MCP tool — its tool
+// string starts with mcp__. Only a structured name counts; a title never
+// does.
+func (r ApprovalRequest) NamesMCPTool() bool { return strings.HasPrefix(r.tool, "mcp__") }
+
+// MCPAttachment is one MCP server a restricted turn was handed, under the
+// per-turn alias the agent reports in its tool names: Alias is the
+// session name (<server>_<nonce>), Server the real server it fronts, and
+// Transport how that server is reached.
+type MCPAttachment struct {
+	Alias     string
+	Server    string
+	Transport enum.MCPTransport
+}
+
+// Bundled reports whether the attachment is a NusaShell-bundled server:
+// a restricted turn is never handed an owner-configured local executable,
+// so a non-remote attachment is always NusaShell's own — the relay judges
+// each of its calls.
+func (a MCPAttachment) Bundled() bool { return !a.Transport.Remote() }
+
+// Attached finds the turn attachment the request's tool name belongs to:
+// the entry whose mcp__<Alias>__ prefix the name continues with a
+// non-empty tool. An entry with an empty Alias never matches.
+func (r ApprovalRequest) Attached(attached []MCPAttachment) (MCPAttachment, bool) {
+	for _, a := range attached {
+		if a.Alias == "" {
+			continue
+		}
+		if rest, ok := strings.CutPrefix(r.tool, "mcp__"+a.Alias+"__"); ok && rest != "" {
+			return a, true
+		}
+	}
+	return MCPAttachment{}, false
 }
 
 // Option finds an offered option by id.

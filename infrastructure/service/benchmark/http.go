@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"net/url"
 	"time"
+
+	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 )
 
 // requestTimeout bounds one HTTP attempt; a fetch may take several.
@@ -75,7 +77,7 @@ func getOnce(ctx context.Context, client *http.Client, raw string, limit int64) 
 	if err != nil {
 		return nil, &fetchError{reason: reasonOf(err)}
 	}
-	req.Header.Set("User-Agent", "nusashell")
+	req.Header.Set("User-Agent", wire.UserAgent())
 	res, err := client.Do(req)
 	if err != nil {
 		// A canceled parent context is the caller's decision, not a

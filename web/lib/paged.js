@@ -8,7 +8,14 @@
 // the page carries are replaced in place, and page rows not held are
 // inserted on the head side. A page carrying replace:true, or sharing no
 // key with the held rows, is treated as a new first page on either read.
-// Successful states are cached per key in a
+// updateItem applies a local mutation to one loaded row — update(row)
+// answers the replacement, or null to drop the row — advancing the
+// generation and aborting pending page requests so a stale answer cannot
+// resurrect the pre-mutation row; an absent key still drops pending
+// fetches, since an in-flight page can carry the changed row.
+// invalidatePending drops those in-flight answers without touching rows,
+// for a remote change whose target is not loaded. Successful
+// states are cached per key in a
 // bounded LRU, so a controller created later restores rows, params, and
 // paging position without fetching; the caller then calls refreshHead()
 // to catch up. Responses from an older generation are dropped silently.
@@ -198,6 +205,53 @@ export function createPagedCollection({ key, paging, pageSize, place = 'append',
     writeCache();
   };
 
+  // updateItem mutates one loaded row locally — a server-confirmed edit
+  // or delete that must not wait for a page refetch. The key is the
+  // keyOf value; absent means nothing loaded matches. A hit replaces the
+  // rows array (callers memoize on its identity), keeps every other row
+  // and the paging position, and drops in-flight page answers. An absent
+  // key still drops pending fetches when there are any — an in-flight
+  // page fetched before the mutation can carry the changed row — but
+  // with nothing pending it is a no-op.
+  const updateItem = (key, update) => {
+    if (disposed) return;
+    const i = rows.findIndex((row) => keyOf(row) === key);
+    if (i === -1) {
+      if (pending.size === 0) return;
+      generation += 1;
+      abortPending();
+      status = 'idle';
+      error = null;
+      notify();
+      return;
+    }
+    const replaced = update(rows[i]);
+    generation += 1;
+    abortPending();
+    const next = rows.slice();
+    if (replaced === null) next.splice(i, 1);
+    else next[i] = replaced;
+    rows = next;
+    status = 'idle';
+    error = null;
+    notify();
+    writeCache();
+  };
+
+  // invalidatePending drops every in-flight page answer and settles the
+  // paging status without touching rows — a remote change means held pages
+  // fetched before it can carry pre-change rows, so their answers must
+  // not land. With nothing pending it is a no-op, like updateItem's
+  // absent key.
+  const invalidatePending = () => {
+    if (disposed || pending.size === 0) return;
+    generation += 1;
+    abortPending();
+    status = 'idle';
+    error = null;
+    notify();
+  };
+
   const getState = () => ({ rows, hasMore, status, error, params, generation });
   const subscribe = (listener) => {
     listeners.add(listener);
@@ -211,5 +265,5 @@ export function createPagedCollection({ key, paging, pageSize, place = 'append',
     listeners.clear();
   };
 
-  return { getState, subscribe, loadFirst, loadNext, refreshHead, dispose };
+  return { getState, subscribe, loadFirst, loadNext, refreshHead, updateItem, invalidatePending, dispose };
 }

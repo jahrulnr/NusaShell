@@ -1,6 +1,7 @@
 package valueobject
 
 import (
+	"runtime"
 	"testing"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
@@ -27,6 +28,7 @@ func TestPluginSourceValidate(t *testing.T) {
 		"git":  {Kind: enum.PluginSourceGit, URL: "https://example.test/repo.git", SHA: "1234567", Subdir: "plugins/demo"},
 		"ssh":  {Kind: enum.PluginSourceGit, URL: "git@example.test:repo.git"},
 		"file": {Kind: enum.PluginSourceGit, URL: "file:///tmp/repo.git"},
+		"npm":  {Kind: enum.PluginSourceNPM, Package: "@morluto/rea", Version: "7.1.0-beta.1+build.5"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := source.Validate(); err != nil {
@@ -34,6 +36,18 @@ func TestPluginSourceValidate(t *testing.T) {
 			}
 		})
 	}
+	t.Run("native absolute path", func(t *testing.T) {
+		// filepath.IsAbs is OS-defined: a drive-letter path is absolute on
+		// Windows and still rejected on POSIX, where it names nothing.
+		source := PluginSource{Kind: enum.PluginSourcePath, Path: `C:\plugins\demo`}
+		err := source.Validate()
+		if runtime.GOOS == "windows" && err != nil {
+			t.Fatalf("windows drive path rejected: %v", err)
+		}
+		if runtime.GOOS != "windows" && err == nil {
+			t.Fatal("drive-letter path accepted on a POSIX host")
+		}
+	})
 	for name, source := range map[string]PluginSource{
 		"relative path": {Kind: enum.PluginSourcePath, Path: "plugin"},
 		"empty git":     {Kind: enum.PluginSourceGit},
@@ -42,12 +56,94 @@ func TestPluginSourceValidate(t *testing.T) {
 		"bad sha":       {Kind: enum.PluginSourceGit, URL: "https://example.test/r", SHA: "123456z"},
 		"parent subdir": {Kind: enum.PluginSourceGit, URL: "https://example.test/r", Subdir: "../x"},
 		"nested parent": {Kind: enum.PluginSourceGit, URL: "https://example.test/r", Subdir: "a/../b"},
+		"npm range":     {Kind: enum.PluginSourceNPM, Package: "rea", Version: "^7.1.0"},
+		"npm tag":       {Kind: enum.PluginSourceNPM, Package: "rea", Version: "latest"},
+		"npm flag":      {Kind: enum.PluginSourceNPM, Package: "--registry=x", Version: "1.0.0"},
+		"npm upper":     {Kind: enum.PluginSourceNPM, Package: "Rea", Version: "1.0.0"},
+		"npm bare":      {Kind: enum.PluginSourceNPM, Package: "rea"},
+		"builtin empty": {Kind: enum.PluginSourceBuiltin},
+		"builtin root":  {Kind: enum.PluginSourceBuiltin, Path: "."},
+		"builtin up":    {Kind: enum.PluginSourceBuiltin, Path: "../x"},
+		"builtin abs":   {Kind: enum.PluginSourceBuiltin, Path: "/home-assistant"},
+		"builtin dirty": {Kind: enum.PluginSourceBuiltin, Path: "a//b"},
+		"builtin climb": {Kind: enum.PluginSourceBuiltin, Path: "a/../b"},
+		"builtin extra": {Kind: enum.PluginSourceBuiltin, Path: "home-assistant", URL: "https://example.test"},
+		"builtin ref":   {Kind: enum.PluginSourceBuiltin, Path: "home-assistant", Ref: "main"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := source.Validate(); err == nil {
 				t.Fatal("accepted invalid source")
 			}
 		})
+	}
+	for name, source := range map[string]PluginSource{
+		"builtin":        {Kind: enum.PluginSourceBuiltin, Path: "home-assistant"},
+		"builtin nested": {Kind: enum.PluginSourceBuiltin, Path: "catalog/home-assistant"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := source.Validate(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestPluginSourcePinnedAndSameOrigin(t *testing.T) {
+	sha := "0123456789abcdef0123456789abcdef01234567"
+	for name, source := range map[string]PluginSource{
+		"builtin":       {Kind: enum.PluginSourceBuiltin, Path: "home-assistant"},
+		"npm":           {Kind: enum.PluginSourceNPM, Package: "rea", Version: "1.0.0"},
+		"git full sha":  {Kind: enum.PluginSourceGit, URL: "https://example.test/r", SHA: sha},
+		"path":          {Kind: enum.PluginSourcePath, Path: "/tmp/plugin"},
+		"git short sha": {Kind: enum.PluginSourceGit, URL: "https://example.test/r", SHA: "1234567"},
+		"git ref only":  {Kind: enum.PluginSourceGit, URL: "https://example.test/r", Ref: "main"},
+		"git no pin":    {Kind: enum.PluginSourceGit, URL: "https://example.test/r"},
+		"git bad sha40": {Kind: enum.PluginSourceGit, URL: "https://example.test/r", SHA: "0123456789abcdef0123456789abcdef0123456z"},
+	} {
+		want := name == "builtin" || name == "npm" || name == "git full sha"
+		if got := source.Pinned(); got != want {
+			t.Fatalf("%s Pinned = %v, want %v", name, got, want)
+		}
+	}
+
+	gitA := PluginSource{Kind: enum.PluginSourceGit, URL: "https://example.test/r", SHA: sha, Subdir: "plug"}
+	gitB := PluginSource{Kind: enum.PluginSourceGit, URL: "https://example.test/r", Ref: "main", Subdir: "plug"}
+	if !gitA.SameOrigin(gitB) || !gitB.SameOrigin(gitA) {
+		t.Fatal("git sources with different pins are not same origin")
+	}
+	gitC := PluginSource{Kind: enum.PluginSourceGit, URL: "https://example.test/other", SHA: sha, Subdir: "plug"}
+	gitD := PluginSource{Kind: enum.PluginSourceGit, URL: "https://example.test/r", SHA: sha, Subdir: "other"}
+	if gitA.SameOrigin(gitC) || gitA.SameOrigin(gitD) {
+		t.Fatal("different git URL or subdir counted as same origin")
+	}
+	npmA := PluginSource{Kind: enum.PluginSourceNPM, Package: "rea", Version: "1.0.0"}
+	npmB := PluginSource{Kind: enum.PluginSourceNPM, Package: "rea", Version: "2.0.0"}
+	npmC := PluginSource{Kind: enum.PluginSourceNPM, Package: "other", Version: "1.0.0"}
+	if !npmA.SameOrigin(npmB) || npmA.SameOrigin(npmC) {
+		t.Fatal("npm same-origin wrong")
+	}
+	builtinA := PluginSource{Kind: enum.PluginSourceBuiltin, Path: "home-assistant"}
+	builtinB := PluginSource{Kind: enum.PluginSourceBuiltin, Path: "kiwi-flights"}
+	if !builtinA.SameOrigin(PluginSource{Kind: enum.PluginSourceBuiltin, Path: "home-assistant"}) || builtinA.SameOrigin(builtinB) {
+		t.Fatal("builtin same-origin wrong")
+	}
+	pathA := PluginSource{Kind: enum.PluginSourcePath, Path: "/tmp/a"}
+	pathB := PluginSource{Kind: enum.PluginSourcePath, Path: "/tmp/b"}
+	if pathA.SameOrigin(pathB) || pathA.SameOrigin(builtinA) {
+		t.Fatal("path/builtin same-origin wrong")
+	}
+}
+
+func TestReservedMarketplaceNames(t *testing.T) {
+	for _, name := range []string{"direct", RecommendedMarketplace} {
+		if !IsReservedMarketplaceName(name) {
+			t.Fatalf("%q not reserved", name)
+		}
+	}
+	for _, name := range []string{"official", "qa-market", "directx", "nusashell-recommended-x"} {
+		if IsReservedMarketplaceName(name) {
+			t.Fatalf("%q wrongly reserved", name)
+		}
 	}
 }
 

@@ -90,6 +90,8 @@ func (b *upsertBody) toInput(id string) (appprovider.ProviderInput, error) {
 			Seed:                mb.Seed,
 			StopSequences:       mb.StopSequences,
 			Effort:              enum.Effort(mb.Effort),
+			ReasoningSummary:    enum.ReasoningSummary(mb.ReasoningSummary),
+			Verbosity:           enum.Verbosity(mb.Verbosity),
 			ModelType:           enum.ModelType(mb.ModelType),
 			Style:               enum.Style(mb.Style),
 			ContextWindow:       mb.ContextWindow,
@@ -153,6 +155,8 @@ type modelInputBody struct {
 	Seed             *int64            `json:"seed"`
 	StopSequences    []string          `json:"stopSequences"`
 	Effort           string            `json:"effort"`
+	ReasoningSummary string            `json:"reasoningSummary"`
+	Verbosity        string            `json:"verbosity"`
 	ModelType        string            `json:"modelType"`
 	Style            string            `json:"style"`
 	ContextWindow    int               `json:"contextWindow"`

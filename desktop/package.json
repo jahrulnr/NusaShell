@@ -1,0 +1,77 @@
+{
+  "name": "nusashell-desktop",
+  "version": "0.2.1",
+  "private": true,
+  "description": "Cross-platform Electron shell for the NusaShell web application",
+  "author": {
+    "name": "Jahrulnr",
+    "email": "noreply@github.com"
+  },
+  "homepage": "https://github.com/jahrulnr/NusaShell",
+  "desktopName": "nusashell-desktop",
+  "license": "MIT",
+  "type": "commonjs",
+  "main": "src/main.cjs",
+  "scripts": {
+    "start": "node src/dev.cjs",
+    "dev": "node src/dev.cjs",
+    "test": "node --test tests/*.test.mjs",
+    "package:dir": "electron-builder --dir",
+    "dist": "electron-builder"
+  },
+  "devDependencies": {
+    "electron": "44.1.1",
+    "electron-builder": "26.15.7"
+  },
+  "build": {
+    "appId": "com.jahrulnr.nusashell",
+    "productName": "NusaShell",
+    "executableName": "nusashell-desktop",
+    "artifactName": "NusaShell-Desktop-${version}-${os}-${arch}.${ext}",
+    "asar": true,
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "directories": {
+      "output": "../bin/desktop"
+    },
+    "extraResources": [
+      {
+        "from": "../infrastructure/repository/appicon/nusashell.png",
+        "to": "tray-icon.png"
+      }
+    ],
+    "linux": {
+      "icon": "../infrastructure/repository/appicon/nusashell.png",
+      "category": "Utility",
+      "maintainer": "NusaShell Maintainers <noreply@github.com>",
+      "syncDesktopName": true,
+      "target": [
+        "AppImage",
+        "deb"
+      ]
+    },
+    "mac": {
+      "icon": "../infrastructure/repository/appicon/nusashell-512.png",
+      "executableName": "NusaShell",
+      "category": "public.app-category.developer-tools",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "target": [
+        { "target": "zip", "arch": ["arm64", "x64"] },
+        { "target": "dmg", "arch": ["arm64", "x64"] }
+      ],
+      "extraResources": [
+        { "from": "../infrastructure/repository/appicon/nusashell-glyph.png", "to": "tray-icon-mac.png" }
+      ]
+    },
+    "win": {
+      "icon": "../infrastructure/repository/appicon/nusashell.png",
+      "target": [
+        "nsis",
+        "zip"
+      ]
+    }
+  }
+}

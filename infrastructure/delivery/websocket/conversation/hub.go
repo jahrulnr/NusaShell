@@ -12,6 +12,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	appboard "github.com/jahrulnr/nusashell/application/board"
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/mediacodec"
@@ -83,7 +84,6 @@ type Sender interface {
 type Uploads interface {
 	Uploaded(ctx context.Context, ids []string) ([]valueobject.Attachment, error)
 	Annotated(ctx context.Context, convID string, in []appconversation.AnnotationInput) ([]valueobject.Annotation, []valueobject.Attachment, error)
-	Recorded(ctx context.Context, convID, id string) (*valueobject.RecordingRef, error)
 }
 
 // PlanSink binds one room's update_plan calls to the running turn's
@@ -541,7 +541,6 @@ func (h *Hub) turnSend(c *conn, cmd command) {
 	}
 	opts.References = in.References
 	opts.Annotations = in.Annotations
-	opts.Recording = in.Recording
 	h.admitAndRun(c, cmd.RequestID, convID, turn{
 		kind: turnSend, providerID: payload.ProviderID, modelID: payload.ModelID, content: in.Text, attachments: in.Attachments, opts: opts,
 	})
@@ -1305,6 +1304,21 @@ func (h *Hub) BoardChanged(projectID, ticketID string) {
 	h.broadcastLocked(serverFrame{Type: "board.changed", Payload: map[string]string{"projectId": projectID, "ticketId": ticketID}})
 }
 
+// BoardCommentChanged tells every socket that one comment on a project
+// ticket was edited or deleted outside a turn. The frame is the ordinary
+// board.changed plus the targeted commentChange clients patch loaded comment
+// pages from; like BoardChanged it belongs to no room, so it is unsequenced
+// and unjournaled.
+func (h *Hub) BoardCommentChanged(projectID, ticketID string, change appboard.CommentChange) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.broadcastLocked(serverFrame{Type: "board.changed", Payload: map[string]any{
+		"projectId":     projectID,
+		"ticketId":      ticketID,
+		"commentChange": change,
+	}})
+}
+
 // ProvidersChanged tells every socket that a provider record changed outside a
 // room — a save, a catalog merge, or a removal. It belongs to no room, so the
 // frame is unsequenced and unjournaled; the payload names the provider.
@@ -1321,6 +1335,16 @@ func (h *Hub) OfflineInstall(payload any) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.broadcastLocked(serverFrame{Type: "offline.install", Payload: payload})
+}
+
+// ComputerInstall tells every socket about a computer-use install's
+// progress — download, verify, extract — ending in a done or failed
+// phase. It belongs to no room, so the frame is unsequenced and
+// unjournaled.
+func (h *Hub) ComputerInstall(payload any) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.broadcastLocked(serverFrame{Type: "computer.install", Payload: payload})
 }
 
 // broadcastLocked delivers one unsequenced, unjournaled room-level

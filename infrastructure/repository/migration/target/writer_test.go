@@ -1,7 +1,12 @@
 package target
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
@@ -107,6 +112,35 @@ func projectTargetIDFor(t *testing.T, sourceID string) string {
 	return domain.DeterministicID(domain.TargetPrefix("project"), append([]byte(string(domain.SurfaceProjects)+"|"), canonical...))
 }
 
+// legacyProjectDigestForTest reproduces the released project import digest:
+// it ends at instructions because the memory-gate columns did not exist yet.
+func legacyProjectDigestForTest(t *testing.T, record domain.ProjectRecord, targetID string) string {
+	t.Helper()
+	foldersJSON, err := json.Marshal(record.RootPaths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	writeString := func(value string) {
+		var size [4]byte
+		binary.BigEndian.PutUint32(size[:], uint32(len(value)))
+		out.Write(size[:])
+		out.WriteString(value)
+	}
+	writeString(targetID)
+	writeString(record.Name)
+	writeString(string(foldersJSON))
+	out.WriteByte(0) // imported projects start unpinned
+	var number [8]byte
+	binary.BigEndian.PutUint64(number[:], uint64(time.UnixMilli(record.CreatedAtMs).UTC().UnixNano()))
+	out.Write(number[:])
+	binary.BigEndian.PutUint64(number[:], uint64(time.UnixMilli(record.UpdatedAtMs).UTC().UnixNano()))
+	out.Write(number[:])
+	writeString("")
+	sum := sha256.Sum256(out.Bytes())
+	return hex.EncodeToString(sum[:])
+}
+
 func TestWriterImportsProjectsAndClosesLifecycle(t *testing.T) {
 	ctx := context.Background()
 	root := scratchDir(t)
@@ -165,10 +199,16 @@ func TestWriterImportsProjectsAndClosesLifecycle(t *testing.T) {
 	if !got.UpdatedAt().Equal(time.UnixMilli(1700000000101).UTC()) {
 		t.Fatalf("updated = %v", got.UpdatedAt())
 	}
+	if !got.MemoryGlobalEnabled() || !got.MemoryProjectEnabled() {
+		t.Fatalf("imported project memory gates = %v/%v, want both on", got.MemoryGlobalEnabled(), got.MemoryProjectEnabled())
+	}
 	id2 := projectTargetIDFor(t, "p2")
 	got2, err := projects.Get(ctx, id2)
 	if err != nil || len(got2.Folders()) != 1 || got2.Folders()[0] != "/elsewhere/beta" {
 		t.Fatalf("non-workspace path mapping = %v err %v", got2.Folders(), err)
+	}
+	if !got2.MemoryGlobalEnabled() || !got2.MemoryProjectEnabled() {
+		t.Fatalf("second imported project memory gates = %v/%v, want both on", got2.MemoryGlobalEnabled(), got2.MemoryProjectEnabled())
 	}
 
 	store := control.NewStore(root)
@@ -251,7 +291,49 @@ func TestWriterResumeReconcilesReservedPresentObject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	target1 := domain.TargetRef{Kind: "project", ID: projectTargetIDFor(t, "p1")}
 	target2 := domain.TargetRef{Kind: "project", ID: projectTargetIDFor(t, "p2")}
+	// A receipt written by the released importer carries the released project
+	// digest, which ended before the memory-gate columns existed. The default
+	// enabled gates are the same object state, so resume must not conflict.
+	legacyDigest := legacyProjectDigestForTest(t, first, target1.ID)
+	rewritten := false
+	for i := range idMap.Bindings {
+		if idMap.Bindings[i].Target == target1 {
+			idMap.Bindings[i].ObjectDigest = legacyDigest
+			rewritten = true
+		}
+	}
+	if !rewritten {
+		t.Fatal("first project binding missing; released-digest resume is not being tested")
+	}
+	// The ledger is authoritative on resume, so the released-format fixture
+	// rewrites its commit digest too — not only the materialized ID map.
+	ledgerEntries, _, err := store.ReadLedger()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rewritten = false
+	for i := range ledgerEntries {
+		if ledgerEntries[i].Target == target1 && ledgerEntries[i].Operation == domain.OperationCommit {
+			ledgerEntries[i].ObjectDigest = legacyDigest
+			rewritten = true
+		}
+	}
+	if !rewritten {
+		t.Fatal("first project commit missing; released-digest resume is not being tested")
+	}
+	var rawLedger bytes.Buffer
+	for _, entry := range ledgerEntries {
+		line, err := control.MarshalLedgerLine(control.ControlLedgerEntry(entry))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rawLedger.Write(line)
+	}
+	if err := os.WriteFile(filepath.Join(root, "migrations", "nusamation", "ledger.jsonl"), rawLedger.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	seq := int64(3)
 	if err := store.AppendLedger(domain.LedgerEntry{
 		FormatVersion: domain.FormatVersion, MigrationID: receipt.MigrationID, Seq: seq, At: time.Now().UTC(),
@@ -314,6 +396,63 @@ func TestWriterResumeReconcilesReservedPresentObject(t *testing.T) {
 	surfaces[domain.SurfaceProjects] = domain.SurfaceResult{State: domain.SurfaceComplete, Counts: domain.Counts{Source: 2, Imported: 2}, Issues: []domain.Issue{}}
 	if err := resume.FinishRun(ctx, domain.RunOutcome{Status: domain.ReceiptComplete, Surfaces: surfaces, Warnings: []string{}}); err != nil {
 		t.Fatalf("FinishRun: %v", err)
+	}
+	verify, err := NewRepository().VerifyRun(ctx, root)
+	if err != nil {
+		t.Fatalf("read-only VerifyRun with a released project digest: %v", err)
+	}
+	if verify.Status != domain.VerifyPass {
+		t.Fatalf("read-only verify status = %q, want pass: %+v", verify.Status, verify)
+	}
+}
+
+func TestVerifyRunAcceptsReleasedBrowserRecordingBinding(t *testing.T) {
+	root := t.TempDir()
+	now := time.Now().UTC()
+	id := strings.Repeat("1", 32)
+	plan := strings.Repeat("a", 64)
+	digest := strings.Repeat("f", 64)
+	surfaces := domain.NewSurfaceResults()
+	surfaces[domain.SurfaceBrowserRecordings] = domain.SurfaceResult{State: domain.SurfaceComplete, Counts: domain.Counts{Source: 1, Imported: 1}, Issues: []domain.Issue{}}
+	finished := now
+	receipt := domain.Receipt{
+		FormatVersion: domain.FormatVersion, MigrationID: id, Revision: 1, Status: domain.ReceiptComplete,
+		Source: domain.SourceDescriptor{Kind: domain.SourceKind, Root: filepath.Join(root, "source"), SchemaVersion: 14,
+			Fingerprint: domain.SourceFingerprint{DBSHA256: strings.Repeat("b", 64), ManifestSHA256: strings.Repeat("c", 64), SecretKeyHMAC: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", SchemaVersion: 14}},
+		Target:     domain.TargetDescriptor{Identity: domain.StorageIdentity{Path: root, Volume: "dev", File: "inode"}, StorageRoot: root, WorkspaceRoot: filepath.Join(root, "workspace"), WorkspaceChild: filepath.Join(root, "workspace", "source")},
+		Selection:  domain.Selection{Requested: []domain.SurfaceID{domain.SurfaceBrowserRecordings}, Effective: []domain.SurfaceID{domain.SurfaceBrowserRecordings}},
+		PlanDigest: plan, StartedAt: now.Add(-time.Second), UpdatedAt: now, FinishedAt: &finished,
+		Surfaces: surfaces, Verify: domain.VerifyResult{Status: domain.VerifyPass, Checks: []domain.VerifyCheck{}},
+	}
+	source := domain.SourceRef{Kind: "browser_recording", IDParts: []string{"rec1"}}
+	target := domain.TargetRef{Kind: "browser-recording", ID: "rec1"}
+	idMap := domain.IDMap{FormatVersion: domain.FormatVersion, MigrationID: id, PlanDigest: plan, UpdatedAt: now,
+		Bindings: []domain.IDBinding{{Source: source, Target: target, Status: domain.BindingCommitted, ObjectDigest: digest}}}
+	ledger := []domain.LedgerEntry{
+		{FormatVersion: domain.FormatVersion, MigrationID: id, Seq: 1, At: now, Surface: string(domain.SurfaceBrowserRecordings), Source: source, Target: target, Operation: domain.OperationReserve, State: domain.LedgerReserved, PlanDigest: plan, ObjectDigest: digest},
+		{FormatVersion: domain.FormatVersion, MigrationID: id, Seq: 2, At: now, Surface: string(domain.SurfaceBrowserRecordings), Source: source, Target: target, Operation: domain.OperationCommit, State: domain.LedgerCommitted, PlanDigest: plan, ObjectDigest: digest},
+	}
+	store := control.NewStore(root)
+	if err := store.WriteReceipt(receipt); err != nil {
+		t.Fatalf("write old receipt: %v", err)
+	}
+	if err := store.WriteIDMap(idMap); err != nil {
+		t.Fatalf("write old ID map: %v", err)
+	}
+	if err := store.CreateLedger(); err != nil {
+		t.Fatalf("create old ledger: %v", err)
+	}
+	for _, entry := range ledger {
+		if err := store.AppendLedger(entry); err != nil {
+			t.Fatalf("append old ledger: %v", err)
+		}
+	}
+	verify, err := NewRepository().VerifyRun(t.Context(), root)
+	if err != nil {
+		t.Fatalf("VerifyRun rejected old recording binding: %v", err)
+	}
+	if verify.Status != domain.VerifyPass {
+		t.Fatalf("VerifyRun status = %s; checks=%+v", verify.Status, verify.Checks)
 	}
 }
 
@@ -1043,56 +1182,5 @@ func TestWriterCrashWindowResumeReplaysLedger(t *testing.T) {
 	finalLedger, _, _ := store.ReadLedger()
 	if err := domain.ValidateBundle(receipt, finalMap, finalLedger); err != nil {
 		t.Fatalf("final bundle invalid: %v", err)
-	}
-}
-
-func TestWriterRecordingConflictRefusesOverwrite(t *testing.T) {
-	ctx := context.Background()
-	root := scratchDir(t)
-	lease := acquireWriterLease(t, root)
-	input := writerRunStart(t, lease, root)
-	input.Selection = domain.Selection{
-		Requested: []domain.SurfaceID{domain.SurfaceBrowserRecordings},
-		Effective: []domain.SurfaceID{domain.SurfaceBrowserRecordings},
-	}
-	// Pre-create a conflicting target directory for the deterministic id.
-	conflict := filepath.Join(root, "recordings", "rec1")
-	if err := os.MkdirAll(conflict, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(conflict, "meta.json"), []byte(`{"id":"rec1","status":"completed"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	writer := NewRepository()
-	if _, err := writer.StartRun(ctx, input); err != nil {
-		t.Fatalf("StartRun: %v", err)
-	}
-	source := t.TempDir()
-	recDir := filepath.Join(source, "rec1")
-	if err := os.MkdirAll(recDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	meta := []byte(`{"id":"rec1","sessionId":"s1","conversationId":"","profile":"default","status":"completed","env":"local","createdAt":1,"startedAt":1,"lastSeq":0,"counts":{}}`)
-	if err := os.WriteFile(filepath.Join(recDir, "meta.json"), meta, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	record := domain.BrowserRecordingRecord{
-		Source:    domain.SourceRef{Kind: "browser_recording", IDParts: []string{"rec1"}},
-		SourceDir: recDir, Profile: "default", Status: "completed", Env: "local",
-		Manifest: []domain.AssetRef{
-			{RelativePath: "meta.json", Size: int64(len(meta)), SHA256: "unused"},
-		},
-	}
-	_, err := writer.ImportSurface(ctx, domain.SurfaceInput{Surface: domain.SurfaceBrowserRecordings, Payload: domain.SurfacePayload{BrowserRecordings: []domain.BrowserRecordingRecord{record}}})
-	if !errors.Is(err, domain.ErrTargetObjectConflict) {
-		t.Fatalf("err = %v, want TARGET_OBJECT_CONFLICT", err)
-	}
-	// The conflicting directory is untouched.
-	raw, readErr := os.ReadFile(filepath.Join(conflict, "meta.json"))
-	if readErr != nil || string(raw) != `{"id":"rec1","status":"completed"}` {
-		t.Fatalf("conflict directory modified: %v %q", readErr, raw)
-	}
-	if entries, _ := os.ReadDir(conflict); len(entries) != 1 {
-		t.Fatalf("conflict directory entries = %d, want 1", len(entries))
 	}
 }

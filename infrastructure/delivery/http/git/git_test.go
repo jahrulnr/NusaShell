@@ -13,6 +13,7 @@ import (
 
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	appgit "github.com/jahrulnr/nusashell/application/git"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 )
@@ -41,6 +42,11 @@ func (f *fakeGit) Locate(_ context.Context, dir string) (dservice.GitRepo, error
 		return dservice.GitRepo{}, &dservice.GitUnavailable{Reason: dservice.GitNotRepo, Detail: "fatal: not a git repository"}
 	}
 	return dservice.GitRepo{Root: dir}, nil
+}
+
+func (f *fakeGit) Discover(_ context.Context, root string) (dservice.GitDiscovery, error) {
+	f.record("Discover " + root)
+	return dservice.GitDiscovery{}, nil
 }
 
 func (f *fakeGit) Status(_ context.Context, root string) (dservice.GitStatus, error) {
@@ -139,10 +145,15 @@ func (f fakeText) UtilityWindow(context.Context) (int, int, error) {
 	return 0, 0, nil
 }
 
+// noProjects is an app without projects.
+type noProjects struct{}
+
+func (noProjects) List(context.Context) ([]aggregate.Project, error) { return nil, nil }
+
 // router mounts the source-control routes over the real use case and the fakes.
 func router(g *fakeGit, roots []string) *gin.Engine {
 	gin.SetMode(gin.TestMode)
-	app := appgit.New(appgit.Options{Git: g, Places: fakePlaces{roots: roots}, Text: fakeText{answer: "Add the thing"}})
+	app := appgit.New(appgit.Options{Git: g, Places: fakePlaces{roots: roots}, Text: fakeText{answer: "Add the thing"}, Projects: noProjects{}})
 	r := gin.New()
 	Register(r.Group("/api"), Deps{App: app})
 	return r

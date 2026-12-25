@@ -15,13 +15,17 @@ export const LONG_TIMEOUT_MS = 10 * 60_000;
 const GIT_TIMEOUT_MS = 60_000;
 
 export class ApiError extends Error {
-  constructor(status, code, message, problem = false) {
+  constructor(status, code, message, problem = false, data = null) {
     super(message);
     this.status = status;
     this.code = code;
     // problem is true when the body was our own problem document (it carried
     // a code): the status is then the server's answer, not a gateway's.
     this.problem = problem;
+    // data is the parsed problem body, so a caller can read the extras a
+    // problem carries beyond code/detail — plugin_check_failed's masked
+    // program output is one.
+    this.data = data;
   }
 }
 
@@ -34,12 +38,17 @@ let unauthenticated = () => {};
 export function onUnauthenticated(fn) { unauthenticated = fn; }
 
 export async function request(method, path, { body, timeout = TIMEOUT_MS, signal, keepalive = false, contentType, headers: extraHeaders } = {}) {
+  // A signal already aborted — a cancel that landed while a question
+  // was open — rejects the way an in-flight abort does, without a fetch.
+  if (signal?.aborted) throw signal.reason ?? new DOMException('The operation was aborted.', 'AbortError');
   // A Blob/ArrayBuffer/view body goes out byte-for-byte — file uploads and
   // document imports are raw bodies, not JSON. contentType names the wire
   // type; extraHeaders carries request-scoped headers like If-Match.
+  // timeout null means no client deadline: the caller cancels through
+  // signal instead (a big transfer must not die at ten minutes).
   const raw = body instanceof Blob || body instanceof ArrayBuffer || ArrayBuffer.isView(body);
   const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(new DOMException('timeout', 'TimeoutError')), timeout);
+  const timer = timeout ? setTimeout(() => ctl.abort(new DOMException('timeout', 'TimeoutError')), timeout) : null;
   const onAbort = () => ctl.abort(signal.reason);
   signal?.addEventListener('abort', onAbort, { once: true });
   let res;
@@ -57,22 +66,55 @@ export async function request(method, path, { body, timeout = TIMEOUT_MS, signal
       body: body === undefined || body instanceof FormData || raw ? body : JSON.stringify(body),
     });
   } catch (err) {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
     if (signal?.aborted) throw err;
     if (ctl.signal.aborted) throw new ApiError(0, 'timeout', 'The server took too long to answer.');
     throw new ApiError(0, 'network', 'Cannot reach the NusaShell server. Is `nusashell serve` running?');
+  }
+  if (res.status === 204) {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
+    return null;
+  }
+  let text;
+  try {
+    text = await res.text();
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    if (ctl.signal.aborted) throw new ApiError(0, 'timeout', 'The server took too long to answer.');
+    throw err;
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', onAbort);
   }
-  if (res.status === 204) return null;
-  const text = await res.text();
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch { /* non-JSON */ }
   if (res.status === 401 && data?.code === 'unauthenticated' && !path.startsWith('/api/auth/')) unauthenticated();
   if (!res.ok) {
-    throw new ApiError(res.status, data?.code || 'http_' + res.status, data?.detail || data?.title || `Request failed (HTTP ${res.status})`, Boolean(data?.code));
+    throw new ApiError(res.status, data?.code || 'http_' + res.status, data?.detail || data?.title || `Request failed (HTTP ${res.status})`, Boolean(data?.code), data);
   }
   return data;
+}
+
+// A request the server answers only when a model is done waits in silence, and
+// a browser may drop such a connection when the computer's network changes
+// (Firefox does, for 127.0.0.1 too). rejoin asks again after a drop, so it is
+// only for a request the server joins to the work already running. A failure
+// sooner than DROPPED_AFTER_MS means the server was not there: no retry.
+const DROPPED_AFTER_MS = 3_000;
+const REJOIN_PAUSE_MS = 1_000;
+const REJOIN_TRIES = 5;
+export async function rejoin(ask, { droppedAfter = DROPPED_AFTER_MS, pause = REJOIN_PAUSE_MS, tries = REJOIN_TRIES } = {}) {
+  for (let n = 1; ; n++) {
+    const asked = Date.now();
+    try {
+      return await ask();
+    } catch (e) {
+      if (e?.code !== 'network' || Date.now() - asked < droppedAfter || n >= tries) throw e;
+    }
+    await new Promise((resolve) => setTimeout(resolve, pause));
+  }
 }
 
 const q = (params) => {
@@ -134,8 +176,8 @@ export const api = {
   // A delete waits for the room's running turn to stop, and an agent may take
   // a while to answer the stop, so it gets longer than a plain call.
   remove: (cid) => request('DELETE', `/api/conversations/${id(cid)}`, { timeout: 2 * 60_000 }),
-  // A purge can run a while — every thread, its uploads, picks,
-  // recordings, and views. The confirm word is the contract's own check.
+  // A purge can run a while — every thread, its uploads, page marks,
+  // and saved views. The confirm word is the contract's own check.
   deleteAllConversations: () => request('DELETE', '/api/conversations', { body: { confirm: 'DELETE' }, timeout: LONG_TIMEOUT_MS }),
   // commands is the room's slash-command catalog: the native commands plus the
   // room's agent commands, native first, each with this room's availability.
@@ -193,6 +235,15 @@ export const api = {
   // files. FormData must not carry a manual Content-Type — the browser's
   // boundary is the contract.
   commentTicket: (pid, ref, form) => request('POST', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}/comments`, { body: form }),
+  // editTicketComment rewrites an owner comment's text — {"body": "..."},
+  // empty string allowed while files remain; deleteTicketComment removes
+  // the comment and its files (204).
+  editTicketComment: (pid, ref, cid, body) => request('PATCH', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}/comments/${id(cid)}`, { body: { body } }),
+  deleteTicketComment: (pid, ref, cid) => request('DELETE', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}/comments/${id(cid)}`),
+  // getTicketComment reads one stored comment — the fetch a board.changed
+  // commentChange {id, deleted} makes for a loaded row; the event itself
+  // carries no body by contract.
+  getTicketComment: (pid, ref, cid) => request('GET', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}/comments/${id(cid)}`),
   archiveTicket: (pid, ref) => request('POST', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}/archive`, { body: {} }),
   restoreTicket: (pid, ref) => request('POST', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}/restore`, { body: {} }),
   deleteTicket: (pid, ref) => request('DELETE', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}`),
@@ -308,6 +359,11 @@ export const api = {
   skillChange: (cid, workspace = '') => request('GET', `/api/skill-changes/${id(cid)}` + q({ workspace })),
   revertSkillChange: (cid, { workspace = '', reason = '' } = {}) =>
     request('POST', `/api/skill-changes/${id(cid)}/revert` + q({ workspace }), { body: { reason } }),
+  // startSkillBuild opens a skill builder room for one class of task and
+  // answers 202 {conversationId} at once; the build runs in the room's
+  // background. brief and project are sent only when set.
+  startSkillBuild: ({ topic, brief = '', project = '' } = {}) =>
+    request('POST', '/api/skill-builds', { body: { topic, ...(brief ? { brief } : {}), ...(project ? { project } : {}) } }),
   plugins: () => request('GET', '/api/plugins'),
   plugin: (pid) => request('GET', `/api/plugins/${id(pid)}`),
   installPlugin: (body) => request('POST', '/api/plugins', { body, timeout: 5 * 60_000 }),
@@ -315,6 +371,7 @@ export const api = {
   disablePlugin: (pid) => request('POST', `/api/plugins/${id(pid)}/disable`),
   updatePlugin: (pid) => request('POST', `/api/plugins/${id(pid)}/update`, { timeout: 5 * 60_000 }),
   configurePlugin: (pid, body) => request('PATCH', `/api/plugins/${id(pid)}/config`, { body }),
+  startProgram: (pid) => request('POST', `/api/plugins/${id(pid)}/program`, { timeout: 60_000 }),
   uninstallPlugin: (pid, keepData) => request('DELETE', `/api/plugins/${id(pid)}` + q({ keepData: keepData ? 'true' : 'false' })),
   marketplaces: () => request('GET', '/api/plugin-marketplaces'),
   marketplace: (name) => request('GET', `/api/plugin-marketplaces/${id(name)}`),
@@ -363,9 +420,14 @@ export const api = {
   },
   uploadFromFile: (path, place, signal) => request('POST', '/api/uploads' + q(place), { body: { path }, timeout: LONG_TIMEOUT_MS, signal }),
   // transcribe turns a voice recording into text on the speech-to-text role.
-  transcribe: (audio, signal) => {
+  // scope names whose content the audio is — the open thread, or the project
+  // a fresh thread will join — so a local-models-only project admits only a
+  // local transcriber (ADR-0021).
+  transcribe: (audio, signal, scope = {}) => {
     const form = new FormData();
     form.append('audio', audio, 'voice.' + ((audio.type.split(';')[0].split('/')[1]) || 'webm'));
+    if (scope.conversationId) form.append('conversationId', scope.conversationId);
+    else if (scope.projectId) form.append('projectId', scope.projectId);
     return request('POST', '/api/transcriptions', { body: form, timeout: LONG_TIMEOUT_MS, signal });
   },
   // Offline speech: the install surface behind Settings → Models → Audio.
@@ -378,6 +440,10 @@ export const api = {
   offlineTTSInstall: (voice, consent) => request('POST', '/api/media/offline/tts/install', { body: { voice, consent } }),
   offlineTTSCancel: () => request('POST', '/api/media/offline/tts/cancel'),
   offlineTTSRemove: () => request('DELETE', '/api/media/offline/tts'),
+  computerStatus: () => request('GET', '/api/computer', { timeout: 30_000 }),
+  computerInstall: () => request('POST', '/api/computer/install'),
+  computerRemove: () => request('DELETE', '/api/computer'),
+  computerPermissions: () => request('POST', '/api/computer/permissions', { timeout: 30_000 }),
   references: (params, signal) => request('GET', `/api/references?${new URLSearchParams(params)}`, { signal, timeout: 20_000 }),
   // view is a thread's kept draft and side pane; no id is the composer of
   // a thread not started yet. keepalive lets a save outlive the page.
@@ -404,16 +470,34 @@ export const api = {
   importBrowserProfile: (body) => request('POST', '/api/browser/imports', { body, timeout: 5 * 60_000 }),
   switchBrowserProfile: (cid, profile) => request('PUT', `/api/conversations/${id(cid)}/browser/profile`, { body: { profile }, timeout: 60_000 }),
   // Tabs of the thread's browser: the active one is the browser's target.
+  browserTabIconURL: (cid, tab, icon) => `/api/conversations/${id(cid)}/browser/tabs/${id(tab)}/icon/${id(icon)}`,
   browserTabs: (cid) => request('GET', `/api/conversations/${id(cid)}/browser/tabs`),
   newBrowserTab: (cid, url) => request('POST', `/api/conversations/${id(cid)}/browser/tabs`, { body: url ? { url } : {}, timeout: 60_000 }),
   selectBrowserTab: (cid, tab) => request('PUT', `/api/conversations/${id(cid)}/browser/tabs/${id(tab)}/active`),
   closeBrowserTab: (cid, tab) => request('DELETE', `/api/conversations/${id(cid)}/browser/tabs/${id(tab)}`),
+  // The P1 control routes: each answers the status read. browserHistory
+  // (no Step) is the address bar's visit suggestions — a different route.
+  browserHistoryStep: (cid, delta) => request('POST', `/api/conversations/${id(cid)}/browser/history`, { body: { delta } }),
+  browserReload: (cid) => request('POST', `/api/conversations/${id(cid)}/browser/reload`),
+  browserStop: (cid) => request('POST', `/api/conversations/${id(cid)}/browser/stop`),
+  setBrowserZoom: (cid, percent) => request('PUT', `/api/conversations/${id(cid)}/browser/zoom`, { body: { percent } }),
+  browserFind: (cid, query, step) => request('POST', `/api/conversations/${id(cid)}/browser/find`, { body: { query, step } }),
+  setBrowserDevice: (cid, preset) => request('PUT', `/api/conversations/${id(cid)}/browser/device`, { body: { preset } }),
+  // annotateMode arms the native in-page pick listener; it answers the
+  // status read with the annotation field included.
+  setBrowserAnnotateMode: (cid, armed) => request('PUT', `/api/conversations/${id(cid)}/browser/annotate/mode`, { body: { armed } }),
   browserInstallOffer: () => request('GET', '/api/browser/install'),
   // The server gives an install 15 minutes.
   browserInstall: (method) => request('POST', '/api/browser/install', { body: { method }, timeout: 16 * 60_000 }),
-  recordings: (cid) => request('GET', `/api/conversations/${id(cid)}/recordings`),
-  recordingSummaryURL: (cid, rid) => `/api/conversations/${id(cid)}/recordings/${id(rid)}/summary`,
   pageLogins: (cid) => request('GET', `/api/conversations/${id(cid)}/browser/logins`),
+  // The login-offer decision and the picked-login fill — REST twins of
+  // the live view's login/autofill frames; each answers the status read.
+  browserLoginOffer: (cid, body) => request('POST', `/api/conversations/${id(cid)}/browser/login-offer`, { body }),
+  browserAutofill: (cid, lid) => request('POST', `/api/conversations/${id(cid)}/browser/logins/${id(lid)}/autofill`),
+  // The certificate trust and sign-in answers — REST twins of the shell's
+  // pending prompts; each answers the status read.
+  browserCertificate: (cid, host) => request('POST', `/api/conversations/${id(cid)}/browser/certificate`, { body: { host, trust: true } }),
+  browserAuth: (cid, body) => request('POST', `/api/conversations/${id(cid)}/browser/auth`, { body }),
   // annotatePage is the live-view element pick. It is deliberately not
   // named `annotate`: the conversation metadata write above already owns
   // that key, and a second `annotate` in this object silently replaced it —
@@ -448,6 +532,15 @@ export const api = {
   logoutAgent: (aid) => request('POST', `/api/agents/${id(aid)}/logout`, { timeout: 60_000 }),
   restartAgent: (aid) => request('POST', `/api/agents/${id(aid)}/restart`),
   agentModels: (aid) => request('GET', `/api/agents/${id(aid)}/models`, { timeout: 2 * 60_000 }),
+  // The first update read starts the server's check; later reads poll it.
+  agentUpdate: (aid) => request('GET', `/api/agents/${id(aid)}/update`),
+  // Asking for the update is accepted (202) and runs on the server's clock.
+  updateAgent: (aid) => request('POST', `/api/agents/${id(aid)}/update`),
+  // sayHello asks the freshly connected model or agent for its first
+  // words (POST /api/hello). The server gives up at 90 s; the client waits
+  // 100 s so its own timeout never pre-empts the server's message, and an
+  // abort signal cancels the billed call when the wizard step is left.
+  sayHello: (body, { signal } = {}) => request('POST', '/api/hello', { body, timeout: 100_000, signal }),
   answerElicitation: (cid, eid, body) => request('POST', `/api/conversations/${id(cid)}/elicitations/${id(eid)}`, { body }),
   approvals: (cid) => request('GET', `/api/conversations/${id(cid)}/approvals`),
   answerApproval: (cid, rid, optionId) => request('POST', `/api/conversations/${id(cid)}/approvals/${id(rid)}`, { body: { optionId } }),
@@ -485,7 +578,59 @@ export const api = {
   enableMcpServer: (sid, enabled) => request('PATCH', `/api/mcp-servers/${id(sid)}`, { body: { enabled } }),
   deleteMcpServer: (sid) => request('DELETE', `/api/mcp-servers/${id(sid)}`),
   browse: (path) => request('GET', '/api/fs/browse' + q({ path })),
-  list: (path) => request('GET', '/api/fs/list' + q({ path })),
+  // list answers one page of a directory for the Files pane: q and hidden
+  // are server filters, offset/limit the page (the server caps limit at
+  // 1000). A caller checking that a path still lists passes limit 1.
+  list: (path, { q: query = '', hidden, offset = 0, limit = 500, signal } = {}) =>
+    request('GET', '/api/fs/list' + q({ path, q: query, hidden: hidden ? 1 : undefined, offset, limit }), { signal }),
+  // The file actions. createEntry/renameEntry answer one entry; transfer
+  // and delete answer { done, failed } and run long on big trees, so they
+  // get the long budget. uploadEntry streams raw bytes through XHR — the
+  // fetch wrapper has no upload progress and aborts by timeout, which an
+  // upload must not have.
+  createEntry: (dir, name, kind) => request('POST', '/api/fs/entries', { body: { dir, name, kind } }),
+  renameEntry: (path, name) => request('POST', '/api/fs/rename', { body: { path, name } }),
+  // Transfer and delete have no client timeout — a large tree can take
+  // longer than any fixed budget; the caller's AbortController behind a
+  // Cancel button is the only stop.
+  transferEntries: (action, paths, dir, onConflict, { signal } = {}) => request('POST', '/api/fs/transfer',
+    { body: { action, paths, dir, onConflict }, signal, timeout: null }),
+  deleteEntries: (paths, permanent = false, { signal } = {}) => request('POST', '/api/fs/delete',
+    { body: { paths, permanent }, signal, timeout: null }),
+  // readText/writeText are the editor's pair: write carries the digest
+  // readText answered, and the server refuses with file_changed when the
+  // file moved on disk.
+  readText: (path) => request('GET', '/api/fs/text' + q({ path })),
+  writeText: (path, text, digest) => request('PUT', '/api/fs/text', { body: { path, text, digest } }),
+  uploadEntry: (dir, name, onConflict, file, { onProgress, signal } = {}) => new Promise((resolve, reject) => {
+    // A signal already aborted — a cancel that landed while a question
+    // was open — must not send the file anyway.
+    if (signal?.aborted) { reject(new DOMException('The upload was cancelled.', 'AbortError')); return; }
+    const xhr = new XMLHttpRequest();
+    xhr.open('PUT', '/api/fs/upload' + q({ dir, name, onConflict }));
+    if (csrfToken) xhr.setRequestHeader('X-CSRF-Token', csrfToken);
+    const onAbort = () => xhr.abort();
+    signal?.addEventListener('abort', onAbort, { once: true });
+    xhr.upload.onprogress = (e) => { if (e.lengthComputable && onProgress) onProgress(e.loaded / e.total); };
+    xhr.onload = () => {
+      signal?.removeEventListener('abort', onAbort);
+      let data = null;
+      try { data = xhr.responseText ? JSON.parse(xhr.responseText) : null; } catch { /* not JSON */ }
+      if (xhr.status >= 200 && xhr.status < 300) { resolve(data); return; }
+      const code = data?.code || (xhr.status === 0 ? 'network' : 'internal');
+      const message = data?.detail || data?.message || `Upload failed (${xhr.status})`;
+      reject(new ApiError(xhr.status, code, message, !!data?.code));
+    };
+    xhr.onerror = () => {
+      signal?.removeEventListener('abort', onAbort);
+      reject(new ApiError(0, 'network', 'Upload failed: the connection dropped.'));
+    };
+    xhr.onabort = () => {
+      signal?.removeEventListener('abort', onAbort);
+      reject(new DOMException('The upload was cancelled.', 'AbortError'));
+    };
+    xhr.send(file);
+  }),
   // The working folder's meaning-search consent: the server's stored
   // value only, a missing row reads as off.
   meaningConsent: (path) => request('GET', '/api/fs/meaning-consent' + q({ path })),
@@ -509,8 +654,11 @@ export const api = {
   gitPull: (place, body) => request('POST', '/api/git/pull' + q(place), { body, timeout: LONG_TIMEOUT_MS }),
   gitPush: (place, body) => request('POST', '/api/git/push' + q(place), { body, timeout: LONG_TIMEOUT_MS }),
   // message asks the utility model for a commit message for the staged
-  // changes; it never commits.
-  gitMessage: (place, body) => request('POST', '/api/git/message' + q(place), { body, timeout: LONG_TIMEOUT_MS }),
+  // changes; it never commits. A dropped connection asks again and joins the call.
+  gitMessage: (place, body) => rejoin(() => request('POST', '/api/git/message' + q(place), { body, timeout: LONG_TIMEOUT_MS })),
+  // enhance asks the utility model to rewrite one instruction field's
+  // draft; the answer is text only — the form's own Save stores it.
+  enhance: (body) => request('POST', '/api/enhance', { body, timeout: LONG_TIMEOUT_MS }),
 
   usage: () => request('GET', '/api/usage'),
   // Telemetry reads (stages 1–2): usage aggregations, the per-call
@@ -532,6 +680,10 @@ export const api = {
   checkUpdate: () => request('POST', '/api/update/check', { timeout: 60_000 }),
   installUpdate: () => request('POST', '/api/update/install'),
   installProgress: () => request('GET', '/api/update/install'),
+  desktopUpdate: () => request('GET', '/api/update/desktop'),
+  checkDesktopUpdate: () => request('POST', '/api/update/desktop/check', { timeout: 60_000 }),
+  installDesktopUpdate: () => request('POST', '/api/update/desktop/install'),
+  desktopInstallProgress: () => request('GET', '/api/update/desktop/install'),
 };
 
 export function errorText(err) {

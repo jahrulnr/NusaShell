@@ -6,12 +6,14 @@ package threadsearch
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	applocalmodel "github.com/jahrulnr/nusashell/application/localmodel"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
@@ -148,6 +150,17 @@ func (w *watching) AppendMessage(ctx context.Context, convID string, msg entity.
 	return persisted, err
 }
 
+// PersistStreamMessage indexes the canonical reply a stream journal
+// commits — the same live hook AppendMessage fires, gated on the line
+// actually landing (inserted) so an idempotent retry never re-indexes.
+func (w *watching) PersistStreamMessage(ctx context.Context, convID string, msg entity.Message) (bool, error) {
+	inserted, err := w.Conversation.PersistStreamMessage(ctx, convID, msg)
+	if inserted {
+		w.x.noteMessage(ctx, convID, msg)
+	}
+	return inserted, err
+}
+
 func (w *watching) Clear(ctx context.Context, conv *aggregate.Conversation) error {
 	if err := w.Conversation.Clear(ctx, conv); err != nil {
 		return err
@@ -184,6 +197,20 @@ func (w *watching) Compact(ctx context.Context, convID string, summary entity.Me
 	return nil
 }
 
+// ImportLive publishes an imported room, then marks it for the indexing
+// walk — a whole room's worth of lines no per-message hook ever saw.
+func (w *watching) ImportLive(ctx context.Context, room drepo.ImportedRoom, expected *drepo.RoomImportVersion) error {
+	imp, ok := w.Conversation.(drepo.ConversationImporter)
+	if !ok {
+		return errors.New("conversation store cannot publish imports")
+	}
+	if err := imp.ImportLive(ctx, room, expected); err != nil {
+		return err
+	}
+	w.x.noteConversation(room.ID, nil)
+	return nil
+}
+
 // noteMessage embeds one just-persisted message directly — the live hook
 // never waits on the floor — and marks its room for the reconciliation
 // walk that heals drift, orphans, and earlier embed failures.
@@ -192,6 +219,9 @@ func (x *Indexer) noteMessage(ctx context.Context, convID string, msg entity.Mes
 		return
 	}
 	ctx = context.WithoutCancel(ctx)
+	// The room's project rides the context: indexing embeds the room's own
+	// words, so a switched-on project gates the embed like a turn would.
+	ctx = dservice.WithConversationID(ctx, convID)
 	// The appended line is the history's tail, so its position is the
 	// room's message count minus one; a concurrent append can skew it,
 	// and the walk's created-at check repairs the row later.
@@ -210,7 +240,9 @@ func (x *Indexer) noteMessage(ctx context.Context, convID string, msg entity.Mes
 func (x *Indexer) embedOne(ctx context.Context, convID string, seq int, msg entity.Message) {
 	vecs, model, err := x.embed.Embed(ctx, []string{vectorText(msg.Content())}, dservice.EmbedDocument)
 	if err != nil {
-		x.log.Warn("threadsearch: could not embed a message", "conversation", convID, "err", err)
+		if !errors.Is(err, applocalmodel.ErrRefused) {
+			x.log.Warn("threadsearch: could not embed a message", "conversation", convID, "err", err)
+		}
 		return
 	}
 	if model == "" || len(vecs) != 1 {
@@ -331,6 +363,9 @@ func (x *Indexer) backfillTick(ctx context.Context) {
 // the embedding model it used, or "" when the room has nothing to index
 // or no embedding model is set.
 func (x *Indexer) walk(ctx context.Context, convID string, exempt map[string]struct{}, backfill bool) string {
+	// Every embed below carries this room's words; the room's project is
+	// the content declaration the local-models-only gate reads.
+	ctx = dservice.WithConversationID(ctx, convID)
 	info, err := x.convs.Info(ctx, convID)
 	if err != nil || info.MessageCount == 0 {
 		return ""
@@ -365,7 +400,9 @@ func (x *Indexer) walk(ctx context.Context, convID string, exempt map[string]str
 		// reused below when that candidate still needs one.
 		vecs, m, err := x.embed.Embed(ctx, []string{cands[len(cands)-1].text}, dservice.EmbedDocument)
 		if err != nil {
-			x.log.Warn("threadsearch: could not embed", "conversation", convID, "err", err)
+			if !errors.Is(err, applocalmodel.ErrRefused) {
+				x.log.Warn("threadsearch: could not embed", "conversation", convID, "err", err)
+			}
 			return ""
 		}
 		if m == "" {
@@ -439,7 +476,9 @@ func (x *Indexer) walk(ctx context.Context, convID string, exempt map[string]str
 		}
 		vecs, m, err := x.embed.Embed(ctx, texts, dservice.EmbedDocument)
 		if err != nil {
-			x.log.Warn("threadsearch: could not embed", "conversation", convID, "err", err)
+			if !errors.Is(err, applocalmodel.ErrRefused) {
+				x.log.Warn("threadsearch: could not embed", "conversation", convID, "err", err)
+			}
 			break
 		}
 		if m == "" {

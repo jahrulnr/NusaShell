@@ -105,7 +105,11 @@ func (g Grant) Bind(ctx context.Context) (context.Context, func()) {
 	}
 	bctx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(g.Scope, cancel)
-	return dservice.WithContactAccess(bctx, rules), func() { stop(); cancel() }
+	bctx = dservice.WithContactAccess(bctx, rules)
+	if profile, ok := dservice.BrowserChatFrom(g.Scope); ok {
+		bctx = dservice.WithBrowserChat(bctx, profile)
+	}
+	return bctx, func() { stop(); cancel() }
 }
 
 // Resolve answers what a presented token is good for: its thread and,

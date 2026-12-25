@@ -1,18 +1,19 @@
 package valueobject
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+)
 
 // UserInput is one user submission — send, queue, or in-flight steer —
-// as a single unit: text plus the selections, uploads, live-page marks,
-// and browser recording it carries. The three commands differ only in
-// when the input runs; the payload is the same (a steer rejects a
-// recording — it belongs to a new message).
+// as a single unit: text plus the selections, uploads, and live-page marks.
+// The three commands differ only in when the input runs; the payload is the same.
 type UserInput struct {
 	Text        string
 	References  []Reference
 	Attachments []Attachment
 	Annotations []Annotation
-	Recording   *RecordingRef
 	// Relay is the provenance of a prompt another thread sent into this room:
 	// the sender's record, never text inside the body. A steered relay carries
 	// it so the line the turn folds is born with its provenance, and a reader
@@ -37,6 +38,11 @@ type UserInput struct {
 	// folded steer is found by is the steer part's SteerInput, the folded
 	// record's message id.
 	InputID string
+	// Origin is where these words came from — web, channel, automation,
+	// conversation, board, or event — when it differs from the turn's own.
+	// "" = unknown, and an unknown origin is never counted as the owner's
+	// own chat.
+	Origin enum.TurnOriginKind
 }
 
 // Recorded reports whether the input carries provenance its accepting room
@@ -45,8 +51,8 @@ type UserInput struct {
 func (u UserInput) Recorded() bool { return u.Relay != nil || u.Event != nil || u.Handoff != nil }
 
 // Empty reports whether the input carries nothing — no text, uploads,
-// marks, or recording. An empty submission would mint an empty room and
+// or marks. An empty submission would mint an empty room and
 // burn a turn on nothing, so transports reject it.
 func (u UserInput) Empty() bool {
-	return strings.TrimSpace(u.Text) == "" && len(u.Attachments) == 0 && len(u.Annotations) == 0 && u.Recording == nil
+	return strings.TrimSpace(u.Text) == "" && len(u.Attachments) == 0 && len(u.Annotations) == 0
 }

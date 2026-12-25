@@ -116,6 +116,42 @@ func TestBoardCatalogFilterTools(t *testing.T) {
 	}
 }
 
+func TestBoardGetArgumentHintsAndPassesThroughValidExtraArguments(t *testing.T) {
+	cat, _ := boardCatalogFixture(t)
+	server := cat.Server("c_a")
+
+	_, err := server.Call(context.Background(), "get", json.RawMessage(`{"id":"tk_x"}`))
+	if err == nil {
+		t.Fatal("wrong-key call should fail")
+	}
+	for _, want := range []string{
+		`unknown argument "id" for board_get`,
+		`missing required argument "ref" for board_get`,
+		`ref (required)`,
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q missing %q", err, want)
+		}
+	}
+
+	_, err = server.Call(context.Background(), "get", json.RawMessage(`{}`))
+	if err == nil || !strings.Contains(err.Error(), `ticket ref is required: "#12", "12", or the ticket id`) || !strings.Contains(err.Error(), `missing required argument "ref"`) {
+		t.Fatalf("empty ref error = %v", err)
+	}
+
+	if _, err := callBoard(t, cat, "c_a", "create", `{"title":"Hint test"}`); err != nil {
+		t.Fatal(err)
+	}
+	res, err := server.Call(context.Background(), "get", json.RawMessage(`{"ref":"#1","note":"x"}`))
+	if err != nil || strings.Contains(res.Content[0].Text, "hint:") {
+		t.Fatalf("valid ref with tolerated extra argument = %+v, %v", res, err)
+	}
+	_, err = server.Call(context.Background(), "get", json.RawMessage(`{"ref":"#999"}`))
+	if err == nil || err.Error() != "ticket not found" || strings.Contains(err.Error(), "hint:") {
+		t.Fatalf("missing ticket error = %v, want original not-found without hint", err)
+	}
+}
+
 func TestBoardCatalogScopeCreateListAndMeAssignee(t *testing.T) {
 	cat, _ := boardCatalogFixture(t)
 	for _, tool := range []string{"list", "get", "create", "update", "comment", "watch", "unwatch", "archive", "restore", "delete"} {

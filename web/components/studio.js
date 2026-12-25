@@ -2,10 +2,10 @@
 // the model's capability-checked media options. They stage on the room's
 // selection and ride the next send/edit; unlike Settings → Models, nothing
 // here writes the provider catalog.
-import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
-import { api, errorText } from '../lib/api.js';
+import { html, useEffect, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore } from '../lib/store.js';
 import { selection, setSelection, setStudioModel, studioByName, studioKind, studioModel, studioOptions, studioParams, studioSeed } from '../lib/chat.js';
+import { classifyStudioParams, descriptorUsable, ensureStudioCaps, peekStudioCaps, studioModelServes, studioParamNoticeText } from '../lib/studio-capabilities.js';
 import { Icon } from './icons.js';
 import { cx, Button, Select, Spinner, Popover, usePopoverOpen, usePopoverTrigger } from './ui.js';
 import { OptionControl } from './media-options.js';
@@ -17,18 +17,25 @@ function setParams(room, patch) {
   setSelection(room, { studioParams: { ...studioParams(room), ...patch } });
 }
 
-function ParamSelect({ room, field, label, values }) {
+function ParamSelect({ room, field, label, values, numeric = false }) {
   const cur = studioParams(room)[field];
   return html`<label class="flex min-w-0 flex-col gap-1">
     <span class="text-xs text-muted">${label}</span>
     <${Select} label=${label} class="min-w-0!" value=${String(cur ?? '')} options=${[{ value: '', text: 'Default' }, ...values.map((v) => ({ value: String(v), text: String(v) }))]}
-      onChange=${(v) => setParams(room, { [field]: field === 'count' ? Number(v || 0) : v })} />
+      onChange=${(v) => setParams(room, { [field]: numeric ? Number(v || 0) : v })} />
   </label>`;
 }
 
 // ParamText commits on blur/enter like the option controls, so a half-typed
-// value does not become part of a send by accident.
-function ParamText({ room, field, label, placeholder = '', numeric = false, max = 0 }) {
+// value does not become part of a send by accident. min/max bound numeric
+// kinds; string kinds take maxLength as the descriptor's UTF-8 byte limit
+// (0 = the shared 512-byte ceiling) beside StudioParams' own 32-code-point cap.
+const utf8 = new TextEncoder();
+const codePoints = (s) => [...s].length;
+const utf8Bytes = (s) => utf8.encode(s).length;
+const PARAM_STRING_POINTS = 32;
+const PARAM_STRING_BYTES = 512;
+function ParamText({ room, field, label, placeholder = '', numeric = false, min = 0, max = 0, maxLength = 0 }) {
   const cur = studioParams(room)[field];
   const shown = numeric ? (cur ? String(cur) : '') : cur || '';
   const [text, setText] = useState(shown);
@@ -43,11 +50,14 @@ function ParamText({ room, field, label, placeholder = '', numeric = false, max 
       return;
     }
     if (!numeric) {
-      if (t.length > 32) { setBad('At most 32 characters.'); return; }
+      if (codePoints(t) > PARAM_STRING_POINTS) { setBad(`At most ${PARAM_STRING_POINTS} characters.`); return; }
+      const limit = maxLength > 0 ? maxLength : PARAM_STRING_BYTES;
+      if (utf8Bytes(t) > limit) { setBad(`At most ${limit} bytes.`); return; }
       setBad(''); setParams(room, { [field]: t }); return;
     }
     const n = Number(t);
-    if (!Number.isInteger(n) || n < 0 || (max && n > max)) { setBad(max ? `Enter a whole number up to ${max}.` : 'Enter a whole number.'); return; }
+    const range = max && min ? ` from ${min} to ${max}` : max ? ` up to ${max}` : min ? ` from ${min}` : '';
+    if (!Number.isInteger(n) || n < min || (max && n > max)) { setBad(`Enter a whole number${range}.`); return; }
     setBad(''); setParams(room, { [field]: n });
   };
   return html`<label class="flex min-w-0 flex-col gap-1">
@@ -58,57 +68,99 @@ function ParamText({ room, field, label, placeholder = '', numeric = false, max 
   </label>`;
 }
 
-function StudioParams({ room, kind }) {
+// The call-owned fields each studio kind can set, in display order. Which
+// of them render is the server report's call: a field appears only while a
+// ready capabilities answer marks it supported, drawn with the reported
+// descriptor's own label, choices, and bounds — never a hard-coded list.
+const PARAM_FIELDS = { image: ['aspectRatio', 'size', 'count'], video: ['aspectRatio', 'resolution', 'duration', 'generateAudio'] };
+
+// paramControl draws one supported field from its descriptor.
+function paramControl(room, field, d) {
+  const label = d?.label || field;
+  switch (d?.type) {
+    case 'enum':
+      return html`<${ParamSelect} room=${room} field=${field} label=${label} values=${d.values || []} />`;
+    case 'integer':
+    case 'number':
+      if (Array.isArray(d.values) && d.values.length) return html`<${ParamSelect} room=${room} field=${field} label=${label} values=${d.values} numeric />`;
+      return html`<${ParamText} room=${room} field=${field} label=${label} numeric min=${d.min ?? 0} max=${d.max ?? 0} />`;
+    case 'boolean': {
+      const cur = studioParams(room)[field];
+      return html`<label class="flex min-w-0 flex-col gap-1">
+        <span class="text-xs text-muted">${label}</span>
+        <${Select} label=${label} class="min-w-0!" value=${cur === null || cur === undefined ? '' : String(cur)} options=${[
+          { value: '', text: 'Default' }, { value: 'true', text: 'On' }, { value: 'false', text: 'Off' }]}
+          onChange=${(v) => setParams(room, { [field]: v === '' ? null : v === 'true' })} />
+      </label>`;
+    }
+    case 'string':
+      return html`<${ParamText} room=${room} field=${field} label=${label} maxLength=${d.maxLength || 0} />`;
+    default:
+      return null;
+  }
+}
+
+function StudioParams({ room, kind, capsState }) {
   if (kind === 'speech' || kind === 'music') return null;
-  const audio = studioParams(room).generateAudio;
+  const { caps, phase } = capsState || {};
+  // No ready report, no controls — and no claim that staged values are
+  // invalid either; only a ready answer can say that.
+  if (phase !== 'ready' || !caps) return null;
+  const report = caps.studio?.parameters || {};
+  const params = studioParams(room);
+  const controls = (PARAM_FIELDS[kind] || [])
+    .filter((f) => report[f]?.status === 'supported' && descriptorUsable(report[f].descriptor))
+    .map((f) => paramControl(room, f, report[f].descriptor))
+    .filter(Boolean);
+  // Unknown or missing evidence warns but may send; explicit unsupported
+  // evidence or a value outside it blocks until reset. Reset clears only
+  // the blocked keys — unverified values stay exactly as the owner staged
+  // them, including across a model or endpoint change.
+  const classes = classifyStudioParams(params, report, kind);
+  const unverifiedText = studioParamNoticeText('unverified', classes.unverified);
+  const blockedText = studioParamNoticeText('blocked', classes.blocked);
+  if (!controls.length && !unverifiedText && !blockedText) return null;
+  const resetBlocked = () => {
+    const next = { ...params };
+    for (const key of classes.blocked) next[key] = key === 'generateAudio' ? null : key === 'count' || key === 'duration' ? 0 : '';
+    setSelection(room, { studioParams: next });
+  };
   return html`<div class="flex flex-col gap-2">
     <div class=${titleCls}>Parameters</div>
-    <div class=${cx('grid grid-cols-2 gap-2.5', kind === 'image' && 'sm:grid-cols-3')}>
-      ${kind === 'image' && html`
-        <${ParamSelect} room=${room} field="aspectRatio" label="Aspect ratio" values=${['1:1', '16:9', '9:16', '4:3', '3:4']} />
-        <${ParamText} room=${room} field="size" label="Size" placeholder="e.g. 1024x1024 or 2K" />
-        <${ParamSelect} room=${room} field="count" label="Count" values=${[1, 2, 3, 4]} />`}
-      ${kind === 'video' && html`
-        <${ParamSelect} room=${room} field="aspectRatio" label="Aspect ratio" values=${['16:9', '9:16', '1:1']} />
-        <${ParamSelect} room=${room} field="resolution" label="Resolution" values=${['720p', '1080p']} />
-        <${ParamText} room=${room} field="duration" label="Duration (seconds)" numeric max=${600} />
-        <label class="flex min-w-0 flex-col gap-1">
-          <span class="text-xs text-muted">Audio</span>
-          <${Select} label="Audio" class="min-w-0!" value=${audio === null ? '' : String(audio)} options=${[
-            { value: '', text: 'Default' }, { value: 'true', text: 'On' }, { value: 'false', text: 'Off' }]}
-            onChange=${(v) => setParams(room, { generateAudio: v === '' ? null : v === 'true' })} />
-        </label>`}
-    </div>
+    ${blockedText && html`<div class="flex items-center gap-2 text-xs text-bad" role="alert">
+      <span class="flex-1">${blockedText}</span>
+      <${Button} kind="ghost" onClick=${resetBlocked}>Reset</${Button}>
+    </div>`}
+    ${unverifiedText && html`<div class="flex items-center gap-2 text-xs text-warn" role="status">
+      <span class="flex-1">${unverifiedText}</span>
+    </div>`}
+    ${controls.length > 0 && html`<div class=${cx('grid grid-cols-2 gap-2.5', kind === 'image' && 'sm:grid-cols-3')}>
+      ${controls}
+    </div>`}
   </div>`;
 }
 
-// useStudioCaps is the capability read behind the generation chip: the same
-// read Settings → Models makes, owned here rather than inside the popover so
-// the chip itself can decide whether a speech model has anything to offer —
-// and so closing the panel does not throw the answer away.
+// useStudioCaps is the capability read behind the generation chip: the
+// shared cache in lib/studio-capabilities.js, so the chip and the
+// thread-settings panel ask once for the same provider/model/endpoint —
+// and a revisit shows the kept answer at once. The hook subscribes the
+// store so a cache emission re-renders its consumers; a selection the
+// cache has never seen reads as loading until its own answer lands, and a
+// late answer can only ever land on its own key.
 export function useStudioCaps(providerId, modelId, endpoint) {
-  const [caps, setCaps] = useState(null);
-  const [phase, setPhase] = useState('loading'); // loading | ready | error
-  const [err, setErr] = useState('');
-  const [slow, setSlow] = useState(false);
-  const flight = useRef(0);
-
-  const load = async (refresh) => {
-    if (!providerId || !modelId) return;
-    const n = ++flight.current;
-    setPhase('loading'); setErr(''); setSlow(false);
-    const timer = setTimeout(() => { if (n === flight.current) setSlow(true); }, 2500);
-    try {
-      const res = await api.mediaCapabilities(providerId, modelId, endpoint, refresh);
-      if (n === flight.current) { setCaps(res); setPhase('ready'); }
-    } catch (e) {
-      if (n === flight.current) { setErr(errorText(e)); setPhase('error'); }
-    }
-    clearTimeout(timer);
-  };
-  useEffect(() => { setCaps(null); }, [providerId, modelId]);
-  useEffect(() => { load(false); }, [providerId, modelId, endpoint]);
-  return { caps, phase, err, slow, load };
+  useStore();
+  const ep = endpoint || '';
+  const entry = peekStudioCaps(providerId, modelId, ep);
+  // entry is a dependency so a cache wipe — a replaced provider catalog —
+  // re-reads: its identity is the only signal the wipe leaves behind, and
+  // ensure's own dedupe keeps the refire from reading twice.
+  useEffect(() => {
+    if (!entry || entry.phase !== 'loading') ensureStudioCaps(providerId, modelId, ep);
+  }, [providerId, modelId, ep, entry]);
+  const load = (refresh) => ensureStudioCaps(providerId, modelId, ep, refresh === true);
+  if (!providerId || !modelId) return { caps: null, phase: 'idle', err: '', slow: false, load };
+  if (!entry) return { caps: null, phase: 'loading', err: '', slow: false, load };
+  return { caps: entry.caps, phase: entry.phase, err: entry.err, slow: entry.slow, load };
 }
 
 // StudioOptions edits the request-scoped media options. It uses the same
@@ -215,10 +267,10 @@ export function generationSummary(kind, params, options) {
 }
 
 // StudioModelSelect is the generation panel's first section: every catalog
-// model of the room's medium, grouped by provider — plus the Settings
-// role's own pick, marked, even when the catalog never typed it (id-exact
-// resolution accepts an untyped model, so the list must too). A pick goes
-// through setStudioModel, which rebinds model and options in one patch.
+// model that positively serves the room's medium, grouped by provider —
+// broken providers stay out, and the Settings role's own pick is marked
+// when it is the resolved one. A pick goes through setStudioModel, which
+// rebinds model and options in one patch.
 function StudioModelSelect({ room, kind }) {
   const s = useStore();
   const sel = selection(room);
@@ -228,11 +280,7 @@ function StudioModelSelect({ room, kind }) {
   let flat = 0;
   for (const p of [...(s.providers.items || [])].sort(studioByName)) {
     if (p.broken) continue;
-    const models = (p.models || []).filter((m) => m.modelType === kind);
-    if (rolePick && p.id === rolePick.providerId) {
-      const rm = (p.models || []).find((m) => m.id === rolePick.modelId);
-      if (rm && (!rm.modelType || rm.modelType === kind) && !models.some((m) => m.id === rm.id)) models.push(rm);
-    }
+    const models = (p.models || []).filter((m) => studioModelServes(m, kind));
     if (!models.length) continue;
     models.sort(studioByName);
     flat += models.length;
@@ -241,6 +289,7 @@ function StudioModelSelect({ room, kind }) {
       options: models.map((m) => ({
         value: p.id + '\n' + m.id,
         text: (m.name || m.id) + (rolePick && p.id === rolePick.providerId && m.id === rolePick.modelId ? ' · from Settings' : ''),
+        search: m.id,
       })),
     });
   }
@@ -296,7 +345,7 @@ export function GenerationPicker({ room }) {
 export function GenerationBody({ room, kind, capsState }) {
   return html`<div class="flex flex-col gap-4 px-3 py-3">
     <${StudioModelSelect} room=${room} kind=${kind} />
-    <${StudioParams} room=${room} kind=${kind} />
+    <${StudioParams} room=${room} kind=${kind} capsState=${capsState} />
     <${StudioOptions} room=${room} kind=${kind} capsState=${capsState} />
   </div>`;
 }

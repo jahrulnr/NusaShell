@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 installDOM();
 const { html, render } = await import('/vendor/preact/htm-preact.mjs');
 const { AcpStep } = await import('../components/setup.js');
-const { POLL, POLL_DONE, installFor } = await import('../lib/setup.js');
+const { POLL, POLL_DONE, STILL_LOOKING, LOOK_AGAIN, installFor } = await import('../lib/setup.js');
 
 const step = (kind, text) => ({ kind, text });
 const CATALOG = { hostPlatform: 'linux', data: [
@@ -91,7 +91,8 @@ beforeEach(() => {
 test('catalog cards show on an empty detect, with the typed install steps', async () => {
   mockApi(baseRoutes({ data: [] }));
   const { host } = mount();
-  await until(() => text(host).includes('Install an agent'), 'catalog heading never showed');
+  await until(() => cardOf(host, 'opencode.ai/v2/install') !== null, 'the catalog cards never showed');
+  assert.ok(text(host).includes('Install an agent'));
   assert.ok(text(host).includes('Antigravity CLI (Google)'));
   assert.ok(text(host).includes('OpenCode'));
   // opencode's install is a copyable command; agy's is a download page link,
@@ -113,10 +114,7 @@ test('Use probes first, then saves — probe before PUT, with the detected argv'
     'POST /api/agents/probe': { ok: true, authNeeded: false, authMethods: [], models: ['m'], error: '' },
   }));
   const { host, saved } = mount();
-  await until(() => buttons(host, 'See all options').length === 1, 'See all toggle never showed');
-  // See all reveals the cards over the detected row.
-  buttons(host, 'See all options')[0].click();
-  await until(() => cardOf(host, 'opencode.ai/v2/install'), 'opencode card never showed after See all');
+  await until(() => cardOf(host, 'opencode.ai/v2/install') !== null, 'opencode card never showed');
   const card = cardOf(host, 'opencode.ai/v2/install');
   buttons(card, 'Use')[0].click();
   await until(() => saved.length === 1, 'onSaved never fired');
@@ -136,8 +134,6 @@ test('authNeeded shows the login command and Check again — no save until a cle
       : { ok: true, authNeeded: false, authMethods: [], models: ['m'], error: '' }),
   }));
   const { host } = mount();
-  await until(() => buttons(host, 'See all options').length === 1, 'See all toggle never showed');
-  buttons(host, 'See all options')[0].click();
   await until(() => cardOf(host, 'opencode.ai/v2/install') !== null, 'opencode card never showed');
   const card = cardOf(host, 'opencode.ai/v2/install');
   buttons(card, 'Use')[0].click();
@@ -157,8 +153,6 @@ test('a failed probe shows the error, keeps the install line, and never saves', 
     'POST /api/agents/probe': { ok: false, authNeeded: false, authMethods: [], models: [], error: 'boom' },
   }));
   const { host } = mount();
-  await until(() => buttons(host, 'See all options').length === 1, 'See all toggle never showed');
-  buttons(host, 'See all options')[0].click();
   await until(() => cardOf(host, 'opencode.ai/v2/install') !== null, 'opencode card never showed');
   const card = cardOf(host, 'opencode.ai/v2/install');
   buttons(card, 'Use')[0].click();
@@ -191,39 +185,113 @@ test('polling is bounded: POLL.max looks, then POLL_DONE, and unmount leaves no 
   }
 });
 
-test('a detected row probes before it saves', async () => {
-  mockApi(baseRoutes(OTHER_DETECT, {
-    'PUT /api/agents/other': { id: 'other', name: 'Other Agent' },
-    'POST /api/agents/probe': { ok: true, authNeeded: false, authMethods: [], models: ['m'], error: '' },
-  }));
-  const { host, saved } = mount();
-  await until(() => buttons(host, 'Use').length === 1, 'detected row Use never showed');
-  buttons(host, 'Use')[0].click();
-  await until(() => saved.length === 1, 'onSaved never fired');
-  const pi = calls.findIndex((c) => c.method === 'POST' && c.url === '/api/agents/probe');
-  const si = calls.findIndex((c) => c.method === 'PUT' && c.url === '/api/agents/other');
-  assert.ok(pi !== -1 && si !== -1 && pi < si, `request order wrong: ${JSON.stringify(calls.map((c) => c.method + ' ' + c.url))}`);
-  assert.deepEqual(calls[pi].body, { command: '/usr/bin/other', args: ['--acp'] });
-  render(null, host);
+test('the look-again poll runs while agents are detected too', async () => {
+  const keep = { everyMs: POLL.everyMs, max: POLL.max };
+  POLL.everyMs = 20;
+  POLL.max = 3;
+  try {
+    mockApi(baseRoutes(OC_DETECT));
+    const { host } = mount();
+    await until(() => text(host).includes(STILL_LOOKING), 'STILL_LOOKING never showed with a detection');
+    await until(() => cardOf(host, 'opencode.ai/v2/install') !== null, 'opencode card never showed');
+    await until(() => text(host).includes(POLL_DONE), 'POLL_DONE never showed', 3000);
+    assert.equal(detects().length, 1 + POLL.max, `detect calls = ${detects().length}`);
+    render(null, host);
+  } finally {
+    POLL.everyMs = keep.everyMs;
+    POLL.max = keep.max;
+  }
 });
 
-test('a detected row that needs sign-in never saves until a clean probe', async () => {
+test('Look again opens a new bounded window of looks', async () => {
+  const keep = { everyMs: POLL.everyMs, max: POLL.max };
+  POLL.everyMs = 1;
+  POLL.max = 2;
+  try {
+    mockApi(baseRoutes({ data: [] }));
+    const { host } = mount();
+    await until(() => text(host).includes(POLL_DONE), 'POLL_DONE never showed', 3000);
+    assert.equal(detects().length, 1 + POLL.max, `detect calls = ${detects().length}`);
+    const again = buttons(host, LOOK_AGAIN);
+    assert.equal(again.length, 1, 'Look again missing after the window ended');
+    // A wider second window keeps STILL_LOOKING on screen long enough to see.
+    POLL.everyMs = 20;
+    POLL.max = 4;
+    again[0].click();
+    await until(() => text(host).includes(STILL_LOOKING), 'STILL_LOOKING never came back', 2000);
+    await until(() => text(host).includes(POLL_DONE), 'the second window never ended', 3000);
+    assert.equal(detects().length, 1 + 2 + POLL.max, `detect calls = ${detects().length}`);
+    render(null, host);
+  } finally {
+    POLL.everyMs = keep.everyMs;
+    POLL.max = keep.max;
+  }
+});
+
+test('a probe in flight pauses the look-again poll', async () => {
+  const keep = { everyMs: POLL.everyMs, max: POLL.max };
+  POLL.everyMs = 1;
+  POLL.max = 50;
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  try {
+    mockApi(baseRoutes(OC_DETECT, {
+      'POST /api/agents/probe': () => gate.then(() => ({ ok: true, authNeeded: false, authMethods: [], models: ['m'], error: '' })),
+      'PUT /api/agents/opencode': { id: 'opencode', name: 'OpenCode' },
+    }));
+    const { host, saved } = mount();
+    await until(() => cardOf(host, 'opencode.ai/v2/install') !== null, 'opencode card never showed');
+    // Let a few poll ticks land before the probe starts.
+    await until(() => detects().length >= 3, 'the poll never ticked');
+    buttons(cardOf(host, 'opencode.ai/v2/install'), 'Use')[0].click();
+    await until(() => probes().length === 1, 'the probe never fired');
+    await sleep(40);
+    const frozen = detects().length;
+    await sleep(60);
+    assert.equal(detects().length, frozen, `detect calls kept coming during the probe: ${frozen} -> ${detects().length}`);
+    release();
+    await until(() => saved.length === 1, 'onSaved never fired');
+    const after = detects().length;
+    await until(() => detects().length > after, 'the poll never resumed after the probe', 2000);
+    render(null, host);
+  } finally {
+    release?.();
+    POLL.everyMs = keep.everyMs;
+    POLL.max = keep.max;
+  }
+});
+
+test('a detect failure shows its error with retry and keeps the cards', async () => {
+  const keep = { everyMs: POLL.everyMs, max: POLL.max };
+  POLL.everyMs = 60000;
+  POLL.max = 50;
   let n = 0;
-  mockApi(baseRoutes(OTHER_DETECT, {
-    'PUT /api/agents/other': { id: 'other', name: 'Other Agent' },
-    'POST /api/agents/probe': () => (++n === 1
-      ? { ok: false, authNeeded: true, authMethods: [{ id: 'x', type: 'terminal', command: 'fake-acp --login' }], models: [], error: '' }
-      : { ok: true, authNeeded: false, authMethods: [], models: ['m'], error: '' }),
-  }));
+  try {
+    mockApi(baseRoutes({ data: [] }, {
+      'GET /api/agents/detect': () => (++n === 1 ? [500, { code: 'boom', detail: 'detect broke' }] : OC_DETECT),
+    }));
+    const { host } = mount();
+    await until(() => text(host).includes('Could not look for agent CLIs'), 'the detect error never showed');
+    assert.ok(text(host).includes('detect broke'), 'the detect error message missing');
+    // The catalog does not depend on the detect answer — the cards stay.
+    assert.ok(cardOf(host, 'opencode.ai/v2/install') !== null, 'the cards vanished with the detect error');
+    buttons(host, 'Retry')[0].click();
+    await until(() => cardOf(host, 'opencode.ai/v2/install') !== null && !text(host).includes('Could not look for agent CLIs'), 'retry never recovered the detect');
+    assert.equal(detects().length, 2, `detect calls = ${detects().length}`);
+    render(null, host);
+  } finally {
+    POLL.everyMs = keep.everyMs;
+    POLL.max = keep.max;
+  }
+});
+
+test('the cards show over detections with no found list or toggle', async () => {
+  mockApi(baseRoutes(OTHER_DETECT));
   const { host } = mount();
-  await until(() => buttons(host, 'Use').length === 1, 'detected row Use never showed');
-  buttons(host, 'Use')[0].click();
-  await until(() => text(host).includes('fake-acp --login'), 'terminal login command never showed');
-  assert.equal(puts().length, 0, 'an auth-needed probe must not save');
-  assert.ok(buttons(host, 'Check again').length === 1, 'Check again missing');
-  buttons(host, 'Check again')[0].click();
-  await until(() => puts().length === 1, 'second probe never saved');
-  assert.equal(probes().length, 2);
+  await until(() => cardOf(host, 'opencode.ai/v2/install') !== null, 'the catalog cards never showed');
+  assert.equal(buttons(host, 'See all options').length, 0, 'See all came back');
+  assert.equal(buttons(host, 'Hide options').length, 0, 'Hide options came back');
+  assert.ok(!text(host).includes('Other Agent'), 'the found-agents list is back inside the install step');
   render(null, host);
 });
 
@@ -281,20 +349,6 @@ test('the manual form probes before it saves, and a failure keeps the values', a
   assert.equal(puts().length, 0, 'a failed probe must not save');
   assert.equal(inputs()[0].value, 'my-agent-cli', 'the command field was cleared');
   assert.equal(inputs()[2].value, 'My agent', 'the name field was cleared');
-  render(null, host);
-});
-
-test('See all reveals the cards over detections, Hide options takes them back', async () => {
-  mockApi(baseRoutes(OTHER_DETECT));
-  const { host } = mount();
-  await until(() => buttons(host, 'See all options').length === 1, 'See all toggle never showed');
-  assert.equal(cardOf(host, 'opencode.ai/v2/install'), null, 'cards must start hidden');
-  assert.ok(!text(host).includes('Install an agent'), 'catalog heading showed early');
-  buttons(host, 'See all options')[0].click();
-  await until(() => cardOf(host, 'opencode.ai/v2/install') !== null, 'cards never showed');
-  assert.ok(text(host).includes('Install an agent'));
-  buttons(host, 'Hide options')[0].click();
-  await until(() => cardOf(host, 'opencode.ai/v2/install') === null, 'cards never hid');
   render(null, host);
 });
 
@@ -385,8 +439,6 @@ test('a timed-out probe shows the timeout line, keeps the install handoff, and n
     'POST /api/agents/probe': { ok: false, timedOut: true, error: 'the agent did not answer within 1m30s' },
   }));
   const { host } = mount();
-  await until(() => buttons(host, 'See all options').length === 1, 'See all toggle never showed');
-  buttons(host, 'See all options')[0].click();
   await until(() => cardOf(host, 'opencode.ai/v2/install') !== null, 'opencode card never showed');
   const card = cardOf(host, 'opencode.ai/v2/install');
   buttons(card, 'Use')[0].click();
@@ -402,5 +454,17 @@ test('a timed-out probe shows the timeout line, keeps the install handoff, and n
   buttons(card, 'Check again')[0].click();
   await until(() => probes().length === 2, 'retry never probed again');
   assert.equal(puts().length, 0, 'the retry saved anyway');
+  render(null, host);
+});
+
+// every catalog id with a FILLED glyph shows it on its card.
+test('every catalog card gets its filled glyph', async () => {
+  mockApi(baseRoutes({ data: [] }));
+  const { host } = mount();
+  await until(() => cardOf(host, 'opencode.ai/v2/install') !== null, 'the catalog cards never showed');
+  for (const marker of ['antigravity.google/download', 'opencode.ai/v2/install', 'cli.kiro.dev/install']) {
+    const card = cardOf(host, marker);
+    assert.equal(card?.querySelector('svg')?.getAttribute('fill'), 'currentColor', `${marker} card lost its glyph`);
+  }
   render(null, host);
 });

@@ -29,6 +29,8 @@ type metaRecord struct {
 	SidekickOf     string                       `json:"sidekickOf,omitempty"`
 	WatchOf        string                       `json:"watchOf,omitempty"`
 	ReviewOf       string                       `json:"reviewOf,omitempty"`
+	Build          *skillBuildRecord            `json:"build,omitempty"`
+	Sandboxed      bool                         `json:"sandboxed,omitempty"`
 	WorkerOf       string                       `json:"workerOf,omitempty"`
 	WorkerGroup    string                       `json:"workerGroup,omitempty"`
 	WorkerEnvelope string                       `json:"workerEnvelope,omitempty"`
@@ -67,6 +69,10 @@ type metaRecord struct {
 	// Interruption is the outcome behind an interrupted terminal; omitted
 	// otherwise — including rooms interrupted before causes were recorded.
 	Interruption *turnInterruptionRecord `json:"interruption,omitempty"`
+	// ContinueChain is the crash-loop budget the turn chain already spent —
+	// outcome state like the triple itself: it survives an interruption
+	// record replacing the last, so it cannot sit inside the record.
+	ContinueChain int `json:"continueChain,omitempty"`
 	// AutoContinue is the room's resume pick; absent = inherit the server
 	// default, so on/off are the only words ever stored.
 	AutoContinue string `json:"autoContinue,omitempty"`
@@ -114,6 +120,13 @@ type studioParamsRecord struct {
 	GenerateAudio *bool  `json:"generateAudio,omitempty"`
 }
 
+// skillBuildRecord is a builder room's marker (#318): who started the
+// build and the reference project whose folders it may read.
+type skillBuildRecord struct {
+	Source  string `json:"source"`
+	Project string `json:"project,omitempty"`
+}
+
 type routingRecord struct {
 	ReplyToOrigin   bool `json:"replyToOrigin"`
 	MirrorFinal     bool `json:"mirrorFinal"`
@@ -137,6 +150,7 @@ func metaFor(conv *aggregate.Conversation) metaRecord {
 		SidekickOf:     conv.SidekickOf(),
 		WatchOf:        conv.WatchOf(),
 		ReviewOf:       conv.ReviewOf(),
+		Sandboxed:      conv.Sandboxed(),
 		WorkerOf:       conv.WorkerOf(),
 		WorkerGroup:    conv.WorkerGroup(),
 		WorkerEnvelope: conv.WorkerEnvelope().String(),
@@ -163,9 +177,13 @@ func metaFor(conv *aggregate.Conversation) metaRecord {
 	if f, ok := conv.Failure(); ok {
 		m.Failure = &turnFailureRecord{Status: f.Status, Code: f.Code, Message: f.Message, At: f.At, AfterText: f.AfterText}
 	}
+	if b := conv.Build(); !b.IsZero() {
+		m.Build = &skillBuildRecord{Source: b.Source, Project: b.Project}
+	}
 	if i, ok := conv.Interruption(); ok {
 		m.Interruption = &turnInterruptionRecord{Cause: i.Cause.String(), At: i.At, Attempted: i.Attempted}
 	}
+	m.ContinueChain = conv.ContinueChain()
 	if v := conv.AutoContinue(); v != enum.AutoContinueInherit {
 		m.AutoContinue = v.String()
 	}
@@ -255,6 +273,10 @@ type messageRecord struct {
 	// Handoff is a fusion lead's brief on a sidekick line. Its own record,
 	// never the brief's frame inside Content.
 	Handoff *handoffRecord `json:"handoff,omitempty"`
+	// CheckpointAnchor is what a compaction checkpoint carries forward by
+	// code — the requests and plan the next fold reads without a summary's
+	// paraphrase. Its own record, never text inside Content.
+	CheckpointAnchor *checkpointAnchorRecord `json:"checkpointAnchor,omitempty"`
 	// Chat is the linked chat that delivered the line: sender, owner, quote.
 	// Its own record, never text inside Content.
 	Chat *chatRecord `json:"chat,omitempty"`
@@ -270,13 +292,23 @@ type messageRecord struct {
 	// the request/acceptance id, not a join key; Steer says how the line
 	// arrived. Absent on records written before the field existed.
 	InputID string `json:"inputId,omitempty"`
+	// Origin is where a user line's words came from — web, channel,
+	// automation, conversation, board, or event. Absent on records
+	// written before the field existed; those load as "" — unknown,
+	// never the owner's own chat. An unrecognized stored value also
+	// loads as "" rather than failing the record.
+	Origin string `json:"origin,omitempty"`
 	// Steer marks a line a running turn folded from its steering mailbox.
 	// Absent on every other message, and on records written before the field
 	// existed — those render as ordinary messages, which is what the server
 	// can honestly say about them.
-	Steer        bool          `json:"steer,omitempty"`
-	Author       *authorRecord `json:"author,omitempty"`
-	FinishReason string        `json:"finishReason,omitempty"`
+	Steer  bool          `json:"steer,omitempty"`
+	Author *authorRecord `json:"author,omitempty"`
+	// TurnStats is what the completed turn measured, kept on the reply
+	// that closed it. Absent on every other message and on records
+	// written before the field existed — those load as not recorded.
+	TurnStats    *turnStatsRecord `json:"turnStats,omitempty"`
+	FinishReason string           `json:"finishReason,omitempty"`
 	// InterruptCause is why the harness cut this reply; present only on an
 	// interrupted assistant message.
 	InterruptCause  string              `json:"interruptCause,omitempty"`
@@ -286,7 +318,6 @@ type messageRecord struct {
 	Attachments     []attachmentRecord  `json:"attachments,omitempty"`
 	References      []referenceRecord   `json:"references,omitempty"`
 	Annotations     []annotationRecord  `json:"annotations,omitempty"`
-	Recording       *recordingRecord    `json:"recording,omitempty"`
 	OptionalContent map[string]string   `json:"optionalContent,omitempty"`
 	SentFiles       []attachmentRecord  `json:"sentFiles,omitempty"`
 	Receipt         string              `json:"receipt,omitempty"`
@@ -300,6 +331,13 @@ type authorRecord struct {
 	AgentID    string `json:"agentId,omitempty"`
 	ProviderID string `json:"providerId,omitempty"`
 	ModelID    string `json:"modelId,omitempty"`
+}
+
+// turnStatsRecord is one completed turn's measurement on the reply that
+// closed it.
+type turnStatsRecord struct {
+	DurationMS   int64 `json:"durationMs"`
+	AnswerTokens int   `json:"answerTokens"`
 }
 
 type referenceRecord struct {
@@ -322,14 +360,6 @@ type annotationRecord struct {
 	Comment    string                           `json:"comment,omitempty"`
 	Screenshot bool                             `json:"screenshot,omitempty"`
 	Descriptor valueobject.AnnotationDescriptor `json:"descriptor"`
-}
-
-// recordingRecord is the browser recording a user message attached — the
-// ref as it read at send time, summary included.
-type recordingRecord struct {
-	ID      string `json:"id"`
-	Status  string `json:"status"`
-	Summary string `json:"summary,omitempty"`
 }
 
 type messagePartRecord struct {
@@ -421,56 +451,37 @@ func messageEnvelope(m entity.Message) *messageRecord {
 
 func encodeMessage(m entity.Message) messageRecord {
 	r := messageRecord{
-		ID:              m.ID(),
-		Role:            m.Role().String(),
-		Content:         m.Content(),
-		UserType:        m.UserType().String(),
-		Relay:           relayOf(m.Relay()),
-		Event:           eventOf(m.Event()),
-		Handoff:         handoffOf(m.Handoff()),
-		Heartbeat:       heartbeatOf(m.Heartbeat()),
-		Chat:            chatOf(m.Chat()),
-		BindingFallback: bindingFallbackOf(m),
-		Guard:           guardFeedbackOf(m),
-		InputID:         m.InputID(),
-		Steer:           m.Steer(),
-		FinishReason:    m.FinishReason().String(),
-		InterruptCause:  m.InterruptCause().String(),
-		CreatedAt:       m.CreatedAt(),
-		OptionalContent: m.OptionalContent(),
+		ID:               m.ID(),
+		Role:             m.Role().String(),
+		Content:          m.Content(),
+		UserType:         m.UserType().String(),
+		Relay:            relayOf(m.Relay()),
+		Event:            eventOf(m.Event()),
+		Handoff:          handoffOf(m.Handoff()),
+		CheckpointAnchor: checkpointAnchorOf(m.CheckpointAnchor()),
+		Heartbeat:        heartbeatOf(m.Heartbeat()),
+		Chat:             chatOf(m.Chat()),
+		BindingFallback:  bindingFallbackOf(m),
+		Guard:            guardFeedbackOf(m),
+		InputID:          m.InputID(),
+		Origin:           m.Origin().String(),
+		Steer:            m.Steer(),
+		FinishReason:     m.FinishReason().String(),
+		InterruptCause:   m.InterruptCause().String(),
+		CreatedAt:        m.CreatedAt(),
+		OptionalContent:  m.OptionalContent(),
 	}
 	if a := m.Author(); !a.IsZero() {
 		r.Author = &authorRecord{AgentID: a.AgentID, ProviderID: a.ProviderID, ModelID: a.ModelID}
+	}
+	if s := m.TurnStats(); !s.IsZero() {
+		r.TurnStats = &turnStatsRecord{DurationMS: s.DurationMS, AnswerTokens: s.AnswerTokens}
 	}
 	for _, part := range m.Parts() {
 		r.Parts = append(r.Parts, encodeMessagePart(part))
 	}
 	for _, tc := range m.ToolCalls() {
-		rec := toolCallRecord{
-			ID:              tc.ID(),
-			Name:            tc.Name(),
-			Title:           tc.Title(),
-			Kind:            tc.Kind(),
-			Input:           tc.Input(),
-			Output:          tc.Output(),
-			OutputSet:       tc.HasOutput(),
-			Failed:          tc.Failed(),
-			OutputLatency:   tc.OutputLatency(),
-			OutputBudget:    tc.OutputBudget(),
-			SpillRef:        tc.SpillRef(),
-			Type:            tc.Type().String(),
-			CallAt:          tc.CallAt(),
-			OptionalContent: tc.OptionalContent(),
-		}
-		for _, a := range tc.OutputAttachments() {
-			rec.OutputAttachments = append(rec.OutputAttachments, attachmentRecord{
-				URI:       a.URI(),
-				MediaType: a.MediaType(),
-				Name:      a.Name(),
-				SHA256:    a.SHA256(),
-			})
-		}
-		r.ToolCalls = append(r.ToolCalls, rec)
+		r.ToolCalls = append(r.ToolCalls, encodeToolCall(tc))
 	}
 	for _, a := range m.Attachments() {
 		r.Attachments = append(r.Attachments, attachmentRecord{
@@ -484,15 +495,42 @@ func encodeMessage(m entity.Message) messageRecord {
 	for _, an := range m.Annotations() {
 		r.Annotations = append(r.Annotations, annotationRecord{Marker: an.Marker, Comment: an.Comment, Screenshot: an.Screenshot, Descriptor: an.Descriptor})
 	}
-	if rec := m.Recording(); rec != nil {
-		r.Recording = &recordingRecord{ID: rec.ID, Status: rec.Status, Summary: rec.Summary}
-	}
 	r.SentFiles = encodeAttachments(m.SentFiles())
 	r.Receipt = string(m.Receipt())
 	for _, f := range m.DeliveryFailures() {
 		r.DeliveryFailures = append(r.DeliveryFailures, deliveryFailureRecord{Channel: f.Channel, Chat: f.Chat, Reason: f.Reason})
 	}
 	return r
+}
+
+// encodeToolCall is the one record shape a tool call takes — inside a
+// message envelope and inside a reply-stream piece alike.
+func encodeToolCall(tc entity.ToolCall) toolCallRecord {
+	rec := toolCallRecord{
+		ID:              tc.ID(),
+		Name:            tc.Name(),
+		Title:           tc.Title(),
+		Kind:            tc.Kind(),
+		Input:           tc.Input(),
+		Output:          tc.Output(),
+		OutputSet:       tc.HasOutput(),
+		Failed:          tc.Failed(),
+		OutputLatency:   tc.OutputLatency(),
+		OutputBudget:    tc.OutputBudget(),
+		SpillRef:        tc.SpillRef(),
+		Type:            tc.Type().String(),
+		CallAt:          tc.CallAt(),
+		OptionalContent: tc.OptionalContent(),
+	}
+	for _, a := range tc.OutputAttachments() {
+		rec.OutputAttachments = append(rec.OutputAttachments, attachmentRecord{
+			URI:       a.URI(),
+			MediaType: a.MediaType(),
+			Name:      a.Name(),
+			SHA256:    a.SHA256(),
+		})
+	}
+	return rec
 }
 
 func encodeReferences(refs []valueobject.Reference) []referenceRecord {
@@ -544,9 +582,15 @@ func decodeMessage(r messageRecord) (entity.Message, error) {
 	}
 	m.SetID(r.ID)
 	m.SetInputID(r.InputID)
+	if k, ok := enum.ParseTurnOriginKind(r.Origin); ok {
+		m.SetOrigin(k)
+	}
 	m.SetSteer(r.Steer)
 	if a := r.Author; a != nil {
 		m.SetAuthor(valueobject.Author{AgentID: a.AgentID, ProviderID: a.ProviderID, ModelID: a.ModelID})
+	}
+	if s := r.TurnStats; s != nil {
+		m.SetTurnStats(valueobject.TurnStats{DurationMS: s.DurationMS, AnswerTokens: s.AnswerTokens})
 	}
 	if r.UserType != "" {
 		ut, ok := enum.ParseLLMUserType(r.UserType)
@@ -558,6 +602,7 @@ func decodeMessage(r messageRecord) (entity.Message, error) {
 	if r.Relay != nil {
 		relay := valueobject.NewRelay(r.Relay.ID, r.Relay.Label, r.Relay.Title)
 		relay.Worker = r.Relay.Worker
+		relay.Resident = r.Relay.Resident
 		m.SetRelay(relay)
 	}
 	if r.Event != nil {
@@ -572,6 +617,16 @@ func decodeMessage(r messageRecord) (entity.Message, error) {
 			return entity.Message{}, fmt.Errorf("unknown handoff kind %q", r.Handoff.Kind)
 		}
 		m.SetHandoff(valueobject.Handoff{Kind: kind})
+	}
+	if r.CheckpointAnchor != nil {
+		anchor := valueobject.CheckpointAnchor{
+			Requests: r.CheckpointAnchor.Requests,
+			Omitted:  r.CheckpointAnchor.Omitted,
+		}
+		for _, s := range r.CheckpointAnchor.Plan {
+			anchor.Plan = append(anchor.Plan, valueobject.PlanStep{Step: s.Step, Status: s.Status})
+		}
+		m.SetCheckpointAnchor(anchor)
 	}
 	if r.Chat != nil {
 		source := valueobject.NewChatSource(r.Chat.Channel, r.Chat.Sender, r.Chat.Owner, r.Chat.Quote, r.Chat.Lost)
@@ -669,9 +724,6 @@ func decodeMessage(r messageRecord) (entity.Message, error) {
 			anns = append(anns, valueobject.Annotation{Marker: rec.Marker, Comment: rec.Comment, Screenshot: rec.Screenshot, Descriptor: rec.Descriptor})
 		}
 		m.SetAnnotations(anns)
-	}
-	if r.Recording != nil {
-		m.SetRecording(&valueobject.RecordingRef{ID: r.Recording.ID, Status: r.Recording.Status, Summary: r.Recording.Summary})
 	}
 	parts := make([]entity.MessagePart, 0, len(r.Parts))
 	for _, rec := range r.Parts {

@@ -39,9 +39,10 @@ func infoForMeta(meta metaRecord) drepo.ConversationInfo {
 	switch {
 	case meta.Terminal == "running":
 		// The same synthesis Load makes: a stored running read with no
-		// live turn is a restart interruption. Consumers gate on liveness —
-		// a live turn's own running word must not read as one.
-		interruption = &valueobject.TurnInterruption{Cause: enum.InterruptCauseRestart, At: meta.UpdatedAt}
+		// live turn is an interruption by the process's death. Consumers
+		// gate on liveness — a live turn's own running word must not read
+		// as one.
+		interruption = &valueobject.TurnInterruption{Cause: enum.InterruptCauseDied, At: meta.UpdatedAt}
 	case meta.Terminal == "interrupted" && meta.Interruption != nil:
 		if cause, ok := enum.ParseInterruptCause(meta.Interruption.Cause); ok {
 			interruption = &valueobject.TurnInterruption{Cause: cause, At: meta.Interruption.At, Attempted: meta.Interruption.Attempted}
@@ -50,6 +51,14 @@ func infoForMeta(meta metaRecord) drepo.ConversationInfo {
 	autoContinue := enum.AutoContinue(meta.AutoContinue)
 	if autoContinue != enum.AutoContinueOn && autoContinue != enum.AutoContinueOff {
 		autoContinue = enum.AutoContinueInherit
+	}
+	// A stored build marker that no longer validates projects as an
+	// ordinary room here — Info cannot fail the way Load does.
+	var build valueobject.SkillBuild
+	if meta.Build != nil {
+		if b, err := valueobject.NewSkillBuild(meta.Build.Source, meta.Build.Project); err == nil {
+			build = b
+		}
 	}
 	return drepo.ConversationInfo{
 		ID:             meta.ID,
@@ -64,6 +73,7 @@ func infoForMeta(meta metaRecord) drepo.ConversationInfo {
 		SidekickOf:     meta.SidekickOf,
 		WatchOf:        meta.WatchOf,
 		ReviewOf:       meta.ReviewOf,
+		Build:          build,
 		WorkerOf:       meta.WorkerOf,
 		WorkerGroup:    meta.WorkerGroup,
 		WorkerEnvelope: enum.WorkerEnvelope(meta.WorkerEnvelope),
@@ -78,6 +88,7 @@ func infoForMeta(meta metaRecord) drepo.ConversationInfo {
 		ProjectID:      meta.ProjectID,
 		Pinned:         meta.Pinned,
 		Resident:       meta.Resident,
+		Sandboxed:      meta.Sandboxed,
 		MemoryOff:      meta.MemoryOff,
 		Label:          meta.Label,
 		AgentOptions:   meta.AgentOptions,

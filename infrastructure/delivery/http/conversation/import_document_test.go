@@ -141,7 +141,6 @@ func importMessages(t *testing.T) []messageDTO {
 			Selector: "#target",
 		},
 	}})
-	user.SetRecording(&valueobject.RecordingRef{ID: "rec_1", Status: "ready"})
 
 	assistant, err := entity.NewMessage(enum.RoleAssistant, "done")
 	if err != nil {
@@ -283,10 +282,6 @@ func TestDecodeImportDocumentCurrentShape(t *testing.T) {
 	if len(u.Annotations()) != 1 || u.Annotations()[0].Marker != 1 || u.Annotations()[0].Descriptor.Selector != "#target" {
 		t.Fatalf("annotations = %+v", u.Annotations())
 	}
-	if rec := u.Recording(); rec == nil || rec.ID != "rec_1" || rec.Status != "ready" {
-		t.Fatalf("recording = %+v", rec)
-	}
-
 	a := doc.Messages[1]
 	if a.ID() != "m_a1" || a.Role() != enum.RoleAssistant {
 		t.Fatalf("assistant head = %q %q", a.ID(), a.Role())
@@ -557,5 +552,34 @@ func TestDecodeImportDocumentIgnoresLiveProjections(t *testing.T) {
 	}
 	if len(doc.Messages) != 2 {
 		t.Fatalf("messages = %d", len(doc.Messages))
+	}
+}
+
+// A sandboxed room imports only in the shape its confinement was bound
+// to (#395): the harness runtime and a project. The mark beside an
+// agent runtime or without a project is a document no room can honor.
+func TestDecodeImportDocumentSandboxed(t *testing.T) {
+	base := importConvDTO()
+	base.Sandboxed = true
+
+	doc, err := decodeImportDocument(bytes.NewReader(importDoc(t, importTestTime, base, importMessages(t))))
+	if err != nil {
+		t.Fatalf("sandboxed harness+project decode: %v", err)
+	}
+	if !doc.Sandboxed {
+		t.Fatal("sandboxed mark not carried into the document")
+	}
+
+	for name, mutate := range map[string]func(*conversationDTO){
+		"agent runtime": func(c *conversationDTO) { c.Runtime = enum.RuntimeAgent; c.AgentID = "claude" },
+		"no project":    func(c *conversationDTO) { c.ProjectID = "" },
+	} {
+		bad := importConvDTO()
+		bad.Sandboxed = true
+		mutate(&bad)
+		if _, err := decodeImportDocument(bytes.NewReader(importDoc(t, importTestTime, bad, importMessages(t)))); err == nil ||
+			!strings.Contains(err.Error(), "sandboxed") {
+			t.Fatalf("%s: decode err = %v, want the sandboxed refusal", name, err)
+		}
 	}
 }

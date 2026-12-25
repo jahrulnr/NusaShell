@@ -60,6 +60,43 @@ func (d decideDeletions) DeleteLearned(ctx context.Context, row *aggregate.Skill
 	return nil
 }
 
+// ForgetMissing is the store's housekeeping double: it drops the rows of
+// every name whose file the world no longer carries and retires that name's
+// open proposals the same way DeleteLearned does.
+func (d decideDeletions) ForgetMissing(ctx context.Context, retirement *aggregate.SkillProposalRetirement) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var dropped []string
+	for key, row := range d.w.rows {
+		if row.Root() != enum.SkillRootNusashell {
+			continue
+		}
+		if _, ok := d.w.files[key]; ok {
+			continue
+		}
+		delete(d.w.rows, key)
+		dropped = append(dropped, row.Name())
+		for id, p := range d.w.proposals {
+			if p.Name() != row.Name() {
+				continue
+			}
+			if p.Status() == enum.SkillProposalApplying {
+				if err := p.ReleaseApply(); err != nil {
+					return nil, err
+				}
+			}
+			if p.Status() == enum.SkillProposalPending {
+				if err := p.Supersede(strings.TrimPrefix(retirement.Reason(), aggregate.SupersededReasonPrefix), retirement.DecidedAt()); err != nil {
+					return nil, err
+				}
+				d.w.proposals[id] = p
+			}
+		}
+	}
+	return dropped, nil
+}
+
 func deleteSetup() (*decideWorld, DeleteDeps) {
 	w := &decideWorld{
 		proposals: map[string]*aggregate.SkillProposal{},

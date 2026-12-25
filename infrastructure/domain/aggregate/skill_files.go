@@ -24,8 +24,8 @@ const (
 
 // Limits of a skill manifest's supporting files.
 const (
-	SkillFileMaxBytes  = 32 << 10
-	SkillFilesMaxBytes = 64 << 10
+	SkillFileMaxBytes  = 128 << 10
+	SkillFilesMaxBytes = 256 << 10
 	SkillFilesMaxCount = 64
 )
 
@@ -34,6 +34,7 @@ const (
 var skillFileClasses = map[string]bool{
 	"references": true,
 	"templates":  true,
+	"assets":     true,
 	"scripts":    true,
 }
 
@@ -54,10 +55,10 @@ func skillFilePathReason(p string) string {
 	}
 	parts := strings.Split(p, "/")
 	if len(parts) < 2 {
-		return "the path names a directory class or nothing; it must name a file inside references/, templates/, or scripts/"
+		return "the path names a directory class or nothing; it must name a file inside references/, templates/, assets/, or scripts/"
 	}
 	if !skillFileClasses[parts[0]] {
-		return "the path is outside references/, templates/, and scripts/"
+		return "the path is outside references/, templates/, assets/, and scripts/"
 	}
 	for _, part := range parts {
 		if part == "" {
@@ -120,13 +121,22 @@ func SkillFilesRequiringEvidence(files []valueobject.SkillFile, previous map[str
 	return out
 }
 
+// skillSourceTools are the calls that read a source — the only call
+// evidence a reference, template, or asset file may rest on.
+var skillSourceTools = map[string]bool{
+	"web_fetch":  true,
+	"web_search": true,
+	"read_file":  true,
+}
+
 // CheckSkillFileEvidence returns every rule the files' evidence breaks. A
 // file the change introduces or rewrites must carry a citation, and the
 // citation's kind must fit its class: scripts/ rests on a call that ran —
-// the executed call is the only proof a script works — while references/
-// and templates/ rest on the owner's words or a cited source, never raw
-// tool output. Whether the citation proves anything is the validator's
-// question; this check is the shape every producer answers to.
+// the executed call is the only proof a script works — while references/,
+// templates/, and assets/ rest on the owner's words or a cited source: a
+// call citation there must name a web_fetch, web_search, or read_file call,
+// never raw tool output. Whether the citation proves anything is the
+// validator's question; this check is the shape every producer answers to.
 func CheckSkillFileEvidence(files []valueobject.SkillFile, previous map[string]string) []SkillRuleViolation {
 	var out []SkillRuleViolation
 	for _, f := range SkillFilesRequiringEvidence(files, previous) {
@@ -143,8 +153,8 @@ func CheckSkillFileEvidence(files []valueobject.SkillFile, previous map[string]s
 		switch {
 		case strings.HasPrefix(f.Path, "scripts/") && kind != enum.SkillEvidenceCall:
 			out = append(out, SkillRuleViolation{Rule: SkillRuleFileEvidence, Message: fmt.Sprintf("%s is a script and cites %s evidence; a script rests on the call that ran it — cite the executed call", f.Path, kind)})
-		case !strings.HasPrefix(f.Path, "scripts/") && kind == enum.SkillEvidenceCall:
-			out = append(out, SkillRuleViolation{Rule: SkillRuleFileEvidence, Message: fmt.Sprintf("%s cites call evidence; reference and template files rest on the owner's words or a cited source, never raw tool output", f.Path)})
+		case !strings.HasPrefix(f.Path, "scripts/") && kind == enum.SkillEvidenceCall && !skillSourceTools[ev.Tool]:
+			out = append(out, SkillRuleViolation{Rule: SkillRuleFileEvidence, Message: fmt.Sprintf("%s cites a %q call; reference, template, and asset files rest on the owner's words or on the web_fetch, web_search, or read_file call that sourced them", f.Path, ev.Tool)})
 		}
 	}
 	return out

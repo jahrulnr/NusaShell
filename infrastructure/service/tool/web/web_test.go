@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	networkpkg "github.com/jahrulnr/nusashell/infrastructure/service/network"
 )
 
 func stubDef(name string, out string, runErr error) searchwire.ToolDef {
@@ -92,7 +94,7 @@ func TestExecuteSurfacesRunErrorAsToolError(t *testing.T) {
 }
 
 func TestToolsFiltersNamedCapabilities(t *testing.T) {
-	tools, err := Tools(nil, nil, nil, searchwire.ToolSearch, searchwire.ToolFetch, searchwire.ToolSearchMedia)
+	tools, err := Tools(nil, nil, nil, nil, searchwire.ToolSearch, searchwire.ToolFetch, searchwire.ToolSearchMedia)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +122,7 @@ func TestSearchMediaRunsOnSearchwire(t *testing.T) {
 	st := defaults
 	st.Backend = service.WebBackendProvider
 	st.Provider = service.WebProvider{Aggregator: enum.AggregatorOmniRoute, Endpoint: "http://router.local:20128/v1", APIKey: "k"}
-	tools, err := toolsWithHTTPClient(nil, &fixedSettings{st: st}, nil, client,
+	tools, err := toolsWithHTTPClient(nil, &fixedSettings{st: st}, nil, nil, client,
 		searchwire.ToolSearch, searchwire.ToolFetch, searchwire.ToolSearchMedia)
 	if err != nil {
 		t.Fatal(err)
@@ -157,6 +159,42 @@ func TestSearchMediaRunsOnSearchwire(t *testing.T) {
 	}
 }
 
+// The paged media document passes through untouched: Execute's backend
+// annotation adds fields but never drops page or the per-result links.
+func TestSearchMediaPassesPageAndMediaURLs(t *testing.T) {
+	out := `{"query":"cats","page":2,"results":[{"kind":"video","title":"t","pageUrl":"https://example.test/p","mediaUrl":"https://example.test/m.mp4","thumbnailUrl":"https://example.test/t.jpg","attribution":"a","licenseKind":"cc-by","sources":["internetarchive"],"score":1}]}`
+	tool, err := New(stubDef("search_media", out, nil), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call, err := entity.NewToolCall("c1", "web_search_media", `{"query":"cats"}`, enum.TooltypeOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := tool.Execute(context.Background(), call, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(res.Text), &doc); err != nil {
+		t.Fatalf("text = %q: %v", res.Text, err)
+	}
+	if doc["page"] != float64(2) {
+		t.Fatalf("page = %#v", doc["page"])
+	}
+	if doc["backend"] != "searchwire" {
+		t.Fatalf("backend = %#v", doc["backend"])
+	}
+	results, _ := doc["results"].([]any)
+	if len(results) != 1 {
+		t.Fatalf("results = %#v", doc["results"])
+	}
+	r, _ := results[0].(map[string]any)
+	if r["mediaUrl"] != "https://example.test/m.mp4" || r["thumbnailUrl"] != "https://example.test/t.jpg" {
+		t.Fatalf("result = %#v", r)
+	}
+}
+
 // A provider error body can echo the Authorization header back — the
 // fallback note lands in tool output and model context, so the key must
 // be scrubbed alongside the endpoint and model id.
@@ -186,7 +224,7 @@ func TestConfinedWebFetchRefusesPrivateAddress(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	tools, err := toolsWithHTTPClient(nil, nil, nil, srv.Client(), "fetch")
+	tools, err := toolsWithHTTPClient(nil, nil, nil, nil, srv.Client(), "fetch")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,5 +246,56 @@ func TestConfinedWebFetchRefusesPrivateAddress(t *testing.T) {
 	}
 	if got := hits.Load(); got == 0 {
 		t.Fatal("unscoped web_fetch never reached the listener")
+	}
+}
+
+// A confined web_fetch re-checks every hop: a page that answers a redirect
+// to a private address is refused at the redirect's dial, so the private
+// listener is never touched. The first hop stands in for a public site —
+// the transport's dialer is swapped for one that reaches only that
+// listener and delegates every other address to network.DialPublic, which
+// is what proves the redirect hop goes through the same public-only rule.
+func TestConfinedWebFetchRefusesRedirectToPrivate(t *testing.T) {
+	var secretHits, edgeHits atomic.Int32
+	secret := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		secretHits.Add(1)
+		_, _ = w.Write([]byte("<html><body>private loot</body></html>"))
+	}))
+	defer secret.Close()
+	edge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		edgeHits.Add(1)
+		http.Redirect(w, r, secret.URL+"/loot", http.StatusFound)
+	}))
+	defer edge.Close()
+
+	saved := contactWebTransport
+	defer func() { contactWebTransport = saved }()
+	tr := saved.Clone()
+	tr.DialContext = func(ctx context.Context, networkName, address string) (net.Conn, error) {
+		if address == strings.TrimPrefix(edge.URL, "http://") {
+			var d net.Dialer
+			return d.DialContext(ctx, networkName, address)
+		}
+		return networkpkg.DialPublic(ctx, networkName, address)
+	}
+	contactWebTransport = tr
+
+	tools, err := toolsWithHTTPClient(nil, nil, nil, nil, nil, "fetch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	call, err := entity.NewToolCall("c1", "web_fetch", `{"url":"`+edge.URL+`"}`, enum.TooltypeOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scoped := service.WithContactAccess(context.Background(), valueobject.AccessRules{})
+	if _, err := tools[0].Execute(scoped, call, nil); err == nil {
+		t.Fatal("confined web_fetch followed a redirect to a private listener")
+	}
+	if got := edgeHits.Load(); got == 0 {
+		t.Fatal("the first hop never ran — the refusal proves nothing about redirects")
+	}
+	if got := secretHits.Load(); got != 0 {
+		t.Fatalf("private listener hits = %d, want 0", got)
 	}
 }

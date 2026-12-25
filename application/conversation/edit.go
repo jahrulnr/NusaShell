@@ -27,7 +27,7 @@ import (
 //
 // in is the whole replacement body — text, references, and new uploads —
 // and keep selects which of the message's file attachments survive
-// (nil keeps them all). Annotations and the recording stay with the
+// (nil keeps them all). Annotations stay with the
 // message; the edit never carries them.
 func (app *ConversationApp) Edit(
 	ctx context.Context,

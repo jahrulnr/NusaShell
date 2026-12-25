@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -17,12 +18,14 @@ import (
 	"time"
 	"unicode/utf8"
 
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/service/agent/acp"
 	"github.com/jahrulnr/nusashell/infrastructure/service/workload"
 )
 
 type terminal struct {
 	id        string
+	owner     *proc
 	sessionID string
 	command   string
 	cwd       string
@@ -110,10 +113,10 @@ func NewTerminalManager(log *slog.Logger, loginPath func() string, workloads *wo
 	return tm
 }
 
-func (tm *TerminalManager) Handle(ctx context.Context, method string, params json.RawMessage, roots []string, notify func(TerminalUpdate)) (any, *acp.RPCError) {
+func (tm *TerminalManager) Handle(ctx context.Context, owner *proc, method string, params json.RawMessage, roots []string, notify func(TerminalUpdate)) (any, *acp.RPCError) {
 	switch method {
 	case "terminal/create":
-		return tm.create(ctx, params, roots, notify)
+		return tm.create(ctx, owner, params, roots, notify)
 	case "terminal/output":
 		return tm.outputReq(params)
 	case "terminal/wait_for_exit":
@@ -127,7 +130,7 @@ func (tm *TerminalManager) Handle(ctx context.Context, method string, params jso
 	}
 }
 
-func (tm *TerminalManager) create(_ context.Context, raw json.RawMessage, roots []string, notify func(TerminalUpdate)) (any, *acp.RPCError) {
+func (tm *TerminalManager) create(_ context.Context, owner *proc, raw json.RawMessage, roots []string, notify func(TerminalUpdate)) (any, *acp.RPCError) {
 	var req acp.TerminalCreateRequest
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: "invalid terminal/create params"}
@@ -159,6 +162,7 @@ func (tm *TerminalManager) create(_ context.Context, raw json.RawMessage, roots 
 	}
 	t := &terminal{
 		id:        newTermID(),
+		owner:     owner,
 		sessionID: req.SessionID,
 		command:   strings.Join(append([]string{req.Command}, req.Args...), " "),
 		cwd:       cwd,
@@ -171,61 +175,81 @@ func (tm *TerminalManager) create(_ context.Context, raw json.RawMessage, roots 
 	}
 	// The workload boundary wraps the launch — a systemd scope on Linux,
 	// Job Objects on Windows — so pipes, process group and exit status
-	// are unchanged. A refused launch (unavailable boundary or spent
-	// aggregate budget) answers an RPC error naming the cause.
-	lease, err := tm.workloads.Lease()
+	// are unchanged. A refused launch (unavailable boundary) answers an
+	// RPC error naming the cause. The log names the program only: the
+	// arguments may carry secrets.
+	program := strings.Fields(req.Command)[0]
+	lease, err := tm.workloads.Lease(dservice.WorkloadEndsWhole)
 	if err != nil {
+		tm.log.Warn("agent terminal could not start", "command", program, "error", err)
 		return nil, &acp.RPCError{Code: acp.CodeInternalError, Message: err.Error()}
 	}
 	if err := lease.Start(cmd); err != nil {
-		lease.Finish()
+		lease.Finish(nil)
+		tm.log.Warn("agent terminal could not start", "command", program, "error", err)
 		return nil, &acp.RPCError{Code: acp.CodeInternalError, Message: err.Error()}
 	}
 	tm.mu.Lock()
 	tm.terms[t.id] = t
 	tm.mu.Unlock()
+	if owner != nil && owner.isDead() {
+		// The process exited between launch and registration — forgetProc
+		// sets dead before CloseFor, so either that check or CloseFor
+		// ends this terminal; the id means nothing to a later process.
+		// awaitExit still reaps it and finishes the lease.
+		tm.kill(t)
+		tm.mu.Lock()
+		delete(tm.terms, t.id)
+		tm.mu.Unlock()
+		go tm.awaitExit(cmd, t, lease, stdout, stderr)
+		return nil, &acp.RPCError{Code: acp.CodeInternalError, Message: "the agent process has exited"}
+	}
 	if notify != nil {
 		notify(TerminalUpdate{ID: t.id})
 	}
-	go func() {
-		var wg sync.WaitGroup
-		wg.Add(2)
-		read := func(r interface{ Read([]byte) (int, error) }) {
-			defer wg.Done()
-			buf := make([]byte, 32*1024)
-			for {
-				n, err := r.Read(buf)
-				if n > 0 {
-					t.append(buf[:n])
-				}
-				if err != nil {
-					return
-				}
+	go tm.awaitExit(cmd, t, lease, stdout, stderr)
+	return acp.TerminalCreateResponse{TerminalID: t.id}, nil
+}
+
+// awaitExit drains the command's output, reaps it, finishes its lease and
+// publishes the exit — the same tail whether create answered or refused.
+func (tm *TerminalManager) awaitExit(cmd *exec.Cmd, t *terminal, lease *workload.Lease, stdout, stderr io.Reader) {
+	var wg sync.WaitGroup
+	wg.Add(2)
+	read := func(r io.Reader) {
+		defer wg.Done()
+		buf := make([]byte, 32*1024)
+		for {
+			n, err := r.Read(buf)
+			if n > 0 {
+				t.append(buf[:n])
+			}
+			if err != nil {
+				return
 			}
 		}
-		go read(stdout)
-		go read(stderr)
-		wg.Wait()
-		err := cmd.Wait()
-		if lease.Finish() {
-			// The scope's oom counters — not the bare signal — confirm the
-			// kernel OOM killer ended this terminal inside its memory budget.
-			tm.log.Warn("agent terminal killed by memory limit", "id", t.id, "command", t.command)
-		}
-		status := exitStatus(cmd, err)
-		t.mu.Lock()
-		t.running = false
-		t.exit = status
-		t.version++
-		update := TerminalUpdate{ID: t.id, Output: string(t.full), ExitStatus: status, Version: t.version}
-		close(t.done)
-		t.mu.Unlock()
-		if t.notify != nil {
-			t.notify(update)
-		}
-		tm.log.Debug("terminal exited", "id", t.id, "command", t.command, "status", status)
-	}()
-	return acp.TerminalCreateResponse{TerminalID: t.id}, nil
+	}
+	go read(stdout)
+	go read(stderr)
+	wg.Wait()
+	err := cmd.Wait()
+	if lease.Finish(err) {
+		// The slice's oom counters — not the bare signal — confirm the
+		// kernel OOM killer ended this terminal under the shared cap.
+		tm.log.Warn("agent terminal killed: out of memory", "id", t.id, "command", t.command)
+	}
+	status := exitStatus(cmd, err)
+	t.mu.Lock()
+	t.running = false
+	t.exit = status
+	t.version++
+	update := TerminalUpdate{ID: t.id, Output: string(t.full), ExitStatus: status, Version: t.version}
+	close(t.done)
+	t.mu.Unlock()
+	if t.notify != nil {
+		t.notify(update)
+	}
+	tm.log.Debug("terminal exited", "id", t.id, "command", t.command, "status", status)
 }
 
 // TerminalCwd accepts a working directory inside any session root. An empty
@@ -293,7 +317,7 @@ func terminalCommand(command string, args []string, loginPath string) *exec.Cmd 
 	resolved, err := lookPathInLogin(command, loginPath)
 	if len(args) == 0 && err != nil {
 		if runtime.GOOS == "windows" {
-			return exec.Command("cmd.exe", "/c", command)
+			return windowsShellCommand(command)
 		}
 		return exec.Command("/bin/sh", "-c", command)
 	}
@@ -472,6 +496,50 @@ func (tm *TerminalManager) kill(t *terminal) {
 		return
 	}
 	acp.KillGroup(cmd)
+}
+
+// CloseFor kills and forgets the terminals owner created in sessionID, or in
+// every session when sessionID is empty. Terminal ids mean nothing to a later
+// process or session, so nobody could poll or stop them after this.
+func (tm *TerminalManager) CloseFor(owner *proc, sessionID string) {
+	if owner == nil {
+		return
+	}
+	tm.mu.Lock()
+	var dead []*terminal
+	for id, t := range tm.terms {
+		if t.owner == owner && (sessionID == "" || t.sessionID == sessionID) {
+			dead = append(dead, t)
+			delete(tm.terms, id)
+		}
+	}
+	tm.mu.Unlock()
+	for _, t := range dead {
+		tm.kill(t)
+	}
+}
+
+// runningFor reports whether owner has a terminal still running — a process
+// whose agent left one is not idle: the command may be doing the agent's
+// work with no RPC in flight.
+func (tm *TerminalManager) runningFor(owner *proc) bool {
+	if owner == nil {
+		return false
+	}
+	tm.mu.Lock()
+	defer tm.mu.Unlock()
+	for _, t := range tm.terms {
+		if t.owner != owner {
+			continue
+		}
+		t.mu.Lock()
+		running := t.running
+		t.mu.Unlock()
+		if running {
+			return true
+		}
+	}
+	return false
 }
 
 func (tm *TerminalManager) cleanupLoop() {

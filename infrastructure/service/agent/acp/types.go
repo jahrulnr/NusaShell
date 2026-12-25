@@ -36,6 +36,7 @@ type SessionCapabilities struct {
 
 type AuthCapabilities struct {
 	Logout json.RawMessage `json:"logout,omitempty"`
+	Status json.RawMessage `json:"status,omitempty"`
 }
 
 type AgentCapabilities struct {
@@ -44,6 +45,7 @@ type AgentCapabilities struct {
 	MCPCapabilities     MCPCapabilities     `json:"mcpCapabilities"`
 	SessionCapabilities SessionCapabilities `json:"sessionCapabilities"`
 	Auth                AuthCapabilities    `json:"auth"`
+	Quota               json.RawMessage     `json:"quota,omitempty"`
 	Meta                json.RawMessage     `json:"_meta,omitempty"`
 }
 
@@ -91,6 +93,12 @@ func (r InitializeResult) SupportsDelete() bool {
 }
 func (r InitializeResult) SupportsLogout() bool {
 	return capabilityPresent(r.AgentCapabilities.Auth.Logout)
+}
+func (r InitializeResult) SupportsQuota() bool {
+	return capabilityPresent(r.AgentCapabilities.Quota)
+}
+func (r InitializeResult) SupportsAuthStatus() bool {
+	return capabilityPresent(r.AgentCapabilities.Auth.Status)
 }
 
 // SupportsAdditionalDirectories reports whether sessions take folders beyond
@@ -264,6 +272,42 @@ type PromptRequest struct {
 type SteerResult struct {
 	Outcome string `json:"outcome"`
 	Reason  string `json:"reason,omitempty"`
+}
+
+// QuotaStatus is a quota/status answer: the plan-usage pools the agent
+// reports for its own sign-in. A meter's UsedPercent is a pointer so an
+// answer that reports a balance instead of a percentage stays distinct
+// from a real zero.
+type QuotaStatus struct {
+	Pools []QuotaPool `json:"pools"`
+}
+
+type QuotaPool struct {
+	PoolID string       `json:"poolId"`
+	Label  string       `json:"label,omitempty"`
+	State  string       `json:"state,omitempty"`
+	Meters []QuotaMeter `json:"meters"`
+}
+
+type QuotaMeter struct {
+	MeterID     string   `json:"meterId"`
+	Label       string   `json:"label,omitempty"`
+	UsedPercent *float64 `json:"usedPercent,omitempty"`
+	Window      string   `json:"window,omitempty"` // ISO 8601 duration
+	ResetsAt    string   `json:"resetsAt,omitempty"`
+}
+
+// AuthStatus is an auth/status answer. Accounts carry provider metadata
+// under _meta; NusaShell reads only the plan label Claude puts there and
+// never logs the rest.
+type AuthStatus struct {
+	State    string        `json:"state"`
+	Accounts []AuthAccount `json:"accounts,omitempty"`
+}
+
+type AuthAccount struct {
+	Active bool            `json:"active"`
+	Meta   json.RawMessage `json:"_meta,omitempty"`
 }
 
 func (r SteerResult) Accepted() bool {

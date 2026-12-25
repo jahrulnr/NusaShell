@@ -158,15 +158,14 @@ function WatcherDialog({ watcher: w, onClose, onSaved }) {
       pattern: f.fireOn === 'match' ? f.pattern : '', wake: f.wake, note: f.note.trim() };
     setBusy('save');
     try {
-      const saved = isNew ? await api.createWatcher(doc) : await api.updateWatcher(w.id, doc);
-      toast(isNew ? `Added ${saved.name}. It runs in a few seconds.` : `Saved ${saved.name}.`);
+      await (isNew ? api.createWatcher(doc) : api.updateWatcher(w.id, doc));
       onSaved(); onClose();
     } catch (e) { setErr(errorText(e)); }
     setBusy('');
   };
   const remove = async () => {
     setBusy('delete'); setErr('');
-    try { await api.deleteWatcher(w.id); toast(`Deleted ${w.name}.`); onSaved(); onClose(); }
+    try { await api.deleteWatcher(w.id); onSaved(); onClose(); }
     catch (e) { setErr(errorText(e)); setConfirmDelete(false); }
     setBusy('');
   };

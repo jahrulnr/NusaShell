@@ -20,18 +20,90 @@ const MOD = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator
 // carry a selection, and the other kinds keep their drop behaviour.
 const DROP_KINDS = ['skill', 'mcp', 'memory', 'automation'];
 
+// caretLineBox measures the caret's visual line through a mirror div with
+// the textarea's box and typography: the line's top and height in
+// scroll-content coordinates (content y=0 is the top of the padding box).
+function caretLineBox(el, caret) {
+  if (typeof document === 'undefined' || typeof getComputedStyle !== 'function' || !el.clientHeight) return null;
+  const cs = getComputedStyle(el);
+  const mirror = document.createElement('div');
+  const s = mirror.style;
+  s.position = 'absolute';
+  s.top = '0';
+  s.left = '0';
+  s.visibility = 'hidden';
+  s.pointerEvents = 'none';
+  s.overflow = 'hidden';
+  s.whiteSpace = 'pre-wrap';
+  s.fontFamily = cs.fontFamily;
+  s.fontSize = cs.fontSize;
+  s.fontWeight = cs.fontWeight;
+  s.fontStyle = cs.fontStyle;
+  s.lineHeight = cs.lineHeight;
+  s.letterSpacing = cs.letterSpacing;
+  s.tabSize = cs.tabSize;
+  s.overflowWrap = cs.overflowWrap;
+  s.wordBreak = cs.wordBreak;
+  const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+  s.width = Math.max(0, el.clientWidth - padX) + 'px';
+  mirror.textContent = el.value.slice(0, caret);
+  const mark = document.createElement('span');
+  mark.textContent = '\u200b';
+  mirror.appendChild(mark);
+  document.body.appendChild(mirror);
+  const top = mark.offsetTop;
+  const height = mark.offsetHeight || parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.2 || 20;
+  mirror.remove();
+  const padTop = parseFloat(cs.paddingTop) || 0;
+  const padBottom = parseFloat(cs.paddingBottom) || 0;
+  return { top: padTop + top, bottom: padTop + top + height, padTop, padBottom };
+}
+
+// ensureCaretVisible scrolls the textarea only as far as the caret's line
+// needs — never the jump to the top a whole-text replacement causes.
+function ensureCaretVisible(el, caret) {
+  const box = caretLineBox(el, caret);
+  if (!box || !el.clientHeight) return;
+  const max = Math.max(0, el.scrollHeight - el.clientHeight);
+  let top = el.scrollTop;
+  if (box.top < top) top = Math.max(0, box.top - box.padTop);
+  else if (box.bottom > top + el.clientHeight) top = Math.min(max, box.bottom + box.padBottom - el.clientHeight);
+  if (top !== el.scrollTop) el.scrollTop = top;
+}
+
 // The textarea's own undo stack does not see a value set from script, so the
 // edit goes through execCommand where the browser has it — one undo step
-// per toolbar action — and falls back to setting the value.
-function applyEdit(el, next, onInput) {
+// per toolbar action — and falls back to setting the value. Only the span
+// that differs is replaced: selecting the whole text makes the browser
+// scroll a long document to its top.
+export function applyEdit(el, next, onInput) {
   el.focus();
+  const cur = el.value;
+  let pre = 0;
+  const preMax = Math.min(cur.length, next.text.length);
+  while (pre < preMax && cur[pre] === next.text[pre]) pre++;
+  let suf = 0;
+  const sufMax = Math.min(cur.length - pre, next.text.length - pre);
+  while (suf < sufMax && cur[cur.length - 1 - suf] === next.text[next.text.length - 1 - suf]) suf++;
+  const from = pre;
+  const to = cur.length - suf;
+  const mid = next.text.slice(pre, next.text.length - suf);
   let done = false;
   if (typeof document !== 'undefined' && document.execCommand) {
-    el.setSelectionRange(0, el.value.length);
-    try { done = document.execCommand('insertText', false, next.text); } catch { done = false; }
+    el.setSelectionRange(from, to);
+    try {
+      if (mid) done = document.execCommand('insertText', false, mid);
+      else if (from !== to) done = document.execCommand('delete');
+      else done = true;
+    } catch { done = false; }
   }
-  if (!done || el.value !== next.text) el.value = next.text;
+  if (!done || el.value !== next.text) {
+    const scroll = el.scrollTop;
+    el.value = next.text;
+    el.scrollTop = scroll;
+  }
   el.setSelectionRange(next.start, next.end);
+  ensureCaretVisible(el, next.end);
   onInput(next.text);
 }
 

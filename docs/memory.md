@@ -55,7 +55,9 @@ that already do this learned.
    system prompt, or what the workspace shows now.
 8. **Scoped.** Global memory follows the owner everywhere; project memory
    only the project's threads; thread memory only that thread (a chat's
-   standing facts, notes that must survive compaction).
+   standing facts, notes that must survive compaction). The owner can close
+   the global or project scope for agents in one project without deleting
+   what is already stored.
 9. **The owner sees and controls everything.** Settings → Memory lists,
    searches, edits, verifies, archives, restores, and deletes memories,
    and turns memory off.
@@ -87,7 +89,9 @@ Rules on the aggregate, not in callers:
 - **Revise** replaces description and body, verifies, and clears a stale mark.
 - **Verify** confirms without changing content.
 - **Archive / Restore**; **Purgeable** after 30 days archived.
-- **Visibility**: a thread sees global memories, its project's, and its own.
+- **Visibility**: a thread sees global memories, its project's, and its own,
+  except that the project's **Enable global memory** and **Enable project
+  memory** settings close those two scopes for agents while they are off.
 
 ## Lifecycle
 
@@ -101,11 +105,19 @@ approach, or a decision worth keeping. The application:
 4. answers the similar memories it found, so the model can merge or
    forget the overlap in the same turn.
 
+Accepting a suggestion does not embed inline; the vector is filled by the next search's backfill.
+
 The default scope is `global` for `user` and `feedback`, the thread's
-project (else global) for `project` and `reference`.
+project (else global) for `project` and `reference`. When that target scope
+is disabled for the thread's project, the write is refused instead of being
+silently retargeted; an explicit `global` or `project` scope is refused the
+same way.
 
 **Recall.** The `memory` hydration record carries the index into every
-model turn, re-recorded only when it changes. `memory_recall` reads bodies
+model turn, re-recorded only when it changes. The index and search contain
+only scopes currently enabled for the thread's project, so a memory stored
+before its scope was turned off leaves the agent-visible index without being
+deleted. `memory_recall` reads bodies
 by name, or searches: full-text (FTS5, BM25) always, blended with cosine
 similarity when an embedding model is set, and a small boost for recently
 used memories. Reading a body records the recall. A memory past its
@@ -165,9 +177,11 @@ Mem0's ADD/UPDATE/DELETE pass and Letta's compaction trigger, with a human
 in the loop. `memory.consolidation` is `suggest` (default) or `off`; an
 automatic mode that writes without review is not offered.
 
-What the model reads: the owner's messages marked `[owner #<message id>]`
-(harness notes such as checkpoints left out), the assistant's text and
-tool outputs as clipped context, all of it redacted, at most 40 000
+What the model reads: the owner's own chat marked `[owner #<message id>]`
+(the rule under "Learned about you"), and as clipped context the
+assistant's text, tool outputs, and lines marked `[other]` — contacts,
+groups, automation prompts, and messages stored without an origin.
+Harness notes such as checkpoints are left out. All of it is redacted, at most 40 000
 characters with the newest owner lines kept first. It answers JSON ops,
 at most eight per pass:
 
@@ -198,6 +212,23 @@ the memory tools answer 409, and its compactions are not consolidated.
 Nothing is deleted: memories it saved before stay, and the owner still
 sees them in Settings.
 
+**Project scope gates.** The project editor has two owner controls,
+**Enable global memory** and **Enable project memory**, both on by default.
+They gate agent-facing memory reach in that project's threads: while one is
+off, that scope is absent from the memory index/search and saves, recalls,
+marks, and forgets cannot use it; a recall may name `scope` explicitly with
+names or a query, and a disabled explicit scope is refused rather than
+answered as missing. A default write that would land there is refused rather
+than moved to another scope. Thread-scope memory is not
+controlled by these switches. The gates cover saved rows in the global and
+project memory scopes only: short-memory topics and learned owner-profile
+lines are separate memory-derived context, not rows in those scopes. Stored
+memories remain in Settings → Memory and become reachable in the project
+again when the switch returns on. Memory reference candidates in the
+composer follow the same gates. Consolidation still runs where thread memory
+remains valid, but suggestions targeting a disabled global or project scope
+are skipped.
+
 **Feedback.** The owner can rate an assistant reply like or dislike, with
 an optional reason of at most 500 characters — the thumbs on the reply's
 footer. The rating is not a field on the message: `message_feedback`
@@ -221,7 +252,7 @@ The pass's only step today reads the pending ratings — a non-empty
 reason not yet processed, oldest first, at most 200 — grouped by
 thread. Each group goes to the utility role under the `memory-feedback`
 prompt with the thread's memory index and, per rating, its verdict, its
-reason, and for context the owner line that prompted the reply and the
+reason, and for context the message that prompted the reply and the
 reply text, each clipped to 600 characters and redacted. The ops it
 answers go through the same suggestion path as consolidation — the
 evidence must quote the reason exactly, credential-looking text is
@@ -247,8 +278,11 @@ here goes through the review queue and nothing here is a suggestion.
 One row per topic lives in `memory_short_topics` (migration `0060`).
 
 The nightly pass maintains it after the feedback step. The utility role
-reads the owner's messages since the last `ok` pass — at most 7 days
-back, and 24 hours on the first pass — in threads with memory on that
+reads the owner's own chat since the last `ok` pass — at most 7 days
+back, and 24 hours on the first pass — the same owner-chat rule the
+learned step uses: web sends and steers and the owner's private channel
+chats count; automation, other threads, groups, and contacts do not —
+in threads with memory on that
 have not kept it out, and reports which known topics came up and which
 are new. Each report quotes the owner's words exactly; an op whose quote
 is not an owner line, or a `seen` naming a topic the set does not hold,
@@ -278,6 +312,25 @@ how they like to be answered. Every kept line carries the owner words it
 came from as its evidence; an op whose evidence is not an exact owner line
 is dropped, and learned text that looks like a credential is dropped too.
 
+What counts as the owner's own chat is narrow. A stored user line is the
+owner's chat only when it is a real user input whose recorded origin is
+`web` with no chat source — the web UI's sends and steers — or `channel`
+with the channel's own private chat verified as the owner. Automation
+runs, other threads' sends, board and event deliveries, channel groups
+even with the owner in them, and channel contacts are never the owner's
+chat. Messages stored before origins were recorded carry none and are
+not counted, so the activity habit below needs five days of new chats
+to appear.
+
+Besides the message window the step notes when the owner first chatted
+each day. A chat day starts at 04:00 in the host's time zone, so a
+message after midnight belongs to the evening before; over the last 14 chat days the
+first chat of each day — and nothing else — may appear in the prompt as
+an `<owner_activity>` block, once at least five days carry a chat. An
+`about` op may quote one of those activity lines as its evidence instead
+of an owner message; `style` ops may not — when the owner was around is
+not how they like to be answered. `merge` needs no evidence.
+
 Two kinds, kept in `memory_learned` (migration `0064`):
 
 - **about** — who the owner is. It rides every unconfined thread's context
@@ -288,9 +341,30 @@ Two kinds, kept in `memory_learned` (migration `0064`):
   `learnedStyle` is on — shipped on for `default`, off for the other
   built-ins and owner-made personas.
 
+Both kinds follow the owner into every project, so what holds in one
+project only does not belong there. Each message in the prompt names the
+project its thread is in, and the model answers a `project` op for a rule,
+correction, or decision that belongs to that project. The op becomes an
+ordinary memory suggestion in the project's scope — the same checks as
+consolidation, waiting in Settings → Memory → Suggested — and nothing is
+written until the owner accepts it. The project comes from the message the
+op quotes (`message` plus words found in that message), never from a name
+the model gives; a message outside any project cannot carry one. The
+prompt lists, for each project in the window, up to 40 of its memories and
+up to 40 suggestions still waiting or dismissed, so the same thing is not
+suggested again under another name. With `memory.consolidation = off`, or
+project memory off for that project, no suggestion is stored.
+
 Nothing decays: a line stays until the owner forgets it, a later pass
 updates or drops it, or it is promoted into the profile. Each kind caps at
-12 lines and a pass applies at most 12 ops. Settings → Profile lists both
+12 lines and a pass applies at most 12 ops, worked in order — drops, then
+merges, then updates, then adds — with one result per op. A merge rewrites
+one line with another's content and keeps the survivor's id, evidence,
+and date. The model is told how full each kind is.
+When a kind is full, a new fact replaces the least useful line (`update`)
+or two overlapping lines become one (`merge`), so a full list still
+learns. If a line was dropped from a full kind and an `add` of that kind
+is then refused, the dropped line comes back. Settings → Profile lists both
 kinds — Forget deletes a line, and the move action appends its text to
 `user.md` (about) or `soul.md` (style) through the profile write path,
 removing the learned line only after that write succeeds; a file past 8
@@ -306,7 +380,7 @@ lines stay either way.
 |---|---|
 | Domain | `aggregate.Memory`, `enum` memory types/statuses/scopes, `valueobject.MemoryScope`, port `repository.Memories`, `service.MemoryIndex` / `EmbeddingModelService` |
 | Storage | `repository/memory` — SQLite table `memories` (migration `0009`) with an FTS5 index kept by triggers and an optional float32 embedding per memory; `memory_proposals` (migration `0010`), its target a foreign key that cascades |
-| Use case | `application/memory` — save, recall, mark, forget, index, the owner's list/create/update/act/delete, purge, thread/project hooks; `consolidate.go` reads a sealed segment and decides suggestions |
+| Use case | `application/memory` — save, recall, mark, forget, index, project memory-scope gates, the owner's list/create/update/act/delete, purge, thread/project hooks; `consolidate.go` reads a sealed segment and decides suggestions |
 | Suggestions | `aggregate.MemoryProposal`, port `repository.MemoryProposals`; the compaction job's `OnCompacted` hook starts a pass beside the turn (`cmd/nusashell/serve.go`), on `ConversationApp.Utility`; prompt `prompt/system/memory-consolidate.md` |
 | Embedding | `application/media.Embed` on the embedding role, adapter `core/embedding`; no role assigned = full text only |
 | Rerank | `application/media.Rerank` on the rerank role, adapter `core/rerank`, gated by `memory.rerank`; a recall's shortlist is reordered only when both are set |
@@ -315,7 +389,7 @@ lines stay either way.
 | Feedback | `enum.FeedbackVerdict`, `valueobject.MessageFeedback`, port `repository.MessageFeedbacks`; `repository/messagefeedback` over `message_feedback` (migration `0058`); rating use case `application/conversation/feedback.go` |
 | Nightly pass | `valueobject.DailyTime`, `aggregate.MemoryMaintenance`, `enum.MaintenanceStatus`, port `repository.MemoryMaintenances`; `repository/memorymaintenance` over `memory_maintenance` (migration `0058`); pass `application/memory/maintenance.go`, checked at start and every minute beside the purge loop in `cmd/nusashell/serve.go`; prompt `prompt/system/memory-feedback.md` |
 | Short memory | `entity.ShortTopic`, `aggregate.ShortMemory` (decay, bump, prune, cap, top), port `repository.ShortMemories`; `repository/memoryshort` over `memory_short_topics` (migration `0060`); the pass's second step `application/memory/short.go`, its index section in `App.Index`; routes `GET /api/memory/short`, `DELETE /api/memory/short/topics/:id`; prompt `prompt/system/memory-short.md` |
-| Learned about you | `enum.LearnedKind`, `valueobject.LearnedLine`, `aggregate.LearnedProfile` (per-kind cap, dedupe, no decay), port `repository.LearnedLines`; `repository/learned` over `memory_learned` (migration `0064`); the pass's third step `application/memory/learn.go`; block renderers `aggregate.LearnedAboutBlock`/`LearnedStyleBlock` delivered through `application/memory.LearnedBlocks`; promote through `application/profile.Append`; persona flag `learnedStyle`; routes `GET /api/memory/learned`, `DELETE /api/memory/learned/:id`, `POST /api/memory/learned/:id/promote`; prompt `prompt/system/memory-learn.md` |
+| Learned about you | `enum.LearnedKind`, `enum.LearnedOpKind`, `valueobject.LearnedLine`, `aggregate.LearnedProfile` (per-kind cap, dedupe, no decay, `Apply`/`Merge`/put-back), `aggregate.OwnerActivity` (14 chat days from 04:00 local, 5-day minimum), port `repository.LearnedLines`; `repository/learned` over `memory_learned` (migration `0064`); the pass's third step `application/memory/learn.go`; block renderers `aggregate.LearnedAboutBlock`/`LearnedStyleBlock` delivered through `application/memory.LearnedBlocks`; promote through `application/profile.Append`; persona flag `learnedStyle`; routes `GET /api/memory/learned`, `DELETE /api/memory/learned/:id`, `POST /api/memory/learned/:id/promote`; prompt `prompt/system/memory-learn.md` |
 | Owner | `GET/POST /api/memories`, `PUT/DELETE /api/memories/:id`, `POST /api/memories/:id/actions` (`verify`, `stale`, `archive`, `restore`); `DELETE /api/memories?scope=…` + `GET /api/memories/reset-summary` (bulk reset); `GET /api/memory-suggestions?status=pending\|decided`, `POST /api/memory-suggestions/:id/actions` (`accept` with optional `edit`, `dismiss`); `PATCH /api/conversations/:id` `memoryOff`; `PUT`/`DELETE /api/conversations/:id/messages/:messageId/feedback`; `GET /api/memory/maintenance`, `POST /api/memory/maintenance/run`; `GET /api/memory/short`, `DELETE /api/memory/short/topics/:id`; Settings → Memory (Memories / Suggested, the nightly pass's status and Run now) |
 
 ## Safety
@@ -328,13 +402,14 @@ lines stay either way.
 - Memory is off with `memory.enabled = false`: no index, the tools refuse,
   nothing is consolidated. One thread is kept out with its opt-out.
 - **Egress.** Consolidation sends the sealed part of a thread — the
-  owner's words, and clipped assistant text and tool output — to the
+  owner's words, and clipped assistant text, tool output, and other
+  senders' lines — to the
   utility role, redacted first: its provider when `models.utility` names
   a provider+model, or its agent when it names an ACP agent. With no
   utility model assigned nothing is sent; `memory.consolidation = off`
   stops it.
 - **Egress (feedback pass).** Processing a rating sends the reason, the
-  owner line that prompted the reply, and the reply text — each clipped
+  message that prompted the reply, and the reply text — each clipped
   to 600 characters, redacted — to the utility role for each rated reply
   the pass reads. It runs only with memory on, consolidation set to
   `suggest`, a utility model assigned, and a thread that has not kept
@@ -344,9 +419,10 @@ lines stay either way.
   40 000 in all with the newest kept, redacted — to the utility role
   once per pass. Lines of threads that keep memory out are never sent.
 - **Egress (learned lines).** The learn step sends the same owner-message
-  window — the same clips, budget, and redaction — plus the stored learned
-  lines (id, kind, text only) to the utility role, once per pass, and only
-  while `memory.learn` is on.
+  window — the same clips, budget, and redaction — the stored learned
+  lines (id, kind, text only), and, once five chat days qualify, the
+  first-chat time of each of the last 14 chat days, to the utility role,
+  once per pass, and only while `memory.learn` is on.
 - **Egress (rerank).** With the switch on and a rerank model assigned, a
   recall sends the query and the text of its shortlisted matches to that
   model's provider. Saved memories already passed the credential check, and
@@ -376,3 +452,14 @@ optional `index` and `project`, `expect` (`op`, quoted `evidence`,
   `memory_save`.
 - **Evals for recall**: whether the index and search surface the memory a
   turn needed, and how stale ones are handled.
+
+## Local models only (ADR-0021)
+
+A project's **Local models only** switch bounds where memory content may be
+sent: embeds, reranks, and suggestions that carry a switched-on project's
+memories declare that project on the call context, so the gate refuses a
+non-local embedding or rerank model there. Project memories embed under
+their own project, thread memories under their room, and global memories
+declare none — batches never mix scopes. A switched-on room cannot save a
+global-scope memory: the save is refused with the project-scope way out,
+and an unspecified scope resolves to the project.

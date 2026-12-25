@@ -99,6 +99,44 @@ func TestRelay(t *testing.T) {
 	}
 }
 
+func TestRelayArgumentHintMatchesCatalogServer(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	grants := deliverymcp.NewGrants()
+	cat := deliverymcp.Catalog{
+		Name:  "board",
+		Tools: []mcp.Tool{{Name: "get", InputSchema: json.RawMessage(`{"type":"object","properties":{"ref":{"type":"string"}},"required":["ref"]}`)}},
+		Call: func(context.Context, string, string, json.RawMessage) (mcp.Result, error) {
+			return mcp.Result{}, errors.New(`ticket ref is required: "#12", "12", or the ticket id`)
+		},
+	}
+	r := gin.New()
+	Register(r.Group("/api"), Deps{Grants: grants, Catalogs: []deliverymcp.Catalog{cat}})
+	srv := httptest.NewServer(r)
+	defer srv.Close()
+	a, b := net.Pipe()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- deliverymcp.Relay(context.Background(), b, b, srv.URL, grants.Token("c_1"), "board")
+		b.Close()
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	client, err := mcp.Connect(ctx, a, "test", "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	res, err := client.Call(ctx, "get", json.RawMessage(`{"id":"tk_x"}`))
+	if err != nil || !res.IsError {
+		t.Fatalf("relay call = %+v, %v; want MCP error result", res, err)
+	}
+	want := `ticket ref is required: "#12", "12", or the ticket id (hint: unknown argument "id" for board_get; missing required argument "ref" for board_get — it takes: ref (required))`
+	if res.Text() != want {
+		t.Fatalf("relay error = %q, want %q", res.Text(), want)
+	}
+}
+
 // The relay's list applies the catalog's per-room filter: the resident
 // thread sees every tool, another thread does not see the gated one, and a
 // filter failure is a server error — never a silent full list.

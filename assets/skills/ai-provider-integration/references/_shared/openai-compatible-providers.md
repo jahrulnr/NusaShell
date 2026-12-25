@@ -46,6 +46,8 @@ when a vendor here grows quirks, promote it.
 | Moonshot/Kimi | `https://api.moonshot.ai/v1` (intl) / `https://api.moonshot.cn/v1` (CN) | `Bearer` | `MOONSHOT_API_KEY` | `kimi-k3`, `kimi-k2.7-code` | K3 `reasoning_effort` low/high/max (always on); K2.7 Code always-on reasoning; bare-string `reasoning_effort` (object form 400s) |
 | Qwen/DashScope | `https://dashscope-intl.aliyuncs.com/compatible-mode/v1` (intl) / `https://dashscope.aliyuncs.com/compatible-mode/v1` (CN) | `Bearer` | `DASHSCOPE_API_KEY` / `QWEN_API_KEY` | `qwen3.7-plus`, `qwen3.6-plus`, `qwen3.7-max`, `qwen3.6-flash` | Two endpoints (intl vs CN); `qwen3.7-max`/`qwen3.6-flash` Standard-only, not Coding Plan |
 | MiniMax | `https://api.minimax.io/v1` (intl) / `https://api.minimaxi.com/v1` (CN) | `Bearer` | `MINIMAX_API_KEY` | `MiniMax-M3`, `MiniMax-M2.7` | Also offers Anthropic-compat `/anthropic`; M2.x leaks `reasoning_content` in OpenAI delta unless thinking disabled; M3 uses `thinking:{type:adaptive}` |
+| Z.ai | `https://api.z.ai/api/paas/v4` | `Bearer` | `ZAI_API_KEY` | `glm-image`, `cogvideox-3`, `glm-asr-2512` | Media routes checked 2026-12-24; read the live docs for chat ids |
+| Meta Model API | `https://api.meta.ai/v1` | `Bearer` | (see docs) | `muse-image-2.0`, `muse-video-2.0` | Added 2026-12-24; images follow the OpenAI shape, video does not |
 | Together | `https://api.together.xyz/v1` | `Bearer` | `TOGETHER_API_KEY` | `moonshotai/Kimi-K2.6`, `deepseek-ai/DeepSeek-V4-Pro`, `meta-llama/Llama-3.3-70B-Instruct-Turbo` | Model refs are `<org>/<model>`; also async video gen |
 | Fireworks | `https://api.fireworks.ai/inference/v1` | `Bearer` | `FIREWORKS_API_KEY` | `accounts/fireworks/routers/glm-5p2-fast`, `accounts/fireworks/models/kimi-k2p6` | `reasoning_effort`; Kimi models leak CoT unless thinking forced off; rejects `thinking` + `reasoning_effort` together |
 | NVIDIA NIM | `https://integrate.api.nvidia.com/v1` | `Bearer` | `NVIDIA_API_KEY` | `nvidia/nemotron-3-ultra-550b-a55b` | Free tier; featured-model catalog from `assets.ngc.nvidia.com`; reasoning text exposed |
@@ -91,7 +93,8 @@ or 400. Reasoning tokens count against `max_tokens`. `deepseek-chat`/
 **Mistral** — `reasoning_effort` (none/high) on small-latest, medium-3-5,
 magistral. **Rejects `reasoning_effort=high` + `temperature=0`** (400), leave
 temperature unset when reasoning on. Drops `name` from tool messages. Also
-embeddings (`mistral-embed`) + Voxtral audio. Docs: `docs.mistral.ai/api`.
+embeddings (`mistral-embed`) + Voxtral audio; its speech route answers JSON, not
+audio bytes (`media-dialects.md`). Docs: `docs.mistral.ai/api`.
 
 **Cerebras** — Static 3-model catalog, no `GET /models` discovery.
 `zai-glm-4.7` deprecating 2026-08-17. Docs: `inference-docs.cerebras.ai`.
@@ -107,8 +110,9 @@ Plan). Docs: `help.aliyun.com/zh/model-studio`.
 
 **MiniMax** — Also offers Anthropic-compat `/anthropic`. On the OpenAI-compat
 path M2.x leaks `reasoning_content` in delta chunks unless thinking disabled; M3
-uses `thinking:{type:adaptive}`. Image/video/TTS/music use **separate**
-dedicated endpoints. Docs: `platform.minimax.io`.
+uses `thinking:{type:adaptive}`. Video/TTS/music use **separate** dedicated
+endpoints; `MiniMax-H3-Image` is served on `/v1/images/generations` and
+`/v1/images/edits` (`media-dialects.md`). Docs: `platform.minimax.io`.
 
 **Together** — Model refs are `<org>/<model>`. Also async video gen. Docs:
 `docs.together.ai`.
@@ -176,6 +180,8 @@ documented, so verify live if you depend on them.
 
 ## Related
 
+- `../_shared/media-dialects.md` (media lists and image/speech/video requests per
+  vendor)
 - `../_shared/provider-matrix.md` (OpenAI vs OpenRouter vs Gemini vs Anthropic)
 - `../_shared/provider-template.md` (how to promote a vendor to its own tree)
 - `../_shared/sample-implementations.md` (optional LiteLLM implementation

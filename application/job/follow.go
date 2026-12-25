@@ -71,7 +71,7 @@ func (j *AgentFollow) Execute(execCtx context.Context) (err error) {
 			fact.publish()
 		}
 	}()
-	fact.loaded(conv)
+	fact.loaded(ctx, conv, d.Projects)
 	fact.dispatched("", "", false)
 	before := len(conv.Messages())
 	err = d.runAgentTurnMode(ctx, convID, conv, driver, entity.Message{}, onEvent, nil, origin, "", true)

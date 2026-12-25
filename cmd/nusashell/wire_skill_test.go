@@ -115,7 +115,7 @@ func TestWireSkillObserveFollowsTheLiveMode(t *testing.T) {
 // The step cap is no override: review turns run under the shared
 // conversation.max_turn_steps like every other turn.
 func TestReviewResolversBindOnlyMarkedRooms(t *testing.T) {
-	allow := reviewToolAllowlister()
+	allow := roomToolAllowlister(func() bool { return true })
 	live := func() (config.Config, error) {
 		var c config.Config
 		c.Skills.Review.BudgetPercent = 42

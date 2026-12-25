@@ -628,6 +628,16 @@ func (a *App) AutomationRan(name string, status enum.RunStatus, note string) {
 	}
 }
 
+// AutomationCheckBroke notifies once when an automation's pre-run check
+// stops being able to look. It stands alone — it is not part of the run
+// rollup.
+func (a *App) AutomationCheckBroke(name, detail string) {
+	a.send(enum.NotificationAutomation, "", func(context.Context) dservice.Notification {
+		return dservice.Notification{Title: "Automation check stopped working",
+			Body: oneLine(name+": "+detail, 200), Urgency: dservice.UrgencyNormal}
+	}, nil)
+}
+
 // UpdateAvailable notifies once per release the update check newly sees.
 func (a *App) UpdateAvailable(version string) {
 	a.send(enum.NotificationUpdate, version, func(context.Context) dservice.Notification {

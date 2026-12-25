@@ -64,6 +64,11 @@ type TurnSurface interface {
 type TurnGate interface {
 	BeginTurn(convID string)
 	EndTurn(convID string)
+	// BeginFold and EndFold bracket one history fold (compact): the single
+	// place compaction is announced to the room's projection, whether the
+	// owner asked, the idle warm-cache fold ran, or a turn folded mid-way.
+	BeginFold(convID string)
+	EndFold(convID string)
 	// ConsumePending records the parked pick this turn applied, so a projection
 	// stops offering it while the turn runs. EndTurn releases the mark: a clear
 	// that failed leaves the file, and the released mark makes it visible again.
@@ -95,6 +100,13 @@ type ContactAccess interface {
 	// SpeakerBriefs answers the group members' briefs a group turn
 	// renders beside their first replayed lines, keyed "channel|externalId".
 	SpeakerBriefs(ctx context.Context, ids []valueobject.ContactIdentity) (map[string]valueobject.SpeakerNote, error)
+}
+
+// LocalGate is the narrow admission check resolveProvider runs once the
+// effective provider and model are known — the gate itself lives in
+// application/localmodel and reads live project state.
+type LocalGate interface {
+	Admit(ctx context.Context, prov *aggregate.Provider, model entity.Model) error
 }
 
 type Deps struct {
@@ -151,9 +163,18 @@ type Deps struct {
 	// the @room folder grant resolves to nothing.
 	ChatWorkspaceRoot func() (string, error)
 	Config            config.ConversationConfig
+	// SlowDown reads conversation.slow_down as it stands now. It is the one
+	// setting a running turn follows: a saved change reaches its next pause,
+	// and the pause already running. Nil keeps Config's value.
+	SlowDown func() time.Duration
 	// Models carries the configured role assignments fallback resolution reads.
 	// It is refreshed with the rest of the live config on each use.
 	Models config.ModelsConfig
+	// LocalGate admits a resolved (provider, model) for the room's content
+	// under the local-models-only rule (ADR-0021): resolveProvider asks it
+	// before credentials or the wire, so a refused room never reaches the
+	// provider. Nil disables the check.
+	LocalGate LocalGate
 	// ThreadsEffort is Settings → Models → "New threads" reasoning effort:
 	// what a room's first provider turn starts on when the caller names none
 	// and the room stores none — a cross-thread spawn, an automation run, a
@@ -237,6 +258,12 @@ type Deps struct {
 	// Contacts re-resolves and quotas channel-carried turns. Nil refuses
 	// them: a channel input without contact access cannot be verified.
 	Contacts ContactAccess
+	// ChannelProgress hears each stretch of answer text a channel turn says
+	// before it goes on working (ADR-0015 §9). The text the turn closes with is
+	// not reported here: that is the reply its channel fact carries. It is
+	// called on the turn's event path, so it must not block. Nil reports
+	// nothing.
+	ChannelProgress func(convID string, fact valueobject.ChannelTurnFact, text string)
 	// Guard is the guard use case (ADR-0015 §4). Nil with a checkpoint on
 	// fails closed: the checkpoint denies.
 	Guard GuardChecker
@@ -259,6 +286,22 @@ type Deps struct {
 	// under — the review room's bounded pass, say. ok=false leaves the
 	// room on the shared conversation config. Nil resolves nothing.
 	TurnLimits func(conv *aggregate.Conversation) (dservice.TurnLimits, bool)
+	// RoomScope resolves what a confined room's turns run under (#318,
+	// #395): the access rules its tools are gated by and, when exec can
+	// be sandboxed, the scope its exec runs in. It answers for skill
+	// builder rooms and for rooms a sandboxed automation marked. ok=false
+	// leaves the room unbound — an ordinary turn; a non-nil error refuses
+	// the turn — a marked room that cannot be confined never runs
+	// unconfined. Nil resolves nothing.
+	RoomScope func(conv *aggregate.Conversation) (RoomScope, bool, error)
+}
+
+// RoomScope is what a confined room's turns run under: the access rules
+// its tools are gated by and, when exec can be sandboxed, the scope its
+// exec runs in.
+type RoomScope struct {
+	Rules   valueobject.AccessRules
+	Sandbox *dservice.SandboxScope
 }
 
 // Base is the shared machinery for room jobs: the bound conversation id,

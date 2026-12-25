@@ -267,14 +267,21 @@ func (a *App) openSidekick(ctx context.Context, lead drepo.ConversationInfo, f *
 		return drepo.ConversationInfo{}, err
 	}
 	done := a.start(conv.ID(), provider, model, brief, opts)
-	return a.awaitAdmission(ctx, conv.ID(), done)
+	info, err := a.awaitAdmission(ctx, conv.ID(), done)
+	// The lead's record names its sidekick only once it exists, and the lead's
+	// open tab read it before this handoff — tell it to read again, even when
+	// the admission failed after the room was made.
+	if a.roomChanged != nil {
+		a.roomChanged(lead.ID)
+	}
+	return info, err
 }
 
 // updateSidekick folds a brief into the sidekick's running work. A turn that
 // ended in between takes it as its next handoff instead.
 func (a *App) updateSidekick(ctx context.Context, side drepo.ConversationInfo, brief string) (string, error) {
 	if a.steers != nil {
-		taken, record, err := a.steers.SteerInput(ctx, side.ID, valueobject.UserInput{Text: brief, Handoff: &valueobject.Handoff{Kind: enum.HandoffUpdate}})
+		taken, record, err := a.steers.SteerInput(ctx, side.ID, valueobject.UserInput{Text: brief, Handoff: &valueobject.Handoff{Kind: enum.HandoffUpdate}, Origin: enum.TurnOriginConversation})
 		if err != nil {
 			return "", err
 		}
@@ -437,6 +444,12 @@ func (a *App) awaitReport(ctx context.Context, self, sideID string, before int, 
 			idle++
 		}
 		if idle >= settleTicks {
+			// A question still untold outranks the settled report: a
+			// non-blocking ask can land as the room goes idle, and the
+			// lead must see it while it is still open.
+			if q, ok := a.untoldQuestion(sideID); ok {
+				return a.questionRelease(ctx, self, sideID, q)
+			}
 			return a.report(ctx, self, sideID, true)
 		}
 		if arrival := a.sidekicks.LastArrival(self); arrival.Seq > start {
@@ -479,29 +492,7 @@ func (a *App) awaitReport(ctx context.Context, self, sideID string, before int, 
 			return out, err
 		}
 		if q, ok := a.untoldQuestion(sideID); ok {
-			out, err := a.report(ctx, self, sideID, false)
-			if out != nil {
-				view := map[string]any{"id": q.ID(), "mode": q.Mode(), "message": q.Message()}
-				if len(q.Schema()) > 0 {
-					view["schema"] = q.Schema()
-				}
-				if q.URL() != "" {
-					view["url"] = q.URL()
-				}
-				if d := q.Deadline(); !d.IsZero() {
-					view["expiresAt"] = d
-				}
-				out["released"] = "waiting_on_question"
-				out["question"] = view
-				next := "The sidekick asked a question and waits for the answer: \"" + cut(q.Message(), 300) + "\". "
-				if q.Mode() == "url" {
-					next += "It asks a person to open a page, which you cannot do: tell the owner to open it from the sidekick's thread, or decline it with sidekick_answer if the work does not need it. "
-				} else {
-					next += "When the answer is yours to give — implementation, design inside the brief, a direction you set — answer it yourself with sidekick_answer (content must match question.schema). When it needs the owner's decision — scope, a product preference, anything outside your brief — ask the owner, then answer with sidekick_answer in their words, or let them answer it in the sidekick's thread. "
-				}
-				out["next"] = next + "Then call sidekick_wait; it keeps waiting while the question is open."
-			}
-			return out, err
+			return a.questionRelease(ctx, self, sideID, q)
 		}
 		// The window is checked last so a release that lands on the same
 		// tick still wins: the lead acts on it, not on the clock.
@@ -527,6 +518,64 @@ func (a *App) awaitReport(ctx context.Context, self, sideID string, before int, 
 		case <-tick.C:
 		}
 	}
+}
+
+// questionRelease answers a wait with the sidekick's open question: the
+// report so far plus the question's release fields. A form or URL request
+// keeps its ACP projection exactly; a native question also carries the
+// answer contract — answerType, the offered options, allowCustom, and
+// blocking — so the lead can build the {selected, custom} content
+// sidekick_answer validates, and its next text says so.
+func (a *App) questionRelease(ctx context.Context, self, sideID string, q valueobject.Elicitation) (map[string]any, error) {
+	out, err := a.report(ctx, self, sideID, false)
+	if out != nil {
+		view := map[string]any{"id": q.ID(), "mode": q.Mode(), "message": q.Message()}
+		if len(q.Schema()) > 0 {
+			view["schema"] = q.Schema()
+		}
+		if q.URL() != "" {
+			view["url"] = q.URL()
+		}
+		if q.Mode() == "question" {
+			view["answerType"] = q.AnswerType().String()
+			options := make([]any, 0, len(q.Options()))
+			for _, o := range q.Options() {
+				opt := map[string]any{"id": o.ID(), "label": o.Label()}
+				if o.Description() != "" {
+					opt["description"] = o.Description()
+				}
+				options = append(options, opt)
+			}
+			view["options"] = options
+			view["allowCustom"] = q.AllowCustom()
+			view["blocking"] = q.Blocking()
+		}
+		if d := q.Deadline(); !d.IsZero() {
+			view["expiresAt"] = d
+		}
+		out["released"] = "waiting_on_question"
+		out["question"] = view
+		var next string
+		switch q.Mode() {
+		case "question":
+			next = "The sidekick asked a question: \"" + cut(q.Message(), 300) + "\". " +
+				"Answer with sidekick_answer using question.id. For accept, content is {\"selected\":[\"option-id\"],\"custom\":\"text\"}: " +
+				"use the selected option IDs and custom text as allowed by question.answerType and question.allowCustom. " +
+				"If the answer needs the owner's decision, ask the owner first. "
+		case "url":
+			next = "The sidekick asked a question and waits for the answer: \"" + cut(q.Message(), 300) + "\". " +
+				"It asks a person to open a page, which you cannot do: tell the owner to open it from the sidekick's thread, or decline it with sidekick_answer if the work does not need it. "
+		default:
+			next = "The sidekick asked a question and waits for the answer: \"" + cut(q.Message(), 300) + "\". " +
+				"When the answer is yours to give — implementation, design inside the brief, a direction you set — answer it yourself with sidekick_answer (content must match question.schema). When it needs the owner's decision — scope, a product preference, anything outside your brief — ask the owner, then answer with sidekick_answer in their words, or let them answer it in the sidekick's thread. "
+		}
+		if q.Mode() == "question" {
+			out["next"] = next + "Then call sidekick_wait for the sidekick's report."
+		} else {
+			out["next"] = next + "Then call sidekick_wait; it keeps waiting while the question is open."
+		}
+	}
+	return out, err
 }
 
 // untoldQuestion answers the first open request for input in the sidekick
@@ -582,10 +631,6 @@ type AnswerInput struct {
 func (a *App) SidekickAnswer(ctx context.Context, self string, in AnswerInput) (result map[string]any, err error) {
 	target := ""
 	defer func(start time.Time) { a.note(self, "sidekick_answer", target, start, err) }(time.Now())
-	id := strings.TrimSpace(in.ID)
-	if id == "" {
-		return nil, apperror.New(400, "id is required: the question id from the waiting_on_question release", nil)
-	}
 	_, f, err := a.lead(ctx, self)
 	if err != nil {
 		return nil, err
@@ -598,8 +643,24 @@ func (a *App) SidekickAnswer(ctx context.Context, self string, in AnswerInput) (
 		return nil, apperror.New(400, "there is no sidekick yet — the first sidekick call opens it", nil)
 	}
 	target = side.ID
+	// A failed answer must not strand a question the lead already saw:
+	// forget what waits have told so the next wait releases any still-open
+	// one again — a missing id, content the question refuses, or the owner
+	// answering first all land here. A question that really closed is not
+	// pending, so re-telling is a no-op.
+	retell := func() {
+		a.mu.Lock()
+		delete(a.toldQuestions, side.ID)
+		a.mu.Unlock()
+	}
+	id := strings.TrimSpace(in.ID)
+	if id == "" {
+		retell()
+		return nil, apperror.New(400, "id is required: the question id from the waiting_on_question release", nil)
+	}
 	answer := valueobject.ElicitationAnswer{Action: in.Action, Content: in.Content, ResolvedBy: "lead"}
 	if err := a.rooms.AnswerElicitation(side.ID, id, answer); err != nil {
+		retell()
 		return nil, err
 	}
 	return map[string]any{

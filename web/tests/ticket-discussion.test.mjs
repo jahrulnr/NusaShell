@@ -2,7 +2,7 @@
 // lists off the ticket-detail controller — the toolbar's ‹ Earlier, the
 // Comments | History switch, the bounded reply window with "Show earlier",
 // the history visible-row guard, and the one-scroll post layout.
-import { installDOM, doc } from './dom.mjs';
+import { installDOM, doc, Ev } from './dom.mjs';
 installDOM();
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -70,7 +70,10 @@ async function until(what, ok) {
 }
 
 const unmount = (host) => { render(null, host); host.remove(); };
-const detailCalls = () => calls.filter((c) => c.method === 'GET' && c.url.startsWith('/api/projects/p1/tickets/1'));
+// detailCalls counts ticket-detail reads only — the commentChange fetch
+// hits .../comments/:id, a path the detail prefix would otherwise swallow.
+const detailCalls = () => calls.filter((c) => c.method === 'GET' && c.url.startsWith('/api/projects/p1/tickets/1') && !c.url.includes('/comments/'));
+const commentCalls = () => calls.filter((c) => c.method === 'GET' && c.url.includes('/comments/'));
 const rows = (host) => [...host.querySelectorAll('[data-reply-row]')];
 const tab = (host, label) => [...host.querySelectorAll('button')].find((b) => b.textContent.trim() === label);
 const earlierBtn = (host) => [...host.querySelectorAll('button')].find((b) => b.textContent.includes('Earlier') || b.textContent === 'Loading…');
@@ -443,5 +446,483 @@ test('D16 a long comment clamps behind a fade with a full-width Show more bar', 
   const open = findBar('Show less');
   assert.equal(open.getAttribute('aria-expanded'), 'true');
   assert.equal((wrap.className || '').includes('max-h-[11rem]'), false, 'the clamp is removed');
+  unmount(host);
+});
+
+// A board.changed commentChange patches the loaded row before the quiet
+// refresh — the only way an edit on an older loaded page is not stale,
+// since refreshHead refetches the newest page alone.
+
+const pagedDetail = () => ({
+  first: detailDoc({ ...commentPage(113, 132, 132, true, 113), activity: [], apage: pg(0, false) }),
+  older: detailDoc({ ...commentPage(93, 112, 132, true, 93), activity: [], apage: pg(0, false) }),
+});
+
+test('D17 a commentChange edit fetches the loaded comment once and patches the older page', async () => {
+  const docs = pagedDetail();
+  mockApi({
+    // The comment read must precede the detail route — its path is a
+    // prefix of the comment URL.
+    'GET /api/projects/p1/tickets/1/comments/': { ...cmt(100), body: 'edited on page two' },
+    'GET /api/projects/p1/tickets/1': (call) => {
+      const q = new URL(call.url, 'http://x').searchParams;
+      if (q.has('commentsBefore')) return docs.older;
+      return docs.first;
+    },
+    'GET /api/projects/p1/tickets': LIST_EMPTY,
+    'GET /api/projects/p1/conversations': [],
+  });
+  const host = mountTicket();
+  await until('the toolbar count', () => host.textContent.includes('Showing 20 of 132'));
+  earlierBtn(host).click();
+  await until('the older page count', () => host.textContent.includes('Showing 40 of 132'));
+  const settled = detailCalls().length;
+  boardChanged({ projectId: 'p1', ticketId: 'tk_1', commentChange: { id: 'c100', deleted: false } });
+  await until('the patched body', () => host.textContent.includes('edited on page two'));
+  assert.equal(rows(host).length, 40, 'the patch dropped or duplicated a row');
+  assert.equal(host.textContent.includes('comment-100'), false, 'the old body still renders');
+  assert.equal(commentCalls().length, 1, 'the loaded row fetched its comment once');
+  assert.ok(commentCalls()[0].url.endsWith('/comments/c100'), 'the fetch named the changed comment');
+  // open + older page + the one quiet refresh — the patch read no page.
+  assert.equal(detailCalls().length, settled + 1, 'the change triggered page reads');
+  const refresh = detailCalls().at(-1);
+  assert.equal(refresh.url.includes('commentsBefore') || refresh.url.includes('activityBefore'), false, 'the refresh stayed on the head page');
+  unmount(host);
+});
+
+test('D18 a commentChange delete drops the loaded row and keeps the count honest', async () => {
+  const docs = pagedDetail();
+  mockApi({
+    'GET /api/projects/p1/tickets/1': (call) => {
+      const q = new URL(call.url, 'http://x').searchParams;
+      if (q.has('commentsBefore')) return docs.older;
+      return docs.first;
+    },
+    'GET /api/projects/p1/tickets': LIST_EMPTY,
+    'GET /api/projects/p1/conversations': [],
+  });
+  const host = mountTicket();
+  await until('the toolbar count', () => host.textContent.includes('Showing 20 of 132'));
+  earlierBtn(host).click();
+  await until('the older page count', () => host.textContent.includes('Showing 40 of 132'));
+  const settled = detailCalls().length;
+  boardChanged({ projectId: 'p1', ticketId: 'tk_1', commentChange: { id: 'c100', deleted: true } });
+  await until('the row count', () => host.textContent.includes('Showing 39 of 132'));
+  assert.equal(host.textContent.includes('comment-100'), false, 'the deleted comment still renders');
+  assert.equal(rows(host).length, 39);
+  assert.equal(detailCalls().length, settled + 1, 'the delete triggered page reads');
+  unmount(host);
+});
+
+test('D19 a change on a 5000-comment ticket fetches one comment and mounts a bounded window', async () => {
+  const seqs = Array.from({ length: 5000 }, (_, i) => cmt(i + 1));
+  let comments = seqs;
+  mockApi({
+    'GET /api/projects/p1/tickets/1/comments/': { ...cmt(5000), body: 'patched at scale' },
+    'GET /api/projects/p1/tickets/1': () => detailDoc({ comments, commentsPage: pg(5000, false), activity: [], apage: pg(0, false) }),
+    'GET /api/projects/p1/tickets': LIST_EMPTY,
+    'GET /api/projects/p1/conversations': [],
+  });
+  const host = mountTicket();
+  await until('the bounded window', () => rows(host).length === 60);
+  assert.ok(host.textContent.includes('Showing 60 of 5000'), 'the toolbar counts the loaded window');
+  const settled = detailCalls().length;
+  // The frame means the server already committed: the confirming reads
+  // answer the edited body, exactly as they do in production — the head
+  // refresh then agrees with the patch instead of reverting it.
+  comments = seqs.map((c) => (c.id === 'c5000' ? { ...c, body: 'patched at scale' } : c));
+  boardChanged({ projectId: 'p1', ticketId: 'tk_1', commentChange: { id: 'c5000', deleted: false } });
+  await until('the patched row', () => host.textContent.includes('patched at scale'));
+  assert.equal(rows(host).length, 60, 'the window stayed bounded after the patch');
+  assert.equal(commentCalls().length, 1, 'the loaded row fetched its comment once');
+  assert.equal(detailCalls().length, settled + 1, 'the patch read pages it did not need');
+  assert.equal(detailCalls().some((c) => c.url.includes('commentsBefore')), false, 'no older page was fetched');
+  unmount(host);
+});
+
+// ---------- owner comment edit / delete ----------
+
+const editBtn = (row) => [...row.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Edit comment') || null;
+const delBtn = (row) => [...row.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Delete comment') || null;
+const editArea = (row) => [...row.querySelectorAll('textarea')].find((a) => a.getAttribute('aria-label') === 'Edit comment') || null;
+const btnText = (root, label) => [...root.querySelectorAll('button')].find((b) => b.textContent.trim() === label);
+// Typing is a state update: the rerender that binds the new draft into the
+// Save/Cancel closures lands on a microtask, so callers await a tick before
+// clicking — the same gap a real keystroke-to-click always has.
+const type = async (el, value) => { el.value = value; el.dispatchEvent(new Ev('input', { bubbles: true })); await sleep(10); };
+
+// A comment list the detail GET reads and the PATCH/DELETE routes mutate —
+// the mock commits like the server, so the quiet refresh agrees with the
+// local patch instead of serving the pre-mutation body.
+const liveComments = (initial, overrides = {}) => {
+  const box = { list: initial };
+  return {
+    box,
+    table: {
+      'GET /api/projects/p1/tickets/1': () => detailDoc({ comments: box.list, commentsPage: pg(box.list.length, false), activity: [], apage: pg(0, false) }),
+      'PATCH /api/projects/p1/tickets/1/comments/': (call) => {
+        const id = call.url.split('/').pop();
+        box.list = box.list.map((x) => (x.id === id ? { ...x, body: call.body.body } : x));
+        return { id, body: call.body.body };
+      },
+      'DELETE /api/projects/p1/tickets/1/comments/': (call) => {
+        const id = call.url.split('/').pop();
+        box.list = box.list.filter((x) => x.id !== id);
+        return [204, null];
+      },
+      'GET /api/projects/p1/tickets': LIST_EMPTY,
+      'GET /api/projects/p1/conversations': [],
+      ...overrides,
+    },
+  };
+};
+
+test('D20 an owner comment offers Edit and Delete; a thread comment offers neither', async () => {
+  mockApi({
+    'GET /api/projects/p1/tickets/1': detailDoc({
+      comments: [cmt(1), { ...cmt(2), author: { kind: 'thread', id: 'r1', name: 'Bot' } }],
+      commentsPage: pg(2, false), activity: [], apage: pg(0, false),
+    }),
+    'GET /api/projects/p1/tickets': LIST_EMPTY,
+    'GET /api/projects/p1/conversations': [],
+  });
+  const host = mountTicket();
+  await until('the replies', () => rows(host).length === 2);
+  const [own, thread] = rows(host);
+  assert.ok(editBtn(own), 'the owner comment offers Edit');
+  assert.ok(delBtn(own), 'the owner comment offers Delete');
+  assert.equal(editBtn(thread), null, 'a thread comment hides Edit');
+  assert.equal(delBtn(thread), null, 'a thread comment hides Delete');
+  unmount(host);
+});
+
+test('D21 an archived ticket hides the comment controls', async () => {
+  mockApi({
+    'GET /api/projects/p1/tickets/1': detailDoc({
+      ticket: ticket({ archived: true }),
+      comments: [cmt(1)], commentsPage: pg(1, false), activity: [], apage: pg(0, false),
+    }),
+    'GET /api/projects/p1/tickets': LIST_EMPTY,
+    'GET /api/projects/p1/conversations': [],
+  });
+  const host = mountTicket();
+  await until('the reply', () => rows(host).length === 1);
+  const row = rows(host)[0];
+  assert.ok(row.textContent.includes('comment-1'), 'the comment still renders');
+  assert.equal(editBtn(row), null, 'an archived ticket hides Edit');
+  assert.equal(delBtn(row), null, 'an archived ticket hides Delete');
+  unmount(host);
+});
+
+test('D22 Edit opens a prefilled editor with Save and Cancel', async () => {
+  const live = liveComments([cmt(1)]);
+  mockApi(live.table);
+  const host = mountTicket();
+  await until('the reply', () => rows(host).length === 1);
+  const row = rows(host)[0];
+  editBtn(row).click();
+  await until('the editor', () => editArea(row));
+  const area = editArea(row);
+  assert.equal(area.getAttribute('value'), 'comment-1', 'the editor opens on the current body');
+  assert.equal(area.getAttribute('aria-label'), 'Edit comment');
+  assert.ok(btnText(row, 'Save'), 'Save is offered');
+  assert.ok(btnText(row, 'Cancel'), 'Cancel is offered');
+  assert.equal(editBtn(row), null, 'the row controls step aside while editing');
+  assert.equal(delBtn(row), null);
+  unmount(host);
+});
+
+test('D23 Save sends the draft, patches the row, and refreshes quietly', async () => {
+  const live = liveComments([cmt(1), cmt(2)]);
+  const patches = [];
+  const orig = live.table['PATCH /api/projects/p1/tickets/1/comments/'];
+  live.table['PATCH /api/projects/p1/tickets/1/comments/'] = (call) => { patches.push(call); return orig(call); };
+  mockApi(live.table);
+  const host = mountTicket();
+  await until('the replies', () => rows(host).length === 2);
+  const row = rows(host)[0];
+  editBtn(row).click();
+  await until('the editor', () => editArea(row));
+  await type(editArea(row), 'edited body');
+  btnText(row, 'Save').click();
+  await until('the saved body', () => row.textContent.includes('edited body'));
+  assert.equal(patches.length, 1, 'one PATCH');
+  assert.equal(patches[0].method, 'PATCH');
+  assert.ok(patches[0].url.endsWith('/tickets/1/comments/c1'), 'the comment id is in the path');
+  assert.deepEqual(patches[0].body, { body: 'edited body' }, 'the PATCH envelope');
+  await until('the quiet refresh', () => detailCalls().length >= 2);
+  assert.equal(editArea(row), null, 'the editor closed');
+  assert.equal(row.textContent.includes('comment-1'), false, 'the old body is gone');
+  unmount(host);
+});
+
+test('D24 Cancel closes the editor and sends nothing', async () => {
+  const live = liveComments([cmt(1)]);
+  const patches = [];
+  const orig = live.table['PATCH /api/projects/p1/tickets/1/comments/'];
+  live.table['PATCH /api/projects/p1/tickets/1/comments/'] = (call) => { patches.push(call); return orig(call); };
+  mockApi(live.table);
+  const host = mountTicket();
+  await until('the reply', () => rows(host).length === 1);
+  const row = rows(host)[0];
+  editBtn(row).click();
+  await until('the editor', () => editArea(row));
+  await type(editArea(row), 'discarded draft');
+  btnText(row, 'Cancel').click();
+  await until('the editor closed', () => editArea(row) === null);
+  assert.equal(row.textContent.includes('comment-1'), true, 'the stored body still renders');
+  assert.equal(row.textContent.includes('discarded draft'), false, 'the draft is gone');
+  assert.equal(patches.length, 0, 'Cancel sent a PATCH');
+  const settled = detailCalls().length;
+  await sleep(30);
+  assert.equal(detailCalls().length, settled, 'Cancel refreshed anyway');
+  unmount(host);
+});
+
+test('D25 a refused save keeps the draft and shows the error in the card', async () => {
+  const live = liveComments([cmt(1)], {
+    'PATCH /api/projects/p1/tickets/1/comments/': [400, { code: 'invalid_argument', detail: 'body is required' }],
+  });
+  mockApi(live.table);
+  const host = mountTicket();
+  await until('the reply', () => rows(host).length === 1);
+  const row = rows(host)[0];
+  editBtn(row).click();
+  await until('the editor', () => editArea(row));
+  await type(editArea(row), 'still my draft');
+  btnText(row, 'Save').click();
+  await until('the error', () => row.textContent.includes('body is required'));
+  assert.ok(editArea(row), 'the editor stayed open');
+  assert.equal(editArea(row).value, 'still my draft', 'the draft survived the failure');
+  assert.equal(live.box.list[0].body, 'comment-1', 'the stored body is unchanged');
+  unmount(host);
+});
+
+test('D26 a second Save while pending sends nothing more', async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const patches = [];
+  const live = liveComments([cmt(1)], {
+    'PATCH /api/projects/p1/tickets/1/comments/': async (call) => {
+      patches.push(call);
+      await gate;
+      const id = call.url.split('/').pop();
+      live.box.list = live.box.list.map((x) => (x.id === id ? { ...x, body: call.body.body } : x));
+      return { id, body: call.body.body };
+    },
+  });
+  mockApi(live.table);
+  const host = mountTicket();
+  await until('the reply', () => rows(host).length === 1);
+  const row = rows(host)[0];
+  editBtn(row).click();
+  await until('the editor', () => editArea(row));
+  await type(editArea(row), 'once only');
+  btnText(row, 'Save').click();
+  await until('the pending save', () => patches.length === 1);
+  await sleep(10); // let the pending state render before the second click
+  const again = btnText(row, 'Save');
+  assert.equal(again.getAttribute('disabled') !== null || again.disabled === true, true, 'Save is disabled while pending');
+  again.click();
+  await sleep(10);
+  assert.equal(patches.length, 1, 'the second click sent another PATCH');
+  release();
+  await until('the saved body', () => row.textContent.includes('once only'));
+  unmount(host);
+});
+
+test('D27 an emptied body still saves when the comment carries files', async () => {
+  const file = { id: 'f1', name: 'evidence.txt', mediaType: 'text/plain', size: 12 };
+  const live = liveComments([{ ...cmt(1), body: 'see attached', files: [file] }]);
+  const patches = [];
+  const orig = live.table['PATCH /api/projects/p1/tickets/1/comments/'];
+  live.table['PATCH /api/projects/p1/tickets/1/comments/'] = (call) => { patches.push(call); return orig(call); };
+  mockApi(live.table);
+  const host = mountTicket();
+  await until('the reply', () => rows(host).length === 1);
+  const row = rows(host)[0];
+  editBtn(row).click();
+  await until('the editor', () => editArea(row));
+  await type(editArea(row), '');
+  btnText(row, 'Save').click();
+  await until('the emptied body', () => live.box.list[0].body === '');
+  assert.deepEqual(patches[0].body, { body: '' }, 'the empty body went out');
+  await until('the file chip', () => row.textContent.includes('evidence.txt'));
+  assert.equal(row.textContent.includes('see attached'), false, 'the old body is gone');
+  unmount(host);
+});
+
+test('D28 Delete asks the exact question, then removes the row and refreshes', async () => {
+  const live = liveComments([cmt(1), cmt(2)]);
+  const deletes = [];
+  const orig = live.table['DELETE /api/projects/p1/tickets/1/comments/'];
+  live.table['DELETE /api/projects/p1/tickets/1/comments/'] = (call) => { deletes.push(call); return orig(call); };
+  mockApi(live.table);
+  const host = mountTicket();
+  await until('the replies', () => rows(host).length === 2);
+  const row = rows(host)[0];
+  delBtn(row).click();
+  await until('the confirm', () => state.confirm);
+  assert.equal(state.confirm.title, 'Delete comment?');
+  assert.equal(state.confirm.body, 'This comment and its attachments will be permanently deleted.');
+  assert.equal(state.confirm.confirm, 'Delete');
+  assert.equal(state.confirm.danger, true);
+  state.confirm.resolve(true);
+  await until('one row', () => rows(host).length === 1);
+  assert.equal(deletes.length, 1, 'one DELETE');
+  assert.equal(deletes[0].method, 'DELETE');
+  assert.ok(deletes[0].url.endsWith('/tickets/1/comments/c1'), 'the comment id is in the path');
+  assert.ok(rows(host)[0].textContent.includes('comment-2'), 'the other comment stays');
+  await until('the quiet refresh', () => detailCalls().length >= 2);
+  unmount(host);
+});
+
+test('D29 a cancelled delete sends nothing and keeps the row', async () => {
+  const live = liveComments([cmt(1)]);
+  const deletes = [];
+  const orig = live.table['DELETE /api/projects/p1/tickets/1/comments/'];
+  live.table['DELETE /api/projects/p1/tickets/1/comments/'] = (call) => { deletes.push(call); return orig(call); };
+  mockApi(live.table);
+  const host = mountTicket();
+  await until('the reply', () => rows(host).length === 1);
+  delBtn(rows(host)[0]).click();
+  await until('the confirm', () => state.confirm);
+  state.confirm.resolve(false);
+  await sleep(30);
+  assert.equal(deletes.length, 0, 'the cancel still sent a DELETE');
+  assert.equal(rows(host).length, 1, 'the row is still there');
+  assert.equal(rows(host)[0].textContent.includes('comment-1'), true);
+  unmount(host);
+});
+
+test('D30 a refused delete keeps the row and shows the error', async () => {
+  const live = liveComments([cmt(1)], {
+    'DELETE /api/projects/p1/tickets/1/comments/': [500, { code: 'boom', detail: 'delete failed' }],
+  });
+  mockApi(live.table);
+  const host = mountTicket();
+  await until('the reply', () => rows(host).length === 1);
+  const row = rows(host)[0];
+  delBtn(row).click();
+  await until('the confirm', () => state.confirm);
+  state.confirm.resolve(true);
+  await until('the error', () => row.textContent.includes('delete failed'));
+  assert.equal(rows(host).length, 1, 'the row stayed');
+  assert.ok(row.textContent.includes('comment-1'), 'the comment still renders');
+  assert.equal(live.box.list.length, 1, 'the store kept it too');
+  unmount(host);
+});
+
+test('D31 an in-progress draft survives a board.changed refresh', async () => {
+  let stored = [cmt(1), cmt(2)];
+  mockApi({
+    'GET /api/projects/p1/tickets/1': () => detailDoc({ comments: stored, commentsPage: pg(stored.length, false), activity: [], apage: pg(0, false) }),
+    'GET /api/projects/p1/tickets': LIST_EMPTY,
+    'GET /api/projects/p1/conversations': [],
+  });
+  const host = mountTicket();
+  await until('the replies', () => rows(host).length === 2);
+  const row = rows(host)[0];
+  editBtn(row).click();
+  await until('the editor', () => editArea(row));
+  await type(editArea(row), 'half-typed draft');
+  // A remote change refreshes the head page while the editor is open —
+  // the row object is replaced but the draft is component state.
+  stored = [cmt(1), { ...cmt(2), body: 'remote edit' }];
+  boardChanged({ projectId: 'p1', ticketId: 'tk_1' });
+  await until('the remote body', () => host.textContent.includes('remote edit'));
+  assert.ok(editArea(row), 'the editor survived the refresh');
+  assert.equal(editArea(row).value, 'half-typed draft', 'the draft survived the refresh');
+  unmount(host);
+});
+
+test('D32 a change for an unloaded comment drops the in-flight older page and fetches nothing', async () => {
+  let releaseOlder;
+  const gate = new Promise((r) => { releaseOlder = r; });
+  let olderCalls = 0;
+  const docs = pagedDetail();
+  // The page fetched before the change still carries the old body; the
+  // refetch after it carries the committed one, like the server would.
+  const olderPage = commentPage(93, 112, 132, true, 93);
+  const freshOlder = {
+    comments: olderPage.comments.map((c) => (c.id === 'c100' ? { ...c, body: 'edited unseen' } : c)),
+    commentsPage: olderPage.commentsPage,
+  };
+  mockApi({
+    'GET /api/projects/p1/tickets/1/comments/': { ...cmt(100), body: 'should never be fetched' },
+    'GET /api/projects/p1/tickets/1': async (call) => {
+      const q = new URL(call.url, 'http://x').searchParams;
+      if (q.has('commentsBefore')) {
+        olderCalls++;
+        if (olderCalls === 1) {
+          await gate;
+          return docs.older;
+        }
+        return detailDoc({ ...freshOlder, activity: [], apage: pg(0, false) });
+      }
+      return docs.first;
+    },
+    'GET /api/projects/p1/tickets': LIST_EMPTY,
+    'GET /api/projects/p1/conversations': [],
+  });
+  const host = mountTicket();
+  await until('the toolbar count', () => host.textContent.includes('Showing 20 of 132'));
+  earlierBtn(host).click();
+  await until('the older read started', () => olderCalls === 1);
+  // The change names a comment only the in-flight page can carry — it is
+  // not loaded, so the frame invalidates the page read and fetches nothing.
+  boardChanged({ projectId: 'p1', ticketId: 'tk_1', commentChange: { id: 'c100', deleted: false } });
+  await until('the quiet refresh', () => detailCalls().length >= 2);
+  releaseOlder();
+  await sleep(30);
+  assert.equal(commentCalls().length, 0, 'an unloaded id fetched its comment');
+  assert.equal(rows(host).length, 20, 'the stale page appended anyway');
+  assert.equal(host.textContent.includes('comment-100'), false, 'the stale row rendered');
+  assert.ok(earlierBtn(host), 'Earlier is still offered');
+  earlierBtn(host).click();
+  await until('the fresh older page', () => host.textContent.includes('Showing 40 of 132'));
+  assert.ok(rows(host).some((r) => r.textContent.includes('edited unseen')), 'the fresh page carried the change');
+  unmount(host);
+});
+
+test('D33 a failed comment fetch keeps the row and announces the refresh error', async () => {
+  state.toasts = [];
+  mockApi({
+    'GET /api/projects/p1/tickets/1/comments/': [500, { code: 'boom', detail: 'comment read failed' }],
+    'GET /api/projects/p1/tickets/1': detailDoc({ comments: [cmt(1), cmt(2)], commentsPage: pg(2, false), activity: [], apage: pg(0, false) }),
+    'GET /api/projects/p1/tickets': LIST_EMPTY,
+    'GET /api/projects/p1/conversations': [],
+  });
+  const host = mountTicket();
+  await until('the replies', () => rows(host).length === 2);
+  boardChanged({ projectId: 'p1', ticketId: 'tk_1', commentChange: { id: 'c1', deleted: false } });
+  await until('the error toast', () => state.toasts.some((t) => t.kind === 'error' && /Could not refresh the ticket/.test(t.message || '')));
+  assert.ok(rows(host).some((r) => r.textContent.includes('comment-1')), 'the row kept its body');
+  assert.equal(rows(host).length, 2, 'no row was dropped');
+  unmount(host);
+});
+
+test('D34 a delete during a pending comment fetch keeps the row gone', async () => {
+  let releaseComment;
+  const gate = new Promise((r) => { releaseComment = r; });
+  let stored = [cmt(1)];
+  mockApi({
+    'GET /api/projects/p1/tickets/1/comments/': () => gate,
+    'GET /api/projects/p1/tickets/1': () => detailDoc({ comments: stored, commentsPage: pg(stored.length, false), activity: [], apage: pg(0, false) }),
+    'GET /api/projects/p1/tickets': LIST_EMPTY,
+    'GET /api/projects/p1/conversations': [],
+  });
+  const host = mountTicket();
+  await until('the reply', () => rows(host).length === 1);
+  boardChanged({ projectId: 'p1', ticketId: 'tk_1', commentChange: { id: 'c1', deleted: false } });
+  await until('the comment read', () => commentCalls().length === 1);
+  // The delete commits while the edit's fetch is still in flight.
+  stored = [];
+  boardChanged({ projectId: 'p1', ticketId: 'tk_1', commentChange: { id: 'c1', deleted: true } });
+  await until('the row gone', () => rows(host).length === 0);
+  releaseComment({ ...cmt(1), body: 'too late' });
+  await sleep(30);
+  assert.equal(rows(host).length, 0, 'the late fetch resurrected the row');
+  assert.equal(host.textContent.includes('too late'), false, 'the stale body rendered');
   unmount(host);
 });

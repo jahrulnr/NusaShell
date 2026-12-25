@@ -52,6 +52,23 @@ export function agentLabel(agents, agentId) {
   return (a && (a.name || a.id)) || agentId || '';
 }
 
+// providerLabel is a provider's display name from the catalog, else its id.
+export function providerLabel(providers, providerId) {
+  const rows = (providers && providers.items) || [];
+  const p = rows.find((x) => x && x.id === providerId);
+  return (p && (p.name || p.id)) || providerId || '';
+}
+
+// replyName names who wrote a stored reply as "provider/model". An agent's
+// model id is shown as the agent reports it.
+export function replyName(author, catalogs) {
+  if (!author) return '';
+  const agent = !!author.agentId;
+  const who = agent ? agentLabel(catalogs && catalogs.agents, author.agentId) : providerLabel(catalogs && catalogs.providers, author.providerId);
+  const model = agent ? author.modelId || '' : modelLabel(catalogs && catalogs.providers, author.providerId, author.modelId);
+  return [who, model].filter(Boolean).join('/');
+}
+
 // bindingName names what the room points at, in the words a person reads.
 export function bindingName(info, catalogs) {
   if (!info) return '';

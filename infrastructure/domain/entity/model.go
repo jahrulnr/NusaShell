@@ -67,6 +67,10 @@ type Model struct {
 	inputModalities     []enum.Modality
 	outputModalities    []enum.Modality
 	maxImages           int // per-request image cap the serving enforces, 0 = none declared
+	// reasoningSummary and verbosity are the owner's per-model reply settings
+	// on OpenAI surfaces; unset sends the adapter's default.
+	reasoningSummary enum.ReasoningSummary
+	verbosity        enum.Verbosity
 	// promptCacheDeclared is the TTL vocabulary this model's catalog entry
 	// declares — `capabilities.prompt_cache.ttl`. Empty means the catalog did
 	// not declare prompt caching for this model, and the option is never sent.
@@ -130,6 +134,11 @@ func (m *Model) SetStopSequences(v []string)    { m.stopSequences = v }
 // SetEffort sets the reasoning effort for this request. EffortDefault and
 // unset mean the field is omitted from the wire.
 func (m *Model) SetEffort(v enum.Effort) { m.effort = v }
+
+func (m Model) ReasoningSummary() enum.ReasoningSummary      { return m.reasoningSummary }
+func (m *Model) SetReasoningSummary(v enum.ReasoningSummary) { m.reasoningSummary = v }
+func (m Model) Verbosity() enum.Verbosity                    { return m.verbosity }
+func (m *Model) SetVerbosity(v enum.Verbosity)               { m.verbosity = v }
 
 func (m Model) Upstream() string { return m.upstream }
 

@@ -1,6 +1,7 @@
 package appconversation
 
 import (
+	"cmp"
 	"context"
 	"maps"
 	"sort"
@@ -81,6 +82,8 @@ func (app *ConversationApp) Enqueue(ctx context.Context, convID, providerID, mod
 	if opts.AcceptedRecord != nil && opts.AcceptedRecord.InputID() != "" {
 		j.InputID = opts.AcceptedRecord.InputID()
 	}
+	settle := app.reserveDrain(convID)
+	defer settle(false)
 	if j.InputID == "" && durableInput(opts) {
 		if err := app.acceptOwnerInput(ctx, convID, j); err != nil {
 			return 0, err
@@ -94,6 +97,7 @@ func (app *ConversationApp) Enqueue(ctx context.Context, convID, providerID, mod
 			Event:       opts.Event,
 			Handoff:     opts.Handoff,
 			InputID:     j.InputID,
+			Origin:      cmp.Or(opts.InputOrigin, opts.Origin.Kind),
 		}, false, opts.Agent)
 		if err != nil {
 			app.recallQueuedInput(ctx, j)
@@ -109,6 +113,7 @@ func (app *ConversationApp) Enqueue(ctx context.Context, convID, providerID, mod
 		Event:       opts.Event,
 		Handoff:     opts.Handoff,
 		Chat:        opts.Chat,
+		Origin:      cmp.Or(opts.InputOrigin, opts.Origin.Kind),
 	}
 	if opts.AcceptedRecord != nil {
 		arrival.InputID = opts.AcceptedRecord.ID()
@@ -133,7 +138,7 @@ func (app *ConversationApp) Enqueue(ctx context.Context, convID, providerID, mod
 			app.notifyQueue(convID)
 			// A waiting acceptance offers the drain itself: the idle
 			// moment it raced may already have passed (#71).
-			app.drainIfPending(convID)
+			settle(false)
 			return position, nil
 		}
 	}
@@ -142,6 +147,7 @@ func (app *ConversationApp) Enqueue(ctx context.Context, convID, providerID, mod
 		app.recallQueuedInput(ctx, j)
 		return 0, err
 	}
+	settle(true)
 	app.noteArrival(convID, arrival, "queued")
 	app.notifyQueue(convID)
 	return position, nil

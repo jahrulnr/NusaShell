@@ -444,7 +444,7 @@ func (r *Repository) importAutomation(ctx context.Context, record domain.Automat
 				issues = append(issues, issueOf("FIELD_NOT_PORTABLE", record.Source, "notify", "notify pair invalid; imported without notify"))
 			}
 		}
-		a.Restore(sched, enabled, nextRun, convTarget, nil, "", valueobject.AutomationGate{}, false, msTime(record.ExpiresAtMs), msTime(record.CreatedAtMs), msTime(record.UpdatedAtMs), 0)
+		a.Restore(sched, enabled, nextRun, convTarget, nil, "", valueobject.AutomationGate{}, false, aggregate.AutomationCheck{}, false, msTime(record.ExpiresAtMs), msTime(record.CreatedAtMs), msTime(record.UpdatedAtMs), 0)
 		return repoautomation.New(r.db).Import(ctx, a)
 	}
 	object, err := r.importObject(ctx, domain.SurfaceAutomations, record.Source, target, write, func(ctx context.Context, id string) (string, error) {

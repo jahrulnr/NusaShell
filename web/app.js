@@ -11,7 +11,7 @@ import { ChatView, HomeView, MissingView } from './components/chat.js';
 import { SettingsView, SettingsNav } from './components/settings.js';
 import { TelemetryView } from './components/telemetry.js';
 import { LeaderboardView } from './components/leaderboard.js';
-import { ConfirmHost, Toasts } from './components/ui.js';
+import { ConfirmHost, NameConflictHost, Toasts } from './components/ui.js';
 import { installTooltips } from './lib/tooltip.js';
 import { FilePreview } from './components/preview.js';
 import { ProjectEditor } from './components/projects.js';
@@ -62,23 +62,26 @@ function App() {
     : html`<${Sidebar} compact=${compact} onToggleCompact=${() => setPref('threadSidebarCollapsed', !compact)} />`;
   const drawerNav = settings ? html`<${SettingsNav} />` : html`<${Sidebar} />`;
   const widthPref = tablet.matches ? 'threadSidebarWidthTablet' : 'threadSidebarWidth';
-  return html`<div class="flex h-full">
-    <aside ref=${sidebar} id="thread-sidebar"
-      style=${{ '--pane-width': s.prefs[widthPref] ? `${s.prefs[widthPref]}px` : '' }}
-      data-collapsed=${compact ? '' : undefined}
-      class="thread-sidebar relative hidden md:flex shrink-0 border-r border-line">
-      ${desktopNav}
-      ${!compact && html`<${PaneSplitter} key=${widthPref} edge="left" label="Resize threads sidebar" panelRef=${sidebar} pref=${widthPref} />`}
-    </aside>
-    ${s.sidebarOpen && html`<div class="md:hidden fixed inset-0 z-40 flex" onKeyDown=${(e) => e.key === 'Escape' && close()}>
-      <div class="w-[min(300px,86vw)] h-full border-r border-line shadow-pop">${drawerNav}</div>
-      <button class="flex-1 bg-black/50" aria-label="Close sidebar" onClick=${close}></button>
-    </div>`}
-    <main class="flex-1 min-w-0 h-full">${view}</main>
-    <${FilePreview} />
-    <${ProjectEditor} />
-    <${Toasts} />
-    <${ConfirmHost} />
+  return html`<div class="flex flex-col h-full">
+    <div class="flex flex-1 min-h-0">
+      <aside ref=${sidebar} id="thread-sidebar"
+        style=${{ '--pane-width': s.prefs[widthPref] ? `${s.prefs[widthPref]}px` : '' }}
+        data-collapsed=${compact ? '' : undefined}
+        class="thread-sidebar relative hidden md:flex shrink-0 border-r border-line">
+        ${desktopNav}
+        ${!compact && html`<${PaneSplitter} key=${widthPref} edge="left" label="Resize threads sidebar" panelRef=${sidebar} pref=${widthPref} />`}
+      </aside>
+      ${s.sidebarOpen && html`<div class="md:hidden fixed inset-0 z-40 flex" data-overlay=${''} onKeyDown=${(e) => e.key === 'Escape' && close()}>
+        <div class="w-[min(300px,86vw)] h-full border-r border-line shadow-pop">${drawerNav}</div>
+        <button class="flex-1 bg-black/50" aria-label="Close sidebar" onClick=${close}></button>
+      </div>`}
+      <main class="flex-1 min-w-0 h-full">${view}</main>
+      <${FilePreview} />
+      <${ProjectEditor} />
+      <${Toasts} />
+      <${ConfirmHost} />
+      <${NameConflictHost} />
+    </div>
   </div>`;
 }
 

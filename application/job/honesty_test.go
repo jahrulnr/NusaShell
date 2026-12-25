@@ -37,6 +37,10 @@ type honestAgent struct {
 	fn func(conv string, n int, onEvent event.TurnEventHandler) error
 }
 
+func (a *honestAgent) Exclusive(ctx context.Context, _ string, fn func(context.Context) error) error {
+	return fn(ctx)
+}
+
 func (a *honestAgent) Prompt(_ context.Context, p dservice.AgentPrompt, onEvent event.TurnEventHandler, _ dservice.Approver) error {
 	a.mu.Lock()
 	n := 0

@@ -37,6 +37,11 @@ type TurnFact struct {
 	SidekickOf string `json:"sidekickOf,omitempty"`
 	WorkerOf   string `json:"workerOf,omitempty"`
 	WatchOf    string `json:"watchOf,omitempty"`
+	// LocalOnly marks a room whose project keeps model calls on this
+	// machine — or whose project could not be read, which a listener
+	// treats the same. A listener that would carry the room's title or
+	// content to an unguarded room omits it (ADR-0021 point 5).
+	LocalOnly bool `json:"localOnly,omitempty"`
 	// FactsLost marks a fact the hub could not take from the job — the turn
 	// was already sealed. The listener counts nothing for it.
 	FactsLost bool `json:"factsLost,omitempty"`

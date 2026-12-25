@@ -143,6 +143,19 @@ func TestRefreshOfAnUnsupportedSubjectAnswersItsReading(t *testing.T) {
 	}
 }
 
+// A provider limiting usage checks surfaces as the contract's upstream 429:
+// the ring's refresh answers it without a reading.
+func TestRefreshOfALimitedSubjectAnswers429Upstream(t *testing.T) {
+	svc := &fakeService{err: apperror.FromStatus(http.StatusTooManyRequests, "claude is limiting usage checks; NusaShell will try again later", errors.New("plan usage: Claude answered 429 Too Many Requests"))}
+	rec := serve(engine(svc), http.MethodPost, "/api/usage/agent/claude/refresh")
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
+	}
+	if got := decode(t, rec); got["code"] != "upstream_error" {
+		t.Fatalf("body %v", got)
+	}
+}
+
 func TestRefreshErrors(t *testing.T) {
 	for _, tc := range []struct {
 		err    error

@@ -137,9 +137,12 @@ func exportProjects(ctx context.Context, repo drepo.Project) (string, any, error
 	}
 	records := make([]valueobject.ExportedProject, 0, len(list))
 	for _, p := range list {
+		memoryGlobal, memoryProject, localOnly := p.MemoryGlobalEnabled(), p.MemoryProjectEnabled(), p.LocalModelsOnly()
 		records = append(records, valueobject.ExportedProject{
 			ID: p.ID(), Name: p.Name(), Folders: p.Folders(), Instructions: p.Instructions(),
-			Pinned: p.Pinned(), CreatedAt: p.CreatedAt().UTC(), UpdatedAt: p.UpdatedAt().UTC(),
+			Pinned: p.Pinned(), MemoryGlobalEnabled: &memoryGlobal, MemoryProjectEnabled: &memoryProject,
+			LocalModelsOnly: &localOnly,
+			CreatedAt:       p.CreatedAt().UTC(), UpdatedAt: p.UpdatedAt().UTC(),
 		})
 	}
 	return docProjects, projectsDocument{Projects: records}, nil
@@ -163,11 +166,14 @@ func exportAutomations(ctx context.Context, repo drepo.Automation) (string, any,
 			AgentID: a.AgentID(), ProviderID: a.ProviderID(), ModelID: a.ModelID(), FusionID: a.FusionID(),
 			Schedule: es, Events: a.Events(), Thread: string(a.Thread()),
 			ConversationID: a.ConversationID(), ProjectID: a.ProjectID(), Next: a.Next(),
-			Gate: string(a.Gate().When()), Quiet: a.Quiet(), Enabled: a.Enabled(),
+			Gate: string(a.Gate().When()), Quiet: a.Quiet(), Sandboxed: a.Sandboxed(), Enabled: a.Enabled(),
 			CreatedAt: a.CreatedAt().UTC(), UpdatedAt: a.UpdatedAt().UTC(), Version: a.Version(),
 		}
 		if n := a.Notify(); n != nil {
 			rec.Notify = &valueobject.ExportedChatRef{Channel: n.Channel(), ChatID: n.ChatID(), Thread: n.Thread()}
+		}
+		if c := a.Check(); !c.IsZero() {
+			rec.Check = &valueobject.ExportedAutomationCheck{Kind: string(c.Kind), Target: c.Target, When: string(c.When), Pattern: c.Pattern}
 		}
 		if !a.ExpiresAt().IsZero() {
 			t := a.ExpiresAt().UTC()

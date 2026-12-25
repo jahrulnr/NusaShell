@@ -64,6 +64,9 @@ type AppError struct {
 	// RetryDelay is a provider-asked quiet (Retry-After), surfaced for the
 	// retry gate; 0 when the provider named none.
 	RetryDelay time.Duration
+	// Extra carries structured fields the problem body merges beside
+	// detail — display-safe values only, never a Cause.
+	Extra map[string]any
 }
 
 // New builds an AppError — code must be a valid HTTP status (100-599).
@@ -78,6 +81,24 @@ func NewCoded(code int, codeName, message string, causedBy error) IAppError {
 	e := new(code, message, causedBy)
 	e.CodeName = codeName
 	return e
+}
+
+// NewCodedExtra builds a coded AppError whose problem body also carries
+// extra — structured, display-safe fields merged beside detail.
+func NewCodedExtra(code int, codeName, message string, extra map[string]any, causedBy error) IAppError {
+	e := NewCoded(code, codeName, message, causedBy)
+	if ae, ok := e.(*AppError); ok {
+		ae.Extra = extra
+	}
+	return e
+}
+
+// ExtraFields returns the structured fields an AppError carries, or nil.
+func ExtraFields(err error) map[string]any {
+	if ae, ok := As(err).(*AppError); ok {
+		return ae.Extra
+	}
+	return nil
 }
 
 // new normalizes the code and builds the value.

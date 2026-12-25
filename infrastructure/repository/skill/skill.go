@@ -500,46 +500,52 @@ func sameManifestFiles(a, b map[string]string) bool {
 	return true
 }
 
+// splitFrontmatter cuts a SKILL.md's text at its frontmatter block: the YAML
+// between the opening and closing "---" lines, and the body after it. One
+// blank line after the closing delimiter is layout, not body — it is the
+// blank line renderSkill always writes.
+func splitFrontmatter(text string) (block, body string, err error) {
+	lines := strings.Split(text, "\n")
+	if len(lines) == 0 || lines[0] != "---" {
+		return "", "", fmt.Errorf("missing YAML frontmatter")
+	}
+	for i := 1; i < len(lines); i++ {
+		if lines[i] != "---" {
+			continue
+		}
+		return strings.Join(lines[1:i], "\n"), strings.TrimPrefix(strings.Join(lines[i+1:], "\n"), "\n"), nil
+	}
+	return "", "", fmt.Errorf("unclosed YAML frontmatter")
+}
+
 // frontmatterFile parses the frontmatter and returns the body byte-for-byte as
-// the file carries it, plus the decoded frontmatter document. One blank line
-// after the closing delimiter is layout, not body — it is the blank line
-// renderSkill always writes.
+// the file carries it, plus the decoded frontmatter document.
 //
 // The block is decoded twice: once into the name/description struct, whose
 // error text callers already report, and once into a map for the declared
 // keys and their values — the struct would drop every other key silently,
 // which is exactly what the file-frontmatter rule exists to catch.
 func frontmatterFile(raw []byte) (name, description, body string, doc map[string]any, err error) {
-	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
-	lines := strings.Split(text, "\n")
-	if len(lines) == 0 || lines[0] != "---" {
-		return "", "", "", nil, fmt.Errorf("missing YAML frontmatter")
+	block, body, err := splitFrontmatter(strings.ReplaceAll(string(raw), "\r\n", "\n"))
+	if err != nil {
+		return "", "", "", nil, err
 	}
-	for i := 1; i < len(lines); i++ {
-		if lines[i] != "---" {
-			continue
-		}
-		block := strings.Join(lines[1:i], "\n")
-		var meta struct {
-			Name        string `yaml:"name"`
-			Description string `yaml:"description"`
-		}
-		if err := yaml.Unmarshal([]byte(block), &meta); err != nil {
-			return "", "", "", nil, fmt.Errorf("invalid frontmatter: %w", err)
-		}
-		name, description = strings.TrimSpace(meta.Name), strings.TrimSpace(meta.Description)
-		if name == "" || description == "" {
-			return "", "", "", nil, fmt.Errorf("frontmatter requires name and description")
-		}
-		doc = map[string]any{}
-		if err := yaml.Unmarshal([]byte(block), &doc); err != nil {
-			return "", "", "", nil, fmt.Errorf("invalid frontmatter: %w", err)
-		}
-		body = strings.Join(lines[i+1:], "\n")
-		body = strings.TrimPrefix(body, "\n")
-		return name, description, body, doc, nil
+	var meta struct {
+		Name        string `yaml:"name"`
+		Description string `yaml:"description"`
 	}
-	return "", "", "", nil, fmt.Errorf("unclosed YAML frontmatter")
+	if err := yaml.Unmarshal([]byte(block), &meta); err != nil {
+		return "", "", "", nil, fmt.Errorf("invalid frontmatter: %w", err)
+	}
+	name, description = strings.TrimSpace(meta.Name), strings.TrimSpace(meta.Description)
+	if name == "" || description == "" {
+		return "", "", "", nil, fmt.Errorf("frontmatter requires name and description")
+	}
+	doc = map[string]any{}
+	if err := yaml.Unmarshal([]byte(block), &doc); err != nil {
+		return "", "", "", nil, fmt.Errorf("invalid frontmatter: %w", err)
+	}
+	return name, description, body, doc, nil
 }
 
 // discoverSkillNames lists the discoverable skill names directly in one

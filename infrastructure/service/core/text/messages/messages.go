@@ -93,6 +93,7 @@ func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *
 	if err != nil {
 		return err
 	}
+	req.Header.Set("User-Agent", wire.UserAgent())
 	// x-api-key is canonical on this surface; the version header is a
 	// wire requirement, not a per-provider quirk.
 	req.Header.Set("x-api-key", key)

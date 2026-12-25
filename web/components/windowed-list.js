@@ -42,7 +42,8 @@ function layoutOf(list, keyOf, heights, estimate) {
 export function WindowedList({
   items, keyOf, renderRow, height, estimateRowHeight = 44, overscan = 8,
   isSelectable = () => true, onEndReached, onStartReached, onActivate,
-  activeKey, onActiveChange, ariaLabel, restoreKey, resetKey, ...rest
+  activeKey, onActiveChange, ariaLabel, restoreKey, resetKey, onKeyDown: keys,
+  focusOnActivate = false, ...rest
 }) {
   const list = items || EMPTY;
   const rootRef = useRef(null);
@@ -115,14 +116,28 @@ export function WindowedList({
     saveRestore(rootRef.current?.scrollTop ?? scrollTop, k);
   };
 
-  const onRowClick = (i) => {
+  const onRowClick = (i, ev) => {
     const item = list[i];
     if (item == null || !isSelectable(item)) return;
+    // A click that landed in an editable or action control belongs to it,
+    // not to the row — renaming must not open the file.
+    if (ev?.target?.closest?.('input,textarea,select,[contenteditable],[data-act]')) return;
     activate(i);
     onActivate?.(item, i);
+    // The row's own controls took the focus with the click; hand it back
+    // to the list root so its keys keep working.
+    if (focusOnActivate) rootRef.current?.focus({ preventScroll: true });
   };
 
   const onKeyDown = (e) => {
+    // Keys from an editable or action control inside a row are its own;
+    // a handled event is done.
+    if (e.defaultPrevented) return;
+    const t = e.target;
+    if (t && t !== e.currentTarget && t.closest?.('input,textarea,select,[contenteditable],[data-act]')) return;
+    // The caller's keys run first; returning true means it handled the
+    // event and the list's own arrows/Enter stay out of it.
+    if (keys?.(e) === true) return;
     const idx = active != null ? layout.keyToIndex.get(active) ?? -1 : -1;
     if (e.key === 'Enter') {
       if (idx >= 0) {
@@ -237,10 +252,28 @@ export function WindowedList({
     prevEndRef.current = endHit;
     prevStartRef.current = startHit;
 
-    // Keep the active row in view when it changes.
+    // Keep the active row in view when it changes. A row outside the
+    // mounted window has no element — scroll by the layout instead.
     const activeIdx = active != null ? layout.keyToIndex.get(active) ?? -1 : -1;
     if (activeIdx >= 0 && prevActiveRef.current !== activeIdx) {
-      mountedElsRef.current.get(active)?.scrollIntoView?.();
+      const el = mountedElsRef.current.get(active);
+      if (el) {
+        el.scrollIntoView?.();
+      } else {
+        const top = layout.prefix[activeIdx];
+        const bottom = layout.prefix[activeIdx + 1];
+        const view = vh > 0 ? vh : root.clientHeight;
+        let target = st;
+        if (top < st) target = top;
+        else if (bottom > st + view) target = bottom - view;
+        else target = top - Math.max(0, (view - (bottom - top)) / 2);
+        if (target >= 0 && Math.abs(target - st) > 0.5) {
+          root.scrollTop = target;
+          setScrollTop(target);
+          st = target;
+          saveRestore(target, active);
+        }
+      }
     }
     prevActiveRef.current = activeIdx;
   });
@@ -251,7 +284,7 @@ export function WindowedList({
     const k = keyOf(item);
     rows.push(html`<div key=${k} role="listitem" data-windowed-row data-key=${k}
       data-active=${active != null && k === active ? 'true' : undefined}
-      onClick=${() => onRowClick(i)}>${renderRow(item, i)}</div>`);
+      onClick=${(ev) => onRowClick(i, ev)}>${renderRow(item, i)}</div>`);
   }
 
   return html`<div class="windowed-list overflow-y-auto" role="list" aria-label=${ariaLabel} tabindex="0"

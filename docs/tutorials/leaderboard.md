@@ -1,12 +1,12 @@
 # See how your models rank
 
-The **Leaderboard** page — the sidebar item above Telemetry — shows how the models you configured score on **LMArena**, the public chat arena: each model gets an Elo rating, and NusaShell fetches the leaderboard once, caches the snapshot locally, and never guesses a tier. Every verdict on the page is the server's answer, with the reason it gave.
+The **Leaderboard** page — the sidebar item above Telemetry — shows how the models you configured score on **LMArena**, the public chat arena: each model gets an Elo rating, and NusaShell fetches the leaderboard once, caches the snapshot locally, and sorts your models into tiers by rating. Every verdict on the page is the server's answer, with the reason it gave.
 
 ## The two tabs
 
-**My models** lists each configured model's effort rows as one flat list. When the provider catalog declares supported efforts for a model, the page shows one row per effort — the effort-unset row first — because LMArena scores each effort separately. Each row shows the provider's mark, the model name with "by {provider}" under it, and on the right its LMArena rating with the confidence interval and vote count as display text, a tier badge, and a basis line saying why, plus the upstream name the verdict matched when there is one. The search box matches every word you type against the model and provider names. Rows no benchmark entry resolves — no match, an ambiguous candidate set, or a pinned name missing from the fetch — sit under **Unmapped** with a count; an ambiguous row expands to list its candidates, which are never picked for you. A model you overrode in config carries an override badge.
+**My models** lists each configured model's effort rows as one flat list, highest rating first. When the provider catalog declares supported efforts for a model, the page shows one row per effort because LMArena scores each effort separately. Each row shows the provider's mark, the model name with "by {provider}" under it, and on the right its LMArena rating with the confidence interval and vote count as display text, and a tier badge, plus the upstream name the verdict matched when there is one. The search box matches every word you type against the model and provider names. Rows no benchmark entry resolves — no match, an ambiguous candidate set, or a pinned name missing from the fetch — sit under **No LMArena rating** with a count and the reason; **Show** opens the list, and an ambiguous row expands to list its candidates, which are never picked for you. A model you overrode in config carries an override badge.
 
-**My models** also lets you filter by **Tier** — a row of chips under the title: All, Frontier, Mid, Small, or Unknown. Pick one to narrow both the matched and Unmapped sections by the server's verdict; **All** clears the filter.
+**My models** also lets you filter by **Tier** — a row of chips under the title: All, Frontier, Mid, or Small. Pick one to list only the models in that tier, including a model without a rating that you placed there with an override; **All** clears the filter.
 
 **LMArena** lists every upstream row a page at a time; **Show more** loads the next page. Search by model name or key runs on the whole table. Use **Rating** to switch between lowest and highest first. The server sorts all matches before it sends the first page, and **Show more** continues in that order. Before you use the control, the list follows the cache order. Rows whose upstream name collides with another are marked **Ambiguous**; they are shown, never hidden, and the server — not the page — decides which rows may match your models.
 
@@ -16,10 +16,15 @@ Each (model, effort) row gets `frontier`, `mid`, `small`, or `unknown`, decided 
 
 1. An owner **override** in `leaderboard.overrides` always wins and needs no benchmark match.
 2. Otherwise **LMArena** classifies the effort row — a pinned alias first, then the natural name-and-effort match — against `leaderboard.thresholds.arena`.
-3. A matched row whose thresholds are unset leaves the tier `unknown` (`threshold_unset`); the rating still shows.
-4. No match at all is `unknown`: `ambiguous_match` when several upstream rows fit (the candidates are listed — check `leaderboard.aliases`), `alias_not_found` when a pinned name is absent from the latest fetch, `unmatched` when nothing fits, `not_fetched` when no snapshot exists yet.
+3. No match at all is `unknown`: `ambiguous_match` when several upstream rows fit (the candidates are listed — check `leaderboard.aliases`), `alias_not_found` when a pinned name is absent from the latest fetch, `unmatched` when nothing fits, `not_fetched` when no snapshot exists yet.
 
-Thresholds live in `leaderboard.thresholds.arena`, in Elo rating units — see the [config reference](../cli-guide.md#managing-settings-nusashell-config). They are opt-in: unset means ratings display but no tier is assigned.
+Thresholds live in `leaderboard.thresholds.arena`, in Elo rating units — see the [config reference](../cli-guide.md#managing-settings-nusashell-config). A bound you leave unset follows the latest snapshot, so the tiers move up as new models raise the top:
+
+- `frontier` — within 100 points of the best rating on LMArena.
+- `mid` — within 200 points of it.
+- `small` — anything lower.
+
+With a best rating of 1547, a model needs 1447 for `frontier` and 1347 for `mid`.
 
 ## Pinning an LMArena row
 

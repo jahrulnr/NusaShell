@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	"github.com/jahrulnr/nusashell/infrastructure/system/livedb"
 )
 
 type Local struct{}
@@ -86,6 +87,9 @@ func (Local) OpenHost(ctx context.Context, path string) (io.ReadCloser, fs.FileI
 	if !filepath.IsAbs(path) {
 		return nil, nil, fmt.Errorf("host path %q must be absolute", path)
 	}
+	if livedb.Holds(path) {
+		return nil, nil, drepo.ErrLiveDatabase
+	}
 	// O_NONBLOCK like OpenRegular below: a blocking open on a FIFO or
 	// device waits for a writer that may never come — the regular-file
 	// check must run before the handle can park.
@@ -111,11 +115,24 @@ type session struct {
 	dir  string
 }
 
+// liveDBPath resolves name against the session directory for the livedb
+// check — absolute, so a relative session dir still stats the same file.
+func (s *session) liveDBPath(name string) string {
+	p := filepath.Join(s.dir, name)
+	if abs, err := filepath.Abs(p); err == nil {
+		return abs
+	}
+	return p
+}
+
 func (s *session) Close() error { return s.root.Close() }
 
 func (s *session) FS() fs.FS { return s.root.FS() }
 
 func (s *session) CreateFile(name string) (io.WriteCloser, error) {
+	if livedb.Holds(s.liveDBPath(name)) {
+		return nil, drepo.ErrLiveDatabase
+	}
 	// Create is OpenFile with mode 0666, i.e. whatever the umask lets
 	// through. This path exports transcripts — pasted secrets travel
 	// with them — so the file is owner-only regardless of the process
@@ -135,6 +152,9 @@ func (s *session) CreateFile(name string) (io.WriteCloser, error) {
 func (s *session) Stat(name string) (fs.FileInfo, error) { return s.root.Stat(name) }
 
 func (s *session) OpenRegular(name string) (io.ReadCloser, fs.FileInfo, error) {
+	if livedb.Holds(s.liveDBPath(name)) {
+		return nil, nil, drepo.ErrLiveDatabase
+	}
 	f, err := s.root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, nil, err
@@ -151,9 +171,17 @@ func (s *session) OpenRegular(name string) (io.ReadCloser, fs.FileInfo, error) {
 	return f, info, nil
 }
 
-func (s *session) ReadFile(name string) ([]byte, error) { return s.root.ReadFile(name) }
+func (s *session) ReadFile(name string) ([]byte, error) {
+	if livedb.Holds(s.liveDBPath(name)) {
+		return nil, drepo.ErrLiveDatabase
+	}
+	return s.root.ReadFile(name)
+}
 
 func (s *session) WriteFile(name string, data []byte, perm fs.FileMode) error {
+	if livedb.Holds(s.liveDBPath(name)) {
+		return drepo.ErrLiveDatabase
+	}
 	// O_NONBLOCK like OpenRegular, plus the regular-file check on the
 	// opened fd — a stat-then-open pair would leave a window for a FIFO
 	// to be swapped in and park the writer (ENXIO beats that race).

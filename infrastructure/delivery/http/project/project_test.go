@@ -97,6 +97,7 @@ func TestProjectHTTPInstructionsRoundTripAndCap(t *testing.T) {
 	updatedAt, _ := created["updatedAt"].(string)
 	body, err = json.Marshal(map[string]any{
 		"name": "Site", "folders": []string{dir}, "instructions": "Second version.", "updatedAt": updatedAt,
+		"memoryGlobalEnabled": true, "memoryProjectEnabled": true, "localModelsOnly": false,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -122,6 +123,7 @@ func TestProjectHTTPInstructionsRoundTripAndCap(t *testing.T) {
 	// A body without the field is still a project with none.
 	body, err = json.Marshal(map[string]any{
 		"name": "Site", "folders": []string{dir}, "updatedAt": updated["updatedAt"],
+		"memoryGlobalEnabled": true, "memoryProjectEnabled": true, "localModelsOnly": false,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -161,5 +163,106 @@ func TestProjectHTTPInstructionsRoundTripAndCap(t *testing.T) {
 	}
 	if len(list.Data) != 1 {
 		t.Fatalf("projects after a refused create = %d, want the one project", len(list.Data))
+	}
+}
+
+// The memory gates ride the owner-facing project contract: create defaults
+// omitted values on, full edit requires both explicit booleans, and restore
+// carries them back exactly rather than silently re-enabling memory.
+func TestProjectHTTPMemoryGates(t *testing.T) {
+	handler, dir := setupProjectHTTP(t)
+
+	rec := doProjectRequest(t, handler, "POST", "/api/projects", `{"name":"Defaulted","folders":["`+dir+`"]}`)
+	if rec.Code != 201 {
+		t.Fatalf("create default %d: %s", rec.Code, rec.Body.String())
+	}
+	var created map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created["memoryGlobalEnabled"] != true || created["memoryProjectEnabled"] != true {
+		t.Fatalf("omitted create gates = %v/%v", created["memoryGlobalEnabled"], created["memoryProjectEnabled"])
+	}
+	defaultedID, _ := created["id"].(string)
+
+	rec = doProjectRequest(t, handler, "POST", "/api/projects", `{"name":"Gated","folders":["`+dir+`"],"memoryGlobalEnabled":false,"memoryProjectEnabled":true}`)
+	if rec.Code != 201 {
+		t.Fatalf("create gated %d: %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created["memoryGlobalEnabled"] != false || created["memoryProjectEnabled"] != true {
+		t.Fatalf("created gates = %v/%v", created["memoryGlobalEnabled"], created["memoryProjectEnabled"])
+	}
+	id, _ := created["id"].(string)
+
+	missing, err := json.Marshal(map[string]any{
+		"name": "Gated", "folders": []string{dir}, "updatedAt": created["updatedAt"],
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = doProjectRequest(t, handler, "PUT", "/api/projects/"+id, string(missing))
+	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "required in a full edit") {
+		t.Fatalf("full edit without gates %d: %s", rec.Code, rec.Body.String())
+	}
+
+	body, err := json.Marshal(map[string]any{
+		"name": "Gated", "folders": []string{dir}, "updatedAt": created["updatedAt"],
+		"memoryGlobalEnabled": true, "memoryProjectEnabled": false, "localModelsOnly": true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = doProjectRequest(t, handler, "PUT", "/api/projects/"+id, string(body))
+	if rec.Code != 200 {
+		t.Fatalf("full edit gates %d: %s", rec.Code, rec.Body.String())
+	}
+	var updated map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &updated); err != nil {
+		t.Fatal(err)
+	}
+	if updated["memoryGlobalEnabled"] != true || updated["memoryProjectEnabled"] != false || updated["localModelsOnly"] != true {
+		t.Fatalf("updated gates = %v/%v/%v", updated["memoryGlobalEnabled"], updated["memoryProjectEnabled"], updated["localModelsOnly"])
+	}
+
+	rec = doProjectRequest(t, handler, "DELETE", "/api/projects/"+id, "")
+	if rec.Code != 200 {
+		t.Fatalf("delete %d: %s", rec.Code, rec.Body.String())
+	}
+	restore, err := json.Marshal(map[string]any{
+		"name": "Gated", "folders": []string{dir}, "released": []string{},
+		"memoryGlobalEnabled": true, "memoryProjectEnabled": false, "localModelsOnly": true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = doProjectRequest(t, handler, "POST", "/api/projects/"+id+"/restore", string(restore))
+	if rec.Code != 201 {
+		t.Fatalf("restore %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"memoryGlobalEnabled":true`) || !strings.Contains(rec.Body.String(), `"memoryProjectEnabled":false`) || !strings.Contains(rec.Body.String(), `"localModelsOnly":true`) {
+		t.Fatalf("restore gates body = %s", rec.Body.String())
+	}
+
+	// Older restore callers that do not know the fields cannot disable memory
+	// by accident: omitted values still mean enabled.
+	rec = doProjectRequest(t, handler, "DELETE", "/api/projects/"+defaultedID, "")
+	if rec.Code != 200 {
+		t.Fatalf("delete defaulted %d: %s", rec.Code, rec.Body.String())
+	}
+	oldRestore, err := json.Marshal(map[string]any{
+		"name": "Defaulted", "folders": []string{dir}, "released": []string{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = doProjectRequest(t, handler, "POST", "/api/projects/"+defaultedID+"/restore", string(oldRestore))
+	if rec.Code != 201 {
+		t.Fatalf("old restore %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"memoryGlobalEnabled":true`) || !strings.Contains(rec.Body.String(), `"memoryProjectEnabled":true`) {
+		t.Fatalf("old restore gates body = %s", rec.Body.String())
 	}
 }

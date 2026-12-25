@@ -64,10 +64,9 @@ function Detected({ configured }) {
   const addAll = async () => {
     setBusy(true);
     try {
-      const r = await api.importAgents();
+      await api.importAgents();
       await loadAgents();
       await loadUsage();
-      toast(`Added ${r.data.length} agent${r.data.length === 1 ? '' : 's'}.`);
     } catch (e) { toast('Could not add agents: ' + errorText(e), 'error'); }
     setBusy(false);
   };
@@ -137,7 +136,6 @@ function AgentDialog({ agent, onClose }) {
       delete state.agentModels[saved.id];
       emit();
       loadAgentModels(saved.id, true);
-      toast(`Saved ${saved.name || saved.id}.`);
       onClose();
     } catch (e) { setErr(errorText(e)); }
     setBusy('');
@@ -149,7 +147,6 @@ function AgentDialog({ agent, onClose }) {
       await loadAgents();
       await loadUsage();
       delete state.agentModels[f.id];
-      toast(`Removed ${f.name || f.id}.`);
       onClose();
     } catch (e) { setErr(errorText(e)); setConfirmDelete(false); }
     setBusy('');
@@ -197,6 +194,7 @@ function AgentDialog({ agent, onClose }) {
           : open && html`<${DefaultOptions} id=${agent.id} value=${f.defaults} onChange=${set('defaults')} />`}
       </div>
     </form>
+    ${!isNew && open && html`<${AgentUpdate} id=${agent.id} />`}
     ${!isNew && open && html`<${AgentRuntime} id=${agent.id} />`}
   </${Dialog}>`;
 }
@@ -387,6 +385,125 @@ function SignInTerminal({ id, method, command, onClose, onGone }) {
       <div ref=${box} class="absolute inset-0 pl-2 pt-1"></div>
     </div>
   </${Dialog}>`;
+}
+
+const UPDATE_POLL_MS = 2000;
+const UPDATE_POLLING = new Set(['checking', 'waiting', 'updating']);
+const UPDATE_STATUS = {
+  checking: 'Checking for updates…',
+  unknown: 'Update status unavailable.',
+  current: 'Up to date',
+  unchecked: 'Newer version not checked',
+  available: 'Update available',
+  waiting: 'Waiting for the agent to finish…',
+  updating: 'Updating…',
+  updated: 'Updated',
+  error: 'Could not check or update the agent.',
+};
+
+// AgentUpdate is the edit dialog's Updates section. The first read starts
+// the server's check; while it reports checking, waiting, or updating the
+// section reads again every couple of seconds, one read at a time. Update
+// is offered only for state "available" or "unchecked", and nothing
+// retries by itself — Check status only reads.
+function AgentUpdate({ id }) {
+  const [st, setSt] = useState({ data: null, error: '', postError: '', posting: false });
+  const stRef = useRef(st);
+  stRef.current = st;
+  const seq = useRef(0);
+  const timer = useRef(0);
+  const alive = useRef(true);
+  const postingRef = useRef(false);
+  const dataRef = useRef(null);
+
+  const arm = (data) => {
+    clearTimeout(timer.current);
+    timer.current = 0;
+    if (data && UPDATE_POLLING.has(data.state)) {
+      timer.current = setTimeout(() => { void refresh(); }, UPDATE_POLL_MS);
+    }
+  };
+  const refresh = async () => {
+    const mine = ++seq.current;
+    try {
+      const data = await api.agentUpdate(id);
+      if (!alive.current || mine !== seq.current) return;
+      dataRef.current = data;
+      setSt((v) => (v.data && same(v.data, data) && !v.error && !v.postError && !v.posting ? v : { ...v, data, error: '', postError: '' }));
+      arm(data);
+    } catch (e) {
+      if (!alive.current || mine !== seq.current) return;
+      const error = errorText(e);
+      setSt((v) => (v.error === error ? v : { ...v, error }));
+      // A failed read keeps the last known state polling: the server may
+      // still be mid-check.
+      arm(dataRef.current);
+    }
+  };
+  const update = async () => {
+    // A failed request leaves the outcome unknown: no second POST until a
+    // read resolves the status.
+    if (postingRef.current || stRef.current.postError ||
+        (dataRef.current?.state !== 'available' && dataRef.current?.state !== 'unchecked')) return;
+    postingRef.current = true;
+    const mine = ++seq.current; // a read still in flight is now stale
+    setSt((v) => ({ ...v, posting: true, postError: '' }));
+    try {
+      const data = await api.updateAgent(id);
+      postingRef.current = false;
+      if (!alive.current || mine !== seq.current) return;
+      dataRef.current = data;
+      setSt((v) => ({ ...v, data, posting: false, postError: '', error: '' }));
+      arm(data);
+    } catch (e) {
+      postingRef.current = false;
+      if (!alive.current || mine !== seq.current) return;
+      setSt((v) => ({ ...v, posting: false, postError: errorText(e) }));
+    }
+  };
+  useEffect(() => {
+    alive.current = true;
+    dataRef.current = null;
+    postingRef.current = false;
+    setSt({ data: null, error: '', postError: '', posting: false });
+    void refresh();
+    return () => {
+      alive.current = false;
+      seq.current += 1;
+      clearTimeout(timer.current);
+      timer.current = 0;
+    };
+  }, [id]);
+
+  const data = st.data;
+  const shown = st.posting ? 'updating' : data?.state;
+  let statusText = shown ? (UPDATE_STATUS[shown] || shown) : (st.error ? '' : UPDATE_STATUS.checking);
+  if (shown === 'updating' && data?.state === 'updating') {
+    statusText = 'Updating…';
+    if (typeof data.progress === 'number') statusText += ' ' + data.progress + '%';
+    if (data.elapsedSeconds >= 60) statusText += ' · ' + Math.floor(data.elapsedSeconds / 60) + ' min';
+  }
+  const live = !st.posting && data && !UPDATE_POLLING.has(data.state) ? (UPDATE_STATUS[data.state] || data.state || '') : '';
+  const installed = data?.installedVersion || '';
+  const latest = data?.latestVersion || '';
+  const canCheck = !st.posting && (st.error !== '' || st.postError !== '' || data?.state === 'unknown' || data?.state === 'error');
+  return html`<section class="mt-5 pt-4 border-t border-line flex flex-col gap-2 text-[13px]" data-agent-update>
+    <div class="flex items-center gap-2 flex-wrap">
+      <span class="font-medium">Updates</span>
+      ${statusText && html`<span class="text-muted tabular-nums">${statusText}</span>`}
+      <span class="flex-1"></span>
+      ${(data?.state === 'available' || data?.state === 'unchecked') && html`<${Button} busy=${st.posting} disabled=${!!st.postError} onClick=${update}>Update</${Button}>`}
+      ${canCheck && html`<${Button} kind="ghost" onClick=${() => { void refresh(); }}>Check status</${Button}>`}
+    </div>
+    ${(installed || latest) && html`<div class="flex flex-wrap gap-x-3 text-muted">
+      ${installed && html`<span>Installed: ${installed}</span>`}
+      ${latest && html`<span>Latest: ${latest}</span>`}
+    </div>`}
+    ${data?.message && html`<p class="text-muted break-words">${data.message}</p>`}
+    ${st.postError && html`<${ErrorBlock} title="Update status is unknown. Check again before retrying." message=${st.postError} />`}
+    ${st.error && html`<${ErrorBlock} title="Could not load update status." message=${st.error} />`}
+    <span class="sr-only" role="status">${live}</span>
+  </section>`;
 }
 
 // AgentRuntime shows the agent's process: state, sign-in, and its recent

@@ -17,7 +17,7 @@ const { Composer } = await import('../components/composer.js');
 const { historyItems } = await import('../lib/turn.js');
 const {
   COULD_NOT_CHECK, bindingFact, bindingSentence, chipName, fallbackNoticeText, fallbackOffer,
-  isBindingBroken, missingRowTitle, previewName,
+  isBindingBroken, missingRowTitle, previewName, replyName,
 } = await import('../lib/binding.js');
 
 const providers = (...rows) => ({ items: rows, status: 'ready', error: null });
@@ -252,4 +252,21 @@ test('the sidebar badge names the binding fact, and only for a broken one (B-143
     const okRow = [...doc.querySelectorAll('a[href="#/c/c_ok"]')][0];
     assert.equal(okRow?.querySelector('[data-binding-badge]'), null, 'a healthy room carried a badge');
   } finally { render(null, host); host.remove(); }
+});
+
+// The reply footer names who answered as "provider/model" — catalog names
+// where they resolve, raw ids where they do not, and an agent's own model
+// id verbatim.
+test('replyName reads the catalogs for the reply footer', () => {
+  const cat = {
+    providers: providers(
+      { id: 'openrouter', name: 'OpenRouter', models: [{ id: 'claude-sonnet-4.6', name: 'Claude Sonnet 4.6' }] },
+    ),
+    agents: agents({ id: 'devin', name: 'Devin' }),
+  };
+  assert.equal(replyName({ providerId: 'openrouter', modelId: 'claude-sonnet-4.6' }, cat), 'OpenRouter/Claude Sonnet 4.6');
+  assert.equal(replyName({ providerId: 'gone', modelId: 'm1' }, cat), 'gone/m1');
+  assert.equal(replyName({ agentId: 'devin', modelId: 'swe-2' }, cat), 'Devin/swe-2');
+  assert.equal(replyName({ agentId: 'devin' }, cat), 'Devin');
+  assert.equal(replyName(null, cat), '');
 });

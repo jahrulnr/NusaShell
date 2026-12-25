@@ -78,6 +78,9 @@ func TestReadNormalizesEverySupportedFormat(t *testing.T) {
 			if len(m.Components.HooksInline) != tc.inlineHooks {
 				t.Fatalf("inline hooks = %d", len(m.Components.HooksInline))
 			}
+			if len(m.Components.Missing) != 0 {
+				t.Fatalf("missing = %v, want none", m.Components.Missing)
+			}
 		})
 	}
 }
@@ -168,6 +171,53 @@ func TestReadRefusesANestedSymlinkLeavingThePackage(t *testing.T) {
 	}
 }
 
+func TestReadReportsMissingDeclaredSkillsAndKeepsInlineMCP(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".claude-plugin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{"name":"missing-demo","skills":"./skills","mcpServers":{"rea":{"command":"rea-mcp"}}}`
+	if err := os.WriteFile(filepath.Join(dir, ".claude-plugin", "plugin.json"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := New(nil, t.TempDir()).Read(context.Background(), dir, "missing-demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertStrings(t, "missing", m.Components.Missing, []string{"skills: ./skills"})
+	if _, ok := m.Components.MCPServers["rea"]; !ok {
+		t.Fatalf("mcpServers = %v, want inline rea kept", m.Components.MCPServers)
+	}
+}
+
+func TestReadReportsMissingDeclaredComponentsWithoutFailing(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".claude-plugin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "commands"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "commands", "ok.md"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{"name":"missing-demo","commands":["./commands/x.md","./commands/ok.md"],"agents":"./agents","hooks":"./extra-hooks.json","mcpServers":"./mcp.json"}`
+	if err := os.WriteFile(filepath.Join(dir, ".claude-plugin", "plugin.json"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := New(nil, t.TempDir()).Read(context.Background(), dir, "missing-demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertStrings(t, "missing", m.Components.Missing, []string{
+		"agents: ./agents",
+		"commands: ./commands/x.md",
+		"hooks: ./extra-hooks.json",
+		"mcpServers: ./mcp.json",
+	})
+	assertStrings(t, "commands", m.Components.Commands, []string{"commands/ok.md"})
+}
+
 func assertStrings(t *testing.T, what string, got, want []string) {
 	t.Helper()
 	if len(got) != len(want) {
@@ -185,3 +235,31 @@ func inStrings(list []string, want string) bool {
 }
 
 func inError(err error, text string) bool { return err != nil && strings.Contains(err.Error(), text) }
+
+// userConfig rows keep the manifest's key order — the settings form shows
+// them in that order, so a token field declared before the address stays
+// before it instead of sorting alphabetically.
+func TestReadKeepsUserConfigOrder(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "plugin")
+	if err := os.MkdirAll(filepath.Join(dir, ".claude-plugin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{"name":"order-demo","userConfig":{
+		"token":{"type":"string","sensitive":true,"required":true},
+		"address":{"type":"string","required":true},
+		"region":{"type":"string","default":"auto"}
+	}}`
+	if err := os.WriteFile(filepath.Join(dir, ".claude-plugin", "plugin.json"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := New(nil, t.TempDir()).Read(context.Background(), dir, "order")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys []string
+	for _, entry := range m.Components.UserConfig {
+		keys = append(keys, entry.Key)
+	}
+	assertStrings(t, "userConfig", keys, []string{"token", "address", "region"})
+}

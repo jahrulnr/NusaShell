@@ -46,7 +46,23 @@ var storageRoots = map[valueobject.BackupCategory][]string{
 	valueobject.BackupMemory:      {},
 	valueobject.BackupUploads:     {"uploads", "picks"},
 	valueobject.BackupCredentials: {"secrets.db", "secrets.key", "whatsapp.db", "browser"},
-	valueobject.BackupLogs:        {"logs", "recordings"},
+	valueobject.BackupLogs:        {"logs"},
+}
+
+// retiredRoots are storage roots released archives still carry whose
+// feature is gone. Their entries are skipped, never staged and never a
+// reason to refuse the archive.
+var retiredRoots = map[string]bool{"recordings": true}
+
+// retiredArchiveEntry reports whether a storage archive entry belongs to a
+// root that is no longer restored.
+func retiredArchiveEntry(name string) bool {
+	if !strings.HasPrefix(name, storagePrefix) {
+		return false
+	}
+	rel := strings.TrimPrefix(name, storagePrefix)
+	root, _, _ := strings.Cut(rel, "/")
+	return retiredRoots[root]
 }
 
 // extendRoots is the flat set of storage/-relative directory roots any
@@ -190,6 +206,9 @@ func extendTagCouldOwn(name string, tag valueobject.BackupCategory) bool {
 // closed whenever the content is wanted or a selected category's live
 // claim covers the entry kind — unselected entries are ignored.
 func extendRoute(f valueobject.BackupFile, sel ExtendSelection) (dest string, staged bool, err error) {
+	if retiredArchiveEntry(f.Name) {
+		return "", false, nil
+	}
 	owner, payload, known := extendClass(f.Name)
 	if !known {
 		if sel.Categories[f.Category] {
@@ -230,6 +249,19 @@ func ExtendEntries(entries []valueobject.BackupFile, sel ExtendSelection) ([]val
 	return out, nil
 }
 
+// ReplaceEntries is the replace-mode routing half shared with confirm
+// totals: it returns exactly the storage entries StageArchive reports through
+// onFile, excluding retired roots, in manifest order.
+func ReplaceEntries(entries []valueobject.BackupFile) []valueobject.BackupFile {
+	out := make([]valueobject.BackupFile, 0, len(entries))
+	for _, f := range entries {
+		if strings.HasPrefix(f.Name, storagePrefix) && !retiredArchiveEntry(f.Name) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
 // StageArchive extracts every storage/** entry of the archive into
 // <stagingDir>/root and the archive's config.json into
 // <stagingDir>/config.json. Each file is re-hashed against the manifest
@@ -242,10 +274,7 @@ func StageArchive(archive ArchiveSource, stagingDir string, fs drepo.RestoreFS, 
 		return err
 	}
 	var total int64
-	for _, want := range archive.Entries() {
-		if !strings.HasPrefix(want.Name, storagePrefix) {
-			continue
-		}
+	for _, want := range ReplaceEntries(archive.Entries()) {
 		rel := strings.TrimPrefix(want.Name, storagePrefix)
 		target, err := stageTarget(root, rel)
 		if err != nil {

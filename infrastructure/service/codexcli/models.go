@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"time"
+
+	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 )
 
 // ClientVersion is sent as client_version; the catalog may gate on it.
@@ -36,6 +38,7 @@ func ListModels(ctx context.Context, client *http.Client, baseURL, token, accoun
 	if err != nil {
 		return nil, fmt.Errorf("codex models: %w", err)
 	}
+	req.Header.Set("User-Agent", wire.UserAgent())
 	req.Header.Set("Authorization", "Bearer "+token)
 	if accountID != "" {
 		req.Header.Set("ChatGPT-Account-ID", accountID)

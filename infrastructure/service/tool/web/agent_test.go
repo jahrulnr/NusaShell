@@ -48,7 +48,7 @@ func acpTestTools(t *testing.T, agents service.WebAgentSearcher, names ...string
 	st.Backend = service.WebBackendACP
 	st.Brave.Enabled = false
 	st.GitHub.Enabled = false
-	tools, err := toolsWithHTTPClient(nil, &fixedSettings{st: st}, agents, searchwireFixtureClient(), names...)
+	tools, err := toolsWithHTTPClient(nil, &fixedSettings{st: st}, agents, nil, searchwireFixtureClient(), names...)
 	if err != nil {
 		t.Fatal(err)
 	}

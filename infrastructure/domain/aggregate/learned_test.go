@@ -40,12 +40,18 @@ func TestLearnedProfileAddUpdateDrop(t *testing.T) {
 		t.Fatalf("createdAt moved: %v", l.CreatedAt())
 	}
 
-	// Drop removes; a second drop reports false.
-	if !p.Drop(id) || p.Drop(id) {
-		t.Fatal("drop did not report existence")
+	// Apply is the only way a line leaves: a drop op removes it, and a
+	// second drop of the same id reports not-found.
+	results := p.Apply([]LearnedOp{{Op: enum.LearnedOpDrop, ID: id}}, learnNow)
+	if results[0] != nil {
+		t.Fatalf("drop result = %v", results[0])
 	}
 	if got := len(p.Lines()); got != 1 {
 		t.Fatalf("lines after drop = %d", got)
+	}
+	results = p.Apply([]LearnedOp{{Op: enum.LearnedOpDrop, ID: id}}, learnNow)
+	if !errors.Is(results[0], ErrLearnedNotFound) {
+		t.Fatalf("second drop = %v, want not-found", results[0])
 	}
 }
 
@@ -103,8 +109,9 @@ func TestLearnedProfileRejectsBadInput(t *testing.T) {
 	if err := p.Update("ll_missing", "text", "ev", "", learnNow); !errors.Is(err, ErrLearnedNotFound) {
 		t.Fatalf("unknown update: %v", err)
 	}
-	if p.Drop("ll_missing") {
-		t.Fatal("drop of a missing line reported true")
+	results := p.Apply([]LearnedOp{{Op: enum.LearnedOpDrop, ID: "ll_missing"}}, learnNow)
+	if !errors.Is(results[0], ErrLearnedNotFound) {
+		t.Fatalf("drop of a missing line = %v, want not-found", results[0])
 	}
 }
 

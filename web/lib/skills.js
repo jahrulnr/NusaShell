@@ -107,7 +107,6 @@ export const MODE_SENTENCE = {
   observe: 'Observe — the loop logs one line for each finished turn that shows a signal, and writes nothing.',
   suggest: 'Learn — the loop writes and improves skills on its own from your turns in the web UI. Revert any change below.',
 };
-export const MODE_UPDATED = 'Skill improvement mode updated.';
 export const MODE_NO_MODEL = 'Learning needs a utility model. None is assigned in Settings, so the loop learns nothing.';
 export const MODE_READ_FAILED = 'Could not read the skill settings.';
 export const MODE_SAVING = 'Saving…';
@@ -150,10 +149,6 @@ export function deleteConfirmTitle(name) {
 
 export function deleteConfirmBody(name) {
   return `This deletes ${name}'s file and the record of who may change it. Other skills are untouched; the changes the loop made to it stay listed. It cannot be undone from this page.`;
-}
-
-export function deletedNotice(name) {
-  return `Deleted ${name}.`;
 }
 
 export function deleteWaitNote(elapsedMs) {
@@ -340,6 +335,40 @@ export const REVIEW_RUNNING = 'A review pass is running now.';
 export const REVIEW_SINCE = 'tool calls since its last review';
 export const REVIEW_OPEN_THREAD = 'Open review thread';
 export const REVIEW_VIEW_CHANGE = 'View change';
+
+// The Skill builder section: the owner starts one build at a time from the
+// review tab — a topic, an optional brief, and an optional reference
+// project. The words are the contract's: topic is one line of at most 200
+// characters, brief at most 8000, and the answer is 202 {conversationId}
+// while the room runs the build in the background.
+export const BUILD_HEADING = 'Skill builder';
+export const BUILD_SUB = 'A builder researches one class of task, writes and runs its scripts in a sandbox, validates the skill, and submits it like any learned skill. One build runs at a time; the review pass can start one too.';
+export const BUILD_TOPIC_LABEL = 'What should the skill cover?';
+export const BUILD_TOPIC_PLACEHOLDER = 'e.g. Convert Markdown tables to CSV';
+export const BUILD_BRIEF_LABEL = 'Brief (optional)';
+export const BUILD_BRIEF_PLACEHOLDER = 'What you already know, what to research, what to avoid.';
+export const BUILD_PROJECT_LABEL = 'Reference project (optional)';
+export const BUILD_PROJECT_HINT = 'The sandbox can read this project’s folders. The builder never writes to them.';
+export const BUILD_PROJECT_NONE = 'No project';
+export const BUILD_START = 'Start build';
+export const BUILD_STARTING = 'Starting…';
+export const BUILD_STARTED = 'Build started.';
+export const BUILD_OPEN_THREAD = 'Open build thread';
+
+// The section's kept draft: an unsent topic, brief, and project pick plus
+// the last started build's room id survive leaving the page, so a revisit
+// lands where the owner left it. One section keeps one value.
+let skillBuildDraft = { topic: '', brief: '', project: '', started: '' };
+
+export function skillBuildDraftState() { return skillBuildDraft; }
+
+export function keepSkillBuildDraft(patch) {
+  skillBuildDraft = { ...skillBuildDraft, ...patch };
+}
+
+export function resetSkillBuildDraft() {
+  skillBuildDraft = { topic: '', brief: '', project: '', started: '' };
+}
 
 const REVIEW_RESULT = {
   applied: 'Applied a skill change',

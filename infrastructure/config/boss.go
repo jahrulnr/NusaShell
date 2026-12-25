@@ -24,6 +24,18 @@ type BossConfig struct {
 	// HeartbeatInterval is the time between heartbeat ticks. A tick due
 	// while NusaBoss is working is dropped, never queued.
 	HeartbeatInterval Duration `json:"heartbeat_interval" default:"30m"`
+	// WatchExit switches the report of a previous NusaShell process that
+	// ended without its shutdown on or off.
+	WatchExit string `json:"watch_exit" default:"on"`
+	// WatchTurns switches the report of a runtime or an automation that keeps
+	// failing on or off. NusaBoss's own failures are reported to the owner
+	// either way.
+	WatchTurns string `json:"watch_turns" default:"on"`
+	// WatchDisk switches the data disk's free-space report on or off.
+	WatchDisk string `json:"watch_disk" default:"on"`
+	// WatchCrashes switches the report of crashes in the host's crash log on
+	// or off.
+	WatchCrashes string `json:"watch_crashes" default:"on"`
 }
 
 // MinHeartbeatInterval bounds the heartbeat: every tick is a model turn.
@@ -51,6 +63,26 @@ func (c BossConfig) validate() error {
 	if time.Duration(c.HeartbeatInterval) < MinHeartbeatInterval {
 		return fmt.Errorf("boss.heartbeat_interval must be at least %s, got %s", MinHeartbeatInterval, time.Duration(c.HeartbeatInterval))
 	}
+	switch c.WatchExit {
+	case "on", "off":
+	default:
+		return fmt.Errorf("boss.watch_exit must be on or off, got %q", c.WatchExit)
+	}
+	switch c.WatchTurns {
+	case "on", "off":
+	default:
+		return fmt.Errorf("boss.watch_turns must be on or off, got %q", c.WatchTurns)
+	}
+	switch c.WatchDisk {
+	case "on", "off":
+	default:
+		return fmt.Errorf("boss.watch_disk must be on or off, got %q", c.WatchDisk)
+	}
+	switch c.WatchCrashes {
+	case "on", "off":
+	default:
+		return fmt.Errorf("boss.watch_crashes must be on or off, got %q", c.WatchCrashes)
+	}
 	if w := c.Workspace; w != "~" && !strings.HasPrefix(w, "~/") && !filepath.IsAbs(w) {
 		return fmt.Errorf("boss.workspace must be an absolute path or start with ~/, got %q", w)
 	}
@@ -62,6 +94,18 @@ func (c BossConfig) EnabledOn() bool { return c.Enabled != "off" }
 
 // HeartbeatOn reports whether periodic heartbeat ticks are wanted.
 func (c BossConfig) HeartbeatOn() bool { return c.Heartbeat != "off" }
+
+// WatchExitOn reports whether an unclean exit of NusaShell is reported.
+func (c BossConfig) WatchExitOn() bool { return c.WatchExit != "off" }
+
+// WatchTurnsOn reports whether failing turns and automations are reported.
+func (c BossConfig) WatchTurnsOn() bool { return c.WatchTurns != "off" }
+
+// WatchDiskOn reports whether a filling data disk is reported.
+func (c BossConfig) WatchDiskOn() bool { return c.WatchDisk != "off" }
+
+// WatchCrashesOn reports whether crashes in the host's crash log are reported.
+func (c BossConfig) WatchCrashesOn() bool { return c.WatchCrashes != "off" }
 
 // WorkspaceDir resolves the workspace to an absolute path, expanding "~"
 // against the owner's home directory.

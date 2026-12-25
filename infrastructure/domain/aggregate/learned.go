@@ -25,6 +25,16 @@ var (
 	ErrLearnedDuplicate = errors.New("the learned profile already holds this line")
 	// ErrLearnedNotFound marks an update or drop naming no stored line.
 	ErrLearnedNotFound = errors.New("no such learned line")
+	// ErrLearnedMergeKind refuses a merge whose two lines are of different
+	// kinds — a merge rewrites one line, it never moves text across kinds.
+	ErrLearnedMergeKind = errors.New("the learned lines are of different kinds")
+	// ErrLearnedMergeSame refuses a merge that names one line twice.
+	ErrLearnedMergeSame = errors.New("a merge needs two different learned lines")
+	// ErrLearnedOpUnknown refuses an op the profile has no rule for.
+	ErrLearnedOpUnknown = errors.New("unknown learned op")
+	// ErrLearnedPutBack answers a drop whose line stayed: the add it made
+	// room for was refused.
+	ErrLearnedPutBack = errors.New("the learned line was put back: the add it made room for was refused")
 )
 
 // LearnedProfile is what the nightly memory pass has learned about the
@@ -86,15 +96,140 @@ func (p *LearnedProfile) Update(id, text, evidence, evidenceMessageID string, no
 	return ErrLearnedNotFound
 }
 
-// Drop removes one line and reports whether it existed.
-func (p *LearnedProfile) Drop(id string) bool {
+// Used answers how many lines of the kind the profile holds — the usage
+// figure the learn step reports.
+func (p *LearnedProfile) Used(kind enum.LearnedKind) int { return p.count(kind) }
+
+// LearnedOp is one operation the learn step asks the profile to apply.
+// Refused carries the caller's own refusal — evidence that is not the
+// owner's words, a credential in the text: such an op is never applied,
+// but a refused add still counts for the put-back rule.
+type LearnedOp struct {
+	Op                enum.LearnedOpKind
+	Kind              enum.LearnedKind
+	ID                string
+	From              string
+	Text              string
+	Evidence          string
+	EvidenceMessageID string
+	Refused           error
+}
+
+// Apply works the ops in phases — drops, merges, updates, adds — and
+// answers one result per op in input order, nil for an applied op. A drop
+// may have been meant to make room: for each kind already at its cap when
+// Apply began, every refused add of that kind puts one line dropped from
+// it back, first dropped first, while there is room and the line is no
+// duplicate. The put-back drop answers ErrLearnedPutBack.
+func (p *LearnedProfile) Apply(ops []LearnedOp, now time.Time) []error {
+	full := map[enum.LearnedKind]bool{
+		enum.LearnedKindAbout: p.count(enum.LearnedKindAbout) >= LearnedProfileMaxPerKind,
+		enum.LearnedKindStyle: p.count(enum.LearnedKindStyle) >= LearnedProfileMaxPerKind,
+	}
+	results := make([]error, len(ops))
+	for i, op := range ops {
+		if op.Refused != nil {
+			results[i] = op.Refused
+		} else if _, ok := enum.ParseLearnedOpKind(op.Op.String()); !ok {
+			results[i] = ErrLearnedOpUnknown
+		}
+	}
+	phase := func(kind enum.LearnedOpKind, apply func(i int, op LearnedOp) error) {
+		for i, op := range ops {
+			if op.Op == kind && results[i] == nil {
+				results[i] = apply(i, op)
+			}
+		}
+	}
+	dropped := map[int]valueobject.LearnedLine{} // op index → the line it removed
+	phase(enum.LearnedOpDrop, func(i int, op LearnedOp) error {
+		line, ok := p.take(op.ID)
+		if !ok {
+			return ErrLearnedNotFound
+		}
+		dropped[i] = line
+		return nil
+	})
+	phase(enum.LearnedOpMerge, func(_ int, op LearnedOp) error {
+		return p.Merge(op.ID, op.From, op.Text, now)
+	})
+	phase(enum.LearnedOpUpdate, func(_ int, op LearnedOp) error {
+		return p.Update(op.ID, op.Text, op.Evidence, op.EvidenceMessageID, now)
+	})
+	phase(enum.LearnedOpAdd, func(_ int, op LearnedOp) error {
+		return p.Add(op.Kind, op.Text, op.Evidence, op.EvidenceMessageID, now)
+	})
+	owed := map[enum.LearnedKind]int{}
+	for i, op := range ops {
+		if op.Op == enum.LearnedOpAdd && results[i] != nil && full[op.Kind] {
+			owed[op.Kind]++
+		}
+	}
+	for i := range ops {
+		line, ok := dropped[i]
+		if !ok || owed[line.Kind()] == 0 || p.count(line.Kind()) >= LearnedProfileMaxPerKind || p.duplicate(line) {
+			continue
+		}
+		p.lines = append(p.lines, line)
+		owed[line.Kind()]--
+		results[i] = ErrLearnedPutBack
+	}
+	return results
+}
+
+// take removes the named line and answers it — Apply's drop phase.
+func (p *LearnedProfile) take(id string) (valueobject.LearnedLine, bool) {
 	for i, l := range p.lines {
 		if l.ID() == id {
 			p.lines = append(p.lines[:i], p.lines[i+1:]...)
-			return true
+			return l, true
 		}
 	}
-	return false
+	return valueobject.LearnedLine{}, false
+}
+
+// Merge rewrites the id line's text with the from line's content folded
+// in, then removes the from line: id keeps its evidence, evidence message
+// id, and createdAt; only the text and updatedAt move. Both lines must
+// exist, differ, and share a kind; the new text obeys the line rules and
+// duplicates nothing but the two lines themselves. Any refusal changes
+// nothing.
+func (p *LearnedProfile) Merge(id, from, text string, now time.Time) error {
+	if id == from {
+		return ErrLearnedMergeSame
+	}
+	var keep, drop *valueobject.LearnedLine
+	for i := range p.lines {
+		switch p.lines[i].ID() {
+		case id:
+			keep = &p.lines[i]
+		case from:
+			drop = &p.lines[i]
+		}
+	}
+	if keep == nil || drop == nil {
+		return ErrLearnedNotFound
+	}
+	if keep.Kind() != drop.Kind() {
+		return ErrLearnedMergeKind
+	}
+	merged, err := keep.Updated(text, keep.Evidence(), keep.EvidenceMessageID(), now)
+	if err != nil {
+		return err
+	}
+	for _, other := range p.lines {
+		if other.ID() != id && other.ID() != from && other.Kind() == keep.Kind() &&
+			normalizeLearnedText(other.Text()) == normalizeLearnedText(merged.Text()) {
+			return ErrLearnedDuplicate
+		}
+	}
+	for i := range p.lines {
+		if p.lines[i].ID() == id {
+			p.lines[i] = merged
+		}
+	}
+	p.take(from)
+	return nil
 }
 
 func (p *LearnedProfile) count(kind enum.LearnedKind) int {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -21,6 +23,7 @@ import (
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 )
 
 type fakeFiles map[string]string
@@ -51,174 +54,65 @@ func testAgent(t *testing.T, command string, env map[string]string) *aggregate.A
 	return &a
 }
 
-func claudeSource(server *httptest.Server, files fakeFiles) *Source {
-	return New(server.Client(), files, Options{ClaudeURL: server.URL})
-}
-
-func TestClaudeSendsOAuthHeadersAndMapsWindows(t *testing.T) {
-	var sawAuth, sawBeta, sawAgent string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/oauth/usage" {
-			t.Errorf("path %s", r.URL.Path)
-		}
-		sawAuth, sawBeta, sawAgent = r.Header.Get("Authorization"), r.Header.Get("anthropic-beta"), r.Header.Get("User-Agent")
-		fmt.Fprint(w, `{"five_hour":{"utilization":16.0,"resets_at":"2026-12-06T17:40:00.890483+00:00"},"seven_day":{"utilization":9.0,"resets_at":"2026-12-12T13:00:00.890507+00:00"},"seven_day_opus":null}`)
-	}))
-	defer srv.Close()
-	expires := time.Now().Add(time.Hour).UnixMilli()
-	files := fakeFiles{"/claude/.credentials.json": fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"tok","expiresAt":%d,"subscriptionType":"pro"}}`, expires)}
-	usage, err := claudeSource(srv, files).ReadAgent(context.Background(), testAgent(t, "claude-agent-acp", map[string]string{"CLAUDE_CONFIG_DIR": "/claude"}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if sawAuth != "Bearer tok" || sawBeta != "oauth-2025-04-20" || sawAgent != "nusashell" {
-		t.Fatalf("headers auth=%q beta=%q ua=%q", sawAuth, sawBeta, sawAgent)
-	}
-	if usage.Provider != "claude" || usage.Plan != "pro" || usage.Primary == nil || usage.Secondary == nil {
-		t.Fatalf("usage = %+v", usage)
-	}
-	if usage.Primary.UsedPercent != 16 || usage.Primary.Window != 5*time.Hour || usage.Secondary.UsedPercent != 9 || usage.Secondary.Window != 7*24*time.Hour {
-		t.Fatalf("windows = %+v / %+v", usage.Primary, usage.Secondary)
-	}
-	if usage.Primary.ResetsAt.IsZero() || usage.Secondary.ResetsAt.IsZero() {
-		t.Fatal("reset times were not parsed")
-	}
-}
-
-func TestClaudeSetupTokenEnvExplainsUsageIsUnreadable(t *testing.T) {
-	var calls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { calls.Add(1) }))
-	defer srv.Close()
-	// The credential path is deliberately missing: reaching the file at all
-	// would answer signed-out, so the setup-token text proves the env check
-	// runs first.
-	env := map[string]string{"CLAUDE_CONFIG_DIR": "/missing", "CLAUDE_CODE_OAUTH_TOKEN": "secret:claude-setup"}
-	usage, err := claudeSource(srv, fakeFiles{}).ReadAgent(context.Background(), testAgent(t, "claude-agent-acp", env))
-	want := "this agent signs in with CLAUDE_CODE_OAUTH_TOKEN, a setup token that cannot read plan usage — remove it from the agent's environment and use claude auth login"
-	if err == nil || err.Error() != want {
-		t.Fatalf("err = %v, want %q", err, want)
-	}
-	if errors.Is(err, dservice.ErrPlanUsageUnsupported) || errors.Is(err, dservice.ErrPlanUsageSignedOut) || errors.Is(err, dservice.ErrPlanUsageExpired) {
-		t.Fatalf("err = %v must stay a plain error so the ring keeps its error dot", err)
-	}
-	if usage.Provider != "claude" {
-		t.Fatalf("usage = %+v, want provider claude", usage)
-	}
-	if calls.Load() != 0 {
-		t.Fatalf("endpoint called %d times", calls.Load())
-	}
-}
-
-func TestClaudeExpiredCredentialMakesNoRequest(t *testing.T) {
-	var calls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { calls.Add(1) }))
-	defer srv.Close()
-	files := fakeFiles{"/claude/.credentials.json": `{"claudeAiOauth":{"accessToken":"tok","expiresAt":1,"subscriptionType":"pro"}}`}
-	_, err := claudeSource(srv, files).ReadAgent(context.Background(), testAgent(t, "claude-agent-acp", map[string]string{"CLAUDE_CONFIG_DIR": "/claude"}))
-	if !errors.Is(err, dservice.ErrPlanUsageExpired) {
-		t.Fatalf("err = %v, want expired", err)
-	}
-	if calls.Load() != 0 {
-		t.Fatalf("endpoint called %d times", calls.Load())
-	}
-}
-
-func TestClaude401IsExpired(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) }))
-	defer srv.Close()
-	expires := time.Now().Add(time.Hour).UnixMilli()
-	files := fakeFiles{"/claude/.credentials.json": fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"tok","expiresAt":%d}}`, expires)}
-	_, err := claudeSource(srv, files).ReadAgent(context.Background(), testAgent(t, "claude-agent-acp", map[string]string{"CLAUDE_CONFIG_DIR": "/claude"}))
-	if !errors.Is(err, dservice.ErrPlanUsageExpired) {
-		t.Fatalf("err = %v, want expired", err)
-	}
-}
-
-func TestClaudeMissingCredentialIsSignedOut(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	defer srv.Close()
-	usage, err := claudeSource(srv, fakeFiles{}).ReadAgent(context.Background(), testAgent(t, "claude-agent-acp", map[string]string{"CLAUDE_CONFIG_DIR": "/missing"}))
-	if !errors.Is(err, dservice.ErrPlanUsageSignedOut) {
-		t.Fatalf("err = %v, want signed out", err)
-	}
-	if usage.Provider != "claude" {
-		t.Fatalf("provider on failed read = %q", usage.Provider)
-	}
-}
-
-func TestCredentialPathFallsBackToUserProfile(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `{"five_hour":{"utilization":1,"resets_at":null},"seven_day":null}`)
-	}))
-	defer srv.Close()
-	expires := time.Now().Add(time.Hour).UnixMilli()
-	files := fakeFiles{"/winhome/.claude/.credentials.json": fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"tok","expiresAt":%d}}`, expires)}
-	env := map[string]string{"HOME": "", "USERPROFILE": "/winhome", "CLAUDE_CONFIG_DIR": ""}
-	usage, err := claudeSource(srv, files).ReadAgent(context.Background(), testAgent(t, "claude-agent-acp", env))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if usage.Provider != "claude" || usage.Primary == nil {
-		t.Fatalf("usage = %+v", usage)
-	}
-}
-
 func codexSource(server *httptest.Server, files fakeFiles) *Source {
 	return New(server.Client(), files, Options{CodexURL: server.URL})
 }
 
-const codexCred = `{"auth_mode":"chatgpt","OPENAI_API_KEY":null,"tokens":{"access_token":"tok","account_id":"acct-1"}}`
+// fakeQuota is the AgentQuotaSource the claude/codex agent reads go
+// through; calls counts the asks.
+type fakeQuota struct {
+	usage valueobject.PlanUsage
+	err   error
+	calls int
+}
 
-func TestCodexSendsAccountIDAndSingleLongWindowIsSecondary(t *testing.T) {
-	var sawAuth, sawAccount string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/backend-api/wham/usage" {
-			t.Errorf("path %s", r.URL.Path)
+func (f *fakeQuota) Quota(context.Context, *aggregate.Agent) (valueobject.PlanUsage, error) {
+	f.calls++
+	return f.usage, f.err
+}
+
+// Claude and Codex agents report their own usage over ACP; the read asks
+// the quota source and never opens the sign-in files their CLIs keep —
+// guardFiles fails the test on any host file or database read.
+func TestReadAgentClaudeAndCodexAskTheQuotaSource(t *testing.T) {
+	quota := &fakeQuota{usage: valueobject.PlanUsage{Plan: "pro", Primary: &valueobject.UsageWindow{UsedPercent: 42, Window: 5 * time.Hour}}}
+	src := New(http.DefaultClient, guardFiles{t}, Options{Quota: quota})
+	for _, tc := range []struct{ command, brand string }{
+		{"claude-agent-acp", "claude"},
+		{"codex-acp", "codex"},
+	} {
+		usage, err := src.ReadAgent(context.Background(), testAgent(t, tc.command, map[string]string{}))
+		if err != nil {
+			t.Fatal(err)
 		}
-		sawAuth, sawAccount = r.Header.Get("Authorization"), r.Header.Get("ChatGPT-Account-Id")
-		fmt.Fprint(w, `{"plan_type":"free","rate_limit":{"primary_window":{"used_percent":84,"limit_window_seconds":2592000,"reset_after_seconds":1897805,"reset_at":1798474106},"secondary_window":null}}`)
-	}))
-	defer srv.Close()
-	files := fakeFiles{"/codex/auth.json": codexCred}
-	usage, err := codexSource(srv, files).ReadAgent(context.Background(), testAgent(t, "codex-acp", map[string]string{"CODEX_HOME": "/codex"}))
-	if err != nil {
-		t.Fatal(err)
+		if usage.Provider != tc.brand || usage.Plan != "pro" || usage.Primary == nil || usage.Primary.UsedPercent != 42 {
+			t.Fatalf("%s usage = %+v", tc.command, usage)
+		}
 	}
-	if sawAuth != "Bearer tok" || sawAccount != "acct-1" {
-		t.Fatalf("headers auth=%q account=%q", sawAuth, sawAccount)
-	}
-	if usage.Plan != "free" || usage.Primary != nil || usage.Secondary == nil {
-		t.Fatalf("usage = %+v", usage)
-	}
-	if usage.Secondary.UsedPercent != 84 || usage.Secondary.Window != 30*24*time.Hour || usage.Secondary.ResetsAt != time.Unix(1798474106, 0) {
-		t.Fatalf("secondary = %+v", usage.Secondary)
+	if quota.calls != 2 {
+		t.Fatalf("quota calls = %d, want 2", quota.calls)
 	}
 }
 
-func TestCodexOrdersTwoWindowsByDuration(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `{"plan_type":"pro","rate_limit":{"primary_window":{"used_percent":80,"limit_window_seconds":2592000,"reset_at":1798474106},"secondary_window":{"used_percent":12,"limit_window_seconds":18000,"reset_at":1795700000}}}`)
-	}))
-	defer srv.Close()
-	usage, err := codexSource(srv, fakeFiles{"/codex/auth.json": codexCred}).ReadAgent(context.Background(), testAgent(t, "codex-acp", map[string]string{"CODEX_HOME": "/codex"}))
-	if err != nil {
-		t.Fatal(err)
+func TestReadAgentClaudeWithoutQuotaSourceIsUnsupported(t *testing.T) {
+	src := New(http.DefaultClient, guardFiles{t}, Options{})
+	usage, err := src.ReadAgent(context.Background(), testAgent(t, "claude-agent-acp", map[string]string{}))
+	if !errors.Is(err, dservice.ErrPlanUsageUnsupported) {
+		t.Fatalf("err = %v, want unsupported", err)
 	}
-	if usage.Primary == nil || usage.Secondary == nil || usage.Primary.Window != 5*time.Hour || usage.Secondary.Window != 30*24*time.Hour {
-		t.Fatalf("windows = %+v / %+v", usage.Primary, usage.Secondary)
-	}
-	if usage.Primary.UsedPercent != 12 || usage.Secondary.UsedPercent != 80 {
-		t.Fatalf("percents = %+v / %+v", usage.Primary, usage.Secondary)
+	if usage.Provider != "claude" {
+		t.Fatalf("provider = %q", usage.Provider)
 	}
 }
 
 func TestReadChatGPTSendsSignInBearerAndMapsWindows(t *testing.T) {
-	var sawAuth, sawAccount string
+	var sawAuth, sawAccount, sawUA string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/backend-api/wham/usage" {
 			t.Errorf("path %s", r.URL.Path)
 		}
 		sawAuth, sawAccount = r.Header.Get("Authorization"), r.Header.Get("ChatGPT-Account-Id")
+		sawUA = r.Header.Get("User-Agent")
 		fmt.Fprint(w, `{"plan_type":"plus","rate_limit":{"primary_window":{"used_percent":42,"limit_window_seconds":18000,"reset_at":1795700000},"secondary_window":{"used_percent":10,"limit_window_seconds":604800,"reset_at":1796000000}}}`)
 	}))
 	defer srv.Close()
@@ -228,6 +122,9 @@ func TestReadChatGPTSendsSignInBearerAndMapsWindows(t *testing.T) {
 	}
 	if sawAuth != "Bearer vault-tok" || sawAccount != "acct-9" {
 		t.Fatalf("headers auth=%q account=%q", sawAuth, sawAccount)
+	}
+	if sawUA != wire.UserAgent() {
+		t.Fatalf("User-Agent = %q, want %q", sawUA, wire.UserAgent())
 	}
 	if usage.Provider != "codex" || usage.Plan != "plus" || usage.Primary == nil || usage.Secondary == nil {
 		t.Fatalf("usage = %+v", usage)
@@ -309,6 +206,37 @@ func TestReadChatGPTReadsNoHostCredentials(t *testing.T) {
 	}
 	if usage.Provider != "codex" || usage.Primary == nil || usage.Secondary == nil {
 		t.Fatalf("usage = %+v", usage)
+	}
+}
+
+// Every reader that goes through doJSON maps a 429 the same way: the
+// error carries the provider's Retry-After for the application's quiet.
+func TestChatGPT429CarriesTheProviderWait(t *testing.T) {
+	for _, tc := range []struct {
+		header string
+		want   time.Duration
+	}{
+		{"471", 471 * time.Second},
+		{"0", 0},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Retry-After", tc.header)
+			w.WriteHeader(http.StatusTooManyRequests)
+		}))
+		_, err := codexSource(srv, fakeFiles{}).ReadChatGPT(context.Background(), "vault-tok", "acct-9")
+		srv.Close()
+		ae := apperror.As(err)
+		var delayed interface{ RetryAfter() time.Duration }
+		var retry time.Duration
+		if errors.As(err, &delayed) {
+			retry = delayed.RetryAfter()
+		}
+		if ae.StatusCode() != http.StatusTooManyRequests || !ae.IsUpstream() || retry != tc.want {
+			t.Fatalf("Retry-After %q: status=%d upstream=%v retry=%v", tc.header, ae.StatusCode(), ae.IsUpstream(), retry)
+		}
+		if err.Error() != "Codex is limiting usage checks; NusaShell will try again later" {
+			t.Fatalf("err = %q", err.Error())
+		}
 	}
 }
 
@@ -408,6 +336,513 @@ func TestCursorReadsLinuxKeyringAndToleratesPlanInfoFailure(t *testing.T) {
 	}
 	if usage.Primary == nil || usage.Primary.Label != "Auto" || usage.Plan != "" {
 		t.Fatalf("usage after tolerated plan failure = %+v", usage)
+	}
+}
+
+// cursorUsageServer answers the usage endpoint through decide — which
+// sees the bearer token — and counts the calls; the plan endpoint always
+// answers planBody.
+func cursorUsageServer(t *testing.T, decide func(token string) (int, string), planBody string) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/aiserver.v1.DashboardService/GetCurrentPeriodUsage":
+			calls.Add(1)
+			status, body := decide(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+			w.WriteHeader(status)
+			fmt.Fprint(w, body)
+		case "/aiserver.v1.DashboardService/GetPlanInfo":
+			fmt.Fprint(w, planBody)
+		default:
+			t.Errorf("path %s", r.URL.Path)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &calls
+}
+
+const cursorUsageOK = `{"billingCycleStart":"1795695808000","billingCycleEnd":"1798287808000","planUsage":{"totalPercentUsed":40}}`
+
+// cursorRenewFiles starts with old-token in the agent's auth.json; the Run
+// stub swaps in new-token, like `cursor-agent models` rewriting the store.
+func cursorRenewFiles() fakeFiles {
+	return fakeFiles{"/cfg/cursor/auth.json": `{"accessToken":"old-token"}`}
+}
+
+func cursorRenewEnv() map[string]string {
+	return map[string]string{"XDG_CONFIG_HOME": "/cfg", "ZZZ": "last", "AAA": "first"}
+}
+
+func TestCursorExpiredTokenRenewsThroughModels(t *testing.T) {
+	files := cursorRenewFiles()
+	srv, usageCalls := cursorUsageServer(t, func(token string) (int, string) {
+		if token == "new-token" {
+			return http.StatusOK, cursorUsageOK
+		}
+		return http.StatusUnauthorized, `{}`
+	}, `{"planInfo":{"planName":"Pro"}}`)
+	var runs atomic.Int32
+	var runName, runDir string
+	var runArgs, runEnv []string
+	run := func(_ context.Context, env []string, dir string, name string, args ...string) ([]byte, []byte, error) {
+		runs.Add(1)
+		runName, runArgs, runEnv, runDir = name, append([]string(nil), args...), append([]string(nil), env...), dir
+		files["/cfg/cursor/auth.json"] = `{"accessToken":"new-token"}`
+		return []byte("renewed"), nil, nil
+	}
+	src := New(srv.Client(), files, Options{CursorURL: srv.URL, Run: run})
+	usage, err := src.ReadAgent(context.Background(), testAgent(t, "cursor-agent", cursorRenewEnv()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if usage.Provider != "cursor" || usage.Plan != "Pro" || usage.Primary == nil || usage.Primary.UsedPercent != 40 {
+		t.Fatalf("usage = %+v", usage)
+	}
+	if runs.Load() != 1 || runName != "cursor-agent" || strings.Join(runArgs, " ") != "models" {
+		t.Fatalf("run = %d %s %v", runs.Load(), runName, runArgs)
+	}
+	wantEnv := []string{"AAA=first", "XDG_CONFIG_HOME=/cfg", "ZZZ=last"}
+	if !slices.Equal(runEnv, wantEnv) {
+		t.Fatalf("run env = %v, want %v", runEnv, wantEnv)
+	}
+	if runDir != os.TempDir() {
+		t.Fatalf("run dir = %q", runDir)
+	}
+	if usageCalls.Load() != 2 {
+		t.Fatalf("usage calls = %d, want 2", usageCalls.Load())
+	}
+}
+
+func TestCursorRenewalIgnoresTheRunError(t *testing.T) {
+	files := cursorRenewFiles()
+	srv, _ := cursorUsageServer(t, func(token string) (int, string) {
+		if token == "new-token" {
+			return http.StatusOK, cursorUsageOK
+		}
+		return http.StatusUnauthorized, `{}`
+	}, `{"planInfo":{"planName":"Pro"}}`)
+	var runs atomic.Int32
+	run := func(_ context.Context, _ []string, _ string, _ string, _ ...string) ([]byte, []byte, error) {
+		runs.Add(1)
+		files["/cfg/cursor/auth.json"] = `{"accessToken":"new-token"}`
+		return nil, []byte("exit status 1"), errors.New("exit status 1")
+	}
+	src := New(srv.Client(), files, Options{CursorURL: srv.URL, Run: run})
+	usage, err := src.ReadAgent(context.Background(), testAgent(t, "cursor-agent", cursorRenewEnv()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if usage.Primary == nil || usage.Primary.UsedPercent != 40 || runs.Load() != 1 {
+		t.Fatalf("usage = %+v runs = %d", usage, runs.Load())
+	}
+}
+
+func TestCursorUnchangedTokenStaysExpired(t *testing.T) {
+	files := cursorRenewFiles()
+	srv, usageCalls := cursorUsageServer(t, func(string) (int, string) {
+		return http.StatusUnauthorized, `{}`
+	}, `{"planInfo":{"planName":"Pro"}}`)
+	var runs atomic.Int32
+	run := func(_ context.Context, _ []string, _ string, _ string, _ ...string) ([]byte, []byte, error) {
+		runs.Add(1)
+		return nil, nil, nil
+	}
+	src := New(srv.Client(), files, Options{CursorURL: srv.URL, Run: run})
+	_, err := src.ReadAgent(context.Background(), testAgent(t, "cursor-agent", cursorRenewEnv()))
+	if !errors.Is(err, dservice.ErrPlanUsageExpired) {
+		t.Fatalf("err = %v, want expired", err)
+	}
+	if runs.Load() != 1 || usageCalls.Load() != 1 {
+		t.Fatalf("runs = %d usage calls = %d, want 1 and 1", runs.Load(), usageCalls.Load())
+	}
+}
+
+func TestCursorRenewalOnlyRunsOnExpired(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		files     fakeFiles
+		decide    func(string) (int, string)
+		wantErr   error
+		wantCalls int32
+	}{
+		{"success", cursorRenewFiles(), func(string) (int, string) { return http.StatusOK, cursorUsageOK }, nil, 1},
+		{"signed out", fakeFiles{}, nil, dservice.ErrPlanUsageSignedOut, 0},
+		{"rate limited", cursorRenewFiles(), func(string) (int, string) { return http.StatusTooManyRequests, `{}` }, nil, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, usageCalls := cursorUsageServer(t, tc.decide, `{"planInfo":{"planName":"Pro"}}`)
+			var runs atomic.Int32
+			run := func(_ context.Context, _ []string, _ string, _ string, _ ...string) ([]byte, []byte, error) {
+				runs.Add(1)
+				return nil, nil, nil
+			}
+			src := New(srv.Client(), tc.files, Options{CursorURL: srv.URL, Run: run})
+			_, err := src.ReadAgent(context.Background(), testAgent(t, "cursor-agent", cursorRenewEnv()))
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("err = %v, want %v", err, tc.wantErr)
+				}
+			} else if tc.name == "rate limited" {
+				if err == nil {
+					t.Fatal("want a rate-limit error")
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if runs.Load() != 0 {
+				t.Fatalf("renewal ran %d times", runs.Load())
+			}
+			if usageCalls.Load() != tc.wantCalls {
+				t.Fatalf("usage calls = %d, want %d", usageCalls.Load(), tc.wantCalls)
+			}
+		})
+	}
+}
+
+func TestCursorSecondExpiredAnswerIsReturned(t *testing.T) {
+	files := cursorRenewFiles()
+	srv, usageCalls := cursorUsageServer(t, func(token string) (int, string) {
+		return http.StatusUnauthorized, `{}`
+	}, `{"planInfo":{"planName":"Pro"}}`)
+	var runs atomic.Int32
+	run := func(_ context.Context, _ []string, _ string, _ string, _ ...string) ([]byte, []byte, error) {
+		runs.Add(1)
+		files["/cfg/cursor/auth.json"] = `{"accessToken":"new-token"}`
+		return nil, nil, nil
+	}
+	src := New(srv.Client(), files, Options{CursorURL: srv.URL, Run: run})
+	_, err := src.ReadAgent(context.Background(), testAgent(t, "cursor-agent", cursorRenewEnv()))
+	if !errors.Is(err, dservice.ErrPlanUsageExpired) {
+		t.Fatalf("err = %v, want expired", err)
+	}
+	if runs.Load() != 1 || usageCalls.Load() != 2 {
+		t.Fatalf("runs = %d usage calls = %d, want 1 and 2", runs.Load(), usageCalls.Load())
+	}
+}
+
+// An npx-style launcher resolves to the cursor brand for the read, but the
+// renewal run needs the cursor-agent command itself.
+func TestCursorLauncherDoesNotRenew(t *testing.T) {
+	files := cursorRenewFiles()
+	srv, usageCalls := cursorUsageServer(t, func(string) (int, string) {
+		return http.StatusUnauthorized, `{}`
+	}, `{"planInfo":{"planName":"Pro"}}`)
+	var runs atomic.Int32
+	run := func(_ context.Context, _ []string, _ string, _ string, _ ...string) ([]byte, []byte, error) {
+		runs.Add(1)
+		return nil, nil, nil
+	}
+	src := New(srv.Client(), files, Options{CursorURL: srv.URL, Run: run})
+	a, err := aggregate.NewAgent("agent", "Agent", "npx", []string{"cursor-agent"}, enum.ApprovalPolicyAsk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetEnv(cursorRenewEnv()); err != nil {
+		t.Fatal(err)
+	}
+	_, err = src.ReadAgent(context.Background(), &a)
+	if !errors.Is(err, dservice.ErrPlanUsageExpired) {
+		t.Fatalf("err = %v, want expired", err)
+	}
+	if runs.Load() != 0 || usageCalls.Load() != 1 {
+		t.Fatalf("runs = %d usage calls = %d, want 0 and 1", runs.Load(), usageCalls.Load())
+	}
+}
+
+// devinEnv isolates the read from the host's variables: envValue prefers
+// the agent env map even when a value is empty.
+func devinEnv(extra map[string]string) map[string]string {
+	env := map[string]string{"WINDSURF_API_KEY": "", "XDG_DATA_HOME": "", "HOME": "", "APPDATA": ""}
+	for k, v := range extra {
+		env[k] = v
+	}
+	return env
+}
+
+func devinTLSServer(t *testing.T, handler http.HandlerFunc) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewTLSServer(handler)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func devinCred(serverURL, key string) string {
+	return fmt.Sprintf("windsurf_api_key = %q\napi_server_url = %q\n", key, serverURL)
+}
+
+func TestDevinMapsThePlanStatusAnswer(t *testing.T) {
+	var sawPath, sawMethod, sawToken, sawConnect string
+	var sawBody []byte
+	srv := devinTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawPath, sawMethod = r.URL.Path, r.Method
+		sawToken, sawConnect = r.Header.Get("x-auth-token"), r.Header.Get("Connect-Protocol-Version")
+		sawBody, _ = io.ReadAll(r.Body)
+		fmt.Fprint(w, `{"planStatus":{"dailyQuotaRemainingPercent":100,"weeklyQuotaRemainingPercent":98,"dailyQuotaResetAtUnix":"1798012800","weeklyQuotaResetAtUnix":"1798358400","planInfo":{"planName":"Pro","billingStrategy":"BILLING_STRATEGY_QUOTA"}}}`)
+	}))
+	files := fakeFiles{"/xdg/devin/credentials.toml": devinCred(srv.URL, "devin-token")}
+	src := New(srv.Client(), files, Options{DevinURL: "https://unused.invalid"})
+	usage, err := src.ReadAgent(context.Background(), testAgent(t, "devin", devinEnv(map[string]string{"XDG_DATA_HOME": "/xdg"})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sawPath != "/exa.seat_management_pb.SeatManagementService/GetPlanStatus" || sawMethod != http.MethodPost {
+		t.Fatalf("request = %s %s", sawMethod, sawPath)
+	}
+	if sawToken != "devin-token" || sawConnect != "1" || string(sawBody) != "{}" {
+		t.Fatalf("headers/body = token %q connect %q body %q", sawToken, sawConnect, sawBody)
+	}
+	if usage.Provider != "devin" || usage.Plan != "Pro" || usage.Primary == nil || usage.Secondary == nil {
+		t.Fatalf("usage = %+v", usage)
+	}
+	if usage.Primary.UsedPercent != 0 || usage.Primary.Window != 24*time.Hour || !usage.Primary.ResetsAt.Equal(time.Unix(1798012800, 0)) {
+		t.Fatalf("primary = %+v", usage.Primary)
+	}
+	if usage.Secondary.UsedPercent != 2 || usage.Secondary.Window != 7*24*time.Hour || !usage.Secondary.ResetsAt.Equal(time.Unix(1798358400, 0)) {
+		t.Fatalf("secondary = %+v", usage.Secondary)
+	}
+}
+
+func TestDevinWindowRules(t *testing.T) {
+	cases := []struct {
+		name    string
+		body    string
+		wantErr bool
+		check   func(t *testing.T, u valueobject.PlanUsage)
+	}{
+		{
+			"omitted percent with a reset is fully used",
+			`{"planStatus":{"dailyQuotaResetAtUnix":"1798012800","weeklyQuotaRemainingPercent":98,"weeklyQuotaResetAtUnix":"1798358400","planInfo":{"planName":"Pro"}}}`,
+			false,
+			func(t *testing.T, u valueobject.PlanUsage) {
+				if u.Primary == nil || u.Primary.UsedPercent != 100 || u.Primary.Window != 24*time.Hour || !u.Primary.ResetsAt.Equal(time.Unix(1798012800, 0)) {
+					t.Fatalf("primary = %+v", u.Primary)
+				}
+				if u.Secondary == nil || u.Secondary.UsedPercent != 2 {
+					t.Fatalf("secondary = %+v", u.Secondary)
+				}
+			},
+		},
+		{
+			"percent without a reset still windows",
+			`{"planStatus":{"dailyQuotaRemainingPercent":40,"planInfo":{"planName":"Pro"}}}`,
+			false,
+			func(t *testing.T, u valueobject.PlanUsage) {
+				if u.Primary == nil || u.Primary.UsedPercent != 60 || !u.Primary.ResetsAt.IsZero() {
+					t.Fatalf("primary = %+v", u.Primary)
+				}
+				if u.Secondary != nil {
+					t.Fatalf("secondary = %+v", u.Secondary)
+				}
+			},
+		},
+		{
+			"hidden daily leaves only the weekly window",
+			`{"planStatus":{"dailyQuotaRemainingPercent":100,"dailyQuotaResetAtUnix":"1798012800","weeklyQuotaRemainingPercent":98,"weeklyQuotaResetAtUnix":"1798358400","planInfo":{"planName":"Pro","hideDailyQuota":true}}}`,
+			false,
+			func(t *testing.T, u valueobject.PlanUsage) {
+				if u.Primary != nil {
+					t.Fatalf("primary = %+v", u.Primary)
+				}
+				if u.Secondary == nil || u.Secondary.UsedPercent != 2 {
+					t.Fatalf("secondary = %+v", u.Secondary)
+				}
+			},
+		},
+		{
+			"absent percent and reset means no window",
+			`{"planStatus":{"weeklyQuotaRemainingPercent":98,"weeklyQuotaResetAtUnix":"1798358400","planInfo":{"planName":"Pro"}}}`,
+			false,
+			func(t *testing.T, u valueobject.PlanUsage) {
+				if u.Primary != nil {
+					t.Fatalf("primary = %+v", u.Primary)
+				}
+				if u.Secondary == nil || u.Secondary.UsedPercent != 2 {
+					t.Fatalf("secondary = %+v", u.Secondary)
+				}
+			},
+		},
+		{
+			"no windows is unsupported",
+			`{"planStatus":{"planInfo":{"planName":"Pro"}}}`,
+			true,
+			func(t *testing.T, u valueobject.PlanUsage) {
+				if u.Provider != "devin" {
+					t.Fatalf("provider = %q", u.Provider)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := devinTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprint(w, tc.body)
+			}))
+			files := fakeFiles{"/xdg/devin/credentials.toml": devinCred(srv.URL, "devin-token")}
+			src := New(srv.Client(), files, Options{})
+			usage, err := src.ReadAgent(context.Background(), testAgent(t, "devin", devinEnv(map[string]string{"XDG_DATA_HOME": "/xdg"})))
+			if tc.wantErr {
+				if !errors.Is(err, dservice.ErrPlanUsageUnsupported) {
+					t.Fatalf("err = %v, want unsupported", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.check(t, usage)
+		})
+	}
+}
+
+func TestDevinCredentialFailures(t *testing.T) {
+	t.Run("missing file is signed out", func(t *testing.T) {
+		src := New(http.DefaultClient, fakeFiles{}, Options{})
+		_, err := src.ReadAgent(context.Background(), testAgent(t, "devin", devinEnv(map[string]string{"XDG_DATA_HOME": "/xdg"})))
+		if !errors.Is(err, dservice.ErrPlanUsageSignedOut) {
+			t.Fatalf("err = %v, want signed out", err)
+		}
+	})
+	t.Run("empty key is signed out", func(t *testing.T) {
+		files := fakeFiles{"/xdg/devin/credentials.toml": "windsurf_api_key = \"\"\napi_server_url = \"https://x\"\n"}
+		src := New(http.DefaultClient, files, Options{})
+		_, err := src.ReadAgent(context.Background(), testAgent(t, "devin", devinEnv(map[string]string{"XDG_DATA_HOME": "/xdg"})))
+		if !errors.Is(err, dservice.ErrPlanUsageSignedOut) {
+			t.Fatalf("err = %v, want signed out", err)
+		}
+	})
+	t.Run("broken toml does not leak the file", func(t *testing.T) {
+		marker := "SUPER-SECRET-MARKER"
+		files := fakeFiles{"/xdg/devin/credentials.toml": "windsurf_api_key = \"" + marker + "\"\nbroken === [\n"}
+		src := New(http.DefaultClient, files, Options{})
+		_, err := src.ReadAgent(context.Background(), testAgent(t, "devin", devinEnv(map[string]string{"XDG_DATA_HOME": "/xdg"})))
+		if err == nil || errors.Is(err, dservice.ErrPlanUsageSignedOut) {
+			t.Fatalf("err = %v", err)
+		}
+		if !strings.Contains(err.Error(), "could not be read") || strings.Contains(err.Error(), marker) {
+			t.Fatalf("err = %q", err.Error())
+		}
+	})
+}
+
+func TestDevin401IsExpiredAnd429KeepsTheWait(t *testing.T) {
+	cred := func(srv *httptest.Server) fakeFiles {
+		return fakeFiles{"/xdg/devin/credentials.toml": devinCred(srv.URL, "devin-token")}
+	}
+	env := devinEnv(map[string]string{"XDG_DATA_HOME": "/xdg"})
+
+	srv401 := devinTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	_, err := New(srv401.Client(), cred(srv401), Options{}).ReadAgent(context.Background(), testAgent(t, "devin", env))
+	if !errors.Is(err, dservice.ErrPlanUsageExpired) {
+		t.Fatalf("401 err = %v, want expired", err)
+	}
+
+	for _, header := range []string{"90", "0"} {
+		srv := devinTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Retry-After", header)
+			w.WriteHeader(http.StatusTooManyRequests)
+		}))
+		_, err := New(srv.Client(), cred(srv), Options{}).ReadAgent(context.Background(), testAgent(t, "devin", env))
+		ae := apperror.As(err)
+		var delayed interface{ RetryAfter() time.Duration }
+		var retry time.Duration
+		if errors.As(err, &delayed) {
+			retry = delayed.RetryAfter()
+		}
+		want := 90 * time.Second
+		if header == "0" {
+			want = 0
+		}
+		if ae.StatusCode() != http.StatusTooManyRequests || !ae.IsUpstream() || retry != want {
+			t.Fatalf("Retry-After %q: status=%d upstream=%v retry=%v", header, ae.StatusCode(), ae.IsUpstream(), retry)
+		}
+		if err.Error() != "Devin is limiting usage checks; NusaShell will try again later" {
+			t.Fatalf("err = %q", err.Error())
+		}
+	}
+}
+
+func TestDevinRejectsAPlainHTTPServer(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+	}))
+	t.Cleanup(srv.Close)
+	files := fakeFiles{"/xdg/devin/credentials.toml": devinCred(srv.URL, "devin-token")}
+	src := New(srv.Client(), files, Options{})
+	_, err := src.ReadAgent(context.Background(), testAgent(t, "devin", devinEnv(map[string]string{"XDG_DATA_HOME": "/xdg"})))
+	if err == nil || !strings.Contains(err.Error(), "not https") {
+		t.Fatalf("err = %v", err)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("server saw %d requests", hits.Load())
+	}
+}
+
+func TestDevinTokenNeverFollowsARedirect(t *testing.T) {
+	var hits atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+	}))
+	t.Cleanup(target.Close)
+	srv := devinTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", target.URL+r.URL.Path)
+		w.WriteHeader(http.StatusFound)
+	}))
+	files := fakeFiles{"/xdg/devin/credentials.toml": devinCred(srv.URL, "devin-token")}
+	src := New(srv.Client(), files, Options{})
+	_, err := src.ReadAgent(context.Background(), testAgent(t, "devin", devinEnv(map[string]string{"XDG_DATA_HOME": "/xdg"})))
+	if err == nil || !strings.Contains(err.Error(), "302") {
+		t.Fatalf("err = %v", err)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("redirect target saw %d requests", hits.Load())
+	}
+}
+
+func TestDevinEnvKeyWinsOverTheFile(t *testing.T) {
+	var sawToken string
+	srv := devinTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawToken = r.Header.Get("x-auth-token")
+		fmt.Fprint(w, `{"planStatus":{"dailyQuotaRemainingPercent":100,"dailyQuotaResetAtUnix":"1798012800","planInfo":{"planName":"Pro"}}}`)
+	}))
+	files := fakeFiles{"/xdg/devin/credentials.toml": devinCred("https://decoy.invalid", "file-token")}
+	src := New(srv.Client(), files, Options{DevinURL: srv.URL})
+	env := devinEnv(map[string]string{"WINDSURF_API_KEY": "env-token", "XDG_DATA_HOME": "/xdg"})
+	if _, err := src.ReadAgent(context.Background(), testAgent(t, "devin", env)); err != nil {
+		t.Fatal(err)
+	}
+	if sawToken != "env-token" {
+		t.Fatalf("x-auth-token = %q, want env-token", sawToken)
+	}
+}
+
+func TestDevinCredentialPaths(t *testing.T) {
+	answer := `{"planStatus":{"dailyQuotaRemainingPercent":100,"dailyQuotaResetAtUnix":"1798012800","planInfo":{"planName":"Pro"}}}`
+	for _, tc := range []struct {
+		name string
+		path string
+		env  map[string]string
+	}{
+		{"xdg data home", "/xdg/devin/credentials.toml", map[string]string{"XDG_DATA_HOME": "/xdg"}},
+		{"home fallback", "/home/u/.local/share/devin/credentials.toml", map[string]string{"HOME": "/home/u"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := devinTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprint(w, answer)
+			}))
+			files := fakeFiles{tc.path: devinCred(srv.URL, "devin-token")}
+			src := New(srv.Client(), files, Options{})
+			usage, err := src.ReadAgent(context.Background(), testAgent(t, "devin", devinEnv(tc.env)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if usage.Provider != "devin" || usage.Primary == nil {
+				t.Fatalf("usage = %+v", usage)
+			}
+		})
 	}
 }
 
@@ -927,8 +1362,8 @@ func TestAntigravityDeadlineKillsTheProcessTree(t *testing.T) {
 
 func TestUnsupportedRecognizedSubjectsCarryTheirBrand(t *testing.T) {
 	s := New(nil, fakeFiles{}, Options{})
-	usage, err := s.ReadAgent(context.Background(), testAgent(t, "devin", nil))
-	if !errors.Is(err, dservice.ErrPlanUsageUnsupported) || usage.Provider != "devin" {
+	usage, err := s.ReadAgent(context.Background(), testAgent(t, "gemini", nil))
+	if !errors.Is(err, dservice.ErrPlanUsageUnsupported) || usage.Provider != "gemini" {
 		t.Fatalf("agent unsupported usage=%+v err=%v", usage, err)
 	}
 	prov, err := aggregate.NewProvider("openai", "OpenAI", "https://api.openai.com/v1", enum.StyleCompletion)
@@ -1160,5 +1595,73 @@ func TestReadBalanceUnmatchedEndpointIsUnsupported(t *testing.T) {
 	}
 	if _, err := src.ReadBalance(context.Background(), "https://openrouter.ai.evil.example/v1", "key"); !errors.Is(err, dservice.ErrPlanUsageUnsupported) {
 		t.Fatalf("lookalike err = %v, want unsupported", err)
+	}
+}
+
+// RunCommandOutput hands every chunk to onOutput as the command writes
+// it — while the command still runs, and past the capture limit the
+// returned buffers keep.
+func TestRunCommandOutputStreamsPastTheCaptureLimit(t *testing.T) {
+	var mu sync.Mutex
+	var chunks [][]byte
+	var firstAt time.Duration
+	start := time.Now()
+	done := make(chan error, 1)
+	var stdout, stderr []byte
+	go func() {
+		var err error
+		stdout, stderr, err = RunCommandOutput(context.Background(), nil, "", func(b []byte) {
+			mu.Lock()
+			defer mu.Unlock()
+			if firstAt == 0 {
+				firstAt = time.Since(start)
+			}
+			chunks = append(chunks, append([]byte(nil), b...))
+		}, "sh", "-c",
+			"echo start; head -c 600000 /dev/zero | tr '\\0' 'x'; echo; sleep 2; echo end")
+		done <- err
+	}()
+	err := <-done
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("RunCommandOutput: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	// The first chunk arrived while the command was still running: a
+	// runner that buffered output until exit would report it at ~elapsed.
+	if firstAt == 0 || firstAt > elapsed/2 {
+		t.Fatalf("first chunk at %v of a %v run; output was not streamed", firstAt, elapsed)
+	}
+	var total int
+	for _, c := range chunks {
+		total += len(c)
+	}
+	if total <= maxRunOutput {
+		t.Fatalf("onOutput saw %d bytes, want more than the %d-byte capture limit", total, maxRunOutput)
+	}
+	if len(stdout) != maxRunOutput {
+		t.Fatalf("captured stdout = %d bytes, want the %d-byte cap", len(stdout), maxRunOutput)
+	}
+	if len(stderr) != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr)
+	}
+}
+
+// A command that exits cleanly while a leftover child still holds its
+// output pipes open returns nil once WaitDelay passes — the stray child
+// does not turn a finished command into an error.
+func TestRunCommandOutputLeftoverChild(t *testing.T) {
+	old := waitDelay
+	waitDelay = 200 * time.Millisecond
+	defer func() { waitDelay = old }()
+
+	start := time.Now()
+	_, _, err := RunCommandOutput(context.Background(), nil, "", nil, "sh", "-c", "sleep 30 & echo done")
+	if err != nil {
+		t.Fatalf("err = %v, want nil", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("took %v; the leftover child held Wait open", d)
 	}
 }

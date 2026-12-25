@@ -27,7 +27,7 @@ export function SelectionBar({ room, scroller }) {
   const voice = useDictation((t) => {
     setReply((d) => (!d || /\s$/.test(d) ? d + t : d + ' ' + t));
     input.current?.focus();
-  }, room.key);
+  }, room.key, { conversationId: room.id || '' });
   const busyVoice = voice.phase !== 'idle';
   engaged.current = !!hit && (engaged.current || busyVoice);
 
@@ -191,7 +191,7 @@ export function SelectionBar({ room, scroller }) {
     if (window.Highlight && CSS.highlights) CSS.highlights.set('quote-pick', new Highlight(hit.range));
   };
   const icon = 'size-8 shrink-0 inline-flex items-center justify-center rounded-lg text-muted hover:text-fg hover:bg-hover outline-none focus-visible:ring-2 focus-visible:ring-accent/60';
-  return html`<div ref=${bar} role="dialog" aria-label="Reply to the selected text"
+  return html`<div ref=${bar} role="dialog" aria-label="Reply to the selected text" data-overlay=${''}
     onMouseDown=${(e) => { if (!e.target.closest('textarea')) e.preventDefault(); }}
     style=${pos ? { top: pos.top + 'px', left: pos.left + 'px' } : { top: '0px', left: '0px', visibility: 'hidden' }}
     class="selection-bar fixed z-40 w-[min(26rem,calc(100vw-16px))] flex flex-col gap-1 p-1.5 rounded-xl border border-line bg-raised shadow-pop">

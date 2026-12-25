@@ -25,6 +25,7 @@ const { room } = await import('../lib/chat.js');
 const { Media, Attachments } = await import('../components/media.js');
 const { StudioReferences } = await import('../components/studio-references.js');
 const { readDrag } = await import('../lib/dnd.js');
+const studioCaps = await import('../lib/studio-capabilities.js');
 
 class FakeTransfer {
   constructor() { this.store = new Map(); this.effectAllowed = 'uninitialized'; }
@@ -73,6 +74,7 @@ beforeEach(() => {
       { id: 'm1', name: 'Speech', modelType: 'speech', inputModalities: ['text'] },
     ] },
   ] };
+  studioCaps.clearStudioCaps();
   mockApi({ 'POST /api/uploads': { upload: { id: 'u_1', name: 'photo.png', size: 10, mediaType: 'image/png' } } });
 });
 
@@ -120,6 +122,36 @@ test('a transcript file with a workspace path drags, answers R, and offers the s
   assert.equal(state.pendingReferences['c_room'].length, 2, 'the menu row queued the same candidate again');
 });
 
+test('stored attachments each reserve an in-flow menu slot beside the media', async () => {
+  const r = chatRoom();
+  const files = [
+    { uri: 'file:///w/repo/a.png', name: 'a.png', mediaType: 'image/png', size: 10 },
+    { uri: 'file:///w/repo/b.png', name: 'b.png', mediaType: 'image/png', size: 10 },
+    { preview: 'blob:up', name: 'up.png', mediaType: 'image/png', size: 3 },
+  ];
+  const host = mount(html`<${Attachments} room=${r} list=${files} />`);
+  const wraps = host.querySelectorAll('[data-reference-kind="file"]');
+  assert.equal(wraps.length, 2, 'only the stored files are reference sources');
+  assert.equal(host.querySelectorAll('img').length, 3, 'every attachment keeps its preview');
+  for (const [i, name] of ['a.png', 'b.png'].entries()) {
+    const wrap = wraps[i];
+    assert.ok(wrap.classList.contains('flex'), name + ' source is not a flex line');
+    const menuBtn = labelled(wrap, 'Attachment actions: ' + name);
+    assert.ok(menuBtn, 'missing menu for ' + name);
+    const slot = menuBtn.parentElement;
+    assert.ok(slot.classList.contains('relative') && !slot.classList.contains('absolute'), name + ' menu must sit in flow');
+    assert.equal(slot.parentElement, wrap);
+    assert.equal(wrap.children.at(-1), slot, name + ' menu slot is not last in the row');
+    keyR(wrap);
+  }
+  assert.deepEqual(state.pendingReferences['c_room'].map((c) => c.name), ['a.png', 'b.png']);
+  state.pendingReferences = {};
+  assert.ok(!labelled(host, 'Attachment actions: up.png'), 'the pending upload offers no menu');
+  await openMenu(host, 'Attachment actions: a.png');
+  menuRow(host).click();
+  assert.equal(state.pendingReferences['c_room'].length, 1, 'the menu row queued the same candidate');
+});
+
 test('a transcript upload without a workspace path gets no affordance', () => {
   const r = chatRoom();
   const pending = { preview: 'blob:up', name: 'up.png', mediaType: 'image/png', size: 3 };
@@ -159,6 +191,45 @@ test('a studio room the intake refuses toasts the drop\'s reason and queues noth
   assert.equal(state.pendingReferences['c_speech'], undefined);
   assert.equal(r.files.length, 0);
   assert.equal(state.toasts.at(-1)?.message, 'A speech studio takes text only.');
+});
+
+test('a studio reference strip warns unverified, then clears on positive evidence', async () => {
+  const r = room('c_img_notice');
+  r.info = { runtime: 'studio', studio: 'image', providerId: 'p', modelId: 'img-1' };
+  const files = [{ key: 'k1', name: 'kept.png', mediaType: 'image/png', status: 'ready', uri: 'file:///w/repo/kept.png' }];
+  mockApi({
+    'GET /api/providers/p/media-capabilities': {
+      studio: { parameters: {}, references: { image: { status: 'supported', maxCount: 1 } } },
+    },
+  });
+  const host = mount(html`<${StudioReferences} room=${r} files=${files} kind="image" />`);
+  const warning = () => [...host.querySelectorAll('[role="status"]')].map((el) => el.textContent).join(' ');
+  assert.ok(warning().includes('Unverified for this model: Image reference. The provider decides whether to accept them.'),
+    'unknown reference evidence did not render the unverified warning');
+  const entry = studioCaps.ensureStudioCaps('p', 'img-1', '');
+  await entry.flight;
+  await until('the positive capability render', () => !warning().includes('Unverified for this model'));
+  assert.equal(host.querySelector('[role="alert"]'), null, 'supported evidence must not render a blocked notice');
+});
+
+test('a studio reference strip renders positive count excess as a blocked notice', async () => {
+  const r = room('c_img_over');
+  r.info = { runtime: 'studio', studio: 'image', providerId: 'p', modelId: 'img-1' };
+  const files = [
+    { key: 'k1', name: 'one.png', mediaType: 'image/png', status: 'ready' },
+    { key: 'k2', name: 'two.png', mediaType: 'image/png', status: 'ready' },
+  ];
+  mockApi({
+    'GET /api/providers/p/media-capabilities': {
+      studio: { parameters: {}, references: { image: { status: 'supported', maxCount: 1 } } },
+    },
+  });
+  const entry = studioCaps.ensureStudioCaps('p', 'img-1', '');
+  await entry.flight;
+  const host = mount(html`<${StudioReferences} room=${r} files=${files} kind="image" />`);
+  const alerts = [...host.querySelectorAll('[role="alert"]')].map((el) => el.textContent);
+  assert.ok(alerts.some((text) => text.includes('Too many for this model: Image references (2 attached; at most 1). Remove the extra references before sending.')),
+    JSON.stringify(alerts));
 });
 
 test('a studio reference tile with a path is a source; a pending upload tile is not', () => {

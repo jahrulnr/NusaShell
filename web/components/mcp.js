@@ -18,10 +18,11 @@ const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px]
 // RefMenu is the hover "more" a server row carries for its one action —
 // the same popover the Files rows use. The button hides until the wrapper
 // is hovered; the popover stays a sibling so an open menu does not vanish
-// on pointer leave. It sits just left of the row's enable toggle.
+// on pointer leave. It sits in the row's flex layout just left of the
+// enable toggle, so its space is reserved whether the button shows or not.
 function RefMenu({ name, candidate }) {
   const [open, setOpen] = useState(false);
-  return html`<span class="absolute end-10 top-1/2 -translate-y-1/2">
+  return html`<span class="relative shrink-0">
     <${IconButton} icon="more" size=${13} label=${'Server actions: ' + name}
       class="size-6 rounded-full border border-line bg-panel text-faint shadow-sm invisible group-hover/ref:visible group-focus-within/ref:visible [@media(pointer:coarse)]:visible"
       onClick=${() => setOpen(!open)} />
@@ -41,7 +42,7 @@ export function McpServers({ onChanged }) {
   useEffect(() => { load(); }, []);
   // A new server connects in the background; follow it for a bit.
   useEffect(() => {
-    if (!list.items.some((s) => s.enabled && !s.status)) return;
+    if (!list.items.some((s) => s.enabled && (!s.status || s.status.starting))) return;
     const t = setTimeout(load, 2000);
     return () => clearTimeout(t);
   }, [list]);
@@ -65,10 +66,13 @@ export function McpServers({ onChanged }) {
       ${list.status === 'loading' && html`<div class="px-4 py-3 flex items-center gap-2 text-muted text-[13px]"><${Spinner} size=${12} /> Loading servers…</div>`}
       ${list.status === 'error' && html`<div class="p-3"><${ErrorBlock} title="Could not load MCP servers" message=${list.error} onRetry=${load} /></div>`}
       ${list.items.map((s) => {
-        const st = s.status;
+        const st = s.status?.starting ? null : s.status;
         const tone = !s.enabled ? 'bg-faint' : !st ? 'bg-warn' : st.connected ? 'bg-ok' : 'bg-bad';
         const note = !s.enabled ? 'Off' : !st ? 'Connecting…' : st.connected ? `${st.tools} tool${st.tools === 1 ? '' : 's'}` : (st.error || 'Not connected');
         const target = s.transport === 'stdio' ? [s.command, ...(s.args || [])].join(' ') : s.url;
+        // Global pages offer the action only — no drag, the composer is not
+        // on screen here; referenceInMessage routes to the last thread.
+        const candidate = s.name ? { kind: 'mcp', id: s.name, name: s.name, detail: 'MCP server' } : null;
         const row = html`<div class="flex items-center gap-3 px-4 py-3">
           <span class=${cx('size-2 rounded-full shrink-0', tone)}></span>
           <button type="button" class="flex-1 min-w-0 text-left" onClick=${() => setEditing(s)}>
@@ -77,13 +81,11 @@ export function McpServers({ onChanged }) {
             <div class="text-xs text-muted truncate font-mono mt-0.5">${target}</div>
             <div class=${cx('text-xs truncate mt-0.5', s.enabled && st && !st.connected ? 'text-bad' : 'text-faint')} title=${note}>${note}</div>
           </button>
+          ${candidate && html`<${RefMenu} name=${s.name} candidate=${candidate} />`}
           <${Toggle} checked=${s.enabled} label=${'Enable ' + s.name} onChange=${(v) => toggle(s, v)} />
         </div>`;
-        // Global pages offer the action only — no drag, the composer is not
-        // on screen here; referenceInMessage routes to the last thread.
-        const candidate = s.name ? { kind: 'mcp', id: s.name, name: s.name, detail: 'MCP server' } : null;
         return candidate
-          ? html`<${ReferenceSource} key=${s.id} candidate=${candidate} drag=${false}>${row}<${RefMenu} name=${s.name} candidate=${candidate} /></${ReferenceSource}>`
+          ? html`<${ReferenceSource} key=${s.id} candidate=${candidate} drag=${false}>${row}</${ReferenceSource}>`
           : html`<div key=${s.id}>${row}</div>`;
       })}
     </div>
@@ -129,14 +131,13 @@ function ServerDialog({ server: s, onClose, onSaved }) {
     };
     try {
       if (isNew) await api.createMcpServer(body); else await api.updateMcpServer(s.id, { ...body, updatedAt: s.updatedAt });
-      toast(isNew ? `Added ${body.name}.` : `Saved ${body.name}.`);
       onSaved();
     } catch (e) { setErr(errorText(e)); }
     setBusy('');
   };
   const remove = async () => {
     setBusy('delete');
-    try { await api.deleteMcpServer(s.id); toast(`Removed ${s.name}.`); onSaved(); } catch (e) { setErr(errorText(e)); setBusy(''); }
+    try { await api.deleteMcpServer(s.id); onSaved(); } catch (e) { setErr(errorText(e)); setBusy(''); }
   };
   return html`<${Dialog} open=${open} onClose=${onClose} title=${isNew ? 'Add MCP server' : 'Edit ' + (s?.name || '')}
     footer=${html`${!isNew && html`<${Button} kind="danger" class="mr-auto" busy=${busy === 'delete'} disabled=${!!busy}
@@ -234,12 +235,12 @@ export function BrowserLogins() {
   };
   useEffect(() => { load(); }, []);
   const remove = async (l) => {
-    try { await api.deleteBrowserLogin(l.id); toast(`Removed the login for ${l.username || l.origin}.`); load(); }
+    try { await api.deleteBrowserLogin(l.id); load(); }
     catch (e) { toast(errorText(e), 'error'); }
   };
   return html`<section class="mb-8">
     <div class="mb-4"><h2 class="text-[17px] font-semibold">Browser logins</h2>
-      <p class="text-muted text-[13px] mt-0.5">Saved when you agree in a thread’s browser. They fill the page again; agents fill them with browser_vault_fill and never see the password.</p></div>
+      <p class="text-muted text-[13px] mt-0.5">Saved when you agree in a thread’s browser. They fill the page again; agents fill them — and answer HTTP sign-in prompts — with browser_vault_fill and never see the password.</p></div>
     <div class="rounded-xl border border-line bg-panel divide-y divide-line">
       ${list.status === 'loading' && html`<div class="px-4 py-3 flex items-center gap-2 text-muted text-[13px]"><${Spinner} size=${12} /> Loading logins…</div>`}
       ${list.status === 'error' && html`<div class="p-3"><${ErrorBlock} title="Could not load logins" message=${list.error} onRetry=${load} /></div>`}

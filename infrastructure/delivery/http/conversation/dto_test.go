@@ -354,3 +354,84 @@ func TestFeedbackWireShape(t *testing.T) {
 		t.Fatalf("user wire carries feedback: %s", raw)
 	}
 }
+
+// The reply footer's two facts ride the wire on assistant messages only:
+// who answered and what the completed turn measured. A user line carries
+// neither key, and an assistant line without them omits both.
+func TestReplyMetaWireShape(t *testing.T) {
+	author := valueobject.Author{AgentID: "agent-1", ProviderID: "prov-1", ModelID: "model-1"}
+	assistant, err := entity.NewMessage(enum.RoleAssistant, "the answer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assistant.SetAuthor(author)
+	assistant.SetTurnStats(valueobject.NewTurnStats(42*time.Second, 3360))
+	user, err := entity.NewMessage(enum.RoleUser, "the question")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bare, err := entity.NewMessage(enum.RoleAssistant, "no meta")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	raw, err := json.Marshal(toMessage(assistant, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"author":{"agentId":"agent-1","providerId":"prov-1","modelId":"model-1"}`) ||
+		!strings.Contains(string(raw), `"turnStats":{"durationMs":42000,"answerTokens":840}`) {
+		t.Fatalf("assistant wire = %s", raw)
+	}
+
+	raw, err = json.Marshal(toMessage(user, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"author"`) || strings.Contains(string(raw), `"turnStats"`) {
+		t.Fatalf("user wire carries reply meta: %s", raw)
+	}
+
+	raw, err = json.Marshal(toMessage(bare, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"author"`) || strings.Contains(string(raw), `"turnStats"`) {
+		t.Fatalf("bare assistant wire carries reply meta: %s", raw)
+	}
+}
+
+// A builder room's projection carries its build marker; an ordinary room
+// omits the key entirely.
+func TestConversationProjectionCarriesBuild(t *testing.T) {
+	builder := toConversation(drepo.ConversationInfo{
+		ID: "c_build",
+		Build: valueobject.SkillBuild{
+			Source:  valueobject.SkillBuildOwner,
+			Project: "p_ref",
+		},
+	})
+	raw, err := json.Marshal(builder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	build, ok := doc["build"].(map[string]any)
+	if !ok {
+		t.Fatalf("builder projection lacks build: %s", raw)
+	}
+	if build["source"] != "owner" || build["project"] != "p_ref" {
+		t.Fatalf("build = %v", build)
+	}
+
+	raw, err = json.Marshal(toConversation(drepo.ConversationInfo{ID: "c_plain"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"build"`) {
+		t.Fatalf("an ordinary room's projection carries build: %s", raw)
+	}
+}

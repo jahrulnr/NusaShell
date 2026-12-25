@@ -95,7 +95,7 @@ func ApplyPendingSelection(ctx context.Context, d Deps, conv *aggregate.Conversa
 	notice := func(text string) {
 		slog.Warn("pending selection dropped", "conversation", conv.ID(), "why", text)
 		if onEvent != nil {
-			onEvent(event.NewNoticeEvent(enum.NoticeInfo, "Pick not applied", text))
+			onEvent(event.NewNoticeEvent(enum.NoticeWarning, "Pick not applied", text))
 		}
 	}
 	if sel.Binding != nil && !sel.Binding.IsZero() {

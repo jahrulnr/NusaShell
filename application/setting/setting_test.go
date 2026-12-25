@@ -228,6 +228,58 @@ func TestSetManyThreadsFusionSwapsRuntimeAtomically(t *testing.T) {
 	}
 }
 
+// models.worker.{provider,model,effort} are schema leaves like the other
+// roles': Set writes them and the stored document round-trips them. The
+// role's agent and fusion leaves exist in the defaults document but fail
+// validation on write — a worker runs on a provider runtime only.
+func TestSetWorkerModelLeaves(t *testing.T) {
+	app, path := newApp(t)
+	if _, err := app.SetMany(map[string]string{
+		"models.worker.provider": `"wp"`,
+		"models.worker.model":    `"wm"`,
+		"models.worker.effort":   `"low"`,
+	}); err != nil {
+		t.Fatalf("set worker role: %v", err)
+	}
+	var cfg config.Config
+	if err := cfg.Load(repoconfig.NewLocal(), path); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Models.Worker.Provider != "wp" || cfg.Models.Worker.Model != "wm" || cfg.Models.Worker.Effort != "low" {
+		t.Fatalf("worker role = %+v", cfg.Models.Worker)
+	}
+	for _, leaf := range []string{"models.worker.agent", "models.worker.fusion"} {
+		if _, err := app.Set(leaf, `"x"`); err == nil {
+			t.Fatalf("set %s must be refused — a worker runs on a provider runtime", leaf)
+		}
+	}
+}
+
+func TestSetSkillRoleModelLeaves(t *testing.T) {
+	app, path := newApp(t)
+	// The role path ends in a section named like its leaf — the schema
+	// walker must compare segment positions, not values, or these keys
+	// read as "not a leaf".
+	if _, err := app.SetMany(map[string]string{
+		"skills.review.model.provider":  `"rp"`,
+		"skills.review.model.model":     `"rm"`,
+		"skills.builder.model.provider": `"bp"`,
+		"skills.builder.model.model":    `"bm"`,
+	}); err != nil {
+		t.Fatalf("set skill role models: %v", err)
+	}
+	var cfg config.Config
+	if err := cfg.Load(repoconfig.NewLocal(), path); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Skills.Review.Model.Provider != "rp" || cfg.Skills.Review.Model.Model != "rm" {
+		t.Fatalf("review model = %+v", cfg.Skills.Review.Model)
+	}
+	if cfg.Skills.Builder.Model.Provider != "bp" || cfg.Skills.Builder.Model.Model != "bm" {
+		t.Fatalf("builder model = %+v", cfg.Skills.Builder.Model)
+	}
+}
+
 func TestSetWithoutFileFails(t *testing.T) {
 	if _, err := New(repoconfig.NewLocal(), "").Set("log.max_files", "5"); err == nil {
 		t.Fatal("set without a config path should fail")

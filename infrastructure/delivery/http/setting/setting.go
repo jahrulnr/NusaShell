@@ -61,6 +61,7 @@ var leaves = map[string]bool{
 	"server.public_url":               true,
 	"conversation.mailbox_cap":        true,
 	"conversation.max_turn_steps":     true,
+	"conversation.slow_down":          true,
 	"conversation.compact_budget_pct": true,
 	"conversation.compact_keep_tail":  true,
 	// The prompt-cache token is the owner's, and the provider model's catalog
@@ -68,7 +69,6 @@ var leaves = map[string]bool{
 	// the provider write.
 	"conversation.prompt_cache_ttl":        true,
 	"conversation.auto_continue":           true,
-	"conversation.auto_continue_window":    true,
 	"conversation.idle_compact":            true,
 	"conversation.idle_compact_lead":       true,
 	"conversation.idle_compact_min_tokens": true,
@@ -90,26 +90,43 @@ var leaves = map[string]bool{
 	"notifications.events.contact_request": true,
 	"notifications.events.test":            true,
 	"skills.improvement":                   true,
-	"memory.enabled":                       true,
-	"memory.learn":                         true,
-	"memory.consolidation":                 true,
-	"memory.rerank":                        true,
-	"memory.maintain.at":                   true,
-	"search.backfill":                      true,
-	"models.threads.agent":                 true,
-	"models.threads.provider":              true,
-	"models.threads.model":                 true,
-	"models.threads.effort":                true,
-	"models.threads.fusion":                true,
-	"models.chat.agent":                    true,
-	"models.chat.provider":                 true,
-	"models.chat.model":                    true,
-	"models.chat.effort":                   true,
-	"models.utility.agent":                 true,
-	"models.utility.provider":              true,
-	"models.utility.model":                 true,
-	"models.embedding.provider":            true,
-	"models.embedding.model":               true,
+	// The skill review pass and builder room model picks (#368), plus the
+	// review cadence. The agent leaf is writable only so the page can clear
+	// an agent set by the CLI; no agent can serve these jobs.
+	"skills.review.cadence":         true,
+	"skills.review.model.agent":     true,
+	"skills.review.model.provider":  true,
+	"skills.review.model.model":     true,
+	"skills.builder.model.agent":    true,
+	"skills.builder.model.provider": true,
+	"skills.builder.model.model":    true,
+	"memory.enabled":                true,
+	"memory.learn":                  true,
+	"memory.consolidation":          true,
+	"memory.rerank":                 true,
+	"memory.maintain.at":            true,
+	"search.backfill":               true,
+	"models.threads.agent":          true,
+	"models.threads.provider":       true,
+	"models.threads.model":          true,
+	"models.threads.effort":         true,
+	"models.threads.fusion":         true,
+	"models.chat.agent":             true,
+	"models.chat.provider":          true,
+	"models.chat.model":             true,
+	"models.chat.effort":            true,
+	// The worker role is what an ephemeral worker spawn resolves to when it
+	// names no runtime: a provider and model with an optional effort — never
+	// an agent or a fusion, so those keys stay unwritable like the other
+	// provider-only roles' agent leaf.
+	"models.worker.provider":    true,
+	"models.worker.model":       true,
+	"models.worker.effort":      true,
+	"models.utility.agent":      true,
+	"models.utility.provider":   true,
+	"models.utility.model":      true,
+	"models.embedding.provider": true,
+	"models.embedding.model":    true,
 	// The rerank role orders memory recall; memory.rerank is the owner's switch
 	// for it. Like the other non-agent roles, it is a provider and a model.
 	"models.rerank.provider":        true,
@@ -147,9 +164,18 @@ var leaves = map[string]bool{
 	"boss.workspace":          true,
 	"boss.heartbeat":          true,
 	"boss.heartbeat_interval": true,
+	"boss.watch_exit":         true,
+	"boss.watch_turns":        true,
+	"boss.watch_disk":         true,
+	"boss.watch_crashes":      true,
 	// Each linked chat works in its own folder under this root — a path the
 	// owner chooses, like the resident assistant's.
 	"chats.workspace": true,
+	// Computer use: the master switch plus the pace and overlay the
+	// Optimus server launches with.
+	"computer.enabled": true,
+	"computer.pace":    true,
+	"computer.overlay": true,
 }
 
 // project reduces the persisted config document to the whitelisted

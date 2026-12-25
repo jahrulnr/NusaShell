@@ -26,7 +26,7 @@ var errUnsupported = errPlain("modality has no carrier on this wire")
 // repository is the record and edits would break previous_response_id
 // chains anyway. include: reasoning.encrypted_content opts into replayable
 // reasoning so stateless turns keep their chain of thought.
-func encodeRequest(conv *aggregate.Conversation, model entity.Model, stream bool, fileRoot wire.MediaRoot) (*RequestBody, error) {
+func encodeRequest(conv *aggregate.Conversation, model entity.Model, stream bool, fileRoot wire.MediaRoot, endpoint string) (*RequestBody, error) {
 	body := &RequestBody{
 		Model:   model.ID(),
 		Store:   false,
@@ -37,8 +37,10 @@ func encodeRequest(conv *aggregate.Conversation, model entity.Model, stream bool
 	if sp := conv.SystemPrompt(); sp != "" {
 		body.Instructions = sp
 	}
-	for _, m := range conv.ModelReplay() {
-		items, err := encodeMessage(m, model, fileRoot)
+	history := conv.ModelReplay()
+	keep := entity.NewestToolImages(history)
+	for _, m := range history {
+		items, err := encodeMessage(m, model, fileRoot, keep)
 		if err != nil {
 			return nil, err
 		}
@@ -74,18 +76,33 @@ func encodeRequest(conv *aggregate.Conversation, model entity.Model, stream bool
 	// frequency penalty, seed, and stop sequences don't exist on this
 	// surface; reasoning models reject sampling params outright. The
 	// provider validates what it receives.
+	summary := model.ReasoningSummary().String()
 	if e := model.Effort(); !e.IsUnset() && e != enum.EffortNone {
-		effort := e.String()
-		switch e {
-		case enum.EffortXHigh, enum.EffortMax:
-			effort = "high" // no wire equivalent — clamp to the ceiling
-		}
 		// Effort already implies a reasoning model — a non-reasoning
 		// model rejects effort the same with or without summary. Asking
 		// for the auto summary is what makes its reasoning visible;
 		// encrypted_content alone keeps the replay chain but surfaces
 		// nothing to the user.
-		body.Reasoning = &ReasoningBody{Effort: effort, Summary: "auto"}
+		if summary == "" {
+			summary = enum.ReasoningSummaryAuto.String()
+		}
+		body.Reasoning = &ReasoningBody{Effort: e.String(), Summary: summary}
+	} else if summary != "" && e != enum.EffortNone {
+		// The owner asked for a summary without picking an effort.
+		body.Reasoning = &ReasoningBody{Summary: summary}
+	}
+	if v := model.Verbosity(); v != "" {
+		if body.Extra == nil {
+			body.Extra = map[string]json.RawMessage{}
+		}
+		body.Extra["text"] = json.RawMessage(`{"verbosity":"` + v.String() + `"}`)
+	}
+	// The room's upstream pin is the processing lane on OpenAI.
+	if tier, ok := enum.ParseServiceTier(model.Upstream()); ok && enum.OpenAI.MatchesEndpoint(endpoint) {
+		if body.Extra == nil {
+			body.Extra = map[string]json.RawMessage{}
+		}
+		body.Extra["service_tier"] = json.RawMessage(`"` + tier.String() + `"`)
 	}
 	// Adapter-namespaced escape hatch: "responses.<param>" lands verbatim —
 	// text.verbosity, service_tier, tool_choice, a store:true override…
@@ -118,7 +135,7 @@ func encodeRequest(conv *aggregate.Conversation, model entity.Model, stream bool
 // through untouched, so a typed item envelope can't carry them.
 // A call's output attachments ride inside its function_call_output —
 // this surface carries content parts there.
-func encodeMessage(m entity.Message, model entity.Model, fileRoot wire.MediaRoot) ([]json.RawMessage, error) {
+func encodeMessage(m entity.Message, model entity.Model, fileRoot wire.MediaRoot, keep map[string]bool) ([]json.RawMessage, error) {
 	origin := m.ToolCalls()
 
 	var text strings.Builder
@@ -126,7 +143,7 @@ func encodeMessage(m entity.Message, model entity.Model, fileRoot wire.MediaRoot
 
 	if m.Role() == enum.RoleAssistant {
 		items := assistantItems(m, text.String(), origin)
-		return append(items, toolResultItems(origin, model, fileRoot)...), nil
+		return append(items, toolResultItems(origin, model, fileRoot, keep)...), nil
 	}
 
 	role := m.Role().String() // user/developer/system pass through as items
@@ -224,18 +241,32 @@ func assistantItems(m entity.Message, text string, origin []entity.ToolCall) []j
 
 // toolResultItems emits one function_call_output per origin call; media
 // attachments ride inside its output alongside the text — this wire
-// carries parts there, so nothing is synthesized as a user item.
-func toolResultItems(origin []entity.ToolCall, model entity.Model, fileRoot wire.MediaRoot) []json.RawMessage {
+// carries parts there, so nothing is synthesized as a user item. A
+// tool-output image outside the request's newest-ToolImagesOnWire set
+// emits no part: its note joins the output text instead.
+func toolResultItems(origin []entity.ToolCall, model entity.Model, fileRoot wire.MediaRoot, keep map[string]bool) []json.RawMessage {
 	if len(origin) == 0 {
 		return nil
 	}
 	var items []json.RawMessage
 	for _, tc := range origin {
 		content := tc.OutputWithUntrustedTagOrInterrupted()
+		var kept []valueobject.Attachment
+		var notes []string
+		for i, a := range tc.OutputAttachments() {
+			if a.Modality() == enum.ModalityImage && !keep[entity.ToolImageKey(tc.ID(), i)] {
+				notes = append(notes, wire.OlderToolImage(a))
+				continue
+			}
+			kept = append(kept, a)
+		}
+		if len(notes) > 0 {
+			content += "\n" + strings.Join(notes, "\n")
+		}
 		var out any = content
-		if atts := tc.OutputAttachments(); len(atts) > 0 {
+		if len(kept) > 0 {
 			parts := []any{PartBody{Type: "input_text", Text: content}}
-			for _, a := range atts {
+			for _, a := range kept {
 				parts = append(parts, attachmentParts(a, model, fileRoot)...)
 			}
 			out = parts

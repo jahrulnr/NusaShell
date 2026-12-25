@@ -338,6 +338,19 @@ type AgentRuntime interface {
 	// an agent-launched background task inside its idle ceiling. A room's
 	// next prompt starts the process again and restores its session.
 	ReapIdle(maxIdle time.Duration)
+	// Exclusive runs fn while no agent process launched from executable — a
+	// real path or an installation key from SelfUpdate, symlinks resolved —
+	// is running; processes running from any version folder of that
+	// installation count. It waits for as long as those
+	// processes hold work: an operation in flight, an agent-started run or
+	// background task, a terminal, or anything heard from the agent in the
+	// last few seconds. It then stops them, and holds new launches of that
+	// executable until fn returns; a held launch starts afterwards. fn's error
+	// is returned as is. Calls for one executable run one at a time.
+	Exclusive(ctx context.Context, executable string, fn func(ctx context.Context) error) error
+	// Command is the path the agent's command resolves to on the PATH its
+	// process launches with. Symlinks are kept, and nothing is started.
+	Command(agent *aggregate.Agent) (string, error)
 	// Reload stops the processes of one agent so the next prompt launches
 	// it with its current configuration.
 	Reload(agentID string)
@@ -394,4 +407,29 @@ type AgentCandidate struct {
 // AgentDetector finds known agent CLIs installed on the host.
 type AgentDetector interface {
 	Detect() []AgentCandidate
+	// Version asks a known agent CLI for its version. known is false for any
+	// other command, which is not run.
+	Version(ctx context.Context, command string) (version string, known bool)
+	// SelfUpdate names the installation behind command when it is a known
+	// agent CLI in a layout its own updater is proven to update. The key
+	// stays the same across that CLI's versions. ok is false for anything
+	// else. Nothing is run.
+	SelfUpdate(command string) (installation string, ok bool)
+	// RunSelfUpdate runs the CLI's own updater on such an installation and
+	// returns once it has exited; the caller reads the version again to
+	// learn what is installed. onOutput is called whenever the updater
+	// prints, with the percentage it reported (0-100), or -1 when that
+	// output names none; calls may be concurrent. It refuses a command
+	// SelfUpdate refuses.
+	RunSelfUpdate(ctx context.Context, command string, onOutput func(percent int)) error
+}
+
+// AgentPackages reads and installs published agent packages.
+type AgentPackages interface {
+	// Latest is the newest stable version published for a package.
+	Latest(ctx context.Context, packageName string) (string, error)
+	// Install puts exactly that version of the package under prefix. It
+	// returns once the package manager has exited; the caller reads the
+	// installation again to learn what is on disk.
+	Install(ctx context.Context, prefix, packageName, version string) error
 }

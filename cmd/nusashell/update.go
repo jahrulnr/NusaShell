@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
 	"time"
 
@@ -40,15 +42,49 @@ func installCommand() string {
 	return "curl -fsSL https://raw.githubusercontent.com/jahrulnr/NusaShell/master/scripts/install.sh | bash"
 }
 
-// newUpdates wires the update check and the in-app install for this build.
-// The install replaces the installed executable and restarts the WebUI through
-// the host service manager, or replaces the running process when none owns it.
+// desktopInstallCommand is the terminal one-liner the Desktop update panel
+// offers when installing by hand does not fit the in-app path: the installer
+// script on Windows and macOS, apt on Linux.
+func desktopInstallCommand() string {
+	switch runtime.GOOS {
+	case "windows":
+		return "& ([scriptblock]::Create((irm https://raw.githubusercontent.com/jahrulnr/NusaShell/master/scripts/install.ps1))) -Desktop"
+	case "darwin":
+		return "curl -fsSL https://raw.githubusercontent.com/jahrulnr/NusaShell/master/scripts/install.sh | bash -s -- --desktop"
+	default:
+		return "sudo apt update && sudo apt upgrade"
+	}
+}
+
+// installedDesktopVersion is the NusaShell Desktop version the update check
+// compares releases against, "" when Desktop is not installed or its version
+// cannot be read.
+func installedDesktopVersion() string {
+	path := admin.InstalledDesktopPath()
+	if path == "" {
+		return ""
+	}
+	v, err := system.FileVersion(path)
+	if err != nil {
+		if !errors.Is(err, system.ErrUnsupported) {
+			slog.Warn("read NusaShell Desktop version", "path", path, "error", err)
+		}
+		return ""
+	}
+	return v
+}
+
+// newUpdates wires the update checks and the in-app installs for this build:
+// Core, which replaces the installed executable and restarts the WebUI, and
+// NusaShell Desktop, which downloads its release and puts it in place.
+// Core keeps today's behaviour; Desktop installs where its release builds —
+// Windows x64 and macOS — and reports itself disabled elsewhere.
 // beforeRestart runs the shutdown barrier on the process-mode path; lifetime
-// bounds the install job, so shutting the server down stops it.
-func newUpdates(svc system.Service, lifetime context.Context, beforeRestart func(ctx context.Context) error) (*appupdate.App, error) {
+// bounds the install jobs, so shutting the server down stops them.
+func newUpdates(svc system.Service, lifetime context.Context, beforeRestart func(ctx context.Context) error) (core, desktop *appupdate.App, err error) {
 	bin, err := admin.InstalledBinPath()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// Only the installed binary may replace itself. An instance running from
 	// a checkout, a temp dir, or a test harness would otherwise write a
@@ -60,15 +96,17 @@ func newUpdates(svc system.Service, lifetime context.Context, beforeRestart func
 	} else if !system.SameBinary(self, bin) {
 		blocked = fmt.Sprintf("this server runs from %s, not from the installed binary %s — installing here would replace the real installation and restart its service; run %s to update, or use the installer", self, bin, bin)
 	}
-	// Releases publish linux and windows binaries only. Any other platform
-	// keeps the check but cannot install, so a darwin build never fetches
-	// an asset it could not run.
-	asset := ""
+	// Releases publish linux, windows, and darwin binaries, and each
+	// platform picks its own asset. A platform with no release asset
+	// keeps the check but cannot install.
+	var asset func(string) string
 	switch runtime.GOOS {
 	case "linux":
-		asset = "nusashell-linux-" + runtime.GOARCH
+		asset = func(string) string { return "nusashell-linux-" + runtime.GOARCH }
 	case "windows":
-		asset = "nusashell-windows-" + runtime.GOARCH + ".exe"
+		asset = func(string) string { return "nusashell-windows-" + runtime.GOARCH + ".exe" }
+	case "darwin":
+		asset = func(string) string { return "nusashell-darwin-" + runtime.GOARCH }
 	}
 	var companion *appupdate.Companion
 	if runtime.GOOS == "windows" {
@@ -79,9 +117,8 @@ func newUpdates(svc system.Service, lifetime context.Context, beforeRestart func
 			}
 		}
 	}
-	source := reprelease.NewGitHub(&http.Client{}, releaseAPI, releaseRepo, "nusashell/"+version)
-	return appupdate.New(appupdate.Deps{
-		Source:         source,
+	core = appupdate.New(appupdate.Deps{
+		Source:         reprelease.NewGitHub(&http.Client{}, releaseAPI, releaseRepo, ""),
 		Binary:         repobinary.NewInstalled(bin),
 		Restarter:      restartAfterBarrier{restarter: system.NewRestarter(svc, admin.CLIName, bin, os.Args)},
 		BinaryAsset:    asset,
@@ -90,7 +127,19 @@ func newUpdates(svc system.Service, lifetime context.Context, beforeRestart func
 		BeforeRestart:  beforeRestart,
 		Companion:      companion,
 		Lifetime:       lifetime,
-	}, version, installCommand(), updateTTL), nil
+	}, func() string { return version }, installCommand(), updateTTL)
+
+	desktopAsset, desktopStaged, desktopRestarter := desktopInstall(filepath.Dir(bin))
+	desktop = appupdate.New(appupdate.Deps{
+		Source:         reprelease.NewGitHub(&http.Client{}, releaseAPI, releaseRepo, "desktop-v"),
+		Binary:         repobinary.NewInstalled(desktopStaged),
+		Restarter:      desktopRestarter,
+		BinaryAsset:    desktopAsset,
+		ChecksumsAsset: checksumsAsset,
+		InstallBlocked: blocked,
+		Lifetime:       lifetime,
+	}, installedDesktopVersion, desktopInstallCommand(), updateTTL)
+	return core, desktop, nil
 }
 
 // restartAfterBarrier owns what happens when the process-mode restart cannot

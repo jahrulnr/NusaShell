@@ -53,11 +53,10 @@ export function WebSearch() {
 
   // change writes settings and shows what the server now holds: the
   // answer is the full status, so nothing on screen is guessed.
-  const change = async (what, values, note) => {
+  const change = async (what, values) => {
     setBusy(what);
     try {
       setSt({ status: 'ready', data: await api.updateWebSearch(values) });
-      if (note) toast(note);
       return true;
     } catch (e) { toast(errorText(e), 'error'); return false; } finally { setBusy(''); }
   };
@@ -191,19 +190,17 @@ function Sources({ d, busy, change, setSt }) {
     try {
       setSt({ status: 'ready', data: await api.setWebSearchKey(id, value.trim()) });
       setKeying(''); setValue('');
-      toast('Key saved.');
     } catch (e) { toast(errorText(e), 'error'); } finally { setSaving(''); }
   };
   const clearKey = async (id) => {
     setSaving(id);
     try {
       setSt({ status: 'ready', data: await api.clearWebSearchKey(id) });
-      toast('Key removed.');
     } catch (e) { toast(errorText(e), 'error'); } finally { setSaving(''); }
   };
   const active = d.sources.filter((x) => x.active).length;
 
-  return html`<${Section} title="Sources" desc="The built-in metasearch asks every active source at once and merges what they find. Media sources serve web_search_media."
+  return html`<${Section} title="Sources" desc="The built-in metasearch combines results from active sources. Some sources run only when requested."
     aside=${html`<span class="text-xs text-faint shrink-0">${active} of ${d.sources.length} active</span>`}>
     <ul class=${cx(card, 'divide-y divide-line')}>
       ${d.sources.map((x) => {
@@ -289,12 +286,12 @@ function Limits({ d, busy, change }) {
     }
     // A cleared timeout is the zero duration, which the config spells "0s".
     if (values.timeout === '') values.timeout = '0s';
-    change('limits', values, 'Limits saved.');
+    change('limits', values);
   };
   const reset = () => {
     const values = {};
     for (const f of fields) if (valueOf(f) !== '') values[f.key] = f.key === 'timeout' ? '0s' : f.text ? '' : 0;
-    change('limits', values, 'Back to the defaults.');
+    change('limits', values);
   };
 
   const field = (f) => html`<label key=${f.key} class=${cx('block', f.wide && 'sm:col-span-2')}>

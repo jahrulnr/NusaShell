@@ -4,12 +4,12 @@ This tutorial takes you from a fresh machine to the NusaShell home screen. After
 
 ## What you need
 
-- Linux or Windows.
+- Linux, macOS, or Windows.
 - A provider account and API key if you plan to use a hosted model, or a local model endpoint such as Ollama. You can also start with an installed ACP agent instead.
 
 ## Install a release
 
-On Linux:
+On Linux or macOS:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/jahrulnr/NusaShell/master/scripts/install.sh | bash
@@ -21,9 +21,9 @@ On Windows, open PowerShell:
 irm https://raw.githubusercontent.com/jahrulnr/NusaShell/master/scripts/install.ps1 | iex
 ```
 
-The installer downloads the latest release, checks its SHA-256 checksum, and installs the NusaShell service for your user. It starts the service after installation.
+The installer downloads the latest release, checks its SHA-256 checksum, and installs the NusaShell service for your user. It starts the service after installation. macOS support is untested — no maintainer has run NusaShell on a Mac yet — so expect rough edges.
 
-Open <http://127.0.0.1:10994> in a browser. The first page guides you through adding a model provider or detecting an agent CLI.
+Open <http://127.0.0.1:10994> in a browser. The first page connects your first model or agent and lets it say hello.
 
 ## If you used NusaMation
 
@@ -48,10 +48,12 @@ Open <http://127.0.0.1:10994>. With no runtime configured, NusaShell opens the s
 
 ## First-run checklist
 
-1. Choose **Connect a provider** or **Add an agent**.
-2. Complete the provider or agent setup.
-3. Start a new conversation and send a short prompt.
-4. Open the thread-settings chip on the composer's control row to change the model, effort, or agent for a turn. Its **Model** tab opens first.
+1. Connect one of these: an agent found on this computer, an account (ChatGPT plan or OpenRouter), or an API key. NusaShell recognizes most keys and picks the provider for you.
+2. With a provider, pick a model. Prices are per million tokens, and **Free** shows only the free ones. An agent uses its own default model.
+3. Wait for its hello. NusaShell sends one short message, and the reply on screen comes from the model itself. If it does not answer, the page shows the provider's error and lets you change the key or the model.
+4. Keep **Also use it to name threads and draft commit messages** ticked unless you want a different model for background work. You can change it later in **Settings → Models → Utility**.
+5. Choose **Start chatting**, or open a project, connect WhatsApp or Telegram, or fill in your profile first.
+6. Open the thread-settings chip on the composer's control row to change the model, effort, or agent for a turn. Its **Model** tab opens first.
 
 ## If the WebUI asks for a password
 
@@ -63,4 +65,4 @@ When the server is reachable beyond this machine, NusaShell asks for an owner pa
 - If another application uses port `10994`, change the port in Settings → General and restart NusaShell.
 - On Linux, check service output with `journalctl --user -u nusashell.service -n 60 --no-pager`; on every platform the server's own log is in `<storage>/logs/server-YYYY-MM-DD.log` (last 7 days kept).
 
-Next: [connect an API model](connect-a-model.md) or [use an ACP agent](use-an-agent.md).
+Next: [connect an API model](connect-a-model.md), [use an ACP agent](use-an-agent.md), or [install a plugin](plugins.md) for skills, commands, and tools written for Claude Code, Codex, or Cursor.

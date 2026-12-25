@@ -339,12 +339,6 @@ func (a *App) runImport(ctx context.Context, selection domain.Selection, sourceR
 				return Report{}, err
 			}
 			loaded[surface] = loadedSurface{payload: domain.SurfacePayload{BrowserLogins: records}, issues: issues}
-		case domain.SurfaceBrowserRecordings:
-			records, issues, err := a.sources.BrowserRecordings(ctx, sourceRoot)
-			if err != nil {
-				return Report{}, err
-			}
-			loaded[surface] = loadedSurface{payload: domain.SurfacePayload{BrowserRecordings: records}, issues: issues}
 		case domain.SurfaceWhatsAppDevice:
 			records, issues, err := a.sources.WhatsAppDevice(ctx, sourceRoot)
 			if err != nil {

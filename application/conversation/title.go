@@ -8,9 +8,11 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	appagent "github.com/jahrulnr/nusashell/application/agent"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	"github.com/jahrulnr/nusashell/infrastructure/prompt"
@@ -30,6 +32,10 @@ const titleInputRunes = 2000
 
 // titleMaxRunes bounds a generated title.
 const titleMaxRunes = 80
+
+// titleMaxWords is the most words a title can have. A longer answer is the
+// model replying to the message instead of naming it.
+const titleMaxWords = 12
 
 // UtilityRole is what the utility source resolves to on each use: an
 // agent (with an optional model pick) or a provider and model. Exactly
@@ -70,6 +76,11 @@ func (app *ConversationApp) utilityRole() UtilityRole {
 	return role
 }
 
+// ErrCodeUtilityUnassigned is the stable code of the 409 a utility call
+// answers when no utility model is assigned, so a client can point to
+// Settings → Models without reading the message.
+const ErrCodeUtilityUnassigned = "utility_unassigned"
+
 // Utility asks the utility model for one plain-text answer: no tools, no
 // history, nothing kept. Without a utility model it is a 409; a busy
 // utility agent is a bounded 409 too — Git and memory inherit it through
@@ -84,9 +95,61 @@ func (app *ConversationApp) Utility(ctx context.Context, convID, system, user st
 		return app.utilityAgent(ctx, convID, role, enum.CallPurposeUtility, system, user)
 	}
 	if role.Provider == "" || role.Model == "" {
-		return "", apperror.New(409, "no utility model is assigned — Settings → Models", nil)
+		return "", apperror.NewCoded(409, ErrCodeUtilityUnassigned, "no utility model is assigned — Settings → Models", nil)
 	}
 	return app.depsSnapshot().Generate(ctx, convID, role.Provider, role.Model, system, user)
+}
+
+// UtilityError maps a failed utility call for a caller that answers a
+// request: the deadline is a 504 and a cancel a 408; every other error
+// passes through unchanged.
+func UtilityError(err error) error {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return apperror.New(504, "the utility model did not answer in time", err)
+	case errors.Is(err, context.Canceled):
+		return apperror.New(408, "the request was canceled", err)
+	}
+	return err
+}
+
+// UnwrapAnswer strips the code fence or quotation marks a model wrapped
+// around a plain-text answer.
+func UnwrapAnswer(raw string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) >= 6 && strings.HasPrefix(s, "```") && strings.HasSuffix(s, "```") {
+		inner := s[3 : len(s)-3]
+		if first, rest, found := strings.Cut(inner, "\n"); found && languageWord(first) {
+			inner = rest
+		}
+		s = strings.TrimSpace(inner)
+	}
+	if first, size := utf8.DecodeRuneInString(s); isQuote(first) {
+		if last, lsize := utf8.DecodeLastRuneInString(s); isQuote(last) && len(s) > size+lsize {
+			// The marks are the answer's wrapper only when the same mark
+			// does not appear inside: `"a" and "b"` keeps its quotes.
+			inner := s[size : len(s)-lsize]
+			if !strings.ContainsRune(inner, first) && !strings.ContainsRune(inner, last) {
+				s = strings.TrimSpace(inner)
+			}
+		}
+	}
+	return s
+}
+
+// languageWord reports whether a fence's first line only names a language, or
+// names none.
+func languageWord(line string) bool {
+	for _, r := range strings.TrimSpace(line) {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("+-._", r) {
+			return false
+		}
+	}
+	return true
+}
+
+func isQuote(r rune) bool {
+	return strings.ContainsRune(`"'“”‘’`, r)
 }
 
 // utilityAgent runs one throwaway agent turn for a utility task and
@@ -99,11 +162,26 @@ func (app *ConversationApp) utilityAgent(ctx context.Context, convID string, rol
 		return "", apperror.New(503, "agent runtime unavailable", nil)
 	}
 	start := time.Now()
+	// The call serves the named room (its title, a commit message): bind
+	// the id so the local-models-only gate reads the room's project — an
+	// agent is refused only where the room's own project switched on.
+	if convID != "" {
+		ctx = dservice.WithConversationID(ctx, convID)
+	}
 	res, err := appagent.OneShot(ctx, deps.Agents, deps.AgentRuntime, appagent.OneShotRequest{
 		AgentID: role.Agent, Model: role.AgentModel, RestrictMode: true,
 		Workspace: app.utilityWorkspace, Instructions: system, User: user,
 	})
+	cut := err == nil && res.Finish == enum.FinishReasonLength
+	if cut {
+		// An answer cut at the output limit is a failure, not text: it
+		// keeps the provider path's 502 and never reaches the 409 mapping.
+		err = apperror.New(502, "the model's answer was cut at its output limit", nil)
+	}
 	app.recordUtilityCall(ctx, convID, role.Agent, res.Model, role.AgentModel, purpose, start, err)
+	if cut {
+		return "", err
+	}
 	if err != nil {
 		// A configured utility agent that cannot serve is a broken role,
 		// not an upstream to retry around: the caller gets a bounded 409
@@ -162,7 +240,7 @@ func (app *ConversationApp) UtilityWindow(ctx context.Context) (window, maxOutpu
 		return 0, 0, nil
 	}
 	if role.Provider == "" || role.Model == "" {
-		return 0, 0, apperror.New(409, "no utility model is assigned — Settings → Models", nil)
+		return 0, 0, apperror.NewCoded(409, ErrCodeUtilityUnassigned, "no utility model is assigned — Settings → Models", nil)
 	}
 	prov, err := app.depsSnapshot().Providers.Load(ctx, role.Provider)
 	if err != nil {
@@ -224,6 +302,9 @@ func (app *ConversationApp) AutoTitle(ctx context.Context, convID string) error 
 	if line == "" {
 		return nil
 	}
+	// The line travels quoted inside an instruction: sent bare as the user
+	// turn, a small model answers it instead of naming it.
+	input := strings.Replace(prompt.UserPrompt("title"), "{{message}}", line, 1)
 	var raw string
 	if role.Agent != "" {
 		// A title is never worth queueing behind another utility call:
@@ -232,14 +313,14 @@ func (app *ConversationApp) AutoTitle(ctx context.Context, convID string) error 
 			return nil
 		}
 		defer utilityAgentSlot.Unlock()
-		text, err := app.utilityAgent(ctx, convID, role, enum.CallPurposeTitle, prompt.SystemPrompt("title"), line)
+		text, err := app.utilityAgent(ctx, convID, role, enum.CallPurposeTitle, prompt.SystemPrompt("title"), input)
 		if err != nil {
 			return err
 		}
 		raw = text
 	} else {
 		var err error
-		raw, err = deps.Generate(valueobject.WithCallPurpose(ctx, enum.CallPurposeTitle), convID, role.Provider, role.Model, prompt.SystemPrompt("title"), line)
+		raw, err = deps.Generate(valueobject.WithCallPurpose(ctx, enum.CallPurposeTitle), convID, role.Provider, role.Model, prompt.SystemPrompt("title"), input)
 		if err != nil {
 			return err
 		}
@@ -257,7 +338,8 @@ func (app *ConversationApp) AutoTitle(ctx context.Context, convID string) error 
 
 // cleanTitle keeps the first line of a model's answer, without the
 // quotes, Markdown, or closing period models add despite being asked not
-// to, and bounds its length.
+// to, and bounds its length. A sentence-long answer is no title and comes
+// back empty, so the thread keeps its default one.
 func cleanTitle(raw string) string {
 	line, _, _ := strings.Cut(strings.TrimSpace(raw), "\n")
 	line = strings.TrimLeft(line, "#*-> ")
@@ -265,6 +347,9 @@ func cleanTitle(raw string) string {
 	line = strings.TrimFunc(line, func(r rune) bool {
 		return unicode.IsSpace(r) || strings.ContainsRune("\"'`*_“”‘’.", r)
 	})
+	if len(strings.Fields(line)) > titleMaxWords {
+		return ""
+	}
 	return clip(line, titleMaxRunes)
 }
 

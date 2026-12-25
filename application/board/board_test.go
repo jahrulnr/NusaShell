@@ -227,6 +227,18 @@ func TestThreadScopeAndProjectIsolation(t *testing.T) {
 	}
 }
 
+func TestGetEmptyTicketRefHasRequiredMessage(t *testing.T) {
+	fx := setupBoard(t)
+	_, err := fx.app.Get(context.Background(), "p_1", "", false, DetailQuery{})
+	if err == nil || err.Error() != `ticket ref is required: "#12", "12", or the ticket id` {
+		t.Fatalf("empty ticket ref error = %v", err)
+	}
+	_, err = fx.app.Get(context.Background(), "p_1", "#x", false, DetailQuery{})
+	if err == nil || err.Error() != "ticket ref must be #12, 12, or a ticket id" {
+		t.Fatalf("malformed ticket ref error = %v", err)
+	}
+}
+
 func TestWakeBatchesTwoChangesAndExcludesActingThread(t *testing.T) {
 	fx := setupBoard(t)
 	ctx := context.Background()
@@ -337,20 +349,37 @@ func TestTerminalStatusTransitionDoesNotWakeWatchers(t *testing.T) {
 	}
 	fx.waker.clear()
 
-	// A patch that closes the ticket *and* changes another field still wakes —
-	// with the other line only, so the terminal transition is never the news.
+	// A patch that closes the ticket *and* changes another field is silent as
+	// a whole: done and canceled end the work, so even the labels line is not
+	// news. Each close lands from review again, and a sentinel comment at the
+	// end proves the waker still answers.
 	labels := []string{"shipped"}
-	done := "done"
-	if _, err := fx.app.Update(ctx, "p_1", valueobject.OwnerActor(), v.Ref, UpdateInput{Status: &done, Labels: &labels}); err != nil {
+	for i, closed := range []string{"done", "canceled"} {
+		if i > 0 {
+			reopen := "review"
+			if _, err := fx.app.Update(ctx, "p_1", valueobject.OwnerActor(), v.Ref, UpdateInput{Status: &reopen}); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, "the reopen wake", 2*time.Second, func() bool { return len(fx.waker.snapshot()) >= 1 })
+			fx.waker.clear()
+		}
+		s := closed
+		start := time.Now()
+		if _, err := fx.app.Update(ctx, "p_1", valueobject.OwnerActor(), v.Ref, UpdateInput{Status: &s, Labels: &labels}); err != nil {
+			t.Fatalf("close with labels to %s: %v", closed, err)
+		}
+		waitPast(start, 2*fx.delay)
+		if calls := fx.waker.snapshot(); len(calls) != 0 {
+			t.Fatalf("a %s patch with labels woke the watcher: %+v", closed, calls)
+		}
+	}
+	if _, err := fx.app.Comment(ctx, "p_1", valueobject.OwnerActor(), v.Ref, CommentInput{Body: "sentinel"}); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "the labels wake", 2*time.Second, func() bool { return len(fx.waker.snapshot()) >= 1 })
+	waitFor(t, "the sentinel wake", 2*time.Second, func() bool { return len(fx.waker.snapshot()) >= 1 })
 	calls := fx.waker.snapshot()
-	if len(calls) != 1 {
-		t.Fatalf("wake calls = %d, want exactly 1: %+v", len(calls), calls)
-	}
-	if text := calls[0].text; !strings.Contains(text, "changed labels to shipped") || strings.Contains(text, "changed status") {
-		t.Fatalf("wake should carry the labels line and not the terminal transition:\n%s", text)
+	if len(calls) != 1 || strings.Contains(calls[0].text, "changed labels") || strings.Contains(calls[0].text, "changed status") {
+		t.Fatalf("sentinel wake = %+v, want one call with neither a labels nor a status line", calls)
 	}
 }
 
@@ -571,6 +600,330 @@ func TestArchivedTicketRefusesCommentAndApply(t *testing.T) {
 	restored, err := fx.app.Restore(ctx, "p_1", valueobject.OwnerActor(), v.Ref)
 	if err != nil || restored.Archived {
 		t.Fatalf("restore view=%+v err=%v", restored, err)
+	}
+}
+
+// commentChangeRecorder counts the ordinary board.changed hook and the
+// targeted comment-change hook a mutation may fire.
+type commentChangeRecorder struct {
+	ordinary int
+	targeted []CommentChange
+}
+
+// commentHooks wires the ordinary change broadcast, the targeted
+// comment-change hook, and the meaning index a committed mutation emits.
+func commentHooks(fx boardFixture) (*commentChangeRecorder, *fakeBoardSearch) {
+	rec := &commentChangeRecorder{}
+	fx.app.OnChange(func(projectID, ticketID string) { rec.ordinary++ })
+	fx.app.OnCommentChange(func(projectID, ticketID string, change CommentChange) {
+		rec.targeted = append(rec.targeted, change)
+	})
+	search := &fakeBoardSearch{}
+	fx.app.UseBoardSearch(search)
+	return rec, search
+}
+
+func queuedWakes(fx boardFixture) int {
+	fx.app.wakeMu.Lock()
+	defer fx.app.wakeMu.Unlock()
+	return len(fx.app.pending)
+}
+
+func TestEditCommentRewritesOwnerBodyOnly(t *testing.T) {
+	fx := setupBoard(t)
+	ctx := context.Background()
+	v := createFixtureTicket(t, fx.app, "Comment editing")
+	data := []byte("kept evidence")
+	comment, err := fx.app.Comment(ctx, "p_1", valueobject.OwnerActor(), v.Ref, CommentInput{
+		Body:  "first draft",
+		Files: []FileInput{{Name: "evidence.txt", Data: data}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := fx.app.Get(ctx, "p_1", v.Ref, false, DetailQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, search := commentHooks(fx)
+
+	edited, err := fx.app.EditComment(ctx, "p_1", valueobject.OwnerActor(), v.Ref, comment.ID, "  second draft  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The view's createdAt comes back through storage (millisecond precision),
+	// so it is compared against the detail read, not the in-memory comment.
+	if edited.ID != comment.ID || edited.Body != "second draft" || edited.Author.Kind != "owner" ||
+		!edited.CreatedAt.Equal(before.Comments[0].CreatedAt) || len(edited.Files) != 1 || edited.Files[0].ID != comment.Files[0].ID {
+		t.Fatalf("edited view = %+v", edited)
+	}
+	if rec.ordinary != 0 || len(rec.targeted) != 1 {
+		t.Fatalf("edit emitted ordinary=%d targeted=%d, want 0/1", rec.ordinary, len(rec.targeted))
+	}
+	change := rec.targeted[0]
+	if change != (CommentChange{ID: comment.ID, Deleted: false}) {
+		t.Fatalf("edit change = %+v", change)
+	}
+	if got := countReindexed(search, v.ID); got != 1 {
+		t.Fatalf("reindex calls = %d, want 1", got)
+	}
+	after, err := fx.app.Get(ctx, "p_1", v.Ref, false, DetailQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !after.Ticket.UpdatedAt.Equal(before.Ticket.UpdatedAt) {
+		t.Fatalf("edit touched ticket timestamps: %v -> %v", before.Ticket.UpdatedAt, after.Ticket.UpdatedAt)
+	}
+	if len(after.Activity) != len(before.Activity) {
+		t.Fatalf("edit added activity: before=%d after=%d", len(before.Activity), len(after.Activity))
+	}
+	if len(after.Comments) != 1 || after.Comments[0].Body != "second draft" {
+		t.Fatalf("detail comments = %+v", after.Comments)
+	}
+	if n := queuedWakes(fx); n != 0 {
+		t.Fatalf("edit queued %d wake batches", n)
+	}
+	if _, _, _, err := fx.app.File(ctx, "p_1", v.Ref, comment.Files[0].ID); err != nil {
+		t.Fatalf("edit lost the attachment: %v", err)
+	}
+}
+
+func TestEditCommentRefusals(t *testing.T) {
+	fx := setupBoard(t)
+	ctx := context.Background()
+	v := createFixtureTicket(t, fx.app, "Rules ticket")
+	other := createFixtureTicket(t, fx.app, "Other ticket")
+	ownerComment, err := fx.app.Comment(ctx, "p_1", valueobject.OwnerActor(), v.Ref, CommentInput{Body: "owner note"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	thread := valueobject.ThreadActor("c_a", "fox", "Fox room")
+	threadComment, err := fx.app.Comment(ctx, "p_1", thread, v.Ref, CommentInput{Body: "thread note"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherComment, err := fx.app.Comment(ctx, "p_1", valueobject.OwnerActor(), other.Ref, CommentInput{Body: "elsewhere"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attachmentOnly, err := fx.app.Comment(ctx, "p_1", valueobject.OwnerActor(), v.Ref, CommentInput{
+		Files: []FileInput{{Name: "only.txt", Data: []byte("x")}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, search := commentHooks(fx)
+
+	if _, err := fx.app.EditComment(ctx, "p_1", thread, v.Ref, ownerComment.ID, "thread edit"); status(err) != 403 {
+		t.Fatalf("thread actor edit status=%d err=%v", status(err), err)
+	}
+	if _, err := fx.app.EditComment(ctx, "p_1", valueobject.OwnerActor(), v.Ref, threadComment.ID, "owner over thread"); status(err) != 403 {
+		t.Fatalf("thread comment edit status=%d err=%v", status(err), err)
+	}
+	if _, err := fx.app.EditComment(ctx, "p_1", valueobject.OwnerActor(), v.Ref, "cm_missing", "ghost"); status(err) != 404 {
+		t.Fatalf("unknown comment status=%d err=%v", status(err), err)
+	}
+	if _, err := fx.app.EditComment(ctx, "p_1", valueobject.OwnerActor(), v.Ref, otherComment.ID, "wrong ticket"); status(err) != 404 {
+		t.Fatalf("wrong-ticket comment status=%d err=%v", status(err), err)
+	}
+	if _, err := fx.app.EditComment(ctx, "p_1", valueobject.OwnerActor(), v.Ref, ownerComment.ID, "   "); status(err) != 400 {
+		t.Fatalf("empty text-only edit status=%d err=%v", status(err), err)
+	}
+	if rec.ordinary != 0 || len(rec.targeted) != 0 || countReindexed(search, v.ID) != 0 || countReindexed(search, other.ID) != 0 {
+		t.Fatalf("refused edits emitted: ordinary=%d targeted=%d reindexed=%d", rec.ordinary, len(rec.targeted), countReindexed(search, v.ID)+countReindexed(search, other.ID))
+	}
+
+	// An attachment-only comment may keep an empty body — the change names
+	// the id and flags no deletion; the body itself never leaves the event.
+	edited, err := fx.app.EditComment(ctx, "p_1", valueobject.OwnerActor(), v.Ref, attachmentOnly.ID, " ")
+	if err != nil || edited.Body != "" || len(edited.Files) != 1 {
+		t.Fatalf("attachment-only empty edit = %+v err=%v", edited, err)
+	}
+	if rec.ordinary != 0 || len(rec.targeted) != 1 || rec.targeted[0] != (CommentChange{ID: attachmentOnly.ID, Deleted: false}) {
+		t.Fatalf("empty-body edit emitted ordinary=%d targeted=%+v", rec.ordinary, rec.targeted)
+	}
+
+	// Archived tickets refuse comment changes.
+	archived, err := fx.app.Archive(ctx, "p_1", valueobject.OwnerActor(), v.Ref)
+	if err != nil || !archived.Archived {
+		t.Fatalf("archive = %+v err=%v", archived, err)
+	}
+	beforeOrdinary, beforeTargeted := rec.ordinary, len(rec.targeted)
+	if _, err := fx.app.EditComment(ctx, "p_1", valueobject.OwnerActor(), v.Ref, ownerComment.ID, "too late"); status(err) != 409 {
+		t.Fatalf("archived edit status=%d err=%v", status(err), err)
+	}
+	if err := fx.app.DeleteComment(ctx, "p_1", valueobject.OwnerActor(), v.Ref, ownerComment.ID); status(err) != 409 {
+		t.Fatalf("archived delete status=%d err=%v", status(err), err)
+	}
+	if rec.ordinary != beforeOrdinary || len(rec.targeted) != beforeTargeted {
+		t.Fatalf("archived refusals emitted changes: ordinary=%d targeted=%d", rec.ordinary, len(rec.targeted))
+	}
+}
+
+func TestDeleteCommentRemovesRowFilesAndStaysSilent(t *testing.T) {
+	fx := setupBoard(t)
+	ctx := context.Background()
+	v := createFixtureTicket(t, fx.app, "Deletable comment")
+	data := []byte("doomed evidence")
+	comment, err := fx.app.Comment(ctx, "p_1", valueobject.OwnerActor(), v.Ref, CommentInput{
+		Body:  "remove me",
+		Files: []FileInput{{Name: "doomed.txt", Data: data}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fileID := comment.Files[0].ID
+	before, err := fx.app.Get(ctx, "p_1", v.Ref, false, DetailQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, search := commentHooks(fx)
+
+	if err := fx.app.DeleteComment(ctx, "p_1", valueobject.OwnerActor(), v.Ref, "cm_missing"); status(err) != 404 {
+		t.Fatalf("unknown delete status=%d err=%v", status(err), err)
+	}
+	if rec.ordinary != 0 || len(rec.targeted) != 0 || countReindexed(search, v.ID) != 0 {
+		t.Fatalf("refused delete emitted: ordinary=%d targeted=%d", rec.ordinary, len(rec.targeted))
+	}
+	if _, _, _, err := fx.app.File(ctx, "p_1", v.Ref, fileID); err != nil {
+		t.Fatalf("file vanished before delete: %v", err)
+	}
+
+	if err := fx.app.DeleteComment(ctx, "p_1", valueobject.OwnerActor(), v.Ref, comment.ID); err != nil {
+		t.Fatal(err)
+	}
+	if rec.ordinary != 0 || len(rec.targeted) != 1 {
+		t.Fatalf("delete emitted ordinary=%d targeted=%d, want 0/1", rec.ordinary, len(rec.targeted))
+	}
+	if change := rec.targeted[0]; change != (CommentChange{ID: comment.ID, Deleted: true}) {
+		t.Fatalf("delete change = %+v", change)
+	}
+	if got := countReindexed(search, v.ID); got != 1 {
+		t.Fatalf("reindex calls = %d, want 1", got)
+	}
+	if _, _, err := fx.files.Read(ctx, fileID); status(err) != 404 {
+		t.Fatalf("stored file survived comment delete status=%d err=%v", status(err), err)
+	}
+	after, err := fx.app.Get(ctx, "p_1", v.Ref, false, DetailQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after.Comments) != 0 || after.CommentsPage.Total != 0 {
+		t.Fatalf("detail still lists the comment: %+v", after.Comments)
+	}
+	if len(after.Activity) != len(before.Activity) {
+		t.Fatalf("delete added activity: before=%d after=%d", len(before.Activity), len(after.Activity))
+	}
+	if n := queuedWakes(fx); n != 0 {
+		t.Fatalf("delete queued %d wake batches", n)
+	}
+	if err := fx.app.DeleteComment(ctx, "p_1", valueobject.OwnerActor(), v.Ref, comment.ID); status(err) != 404 {
+		t.Fatalf("second delete status=%d err=%v", status(err), err)
+	}
+	if len(rec.targeted) != 1 {
+		t.Fatalf("repeat delete emitted another change: %+v", rec.targeted)
+	}
+}
+
+// GetComment is the read a commentChange client makes: any stored comment
+// answers — owner or thread authored, archived ticket or not — while a
+// missing, wrong-ticket, or wrong-project id is the shared 404.
+func TestGetCommentReadsAnyStoredComment(t *testing.T) {
+	fx := setupBoard(t)
+	ctx := context.Background()
+	v := createFixtureTicket(t, fx.app, "Readable comments")
+	other := createFixtureTicket(t, fx.app, "Other ticket")
+	ownerComment, err := fx.app.Comment(ctx, "p_1", valueobject.OwnerActor(), v.Ref, CommentInput{
+		Body:  "owner note",
+		Files: []FileInput{{Name: "ev.txt", Data: []byte("x")}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	thread := valueobject.ThreadActor("c_a", "fox", "Fox room")
+	threadComment, err := fx.app.Comment(ctx, "p_1", thread, v.Ref, CommentInput{Body: "thread note"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherComment, err := fx.app.Comment(ctx, "p_1", valueobject.OwnerActor(), other.Ref, CommentInput{Body: "elsewhere"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := fx.app.GetComment(ctx, "p_1", v.Ref, ownerComment.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ID != ownerComment.ID || got.Body != "owner note" || got.Author.Kind != "owner" ||
+		len(got.Files) != 1 || got.Files[0].Name != "ev.txt" || got.Files[0].Path != "" {
+		t.Fatalf("owner comment view = %+v", got)
+	}
+	got, err = fx.app.GetComment(ctx, "p_1", v.Ref, threadComment.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ID != threadComment.ID || got.Body != "thread note" || got.Author.Kind != "thread" || got.Author.ID != "c_a" {
+		t.Fatalf("thread comment view = %+v", got)
+	}
+
+	// Archived tickets still answer reads.
+	if _, err := fx.app.Archive(ctx, "p_1", valueobject.OwnerActor(), v.Ref); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = fx.app.GetComment(ctx, "p_1", v.Ref, ownerComment.ID); err != nil || got.ID != ownerComment.ID {
+		t.Fatalf("archived comment read = %+v err=%v", got, err)
+	}
+
+	for name, args := range map[string][3]string{
+		"unknown comment":   {"p_1", v.Ref, "cm_missing"},
+		"wrong ticket":      {"p_1", v.Ref, otherComment.ID},
+		"wrong project":     {"p_2", v.Ref, ownerComment.ID},
+		"unknown ticket":    {"p_1", "99", ownerComment.ID},
+		"deleted ticket id": {"p_1", "tk_missing", ownerComment.ID},
+	} {
+		if _, err := fx.app.GetComment(ctx, args[0], args[1], args[2]); status(err) != 404 {
+			t.Fatalf("%s status=%d err=%v", name, status(err), err)
+		}
+	}
+}
+
+// The comment-change callback runs after the board mutex unlocks, so a
+// subscriber may call back into the app without deadlocking.
+func TestCommentChangeCallbackRunsAfterUnlock(t *testing.T) {
+	fx := setupBoard(t)
+	ctx := context.Background()
+	v := createFixtureTicket(t, fx.app, "Unlock check")
+	comment, err := fx.app.Comment(ctx, "p_1", valueobject.OwnerActor(), v.Ref, CommentInput{Body: "note"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlocked := false
+	fx.app.OnCommentChange(func(projectID, ticketID string, change CommentChange) {
+		if fx.app.mu.TryLock() {
+			unlocked = true
+			fx.app.mu.Unlock()
+		}
+	})
+	if _, err := fx.app.EditComment(ctx, "p_1", valueobject.OwnerActor(), v.Ref, comment.ID, "edited"); err != nil {
+		t.Fatal(err)
+	}
+	if !unlocked {
+		t.Fatal("comment-change callback ran while the board mutex was held")
+	}
+}
+
+// Ordinary board operations keep the plain OnChange hook and never fire the
+// targeted comment-change hook.
+func TestOrdinaryBoardChangeSkipsCommentHook(t *testing.T) {
+	fx := setupBoard(t)
+	ctx := context.Background()
+	rec, _ := commentHooks(fx)
+	v := createFixtureTicket(t, fx.app, "Ordinary change")
+	if _, err := fx.app.Comment(ctx, "p_1", valueobject.OwnerActor(), v.Ref, CommentInput{Body: "added"}); err != nil {
+		t.Fatal(err)
+	}
+	if rec.ordinary == 0 || len(rec.targeted) != 0 {
+		t.Fatalf("comment add emitted ordinary=%d targeted=%d, want >0/0", rec.ordinary, len(rec.targeted))
 	}
 }
 
@@ -2123,7 +2476,9 @@ func TestBlockedByAutoUnblockAndReopen(t *testing.T) {
 		}
 	}
 
-	// Finishing the last blocker lifts it: activity line plus a wake.
+	// Finishing the last blocker lifts it: the timeline records the unblock,
+	// but closing a blocker is silent — nobody is woken.
+	start := time.Now()
 	if _, err := fx.app.Update(ctx, "p_1", owner, b.Ref, UpdateInput{Status: new("done")}); err != nil {
 		t.Fatal(err)
 	}
@@ -2143,14 +2498,10 @@ func TestBlockedByAutoUnblockAndReopen(t *testing.T) {
 	if !unblocked {
 		t.Fatal("missing autoUnblocked activity")
 	}
-	waitFor(t, "auto-unblock wake", 2*time.Second, func() bool {
-		for _, call := range fx.waker.snapshot() {
-			if call.convID == "c_a" && strings.Contains(call.text, "unblocked it") {
-				return true
-			}
-		}
-		return false
-	})
+	waitPast(start, 2*fx.delay)
+	if calls := fx.waker.snapshot(); len(calls) != 0 {
+		t.Fatalf("finishing a blocker woke the watcher: %+v", calls)
+	}
 
 	// Reopening the blocker blocks the waiter again.
 	if _, err := fx.app.Update(ctx, "p_1", owner, b.Ref, UpdateInput{Status: new("todo")}); err != nil {
@@ -2184,6 +2535,137 @@ func TestBlockedByAutoUnblockAndReopen(t *testing.T) {
 	if !d.Ticket.Blocked || !d.Ticket.BlockedManual || len(d.Ticket.BlockedBy) != 0 {
 		t.Fatalf("manual+cleared: blocked=%v manual=%v by=%d", d.Ticket.Blocked, d.Ticket.BlockedManual, len(d.Ticket.BlockedBy))
 	}
+}
+
+func TestClosingABlockerIsSilent(t *testing.T) {
+	ctx := context.Background()
+	owner := valueobject.OwnerActor()
+	statuses := []string{"backlog", "todo", "in_progress", "review", "done", "canceled"}
+
+	// setup seats a waiter blocked by one blocker in the given status, with
+	// c_a watching and the waker drained of whatever the setup earned.
+	setup := func(t *testing.T, status string) (boardFixture, TicketView, TicketView) {
+		t.Helper()
+		fx := setupBoard(t)
+		blocker := createFixtureTicket(t, fx.app, "the blocker")
+		waiter := createFixtureTicket(t, fx.app, "the waiter")
+		if _, err := fx.app.Update(ctx, "p_1", owner, waiter.Ref, UpdateInput{BlockedBy: &[]string{blocker.Ref}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := fx.app.Watch(ctx, "p_1", "c_a", waiter.Ref); err != nil {
+			t.Fatal(err)
+		}
+		if status != "backlog" {
+			if _, err := fx.app.Update(ctx, "p_1", owner, waiter.Ref, UpdateInput{Status: new(status)}); err != nil {
+				t.Fatal(err)
+			}
+			if status == "done" || status == "canceled" {
+				waitPast(time.Now(), 2*fx.delay)
+			} else {
+				waitFor(t, "the setup wake", 2*time.Second, func() bool { return len(fx.waker.snapshot()) >= 1 })
+			}
+		}
+		fx.waker.clear()
+		return fx, blocker, waiter
+	}
+
+	hasField := func(t *testing.T, fx boardFixture, waiter TicketView, field string) bool {
+		t.Helper()
+		d, err := fx.app.Get(ctx, "p_1", waiter.Ref, false, DetailQuery{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, act := range d.Activity {
+			if act.Field == field {
+				return true
+			}
+		}
+		return false
+	}
+	isBlocked := func(t *testing.T, fx boardFixture, waiter TicketView) bool {
+		t.Helper()
+		d, err := fx.app.Get(ctx, "p_1", waiter.Ref, false, DetailQuery{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d.Ticket.Blocked
+	}
+	// flip moves the blocker to `to` and checks the waiter's timeline and
+	// c_a's wake. A silence is proven by a later sentinel comment, which
+	// must wake — the waker was live for the quiet flip.
+	flip := func(t *testing.T, fx boardFixture, blocker, waiter TicketView, to, act, want string, expectWake bool) {
+		t.Helper()
+		start := time.Now()
+		if _, err := fx.app.Update(ctx, "p_1", owner, blocker.Ref, UpdateInput{Status: new(to)}); err != nil {
+			t.Fatal(err)
+		}
+		if !hasField(t, fx, waiter, act) {
+			t.Fatalf("missing %s activity after blocker → %s", act, to)
+		}
+		if expectWake {
+			waitFor(t, "the "+act+" wake", 2*time.Second, func() bool {
+				for _, call := range fx.waker.snapshot() {
+					if call.convID == "c_a" && strings.Contains(call.text, want) {
+						return true
+					}
+				}
+				return false
+			})
+			calls := fx.waker.snapshot()
+			if len(calls) != 1 || calls[0].convID != "c_a" || !strings.Contains(calls[0].text, want) {
+				t.Fatalf("wake calls = %+v, want one c_a wake containing %q", calls, want)
+			}
+			fx.waker.clear()
+			return
+		}
+		waitPast(start, 2*fx.delay)
+		if calls := fx.waker.snapshot(); len(calls) != 0 {
+			t.Fatalf("blocker → %s woke the watcher of %s: %+v", to, waiter.Ref, calls)
+		}
+		if _, err := fx.app.Comment(ctx, "p_1", owner, waiter.Ref, CommentInput{Body: "sentinel"}); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "the sentinel wake", 2*time.Second, func() bool {
+			for _, call := range fx.waker.snapshot() {
+				if call.convID == "c_a" && strings.Contains(call.text, "commented") {
+					return true
+				}
+			}
+			return false
+		})
+		fx.waker.clear()
+	}
+
+	// Closing the blocker is silent for every waiter status: the block still
+	// lifts (or returns, for a canceled blocker) and the timeline records it.
+	t.Run("closing", func(t *testing.T) {
+		for _, status := range statuses {
+			t.Run(status, func(t *testing.T) {
+				fx, blocker, waiter := setup(t, status)
+				flip(t, fx, blocker, waiter, "done", "autoUnblocked", "", false)
+				if isBlocked(t, fx, waiter) {
+					t.Fatal("waiter still blocked after blocker done")
+				}
+				flip(t, fx, blocker, waiter, "canceled", "autoBlocked", "", false)
+				if !isBlocked(t, fx, waiter) {
+					t.Fatal("waiter not re-blocked after blocker canceled")
+				}
+			})
+		}
+	})
+
+	// Reopening the blocker is news only to a waiter whose own work is not
+	// finished: done and canceled tickets hear nothing.
+	t.Run("reopen", func(t *testing.T) {
+		for _, status := range statuses {
+			wakes := status != "done" && status != "canceled"
+			t.Run(status, func(t *testing.T) {
+				fx, blocker, waiter := setup(t, status)
+				flip(t, fx, blocker, waiter, "done", "autoUnblocked", "", false)
+				flip(t, fx, blocker, waiter, "todo", "autoBlocked", "blocked it again", wakes)
+			})
+		}
+	})
 }
 
 func TestBlockedSurfacesAgree(t *testing.T) {

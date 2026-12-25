@@ -158,13 +158,14 @@ type ErrorBody struct {
 // error body itself (code/message/param sit beside type), so those fields
 // live here rather than under Error.
 type StreamEvent struct {
-	Type        string          `json:"type"`
-	OutputIndex int             `json:"output_index"`
-	Delta       string          `json:"delta"`     // text/arguments deltas
-	Item        json.RawMessage `json:"item"`      // output_item.added/done
-	Arguments   string          `json:"arguments"` // function_call_arguments.done
-	Response    *ResponseBody   `json:"response"`  // response.completed/failed/incomplete
-	Code        any             `json:"code"`      // error event
-	Message     string          `json:"message"`   // error event
-	Param       string          `json:"param"`     // error event
+	Type         string          `json:"type"`
+	OutputIndex  int             `json:"output_index"`
+	SummaryIndex int             `json:"summary_index"` // reasoning summary part
+	Delta        string          `json:"delta"`         // text/arguments deltas
+	Item         json.RawMessage `json:"item"`          // output_item.added/done
+	Arguments    string          `json:"arguments"`     // function_call_arguments.done
+	Response     *ResponseBody   `json:"response"`      // response.completed/failed/incomplete
+	Code         any             `json:"code"`          // error event
+	Message      string          `json:"message"`       // error event
+	Param        string          `json:"param"`         // error event
 }

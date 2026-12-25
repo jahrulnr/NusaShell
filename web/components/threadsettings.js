@@ -166,7 +166,7 @@ export function ThreadSettingsChip({ room, fresh = false, studio = '', onClosed 
   const project = projectId && (s.projects?.items || []).find((p) => p.id === projectId);
   const effort = effortVisible(room, s, sel, kind, opts);
   const view = contextRing(room);
-  const ctxText = view ? view.text : sel.runtime === 'agent' ? '' : 'Context not reported yet.';
+  const ctxText = view && !view.hollow ? view.text : '';
   // The folder half of the Workspace (or studio Output) tab: a project
   // room names its project and lists its folders read-only — edits live
   // in project settings.
@@ -226,7 +226,7 @@ export function ThreadSettingsChip({ room, fresh = false, studio = '', onClosed 
             ${effort && html`<div class="px-3 pt-3 pb-1 text-xs text-faint">Effort</div>
               <div class="px-3 pb-3"><${EffortField} room=${room} /></div>`}
             ${agentSection && html`<div class="px-3 pt-3 pb-1 text-xs text-faint">Agent options</div>
-              <${SessionOptionsBody} room=${room} />`}
+              <${SessionOptionsBody} room=${room} showHeading=${false} />`}
             ${ctxText && html`<div class="px-3 pt-3 pb-1 text-xs text-faint">Context</div>
               <div class="px-3 pb-3 text-[12px] text-muted">${ctxText}</div>`}
           </div>

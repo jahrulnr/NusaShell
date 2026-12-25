@@ -136,6 +136,16 @@ func TestToolCallActivity(t *testing.T) {
 			want: "Searched media surreal cat photos",
 		},
 		{
+			name: "web_search_products names the products it searched",
+			call: callWith(t, "web_search_products", `{"query":"mechanical keyboard"}`, enum.TooltypeOrigin),
+			want: "Searched products mechanical keyboard",
+		},
+		{
+			name: "web_search_places names the places it searched",
+			call: callWith(t, "web_search_places", `{"query":"coffee in bandung"}`, enum.TooltypeOrigin),
+			want: "Searched places coffee in bandung",
+		},
+		{
 			name: "web_fetch names the url it fetched",
 			call: callWith(t, "web_fetch", `{"url":"https://agentclientprotocol.com/protocol"}`, enum.TooltypeOrigin),
 			want: "Fetched https://agentclientprotocol.com/protocol",

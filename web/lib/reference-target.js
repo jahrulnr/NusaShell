@@ -1,13 +1,14 @@
 // referenceInMessage is the one path behind the "Reference in message"
 // action and the drag wrapper's R key: the candidate lands where the
-// composer takes it — the open room, the room the route last opened, or
-// the new-thread draft. The composer inserts each queued candidate where a
-// drop would put it, once, so the action and the drop write the same chip.
+// composer takes it — the open room, the home draft, the room the route
+// last opened from a global page, or the new-thread draft when none was.
+// The composer inserts each queued candidate where a drop would put it,
+// once, so the action and the drop write the same chip.
 // It never sends a message and never spends a draft.
 import { state, emit, toast, currentRoomId } from './store.js';
-import { navigate, room, freshRoom, attachWorkspaceFile, studioModel } from './chat.js';
+import { navigate, room, freshRoom, attachWorkspaceFile, studioIntakeState } from './chat.js';
 import { placeParams } from './place.js';
-import { intakeFor, studioKind, mediaKindOf } from './studio-intake.js';
+import { intakeFor } from './studio-intake.js';
 
 // closeForComposer clears what would cover the composer on a phone-width
 // layout — the side pane and the overlays are full-screen there — before
@@ -20,16 +21,6 @@ function closeForComposer() {
   if (state.sidebarOpen) state.sidebarOpen = false;
 }
 
-// intakeStateFor is the state a drop's intakeFor call carries, read off the
-// target room the same way the composer reads its own.
-function intakeStateFor(r) {
-  const model = studioKind(r) ? studioModel(r) : null;
-  return {
-    inputs: model?.inputModalities || [],
-    held: (r.files || []).filter((f) => !f.pickId && mediaKindOf(f.mediaType || f.name) === 'image').length,
-  };
-}
-
 export function referenceInMessage(candidate) {
   const c = candidate || {};
   // A thread with no label has no name to mention, so nothing is queued —
@@ -40,6 +31,14 @@ export function referenceInMessage(candidate) {
   if (here) {
     key = here;
     r = room(key);
+  } else if (state.route.view === 'home') {
+    // Home's composer is the visible draft: the fresh room — a studio
+    // mode included — or the room a first send just minted while its
+    // address is still one task away. The owner is already there, so
+    // nothing navigates; only the global pages below fall back to the
+    // last opened room.
+    r = state.mintingRoom || freshRoom();
+    key = r.key;
   } else if (state.lastRoomId) {
     key = state.lastRoomId;
     r = room(key);
@@ -52,7 +51,7 @@ export function referenceInMessage(candidate) {
   // The same verdict a drop gets: a studio room attaches the file kinds its
   // medium takes, refuses the rest, and still takes mentions. A refusal
   // toasts its reason and queues nothing.
-  const verdict = intakeFor(r, { kind: c.kind, name: c.name, path: c.id }, intakeStateFor(r));
+  const verdict = intakeFor(r, { kind: c.kind, name: c.name, path: c.id }, studioIntakeState(r));
   if (verdict.action === 'refuse') { toast(verdict.message, 'info'); return false; }
   closeForComposer();
   if (verdict.action === 'attach') {

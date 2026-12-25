@@ -14,7 +14,7 @@ installDOM();
 const { html, render } = await import('/vendor/preact/htm-preact.mjs');
 const { Contacts, effectSentence, statusOf, fallbackName, entryName, healthChips, primaryID, personBody, groupBody, resetDrafts, resetContactsSnapshot, hostExec, inertGrant } = await import('../components/contacts.js');
 const { loadAgents, loadProviders } = await import('../lib/chat.js');
-const { ACP_CONTACT_NOTICE, BROWSER_IDENTITY, GRANT_ABSENT, GRANT_EFFECT, GRANT_INERT, GRANT_MCP_RULE, GRANT_NO_PROMISE, GUARD_MATRIX_ACP, GUARD_MATRIX_PROVIDER, GUARD_OFF, GUARD_OFF_GRANTS } = await import('../lib/disclosures.js');
+const { ACP_CONTACT_NOTICE, BROWSER_IDENTITY, EXEC_GUARD_ADVICE, GRANT_ABSENT, GRANT_EFFECT, GRANT_INERT, GRANT_MCP_RULE, GRANT_NO_PROMISE, GUARD_MATRIX_ACP, GUARD_MATRIX_PROVIDER, GUARD_OFF, GUARD_OFF_GRANTS } = await import('../lib/disclosures.js');
 
 const fire = (el, type, props = {}) => { const e = new Ev(type, { bubbles: true }); Object.assign(e, props); el.dispatchEvent(e); return e; };
 const byText = (root, tag, text) => [...root.querySelectorAll(tag)].find((el) => el.textContent.trim() === text);
@@ -881,12 +881,11 @@ test('hostExec mirrors AllowsHostExec: the whole host plus owner memory, nothing
   assert.equal(hostExec({}), false, 'empty rules grant nothing');
 });
 
-test('the exec inert rule mirrors AllowsExec: the grant plus every guard checkpoint, or the whole host', () => {
-  const allOn = { input: true, tool: true, reply: true };
-  assert.equal(inertGrant('exec', { tools: ['exec'], guard: allOn }), false, 'exec under the full guard is live');
-  assert.equal(inertGrant('exec', { tools: ['exec'], guard: { input: true, tool: true, reply: false } }), true,
-    'the reply checkpoint off leaves it inert');
-  assert.equal(inertGrant('exec', ownerRules()), false, 'the whole host runs exec unguarded');
+test('the browser inert rule mirrors the server: the grant plus the network grant beside it', () => {
+  assert.equal(inertGrant('browser', { tools: ['browser', 'network_egress'] }), false,
+    'browser with the network grant is live');
+  assert.equal(inertGrant('browser', { tools: ['browser'] }), true, 'browser alone is inert');
+  assert.equal(inertGrant('browser', ownerRules()), false, 'the whole host runs the owner browser');
 });
 
 test('expanding Guest lists every grant absent, with its consequence and the empty fields', async () => {
@@ -907,24 +906,26 @@ test('expanding Guest lists every grant absent, with its consequence and the emp
   } finally { unmount(host); }
 });
 
-test('a custom policy granting exec, browser, and memory without owner scope shows them granted but inert', async () => {
+test('a custom policy granting exec, browser, and memory without owner scope shows exec granted and the rest inert', async () => {
   const dir = { people: [], groups: [], coverage: coverage() };
   const routes = pageRoutes(dir);
   const pols = policies();
-  pols.items.push({ id: 'inert', builtIn: false, rules: {
+  pols.items.push({ id: 'mixed', builtIn: false, rules: {
     tools: ['exec', 'browser', 'memory'], mcpServers: [], folders: [], projects: [],
     runtimes: ['harness'], memoryScope: 'none', turnsPerDay: 0,
   } });
   routes['GET /api/access-policies'] = pols;
   const host = await mount(routes);
   try {
-    const block = await openPolicy(host, 'inert');
+    const block = await openPolicy(host, 'mixed');
     assert.ok(block, 'the grants block rendered');
-    for (const key of ['exec', 'browser', 'memory']) {
+    assert.ok(contains(block, GRANT_EFFECT.exec), 'exec works as soon as it is held');
+    for (const key of ['browser', 'memory']) {
       assert.ok(contains(block, GRANT_INERT[key]), `${key} shows its inert sentence`);
       assert.ok(!contains(block, GRANT_EFFECT[key]), `${key} does not claim its effect`);
     }
-    assert.equal([...block.querySelectorAll('span')].filter((s) => s.textContent.trim() === 'granted, inert').length, 3);
+    assert.equal([...block.querySelectorAll('span')].filter((s) => s.textContent.trim() === 'granted, inert').length, 2,
+      'browser and memory are the two inert grants');
     assert.ok(contains(block, GRANT_ABSENT.read_workspace), 'the ungranted categories still read absent');
   } finally { unmount(host); }
 });
@@ -950,6 +951,28 @@ test('the owner policy shows every grant live, with the whole-host values', asyn
   } finally { unmount(host); }
 });
 
+test('a custom policy granting browser and network shows the browser live without the owner identity sentence', async () => {
+  const dir = { people: [], groups: [], coverage: coverage() };
+  const routes = pageRoutes(dir);
+  const pols = policies();
+  pols.items.push({ id: 'netbrowser', builtIn: false, rules: {
+    tools: ['browser', 'network_egress'], mcpServers: [], folders: [], projects: [],
+    runtimes: ['harness'], memoryScope: 'none', turnsPerDay: 0,
+  } });
+  routes['GET /api/access-policies'] = pols;
+  const host = await mount(routes);
+  try {
+    const block = await openPolicy(host, 'netbrowser');
+    assert.ok(block, 'the grants block rendered');
+    assert.equal([...block.querySelectorAll('span')].filter((s) => s.textContent.trim() === 'granted').length, 2,
+      'browser and network are the two live grants');
+    assert.ok(contains(block, GRANT_EFFECT.browser), 'the browser row claims its effect');
+    assert.ok(!contains(block, GRANT_INERT.browser), 'the browser row is not inert');
+    assert.ok(!block.textContent.includes(BROWSER_IDENTITY),
+      'a confined chat browser is not the owner identity');
+  } finally { unmount(host); }
+});
+
 test('the grants block is display only — no form controls inside it', async () => {
   const dir = { people: [], groups: [], coverage: coverage() };
   const host = await mount(pageRoutes(dir));
@@ -968,13 +991,272 @@ test('the grant sentences live only in the shared disclosures module', async () 
   const components = join(dirname(fileURLToPath(import.meta.url)), '../components');
   const sentences = [
     ...Object.values(GRANT_EFFECT), ...Object.values(GRANT_ABSENT), ...Object.values(GRANT_INERT),
-    GRANT_MCP_RULE, GRANT_NO_PROMISE, BROWSER_IDENTITY, GUARD_OFF, GUARD_OFF_GRANTS,
+    GRANT_MCP_RULE, GRANT_NO_PROMISE, BROWSER_IDENTITY, EXEC_GUARD_ADVICE, GUARD_OFF, GUARD_OFF_GRANTS,
   ];
   for (const sentence of sentences) {
     const hits = readdirSync(components).filter((f) => f.endsWith('.js'))
       .filter((f) => readFileSync(join(components, f), 'utf8').includes(sentence));
     assert.deepEqual(hits, [], `"${sentence.slice(0, 40)}…" is duplicated in ${hits.join(', ')} — it belongs to web/lib/disclosures.js`);
   }
+});
+
+// ── editable policy grants ────────────────────────────────────────────
+// A custom policy's grant list is the editor: the seven categories are
+// checkboxes over the draft's tools, the chips and sentences follow the
+// draft at once with no request, and Save sends the whole rule set.
+// Built-ins keep the read-only block.
+
+const GRANT_ROWS = {
+  read_workspace: 'Read files', write_workspace: 'Write files', exec: 'Run commands',
+  network_egress: 'Network', send_files: 'Send files', browser: 'Browser', memory: 'Memory',
+};
+const grantBox = (block, label) => {
+  const box = byText(block, 'button', label);
+  assert.ok(box, `the ${label} grant checkbox renders`);
+  return box;
+};
+const grantRow = (block, label) => grantBox(block, label).parentNode.parentNode;
+const rowChip = (row) => [...row.querySelectorAll('span')]
+  .map((s) => s.textContent.trim())
+  .find((t) => t === 'granted' || t === 'granted, inert' || t === 'not granted');
+
+test('a custom policy’s grant checkboxes toggle every category and show the state at once', async () => {
+  const dir = { people: [], groups: [], coverage: coverage() };
+  const routes = pageRoutes(dir);
+  const pols = policies();
+  pols.items.push({ id: 'grants', builtIn: false, rules: {
+    tools: ['read_workspace'], mcpServers: [], folders: [], projects: [],
+    runtimes: ['harness'], memoryScope: 'none', turnsPerDay: 0,
+    guard: { input: true, tool: true, reply: true },
+  } });
+  routes['GET /api/access-policies'] = pols;
+  const host = await mount(routes);
+  try {
+    const block = await openPolicy(host, 'grants');
+    assert.equal(block.querySelectorAll('button[role="checkbox"]').length, 7, 'the seven categories are checkboxes');
+    assert.equal(rowChip(grantRow(block, 'Read files')), 'granted', 'read starts granted');
+    assert.equal(rowChip(grantRow(block, 'Write files')), 'not granted');
+    assert.ok(grantRow(block, 'Write files').textContent.includes(GRANT_ABSENT.write_workspace));
+    const writes = () => calls.filter((c) => c.method !== 'GET').length;
+    assert.equal(writes(), 0, 'opening the editor asked for nothing');
+    for (const [key, label] of Object.entries(GRANT_ROWS)) {
+      if (key === 'read_workspace') continue;
+      fire(grantBox(block, label), 'click');
+      await sleep(10);
+      // memory is inert on every custom policy and browser is inert at this
+      // point because its network grant is off; exec is live because the
+      // fixture's guard judges all three checkpoints.
+      const inert = key === 'browser' || key === 'memory';
+      const want = inert ? 'granted, inert' : 'granted';
+      const row = grantRow(block, label);
+      assert.equal(grantBox(block, label).getAttribute('aria-checked'), 'true', `${label} ticked`);
+      assert.equal(rowChip(row), want, `${label} chip`);
+      assert.ok(row.textContent.includes(inert ? GRANT_INERT[key] : GRANT_EFFECT[key]), `${label} sentence`);
+      assert.equal(writes(), 0, `${label} toggle sent no request`);
+      fire(grantBox(block, label), 'click');
+      await sleep(10);
+      assert.equal(grantBox(block, label).getAttribute('aria-checked'), 'false', `${label} unticked`);
+      assert.equal(rowChip(grantRow(block, label)), 'not granted', `${label} back to absent`);
+      assert.ok(grantRow(block, label).textContent.includes(GRANT_ABSENT[key]));
+    }
+    // Unticking one grant leaves the others alone.
+    fire(grantBox(block, 'Network'), 'click');
+    await sleep(10);
+    fire(grantBox(block, 'Write files'), 'click');
+    await sleep(10);
+    assert.equal(rowChip(grantRow(block, 'Write files')), 'granted');
+    fire(grantBox(block, 'Write files'), 'click');
+    await sleep(10);
+    assert.equal(rowChip(grantRow(block, 'Write files')), 'not granted', 'write off again');
+    assert.equal(rowChip(grantRow(block, 'Network')), 'granted', 'network stayed granted');
+    assert.equal(rowChip(grantRow(block, 'Read files')), 'granted', 'read stayed granted');
+  } finally { unmount(host); }
+});
+
+test('in the editor the browser grant wakes with the network grant beside it and sleeps without it', async () => {
+  const dir = { people: [], groups: [], coverage: coverage() };
+  const routes = pageRoutes(dir);
+  const pols = policies();
+  pols.items.push({ id: 'browse', builtIn: false, rules: {
+    tools: [], mcpServers: [], folders: [], projects: [],
+    runtimes: ['harness'], memoryScope: 'none', turnsPerDay: 0,
+    guard: { input: true, tool: true, reply: true },
+  } });
+  routes['GET /api/access-policies'] = pols;
+  const host = await mount(routes);
+  try {
+    const block = await openPolicy(host, 'browse');
+    const writes = () => calls.filter((c) => c.method !== 'GET').length;
+    assert.equal(writes(), 0, 'opening the editor asked for nothing');
+    fire(grantBox(block, 'Browser'), 'click');
+    await sleep(10);
+    let row = grantRow(block, 'Browser');
+    assert.equal(rowChip(row), 'granted, inert', 'browser alone is inert');
+    assert.ok(row.textContent.includes(GRANT_INERT.browser));
+    assert.equal(writes(), 0, 'ticking browser sent no request');
+    fire(grantBox(block, 'Network'), 'click');
+    await sleep(10);
+    row = grantRow(block, 'Browser');
+    assert.equal(rowChip(row), 'granted', 'the network grant beside it wakes the browser');
+    assert.ok(row.textContent.includes(GRANT_EFFECT.browser));
+    assert.equal(writes(), 0, 'ticking network sent no request');
+    fire(grantBox(block, 'Network'), 'click');
+    await sleep(10);
+    row = grantRow(block, 'Browser');
+    assert.equal(rowChip(row), 'granted, inert', 'unticking network makes it inert again');
+    assert.ok(row.textContent.includes(GRANT_INERT.browser));
+    assert.equal(writes(), 0, 'unticking network sent no request');
+  } finally { unmount(host); }
+});
+
+test('the exec grant stays granted under a partial guard and carries the guard advice', async () => {
+  const dir = { people: [], groups: [], coverage: coverage() };
+  const routes = pageRoutes(dir);
+  const pols = policies();
+  pols.items.push({ id: 'execpol', builtIn: false, rules: {
+    tools: ['exec'], mcpServers: [], folders: [], projects: [],
+    runtimes: ['harness'], memoryScope: 'none', turnsPerDay: 0,
+    guard: { input: true, tool: true, reply: false },
+  } });
+  routes['GET /api/access-policies'] = pols;
+  const host = await mount(routes);
+  try {
+    await openPolicy(host, 'execpol');
+    const block = () => host.querySelector('.policy-grants');
+    let row = grantRow(block(), 'Run commands');
+    assert.equal(rowChip(row), 'granted', 'exec held under a partial guard is granted');
+    assert.ok(row.textContent.includes(GRANT_EFFECT.exec));
+    assert.ok(row.textContent.includes(EXEC_GUARD_ADVICE), 'the guard advice renders with the grant held');
+    await flipSwitch(host, 'Check replies');
+    row = grantRow(block(), 'Run commands');
+    assert.equal(rowChip(row), 'granted', 'all three checkpoints on: exec stays granted');
+    assert.ok(row.textContent.includes(GRANT_EFFECT.exec));
+    assert.ok(!row.textContent.includes(EXEC_GUARD_ADVICE), 'the advice is gone');
+    await flipSwitch(host, 'Check messages');
+    row = grantRow(block(), 'Run commands');
+    assert.equal(rowChip(row), 'granted', 'a checkpoint off again: still granted');
+    assert.ok(row.textContent.includes(EXEC_GUARD_ADVICE));
+  } finally { unmount(host); }
+});
+
+test('ticking run commands on a contact whose guard is off shows the guard advice', async () => {
+  const dir = { people: [person()], groups: [], coverage: coverage() };
+  const host = await mount(pageRoutes(dir, [record()]));
+  try {
+    await openPerson(host);
+    const box = () => byText(host, 'button', 'Run commands on this computer');
+    assert.ok(box(), 'the run-commands box renders');
+    assert.equal(box().getAttribute('aria-checked'), 'false', 'exec starts unticked');
+    assert.ok(!host.textContent.includes(EXEC_GUARD_ADVICE), 'unticked: no advice');
+    fire(box(), 'click');
+    await sleep(10);
+    assert.equal(box().getAttribute('aria-checked'), 'true', 'exec ticked');
+    assert.ok(host.textContent.includes(EXEC_GUARD_ADVICE), 'ticked under an off guard: the advice shows');
+    fire(box(), 'click');
+    await sleep(10);
+    assert.equal(box().getAttribute('aria-checked'), 'false', 'exec unticked again');
+    assert.ok(!host.textContent.includes(EXEC_GUARD_ADVICE), 'unticked: the advice is gone');
+  } finally { unmount(host); }
+});
+
+test('saving a custom policy sends the ticked tools and keeps every untouched field', async () => {
+  const dir = { people: [], groups: [], coverage: coverage() };
+  const routes = pageRoutes(dir);
+  routes['PUT /api/access-policies/full'] = (call) => [200, call.body];
+  const pols = policies();
+  pols.items.push({ id: 'full', builtIn: false, rules: {
+    tools: ['read_workspace', 'telepathy'], mcpServers: ['srv'], folders: ['@room', '/data'],
+    projects: ['p1'], runtimes: ['harness'], memoryScope: 'none', turnsPerDay: 5,
+    guard: { input: false, tool: false, reply: false, prompt: 'p', sensitiveMcp: ['srv'] },
+  } });
+  routes['GET /api/access-policies'] = pols;
+  const host = await mount(routes);
+  try {
+    const block = await openPolicy(host, 'full');
+    fire(grantBox(block, 'Read files'), 'click');  // tools: ['telepathy'] — the unknown entry stays
+    await sleep(10);
+    fire(grantBox(block, 'Network'), 'click');     // tools: ['telepathy', 'network_egress']
+    await sleep(10);
+    assert.equal(rowChip(grantRow(block, 'Network')), 'granted');
+    fire(byText(host, 'button', 'Save'), 'click');
+    await sleep(30);
+    const puts = calls.filter((c) => c.method === 'PUT' && c.url === '/api/access-policies/full');
+    assert.equal(puts.length, 1, 'one request saves the policy');
+    assert.deepEqual(puts[0].body, {
+      tools: ['telepathy', 'network_egress'],
+      mcpServers: ['srv'], folders: ['@room', '/data'], projects: ['p1'],
+      runtimes: ['harness'], memoryScope: 'none', turnsPerDay: 5,
+      guard: { input: false, tool: false, reply: false, prompt: 'p', sensitiveMcp: ['srv'] },
+    }, 'the save carries the edited tools and every untouched field');
+  } finally { unmount(host); }
+});
+
+test('cancel discards grant edits without a request', async () => {
+  const dir = { people: [], groups: [], coverage: coverage() };
+  const host = await mount(pageRoutes(dir));
+  try {
+    const block = await openPolicy(host, 'family'); // custom, no tools granted
+    fire(grantBox(block, 'Network'), 'click');
+    await sleep(10);
+    assert.equal(rowChip(grantRow(block, 'Network')), 'granted', 'the draft shows the tick at once');
+    fire(byText(host, 'button', 'Cancel'), 'click');
+    await sleep(10);
+    assert.equal(calls.filter((c) => c.method !== 'GET').length, 0, 'cancel sent nothing');
+    const again = await openPolicy(host, 'family');
+    assert.equal(rowChip(grantRow(again, 'Network')), 'not granted', 'the reopened editor shows the saved grants');
+  } finally { unmount(host); }
+});
+
+test('a new policy starts with every grant off and saves the ticked categories', async () => {
+  const dir = { people: [], groups: [], coverage: coverage() };
+  const routes = pageRoutes(dir);
+  routes['PUT /api/access-policies/fresh-team'] = (call) => [200, call.body];
+  const host = await mount(routes);
+  try {
+    const name = await openNewPolicy(host);
+    const block = host.querySelector('.policy-grants');
+    assert.ok(block, 'the new policy form shows the grants block');
+    assert.equal(block.querySelectorAll('button[role="checkbox"]').length, 7);
+    assert.equal([...block.querySelectorAll('span')].filter((s) => s.textContent.trim() === 'not granted').length, 7,
+      'a new policy grants nothing');
+    fire(grantBox(block, 'Read files'), 'click');
+    await sleep(10);
+    fire(grantBox(block, 'Send files'), 'click');
+    await sleep(10);
+    assert.equal(rowChip(grantRow(block, 'Send files')), 'granted');
+    await typePolicyName(name, 'Fresh Team');
+    fire(policySave(host), 'click');
+    await sleep(30);
+    const puts = calls.filter((c) => c.method === 'PUT' && c.url === '/api/access-policies/fresh-team');
+    assert.equal(puts.length, 1, 'one request saves the policy');
+    assert.deepEqual(puts[0].body, {
+      mcpServers: [], projects: [], runtimes: ['harness'], memoryScope: 'none', turnsPerDay: 0,
+      tools: ['read_workspace', 'send_files'], folders: [],
+      guard: { input: false, tool: false, reply: false, prompt: '', sensitiveMcp: [] },
+    }, 'the new policy saves exactly the defaults plus the ticked grants');
+  } finally { unmount(host); }
+});
+
+test('built-in policies keep the grants read-only — no checkboxes', async () => {
+  const dir = { people: [], groups: [], coverage: coverage() };
+  const host = await mount(pageRoutes(dir));
+  try {
+    fire(byText(host, 'button', 'Policies'), 'click');
+    await sleep(30);
+    const toggleRow = async (name) => {
+      const row = [...host.querySelectorAll('button')].find((b) => b.textContent.includes(name) && b.getAttribute('aria-expanded') !== null);
+      assert.ok(row, `the ${name} policy row exists`);
+      fire(row, 'click');
+      await sleep(30);
+    };
+    for (const name of ['Owner', 'Trusted', 'Guest', 'Blocked']) {
+      await toggleRow(name);
+      const block = host.querySelector('.policy-grants');
+      assert.ok(block, `${name} shows its grants`);
+      assert.equal(block.querySelectorAll('button[role="checkbox"]').length, 0, `${name} grants are read-only`);
+      await toggleRow(name);
+    }
+  } finally { unmount(host); }
 });
 
 // ── the off-guard sentence (#160) ───────────────────────────────────────
@@ -1064,6 +1346,9 @@ test('a new policy starts with every checkpoint off and saves that set', async (
   const dir = { people: [], groups: [], coverage: coverage() };
   const routes = pageRoutes(dir);
   routes['PUT /api/access-policies/family'] = (call) => [200, call.body];
+  const pols = policies();
+  pols.items = pols.items.filter((p) => p.id !== 'family'); // the name must derive an id nobody holds
+  routes['GET /api/access-policies'] = pols;
   const host = await mount(routes);
   try {
     fire(byText(host, 'button', 'Policies'), 'click');
@@ -1076,18 +1361,125 @@ test('a new policy starts with every checkpoint off and saves that set', async (
     assert.ok(checks.every((b) => b.getAttribute('aria-checked') === 'false'), 'every checkpoint starts off');
     assert.ok(host.textContent.includes(GUARD_OFF), 'the all-off draft states the off-guard cost (#160)');
     assert.ok(!hasMatrix(host), 'an all-off draft against an all-off baseline warns of nothing');
-    const pidLabel = [...host.querySelectorAll('label')].find((l) => l.textContent.includes('Policy id'));
-    const pid = pidLabel && pidLabel.querySelector('input');
-    assert.ok(pid, 'the policy id field renders');
-    pid.value = 'family';
-    fire(pid, 'input');
+    const nameLabel = [...host.querySelectorAll('label')].find((l) => l.textContent.includes('Name'));
+    const name = nameLabel && nameLabel.querySelector('input');
+    assert.ok(name, 'the policy name field renders');
+    name.value = 'family';
+    fire(name, 'input');
     await sleep(10);
+    assert.equal(host.querySelector('[id="policy-name-note"]'), null, 'a name that is already its id shows no line');
     fire(byText(host, 'button', 'Save'), 'click');
     await sleep(30);
     const puts = calls.filter((c) => c.method === 'PUT' && c.url === '/api/access-policies/family');
     assert.equal(puts.length, 1, 'one request saves the policy');
     assert.deepEqual(puts[0].body.guard, { input: false, tool: false, reply: false, prompt: '', sensitiveMcp: [] },
       'the saved guard is every checkpoint off');
+  } finally { unmount(host); }
+});
+
+// ── the new-policy name derives the id ────────────────────────────────
+// The owner types a name; the form derives the id, shows it under the
+// field, and refuses a name whose id is already held — built-ins included —
+// instead of letting the save silently replace that policy.
+
+const openNewPolicy = async (host) => {
+  fire(byText(host, 'button', 'Policies'), 'click');
+  await sleep(30);
+  fire(byText(host, 'button', 'New policy'), 'click');
+  await sleep(10);
+  const label = [...host.querySelectorAll('label')].find((l) => l.textContent.includes('Name'));
+  const input = label && label.querySelector('input');
+  assert.ok(input, 'the policy name field renders');
+  return input;
+};
+const typePolicyName = async (input, text) => { input.value = text; fire(input, 'input'); await sleep(10); };
+const policySave = (host) => byText(host, 'button', 'Save');
+
+test('a new policy name derives the id it saves under', async () => {
+  const dir = { people: [], groups: [], coverage: coverage() };
+  const routes = pageRoutes(dir);
+  routes['PUT /api/access-policies/guest-researcher'] = (call) => [200, call.body];
+  const host = await mount(routes);
+  try {
+    const name = await openNewPolicy(host);
+    await typePolicyName(name, 'Guest - Researcher');
+    const note = host.querySelector('[id="policy-name-note"]');
+    assert.ok(note, 'the derived id is shown under the field');
+    assert.ok(host.textContent.includes('Saved as guest-researcher'));
+    assert.ok(note.classList.contains('text-faint'), 'the derived id is a hint, not an error');
+    assert.equal(name.getAttribute('aria-invalid'), null, 'a usable id is not an error');
+    fire(policySave(host), 'click');
+    await sleep(30);
+    const puts = calls.filter((c) => c.method === 'PUT' && c.url === '/api/access-policies/guest-researcher');
+    assert.equal(puts.length, 1, 'one request saves the policy under the derived id');
+  } finally { unmount(host); }
+});
+
+test('a name that derives a taken custom id is refused before save', async () => {
+  const dir = { people: [], groups: [], coverage: coverage() };
+  const routes = pageRoutes(dir); // family is a custom policy in the fixture
+  const host = await mount(routes);
+  try {
+    const name = await openNewPolicy(host);
+    await typePolicyName(name, 'Family');
+    const note = host.querySelector('[id="policy-name-note"]');
+    assert.ok(note, 'the taken-id line renders');
+    assert.ok(host.textContent.includes('A policy named family already exists. Choose another name.'));
+    assert.ok(note.classList.contains('text-bad'), 'the taken id is an error');
+    assert.equal(name.getAttribute('aria-invalid'), 'true');
+    assert.equal(name.getAttribute('aria-describedby'), 'policy-name-note');
+    assert.notEqual(policySave(host).getAttribute('disabled'), null, 'Save is disabled');
+  } finally { unmount(host); }
+});
+
+test('a name that derives a built-in id is refused the same way', async () => {
+  const dir = { people: [], groups: [], coverage: coverage() };
+  const host = await mount(pageRoutes(dir));
+  try {
+    const name = await openNewPolicy(host);
+    await typePolicyName(name, 'Guest');
+    assert.ok(host.textContent.includes('A policy named guest already exists. Choose another name.'));
+    assert.equal(name.getAttribute('aria-invalid'), 'true');
+    assert.notEqual(policySave(host).getAttribute('disabled'), null, 'Save is disabled');
+  } finally { unmount(host); }
+});
+
+test('a name with no usable letter cannot save', async () => {
+  const dir = { people: [], groups: [], coverage: coverage() };
+  const host = await mount(pageRoutes(dir));
+  try {
+    const name = await openNewPolicy(host);
+    await typePolicyName(name, '123 !');
+    assert.ok(host.textContent.includes('Use at least one letter from a to z.'));
+    assert.equal(name.getAttribute('aria-invalid'), 'true');
+    assert.equal(name.getAttribute('aria-describedby'), 'policy-name-note');
+    assert.notEqual(policySave(host).getAttribute('disabled'), null, 'Save is disabled');
+  } finally { unmount(host); }
+});
+
+test('a name that starts with digits keeps the rest of the id', async () => {
+  const dir = { people: [], groups: [], coverage: coverage() };
+  const host = await mount(pageRoutes(dir));
+  try {
+    const name = await openNewPolicy(host);
+    await typePolicyName(name, '2nd Team');
+    assert.ok(host.textContent.includes('Saved as nd-team'));
+  } finally { unmount(host); }
+});
+
+test('an existing custom policy edits under its own id with no name field', async () => {
+  const dir = { people: [], groups: [], coverage: coverage() };
+  const routes = pageRoutes(dir);
+  routes['PUT /api/access-policies/family'] = (call) => [200, call.body];
+  const host = await mount(routes);
+  try {
+    const block = await openPolicy(host, 'family');
+    assert.ok(block, 'the policy editor opened');
+    assert.equal(host.querySelector('input[placeholder="e.g. Family"]'), null, 'no name field on an existing policy');
+    fire(policySave(host), 'click');
+    await sleep(30);
+    const puts = calls.filter((c) => c.method === 'PUT' && c.url === '/api/access-policies/family');
+    assert.equal(puts.length, 1, 'one request saves the policy under its own id');
   } finally { unmount(host); }
 });
 

@@ -20,7 +20,7 @@ globalThis.ResizeObserver = FakeObserver;
 
 const { html, render } = await import('/vendor/preact/htm-preact.mjs');
 const { state } = await import('../lib/store.js');
-const { room } = await import('../lib/chat.js');
+const { room, freshRoom } = await import('../lib/chat.js');
 const { referenceInMessage } = await import('../lib/reference-target.js');
 const { ReferenceSource, ReferenceMenuItem } = await import('../components/reference-source.js');
 const { Composer } = await import('../components/composer.js');
@@ -176,6 +176,49 @@ test('off a chat room the reference targets the last room, then the new-thread d
   assert.equal(referenceInMessage(c2), true);
   assert.deepEqual(state.pendingReferences['new'], [c2]);
   assert.equal(location.hash, '#/');
+});
+
+test('on the home draft the reference stays with it, never the last room', () => {
+  state.lastRoomId = 'c_last';
+  const last = chatRoom('c_last');
+  const c = { kind: 'memory', id: 'm_1', name: 'deploy-notes' };
+  const hash = location.hash;
+  assert.equal(referenceInMessage(c), true);
+  assert.deepEqual(state.pendingReferences['new'], [c]);
+  assert.equal(state.pendingReferences['c_last'], undefined, 'the old room was queued instead');
+  assert.equal(last.draft, '');
+  assert.equal(location.hash, hash, 'the action navigated away from home');
+});
+
+test('a fresh Studio draft on home takes the file reference itself', async () => {
+  mockApi({ 'POST /api/uploads': { upload: { id: 'up_1', mediaType: 'image/png', name: 'fixture.png', size: 68 } } });
+  state.lastRoomId = 'c_last';
+  const last = chatRoom('c_last');
+  const home = freshRoom();
+  home.studio = 'image';
+  home.sel = { runtime: 'studio', providerId: 'p', modelId: 'm1' };
+  state.providers = { status: 'ready', error: null, items: [{ id: 'p', name: 'P', models: [{ id: 'm1', name: 'Img', inputModalities: ['image', 'text'] }] }] };
+  const c = { kind: 'file', id: '/w/fixture.png', name: 'fixture.png' };
+  assert.equal(referenceInMessage(c), true);
+  await sleep(40);
+  assert.equal(home.files.length, 1, 'the file did not land on the home draft');
+  assert.equal(home.files[0].name, 'fixture.png');
+  assert.equal(home.files[0].status, 'ready');
+  assert.equal(last.files.length, 0, 'the old room was mutated instead');
+  assert.equal(state.pendingReferences['new'], undefined);
+  assert.equal(state.pendingReferences['c_last'], undefined);
+});
+
+test('during the mint frame the reference targets the room being opened', () => {
+  state.mintingRoom = room('c_minted');
+  try {
+    const c = { kind: 'skill', id: 's_1', name: 'review' };
+    assert.equal(referenceInMessage(c), true);
+    assert.deepEqual(state.pendingReferences['c_minted'], [c]);
+    assert.equal(state.pendingReferences['new'], undefined);
+  } finally {
+    state.mintingRoom = null;
+  }
 });
 
 test('ReferenceMenuItem runs the same action and reports done', () => {

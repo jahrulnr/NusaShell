@@ -94,3 +94,7 @@ Approvals, elicitation requests/answers, microphone dictation buffers, and exec_
 ## Amendment — 2026-12-08
 
 A turn that ends failed, or that the owner stopped, holds the room's waiting inputs with reason `failed`, so a queued message never fires into a room the owner is still looking at. An owner send releases `failed` holds in sequence, then queues behind them; `aged` holds still wait for an explicit resume or cancel. A new input never overtakes an older waiting or held one. The browser no longer keeps a queue of its own: it submits queued input with `POST /api/conversations/{id}/inputs` and renders the server's list.
+
+## Amendment — 2026-12-19 — Failure before dispatch
+
+A queued send that fails before its claim — a provider or model that no longer resolves, a contact grant refused, or a storage error while the room is read — holds its acceptance with reason `failed`, as a turn that ended failed does. A cancellation before claim (restart, caller gone, or stop) keeps it waiting for the boot or idle drain (ADR-0005). The queue never retries a held record on its own; an owner send or an explicit resume does.

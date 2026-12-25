@@ -61,6 +61,13 @@ type View struct {
 	// Instructions is the owner's standing guidance for the project's
 	// threads; empty when the owner wrote none.
 	Instructions string `json:"instructions"`
+	// MemoryGlobalEnabled and MemoryProjectEnabled gate agent-facing memory
+	// reach in this project's threads. They do not hide owner-facing memory.
+	MemoryGlobalEnabled  bool `json:"memoryGlobalEnabled"`
+	MemoryProjectEnabled bool `json:"memoryProjectEnabled"`
+	// LocalModelsOnly keeps model calls carrying this project's content on
+	// this machine; cloud models and agents are refused there (ADR-0021).
+	LocalModelsOnly bool `json:"localModelsOnly"`
 	// Threads counts the project's threads; List fills it.
 	Threads   int       `json:"threads"`
 	CreatedAt time.Time `json:"createdAt"`
@@ -68,7 +75,8 @@ type View struct {
 }
 
 func view(p aggregate.Project) View {
-	return View{ID: p.ID(), Name: p.Name(), Folders: p.Folders(), Pinned: p.Pinned(), Instructions: p.Instructions(), CreatedAt: p.CreatedAt(), UpdatedAt: p.UpdatedAt()}
+	return View{ID: p.ID(), Name: p.Name(), Folders: p.Folders(), Pinned: p.Pinned(), Instructions: p.Instructions(),
+		MemoryGlobalEnabled: p.MemoryGlobalEnabled(), MemoryProjectEnabled: p.MemoryProjectEnabled(), LocalModelsOnly: p.LocalModelsOnly(), CreatedAt: p.CreatedAt(), UpdatedAt: p.UpdatedAt()}
 }
 
 // List returns every project, pinned first, then by name.
@@ -131,20 +139,41 @@ func (a *ProjectApp) resolve(folders []string) ([]string, error) {
 	return out, nil
 }
 
+// CreateInput is one project definition. The memory flags are optional:
+// nil means the default, enabled.
+type CreateInput struct {
+	Name                 string
+	Folders              []string
+	Instructions         string
+	Pinned               bool
+	MemoryGlobalEnabled  *bool
+	MemoryProjectEnabled *bool
+	LocalModelsOnly      *bool
+}
+
 // Create adds a project. An empty name takes the primary folder's name.
-func (a *ProjectApp) Create(ctx context.Context, name string, folders []string, instructions string, pinned bool) (View, error) {
-	roots, err := a.resolve(folders)
+func (a *ProjectApp) Create(ctx context.Context, in CreateInput) (View, error) {
+	roots, err := a.resolve(in.Folders)
 	if err != nil {
 		return View{}, err
 	}
-	p, err := aggregate.NewProject("", name, roots, a.now())
+	p, err := aggregate.NewProject("", in.Name, roots, a.now())
 	if err != nil {
 		return View{}, apperror.New(400, "invalid project", err)
 	}
-	if err := p.SetInstructions(instructions); err != nil {
+	if err := p.SetInstructions(in.Instructions); err != nil {
 		return View{}, apperror.New(400, "invalid project: "+err.Error(), err)
 	}
-	p.SetPinned(pinned)
+	p.SetPinned(in.Pinned)
+	if in.MemoryGlobalEnabled != nil {
+		p.SetMemoryGlobalEnabled(*in.MemoryGlobalEnabled)
+	}
+	if in.MemoryProjectEnabled != nil {
+		p.SetMemoryProjectEnabled(*in.MemoryProjectEnabled)
+	}
+	if in.LocalModelsOnly != nil {
+		p.SetLocalModelsOnly(*in.LocalModelsOnly)
+	}
 	if err := a.projects.Create(ctx, p); err != nil {
 		return View{}, err
 	}
@@ -154,11 +183,14 @@ func (a *ProjectApp) Create(ctx context.Context, name string, folders []string, 
 // EditPatch changes only non-nil fields. ReadAt is the revision of a full
 // edit; without it the patch is applied to the revision loaded under the lock.
 type EditPatch struct {
-	Name         *string
-	Folders      *[]string
-	Instructions *string
-	Pinned       *bool
-	ReadAt       *time.Time
+	Name                 *string
+	Folders              *[]string
+	Instructions         *string
+	Pinned               *bool
+	MemoryGlobalEnabled  *bool
+	MemoryProjectEnabled *bool
+	LocalModelsOnly      *bool
+	ReadAt               *time.Time
 }
 
 // Edit merges submitted fields and saves only against the expected revision.
@@ -177,7 +209,7 @@ func (a *ProjectApp) Edit(ctx context.Context, id string, patch EditPatch) (View
 	if err != nil {
 		return View{}, err
 	}
-	if patch.Name == nil && patch.Folders == nil && patch.Instructions == nil && patch.Pinned == nil {
+	if patch.Name == nil && patch.Folders == nil && patch.Instructions == nil && patch.Pinned == nil && patch.MemoryGlobalEnabled == nil && patch.MemoryProjectEnabled == nil && patch.LocalModelsOnly == nil {
 		return view(*p), nil
 	}
 	readAt := p.UpdatedAt()
@@ -199,6 +231,15 @@ func (a *ProjectApp) Edit(ctx context.Context, id string, patch EditPatch) (View
 	}
 	if patch.Pinned != nil {
 		p.SetPinned(*patch.Pinned)
+	}
+	if patch.MemoryGlobalEnabled != nil {
+		p.SetMemoryGlobalEnabled(*patch.MemoryGlobalEnabled)
+	}
+	if patch.MemoryProjectEnabled != nil {
+		p.SetMemoryProjectEnabled(*patch.MemoryProjectEnabled)
+	}
+	if patch.LocalModelsOnly != nil {
+		p.SetLocalModelsOnly(*patch.LocalModelsOnly)
 	}
 	p.Touch(a.now())
 	if err := a.projects.Update(ctx, p, readAt); err != nil {
@@ -247,22 +288,31 @@ func (a *ProjectApp) Delete(ctx context.Context, id string) ([]string, error) {
 // still outside any project, so one moved elsewhere since stays there; a
 // room deleted since is skipped. It returns the ids of the rooms that
 // rejoined. A project with that id already existing is refused (409).
-func (a *ProjectApp) Restore(ctx context.Context, id, name string, folders []string, instructions string, pinned bool, roomIDs []string) (View, []string, error) {
+func (a *ProjectApp) Restore(ctx context.Context, id string, in CreateInput, roomIDs []string) (View, []string, error) {
 	if id == "" {
 		return View{}, nil, apperror.New(400, "a restored project needs its id", nil)
 	}
-	roots, err := a.resolve(folders)
+	roots, err := a.resolve(in.Folders)
 	if err != nil {
 		return View{}, nil, err
 	}
-	p, err := aggregate.NewProject(id, name, roots, a.now())
+	p, err := aggregate.NewProject(id, in.Name, roots, a.now())
 	if err != nil {
 		return View{}, nil, apperror.New(400, "invalid project", err)
 	}
-	if err := p.SetInstructions(instructions); err != nil {
+	if err := p.SetInstructions(in.Instructions); err != nil {
 		return View{}, nil, apperror.New(400, "invalid project: "+err.Error(), err)
 	}
-	p.SetPinned(pinned)
+	p.SetPinned(in.Pinned)
+	if in.MemoryGlobalEnabled != nil {
+		p.SetMemoryGlobalEnabled(*in.MemoryGlobalEnabled)
+	}
+	if in.MemoryProjectEnabled != nil {
+		p.SetMemoryProjectEnabled(*in.MemoryProjectEnabled)
+	}
+	if in.LocalModelsOnly != nil {
+		p.SetLocalModelsOnly(*in.LocalModelsOnly)
+	}
 	if err := a.projects.Create(ctx, p); err != nil {
 		return View{}, nil, err
 	}

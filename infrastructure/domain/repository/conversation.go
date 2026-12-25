@@ -40,6 +40,9 @@ type ConversationInfo struct {
 	// an ordinary room. A review room is machinery: it never lists among
 	// the owner's threads.
 	ReviewOf string
+	// Build is the skill build this room exists for (#318); zero = an
+	// ordinary room.
+	Build valueobject.SkillBuild
 	// WorkerOf is the parent room this ephemeral worker reports its
 	// settlement to; empty = not a worker. WorkerGroup is the spawner's
 	// label for the worker set, WorkerEnvelope the capability boundary its
@@ -74,6 +77,9 @@ type ConversationInfo struct {
 	Pinned    bool
 	// Resident marks the permanent resident assistant (NusaBoss).
 	Resident bool
+	// Sandboxed marks a room whose turns run confined to the project's
+	// folders (#395); the mark never comes off.
+	Sandboxed bool
 	// MemoryOff keeps memory out of the room.
 	MemoryOff bool
 	// Label is the room's @handle; empty = none.
@@ -117,6 +123,19 @@ type ConversationInfo struct {
 	// application from one link read; storage never holds them. A room with
 	// none is a room no chat answers.
 	ChatLinks []ChatLinkInfo
+	// LocalModels is the project's local-models-only projection (ADR-0021):
+	// Only marks a switched-on project; Refused is the gate's text when the
+	// room's current runtime fails the static rule. The application fills
+	// it; storage never holds it.
+	LocalModels LocalModelsInfo
+}
+
+// LocalModelsInfo is a room's local-models-only projection: whether its
+// project keeps model calls on this machine, and — when the room's current
+// runtime cannot serve that — the refusal text the composer shows.
+type LocalModelsInfo struct {
+	Only    bool
+	Refused string
 }
 
 // ChatLinkInfo is one chat linked to a room, as a room projection carries
@@ -466,6 +485,11 @@ type Conversation interface {
 	// Info, List, and Load never find a half-copied thread. The source is
 	// read, never modified.
 	Fork(ctx context.Context, srcID string, dst *aggregate.Conversation) error
+
+	// ReplyStreams is the per-room reply journal (#302): the durable shadow
+	// of an in-flight assistant reply, committed to canonical history by
+	// PersistStreamMessage and cleared once it lands.
+	ReplyStreams
 }
 
 // RepairAction selects how RepairOrphan resolves an uncommitted sealed
