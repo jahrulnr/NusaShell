@@ -8,6 +8,8 @@ NusaShell Desktop releases separately; its notes are in [desktop/CHANGELOG.md](d
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-25
+
 ### Added
 
 - **Web search reaches further with the keys you already store.** An enabled Serper source with a key now also registers the opt-in `serpernews` and `serperscholar` sources for `web_search`, a Serper image/video source for `web_search_media`, and two new tools — `web_search_products` for shopping offers and `web_search_places` for businesses and other places. Every opt-in runs only when a thread names it, so ordinary searches spend no extra Serper credits; the two tools always run on the metasearch and each call spends credits. A Google Cloud key powers the opt-in Developer Knowledge, Books, and Fact Check sources and doubles as YouTube's key when YouTube has none of its own (a dedicated YouTube key wins); the Google APIs must be enabled in the key's project first. Tavily joins the default search automatically once `TAVILY_API_KEY` or a stored key resolves — `websearch.tavily.enabled` `off` still vetoes it. The tool schemas and descriptions now come live from the searchwire library, so the catalog reflects the configured sources without a restart. No stored data changes shape; no migration. (#415)
