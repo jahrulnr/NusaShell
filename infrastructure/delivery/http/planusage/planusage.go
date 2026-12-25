@@ -59,6 +59,11 @@ func (s *server) icon(c *gin.Context) {
 		transport.RespondError(c, err)
 		return
 	}
+	// A known provider whose site has no icon is an answer, not a failure.
+	if len(icon.Bytes) == 0 {
+		c.Status(http.StatusNoContent)
+		return
+	}
 	c.Header("Cache-Control", "private, max-age=86400")
 	c.Header("X-Content-Type-Options", "nosniff")
 	if icon.MIME == "image/svg+xml" {

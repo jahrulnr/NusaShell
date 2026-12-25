@@ -5,9 +5,8 @@
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { api, errorText } from '../lib/api.js';
 import { Icon } from './icons.js';
-import { cx, Button, Select, Spinner } from './ui.js';
+import { Button, Select, Spinner, TextInput } from './ui.js';
 
-const inputCls = 'h-8 min-w-0 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
 
 // optionCount is how many values a model's saved options hold, across the
 // top level and every upstream's provider options.
@@ -95,7 +94,7 @@ export function MediaOptions({ media, providerId, modelId, value, onSaved }) {
 
   const head = html`<div class="flex items-start justify-between gap-2">
     <div class="min-w-0">
-      <div class="text-[13px] font-medium flex items-center gap-2">${copy.title}
+      <div class="text-sm font-medium flex items-center gap-2">${copy.title}
         ${saving && html`<span class="inline-flex items-center gap-1 text-xs text-faint font-normal" role="status"><${Spinner} size=${11} /> Saving…</span>`}</div>
       <div class="text-xs text-faint">${copy.lead} Empty leaves it to the provider.</div>
     </div>
@@ -229,7 +228,7 @@ export function OptionControl({ d, value, onSet }) {
   const range = numeric && (d.min != null || d.max != null) ? ` (${d.min ?? '−∞'}–${d.max ?? '∞'})` : '';
   return html`<label class="flex min-w-0 flex-col gap-1">
     <span class="text-xs text-muted">${label}${range}</span>
-    <input class=${cx(inputCls, bad && 'border-bad')} value=${text} placeholder="Provider default" inputmode=${numeric ? (d.type === 'integer' ? 'numeric' : 'decimal') : 'text'}
+    <${TextInput} invalid=${bad} value=${text} placeholder="Provider default" inputmode=${numeric ? (d.type === 'integer' ? 'numeric' : 'decimal') : 'text'}
       aria-invalid=${!!bad} onInput=${(e) => setText(e.target.value)} onChange=${commit} />
     ${bad && html`<span class="text-xs text-bad">${bad}</span>`}
     ${help}

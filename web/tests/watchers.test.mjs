@@ -297,7 +297,9 @@ test('a legacy command card is Unsupported and read-only except Delete', async (
     assert.match(dialog.textContent, /printf old > proof\.txt/);
     assert.match(dialog.textContent, /Command watchers are disabled/);
     assert.equal(dialog.querySelector('form'), null);
-    assert.equal(dialog.querySelector('input'), null);
+    const legacyFields = [...dialog.querySelectorAll('input')];
+    assert.equal(legacyFields.length, 2);
+    assert.ok(legacyFields.every((el) => el.readOnly === true || el.hasAttribute('readonly')), 'the legacy dialog fields are read-only');
     assert.equal(dialog.querySelector('[role="switch"]'), null);
     assert.equal(byText(dialog, 'button', 'Save'), undefined);
     assert.equal(byText(dialog, 'button', 'Run now'), undefined);

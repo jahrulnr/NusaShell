@@ -27,7 +27,7 @@ import (
 	"golang.org/x/term"
 )
 
-const pluginUsage = `usage: ` + CLIName + ` plugin <list|show|install|enable|disable|uninstall|update|config|marketplace> [flags]
+const pluginUsage = `usage: ` + CLIName + ` plugin <list|show|install|enable|disable|uninstall|update|config|marketplace|account> [flags]
 
 Plugins packaged for Claude Code, Codex, Cursor, or Agent Plugins.
   list [--json]
@@ -39,6 +39,7 @@ Plugins packaged for Claude Code, Codex, Cursor, or Agent Plugins.
   update <name@marketplace> [--json]
   config <name@marketplace> [KEY=VALUE …] [--unset KEY]…
   program <name@marketplace> [--json]
+  account <list|add|edit|remove> …   accounts of the built-in email plugin
   marketplace add <dir|git-url> [--ref R] [--path subdir] [--json]
   marketplace list [--json]
   marketplace show <name> [--json]
@@ -68,6 +69,8 @@ func Plugin(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 0
 	case "marketplace":
 		return pluginMarketplace(args[1:], stdout, stderr)
+	case "account":
+		return pluginAccount(args[1:], stdin, stdout, stderr)
 	case "list", "show", "install", "enable", "disable", "uninstall", "update", "config", "program":
 	default:
 		fmt.Fprintf(stderr, "%s: unknown plugin command %q\n", CLIName, op)
@@ -435,7 +438,7 @@ func pluginByteSize(n int64) string {
 
 func newPluginApp(files *repoplugin.Repository, b *Boot) *appplugin.App {
 	return appplugin.New(appplugin.Deps{Plugins: files, Marketplaces: repoplugin.NewMarketplaceRepository(files), Files: files,
-		Fetcher: serviceplugin.NewFetcher(pluginassets.Recommended()), Secrets: b.Secrets(),
+		Fetcher: serviceplugin.NewFetcher(pluginassets.Recommended()), Secrets: b.Secrets(), Accounts: files,
 		Recommended: pluginassets.Recommended(), LookPath: exec.LookPath, GOOS: runtime.GOOS,
 		Programs: serviceprogram.New(filepath.Join(b.cfg.Storage.Dir, "plugins", "programs")),
 		Checker:  serviceplugin.NewChecker()})

@@ -8,7 +8,7 @@
 // same text is already on screen. Live, the turn.steer frame's recordId
 // names that same message id, so the replayed segment lands on the record
 // row — the request id never does.
-import './env.mjs';
+import { sleep } from './env.mjs';
 import { doc, installDOM } from './dom.mjs';
 import { beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -46,7 +46,7 @@ const chat = await import('../lib/chat.js');
 const { Transcript } = await import('../components/transcript.js');
 const { historyItems, liveSegments, newTurn, applyFrame, snapshotSegments } = await import('../lib/turn.js');
 
-const tick = () => new Promise((res) => setTimeout(res, 10));
+const tick = () => sleep(10);
 const mount = (node) => {
   const host = doc.createElement('div');
   doc.body.appendChild(host);

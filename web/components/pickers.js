@@ -198,18 +198,18 @@ export function ModelPicker({ room, value, onPick, simple = false, allowFusion =
       data-binding=${broken ? 'broken' : 'ok'}
       title=${broken && failed ? COULD_NOT_CHECK : label}
       aria-label=${label}
-      class=${cx('flex min-w-0 items-center gap-1.5 h-8 px-2.5 rounded-lg text-[13px] hover:bg-hover max-w-[44vw] sm:max-w-64', chosen ? 'text-fg' : 'text-warn', broken && checked && 'text-warn')}>
+      class=${cx('flex min-w-0 items-center gap-1.5 h-8 px-2.5 rounded-lg text-sm hover:bg-hover max-w-[44vw] sm:max-w-64', chosen ? 'text-fg' : 'text-warn', broken && checked && 'text-warn')}>
       ${fusion || fusionSel ? html`<${Icon} name="link" size=${14} class="text-accent shrink-0" />`
         : studio ? html`<${Icon} name=${studio === 'speech' ? 'volume' : studio} size=${14} class="text-accent shrink-0" />`
           : sel.runtime === 'agent' && html`<${Icon} name="bot" size=${14} class="text-faint shrink-0" />`}
       <span class="truncate">${label}</span>
       ${!owned && sel.runtime === 'harness' && sel.effort && sel.effort !== 'default' && html`<span class="text-faint shrink-0">${sel.effort}</span>`}
-      ${!owned && (pending?.runtime === 'agent' || pending?.runtime === 'harness') && html`<span class="text-faint shrink-0 text-[11px]">next turn</span>`}
+      ${!owned && (pending?.runtime === 'agent' || pending?.runtime === 'harness') && html`<span class="text-faint shrink-0 text-2xs">next turn</span>`}
       <${Icon} name="chevronDown" size=${14} class="text-faint" />
     </button>
     ${broken && failed && html`<button type="button" onClick=${() => (healthRuntime === 'agent' ? loadAgents() : loadProviders())}
       aria-label="Retry checking this model" title=${COULD_NOT_CHECK}
-      class="text-[12px] text-accent shrink-0 px-1">Retry</button>`}
+      class="text-xs text-accent shrink-0 px-1">Retry</button>`}
     <${Popover} open=${open} onClose=${() => setOpen(false)} layer="top" placement=${placement} label="Choose model" scroll="list" class="sm:w-[400px]">
       <${ModelBody} room=${room} value=${value} onPick=${onPick} simple=${simple} allowFusion=${allowFusion} localOnly=${localOnly}
         onClose=${() => setOpen(false)} active=${agentJump} leadInfo=${leadInfo} />
@@ -643,8 +643,8 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
       case 'banner': {
         const b = item.banner;
         return html`<div data-binding-missing class="px-3 py-2.5 border-b border-line">
-          <div class="text-[13px] font-medium break-words">${b.title}</div>
-          ${b.sub && html`<div class="text-[12px] text-muted break-words mt-0.5">${b.sub}</div>`}
+          <div class="text-sm font-medium break-words">${b.title}</div>
+          ${b.sub && html`<div class="text-xs text-muted break-words mt-0.5">${b.sub}</div>`}
           <div class="mt-1.5 flex flex-wrap items-center gap-2">
             ${b.offer && html`<${Button} onClick=${useFallback}>${b.offer}</${Button}>`}
             <${Button} kind="ghost" onClick=${() => searchRef.current?.focus()}>Choose another model</${Button}>
@@ -664,20 +664,20 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
           case 'empty':
             return html`<div class="px-3 py-4 text-muted">No models are listed for these providers.</div>`;
           case 'fusion-head':
-            return html`<div class="px-3 pt-2 pb-1 text-[11px] text-faint flex items-center gap-1.5">
+            return html`<div class="px-3 pt-2 pb-1 text-2xs text-faint flex items-center gap-1.5">
               <span class="truncate">NusaShell Fusion</span>
-              <span class="shrink-0 rounded px-1 border border-line text-[10px] leading-4">Lead + sidekick</span>
+              <span class="shrink-0 rounded px-1 border border-line text-2xs leading-4">Lead + sidekick</span>
             </div>`;
           case 'agent-loading':
-            return html`<div class="px-3 h-8 flex items-center text-faint text-[12px]">Starting agent…</div>`;
+            return html`<div class="px-3 h-8 flex items-center text-faint text-xs">Starting agent…</div>`;
           case 'agent-error':
-            return html`<div class="px-3 py-1.5 text-[12px] text-bad flex items-start gap-2">
+            return html`<div class="px-3 py-1.5 text-xs text-bad flex items-start gap-2">
               <span class="flex-1 break-words">${item.grp.error}</span>
               <button type="button" class="text-accent shrink-0" onClick=${() => loadAgentModels(item.grp.id, true)}>Retry</button>
             </div>`;
           case 'agent-unknown': {
             const src = item.row || item.grp;
-            return html`<div class="px-3 py-1.5 text-[12px] text-muted flex flex-col gap-0.5">
+            return html`<div class="px-3 py-1.5 text-xs text-muted flex flex-col gap-0.5">
               <span>unknown</span>
               <span>${catalogDefaultLine(src.deflt)}</span>
               ${src.reason ? html`<span class="break-words">${src.reason}</span>` : null}
@@ -687,12 +687,12 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
         return null;
       }
       case 'section':
-        return html`<div class="px-3 pt-2 pb-1 text-[11px] text-faint" data-picker-section=${item.sec}>${item.sec === 'cur' ? 'Current' : item.sec === 'recent' ? 'Recent' : 'Pinned'}</div>`;
+        return html`<div class="px-3 pt-2 pb-1 text-2xs text-faint" data-picker-section=${item.sec}>${item.sec === 'cur' ? 'Current' : item.sec === 'recent' ? 'Recent' : 'Pinned'}</div>`;
       case 'group': {
         const grp = item.grp;
-        return html`<div class="px-3 pt-2 pb-1 text-[11px] text-faint flex items-center gap-1.5" data-picker-kind=${grp.kind}>
+        return html`<div class="px-3 pt-2 pb-1 text-2xs text-faint flex items-center gap-1.5" data-picker-kind=${grp.kind}>
           <span class="truncate">${grp.name}</span>
-          <span class="shrink-0 rounded px-1 border border-line text-[10px] leading-4">${grp.kind === 'agent' ? 'ACP' : 'API'}</span>
+          <span class="shrink-0 rounded px-1 border border-line text-2xs leading-4">${grp.kind === 'agent' ? 'ACP' : 'API'}</span>
           ${grp.broken && html`<span class="text-bad">· broken</span>`}
           ${grp.status === 'loading' && html`<${Spinner} size=${11} />`}
         </div>`;
@@ -708,8 +708,8 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
             ${item.showProvider && html`<span class="text-faint truncate max-w-[34%] shrink-0">${r.providerName}</span>`}
             <span class="flex-1 truncate">${name}</span>
             ${item.away
-              ? html`<span class="text-[11px] text-faint shrink-0">${reason}</span>`
-              : r.contextWindow > 0 && html`<span class="text-[11px] text-faint">${fmtTokens(r.contextWindow)}</span>`}
+              ? html`<span class="text-2xs text-faint shrink-0">${reason}</span>`
+              : r.contextWindow > 0 && html`<span class="text-2xs text-faint">${fmtTokens(r.contextWindow)}</span>`}
             ${item.active && html`<${Icon} name="check" size=${14} class="text-accent" />`}
           </button>
           <button type="button" aria-label=${item.pinned ? `Unpin ${name}` : `Pin ${name}`} aria-pressed=${item.pinned}
@@ -724,7 +724,7 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
         return html`<button type="button" disabled=${!!item.away} title=${reason || undefined}
           class=${cx('w-full flex items-center gap-2 px-3 h-8 text-left', item.away ? 'text-faint cursor-not-allowed' : 'hover:bg-hover', (item.active || hi) && 'bg-hover')}>
           <span class="flex-1 truncate ${item.away ? '' : 'text-muted'}">This agent lists no models; it runs its own choice</span>
-          ${item.away && html`<span class="text-[11px] text-faint shrink-0">${reason}</span>`}
+          ${item.away && html`<span class="text-2xs text-faint shrink-0">${reason}</span>`}
           ${item.active && html`<${Icon} name="check" size=${14} class="text-accent" />`}
         </button>`;
       }
@@ -736,16 +736,16 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
           <${Icon} name="link" size=${14} class=${item.away ? 'text-faint shrink-0' : 'text-accent shrink-0'} />
           <span class="flex-1 min-w-0">
             <span class="block truncate" title=${f.name}>${f.name}</span>
-            <span class="block truncate text-[11px] text-faint">${sideLabel(s, f.lead)} → ${sideLabel(s, f.sidekick)}</span>
+            <span class="block truncate text-2xs text-faint">${sideLabel(s, f.lead)} → ${sideLabel(s, f.sidekick)}</span>
           </span>
-          ${item.away && html`<span class="text-[11px] text-faint shrink-0">${reason}</span>`}
+          ${item.away && html`<span class="text-2xs text-faint shrink-0">${reason}</span>`}
           ${item.active && html`<${Icon} name="check" size=${14} class="text-accent" />`}
         </button>`;
       }
       case 'more': {
         const grp = item.grp;
         return html`<button type="button" onClick=${() => toggleGroup(grp)}
-          class="w-full px-3 h-8 text-left text-[12px] text-accent hover:bg-hover">${item.expanded ? 'Show fewer' : `Show all ${item.total}`}</button>`;
+          class="w-full px-3 h-8 text-left text-xs text-accent hover:bg-hover">${item.expanded ? 'Show fewer' : `Show all ${item.total}`}</button>`;
       }
     }
     return null;
@@ -755,11 +755,11 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
       <div class="shrink-0 bg-raised flex items-center gap-2 px-3 h-11 border-b border-line">
         <${Icon} name="search" class="text-faint" />
         <input ref=${searchRef} autofocus value=${q} onInput=${(e) => setQ(e.target.value)} onKeyDown=${onSearchKey} placeholder="Search models"
-          class="flex-1 bg-transparent outline-none text-[13px]" />
+          class="flex-1 bg-transparent outline-none text-sm" />
       </div>
       ${catalog.scopes.length > 1 && html`<div class="shrink-0 bg-raised flex items-center gap-1 px-3 py-1.5 border-b border-line overflow-x-auto">
         ${catalog.scopes.map((c) => html`<button key=${c.id || 'all'} type="button" aria-pressed=${scope === c.id} onClick=${() => setScope(c.id)}
-          class=${cx('shrink-0 rounded-full px-2.5 h-6 text-[12px] border', scope === c.id ? 'border-accent text-accent' : 'border-line text-muted hover:text-fg hover:bg-hover')}>${c.name}</button>`)}
+          class=${cx('shrink-0 rounded-full px-2.5 h-6 text-xs border', scope === c.id ? 'border-accent text-accent' : 'border-line text-muted hover:text-fg hover:bg-hover')}>${c.name}</button>`)}
       </div>`}
       <div ref=${bodyRef} class="flex-1 min-h-0 grid grid-rows-1">
         <${WindowedList}
@@ -768,7 +768,7 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
           height="100%" estimateRowHeight=${34} overscan=${8} resetKey=${q + ' ' + scope}
           data-scroll="list" ariaLabel="Models" />
       </div>
-      ${sideRoom && !fusion && html`<div class="shrink-0 border-t border-line bg-raised px-3 py-2.5 text-[12px] text-muted">Reading the fusion…</div>`}
+      ${sideRoom && !fusion && html`<div class="shrink-0 border-t border-line bg-raised px-3 py-2.5 text-xs text-muted">Reading the fusion…</div>`}
       ${!simple && fusion && html`<${FusionSummary} s=${s} fusion=${fusion} room=${room} sideRoom=${sideRoom} close=${onClose} />`}
       ${!studio && !owned && !simple && (cur || (showAgentOptions && sel.runtime === 'agent')) && html`<div data-scroll="controls" class="shrink-0 min-h-0 overflow-y-auto border-t border-line bg-raised" style=${{ maxHeight: 'calc(var(--panel-room) * 0.4)' }}>
       ${cur && html`<div class="px-3 py-2.5 grid grid-cols-2 gap-x-3 gap-y-2">
@@ -778,7 +778,7 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
           <${Select} dense label="Upstream" class="w-full" search value=${sel.upstream || ''}
             options=${[{ value: '', text: 'Auto' }, ...upCtl.list.map((p) => ({ value: p.slug, text: p.name }))]}
             onChange=${(v) => setSelection(room, { upstream: v })} />
-          ${upCtl.error && html`<span class="flex items-center gap-2 text-[11px]">
+          ${upCtl.error && html`<span class="flex items-center gap-2 text-2xs">
             <span class="flex-1 text-bad">Upstreams unavailable</span>
             <button type="button" class="text-accent shrink-0" onClick=${() => setUpToken((n) => n + 1)}>Retry</button>
           </span>`}
@@ -798,14 +798,14 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
           ${agentOpts.list.map((o) => html`<label class="flex flex-col gap-1 min-w-0 only-of-type:col-span-full" key=${o.id}>
             <span class="flex items-center gap-1.5 text-xs text-muted min-w-0" title=${o.description || o.name}>
               <span class="truncate">${o.name}</span>
-              ${pendOpts[o.id] !== undefined && html`<span class="text-[11px] text-faint shrink-0">next turn</span>`}
+              ${pendOpts[o.id] !== undefined && html`<span class="text-2xs text-faint shrink-0">next turn</span>`}
             </span>
             ${o.deferred != null
               // A stored pick the session does not offer: shown as itself,
               // never as the active choice, and kept for when it appears.
               ? html`<${Select} dense label=${o.name} class="w-full" disabled value=${o.deferred}
                     options=${[{ value: o.deferred, text: o.deferred }]} />
-                  <span class="text-[11px] text-faint">Not offered — saved for when it is.</span>`
+                  <span class="text-2xs text-faint">Not offered — saved for when it is.</span>`
               : o.type === 'boolean'
                 ? html`<${Select} dense label=${o.name} class="w-full" value=${sessionOptionValue(room, o)}
                     options=${[{ value: 'true', text: 'On' }, { value: 'false', text: 'Off' }]}
@@ -815,7 +815,7 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
                     onChange=${(v) => setSessionOption(room, o.id, v)} />`}
           </label>`)}
         </div>`}
-        ${(agentOpts.list.length > 0 || catalogEfforts.length > 0) && html`<p class="text-[11px] text-faint">${busy || Object.keys(pendOpts).length
+        ${(agentOpts.list.length > 0 || catalogEfforts.length > 0) && html`<p class="text-2xs text-faint">${busy || Object.keys(pendOpts).length
           ? 'Applies to the next turn.'
           : !room.id ? 'Applies to the thread this message starts.' : ''}</p>`}
       </div>`}
@@ -891,7 +891,7 @@ export function EffortField({ room }) {
     return html`<label class="flex flex-col gap-1 min-w-0">
       <span class="flex items-center gap-1.5 text-xs text-muted min-w-0">
         <span class="truncate">Reasoning effort</span>
-        <span class="text-[11px] text-faint shrink-0">from agent catalog</span>
+        <span class="text-2xs text-faint shrink-0">from agent catalog</span>
       </span>
       <${Select} dense label="Reasoning effort" class="w-full"
         value=${agentOptionMap(room.sel.agentOptions).reasoning_effort || agentOptionMap(room.info?.pending?.options).reasoning_effort || 'default'}
@@ -1013,7 +1013,7 @@ function VariantControls({ room, group, modelId }) {
       </label>`;
     })}
     ${notice && member && notice.id === member.id
-      ? html`<div class="col-span-full text-[11px] text-faint">Pilihan lain ikut berubah: ${notice.parts.join(', ')}</div>`
+      ? html`<div class="col-span-full text-2xs text-faint">Pilihan lain ikut berubah: ${notice.parts.join(', ')}</div>`
       : null}
   </div>`;
 }
@@ -1022,7 +1022,7 @@ function VariantControls({ room, group, modelId }) {
 // runtime and effort, with the links that go to the fusion and its other
 // thread. The effort is the fusion's; the picker does not change it.
 function FusionSummary({ s, fusion, room, sideRoom, close }) {
-  return html`<div class="shrink-0 border-t border-line bg-raised px-3 py-2.5 flex flex-col gap-2 text-[12px]">
+  return html`<div class="shrink-0 border-t border-line bg-raised px-3 py-2.5 flex flex-col gap-2 text-xs">
     ${[['Lead', fusion.lead], ['Sidekick', fusion.sidekick]].map(([role, side]) => html`<div key=${role} class="flex items-center gap-2 min-w-0">
       <span class="shrink-0 text-faint w-16">${role}</span>
       <span class="truncate min-w-0">${sideLabel(s, side)}</span>
@@ -1073,9 +1073,7 @@ export function WorkspaceBody({ room, studio, onDone }) {
   }, [wsPath, studio]);
   // The box shows what the server holds; a refused or failed save leaves
   // the owner's click showing nothing it did not earn.
-  const saveConsent = async (e) => {
-    const on = e.target.checked;
-    e.target.checked = consent.enabled;
+  const saveConsent = async (on) => {
     setConsent((x) => ({ ...x, busy: true }));
     try {
       const d = await api.putMeaningConsent(wsPath, on);
@@ -1103,7 +1101,7 @@ export function WorkspaceBody({ room, studio, onDone }) {
     ${studio && html`<div class="px-3 pt-2.5 text-xs text-faint truncate shrink-0">Default: ${base}/${outDir}</div>`}
     <div role="tablist" aria-label="Folder picker" class="flex gap-1 px-3 pt-2 border-b border-line shrink-0">
       ${[['browse', 'Browse'], ['recent', 'Recent']].map(([id, label]) => html`<button key=${id} type="button" role="tab" aria-selected=${tab === id}
-        class=${cx('inline-flex items-center h-8 px-2.5 -mb-px border-b-2 text-[13px] whitespace-nowrap', tab === id ? 'border-accent text-fg font-medium' : 'border-transparent text-muted hover:text-fg')}
+        class=${cx('inline-flex items-center h-8 px-2.5 -mb-px border-b-2 text-sm whitespace-nowrap', tab === id ? 'border-accent text-fg font-medium' : 'border-transparent text-muted hover:text-fg')}
         onClick=${() => { setTab(id); setRecentError(null); }}>${label}</button>`)}
     </div>
     ${tab === 'browse'
@@ -1129,10 +1127,10 @@ export function WorkspaceBody({ room, studio, onDone }) {
         </div>`}
     ${consent.status === 'ready' && html`<label class="flex items-center gap-4 px-3 py-3 border-t border-line cursor-pointer shrink-0">
       <span class="flex-1 min-w-0">
-        <span id="meaning-consent-name" class="block text-[13px] font-medium">Search files by meaning</span>
+        <span id="meaning-consent-name" class="block text-sm font-medium">Search files by meaning</span>
         <span class="block text-xs text-muted mt-0.5">Sends the text of this folder's files to the embedding model. Off by default.</span>
       </span>
-      <input type="checkbox" class="size-4 shrink-0 accent-accent" aria-labelledby="meaning-consent-name" checked=${consent.enabled} disabled=${consent.busy} onChange=${saveConsent} />
+      <${Toggle} label="Search files by meaning" checked=${consent.enabled} disabled=${consent.busy} onChange=${saveConsent} />
     </label>`}
   </div>`;
 }
@@ -1199,9 +1197,9 @@ export function rootOptions(list, path) {
 // the thread's folders; the Git pane passes the folders git serves.
 export function RootPicker({ roots, path, onPick }) {
   const list = roots.list || [];
-  if (list.length < 2) return html`<span class="flex items-center gap-1.5 min-w-0 text-[12px] text-muted" title=${path}><${Icon} name="folder" size=${13} class="shrink-0" /><bdi class="truncate">${path}</bdi></span>`;
+  if (list.length < 2) return html`<span class="flex items-center gap-1.5 min-w-0 text-xs text-muted" title=${path}><${Icon} name="folder" size=${13} class="shrink-0" /><bdi class="truncate">${path}</bdi></span>`;
   const root = rootOf(list, path);
-  return html`<span class="flex items-center gap-1.5 min-w-0 text-[12px] text-muted">
+  return html`<span class="flex items-center gap-1.5 min-w-0 text-xs text-muted">
     <${Icon} name="folder" size=${13} class="shrink-0" />
     <${Select} dense label="Folder" class="w-40" value=${root} onChange=${onPick} options=${rootOptions(list, path)} />
     ${path !== root && html`<bdi class="truncate" title=${path}>${root ? path.slice(root.length) : path}</bdi>`}

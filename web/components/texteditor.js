@@ -8,7 +8,7 @@ import { askConfirm } from '../lib/store.js';
 import { mergeLineEndings, fileIndent } from '../lib/textfile.js';
 import { noteFolderChanged, dirOf, fileErrorText } from '../lib/files.js';
 import { Icon } from './icons.js';
-import { Button, Spinner, cx } from './ui.js';
+import { Button, Spinner } from './ui.js';
 
 // toLF is what the textarea shows: its value never carries \r.
 const toLF = (text) => String(text || '').replace(/\r\n?/g, '\n');
@@ -182,22 +182,22 @@ export function TextEditor({ path, name, ctl, onExit, onSaved, onEditState }) {
   };
 
   if (st.status === 'loading') {
-    return html`<div class="flex items-center gap-2 text-muted text-[13px] py-8 justify-center"><${Spinner} /> Loading the file…</div>`;
+    return html`<div class="flex items-center gap-2 text-muted text-sm py-8 justify-center"><${Spinner} /> Loading the file…</div>`;
   }
   if (st.status === 'error') {
-    return html`<div class="flex items-start gap-2 text-[13px] py-6"><${Icon} name="alert" size=${16} class="text-warn shrink-0 mt-0.5" /><span>${st.error}</span></div>`;
+    return html`<div class="flex items-start gap-2 text-sm py-6"><${Icon} name="alert" size=${16} class="text-warn shrink-0 mt-0.5" /><span>${st.error}</span></div>`;
   }
   return html`<div class="flex flex-col gap-2 flex-1 min-h-0">
-    ${problem?.kind === 'conflict' && html`<div class="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-raised px-3 py-2 text-[13px]">
+    ${problem?.kind === 'conflict' && html`<div class="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-raised px-3 py-2 text-sm">
       <span class="grow basis-full sm:basis-0 min-w-0 text-muted">This file changed on disk while you were editing.</span>
-      <${Button} kind="ghost" class="h-7 px-2 text-[13px]" onClick=${() => void loadNew()}>Load the new version</${Button}>
-      <${Button} class="h-7 px-2 text-[13px]" onClick=${() => void saveAnyway()}>Save anyway</${Button}>
+      <${Button} kind="ghost" class="h-7 px-2 text-sm" onClick=${() => void loadNew()}>Load the new version</${Button}>
+      <${Button} class="h-7 px-2 text-sm" onClick=${() => void saveAnyway()}>Save anyway</${Button}>
     </div>`}
-    ${problem?.kind === 'error' && html`<div class="flex items-start gap-2 rounded-lg border border-line bg-raised px-3 py-2 text-[13px] text-bad">
+    ${problem?.kind === 'error' && html`<div class="flex items-start gap-2 rounded-lg border border-line bg-raised px-3 py-2 text-sm text-bad">
       <${Icon} name="alert" size=${15} class="shrink-0 mt-0.5" /><span class="min-w-0">${problem.text}</span>
     </div>`}
     <textarea value=${value} aria-label=${'Edit ' + name} spellcheck=${false}
-      class=${cx('w-full flex-1 min-h-0 resize-none bg-raised border border-line rounded-lg p-3 font-mono text-[12.5px] leading-[1.55] outline-none focus:border-accent')}
+      class="w-full flex-1 min-h-0 resize-none bg-raised border border-line rounded-lg p-3 font-mono text-xs leading-[1.55] outline-none focus:border-accent"
       style=${{ whiteSpace: 'pre', overflow: 'auto' }}
       onInput=${(ev) => { setValue(ev.target.value); setSaved(false); }}
       onKeyDown=${onKeyDown} ref=${taRef} />

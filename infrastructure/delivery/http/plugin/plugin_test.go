@@ -14,6 +14,8 @@ import (
 	"github.com/gin-gonic/gin"
 
 	appplugin "github.com/jahrulnr/nusashell/application/plugin"
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	repoplugin "github.com/jahrulnr/nusashell/infrastructure/repository/plugin"
 	reposecret "github.com/jahrulnr/nusashell/infrastructure/repository/secret"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
@@ -203,5 +205,179 @@ func TestPluginMarketplaceRecommendedOverHTTP(t *testing.T) {
 	res = request(t, r, http.MethodPost, "/api/plugins", `{"marketplace":"nusashell-recommended","name":"demo"}`)
 	if res.status != 409 {
 		t.Fatalf("install missing program = %d %s", res.status, res.body)
+	}
+}
+
+// accountManifest is a minimal account-scoped builtin package: the opt-in
+// rules require a pinned program, a sensitive password setting, a check,
+// and exactly one stdio server.
+var accountManifest = `{"name":"mailacct","version":"1.0.0",
+	"mcpServers":{"mail":{"command":"${NUSASHELL_PROGRAM}","args":["mcp","--config","${CLAUDE_PLUGIN_DATA}/mail.toml"],"env":{"PW":"${user_config.password}"}}},
+	"userConfig":{
+		"address":{"type":"string","required":true},
+		"password":{"type":"string","sensitive":true,"required":true},
+		"imap_server":{"type":"string","required":true},
+		"username":{"type":"string"}},
+	"nusashell":{
+		"accountScoped":true,
+		"program":{"name":"mailprog","title":"Mail Program","version":"1.0.0","base":"https://example.test/v1/",
+			"builds":{"linux/amd64":{"file":"mail.tgz","sha256":"` + strings.Repeat("a", 64) + `","size":10,"command":"bin/mailprog"}}},
+		"files":{"mail.toml":"mail.toml.tmpl"},
+		"check":{"server":"mail","settings":["address","password","imap_server"],"args":["check"]}}}`
+
+func TestPluginAccountsOverHTTP(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	root := t.TempDir()
+	db, err := store.Open(context.Background(), filepath.Join(root, "nusashell.db"), migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	secrets, err := reposecret.New(filepath.Join(root, "secrets.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer secrets.Close()
+	files := repoplugin.New(db, filepath.Join(root, "plugins"))
+	embedded := fstest.MapFS{
+		".claude-plugin/marketplace.json": {Data: []byte(`{"name":"nusashell-recommended","plugins":[
+			{"name":"mailacct","source":"./mailacct","version":"1.0.0"},
+			{"name":"plain","source":"./plain","version":"1.0.0"}]}`)},
+		"mailacct/.claude-plugin/plugin.json": {Data: []byte(accountManifest)},
+		"mailacct/mail.toml.tmpl":             {Data: []byte("addr = {{q .address}}\n")},
+		"plain/.claude-plugin/plugin.json":    {Data: []byte(`{"name":"plain","version":"1.0.0"}`)},
+	}
+	app := appplugin.New(appplugin.Deps{Plugins: files, Marketplaces: repoplugin.NewMarketplaceRepository(files), Files: files,
+		Fetcher: serviceplugin.NewFetcher(embedded), Secrets: secrets, Accounts: files,
+		Recommended: embedded, LookPath: func(string) (string, error) { return "", os.ErrNotExist }, GOOS: "linux"})
+	r := gin.New()
+	Register(r.Group("/api"), app)
+
+	res := request(t, r, http.MethodPost, "/api/plugins", `{"marketplace":"nusashell-recommended","name":"mailacct"}`)
+	if res.status != 201 {
+		t.Fatalf("install = %d %s", res.status, res.body)
+	}
+	res = request(t, r, http.MethodPost, "/api/plugins", `{"marketplace":"nusashell-recommended","name":"plain"}`)
+	if res.status != 201 {
+		t.Fatalf("install plain = %d %s", res.status, res.body)
+	}
+	const base = "/api/plugins/mailacct%40nusashell-recommended/accounts"
+
+	// A pending account: metadata only, no password, no check, no runtime.
+	res = request(t, r, http.MethodPost, base, `{"id":"work","set":{"address":"me@example.com","imap_server":"imap.example.com"}}`)
+	if res.status != 201 || !strings.Contains(res.body, `"state":"needs_password"`) || strings.Contains(res.body, "runtimeName") {
+		t.Fatalf("create pending = %d %s", res.status, res.body)
+	}
+	if strings.Contains(res.body, `"password"`) && strings.Contains(res.body, "hunter") {
+		t.Fatalf("response leaked a password: %s", res.body)
+	}
+	res = request(t, r, http.MethodPost, base, `{"id":"work","set":{"address":"me@example.com","imap_server":"imap.example.com"}}`)
+	if res.status != 409 {
+		t.Fatalf("duplicate = %d %s", res.status, res.body)
+	}
+	res = request(t, r, http.MethodPost, base, `{"set":{"address":"me@example.com"}}`)
+	if res.status != 400 {
+		t.Fatalf("missing id = %d %s", res.status, res.body)
+	}
+	res = request(t, r, http.MethodPost, base, `{"id":"bad","set":{"password":"x","address":"a@b.c","imap_server":"i"}}`)
+	if res.status != 400 {
+		t.Fatalf("sensitive key in set = %d %s", res.status, res.body)
+	}
+	res = request(t, r, http.MethodPost, base, `{"id":"Bad Alias","set":{"address":"a@b.c","imap_server":"i"}}`)
+	if res.status != 400 {
+		t.Fatalf("bad alias = %d %s", res.status, res.body)
+	}
+	res = request(t, r, http.MethodPost, base, `{"id":"work2","set":{"address":"me@example.com"}}`)
+	if res.status != 400 || !strings.Contains(res.body, "imap_server") {
+		t.Fatalf("missing required = %d %s", res.status, res.body)
+	}
+
+	// Listing: default page, query filter, and pagination bounds.
+	res = request(t, r, http.MethodGet, base, "")
+	if res.status != 200 || !strings.Contains(res.body, `"id":"work"`) || !strings.Contains(res.body, `"address"`) {
+		t.Fatalf("list = %d %s", res.status, res.body)
+	}
+	res = request(t, r, http.MethodGet, base+"?q=WORK", "")
+	if res.status != 200 || !strings.Contains(res.body, `"id":"work"`) {
+		t.Fatalf("query = %d %s", res.status, res.body)
+	}
+	res = request(t, r, http.MethodGet, base+"?q=nobody", "")
+	if res.status != 200 || strings.Contains(res.body, `"id":"work"`) {
+		t.Fatalf("query miss = %d %s", res.status, res.body)
+	}
+	res = request(t, r, http.MethodGet, base+"?limit=-1", "")
+	if res.status != 400 {
+		t.Fatalf("negative limit = %d %s", res.status, res.body)
+	}
+	res = request(t, r, http.MethodGet, base+"?limit=abc", "")
+	if res.status != 400 {
+		t.Fatalf("bad limit = %d %s", res.status, res.body)
+	}
+
+	// Edits: the path names the account; a body id is rejected, unknown
+	// aliases 404, and a pending account stays pending without a password.
+	res = request(t, r, http.MethodPatch, base+"/work", `{"id":"other","set":{"address":"x@y.z"}}`)
+	if res.status != 400 {
+		t.Fatalf("patch id = %d %s", res.status, res.body)
+	}
+	res = request(t, r, http.MethodPatch, base+"/ghost", `{"set":{"address":"x@y.z","imap_server":"i"}}`)
+	if res.status != 404 {
+		t.Fatalf("patch missing = %d %s", res.status, res.body)
+	}
+	res = request(t, r, http.MethodPatch, base+"/work", `{"set":{"username":"me"}}`)
+	if res.status != 200 || !strings.Contains(res.body, `"username"`) {
+		t.Fatalf("patch = %d %s", res.status, res.body)
+	}
+	res = request(t, r, http.MethodDelete, base+"/ghost", "")
+	if res.status != 404 {
+		t.Fatalf("delete missing = %d %s", res.status, res.body)
+	}
+
+	// A ready account written straight through the port — the vault key is
+	// what makes it ready — serializes with its runtime name and never its
+	// password.
+	ctx := context.Background()
+	id, err := valueobject.ParsePluginID("mailacct@" + valueobject.RecommendedMarketplace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := drepo.PluginSecretKey(id, "accounts/work/pw")
+	if err := secrets.Set(ctx, key, "hunter2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := files.SaveAccount(ctx, id, valueobject.PluginAccount{ID: "work",
+		Config:      valueobject.PluginConfigValues{"address": "me@example.com", "imap_server": "imap.example.com", "username": "me"},
+		PasswordRef: key}, false); err != nil {
+		t.Fatal(err)
+	}
+	res = request(t, r, http.MethodGet, base, "")
+	if res.status != 200 || !strings.Contains(res.body, `"state":"ready"`) || !strings.Contains(res.body, `"runtimeName":"mailacct_work"`) {
+		t.Fatalf("ready list = %d %s", res.status, res.body)
+	}
+	if strings.Contains(res.body, "hunter2") {
+		t.Fatalf("response leaked the password: %s", res.body)
+	}
+	res = request(t, r, http.MethodGet, base+"/work", "")
+	if res.status != 404 {
+		t.Fatalf("single account route = %d %s", res.status, res.body)
+	}
+
+	// Account routes refuse plugins that never opted in, and unknown ids.
+	res = request(t, r, http.MethodGet, "/api/plugins/plain%40nusashell-recommended/accounts", "")
+	if res.status != 400 {
+		t.Fatalf("non-scoped accounts = %d %s", res.status, res.body)
+	}
+	res = request(t, r, http.MethodGet, "/api/plugins/ghost%40nusashell-recommended/accounts", "")
+	if res.status != 404 {
+		t.Fatalf("missing plugin accounts = %d %s", res.status, res.body)
+	}
+
+	res = request(t, r, http.MethodDelete, base+"/work", "")
+	if res.status != 204 {
+		t.Fatalf("delete = %d %s", res.status, res.body)
+	}
+	res = request(t, r, http.MethodDelete, base+"/work", "")
+	if res.status != 404 {
+		t.Fatalf("delete again = %d %s", res.status, res.body)
 	}
 }

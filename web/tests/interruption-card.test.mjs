@@ -11,7 +11,7 @@ const { html, render } = await import('/vendor/preact/htm-preact.mjs');
 const { state } = await import('../lib/store.js');
 const chat = await import('../lib/chat.js');
 const { Transcript } = await import('../components/transcript.js');
-const { FIELDS } = await import('../components/settings.js');
+const { FIELDS } = await import('../lib/settings-fields.js');
 const { AUTO_CONTINUE_LIMIT } = await import('../lib/disclosures.js');
 
 let ws;
@@ -192,7 +192,7 @@ test('continuing says the harness is on it', () => {
 });
 
 test('the settings page carries the global auto-continue toggle', () => {
-  const convo = FIELDS.find((g) => g.group === 'Conversation');
+  const convo = FIELDS.find((g) => g.group === 'Turns');
   const leaf = convo.items.find((f) => f.key === 'conversation.auto_continue');
   assert.ok(leaf, 'conversation.auto_continue missing from settings');
   assert.equal(leaf.type, 'bool');

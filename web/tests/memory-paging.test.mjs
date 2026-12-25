@@ -148,10 +148,10 @@ afterEach(() => {
   while (state.toasts[0]) dismissToast(state.toasts[0].id);
 });
 
-function mount() {
+function mount(arg) {
   host = doc.createElement('div');
   doc.body.appendChild(host);
-  render(html`<${Memory} />`, host);
+  render(html`<${Memory} arg=${arg} />`, host);
   return host;
 }
 
@@ -179,7 +179,7 @@ test('P1 a 5,000-memory list mounts a bounded window at the top and the end', as
   await scrollToTop();
 });
 
-test('P2 Show more appends offsets 0, 50, 100 — each once, never above the page size', async () => {
+test('P2 scrolling to the end appends offsets 0, 50, 100 — each once, never above the page size', async () => {
   const rows = fixtureRows(300, (i) => mem(i));
   memoryApi({ 'GET /api/memories': serveMemories(rows) });
   mount();
@@ -188,8 +188,7 @@ test('P2 Show more appends offsets 0, 50, 100 — each once, never above the pag
 
   const offsetsOf = () => listCalls().map((c) => param(c.url, 'offset'));
   for (const off of ['50', '100']) {
-    const btn = await until(() => button(host, 'Show more'), 'Show more missing');
-    btn.click();
+    await scrollToEnd();
     await until(() => offsetsOf().includes(off), `offset ${off} was not asked for`);
     await sleep(30);
   }
@@ -330,14 +329,17 @@ test('P8 a later-page error keeps the loaded rows and Retry reads the next page'
   await toTop();
   await until(() => rowOf('m-0'), 'the first page did not render');
 
-  button(host, 'Show more').click();
+  await scrollToEnd();
   await until(() => doc.body.textContent.includes('Could not load more memories'), 'the later-page error did not render');
-  assert.ok(rowOf('m-0'), 'the loaded rows were dropped by the error');
   assert.ok(doc.body.textContent.includes('page two broke'), 'the server sentence was not shown');
 
   failNext = false;
   button(host, 'Retry').click();
   await until(() => listCalls().filter((c) => param(c.url, 'offset') === '50').length === 2, 'Retry did not read the next page again');
+  // The window sits at the end; the held rows prove themselves back at
+  // the head once the scroll returns.
+  await scrollToTop();
+  await until(() => rowOf('m-0'), 'the loaded rows were dropped by the error');
 });
 
 test('P9 the count line shows page.total, not the rows loaded', async () => {
@@ -354,13 +356,11 @@ test('P10 suggestions page by status, and the badge still reads limit=1', async 
   const pending = fixtureRows(80, (i) => sug(i));
   const decided = fixtureRows(30, (i) => sug(100 + i, { status: 'accepted', decidedAt: '2026-01-02T00:00:00Z' }));
   memoryApi({ 'GET /api/memory-suggestions': serveSuggestions(pending, decided) });
-  mount();
-  // The memories tab is empty here, so there is no windowed list until the
-  // Suggested tab mounts its own.
+  mount('suggested');
+  // The badge read fires on every tab.
   await until(() => badgeCalls().length >= 1, 'the badge read did not fire');
 
-  // Switch to the Suggested tab: Waiting is the first status collection.
-  [...host.querySelectorAll('button[role="radio"]')].find((el) => el.textContent.includes('Suggested')).click();
+  // Waiting is the first status collection.
   await until(() => suggestionCalls().some((c) => param(c.url, 'status') === 'pending' && param(c.url, 'offset') === '0'), 'the pending first page was not asked for');
   await until(() => rowOf('s-0'), 'the pending rows did not render');
 
@@ -390,4 +390,32 @@ test('P12 a freshness-stale row badges Not verified, never Stale', async () => {
   const row = await until(() => rowOf('m-0'), 'the row did not render');
   assert.ok(row.textContent.includes('Not verified'), 'the badge did not read Not verified');
   assert.ok(![...row.querySelectorAll('span')].some((el) => el.textContent.trim() === 'Stale'), 'the badge still read Stale');
+  // No element in the row carries the warn frame: the badge is text and a dot.
+  assert.equal([...row.querySelectorAll('*')].some((el) => (el.getAttribute('class') || '').includes('border-warn')), false, 'a stale row grew a warn frame');
+});
+
+test('P13 the Show more row loads the next page on click but is never keyboard-selected', async () => {
+  const rows = fixtureRows(120, (i) => mem(i));
+  memoryApi({ 'GET /api/memories': serveMemories(rows) });
+  mount();
+  await toTop();
+  await until(() => rowOf('m-0'), 'the first page did not render');
+
+  // The '/more' row mounts only when the window reaches the end.
+  await scrollToEnd();
+  const more = await until(() => [...doc.querySelectorAll('[data-windowed-row]')].find((el) => el.dataset.key === '/more'), 'the Show more row never mounted');
+  const showMore = button(more, 'Show more');
+  assert.ok(showMore, 'the Show more button is missing');
+
+  // Arrow-key activation walks only selectable rows: '/more' is skipped.
+  const list = doc.querySelector('.windowed-list');
+  const press = (key) => { const e = new Ev('keydown', { bubbles: true }); e.key = key; list.dispatchEvent(e); };
+  for (let i = 0; i < 60; i++) press('ArrowDown');
+  await sleep(30);
+  const active = doc.querySelector('[data-active="true"]');
+  assert.ok(active === null || active.dataset.key !== '/more', 'arrow keys reached the Show more row');
+
+  // A click on Show more still loads the next page for a pointer user.
+  showMore.click();
+  await until(() => listCalls().some((c) => param(c.url, 'offset') === '50'), 'Show more did not read the next page');
 });

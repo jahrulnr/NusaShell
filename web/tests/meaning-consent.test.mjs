@@ -3,7 +3,7 @@
 // flip writes PUT /api/fs/meaning-consent, a failed write reverts, and
 // the studio output directory never shows it.
 import { calls, mockApi, sleep } from './env.mjs';
-import { installDOM, doc, Ev } from './dom.mjs';
+import { installDOM, doc } from './dom.mjs';
 
 installDOM();
 import { beforeEach, test } from 'node:test';
@@ -29,10 +29,10 @@ const mount = async (r, props = {}) => {
   return host;
 };
 
-const consentBox = (host) => host.querySelector('input[type="checkbox"]');
-// The DOM shim has no checked IDL reflection: preact sets the attribute
-// until script touches .checked, then the property. Either one is on.
-const boxOn = (box) => box.checked === true || box.hasAttribute('checked');
+// The shim's selector splitter is whitespace-naive, so a quoted aria-label
+// with spaces never matches; find the switch by role and read its label.
+const consentBox = (host) => [...host.querySelectorAll('[role="switch"]')].find((el) => el.getAttribute('aria-label') === 'Search files by meaning') ?? null;
+const boxOn = (box) => box.getAttribute('aria-checked') === 'true';
 const consentCalls = (method) => calls.filter((c) => c.method === method && c.url.startsWith('/api/fs/meaning-consent'));
 
 beforeEach(() => {
@@ -68,13 +68,19 @@ test('a flip sends PUT with the path and enabled, then shows the answer', async 
   const host = await mount(room('/ws'));
   try {
     const box = consentBox(host);
-    box.checked = true;
-    box.dispatchEvent(new Ev('change', { bubbles: true }));
+    box.click();
     await sleep(80);
     const put = consentCalls('PUT');
     assert.equal(put.length, 1, 'the consent write never ran');
     assert.deepEqual(put[0].body, { path: '/ws', enabled: true });
     assert.equal(boxOn(consentBox(host)), true, 'the box did not take the server answer');
+    // Flipping back off writes the same shape with enabled false.
+    consentBox(host).click();
+    await sleep(80);
+    const puts = consentCalls('PUT');
+    assert.equal(puts.length, 2, 'the off write never ran');
+    assert.deepEqual(puts[1].body, { path: '/ws', enabled: false });
+    assert.equal(boxOn(consentBox(host)), false, 'the box did not take the off answer');
   } finally { render(null, host); host.remove(); }
 });
 
@@ -87,8 +93,7 @@ test('a failed PUT reverts the box and raises the error toast', async () => {
   const host = await mount(room('/ws'));
   try {
     const box = consentBox(host);
-    box.checked = true;
-    box.dispatchEvent(new Ev('change', { bubbles: true }));
+    box.click();
     await sleep(60);
     assert.equal(consentCalls('PUT').length, 1, 'the consent write never ran');
     assert.equal(boxOn(consentBox(host)), false, 'a failed write left the box on');

@@ -1,7 +1,7 @@
 // "#N" in a message links to the board ticket it names: the project's ticket
 // index pages live and archived numbers, rendered prose links only the ones
 // that exist, and a click opens the room's board pane on that ticket.
-import { calls, mockApi, sockets, sleep as keepAliveSleep } from './env.mjs';
+import { calls, mockApi, sockets, sleep } from './env.mjs';
 import { doc, installDOM, Ev } from './dom.mjs';
 import { afterEach, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -25,7 +25,6 @@ const mount = (node) => {
   return host;
 };
 const unmount = (host) => { render(null, host); host.remove(); };
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ticketsRoute answers the list endpoint by its query: offset pages, the
 // archived flag splits live from archived.
@@ -268,7 +267,7 @@ test('emptying the description sends clear body, not an empty string', async () 
 const waitFor = async (done, message) => {
   for (let i = 0; i < 100; i++) {
     if (done()) return;
-    await keepAliveSleep(10);
+    await sleep(10);
   }
   assert.fail(message);
 };
@@ -479,7 +478,7 @@ test('a late refresh for the previous ticket cannot replace the active detail', 
     const lists = listCalls().length;
     finish();
     await waitFor(() => listCalls().length > lists, 'the post-patch list reload never ran');
-    await keepAliveSleep(30); // let a stray stale fetch land before judging
+    await sleep(30); // let a stray stale fetch land before judging
     assert.equal(detailCalls('pdr', 1).length, detail1, 'the stale refresh refetched ticket #1');
     assert.ok(host.textContent.includes('Ticket 2') && byAria(host, 'button', 'Ticket actions'), 'the previous ticket replaced the active detail');
   } finally { unmount(host); }

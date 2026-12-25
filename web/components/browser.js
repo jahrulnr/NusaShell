@@ -13,7 +13,7 @@ import { loadErrorText } from '../lib/browsererror.js';
 import { zoomStep } from '../lib/browserzoom.js';
 import { inDesktopShell } from '../lib/desktopshell.js';
 import { Icon } from './icons.js';
-import { cx, Button, Checkbox, ErrorBlock, IconButton, Marker, Popover, usePopoverOpen } from './ui.js';
+import { cx, Button, Checkbox, ErrorBlock, Field, IconButton, Popover, TextInput, Marker, usePopoverOpen, TextArea } from './ui.js';
 import { ReferenceSource, ReferenceMenuItem } from './reference-source.js';
 import { FindBar } from './browser-find.js';
 
@@ -193,8 +193,8 @@ function AddressInput({ value, onInput, onGo, profile, readOnly, class: klass, .
         class=${cx('w-full flex items-center gap-2 px-2.5 py-1.5 text-left min-w-0', i === active && 'bg-hover')}>
         <${Icon} name="globe" size=${13} class="shrink-0 text-faint" />
         <span class="min-w-0 flex-1">
-          <span class="block truncate text-[12px]">${v.title || v.url.replace(/^https?:\/\/(www\.)?/, '')}</span>
-          <span class="block truncate text-[11px] font-mono text-muted">${v.url}</span>
+          <span class="block truncate text-xs">${v.title || v.url.replace(/^https?:\/\/(www\.)?/, '')}</span>
+          <span class="block truncate text-2xs font-mono text-muted">${v.url}</span>
         </span>
       </button>`)}
     </div>`}
@@ -227,15 +227,15 @@ function BrowserStart({ room: r, browser: b }) {
     <div class="w-full max-w-sm text-center">
       <span class="mx-auto size-10 rounded-xl bg-raised flex items-center justify-center text-muted"><${Icon} name="globe" size=${18} /></span>
       <h3 class="mt-3 font-medium">This thread's browser</h3>
-      <p class="text-muted text-[13px] mt-1">Nothing is open yet. Open a page to watch it and take over the keyboard and mouse. The agent drives the same browser with its browser tools.</p>
-      ${missing && html`<p class="mt-3 text-[13px] text-warn" role="status">No Chrome or Chromium was found on this machine.
-        <a href="#/settings/tools" class="underline">Install one in Settings → Tools</a>.</p>`}
+      <p class="text-muted text-sm mt-1">Nothing is open yet. Open a page to watch it and take over the keyboard and mouse. The agent drives the same browser with its browser tools.</p>
+      ${missing && html`<p class="mt-3 text-sm text-warn" role="status">No Chrome or Chromium was found on this machine.
+        <a href="#/settings/browser" class="underline">Install one in Settings → Tools → Browser</a>.</p>`}
       <form noValidate onSubmit=${(e) => { e.preventDefault(); open(url); }} class="mt-4 flex gap-2">
         <${AddressInput} value=${url} onInput=${setUrl} onGo=${(u) => { setUrl(u); open(u); }} aria-label="Address" placeholder="example.com" autofocus
-          class="w-full h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent" />
+          class="w-full h-8 rounded-lg bg-raised border border-line px-2.5 text-sm outline-none focus:border-accent" />
         <${Button} kind="primary" type="submit" busy=${busy} disabled=${missing || b.startBlocked}>${url.trim() ? 'Open' : 'Open blank'}</${Button}>
       </form>
-      ${b.startBlocked && html`<p class="mt-3 text-[13px] text-muted">The browser opens once this message has started.</p>`}
+      ${b.startBlocked && html`<p class="mt-3 text-sm text-muted">The browser opens once this message has started.</p>`}
       ${error && html`<${ErrorBlock} class="mt-4 text-left" title="Could not open the browser" message=${error} />`}
     </div>
   </div>`;
@@ -335,7 +335,6 @@ const DEVICES = [
 const FIT_INTERVAL_MS = 80;
 const MIN_SIDE = 200;
 const MAX_SIDE = 4096;
-const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
 
 export function BrowserPanel({ room: r, browser: b }) {
   // `native` means a desktop bridge lease answers: the shell draws the tabs,
@@ -783,12 +782,12 @@ export function BrowserPanel({ room: r, browser: b }) {
           <${TabMenu} candidate=${browserTabCandidate(t)} active=${!!t.active} />
           <button type="button" aria-label=${'Close ' + label} title="Close this tab" disabled=${!linked} onClick=${() => closeTab(t)}
             class=${cx('ml-1 size-5 rounded hover:bg-hover inline-flex items-center justify-center disabled:opacity-50', !t.active && 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100')}><${Icon} name="x" size=${11} /></button>`;
-        const cls = cx('group flex items-center shrink-0 max-w-[180px] h-7 rounded-t-md border border-b-0 pl-2.5 pr-1 text-[12px]',
+        const cls = cx('group flex items-center shrink-0 max-w-[180px] h-7 rounded-t-md border border-b-0 pl-2.5 pr-1 text-xs',
           t.active ? 'bg-panel border-line text-fg' : 'border-transparent text-muted hover:bg-hover');
         return html`<${ReferenceSource} key=${t.id} candidate=${browserTabCandidate(t)} class=${cls}>${body}</${ReferenceSource}>`;
       })}
       <button type="button" aria-label="New tab" title="New tab" disabled=${!linked} onClick=${newTab}
-        class="sticky right-0 h-7 px-2 mb-0.5 rounded-md text-[13px] text-muted bg-bg hover:text-fg hover:bg-hover shrink-0 disabled:opacity-50">+</button>
+        class="sticky right-0 h-7 px-2 mb-0.5 rounded-md text-sm text-muted bg-bg hover:text-fg hover:bg-hover shrink-0 disabled:opacity-50">+</button>
     </div>
     <div class="browser-toolbar relative flex items-center gap-1 px-2 h-10 border-b border-line shrink-0">
       <${IconButton} icon="arrowLeft" size=${15} label="Back"
@@ -805,7 +804,7 @@ export function BrowserPanel({ room: r, browser: b }) {
         <${AddressInput} id="browser-address" value=${url} readOnly=${!canAddress} aria-label="Address" profile=${currentProfile}
           onFocus=${() => canAddress && setEditingUrl(true)} onBlur=${() => setEditingUrl(false)} onInput=${(value) => { startedAddress.current = null; setUrl(value); }}
           onGo=${(u) => { setUrl(u); navigate(u); }}
-          class=${cx('w-full h-6 px-1.5 text-[12px] font-mono outline-none bg-transparent border-0', !canAddress && 'text-faint')} />
+          class=${cx('w-full h-6 px-1.5 text-xs font-mono outline-none bg-transparent border-0', !canAddress && 'text-faint')} />
         <${LoginChip} offer=${offer} logins=${logins} host=${pageHost} profile=${currentProfile} canType=${native || driving}
           offerBusy=${!!pending.loginOffer} autofillBusy=${!!pending.autofill} onDecide=${decideOffer} onAutofill=${fillLogin} />
       </form>
@@ -818,7 +817,7 @@ export function BrowserPanel({ room: r, browser: b }) {
         <${Icon} name="pin" size=${12} /><span class="browser-tool-label">Annotate</span></button>`}
       ${native && ann && annArmed && !mark.picking && html`<button type="button" class="h-6 px-2 rounded-md border border-line hover:bg-hover disabled:opacity-50 shrink-0" disabled=${mark.picking || !!mark.pending}
         onClick=${() => mark.pickNative({ kind: 'page' })} title="Annotate the whole page">Whole page</button>`}
-      ${native && ann && mark.picking && html`<span class="text-muted text-[12px] shrink-0">Marking…</span>`}
+      ${native && ann && mark.picking && html`<span class="text-muted text-xs shrink-0">Marking…</span>`}
       <${BrowserOptionsMenu} mode=${mode}
         profileDisabled=${!linked || !!pending.profile} deviceDisabled=${native ? (!mode || !!pending.device) : (!driving || live.conn !== 'open' || !mode)}
         currentProfile=${currentProfile} profileOptions=${profileOptions}
@@ -827,7 +826,7 @@ export function BrowserPanel({ room: r, browser: b }) {
         zoom=${zoom} zoomBusy=${!!pending.zoom} onZoom=${setZoom} onFind=${page.error ? null : openFind} />
     </div>
     ${finding > 0 && !page.error && html`<${FindBar} id=${b.id} page=${page} focus=${finding} onClose=${() => { setFinding(0); typing.current?.focus({ preventScroll: true }); }} />`}
-    ${!native && html`<div class="flex items-center gap-2 px-3 py-1.5 border-b border-line text-[12px] shrink-0">
+    ${!native && html`<div class="flex items-center gap-2 px-3 py-1.5 border-b border-line text-xs shrink-0">
       <span class=${cx('size-1.5 rounded-full', live.conn === 'open' ? 'bg-ok' : 'bg-warn')}></span>
       <span class="flex-1 min-w-0 truncate text-muted">
         ${live.conn !== 'open' ? 'Connecting…' : mark.on ? (mark.picking ? 'Marking…' : 'Click an element or drag a region to annotate it. Esc to stop.') : lease.agentLock ? 'The agent locked input while it works.' : driving ? 'You are driving. Keys and clicks go to the page.' : lease.controller ? 'Someone else took over.' : 'Watching. Take over to click and type.'}
@@ -840,13 +839,13 @@ export function BrowserPanel({ room: r, browser: b }) {
     </div>`}
     <div class="relative flex-1 min-h-0 min-w-0 flex flex-col">
       ${nativeSlot && !page.error && html`<div data-native-browser-slot data-conversation-id=${b.id} data-tab-id=${nativeSlot.id} class="flex-1 min-h-0 min-w-0 ml-2"></div>`}
-      ${native && !nativeSlot && html`<div class="flex-1 min-h-0 grid place-items-center w-full">${!desktopShell && html`<span class="text-muted text-[13px]">This browser runs in NusaShell Desktop.</span>`}</div>`}
+      ${native && !nativeSlot && html`<div class="flex-1 min-h-0 grid place-items-center w-full">${!desktopShell && html`<span class="text-muted text-sm">This browser runs in NusaShell Desktop.</span>`}</div>`}
       ${!native && html`<div ref=${view} class=${cx('flex-1 min-h-0 flex items-center justify-center bg-raised/40 relative overflow-hidden', fitting ? 'p-0' : 'p-3')}>
         ${live.frame
           ? html`<img ref=${img} src=${live.frame} alt=${'Live view of ' + (page.title || page.url || 'the browser')} draggable="false" ...${pointer}
               style=${st?.device?.width ? { maxWidth: `min(100%, ${st.device.width}px)` } : undefined}
               class=${cx('max-w-full max-h-full border bg-white select-none touch-none', !fitting && 'rounded-lg', mark.on ? 'border-accent cursor-crosshair' : driving ? 'border-accent cursor-default' : 'border-line')} />`
-          : html`<span class="text-muted text-[13px]">Waiting for the first frame…</span>`}
+          : html`<span class="text-muted text-sm">Waiting for the first frame…</span>`}
         ${mark.on && html`<${MarkOverlay} mark=${mark} onView=${onView} room=${r} />`}
         ${live.frame && st?.agentPointer && html`<${AgentPointer} pointer=${st.agentPointer} onView=${onView} />`}
         <textarea ref=${typing} aria-label="Type into the page" autocomplete="off" autocapitalize="off" spellcheck="false"
@@ -870,9 +869,9 @@ export function BrowserPanel({ room: r, browser: b }) {
 function LoadError({ error, disabled, onReload }) {
   return html`<div role="alert" class="absolute inset-0 overflow-y-auto bg-panel flex flex-col items-center justify-center gap-1.5 p-6 text-center">
     <span class="text-faint mb-1"><${Icon} name="globe" size=${28} /></span>
-    <div class="text-[14px] font-medium">This site can't be reached</div>
-    <div class="max-w-80 text-[13px] text-muted break-words [overflow-wrap:anywhere]">${loadErrorText(error)}</div>
-    <div class="text-[11px] font-mono text-faint break-all">${error.code}</div>
+    <div class="text-base font-medium">This site can't be reached</div>
+    <div class="max-w-80 text-sm text-muted break-words [overflow-wrap:anywhere]">${loadErrorText(error)}</div>
+    <div class="text-2xs font-mono text-faint break-all">${error.code}</div>
     <${Button} class="mt-2" disabled=${disabled} onClick=${onReload}>Reload</${Button}>
   </div>`;
 }
@@ -891,21 +890,21 @@ function SiteChip({ url, cert, certCode, certError, certBusy, onTrust }) {
   return html`<span class="relative shrink-0">
     <button type="button" onClick=${() => setOpen(!open)}
       aria-label=${kind === 'https' ? 'View site information' : 'Not secure, view site information'}
-      class=${cx('h-5 px-1.5 rounded-md inline-flex items-center justify-center gap-1 text-[11px] font-medium hover:bg-hover', kind === 'cert' ? 'text-bad' : 'text-muted')}>
+      class=${cx('h-5 px-1.5 rounded-md inline-flex items-center justify-center gap-1 text-2xs font-medium hover:bg-hover', kind === 'cert' ? 'text-bad' : 'text-muted')}>
       ${kind === 'https' ? html`<${Icon} name="lock" size=${11} />` : 'Not secure'}
     </button>
     <${Popover} open=${open} onClose=${() => setOpen(false)} label="Site information" placement="bottom-start" layer="top" class="w-64 p-0">
       <div class="px-3 py-2.5 flex flex-col gap-1">
-        <div class="text-[13px] font-medium truncate">${title}</div>
-        ${kind === 'https' && html`<div class="text-[12px] text-muted">Connection is secure</div>`}
-        ${kind === 'http' && html`<div class="text-[12px] text-muted">Connection is not secure</div>
-          <div class="text-[12px] text-muted">Don't enter passwords or other sensitive information on this site.</div>`}
-        ${kind === 'cert' && html`<div class="text-[12px] font-medium text-bad">Certificate not trusted</div>
-          <div class="text-[12px] text-muted">${cert.host} uses a certificate this browser does not trust (${certCode}). Trust it only if you know this server.</div>
+        <div class="text-sm font-medium truncate">${title}</div>
+        ${kind === 'https' && html`<div class="text-xs text-muted">Connection is secure</div>`}
+        ${kind === 'http' && html`<div class="text-xs text-muted">Connection is not secure</div>
+          <div class="text-xs text-muted">Don't enter passwords or other sensitive information on this site.</div>`}
+        ${kind === 'cert' && html`<div class="text-xs font-medium text-bad">Certificate not trusted</div>
+          <div class="text-xs text-muted">${cert.host} uses a certificate this browser does not trust (${certCode}). Trust it only if you know this server.</div>
           ${certError && html`<${ErrorBlock} class="mt-1" title="The certificate was not trusted" message=${certError} />`}
           <div class="mt-1.5"><button type="button" disabled=${certBusy}
             onClick=${onTrust}
-            class="h-7 px-2.5 rounded-md bg-accent text-accent-fg text-[12px] font-medium disabled:opacity-50">Trust and reload</button></div>`}
+            class="h-7 px-2.5 rounded-md bg-accent text-accent-fg text-xs font-medium disabled:opacity-50">Trust and reload</button></div>`}
       </div>
     </${Popover}>
   </span>`;
@@ -924,7 +923,7 @@ function LoginChip({ offer, logins, host, profile, canType, offerBusy, autofillB
   return html`<span class="relative shrink-0">
     ${offer
       ? html`<button type="button" onClick=${() => setOpen(!open)} aria-label="Save login?"
-        class="h-5 px-1.5 rounded-md inline-flex items-center gap-1 text-[11px] font-medium bg-accent/15 text-accent hover:bg-accent/25">
+        class="h-5 px-1.5 rounded-md inline-flex items-center gap-1 text-2xs font-medium bg-accent/15 text-accent hover:bg-accent/25">
         <${Icon} name="key" size=${11} /> Save login?</button>`
       : html`<button type="button" onClick=${() => setOpen(!open)} aria-label="Saved logins"
         class="h-5 px-1 rounded-md inline-flex items-center justify-center text-muted hover:bg-hover hover:text-fg">
@@ -933,22 +932,22 @@ function LoginChip({ offer, logins, host, profile, canType, offerBusy, autofillB
       label=${offer ? 'Save this login?' : `Saved logins for ${host}`} placement="bottom-end" layer="top" class="w-64 py-1">
       ${offer
         ? html`<div class="px-3 pt-2.5 pb-1 flex flex-col gap-0.5">
-            <div class="text-[13px] font-medium">Save this login?</div>
-            <div class="text-[12px] truncate">${offer.username ? `${offer.username} · ${offerHost}` : offerHost}</div>
-            <div class="text-[12px] text-muted">Saved in the ${profile} profile.</div>
+            <div class="text-sm font-medium">Save this login?</div>
+            <div class="text-xs truncate">${offer.username ? `${offer.username} · ${offerHost}` : offerHost}</div>
+            <div class="text-xs text-muted">Saved in the ${profile} profile.</div>
           </div>
           <div class="flex justify-end gap-2 px-3 pb-2.5 pt-1.5">
             <button type="button" disabled=${offerBusy} onClick=${() => { setOpen(false); onDecide(false); }}
-              class="h-7 px-2.5 rounded-md text-[12px] text-muted hover:bg-hover disabled:opacity-50">Not now</button>
+              class="h-7 px-2.5 rounded-md text-xs text-muted hover:bg-hover disabled:opacity-50">Not now</button>
             <button type="button" disabled=${offerBusy} onClick=${() => { setOpen(false); onDecide(true); }}
-              class="h-7 px-2.5 rounded-md bg-accent text-accent-fg text-[12px] font-medium disabled:opacity-50">Save login</button>
+              class="h-7 px-2.5 rounded-md bg-accent text-accent-fg text-xs font-medium disabled:opacity-50">Save login</button>
           </div>`
-        : html`<div class="px-3 pt-2 pb-1 text-[13px] font-medium">Saved logins for ${host}</div>
+        : html`<div class="px-3 pt-2 pb-1 text-sm font-medium">Saved logins for ${host}</div>
           <div class="flex flex-col">
             ${logins.map((l) => html`<div key=${l.id} class="flex items-center gap-2 px-3 py-1.5">
-              <span class="flex-1 min-w-0 truncate text-[12px]">${l.username || '(no username)'}</span>
+              <span class="flex-1 min-w-0 truncate text-xs">${l.username || '(no username)'}</span>
               <button type="button" disabled=${autofillBusy} onClick=${() => { setOpen(false); onAutofill(l.id); }}
-                class="h-6 px-2 rounded-md text-[12px] text-muted hover:bg-hover disabled:opacity-50 shrink-0">Fill</button>
+                class="h-6 px-2 rounded-md text-xs text-muted hover:bg-hover disabled:opacity-50 shrink-0">Fill</button>
             </div>`)}
           </div>`}
     </${Popover}>
@@ -962,7 +961,7 @@ function LoginChip({ offer, logins, host, profile, canType, offerBusy, autofillB
 // is the mode, and is never selectable.
 function BrowserOptionsMenu({ mode, profileDisabled, deviceDisabled, currentProfile, profileOptions, consoleOpen, onConsole, onProfile, onDevice, onEnd, zoom, zoomBusy, onZoom, onFind }) {
   const [menuOpen, setMenuOpen] = useState(false);
-  const item = 'w-full flex items-center gap-2 px-3 h-9 text-left text-[13px] hover:bg-hover disabled:opacity-50 disabled:hover:bg-transparent';
+  const item = 'w-full flex items-center gap-2 px-3 h-9 text-left text-sm hover:bg-hover disabled:opacity-50 disabled:hover:bg-transparent';
   const pick = (close, fn) => () => { close(); fn(); };
   const radio = (o, fn) => html`<button type="button" role="menuitemradio" aria-checked=${o.checked} disabled=${o.disabled}
     onClick=${pick(() => setMenuOpen(false), () => fn(o.value))} class=${item}>
@@ -979,15 +978,15 @@ function BrowserOptionsMenu({ mode, profileDisabled, deviceDisabled, currentProf
     <${Popover} open=${menuOpen} onClose=${() => setMenuOpen(false)} label="Browser options" placement="bottom-end" layer="top" class="w-60 py-1">
       <div role="menu">
         ${profileOptions.length > 0 && html`<div role="group" aria-label="Profile">
-          <div class="px-3 pt-2 pb-1 text-[11px] font-medium uppercase tracking-wide text-faint">Profile</div>
+          <div class="px-3 pt-2 pb-1 text-2xs font-medium uppercase tracking-wide text-faint">Profile</div>
           ${profileOptions.map((o) => radio({ value: o.value, text: o.text, checked: o.value === currentProfile, disabled: profileDisabled }, onProfile))}
         </div>`}
         <div role="group" aria-label="Device">
-          <div class="px-3 pt-2 pb-1 text-[11px] font-medium uppercase tracking-wide text-faint">Device</div>
+          <div class="px-3 pt-2 pb-1 text-2xs font-medium uppercase tracking-wide text-faint">Device</div>
           ${deviceItems.map((o) => radio(o, onDevice))}
         </div>
         <div role="separator" class="my-1 border-t border-line"></div>
-        <div role="group" aria-label="Zoom" class="flex items-center gap-1 pl-3 pr-2 h-9 text-[13px]">
+        <div role="group" aria-label="Zoom" class="flex items-center gap-1 pl-3 pr-2 h-9 text-sm">
           <span class="w-4 shrink-0"></span><span class="flex-1 pl-1">Zoom</span>
           <${IconButton} icon="minus" size=${14} label="Zoom out" disabled=${zoomOff || zoomStep(zoom, -1) === null} onClick=${() => onZoom(zoomStep(zoom, -1))} />
           <button type="button" aria-label=${`Zoom ${zoom}%, reset`} title="Reset zoom" disabled=${zoomOff || zoom === 100} onClick=${() => onZoom(100)}
@@ -1024,24 +1023,25 @@ function SignInCard({ auth, busy, host, login, onAnswer, onPatch }) {
     onKeyDown=${(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onAnswer({ cancel: true }); } }}>
     <div role="dialog" aria-modal="true" aria-label=${'Sign in to ' + host}
       class="w-full max-w-sm rounded-2xl border border-line bg-panel shadow-pop p-5 flex flex-col gap-3">
-      <h2 class="text-[15px] font-semibold">Sign in to ${host}</h2>
-      <p class="text-[13px] text-muted">${auth.realm ? auth.realm + ' asks for a username and password.' : 'This site asks for a username and password.'}</p>
-      ${auth.origin.startsWith('http:') && html`<p class="text-[12px] text-muted">Your connection to this site is not private.</p>`}
-      ${auth.err && html`<p class="text-[12px] text-bad" role="alert">${auth.err}</p>`}
+      <h2 class="text-lg font-semibold">Sign in to ${host}</h2>
+      <p class="text-sm text-muted">${auth.realm ? auth.realm + ' asks for a username and password.' : 'This site asks for a username and password.'}</p>
+      ${auth.origin.startsWith('http:') && html`<p class="text-xs text-muted">Your connection to this site is not private.</p>`}
+      ${auth.err && html`<p class="text-xs text-bad" role="alert">${auth.err}</p>`}
       ${login && html`<${Button} kind="primary" class="self-start" disabled=${busy} onClick=${() => onAnswer({ loginId: login.id })}>Use saved login · ${login.username || '(no username)'}</${Button}>`}
       <form noValidate onSubmit=${submit} class="flex flex-col gap-3">
-        <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Username</span>
-          <input ref=${userRef} class=${inputCls} type="text" autocomplete="username" value=${auth.user} disabled=${busy}
-            onInput=${(e) => onPatch({ user: e.target.value })} /></label>
-        <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Password</span>
+        <${Field} label="Username">
+          <${TextInput} inputRef=${userRef} type="text" autocomplete="username" value=${auth.user} disabled=${busy}
+            onInput=${(e) => onPatch({ user: e.target.value })} />
+        </${Field}>
+        <${Field} label="Password" id="browser-auth-pass">
           <span class="relative block">
-            <input class=${cx(inputCls, 'pr-8')} type=${auth.showPass ? 'text' : 'password'} autocomplete="off" value=${auth.pass} disabled=${busy}
+            <${TextInput} id="browser-auth-pass" class="pr-8" type=${auth.showPass ? 'text' : 'password'} autocomplete="off" value=${auth.pass} disabled=${busy}
               onInput=${(e) => onPatch({ pass: e.target.value })} />
             <button type="button" aria-label=${auth.showPass ? 'Hide password' : 'Show password'} disabled=${busy}
               onClick=${() => onPatch({ showPass: !auth.showPass })}
               class="absolute right-1.5 top-1/2 -translate-y-1/2 size-6 rounded inline-flex items-center justify-center text-muted hover:text-fg hover:bg-hover">
               <${Icon} name=${auth.showPass ? 'eyeOff' : 'eye'} size=${14} /></button>
-          </span></label>
+          </span></${Field}>
         <${Checkbox} checked=${auth.save} onChange=${(v) => onPatch({ save: v })}>Save this login</${Checkbox}>
         <div class="flex justify-end gap-2">
           <${Button} kind="ghost" disabled=${busy} onClick=${() => onAnswer({ cancel: true })}>Cancel</${Button}>
@@ -1060,8 +1060,8 @@ function CertificateCard({ cert, code, error, busy, onTrust, onDismiss }) {
   return html`<div class="absolute inset-0 z-20 flex items-center justify-center bg-black/40 p-4">
     <div role="dialog" aria-modal="true" aria-label="Your connection is not private"
       class="w-full max-w-sm rounded-2xl border border-line bg-panel shadow-pop p-5 flex flex-col gap-3">
-      <h2 class="text-[15px] font-semibold">Your connection is not private</h2>
-      <p class="text-[13px] text-muted">${cert.host} uses a certificate this browser does not trust (${code}). Trust it only if you know this server.</p>
+      <h2 class="text-lg font-semibold">Your connection is not private</h2>
+      <p class="text-sm text-muted">${cert.host} uses a certificate this browser does not trust (${code}). Trust it only if you know this server.</p>
       ${error && html`<${ErrorBlock} title="The certificate was not trusted" message=${error} />`}
       <div class="flex justify-end gap-2">
         <${Button} kind="ghost" onClick=${onDismiss}>Dismiss</${Button}>
@@ -1117,7 +1117,7 @@ function AgentPointer({ pointer: p, onView }) {
     <svg width="20" height="22" viewBox="0 0 20 22" class="block drop-shadow" style="margin:-2px 0 0 -2px">
       <path d="M2 2 L2 18 L6.5 13.8 L9.6 20.5 L12.6 19.2 L9.6 12.6 L16 12.6 Z" fill="var(--accent)" stroke="white" stroke-width="1.6" stroke-linejoin="round" />
     </svg>
-    <span class="absolute left-4 top-5 whitespace-nowrap rounded-md bg-accent text-accent-fg text-[11px] font-medium px-1.5 py-0.5 shadow-pop">${ACTION_LABEL[p.action] || 'Agent'}</span>
+    <span class="absolute left-4 top-5 whitespace-nowrap rounded-md bg-accent text-accent-fg text-2xs font-medium px-1.5 py-0.5 shadow-pop">${ACTION_LABEL[p.action] || 'Agent'}</span>
   </div>`;
 }
 
@@ -1180,7 +1180,7 @@ function ConsolePanel({ id, page, onClose }) {
     }
   };
   return html`<section aria-label="Console" class="browser-console shrink-0 h-[40%] min-h-36 max-h-80 flex flex-col border-t border-line bg-panel">
-    <div class="flex items-center gap-2 h-8 px-3 border-b border-line shrink-0 text-[12px]">
+    <div class="flex items-center gap-2 h-8 px-3 border-b border-line shrink-0 text-xs">
       <${Icon} name="terminal" size=${13} class="text-muted" />
       <span class="font-medium">Console</span>
       <span class="text-faint truncate min-w-0 flex-1">${error || (lines.length ? '' : 'Nothing logged on this page yet')}</span>
@@ -1188,7 +1188,7 @@ function ConsolePanel({ id, page, onClose }) {
         onClick=${() => { setSince(Date.now()); setRan([]); }}>Clear</button>
       <${IconButton} icon="x" size=${14} label="Close the console" onClick=${onClose} />
     </div>
-    <div ref=${list} role="log" aria-live="polite" class="flex-1 min-h-0 overflow-y-auto font-mono text-[12px] leading-[1.45]"
+    <div ref=${list} role="log" aria-live="polite" class="flex-1 min-h-0 overflow-y-auto font-mono text-xs leading-[1.45]"
       onScroll=${(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 8; }}>
       ${lines.map((l, i) => html`<div key=${i} class=${cx('flex gap-2 px-3 py-0.5 border-b border-line/50', LEVEL_CLASS[l.level] || 'text-fg')}>
         <span class="w-3 shrink-0 text-faint select-none">${l.level === 'input' ? '›' : l.level === 'result' ? '‹' : ''}</span>
@@ -1196,11 +1196,11 @@ function ConsolePanel({ id, page, onClose }) {
       </div>`)}
     </div>
     <div class="flex items-start gap-2 px-3 py-1.5 border-t border-line shrink-0">
-      <span class="text-accent font-mono text-[12px] leading-6 select-none">›</span>
+      <span class="text-accent font-mono text-xs leading-6 select-none">›</span>
       <textarea value=${script} rows=${Math.min(6, script.split('\n').length)} aria-label="Run JavaScript in the page" placeholder="Run JavaScript in the page — Enter runs, Shift+Enter adds a line"
         spellcheck="false" autocomplete="off" autocapitalize="off" onInput=${(e) => setScript(e.target.value)} onKeyDown=${onKeyDown}
-        class="flex-1 min-w-0 resize-none bg-transparent outline-none font-mono text-[12px] leading-6 placeholder:text-faint"></textarea>
-      ${running && html`<span class="text-[11px] text-muted leading-6">Running…</span>`}
+        class="flex-1 min-w-0 resize-none bg-transparent outline-none font-mono text-xs leading-6 placeholder:text-faint"></textarea>
+      ${running && html`<span class="text-2xs text-muted leading-6">Running…</span>`}
     </div>
   </section>`;
 }
@@ -1360,10 +1360,10 @@ function MarkOverlay({ mark, onView }) {
   return html`
     ${at && html`<div class=${cx('absolute pointer-events-none rounded-[3px] border-2 border-accent bg-accent/10', dashed && 'border-dashed')}
       style=${{ left: at.left + 'px', top: at.top + 'px', width: Math.max(2, at.width) + 'px', height: Math.max(2, at.height) + 'px' }}>
-      ${!mark.pending && !mark.drag && mark.hover && html`<span class="absolute left-0 -top-5 max-w-64 truncate px-1.5 h-4.5 leading-[18px] rounded bg-accent text-accent-fg text-[11px] font-mono whitespace-nowrap">
+      ${!mark.pending && !mark.drag && mark.hover && html`<span class="absolute left-0 -top-5 max-w-64 truncate px-1.5 h-4.5 leading-[18px] rounded bg-accent text-accent-fg text-2xs font-mono whitespace-nowrap">
         ${'<' + (mark.hover.tagName || '') + '>'}${mark.hover.name ? ' ' + mark.hover.name : ''}</span>`}
     </div>`}
-    ${mark.picking && html`<div class="absolute inset-0 flex items-center justify-center pointer-events-none"><span class="px-2.5 py-1 rounded-md bg-panel border border-line text-[12px] shadow">Marking…</span></div>`}
+    ${mark.picking && html`<div class="absolute inset-0 flex items-center justify-center pointer-events-none"><span class="px-2.5 py-1 rounded-md bg-panel border border-line text-xs shadow">Marking…</span></div>`}
     ${mark.pending && html`<${MarkComment} mark=${mark} anchor=${at} />`}`;
 }
 
@@ -1397,23 +1397,22 @@ function MarkComment({ mark, anchor }) {
     <div class="flex items-start gap-2 min-w-0">
       <${Marker} n=${p.marker} />
       <span class="min-w-0 flex flex-col leading-tight">
-        <b class="text-[12px] truncate">${annotationLabel(d)}</b>
-        <small class="text-[11px] text-faint truncate font-mono">${d.kind === 'element' ? d.selector : d.pageUrl}</small>
+        <b class="text-xs truncate">${annotationLabel(d)}</b>
+        <small class="text-2xs text-faint truncate font-mono">${d.kind === 'element' ? d.selector : d.pageUrl}</small>
       </span>
     </div>
-    <textarea rows="2" placeholder="Comment for the agent…" aria-label="Comment" value=${comment}
+    <${TextArea} rows="2" resize=${false} placeholder="Comment for the agent…" aria-label="Comment" value=${comment}
       onInput=${(e) => setComment(e.target.value)}
       onKeyDown=${(e) => {
         if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); }
         else if (e.key === 'Escape') { e.preventDefault(); mark.discard(); }
-      }}
-      class="w-full resize-none rounded-md bg-raised border border-line px-2 py-1.5 text-[13px] outline-none focus:border-accent"></textarea>
-    <${Checkbox} checked=${shot} onChange=${setShot} class="text-[12px] text-muted">
+      }}></${TextArea}>
+    <${Checkbox} checked=${shot} onChange=${setShot} class="text-xs text-muted">
       Include screenshot <span class="text-faint">(badge ${p.marker})</span>
     </${Checkbox}>
     <div class="flex justify-end gap-1.5">
-      <button type="button" class="h-7 px-2.5 rounded-md text-[12px] text-muted hover:bg-hover" onClick=${mark.discard}>Cancel</button>
-      <button type="button" class="h-7 px-2.5 rounded-md text-[12px] bg-accent text-accent-fg hover:opacity-90" onClick=${submit}>Add to message</button>
+      <button type="button" class="h-7 px-2.5 rounded-md text-xs text-muted hover:bg-hover" onClick=${mark.discard}>Cancel</button>
+      <button type="button" class="h-7 px-2.5 rounded-md text-xs bg-accent text-accent-fg hover:opacity-90" onClick=${submit}>Add to message</button>
     </div>
   </div>`;
 }

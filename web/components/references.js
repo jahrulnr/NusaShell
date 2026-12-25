@@ -182,7 +182,7 @@ export function ReferenceMenu({ prefix, items, message, loading, active, onPick,
         class=${cx('w-full flex items-center gap-2 px-3 py-1.5 text-left min-w-0',
           off ? 'opacity-50 cursor-default' : 'hover:bg-hover', i === active && !off && 'bg-hover')}>
         <${Icon} name=${c.icon || KIND_ICON[c.kind] || 'link'} size=${14} class="shrink-0 text-muted" />
-        <span class="font-mono text-[13px] shrink-0 max-w-[45%] truncate">${c.kind === 'ticket' ? ticketLabel(c) : prefix + c.name}</span>
+        <span class="font-mono text-sm shrink-0 max-w-[45%] truncate">${c.kind === 'ticket' ? ticketLabel(c) : prefix + c.name}</span>
         <span class="text-xs text-faint shrink-0">${c.source || KIND_LABEL[c.kind] || c.kind}</span>
         ${off
           ? html`<span class="text-xs text-warn truncate min-w-0">${c.reason || 'Not available here'}</span>`

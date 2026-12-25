@@ -26,7 +26,7 @@ NusaShell installs built-in skills under `<storage.dir>/builtin-skills` at
 startup. `ai-provider-integration` teaches agents to integrate a provider
 API or an ACP agent into the application they are building.
 
-In **Settings → Skills → Built in**, open `media-generation` for six creative
+In **Settings → Skills**, search for and open `media-generation` for six creative
 playbooks (photography, product and marketing visuals, photo editing,
 illustration and diagrams, video, and music) and a guide to NusaShell's media
 tools. In a thread, try: “Use `media-generation` to write a prompt for a website
@@ -61,7 +61,7 @@ A revert holds the skill's name for the change's operation for 30 days: the pass
 
 ### What the Skills page does
 
-The Skills page (Settings → Skills) shows the current mode from settings and lists the catalog with levels, moves levels, and deletes a learned skill after one confirm. The page has three tabs — Browse, Changes the loop made, and Skill review — at `#/settings/skills/browse`, `/changes`, and `/review`; a bare `#/settings/skills` opens Browse. In the Browse tab, below the catalog, a danger action resets the whole learned library: it stays disabled until the page's `reset` summary says a reset has something to remove, its confirm names the actual learned-skill and proposal counts and what survives (owner, builtin, plugin, and workspace roots — a shared name simply becomes visible again), and a successful wipe toasts the counts the server returned. Its Changes the loop made tab lists `GET /api/skill-changes`: each change with what it did, why, and when; opening one shows the file it wrote beside the file it replaced; Revert asks for an optional reason and sends it. A change that cannot be reverted shows `revertBlock` instead of the button.
+The Skills page (Settings → Skills) lists the catalog with levels, moves levels, and deletes a learned skill after one confirm. The page has four tabs — Browse, Changes the loop made, Skill review, and Settings — at `#/settings/skills/browse`, `/changes`, `/review`, and `/settings`; a bare `#/settings/skills` opens Browse. The Settings tab holds the mode and a danger action that resets the whole learned library: it stays disabled until the page's `reset` summary says a reset has something to remove, its confirm names the actual learned-skill and proposal counts and what survives (owner, builtin, plugin, and workspace roots — a shared name simply becomes visible again), and a successful wipe toasts the counts the server returned. Its Changes the loop made tab lists `GET /api/skill-changes`: each change with what it did, why, and when; opening one shows the file it wrote beside the file it replaced; Revert asks for an optional reason and sends it. A change that cannot be reverted shows `revertBlock` instead of the button.
 
 The request and response shapes are in `docs/api/contract.md` and `docs/api/openapi.yaml`.
 

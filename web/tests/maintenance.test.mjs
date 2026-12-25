@@ -36,7 +36,7 @@ let host;
 function mount() {
   host = doc.createElement('div');
   doc.body.appendChild(host);
-  render(html`<${Memory} />`, host);
+  render(html`<${Memory} arg="settings" />`, host);
   return host;
 }
 

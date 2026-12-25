@@ -37,7 +37,7 @@ A link or button that opens a new window opens a tab in the Browser pane instead
 
 ## Troubleshooting
 
-- **Browser unavailable:** check the executable path and browser status in **Settings → Tools**.
+- **Browser unavailable:** check the executable path and browser status in **Settings → Tools → Browser**.
 - **The agent does not use browser tools:** check that the browser MCP server is enabled for the runtime; ACP agents may need a fresh session after MCP settings change.
 - **"This site can't be reached":** the Browser pane shows this when an address does not load, with the reason and Chromium's error code. Check the address, or start the server it points to, then press **Reload**. An agent that opens the address gets the same code.
 

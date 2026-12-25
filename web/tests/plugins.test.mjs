@@ -99,7 +99,7 @@ const cardWith = (text) => [...doc.querySelectorAll('div.rounded-xl')]
 const rowWith = (text) => [...doc.querySelectorAll('div.px-4.py-3')]
   .filter((el) => el.textContent.includes(text))
   .sort((a, b) => a.textContent.length - b.textContent.length)[0];
-const sectionTitles = () => [...doc.querySelectorAll('h3')].map((h) => h.textContent.trim());
+const sectionTitles = () => [...doc.querySelectorAll('h2')].map((h) => h.textContent.trim());
 const dialogOpen = () => !!doc.querySelector('dialog')?.open;
 // The shim's selector engine splits on whitespace, so attribute values with
 // spaces (aria-label, placeholder) are found by getAttribute instead.
@@ -155,7 +155,7 @@ test('recommended cards show only what is not installed, with server-driven acti
   });
 
   // Only the three not-installed entries stay in Recommended — nothing twice.
-  const recTitle = [...doc.querySelectorAll('h3')].find((h) => h.textContent === 'Recommended');
+  const recTitle = [...doc.querySelectorAll('h2')].find((h) => h.textContent === 'Recommended');
   const recSection = recTitle.closest('section');
   for (const gone of ['Setup Plugin', 'Off Plugin', 'HA Plugin', 'Update Plugin']) {
     assert.ok(!recSection.textContent.includes(gone), `${gone} still listed under Recommended`);

@@ -11,7 +11,7 @@ import { api, errorText } from '../lib/api.js';
 import { loadAgents, loadProviders } from '../lib/chat.js';
 import { ACP_CONTACT_NOTICE, BROWSER_IDENTITY, EXEC_GUARD_ADVICE, GRANT_ABSENT, GRANT_EFFECT, GRANT_INERT, GRANT_MCP_RULE, GRANT_NO_PROMISE, GUARD_MATRIX_ACP, GUARD_MATRIX_PROVIDER, GUARD_OFF, GUARD_OFF_GRANTS } from '../lib/disclosures.js';
 import { Icon } from './icons.js';
-import { cx, Button, Checkbox, ErrorBlock, Select, Spinner, Toggle, relTime } from './ui.js';
+import { cx, Button, Card, Checkbox, ErrorBlock, Field, PageHeader, Select, Spinner, TextArea, TextInput, Toggle, relTime } from './ui.js';
 import { EnhanceButton } from './enhance.js';
 
 const CHANNELS = [{ value: 'whatsapp', text: 'WhatsApp' }, { value: 'telegram', text: 'Telegram' }];
@@ -28,8 +28,6 @@ const RULES = [
   { value: 'guest', text: 'Answer as a guest' },
 ];
 const RULE_LABEL = { refuse: 'Refuse', ask: 'Refuse and tell me', guest: 'Answer as a guest' };
-const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
-const areaCls = 'rounded-lg bg-raised border border-line px-2.5 py-2 text-[13px] outline-none focus:border-accent w-full';
 
 // waIdentity turns what the owner typed for WhatsApp into a JID: a phone
 // number with its country code becomes its number JID; a JID stays.
@@ -604,20 +602,16 @@ export function Contacts() {
     ? data.groups?.find((g) => g.channel === entry.channels?.[0] && g.chatId === entry.chatId)
     : recordsRef.current.get(entry?.contactId));
 
-  return html`<div ref=${page} class="flex flex-col gap-5">
-    ${!open && html`<div class="flex items-start gap-3">
-      <div class="flex-1 min-w-0">
-        <h2 class="text-[17px] font-semibold">Contacts</h2>
-        <p class="text-muted text-[13px] mt-0.5">Everyone NusaShell can see on WhatsApp and Telegram. Seeing someone here never lets them in — only what you set on their page does.</p>
-      </div>
-    </div>`}
+  return html`<div ref=${page}>
+    ${!open && html`<${PageHeader} title="Contacts" desc="Everyone NusaShell can see on WhatsApp and Telegram. Seeing someone here never lets them in — only what you set on their page does." />`}
+    <div class="flex flex-col gap-5">
     ${data.status === 'loading' && html`<div class="flex flex-col gap-2" aria-busy="true">
       ${[1, 2, 3, 4].map((i) => html`<div key=${i} class="skeleton h-14 rounded-xl"></div>`)}
     </div>`}
     ${data.status === 'error' && html`<${ErrorBlock} title="Could not load contacts" message=${data.error} onRetry=${reload} />`}
     ${data.status === 'ready' && html`
       ${data.error && html`<${ErrorBlock} title="Could not refresh contacts" message=${data.error} onRetry=${load} />`}
-      ${!data.guardAssigned && data.policies.some((p) => p.value !== 'owner' && guardOn(p.rules?.guard)) && html`<div class="rounded-xl border border-warn/40 bg-warn/10 px-4 py-3 text-[13px] flex items-center gap-3">
+      ${!data.guardAssigned && data.policies.some((p) => p.value !== 'owner' && guardOn(p.rules?.guard)) && html`<div class="rounded-xl border border-warn/40 bg-warn/10 px-4 py-3 text-sm flex items-center gap-3">
         <${Icon} name="shield" size=${16} class="text-warn shrink-0" />
         <p class="flex-1 min-w-0">No guard model is assigned, so every guarded checkpoint denies. Assign one in Settings → Models.</p>
         <${Button} onClick=${() => { location.hash = '#/settings/models'; }}>Open Models</${Button}>
@@ -625,7 +619,7 @@ export function Contacts() {
       ${!open && html`<${Coverage} coverage=${coverage} rules=${data.rules} reload=${reload} />`}
       ${!open && html`<div role="tablist" aria-label="Contacts" class="flex gap-1 border-b border-line">
         ${[['people', counts ? `People (${counts.people})` : 'People'], ['groups', counts ? `Groups (${counts.groups})` : 'Groups'], ['policies', 'Policies']].map(([id, label]) => html`<button key=${id} type="button" role="tab" aria-selected=${tab === id}
-          class=${cx('inline-flex items-center h-9 px-2.5 -mb-px border-b-2 text-[13px] whitespace-nowrap', tab === id ? 'border-accent text-fg font-medium' : 'border-transparent text-muted hover:text-fg')}
+          class=${cx('inline-flex items-center h-9 px-2.5 -mb-px border-b-2 text-sm whitespace-nowrap', tab === id ? 'border-accent text-fg font-medium' : 'border-transparent text-muted hover:text-fg')}
           onClick=${() => setTab(id)}>${label}</button>`)}
       </div>`}
       ${!open && tab === 'people' && html`<${EntryList} kind="person" list=${lists.person} recordOf=${recordOf} policies=${data.policies}
@@ -640,6 +634,7 @@ export function Contacts() {
         policies=${data.policies} coverage=${coverage} guardAssigned=${data.guardAssigned}
         chatModel=${data.chatModel} onBack=${back} onReload=${reload} onOpenKey=${openKey} bump=${bump} detailSeq=${detailSeq} />`}
     `}
+    </div>
   </div>`;
 }
 
@@ -659,7 +654,7 @@ function Coverage({ coverage, rules, reload }) {
     return `${name} · showing only chats seen before`;
   };
   return html`<section class="flex flex-col gap-2">
-    ${coverage.map((c) => html`<div key=${c.channel} class=${cx('rounded-xl border px-3 py-2.5 text-[12px] flex flex-wrap items-center gap-2',
+    ${coverage.map((c) => html`<div key=${c.channel} class=${cx('rounded-xl border px-3 py-2.5 text-xs flex flex-wrap items-center gap-2',
       c.error ? 'border-warn/40 bg-warn/10 text-warn' : 'border-line bg-panel text-muted')}>
       <${Icon} name=${c.error ? 'alert' : 'message'} size=${13} class="shrink-0" />
       <span class="flex-1 min-w-[14rem]">${describe(c)}</span>
@@ -700,45 +695,45 @@ function EntryList({ kind, list, recordOf, policies, q, filter, onSearch, onFilt
     : (kind === 'group' ? 'No group matches.' : 'No one matches.');
   return html`<section class="flex flex-col gap-3">
     <div class="flex flex-wrap items-center gap-2">
-      <input class=${cx(inputCls, 'sm:w-64')} aria-label=${kind === 'group' ? 'Search groups' : 'Search people'} value=${q}
+      <${TextInput} class="sm:w-64" aria-label=${kind === 'group' ? 'Search groups' : 'Search people'} value=${q}
         onInput=${(ev) => onSearch(ev.target.value)} placeholder=${kind === 'group' ? 'Search groups by name or id' : 'Search people by name or address'} />
       <div class="flex flex-wrap gap-1" role="group" aria-label="Filter">
         ${filters.map((f) => html`<button key=${f.value} type="button" aria-pressed=${filter === f.value} onClick=${() => onFilter(f.value)}
-          class=${cx('h-7 px-2.5 rounded-full border text-[12px]', filter === f.value ? 'border-accent text-accent bg-accent/10' : 'border-line text-muted hover:text-fg')}>${f.text}</button>`)}
+          class=${cx('h-7 px-2.5 rounded-full border text-xs', filter === f.value ? 'border-accent text-accent bg-accent/10' : 'border-line text-muted hover:text-fg')}>${f.text}</button>`)}
       </div>
     </div>
     ${(list.status === 'idle' || list.status === 'loading') && !items.length && html`<div class="flex flex-col gap-2" aria-busy="true">
       ${[1, 2, 3].map((i) => html`<div key=${i} class="skeleton h-14 rounded-xl"></div>`)}
     </div>`}
     ${list.status === 'error' && !items.length && html`<${ErrorBlock} title="Could not load the directory" message=${list.error} onRetry=${onRetry} />`}
-    ${list.status === 'ready' && !items.length && html`<p class="text-[13px] text-faint px-1">${empty}</p>`}
+    ${list.status === 'ready' && !items.length && html`<p class="text-sm text-faint px-1">${empty}</p>`}
     ${items.length > 0 && html`<ul class="rounded-xl border border-line bg-panel divide-y divide-line">
-      ${items.map((e) => html`<li key=${e.key}><${Row} entry=${e} status=${statusOf(e, null, policies)} draft=${dirty(e, recordOf(e), draftOf(e.key))} onOpen=${() => onOpen(e)} /></li>`)}
+      ${items.map((e) => html`<li key=${e.key}><${ContactRow} entry=${e} status=${statusOf(e, null, policies)} draft=${dirty(e, recordOf(e), draftOf(e.key))} onOpen=${() => onOpen(e)} /></li>`)}
     </ul>`}
-    ${list.status === 'error' && items.length > 0 && html`<p class="text-[12px] text-bad text-center">Couldn’t refresh — <button type="button" class="underline" onClick=${onRetry}>Retry</button></p>`}
+    ${list.status === 'error' && items.length > 0 && html`<p class="text-xs text-bad text-center">Couldn’t refresh — <button type="button" class="underline" onClick=${onRetry}>Retry</button></p>`}
     ${list.next && html`<div class="flex flex-col items-center gap-1.5">
       <${Button} kind="ghost" onClick=${() => onMore(kind)}>Load more</${Button}>
-      <p class="text-[11px] text-faint">Showing ${items.length} of ${list.matched}</p>
+      <p class="text-2xs text-faint">Showing ${items.length} of ${list.matched}</p>
     </div>`}
-    ${list.more === 'error' && html`<p class="text-[12px] text-bad text-center">Couldn’t load more · <button type="button" class="underline" onClick=${() => onMore(kind)}>Retry</button></p>`}
+    ${list.more === 'error' && html`<p class="text-xs text-bad text-center">Couldn’t load more · <button type="button" class="underline" onClick=${() => onMore(kind)}>Retry</button></p>`}
     <div ref=${sentinel} />
   </section>`;
 }
 
-// Row is one entry as the list draws it: the decision first, the identity
+// ContactRow is one entry as the list draws it: the decision first, the identity
 // second, and the metadata badges apart from both.
-function Row({ entry, status, draft, onOpen }) {
+function ContactRow({ entry, status, draft, onOpen }) {
   const tone = TONES[status.tone] || TONES.muted;
   const id = primaryID(entry);
   return html`<button type="button" onClick=${onOpen} class="w-full text-left px-3 py-2.5 flex items-start gap-3 hover:bg-raised focus-visible:ring-1 ring-accent rounded-xl">
     <span class="mt-1.5 size-2 shrink-0 rounded-full ${tone.dot}" aria-hidden="true"></span>
     <span class="flex-1 min-w-0 flex flex-col gap-1">
       <span class="flex flex-wrap items-center gap-2">
-        <span class="truncate text-[13px] font-medium">${entryName(entry)}</span>
-        <span class=${cx('text-[11px] px-1.5 py-0.5 rounded border shrink-0', tone.chip)} title=${status.reason || ''}>${status.label}</span>
-        ${draft && html`<span class="text-[10px] px-1 rounded border border-accent text-accent shrink-0">Draft</span>`}
+        <span class="truncate text-sm font-medium">${entryName(entry)}</span>
+        <span class=${cx('text-2xs px-1.5 py-0.5 rounded border shrink-0', tone.chip)} title=${status.reason || ''}>${status.label}</span>
+        ${draft && html`<span class="text-2xs px-1 rounded border border-accent text-accent shrink-0">Draft</span>`}
       </span>
-      <span class="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-faint">
+      <span class="flex flex-wrap items-center gap-x-2 gap-y-1 text-2xs text-faint">
         ${id && html`<span class="font-mono truncate">${id}</span>`}
         ${id && html`<${Copy} text=${id} label=${'Copy ' + id} />`}
         <span>· ${(entry.channels || []).map(channelName).join(', ')}</span>
@@ -746,8 +741,8 @@ function Row({ entry, status, draft, onOpen }) {
         ${entry.participants ? html`<span>· ${entry.participants} members</span>` : null}
       </span>
       ${(healthChips(entry).length > 0 || entry.request) && html`<span class="flex flex-wrap gap-1">
-        ${healthChips(entry).map((h) => html`<span key=${h.key} title=${h.why} class="text-[10px] px-1 rounded border border-warn/50 text-warn">${h.label}</span>`)}
-        ${entry.request && html`<span class="text-[10px] px-1 rounded border border-line text-muted" title=${'A message from them was turned away ' + relTime(entry.request.lastAt)}>Wrote ${relTime(entry.request.lastAt)}</span>`}
+        ${healthChips(entry).map((h) => html`<span key=${h.key} title=${h.why} class="text-2xs px-1 rounded border border-warn/50 text-warn">${h.label}</span>`)}
+        ${entry.request && html`<span class="text-2xs px-1 rounded border border-line text-muted" title=${'A message from them was turned away ' + relTime(entry.request.lastAt)}>Wrote ${relTime(entry.request.lastAt)}</span>`}
       </span>`}
     </span>
     <${Icon} name="chevronRight" size=${13} class="text-faint mt-1 shrink-0" />
@@ -813,7 +808,7 @@ function Detail({ open, recordOf, recordStateOf, onRecordRead, onRecordRetry, po
     <div class="flex items-center gap-2">
       <${Button} kind="ghost" onClick=${onBack}><${Icon} name="arrowLeft" size=${14} /> ${kindLabel}</${Button}>
     </div>
-    <p class="text-[13px] text-muted">This entry is no longer in the directory.</p>
+    <p class="text-sm text-muted">This entry is no longer in the directory.</p>
   </div>`;
   if (!entry) {
     if (view.status === 'error') return html`<div class="flex flex-col gap-4">
@@ -889,46 +884,44 @@ function Detail({ open, recordOf, recordStateOf, onRecordRead, onRecordRetry, po
     <div class="flex items-center gap-2">
       <${Button} kind="ghost" onClick=${onBack}><${Icon} name="arrowLeft" size=${14} /> ${kindLabel}</${Button}>
     </div>
-    <div class="flex flex-col gap-1.5">
-      <div class="flex flex-wrap items-center gap-2">
-        <h2 class="text-[17px] font-semibold min-w-0 truncate">${entryName(entry)}</h2>
-        <span class=${cx('text-[11px] px-1.5 py-0.5 rounded border', tone.chip)} title=${status.reason || ''}>${status.label}</span>
-      </div>
-      <div class="flex flex-wrap items-center gap-2 text-[12px] text-faint">
+    <${PageHeader}
+      title=${html`<span class="inline-flex flex-wrap items-center gap-2 min-w-0">${entryName(entry)}<span class=${cx('text-2xs px-1.5 py-0.5 rounded border', tone.chip)} title=${status.reason || ''}>${status.label}</span></span>`}
+      desc=${html`<span class="flex flex-wrap items-center gap-2 text-xs text-faint">
         ${ids.filter(Boolean).map((x) => html`<span key=${x} class="font-mono">${x}</span><${Copy} text=${x} label=${'Copy ' + x} />`)}
         <span>· ${(entry.channels || []).map(channelName).join(', ')}</span>
         ${entry.lastSeenAt && html`<span>· last seen ${relTime(entry.lastSeenAt)}</span>`}
         ${entry.participants ? html`<span>· ${entry.participants} members</span>` : null}
-      </div>
-      ${healthChips(entry).length > 0 && html`<div class="flex flex-col gap-1 mt-1">
-        ${healthChips(entry).map((h) => html`<span key=${h.key} class="text-[11px] text-warn flex items-start gap-1.5">
+      </span>`} />
+    <div class="flex flex-col gap-1">
+      ${healthChips(entry).length > 0 && html`<div class="flex flex-col gap-1">
+        ${healthChips(entry).map((h) => html`<span key=${h.key} class="text-2xs text-warn flex items-start gap-1.5">
           <${Icon} name="alert" size=${12} class="shrink-0 mt-0.5" /><span><span class="font-medium">${h.label}:</span> ${h.why}</span>
         </span>`)}
       </div>`}
-      ${entry.recorded && !entry.configured && html`<p class="text-[11px] text-faint">Imported and never configured — unlinking ${channelName(primaryChannel(entry))} forgets this record.</p>`}
+      ${entry.recorded && !entry.configured && html`<p class="text-2xs text-faint">Imported and never configured — unlinking ${channelName(primaryChannel(entry))} forgets this record.</p>`}
     </div>
 
     <div class="rounded-xl border border-accent/40 bg-accent/5 px-4 py-3">
-      <p class="text-[13px] leading-relaxed">${emph(effectSentence(entry.kind, entry, draft, coverage))}</p>
+      <p class="text-sm leading-relaxed">${emph(effectSentence(entry.kind, entry, draft, coverage))}</p>
     </div>
 
     ${entry.kind === 'group'
       ? html`<${GroupForm} entry=${entry} record=${record} draft=${draft} edit=${edit} policies=${policies} guardAssigned=${guardAssigned} chatModel=${chatModel} showAll=${showAll} setShowAll=${setShowAll} onBack=${onBack} onReload=${onReload} />`
       : html`<${PersonForm} entry=${entry} record=${record} draft=${draft} edit=${edit} policies=${policies} guardAssigned=${guardAssigned} chatModel=${chatModel} duplicates=${view.duplicates} showAll=${showAll} setShowAll=${setShowAll} onBack=${onBack} onReload=${onReload} />`}
 
-    ${entry.request && html`<div class="rounded-xl border border-line bg-panel px-4 py-3 text-[12px] flex flex-wrap items-center gap-2">
+    ${entry.request && html`<div class="rounded-xl border border-line bg-panel px-4 py-3 text-xs flex flex-wrap items-center gap-2">
       <span class="flex-1 min-w-0">Wrote ${entry.request.count} ${entry.request.count === 1 ? 'time' : 'times'}, last ${relTime(entry.request.lastAt)}${entry.request.chatName ? ` in ${entry.request.chatName}` : ''}.</span>
       <${Button} kind="ghost" onClick=${async () => { try { await api.dismissContactRequest(entry.request.channel, entry.request.externalId); toast('Dismissed.'); onReload(); } catch (e) { toast(errorText(e), 'error'); } }}>Dismiss</${Button}>
     </div>`}
 
-    ${view.status === 'error' && html`<p class="text-[12px] text-bad">Couldn’t refresh this entry — <button type="button" class="underline" onClick=${loadEntry}>Retry</button></p>`}
-    ${failure && html`<p role="alert" class="text-[12px] text-bad">${failure}</p>`}
-    ${conflict && html`<div role="alert" class="rounded-xl border border-warn/40 bg-warn/10 px-4 py-3 text-[12px] flex flex-wrap items-center gap-2">
+    ${view.status === 'error' && html`<p class="text-xs text-bad">Couldn’t refresh this entry — <button type="button" class="underline" onClick=${loadEntry}>Retry</button></p>`}
+    ${failure && html`<p role="alert" class="text-xs text-bad">${failure}</p>`}
+    ${conflict && html`<div role="alert" class="rounded-xl border border-warn/40 bg-warn/10 px-4 py-3 text-xs flex flex-wrap items-center gap-2">
       <span class="flex-1 min-w-0">This ${entry.kind === 'group' ? 'group' : 'contact'} changed somewhere else. Your edits are still here — reload to see the latest, then save again.</span>
       <${Button} onClick=${async () => { await onReload(); bump((n) => n + 1); }}>Reload latest</${Button}>
     </div>`}
     ${touched && html`<div class="sticky bottom-0 -mx-1 px-1 py-2 bg-panel border-t border-line flex flex-wrap items-center gap-2">
-      <span class="text-[12px] text-muted">${draft.recorded ? 'Unsaved changes' : entry.kind === 'group' ? 'Not added yet' : 'Not a contact yet'}</span>
+      <span class="text-xs text-muted">${draft.recorded ? 'Unsaved changes' : entry.kind === 'group' ? 'Not added yet' : 'Not a contact yet'}</span>
       <span class="flex-1"></span>
       <${Button} kind="ghost" onClick=${discard}>Discard</${Button}>
       <${Button} kind="primary" busy=${busy} onClick=${save}>${!draft.recorded ? (entry.kind === 'group' ? 'Add group' : 'Add as contact') : 'Save'}</${Button}>
@@ -938,7 +931,7 @@ function Detail({ open, recordOf, recordStateOf, onRecordRead, onRecordRetry, po
 
 function FormSection({ title, children, hint }) {
   return html`<section class="rounded-xl border border-line bg-panel px-4 py-3 flex flex-col gap-3">
-    ${title && html`<div><h3 class="text-[13px] font-medium">${title}</h3>${hint && html`<p class="text-[11px] text-faint">${hint}</p>`}</div>`}
+    ${title && html`<div><h3 class="text-sm font-medium">${title}</h3>${hint && html`<p class="text-2xs text-faint">${hint}</p>`}</div>`}
     ${children}
   </section>`;
 }
@@ -983,7 +976,7 @@ function PersonForm({ entry, record, draft, edit, policies, guardAssigned, chatM
         ${[['on', 'On'], ['off', 'Off'], ['blocked', 'Blocked']].map(([v, t]) => {
           const cur = draft.policy === 'blocked' ? 'blocked' : draft.enabled === false ? 'off' : 'on';
           return html`<button key=${v} type="button" role="radio" aria-checked=${cur === v} disabled=${owner && v !== 'on'}
-            class=${cx('px-3 h-7 rounded-md text-[13px] disabled:opacity-40', cur === v ? 'bg-panel text-fg shadow-sm' : 'text-muted hover:text-fg')}
+            class=${cx('px-3 h-7 rounded-md text-sm disabled:opacity-40', cur === v ? 'bg-panel text-fg shadow-sm' : 'text-muted hover:text-fg')}
             onClick=${() => {
               if (v === 'blocked') edit({ policy: 'blocked', enabled: true });
               else if (v === 'off') edit({ enabled: false, policy: draft.policy === 'blocked' ? 'guest' : draft.policy });
@@ -992,29 +985,32 @@ function PersonForm({ entry, record, draft, edit, policies, guardAssigned, chatM
         })}
       </div>
       ${owner
-        ? html`<p class="text-[11px] text-faint">The owner is always on.</p>`
+        ? html`<p class="text-2xs text-faint">The owner is always on.</p>`
         : html`<div class="flex flex-col gap-1.5 max-w-xs">
-            <span class="text-muted text-[12px]">Policy</span>
+            <span class="text-muted text-xs">Policy</span>
             <${Select} label="Policy" value=${draft.policy === 'blocked' ? 'blocked' : draft.policy} disabled=${draft.enabled === false}
               options=${policyOptions} onChange=${(v) => edit({ policy: v, enabled: v === 'blocked' ? true : draft.enabled, overrideTools: null })} />
-            ${draft.enabled === false && html`<span class="text-[11px] text-faint">Kept for when you turn them back on.</span>`}
+            ${draft.enabled === false && html`<span class="text-2xs text-faint">Kept for when you turn them back on.</span>`}
           </div>`}
       ${!owner && html`<${ExecGrant} checked=${execOn} guarded=${effGuard.input && effGuard.tool && effGuard.reply} onChange=${setExec} />`}
-      ${!draft.recorded && html`<p class="text-[11px] text-faint">Not added yet — saving turns this into a contact with these settings.</p>`}
+      ${!draft.recorded && html`<p class="text-2xs text-faint">Not added yet — saving turns this into a contact with these settings.</p>`}
     </${FormSection}>
 
     <${FormSection} title="Who they are">
-      <label class="flex flex-col gap-1.5"><span class="text-muted text-[12px]">Name</span>
-        <input class=${inputCls} aria-label="Name" value=${draft.name} onInput=${(e) => edit({ name: e.target.value })} placeholder="Ana" /></label>
-      <label class="flex flex-col gap-1.5"><span class="text-muted text-[12px]">Notes <span class="text-faint">· for you; the assistant does not read them</span></span>
-        <textarea class=${areaCls} aria-label="Notes" rows="2" value=${draft.notes} onInput=${(e) => edit({ notes: e.target.value })}></textarea></label>
+      <${Field} label="Name">
+        <${TextInput} aria-label="Name" value=${draft.name} onInput=${(e) => edit({ name: e.target.value })} placeholder="Ana" />
+      </${Field}>
+      <${Field} label=${html`Notes <span class="text-faint">· for you; the assistant does not read them</span>`}>
+        <${TextArea} aria-label="Notes" rows="2" value=${draft.notes} onInput=${(e) => edit({ notes: e.target.value })}></${TextArea}>
+      </${Field}>
       <div class="flex flex-col gap-1.5">
-        <label class="flex flex-col gap-1.5"><span class="text-muted text-[12px]">Contact persona</span>
-          <textarea ref=${briefArea} class=${areaCls} aria-label="Contact persona" rows="3" value=${draft.brief} onInput=${(e) => edit({ brief: e.target.value })}
-            placeholder="My manager; formal Indonesian, precise numbers, no small talk"></textarea></label>
+        <${Field} label="Contact persona">
+          <${TextArea} inputRef=${briefArea} aria-label="Contact persona" rows="3" value=${draft.brief} onInput=${(e) => edit({ brief: e.target.value })}
+                      placeholder="My manager; formal Indonesian, precise numbers, no small talk"></${TextArea}>
+        </${Field}>
         <${EnhanceButton} key=${'person:' + entry.key} kind="contact-brief" id=${'person:' + entry.key} name=${(draft.name || '').trim()}
           value=${draft.brief} onChange=${(t) => edit({ brief: t })} field=${briefArea} />
-        <span class="text-[11px] text-faint">How the assistant talks to them — relation, language, register. Shapes tone only; grants nothing.</span>
+        <span class="text-2xs text-faint">How the assistant talks to them — relation, language, register. Shapes tone only; grants nothing.</span>
       </div>
     </${FormSection}>
 
@@ -1026,8 +1022,8 @@ function PersonForm({ entry, record, draft, edit, policies, guardAssigned, chatM
       </span>`)}</div>`}
       <${IdentityAdd} onAdd=${(i) => edit({ identities: [...draft.identities, i] })} />
       ${candidates.length > 0 && html`<div class="flex flex-col gap-1.5 pt-1 border-t border-line">
-        <span class="text-[11px] text-warn">Looks like the same person as ${candidates.map((c) => entryName(c)).join(', ')}.</span>
-        ${candidates.map((c) => html`<div key=${c.key} class="flex items-center gap-2 text-[12px]">
+        <span class="text-2xs text-warn">Looks like the same person as ${candidates.map((c) => entryName(c)).join(', ')}.</span>
+        ${candidates.map((c) => html`<div key=${c.key} class="flex items-center gap-2 text-xs">
           <span class="flex-1 min-w-0 truncate">${entryName(c)} <span class="text-faint">· ${(c.identities || []).map(identityText).join(', ')}</span></span>
           ${c.recorded && draft.recorded && c.contactId && c.contactId !== draft.contactId
             ? html`<${Button} kind="ghost" onClick=${async () => {
@@ -1044,13 +1040,13 @@ function PersonForm({ entry, record, draft, edit, policies, guardAssigned, chatM
     </${FormSection}>
 
     <${FormSection}>
-      <button type="button" class="flex items-center gap-2 text-[12px] text-muted hover:text-fg" aria-expanded=${showAll} onClick=${() => setShowAll(!showAll)}>
+      <button type="button" class="flex items-center gap-2 text-xs text-muted hover:text-fg" aria-expanded=${showAll} onClick=${() => setShowAll(!showAll)}>
         <${Icon} name=${showAll ? 'chevronDown' : 'chevronRight'} size=${13} /> Guard checks for this person
       </button>
       ${showAll && html`<div class="flex flex-col gap-2">
         <${Checkbox} checked=${draft.guardOn} onChange=${(v) => edit({ guardOn: v, guard: v ? guardValue(draft.guardOn ? draft.guard : policies.find((p) => p.value === draft.policy)?.rules?.guard) : draft.guard })}>Override the policy’s guard</${Checkbox}>
-        <p class="text-[11px] text-faint">${draft.guardOn ? 'Replaces the policy’s guard entirely.' : 'Inherited from ' + policyName(policies, draft.policy) + '.'}</p>
-        ${!guardAssigned && (draft.guardOn ? guardOn(draft.guard) : guardOn(policies.find((p) => p.value === draft.policy)?.rules?.guard)) && html`<p class="rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-[12px] text-warn">No guard model is assigned — every guarded checkpoint denies. Assign one in Settings → Models or turn this guard off.</p>`}
+        <p class="text-2xs text-faint">${draft.guardOn ? 'Replaces the policy’s guard entirely.' : 'Inherited from ' + policyName(policies, draft.policy) + '.'}</p>
+        ${!guardAssigned && (draft.guardOn ? guardOn(draft.guard) : guardOn(policies.find((p) => p.value === draft.policy)?.rules?.guard)) && html`<p class="rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn">No guard model is assigned — every guarded checkpoint denies. Assign one in Settings → Models or turn this guard off.</p>`}
         ${draft.guardOn
           ? html`<${GuardBlock} value=${draft.guard} baseline=${guardBaseline} onChange=${(g) => edit({ guard: g })}
               enhanceId=${'person:' + entry.key} name=${(draft.name || '').trim()} />`
@@ -1059,7 +1055,7 @@ function PersonForm({ entry, record, draft, edit, policies, guardAssigned, chatM
     </${FormSection}>
 
     ${draft.recorded && entry.policy !== 'owner' && html`<${FormSection} title="Danger zone">
-      <div class="flex flex-wrap items-center gap-2 text-[12px]">
+      <div class="flex flex-wrap items-center gap-2 text-xs">
         <span class="flex-1 min-w-0 text-muted">Deleting forgets this person; their messages are turned away again by the stranger rule.</span>
         <${Button} kind="danger" onClick=${async () => {
           if (!(await askConfirm({ title: `Delete ${entryName(entry)}?`, body: 'Their messages are turned away again, by the rule for strangers.', confirm: 'Delete', danger: true }))) return;
@@ -1087,7 +1083,7 @@ function IdentityAdd({ onAdd }) {
   };
   return html`<div class="flex gap-2">
     <${Select} label="Channel" class="w-36 shrink-0" value=${channel} options=${CHANNELS} onChange=${setChannel} />
-    <input class=${inputCls} aria-label="Address" value=${address} onInput=${(e) => setAddress(e.target.value)}
+    <${TextInput} aria-label="Address" value=${address} onInput=${(e) => setAddress(e.target.value)}
       onKeyDown=${(e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } }}
       placeholder=${channel === 'whatsapp' ? '+62 812 3456 7890, or a JID such as 1234@lid' : 'Telegram user id, e.g. 123456789'} />
     <${Button} disabled=${!address.trim()} onClick=${add}>Add</${Button}>
@@ -1107,58 +1103,60 @@ function GroupForm({ entry, record, draft, edit, policies, guardAssigned, chatMo
     <${FormSection} title="Answering">
       <div class="flex gap-1 p-0.5 rounded-lg bg-raised border border-line w-fit" role="radiogroup" aria-label="Answering">
         ${[['on', 'On'], ['off', 'Off']].map(([v, t]) => html`<button key=${v} type="button" role="radio" aria-checked=${(draft.enabled !== false) === (v === 'on')}
-          class=${cx('px-3 h-7 rounded-md text-[13px]', (draft.enabled !== false) === (v === 'on') ? 'bg-panel text-fg shadow-sm' : 'text-muted hover:text-fg')}
+          class=${cx('px-3 h-7 rounded-md text-sm', (draft.enabled !== false) === (v === 'on') ? 'bg-panel text-fg shadow-sm' : 'text-muted hover:text-fg')}
           onClick=${() => edit({ enabled: v === 'on' })}>${t}</button>`)}
       </div>
-      ${!draft.recorded && html`<p class="text-[11px] text-faint">Not added yet — saving records this group with these settings.</p>`}
+      ${!draft.recorded && html`<p class="text-2xs text-faint">Not added yet — saving records this group with these settings.</p>`}
     </${FormSection}>
 
     <${FormSection} title="Audience" hint="Who in this group is answered, and with what rights.">
-      <div role="radiogroup" aria-label="Audience" class="flex flex-col gap-1.5 text-[13px]">
+      <div role="radiogroup" aria-label="Audience" class="flex flex-col gap-1.5 text-sm">
         ${[['refuse', 'Contacts only', 'Members who are your contacts are answered; everyone else is refused.'],
            ['ask', 'Contacts only, and tell me about others', 'Like Contacts only, and a message from an unknown member tells you.'],
            ['guest', 'Guests allowed', 'Unknown members are answered as guests, inside the ceiling.']].map(([v, t, d]) => html`<button key=${v} type="button" role="radio" aria-checked=${draft.memberDefault === v}
           class=${cx('flex items-start gap-2 rounded-lg border px-3 py-2 text-left', draft.memberDefault === v ? 'border-accent bg-accent/5' : 'border-line hover:bg-raised')}
           onClick=${() => edit({ memberDefault: v })}>
           <span class=${cx('mt-1 size-3 shrink-0 rounded-full border', draft.memberDefault === v ? 'border-accent bg-accent' : 'border-line')}></span>
-          <span class="min-w-0"><span class="block">${t}</span><span class="block text-[11px] text-faint">${d}</span></span>
+          <span class="min-w-0"><span class="block">${t}</span><span class="block text-2xs text-faint">${d}</span></span>
         </button>`)}
       </div>
-      <label class="flex flex-col gap-1.5 max-w-xs"><span class="text-muted text-[12px]">Ceiling — the most any member can get here</span>
+      <label class="flex flex-col gap-1.5 max-w-xs"><span class="text-muted text-xs">Ceiling — the most any member can get here</span>
         <${Select} label="Ceiling" value=${draft.ceiling} options=${ceilings} onChange=${(v) => edit({ ceiling: v })} /></label>
     </${FormSection}>
 
     <${FormSection} title="What serves this group">
       <div class="flex flex-col gap-1.5">
-        <label class="flex flex-col gap-1.5"><span class="text-muted text-[12px]">Group persona</span>
-          <textarea ref=${briefArea} class=${areaCls} aria-label="Group persona" rows="3" value=${draft.brief} onInput=${(e) => edit({ brief: e.target.value })}
-            placeholder="The team stand-up; concise, English, no small talk"></textarea></label>
+        <${Field} label="Group persona">
+          <${TextArea} inputRef=${briefArea} aria-label="Group persona" rows="3" value=${draft.brief} onInput=${(e) => edit({ brief: e.target.value })}
+                      placeholder="The team stand-up; concise, English, no small talk"></${TextArea}>
+        </${Field}>
         <${EnhanceButton} key=${'group:' + entry.key} kind="contact-brief" id=${'group:' + entry.key} name=${(draft.name || '').trim()}
           value=${draft.brief} onChange=${(t) => edit({ brief: t })} field=${briefArea} />
-        <span class="text-[11px] text-faint">How the assistant talks in this group — relation, language, register. Shapes tone only; grants nothing.</span>
+        <span class="text-2xs text-faint">How the assistant talks in this group — relation, language, register. Shapes tone only; grants nothing.</span>
       </div>
       <${ServingModelPicker} value=${draft.model} runtimes=${policies.find((p) => p.value === draft.ceiling)?.rules?.runtimes} chatModel=${chatModel} onChange=${(m) => edit({ model: m })} />
     </${FormSection}>
 
     <${FormSection}>
-      <button type="button" class="flex items-center gap-2 text-[12px] text-muted hover:text-fg" aria-expanded=${showAll} onClick=${() => setShowAll(!showAll)}>
+      <button type="button" class="flex items-center gap-2 text-xs text-muted hover:text-fg" aria-expanded=${showAll} onClick=${() => setShowAll(!showAll)}>
         <${Icon} name=${showAll ? 'chevronDown' : 'chevronRight'} size=${13} /> Guard checks in this group
       </button>
       ${showAll && html`<div class="flex flex-col gap-2">
-        ${GUARD_CHECKS.map((c) => html`<div key=${c.key} class="flex items-center gap-2.5 text-[13px]">
+        ${GUARD_CHECKS.map((c) => html`<div key=${c.key} class="flex items-center gap-2.5 text-sm">
           <${Toggle} checked=${!!draft.guard[c.key]} label=${c.label} onChange=${(v) => edit({ guard: { ...draft.guard, [c.key]: v } })} />
           <span>${c.label}</span>
         </div>`)}
         ${!guardOn(draft.guard) && guardOn(guardBaseline) && html`<${GuardMatrix} />`}
-        ${!guardAssigned && guardOn(draft.guard) && html`<p class="rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-[12px] text-warn">No guard model is assigned — every guarded checkpoint denies. Assign one in Settings → Models or turn this group's guard off.</p>`}
-        <span class="text-[11px] text-faint">In a group these replace each member’s own toggles.</span>
+        ${!guardAssigned && guardOn(draft.guard) && html`<p class="rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn">No guard model is assigned — every guarded checkpoint denies. Assign one in Settings → Models or turn this group's guard off.</p>`}
+        <span class="text-2xs text-faint">In a group these replace each member’s own toggles.</span>
       </div>`}
     </${FormSection}>
 
     <${FormSection} title="This group">
-      <label class="flex flex-col gap-1.5"><span class="text-muted text-[12px]">Name</span>
-        <input class=${inputCls} aria-label="Group name" value=${draft.name} onInput=${(e) => edit({ name: e.target.value })} /></label>
-      <div class="text-[11px] text-faint flex flex-wrap items-center gap-2">
+      <${Field} label="Name">
+        <${TextInput} aria-label="Group name" value=${draft.name} onInput=${(e) => edit({ name: e.target.value })} />
+      </${Field}>
+      <div class="text-2xs text-faint flex flex-wrap items-center gap-2">
         <span class="font-mono">${draft.chatId}</span><${Copy} text=${draft.chatId} label=${'Copy ' + draft.chatId} />
         <span>· ${channelName(draft.channel)}</span>
         ${entry.participants ? html`<span>· ${entry.participants} members</span>` : null}
@@ -1167,7 +1165,7 @@ function GroupForm({ entry, record, draft, edit, policies, guardAssigned, chatMo
     </${FormSection}>
 
     ${draft.recorded && html`<${FormSection} title="Danger zone">
-      <div class="flex flex-wrap items-center gap-2 text-[12px]">
+      <div class="flex flex-wrap items-center gap-2 text-xs">
         <span class="flex-1 min-w-0 text-muted">Removing this group stops answering in it; its settings are not kept.</span>
         <${Button} kind="danger" onClick=${async () => {
           if (!(await askConfirm({ title: `Remove ${entryName(entry)}?`, body: 'Messages in this group are turned away, even yours.', confirm: 'Remove', danger: true }))) return;
@@ -1225,15 +1223,15 @@ function ServingModelPicker({ value, onChange, runtimes, chatModel }) {
     || (!(chatModel.provider && chatModel.model) && s.agents.status === 'ready' && s.agents.items.some((a) => a.id)));
   const acpNotice = kind === 'agent' || (!cur && defaultUsesAgent);
   return html`<div class="flex flex-col gap-1.5">
-    <span class="text-muted text-[12px]">Model</span>
+    <span class="text-muted text-xs">Model</span>
     ${loading && html`<div class="flex items-center gap-2 text-xs text-muted"><${Spinner} size=${12} /> Loading agents and models…</div>`}
     ${error && html`<div class="flex items-center gap-2 text-xs"><span class="text-bad">${error}</span><${Button} onClick=${retry}>Retry</${Button}></div>`}
     ${!loading && !error && (options.length > 1
       ? html`<${Select} label="Model" value=${cur} options=${options} onChange=${(k) => onChange(servingModelFromKey(k))} search=${options.length > 8} />`
       : html`<p class="text-xs text-faint">No agent or provider model is configured — the Chat channels model serves this chat.</p>`)}
-    <p class="text-[11px] text-faint">Applies to rooms opened after the change; /use switches an existing room.</p>
-    ${acpNotice && html`<p class="text-[11px] text-warn"><strong>ACP permissions:</strong> ${ACP_CONTACT_NOTICE}</p>`}
-    ${denied && html`<p class="text-[11px] text-bad">This policy does not allow that kind of runtime — the Chat channels model is used instead.</p>`}
+    <p class="text-2xs text-faint">Applies to rooms opened after the change; /use switches an existing room.</p>
+    ${acpNotice && html`<p class="text-2xs text-warn"><strong>ACP permissions:</strong> ${ACP_CONTACT_NOTICE}</p>`}
+    ${denied && html`<p class="text-2xs text-bad">This policy does not allow that kind of runtime — the Chat channels model is used instead.</p>`}
   </div>`;
 }
 
@@ -1272,11 +1270,11 @@ function ServerList({ label, hint, value, onChange, readOnly = false }) {
       ${!readOnly && html`<button type="button" aria-label=${'Remove ' + s} class="text-faint hover:text-bad" onClick=${() => onChange(value.filter((x) => x !== s))}><${Icon} name="x" size=${12} /></button>`}
     </span>`)}</div>`}
     ${!readOnly && html`<div class="flex gap-2">
-      <input class=${inputCls} value=${draft} onInput=${(e) => setDraft(e.target.value)} onKeyDown=${(e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } }}
+      <${TextInput} value=${draft} onInput=${(e) => setDraft(e.target.value)} onKeyDown=${(e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } }}
         placeholder="Server name, or * for every server" />
       <${Button} disabled=${!draft.trim()} onClick=${add}>Add</${Button}>
     </div>`}
-    ${hint && html`<span class="text-[11px] text-faint">${hint}</span>`}
+    ${hint && html`<span class="text-2xs text-faint">${hint}</span>`}
   </div>`;
 }
 
@@ -1287,8 +1285,8 @@ function ServerList({ label, hint, value, onChange, readOnly = false }) {
 // it appears before save, never after.
 function GuardMatrix() {
   return html`<div class="flex flex-col gap-1">
-    <p class="text-[11px] text-faint">${GUARD_MATRIX_PROVIDER}</p>
-    <p class="text-[11px] text-faint">${GUARD_MATRIX_ACP}</p>
+    <p class="text-2xs text-faint">${GUARD_MATRIX_PROVIDER}</p>
+    <p class="text-2xs text-faint">${GUARD_MATRIX_ACP}</p>
   </div>`;
 }
 
@@ -1306,12 +1304,13 @@ function GuardBlock({ value, onChange, readOnly = false, baseline, enhanceId, na
       <${Toggle} checked=${!!value[c.key]} label=${c.label} disabled=${readOnly} onChange=${(v) => set({ [c.key]: v })} />
       <span>${c.label}</span>
     </div>`)}
-    ${!guardOn(value) && html`<p class="text-[11px] text-faint">${GUARD_OFF} ${GUARD_OFF_GRANTS}</p>`}
+    ${!guardOn(value) && html`<p class="text-2xs text-faint">${GUARD_OFF} ${GUARD_OFF_GRANTS}</p>`}
     ${!guardOn(value) && guardOn(baseline) && html`<${GuardMatrix} />`}
     <div class="flex flex-col gap-1.5">
-      <label class="flex flex-col gap-1.5"><span class="text-muted">Instructions to the guard <span class="text-faint">· ${count}/4000</span></span>
-        <textarea ref=${promptArea} class=${areaCls} rows="3" disabled=${readOnly} value=${value.prompt || ''} onInput=${(e) => set({ prompt: e.target.value })}
-          placeholder="e.g. Never let them read credential files"></textarea></label>
+      <${Field} label=${html`Instructions to the guard <span class="text-faint">· ${count}/4000</span>`}>
+        <${TextArea} inputRef=${promptArea} rows="3" disabled=${readOnly} value=${value.prompt || ''} onInput=${(e) => set({ prompt: e.target.value })}
+                  placeholder="e.g. Never let them read credential files"></${TextArea}>
+      </${Field}>
       ${!readOnly && html`<${EnhanceButton} key=${enhanceId} kind="guard" id=${enhanceId} name=${name || ''}
         value=${value.prompt || ''} onChange=${(t) => set({ prompt: t })} field=${promptArea} />`}
     </div>
@@ -1329,8 +1328,8 @@ function GuardBlock({ value, onChange, readOnly = false, baseline, enhanceId, na
 function ExecGrant({ checked, guarded, onChange }) {
   return html`<div class="flex flex-col gap-1.5">
     <${Checkbox} checked=${checked} onChange=${onChange}>Run commands on this computer</${Checkbox}>
-    <span class="text-[11px] text-faint">Commands run as you, with no sandbox: anything your account can read, change, or send, a command can too.</span>
-    ${checked && !guarded && html`<p class="text-[11px] text-muted">${EXEC_GUARD_ADVICE}</p>`}
+    <span class="text-2xs text-faint">Commands run as you, with no sandbox: anything your account can read, change, or send, a command can too.</span>
+    ${checked && !guarded && html`<p class="text-2xs text-muted">${EXEC_GUARD_ADVICE}</p>`}
   </div>`;
 }
 
@@ -1398,30 +1397,30 @@ function PolicyGrants({ rules = {}, editable = false, onToggleTool }) {
   // checkbox's box and gap measure 22px.
   const indent = editable ? 'pl-[22px]' : '';
   return html`<div class=${cx('policy-grants rounded-xl border border-line bg-panel px-4 py-3 flex flex-col gap-2.5', editable ? '' : 'mb-3')}>
-    <span class="text-[12px] font-medium text-muted">Grants</span>
+    <span class="text-xs font-medium text-muted">Grants</span>
     ${GRANT_CATEGORIES.map((c) => {
       const state = stateOf(c.key);
       return html`<div key=${c.key} class="flex flex-col gap-0.5">
-        <div class="flex items-center gap-2 text-[13px]">
+        <div class="flex items-center gap-2 text-sm">
           ${editable
             ? html`<${Checkbox} checked=${tools.includes(c.key)} onChange=${() => onToggleTool?.(c.key)} class="flex-1 min-w-0">${c.label}</${Checkbox}>`
             : html`<span class="flex-1 min-w-0">${c.label}</span>`}
-          <span class=${cx('text-[11px] px-1.5 py-0.5 rounded border shrink-0', chip[state].cls)}>${chip[state].text}</span>
+          <span class=${cx('text-2xs px-1.5 py-0.5 rounded border shrink-0', chip[state].cls)}>${chip[state].text}</span>
         </div>
-        <p class=${cx('text-[11px] text-faint', indent)}>${sentence[state][c.key]}${c.key === 'browser' && state === 'granted' && hostExec(rules) ? ` ${BROWSER_IDENTITY}` : ''}</p>
-        ${editable && c.key === 'exec' && tools.includes('exec') && !guarded && html`<p class=${cx('text-[11px] text-muted', indent)}>${EXEC_GUARD_ADVICE}</p>`}
+        <p class=${cx('text-2xs text-faint', indent)}>${sentence[state][c.key]}${c.key === 'browser' && state === 'granted' && hostExec(rules) ? ` ${BROWSER_IDENTITY}` : ''}</p>
+        ${editable && c.key === 'exec' && tools.includes('exec') && !guarded && html`<p class=${cx('text-2xs text-muted', indent)}>${EXEC_GUARD_ADVICE}</p>`}
       </div>`;
     })}
     <div class="border-t border-line pt-2 flex flex-col gap-1.5">
       ${fields.map((f) => html`<div key=${f.label} class="flex flex-col gap-0.5">
-        <div class="flex items-baseline gap-2 text-[13px]">
+        <div class="flex items-baseline gap-2 text-sm">
           <span class="text-muted w-28 shrink-0">${f.label}</span>
           <span class="flex-1 min-w-0 break-words">${f.value}</span>
         </div>
-        ${f.note && html`<p class="text-[11px] text-faint pl-[7.5rem]">${f.note}</p>`}
+        ${f.note && html`<p class="text-2xs text-faint pl-[7.5rem]">${f.note}</p>`}
       </div>`)}
     </div>
-    <p class="text-[11px] text-faint border-t border-line pt-2">${GRANT_NO_PROMISE}</p>
+    <p class="text-2xs text-faint border-t border-line pt-2">${GRANT_NO_PROMISE}</p>
   </div>`;
 }
 
@@ -1435,24 +1434,24 @@ function Policies({ policies = [], reload }) {
   const [adding, setAdding] = useState(false);
   return html`<section class="flex flex-col gap-2">
     <div class="flex items-end gap-3">
-      <div class="flex-1 min-w-0"><h3 class="text-[14px] font-medium">Policies</h3>
+      <div class="flex-1 min-w-0"><h3 class="text-base font-medium">Policies</h3>
         <p class="text-xs text-muted">What each policy allows — and how the guard judges it. The built-ins cannot change.</p></div>
       ${!adding && html`<${Button} onClick=${() => setAdding(true)}><${Icon} name="plus" size=${14} /> New policy</${Button}>`}
     </div>
     ${adding && html`<${PolicyForm} taken=${policies.map((p) => p.value)} onCancel=${() => setAdding(false)}
       onSave=${async (id, rules) => { await api.saveAccessPolicy(id, rules); toast('Policy saved.'); setAdding(false); reload(); }} />`}
-    ${policies.length > 0 && html`<div class="rounded-xl border border-line bg-panel divide-y divide-line">
+    ${policies.length > 0 && html`<${Card}>
       ${policies.map((p) => {
         const key = p.value;
         const guard = guardValue(p.rules?.guard);
         return html`<div key=${key}>
-          <button type="button" class="w-full flex items-center gap-3 px-4 py-2.5 text-left text-[13px] hover:bg-raised"
+          <button type="button" class="w-full flex items-center gap-3 px-4 py-2.5 text-left text-sm hover:bg-raised"
             aria-expanded=${open === key} onClick=${() => setOpen(open === key ? '' : key)}>
             <span class="flex-1 min-w-0">
               <span class="block truncate">${p.text}</span>
-              <span class="block text-[11px] text-faint truncate">Guard: ${guardSummary(guard)}${guard.sensitiveMcp.length ? ` · sensitive: ${guard.sensitiveMcp.join(', ')}` : ''}</span>
+              <span class="block text-2xs text-faint truncate">Guard: ${guardSummary(guard)}${guard.sensitiveMcp.length ? ` · sensitive: ${guard.sensitiveMcp.join(', ')}` : ''}</span>
             </span>
-            <span class=${cx('text-[11px] px-1.5 py-0.5 rounded border', p.builtIn ? 'border-line text-muted' : 'border-accent text-accent')}>${p.builtIn ? 'built-in' : 'custom'}</span>
+            <span class=${cx('text-2xs px-1.5 py-0.5 rounded border', p.builtIn ? 'border-line text-muted' : 'border-accent text-accent')}>${p.builtIn ? 'built-in' : 'custom'}</span>
             <${Icon} name=${open === key ? 'chevronUp' : 'chevronDown'} size=${14} class="text-faint" />
           </button>
           ${open === key && html`<div class="px-4 pb-4 pt-1">
@@ -1467,7 +1466,7 @@ function Policies({ policies = [], reload }) {
           </div>`}
         </div>`;
       })}
-    </div>`}
+    </${Card}>`}
   </section>`;
 }
 
@@ -1519,19 +1518,19 @@ function PolicyForm({ id = '', rules = {}, taken = [], onSave, onCancel }) {
     : taken.includes(pid) ? { bad: true, text: `A policy named ${pid} already exists. Choose another name.` }
     : pid !== name ? { bad: false }
     : null;
-  return html`<div class="flex flex-col gap-3 text-[13px]">
-    ${!id && html`<label class="flex flex-col gap-1.5"><span class="text-muted">Name</span>
-      <input class=${inputCls} value=${name} onInput=${(e) => setName(e.target.value)} placeholder="e.g. Family"
+  return html`<div class="flex flex-col gap-3 text-sm">
+    ${!id && html`<${Field} label="Name">
+      <${TextInput} value=${name} onInput=${(e) => setName(e.target.value)} placeholder="e.g. Family"
         aria-invalid=${note?.bad || undefined} aria-describedby=${note?.bad ? 'policy-name-note' : undefined} />
-      ${note && html`<span id="policy-name-note" class=${note.bad ? 'text-xs text-bad' : 'text-[11px] text-faint'}>${note.bad ? note.text : html`Saved as <span class="font-mono">${pid}</span>`}</span>`}
-    </label>`}
+      ${note && html`<span id="policy-name-note" class=${note.bad ? 'text-xs text-bad' : 'text-2xs text-faint'}>${note.bad ? note.text : html`Saved as <span class="font-mono">${pid}</span>`}</span>`}
+    </${Field}>`}
     <${PolicyGrants} rules=${draftRules} editable onToggleTool=${toggleTool} />
     <div class="flex flex-col gap-1.5">
       <span class="text-muted">Folders</span>
       <${Checkbox} checked=${roomFolder}
         onChange=${(v) => setFolders(v ? [...otherFolders, ROOM_FOLDER] : otherFolders)}>This chat's own folder</${Checkbox}>
-      <span class="text-[11px] text-faint">Each chat's room works in its own folder; this grants that folder only — combine with Read/Write files.</span>
-      ${otherFolders.length > 0 && html`<span class="text-[11px] text-faint break-all">Other folders granted: ${otherFolders.join(', ')}</span>`}
+      <span class="text-2xs text-faint">Each chat's room works in its own folder; this grants that folder only — combine with Read/Write files.</span>
+      ${otherFolders.length > 0 && html`<span class="text-2xs text-faint break-all">Other folders granted: ${otherFolders.join(', ')}</span>`}
     </div>
     <span class="text-muted">Guard</span>
     <${GuardBlock} value=${guard} baseline=${guardValue(rules.guard)} onChange=${setGuard}

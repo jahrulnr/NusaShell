@@ -81,7 +81,7 @@ export function Player({ kind, src }) {
     : html`<audio ref=${el} src=${src} preload="metadata" class="hidden"></audio>`;
   return html`<div ref=${box} class=${cx('flex flex-col rounded-lg bg-panel', full && 'h-full bg-black')}>
     ${media}
-    ${st.failed && html`<p class="px-3 py-2 text-[13px] text-warn">This file cannot be played here. Download it to open it elsewhere.</p>`}
+    ${st.failed && html`<p class="px-3 py-2 text-sm text-warn">This file cannot be played here. Download it to open it elsewhere.</p>`}
     <div class=${cx('flex items-center gap-1.5 px-2 py-1.5 border border-line', video ? 'rounded-b-lg border-t-0' : 'rounded-lg', full && 'bg-panel')}>
       <${Btn} icon=${st.playing ? 'pause' : 'play'} label=${st.playing ? 'Pause' : 'Play'} onClick=${toggle} />
       <span class="w-11 text-right text-xs tabular-nums text-muted">${clock(st.time)}</span>

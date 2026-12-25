@@ -18,6 +18,7 @@ import (
 type fakeAgentServer struct {
 	mu      sync.Mutex
 	calls   []string
+	queries []string
 	bodies  []map[string]any
 	respond func(method, path string, call int) (int, string)
 	n       int
@@ -34,6 +35,7 @@ func (f *fakeAgentServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.n++
 	f.calls = append(f.calls, r.Method+" "+r.URL.Path)
+	f.queries = append(f.queries, r.URL.RawQuery)
 	f.bodies = append(f.bodies, body)
 	n := f.n
 	f.mu.Unlock()
@@ -51,6 +53,12 @@ func (f *fakeAgentServer) recorded() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.calls...)
+}
+
+func (f *fakeAgentServer) recordedQueries() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.queries...)
 }
 
 func (f *fakeAgentServer) bodyFor(call string) map[string]any {

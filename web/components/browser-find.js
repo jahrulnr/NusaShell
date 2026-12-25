@@ -4,7 +4,7 @@
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { toast } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
-import { IconButton } from './ui.js';
+import { IconButton, TextInput } from './ui.js';
 
 const TYPING_MS = 150;
 // The server stops counting here.
@@ -57,10 +57,10 @@ export function FindBar({ id, page, focus, onClose }) {
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onClose(); }
       else if (e.key === 'Enter' && e.shiftKey) { e.preventDefault(); if (query.trim()) find(-1); }
     }}
-    class="flex items-center gap-1 pl-3 pr-2 h-10 border-b border-line text-[12px] shrink-0">
-    <input ref=${input} type="text" value=${query} maxLength=${200} aria-label="Find in page" placeholder="Find in page"
+    class="flex items-center gap-1 pl-3 pr-2 h-10 border-b border-line text-xs shrink-0">
+    <${TextInput} dense inputRef=${input} type="text" value=${query} maxLength=${200} aria-label="Find in page" placeholder="Find in page"
       autocomplete="off" autocapitalize="off" spellcheck="false" onInput=${(e) => setQuery(e.target.value)}
-      class="flex-1 min-w-0 h-7 rounded-md bg-raised border border-line px-2 outline-none focus:border-accent" />
+      class="flex-1 min-w-0" />
     <span role="status" class="px-1 shrink-0 text-muted tabular-nums">
       ${found && (none ? 'No matches' : `${found.active} of ${found.matches >= MAX_MATCHES ? MAX_MATCHES + '+' : found.matches}`)}</span>
     <${IconButton} icon="chevronUp" size=${15} label="Previous match" disabled=${none} onClick=${() => find(-1)} />

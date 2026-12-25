@@ -90,7 +90,7 @@ function MdBody({ text }) {
   const conversationId = currentRoomId();
   useLayoutEffect(() => { renderInto(ref.current, text, { conversationId }); }, [text, conversationId]);
   useEffect(() => () => { if (ref.current) disposeTree(ref.current); }, []);
-  return html`<div ref=${ref} class="md text-[13px]" onClick=${(e) => { if (!openFileLink(e) && !openDiagramLink(e)) handleCopyClick(e); }} onKeyDown=${openDiagramKey}></div>`;
+  return html`<div ref=${ref} class="md text-sm" onClick=${(e) => { if (!openFileLink(e) && !openDiagramLink(e)) handleCopyClick(e); }} onKeyDown=${openDiagramKey}></div>`;
 }
 
 // Clip shows long text with a fade toward the hidden part; a chevron expands
@@ -112,8 +112,8 @@ export function Clip({ id, text, mode, lang, live, markdown, prose }) {
 
   const boxClass = cx(
     markdown || prose
-      ? 'm-0 text-[13px] leading-[1.6] break-words'
-      : 'm-0 font-mono text-[12.5px] leading-[1.6] whitespace-pre-wrap break-words',
+      ? 'm-0 text-sm leading-[1.6] break-words'
+      : 'm-0 font-mono text-xs leading-[1.6] whitespace-pre-wrap break-words',
     prose && 'text-muted whitespace-pre-wrap',
     long && !full && CLIP_COLLAPSED,
     long && full && CLIP_EXPANDED,
@@ -204,7 +204,7 @@ export function ToolRow({ room, item, cwd }) {
   return html`<div class="tool-row">
     <div class="flex items-center">
     <button type="button" ref=${row} onClick=${() => setOpen(!open)} aria-expanded=${open} aria-controls=${cardId}
-      class="group flex-1 flex items-center gap-2 py-1 text-left text-[13px] text-muted hover:text-fg min-w-0">
+      class="group flex-1 flex items-center gap-2 py-1 text-left text-sm text-muted hover:text-fg min-w-0">
       ${ending.mark !== 'none' && html`<span class=${cx('orb', ending.mark)} aria-hidden="true"></span>`}
       <span class="min-w-0 flex items-baseline gap-1 overflow-hidden">
         ${described
@@ -220,7 +220,7 @@ export function ToolRow({ room, item, cwd }) {
             ${subject && subject.names.length > ROOM_NAMES_SHOWN && html`<span class="shrink-0 text-faint">+${subject.names.length - ROOM_NAMES_SHOWN} more</span>`}`}
       </span>
       <span class="tool-tail ml-auto shrink-0 flex items-center gap-1.5">
-        ${ending.word && html`<span class=${cx('text-[12.5px] font-medium', tone)}> ${ending.word}</span>`}
+        ${ending.word && html`<span class=${cx('text-xs font-medium', tone)}> ${ending.word}</span>`}
         ${clock && html`<span class="text-muted tabular-nums">${running && item.at
           ? html` · <${Elapsed} since=${item.at} />`
           : ` · ${clock}`}</span>`}
@@ -239,7 +239,7 @@ export function ToolRow({ room, item, cwd }) {
         <div class="text-xs text-faint mb-1.5">${subject.names.length === 1 ? 'Thread' : 'Threads'}</div>
         <div class="flex flex-wrap gap-2">
           ${subject.names.filter((n) => n.id).map((n) => html`<a key=${n.id} href=${'#/c/' + encodeURIComponent(n.id)}
-            class="inline-flex items-center gap-1.5 rounded-md border border-line px-2 py-1 text-[12.5px] text-accent hover:bg-hover">
+            class="inline-flex items-center gap-1.5 rounded-md border border-line px-2 py-1 text-xs text-accent hover:bg-hover">
             <${Icon} name="link" size=${12} />
             ${n.label ? '@' + n.label : n.title ? `“${n.title}”` : n.short || shortHandle(n.id)}
           </a>`)}
@@ -253,7 +253,7 @@ export function ToolRow({ room, item, cwd }) {
         <div class="text-xs text-faint mb-1.5">Output</div>
         ${body
           ? html`<${Clip} id=${item.id + ':out'} text=${body} mode="tail" live=${running} />`
-          : html`<div class="text-[12.5px] text-faint">${running ? 'Waiting for output…' : item.status === 'pending' ? 'No result recorded.' : '(no output)'}</div>`}
+          : html`<div class="text-xs text-faint">${running ? 'Waiting for output…' : item.status === 'pending' ? 'No result recorded.' : '(no output)'}</div>`}
       </section>
       ${item.attachments?.length > 0 && html`<section class="px-3 pt-2 pb-3 border-t border-line">
         <div class="text-xs text-faint mb-1.5">${item.attachments.length === 1 ? 'Shown to the model' : `Shown to the model · ${item.attachments.length}`}</div>
@@ -277,14 +277,14 @@ export function SubagentCard({ item }) {
       <span class="flex items-start gap-2 min-w-0">
         <${Icon} name=${open ? 'chevronDown' : 'chevronRight'} size=${14} class="shrink-0 text-faint mt-0.5" aria-hidden="true" />
         <span class="min-w-0 flex-1">
-          ${view.title && html`<span class="block font-medium text-[13px] break-words">${view.title}</span>`}
-          ${view.task && html`<span class=${cx('block text-[13px] text-muted', open ? 'break-words whitespace-pre-wrap' : 'truncate')}>${view.task}</span>`}
+          ${view.title && html`<span class="block font-medium text-sm break-words">${view.title}</span>`}
+          ${view.task && html`<span class=${cx('block text-sm text-muted', open ? 'break-words whitespace-pre-wrap' : 'truncate')}>${view.task}</span>`}
           ${view.badges.length > 0 && html`<span class="mt-1 flex flex-wrap gap-1">
-            ${view.badges.map((b) => html`<span key=${b} class="inline-flex items-center rounded-md border border-line px-1.5 text-[11px] text-muted">${b}</span>`)}
+            ${view.badges.map((b) => html`<span key=${b} class="inline-flex items-center rounded-md border border-line px-1.5 text-2xs text-muted">${b}</span>`)}
           </span>`}
-          <span class="mt-1 block text-[13px]">${view.status}</span>
-          ${view.summary && html`<span class="mt-1 block text-[13px] text-muted break-words">${view.summary}</span>`}
-          ${view.note && html`<span class="mt-1 block text-[13px] text-muted break-words">${view.note}</span>`}
+          <span class="mt-1 block text-sm">${view.status}</span>
+          ${view.summary && html`<span class="mt-1 block text-sm text-muted break-words">${view.summary}</span>`}
+          ${view.note && html`<span class="mt-1 block text-sm text-muted break-words">${view.note}</span>`}
         </span>
       </span>
     </summary>
@@ -306,7 +306,7 @@ export function SubagentCard({ item }) {
 
 // DelegatedRow is a member whose card never appeared. It stays one flat line.
 export function DelegatedRow({ item }) {
-  return html`<div class="flex items-baseline gap-2 py-1 text-[13px] text-muted min-w-0">
+  return html`<div class="flex items-baseline gap-2 py-1 text-sm text-muted min-w-0">
     <span class="shrink-0">Delegated</span>
     ${item.name && html`<span class="min-w-0 truncate">${item.name}</span>`}
     ${item.title && html`<span class="min-w-0 truncate">${item.title}</span>`}

@@ -23,7 +23,7 @@ import {
   createLeaderboardCollection, leaderboardKey, leaderboardView, setLeaderboardView,
 } from '../lib/leaderboard.js';
 import { WindowedList } from './windowed-list.js';
-import { cx, Spinner, ErrorBlock, Button, IconButton, Tabs } from './ui.js';
+import { cx, Spinner, ErrorBlock, Button, IconButton, Tabs, TextInput } from './ui.js';
 import { Icon, hasLogo } from './icons.js';
 import { MenuButton } from './chat.js';
 import { WindowControls } from './window-controls.js';
@@ -33,7 +33,7 @@ import { WindowControls } from './window-controls.js';
 function Card({ title, action, children, class: cls = '', flush = false, role }) {
   return html`<div role=${role} class=${cx('rounded-xl border border-line bg-panel', cls)}>
     <div class="flex items-center justify-between gap-3 px-4 py-3">
-      <span class="text-[13px] font-medium">${title}</span>${action}
+      <span class="text-sm font-medium">${title}</span>${action}
     </div>
     <div class=${flush ? '' : 'px-4 pb-4'}>${children}</div>
   </div>`;
@@ -60,8 +60,8 @@ const TIER_CHIPS = [
 // whose bucket came from the owner's config carries.
 function TierBadge({ m }) {
   return html`<span class="inline-flex items-center gap-1.5 whitespace-nowrap">
-    <span class=${cx('inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium', TIER_CLS[m.tier] || TIER_CLS.unknown)}>${tierLabel(m.tier)}</span>
-    ${m.reason === 'override' && html`<span class="inline-flex items-center rounded-full border border-accent/40 text-accent px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide">override</span>`}
+    <span class=${cx('inline-flex items-center rounded-full border px-2 py-0.5 text-2xs font-medium', TIER_CLS[m.tier] || TIER_CLS.unknown)}>${tierLabel(m.tier)}</span>
+    ${m.reason === 'override' && html`<span class="inline-flex items-center rounded-full border border-accent/40 text-accent px-1.5 py-0.5 text-2xs font-medium uppercase tracking-wide">override</span>`}
   </span>`;
 }
 
@@ -290,7 +290,7 @@ export function LeaderboardView() {
     <header class="flex items-center gap-2 h-12 px-2 sm:px-4 border-b border-line shrink-0 window-drag">
       <${MenuButton} />
       <span class="font-medium">Leaderboard</span>
-      <span class="text-muted text-[13px] hidden sm:inline">Benchmark scores for your models</span>
+      <span class="text-muted text-sm hidden sm:inline">Benchmark scores for your models</span>
       <span class="ml-auto flex items-center gap-2">
         ${refreshing && html`<span class="text-xs text-muted inline-flex items-center gap-1"><${Spinner} size=${12} />Refreshing…</span>`}
         ${pollNote && html`<span class="text-xs text-faint hidden sm:inline">Server is still fetching</span>`}
@@ -326,7 +326,7 @@ export function LeaderboardView() {
 function Notices({ source, actionError }) {
   return html`<div>
     ${source?.lastError && html`<${FetchWarning} source=${source} />`}
-    ${actionError && html`<div role="alert" class="rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-[12px] text-warn mb-3">${actionError}</div>`}
+    ${actionError && html`<div role="alert" class="rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn mb-3">${actionError}</div>`}
   </div>`;
 }
 
@@ -337,7 +337,7 @@ function Notices({ source, actionError }) {
 function FetchWarning({ source }) {
   const at = fmtStamp(source.lastErrorAt);
   const fetched = fmtStamp(source.fetchedAt);
-  return html`<div role="alert" class="rounded-xl border border-warn/40 bg-warn/10 px-4 py-3 text-[13px] mb-3">
+  return html`<div role="alert" class="rounded-xl border border-warn/40 bg-warn/10 px-4 py-3 text-sm mb-3">
     <div class="flex items-start gap-2.5">
       <${Icon} name="alert" class="text-warn mt-0.5" />
       <div class="flex-1 min-w-0">
@@ -355,7 +355,7 @@ function FirstRun({ busy, onFetch }) {
   return html`<div class="rounded-xl border border-line bg-panel px-4 py-10 text-center max-w-lg mx-auto">
     <div class="flex justify-center text-muted mb-3"><${Icon} name="flask" size=${28} /></div>
     <div class="font-medium">Leaderboard</div>
-    <p class="text-muted text-[13px] mt-1.5">
+    <p class="text-muted text-sm mt-1.5">
       Shows LMArena scores for the models you configure, with the tier the reviewer uses.
       Data comes from the official source and is stored locally — no snapshot has been cached yet.
     </p>
@@ -367,7 +367,7 @@ function FirstRun({ busy, onFetch }) {
 // upstream publication date when the source reports one.
 function Footer({ source }) {
   if (!source) return null;
-  return html`<div class="mt-6 pt-4 border-t border-line text-[12px] text-faint">
+  return html`<div class="mt-6 pt-4 border-t border-line text-xs text-faint">
     Data: <a href=${source.sourceUrl} target="_blank" rel="noopener noreferrer" class="text-accent hover:underline">${source.name}</a>${source.upstreamDate ? ` (${source.upstreamDate})` : ''}
   </div>`;
 }
@@ -392,8 +392,7 @@ function PageFooter({ st, onShowMore }) {
 // SearchBox is the tab's one query input; the page debounces it into q.
 function SearchBox({ value, onQuery, placeholder, class: cls = 'mb-4 max-w-sm' }) {
   return html`<div class=${cls}>
-    <input value=${value} onInput=${(e) => onQuery(e.target.value)} placeholder=${placeholder} aria-label=${placeholder}
-      class="w-full h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent" />
+    <${TextInput} value=${value} onInput=${(e) => onQuery(e.target.value)} placeholder=${placeholder} aria-label=${placeholder} />
   </div>`;
 }
 
@@ -406,14 +405,14 @@ function MineHeader({ query, onQuery, tier, onTier }) {
   return html`<div class="mb-4">
     <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
       <div class="min-w-0">
-        <div class="text-[17px] font-semibold">My models</div>
-        <div class="text-muted text-[13px]">LMArena ratings for the models you have configured, highest first.</div>
+        <div class="text-lg font-semibold">My models</div>
+        <div class="text-muted text-sm">LMArena ratings for the models you have configured, highest first.</div>
       </div>
       <${SearchBox} value=${query} onQuery=${onQuery} placeholder="Search models" class="mb-0 w-full sm:w-64" />
     </div>
     <div class="mt-3 flex items-center gap-1 overflow-x-auto">
       ${TIER_CHIPS.map((c) => html`<button key=${c.value} type="button" aria-pressed=${tier === c.value} onClick=${() => onTier(c.value)}
-        class=${cx('shrink-0 rounded-full px-2.5 h-6 text-[12px] border', tier === c.value ? 'border-accent text-accent' : 'border-line text-muted hover:text-fg hover:bg-hover')}>${c.label}</button>`)}
+        class=${cx('shrink-0 rounded-full px-2.5 h-6 text-xs border', tier === c.value ? 'border-accent text-accent' : 'border-line text-muted hover:text-fg hover:bg-hover')}>${c.label}</button>`)}
     </div>
   </div>`;
 }
@@ -447,13 +446,13 @@ function MineTab({ st, unmappedSt, unmappedOpen, onToggleUnmapped, query, tier,
     : 'No rated models match the search.';
   return html`<div>
     ${!loaded && rows.length === 0 && phase !== 'error' && html`<div class="flex flex-col gap-2">${[1, 2, 3].map((i) => html`<div key=${i} class="skeleton h-[68px] rounded-xl"></div>`)}</div>`}
-    ${loaded && counts?.mine === 0 && html`<p class="text-muted text-[13px] py-8 text-center">No configured models.</p>`}
+    ${loaded && counts?.mine === 0 && html`<p class="text-muted text-sm py-8 text-center">No configured models.</p>`}
     ${loaded && counts?.mine !== 0 && html`${rows.length === 0 && (q || tier !== '')
-      ? html`<p class="text-muted text-[13px] py-8 text-center">${emptyText}</p>`
+      ? html`<p class="text-muted text-sm py-8 text-center">${emptyText}</p>`
        : rows.length > 0 && html`<${ModelRows} st=${st} label="Your models" restoreKey=${restoreKey} />`}
       ${unmappedN > 0 && tier === '' && html`<div class="mt-6">
         <div class="flex items-center justify-between gap-2 pb-2">
-          <span class="text-[13px] font-medium">No LMArena rating · ${unmappedN}</span>
+          <span class="text-sm font-medium">No LMArena rating · ${unmappedN}</span>
           <${Button} kind="ghost" onClick=${onToggleUnmapped} aria-expanded=${unmappedOpen}
             aria-label=${unmappedOpen ? 'Hide models without an LMArena rating' : 'Show models without an LMArena rating'}>${unmappedOpen ? 'Hide' : 'Show'}</${Button}>
         </div>
@@ -472,7 +471,7 @@ function UnmappedBody({ st, query, onShowMore, onRetryFirst, restoreKey }) {
   return html`<div>
     ${!loaded && rows.length === 0 && phase !== 'error' && html`<div class="skeleton h-24 rounded-xl"></div>`}
     ${phase === 'error' && rows.length === 0 && html`<${ErrorBlock} title="Could not load these models" message=${st?.error || ''} onRetry=${onRetryFirst} />`}
-    ${loaded && rows.length === 0 && (query || '').trim() && html`<p class="text-muted text-[13px] py-4 text-center">No models match the search.</p>`}
+    ${loaded && rows.length === 0 && (query || '').trim() && html`<p class="text-muted text-sm py-4 text-center">No models match the search.</p>`}
     ${loaded && rows.length > 0 && html`<${ModelRows} st=${st} label="Models without an LMArena rating" restoreKey=${restoreKey} />`}
     <${PageFooter} st=${st} onShowMore=${onShowMore} />
   </div>`;
@@ -501,7 +500,7 @@ function ProviderMark({ m }) {
   return html`<div aria-hidden="true" class="w-7 h-7 rounded-lg bg-raised border border-line flex items-center justify-center shrink-0 overflow-hidden">
     ${logo
       ? html`<${Icon} name=${logo} size=${16} />`
-      : html`<span class="text-[12px] font-semibold text-muted">${(m.providerName || m.providerId || '?').charAt(0).toUpperCase()}</span>`}
+      : html`<span class="text-xs font-semibold text-muted">${(m.providerName || m.providerId || '?').charAt(0).toUpperCase()}</span>`}
   </div>`;
 }
 
@@ -516,18 +515,18 @@ function ModelRow({ m }) {
   const detail = arenaDetail(m.arena);
   const basis = basisLabel(m);
   const name = m.modelName || m.modelId;
-  return html`<div class="flex items-center gap-3 px-3 py-2.5 border-b border-line last:border-0 hover:bg-hover text-[12px]">
+  return html`<div class="flex items-center gap-3 px-3 py-2.5 border-b border-line last:border-0 hover:bg-hover text-xs">
     <${ProviderMark} m=${m} />
     <div class="min-w-0 flex-1">
-      <div class="font-medium truncate text-[13px]">${name}${m.effort && m.effort !== 'default' && html`<span class="text-muted font-normal"> · ${effortLabel(m.effort)}</span>`}</div>
-      <div class="text-[12px] text-muted truncate">by ${m.providerName || m.providerId}</div>
-      ${m.matchedDisplay && html`<div class="text-[11px] text-faint truncate" title=${'Matched as: ' + m.matchedDisplay}>Matched as: ${m.matchedDisplay}</div>`}
+      <div class="font-medium truncate text-sm">${name}${m.effort && m.effort !== 'default' && html`<span class="text-muted font-normal"> · ${effortLabel(m.effort)}</span>`}</div>
+      <div class="text-xs text-muted truncate">by ${m.providerName || m.providerId}</div>
+      ${m.matchedDisplay && html`<div class="text-2xs text-faint truncate" title=${'Matched as: ' + m.matchedDisplay}>Matched as: ${m.matchedDisplay}</div>`}
       ${showCands && html`<button type="button" aria-expanded=${open} onClick=${() => setOpen(!open)}
-        class="mt-0.5 inline-flex items-center gap-1 text-[11px] text-accent hover:underline">
+        class="mt-0.5 inline-flex items-center gap-1 text-2xs text-accent hover:underline">
         <${Icon} name="chevronRight" size=${11} class=${open ? 'rotate-90' : ''} />
         ${cands.length === 1 ? '1 candidate' : `${cands.length} candidates`}
       </button>`}
-      ${open && showCands && html`<div class="mt-1 flex flex-col gap-1 text-[11px] border-l-2 border-line pl-2">
+      ${open && showCands && html`<div class="mt-1 flex flex-col gap-1 text-2xs border-l-2 border-line pl-2">
         ${cands.map((c, i) => html`<div key=${i} class="flex items-baseline gap-2">
           <span class="truncate">${c.modelDisplay}</span>
           <span class="text-faint truncate">${candidateDetail(c)}</span>
@@ -535,9 +534,9 @@ function ModelRow({ m }) {
       </div>`}
     </div>
     <div class="text-right shrink-0 w-[8.5rem] sm:w-56">
-      <div class="flex items-center justify-end gap-2"><${TierBadge} m=${m} /><span class="text-[13px] font-medium tabular-nums">${fmtRating(m.arena?.rating)}</span></div>
-      ${detail && html`<div class="text-[11px] text-faint">${detail}</div>`}
-      ${basis && html`<div class="text-[11px] text-faint truncate" title=${basis}>${basis}</div>`}
+      <div class="flex items-center justify-end gap-2"><${TierBadge} m=${m} /><span class="text-sm font-medium tabular-nums">${fmtRating(m.arena?.rating)}</span></div>
+      ${detail && html`<div class="text-2xs text-faint">${detail}</div>`}
+      ${basis && html`<div class="text-2xs text-faint truncate" title=${basis}>${basis}</div>`}
     </div>
   </div>`;
 }
@@ -556,7 +555,7 @@ function ArenaTab({ wide, st, query, sort, onShowMore, onRetryFirst, restoreKey 
     ${!loaded && rows.length === 0 && phase !== 'error' && html`<div class="skeleton h-64 rounded-xl"></div>`}
     ${phase === 'error' && rows.length === 0 && html`<${ErrorBlock} title="Could not load the leaderboard" message=${st?.error || ''} onRetry=${onRetryFirst} />`}
     ${loaded && rows.length === 0 && html`<${Card} title="LMArena" flush=${true} class="overflow-hidden">
-      <p class="px-4 py-8 text-center text-muted text-[13px]">${(query || '').trim() ? 'No models match the search.' : 'No rows for this source yet.'}</p>
+      <p class="px-4 py-8 text-center text-muted text-sm">${(query || '').trim() ? 'No models match the search.' : 'No rows for this source yet.'}</p>
     </${Card}>`}
     ${loaded && rows.length > 0 && (wide
       ? html`<${Card} title="LMArena" flush=${true} role="table" class="lb-dense overflow-hidden">
@@ -580,13 +579,13 @@ function ArenaTab({ wide, st, query, sort, onShowMore, onRetryFirst, restoreKey 
 // renderArenaDense / renderArenaCard are the two layouts of one upstream
 // row — display name with the server's Ambiguous badge and the
 // effort/interval/votes detail, plus the rating.
-const renderArenaDense = (e) => html`<div role="row" class="${ARENA_GRID} border-b border-line last:border-0 hover:bg-hover text-[12px] tabular-nums">
+const renderArenaDense = (e) => html`<div role="row" class="${ARENA_GRID} border-b border-line last:border-0 hover:bg-hover text-xs tabular-nums">
   <div role="cell" class="py-2 px-3 min-w-0">
     <div class="flex items-center gap-1.5">
       <div class="font-medium truncate">${e.modelDisplay}</div>
-      ${e.ambiguous && html`<span class="inline-flex items-center rounded-full border border-warn/40 text-warn px-1.5 py-0.5 text-[10px] font-medium shrink-0">Ambiguous</span>`}
+      ${e.ambiguous && html`<span class="inline-flex items-center rounded-full border border-warn/40 text-warn px-1.5 py-0.5 text-2xs font-medium shrink-0">Ambiguous</span>`}
     </div>
-    ${entryDetail(e) && html`<div class="text-[11px] text-faint truncate">${entryDetail(e)}</div>`}
+    ${entryDetail(e) && html`<div class="text-2xs text-faint truncate">${entryDetail(e)}</div>`}
   </div>
   <div role="cell" class="py-2 px-3 text-right whitespace-nowrap font-medium">${fmtRating(e.score)}</div>
 </div>`;
@@ -601,7 +600,7 @@ function EntryCard({ e }) {
       <div class="font-medium min-w-0 truncate">${e.modelDisplay}</div>
       <span class="tabular-nums font-semibold shrink-0">${fmtRating(e.score)}</span>
     </div>
-    ${e.ambiguous && html`<span class="inline-flex items-center rounded-full border border-warn/40 text-warn px-1.5 py-0.5 text-[10px] font-medium mt-1">Ambiguous</span>`}
-    ${detail && html`<div class="text-[11px] text-faint truncate mt-0.5">${detail}</div>`}
+    ${e.ambiguous && html`<span class="inline-flex items-center rounded-full border border-warn/40 text-warn px-1.5 py-0.5 text-2xs font-medium mt-1">Ambiguous</span>`}
+    ${detail && html`<div class="text-2xs text-faint truncate mt-0.5">${detail}</div>`}
   </div>`;
 }

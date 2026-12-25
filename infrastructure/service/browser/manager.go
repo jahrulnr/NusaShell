@@ -788,7 +788,7 @@ func resolveExec(configured, source, installDir string) (path, searched string, 
 			}
 		}
 	}
-	return "", searched, apperror.New(503, "no Chrome or Chromium found: install one from Settings → Tools or with `nusashell browser install`, or set browser.exec", nil)
+	return "", searched, apperror.New(503, "no Chrome or Chromium found: install one from Settings → Tools → Browser or with `nusashell browser install`, or set browser.exec", nil)
 }
 
 // profileDirHint explains a launch failure the profile folder caused.

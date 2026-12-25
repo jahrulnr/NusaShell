@@ -714,9 +714,9 @@ func TestProviderIconFailureNegativeCachesForAnHour(t *testing.T) {
 	now := time.Date(2026, 12, 7, 1, 0, 0, 0, time.UTC)
 	app := New(Deps{Credentials: testCredentials{}, Providers: providers, Favicons: favicons, Now: func() time.Time { return now }})
 	for range 2 {
-		_, err := app.ProviderIcon(context.Background(), "unknownapi")
-		if apperror.As(err).StatusCode() != 404 {
-			t.Fatalf("err = %v, want 404", err)
+		icon, err := app.ProviderIcon(context.Background(), "unknownapi")
+		if err != nil || len(icon.Bytes) != 0 {
+			t.Fatalf("icon = %+v err = %v, want the zero icon and no error", icon, err)
 		}
 	}
 	if favicons.count() != 1 {

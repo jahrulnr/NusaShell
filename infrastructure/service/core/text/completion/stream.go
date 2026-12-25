@@ -142,19 +142,11 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 				if ch.FinishReason != "" {
 					finish = ch.FinishReason
 				}
-				if t, ok := ch.Delta.Content.(string); ok {
-					content.WriteString(t)
-					emit(onEvent, event.NewDeltaEvent(t))
-				}
-				// Refusal deltas are the answer when the provider
-				// declines — same display surface as content.
-				if ch.Delta.Refusal != "" {
-					content.WriteString(ch.Delta.Refusal)
-					emit(onEvent, event.NewDeltaEvent(ch.Delta.Refusal))
-				}
-				// Keep reasoning separate from answer deltas while preserving
-				// its original arrival order. OpenRouter spells the plaintext
-				// alias `reasoning`; DeepSeek uses `reasoning_content`; the
+				// Emit reasoning before answer deltas when a single transition
+				// chunk carries both, matching non-streaming completion.go and
+				// preventing a reasoning tail from landing mid-sentence inside
+				// the answer text. OpenRouter spells the plaintext alias
+				// `reasoning`; DeepSeek uses `reasoning_content`; the
 				// structured `reasoning_details` array carries signatures and
 				// encrypted blobs. Prefer the plaintext alias for display so
 				// a chunk carrying both does not double-emit.
@@ -176,6 +168,16 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 							}
 						}
 					}
+				}
+				if t, ok := ch.Delta.Content.(string); ok {
+					content.WriteString(t)
+					emit(onEvent, event.NewDeltaEvent(t))
+				}
+				// Refusal deltas are the answer when the provider
+				// declines — same display surface as content.
+				if ch.Delta.Refusal != "" {
+					content.WriteString(ch.Delta.Refusal)
+					emit(onEvent, event.NewDeltaEvent(ch.Delta.Refusal))
 				}
 				for _, tc := range ch.Delta.ToolCalls {
 					calls = mergeCallDelta(calls, tc)

@@ -1639,21 +1639,27 @@ class NativeBrowser {
     const tab = this.#tab(roomId, tabId);
     return this.#operation(tab, async () => {
       const device = { responsive, width, height, dpr, mobile, zoom: zoom / 100 };
-      if (responsive && zoom === 100) {
-        await this.#send(tab, 'Emulation.clearDeviceMetricsOverride', {});
-        tab.appliedScale = null;
-      } else {
-        await this.#setMetrics(tab, device, tab.view.getBounds(), zoom === 100 ? null : device.zoom);
-      }
-      const touchParams = { enabled: touch };
-      await this.#send(tab, 'Emulation.setTouchEmulationEnabled', touchParams);
-      tab.emulation.set('Emulation.setTouchEmulationEnabled', touchParams);
-      // An empty userAgent clears the override, which also restores the
-      // browser's client hints: "" is sent as received, not substituted.
-      const uaParams = { userAgent };
-      await this.#send(tab, 'Emulation.setUserAgentOverride', uaParams);
-      tab.emulation.set('Emulation.setUserAgentOverride', uaParams);
+      const previous = tab.device;
       tab.device = device;
+      try {
+        if (responsive && zoom === 100) {
+          await this.#send(tab, 'Emulation.clearDeviceMetricsOverride', {});
+          tab.appliedScale = null;
+        } else {
+          await this.#setMetrics(tab, device, tab.view.getBounds(), zoom === 100 ? null : device.zoom);
+        }
+        const touchParams = { enabled: touch };
+        await this.#send(tab, 'Emulation.setTouchEmulationEnabled', touchParams);
+        tab.emulation.set('Emulation.setTouchEmulationEnabled', touchParams);
+        // An empty userAgent clears the override, which also restores the
+        // browser's client hints: "" is sent as received, not substituted.
+        const uaParams = { userAgent };
+        await this.#send(tab, 'Emulation.setUserAgentOverride', uaParams);
+        tab.emulation.set('Emulation.setUserAgentOverride', uaParams);
+      } catch (error) {
+        tab.device = previous;
+        throw error;
+      }
       // A stashed tab takes the new device's size at once instead of
       // waiting for the panel to place it again.
       if (tab.stashed) await this.#stash(tab);

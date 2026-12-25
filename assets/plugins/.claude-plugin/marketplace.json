@@ -52,7 +52,7 @@
       "name": "email",
       "source": "./email",
       "description": "Find, read, summarise, and triage your mail from any thread. Reads only, unless you allow more.",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category": "Daily",
       "author": {
         "name": "NusaShell, with Himalaya"

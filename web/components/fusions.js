@@ -8,7 +8,7 @@ import { useStore, askConfirm } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { loadFusions, navigate } from '../lib/chat.js';
 import { Icon } from './icons.js';
-import { cx, Button, Select, Checkbox, ErrorBlock, Spinner } from './ui.js';
+import { cx, Button, Checkbox, ErrorBlock, EmptyState, Field, PageHeader, Select, Spinner, TextInput } from './ui.js';
 import { ModelPicker, sideLabel } from './pickers.js';
 import { DefaultOptions } from './agent-options.js';
 import { sideBody, sideFromPick, parseWaitTarget, waitEffectiveSeconds, WAIT_TARGET_DEFAULT_MINUTES, WAIT_UNLIMITED_DEFAULT } from '../lib/fusions.js';
@@ -35,9 +35,9 @@ function sideMissing(s, side) {
 function SideChip({ role, side }) {
   const s = useStore();
   const missing = sideMissing(s, side);
-  return html`<span class="flex items-center gap-1.5 min-w-0 text-[12px]">
+  return html`<span class="flex items-center gap-1.5 min-w-0 text-xs">
     <span class="shrink-0 text-faint w-14">${role}</span>
-    <span class="shrink-0 rounded px-1 border border-line text-[10px] leading-4 text-faint">${kindOf(side)}</span>
+    <span class="shrink-0 rounded px-1 border border-line text-2xs leading-4 text-faint">${kindOf(side)}</span>
     <span class=${cx('truncate', missing ? 'text-warn' : 'text-fg')}>${sideLabel(s, side)}${missing ? ' (not found)' : ''}</span>
   </span>`;
 }
@@ -58,21 +58,13 @@ export function Fusions({ arg }) {
     return html`<${FusionEditor} key=${arg + ':' + (editing?.updatedAt || '')} fusion=${editing} />`;
   }
   return html`<div>
-    <div class="flex items-end justify-between gap-4 mb-4">
-      <div>
-        <h2 class="text-[17px] font-semibold">Fusions</h2>
-        <p class="text-muted text-[13px] mt-0.5">Two runtimes in one thread. The lead talks to you, plans, and reviews; one persistent sidekick does the hands-on work it hands off. Pick a fusion in a thread's model picker.</p>
-      </div>
-      <${Button} kind="primary" class="shrink-0" onClick=${() => navigate('#/settings/fusions/new')}><${Icon} name="plus" size=${14} /> New</${Button}>
-    </div>
+    <${PageHeader} title="Fusions" desc="Two runtimes in one thread. The lead talks to you, plans, and reviews; one persistent sidekick does the hands-on work it hands off. Pick a fusion in a thread's model picker."
+      action=${html`<${Button} kind="primary" class="shrink-0" onClick=${() => navigate('#/settings/fusions/new')}><${Icon} name="plus" size=${14} /> New</${Button}>`} />
     ${fs.status === 'loading' && !fs.items.length && html`<div class="flex flex-col gap-2">${[1, 2].map((i) => html`<div key=${i} class="skeleton h-[88px] rounded-xl"></div>`)}</div>`}
     ${fs.status === 'error' && html`<${ErrorBlock} title="Could not load fusions" message=${fs.error} onRetry=${loadFusions} />`}
-    ${fs.status === 'ready' && !fs.items.length && html`<div class="rounded-xl border border-dashed border-line px-5 py-8 text-center">
-      <span class="mx-auto mb-3 size-10 rounded-xl bg-raised flex items-center justify-center text-accent"><${Icon} name="link" size=${20} /></span>
-      <p class="font-medium">No fusions yet</p>
-      <p class="text-muted text-[13px] mt-1 max-w-md mx-auto">Pair a strong model as the lead with a cheaper one as the sidekick. The lead keeps the plan and the review; the sidekick implements, builds, and tests. Agents and API models mix freely.</p>
-      <${Button} class="mt-4" kind="primary" onClick=${() => navigate('#/settings/fusions/new')}>Create a fusion</${Button}>
-    </div>`}
+    ${fs.status === 'ready' && !fs.items.length && html`<${EmptyState} icon="link" title="No fusions yet"
+      desc="Pair a strong model as the lead with a cheaper one as the sidekick. The lead keeps the plan and the review; the sidekick implements, builds, and tests. Agents and API models mix freely."
+      action=${html`<${Button} kind="primary" onClick=${() => navigate('#/settings/fusions/new')}>Create a fusion</${Button}>`} />`}
     <div class="flex flex-col gap-2">
       ${fs.items.map((f) => html`<a key=${f.id} href=${'#/settings/fusions/' + encodeURIComponent(f.id)}
         class="rounded-xl border border-line bg-panel hover:bg-hover px-3.5 py-3 flex items-start gap-3 min-w-0">
@@ -92,12 +84,11 @@ export function Fusions({ arg }) {
 }
 
 function BackLink() {
-  return html`<a href="#/settings/fusions" class="inline-flex items-center gap-1 mb-4 text-[13px] text-muted hover:text-fg">
+  return html`<a href="#/settings/fusions" class="inline-flex items-center gap-1 mb-4 text-sm text-muted hover:text-fg">
     <${Icon} name="chevronLeft" size=${14} /> Fusions
   </a>`;
 }
 
-const inputCls = 'h-9 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
 
 // pickerValue is a side in the model picker's own shape.
 const pickerValue = (side) => (side.agentId ? { runtime: 'agent', agentId: side.agentId, modelId: side.modelId }
@@ -132,8 +123,8 @@ function SideCard({ title, desc, side, efforts, onPick, onRuns }) {
   return html`<div class="rounded-xl border border-line bg-panel px-4 py-3.5 flex flex-col gap-3">
     <div>
       <div class="flex items-center gap-2">
-        <span class="text-[13px] font-medium">${title}</span>
-        ${set && html`<span class="rounded px-1 border border-line text-[10px] leading-4 text-faint">${kindOf(side)}</span>`}
+        <span class="text-sm font-medium">${title}</span>
+        ${set && html`<span class="rounded px-1 border border-line text-2xs leading-4 text-faint">${kindOf(side)}</span>`}
       </div>
       <p class="text-xs text-muted mt-0.5">${desc}</p>
     </div>
@@ -145,7 +136,7 @@ function SideCard({ title, desc, side, efforts, onPick, onRuns }) {
       ${missing && html`<span class="text-xs text-warn">Not found any more — pick another.</span>`}
     </div>
     ${set && html`<div class="flex flex-col gap-2 border-t border-line pt-3">
-      <span class="text-[12px] font-medium">How it runs</span>
+      <span class="text-xs font-medium">How it runs</span>
       <${SideRuns} side=${side} efforts=${efforts} onChange=${onRuns} />
     </div>`}
   </div>`;
@@ -216,27 +207,19 @@ function FusionEditor({ fusion }) {
 
   return html`<form noValidate onSubmit=${save} class="pb-24 sm:pb-0">
     <${BackLink} />
-    <div class="flex items-center gap-3 mb-6">
-      <span class="shrink-0 size-9 inline-flex items-center justify-center rounded-lg bg-[color-mix(in_srgb,var(--accent)_14%,transparent)] text-accent">
+    <${PageHeader} title=${f.name.trim() || (isNew ? 'New fusion' : fusion.name)} desc=${pairing || 'Lead and sidekick'}
+      lead=${html`<span class="size-9 inline-flex items-center justify-center rounded-lg bg-[color-mix(in_srgb,var(--accent)_14%,transparent)] text-accent">
         <${Icon} name="link" size=${18} />
-      </span>
-      <div class="min-w-0">
-        <h2 class="text-[17px] font-semibold truncate">${f.name.trim() || (isNew ? 'New fusion' : fusion.name)}</h2>
-        <p class="text-xs text-muted">${pairing || 'Lead and sidekick'}</p>
-      </div>
-    </div>
+      </span>`} />
 
     <div class="flex flex-col gap-5">
       <div class="grid sm:grid-cols-[1fr_1.4fr] gap-5">
-        <label class="flex flex-col gap-1.5">
-          <span class="text-[13px] font-medium">Name</span>
-          <input class=${inputCls} value=${f.name} maxLength=${40} placeholder="e.g. Opus + Codex" onInput=${(e) => set({ name: e.target.value })} />
-        </label>
-        <label class="flex flex-col gap-1.5">
-          <span class="text-[13px] font-medium">Description</span>
-          <input class=${inputCls} value=${f.description} maxLength=${160} placeholder="What the pair is for" onInput=${(e) => set({ description: e.target.value })} />
-          <span class="text-xs text-faint">One line the model picker shows.</span>
-        </label>
+        <${Field} label="Name">
+          <${TextInput} value=${f.name} maxLength=${40} placeholder="e.g. Opus + Codex" onInput=${(e) => set({ name: e.target.value })} />
+        </${Field}>
+        <${Field} label="Description" hint="One line the model picker shows.">
+          <${TextInput} value=${f.description} maxLength=${160} placeholder="What the pair is for" onInput=${(e) => set({ description: e.target.value })} />
+        </${Field}>
       </div>
 
       <${SideCard} title="Lead" side=${f.lead} efforts=${effortsOf(s, f.lead)} onPick=${(v) => set({ lead: v })} onRuns=${(p) => set({ lead: { ...f.lead, ...p } })}
@@ -250,7 +233,7 @@ function FusionEditor({ fusion }) {
         desc="Does the hands-on work the lead hands it: implementation, builds, tests, verification. It keeps its context across handoffs, works in the same folders, and never talks to you. A cheaper, fast model fits." />
 
       <details class="rounded-xl bg-raised px-4 py-3 text-xs text-muted">
-        <summary class="cursor-pointer select-none text-[12px] font-medium text-fg">How a fusion works</summary>
+        <summary class="cursor-pointer select-none text-xs font-medium text-fg">How a fusion works</summary>
         <div class="flex flex-col gap-1 mt-2">
           <span>The lead gets the <code class="font-mono">sidekick</code>, <code class="font-mono">sidekick_wait</code>, <code class="font-mono">sidekick_answer</code>, and <code class="font-mono">sidekick_stop</code> tools — an agent lead through NusaShell's <code class="font-mono">fusion</code> MCP server, attached only while the thread runs this fusion.</span>
           <span>The first handoff opens the sidekick thread; later ones continue it. It stays out of the thread list — open it from the Sidekick row above the lead's composer, which also says whether it is working.</span>
@@ -261,12 +244,12 @@ function FusionEditor({ fusion }) {
 
       <div class="rounded-xl border border-line bg-panel px-4 py-3.5 flex flex-col gap-3">
         <div class="flex items-center justify-between gap-2">
-          <span class="text-[13px] font-medium">Sidekick wait</span>
+          <span class="text-sm font-medium">Sidekick wait</span>
           <${Button} onClick=${resetWait}>Reset wait settings</${Button}>
         </div>
         <div class="flex flex-col gap-1 sm:max-w-56">
-          <label for="fusion-wait-target" class="text-[13px] font-medium">Target duration (minutes)</label>
-          <input id="fusion-wait-target" class=${inputCls} inputmode="numeric" value=${f.waitTarget}
+          <label for="fusion-wait-target" class="text-sm font-medium">Target duration (minutes)</label>
+          <${TextInput} id="fusion-wait-target" inputmode="numeric" value=${f.waitTarget}
             aria-invalid=${waitError ? 'true' : undefined} aria-describedby="fusion-wait-hint${waitError ? ' fusion-wait-error' : ''}"
             onInput=${(e) => { const v = e.target.value; set({ waitTarget: v }); if (parseWaitTarget(v) !== null) setWaitError(false); }} />
           <span id="fusion-wait-hint" class="text-xs text-faint">1–1440 minutes; the wait ends 30 seconds before the target.</span>
@@ -287,7 +270,7 @@ function FusionEditor({ fusion }) {
         </details>
       </div>
 
-      ${error && html`<p role="alert" class="text-[13px] text-bad">${error}</p>`}
+      ${error && html`<p role="alert" class="text-sm text-bad">${error}</p>`}
     </div>
 
     <div class="fixed sm:static inset-x-0 bottom-0 z-10 mt-6 flex items-center gap-2 px-4 sm:px-0 py-3 sm:py-0 border-t sm:border-0 border-line bg-bg sm:bg-transparent pb-[max(12px,env(safe-area-inset-bottom))] sm:pb-0">

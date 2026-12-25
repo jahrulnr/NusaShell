@@ -177,10 +177,10 @@ export function ThreadSettingsChip({ room, fresh = false, studio = '', onClosed 
           <button type="button" onClick=${() => editProject(project)} class="text-xs text-accent hover:underline shrink-0">Edit project</button>
         </div>
         ${project.folders?.length > 0 && html`<ul aria-label="Project folders" class="flex flex-col gap-1 px-3 pb-3">
-          ${project.folders.map((f, i) => html`<li key=${f} class="flex items-center gap-2 min-w-0 text-[13px]">
+          ${project.folders.map((f, i) => html`<li key=${f} class="flex items-center gap-2 min-w-0 text-sm">
             <${Icon} name="folder" size=${14} class="shrink-0 text-faint" />
             <span class="min-w-0 flex-1 truncate text-muted" title=${f}>${f}</span>
-            ${i === 0 && html`<span class="shrink-0 text-[11px] text-faint">Primary</span>`}
+            ${i === 0 && html`<span class="shrink-0 text-2xs text-faint">Primary</span>`}
           </li>`)}
         </ul>`}
       </div>`
@@ -189,7 +189,7 @@ export function ThreadSettingsChip({ room, fresh = false, studio = '', onClosed 
   return html`<div class="relative min-w-0">
     <button type="button" onPointerDownCapture=${press.onPointerDownCapture} onClick=${press.onClick}
       aria-haspopup="dialog" aria-expanded=${open} aria-label=${'Thread settings: ' + text} title=${text}
-      class="flex min-w-0 items-center gap-1.5 h-10 sm:h-8 px-2.5 rounded-lg text-[13px] text-muted hover:text-fg hover:bg-hover max-w-[60vw] sm:max-w-[40vw]">
+      class="flex min-w-0 items-center gap-1.5 h-10 sm:h-8 px-2.5 rounded-lg text-sm text-muted hover:text-fg hover:bg-hover max-w-[60vw] sm:max-w-[40vw]">
       <${Icon} name="sliders" size=${15} class="shrink-0" />
       <span class="truncate">${text}</span>
       ${warn && html`<span class="size-1.5 rounded-full bg-warn shrink-0" aria-hidden="true" title="Session options can't be read right now"></span>`}
@@ -201,7 +201,7 @@ export function ThreadSettingsChip({ room, fresh = false, studio = '', onClosed 
           ${tabs.map((t) => html`<button key=${t.id} ref=${(el) => { tabEls.current[t.id] = el; }}
             type="button" role="tab" aria-selected=${tab === t.id} tabIndex=${tab === t.id ? 0 : -1}
             onClick=${() => setTab(t.id)}
-            class=${cx('flex-1 min-w-0 flex items-center justify-center gap-1.5 h-9 px-3 -mb-px border-b-2 text-[13px] whitespace-nowrap',
+            class=${cx('flex-1 min-w-0 flex items-center justify-center gap-1.5 h-9 px-3 -mb-px border-b-2 text-sm whitespace-nowrap',
               tab === t.id ? 'border-accent text-fg' : 'border-transparent text-muted hover:text-fg hover:bg-hover')}>
             <${Icon} name=${t.icon} size=${14} class="shrink-0 hidden sm:block" /><span class="truncate">${t.label}</span>
           </button>`)}
@@ -228,7 +228,7 @@ export function ThreadSettingsChip({ room, fresh = false, studio = '', onClosed 
             ${agentSection && html`<div class="px-3 pt-3 pb-1 text-xs text-faint">Agent options</div>
               <${SessionOptionsBody} room=${room} showHeading=${false} />`}
             ${ctxText && html`<div class="px-3 pt-3 pb-1 text-xs text-faint">Context</div>
-              <div class="px-3 pb-3 text-[12px] text-muted">${ctxText}</div>`}
+              <div class="px-3 pb-3 text-xs text-muted">${ctxText}</div>`}
           </div>
         </div>
         <div role="tabpanel" aria-label="Workspace"
@@ -255,7 +255,7 @@ export function ContextBar({ room }) {
   const color = pct >= 90 ? 'var(--bad)' : pct >= 70 ? 'var(--warn)' : 'var(--accent)';
   return html`<span class="group relative hidden sm:inline-flex items-center gap-1.5 shrink-0" tabindex="0" role="img" aria-label=${view.text}>
     <div class="h-1.5 w-10 rounded-full bg-line overflow-hidden"><div class="h-full rounded-full" style=${{ width: pct + '%', background: color }}></div></div>
-    <span class="text-[11px] tabular-nums text-muted">${view.hollow ? '—' : pct + '%'}</span>
+    <span class="text-2xs tabular-nums text-muted">${view.hollow ? '—' : pct + '%'}</span>
     <span role="tooltip" class="pointer-events-none absolute bottom-full right-0 mb-2 w-64 whitespace-normal text-left rounded-lg border border-line bg-raised px-2.5 py-1.5 text-xs shadow-pop opacity-0 group-hover:opacity-100 group-focus:opacity-100 transition-opacity">${view.text}</span>
   </span>`;
 }

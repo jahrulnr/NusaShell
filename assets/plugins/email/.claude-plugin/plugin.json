@@ -1,6 +1,6 @@
 {
   "name": "email",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Find, read, summarise, and triage your mail from any thread. Reads only, unless you allow more.",
   "author": { "name": "NusaShell" },
   "homepage": "https://github.com/pimalaya/himalaya",
@@ -51,6 +51,7 @@
     }
   },
   "nusashell": {
+    "accountScoped": true,
     "review": "The mail a thread reads is sent to that thread's model.",
     "program": {
       "name": "himalaya",

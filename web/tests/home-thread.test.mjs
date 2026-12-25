@@ -41,7 +41,7 @@ const { state, emit } = await import('../lib/store.js');
 const chat = await import('../lib/chat.js');
 const { HomeView, ChatView } = await import('../components/chat.js');
 
-const tick = () => new Promise((res) => setTimeout(res, 10));
+const tick = () => sleep(10);
 const mount = (node) => {
   const host = doc.createElement('div');
   doc.body.appendChild(host);

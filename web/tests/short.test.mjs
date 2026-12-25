@@ -45,15 +45,10 @@ let host;
 function mount() {
   host = doc.createElement('div');
   doc.body.appendChild(host);
-  render(html`<${Memory} />`, host);
+  render(html`<${Memory} arg="short" />`, host);
   return host;
 }
-const openShortTab = async () => {
-  mount();
-  const tab = await until(() => byText(host, 'Short'), 'the Short tab is missing');
-  tab.click();
-  return host;
-};
+const openShortTab = async () => mount();
 
 beforeEach(() => {
   doc.body.textContent = '';

@@ -8,6 +8,8 @@
 // the page carries are replaced in place, and page rows not held are
 // inserted on the head side. A page carrying replace:true, or sharing no
 // key with the held rows, is treated as a new first page on either read.
+// reload quietly re-reads every page the held rows cover and swaps them in
+// at once, for a change that can move rows anywhere in the loaded range.
 // updateItem applies a local mutation to one loaded row — update(row)
 // answers the replacement, or null to drop the row — advancing the
 // generation and aborting pending page requests so a stale answer cannot
@@ -205,6 +207,32 @@ export function createPagedCollection({ key, paging, pageSize, place = 'append',
     writeCache();
   };
 
+  // reload re-reads the held range of an offset collection page by page.
+  // Nothing on screen changes until the last page answers.
+  const reload = async () => {
+    if (disposed) return;
+    generation += 1;
+    abortPending();
+    const held = Math.max(offset, 1);
+    const next = [];
+    let more = true;
+    while (more && next.length < held) {
+      const res = await run(next.length, undefined);
+      if (!res) return;
+      if ('error' in res) {
+        fail(res.error);
+        notify();
+        return;
+      }
+      const items = res.page.items || [];
+      next.push(...items);
+      more = !!res.page.hasMore && items.length > 0;
+    }
+    applyFirst({ items: next, hasMore: more });
+    notify();
+    writeCache();
+  };
+
   // updateItem mutates one loaded row locally — a server-confirmed edit
   // or delete that must not wait for a page refetch. The key is the
   // keyOf value; absent means nothing loaded matches. A hit replaces the
@@ -265,5 +293,5 @@ export function createPagedCollection({ key, paging, pageSize, place = 'append',
     listeners.clear();
   };
 
-  return { getState, subscribe, loadFirst, loadNext, refreshHead, updateItem, invalidatePending, dispose };
+  return { getState, subscribe, loadFirst, loadNext, refreshHead, reload, updateItem, invalidatePending, dispose };
 }

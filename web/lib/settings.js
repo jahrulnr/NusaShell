@@ -113,3 +113,49 @@ export function setRoleEffort(role, effort) {
   if (!roleLeaves(role).includes(leaf)) return null;
   return api.setSettings({ [leaf]: effort || '' });
 }
+
+// ---------------- durations ----------------
+
+// The server spells a duration in Go's form ("0s", "90s", "5m0s", "1h0m0s",
+// "500ms"): a sequence of decimal amounts each with its unit. These three
+// helpers are the only place the page reads or writes that form.
+
+export const DUR_UNIT_MS = { ns: 1e-6, us: 1e-3, 'µs': 1e-3, ms: 1, s: 1000, m: 60000, h: 3600000 };
+const DUR_ORDER = ['ms', 's', 'm', 'h'];
+
+// parseDuration answers the milliseconds a Go duration means, or null when
+// the text is not that form.
+export function parseDuration(text) {
+  if (typeof text !== 'string') return null;
+  let t = text.trim();
+  if (!t) return null;
+  if (t === '0') return 0;
+  let ms = 0;
+  const re = /^(\d+(?:\.\d+)?|\.\d+)(ns|us|µs|ms|s|m|h)/;
+  while (t) {
+    const m = re.exec(t);
+    if (!m) return null;
+    ms += parseFloat(m[1]) * DUR_UNIT_MS[m[2]];
+    t = t.slice(m[0].length);
+  }
+  return ms;
+}
+
+// durationIn answers { n, unit } for a Go duration in the requested unit
+// ('s', 'm', or 'h'), or in the next smaller unit the value is whole in:
+// "90s" is not whole minutes, so it reads as 90 seconds. Zero is whole in
+// every unit, so it always takes the requested one. A sub-millisecond
+// value answers null — no settings leaf takes one.
+export function durationIn(text, unit) {
+  const ms = parseDuration(text);
+  if (ms === null) return null;
+  for (let i = DUR_ORDER.indexOf(unit); i >= 0; i -= 1) {
+    const u = DUR_ORDER[i];
+    const n = ms / DUR_UNIT_MS[u];
+    if (Number.isInteger(n)) return { n, unit: u };
+  }
+  return null;
+}
+
+// durationText spells a count of one unit back in the server's form.
+export const durationText = (n, unit) => `${n}${unit}`;

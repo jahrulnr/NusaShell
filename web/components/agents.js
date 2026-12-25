@@ -7,12 +7,10 @@ import { useStore, toast, state, emit, same } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { loadAgents, loadAgentModels, loadUsage, navigate, agentOptionList } from '../lib/chat.js';
 import { Icon } from './icons.js';
-import { Button, Dialog, Select, ErrorBlock, Spinner, TabIntro, Toggle } from './ui.js';
+import { Button, Card, Dialog, ErrorBlock, Field, Section, Select, Spinner, TextArea, TextInput, Toggle, TabIntro } from './ui.js';
 import { useXterm } from './terminal.js';
 import { DefaultOptions } from './agent-options.js';
 
-const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
-const areaCls = 'rounded-lg bg-raised border border-line px-2.5 py-2 text-[13px] font-mono outline-none focus:border-accent w-full';
 
 const POLICIES = [
   { value: 'ask', text: 'Ask for every permission' },
@@ -70,27 +68,21 @@ function Detected({ configured }) {
     } catch (e) { toast('Could not add agents: ' + errorText(e), 'error'); }
     setBusy(false);
   };
-  return html`<div class="mt-8">
-    <div class="flex items-end justify-between gap-4 mb-3">
-      <div>
-        <h3 class="text-[14px] font-semibold">Found on this machine</h3>
-        <p class="text-muted text-xs mt-0.5">Known agent CLIs on PATH. Log in with each agent's own CLI before first use.</p>
-      </div>
-      ${fresh.length > 0 && html`<${Button} busy=${busy} onClick=${addAll}>Add ${fresh.length === 1 ? 'it' : `all ${fresh.length}`}</${Button}>`}
-    </div>
-    ${st.status === 'loading' && html`<div class="flex items-center gap-2 text-muted text-[13px]"><${Spinner} /> Looking for agent CLIs…</div>`}
+  return html`<${Section} class="mt-8" title="Found on this machine" desc="Known agent CLIs on PATH. Log in with each agent's own CLI before first use."
+    action=${fresh.length > 0 && html`<${Button} busy=${busy} onClick=${addAll}>Add ${fresh.length === 1 ? 'it' : `all ${fresh.length}`}</${Button}>`}>
+    ${st.status === 'loading' && html`<div class="flex items-center gap-2 text-muted text-sm"><${Spinner} /> Looking for agent CLIs…</div>`}
     ${st.status === 'error' && html`<${ErrorBlock} title="Detection failed" message=${st.error} onRetry=${load} />`}
-    ${st.status === 'ready' && !st.list.length && html`<p class="text-muted text-[13px]">No known agent CLIs found. Install one (Claude Agent, Codex, Gemini CLI, …) or add a command by hand.</p>`}
-    ${st.status === 'ready' && st.list.length > 0 && html`<div class="rounded-xl border border-line bg-panel divide-y divide-line">
-      ${st.list.map((c) => html`<div key=${c.id} class="flex items-center gap-3 px-4 py-2.5 text-[13px]">
+    ${st.status === 'ready' && !st.list.length && html`<p class="text-muted text-sm">No known agent CLIs found. Install one (Claude Agent, Codex, Gemini CLI, …) or add a command by hand.</p>`}
+    ${st.status === 'ready' && st.list.length > 0 && html`<${Card}>
+      ${st.list.map((c) => html`<div key=${c.id} class="flex items-center gap-3 px-4 py-2.5 text-sm">
         <div class="flex-1 min-w-0">
           <div class="font-medium">${c.name}</div>
           <div class="text-xs text-faint truncate font-mono">${[c.command, ...c.args].join(' ')}</div>
         </div>
         ${c.registered ? html`<span class="text-xs text-ok">Added</span>` : html`<span class="text-xs text-faint">Not added</span>`}
       </div>`)}
-    </div>`}
-  </div>`;
+    </${Card}>`}
+  </${Section}>`;
 }
 
 // envText renders stored variables as NAME=<ref> lines; the ref round-trips
@@ -155,7 +147,7 @@ function AgentDialog({ agent, onClose }) {
   return html`<${Dialog} open=${open} onClose=${() => !busy && onClose()} title=${isNew ? 'Add agent' : `Edit ${agent?.name || agent?.id || ''}`}
     footer=${html`
       ${!isNew && (confirmDelete
-        ? html`<span class="mr-auto flex items-center gap-2 text-[13px]">Delete this agent?
+        ? html`<span class="mr-auto flex items-center gap-2 text-sm">Delete this agent?
             <${Button} kind="danger" busy=${busy === 'delete'} onClick=${remove}>Delete</${Button}>
             <${Button} kind="ghost" onClick=${() => setConfirmDelete(false)}>Keep</${Button}></span>`
         : html`<${Button} kind="danger" class="mr-auto" disabled=${!!busy} onClick=${() => setConfirmDelete(true)}>Delete</${Button}>`)}
@@ -164,32 +156,31 @@ function AgentDialog({ agent, onClose }) {
     <form noValidate class="flex flex-col gap-4" onSubmit=${(e) => { e.preventDefault(); if (valid) save(); }}>
       ${err && html`<${ErrorBlock} title="Could not save" message=${err} />`}
       <div class="grid sm:grid-cols-2 gap-3">
-        <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">ID</span>
-          <input class=${inputCls} value=${f.id} disabled=${!isNew} onInput=${(e) => set('id')(e.target.value)} placeholder="claude" autofocus=${isNew} />
-          ${isNew && f.id && !idOk && html`<span class="text-xs text-bad">Letters, digits, dot, dash, underscore.</span>`}
-        </label>
-        <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Display name</span>
-          <input class=${inputCls} value=${f.name} onInput=${(e) => set('name')(e.target.value)} placeholder="Optional" />
-        </label>
+        <${Field} label="ID" error=${isNew && f.id && !idOk ? 'Letters, digits, dot, dash, underscore.' : undefined}>
+          <${TextInput} value=${f.id} disabled=${!isNew} onInput=${(e) => set('id')(e.target.value)} placeholder="claude" autofocus=${isNew} />
+        </${Field}>
+        <${Field} label="Display name">
+          <${TextInput} value=${f.name} onInput=${(e) => set('name')(e.target.value)} placeholder="Optional" />
+        </${Field}>
       </div>
-      <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Command</span>
-        <input class=${inputCls + ' font-mono'} value=${f.command} onInput=${(e) => set('command')(e.target.value)} placeholder="claude-agent-acp" />
-      </label>
-      <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Arguments <span class="text-faint">· one per line</span></span>
-        <textarea class=${areaCls} rows="2" value=${f.args} onInput=${(e) => set('args')(e.target.value)} placeholder="--acp"></textarea>
-      </label>
-      <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Environment <span class="text-faint">· NAME=value per line, stored encrypted; env:VAR reads the server's environment</span></span>
-        <textarea class=${areaCls} rows="3" value=${f.env} onInput=${(e) => set('env')(e.target.value)} placeholder="ANTHROPIC_API_KEY=…"></textarea>
-      </label>
-      <div class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Approvals</span>
+      <${Field} label="Command">
+        <${TextInput} class="font-mono" value=${f.command} onInput=${(e) => set('command')(e.target.value)} placeholder="claude-agent-acp" />
+      </${Field}>
+      <${Field} label=${html`Arguments <span class="text-faint">· one per line</span>`}>
+        <${TextArea} class="font-mono" rows="2" value=${f.args} onInput=${(e) => set('args')(e.target.value)} placeholder="--acp"></${TextArea}>
+      </${Field}>
+      <${Field} label=${html`Environment <span class="text-faint">· NAME=value per line, stored encrypted; env:VAR reads the server's environment</span>`}>
+        <${TextArea} class="font-mono" rows="3" value=${f.env} onInput=${(e) => set('env')(e.target.value)} placeholder="ANTHROPIC_API_KEY=…"></${TextArea}>
+      </${Field}>
+      <div class="flex flex-col gap-1.5 text-sm"><span class="text-muted">Approvals</span>
         <${Select} label="Approval policy" value=${f.policy} options=${POLICIES} onChange=${set('policy')} />
       </div>
-      <div class="flex items-center justify-between gap-3 text-[13px]">
+      <div class="flex items-center justify-between gap-3 text-sm">
         <div><div>Start with the server</div>
           <div class="text-xs text-faint">Keeps the agent running. Otherwise it stops after a few idle minutes and the next message starts it again.</div></div>
         <${Toggle} checked=${f.autoStart} onChange=${set('autoStart')} label="Start with the server" />
       </div>
-      <div class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Session defaults</span>
+      <div class="flex flex-col gap-1.5 text-sm"><span class="text-muted">Session defaults</span>
         ${isNew ? html`<p class="text-xs text-faint">Save the agent first; its options come from the agent itself.</p>`
           : open && html`<${DefaultOptions} id=${agent.id} value=${f.defaults} onChange=${set('defaults')} />`}
       </div>
@@ -316,13 +307,13 @@ function SignInPanel({ id, method, onClose, onRefresh }) {
       <div class="min-w-0 flex-1 flex flex-col gap-3">
         <div>
           <p class="text-xs text-muted mb-1">Program</p>
-          <code class="block rounded-lg bg-raised border border-line px-2.5 py-2 font-mono text-[13px] break-all">${program || '—'}</code>
+          <code class="block rounded-lg bg-raised border border-line px-2.5 py-2 font-mono text-sm break-all">${program || '—'}</code>
         </div>
         <div>
           <p class="text-xs text-muted mb-1">Args</p>
           ${args.length === 0
-            ? html`<p class="text-[13px] text-faint">No args.</p>`
-            : html`<ul class="rounded-lg bg-raised border border-line divide-y divide-line font-mono text-[13px]">
+            ? html`<p class="text-sm text-faint">No args.</p>`
+            : html`<ul class="rounded-lg bg-raised border border-line divide-y divide-line font-mono text-sm">
                 ${args.map((a, i) => html`<li key=${i} class="px-2.5 py-1.5 break-all">${a}</li>`)}
               </ul>`}
         </div>
@@ -333,20 +324,20 @@ function SignInPanel({ id, method, onClose, onRefresh }) {
           ${entries.length > 0 && html`<p class="text-xs text-faint">${entries.length} ${entries.length === 1 ? 'key' : 'keys'}</p>`}
         </div>
         ${entries.length === 0
-          ? html`<p class="text-[13px] text-muted">${ENV_EMPTY}</p>`
-          : html`<pre class="max-h-48 overflow-auto rounded-lg bg-raised border border-line px-2.5 py-2 font-mono text-[13px] whitespace-pre-wrap break-all">${entries.map(([k, v]) => formatEnvLine(k, v)).join('\n')}</pre>`}
+          ? html`<p class="text-sm text-muted">${ENV_EMPTY}</p>`
+          : html`<pre class="max-h-48 overflow-auto rounded-lg bg-raised border border-line px-2.5 py-2 font-mono text-sm whitespace-pre-wrap break-all">${entries.map(([k, v]) => formatEnvLine(k, v)).join('\n')}</pre>`}
       </div>
     </div>
     ${needsApproval && html`<div class="mt-4 rounded-xl border border-warn/40 bg-warn/10 px-4 py-3">
-      <p class="text-[13px] font-medium">${SENSITIVE_HEADING}</p>
-      <ul class="mt-2 text-[13px] list-disc ps-4">${sensitive.map((key) => html`<li key=${key}>${sensitiveLine(key)}</li>`)}</ul>
-      <p class="mt-3 text-[13px]">${SENSITIVE_ASK}</p>
-      <p class="mt-1 text-[13px] text-muted">${sensitive.join(', ')}</p>
-      <p class="mt-1 text-[13px] text-muted">${SENSITIVE_EXACT}</p>
+      <p class="text-sm font-medium">${SENSITIVE_HEADING}</p>
+      <ul class="mt-2 text-sm list-disc ps-4">${sensitive.map((key) => html`<li key=${key}>${sensitiveLine(key)}</li>`)}</ul>
+      <p class="mt-3 text-sm">${SENSITIVE_ASK}</p>
+      <p class="mt-1 text-sm text-muted">${sensitive.join(', ')}</p>
+      <p class="mt-1 text-sm text-muted">${SENSITIVE_EXACT}</p>
     </div>`}
-    ${refused && html`<p role="status" class="mt-3 text-[13px]">${REFUSED}</p>`}
+    ${refused && html`<p role="status" class="mt-3 text-sm">${REFUSED}</p>`}
     ${gone && html`<div class="mt-3">
-      <p role="alert" class="text-[13px]">${METHOD_GONE}</p>
+      <p role="alert" class="text-sm">${METHOD_GONE}</p>
       <div class="mt-2"><${Button} kind="ghost" onClick=${() => { setGone(false); onRefresh?.(); }}>Read again</${Button}></div>
     </div>`}
   </${Dialog}>`;
@@ -371,17 +362,17 @@ function SignInTerminal({ id, method, command, onClose, onGone }) {
       ${failed && html`<${Button} kind="ghost" onClick=${() => setGen((n) => n + 1)}>Try again</${Button}>`}
       ${done && html`<${Button} kind="ghost" onClick=${() => setGen((n) => n + 1)}>Run again</${Button}>`}
       <${Button} kind=${done && st.ok ? 'primary' : 'ghost'} onClick=${onClose}>${done ? 'Done' : 'Close'}</${Button}>`}>
-    <p class="mb-2 text-[13px] font-mono break-all">${runningLine(command)}</p>
-    <p class="mb-3 text-[13px] text-muted">${OPENED_HINT}</p>
-    ${failed && html`<div role="status" class="mb-3 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-[13px]">
+    <p class="mb-2 text-sm font-mono break-all">${runningLine(command)}</p>
+    <p class="mb-3 text-sm text-muted">${OPENED_HINT}</p>
+    ${failed && html`<div role="status" class="mb-3 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-sm">
       <p>${TERMINAL_FAILED}</p>
       ${st.message && st.message !== TERMINAL_FAILED && html`<p class="mt-1 text-muted break-words">${st.message}</p>`}
     </div>`}
-    ${done && html`<div role="status" class=${'mb-3 rounded-lg border px-3 py-2 text-[13px] ' + (st.ok ? 'border-ok/40 bg-ok/10' : 'border-warn/40 bg-warn/10')}>
+    ${done && html`<div role="status" class=${'mb-3 rounded-lg border px-3 py-2 text-sm ' + (st.ok ? 'border-ok/40 bg-ok/10' : 'border-warn/40 bg-warn/10')}>
       ${st.ok ? OPENED_HINT : (st.message || 'The sign-in ended.')}
     </div>`}
     <div class="relative h-[min(420px,55dvh)] rounded-lg border border-line bg-bg overflow-hidden">
-      ${st.status === 'connecting' && html`<div class="absolute inset-0 grid place-items-center text-muted text-[13px] pointer-events-none"><span class="flex items-center gap-2"><${Spinner} size=${12} /> Starting the sign-in…</span></div>`}
+      ${st.status === 'connecting' && html`<div class="absolute inset-0 grid place-items-center text-muted text-sm pointer-events-none"><span class="flex items-center gap-2"><${Spinner} size=${12} /> Starting the sign-in…</span></div>`}
       <div ref=${box} class="absolute inset-0 pl-2 pt-1"></div>
     </div>
   </${Dialog}>`;
@@ -487,7 +478,7 @@ function AgentUpdate({ id }) {
   const installed = data?.installedVersion || '';
   const latest = data?.latestVersion || '';
   const canCheck = !st.posting && (st.error !== '' || st.postError !== '' || data?.state === 'unknown' || data?.state === 'error');
-  return html`<section class="mt-5 pt-4 border-t border-line flex flex-col gap-2 text-[13px]" data-agent-update>
+  return html`<section class="mt-5 pt-4 border-t border-line flex flex-col gap-2 text-sm" data-agent-update>
     <div class="flex items-center gap-2 flex-wrap">
       <span class="font-medium">Updates</span>
       ${statusText && html`<span class="text-muted tabular-nums">${statusText}</span>`}
@@ -566,7 +557,7 @@ function AgentRuntime({ id }) {
   if (st.status === 'loading') {
     return html`<div class="mt-5 flex flex-col gap-2" aria-busy="true">
       <div class="skeleton h-16 rounded-xl"></div>
-      ${elapsed >= 4000 && html`<p class="text-[13px] text-muted">${STATUS_READING}</p>`}
+      ${elapsed >= 4000 && html`<p class="text-sm text-muted">${STATUS_READING}</p>`}
       ${elapsed >= 10000 && html`<div><${Button} onClick=${() => { loadSeq.current += 1; setSt({ status: 'loading', data: null, error: '' }); setElapsed(0); load(); }}>Retry</${Button}></div>`}
     </div>`;
   }
@@ -574,7 +565,7 @@ function AgentRuntime({ id }) {
   const d = st.data;
   const [dot, label] = STATE[d.state] || STATE.stopped;
   const quote = (a) => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, `'\\''`)}'`);
-  return html`<section class="mt-5 pt-4 border-t border-line flex flex-col gap-3 text-[13px]">
+  return html`<section class="mt-5 pt-4 border-t border-line flex flex-col gap-3 text-sm">
     <div class="flex items-center gap-2 flex-wrap">
       <span class="font-medium">Process</span>
       <span class="inline-flex items-center gap-1.5 text-muted"><span class=${'size-2 rounded-full ' + dot}></span>${label}</span>

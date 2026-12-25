@@ -3,6 +3,8 @@
 // fetch, and a WebSocket the test drives by hand. Import this file before
 // any module under test — store.js reads localStorage when it loads.
 
+export { sleep } from './sleep.mjs';
+
 const realSetTimeout = globalThis.setTimeout;
 
 // Timers the code under test leaves running (toasts, the hourly update
@@ -15,9 +17,6 @@ for (const name of ['setTimeout', 'setInterval']) {
     return timer;
   };
 }
-
-// sleep waits on a timer that does keep the process alive.
-export const sleep = (ms) => new Promise((resolve) => realSetTimeout(resolve, ms));
 
 const listeners = new Map();
 globalThis.window = globalThis;

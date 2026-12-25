@@ -1,7 +1,7 @@
 // The two prompt-cache controls: a model declaration on the provider, and
 // the conversation setting that turns it on. The server admits "" / 5m / 1h.
 import { calls, mockApi, sleep } from './env.mjs';
-import { Ev, doc, installDOM } from './dom.mjs';
+import { doc, installDOM } from './dom.mjs';
 import { afterEach, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { html, render } from '/vendor/preact/htm-preact.mjs';
@@ -24,7 +24,6 @@ const until = async (ok, message, ms = 1000) => {
 const button = (text) => [...doc.querySelectorAll('button')].find((el) => el.textContent.trim() === text);
 const modelButton = () => [...doc.querySelectorAll('button')].find((el) => el.textContent.includes('M1'));
 const cacheSelect = () => [...doc.querySelectorAll('select')].find((el) => el.getAttribute('aria-label') === 'Prompt cache');
-const ttlInput = () => [...doc.querySelectorAll('input')].find((el) => el.getAttribute('aria-label') === 'Prompt cache TTL');
 
 const provider = (ttl) => ({
   id: 'or', name: 'OpenRouter', style: 'completion', endpoint: 'https://openrouter.ai/api/v1', stream: true,
@@ -113,39 +112,36 @@ test('choosing not declared omits the token from the provider document', async (
   assert.equal(Object.hasOwn(model, 'promptCacheTtl'), false);
 });
 
-const REFUSED = 'conversation.prompt_cache_ttl "30m" is not a value — the admitted tokens are "5m", "1h", or "" for off';
+const REFUSED = 'the settings file is read-only';
 
-test('the conversation field keeps 1h and shows the server’s refusal of 30m unchanged', async () => {
+test('the conversation field offers only the stored tokens, saves 1h, and shows a refusal', async () => {
+  state.route = { view: 'settings', section: 'conversation' };
   let stored = '';
+  let refuse = false;
   mockApi({
     'GET /api/skills': [404, { code: 'not_found', detail: 'no such skill' }],
-    'GET /api/notifications': { available: false, reason: 'headless' },
     'GET /api/settings': () => ({ conversation: { prompt_cache_ttl: stored } }),
     'PATCH /api/settings': (call) => {
-      const value = call.body.values['conversation.prompt_cache_ttl'];
-      if (value === '30m') return [400, { code: 'invalid_argument', detail: REFUSED }];
-      stored = value;
+      if (refuse) return [500, { code: 'internal', detail: REFUSED }];
+      stored = call.body.values['conversation.prompt_cache_ttl'];
       return [200, { conversation: { prompt_cache_ttl: stored } }];
     },
   });
   mount();
-  await until(() => ttlInput(), 'the prompt-cache field was not on General');
-  assert.equal(doc.body.textContent.includes('Empty is off. 5m or 1h is kept.'), true);
-  const field = ttlInput();
-  field.value = '1h';
-  const enter = new Ev('keydown');
-  enter.key = 'Enter';
-  field.dispatchEvent(enter);
+  await until(() => cacheSelect(), 'the prompt-cache field was not on Conversation');
+  assert.deepEqual(cacheSelect()._slim.data.map((o) => [o.value, o.text]), [['', 'Off'], ['5m', '5 minutes'], ['1h', '1 hour']]);
+  cacheSelect()._slim.events.afterChange([{ value: '1h' }]);
   await until(() => calls.some((call) => call.method === 'PATCH'), '1h was not saved');
   assert.deepEqual(calls.find((call) => call.method === 'PATCH').body, { values: { 'conversation.prompt_cache_ttl': '1h' } });
-  ttlInput().value = 'pending';
-  await until(() => ttlInput().value === '1h', 'the field did not keep the stored token');
-  const again = ttlInput();
-  again.value = '30m';
-  const refused = new Ev('keydown');
-  refused.key = 'Enter';
-  again.dispatchEvent(refused);
+  await until(() => doc.body.textContent.includes('Saved'), 'the save was not confirmed');
+
+  cacheSelect()._slim.events.afterChange([{ value: '' }]);
+  await until(() => stored === '', 'Off was not saved');
+  assert.deepEqual(calls.filter((call) => call.method === 'PATCH').at(-1).body, { values: { 'conversation.prompt_cache_ttl': '' } });
+  await sleep(20);
+
+  refuse = true;
+  cacheSelect()._slim.events.afterChange([{ value: '5m' }]);
   await until(() => doc.body.textContent.includes(REFUSED), 'the server sentence was not shown');
-  assert.equal(stored, '1h', 'the refused token was stored');
-  assert.equal(ttlInput().value, '30m', 'the refused draft was cleared');
+  assert.equal(stored, '', 'the refused choice was stored');
 });

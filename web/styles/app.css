@@ -1,6 +1,17 @@
 /* NusaShell WebUI — design tokens and the few things utility classes can't
    express well (rendered Markdown, syntax colors, third-party widgets). */
 
+/* The type scale. index.html maps each step to a text-* utility; no other
+   size is used. Rendered Markdown sizes itself in em from the text around it. */
+:root {
+  --type-2xs: 11px;  /* badges, counts, timestamps */
+  --type-xs: 12px;   /* hints, secondary lines */
+  --type-sm: 13px;   /* controls, rows, forms */
+  --type-base: 14px; /* reading text: messages, the composer */
+  --type-lg: 16px;   /* section and dialog titles */
+  --type-xl: 22px;   /* page titles, headline numbers */
+}
+
 :root,
 [data-theme="dark"] {
   --bg: #161616;
@@ -9,15 +20,15 @@
   --hover: #2c2c2c;
   --line: #2e2e2e;
   --fg: #e8e6e3;
-  --muted: #9a9894;
-  --faint: #6a6864;
+  --muted: #b8b5b0;
+  --faint: #989692;
   --accent: #5fb8a6;
   --accent-fg: #0d1f1b;
   --mention: #9be3d4;
   --mention-bg: rgb(95 184 166 / 0.2);
   --ok: #5fbf7f;
   --warn: #e0b04c;
-  --bad: #e5655b;
+  --bad: #ee8880;
   --code-bg: #1f1f1f;
   --pop: #2e2e2e;
   --pop-line: #4a4945;
@@ -41,15 +52,15 @@
   --hover: #ebe9e5;
   --line: #e0ddd8;
   --fg: #1d1c1a;
-  --muted: #6b6965;
-  --faint: #9c9994;
-  --accent: #237a69;
+  --muted: #565450;
+  --faint: #6a6864;
+  --accent: #1d6a5b;
   --accent-fg: #ffffff;
   --mention: #1b6657;
   --mention-bg: rgb(35 122 105 / 0.12);
-  --ok: #2e8a4c;
-  --warn: #a8740c;
-  --bad: #c2392f;
+  --ok: #216838;
+  --warn: #7a5305;
+  --bad: #ab2f26;
   --code-bg: #f3f2ef;
   --pop: #ffffff;
   --pop-line: #cfccc5;
@@ -69,7 +80,7 @@
 /* Element defaults sit in the base layer so utilities can override them. */
 @layer base {
   html, body { height: 100%; }
-  body { margin: 0; font-size: 14px; line-height: 1.5; overflow: hidden; }
+  body { margin: 0; font-size: var(--type-base); line-height: 1.5; overflow: hidden; }
   * { scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
   ::selection { background: color-mix(in srgb, var(--accent) 35%, transparent); }
   /* The passage a reply is being written to, once the reply box has the selection. */
@@ -90,7 +101,7 @@
    paint already includes the padding. */
 .composer-input {
   display: block; width: 100%; resize: none; background: transparent; border: 0; outline: none;
-  padding: 12px 16px 4px; font: inherit; font-size: 14px; line-height: 1.6; color: var(--fg);
+  padding: 12px 16px 4px; font: inherit; font-size: var(--type-base); line-height: 1.6; color: var(--fg);
 }
 .composer-input:focus-visible { outline: none; }
 .composer-input::placeholder { color: var(--faint); }
@@ -130,6 +141,23 @@
 @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
 .fade-in { animation: fade-in 160ms ease-out both; }
 
+/* The row a settings search opened (lib/settings-target.js): a tint that fades
+   in place. It has focus so a screen reader reads it, but it is not a control. */
+[data-found] { outline: none; animation: setting-found 2s ease-out; }
+@keyframes setting-found { 0%, 50% { background-color: color-mix(in srgb, var(--accent) 22%, transparent); } }
+
+/* The actions of your message. With a pointer they lie over the message's lower
+   edge on hover or focus, so hidden they take no room and shown they move
+   nothing. Touch has no hover: there they stay in the flow, visible. */
+@media (hover: hover) {
+  .msg-actions {
+    position: absolute; right: .5rem; bottom: -1rem; z-index: 1;
+    border: 1px solid var(--line); border-radius: .5rem; background: var(--panel);
+    opacity: 0; pointer-events: none; transition: opacity 150ms;
+  }
+  .msg-with-actions:hover > .msg-actions, .msg-actions:focus-within { opacity: 1; pointer-events: auto; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .orb.live, .shimmer, .skeleton { animation: none; }
   .msg-enter, .fade-in { animation: none; }
@@ -142,6 +170,8 @@
    while a model is asked, flat again when it did not answer. Only the height
    changes with the state; the drift never does, so no state change jumps. */
 .setup-wave { position: relative; height: 88px; display: flex; align-items: center; justify-content: space-between; --amp: .1; }
+.setup-wave.alone { justify-content: center; }
+.setup-wave.alone svg.water { inset: 0; width: 100%; }
 .setup-wave[data-state="chosen"] { --amp: .38; }
 .setup-wave[data-state="asking"] { --amp: 1; }
 .setup-wave[data-state="answered"] { --amp: .5; }
@@ -169,7 +199,7 @@
 @keyframes setup-land { from { opacity: 0; transform: scale(.7); } to { opacity: 1; transform: none; } }
 .setup-rise { animation: setup-rise 360ms cubic-bezier(.2,.8,.2,1) both; }
 @keyframes setup-rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
-.setup-reply { font-size: clamp(20px, 3.2vw, 26px); line-height: 1.35; letter-spacing: -.015em; font-weight: 500; text-wrap: balance; overflow-wrap: anywhere; }
+.setup-reply { font-size: var(--type-xl); line-height: 1.35; letter-spacing: -.015em; font-weight: 500; text-wrap: balance; overflow-wrap: anywhere; }
 @media (prefers-reduced-motion: reduce) {
   .setup-wave .swell { transition: none; }
   .setup-wave .swell path, .setup-end.slot.filled, .setup-rise { animation: none; }
@@ -264,12 +294,12 @@
   /* The language and Copy are chrome, not text a selection should carry. */
   user-select: none; -webkit-user-select: none;
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  padding: 4px 6px 4px 12px; font-size: 12px; color: var(--faint); border-bottom: 1px solid var(--line);
+  padding: 4px 6px 4px 12px; font-size: var(--type-xs); color: var(--faint); border-bottom: 1px solid var(--line);
 }
-.codeblock pre { margin: 0; padding: 10px 12px; overflow-x: auto; font-size: 12.5px; line-height: 1.55; }
+.codeblock pre { margin: 0; padding: 10px 12px; overflow-x: auto; font-size: var(--type-xs); line-height: 1.55; }
 .codeblock pre code { font-family: var(--font-mono); background: none; border: 0; padding: 0; }
 .copybtn {
-  font-size: 12px; color: var(--muted); padding: 2px 8px; border-radius: 6px; background: transparent; border: 0;
+  font-size: var(--type-xs); color: var(--muted); padding: 2px 8px; border-radius: 6px; background: transparent; border: 0;
 }
 .copybtn:hover { background: var(--hover); color: var(--fg); }
 
@@ -282,7 +312,7 @@
   position: absolute; top: 10px; left: 10px; z-index: 2;
   background: var(--panel); border: 1px solid var(--line);
 }
-.diagram details { border-top: 1px solid var(--line); font-size: 12px; }
+.diagram details { border-top: 1px solid var(--line); font-size: var(--type-xs); }
 .diagram summary { padding: 6px 12px; color: var(--muted); cursor: pointer; }
 .diagram details pre { margin: 0; padding: 8px 12px; overflow-x: auto; font-family: var(--font-mono); }
 
@@ -324,7 +354,7 @@
 
 /* Tool I/O and other raw text panes. */
 .rawtext {
-  font-family: var(--font-mono); font-size: 12px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere;
+  font-family: var(--font-mono); font-size: var(--type-xs); line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere;
   max-height: 320px; overflow: auto; background: var(--code-bg); border: 1px solid var(--line);
   border-radius: 8px; padding: 8px 10px; margin: 0;
 }
@@ -344,14 +374,14 @@
   --ss-border-radius: 8px;
   --ss-content-height: 280px;
 }
-.ss-main { font-size: 13px; }
+.ss-main { font-size: var(--type-sm); }
 /* A select in a toolbar: a row shorter than a form field. */
 .ss-dense { --ss-main-height: 28px; --ss-option-height: 28px; }
-.ss-dense .ss-main { font-size: 12px; padding: 0 6px; }
+.ss-dense .ss-main { font-size: var(--type-xs); padding: 0 6px; }
 .ss-dense.min-w-40 { min-width: 0; }
 /* The floating list sits a level above dialogs/panels: --raised blends into
    --panel, so the list gets its own surface and a border you can actually see. */
-.ss-content { font-size: 13px; background-color: var(--pop); border-color: var(--pop-line); box-shadow: var(--shadow); z-index: 10000; }
+.ss-content { font-size: var(--type-sm); background-color: var(--pop); border-color: var(--pop-line); box-shadow: var(--shadow); z-index: 10000; }
 .ss-content .ss-search input { background-color: transparent; }
 .ss-content .ss-list .ss-option:hover:not(.ss-disabled) { background-color: color-mix(in srgb, var(--fg) 9%, transparent); color: var(--fg); }
 .ss-content .ss-list .ss-option.ss-highlighted, .ss-content .ss-list .ss-option:not(.ss-disabled).ss-selected { background-color: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--fg); }
@@ -467,9 +497,15 @@
   outline: none;
 }
 
+/* A settings page whose list owns the scroll marks its root data-fill: the
+   page takes the height of the screen and the list inside scrolls. On a
+   screen too short for that the page scrolls as usual. */
+[data-settings-page] > :has(> [data-fill]) { display: flex; flex-direction: column; height: 100%; min-height: 34rem; }
+[data-fill] { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
+
 /* Settings → Skills shares one pane between the catalog and the detail.
    The pane is the container: at 880px of pane width they sit side by side —
-   the catalog 272–300px, the detail the rest. Narrower, the catalog is the
+   the catalog 288–384px, the detail the rest. Narrower, the catalog is the
    whole pane and a picked skill takes it over until Back. data-view only
    picks the narrow layout; the wide rules repeat at equal specificity
    inside the query and win by source order. */
@@ -480,15 +516,13 @@
 .skills-pane[data-view="detail"] .skills-catalog { display: none; }
 .skills-pane[data-view="detail"] .skills-detail { display: block; }
 .skills-pane[data-view="detail"] .skills-back { display: inline-flex; }
-.skills-row-desc {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
+[data-fill] > .skills-pane { flex: 1 1 0; min-height: 0; }
+[data-fill] .skills-split { height: 100%; }
+[data-fill] .skills-catalog { display: flex; flex-direction: column; height: 100%; }
+[data-fill] .skills-detail { height: 100%; overflow-y: auto; }
 @container skills-pane (min-width: 880px) {
   .skills-split { flex-direction: row; align-items: flex-start; gap: 1.5rem; }
-  .skills-pane[data-view] .skills-catalog { display: block; flex: 0 0 clamp(17rem, 27%, 18.75rem); }
+  .skills-pane[data-view] .skills-catalog { display: flex; flex: 0 0 clamp(18rem, 33%, 24rem); }
   .skills-pane[data-view] .skills-detail { display: block; flex: 1 1 0; }
   .skills-pane[data-view] .skills-back { display: none; }
 }
@@ -577,7 +611,7 @@
    Tailwind browser build styles a class only after it first appears, and the
    dialog measures its rows before that, to give both sides one width and to
    open at the first change. */
-.diff-text { max-height: 55vh; overflow: auto; font-size: 12px; line-height: 20px; }
+.diff-text { max-height: 55vh; overflow: auto; font-size: var(--type-xs); line-height: 20px; }
 .diff-row { display: flex; min-width: 0; }
 .diff-num { flex: none; width: 36px; padding-right: 8px; text-align: right; user-select: none; }
 .diff-line { min-width: 0; padding-right: 8px; white-space: pre; }

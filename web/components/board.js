@@ -17,7 +17,7 @@ import { ReferenceSource, ReferenceMenuItem } from './reference-source.js';
 import { openPreview, openFileLink, openDiagramLink, openDiagramKey } from './preview.js';
 import { MdEditor } from './mdeditor.js';
 import { Icon } from './icons.js';
-import { cx, Button, IconButton, Spinner, ErrorBlock, Popover, Select, Checkbox, Toggle, ShowMoreBar, relTime } from './ui.js';
+import { cx, Button, Checkbox, ErrorBlock, IconButton, Popover, Select, Spinner, TextInput, Toggle, ShowMoreBar, relTime } from './ui.js';
 
 const PAGE = 50;
 // MAX_FILES is what one request carries; MAX_TICKET_FILES is what a ticket's
@@ -26,7 +26,6 @@ const MAX_FILES = 10;
 const MAX_TICKET_FILES = 20;
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
 
-const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
 
 const fmtSize = (n) => (n < 1024 ? n + ' B' : n < 1 << 20 ? (n / 1024).toFixed(1) + ' KB' : (n / (1 << 20)).toFixed(1) + ' MB');
 
@@ -418,7 +417,7 @@ export function BoardPane({ projectId, open, room }) {
   if (!projectId) {
     return html`<div class="flex-1 flex flex-col items-center justify-center gap-2 p-6 text-center">
       <${Icon} name="board" size=${28} class="text-faint" />
-      <p class="text-[13px] text-muted max-w-64">The board belongs to projects. Move this thread into a project to use it.</p>
+      <p class="text-sm text-muted max-w-64">The board belongs to projects. Move this thread into a project to use it.</p>
     </div>`;
   }
 
@@ -450,13 +449,13 @@ function KindIcon({ kind, size = 13 }) {
 
 function StatusPill({ status }) {
   const s = STATUS[status] || STATUS.backlog;
-  return html`<span class=${cx('inline-flex items-center h-[18px] px-1.5 rounded border text-[10px] font-medium', s.pill)}>${s.label}</span>`;
+  return html`<span class=${cx('inline-flex items-center h-[18px] px-1.5 rounded border text-2xs font-medium', s.pill)}>${s.label}</span>`;
 }
 
 function PriorityMark({ priority }) {
   if (priority !== 'high' && priority !== 'urgent') return null;
   const p = PRIORITY[priority];
-  return html`<span class=${cx('inline-flex items-center gap-0.5 text-[10px] font-semibold uppercase tracking-wide', p.cls)} title=${p.label + ' priority'}>
+  return html`<span class=${cx('inline-flex items-center gap-0.5 text-2xs font-semibold uppercase tracking-wide', p.cls)} title=${p.label + ' priority'}>
     <${Icon} name="alert" size=${11} />${priority === 'urgent' ? 'Urgent' : 'High'}
   </span>`;
 }
@@ -619,7 +618,7 @@ function ListPane({ list, filters, setFilters, refreshing, reload, onOpen, onNew
   return html`<div class="flex-1 min-h-0 flex flex-col">
     ${selecting ? html`
       <div class="flex items-center gap-1.5 min-h-11 px-2 py-1.5 border-b border-line shrink-0 flex-wrap window-drag">
-        <span class="text-[13px] font-medium px-1">${selected.length} selected</span>
+        <span class="text-sm font-medium px-1">${selected.length} selected</span>
         <div class="flex-1"></div>
         <${BulkStatusMenu} onPick=${(v) => bulk('status', v)} disabled=${busy} />
         ${filters.preset === 'archived'
@@ -631,7 +630,7 @@ function ListPane({ list, filters, setFilters, refreshing, reload, onOpen, onNew
       <div class="flex items-center gap-1.5 h-11 px-2 border-b border-line shrink-0 window-drag">
         <div class="relative flex-1 min-w-0">
           <${Icon} name="search" size=${13} class="absolute left-2.5 top-1/2 -translate-y-1/2 text-faint pointer-events-none" />
-          <input ref=${searchRef} class=${cx(inputCls, 'pl-7', draft && 'pr-8')} placeholder="Search tickets or #12" aria-label="Search tickets"
+          <${TextInput} inputRef=${searchRef} class=${cx('pl-7', draft && 'pr-8')} placeholder="Search tickets or #12" aria-label="Search tickets"
             value=${draft} onInput=${(e) => setDraft(e.target.value)} />
           ${draft !== '' && html`<${IconButton} icon="x" size=${13} label="Clear search" onClick=${clearQuery}
             class="absolute right-1 top-1/2 -translate-y-1/2 size-6" />`}
@@ -648,21 +647,21 @@ function ListPane({ list, filters, setFilters, refreshing, reload, onOpen, onNew
       </div>`}
     ${!selecting && chips.length > 0 && html`<div class="flex items-center gap-1 px-2 py-1.5 border-b border-line flex-wrap shrink-0">
       ${chips.map((chip) => html`<button key=${chip.key + chip.value} type="button" onClick=${() => dropChip(chip)}
-        class="inline-flex items-center gap-1 h-6 pl-2 pr-1 rounded-full bg-hover text-[11px] text-muted hover:text-fg" title="Remove this filter">
+        class="inline-flex items-center gap-1 h-6 pl-2 pr-1 rounded-full bg-hover text-2xs text-muted hover:text-fg" title="Remove this filter">
         ${chip.key === 'assignee' && chip.value !== 'owner' && chip.value !== 'none' ? threadName(threads.find((t) => t.id === chip.value)) : chip.text}
         <${Icon} name="x" size=${11} />
       </button>`)}
-      <button type="button" class="text-[11px] text-faint hover:text-fg px-1" onClick=${clearFilters}>Clear</button>
+      <button type="button" class="text-2xs text-faint hover:text-fg px-1" onClick=${clearFilters}>Clear</button>
     </div>`}
     ${!selecting && html`<div class="flex items-center gap-1 px-2 py-1.5 border-b border-line shrink-0" role="radiogroup" aria-label="Ticket preset">
       ${presets.map(([v, text, n]) => html`<button key=${v} type="button" role="radio" aria-checked=${filters.preset === v}
-        class=${cx('px-2 h-6.5 py-1 rounded-md text-[12px] inline-flex items-center gap-1', filters.preset === v && !filters.status.length ? 'bg-hover text-fg font-medium' : 'text-muted hover:text-fg')}
-        onClick=${() => set({ preset: v, status: [] })}>${text}${n != null && html`<span class="text-faint text-[10.5px]">${n}</span>`}</button>`)}
+        class=${cx('px-2 h-6.5 py-1 rounded-md text-xs inline-flex items-center gap-1', filters.preset === v && !filters.status.length ? 'bg-hover text-fg font-medium' : 'text-muted hover:text-fg')}
+        onClick=${() => set({ preset: v, status: [] })}>${text}${n != null && html`<span class="text-faint text-2xs">${n}</span>`}</button>`)}
     </div>`}
     ${!selecting && recents.length > 0 && html`<div class="flex items-center gap-1.5 px-2 py-1.5 border-b border-line shrink-0 overflow-x-auto">
-      <span class="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint shrink-0">Recent</span>
+      <span class="text-2xs font-semibold uppercase tracking-[0.08em] text-faint shrink-0">Recent</span>
       ${recents.map((t) => html`<button key=${t.ref} type="button" onClick=${() => onOpen(t.ref)}
-        class="inline-flex items-center h-6 px-2 rounded-full bg-hover text-[11px] text-muted hover:text-fg whitespace-nowrap shrink-0">
+        class="inline-flex items-center h-6 px-2 rounded-full bg-hover text-2xs text-muted hover:text-fg whitespace-nowrap shrink-0">
         <span class="truncate max-w-44">${t.ref} ${t.title}</span></button>`)}
     </div>`}
     <div ref=${(el) => { rowsRef.current = el; if (scrollRef) scrollRef.current = el; }} tabindex="-1" class="flex-1 min-h-0 overflow-y-auto py-1 outline-none" onKeyDown=${onRowsKey} onScroll=${onScroll}>
@@ -671,31 +670,31 @@ function ListPane({ list, filters, setFilters, refreshing, reload, onOpen, onNew
       ${list.status === 'ready' && !list.tickets.length && (chips.length || filters.q.trim() || filters.preset !== 'open' ? (refNum ? html`
         <div class="flex flex-col items-center gap-2 py-10 px-4 text-center">
           <${Icon} name="search" size=${24} class="text-faint" />
-          <p class="text-[13px] text-muted">No ticket #${refNum} in this project.</p>
+          <p class="text-sm text-muted">No ticket #${refNum} in this project.</p>
         </div>` : html`
         <div class="flex flex-col items-center gap-2 py-10 px-4 text-center">
           <${Icon} name="search" size=${24} class="text-faint" />
-          <p class="text-[13px] text-muted">No tickets match these filters.</p>
+          <p class="text-sm text-muted">No tickets match these filters.</p>
           <${Button} class="h-8" onClick=${() => setFilters(defaultFilters())}>Clear filters<//>
         </div>`) : (list.counts?.live || 0) > 0 ? html`
         <div class="flex flex-col items-center gap-2 py-10 px-4 text-center">
           <${Icon} name="check" size=${24} class="text-faint" />
-          <p class="text-[13px] text-muted max-w-60">Nothing is open. Every live ticket is done or canceled.</p>
+          <p class="text-sm text-muted max-w-60">Nothing is open. Every live ticket is done or canceled.</p>
           <${Button} class="h-8" onClick=${() => set({ preset: 'all', status: [] })}>Show all<//>
         </div>` : html`
         <div class="flex flex-col items-center gap-2 py-10 px-4 text-center">
           <${Icon} name="board" size=${24} class="text-faint" />
-          <p class="text-[13px] text-muted max-w-60">No tickets yet. Create one, or ask a thread to open one with its board tools.</p>
+          <p class="text-sm text-muted max-w-60">No tickets yet. Create one, or ask a thread to open one with its board tools.</p>
           <${Button} kind="primary" class="h-8" onClick=${onNew}><${Icon} name="plus" size=${14} /> New ticket<//>
         </div>`)}
       ${list.tickets.map((t, idx) => html`<${TicketRow} key=${t.id} t=${t} idx=${idx} selected=${isSel(t.ref)} anySelected=${selecting}
         onOpen=${() => onOpen(t.ref)} onToggle=${(e) => toggleRow(t, e, idx)} />`)}
       ${list.tickets.length > 0 && list.tickets.length < list.total && html`<div class="px-3 py-2 text-center">
         <${Button} class="h-8 w-full" disabled=${refreshing} onClick=${() => reload({ more: true })}>Load more<//>
-        <div class="text-[11px] text-faint mt-1">Showing ${list.tickets.length} of ${list.total}</div>
+        <div class="text-2xs text-faint mt-1">Showing ${list.tickets.length} of ${list.total}</div>
       </div>`}
       ${list.tickets.length > 0 && list.tickets.length >= list.total && list.total > 0 && html`
-        <div class="text-[11px] text-faint text-center py-2">Showing ${list.tickets.length} of ${list.total}</div>`}
+        <div class="text-2xs text-faint text-center py-2">Showing ${list.tickets.length} of ${list.total}</div>`}
     </div>
   </div>`;
 }
@@ -710,7 +709,7 @@ function BulkStatusMenu({ onPick, disabled }) {
       Set status <${Icon} name="chevron" size=${12} />
     <//>
     <${Popover} open=${open} onClose=${() => setOpen(false)} placement="bottom-start" label="Set status" class="sm:w-44">
-      <div class="py-1 text-[13px]">
+      <div class="py-1 text-sm">
         ${STATUS_ORDER.map((v) => html`<button key=${v} type="button" class="w-full flex items-center gap-2 px-3 h-8 hover:bg-hover text-left"
           onClick=${() => { setOpen(false); onPick(v); }}>
           <${StatusPill} status=${v} /></button>`)}
@@ -746,12 +745,12 @@ function TicketRow({ t, selected, anySelected, onOpen, onToggle }) {
     <button type="button" data-ticket-row=${t.ref} onClick=${onOpen}
       class="flex-1 min-w-0 text-left rounded outline-none focus-visible:ring-2 focus-visible:ring-accent/60">
       <span class="flex items-center gap-1.5 min-w-0">
-        <span class="text-[11px] text-faint font-mono shrink-0">${t.ref}</span>
-        <span class=${cx('truncate text-[13px] min-w-0 flex-1', t.status === 'done' || t.status === 'canceled' ? 'text-muted' : 'text-fg')}>${t.title}</span>
+        <span class="text-2xs text-faint font-mono shrink-0">${t.ref}</span>
+        <span class=${cx('truncate text-sm min-w-0 flex-1', t.status === 'done' || t.status === 'canceled' ? 'text-muted' : 'text-fg')}>${t.title}</span>
         <${PriorityMark} priority=${t.priority} />
         ${t.ownerUnread && html`<span class="size-1.5 rounded-full bg-accent shrink-0" title="Unread"></span>`}
       </span>
-      <span class="flex items-center gap-1.5 min-w-0 text-[11px] text-muted mt-0.5">
+      <span class="flex items-center gap-1.5 min-w-0 text-2xs text-muted mt-0.5">
         <${StatusPill} status=${t.status} />
         <span class="shrink-0">${actorName(t.assignee)}</span>
         ${t.blocked && html`<span class="shrink-0 inline-flex items-center gap-0.5 text-warn" title=${blockedTip(t)}><${Icon} name="alert" size=${10} />blocked</span>`}
@@ -790,9 +789,9 @@ function FilterPopover({ open, onClose, filters, set, threads }) {
     set({ [key]: cur.includes(v) ? cur.filter((x) => x !== v) : [...cur, v] });
   };
   const group = (label, key, order, meta) => html`<div class="px-3 pt-2.5" key=${key}>
-    <div class="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint mb-1">${label}</div>
+    <div class="text-2xs font-semibold uppercase tracking-[0.08em] text-faint mb-1">${label}</div>
     <div class="flex flex-wrap gap-x-3 gap-y-1">
-      ${order.map((v) => html`<label key=${v} class="inline-flex items-center gap-1.5 text-[12.5px] text-muted hover:text-fg cursor-pointer py-0.5">
+      ${order.map((v) => html`<label key=${v} class="inline-flex items-center gap-1.5 text-xs text-muted hover:text-fg cursor-pointer py-0.5">
         <${Checkbox} checked=${filters[key].includes(v)} onChange=${() => flip(key, v)} />${meta[v]?.label || v}
       </label>`)}
     </div>
@@ -810,21 +809,21 @@ function FilterPopover({ open, onClose, filters, set, threads }) {
       ${group('Priority', 'priority', PRIORITY_ORDER, PRIORITY)}
       <div class="px-3 pt-2.5 grid grid-cols-2 gap-2">
         <div>
-          <div class="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint mb-1">Assignee</div>
+          <div class="text-2xs font-semibold uppercase tracking-[0.08em] text-faint mb-1">Assignee</div>
           <${Select} dense label="Assignee" value=${filters.assignee} options=${assigneeOptions} onChange=${(v) => set({ assignee: v })} />
         </div>
         <div>
-          <div class="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint mb-1">Sort</div>
+          <div class="text-2xs font-semibold uppercase tracking-[0.08em] text-faint mb-1">Sort</div>
           <${Select} dense label="Sort" value=${filters.sort} onChange=${(v) => set({ sort: v })}
             options=${[{ value: 'updated', text: 'Recently updated' }, { value: 'created', text: 'Newest' }, { value: 'priority', text: 'Priority' }, { value: 'number', text: 'Number' }]} />
         </div>
       </div>
       <div class="px-3 pt-2.5">
-        <div class="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint mb-1">Label</div>
-        <input class=${inputCls} value=${filters.label} placeholder="exact label" aria-label="Filter by label"
+        <div class="text-2xs font-semibold uppercase tracking-[0.08em] text-faint mb-1">Label</div>
+        <${TextInput} value=${filters.label} placeholder="exact label" aria-label="Filter by label"
           onInput=${(e) => set({ label: e.target.value })} />
       </div>
-      <label class="flex items-center gap-2 px-3 pt-2.5 text-[12.5px] text-muted hover:text-fg cursor-pointer">
+      <label class="flex items-center gap-2 px-3 pt-2.5 text-xs text-muted hover:text-fg cursor-pointer">
         <${Checkbox} checked=${filters.unread} onChange=${(v) => set({ unread: v })} /> Only unread
       </label>
     </div>
@@ -880,7 +879,7 @@ function optimisticFields(patch) {
 function TicketPane({ detail, projectId, threads, onOpenTicket, reload, reloadQuiet, mutateTicket, changeWatch, reloadList, onBack, onDeleted, prevRef, nextRef, ctl }) {
   const scrollRef = useRef();
   if (detail.status === 'loading' && !detail.data) {
-    return html`<div class="flex-1 flex items-center justify-center gap-2 text-muted text-[13px]"><${Spinner} size=${14} /> Loading the ticket…</div>`;
+    return html`<div class="flex-1 flex items-center justify-center gap-2 text-muted text-sm"><${Spinner} size=${14} /> Loading the ticket…</div>`;
   }
   if (detail.status === 'error') {
     return html`<div class="p-3 flex flex-col gap-2 items-start">
@@ -952,7 +951,7 @@ function TicketBody({ detail, projectId, threads, onOpenTicket, reloadQuiet, mut
     <div class="flex items-center gap-1 h-11 px-2 border-b border-line shrink-0 window-drag">
       <${IconButton} icon="arrowLeft" size=${15} label="Back to the list" onClick=${onBack} class="size-8" />
       <${ReferenceSource} candidate=${ticketCandidate(t)} class="inline-flex items-center">
-        <span class="text-[12px] text-faint font-mono px-1 inline-flex items-center gap-1"><${Icon} name="more" size=${11} class="opacity-60" />${t.ref}</span>
+        <span class="text-xs text-faint font-mono px-1 inline-flex items-center gap-1"><${Icon} name="more" size=${11} class="opacity-60" />${t.ref}</span>
       </${ReferenceSource}>
       <div class="flex-1"></div>
       <${IconButton} icon="chevronUp" size=${15} label="Previous ticket" disabled=${!prevRef}
@@ -962,7 +961,7 @@ function TicketBody({ detail, projectId, threads, onOpenTicket, reloadQuiet, mut
       <span class="relative">
         <${IconButton} icon="more" size=${15} label="Ticket actions" active=${menuOpen} onClick=${() => setMenuOpen(!menuOpen)} class="size-8" />
         <${Popover} open=${menuOpen} onClose=${() => setMenuOpen(false)} placement="bottom-end" label="Ticket actions" class="sm:w-52">
-          <div class="py-1 text-[13px]">
+          <div class="py-1 text-sm">
             <button type="button" class="w-full flex items-center gap-2 px-3 h-8 hover:bg-hover text-left" onClick=${() => { setMenuOpen(false); copyRef(); }}>
               <${Icon} name="copy" size=${14} class="text-muted" /> Copy reference</button>
             <${ReferenceMenuItem} candidate=${ticketCandidate(t)} onDone=${() => setMenuOpen(false)} />
@@ -975,17 +974,17 @@ function TicketBody({ detail, projectId, threads, onOpenTicket, reloadQuiet, mut
       </span>
     </div>
     <div ref=${scrollRef} class="flex-1 min-h-0 overflow-y-auto">
-      ${archived && html`<div class="shrink-0 flex items-center gap-2 mx-3 mt-3 px-3 py-2 rounded-lg border border-line bg-raised text-[12.5px] text-muted">
+      ${archived && html`<div class="shrink-0 flex items-center gap-2 mx-3 mt-3 px-3 py-2 rounded-lg border border-line bg-raised text-xs text-muted">
         <${Icon} name="compress" size=${14} class="shrink-0 text-faint" />
         <span class="flex-1">Archived — restore it to make changes</span>
-        <${Button} class="h-7 text-[12px]" disabled=${busy} onClick=${toggleArchive}>Restore<//>
+        <${Button} class="h-7 text-xs" disabled=${busy} onClick=${toggleArchive}>Restore<//>
       </div>`}
       <div class="px-3 pt-2.5 pb-3 flex flex-col gap-3">
         <${TitleLine} t=${t} readonly=${readonly} patch=${patch} editing=${editingTitle} setEditing=${setEditingTitle} />
-        <div class="text-[11.5px] text-faint">Reported by ${t.reporter?.kind === 'owner' ? 'you' : actorName(t.reporter)} · created ${relTime(t.createdAt)} · updated ${relTime(t.updatedAt)}</div>
+        <div class="text-xs text-faint">Reported by ${t.reporter?.kind === 'owner' ? 'you' : actorName(t.reporter)} · created ${relTime(t.createdAt)} · updated ${relTime(t.updatedAt)}</div>
         <${FieldsGrid} t=${t} readonly=${readonly} patch=${patch} threads=${threads} newAgent=${newAgent} />
         ${blocked && html`<button type="button" aria-controls="ticket-dependencies" aria-expanded=${depsOpen}
-          class="self-start inline-flex items-center gap-1 text-[12px] text-warn hover:underline"
+          class="self-start inline-flex items-center gap-1 text-xs text-warn hover:underline"
           onClick=${() => { setDepsOpen(true); depsRef.current?.scrollIntoView?.({ block: 'nearest' }); }}>
           <${Icon} name="alert" size=${11} />${blocked.text}</button>`}
         <${DependenciesSection} t=${t} readonly=${readonly} patch=${patch} onOpenTicket=${onOpenTicket}
@@ -1009,12 +1008,12 @@ function TitleLine({ t, readonly, patch, editing, setEditing }) {
     if (title && title !== t.title) patch({ title });
   };
   if (editing && !readonly) {
-    return html`<input autofocus class=${cx(inputCls, 'font-medium text-[15px] h-9')} value=${draft} aria-label="Ticket title"
+    return html`<${TextInput} autofocus class="font-medium text-lg! h-9!" value=${draft} aria-label="Ticket title"
       onInput=${(e) => setDraft(e.target.value)}
       onKeyDown=${(e) => { if (e.key === 'Enter') save(); if (e.key === 'Escape') { setDraft(t.title); setEditing(false); } e.stopPropagation(); }}
       onBlur=${save} />`;
   }
-  return html`<h2 class=${cx('text-[15px] font-medium text-fg leading-snug break-words', !readonly && 'cursor-text rounded hover:bg-hover -mx-1 px-1')}
+  return html`<h2 class=${cx('text-lg font-medium text-fg leading-snug break-words', !readonly && 'cursor-text rounded hover:bg-hover -mx-1 px-1')}
     title=${readonly ? undefined : 'Click to edit'}
     onClick=${() => { if (!readonly) { setDraft(t.title); setEditing(true); } }}>${t.title}</h2>`;
 }
@@ -1033,7 +1032,7 @@ function FieldsGrid({ t, readonly, patch, threads, newAgent }) {
   }
   const assigneeValue = !t.assignee ? 'none' : t.assignee.kind === 'owner' ? 'owner' : t.assignee.id || 'none';
   const field = (label, inner) => html`<label class="flex flex-col gap-1 min-w-0">
-    <span class="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint">${label}</span>${inner}
+    <span class="text-2xs font-semibold uppercase tracking-[0.08em] text-faint">${label}</span>${inner}
   </label>`;
   return html`<div class="flex flex-col gap-2.5">
     <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -1046,7 +1045,7 @@ function FieldsGrid({ t, readonly, patch, threads, newAgent }) {
       ${field('Assignee', html`<div class="flex flex-col gap-1">
         <${Select} dense label="Assignee" deferSelection disabled=${readonly || newAgent} value=${assigneeValue}
           options=${assigneeOptions} onChange=${(v) => patch({ assignee: v })} />
-        ${newAgent && html`<span class="inline-flex items-center gap-1 text-[11px] text-faint"><${Spinner} size=${11} /> Starting a new agent…</span>`}
+        ${newAgent && html`<span class="inline-flex items-center gap-1 text-2xs text-faint"><${Spinner} size=${11} /> Starting a new agent…</span>`}
       </div>`)}
     </div>
   </div>`;
@@ -1060,11 +1059,11 @@ function DependenciesSection({ t, readonly, patch, onOpenTicket, open, onToggle,
   const empty = !t.blockedManual && !t.blockedReason && (t.blockedBy || []).length === 0 && (t.blocks || []).length === 0;
   return html`<div id="ticket-dependencies" ref=${sectionRef} class="flex flex-col gap-1.5">
     <button type="button" aria-expanded=${open} aria-controls="ticket-dependencies-panel"
-      class="self-start inline-flex items-center gap-1 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint hover:text-fg"
+      class="self-start inline-flex items-center gap-1 text-2xs font-semibold uppercase tracking-[0.08em] text-faint hover:text-fg"
       onClick=${() => onToggle(!open)}>
       <${Icon} name=${open ? 'chevronDown' : 'chevronRight'} size=${11} />${empty ? 'Dependencies · None' : 'Dependencies'}</button>
     ${open && html`<div id="ticket-dependencies-panel" class="flex flex-col gap-2.5">
-      <span class="flex items-center gap-2 text-[12.5px] text-muted">
+      <span class="flex items-center gap-2 text-xs text-muted">
         <${Toggle} label="Blocked manually" disabled=${readonly} checked=${!!t.blockedManual}
           onChange=${(v) => patch(v ? (t.blockedReason ? { blocked: true, blockedReason: t.blockedReason } : { blocked: true }) : { blocked: false })} />
         Blocked manually
@@ -1080,7 +1079,7 @@ function DependenciesSection({ t, readonly, patch, onOpenTicket, open, onToggle,
 function DetailsSection({ t, watchers, threads, projectId, readonly, patch, changeWatch, open, onToggle }) {
   return html`<div class="flex flex-col gap-1.5">
     <button type="button" aria-expanded=${open} aria-controls="ticket-details-panel"
-      class="self-start inline-flex items-center gap-1 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint hover:text-fg"
+      class="self-start inline-flex items-center gap-1 text-2xs font-semibold uppercase tracking-[0.08em] text-faint hover:text-fg"
       onClick=${() => onToggle(!open)}>
       <${Icon} name=${open ? 'chevronDown' : 'chevronRight'} size=${11} />Details</button>
     ${open && html`<div id="ticket-details-panel" class="flex flex-col gap-2.5">
@@ -1102,10 +1101,10 @@ function BlockedReason({ t, readonly, patch }) {
   const clearing = next === '' && saved !== '';
   const save = () => { if (next !== '' && next !== saved) patch({ blocked: true, blockedReason: next }); };
   return html`<div class="flex flex-col gap-1">
-    <input class=${inputCls} disabled=${readonly} value=${draft} placeholder="Why it is blocked" aria-label="Blocked reason"
+    <${TextInput} disabled=${readonly} value=${draft} placeholder="Why it is blocked" aria-label="Blocked reason"
       onInput=${(e) => setDraft(e.target.value)} onBlur=${save}
       onKeyDown=${(e) => { if (e.key === 'Enter') save(); e.stopPropagation(); }} />
-    ${clearing && html`<span class="text-[11px] text-faint">An empty reason cannot be saved — turn Blocked off to clear it.</span>`}
+    ${clearing && html`<span class="text-2xs text-faint">An empty reason cannot be saved — turn Blocked off to clear it.</span>`}
   </div>`;
 }
 
@@ -1127,7 +1126,7 @@ function LinksSection({ t, readonly, patch, onOpenTicket }) {
     if (!ref) return;
     save([...refs(), ref]).then((saved) => { if (saved) setDraft(''); });
   };
-  const chip = (b, removable) => html`<span key=${b.id} class="inline-flex items-center gap-1 h-6 pl-2 pr-1 rounded-full border border-line bg-raised text-[11.5px] max-w-full">
+  const chip = (b, removable) => html`<span key=${b.id} class="inline-flex items-center gap-1 h-6 pl-2 pr-1 rounded-full border border-line bg-raised text-xs max-w-full">
     <button type="button" class="shrink-0 text-accent hover:underline" aria-label=${'Open ticket ' + refOf(b)} onClick=${() => onOpenTicket?.(refOf(b))}>${refOf(b)}</button>
     <span class="shrink-0 text-faint">${STATUS[b.status]?.label || b.status}</span>
     ${b.title && html`<span class="min-w-0 truncate text-muted" title=${b.title}>${b.title}</span>`}
@@ -1135,20 +1134,20 @@ function LinksSection({ t, readonly, patch, onOpenTicket }) {
       onClick=${() => save(refs().filter((r) => r !== refOf(b)))}><${Icon} name="x" size=${11} /></button>`}
   </span>`;
   return html`<div class="flex flex-col gap-1.5">
-    <span class="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint">Blocked by</span>
+    <span class="text-2xs font-semibold uppercase tracking-[0.08em] text-faint">Blocked by</span>
     <div class="flex flex-wrap items-center gap-1">
-      ${blockers.length === 0 && html`<span class="text-[11.5px] text-faint">None</span>`}
+      ${blockers.length === 0 && html`<span class="text-xs text-faint">None</span>`}
       ${blockers.map((b) => chip(b, !readonly))}
-      ${!readonly && html`<input class="h-6 min-w-20 flex-1 bg-transparent outline-none text-[12px] px-1" value=${draft}
+      ${!readonly && html`<input class="h-6 min-w-20 flex-1 bg-transparent outline-none text-xs px-1" value=${draft}
         placeholder="Add #12…" aria-label="Add a blocker"
         onInput=${(e) => setDraft(e.target.value)}
         onKeyDown=${(e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } e.stopPropagation(); }}
         onBlur=${add} />`}
     </div>
     <div class="flex flex-col gap-1">
-      <span class="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint">Blocks</span>
+      <span class="text-2xs font-semibold uppercase tracking-[0.08em] text-faint">Blocks</span>
       <div class="flex flex-wrap items-center gap-1">
-        ${blocks.length === 0 && html`<span class="text-[11.5px] text-faint">None</span>`}
+        ${blocks.length === 0 && html`<span class="text-xs text-faint">None</span>`}
         ${blocks.map((b) => chip(b, false))}
       </div>
     </div>
@@ -1164,13 +1163,13 @@ function LabelsEditor({ labels, readonly, onSave }) {
     setDraft('');
   };
   return html`<div class="flex flex-col gap-1">
-    <span class="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint">Labels</span>
+    <span class="text-2xs font-semibold uppercase tracking-[0.08em] text-faint">Labels</span>
     <div class="flex flex-wrap items-center gap-1">
-      ${labels.map((l) => html`<span key=${l} class="inline-flex items-center gap-0.5 h-6 pl-2 pr-1 rounded-full bg-hover text-[11.5px] text-muted">
+      ${labels.map((l) => html`<span key=${l} class="inline-flex items-center gap-0.5 h-6 pl-2 pr-1 rounded-full bg-hover text-xs text-muted">
         ${l}${!readonly && html`<button type="button" class="hover:text-fg p-0.5" aria-label=${'Remove label ' + l}
           onClick=${() => onSave(labels.filter((x) => x !== l))}><${Icon} name="x" size=${11} /></button>`}
       </span>`)}
-      ${!readonly && html`<input class="h-6 min-w-16 flex-1 bg-transparent outline-none text-[12px] px-1" value=${draft}
+      ${!readonly && html`<input class="h-6 min-w-16 flex-1 bg-transparent outline-none text-xs px-1" value=${draft}
         placeholder="Add label…" aria-label="Add a label"
         onInput=${(e) => setDraft(e.target.value)}
         onKeyDown=${(e) => { if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); add(); } e.stopPropagation(); }}
@@ -1180,7 +1179,7 @@ function LabelsEditor({ labels, readonly, onSave }) {
 }
 
 function MetaLine({ t, watchers, threads, projectId, readonly, changeWatch }) {
-  return html`<div class="text-[11.5px] text-faint flex flex-col gap-1">
+  return html`<div class="text-xs text-faint flex flex-col gap-1">
     <${TicketWatchers} ticketId=${t.id} watchers=${watchers || []} threads=${threads} projectId=${projectId} readonly=${readonly} changeWatch=${changeWatch} />
   </div>`;
 }
@@ -1317,7 +1316,7 @@ function Description({ t, projectId, readonly, patch, reloadQuiet, reloadList })
   const attachments = files.length > 0 || uploading
     ? html`<div class="flex flex-wrap items-center gap-1.5">
         <${FileChips} files=${files} projectId=${projectId} t=${t} onRemove=${readonly ? null : detach} />
-        ${uploading && html`<span class="inline-flex items-center gap-1.5 h-8 px-2 text-[12px] text-faint"><${Spinner} size=${12} /> Uploading…</span>`}
+        ${uploading && html`<span class="inline-flex items-center gap-1.5 h-8 px-2 text-xs text-faint"><${Spinner} size=${12} /> Uploading…</span>`}
       </div>`
     : null;
 
@@ -1326,8 +1325,8 @@ function Description({ t, projectId, readonly, patch, reloadQuiet, reloadList })
       <${MdEditor} value=${draft} onInput=${setDraft} onSubmit=${save} onCancel=${() => setEditing(false)} onFiles=${attach}
         autofocus placeholder="What is the work? Use the toolbar, or write markdown." footer=${attachments} />
       <div class="flex gap-1.5 justify-end">
-        <${Button} class="h-7 text-[12px]" onClick=${() => setEditing(false)}>Cancel<//>
-        <${Button} kind="primary" class="h-7 text-[12px]" onClick=${save}>Save<//>
+        <${Button} class="h-7 text-xs" onClick=${() => setEditing(false)}>Cancel<//>
+        <${Button} kind="primary" class="h-7 text-xs" onClick=${save}>Save<//>
       </div>
     </div>`;
   }
@@ -1335,17 +1334,17 @@ function Description({ t, projectId, readonly, patch, reloadQuiet, reloadList })
     onDragOver=${(e) => { if (!readonly) e.preventDefault(); }}
     onDrop=${(e) => { if (!readonly && e.dataTransfer?.files?.length) { e.preventDefault(); attach(e.dataTransfer.files); } }}>
     <div class="flex items-center gap-2">
-      <span class="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint">Description</span>
-      ${!readonly && html`<button type="button" class="text-[11px] text-faint hover:text-fg inline-flex items-center gap-0.5"
+      <span class="text-2xs font-semibold uppercase tracking-[0.08em] text-faint">Description</span>
+      ${!readonly && html`<button type="button" class="text-2xs text-faint hover:text-fg inline-flex items-center gap-0.5"
         onClick=${() => { setDraft(t.body || ''); setEditing(true); }}><${Icon} name="pencil" size=${11} /> Edit</button>
-        <button type="button" class="text-[11px] text-faint hover:text-fg inline-flex items-center gap-0.5" disabled=${uploading}
+        <button type="button" class="text-2xs text-faint hover:text-fg inline-flex items-center gap-0.5" disabled=${uploading}
           onClick=${() => picker.current?.click()}><${Icon} name="paperclip" size=${11} /> Attach</button>
         <input ref=${picker} type="file" multiple class="hidden" aria-hidden="true" tabindex="-1"
           onChange=${(e) => { if (e.target.files?.length) attach(e.target.files); e.target.value = ''; }} />`}
     </div>
     ${(t.body || '').trim()
-      ? html`<${Markdown} text=${t.body} class="text-[13px]" />`
-      : html`<button type="button" class="text-[13px] text-faint hover:text-muted text-left" disabled=${readonly}
+      ? html`<${Markdown} text=${t.body} class="text-sm" />`
+      : html`<button type="button" class="text-sm text-faint hover:text-muted text-left" disabled=${readonly}
           onClick=${() => { setDraft(''); setEditing(true); }}>No description. Add one.</button>`}
     ${attachments}
   </div>`;
@@ -1372,7 +1371,7 @@ function FileChips({ files, projectId, t, onRemove }) {
       }
       return html`<span key=${f.id} class="relative group max-w-full">
         <button type="button"
-          class="inline-flex items-center gap-1.5 h-8 px-2 rounded-lg border border-line bg-panel hover:border-accent text-[12px] max-w-full"
+          class="inline-flex items-center gap-1.5 h-8 px-2 rounded-lg border border-line bg-panel hover:border-accent text-xs max-w-full"
           title=${f.name} onClick=${() => openPreview(url, f.name)}>
           <${Icon} name=${fileIcon(f.mediaType)} size=${13} class="text-muted shrink-0" />
           <span class="truncate max-w-32">${f.name}</span>
@@ -1386,7 +1385,7 @@ function FileChips({ files, projectId, t, onRemove }) {
 // PendingFiles lists files picked but not yet sent, each removable.
 function PendingFiles({ files, onRemove }) {
   return html`<div class="flex flex-wrap gap-1">
-    ${files.map((f, i) => html`<span key=${i} class="inline-flex items-center gap-1 h-6 pl-2 pr-0.5 rounded-full bg-hover text-[11.5px] text-muted max-w-full">
+    ${files.map((f, i) => html`<span key=${i} class="inline-flex items-center gap-1 h-6 pl-2 pr-0.5 rounded-full bg-hover text-xs text-muted max-w-full">
       <${Icon} name="paperclip" size=${11} class="shrink-0" /><span class="truncate max-w-28">${f.name}</span>
       <span class="text-faint shrink-0">${fmtSize(f.size)}</span>
       <button type="button" class="hover:text-fg p-0.5" aria-label=${'Remove ' + f.name} onClick=${() => onRemove(i)}>
@@ -1539,22 +1538,22 @@ function Discussion({ ctl, projectId, t, threads, scrollRef, reloadQuiet }) {
 
   const total = which === 'comments' ? ctotal : htotal;
   const pager = (kind, state, emptyText) => state.status === 'error'
-    ? html`<span class="truncate text-[11.5px] text-bad" title=${emptyText}>${emptyText}</span>
-        <button type="button" class="shrink-0 text-[11.5px] text-accent hover:underline" onClick=${() => { armAnchor(); ctl.loadEarlier(kind); }}>Retry</button>`
-    : state.hasMore && html`<button type="button" class="shrink-0 text-[11.5px] text-muted hover:text-fg disabled:opacity-50"
+    ? html`<span class="truncate text-xs text-bad" title=${emptyText}>${emptyText}</span>
+        <button type="button" class="shrink-0 text-xs text-accent hover:underline" onClick=${() => { armAnchor(); ctl.loadEarlier(kind); }}>Retry</button>`
+    : state.hasMore && html`<button type="button" class="shrink-0 text-xs text-muted hover:text-fg disabled:opacity-50"
         disabled=${state.status === 'more'} onClick=${() => { armAnchor(); ctl.loadEarlier(kind); }}>${state.status === 'more' ? 'Loading…' : '‹ Earlier'}</button>`;
-  const earlier = (kind) => html`<div class="py-1.5"><button type="button" class="text-[11.5px] text-muted hover:text-fg"
+  const earlier = (kind) => html`<div class="py-1.5"><button type="button" class="text-xs text-muted hover:text-fg"
     onClick=${() => { armAnchor(); setWin((w) => ({ ...w, [kind]: w[kind] + REPLY_STEP })); }}>Show earlier</button></div>`;
 
   return html`<div>
-    <div class="h-9 flex items-center gap-2 px-3 border-b border-line text-[12px]">
+    <div class="h-9 flex items-center gap-2 px-3 border-b border-line text-xs">
       <div class="flex-1 min-w-0 flex items-center gap-2">
         ${total > 0 && html`<span class="truncate text-faint" title=${`Showing ${rendered.length} of ${total}`}>Showing ${rendered.length} of ${total}</span>`}
         ${which === 'comments' ? pager('comments', cst, 'Could not load earlier comments') : pager('history', hst, 'Could not load earlier updates')}
       </div>
       <div class="flex items-center rounded-lg border border-line overflow-hidden shrink-0">
         ${['comments', 'history'].map((k) => html`<button key=${k} type="button" aria-pressed=${which === k}
-          class=${cx('h-7 px-2.5 text-[11.5px]', which === k ? 'bg-accent/15 text-accent' : 'text-muted hover:text-fg')}
+          class=${cx('h-7 px-2.5 text-xs', which === k ? 'bg-accent/15 text-accent' : 'text-muted hover:text-fg')}
           onClick=${() => setWhich(k)}>${k === 'comments' ? 'Comments' : 'History'}</button>`)}
       </div>
     </div>
@@ -1563,13 +1562,13 @@ function Discussion({ ctl, projectId, t, threads, scrollRef, reloadQuiet }) {
           ${crows.length > win.comments && earlier('comments')}
           ${cWin.map((c) => html`<div key=${c.id} class="pb-2" data-reply-row><${CommentItem} c=${c} projectId=${projectId} t=${t} threads=${threads} ctl=${ctl} reloadQuiet=${reloadQuiet} /></div>`)}
         </div>`
-      : ctotal === 0 && html`<div class="px-3 py-3 text-[12.5px] text-faint">No comments yet.</div>`)}
+      : ctotal === 0 && html`<div class="px-3 py-3 text-xs text-faint">No comments yet.</div>`)}
     ${which === 'history' && (hrows.length
       ? html`<div class="px-3 pt-3">
           ${hWin.map((a) => html`<div key=${String(a.seq)} class="pb-1" data-reply-row><${ActivityItem} a=${a} threads=${threads} /></div>`)}
           ${hrows.length > win.history && earlier('history')}
         </div>`
-      : htotal === 0 && html`<div class="px-3 py-3 text-[12.5px] text-faint">No updates yet.</div>`)}
+      : htotal === 0 && html`<div class="px-3 py-3 text-xs text-faint">No updates yet.</div>`)}
   </div>`;
 }
 
@@ -1629,7 +1628,7 @@ function CommentItem({ c, projectId, t, threads, ctl, reloadQuiet }) {
   };
 
   return html`<div class="rounded-xl border border-line bg-raised overflow-hidden">
-    <div class="flex items-center gap-1.5 px-2.5 py-1.5 text-[11.5px] border-b border-line/60 bg-hover/40">
+    <div class="flex items-center gap-1.5 px-2.5 py-1.5 text-xs border-b border-line/60 bg-hover/40">
       ${href
         ? html`<a href=${href} class="font-medium text-accent hover:underline">${author}</a>`
         : html`<span class="font-medium text-fg">${author}</span>`}
@@ -1643,22 +1642,22 @@ function CommentItem({ c, projectId, t, threads, ctl, reloadQuiet }) {
       ${editing
         ? html`<div class="flex flex-col gap-1.5">
             <textarea ref=${area} rows=${3} value=${draft} disabled=${pending} aria-label="Edit comment"
-              class="block w-full rounded-lg bg-raised border border-line px-2.5 py-1.5 text-[13px] outline-none focus:border-accent resize-none"
+              class="block w-full rounded-lg bg-raised border border-line px-2.5 py-1.5 text-sm outline-none focus:border-accent resize-none"
               onInput=${(e) => setDraft(e.target.value)} />
             <div class="flex gap-1.5 justify-end">
-              <${Button} class="h-7 text-[12px]" disabled=${pending} onClick=${cancelEdit}>Cancel<//>
-              <${Button} kind="primary" class="h-7 text-[12px]" busy=${pending} onClick=${save}>Save<//>
+              <${Button} class="h-7 text-xs" disabled=${pending} onClick=${cancelEdit}>Cancel<//>
+              <${Button} kind="primary" class="h-7 text-xs" busy=${pending} onClick=${save}>Save<//>
             </div>
           </div>`
         : html`${(c.body || '').trim() && html`<div class="relative">
               <div class=${clamped ? 'overflow-hidden max-h-[11rem]' : ''}>
-                <${Markdown} text=${c.body} class="text-[13px]" />
+                <${Markdown} text=${c.body} class="text-sm" />
               </div>
               ${clamped && html`<div aria-hidden="true" class="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-linear-to-t from-raised to-transparent"></div>`}
             </div>`}
           ${overflowing && html`<div class="-mx-2.5 -mb-2"><${ShowMoreBar} expanded=${expanded} onToggle=${() => setExpanded(!expanded)} /></div>`}
           ${(c.files || []).length > 0 && html`<${FileChips} files=${c.files} projectId=${projectId} t=${t} />`}`}
-      ${error && html`<div class="text-[12px] text-bad">${error}</div>`}
+      ${error && html`<div class="text-xs text-bad">${error}</div>`}
     </div>
   </div>`;
 }
@@ -1667,7 +1666,7 @@ function ActivityItem({ a, threads }) {
   const who = a.actor?.kind === 'owner' ? 'You' : a.actor?.id
     ? threadName(threads.find((x) => x.id === a.actor.id) || { label: a.actor.name, title: a.actor.name })
     : a.actor?.name ? '@' + a.actor.name.replace(/^@/, '') : 'a thread';
-  return html`<div class="flex items-center gap-1.5 px-1 text-[11.5px] text-faint">
+  return html`<div class="flex items-center gap-1.5 px-1 text-xs text-faint">
     <${Icon} name="clock" size=${11} class="shrink-0" />
     <span class="truncate">${who} ${activityText(a)}</span>
     <span class="shrink-0">· ${relTime(a.at)}</span>
@@ -1728,7 +1727,7 @@ function Composer({ projectId, t, reloadQuiet, reloadList }) {
     onDragOver=${(e) => { e.preventDefault(); }}
     onDrop=${(e) => { e.preventDefault(); if (e.dataTransfer?.files?.length) addFiles(e.dataTransfer.files); }}>
     ${files.length > 0 && html`<div class="mb-1.5"><${PendingFiles} files=${files} onRemove=${(i) => setFiles(files.filter((_, j) => j !== i))} /></div>`}
-    ${error && html`<div class="text-[12px] text-bad mb-1">${error}</div>`}
+    ${error && html`<div class="text-xs text-bad mb-1">${error}</div>`}
     <div class="flex items-end gap-1.5">
       <${IconButton} icon="paperclip" size=${15} label="Attach files" class="size-8 shrink-0" disabled=${busy}
         onClick=${() => picker.current?.click()} />
@@ -1736,7 +1735,7 @@ function Composer({ projectId, t, reloadQuiet, reloadList }) {
         onChange=${(e) => { addFiles(e.target.files); e.target.value = ''; }} />
       <div class="relative flex-1 min-w-0">
         <textarea ref=${area} rows=${1} value=${text} disabled=${busy}
-          class="block w-full rounded-lg bg-raised border border-line px-2.5 py-1.5 text-[13px] outline-none focus:border-accent resize-none"
+          class="block w-full rounded-lg bg-raised border border-line px-2.5 py-1.5 text-sm outline-none focus:border-accent resize-none"
           placeholder="Comment, or attach evidence…" aria-label="Comment"
           onInput=${(e) => setText(e.target.value)}
           onPaste=${(e) => { if (e.clipboardData?.files?.length) { e.preventDefault(); addFiles(e.clipboardData.files); } }}
@@ -1745,7 +1744,7 @@ function Composer({ projectId, t, reloadQuiet, reloadList }) {
             e.stopPropagation();
           }} />
         <textarea ref=${mirror} rows=${1} aria-hidden="true" tabIndex=${-1} readOnly
-          class="absolute left-0 top-0 w-full rounded-lg bg-raised border border-line px-2.5 py-1.5 text-[13px] outline-none resize-none invisible pointer-events-none overflow-hidden"></textarea>
+          class="absolute left-0 top-0 w-full rounded-lg bg-raised border border-line px-2.5 py-1.5 text-sm outline-none resize-none invisible pointer-events-none overflow-hidden"></textarea>
       </div>
       <${Button} kind="primary" class="h-8 px-3 shrink-0" busy=${busy} disabled=${busy || (!text.trim() && !files.length)} onClick=${send}>Send<//>
     </div>
@@ -1808,7 +1807,7 @@ function NewTicket({ projectId, threads, onCancel, onCreated }) {
   };
 
   const field = (label, inner) => html`<label class="flex flex-col gap-1 min-w-0">
-    <span class="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint">${label}</span>${inner}
+    <span class="text-2xs font-semibold uppercase tracking-[0.08em] text-faint">${label}</span>${inner}
   </label>`;
   const assigneeOptions = [
     { value: '', text: 'Unassigned' },
@@ -1819,17 +1818,17 @@ function NewTicket({ projectId, threads, onCancel, onCreated }) {
   return html`<div class="flex-1 min-h-0 flex flex-col">
     <div class="flex items-center gap-1 h-11 px-2 border-b border-line shrink-0 window-drag">
       <${IconButton} icon="arrowLeft" size=${15} label="Cancel" onClick=${onCancel} class="size-8" />
-      <span class="text-[13px] font-medium px-1">New ticket</span>
+      <span class="text-sm font-medium px-1">New ticket</span>
     </div>
     <div class="flex-1 min-h-0 overflow-y-auto px-3 py-3 flex flex-col gap-3">
-      <input autofocus class=${inputCls} value=${title} placeholder="Title" aria-label="Title" required
+      <${TextInput} autofocus value=${title} placeholder="Title" aria-label="Title" required
         onInput=${(e) => setTitle(e.target.value)}
         onKeyDown=${(e) => { if (e.key === 'Enter' && title.trim()) create(); if (e.key === 'Escape') onCancel(); }} />
       <div>
-        <span class="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint">Kind</span>
-        <div class="flex gap-1 p-0.5 rounded-lg bg-raised border border-line w-fit text-[13px] mt-1" role="radiogroup" aria-label="Kind">
+        <span class="text-2xs font-semibold uppercase tracking-[0.08em] text-faint">Kind</span>
+        <div class="flex gap-1 p-0.5 rounded-lg bg-raised border border-line w-fit text-sm mt-1" role="radiogroup" aria-label="Kind">
           ${KIND_ORDER.map((v) => html`<button key=${v} type="button" role="radio" aria-checked=${kind === v}
-            class=${cx('px-2.5 h-7 rounded-md flex items-center gap-1.5 text-[12.5px]', kind === v ? 'bg-panel text-fg shadow-sm' : 'text-muted hover:text-fg')}
+            class=${cx('px-2.5 h-7 rounded-md flex items-center gap-1.5 text-xs', kind === v ? 'bg-panel text-fg shadow-sm' : 'text-muted hover:text-fg')}
             onClick=${() => setKind(v)}><${KindIcon} kind=${v} size=${12} />${KIND[v].label}</button>`)}
         </div>
       </div>
@@ -1842,12 +1841,12 @@ function NewTicket({ projectId, threads, onCancel, onCreated }) {
       </div>
       <${LabelsEditor} labels=${labels} readonly=${false} onSave=${setLabels} />
       <div class="flex flex-col gap-1 min-w-0">
-        <span class="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint">Description</span>
+        <span class="text-2xs font-semibold uppercase tracking-[0.08em] text-faint">Description</span>
         <${MdEditor} value=${body} onInput=${setBody} onSubmit=${create} onFiles=${addFiles} rows=${7} disabled=${busy}
           placeholder="What is the work? Use the toolbar, or write markdown."
           footer=${files.length > 0 ? html`<${PendingFiles} files=${files} onRemove=${(i) => setFiles(files.filter((_, j) => j !== i))} />` : null} />
       </div>
-      ${error && html`<div class="text-[12.5px] text-bad">${error}</div>`}
+      ${error && html`<div class="text-xs text-bad">${error}</div>`}
     </div>
     <div class="shrink-0 border-t border-line px-3 py-2 flex justify-end gap-1.5">
       <${Button} class="h-8" disabled=${busy} onClick=${onCancel}>Cancel<//>

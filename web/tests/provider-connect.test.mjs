@@ -278,7 +278,7 @@ test('R3 the sign-in block renders full width under the row text', async () => {
     assert.ok(block, 'the full-width sign-in block was not found');
     const row = block.parentNode?.parentNode;
     assert.ok(row?.classList?.contains('flex-wrap'), 'the block is not a direct child line of the provider row');
-    const badgeCol = row.querySelector('.items-end');
+    const badgeCol = [...row.querySelectorAll('div')].find((el) => el.classList.contains('sm:items-end'));
     assert.ok(badgeCol, 'the badge column was not found');
     assert.equal(badgeCol.contains(block), false, 'the sign-in block rendered inside the badge column');
   } finally {

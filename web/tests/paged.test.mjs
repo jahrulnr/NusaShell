@@ -502,3 +502,131 @@ test('P22 an absent-key updateItem still drops the in-flight page that could car
   assert.equal(after.rows[3].v, 9, 'the fresh page carried the mutation');
   c.dispose();
 });
+
+// ---------- reload(): quiet re-read of the held range ----------
+
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
+// rowsFetch serves `data` by offset/limit like offsetFetch but over a
+// caller-owned array, so a test can mutate a row between reads. `gate`
+// receives each call's offset and may return a promise the answer waits
+// on — the held-page trick that proves reload swaps only at the end.
+const rowsFetch = (data, calls = [], gate) => async ({ offset = 0, limit }) => {
+  calls.push(offset);
+  const items = data.slice(offset, offset + limit).map((r) => ({ ...r }));
+  const page = { items, hasMore: offset + items.length < data.length, nextCursor: undefined };
+  if (gate) {
+    const hold = gate(offset);
+    if (hold) await hold;
+  }
+  return page;
+};
+
+test('P23 reload re-reads each loaded page once and swaps rows only at the end', async () => {
+  const data = Array.from({ length: 8 }, (_, i) => ({ id: `r${i}`, v: i }));
+  const calls = [];
+  const releases = [];
+  let holdLast = false;
+  const c = createPagedCollection({
+    key: 'pr1', paging: 'offset', pageSize: 2, keyOf,
+    fetchPage: rowsFetch(data, calls, (offset) => (holdLast && offset === 4 ? new Promise((res) => releases.push(res)) : null)),
+  });
+  await c.loadFirst();
+  await c.loadNext();
+  await c.loadNext();
+  assert.deepEqual(calls, [0, 2, 4]);
+  assert.equal(c.getState().rows.length, 6);
+
+  calls.length = 0;
+  holdLast = true;
+  data[2] = { id: 'r2', v: 99 }; // a row on the second page changed
+  const rl = c.reload();
+  for (let i = 0; i < 10; i++) await tick();
+  assert.deepEqual(calls, [0, 2, 4], 'reload did not ask offsets 0, 2, 4 once each');
+  // The last page is still in flight: nothing on screen may have moved.
+  assert.equal(c.getState().rows[2].v, 2, 'rows swapped before the last page answered');
+  releases[0]();
+  await rl;
+  const s = c.getState();
+  assert.equal(s.rows[2].v, 99, 'the changed row was not replaced');
+  assert.equal(s.rows.length, 6);
+  assert.equal(s.status, 'idle');
+
+  // Paging continues from the re-read range: the next page asks offset 6.
+  calls.length = 0;
+  holdLast = false;
+  await c.loadNext();
+  assert.deepEqual(calls, [6]);
+  assert.equal(c.getState().rows.length, 8);
+  c.dispose();
+});
+
+test('P24 a failed reload keeps the held rows and reports error', async () => {
+  const data = Array.from({ length: 6 }, (_, i) => ({ id: `r${i}`, v: i }));
+  const calls = [];
+  let failReload = false;
+  const c = createPagedCollection({
+    key: 'pr2', paging: 'offset', pageSize: 2, keyOf,
+    fetchPage: async (a) => {
+      calls.push(a.offset);
+      if (failReload && a.offset === 2) throw new Error('page two boom');
+      const items = data.slice(a.offset, a.offset + a.limit).map((r) => ({ ...r }));
+      return { items, hasMore: a.offset + items.length < data.length, nextCursor: undefined };
+    },
+  });
+  await c.loadFirst();
+  await c.loadNext();
+  await c.loadNext();
+  assert.equal(c.getState().rows.length, 6);
+
+  failReload = true;
+  await c.reload();
+  const s = c.getState();
+  assert.equal(s.status, 'error');
+  assert.equal(s.error, 'page two boom');
+  assert.deepEqual(ids(s.rows), ['r0', 'r1', 'r2', 'r3', 'r4', 'r5'], 'the held rows were dropped');
+  c.dispose();
+});
+
+test('P25 a loadFirst during a reload wins and the stale reload is dropped', async () => {
+  const data = Array.from({ length: 8 }, (_, i) => ({ id: `r${i}`, v: i }));
+  const calls = [];
+  const releases = [];
+  let holdReload = false;
+  const c = createPagedCollection({
+    key: 'pr3', paging: 'offset', pageSize: 2, keyOf,
+    fetchPage: rowsFetch(data, calls, (offset) => (holdReload && offset === 2 ? new Promise((res) => releases.push(res)) : null)),
+  });
+  await c.loadFirst();
+  await c.loadNext(); // two pages held: offsets 0 and 2
+  assert.equal(c.getState().rows.length, 4);
+
+  holdReload = true;
+  const rl = c.reload(); // re-reads offsets 0, then 2 — the second is held
+  for (let i = 0; i < 10; i++) await tick();
+  assert.deepEqual(calls.slice(-2), [0, 2], 'the reload did not reach its held page');
+
+  // A filter change mid-reload is a new generation: its own first page
+  // lands, and the stale reload's held answer is dropped on arrival.
+  const lf = c.loadFirst();
+  await lf;
+  assert.equal(c.getState().rows.length, 2, 'loadFirst did not reset to one page');
+  releases[0]();
+  await rl;
+  const s = c.getState();
+  assert.equal(s.rows.length, 2, 'the stale reload appended its pages anyway');
+  assert.equal(s.status, 'idle');
+  c.dispose();
+});
+
+test('P26 reload of an empty collection reads one page', async () => {
+  const calls = [];
+  const c = createPagedCollection({ key: 'pr4', paging: 'offset', pageSize: 50, keyOf, fetchPage: offsetFetch(0, calls) });
+  await c.loadFirst();
+  assert.equal(c.getState().rows.length, 0);
+  calls.length = 0;
+  await c.reload();
+  assert.deepEqual(calls, [0], 'an empty collection did not read exactly one page');
+  assert.equal(c.getState().status, 'idle');
+  c.dispose();
+});

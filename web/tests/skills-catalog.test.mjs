@@ -107,11 +107,15 @@ const groupHeaders = () => [...doc.querySelectorAll('[data-group-header]')];
 const groupHeader = (key) => groupHeaders().find((el) => el.getAttribute('data-group-header') === key);
 const listCalls = () => calls.filter((c) => c.method === 'GET' && c.url.startsWith('/api/skills?'));
 const searchBox = () => [...doc.querySelectorAll('input')].find((el) => el.getAttribute('aria-label') === 'Search skills');
-// The overview's controls carry their accessible name in aria-label; the
-// shim's selector parser cannot hold a quoted value with spaces, so the
-// tests find them by attribute value instead of a selector.
-const showOnly = (label) => [...doc.querySelectorAll('button[aria-label]')].find((el) => el.getAttribute('aria-label') === `Show only ${label}`);
-const showAllGroups = () => [...doc.querySelectorAll('button[aria-label]')].find((el) => el.getAttribute('aria-label') === 'Show all groups');
+// The group filter is one select labelled 'Skill groups'; the shim's
+// selector parser cannot hold a quoted aria-label with spaces, so the
+// tests find it by attribute value. A pick goes through the slim-select
+// events the way the other select tests drive it.
+const groupSelect = () => [...doc.querySelectorAll('select')].find((el) => el.getAttribute('aria-label') === 'Skill groups');
+const pickGroup = async (value) => {
+  await until(() => groupSelect()?._slim, 'the group select never mounted');
+  groupSelect()._slim.events.afterChange([{ value }]);
+};
 
 // The catalog picks its list on the app's 768px shell breakpoint: wide
 // mounts the windowed scroller, narrow pages the loaded rows in document
@@ -339,7 +343,7 @@ test('S4 a group past twenty is not folded — its rows are ordinary items', asy
   await until(() => rowOf('other-note'), 'the tail row never mounted');
 });
 
-test('S5 a group overview entry sends group= once, and Show all groups clears it', async () => {
+test('S5 the group select sends group= once, and All groups clears it', async () => {
   skillsApi({
     'GET /api/skills': serveCatalog([
       skill({ name: 'l-one' }),
@@ -352,16 +356,15 @@ test('S5 a group overview entry sends group= once, and Show all groups clears it
   await until(() => rowOf('o-one') && rowOf('b-one'), 'the list did not render');
 
   const groupReads = () => listCalls().filter((c) => c.url.includes('group='));
-  showOnly('Learned').click();
-  await until(() => groupReads().length === 1, 'the overview did not ask the server for the group');
+  await pickGroup('learned');
+  await until(() => groupReads().length === 1, 'the select did not ask the server for the group');
   await sleep(30);
-  assert.equal(groupReads().length, 1, 'the overview sent more than one group read');
-  assert.ok(groupReads()[0].url.includes('group=learned'), 'the overview sent the wrong group');
-  await until(() => !rowOf('o-one') && !rowOf('b-one') && rowOf('l-one'), 'the group filter did not narrow the page');
-  assert.ok(showAllGroups(), 'the active group did not offer Show all groups');
+  assert.equal(groupReads().length, 1, 'the select sent more than one group read');
+  assert.ok(groupReads()[0].url.includes('group=learned'), 'the select sent the wrong group');
+  await until(() => !rowOf('o-one') && !rowOf('b-one') && rowOf('l-one') && rowOf('l-two'), 'the group filter did not narrow the page');
 
-  showAllGroups().click();
-  await until(() => rowOf('o-one') && rowOf('b-one'), 'Show all groups did not clear the group');
+  await pickGroup('');
+  await until(() => rowOf('o-one') && rowOf('b-one'), 'All groups did not clear the group');
   assert.equal(groupReads().length, 1, 'clearing the group sent another group read');
 });
 
@@ -408,8 +411,8 @@ test('S7 move and delete send the detail digest, never a digest off a list row',
   await pickSkill('release-notes');
   await until(() => button(doc.body, 'Change'), 'no change control');
   button(doc.body, 'Change').click();
-  await until(() => doc.querySelector('input[value="user"]'), 'the dialog did not open');
-  doc.querySelector('input[value="user"]').dispatchEvent(new Ev('change', { bubbles: true }));
+  await until(() => doc.querySelector('[data-level="user"]'), 'the dialog did not open');
+  doc.querySelector('[data-level="user"]').click();
   await until(() => !button(doc.body, 'Save changes').hasAttribute('disabled'), 'save stayed disabled');
   submitMove();
   await until(() => calls.some((c) => c.method === 'POST'), 'no move was sent');
@@ -456,7 +459,7 @@ test('S9 the zero-result state offers Clear, which clears the query and the grou
   mount();
   await until(() => rowOf('o-one'), 'the list did not render');
 
-  showOnly('Learned').click();
+  await pickGroup('learned');
   await until(() => rowOf('l-one') && !rowOf('o-one'), 'the group filter did not apply');
   searchBox().value = 'zzz-nothing';
   searchBox().dispatchEvent(new Ev('input', { bubbles: true }));
@@ -519,7 +522,7 @@ test('S11 group headers are labels: clicks and keys never activate them', async 
   assert.equal(detailReads(), 0, 'the keyboard activated the group header');
 });
 
-test('N1 the group overview names every populated group and jumps to one', async () => {
+test('N1 the group select names every populated group and jumps to one', async () => {
   const rows = [
     ...fixtureRows(5000, (i) => skill({
       name: `growth-skill-${String(i).padStart(4, '0')}`,
@@ -535,31 +538,27 @@ test('N1 the group overview names every populated group and jumps to one', async
   ];
   skillsApi({ 'GET /api/skills': serveCatalog(rows) });
   mount();
-  await until(() => doc.querySelector('.skills-groups'), 'the group overview did not render');
-  assert.ok(doc.body.textContent.includes('Browse by group'), 'the overview lost its heading');
+  await until(() => groupSelect()?._slim?.data?.length >= 5, 'the group select did not render its options');
 
-  // Every populated group is named with its server count, in group order.
-  const entries = [...doc.querySelectorAll('.skills-groups [data-group]')];
-  assert.deepEqual(entries.map((el) => el.dataset.group), ['learned', 'owner', 'builtin', 'plugin']);
-  const entry = (key) => entries.find((el) => el.dataset.group === key);
-  for (const [key, label, n] of [['learned', 'Learned', '5000'], ['owner', 'Owner', '25'], ['builtin', 'Built in', '1'], ['plugin', 'Plugin', '1']]) {
-    assert.ok(entry(key).textContent.includes(label), `${key} lost its label`);
-    assert.ok(entry(key).textContent.includes(n), `${key} did not carry the server count ${n}`);
-  }
+  // Every populated group is an option with its server count, in group
+  // order; the empty-count groups are absent.
+  assert.deepEqual(groupSelect()._slim.data.map((o) => o.text),
+    ['All groups', 'Learned (5000)', 'Owner (25)', 'Built in (1)', 'Plugin (1)']);
 
   // Only the head page is read: the window mounts a bounded slice and
   // nothing fetches ahead on its own.
   await sleep(30);
   assert.equal(listCalls().length, 1, 'the catalog fetched ahead');
   assert.equal(new URL(listCalls()[0].url, 'http://x').searchParams.get('offset'), '0');
+  assert.ok(mountedRowCount(doc.querySelector('.windowed-list')) <= 40, 'the catalog mounted more than a window of rows');
 
-  // Show only Owner asks the server once for that group and shows its
-  // rows under a plain group label.
-  showOnly('Owner').click();
+  // Picking Owner asks the server once for that group and shows its rows
+  // under a plain group label.
+  await pickGroup('owner');
   const ownerReads = () => listCalls().filter((c) => c.url.includes('group=owner'));
-  await until(() => ownerReads().length === 1, 'Show only did not ask the server for the group');
+  await until(() => ownerReads().length === 1, 'the select did not ask the server for the group');
   await sleep(30);
-  assert.equal(ownerReads().length, 1, 'Show only sent more than one group read');
+  assert.equal(ownerReads().length, 1, 'the select sent more than one group read');
   const url = new URL(ownerReads()[0].url, 'http://x');
   assert.equal(url.searchParams.get('offset'), '0');
   await until(() => rowOf('own-00'), 'the owner rows did not mount');

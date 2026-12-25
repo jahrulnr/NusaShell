@@ -2,7 +2,7 @@
 // more bar, and a short one draws neither. The shim has no layout, so a node's
 // height is stubbed from its text (70 characters per 22px line): the fold is
 // what is under test here, and the drawn clamp is checked in a browser.
-import './env.mjs';
+import { sleep } from './env.mjs';
 import { doc, Element, installDOM } from './dom.mjs';
 import { beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -41,7 +41,7 @@ const { state } = await import('../lib/store.js');
 const chat = await import('../lib/chat.js');
 const { Transcript } = await import('../components/transcript.js');
 
-const tick = () => new Promise((res) => setTimeout(res, 10));
+const tick = () => sleep(10);
 const mount = (node) => {
   const host = doc.createElement('div');
   doc.body.appendChild(host);

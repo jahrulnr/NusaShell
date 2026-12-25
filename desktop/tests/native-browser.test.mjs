@@ -412,6 +412,84 @@ test('page zoom lays the page out on fewer pixels and draws them larger, placed,
   assert.deepEqual(metrics().at(-1), {}, 'a responsive tab at 100% kept a metrics override');
 });
 
+test('a place() inside a responsive 100% zoom reset cannot re-apply the old zoom', async () => {
+  const { browser, opened, sent, contents } = await placeBrowser();
+  const id = opened.tabId;
+  const device = (fields) => browser.device({
+    roomId: 'room-a', tabId: id, width: 0, height: 0, dpr: 1, mobile: false, touch: false, userAgent: '', responsive: true, zoom: 100, ...fields,
+  });
+  const slot = { conversationId: 'room-a', tabId: id, x: 0, y: 0, width: 800, height: 600, covered: false };
+  const metricsOverride = 'Emulation.setDeviceMetricsOverride';
+  const metricsClear = 'Emulation.clearDeviceMetricsOverride';
+  browser.place(slot, 1);
+  await device({ zoom: 200 });
+  sent.length = 0;
+
+  const realSend = contents.debugger.sendCommand;
+  let releaseTouch;
+  const touchGate = new Promise((resolve) => { releaseTouch = resolve; });
+  let touchRecorded;
+  const touchSeen = new Promise((resolve) => { touchRecorded = resolve; });
+  contents.debugger.sendCommand = (method, params) => {
+    if (method === 'Emulation.setTouchEmulationEnabled') {
+      sent.push([method, params]);
+      touchRecorded();
+      return touchGate;
+    }
+    return realSend(method, params);
+  };
+
+  const reset = device({ zoom: 100 });
+  await touchSeen;
+  try {
+    // The gap: clearDeviceMetricsOverride already went out and the touch
+    // send is still pending. tab.device must already read the reset, so
+    // this place() sizes the page for zoom 100 and sends no override.
+    browser.place(slot, 1);
+    const clearAt = sent.findIndex(([method]) => method === metricsClear);
+    assert.ok(clearAt >= 0, 'the reset never cleared the metrics override');
+    assert.equal(
+      sent.slice(clearAt + 1).filter(([method]) => method === metricsOverride).length, 0,
+      'place() inside the reset gap re-applied the stale zoom override');
+  } finally {
+    releaseTouch();
+  }
+  await reset;
+  assert.equal(sent.filter(([method]) => method === metricsClear).length, 1);
+  assert.equal(sent.filter(([method]) => method === metricsOverride).length, 0,
+    `a metrics override survived the 100% reset: ${JSON.stringify(sent.filter(([m]) => m.includes('DeviceMetrics')))}`);
+});
+
+test('a failed device emulation send restores the previous device for the next place()', async () => {
+  const { browser, opened, sent, contents } = await placeBrowser();
+  const id = opened.tabId;
+  const device = (fields) => browser.device({
+    roomId: 'room-a', tabId: id, width: 0, height: 0, dpr: 1, mobile: false, touch: false, userAgent: '', responsive: true, zoom: 100, ...fields,
+  });
+  const slot = { conversationId: 'room-a', tabId: id, x: 0, y: 0, width: 800, height: 600, covered: false };
+  browser.place(slot, 1);
+  await device({ zoom: 50 });
+  sent.length = 0;
+
+  const realSend = contents.debugger.sendCommand;
+  let failMetrics = true;
+  contents.debugger.sendCommand = (method, params) => {
+    if (method === 'Emulation.setDeviceMetricsOverride' && failMetrics) {
+      failMetrics = false;
+      sent.push([method, params]);
+      return Promise.reject(new Error('metrics send failed'));
+    }
+    return realSend(method, params);
+  };
+
+  await assert.rejects(device({ zoom: 200 }), /metrics send failed/);
+  browser.place(slot, 1);
+  assert.deepEqual(sent.at(-1), [
+    'Emulation.setDeviceMetricsOverride',
+    { width: 1600, height: 1200, deviceScaleFactor: 0, mobile: false, scale: 0.5 },
+  ], 'place() did not restore the previous zoom-50 metrics');
+});
+
 test('popup handler requires one recent activation and consumes it', async () => {
   const { ctl } = await placeBrowser();
   assert.equal(ctl.windowOpenHandler({ url: 'https://popup.test/' }).action, 'deny');

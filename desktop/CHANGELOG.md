@@ -10,6 +10,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **The desktop pet runs on Windows and macOS.** Turn it on in Settings → Desktop pet or the tray, as on Linux. Clicks beside it reach the window behind on both. The macOS version has not been tested on a real Mac. Wayland is still not supported. No Core API or data change. (#416)
 
+### Fixed
+
+- **A Desktop tab no longer keeps an old zoom after returning to 100%.** A panel redraw during the reset could put the previous zoom back after it was cleared, leaving the page at the wrong size. No API or data change. (#418)
+
 ## [0.2.1] - 2026-12-25
 
 ### Added

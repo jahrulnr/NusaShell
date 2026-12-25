@@ -14,7 +14,8 @@ import { Models, ROLES, rolePicker } from '../components/models.js';
 
 installDOM();
 
-const { SettingsView, SettingField, FIELDS } = await import('../components/settings.js');
+const { SettingsView, SettingField } = await import('../components/settings.js');
+const { FIELDS } = await import('../lib/settings-fields.js');
 
 const until = async (ok, message, ms = 1000) => {
   const end = Date.now() + ms;
@@ -307,7 +308,7 @@ test('the Notifications card renders server categories and writes their leaves',
   state.providers = { items: [], status: 'ready', error: null };
   state.projects = { items: [], status: 'ready', error: null };
   while (state.toasts[0]) dismissToast(state.toasts[0].id);
-  state.route = { view: 'settings', section: 'general' };
+  state.route = { view: 'settings', section: 'notifications' };
   mockApi({
     'GET /api/skills': [404, { code: 'not_found', detail: 'no such skill' }],
     'GET /api/settings': { notifications: { desktop: 'on', sidekick: 'off' } },
@@ -317,6 +318,8 @@ test('the Notifications card renders server categories and writes their leaves',
         { id: 'reply_ready', on: true },
         { id: 'approval', on: true },
         { id: 'turn_failed', on: false },
+        { id: 'moon_landing', on: true },
+        { id: 'test', on: true },
       ],
     },
     'PATCH /api/settings': (call) => [200, { notifications: call.body.values }],
@@ -326,18 +329,20 @@ test('the Notifications card renders server categories and writes their leaves',
   doc.body.appendChild(host);
   try {
     render(html`<${SettingsView} />`, host);
-    await until(() => switchButton('Approval'), 'the category rows did not render');
-    // One row per server entry, labelled by the spelled-out id — and the
-    // turn_failed row the server marked off reads off.
-    for (const label of ['Reply ready', 'Approval', 'Turn failed']) {
+    await until(() => switchButton('Approval needed'), 'the category rows did not render');
+    // One row per server entry under its own name; an event this page does not
+    // know yet is named by its id, and the test event is the Test button's.
+    for (const label of ['Reply ready', 'Approval needed', 'Turn failed', 'Moon landing']) {
       assert.ok(switchButton(label), `missing row for ${label}`);
     }
+    assert.equal(switchButton('Test'), undefined, 'the test event has a switch');
+    assert.ok(doc.body.textContent.includes('An agent asks for permission to go on.'), 'the event is not explained');
     assert.equal(switchButton('Turn failed').getAttribute('aria-checked'), 'false');
-    assert.equal(switchButton('Approval').getAttribute('aria-checked'), 'true');
+    assert.equal(switchButton('Approval needed').getAttribute('aria-checked'), 'true');
     assert.ok(switchButton('Sidekick and worker turns'), 'the sidekick row is missing');
     assert.equal(switchButton('Sidekick and worker turns').getAttribute('aria-checked'), 'false');
 
-    switchButton('Approval').click();
+    switchButton('Approval needed').click();
     await until(() => calls.some((c) => c.method === 'PATCH'), 'the toggle wrote nothing');
     assert.deepEqual(calls.find((c) => c.method === 'PATCH').body,
       { values: { 'notifications.events.approval': 'off' } });
@@ -455,7 +460,7 @@ const mountGeneral = async () => {
   state.providers = { items: [], status: 'ready', error: null };
   state.projects = { items: [], status: 'ready', error: null };
   while (state.toasts[0]) dismissToast(state.toasts[0].id);
-  state.route = { view: 'settings', section: 'general' };
+  state.route = { view: 'settings', section: 'server' };
   const host = doc.createElement('div');
   doc.body.appendChild(host);
   render(html`<${SettingsView} />`, host);
@@ -612,34 +617,28 @@ test('a second commit while a write is pending sends nothing', async () => {
   }
 });
 
-// Settings → General → Conversation: the three idle-compaction leaves sit
-// between the prompt-cache TTL they time against and auto-continue, in the
-// order the contract lists them.
-test('the idle-compaction leaves sit after prompt_cache_ttl in contract order', () => {
-  const items = FIELDS.find((g) => g.group === 'Conversation').items;
-  const at = items.findIndex((f) => f.key === 'conversation.prompt_cache_ttl');
-  assert.deepEqual(items.slice(at, at + 4).map((f) => f.key), [
-    'conversation.prompt_cache_ttl',
-    'conversation.idle_compact',
-    'conversation.idle_compact_lead',
-    'conversation.idle_compact_min_tokens',
-  ]);
-  assert.equal(items[at + 4].key, 'conversation.auto_continue', 'auto-continue no longer follows the new leaves');
-  assert.equal(items[at + 4].type, 'bool');
-  assert.equal(items[at + 1].type, 'onoff');
-  assert.equal(items[at + 2].type, 'duration');
-  assert.equal(items[at + 3].type, 'int');
+// The idle-compaction switch sits right after the prompt cache it works with;
+// its two tuning values are among the Advanced ones of the same tab.
+test('idle compaction follows the prompt cache, its tuning sits under Advanced', () => {
+  const group = (name) => FIELDS.find((g) => g.tab === 'conversation' && g.group === name);
+  const context = group('Context').items.map((f) => f.key);
+  assert.equal(context[context.indexOf('conversation.prompt_cache_ttl') + 1], 'conversation.idle_compact');
+  assert.equal(group('Advanced').advanced, true);
+  const advanced = group('Advanced').items.map((f) => f.key);
+  assert.ok(advanced.includes('conversation.idle_compact_lead'));
+  assert.ok(advanced.includes('conversation.idle_compact_min_tokens'));
 });
 
 // The onoff leaf is the same checkbox row a bool gets, but the wire value is
 // the token pair the server stores — "on"/"off", never a boolean. The box
 // reads "on" as checked and writes the token back on a flip.
 const onoffField = { key: 'conversation.idle_compact', label: 'Compact idle threads before the cache expires', desc: '', type: 'onoff' };
+const onoffSwitch = (host) => host.querySelector('[role="switch"]');
 const mountOnOff = async (value) => {
   const host = doc.createElement('div');
   doc.body.appendChild(host);
   render(html`<${SettingField} field=${onoffField} value=${value} onSaved=${() => {}} />`, host);
-  await until(() => host.querySelector('input[type="checkbox"]') !== null, 'the onoff checkbox did not render');
+  await until(() => onoffSwitch(host) !== null, 'the onoff switch did not render');
   return host;
 };
 const unmount = (host) => { render(null, host); host.remove(); };
@@ -647,11 +646,11 @@ const unmount = (host) => { render(null, host); host.remove(); };
 test('an onoff leaf reads "on" as checked and "off" as unchecked', async () => {
   let host = await mountOnOff('on');
   try {
-    assert.equal(host.querySelector('input[type="checkbox"]').hasAttribute('checked'), true, '"on" did not render checked');
+    assert.equal(onoffSwitch(host).getAttribute('aria-checked'), 'true', '"on" did not render checked');
   } finally { unmount(host); }
   host = await mountOnOff('off');
   try {
-    assert.equal(host.querySelector('input[type="checkbox"]').hasAttribute('checked'), false, '"off" did not render unchecked');
+    assert.equal(onoffSwitch(host).getAttribute('aria-checked'), 'false', '"off" did not render unchecked');
   } finally { unmount(host); }
 });
 
@@ -659,18 +658,14 @@ test('flipping an onoff leaf writes the on/off token, not a boolean', async () =
   mockApi({ 'PATCH /api/settings': [200, { conversation: { idle_compact: 'off' } }] });
   const host = await mountOnOff('on');
   try {
-    const box = host.querySelector('input[type="checkbox"]');
-    box.checked = false;
-    box.dispatchEvent(new Ev('change', { bubbles: true }));
+    onoffSwitch(host).click();
     await until(() => calls.some((c) => c.method === 'PATCH'), 'the untick never reached the server');
     assert.deepEqual(calls.find((c) => c.method === 'PATCH').body, { values: { 'conversation.idle_compact': 'off' } }, 'unticking did not write "off"');
   } finally { unmount(host); }
 
   const host2 = await mountOnOff('off');
   try {
-    const box = host2.querySelector('input[type="checkbox"]');
-    box.checked = true;
-    box.dispatchEvent(new Ev('change', { bubbles: true }));
+    onoffSwitch(host2).click();
     await until(() => calls.filter((c) => c.method === 'PATCH').length === 2, 'the tick never reached the server');
     assert.deepEqual(calls.at(-1).body, { values: { 'conversation.idle_compact': 'on' } }, 'ticking did not write "on"');
   } finally { unmount(host2); }
@@ -700,28 +695,34 @@ test('the Embedding card shows search.backfill and writes it on a flip', async (
   // span reads its name, the same way models.test.mjs finds one.
   const roleCard = (title) => [...doc.querySelectorAll('section')].find((sec) =>
     [...sec.querySelectorAll('span.font-medium')].some((sp) => sp.textContent.trim() === title));
+  // The shim's selector splitter is whitespace-naive: a quoted aria-label
+  // with spaces never matches, so the switch is found by role + label read.
+  const backfillSwitch = (title) => [...(roleCard(title)?.querySelectorAll('[role="switch"]') || [])]
+    .find((el) => el.getAttribute('aria-label') === 'Search older threads by meaning') ?? null;
   try {
     render(html`<${Models} arg="text" />`, host);
-    await until(() => roleCard('Embedding')?.querySelector('input[type="checkbox"]'),
-      'the backfill box did not render on the Embedding card');
-    const card = roleCard('Embedding');
-    const box = card.querySelector('input[type="checkbox"]');
-    assert.equal(box.hasAttribute('checked'), true, 'the box did not show the server value');
-    assert.ok(card.textContent.includes('Search older threads by meaning'), 'the box lost its label');
-    assert.ok(card.textContent.includes('memory recall and thread search match words only'),
+    await until(() => backfillSwitch('Embedding'), 'the backfill switch did not render on the Embedding card');
+    const box = backfillSwitch('Embedding');
+    assert.equal(box.getAttribute('aria-checked'), 'true', 'the switch did not show the server value');
+    assert.ok(roleCard('Embedding').textContent.includes('Search older threads by meaning'), 'the switch lost its label');
+    assert.ok(roleCard('Embedding').textContent.includes('memory recall and thread search match words only'),
       'the Embedding off line does not name thread search');
     for (const title of ['New threads', 'Chat channels', 'Utility', 'Guard', 'Rerank', 'Vision']) {
-      assert.equal(roleCard(title)?.querySelector('input[type="checkbox"]') ?? null, null,
-        `${title} gained a backfill box`);
+      assert.equal(backfillSwitch(title), null, `${title} gained a backfill switch`);
     }
 
-    box.checked = false;
-    box.dispatchEvent(new Ev('change', { bubbles: true }));
+    box.click();
     await until(() => calls.some((c) => c.method === 'PATCH'), 'the untick never reached the server');
     assert.deepEqual(calls.find((c) => c.method === 'PATCH').body, { values: { 'search.backfill': false } });
-    // Let the save tail finish before the next test mounts.
     await sleep(30);
-    assert.equal(state.toasts.length, 0, 'the box says it; no toast on top');
+    // Let the save tail finish, then flip it back on: the on write is the
+    // same single-key PATCH with the boolean the leaf stores.
+    await until(() => !backfillSwitch('Embedding').hasAttribute('disabled'), 'the switch stayed busy after the save');
+    backfillSwitch('Embedding').click();
+    await until(() => calls.filter((c) => c.method === 'PATCH').length === 2, 'the retick never reached the server');
+    assert.deepEqual(calls.at(-1).body, { values: { 'search.backfill': true } });
+    await sleep(30);
+    assert.equal(state.toasts.length, 0, 'the switch says it; no toast on top');
   } finally {
     render(null, host);
     host.remove();
@@ -748,9 +749,12 @@ test('the Embedding backfill box is off when the server sends no leaf', async ()
     [...sec.querySelectorAll('span.font-medium')].some((sp) => sp.textContent.trim() === title));
   try {
     render(html`<${Models} arg="text" />`, host);
-    await until(() => roleCard('Embedding')?.querySelector('input[type="checkbox"]'),
-      'the backfill box did not render on the Embedding card');
-    assert.equal(roleCard('Embedding').querySelector('input[type="checkbox"]').hasAttribute('checked'), false,
+    await until(() => [...(roleCard('Embedding')?.querySelectorAll('[role="switch"]') || [])]
+      .some((el) => el.getAttribute('aria-label') === 'Search older threads by meaning'),
+      'the backfill switch did not render on the Embedding card');
+    const offSwitch = [...roleCard('Embedding').querySelectorAll('[role="switch"]')]
+      .find((el) => el.getAttribute('aria-label') === 'Search older threads by meaning');
+    assert.equal(offSwitch.getAttribute('aria-checked'), 'false',
       'an absent search.backfill rendered checked');
   } finally {
     render(null, host);
@@ -778,7 +782,7 @@ async function renderAbout(desktopUpdate, coreUpdate = {}) {
   const host = doc.createElement('div');
   doc.body.appendChild(host);
   render(html`<${SettingsView} />`, host);
-  await until(() => doc.body.textContent.includes('About NusaShell'), 'the About page did not render');
+  await until(() => doc.body.textContent.includes('Version'), 'the About page did not render');
   return host;
 }
 

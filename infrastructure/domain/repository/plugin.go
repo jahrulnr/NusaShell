@@ -21,6 +21,24 @@ type Plugin interface {
 	Delete(ctx context.Context, id valueobject.PluginID) error
 }
 
+// PluginAccounts stores the named accounts of account-scoped plugins. Rows
+// hold declared non-sensitive settings and an opaque vault key — never a
+// plaintext password. List orders by account id; a positive limit pages and
+// a limit of 0 answers every row for internal projections. A non-empty query
+// matches the account id or its address setting, case-insensitively.
+type PluginAccounts interface {
+	ListAccounts(ctx context.Context, id valueobject.PluginID, query string, limit, offset int) ([]valueobject.PluginAccount, error)
+	// ListReadyAccounts answers only rows that reference a vault key — the
+	// runtime projection and readiness checks never need pending rows.
+	ListReadyAccounts(ctx context.Context, id valueobject.PluginID) ([]valueobject.PluginAccount, error)
+	GetAccount(ctx context.Context, id valueobject.PluginID, account string) (valueobject.PluginAccount, error)
+	SaveAccount(ctx context.Context, id valueobject.PluginID, account valueobject.PluginAccount, create bool) error
+	DeleteAccount(ctx context.Context, id valueobject.PluginID, account string) error
+	// HasReadyAccount reports whether any row references a vault key — the
+	// cheap existence check behind the plugin view's hasReadyAccount flag.
+	HasReadyAccount(ctx context.Context, id valueobject.PluginID) (bool, error)
+}
+
 // PluginFiles is the installed packages on disk.
 type PluginMarketplace interface {
 	List(ctx context.Context) ([]*aggregate.PluginMarketplace, error)

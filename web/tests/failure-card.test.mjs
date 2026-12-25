@@ -1,4 +1,4 @@
-import { mockApi, sockets } from './env.mjs';
+import { mockApi, sleep, sockets } from './env.mjs';
 import { doc, installDOM } from './dom.mjs';
 import { before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -233,7 +233,7 @@ test('a failed thread row shows the bad dot and bad-toned status', async () => {
   };
   const host = mount(html`<${Sidebar} />`);
   try {
-    await new Promise((r) => setTimeout(r, 20));
+    await sleep(20);
     const bad = host.querySelector('[data-thread-row="c_bad"]');
     assert.ok(bad, 'the failed row is missing');
     const dot = bad.querySelector('.bg-bad.rounded-full');

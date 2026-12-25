@@ -1,4 +1,4 @@
-import './env.mjs';
+import { sleep } from './env.mjs';
 // A reply a chat refused draws its loss on the transcript: one warn row per
 // deliveryFailures entry, above the receipt mark, from the record alone.
 import { doc, installDOM } from './dom.mjs';
@@ -37,7 +37,7 @@ const { state } = await import('../lib/store.js');
 const chat = await import('../lib/chat.js');
 const { Transcript } = await import('../components/transcript.js');
 
-const tick = () => new Promise((res) => setTimeout(res, 10));
+const tick = () => sleep(10);
 const mount = (node) => {
   const host = doc.createElement('div');
   doc.body.appendChild(host);

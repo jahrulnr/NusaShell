@@ -106,7 +106,7 @@ export function OfflineSpeech({ onSaved }) {
           <span class="font-medium">Offline speech-to-text</span>
           ${busy === 'install' && html`<${Spinner} size=${12} />`}
         </div>
-        <p class="text-muted text-[13px] mt-0.5">${detail}</p>
+        <p class="text-muted text-sm mt-0.5">${detail}</p>
       </div>
       <div class="flex items-center gap-2 shrink-0">
         ${state === 'missing' && html`<${Button} kind="primary" disabled=${!!busy} aria-label="Install offline speech-to-text" onClick=${install}>Install</${Button}>`}
@@ -127,7 +127,7 @@ export function OfflineSpeech({ onSaved }) {
         <div class="flex flex-col gap-1">
           ${stt.models.map((m) => html`<div key=${m.id} class="flex items-center gap-2 rounded-lg px-2 py-1.5">
             <span class="flex-1 min-w-0 flex items-baseline gap-2">
-              <span class="text-[13px]">${m.label}</span>
+              <span class="text-sm">${m.label}</span>
               <span class="text-xs text-faint shrink-0">${formatBytes(m.sizeBytes)}</span>
             </span>
             ${m.installed
@@ -230,7 +230,7 @@ export function OfflineVoice() {
           <span class="font-medium">Offline text-to-speech</span>
           ${busy === 'install' && html`<${Spinner} size=${12} />`}
         </div>
-        <p class="text-muted text-[13px] mt-0.5">${detail}</p>
+        <p class="text-muted text-sm mt-0.5">${detail}</p>
       </div>
       <div class="flex items-center gap-2 shrink-0">
         ${state === 'missing' && html`<${Button} kind="primary" disabled=${!!busy || !voiceId} aria-label="Install offline text-to-speech" onClick=${install}>Install</${Button}>`}
@@ -251,7 +251,7 @@ export function OfflineVoice() {
         <div class="flex flex-col gap-1">
           ${voices.map((v) => html`<div key=${v.id} class="flex items-center gap-2 rounded-lg px-2 py-1.5">
             <span class="flex-1 min-w-0 flex items-baseline gap-2">
-              <span class="text-[13px]">${v.label}</span>
+              <span class="text-sm">${v.label}</span>
               <span class="text-xs text-faint shrink-0">${formatBytes(v.sizeBytes)}</span>
             </span>
             ${v.installed
@@ -268,7 +268,7 @@ export function OfflineVoice() {
       footer=${html`<${Button} kind="ghost" onClick=${() => setConsent(null)}>Cancel</${Button}>
         <${Button} kind="primary" onClick=${acceptConsent}>Accept and install</${Button}>`}>
       <div class="flex flex-col gap-3">
-        <p class="text-muted text-[13px]">This voice's training data is licensed ${consent.licence.name}. You may use it for personal, non-commercial use only. Read the full licence before you install.</p>
+        <p class="text-muted text-sm">This voice's training data is licensed ${consent.licence.name}. You may use it for personal, non-commercial use only. Read the full licence before you install.</p>
         <p><a href=${consent.licence.url} target="_blank" rel="noopener noreferrer" class="text-accent hover:underline">Read the licence</a></p>
       </div>
     <//>`}

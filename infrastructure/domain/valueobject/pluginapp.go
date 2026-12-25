@@ -19,6 +19,10 @@ type PluginApp struct {
 	RequiredWhen []PluginRequiredWhen `json:"requiredWhen,omitempty"`
 	Check        *PluginCheck         `json:"check,omitempty"`
 	Presets      *PluginPresets       `json:"presets,omitempty"`
+	// AccountScoped marks a plugin that holds many named accounts instead
+	// of one settings set. Each account gets its own runtime server, data
+	// directory, and vault password.
+	AccountScoped bool `json:"accountScoped,omitempty"`
 	// Review is one sentence the page shows about what enabling costs —
 	// at most 200 characters.
 	Review string `json:"review,omitempty"`
@@ -209,6 +213,27 @@ func (a *PluginApp) Validate(userConfig []PluginUserConfig, mcpServers map[strin
 	}
 	if len(a.Review) > 200 {
 		return errors.New("review is at most 200 characters")
+	}
+	if a.AccountScoped {
+		if a.Program == nil {
+			return errors.New("accountScoped needs a pinned program")
+		}
+		password, ok := declared["password"]
+		if !ok || !password.Sensitive {
+			return errors.New("accountScoped needs a declared sensitive password setting")
+		}
+		if a.Check == nil {
+			return errors.New("accountScoped needs a settings check")
+		}
+		stdio := 0
+		for _, server := range mcpServers {
+			if server.NormalizedType() == "stdio" {
+				stdio++
+			}
+		}
+		if stdio != 1 {
+			return fmt.Errorf("accountScoped needs exactly one stdio server, found %d", stdio)
+		}
 	}
 	return nil
 }

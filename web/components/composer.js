@@ -82,10 +82,10 @@ export function CommandReceipt({ command }) {
     return () => clearInterval(t);
   }, [command.startedAt]);
   const secs = Math.floor((Date.now() - command.startedAt) / 1000);
-  return html`<div class="flex items-center gap-1.5 px-3 pt-2 min-w-0 text-[12px] text-muted" role="status">
+  return html`<div class="flex items-center gap-1.5 px-3 pt-2 min-w-0 text-xs text-muted" role="status">
     <${Spinner} size=${12} />
     <span class="truncate">${commandBusyLabel(command.name)}…</span>
-    ${secs >= 2 && html`<span class="ml-auto shrink-0 tabular-nums text-[11.5px] text-muted" aria-hidden="true">${secs}s</span>`}
+    ${secs >= 2 && html`<span class="ml-auto shrink-0 tabular-nums text-xs text-muted" aria-hidden="true">${secs}s</span>`}
   </div>`;
 }
 
@@ -94,15 +94,15 @@ export function CommandReceipt({ command }) {
 // stays where it is. Retry only when resending cannot run the action twice.
 export function CommandFailure({ room, field }) {
   const c = room.command;
-  return html`<div class="flex flex-wrap items-center gap-x-2 gap-y-1.5 px-3 pt-2 text-[12px]" role="alert">
+  return html`<div class="flex flex-wrap items-center gap-x-2 gap-y-1.5 px-3 pt-2 text-xs" role="alert">
     <${Icon} name="alert" size=${13} class="text-bad shrink-0" />
     <span class="font-mono shrink-0 text-muted">${c.text}</span>
     <span class="min-w-0 break-words text-muted">${c.error || 'The command failed.'}</span>
     <span class="ml-auto flex items-center gap-1.5 shrink-0">
       ${c.retry && html`<button type="button" onClick=${() => retryCommand(room)}
-        class="h-6 px-2 rounded-md border border-line text-[12px] text-fg hover:bg-hover">Retry</button>`}
+        class="h-6 px-2 rounded-md border border-line text-xs text-fg hover:bg-hover">Retry</button>`}
       <button type="button" onClick=${() => { dismissCommand(room); field?.current?.focus(); }}
-        class="h-6 px-2 rounded-md text-[12px] text-muted hover:text-fg hover:bg-hover">Dismiss</button>
+        class="h-6 px-2 rounded-md text-xs text-muted hover:text-fg hover:bg-hover">Dismiss</button>
     </span>
   </div>`;
 }
@@ -118,15 +118,15 @@ const fmtSize = (n) => (n >= 1 << 20 ? (n / (1 << 20)).toFixed(1) + ' MB' : n >=
 function QuoteChip({ room, q }) {
   const [open, setOpen] = useState(false);
   const [, bump] = useState(0);
-  return html`<div class=${cx('rounded-lg border border-line bg-panel text-[13px] min-w-0', open && 'pb-2')}>
+  return html`<div class=${cx('rounded-lg border border-line bg-panel text-sm min-w-0', open && 'pb-2')}>
     <div class="flex items-center gap-2 h-8 pl-2 pr-1 min-w-0">
       <button type="button" onClick=${() => setOpen(!open)} aria-expanded=${open} title=${open ? 'Fold the quote' : 'Show the quote and its reply'}
         class="flex-1 min-w-0 flex items-center gap-2 h-full text-left outline-none focus-visible:underline">
         <${Icon} name="reply" size=${14} class="text-faint shrink-0" />
         <span class="truncate text-muted">“${q.text.replace(/\s+/g, ' ')}”</span>
       </button>
-      ${q.from && q.from.id !== room.sideOf?.id && html`<span class="shrink-0 text-[11px] text-faint truncate max-w-32" title=${'From ' + q.from.title}>from ${q.from.title}</span>`}
-      ${q.reply && html`<span class="shrink-0 h-5 px-1.5 inline-flex items-center rounded-md bg-hover text-[11px] text-muted">With reply</span>`}
+      ${q.from && q.from.id !== room.sideOf?.id && html`<span class="shrink-0 text-2xs text-faint truncate max-w-32" title=${'From ' + q.from.title}>from ${q.from.title}</span>`}
+      ${q.reply && html`<span class="shrink-0 h-5 px-1.5 inline-flex items-center rounded-md bg-hover text-2xs text-muted">With reply</span>`}
       <button type="button" aria-label="Remove this quote" title="Remove this quote" onClick=${() => removeQuote(room, q.key)}
         class="size-6 shrink-0 inline-flex items-center justify-center rounded text-faint hover:text-fg hover:bg-hover"><${Icon} name="x" size=${12} /></button>
     </div>
@@ -135,7 +135,7 @@ function QuoteChip({ room, q }) {
       <textarea rows=${1} value=${q.reply} placeholder="Reply to this passage…" aria-label="Reply to the quote"
         onInput=${(e) => { q.reply = e.target.value; e.target.style.height = 'auto'; e.target.style.height = e.target.scrollHeight + 'px'; bump((n) => n + 1); }}
         onBlur=${() => { q.reply = q.reply.trim(); emit(); }}
-        class="w-full resize-none rounded-md border border-line bg-raised px-2 py-1.5 text-[13px] outline-none focus:border-accent/60 max-h-32"></textarea>
+        class="w-full resize-none rounded-md border border-line bg-raised px-2 py-1.5 text-sm outline-none focus:border-accent/60 max-h-32"></textarea>
     </div>`}
   </div>`;
 }
@@ -166,7 +166,7 @@ function FusionPeerRow({ room: r, kind }) {
   return html`<div data-tray-row=${kind} class="flex items-center gap-2 min-w-0">
     ${state.busy ? html`<${Spinner} size=${14} />` : html`<${Icon} name="link" size=${14} class="text-accent shrink-0" />`}
     <span class="shrink-0">${noun}</span>
-    ${name && html`<span class="min-w-0 truncate font-mono text-[12px] text-muted">${name}</span>`}
+    ${name && html`<span class="min-w-0 truncate font-mono text-xs text-muted">${name}</span>`}
     <span class="flex-1"></span>
     ${state.word && html`<span class=${cx('text-xs shrink-0', TONE[state.tone])}>${state.word}</span>`}
     <a href=${'#/c/' + encodeURIComponent(id)} title=${hint}
@@ -230,7 +230,7 @@ export function Tray({ room }) {
   // Cancel recalls each. The reason line names the rule that held them.
   const heldReason = { failed: 'Held because the last turn failed, was stopped, or could not start.', aged: 'Held because it waited more than 12 hours.' }[heldItems[0]?.holdReason] || '';
   const heldBanner = heldItems.length > 0 && html`<div data-tray-row="held" class="flex flex-col gap-1.5 rounded-lg border border-warn/40 bg-warn/5 px-2.5 py-2">
-    <div class="text-[13px]">${heldItems.length === 1 ? '1 message is waiting for your decision' : `${heldItems.length} messages are waiting for your decision`}</div>
+    <div class="text-sm">${heldItems.length === 1 ? '1 message is waiting for your decision' : `${heldItems.length} messages are waiting for your decision`}</div>
     ${heldReason && html`<div class="text-xs text-muted">${heldReason}</div>`}
     <div class="flex items-center gap-2">
       <button type="button" onClick=${() => resumeHeldInputs(r)} class="text-xs text-accent hover:underline">Resume</button>
@@ -248,7 +248,7 @@ export function Tray({ room }) {
     count('i:') && `${count('i:')} queued`,
     heldItems.length > 0 && `${heldItems.length} held`,
   ].filter(Boolean).join(' · ');
-  return html`<div data-tray class="mx-3 mb-0 rounded-t-xl border border-b-0 border-line bg-panel/80 px-3 py-2 flex flex-col gap-1.5 text-[13px] max-h-[20vh] overflow-y-auto sm:max-h-[30vh]">
+  return html`<div data-tray class="mx-3 mb-0 rounded-t-xl border border-b-0 border-line bg-panel/80 px-3 py-2 flex flex-col gap-1.5 text-sm max-h-[20vh] overflow-y-auto sm:max-h-[30vh]">
     ${heldBanner}
     ${folded ? rows[0] : html`<div class="flex flex-col gap-1.5 max-h-48 overflow-y-auto">
       ${sideRows}${steerRows}
@@ -714,7 +714,7 @@ export function Composer({ room }) {
           : 'Attach files';
 
   return html`<div class="w-full pb-[max(12px,env(safe-area-inset-bottom))]">
-    ${localRefused && html`<div class="mb-1.5 px-1 flex items-start gap-2 text-[13px] text-muted">
+    ${localRefused && html`<div class="mb-1.5 px-1 flex items-start gap-2 text-sm text-muted">
       <span class="flex-1 min-w-0 break-words">${localRefused}</span>
       <button type="button" class="shrink-0 text-accent hover:underline"
         onClick=${() => hasLocalTextModel(s)
@@ -722,7 +722,7 @@ export function Composer({ room }) {
           : navigate('#/settings/providers')}>
         ${hasLocalTextModel(s) ? 'Choose a model' : 'Add a provider'}</button>
     </div>`}
-    ${(bindingLine || seedLine) && html`<p data-binding-line class="mb-1.5 px-1 text-[13px] text-muted break-words">${bindingLine || seedLine}</p>`}
+    ${(bindingLine || seedLine) && html`<p data-binding-line class="mb-1.5 px-1 text-sm text-muted break-words">${bindingLine || seedLine}</p>`}
     <${QuestionDock} room=${r} />
     <${Tray} room=${r} />
     ${open && html`<${ReferenceMenu} prefix=${open.prefix} items=${matches} message=${choices.message} loading=${choices.loading} active=${active} onPick=${pick}
@@ -735,7 +735,7 @@ export function Composer({ room }) {
       onDragLeave=${(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDrop(''); }}
       onDrop=${onDrop}
       class=${cx('relative rounded-2xl border border-line bg-raised shadow-sm focus-within:border-[color-mix(in_srgb,var(--accent)_45%,var(--line))] transition-colors', (r.steers.length || (r.inputItems?.length || 0)) && 'rounded-t-xl', drop && 'border-accent')}>
-      ${drop && html`<div class="absolute inset-0 z-10 rounded-[inherit] bg-[color-mix(in_srgb,var(--accent)_10%,transparent)] border-2 border-dashed border-accent flex items-center justify-center text-sm text-accent pointer-events-none">${dropLine(r, drop)}</div>`}
+      ${drop && html`<div class="absolute inset-0 z-10 rounded-[inherit] bg-[color-mix(in_srgb,var(--accent)_10%,transparent)] border-2 border-dashed border-accent flex items-center justify-center text-base text-accent pointer-events-none">${dropLine(r, drop)}</div>`}
       ${stack && html`<div class="max-h-[20vh] overflow-y-auto sm:max-h-[30vh]">
       ${r.quotes.length > 0 && html`<div class="flex flex-col gap-1.5 px-3 pt-2.5">
         ${r.quotes.map((q) => html`<${QuoteChip} key=${q.key} room=${r} q=${q} />`)}

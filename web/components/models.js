@@ -11,7 +11,7 @@ import { modelPresets, presetHref } from '../lib/modelpresets.js';
 import { ACP_CONTACT_NOTICE, ROLE_NEEDS_PROVIDER, ROLE_OFF, STUDIO_NEEDS_PROVIDER } from '../lib/disclosures.js';
 import { SettingField } from './settings.js';
 import { Icon } from './icons.js';
-import { Button, Checkbox, cx, ErrorBlock, Popover, Select, Spinner, TabIntro, Tabs, Toggle, usePopoverTrigger } from './ui.js';
+import { Button, Checkbox, cx, ErrorBlock, PageHeader, Popover, Select, Spinner, TabIntro, Tabs, Toggle, usePopoverTrigger } from './ui.js';
 import { MediaOptions } from './media-options.js';
 import { OfflineSpeech, OfflineVoice } from './offline.js';
 
@@ -134,9 +134,8 @@ export function Models({ arg }) {
     if (wantsFusions && s.fusions.status === 'loading' && !s.fusions.items.length) loadFusions();
   }, [wantsFusions, s.fusions.status, s.fusions.items.length]);
   return html`<div>
-    <h2 class="text-[17px] font-semibold">Models</h2>
-    <p class="text-muted text-[13px] mt-0.5">Which model does each job, by what it works with.</p>
-    <${Tabs} label="Model roles" tabs=${TABS} current=${tab.id} class="mt-4 mb-5" />
+    <${PageHeader} title="Models" desc="Which model does each job, by what it works with." />
+    <${Tabs} label="Model roles" tabs=${TABS} current=${tab.id} class="mb-5" />
     ${noProvider && html`<${NoProviderSummary} utilityAgent=${doc.status === 'ready' && !!doc.d?.models?.utility?.agent} />`}
     <${TabIntro} desc=${tab.desc} />
     ${(doc.status === 'loading' || lists) && html`<div class="flex flex-col gap-2">${roles.map((r) => html`<div key=${r.id} class="skeleton h-[92px] rounded-xl"></div>`)}</div>`}
@@ -178,12 +177,12 @@ function NoProviderSummary({ utilityAgent }) {
     { key: 'studio', label: 'Studio rooms', text: STUDIO_NEEDS_PROVIDER, href: '#/settings/providers' },
   ];
   return html`<section aria-label="No API provider connected" class="rounded-xl border border-line bg-panel px-4 py-3.5 mb-5">
-    <p class="text-[13px] font-medium">No API provider is connected</p>
-    <p class="text-muted text-[13px] mt-0.5">Threads and chat still run on agents, but these need a provider:</p>
+    <p class="text-sm font-medium">No API provider is connected</p>
+    <p class="text-muted text-sm mt-0.5">Threads and chat still run on agents, but these need a provider:</p>
     <ul class="mt-2.5 flex flex-col gap-2">
       ${items.map((item) => html`<li key=${item.key} class="grid gap-x-3 gap-y-0.5 sm:grid-cols-[8rem_minmax(0,1fr)] sm:items-baseline">
-        <a href=${item.href} onClick=${item.onClick} class="text-[13px] font-medium text-accent hover:underline">${item.label}</a>
-        <span class="text-muted text-[13px]">${item.text}</span>
+        <a href=${item.href} onClick=${item.onClick} class="text-sm font-medium text-accent hover:underline">${item.label}</a>
+        <span class="text-muted text-sm">${item.text}</span>
       </li>`)}
     </ul>
     <p class="text-xs text-muted mt-2.5">Connect one under <a href="#/settings/providers" class="text-accent hover:underline">Settings → Providers</a> — every role card that nothing can serve offers free or local connections.</p>
@@ -303,19 +302,19 @@ function ReadingConsent({ d, onSaved }) {
   const needs = [!visionName && 'vision', !sttName && 'transcription'].filter(Boolean);
   const audioTab = html`<a href="#/settings/models/audio" class="underline">Audio</a>`;
   const note = needs.length === 2
-    ? html`Needs a vision model above (and a speech-to-text model on the ${audioTab} tab for audio) — without one, <code class="font-mono text-[11px]">read_media</code> refuses instead of sending.`
+    ? html`Needs a vision model above (and a speech-to-text model on the ${audioTab} tab for audio) — without one, <code class="font-mono text-2xs">read_media</code> refuses instead of sending.`
     : needs[0] === 'vision'
-      ? html`Needs a vision model above — without one, <code class="font-mono text-[11px]">read_media</code> refuses instead of sending.`
-      : html`Needs a speech-to-text model on the ${audioTab} tab — without one, <code class="font-mono text-[11px]">read_media</code> refuses audio instead of sending.`;
+      ? html`Needs a vision model above — without one, <code class="font-mono text-2xs">read_media</code> refuses instead of sending.`
+      : html`Needs a speech-to-text model on the ${audioTab} tab — without one, <code class="font-mono text-2xs">read_media</code> refuses audio instead of sending.`;
   return html`<section class="rounded-xl border border-line bg-panel px-4 py-3.5 flex flex-col gap-2.5">
     <div class="flex items-start gap-3">
       <span class="mt-0.5 size-8 shrink-0 rounded-lg bg-raised flex items-center justify-center text-muted"><${Icon} name="file" size=${16} /></span>
       <div class="flex-1 min-w-0">
         <span class="font-medium">Send files to a model that can read them</span>
-        <p class="text-muted text-[13px] mt-0.5">When a thread’s model cannot read an image or hear audio, ${' '}
-          <code class="font-mono text-[12px]">read_media</code> sends the file to ${' '}
-          ${visionName ? html`<span class="font-mono text-[12px]">${visionName}</span>` : 'the vision model above'} for a description, or to the ${' '}
-          speech-to-text model ${sttName ? html`(<span class="font-mono text-[12px]">${sttName}</span>)` : html`(none is set; choose one on the <a href="#/settings/models/audio" class="underline">Audio</a> tab)`} for a transcript.
+        <p class="text-muted text-sm mt-0.5">When a thread’s model cannot read an image or hear audio, ${' '}
+          <code class="font-mono text-xs">read_media</code> sends the file to ${' '}
+          ${visionName ? html`<span class="font-mono text-xs">${visionName}</span>` : 'the vision model above'} for a description, or to the ${' '}
+          speech-to-text model ${sttName ? html`(<span class="font-mono text-xs">${sttName}</span>)` : html`(none is set; choose one on the <a href="#/settings/models/audio" class="underline">Audio</a> tab)`} for a transcript.
           Off by default. Only a file the model explicitly asks for is sent; each thread caches its answers for itself and never shares them with another thread.</p>
       </div>
       <${Toggle} checked=${on} disabled=${busy} onChange=${save} label="Send files to a model that can read them" />
@@ -364,7 +363,7 @@ function RolePresets({ role }) {
           <button type="button" class="underline" onClick=${load}>Retry</button></div>`}
         ${st.status === 'ready' && st.presets.map((p) => html`<div key=${p.id} class="flex items-start gap-3 px-3 py-2.5">
           <div class="flex-1 min-w-0">
-            <div class="text-[13px] font-medium">${p.title}</div>
+            <div class="text-sm font-medium">${p.title}</div>
             <p class="text-xs text-muted mt-0.5">${p.why}</p>
           </div>
           <a href=${presetHref(p)} class="shrink-0 text-xs text-accent underline pt-0.5"
@@ -451,9 +450,7 @@ function RoleCard({ role, value, d, onSaved }) {
   // same single-key settings path the Memory page's rerank switch uses, and
   // the answered document is what the box keeps showing.
   const backfill = role.id === 'embedding' && d?.search?.backfill === true;
-  const saveBackfill = async (e) => {
-    const on = e.target.checked;
-    e.target.checked = backfill;
+  const saveBackfill = async (on) => {
     setBusy(true);
     try {
       const next = await api.setSetting('search.backfill', on);
@@ -490,16 +487,16 @@ function RoleCard({ role, value, d, onSaved }) {
   // pick never reads as off.
   const hint = fallbackHint(role, d);
 
-  return html`<section id=${'role-' + role.id} tabindex="-1" class="rounded-xl border border-line bg-panel px-4 py-3.5 flex flex-col gap-3">
+  return html`<section id=${'role-' + role.id} data-setting-row tabindex="-1" class="rounded-xl border border-line bg-panel px-4 py-3.5 flex flex-col gap-3">
     <div class="flex items-start gap-3">
       <span class="mt-0.5 size-8 shrink-0 rounded-lg bg-raised flex items-center justify-center text-muted"><${Icon} name=${role.icon} size=${16} /></span>
       <div class="flex-1 min-w-0">
         <div class="flex items-center gap-2 flex-wrap">
           <span class="font-medium">${role.title}</span>
-          ${role.later && html`<span class="rounded px-1 border border-line text-[10px] leading-4 text-faint">Later</span>`}
+          ${role.later && html`<span class="rounded px-1 border border-line text-2xs leading-4 text-faint">Later</span>`}
           ${busy && html`<${Spinner} size=${12} />`}
         </div>
-        <p class="text-muted text-[13px] mt-0.5">${role.desc}</p>
+        <p class="text-muted text-sm mt-0.5">${role.desc}</p>
         ${role.later && html`<p class="text-faint text-xs mt-1">${role.later}</p>`}
       </div>
     </div>
@@ -517,17 +514,17 @@ function RoleCard({ role, value, d, onSaved }) {
     </div>
     ${hint && html`<p class="text-xs ${hint.warn ? 'text-warn' : 'text-faint'} sm:pl-11">${hint.text}</p>`}
     ${role.id === 'skill-review' && html`<div class="-mx-4 sm:pl-11">
-      <${SettingField} field=${{ key: 'skills.review.cadence', label: 'Review every', type: 'int',
+      <${SettingField} field=${{ key: 'skills.review.cadence', label: 'Review every', type: 'int', unit: 'tool calls', min: 0, step: 5,
         desc: 'Tool calls a thread makes before its next review. A higher number means fewer reviews and fewer tokens. 0 turns review off.' }}
         value=${getPath(d, 'skills.review.cadence')}
         onSaved=${(next) => { applyModelSettings(next); onSaved(next); }} />
     </div>`}
     ${role.id === 'embedding' && html`<label class="sm:pl-11 flex items-center gap-4 min-h-11 cursor-pointer">
       <span class="flex-1 min-w-0">
-        <span id="role-embedding-backfill" class="block text-[13px] font-medium">Search older threads by meaning</span>
+        <span id="role-embedding-backfill" class="block text-sm font-medium">Search older threads by meaning</span>
         <span class="block text-xs text-muted mt-0.5">Also embeds messages written before the Embedding model was set. Each message costs one embedding call. Off: only newer messages are searchable by meaning.</span>
       </span>
-      <input type="checkbox" class="size-4 shrink-0 accent-accent" aria-labelledby="role-embedding-backfill" checked=${backfill} disabled=${busy} onChange=${saveBackfill} />
+      <${Toggle} label="Search older threads by meaning" checked=${backfill} disabled=${busy} onChange=${saveBackfill} />
     </label>`}
     ${hasProviders && html`<div class="sm:pl-11"><${Checkbox} checked=${freeOnly} onChange=${setFreeOnly} class="text-xs text-muted">Free models only</${Checkbox}></div>`}
     ${offerPresets && html`<${RolePresets} role=${role} />`}

@@ -6,15 +6,13 @@ import { useStore, toast, state, emit } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { loadProjects, loadConversations, newThreadIn } from '../lib/chat.js';
 import { Icon } from './icons.js';
-import { Button, Dialog, ErrorBlock, Toggle, cx } from './ui.js';
+import { cx, Button, Dialog, ErrorBlock, Field, TextArea, TextInput, Toggle } from './ui.js';
 import { EnhanceButton } from './enhance.js';
 import { FolderBrowser } from './folders.js';
 import { LOCAL_MODELS_HINT, LOCAL_MODELS_SIDES, LOCAL_MODELS_NO_LOCAL } from '../lib/disclosures.js';
 
-const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
-// The instructions field is the same field shape as inputCls, multiline: it
+// The instructions field is the shared multiline box:
 // grows from six rows to a ceiling and is resized by the owner, never fixed.
-const areaCls = 'min-h-28 max-h-80 resize-y py-2 leading-relaxed rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
 const base = (p) => (p ? p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p : '');
 // ProjectInstructionsMax mirrors the server's cap (aggregate.ProjectInstructionsMax).
 const INSTRUCTIONS_MAX = 16 * 1024;
@@ -117,7 +115,7 @@ export function ProjectDialog({ project, onClose }) {
   return html`<${Dialog} open=${open} onClose=${() => !busy && onClose()} title=${isNew ? 'New project' : `Edit ${project?.name || ''}`}
     footer=${html`
       ${!isNew && (confirmDelete
-        ? html`<span class="mr-auto flex items-center gap-2 text-[13px]">Delete this project?
+        ? html`<span class="mr-auto flex items-center gap-2 text-sm">Delete this project?
             <${Button} kind="danger" busy=${busy === 'delete'} onClick=${remove}>Delete</${Button}>
             <${Button} kind="ghost" onClick=${() => setConfirmDelete(false)}>Keep</${Button}></span>`
         : html`<${Button} kind="danger" class="mr-auto" disabled=${!!busy} onClick=${() => setConfirmDelete(true)}>Delete</${Button}>`)}
@@ -127,21 +125,21 @@ export function ProjectDialog({ project, onClose }) {
     <form noValidate class="flex flex-col gap-4" onSubmit=${(e) => { e.preventDefault(); if (folders.length && !over && !busy) save(); }}>
       ${conflict && html`<${ErrorBlock} title="Changed elsewhere" message="Someone saved this project after you opened it. Your draft is still here — Save again to replace their version, or Cancel to keep theirs." />`}
       ${err && html`<${ErrorBlock} title="Could not save" message=${err} />`}
-      <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Name</span>
-        <input class=${inputCls} value=${name} onInput=${(e) => setName(e.target.value)} placeholder=${base(folders[0]) || 'Defaults to the primary folder’s name'} />
-      </label>
-      <div class="flex flex-col gap-1.5 text-[13px]">
+      <${Field} label="Name">
+        <${TextInput} value=${name} onInput=${(e) => setName(e.target.value)} placeholder=${base(folders[0]) || 'Defaults to the primary folder’s name'} />
+      </${Field}>
+      <div class="flex flex-col gap-1.5 text-sm">
         <span class="text-muted">Folders</span>
         ${folders.length > 0 && html`<div class="rounded-lg border border-line divide-y divide-line">
           ${folders.map((f, i) => html`<div key=${f} class="flex items-center gap-2 px-3 py-1.5">
             <${Icon} name="folder" size=${15} class=${i === 0 ? 'text-accent' : 'text-faint'} />
             <span class="flex-1 min-w-0 flex flex-col" title=${f}>
               <span class="truncate">${base(f)}</span>
-              <span class="truncate font-mono text-[11px] text-faint" dir="rtl"><bdi>${f}</bdi></span>
+              <span class="truncate font-mono text-2xs text-faint" dir="rtl"><bdi>${f}</bdi></span>
             </span>
             ${i === 0
-              ? html`<span class="text-[11px] text-accent">primary</span>`
-              : html`<button type="button" class="text-[11px] text-muted hover:text-fg" onClick=${() => move(i, 0)}>Make primary</button>`}
+              ? html`<span class="text-2xs text-accent">primary</span>`
+              : html`<button type="button" class="text-2xs text-muted hover:text-fg" onClick=${() => move(i, 0)}>Make primary</button>`}
             <button type="button" aria-label=${'Remove ' + f} title="Remove folder" class="size-7 inline-flex items-center justify-center rounded-md text-muted hover:bg-hover hover:text-bad"
               onClick=${() => setFolders((fs) => fs.filter((x) => x !== f))}><${Icon} name="x" size=${14} /></button>
           </div>`)}
@@ -154,17 +152,18 @@ export function ProjectDialog({ project, onClose }) {
           : html`<div><${Button} onClick=${() => setBrowsing(true)}><${Icon} name="plus" size=${14} /> Add folder</${Button}></div>`}
         ${added.length > 0 && html`<p class="text-xs text-warn">Threads in this project — and the agents they run — will be able to read and change files in ${added.length === 1 ? 'this folder' : 'these folders'}.</p>`}
       </div>
-      <div class="flex flex-col gap-1.5 text-[13px]">
-        <label class="flex flex-col gap-1.5"><span class="text-muted">Instructions</span>
-          <textarea ref=${instructionsArea} class=${areaCls} rows="6" value=${instructions} disabled=${!!busy}
-            onInput=${(e) => setInstructions(e.target.value)}
-            placeholder='Optional — e.g. "Answer in Indonesian. Run make check before saying a change is done."'></textarea></label>
+      <div class="flex flex-col gap-1.5 text-sm">
+        <${Field} label="Instructions">
+          <${TextArea} inputRef=${instructionsArea} class="min-h-28 max-h-80" rows="6" value=${instructions} disabled=${!!busy}
+                      onInput=${(e) => setInstructions(e.target.value)}
+                      placeholder='Optional — e.g. "Answer in Indonesian. Run make check before saying a change is done."'></${TextArea}>
+        </${Field}>
         <${EnhanceButton} key=${isNew ? 'new' : project?.id} kind="project" id=${isNew ? undefined : project?.id} name=${name.trim()} value=${instructions}
           onChange=${setInstructions} field=${instructionsArea} disabled=${!!busy} projectId=${isNew ? undefined : project?.id} />
         <span class="text-xs text-muted">Every thread in this project follows these from its next turn. Your message in a thread and NusaShell's access rules still come first.</span>
         ${nearCap && html`<span class=${cx('text-xs text-right tabular-nums', over ? 'text-bad' : 'text-faint')}>${fmtKB(size)} / 16 KB${over ? ' · Too long — trim to 16 KB to save.' : ''}</span>`}
       </div>
-      <div class="flex flex-col gap-3 text-[13px]">
+      <div class="flex flex-col gap-3 text-sm">
         <div class="flex items-center justify-between gap-3">
           <div><div>Enable global memory</div><div class="text-xs text-muted">Agents in this project can use global-scope memories shared across projects.</div></div>
           <${Toggle} checked=${memoryGlobal} onChange=${setMemoryGlobal} label="Enable global memory" disabled=${!!busy} />
@@ -175,7 +174,7 @@ export function ProjectDialog({ project, onClose }) {
         </div>
         <p class="text-xs text-muted -mt-1">Turning a scope off does not delete its saved memories; agents cannot use that scope here until it is on again.</p>
       </div>
-      <div class="flex flex-col gap-1.5 text-[13px]">
+      <div class="flex flex-col gap-1.5 text-sm">
         <div class="flex items-center justify-between gap-3">
           <div><div>Local models only</div><div class="text-xs text-muted">${LOCAL_MODELS_HINT}</div></div>
           <${Toggle} checked=${localOnly} onChange=${setLocalOnly} label="Local models only" disabled=${!!busy} />
@@ -185,7 +184,7 @@ export function ProjectDialog({ project, onClose }) {
           ${!hasLocalTextModel(s) && html`<p class="text-xs text-warn">${LOCAL_MODELS_NO_LOCAL}</p>`}
         </div>`}
       </div>
-      <div class="flex items-center justify-between text-[13px]">
+      <div class="flex items-center justify-between text-sm">
         <div><div>Pin to the top</div><div class="text-xs text-muted">Pinned projects lead the sidebar.</div></div>
         <${Toggle} checked=${pinned} onChange=${setPinned} label="Pin project" disabled=${!!busy} />
       </div>

@@ -14,9 +14,9 @@ import { toast } from '../lib/store.js';
 import { newThreadIn } from '../lib/chat.js';
 import { pollMCPRuntime } from '../lib/mcpruntime.js';
 import { PLUGIN_MCP_PROGRAMS, PLUGIN_MCP_ADDRESSES } from '../lib/disclosures.js';
-import { Button, Dialog, Spinner, Toggle } from './ui.js';
+import { Button, Dialog, Spinner, TextInput, Toggle } from './ui.js';
+import { PluginAccounts } from './pluginaccounts.js';
 
-const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full disabled:opacity-60';
 const arr = (x) => Array.isArray(x) ? x : [];
 export const LONG_COPY = 'Downloading… this can take a minute.';
 
@@ -39,9 +39,9 @@ export const pluginHasReview = (p) => {
   return programs.length > 0 || addresses.length > 0;
 };
 
-export const pluginNeedsDialog = (p) => pluginConfigMissing(p) || pluginHasReview(p);
+export const pluginNeedsDialog = (p) => !!p?.accountScoped || pluginConfigMissing(p) || pluginHasReview(p);
 
-const firstStep = (p) => (pluginConfigMissing(p) ? 'settings' : pluginHasReview(p) ? 'review' : 'connecting');
+const firstStep = (p) => (p?.accountScoped ? 'accounts' : pluginConfigMissing(p) ? 'settings' : pluginHasReview(p) ? 'review' : 'connecting');
 
 const countsLine = (p) => {
   const skills = arr(p?.components?.skills).length;
@@ -73,7 +73,7 @@ function ProgramStatus({ program, busy, onRetry }) {
     const text = program.phase === 'verify' ? 'Checking the download…'
       : program.phase === 'extract' ? `Unpacking ${name}…`
       : `Downloading ${name}… ${mbNum(program.received)} of ${mbNum(program.total || program.size)} MB`;
-    return html`<div class="mt-3 flex items-center gap-2 text-[13px] text-muted"><${Spinner} size=${14} /><span>${text}</span></div>`;
+    return html`<div class="mt-3 flex items-center gap-2 text-sm text-muted"><${Spinner} size=${14} /><span>${text}</span></div>`;
   }
   if (program.state === 'missing') {
     if (program.error) {
@@ -83,7 +83,7 @@ function ProgramStatus({ program, busy, onRetry }) {
         <div class="mt-2"><${Button} busy=${busy === 'program'} onClick=${onRetry}>Try again</${Button}></div>
       </div>`;
     }
-    return html`<div class="mt-3 flex flex-wrap items-center gap-2 text-[13px] text-muted">
+    return html`<div class="mt-3 flex flex-wrap items-center gap-2 text-sm text-muted">
       <span>${name} is not downloaded yet.</span>
       <${Button} busy=${busy === 'program'} onClick=${onRetry}>Download</${Button}>
     </div>`;
@@ -349,6 +349,21 @@ export function PluginSetup({ target, onClose, onChanged }) {
     }
   };
 
+  // An account save or removal changes the plugin view (hasReadyAccount,
+  // program gate), so the accounts step re-reads it through the plugin's
+  // own identity — a refresh failure toasts instead of pretending it saved.
+  const refreshAccountPlugin = async () => {
+    const id = pluginRef.current?.id;
+    if (!id) return;
+    try {
+      const one = await api.plugin(id);
+      setPlugin(one);
+      onChanged?.();
+    } catch (e) {
+      toast(errorText(e), 'error');
+    }
+  };
+
   // The connecting step: enable once per attempt, then let the runtime's own
   // report decide — connected counts, an error, or the 60s "still starting".
   useEffect(() => {
@@ -437,21 +452,33 @@ export function PluginSetup({ target, onClose, onChanged }) {
   // back to the manifest declarations for plugins without a program.
   const launchServers = arr(plugin?.program?.servers);
   const reviewServers = launchServers.length ? launchServers : programs;
+  // An account-scoped plugin's "settings" are its accounts — Back and
+  // Change settings return there, never to the empty singleton form.
+  const backStep = plugin?.accountScoped ? 'accounts' : 'settings';
 
   const footer = (() => {
+    if (step === 'accounts') {
+      if (plugin?.enabled) {
+        return html`<${Button} key="done" kind="primary" onClick=${onClose}>Done</${Button}>`;
+      }
+      // Continue waits for a ready account and the pinned program — the
+      // review's Turn on is what actually enables the plugin.
+      const ready = !!plugin?.hasReadyAccount && !programGate;
+      return html`<${Button} key="continue" kind="primary" disabled=${!ready} onClick=${() => setStep('review')}>Continue</${Button}>`;
+    }
     if (step === 'settings') {
       const label = hasCheck ? 'Check and continue' : 'Continue';
       const shown = busy === 'config' ? (hasCheck ? 'Signing in…' : 'Saving…') : label;
       return html`<${Button} key="continue" kind="primary" busy=${busy === 'config'} disabled=${!canContinue || !!busy || programGate || !!presetMatch?.blocked} onClick=${saveSettings}>${shown}</${Button}>`;
     }
     if (step === 'review') {
-      return html`${hasConfig && html`<${Button} key="back" kind="ghost" onClick=${() => setStep('settings')}>Back</${Button}>`}<${Button} key="turnon" kind="primary" disabled=${programGate} onClick=${() => setStep('connecting')}>Turn on</${Button}>`;
+      return html`${hasConfig && html`<${Button} key="back" kind="ghost" onClick=${() => setStep(backStep)}>Back</${Button}>`}<${Button} key="turnon" kind="primary" disabled=${programGate} onClick=${() => setStep('connecting')}>Turn on</${Button}>`;
     }
     if (step === 'connecting' && state === 'ok') {
       return html`<${Button} key="thread" kind="ghost" onClick=${() => { onClose(); newThreadIn(''); }}>Start a thread</${Button}><${Button} key="done" kind="primary" onClick=${onClose}>Done</${Button}>`;
     }
     if (step === 'connecting' && state === 'fail') {
-      return html`<${Button} key="off" kind="ghost" busy=${busy === 'off'} onClick=${turnOff}>Turn off</${Button}>${hasConfig && html`<${Button} key="settings" onClick=${() => setStep('settings')}>Change settings</${Button}>`}<${Button} key="retry" kind="primary" onClick=${retry}>Retry</${Button}>`;
+      return html`<${Button} key="off" kind="ghost" busy=${busy === 'off'} onClick=${turnOff}>Turn off</${Button}>${hasConfig && html`<${Button} key="settings" onClick=${() => setStep(backStep)}>Change settings</${Button}>`}<${Button} key="retry" kind="primary" onClick=${retry}>Retry</${Button}>`;
     }
     if (step === 'connecting' && state === 'late') {
       return html`<${Button} key="done" kind="primary" onClick=${onClose}>Done</${Button}>`;
@@ -461,8 +488,8 @@ export function PluginSetup({ target, onClose, onChanged }) {
 
   return html`<${Dialog} open onClose=${onClose} title=${title} footer=${footer}>
     ${step === 'install' && html`<div>
-      <h3 ref=${headingRef} tabIndex=${-1} class="text-[15px] font-semibold outline-none">${install?.label || label ? `Installing ${install?.label || label}` : 'Installing…'}</h3>
-      <div class="mt-3 flex items-center gap-2 text-[13px] text-muted">${busy === 'install' && html`<${Spinner} size=${14} />`}<span>${install?.long ? LONG_COPY : `Installing ${label || 'the plugin'}…`}</span></div>
+      <h3 ref=${headingRef} tabIndex=${-1} class="text-lg font-semibold outline-none">${install?.label || label ? `Installing ${install?.label || label}` : 'Installing…'}</h3>
+      <div class="mt-3 flex items-center gap-2 text-sm text-muted">${busy === 'install' && html`<${Spinner} size=${14} />`}<span>${install?.long ? LONG_COPY : `Installing ${label || 'the plugin'}…`}</span></div>
       <p class="mt-2 text-xs text-faint">You can close this window — the install keeps running.</p>
       ${installError && html`<div class="mt-3 rounded-lg border border-line bg-raised p-3">
         <p class="text-xs text-bad">${installError.message}</p>
@@ -473,8 +500,8 @@ export function PluginSetup({ target, onClose, onChanged }) {
       </div>`}
     </div>`}
     ${step === 'settings' && plugin && html`<div ref=${settingsRef}>
-      <h3 ref=${headingRef} tabIndex=${-1} class="text-[15px] font-semibold outline-none">Settings for ${pname}</h3>
-      <p class="text-muted text-[13px] mt-1">Fill in the required settings to finish setup.</p>
+      <h3 ref=${headingRef} tabIndex=${-1} class="text-lg font-semibold outline-none">Settings for ${pname}</h3>
+      <p class="text-muted text-sm mt-1">Fill in the required settings to finish setup.</p>
       <${ProgramStatus} program=${program} busy=${busy} onRetry=${retryProgram} />
       ${presetNote?.blocked && html`<p class="mt-3 text-xs text-warn">${presetNote.blocked}</p>`}
       ${presetNote && !presetNote.blocked && html`<p class="mt-3 text-xs text-muted">${presetNote.title} settings filled in.${presetNote.help && html` <a href=${presetNote.help} target="_blank" rel="noopener noreferrer" class="text-accent hover:underline">Get an app password</a>`}</p>`}
@@ -486,37 +513,41 @@ export function PluginSetup({ target, onClose, onChanged }) {
         ${configError.output && html`<details class="mt-2 text-xs"><summary class="cursor-pointer text-muted select-none">Details</summary><pre class="mt-1 text-faint whitespace-pre-wrap break-words">${configError.output}</pre></details>`}
       </div>`}
     </div>`}
+    ${step === 'accounts' && plugin && html`<div>
+      <${ProgramStatus} program=${program} busy=${busy} onRetry=${retryProgram} />
+      <${PluginAccounts} plugin=${plugin} headingRef=${headingRef} programGate=${programGate} onChanged=${refreshAccountPlugin} />
+    </div>`}
     ${step === 'review' && plugin && html`<div>
-      <h3 ref=${headingRef} tabIndex=${-1} class="text-[15px] font-semibold outline-none">What ${pname} will do</h3>
+      <h3 ref=${headingRef} tabIndex=${-1} class="text-lg font-semibold outline-none">What ${pname} will do</h3>
       ${reviewServers.length > 0 && html`<div class="mt-3">
-        <p class="text-muted text-[13px]">${PLUGIN_MCP_PROGRAMS}</p>
+        <p class="text-muted text-sm">${PLUGIN_MCP_PROGRAMS}</p>
         <div class="mt-2 rounded-lg bg-raised border border-line p-3 font-mono text-xs flex flex-col gap-1.5">${reviewServers.map((s) => html`<div key=${s.name} class="break-all">${s.command} ${arr(s.args).join(' ')}</div>`)}</div>
         ${program && html`<p class="mt-2 text-xs text-faint">${[program.title || program.name, program.version, program.license].filter(Boolean).join(' · ')}${program.homepage && html` · `}${program.homepage && html`<a href=${program.homepage} target="_blank" rel="noopener noreferrer" class="text-accent hover:underline">homepage</a>`}</p>`}
       </div>`}
       ${addresses.length > 0 && html`<div class=${reviewServers.length ? 'mt-4' : 'mt-3'}>
-        <p class="text-muted text-[13px]">${PLUGIN_MCP_ADDRESSES}</p>
+        <p class="text-muted text-sm">${PLUGIN_MCP_ADDRESSES}</p>
         <div class="mt-2 rounded-lg bg-raised border border-line p-3 font-mono text-xs flex flex-col gap-1.5">${addresses.map((a) => html`<div key=${a.name} class="break-all">${a.address}</div>`)}</div>
       </div>`}
-      ${plugin.review && html`<p class="mt-4 text-muted text-[13px]">${plugin.review}</p>`}
+      ${plugin.review && html`<p class="mt-4 text-muted text-sm">${plugin.review}</p>`}
       <${ProgramStatus} program=${program} busy=${busy} onRetry=${retryProgram} />
     </div>`}
     ${step === 'connecting' && html`<div>
       ${(!state || state === 'pending') && html`<div>
-        <h3 ref=${headingRef} tabIndex=${-1} class="text-[15px] font-semibold outline-none">Connecting ${pname}</h3>
-        <div class="mt-3 flex items-center gap-2 text-[13px] text-muted"><${Spinner} size=${14} /><span>Starting its tools…</span></div>
+        <h3 ref=${headingRef} tabIndex=${-1} class="text-lg font-semibold outline-none">Connecting ${pname}</h3>
+        <div class="mt-3 flex items-center gap-2 text-sm text-muted"><${Spinner} size=${14} /><span>Starting its tools…</span></div>
       </div>`}
       ${state === 'ok' && html`<div>
-        <h3 ref=${headingRef} tabIndex=${-1} class="text-[15px] font-semibold outline-none">${pname} is on</h3>
-        <p class="text-muted text-[13px] mt-1">${connect.tools ? `${connect.tools} tools are ready in every thread.` : countsLine(plugin)}</p>
+        <h3 ref=${headingRef} tabIndex=${-1} class="text-lg font-semibold outline-none">${pname} is on</h3>
+        <p class="text-muted text-sm mt-1">${connect.tools ? `${connect.tools} tools are ready in every thread.` : countsLine(plugin)}</p>
       </div>`}
       ${state === 'fail' && html`<div>
-        <h3 ref=${headingRef} tabIndex=${-1} class="text-[15px] font-semibold outline-none">Could not connect</h3>
-        <p class="text-[13px] text-muted mt-1">${failLine}</p>
+        <h3 ref=${headingRef} tabIndex=${-1} class="text-lg font-semibold outline-none">Could not connect</h3>
+        <p class="text-sm text-muted mt-1">${failLine}</p>
         ${connect.reason && html`<details class="mt-2 text-xs"><summary class="cursor-pointer text-muted select-none">Details</summary><p class="mt-1 text-faint break-words">${connect.reason}</p></details>`}
       </div>`}
       ${state === 'late' && html`<div>
-        <h3 ref=${headingRef} tabIndex=${-1} class="text-[15px] font-semibold outline-none">Still starting</h3>
-        <p class="text-muted text-[13px] mt-1">Still starting. You can close this; the status stays on the plugin.</p>
+        <h3 ref=${headingRef} tabIndex=${-1} class="text-lg font-semibold outline-none">Still starting</h3>
+        <p class="text-muted text-sm mt-1">Still starting. You can close this; the status stays on the plugin.</p>
       </div>`}
     </div>`}
     ${step === 'boot' && html`<div class="skeleton rounded-xl h-24"></div>`}
@@ -528,7 +559,7 @@ export function ConfigField({ p, row, drafts, setDrafts, onClear }) {
   const value = drafts[key] !== undefined ? drafts[key] : row.sensitive ? '' : (row.value || (row.type === 'boolean' ? row.default || '' : ''));
   const setValue = (v) => setDrafts((d) => ({ ...d, [key]: String(v) }));
   const label = row.title || row.key;
-  const required = row.required ? html`<span class="text-[11px] text-warn">Required</span>` : null;
+  const required = row.required ? html`<span class="text-2xs text-warn">Required</span>` : null;
   const clear = row.set && !row.required ? html`<button type="button" class="text-accent hover:underline" onClick=${(e) => { e.preventDefault(); onClear(p, row); }}>Clear</button>` : null;
   if (row.type === 'boolean') {
     return html`<div class="block min-w-0">
@@ -541,7 +572,7 @@ export function ConfigField({ p, row, drafts, setDrafts, onClear }) {
   }
   return html`<label class="block min-w-0">
     <span class="flex items-center gap-2 text-xs text-muted mb-1">${label}${required}${clear}</span>
-    <input class=${inputCls} type=${row.type === 'number' ? 'number' : row.sensitive ? 'password' : 'text'} value=${value} data-config-key=${row.key}
+    <${TextInput} type=${row.sensitive ? 'password' : 'text'} inputmode=${row.type === 'number' ? 'decimal' : undefined} value=${value} data-config-key=${row.key}
       placeholder=${row.sensitive ? row.set ? 'Saved — type to replace' : 'Not set' : row.default || ''} onInput=${(e) => setValue(e.target.value)} />
     ${row.description && html`<span class="block text-xs text-faint mt-1">${row.description}</span>`}
   </label>`;

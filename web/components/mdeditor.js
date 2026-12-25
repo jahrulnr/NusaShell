@@ -112,7 +112,7 @@ function Preview({ text }) {
   const conversationId = currentRoomId();
   useLayoutEffect(() => { if (ref.current) renderInto(ref.current, text || '', { conversationId }); }, [text, conversationId]);
   useEffect(() => () => ref.current && disposeTree(ref.current), []);
-  return html`<div ref=${ref} class="md text-[13px]" onClick=${(e) => { if (!openFileLink(e) && !openDiagramLink(e)) handleCopyClick(e); }} onKeyDown=${openDiagramKey}></div>`;
+  return html`<div ref=${ref} class="md text-sm" onClick=${(e) => { if (!openFileLink(e) && !openDiagramLink(e)) handleCopyClick(e); }} onKeyDown=${openDiagramKey}></div>`;
 }
 
 export function MdEditor({ value, onInput, onSubmit, onCancel, onFiles, placeholder = 'Markdown works.', label = 'Description', rows = 8, autofocus = false, disabled = false, footer }) {
@@ -168,7 +168,7 @@ export function MdEditor({ value, onInput, onSubmit, onCancel, onFiles, placehol
   };
 
   const tab = (id, text) => html`<button type="button" role="tab" aria-selected=${mode === id}
-    class=${cx('h-6 px-2 rounded-md text-[12px]', mode === id ? 'bg-panel text-fg shadow-sm' : 'text-muted hover:text-fg')}
+    class=${cx('h-6 px-2 rounded-md text-xs', mode === id ? 'bg-panel text-fg shadow-sm' : 'text-muted hover:text-fg')}
     onClick=${() => setMode(id)}>${text}</button>`;
 
   return html`<div class=${cx('rounded-lg border border-line bg-raised focus-within:border-accent flex flex-col', disabled && 'opacity-70')}
@@ -195,11 +195,11 @@ export function MdEditor({ value, onInput, onSubmit, onCancel, onFiles, placehol
     </div>
     ${mode === 'write'
       ? html`<textarea ref=${area} rows=${rows} value=${value} disabled=${disabled} aria-label=${label} placeholder=${placeholder}
-          class="w-full min-h-28 bg-transparent px-2.5 py-2 text-[13px] leading-5 outline-none resize-y font-[inherit]"
+          class="w-full min-h-28 bg-transparent px-2.5 py-2 text-sm leading-5 outline-none resize-y font-[inherit]"
           onInput=${(e) => onInput(e.target.value)} onKeyDown=${onKeyDown}
           onPaste=${(e) => { if (onFiles && e.clipboardData?.files?.length) { e.preventDefault(); onFiles(e.clipboardData.files); } }} />`
       : html`<div class="min-h-28 px-2.5 py-2">
-          ${(value || '').trim() ? html`<${Preview} text=${value} />` : html`<p class="text-[13px] text-faint">Nothing to preview.</p>`}
+          ${(value || '').trim() ? html`<${Preview} text=${value} />` : html`<p class="text-sm text-faint">Nothing to preview.</p>`}
         </div>`}
     ${footer && html`<div class="border-t border-line/70 px-2 py-1.5">${footer}</div>`}
   </div>`;

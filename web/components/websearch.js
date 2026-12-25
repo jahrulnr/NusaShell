@@ -7,10 +7,9 @@ import { html, useEffect, useState } from '/vendor/preact/htm-preact.mjs';
 import { toast } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { Icon } from './icons.js';
-import { cx, Button, Checkbox, ErrorBlock, Select, Spinner, Toggle } from './ui.js';
+import { cx, Button, Checkbox, Disclosure, ErrorBlock, PageHeader, Section, Select, Spinner, TextInput, Toggle } from './ui.js';
 import { DefaultOptions } from './agent-options.js';
 
-const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full disabled:opacity-60';
 const card = 'rounded-xl border border-line bg-panel';
 
 const BACKENDS = [
@@ -27,19 +26,6 @@ const KEY_STATE = {
 };
 
 const kib = (n) => (n >= 1 << 20 ? `${+(n / (1 << 20)).toFixed(1)} MiB` : n >= 1024 ? `${Math.round(n / 1024)} KiB` : `${n} bytes`);
-
-function Section({ title, desc, children, aside }) {
-  return html`<section class="mb-7">
-    <div class="flex items-end justify-between gap-3 mb-2.5">
-      <div class="min-w-0">
-        <h3 class="text-[14px] font-semibold">${title}</h3>
-        ${desc && html`<p class="text-xs text-muted mt-0.5">${desc}</p>`}
-      </div>
-      ${aside}
-    </div>
-    ${children}
-  </section>`;
-}
 
 export function WebSearch() {
   const [st, setSt] = useState({ status: 'loading' });
@@ -73,16 +59,16 @@ export function WebSearch() {
     <div class=${cx(card, 'px-4 py-3.5 flex items-center gap-4 mb-7')}>
       <div class="size-9 rounded-lg bg-raised flex items-center justify-center shrink-0 text-muted"><${Icon} name="globe" /></div>
       <div class="flex-1 min-w-0">
-        <div class="text-[13px] font-medium">Let threads use the web</div>
+        <div class="text-sm font-medium">Let threads use the web</div>
         <div class="text-xs text-muted mt-0.5">${d.enabled
-          ? html`Models are offered <code class="text-[12px]">web_search</code>, <code class="text-[12px]">web_fetch</code>, and <code class="text-[12px]">web_search_media</code>.`
+          ? html`Models are offered <code class="text-xs">web_search</code>, <code class="text-xs">web_fetch</code>, and <code class="text-xs">web_search_media</code>.`
           : 'Off: models are not offered the web tools. Agents keep their own.'}</div>
       </div>
       ${busy === 'enabled' ? html`<${Spinner} size=${14} />` : html`<${Toggle} label="Let threads use the web" checked=${d.enabled}
         onChange=${(on) => change('enabled', { enabled: on ? 'on' : 'off' }, on ? 'Web tools are on from the next step.' : 'Web tools are off from the next step.')} />`}
     </div>
 
-    <div class=${cx('transition-opacity', !d.enabled && 'opacity-60')}>
+    <div class=${cx('transition-opacity flex flex-col gap-8', !d.enabled && 'opacity-60')}>
       <${Backend} d=${d} busy=${busy} change=${change} />
       <${Sources} d=${d} busy=${busy} change=${change} setSt=${setSt} />
       <${Limits} d=${d} busy=${busy} change=${change} />
@@ -92,10 +78,7 @@ export function WebSearch() {
 }
 
 function Header() {
-  return html`<div class="mb-4">
-    <h2 class="text-[17px] font-semibold">Web search</h2>
-    <p class="text-muted text-[13px] mt-0.5">How models search and read the web. Changes apply to the next tool call — no restart.</p>
-  </div>`;
+  return html`<${PageHeader} title="Web search" desc="How models search and read the web. Changes apply to the next tool call — no restart." />`;
 }
 
 function Backend({ d, busy, change }) {
@@ -129,7 +112,7 @@ function Backend({ d, busy, change }) {
   };
 
   return html`<${Section} title="Where searches run" desc=${current.hint}>
-    <div class="flex flex-wrap gap-1 p-0.5 rounded-lg bg-raised border border-line w-fit text-[13px] mb-3" role="radiogroup" aria-label="Where searches run">
+    <div class="flex flex-wrap gap-1 p-0.5 rounded-lg bg-raised border border-line w-fit text-sm mb-3" role="radiogroup" aria-label="Where searches run">
       ${BACKENDS.map((b) => html`<button key=${b.value} type="button" role="radio" aria-checked=${d.backend === b.value} disabled=${!!busy}
         class=${cx('px-3 h-7 rounded-md', d.backend === b.value ? 'bg-panel text-fg shadow-sm' : 'text-muted hover:text-fg')}
         onClick=${() => pickBackend(b.value)}>${b.text}</button>`)}
@@ -144,7 +127,7 @@ function Backend({ d, busy, change }) {
       </label>
       <label class="block">
         <span class="block text-xs text-muted mb-1">Model${chosen?.needsModel ? '' : ' (optional)'}</span>
-        <input class=${inputCls} list="websearch-models" value=${model} placeholder=${chosen?.needsModel ? 'Searches run through this model' : 'Not needed for this provider'}
+        <${TextInput} list="websearch-models" value=${model} placeholder=${chosen?.needsModel ? 'Searches run through this model' : 'Not needed for this provider'}
           onInput=${(e) => setModel(e.target.value)}
           onBlur=${() => model.trim() !== (d.model || '') && change('backend', { model: model.trim() })}
           onKeyDown=${(e) => e.key === 'Enter' && e.currentTarget.blur()} />
@@ -201,7 +184,7 @@ function Sources({ d, busy, change, setSt }) {
   const active = d.sources.filter((x) => x.active).length;
 
   return html`<${Section} title="Sources" desc="The built-in metasearch combines results from active sources. Some sources run only when requested."
-    aside=${html`<span class="text-xs text-faint shrink-0">${active} of ${d.sources.length} active</span>`}>
+    action=${html`<span class="text-xs text-faint shrink-0">${active} of ${d.sources.length} active</span>`}>
     <ul class=${cx(card, 'divide-y divide-line')}>
       ${d.sources.map((x) => {
         const ks = KEY_STATE[x.keyState];
@@ -212,11 +195,11 @@ function Sources({ d, busy, change, setSt }) {
             <span class=${cx('mt-1.5 size-2 rounded-full shrink-0', x.active ? 'bg-ok' : 'bg-line')} title=${x.active ? 'Active' : 'Not active'}></span>
             <div class="flex-1 min-w-0">
               <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
-                <span class="text-[13px] font-medium">${x.label}</span>
-                ${x.fixed && html`<span class="text-[11px] text-faint">Always on · no key</span>`}
-                ${x.media && html`<span class="text-[11px] px-1.5 rounded bg-raised text-muted">Media search</span>`}
-                ${x.needsKey && !hasKey && html`<span class="text-[11px] px-1.5 rounded bg-raised text-muted">Needs a key</span>`}
-                ${ks && html`<span class=${cx('text-[11px] px-1.5 rounded', ks.cls)}>${ks.text}</span>`}
+                <span class="text-sm font-medium">${x.label}</span>
+                ${x.fixed && html`<span class="text-2xs text-faint">Always on · no key</span>`}
+                ${x.media && html`<span class="text-2xs px-1.5 rounded bg-raised text-muted">Media search</span>`}
+                ${x.needsKey && !hasKey && html`<span class="text-2xs px-1.5 rounded bg-raised text-muted">Needs a key</span>`}
+                ${ks && html`<span class=${cx('text-2xs px-1.5 rounded', ks.cls)}>${ks.text}</span>`}
               </div>
               ${x.note && html`<p class="text-xs text-muted mt-0.5">${x.note}</p>`}
               ${x.id === 'github' && html`<${Checkbox} class="text-xs text-muted mt-1.5" checked=${d.searchIssues}
@@ -235,7 +218,7 @@ function Sources({ d, busy, change, setSt }) {
           </div>
           ${keying === x.id && html`<form class="mt-3 ml-5" onSubmit=${(e) => { e.preventDefault(); saveKey(x.id); }}>
             <div class="flex flex-col sm:flex-row gap-2">
-              <input class=${inputCls} type="password" autocomplete="off" spellcheck="false" autofocus
+              <${TextInput} type="password" autocomplete="off" spellcheck="false" autofocus
                 aria-label=${x.label + ' key'} placeholder=${'Paste the key, or env:' + x.keyEnv}
                 value=${value} onInput=${(e) => setValue(e.target.value)} />
               <div class="flex gap-2 shrink-0">
@@ -243,7 +226,7 @@ function Sources({ d, busy, change, setSt }) {
                 <${Button} kind="ghost" onClick=${() => { setKeying(''); setValue(''); }}>Cancel</${Button}>
               </div>
             </div>
-            <p class="text-[11px] text-faint mt-1.5">A pasted key is kept in the vault and never shown again; <code>env:NAME</code> reads a variable of the server.
+            <p class="text-2xs text-faint mt-1.5">A pasted key is kept in the vault and never shown again; <code>env:NAME</code> reads a variable of the server.
               ${!hasKey && ` Without either, ${x.keyEnv} is read if it is set.`}</p>
           </form>`}
         </li>`;
@@ -272,7 +255,6 @@ function Limits({ d, busy, change }) {
   };
   const initial = () => Object.fromEntries(fields.map((f) => [f.key, valueOf(f)]));
   const [form, setForm] = useState(initial);
-  const [advanced, setAdvanced] = useState(() => ADVANCED.some((f) => valueOf(f) !== ''));
   useEffect(() => setForm(initial()), [d]);
   const dirty = fields.filter((f) => form[f.key].trim() !== valueOf(f));
   const custom = fields.some((f) => valueOf(f) !== '');
@@ -297,21 +279,20 @@ function Limits({ d, busy, change }) {
   const field = (f) => html`<label key=${f.key} class=${cx('block', f.wide && 'sm:col-span-2')}>
     <span class="block text-xs text-muted mb-1">${f.label}</span>
     <div class="relative">
-      <input class=${cx(inputCls, f.unit && 'pr-12')} inputmode=${f.text ? undefined : 'numeric'} value=${form[f.key]}
+      <${TextInput} class=${cx(f.unit && 'pr-12')} inputmode=${f.text ? undefined : 'numeric'} value=${form[f.key]}
         placeholder=${`${f.def(d.defaults)}${f.unit && f.unit !== 'bytes' ? ' ' + f.unit : ''} (default)`}
         onInput=${(e) => setForm((x) => ({ ...x, [f.key]: e.target.value }))} />
-      ${f.unit && html`<span class="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-faint pointer-events-none">${f.unit}</span>`}
+      ${f.unit && html`<span class="absolute right-2.5 top-1/2 -translate-y-1/2 text-2xs text-faint pointer-events-none">${f.unit}</span>`}
     </div>
-    <span class="block text-[11px] text-faint mt-1">${f.hint || (f.unit === 'bytes' ? 'Default ' + kib(f.def(d.defaults)) : ' ')}</span>
+    <span class="block text-2xs text-faint mt-1">${f.hint || (f.unit === 'bytes' ? 'Default ' + kib(f.def(d.defaults)) : ' ')}</span>
   </label>`;
 
   return html`<${Section} title="Limits" desc="Leave a field empty to use the default shown in it.">
     <div class=${cx(card, 'p-4')}>
       <div class="grid gap-x-3 gap-y-2 sm:grid-cols-3">${LIMITS.map(field)}</div>
-      <button type="button" class="mt-1 text-xs text-muted hover:text-fg flex items-center gap-1" aria-expanded=${advanced} onClick=${() => setAdvanced(!advanced)}>
-        <${Icon} name="chevronRight" size=${12} class=${cx('transition-transform', advanced && 'rotate-90')} /> Advanced
-      </button>
-      ${advanced && html`<div class="grid gap-x-3 gap-y-2 sm:grid-cols-3 mt-2">${ADVANCED.map(field)}</div>`}
+      <${Disclosure} label="Advanced" defaultOpen=${ADVANCED.some((f) => valueOf(f) !== '')} class="mt-1">
+        <div class="grid gap-x-3 gap-y-2 sm:grid-cols-3 mt-2">${ADVANCED.map(field)}</div>
+      </${Disclosure}>
       <div class="flex items-center justify-end gap-2 mt-3 pt-3 border-t border-line">
         ${custom && html`<${Button} kind="ghost" class="mr-auto text-muted" disabled=${!!busy} onClick=${reset}>Use all defaults</${Button}>`}
         ${dirty.length > 0 && html`<${Button} kind="ghost" onClick=${() => setForm(initial())}>Discard</${Button}>`}
@@ -343,14 +324,14 @@ function TryIt({ enabled }) {
   return html`<${Section} title="Try it" desc="Runs the real tool with the settings above — what a thread would get.">
     <div class=${cx(card, 'p-4')}>
       <form class="flex flex-col sm:flex-row gap-2" onSubmit=${go}>
-        <div class="flex gap-1 p-0.5 rounded-lg bg-raised border border-line w-fit text-[13px] shrink-0" role="radiogroup" aria-label="Tool">
+        <div class="flex gap-1 p-0.5 rounded-lg bg-raised border border-line w-fit text-sm shrink-0" role="radiogroup" aria-label="Tool">
           ${[['search', 'Search'], ['fetch', 'Fetch'], ['media', 'Media']].map(([v, t]) => html`<button key=${v} type="button" role="radio" aria-checked=${tool === v}
             class=${cx('px-3 h-7 rounded-md', tool === v ? 'bg-panel text-fg shadow-sm' : 'text-muted hover:text-fg')}
             onClick=${() => { setTool(v); setRun({ status: 'idle' }); }}>${t}</button>`)}
         </div>
         ${tool === 'fetch'
-          ? html`<input class=${inputCls} type="url" aria-label="URL to fetch" placeholder="https://example.com/page" value=${url} onInput=${(e) => setURL(e.target.value)} />`
-          : html`<input class=${inputCls} type="search" aria-label=${tool === 'media' ? 'Media search query' : 'Search query'} placeholder=${tool === 'media' ? 'What media to search for' : 'What to search for'} value=${query} onInput=${(e) => setQuery(e.target.value)} />`}
+          ? html`<${TextInput} type="url" aria-label="URL to fetch" placeholder="https://example.com/page" value=${url} onInput=${(e) => setURL(e.target.value)} />`
+          : html`<${TextInput} type="search" aria-label=${tool === 'media' ? 'Media search query' : 'Search query'} placeholder=${tool === 'media' ? 'What media to search for' : 'What to search for'} value=${query} onInput=${(e) => setQuery(e.target.value)} />`}
         <${Button} kind="primary" type="submit" class="shrink-0" busy=${run.status === 'running'} disabled=${!ready || !enabled}>
           ${tool === 'media' ? 'Search media' : tool === 'search' ? 'Search' : 'Fetch'}</${Button}>
       </form>
@@ -384,18 +365,18 @@ function TestResult({ tool, res }) {
     ${warnings.length > 0 && html`<div class="mb-2 flex flex-col gap-1">${warnings.map((w, i) => html`<p key=${i} class="text-xs text-warn flex gap-1.5"><${Icon} name="alert" size=${14} class="shrink-0 mt-px" />${w}</p>`)}</div>`}
     ${errors.length > 0 && html`<ul class="mb-2 flex flex-col gap-1">${errors.map((e, i) => html`<li key=${i} class="text-xs rounded-lg bg-warn/10 text-warn px-2.5 py-1.5 break-words">
       <span class="font-medium">${pick(e, 'source', 'Source')}</span>: ${pick(e, 'error', 'Error')}</li>`)}</ul>`}
-    ${raw ? html`<pre class="text-[11px] leading-4 bg-raised rounded-lg p-3 max-h-80 overflow-auto whitespace-pre-wrap break-words">${res.text || JSON.stringify(out, null, 2)}</pre>`
+    ${raw ? html`<pre class="text-2xs leading-4 bg-raised rounded-lg p-3 max-h-80 overflow-auto whitespace-pre-wrap break-words">${res.text || JSON.stringify(out, null, 2)}</pre>`
       : tool === 'search' ? (results.length
         ? html`<ol class="flex flex-col gap-2.5">${results.map((r, i) => {
             const link = pick(r, 'url', 'URL', 'link');
             const srcs = pick(r, 'sources', 'Sources') || [];
             return html`<li key=${i} class="min-w-0">
-              <a href=${link} target="_blank" rel="noopener noreferrer" class="text-[13px] text-accent hover:underline break-words">${pick(r, 'title', 'Title') || link}</a>
-              <div class="text-[11px] text-faint truncate">${link}${srcs.length ? ' · ' + srcs.join(', ') : ''}</div>
+              <a href=${link} target="_blank" rel="noopener noreferrer" class="text-sm text-accent hover:underline break-words">${pick(r, 'title', 'Title') || link}</a>
+              <div class="text-2xs text-faint truncate">${link}${srcs.length ? ' · ' + srcs.join(', ') : ''}</div>
               ${pick(r, 'snippet', 'Snippet') && html`<p class="text-xs text-muted mt-0.5 line-clamp-2">${pick(r, 'snippet', 'Snippet')}</p>`}
             </li>`;
           })}</ol>`
-        : html`<p class="text-[13px] text-muted">No results. ${errors.length ? 'Every source above failed.' : 'Try other words.'}</p>`)
+        : html`<p class="text-sm text-muted">No results. ${errors.length ? 'Every source above failed.' : 'Try other words.'}</p>`)
       : tool === 'media' ? (results.length
         ? html`<ol class="flex flex-col gap-2.5">${results.map((r, i) => {
             const link = pick(r, 'pageUrl', 'PageURL', 'PageUrl', 'url', 'URL', 'link');
@@ -407,17 +388,17 @@ function TestResult({ tool, res }) {
             const attribution = pick(r, 'attribution', 'Attribution');
             return html`<li key=${i} class="min-w-0">
               ${href
-                ? html`<a href=${href} target="_blank" rel="noopener noreferrer" class="text-[13px] text-accent hover:underline break-words">${pick(r, 'title', 'Title') || link}</a>`
-                : html`<span class="text-[13px]">${pick(r, 'title', 'Title') || link || 'Untitled'}</span>`}
-              ${meta && html`<div class="text-[11px] text-faint truncate">${meta}</div>`}
-              ${attribution && html`<div class="text-[11px] text-faint">${attribution}</div>`}
+                ? html`<a href=${href} target="_blank" rel="noopener noreferrer" class="text-sm text-accent hover:underline break-words">${pick(r, 'title', 'Title') || link}</a>`
+                : html`<span class="text-sm">${pick(r, 'title', 'Title') || link || 'Untitled'}</span>`}
+              ${meta && html`<div class="text-2xs text-faint truncate">${meta}</div>`}
+              ${attribution && html`<div class="text-2xs text-faint">${attribution}</div>`}
             </li>`;
           })}</ol>`
-        : html`<p class="text-[13px] text-muted">No results. ${errors.length ? 'Every source above failed.' : 'Try other words.'}</p>`)
+        : html`<p class="text-sm text-muted">No results. ${errors.length ? 'Every source above failed.' : 'Try other words.'}</p>`)
       : html`<div>
-          ${pick(out, 'title') && html`<div class="text-[13px] font-medium mb-1">${out.title}</div>`}
-          <pre class="text-[12px] leading-5 bg-raised rounded-lg p-3 max-h-64 overflow-auto whitespace-pre-wrap break-words font-sans">${(pick(out, 'text') || '').slice(0, 4000) || 'The page had no text.'}</pre>
-          ${out.truncated && html`<p class="text-[11px] text-faint mt-1">Cut at the page-text limit.</p>`}
+          ${pick(out, 'title') && html`<div class="text-sm font-medium mb-1">${out.title}</div>`}
+          <pre class="text-xs leading-5 bg-raised rounded-lg p-3 max-h-64 overflow-auto whitespace-pre-wrap break-words font-sans">${(pick(out, 'text') || '').slice(0, 4000) || 'The page had no text.'}</pre>
+          ${out.truncated && html`<p class="text-2xs text-faint mt-1">Cut at the page-text limit.</p>`}
         </div>`}
   </div>`;
 }

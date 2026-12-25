@@ -20,8 +20,8 @@ function RelayHead({ relay }) {
   const inner = html`
     <span class="flex items-center justify-center size-8 rounded-xl bg-accent/15 text-accent"><${Icon} name="bot" size=${16} /></span>
     <span class="min-w-0 flex-1 leading-tight">
-      <span class="block text-[10.5px] font-semibold uppercase tracking-[0.08em] text-accent">Relayed</span>
-      <span class="flex items-baseline gap-1.5 min-w-0 text-[13px] mt-0.5">
+      <span class="block text-2xs font-semibold uppercase tracking-[0.08em] text-accent">Relayed</span>
+      <span class="flex items-baseline gap-1.5 min-w-0 text-sm mt-0.5">
         <span class="font-medium text-fg">${name}</span>
         ${relay.label && relay.title && html`<span class="text-muted truncate">${relay.title}</span>`}
       </span>
@@ -33,7 +33,7 @@ function SteerBubble({ seg }) {
   const layout = userLayout(seg);
   const relay = layout.relayed ? seg.relay : null;
   return html`<div class="group flex flex-col items-end gap-1">
-    <span class="text-[11px] text-faint">steered</span>
+    <span class="text-2xs text-faint">steered</span>
     ${seg.text && relay && html`<div class="max-w-[85%] rounded-2xl bg-raised border border-accent/25 overflow-hidden">
       <${RelayHead} relay=${relay} />
       <div class="px-3.5 py-2.5">${seg.text}</div>

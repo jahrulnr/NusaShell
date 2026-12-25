@@ -207,3 +207,24 @@ test('W10 an unrelated re-render does not rescan the items', async () => {
   assert.ok(calls <= mounted, `keyOf ran ${calls} times for ${mounted} mounted rows`);
   render(null, host);
 });
+
+test('W9 activating a mounted row calls scrollIntoView with block nearest', async () => {
+  const items = fixtureRows(50, (i) => ({ id: `r${i}` }));
+  const proto = Object.getPrototypeOf(doc.createElement('div'));
+  const seen = [];
+  const prev = proto.scrollIntoView;
+  proto.scrollIntoView = function scrollIntoView(opts) { seen.push([this.dataset?.key, opts]); };
+  try {
+    const host = mount({}, items);
+    await settle();
+    const row = host.querySelector('[data-windowed-row]');
+    assert.ok(row, 'no row mounted');
+    row.dispatchEvent(new Ev('click', { bubbles: true }));
+    await settle();
+    assert.ok(seen.length >= 1, 'scrollIntoView was not called for the activated row');
+    assert.deepEqual(seen[0][1], { block: 'nearest' });
+    render(null, host);
+  } finally {
+    proto.scrollIntoView = prev;
+  }
+});

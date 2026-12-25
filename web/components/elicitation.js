@@ -7,10 +7,9 @@ import { answerElicitation } from '../lib/chat.js';
 import { dismissAsk, openAsks } from '../lib/turn.js';
 import { emit } from '../lib/store.js';
 import { Icon } from './icons.js';
-import { cx, Button, Select, Toggle } from './ui.js';
+import { cx, Button, Select, Toggle, TextInput, TextArea } from './ui.js';
 import { NumberField } from './fields.js';
 
-const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
 
 // choices lists a field's allowed values with their labels.
 function choices(spec) {
@@ -38,7 +37,7 @@ export function drawnFields(schema) {
   return entries.every(([, s]) => known(s)) ? entries : null;
 }
 
-function Field({ rid, name, spec, required, value, onChange }) {
+function ElicitationField({ rid, name, spec, required, value, onChange }) {
   const label = spec.title || name;
   const opts = choices(spec);
   const id = `eli-${rid}-${name}`;
@@ -67,8 +66,8 @@ function Field({ rid, name, spec, required, value, onChange }) {
       min=${spec.minimum ?? -Infinity} max=${spec.maximum ?? Infinity} onChange=${(v) => onChange(v)} />`;
   } else {
     const secret = /password|secret|token/i.test(spec.format || name);
-    control = html`<input id=${id} type=${secret ? 'password' : spec.format === 'email' ? 'email' : spec.format === 'uri' ? 'url' : 'text'}
-      class=${inputCls} value=${value ?? ''} maxlength=${spec.maxLength} autocomplete="off"
+    control = html`<${TextInput} id=${id} type=${secret ? 'password' : spec.format === 'email' ? 'email' : spec.format === 'uri' ? 'url' : 'text'}
+      value=${value ?? ''} maxlength=${spec.maxLength} autocomplete="off"
       onInput=${(e) => onChange(e.target.value === '' ? undefined : e.target.value)} />`;
   }
   return html`<div class="flex flex-col gap-1">
@@ -105,7 +104,7 @@ function OptionRow({ option, kind, on, onPick }) {
       ${on && html`<span class=${cx('bg-accent', round ? 'size-1.5 rounded-full' : 'size-2.5 rounded-[2px]')}></span>`}
     </span>
     <span class="min-w-0">
-      <span class="block text-[13px] font-medium break-words">${option.label}</span>
+      <span class="block text-sm font-medium break-words">${option.label}</span>
       ${option.description && html`<span class="block text-xs text-faint break-words mt-0.5">${option.description}</span>`}
     </span>
   </button>`;
@@ -255,7 +254,7 @@ export function ElicitationCard({ room, seg, more = false, showDecline = true })
   const deadline = pending && r.expiresAt ? deadlineText(r.expiresAt) : '';
 
   return html`<form noValidate onSubmit=${submit} role=${pending ? 'alert' : null}
-    class=${cx('rounded-xl border px-4 py-3 text-[13px]', pending ? 'border-accent/40 bg-accent/5' : 'border-line bg-panel')}>
+    class=${cx('rounded-xl border px-4 py-3 text-sm', pending ? 'border-accent/40 bg-accent/5' : 'border-line bg-panel')}>
     <div class="flex items-start gap-2.5">
       <${Icon} name=${isURL ? 'link' : 'message'} class=${pending ? 'text-accent mt-0.5' : 'text-faint mt-0.5'} />
       <div class="flex-1 min-w-0">
@@ -278,19 +277,19 @@ export function ElicitationCard({ room, seg, more = false, showDecline = true })
     </div>`}
     ${pending && q && html`<div class="mt-3 flex flex-col gap-2">
       ${q.type === 'free_text'
-        ? html`<textarea aria-label=${r.message || 'Your answer'}
-            class="w-full min-h-20 resize-y rounded-lg bg-raised border border-line px-2.5 py-2 text-[13px] outline-none focus:border-accent"
-            placeholder="Type your answer" value=${custom} onInput=${(e) => setCustom(e.target.value)}></textarea>`
+        ? html`<${TextArea} aria-label=${r.message || 'Your answer'}
+            class="min-h-20"
+            placeholder="Type your answer" value=${custom} onInput=${(e) => setCustom(e.target.value)}></${TextArea}>`
         : html`${q.options.map((o) => html`<${OptionRow} key=${o.id} option=${o}
             kind=${q.type === 'single_select' ? 'radio' : 'checkbox'} on=${sel.includes(o.id)} onPick=${() => pick(o.id)} />`)}
           ${q.allowCustom && html`<div class="flex flex-col gap-1">
             <label for=${`eli-${r.id}-custom`} class="text-xs text-muted">${q.type === 'single_select' ? 'Or write your own answer' : 'Add a custom answer'}</label>
-            <input id=${`eli-${r.id}-custom`} class=${inputCls} value=${custom} placeholder="Type an answer"
+            <${TextInput} id=${`eli-${r.id}-custom`} value=${custom} placeholder="Type an answer"
               onInput=${(e) => typeCustom(e.target.value)} />
           </div>`}`}
     </div>`}
     ${pending && !isURL && !isQuestion && drawn && html`<div class="mt-3 flex flex-col gap-2.5">
-      ${Object.entries(props).map(([k, s]) => html`<${Field} key=${k} rid=${r.id} name=${k} spec=${s} required=${required.includes(k)}
+      ${Object.entries(props).map(([k, s]) => html`<${ElicitationField} key=${k} rid=${r.id} name=${k} spec=${s} required=${required.includes(k)}
         value=${values[k]} onChange=${(v) => setValues({ ...values, [k]: v })} />`)}
     </div>`}
     ${pending && seg.error && html`<div class="mt-2 text-xs text-bad">${seg.error}</div>`}
@@ -315,7 +314,7 @@ export function QuestionDock({ room }) {
   const r = seg.request || {};
   const step = (d) => setAt(Math.min(asks.length - 1, Math.max(0, i + d)));
   const pending = seg.status === 'pending';
-  return html`<div data-question-dock class="mx-3 mb-2 flex flex-col gap-1.5 text-[13px]">
+  return html`<div data-question-dock class="mx-3 mb-2 flex flex-col gap-1.5 text-sm">
     <div class="flex items-center justify-end gap-1 text-xs text-muted">
       ${asks.length > 1 && html`<button type="button" aria-label="Previous question" disabled=${i === 0} onClick=${() => step(-1)}
         class="size-6 inline-flex items-center justify-center rounded hover:bg-hover disabled:opacity-40"><${Icon} name="chevronUp" size=${13} /></button>

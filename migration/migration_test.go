@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"path/filepath"
 	"strings"
@@ -2097,7 +2098,127 @@ func TestMigration0074AutomationSandboxed(t *testing.T) {
 	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 74 {
-		t.Fatalf("user_version = %d, want 74", version)
+	if version != 75 {
+		t.Fatalf("user_version = %d, want 75", version)
+	}
+}
+
+// Migration 0075 applies on a database at 0074 — the schema 0.2.1
+// shipped: plugin_accounts lands, and a released Email 1.0.0 builtin
+// install moves its stored config into a "main" account row that points
+// at the existing vault entry. The vault value itself never enters SQL.
+func TestMigration0075PluginAccounts(t *testing.T) {
+	ctx := context.Background()
+	seed := func(db *sql.DB, emailConfig, emailVersion string) {
+		t.Helper()
+		for _, stmt := range []string{
+			`INSERT INTO plugins(id,version,source,install_path,enabled,installed_at,updated_at,config)
+				VALUES('email@nusashell-recommended','` + emailVersion + `','{"kind":"builtin","path":"email"}','cache/nusashell-recommended/email/` + emailVersion + `',1,1,1,'` + emailConfig + `')`,
+			// Another builtin plugin must not be touched — the move names Email only.
+			`INSERT INTO plugins(id,version,source,install_path,enabled,installed_at,updated_at,config)
+				VALUES('home-assistant@nusashell-recommended','1.0.0','{"kind":"builtin","path":"home-assistant"}','cache/nusashell-recommended/home-assistant/1.0.0',1,1,1,'{"url":"http://ha.test"}')`,
+			// A non-builtin source never takes the builtin account move.
+			`INSERT INTO plugins(id,version,source,install_path,enabled,installed_at,updated_at,config)
+				VALUES('demo@direct','1.0.0','{"kind":"path","path":"/tmp/demo"}','cache/direct/demo/1.0.0',0,1,1,'{"k":"v"}')`,
+		} {
+			if _, err := db.ExecContext(ctx, stmt); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	open := func(t *testing.T, emailConfig, emailVersion string) *sql.DB {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "app.db")
+		db, err := store.Open(ctx, path, fsUpTo(t, 74))
+		if err != nil {
+			t.Fatal(err)
+		}
+		seed(db, emailConfig, emailVersion)
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		db, err = store.Open(ctx, path, migration.Files)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		return db
+	}
+	accountRow := func(t *testing.T, db *sql.DB, pluginID string) (config, ref string, found bool) {
+		t.Helper()
+		err := db.QueryRowContext(ctx, `SELECT config, password_ref FROM plugin_accounts WHERE plugin_id = ? AND id = 'main'`, pluginID).Scan(&config, &ref)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", "", false
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return config, ref, true
+	}
+	pluginConfig := func(t *testing.T, db *sql.DB, id string) string {
+		t.Helper()
+		var config string
+		if err := db.QueryRowContext(ctx, `SELECT config FROM plugins WHERE id = ?`, id).Scan(&config); err != nil {
+			t.Fatal(err)
+		}
+		return config
+	}
+
+	// A complete released config moves verbatim into the main account.
+	db := open(t, `{"address":"me@gmail.com","imap_server":"imap.gmail.com","allow_write":"true"}`, "1.0.0")
+	config, ref, found := accountRow(t, db, "email@nusashell-recommended")
+	if !found {
+		t.Fatal("the released Email install gained no main account")
+	}
+	if ref != "plugin/email@nusashell-recommended/password" {
+		t.Fatalf("password_ref = %q", ref)
+	}
+	var moved map[string]string
+	if err := json.Unmarshal([]byte(config), &moved); err != nil {
+		t.Fatal(err)
+	}
+	if moved["address"] != "me@gmail.com" || moved["imap_server"] != "imap.gmail.com" || moved["allow_write"] != "true" {
+		t.Fatalf("moved config = %s", config)
+	}
+	if got := pluginConfig(t, db, "email@nusashell-recommended"); got != "{}" {
+		t.Fatalf("plugin config after move = %s", got)
+	}
+	var enabled int
+	if err := db.QueryRowContext(ctx, `SELECT enabled FROM plugins WHERE id = 'email@nusashell-recommended'`).Scan(&enabled); err != nil {
+		t.Fatal(err)
+	}
+	if enabled != 1 {
+		t.Fatal("the move dropped the enabled flag")
+	}
+	// The vault reference may dangle — resolution is a read-time verdict,
+	// so the row lands regardless; other plugins gain nothing.
+	if _, _, found := accountRow(t, db, "home-assistant@nusashell-recommended"); found {
+		t.Fatal("a different builtin plugin gained an account")
+	}
+	if _, _, found := accountRow(t, db, "demo@direct"); found {
+		t.Fatal("a non-builtin plugin gained an account")
+	}
+	if got := pluginConfig(t, db, "home-assistant@nusashell-recommended"); got != `{"url":"http://ha.test"}` {
+		t.Fatalf("other builtin config changed: %s", got)
+	}
+
+	// A partial released config — Configure accepted password-only saves —
+	// moves the same way; the account reads needs_setup until completed.
+	db = open(t, `{}`, "1.0.0")
+	config, ref, found = accountRow(t, db, "email@nusashell-recommended")
+	if !found || config != "{}" || ref != "plugin/email@nusashell-recommended/password" {
+		t.Fatalf("partial move = found:%v config:%q ref:%q", found, config, ref)
+	}
+	if got := pluginConfig(t, db, "email@nusashell-recommended"); got != "{}" {
+		t.Fatalf("partial plugin config after move = %s", got)
+	}
+
+	// A different cached version is not the released 1.0.0 — untouched.
+	db = open(t, `{"address":"me@gmail.com"}`, "1.1.0")
+	if _, _, found := accountRow(t, db, "email@nusashell-recommended"); found {
+		t.Fatal("a non-1.0.0 cache gained an account")
+	}
+	if got := pluginConfig(t, db, "email@nusashell-recommended"); got != `{"address":"me@gmail.com"}` {
+		t.Fatalf("non-1.0.0 config changed: %s", got)
 	}
 }

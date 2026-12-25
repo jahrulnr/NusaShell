@@ -1,4 +1,4 @@
-import { test, afterEach } from 'node:test';
+import { test, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import './env.mjs';
 import { state, toast, dismissToast } from '../lib/store.js';
@@ -9,7 +9,10 @@ import { state, toast, dismissToast } from '../lib/store.js';
 // The nav drawer and a toast both sit at the top left, so while the drawer is open
 // nothing is on screen: the toast that was shown is held, and comes back on close.
 const shown = () => state.toasts.map((t) => t.message);
-const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+// The time limits run on a clock the test moves by hand: how long a busy machine
+// takes to get to the next line says nothing about the toasts.
+mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+const wait = (ms) => mock.timers.tick(ms);
 const undo = { label: 'Undo', run() {} };
 
 // Every toast a test makes is taken down after it, so the toasts one test left
@@ -32,10 +35,10 @@ test('a new notice replaces the one on screen rather than stacking under it', ()
   assert.deepEqual(shown(), ['second']);
 });
 
-test("a replaced notice's timer does not take down the notice that replaced it", async () => {
+test("a replaced notice's timer does not take down the notice that replaced it", () => {
   make('first', 'info', 20);
   make('second', 'info', 0);
-  await wait(60);
+  wait(60);
   assert.deepEqual(shown(), ['second']);
 });
 
@@ -91,20 +94,20 @@ test('a toast dismissed before it shows is cancelled', () => {
   assert.deepEqual(shown(), []);
 });
 
-test("an action's time limit hands the screen to the notice waiting behind it", async () => {
+test("an action's time limit hands the screen to the notice waiting behind it", () => {
   make('Replaced the draft.', 'info', 20, undo);
   make('Could not save.', 'error', 0);
-  await wait(60);
+  wait(60);
   assert.deepEqual(shown(), ['Could not save.']);
 });
 
-test('a queued action starts its time limit when it shows, not when it is queued', async () => {
+test('a queued action starts its time limit when it shows, not when it is queued', () => {
   const a = make('one', 'info', 0, undo);
   make('two', 'info', 30, undo);
-  await wait(50);
+  wait(50);
   dismissToast(a);
   assert.deepEqual(shown(), ['two']);
-  await wait(60);
+  wait(60);
   assert.deepEqual(shown(), []);
 });
 
@@ -124,27 +127,27 @@ test('while the drawer is open nothing is on screen, however many toasts arrive'
   assert.deepEqual(shown(), []);
 });
 
-test('a notice that arrives while the drawer is open shows on close with its full time', async () => {
+test('a notice that arrives while the drawer is open shows on close with its full time', () => {
   state.sidebarOpen = true;
   make('Could not save.', 'error', 100);
-  await wait(40);
+  wait(40);
   state.sidebarOpen = false;
   assert.deepEqual(shown(), ['Could not save.']);
-  await wait(70);
+  wait(70);
   assert.deepEqual(shown(), ['Could not save.'], 'its clock started when it appeared, not while it waited');
 });
 
-test('a toast on screen when the drawer opens is held, and comes back with the time it had left', async () => {
+test('a toast on screen when the drawer opens is held, and comes back with the time it had left', () => {
   make('Saved.', 'info', 120);
-  await wait(30);
+  wait(30);
   state.sidebarOpen = true;
-  await wait(150);
+  wait(150);
   assert.deepEqual(shown(), [], 'nothing shows while the drawer is open');
   state.sidebarOpen = false;
   assert.deepEqual(shown(), ['Saved.'], 'held, not run down while the drawer was open');
-  await wait(60);
+  wait(60);
   assert.deepEqual(shown(), ['Saved.']);
-  await wait(50);
+  wait(50);
   assert.deepEqual(shown(), [], 'the clock picked up from what was left (about 90 ms), not from zero');
 });
 

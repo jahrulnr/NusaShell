@@ -1,4 +1,4 @@
-import './env.mjs';
+import { sleep } from './env.mjs';
 // The transcript keeps far rows as placeholders, then remounts the row the
 // owner scrolls back to. The fake observer is controlled by the test because
 // the DOM shim has no viewport or layout.
@@ -39,7 +39,7 @@ const chat = await import('../lib/chat.js');
 const { Transcript } = await import('../components/transcript.js');
 const { ChatView } = await import('../components/chat.js');
 
-const tick = () => new Promise((res) => setTimeout(res, 10));
+const tick = () => sleep(10);
 const mount = (node) => {
   const host = doc.createElement('div');
   doc.body.appendChild(host);

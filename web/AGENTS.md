@@ -50,12 +50,37 @@ works while the list is short is broken; it just hasn't failed yet.
 - **State survives navigation.** Leaving a page, switching rooms, or going
   back restores filters, loaded pages, scroll, selection, and drafts. Work
   in flight finishes and lands where it started.
-- **Something is always on screen.** A slow region shows its skeleton while
+- **Something is always on screen.** A region waiting on its first read shows
+  a skeleton shaped like its content, never a blank or a bare spinner, while
   the rest of the page stays usable. Data shown on an earlier visit comes
   back at once and refreshes quietly.
 - **No unbounded reads.** If an endpoint returns a collection without
   paging, the change that needs it at scale adds paging to the contract
   first (root `AGENTS.md`), then uses it.
+
+## No refresh button
+
+NusaShell Desktop has no reload (its app menu is removed), so no screen may
+need one. What is on screen converges with the server on its own: within a
+few seconds while connected, and right after a reconnect or wake.
+
+- **Change the row, not the screen.** A create, update, or delete patches
+  only the item it touched (`updateItem`, or `refreshHead` to merge new rows
+  by key, in `lib/paged.js`). Never answer a mutation or a change notice with
+  `loadFirst`, a whole-page reload, or a remount. Rows are keyed by id.
+- **A re-read is invisible.** Rows, loaded pages, scroll, selection, focus,
+  expanded rows, and drafts stay. No skeleton comes back over held rows, and
+  a failed re-read keeps the last good data.
+- **Every server-backed screen has a freshness path.** It re-reads what it
+  shows when the server announces a change on `/api/ws` (as `board.changed`
+  does), when the socket reconnects, and when the window becomes visible or
+  the network returns. Data with no notice gets one in the contract first,
+  emitted by the write's owner, so agent and tool writes announce it too.
+- **A notice nudges, a read decides.** A notice names what changed; the
+  client reads it over HTTP. Bursts collapse into one read, and an older
+  answer never overwrites a newer one.
+- **Polling is the last resort:** only for what no write can announce (a
+  process, a file on disk), only while visible, only for rows on screen.
 
 ## Verify
 
@@ -67,6 +92,10 @@ Tests live in `tests/*.test.mjs` (Node's test runner; `tests/register.mjs`
 lets the app's modules load under Node). Test
 what the owner sees — the rendered card, the frame a click sends — not the
 presence of a helper.
+
+A change to a screen that shows server data also proves it stays fresh: a
+test delivers the change notice and a reconnect, and asserts the row changes
+in place while scroll, loaded pages, and drafts stay.
 
 A change that renders or fetches a collection also proves it at 5,000 items:
 a test that feeds the surface that many rows and asserts the mounted row

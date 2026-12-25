@@ -5,6 +5,7 @@ import { BossStrip } from './boss.js';
 import { useCommands } from '../lib/commands.js';
 import { Icon, Logo } from './icons.js';
 import { cx, Popover, IconButton, Dialog, Button, ErrorBlock, Spinner } from './ui.js';
+import { LogoWave } from './wave.js';
 import { Transcript, RoomLine } from './transcript.js';
 import { useFollow } from '../lib/follow.js';
 import { SetupWizard, needsSetup } from './setup.js';
@@ -74,19 +75,19 @@ export function Header({ room: r, pane, setPane }) {
             onInput=${(e) => setDraft(e.target.value)}
             onKeyDown=${(e) => { if (e.key === 'Enter') closeTitle('save'); if (e.key === 'Escape') closeTitle('cancel'); }}
             onBlur=${() => closeTitle('save')}
-            class="flex-1 min-w-0 h-8 rounded-lg bg-raised border border-accent px-2 outline-none text-base sm:text-[14px]" />`
+            class="flex-1 min-w-0 h-8 rounded-lg bg-raised border border-accent px-2 outline-none text-lg sm:text-base" />`
         : html`<button type="button" onClick=${editTitle} title="Rename" class="min-w-0 truncate text-left font-medium hover:text-fg px-1 rounded">${title}</button>`}
-      ${boss && html`<span class="hidden sm:inline-flex items-center gap-1 h-5 px-1.5 rounded-md bg-accent/15 text-accent text-[10.5px] font-semibold uppercase tracking-[0.06em] shrink-0"
+      ${boss && html`<span class="hidden sm:inline-flex items-center gap-1 h-5 px-1.5 rounded-md bg-accent/15 text-accent text-2xs font-semibold uppercase tracking-[0.06em] shrink-0"
         title="The resident assistant — permanent, one per installation"><${Icon} name="shield" size=${11} /> Resident</span>`}
       <${LabelChip} room=${r} />
-      ${r.info?.memoryOff && html`<span class="hidden sm:flex items-center gap-1 text-[11px] text-faint shrink-0" title="Memory is off for this thread">
+      ${r.info?.memoryOff && html`<span class="hidden sm:flex items-center gap-1 text-2xs text-faint shrink-0" title="Memory is off for this thread">
         <${Icon} name="shield" size=${12} /> No memory</span>`}
-      ${r.info?.sandboxed && html`<span class="inline-flex items-center gap-1 h-5 px-1.5 rounded-md bg-accent/15 text-accent text-[10.5px] font-semibold uppercase tracking-[0.06em] shrink-0 max-w-28 sm:max-w-none"
+      ${r.info?.sandboxed && html`<span class="inline-flex items-center gap-1 h-5 px-1.5 rounded-md bg-accent/15 text-accent text-2xs font-semibold uppercase tracking-[0.06em] shrink-0 max-w-28 sm:max-w-none"
         title="Commands and file tools reach only this project's folders. No browser, computer use, plugins, memory, or your profile. The internet stays open."><span class="truncate">Sandboxed</span></span>`}
-      ${r.info?.localModels?.only && html`<span class="inline-flex items-center gap-1 h-5 px-1.5 rounded-md bg-accent/15 text-accent text-[10.5px] font-semibold shrink-0 max-w-28 sm:max-w-none"
+      ${r.info?.localModels?.only && html`<span class="inline-flex items-center gap-1 h-5 px-1.5 rounded-md bg-accent/15 text-accent text-2xs font-semibold shrink-0 max-w-28 sm:max-w-none"
         title="Commands, web tools, the browser, MCP servers, and chat channels can still send data out. What was sent before is not recalled."
         aria-label="Local models only"><${Icon} name="shield" size=${11} class="shrink-0" /><span class="truncate">Local models only</span></span>`}
-      ${ws && html`<span class="hidden sm:flex items-center gap-1.5 text-[13px] text-faint min-w-0" title=${ws}>
+      ${ws && html`<span class="hidden sm:flex items-center gap-1.5 text-sm text-faint min-w-0" title=${ws}>
         <${Icon} name="folder" size=${14} /><span class="truncate max-w-56">${ws.split('/').pop()}</span>
       </span>`}
     </div>
@@ -153,7 +154,7 @@ export function ChatView({ id }) {
       <div class="flex-1 grid place-items-center p-6 text-center">
         <div>
           <p class="font-medium">Thread not found</p>
-          <p class="text-muted text-[13px] mt-1">It may have been deleted in another tab.</p>
+          <p class="text-muted text-sm mt-1">It may have been deleted in another tab.</p>
           <${Button} class="mt-4" onClick=${() => navigate('#/')}>Start a new thread</${Button}>
         </div>
       </div>
@@ -184,7 +185,7 @@ export function ChatView({ id }) {
     <${SelectionBar} room=${r} scroller=${scroller} />
     ${follow.away && html`<div class="relative h-0">
       <button type="button" onClick=${follow.jump}
-        class="absolute bottom-3 left-1/2 -translate-x-1/2 h-8 pl-2.5 pr-3 inline-flex items-center gap-1.5 rounded-full border border-line bg-raised text-[13px] text-fg shadow-pop hover:bg-hover">
+        class="absolute bottom-3 left-1/2 -translate-x-1/2 h-8 pl-2.5 pr-3 inline-flex items-center gap-1.5 rounded-full border border-line bg-raised text-sm text-fg shadow-pop hover:bg-hover">
         <${Icon} name="chevronDown" size=${15} /> ${isBusy(r) ? 'Follow latest' : 'Jump to latest'}
       </button>
     </div>`}
@@ -207,7 +208,7 @@ function SidekickStrip() {
   // shorter line that says exactly that, and the strip grows to hold it
   // instead of squeezing it into the desktop bar height. The way back to the
   // lead lives in the composer tray, beside the field it explains.
-  return html`<div class="flex items-start sm:items-center gap-2 px-3 sm:px-4 py-1.5 sm:py-0 sm:h-9 border-b border-line bg-raised text-[12px] shrink-0">
+  return html`<div class="flex items-start sm:items-center gap-2 px-3 sm:px-4 py-1.5 sm:py-0 sm:h-9 border-b border-line bg-raised text-xs shrink-0">
     <${Icon} name="link" size=${13} class="text-accent shrink-0 mt-0.5 sm:mt-0" />
     <span class="flex-1 min-w-0 text-muted leading-snug sm:truncate" title=${full}>
       <span class="sm:hidden">Sidekick thread — what you type here goes to the sidekick, not the lead.</span>
@@ -222,7 +223,7 @@ function SidekickStrip() {
 // carries it instead.
 function WorkerStrip({ workerOf }) {
   const full = "Read-only worker. Its parent's prompt is its task, and its final reply returns to the parent thread.";
-  return html`<div class="flex items-start sm:items-center gap-2 px-3 sm:px-4 py-1.5 sm:py-0 sm:h-9 border-b border-line bg-raised text-[12px] shrink-0">
+  return html`<div class="flex items-start sm:items-center gap-2 px-3 sm:px-4 py-1.5 sm:py-0 sm:h-9 border-b border-line bg-raised text-xs shrink-0">
     <${Icon} name="bot" size=${13} class="text-accent shrink-0 mt-0.5 sm:mt-0" />
     <span class="flex-1 min-w-0 text-muted leading-snug sm:truncate" title=${full}>
       <span class="sm:hidden">Read-only worker — its reply returns to the parent.</span>
@@ -240,11 +241,12 @@ export function MissingView({ path }) {
   return html`<div class="flex flex-col h-full">
     <header class="flex items-center h-12 px-2 border-b border-line window-drag"><${MenuButton} /><div class="flex-1"></div><${WindowControls} /></header>
     <div class="flex-1 grid place-items-center p-6 text-center">
-      <div class="max-w-md">
-        <p class="font-medium">Page not found</p>
-        <p class="text-muted text-[13px] mt-1">Nothing lives at this address.</p>
-        ${path && html`<p class="mt-2 font-mono text-[12px] text-faint break-all">${path}</p>`}
-        <${Button} class="mt-4" onClick=${() => navigate('#/')}>Go to threads</${Button}>
+      <div class="w-full max-w-md">
+        <${LogoWave} />
+        <h1 class="mt-4 text-xl font-semibold tracking-tight">Page not found</h1>
+        <p class="text-muted text-sm mt-1">Nothing lives at this address.</p>
+        ${path && html`<p class="mt-2 font-mono text-xs text-faint break-all">${path}</p>`}
+        <${Button} kind="primary" class="mt-5" onClick=${() => navigate('#/')}>Go to threads</${Button}>
       </div>
     </div>
   </div>`;
@@ -292,15 +294,15 @@ function StudioTasks({ room }) {
             on ? 'border-[color-mix(in_srgb,var(--accent)_55%,var(--line))] bg-[color-mix(in_srgb,var(--accent)_12%,transparent)]'
               : 'border-line hover:bg-hover',
             !t.available && !t.checking && !on && 'opacity-60')}>
-          <span class="flex items-center gap-1.5 text-[13px] font-medium">
+          <span class="flex items-center gap-1.5 text-sm font-medium">
             <${Icon} name=${meta.icon} size=${15} class=${on ? 'text-accent' : 'text-muted'} />
             <span class="truncate">${meta.label}</span>
           </span>
-          <span class=${cx('mt-0.5 block truncate text-[11px]', on ? 'text-muted' : 'text-faint')}>${line}</span>
+          <span class=${cx('mt-0.5 block truncate text-2xs', on ? 'text-muted' : 'text-faint')}>${line}</span>
         </button>`;
       })}
     </div>
-    ${active && studioSeedMissing(room) && !active.checking && html`<p class="mt-2 text-[12px] text-muted">
+    ${active && studioSeedMissing(room) && !active.checking && html`<p class="mt-2 text-xs text-muted">
       No ${active.kind} model is available. <a href=${STUDIO_SETTINGS_HREF[active.kind]} class="text-accent hover:underline">Configure one in Settings → Models</a>.
     </p>`}
   </div>`;
@@ -376,7 +378,7 @@ export function HomeView() {
                       if (cleared) toast(cleared, 'info');
                     }
                   }}
-                  class=${'h-7 px-3.5 rounded-full text-[13px] transition-colors ' + (on ? 'bg-accent text-accent-fg font-medium' : 'text-muted hover:text-fg')}>${m.label}</button>`;
+                  class=${'h-7 px-3.5 rounded-full text-sm transition-colors ' + (on ? 'bg-accent text-accent-fg font-medium' : 'text-muted hover:text-fg')}>${m.label}</button>`;
                 })}
               </div>
             </div>`}
@@ -393,12 +395,12 @@ export function HomeView() {
                   const work = rowWorkTitle(c);
                   const status = rowStatus(c);
                   return html`<a key=${c.id} href=${'#/c/' + encodeURIComponent(c.id)}
-                  class="flex items-center gap-2 rounded-xl border border-line px-3 py-2.5 text-[13px] hover:bg-hover min-w-0">
+                  class="flex items-center gap-2 rounded-xl border border-line px-3 py-2.5 text-sm hover:bg-hover min-w-0">
                   ${watching(c) ? html`<span class="orb live" title="Working"></span>` : work ? html`<span class="orb idle" title=${work}></span>` : html`<${Icon} name="chevronRight" size=${14} class="text-faint" />`}
                   ${c.runtime === 'studio' && html`<${Icon} name=${c.studio === 'speech' ? 'volume' : c.studio} size=${14} class="text-accent shrink-0" />`}
                   <span class="min-w-0 flex-1">
                     <span class="block truncate">${c.title || 'Untitled thread'}</span>
-                    ${status && html`<span class="block truncate text-[11px] text-faint">${status}</span>`}
+                    ${status && html`<span class="block truncate text-2xs text-faint">${status}</span>`}
                   </span>
                 </a>`;
                 })}
@@ -409,12 +411,12 @@ export function HomeView() {
       </div>
       ${follow.away && html`<div class="relative h-0">
         <button type="button" onClick=${follow.jump}
-          class="absolute bottom-3 left-1/2 -translate-x-1/2 h-8 pl-2.5 pr-3 inline-flex items-center gap-1.5 rounded-full border border-line bg-raised text-[13px] text-fg shadow-pop hover:bg-hover">
+          class="absolute bottom-3 left-1/2 -translate-x-1/2 h-8 pl-2.5 pr-3 inline-flex items-center gap-1.5 rounded-full border border-line bg-raised text-sm text-fg shadow-pop hover:bg-hover">
           <${Icon} name="chevronDown" size=${15} /> ${isBusy(r) ? 'Follow latest' : 'Jump to latest'}
         </button>
       </div>`}
       <div class="mx-auto w-full max-w-3xl px-2 sm:px-4">
-        ${r.sideOf && html`<div class="flex items-center gap-2 mb-2 pl-3 pr-1 h-9 rounded-xl border border-line bg-panel text-[13px] text-muted min-w-0">
+        ${r.sideOf && html`<div class="flex items-center gap-2 mb-2 pl-3 pr-1 h-9 rounded-xl border border-line bg-panel text-sm text-muted min-w-0">
           <${Icon} name="sideChat" size=${15} class="text-accent" />
           <span class="shrink-0">From</span>
           <a href=${'#/c/' + encodeURIComponent(r.sideOf.id)} title="Back to that thread" class="min-w-0 truncate text-fg hover:underline">${r.sideOf.title}</a>

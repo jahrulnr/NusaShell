@@ -6,7 +6,6 @@ package planusage
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -105,12 +104,10 @@ type entry struct {
 type iconAttempt struct {
 	done chan struct{}
 	icon valueobject.Icon
-	err  error
 }
 
 type iconEntry struct {
 	icon      valueobject.Icon
-	err       error
 	expiresAt time.Time
 	inFlight  *iconAttempt
 }
@@ -188,20 +185,21 @@ func (a *App) Readings(ctx context.Context) ([]Reading, error) {
 	return out, nil
 }
 
-// ProviderIcon returns the configured provider endpoint's site icon. Reads
-// are cached by endpoint host: a hit for one day, a miss for one hour, and
-// concurrent misses share one network lookup.
+// ProviderIcon returns the configured provider endpoint's site icon, the zero
+// Icon when the site offers none or could not be read. Reads are cached by
+// endpoint host: a hit for one day, a miss for one hour, and concurrent misses
+// share one network lookup.
 func (a *App) ProviderIcon(ctx context.Context, id string) (valueobject.Icon, error) {
 	provider, err := a.deps.Providers.Load(ctx, id)
 	if err != nil {
 		return valueobject.Icon{}, err
 	}
 	if a.deps.Favicons == nil {
-		return valueobject.Icon{}, apperror.NewNotFoundError("provider icon", nil)
+		return valueobject.Icon{}, nil
 	}
 	endpoint, err := url.Parse(provider.Endpoint())
 	if err != nil || endpoint.Host == "" {
-		return valueobject.Icon{}, apperror.NewNotFoundError("provider icon", err)
+		return valueobject.Icon{}, nil
 	}
 	key := strings.ToLower(endpoint.Host)
 	now := a.now()
@@ -213,15 +211,15 @@ func (a *App) ProviderIcon(ctx context.Context, id string) (valueobject.Icon, er
 			a.mu.Unlock()
 			select {
 			case <-flight.done:
-				return flight.icon, flight.err
+				return flight.icon, nil
 			case <-ctx.Done():
 				return valueobject.Icon{}, ctx.Err()
 			}
 		}
 		if now.Before(ent.expiresAt) {
-			icon, err := ent.icon, ent.err
+			icon := ent.icon
 			a.mu.Unlock()
-			return icon, err
+			return icon, nil
 		}
 	} else {
 		ent = &iconEntry{}
@@ -231,28 +229,20 @@ func (a *App) ProviderIcon(ctx context.Context, id string) (valueobject.Icon, er
 	ent.inFlight = flight
 	a.mu.Unlock()
 
-	icon, fetchErr := a.deps.Favicons.Fetch(context.WithoutCancel(ctx), provider.Endpoint())
-	resultErr := error(nil)
-	if fetchErr != nil {
-		resultErr = apperror.NewNotFoundError("provider icon", fetchErr)
-	} else if len(icon.Bytes) == 0 || icon.MIME == "" {
-		resultErr = apperror.NewNotFoundError("provider icon", fmt.Errorf("empty icon"))
+	icon, err := a.deps.Favicons.Fetch(context.WithoutCancel(ctx), provider.Endpoint())
+	ttl := iconSuccessCache
+	if err != nil || len(icon.Bytes) == 0 || icon.MIME == "" {
+		icon, ttl = valueobject.Icon{}, iconFailureCache
 	}
 
 	a.mu.Lock()
 	if cur := a.icons[key]; cur != nil && cur.inFlight == flight {
-		cur.icon, cur.err = icon, resultErr
-		if resultErr == nil {
-			cur.expiresAt = a.now().Add(iconSuccessCache)
-		} else {
-			cur.expiresAt = a.now().Add(iconFailureCache)
-		}
-		cur.inFlight = nil
+		cur.icon, cur.expiresAt, cur.inFlight = icon, a.now().Add(ttl), nil
 	}
-	flight.icon, flight.err = icon, resultErr
+	flight.icon = icon
 	close(flight.done)
 	a.mu.Unlock()
-	return icon, resultErr
+	return icon, nil
 }
 
 // Refresh forces one read of the subject. Concurrent reads of the same

@@ -1,11 +1,12 @@
-// UsageRings: one provider icon per agent or API-provider reading, ringed
-// by its primary and secondary quota windows. The rings are a glanceable state, not a precise
-// meter; the multi-line label carries the exact text.
+// The sidebar's Usage entry: a panel with every agent's and API provider's
+// limits and balance. A subject close to its limit also shows as a ring above
+// the entry — its icon inside its primary and secondary windows — so on a
+// normal day the footer holds one line.
 import { html, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore } from '../lib/store.js';
 import { usageRefreshing, refreshUsage } from '../lib/chat.js';
 import { Icon, hasLogo } from './icons.js';
-import { cx } from './ui.js';
+import { cx, IconButton, Popover } from './ui.js';
 
 const TAU = Math.PI * 2;
 const toneColor = { accent: 'var(--accent)', warn: 'var(--warn)', bad: 'var(--bad)' };
@@ -77,8 +78,10 @@ function resetText(iso) {
   return at.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
+// errorLine says why the numbers are old, and how old.
+const errorLine = (reading) => (reading.readAt ? `Last read ${lastReadText(reading.readAt)}` : 'Never read') + ` — ${reading.error}`;
+
 function lastReadText(iso) {
-  if (!iso) return 'never';
   const seconds = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
   if (seconds < 60) return 'just now';
   if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
@@ -87,23 +90,28 @@ function lastReadText(iso) {
 }
 
 function windowLine(window) {
-  if (!window) return '';
   const pct = Math.round((window.usedPercent || 0) * 10) / 10;
   const reset = resetText(window.resetsAt);
   return `${usageWindowName(window)}: ${pct}% used${reset ? ' · resets ' + reset : ''}`;
 }
 
+const kindLine = (reading) => (reading.kind === 'agent' ? 'ACP agent' : 'API provider') + (reading.plan ? ' · ' + reading.plan : '');
+const windowsOf = (reading) => [reading.primary, reading.secondary, ...(reading.others || [])].filter(Boolean);
+
 export function usageDescription(reading) {
-  const kind = reading.kind === 'agent' ? 'ACP' : 'API';
-  const lines = [`${reading.name || reading.id} · ${kind}${reading.plan ? ' · ' + reading.plan : ''}`];
+  const lines = [`${reading.name || reading.id} · ${kindLine(reading)}`];
   const money = moneyLine(reading);
   if (money) lines.push(money);
-  for (const window of [reading.primary, reading.secondary, ...(reading.others || [])]) {
-    const line = windowLine(window);
-    if (line) lines.push(line);
-  }
-  if (reading.error) lines.push(`Last read ${lastReadText(reading.readAt)} — ${reading.error}`);
+  for (const window of windowsOf(reading)) lines.push(windowLine(window));
+  if (reading.error) lines.push(errorLine(reading));
   return lines.join('\n');
+}
+
+// needsAttention says which subjects earn a ring: a window at the warning
+// threshold, or a balance the server's tone marks.
+export function needsAttention(reading) {
+  return windowsOf(reading).some((w) => usageRingTone(w.usedPercent || 0) !== 'accent')
+    || reading.balance?.tone === 'warn' || reading.balance?.tone === 'bad';
 }
 
 function Ring({ radius, window, noData }) {
@@ -118,54 +126,90 @@ function Ring({ radius, window, noData }) {
   </g>`;
 }
 
-function UsageRing({ reading }) {
-  const key = `${reading.kind}:${reading.id}`;
-  const refreshing = usageRefreshing.has(key);
+// SubjectIcon is the brand logo, else the provider's site icon, else the
+// first letter of its name.
+function SubjectIcon({ reading }) {
+  const [failed, setFailed] = useState(false);
+  if (hasLogo(reading.provider)) return html`<${Icon} name=${reading.provider} size=${14} />`;
+  if (reading.kind === 'provider' && !failed) {
+    return html`<img src=${`/api/usage/provider/${encodeURIComponent(reading.id)}/icon`} alt="" class="size-3.5 rounded-sm grayscale" onError=${() => setFailed(true)} />`;
+  }
+  const [initial] = String(reading.name || reading.id || '?').trim();
+  return html`<span class="text-xs font-semibold" data-usage-initial>${(initial || '?').toUpperCase()}</span>`;
+}
+
+// Meter is a subject's icon inside its rings. Nothing readable ever came back
+// — no windows, no balance, no successful read — is a dashed circle, not an
+// empty meter that would read as "0% used"; a billing reading has no meter.
+function Meter({ reading }) {
   const noData = !reading.readAt;
-  const description = usageDescription(reading);
-  const aria = description.replace(/\n/g, ' · ');
-  const [iconFailed, setIconFailed] = useState(false);
-  const logo = hasLogo(reading.provider) ? reading.provider : '';
-  const remoteIcon = !logo && reading.kind === 'provider' && !iconFailed;
   const hasWindows = !!(reading.primary || reading.secondary);
-  const hasBalance = !!reading.balance;
-  // The unreadable state: nothing readable ever came back — no windows, no
-  // balance, no successful read — so the ring is a dashed placeholder, not
-  // an empty meter that would read as "0% used".
-  const unreadable = !hasWindows && !hasBalance && noData && !!reading.error;
-  // A billing reading with no window has no ring at all, and spend alone
-  // shows only in the tooltip; every other windowless reading keeps the
-  // empty tracks it always had.
-  const showRing = hasWindows || unreadable || (!hasBalance && !reading.spend);
-  const chipTone = hasBalance && chipToneColor[reading.balance.tone] ? reading.balance.tone : 'neutral';
-  return html`<button type="button" disabled=${refreshing} aria-label=${aria} data-tip=${description}
-    onClick=${() => refreshUsage(reading.kind, reading.id)}
-    class=${cx('relative size-9 rounded-full text-muted hover:text-fg hover:bg-hover disabled:cursor-wait', refreshing && 'animate-pulse')}
-    data-usage-subject=${key}>
-    ${showRing && html`<svg viewBox="0 0 36 36" class=${cx('absolute inset-0 size-9', reading.stale && 'opacity-45')} aria-hidden="true">
+  const unreadable = !hasWindows && !reading.balance && noData && !!reading.error;
+  return html`<span class="relative size-9 shrink-0 flex items-center justify-center text-muted">
+    ${(hasWindows || unreadable) && html`<svg viewBox="0 0 36 36" class=${cx('absolute inset-0 size-9', reading.stale && 'opacity-45')} aria-hidden="true">
       ${unreadable
         ? html`<circle cx="18" cy="18" r="16" fill="none" stroke="var(--faint)" stroke-width="2.5" stroke-dasharray="3 3" />`
         : html`<${Ring} radius=${16} window=${reading.primary} noData=${noData} />
-          <${Ring} radius=${12.5} window=${reading.secondary} noData=${noData} />`}
+          ${reading.secondary && html`<${Ring} radius=${12.5} window=${reading.secondary} noData=${noData} />`}`}
     </svg>`}
-    <span class=${cx('absolute inset-0 flex items-center justify-center', noData && reading.error ? 'text-faint' : 'text-muted')}>
-      ${logo && html`<${Icon} name=${logo} size=${14} />`}
-      ${remoteIcon && html`<img src=${`/api/usage/provider/${encodeURIComponent(reading.id)}/icon`} alt="" class="size-3.5 rounded-sm grayscale" onError=${() => setIconFailed(true)} />`}
-      ${!logo && !remoteIcon && html`<${Icon} name="bot" size=${14} />`}
-    </span>
-    ${noData && reading.error && html`<span class="absolute right-0 top-0 size-1.5 rounded-full bg-bad" data-error-dot="true" />`}
-    <span class="absolute -bottom-0.5 -right-0.5 rounded-sm border border-line bg-raised px-[3px] py-px text-[7px] font-semibold leading-none text-muted" data-usage-kind="true">${reading.kind === 'agent' ? 'ACP' : 'API'}</span>
-    ${hasBalance && html`<span data-balance-chip="true" data-balance-tone=${chipTone}
-      class="absolute -bottom-1 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-sm border border-line bg-raised px-1 py-px font-mono text-[8px] leading-none"
-      style=${{ color: chipToneColor[chipTone] }}>${balanceChipText(reading.balance)}</span>`}
+    <${SubjectIcon} reading=${reading} />
+  </span>`;
+}
+
+function AttentionRing({ reading, onOpen }) {
+  const description = usageDescription(reading);
+  const { balance } = reading;
+  return html`<button type="button" aria-label=${description.replace(/\n/g, ' · ')} data-tip=${description} onClick=${onOpen}
+    class="relative rounded-full hover:bg-hover" data-usage-ring=${`${reading.kind}:${reading.id}`}>
+    <${Meter} reading=${reading} />
+    ${balance && html`<span data-balance-chip="true" data-balance-tone=${balance.tone}
+      class="absolute -bottom-2 left-1/2 -translate-x-1/2 whitespace-nowrap rounded border border-line bg-raised px-1 font-mono text-2xs"
+      style=${{ color: chipToneColor[balance.tone] || chipToneColor.neutral }}>${balanceChipText(balance)}</span>`}
   </button>`;
+}
+
+function UsageRow({ reading }) {
+  const key = `${reading.kind}:${reading.id}`;
+  const refreshing = usageRefreshing.has(key);
+  const money = moneyLine(reading);
+  const windows = windowsOf(reading);
+  const name = reading.name || reading.id;
+  return html`<li class="flex items-start gap-3 px-3 py-2" data-usage-subject=${key}>
+    <${Meter} reading=${reading} />
+    <div class="flex-1 min-w-0">
+      <div class="text-sm truncate">${name}</div>
+      <div class="text-2xs text-faint truncate">${kindLine(reading)}</div>
+      ${money && html`<div class="mt-0.5 text-xs" data-balance-tone=${reading.balance?.tone}
+        style=${{ color: chipToneColor[reading.balance?.tone] || chipToneColor.neutral }}>${money}</div>`}
+      ${windows.map((w, i) => html`<div key=${i} class="mt-0.5 text-xs"
+        style=${{ color: usageRingTone(w.usedPercent || 0) === 'accent' ? 'var(--muted)' : toneColor[usageRingTone(w.usedPercent || 0)] }}>${windowLine(w)}</div>`)}
+      ${!windows.length && !money && !reading.error && html`<div class="mt-0.5 text-xs text-muted">No limits reported</div>`}
+      ${reading.error && html`<div class="mt-0.5 text-xs text-bad break-words">${errorLine(reading)}</div>`}
+    </div>
+    <${IconButton} icon="refresh" size=${14} label=${'Refresh ' + name} disabled=${refreshing}
+      class=${cx('size-7 shrink-0', refreshing && 'animate-spin')} onClick=${() => refreshUsage(reading.kind, reading.id)} />
+  </li>`;
 }
 
 export function UsageRings({ compact = false }) {
   const s = useStore();
+  const [open, setOpen] = useState(false);
   const readings = s.usage || [];
   if (!readings.length) return null;
-  return html`<div class=${compact ? 'flex flex-col items-center gap-1.5 px-1 pb-2 mb-1.5 border-b border-line' : 'grid grid-cols-4 justify-items-center gap-1 px-1 pb-2 mb-1.5 border-b border-line'} data-usage-rings="true">
-    ${readings.map((reading) => html`<${UsageRing} key=${`${reading.kind}:${reading.id}`} reading=${reading} />`)}
+  const near = readings.filter(needsAttention).slice(0, compact ? 3 : 4);
+  const show = () => setOpen(true);
+  return html`<div class="relative" data-usage-rings="true">
+    ${near.length > 0 && html`<div class=${compact ? 'flex flex-col items-center gap-3 pt-1 pb-3' : 'grid grid-cols-4 justify-items-center gap-1 pt-1 pb-2.5'}>
+      ${near.map((reading) => html`<${AttentionRing} key=${`${reading.kind}:${reading.id}`} reading=${reading} onOpen=${show} />`)}
+    </div>`}
+    <button type="button" aria-haspopup="dialog" aria-expanded=${open} onClick=${() => setOpen(!open)}
+      aria-label=${compact ? 'Usage' : undefined} data-tip=${compact ? 'Usage' : undefined}
+      class=${cx('flex items-center rounded-lg hover:bg-hover text-muted hover:text-fg', compact ? 'mx-auto size-8 justify-center' : 'w-full gap-2.5 h-8 px-2.5', open && 'bg-hover text-fg')}>
+      <${Icon} name="gauge" /><span class=${compact ? 'hidden' : undefined}>Usage</span>
+    </button>
+    <${Popover} open=${open} onClose=${() => setOpen(false)} layer="top" placement="top-start" label="Usage" class="sm:w-80 py-1">
+      <h2 class="px-3 pt-1.5 pb-1 text-sm font-medium">Usage</h2>
+      <ul class="divide-y divide-line">${readings.map((reading) => html`<${UsageRow} key=${`${reading.kind}:${reading.id}`} reading=${reading} />`)}</ul>
+    </${Popover}>
   </div>`;
 }

@@ -190,7 +190,7 @@ function HarnessResolution({ res }) {
     if (sel.length) fields.push(['selected', sel.join(', ')]);
     if (typeof answer.custom === 'string' && answer.custom.trim()) fields.push(['custom', answer.custom.trim()]);
   }
-  return html`<details class="text-[13px] text-muted">
+  return html`<details class="text-sm text-muted">
     <summary class="cursor-pointer py-1">Question resolution — ${outcome}</summary>
     <dl class="mt-1 flex flex-col gap-0.5 text-xs">
       ${fields.map(([k, v]) => html`<div key=${k} class="flex gap-1.5 min-w-0">
@@ -304,8 +304,8 @@ function OriginHead({ icon, eyebrow, name, detail, href, hrefTitle }) {
   const inner = html`
     <span class="flex items-center justify-center size-8 shrink-0 rounded-xl bg-accent/15 text-accent"><${Icon} name=${icon} size=${16} /></span>
     <span class="min-w-0 flex-1 leading-tight">
-      <span class="block text-[10.5px] font-semibold uppercase tracking-[0.08em] text-accent">${eyebrow}</span>
-      <span class="flex items-baseline gap-1.5 min-w-0 text-[13px] mt-0.5">
+      <span class="block text-2xs font-semibold uppercase tracking-[0.08em] text-accent">${eyebrow}</span>
+      <span class="flex items-baseline gap-1.5 min-w-0 text-sm mt-0.5">
         <span class="font-medium text-fg shrink-0">${name}</span>
         ${detail && html`<span class="text-muted truncate">${detail}</span>`}
       </span>
@@ -352,7 +352,7 @@ function clockTime(iso) {
 export function EventCard({ room, event, text, at, steer, compact }) {
   const time = clockTime(at);
   if (event.source === 'heartbeat' && compact) {
-    return html`<details data-event-card="heartbeat" class="text-[12px] text-faint">
+    return html`<details data-event-card="heartbeat" class="text-xs text-faint">
       <summary class="list-none cursor-pointer py-0.5 inline-flex items-center gap-1.5 hover:text-muted" title="Scheduled heartbeat — read what the harness sent">
         <${Icon} name="pulse" size=${12} /> Heartbeat${time && html` · ${time}`}
       </summary>
@@ -360,7 +360,7 @@ export function EventCard({ room, event, text, at, steer, compact }) {
     </details>`;
   }
   if (event.source === 'heartbeat') {
-    return html`<details data-event-card="heartbeat" class="text-[12px] text-faint">
+    return html`<details data-event-card="heartbeat" class="text-xs text-faint">
       <summary class="list-none cursor-pointer py-1" title="Scheduled heartbeat — read what the harness sent">
         <span role="separator" aria-label="Heartbeat" class="flex items-center gap-3">
           <span class="flex-1 border-t border-dashed border-line"></span>
@@ -379,17 +379,17 @@ export function EventCard({ room, event, text, at, steer, compact }) {
         <${Icon} name=${urgent ? 'alert' : event.source === 'board' ? 'board' : 'bell'} size=${16} />
       </span>
       <span class="min-w-0 flex-1 leading-tight">
-        <span class="flex flex-wrap items-center gap-x-1.5 text-[10.5px] font-semibold uppercase tracking-[0.08em]">
+        <span class="flex flex-wrap items-center gap-x-1.5 text-2xs font-semibold uppercase tracking-[0.08em]">
           <span class=${urgent ? 'text-bad' : 'text-muted'}>${urgent ? 'Urgent event' : event.source === 'board' ? 'Board' : 'System event'}</span>
           <span class="text-faint font-medium normal-case tracking-normal">${event.source === 'board' ? '' : `· ${event.source}`}${time && ` · ${time}`}</span>
           ${steer && html`<span class="text-faint font-medium normal-case tracking-normal" title="Delivered into the turn that was already running">· arrived mid-turn</span>`}
         </span>
-        <span class="block text-[13.5px] font-medium text-fg mt-0.5 break-words">${event.title || event.source}</span>
-        ${event.key && event.key !== event.source && html`<span class="block text-[11px] text-faint mt-0.5 font-mono truncate" title="Incident key">${event.key}</span>`}
+        <span class="block text-sm font-medium text-fg mt-0.5 break-words">${event.title || event.source}</span>
+        ${event.key && event.key !== event.source && html`<span class="block text-2xs text-faint mt-0.5 font-mono truncate" title="Incident key">${event.key}</span>`}
       </span>
     </div>
     ${text && html`<details open=${urgent} class="group/ev">
-      <summary class="list-none cursor-pointer px-3.5 py-1.5 text-[12px] text-muted hover:text-fg flex items-center gap-1">
+      <summary class="list-none cursor-pointer px-3.5 py-1.5 text-xs text-muted hover:text-fg flex items-center gap-1">
         <${Icon} name="info" size=${12} /> <span class="group-open/ev:hidden">Show details</span><span class="hidden group-open/ev:inline">Details</span>
       </summary>
       <div class="px-3.5 pb-2.5"><${Markdown} text=${text} room=${room} /></div>
@@ -400,7 +400,7 @@ export function EventCard({ room, event, text, at, steer, compact }) {
 // QuietLine is NusaBoss's "nothing needs you" — the quiet acknowledgement a
 // heartbeat or event ends with — drawn as one muted line, never a message.
 function QuietLine() {
-  return html`<div data-quiet-reply class="flex items-center gap-1.5 text-[12px] text-faint">
+  return html`<div data-quiet-reply class="flex items-center gap-1.5 text-xs text-faint">
     <${Icon} name="check" size=${12} class="text-ok" /> All clear — nothing needs you
   </div>`;
 }
@@ -418,12 +418,12 @@ function HeartbeatFold({ room, item, renderItem }) {
   return html`<div data-heartbeat-fold>
     <button type="button" onClick=${() => setOpen(!open)} aria-expanded=${open}
       title=${open ? 'Hide these heartbeats' : 'Show each heartbeat'}
-      class="flex w-full items-center gap-1.5 py-1 text-[13px] text-muted hover:text-fg">
+      class="flex w-full items-center gap-1.5 py-1 text-sm text-muted hover:text-fg">
       <${Icon} name=${open ? 'chevronDown' : 'chevronRight'} size=${14} />
       <${Icon} name="pulse" size=${13} class="text-faint" />
       <span>${n === 1 ? 'Heartbeat' : `${n} heartbeats`}</span>
-      <span class="inline-flex items-center gap-1 text-[12px] text-faint">· <${Icon} name="check" size=${12} class="text-ok" /> all clear</span>
-      ${span && html`<span class="ml-auto shrink-0 text-[12px] text-faint tabular-nums">${span}</span>`}
+      <span class="inline-flex items-center gap-1 text-xs text-faint">· <${Icon} name="check" size=${12} class="text-ok" /> all clear</span>
+      ${span && html`<span class="ml-auto shrink-0 text-xs text-faint tabular-nums">${span}</span>`}
     </button>
     ${open && html`<div class="ml-[7px] pl-4 border-l border-line flex flex-col gap-3 py-1">
       ${item.runs.map((run) => html`<div key=${run.id} class="flex flex-col gap-0.5">
@@ -452,12 +452,12 @@ function HeartbeatCut({ room, item, renderItem }) {
   return html`<div data-heartbeat-cut=${item.reason}>
     <button type="button" onClick=${() => setOpen(!open)} aria-expanded=${open}
       title=${title}
-      class="flex w-full items-center gap-1.5 py-1 text-[13px] text-muted hover:text-fg">
+      class="flex w-full items-center gap-1.5 py-1 text-sm text-muted hover:text-fg">
       <${Icon} name=${open ? 'chevronDown' : 'chevronRight'} size=${14} />
       <${Icon} name="pulse" size=${13} class="text-faint" />
       <span>Heartbeat</span>
-      <span class="inline-flex items-center gap-1 text-[12px] text-warn">· <${Icon} name="alert" size=${12} class="text-warn" /> ${label}</span>
-      ${run.at && html`<span class="ml-auto shrink-0 text-[12px] text-faint tabular-nums">${clockTime(run.at)}</span>`}
+      <span class="inline-flex items-center gap-1 text-xs text-warn">· <${Icon} name="alert" size=${12} class="text-warn" /> ${label}</span>
+      ${run.at && html`<span class="ml-auto shrink-0 text-xs text-faint tabular-nums">${clockTime(run.at)}</span>`}
     </button>
     ${open && html`<div class="ml-[7px] pl-4 border-l border-line flex flex-col gap-3 py-1">
       <${EventCard} room=${room} event=${run.event.event} text=${run.event.msg.content} at=${run.at} compact />
@@ -481,7 +481,7 @@ function ReplyMeta({ author, stats }) {
   const name = replyName(author, state);
   const pace = replyPace(stats);
   if (!name && !pace) return null;
-  return html`<span data-reply-meta class="flex min-w-0 items-center gap-1 ml-2 text-[12px] text-faint tabular-nums">
+  return html`<span data-reply-meta class="flex min-w-0 items-center gap-1 ml-2 text-xs text-faint tabular-nums">
     ${name && html`<span class="truncate" title=${name}>${name}</span>`}
     ${pace && html`<span class="shrink-0 whitespace-nowrap" title="Average over the whole turn, tools included. Token count is estimated.">${name ? '· ' : ''}${pace}</span>`}
   </span>`;
@@ -495,15 +495,15 @@ const CHANNEL_NAME = { whatsapp: 'WhatsApp', telegram: 'Telegram' };
 function Delivery({ room, item }) {
   const mark = RECEIPT[item.receipt];
   return html`<div class="flex flex-col items-start gap-1 -mt-2">
-    ${item.files.length > 0 && html`<span class="text-[11px] text-faint">Sent to the chat</span>`}
+    ${item.files.length > 0 && html`<span class="text-2xs text-faint">Sent to the chat</span>`}
     <${Attachments} room=${room} list=${item.files} start />
     ${item.failures?.length > 0 && html`<div data-delivery-failed class="flex flex-col items-start gap-0.5">
-      ${item.failures.map((f, i) => html`<span key=${i} class="inline-flex items-start gap-1 text-[11px] text-warn max-w-full">
+      ${item.failures.map((f, i) => html`<span key=${i} class="inline-flex items-start gap-1 text-2xs text-warn max-w-full">
         <${Icon} name="alert" size=${14} class="mt-px shrink-0" />
         <span class="min-w-0 break-words">Not delivered${f.channel ? ` to ${CHANNEL_NAME[f.channel] || f.channel}` : ''} — ${f.reason}</span>
       </span>`)}
     </div>`}
-    ${mark && html`<span class="inline-flex items-center gap-1 text-[11px] text-faint" title=${mark[1] + ' in the chat'}>
+    ${mark && html`<span class="inline-flex items-center gap-1 text-2xs text-faint" title=${mark[1] + ' in the chat'}>
       <${Icon} name=${mark[0]} size=${14} class=${mark[2]} />${mark[1]}
     </span>`}
   </div>`;
@@ -514,10 +514,10 @@ function Delivery({ room, item }) {
 function Annotations({ list }) {
   if (!list?.length) return null;
   return html`<div class="flex flex-col items-end gap-1 max-w-[85%]">
-    ${list.map((a, i) => html`<div key=${i} class="inline-flex items-start gap-2 max-w-full px-2.5 py-1.5 rounded-lg border border-line bg-panel text-[13px]">
+    ${list.map((a, i) => html`<div key=${i} class="inline-flex items-start gap-2 max-w-full px-2.5 py-1.5 rounded-lg border border-line bg-panel text-sm">
       <${Marker} n=${a.marker} class="mt-px" />
       <span class="min-w-0 flex flex-col leading-snug">
-        <span class="truncate font-mono text-[12px] text-muted" title=${a.descriptor?.selector || a.descriptor?.pageUrl || ''}>${a.descriptor ? annotationLabel(a.descriptor) : a.label}</span>
+        <span class="truncate font-mono text-xs text-muted" title=${a.descriptor?.selector || a.descriptor?.pageUrl || ''}>${a.descriptor ? annotationLabel(a.descriptor) : a.label}</span>
         ${a.comment && html`<span class="break-words">${a.comment}</span>`}
       </span>
     </div>`)}
@@ -624,7 +624,7 @@ function EditSheet({ room, msg, text, onClose }) {
       <span class="text-xs text-faint">Marks stay with this message.</span>
     </div>`}
     ${studio && canAdd && html`<p class="px-3 pb-1 text-xs text-faint">Drop files here to add them.</p>`}
-    <textarea class="w-full min-h-20 resize-y bg-transparent outline-none px-2 py-1.5 text-[14px]" value=${draft.text} autofocus
+    <textarea class="w-full min-h-20 resize-y bg-transparent outline-none px-2 py-1.5 text-base" value=${draft.text} autofocus
       onBeforeInput=${(e) => { editRef.current = { start: e.target.selectionStart, end: e.target.selectionEnd, type: e.inputType || '' }; }}
       onInput=${(e) => {
         const before = editRef.current || {};
@@ -683,8 +683,8 @@ function UserMessage({ id, room, msg, text, refs, files, annotations, pending, s
   const block = relay || handoff;
   const extras = html`<${Attachments} room=${room} list=${attList} start=${!!block} />
     <${Annotations} list=${annList} />`;
-  return html`<div class=${cx('group flex flex-col items-end gap-1', enter && 'msg-enter')}>
-    ${(chat || steer) && html`<div data-user-meta class="flex items-center gap-1.5 text-[11px] text-faint">
+  return html`<div class=${cx('msg-with-actions relative flex flex-col items-end gap-1', enter && 'msg-enter')}>
+    ${(chat || steer) && html`<div data-user-meta class="flex items-center gap-1.5 text-2xs text-faint">
       ${chat && html`<span class="inline-flex items-center gap-1" title=${chat.who ? `Sent by ${chat.who === 'You' ? 'you' : chat.who} through ${chat.channel}` : `Arrived through ${chat.channel}`}>
         <${Icon} name="message" size=${12} />${chat.label}
       </span>`}
@@ -698,16 +698,16 @@ function UserMessage({ id, room, msg, text, refs, files, annotations, pending, s
       ${text && html`<div class="px-3.5 py-2.5"><${PromptText} id=${id} text=${text} refs=${shownRefs} room=${room} bleed="-mx-3.5 -mb-2.5" /></div>`}
     </div>`}
     ${(text || quote) && !block && html`<div class=${cx('max-w-[85%] min-w-0 rounded-2xl bg-raised border border-line px-3.5 py-2 break-words', steer && 'border-dashed', pending && 'opacity-70')}>
-      ${quote && html`<div data-reply-quote class=${cx('border-l-2 border-accent/60 pl-2.5 text-[13px] leading-snug', text && 'mb-2')}>
-        <div class="text-[11px] text-faint">In reply to</div>
+      ${quote && html`<div data-reply-quote class=${cx('border-l-2 border-accent/60 pl-2.5 text-sm leading-snug', text && 'mb-2')}>
+        <div class="text-2xs text-faint">In reply to</div>
         <div class="text-muted line-clamp-3 whitespace-pre-wrap" title=${quote}>${quote}</div>
       </div>`}
       ${text && html`<${PromptText} id=${id} text=${text} refs=${shownRefs} room=${room} bleed="-mx-3.5 -mb-2" />`}
     </div>`}
-    ${lost > 0 && html`<span class="inline-flex items-center gap-1 text-[11px] text-faint">
+    ${lost > 0 && html`<span class="inline-flex items-center gap-1 text-2xs text-faint">
       <${Icon} name="paperclip" size=${12} />${lost === 1 ? '1 more file' : `${lost} more files`} could not be passed on
     </span>`}
-    <div class="flex gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+    <div class="msg-actions flex gap-0.5">
       <${CopyButton} text=${text} label="Copy message" />
       ${canEdit && html`<button type="button" title="Edit and regenerate" aria-label="Edit and regenerate" onClick=${() => setEditing(true)}
         class="inline-flex items-center justify-center size-7 rounded-md text-faint hover:text-fg hover:bg-hover"><${Icon} name="pencil" size=${14} /></button>`}
@@ -734,7 +734,7 @@ function ThoughtNote({ item }) {
   const list = bodies.length ? bodies : [reminderBody(item.msg.content)];
   const rule = html`<hr class="border-0 border-t border-line my-2" />`;
   return html`<div data-context>
-    <div class="text-[11px] uppercase tracking-wide text-faint">Context</div>
+    <div class="text-2xs uppercase tracking-wide text-faint">Context</div>
     ${list.map((body, i) => html`<div key=${i}>${i > 0 && rule}<pre class="rawtext mt-1">${body}</pre></div>`)}
   </div>`;
 }
@@ -743,11 +743,11 @@ function Thoughts({ room, run, live }) {
   const [open, setOpen] = useOpen(run.id);
   return html`<div>
     <button type="button" onClick=${() => setOpen(!open)} aria-expanded=${open}
-      class="flex items-center gap-1.5 py-1 text-[13px] text-muted hover:text-fg">
+      class="flex items-center gap-1.5 py-1 text-sm text-muted hover:text-fg">
       <${Icon} name=${open ? 'chevronDown' : 'chevronRight'} size=${14} />
       <span class=${live ? 'shimmer' : ''}>${live ? 'Thinking' : 'Thoughts'}</span>
     </button>
-    ${open && html`<div class="ml-[7px] pl-4 border-l border-line text-muted text-[13px] max-h-96 overflow-y-auto">
+    ${open && html`<div class="ml-[7px] pl-4 border-l border-line text-muted text-sm max-h-96 overflow-y-auto">
       <div class="flex flex-col gap-2">
         ${run.items.map((x) => x.kind === 'note'
           ? html`<${ThoughtNote} key=${x.id} item=${x} />`
@@ -821,7 +821,7 @@ function Activity({ room, item, live, cwd }) {
   const media = open ? [] : tools.flatMap((t) => t.attachments || []);
   return html`<div>
     <button type="button" onClick=${() => setOpen(!open)} aria-expanded=${open}
-      class="flex items-center gap-1.5 py-1 text-[13px] text-muted hover:text-fg">
+      class="flex items-center gap-1.5 py-1 text-sm text-muted hover:text-fg">
       <${Icon} name=${open ? 'chevronDown' : 'chevronRight'} size=${14} />
       <span class=${live ? 'shimmer' : ''}>${toolText}</span>
       ${failed > 0
@@ -830,7 +830,7 @@ function Activity({ room, item, live, cwd }) {
     </button>
     ${media.length > 0 && html`<div class="ml-[21px] mb-1"><${ToolMedia} room=${room} list=${media} size="strip" /></div>`}
     ${open && html`<div ref=${column} onScroll=${onScroll} onClick=${onOpenRow} class="ml-[7px] pl-4 border-l border-line flex flex-col max-h-[min(26rem,55vh)] overflow-y-auto">
-      ${hiddenSteps > 0 && html`<button type="button" onClick=${showEarlier} class="h-8 shrink-0 text-left text-[12.5px] text-muted hover:text-fg">Show earlier steps (${hiddenSteps})</button>`}
+      ${hiddenSteps > 0 && html`<button type="button" onClick=${showEarlier} class="h-8 shrink-0 text-left text-xs text-muted hover:text-fg">Show earlier steps (${hiddenSteps})</button>`}
       ${runs.slice(first).map((run, i, list) => renderRun(run, i === list.length - 1))}
     </div>`}
     ${tail.length > 0 && html`<div class="ml-[7px] pl-4 border-l border-line flex flex-col">
@@ -857,7 +857,7 @@ export function GuardLine({ item }) {
   // ("deny at 0.90 confidence"), so the record's `confidence` is not
   // repeated here.
   const why = g.reason || '';
-  return html`<div data-guard-line=${g.checkpoint || ''} class="flex items-start gap-2 py-1 px-1 text-[13px] text-muted">
+  return html`<div data-guard-line=${g.checkpoint || ''} class="flex items-start gap-2 py-1 px-1 text-sm text-muted">
     <${Icon} name="shield" size=${14} class="mt-0.5 shrink-0 text-warn" />
     <div class="min-w-0">
       ${g.misconfigured
@@ -923,18 +923,18 @@ export function ApprovalCard({ room, seg }) {
 
   if (!pending) {
     const outcome = seg.status === 'answered' ? chosen?.name || seg.optionId : 'Withdrawn';
-    return html`<div class="rounded-xl border border-line bg-panel px-3 py-2 text-[13px]">
+    return html`<div class="rounded-xl border border-line bg-panel px-3 py-2 text-sm">
       <button type="button" aria-expanded=${showAsked} onClick=${() => setShowAsked(!showAsked)} class="w-full flex items-center gap-2 text-left text-muted hover:text-fg">
         <${Icon} name="shield" size=${14} class="shrink-0 text-faint" />
         <span class="shrink-0 font-medium text-fg">${outcome}</span>
-        <span class="min-w-0 flex-1 truncate font-mono text-[12px]">${text.split('\n')[0]}</span>
+        <span class="min-w-0 flex-1 truncate font-mono text-xs">${text.split('\n')[0]}</span>
         <${Icon} name=${showAsked ? 'chevronUp' : 'chevronDown'} size=${14} class="shrink-0" />
       </button>
       ${showAsked && html`${seg.status !== 'answered' && html`<p class="text-muted mt-2">The turn ended before an answer.</p>`}${detail}`}
     </div>`;
   }
 
-  return html`<div role="alert" class="rounded-xl border border-warn/40 bg-warn/10 px-4 py-3 text-[13px]">
+  return html`<div role="alert" class="rounded-xl border border-warn/40 bg-warn/10 px-4 py-3 text-sm">
     <div class="flex items-center gap-2.5">
       <${Icon} name="shield" class="shrink-0 text-warn" />
       <div class="min-w-0 font-medium">${APPROVAL_ASK[r.action] || 'The agent asks for permission'}</div>
@@ -955,7 +955,7 @@ function PlanCard({ entries }) {
   const list = Array.isArray(entries) ? entries : [];
   if (!list.length) return null;
   const done = list.filter((e) => e.status === 'completed').length;
-  return html`<div class="rounded-xl border border-line bg-panel px-4 py-3 text-[13px]">
+  return html`<div class="rounded-xl border border-line bg-panel px-4 py-3 text-sm">
     <div class="flex items-center gap-2 text-xs text-muted mb-2"><span class="font-medium text-fg">Plan</span><span>${done} of ${list.length} done</span></div>
     <ol class="flex flex-col gap-1.5">
       ${list.map((e, i) => {
@@ -963,7 +963,7 @@ function PlanCard({ entries }) {
         return html`<li key=${i} class="flex items-start gap-2">
           <${Icon} name=${icon} size=${14} class=${cx('mt-0.5 shrink-0', tone)} />
           <span class=${cx('min-w-0 break-words', e.status === 'completed' && 'text-muted line-through')}>${e.content || e.title}</span>
-          ${e.priority === 'high' && html`<span class="ml-auto shrink-0 text-[11px] text-warn">high</span>`}
+          ${e.priority === 'high' && html`<span class="ml-auto shrink-0 text-2xs text-warn">high</span>`}
         </li>`;
       })}
     </ol>
@@ -976,7 +976,7 @@ function Status({ room }) {
   const view = liveStatus(room);
   if (!view) return null;
   if (!view.provider) {
-    return html`<div class="flex items-center gap-2 text-[13px] text-muted py-1" role="status">
+    return html`<div class="flex items-center gap-2 text-sm text-muted py-1" role="status">
       <span class="orb live"></span>
       <span class="shimmer">${view.text}</span>
       ${view.note && html`<span class="text-faint text-xs">${view.note}</span>`}
@@ -998,7 +998,7 @@ function Status({ room }) {
   else if (room.info?.compacting || live?.phase?.phase === 'compacting') text = COMPACTING;
   else if (live?.phase?.phase === 'reasoning') text = 'Thinking';
   const secs = live ? turnSeconds(live) : 0;
-  return html`<div class="flex items-center gap-2 text-[13px] text-muted py-1" role="status">
+  return html`<div class="flex items-center gap-2 text-sm text-muted py-1" role="status">
     <span class="orb live" style=${live?.phase?.phase === 'retry_wait' ? 'background:var(--bad)' : live?.phase?.phase === 'offline' ? 'background:var(--warn)' : ''}></span>
     <span class="shimmer">${text}…</span>
     ${secs === null ? html`<span class="text-faint text-xs">—</span>` : secs > 2 && html`<span class="text-faint text-xs">${secs >= 60 ? Math.floor(secs / 60) + 'm ' : ''}${secs % 60}s</span>`}
@@ -1013,7 +1013,7 @@ function HonestyCard({ room }) {
   // One click closes the failure: neither the stored-failure card nor the
   // interrupted card takes this one's place.
   const dismiss = () => { dismissInterruption(room); dismissFailure(room); };
-  return html`<div role="alert" class="rounded-xl border border-bad/30 bg-bad/10 px-4 py-3 text-[13px]">
+  return html`<div role="alert" class="rounded-xl border border-bad/30 bg-bad/10 px-4 py-3 text-sm">
     <div class="flex items-start gap-2.5">
       <${Icon} name="alert" class="text-bad mt-0.5" />
       <div class="flex-1 min-w-0">
@@ -1040,7 +1040,7 @@ export function FailedCard({ room }) {
   // binding, and nothing falls back to a provider. "Choose an agent" opens the
   // picker the composer already has.
   if (f.code === 'agent_unavailable') {
-    return html`<div role="alert" data-agent-gone class="rounded-xl border border-bad/30 bg-bad/10 px-4 py-3 text-[13px]">
+    return html`<div role="alert" data-agent-gone class="rounded-xl border border-bad/30 bg-bad/10 px-4 py-3 text-sm">
       <div class="flex items-start gap-2.5">
         <${Icon} name="alert" class="text-bad mt-0.5" />
         <div class="flex-1 min-w-0">
@@ -1064,14 +1064,14 @@ export function FailedCard({ room }) {
   // are the facts underneath it, never a substitute for it. Held queue
   // entries are the server's — the tray's banner decides them.
   const heldCount = (room.inputItems || []).filter((x) => x.status === 'held').length || (room.queueState?.held ? 1 : 0);
-  return html`<div role="alert" class="rounded-xl border border-bad/30 bg-bad/10 px-4 py-3 text-[13px]">
+  return html`<div role="alert" class="rounded-xl border border-bad/30 bg-bad/10 px-4 py-3 text-sm">
     <div class="flex items-start gap-2.5">
       <${Icon} name="alert" class="text-bad mt-0.5" />
       <div class="flex-1 min-w-0">
         <div class="font-medium">${afterText ? 'Turn failed after it started answering' : f.code === 'offline' ? 'No internet connection' : 'Turn failed'}</div>
         <div class="text-muted mt-0.5 break-words">${f.message || 'The frame carried no message — only the status below.'}</div>
         ${afterText && html`<div class="text-muted mt-1">The answer above is incomplete.</div>`}
-        ${(f.status || f.code) && html`<div class="text-faint text-[11px] mt-1 font-mono">${[f.status, f.code].filter(Boolean).join(' · ')}</div>`}
+        ${(f.status || f.code) && html`<div class="text-faint text-2xs mt-1 font-mono">${[f.status, f.code].filter(Boolean).join(' · ')}</div>`}
         ${heldCount > 0 && html`<div class="text-faint mt-1">${heldCount} queued ${heldCount === 1 ? 'message is' : 'messages are'} on hold.</div>`}
       </div>
     </div>
@@ -1140,7 +1140,7 @@ export function InterruptedCard({ room }) {
   else if (provider && cut) note = 'The automatic try was already used. Continue now resumes it.';
   else if (provider) note = 'Auto continue does not apply to this kind of stop. Continue now resumes it.';
   else note = "The harness cannot resume this runtime's turn; a rerun could repeat its side effects.";
-  return html`<div class="rounded-xl border border-warn/30 bg-warn/10 px-4 py-3 text-[13px]">
+  return html`<div class="rounded-xl border border-warn/30 bg-warn/10 px-4 py-3 text-sm">
     <div class="flex items-start gap-2.5">
       <${Icon} name="alert" class="text-warn mt-0.5" />
       <div class="flex-1 min-w-0">
@@ -1175,7 +1175,7 @@ export function RoomLine({ room }) {
   }, [room?.id]);
   const line = roomLine(room, waiting);
   if (!line) return null;
-  return html`<div class="flex items-center gap-1.5 px-1 py-1 text-[12px] text-muted whitespace-nowrap" title=${line.tip || undefined}>
+  return html`<div class="flex items-center gap-1.5 px-1 py-1 text-xs text-muted whitespace-nowrap" title=${line.tip || undefined}>
     ${line.blind
       ? html`<span class="orb idle"></span>`
       : html`<${Icon} name="queue" size=${13} class="text-muted shrink-0" />`}
@@ -1380,7 +1380,7 @@ export function Transcript({ room, scroller, onAnchorLost }) {
       // thin rule naming it, not a bubble — the summary it kept stays one
       // click behind the line. The flanking rules give the label all the
       // room that is left, so at any width the word stays whole.
-      case 'compaction': return html`<details key=${it.id} class="text-[13px] text-muted mb-4">
+      case 'compaction': return html`<details key=${it.id} class="text-sm text-muted mb-4">
         <summary class="list-none cursor-pointer py-1" title="History compacted — read the summary it kept">
           <span role="separator" aria-label="History compacted" class="flex items-center gap-3">
             <span class="flex-1 border-t border-line"></span>
@@ -1402,10 +1402,10 @@ export function Transcript({ room, scroller, onAnchorLost }) {
         if (!it.heartbeat && !it.withheld) return body;
         return html`<div key=${it.id}>
           ${it.heartbeat && html`<a href=${'#/c/' + encodeURIComponent(it.heartbeat.room)} data-heartbeat-report title="This report came from a heartbeat — open its run"
-            class="inline-flex items-center gap-1 mb-1 text-[11.5px] text-warn hover:underline">
+            class="inline-flex items-center gap-1 mb-1 text-xs text-warn hover:underline">
             <${Icon} name="pulse" size=${11} /> from a heartbeat
           </a>`}
-          ${it.withheld && html`<div data-not-delivered class="inline-flex items-center gap-1 mb-1 text-[11.5px] text-warn">
+          ${it.withheld && html`<div data-not-delivered class="inline-flex items-center gap-1 mb-1 text-xs text-warn">
             <${Icon} name="shield" size=${11} /> Not delivered
           </div>`}
           ${body}
@@ -1416,13 +1416,13 @@ export function Transcript({ room, scroller, onAnchorLost }) {
       case 'heartbeatCut': return html`<${HeartbeatCut} key=${it.id} room=${r} item=${it} renderItem=${renderItem} />`;
       // A run of routine heartbeat acknowledgements is one muted status
       // line — no fold to open, no action, nothing the owner must read.
-      case 'routineHeartbeats': return html`<p key=${it.id} data-heartbeat-routine class="py-1 text-[13px] text-muted">${it.count === 1 ? 'Heartbeat checked, nothing needed.' : `Heartbeat checked ${it.count}×, nothing needed.`}</p>`;
+      case 'routineHeartbeats': return html`<p key=${it.id} data-heartbeat-routine class="py-1 text-sm text-muted">${it.count === 1 ? 'Heartbeat checked, nothing needed.' : `Heartbeat checked ${it.count}×, nothing needed.`}</p>`;
       case 'subagent': return html`<${SubagentCard} key=${it.id} item=${it} />`;
       case 'delegated': return html`<${DelegatedRow} key=${it.id} item=${it} />`;
       // A turn that ran on a fallback says so once, in its own row above the
       // answer. It is a record, not a message: no avatar, no bubble, no Retry,
       // no timestamp, no danger colour.
-      case 'fallback': return html`<p key=${it.id} data-fallback-line class="py-1 text-[13px] text-muted">${fallbackNoticeText(it.fallback, state)}</p>`;
+      case 'fallback': return html`<p key=${it.id} data-fallback-line class="py-1 text-sm text-muted">${fallbackNoticeText(it.fallback, state)}</p>`;
       // A guard denial is the same kind of record — drawn from the server's
       // `guard` field, never from the line's body (that text is the feedback
       // a model reads) and never shown to a contact.
@@ -1459,7 +1459,7 @@ export function Transcript({ room, scroller, onAnchorLost }) {
   return html`<div class="flex flex-col gap-4 py-6">
     ${r.hist.more && html`<div ref=${sentinel} aria-busy=${r.hist.loadingEarlier ? 'true' : 'false'} aria-label="Earlier messages">
       ${r.hist.earlierError
-        ? html`<div role="alert" class="flex items-center justify-center gap-3 py-3 text-[13px] text-muted">
+        ? html`<div role="alert" class="flex items-center justify-center gap-3 py-3 text-sm text-muted">
             <span>Could not load earlier messages.</span>
             <${Button} kind="ghost" onClick=${() => loadEarlier(r)}>Retry</${Button}>
           </div>`
@@ -1472,7 +1472,7 @@ export function Transcript({ room, scroller, onAnchorLost }) {
     </div>`}
     ${empty && r.infoStatus === 'ready' && (isBossRoom({ id: r.id, ...r.info })
       ? html`<${BossIntro} />`
-      : html`<p class="text-center text-faint text-[13px] py-10">This thread has no messages yet.</p>`)}
+      : html`<p class="text-center text-faint text-sm py-10">This thread has no messages yet.</p>`)}
     ${items.map((it, i) => {
       if (moved.has(it.id)) return null;
       return html`<${RecycledRow} key=${'hist:' + it.id} rowKey=${'hist:' + it.id} scroller=${scroller} estimate=${estimateRowHeight(it)} initiallyMounted=${i >= items.length - START_ROWS}>

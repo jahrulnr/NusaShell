@@ -46,6 +46,8 @@ type toolDTO struct {
 	Parameters  json.RawMessage `json:"parameters,omitempty"`
 	Enabled     bool            `json:"enabled"`
 	Permission  string          `json:"permission"`
+	Server      string          `json:"server,omitempty"`
+	External    bool            `json:"external,omitempty"`
 }
 
 func toTool(s valueobject.ToolSchema) toolDTO {
@@ -55,6 +57,8 @@ func toTool(s valueobject.ToolSchema) toolDTO {
 		Parameters:  s.Parameters(),
 		Enabled:     s.Enabled(),
 		Permission:  s.Permission().String(),
+		Server:      s.MCPServer(),
+		External:    s.MCPTransport() != "",
 	}
 }
 

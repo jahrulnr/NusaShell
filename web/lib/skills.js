@@ -8,6 +8,8 @@ import { ApiError, api, errorText } from './api.js';
 
 export const SKILL_GONE = 'This skill changed since this page loaded. Reload the list to see its current state.';
 
+// A list row's short word for changedCause; the detail shows the sentence.
+export const SKILL_ROW_CHANGED = 'File changed';
 export const UNTRACKED_REASON = 'The loop did not learn this skill, and it only edits skills it learned.';
 
 // route_not_mounted means this server never mounted the skills routes.
@@ -105,7 +107,7 @@ export const MODE_LABEL = { off: 'Off', observe: 'Observe', suggest: 'Learn' };
 export const MODE_SENTENCE = {
   off: 'Off — nothing runs, and the loop learns nothing.',
   observe: 'Observe — the loop logs one line for each finished turn that shows a signal, and writes nothing.',
-  suggest: 'Learn — the loop writes and improves skills on its own from your turns in the web UI. Revert any change below.',
+  suggest: 'Learn — the loop writes and improves skills on its own from your turns in the web UI. Changes the loop made lists them, and can revert each one.',
 };
 export const MODE_NO_MODEL = 'Learning needs a utility model. None is assigned in Settings, so the loop learns nothing.';
 export const MODE_READ_FAILED = 'Could not read the skill settings.';

@@ -64,7 +64,7 @@ export function AgentOptions({ room: r }) {
   const modeName = sessionModeName(r);
   return html`<div class="relative min-w-0">
     <button type="button" onPointerDownCapture=${press.onPointerDownCapture} onClick=${press.onClick} aria-expanded=${open} title="Agent session options"
-      class="flex w-full min-w-0 items-center gap-1.5 h-8 px-2 rounded-lg text-[13px] text-muted hover:text-fg hover:bg-hover max-w-40">
+      class="flex w-full min-w-0 items-center gap-1.5 h-8 px-2 rounded-lg text-sm text-muted hover:text-fg hover:bg-hover max-w-40">
       <${Icon} name="sliders" size=${14} class="shrink-0" />
       <span class="truncate">${modeName || 'Options'}</span>
     </button>
@@ -126,12 +126,12 @@ export function SessionOptionsBody({ room: r, showHeading = true }) {
         <span class="flex-1">The agent reports no options right now.</span>
         <button type="button" class="text-accent shrink-0" onClick=${() => loadAgentOptions(r, { force: true })}>Refresh</button>
       </div>`}
-      ${opts.list.length > 0 && html`<div class="grid grid-cols-2 gap-x-3 gap-y-2.5 px-3 py-2.5 text-[13px]">
+      ${opts.list.length > 0 && html`<div class="grid grid-cols-2 gap-x-3 gap-y-2.5 px-3 py-2.5 text-sm">
         ${opts.list.map((o) => html`<label key=${o.id} class="flex flex-col gap-1 min-w-0">
           <span class="flex items-center gap-1.5 text-xs text-muted min-w-0" title=${o.description || o.name}>
             <span class="truncate">${o.name}</span>
             ${busy === o.id && html`<${Spinner} size=${11} />`}
-            ${pendOpts[o.id] !== undefined && html`<span class="text-[11px] text-faint shrink-0">next turn</span>`}
+            ${pendOpts[o.id] !== undefined && html`<span class="text-2xs text-faint shrink-0">next turn</span>`}
           </span>
           ${o.type === 'boolean'
             ? html`<span class="h-7 flex items-center"><${Toggle} checked=${sessionOptionValue(r, o) === 'true'} label=${o.name} onChange=${(v) => set(o, String(v))} /></span>`
@@ -139,7 +139,7 @@ export function SessionOptionsBody({ room: r, showHeading = true }) {
                 options=${(o.choices || []).map((c) => ({ value: c.value, text: c.name }))} onChange=${(v) => set(o, v)} />`}
         </label>`)}
       </div>`}
-      ${rules.length > 0 && html`<div class="shrink-0 border-t border-line px-3 py-2.5 text-[13px]">
+      ${rules.length > 0 && html`<div class="shrink-0 border-t border-line px-3 py-2.5 text-sm">
         <div class="text-xs text-faint mb-1.5">Always allowed in this thread</div>
         <div class="flex flex-wrap gap-1.5">
           ${rules.map((x) => html`<span key=${x.id} class="inline-flex items-center gap-1 h-6 pl-2 pr-1 rounded-md border border-line text-xs">

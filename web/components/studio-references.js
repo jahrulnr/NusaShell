@@ -55,7 +55,7 @@ function RefItem({ room, f, kindOf, role, onRemove }) {
       <button type="button" aria-label=${'Remove ' + f.name} onClick=${() => onRemove(f)}
         class="absolute right-1 top-1 size-6 inline-flex items-center justify-center rounded text-faint hover:text-fg hover:bg-hover"><${Icon} name="x" size=${12} /></button>
     </div>
-    <div class=${cx('truncate text-center text-[11px]', f.status === 'error' ? 'text-bad' : 'text-muted')}>${f.status === 'error' ? f.error : role || f.name}</div>
+    <div class=${cx('truncate text-center text-2xs', f.status === 'error' ? 'text-bad' : 'text-muted')}>${f.status === 'error' ? f.error : role || f.name}</div>
   </div>`;
   return candidate
     ? html`<${ReferenceSource} candidate=${candidate}>${tile}<${RefMenu} name=${f.name} candidate=${candidate} /></${ReferenceSource}>`

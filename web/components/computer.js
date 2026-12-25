@@ -13,7 +13,7 @@ import {
   removeComputer, requestPermissions, installStatusText, installPercent,
 } from '../lib/computer.js';
 import { Icon } from './icons.js';
-import { Button, ErrorBlock, Select, Spinner, Toggle } from './ui.js';
+import { Button, ErrorBlock, PageHeader, Select, Spinner, Toggle } from './ui.js';
 
 // PACE_OPTIONS are the two speeds Optimus understands; the server
 // normalizes anything else back to natural.
@@ -28,10 +28,7 @@ const START_POLL_MS = 5000;
 const START_POLLS = 24;
 
 function Header() {
-  return html`<div class="mb-4">
-    <h2 class="text-[17px] font-semibold">Computer use</h2>
-    <p class="text-muted text-[13px] mt-0.5">Lets a thread see this computer's screen and use the mouse and keyboard through Optimus. Moving your mouse stops it.</p>
-  </div>`;
+  return html`<${PageHeader} title="Computer use" desc="Lets a thread see this computer's screen and use the mouse and keyboard through Optimus. Moving your mouse stops it." />`;
 }
 
 export function Computer() {
@@ -111,7 +108,7 @@ export function Computer() {
               <span class="font-medium">Optimus</span>
               ${state === 'installing' && html`<${Spinner} size=${12} />`}
             </div>
-            <p class="text-muted text-[13px] mt-0.5" role=${state === 'installing' ? 'status' : undefined}>${detail}</p>
+            <p class="text-muted text-sm mt-0.5" role=${state === 'installing' ? 'status' : undefined}>${detail}</p>
             ${state === 'installing' && html`
               <div class="mt-2 h-1.5 rounded-full bg-line overflow-hidden" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow=${installPct}>
                 <div class="h-full bg-accent transition-all" style=${{ width: installPct + '%' }}></div>
@@ -131,7 +128,7 @@ export function Computer() {
       ${controlsVisible ? html`<section class="rounded-xl border border-line bg-panel px-4 py-3.5 flex flex-col gap-3">
         <div class="flex items-center gap-3">
           <div class="flex-1 min-w-0">
-            <div class="text-[13px] font-medium">Control this computer</div>
+            <div class="text-sm font-medium">Control this computer</div>
             <div class="text-xs text-muted mt-0.5">Threads can see the screen and use the mouse and keyboard.</div>
           </div>
           ${busy === 'enabled' ? html`<${Spinner} size=${14} />`
@@ -146,7 +143,7 @@ export function Computer() {
         </label>
         <div class="flex items-center gap-3">
           <div class="flex-1 min-w-0">
-            <div class="text-[13px] font-medium">Pointer ring</div>
+            <div class="text-sm font-medium">Pointer ring</div>
             <div class="text-xs text-muted mt-0.5">Shows a ring around the pointer while a thread drives it.</div>
           </div>
           ${busy === 'overlay' ? html`<${Spinner} size=${14} />`

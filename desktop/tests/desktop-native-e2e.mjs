@@ -1146,48 +1146,106 @@ function captureWindow(winId, file) {
 
 // openBrowserPane routes the shell window to the room and keeps the
 // Browser pane open through the thread view document — the same state
-// the owner produces by clicking the pane tab. Returns once the web
-// client's own slot element exists and the native view has been placed
-// into it (the fixture page target reports visible).
+// the owner produces by clicking the pane tab. The kept document is a
+// hint, not a guarantee: when the pane is not already open for this
+// room the helper clicks the real controls — the side pane's Browser
+// tab, else the header's right-panel toggle — until the BrowserPanel
+// slot element exists, then waits for the slot, the active tab, the
+// New tab control, and the placed native view to agree before
+// returning the shell page target.
 async function openBrowserPane(cdpWS, convID) {
   const put = await threadViewPut(convID, { pane: 'browser' });
   assert.equal(put.status, 200, `view PUT -> ${put.status}: ${JSON.stringify(put.body).slice(0, 200)}`);
   const pages = await cdpPageTargets(cdpWS);
   const mainPage = pages.find((t) => t.url.startsWith(coreURL));
   assert.ok(mainPage, 'shell page target missing');
-  // The C7b-injected slot must go before the real pane renders: left in
-  // the DOM its fixed rect overlaps the real slot's probe points at
-  // pane sizes, covered stays true, and every native view hides — the
-  // P1c5 blank captures. The pane is not open yet, so only the injected
-  // element matches.
-  await cdpEvaluate(mainPage.webSocketDebuggerUrl,
-    'document.querySelectorAll("[data-native-browser-slot]").forEach((el) => el.remove()); true');
-  await cdpEvaluate(mainPage.webSocketDebuggerUrl,
+  const mainWS = mainPage.webSocketDebuggerUrl;
+  // Only the harness-injected C7b slot is removed here: left in the DOM
+  // its fixed rect overlaps the real slot's probe points at pane sizes,
+  // covered stays true, and every native view hides — the P1c5 blank
+  // captures. A real BrowserPanel slot belongs to the product and is
+  // never touched.
+  await cdpEvaluate(mainWS,
+    'document.querySelectorAll("[data-native-browser-slot][data-e2e-injected]").forEach((el) => el.remove()); true');
+  await cdpEvaluate(mainWS,
     `location.href = ${JSON.stringify(`${coreOrigin()}/#/c/${convID}`)}`);
   const paneDiag = `(() => {
     const s = document.querySelector('[data-native-browser-slot]');
     const r = s ? s.getBoundingClientRect() : null;
-    return { slot: !!s, rect: r ? [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)] : null,
+    return { slot: !!s, injected: s ? s.hasAttribute('data-e2e-injected') : null,
+      conv: s?.getAttribute('data-conversation-id') ?? null, tab: s?.getAttribute('data-tab-id') ?? null,
+      rect: r ? [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)] : null,
+      route: location.hash,
       profile: document.querySelector('select[aria-label="Browser profile"]')?._value ?? null,
       text: document.body.innerText.slice(0, 140) };
   })()`;
-  const paneState = async () => cdpEvaluate(mainPage.webSocketDebuggerUrl, paneDiag).catch((e) => ({ err: String(e) }));
-  await waitFor('browser pane slot in the shell window', async () =>
-    cdpEvaluate(mainPage.webSocketDebuggerUrl,
-      '!!document.querySelector("[data-native-browser-slot]")').catch(() => false),
-    15000, 300)
+  const paneState = async () => cdpEvaluate(mainWS, paneDiag).catch((e) => ({ err: String(e) }));
+
+  // Navigation alone does not always open the pane — a kept view can
+  // park pane:"browser" instead. Each poll performs the one click the
+  // current chrome allows: this room's slot already there ends the
+  // step, an open side pane gets its Browser tab selected, and a closed
+  // pane gets the header's right-panel toggle.
+  await waitFor('browser pane slot in the shell window', async () => {
+    const acted = await cdpEvaluate(mainWS, `(() => {
+      const slot = document.querySelector('[data-native-browser-slot]');
+      if (slot && slot.getAttribute('data-conversation-id') === ${JSON.stringify(convID)}) return 'slot';
+      const sidepane = document.getElementById('thread-sidepane');
+      if (sidepane) {
+        const tab = [...sidepane.querySelectorAll('[role=tab]')]
+          .find((el) => el.getAttribute('aria-label') === 'Browser');
+        if (tab && tab.getAttribute('aria-selected') !== 'true') { tab.click(); return 'browser-tab'; }
+        return 'sidepane';
+      }
+      const toggle = document.querySelector('button[aria-label="Toggle right panel"]');
+      if (toggle && toggle.getAttribute('aria-pressed') !== 'true') { toggle.click(); return 'toggle'; }
+      return 'wait';
+    })()`).catch(() => null);
+    return acted === 'slot' ? true : null;
+  }, 15000, 250)
     .catch(async (e) => { throw new Error(`${e.message} — pane=${JSON.stringify(await paneState())}`); });
-  // The slot-probe places the view on its own poll; wait until the
-  // room's fixture page reports visible at a real size, not hidden.
-  await waitFor('native view placed in the pane slot', async () => {
-    const list = await cdpPageTargets(cdpWS);
-    const tabPages = list.filter((t) => t.url.startsWith(fixtureOrigin));
-    for (const t of tabPages) {
+
+  // Any fixture-origin page being visible is not enough: the sample
+  // must name this room on the active tab at a real size with New tab
+  // enabled, and a CDP page target for the active URL must be visible
+  // at a real size — the same shape p392WaitPanelSettled waits for,
+  // doubled: two good samples 100 ms apart within 1 px of rect drift.
+  let lastGood = null;
+  await waitFor(`browser pane settled for room ${convID}`, async () => {
+    const status = await browserStatus(convID).catch(() => null);
+    const active = (status?.body?.tabs || []).find((t) => t.active);
+    const urls = new Set([active?.url, status?.body?.page?.url].filter(Boolean));
+    if (status?.status !== 200 || !active?.id || !urls.size) { lastGood = null; return null; }
+    const ui = await cdpEvaluate(mainWS, `(() => {
+      const h = location.hash.replace(/^#\\/?/, '');
+      const [a, b] = h.split('/');
+      let route = false;
+      try { route = a === 'c' && !!b && decodeURIComponent(b) === ${JSON.stringify(convID)}; } catch { /* keep false */ }
+      const s = document.querySelector('[data-native-browser-slot]');
+      const r = s ? s.getBoundingClientRect() : null;
+      const nt = document.querySelector('button[aria-label="New tab"]');
+      return { route,
+        conv: s?.getAttribute('data-conversation-id') ?? null,
+        tab: s?.getAttribute('data-tab-id') ?? null,
+        rect: r ? [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)] : null,
+        newTab: !!nt && !nt.disabled };
+    })()`).catch(() => null);
+    if (!ui?.route || ui.conv !== convID || ui.tab !== active.id || !ui.newTab ||
+        !ui.rect || ui.rect[2] <= 100 || ui.rect[3] <= 100) { lastGood = null; return null; }
+    const targets = await cdpPageTargets(cdpWS).catch(() => []);
+    let view = null;
+    for (const t of targets) {
+      if (!urls.has(t.url)) continue;
       const st = await cdpViewState(t.webSocketDebuggerUrl).catch(() => null);
-      if (st?.state === 'visible' && st.w > 100 && st.h > 100) return st;
+      if (st?.state === 'visible' && st.w > 100 && st.h > 100) { view = { url: t.url, w: st.w, h: st.h }; break; }
     }
-    return null;
-  }, 15000, 300)
+    if (!view) { lastGood = null; return null; }
+    const now = Date.now();
+    const repeat = lastGood && now - lastGood.at >= 100 &&
+      lastGood.rect.every((v, i) => Math.abs(v - ui.rect[i]) <= 1);
+    lastGood = { at: now, rect: ui.rect, view };
+    return repeat ? { status, active, ui, view } : null;
+  }, 15000, 120)
     .catch(async (e) => { throw new Error(`${e.message} — pane=${JSON.stringify(await paneState())}`); });
   return mainPage;
 }
@@ -1265,9 +1323,10 @@ const fixturePage = (pages, pathname) => pages.find((t) => {
 // same element over CDP — the harness owns no preload either.
 async function injectNativeSlot(mainWSURL, conversationId, tabId, rect) {
   return cdpEvaluate(mainWSURL, `(() => {
-    document.querySelectorAll('[data-native-browser-slot]').forEach((el) => el.remove());
+    document.querySelectorAll('[data-native-browser-slot][data-e2e-injected]').forEach((el) => el.remove());
     const slot = document.createElement('div');
     slot.setAttribute('data-native-browser-slot', '');
+    slot.setAttribute('data-e2e-injected', '1');
     slot.setAttribute('data-conversation-id', ${JSON.stringify(conversationId)});
     slot.setAttribute('data-tab-id', ${JSON.stringify(tabId)});
     slot.style.cssText = 'position:fixed;left:${rect.x}px;top:${rect.y}px;width:${rect.width}px;height:${rect.height}px;z-index:2147483647;';
@@ -1899,11 +1958,44 @@ try {
       method, headers: apiHeaders(), body: JSON.stringify(body),
     });
     const viewport = () => p1Eval(convA, '({ width: innerWidth, height: innerHeight })');
+    const cdpWS = cdpBrowserWS('electron1.log');
+    assert.ok(cdpWS, 'no DevTools websocket URL in electron1.log');
+    const shellPage = (await cdpPageTargets(cdpWS)).find((t) => t.url.startsWith(coreURL));
+    assert.ok(shellPage, 'shell page target missing');
+    const shellSlot = () => cdpEvaluate(shellPage.webSocketDebuggerUrl, `(() => {
+      const el = document.querySelector('[data-native-browser-slot]');
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) };
+    })()`).catch(() => null);
     try {
       await browserDevice(convA, 'responsive');
       await navigate(convA, `${fixtureOrigin}/scaled`);
       await waitTitle(convA, 'E2E Scaled Input');
-      const full = await waitFor('the panel size', async () => { const v = await viewport(); return v.width > 100 ? v : null; });
+      // 'full' is the viewport the live slot rectangle produces — the
+      // first >100px read can catch the view mid-resize after the
+      // previous check's fixed desktop metrics. Sample until the page
+      // viewport matches the slot within 1px in both dimensions, twice
+      // in a row at least 100ms apart.
+      const samples = [];
+      let lastGood = null;
+      const full = await waitFor('the panel-size viewport', async () => {
+        const v = await viewport().catch(() => null);
+        const slot = await shellSlot();
+        samples.push({ at: Date.now(), viewport: v, slot });
+        if (samples.length > 8) samples.shift();
+        if (!v || !slot) { lastGood = null; return null; }
+        if (Math.abs(v.width - slot.width) > 1 || Math.abs(v.height - slot.height) > 1) { lastGood = null; return null; }
+        const now = Date.now();
+        const stable = lastGood && now - lastGood.at >= 100 &&
+          Math.abs(lastGood.v.width - v.width) <= 1 && Math.abs(lastGood.v.height - v.height) <= 1;
+        lastGood = { at: now, v };
+        return stable ? v : null;
+      }, 15000, 120).catch(async (e) => {
+        evidence('p1-s6d-viewport-timeout.json', { samples, error: e.message });
+        const last = samples[samples.length - 1];
+        throw new Error(`${e.message}; last viewport=${JSON.stringify(last?.viewport)} slot=${JSON.stringify(last?.slot)}`);
+      });
       let zoomed, point;
       for (const percent of [50, 150, 200]) {
         const status = await send('PUT', 'zoom', { percent });
@@ -1924,7 +2016,13 @@ try {
       assert.deepEqual((await send('POST', 'find', { query: '' })).body, { matches: 0, active: 0 });
       assert.equal(await p1Eval(convA, 'CSS.highlights.size'), 0);
       assert.equal((await send('PUT', 'zoom', { percent: 100 })).body.device.zoom, undefined);
-      await waitFor('the full layout', async () => { const v = await viewport(); return v.width === full.width && v.height === full.height ? v : null; });
+      let lastVp = null;
+      await waitFor('the full layout', async () => {
+        const v = await viewport().catch(() => null);
+        lastVp = v;
+        return v && v.width === full.width && v.height === full.height ? v : null;
+      }, 30000, 150)
+        .catch((e) => { throw new Error(`${e.message}; full=${JSON.stringify(full)} last=${JSON.stringify(lastVp)}`); });
       evidence('p1-find-zoom.json', { full, zoomed, point, shot, find: find.body });
       return `layout ${full.width}x${full.height} -> ${zoomed.width}x${zoomed.height} at 200% and back; clicks landed at 50, 150, and 200%; find 1 of 1`;
     } finally {
@@ -2509,6 +2607,16 @@ try {
     // for the pick it already answered.
     const off = await browserAnnotateMode(convA, false);
     assert.equal(off.status, 200, `disarm -> ${off.status}`);
+    // The pane's pick dedup (triedPick/nativePickSeq) only resets when its
+    // 1s status poll observes armed:false; prove that observation landed
+    // before re-arming, or a picker seq restart reads as an old pick.
+    // The epoch redesign itself is #442.
+    await waitFor('the pane observed annotate disarm', async () => cdpEvaluate(panePage.webSocketDebuggerUrl, `(() => {
+      const b = document.querySelector('button[aria-label="Annotate"]');
+      return !!b && b.getAttribute('aria-pressed') === 'false';
+    })()`), 10000, 200);
+    await cdpEvaluate(panePage.webSocketDebuggerUrl,
+      'new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))', 5000, true);
     const baselines = {};
     for (const m of marks) {
       const base = await postMark(m.body, m.marker);
@@ -3523,6 +3631,40 @@ try {
       }
     }
   }
+  // p392ClearToasts dismisses every toast in the shell's aria-live
+  // container through its own Dismiss control, then waits for the
+  // container to hold no alert or status — a visible toast is unsettled
+  // setup state that can sit on top of the New tab button.
+  async function p392ClearToasts(mainWS) {
+    await waitFor('the shell toast container to clear', async () => {
+      await cdpEvaluate(mainWS, `(() => {
+        document.querySelectorAll('[aria-live] [role=alert] button[aria-label="Dismiss"], [aria-live] [role=status] button[aria-label="Dismiss"]')
+          .forEach((b) => b.click());
+        return true;
+      })()`);
+      return cdpEvaluate(mainWS,
+        `!document.querySelector('[aria-live] [role=alert], [aria-live] [role=status]')`);
+    }, 10000, 200);
+  }
+  // p392WaitClickPoint waits until the elementFromPoint at the target's
+  // center is the element or inside it, dismissing toasts on every poll
+  // so one appearing after the clear cannot race the real click.
+  async function p392WaitClickPoint(mainWS, selector) {
+    await waitFor(`shell click point inside ${selector}`, async () => {
+      await cdpEvaluate(mainWS, `(() => {
+        document.querySelectorAll('[aria-live] [role=alert] button[aria-label="Dismiss"], [aria-live] [role=status] button[aria-label="Dismiss"]')
+          .forEach((b) => b.click());
+        return true;
+      })()`);
+      return cdpEvaluate(mainWS, `(() => {
+        const el = document.querySelector(${JSON.stringify(selector)});
+        if (!el) return false;
+        const r = el.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return !!hit && (hit === el || el.contains(hit));
+      })()`);
+    }, 10000, 150);
+  }
   async function p392ShellClick(winId, mainPage, selector, { ctrl = false } = {}) {
     const point = await cdpEvaluate(mainPage.webSocketDebuggerUrl, `(() => {
       const el = document.querySelector(${JSON.stringify(selector)});
@@ -3615,6 +3757,8 @@ try {
     await waitTitle(room.convID, FIXTURE_TITLES['/one']);
     const { winId, mainPage } = await p392Pane(room.convID);
     const first = (await p392Active(room.convID)).active;
+    await p392ClearToasts(mainPage.webSocketDebuggerUrl);
+    await p392WaitClickPoint(mainPage.webSocketDebuggerUrl, 'button[aria-label="New tab"]');
     await p392ShellClick(winId, mainPage, 'button[aria-label="New tab"]');
     const blank = await waitFor('active about:blank tab after plus', async () => {
       const { active, tabs } = await p392Active(room.convID);

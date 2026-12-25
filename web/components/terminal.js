@@ -235,7 +235,7 @@ export function TerminalPane({ room: r, place, roots, active }) {
   return html`
     <div class="flex items-center gap-1 h-9 px-2 border-b border-line shrink-0">
       <div class="flex items-center gap-0.5 flex-1 min-w-0 overflow-x-auto">
-        ${list.sessions.map((s) => html`<span key=${s.id} class=${cx('flex items-center shrink-0 rounded-md text-[12px]', sel === s.id ? 'bg-hover text-fg' : 'text-muted hover:bg-hover hover:text-fg')}>
+        ${list.sessions.map((s) => html`<span key=${s.id} class=${cx('flex items-center shrink-0 rounded-md text-xs', sel === s.id ? 'bg-hover text-fg' : 'text-muted hover:bg-hover hover:text-fg')}>
           <button type="button" onClick=${() => pick(s.id)} title=${s.cwd} class="h-7 pl-2 pr-1 flex items-center gap-1 max-w-[9rem]">
             <span class=${cx('size-1.5 rounded-full shrink-0', s.state === 'live' ? 'bg-ok' : 'bg-faint')}></span>
             <span class="truncate">${termName(s)}</span>
@@ -248,19 +248,19 @@ export function TerminalPane({ room: r, place, roots, active }) {
       <div class="min-w-0 max-w-[45%]"><${RootPicker} roots=${roots} path=${where} onPick=${pickFolder} /></div>
       <${IconButton} icon="refresh" size=${14} label="Reconnect the terminal" onClick=${() => setGen((n) => n + 1)} class="size-7" />
     </div>
-    <p class="px-2 py-1 text-[11px] text-faint border-b border-line shrink-0">Terminals stop when NusaShell restarts.</p>
-    ${notice && html`<div class="flex items-center gap-2 px-3 py-2 border-b border-line text-[12px] shrink-0" role="status">
+    <p class="px-2 py-1 text-2xs text-faint border-b border-line shrink-0">Terminals stop when NusaShell restarts.</p>
+    ${notice && html`<div class="flex items-center gap-2 px-3 py-2 border-b border-line text-xs shrink-0" role="status">
       <span class="flex-1 min-w-0">${notice}</span>
       <button type="button" class="h-6 px-2 rounded-md border border-line hover:bg-hover" onClick=${() => setNotice('')}>Dismiss</button>
     </div>`}
-    ${!notice && st.status !== 'open' && st.status !== 'connecting' && html`<div class="flex items-center gap-2 px-3 py-2 border-b border-line text-[12px] shrink-0" role="status">
+    ${!notice && st.status !== 'open' && st.status !== 'connecting' && html`<div class="flex items-center gap-2 px-3 py-2 border-b border-line text-xs shrink-0" role="status">
       <${Icon} name=${st.status === 'exited' && st.ok ? 'info' : 'alert'} size=${14} class=${st.status === 'exited' && st.ok ? 'text-muted' : 'text-warn'} />
       <span class="flex-1 min-w-0">${st.message}</span>
       <button type="button" class="h-6 px-2 rounded-md border border-line hover:bg-hover"
         onClick=${st.status === 'exited' ? create : () => setGen((n) => n + 1)}>${st.status === 'exited' ? 'Start a new terminal' : 'Start again'}</button>
     </div>`}
     <div class="relative flex-1 min-h-0 bg-bg">
-      ${st.status === 'connecting' && html`<div class="absolute inset-0 grid place-items-center text-muted text-[13px] pointer-events-none"><span class="flex items-center gap-2"><${Spinner} size=${12} /> Starting the terminal…</span></div>`}
+      ${st.status === 'connecting' && html`<div class="absolute inset-0 grid place-items-center text-muted text-sm pointer-events-none"><span class="flex items-center gap-2"><${Spinner} size=${12} /> Starting the terminal…</span></div>`}
       <div ref=${box} class="absolute inset-0 pl-2 pt-1"></div>
     </div>`;
 }

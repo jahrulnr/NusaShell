@@ -44,16 +44,16 @@ export function DiagramPreview({ source }) {
 
   const zoomable = valid && !failed;
   return html`<div class="flex flex-col gap-3 min-h-0">
-    ${zoomable ? html`<${ZoomView} label="Diagram" class="h-[55dvh]" actions=${html`<${Button} kind="ghost" class="px-2 text-[12px] gap-1" onClick=${onCopy} busy=${copying}>
+    ${zoomable ? html`<${ZoomView} label="Diagram" class="h-[55dvh]" actions=${html`<${Button} kind="ghost" class="px-2 text-xs gap-1" onClick=${onCopy} busy=${copying}>
         <${Icon} name="copy" size=${13} /> Copy as image
       </${Button}>`}>
       <div ref=${mountRef} class="diagram-mount" />
-    </${ZoomView}>` : html`<div class="rounded-xl border border-line p-3 text-[13px] text-muted" style="background:var(--code-bg)">
+    </${ZoomView}>` : html`<div class="rounded-xl border border-line p-3 text-sm text-muted" style="background:var(--code-bg)">
       ${valid ? DIAGRAM_RENDER_FAIL : DIAGRAM_SOURCE_FAIL}
     </div>`}
     <details class="diagram-source">
-      <summary class="cursor-pointer text-[12px] text-muted select-none">Diagram source</summary>
-      <pre class="mt-1 max-h-56 overflow-auto rounded-lg border border-line p-2 text-[12px] whitespace-pre-wrap break-words" style="background:var(--code-bg)">${source}</pre>
+      <summary class="cursor-pointer text-xs text-muted select-none">Diagram source</summary>
+      <pre class="mt-1 max-h-56 overflow-auto rounded-lg border border-line p-2 text-xs whitespace-pre-wrap break-words" style="background:var(--code-bg)">${source}</pre>
     </details>
   </div>`;
 }

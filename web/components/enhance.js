@@ -13,7 +13,7 @@ import { Spinner } from './ui.js';
 // so a cancelled "new" form never receives an older form's result.
 let localSeq = 0;
 
-const actionCls = 'inline-flex items-center gap-1 h-7 max-sm:h-9 px-2 rounded-md text-[11.5px] text-muted hover:bg-hover hover:text-fg disabled:opacity-40 disabled:hover:bg-transparent transition-colors';
+const actionCls = 'inline-flex items-center gap-1 h-7 max-sm:h-9 px-2 rounded-md text-xs text-muted hover:bg-hover hover:text-fg disabled:opacity-40 disabled:hover:bg-transparent transition-colors';
 
 export function EnhanceButton({ kind, id, name, value, onChange, field, disabled, projectId }) {
   const [localId] = useState(() => 'local-' + ++localSeq);

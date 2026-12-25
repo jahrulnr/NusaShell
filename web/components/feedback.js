@@ -74,22 +74,22 @@ export function FeedbackButtons({ room, messageId, feedback }) {
       <${Icon} name="thumbDown" size=${15} />
     </button>
     <${Popover} open=${open} onClose=${skip} layer="top" placement="top-start" label=${FEEDBACK_TITLES[verdict]} class="sm:w-80 p-3 flex flex-col gap-2.5">
-      <div class="text-[13px] font-medium">${FEEDBACK_TITLES[verdict]}</div>
+      <div class="text-sm font-medium">${FEEDBACK_TITLES[verdict]}</div>
       <div class="flex flex-wrap gap-1.5" role="group" aria-label="Reason shortcuts">
         ${FEEDBACK_CHIPS[verdict].map((chip) => html`<button key=${chip} type="button"
           class="h-7 px-2.5 rounded-full border border-line text-xs text-muted hover:text-fg hover:border-accent/60 transition-colors"
           onClick=${() => setReason((cur) => chipAppend(cur, chip))}>${chip}</button>`)}
       </div>
       <textarea rows="3" aria-label="Reason" placeholder="Optional. Say why in your own words."
-        class="w-full resize-y rounded-lg bg-panel border border-line px-2.5 py-2 text-[13px] outline-none focus:border-accent"
+        class="w-full resize-y rounded-lg bg-panel border border-line px-2.5 py-2 text-sm outline-none focus:border-accent"
         value=${reason}
         onInput=${(e) => setReason(e.target.value)}
         onKeyDown=${(e) => {
           if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) { e.preventDefault(); send(); }
         }} />
       <div class="flex items-start justify-between gap-3">
-        <span class="text-[11px] leading-4 text-faint">Your reason can become a memory. You review it in Settings → Memory → Suggested.</span>
-        ${feedbackCount(reason.length) && html`<span class=${cx('shrink-0 tabular-nums text-[11px]', reason.length > FEEDBACK_REASON_MAX && 'text-bad')}>${reason.length}/${FEEDBACK_REASON_MAX}</span>`}
+        <span class="text-2xs leading-4 text-faint">Your reason can become a memory. You review it in Settings → Memory → Suggested.</span>
+        ${feedbackCount(reason.length) && html`<span class=${cx('shrink-0 tabular-nums text-2xs', reason.length > FEEDBACK_REASON_MAX && 'text-bad')}>${reason.length}/${FEEDBACK_REASON_MAX}</span>`}
       </div>
       ${failed && html`<div class="text-xs text-bad" role="alert">Feedback was not saved. Try again.</div>`}
       <div class="flex justify-end gap-2">

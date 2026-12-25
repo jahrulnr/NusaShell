@@ -45,8 +45,15 @@ const notifyChildren = (node, added, removed) => {
     queueMicrotask(flushObservers);
   }
 };
+// A failing assert prints both values with every enumerable field, to any
+// depth and with custom inspect off. One element would print the whole
+// document and every component in it, which ends in gigabytes. So the fields
+// that lead to other nodes, or to Preact's tree (__k, l), are not enumerable.
+const hide = (node, fields) => {
+  for (const [key, value] of Object.entries(fields)) Object.defineProperty(node, key, { value, writable: true, configurable: true, enumerable: false });
+};
 class Node {
-  constructor() { this.parentNode = null; this.childNodes = []; this._evreg = {}; }
+  constructor() { hide(this, { parentNode: null, childNodes: [], _evreg: {}, __k: undefined, l: undefined }); }
   get firstChild() { return this.childNodes[0] || null; }
   get lastChild() { return this.childNodes[this.childNodes.length - 1] || null; }
   get nextSibling() {
@@ -136,7 +143,7 @@ export class Element extends Node {
       getPropertyValue(name) { return this[name] || ''; },
     };
     this.scrollTop = 0;
-    this.classList = new ClassList(this); this.onclick = null; this.oninput = null; this.onchange = null; this.onkeydown = null; this.onscroll = null; this.onpaste = null; this.ondragstart = null; this.onsubmit = null; this.oncancel = null; this.onclose = null; this.onwheel = null;
+    hide(this, { classList: new ClassList(this) }); this.onclick = null; this.oninput = null; this.onchange = null; this.onkeydown = null; this.onscroll = null; this.onpaste = null; this.ondragstart = null; this.onsubmit = null; this.oncancel = null; this.onclose = null; this.onwheel = null;
   }
   setAttribute(name, v) {
     this.attributes[name] = String(v);
@@ -162,7 +169,7 @@ export class Element extends Node {
   }
   getBoundingClientRect() { return { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 }; }
   scrollIntoView() {}
-  matches(sel) { return matchChain(this, sel.trim().split(/\s+/).map(parseSimple)); }
+  matches(sel) { return selectorGroups(sel).some((parts) => matchChain(this, parts)); }
   closest(sel) { let n = this; while (n && n.nodeType === 1) { if (n.matches(sel)) return n; n = n.parentNode; } return null; }
   get offsetHeight() { return 0; }
   get offsetWidth() { return 0; }
@@ -191,11 +198,30 @@ export class Element extends Node {
   _walk(out) { out.push(this); for (const c of this.childNodes) if (c._walk) c._walk(out); return out; }
   querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
   querySelectorAll(sel) {
-    const parts = sel.trim().split(/\s+/).map(parseSimple);
     const all = [];
-    for (const el of this._walk([])) { if (el === this) continue; if (matchChain(el, parts)) all.push(el); }
+    const seen = new Set();
+    for (const parts of selectorGroups(sel)) {
+      for (const el of this._walk([])) { if (el === this || seen.has(el)) continue; if (matchChain(el, parts)) { seen.add(el); all.push(el); } }
+    }
     return all;
   }
+}
+// A selector list is comma-separated; a comma inside brackets or quotes does
+// not split. Each arm is a descendant chain the element must match on its
+// own — 'input, textarea' finds both, not a textarea inside an input.
+function selectorGroups(sel) {
+  const arms = [];
+  let depth = 0, quote = null, start = 0;
+  for (let i = 0; i < sel.length; i++) {
+    const c = sel[i];
+    if (quote) { if (c === quote) quote = null; continue; }
+    if (c === '"' || c === "'") { quote = c; continue; }
+    if (c === '[') depth++;
+    else if (c === ']') depth--;
+    else if (c === ',' && depth === 0) { arms.push(sel.slice(start, i)); start = i + 1; }
+  }
+  arms.push(sel.slice(start));
+  return arms.map((arm) => arm.trim().split(/\s+/).filter(Boolean).map(parseSimple)).filter((parts) => parts.length);
 }
 function parseSimple(s) {
   const m = { tag: null, classes: [], attrs: [] };
@@ -246,8 +272,7 @@ class Doc extends Node {
   constructor() {
     super();
     this.nodeType = 9;
-    this.documentElement = new Element('html');
-    this.body = new Element('body');
+    hide(this, { documentElement: new Element('html'), body: new Element('body'), activeElement: null });
     this.documentElement.appendChild(this.body);
     this.documentElement.parentNode = this;
     this.activeElement = this.body;

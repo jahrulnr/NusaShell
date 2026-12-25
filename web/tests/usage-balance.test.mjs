@@ -1,6 +1,6 @@
-// Balance readings: the money chip's display text and tone colour, the
-// tooltip's balance/spend line, the ring rules for billing readings (no
-// ring without windows, dashed ring when unreadable), and the provider
+// Balance readings: the money chip's display text and tone colour on the
+// rings that need attention, the panel row's balance/spend line, the meter
+// rules for billing readings (no meter without windows), and the provider
 // dialog's Balance alerts row — load, save body, and the server's 400.
 import { calls, mockApi, sleep } from './env.mjs';
 import { doc, installDOM, Ev } from './dom.mjs';
@@ -36,6 +36,10 @@ async function draw(readings) {
   return host;
 }
 
+const usageButton = (host) => [...host.querySelectorAll('button')].find((b) => b.getAttribute('aria-haspopup') === 'dialog');
+const openPanel = async (host) => { usageButton(host).click(); await sleep(20); };
+const subject = (host, key) => host.querySelector(`[data-usage-subject="${key}"]`);
+
 // ---------- chip text ----------
 
 test('chip text follows the display money rules', async () => {
@@ -46,14 +50,17 @@ test('chip text follows the display money rules', async () => {
     ['-0.50', 'USD', '-$0.5'],
     ['5', 'EUR', 'EUR 5'],
   ];
-  const host = await draw(cases.map(([amount, currency], i) => reading({
-    id: 'p' + i, balance: balance({ amount, currency }),
-  })));
-  try {
-    const chips = [...host.querySelectorAll('[data-balance-chip]')];
-    assert.equal(chips.length, cases.length);
-    cases.forEach(([, , want], i) => assert.equal(chips[i].textContent, want));
-  } finally { render(null, host); host.remove(); }
+  // Chips live on the attention rings, which cap at four — draw in two
+  // batches so every case gets its chip.
+  const chipTexts = async (list) => {
+    const host = await draw(list.map(([amount, currency], i) => reading({
+      id: 'p' + i, balance: balance({ amount, currency, tone: 'warn' }),
+    })));
+    try { return [...host.querySelectorAll('[data-balance-chip]')].map((el) => el.textContent); }
+    finally { render(null, host); host.remove(); }
+  };
+  assert.deepEqual(await chipTexts(cases.slice(0, 4)), cases.slice(0, 4).map((c) => c[2]));
+  assert.deepEqual(await chipTexts(cases.slice(4)), [cases[4][2]]);
 });
 
 // ---------- tooltip ----------
@@ -72,33 +79,46 @@ test('tooltip carries the balance line, then spend, after the name line', () => 
 
 // ---------- chip colour ----------
 
-test('chip colour is the server tone verbatim, neutral included', async () => {
+test('chip colour is the server tone verbatim; a neutral balance has no chip', async () => {
   const host = await draw([
     reading({ id: 'w', balance: balance({ tone: 'warn' }) }),
     reading({ id: 'b', balance: balance({ tone: 'bad' }) }),
     reading({ id: 'n', balance: balance({ amount: '0', tone: 'neutral' }) }),
   ]);
   try {
-    const byId = Object.fromEntries([...host.querySelectorAll('[data-balance-chip]')].map((el) => [el.closest('button').dataset.usageSubject, el]));
-    assert.equal(byId['provider:w'].style.color, 'var(--warn)');
-    assert.equal(byId['provider:w'].dataset.balanceTone, 'warn');
-    assert.equal(byId['provider:b'].style.color, 'var(--bad)');
-    assert.equal(byId['provider:n'].style.color, 'var(--muted)');
-    assert.equal(byId['provider:n'].dataset.balanceTone, 'neutral');
-    assert.equal(byId['provider:n'].textContent, '$0');
+    const chipOf = (key) => [...host.querySelectorAll('[data-balance-chip]')]
+      .find((el) => el.closest('button')?.getAttribute('data-usage-ring') === key);
+    const warn = chipOf('provider:w');
+    const bad = chipOf('provider:b');
+    assert.ok(warn, 'the warn balance earned no ring and chip');
+    assert.ok(bad, 'the bad balance earned no ring and chip');
+    assert.equal(warn.style.color, 'var(--warn)');
+    assert.equal(warn.dataset.balanceTone, 'warn');
+    assert.equal(bad.style.color, 'var(--bad)');
+    assert.equal(bad.dataset.balanceTone, 'bad');
+    assert.equal(chipOf('provider:n'), undefined, 'a neutral balance drew a chip');
+    assert.ok(host.querySelector('button[data-usage-ring="provider:n"]') === null, 'a neutral balance drew a ring');
+
+    await openPanel(host);
+    const row = subject(host, 'provider:n');
+    const money = [...row.querySelectorAll('div')].find((el) => el.getAttribute('data-balance-tone') === 'neutral');
+    assert.ok(money, 'the neutral balance lost its panel money line');
+    assert.equal(money.style.color, 'var(--muted)');
+    assert.equal(money.textContent, 'Balance $0.00');
   } finally { render(null, host); host.remove(); }
 });
 
-// ---------- ring rules ----------
+// ---------- ring and panel rules ----------
 
-test('a balance reading with no windows renders no ring and the chip', async () => {
+test('a billing-only reading earns a ring and the chip, with no meter', async () => {
   const host = await draw([reading({ balance: balance({ tone: 'warn' }) })]);
   try {
-    const button = host.querySelector('button');
-    assert.equal(host.querySelectorAll('circle').length, 0, 'no ring circles for a balance reading');
-    assert.equal(host.querySelector('[data-ring-tone]'), null);
-    assert.ok(host.querySelector('[data-balance-chip]'), 'the chip is missing');
-    assert.equal(button.dataset.tip.split('\n')[1], 'Balance $4.21');
+    const ring = host.querySelector('button[data-usage-ring="provider:or"]');
+    assert.ok(ring, 'the balance reading earned no ring');
+    assert.equal(ring.querySelectorAll('circle').length, 0, 'a billing reading drew meter circles');
+    assert.ok(ring.querySelector('[data-balance-chip]'), 'the chip is missing');
+    assert.ok(ring.dataset.tip.includes('Balance $4.21'), 'the ring tip lost the balance line');
+    assert.equal(ring.dataset.tip.split('\n')[0], 'OpenRouter · API provider');
   } finally { render(null, host); host.remove(); }
 });
 
@@ -108,42 +128,48 @@ test('a key-limit reading keeps its ring and gains the chip', async () => {
     primary: { label: '', usedPercent: 42, windowMinutes: 300, resetsAt: null },
   })]);
   try {
-    assert.ok(host.querySelector('[data-ring-tone]'), 'the window ring is missing');
-    const chip = host.querySelector('[data-balance-chip]');
+    const ring = host.querySelector('button[data-usage-ring="provider:or"]');
+    assert.ok(ring, 'the key-limit reading earned no ring');
+    assert.equal(ring.querySelector('[data-ring-tone]')?.getAttribute('data-ring-tone'), 'accent', 'the window ring lost its arc');
+    const chip = ring.querySelector('[data-balance-chip]');
     assert.ok(chip, 'the chip is missing on a key-limit reading');
     assert.equal(chip.dataset.balanceTone, 'bad');
   } finally { render(null, host); host.remove(); }
 });
 
-test('an unreadable reading draws the dashed ring and the error dot', async () => {
+test('an unreadable panel row draws one dashed circle; quiet and window rows follow', async () => {
   const host = await draw([
     reading({ id: 'dead', readAt: null, error: 'sign-in expired or refused' }),
     reading({ id: 'quiet', readAt: null, error: '' }),
     reading({ id: 'win', primary: { label: '', usedPercent: 10, windowMinutes: 300, resetsAt: null } }),
   ]);
   try {
-    const dead = host.querySelector('[data-usage-subject="provider:dead"]');
+    await openPanel(host);
+    const dead = subject(host, 'provider:dead');
     const deadCircles = [...dead.querySelectorAll('circle')];
-    assert.equal(deadCircles.length, 1, 'the unreadable ring is not a single circle');
+    assert.equal(deadCircles.length, 1, 'the unreadable reading is not a single circle');
     assert.equal(deadCircles[0].getAttribute('stroke-dasharray'), '3 3', 'the dashed ring is missing');
     assert.equal(deadCircles[0].getAttribute('stroke'), 'var(--faint)');
-    assert.ok(dead.querySelector('[data-error-dot]'), 'the error dot is missing');
-    const quiet = host.querySelector('[data-usage-subject="provider:quiet"]');
-    assert.ok(![...quiet.querySelectorAll('circle')].some((c) => c.getAttribute('stroke-dasharray') === '3 3'), 'no-error reading drew a dashed ring');
-    assert.equal(quiet.querySelector('[data-error-dot]'), null, 'no-error reading drew a dot');
-    const win = host.querySelector('[data-usage-subject="provider:win"]');
+    const quiet = subject(host, 'provider:quiet');
+    assert.equal(quiet.querySelectorAll('circle').length, 0, 'a no-error reading drew a circle');
+    const quietMeter = [...quiet.querySelectorAll('svg')].find((el) => el.getAttribute('viewBox') === '0 0 36 36');
+    assert.ok(quietMeter === undefined, 'a quiet reading drew a meter');
+    const win = subject(host, 'provider:win');
+    assert.ok(win.querySelector('[data-ring-tone]'), 'a window reading lost its arc');
     assert.ok(![...win.querySelectorAll('circle')].some((c) => c.getAttribute('stroke-dasharray') === '3 3'), 'a window reading drew a dashed ring');
   } finally { render(null, host); host.remove(); }
 });
 
-test('a spend-only reading renders no ring and no chip, spend in the tooltip', async () => {
+test('a spend-only reading has no ring and no chip; the panel row carries the spend', async () => {
   const host = await draw([reading({ spend: spend() })]);
   try {
-    const button = host.querySelector('button');
-    assert.equal(host.querySelectorAll('circle').length, 0, 'a spend-only reading drew a ring');
-    assert.equal(host.querySelector('[data-balance-chip]'), null, 'a spend-only reading drew a chip');
-    assert.ok(button.dataset.tip.includes('today $0.30 · this month $12.00'), 'the tooltip lost the spend line');
-    assert.ok(!button.dataset.tip.includes('Balance'), 'the tooltip gained a balance line');
+    assert.ok(host.querySelector('button[data-usage-ring]') === null, 'a spend-only reading drew a ring');
+    assert.ok(host.querySelector('[data-balance-chip]') === null, 'a spend-only reading drew a chip');
+    await openPanel(host);
+    const row = subject(host, 'provider:or');
+    assert.ok(row.textContent.includes('today $0.30 · this month $12.00'), 'the panel row lost the spend line');
+    assert.ok(!row.textContent.includes('Balance'), 'a spend-only reading gained a balance line');
+    assert.equal(row.querySelectorAll('circle').length, 0, 'a spend-only reading drew a meter');
   } finally { render(null, host); host.remove(); }
 });
 

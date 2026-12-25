@@ -46,7 +46,9 @@ func TestListTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	catalog := &fakeCatalog{schemas: []valueobject.ToolSchema{ts}}
+	board := ts.WithMCPServer("board")
+	added := ts.WithExternalMCPServer("github", enum.MCPHTTP)
+	catalog := &fakeCatalog{schemas: []valueobject.ToolSchema{ts, board, added}}
 	r := router(Deps{Tools: catalog})
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest("GET", "/api/tools?conversationId=room-1", nil))
@@ -59,9 +61,17 @@ func TestListTools(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
-	if len(out.Data) != 1 || out.Data[0].Name != "read_file" ||
+	if len(out.Data) != 3 || out.Data[0].Name != "read_file" ||
 		!out.Data[0].Enabled || out.Data[0].Permission != "agent" {
 		t.Fatalf("unexpected catalog projection: %+v", out.Data)
+	}
+	for i, want := range []struct {
+		server   string
+		external bool
+	}{{"", false}, {"board", false}, {"github", true}} {
+		if got := out.Data[i]; got.Server != want.server || got.External != want.external {
+			t.Errorf("tool %d: server %q external %v, want %q %v", i, got.Server, got.External, want.server, want.external)
+		}
 	}
 	if catalog.room != "room-1" {
 		t.Fatalf("queried catalog for %q", catalog.room)

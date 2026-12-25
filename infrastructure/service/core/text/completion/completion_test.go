@@ -1985,3 +1985,89 @@ func TestOpenAIUpstreamPinIsServiceTier(t *testing.T) {
 		}
 	}
 }
+
+// When a single SSE transition chunk carries both reasoning and answer deltas,
+// emit reasoning first so the tail of a thought never lands mid-word inside
+// the answer text.
+func TestStreamEmitsReasoningBeforeContentInSameChunk(t *testing.T) {
+	cases := []struct {
+		name      string
+		chunks    []string
+		wantOrder []string
+		wantText  string
+	}{
+		{
+			name: "reasoning_content and content",
+			chunks: []string{
+				`{"choices":[{"index":0,"delta":{"reasoning_content":"Run scan"}}]}`,
+				`{"choices":[{"index":0,"delta":{"reasoning_content":".py --prepare.","content":"Run digest harian — jal"}}]}`,
+				`{"choices":[{"index":0,"delta":{"content":"ankan scan:"},"finish_reason":"stop"}]}`,
+			},
+			wantOrder: []string{
+				"reasoning:Run scan",
+				"reasoning:.py --prepare.",
+				"delta:Run digest harian — jal",
+				"delta:ankan scan:",
+			},
+			wantText: "Run digest harian — jalankan scan:",
+		},
+		{
+			name: "reasoning and refusal",
+			chunks: []string{
+				`{"choices":[{"index":0,"delta":{"reasoning":"policy check.","refusal":"Cannot do that."},"finish_reason":"stop"}]}`,
+			},
+			wantOrder: []string{
+				"reasoning:policy check.",
+				"delta:Cannot do that.",
+			},
+			wantText: "Cannot do that.",
+		},
+		{
+			name: "reasoning_details and content",
+			chunks: []string{
+				`{"choices":[{"index":0,"delta":{"reasoning_details":[{"type":"reasoning.text","text":"final thought"}],"content":"Answer"},"finish_reason":"stop"}]}`,
+			},
+			wantOrder: []string{
+				"reasoning:final thought",
+				"delta:Answer",
+			},
+			wantText: "Answer",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, prov, _ := newService(t, true, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				for _, c := range tc.chunks {
+					w.Write([]byte("data: " + c + "\n\n"))
+				}
+				w.Write([]byte("data: [DONE]\n\n"))
+			})
+			conv := newConv(t)
+			model, _ := entity.NewModel("m")
+			var got []string
+			err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, func(ev event.TurnEvent) {
+				switch ev.Kind() {
+				case enum.TurnEventReasoning:
+					got = append(got, "reasoning:"+ev.Delta())
+				case enum.TurnEventDelta:
+					got = append(got, "delta:"+ev.Delta())
+				}
+			})
+			if err != nil {
+				t.Fatalf("Send: %v", err)
+			}
+			if len(got) != len(tc.wantOrder) {
+				t.Fatalf("events = %#v, want %#v", got, tc.wantOrder)
+			}
+			for i := range tc.wantOrder {
+				if got[i] != tc.wantOrder[i] {
+					t.Fatalf("event[%d] = %q, want %q (all: %#v)", i, got[i], tc.wantOrder[i], got)
+				}
+			}
+			if last := conv.Last(); last == nil || last.Content() != tc.wantText {
+				t.Fatalf("stored content = %v, want %q", last, tc.wantText)
+			}
+		})
+	}
+}

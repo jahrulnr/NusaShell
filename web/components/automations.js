@@ -7,14 +7,13 @@ import { useStore, toast, askConfirm, same } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { navigate, loadFusions } from '../lib/chat.js';
 import { Icon } from './icons.js';
-import { cx, Button, Dialog, ErrorBlock, IconButton, Popover, Select, Spinner, Toggle, relTime } from './ui.js';
+import { cx, Button, Dialog, ErrorBlock, EmptyState, Field, IconButton, PageHeader, Popover, Select, Spinner, TextArea, TextInput, Toggle, relTime } from './ui.js';
 import { ReferenceMenuItem, ReferenceSource } from './reference-source.js';
 import { EnhanceButton } from './enhance.js';
 import { DateTimeField, NumberField, TimeField } from './fields.js';
 import { ModelPicker } from './pickers.js';
 import { OptionSearch } from './option-search.js';
 
-const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const pad = (n) => String(n).padStart(2, '0');
 
@@ -218,21 +217,13 @@ export function Automations({ arg }) {
   };
 
   return html`<div>
-    <div class="flex items-end justify-between gap-4 mb-4">
-      <div>
-        <h2 class="text-[17px] font-semibold">Automations</h2>
-        <p class="text-muted text-[13px] mt-0.5">Send a prompt to an agent or model on a schedule, or when an outside service calls its webhook. Times follow each automation’s time zone.</p>
-      </div>
-      <${Button} kind="primary" onClick=${() => navigate('#/settings/automations/new')}><${Icon} name="plus" size=${14} /> New automation</${Button}>
-    </div>
+    <${PageHeader} title="Automations" desc="Send a prompt to an agent or model on a schedule, or when an outside service calls its webhook. Times follow each automation’s time zone."
+      action=${html`<${Button} kind="primary" onClick=${() => navigate('#/settings/automations/new')}><${Icon} name="plus" size=${14} /> New automation</${Button}>`} />
     ${list.status === 'loading' && html`<div class="flex flex-col gap-2">${[1, 2].map((i) => html`<div key=${i} class="skeleton h-[76px] rounded-xl"></div>`)}</div>`}
     ${list.status === 'error' && html`<${ErrorBlock} title="Could not load automations" message=${list.error} onRetry=${() => load()} />`}
-    ${list.status === 'ready' && !list.items.length && html`<div class="rounded-xl border border-dashed border-line p-8 text-center">
-      <${Icon} name="clock" size=${22} class="text-faint mx-auto" />
-      <p class="font-medium mt-2">No automations yet</p>
-      <p class="text-muted text-[13px] mt-1">Ask for a morning summary, a nightly check, or a one-off reminder.</p>
-      <${Button} class="mt-4" kind="primary" onClick=${() => navigate('#/settings/automations/new')}>New automation</${Button}>
-    </div>`}
+    ${list.status === 'ready' && !list.items.length && html`<${EmptyState} icon="clock" title="No automations yet"
+      desc="Ask for a morning summary, a nightly check, or a one-off reminder."
+      action=${html`<${Button} kind="primary" onClick=${() => navigate('#/settings/automations/new')}>New automation</${Button}>`} />`}
     <div class="flex flex-col gap-2">
       ${list.items.map((a) => {
         const [label, tone] = state(a);
@@ -293,18 +284,18 @@ function Connect({ auto: a }) {
       setSecret((x) => ({ ...x, status: 'ready', value: r.secret, revealed: true, rotating: false }));
     } catch (e) { toast(errorText(e), 'error'); setSecret((x) => ({ ...x, rotating: false })); }
   };
-  return html`<div class="border-t border-line px-4 py-3 flex flex-col gap-4 text-[13px]">
+  return html`<div class="border-t border-line px-4 py-3 flex flex-col gap-4 text-sm">
     <div class="grid gap-3 lg:grid-cols-2">
       <div>
         <div class="text-muted mb-1">Webhook URL</div>
-        <div class="flex gap-2"><input readonly class=${cx(inputCls, 'font-mono text-xs')} value=${url} onFocus=${(e) => e.target.select()} /><${CopyButton} text=${url} label="Copy" /></div>
+        <div class="flex gap-2"><${TextInput} readonly class="font-mono text-xs" value=${url} onFocus=${(e) => e.target.select()} /><${CopyButton} text=${url} label="Copy" /></div>
       </div>
       <div>
         <div class="text-muted mb-1">Secret</div>
         ${secret.status === 'loading' && html`<div class="flex items-center gap-2 h-8 text-muted"><${Spinner} size=${12} /> Loading secret…</div>`}
         ${secret.status === 'error' && html`<div class="flex items-center gap-2 flex-wrap"><span class="text-bad text-xs">${secret.error}</span><${Button} kind="ghost" onClick=${load}>Retry</${Button}></div>`}
         ${secret.status === 'ready' && html`<div class="flex gap-2 flex-wrap items-center">
-          <input readonly class=${cx(inputCls, 'font-mono text-xs w-64 max-w-full')} type=${secret.revealed ? 'text' : 'password'} value=${secret.revealed ? secret.value : '••••••••'} />
+          <${TextInput} readonly full=${false} class="font-mono text-xs w-64 max-w-full" type=${secret.revealed ? 'text' : 'password'} value=${secret.revealed ? secret.value : '••••••••'} />
           <${Button} kind="ghost" onClick=${() => setSecret((x) => ({ ...x, revealed: !x.revealed }))}>${secret.revealed ? 'Hide' : 'Reveal'}</${Button}>
           <${CopyButton} text=${secret.value} label="Copy" />
           <${Button} kind="ghost" busy=${secret.rotating} onClick=${rotate}>Rotate</${Button}>
@@ -313,7 +304,7 @@ function Connect({ auto: a }) {
     </div>
     <div class="grid gap-3 lg:grid-cols-2 text-xs text-muted">
       <div class="rounded-lg bg-raised border border-line p-3"><div class="font-medium text-fg mb-1">GitHub</div>Repository Settings → Webhooks → Add webhook: Payload URL = the URL above, Content type = application/json, Secret = the secret above, then pick events.</div>
-      <div class="rounded-lg bg-raised border border-line p-3"><div class="font-medium text-fg mb-1">Other services</div><pre class="whitespace-pre-wrap break-all font-mono text-[11px]">${curl}</pre><div class="mt-2"><${CopyButton} text=${curl} label="Copy curl" /></div></div>
+      <div class="rounded-lg bg-raised border border-line p-3"><div class="font-medium text-fg mb-1">Other services</div><pre class="whitespace-pre-wrap break-all font-mono text-2xs">${curl}</pre><div class="mt-2"><${CopyButton} text=${curl} label="Copy curl" /></div></div>
     </div>
   </div>`;
 }
@@ -327,10 +318,10 @@ function History({ auto: a }) {
   // The list refreshes every few seconds; follow its last run.
   useEffect(() => { load(); }, [a.lastRun?.id, a.lastRun?.status]);
   return html`<div class="border-t border-line px-4 py-2">
-    ${runs.status === 'loading' && html`<div class="flex items-center gap-2 py-2 text-muted text-[13px]"><${Spinner} size=${12} /> Loading runs…</div>`}
+    ${runs.status === 'loading' && html`<div class="flex items-center gap-2 py-2 text-muted text-sm"><${Spinner} size=${12} /> Loading runs…</div>`}
     ${runs.status === 'error' && html`<p class="py-2 text-bad text-xs">${runs.error}</p>`}
-    ${runs.status === 'ready' && !runs.items.length && html`<p class="py-2 text-muted text-[13px]">${a.schedule === 'webhook' ? 'No runs yet. Send a test event, or Run now to try the prompt without a payload.' : 'No runs yet. Run now to try it.'}</p>`}
-    ${runs.items.map((r) => html`<div key=${r.id} class="flex items-start gap-3 py-2 text-[13px] border-b border-line last:border-0">
+    ${runs.status === 'ready' && !runs.items.length && html`<p class="py-2 text-muted text-sm">${a.schedule === 'webhook' ? 'No runs yet. Send a test event, or Run now to try the prompt without a payload.' : 'No runs yet. Run now to try it.'}</p>`}
+    ${runs.items.map((r) => html`<div key=${r.id} class="flex items-start gap-3 py-2 text-sm border-b border-line last:border-0">
       <span class=${cx('w-20 shrink-0 flex items-center gap-1.5', RUN_STYLE[r.status])}>${r.status === 'running' && html`<${Spinner} size=${11} />`}${r.status}</span>
       <div class="flex-1 min-w-0">
         <div>${showTime(r.startedAt, a.timezone)}${r.event && html` <span class="text-faint font-mono text-xs">${r.event}</span>`}${r.endedAt ? html` <span class="text-faint">· ${Math.max(1, Math.round((new Date(r.endedAt) - new Date(r.startedAt)) / 1000))}s</span>` : ''}
@@ -497,7 +488,7 @@ function AutomationDialog({ auto: a, automations = [], zone: serverZone, sandbox
     setBusy('');
   };
 
-  const field = (label, body, hint) => html`<label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">${label}</span>${body}${hint && html`<span class="text-xs text-faint">${hint}</span>`}</label>`;
+  const field = (label, body, hint) => html`<${Field} label=${label} hint=${hint}>${body}</${Field}>`;
   const projectOptions = [{ value: '', text: 'No project' }, ...s.projects.items.map((p) => ({ value: p.id, text: p.name }))];
   const nextOptions = [{ value: '', text: 'Stop here' },
     ...automations.filter((x) => x.id !== a?.id).map((x) => ({ value: x.id, text: x.name })),
@@ -518,7 +509,7 @@ function AutomationDialog({ auto: a, automations = [], zone: serverZone, sandbox
   return html`<${Dialog} open=${open} onClose=${() => !busy && onClose()} title=${isNew ? 'New automation' : `Edit ${a?.name || ''}`}
     footer=${html`
       ${!isNew && (confirmDelete
-        ? html`<span class="mr-auto flex items-center gap-2 text-[13px]">Delete it?
+        ? html`<span class="mr-auto flex items-center gap-2 text-sm">Delete it?
             <${Button} kind="danger" busy=${busy === 'delete'} onClick=${remove}>Delete</${Button}>
             <${Button} kind="ghost" onClick=${() => setConfirmDelete(false)}>Keep</${Button}></span>`
         : html`<${Button} kind="danger" class="mr-auto" disabled=${!!busy} onClick=${() => setConfirmDelete(true)}>Delete</${Button}>`)}
@@ -526,11 +517,12 @@ function AutomationDialog({ auto: a, automations = [], zone: serverZone, sandbox
       <${Button} kind="primary" busy=${busy === 'save'} disabled=${!!busy || !(f.runtime?.runtime === 'agent' ? f.runtime.agentId : f.runtime?.runtime === 'fusion' ? f.runtime.fusionId : f.runtime?.providerId && f.runtime?.modelId)} onClick=${save}>${isNew ? 'Create' : 'Save'}</${Button}>`}>
     <form noValidate class="flex flex-col gap-4" onSubmit=${(e) => { e.preventDefault(); save(); }}>
       ${err && html`<${ErrorBlock} title="Could not save" message=${err} />`}
-      ${field('Name', html`<input class=${inputCls} value=${f.name} onInput=${(e) => set('name')(e.target.value)} placeholder="Morning summary" />`)}
-      <div class="flex flex-col gap-1.5 text-[13px]">
-        <label class="flex flex-col gap-1.5"><span class="text-muted">Prompt</span>
-          <textarea ref=${promptArea} class=${cx(inputCls, 'h-28 py-2 resize-y')} value=${f.prompt} onInput=${(e) => set('prompt')(e.target.value)}
-            placeholder="Summarize what changed in the repo since yesterday and list anything that needs me."></textarea></label>
+      ${field('Name', html`<${TextInput} value=${f.name} onInput=${(e) => set('name')(e.target.value)} placeholder="Morning summary" />`)}
+      <div class="flex flex-col gap-1.5 text-sm">
+        <${Field} label="Prompt">
+          <${TextArea} inputRef=${promptArea} class="h-28" value=${f.prompt} onInput=${(e) => set('prompt')(e.target.value)}
+                      placeholder="Summarize what changed in the repo since yesterday and list anything that needs me."></${TextArea}>
+        </${Field}>
         <${EnhanceButton} key=${isNew ? 'new' : a?.id} kind="automation" id=${isNew ? undefined : a?.id} name=${f.name.trim()}
           value=${f.prompt} onChange=${set('prompt')} field=${promptArea} disabled=${!!busy} projectId=${f.projectId || undefined} />
       </div>
@@ -545,7 +537,7 @@ function AutomationDialog({ auto: a, automations = [], zone: serverZone, sandbox
       </div>`,
         'The same provider, agent, and fusion list as the composer; a fusion’s sidekick joins on the first handoff — nothing is picked for you.')}
 
-      <div class="flex flex-col gap-2 text-[13px]">
+      <div class="flex flex-col gap-2 text-sm">
         <span class="text-muted">When</span>
         <div class="flex gap-1 p-0.5 rounded-lg bg-raised border border-line w-fit" role="radiogroup" aria-label="Schedule">
           ${[['cron', 'Repeat'], ['once', 'Once'], ['webhook', 'Webhook']].map(([v, t]) => html`<button key=${v} type="button" role="radio" aria-checked=${f.schedule === v}
@@ -553,7 +545,7 @@ function AutomationDialog({ auto: a, automations = [], zone: serverZone, sandbox
         </div>
         ${f.schedule === 'webhook' && html`<div class="flex flex-col gap-1.5">
           <span class="text-xs text-muted">Events</span>
-          <input class=${inputCls} aria-label="Events" value=${f.events} onInput=${(e) => set('events')(e.target.value)} placeholder="pull_request.opened, workflow_run.completed" />
+          <${TextInput} aria-label="Events" value=${f.events} onInput=${(e) => set('events')(e.target.value)} placeholder="pull_request.opened, workflow_run.completed" />
           <span class="text-xs text-faint">Leave empty to take every event. Use event or event.action — for example pull_request.opened, workflow_run.completed, payment_intent.succeeded.</span>
           <span class="text-xs text-faint">NusaShell listens on this machine. A service on the internet reaches the webhook through a tunnel or reverse proxy pointed at this server.</span>
         </div>`}
@@ -569,11 +561,11 @@ function AutomationDialog({ auto: a, automations = [], zone: serverZone, sandbox
               ${f.preset === 'weekly' && html`<${Select} label="Day" class="w-36" value=${String(f.day)} onChange=${(v) => set('day')(+v)} options=${DAYS.map((d, i) => ({ value: String(i), text: d }))} />`}
               ${f.preset === 'monthly' && html`<span class="flex items-center gap-2 whitespace-nowrap">on day <${NumberField} label="Day of month" min=${1} max=${31} value=${f.date} onChange=${set('date')} /></span>`}
               ${['daily', 'weekdays', 'weekly', 'monthly'].includes(f.preset) && html`<span class="flex items-center gap-2 whitespace-nowrap">at <${TimeField} label="Time" value=${f.time} onChange=${set('time')} /></span>`}
-              ${f.preset === 'custom' && html`<input class=${cx(inputCls, 'w-44 font-mono')} aria-label="Cron expression" value=${f.cron} onInput=${(e) => set('cron')(e.target.value)} placeholder="0 9 * * 1-5" />`}
+              ${f.preset === 'custom' && html`<${TextInput} full=${false} class="w-44 font-mono" aria-label="Cron expression" value=${f.cron} onInput=${(e) => set('cron')(e.target.value)} placeholder="0 9 * * 1-5" />`}
             </div>
             <span class="text-xs text-faint">${f.preset === 'custom' ? 'minute · hour · day of month · month · day of week' : html`Cron <code class="font-mono">${cron}</code>`}. A run missed while the server was off happens once when it is back.</span>`)}
         <label class="flex items-center gap-2 text-xs text-muted whitespace-nowrap">Time zone
-          <input class=${cx(inputCls, 'max-w-56 h-7 text-xs')} value=${f.zone} onInput=${(e) => set('zone')(e.target.value)} placeholder="Asia/Jakarta" /></label>
+          <${TextInput} dense class="max-w-56" value=${f.zone} onInput=${(e) => set('zone')(e.target.value)} placeholder="Asia/Jakarta" /></label>
         ${f.schedule === 'cron' && html`<div class="flex flex-col gap-2 border-t border-line pt-3">
           ${field('Before each run', html`<${Select} label="Before each run" class="w-64" value=${f.checkKind} onChange=${(v) => setF((x) => x.checkKind === v
             ? x
@@ -583,13 +575,16 @@ function AutomationDialog({ auto: a, automations = [], zone: serverZone, sandbox
             { value: 'tcp', text: 'Check a TCP port first' }]} />`)}
           ${f.checkKind && html`<div class="flex flex-col gap-2">
             ${f.checkKind === 'url'
-              ? html`<label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Address</span>
-                  <input class=${inputCls} value=${f.checkTarget} onInput=${(e) => set('checkTarget')(e.target.value)} placeholder="https://example.com/feed.xml" /></label>`
-              : html`<label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Host and port</span>
-                  <input class=${inputCls} value=${f.checkTarget} onInput=${(e) => set('checkTarget')(e.target.value)} placeholder="127.0.0.1:5432" /></label>`}
+              ? html`<${Field} label="Address">
+                  <${TextInput} value=${f.checkTarget} onInput=${(e) => set('checkTarget')(e.target.value)} placeholder="https://example.com/feed.xml" />
+                </${Field}>`
+              : html`<${Field} label="Host and port">
+                  <${TextInput} value=${f.checkTarget} onInput=${(e) => set('checkTarget')(e.target.value)} placeholder="127.0.0.1:5432" />
+                </${Field}>`}
             ${field('Run when', html`<${Select} label="Run when" class="w-64" value=${f.checkWhen} onChange=${set('checkWhen')} options=${checkWhenOptions(f.checkKind, f.checkWhen)} />`)}
-            ${f.checkWhen === 'match' && html`<label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Pattern</span>
-              <input class=${inputCls} value=${f.checkPattern} onInput=${(e) => set('checkPattern')(e.target.value)} placeholder="HTTP 5\\d\\d|ERROR" /></label>`}
+            ${f.checkWhen === 'match' && html`<${Field} label="Pattern">
+              <${TextInput} value=${f.checkPattern} onInput=${(e) => set('checkPattern')(e.target.value)} placeholder="HTTP 5\\d\\d|ERROR" />
+            </${Field}>`}
             <span class="text-xs text-faint">The check uses no model. When there is nothing to do, no run starts. Run now skips the check.</span>
             ${f.checkKind === 'url' && f.checkWhen === 'change' && html`<span class="text-xs text-faint">Compares the first 16 KB of the answer. A page that prints a time or a random id changes every time.</span>`}
             ${(f.checkWhen === 'match' || f.checkWhen === 'fail') && html`<span class="text-xs text-faint">Starts a run at every scheduled time while it holds.</span>`}
@@ -617,7 +612,7 @@ function AutomationDialog({ auto: a, automations = [], zone: serverZone, sandbox
         ${field('Quiet', html`<${Toggle} checked=${f.quiet} onChange=${set('quiet')} label="Quiet" />`,
           'A finished run sends no chat message; a failed one still notifies.')}
       </div>
-      <div class="flex flex-col gap-1.5 text-[13px] border-t border-line pt-4">
+      <div class="flex flex-col gap-1.5 text-sm border-t border-line pt-4">
         <div class="flex items-center justify-between gap-3">
           <span class="text-muted">Run in a sandbox</span>
           <${Toggle} checked=${f.sandboxed} onChange=${set('sandboxed')} label="Run in a sandbox" disabled=${!!sandboxBlock && !f.sandboxed} />
@@ -626,7 +621,7 @@ function AutomationDialog({ auto: a, automations = [], zone: serverZone, sandbox
         ${f.schedule === 'webhook' && !f.sandboxed && html`<span class="text-xs text-faint">Suggested here: a webhook brings in text from outside.</span>`}
         ${sandboxBlock && html`<span class="text-xs text-warn">${sandboxBlock}</span>`}
       </div>
-      ${!isNew && html`<div class="flex items-center justify-between text-[13px] border-t border-line pt-4">
+      ${!isNew && html`<div class="flex items-center justify-between text-sm border-t border-line pt-4">
         <div><div>Enabled</div><div class="text-xs text-muted">A paused automation keeps its history.</div></div>
         <div class="flex items-center gap-3">
           ${a?.notify && html`<${Button} busy=${busy === 'test'} onClick=${testSend}>Send a test to the chat</${Button}>`}

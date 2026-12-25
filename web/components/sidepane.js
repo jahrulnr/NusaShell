@@ -74,7 +74,7 @@ export function paneTabs(projectId, repos, workerCount = 0) {
 // screen readers either way.
 function TabButton({ tab, active, onClick, children }) {
   return html`<button type="button" role="tab" aria-selected=${active} onClick=${onClick} aria-label=${tab.label} title=${tab.label}
-    class=${cx('inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md text-[13px] shrink-0', active ? 'bg-hover text-fg' : 'text-muted hover:text-fg hover:bg-hover')}>
+    class=${cx('inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md text-sm shrink-0', active ? 'bg-hover text-fg' : 'text-muted hover:text-fg hover:bg-hover')}>
     <${Icon} name=${tab.icon} size=${14} /><span class="sidepane-tab-label">${tab.label}</span>
     ${children}
   </button>`;

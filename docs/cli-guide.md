@@ -980,6 +980,10 @@ nusashell plugin enable <name@direct> [--yes]
 nusashell plugin disable <name@direct>
 nusashell plugin update <name@direct>
 nusashell plugin program <name@marketplace> [--json]
+nusashell plugin account list [--query Q] [--offset N] [--limit N] [--json]
+nusashell plugin account add <account> KEY=VALUE… [--password-stdin] [--json]
+nusashell plugin account edit <account> KEY=VALUE… [--password-stdin] [--json]
+nusashell plugin account remove <account> --yes
 nusashell plugin uninstall <name@direct> [--keep-data]
 ```
 
@@ -997,6 +1001,30 @@ program <name@marketplace>` retries or installs it later, `plugin show`
 reports its state, and `plugin config` runs the plugin's settings check
 against the real program before storing — a refused check exits non-zero
 and stores nothing.
+
+The built-in email plugin keeps named accounts instead of one config, so it
+has its own commands — they talk to the running server (`nusashell serve`),
+never the database, and they are fixed to `email@nusashell-recommended`:
+
+```sh
+nusashell plugin account add work address=me@work.example imap_server=imap.work.example
+nusashell plugin account add home address=me@home.example --password-stdin
+nusashell plugin account list --query work
+nusashell plugin account edit work imap_server=imap.new.example --password-stdin
+nusashell plugin account remove work --yes
+```
+
+The alias is `^[a-z][a-z0-9_]{0,15}$` — how you will name the account in a
+thread ("check work email"). `add` and `edit` take the manifest's settings
+as `KEY=VALUE` (`address`, `imap_server`, `username`, `allow_write=true`,
+`allow_send=true`, `smtp_server`); an address on a known provider fills the
+rest. The password is never a `KEY=VALUE` — `--password-stdin` reads it
+once, without echo on a terminal or bounded from a pipe, and an account
+saved without one waits as `needs password` until the owner finishes it in
+Settings → Plugins → Email or with `edit --password-stdin`. `list` pages
+with `--query`/`--offset`/`--limit` and prints `id`, state, and address;
+`--json` answers the API page. `remove` needs `--yes` and deletes only the
+NusaShell record — the provider inbox is untouched.
 
 
 Marketplaces are fetched catalogs in the Claude, Codex, or Cursor marketplace
@@ -1057,8 +1085,8 @@ the executable that resolves (`browser.exec`, then PATH, standard install
 locations, and `<storage>/chrome`) or lists the ways to install one;
 `nusashell browser install [method]` runs one: `download` fetches Chrome for
 Testing's headless shell into `<storage>/chrome` (no root), `pkg:<manager>`
-installs `chromium` with the system package manager. Settings → Tools offers
-the same. No server needs to run.
+installs `chromium` with the system package manager. Settings → Tools →
+Browser offers the same. No server needs to run.
 
 `nusashell browser login [profile]` sign-ins by hand. It opens the profile in a
 visible window with no automation attached (no DevTools channel, no headless
@@ -1282,7 +1310,7 @@ session options stay in Settings → Providers → ACP agents.
 
 `nusashell usage` prints how much of each agent's and provider's plan
 allowance is spent, as the running server last read it from the provider
-(the same readings as the rings in the WebUI and `GET /api/usage`). Each
+(the same readings as the Usage panel in the WebUI and `GET /api/usage`). Each
 window shows its percent used and when it resets — `5h`, `7d`, `30d`, or a
 named bucket such as Cursor's `Auto` and `API`. Nothing is sent to a model,
 so it costs no quota to ask; a refresh may start the Claude or Codex agent
@@ -1538,10 +1566,10 @@ what the crash can and cannot leave behind.
 
 ### Tools the model can call
 
-Settings → Tools lists the registered tools with their permission. The model
-is offered the `agent` and `general` ones and runs them without a per-call
-approval step; `system` entries are harness-side and never offered to the
-model. The current wiring (`cmd/nusashell/wire.go`) registers:
+Settings → Tools → Tool catalog lists the registered tools by the server that
+provides them. The model is offered the `agent` and `general` ones and runs
+them without a per-call approval step; `system` entries, marked "App only",
+are harness-side and never offered to the model. The current wiring (`cmd/nusashell/wire.go`) registers:
 
 | Tool | Permission | Scope |
 |---|---|---|

@@ -38,11 +38,11 @@ export function LabelChip({ room: r }) {
       onInput=${(e) => setDraft(e.target.value)}
       onKeyDown=${(e) => { if (e.key === 'Enter') save('save'); if (e.key === 'Escape') save('cancel'); }}
       onBlur=${() => save('save')}
-      class="w-28 h-7 rounded-md bg-raised border border-accent px-1.5 text-[12px] font-mono outline-none" />`;
+      class="w-28 h-7 rounded-md bg-raised border border-accent px-1.5 text-xs font-mono outline-none" />`;
   }
   return html`<button type="button" onClick=${edit}
     title="Rename · /room @label switches a chat here"
-    class="hidden sm:inline-flex items-center h-6 px-1.5 rounded-md border border-line text-[12px] font-mono text-muted hover:text-fg hover:bg-hover shrink-0">
+    class="hidden sm:inline-flex items-center h-6 px-1.5 rounded-md border border-line text-xs font-mono text-muted hover:text-fg hover:bg-hover shrink-0">
     ${label ? '@' + label : '+ label'}
   </button>`;
 }
@@ -79,13 +79,13 @@ export function LinksMenu({ room: r }) {
     <div class="px-3 pt-2.5 pb-1 text-xs text-faint">Linked chats</div>
     ${links.status === 'loading' && !count && html`<div class="flex items-center gap-2 px-3 py-2 text-muted"><${Spinner} size=${12} /> Loading…</div>`}
     ${links.status === 'error' && html`<p class="px-3 py-2 text-bad text-xs">${links.error}</p>`}
-    ${links.status === 'ready' && !count && html`<p class="px-3 pb-2 text-[13px] text-muted">No chat talks to this thread yet. From WhatsApp or Telegram, send <code class="font-mono">/room @${r.info?.label || 'label'}</code>.</p>`}
+    ${links.status === 'ready' && !count && html`<p class="px-3 pb-2 text-sm text-muted">No chat talks to this thread yet. From WhatsApp or Telegram, send <code class="font-mono">/room @${r.info?.label || 'label'}</code>.</p>`}
     ${links.list.map((l) => html`<div key=${l.key} class="flex items-center gap-2 px-3 h-10">
-      <span class="text-[11px] px-1 rounded border border-line text-faint" title=${channelName(l.channel)}>${channelBadge(l.channel)}</span>
+      <span class="text-2xs px-1 rounded border border-line text-faint" title=${channelName(l.channel)}>${channelBadge(l.channel)}</span>
       <span class="flex-1 min-w-0 truncate">${l.display}${l.group ? html` <span class="text-faint">group</span>` : ''}</span>
       <${IconButton} icon="x" size=${13} label=${'Unlink ' + l.display} class="size-7" onClick=${() => unlink(l.key)} />
     </div>`)}
-    <div class="px-3 py-2.5 flex flex-col gap-2.5 text-[13px]">
+    <div class="px-3 py-2.5 flex flex-col gap-2.5 text-sm">
       <div class="flex items-center justify-between gap-3"><span>Reply in the chat that asked</span>
         <${Toggle} checked=${routing.replyToOrigin} label="Reply to origin" onChange=${(v) => setRouting('replyToOrigin', v)} /></div>
       <div class="flex items-center justify-between gap-3"><span>Copy every reply to all linked chats</span>

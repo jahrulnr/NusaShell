@@ -195,7 +195,7 @@ export function SelectionBar({ room, scroller }) {
     onMouseDown=${(e) => { if (!e.target.closest('textarea')) e.preventDefault(); }}
     style=${pos ? { top: pos.top + 'px', left: pos.left + 'px' } : { top: '0px', left: '0px', visibility: 'hidden' }}
     class="selection-bar fixed z-40 w-[min(26rem,calc(100vw-16px))] flex flex-col gap-1 p-1.5 rounded-xl border border-line bg-raised shadow-pop">
-    <p class="mx-1.5 mt-1 pl-2.5 border-l-2 border-line text-[12.5px] leading-snug text-muted line-clamp-2 break-words">${hit.text}</p>
+    <p class="mx-1.5 mt-1 pl-2.5 border-l-2 border-line text-xs leading-snug text-muted line-clamp-2 break-words">${hit.text}</p>
     <div class="flex items-end gap-0.5">
       <textarea ref=${input} rows=${1} value=${reply} placeholder="Reply to this…" aria-label="Your reply to the selected text"
         onFocus=${engage}
@@ -203,7 +203,7 @@ export function SelectionBar({ room, scroller }) {
         onKeyDown=${(e) => {
           if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); quote(); }
         }}
-        class="flex-1 min-w-0 resize-none bg-transparent px-2 py-1.5 text-[13.5px] leading-5 outline-none placeholder:text-faint max-h-[120px]"></textarea>
+        class="flex-1 min-w-0 resize-none bg-transparent px-2 py-1.5 text-sm leading-5 outline-none placeholder:text-faint max-h-[120px]"></textarea>
       ${canDictate() && (voice.phase === 'recording'
         ? html`<button type="button" onClick=${() => { engage(); voice.stop(); }} aria-label="Stop and transcribe" title="Stop and transcribe"
             class="size-8 shrink-0 inline-flex items-center justify-center rounded-lg bg-bad/15 text-bad hover:bg-bad/25"><span class="size-2.5 rounded-[3px] bg-bad animate-pulse"></span></button>`

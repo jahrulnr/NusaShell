@@ -113,7 +113,7 @@ export function presetsWithoutProviders(presets, providers) {
 // constants rather than re-typing the strings.
 export const PROVIDERS_PAGE_INTRO = 'Where threads get their models: a model API you set by hand, an account you sign in to, or an agent CLI on this machine.';
 export const OAUTH_PROVIDERS_INTRO = 'Providers you sign in to with an account. NusaShell registers each sign-in, so there is no key to copy.';
-export const OAUTH_PROVIDERS_EMPTY = 'No account providers yet. Add ChatGPT plan to use your ChatGPT subscription.';
+export const OAUTH_PROVIDERS_EMPTY = 'Add ChatGPT plan to use your ChatGPT subscription.';
 
 // STYLE_SHORT names a style where the long label does not fit (a badge).
 export const STYLE_SHORT = Object.fromEntries(API_STYLES.map((s) => [s.value, s.text.replace(/ \(.*\)$/, '')]));

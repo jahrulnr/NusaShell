@@ -14,7 +14,7 @@ import { useWide } from '../lib/breakpoint.js';
 import { WindowedList } from './windowed-list.js';
 import { OptionSearch } from './option-search.js';
 import { Icon } from './icons.js';
-import { Button, Dialog, ErrorBlock, IconButton, Popover, Select, Spinner, Tabs, cx, relTime } from './ui.js';
+import { cx, Button, Dialog, Disclosure, ErrorBlock, EmptyState, Field, IconButton, PageHeader, Popover, Select, Tabs, TextArea, TextInput, relTime } from './ui.js';
 import { ReferenceMenuItem, ReferenceSource } from './reference-source.js';
 import {
   BUILD_BRIEF_LABEL, BUILD_BRIEF_PLACEHOLDER, BUILD_HEADING, BUILD_OPEN_THREAD, BUILD_PROJECT_HINT,
@@ -28,7 +28,7 @@ import {
   REVIEW_SUB, REVIEW_SINCE, REVIEW_VIEW_CHANGE, SKILL_GONE, UNTRACKED_REASON,
   SKILL_COMMAND, SKILL_DETAIL_FAILED, SKILL_DETAIL_GONE, SKILL_FILE_FAILED, SKILL_FILE_TRUNCATED, SKILL_FILES,
   SKILL_FORMATTED, SKILL_GROUPS, SKILL_GROUPS_LABEL, SKILL_NOT_PREVIEWABLE_BINARY, SKILL_NOT_PREVIEWABLE_OVERSIZE,
-  SKILL_RAW, SKILL_SELECT_HINT, SKILL_TREE_EMPTY, SKILL_TREE_TRUNCATED,
+  SKILL_RAW, SKILL_ROW_CHANGED, SKILL_SELECT_HINT, SKILL_TREE_EMPTY, SKILL_TREE_TRUNCATED,
   SKILLS_CLEAR_FILTER, SKILLS_NO_MATCH, SKILLS_SEARCH, SKILLS_SEARCH_PLACEHOLDER,
   buildSkillTree, changeTitle, defaultSkillFile, deleteConfirmBody, deleteConfirmTitle, deleteFailure, deleteWaitNote,
   findSkillNode, frontmatterRows, modeSaveNote, modeSentence, noteSkillsRoute, previewKind, resetConfirmBody,
@@ -39,7 +39,6 @@ import {
   RESET_ACTION, RESET_BUSY, RESET_KEEP, RESET_RELOAD, RESET_TITLE,
 } from '../lib/skills.js';
 
-const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
 
 // SKILL_TABS are the Skills page's tabs, one per route arg: a bare
 // #/settings/skills and an unknown arg open Browse; the others sit at
@@ -48,6 +47,7 @@ const SKILL_TABS = [
   { id: 'browse', label: 'Browse', href: '#/settings/skills/browse' },
   { id: 'changes', label: 'Changes the loop made', href: '#/settings/skills/changes' },
   { id: 'review', label: 'Skill review', href: '#/settings/skills/review' },
+  { id: 'settings', label: 'Settings', href: '#/settings/skills/settings' },
 ];
 
 export function Skills({ arg }) {
@@ -275,14 +275,13 @@ export function Skills({ arg }) {
     setView('list');
     setRefocus(sel);
   };
-  // reloadCatalog re-reads from the first page under the sent filters:
-  // rows past the head may have moved groups or levels, and only a fresh
-  // head guarantees what the owner sees next is the server's answer.
+  // reloadCatalog re-reads every loaded page under the sent filters: a row
+  // anywhere in them may have moved groups or levels. The list stays on
+  // screen, so the owner keeps their place in it.
   const reloadCatalog = async () => {
     const c = collRef.current?.ctl;
     if (!c) return false;
-    const p = sentRef.current || { q: '', group: '' };
-    await c.loadFirst(p);
+    await c.reload();
     setListRev((n) => n + 1);
     return c.getState().status === 'idle';
   };
@@ -375,10 +374,11 @@ export function Skills({ arg }) {
     }
     return out;
   }, [rows]);
-  // overview is the counted group index above the rows: every group the
-  // server counted, plus the active filter even when its count is zero so
-  // its clear control stays reachable.
-  const overview = SKILL_GROUPS.filter(([key]) => group === key || (counts[key] ?? 0) > 0);
+  // groupOptions is the group filter: every group the server counted, plus
+  // the active one even when its count is zero.
+  const groupOptions = [{ value: '', text: 'All groups' }, ...SKILL_GROUPS
+    .filter(([key]) => group === key || (counts[key] ?? 0) > 0)
+    .map(([key, label]) => ({ value: key, text: `${label} (${counts[key] ?? 0})` }))];
   // The narrow layout shows one bounded slice of items at a time; the
   // slice index clamps when rows shrink the list.
   const pageCount = Math.max(1, Math.ceil(items.length / NARROW_PAGE));
@@ -399,7 +399,7 @@ export function Skills({ arg }) {
 
   // renderGroupHeader is the plain group label both layouts share; the
   // narrow pager inlines the same header inside its bounded slice.
-  const renderGroupHeader = (item) => html`<div class="flex w-full items-center px-4 py-1.5 text-xs font-medium text-muted" data-group-header=${item.group}>${skillGroupLabel(item.group) || item.group}</div>`;
+  const renderGroupHeader = (item) => html`<div class="flex w-full items-center px-3 pt-3 pb-1 text-xs font-medium text-muted" data-group-header=${item.group}>${skillGroupLabel(item.group) || item.group}</div>`;
 
   const renderItem = (item) => (item.header
     ? renderGroupHeader(item)
@@ -453,32 +453,28 @@ export function Skills({ arg }) {
     void c.loadFirst(p).then(() => setListRev((n) => n + 1));
   };
 
-  return html`<div ref=${rootRef}>
-    <div class="mb-4">
-      <h2 class="text-[17px] font-semibold">Skills</h2>
-      <p class="text-muted text-[13px] mt-0.5">The skills every thread can use, and what the loop learned. Take a skill back to stop the loop from changing it.</p>
-    </div>
+  return html`<div ref=${rootRef} data-fill=${wide && tab.id === 'browse' ? '' : undefined}>
+    <${PageHeader} title="Skills" desc="The skills every thread can use, and what the loop learned." class="mb-4"
+      action=${(tab.id === 'browse' || tab.id === 'changes') && html`<search class="w-full sm:w-64">
+        <${Select} label="Workspace" value=${workspace} options=${choices} search=${choices.length > 8} onChange=${pickWorkspace} />
+      </search>`} />
 
-    <${ModeStrip} />
+    <${Tabs} label="Skills" tabs=${SKILL_TABS} current=${tab.id} class="mb-4 shrink-0" />
 
-    <search class="mb-4 max-w-sm">
-      <span class="block text-xs text-muted mb-1">Workspace</span>
-      <${Select} label="Workspace" value=${workspace} options=${choices} onChange=${pickWorkspace} />
-      <p class="text-xs text-faint mt-1">A project adds the skills in its folder. The other roots stay in the list.</p>
-    </search>
-
-    <${Tabs} label="Skills" tabs=${SKILL_TABS} current=${tab.id} class="mb-4" />
-
-    ${tab.id === 'browse' && meta.diagnostics.length > 0 && html`<div role="status" class="mb-4 rounded-xl border border-line bg-panel px-4 py-3 text-[13px]">
-      <p class="font-medium">Some skills could not be read</p>
-      <ul class="mt-1 text-muted list-disc ps-4">${meta.diagnostics.map((line, i) => html`<li key=${i} class="break-words">${line}</li>`)}</ul>
+    ${tab.id === 'browse' && meta.diagnostics.length > 0 && html`<div role="status" class="mb-4 shrink-0">
+      <${Disclosure} label=${`Some skills could not be read (${meta.diagnostics.length})`}>
+        <ul class="mt-1 max-h-32 overflow-y-auto text-sm text-muted list-disc ps-8">${meta.diagnostics.map((line, i) => html`<li key=${i} class="break-words">${line}</li>`)}</ul>
+      </${Disclosure}>
     </div>`}
+
+    ${tab.id === 'settings' && html`<${ModeStrip} />`}
+    ${tab.id === 'settings' && !reviewFailed && html`<${SkillLibraryReset} summary=${meta.reset} onDone=${resetDone} onReload=${reloadAll} />`}
 
     ${tab.id === 'changes' && html`<${ChangesSection} workspace=${workspace} revision=${changesRev} focus=${focusChange}
       onFocusHandled=${() => setFocusChange('')} onReverted=${() => void reloadCatalog()} onRouteMissing=${hidePage} />`}
 
     ${tab.id === 'review' && reviewPending && html`<div aria-busy="true" class="flex flex-col gap-2">${[0, 1, 2].map((i) => html`<div key=${i} class="skeleton h-[68px] rounded-xl"></div>`)}</div>`}
-    ${tab.id === 'review' && reviewFailed && html`<${ErrorBlock} title="Could not load skills" message=${snap?.error || ''} onRetry=${retryFirst} />`}
+    ${(tab.id === 'review' || tab.id === 'settings') && reviewFailed && html`<${ErrorBlock} title="Could not load skills" message=${snap?.error || ''} onRetry=${retryFirst} />`}
     ${tab.id === 'review' && !reviewPending && !reviewFailed && html`<${ReviewSection} rows=${meta.review}
       onViewChange=${(id) => { setFocusChange(id); navigate('#/settings/skills/changes'); }} />`}
 
@@ -489,48 +485,28 @@ export function Skills({ arg }) {
     ${tab.id === 'browse' && settled && html`<div class="skills-pane" data-view=${sel && view === 'detail' ? 'detail' : 'list'}>
       <div class="skills-split">
       <div class="skills-catalog">
-        <div class="mb-3">
-          ${(status === 'loading' || status === 'more') && html`<div class="mb-2 h-4 flex items-center"><${Spinner} size=${11} /></div>`}
+        <div class="mb-2 shrink-0 flex flex-col gap-2">
           <div class="relative">
             <${Icon} name="search" size=${13} class="absolute left-2.5 top-1/2 -translate-y-1/2 text-faint pointer-events-none" />
-            <input ref=${searchRef} class=${cx(inputCls, 'pl-7')} placeholder=${SKILLS_SEARCH_PLACEHOLDER} aria-label=${SKILLS_SEARCH}
+            <${TextInput} inputRef=${searchRef} class="pl-7" placeholder=${SKILLS_SEARCH_PLACEHOLDER} aria-label=${SKILLS_SEARCH}
               value=${query} onInput=${(e) => setQuery(e.target.value)} />
           </div>
-          ${overview.length > 0 && html`<div class="skills-groups mt-3" role="group" aria-label=${SKILL_GROUPS_LABEL}>
-            <h3 class="text-[13px] font-medium">Browse by group</h3>
-            <ul class="mt-1.5 flex flex-col gap-1">
-              ${overview.map(([key, label]) => {
-                const n = counts[key] ?? 0;
-                const active = group === key;
-                return html`<li key=${key} data-group=${key} class="flex items-center gap-2">
-                  <h4 class="min-w-0 flex-1 truncate text-[13px]">${label} <span class="text-faint font-normal">${n}</span></h4>
-                  <${Button} kind="ghost" class="h-7 px-2 text-xs shrink-0" aria-label=${active ? 'Show all groups' : `Show only ${label}`}
-                    onClick=${() => setGroup(active ? '' : key)}>${active ? 'Show all groups' : 'Show only'}</${Button}>
-                </li>`;
-              })}
-            </ul>
-          </div>`}
+          <${Select} label=${SKILL_GROUPS_LABEL} value=${group} options=${groupOptions} onChange=${setGroup} />
         </div>
         ${status === 'loading' && html`<div aria-busy="true" class="flex flex-col gap-2">${[0, 1, 2].map((i) => html`<div key=${i} class="skeleton h-[68px] rounded-xl"></div>`)}</div>`}
         ${status === 'error' && rows.length === 0 && html`<${ErrorBlock} title="Could not load skills" message=${snap?.error || ''} onRetry=${retryFirst} />`}
         ${status !== 'loading' && !(status === 'error' && rows.length === 0) && (catalog === 0
-          ? html`<div class="rounded-xl border border-dashed border-line p-8 text-center">
-              <${Icon} name="file" size=${22} class="text-faint mx-auto" />
-              <p class="font-medium mt-2">No skills in this list</p>
-              <p class="text-muted text-[13px] mt-1">Nothing is installed in the roots this list reads.</p>
-            </div>`
+          ? html`<${EmptyState} icon="file" title="No skills in this list"
+                desc="Nothing is installed in the roots this list reads." />`
           : filtered && total === 0
-            ? html`<div class="rounded-xl border border-dashed border-line p-8 text-center">
-                <${Icon} name="search" size=${22} class="text-faint mx-auto" />
-                <p class="font-medium mt-2">${SKILLS_NO_MATCH}</p>
-                <div class="mt-3"><${Button} kind="ghost" onClick=${() => { setQuery(''); setGroup(''); }}>${SKILLS_CLEAR_FILTER}</${Button}></div>
-              </div>`
+            ? html`<${EmptyState} icon="search" title=${SKILLS_NO_MATCH}
+                action=${html`<${Button} kind="ghost" onClick=${() => { setQuery(''); setGroup(''); }}>${SKILLS_CLEAR_FILTER}</${Button}>`} />`
             : wide
-              ? html`<${WindowedList}
-                key=${workspace} items=${items} keyOf=${skillItemKey} renderRow=${renderItem} height="36rem"
+              ? html`<div class="flex-1 min-h-0"><${WindowedList}
+                key=${workspace} items=${items} keyOf=${skillItemKey} renderRow=${renderItem} height="100%" estimateRowHeight=${52}
                 isSelectable=${skillItemSelectable} onActivate=${pick} activeKey=${sel}
                 restoreKey=${'skills:' + workspace} resetKey=${listResetKey} ariaLabel="Skills"
-                onEndReached=${() => void collRef.current?.ctl.loadNext()} />`
+                onEndReached=${() => void collRef.current?.ctl.loadNext()} /></div>`
               : html`<div>
                 <div ref=${narrowTopRef} role="list" aria-label="Skills" tabIndex=${-1} class="skills-narrow-list outline-none">
                   ${pageItems.map((item) => html`<div key=${skillItemKey(item)} role="listitem">${renderNarrowItem(item)}</div>`)}
@@ -541,18 +517,14 @@ export function Skills({ arg }) {
                   <${Button} kind="ghost" busy=${narrowBusy} disabled=${nextDisabled} onClick=${narrowNext}>${narrowBusy ? 'Loading…' : 'Next'}</${Button}>
                 </div>
               </div>`)}
-        <${SkillLibraryReset} summary=${meta.reset} onDone=${resetDone} onReload=${reloadAll} />
       </div>
       <div class="skills-detail">
         <${Button} kind="ghost" class="skills-back mb-3 -ms-2" onClick=${back}><${Icon} name="chevronLeft" size=${14} />Back</${Button}>
-        ${goneNote && html`<p role="status" class="mb-3 text-[13px] text-muted">${goneNote}</p>`}
+        ${goneNote && html`<p role="status" class="mb-3 text-sm text-muted">${goneNote}</p>`}
         ${sel
           ? html`<${SkillDetail} key=${`${sel}|${workspace}`} name=${sel} workspace=${workspace} rev=${listRev} row=${selRow}
             onGone=${detailGone} onMove=${open} onDeleted=${forgetRow} onReload=${reloadCatalog} onDigest=${setDetailDigest} />`
-          : html`<div class="rounded-xl border border-dashed border-line p-8 text-center">
-              <${Icon} name="eye" size=${22} class="text-faint mx-auto" />
-              <p class="mt-2 text-[13px] text-muted">${SKILL_SELECT_HINT}</p>
-            </div>`}
+          : html`<${EmptyState} icon="eye" desc=${SKILL_SELECT_HINT} />`}
       </div>
       </div>
     </div>`}
@@ -584,7 +556,7 @@ function SkillRefMenu({ name, candidate }) {
   const [open, setOpen] = useState(false);
   return html`<span class="relative shrink-0">
     <${IconButton} icon="more" size=${13} label=${'Skill actions: ' + name}
-      class="size-6 rounded-full border border-line bg-panel text-faint shadow-sm invisible group-hover/ref:visible group-focus-within/ref:visible [@media(pointer:coarse)]:visible"
+      class="size-7 text-faint invisible group-hover/ref:visible group-focus-within/ref:visible [@media(pointer:coarse)]:visible"
       onClick=${() => setOpen(!open)} />
     <${Popover} open=${open} onClose=${() => setOpen(false)} layer="top" placement="bottom-end" label="Skill actions" class="sm:w-52 py-1">
       <${ReferenceMenuItem} candidate=${candidate} onDone=${() => setOpen(false)} />
@@ -592,23 +564,20 @@ function SkillRefMenu({ name, candidate }) {
   </span>`;
 }
 
-// SkillRow is one catalog line: name, level chip, a two-line description,
-// and the truncated path. The windowed row around it selects the skill for
-// the detail pane; Change and Delete live in the detail header. A row with
-// a path is also a reference source — action and R key only, no drag: the
-// composer is not on this page.
+// SkillRow is one catalog line: name and state, then the description's first
+// line. Everything else about the skill is in the detail pane, which the
+// windowed row around it opens. A row with a path is also a reference source
+// — action and R key only, no drag: the composer is not on this page.
 function SkillRow({ row, selected, onClick }) {
   const candidate = row.path ? { kind: 'skill', id: row.path, name: row.name, detail: row.description || '' } : null;
   const btn = html`<button type="button" aria-current=${selected ? 'true' : undefined} data-catalog-row=${row.name}
     onClick=${onClick}
-    class=${cx('min-w-0 w-full flex flex-col gap-1 text-left rounded-md px-4 py-3 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent', selected && 'bg-raised')}>
-    <span class="flex flex-wrap items-center gap-2">
-      <span class="text-[13px] font-medium break-words">${row.name}</span>
-      <span class="inline-flex items-center gap-1 text-xs rounded-md border border-line px-1.5 py-0.5">${skillLabel(row)}</span>
+    class=${cx('min-w-0 w-full flex flex-col gap-0.5 text-left rounded-md px-3 py-2 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent', selected ? 'bg-raised' : 'hover:bg-hover')}>
+    <span class="w-full flex items-baseline gap-2">
+      <span class="flex-1 min-w-0 truncate text-sm font-medium" title=${row.name}>${row.name}</span>
+      <span class=${cx('shrink-0 text-2xs', row.changedCause ? 'text-warn' : 'text-faint')}>${row.changedCause ? SKILL_ROW_CHANGED : skillLabel(row)}</span>
     </span>
-    ${row.description && html`<span class="skills-row-desc text-[13px] text-muted">${row.description}</span>`}
-    ${row.path && html`<span class="block text-xs text-faint truncate">${row.path}</span>`}
-    ${row.tracked === false && html`<span class="block text-xs text-muted">${UNTRACKED_REASON}</span>`}
+    ${row.description && html`<span class="w-full truncate text-xs text-muted">${row.description}</span>`}
   </button>`;
   return candidate
     ? html`<${ReferenceSource} candidate=${candidate} drag=${false} class="flex items-center gap-1">${btn}<${SkillRefMenu} name=${row.name} candidate=${candidate} /></${ReferenceSource}>`
@@ -711,10 +680,10 @@ function SkillDetailBody({ doc, name, workspace, row, onMove, onDeleted, onReloa
   }, [node?.path, served, kind, files]);
 
   const preview = (() => {
-    if (!node) return html`<p class="text-[13px] text-muted">${SKILL_TREE_EMPTY}</p>`;
+    if (!node) return html`<p class="text-sm text-muted">${SKILL_TREE_EMPTY}</p>`;
     if (kind === 'binary' || kind === 'oversize') {
       return html`<div class="flex flex-col gap-1">
-        <p class="text-[13px] font-medium break-words">${node.name}</p>
+        <p class="text-sm font-medium break-words">${node.name}</p>
         <p class="text-xs text-faint break-words">${bytesText(node.size)} · ${kind === 'binary' ? SKILL_NOT_PREVIEWABLE_BINARY : SKILL_NOT_PREVIEWABLE_OVERSIZE}</p>
       </div>`;
     }
@@ -736,7 +705,7 @@ function SkillDetailBody({ doc, name, workspace, row, onMove, onDeleted, onReloa
   return html`<div class="overflow-hidden rounded-xl border border-line bg-panel">
     <div class="border-b border-line px-4 py-3">
       <div class="flex flex-wrap items-center gap-2">
-        <span class="min-w-0 text-[14px] font-semibold break-words">${doc.name}</span>
+        <span class="min-w-0 text-base font-semibold break-words">${doc.name}</span>
         ${doc.command && html`<span class="text-xs rounded-md border border-line px-1.5 py-0.5">${SKILL_COMMAND}</span>`}
         ${row && html`<span class="inline-flex items-center gap-1 text-xs rounded-md border border-line px-1.5 py-0.5">${skillLabel(row)}</span>`}
         <span class="text-xs text-faint">${sourceLabel(doc.source)}</span>
@@ -745,8 +714,9 @@ function SkillDetailBody({ doc, name, workspace, row, onMove, onDeleted, onReloa
           ${canDelete && html`<${DeleteSkill} row=${row} digest=${doc.digest} workspace=${workspace} onGone=${onDeleted} onReload=${onReload} />`}
         </div>`}
       </div>
-      ${doc.description && html`<p class="mt-1 text-[13px] text-muted break-words">${doc.description}</p>`}
+      ${doc.description && html`<p class="mt-1 text-sm text-muted break-words">${doc.description}</p>`}
       ${row?.path && html`<p class="mt-1 text-xs text-faint break-all">${row.path}</p>`}
+      ${row?.tracked === false && html`<p class="mt-1 text-xs text-faint">${UNTRACKED_REASON}</p>`}
     </div>
     <div class="flex flex-col">
       <div class="border-b border-line p-2 max-h-96 overflow-auto">
@@ -767,7 +737,7 @@ function SkillTree({ nodes, selected, onOpen }) {
   return html`<ul class="flex flex-col">${nodes.map((n) => html`<${TreeNode} key=${n.path} node=${n} selected=${selected} onOpen=${onOpen} />`)}</ul>`;
 }
 
-const treeBtn = 'flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[13px] text-muted hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent';
+const treeBtn = 'flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-sm text-muted hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent';
 
 function TreeNode({ node, selected, onOpen }) {
   const [open, setOpen] = useState(false);
@@ -790,7 +760,7 @@ function TreeNode({ node, selected, onOpen }) {
       <span class="w-3 shrink-0"></span>
       <${Icon} name="file" size=${13} class="shrink-0 text-faint" />
       <span class="truncate">${node.name}</span>
-      ${note && html`<span class="ms-auto shrink-0 truncate text-[11px] text-faint">${bytesText(node.size)} · ${note}</span>`}
+      ${note && html`<span class="ms-auto shrink-0 truncate text-2xs text-faint">${bytesText(node.size)} · ${note}</span>`}
     </button>
   </li>`;
 }
@@ -804,7 +774,7 @@ function ServedPreview({ doc, kind, raw, onRaw }) {
   return html`<div class="flex flex-col gap-3">
     ${fm.length > 0 && html`<div class="rounded-lg border border-line bg-raised/60 px-3 py-2.5">
       <div class="flex flex-col gap-1">
-        ${fm.map((r) => html`<p key=${r.key} class="text-[13px]"><span class="text-faint">${r.key}:</span> <span class="break-words">${r.value}</span></p>`)}
+        ${fm.map((r) => html`<p key=${r.key} class="text-sm"><span class="text-faint">${r.key}:</span> <span class="break-words">${r.value}</span></p>`)}
       </div>
     </div>`}
     <div><${Button} kind="ghost" class="h-7 px-2 text-xs" onClick=${() => onRaw(!raw)}>${raw ? SKILL_FORMATTED : SKILL_RAW}</${Button}></div>
@@ -838,7 +808,7 @@ function MdBody({ text, cls = '' }) {
     renderInto(el, text || '');
     return () => disposeTree(el);
   }, [text]);
-  return html`<div ref=${ref} class=${cx('md text-[13px]', cls)} onClick=${(e) => { if (!openFileLink(e) && !openDiagramLink(e)) handleCopyClick(e); }} onKeyDown=${openDiagramKey}></div>`;
+  return html`<div ref=${ref} class=${cx('md text-sm', cls)} onClick=${(e) => { if (!openFileLink(e) && !openDiagramLink(e)) handleCopyClick(e); }} onKeyDown=${openDiagramKey}></div>`;
 }
 
 // ModeStrip shows the mode the finished-turn hooks read from live settings.
@@ -901,18 +871,18 @@ function ModeStrip() {
   return html`<section aria-label="Skill improvement mode" class="mb-6 rounded-xl border border-line bg-panel px-4 py-3.5">
     <div class="flex flex-col gap-3 lg:flex-row lg:items-start lg:gap-4">
       <div class="min-w-0 flex-1">
-        <p class="text-[13px] font-medium">Skill improvement</p>
-        <p class="mt-1 text-[13px] text-muted">${modeSentence(mode.value)}</p>
+        <p class="text-sm font-medium">Skill improvement</p>
+        <p class="mt-1 text-sm text-muted">${modeSentence(mode.value)}</p>
       </div>
-      <div class="flex w-full lg:w-auto gap-1 p-0.5 rounded-lg bg-raised border border-line text-[13px]" role="radiogroup" aria-label="Skill improvement mode">
+      <div class="flex w-full lg:w-auto gap-1 p-0.5 rounded-lg bg-raised border border-line text-sm" role="radiogroup" aria-label="Skill improvement mode">
         ${MODE_VALUES.map((value) => html`<button key=${value} type="button" role="radio" aria-checked=${mode.value === value}
           disabled=${busy} class=${cx('flex-1 lg:flex-none px-3 h-8 rounded-md disabled:opacity-60', mode.value === value ? 'bg-panel text-fg shadow-sm' : 'text-muted hover:text-fg')}
           onClick=${() => choose(value)}>${MODE_LABEL[value]}</button>`)}
       </div>
     </div>
-    ${noModel && html`<p class="mt-2 text-[13px]">${MODE_NO_MODEL}</p>`}
-    ${mode.refused && html`<p role="alert" class="mt-2 text-[13px]">${mode.refused}</p>`}
-    ${saveNote && html`<p role="status" class="mt-2 text-[13px] text-muted">${saveNote}</p>`}
+    ${noModel && html`<p class="mt-2 text-sm">${MODE_NO_MODEL}</p>`}
+    ${mode.refused && html`<p role="alert" class="mt-2 text-sm">${mode.refused}</p>`}
+    ${saveNote && html`<p role="status" class="mt-2 text-sm text-muted">${saveNote}</p>`}
   </section>`;
 }
 
@@ -964,9 +934,9 @@ function DeleteSkill({ row, digest, workspace, onGone, onReload }) {
     ${open && html`<${Dialog} open=${true} onClose=${() => !busy && setOpen(false)} title=${deleteConfirmTitle(row.name)}
       footer=${html`<${Button} kind="ghost" disabled=${busy} onClick=${() => setOpen(false)}>${DELETE_KEEP}</${Button}>
         <${Button} kind="danger" busy=${busy} disabled=${busy} onClick=${confirm}>${label}</${Button}>`}>
-      <p class="text-[13px] text-muted">${deleteConfirmBody(row.name)}</p>
-      ${fault && html`<p role="alert" class="mt-3 text-[13px]">${fault}</p>`}
-      ${still && html`<p role="status" class="mt-3 text-[13px] text-muted">${still}</p>`}
+      <p class="text-sm text-muted">${deleteConfirmBody(row.name)}</p>
+      ${fault && html`<p role="alert" class="mt-3 text-sm">${fault}</p>`}
+      ${still && html`<p role="status" class="mt-3 text-sm text-muted">${still}</p>`}
       ${unknown && html`<div class="mt-2"><${Button} kind="ghost" disabled=${busy} onClick=${async () => { setOpen(false); await onReload(); }}>Reload list</${Button}></div>`}
     </${Dialog}>`}
   </div>`;
@@ -994,20 +964,21 @@ function MoveDialog({ session, live, freshDigest, fault, unknown, busy, onClose,
     footer=${html`<${Button} kind="ghost" disabled=${busy} onClick=${onClose}>Cancel</${Button}>
       <${Button} kind="primary" type="submit" form="skill-move" busy=${busy} disabled=${stale || unchanged || busy}>Save changes</${Button}>`}>
     <form id="skill-move" method="post" noValidate onSubmit=${submit}>
-      ${live?.description && html`<p class="text-[13px] text-muted break-words">${live.description}</p>`}
+      ${live?.description && html`<p class="text-sm text-muted break-words">${live.description}</p>`}
       ${live?.path && html`<p class="mt-1 text-xs text-faint break-all">${live.path}</p>`}
-      ${causeShown && html`<p id="skill-hand-back" class="mt-3 text-[13px]">${cause}</p>`}
-      ${fault && html`<p ref=${faultRef} tabIndex=${-1} role="alert" class="mt-3 text-[13px]">${fault}</p>`}
+      ${causeShown && html`<p id="skill-hand-back" class="mt-3 text-sm">${cause}</p>`}
+      ${fault && html`<p ref=${faultRef} tabIndex=${-1} role="alert" class="mt-3 text-sm">${fault}</p>`}
       ${fault && unknown && html`<div class="mt-2"><${Button} kind="ghost" disabled=${busy} onClick=${onReload}>Reload list</${Button}></div>`}
-      ${!fault && !live && html`<p role="alert" class="mt-3 text-[13px]">${SKILL_GONE}</p>`}
-      ${!fault && live && stale && html`<p role="status" class="mt-3 text-[13px]">This file changed after you opened it. Close this and open it again to decide on the current file.</p>`}
-      ${live && html`<fieldset class="mt-4 border-0 p-0 m-0" disabled=${stale || busy} aria-describedby=${causeShown ? 'skill-hand-back' : undefined}>
-        <legend class="text-[13px] font-medium mb-1">Who may change it</legend>
-        ${[['user', 'Only you'], ['agent', 'Loop may change']].map(([value, text]) => html`<label key=${value} class="flex items-center gap-2 min-h-12">
-          <input type="radio" name="skill-level" value=${value} checked=${choice === value} disabled=${stale || busy}
-            onChange=${() => setChoice(value)} />
-          <span class="text-[13px]">${text}</span>
-        </label>`)}
+      ${!fault && !live && html`<p role="alert" class="mt-3 text-sm">${SKILL_GONE}</p>`}
+      ${!fault && live && stale && html`<p role="status" class="mt-3 text-sm">This file changed after you opened it. Close this and open it again to decide on the current file.</p>`}
+      ${live && html`<fieldset class="mt-4 border-0 p-0 m-0" aria-describedby=${causeShown ? 'skill-hand-back' : undefined}>
+        <legend class="text-sm font-medium mb-1">Who may change it</legend>
+        <div class="flex gap-1 p-0.5 rounded-lg bg-raised border border-line w-fit text-sm" role="radiogroup" aria-label="Who may change it">
+          ${[['user', 'Only you'], ['agent', 'Loop may change']].map(([value, text]) => html`<button key=${value} data-level=${value} type="button" role="radio"
+            aria-checked=${choice === value} disabled=${stale || busy}
+            class=${cx('px-3 h-8 rounded-md disabled:opacity-60', choice === value ? 'bg-panel text-fg shadow-sm' : 'text-muted hover:text-fg')}
+            onClick=${() => setChoice(value)}>${text}</button>`)}
+        </div>
       </fieldset>`}
     </form>
   </${Dialog}>`;
@@ -1020,18 +991,18 @@ function MoveDialog({ session, live, freshDigest, fault, unknown, busy, onClose,
 // list is the one line saying no pass has run yet.
 function ReviewSection({ rows, onViewChange }) {
   return html`<section aria-label=${REVIEW_HEADING} class="mb-6">
-    <h3 class="text-[15px] font-semibold">${REVIEW_HEADING}</h3>
+    <h3 class="text-lg font-semibold">${REVIEW_HEADING}</h3>
     <p class="text-xs text-faint mt-0.5">${REVIEW_SUB}</p>
-    ${rows.length === 0 && html`<p class="mt-3 rounded-xl border border-dashed border-line px-4 py-5 text-[13px] text-muted">${REVIEW_NEVER}</p>`}
+    ${rows.length === 0 && html`<${EmptyState} class="mt-3" desc=${REVIEW_NEVER} />`}
     ${rows.length > 0 && html`<ul class="mt-3 rounded-xl border border-line bg-panel divide-y divide-line">
       ${rows.map((row) => html`<li key=${row.scope} class="px-4 py-3.5">
         <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div class="min-w-0 flex flex-col gap-1">
             <div class="flex flex-wrap items-center gap-2">
-              <span class="text-[13px] font-medium break-words">${row.label || row.scope}</span>
+              <span class="text-sm font-medium break-words">${row.label || row.scope}</span>
               ${row.lastPassAt && html`<span class="text-xs text-faint">${relTime(row.lastPassAt)}</span>`}
             </div>
-            <p class="text-[13px] text-muted break-words">${reviewLine(row)}</p>
+            <p class="text-sm text-muted break-words">${reviewLine(row)}</p>
             ${(row.progress || []).filter((p) => p.iterations > 0).map((p) => html`<p key=${p.roomId} class="text-xs text-faint">${p.name} — ${p.iterations} ${REVIEW_SINCE}</p>`)}
           </div>
           <div class="flex w-full sm:w-auto flex-col sm:flex-row sm:items-center gap-2 shrink-0">
@@ -1100,31 +1071,29 @@ function BuildSection({ projects }) {
   const edit = (set) => (v) => { set(v); setFault(''); };
 
   return html`<section aria-label=${BUILD_HEADING} class="mb-6">
-    <h3 class="text-[15px] font-semibold">${BUILD_HEADING}</h3>
+    <h3 class="text-lg font-semibold">${BUILD_HEADING}</h3>
     <p class="text-xs text-faint mt-0.5">${BUILD_SUB}</p>
     <form class="mt-3 rounded-xl border border-line bg-panel px-4 py-3.5 flex flex-col gap-3" onSubmit=${(e) => { e.preventDefault(); void start(); }}>
-      <label class="flex flex-col gap-1">
-        <span class="text-[13px] font-medium">${BUILD_TOPIC_LABEL}</span>
-        <input class=${inputCls} maxlength="200" value=${topic} placeholder=${BUILD_TOPIC_PLACEHOLDER}
+      <${Field} label=${BUILD_TOPIC_LABEL}>
+        <${TextInput} maxlength="200" value=${topic} placeholder=${BUILD_TOPIC_PLACEHOLDER}
           onInput=${(e) => edit(setTopic)(e.target.value)} />
-      </label>
-      <label class="flex flex-col gap-1">
-        <span class="text-[13px] font-medium">${BUILD_BRIEF_LABEL}</span>
-        <textarea class=${cx(inputCls, 'h-auto min-h-16 py-2 resize-y')} maxlength="8000" rows="3" value=${brief}
+      </${Field}>
+      <${Field} label=${BUILD_BRIEF_LABEL}>
+        <${TextArea} class="h-auto min-h-16" maxlength="8000" rows="3" value=${brief}
           placeholder=${BUILD_BRIEF_PLACEHOLDER} onInput=${(e) => edit(setBrief)(e.target.value)} />
-      </label>
+      </${Field}>
       <div class="flex flex-col gap-1">
-        <span class="text-[13px] font-medium">${BUILD_PROJECT_LABEL}</span>
+        <span class="text-sm font-medium">${BUILD_PROJECT_LABEL}</span>
         <${OptionSearch} label=${BUILD_PROJECT_LABEL} value=${project} text=${projectText}
           none=${{ value: '', text: BUILD_PROJECT_NONE }} items=${projectItems} query=${query} onQuery=${setQuery}
           status="ready" placeholder="Search projects" emptyText="No projects match."
           onPick=${edit(setProject)} />
         <p class="text-xs text-faint">${BUILD_PROJECT_HINT}</p>
       </div>
-      ${fault && html`<p role="alert" class="text-[13px] text-bad">${fault}</p>`}
+      ${fault && html`<p role="alert" class="text-sm text-bad">${fault}</p>`}
       <div class="flex flex-wrap items-center gap-3">
         <${Button} kind="primary" type="submit" busy=${busy} disabled=${!topic.trim()}>${busy ? BUILD_STARTING : BUILD_START}</${Button}>
-        ${!fault && started && html`<span class="flex items-center gap-2 text-[13px]">
+        ${!fault && started && html`<span class="flex items-center gap-2 text-sm">
           <span class="text-muted">${BUILD_STARTED}</span>
           <a class="text-accent hover:underline" href=${'#/c/' + encodeURIComponent(started)}>${BUILD_OPEN_THREAD}</a>
         </span>`}
@@ -1190,14 +1159,14 @@ function ChangesSection({ workspace, revision = 0, focus = '', onFocusHandled, o
     onReverted?.();
   };
   return html`<section aria-label=${CHANGES_HEADING} class="mb-6">
-    <h3 class="text-[15px] font-semibold">${CHANGES_HEADING}</h3>
+    <h3 class="text-lg font-semibold">${CHANGES_HEADING}</h3>
     <p class="text-xs text-faint mt-0.5">${CHANGES_SUB}</p>
     ${state.status === 'loading' && html`<div aria-busy="true" class="mt-3">
-      ${elapsed >= 1000 && html`<p class="mb-2 text-[13px] text-muted">${CHANGES_READING}</p>`}
+      ${elapsed >= 1000 && html`<p class="mb-2 text-sm text-muted">${CHANGES_READING}</p>`}
       <div class="flex flex-col gap-2">${[0, 1].map((i) => html`<div key=${i} class="skeleton h-[60px] rounded-xl"></div>`)}</div>
     </div>`}
     ${state.status === 'error' && html`<div class="mt-3"><${ErrorBlock} title=${CHANGES_FAILED} message=${state.error} onRetry=${retry} /></div>`}
-    ${state.status === 'ready' && state.items.length === 0 && html`<p class="mt-3 rounded-xl border border-dashed border-line px-4 py-5 text-[13px] text-muted">${CHANGES_EMPTY}</p>`}
+    ${state.status === 'ready' && state.items.length === 0 && html`<${EmptyState} class="mt-3" desc=${CHANGES_EMPTY} />`}
     ${state.status === 'ready' && state.items.length > 0 && html`<ul class="mt-3 rounded-xl border border-line bg-panel divide-y divide-line">
       ${state.items.map((row) => html`<li key=${row.id} class="px-4 py-3.5">
         <${ChangeRow} row=${row} workspace=${workspace} open=${openID === row.id}
@@ -1219,11 +1188,11 @@ function ChangeRow({ row, workspace, open, onToggle, onRevert }) {
     <div class="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
       <div class="min-w-0 flex flex-col gap-1">
         <div class="flex flex-wrap items-center gap-2">
-          <span class="text-[13px] font-medium break-words">${changeTitle(row)}</span>
+          <span class="text-sm font-medium break-words">${changeTitle(row)}</span>
           ${reverted && html`<span class="text-xs rounded-md border border-line px-1.5 py-0.5">${CHANGE_REVERTED}</span>`}
           ${row.appliedAt && html`<span class="text-xs text-faint">${relTime(row.appliedAt)}</span>`}
         </div>
-        ${row.reason && html`<p class="text-[13px] text-muted break-words">${row.reason}</p>`}
+        ${row.reason && html`<p class="text-sm text-muted break-words">${row.reason}</p>`}
         ${quote && html`<p class="text-xs text-faint break-words">From your words: “${quote}”</p>`}
         ${reverted && row.revertReason && html`<p class="text-xs text-muted break-words">You said: ${row.revertReason}</p>`}
         ${!reverted && !row.revertable && row.revertBlock && html`<p class="text-xs text-muted break-words">${row.revertBlock}</p>`}
@@ -1264,7 +1233,7 @@ function ChangeFiles({ id, workspace }) {
   return html`<div class="mt-3 flex flex-col gap-3 lg:flex-row">
     ${doc.previousFile && file(CHANGE_BEFORE, doc.previousFile)}
     ${doc.unreadable
-      ? html`<div class="min-w-0 flex-1"><p class="text-[13px]">${CHANGE_UNREADABLE}</p>${doc.unreadableCause && html`<p class="mt-1 text-[13px] text-muted break-words">${doc.unreadableCause}</p>`}</div>`
+      ? html`<div class="min-w-0 flex-1"><p class="text-sm">${CHANGE_UNREADABLE}</p>${doc.unreadableCause && html`<p class="mt-1 text-sm text-muted break-words">${doc.unreadableCause}</p>`}</div>`
       : file(CHANGE_AFTER, doc.file || '')}
   </div>`;
 }
@@ -1297,13 +1266,13 @@ function RevertDialog({ row, workspace, onClose, onDone, onStale }) {
     footer=${html`<${Button} kind="ghost" disabled=${busy} onClick=${onClose}>${REVERT_KEEP}</${Button}>
       <${Button} kind="danger" type="submit" form="skill-revert" busy=${busy} disabled=${busy}>${REVERT_ACTION}</${Button}>`}>
     <form id="skill-revert" method="post" noValidate onSubmit=${submit}>
-      <p class="text-[13px]">${revertBody(row)}</p>
-      <label for="revert-reason" class="mt-4 block text-[13px] font-medium">${REVERT_REASON}</label>
-      <textarea id="revert-reason" name="reason" rows="3" disabled=${busy} value=${reason}
+      <p class="text-sm">${revertBody(row)}</p>
+      <label for="revert-reason" class="mt-4 block text-sm font-medium">${REVERT_REASON}</label>
+      <${TextArea} id="revert-reason" name="reason" rows="3" disabled=${busy} value=${reason}
         onInput=${(e) => setReason(e.target.value)} aria-describedby="revert-reason-hint"
-        class="mt-1 w-full rounded-lg bg-raised border border-line px-2.5 py-2 text-[13px] outline-none focus:border-accent"></textarea>
+        class="mt-1"></${TextArea}>
       <p id="revert-reason-hint" class="mt-1 text-xs text-faint">${REVERT_REASON_HINT}</p>
-      ${fault && html`<p ref=${faultRef} tabIndex=${-1} role="alert" class="mt-3 text-[13px]">${fault}</p>`}
+      ${fault && html`<p ref=${faultRef} tabIndex=${-1} role="alert" class="mt-3 text-sm">${fault}</p>`}
     </form>
   </${Dialog}>`;
 }
@@ -1353,10 +1322,10 @@ function SkillLibraryReset({ summary, onDone, onReload }) {
 
   const label = busy ? RESET_BUSY : RESET_ACTION;
   const still = resetWaitNote(busy ? waited : 0);
-  return html`<div class="mt-6 rounded-xl border border-line bg-panel px-4 py-3.5">
+  return html`<div class="rounded-xl border border-line bg-panel px-4 py-3.5">
     <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
       <div class="min-w-0">
-        <p class="text-[13px] font-medium">Learned library</p>
+        <p class="text-sm font-medium">Learned library</p>
         ${note && html`<p class="mt-0.5 text-xs text-faint">${note}</p>`}
       </div>
       <${Button} kind="danger" class="w-full sm:w-auto shrink-0" disabled=${!available || busy}
@@ -1365,9 +1334,9 @@ function SkillLibraryReset({ summary, onDone, onReload }) {
     ${open && html`<${Dialog} open=${true} onClose=${() => !busy && setOpen(false)} title=${RESET_TITLE}
       footer=${html`<${Button} kind="ghost" disabled=${busy} onClick=${() => setOpen(false)}>${RESET_KEEP}</${Button}>
         <${Button} kind="danger" busy=${busy} disabled=${busy || unknown || !available} onClick=${confirm}>${label}</${Button}>`}>
-      <p class="text-[13px] text-muted">${resetConfirmBody(summary)}</p>
-      ${fault && html`<p role="alert" class="mt-3 text-[13px]">${fault}</p>`}
-      ${still && html`<p role="status" class="mt-3 text-[13px] text-muted">${still}</p>`}
+      <p class="text-sm text-muted">${resetConfirmBody(summary)}</p>
+      ${fault && html`<p role="alert" class="mt-3 text-sm">${fault}</p>`}
+      ${still && html`<p role="status" class="mt-3 text-sm text-muted">${still}</p>`}
       ${unknown && html`<div class="mt-2"><${Button} kind="ghost" disabled=${busy} onClick=${async () => { setOpen(false); await onReload?.(); }}>${RESET_RELOAD}</${Button}></div>`}
     </${Dialog}>`}
   </div>`;

@@ -30,16 +30,105 @@ export function Button({ children, onClick, kind = 'default', class: cls = '', d
     ghost: 'text-muted hover:text-fg hover:bg-hover',
   };
   return html`<button type=${type} onClick=${onClick} disabled=${disabled || busy}
-    class=${cx('inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg px-3 h-8 text-[13px] font-medium disabled:opacity-50 transition', kinds[kind], cls)} ...${rest}>
+    class=${cx('inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg px-3 h-8 text-sm font-medium disabled:opacity-50 transition', kinds[kind], cls)} ...${rest}>
     ${busy && html`<${Spinner} size=${13} />`}${children}
   </button>`;
+}
+
+// PageHeader opens a page: its name, one line on what it holds, and its one
+// primary action, which sits under the text on a phone. title is the page's
+// name in the settings sidebar, or the open item's name on an item's own page.
+// lead is an optional mark before the title. It owns the space below it, so a
+// page puts its gap-spaced sections in a sibling, not around the header.
+export function PageHeader({ title, desc, action, lead, class: cls = '' }) {
+  return html`<header class=${cx('flex flex-col sm:flex-row sm:items-start justify-between gap-3 sm:gap-6 mb-6', cls)}>
+    <div class="flex items-center gap-3 min-w-0">
+      ${lead && html`<div class="shrink-0">${lead}</div>`}
+      <div class="min-w-0">
+        <h1 class="text-xl font-semibold tracking-tight break-words">${title}</h1>
+        ${desc && html`<div class="text-muted text-sm mt-1 max-w-2xl">${desc}</div>`}
+      </div>
+    </div>
+    ${action && html`<div class="shrink-0 flex flex-wrap items-center gap-2">${action}</div>`}
+  </header>`;
+}
+
+// Section is one titled part of a page.
+export function Section({ title, desc, action, children, class: cls = '', ...rest }) {
+  return html`<section class=${cls} ...${rest}>
+    <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-3 sm:gap-6 mb-3">
+      <div class="min-w-0">
+        <h2 class="text-lg font-semibold">${title}</h2>
+        ${desc && html`<div class="text-muted text-sm mt-0.5 max-w-2xl">${desc}</div>`}
+      </div>
+      ${action && html`<div class="shrink-0 flex flex-wrap items-center gap-2">${action}</div>`}
+    </div>
+    ${children}
+  </section>`;
+}
+
+// Card is a bordered block whose direct children are its rows.
+export function Card({ children, class: cls = '', ...rest }) {
+  return html`<div class=${cx('rounded-xl border border-line bg-panel divide-y divide-line', cls)} ...${rest}>${children}</div>`;
+}
+
+// Row is one setting in a Card: what it is on the left, its control on the
+// right. On a phone the control goes under the text; inline keeps a small one,
+// such as a switch, beside it. data-setting-row is what the settings search
+// marks when it opens the row (lib/settings-target.js).
+export function Row({ title, desc, inline = false, children }) {
+  return html`<div data-setting-row class=${cx('flex px-4 py-3.5', inline ? 'items-center gap-4 sm:gap-6' : 'flex-col sm:flex-row sm:items-center gap-2 sm:gap-6')}>
+    <div class="flex-1 min-w-0"><div class="text-sm font-medium">${title}</div>${desc && html`<div class="text-xs text-muted mt-0.5">${desc}</div>`}</div>
+    <div class=${cx('flex items-center gap-2', inline ? 'shrink-0' : 'sm:shrink-0')}>${children}</div>
+  </div>`;
+}
+
+// Field is a labelled control in a form. Without id the label wraps the
+// control; with id it points at the control, for a field that also holds a
+// button a label must not wrap.
+export function Field({ label, hint, error, id, children, class: cls = '' }) {
+  const Root = id ? 'div' : 'label';
+  const Name = id ? 'label' : 'span';
+  return html`<${Root} class=${cx('flex flex-col gap-1.5 min-w-0 text-sm', cls)}>
+    <${Name} for=${id} class="text-muted">${label}</${Name}>
+    ${children}
+    ${hint && html`<span class="text-xs text-faint">${hint}</span>`}
+    ${error && html`<span role="alert" class="text-xs text-bad">${error}</span>`}
+  </${Root}>`;
+}
+
+// TextInput and TextArea are the app's one text box. Every other prop goes to
+// the element. full=false drops the full width for a caller that sets its own;
+// dense is the small box for a toolbar; resize=false fixes a TextArea's size.
+// inputRef is the element's ref.
+const inputBox = (invalid) => cx('min-w-0 rounded-lg bg-raised border px-2.5 outline-none focus:border-accent disabled:opacity-60', invalid ? 'border-bad' : 'border-line');
+
+export function TextInput({ inputRef, invalid = false, full = true, dense = false, class: cls = '', ...rest }) {
+  return html`<input ref=${inputRef} aria-invalid=${invalid ? 'true' : undefined}
+    class=${cx(inputBox(invalid), dense ? 'h-7 text-xs' : 'h-8 text-sm', full && 'w-full', cls)} ...${rest} />`;
+}
+
+export function TextArea({ inputRef, invalid = false, resize = true, class: cls = '', ...rest }) {
+  return html`<textarea ref=${inputRef} aria-invalid=${invalid ? 'true' : undefined}
+    class=${cx(inputBox(invalid), 'w-full py-2 text-sm leading-relaxed', resize ? 'resize-y' : 'resize-none', cls)} ...${rest}></textarea>`;
+}
+
+// EmptyState says a list holds nothing, or that a search found nothing, and
+// offers the one next step.
+export function EmptyState({ icon, title, desc, action, class: cls = '' }) {
+  return html`<div class=${cx('rounded-xl border border-dashed border-line px-5 py-8 text-center', cls)}>
+    ${icon && html`<div class="mx-auto mb-3 size-10 rounded-xl bg-raised flex items-center justify-center text-accent"><${Icon} name=${icon} size=${20} /></div>`}
+    ${title && html`<div class="font-medium">${title}</div>`}
+    ${desc && html`<div class=${cx('text-muted text-sm max-w-md mx-auto', title && 'mt-1')}>${desc}</div>`}
+    ${action && html`<div class="mt-4 flex flex-wrap items-center justify-center gap-2">${action}</div>`}
+  </div>`;
 }
 
 // ShowMoreBar is the full-width toggle under a clamped block: a top border,
 // a centred label, and a chevron that flips with the state.
 export function ShowMoreBar({ expanded, onToggle }) {
   return html`<button type="button" aria-expanded=${expanded ? 'true' : 'false'} onClick=${onToggle}
-    class="h-8 w-full border-t border-line flex items-center justify-center gap-1.5 text-[12.5px] text-muted hover:text-fg">
+    class="h-8 w-full border-t border-line flex items-center justify-center gap-1.5 text-xs text-muted hover:text-fg">
     ${expanded ? 'Show less' : 'Show more'} <${Icon} name=${expanded ? 'chevronUp' : 'chevronDown'} size=${14} />
   </button>`;
 }
@@ -292,7 +381,7 @@ export function Popover({ open, onClose, children, class: cls = '', placement = 
   if (useTop(layer)) {
     return html`<div ref=${ref} popover="auto" role="dialog" aria-label=${label}
       style=${{ inset: 'auto', margin: 0, padding: 0, color: 'var(--fg)' }}
-      class=${cx('fixed inset-auto m-0 p-0 text-fg z-50 bg-raised border border-line rounded-xl shadow-pop text-[13px]',
+      class=${cx('fixed inset-auto m-0 p-0 text-fg z-50 bg-raised border border-line rounded-xl shadow-pop text-sm',
         scroll === 'list' ? 'flex flex-col overflow-hidden' : 'overflow-auto', cls)}>
       ${children}
     </div>`;
@@ -313,7 +402,7 @@ export function Popover({ open, onClose, children, class: cls = '', placement = 
   return html`
     <div class="fixed inset-0 z-40 bg-black/40 sm:hidden" aria-hidden="true" onClick=${onClose}></div>
     <div ref=${ref} role="dialog" aria-label=${label} data-overlay=${''} style=${{ '--panel-room': room, ...flowStyle }}
-      class=${cx('z-50 bg-raised border border-line rounded-xl shadow-pop text-[13px]',
+      class=${cx('z-50 bg-raised border border-line rounded-xl shadow-pop text-sm',
         scroll === 'list' ? 'flex flex-col overflow-hidden' : 'overflow-auto',
         'fixed inset-x-2 bottom-2 max-h-[75dvh] sm:absolute sm:inset-x-auto sm:bottom-auto', pos, cls)}>
       ${children}
@@ -351,6 +440,11 @@ export function usePopoverOpen(show) {
   return [open && !!show, setOpen];
 }
 
+// firstField is the first text field a dialog's content offers. A Select keeps
+// its own search box inside the dialog; that one is not a field of the form.
+const firstField = (dialog) => [...dialog.querySelectorAll('input, textarea')].find((el) =>
+  !el.disabled && !el.readOnly && el.type !== 'hidden' && el.type !== 'file' && !el.closest('.ss-content'));
+
 // A dialog is dismissed by Escape and its close button; backdrop also closes
 // it on a click outside the panel, for the dialogs that only show something
 // (a preview), never the ones that hold a form. size "wide" is for content
@@ -360,7 +454,17 @@ export function Dialog({ open, onClose, title, children, footer, backdrop = fals
   useEffect(() => {
     const d = ref.current;
     if (!d) return;
-    if (open && !d.open) d.showModal();
+    if (open && !d.open) {
+      d.showModal();
+      // showModal focuses the first control, which is Close. Unless the content
+      // names its own autofocus target, start on the first field; a dialog with
+      // no field, and a touch screen, where a field would open the keyboard
+      // over the form, start on the dialog itself.
+      if (!d.querySelector('[autofocus]')) {
+        const field = matchMedia('(pointer: coarse)').matches ? null : firstField(d);
+        (field || d).focus();
+      }
+    }
     if (!open && d.open) d.close();
   }, [open]);
   // The dialog element is its own backdrop: a click whose target is the
@@ -370,11 +474,11 @@ export function Dialog({ open, onClose, title, children, footer, backdrop = fals
   // content area is positioned so sr-only text in it cannot stretch the dialog.
   const outside = (e) => { if (backdrop && e.target === ref.current) onClose(); };
   const width = size === 'wide' ? 'w-[min(1100px,calc(100vw-24px))]' : 'w-[min(640px,calc(100vw-24px))]';
-  return html`<dialog ref=${ref} onClose=${onClose} onCancel=${(e) => { e.preventDefault(); onClose(); }} onClick=${outside}
-    class=${cx('bg-panel box-content text-fg border border-line rounded-2xl shadow-pop p-0 backdrop:bg-black/50 max-h-[min(85dvh,900px)] m-auto', width, cls)}>
+  return html`<dialog ref=${ref} tabindex="-1" onClose=${onClose} onCancel=${(e) => { e.preventDefault(); onClose(); }} onClick=${outside}
+    class=${cx('bg-panel box-content text-fg outline-none border border-line rounded-2xl shadow-pop p-0 backdrop:bg-black/50 max-h-[min(85dvh,900px)] m-auto', width, cls)}>
     ${open && html`<div class=${cx('flex flex-col max-h-[min(85dvh,900px)]', contentClass)}>
       <header class="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-line">
-        <h2 class="text-[15px] font-semibold">${title}</h2>
+        <h2 class="text-lg font-semibold">${title}</h2>
         <${IconButton} icon="x" label="Close" onClick=${onClose} />
       </header>
       ${children && html`<div class=${cx('flex-1 min-h-0 overflow-y-auto px-5 py-4 relative', bodyClass)}>${children}</div>`}
@@ -487,12 +591,12 @@ export function NameConflictHost() {
   const answer = (choice) => answerNameConflict(choice);
   return html`<${Dialog} open=${true} onClose=${() => answer('cancel')} backdrop=${true} title=${q.title} size="sm" class="w-[min(440px,calc(100vw-24px))]"
     footer=${html`<div class="flex justify-end gap-2">
-      <${Button} kind="ghost" onClick=${() => answer('cancel')}>Cancel</${Button}>
+      <${Button} kind="ghost" autofocus onClick=${() => answer('cancel')}>Cancel</${Button}>
       <${Button} onClick=${() => answer('keep_both')}>Keep both</${Button}>
       ${q.canReplace && html`<${Button} kind="danger" onClick=${() => answer('replace')}>Replace</${Button}>`}
     </div>`}>
-    <p class="text-[13px] text-muted">${q.body}</p>
-    ${q.more && html`<div class="mt-3"><${Checkbox} checked=${!!q.all} onChange=${(e) => setNameConflictAll(e.target.checked)}>Do the same for the rest</${Checkbox}></div>`}
+    <p class="text-sm text-muted">${q.body}</p>
+    ${q.more && html`<div class="mt-3"><${Checkbox} checked=${!!q.all} onChange=${setNameConflictAll}>Do the same for the rest</${Checkbox}></div>`}
   </${Dialog}>`;
 }
 
@@ -502,9 +606,18 @@ export function NameConflictHost() {
 // a shared link land on the same tab; a narrow screen scrolls the bar
 // sideways instead of wrapping it.
 export function Tabs({ label, tabs, current, class: cls = '' }) {
-  return html`<div role="tablist" aria-label=${label} class=${cx('page-tabs flex gap-1 border-b border-line overflow-x-auto', cls)}>
+  // The bar scrolls sideways on a narrow screen; the current tab must not
+  // open out of sight, so it is scrolled into the strip on mount and on
+  // every tab switch. scrollIntoView is missing in the test DOM — the shim
+  // has no layout — and nearest in both axes keeps the rest of the page put.
+  const strip = useRef(null);
+  useEffect(() => {
+    const el = strip.current?.querySelector('[aria-selected="true"]');
+    if (el?.scrollIntoView) el.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+  }, [current]);
+  return html`<div ref=${strip} role="tablist" aria-label=${label} class=${cx('page-tabs flex gap-1 border-b border-line overflow-x-auto', cls)}>
     ${tabs.map((t) => html`<a key=${t.id} href=${t.href} role="tab" aria-selected=${t.id === current}
-      class=${cx('inline-flex items-center gap-1.5 shrink-0 h-9 px-2.5 -mb-px border-b-2 text-[13px] whitespace-nowrap',
+      class=${cx('inline-flex items-center gap-1.5 shrink-0 h-9 px-2.5 -mb-px border-b-2 text-sm whitespace-nowrap',
         t.id === current ? 'border-accent text-fg font-medium' : 'border-transparent text-muted hover:text-fg')}>
       ${t.icon && html`<${Icon} name=${t.icon} size=${14} />`}${t.label}</a>`)}
   </div>`;
@@ -514,8 +627,21 @@ export function Tabs({ label, tabs, current, class: cls = '' }) {
 // one action. The tab already names it, so it carries no title of its own.
 export function TabIntro({ desc, action }) {
   return html`<div class="flex flex-col sm:flex-row sm:items-start justify-between gap-3 mb-4">
-    <p class="text-muted text-[13px] min-w-0">${desc}</p>
+    <p class="text-muted text-sm min-w-0">${desc}</p>
     ${action && html`<div class="shrink-0">${action}</div>`}
+  </div>`;
+}
+
+// Disclosure hides a block behind one quiet line — a closed group the owner
+// opens when they need it, like an Advanced section. The chevron rotates
+// open; the label stays a plain line of text, never a heading.
+export function Disclosure({ label, defaultOpen = false, class: cls = '', children }) {
+  const [open, setOpen] = useState(defaultOpen);
+  return html`<div class=${cls}>
+    <button type="button" aria-expanded=${open} onClick=${() => setOpen(!open)}
+      class="text-sm text-muted hover:text-fg inline-flex items-center gap-1">
+      <${Icon} name="chevronRight" size=${13} class=${cx('transition-transform', open && 'rotate-90')} />${label}</button>
+    ${open && children}
   </div>`;
 }
 
@@ -538,7 +664,7 @@ export function Toggle({ checked, onChange, label, disabled }) {
 }
 
 export function ErrorBlock({ title = 'Something went wrong', message, onRetry, class: cls = '' }) {
-  return html`<div role="alert" class=${cx('rounded-xl border border-bad/30 bg-bad/10 px-4 py-3 text-[13px]', cls)}>
+  return html`<div role="alert" class=${cx('rounded-xl border border-bad/30 bg-bad/10 px-4 py-3 text-sm', cls)}>
     <div class="flex items-start gap-2.5">
       <${Icon} name="alert" class="text-bad mt-0.5" />
       <div class="flex-1 min-w-0">
@@ -583,7 +709,7 @@ export function Toasts() {
   // it had left, and what arrives waits for the drawer to close.
   return html`<div class="fixed z-[60] top-14 right-4 left-4 sm:left-auto flex flex-col gap-2 items-end pointer-events-none" aria-live="polite">
     ${s.toasts.map((t) => html`<div key=${t.id} role=${t.kind === 'error' ? 'alert' : 'status'}
-      class=${cx('pointer-events-auto max-w-sm w-full sm:w-auto flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-[13px] shadow-pop bg-raised',
+      class=${cx('pointer-events-auto max-w-sm w-full sm:w-auto flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-sm shadow-pop bg-raised',
         t.wide && 'sm:max-w-xl',
         t.kind === 'error' ? 'border-bad/40' : t.kind === 'warning' ? 'border-warn/40' : 'border-line')}>
       ${(t.kind === 'error' || t.kind === 'warning') && html`<${Icon} name="alert" class=${cx('mt-0.5', t.kind === 'error' ? 'text-bad' : 'text-warn')} />`}
@@ -595,7 +721,7 @@ export function Toasts() {
 }
 
 export function Kbd({ children }) {
-  return html`<kbd class="inline-flex items-center rounded border border-line bg-panel px-1 text-[11px] font-sans text-faint">${children}</kbd>`;
+  return html`<kbd class="inline-flex items-center rounded border border-line bg-panel px-1 text-2xs font-sans text-faint">${children}</kbd>`;
 }
 
 export const fmtTokens = (n) => (n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'K' : String(n ?? 0));
@@ -615,5 +741,5 @@ export { state };
 // Marker is the numbered badge of a live-page annotation — the same number
 // painted on its screenshot.
 export function Marker({ n, class: cls = '' }) {
-  return html`<span class=${cx('inline-flex items-center justify-center min-w-5 h-5 px-1 rounded-full bg-accent text-accent-fg text-[11px] font-semibold tabular-nums shrink-0', cls)}>${n}</span>`;
+  return html`<span class=${cx('inline-flex items-center justify-center min-w-5 h-5 px-1 rounded-full bg-accent text-accent-fg text-2xs font-semibold tabular-nums shrink-0', cls)}>${n}</span>`;
 }

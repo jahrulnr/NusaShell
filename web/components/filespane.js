@@ -7,7 +7,7 @@ import { api, placeFileURL } from '../lib/api.js';
 import { emit, toast, askConfirm } from '../lib/store.js';
 import { nearestListable } from '../lib/pane-state.js';
 import { Icon } from './icons.js';
-import { cx, IconButton, Spinner, ErrorBlock, Popover, Select, Button } from './ui.js';
+import { cx, IconButton, Spinner, ErrorBlock, Popover, Select, Button, TextInput } from './ui.js';
 import { rootOptions } from './pickers.js';
 import { PathInput } from './folders.js';
 import { drivesAbove, rootOf } from '../lib/place.js';
@@ -674,17 +674,17 @@ export function FilesPane({ room: r, place, roots, active = true }) {
       <${Icon} name=${creating.kind === 'folder' ? 'folder' : 'file'} size=${14} class="text-muted shrink-0" />
       <input value=${creating.value} placeholder=${creating.kind === 'folder' ? 'Folder name' : 'File name'}
         aria-label=${creating.kind === 'folder' ? 'Folder name' : 'File name'}
-        class="flex-1 min-w-0 bg-transparent outline-none text-[13px]"
+        class="flex-1 min-w-0 bg-transparent outline-none text-sm"
         onInput=${(ev) => setCreating((c) => c && { ...c, value: ev.target.value, error: null })}
         onKeyDown=${createKey} onBlur=${createBlur}
         ref=${(el) => { createInput.current = el; focusInput(null)(el); }} />
     </div>
-    ${creating.error && html`<p class="px-9 pb-1 text-[12px] text-bad">${creating.error}</p>`}
+    ${creating.error && html`<p class="px-9 pb-1 text-xs text-bad">${creating.error}</p>`}
   </div>`;
 
   const renderEntry = (e) => {
     if (e.__more) return html`<div class="px-3 py-2" onContextMenu=${(ev) => ev.stopPropagation()}>
-      <button type="button" class="text-[12px] text-muted hover:text-fg" onClick=${() => void listing.loadMore()}>Could not load more — Retry</button>
+      <button type="button" class="text-xs text-muted hover:text-fg" onClick=${() => void listing.loadMore()}>Could not load more — Retry</button>
     </div>`;
     const isDir = e.kind === 'folder';
     const renamingThis = renaming && renaming.path === e.path;
@@ -718,14 +718,14 @@ export function FilesPane({ room: r, place, roots, active = true }) {
           : html`<${Icon} name=${isDir ? 'folder' : 'file'} size=${14} class=${isDir ? 'text-muted shrink-0' : 'text-faint shrink-0'} />`}
         ${renamingThis
           ? html`<input value=${renaming.value} aria-label=${'Rename ' + e.name} tabIndex=${-1}
-              class="flex-1 min-w-0 bg-transparent outline-none text-[13px] border-b border-accent"
+              class="flex-1 min-w-0 bg-transparent outline-none text-sm border-b border-accent"
               onInput=${(ev) => setRenaming((rn) => rn && { ...rn, value: ev.target.value, error: null })}
               onKeyDown=${renameKey} onBlur=${renameBlur}
               ref=${(el) => { renameInput.current = el; focusInput(renaming.sel)(el); }} />`
           : html`<button type="button" tabIndex=${-1} class="flex-1 min-w-0 truncate text-left">${e.name}</button>`}
         ${!isDir && !renamingThis && html`<span class="text-xs text-faint shrink-0">${fmtSize(e.size)}</span>`}
       </div>
-      ${renamingThis && renaming.error && html`<div class="px-3 pb-1.5 text-[12px] text-bad">${renaming.error}</div>`}
+      ${renamingThis && renaming.error && html`<div class="px-3 pb-1.5 text-xs text-bad">${renaming.error}</div>`}
       ${!isDir && !renamingThis && canAttachFile(e) && html`<${IconButton} icon="paperclip" size=${14} label=${'Attach ' + e.name} data-act class="size-8 mr-1 shrink-0"
         onClick=${(ev) => { ev.stopPropagation(); attachWorkspaceFile(r, e, place); }} />`}
       ${!renamingThis && html`<${IconButton} icon="more" size=${14} label=${'Actions for ' + e.name} data-act class="size-8 mr-1 shrink-0"
@@ -740,12 +740,12 @@ export function FilesPane({ room: r, place, roots, active = true }) {
   }, [entries, st.pageError]);
 
   const viewPending = !!(r.view && !r.view.ready);
-  if (roots.status === 'loading' && !path) return html`<div class="flex items-center gap-2 p-4 text-muted text-[13px]"><${Spinner} size=${12} /> Finding the thread's folders…</div>`;
+  if (roots.status === 'loading' && !path) return html`<div class="flex items-center gap-2 p-4 text-muted text-sm"><${Spinner} size=${12} /> Finding the thread's folders…</div>`;
   if (roots.status === 'error') return html`<div class="p-3"><${ErrorBlock} title="Could not find the thread's folders" message=${roots.error} onRetry=${roots.reload} /></div>`;
   if (roots.status === 'ready' && (viewPending || !decided)) {
-    return html`<div class="flex items-center gap-2 p-4 text-muted text-[13px]"><${Spinner} size=${12} /> Loading…</div>`;
+    return html`<div class="flex items-center gap-2 p-4 text-muted text-sm"><${Spinner} size=${12} /> Loading…</div>`;
   }
-  if (!path) return html`<p class="p-4 text-[13px] text-muted">This thread has no folder to show. Pick a workspace for it first.</p>`;
+  if (!path) return html`<p class="p-4 text-sm text-muted">This thread has no folder to show. Pick a workspace for it first.</p>`;
 
   const uploadCurrent = fileUi.uploads.items.find((i) => i.status === 'uploading') || fileUi.uploads.items[0];
   const uploadPct = uploadCurrent ? Math.round((uploadCurrent.progress || 0) * 100) : 0;
@@ -765,14 +765,14 @@ export function FilesPane({ room: r, place, roots, active = true }) {
       <${IconButton} icon="refresh" size=${14} label="Refresh" onClick=${() => void refresh()} class="size-7" />
     </div>
     <div class="flex items-center gap-1 h-9 px-2 border-b border-line shrink-0">
-      <input id="files-filter" value=${query} placeholder="Filter this folder" aria-label="Filter this folder"
-        class="flex-1 min-w-0 h-7 rounded-md bg-raised border border-line px-2 text-[13px] outline-none focus:border-accent"
+      <${TextInput} dense id="files-filter" value=${query} placeholder="Filter this folder" aria-label="Filter this folder"
+        class="flex-1 min-w-0 text-sm"
         onInput=${(ev) => setQueryText(ev.target.value)}
         onKeyDown=${(ev) => { if (ev.key === 'Escape') { ev.preventDefault(); setQueryText(''); ev.currentTarget.blur(); } }} />
       <${IconButton} icon=${hidden ? 'eyeOff' : 'eye'} size=${14} label=${hidden ? 'Hide dotfiles' : 'Show dotfiles'} active=${hidden} aria-pressed=${hidden}
         onClick=${() => { const h = !hidden; setHiddenState(h); writeFiles(path, h); listing.setHidden(h); }} class="size-7" />
       <span class="relative shrink-0">
-        <${Button} kind="ghost" aria-label="New" title="New" class="h-7 px-2 text-[13px]" onClick=${(ev) => { ev.stopPropagation(); setNewOpen((o) => !o); }}>
+        <${Button} kind="ghost" aria-label="New" title="New" class="h-7 px-2 text-sm" onClick=${(ev) => { ev.stopPropagation(); setNewOpen((o) => !o); }}>
           <${Icon} name="plus" size=${13} /><span class="filesbar-label">New</span>
         </${Button}>
         <${Popover} open=${newOpen} onClose=${() => setNewOpen(false)} placement="bottom-end" label="New" class="w-44 py-1">
@@ -785,7 +785,7 @@ export function FilesPane({ room: r, place, roots, active = true }) {
         <//>
       </span>
     </div>
-    ${gone && html`<p class="px-3 py-2 text-[12px] text-muted border-b border-line shrink-0">That folder is gone. Showing its nearest parent.</p>`}
+    ${gone && html`<p class="px-3 py-2 text-xs text-muted border-b border-line shrink-0">That folder is gone. Showing its nearest parent.</p>`}
     <div class="relative flex-1 min-h-0 flex flex-col" ref=${listArea}
       onDragOver=${onListDragOver} onDrop=${onListDrop}
       onDragLeave=${(ev) => { if (!ev.currentTarget.contains(ev.relatedTarget)) setDropDir(''); }}
@@ -797,7 +797,7 @@ export function FilesPane({ room: r, place, roots, active = true }) {
         ev.preventDefault();
         afterRelease(ev, () => openEmptyMenu(ev));
       }}>
-      ${drives && html`<div class="flex-1 min-h-0 overflow-y-auto py-1 text-[13px]">
+      ${drives && html`<div class="flex-1 min-h-0 overflow-y-auto py-1 text-sm">
         ${(st.roots || []).map((d) => html`<div key=${d.path} class="flex items-center w-full rounded-lg hover:bg-hover">
           <button type="button" onClick=${() => go(d.path)} title=${d.path}
             class="flex-1 min-w-0 flex items-center gap-2 px-3 h-8 text-left"><${Icon} name="folder" size=${14} class="text-muted shrink-0" /><span class="truncate">${d.name}</span></button>
@@ -819,7 +819,7 @@ export function FilesPane({ room: r, place, roots, active = true }) {
         </div>`}
       `}
       ${dropDir && html`<div class="absolute inset-0 z-10 grid place-items-center bg-bg/70 pointer-events-none">
-        <div class="rounded-xl border border-accent bg-panel px-4 py-3 text-[13px] shadow-pop">Drop to upload to “${dirName(dropDir)}”</div>
+        <div class="rounded-xl border border-accent bg-panel px-4 py-3 text-sm shadow-pop">Drop to upload to “${dirName(dropDir)}”</div>
       </div>`}
       ${menu && html`<${FilesMenu} x=${menu.x} y=${menu.y} items=${menuItems()} onClose=${closeMenu} />`}
       <input type="file" multiple class="hidden" ref=${fileInput}
@@ -829,17 +829,17 @@ export function FilesPane({ room: r, place, roots, active = true }) {
           if (files.length) enqueueUploads(shown, files);
         }} />
     </div>
-    ${fileUi.uploads.items.length > 0 && html`<div class="flex items-center gap-2 h-9 px-2 border-t border-line shrink-0 text-[13px]">
+    ${fileUi.uploads.items.length > 0 && html`<div class="flex items-center gap-2 h-9 px-2 border-t border-line shrink-0 text-sm">
       ${barBusy ? html`<${Spinner} size=${12} />` : html`<${Icon} name="arrowUp" size=${14} class="text-muted" />`}
       <span class="flex-1 min-w-0 truncate text-muted">Uploading ${uploadCurrent?.name || ''} · ${uploadPct}%${moreCount ? ` · ${moreCount} more` : ''}</span>
       <${IconButton} icon="x" size=${14} label="Cancel upload" class="size-7" onClick=${cancelUploads} />
     </div>`}
-    ${action && html`<div class="flex items-center gap-2 h-9 px-2 border-t border-line shrink-0 text-[13px]">
+    ${action && html`<div class="flex items-center gap-2 h-9 px-2 border-t border-line shrink-0 text-sm">
       <${Spinner} size=${12} />
       <span class="flex-1 min-w-0 truncate text-muted">${actionVerb} ${action.count} item${action.count === 1 ? '' : 's'}…</span>
       <${IconButton} icon="x" size=${14} label="Cancel" class="size-7" onClick=${cancelFileAction} />
     </div>`}
-    ${(selected.size > 0 || selecting) && html`<div class="flex items-center gap-1 h-9 px-2 border-t border-line shrink-0 text-[13px]">
+    ${(selected.size > 0 || selecting) && html`<div class="flex items-center gap-1 h-9 px-2 border-t border-line shrink-0 text-sm">
       ${barBusy ? html`<${Spinner} size=${12} />` : null}
       <span class="flex-1 min-w-0 truncate text-muted">${selecting ? 'Selecting…' : `${selected.size} selected`}</span>
       <button type="button" aria-label="Copy" title="Copy" class="filesbar-btn h-7 px-2 rounded-md text-muted hover:text-fg hover:bg-hover disabled:opacity-50 inline-flex items-center gap-1" disabled=${barBusy}
@@ -850,7 +850,7 @@ export function FilesPane({ room: r, place, roots, active = true }) {
         onClick=${() => void askDeleteRows([...selected])}><${Icon} name="trash" size=${13} /><span class="filesbar-label">Delete</span></button>
       <${IconButton} icon="x" size=${14} label="Clear selection" class="size-7" onClick=${() => setSelected(new Set())} />
     </div>`}
-    ${clip.paths.length > 0 && !action && html`<div class="flex items-center gap-1 h-9 px-2 border-t border-line shrink-0 text-[13px]">
+    ${clip.paths.length > 0 && !action && html`<div class="flex items-center gap-1 h-9 px-2 border-t border-line shrink-0 text-sm">
       ${barBusy ? html`<${Spinner} size=${12} />` : null}
       <span class="flex-1 min-w-0 truncate text-muted">${clip.paths.length} item${clip.paths.length === 1 ? '' : 's'} to ${clip.action === 'move' ? 'move' : 'copy'}</span>
       <button type="button" class="filesbar-btn h-7 px-2 rounded-md text-muted hover:text-fg hover:bg-hover disabled:opacity-50" disabled=${barBusy}

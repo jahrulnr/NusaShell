@@ -5,13 +5,16 @@ import { html, useEffect, useLayoutEffect, useMemo, useRef, useState } from '/ve
 import { useStore, setPref, toast, emit, state, askConfirm } from '../lib/store.js';
 import { api, errorText, setCsrf } from '../lib/api.js';
 import { loadProviders, loadUsage, navigate, deleteAllRooms, loadBoss, bossHeartbeat } from '../lib/chat.js';
-import { useSettingsDoc, getPath } from '../lib/settings.js';
+import { useSettingsDoc, getPath, DUR_UNIT_MS, durationIn, durationText } from '../lib/settings.js';
+import { FIELDS, NOTIFY_LABELS } from '../lib/settings-fields.js';
+import { openSetting } from '../lib/settings-target.js';
 import { ensureSkillsRoute, skillsRouteState, watchSkillsRoute } from '../lib/skills.js';
 import { API_STYLES, AGGREGATORS, STYLE_SHORT, MODEL_TYPES, UNUSED_MODEL_TYPES, PROMPT_CACHE_TTLS, promptCacheTtlValue, REASONING_SUMMARIES, VERBOSITIES, credentialBadge, signInLabel, providersForTab, presetsForTab, presetsWithoutProviders, connectLabel, presetProviderDocument, PROVIDERS_PAGE_INTRO, OAUTH_PROVIDERS_INTRO, OAUTH_PROVIDERS_EMPTY } from '../lib/providers.js';
 import { useProviderSignIn } from '../lib/signin.js';
 import { keySignInLabel, KEY_SIGN_IN_HINT } from '../lib/keysignin.js';
 import { Icon } from './icons.js';
-import { cx, Button, Checkbox, Dialog, Select, TabIntro, Tabs, Toggle, ErrorBlock, Spinner, fmtTokens } from './ui.js';
+import { cx, Button, Card, Checkbox, Dialog, Disclosure, ErrorBlock, EmptyState, Field, PageHeader, Row, Section, Select, Spinner, Tabs, TextInput, Toggle, TabIntro, fmtTokens, TextArea } from './ui.js';
+import { NumberField } from './fields.js';
 import { MenuButton } from './chat.js';
 import { WindowControls } from './window-controls.js';
 import { fmtUsd } from '../lib/telemetry.js';
@@ -29,18 +32,20 @@ import { DesktopPet } from './pet.js';
 import { hasDesktopPet } from '../lib/desktopshell.js';
 import { McpServers, BrowserSetup, BrowserLogins } from './mcp.js';
 import { BrowserProfiles } from './browserprofiles.js';
+import { ToolCatalog } from './toolcatalog.js';
 import { Models } from './models.js';
 import { Fusions } from './fusions.js';
+import { searchSettings } from './settings-index.js';
 import { Personas } from './personas.js';
 import { BackupPage } from './backup.js';
 import { optionCount } from './media-options.js';
 import { Markdown } from './transcript.js';
 import { settleInstall } from '../lib/install.js';
 import { modelPresets, presetProvider, presetHref } from '../lib/modelpresets.js';
-import { AUTO_CONTINUE_LIMIT } from '../lib/disclosures.js';
-import { searchMatches } from '../lib/search.js';
+import { searchItems, searchMatches } from '../lib/search.js';
 import { providerDialogKept, keepProviderDialog } from '../lib/provider-dialog-state.js';
 import { WindowedList } from './windowed-list.js';
+import { LogoWave } from './wave.js';
 
 // SECTIONS are the settings pages, grouped as the settings sidebar shows
 // them. The sidebar replaces the thread list while Settings is open. `also`
@@ -53,7 +58,7 @@ export const SECTION_GROUPS = [
     { id: 'fusions', label: 'Fusions', icon: 'link', desc: 'Lead and sidekick pairs' },
   ] },
   { label: 'Capabilities', items: [
-    { id: 'tools', label: 'Tools', icon: 'tool', desc: 'Browser, MCP servers, catalog' },
+    { id: 'tools', label: 'Tools', icon: 'tool', desc: 'Browser, MCP servers, catalog', also: ['browser', 'catalog'] },
     { id: 'web', label: 'Web search', icon: 'globe', desc: 'Sources, keys, limits' },
     { id: 'memory', label: 'Memory', icon: 'layers', desc: 'What threads remember' },
     { id: 'skills', label: 'Skills', icon: 'file', desc: 'Who may change each skill' },
@@ -70,7 +75,7 @@ export const SECTION_GROUPS = [
     { id: 'personas', label: 'Personas', icon: 'compass', desc: 'How threads work: agent, creator, …' },
     { id: 'boss', label: 'NusaBoss', icon: 'shield', desc: 'Resident assistant, heartbeat' },
     { id: 'pet', label: 'Desktop pet', icon: 'bot', desc: 'A companion that shows threads working' },
-    { id: 'general', label: 'General', icon: 'sliders', desc: 'Appearance, limits, account' },
+    { id: 'general', label: 'General', icon: 'sliders', desc: 'Appearance, limits, account', also: ['notifications', 'conversation', 'server'] },
     { id: 'backup', label: 'Backup & restore', icon: 'download', desc: 'Save this install to a file, or restore one' },
     { id: 'about', label: 'About', icon: 'info', desc: 'Version and updates' },
   ] },
@@ -101,28 +106,89 @@ function groupsFor(route) {
   return SECTION_GROUPS.map((g) => ({ ...g, items: g.items.filter((item) => !absent.has(item.id)) }));
 }
 
-// SettingsNav is the sidebar while Settings is open: back to the threads,
-// then every settings page by group.
+let navs = 0;
+
+// SettingsNav is the sidebar while Settings is open: back to the threads, a
+// search over every page and setting, then the pages by group. While the search
+// holds text its results take the groups' place.
 export function SettingsNav() {
   const s = useStore();
   const skillsRoute = useSkillsRoute();
   const current = sectionOf(s.route.section).id;
+  const [query, setQuery] = useState('');
+  const [active, setActive] = useState(0);
+  const input = useRef(null);
+  const list = useRef(null);
+  // The hidden sidebar and the phone drawer can be mounted together.
+  const [listId] = useState(() => 'settings-found-' + ++navs);
+  const groups = groupsFor(skillsRoute);
+  const searching = !!query.trim();
+  const found = searching ? searchSettings(query, groups.flatMap((g) => g.items)) : [];
+  // The row that is current must be in view: on load, after a page change, and
+  // when the groups come back or grow a row. The same holds for the result the
+  // arrow keys are on.
+  useEffect(() => {
+    list.current?.querySelector(searching ? '[aria-selected="true"]' : '[aria-current="page"]')?.scrollIntoView?.({ block: 'nearest' });
+  }, [current, searching, skillsRoute, active, query]);
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key !== '/' || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.target?.closest?.('input, textarea, select, [contenteditable], [role="dialog"]')) return;
+      // The sidebar stays mounted but hidden on a phone, where the drawer has its own.
+      if (!input.current || input.current.offsetParent === null) return;
+      e.preventDefault();
+      input.current.focus();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+  const search = (text) => { setQuery(text); setActive(0); };
+  const open = (hit) => { search(''); input.current?.blur(); openSetting(hit.href, hit.target); };
+  const onKeyDown = (e) => {
+    if (e.key === 'Escape') {
+      // The first Escape only clears; it must not also close the phone drawer.
+      if (query) { e.preventDefault(); e.stopPropagation(); search(''); } else input.current?.blur();
+      return;
+    }
+    if (!found.length || e.isComposing) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      setActive((active + (e.key === 'ArrowDown' ? 1 : found.length - 1)) % found.length);
+    } else if (e.key === 'Enter') { e.preventDefault(); open(found[active]); }
+  };
   return html`<nav aria-label="Settings" class="flex flex-col h-full w-full bg-panel">
     <div class="flex items-center gap-1 px-2 h-12 shrink-0">
-      <a href=${s.returnTo || '#/'} class="flex items-center gap-2 h-8 px-2 rounded-lg text-muted hover:text-fg hover:bg-hover text-[13px]">
+      <a href=${s.returnTo || '#/'} class="flex items-center gap-2 h-8 px-2 rounded-lg text-muted hover:text-fg hover:bg-hover text-sm">
         <${Icon} name="chevronLeft" /> Back to threads
       </a>
     </div>
-    <div class="px-4 pb-2 text-[15px] font-semibold">Settings</div>
-    <div class="flex-1 min-h-0 overflow-y-auto px-2 pb-3">
-      ${groupsFor(skillsRoute).map((g) => html`<div key=${g.label} class="mt-2">
+    <div class="px-4 pb-2 text-lg font-semibold">Settings</div>
+    <div class="relative px-3 pb-2 shrink-0">
+      <span class="absolute left-5.5 top-2 text-faint pointer-events-none"><${Icon} name="search" size=${15} /></span>
+      <${TextInput} inputRef=${input} type="search" class="pl-8" placeholder="Search settings"
+        aria-label="Search settings" aria-keyshortcuts="/" autocomplete="off" spellcheck="false"
+        role="combobox" aria-autocomplete="list" aria-expanded=${searching} aria-controls=${listId}
+        aria-activedescendant=${found.length ? listId + '-' + active : undefined}
+        value=${query} onInput=${(e) => search(e.target.value)} onKeyDown=${onKeyDown} />
+    </div>
+    <div ref=${list} class="flex-1 min-h-0 overflow-y-auto px-2 pb-3">
+      ${searching && html`<div id=${listId} role="listbox" aria-label="Search results" class="flex flex-col gap-px">
+        ${found.map((x, i) => html`<a key=${x.key} id=${listId + '-' + i} href=${x.href} role="option" tabindex="-1" aria-selected=${i === active}
+          onClick=${(e) => { if (e.ctrlKey || e.metaKey || e.shiftKey) return; e.preventDefault(); open(x); }}
+          class=${cx('flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg', i === active ? 'bg-hover text-fg' : 'text-muted hover:text-fg hover:bg-hover')}>
+          <${Icon} name=${x.icon} size=${16} class="shrink-0" />
+          <span class="min-w-0"><span class="block text-sm leading-5 truncate">${x.title}</span>
+            ${x.where && html`<span class="block text-2xs text-faint truncate">${x.where}</span>`}</span>
+        </a>`)}
+      </div>`}
+      ${searching && !found.length && html`<p role="status" class="px-2.5 py-2 text-sm text-muted break-words">No settings match “${query.trim()}”.</p>`}
+      ${!searching && groups.map((g) => html`<div key=${g.label} class="mt-1">
         <div class="px-2.5 pt-2 pb-1 text-xs text-faint">${g.label}</div>
         <ul class="flex flex-col gap-px">${g.items.map((x) => html`<li key=${x.id}>
           <a href=${'#/settings/' + x.id} aria-current=${x.id === current ? 'page' : undefined}
-            class=${cx('flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg', x.id === current ? 'bg-hover text-fg' : 'text-muted hover:text-fg hover:bg-hover')}>
-            <${Icon} name=${x.icon} size=${16} class=${x.id === current ? 'text-accent' : ''} />
-            <span class="min-w-0"><span class="block text-[13px] leading-5">${x.label}</span>
-              <span class="block text-[11px] text-faint truncate">${x.desc}</span></span>
+            class=${cx('flex items-center gap-2.5 px-2.5 h-8 rounded-lg text-sm', x.id === current ? 'bg-hover text-fg' : 'text-muted hover:text-fg hover:bg-hover')}>
+            <${Icon} name=${x.icon} size=${16} class=${cx('shrink-0', x.id === current && 'text-accent')} />
+            <span class="truncate">${x.label}</span>
           </a></li>`)}</ul>
       </div>`)}
     </div>
@@ -152,7 +218,7 @@ export function SettingsView() {
       <div class="flex-1"></div>
       <${WindowControls} />
     </header>
-    <div class="flex-1 min-h-0 overflow-y-auto">
+    <div data-settings-page=${section} class="flex-1 min-h-0 overflow-y-auto">
       <div class=${cx('mx-auto w-full px-4 sm:px-6 py-6 sm:py-8', section === 'skills' ? 'max-w-[76rem]' : 'max-w-3xl')}>
         ${(section === 'providers' || section === 'oauth' || section === 'agents') && html`<${ProvidersPage} tab=${section} arg=${s.route.arg} />`}
         ${section === 'models' && html`<${Models} arg=${s.route.arg} />`}
@@ -160,17 +226,17 @@ export function SettingsView() {
         ${section === 'channels' && html`<${Channels} />`}
         ${section === 'contacts' && html`<${Contacts} />`}
         ${section === 'automations' && html`<${Automations} arg=${s.route.arg} />`}
-        ${section === 'memory' && html`<${Memory} />`}
+        ${section === 'memory' && html`<${Memory} arg=${s.route.arg} />`}
         ${!hidden && section === 'skills' && html`<${Skills} arg=${s.route.arg} />`}
         ${section === 'plugins' && html`<${Plugins} />`}
         ${section === 'computer' && html`<${Computer} />`}
         ${section === 'web' && html`<${WebSearch} />`}
-        ${section === 'general' && html`<${General} />`}
+        ${(section === 'general' || section === 'notifications' || section === 'conversation' || section === 'server') && html`<${General} tab=${section} />`}
         ${section === 'boss' && html`<${BossSettings} />`}
         ${section === 'profile' && html`<${Profile} />`}
         ${!hidden && section === 'pet' && html`<${DesktopPet} />`}
         ${section === 'personas' && html`<${Personas} arg=${s.route.arg} />`}
-        ${section === 'tools' && html`<${Tools} />`}
+        ${(section === 'tools' || section === 'browser' || section === 'catalog') && html`<${Tools} tab=${section} />`}
         ${section === 'backup' && html`<${BackupPage} />`}
         ${section === 'about' && html`<${About} />`}
       </div>
@@ -178,25 +244,6 @@ export function SettingsView() {
   </div>`;
 }
 
-function SectionTitle({ title, desc, action }) {
-  return html`<div class="flex items-end justify-between gap-4 mb-4">
-    <div><h2 class="text-[17px] font-semibold">${title}</h2>${desc && html`<p class="text-muted text-[13px] mt-0.5">${desc}</p>`}</div>
-    ${action}
-  </div>`;
-}
-
-function Card({ children, class: cls = '' }) {
-  return html`<div class=${cx('rounded-xl border border-line bg-panel divide-y divide-line', cls)}>${children}</div>`;
-}
-
-function Row({ title, desc, children }) {
-  return html`<div class="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-6 px-4 py-3.5">
-    <div class="flex-1 min-w-0"><div class="text-[13px] font-medium">${title}</div>${desc && html`<div class="text-xs text-muted mt-0.5">${desc}</div>`}</div>
-    <div class="sm:shrink-0 flex items-center gap-2">${children}</div>
-  </div>`;
-}
-
-const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
 
 // ---------------- Providers ----------------
 
@@ -211,13 +258,18 @@ const PROVIDER_TABS = [
 
 function ProvidersPage({ tab, arg }) {
   return html`<div>
-    <h2 class="text-[17px] font-semibold">Providers</h2>
-    <p class="text-muted text-[13px] mt-0.5">${PROVIDERS_PAGE_INTRO}</p>
-    <${Tabs} label="Provider kind" tabs=${PROVIDER_TABS} current=${tab} class="mt-4 mb-5" />
+    <${PageHeader} title="Providers" desc=${PROVIDERS_PAGE_INTRO} />
+    <${Tabs} label="Provider kind" tabs=${PROVIDER_TABS} current=${tab} class="mb-5" />
     ${tab === 'agents' ? html`<${Agents} arg=${arg} />`
       : html`<${Providers} connection=${tab === 'oauth' ? 'oauth' : 'api_key'} arg=${arg} />`}
   </div>`;
 }
+
+// The list gets a search once it no longer fits on a screen, and mounts this
+// many rows at a time.
+const PROVIDER_SEARCH_FROM = 8;
+const PROVIDER_ROWS = 50;
+const providerText = (x) => [x.name, x.id, x.endpoint].filter(Boolean).join(' ');
 
 function Providers({ arg, connection }) {
   const s = useStore();
@@ -255,51 +307,55 @@ function Providers({ arg, connection }) {
   // autoConnect names the provider a preset's Connect just wrote: its row's
   // ConnectAction starts the sign-in flow once, by the provider's own flags.
   const [autoConnect, setAutoConnect] = useState('');
+  const [search, setSearch] = useState('');
+  const [shown, setShown] = useState(PROVIDER_ROWS);
+  const found = useMemo(() => (search.trim() ? searchItems(items, search, { text: providerText }) : items), [g.items, connection, search]);
+  const empty = g.status === 'ready' && !items.length;
+  const add = html`<${Button} kind="primary" onClick=${() => navigate('#/settings/' + tabPath + '/new')}><${Icon} name="plus" size=${14} /> Add provider</${Button}>`;
   return html`<div>
     <${TabIntro} desc=${connection === 'oauth' ? OAUTH_PROVIDERS_INTRO : "Models reached over an API, such as OpenRouter, OpenAI, or a local server. Keys are write-only — they never come back to the browser."}
-      action=${html`<${Button} kind="primary" onClick=${() => navigate('#/settings/' + tabPath + '/new')}><${Icon} name="plus" size=${14} /> Add provider</${Button}>`} />
-    <${PresetChoices} connection=${connection} onConnected=${(id) => setAutoConnect(id)} />
+      action=${!empty && add} />
     ${g.status === 'loading' && html`<div class="flex flex-col gap-2">${[1, 2].map(() => html`<div class="skeleton h-[72px] rounded-xl"></div>`)}</div>`}
     ${g.status === 'error' && html`<${ErrorBlock} title="Could not load providers" message=${g.error} onRetry=${loadProviders} />`}
-    ${g.status === 'ready' && !items.length && (connection === 'oauth'
-      ? html`<div class="rounded-xl border border-dashed border-line p-8 text-center">
-        <p class="text-muted text-[13px]">${OAUTH_PROVIDERS_EMPTY}</p>
-        <${Button} class="mt-4" kind="primary" onClick=${() => navigate('#/settings/' + tabPath + '/new')}>Add provider</${Button}>
-      </div>`
-      : html`<div class="rounded-xl border border-dashed border-line p-8 text-center">
-        <p class="font-medium">No providers yet</p>
-        <p class="text-muted text-[13px] mt-1">Add an OpenAI-compatible, Responses, Anthropic Messages, or Gemini endpoint to start chatting.</p>
-        <${Button} class="mt-4" kind="primary" onClick=${() => navigate('#/settings/' + tabPath + '/new')}>Add provider</${Button}>
-      </div>`)}
-    <div class="flex flex-col gap-2">
-      ${items.map((x) => {
+    ${empty && html`<${EmptyState} icon="server" title=${connection === 'oauth' ? 'No account providers yet' : 'No providers yet'}
+      desc=${connection === 'oauth' ? OAUTH_PROVIDERS_EMPTY : 'Add an OpenAI-compatible, Responses, Anthropic Messages, or Gemini endpoint to start chatting.'} action=${add} />`}
+    ${items.length >= PROVIDER_SEARCH_FROM && html`<div class="relative mb-3">
+      <span class="absolute left-2.5 top-2 text-faint pointer-events-none"><${Icon} name="search" size=${15} /></span>
+      <${TextInput} class="pl-8" type="search" aria-label="Search providers" placeholder="Search providers" value=${search}
+        onInput=${(e) => { setSearch(e.target.value); setShown(PROVIDER_ROWS); }} />
+    </div>`}
+    ${items.length > 0 && !found.length && html`<${EmptyState} title=${`No providers match “${search.trim()}”`} />`}
+    ${found.length > 0 && html`<${Card} class="overflow-hidden">
+      ${found.slice(0, shown).map((x) => {
         const badge = credentialBadge(x.credential);
         const listed = x.models.filter((m) => m.listed !== false).length;
-        return html`<div key=${x.id} class="rounded-xl border border-line bg-panel hover:bg-hover px-4 py-3 flex flex-wrap items-center gap-4">
+        return html`<div key=${x.id} class="hover:bg-hover px-4 py-3 flex flex-wrap items-center gap-x-4 gap-y-2">
           <button type="button" onClick=${() => navigate('#/settings/' + tabPath + '/' + encodeURIComponent(x.id))}
-            class="flex-1 min-w-0 text-left flex items-center gap-4">
-            <div class="flex-1 min-w-0">
+            class="flex-1 min-w-0 text-left flex flex-col sm:flex-row sm:items-center gap-x-4 gap-y-0.5">
+            <div class="sm:flex-1 min-w-0">
               <div class="flex items-center gap-2"><span class="font-medium truncate">${x.name || x.id}</span>
-                ${x.name && x.name !== x.id && html`<span class="text-xs text-faint font-mono">${x.id}</span>`}
+                ${x.name && x.name !== x.id && html`<span class="text-xs text-faint font-mono truncate">${x.id}</span>`}
                 ${x.broken && html`<span class="text-xs text-bad">broken</span>`}</div>
-              <div class="text-xs text-muted truncate mt-0.5">${x.style} · ${x.endpoint}</div>
+              <div class="text-xs text-muted truncate mt-0.5">${STYLE_SHORT[x.style] || x.style} · ${x.endpoint}</div>
             </div>
-            <div class="hidden sm:flex flex-col items-end text-xs gap-0.5">
-              <span class=${badge.cls}>${badge.text}</span><span class="text-faint">${listed} models</span>
+            <div class="flex sm:flex-col sm:items-end gap-x-2 text-xs gap-y-0.5">
+              <span class=${badge.cls}>${badge.text}</span><span class="text-faint">${listed} model${listed === 1 ? '' : 's'}</span>
             </div>
           </button>
           <${ConnectAction} provider=${x} autoStart=${x.id === autoConnect} onDone=${() => setAutoConnect('')} />
           <${Icon} name="chevronRight" class="text-faint shrink-0" />
         </div>`;
       })}
-    </div>
+      ${found.length > shown && html`<div class="p-2 text-center"><${Button} kind="ghost" onClick=${() => setShown(shown + PROVIDER_ROWS)}>Show ${Math.min(PROVIDER_ROWS, found.length - shown)} more</${Button}></div>`}
+    </${Card}>`}
     ${head && head !== 'new' && g.status === 'ready' && !editing && html`<${ErrorBlock} class="mt-4" title="Provider not found" message=${`No provider named “${head}”.`} />`}
+    <${PresetChoices} connection=${connection} onConnected=${(id) => setAutoConnect(id)} />
     <${ProviderDialog} key=${(arg || '') + (editing ? ':1' : ':0')} provider=${editing} onClose=${close} />
   </div>`;
 }
 
-// PresetChoices offers the tab's connection presets as its New choices —
-// the same rows the Models cards show, filtered by the server's
+// PresetChoices suggests the tab's connection presets under the owner's own
+// providers — the same presets the Models cards show, filtered by the server's
 // connection field like the provider list itself. An OAuth preset's
 // Connect writes the provider and starts its sign-in in one click; an
 // api_key preset keeps the form route.
@@ -335,27 +391,19 @@ function PresetChoices({ connection, onConnected }) {
   // provider row carries the one Connect for it.
   const visible = providers.status === 'ready' ? presetsWithoutProviders(st.presets, providers.items) : st.presets;
   if (st.status !== 'ready' || !visible.length) return null;
-  return html`<div class="flex flex-col gap-2 mb-4">
-    ${visible.map((p) => {
-      let action;
-      if (connection !== 'oauth') {
-        action = html`<a href=${presetHref(p)} class="shrink-0 text-xs text-accent underline pt-0.5"
-          onClick=${(e) => { e.preventDefault(); navigate(presetHref(p)); }}>Connect</a>`;
-      } else if (providers.status !== 'ready') {
-        action = html`<${Button} disabled>Connect</${Button}>`;
-      } else {
-        action = html`<${Button} kind="ghost" busy=${busyId === p.id} disabled=${!!busyId} onClick=${() => connect(p)}>Connect</${Button}>`;
-      }
-      return html`<div key=${p.id} class="flex items-start gap-3 rounded-xl border border-line bg-panel px-4 py-3">
+  return html`<${Section} title="Suggested" class="mt-8">
+    ${err && html`<${ErrorBlock} class="mb-3" title="Could not create the provider" message=${err} />`}
+    <div class="grid sm:grid-cols-2 gap-2">
+      ${visible.map((p) => html`<div key=${p.id} class="flex items-center gap-3 rounded-xl border border-line px-4 py-3">
         <div class="flex-1 min-w-0">
-          <div class="text-[13px] font-medium">${p.title}</div>
+          <div class="text-sm font-medium">${p.title}</div>
           <p class="text-xs text-muted mt-0.5">${p.why}</p>
         </div>
-        ${action}
-      </div>`;
-    })}
-    ${err && html`<${ErrorBlock} title="Could not create the provider" message=${err} />`}
-  </div>`;
+        <${Button} aria-label=${'Connect ' + p.title} busy=${busyId === p.id} disabled=${connection === 'oauth' && (!!busyId || providers.status !== 'ready')}
+          onClick=${() => (connection === 'oauth' ? connect(p) : navigate(presetHref(p)))}>Connect</${Button}>
+      </div>`)}
+    </div>
+  </${Section}>`;
 }
 
 // ConnectAction is the OAuth tab's one-click sign-in, shared by the provider
@@ -402,7 +450,7 @@ function ConnectAction({ provider, autoStart, onDone }) {
     </div>`
     : null;
   return html`<span class="contents">
-    <${Button} kind="ghost" disabled=${signIn.busy || keyBusy}
+    <${Button} disabled=${signIn.busy || keyBusy}
       onClick=${flow === 'key' ? startKey : signIn.start}>${label}</${Button}>
     ${block}
   </span>`;
@@ -655,7 +703,7 @@ function ProviderDialog({ provider, onClose }) {
       <${Button} kind="ghost" disabled=${!!busy} onClick=${onClose}>Cancel</${Button}>
       <${Button} kind="primary" busy=${busy === 'save'} disabled=${!valid || !!busy} onClick=${save}>${isNew ? 'Add provider' : 'Save'}</${Button}>`}>
     <form noValidate class="flex flex-col flex-1 min-h-0 gap-4" onSubmit=${(e) => { e.preventDefault(); if (valid) save(); }}>
-      <div class="flex gap-1 p-0.5 w-fit rounded-lg bg-raised border border-line text-[13px] shrink-0" role="group" aria-label="Provider dialog section">
+      <div class="flex gap-1 p-0.5 w-fit rounded-lg bg-raised border border-line text-sm shrink-0" role="group" aria-label="Provider dialog section">
         ${[['provider', 'Provider'], ['models', 'Models']].map(([v, t]) => html`<button key=${v} type="button" aria-pressed=${section === v}
           onClick=${() => setPicked(v)}
           class=${cx('px-3 h-7 rounded-md', section === v ? 'bg-panel text-fg shadow-sm' : 'text-muted hover:text-fg')}>${t}</button>`)}
@@ -663,26 +711,25 @@ function ProviderDialog({ provider, onClose }) {
       ${err && html`<${ErrorBlock} title="Could not save" message=${err} />`}
       <div data-section="provider" class=${section === 'provider' ? 'flex-1 min-h-0 flex flex-col gap-4 overflow-y-auto' : 'hidden'}>
         <div class="grid sm:grid-cols-2 gap-3">
-          <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">ID</span>
-            <input class=${inputCls} value=${f.id} disabled=${!isNew} onInput=${(e) => set('id')(e.target.value)} placeholder="openrouter" autofocus=${isNew} />
-            ${isNew && f.id && !idOk && html`<span class="text-xs text-bad">Letters, digits, dot, dash, underscore.</span>`}
-          </label>
-          <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Display name</span>
-            <input class=${inputCls} value=${f.name} onInput=${(e) => set('name')(e.target.value)} placeholder="Optional" />
-          </label>
+          <${Field} label="ID" error=${isNew && f.id && !idOk ? 'Letters, digits, dot, dash, underscore.' : undefined}>
+            <${TextInput} value=${f.id} disabled=${!isNew} onInput=${(e) => set('id')(e.target.value)} placeholder="openrouter" autofocus=${isNew} />
+          </${Field}>
+          <${Field} label="Display name">
+            <${TextInput} value=${f.name} onInput=${(e) => set('name')(e.target.value)} placeholder="Optional" />
+          </${Field}>
         </div>
-        <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">API style</span>
+        <label class="flex flex-col gap-1.5 text-sm"><span class="text-muted">API style</span>
           <${Select} label="API style" value=${f.style} options=${API_STYLES} onChange=${set('style')} />
         </label>
-        <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Endpoint</span>
-          <input class=${inputCls} value=${f.endpoint} onInput=${(e) => set('endpoint')(e.target.value)} placeholder="https://api.example.com/v1" inputmode="url" />
-        </label>
-        <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Aggregator</span>
+        <${Field} label="Endpoint">
+          <${TextInput} value=${f.endpoint} onInput=${(e) => set('endpoint')(e.target.value)} placeholder="https://api.example.com/v1" inputmode="url" />
+        </${Field}>
+        <label class="flex flex-col gap-1.5 text-sm"><span class="text-muted">Aggregator</span>
           <${Select} label="Aggregator" value=${f.aggregator} options=${AGGREGATORS} onChange=${set('aggregator')} />
           <span class="text-xs text-faint">Choose the program when this endpoint is your own OmniRoute or 9router. Its image, video, and web search work differently from a direct provider.</span>
         </label>
         ${isOAuth ? html`
-          <div class="flex flex-col gap-1.5 text-[13px]">
+          <div class="flex flex-col gap-1.5 text-sm">
             <div class="flex items-center justify-between"><span class="text-muted">Credential</span><span class=${cx('text-xs', badge.cls)}>${badge.text}</span></div>
             <div class="flex gap-2">
               <${Button} kind="ghost" disabled=${!!busy} onClick=${signOut}>Sign out</${Button}>
@@ -691,7 +738,7 @@ function ProviderDialog({ provider, onClose }) {
             <${SignInView} view=${signIn.view} />
           </div>
         ` : isCloud ? html`
-          <div class="flex flex-col gap-1.5 text-[13px]">
+          <div class="flex flex-col gap-1.5 text-sm">
             <div class="flex items-center justify-between"><span class="text-muted">Credential</span><span class=${cx('text-xs', badge.cls)}>${badge.text}</span></div>
             <div class="flex gap-2">
               <${Button} kind="ghost" disabled=${!!busy} onClick=${signOut}>Sign out</${Button}>
@@ -699,9 +746,9 @@ function ProviderDialog({ provider, onClose }) {
             <span class="text-xs text-faint">The identity comes from this machine's cloud credentials or the vaulted service account — there is no key to paste here.</span>
           </div>
         ` : html`
-          <div class="flex flex-col gap-1.5 text-[13px]">
+          <div class="flex flex-col gap-1.5 text-sm">
             <div class="flex items-center justify-between"><span class="text-muted">API key</span>${!isNew && html`<span class=${cx('text-xs', badge.cls)}>${badge.text}</span>`}</div>
-            <input class=${inputCls} type="password" autocomplete="off" value=${f.apiKey} disabled=${f.clearKey}
+            <${TextInput} type="password" autocomplete="off" value=${f.apiKey} disabled=${f.clearKey}
               onInput=${(e) => set('apiKey')(e.target.value)} placeholder=${isNew ? 'Paste a key, or env:VAR_NAME' : 'Leave blank to keep the stored key'} />
             ${!isNew && hasStoredKey && html`<${Checkbox} checked=${f.clearKey} onChange=${set('clearKey')} class="text-xs text-muted">Remove the stored key on save</${Checkbox}>`}
             ${keyBtn && html`<div class="flex flex-col gap-1">
@@ -713,22 +760,22 @@ function ProviderDialog({ provider, onClose }) {
             <${SignInView} view=${signIn.view} />
           </div>
         `}
-        <div class="flex items-center justify-between text-[13px]">
+        <div class="flex items-center justify-between text-sm">
           <div><div>Stream responses</div><div class="text-xs text-muted">Turn off only for providers that reject streaming.</div></div>
           <${Toggle} label="Stream responses" checked=${f.stream} onChange=${set('stream')} />
         </div>
         ${showBalanceAlerts && html`<${Row} title="Balance alerts"
           desc="The chip turns amber at or below the warn amount and red at or below the bad amount, in the balance's currency. Set both, or neither.">
-          <label class="flex w-32 flex-col gap-1 text-[13px]"><span class="text-muted">Warn at or below</span>
-            <input class=${inputCls} inputmode="decimal" value=${f.balanceWarn} onInput=${(e) => set('balanceWarn')(e.target.value)} placeholder="none" />
-          </label>
-          <label class="flex w-32 flex-col gap-1 text-[13px]"><span class="text-muted">Bad at or below</span>
-            <input class=${inputCls} inputmode="decimal" value=${f.balanceBad} onInput=${(e) => set('balanceBad')(e.target.value)} placeholder="none" />
-          </label>
+          <${Field} label="Warn at or below" class="w-32">
+            <${TextInput} inputmode="decimal" value=${f.balanceWarn} onInput=${(e) => set('balanceWarn')(e.target.value)} placeholder="none" />
+          </${Field}>
+          <${Field} label="Bad at or below" class="w-32">
+            <${TextInput} inputmode="decimal" value=${f.balanceBad} onInput=${(e) => set('balanceBad')(e.target.value)} placeholder="none" />
+          </${Field}>
         </${Row}>`}
       </div>
 
-      <div data-section="models" class=${section === 'models' ? 'flex-1 min-h-0 flex flex-col gap-2 text-[13px] overflow-y-auto' : 'hidden'}>
+      <div data-section="models" class=${section === 'models' ? 'flex-1 min-h-0 flex flex-col gap-2 text-sm overflow-y-auto' : 'hidden'}>
         <div class="flex items-center justify-between gap-2">
           <span class="text-muted">Models <span class="text-faint">(${models.length})</span></span>
           ${!isNew && html`<${Button} kind="ghost" busy=${busy === 'import'} disabled=${!!busy} onClick=${refresh}><${Icon} name="refresh" size=${14} /> Refresh from provider</${Button}>`}
@@ -736,7 +783,7 @@ function ProviderDialog({ provider, onClose }) {
         ${note && html`<div class="text-xs text-muted break-words">${note}</div>`}
         ${isNew && html`<p class="text-xs text-muted">Models are imported from the provider's catalog when you save.</p>`}
         <div class="flex gap-2">
-          ${models.length > 0 && html`<input class=${inputCls} value=${q} onInput=${(e) => {
+          ${models.length > 0 && html`<${TextInput} value=${q} onInput=${(e) => {
             const v = e.target.value;
             setQ(v);
             keptRef.current.query = v;
@@ -779,7 +826,7 @@ function AddModel({ models, onAdd }) {
   const add = () => { const v = id.trim(); if (!v || dup) return; onAdd(v); setId(''); setOpen(false); };
   if (!open) return html`<${Button} kind="ghost" onClick=${() => setOpen(true)}><${Icon} name="plus" size=${14} /> Add model</${Button}>`;
   return html`<div class="flex gap-2 shrink-0">
-    <input class=${cx(inputCls, 'sm:w-48', dup && 'border-bad')} autofocus value=${id} placeholder="model id" aria-label="New model id"
+    <${TextInput} invalid=${dup} class="sm:w-48" autofocus value=${id} placeholder="model id" aria-label="New model id"
       onInput=${(e) => setId(e.target.value)} onKeyDown=${(e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } if (e.key === 'Escape') { e.stopPropagation(); setOpen(false); } }} />
     <${Button} onClick=${add} disabled=${!id.trim() || dup}>Add</${Button}>
   </div>`;
@@ -798,7 +845,7 @@ function DraftInput({ label, value, placeholder, inputmode, hint, parse, onCommi
   useEffect(() => setText(show(value)), [value]);
   return html`<label class="flex flex-col gap-1">
     <span class="text-xs text-muted">${label}</span>
-    <input class=${inputCls} inputmode=${inputmode} value=${text} placeholder=${placeholder}
+    <${TextInput} inputmode=${inputmode} value=${text} placeholder=${placeholder}
       onInput=${(e) => setText(e.target.value)} onChange=${(e) => onCommit(parse(e.target.value))} />
     ${hint && html`<span class="text-xs text-faint">${hint}</span>`}
   </label>`;
@@ -830,13 +877,13 @@ function ModelRow({ model: m, providerStyle, onChange, onRemove }) {
         <${Icon} name=${open ? 'chevronDown' : 'chevronRight'} size=${13} class="text-faint" />
         <span class="truncate">${m.name || m.id}${m.name && m.name !== m.id && html`<span class="ml-2 text-faint font-mono text-xs">${m.id}</span>`}</span>
       </button>
-      ${m.free === true && html`<span class="text-[11px] text-ok border border-ok/40 rounded px-1.5 shrink-0" title="Declared zero rate card">Free</span>`}
-      ${m.addedBy === 'owner' && html`<span class="text-[11px] text-muted border border-line rounded px-1.5 shrink-0" title="Hand-entered">owner</span>`}
-      ${m.addedBy === 'api' && html`<span class="text-[11px] text-muted border border-line rounded px-1.5 shrink-0" title="Catalog import">catalog</span>`}
-      ${m.style && m.style !== providerStyle && html`<span class="text-[11px] text-accent border border-accent/40 rounded px-1.5 shrink-0" title="Uses its own API style">${STYLE_SHORT[m.style]}</span>`}
-      ${m.modelType && m.modelType !== 'text' && html`<span class="text-[11px] text-muted border border-line rounded px-1.5 shrink-0">${m.modelType}</span>`}
-      ${set > 0 && html`<span class="hidden sm:inline text-[11px] text-muted border border-line rounded px-1.5 shrink-0">${set} option${set === 1 ? '' : 's'} set</span>`}
-      ${m.listed === false && html`<span class="text-[11px] text-faint shrink-0" title="Not offered in the chat picker">hidden</span>`}
+      ${m.free === true && html`<span class="text-2xs text-ok border border-ok/40 rounded px-1.5 shrink-0" title="Declared zero rate card">Free</span>`}
+      ${m.addedBy === 'owner' && html`<span class="text-2xs text-muted border border-line rounded px-1.5 shrink-0" title="Hand-entered">owner</span>`}
+      ${m.addedBy === 'api' && html`<span class="text-2xs text-muted border border-line rounded px-1.5 shrink-0" title="Catalog import">catalog</span>`}
+      ${m.style && m.style !== providerStyle && html`<span class="text-2xs text-accent border border-accent/40 rounded px-1.5 shrink-0" title="Uses its own API style">${STYLE_SHORT[m.style]}</span>`}
+      ${m.modelType && m.modelType !== 'text' && html`<span class="text-2xs text-muted border border-line rounded px-1.5 shrink-0">${m.modelType}</span>`}
+      ${set > 0 && html`<span class="hidden sm:inline text-2xs text-muted border border-line rounded px-1.5 shrink-0">${set} option${set === 1 ? '' : 's'} set</span>`}
+      ${m.listed === false && html`<span class="text-2xs text-faint shrink-0" title="Not offered in the chat picker">hidden</span>`}
       ${m.contextWindow > 0 && html`<span class="text-xs text-faint shrink-0">${fmtTokens(m.contextWindow)}</span>`}
       ${m.pricing?.requestUsd != null && html`<span class="text-xs text-faint shrink-0">${fmtUsd(m.pricing.requestUsd)} per request</span>`}
       <button type="button" aria-label=${'Remove ' + m.id} title="Remove from this provider"
@@ -905,43 +952,18 @@ const mediaKind = (m) => m.modelType in MEDIA_TAB ? m.modelType
 
 // ---------------- General ----------------
 
-export const FIELDS = [
-  { group: 'Conversation', note: 'Applies to the next turn.', items: [
-    { key: 'conversation.max_turn_steps', label: 'Max steps per turn', desc: 'Model calls one turn may make before it stops.', type: 'int' },
-    { key: 'conversation.slow_down', label: 'Slow down', desc: 'Pause before each model call, for providers with a tight rate limit, e.g. 5s. 0s is off; at most 1m. Applies at once, also to running turns.', type: 'duration' },
-    { key: 'conversation.compact_budget_pct', label: 'Auto-compact threshold', desc: 'Percent of the context window that triggers compaction.', type: 'int', suffix: '%' },
-    { key: 'conversation.compact_keep_tail', label: 'Messages kept on compaction', desc: 'Most recent messages left verbatim.', type: 'int' },
-    { key: 'conversation.mailbox_cap', label: 'Room queue size', desc: 'Pending jobs a thread may hold.', type: 'int' },
-    { key: 'conversation.prompt_cache_ttl', label: 'Prompt cache TTL', desc: 'Empty is off. 5m or 1h is kept. Anything else is refused.', type: 'text' },
-    { key: 'conversation.idle_compact', label: 'Compact idle threads before the cache expires', desc: 'On by default. A provider thread with a large context that goes quiet is compacted shortly before its prompt cache expires, so your next message does not pay to cache the whole history again. A thread you never return to still pays for that one compaction.', type: 'onoff' },
-    { key: 'conversation.idle_compact_lead', label: 'Idle compaction lead', desc: 'How long before the cache expires the compaction starts, e.g. 60s. At least 30s.', type: 'duration' },
-    { key: 'conversation.idle_compact_min_tokens', label: 'Idle compaction minimum', desc: 'Smallest context, in tokens, worth compacting when idle.', type: 'int' },
-    { key: 'conversation.auto_continue', label: 'Auto continue interrupted turns', desc: `${AUTO_CONTINUE_LIMIT} Off by default. Each room can override it from its interruption card.`, type: 'bool' },
-  ] },
-  { group: 'Agents', note: 'Checked every minute.', items: [
-    { key: 'agents.idle_timeout', label: 'Stop idle agents after', desc: 'How long an agent may run no turn before it stops; the next message starts it again. At least 1m, e.g. 5m. Agents set to start with the server stay.', type: 'duration' },
-  ] },
-  { group: 'Provider network', note: 'Applies after restart.', items: [
-    { key: 'service.header_timeout', label: 'First-byte timeout', desc: 'How long to wait for a provider to start answering, e.g. 2m.', type: 'duration' },
-    { key: 'service.idle_timeout', label: 'Stream idle timeout', desc: 'Longest silence allowed mid-stream, e.g. 90s.', type: 'duration' },
-  ] },
-  { group: 'Server', note: 'Applies after restart. For LAN access, listen on a LAN interface and add its IP to Allowed host names.', items: [
-    { key: 'server.port', label: 'Port', desc: 'Port for the web UI and API.', type: 'int' },
-    { key: 'server.bind', label: 'Listen address', desc: 'IP to bind. Use 127.0.0.1 for this device, or the server\'s LAN IP (0.0.0.0 listens on all IPv4 interfaces).', type: 'text' },
-    { key: 'server.hosts', label: 'Allowed host names', desc: 'Accepted browser host names or IPs, comma-separated without ports. Does not open a listener.', type: 'list' },
-    { key: 'server.public_url', label: 'Public URL', desc: 'The URL the outside world opens this server at (a reverse proxy\'s address). Does not open a listener; serve --open prefers it.', type: 'text' },
-  ] },
-  { group: 'Logs', note: 'Applies after restart.', items: [
-    { key: 'log.max_lines', label: 'Lines per log file', type: 'int' },
-    { key: 'log.max_files', label: 'Log files kept', type: 'int' },
-  ] },
-];
+// SettingField is one settings leaf. A leaf with a unit is a NumberField
+// with the unit word beside it — a duration reads in the unit it is whole
+// in ("90s" as 90 seconds, "5m0s" as 5 minutes) and writes back in the same
+// unit, so the box never shows the server's spelling. A select writes the
+// moment an option is picked; a text, unitless int, or list box saves on
+// blur or Enter. Every write shows 'Saving…' then 'Saved' in a space that
+// is always there, and a refusal keeps the draft with the server's reason
+// under the control. It is exported for the pages that own a card of their
+// own (Settings → Channels keeps its chat folders), so every leaf reads
+// alike.
+const DUR_WORD = { ms: 'milliseconds', s: 'seconds', m: 'minutes', h: 'hours' };
 
-
-// SettingField is one settings leaf: a box that saves on blur or Enter, a
-// spinner while the write is in flight, and the leaf's own refusal when the
-// server says no. It is exported for the pages that own a card of their own
-// (Settings → Channels keeps its chat folders), so every leaf reads alike.
 export function SettingField({ field, value, onSaved }) {
   const show = (v) => (field.type === 'list' ? (v || []).join(', ') : v ?? '');
   const [text, setText] = useState(show(value));
@@ -953,15 +975,26 @@ export function SettingField({ field, value, onSaved }) {
   // while a write is still pending, and a second PATCH must not race
   // the first. The draft and the dialog's cancel stay untouched.
   const inFlight = useRef(false);
+  // A number or a select has no draft to keep, so its latest value waits for
+  // the write in flight and goes out after it. The answer to the earlier
+  // write is held back then, or the control would jump back for a moment.
+  const waiting = useRef(null);
+  const held = useRef(null);
   useEffect(() => setText(show(value)), [JSON.stringify(value)]);
-  const write = async (v) => {
-    if (inFlight.current) return;
+  const write = async (v, queue = false) => {
+    if (inFlight.current) {
+      if (queue) waiting.current = { v };
+      return;
+    }
     inFlight.current = true;
     setSt({ s: 'saving' });
     try {
-      onSaved(await api.setSetting(field.key, v));
+      const answer = await api.setSetting(field.key, v);
+      if (waiting.current?.v === v) waiting.current = null;
+      held.current = waiting.current ? answer : null;
+      if (!waiting.current) onSaved(answer);
       setSt({ s: 'saved' });
-      setTimeout(() => setSt((x) => (x.s === 'saved' ? { s: 'idle' } : x)), 1500);
+      setTimeout(() => setSt((x) => (x.s === 'saved' ? { s: 'idle' } : x)), 2000);
     } catch (e) {
       const m = errorText(e);
       setSt({ s: 'error', m });
@@ -970,9 +1003,13 @@ export function SettingField({ field, value, onSaved }) {
       // refusal — a 409 that means something else included — stays the
       // field's own error.
       if (e?.status === 409 && e?.code === 'owner_password_required') setPwAsk({ v, reason: m });
+      if (held.current) { onSaved(held.current); held.current = null; }
     } finally {
       inFlight.current = false;
     }
+    const next = waiting.current;
+    waiting.current = null;
+    if (next) await write(next.v, true);
   };
   const save = async (e) => {
     // The box holds the commit. Reading it here keeps a keypress that lands
@@ -991,30 +1028,72 @@ export function SettingField({ field, value, onSaved }) {
   const pwDialog = pwAsk && html`<${PasswordDialog} hasPassword=${state.auth.hasPassword} reason=${pwAsk.reason}
     onClose=${() => setPwAsk(null)}
     onSet=${() => { const pending = pwAsk; setPwAsk(null); write(pending.v); }} />`;
+  // The status column is always there, so the control never moves when the
+  // words arrive. It sits left of the control, which stays flush with the
+  // card's edge; on a phone it follows the control in its row.
+  const status = html`<span class="w-16 shrink-0 inline-flex items-center sm:justify-end sm:order-first gap-1 text-xs text-muted whitespace-nowrap" role="status">
+    ${st.s === 'saving' && html`<${Spinner} size=${12} /> Saving…`}
+    ${st.s === 'saved' && html`<${Icon} name="check" size=${13} class="text-ok" /> <span class="text-ok">Saved</span>`}
+  </span>`;
   if (field.type === 'bool' || field.type === 'onoff') {
-    return html`<${Row} title=${field.label} desc=${field.desc}>
+    return html`<${Row} inline title=${field.label} desc=${field.desc}>
       <div class="flex items-center gap-2">
-        <input type="checkbox" class="size-4 accent-accent" aria-label=${field.label} checked=${field.type === 'onoff' ? value === 'on' : value === true} disabled=${st.s === 'saving'} onChange=${(e) => flip(e.target.checked)} />
-        <span class="w-4 flex justify-center">
-          ${st.s === 'saving' && html`<${Spinner} size=${13} />`}
-          ${st.s === 'saved' && html`<${Icon} name="check" size=${14} class="text-ok" />`}
-        </span>
+        <${Toggle} label=${field.label} checked=${field.type === 'onoff' ? value === 'on' : value === true} disabled=${st.s === 'saving'} onChange=${flip} />
+        <span class="hidden sm:contents">${status}</span>
       </div>
       ${pwDialog}
+    </${Row}>`;
+  }
+  // A duration with a unit reads as a number in the largest unit it is whole
+  // in, capped at the field's own; min/max/step are declared in the field's
+  // unit and convert with the display unit. An unparseable duration falls
+  // back to the plain text box below.
+  const dur = field.type === 'duration' && field.unit ? durationIn(value, field.unit) : null;
+  if ((field.type === 'int' || field.type === 'duration') && field.unit && (field.type === 'int' || dur)) {
+    const factor = field.type === 'int' ? 1 : DUR_UNIT_MS[field.unit] / DUR_UNIT_MS[dur.unit];
+    const numVal = field.type === 'int' ? (value ?? 0) : dur.n;
+    const unitWord = field.type === 'int' ? field.unit : DUR_WORD[dur.unit];
+    const commitNumber = (n) => {
+      if (field.type === 'int') { if (n !== value) write(n, true); return; }
+      const out = durationText(n, dur.unit);
+      if (out !== value) write(out, true);
+    };
+    return html`<${Row} title=${field.label} desc=${field.desc}>
+      <div class="flex flex-col items-stretch sm:items-end gap-1 w-full sm:w-auto">
+        <div class="flex items-center gap-2">
+          <${NumberField} label=${field.label} width="w-16" value=${numVal}
+            min=${field.min != null ? field.min * factor : -Infinity} max=${field.max != null ? field.max * factor : Infinity}
+            step=${(field.step ?? 1) * factor} onCommit=${commitNumber} />
+          <span class="w-20 shrink-0 text-xs text-muted">${unitWord}</span>
+          ${status}
+        </div>
+        ${st.s === 'error' && html`<span class="text-xs text-bad max-w-72">${st.m}</span>`}
+        ${pwDialog}
+      </div>
+    </${Row}>`;
+  }
+  if (field.type === 'select') {
+    return html`<${Row} title=${field.label} desc=${field.desc}>
+      <div class="flex flex-col items-stretch sm:items-end gap-1 w-full sm:w-auto">
+        <div class="flex items-center gap-2">
+          <${Select} label=${field.label} class="w-full sm:w-48" value=${value ?? ''} options=${field.options} disabled=${st.s === 'saving'}
+            onChange=${(v) => { if (v !== (value ?? '')) write(v, true); }} />
+          ${status}
+        </div>
+        ${st.s === 'error' && html`<span class="text-xs text-bad max-w-72">${st.m}</span>`}
+        ${pwDialog}
+      </div>
     </${Row}>`;
   }
   return html`<${Row} title=${field.label} desc=${field.desc}>
     <div class="flex flex-col items-stretch sm:items-end gap-1 w-full sm:w-auto">
       <div class="flex items-center gap-2">
-        <input class=${cx(inputCls, field.type === 'list' || field.type === 'text' ? 'sm:w-64' : 'sm:w-32', st.s === 'error' && 'border-bad')} value=${text}
+        <${TextInput} invalid=${st.s === 'error'} class=${field.type === 'list' || field.type === 'text' ? 'sm:w-64' : 'sm:w-32'} value=${text}
           inputmode=${field.type === 'int' ? 'numeric' : undefined} aria-label=${field.label}
           spellcheck=${field.key === 'server.bind' ? false : undefined} autocapitalize=${field.key === 'server.bind' ? 'none' : undefined}
           onInput=${(e) => setText(e.target.value)} onBlur=${save}
           onKeyDown=${(e) => { if (e.key !== 'Enter') return; e.preventDefault(); save(e); }} />
-        <span class="w-4 flex justify-center">
-          ${st.s === 'saving' && html`<${Spinner} size=${13} />`}
-          ${st.s === 'saved' && html`<${Icon} name="check" size=${14} class="text-ok" />`}
-        </span>
+        ${status}
       </div>
       ${st.s === 'error' && html`<span class="text-xs text-bad max-w-72">${st.m}</span>`}
       ${pwDialog}
@@ -1053,17 +1132,16 @@ function PasswordDialog({ hasPassword, reason, onClose, onSet }) {
       inFlight.current = false;
     }
   };
-  const field = (k, label, auto, autofocus) => html`<label class="flex flex-col gap-1.5 text-[13px]">
-    <span class="text-muted">${label}</span>
-    <input type="password" class=${inputCls} value=${f[k]} onInput=${set(k)} autocomplete=${auto} autofocus=${autofocus} required />
-  </label>`;
+  const field = (k, label, auto, autofocus) => html`<${Field} label=${label}>
+    <${TextInput} type="password" value=${f[k]} onInput=${set(k)} autocomplete=${auto} autofocus=${autofocus} required />
+  </${Field}>`;
   return html`<${Dialog} open title=${hasPassword ? 'Change password' : 'Set password'} onClose=${onClose} class="w-[min(420px,calc(100vw-24px))]">
     <form class="flex flex-col gap-3" onSubmit=${submit} noValidate>
-      ${reason && html`<p class="text-[13px] text-muted">${reason}</p>`}
+      ${reason && html`<p class="text-sm text-muted">${reason}</p>`}
       ${hasPassword && field('current', 'Current password', 'current-password', true)}
       ${field('next', 'New password', 'new-password', !hasPassword)}
       ${field('again', 'Repeat the new password', 'new-password', false)}
-      ${(st.error || mismatch) && html`<p role="alert" class="text-[13px] text-bad">${st.error || 'The new passwords do not match.'}</p>`}
+      ${(st.error || mismatch) && html`<p role="alert" class="text-sm text-bad">${st.error || 'The new passwords do not match.'}</p>`}
       <div class="flex justify-end gap-2 pt-1">
         <${Button} kind="ghost" type="button" onClick=${onClose}>Cancel</${Button}>
         <${Button} kind="primary" type="submit" busy=${st.busy}
@@ -1073,15 +1151,42 @@ function PasswordDialog({ hasPassword, reason, onClose, onSet }) {
   </${Dialog}>`;
 }
 
-function General() {
+function General({ tab }) {
   const s = useStore();
   const [pwOpen, setPwOpen] = useState(false);
   const [doc, { reload, saved }] = useSettingsDoc();
-  return html`<div class="flex flex-col gap-8">
-    <section>
-      <${SectionTitle} title="Account" desc=${s.auth.required
+  // The settings document loads once for all four tabs — the component
+  // stays mounted across a tab switch — but the account tab never waits
+  // for it: nothing there reads it.
+  const loading = html`<div class="flex flex-col gap-2"><div class="skeleton h-5 w-40"></div><div class="skeleton h-40 rounded-xl"></div></div>`;
+  const failed = html`<${ErrorBlock} title="Could not load settings" message=${doc.error} onRetry=${reload} />`;
+  const fieldGroups = (tabId) => {
+    const groups = FIELDS.filter((g) => g.tab === tabId);
+    const adv = groups.find((g) => g.advanced);
+    const card = (g) => html`<${Card}>${g.items.map((f) => html`<${SettingField} key=${f.key} field=${f} value=${getPath(doc.d, f.key)} onSaved=${saved} />`)}</${Card}>`;
+    return html`
+      ${groups.filter((g) => !g.advanced).map((g) => html`<${Section} key=${g.group} title=${g.group} desc=${g.note}>${card(g)}</${Section}>`)}
+      ${adv && html`<${Disclosure} key=${tabId} label="Advanced">
+        <div class="mt-2">
+          ${adv.note && html`<p class="text-xs text-muted mb-3">${adv.note}</p>`}
+          ${card(adv)}
+        </div>
+      </${Disclosure}>`}
+    `;
+  };
+  return html`<div>
+    <${PageHeader} title="General" desc="Your account, how NusaShell looks, and how it runs." />
+    <${Tabs} label="General settings" current=${tab} tabs=${[
+      { id: 'general', label: 'Account & appearance', icon: 'user', href: '#/settings/general' },
+      { id: 'notifications', label: 'Notifications', icon: 'bell', href: '#/settings/notifications' },
+      { id: 'conversation', label: 'Conversation', icon: 'message', href: '#/settings/conversation' },
+      { id: 'server', label: 'Server', icon: 'server', href: '#/settings/server' },
+    ]} class="mb-6" />
+    <div class="flex flex-col gap-8">
+    ${tab === 'general' && html`
+    <${Section} title="Account" desc=${s.auth.required
         ? 'This server asks for the owner password.'
-        : 'Logins are off while only this machine can reach the server. The password is asked once the server is reachable from the network.'} />
+        : 'Logins are off while only this machine can reach the server. The password is asked once the server is reachable from the network.'}>
       <${Card}>
         <${Row} title="Password" desc=${s.auth.hasPassword ? 'Changing it logs out every other browser.' : 'No password is set yet.'}>
           <${Button} onClick=${() => setPwOpen(true)}>${s.auth.hasPassword ? 'Change password' : 'Set password'}</${Button}>
@@ -1091,9 +1196,8 @@ function General() {
         </${Row}>`}
       </${Card}>
       ${pwOpen && html`<${PasswordDialog} hasPassword=${s.auth.hasPassword} onClose=${() => setPwOpen(false)} />`}
-    </section>
-    <section>
-      <${SectionTitle} title="Appearance" desc="Stored in this browser only." />
+    </${Section}>
+    <${Section} title="Appearance" desc="Stored in this browser only.">
       <${Card}>
         <${Row} title="Theme">
           <${Select} label="Theme" class="w-40" value=${s.prefs.theme}
@@ -1106,15 +1210,20 @@ function General() {
             onChange=${(v) => setPref('font', v)} />
         </${Row}>
       </${Card}>
-    </section>
-    ${doc.status === 'loading' && html`<div class="flex flex-col gap-2"><div class="skeleton h-5 w-40"></div><div class="skeleton h-40 rounded-xl"></div></div>`}
-    ${doc.status === 'error' && html`<${ErrorBlock} title="Could not load settings" message=${doc.error} onRetry=${reload} />`}
-    ${doc.status === 'ready' && html`<${Notifications} on=${getPath(doc.d, 'notifications.desktop') !== 'off'} sidekick=${getPath(doc.d, 'notifications.sidekick') === 'on'} onSaved=${saved} />`}
-    ${doc.status === 'ready' && FIELDS.map((g) => html`<section key=${g.group}>
-      <${SectionTitle} title=${g.group} desc=${g.note} />
-      <${Card}>${g.items.map((f) => html`<${SettingField} key=${f.key} field=${f} value=${getPath(doc.d, f.key)} onSaved=${saved} />`)}</${Card}>
-    </section>`)}
-    <${DeleteAllData} />
+    </${Section}>
+    <div class="border-t border-line pt-8"><${DeleteAllData} /></div>
+    `}
+    ${tab === 'notifications' && html`
+      ${doc.status === 'loading' && loading}
+      ${doc.status === 'error' && failed}
+      ${doc.status === 'ready' && html`<${Notifications} on=${getPath(doc.d, 'notifications.desktop') !== 'off'} sidekick=${getPath(doc.d, 'notifications.sidekick') === 'on'} onSaved=${saved} />`}
+    `}
+    ${(tab === 'conversation' || tab === 'server') && html`
+      ${doc.status === 'loading' && loading}
+      ${doc.status === 'error' && failed}
+      ${doc.status === 'ready' && fieldGroups(tab)}
+    `}
+    </div>
   </div>`;
 }
 
@@ -1137,8 +1246,7 @@ function DeleteAllData() {
       setSt({ busy: false, error: errorText(e) });
     }
   };
-  return html`<section>
-    <${SectionTitle} title="Data" desc="Deleting threads removes their history, uploads, page marks, and saved views — everywhere, permanently." />
+  return html`<${Section} title="Data" desc="Deleting threads removes their history, uploads, page marks, and saved views — everywhere, permanently.">
     <${Card}>
       <${Row} title="Delete all threads" desc="Every conversation and its artifacts. Running turns are cancelled first.">
         <${Button} kind="danger" onClick=${() => setOpen(true)}>Delete all…</${Button}>
@@ -1146,19 +1254,18 @@ function DeleteAllData() {
     </${Card}>
     ${open && html`<${Dialog} open title="Delete all threads?" onClose=${() => !st.busy && setOpen(false)} class="w-[min(420px,calc(100vw-24px))]">
       <div class="flex flex-col gap-3">
-        <p class="text-[13px] text-muted">This deletes every thread, its history, uploads, page marks, and saved views. There is no undo.</p>
-        <label class="flex flex-col gap-1.5 text-[13px]">
-          <span class="text-muted">Type <code class="font-mono">DELETE</code> to confirm.</span>
-          <input class=${inputCls} value=${text} onInput=${(e) => setText(e.target.value)} autocomplete="off" spellcheck=${false} autofocus />
-        </label>
-        ${st.error && html`<p role="alert" class="text-[13px] text-bad">${st.error}</p>`}
+        <p class="text-sm text-muted">This deletes every thread, its history, uploads, page marks, and saved views. There is no undo.</p>
+        <${Field} label=${html`Type <code class="font-mono">DELETE</code> to confirm.`}>
+          <${TextInput} value=${text} onInput=${(e) => setText(e.target.value)} autocomplete="off" spellcheck=${false} autofocus />
+        </${Field}>
+        ${st.error && html`<p role="alert" class="text-sm text-bad">${st.error}</p>`}
         <div class="flex justify-end gap-2 pt-1">
           <${Button} kind="ghost" type="button" onClick=${() => setOpen(false)} disabled=${st.busy}>Cancel</${Button}>
           <${Button} kind="danger" type="button" busy=${st.busy} disabled=${text !== 'DELETE' || st.busy} onClick=${run}>Delete all</${Button}>
         </div>
       </div>
     </${Dialog}>`}
-  </section>`;
+  </${Section}>`;
 }
 
 // ---------------- NusaBoss ----------------
@@ -1222,8 +1329,9 @@ function Profile() {
     } catch (e) { toast(errorText(e), 'error'); }
     setBusy('');
   };
-  return html`<div class="flex flex-col gap-8">
-    <${SectionTitle} title="Profile" desc="Who you are, and the assistant you want. Every thread reads both — threads on a provider, agents, and NusaBoss — from its next message. Only you change them; the assistant suggests, it never edits." />
+  return html`<div>
+    <${PageHeader} title="Profile" desc="Who you are, and the assistant you want. Every thread reads both — threads on a provider, agents, and NusaBoss — from its next message. Only you change them; the assistant suggests, it never edits." />
+    <div class="flex flex-col gap-8">
     ${load.status === 'loading' && html`<div class="flex flex-col gap-2"><div class="skeleton h-5 w-40"></div><div class="skeleton h-40 rounded-xl"></div></div>`}
     ${load.status === 'error' && html`<${ErrorBlock} title="Could not load your profile" message=${load.error} onRetry=${fetchProfile} />`}
     ${doc && PROFILE_FILES.map((f) => {
@@ -1232,25 +1340,25 @@ function Profile() {
       const over = size > doc.maxBytes;
       const dirty = drafts[f.key] !== undefined && drafts[f.key].trim() !== doc[f.key];
       const clipped = doc.clipped.includes(f.file);
-      return html`<section key=${f.key}>
-        <${SectionTitle} title=${html`${f.title} <span class="font-mono text-[12px] font-normal text-faint">${f.file}</span>`} desc=${f.desc} />
+      return html`<${Section} key=${f.key} title=${html`${f.title} <span class="font-mono text-xs font-normal text-faint">${f.file}</span>`} desc=${f.desc}>
         <div class="flex flex-col gap-2">
-          ${clipped && html`<p class="text-[12px] text-warn">This file is longer than ${fmtKiB(doc.maxBytes)}: threads read only its beginning. Shorten it here to save the whole of it.</p>`}
-          <textarea class="rounded-xl bg-raised border border-line px-3 py-2.5 text-[13px] font-mono leading-relaxed outline-none focus:border-accent w-full min-h-40"
+          ${clipped && html`<p class="text-xs text-warn">This file is longer than ${fmtKiB(doc.maxBytes)}: threads read only its beginning. Shorten it here to save the whole of it.</p>`}
+          <${TextArea} class="font-mono min-h-40"
             rows="8" value=${value} placeholder=${f.placeholder} aria-label=${f.file}
-            onInput=${(e) => { const v = e.target.value; setDrafts((d) => ({ ...d, [f.key]: v })); }}></textarea>
+            onInput=${(e) => { const v = e.target.value; setDrafts((d) => ({ ...d, [f.key]: v })); }}></${TextArea}>
           <div class="flex items-center justify-between gap-3">
-            <span class=${cx('text-[12px]', over ? 'text-bad' : 'text-faint')}>${over ? `Too long: ${fmtKiB(size)} of ${fmtKiB(doc.maxBytes)}` : `${fmtKiB(size)} of ${fmtKiB(doc.maxBytes)}`}${!value.trim() ? ' · not written yet' : ''}</span>
+            <span class=${cx('text-xs', over ? 'text-bad' : 'text-faint')}>${over ? `Too long: ${fmtKiB(size)} of ${fmtKiB(doc.maxBytes)}` : `${fmtKiB(size)} of ${fmtKiB(doc.maxBytes)}`}${!value.trim() ? ' · not written yet' : ''}</span>
             <div class="flex items-center gap-2">
               ${dirty && html`<${Button} kind="ghost" disabled=${busy === f.key} onClick=${() => setDrafts((d) => ({ ...d, [f.key]: undefined }))}>Discard</${Button}>`}
               <${Button} kind="primary" busy=${busy === f.key} disabled=${!dirty || over} onClick=${() => save(f.key)}>Save</${Button}>
             </div>
           </div>
         </div>
-      </section>`;
+      </${Section}>`;
     })}
     <${LearnedAboutYou} onProfile=${(d) => setLoad({ status: 'ready', doc: d })} />
-    ${doc && html`<p class="text-[12px] text-faint">Both are plain Markdown files in <span class="font-mono break-all">${doc.dir}</span> — edit them by hand if you prefer; threads pick up the change from their next message. Your time zone is read from this machine.</p>`}
+    ${doc && html`<p class="text-xs text-faint">Both are plain Markdown files in <span class="font-mono break-all">${doc.dir}</span> — edit them by hand if you prefer; threads pick up the change from their next message. Your time zone is read from this machine.</p>`}
+    </div>
   </div>`;
 }
 
@@ -1332,7 +1440,7 @@ function LearnedAboutYou({ onProfile }) {
   };
 
   const lineRow = (l, promote) => html`<div key=${l.id} class="flex items-start gap-3 max-sm:flex-col max-sm:gap-1.5 px-4 py-3">
-    <p class="flex-1 min-w-0 text-[13px] leading-relaxed break-words max-sm:w-full">${l.text}</p>
+    <p class="flex-1 min-w-0 text-sm leading-relaxed break-words max-sm:w-full">${l.text}</p>
     <div class="flex items-center gap-1.5 shrink-0 max-sm:-ml-3">
       <${Button} kind="ghost" disabled=${busy.has(l.id) || memoryOff} onClick=${() => act(l, 'forget')}>Forget</${Button}>
       <${Button} kind="ghost" disabled=${busy.has(l.id) || memoryOff} onClick=${() => act(l, promote)}>${promote === 'user.md' ? 'Move to user.md' : 'Move to soul.md'}</${Button}>
@@ -1341,38 +1449,37 @@ function LearnedAboutYou({ onProfile }) {
 
   const lists = html`<div class=${cx('flex flex-col gap-5', (learningOff || memoryOff) && 'opacity-60')}>
     ${about.length > 0 && html`<div>
-      <div class="px-1 pb-1.5 text-[12px] font-medium text-muted">About you</div>
-      <div class="rounded-xl border border-line bg-panel divide-y divide-line">${about.map((l) => lineRow(l, 'user.md'))}</div>
+      <div class="px-1 pb-1.5 text-xs font-medium text-muted">About you</div>
+      <${Card}>${about.map((l) => lineRow(l, 'user.md'))}</${Card}>
     </div>`}
     ${style.length > 0 && html`<div>
-      <div class="px-1 pb-1.5 text-[12px] font-medium text-muted">Style</div>
-      <div class="rounded-xl border border-line bg-panel divide-y divide-line">${style.map((l) => lineRow(l, 'soul.md'))}</div>
+      <div class="px-1 pb-1.5 text-xs font-medium text-muted">Style</div>
+      <${Card}>${style.map((l) => lineRow(l, 'soul.md'))}</${Card}>
     </div>`}
-    ${empty && view?.enabled && html`<p class="text-[13px] text-muted px-1">${maintAt === 'off'
+    ${empty && view?.enabled && html`<p class="text-sm text-muted px-1">${maintAt === 'off'
       ? html`Nothing learned yet. The nightly pass is off in <a class="text-accent hover:underline" href="#/settings/memory">Settings → Memory</a>.`
       : `Nothing learned yet. NusaShell learns from your messages each night at ${maintAt || '…'}.`}</p>`}
   </div>`;
 
-  return html`<section>
-    <${SectionTitle} title="Learned about you" />
+  return html`<${Section} title="Learned about you">
     ${load.status === 'loading' && html`<div class="flex flex-col gap-2"><div class="skeleton h-5 w-40"></div><div class="skeleton h-32 rounded-xl"></div></div>`}
     ${load.status === 'error' && html`<${ErrorBlock} title="Could not load learned lines" message=${load.error} onRetry=${fetchAll} />`}
     ${load.status === 'ready' && html`<${Card}>
       <div class="px-4 py-3.5 flex items-center gap-4">
         <div class="flex-1 min-w-0">
-          <div class="text-[13px] font-medium">Let NusaShell learn from my messages</div>
+          <div class="text-sm font-medium">Let NusaShell learn from my messages</div>
         </div>
         <${Toggle} label="Let NusaShell learn from my messages" checked=${learnOn} disabled=${learnBusy || memoryOff} onChange=${setLearn} />
       </div>
       ${memoryOff && html`<div class="px-4 py-3.5">
-        <p class="text-[13px] text-muted">Memory is off. Turn it on in <a class="text-accent hover:underline" href="#/settings/memory">Settings → Memory</a> to learn from your messages.</p>
+        <p class="text-sm text-muted">Memory is off. Turn it on in <a class="text-accent hover:underline" href="#/settings/memory">Settings → Memory</a> to learn from your messages.</p>
       </div>`}
       ${learningOff && html`<div class="px-4 py-3.5">
-        <p class="text-[13px] text-muted">Learning is off. Nothing new is learned, and nothing here is sent to the model.</p>
+        <p class="text-sm text-muted">Learning is off. Nothing new is learned, and nothing here is sent to the model.</p>
       </div>`}
       <div class="px-4 py-3.5">${lists}</div>
     </${Card}>`}
-  </section>`;
+  </${Section}>`;
 }
 
 const fmtKiB = (n) => (n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KiB`);
@@ -1405,49 +1512,45 @@ function BossSettings() {
   const last = hb.lastAt
     ? `${new Date(hb.lastAt).toLocaleString()} — ${({ ran: 'checked', skipped_busy: 'skipped, it was busy', failed: 'failed' })[hb.lastOutcome] || hb.lastOutcome}${hb.lastError ? ': ' + hb.lastError : ''}`
     : 'No check yet.';
-  return html`<div class="flex flex-col gap-8">
-    <section>
-      <${SectionTitle} title="NusaBoss" desc="Your resident assistant: one permanent thread that watches over this NusaShell and reports what needs you. It can be cleared or compacted, never deleted."
-        action=${b?.conversationId && html`<a href=${'#/c/' + encodeURIComponent(b.conversationId)}
-          class="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-line bg-raised text-[13px] hover:bg-hover shrink-0"><${Icon} name="message" size=${14} /> Open</a>`} />
-      ${doc.status === 'ready' && html`<${Card} class="mt-3">
-        <${Row} title="NusaBoss" desc="Off stops every watcher, the heartbeat, and every incident trigger. The thread stays.">
-          <${Toggle} checked=${!off} disabled=${busy === 'boss.enabled'} onChange=${(v) => setSwitch('boss.enabled', v)} label="NusaBoss" />
-        </${Row}>
-      </${Card}>`}
-    </section>
+  return html`<div>
+    <${PageHeader} title="NusaBoss" desc="Your resident assistant: one permanent thread that watches over this NusaShell and reports what needs you. It can be cleared or compacted, never deleted."
+      action=${b?.conversationId && html`<a href=${'#/c/' + encodeURIComponent(b.conversationId)}
+        class="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-line bg-raised text-sm hover:bg-hover shrink-0"><${Icon} name="message" size=${14} /> Open</a>`} />
+    <div class="flex flex-col gap-8">
+    ${doc.status === 'ready' && html`<${Card}>
+      <${Row} inline title="NusaBoss" desc="Off stops every watcher, the heartbeat, and every incident trigger. The thread stays.">
+        <${Toggle} checked=${!off} disabled=${busy === 'boss.enabled'} onChange=${(v) => setSwitch('boss.enabled', v)} label="NusaBoss" />
+      </${Row}>
+    </${Card}>`}
     <fieldset disabled=${off} class="contents">
     ${doc.status === 'loading' && html`<div class="flex flex-col gap-2"><div class="skeleton h-5 w-40"></div><div class="skeleton h-32 rounded-xl"></div></div>`}
     ${doc.status === 'error' && html`<${ErrorBlock} title="Could not load settings" message=${doc.error} onRetry=${reload} />`}
-    ${doc.status === 'ready' && html`<section>
-      <${SectionTitle} title="Workspace" desc="Applies the next time NusaBoss is idle." />
+    ${doc.status === 'ready' && html`<${Section} title="Workspace" desc="Applies the next time NusaBoss is idle.">
       <${Card}>
         <${SettingField} field=${{ key: 'boss.workspace', label: 'Folder', desc: 'Where NusaBoss works. ~ is your home folder; the folder is created if missing.', type: 'text' }}
           value=${getPath(doc.d, 'boss.workspace')} onSaved=${afterSave} />
         ${b?.workspace && html`<${Row} title="Resolved path" desc=${b.workspaceError || 'The folder its turns run in.'}>
-          <span class=${cx('font-mono text-[12px] break-all', b.workspaceError ? 'text-bad' : 'text-muted')}>${b.workspace}</span>
+          <span class=${cx('font-mono text-xs break-all', b.workspaceError ? 'text-bad' : 'text-muted')}>${b.workspace}</span>
         </${Row}>`}
       </${Card}>
-    </section>
-    <section>
-      <${SectionTitle} title="Heartbeat" desc="A scheduled check for what raises no alert of its own — stuck threads, automations that did not run, tightening resources. A check due while NusaBoss is working is skipped, not queued." />
+    </${Section}>
+    <${Section} title="Heartbeat" desc="A scheduled check for what raises no alert of its own — stuck threads, automations that did not run, tightening resources. A check due while NusaBoss is working is skipped, not queued.">
       <${Card}>
-        <${Row} title="Check in on its own" desc=${hb.on && hb.nextAt ? 'Next check at ' + new Date(hb.nextAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + '.' : 'Each check is one model turn in the NusaBoss thread.'}>
+        <${Row} inline title="Check in on its own" desc=${hb.on && hb.nextAt ? 'Next check at ' + new Date(hb.nextAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + '.' : 'Each check is one model turn in the NusaBoss thread.'}>
           <${Toggle} checked=${getPath(doc.d, 'boss.heartbeat') !== 'off'} disabled=${off || busy === 'boss.heartbeat'} onChange=${(v) => setSwitch('boss.heartbeat', v)} label="Heartbeat" />
         </${Row}>
-        <${SettingField} field=${{ key: 'boss.heartbeat_interval', label: 'Every', desc: 'Time between checks, at least 5m, e.g. 30m or 1h.', type: 'duration' }}
+        <${SettingField} field=${{ key: 'boss.heartbeat_interval', label: 'Every', desc: 'Time between checks. At least 5 minutes.', type: 'duration', unit: 'm', min: 5, step: 5 }}
           value=${getPath(doc.d, 'boss.heartbeat_interval')} onSaved=${afterSave} />
         <${Row} title="Last check" desc=${last}>
           <${Button} busy=${busy === 'check'} disabled=${off || !b?.conversationId} onClick=${check}><${Icon} name="refresh" size=${13} /> Check now</${Button}>
         </${Row}>
       </${Card}>
-    </section>`}
-    <section>
-      <${SectionTitle} title="Watching" desc="What NusaShell itself watches and reports to NusaBoss." />
+    </${Section}>`}
+    <${Section} title="Watching" desc="What NusaShell itself watches and reports to NusaBoss.">
       <${Card}>
         ${!b && s.bossLoad?.status === 'error' && html`<div class="p-3"><${ErrorBlock} title="Could not load NusaBoss" message=${s.bossLoad.error} onRetry=${loadBoss} /></div>`}
         ${!b && s.bossLoad?.status !== 'error' && html`<div class="px-4 py-3.5"><div class="skeleton h-4 w-1/2" data-boss-loading></div></div>`}
-        ${b && doc.status === 'ready' && html`<${Row} title="NusaShell itself" desc="An exit without a clean shutdown — a crash, an out-of-memory kill, a power loss — is reported when it starts again.">
+        ${b && doc.status === 'ready' && html`<${Row} inline title="NusaShell itself" desc="An exit without a clean shutdown — a crash, an out-of-memory kill, a power loss — is reported when it starts again.">
           <${Toggle} checked=${getPath(doc.d, 'boss.watch_exit') !== 'off'}
             disabled=${off || busy === 'boss.watch_exit'}
             onChange=${(v) => setSwitch('boss.watch_exit', v)} label="Watch NusaShell itself" />
@@ -1455,52 +1558,51 @@ function BossSettings() {
         ${(b?.sources || []).map((src) => {
           const [label, tone] = BOSS_SOURCE[src.state] || [];
           const sw = SOURCE_SWITCH[src.kind];
-          return html`<${Row} key=${src.kind} title=${src.name}
+          return html`<${Row} inline key=${src.kind} title=${src.name}
             desc=${html`${src.detail && html`<span class=${cx('block', (src.state === 'limited' || src.state === 'unavailable') && 'text-warn')}>${src.detail}</span>`}<span class="block">${SOURCE_DESC[src.kind] || ''}</span>`}>
-            ${label && html`<span class=${cx('text-[12px] font-medium', tone)}>${label}</span>`}
+            ${label && html`<span class=${cx('text-xs font-medium', tone)}>${label}</span>`}
             ${sw && doc.status === 'ready' && html`<${Toggle} checked=${getPath(doc.d, sw[0]) !== 'off'}
                 disabled=${off || busy === sw[0]}
                 onChange=${(v) => setSwitch(sw[0], v)} label=${sw[1]} />`}
           </${Row}>`;
         })}
       </${Card}>
-    </section>
+    </${Section}>
     <${Watchers} />
-    <section>
-      <${SectionTitle} title="Reports" desc="Reports show on this machine's desktop. NusaBoss sends one to your linked chats only when it chooses notify_owner; delivery is tracked here." />
+    <${Section} title="Reports" desc="Reports show on this machine's desktop. NusaBoss sends one to your linked chats only when it chooses notify_owner; delivery is tracked here.">
       <${Card}>
         ${!b && s.bossLoad?.status === 'error' && html`<div class="p-3"><${ErrorBlock} title="Could not load NusaBoss" message=${s.bossLoad.error} onRetry=${loadBoss} /></div>`}
         ${!b && s.bossLoad?.status !== 'error' && html`<div class="px-4 py-3.5"><div class="skeleton h-4 w-1/2" data-boss-loading></div></div>`}
-        ${b && !b.deliveries?.length && html`<p class="px-4 py-3.5 text-[13px] text-faint">No report has gone to a chat yet.</p>`}
+        ${b && !b.deliveries?.length && html`<p class="px-4 py-3.5 text-sm text-faint">No report has gone to a chat yet.</p>`}
         ${b?.deliveries?.slice(0, 8).map((d) => {
           const [label, tone] = BOSS_DELIVERY[d.state] || BOSS_DELIVERY.unknown;
           return html`<${Row} key=${d.messageId + d.chat} title=${(d.chat || d.channel) + ' · ' + d.channel}
             desc=${new Date(d.createdAt).toLocaleString() + (d.reason ? ' — ' + d.reason : '')}>
-            <span class=${cx('text-[12px] font-medium', tone)}>${label}${d.attempts > 1 ? ` · ${d.attempts} tries` : ''}</span>
+            <span class=${cx('text-xs font-medium', tone)}>${label}${d.attempts > 1 ? ` · ${d.attempts} tries` : ''}</span>
           </${Row}>`;
         })}
       </${Card}>
-    </section>
-    ${(b?.incidents || []).length > 0 && html`<section>
-      <${SectionTitle} title="Open incidents" desc="Conditions a monitor reported that have not cleared. A repeat of the same incident updates it instead of alerting again." />
+    </${Section}>
+    ${(b?.incidents || []).length > 0 && html`<${Section} title="Open incidents" desc="Conditions a monitor reported that have not cleared. A repeat of the same incident updates it instead of alerting again.">
       <${Card}>${b.incidents.map((i) => html`<${Row} key=${i.key} title=${i.title} desc=${i.key + ' · since ' + new Date(i.since).toLocaleString() + (i.count > 1 ? ` · ${i.count} times` : '')}>
-        <span class=${cx('text-[12px] font-medium', i.severity === 'urgent' ? 'text-bad' : 'text-muted')}>${i.severity === 'urgent' ? 'Urgent' : 'Routine'}</span>
+        <span class=${cx('text-xs font-medium', i.severity === 'urgent' ? 'text-bad' : 'text-muted')}>${i.severity === 'urgent' ? 'Urgent' : 'Routine'}</span>
       </${Row}>`)}</${Card}>
-    </section>`}
+    </${Section}>`}
     </fieldset>
+    </div>
   </div>`;
 }
+
+const categoryLabel = (id) => {
+  const words = id.replace(/_/g, ' ');
+  return words.charAt(0).toUpperCase() + words.slice(1);
+};
 
 // Desktop notifications show on the machine the server runs on — useful
 // when that is this computer, silent on a headless server. Below it the
 // owner picks which events may notify at all, and whether turns the owner
 // did not ask for still reach the desktop in sidekick, worker, and watch
 // rooms — the category list comes from the server, never a copy here.
-const categoryLabel = (id) => {
-  const words = id.replace(/_/g, ' ');
-  return words.charAt(0).toUpperCase() + words.slice(1);
-};
-
 function Notifications({ on, sidekick, onSaved }) {
   const [st, setSt] = useState({ status: 'loading' });
   const [busy, setBusy] = useState('');
@@ -1526,61 +1628,59 @@ function Notifications({ on, sidekick, onSaved }) {
   };
   const d = st.d;
   const desc = st.status === 'loading' ? 'Checking this machine…'
-    : st.status === 'error' ? st.error
-    : d.available ? `When a reply is ready, an agent asks permission, or an automation ends. Shown on the server’s desktop (${d.backend}).`
+    : st.status === 'error' ? 'Could not check this machine.'
+    : d.available ? 'Shown on the computer the server runs on.'
     : `Not available on the server: ${d.reason || 'no notification service'}.`;
-  return html`<section>
-    <${SectionTitle} title="Notifications" />
+  // The category card answers to the main switch and to the machine: with
+  // desktop notifications off, or no service to show them on, its rows are
+  // dimmed. Until the machine has answered they are only disabled.
+  const dimmed = st.status === 'ready' && (!on || !d.available);
+  const locked = dimmed || st.status !== 'ready';
+  const categories = (d?.categories || []).filter((c) => c.id !== 'test');
+  return html`<div class="flex flex-col gap-8">
     <${Card}>
-      <${Row} title="Desktop notifications" desc=${desc}>
-        ${d?.available && html`<${Button} kind="ghost" busy=${busy === 'test'} onClick=${test}><${Icon} name="bell" size=${13} /> Test</${Button}>`}
-        <${Toggle} checked=${on} disabled=${busy === 'toggle' || (st.status === 'ready' && !d.available)} onChange=${toggle} label="Desktop notifications" />
-      </${Row}>
-      ${d?.categories?.map((c) => html`<${Row} key=${c.id} title=${categoryLabel(c.id)}>
-        <${Toggle} checked=${c.on} disabled=${busy === 'events.' + c.id} onChange=${(v) => toggleLeaf('notifications.events.' + c.id, v)} label=${categoryLabel(c.id)} />
-      </${Row}>`)}
-      <${Row} title="Sidekick and worker turns" desc="Off keeps a turn the owner did not start silent in sidekick, worker, and watch rooms; a turn the owner types still notifies.">
-        <${Toggle} checked=${sidekick} disabled=${busy === 'notifications.sidekick'} onChange=${(v) => toggleLeaf('notifications.sidekick', v)} label="Sidekick and worker turns" />
-      </${Row}>
+        <${Row} inline title="Desktop notifications" desc=${desc}>
+          ${d?.available && html`<${Button} kind="ghost" busy=${busy === 'test'} onClick=${test}><${Icon} name="bell" size=${13} /> Test</${Button}>`}
+          <${Toggle} checked=${on} disabled=${busy === 'toggle' || (st.status === 'ready' && !d.available)} onChange=${toggle} label="Desktop notifications" />
+        </${Row}>
     </${Card}>
-  </section>`;
+    <${Section} title="Notify me about" class=${dimmed ? 'opacity-50' : ''}>
+      <${Card} aria-disabled=${dimmed || undefined}>
+        ${st.status === 'loading' && html`<div class="px-4 py-3 flex flex-col gap-2">${[1, 2, 3].map((i) => html`<div key=${i} class="skeleton h-6 rounded"></div>`)}</div>`}
+        ${st.status === 'error' && html`<${ErrorBlock} title="Could not load the categories" message=${st.error} onRetry=${load} />`}
+        ${categories.map((c) => {
+          const known = NOTIFY_LABELS[c.id];
+          return html`<${Row} inline key=${c.id} title=${known ? known[0] : categoryLabel(c.id)} desc=${known ? known[1] : undefined}>
+            <${Toggle} checked=${c.on} disabled=${locked || busy === 'notifications.events.' + c.id} onChange=${(v) => toggleLeaf('notifications.events.' + c.id, v)} label=${known ? known[0] : categoryLabel(c.id)} />
+          </${Row}>`;
+        })}
+        <${Row} inline title="Sidekick and worker turns" desc="Also for turns you did not start, in sidekick, worker, and watch rooms.">
+          <${Toggle} checked=${sidekick} disabled=${locked || busy === 'notifications.sidekick'} onChange=${(v) => toggleLeaf('notifications.sidekick', v)} label="Sidekick and worker turns" />
+        </${Row}>
+      </${Card}>
+    </${Section}>
+  </div>`;
 }
 
 // ---------------- Tools ----------------
 
-function Tools() {
-  const [t, setT] = useState({ status: 'loading' });
-  const [open, setOpen] = useState(null);
-  const load = () => {
-    setT({ status: 'loading' });
-    api.tools().then((r) => setT({ status: 'ready', items: r.data }), (e) => setT({ status: 'error', error: errorText(e), notFound: e.status === 404 }));
-  };
-  useEffect(load, []);
-  const PERM = { agent: 'Agent', system: 'System', general: 'General' };
+const TOOL_TABS = [
+  { id: 'tools', label: 'MCP servers', icon: 'plug', href: '#/settings/tools' },
+  { id: 'browser', label: 'Browser', icon: 'globe', href: '#/settings/browser' },
+  { id: 'catalog', label: 'Tool catalog', icon: 'tool', href: '#/settings/catalog' },
+];
+
+function Tools({ tab }) {
   return html`<div>
-    <${McpServers} onChanged=${() => setTimeout(load, 1500)} />
-    <${BrowserSetup} />
-    <${BrowserProfiles} />
-    <${BrowserLogins} />
-    <${SectionTitle} title="Tools" desc="What the model can call in a new thread. Tool input and output show up in the transcript." />
-    ${t.status === 'loading' && html`<div class="skeleton h-64 rounded-xl"></div>`}
-    ${t.status === 'error' && html`<${ErrorBlock} title=${t.notFound ? 'No tool catalog' : 'Could not load tools'} message=${t.error} onRetry=${t.notFound ? null : load} />`}
-    ${t.status === 'ready' && !t.items.length && html`<p class="text-muted">No tools are registered.</p>`}
-    ${t.status === 'ready' && t.items.length > 0 && html`<${Card}>
-      ${t.items.map((x) => html`<div key=${x.name}>
-        <button type="button" onClick=${() => setOpen(open === x.name ? null : x.name)} aria-expanded=${open === x.name}
-          class="w-full flex items-center gap-3 px-4 py-3 text-left hover:bg-hover">
-          <span class=${cx('size-2 rounded-full shrink-0', x.enabled ? 'bg-ok' : 'bg-faint')} title=${x.enabled ? 'Enabled' : 'Disabled'}></span>
-          <span class="font-mono text-[13px]">${x.name}</span>
-          <span class="flex-1 truncate text-xs text-muted">${x.description}</span>
-          <span class="text-[11px] text-faint border border-line rounded px-1.5">${PERM[x.permission] || x.permission}</span>
-        </button>
-        ${open === x.name && html`<div class="px-4 pb-3 flex flex-col gap-2">
-          <p class="text-[13px] text-muted whitespace-pre-wrap">${x.description}</p>
-          ${x.parameters && html`<pre class="rawtext">${JSON.stringify(x.parameters, null, 2)}</pre>`}
-        </div>`}
-      </div>`)}
-    </${Card}>`}
+    <${PageHeader} title="Tools" desc="What threads can use besides the model itself." />
+    <${Tabs} label="Tools" tabs=${TOOL_TABS} current=${tab} class="mb-5" />
+    ${tab === 'tools' && html`<${McpServers} />`}
+    ${tab === 'browser' && html`<div class="flex flex-col gap-8">
+      <${BrowserSetup} />
+      <${BrowserProfiles} />
+      <${BrowserLogins} />
+    </div>`}
+    ${tab === 'catalog' && html`<${ToolCatalog} />`}
   </div>`;
 }
 
@@ -1606,6 +1706,14 @@ function UpdateProgress({ prog, doneText, restartText }) {
 
 // ---------------- About ----------------
 
+const REPO = 'https://github.com/jahrulnr/NusaShell';
+const ABOUT_LINKS = [
+  { label: 'Documentation', icon: 'book', href: 'https://jahrulnr.github.io/NusaShell/' },
+  { label: 'Source code', icon: 'code', href: REPO },
+  { label: 'Changelog', icon: 'clock', href: REPO + '/blob/master/CHANGELOG.md' },
+  { label: 'License: GPLv3', icon: 'file', href: REPO + '/blob/master/LICENSE' },
+];
+
 function About() {
   const s = useStore();
   const u = s.update;
@@ -1615,6 +1723,19 @@ function About() {
   // page says so and offers the one thing it can still do.
   const [stuck, setStuck] = useState(false);
 
+  // Only what the server already reports: no paths, names, or settings.
+  const copyDiagnostics = async () => {
+    setBusy('copy');
+    try {
+      const sys = await api.telemetrySystem();
+      const lines = [`NusaShell ${u?.current || 'unknown'} · ${sys.os}/${sys.arch} · ${sys.goVersion}`];
+      if (s.desktopUpdate?.current) lines.push(`Desktop ${s.desktopUpdate.current}`);
+      if (!navigator.clipboard) throw new Error('This browser does not let a page without HTTPS copy.');
+      await navigator.clipboard.writeText(lines.join('\n'));
+      toast('Copied.');
+    } catch (e) { toast(errorText(e), 'error'); }
+    setBusy('');
+  };
   const check = async () => {
     setBusy('check');
     try { state.update = await api.checkUpdate(); emit(); } catch (e) { toast(errorText(e), 'error'); }
@@ -1655,41 +1776,54 @@ function About() {
     setBusy('');
   };
 
-  return html`<div class="flex flex-col gap-8">
-    <section>
-      <${SectionTitle} title="About NusaShell" desc="A local agent harness. Everything runs on this machine." />
+  return html`<div>
+    <${PageHeader} title="About" desc="A local agent harness. Everything runs on this machine." />
+    <div class="flex flex-col gap-8">
+    <div class="flex flex-col gap-3">
+      <${LogoWave} state="chosen" />
       <${Card}>
-        <${Row} title="Version" desc=${u?.enabled === false ? 'Development build — update checks are off.' : null}>
-          <span class="font-mono text-[13px]">${u?.current || '—'}</span>
+        <${Row} inline title="Version" desc=${u?.enabled === false ? 'Development build — update checks are off.' : null}>
+          <span class="font-mono text-sm">${u?.current || '—'}</span>
         </${Row}>
         ${u?.enabled !== false && html`<${Row} title="Latest release"
           desc=${u?.error ? u.error : u?.checkedAt ? 'Checked ' + new Date(u.checkedAt).toLocaleString() : 'Not checked yet'}>
-          ${u?.latest && html`<span class="font-mono text-[13px]">${u.latest}</span>`}
+          ${u?.latest && html`<span class="font-mono text-sm">${u.latest}</span>`}
           <${Button} busy=${busy === 'check'} disabled=${!!busy} onClick=${check}>Check now</${Button}>
         </${Row}>`}
         ${u?.available && html`<div class="px-4 py-3.5 flex flex-col gap-3">
           <div class="flex items-center justify-between gap-4">
-            <div><div class="text-[13px] font-medium">Update to ${u.latest}</div>
+            <div><div class="text-sm font-medium">Update to ${u.latest}</div>
               ${u.releaseUrl && html`<a class="text-xs text-accent underline" href=${u.releaseUrl} target="_blank" rel="noopener noreferrer">Release notes</a>`}</div>
             ${u.installable
               ? html`<${Button} kind="primary" busy=${busy === 'install'} disabled=${!!busy} onClick=${install}><${Icon} name="download" size=${14} /> Install & restart</${Button}>`
               : html`<code class="text-xs text-muted">${u.installCommand}</code>`}
           </div>
           <${UpdateProgress} prog=${prog} doneText="Installed — restarting the server…" />
-          ${stuck && html`<div class="flex items-center justify-between gap-3 rounded-lg border border-line bg-panel px-3 py-2 text-[13px]">
+          ${stuck && html`<div class="flex items-center justify-between gap-3 rounded-lg border border-line bg-panel px-3 py-2 text-sm">
             <span class="text-muted">The server did not report a new version. Reload to check where the update stands.</span>
             <${Button} onClick=${() => location.reload()}><${Icon} name="refresh" size=${14} /> Reload</${Button}>
           </div>`}
-          ${u.notes && html`<details class="text-[13px]" open>
+          ${u.notes && html`<details class="text-sm" open>
             <summary class="cursor-pointer text-muted">What's new</summary>
             <div class="mt-2 max-h-72 overflow-y-auto overflow-x-hidden min-w-0">
               <${Markdown} text=${u.notes} />
             </div>
           </details>`}
         </div>`}
+        <${Row} inline title="Diagnostics" desc="Version and platform, to paste into a bug report.">
+          <${Button} busy=${busy === 'copy'} disabled=${!!busy} onClick=${copyDiagnostics}><${Icon} name="copy" size=${14} /> Copy</${Button}>
+        </${Row}>
       </${Card}>
-    </section>
+    </div>
     <${DesktopUpdate} />
+    <${Section} title="Links">
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+        ${ABOUT_LINKS.map((l) => html`<a key=${l.label} href=${l.href} target="_blank" rel="noopener noreferrer"
+          class="flex items-center gap-2 h-10 px-3 rounded-lg border border-line bg-panel hover:bg-hover text-sm">
+          <${Icon} name=${l.icon} size=${15} class="text-muted shrink-0" /><span class="truncate">${l.label}</span></a>`)}
+      </div>
+    </${Section}>
+    </div>
   </div>`;
 }
 
@@ -1738,25 +1872,24 @@ function DesktopUpdate() {
   };
 
   if (!d?.enabled) return null;
-  return html`<section>
-    <${SectionTitle} title="Desktop app" desc="The NusaShell window app on this computer. Updating it leaves Core and your threads running." />
+  return html`<${Section} title="Desktop app" desc="The NusaShell window app on this computer. Updating it leaves Core and your threads running.">
     <${Card}>
-      <${Row} title="Version"><span class="font-mono text-[13px]">${d.current || '—'}</span></${Row}>
+      <${Row} inline title="Version"><span class="font-mono text-sm">${d.current || '—'}</span></${Row}>
       <${Row} title="Latest release"
         desc=${d.error ? d.error : d.checkedAt ? 'Checked ' + new Date(d.checkedAt).toLocaleString() : 'Not checked yet'}>
-        ${d.latest && html`<span class="font-mono text-[13px]">${d.latest}</span>`}
+        ${d.latest && html`<span class="font-mono text-sm">${d.latest}</span>`}
         <${Button} busy=${busy === 'check'} disabled=${!!busy} onClick=${check}>Check now</${Button}>
       </${Row}>
       ${d.available && html`<div class="px-4 py-3.5 flex flex-col gap-3">
         <div class="flex items-center justify-between gap-4">
-          <div><div class="text-[13px] font-medium">Update to ${d.latest}</div>
+          <div><div class="text-sm font-medium">Update to ${d.latest}</div>
             ${d.releaseUrl && html`<a class="text-xs text-accent underline" href=${d.releaseUrl} target="_blank" rel="noopener noreferrer">Release notes</a>`}</div>
           ${d.installable
             ? html`<${Button} kind="primary" busy=${busy === 'install'} disabled=${!!busy} onClick=${install}><${Icon} name="download" size=${14} /> Install & reopen</${Button}>`
             : html`<code class="text-xs text-muted">${d.installCommand}</code>`}
         </div>
         <${UpdateProgress} prog=${prog} doneText="Updated — Desktop reopens on the new version." restartText="Running the installer…" />
-        ${d.notes && html`<details class="text-[13px]" open>
+        ${d.notes && html`<details class="text-sm" open>
           <summary class="cursor-pointer text-muted">What's new</summary>
           <div class="mt-2 max-h-72 overflow-y-auto overflow-x-hidden min-w-0">
             <${Markdown} text=${d.notes} />
@@ -1764,5 +1897,5 @@ function DesktopUpdate() {
         </details>`}
       </div>`}
     </${Card}>
-  </section>`;
+  </${Section}>`;
 }

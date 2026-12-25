@@ -8,14 +8,31 @@ NusaShell Desktop releases separately; its notes are in [desktop/CHANGELOG.md](d
 
 ## [Unreleased]
 
+### Added
+
+- **The built-in Email plugin keeps several mailboxes.** Settings → Plugins → Email now manages named accounts — `work`, `home`, and so on — each with its own address, password, and read/write/send switches, and each ready account gets its own mail tools (`email_work`, `email_home`) so a thread can check one inbox or several without mixing message IDs. An account saved without a password waits as *needs password* until it is finished in the app or with `nusashell plugin account add|edit --password-stdin`; `nusashell plugin account list|add|edit|remove` manage them from the terminal. Settings from the earlier single-mailbox Email plugin move into a `main` account. Migration `0075_plugin_accounts.sql` adds the accounts table. (#432)
+
 ### Changed
 
+- **Settings pages look alike.** Every page opens with its name, one line on what it holds, and its main button; sections, cards, form fields, and empty lists share one design, and text comes in six sizes instead of 23. On a phone the button sits under the description instead of squeezing it into a narrow column. No API or data change. (#419, #424)
+- **Settings → General has four tabs:** Account & appearance, Notifications, Conversation, and Server. Times and numbers show their unit ("5 minutes" instead of `5m0s`), each notification says what it is for, and settings few people change sit under **Advanced**. No API or data change. (#421)
+- **Settings has a search.** Type in the box above the page list, or press `/`, to find a page or a single setting ("timeout", "dark mode"); opening a result goes to the page, opens **Advanced** if needed, and marks the row. The list now takes one line per page and always shows the page you are on. No API or data change. (#420)
+- **Settings → Tools has three tabs:** MCP servers, Browser, and Tool catalog. The catalog groups tools by the server that provides them and has a search. `GET /api/tools` gains `server` and `external` for this. A failed refresh of the MCP servers, browser profiles, or logins no longer empties the list. (#422)
+- **Settings → Providers shows your providers first,** with suggestions in a compact grid below them. Connect is a real button, a long list has a search, and a phone shows each provider's key or sign-in state. No API or data change. (#425)
+- **Settings → Skills and Settings → Memory open on the list.** Each entry takes two lines, so about ten fit where two to four did, and only the list scrolls, not the page around it. Switches and reset moved to a **Settings** tab on both pages; a skill's file path is in its preview, and a memory nobody verified lately has a small dot instead of a warning frame. Moving or deleting a skill keeps your place in the list. No API or data change. (#426)
+- **One Usage entry in the sidebar.** It opens a panel with every provider's and agent's limits, balance, and reset times. Rings show above it only for the ones at 70% or more, or with a low balance; before, every provider had one. A provider without a logo shows its first letter, and Leaderboard has its own icon. `GET /api/usage/provider/{id}/icon` answers `204` instead of `404` when the provider's site has no icon. (#429)
+- **Login, page not found, and About** share the first-run wizard's wave. About links to the documentation, source, changelog, and license, and copies the version and platform for a bug report. No API or data change. (#431)
 - **The `hatch-pet` skill installs pets on Windows and macOS.** A finished pet now goes into NusaShell Desktop's own data folder on each system, so it shows up in Settings → Desktop pet there too; before, it always went to the Linux folder. The pet itself runs on Windows and macOS from the next NusaShell Desktop release. No data change. (#416)
 
 ### Fixed
 
 - **Annotation screenshots in NusaShell Desktop show only the page and the numbered mark.** The comment box and the green outline were in the picture too. They now blink out for a moment while it is taken; what you typed stays. No API or data change. (#417)
 - **Settings → About no longer freezes when an update is available.** Showing the release notes crashed the page, so the update button never appeared and nothing else could be clicked. A page that fails to render now shows its error with **Retry**, and the rest of the app keeps working. Versions 0.2.0 and 0.2.1 are affected; no data change.
+- **Secondary text is readable.** Hints, timestamps, and status colors now have enough contrast on every background, in the dark and the light theme. No API or data change. (#423)
+- **Dialogs start where you type.** A form opens with the cursor in its first field instead of on the Close button. On a touch screen the keyboard stays closed until you tap a field. No API or data change. (#427)
+- **The − and + buttons on number settings save.** In Settings → Channels they changed the number on screen but not the setting, unless you also clicked into the box. (#421)
+- **Even spacing in a thread.** The hidden Copy and Edit buttons under your message no longer leave an empty gap; on a touch screen they are now always visible, because they could not be reached there. No API or data change. (#430)
+- **The last four plain checkboxes in Settings and the folder picker are switches now,** like every other on/off setting. "Do the same for the rest" also works again when an uploaded file's name is taken; ticking it did nothing. No API or data change. (#428)
 
 ## [0.2.1] - 2026-12-25
 

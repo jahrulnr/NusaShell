@@ -7,11 +7,10 @@ import { useStore } from '../lib/store.js';
 import { selection, setSelection, setStudioModel, studioByName, studioKind, studioModel, studioOptions, studioParams, studioSeed } from '../lib/chat.js';
 import { classifyStudioParams, descriptorUsable, ensureStudioCaps, peekStudioCaps, studioModelServes, studioParamNoticeText } from '../lib/studio-capabilities.js';
 import { Icon } from './icons.js';
-import { cx, Button, Select, Spinner, Popover, usePopoverOpen, usePopoverTrigger } from './ui.js';
+import { cx, Button, Popover, Select, Spinner, TextInput, usePopoverTrigger, usePopoverOpen } from './ui.js';
 import { OptionControl } from './media-options.js';
 
-const inputCls = 'h-8 min-w-0 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
-const titleCls = 'text-[11px] uppercase tracking-wide text-faint';
+const titleCls = 'text-2xs uppercase tracking-wide text-faint';
 
 function setParams(room, patch) {
   setSelection(room, { studioParams: { ...studioParams(room), ...patch } });
@@ -62,7 +61,7 @@ function ParamText({ room, field, label, placeholder = '', numeric = false, min 
   };
   return html`<label class="flex min-w-0 flex-col gap-1">
     <span class="text-xs text-muted">${label}</span>
-    <input class=${cx(inputCls, bad && 'border-bad')} value=${text} placeholder=${placeholder || 'Default'} inputmode=${numeric ? 'numeric' : 'text'}
+    <${TextInput} invalid=${bad} value=${text} placeholder=${placeholder || 'Default'} inputmode=${numeric ? 'numeric' : 'text'}
       aria-invalid=${!!bad} onInput=${(e) => setText(e.target.value)} onChange=${commit} />
     ${bad && html`<span class="text-xs text-bad">${bad}</span>`}
   </label>`;
@@ -328,7 +327,7 @@ export function GenerationPicker({ room }) {
   return html`<div class="relative min-w-0">
     <button type="button" onPointerDownCapture=${press.onPointerDownCapture} onClick=${press.onClick} aria-haspopup="dialog" aria-expanded=${open}
       title=${summary} aria-label=${'Generation: ' + summary}
-      class="flex min-w-0 items-center gap-1.5 h-8 px-2.5 rounded-lg text-[13px] text-muted hover:text-fg hover:bg-hover max-w-[40vw] sm:max-w-56">
+      class="flex min-w-0 items-center gap-1.5 h-8 px-2.5 rounded-lg text-sm text-muted hover:text-fg hover:bg-hover max-w-[40vw] sm:max-w-56">
       <${Icon} name="sliders" size=${15} class="shrink-0" />
       <span class="truncate">${summary}</span>
     </button>

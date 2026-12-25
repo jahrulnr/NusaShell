@@ -8,7 +8,7 @@
 // [{ value, text }] and the list root carries role listbox.
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { Icon } from './icons.js';
-import { cx, Popover, usePopoverTrigger } from './ui.js';
+import { cx, Popover, usePopoverTrigger, TextInput } from './ui.js';
 import { WindowedList } from './windowed-list.js';
 
 const EMPTY = [];
@@ -89,33 +89,32 @@ export function OptionSearch({
     <button ref=${triggerRef} type="button" disabled=${disabled}
       onPointerDownCapture=${press.onPointerDownCapture} onClick=${press.onClick}
       aria-haspopup="listbox" aria-expanded=${open} aria-label=${label}
-      class="flex w-full items-center justify-between gap-2 h-8 rounded-lg border border-line bg-raised px-2.5 text-[13px] text-fg outline-none hover:border-accent focus:border-accent disabled:opacity-50">
+      class="flex w-full items-center justify-between gap-2 h-8 rounded-lg border border-line bg-raised px-2.5 text-sm text-fg outline-none hover:border-accent focus:border-accent disabled:opacity-50">
       <span class="truncate">${text}</span>
       <${Icon} name="chevronDown" size=${12} class="opacity-60 shrink-0" />
     </button>
     <${Popover} open=${open} onClose=${() => setOpen(false)} placement="bottom-start" label=${label} scroll="list" class="w-72">
       ${open && html`<div class="flex flex-col" onKeyDown=${onKey}>
         <div class="p-2 border-b border-line">
-          <input ref=${inputRef} value=${query} onInput=${(e) => onQuery?.(e.target.value)}
-            placeholder=${placeholder} aria-label=${label}
-            class="h-8 w-full rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent" />
+          <${TextInput} inputRef=${inputRef} value=${query} onInput=${(e) => onQuery?.(e.target.value)}
+            placeholder=${placeholder} aria-label=${label} />
         </div>
-        ${status === 'loading' && html`<p class="px-2.5 py-1.5 text-[13px] text-faint">Searching…</p>`}
+        ${status === 'loading' && html`<p class="px-2.5 py-1.5 text-sm text-faint">Searching…</p>`}
         ${status === 'error' && html`<div class="px-2.5 py-1.5 flex items-center gap-2">
-          <span class="text-[13px] text-muted">${errorText}</span>
-          <button type="button" class="text-[13px] text-accent hover:underline" onClick=${() => onRetry?.()}>Retry</button>
+          <span class="text-sm text-muted">${errorText}</span>
+          <button type="button" class="text-sm text-accent hover:underline" onClick=${() => onRetry?.()}>Retry</button>
         </div>`}
         ${none && html`<div role="option" aria-selected=${value === none.value} data-active=${active === 0 ? 'true' : undefined}
           onClick=${() => pick(none.value)}
-          class=${cx('mx-1 px-2.5 py-1.5 rounded-lg text-[13px] cursor-pointer', value === none.value ? 'text-fg' : 'text-muted', active === 0 && 'bg-hover')}>${none.text}</div>`}
+          class=${cx('mx-1 px-2.5 py-1.5 rounded-lg text-sm cursor-pointer', value === none.value ? 'text-fg' : 'text-muted', active === 0 && 'bg-hover')}>${none.text}</div>`}
         ${status === 'ready' && !list.length
-          ? html`<p class="px-2.5 py-3 text-[13px] text-faint">${emptyText}</p>`
+          ? html`<p class="px-2.5 py-3 text-sm text-faint">${emptyText}</p>`
           : html`<${WindowedList} items=${list} keyOf=${(row) => row.value} height="320px" estimateRowHeight=${36}
             ariaLabel=${label} role="listbox"
             onEndReached=${() => { if (hasMore) onMore?.(); }}
             onActivate=${(row) => pick(row.value)}
             renderRow=${(row, i) => html`<div role="option" aria-selected=${row.value === value} data-active=${active === i + off ? 'true' : undefined}
-              class=${cx('px-2.5 py-1.5 rounded-lg text-[13px]', active === i + off && 'bg-hover')}>${row.text}</div>`} />`}
+              class=${cx('px-2.5 py-1.5 rounded-lg text-sm', active === i + off && 'bg-hover')}>${row.text}</div>`} />`}
       </div>`}
     </${Popover}>
   </div>`;

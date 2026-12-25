@@ -120,7 +120,7 @@ func openAppWithPrograms(t *testing.T, embedded fs.FS, programs *fakePrograms, c
 	t.Cleanup(func() { secrets.Close() })
 	now := time.Unix(1000, 0)
 	return New(Deps{Plugins: files, Marketplaces: repoplugin.NewMarketplaceRepository(files), Files: files,
-		Fetcher: serviceplugin.NewFetcher(embedded), Secrets: secrets, Recommended: embedded,
+		Fetcher: serviceplugin.NewFetcher(embedded), Secrets: secrets, Accounts: files, Recommended: embedded,
 		LookPath: allFound, GOOS: "linux", Now: func() time.Time { return now },
 		Programs: programs, Checker: checker}), files, root, secrets
 }

@@ -10,11 +10,9 @@ import {
   sourceLine, bytesText, browserLabel,
 } from '../lib/browserprofiles.js';
 import { Icon } from './icons.js';
-import { cx, Button, Checkbox, Dialog, ErrorBlock, IconButton, Select, Spinner, Toggle } from './ui.js';
+import { cx, Button, Card, Checkbox, Dialog, ErrorBlock, Field, IconButton, Section, Select, Spinner, TextArea, TextInput, Toggle } from './ui.js';
 import { BROWSER_IDENTITY } from '../lib/disclosures.js';
 
-const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
-const areaCls = 'rounded-lg bg-raised border border-line px-2.5 py-1.5 text-[13px] font-mono outline-none focus:border-accent w-full';
 const TIME_ZONES = (() => {
   try { return Intl.supportedValuesOf ? Intl.supportedValuesOf('timeZone') : []; } catch { return []; }
 })();
@@ -26,7 +24,7 @@ export function BrowserProfiles() {
   const [importing, setImporting] = useState(null); // null | { key, refresh? }
   const load = async () => {
     try { const r = await api.browserProfiles(); setList({ status: 'ready', items: r.data || [] }); }
-    catch (e) { setList({ status: 'error', items: [], error: errorText(e) }); }
+    catch (e) { setList((l) => ({ ...l, status: 'error', error: errorText(e) })); }
   };
   useEffect(() => { load(); }, []);
   const names = list.items.map((p) => p.name);
@@ -56,30 +54,26 @@ export function BrowserProfiles() {
     });
     if (yes) setImporting({ key: 'refresh-' + p.name, refresh: p });
   };
-  return html`<section class="mb-8">
-    <div class="flex items-end justify-between gap-4 mb-4 flex-wrap">
-      <div><h2 class="text-[17px] font-semibold">Browser profiles</h2>
-        <p class="text-muted text-[13px] mt-0.5">Each profile keeps its own logins, cookies, and identity. A thread picks its profile in the browser panel. ${BROWSER_IDENTITY}</p></div>
-      <div class="flex items-center gap-2">
+  return html`<${Section} title="Browser profiles" desc=${html`Each profile keeps its own logins, cookies, and identity. A thread picks its profile in the browser panel. ${BROWSER_IDENTITY}`}
+    action=${html`<div class="flex items-center gap-2">
         <${Button} onClick=${() => setImporting({ key: 'import-' + Date.now() })}><${Icon} name="download" size=${14} /> Import from a browser</${Button}>
         <${Button} kind="primary" onClick=${() => setCreating(true)}><${Icon} name="plus" size=${14} /> New profile</${Button}>
-      </div>
-    </div>
+      </div>`}>
     ${creating && html`<${NewProfile} names=${names} onCancel=${() => setCreating(false)} onCreated=${(name) => { setCreating(false); setEditing(name); load(); }} />`}
-    <div class="rounded-xl border border-line bg-panel divide-y divide-line">
-      ${list.status === 'loading' && html`<div class="px-4 py-3 flex items-center gap-2 text-muted text-[13px]"><${Spinner} size=${12} /> Loading profiles…</div>`}
-      ${list.status === 'error' && html`<div class="p-3"><${ErrorBlock} title="Could not load profiles" message=${list.error} onRetry=${load} /></div>`}
-      ${list.status === 'ready' && !list.items.length && html`<p class="px-4 py-3 text-[13px] text-muted">No profiles yet. Create one, or import one from a browser.</p>`}
+    <${Card}>
+      ${list.status === 'loading' && html`<div class="px-4 py-3 flex items-center gap-2 text-muted text-sm"><${Spinner} size=${12} /> Loading profiles…</div>`}
+      ${list.status === 'error' && html`<div class="p-3"><${ErrorBlock} title=${list.items.length ? 'Could not refresh profiles' : 'Could not load profiles'} message=${list.error} onRetry=${load} /></div>`}
+      ${list.status === 'ready' && !list.items.length && html`<p class="px-4 py-3 text-sm text-muted">No profiles yet. Create one, or import one from a browser.</p>`}
       ${list.items.map((p) => html`<div key=${p.name} class="px-4 py-3">
         <div class="flex items-center gap-3 flex-wrap">
           <div class="flex-1 min-w-0">
             <div class="flex items-center gap-2 flex-wrap">
-              <span class="font-mono text-[13px]">${p.name}</span>
-              ${p.running && html`<span class="text-[11px] text-ok border border-line rounded px-1.5">running${p.tabs ? ` · ${p.tabs} tab${p.tabs === 1 ? '' : 's'}` : ''}</span>`}
+              <span class="font-mono text-sm">${p.name}</span>
+              ${p.running && html`<span class="text-2xs text-ok border border-line rounded px-1.5">running${p.tabs ? ` · ${p.tabs} tab${p.tabs === 1 ? '' : 's'}` : ''}</span>`}
             </div>
             ${p.settings.source && html`<div class="text-xs text-muted truncate mt-0.5">${sourceLine(p.settings.source)}</div>`}
           </div>
-          <div class="flex items-center gap-1 text-[12px] shrink-0">
+          <div class="flex items-center gap-1 text-xs shrink-0">
             <button type="button" class="h-7 px-2 rounded-md hover:bg-hover text-accent" aria-expanded=${editing === p.name}
               onClick=${() => setEditing(editing === p.name ? null : p.name)}>${editing === p.name ? 'Close' : 'Edit'}</button>
             ${p.settings.source && html`<button type="button" class="h-7 px-2 rounded-md hover:bg-hover text-muted hover:text-fg" onClick=${() => refresh(p)}>Refresh from source</button>`}
@@ -89,10 +83,10 @@ export function BrowserProfiles() {
         </div>
         ${editing === p.name && html`<${ProfileEditor} key=${p.name} profile=${p} onSaved=${load} />`}
       </div>`)}
-    </div>
+    </${Card}>
     ${importing && html`<${ImportDialog} key=${importing.key} refresh=${importing.refresh} names=${names}
       onClose=${() => setImporting(null)} onDone=${load} />`}
-  </section>`;
+  </${Section}>`;
 }
 
 // NewProfile creates an empty profile by name and opens its editor.
@@ -111,8 +105,9 @@ function NewProfile({ names, onCancel, onCreated }) {
   };
   return html`<form noValidate class="mb-3 rounded-xl border border-line bg-panel p-4 flex flex-col gap-2"
     onSubmit=${(e) => { e.preventDefault(); create(); }}>
-    <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Profile name</span>
-      <input class=${cx(inputCls, 'font-mono')} value=${name} placeholder="work" autofocus onInput=${(e) => { setName(e.target.value); setErr(''); }} /></label>
+    <${Field} label="Profile name">
+      <${TextInput} class="font-mono" value=${name} placeholder="work" autofocus onInput=${(e) => { setName(e.target.value); setErr(''); }} />
+    </${Field}>
     <span class="text-xs text-faint">Lowercase letters, digits, - and _. Up to 32 characters.</span>
     ${err && html`<p class="text-xs text-bad" role="alert">${err}</p>`}
     <div class="flex justify-end gap-2">
@@ -147,22 +142,24 @@ function ProfileEditor({ profile, onSaved }) {
   };
   const listId = `nusa-zones-${profile.name}`;
   const langId = `nusa-langs-${profile.name}`;
-  return html`<form noValidate class="mt-3 pt-3 border-t border-line flex flex-col gap-5 text-[13px]" onSubmit=${(e) => { e.preventDefault(); save(); }}>
+  return html`<form noValidate class="mt-3 pt-3 border-t border-line flex flex-col gap-5 text-sm" onSubmit=${(e) => { e.preventDefault(); save(); }}>
     <fieldset class="flex flex-col gap-3">
       <legend class="font-medium">Identity</legend>
       <div class="grid gap-3 sm:grid-cols-2">
         <div class="flex flex-col gap-1.5"><span class="text-muted">User agent</span>
           <${Select} dense label="User agent" value=${f.userAgentPreset} onChange=${set('userAgentPreset')}
             options=${UA_PRESETS.map((p) => ({ value: p.id, text: p.label }))} />
-          ${f.userAgentPreset === 'custom' && html`<input class=${cx(inputCls, 'font-mono mt-1')} aria-label="Custom user agent" value=${f.userAgent}
+          ${f.userAgentPreset === 'custom' && html`<${TextInput} class="font-mono mt-1" aria-label="Custom user agent" value=${f.userAgent}
             placeholder="Mozilla/5.0 …" onInput=${(e) => set('userAgent')(e.target.value)} />`}
         </div>
-        <label class="flex flex-col gap-1.5"><span class="text-muted">Language</span>
-          <input class=${inputCls} list=${langId} value=${f.locale} placeholder="Browser default" onInput=${(e) => set('locale')(e.target.value)} />
-          <datalist id=${langId}>${LANGUAGES.map((l) => html`<option key=${l} value=${l}></option>`)}</datalist></label>
-        <label class="flex flex-col gap-1.5 sm:col-span-2"><span class="text-muted">Time zone</span>
-          <input class=${inputCls} list=${listId} value=${f.timezone} placeholder="This computer’s" onInput=${(e) => set('timezone')(e.target.value)} />
-          <datalist id=${listId}>${TIME_ZONES.map((z) => html`<option key=${z} value=${z}></option>`)}</datalist></label>
+        <${Field} label="Language">
+          <${TextInput} list=${langId} value=${f.locale} placeholder="Browser default" onInput=${(e) => set('locale')(e.target.value)} />
+                    <datalist id=${langId}>${LANGUAGES.map((l) => html`<option key=${l} value=${l}></option>`)}</datalist>
+        </${Field}>
+        <${Field} class="sm:col-span-2" label="Time zone">
+          <${TextInput} list=${listId} value=${f.timezone} placeholder="This computer’s" onInput=${(e) => set('timezone')(e.target.value)} />
+                    <datalist id=${listId}>${TIME_ZONES.map((z) => html`<option key=${z} value=${z}></option>`)}</datalist>
+        </${Field}>
       </div>
     </fieldset>
     <fieldset class="flex flex-col gap-2">
@@ -173,18 +170,20 @@ function ProfileEditor({ profile, onSaved }) {
     <details class="rounded-lg border border-line px-3 py-2">
       <summary class="cursor-pointer text-muted select-none">Advanced</summary>
       <div class="flex flex-col gap-3 pt-3">
-        <label class="flex flex-col gap-1.5"><span class="text-muted">Browser program</span>
-          <input class=${cx(inputCls, 'font-mono')} value=${f.exec} placeholder="Detected automatically" onInput=${(e) => set('exec')(e.target.value)} /></label>
+        <${Field} label="Browser program">
+          <${TextInput} class="font-mono" value=${f.exec} placeholder="Detected automatically" onInput=${(e) => set('exec')(e.target.value)} />
+        </${Field}>
         <div class="flex flex-col gap-1"><${Checkbox} checked=${f.window} onChange=${set('window')}>Show a browser window</${Checkbox}>
           <span class="text-xs text-faint pl-6">Needs a desktop session on this machine; headless otherwise.</span></div>
-        <label class="flex flex-col gap-1.5"><span class="text-muted">Proxy</span>
-          <input class=${cx(inputCls, 'font-mono')} value=${f.proxy} placeholder="http://host:port or socks5://host:port" onInput=${(e) => set('proxy')(e.target.value)} /></label>
-        <label class="flex flex-col gap-1.5"><span class="text-muted">Extensions</span>
-          <textarea rows="2" class=${areaCls} value=${f.extensions} placeholder="/home/you/extensions/adblock" onInput=${(e) => set('extensions')(e.target.value)}></textarea>
-          <span class="text-xs text-faint">Unpacked extension folders, one per line. Google Chrome 137+ ignores them — use Chromium or Chrome for Testing as the browser program.</span></label>
-        <label class="flex flex-col gap-1.5"><span class="text-muted">Extra Chrome flags</span>
-          <textarea rows="2" class=${areaCls} value=${f.args} placeholder="--autoplay-policy=no-user-gesture-required" onInput=${(e) => set('args')(e.target.value)}></textarea>
-          <span class="text-xs text-faint">One per line, e.g. --autoplay-policy=no-user-gesture-required.</span></label>
+        <${Field} label="Proxy">
+          <${TextInput} class="font-mono" value=${f.proxy} placeholder="http://host:port or socks5://host:port" onInput=${(e) => set('proxy')(e.target.value)} />
+        </${Field}>
+        <${Field} label="Extensions" hint="Unpacked extension folders, one per line. Google Chrome 137+ ignores them — use Chromium or Chrome for Testing as the browser program.">
+          <${TextArea} class="font-mono" rows="2" value=${f.extensions} placeholder="/home/you/extensions/adblock" onInput=${(e) => set('extensions')(e.target.value)}></${TextArea}>
+        </${Field}>
+        <${Field} label="Extra Chrome flags" hint="One per line, e.g. --autoplay-policy=no-user-gesture-required.">
+          <${TextArea} class="font-mono" rows="2" value=${f.args} placeholder="--autoplay-policy=no-user-gesture-required" onInput=${(e) => set('args')(e.target.value)}></${TextArea}>
+        </${Field}>
       </div>
     </details>
     ${err && html`<${ErrorBlock} title="Could not save" message=${err} />`}
@@ -211,10 +210,10 @@ function HeaderRules({ rows, onChange }) {
         options=${pick([['request', 'Request'], ['response', 'Response']])} />
       <${Select} dense label=${`Header ${i + 1} action`} value=${r.action} onChange=${(v) => set(i, 'action', v)}
         options=${pick([['set', 'Set'], ['add', 'Add'], ['remove', 'Remove']])} />
-      <input class=${cx(inputCls, 'font-mono w-36')} aria-label=${`Header ${i + 1} name`} placeholder="X-Header" value=${r.name} onInput=${(e) => set(i, 'name', e.target.value)} />
-      <input class=${cx(inputCls, 'font-mono flex-1 min-w-40')} aria-label=${`Header ${i + 1} value`} placeholder=${r.action === 'remove' ? 'Not used' : 'Value'}
+      <${TextInput} full=${false} class="font-mono w-36" aria-label=${`Header ${i + 1} name`} placeholder="X-Header" value=${r.name} onInput=${(e) => set(i, 'name', e.target.value)} />
+      <${TextInput} class="font-mono flex-1 min-w-40" aria-label=${`Header ${i + 1} value`} placeholder=${r.action === 'remove' ? 'Not used' : 'Value'}
         disabled=${r.action === 'remove'} value=${r.value} onInput=${(e) => set(i, 'value', e.target.value)} />
-      <input class=${cx(inputCls, 'font-mono flex-1 min-w-40')} aria-label=${`Header ${i + 1} URLs`} placeholder="All sites — or e.g. https://api.example.com/**"
+      <${TextInput} class="font-mono flex-1 min-w-40" aria-label=${`Header ${i + 1} URLs`} placeholder="All sites — or e.g. https://api.example.com/**"
         value=${r.pattern} onInput=${(e) => set(i, 'pattern', e.target.value)} />
       <${IconButton} icon="x" size=${13} label=${`Remove header ${i + 1}`} class="size-8 shrink-0" onClick=${() => onChange(rows.filter((_, j) => j !== i))} />
     </div>`)}
@@ -286,11 +285,11 @@ function ImportDialog({ refresh, names, onClose, onDone }) {
       onClick=${() => choose({ ...s, key: 'source' })}>
       <span class=${cx('size-3 rounded-full border shrink-0', chosen ? 'border-accent bg-accent' : 'border-line')}></span>
       <span class="flex-1 min-w-0">
-        <span class="block text-[13px] truncate">${s.label}</span>
+        <span class="block text-sm truncate">${s.label}</span>
         <span class="block text-xs text-muted truncate font-mono">${s.userDataDir}</span>
       </span>
-      ${s.running && html`<span class="text-[11px] text-warn border border-line rounded px-1.5 shrink-0">open now</span>`}
-      ${s.kind === 'chromium' && !s.exec && html`<span class="text-[11px] text-faint shrink-0">browser not installed here</span>`}
+      ${s.running && html`<span class="text-2xs text-warn border border-line rounded px-1.5 shrink-0">open now</span>`}
+      ${s.kind === 'chromium' && !s.exec && html`<span class="text-2xs text-faint shrink-0">browser not installed here</span>`}
     </button>`;
   };
   return html`<${Dialog} open=${true} onClose=${() => { if (!busy) onClose(); }} title=${title}
@@ -300,12 +299,12 @@ function ImportDialog({ refresh, names, onClose, onDone }) {
       : busy ? null
       : html`<${Button} kind="ghost" onClick=${onClose}>Cancel</${Button}>
         <${Button} kind="primary" disabled=${!ready} onClick=${run}>Import</${Button}>`}>
-    <div class="flex flex-col gap-4 text-[13px]">
+    <div class="flex flex-col gap-4 text-sm">
       ${phase === 'busy' && html`<div class="flex items-center gap-3 text-muted" role="status"><${Spinner} size=${14} />
         <span>${refresh ? 'Copying again… large profiles can take a minute' : 'Copying… large profiles can take a minute'}</span></div>`}
       ${phase === 'failed' && html`<${ErrorBlock} title="The import did not finish" message=${err} />`}
       ${phase === 'done' && result && html`<div class="flex flex-col gap-2">
-        <p class="text-[15px] font-medium">${refresh ? 'Refreshed' : 'Imported'} ${result.profile.name}</p>
+        <p class="text-lg font-medium">${refresh ? 'Refreshed' : 'Imported'} ${result.profile.name}</p>
         <p class="text-muted">${result.kind === 'firefox'
           ? `${result.cookies || 0} cookies${result.skipped ? `, ${result.skipped} skipped` : ''}`
           : `${bytesText(result.copiedBytes)} copied`}</p>
@@ -324,19 +323,20 @@ function ImportDialog({ refresh, names, onClose, onDone }) {
           <div class="grid gap-2 sm:grid-cols-[10rem_1fr]">
             <${Select} dense label="Folder kind" value=${folder.kind} onChange=${(v) => setFolder((x) => ({ ...x, kind: v }))}
               options=${[{ value: 'chromium', text: 'Chromium-based' }, { value: 'firefox', text: 'Firefox' }]} />
-            <input class=${cx(inputCls, 'font-mono')} aria-label="Folder path" placeholder="/home/you/.config/BraveSoftware/Brave-Browser"
+            <${TextInput} class="font-mono" aria-label="Folder path" placeholder="/home/you/.config/BraveSoftware/Brave-Browser"
               value=${folder.path} onFocus=${() => pick?.key !== 'folder' && choose({ key: 'folder' })}
               onInput=${(e) => { setFolder((x) => ({ ...x, path: e.target.value })); if (pick?.key !== 'folder') choose({ key: 'folder' }); }} />
-            ${folder.kind === 'chromium' && html`<input class=${cx(inputCls, 'font-mono sm:col-span-2')} aria-label="Profile folder" placeholder="Default"
+            ${folder.kind === 'chromium' && html`<${TextInput} class="font-mono sm:col-span-2" aria-label="Profile folder" placeholder="Default"
               value=${folder.profile} onInput=${(e) => setFolder((x) => ({ ...x, profile: e.target.value }))} />`}
           </div>
           <span class="text-xs text-faint">Also works for the data folders of Electron apps.</span>
         </div>
         ${pick && html`<div class="flex flex-col gap-3 border-t border-line pt-3">
           ${pick.key === 'folder' ? explain(folder.kind, false) : explain(pick.kind, pick.running, browserLabel(pick.browser))}
-          <label class="flex flex-col gap-1.5"><span class="text-muted">Profile name</span>
-            <input class=${cx(inputCls, 'font-mono')} aria-label="Profile name" value=${name} onInput=${(e) => { setName(e.target.value); setReplace(false); }} />
-            ${name && !validProfileName(name.trim()) && html`<span class="text-xs text-bad">Use 1 to 32 lowercase letters, digits, - or _.</span>`}</label>
+          <${Field} label="Profile name">
+            <${TextInput} class="font-mono" aria-label="Profile name" value=${name} onInput=${(e) => { setName(e.target.value); setReplace(false); }} />
+                        ${name && !validProfileName(name.trim()) && html`<span class="text-xs text-bad">Use 1 to 32 lowercase letters, digits, - or _.</span>`}
+          </${Field}>
           ${exists && html`<${Checkbox} checked=${replace} onChange=${setReplace}>Replace the existing profile ${name.trim()}; its cookies and site data are cleared first</${Checkbox}>`}
         </div>`}
       `}

@@ -65,10 +65,10 @@ export function groupWorkers(sorted) {
 
 function GroupHead({ group, open, onToggle }) {
   return html`<button type="button" onClick=${onToggle} aria-expanded=${open}
-    class="w-full flex items-center gap-1.5 h-8 pl-1.5 pr-1 rounded-lg hover:bg-hover text-[13px] text-left">
+    class="w-full flex items-center gap-1.5 h-8 pl-1.5 pr-1 rounded-lg hover:bg-hover text-sm text-left">
     <${Icon} name=${open ? 'chevronDown' : 'chevronRight'} size=${13} class="text-faint" />
     <span class="flex-1 truncate">${group.label}</span>
-    <span class="text-[11px] text-faint tabular-nums">${group.items.length}</span>
+    <span class="text-2xs text-faint tabular-nums">${group.items.length}</span>
   </button>`;
 }
 
@@ -93,8 +93,8 @@ function WorkerDetail({ room: wr, row, onBack }) {
     <div class="flex items-center gap-1 h-12 px-2 border-b border-line shrink-0 window-drag">
       <${IconButton} icon="chevronLeft" label="Back to workers" onClick=${onBack} />
       <div class="flex-1 min-w-0">
-        <div class="truncate text-[13px] leading-5">${title}</div>
-        ${status && html`<div class=${cx('truncate text-[11px]', failed ? 'text-bad' : 'text-faint')}>${status}</div>`}
+        <div class="truncate text-sm leading-5">${title}</div>
+        ${status && html`<div class=${cx('truncate text-2xs', failed ? 'text-bad' : 'text-faint')}>${status}</div>`}
       </div>
       <${IconButton} icon="expand" label="Open as thread" onClick=${() => navigate('#/c/' + encodeURIComponent(wr.id))} />
     </div>
@@ -106,7 +106,7 @@ function WorkerDetail({ room: wr, row, onBack }) {
       </div>
       ${follow.away && html`<div class="relative h-0 shrink-0">
         <button type="button" onClick=${follow.jump}
-          class="absolute bottom-3 left-1/2 -translate-x-1/2 h-8 pl-2.5 pr-3 inline-flex items-center gap-1.5 rounded-full border border-line bg-raised text-[13px] text-fg shadow-pop hover:bg-hover">
+          class="absolute bottom-3 left-1/2 -translate-x-1/2 h-8 pl-2.5 pr-3 inline-flex items-center gap-1.5 rounded-full border border-line bg-raised text-sm text-fg shadow-pop hover:bg-hover">
           <${Icon} name="chevronDown" size=${15} /> ${isBusy(wr) ? 'Follow latest' : 'Jump to latest'}
         </button>
       </div>`}
@@ -133,13 +133,13 @@ export function WorkersPane({ room: r }) {
   return html`
     <div class="flex items-center gap-1 px-2 py-1.5 border-b border-line shrink-0" role="radiogroup" aria-label="Sort workers">
       ${SORTS.map(([v, label]) => html`<button key=${v} type="button" role="radio" aria-checked=${sort === v}
-        class=${cx('px-2 h-6.5 py-1 rounded-md text-[12px]', sort === v ? 'bg-hover text-fg font-medium' : 'text-muted hover:text-fg')}
+        class=${cx('px-2 h-6.5 py-1 rounded-md text-xs', sort === v ? 'bg-hover text-fg font-medium' : 'text-muted hover:text-fg')}
         onClick=${() => setSort(v)}>${label}</button>`)}
     </div>
     <div class="flex-1 min-h-0 overflow-y-auto py-1">
       ${!w.items.length && w.status === 'error' && html`<div class="px-3 py-2"><${ErrorBlock} title="Could not load workers" message=${w.error} onRetry=${() => loadWorkers(r)} /></div>`}
-      ${!w.items.length && w.status === 'ready' && html`<p class="px-3 py-3 text-[13px] text-muted">No workers yet.</p>`}
-      ${!w.items.length && (w.status === 'idle' || w.status === 'loading') && html`<div class="flex items-center gap-2 px-3 py-3 text-[13px] text-muted"><${Spinner} size=${12} /> Loading workers…</div>`}
+      ${!w.items.length && w.status === 'ready' && html`<p class="px-3 py-3 text-sm text-muted">No workers yet.</p>`}
+      ${!w.items.length && (w.status === 'idle' || w.status === 'loading') && html`<div class="flex items-center gap-2 px-3 py-3 text-sm text-muted"><${Spinner} size=${12} /> Loading workers…</div>`}
       ${groups.map((g) => html`<div key=${g.key || 'ungrouped'}>
         <${GroupHead} group=${g} open=${!shut[g.key]} onToggle=${() => setShut((s) => ({ ...s, [g.key]: !s[g.key] }))} />
         ${!shut[g.key] && g.items.map((x) => html`<${ThreadRow} key=${x.id} thread=${x} onOpen=${setOpen} actions=${false} />`)}

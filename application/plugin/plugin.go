@@ -36,6 +36,9 @@ type Deps struct {
 	Files        drepo.PluginFiles
 	Fetcher      dservice.PluginFetcher
 	Secrets      drepo.SecretStore
+	// Accounts stores the named accounts of account-scoped plugins; nil
+	// leaves account endpoints unavailable.
+	Accounts drepo.PluginAccounts
 	// Recommended is the marketplace embedded in the binary; nil means this
 	// build ships none. LookPath and GOOS decide which entry requirements this
 	// machine meets; tests inject both.
@@ -57,6 +60,7 @@ type App struct {
 	files        drepo.PluginFiles
 	fetcher      dservice.PluginFetcher
 	secrets      drepo.SecretStore
+	accounts     drepo.PluginAccounts
 	recommended  fs.FS
 	lookPath     func(string) (string, error)
 	goos         string
@@ -68,6 +72,10 @@ type App struct {
 	jobsMu       sync.Mutex
 	jobs         map[string]*programJob
 	programWarn  map[string]bool
+	// accountsMu serializes account mutations — merge, check, vault stage,
+	// and row commit — so concurrent writes cannot lose each other's keys.
+	// Read paths never take it; the runtime reload runs after it releases.
+	accountsMu sync.Mutex
 }
 
 func New(d Deps) *App {
@@ -88,7 +96,7 @@ func New(d Deps) *App {
 		goos = runtime.GOOS
 	}
 	return &App{plugins: d.Plugins, marketplaces: d.Marketplaces, files: d.Files, fetcher: d.Fetcher, secrets: d.Secrets,
-		recommended: d.Recommended, lookPath: lookPath, goos: goos, now: now, log: log.With("component", "plugins"),
+		accounts: d.Accounts, recommended: d.Recommended, lookPath: lookPath, goos: goos, now: now, log: log.With("component", "plugins"),
 		programs: d.Programs, checker: d.Checker, programWarn: map[string]bool{}}
 }
 
@@ -225,9 +233,16 @@ type View struct {
 	// is on — before the values are ever stored.
 	RequiredWhen []valueobject.PluginRequiredWhen `json:"requiredWhen,omitempty"`
 	// Review is the manifest's one-line note on what enabling costs.
-	Review      string `json:"review,omitempty"`
-	InstalledAt string `json:"installedAt"`
-	UpdatedAt   string `json:"updatedAt"`
+	Review string `json:"review,omitempty"`
+	// AccountScoped marks a plugin that holds named accounts instead of one
+	// settings set; its config then shows field definitions only and its
+	// accounts live under /plugins/:id/accounts.
+	AccountScoped bool `json:"accountScoped,omitempty"`
+	// HasReadyAccount reports — for account-scoped plugins only — whether at
+	// least one account's vault key still opens.
+	HasReadyAccount bool   `json:"hasReadyAccount,omitempty"`
+	InstalledAt     string `json:"installedAt"`
+	UpdatedAt       string `json:"updatedAt"`
 }
 
 type EnableResult struct {
@@ -268,36 +283,68 @@ func (a *App) view(p *aggregate.Plugin) View {
 		v.Components.Unsupported = append(v.Components.Unsupported, "nusashell")
 		sort.Strings(v.Components.Unsupported)
 	}
+	scoped := accountScoped(p)
 	if app := p.App(); app != nil {
 		v.Program = a.programView(p, app)
 		v.Presets = app.Presets
 		v.RequiredWhen = app.RequiredWhen
 		v.Review = app.Review
+		if app.AccountScoped {
+			v.AccountScoped = true
+			if a.accounts != nil {
+				// The cheap ref-exists query gates the vault walk: with no
+				// referenced key at all the answer is certainly false, and
+				// only then does each ref get resolved.
+				if hasRef, err := a.accounts.HasReadyAccount(context.Background(), p.ID()); err != nil {
+					a.log.Warn("plugin ready-account check failed", "plugin", p.ID().String(), "error", err)
+				} else if hasRef {
+					if ready, err := a.hasReadyAccount(context.Background(), p); err != nil {
+						a.log.Warn("plugin ready-account check failed", "plugin", p.ID().String(), "error", err)
+					} else {
+						v.HasReadyAccount = ready
+					}
+				}
+			}
+		}
 	}
 	for _, entry := range c.UserConfig {
 		v.Components.UserConfig = append(v.Components.UserConfig, entry.Key)
 	}
-	names := make([]string, 0, len(c.MCPServers))
-	for name := range c.MCPServers {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	addresses := map[string]string{}
-	if list, err := a.mcpServerAddresses(p); err != nil {
-		a.log.Warn("plugin MCP addresses unavailable", "plugin", p.ID().String(), "error", err)
-	} else {
-		for _, item := range list {
-			addresses[item.Name] = item.Address
+	// An account-scoped plugin projects one server per account, so the
+	// singleton component list stays empty — per-account RuntimeNames come
+	// from the accounts API.
+	if !scoped {
+		names := make([]string, 0, len(c.MCPServers))
+		for name := range c.MCPServers {
+			names = append(names, name)
 		}
-	}
-	for _, name := range names {
-		server := c.MCPServers[name]
-		v.Components.MCPServers = append(v.Components.MCPServers, MCPServerView{Name: name, RuntimeName: sanitizeMCPName(p.ID().Name() + "_" + name), Type: server.NormalizedType(), Command: server.Command, Args: append([]string(nil), server.Args...), URL: server.URL, Address: addresses[name]})
+		sort.Strings(names)
+		addresses := map[string]string{}
+		if list, err := a.mcpServerAddresses(p); err != nil {
+			a.log.Warn("plugin MCP addresses unavailable", "plugin", p.ID().String(), "error", err)
+		} else {
+			for _, item := range list {
+				addresses[item.Name] = item.Address
+			}
+		}
+		for _, name := range names {
+			server := c.MCPServers[name]
+			v.Components.MCPServers = append(v.Components.MCPServers, MCPServerView{Name: name, RuntimeName: sanitizeMCPName(p.ID().Name() + "_" + name), Type: server.NormalizedType(), Command: server.Command, Args: append([]string(nil), server.Args...), URL: server.URL, Address: addresses[name]})
+		}
 	}
 	stored := valueobject.PluginConfigValues{}
 	rows := []ConfigView{}
 	for _, entry := range c.UserConfig {
 		row := ConfigView{Key: entry.Key, Title: entry.Title, Description: entry.Description, Type: entry.NormalizedType(), Sensitive: entry.Sensitive, Required: entry.Required}
+		if scoped {
+			// Values live on accounts; the plugin-level config is the field
+			// definitions a new-account form renders.
+			if !entry.Sensitive {
+				row.Default = entry.Default
+			}
+			rows = append(rows, row)
+			continue
+		}
 		if entry.Sensitive {
 			if a.secrets != nil {
 				if value, err := a.secrets.Get(context.Background(), drepo.PluginSecretKey(p.ID(), entry.Key)); err == nil {
@@ -317,12 +364,14 @@ func (a *App) view(p *aggregate.Plugin) View {
 		}
 		rows = append(rows, row)
 	}
-	missing := map[string]bool{}
-	for _, key := range p.MissingConfig(stored) {
-		missing[key] = true
-	}
-	for i := range rows {
-		rows[i].Missing = missing[rows[i].Key]
+	if !scoped {
+		missing := map[string]bool{}
+		for _, key := range p.MissingConfig(stored) {
+			missing[key] = true
+		}
+		for i := range rows {
+			rows[i].Missing = missing[rows[i].Key]
+		}
 	}
 	v.Config = append(v.Config, rows...)
 	return v
@@ -334,6 +383,10 @@ func (a *App) view(p *aggregate.Plugin) View {
 // expand into an address the owner sees.
 func (a *App) maskedConfig(p *aggregate.Plugin) valueobject.PluginConfigValues {
 	values := valueobject.PluginConfigValues{}
+	if accountScoped(p) {
+		// Account values live on the accounts, never on the plugin row.
+		return values
+	}
 	for _, entry := range p.Manifest().Components.UserConfig {
 		if entry.Sensitive {
 			if a.secrets == nil {
@@ -874,7 +927,7 @@ func (a *App) Install(ctx context.Context, src valueobject.PluginSource, marketp
 	} else if apperror.As(err).StatusCode() != 404 {
 		return View{}, err
 	}
-	return a.storeInstall(ctx, ready, old)
+	return a.storeInstall(ctx, ready, old, true)
 }
 
 func sourceSummary(src valueobject.PluginSource) string {
@@ -969,8 +1022,10 @@ func (a *App) fetchInstall(ctx context.Context, src valueobject.PluginSource, ma
 
 // storeInstall is the cache-and-record half of an install. old is nil for a
 // new id; a reinstall carries the old row only so its enabled state and first
-// install timestamp survive.
-func (a *App) storeInstall(ctx context.Context, ready installReady, old *aggregate.Plugin) (View, error) {
+// install timestamp survive. startProgram kicks the pinned program's
+// background download — a boot-time cache refresh passes false so a missing
+// program is never fetched as a side effect (ADR-0022).
+func (a *App) storeInstall(ctx context.Context, ready installReady, old *aggregate.Plugin, startProgram bool) (View, error) {
 	installDir, err := a.files.Store(ctx, ready.dir, ready.id, ready.version)
 	if err != nil {
 		return View{}, apperror.New(400, "could not store plugin", err)
@@ -996,8 +1051,65 @@ func (a *App) storeInstall(ctx context.Context, ready installReady, old *aggrega
 	// The pinned program downloads in the background; the view reports
 	// "installing" until it lands. A failure leaves the plugin installed
 	// and its program missing until the install is retried.
-	a.startProgramJob(ctx, p)
+	if startProgram {
+		a.startProgramJob(ctx, p)
+	}
 	return a.view(p), nil
+}
+
+// migratedEmailPlugin is the released 1.0.0 Email package this build's
+// account-scoped 1.1.0 replaces: same builtin origin, one cached manifest
+// behind. RefreshMigratedEmail swaps the cache entry at startup so a 0.2.1
+// install keeps its settings — migration 0075 already moved them into the
+// "main" account and cleared the singleton slot.
+const (
+	migratedEmailPlugin  = "email@nusashell-recommended"
+	migratedEmailVersion = "1.0.0"
+)
+
+// RefreshMigratedEmail upgrades the cached Email 1.0.0 package to the
+// embedded account-scoped release. It is a no-op for every other state —
+// missing plugin, non-builtin source, another version, or a catalog entry
+// that no longer names the same builtin package — and a failure is the
+// caller's to log, never fatal to the rest of startup.
+func (a *App) RefreshMigratedEmail(ctx context.Context) error {
+	id, err := valueobject.ParsePluginID(migratedEmailPlugin)
+	if err != nil {
+		return err
+	}
+	p, err := a.plugins.Get(ctx, id)
+	if err != nil {
+		if apperror.As(err).StatusCode() == 404 {
+			return nil
+		}
+		return err
+	}
+	if p.Source().Kind != enum.PluginSourceBuiltin || p.Version() != migratedEmailVersion {
+		return nil
+	}
+	entry, found, err := a.recommendedEntry(ctx, id.Name())
+	if err != nil {
+		return err
+	}
+	if !found || entry.Source.Kind != enum.PluginSourceBuiltin || !entry.Source.SameOrigin(p.Source()) {
+		return nil
+	}
+	ready, err := a.fetchInstall(ctx, entry.Source, valueobject.RecommendedMarketplace)
+	if err != nil {
+		return err
+	}
+	defer ready.cleanup()
+	if ready.id != id {
+		return fmt.Errorf("the embedded email package now names %s", ready.id.String())
+	}
+	if ready.manifest.App == nil || !ready.manifest.App.AccountScoped {
+		return errors.New("the embedded email package lost its accountScoped block")
+	}
+	if ready.version == p.Version() {
+		return errors.New("the embedded email package is still " + p.Version())
+	}
+	_, err = a.storeInstall(ctx, ready, p, false)
+	return err
 }
 
 func fallbackName(src valueobject.PluginSource, dir string) string {
@@ -1019,8 +1131,14 @@ func fallbackName(src valueobject.PluginSource, dir string) string {
 func (a *App) configValues(ctx context.Context, p *aggregate.Plugin) (valueobject.PluginConfigValues, map[string]bool, error) {
 	values := valueobject.PluginConfigValues{}
 	secret := map[string]bool{}
+	scoped := accountScoped(p)
 	for _, entry := range p.Manifest().Components.UserConfig {
 		secret[entry.Key] = entry.Sensitive
+		if scoped {
+			// The singleton path must never see an account's values —
+			// per-account projection builds its own.
+			continue
+		}
 		stored := ""
 		has := false
 		if entry.Sensitive {
@@ -1072,6 +1190,9 @@ func (a *App) Configure(ctx context.Context, id valueobject.PluginID, set map[st
 	p, err := a.plugins.Get(ctx, id)
 	if err != nil {
 		return View{}, err
+	}
+	if accountScoped(p) {
+		return View{}, apperror.New(400, "plugin "+id.String()+" takes named accounts — edit them through the accounts API", nil)
 	}
 	declared := map[string]valueobject.PluginUserConfig{}
 	for _, entry := range p.Manifest().Components.UserConfig {
@@ -1217,6 +1338,14 @@ func (a *App) MCPServers(ctx context.Context) ([]aggregate.MCPServer, error) {
 		if !p.Enabled() || p.Problem() != "" {
 			continue
 		}
+		if accountScoped(p) {
+			servers, err := a.accountServers(ctx, p)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, servers...)
+			continue
+		}
 		vars, err := a.pluginVars(ctx, p)
 		if err != nil {
 			return nil, err
@@ -1327,6 +1456,29 @@ func (a *App) Enable(ctx context.Context, id valueobject.PluginID) (EnableResult
 	if p.Problem() != "" {
 		return EnableResult{}, apperror.New(409, p.Problem()+" — reinstall or update it first", nil)
 	}
+	if accountScoped(p) {
+		// Enabling needs at least one account whose vault key opens; the
+		// program check and review view then run as for any builtin.
+		ready, err := a.hasReadyAccount(ctx, p)
+		if err != nil {
+			return EnableResult{}, err
+		}
+		if !ready {
+			return EnableResult{}, apperror.New(409, "plugin "+id.String()+" has no ready account — add one first", nil)
+		}
+		if app := p.App(); app != nil && app.Program != nil {
+			if _, ok := a.programReady(p, app); !ok {
+				return EnableResult{}, programMissingError(app)
+			}
+		}
+		p.Enable()
+		p.Touch(a.now())
+		if err := a.plugins.Save(ctx, p); err != nil {
+			return EnableResult{}, err
+		}
+		a.serversChanged(ctx)
+		return EnableResult{View: a.view(p)}, nil
+	}
 	values, _, err := a.configValues(ctx, p)
 	if err != nil {
 		return EnableResult{}, err
@@ -1385,10 +1537,33 @@ func (a *App) Uninstall(ctx context.Context, id valueobject.PluginID, keepData b
 		return err
 	}
 	wasEnabled := p.Enabled()
+	// Account rows cascade with the plugin row; collecting their vault keys
+	// first — under the account mutation lock, across the delete — keeps a
+	// racing account save from stranding a staged key the sweep never saw.
+	var accountSecrets []string
+	locked := false
+	if accountScoped(p) && a.accounts != nil {
+		a.accountsMu.Lock()
+		locked = true
+		accounts, err := a.accounts.ListReadyAccounts(ctx, id)
+		if err != nil {
+			a.accountsMu.Unlock()
+			return err
+		}
+		for _, account := range accounts {
+			if account.PasswordRef != "" {
+				accountSecrets = append(accountSecrets, account.PasswordRef)
+			}
+		}
+	}
 	// The row delete is the commit point: the runtime reload below stops the
 	// server, and files that cannot be removed are logged and swept at the
 	// next start rather than holding the uninstall hostage.
-	if err := a.plugins.Delete(ctx, id); err != nil {
+	err = a.plugins.Delete(ctx, id)
+	if locked {
+		a.accountsMu.Unlock()
+	}
+	if err != nil {
 		return err
 	}
 	if wasEnabled {
@@ -1407,10 +1582,23 @@ func (a *App) Uninstall(ctx context.Context, id valueobject.PluginID, keepData b
 			if !entry.Sensitive {
 				continue
 			}
-			if err := a.secrets.Delete(ctx, drepo.PluginSecretKey(id, entry.Key)); err != nil && apperror.As(err).StatusCode() != 404 {
-				return err
+			// The row delete already committed — a vault hiccup is logged,
+			// never reported as a failed uninstall, and never skips the
+			// account keys below.
+			if err := a.secrets.Delete(context.WithoutCancel(ctx), drepo.PluginSecretKey(id, entry.Key)); err != nil && apperror.As(err).StatusCode() != 404 {
+				a.log.Warn("plugin config secret kept after uninstall", "plugin", id.String(), "key", entry.Key, "error", err)
 			}
 		}
+		for _, ref := range accountSecrets {
+			if err := a.secrets.Delete(context.WithoutCancel(ctx), ref); err != nil && apperror.As(err).StatusCode() != 404 {
+				a.log.Warn("account secret kept after uninstall", "plugin", id.String(), "error", err)
+			}
+		}
+	} else if len(accountSecrets) > 0 {
+		a.log.Warn("account secrets kept after uninstall", "plugin", id.String(), "count", len(accountSecrets))
+	}
+	if accountScoped(p) && a.accounts == nil {
+		a.log.Warn("plugin account vault keys could not be listed for cleanup", "plugin", id.String())
 	}
 	return nil
 }
@@ -1450,7 +1638,7 @@ func (a *App) Update(ctx context.Context, id valueobject.PluginID) (View, bool, 
 	if p.Source().Kind == enum.PluginSourceGit && ready.revisionID && ready.version == p.Version() {
 		return a.view(p), true, nil
 	}
-	view, err := a.storeInstall(ctx, ready, p)
+	view, err := a.storeInstall(ctx, ready, p, true)
 	if err == nil && view.Enabled {
 		a.serversChanged(ctx)
 	}

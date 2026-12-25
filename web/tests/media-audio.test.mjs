@@ -1,4 +1,4 @@
-import './env.mjs';
+import { sleep } from './env.mjs';
 // A reply from a model that declares audio output carries its spoken answer
 // as a media part: the transcript draws the shared player under the text,
 // fed by the same files-API URL every stored attachment uses. Replies with
@@ -40,7 +40,7 @@ const { state } = await import('../lib/store.js');
 const chat = await import('../lib/chat.js');
 const { Transcript } = await import('../components/transcript.js');
 
-const tick = () => new Promise((res) => setTimeout(res, 10));
+const tick = () => sleep(10);
 const mount = (node) => {
   const host = doc.createElement('div');
   doc.body.appendChild(host);

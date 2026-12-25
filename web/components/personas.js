@@ -9,7 +9,7 @@ import { api, errorText } from '../lib/api.js';
 import { loadPersonas, loadAgentModels, setPersona, selection, navigate, agentOptionMap, agentOptionList } from '../lib/chat.js';
 import { groupCatalogModels, modelRowId, shortModelName } from '../lib/models.js';
 import { Icon } from './icons.js';
-import { cx, Button, Select, ErrorBlock, Spinner, Toggle } from './ui.js';
+import { cx, Button, ErrorBlock, Field, PageHeader, Select, Spinner, TextInput, Toggle, TextArea } from './ui.js';
 import { EnhanceButton } from './enhance.js';
 import { ModelPicker } from './pickers.js';
 import { DefaultOptions } from './agent-options.js';
@@ -84,10 +84,10 @@ export function PersonaList({ room, onPicked }) {
             class=${cx('w-full text-left flex items-start gap-3 px-2 py-2 rounded-lg hover:bg-hover', on && 'bg-hover')}>
             <${PersonaGlyph} p=${p} active=${on} />
             <span class="flex-1 min-w-0">
-              <span class="flex items-center gap-1.5"><span class="text-[13px] font-medium truncate">${p.name}</span>
+              <span class="flex items-center gap-1.5"><span class="text-sm font-medium truncate">${p.name}</span>
                 ${on && html`<${Icon} name="check" size=${14} class="text-accent shrink-0" stroke=${2.25} />`}</span>
               ${p.description && html`<span class="block text-xs text-muted line-clamp-2">${p.description}</span>`}
-              ${brings && html`<span class=${cx('mt-0.5 flex items-center gap-1 text-[11px] truncate', brings.missing ? 'text-warn' : 'text-faint')}>
+              ${brings && html`<span class=${cx('mt-0.5 flex items-center gap-1 text-2xs truncate', brings.missing ? 'text-warn' : 'text-faint')}>
                 <${Icon} name="spark" size=${11} /><span class="truncate">${brings.missing ? brings.text + ' (not found)' : brings.text}</span></span>`}
             </span>
           </button>
@@ -95,7 +95,7 @@ export function PersonaList({ room, onPicked }) {
       })}
     </ul>
     <div class="sticky bottom-0 border-t border-line bg-raised px-1 py-1">
-      <a href="#/settings/personas/new" onClick=${onPicked} class="flex items-center gap-2 h-9 px-2 rounded-lg text-[13px] text-muted hover:text-fg hover:bg-hover">
+      <a href="#/settings/personas/new" onClick=${onPicked} class="flex items-center gap-2 h-9 px-2 rounded-lg text-sm text-muted hover:text-fg hover:bg-hover">
         <${Icon} name="plus" size=${15} /> New persona
       </a>
     </div>
@@ -124,7 +124,7 @@ export function PersonaChips({ room }) {
       const on = p.id === cur;
       return html`<button key=${p.id} type="button" role="radio" aria-checked=${on} title=${p.description || p.name}
         onClick=${() => setPersona(room, p.id)}
-        class=${cx('snap-start shrink-0 h-8 inline-flex items-center gap-1.5 pl-2 pr-3 rounded-full border text-[13px] transition-colors',
+        class=${cx('snap-start shrink-0 h-8 inline-flex items-center gap-1.5 pl-2 pr-3 rounded-full border text-sm transition-colors',
           on ? 'border-[color-mix(in_srgb,var(--accent)_55%,var(--line))] bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] text-fg'
             : 'border-line text-muted hover:text-fg hover:bg-hover')}>
         <${Icon} name=${p.icon || 'spark'} size=${15} class=${on ? 'text-accent' : ''} />
@@ -156,13 +156,8 @@ export function Personas({ arg }) {
     return html`<${PersonaEditor} key=${arg + ':' + (editing?.updatedAt || '')} persona=${editing} />`;
   }
   return html`<div>
-    <div class="flex items-end justify-between gap-4 mb-4">
-      <div>
-        <h2 class="text-[17px] font-semibold">Personas</h2>
-        <p class="text-muted text-[13px] mt-0.5">How a thread's assistant works. Pick one in the composer; it adds its instructions to every turn and can bring its own model.</p>
-      </div>
-      <${Button} kind="primary" class="shrink-0" onClick=${() => navigate('#/settings/personas/new')}><${Icon} name="plus" size=${14} /> New</${Button}>
-    </div>
+    <${PageHeader} title="Personas" desc="How a thread's assistant works. Pick one in the composer; it adds its instructions to every turn and can bring its own model."
+      action=${html`<${Button} kind="primary" class="shrink-0" onClick=${() => navigate('#/settings/personas/new')}><${Icon} name="plus" size=${14} /> New</${Button}>`} />
     ${ps.status === 'loading' && !ps.items.length && html`<div class="grid sm:grid-cols-2 gap-2">${[1, 2, 3, 4].map((i) => html`<div key=${i} class="skeleton h-[92px] rounded-xl"></div>`)}</div>`}
     ${ps.status === 'error' && html`<${ErrorBlock} title="Could not load personas" message=${ps.error} onRetry=${loadPersonas} />`}
     <div class="grid sm:grid-cols-2 gap-2">
@@ -174,10 +169,10 @@ export function Personas({ arg }) {
           <span class="flex-1 min-w-0">
             <span class="flex items-center gap-1.5 min-w-0">
               <span class="font-medium truncate">${p.name}</span>
-              ${p.builtin && html`<span class="shrink-0 text-[10.5px] text-faint border border-line rounded px-1">${p.modified ? 'Edited' : 'Built-in'}</span>`}
+              ${p.builtin && html`<span class="shrink-0 text-2xs text-faint border border-line rounded px-1">${p.modified ? 'Edited' : 'Built-in'}</span>`}
             </span>
             <span class="block text-xs text-muted line-clamp-2 mt-0.5">${p.description || (p.instructions ? p.instructions.slice(0, 140) : 'No instructions — the assistant as it is.')}</span>
-            ${brings && html`<span class=${cx('mt-1.5 flex items-center gap-1 text-[11px] min-w-0', brings.missing ? 'text-warn' : 'text-faint')}>
+            ${brings && html`<span class=${cx('mt-1.5 flex items-center gap-1 text-2xs min-w-0', brings.missing ? 'text-warn' : 'text-faint')}>
               <${Icon} name="spark" size=${11} /><span class="truncate">${brings.missing ? brings.text + ' (not found)' : brings.text}</span></span>`}
           </span>
           <${Icon} name="chevronRight" size=${15} class="text-faint mt-1 shrink-0" />
@@ -188,20 +183,11 @@ export function Personas({ arg }) {
 }
 
 function BackLink() {
-  return html`<a href="#/settings/personas" class="inline-flex items-center gap-1 mb-4 text-[13px] text-muted hover:text-fg">
+  return html`<a href="#/settings/personas" class="inline-flex items-center gap-1 mb-4 text-sm text-muted hover:text-fg">
     <${Icon} name="chevronLeft" size=${14} /> Personas
   </a>`;
 }
 
-const inputCls = 'h-9 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
-
-function Field({ label, hint, children, id }) {
-  return html`<div class="flex flex-col gap-1.5">
-    <label for=${id} class="text-[13px] font-medium">${label}</label>
-    ${children}
-    ${hint && html`<p class="text-xs text-faint">${hint}</p>`}
-  </div>`;
-}
 
 // PersonaEditor edits one persona on its own page: who it is, what it tells
 // the assistant, and the model it brings. Nothing is stored until Save.
@@ -309,28 +295,24 @@ function PersonaEditor({ persona }) {
 
   return html`<form noValidate onSubmit=${save} class="pb-24 sm:pb-0">
     <${BackLink} />
-    <div class="flex items-center gap-3 mb-6">
-      <${PersonaGlyph} p=${{ id: persona?.id || 'new', icon: f.icon }} size="lg" active />
-      <div class="min-w-0">
-        <h2 class="text-[17px] font-semibold truncate">${f.name.trim() || (isNew ? 'New persona' : persona.name)}</h2>
-        <p class="text-xs text-muted">${isNew ? 'Your own persona' : persona.builtin ? (persona.modified ? 'Built-in · edited' : 'Built-in') : 'Your own persona'}</p>
-      </div>
-    </div>
+    <${PageHeader} title=${f.name.trim() || (isNew ? 'New persona' : persona.name)}
+      desc=${isNew ? 'Your own persona' : persona.builtin ? (persona.modified ? 'Built-in · edited' : 'Built-in') : 'Your own persona'}
+      lead=${html`<${PersonaGlyph} p=${{ id: persona?.id || 'new', icon: f.icon }} size="lg" active />`} />
 
     <div class="flex flex-col gap-5">
       <div class="grid sm:grid-cols-[1fr_1.4fr] gap-5">
         <${Field} label="Name" id="persona-name">
-          <input id="persona-name" class=${inputCls} value=${f.name} maxLength=${40} placeholder="e.g. Reviewer"
+          <${TextInput} id="persona-name" value=${f.name} maxLength=${40} placeholder="e.g. Reviewer"
             onInput=${(e) => set({ name: e.target.value })} />
         </${Field}>
         <${Field} label="Description" id="persona-desc" hint="One line the persona list shows.">
-          <input id="persona-desc" class=${inputCls} value=${f.description} maxLength=${160} placeholder="What it is for"
+          <${TextInput} id="persona-desc" value=${f.description} maxLength=${160} placeholder="What it is for"
             onInput=${(e) => set({ description: e.target.value })} />
         </${Field}>
       </div>
 
       <div class="flex flex-col gap-1.5">
-        <span class="text-[13px] font-medium" id="persona-icon">Icon</span>
+        <span class="text-sm font-medium" id="persona-icon">Icon</span>
         <div role="radiogroup" aria-labelledby="persona-icon" class="flex flex-wrap gap-1.5">
           ${PERSONA_ICONS.map((name) => html`<button key=${name} type="button" role="radio" aria-checked=${f.icon === name} aria-label=${name}
             onClick=${() => set({ icon: name })}
@@ -342,10 +324,9 @@ function PersonaEditor({ persona }) {
       </div>
 
       <${Field} label="Instructions" id="persona-instructions">
-        <textarea ref=${area} id="persona-instructions" rows=${8} value=${f.instructions}
+        <${TextArea} inputRef=${area} id="persona-instructions" class="min-h-40 font-mono" rows=${8} value=${f.instructions}
           placeholder="How should the assistant work in this persona? Its focus, how it checks its work, what it delivers, the tone it writes in…"
-          onInput=${(e) => set({ instructions: e.target.value })}
-          class="min-h-40 rounded-lg bg-raised border border-line px-3 py-2.5 text-[13px] leading-relaxed font-mono outline-none focus:border-accent w-full resize-y"></textarea>
+          onInput=${(e) => set({ instructions: e.target.value })}></${TextArea}>
         <${EnhanceButton} key=${persona?.id || 'new'} kind="persona" id=${persona?.id} name=${f.name.trim()} value=${f.instructions}
           onChange=${(t) => set({ instructions: t })} disabled=${!!busy} />
         <div class="flex items-start justify-between gap-3 text-xs">
@@ -356,7 +337,7 @@ function PersonaEditor({ persona }) {
 
       <div class="rounded-xl border border-line bg-panel px-4 py-3.5 flex items-center gap-4">
         <div class="flex-1 min-w-0">
-          <div class="text-[13px] font-medium">Use learned style</div>
+          <div class="text-sm font-medium">Use learned style</div>
           <p class="text-xs text-muted mt-0.5">Lets this persona match the owner's learned style. Its own instructions still win.</p>
         </div>
         <${Toggle} label="Use learned style" checked=${f.learnedStyle} disabled=${!!busy} onChange=${(v) => set({ learnedStyle: v })} />
@@ -364,7 +345,7 @@ function PersonaEditor({ persona }) {
 
       <div class="rounded-xl border border-line bg-panel px-4 py-3.5 flex flex-col gap-3">
         <div>
-          <div class="text-[13px] font-medium">Model</div>
+          <div class="text-sm font-medium">Model</div>
           <p class="text-xs text-muted mt-0.5">Picking this persona switches the thread to this model${f.agentId ? ' and its session options' : f.providerId ? (upList.length || f.upstream ? ', effort, and upstream' : ' and effort') : ''}. You can still change them in the thread afterwards.</p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
@@ -395,7 +376,7 @@ function PersonaEditor({ persona }) {
           </label>`}
           ${ups.key === upKey && ups.status === 'loading' && html`<span class="flex items-center gap-2 text-xs text-faint self-end h-8"><${Spinner} size=${12} /> Checking upstreams…</span>`}
         </div>`}
-        ${f.agentId && html`<div class="flex flex-col gap-2 border-t border-line pt-3 text-[13px]">
+        ${f.agentId && html`<div class="flex flex-col gap-2 border-t border-line pt-3 text-sm">
           <span class="text-xs text-muted">Session options · unset ones stay on the agent's default</span>
           ${agentEfforts.length > 0 && html`<div class="flex items-center gap-3">
             <span class="flex-1 min-w-0 truncate">Reasoning effort</span>
@@ -408,7 +389,7 @@ function PersonaEditor({ persona }) {
         </div>`}
       </div>
 
-      ${error && html`<p role="alert" class="text-[13px] text-bad">${error}</p>`}
+      ${error && html`<p role="alert" class="text-sm text-bad">${error}</p>`}
     </div>
 
     <div class="fixed sm:static inset-x-0 bottom-0 z-10 mt-6 flex items-center gap-2 px-4 sm:px-0 py-3 sm:py-0 border-t sm:border-0 border-line bg-bg sm:bg-transparent pb-[max(12px,env(safe-area-inset-bottom))] sm:pb-0">

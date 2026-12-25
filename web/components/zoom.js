@@ -110,7 +110,7 @@ export function ZoomView({ label, children, actions, class: cls = '', viewportCl
   return html`<div class=${cx('flex flex-col rounded-xl border border-line overflow-hidden', cls)} style="background:var(--code-bg)" data-zoom-view=${label || ''}>
     <div class="flex items-center gap-1 px-2 py-1 border-b border-line shrink-0">
       <${IconButton} icon="minus" label="Zoom out" onClick=${() => setView((v) => stepZoom(v, -1))} disabled=${view.z <= ZOOM_MIN} />
-      <span class="text-[11px] text-muted w-9 text-center tabular-nums" aria-hidden="true">${pct}%</span>
+      <span class="text-2xs text-muted w-9 text-center tabular-nums" aria-hidden="true">${pct}%</span>
       <${IconButton} icon="plus" label="Zoom in" onClick=${() => setView((v) => stepZoom(v, 1))} disabled=${view.z >= ZOOM_MAX} />
       <${IconButton} icon="fit" label="Reset zoom" onClick=${() => setView({ z: 1, panX: 0, panY: 0 })}
         disabled=${view.z === 1 && view.panX === 0 && view.panY === 0} />

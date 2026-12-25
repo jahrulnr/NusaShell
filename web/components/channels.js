@@ -5,7 +5,7 @@ import { html, useEffect, useState } from '/vendor/preact/htm-preact.mjs';
 import { askConfirm, toast, same } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { Icon } from './icons.js';
-import { cx, Button, Select, Toggle, ErrorBlock, Spinner } from './ui.js';
+import { cx, Button, Card, ErrorBlock, Field, PageHeader, Section, Select, Spinner, TextInput, Toggle } from './ui.js';
 import { NumberField } from './fields.js';
 import { useSettingsDoc, getPath } from '../lib/settings.js';
 import { SettingField } from './settings.js';
@@ -15,7 +15,6 @@ const POLICIES = [
   { value: 'all', text: 'Every message' },
   { value: 'disabled', text: 'Never in groups' },
 ];
-const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
 
 // Chat intake (ADR-0015 §7): what a channel does with a message that
 // arrives while its room's turn runs. The setting is the only intake rule.
@@ -48,27 +47,24 @@ export function Channels() {
   // Pairing and connecting change state on their own; poll while open.
   useEffect(() => { load(); const t = setInterval(load, 2500); return () => clearInterval(t); }, []);
   const status = (name) => list.items.find((x) => x.name === name);
-  return html`<div class="flex flex-col gap-6">
-    <div>
-      <h2 class="text-[17px] font-semibold">Channels</h2>
-      <p class="text-muted text-[13px] mt-0.5">Talk to your threads from WhatsApp and Telegram. Each chat gets its own thread; replies go back — thoughts and tool output stay here. Who may write in — you included — is set in <a class="text-accent hover:underline" href="#/settings/contacts">Contacts</a>.</p>
-    </div>
+  return html`<div>
+    <${PageHeader} title="Channels" desc=${html`Talk to your threads from WhatsApp and Telegram. Each chat gets its own thread; replies go back — thoughts and tool output stay here. Who may write in — you included — is set in <a class="text-accent hover:underline" href="#/settings/contacts">Contacts</a>.`} />
+    <div class="flex flex-col gap-6">
     ${list.status === 'loading' && html`<div class="flex flex-col gap-3">${[1, 2].map((i) => html`<div key=${i} class="skeleton h-40 rounded-xl"></div>`)}</div>`}
     ${list.status === 'error' && html`<${ErrorBlock} title="Could not load channels" message=${list.error} onRetry=${load} />`}
     ${list.status === 'ready' && html`
       <${WhatsAppCard} status=${status('whatsapp')} refresh=${load} />
       <${TelegramCard} status=${status('telegram')} refresh=${load} />`}
-    <section>
-      <h2 class="text-[17px] font-semibold">Workspace</h2>
-      <p class="text-muted text-[13px] mt-0.5">Each chat's room keeps its files in its own folder, so two chats never read or write each other's files.</p>
-      ${doc.status === 'error' && html`<div class="mt-3"><${ErrorBlock} title="Could not load settings" message=${doc.error} onRetry=${docActions.reload} /></div>`}
-      ${doc.status === 'loading' && html`<div class="mt-3 rounded-xl border border-line bg-panel px-4 py-3.5"><div class="skeleton h-4 w-1/3"></div></div>`}
-      ${doc.status === 'ready' && html`<div class="mt-3 rounded-xl border border-line bg-panel">
+    <${Section} title="Workspace" desc="Each chat's room keeps its files in its own folder, so two chats never read or write each other's files.">
+      ${doc.status === 'error' && html`<div><${ErrorBlock} title="Could not load settings" message=${doc.error} onRetry=${docActions.reload} /></div>`}
+      ${doc.status === 'loading' && html`<div class="rounded-xl border border-line bg-panel px-4 py-3.5"><div class="skeleton h-4 w-1/3"></div></div>`}
+      ${doc.status === 'ready' && html`<${Card}>
         <${SettingField} field=${{ key: 'chats.workspace', label: 'Chat folders', type: 'text',
           desc: 'Each WhatsApp or Telegram chat’s room works in its own folder under this one. ~ is your home folder; folders are created when a chat’s room opens. Changing it does not move existing rooms.' }}
           value=${getPath(doc.d, 'chats.workspace')} onSaved=${docActions.saved} />
-      </div>`}
-    </section>
+      </${Card}>`}
+    </${Section}>
+    </div>
   </div>`;
 }
 
@@ -80,20 +76,20 @@ function StatePill({ status }) {
   </span>`;
 }
 
-function Card({ title, icon, status, children, actions }) {
+function ChannelCard({ title, icon, status, children, actions }) {
   return html`<section class="rounded-xl border border-line bg-panel">
     <header class="flex items-center gap-3 px-4 py-3 border-b border-line">
       <${Icon} name=${icon} class="text-muted" />
       <div class="flex-1 min-w-0">
         <div class="flex items-center gap-2">
           <span class="font-medium">${title}</span>
-          ${status?.ingestOnly && html`<span class="text-[11px] px-1.5 py-0.5 rounded border border-line text-muted">read-only</span>`}
+          ${status?.ingestOnly && html`<span class="text-2xs px-1.5 py-0.5 rounded border border-line text-muted">read-only</span>`}
         </div>
         <${StatePill} status=${status} />
       </div>
       <div class="flex items-center gap-2">${actions}</div>
     </header>
-    ${status?.detail && html`<p class="px-4 pt-3 text-[13px] text-muted">${status.detail}</p>`}
+    ${status?.detail && html`<p class="px-4 pt-3 text-sm text-muted">${status.detail}</p>`}
     <div class="px-4 py-3 flex flex-col gap-4">${children}</div>
   </section>`;
 }
@@ -137,7 +133,7 @@ function ChannelRules({ channel }) {
     await rule.save({ [field]: v });
     setBusy(false);
   };
-  return html`<div class="flex flex-col gap-2 text-[13px]">
+  return html`<div class="flex flex-col gap-2 text-sm">
     ${rule.status === 'error'
       ? html`<div class="flex items-center gap-2 text-xs text-bad">${rule.error}<${Button} kind="ghost" onClick=${rule.load}>Retry</${Button}></div>`
       : html`
@@ -224,12 +220,12 @@ function WhatsAppCard({ status, refresh }) {
     ${working && html`<${Button} kind="ghost" busy=${pairBusy} onClick=${phonePairing ? cancelPhonePair : () => s.act('disconnect')}>Cancel</${Button}>`}
     ${status?.connected && html`<${Button} kind="ghost" busy=${s.busy === 'disconnect'} onClick=${() => s.act('disconnect')}>Disconnect</${Button}>`}
     ${paired && html`<${Button} kind="danger" busy=${s.busy === 'logout'} onClick=${async () => { if (await askConfirm({ title: 'Unlink WhatsApp?', body: 'This device stops answering until you pair it again with a QR code. Contacts and groups you never configured on WhatsApp are forgotten, with their archived chats; the ones you configured stay.', confirm: 'Unlink', danger: true })) s.act('logout'); }}>Unlink</${Button}>`}`;
-  return html`<${Card} title="WhatsApp" icon="message" status=${status} actions=${actions}>
+  return html`<${ChannelCard} title="WhatsApp" icon="message" status=${status} actions=${actions}>
     ${s.error && html`<${ErrorBlock} title="Could not load WhatsApp settings" message=${s.error} onRetry=${s.load} />`}
     ${!doc && !s.error && html`<div class="flex items-center gap-2 text-muted"><${Spinner} /> Loading…</div>`}
     ${phonePairing && html`<div class="flex flex-col items-center gap-2 py-2">
       ${pairing.code
-        ? html`<div class="font-mono text-2xl tracking-[0.2em] rounded-lg border border-line bg-raised px-4 py-2">${pairing.code}</div>`
+        ? html`<div class="font-mono text-xl tracking-[0.2em] rounded-lg border border-line bg-raised px-4 py-2">${pairing.code}</div>`
         : html`<div class="flex items-center gap-2 text-muted"><${Spinner} /> Contacting WhatsApp…</div>`}
       <p class="text-xs text-muted text-center">WhatsApp → Linked devices → Link with phone number, then enter this code.</p>
       <p class="text-xs text-faint text-center">The code lives only while this pairing connection does — about two and a half minutes. If it lapses, start again.</p>
@@ -239,12 +235,11 @@ function WhatsAppCard({ status, refresh }) {
       <p class="text-xs text-muted text-center">WhatsApp → Settings → Linked devices → Link a device, then scan.</p>
       ${!paired && doc?.enabled && status?.pairPhone && html`<${Button} kind="ghost" onClick=${() => setPairMode('phone')}>Link with phone number instead</${Button}>`}
     </div>`}
-    ${!paired && !phonePairing && doc?.enabled && status?.pairPhone && pairMode === 'phone' && html`<div class="flex flex-col gap-2 text-[13px]">
-      <label class="flex flex-col gap-1">
-        <span>Phone number <span class="text-faint">· the number WhatsApp is registered to, with country code</span></span>
-        <input class=${inputCls} type="tel" inputmode="tel" autocomplete="off" placeholder="+62 812-3456-7890"
+    ${!paired && !phonePairing && doc?.enabled && status?.pairPhone && pairMode === 'phone' && html`<div class="flex flex-col gap-2 text-sm">
+      <${Field} label=${html`Phone number <span class="text-faint">· the number WhatsApp is registered to, with country code</span>`}>
+        <${TextInput} type="tel" inputmode="tel" autocomplete="off" placeholder="+62 812-3456-7890"
           value=${phone} onInput=${(e) => setPhone(e.target.value)} />
-      </label>
+      </${Field}>
       <p class="text-xs text-muted">NusaShell shows an 8-character code; enter it in WhatsApp → Linked devices → Link with phone number.</p>
       <div class="flex gap-2">
         <${Button} kind="primary" busy=${pairBusy} disabled=${!phone.trim()} onClick=${submitPhone}>Get code</${Button}>
@@ -256,36 +251,36 @@ function WhatsAppCard({ status, refresh }) {
       ${status?.pairPhone && html`<${Button} kind="ghost" onClick=${() => setPairMode('phone')}>Pair with phone number</${Button}>`}
     </div>`}
     ${doc && html`
-      <div class="flex items-center justify-between text-[13px]">
+      <div class="flex items-center justify-between text-sm">
         <div><div>Enabled</div><div class="text-xs text-muted">Turning this off disconnects the device.</div></div>
         <${Toggle} checked=${doc.enabled} label="Enable WhatsApp" onChange=${(v) => s.save({ enabled: v })} />
       </div>
-      <div class="flex items-center justify-between text-[13px]">
+      <div class="flex items-center justify-between text-sm">
         <div><div>Read-only archive <span class="text-faint">· keep messages for search, never answer</span></div><div class="text-xs text-muted">Every message is kept and none becomes a turn — no replies, no slash commands, no poll votes; no contact, group, or policy opens it.</div></div>
         <${Toggle} checked=${doc.ingestOnly} label="Read-only archive" onChange=${(v) => s.save({ ingestOnly: v })} />
       </div>
-      <div class="flex items-center justify-between gap-4 text-[13px]">
+      <div class="flex items-center justify-between gap-4 text-sm">
         <span>Answer in groups</span>
         <${Select} label="Group policy" class="w-64" value=${doc.groupPolicy} options=${POLICIES} onChange=${(v) => s.save({ groupPolicy: v })} />
       </div>
       <${ChannelRules} channel="whatsapp" />
-      <div class="flex items-center justify-between text-[13px]">
+      <div class="flex items-center justify-between text-sm">
         <span>Show “typing…” while working</span>
         <${Toggle} checked=${doc.sendTyping} label="Send typing" onChange=${(v) => s.save({ sendTyping: v })} />
       </div>
-      <div class="flex items-center justify-between text-[13px]">
+      <div class="flex items-center justify-between text-sm">
         <span>Send read receipts</span>
         <${Toggle} checked=${doc.readReceipts} label="Read receipts" onChange=${(v) => s.save({ readReceipts: v })} />
       </div>
       <${Pacing} doc=${doc} save=${s.save} />`}
-  </${Card}>`;
+  </${ChannelCard}>`;
 }
 
 // Pacing is how WhatsApp sends and keeps messages: the gap between two
 // sends to one chat, how many may wait, and how long kept messages stay
 // searchable. Each number saves when it is left or Enter is pressed.
 function Pacing({ doc, save }) {
-  return html`<div class="flex flex-col gap-2 text-[13px] border-t border-line pt-3">
+  return html`<div class="flex flex-col gap-2 text-sm border-t border-line pt-3">
     <div class="text-muted">Sending and history</div>
     <${NumberSetting} label="Gap between two messages to one chat" hint="Looks less like a bot; 0 sends at once."
       unit="seconds" min=${0} max=${60} value=${doc.sendPacing} onSave=${(v) => save({ sendPacing: v })} />
@@ -313,26 +308,26 @@ function TelegramCard({ status, refresh }) {
   const actions = html`
     ${doc?.tokenSet && doc?.enabled && !status?.connected && html`<${Button} kind="primary" busy=${s.busy === 'connect'} onClick=${() => s.act('connect')}>Connect</${Button}>`}
     ${status?.connected && html`<${Button} kind="ghost" busy=${s.busy === 'disconnect'} onClick=${() => s.act('disconnect')}>Disconnect</${Button}>`}`;
-  return html`<${Card} title="Telegram" icon="message" status=${status} actions=${actions}>
+  return html`<${ChannelCard} title="Telegram" icon="message" status=${status} actions=${actions}>
     ${s.error && html`<${ErrorBlock} title="Could not load Telegram settings" message=${s.error} onRetry=${s.load} />`}
     ${!doc && !s.error && html`<div class="flex items-center gap-2 text-muted"><${Spinner} /> Loading…</div>`}
     ${doc && html`
-      <div class="flex flex-col gap-1.5 text-[13px]">
+      <div class="flex flex-col gap-1.5 text-sm">
         <span class="text-muted">Bot token <span class="text-faint">· from @BotFather; kept in the secret store and never shown again</span></span>
         ${doc.tokenSet
           ? html`<div class="flex items-center gap-2"><span class="text-ok text-xs">Token saved${doc.botUsername ? ` · @${doc.botUsername}` : ''}</span>
               <${Button} kind="ghost" busy=${s.busy === 'token'} onClick=${async () => { if (await askConfirm({ title: 'Remove the bot token?', body: 'The Telegram bot stops answering until a token is set again. People and groups you never configured on Telegram are forgotten, with their archived chats; the ones you configured stay.', confirm: 'Remove', danger: true })) s.save({ token: '' }, 'token'); }}>Remove</${Button}></div>`
-          : html`<div class="flex gap-2"><input type="password" autocomplete="off" class=${inputCls} value=${token} onInput=${(e) => setToken(e.target.value)} placeholder="123456:ABC…" />
+          : html`<div class="flex gap-2"><${TextInput} type="password" autocomplete="off" value=${token} onInput=${(e) => setToken(e.target.value)} placeholder="123456:ABC…" />
               <${Button} kind="primary" busy=${s.busy === 'token'} disabled=${!token.trim()} onClick=${() => s.save({ token: token.trim() }, 'token').then((ok) => ok && setToken(''))}>Save</${Button}></div>`}
       </div>
-      <div class="flex items-center justify-between text-[13px]">
+      <div class="flex items-center justify-between text-sm">
         <span>Enabled</span>
         <${Toggle} checked=${doc.enabled} label="Enable Telegram" onChange=${(v) => s.save({ enabled: v })} />
       </div>
-      <div class="flex items-center justify-between gap-4 text-[13px]">
+      <div class="flex items-center justify-between gap-4 text-sm">
         <span>Answer in groups</span>
         <${Select} label="Group policy" class="w-64" value=${doc.groupPolicy} options=${POLICIES} onChange=${(v) => s.save({ groupPolicy: v })} />
       </div>
       <${ChannelRules} channel="telegram" />`}
-  </${Card}>`;
+  </${ChannelCard}>`;
 }

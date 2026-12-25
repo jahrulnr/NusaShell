@@ -26,7 +26,7 @@ import { ReferenceSource, ReferenceMenuItem } from './reference-source.js';
 const revealCls = 'git-row-actions';
 
 // boxCls is the commit message's editor; its measure mirror shares the box and type.
-const boxCls = 'block w-full resize-none bg-transparent border-0 outline-none px-2.5 pt-1.5 pb-1.5 text-[13px] placeholder:text-faint disabled:opacity-60';
+const boxCls = 'block w-full resize-none bg-transparent border-0 outline-none px-2.5 pt-1.5 pb-1.5 text-sm placeholder:text-faint disabled:opacity-60';
 
 const baseName = (path) => String(path || '').replace(/\/+$/, '').split('/').pop() || path;
 
@@ -41,7 +41,7 @@ function TransferButton({ kind, count, busy, onClick }) {
     class=${cx('inline-flex items-center justify-center rounded-md text-muted hover:bg-hover hover:text-fg disabled:opacity-40 disabled:hover:bg-transparent transition-colors',
       count ? 'h-7 gap-0.5 px-1.5' : 'size-7')}>
     <${Icon} name=${pull ? 'arrowDown' : 'arrowUp'} size=${14} />
-    ${count ? html`<span class="text-[11px] font-mono leading-none">${count}</span>` : null}
+    ${count ? html`<span class="text-2xs font-mono leading-none">${count}</span>` : null}
   </button>`;
 }
 
@@ -262,11 +262,11 @@ export function GitPane({ place, room: r, roots }) {
   }
   if (!available.length) {
     if (repos.status === 'idle' || repos.status === 'loading') {
-      return html`<div class="flex items-center gap-2 p-4 text-muted text-[13px]" role="status"><${Spinner} size=${12} /> Looking for a repository…</div>`;
+      return html`<div class="flex items-center gap-2 p-4 text-muted text-sm" role="status"><${Spinner} size=${12} /> Looking for a repository…</div>`;
     }
-    return html`<div class="p-4 text-[13px] text-muted">
+    return html`<div class="p-4 text-sm text-muted">
       <p>No folder of this thread is a git repository.</p>
-      <p class="mt-2">A folder becomes one with <code class="font-mono text-[12px]">git init</code>; the tab appears as soon as the server finds one.</p>
+      <p class="mt-2">A folder becomes one with <code class="font-mono text-xs">git init</code>; the tab appears as soon as the server finds one.</p>
     </div>`;
   }
 
@@ -279,9 +279,9 @@ export function GitPane({ place, room: r, roots }) {
       <div class="flex-1 min-w-0">
         ${available.length > 1
           ? html`<${RootPicker} roots=${{ list: available.map((x) => x.path) }} path=${active} onPick=${pickRoot} />`
-          : html`<span class="flex items-center gap-1.5 min-w-0 text-[12px] text-muted" title=${status?.repoRoot || active}><${Icon} name="folder" size=${13} class="shrink-0" /><bdi class="truncate">${baseName(status?.repoRoot || active)}</bdi></span>`}
+          : html`<span class="flex items-center gap-1.5 min-w-0 text-xs text-muted" title=${status?.repoRoot || active}><${Icon} name="folder" size=${13} class="shrink-0" /><bdi class="truncate">${baseName(status?.repoRoot || active)}</bdi></span>`}
       </div>
-      ${status && html`<span class="flex items-center gap-1 shrink-0 text-[12px] text-muted min-w-0" title=${status.upstream || 'No upstream branch'}>
+      ${status && html`<span class="flex items-center gap-1 shrink-0 text-xs text-muted min-w-0" title=${status.upstream || 'No upstream branch'}>
         <${Icon} name="branch" size=${12} class="shrink-0" />
         <bdi class="truncate max-w-28">${status.detached ? '(detached)' : status.branch}</bdi>
       </span>`}
@@ -306,7 +306,7 @@ export function GitPane({ place, room: r, roots }) {
         <div class="flex justify-end px-1.5 pb-1.5">
           <span class="inline-flex" title=${genTip}>
             <button type="button" aria-label=${genLabel} onClick=${generate} disabled=${busy || !groups.staged.length}
-              class="h-6 px-2 rounded-md text-[11.5px] text-muted hover:bg-hover hover:text-fg inline-flex items-center gap-1 disabled:opacity-40 disabled:hover:bg-transparent transition-colors">
+              class="h-6 px-2 rounded-md text-xs text-muted hover:bg-hover hover:text-fg inline-flex items-center gap-1 disabled:opacity-40 disabled:hover:bg-transparent transition-colors">
               ${generating ? html`<${Spinner} size=${11} />Writing…` : html`<${Icon} name="spark" size=${12} />Generate`}
             </button>
           </span>
@@ -318,16 +318,16 @@ export function GitPane({ place, room: r, roots }) {
     </div>
 
     <div class="flex-1 min-h-0 overflow-y-auto border-t border-line">
-      ${note && html`<div class="flex items-start gap-2 px-2 py-2 text-[12px] text-bad border-b border-line" role="alert">
+      ${note && html`<div class="flex items-start gap-2 px-2 py-2 text-xs text-bad border-b border-line" role="alert">
         <${Icon} name="alert" size=${13} class="shrink-0 mt-0.5" />
         <span ref=${noteBox} class="flex-1 max-h-48 overflow-y-auto whitespace-pre-wrap break-words">${note.text}</span>
         <${IconButton} icon="x" size=${12} label="Dismiss" class="size-5 shrink-0" onClick=${() => setNote(null)} />
       </div>`}
-      ${conflicts.length > 0 && html`<div class="flex items-start gap-2 px-2 py-2 text-[12px] text-warn border-b border-line" role="alert">
+      ${conflicts.length > 0 && html`<div class="flex items-start gap-2 px-2 py-2 text-xs text-warn border-b border-line" role="alert">
         <${Icon} name="alert" size=${13} class="shrink-0 mt-0.5" />
         <span class="flex-1">${conflicts.length === 1 ? 'One conflicted file' : conflicts.length + ' conflicted files'} — resolve ${conflicts.length === 1 ? 'it' : 'them'} in a terminal; Commit stays disabled until then.</span>
       </div>`}
-      ${reading.status === 'loading' && html`<div class="flex items-center gap-2 px-3 py-3 text-muted text-[13px]" role="status"><${Spinner} size=${12} /> Reading the repository…</div>`}
+      ${reading.status === 'loading' && html`<div class="flex items-center gap-2 px-3 py-3 text-muted text-sm" role="status"><${Spinner} size=${12} /> Reading the repository…</div>`}
       ${reading.status === 'error' && html`<div class="p-3"><${ErrorBlock} title="Could not read the repository" message=${reading.error} onRetry=${() => load()} /></div>`}
       ${reading.status === 'ready' && html`
         ${groups.staged.length > 0 && html`<${ChangeGroup} key=${key + '|staged'} title="Staged Changes" count=${groups.staged.length}
@@ -340,11 +340,11 @@ export function GitPane({ place, room: r, roots }) {
           ${groups.changes.map((c) => html`<${ChangeRow} key=${'c' + c.path} change=${c} staged=${false} busy=${busy} op=${op} candidate=${rowCandidate(c)}
             onOpen=${() => setDiff({ change: c, staged: false })} onAct=${stage} onDiscard=${discard} />`)}
         <//>`}
-        ${!groups.staged.length && !groups.changes.length && html`<div class="flex flex-col items-center gap-1.5 px-4 py-10 text-muted text-[13px]">
+        ${!groups.staged.length && !groups.changes.length && html`<div class="flex flex-col items-center gap-1.5 px-4 py-10 text-muted text-sm">
           <${Icon} name="check" size=${18} class="text-ok" />
           <p>Nothing to commit — the working tree is clean.</p>
         </div>`}
-        ${status?.truncated && html`<p class="px-3 py-2 text-[11px] text-faint">Showing the first changes git reported.</p>`}
+        ${status?.truncated && html`<p class="px-3 py-2 text-2xs text-faint">Showing the first changes git reported.</p>`}
       `}
     </div>
     <${DiffDialog} place=${place} root=${active} target=${diff} onClose=${() => setDiff(null)} />
@@ -361,7 +361,7 @@ function ChangeGroup({ title, count, actionIcon, actionLabel, actionReason, busy
       <button type="button" aria-expanded=${open} onClick=${() => setOpen(!open)}
         class="flex-1 min-w-0 flex items-center gap-1.5 h-full rounded text-left">
         <${Icon} name=${open ? 'chevronDown' : 'chevronRight'} size=${12} class="shrink-0 text-faint" />
-        <span class="text-[11px] uppercase tracking-wide font-medium text-muted">${title}</span>
+        <span class="text-2xs uppercase tracking-wide font-medium text-muted">${title}</span>
       </button>
       ${actionIcon && html`<span class="${revealCls} inline-flex" title=${actionReason || null}>
         <button type="button" aria-label=${actionLabel} disabled=${!!actionReason || busy} onClick=${onAction}
@@ -369,7 +369,7 @@ function ChangeGroup({ title, count, actionIcon, actionLabel, actionReason, busy
           <${Icon} name=${actionIcon} size=${12} />
         </button>
       </span>`}
-      <span class="ml-auto shrink-0 rounded-full min-w-5 px-1.5 text-center bg-raised text-[10px] text-muted">${count}</span>
+      <span class="ml-auto shrink-0 rounded-full min-w-5 px-1.5 text-center bg-raised text-2xs text-muted">${count}</span>
     </div>
     ${open && children}
   </div>`;
@@ -384,8 +384,8 @@ function ChangeRow({ change, staged, busy, op, onOpen, onAct, onDiscard, candida
     <button type="button" onClick=${onOpen} aria-label=${'Open the diff of ' + change.path}
       class="flex-1 min-w-0 flex items-center gap-1 h-full rounded text-left">
       <${Icon} name=${change.untracked && change.path.endsWith('/') ? 'folder' : 'file'} size=${13} class="shrink-0 text-faint" />
-      <span class=${cx('min-w-0 truncate text-[12.5px]', deleted && 'line-through text-muted')}>${name}</span>
-      <span class="min-w-0 flex-1 truncate ml-1.5 text-faint text-[11.5px]">${dir}</span>
+      <span class=${cx('min-w-0 truncate text-xs', deleted && 'line-through text-muted')}>${name}</span>
+      <span class="min-w-0 flex-1 truncate ml-1.5 text-faint text-xs">${dir}</span>
     </button>
     ${working
       ? html`<${Spinner} size=${11} class="shrink-0" />`
@@ -403,7 +403,7 @@ function ChangeRow({ change, staged, busy, op, onOpen, onAct, onDiscard, candida
         <${ReferenceMenuItem} candidate=${candidate} onDone=${() => setMenu(false)} />
       </${Popover}>
     </span>
-    <span class=${cx('w-5 shrink-0 text-right font-mono text-[11px]', changeTone(change, staged))}>${changeBadge(change, staged)}</span>
+    <span class=${cx('w-5 shrink-0 text-right font-mono text-2xs', changeTone(change, staged))}>${changeBadge(change, staged)}</span>
   </${ReferenceSource}>`;
 }
 
@@ -455,11 +455,11 @@ function DiffDialog({ place, root, target, onClose }) {
   return html`<${Dialog} open=${!!target} onClose=${onClose} size="wide" title=${path || 'Diff'}
     footer=${html`<${Button} onClick=${onClose}>Close<//>`}>
     <div class="flex items-center justify-between gap-3 mb-3">
-      <p class="text-[12px] text-muted">${baseline(target)}</p>
+      <p class="text-xs text-muted">${baseline(target)}</p>
       ${textual && html`<button type="button" aria-pressed=${wrap} aria-label="Wrap long lines" title="Wrap long lines" onClick=${() => setWrap(!wrap)}
-        class=${cx('h-6 px-2 shrink-0 rounded-md text-[11.5px] transition-colors', wrap ? 'bg-hover text-fg' : 'text-muted hover:bg-hover hover:text-fg')}>Wrap</button>`}
+        class=${cx('h-6 px-2 shrink-0 rounded-md text-xs transition-colors', wrap ? 'bg-hover text-fg' : 'text-muted hover:bg-hover hover:text-fg')}>Wrap</button>`}
     </div>
-    ${view.status === 'loading' && html`<div class="flex items-center gap-2 py-6 text-muted text-[13px]" role="status"><${Spinner} size=${12} /> Loading the diff…</div>`}
+    ${view.status === 'loading' && html`<div class="flex items-center gap-2 py-6 text-muted text-sm" role="status"><${Spinner} size=${12} /> Loading the diff…</div>`}
     ${view.status === 'error' && html`<${ErrorBlock} title="Could not read the diff" message=${view.error} onRetry=${() => load()} />`}
     ${view.status === 'ready' && sides && html`<div class=${cx('grid gap-3', wide && boxes.length > 1 && 'grid-cols-2')}>
       ${boxes.map((box) => textSide(box[0])
@@ -599,14 +599,14 @@ function DiffText({ columns, wrap }) {
     ${pair
       ? html`<div class="grid" style=${{ gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' }}>${columns.map((c, j) => html`<div key=${c.title}
         class=${cx('min-w-0 flex flex-col', j && 'border-l border-line')}>
-        <div class="flex items-center h-7 px-2.5 bg-raised border-b border-line font-sans text-[11px] uppercase tracking-wide text-faint">${c.title}</div>
+        <div class="flex items-center h-7 px-2.5 bg-raised border-b border-line font-sans text-2xs uppercase tracking-wide text-faint">${c.title}</div>
         <pre tabindex="0" role="region" aria-label=${c.title} onScroll=${onPairScroll(j)}
           class="diff-text font-mono pair"><code>${c.rows.map((row, i) => html`<${DiffCell} key=${i} column=${c} row=${row} />`)}</code></pre>
       </div>`)}</div>`
       : html`<pre ref=${pre} onScroll=${recordScroll} class=${cx('diff-text font-mono', wrap && 'wrap')}><code class=${cx('grid', !wrap && 'w-max min-w-full')}
         style=${{ gridTemplateColumns: `repeat(${columns.length}, ${wrap ? 'minmax(0, 1fr)' : 'minmax(max-content, 1fr)'})` }}>${columns.map((c, j) => html`<span key=${'h' + j}
-        class=${cx('sticky top-0 z-10 flex items-center h-7 px-2.5 bg-raised border-b border-line font-sans text-[11px] uppercase tracking-wide text-faint', j && 'border-l')}>${c.title}</span>`)}${columns[0].rows.map((_, i) => html`<span key=${i} class="contents">${columns.map((c, j) => html`<${DiffCell} key=${j} column=${c} row=${c.rows[i]} border=${j > 0} />`)}</span>`)}</code></pre>`}
-    ${columns.some((c) => c.side.truncated) && html`<p class="px-3 py-2 text-[11px] text-faint">Showing the first 256 KiB.</p>`}
+        class=${cx('sticky top-0 z-10 flex items-center h-7 px-2.5 bg-raised border-b border-line font-sans text-2xs uppercase tracking-wide text-faint', j && 'border-l')}>${c.title}</span>`)}${columns[0].rows.map((_, i) => html`<span key=${i} class="contents">${columns.map((c, j) => html`<${DiffCell} key=${j} column=${c} row=${c.rows[i]} border=${j > 0} />`)}</span>`)}</code></pre>`}
+    ${columns.some((c) => c.side.truncated) && html`<p class="px-3 py-2 text-2xs text-faint">Showing the first 256 KiB.</p>`}
   </section>`;
 }
 
@@ -615,15 +615,15 @@ function DiffText({ columns, wrap }) {
 function DiffPanel({ title, side, place, root, path, staged }) {
   const kind = mediaKind(side?.mediaType);
   let body;
-  if (side?.missing) body = html`<p class="px-3 py-6 text-[13px] text-muted italic">No file</p>`;
+  if (side?.missing) body = html`<p class="px-3 py-6 text-sm text-muted italic">No file</p>`;
   else if (kind) body = html`<${DiffMediaPanel} place=${place} root=${root} path=${path} staged=${staged} side=${title.toLowerCase()} name=${baseName(path)} kind=${kind} />`;
-  else body = html`<p class="px-3 py-6 text-[13px] text-muted">Binary file — nothing to show.</p>`;
+  else body = html`<p class="px-3 py-6 text-sm text-muted">Binary file — nothing to show.</p>`;
   return html`<section class="min-w-0 rounded-lg border border-line overflow-hidden">
-    <header class="flex items-center justify-between gap-2 px-2.5 h-7 border-b border-line bg-raised text-[11px] uppercase tracking-wide text-faint">
+    <header class="flex items-center justify-between gap-2 px-2.5 h-7 border-b border-line bg-raised text-2xs uppercase tracking-wide text-faint">
       <span>${title}</span>
     </header>
     ${body}
-    ${!kind && side?.truncated && html`<p class="px-3 py-2 text-[11px] text-faint">Showing the first 256 KiB.</p>`}
+    ${!kind && side?.truncated && html`<p class="px-3 py-2 text-2xs text-faint">Showing the first 256 KiB.</p>`}
   </section>`;
 }
 
@@ -665,7 +665,7 @@ function DiffMediaPanel({ place, root, path, staged, side, name, kind }) {
     };
   }, [url, attempt]);
 
-  if (view.status === 'loading') return html`<div class="flex items-center justify-center gap-2 min-h-40 max-h-[55vh] text-[13px] text-muted" role="status"><${Spinner} size=${13} /> Loading media preview…</div>`;
+  if (view.status === 'loading') return html`<div class="flex items-center justify-center gap-2 min-h-40 max-h-[55vh] text-sm text-muted" role="status"><${Spinner} size=${13} /> Loading media preview…</div>`;
   if (view.status === 'error') return html`<div class="px-3 py-5"><${ErrorBlock} title="Could not load this media" message=${view.error} onRetry=${() => setAttempt((n) => n + 1)} /></div>`;
   if (kind === 'image') return html`<div class="flex items-center justify-center min-h-40 max-h-[55vh] overflow-auto bg-panel"><img src=${view.src} alt=${name}
     onError=${() => { URL.revokeObjectURL(view.src); setView({ status: 'error', src: '', error: 'This image could not be displayed.' }); }}

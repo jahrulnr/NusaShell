@@ -5,9 +5,8 @@ import { html, useEffect, useState } from '/vendor/preact/htm-preact.mjs';
 import { toast, same } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { Icon } from './icons.js';
-import { cx, Button, Dialog, ErrorBlock, Select, Toggle, relTime } from './ui.js';
+import { cx, Button, Dialog, ErrorBlock, EmptyState, Field, Section, Select, TextArea, TextInput, Toggle, relTime } from './ui.js';
 
-const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
 
 // STATUS is how each watcher state reads: the word and its tone.
 const STATUS = {
@@ -59,22 +58,13 @@ export function Watchers() {
     setBusy('');
   };
 
-  return html`<section data-watchers>
-    <div class="flex items-end justify-between gap-4 mb-4">
-      <div>
-        <h2 class="text-[17px] font-semibold">Watchers</h2>
-        <p class="text-muted text-[13px] mt-0.5">Your own checks, run on a schedule without a model. NusaBoss is told only when one fires. You can also ask NusaBoss to add one.</p>
-      </div>
-      <${Button} kind="primary" class="shrink-0" onClick=${() => setEditing({ isNew: true })}><${Icon} name="plus" size=${14} /> Add watcher</${Button}>
-    </div>
+  return html`<${Section} data-watchers title="Watchers" desc="Your own checks, run on a schedule without a model. NusaBoss is told only when one fires. You can also ask NusaBoss to add one."
+    action=${!(list.status === 'ready' && !list.items.length) && html`<${Button} kind="primary" class="shrink-0" onClick=${() => setEditing({ isNew: true })}><${Icon} name="plus" size=${14} /> Add watcher</${Button}>`}>
     ${list.status === 'loading' && html`<div class="flex flex-col gap-2">${[1, 2].map((i) => html`<div key=${i} class="skeleton h-[68px] rounded-xl"></div>`)}</div>`}
     ${list.status === 'error' && html`<${ErrorBlock} title="Could not load watchers" message=${list.error} onRetry=${() => load()} />`}
-    ${list.status === 'ready' && !list.items.length && html`<div class="rounded-xl border border-dashed border-line p-8 text-center">
-      <${Icon} name="eye" size=${22} class="text-faint mx-auto" />
-      <p class="font-medium mt-2">No watchers yet</p>
-      <p class="text-muted text-[13px] mt-1">Watch a service port that must answer or a URL that must stay healthy.</p>
-      <${Button} class="mt-4" kind="primary" onClick=${() => setEditing({ isNew: true })}>Add watcher</${Button}>
-    </div>`}
+    ${list.status === 'ready' && !list.items.length && html`<${EmptyState} icon="eye" title="No watchers yet"
+      desc="Watch a service port that must answer or a URL that must stay healthy."
+      action=${html`<${Button} kind="primary" onClick=${() => setEditing({ isNew: true })}>Add watcher</${Button}>`} />`}
     <div class="flex flex-col gap-2">
       ${list.items.map((w) => {
         const unsupported = isUnsupported(w);
@@ -109,13 +99,13 @@ export function Watchers() {
           </div>
           ${open && html`<div class="border-t border-line px-4 py-3">
             <div class="text-xs text-muted mb-1.5">${unsupported ? 'Why it is unavailable' : w.status === 'broken' ? 'Why it cannot run' : 'Last output'}${w.firingSince ? ` · firing since ${new Date(w.firingSince).toLocaleString()}` : ''}</div>
-            <pre class="rawtext text-[12px] max-h-48 overflow-auto">${w.detail}</pre>
+            <pre class="rawtext text-xs max-h-48 overflow-auto">${w.detail}</pre>
           </div>`}
         </div>`;
       })}
     </div>
     <${WatcherDialog} key=${editing ? editing.id || 'new' : 'closed'} watcher=${editing} onClose=${() => setEditing(null)} onSaved=${() => load(true)} />
-  </section>`;
+  </${Section}>`;
 }
 
 function WatcherDialog({ watcher: w, onClose, onSaved }) {
@@ -170,30 +160,30 @@ function WatcherDialog({ watcher: w, onClose, onSaved }) {
     setBusy('');
   };
 
-  const field = (label, body, hint) => html`<label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">${label}</span>${body}${hint && html`<span class="text-xs text-faint">${hint}</span>`}</label>`;
-  const readField = (label, body) => html`<div class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">${label}</span>${body}</div>`;
+  const field = (label, body, hint) => html`<${Field} label=${label} hint=${hint}>${body}</${Field}>`;
+  const readField = (label, body) => html`<div class="flex flex-col gap-1.5 text-sm"><span class="text-muted">${label}</span>${body}</div>`;
 
   return html`<${Dialog} open=${open} onClose=${() => !busy && onClose()} title=${isNew ? 'New watcher' : unsupported ? `Legacy watcher ${w?.name || ''}` : `Edit ${w?.name || ''}`}
     footer=${html`
       ${!isNew && (confirmDelete
-        ? html`<span class="mr-auto flex items-center gap-2 text-[13px]">Delete it?
+        ? html`<span class="mr-auto flex items-center gap-2 text-sm">Delete it?
             <${Button} kind="danger" busy=${busy === 'delete'} onClick=${remove}>Delete</${Button}>
             <${Button} kind="ghost" onClick=${() => setConfirmDelete(false)}>Keep</${Button}></span>`
         : html`<${Button} kind="danger" class="mr-auto" disabled=${!!busy} onClick=${() => setConfirmDelete(true)}>Delete</${Button}>`)}
       <${Button} kind="ghost" disabled=${!!busy} onClick=${onClose}>${unsupported ? 'Close' : 'Cancel'}</${Button}>
       ${!unsupported && html`<${Button} kind="primary" busy=${busy === 'save'} disabled=${!!busy || !ready} onClick=${save}>${isNew ? 'Add' : 'Save'}</${Button}>`}`}>
-    ${unsupported ? html`<div class="flex flex-col gap-4 text-[13px]">
+    ${unsupported ? html`<div class="flex flex-col gap-4 text-sm">
       ${err && html`<${ErrorBlock} title="Could not delete" message=${err} />`}
-      ${readField('Name', html`<div class=${cx(inputCls, 'flex items-center')}>${w.name}</div>`)}
-      ${readField('Check', html`<div class=${cx(inputCls, 'flex items-center font-mono')}>command</div>`)}
-      ${readField('Target', html`<pre class="rawtext rounded-lg bg-raised border border-line px-2.5 py-2 text-[13px] max-h-48 overflow-auto whitespace-pre-wrap break-all">${w.target}</pre>`)}
+      ${readField('Name', html`<${TextInput} readonly class="flex items-center" value=${w.name} />`)}
+      ${readField('Check', html`<${TextInput} readonly class="flex items-center font-mono" value="command" />`)}
+      ${readField('Target', html`<pre class="rawtext rounded-lg bg-raised border border-line px-2.5 py-2 text-sm max-h-48 overflow-auto whitespace-pre-wrap break-all">${w.target}</pre>`)}
       ${readField('Why it is unavailable', html`<p class="text-muted">${w.detail}</p>`)}
       <p class="text-xs text-faint">${describe(w)}</p>
     </div>` : html`<form noValidate class="flex flex-col gap-4" onSubmit=${(e) => { e.preventDefault(); if (ready) save(); }}>
       ${err && html`<${ErrorBlock} title="Could not save" message=${err} />`}
-      ${field('Name', html`<input class=${cx(inputCls, 'font-mono')} value=${f.name} onInput=${(e) => set('name')(e.target.value.toLowerCase())} placeholder="site-up" />`,
+      ${field('Name', html`<${TextInput} class="font-mono" value=${f.name} onInput=${(e) => set('name')(e.target.value.toLowerCase())} placeholder="site-up" />`,
         'Lowercase letters, digits and dashes. NusaBoss and the CLI call it by this name.')}
-      <div class="flex flex-col gap-2 text-[13px]">
+      <div class="flex flex-col gap-2 text-sm">
         <span class="text-muted">Check</span>
         ${catalog.status === 'loading' && html`<div class="flex items-center gap-2 text-muted" role="status"><span class="skeleton h-8 w-32 rounded-lg"></span>Loading check catalog…</div>`}
         ${catalog.status === 'error' && html`<${ErrorBlock} title="Could not load the check catalog" message=${catalog.error} onRetry=${() => setCatalogTry((x) => x + 1)} />`}
@@ -215,21 +205,21 @@ function WatcherDialog({ watcher: w, onClose, onSaved }) {
         </div>`}
         ${selected && html`<span class="text-xs text-faint">${selected.description}</span>`}
       </div>
-      ${selected && field(selected.targetLabel, html`<input class=${cx(inputCls, 'font-mono')} aria-label=${selected.targetLabel} value=${f.target} onInput=${(e) => set('target')(e.target.value)}
+      ${selected && field(selected.targetLabel, html`<${TextInput} class="font-mono" aria-label=${selected.targetLabel} value=${f.target} onInput=${(e) => set('target')(e.target.value)}
         placeholder=${selected.targetPlaceholder} />`)}
       <div class="grid sm:grid-cols-2 gap-4">
-        ${field('Every', html`<input class=${cx(inputCls, 'font-mono')} value=${f.every} onInput=${(e) => set('every')(e.target.value)} placeholder="5m" />`, 'At least 1m, e.g. 5m, 30m, 1h.')}
+        ${field('Every', html`<${TextInput} class="font-mono" value=${f.every} onInput=${(e) => set('every')(e.target.value)} placeholder="5m" />`, 'At least 1m, e.g. 5m, 30m, 1h.')}
         ${field('Fires', html`<${Select} label="Fires" value=${f.fireOn} onChange=${set('fireOn')} options=${[
           { value: 'fail', text: 'When the check fails' }, { value: 'match', text: 'When the output matches' }, { value: 'change', text: 'When the output changes' }]} />`,
           f.fireOn === 'change' ? 'The first run is the baseline.' : 'It clears on its own when the condition stops.')}
       </div>
-      ${f.fireOn === 'match' && field('Pattern', html`<input class=${cx(inputCls, 'font-mono')} value=${f.pattern} onInput=${(e) => set('pattern')(e.target.value)} placeholder="HTTP 5\\d\\d|ERROR" />`,
+      ${f.fireOn === 'match' && field('Pattern', html`<${TextInput} class="font-mono" value=${f.pattern} onInput=${(e) => set('pattern')(e.target.value)} placeholder="HTTP 5\\d\\d|ERROR" />`,
         'A regular expression, matched against the check output.')}
       ${field('When it fires', html`<${Select} label="When it fires" value=${f.wake} onChange=${set('wake')} options=${[
         { value: 'heartbeat', text: 'Tell NusaBoss at the next heartbeat' }, { value: 'now', text: 'Wake NusaBoss at once (urgent)' }]} />`,
         f.wake === 'now' ? 'NusaBoss looks right away, even mid-task.' : 'Nothing runs until the heartbeat reads it.')}
-      ${field('Note for NusaBoss', html`<textarea class=${cx(inputCls, 'h-20 py-2 resize-y')} value=${f.note} onInput=${(e) => set('note')(e.target.value)}
-        placeholder="What it means when this fires, and what NusaBoss may do — e.g. restart the container once, then tell me."></textarea>`, 'Optional. NusaBoss reads it with the output.')}
+      ${field('Note for NusaBoss', html`<${TextArea} class="h-20" value=${f.note} onInput=${(e) => set('note')(e.target.value)}
+        placeholder="What it means when this fires, and what NusaBoss may do — e.g. restart the container once, then tell me."></${TextArea}>`, 'Optional. NusaBoss reads it with the output.')}
     </form>`}
   </${Dialog}>`;
 }

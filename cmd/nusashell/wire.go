@@ -452,10 +452,16 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	}
 	pluginFiles := repoplugin.New(db, filepath.Join(dir, "plugins"))
 	pluginApp := appplugin.New(appplugin.Deps{Plugins: pluginFiles, Marketplaces: repoplugin.NewMarketplaceRepository(pluginFiles), Files: pluginFiles,
-		Fetcher: serviceplugin.NewFetcher(pluginassets.Recommended()), Secrets: secrets,
+		Fetcher: serviceplugin.NewFetcher(pluginassets.Recommended()), Secrets: secrets, Accounts: pluginFiles,
 		Recommended: pluginassets.Recommended(), LookPath: exec.LookPath, GOOS: runtime.GOOS,
 		Programs: serviceprogram.New(filepath.Join(dir, "plugins", "programs")),
 		Checker:  serviceplugin.NewChecker()})
+	// A 0.2.1 install cached the released Email 1.0.0 singleton manifest;
+	// swap it for the embedded account-scoped package before anything
+	// projects plugins. A failure is logged — the old cache keeps working.
+	if err := pluginApp.RefreshMigratedEmail(context.Background()); err != nil {
+		slog.Warn("plugin account migration refresh failed", "error", err)
+	}
 	// Program folders outlive their plugin when files were locked at
 	// uninstall; drop the ones no installed plugin uses.
 	if err := pluginApp.SweepPrograms(context.Background()); err != nil {

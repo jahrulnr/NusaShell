@@ -25,6 +25,9 @@ type Service interface {
 	Disable(ctx context.Context, id valueobject.PluginID) (appplugin.View, error)
 	Update(ctx context.Context, id valueobject.PluginID) (appplugin.View, bool, error)
 	Configure(ctx context.Context, id valueobject.PluginID, set map[string]string, unset []string) (appplugin.View, error)
+	ListAccounts(ctx context.Context, id valueobject.PluginID, query string, limit, offset int) (appplugin.AccountPage, error)
+	SaveAccount(ctx context.Context, id valueobject.PluginID, alias string, input appplugin.AccountInput, create bool) (appplugin.AccountView, error)
+	RemoveAccount(ctx context.Context, id valueobject.PluginID, alias string) error
 	StartProgram(ctx context.Context, id valueobject.PluginID) (appplugin.View, error)
 	Uninstall(ctx context.Context, id valueobject.PluginID, keepData bool) error
 	Marketplaces(ctx context.Context) ([]appplugin.MarketplaceView, error)
@@ -48,6 +51,10 @@ func Register(api *gin.RouterGroup, svc Service) {
 	api.POST("/plugins/:id/disable", s.disable)
 	api.POST("/plugins/:id/update", s.update)
 	api.PATCH("/plugins/:id/config", s.configure)
+	api.GET("/plugins/:id/accounts", s.listAccounts)
+	api.POST("/plugins/:id/accounts", s.createAccount)
+	api.PATCH("/plugins/:id/accounts/:account", s.updateAccount)
+	api.DELETE("/plugins/:id/accounts/:account", s.deleteAccount)
 	api.POST("/plugins/:id/program", s.program)
 	api.DELETE("/plugins/:id", s.remove)
 	api.GET("/plugin-marketplaces", s.marketplaces)
@@ -189,6 +196,100 @@ func (s *server) configure(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, v)
+}
+
+// listAccounts pages an account-scoped plugin's accounts: q filters by
+// account id or stored setting, limit defaults to 25 and caps at 100.
+func (s *server) listAccounts(c *gin.Context) {
+	id, ok := pluginID(c)
+	if !ok {
+		return
+	}
+	limit := 25
+	if raw := c.Query("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 {
+			transport.RespondError(c, apperror.New(400, "limit is a non-negative integer", nil))
+			return
+		}
+		if n > 100 {
+			n = 100
+		} else if n == 0 {
+			n = 25
+		}
+		limit = n
+	}
+	offset := 0
+	if raw := c.Query("offset"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 {
+			transport.RespondError(c, apperror.New(400, "offset is a non-negative integer", nil))
+			return
+		}
+		offset = n
+	}
+	page, err := s.svc.ListAccounts(c.Request.Context(), id, c.Query("q"), limit, offset)
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, page)
+}
+
+func (s *server) createAccount(c *gin.Context) {
+	id, ok := pluginID(c)
+	if !ok {
+		return
+	}
+	var input appplugin.AccountInput
+	if err := c.ShouldBindJSON(&input); err != nil {
+		transport.RespondError(c, apperror.New(400, "invalid body", err))
+		return
+	}
+	if input.ID == "" {
+		transport.RespondError(c, apperror.New(400, "account id is required", nil))
+		return
+	}
+	view, err := s.svc.SaveAccount(c.Request.Context(), id, input.ID, input, true)
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, view)
+}
+
+func (s *server) updateAccount(c *gin.Context) {
+	id, ok := pluginID(c)
+	if !ok {
+		return
+	}
+	var input appplugin.AccountInput
+	if err := c.ShouldBindJSON(&input); err != nil {
+		transport.RespondError(c, apperror.New(400, "invalid body", err))
+		return
+	}
+	if input.ID != "" {
+		transport.RespondError(c, apperror.New(400, "account id cannot be changed", nil))
+		return
+	}
+	view, err := s.svc.SaveAccount(c.Request.Context(), id, c.Param("account"), input, false)
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, view)
+}
+
+func (s *server) deleteAccount(c *gin.Context) {
+	id, ok := pluginID(c)
+	if !ok {
+		return
+	}
+	if err := s.svc.RemoveAccount(c.Request.Context(), id, c.Param("account")); err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
 }
 
 // program starts the pinned program's download; the answer is the view with

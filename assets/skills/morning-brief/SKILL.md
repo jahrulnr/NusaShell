@@ -47,6 +47,7 @@ source only when this thread has a tool for it.
    - Name a chat as the archive names it. Never guess who an unnamed one is.
 3. **Mail.** Unread or recent mail that needs the owner today: a deadline,
    money, security, or a person waiting. Give the count of the rest.
+   If the requested brief names mail accounts, use those. Otherwise, for a general owner brief check available mail accounts separately and label the results by account. Never reuse a message ID across accounts.
 4. **News, weather, anything else.** Only what the owner asked for, now, in
    the automation's prompt, or in memory. Link each item.
 

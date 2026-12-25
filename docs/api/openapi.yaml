@@ -3136,8 +3136,9 @@ paths:
         Answers the favicon discovered for the provider endpoint host. The
         server caches successful discoveries for 24 hours and negative results
         for one hour. The response is the original image bytes with the sniffed
-        image content type; SVG responses are sandboxed. A missing provider or
-        a host with no acceptable image is `404`, including fetch failures.
+        image content type; SVG responses are sandboxed. A host with no
+        acceptable image answers `204`, including fetch failures; an unknown
+        provider is `404`.
       responses:
         "200":
           description: The provider icon bytes.
@@ -3164,6 +3165,7 @@ paths:
               schema: { type: string, format: binary }
             image/svg+xml:
               schema: { type: string, format: binary }
+        "204": { description: The provider's site has no icon. }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
 
@@ -4575,6 +4577,94 @@ paths:
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/plugins/{pluginId}/accounts:
+    parameters:
+      - { name: pluginId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    get:
+      operationId: listPluginAccounts
+      tags: [plugins]
+      summary: List an account-scoped plugin's accounts
+      description: "Only plugins whose view carries `accountScoped` take accounts; any other plugin answers `400`. `q` matches the account id or its stored `address` case-insensitively; `limit` defaults to 25 and caps at 100 (`0` falls back to the default — unlimited reads are internal-only); `offset` pages forward and `nextOffset` marks another page."
+      parameters:
+        - { name: q, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 0, default: 25, maximum: 100 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+      responses:
+        "200":
+          description: One page of accounts.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PluginAccountPage" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+    post:
+      operationId: createPluginAccount
+      tags: [plugins]
+      summary: Create an account on an account-scoped plugin
+      description: "Body `{id, set, password?}`. The alias matches `^[a-z][a-z0-9_]{0,15}$`. `set` takes only declared non-sensitive keys — the password travels only in `password`, never inside `set`. A password runs the manifest's settings check when the account becomes ready; a refusal is `422` `plugin_check_failed` with masked `output` and nothing is stored. An account saved without a password lands as `needs_password` without probing."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PluginAccountInput" }
+      responses:
+        "201":
+          description: The created account.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PluginAccount" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          $ref: "#/components/responses/Conflict"
+          description: "The account id is already taken."
+        "422":
+          description: "Code `plugin_check_failed`: the pinned program refused the new values. `detail` is the plain reason; the body also carries `output`, the bounded, secret-masked program output. Nothing was stored."
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/plugins/{pluginId}/accounts/{account}:
+    parameters:
+      - { name: pluginId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: account, in: path, required: true, schema: { type: string, pattern: "^[a-z][a-z0-9_]{0,15}$" }, description: "The account alias." }
+    patch:
+      operationId: updatePluginAccount
+      tags: [plugins]
+      summary: Edit an account on an account-scoped plugin
+      description: "Same body as create minus `id` — a nonempty `id` is `400`. Only changed `set` keys need be sent; omitting `password` keeps the stored one (an explicitly empty password is `400`)."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PluginAccountInput" }
+      responses:
+        "200":
+          description: The account after the edit.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PluginAccount" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: "Code `plugin_program_missing` when the settings check needs the pinned program and it is not installed."
+        "422":
+          description: "Code `plugin_check_failed`: the pinned program refused the new values. `detail` is the plain reason; the body also carries `output`, the bounded, secret-masked program output. Nothing was stored."
+        "500": { $ref: "#/components/responses/Internal" }
+    delete:
+      operationId: deletePluginAccount
+      tags: [plugins]
+      summary: Remove an account from an account-scoped plugin
+      description: "Deletes the account row and its vault key; the provider inbox is untouched. Removing the last ready account leaves the plugin installed — it simply has no mail tools until another account becomes ready."
+      responses:
+        "204": { description: Removed. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
         "500": { $ref: "#/components/responses/Internal" }
 
   /api/plugin-marketplaces:
@@ -10055,6 +10145,12 @@ components:
         review:
           type: string
           description: "The manifest's one-line note on what enabling costs, at most 200 characters."
+        accountScoped:
+          type: boolean
+          description: "The plugin keeps named accounts instead of one config (builtin plugins only). Its `config` rows are field definitions only, `components.mcpServers` is empty, and each ready account projects its own MCP server through `/accounts`."
+        hasReadyAccount:
+          type: boolean
+          description: "Account-scoped plugins only: at least one account's stored password opens. Enable requires it."
         installedAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
     PluginProgram:
@@ -10118,6 +10214,49 @@ components:
             properties:
               name: { type: string }
               address: { type: string }
+    PluginAccount:
+      type: object
+      required: [id, state, config]
+      properties:
+        id:
+          type: string
+          pattern: "^[a-z][a-z0-9_]{0,15}$"
+          description: "The account alias — how the owner names it, e.g. `work`."
+        state:
+          type: string
+          enum: [needs_password, needs_setup, ready]
+          description: "`ready` once the stored password opens and the settings are complete; `needs_password` while no password is stored; `needs_setup` when a password exists but settings are still incomplete (e.g. a migrated partial install) — pending accounts still carry their settings."
+        runtimeName:
+          type: string
+          description: "The per-account MCP server name (e.g. `email_work`), present iff `state` is `ready` — even while the plugin is disabled."
+        config:
+          type: array
+          items: { $ref: "#/components/schemas/PluginConfigRow" }
+          description: "The account's stored non-sensitive values as config rows; sensitive rows carry only `set`."
+    PluginAccountPage:
+      type: object
+      required: [data]
+      properties:
+        data: { type: array, items: { $ref: "#/components/schemas/PluginAccount" } }
+        nextOffset:
+          type: integer
+          description: "The offset of the next page; absent on the last page."
+    PluginAccountInput:
+      type: object
+      description: "Create takes `id`; edit takes the same body minus `id` (a nonempty `id` is refused). `set` holds declared non-sensitive keys only — the password travels only in `password`, which is write-only and never appears in any response."
+      properties:
+        id:
+          type: string
+          pattern: "^[a-z][a-z0-9_]{0,15}$"
+          description: "Create only: the account alias."
+        set:
+          type: object
+          additionalProperties: { type: string }
+          description: "Declared non-sensitive config keys to store; edit sends only changed keys."
+        password:
+          type: string
+          writeOnly: true
+          description: "The account's app password. Omitted on edit keeps the stored one; explicitly empty is refused."
     PluginNeed:
       type: object
       required: [kind, name]
@@ -13671,6 +13810,8 @@ components:
           type: string
           enum: [system, agent, general]
           description: Who may invoke the tool — `system` tools are never offered to the model.
+        server: { type: string, example: "board", description: "MCP server that provides the tool. Absent for a tool NusaShell runs itself." }
+        external: { type: boolean, description: "True when the owner added that MCP server. Absent for a built-in tool." }
       additionalProperties: false
 
     Update:

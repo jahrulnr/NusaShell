@@ -43,7 +43,7 @@ export function StackedBars({ buckets, labels, series, format = (v) => String(v)
   const max = axis.max;
 
   if (!buckets.length || totals.every((t) => t === 0)) {
-    return html`<div class="flex items-center justify-center text-muted text-[13px] py-10 text-center px-4">${emptyText}</div>`;
+    return html`<div class="flex items-center justify-center text-muted text-sm py-10 text-center px-4">${emptyText}</div>`;
   }
 
   const plotW = width - PAD_L - PAD_R;

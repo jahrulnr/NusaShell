@@ -371,6 +371,12 @@ export const api = {
   disablePlugin: (pid) => request('POST', `/api/plugins/${id(pid)}/disable`),
   updatePlugin: (pid) => request('POST', `/api/plugins/${id(pid)}/update`, { timeout: 5 * 60_000 }),
   configurePlugin: (pid, body) => request('PATCH', `/api/plugins/${id(pid)}/config`, { body }),
+  // Account-scoped plugins keep their settings on named accounts; the
+  // password only ever travels on the write body's own field.
+  pluginAccounts: (pid, params = {}) => request('GET', `/api/plugins/${id(pid)}/accounts` + q(params)),
+  addPluginAccount: (pid, body) => request('POST', `/api/plugins/${id(pid)}/accounts`, { body }),
+  editPluginAccount: (pid, account, body) => request('PATCH', `/api/plugins/${id(pid)}/accounts/${id(account)}`, { body }),
+  removePluginAccount: (pid, account) => request('DELETE', `/api/plugins/${id(pid)}/accounts/${id(account)}`),
   startProgram: (pid) => request('POST', `/api/plugins/${id(pid)}/program`, { timeout: 60_000 }),
   uninstallPlugin: (pid, keepData) => request('DELETE', `/api/plugins/${id(pid)}` + q({ keepData: keepData ? 'true' : 'false' })),
   marketplaces: () => request('GET', '/api/plugin-marketplaces'),

@@ -183,10 +183,10 @@ function Code({ name, text, line, truncated }) {
   }, [target, text]);
   const width = String(rows.length).length;
   return html`<div class="flex flex-col gap-2">
-    ${beyond && html`<div class="text-[12.5px] text-muted">${truncated
+    ${beyond && html`<div class="text-xs text-muted">${truncated
       ? `Line ${line} is past the part of this file the preview loaded (${rows.length} lines).`
       : `Line ${line} is past the end of the file (${rows.length} lines).`}</div>`}
-    <pre ref=${ref} class="text-[12.5px] leading-[1.55] font-mono overflow-auto"><code class="block min-w-max">${lines.map((l, i) => html`<div key=${i}
+    <pre ref=${ref} class="text-xs leading-[1.55] font-mono overflow-auto"><code class="block min-w-max">${lines.map((l, i) => html`<div key=${i}
         class=${cx('flex border-l-2', i + 1 === target ? 'border-accent bg-[color-mix(in_srgb,var(--accent)_14%,transparent)]' : 'border-transparent')} data-selected=${i + 1 === target ? '1' : undefined}>
         <span class=${cx('select-none text-right pr-3 shrink-0', i + 1 === target ? 'text-accent font-semibold' : 'text-faint')} style=${{ width: width + 2 + 'ch' }}>${i + 1}</span>
         ${l.__html != null ? html`<span class="whitespace-pre" dangerouslySetInnerHTML=${{ __html: l.__html }}></span>` : html`<span class="whitespace-pre">${l.text}</span>`}
@@ -279,9 +279,9 @@ export function FilePreview() {
         onExit=${() => setEditKey(null)} onSaved=${(t) => setSavedText({ key: p.key, text: t })}
         onEditState=${onEditState} />`
     : st.status === 'loading'
-    ? html`<div class="flex items-center gap-2 text-muted text-[13px] py-8 justify-center"><${Spinner} /> Loading the file…</div>`
+    ? html`<div class="flex items-center gap-2 text-muted text-sm py-8 justify-center"><${Spinner} /> Loading the file…</div>`
     : st.status === 'error'
-      ? html`<div class="flex items-start gap-2 text-[13px] py-6"><${Icon} name="alert" size=${16} class="text-warn shrink-0 mt-0.5" /><span>${st.error}</span></div>`
+      ? html`<div class="flex items-start gap-2 text-sm py-6"><${Icon} name="alert" size=${16} class="text-warn shrink-0 mt-0.5" /><span>${st.error}</span></div>`
       : st.kind === 'diagram' ? html`<${DiagramPreview} source=${p.source} />`
       : st.kind === 'image' ? html`<${ZoomView} label="Image" class="h-[62dvh]"><img src=${p.url} alt=${p.name} class="block max-w-none" /></${ZoomView}>`
       : st.kind === 'video' || st.kind === 'audio' ? html`<${Player} key=${p.url} kind=${st.kind} src=${p.url} />`
@@ -289,28 +289,28 @@ export function FilePreview() {
       : st.kind === 'markdown' ? html`<${MarkdownDoc} text=${shownText} conversationId=${conversationId} />`
       : html`<${Code} name=${p.name} text=${shownText} line=${p.line} truncated=${st.truncated} />`;
   const title = p.line > 0 && st.status === 'ready' && st.kind === 'text'
-    ? html`<span class="inline-flex items-center gap-2">${p.name}<span class="text-[11px] font-normal text-muted border border-line rounded px-1.5 py-0.5">line ${p.line}</span></span>`
+    ? html`<span class="inline-flex items-center gap-2">${p.name}<span class="text-2xs font-normal text-muted border border-line rounded px-1.5 py-0.5">line ${p.line}</span></span>`
     : p.name;
   const footer = editing
-    ? html`<span class="mr-auto text-[13px] text-muted min-w-0 truncate">${editState.status}</span>
+    ? html`<span class="mr-auto text-sm text-muted min-w-0 truncate">${editState.status}</span>
       <${Button} kind="ghost" onClick=${() => void editCtl.current?.cancel?.()}>Cancel</${Button}>
       <${Button} kind="primary" disabled=${!editState.dirty || editState.saving}
         onClick=${() => void editCtl.current?.save?.()}>Save</${Button}>`
     : html`
       <div class="mr-auto flex items-center gap-2 min-w-0">
         ${(p.back || []).length > 0 && html`<button type="button" onClick=${() => void backOne()} title=${p.back.at(-1).name}
-          class="h-8 pl-2 pr-2.5 sm:pr-3 inline-flex items-center gap-1.5 rounded-lg border border-line text-[13px] hover:bg-hover min-w-0 max-w-[16rem]">
+          class="h-8 pl-2 pr-2.5 sm:pr-3 inline-flex items-center gap-1.5 rounded-lg border border-line text-sm hover:bg-hover min-w-0 max-w-[16rem]">
           <${Icon} name="arrowLeft" size=${14} class="shrink-0" /><span class="truncate min-w-0">${p.back.at(-1).name}</span></button>`}
         ${st.truncated && html`<span class="text-xs text-faint truncate min-w-0">Showing the first ${fmtSize(st.shown)} of ${fmtSize(st.total)}.</span>`}
       </div>
       ${canEdit && html`<button type="button" aria-label="Edit" title="Edit" onClick=${() => setEditKey(p.key)}
-        class="h-8 w-8 sm:w-auto px-0 sm:px-3 inline-flex items-center justify-center gap-1.5 rounded-lg border border-line text-[13px] hover:bg-hover shrink-0"><${Icon} name="pencil" size=${14} /><span class="hidden sm:inline">Edit</span></button>`}
+        class="h-8 w-8 sm:w-auto px-0 sm:px-3 inline-flex items-center justify-center gap-1.5 rounded-lg border border-line text-sm hover:bg-hover shrink-0"><${Icon} name="pencil" size=${14} /><span class="hidden sm:inline">Edit</span></button>`}
       ${p.url && st.status !== 'error' && html`<a href=${p.url} target="_blank" rel="noopener" aria-label="Open original" title="Open original"
-        class="h-8 w-8 sm:w-auto px-0 sm:px-3 inline-flex items-center justify-center gap-1.5 rounded-lg border border-line text-[13px] hover:bg-hover shrink-0"><${Icon} name="external" size=${14} /><span class="hidden sm:inline">Open original</span></a>`}
+        class="h-8 w-8 sm:w-auto px-0 sm:px-3 inline-flex items-center justify-center gap-1.5 rounded-lg border border-line text-sm hover:bg-hover shrink-0"><${Icon} name="external" size=${14} /><span class="hidden sm:inline">Open original</span></a>`}
       ${p.candidate && html`<button type="button" aria-label="Reference in message" title="Reference in message" onClick=${() => { if (referenceInMessage(p.candidate)) close(); }}
-        class="h-8 w-8 sm:w-auto px-0 sm:px-3 inline-flex items-center justify-center gap-1.5 rounded-lg border border-line text-[13px] hover:bg-hover shrink-0"><${Icon} name="message" size=${14} /><span class="hidden sm:inline">Reference in message</span></button>`}
+        class="h-8 w-8 sm:w-auto px-0 sm:px-3 inline-flex items-center justify-center gap-1.5 rounded-lg border border-line text-sm hover:bg-hover shrink-0"><${Icon} name="message" size=${14} /><span class="hidden sm:inline">Reference in message</span></button>`}
       ${p.url && html`<a href=${download} download=${p.name} aria-label="Download" title="Download"
-        class="h-8 w-8 sm:w-auto px-0 sm:px-3 inline-flex items-center justify-center gap-1.5 rounded-lg bg-fg text-bg text-[13px] hover:opacity-90 shrink-0"><${Icon} name="download" size=${14} /><span class="hidden sm:inline">Download</span></a>`}`;
+        class="h-8 w-8 sm:w-auto px-0 sm:px-3 inline-flex items-center justify-center gap-1.5 rounded-lg bg-fg text-bg text-sm hover:opacity-90 shrink-0"><${Icon} name="download" size=${14} /><span class="hidden sm:inline">Download</span></a>`}`;
   return html`<${Dialog} open=${true} onClose=${() => void requestClose()} backdrop=${true} title=${title} class="w-[min(1000px,calc(100vw-24px))]"
     contentClass=${editing ? 'h-[min(85dvh,900px)]' : ''} bodyClass=${editing ? 'flex flex-col' : ''}
     footer=${footer}>

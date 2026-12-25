@@ -14,9 +14,8 @@ import {
   seriesColor, seriesVar, modelKey, foldSeries, breakdownSeries, bucketTotals, bucketLabel, bucketTitle,
   clockTime, dayTime,
 } from '../lib/telemetry.js';
-import { cx, Spinner, ErrorBlock, Button, IconButton, Select, Toggle, Tabs, fmtTokens, relTime } from './ui.js';
+import { cx, Button, ErrorBlock, IconButton, Select, Spinner, Tabs, TextInput, Toggle, relTime, fmtTokens } from './ui.js';
 
-const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
 import { Icon } from './icons.js';
 import { MenuButton } from './chat.js';
 import { WindowControls } from './window-controls.js';
@@ -28,7 +27,7 @@ import { OptionSearch } from './option-search.js';
 function Card({ title, action, children, class: cls = '', flush = false }) {
   return html`<div class=${cx('rounded-xl border border-line bg-panel', cls)}>
     <div class="flex items-center justify-between gap-3 px-4 py-3">
-      <span class="text-[13px] font-medium">${title}</span>${action}
+      <span class="text-sm font-medium">${title}</span>${action}
     </div>
     <div class=${flush ? '' : 'px-4 pb-4'}>${children}</div>
   </div>`;
@@ -124,12 +123,12 @@ function DeltaMark({ cur, prev, tone = 'volume' }) {
 function StatCard({ label, value, sub, deltaCur, deltaPrev, tone, sparkValues, sparkColor }) {
   return html`<div class="rounded-xl border border-line bg-panel px-4 py-3 min-w-0">
     <div class="text-xs text-faint">${label}</div>
-    <div class="text-[22px] leading-tight font-semibold tabular-nums mt-0.5 truncate">${value}</div>
+    <div class="text-xl leading-tight font-semibold tabular-nums mt-0.5 truncate">${value}</div>
     <div class="flex items-center gap-1.5 text-xs mt-0.5 min-h-4 whitespace-nowrap">
       <${DeltaMark} cur=${deltaCur} prev=${deltaPrev} tone=${tone} />
       <span class="text-faint">vs prev ${filters.range}</span>
     </div>
-    ${sub && html`<div class="text-[11px] text-faint truncate mt-0.5">${sub}</div>`}
+    ${sub && html`<div class="text-2xs text-faint truncate mt-0.5">${sub}</div>`}
     <div class="mt-1.5"><${Sparkline} values=${sparkValues} color=${sparkColor} /></div>
   </div>`;
 }
@@ -173,7 +172,7 @@ export function TelemetryView() {
     <header class="flex items-center gap-2 h-12 px-2 sm:px-4 border-b border-line shrink-0 window-drag">
       <${MenuButton} />
       <span class="font-medium">Telemetry</span>
-      <span class="text-muted text-[13px] hidden sm:inline">Recorded on this machine only</span>
+      <span class="text-muted text-sm hidden sm:inline">Recorded on this machine only</span>
       <span class="ml-auto flex items-center gap-1.5">
         ${loadedAt
           ? html`<span class="text-xs text-faint tabular-nums">Updated ${clockTime(loadedAt)}</span>`
@@ -196,11 +195,11 @@ export function TelemetryView() {
 // own line above the numbers; five fixed columns beside it would leave it no
 // room.
 const MODEL_GRID = 'grid grid-cols-5 @xl:grid-cols-[minmax(0,1fr)_3.25rem_3.5rem_3.5rem_3.75rem_4rem] gap-x-2 w-full px-1 -mx-1';
-const MODEL_ROW = cx(MODEL_GRID, 'items-center gap-y-1 py-1.5 text-left text-[13px]');
+const MODEL_ROW = cx(MODEL_GRID, 'items-center gap-y-1 py-1.5 text-left text-sm');
 const MODEL_NAME = 'col-span-5 @xl:col-span-1 flex items-baseline gap-2 min-w-0';
 
 function ModelTableHead() {
-  return html`<div class=${cx(MODEL_GRID, 'items-baseline text-[11px] text-faint pb-1.5 whitespace-nowrap')}>
+  return html`<div class=${cx(MODEL_GRID, 'items-baseline text-2xs text-faint pb-1.5 whitespace-nowrap')}>
     <span class="hidden @xl:block">Model</span><span class="text-right">Requests</span><span class="text-right">Tokens</span>
     <span class="text-right">Cost</span><span class="text-right">Latency</span><span class="text-right">Errors</span>
   </div>`;
@@ -211,18 +210,18 @@ function ModelTableHead() {
 function ModelTableRow({ m, rank, onPick }) {
   return html`<button type="button" onClick=${() => onPick(m)} class=${cx(MODEL_ROW, 'rounded-md hover:bg-hover')}>
     <span class=${MODEL_NAME}>
-      <span class="text-faint tabular-nums shrink-0 text-[11px] w-4 text-right">${rank}</span>
+      <span class="text-faint tabular-nums shrink-0 text-2xs w-4 text-right">${rank}</span>
       <span class="size-2 rounded-sm shrink-0 self-center" style=${{ background: seriesColor(modelKey(m)) }}></span>
       <span class="flex-1 min-w-0 flex @xl:block items-baseline gap-2">
         <span class="block font-medium truncate shrink-0 max-w-full" title=${m.model}>${m.model}</span>
-        <span class="block min-w-0 text-[11px] text-faint truncate">${m.runtimeId}</span>
+        <span class="block min-w-0 text-2xs text-faint truncate">${m.runtimeId}</span>
       </span>
     </span>
     <span class="tabular-nums text-right whitespace-nowrap">${fmtCount(m.requests)}</span>
     <span class="tabular-nums text-right whitespace-nowrap">${fmtTokens(totalsMetric(m, 'tokens'))}</span>
     <span class="tabular-nums text-right whitespace-nowrap">${fmtCost(m.costUsd, m.estimatedRequests > 0)}</span>
     <span class="tabular-nums text-muted text-right whitespace-nowrap">${fmtMs(m.avgDurationMs)}</span>
-    <span class="text-right whitespace-nowrap">${m.failed > 0 && html`<span class="text-[11px] text-bad tabular-nums">${m.failed === 1 ? '1 error' : `${m.failed} errors`}</span>`}</span>
+    <span class="text-right whitespace-nowrap">${m.failed > 0 && html`<span class="text-2xs text-bad tabular-nums">${m.failed === 1 ? '1 error' : `${m.failed} errors`}</span>`}</span>
   </button>`;
 }
 
@@ -231,7 +230,7 @@ function ModelTableRow({ m, rank, onPick }) {
 function ModelsOtherRow({ other }) {
   return html`<div class=${cx(MODEL_ROW, 'rounded-md')}>
     <span class=${MODEL_NAME}>
-      <span class="text-faint tabular-nums shrink-0 text-[11px] w-4 text-right"></span>
+      <span class="text-faint tabular-nums shrink-0 text-2xs w-4 text-right"></span>
       <span class="size-2 rounded-sm shrink-0 self-center" style=${{ background: 'var(--series-other)' }}></span>
       <span class="flex-1 min-w-0">
         <span class="block font-medium truncate">Other · ${other.count} models</span>
@@ -241,7 +240,7 @@ function ModelsOtherRow({ other }) {
     <span class="tabular-nums text-right whitespace-nowrap">${fmtTokens(totalsMetric(other, 'tokens'))}</span>
     <span class="tabular-nums text-right whitespace-nowrap">${fmtCost(other.costUsd, other.estimatedRequests > 0)}</span>
     <span class="tabular-nums text-muted text-right whitespace-nowrap">${fmtMs(other.avgDurationMs)}</span>
-    <span class="text-right whitespace-nowrap">${other.failed > 0 && html`<span class="text-[11px] text-bad tabular-nums">${other.failed === 1 ? '1 error' : `${other.failed} errors`}</span>`}</span>
+    <span class="text-right whitespace-nowrap">${other.failed > 0 && html`<span class="text-2xs text-bad tabular-nums">${other.failed === 1 ? '1 error' : `${other.failed} errors`}</span>`}</span>
   </div>`;
 }
 
@@ -255,9 +254,9 @@ function ModelsFilterRows({ onPick }) {
     ${mq.state === 'loading' && mq.rows.length === 0
       ? html`<div class="flex justify-center py-6"><${Spinner} size=${16} /></div>`
       : mq.state === 'error'
-        ? html`<p class="text-muted text-[13px] py-6 text-center">${mq.error}</p>`
+        ? html`<p class="text-muted text-sm py-6 text-center">${mq.error}</p>`
         : mq.rows.length === 0
-          ? html`<p class="text-muted text-[13px] py-6 text-center">No models match.</p>`
+          ? html`<p class="text-muted text-sm py-6 text-center">No models match.</p>`
           : mq.rows.map((m, i) => html`<${ModelTableRow} key=${modelKey(m)} m=${m} rank=${i + 1} onPick=${onPick} />`)}
     ${mq.state === 'ready' && mq.rows.length > 0 && mq.rows.length < mq.total && html`
       <div class="pt-2 text-center">
@@ -318,7 +317,7 @@ function OverviewTab({ onLoaded }) {
         onChange=${(runtime) => { setFilters({ runtime, runtimeId: '', model: '' }); bump(); }} />
     </${FilterRow}>
     ${t.requests === 0 ? html`<${Card} title="Usage">
-      <p class="text-muted text-[13px] py-6 text-center">No model calls in this range yet — NusaShell records each provider request and agent turn from this version on.</p>
+      <p class="text-muted text-sm py-6 text-center">No model calls in this range yet — NusaShell records each provider request and agent turn from this version on.</p>
     </${Card}>` : html`
     <div class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
       <${StatCard} label="Requests" value=${fmtCount(t.requests)}
@@ -347,14 +346,14 @@ function OverviewTab({ onLoaded }) {
       <${ChartCard} title="Token breakdown" buckets=${u.buckets} labels=${labels} series=${breakdownSeries(u)} format=${fmtTokens} />
       ${t.pricedRequests === 0
         ? html`<${Card} title="Est. cost by model">
-            <p class="text-muted text-[13px] py-8 text-center">No model in this range has a known price.</p>
+            <p class="text-muted text-sm py-8 text-center">No model in this range has a known price.</p>
           </${Card}>`
         : html`<${ChartCard} title="Est. cost by model" buckets=${u.buckets} labels=${labels} series=${foldSeries(u, 'cost')} format=${fmtUsd} />`}
       <${Card} title="Requests by purpose">
         ${(u.purposes || []).length === 0
-          ? html`<p class="text-muted text-[13px] py-8 text-center">No calls recorded in this range.</p>`
+          ? html`<p class="text-muted text-sm py-8 text-center">No calls recorded in this range.</p>`
           : html`<div class="flex flex-col gap-2.5 py-1">
-            ${(u.purposes || []).map((row) => html`<div key=${row.purpose} class="flex items-center gap-3 text-[13px]">
+            ${(u.purposes || []).map((row) => html`<div key=${row.purpose} class="flex items-center gap-3 text-sm">
               <span class="w-24 shrink-0 truncate">${PURPOSE_LABELS[row.purpose] || row.purpose}</span>
               <span class="flex-1 h-2 rounded-full bg-hover overflow-hidden">
                 <span class="block h-full rounded-full" style=${{ width: `${t.requests ? Math.max(1.5, (row.requests / t.requests) * 100) : 0}%`, background: 'var(--accent)' }}></span>
@@ -367,13 +366,13 @@ function OverviewTab({ onLoaded }) {
 
     <div class="grid lg:grid-cols-2 gap-3 mt-3">
       <${Card} title="Top models">
-        <input class=${cx(inputCls, 'h-7 text-xs mb-2')} value=${filters.modelQuery}
+        <${TextInput} dense class="mb-2" value=${filters.modelQuery}
           placeholder="Filter models" aria-label="Filter models"
           onInput=${(e) => setModelsQuery(e.target.value)} />
         ${modelsPage.query !== ''
           ? html`<${ModelsFilterRows} onPick=${pickModel} />`
           : (u.models || []).length === 0
-            ? html`<p class="text-muted text-[13px] py-6 text-center">No models recorded in this range.</p>`
+            ? html`<p class="text-muted text-sm py-6 text-center">No models recorded in this range.</p>`
             : html`<div class="@container">
               <${ModelTableHead} />
               ${(u.models || []).map((m, i) => html`<${ModelTableRow} key=${modelKey(m)} m=${m} rank=${i + 1} onPick=${pickModel} />`)}
@@ -382,13 +381,13 @@ function OverviewTab({ onLoaded }) {
       </${Card}>
       <${Card} title="Top threads">
         ${(u.threads || []).length === 0
-          ? html`<p class="text-muted text-[13px] py-6 text-center">No thread activity in this range.</p>`
+          ? html`<p class="text-muted text-sm py-6 text-center">No thread activity in this range.</p>`
           : html`<div>
-            <div class="grid grid-cols-[minmax(0,1fr)_6rem_5rem_4.6rem] items-baseline gap-x-3 text-[11px] text-faint pb-1.5">
+            <div class="grid grid-cols-[minmax(0,1fr)_6rem_5rem_4.6rem] items-baseline gap-x-3 text-2xs text-faint pb-1.5">
               <span>Thread</span><span class="text-right">Tokens</span><span class="text-right">Requests</span><span></span>
             </div>
             ${(u.threads || []).map((th) => html`<div key=${th.conversationId}
-              class="grid grid-cols-[minmax(0,1fr)_6rem_5rem_4.6rem] items-baseline gap-x-3 py-1.5 text-[13px]">
+              class="grid grid-cols-[minmax(0,1fr)_6rem_5rem_4.6rem] items-baseline gap-x-3 py-1.5 text-sm">
               ${th.deleted
                 ? html`<span class="text-faint truncate">Deleted thread <span class="font-mono text-xs">${th.conversationId.slice(0, 8)}</span></span>`
                 : html`<a class="text-accent hover:underline truncate" href=${`#/c/${encodeURIComponent(th.conversationId)}`}>${th.title || 'Untitled'}</a>`}
@@ -497,7 +496,7 @@ function RequestsTab({ onLoaded }) {
       ['Runtime', `${RUNTIME_LABELS[c.runtime] || c.runtime} · ${c.runtimeId}`],
     ];
     return html`<tr key=${c.id + 'd'}><td colspan="12" class="bg-raised/60 px-4 py-3">
-      <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-x-4 gap-y-2 text-[12px]">
+      <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-x-4 gap-y-2 text-xs">
         ${fields.map(([k, v]) => html`<div key=${k}><div class="text-faint">${k}</div><div class="tabular-nums break-words">${v}</div></div>`)}
         <div class="col-span-2 sm:col-span-3 lg:col-span-5"><div class="text-faint">Conversation</div>
           <div class="font-mono text-xs break-all">${c.conversationId || '—'}</div></div>
@@ -526,7 +525,7 @@ function RequestsTab({ onLoaded }) {
     ${error && status === 'ready' && html`<div class="mb-3"><${ErrorBlock} title="Could not refresh" message=${error} onRetry=${() => { setError(null); load(null, false); }} /></div>`}
     <${Card} title="Model calls" flush=${true} class="overflow-hidden">
       <div role="region" tabindex="0" aria-label="Model call records" class=${cx('overflow-x-auto', refreshing && 'opacity-60')}>
-        <table class="w-full text-[12px] tabular-nums">
+        <table class="w-full text-xs tabular-nums">
           <thead>
             <tr class="border-y border-line text-left text-xs text-faint">
               ${head.map((h) => html`<th key=${h} scope="col" class="sticky top-0 bg-panel font-medium py-2 px-2 whitespace-nowrap">${h}</th>`)}
@@ -538,13 +537,13 @@ function RequestsTab({ onLoaded }) {
               <tr key=${c.id} onClick=${() => setExpanded(expanded === c.id ? null : c.id)}
                 class=${cx('border-b border-line cursor-pointer hover:bg-hover', expanded === c.id && 'bg-hover')}>
                 <td class="py-2 px-2 whitespace-nowrap text-muted">${fmtLocal(c.at)}</td>
-                <td class="py-2 px-2 max-w-44"><div class="truncate">${c.model}</div><div class="text-[11px] text-faint truncate">${c.runtimeId}</div></td>
+                <td class="py-2 px-2 max-w-44"><div class="truncate">${c.model}</div><div class="text-2xs text-faint truncate">${c.runtimeId}</div></td>
                 <td class="py-2 px-2 max-w-40">
                   ${!c.conversationId ? '—' : c.deleted
                     ? html`<span class="text-faint">Deleted</span>`
                     : html`<a class="text-accent hover:underline truncate block" href=${`#/c/${encodeURIComponent(c.conversationId)}`} onClick=${(e) => e.stopPropagation()}>${c.title || 'Untitled'}</a>`}
                 </td>
-                <td class="py-2 px-2 whitespace-nowrap"><span class="text-[11px] border border-line rounded-full px-2 py-0.5 whitespace-nowrap">${PURPOSE_LABELS[c.purpose] || c.purpose}</span></td>
+                <td class="py-2 px-2 whitespace-nowrap"><span class="text-2xs border border-line rounded-full px-2 py-0.5 whitespace-nowrap">${PURPOSE_LABELS[c.purpose] || c.purpose}</span></td>
                 <td class="py-2 px-2 whitespace-nowrap" title=${`${fmtCount(c.input)} input · ${fmtCount(c.cacheRead)} cache read · ${fmtCount(c.cacheWrite)} cache write`}>${fmtTok((c.input || 0) + (c.cacheRead || 0) + (c.cacheWrite || 0))}</td>
                 <td class="py-2 px-2 whitespace-nowrap">${fmtTok(c.cacheRead)}</td>
                 <td class="py-2 px-2 whitespace-nowrap">${fmtTok(c.output)}</td>
@@ -552,21 +551,21 @@ function RequestsTab({ onLoaded }) {
                 <td class="py-2 px-2 whitespace-nowrap">${c.ttftMs ? fmtMs(c.ttftMs) : '—'}</td>
                 <td class="py-2 px-2 whitespace-nowrap">
                   <div>${fmtMs(c.durationMs)}</div>
-                  <div class="text-[10px] text-faint">${c.runtime === 'agent' ? 'agent turn' : 'provider request'}</div>
+                  <div class="text-2xs text-faint">${c.runtime === 'agent' ? 'agent turn' : 'provider request'}</div>
                 </td>
                 <td class="py-2 px-2 whitespace-nowrap" title=${c.runtime === 'agent'
                   ? 'Estimated: the visible answer text over the span it arrived in'
                   : 'Provider-reported output over the request after TTFT'}>${speed(c) != null ? `${c.runtime === 'agent' ? '~' : ''}${Math.round(speed(c))} tok/s` : '—'}</td>
                 <td class="py-2 px-2 whitespace-nowrap">
                   ${c.failed
-                    ? html`<span class="inline-flex items-center gap-1 text-[11px] font-medium text-bad border border-bad/30 bg-bad/10 rounded-full px-2 py-0.5">${c.errorKind || 'failed'}</span>`
+                    ? html`<span class="inline-flex items-center gap-1 text-2xs font-medium text-bad border border-bad/30 bg-bad/10 rounded-full px-2 py-0.5">${c.errorKind || 'failed'}</span>`
                     : c.finishReason === 'length'
                       ? html`<span class="text-warn">length</span>`
                       : html`<span class="text-faint">${c.finishReason || 'ok'}</span>`}
                 </td>
               </tr>
               ${expanded === c.id && detailRow(c)}`)}
-            ${status === 'ready' && rows.length === 0 && html`<tr><td colspan="12" class="px-4 py-10 text-center text-muted text-[13px]">No model calls match these filters in this range.</td></tr>`}
+            ${status === 'ready' && rows.length === 0 && html`<tr><td colspan="12" class="px-4 py-10 text-center text-muted text-sm">No model calls match these filters in this range.</td></tr>`}
           </tbody>
         </table>
       </div>
@@ -782,7 +781,7 @@ function GuardTab({ onLoaded }) {
     return html`<div>
       ${head}
       <${Card} title="Guard decisions" action=${action}>
-        <p class="text-[13px] text-muted py-6 text-center">Guard audit is not available on this server.</p>
+        <p class="text-sm text-muted py-6 text-center">Guard audit is not available on this server.</p>
       </${Card}>
     </div>`;
   }
@@ -796,7 +795,7 @@ function GuardTab({ onLoaded }) {
   const verdictBadge = (d) => {
     const deny = d.decision === 'deny';
     const conf = d.failed ? '' : (typeof d.confidence === 'number' && d.confidence > 0 ? ` · ${d.confidence.toFixed(2)}` : '');
-    return html`<span class=${cx('text-[11px] px-1.5 py-0.5 rounded border whitespace-nowrap',
+    return html`<span class=${cx('text-2xs px-1.5 py-0.5 rounded border whitespace-nowrap',
       deny ? 'border-bad text-bad' : 'border-ok text-ok')}>${d.decision || '—'}${conf}</span>`;
   };
 
@@ -816,21 +815,21 @@ function GuardTab({ onLoaded }) {
     const scope = ch.scopeKind === 'contact' && ch.scopeId
       ? `contact · ${ch.scopeName || ch.scopeId}`
       : [ch.scopeKind, ch.scopeId].filter(Boolean).join(' · ');
-    return html`<div key=${d.id} class="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 text-[13px]">
+    return html`<div key=${d.id} class="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 text-sm">
       <span class="text-faint text-xs whitespace-nowrap" title=${d.at}>${fmtLocal(d.at)}</span>
-      <span class="text-[11px] px-1.5 py-0.5 rounded border border-line text-muted whitespace-nowrap">Configuration change</span>
+      <span class="text-2xs px-1.5 py-0.5 rounded border border-line text-muted whitespace-nowrap">Configuration change</span>
       <span class="text-muted">${ch.actor}</span>
       <span class="text-faint">${scope}</span>
       <span class="flex-1 min-w-40 text-muted break-words">${checkpointSet(ch.before)} → ${checkpointSet(ch.after)}</span>
       <span class="text-faint text-xs whitespace-nowrap">${ch.guardAssigned ? 'guard model assigned' : 'no guard model assigned'}</span>
     </div>`;
   };
-  const decisionRow = (d) => html`<div key=${d.id} class="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 text-[13px]">
+  const decisionRow = (d) => html`<div key=${d.id} class="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 text-sm">
     <span class="text-faint text-xs whitespace-nowrap" title=${d.at}>${fmtLocal(d.at)}</span>
     <span class="font-medium max-w-40 truncate">${d.contactName || d.contactId || 'Unknown sender'}</span>
     <span class="text-faint">${d.checkpoint}</span>
     ${verdictBadge(d)}
-    ${d.failed && html`<span class="text-[11px] text-warn">fail-closed</span>`}
+    ${d.failed && html`<span class="text-2xs text-warn">fail-closed</span>`}
     <span class="flex-1 min-w-40 text-muted break-words">${d.reason || ''}</span>
     <span class="text-faint text-xs whitespace-nowrap">${fmtMs(d.latencyMs)} · in ${fmtCount(d.inputTokens)} · out ${fmtCount(d.outputTokens)}</span>
     ${d.model && html`<span class="text-faint text-xs font-mono">${d.model}</span>`}
@@ -845,7 +844,7 @@ function GuardTab({ onLoaded }) {
         : html`<div class=${cx('divide-y divide-line', refreshing && 'opacity-60')}>
             ${rows.map((d) => (d.kind === 'change' ? changeRow(d) : decisionRow(d)))}
             ${rows.length === 0 && html`<div class="px-4 py-10 text-center">
-              <p class="text-muted text-[13px]">No guard decisions in this range.</p>
+              <p class="text-muted text-sm">No guard decisions in this range.</p>
               <p class="text-faint text-xs mt-1">The guard runs on contact turns with a checkpoint on.</p>
             </div>`}
             ${nextAt != null && html`<div class="px-4 py-3 flex justify-center">
@@ -925,7 +924,7 @@ function ServerLogTab({ onLoaded }) {
       INFO: 'text-muted border-line',
       DEBUG: 'text-faint border-line',
     }[lv] || 'text-muted border-line';
-    return html`<span class=${cx('inline-block text-[10px] font-semibold tracking-wide border rounded px-1.5 py-px w-12 text-center', cls)}>${lv}</span>`;
+    return html`<span class=${cx('inline-block text-2xs font-semibold tracking-wide border rounded px-1.5 py-px w-12 text-center', cls)}>${lv}</span>`;
   };
 
   const counts = doc.counts || { debug: 0, info: 0, warn: 0, error: 0 };
@@ -948,11 +947,11 @@ function ServerLogTab({ onLoaded }) {
       </div>
       <div class="relative min-w-44 flex-1 max-w-xs">
         <span class="absolute left-2.5 top-1/2 -translate-y-1/2 text-faint"><${Icon} name="search" size=${14} /></span>
-        <input type="text" value=${qInput} onInput=${(e) => setQInput(e.target.value)} placeholder="Search the log…"
+        <${TextInput} value=${qInput} onInput=${(e) => setQInput(e.target.value)} placeholder="Search the log…"
           aria-label="Search the server log"
-          class="h-8 w-full rounded-lg bg-raised border border-line pl-8 pr-2.5 text-[13px] outline-none focus:border-accent" />
+          class="pl-8 pr-2.5" />
       </div>
-      <label class="inline-flex items-center gap-2 text-[13px] text-muted">
+      <label class="inline-flex items-center gap-2 text-sm text-muted">
         <${Toggle} checked=${follow} onChange=${setFollow} label="Follow new entries" /> Follow
       </label>
     </form>
@@ -961,7 +960,7 @@ function ServerLogTab({ onLoaded }) {
     ${doc.status === 'ready' && html`
       <${Card} title="Server log" flush=${true} class="overflow-hidden">
         ${doc.entries.length === 0
-          ? html`<p class="text-muted text-[13px] px-4 py-10 text-center">No log lines match — the server writes here as it runs; lines appear within seconds.</p>`
+          ? html`<p class="text-muted text-sm px-4 py-10 text-center">No log lines match — the server writes here as it runs; lines appear within seconds.</p>`
           : html`<div class="font-mono text-xs">
             ${doc.entries.map((e) => html`
               <div key=${e.seq} class="border-b border-line last:border-b-0">
@@ -971,7 +970,7 @@ function ServerLogTab({ onLoaded }) {
                   ${levelBadge(e.level)}
                   <span class="flex-1 basis-44 min-w-0 break-words">${e.message}</span>
                   <span class="flex flex-wrap gap-1 min-w-0 basis-full sm:basis-auto">
-                    ${(e.attrs || []).map((a) => html`<span key=${a.key} class="text-[11px] text-muted border border-line rounded px-1.5 py-px max-w-56 truncate">
+                    ${(e.attrs || []).map((a) => html`<span key=${a.key} class="text-2xs text-muted border border-line rounded px-1.5 py-px max-w-56 truncate">
                       <span class="text-faint">${a.key}=</span>${expanded === e.seq ? a.value : (a.value.length > 80 ? a.value.slice(0, 80) + '…' : a.value)}
                     </span>`)}
                   </span>
@@ -1032,7 +1031,7 @@ function DiagnosticsTab({ onLoaded }) {
   </button>`;
 
   return html`<div>
-    <p class="text-muted text-[13px] mb-3">Provider traffic diagnostics — bodies are never kept.</p>
+    <p class="text-muted text-sm mb-3">Provider traffic diagnostics — bodies are never kept.</p>
     <div class="flex flex-wrap items-center gap-1.5 mb-3">
       ${chip('All', '', null)}
       ${kinds.map((k) => chip(k.kind, k.kind, k.count))}
@@ -1041,9 +1040,9 @@ function DiagnosticsTab({ onLoaded }) {
     <form noValidate onSubmit=${(e) => e.preventDefault()} class="mb-4">
       <div class="relative min-w-44 max-w-xs">
         <span class="absolute left-2.5 top-1/2 -translate-y-1/2 text-faint"><${Icon} name="search" size=${14} /></span>
-        <input type="text" value=${qInput} onInput=${(e) => setQInput(e.target.value)} placeholder="Search the raw lines…"
+        <${TextInput} value=${qInput} onInput=${(e) => setQInput(e.target.value)} placeholder="Search the raw lines…"
           aria-label="Search diagnostics"
-          class="h-8 w-full rounded-lg bg-raised border border-line pl-8 pr-2.5 text-[13px] outline-none focus:border-accent" />
+          class="pl-8 pr-2.5" />
       </div>
     </form>
     ${doc.status === 'loading' && html`<div class="flex flex-col gap-2">${[0, 1, 2, 3].map((i) => html`<${Skeleton} key=${i} class="h-9" />`)}</div>`}
@@ -1051,14 +1050,14 @@ function DiagnosticsTab({ onLoaded }) {
     ${doc.status === 'ready' && html`
       <${Card} title="Diagnostic log" flush=${true} class="overflow-hidden">
         ${doc.entries.length === 0
-          ? html`<p class="text-muted text-[13px] px-4 py-10 text-center">No diagnostic records match — provider calls write here as they happen.</p>`
+          ? html`<p class="text-muted text-sm px-4 py-10 text-center">No diagnostic records match — provider calls write here as they happen.</p>`
           : html`<div class="font-mono text-xs">
             ${doc.entries.map((e, i) => html`
               <div key=${i} class="border-b border-line last:border-b-0">
                 <button type="button" onClick=${() => setExpanded(expanded === i ? null : i)}
                   class="w-full flex items-baseline gap-2.5 px-3 py-1.5 text-left hover:bg-hover">
                   <span class="text-faint shrink-0 tabular-nums">${dayTime(e.at)}</span>
-                  <span class=${cx('shrink-0 border rounded px-1.5 py-px text-[11px]', e.kind.endsWith('.error') ? 'text-bad border-bad/30 bg-bad/10' : 'border-line')}>${e.kind}</span>
+                  <span class=${cx('shrink-0 border rounded px-1.5 py-px text-2xs', e.kind.endsWith('.error') ? 'text-bad border-bad/30 bg-bad/10' : 'border-line')}>${e.kind}</span>
                   <span class="truncate flex-1 min-w-0 text-muted">${JSON.stringify(e.data ?? null)}</span>
                 </button>
                 ${expanded === i && html`<pre class="rawtext mx-3 mb-3">${JSON.stringify(e.data ?? null, null, 2)}</pre>`}
@@ -1099,7 +1098,7 @@ export function ControlActivity() {
     if (title) {
       return html`<span class="inline-flex items-baseline gap-1.5 min-w-0">
         <a class="text-accent hover:underline truncate" href=${'#/c/' + encodeURIComponent(id)} title=${id}>${title}</a>
-        <span class="font-mono text-[11px] text-faint truncate">${id}</span>
+        <span class="font-mono text-2xs text-faint truncate">${id}</span>
       </span>`;
     }
     return html`<a class="text-accent hover:underline font-mono truncate" href=${'#/c/' + encodeURIComponent(id)} title=${id}>${id}</a>`;
@@ -1135,8 +1134,8 @@ export function ControlActivity() {
 
   const stat = (label, value, sub) => html`<div class="rounded-xl border border-line bg-panel px-4 py-3 min-w-0">
     <div class="text-xs text-faint">${label}</div>
-    <div class="text-[20px] leading-tight font-semibold tabular-nums mt-0.5 truncate">${value}</div>
-    ${sub && html`<div class="text-[11px] text-faint truncate">${sub}</div>`}
+    <div class="text-xl leading-tight font-semibold tabular-nums mt-0.5 truncate">${value}</div>
+    ${sub && html`<div class="text-2xs text-faint truncate">${sub}</div>`}
   </div>`;
 
   return html`<div>
@@ -1151,19 +1150,19 @@ export function ControlActivity() {
       <${Select} dense label="Outcome" value=${outcome} options=${OUTCOME_OPTIONS} onChange=${setOutcome} />
       <div class="relative min-w-44 flex-1 max-w-xs">
         <span class="absolute left-2.5 top-1/2 -translate-y-1/2 text-faint"><${Icon} name="search" size=${14} /></span>
-        <input type="text" value=${q} onInput=${(e) => setQ(e.target.value)} placeholder="Search caller or target…"
+        <${TextInput} value=${q} onInput=${(e) => setQ(e.target.value)} placeholder="Search caller or target…"
           aria-label="Search cross-thread activity"
-          class="h-8 w-full rounded-lg bg-raised border border-line pl-8 pr-2.5 text-[13px] outline-none focus:border-accent" />
+          class="pl-8 pr-2.5" />
       </div>
       <span class="ml-auto"><${Button} kind="ghost" onClick=${load}>Refresh</${Button}></span>
     </div>
     ${doc.status === 'loading' && html`<div class="skeleton h-32 rounded-xl"></div>`}
     ${doc.status === 'error' && html`<${ErrorBlock} title="Could not load activity" message=${doc.error} onRetry=${load} />`}
-    ${doc.status === 'ready' && entries.length === 0 && html`<${Card} title="Cross-thread activity"><p class="text-muted text-[13px] py-6 text-center">No cross-thread calls yet — they appear when one thread asks another to read or send.</p></${Card}>`}
-    ${doc.status === 'ready' && entries.length > 0 && shown.length === 0 && html`<${Card} title="Cross-thread activity"><p class="text-muted text-[13px] py-6 text-center">No calls match these filters.</p></${Card}>`}
+    ${doc.status === 'ready' && entries.length === 0 && html`<${Card} title="Cross-thread activity"><p class="text-muted text-sm py-6 text-center">No cross-thread calls yet — they appear when one thread asks another to read or send.</p></${Card}>`}
+    ${doc.status === 'ready' && entries.length > 0 && shown.length === 0 && html`<${Card} title="Cross-thread activity"><p class="text-muted text-sm py-6 text-center">No calls match these filters.</p></${Card}>`}
     ${doc.status === 'ready' && shown.length > 0 && html`
       <${Card} title="Cross-thread activity" flush=${true} class="overflow-hidden">
-        <div>${shown.map((e, i) => html`<div key=${i} class="flex items-baseline gap-3 px-4 py-2 text-[13px] ${i ? 'border-t border-line' : ''}">
+        <div>${shown.map((e, i) => html`<div key=${i} class="flex items-baseline gap-3 px-4 py-2 text-sm ${i ? 'border-t border-line' : ''}">
           <span class="text-faint shrink-0 w-40 truncate" title=${e.at}>${new Date(e.at).toLocaleString()}</span>
           <span class="shrink-0 max-w-56 truncate">${peer(e.caller)}</span>
           <span class="font-mono shrink-0 w-28 truncate" title=${e.tool}>${e.tool}</span>
@@ -1182,7 +1181,7 @@ export function ControlActivity() {
 function ActivityTab({ onLoaded }) {
   useEffect(() => { onLoaded(); }, [onLoaded]);
   return html`<div>
-    <p class="text-muted text-[13px] mb-4">Conversation tool calls made by threads — metadata only, never message text or arguments.</p>
+    <p class="text-muted text-sm mb-4">Conversation tool calls made by threads — metadata only, never message text or arguments.</p>
     <${ControlActivity} />
   </div>`;
 }
@@ -1209,7 +1208,7 @@ function SystemTab({ onLoaded }) {
     return html`<${ErrorBlock} title="Could not load the system snapshot" message=${doc.error} onRetry=${load} />`;
   }
   const sys = doc.sys;
-  const row = (k, v, mono = false) => html`<div class="flex items-baseline justify-between gap-3 py-1 text-[13px]">
+  const row = (k, v, mono = false) => html`<div class="flex items-baseline justify-between gap-3 py-1 text-sm">
     <span class="text-faint">${k}</span><span class=${mono ? 'font-mono text-xs tabular-nums text-right break-all' : 'tabular-nums'}>${v}</span>
   </div>`;
   const parts = sys.storage || [];
@@ -1243,28 +1242,28 @@ function SystemTab({ onLoaded }) {
         ${row('Total pause', fmtMs(sys.pauseTotalMs))}
       </${Card}>
       <${Card} title="Goroutines">
-        <div class="text-[32px] leading-tight font-semibold tabular-nums pt-2">${fmtCount(sys.goroutines)}</div>
+        <div class="text-xl leading-tight font-semibold tabular-nums pt-2">${fmtCount(sys.goroutines)}</div>
         <p class="text-xs text-faint mt-1">Go routines running in this process right now.</p>
       </${Card}>
     </div>
     <${Card} title="Storage"
       action=${html`<span class="text-xs text-faint">Measured ${sys.measuredAt ? clockTime(sys.measuredAt) : '—'} · cached up to 60 s</span>`}>
       <div class="flex items-baseline gap-3 flex-wrap">
-        <span class="text-[26px] font-semibold tabular-nums">${fmtBytes(total)}</span>
+        <span class="text-xl font-semibold tabular-nums">${fmtBytes(total)}</span>
         <span class="font-mono text-xs text-muted break-all">${sys.storageDir}</span>
         <${Button} kind="ghost" onClick=${async () => { try { await navigator.clipboard.writeText(sys.storageDir || ''); } catch {} }}>
           <${Icon} name="copy" size=${13} /> Copy
         </${Button}>
       </div>
       ${parts.length === 0
-        ? html`<p class="text-muted text-[13px] py-6">Nothing measured under the storage dir yet.</p>`
+        ? html`<p class="text-muted text-sm py-6">Nothing measured under the storage dir yet.</p>`
         : html`
         <div class="flex gap-[2px] h-3.5 rounded-full overflow-hidden mt-3" role="img" aria-label=${`Storage by part, ${fmtBytes(total)} total`}>
           ${segments.map((p, i) => html`<div key=${p.name} title=${`${p.name} · ${fmtBytes(p.bytes)}`}
             style=${{ flexGrow: Math.max(p.bytes, 1), flexBasis: 0, background: p.name === 'Other' ? 'var(--series-other)' : seriesVar(i + 1) }}></div>`)}
         </div>
         <div class="mt-3 flex flex-col">
-          ${segments.map((p, i) => html`<div key=${p.name} class="flex items-center gap-2.5 py-1 text-[13px]">
+          ${segments.map((p, i) => html`<div key=${p.name} class="flex items-center gap-2.5 py-1 text-sm">
             <span class="size-2 rounded-sm shrink-0" style=${{ background: p.name === 'Other' ? 'var(--series-other)' : seriesVar(i + 1) }}></span>
             <span class="font-medium truncate">${p.name}</span>
             <span class="ml-auto tabular-nums">${fmtBytes(p.bytes)}</span>

@@ -199,13 +199,20 @@ func TestProviderIconSVGIsSandboxed(t *testing.T) {
 	}
 }
 
+func TestProviderWithoutAnIconAnswersNoContent(t *testing.T) {
+	rec := serve(engine(&fakeService{}), http.MethodGet, "/api/usage/provider/together/icon")
+	if rec.Code != http.StatusNoContent || rec.Body.Len() != 0 {
+		t.Fatalf("status %d body %q", rec.Code, rec.Body.String())
+	}
+}
+
 func TestProviderIconErrorProjectsTheServiceStatus(t *testing.T) {
-	svc := &fakeService{iconErr: apperror.NewNotFoundError("provider icon", errors.New("no image"))}
+	svc := &fakeService{iconErr: apperror.NewNotFoundError("provider", errors.New("no such provider"))}
 	rec := serve(engine(svc), http.MethodGet, "/api/usage/provider/missing/icon")
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
 	}
-	if got := decode(t, rec); got["detail"] != "provider icon not found" {
+	if got := decode(t, rec); got["detail"] != "provider not found" {
 		t.Fatalf("body %v", got)
 	}
 }

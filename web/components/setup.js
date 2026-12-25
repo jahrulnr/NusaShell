@@ -8,7 +8,8 @@ import { api, errorText } from '../lib/api.js';
 import { loadProviders, loadAgents, loadUsage, navigate } from '../lib/chat.js';
 import { editProject } from './projects.js';
 import { Icon, Logo } from './icons.js';
-import { cx, Button, Checkbox, ErrorBlock, Select, Spinner } from './ui.js';
+import { cx, Button, Checkbox, ErrorBlock, EmptyState, Field, Select, Spinner, TextInput } from './ui.js';
+import { Water } from './wave.js';
 import { WindowedList } from './windowed-list.js';
 import { API_STYLES, presetsForTab, presetProviderDocument } from '../lib/providers.js';
 import { modelPresets } from '../lib/modelpresets.js';
@@ -32,7 +33,6 @@ import {
   installFor, detectedFor,
 } from '../lib/setup.js';
 
-const inputCls = 'h-8 max-sm:h-10 rounded-lg bg-raised border border-line px-3 text-[13px] outline-none focus:border-accent w-full';
 const boxCls = 'rounded-xl border border-line bg-panel divide-y divide-line';
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^[^a-z0-9]+|-+$/g, '');
 
@@ -283,14 +283,11 @@ export function SetupWizard({ onHold, onDone, resume = null }) {
 // NusaShell and what it is being connected to. Its swell height is the
 // connection's state; the right slot lands the agent or preset's glyph.
 function WaveBand({ state: bandState, icon, name }) {
-  const wave = (h) => `M-240 44 q60 -${h} 120 0 ${'t120 0 '.repeat(16)}`;
   return html`<div class="setup-wave" data-state=${bandState} aria-hidden="true">
     <span class="setup-end"><${Logo} size=${48} /></span>
-    <svg class="water" viewBox="0 0 600 88" preserveAspectRatio="none"><g class="swell">
-      <path class="w2" d=${wave(56)} /><path class="w3" d=${wave(38)} /><path class="w1" d=${wave(56)} />
-    </g></svg>
+    <${Water} />
     <span key=${icon || name || 'none'} class=${cx('setup-end slot', (icon || name) && 'filled')}>
-      ${icon ? html`<${Icon} name=${icon} size=${24} />` : name ? html`<span class="text-[17px] font-semibold">${name[0]}</span>` : html`<${Icon} name="plus" size=${18} />`}
+      ${icon ? html`<${Icon} name=${icon} size=${24} />` : name ? html`<span class="text-lg font-semibold">${name[0]}</span>` : html`<${Icon} name="plus" size=${18} />`}
     </span>
   </div>`;
 }
@@ -298,10 +295,10 @@ function WaveBand({ state: bandState, icon, name }) {
 // Head is a step's centred title; the h1 takes focus on step changes
 // (tabindex -1, no visible ring — it is a focus target, not a control).
 const Head = ({ title, sub }) => html`<div class="text-center">
-  <h1 data-step-heading tabIndex="-1" class="text-[22px] sm:text-[26px] leading-tight font-semibold tracking-tight outline-none">${title}</h1>
-  <p class="text-muted text-[13px] mt-1.5">${sub}</p></div>`;
+  <h1 data-step-heading tabIndex="-1" class="text-xl leading-tight font-semibold tracking-tight outline-none">${title}</h1>
+  <p class="text-muted text-sm mt-1.5">${sub}</p></div>`;
 
-const Label = ({ children }) => html`<h2 class="text-[12px] font-medium text-muted px-1">${children}</h2>`;
+const Label = ({ children }) => html`<h2 class="text-xs font-medium text-muted px-1">${children}</h2>`;
 
 // ConnectSection is step 1: the three ways in, one screen.
 function ConnectSection({ notice, keyForm, setKeyForm, onHold, onConnectProvider, onProviderSaved, onAccount, onAgent, onInstall }) {
@@ -387,17 +384,15 @@ function FoundSection({ onHold, onAgent, onInstall }) {
     <${Label}>${FOUND_LABEL}</${Label}>
     ${det.status === 'loading' && html`<div class=${boxCls}>${[1, 2].map((i) => html`<div key=${i} class="px-3.5 py-3"><div class="skeleton h-9 rounded-lg"></div></div>`)}</div>`}
     ${det.status === 'error' && html`<${ErrorBlock} title="Could not look for agent CLIs" message=${det.error} onRetry=${load} />`}
-    ${det.status === 'ready' && !det.list.length && html`<div class="rounded-xl border border-dashed border-line p-5 text-center">
-      <p class="text-muted text-[13px]">${FOUND_NONE}</p>
-      <${Button} kind="primary" class="mt-3 max-sm:h-10" onClick=${onInstall}>${INSTALL_FIRST}</${Button}>
-    </div>`}
+    ${det.status === 'ready' && !det.list.length && html`<${EmptyState} desc=${FOUND_NONE}
+      action=${html`<${Button} kind="primary" class="max-sm:h-10" onClick=${onInstall}>${INSTALL_FIRST}</${Button}>`} />`}
     ${det.status === 'ready' && det.list.length > 0 && html`<div class=${boxCls}>
       ${det.list.map((c) => {
         const p = pv[c.id] || {};
         return html`<div key=${c.id}>
           <div class="flex items-center gap-3 px-3.5 py-3">
             <span class="size-9 shrink-0 rounded-lg bg-raised border border-line grid place-items-center text-muted"><${Icon} name=${slotIcon(c.id) || 'bot'} size=${18} /></span>
-            <span class="flex-1 min-w-0"><span class="block text-[13px] font-medium truncate">${c.name || c.id}</span><span class="block text-xs text-muted truncate">${FOUND_NOTE}</span></span>
+            <span class="flex-1 min-w-0"><span class="block text-sm font-medium truncate">${c.name || c.id}</span><span class="block text-xs text-muted truncate">${FOUND_NOTE}</span></span>
             <${Button} class="max-sm:h-10" busy=${!!p.busy} disabled=${probing && !p.busy} onClick=${() => connect(c)}>${p.busy ? PROBE_BUSY : (p.auth || p.timedOut ? CHECK_AGAIN : 'Connect')}</${Button}>
           </div>
           ${(p.auth || p.failed) && html`<div class="px-4 pb-3 flex flex-col gap-2">${bits(c)}</div>`}
@@ -431,13 +426,13 @@ function AccountSection({ onAccount, notice }) {
   };
   return html`<section class="flex flex-col gap-2">
     <${Label}>${ACCOUNT_LABEL}</${Label}>
-    ${notice && html`<p class="px-1 text-[13px] text-muted">${notice}</p>`}
+    ${notice && html`<p class="px-1 text-sm text-muted">${notice}</p>`}
     ${st.status === 'loading' && html`<div class=${boxCls}>${[1, 2].map((i) => html`<div key=${i} class="px-3.5 py-3"><div class="skeleton h-9 rounded-lg"></div></div>`)}</div>`}
     ${st.error && html`<${ErrorBlock} title="Could not load the sign-in options" message=${st.error} onRetry=${load} />`}
     ${st.status === 'ready' && !st.error && html`<div class=${boxCls}>
       ${st.presets.map((p) => html`<div key=${p.id} class="flex items-center gap-3 px-3.5 py-3">
         <span class="size-9 shrink-0 rounded-lg bg-raised border border-line grid place-items-center text-muted"><${Icon} name=${slotIcon(p.id)} size=${18} /></span>
-        <span class="flex-1 min-w-0"><span class="block text-[13px] font-medium truncate">${p.title || p.id}</span><span class="block text-xs text-muted">${ACCOUNT_NOTE[p.id] || p.why || ''}</span></span>
+        <span class="flex-1 min-w-0"><span class="block text-sm font-medium truncate">${p.title || p.id}</span><span class="block text-xs text-muted">${ACCOUNT_NOTE[p.id] || p.why || ''}</span></span>
         <${Button} class="max-sm:h-10" busy=${busyId === p.id} disabled=${!!busyId && busyId !== p.id} onClick=${() => connect(p)}>${busyId === p.id ? '…' : 'Sign in'}</${Button}>
       </div>`)}
     </div>`}
@@ -507,12 +502,12 @@ function KeySection({ keyForm, setKeyForm, onConnectProvider, onProviderSaved })
     <${Label}>${KEY_LABEL}</${Label}>
     <form noValidate class="rounded-xl border border-line bg-panel p-3.5 flex flex-col gap-2.5" onSubmit=${(e) => { e.preventDefault(); connect(); }}>
       ${preset.custom && html`<div class="grid sm:grid-cols-3 gap-2">
-        <input class=${inputCls} value=${keyForm.name} onInput=${(e) => setKeyForm((x) => ({ ...x, name: e.target.value }))} placeholder="Name" aria-label="Name" />
+        <${TextInput} class="max-sm:h-10" value=${keyForm.name} onInput=${(e) => setKeyForm((x) => ({ ...x, name: e.target.value }))} placeholder="Name" aria-label="Name" />
         <div class="min-w-0"><${Select} class="max-sm:[--ss-main-height:40px]" label="API style" value=${keyForm.style} options=${API_STYLES} onChange=${(v) => setKeyForm((x) => ({ ...x, style: v }))} disabled=${busy} /></div>
-        <input class=${inputCls + ' font-mono'} value=${keyForm.endpoint} onInput=${(e) => setKeyForm((x) => ({ ...x, endpoint: e.target.value }))} placeholder="https://api.example.com/v1" aria-label="Endpoint" inputmode="url" />
+        <${TextInput} class="max-sm:h-10 font-mono" value=${keyForm.endpoint} onInput=${(e) => setKeyForm((x) => ({ ...x, endpoint: e.target.value }))} placeholder="https://api.example.com/v1" aria-label="Endpoint" inputmode="url" />
       </div>`}
       <div class="flex flex-col sm:flex-row gap-2">
-        ${!preset.keyless && html`<input ref=${keyRef} class=${inputCls} type="password" autocomplete="off" value=${keyForm.key} onInput=${(e) => onKeyInput(e.target.value)} placeholder=${KEY_PLACEHOLDER} aria-label=${KEY_LABEL} />`}
+        ${!preset.keyless && html`<${TextInput} class="max-sm:h-10" inputRef=${keyRef} type="password" autocomplete="off" value=${keyForm.key} onInput=${(e) => onKeyInput(e.target.value)} placeholder=${KEY_PLACEHOLDER} aria-label=${KEY_LABEL} />`}
         <div class="sm:w-44 shrink-0"><${Select} class="max-sm:[--ss-main-height:40px]" label="Provider" value=${preset.id} options=${KEY_PROVIDERS.map((p) => ({ value: p.id, text: p.name }))} onChange=${(v) => setKeyForm((x) => ({ ...x, providerId: v, manual: true }))} disabled=${busy} /></div>
         <${Button} kind="primary" class="px-4 max-sm:h-10" type="submit" disabled=${!valid || busy} busy=${busy}>${busy ? KEY_BUSY : 'Connect'}</${Button}>
       </div>
@@ -569,16 +564,16 @@ export function SignInStep({ providerId, name, onBack, onSignedIn }) {
       <div class="skeleton h-4 w-52 rounded"></div>
     </div>`}
     ${view?.kind === 'pending' && html`<div class="flex flex-col items-center gap-4 rounded-xl border border-line bg-panel p-5">
-      <code class="select-all font-mono text-2xl sm:text-3xl font-semibold tracking-[0.18em]">${view.userCode}</code>
+      <code class="select-all font-mono text-xl font-semibold tracking-[0.18em]">${view.userCode}</code>
       <div class="flex items-center gap-3">
         <${Button} class="max-sm:h-10" onClick=${() => copy(view.userCode)}>${copied === 'code' ? COPIED : COPY}</${Button}>
         ${safeUrl && html`<a href=${url} target="_blank" rel="noopener noreferrer"
-          class="inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg px-3 h-8 max-sm:h-10 text-[13px] font-medium bg-accent text-accent-fg hover:brightness-110 transition">${CODE_OPEN}</a>`}
+          class="inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg px-3 h-8 max-sm:h-10 text-sm font-medium bg-accent text-accent-fg hover:brightness-110 transition">${CODE_OPEN}</a>`}
       </div>
       <p class="flex items-center gap-1.5 text-xs text-muted"><${Spinner} size=${12} /> ${CODE_WAITING}</p>
     </div>`}
     ${view?.kind === 'expired' && html`<div class="flex flex-col items-center gap-3">
-      <p class="text-[13px] text-muted">${CODE_EXPIRED}</p>
+      <p class="text-sm text-muted">${CODE_EXPIRED}</p>
       <${Button} onClick=${signIn.start}>${CODE_NEW}</${Button}>
     </div>`}
     ${view?.kind === 'error' && html`<${ErrorBlock} title="Sign-in failed" message=${view.text} onRetry=${signIn.start} />`}
@@ -706,8 +701,8 @@ export function AcpStep({ onBack, onSaved }) {
     return html`<div key=${e.id} class="rounded-xl border border-line bg-panel p-4 flex flex-col gap-2.5">
       <div class="flex items-center gap-2 flex-wrap">
         <span class="size-8 shrink-0 rounded-lg bg-raised border border-line grid place-items-center text-muted"><${Icon} name=${slotIcon(e.id) || 'bot'} size=${16} /></span>
-        <span class="font-medium text-[13px]">${e.label}</span>
-        <span class="rounded px-1 border border-line text-[10px] leading-4 text-faint">${e.freeLabel}</span>
+        <span class="font-medium text-sm">${e.label}</span>
+        <span class="rounded px-1 border border-line text-2xs leading-4 text-faint">${e.freeLabel}</span>
       </div>
       <p class="text-xs text-faint">${e.quotaNote}</p>
       <p class="text-xs text-faint">${e.termsNote}</p>
@@ -761,22 +756,22 @@ export function AcpStep({ onBack, onSaved }) {
     ${st.status === 'ready' && (manual
       ? html`<form noValidate class="flex flex-col gap-3 rounded-xl border border-line bg-panel p-4" onSubmit=${(e) => { e.preventDefault(); if (manualOk && !probing) useManual(); }}>
           <div class="grid sm:grid-cols-2 gap-3">
-            <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Command</span>
-              <input class=${inputCls + ' font-mono'} value=${m.command} onInput=${(e) => setM({ ...m, command: e.target.value })} placeholder="claude-agent-acp" />
-            </label>
-            <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Arguments <span class="text-faint">· optional</span></span>
-              <input class=${inputCls + ' font-mono'} value=${m.args} onInput=${(e) => setM({ ...m, args: e.target.value })} placeholder="--acp" />
-            </label>
+            <${Field} label="Command">
+              <${TextInput} class="max-sm:h-10 font-mono" value=${m.command} onInput=${(e) => setM({ ...m, command: e.target.value })} placeholder="claude-agent-acp" />
+            </${Field}>
+            <${Field} label=${html`Arguments <span class="text-faint">· optional</span>`}>
+              <${TextInput} class="max-sm:h-10 font-mono" value=${m.args} onInput=${(e) => setM({ ...m, args: e.target.value })} placeholder="--acp" />
+            </${Field}>
           </div>
-          <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Name <span class="text-faint">· optional</span></span>
-            <input class=${inputCls} value=${m.name} onInput=${(e) => setM({ ...m, name: e.target.value })} placeholder="My agent" />
-          </label>
+          <${Field} label=${html`Name <span class="text-faint">· optional</span>`}>
+            <${TextInput} class="max-sm:h-10" value=${m.name} onInput=${(e) => setM({ ...m, name: e.target.value })} placeholder="My agent" />
+          </${Field}>
           ${pm.auth && loginBits(pm, useManual, 'manual:login')}
           ${pm.failed && failBits(pm)}
           <div class="flex justify-end gap-2">${pm.timedOut && html`<${Button} onClick=${(e) => { e.preventDefault(); if (manualOk && !probing) useManual(); }}>${CHECK_AGAIN}</${Button}>`}<${Button} type="submit" kind="primary" busy=${!!pm.busy} disabled=${!manualOk || probing}
             onClick=${(e) => { e.preventDefault(); if (manualOk && !probing) useManual(); }}>${pm.busy ? PROBE_BUSY : 'Add agent'}</${Button}></div>
         </form>`
-      : html`<button type="button" onClick=${() => setManual(true)} class="self-start text-[13px] text-muted hover:text-fg underline">Enter a command by hand</button>`)}
+      : html`<button type="button" onClick=${() => setManual(true)} class="self-start text-sm text-muted hover:text-fg underline">Enter a command by hand</button>`)}
     ${err && html`<${ErrorBlock} title="Could not add the agent" message=${err} />`}
     <p class="text-xs text-faint">Agents run their own tools and ask before acting; you answer in the thread.</p>
   </div>`;
@@ -784,7 +779,7 @@ export function AcpStep({ onBack, onSaved }) {
 
 function Back({ onBack, disabled }) {
   return html`<button type="button" onClick=${onBack} disabled=${disabled}
-    class="self-start -ml-1 flex items-center gap-1 px-1 text-[13px] text-muted hover:text-fg disabled:opacity-50">
+    class="self-start -ml-1 flex items-center gap-1 px-1 text-sm text-muted hover:text-fg disabled:opacity-50">
     <${Icon} name="chevronLeft" size=${14} /> Back
   </button>`;
 }
@@ -845,7 +840,7 @@ function PickStep({ target, draft, onBack, onPick }) {
     const price = priceText(m);
     return html`<div class=${cx('flex items-center gap-3 px-3.5 py-2.5 border-l-2',
       on ? 'bg-hover border-accent' : cx('border-transparent', m.id === active ? 'bg-hover' : 'hover:bg-hover'))}>
-      <span class="flex-1 min-w-0"><span class="block text-[13px] font-medium truncate">${m.name || m.id}</span><span class="block text-xs text-faint font-mono truncate">${m.id}</span></span>
+      <span class="flex-1 min-w-0"><span class="block text-sm font-medium truncate">${m.name || m.id}</span><span class="block text-xs text-faint font-mono truncate">${m.id}</span></span>
       ${price !== '' && html`<span class=${cx('text-xs shrink-0 tabular-nums', price === 'Free' ? 'text-ok font-medium' : 'text-muted')}>${price}</span>`}
     </div>`;
   };
@@ -854,13 +849,11 @@ function PickStep({ target, draft, onBack, onPick }) {
     <${Head} title=${PICK_TITLE} sub=${st.status === 'ready' ? pickSub(target.name, models.length, priced) : target.name} />
     ${st.status === 'loading' && html`<div class="rounded-xl border border-line bg-panel">${[1, 2, 3, 4].map((i) => html`<div key=${i} class="px-3.5 py-3 border-b border-line last:border-0"><div class="skeleton h-8 rounded-lg"></div></div>`)}</div>`}
     ${st.status === 'error' && html`<${ErrorBlock} title=${PICK_FAILED} message=${st.error} onRetry=${resolve} />`}
-    ${st.status === 'ready' && !models.length && html`<div class="rounded-xl border border-dashed border-line p-5 text-center">
-      <p class="text-muted text-[13px]">${PICK_EMPTY}</p>
-    </div>`}
+    ${st.status === 'ready' && !models.length && html`<${EmptyState} desc=${PICK_EMPTY} />`}
     ${st.status === 'ready' && models.length > 0 && html`<div class="flex flex-col gap-2.5">
       <div class="flex gap-2">
-        <input class=${inputCls} placeholder=${PICK_SEARCH} aria-label=${PICK_SEARCH} value=${q} onInput=${(e) => setQ(e.target.value)} />
-        ${showFree && html`<div role="radiogroup" aria-label="Price" class="shrink-0 flex h-8 max-sm:h-10 rounded-lg border border-line bg-raised p-0.5 text-[13px]">
+        <${TextInput} class="max-sm:h-10" placeholder=${PICK_SEARCH} aria-label=${PICK_SEARCH} value=${q} onInput=${(e) => setQ(e.target.value)} />
+        ${showFree && html`<div role="radiogroup" aria-label="Price" class="shrink-0 flex h-8 max-sm:h-10 rounded-lg border border-line bg-raised p-0.5 text-sm">
           <button type="button" role="radio" aria-checked=${!freeOnly} onClick=${() => setFreeOnly(false)} class=${cx('px-3 h-full rounded-md', !freeOnly ? 'bg-hover' : 'text-muted')}>All</button>
           <button type="button" role="radio" aria-checked=${freeOnly} onClick=${() => setFreeOnly(true)} class=${cx('px-3 h-full rounded-md', freeOnly ? 'bg-hover' : 'text-muted')}>Free ${freeCount}</button>
         </div>`}
@@ -871,11 +864,11 @@ function PickStep({ target, draft, onBack, onPick }) {
               height=${`min(50vh, 28rem, ${rows.length * PICK_ROW_H}px)`} estimateRowHeight=${PICK_ROW_H} ariaLabel=${PICK_TITLE}
               activeKey=${active} onActiveChange=${setActive} onActivate=${(m) => setSel(m.id)}
               resetKey=${q + '|' + (freeOnly ? 'free' : 'all')} />`
-          : html`<p class="px-3.5 py-6 text-center text-[13px] text-muted">${PICK_NO_MATCH}</p>`}
+          : html`<p class="px-3.5 py-6 text-center text-sm text-muted">${PICK_NO_MATCH}</p>`}
       </div>
     </div>`}
     <div class="flex items-center gap-3">
-      <button type="button" onClick=${onBack} class="text-[13px] text-muted hover:text-fg max-sm:min-h-10">Back</button>
+      <button type="button" onClick=${onBack} class="text-sm text-muted hover:text-fg max-sm:min-h-10">Back</button>
       <span class="flex-1 text-right text-xs text-faint">${PICK_NOTE}</span>
       <${Button} kind="primary" class="px-4 max-sm:h-10" disabled=${!selModel} onClick=${() => selModel && onPick({ id: selModel.id, name: selModel.name || selModel.id })}>${SAY_HELLO}</${Button}>
     </div>
@@ -950,12 +943,12 @@ function HelloStep({ step, onUpdate, onBack, onAction, onDone }) {
         <p class="text-xs text-muted setup-rise" style=${{ animationDelay: '120ms' }}>${answeredIn(name, step.latencyMs)}</p>
       </div>
       <div class="flex justify-center setup-rise" style=${{ animationDelay: '240ms' }}>
-        <${Button} kind="primary" class="h-11 px-6 text-[14px] max-sm:h-12" disabled=${saving} onClick=${() => finish('start')}>${START}</${Button}>
+        <${Button} kind="primary" class="h-11 px-6 max-sm:h-12" disabled=${saving} onClick=${() => finish('start')}>${START}</${Button}>
       </div>
-      ${finishErr && html`<p role="alert" class="text-center text-[13px] text-bad">${finishErr}</p>`}
+      ${finishErr && html`<p role="alert" class="text-center text-sm text-bad">${finishErr}</p>`}
       <div class="setup-rise flex flex-col gap-5 border-t border-line pt-5" style=${{ animationDelay: '360ms' }}>
         <div>
-          <${Checkbox} checked=${utility} onChange=${setUtility}><span class="text-[13px] font-medium">${UTILITY_LABEL}</span></${Checkbox}>
+          <${Checkbox} checked=${utility} onChange=${setUtility}><span class="text-sm font-medium">${UTILITY_LABEL}</span></${Checkbox}>
           <p class="pl-[22px] text-xs text-muted mt-0.5">${UTILITY_NOTE}</p>
         </div>
         <div class="flex flex-col gap-2">
@@ -964,7 +957,7 @@ function HelloStep({ step, onUpdate, onBack, onAction, onDone }) {
             ${NEXT.map((n) => html`<button key=${n.id} type="button" disabled=${saving} onClick=${() => finish(n.id)}
               class="flex sm:flex-col items-center sm:items-start gap-3 rounded-xl border border-line bg-panel p-3.5 text-left hover:border-accent/60 hover:bg-hover disabled:opacity-50">
               <span class="text-muted"><${Icon} name=${n.icon} size=${18} /></span>
-              <span><span class="block text-[13px] font-medium">${n.title}</span><span class="block text-xs text-muted mt-0.5">${n.note}</span></span>
+              <span><span class="block text-sm font-medium">${n.title}</span><span class="block text-xs text-muted mt-0.5">${n.note}</span></span>
             </button>`)}
           </div>
         </div>
@@ -994,9 +987,9 @@ function HelloStep({ step, onUpdate, onBack, onAction, onDone }) {
 
   return html`<div class="flex flex-col gap-6">
     <${Head} title=${helloTitle(name)} sub=${HELLO_SUB} />
-    ${step.slow && html`<p class="text-center text-[13px] text-muted">${HELLO_SLOW}</p>`}
+    ${step.slow && html`<p class="text-center text-sm text-muted">${HELLO_SLOW}</p>`}
     <div class="flex justify-center">
-      <button type="button" onClick=${cancel} class="text-[13px] text-muted hover:text-fg max-sm:min-h-10">Back</button>
+      <button type="button" onClick=${cancel} class="text-sm text-muted hover:text-fg max-sm:min-h-10">Back</button>
     </div>
   </div>`;
 }

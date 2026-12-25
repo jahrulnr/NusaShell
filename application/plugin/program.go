@@ -261,6 +261,11 @@ func (a *App) programView(p *aggregate.Plugin, app *valueobject.PluginApp) *Prog
 // values, the same projection MCPServers runs for the runtime. While
 // required settings are missing the preview would lie, so it stays empty.
 func (a *App) programServers(p *aggregate.Plugin, app *valueobject.PluginApp) []ProgramServerView {
+	if app.AccountScoped {
+		// Accounts each launch their own server; there is no singleton
+		// preview to show.
+		return nil
+	}
 	manifest := p.Manifest()
 	var names []string
 	for name, server := range manifest.Components.MCPServers {

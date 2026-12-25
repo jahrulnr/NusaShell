@@ -15,7 +15,7 @@ import { channelName, channelBadge } from '../lib/turn.js';
 import { api, errorText } from '../lib/api.js';
 import { toast } from '../lib/store.js';
 import { Icon, Logo } from './icons.js';
-import { cx, Spinner, ErrorBlock, IconButton, Popover, Dialog, Button, relTime, usePopoverTrigger } from './ui.js';
+import { cx, Spinner, ErrorBlock, IconButton, Popover, Dialog, Button, relTime, usePopoverTrigger, TextInput } from './ui.js';
 import { editProject } from './projects.js';
 import { bindingFact } from '../lib/binding.js';
 import { slug } from '../lib/references.js';
@@ -243,9 +243,9 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
       ${[70, 85, 60, 78, 66].map((w) => html`<div key=${w} class="skeleton h-4" style=${{ width: w + '%' }}></div>`)}
     </div>`}
     ${!ts.rows.length && ts.status === 'error' && html`<${ErrorBlock} class="mx-1 mt-2" title="Threads unavailable" message=${ts.error} onRetry=${() => searchThreads(ts.q)} />`}
-    ${!ts.rows.length && ts.status === 'ready' && html`<p class="px-2.5 py-2 text-[13px] text-faint">Nothing loaded matches “${q}”.</p>`}
+    ${!ts.rows.length && ts.status === 'ready' && html`<p class="px-2.5 py-2 text-sm text-faint">Nothing loaded matches “${q}”.</p>`}
     ${ts.hasMore && html`<button onClick=${() => searchThreads(ts.q, true)} disabled=${ts.more}
-      class="mt-1 w-full flex items-center justify-center gap-2 h-8 rounded-lg text-[13px] text-muted hover:bg-hover hover:text-fg disabled:opacity-60">
+      class="mt-1 w-full flex items-center justify-center gap-2 h-8 rounded-lg text-sm text-muted hover:bg-hover hover:text-fg disabled:opacity-60">
       ${ts.more && html`<${Spinner} />`} Load more
     </button>`}`;
 
@@ -278,14 +278,13 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
     </div>
 
     ${searching && !compact && html`<div class="px-3 pt-3">
-      <input ref=${searchInput} autofocus value=${q} onInput=${(e) => {
+      <${TextInput} inputRef=${searchInput} autofocus value=${q} onInput=${(e) => {
         // The first keystroke of a search remembers the list's scroll; the
         // unfiltered list gets it back when the query clears.
         if (!needle && listEl.current) savedScroll.current = listEl.current.scrollTop;
         setQ(e.target.value);
         searchThreadsSoon(e.target.value);
-      }} placeholder="Search threads and projects…" aria-label="Search threads and projects"
-        class="w-full h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent" />
+      }} placeholder="Search threads and projects…" aria-label="Search threads and projects" />
     </div>`}
 
     <div ref=${listEl} id=${desktop ? 'thread-list' : undefined} class=${cx('flex-1 min-h-0 overflow-y-auto px-2 pb-2', compact && 'hidden')}>
@@ -295,7 +294,7 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
           ${channelsOpen && html`<ul id="channel-rooms" class="ml-3 pl-2 border-l border-line flex flex-col gap-px my-0.5">
             ${channelHits.map((x) => html`<li key=${x.id}>${thread(x, true, x.links)}</li>`)}
           </ul>`}`
-          : html`<div class="flex items-center gap-2 h-8 px-2.5 text-[13px] text-faint">
+          : html`<div class="flex items-center gap-2 h-8 px-2.5 text-sm text-faint">
               <span>Channels unavailable</span>
               <button type="button" onClick=${() => loadChannelRooms()} class="text-accent hover:underline focus-visible:ring-1 ring-accent rounded">Retry</button>
             </div>`}
@@ -308,7 +307,7 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
       ${s.projects.status === 'loading' && html`<div class="flex flex-col gap-2 px-2 pt-1">${[60, 45].map((w) => html`<div key=${w} class="skeleton h-4" style=${{ width: w + '%' }}></div>`)}</div>`}
       ${s.projects.status === 'error' && html`<${ErrorBlock} class="mx-1" title="Projects unavailable" message=${s.projects.error} onRetry=${loadProjects} />`}
       ${s.projects.status === 'ready' && !projects.length && html`<button type="button" onClick=${() => editProject({ isNew: true })}
-        class="w-full text-left px-2.5 py-1.5 text-[13px] text-faint hover:text-fg">Group threads by folder — create a project.</button>`}
+        class="w-full text-left px-2.5 py-1.5 text-sm text-faint hover:text-fg">Group threads by folder — create a project.</button>`}
       <ul class="flex flex-col gap-px">
         ${shownProjects.map(({ p, threads }) => {
           const open = needle ? true : !collapsed.has(p.id);
@@ -318,9 +317,9 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
               target=${s.route.view === 'home' && s.newProjectId === p.id} dropOver=${over === p.id} />
             ${open && html`<ul class="ml-3 pl-2 border-l border-line flex flex-col gap-px my-0.5">
               ${threads.map((x) => html`<li key=${x.id}>${thread(x, true)}</li>`)}
-              ${!needle && (p.threads || 0) > threads.length && threads.length >= PROJECT_THREADS && html`<li class="px-2 py-1 text-[12px] text-faint">${p.threads - threads.length} older threads not shown.</li>`}
+              ${!needle && (p.threads || 0) > threads.length && threads.length >= PROJECT_THREADS && html`<li class="px-2 py-1 text-xs text-faint">${p.threads - threads.length} older threads not shown.</li>`}
               <li><button type="button" onClick=${() => newThreadIn(p.id)}
-                class="w-full flex items-center gap-2 h-7 px-2 rounded-md text-[12px] text-faint hover:text-fg hover:bg-hover">
+                class="w-full flex items-center gap-2 h-7 px-2 rounded-md text-xs text-faint hover:text-fg hover:bg-hover">
                 <${Icon} name="plus" size=${13} /> New thread
               </button></li>
             </ul>`}
@@ -338,15 +337,15 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
         ${[70, 85, 60, 78, 66].map((w) => html`<div key=${w} class="skeleton h-4" style=${{ width: w + '%' }}></div>`)}
       </div>`}
       ${c.status === 'error' && html`<${ErrorBlock} class="mx-1" title="Threads unavailable" message=${c.error} onRetry=${() => loadConversations()} />`}
-      ${c.status === 'ready' && !c.items.length && html`<p class="px-2.5 py-2 text-[13px] text-faint">No threads yet. Start one from New thread.</p>`}
-      ${c.status === 'ready' && needle && !loose.length && !shownProjects.length && !channelHits.length && html`<p class="px-2.5 py-2 text-[13px] text-faint">Nothing loaded matches “${q}”.</p>`}
+      ${c.status === 'ready' && !c.items.length && html`<p class="px-2.5 py-2 text-sm text-faint">No threads yet. Start one from New thread.</p>`}
+      ${c.status === 'ready' && needle && !loose.length && !shownProjects.length && !channelHits.length && html`<p class="px-2.5 py-2 text-sm text-faint">Nothing loaded matches “${q}”.</p>`}
       ${groups([...loose].sort(byPinThenRecent)).map(([label, list]) => html`<div key=${label}>
-        <div class="px-2.5 pt-2 pb-0.5 text-[11px] text-faint">${label}</div>
+        <div class="px-2.5 pt-2 pb-0.5 text-2xs text-faint">${label}</div>
         <ul class="flex flex-col gap-px">${list.map((x) => html`<li key=${x.id}>${thread(x, false)}</li>`)}</ul>
       </div>`)}
       </div>
       ${c.hasMore && html`<button onClick=${() => loadConversations(true)} disabled=${c.more}
-        class="mt-1 w-full flex items-center justify-center gap-2 h-8 rounded-lg text-[13px] text-muted hover:bg-hover hover:text-fg disabled:opacity-60">
+        class="mt-1 w-full flex items-center justify-center gap-2 h-8 rounded-lg text-sm text-muted hover:bg-hover hover:text-fg disabled:opacity-60">
         ${c.more && html`<${Spinner} />`} Load more
       </button>`}
       `}
@@ -354,7 +353,7 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
 
     ${updateTag && html`<a href="#/settings/about" aria-label=${compact ? updateTag : undefined}
       data-tip=${compact ? updateTag : undefined}
-      class=${cx('flex items-center rounded-lg text-[13px] text-accent hover:bg-hover shrink-0', compact ? 'mx-auto mt-1 size-8 justify-center' : 'gap-2 mx-2 mt-1 px-3 h-9')}>
+      class=${cx('flex items-center rounded-lg text-sm text-accent hover:bg-hover shrink-0', compact ? 'mx-auto mt-1 size-8 justify-center' : 'gap-2 mx-2 mt-1 px-3 h-9')}>
       <${Icon} name="download" /><span class=${compact ? 'hidden' : undefined}>${updateTag}</span>
     </a>`}
 
@@ -362,7 +361,7 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
       <${UsageRings} compact=${compact} />
       <a href="#/leaderboard" aria-label=${compact ? 'Leaderboard' : undefined} data-tip=${compact ? 'Leaderboard' : undefined}
         class=${cx('flex items-center rounded-lg hover:bg-hover text-muted hover:text-fg', compact ? 'mx-auto size-8 justify-center' : 'gap-2.5 h-8 px-2.5', s.route.view === 'leaderboard' && 'bg-hover text-fg')}>
-        <${Icon} name="layers" /><span class=${compact ? 'hidden' : undefined}>Leaderboard</span>
+        <${Icon} name="trophy" /><span class=${compact ? 'hidden' : undefined}>Leaderboard</span>
       </a>
       <a href="#/telemetry" aria-label=${compact ? 'Telemetry' : undefined} data-tip=${compact ? 'Telemetry' : undefined}
         class=${cx('flex items-center rounded-lg hover:bg-hover text-muted hover:text-fg', compact ? 'mx-auto size-8 justify-center' : 'gap-2.5 h-8 px-2.5', s.route.view === 'telemetry' && 'bg-hover text-fg')}>
@@ -393,14 +392,14 @@ function ChannelsRow({ open, rows, onToggle }) {
     .sort((a, b) => (a === 'whatsapp' ? -1 : b === 'whatsapp' ? 1 : a.localeCompare(b)));
   const live = rows.some(watching);
   return html`<button type="button" onClick=${onToggle} aria-expanded=${open} aria-controls="channel-rooms"
-    class="w-full flex items-center gap-1.5 h-8 rounded-lg hover:bg-hover pl-1.5 pr-1 text-[13px] text-left focus-visible:ring-1 ring-accent">
+    class="w-full flex items-center gap-1.5 h-8 rounded-lg hover:bg-hover pl-1.5 pr-1 text-sm text-left focus-visible:ring-1 ring-accent">
     <${Icon} name=${open ? 'chevronDown' : 'chevronRight'} size=${13} class="text-faint" />
     <${Icon} name="message" size=${14} class="text-muted" />
     <span class="flex-1 truncate">Channels</span>
     ${live && html`<span class="orb live" title="Working"></span>`}
     ${channels.map((c) => html`<span key=${c} title=${channelName(c)}
-      class="text-[10px] leading-4 px-1 rounded border border-line text-faint">${channelBadge(c)}</span>`)}
-    <span class="text-[11px] text-faint tabular-nums">${rows.length}</span>
+      class="text-2xs leading-4 px-1 rounded border border-line text-faint">${channelBadge(c)}</span>`)}
+    <span class="text-2xs text-faint tabular-nums">${rows.length}</span>
   </button>`;
 }
 
@@ -415,12 +414,12 @@ function ProjectRow({ project: p, open, count, onToggle, target, dropOver }) {
   return html`<${ReferenceSource} candidate=${candidate} data-project-row=${p.id}
     class=${cx('group flex items-center rounded-lg hover:bg-hover', target && 'bg-hover', dropOver && DROP_TARGET)}>
     <button type="button" onClick=${onToggle} aria-expanded=${open} title=${p.folders.join('\n')}
-      class="flex-1 min-w-0 flex items-center gap-1.5 h-8 pl-1.5 pr-1 text-[13px] text-left">
+      class="flex-1 min-w-0 flex items-center gap-1.5 h-8 pl-1.5 pr-1 text-sm text-left">
       <${Icon} name=${open ? 'chevronDown' : 'chevronRight'} size=${13} class="text-faint" />
       <${Icon} name="layers" size=${14} class="text-muted" />
       <span class="flex-1 truncate">${p.name}</span>
       ${p.pinned && html`<${Icon} name="pin" size=${12} class="text-faint" />`}
-      ${count > 0 && html`<span class="text-[11px] text-faint tabular-nums group-hover:hidden">${count}</span>`}
+      ${count > 0 && html`<span class="text-2xs text-faint tabular-nums group-hover:hidden">${count}</span>`}
     </button>
     <${IconButton} icon="more" size=${14} label=${'Project actions: ' + p.name} class="size-7 opacity-0 max-md:opacity-100 group-hover:opacity-100 focus:opacity-100"
       onPointerDownCapture=${press.onPointerDownCapture} onClick=${press.onClick} />
@@ -468,8 +467,8 @@ function BossEntry({ row, boss, active, compact }) {
       ${line.tone === 'bad' && html`<span class="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-bad ring-2 ring-panel" aria-hidden="true"></span>`}
     </span>
     <span class=${cx('min-w-0 flex-1 leading-tight', compact && 'hidden')}>
-      <span class="block text-[13px] font-medium text-fg">NusaBoss</span>
-      <span class=${cx('block truncate text-[11px]', line.tone === 'bad' ? 'text-bad' : line.tone === 'muted' ? 'text-muted' : 'text-faint')}>${line.text}</span>
+      <span class="block text-sm font-medium text-fg">NusaBoss</span>
+      <span class=${cx('block truncate text-2xs', line.tone === 'bad' ? 'text-bad' : line.tone === 'muted' ? 'text-muted' : 'text-faint')}>${line.text}</span>
     </span>
     ${live && !compact && html`<span class="orb live" title="Working"></span>`}
   </a>`;
@@ -514,25 +513,25 @@ export function ThreadRow({ thread: x, active, compact, projects, onDelete, chat
         onOpen(x.id);
       } : undefined}
       title=${chats?.length ? chatTitles(chats) : undefined}
-      class=${cx('flex-1 min-w-0 flex items-center gap-2 pl-2.5 pr-1 text-[13px]', status || chatLine ? 'min-h-8 py-1' : compact ? 'h-7' : 'h-8', active ? 'text-fg' : 'text-muted hover:text-fg')}>
+      class=${cx('flex-1 min-w-0 flex items-center gap-2 pl-2.5 pr-1 text-sm', status || chatLine ? 'min-h-8 py-1' : compact ? 'h-7' : 'h-8', active ? 'text-fg' : 'text-muted hover:text-fg')}>
       ${watching(x) ? html`<span class="orb live" title="Working"></span>` : failed ? html`<span class="size-2 shrink-0 rounded-full bg-bad" title="Last turn failed"></span>` : work ? html`<span class="orb idle" title=${work}></span>` : compact ? null : html`<span class="size-2 shrink-0"></span>`}
-      <span data-avatar aria-hidden="true" class="flex size-5 shrink-0 items-center justify-center rounded-md bg-raised text-[12px] leading-none text-muted">${avatar.kind === 'icon' ? html`<${AvatarIcon} name=${avatar.name} size=${14} />` : avatar.text}</span>
+      <span data-avatar aria-hidden="true" class="flex size-5 shrink-0 items-center justify-center rounded-md bg-raised text-xs leading-none text-muted">${avatar.kind === 'icon' ? html`<${AvatarIcon} name=${avatar.name} size=${14} />` : avatar.text}</span>
       <span class="min-w-0 flex-1 flex flex-col">
         <span class="truncate flex items-center gap-1.5">
           ${x.title || 'Untitled thread'}
         </span>
         ${status
-          ? html`<span class=${cx('truncate text-[11px]', failed ? 'text-bad' : 'text-faint')}>${status}</span>`
-          : (project || chatLine) ? html`<span class="truncate text-[11px] text-faint">${project || chatLine}</span>` : null}
+          ? html`<span class=${cx('truncate text-2xs', failed ? 'text-bad' : 'text-faint')}>${status}</span>`
+          : (project || chatLine) ? html`<span class="truncate text-2xs text-faint">${project || chatLine}</span>` : null}
       </span>
       ${bindFact && html`<span data-binding-badge role="img" aria-label=${bindFact} title=${bindFact}
         class="size-1.5 shrink-0 rounded-full bg-warn"></span>`}
       ${x.pinned && compact && html`<${Icon} name="pin" size=${12} class="text-faint" />`}
       ${deleting
-        ? html`<span class="flex items-center gap-1 text-[11px] text-faint shrink-0"><${Spinner} size=${11} /> Deleting</span>`
+        ? html`<span class="flex items-center gap-1 text-2xs text-faint shrink-0"><${Spinner} size=${11} /> Deleting</span>`
         : saving
-          ? html`<span title="Saving: a busy thread takes the change when its turn ends" class="flex items-center gap-1 text-[11px] text-faint shrink-0"><${Spinner} size=${11} /> Saving…</span>`
-          : html`<span class=${cx('text-[11px] text-faint shrink-0 max-md:hidden', menu ? 'hidden' : 'group-hover:hidden group-focus-within:hidden')}>${relTime(x.updatedAt)}</span>`}
+          ? html`<span title="Saving: a busy thread takes the change when its turn ends" class="flex items-center gap-1 text-2xs text-faint shrink-0"><${Spinner} size=${11} /> Saving…</span>`
+          : html`<span class=${cx('text-2xs text-faint shrink-0 max-md:hidden', menu ? 'hidden' : 'group-hover:hidden group-focus-within:hidden')}>${relTime(x.updatedAt)}</span>`}
     </a>
     ${actions && html`<span class=${cx(deleting ? 'hidden' : menu ? 'flex' : 'hidden max-md:flex group-hover:flex group-focus-within:flex')}>
       <${IconButton} icon="more" size=${14} label=${'Thread actions: ' + (x.title || 'Untitled thread')} class="size-7"
@@ -540,11 +539,11 @@ export function ThreadRow({ thread: x, active, compact, projects, onDelete, chat
     </span>`}
     ${actions && html`<${Popover} open=${menu} onClose=${close} layer="top" placement="bottom-end" label="Thread actions" class="sm:w-56 py-1">
       ${moving
-        ? html`<div class="px-3 pt-1.5 pb-1 text-[11px] text-faint">Move to</div>
+        ? html`<div class="px-3 pt-1.5 pb-1 text-2xs text-faint">Move to</div>
           ${projects.map((p) => html`<${MenuItem} key=${p.id} icon="layers" disabled=${x.projectId === p.id}
             onClick=${() => { close(); annotateRoom(x.id, { projectId: p.id }); }}>${p.name}</${MenuItem}>`)}
           ${x.projectId && html`<${MenuItem} icon="x" onClick=${() => { close(); annotateRoom(x.id, { projectId: '' }); }}>No project</${MenuItem}>`}
-          ${!projects.length && html`<p class="px-3 py-1.5 text-[12px] text-faint">No projects yet.</p>`}`
+          ${!projects.length && html`<p class="px-3 py-1.5 text-xs text-faint">No projects yet.</p>`}`
         : html`${candidate && html`<${ReferenceMenuItem} candidate=${candidate} onDone=${close} />`}
           <${MenuItem} icon="pin" onClick=${() => { close(); annotateRoom(x.id, { pinned: !x.pinned }); }}>${x.pinned ? 'Unpin' : 'Pin to top'}</${MenuItem}>
           ${!x.resident && html`<${MenuItem} icon="layers" onClick=${() => setMoving(true)}>Move to project…</${MenuItem}>`}

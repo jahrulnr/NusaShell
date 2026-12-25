@@ -1,6 +1,6 @@
 // The edit sheet's marks row: it says the marks stay with the message, and
 // shows nothing for a message without any.
-import './env.mjs';
+import { sleep } from './env.mjs';
 import { doc, Ev, installDOM } from './dom.mjs';
 import { beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -19,7 +19,7 @@ const { state } = await import('../lib/store.js');
 const chat = await import('../lib/chat.js');
 const { Transcript } = await import('../components/transcript.js');
 
-const tick = () => new Promise((res) => setTimeout(res, 10));
+const tick = () => sleep(10);
 const NOTE = 'Marks stay with this message.';
 
 beforeEach(() => { state.rooms = {}; state.deleting = []; });

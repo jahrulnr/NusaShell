@@ -51,7 +51,7 @@ export function BossStrip({ room: r }) {
     return html`<div class="border-b border-line px-4 py-2"><div class="skeleton h-4 w-2/5" data-boss-loading></div></div>`;
   }
   if (b.enabled === false) {
-    return html`<div data-boss-strip class="border-b border-line px-4 py-2 text-[12px] text-muted">
+    return html`<div data-boss-strip class="border-b border-line px-4 py-2 text-xs text-muted">
       NusaBoss is off · <a class="text-accent hover:underline" href="#/settings/boss">Turn on in Settings</a>
     </div>`;
   }
@@ -80,7 +80,7 @@ export function BossStrip({ room: r }) {
     }
   };
   return html`<div data-boss-strip class="border-b border-line bg-panel/60">
-    <div class="mx-auto w-full max-w-3xl px-4 sm:px-6 py-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-muted">
+    <div class="mx-auto w-full max-w-3xl px-4 sm:px-6 py-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
       <span class="inline-flex items-center gap-1.5">
         <${Icon} name="pulse" size=${13} class=${hb.on ? 'text-accent' : 'text-faint'} />
         ${hb.on
@@ -109,10 +109,10 @@ export function BossStrip({ room: r }) {
     </div>
     ${(urgent.length > 0 || routine.length > 0 || troubled.length > 0 || b.workspaceError) && html`<div
       class="mx-auto w-full max-w-3xl px-4 sm:px-6 pb-2 flex flex-wrap gap-1.5">
-      ${b.workspaceError && html`<span class="inline-flex items-center gap-1.5 h-6 px-2 rounded-md bg-warn/10 text-warn text-[11.5px]" title=${b.workspaceError}>
+      ${b.workspaceError && html`<span class="inline-flex items-center gap-1.5 h-6 px-2 rounded-md bg-warn/10 text-warn text-xs" title=${b.workspaceError}>
         <${Icon} name="folder" size=${12} /> Workspace unavailable</span>`}
       ${[...urgent, ...routine].map((i) => html`<span key=${i.key} title=${`${i.title}\nIncident ${i.key} · since ${new Date(i.since).toLocaleString()}`}
-        class=${cx('inline-flex items-center gap-1.5 h-6 max-w-full px-2 rounded-md text-[11.5px]', i.severity === 'urgent' ? 'bg-bad/10 text-bad' : 'bg-hover text-muted')}>
+        class=${cx('inline-flex items-center gap-1.5 h-6 max-w-full px-2 rounded-md text-xs', i.severity === 'urgent' ? 'bg-bad/10 text-bad' : 'bg-hover text-muted')}>
         <${Icon} name=${i.severity === 'urgent' ? 'alert' : 'bell'} size=${12} />
         <span class="truncate">${i.title}</span>
         <span class="opacity-70 shrink-0">· ${i.count > 1 ? `${i.count}× · ` : ''}${relTime(i.since)}</span>
@@ -122,7 +122,7 @@ export function BossStrip({ room: r }) {
       ${troubled.map((d) => {
         const how = DELIVERY[d.state] || DELIVERY.unknown;
         return html`<span key=${d.messageId + d.chat} title=${d.reason || ''}
-          class=${cx('inline-flex items-center gap-1.5 h-6 px-2 rounded-md text-[11.5px]', how.tone === 'bad' ? 'bg-bad/10 text-bad' : how.tone === 'warn' ? 'bg-warn/10 text-warn' : 'bg-hover text-muted')}>
+          class=${cx('inline-flex items-center gap-1.5 h-6 px-2 rounded-md text-xs', how.tone === 'bad' ? 'bg-bad/10 text-bad' : how.tone === 'warn' ? 'bg-warn/10 text-warn' : 'bg-hover text-muted')}>
           <${Icon} name="message" size=${12} /> Report to ${d.chat || d.channel}: ${how.text}${d.state === 'pending' && d.attempts ? ` (${d.attempts})` : ''}
           <button type="button" aria-label="Dismiss" title="Dismiss" onClick=${() => dismissDelivery(d.id)}
             class="inline-flex items-center justify-center size-4 rounded hover:bg-black/10"><${Icon} name="x" size=${11} /></button>
@@ -139,13 +139,13 @@ export function BossIntro() {
   const hb = s.boss?.heartbeat;
   const row = (icon, title, text) => html`<li class="flex gap-3">
     <span class="mt-0.5 flex items-center justify-center size-7 shrink-0 rounded-lg bg-hover text-muted"><${Icon} name=${icon} size=${14} /></span>
-    <span class="min-w-0"><span class="block text-[13.5px] text-fg font-medium">${title}</span>
-      <span class="block text-[13px] text-muted">${text}</span></span>
+    <span class="min-w-0"><span class="block text-sm text-fg font-medium">${title}</span>
+      <span class="block text-sm text-muted">${text}</span></span>
   </li>`;
   return html`<div data-boss-intro class="py-10 flex flex-col items-center text-center">
     <span class="flex items-center justify-center size-12 rounded-2xl bg-accent/15 text-accent"><${Icon} name="shield" size=${24} /></span>
     <h2 class="mt-3 text-lg font-semibold tracking-tight">NusaBoss</h2>
-    <p class="mt-1 max-w-md text-[13.5px] text-muted">Your resident assistant. It watches over this NusaShell, works in its own folder, and reports only what needs you.</p>
+    <p class="mt-1 max-w-md text-sm text-muted">Your resident assistant. It watches over this NusaShell, works in its own folder, and reports only what needs you.</p>
     <ul class="mt-6 max-w-md w-full flex flex-col gap-4 text-left">
       ${row('message', 'Ask it anything', 'Talk to it like any thread. It can do the work itself or hand it to another thread and follow it.')}
       ${row('pulse', 'It checks in on its own', hb?.on

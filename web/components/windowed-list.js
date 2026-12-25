@@ -258,7 +258,7 @@ export function WindowedList({
     if (activeIdx >= 0 && prevActiveRef.current !== activeIdx) {
       const el = mountedElsRef.current.get(active);
       if (el) {
-        el.scrollIntoView?.();
+        el.scrollIntoView?.({ block: 'nearest' });
       } else {
         const top = layout.prefix[activeIdx];
         const bottom = layout.prefix[activeIdx + 1];

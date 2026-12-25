@@ -5,7 +5,7 @@ import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact/htm-p
 import { desktopPet, onDesktopPetChanged } from '../lib/desktopshell.js';
 import { searchMatches } from '../lib/search.js';
 import { toast, askConfirm } from '../lib/store.js';
-import { Button, ErrorBlock, IconButton, Toggle, cx } from './ui.js';
+import { Button, ErrorBlock, IconButton, PageHeader, Toggle, cx, TextInput } from './ui.js';
 import { WindowedList } from './windowed-list.js';
 
 const ROW_PX = 72;
@@ -48,18 +48,17 @@ function PetList({ title, pets, renderAction, isCurrent = () => false }) {
   );
   return html`<section class="rounded-xl border border-line bg-panel overflow-hidden" aria-label=${title}>
     <div class="flex items-center gap-3 px-4 pt-3.5 pb-2">
-      <h3 class="flex-1 text-[13px] font-medium">${title}</h3>
-      ${pets.length >= SEARCH_FROM && html`<input value=${query} placeholder="Search" aria-label=${`Search ${title}`}
-        onInput=${(e) => setQuery(e.target.value)}
-        class="w-40 h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent" />`}
+      <h3 class="flex-1 text-sm font-medium">${title}</h3>
+      ${pets.length >= SEARCH_FROM && html`<${TextInput} full=${false} class="w-40" value=${query} placeholder="Search" aria-label=${`Search ${title}`}
+        onInput=${(e) => setQuery(e.target.value)} />`}
     </div>
-    ${shown.length === 0 ? html`<p class="px-4 pb-4 text-[13px] text-muted">No pet matches.</p>`
+    ${shown.length === 0 ? html`<p class="px-4 pb-4 text-sm text-muted">No pet matches.</p>`
       : html`<${WindowedList} items=${shown} keyOf=${(pet) => pet.key || pet.folder} ariaLabel=${title}
         height=${Math.min(shown.length, VISIBLE_ROWS) * ROW_PX + 'px'} estimateRowHeight=${ROW_PX} resetKey=${query}
         renderRow=${(pet) => html`<div class="flex items-center gap-3 px-4 h-[72px] border-t border-line">
           <${Portrait} of=${pet} />
           <div class="flex-1 min-w-0">
-            <div class="text-[13px] font-medium truncate">${pet.name}</div>
+            <div class="text-sm font-medium truncate">${pet.name}</div>
             <div class=${cx('text-xs truncate', pet.error ? 'text-bad' : 'text-muted')}>${pet.error || pet.description}</div>
           </div>
           ${isCurrent(pet) ? html`<span class="text-xs text-accent">In use</span>` : null}
@@ -97,21 +96,18 @@ export function DesktopPet() {
     })) await act(`remove ${pet.key}`, 'remove', { key: pet.key });
   };
 
-  const header = html`<div class="mb-4">
-    <h2 class="text-[17px] font-semibold">Desktop pet</h2>
-    <p class="text-muted text-[13px] mt-0.5">A companion on your desktop that shows when threads work. Click it to chat.</p>
-  </div>`;
+  const header = html`<${PageHeader} title="Desktop pet" desc="A companion on your desktop that shows when threads work. Click it to chat." />`;
   if (error && !data) return html`<div>${header}<${ErrorBlock} title="Could not load the desktop pet" message=${error} onRetry=${load} /></div>`;
   if (data === undefined) {
     return html`<div>${header}<section class="rounded-xl border border-line bg-panel px-4 py-3.5" aria-busy="true">
       <div class="skeleton h-5 w-44 rounded"></div></section></div>`;
   }
-  if (data === null) return html`<div>${header}<p class="text-[13px] text-muted">Not available here. The pet needs the latest NusaShell Desktop on Windows, macOS, or Linux with an X11 session.</p></div>`;
+  if (data === null) return html`<div>${header}<p class="text-sm text-muted">Not available here. The pet needs the latest NusaShell Desktop on Windows, macOS, or Linux with an X11 session.</p></div>`;
 
   return html`<div>${header}
     <div class="flex flex-col gap-3">
       <section class="rounded-xl border border-line bg-panel px-4 py-3.5 flex items-center gap-3">
-        <div class="flex-1 text-[13px] font-medium">Show the pet</div>
+        <div class="flex-1 text-sm font-medium">Show the pet</div>
         <${Toggle} label="Show the pet" checked=${data.enabled} disabled=${!!busy} onChange=${(enabled) => act('enable', 'enable', { enabled })} />
       </section>
       <${PetList} title="Pets" pets=${data.pets} isCurrent=${(pet) => pet.key === data.pet} renderAction=${(pet) => html`

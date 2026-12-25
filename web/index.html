@@ -16,6 +16,16 @@
     @theme {
       --font-sans: Inter, "Bundled Noto Color Emoji", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans", Ubuntu, Cantarell, "DejaVu Sans", "Helvetica Neue", Arial, sans-serif;
       --font-mono: "JetBrains Mono", "Bundled Noto Color Emoji", "Cascadia Code", SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", monospace;
+      /* The type scale: these six sizes and no others (styles/app.css). */
+      --text-*: initial;
+      --text-2xs: var(--type-2xs);
+      --text-xs: var(--type-xs);
+      --text-xs--line-height: calc(4 / 3);
+      --text-sm: var(--type-sm);
+      --text-base: var(--type-base);
+      --text-lg: var(--type-lg);
+      --text-xl: var(--type-xl);
+      --text-xl--line-height: 1.25;
       --color-bg: var(--bg);
       --color-panel: var(--panel);
       --color-raised: var(--raised);

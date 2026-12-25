@@ -19,10 +19,9 @@ import {
 } from '../lib/memory.js';
 import { WindowedList } from './windowed-list.js';
 import { Icon } from './icons.js';
-import { cx, Button, Dialog, ErrorBlock, IconButton, Popover, Select, Spinner, Toggle, relTime } from './ui.js';
+import { cx, Button, Card, Dialog, ErrorBlock, EmptyState, Field, IconButton, PageHeader, Popover, Row, Select, Spinner, Tabs, TextArea, TextInput, Toggle, relTime } from './ui.js';
 import { ReferenceMenuItem, ReferenceSource } from './reference-source.js';
 
-const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
 const PAGE = 50;
 
 const TYPES = [
@@ -36,7 +35,7 @@ const SOURCES = { owner: 'Written by you', agent: 'Saved by a thread', consolida
 
 // Segmented is a small radio group of text buttons.
 function Segmented({ label, value, options, onChange, disabled }) {
-  return html`<div class="flex gap-1 p-0.5 rounded-lg bg-raised border border-line w-fit text-[13px]" role="radiogroup" aria-label=${label}>
+  return html`<div class="flex gap-1 p-0.5 rounded-lg bg-raised border border-line w-fit text-sm" role="radiogroup" aria-label=${label}>
     ${options.map(([v, t]) => html`<button key=${v} type="button" role="radio" aria-checked=${value === v} disabled=${disabled}
       class=${cx('px-3 h-7 rounded-md flex items-center gap-1.5 disabled:opacity-60', value === v ? 'bg-panel text-fg shadow-sm' : 'text-muted hover:text-fg')}
       onClick=${() => onChange(v)}>${t}</button>`)}
@@ -56,19 +55,44 @@ function scopeLabel(s, scope) {
   return { text: c?.title || 'One thread', icon: 'message', href: '#/c/' + encodeURIComponent(sid) };
 }
 
+// Freshness is a small marker on purpose: a memory nobody verified lately is
+// the common case, not a warning.
 function Freshness({ m }) {
-  if (m.status === 'archived') return html`<span class="text-xs text-faint">Forgotten ${relTime(m.archivedAt)}</span>`;
-  if (m.freshness === 'stale') return html`<span class="text-xs text-warn" title=${m.reason || 'Not verified for a long time'}>Not verified</span>`;
-  if (m.freshness === 'aging') return html`<span class="text-xs text-muted" title="Not verified for a while">Aging</span>`;
+  if (m.status === 'archived') return html`<span class="shrink-0 text-2xs text-faint">Forgotten ${relTime(m.archivedAt)}</span>`;
+  if (m.freshness === 'stale') return html`<span class="shrink-0 inline-flex items-center gap-1 text-2xs text-muted" title=${m.reason || 'Not verified for a long time'}>
+    <span class="size-1.5 rounded-full bg-warn"></span>Not verified</span>`;
+  if (m.freshness === 'aging') return html`<span class="shrink-0 text-2xs text-faint" title="Not verified for a while">Aging</span>`;
   return null;
 }
 
 const EMPTY = [];
 
-export function Memory() {
+// MEMORY_TABS are the page's tabs, one per route arg: a bare
+// #/settings/memory and an unknown arg open Memories.
+const MEMORY_TABS = [
+  { id: 'memories', label: 'Memories', href: '#/settings/memory' },
+  { id: 'suggested', label: 'Suggested', href: '#/settings/memory/suggested' },
+  { id: 'short', label: 'Short', href: '#/settings/memory/short' },
+  { id: 'settings', label: 'Settings', href: '#/settings/memory/settings' },
+];
+
+// A paged list ends in one row of its own while there is more to read: the
+// way to the next page when scrolling to it did not already load it, and
+// where a failed page says so.
+const MORE = { more: true };
+const memoryItemKey = (item) => (item?.more ? '/more' : memoryRowKey(item));
+const suggestionItemKey = (item) => (item?.more ? '/more' : suggestionRowKey(item));
+const notMore = (item) => !item?.more;
+function MoreRow({ phase, error, title, onNext }) {
+  return html`<div class="flex justify-center px-4 py-3">${phase === 'error'
+    ? html`<${ErrorBlock} title=${title} message=${error} onRetry=${onNext} />`
+    : html`<${Button} kind="ghost" busy=${phase === 'more'} onClick=${onNext}>Show more</${Button}>`}</div>`;
+}
+
+export function Memory({ arg }) {
   const s = useStore();
-  const [enabled, setEnabled] = useState({ status: 'loading' });
-  const [view, setView] = useState('memories');
+  const tab = MEMORY_TABS.find((t) => t.id === arg) || MEMORY_TABS[0];
+  const [off, setOff] = useState(false);
   const [pending, setPending] = useState(0);
   // The filters seed from the last visit (memoryView): each combination
   // has its own paged collection and cache entry, so returning restores
@@ -85,7 +109,6 @@ export function Memory() {
   const [open, setOpen] = useState(() => (memoryView.openKey === activeKey ? memoryView.openId : null));
   const [editing, setEditing] = useState(null);
   const [suggestionsKey, setSuggestionsKey] = useState(0);
-  const [resetKey, setResetKey] = useState(0);
 
   // One paged collection per filter combination. The module-level cache
   // keeps each combination's loaded pages and paging position, so
@@ -129,12 +152,11 @@ export function Memory() {
   };
   const [, setSnap] = useState(null);
 
-  const settled = (d) => ({ status: 'ready', on: d?.memory?.enabled !== 'off', suggest: d?.memory?.consolidation !== 'off', utility: !!d?.models?.utility?.model,
-    rerank: d?.memory?.rerank === true, rerankModel: !!(d?.models?.rerank?.provider && d?.models?.rerank?.model) });
+  // The switch is on the Settings tab, so the lists say when it is off.
   useEffect(() => {
-    api.settings().then((d) => setEnabled(settled(d)), (e) => setEnabled({ status: 'error', error: errorText(e) }));
-    api.memorySuggestions({ limit: 1 }).then((r) => setPending(r.pending), () => {});
-  }, []);
+    if (tab.id !== 'settings') api.settings().then((d) => setOff(d?.memory?.enabled === 'off'), () => {});
+  }, [tab.id]);
+  useEffect(() => { api.memorySuggestions({ limit: 1 }).then((r) => setPending(r.pending), () => {}); }, []);
   // Typing narrows the list after a short pause, not on every key.
   useEffect(() => { const t = setTimeout(() => setF((x) => ({ ...x, q: query.trim() })), 250); return () => clearTimeout(t); }, [query]);
 
@@ -168,13 +190,12 @@ export function Memory() {
   }, [f, activeKey, open]);
 
   // One refresh for every in-page change — a save, an archive, a delete,
-  // a decision, a reset — so the lists, the pending badge, and the reset
-  // summary's readiness all re-read together. The memories list merges
-  // its head quietly; rows past it keep their patched or hidden state.
+  // a decision, a reset — so the lists and the pending badge re-read
+  // together. The memories list merges its head quietly; rows past it keep
+  // their patched or hidden state.
   const refresh = () => {
     void collsRef.current.get(memoryKey(fRef.current))?.refreshHead();
     setSuggestionsKey((k) => k + 1);
-    setResetKey((k) => k + 1);
     api.memorySuggestions({ limit: 1 }).then((r) => setPending(r.pending), () => {});
   };
 
@@ -195,29 +216,112 @@ export function Memory() {
     refresh();
   };
 
-  const toggle = async (on) => {
-    setEnabled((x) => ({ ...x, busy: true }));
-    try {
-      const d = await api.setSetting('memory.enabled', on ? 'on' : 'off');
-      setEnabled(settled(d));
-    } catch (e) { setEnabled((x) => ({ ...x, busy: false })); toast(errorText(e), 'error'); }
-  };
-  const setSuggest = async (on) => {
-    setEnabled((x) => ({ ...x, busy: true }));
-    try {
-      setEnabled(settled(await api.setSetting('memory.consolidation', on ? 'suggest' : 'off')));
-    } catch (e) { setEnabled((x) => ({ ...x, busy: false })); toast(errorText(e), 'error'); }
-  };
+  const filtered = f.q || f.type || f.scope || (f.status === 'active' ? '' : f.status);
+  const scopeOptions = [{ value: '', text: 'Anywhere' }, { value: 'global', text: 'Everywhere (global)' },
+    ...s.projects.items.map((p) => ({ value: 'project:' + p.id, text: p.name }))];
+  if (f.scope && !scopeOptions.some((o) => o.value === f.scope)) scopeOptions.push({ value: f.scope, text: scopeLabel(s, f.scope).text });
 
-  // The box shows what the server holds. Its DOM value goes back to that before
-  // the write, so a refused or failed save never leaves the owner's click showing.
-  const setRerank = async (e) => {
-    const on = e.target.checked;
-    e.target.checked = enabled.rerank;
+  // The active combination's last snapshot: rows are the collection's,
+  // with the row actions' patches and hides applied for display.
+  const st = statesRef.current.get(activeKey) || null;
+  const phase = st?.status || 'loading';
+  const rows = st?.rows || EMPTY;
+  const meta = metaRef.current.get(activeKey);
+  const answered = !!meta?.answered;
+  const total = meta?.total || 0;
+  const hasMore = !!st?.hasMore;
+  const items = useMemo(() => {
+    const out = [];
+    for (const r of rows) {
+      if (hiddenRef.current.has(r.id)) continue;
+      const p = patchedRef.current.get(r.id);
+      out.push(p ? { ...r, ...p } : r);
+    }
+    if (hasMore) out.push(MORE);
+    return out;
+  }, [rows, hasMore]);
+  const toggleOpen = (item) => setOpen((cur) => (cur === item?.id ? null : item?.id || null));
+  const retryFirst = () => {
+    const c = collsRef.current.get(activeKey);
+    if (c) void c.loadFirst(c.getState().params || { ...fRef.current });
+  };
+  const retryNext = () => { void collsRef.current.get(activeKey)?.loadNext(); };
+  const renderMemoryRow = (m) => (m.more
+    ? html`<${MoreRow} phase=${phase} error=${st?.error || ''} title="Could not load more memories" onNext=${retryNext} />`
+    : html`<${MemoryRow} m=${m} open=${open === m.id} onEdit=${() => setEditing(m)} onChanged=${rowChanged} />`);
+
+  const tabs = MEMORY_TABS.map((t) => (t.id === 'suggested' && pending > 0
+    ? { ...t, label: html`Suggested<span class="min-w-4 h-4 px-1 rounded-full bg-accent text-accent-fg text-2xs leading-4 text-center tabular-nums">${pending}</span>` } : t));
+
+  return html`<div data-fill=${tab.id === 'memories' || tab.id === 'suggested' ? '' : undefined}>
+    <${PageHeader} title="Memory" desc="What models and agents remember about you and your work, across threads." class="mb-4 shrink-0"
+      action=${html`<${Button} kind="primary" class="shrink-0" onClick=${() => setEditing({ isNew: true })}><${Icon} name="plus" size=${14} /> New memory</${Button}>`} />
+    <${Tabs} label="Memory" tabs=${tabs} current=${tab.id} class="mb-4 shrink-0" />
+    ${off && tab.id !== 'settings' && html`<p role="status" class="mb-3 shrink-0 text-sm text-muted">Memory is off, so threads do not read or save any of this. <a class="text-accent hover:underline" href="#/settings/memory/settings">Turn it on</a></p>`}
+
+    ${tab.id === 'settings' && html`<${MemorySettings} onReset=${refresh} />`}
+    ${tab.id === 'suggested' && html`<${Suggestions} onPending=${setPending} reloadKey=${suggestionsKey} onChanged=${refresh} />`}
+    ${tab.id === 'short' && html`<${ShortTopics} />`}
+    ${tab.id === 'memories' && html`<div class="flex-1 min-h-0 flex flex-col">
+
+    <div class="shrink-0 flex flex-col sm:flex-row gap-2 mb-3">
+      <label class="relative flex-1 min-w-0">
+        <${Icon} name="search" size=${14} class="absolute left-2.5 top-1/2 -translate-y-1/2 text-faint" />
+        <${TextInput} class="pl-8" type="search" aria-label="Search memories" placeholder="Search names, descriptions, and bodies"
+          value=${query} onInput=${(e) => setQuery(e.target.value)} />
+      </label>
+      <div class="flex gap-2">
+        <${Select} label="Type" class="w-36" value=${f.type} onChange=${(v) => setF((x) => ({ ...x, type: v }))}
+          options=${[{ value: '', text: 'All types' }, ...TYPES.map((t) => ({ value: t.value, text: t.text }))]} />
+        <${Select} label="Scope" class="w-44" value=${f.scope} search=${scopeOptions.length > 8} onChange=${(v) => setF((x) => ({ ...x, scope: v }))} options=${scopeOptions} />
+      </div>
+    </div>
+    <div class="shrink-0 flex items-center justify-between gap-3 mb-3">
+      <${Segmented} label="Status" value=${f.status} options=${STATUSES} onChange=${(v) => setF((x) => ({ ...x, status: v }))} />
+      <span class="text-xs text-faint flex items-center gap-1.5">
+        ${(phase === 'loading' || phase === 'more') && html`<${Spinner} size=${11} />`}
+        ${answered && `${total} ${total === 1 ? 'memory' : 'memories'}`}
+      </span>
+    </div>
+
+    ${phase === 'loading' && rows.length === 0 && html`<div class="flex flex-col gap-2">${[1, 2, 3].map((i) => html`<div key=${i} class="skeleton h-[68px] rounded-xl"></div>`)}</div>`}
+    ${phase === 'error' && rows.length === 0 && html`<${ErrorBlock} title="Could not load memories" message=${st?.error || ''} onRetry=${retryFirst} />`}
+    ${phase === 'idle' && answered && total === 0 && (filtered
+      ? html`<${EmptyState} title="Nothing matches"
+          desc=${f.status === 'archived' ? 'Forgotten memories are kept for 30 days, then deleted.' : 'Try other words, or clear the filters.'}
+          action=${html`<${Button} kind="ghost" onClick=${() => { setQuery(''); setF({ q: '', type: '', status: 'active', scope: '' }); }}>Clear filters</${Button}>`} />`
+      : html`<${EmptyState} icon="layers" title="Nothing remembered yet"
+          desc="Tell a thread “remember that …”, or correct how it works. It saves what should carry over to later threads, and it shows up here."
+          action=${html`<${Button} onClick=${() => setEditing({ isNew: true })}>Write one yourself</${Button}>`} />`)}
+
+    ${!(phase === 'loading' && rows.length === 0) && !(phase === 'error' && rows.length === 0) && !(phase === 'idle' && answered && total === 0) && html`<div class="flex-1 min-h-0 rounded-xl border border-line bg-panel overflow-hidden"><${WindowedList}
+      key=${activeKey} items=${items} keyOf=${memoryItemKey} renderRow=${renderMemoryRow} height="100%" isSelectable=${notMore}
+      estimateRowHeight=${56} activeKey=${open} onActivate=${toggleOpen}
+      restoreKey=${activeKey} ariaLabel="Memories"
+      onEndReached=${() => { void collsRef.current.get(activeKey)?.loadNext(); }} /></div>`}
+    ${phase === 'error' && rows.length > 0 && !hasMore && html`<div class="mt-3 shrink-0"><${ErrorBlock} title="Could not refresh memories" message=${st?.error || ''} onRetry=${refresh} /></div>`}
+    </div>`}
+    <${MemoryDialog} key=${editing ? editing.id || 'new' : 'closed'} memory=${editing} onClose=${() => setEditing(null)} onSaved=${refresh} />
+  </div>`;
+}
+
+// MemorySettings is the Settings tab: the switches, the nightly pass, and the
+// reset. onReset tells the page its lists are stale.
+function MemorySettings({ onReset }) {
+  const [enabled, setEnabled] = useState({ status: 'loading' });
+  const settled = (d) => ({ status: 'ready', on: d?.memory?.enabled !== 'off', suggest: d?.memory?.consolidation !== 'off', utility: !!d?.models?.utility?.model,
+    rerank: d?.memory?.rerank === true, rerankModel: !!(d?.models?.rerank?.provider && d?.models?.rerank?.model) });
+  const load = () => {
+    setEnabled({ status: 'loading' });
+    api.settings().then((d) => setEnabled(settled(d)), (e) => setEnabled({ status: 'error', error: errorText(e) }));
+  };
+  useEffect(load, []);
+  // A switch shows what the server holds; a refused or failed save leaves it
+  // where it was, so a click never shows a write that did not land.
+  const save = async (key, value) => {
     setEnabled((x) => ({ ...x, busy: true }));
-    try {
-      setEnabled(settled(await api.setSetting('memory.rerank', on)));
-    } catch (err) { setEnabled((x) => ({ ...x, busy: false })); toast(errorText(err), 'error'); }
+    try { setEnabled(settled(await api.setSetting(key, value))); }
+    catch (e) { setEnabled((x) => ({ ...x, busy: false })); toast(errorText(e), 'error'); }
   };
   // Without a rerank model the box can only be cleared: it can never be turned on.
   const rerankLocked = !!enabled.busy || (!enabled.rerankModel && !enabled.rerank);
@@ -245,139 +349,29 @@ export function Memory() {
     setMaintBusy(false);
   };
 
-  const filtered = f.q || f.type || f.scope || (f.status === 'active' ? '' : f.status);
-  const scopeOptions = [{ value: '', text: 'Anywhere' }, { value: 'global', text: 'Everywhere (global)' },
-    ...s.projects.items.map((p) => ({ value: 'project:' + p.id, text: p.name }))];
-  if (f.scope && !scopeOptions.some((o) => o.value === f.scope)) scopeOptions.push({ value: f.scope, text: scopeLabel(s, f.scope).text });
+  const models = (kind) => html`Needs a ${kind} model — <a class="text-accent hover:underline" href="#/settings/models">assign one in Models</a>.`;
 
-  // The active combination's last snapshot: rows are the collection's,
-  // with the row actions' patches and hides applied for display.
-  const st = statesRef.current.get(activeKey) || null;
-  const phase = st?.status || 'loading';
-  const rows = st?.rows || EMPTY;
-  const meta = metaRef.current.get(activeKey);
-  const answered = !!meta?.answered;
-  const total = meta?.total || 0;
-  const hasMore = !!st?.hasMore;
-  const items = useMemo(() => {
-    const out = [];
-    for (const r of rows) {
-      if (hiddenRef.current.has(r.id)) continue;
-      const p = patchedRef.current.get(r.id);
-      out.push(p ? { ...r, ...p } : r);
-    }
-    return out;
-  }, [rows]);
-  const toggleOpen = (item) => setOpen((cur) => (cur === item?.id ? null : item?.id || null));
-  const retryFirst = () => {
-    const c = collsRef.current.get(activeKey);
-    if (c) void c.loadFirst(c.getState().params || { ...fRef.current });
-  };
-  const retryNext = () => { void collsRef.current.get(activeKey)?.loadNext(); };
-  const renderMemoryRow = (m) => html`<${MemoryRow} m=${m} open=${open === m.id} onEdit=${() => setEditing(m)} onChanged=${rowChanged} />`;
-
-  return html`<div>
-    <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-3 sm:gap-4 mb-4">
-      <div>
-        <h2 class="text-[17px] font-semibold">Memory</h2>
-        <p class="text-muted text-[13px] mt-0.5">What models and agents remember about you and your work, across threads. Every thread gets a one-line index; bodies are read when they matter.</p>
-      </div>
-      <${Button} kind="primary" class="shrink-0" onClick=${() => setEditing({ isNew: true })}><${Icon} name="plus" size=${14} /> New memory</${Button}>
-    </div>
-
-    <div class="rounded-xl border border-line bg-panel divide-y divide-line mb-6">
-      <div class="px-4 py-3.5 flex items-center gap-4">
-        <div class="flex-1 min-w-0">
-          <div class="text-[13px] font-medium">Use memory</div>
-          <div class="text-xs text-muted mt-0.5">${enabled.status === 'error' ? enabled.error
-            : 'Off: threads get no index and cannot save or recall. What is saved stays here. A single thread can be kept out from its menu.'}</div>
-        </div>
-        ${enabled.status === 'loading' ? html`<${Spinner} size=${14} />`
-          : enabled.status === 'ready' && html`<${Toggle} label="Use memory" checked=${enabled.on} disabled=${enabled.busy} onChange=${toggle} />`}
-      </div>
-      ${enabled.status === 'ready' && enabled.on && html`<div class="px-4 py-3.5 flex items-center gap-4">
-        <div class="flex-1 min-w-0">
-          <div class="text-[13px] font-medium">Suggest memories after compaction</div>
-          <div class="text-xs text-muted mt-0.5">${!enabled.utility
-            ? html`Needs a utility model — <a class="text-accent hover:underline" href="#/settings/models">assign one in Models</a>.`
-            : 'When a thread compacts, the utility model reads what you said in the part that leaves its context and suggests memories here. Nothing is saved until you accept it; what you said is sent to that model, with credentials masked.'}</div>
-        </div>
-        <${Toggle} label="Suggest memories after compaction" checked=${enabled.suggest} disabled=${enabled.busy} onChange=${setSuggest} />
-      </div>`}
-      ${enabled.status === 'ready' && enabled.on && html`<label class=${cx('px-4 py-3.5 min-h-11 flex items-center gap-4', rerankLocked ? 'cursor-default' : 'cursor-pointer')}>
-        <span class="flex-1 min-w-0">
-          <span id="memory-rerank-name" class="block text-[13px] font-medium">Rerank memory search</span>
-          <span class="block text-xs text-muted mt-0.5">${enabled.rerankModel
-            ? 'Reorders memory search results using the selected model.'
-            : html`Needs a rerank model — <a class="text-accent hover:underline" href="#/settings/models">assign one in Models</a>. Until then, search keeps its own order.`}</span>
-        </span>
-        <input type="checkbox" class="size-4 shrink-0 accent-accent" aria-labelledby="memory-rerank-name" checked=${enabled.rerank} disabled=${rerankLocked} onChange=${setRerank} />
-      </label>`}
-      <div class="px-4 py-3.5 flex items-center gap-4">
-        <div class="flex-1 min-w-0 flex items-center gap-2 text-[13px]">
-          ${maint.status === 'loading' && html`<${Spinner} size=${13} />`}
-          <span class="truncate">${maint.status === 'ready' ? maintenanceLine(maint.view) : maint.status === 'error' ? maint.error : ''}</span>
-        </div>
+  return html`<div class="flex flex-col gap-6">
+    ${enabled.status === 'loading' && html`<div aria-busy="true" class="skeleton h-48 rounded-xl"></div>`}
+    ${enabled.status === 'error' && html`<${ErrorBlock} title="Could not read the memory settings" message=${enabled.error} onRetry=${load} />`}
+    ${enabled.status === 'ready' && html`<${Card}>
+      <${Row} inline title="Use memory" desc="Off: threads cannot read or save memories. What is saved stays here.">
+        <${Toggle} label="Use memory" checked=${enabled.on} disabled=${enabled.busy} onChange=${(on) => save('memory.enabled', on ? 'on' : 'off')} />
+      </${Row}>
+      ${enabled.on && html`<${Row} inline title="Suggest memories after compaction" desc=${enabled.utility
+        ? 'The utility model reads what you said in the part that leaves a thread’s context, with credentials masked. Nothing is saved until you accept it.'
+        : models('utility')}>
+        <${Toggle} label="Suggest memories after compaction" checked=${enabled.suggest} disabled=${enabled.busy} onChange=${(on) => save('memory.consolidation', on ? 'suggest' : 'off')} />
+      </${Row}>`}
+      ${enabled.on && html`<${Row} inline title="Rerank memory search" desc=${enabled.rerankModel
+        ? 'The rerank model puts search results in a better order.' : models('rerank')}>
+        <${Toggle} label="Rerank memory search" checked=${enabled.rerank} disabled=${rerankLocked} onChange=${(on) => save('memory.rerank', on)} />
+      </${Row}>`}
+      <${Row} inline title="Nightly pass" desc=${maint.status === 'ready' ? maintenanceLine(maint.view) : maint.status === 'error' ? maint.error : 'Reading…'}>
         <${Button} kind="ghost" busy=${maintBusy} onClick=${runNow}>Run now</${Button}>
-      </div>
-    </div>
-
-    <div class="mb-4">
-      <${Segmented} label="Show" value=${view} onChange=${setView} options=${[['memories', 'Memories'],
-        ['suggested', html`Suggested${pending > 0 && html`<span class="min-w-4 h-4 px-1 rounded-full bg-accent text-accent-fg text-[10px] leading-4 tabular-nums">${pending}</span>`}`],
-        ['short', 'Short']]} />
-    </div>
-    ${view === 'suggested' ? html`<${Suggestions} onPending=${setPending} reloadKey=${suggestionsKey} onChanged=${refresh} />`
-      : view === 'short' ? html`<${ShortTopics} />`
-      : html`<div>
-
-    <div class="flex flex-col sm:flex-row gap-2 mb-3">
-      <label class="relative flex-1 min-w-0">
-        <${Icon} name="search" size=${14} class="absolute left-2.5 top-1/2 -translate-y-1/2 text-faint" />
-        <input class=${cx(inputCls, 'pl-8')} type="search" aria-label="Search memories" placeholder="Search names, descriptions, and bodies"
-          value=${query} onInput=${(e) => setQuery(e.target.value)} />
-      </label>
-      <div class="flex gap-2">
-        <${Select} label="Type" class="w-36" value=${f.type} onChange=${(v) => setF((x) => ({ ...x, type: v }))}
-          options=${[{ value: '', text: 'All types' }, ...TYPES.map((t) => ({ value: t.value, text: t.text }))]} />
-        <${Select} label="Scope" class="w-44" value=${f.scope} search=${scopeOptions.length > 8} onChange=${(v) => setF((x) => ({ ...x, scope: v }))} options=${scopeOptions} />
-      </div>
-    </div>
-    <div class="flex items-center justify-between gap-3 mb-3">
-      <${Segmented} label="Status" value=${f.status} options=${STATUSES} onChange=${(v) => setF((x) => ({ ...x, status: v }))} />
-      <span class="text-xs text-faint flex items-center gap-1.5">
-        ${(phase === 'loading' || phase === 'more') && html`<${Spinner} size=${11} />`}
-        ${answered && `${total} ${total === 1 ? 'memory' : 'memories'}`}
-      </span>
-    </div>
-
-    ${phase === 'loading' && rows.length === 0 && html`<div class="flex flex-col gap-2">${[1, 2, 3].map((i) => html`<div key=${i} class="skeleton h-[68px] rounded-xl"></div>`)}</div>`}
-    ${phase === 'error' && rows.length === 0 && html`<${ErrorBlock} title="Could not load memories" message=${st?.error || ''} onRetry=${retryFirst} />`}
-    ${phase === 'idle' && answered && total === 0 && (filtered
-      ? html`<div class="rounded-xl border border-dashed border-line p-6 text-center text-[13px]">
-          <p class="font-medium">Nothing matches</p>
-          <p class="text-muted mt-1">${f.status === 'archived' ? 'Forgotten memories are kept for 30 days, then deleted.' : 'Try other words, or clear the filters.'}</p>
-          <${Button} kind="ghost" class="mt-3" onClick=${() => { setQuery(''); setF({ q: '', type: '', status: 'active', scope: '' }); }}>Clear filters</${Button}>
-        </div>`
-      : html`<div class="rounded-xl border border-dashed border-line p-8 text-center">
-          <${Icon} name="layers" size=${22} class="text-faint mx-auto" />
-          <p class="font-medium mt-2">Nothing remembered yet</p>
-          <p class="text-muted text-[13px] mt-1 max-w-md mx-auto">Tell a thread “remember that …”, or correct how it works. It saves what should carry over to later threads, and it shows up here.</p>
-          <${Button} class="mt-4" onClick=${() => setEditing({ isNew: true })}>Write one yourself</${Button}>
-        </div>`)}
-
-    ${!(phase === 'loading' && rows.length === 0) && !(phase === 'error' && rows.length === 0) && !(phase === 'idle' && answered && total === 0) && html`<${WindowedList}
-      key=${activeKey} items=${items} keyOf=${memoryRowKey} renderRow=${renderMemoryRow} height="min(70vh, 44rem)"
-      estimateRowHeight=${72} activeKey=${open} onActivate=${toggleOpen}
-      restoreKey=${activeKey} ariaLabel="Memories"
-      onEndReached=${() => { void collsRef.current.get(activeKey)?.loadNext(); }} />`}
-    ${phase === 'error' && rows.length > 0 && html`<div class="mt-3"><${ErrorBlock} title="Could not load more memories" message=${st?.error || ''} onRetry=${retryNext} /></div>`}
-    ${hasMore && phase !== 'loading' && html`<div class="flex justify-center mt-4">
-      <${Button} busy=${phase === 'more'} onClick=${retryNext}>Show more</${Button}>
-    </div>`}
-    </div>`}
-    <${MemoryReset} onChanged=${refresh} refreshKey=${resetKey} />
-    <${MemoryDialog} key=${editing ? editing.id || 'new' : 'closed'} memory=${editing} onClose=${() => setEditing(null)} onSaved=${refresh} />
+      </${Row}>
+    </${Card}>`}
+    <${MemoryReset} onChanged=${onReset} />
   </div>`;
 }
 
@@ -387,9 +381,9 @@ export function Memory() {
 // on pointer leave.
 function MemRefMenu({ name, candidate }) {
   const [open, setOpen] = useState(false);
-  return html`<span class="absolute -top-1 -end-1">
+  return html`<span class="absolute top-2.5 end-1.5">
     <${IconButton} icon="more" size=${13} label=${'Memory actions: ' + name}
-      class="size-5 rounded-full border border-line bg-panel text-faint shadow-sm invisible group-hover/ref:visible group-focus-within/ref:visible [@media(pointer:coarse)]:visible"
+      class="size-7 text-faint invisible group-hover/ref:visible group-focus-within/ref:visible [@media(pointer:coarse)]:visible"
       onClick=${() => setOpen(!open)} />
     <${Popover} open=${open} onClose=${() => setOpen(false)} layer="top" placement="bottom-end" label="Memory actions" class="sm:w-52 py-1">
       <${ReferenceMenuItem} candidate=${candidate} onDone=${() => setOpen(false)} />
@@ -424,23 +418,23 @@ function MemoryRow({ m, open, onEdit, onChanged }) {
   };
   const live = m.status !== 'archived';
 
-  const card = html`<div class=${cx('rounded-xl border bg-panel', m.freshness === 'stale' && live ? 'border-warn/40' : 'border-line')}>
-    <button type="button" class="w-full text-left px-4 py-3 flex items-start gap-3" aria-expanded=${open}>
+  const card = html`<div class="border-b border-line">
+    <button type="button" class="w-full text-left ps-4 pe-10 py-2 flex items-start gap-3 hover:bg-hover" aria-expanded=${open}>
       <div class="flex-1 min-w-0">
         <div class="flex items-center gap-2 min-w-0">
-          <span class=${cx('font-mono text-[13px] truncate', !live && 'text-muted line-through decoration-faint')}>${m.name}</span>
-          <span class="text-[11px] px-1.5 py-px rounded-md bg-raised border border-line text-muted shrink-0">${type?.text || m.type}</span>
+          <span class=${cx('font-mono text-sm truncate', !live && 'text-muted line-through decoration-faint')}>${m.name}</span>
           <${Freshness} m=${m} />
         </div>
-        <div class="text-[13px] text-muted mt-0.5 ${open ? '' : 'truncate'}">${m.description}</div>
+        <div class="text-xs text-muted mt-0.5 ${open ? '' : 'truncate'}">${m.description}</div>
       </div>
-      <span class=${cx('text-xs shrink-0 flex items-center gap-1 mt-0.5', where.faint ? 'text-faint' : 'text-muted')}>
-        <${Icon} name=${where.icon} size=${12} /><span class="max-w-36 truncate">${where.text}</span>
+      <span class="shrink-0 mt-0.5 flex flex-col items-end gap-0.5 text-2xs text-faint">
+        <span>${type?.text || m.type}</span>
+        <span class="flex items-center gap-1"><${Icon} name=${where.icon} size=${11} /><span class="max-w-28 sm:max-w-36 truncate">${where.text}</span></span>
       </span>
-      <${Icon} name="chevronRight" size=${14} class=${cx("text-muted mt-0.5 transition-transform", open && "rotate-90")} />
+      <${Icon} name="chevronRight" size=${14} class=${cx("shrink-0 text-muted mt-0.5 transition-transform", open && "rotate-90")} />
     </button>
-    ${open && html`<div class="border-t border-line px-4 py-3 flex flex-col gap-3" onClick=${(e) => e.stopPropagation()}>
-      <div class="text-[13px] whitespace-pre-wrap break-words leading-relaxed">${m.body}</div>
+    ${open && html`<div class="px-4 pt-1 pb-3 flex flex-col gap-3" onClick=${(e) => e.stopPropagation()}>
+      <div class="text-sm whitespace-pre-wrap break-words leading-relaxed">${m.body}</div>
       ${m.reason && html`<div class=${cx('text-xs rounded-lg px-3 py-2', live ? 'bg-warn/10 text-warn' : 'bg-raised text-muted')}>
         ${live ? 'Marked stale: ' : 'Why it was forgotten: '}${m.reason}</div>`}
       <div class="text-xs text-faint flex flex-wrap gap-x-3 gap-y-1">
@@ -451,7 +445,7 @@ function MemoryRow({ m, open, onEdit, onChanged }) {
         ${where.href && html`<a class="text-accent hover:underline" href=${where.href}>Thread-only memory</a>`}
       </div>
       ${staling && html`<form class="flex gap-2" onSubmit=${(e) => { e.preventDefault(); act('stale', reason); }}>
-        <input class=${inputCls} autofocus aria-label="Why it is stale" placeholder="Why it may no longer hold" value=${reason} onInput=${(e) => setReason(e.target.value)} />
+        <${TextInput} autofocus aria-label="Why it is stale" placeholder="Why it may no longer hold" value=${reason} onInput=${(e) => setReason(e.target.value)} />
         <${Button} type="submit" busy=${busy === 'stale'} disabled=${!reason.trim()}>Mark stale</${Button}>
         <${Button} kind="ghost" onClick=${() => setStaling(false)}>Cancel</${Button}>
       </form>`}
@@ -490,7 +484,7 @@ function MemoryDialog({ memory: m, onClose, onSaved }) {
     } catch (e) { setErr(errorText(e)); }
     setBusy(false);
   };
-  const field = (label, body, hint) => html`<label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">${label}</span>${body}${hint && html`<span class="text-xs text-faint">${hint}</span>`}</label>`;
+  const field = (label, body, hint) => html`<${Field} label=${label} hint=${hint}>${body}</${Field}>`;
   const count = (v, max) => html`<span class=${cx('tabular-nums', v.length > max && 'text-bad')}>${v.length}/${max}</span>`;
   const scopes = [{ value: 'global', text: 'Everywhere (global)' }, ...s.projects.items.map((p) => ({ value: 'project:' + p.id, text: 'Project · ' + p.name }))];
   const type = TYPES.find((t) => t.value === f.type);
@@ -506,14 +500,14 @@ function MemoryDialog({ memory: m, onClose, onSaved }) {
           ? field('Applies', html`<${Select} label="Applies" search=${scopes.length > 8} value=${f.scope} onChange=${set('scope')} options=${scopes} />`, 'A project memory reaches only that project’s threads.')
           : field('Applies', html`<div class="h-8 flex items-center text-muted">${scopeLabel(s, m?.scope || 'global').text}</div>`, 'Name and scope stay; forget it and write a new one to move it.')}
       </div>
-      ${isNew && field('Name', html`<input class=${cx(inputCls, 'font-mono')} value=${f.name} onInput=${(e) => set('name')(e.target.value.toLowerCase().replace(/\s+/g, '-'))} placeholder="prefers-short-replies" />`,
+      ${isNew && field('Name', html`<${TextInput} class="font-mono" value=${f.name} onInput=${(e) => set('name')(e.target.value.toLowerCase().replace(/\s+/g, '-'))} placeholder="prefers-short-replies" />`,
         'A short kebab-case slug, unique where it applies.')}
       ${field(html`<span class="flex justify-between">Description ${count(f.description, 200)}</span>`,
-        html`<input class=${inputCls} value=${f.description} onInput=${(e) => set('description')(e.target.value)} placeholder="Owner wants short replies without headings" />`,
+        html`<${TextInput} value=${f.description} onInput=${(e) => set('description')(e.target.value)} placeholder="Owner wants short replies without headings" />`,
         'The one line every thread sees. Say what it is and when it matters.')}
       ${field(html`<span class="flex justify-between">Body ${count(f.body, 4000)}</span>`,
-        html`<textarea class=${cx(inputCls, 'h-36 py-2 resize-y leading-relaxed')} value=${f.body} onInput=${(e) => set('body')(e.target.value)}
-          placeholder=${f.type === 'feedback' || f.type === 'project' ? 'The fact.\n\nWhy: …\nHow to apply: …' : 'The fact, in a few sentences.'}></textarea>`,
+        html`<${TextArea} class="h-36" value=${f.body} onInput=${(e) => set('body')(e.target.value)}
+          placeholder=${f.type === 'feedback' || f.type === 'project' ? 'The fact.\n\nWhy: …\nHow to apply: …' : 'The fact, in a few sentences.'}></${TextArea}>`,
         'One fact. Never a password or key — those are refused.')}
     </form>
   </${Dialog}>`;
@@ -624,37 +618,34 @@ function Suggestions({ onPending, reloadKey, onChanged }) {
       const p = patchedRef.current.get(r.id);
       out.push(p ? { ...r, ...p } : r);
     }
+    if (hasMore) out.push(MORE);
     return out;
-  }, [rows]);
+  }, [rows, hasMore]);
   const retryFirst = () => {
     const c = collsRef.current.get(activeKey);
     if (c) void c.loadFirst(c.getState().params || { status });
   };
   const retryNext = () => { void collsRef.current.get(activeKey)?.loadNext(); };
-  const renderCard = (p) => html`<${SuggestionCard} p=${p} onDecided=${(action) => decided(action, p)} />`;
+  const renderCard = (p) => (p.more
+    ? html`<${MoreRow} phase=${phase} error=${st?.error || ''} title="Could not load more suggestions" onNext=${retryNext} />`
+    : html`<div class="pb-3"><${SuggestionCard} p=${p} onDecided=${(action) => decided(action, p)} /></div>`);
 
-  return html`<div>
-    <div class="flex items-center justify-between gap-3 mb-3">
+  return html`<div class="flex-1 min-h-0 flex flex-col">
+    <div class="shrink-0 flex items-center justify-between gap-3 mb-3">
       <${Segmented} label="Suggestions" value=${status} options=${[['pending', 'Waiting'], ['decided', 'Decided']]} onChange=${setStatus} />
       <span class="text-xs text-faint">${answered && (status === 'pending' ? `${total} waiting` : 'Kept 30 days')}</span>
     </div>
     ${phase === 'loading' && rows.length === 0 && html`<div class="flex flex-col gap-2">${[1, 2].map((i) => html`<div key=${i} class="skeleton h-[120px] rounded-xl"></div>`)}</div>`}
     ${phase === 'error' && rows.length === 0 && html`<${ErrorBlock} title="Could not load suggestions" message=${st?.error || ''} onRetry=${retryFirst} />`}
-    ${phase === 'idle' && answered && total === 0 && html`<div class="rounded-xl border border-dashed border-line p-8 text-center">
-      <${Icon} name="spark" size=${22} class="text-faint mx-auto" />
-      <p class="font-medium mt-2">${status === 'pending' ? 'Nothing to review' : 'Nothing decided yet'}</p>
-      <p class="text-muted text-[13px] mt-1 max-w-md mx-auto">${status === 'pending'
+    ${phase === 'idle' && answered && total === 0 && html`<${EmptyState} icon="spark"
+      title=${status === 'pending' ? 'Nothing to review' : 'Nothing decided yet'}
+      desc=${status === 'pending'
         ? 'When a thread compacts, what you said in the part that leaves its context is read for things worth remembering. They wait here until you decide.'
-        : 'Suggestions you accept or dismiss are kept here for 30 days.'}</p>
-    </div>`}
-    ${!(phase === 'loading' && rows.length === 0) && !(phase === 'error' && rows.length === 0) && !(phase === 'idle' && answered && total === 0) && html`<${WindowedList}
-      key=${activeKey} items=${items} keyOf=${suggestionRowKey} renderRow=${renderCard} height="min(70vh, 44rem)"
+        : 'Suggestions you accept or dismiss are kept here for 30 days.'} />`}
+    ${!(phase === 'loading' && rows.length === 0) && !(phase === 'error' && rows.length === 0) && !(phase === 'idle' && answered && total === 0) && html`<div class="flex-1 min-h-0"><${WindowedList}
+      key=${activeKey} items=${items} keyOf=${suggestionItemKey} renderRow=${renderCard} height="100%" isSelectable=${notMore}
       estimateRowHeight=${150} restoreKey=${activeKey} ariaLabel="Suggestions"
-      onEndReached=${() => { void collsRef.current.get(activeKey)?.loadNext(); }} />`}
-    ${phase === 'error' && rows.length > 0 && html`<div class="mt-3"><${ErrorBlock} title="Could not load more suggestions" message=${st?.error || ''} onRetry=${retryNext} /></div>`}
-    ${hasMore && phase !== 'loading' && html`<div class="flex justify-center mt-4">
-      <${Button} busy=${phase === 'more'} onClick=${retryNext}>Show more</${Button}>
-    </div>`}
+      onEndReached=${() => { void collsRef.current.get(activeKey)?.loadNext(); }} /></div>`}
   </div>`;
 }
 
@@ -681,9 +672,9 @@ function SuggestionCard({ p, onDecided }) {
 
   return html`<div class=${cx('rounded-xl border bg-panel', p.changed ? 'border-warn/40' : 'border-line')}>
     <div class="px-4 pt-3 pb-2 flex flex-wrap items-center gap-x-2 gap-y-1">
-      <span class=${cx('text-[11px] px-1.5 py-px rounded-md shrink-0', op.cls)}>${op.text}</span>
-      <span class="font-mono text-[13px] min-w-0 truncate">${p.name}</span>
-      ${p.op !== 'stale' && html`<span class="text-[11px] px-1.5 py-px rounded-md bg-raised border border-line text-muted shrink-0">${type?.text || p.type}</span>`}
+      <span class=${cx('text-2xs px-1.5 py-px rounded-md shrink-0', op.cls)}>${op.text}</span>
+      <span class="font-mono text-sm min-w-0 truncate">${p.name}</span>
+      ${p.op !== 'stale' && html`<span class="text-2xs px-1.5 py-px rounded-md bg-raised border border-line text-muted shrink-0">${type?.text || p.type}</span>`}
       <span class=${cx('text-xs flex items-center gap-1 ml-auto', where.faint ? 'text-faint' : 'text-muted')}>
         <${Icon} name=${where.icon} size=${12} /><span class="max-w-36 truncate">${where.text}</span>
       </span>
@@ -691,37 +682,37 @@ function SuggestionCard({ p, onDecided }) {
     <div class="px-4 pb-3 flex flex-col gap-2.5">
       ${editing ? html`<div class="flex flex-col gap-2">
           ${p.op === 'stale'
-            ? html`<input class=${inputCls} aria-label="Why it is stale" value=${f.reason} onInput=${(e) => setF((x) => ({ ...x, reason: e.target.value }))} />`
+            ? html`<${TextInput} aria-label="Why it is stale" value=${f.reason} onInput=${(e) => setF((x) => ({ ...x, reason: e.target.value }))} />`
             : html`
               <div class="flex gap-2 items-center">
                 <${Select} label="Type" class="w-36" value=${f.type} onChange=${(v) => setF((x) => ({ ...x, type: v }))} options=${TYPES.map((t) => ({ value: t.value, text: t.text }))} />
                 <span class="text-xs text-faint ml-auto">Description ${count(f.description, 200)}</span>
               </div>
-              <input class=${inputCls} aria-label="Description" value=${f.description} onInput=${(e) => setF((x) => ({ ...x, description: e.target.value }))} />
-              <textarea class=${cx(inputCls, 'h-28 py-2 resize-y leading-relaxed')} aria-label="Body" value=${f.body} onInput=${(e) => setF((x) => ({ ...x, body: e.target.value }))}></textarea>`}
+              <${TextInput} aria-label="Description" value=${f.description} onInput=${(e) => setF((x) => ({ ...x, description: e.target.value }))} />
+              <${TextArea} class="h-28" aria-label="Body" value=${f.body} onInput=${(e) => setF((x) => ({ ...x, body: e.target.value }))}></${TextArea}>`}
         </div>`
-        : p.op === 'stale' ? html`<div class="text-[13px]">
+        : p.op === 'stale' ? html`<div class="text-sm">
             <div class="text-muted">${p.target?.description || 'The memory is gone.'}</div>
             <div class="text-xs rounded-lg px-3 py-2 mt-1.5 bg-warn/10 text-warn">Would be marked stale: ${p.reason}</div>
           </div>`
-        : p.op === 'update' && p.target ? html`<div class="grid sm:grid-cols-2 gap-2 text-[13px]">
+        : p.op === 'update' && p.target ? html`<div class="grid sm:grid-cols-2 gap-2 text-sm">
             <div class="rounded-lg bg-raised px-3 py-2 min-w-0">
-              <div class="text-[11px] text-faint mb-1">Now</div>
+              <div class="text-2xs text-faint mb-1">Now</div>
               <div class="text-muted">${p.target.description}</div>
               <div class="text-xs text-faint mt-1 whitespace-pre-wrap break-words line-clamp-4">${p.target.body}</div>
             </div>
             <div class="rounded-lg border border-accent/30 px-3 py-2 min-w-0">
-              <div class="text-[11px] text-accent mb-1">Suggested</div>
+              <div class="text-2xs text-accent mb-1">Suggested</div>
               <div>${p.description}</div>
               <div class="text-xs text-muted mt-1 whitespace-pre-wrap break-words">${p.body}</div>
             </div>
           </div>`
-        : html`<div class="text-[13px]">
+        : html`<div class="text-sm">
             <div>${p.description}</div>
             <div class="text-xs text-muted mt-1 whitespace-pre-wrap break-words">${p.body}</div>
           </div>`}
       <figure class="border-l-2 border-line pl-3">
-        <blockquote class="text-[13px] italic text-muted break-words">“${p.evidence}”</blockquote>
+        <blockquote class="text-sm italic text-muted break-words">“${p.evidence}”</blockquote>
         <figcaption class="text-xs text-faint mt-0.5">You said, in <a class="text-accent hover:underline" href=${'#/c/' + encodeURIComponent(p.conversationId)}>
           ${s.convs.items.find((c) => c.id === p.conversationId)?.title || 'a thread'}</a> · ${relTime(p.createdAt)}</figcaption>
       </figure>
@@ -791,19 +782,16 @@ function ShortTopics() {
     ${st.status === 'error' && html`<${ErrorBlock} title="Could not load short memory" message=${st.error} onRetry=${load} />`}
     ${st.status === 'ready' && st.topics.length === 0 && (maintAt === null
       ? html`<div class="flex flex-col gap-2">${[1, 2].map((i) => html`<div key=${i} class="skeleton h-[64px] rounded-xl"></div>`)}</div>`
-      : html`<div class="rounded-xl border border-dashed border-line p-8 text-center">
-          <${Icon} name="layers" size=${22} class="text-faint mx-auto" />
-          <p class="text-muted text-[13px] mt-3 max-w-md mx-auto">${shortEmptyText(maintAt)}</p>
-        </div>`)}
-    ${st.status === 'ready' && st.topics.length > 0 && html`<div class="rounded-xl border border-line bg-panel divide-y divide-line">
+      : html`<${EmptyState} icon="layers" desc=${shortEmptyText(maintAt)} />`)}
+    ${st.status === 'ready' && st.topics.length > 0 && html`<${Card}>
       ${items.map((t) => html`<${ShortRow} key=${t.id} t=${t} onForget=${() => setForget(t)} />`)}
-    </div>`}
+    </${Card}>`}
     ${forget && html`<${Dialog} open=${true} onClose=${() => !busy && setForget(null)} title=${SHORT_FORGET_TITLE}
       footer=${html`<${Button} kind="ghost" disabled=${busy} onClick=${() => setForget(null)}>${SHORT_FORGET_CANCEL}</${Button}>
         <${Button} kind="danger" busy=${busy} onClick=${confirmForget}>${SHORT_FORGET_CONFIRM}</${Button}>`}>
       <div class="flex flex-col gap-3">
-        <p class="text-muted text-[13px]">${SHORT_FORGET_BODY}</p>
-        ${fault && html`<p role="alert" class="text-[13px] text-bad">${fault}</p>`}
+        <p class="text-muted text-sm">${SHORT_FORGET_BODY}</p>
+        ${fault && html`<p role="alert" class="text-sm text-bad">${fault}</p>`}
       </div>
     </${Dialog}>`}
   </div>`;
@@ -812,25 +800,25 @@ function ShortTopics() {
 function ShortRow({ t, onForget }) {
   return html`<div class="px-4 py-3 flex items-start gap-3">
     <div class="flex-1 min-w-0">
-      <div class="text-[13px] font-medium">${t.label}</div>
-      <div class="text-[13px] text-muted mt-0.5 line-clamp-1">${t.summary}</div>
+      <div class="text-sm font-medium">${t.label}</div>
+      <div class="text-sm text-muted mt-0.5 line-clamp-1">${t.summary}</div>
       <div class="text-xs text-faint mt-1">${shortSeenLine(t.daysSeen)}</div>
     </div>
     <${Button} kind="ghost" class="shrink-0" onClick=${onForget}>Forget topic</${Button}>
   </div>`;
 }
 
-// MemoryReset is the danger action under both tabs: it clears one project's
+// MemoryReset is the Settings tab's danger action: it clears one project's
 // memories and suggestions, or every scope's, after a dialog that names the
 // counts. The summary is the server's — every status, whatever the filters —
-// and it re-reads after every in-page change, so the action's enabled state
-// never describes rows that are already gone. The narrow branch is the
+// and it is read when the tab opens and after a reset, so the action's enabled
+// state never describes rows that are already gone. The narrow branch is the
 // default and "everything" takes an explicit click: a project intent never
 // becomes a global one by itself, and a project that leaves the summary
 // disables the confirm until another is chosen. A reset that gets no answer
 // keeps the dialog open and offers a reload; it is never replayed
 // automatically.
-function MemoryReset({ onChanged, refreshKey }) {
+function MemoryReset({ onChanged }) {
   const [open, setOpen] = useState(false);
   const [sum, setSum] = useState({ status: 'loading', data: null, error: '' });
   const [pending, setPending] = useState(false);
@@ -865,7 +853,7 @@ function MemoryReset({ onChanged, refreshKey }) {
       if (mine === seq.current) setPending(false);
     }
   };
-  useEffect(() => { load(); }, [refreshKey]);
+  useEffect(() => { load(); }, []);
 
   const projects = sum.data?.projects || [];
   const total = (sum.data?.memories || 0) + (sum.data?.suggestions || 0);
@@ -907,9 +895,9 @@ function MemoryReset({ onChanged, refreshKey }) {
     }
   };
 
-  return html`<div class="mt-6 rounded-xl border border-bad/30 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center gap-3">
+  return html`<div data-setting-row class="rounded-xl border border-bad/30 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center gap-3">
     <div class="flex-1 min-w-0">
-      <div class="text-[13px] font-medium">${RESET_ZONE}</div>
+      <div class="text-sm font-medium">${RESET_ZONE}</div>
       <div class="text-xs text-muted mt-0.5">${RESET_ZONE_DESC}</div>
       ${sum.status === 'error' && html`<div class="mt-2"><${ErrorBlock} title="Could not read what would be reset" message=${sum.error} onRetry=${load} /></div>`}
     </div>
@@ -918,7 +906,7 @@ function MemoryReset({ onChanged, refreshKey }) {
       footer=${html`<${Button} kind="ghost" disabled=${busy} onClick=${() => setOpen(false)}>${RESET_CANCEL}</${Button}>
         <${Button} kind="danger" busy=${busy} disabled=${!canConfirm} onClick=${confirm}>${RESET_CONFIRM}</${Button}>`}>
       <div class="flex flex-col gap-4">
-        ${sum.status === 'loading' && html`<div class="flex items-center gap-2 text-[13px] text-muted"><${Spinner} size=${13} /> ${RESET_LOADING}</div>`}
+        ${sum.status === 'loading' && html`<div class="flex items-center gap-2 text-sm text-muted"><${Spinner} size=${13} /> ${RESET_LOADING}</div>`}
         ${sum.status === 'error' && html`<${ErrorBlock} title="Could not read what would be reset" message=${sum.error} onRetry=${load} />`}
         ${sum.status === 'ready' && html`
           <${Segmented} label="Reset" value=${effScope} onChange=${setScope} disabled=${frozen}
@@ -926,15 +914,15 @@ function MemoryReset({ onChanged, refreshKey }) {
           ${effScope === 'project' && html`
             ${projects.length > 0 && html`<${Select} label="Project" value=${project} onChange=${setProject} disabled=${frozen}
               options=${projects.map((p) => ({ value: p.id, text: `${p.name} — ${resetCountsLine(p)}` }))} />`}
-            ${noProjects && html`<p class="text-[13px] text-muted">${RESET_NO_PROJECTS}</p>`}
-            ${projectMissing && html`<p class="text-[13px] text-muted">${RESET_PROJECT_GONE}</p>`}
-            ${!noProjects && !projectMissing && target && html`<p class="text-[13px] text-muted">${resetBody('project', target.name, resetCountsLine(target))}</p>`}
-            ${nothing && html`<p class="text-[13px] text-muted">${RESET_EMPTY}</p>`}`}
+            ${noProjects && html`<p class="text-sm text-muted">${RESET_NO_PROJECTS}</p>`}
+            ${projectMissing && html`<p class="text-sm text-muted">${RESET_PROJECT_GONE}</p>`}
+            ${!noProjects && !projectMissing && target && html`<p class="text-sm text-muted">${resetBody('project', target.name, resetCountsLine(target))}</p>`}
+            ${nothing && html`<p class="text-sm text-muted">${RESET_EMPTY}</p>`}`}
           ${effScope === 'all' && html`
-            <p class="text-[13px] text-muted">${resetBody('all', '', allCounts)}</p>
-            ${empty && html`<p class="text-[13px] text-muted">${RESET_EMPTY}</p>`}`}
+            <p class="text-sm text-muted">${resetBody('all', '', allCounts)}</p>
+            ${empty && html`<p class="text-sm text-muted">${RESET_EMPTY}</p>`}`}
         `}
-        ${fault && html`<p role="alert" class="text-[13px] text-bad">${fault}</p>`}
+        ${fault && html`<p role="alert" class="text-sm text-bad">${fault}</p>`}
         ${unknown && html`<div><${Button} kind="ghost" disabled=${busy} onClick=${() => { setOpen(false); reload(); }}>${RESET_RELOAD}</${Button}></div>`}
       </div>
     </${Dialog}>`}

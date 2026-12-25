@@ -73,6 +73,42 @@ Ask a yes-or-no question with `askConfirm()` from `lib/store.js`, which
 own validation bubbles. The exceptions are the file picker behind Attach, the
 PDF viewer in a PDF preview, and the links a terminal opens.
 
+## Page parts and type scale
+
+Pages are built from the parts in `components/ui.js`; a page never writes its
+own version of one:
+
+| Part | Use |
+| --- | --- |
+| `PageHeader` | The page's `h1`, one line on what it holds, one primary action. A settings page is named like its sidebar entry, and the header shows in every state, loading and error included. An item's own page passes a `lead` mark. |
+| `Section` | A titled part of a page (`h2`), with its own action when it has one |
+| `Card`, `Row` | A bordered block, and one setting in it: text on the left, control on the right. `inline` keeps a switch beside its text on a phone |
+| `Field` | A labelled control in a form, with `hint` and `error`. Pass `id` when the field also holds a button |
+| `TextInput`, `TextArea` | The one text box: `invalid`, `dense`, `full`, `resize` are props |
+| `Disclosure` | A closed block behind one line, for what few people change ("Advanced"). Give it a `key` when two tabs share its place |
+| `NumberField` (`fields.js`) | A number with − and +, its unit in words beside it. Steps commit on their own; `min`, `max`, and `step` are props |
+| `EmptyState` | A list with nothing in it, or a search with no match, and the next step |
+
+`PageHeader` and `Section` put the action under the text below `sm`. Change a
+part's look with its props, not with a second class for the same property:
+of two such utilities the later one in the stylesheet wins, not the later one
+in `class`.
+
+Text has six sizes and no others: `text-2xs` 11px (badges, counts), `text-xs`
+12px (hints), `text-sm` 13px (controls, rows, forms), `text-base` 14px (reading
+text), `text-lg` 16px (section and dialog titles), `text-xl` 22px (page titles,
+headline numbers). The values are the `--type-*` variables in `styles/app.css`;
+`index.html` switches Tailwind's own sizes off, and `tests/type-scale.test.mjs`
+refuses a pixel size. Rendered Markdown sizes itself in `em`.
+
+Text colors reach 4.5:1 on every surface in both themes, and a status color
+does on the 15% tint of itself (`tests/contrast.test.mjs`): `text-muted` is
+secondary text, `text-faint` the least important, and both must stay readable.
+
+A `Dialog` opens with focus on its first text field, or on the element with
+`autofocus`; without a field, and on a touch screen, the dialog itself takes
+focus. A confirm dialog puts `autofocus` on the safe answer.
+
 ## Layout
 
 ```
@@ -99,6 +135,8 @@ lib/
   zoom.js             the preview overlay's zoom math: fit, 0.25–4 clamp, wheel anchor, pan
   providers.js        provider API styles, named once for every form
   settings.js         the settings document a page edits, and dotted reads
+  settings-fields.js  the General page's settings and notification names: label, unit, bounds, tab
+  settings-target.js  opens a setting the search found: page, Advanced, scroll, mark the row
   tooltip.js          the app's own tooltips, taking over `title`
   thread-avatar.js    a room row's avatar: animal label → icon name, letter fallback
   lru.js              bounded least-recently-used key store
@@ -116,6 +154,9 @@ components/
   threadsettings.js   the thread-settings chip and its popover (tabs Model, Workspace, Persona, or Generation and Output for a studio room; Effort, Agent options, and Context sit under Model, and a fresh agent thread reads the agent's own option list until the thread exists), and the context bar
   pickers.js          model picker and its body, workspace browser, folder switcher
   settings.js         providers, general settings (account, password), tools, about/update
+  wave.js             the logo's wave: `Water` for the first-run wizard, `LogoWave` for login, not-found, and About
+  toolcatalog.js      the Tool catalog tab: tools grouped by server, search, fifty rows at a time
+  settings-index.js   what the settings search finds. A new setting on a page other than General or Models gets an entry here, by the exact text its row shows
   backup.js           the Backup & restore settings page: category pick, preflight sizes, job progress, download
   telemetry.js        the Telemetry page: usage overview, requests, server log, diagnostics, cross-thread activity, system
   leaderboard.js      the Leaderboard page: your models' tiers, the LMArena table with rating sort, refresh polling
@@ -133,11 +174,11 @@ components/
   diagramview.js      the preview overlay's diagram: fresh Pele mount, copy-as-image, source
   windowed-list.js    the shared windowed list: bounded mounted rows, own scroll box, scroll/active restore
   window-controls.js  the desktop shell's window controls: the header slot + minimize/maximize/close
-  ui.js, icons.js     primitives
+  ui.js, icons.js     the page parts above, Popover, Dialog, Select, Tabs, Toggle, Checkbox; icons
   avatar-icons.js     Coolicons animal glyphs for thread-row avatars (MIT, copied paths)
 ```
 
-Routes are hash-based: `#/` (new thread), `#/boss` (NusaBoss's room, or Settings → Boss when it is off), `#/c/<id>`, `#/settings/<section>[/<arg>]`, `#/telemetry/<tab>`, `#/leaderboard/<tab>`; the Skills page uses the arg as its tab: `browse`, `changes`, or `review`.
+Routes are hash-based: `#/` (new thread), `#/boss` (NusaBoss's room, or Settings → Boss when it is off), `#/c/<id>`, `#/settings/<section>[/<arg>]`, `#/telemetry/<tab>`, `#/leaderboard/<tab>`; the Skills page uses the arg as its tab (`browse`, `changes`, `review`, or `settings`), and so does Memory (none for the list, `suggested`, `short`, or `settings`).
 The server answers a browser navigation to any other path with the shell
 and `404`, so the app routes it: a path-style thread link (`/c/<id>`) is
 rewritten to `/#/c/<id>` and opened, and any other path shows the
@@ -512,9 +553,14 @@ reference demo `tests/growth-demo.test.mjs`:
   `createPagedCollection` must be a module-level function or memoized —
   an inline arrow defeats the memo on every render, the same trap as
   `text` in `searchItems`.
-- A list in a scrolling Settings page can show a bounded slice with
-  Previous and Next instead of nesting a scroll area; the Skills
-  catalog uses this layout on phones.
+- A Settings page whose list is the page marks its root `data-fill`
+  (`styles/app.css`): the page takes the screen's height and the list
+  inside is the one thing that scrolls. Memory does this, and Skills on a
+  wide screen; on a phone the Skills catalog shows a bounded slice in the
+  page with Previous and Next instead.
+- After a change that can move rows anywhere, call the collection's
+  `reload()`: it re-reads the loaded pages and swaps them in at once, so
+  the owner keeps their place. `loadFirst` is for a new filter.
 - **Search** — `searchItems` (`lib/search.js`) matches every word of
   the query and ranks pinned and recent hits first. Its per-item text
   cache is keyed on the identity of the `text` function, so `text`
@@ -570,6 +616,11 @@ assert what Markdown rendering and its passes produce in Node
 (`mentions.test.mjs`, `usermark.test.mjs`). What needs a DOM — components and
 `follow.js` — is checked in the browser, and so are geometry, CSS, and the click
 paths, which the shim cannot draw.
+
+A test that waits for a render uses `sleep` (`tests/sleep.mjs`, also exported by
+`env.mjs`), never a timer of its own: it waits for event-loop turns as well as
+time, so a busy machine does not fail it. A test about a time limit moves a mock
+clock by hand (`toast.test.mjs`).
 
 Each spawned test-file process is bounded so a runaway test fails instead of
 OOM-killing the host: `WEB_TEST_HEAP_MB` (default 1024) caps the V8 heap

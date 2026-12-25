@@ -26,7 +26,7 @@ const SIZE = {
 
 function Chip({ icon, name, onClick, title }) {
   const inner = html`<${Icon} name=${icon} size=${13} class="shrink-0 text-muted" /><span class="truncate">${name}</span>`;
-  const cls = 'inline-flex items-center gap-1.5 h-8 max-w-64 min-w-0 px-2.5 rounded-lg border border-line bg-panel text-[13px]';
+  const cls = 'inline-flex items-center gap-1.5 h-8 max-w-64 min-w-0 px-2.5 rounded-lg border border-line bg-panel text-sm';
   return onClick
     ? html`<button type="button" onClick=${onClick} title=${title || name} class=${cx(cls, 'hover:bg-hover')}>${inner}</button>`
     : html`<span class=${cls} title=${title || name}>${inner}</span>`;
