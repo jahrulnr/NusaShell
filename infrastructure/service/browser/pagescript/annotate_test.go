@@ -49,7 +49,9 @@ func TestAnnotatePickerInstall(t *testing.T) {
 		"window.__nusaAnnotate = ", // where the pick lands
 		"kind: 'element'",          // element pick shape
 		"kind: 'region'",           // region pick shape
-		"seq:",                     // pick sequence
+		"epoch",                    // the install's pick identity
+		"crypto.getRandomValues",   // the epoch mint (works on http too)
+		"seq:",                     // pick sequence, monotone within the epoch
 		"clientX", "clientY",       // viewport CSS px
 		annotateLabelJS, // the chip label is the descriptor's own
 		annotateRoleJS,
@@ -100,7 +102,7 @@ func TestAnnotatePickerCard(t *testing.T) {
 		"__nusaAnnotateResult",  // where the answer lands
 		"action: 'add'",         // submit shape
 		"action: 'cancel'",      // cancel shape
-		"seq: pickSeq",          // the pick's own sequence
+		"epoch, seq: pickSeq",   // the pick's own (epoch, seq)
 		"Comment for the agent", // textarea placeholder
 		"maxlength=\"2000\"",    // comment cap
 		"Include screenshot",    // the shot checkbox

@@ -379,11 +379,11 @@ func TestAnnotateModeConflict(t *testing.T) {
 // card's answer rides the same annotation object.
 func TestStatusAnnotationResult(t *testing.T) {
 	svc := &annotateModeService{result: &dservice.BrowserAnnotationResult{
-		Seq: 3, Action: "add", Comment: "looks wrong", Screenshot: true,
+		Epoch: "e1", Seq: 3, Action: "add", Comment: "looks wrong", Screenshot: true,
 	}}
 	w := call(t, svc, http.MethodGet, "/api/conversations/c_1/browser", "")
 	if w.Code != 200 || !strings.Contains(w.Body.String(),
-		`"result":{"seq":3,"action":"add","comment":"looks wrong","screenshot":true}`) {
+		`"result":{"epoch":"e1","seq":3,"action":"add","comment":"looks wrong","screenshot":true}`) {
 		t.Fatalf("status %d: %s", w.Code, w.Body)
 	}
 }

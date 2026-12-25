@@ -218,24 +218,37 @@ test('a failed history refresh keeps the terminal live transcript', async () => 
       : [200, settledPage],
     'GET /api/conversations/c_1': { id: 'c_1', title: 'Thread', workspace: '' },
   });
-  const cmd = firstSend('hello');
+  const cmd = firstSend('hello', { runtime: 'agent', agentId: 'fake' });
   opened(cmd, 'c_1');
   await sleep(20);
   const r = state.rooms.c_1;
   ws.serve({ type: 'turn.delta', conversationId: 'c_1', turnId: 't1', seq: 1, payload: { text: 'hi there' } });
-  ws.serve({ type: 'turn.completed', requestId: cmd.requestId, conversationId: 'c_1', turnId: 't1', seq: 2, payload: { userMessagePersisted: true } });
+  ws.serve({ type: 'turn.failed', requestId: cmd.requestId, conversationId: 'c_1', turnId: 't1', seq: 2, payload: { status: 502, code: 'upstream_error', message: 'overloaded', userMessagePersisted: true } });
   await sleep(60);
   assert.ok(r.live?.terminal, 'the live transcript is retained when history cannot be read');
   assert.equal(r.hist.status, 'error');
   assert.ok(r.hist.error);
+  assert.equal(chat.roomBusy(r), true, 'the composer stays in queue mode on the terminal copy');
   assert.equal(drawnCopies(r, 'hello'), 1);
   assert.equal(drawnCopies(r, 'hi there'), 1);
-  // A later successful refresh still retires it — history then holds the turn.
+  // A reconnect re-opens the room: its owed history read lands and retires
+  // the terminal live copy in the same publish — history then holds the turn.
   fail = false;
-  await chat.loadHistory(r, { force: true });
+  await reconnect(1006);
+  await sleep(60);
   assert.equal(r.live, null);
+  assert.equal(r.settleLive, null);
+  assert.equal(r.hist.status, 'ready');
+  assert.equal(chat.roomBusy(r), false);
   assert.equal(drawnCopies(r, 'hello'), 1);
   assert.equal(drawnCopies(r, 'hi there'), 1);
+  // Caught up, a follow-up is an ordinary send — a turn.send frame, never
+  // a queue post.
+  assert.equal(chat.submit(r, 'follow-up'), true);
+  const follow = sentTurns().at(-1);
+  assert.equal(follow.conversationId, 'c_1');
+  assert.deepEqual(follow.payload, { content: 'follow-up', agentId: 'fake' });
+  assert.equal(inputCalls().length, 0);
 });
 
 test('a newer live turn is not retired by the settling refresh', async () => {

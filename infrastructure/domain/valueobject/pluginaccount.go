@@ -23,7 +23,7 @@ func ValidatePluginAccountID(alias string) error {
 // opaque vault key the password lives under — it is never projected into
 // arguments, rendered files, or views.
 type PluginAccount struct {
-	ID         string             `json:"id"`
-	Config     PluginConfigValues `json:"config,omitempty"`
-	PasswordRef string            `json:"passwordRef,omitempty"`
+	ID          string             `json:"id"`
+	Config      PluginConfigValues `json:"config,omitempty"`
+	PasswordRef string             `json:"passwordRef,omitempty"`
 }

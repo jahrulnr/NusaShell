@@ -33,6 +33,10 @@ NusaShell Desktop releases separately; its notes are in [desktop/CHANGELOG.md](d
 - **The − and + buttons on number settings save.** In Settings → Channels they changed the number on screen but not the setting, unless you also clicked into the box. (#421)
 - **Even spacing in a thread.** The hidden Copy and Edit buttons under your message no longer leave an empty gap; on a touch screen they are now always visible, because they could not be reached there. No API or data change. (#430)
 - **The last four plain checkboxes in Settings and the folder picker are switches now,** like every other on/off setting. "Do the same for the rest" also works again when an uploaded file's name is taken; ticking it did nothing. No API or data change. (#428)
+- Fix Mermaid preview zoom so diagrams shrink, stay centered, and clip to the popup viewport.
+- **The composer recovers after an agent disconnect.** If the final history read fails, the thread retries it and leaves queue mode when it catches up. (#436)
+- **Browser annotation survives a quick re-arm.** Desktop recognizes a fresh pick even when its status poll misses the disarm. (#442)
+- **Reply speed measures when the answer text arrived.** The footer still shows the full turn duration, but omits tok/s when the answer has no measurable stream span. (#440)
 
 ## [0.2.1] - 2026-12-25
 

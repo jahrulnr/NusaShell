@@ -569,10 +569,12 @@ type authorDTO struct {
 
 // turnStatsDTO is one completed turn's measurement on the reply that
 // closed it. answerTokens is the server's estimate — bytes/4 of the
-// answer text — never provider accounting.
+// answer text — never provider accounting; outputSpanMs is the span that
+// text arrived over, absent when no measurable span exists.
 type turnStatsDTO struct {
 	DurationMS   int64 `json:"durationMs"`
 	AnswerTokens int   `json:"answerTokens"`
+	OutputSpanMS int64 `json:"outputSpanMs,omitempty"`
 }
 
 // feedbackDTO is the owner's rating of one reply.
@@ -630,7 +632,7 @@ func toMessage(m entity.Message, ratings map[string]valueobject.MessageFeedback)
 			out.Author = &authorDTO{AgentID: a.AgentID, ProviderID: a.ProviderID, ModelID: a.ModelID}
 		}
 		if s := m.TurnStats(); !s.IsZero() {
-			out.TurnStats = &turnStatsDTO{DurationMS: s.DurationMS, AnswerTokens: s.AnswerTokens}
+			out.TurnStats = &turnStatsDTO{DurationMS: s.DurationMS, AnswerTokens: s.AnswerTokens, OutputSpanMS: s.OutputSpanMS}
 		}
 		if fb, ok := ratings[m.ID()]; ok {
 			out.Feedback = feedbackDTO{

@@ -708,7 +708,7 @@ test('native status annotation field absent hides the annotate controls', async 
 test('a native pick posts the element annotate once per seq and renders no comment UI', async () => {
   setUA(DESKTOP_UA);
   mockApi({ 'POST /api/conversations/c1/browser/annotate': PICK });
-  const { host, r, show, done } = await mountAnn({ armed: true, pick: { x: 125, y: 90, seq: 1 } });
+  const { host, r, show, done } = await mountAnn({ armed: true, pick: { epoch: 'e1', x: 125, y: 90, seq: 1 } });
   try {
     r.files.length = 0;
     await until('the annotate POST', () => annotateCalls().length === 1);
@@ -724,7 +724,7 @@ test('a native pick posts the element annotate once per seq and renders no comme
     // card's answer lands.
     assert.ok(textButton(host, 'Whole page')?.getAttribute('disabled') != null, 'Whole page stayed enabled while pending');
     // The same pick on the next status read posts nothing more.
-    show({ armed: true, pick: { x: 125, y: 90, seq: 1 } });
+    show({ armed: true, pick: { epoch: 'e1', x: 125, y: 90, seq: 1 } });
     await sleep(60);
     assert.equal(annotateCalls().length, 1, 'the same pick posted twice');
   } finally { done(); }
@@ -733,11 +733,11 @@ test('a native pick posts the element annotate once per seq and renders no comme
 test('a native result add commits the described pick with the card comment', async () => {
   setUA(DESKTOP_UA);
   mockApi({ 'POST /api/conversations/c1/browser/annotate': PICK });
-  const { host, r, show, done } = await mountAnn({ armed: true, pick: { x: 125, y: 90, seq: 1 } });
+  const { host, r, show, done } = await mountAnn({ armed: true, pick: { epoch: 'e1', x: 125, y: 90, seq: 1 } });
   try {
     r.files.length = 0;
     await until('the annotate POST', () => annotateCalls().length === 1);
-    show({ armed: true, pick: { x: 125, y: 90, seq: 1 }, result: { seq: 1, action: 'add', comment: '  click this  ', screenshot: true } });
+    show({ armed: true, pick: { epoch: 'e1', x: 125, y: 90, seq: 1 }, result: { epoch: 'e1', seq: 1, action: 'add', comment: '  click this  ', screenshot: true } });
     await until('the mark in the draft', () => r.files.length === 1);
     assert.equal(r.files[0].comment, 'click this', 'the card comment was not trimmed');
     assert.equal(r.files[0].screenshot, true, 'the screenshot flag did not carry');
@@ -747,13 +747,13 @@ test('a native result add commits the described pick with the card comment', asy
     // The pending state is gone: the controls are free and the same
     // result on a later read is handled once.
     await until('Whole page re-enabled', () => textButton(host, 'Whole page')?.getAttribute('disabled') == null);
-    show({ armed: true, pick: { x: 125, y: 90, seq: 1 }, result: { seq: 1, action: 'add', comment: 'again', screenshot: false } });
+    show({ armed: true, pick: { epoch: 'e1', x: 125, y: 90, seq: 1 }, result: { epoch: 'e1', seq: 1, action: 'add', comment: 'again', screenshot: false } });
     await sleep(60);
     assert.equal(r.files.length, 1, 'the same result committed twice');
     assert.equal(clearCalls().length, 1, 'the same result cleared twice');
     // A second pick describes and waits for its own card — its badge
     // number climbs because the first mark sits in the draft.
-    show({ armed: true, pick: { x: 130, y: 95, seq: 2 } });
+    show({ armed: true, pick: { epoch: 'e1', x: 130, y: 95, seq: 2 } });
     await until('the second annotate POST', () => annotateCalls().length === 2);
     assert.deepEqual(annotateCalls()[1].body, { kind: 'element', x: 130, y: 95, marker: 2 });
   } finally { done(); }
@@ -762,11 +762,11 @@ test('a native result add commits the described pick with the card comment', asy
 test('a native result cancel clears the page record without a mark', async () => {
   setUA(DESKTOP_UA);
   mockApi({ 'POST /api/conversations/c1/browser/annotate': PICK });
-  const { host, r, show, done } = await mountAnn({ armed: true, pick: { x: 10, y: 20, seq: 1 } });
+  const { host, r, show, done } = await mountAnn({ armed: true, pick: { epoch: 'e1', x: 10, y: 20, seq: 1 } });
   try {
     r.files.length = 0;
     await until('the annotate POST', () => annotateCalls().length === 1);
-    show({ armed: true, pick: { x: 10, y: 20, seq: 1 }, result: { seq: 1, action: 'cancel', comment: '', screenshot: false } });
+    show({ armed: true, pick: { epoch: 'e1', x: 10, y: 20, seq: 1 }, result: { epoch: 'e1', seq: 1, action: 'cancel', comment: '', screenshot: false } });
     await until('the page record cleared', () => clearCalls().length === 1);
     await sleep(30);
     assert.equal(r.files.length, 0, 'a cancel added a mark');
@@ -782,10 +782,10 @@ test('a result that lands before the describe waits and commits once', async () 
   const { r, show, done } = await mountAnn({ armed: true });
   try {
     r.files.length = 0;
-    show({ armed: true, pick: { x: 5, y: 6, seq: 1 } });
+    show({ armed: true, pick: { epoch: 'e1', x: 5, y: 6, seq: 1 } });
     await until('the annotate POST', () => annotateCalls().length === 1);
     // The owner answered the card while the describe is still in flight.
-    show({ armed: true, pick: { x: 5, y: 6, seq: 1 }, result: { seq: 1, action: 'add', comment: 'early', screenshot: false } });
+    show({ armed: true, pick: { epoch: 'e1', x: 5, y: 6, seq: 1 }, result: { epoch: 'e1', seq: 1, action: 'add', comment: 'early', screenshot: false } });
     await sleep(60);
     assert.equal(r.files.length, 0, 'the early result committed before the describe');
     release();
@@ -794,7 +794,7 @@ test('a result that lands before the describe waits and commits once', async () 
     assert.equal(r.files[0].screenshot, false);
     await until('the page record cleared', () => clearCalls().length === 1);
     // The same result stays handled.
-    show({ armed: true, pick: { x: 5, y: 6, seq: 1 }, result: { seq: 1, action: 'add', comment: 'early', screenshot: false } });
+    show({ armed: true, pick: { epoch: 'e1', x: 5, y: 6, seq: 1 }, result: { epoch: 'e1', seq: 1, action: 'add', comment: 'early', screenshot: false } });
     await sleep(60);
     assert.equal(r.files.length, 1);
     assert.equal(clearCalls().length, 1);
@@ -809,17 +809,17 @@ test('a refused describe drops a waiting result: toast, clear, no mark, no retry
   const { r, show, done } = await mountAnn({ armed: true });
   try {
     r.files.length = 0;
-    show({ armed: true, pick: { x: 10, y: 20, seq: 1 } });
+    show({ armed: true, pick: { epoch: 'e1', x: 10, y: 20, seq: 1 } });
     await until('the annotate POST', () => annotateCalls().length === 1);
     // The owner answered the card while the describe was refused.
-    show({ armed: true, pick: { x: 10, y: 20, seq: 1 }, result: { seq: 1, action: 'add', comment: 'lost', screenshot: true } });
+    show({ armed: true, pick: { epoch: 'e1', x: 10, y: 20, seq: 1 }, result: { epoch: 'e1', seq: 1, action: 'add', comment: 'lost', screenshot: true } });
     await until('the refusal toast', () => state.toasts.some((t) => /another mark is still being made/.test(t.text || t.message || '')));
     await until('the page record cleared', () => clearCalls().length === 1);
     await sleep(60);
     assert.equal(r.files.length, 0, 'a refused describe committed a mark');
     // The seq is handled: the same result never clears again, and the
     // refused pick never re-posts.
-    show({ armed: true, pick: { x: 10, y: 20, seq: 1 }, result: { seq: 1, action: 'add', comment: 'lost', screenshot: true } });
+    show({ armed: true, pick: { epoch: 'e1', x: 10, y: 20, seq: 1 }, result: { epoch: 'e1', seq: 1, action: 'add', comment: 'lost', screenshot: true } });
     await sleep(60);
     assert.equal(annotateCalls().length, 1, 'the refused pick re-posted');
     assert.equal(clearCalls().length, 1, 'the handled result cleared again');
@@ -830,7 +830,7 @@ test('a refused describe drops a waiting result: toast, clear, no mark, no retry
 test('a native region pick posts the chromedp region body once per seq', async () => {
   setUA(DESKTOP_UA);
   mockApi({ 'POST /api/conversations/c1/browser/annotate': { ...PICK, descriptor: { kind: 'region', rect: { x: 100, y: 200, width: 200, height: 120 } } } });
-  const { host, r, show, done } = await mountAnn({ armed: true, pick: { kind: 'region', x: 100, y: 200, width: 200, height: 120, seq: 1 } });
+  const { host, r, show, done } = await mountAnn({ armed: true, pick: { epoch: 'e1', kind: 'region', x: 100, y: 200, width: 200, height: 120, seq: 1 } });
   try {
     r.files.length = 0;
     await until('the region annotate POST', () => annotateCalls().length === 1);
@@ -839,9 +839,9 @@ test('a native region pick posts the chromedp region body once per seq', async (
     assert.equal(host.querySelector('[role="dialog"]'), null, 'a region pick opened a comment dialog');
     // Settle the pending pick, then a region pick missing its size
     // posts nothing.
-    show({ armed: true, pick: { kind: 'region', x: 100, y: 200, width: 200, height: 120, seq: 1 }, result: { seq: 1, action: 'cancel', comment: '', screenshot: false } });
+    show({ armed: true, pick: { epoch: 'e1', kind: 'region', x: 100, y: 200, width: 200, height: 120, seq: 1 }, result: { epoch: 'e1', seq: 1, action: 'cancel', comment: '', screenshot: false } });
     await until('the page record cleared', () => clearCalls().length === 1);
-    show({ armed: true, pick: { kind: 'region', x: 1, y: 2, seq: 2 } });
+    show({ armed: true, pick: { epoch: 'e1', kind: 'region', x: 1, y: 2, seq: 2 } });
     await sleep(60);
     assert.equal(annotateCalls().length, 1, 'a sizeless region pick posted');
   } finally { done(); }
@@ -852,7 +852,7 @@ test('a refused native pick toasts the server text and retries only after re-arm
   mockApi({
     'POST /api/conversations/c1/browser/annotate': [409, { code: 'conflict', detail: 'another mark is still being made' }],
   });
-  const { host, r, show, done } = await mountAnn({ armed: true, pick: { x: 10, y: 20, seq: 1 } });
+  const { host, r, show, done } = await mountAnn({ armed: true, pick: { epoch: 'e1', x: 10, y: 20, seq: 1 } });
   try {
     r.files.length = 0;
     await until('the refusal toast', () => state.toasts.some((t) => /another mark is still being made/.test(t.text || t.message || '')));
@@ -860,16 +860,50 @@ test('a refused native pick toasts the server text and retries only after re-arm
     assert.equal(annotateCalls().length, 1);
     // Not consumed, but not re-posted either: the same pick on later
     // status reads stays silent until the picker epoch restarts.
-    show({ armed: true, pick: { x: 10, y: 20, seq: 1 } });
+    show({ armed: true, pick: { epoch: 'e1', x: 10, y: 20, seq: 1 } });
     await sleep(60);
     assert.equal(annotateCalls().length, 1, 'the refused pick re-posted without a re-arm');
-    // Re-arm: disarm, re-arm, the picker's seq restarts at 1 — the same
-    // coordinates post again, which is the retry the rule allows.
+    // Re-arm: disarm, re-arm — the new install mints a fresh epoch and
+    // its seq restarts at 1, so the same coordinates post again, which
+    // is the retry the rule allows.
     show({ armed: false });
     show({ armed: true });
-    show({ armed: true, pick: { x: 10, y: 20, seq: 1 } });
+    show({ armed: true, pick: { epoch: 'e2', x: 10, y: 20, seq: 1 } });
     await until('the retry POST', () => annotateCalls().length === 2);
     assert.deepEqual(annotateCalls()[1].body, { kind: 'element', x: 10, y: 20, marker: 1 });
+  } finally { done(); }
+});
+
+test('a re-armed pick posts once and only its own epoch result commits', async () => {
+  setUA(DESKTOP_UA);
+  mockApi({ 'POST /api/conversations/c1/browser/annotate': PICK });
+  const { r, show, done } = await mountAnn({ armed: true });
+  try {
+    r.files.length = 0;
+    // Epoch A's second pick posts and waits on its card.
+    show({ armed: true, pick: { epoch: 'a', seq: 2, x: 10, y: 20 } });
+    await until('the first annotate POST', () => annotateCalls().length === 1);
+    // The status poll misses the disarm: armed stays true and the pick
+    // jumps straight to epoch B's first pick — no null, no disarm.
+    show({ armed: true, pick: { epoch: 'b', seq: 1, x: 10, y: 20 } });
+    // A stale epoch-A result — seq 1, the same seq the new pick
+    // carries — must neither commit nor block the new describe.
+    show({ armed: true, pick: { epoch: 'b', seq: 1, x: 10, y: 20 }, result: { epoch: 'a', seq: 1, action: 'add', comment: 'stale', screenshot: true } });
+    await until('the second annotate POST', () => annotateCalls().length === 2);
+    await sleep(60);
+    assert.equal(r.files.length, 0, 'the stale result committed a mark');
+    assert.equal(clearCalls().length, 0, 'the stale result cleared the page record');
+    // The new pick's own result commits once, with only its comment.
+    show({ armed: true, pick: { epoch: 'b', seq: 1, x: 10, y: 20 }, result: { epoch: 'b', seq: 1, action: 'add', comment: 'fresh', screenshot: false } });
+    await until('the mark in the draft', () => r.files.length === 1);
+    assert.equal(r.files[0].comment, 'fresh', 'the stale comment landed');
+    assert.equal(r.files[0].screenshot, false);
+    await until('the page record cleared', () => clearCalls().length === 1);
+    // The same status read again commits nothing twice.
+    show({ armed: true, pick: { epoch: 'b', seq: 1, x: 10, y: 20 }, result: { epoch: 'b', seq: 1, action: 'add', comment: 'fresh', screenshot: false } });
+    await sleep(60);
+    assert.equal(r.files.length, 1, 'the result committed twice');
+    assert.equal(clearCalls().length, 1, 'the result cleared twice');
   } finally { done(); }
 });
 
@@ -888,7 +922,7 @@ test('native annotate shows no region drag, hover chip, or comment dialog', asyn
     assert.ok(!bar.includes('Esc to stop'), 'the chromedp Esc hint leaked into native');
     // No pointer path reaches the page and no comment UI renders: the
     // pick arrives through the status field and the page draws the card.
-    show({ armed: true, pick: { x: 5, y: 6, seq: 1 } });
+    show({ armed: true, pick: { epoch: 'e1', x: 5, y: 6, seq: 1 } });
     await until('the pick POST', () => annotateCalls().length === 1);
     await sleep(60);
     assert.equal(host.querySelectorAll('[role="dialog"]').length, 0, 'a comment dialog rendered for a native pick');
@@ -923,18 +957,18 @@ test('only one native annotate POST is in flight; a second pick queues behind it
   let release;
   const gate = new Promise((resolve) => { release = resolve; });
   mockApi({ 'POST /api/conversations/c1/browser/annotate': () => gate.then(() => PICK) });
-  const { r, show, done } = await mountAnn({ armed: true, pick: { x: 1, y: 1, seq: 1 } });
+  const { r, show, done } = await mountAnn({ armed: true, pick: { epoch: 'e1', x: 1, y: 1, seq: 1 } });
   try {
     r.files.length = 0;
     await until('the first annotate POST', () => annotateCalls().length === 1);
-    show({ armed: true, pick: { x: 2, y: 2, seq: 2 } });
+    show({ armed: true, pick: { epoch: 'e1', x: 2, y: 2, seq: 2 } });
     await sleep(60);
     assert.equal(annotateCalls().length, 1, 'a second POST stacked on the hung one');
     release();
     // The first describe lands into pending; its card's cancel settles
     // it, and only then does the queued pick post.
     await sleep(60);
-    show({ armed: true, pick: { x: 2, y: 2, seq: 2 }, result: { seq: 1, action: 'cancel', comment: '', screenshot: false } });
+    show({ armed: true, pick: { epoch: 'e1', x: 2, y: 2, seq: 2 }, result: { epoch: 'e1', seq: 1, action: 'cancel', comment: '', screenshot: false } });
     await until('the queued pick to post', () => annotateCalls().length === 2);
     assert.deepEqual(annotateCalls()[1].body, { kind: 'element', x: 2, y: 2, marker: 1 });
   } finally { done(); }
@@ -989,11 +1023,11 @@ test('a native draft gets annotate on its browser id', async () => {
 
     // A pick the page recorded POSTs annotate on that id, and the
     // card's add lands the mark in the draft's files.
-    show({ armed: true, pick: { x: 125, y: 90, seq: 1 } });
+    show({ armed: true, pick: { epoch: 'e1', x: 125, y: 90, seq: 1 } });
     await until('the annotate POST', () => calls.some((c) => c.method === 'POST' && c.url === `/api/conversations/${DRAFT}/browser/annotate`));
     const post = calls.find((c) => c.method === 'POST' && c.url === `/api/conversations/${DRAFT}/browser/annotate`);
     assert.deepEqual(post.body, { kind: 'element', x: 125, y: 90, marker: 1 });
-    show({ armed: true, pick: { x: 125, y: 90, seq: 1 }, result: { seq: 1, action: 'add', comment: 'draft mark', screenshot: true } });
+    show({ armed: true, pick: { epoch: 'e1', x: 125, y: 90, seq: 1 }, result: { epoch: 'e1', seq: 1, action: 'add', comment: 'draft mark', screenshot: true } });
     await until('the mark in the draft', () => r.files.length === 1);
     assert.equal(r.files[0].comment, 'draft mark');
     assert.equal(r.files[0].pickId, 'p1');

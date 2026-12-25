@@ -7,7 +7,7 @@ import { installDOM, doc, Ev } from './dom.mjs';
 installDOM();
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mockApi, sleep } from './env.mjs';
+import { mockApi, sleep, fireEvent } from './env.mjs';
 
 const { html, render } = await import('/vendor/preact/htm-preact.mjs');
 const { state } = await import('../lib/store.js');
@@ -25,9 +25,9 @@ const mounts = [];
 globalThis.pele = {
   mount(el, _source, opts = {}) {
     const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('width', '400');
-    svg.setAttribute('height', '200');
-    svg.setAttribute('viewBox', '0 0 400 200');
+    svg.setAttribute('width', '100%');
+    svg.setAttribute('height', '100%');
+    svg.setAttribute('viewBox', '-24 -12 1600 800');
     el.appendChild(svg);
     const handle = { opts, destroy() { svg.remove(); } };
     mounts.push(handle);
@@ -211,6 +211,38 @@ test('zoom clamps at 4 and 0.25, and 0 resets to fit', async () => {
     assert.equal(await until(() => zoomOf(pv) === String(1.25 * 1.25) ? 'ok' : null), 'ok', '+ steps by 1.25');
     pressKey('-');
     assert.equal(await until(() => zoomOf(pv) === '1.25' ? 'ok' : null), 'ok', '- steps back down');
+  } finally {
+    unmount(pv);
+  }
+});
+
+test('the popup fits and zooms a diagram by its viewBox size', async () => {
+  openDiagram(SRC);
+  const pv = mount(html`<${FilePreview} />`);
+  try {
+    const svg = await until(() => pv.querySelector('.diagram-mount svg'));
+    assert.ok(svg, 'the popup mounts a fresh diagram');
+    // The transform inner is the mount's parent: it takes the measured
+    // natural size (the svg's viewBox, since its width/height are %) and
+    // the fit transform.
+    const inner = svg.closest('.diagram-mount').parentElement;
+    await until(() => (inner.style.width === '1600px' ? true : null));
+    assert.equal(inner.style.width, '1600px');
+    assert.equal(inner.style.height, '800px');
+    assert.match(inner.style.transform, /scale\(/);
+    // A real viewport size: stub the box the shim reports as 0 and let the
+    // resize listener re-measure, so fit is 800/1600 = 400/800 = 0.5.
+    const vpEl = pv.querySelector('[data-zoom]');
+    Object.defineProperty(vpEl, 'clientWidth', { value: 800, configurable: true });
+    Object.defineProperty(vpEl, 'clientHeight', { value: 400, configurable: true });
+    fireEvent('resize');
+    await until(() => (inner.style.transform.includes('scale(0.5)') ? true : null));
+    assert.ok(inner.style.transform.includes('scale(0.5)'), `fit transform, got ${inner.style.transform}`);
+    // Zoomed out to the clamp the scale is fit × 0.25 = 0.125.
+    for (let i = 0; i < 20; i++) click(zoomBtn(pv, 'Zoom out'));
+    assert.equal(await until(() => zoomOf(pv) === '0.25' ? '0.25' : null), '0.25');
+    await until(() => (inner.style.transform.includes('scale(0.125)') ? true : null));
+    assert.ok(inner.style.transform.includes('scale(0.125)'), `clamped transform, got ${inner.style.transform}`);
   } finally {
     unmount(pv);
   }

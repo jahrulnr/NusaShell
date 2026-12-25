@@ -520,6 +520,16 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 			return nil
 		}
 		applied, invalidated := applyTurnReturn(conv, pending, err)
+		// The reply's speed estimate divides by the span the attempt's
+		// answer text arrived over — the last finished report's measured
+		// protocol-boundary span, the same number the ledger row records.
+		var outputSpanMS int64
+		for i := len(pending) - 1; i >= 0; i-- {
+			if pending[i].Kind() == enum.TurnEventFinished {
+				outputSpanMS = pending[i].AgentTelemetry().OutputSpanMS
+				break
+			}
+		}
 		// Telemetry: one row per Prompt attempt, before any retry branch
 		// can continue the loop — a retried attempt is its own row. Usage
 		// is what this attempt's finished reports carried (the same
@@ -554,7 +564,7 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 				Purpose:        enum.CallPurposeTurn,
 				DurationMS:     time.Since(promptStart).Milliseconds(),
 				TTFTMS:         telemetry.TTFTMS,
-				OutputSpanMS:   telemetry.OutputSpanMS,
+				OutputSpanMS:   outputSpanMS,
 				Input:          usage.InputTokens(),
 				CacheRead:      usage.CacheReadTokens(),
 				CacheWrite:     usage.CacheWriteTokens(),
@@ -709,7 +719,7 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 					answerBytes += len(added[i].Content())
 				}
 			}
-			added[stampIdx].SetTurnStats(valueobject.NewTurnStats(time.Since(promptStart), answerBytes))
+			added[stampIdx].SetTurnStats(valueobject.NewTurnStats(time.Since(promptStart), answerBytes, outputSpanMS))
 		}
 		for i := range added {
 			if i == stampIdx {

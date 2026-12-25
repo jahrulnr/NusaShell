@@ -17,10 +17,14 @@ function measureContent(inner) {
   if (c.tagName === 'IMG') {
     w = c.naturalWidth || c.offsetWidth;
     h = c.naturalHeight || c.offsetHeight;
-  } else if (c.tagName === 'SVG') {
+  } else if (c.localName === 'svg') {
     const vb = (c.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
-    w = +c.getAttribute('width') || vb[2] || c.offsetWidth;
-    h = +c.getAttribute('height') || vb[3] || c.offsetHeight;
+    if (vb[2] > 0 && vb[3] > 0) {
+      [w, h] = [vb[2], vb[3]];
+    } else {
+      w = Number(c.getAttribute('width'));
+      h = Number(c.getAttribute('height'));
+    }
   } else {
     w = c.offsetWidth;
     h = c.offsetHeight;

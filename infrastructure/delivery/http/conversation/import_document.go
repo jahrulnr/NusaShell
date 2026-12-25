@@ -308,7 +308,7 @@ func importMessage(dto messageDTO) (entity.Message, error) {
 		m.SetAuthor(valueobject.Author{AgentID: dto.Author.AgentID, ProviderID: dto.Author.ProviderID, ModelID: dto.Author.ModelID})
 	}
 	if dto.TurnStats != nil {
-		m.SetTurnStats(valueobject.TurnStats{DurationMS: dto.TurnStats.DurationMS, AnswerTokens: dto.TurnStats.AnswerTokens})
+		m.SetTurnStats(valueobject.TurnStats{DurationMS: dto.TurnStats.DurationMS, AnswerTokens: dto.TurnStats.AnswerTokens, OutputSpanMS: dto.TurnStats.OutputSpanMS})
 	}
 	if len(dto.Parts) > 0 {
 		parts, err := importParts(dto.Parts)

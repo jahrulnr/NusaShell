@@ -599,7 +599,7 @@ export function start() {
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) { syncBlindPoll(); return; }
     const r = state.route.view === 'chat' ? state.rooms[state.route.id] : null;
-    if (r && queuedFor(r.id)) loadInfo(r, { force: true });
+    if (r?.live?.terminal) openRoom(r.id); else if (r && queuedFor(r.id)) loadInfo(r, { force: true });
     syncBlindPoll();
   });
   socket = new TurnSocket({
@@ -720,7 +720,7 @@ export async function loadConversations(more = false) {
       // idle visible room marked stale by a missed broadcast gets its
       // one refresh here, not on every trigger.
       const r = state.route.view === 'chat' ? state.rooms[state.route.id] : null;
-      if (r && !r.live) {
+      if (r?.live?.terminal && !r.settling) { openRoom(r.id); } else if (r && !r.live) {
         const row = page.data.find((x) => x.id === r.id);
         if (row?.activeTurnId) watch(r, row.activeTurnId, row.activeTurnKind, -1);
         else if (r.histStale || r.infoStale) {
@@ -1191,7 +1191,7 @@ export async function openRoom(id) {
   // The Workers tab's set rides the open too — deduped and stale-gated
   // inside loadWorkers, so a revisit inside the freshness window is free.
   loadWorkers(r);
-  if (r.live) { loadInfo(r); loadInputs(r); return; }
+  if (r.live && !r.live.terminal) { loadInfo(r); loadInputs(r); return; }
   await Promise.all([loadInfo(r), loadHistory(r)]);
   if (r.info?.activeTurnId && !r.live) watch(r, r.info.activeTurnId, r.info.activeTurnKind, -1);
   fetchContext(r);
@@ -3091,7 +3091,7 @@ function reattach() {
   // list refresh's activeTurnId row.
   if (state.route.view === 'chat') {
     const r = room(state.route.id);
-    if (!r.live && r.infoStatus !== 'ready' && r.hist.status !== 'ready') openRoom(state.route.id);
+    if (r.live?.terminal || (!r.live && r.infoStatus !== 'ready' && r.hist.status !== 'ready')) openRoom(state.route.id);
     // A drain notice sent while the socket was down is gone, and frames are
     // never replayed: the room it was about is read now instead. Its count went
     // with the frames, so the line stops claiming one — and when the server

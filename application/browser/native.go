@@ -1637,40 +1637,27 @@ func (a *App) nativeStatus(ctx context.Context, convID string, nb dservice.Nativ
 					_, _ = a.nativeEval(rctx, convID, cur.ID, s.Annotate.Picker, nb)
 					rcancel()
 				} else {
-					var pick struct {
-						X      float64 `json:"x"`
-						Y      float64 `json:"y"`
-						Seq    int64   `json:"seq"`
-						Kind   string  `json:"kind"`
-						Width  int     `json:"width"`
-						Height int     `json:"height"`
-					}
-					if json.Unmarshal(raw, &pick) == nil {
-						st.Annotation.Pick = &dservice.BrowserAnnotationPick{
-							X: pick.X, Y: pick.Y, Seq: pick.Seq,
-							Kind: pick.Kind, Width: pick.Width, Height: pick.Height,
-						}
+					var pick dservice.BrowserAnnotationPick
+					if json.Unmarshal(raw, &pick) == nil && pick.Epoch != "" && pick.Seq > 0 {
+						st.Annotation.Pick = &pick
 					}
 					// The comment card's answer rides the same poll: the
 					// page writes it once per pick and the clear consumes
-					// it with the pick. Only "add"/"cancel" are results.
-					if s.Annotate.PickerResultRead != "" {
+					// it with the pick. Only "add"/"cancel" count, and only
+					// the standing pick's own (epoch, seq) — a result a
+					// re-armed picker left behind is ignored. The read
+					// runs only while a pick stands: the card's lifetime
+					// is the pick's.
+					if st.Annotation.Pick != nil && s.Annotate.PickerResultRead != "" {
 						qctx, qcancel := context.WithTimeout(ctx, nativeStateWait)
 						rraw, rerr := a.nativeEvalLive(qctx, convID, cur.ID, s.Annotate.PickerResultRead, nb)
 						qcancel()
 						if rerr == nil {
-							var res struct {
-								Seq        int    `json:"seq"`
-								Action     string `json:"action"`
-								Comment    string `json:"comment"`
-								Screenshot bool   `json:"screenshot"`
-							}
+							var res dservice.BrowserAnnotationResult
 							if json.Unmarshal(rraw, &res) == nil &&
+								res.Epoch == pick.Epoch && res.Seq == pick.Seq &&
 								(res.Action == "add" || res.Action == "cancel") {
-								st.Annotation.Result = &dservice.BrowserAnnotationResult{
-									Seq: res.Seq, Action: res.Action,
-									Comment: res.Comment, Screenshot: res.Screenshot,
-								}
+								st.Annotation.Result = &res
 							}
 						}
 					}

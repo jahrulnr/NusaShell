@@ -235,8 +235,10 @@ pageH:Math.max(de?de.scrollHeight:0,document.body?document.body.scrollHeight:0)}
 // outline and the region drag. A press that travels
 // more than 4 CSS px becomes a region stored on pointerup; a shorter
 // press stores an element pick at the release point, on
-// window.__nusaAnnotate as {seq, kind, x, y, width?, height?} with
-// viewport CSS pixels and a sequence that grows per pick. The hover
+// window.__nusaAnnotate as {epoch, seq, kind, x, y, width?, height?}
+// with viewport CSS pixels. Each install mints an opaque epoch and seq
+// climbs per pick inside it only, so the (epoch, seq) pair — never seq
+// alone — names a pick across a re-arm or navigation. The hover
 // overlay (__nusaAnnotateOverlay) is fixed, pointer-events none, and
 // draws the MarkOverlay-style outline and chip; it dies with the
 // document on navigation.
@@ -245,8 +247,8 @@ pageH:Math.max(de?de.scrollHeight:0,document.body?document.body.scrollHeight:0)}
 // __nusaAnnotateCard that keeps the pick's outline on the picker box
 // (solid for an element, dashed for a region), tracks the element on
 // scroll and resize, and writes the owner's answer once to
-// window.__nusaAnnotateResult — {seq, action: 'add'|'cancel', comment,
-// screenshot} — for the status read. While a pick stands no new pick
+// window.__nusaAnnotateResult — {epoch, seq, action: 'add'|'cancel',
+// comment, screenshot} — for the status read. While a pick stands no new pick
 // records, the hover stays dark, and the card's own events never reach
 // the picker listeners; the web side's clear consumes both records.
 const AnnotatePicker = `(() => {
@@ -255,6 +257,7 @@ const AnnotatePicker = `(() => {
   if (typeof prev === 'function') {
     try { window.removeEventListener('click', prev, true); } catch (_) {}
   }
+  const epoch = Array.from(crypto.getRandomValues(new Uint32Array(4)), x => x.toString(16).padStart(8, '0')).join('');
   let n = 0, press = null, drag = null;
   const stop = (e) => { e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation(); };
   const host = document.createElement('div');
@@ -357,11 +360,11 @@ const AnnotatePicker = `(() => {
     if (pickDone || !cardHost || !window.__nusaAnnotate) return;
     pickDone = true;
     if (action === 'add') {
-      window.__nusaAnnotateResult = {seq: pickSeq, action: 'add',
+      window.__nusaAnnotateResult = {epoch, seq: pickSeq, action: 'add',
         comment: String(cardTA ? cardTA.value : '').trim(),
         screenshot: !!(cardShot && cardShot.checked)};
     } else {
-      window.__nusaAnnotateResult = {seq: pickSeq, action: 'cancel', comment: '', screenshot: false};
+      window.__nusaAnnotateResult = {epoch, seq: pickSeq, action: 'cancel', comment: '', screenshot: false};
     }
     cardRemove();
   };
@@ -458,14 +461,14 @@ const AnnotatePicker = `(() => {
     n += 1;
     let rec, r, el = null, dashed = false;
     if (d) {
-      rec = {seq: n, kind: 'region',
+      rec = {epoch, seq: n, kind: 'region',
         x: Math.round(Math.min(p.x, e.clientX)), y: Math.round(Math.min(p.y, e.clientY)),
         width: Math.max(1, Math.round(Math.abs(e.clientX - p.x))),
         height: Math.max(1, Math.round(Math.abs(e.clientY - p.y)))};
       r = {x: rec.x, y: rec.y, width: rec.width, height: rec.height};
       dashed = true;
     } else {
-      rec = {seq: n, kind: 'element', x: e.clientX, y: e.clientY};
+      rec = {epoch, seq: n, kind: 'element', x: e.clientX, y: e.clientY};
       el = hit(e.clientX, e.clientY);
       const b = el ? el.getBoundingClientRect() : null;
       r = b ? {x: b.left, y: b.top, width: b.width, height: b.height}
@@ -528,11 +531,12 @@ const AnnotatePickerOff = `(() => {
   return true;
 })()`
 
-// AnnotatePickerRead answers the last recorded pick, or null.
+// AnnotatePickerRead answers the last recorded pick — {epoch, seq,
+// kind, x, y, width?, height?} — or null.
 const AnnotatePickerRead = `(window.__nusaAnnotate || null)`
 
 // AnnotatePickerResultRead answers the comment card's recorded answer —
-// {seq, action, comment, screenshot} — or null while none waits.
+// {epoch, seq, action, comment, screenshot} — or null while none waits.
 const AnnotatePickerResultRead = `(window.__nusaAnnotateResult || null)`
 
 // AnnotatePickClear consumes the recorded pick and the card's answer —

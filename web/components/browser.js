@@ -404,7 +404,7 @@ export function BrowserPanel({ room: r, browser: b }) {
   // it recorded, result the page card's answer — all read inside
   // useAnnotate and the pick effect below.
   const ann = native ? b.annotation || null : null;
-  const mark = useAnnotate(r, b.id, live.conn === 'open' && !!b.open && !!b.panel, ann?.result || null);
+  const mark = useAnnotate(r, b.id, live.conn === 'open' && !!b.open && !!b.panel, ann);
   const lease = st?.lease || {};
   const driving = !!live.viewer && lease.controller === live.viewer && !lease.agentLock;
   const canAddress = native || driving || (!lease.agentLock && !lease.controller && !b.startBlocked);
@@ -434,29 +434,24 @@ export function BrowserPanel({ room: r, browser: b }) {
   // answer, consumed inside useAnnotate.
   const annArmed = !!ann?.armed;
   const annPick = ann?.pick || null;
-  // triedPick is the pane's dedup: the seq of the last pick it posted (or
-  // refused — a refusal toasts and is not consumed, so the same pick is
-  // never re-posted; only a new seq, or a re-armed picker whose seq
-  // restarted, can post again). A null pick while armed means the picker
-  // epoch restarted (re-arm, navigation), so tried seqs are forgotten.
-  const triedPick = useRef({ armed: false, seq: 0 });
+  const pickKey = annotationPickKey(annPick);
+  // triedPick is the pane's dedup: the (id, epoch, seq) of the last pick
+  // it posted (or refused — a refusal toasts and is not consumed, so the
+  // same pick is never re-posted; only a new seq inside the same epoch,
+  // or a fresh epoch whose seq restarted, can post again). A null pick
+  // never resets it.
+  const triedPick = useRef(null);
   useEffect(() => {
-    if (!annArmed) { triedPick.current = { armed: false, seq: 0 }; return; }
-    if (!triedPick.current.armed) triedPick.current = { armed: true, seq: 0 };
-    if (!annPick) { triedPick.current.seq = 0; return; }
-    if (annPick.seq <= triedPick.current.seq) return;
-    if (mark.picking || mark.pending) return; // drains when the mark settles
+    if (!annArmed || !pickKey || mark.picking || mark.pending) return;
+    const tried = triedPick.current;
+    if (tried?.id === b.id && tried.epoch === annPick.epoch && annPick.seq <= tried.seq) return;
+    const { kind, x, y, width, height, epoch, seq } = annPick;
     // A region pick posts the same body the chromedp drag posts; one
     // missing its size is malformed and is ignored.
-    if (annPick.kind === 'region') {
-      if (!annPick.width || !annPick.height) return;
-      triedPick.current.seq = annPick.seq;
-      mark.pickNative({ kind: 'region', x: annPick.x, y: annPick.y, width: annPick.width, height: annPick.height }, annPick.seq);
-      return;
-    }
-    triedPick.current.seq = annPick.seq;
-    mark.pickNative({ kind: 'element', x: annPick.x, y: annPick.y }, annPick.seq);
-  }, [annArmed, annPick?.seq, annPick?.kind, annPick?.x, annPick?.y, annPick?.width, annPick?.height, mark.picking, mark.pending, b.id]);
+    if (kind === 'region' && (!width || !height)) return;
+    triedPick.current = { id: b.id, epoch, seq };
+    mark.pickNative(kind === 'region' ? { kind, x, y, width, height } : { kind: 'element', x, y }, pickKey);
+  }, [annArmed, pickKey, annPick?.kind, annPick?.x, annPick?.y, annPick?.width, annPick?.height, mark.picking, mark.pending, b.id]);
   // Disarming mirrors the chromedp toggle-off: the mode PUT answers the
   // status, which the panel renders directly, and the badge clear rides
   // along best-effort like mark.set(false) does.
@@ -1205,11 +1200,17 @@ function ConsolePanel({ id, page, onClose }) {
   </section>`;
 }
 
+// annotationPickKey is the (epoch, seq) identity a native pick and its
+// card result share: the page picker's seq climbs only inside one
+// install's epoch, so the pair — never seq alone — names the pick across
+// a re-arm or navigation. Empty while no epoched pick stands.
+const annotationPickKey = (pick) => pick?.epoch && pick.seq > 0 ? `${pick.epoch}:${pick.seq}` : '';
+
 // useAnnotate is the live view's annotate mode: a hover outline of the
 // element under the pointer, a click to mark it, a drag to mark a region,
 // or the whole page; each mark then takes a comment before it joins the
 // draft. Marks run one at a time; a hover never waits for one.
-function useAnnotate(r, id, ready, annResult) {
+function useAnnotate(r, id, ready, ann) {
   const [on, setOn] = useState(false);
   const [hover, setHover] = useState(null);
   const [drag, setDrag] = useState(null);
@@ -1217,13 +1218,13 @@ function useAnnotate(r, id, ready, annResult) {
   const [picking, setPicking] = useState(false);
   const seq = useRef(0);
   const lastProbe = useRef(0);
-  // nativePickSeq is the page picker's seq of the last native describe
-  // this pane posted; handledResult the result seq already consumed.
-  // The page's seq climbs within one picker install and restarts at 1
-  // on the next, so a seq that did not grow marks a new epoch and
-  // forgets handled results.
-  const nativePickSeq = useRef(0);
-  const handledResult = useRef(0);
+  // startedPick is the (epoch, seq) key of the page pick this pane last
+  // described natively; handledResult the key of the card answer already
+  // consumed. Both survive a re-armed picker whose seq restarts at 1 —
+  // only the epoch tells the installs apart.
+  const startedPick = useRef(null);
+  const handledResult = useRef(null);
+  const currentPickKey = annotationPickKey(ann?.pick);
   const set = (v) => {
     setOn(v); setHover(null); setDrag(null); setPending(null);
     if (!v) api.clearAnnotate(id).catch(() => {});
@@ -1239,7 +1240,7 @@ function useAnnotate(r, id, ready, annResult) {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [on, pending]);
-  const post = async (body, refuse, nativePick) => {
+  const post = async (body, refuse, nativePick, nativeKey = '') => {
     if (picking || pending) return false;
     setPicking(true); setHover(null);
     try {
@@ -1252,7 +1253,7 @@ function useAnnotate(r, id, ready, annResult) {
         api.clearAnnotate(id).catch(() => {});
         return true;
       }
-      setPending({ pick: res, native: !!nativePick });
+      setPending({ pick: res, native: !!nativePick, nativeKey });
       return true;
     } catch (e) {
       refuse(e);
@@ -1266,13 +1267,11 @@ function useAnnotate(r, id, ready, annResult) {
   });
   // pickNative is the desktop-lease pick: the in-page listener already
   // recorded the point, so a refusal is the server's problem text — the
-  // chromedp path's friendlier 422/409 mapping does not apply.
-  const pickNative = (body, seq) => {
-    if (seq) {
-      if (seq <= nativePickSeq.current) handledResult.current = 0;
-      nativePickSeq.current = seq;
-    }
-    return post(body, (e) => toast(errorText(e), 'error'), true);
+  // chromedp path's friendlier 422/409 mapping does not apply. nativeKey
+  // is the pick's (epoch, seq): the page card's answer must name it.
+  const pickNative = (body, nativeKey = '') => {
+    if (nativeKey) startedPick.current = { id, key: nativeKey };
+    return post(body, (e) => toast(errorText(e), 'error'), true, nativeKey);
   };
   const pointer = (point) => ({
     onPointerDown: (e) => {
@@ -1325,16 +1324,28 @@ function useAnnotate(r, id, ready, annResult) {
     setPending(null);
   };
   const discard = () => { consumePick(); setPending(null); };
-  // The page's annotate card answers on the status read: result {seq,
-  // action, comment, screenshot} belongs to the pick whose seq it
-  // carries. Add commits the described pick with the card's comment;
-  // cancel drops it; either way the page record clears. A result that
-  // lands before the describe does waits for pending to fill.
+  // The page's annotate card answers on the status read: result
+  // {epoch, seq, action, comment, screenshot} belongs to the pick whose
+  // (epoch, seq) it carries. Add commits the described pick with the
+  // card's comment; cancel drops it; either way the page record clears.
+  // A result that lands before the describe does waits for pending to
+  // fill, and a result for a pick the status has already moved past —
+  // a re-arm's fresh pick — is ignored.
   useEffect(() => {
-    const res = annResult;
-    if (!res || res.seq !== nativePickSeq.current || handledResult.current === res.seq) return;
-    if (pending?.native && pending.pick) {
-      handledResult.current = res.seq;
+    // A pending native pick the status moved past — disarmed, another
+    // pane's pick, or a fresh epoch's pick — drops without the page
+    // clear: discard() would consume the NEW pick's records.
+    if (pending?.nativeKey && (!ann?.armed || startedPick.current?.id !== id || (currentPickKey && pending.nativeKey !== currentPickKey))) {
+      setPending(null);
+      return;
+    }
+    const res = ann?.result;
+    const resultKey = annotationPickKey(res);
+    const started = startedPick.current;
+    const handled = handledResult.current;
+    if (!ann?.armed || !resultKey || resultKey !== currentPickKey || started?.id !== id || started.key !== resultKey || (handled?.id === id && handled.key === resultKey)) return;
+    if (pending?.nativeKey === resultKey) {
+      handledResult.current = started;
       if (res.action === 'add') commit(String(res.comment || ''), !!res.screenshot);
       else discard();
       return;
@@ -1342,9 +1353,9 @@ function useAnnotate(r, id, ready, annResult) {
     if (pending || picking) return; // the describe is still in flight
     // The describe refused while the owner answered the card: the
     // comment is lost, the page record still clears — once, no retry.
-    handledResult.current = res.seq;
+    handledResult.current = started;
     api.clearAnnotate(id).catch(() => {});
-  }, [annResult, pending, picking, id]);
+  }, [ann, currentPickKey, pending, picking, id]);
   return { on, set, hover, drag, pending, picking, pointer, page, commit, discard, pickNative };
 }
 

@@ -100,8 +100,9 @@ func TestNativeAnnotateModeArmDisarm(t *testing.T) {
 }
 
 // The recorded pick reaches status with its kind: an element pick is
-// {x, y, seq, kind:"element"} with no box; a region pick adds the
-// dragged width and height.
+// {epoch, x, y, seq, kind:"element"} with no box; a region pick adds the
+// dragged width and height. A pick without an epoch or a positive seq
+// is not a pick — a re-armed page's stale shape never reports.
 func TestNativeStatusAnnotationPick(t *testing.T) {
 	app, conn, _, _ := nativeFixture(t)
 	ctx := context.Background()
@@ -114,12 +115,14 @@ func TestNativeStatusAnnotationPick(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		raw  string
-		pick dservice.BrowserAnnotationPick
+		pick *dservice.BrowserAnnotationPick
 	}{
-		{`{"seq":3,"x":11.5,"y":22,"kind":"element"}`,
-			dservice.BrowserAnnotationPick{Seq: 3, X: 11.5, Y: 22, Kind: "element"}},
-		{`{"seq":4,"x":10,"y":20,"kind":"region","width":120,"height":80}`,
-			dservice.BrowserAnnotationPick{Seq: 4, X: 10, Y: 20, Kind: "region", Width: 120, Height: 80}},
+		{`{"epoch":"e1","seq":3,"x":11.5,"y":22,"kind":"element"}`,
+			&dservice.BrowserAnnotationPick{Epoch: "e1", Seq: 3, X: 11.5, Y: 22, Kind: "element"}},
+		{`{"epoch":"e1","seq":4,"x":10,"y":20,"kind":"region","width":120,"height":80}`,
+			&dservice.BrowserAnnotationPick{Epoch: "e1", Seq: 4, X: 10, Y: 20, Kind: "region", Width: 120, Height: 80}},
+		{`{"seq":5,"x":1,"y":2,"kind":"element"}`, nil},
+		{`{"epoch":"e1","seq":0,"x":1,"y":2,"kind":"element"}`, nil},
 	} {
 		nb.evalFunc = func(expr string, _, _ bool) (json.RawMessage, error) {
 			if expr == pagescript.AnnotatePickerRead {
@@ -131,19 +134,27 @@ func TestNativeStatusAnnotationPick(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if st.Annotation == nil || st.Annotation.Pick == nil {
+		if st.Annotation == nil {
 			t.Fatalf("annotation = %+v", st.Annotation)
 		}
-		if *st.Annotation.Pick != tc.pick {
-			t.Fatalf("pick = %+v, want %+v", *st.Annotation.Pick, tc.pick)
+		if tc.pick == nil {
+			if st.Annotation.Pick != nil {
+				t.Fatalf("pick = %+v, want dropped", *st.Annotation.Pick)
+			}
+			continue
+		}
+		if st.Annotation.Pick == nil || *st.Annotation.Pick != *tc.pick {
+			t.Fatalf("pick = %+v, want %+v", st.Annotation.Pick, *tc.pick)
 		}
 	}
 }
 
 // The comment card's answer reaches status as annotation.result: a
-// valid add or cancel maps through with its fields; a foreign action
-// or a non-object page answer is dropped. The result is read only
-// while a pick stands — the card's lifetime is the pick's.
+// valid add or cancel maps through with its fields; a foreign action,
+// a non-object page answer, or an answer whose (epoch, seq) is not the
+// standing pick's is dropped — a re-armed picker's stale result never
+// commits. The result is read only while a pick stands — the card's
+// lifetime is the pick's.
 func TestNativeStatusAnnotationResult(t *testing.T) {
 	app, conn, _, _ := nativeFixture(t)
 	ctx := context.Background()
@@ -154,16 +165,18 @@ func TestNativeStatusAnnotationResult(t *testing.T) {
 	if _, err := app.SetAnnotateMode(ctx, "c1", true); err != nil {
 		t.Fatal(err)
 	}
-	pick := `{"seq":3,"x":11.5,"y":22,"kind":"element"}`
+	pick := `{"epoch":"e1","seq":3,"x":11.5,"y":22,"kind":"element"}`
 	for _, tc := range []struct {
 		raw  string
 		want *dservice.BrowserAnnotationResult
 	}{
-		{`{"seq":3,"action":"add","comment":"looks wrong","screenshot":true}`,
-			&dservice.BrowserAnnotationResult{Seq: 3, Action: "add", Comment: "looks wrong", Screenshot: true}},
-		{`{"seq":3,"action":"cancel","comment":"","screenshot":false}`,
-			&dservice.BrowserAnnotationResult{Seq: 3, Action: "cancel"}},
-		{`{"seq":3,"action":"submit","comment":"x","screenshot":true}`, nil},
+		{`{"epoch":"e1","seq":3,"action":"add","comment":"looks wrong","screenshot":true}`,
+			&dservice.BrowserAnnotationResult{Epoch: "e1", Seq: 3, Action: "add", Comment: "looks wrong", Screenshot: true}},
+		{`{"epoch":"e1","seq":3,"action":"cancel","comment":"","screenshot":false}`,
+			&dservice.BrowserAnnotationResult{Epoch: "e1", Seq: 3, Action: "cancel"}},
+		{`{"epoch":"e1","seq":3,"action":"submit","comment":"x","screenshot":true}`, nil},
+		{`{"epoch":"e2","seq":3,"action":"add","comment":"x","screenshot":true}`, nil},
+		{`{"epoch":"e1","seq":4,"action":"add","comment":"x","screenshot":true}`, nil},
 		{`"add"`, nil},
 		{`null`, nil},
 	} {
@@ -197,7 +210,7 @@ func TestNativeStatusAnnotationResult(t *testing.T) {
 	nb.evalFunc = func(expr string, _, _ bool) (json.RawMessage, error) {
 		if expr == pagescript.AnnotatePickerResultRead {
 			resultReads++
-			return json.RawMessage(`{"seq":3,"action":"add","comment":"x","screenshot":true}`), nil
+			return json.RawMessage(`{"epoch":"e1","seq":3,"action":"add","comment":"x","screenshot":true}`), nil
 		}
 		return json.RawMessage("null"), nil
 	}

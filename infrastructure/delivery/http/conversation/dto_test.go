@@ -365,7 +365,12 @@ func TestReplyMetaWireShape(t *testing.T) {
 		t.Fatal(err)
 	}
 	assistant.SetAuthor(author)
-	assistant.SetTurnStats(valueobject.NewTurnStats(42*time.Second, 3360))
+	assistant.SetTurnStats(valueobject.NewTurnStats(42*time.Second, 3360, 4000))
+	noSpan, err := entity.NewMessage(enum.RoleAssistant, "unspanned")
+	if err != nil {
+		t.Fatal(err)
+	}
+	noSpan.SetTurnStats(valueobject.NewTurnStats(42*time.Second, 3360, 0))
 	user, err := entity.NewMessage(enum.RoleUser, "the question")
 	if err != nil {
 		t.Fatal(err)
@@ -380,8 +385,19 @@ func TestReplyMetaWireShape(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(raw), `"author":{"agentId":"agent-1","providerId":"prov-1","modelId":"model-1"}`) ||
-		!strings.Contains(string(raw), `"turnStats":{"durationMs":42000,"answerTokens":840}`) {
+		!strings.Contains(string(raw), `"turnStats":{"durationMs":42000,"answerTokens":840,"outputSpanMs":4000}`) {
 		t.Fatalf("assistant wire = %s", raw)
+	}
+
+	// A turn whose answer had no measurable stream span omits the key —
+	// older clients read duration and tokens exactly as before.
+	raw, err = json.Marshal(toMessage(noSpan, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"turnStats":{"durationMs":42000,"answerTokens":840}`) ||
+		strings.Contains(string(raw), "outputSpanMs") {
+		t.Fatalf("unspanned wire = %s", raw)
 	}
 
 	raw, err = json.Marshal(toMessage(user, nil))

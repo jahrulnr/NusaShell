@@ -338,6 +338,9 @@ type authorRecord struct {
 type turnStatsRecord struct {
 	DurationMS   int64 `json:"durationMs"`
 	AnswerTokens int   `json:"answerTokens"`
+	// OutputSpanMS is the answer text's arrival span the speed estimate
+	// divides by; absent on replies recorded before it existed.
+	OutputSpanMS int64 `json:"outputSpanMs,omitempty"`
 }
 
 type referenceRecord struct {
@@ -475,7 +478,7 @@ func encodeMessage(m entity.Message) messageRecord {
 		r.Author = &authorRecord{AgentID: a.AgentID, ProviderID: a.ProviderID, ModelID: a.ModelID}
 	}
 	if s := m.TurnStats(); !s.IsZero() {
-		r.TurnStats = &turnStatsRecord{DurationMS: s.DurationMS, AnswerTokens: s.AnswerTokens}
+		r.TurnStats = &turnStatsRecord{DurationMS: s.DurationMS, AnswerTokens: s.AnswerTokens, OutputSpanMS: s.OutputSpanMS}
 	}
 	for _, part := range m.Parts() {
 		r.Parts = append(r.Parts, encodeMessagePart(part))
@@ -590,7 +593,7 @@ func decodeMessage(r messageRecord) (entity.Message, error) {
 		m.SetAuthor(valueobject.Author{AgentID: a.AgentID, ProviderID: a.ProviderID, ModelID: a.ModelID})
 	}
 	if s := r.TurnStats; s != nil {
-		m.SetTurnStats(valueobject.TurnStats{DurationMS: s.DurationMS, AnswerTokens: s.AnswerTokens})
+		m.SetTurnStats(valueobject.TurnStats{DurationMS: s.DurationMS, AnswerTokens: s.AnswerTokens, OutputSpanMS: s.OutputSpanMS})
 	}
 	if r.UserType != "" {
 		ut, ok := enum.ParseLLMUserType(r.UserType)

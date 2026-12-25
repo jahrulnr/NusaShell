@@ -1221,12 +1221,16 @@ test('steer frames and snapshots keep handoff and chat provenance', () => {
 });
 
 // The reply footer's pace line: duration always, speed only when the
-// server's token estimate makes one — and the "~" marks it an estimate.
+// server measured the span the answer text arrived over — the token
+// count is an estimate, so the speed always carries "~". A reply with
+// no measurable span, or no estimated tokens, shows the duration alone.
 test('replyPace formats duration and estimated speed', () => {
-  assert.equal(replyPace({ durationMs: 42000, answerTokens: 840 }), '42s · ~20 tok/s');
-  assert.equal(replyPace({ durationMs: 42000, answerTokens: 0 }), '42s');
+  assert.equal(replyPace({ durationMs: 42000, answerTokens: 840, outputSpanMs: 4000 }), '42s · ~210 tok/s');
+  assert.equal(replyPace({ durationMs: 42000, answerTokens: 840 }), '42s');
+  assert.equal(replyPace({ durationMs: 42000, answerTokens: 840, outputSpanMs: 0 }), '42s');
+  assert.equal(replyPace({ durationMs: 42000, answerTokens: 0, outputSpanMs: 4000 }), '42s');
   assert.equal(replyPace(null), '');
-  assert.equal(replyPace({ durationMs: 0, answerTokens: 10 }), '');
+  assert.equal(replyPace({ durationMs: 0, answerTokens: 10, outputSpanMs: 4000 }), '');
 });
 
 // turnEndDetails hands the footer the stored reply's author and turn

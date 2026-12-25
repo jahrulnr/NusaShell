@@ -170,8 +170,8 @@ func pluginAccount(args []string, stdin io.Reader, stdout, stderr io.Writer) int
 			return 0
 		}
 		var page struct {
-			Data       []accountViewJSON     `json:"data"`
-			NextOffset *int                  `json:"nextOffset"`
+			Data       []accountViewJSON `json:"data"`
+			NextOffset *int              `json:"nextOffset"`
 		}
 		if err := srv.call(ctx, "GET", base, params, nil, &page); err != nil {
 			printErr(stderr, err)

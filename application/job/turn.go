@@ -273,9 +273,11 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 	// The reply that closes a completed turn carries what the whole turn
 	// measured: turnStart is the turn's start, answerBytes the answer text
 	// every step appended — a local counter, not a slice index, because
-	// compaction shifts indexes.
+	// compaction shifts indexes. firstAnswerAt/lastAnswerAt bound the span
+	// the visible answer text arrived over, across every step.
 	turnStart := time.Now()
 	answerBytes := 0
+	var firstAnswerAt, lastAnswerAt time.Time
 	if err := d.startOutcome(ctx, conv); err != nil {
 		return err
 	}
@@ -486,9 +488,24 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 		var streamCancel context.CancelFunc
 		var parts []entity.MessagePart
 		captureEvent := func(ev event.TurnEvent) {
+			// The arrival stamp is taken at the protocol boundary — before
+			// the journal gate — so the span measures when the text
+			// reached the turn, not when it became durable. Only visible
+			// answer deltas open or extend it; reasoning, tools, and the
+			// finish frame do not.
+			var arrived time.Time
+			if ev.Kind() == enum.TurnEventDelta && ev.Delta() != "" {
+				arrived = time.Now()
+			}
 			if !rs.record(streamCtx, ev) {
 				streamCancel()
 				return
+			}
+			if !arrived.IsZero() {
+				if firstAnswerAt.IsZero() {
+					firstAnswerAt = arrived
+				}
+				lastAnswerAt = arrived
 			}
 			switch ev.Kind() {
 			case enum.TurnEventDelta, enum.TurnEventReasoning, enum.TurnEventReasoningSummary:
@@ -794,7 +811,7 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 				// turn's measurement — an interrupted or failed turn, and a
 				// step that still owes tool output, records none.
 				if conv.Terminal() == "completed" && len(pendingCalls(added[stampIdx])) == 0 {
-					added[i].SetTurnStats(valueobject.NewTurnStats(time.Since(turnStart), answerBytes))
+					added[i].SetTurnStats(valueobject.NewTurnStats(time.Since(turnStart), answerBytes, lastAnswerAt.Sub(firstAnswerAt).Milliseconds()))
 				}
 				if err := rs.persist(persistCtx, &added[i]); err != nil {
 					return err

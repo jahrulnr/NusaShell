@@ -318,6 +318,7 @@
 
 /* The preview popup's diagram mount: the svg fills the measured box the
    ZoomView transform positions, staying vector-crisp at any zoom. */
+.diagram-mount { width: 100%; height: 100%; }
 .diagram-mount svg { display: block; width: 100%; height: 100%; }
 
 :root {

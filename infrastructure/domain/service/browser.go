@@ -180,8 +180,10 @@ type BrowserState struct {
 
 // BrowserAnnotation is the annotate mode a live native lease reports:
 // Armed while the in-page picker listens for the owner's click, Pick
-// the last point it recorded (viewport CSS pixels, growing seq), and
-// Result the comment card's answer while one waits.
+// the last point it recorded (viewport CSS pixels, seq growing inside
+// one install's epoch), and Result the comment card's answer while one
+// waits. The (epoch, seq) pair identifies a pick — seq restarts at 1 on
+// every picker install, so seq alone cannot.
 type BrowserAnnotation struct {
 	Armed  bool                     `json:"armed"`
 	Pick   *BrowserAnnotationPick   `json:"pick,omitempty"`
@@ -191,6 +193,7 @@ type BrowserAnnotation struct {
 // BrowserAnnotationPick is one recorded picker pick: an element at a
 // point, or a dragged region's box.
 type BrowserAnnotationPick struct {
+	Epoch  string  `json:"epoch"`
 	X      float64 `json:"x"`
 	Y      float64 `json:"y"`
 	Seq    int64   `json:"seq"`
@@ -200,9 +203,11 @@ type BrowserAnnotationPick struct {
 }
 
 // BrowserAnnotationResult is the owner's answer in the page's annotate
-// card: the comment submitted for the pending pick, or its cancel.
+// card: the comment submitted for the pending pick, or its cancel. Its
+// (epoch, seq) names the pick it answers.
 type BrowserAnnotationResult struct {
-	Seq        int    `json:"seq"`
+	Epoch      string `json:"epoch"`
+	Seq        int64  `json:"seq"`
 	Action     string `json:"action"`
 	Comment    string `json:"comment,omitempty"`
 	Screenshot bool   `json:"screenshot"`

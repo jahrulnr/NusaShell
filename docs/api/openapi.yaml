@@ -7865,7 +7865,7 @@ paths:
         pointer and click listeners a desktop-native tab installs for
         annotation picks; the status read then reports `annotation.armed`,
         and each recorded pick — an `element` click or a `region` drag —
-        lands on `annotation.pick {x, y, seq, kind, width?, height?}`.
+        lands on `annotation.pick {epoch, x, y, seq, kind, width?, height?}`.
         While armed, hovering outlines the element under the pointer and
         the page does not receive those pointer events. The listener does
         not survive
@@ -12422,11 +12422,12 @@ components:
             modelId: { type: string }
         turnStats:
           type: object
-          description: 'Present only on the assistant reply that closed a completed turn — never on failed or interrupted turns. `durationMs` is the whole turn''s wall time, tool calls and waits included; `answerTokens` is the server''s estimate of the answer text''s tokens (bytes/4 of the text the turn showed), not provider accounting.'
+          description: 'Present only on the assistant reply that closed a completed turn — never on failed or interrupted turns. `durationMs` is the whole turn''s wall time, tool calls and waits included; `answerTokens` is the server''s estimate of the answer text''s tokens (bytes/4 of the text the turn showed), not provider accounting; `outputSpanMs` is the elapsed time between the first and last visible text updates when measurable — absent when the answer arrived in a single update or the runtime could not time its stream.'
           required: [durationMs, answerTokens]
           properties:
             durationMs: { type: integer, format: int64 }
             answerTokens: { type: integer }
+            outputSpanMs: { type: integer, format: int64, minimum: 1, description: Elapsed time between the first and last visible text updates when measurable. }
           additionalProperties: false
         toolCalls:
           type: array
@@ -15170,20 +15171,22 @@ components:
             armed: { type: boolean }
             pick:
               type: object
-              required: [x, y, seq, kind]
+              required: [epoch, x, y, seq, kind]
               properties:
+                epoch: { type: string, description: "Identifies the picker install — opaque, fresh on every arm or re-install. Pair with seq to name one pick across a re-arm or navigation." }
                 x: { type: number, description: Viewport CSS pixels; for a region, the rectangle's left edge. }
                 y: { type: number, description: Viewport CSS pixels; for a region, the rectangle's top edge. }
-                seq: { type: integer, format: int64, description: Grows with every recorded pick. }
+                seq: { type: integer, format: int64, description: Grows with every recorded pick inside one install's epoch; restarts at 1 on the next. }
                 kind: { type: string, enum: [element, region], description: "element: a click pick at x,y. region: a drag pick — x,y is the top-left corner." }
                 width: { type: integer, minimum: 1, description: Region only. }
                 height: { type: integer, minimum: 1, description: Region only. }
             result:
               type: object
-              description: "The comment the owner submitted in the page's annotate card (`action` `add` or `cancel`) — present only while a native pick's card answer waits; absent when none is pending."
-              required: [seq, action, screenshot]
+              description: "The comment the owner submitted in the page's annotate card (`action` `add` or `cancel`) — present only while a native pick's card answer waits; absent when none is pending. Its (epoch, seq) names the pick it answers."
+              required: [epoch, seq, action, screenshot]
               properties:
-                seq: { type: integer, description: The pick's sequence. }
+                epoch: { type: string, description: The picker install the answered pick belongs to. }
+                seq: { type: integer, description: The pick's sequence inside its epoch. }
                 action: { type: string, enum: [add, cancel] }
                 comment: { type: string }
                 screenshot: { type: boolean }
