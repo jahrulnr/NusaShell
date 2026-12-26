@@ -140,6 +140,7 @@ type MCPServerView struct {
 	Args        []string `json:"args,omitempty"`
 	URL         string   `json:"url,omitempty"`
 	Address     string   `json:"address,omitempty"`
+	ThreadEnv   string   `json:"threadEnv,omitempty"`
 }
 
 // MissingNeed is one requirement this machine does not meet, with the plain
@@ -329,7 +330,7 @@ func (a *App) view(p *aggregate.Plugin) View {
 		}
 		for _, name := range names {
 			server := c.MCPServers[name]
-			v.Components.MCPServers = append(v.Components.MCPServers, MCPServerView{Name: name, RuntimeName: sanitizeMCPName(p.ID().Name() + "_" + name), Type: server.NormalizedType(), Command: server.Command, Args: append([]string(nil), server.Args...), URL: server.URL, Address: addresses[name]})
+			v.Components.MCPServers = append(v.Components.MCPServers, MCPServerView{Name: name, RuntimeName: sanitizeMCPName(p.ID().Name() + "_" + name), Type: server.NormalizedType(), Command: server.Command, Args: append([]string(nil), server.Args...), URL: server.URL, Address: addresses[name], ThreadEnv: server.ThreadEnv})
 		}
 	}
 	stored := valueobject.PluginConfigValues{}
@@ -1417,6 +1418,9 @@ func (a *App) MCPServers(ctx context.Context) ([]aggregate.MCPServer, error) {
 				err = server.SetStdio(launched.Command, launched.Args, launched.Env)
 			} else {
 				err = server.SetRemote(transport, launched.URL, launched.Headers)
+			}
+			if err == nil {
+				err = server.SetThreadEnv(launched.ThreadEnv)
 			}
 			if err != nil {
 				a.log.Warn("plugin MCP server skipped", "plugin", p.ID().String(), "server", serverName, "name", name, "error", err)

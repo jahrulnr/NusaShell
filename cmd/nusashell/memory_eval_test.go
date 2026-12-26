@@ -81,7 +81,7 @@ type evalExpect struct {
 type evalRooms map[string]string
 
 func (r evalRooms) Info(_ context.Context, id string) (drepo.ConversationInfo, error) {
-	return drepo.ConversationInfo{ID: id, ProjectID: r[id]}, nil
+	return drepo.ConversationInfo{ID: id, ProjectID: r[id], Environment: enum.EnvironmentLocal}, nil
 }
 
 func (r evalRooms) LoadAt(context.Context, string, int, int) ([]entity.Message, error) {

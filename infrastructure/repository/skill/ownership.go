@@ -16,9 +16,21 @@ import (
 // Ownership keeps the ownership rows of learned skills in the application
 // database. The row is the loop's write authority; the aggregate decides what
 // may change it, this store only persists that decision exactly.
-type Ownership struct{ db *sql.DB }
+type Ownership struct {
+	db       *sql.DB
+	onChange func(id string, deleted bool)
+}
 
 func NewOwnership(db *sql.DB) *Ownership { return &Ownership{db: db} }
+
+// OnChange registers the write notice; a nil fn leaves writes silent.
+func (r *Ownership) OnChange(fn func(string, bool)) { r.onChange = fn }
+
+func (r *Ownership) changed(id string, deleted bool) {
+	if r.onChange != nil {
+		r.onChange(id, deleted)
+	}
+}
 
 var _ drepo.SkillOwnership = (*Ownership)(nil)
 
@@ -67,7 +79,11 @@ func (r *Ownership) Save(ctx context.Context, o *aggregate.SkillOwnership, expec
 		if isUniqueViolation(err) {
 			return apperror.New(409, "an ownership row for this skill already exists", err)
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		r.changed("", false)
+		return nil
 	}
 	res, err := r.db.ExecContext(ctx, `UPDATE skill_ownership SET level = ?, digest = ?
 		WHERE root = ? AND name = ? AND digest = ?`,
@@ -80,6 +96,7 @@ func (r *Ownership) Save(ctx context.Context, o *aggregate.SkillOwnership, expec
 		return err
 	}
 	if n > 0 {
+		r.changed("", false)
 		return nil
 	}
 	var count int

@@ -145,7 +145,7 @@ func TestRecallRerankSeesOnlyEligibleMemories(t *testing.T) {
 	save("keep-b", "project")
 	save("stale-one", "project")
 	save("feedback-one", "feedback")
-	if _, err := app.Mark(ctx, "c_web", "stale-one", "", "stale", "replaced by keep-a"); err != nil {
+	if _, err := app.Mark(ctx, "c_web", "stale-one", "", "", "stale", "replaced by keep-a"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -223,7 +223,7 @@ func TestRecallDoesNotResurrectADeletedMemory(t *testing.T) {
 		return scoreBy(nil)(docs)
 	}}
 	app := shortlistApp(t, rr)
-	m, err := app.repo.FindByName(ctx, valueobject.GlobalMemoryScope(), "alpha")
+	m, err := app.repo.FindByName(ctx, valueobject.GlobalMemoryScope(), valueobject.LocalMemoryMachine(), "alpha")
 	if err != nil {
 		t.Fatal(err)
 	}

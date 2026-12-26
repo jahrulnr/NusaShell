@@ -37,6 +37,10 @@ type SendPayload struct {
 	Upstream    string `json:"upstream,omitempty"`
 	Workspace   string `json:"workspace,omitempty"`
 	Environment string `json:"environment,omitempty"`
+	// EnvironmentTargetID names the stored execution target the
+	// environment binding points at — an SSH target's id. The domain
+	// validates the pair when the job runs.
+	EnvironmentTargetID string `json:"environmentTargetId,omitempty"`
 	// Agent runs the turn on a configured external agent instead of the
 	// provider; modelId then names the agent's model.
 	AgentID string `json:"agentId,omitempty"`

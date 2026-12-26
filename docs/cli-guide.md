@@ -779,6 +779,42 @@ them), and `--policy ask|auto_safe|auto_all`:
 Log in with each agent's own CLI before first use. A running server picks
 up changes on the agent's next turn.
 
+## Machines over SSH: `nusashell ssh`
+
+The machines threads can run on live in local storage; no server needs to
+run. `add` saves one and connects to it, `check` connects again, and `trust`
+accepts the host key `check` showed.
+
+```sh
+nusashell ssh add --name "Build box" --host build.example.com --user deploy --folder /srv/app
+nusashell ssh trust "Build box" --fingerprint SHA256:…
+nusashell ssh list
+nusashell ssh edit "Build box" --folder /srv/other
+nusashell ssh delete "Build box" --yes
+```
+
+A machine signs in one way. Without a sign-in flag it uses this computer's
+keys: `ssh-agent` and the default keys in `~/.ssh`, or the file `--key`
+names (a protected one works through `ssh-agent`). The other two ways keep
+their secret in NusaShell's encrypted vault:
+
+```sh
+nusashell ssh add --name web --host web.example.com --user deploy --password-stdin
+nusashell ssh edit web --store-key ~/keys/web_ed25519 --passphrase-stdin
+nusashell ssh edit web --key ""     # back to this computer's keys
+```
+
+`--store-key` copies the key, so the file is not needed afterwards. A secret
+is read from stdin, never from a flag, and nothing shows it again. Aliases in
+`~/.ssh/config` are not read. The machine needs a
+POSIX shell and SFTP, nothing else. Host, port, and user are fixed once
+added. `delete` keeps the machine's threads and forgets the memories that hold
+only on it. `check`, `trust`, and `add` end with the state: `ready`,
+`unknown_host`, `changed_host`, `auth_failed`, `unreachable`, or
+`unsupported`; `check` and `trust` exit 1 when it is not `ready`.
+
+See [Run a thread on another machine](tutorials/ssh-machines.md).
+
 ## Managing personas: `nusashell persona`
 
 Personas — how a room's assistant approaches its work — live in local
@@ -1077,6 +1113,15 @@ receive those root/data variables plus `CLAUDE_PLUGIN_OPTION_<KEY>` for
 each effective user-config value. Sensitive `${user_config.KEY}` values
 expand for MCP launches but never expand into skill or command text — the
 text sees an empty value there.
+
+A stdio server declaration may also carry `"threadEnv": "VIRDES_SESSION"` —
+the *name* of one environment variable, not a template. NusaShell then runs
+one process per conversation and sets that variable to the conversation id,
+so a server that scopes itself per thread (an agent's own session bridge,
+for one) can tell rooms apart; the shared listing connection gets the
+variable present but empty. The field is honored only on stdio servers —
+a remote declaration that sets it is skipped — and owner-added MCP servers
+have no equivalent.
 
 ## The threads' browser: `nusashell browser`
 

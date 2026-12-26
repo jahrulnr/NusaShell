@@ -603,7 +603,7 @@ func TestArchivedTicketRefusesCommentAndApply(t *testing.T) {
 	}
 }
 
-// commentChangeRecorder counts the ordinary board.changed hook and the
+// commentChangeRecorder counts the ordinary resource.changed hook and the
 // targeted comment-change hook a mutation may fire.
 type commentChangeRecorder struct {
 	ordinary int

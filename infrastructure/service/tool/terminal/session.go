@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -59,20 +60,7 @@ type terminalSession struct {
 	// tell a shell (typed lines are commands) from a REPL or editor (they are
 	// input).
 	command string
-	cmd     *exec.Cmd
-	env     []string
-	dir     string
-	// lease is the session's memory boundary — nil when no supervisor
-	// is installed; every Lease method is nil-safe.
-	lease *workload.Lease
-
-	// master serves the pty backend for both reads and writes; pipes
-	// sessions hold no stdin handle at all — their child reads EOF.
-	master *os.File
-	// pipeR is the pipes backend's read end — like master, the session
-	// keeps it so Terminate can unblock a reader parked behind a stray
-	// fd inheritor.
-	pipeR *os.File
+	child   child
 
 	done      chan struct{} // closed when Wait() returns
 	readerEOF chan struct{} // closed when the output stream hits EOF
@@ -114,83 +102,44 @@ func sessionEnv(parent []string) []string {
 	return env
 }
 
-// spawnSession starts the child detached from any caller ctx — a session
-// must outlive the tool call that opened it, so exec.CommandContext is
-// deliberately not used. Terminate is the only reaper.
-func spawnSession(_ string, id int, req dservice.TerminalOpenRequest, env []string, workloads *workload.Supervisor) (*terminalSession, error) {
-	lease, err := workloads.Lease(dservice.WorkloadEndsWhole)
-	if err != nil {
-		return nil, err
-	}
-	sess := &terminalSession{
-		id:          id,
+// child is the process behind one session: here or on another machine.
+type child interface {
+	io.Reader // merged output; an error is its end
+	io.Writer // terminal input, tty children only
+	Interrupt() error
+	// Wait blocks until the process itself has ended. A descendant that
+	// keeps the output open never holds it back.
+	Wait() dservice.ProcessExit
+	// Kill ends the process tree and releases the streams, which unblocks
+	// a parked Read or Write.
+	Kill()
+}
+
+// startSession runs a started child as a session. A session must outlive
+// the tool call that opened it, so nothing here is bound to a caller ctx.
+func startSession(req dservice.TerminalOpenRequest, c child) *terminalSession {
+	s := &terminalSession{
 		tty:         req.TTY,
 		command:     req.Command,
+		child:       c,
 		done:        make(chan struct{}),
 		readerEOF:   make(chan struct{}),
 		notify:      make(chan struct{}, 1),
 		interaction: make(chan struct{}, 1),
-		dir:         req.Dir,
-		lease:       lease,
 	}
-	sess.env = sessionEnv(env)
-	sess.touch()
-	if req.TTY {
-		err = sess.spawnPTY(req.Command)
-	} else {
-		err = sess.spawnPipes(req.Command)
-	}
-	if err != nil {
-		lease.Finish(nil)
-		return nil, err
-	}
-	go sess.wait()
-	return sess, nil
+	s.touch()
+	go s.read()
+	go s.wait()
+	return s
 }
 
-// spawnPipes runs the command with stdout/stderr merged on one os.Pipe —
-// assigning the same write file to both keeps a single stream. Giving
-// os/exec an *os.File means no copy goroutine: Wait is just the leader's
-// reap, so a descendant inheriting the write end can stall the output's
-// EOF but never exit publication. The session's own reader drains the
-// pipe, same ownership as the pty reader. Stdin stays nil — codex's
-// stdin_open=false for non-tty: the child gets /dev/null, so a program
-// reading stdin hits EOF instead of blocking on a pipe Write would
-// refuse to feed anyway.
-func (s *terminalSession) spawnPipes(command string) error {
-	cmd := sessionCommand(command)
-	cmd.Dir = s.dir
-	cmd.Env = s.env
-	r, w, err := os.Pipe()
-	if err != nil {
-		return err
-	}
-	cmd.Stdout = w
-	cmd.Stderr = w
-	if err := s.lease.Start(cmd); err != nil {
-		s.lease.Finish(nil)
-		r.Close()
-		w.Close()
-		return err
-	}
-	// The child holds its own copy of the write end — the parent copy
-	// must close or reads never see EOF after the child exits.
-	w.Close()
-	s.cmd = cmd
-	s.pipeR = r
-	go s.readPipe()
-	return nil
-}
-
-// readPipe drains the pipes stream into the pending buffer. EOF lands
-// when the last write end in the tree closes — a descendant that
-// inherited the fd can outlive the leader, so the reader ends
-// independently of wait().
-func (s *terminalSession) readPipe() {
-	defer s.pipeR.Close()
+// read drains the child into the pending buffer. EOF lands when the last
+// writer in the tree is gone — a descendant can outlive the leader, so the
+// reader ends independently of wait().
+func (s *terminalSession) read() {
 	buf := make([]byte, 8192)
 	for {
-		n, err := s.pipeR.Read(buf)
+		n, err := s.child.Read(buf)
 		if n > 0 {
 			s.append(buf[:n])
 		}
@@ -201,80 +150,113 @@ func (s *terminalSession) readPipe() {
 	}
 }
 
-// spawnPTY allocates a real pseudo-terminal: the child gets the slave on
-// 0/1/2 inside a fresh session with the pty as controlling terminal, so
-// isatty probes answer true and the kernel owns job control.
-func (s *terminalSession) spawnPTY(command string) error {
-	master, slave, err := pty.Open()
-	if err != nil {
-		return err
-	}
-	cmd, err := ptyCommand(command, slave)
-	if err != nil {
-		master.Close()
-		slave.Close()
-		return err
-	}
-	cmd.Dir = s.dir
-	cmd.Env = s.env
-	if err := s.lease.Start(cmd); err != nil {
-		s.lease.Finish(nil)
-		master.Close()
-		slave.Close()
-		return err
-	}
-	// The child holds its own slave descriptors — the parent copy must
-	// close or master reads never see EOF after the child exits.
-	slave.Close()
-	s.cmd = cmd
-	s.master = master
-	go s.readPTY()
-	return nil
-}
-
-// readPTY drains the master into the pending buffer. The kernel reports
-// slave-side exit as EIO — that is EOF, not an error.
-func (s *terminalSession) readPTY() {
-	buf := make([]byte, 8192)
-	for {
-		n, err := s.master.Read(buf)
-		if n > 0 {
-			s.append(buf[:n])
-		}
-		if err != nil {
-			close(s.readerEOF)
-			return
-		}
-	}
-}
-
-// wait blocks in cmd.Wait then publishes the exit before closing done.
-// Both backends hand os/exec real files, so Wait is the leader's reap —
-// never a join on an output stream a stray inheritor can stall. Exit
-// code is set before done so Collect can never observe Running=false
-// with a stale zero.
+// wait publishes the exit before closing done: Collect can never observe
+// Running=false with a stale zero. An end nobody can put a code on — a
+// signal, a lost connection — is told in words, never as code -1.
 func (s *terminalSession) wait() {
-	err := s.cmd.Wait()
-	s.oomKilled = s.lease.Finish(err)
-	switch {
-	case err == nil:
-		s.exitCode = 0
-	default:
-		// ExitCode is -1 when a signal reaped the process. That is not an
-		// exit status — record the signal and leave the code at 0 so a
-		// poll never renders "code -1".
-		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
-			if code := exitErr.ExitCode(); code > 0 {
-				s.exitCode = code
-			} else {
-				s.signal = exitErr.Error()
-			}
-		} else {
-			s.signal = err.Error()
-		}
+	exit := s.child.Wait()
+	s.exitCode, s.signal, s.oomKilled = exit.Code, exit.Signal, exit.KilledByMemoryLimit
+	if exit.Err != nil {
+		s.signal = exit.Err.Error()
 	}
 	s.exited.Store(true)
 	close(s.done)
+}
+
+// localChild runs on this machine.
+type localChild struct {
+	cmd *exec.Cmd
+	tty bool
+	// stream is the pty master, which also takes input, or the read end of
+	// the output pipe.
+	stream *os.File
+	// lease is the session's memory boundary — nil when no supervisor
+	// is installed; every Lease method is nil-safe.
+	lease *workload.Lease
+}
+
+// startLocal starts the child detached from any caller ctx, so
+// exec.CommandContext is deliberately not used. Kill is the only reaper.
+//
+// Without a tty, stdout and stderr merge on one os.Pipe. Giving os/exec an
+// *os.File means no copy goroutine: Wait is just the leader's reap, so a
+// descendant inheriting the write end can stall the output's EOF but never
+// exit publication. Stdin stays nil — codex's stdin_open=false for
+// non-tty: the child gets /dev/null, so a program reading stdin hits EOF
+// instead of blocking on a pipe Write would refuse to feed anyway.
+//
+// With one, the child gets a real pseudo-terminal's slave on 0/1/2 inside a
+// fresh session with the pty as controlling terminal, so isatty probes
+// answer true and the kernel owns job control.
+func startLocal(req dservice.TerminalOpenRequest, env []string, workloads *workload.Supervisor) (child, error) {
+	lease, err := workloads.Lease(dservice.WorkloadEndsWhole)
+	if err != nil {
+		return nil, err
+	}
+	var stream, far *os.File
+	var cmd *exec.Cmd
+	if req.TTY {
+		if stream, far, err = pty.Open(); err == nil {
+			cmd, err = ptyCommand(req.Command, far)
+		}
+	} else if stream, far, err = os.Pipe(); err == nil {
+		cmd = sessionCommand(req.Command)
+		cmd.Stdout, cmd.Stderr = far, far
+	}
+	if err == nil {
+		cmd.Dir, cmd.Env = req.Dir, sessionEnv(env)
+		err = lease.Start(cmd)
+	}
+	// The child holds its own copy of the far end — the parent copy must
+	// close or reads never see EOF after the child exits.
+	if far != nil {
+		_ = far.Close()
+	}
+	if err != nil {
+		lease.Finish(nil)
+		if stream != nil {
+			_ = stream.Close()
+		}
+		return nil, err
+	}
+	return &localChild{cmd: cmd, tty: req.TTY, stream: stream, lease: lease}, nil
+}
+
+// Read reports a pty's far side closing as EIO — that is its end, like EOF.
+func (c *localChild) Read(b []byte) (int, error)  { return c.stream.Read(b) }
+func (c *localChild) Write(b []byte) (int, error) { return c.stream.Write(b) }
+
+// Interrupt delivers Ctrl-C. On a pty the byte goes through the line
+// discipline — the kernel signals the foreground group; on pipes there
+// is no line discipline, so the process group gets SIGINT directly.
+func (c *localChild) Interrupt() error {
+	if c.tty {
+		_, err := c.stream.Write([]byte{3})
+		return err
+	}
+	return killGroup(c.cmd.Process.Pid, interruptSignal)
+}
+
+func (c *localChild) Wait() dservice.ProcessExit {
+	err := c.cmd.Wait()
+	exit := dservice.ProcessExit{KilledByMemoryLimit: c.lease.Finish(err)}
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+		// ExitCode is -1 when a signal reaped the process: not an exit
+		// status, so the signal is recorded instead.
+		if code := exitErr.ExitCode(); code > 0 {
+			exit.Code = code
+		} else {
+			exit.Signal = exitErr.Error()
+		}
+	} else {
+		exit.Err = err
+	}
+	return exit
+}
+
+func (c *localChild) Kill() {
+	c.killTree()
+	_ = c.stream.Close()
 }
 
 // append drops bytes into pending under the cap — the oldest bytes go and
@@ -358,7 +340,7 @@ func (s *terminalSession) Exited() (bool, int) {
 	return true, s.exitCode
 }
 
-// Write feeds stdin through the pty master — TTY sessions only. Pipes
+// Write feeds the terminal — TTY sessions only. Pipes
 // sessions report ErrTerminalStdinClosed, matching codex: interactive
 // input requires the tty backend, and \x03 goes through Interrupt. A dead
 // process reports "session exited"; a live one that ignores stdin may
@@ -378,24 +360,18 @@ func (s *terminalSession) Write(p []byte) error {
 	s.touch()
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	_, err := s.master.Write(p)
+	_, err := s.child.Write(p)
 	return err
 }
 
-// Interrupt delivers Ctrl-C. On a pty the byte goes through the line
-// discipline — the kernel signals the foreground group; on pipes there
-// is no line discipline, so the process group gets SIGINT directly.
+// Interrupt delivers Ctrl-C to what the session runs.
 func (s *terminalSession) Interrupt() error {
 	if s.exited.Load() {
 		return errors.New("session exited")
 	}
-	if s.tty {
-		s.writeMu.Lock()
-		defer s.writeMu.Unlock()
-		_, err := s.master.Write([]byte{3})
-		return err
-	}
-	return killGroup(s.cmd.Process.Pid, interruptSignal)
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.child.Interrupt()
 }
 
 // Collect drains pending and waits up to maxWait for more output or the
@@ -517,16 +493,7 @@ func (s *terminalSession) Terminate() {
 	if !s.terminated.CompareAndSwap(false, true) {
 		return
 	}
-	s.terminateProcess()
-	// Close the write/read side first — a blocked Write unblocks on
-	// EPIPE; closing the pty master or the pipes read end also ends the
-	// reader loop even when a stray inheritor still holds the far end.
-	if s.master != nil {
-		s.master.Close()
-	}
-	if s.pipeR != nil {
-		s.pipeR.Close()
-	}
+	s.child.Kill()
 	<-s.done
 	// Reap the reader goroutine — bounded in case it is parked on a
 	// stream whose far end an escaped process still holds.

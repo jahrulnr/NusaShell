@@ -25,7 +25,6 @@ var httpMethods = map[string]bool{
 // openapi.yaml. The test fails when an entry becomes documented or unmounted,
 // so the list cannot rot into a second, invisible contract.
 var legacyRouteDocDebt = map[string]string{
-	"POST /api/memories":                      "pre-existing memory creation surface; documentation debt",
 	"DELETE /api/memories/{}":                 "pre-existing memory deletion surface; documentation debt",
 	"POST /api/memories/{}/actions":           "pre-existing memory action surface; documentation debt",
 	"POST /api/memory-suggestions/{}/actions": "pre-existing memory-suggestion decision surface; documentation debt",

@@ -20,7 +20,10 @@ import (
 )
 
 // Repository is the SQLite Project store.
-type Repository struct{ db *sql.DB }
+type Repository struct {
+	db       *sql.DB
+	onChange func(id string, deleted bool)
+}
 
 // ErrProjectImportConflict reports a deterministically imported project ID
 // whose stored row differs from the record being imported.
@@ -28,6 +31,15 @@ var ErrProjectImportConflict = errors.New("project import conflict")
 
 // New wraps an opened application database.
 func New(db *sql.DB) *Repository { return &Repository{db: db} }
+
+// OnChange registers the write notice; a nil fn leaves writes silent.
+func (r *Repository) OnChange(fn func(string, bool)) { r.onChange = fn }
+
+func (r *Repository) changed(id string, deleted bool) {
+	if r.onChange != nil {
+		r.onChange(id, deleted)
+	}
+}
 
 var _ drepo.Project = (*Repository)(nil)
 
@@ -44,8 +56,10 @@ func (r *Repository) Create(ctx context.Context, p *aggregate.Project) error {
 		if _, getErr := r.Get(ctx, p.ID()); getErr == nil {
 			return apperror.New(409, "project already exists", err)
 		}
+		return err
 	}
-	return err
+	r.changed(p.ID(), false)
+	return nil
 }
 
 // Import restores one project with its imported identity and timestamps. A
@@ -63,6 +77,7 @@ func (r *Repository) Import(ctx context.Context, p *aggregate.Project, createdAt
 	_, err = r.db.ExecContext(ctx, `INSERT INTO projects (id, name, folders, pinned, created_at, updated_at, instructions, memory_global_enabled, memory_project_enabled, local_models_only) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		p.ID(), p.Name(), foldersJSON, p.Pinned(), createdNS, updatedNS, instructions, p.MemoryGlobalEnabled(), p.MemoryProjectEnabled(), p.LocalModelsOnly())
 	if err == nil {
+		r.changed(p.ID(), false)
 		return nil
 	}
 	storedDigest, digestErr := r.ImportDigest(ctx, p.ID())
@@ -158,6 +173,7 @@ func (r *Repository) Update(ctx context.Context, p *aggregate.Project, readAt ti
 		}
 		return apperror.New(409, "the project was changed elsewhere — reload it and try again", aggregate.ErrProjectChanged)
 	}
+	r.changed(p.ID(), false)
 	return nil
 }
 
@@ -195,6 +211,7 @@ func (r *Repository) Delete(ctx context.Context, id string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return apperror.NewNotFoundError("project "+id, sql.ErrNoRows)
 	}
+	r.changed(id, true)
 	return nil
 }
 

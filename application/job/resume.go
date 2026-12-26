@@ -141,7 +141,7 @@ func (j *Resume) Execute(execCtx context.Context) (err error) {
 			return err
 		}
 		j.fact.bound(conv, j.ProviderID, j.ModelID)
-		driver, err := d.environment(conv)
+		driver, err := d.environment(ctx, conv)
 		if err != nil {
 			return err
 		}

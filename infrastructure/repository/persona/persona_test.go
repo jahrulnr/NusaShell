@@ -192,3 +192,45 @@ func TestLearnedStyleRoundTrips(t *testing.T) {
 		t.Fatal("an unset learned_style read as on")
 	}
 }
+
+// A committed write announces itself once — the persona id and whether it
+// was a delete — while a refused write announces nothing.
+func TestChangeNotices(t *testing.T) {
+	r := open(t)
+	ctx := t.Context()
+	type notice struct {
+		id      string
+		deleted bool
+	}
+	var got []notice
+	r.OnChange(func(id string, deleted bool) { got = append(got, notice{id, deleted}) })
+
+	p, err := aggregate.NewPersona("persona_n1", "N", time.Unix(1_700_000_000, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Save(ctx, p, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	readAt := p.UpdatedAt()
+	p.Touch(time.Unix(1_700_000_001, 0))
+	if err := r.Save(ctx, p, readAt); err != nil {
+		t.Fatal(err)
+	}
+	// A stale readAt is refused and announces nothing; so is a missing id.
+	if err := r.Save(ctx, p, readAt); apperror.As(err).StatusCode() != 409 {
+		t.Fatalf("stale save = %v, want 409", err)
+	}
+	if err := r.Delete(ctx, "persona_missing"); apperror.As(err).StatusCode() != 404 {
+		t.Fatalf("missing delete = %v, want 404", err)
+	}
+	if len(got) != 2 || got[0] != (notice{"persona_n1", false}) || got[1] != (notice{"persona_n1", false}) {
+		t.Fatalf("notices = %+v, want two persona_n1 writes", got)
+	}
+	if err := r.Delete(ctx, "persona_n1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || got[2] != (notice{"persona_n1", true}) {
+		t.Fatalf("delete notice = %+v, want persona_n1 deleted", got)
+	}
+}

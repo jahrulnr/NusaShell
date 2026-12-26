@@ -593,6 +593,10 @@ test('a sentinel still in view when a page lands keeps loading; one that left do
       assert.ok(contains(host, 'Zed'), 'the cursor page appended');
     } finally { unmount(host); }
 
+    // The second mount is a fresh visit, not the snapshot restore C4
+    // covers: the kept tail and its cursor would rightly leave no
+    // Load more button, so the page memory resets here.
+    resetContactsSnapshot();
     host = await mount(pagedRoutes());
     try {
       ioCallback([{ isIntersecting: false }]); // the sentinel left before the page landed

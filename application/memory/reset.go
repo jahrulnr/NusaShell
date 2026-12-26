@@ -20,7 +20,7 @@ type ResetResult struct {
 }
 
 // Reset clears memories for the owner: one project's scope, or every
-// scope at once. Memory being off does not block it — clearing is how the
+// scope at once, whatever machine they are about. Memory being off does not block it — clearing is how the
 // owner empties what the feature stored. scope is "all" or "project";
 // project then names the project id, which must be a live project.
 func (a *App) Reset(ctx context.Context, scope, projectID string) (ResetResult, error) {

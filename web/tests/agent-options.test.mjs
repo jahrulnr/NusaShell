@@ -497,8 +497,8 @@ test('a change announced by the server is read once, not once per control', asyn
   let flushes = 0;
   const off = subscribe(() => { flushes += 1; });
 
-  ws.serve({ type: 'conversation.updated', conversationId: 'c_ao5', payload: { state: 'option' } });
-  await sleep(30);
+  ws.serve({ type: 'resource.changed', payload: { kind: 'conversation', id: 'c_ao5' } });
+  await sleep(350);
   assert.equal(optionReads('c_ao5'), 1, 'one read for the change, however many controls show it');
   assert.ok(flushes > 0, 'and the list the controls read was announced');
   off();

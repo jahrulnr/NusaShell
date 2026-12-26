@@ -5,6 +5,7 @@
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, toast, askConfirm, same } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
+import { onResourceChange } from '../lib/freshness.js';
 import { navigate, loadFusions } from '../lib/chat.js';
 import { Icon } from './icons.js';
 import { cx, Button, Dialog, ErrorBlock, EmptyState, Field, IconButton, PageHeader, Popover, Select, Spinner, TextArea, TextInput, Toggle, relTime } from './ui.js';
@@ -198,17 +199,29 @@ export function Automations({ arg }) {
   const [list, setList] = useState({ status: 'loading', items: [], zone: '', sandbox: null });
   const [open, setOpen] = useState(null);
   const [busy, setBusy] = useState('');
+  const loadSequence = useRef(0);
   const load = async (quiet) => {
+    const seq = ++loadSequence.current;
     if (!quiet) setList((l) => ({ ...l, status: l.items.length ? 'ready' : 'loading' }));
-    try { const r = await api.automations(); setList((l) => (l.status === 'ready' && same(l.items, r.data) && l.zone === r.timezone && same(l.sandbox, r.sandbox) ? l : { status: 'ready', items: r.data, zone: r.timezone, sandbox: r.sandbox })); }
-    catch (e) { if (!quiet) setList((l) => ({ ...l, status: 'error', error: errorText(e) })); }
+    try { const r = await api.automations(); if (seq !== loadSequence.current) return; setList((l) => (l.status === 'ready' && same(l.items, r.data) && l.zone === r.timezone && same(l.sandbox, r.sandbox) ? l : { status: 'ready', items: r.data, zone: r.timezone, sandbox: r.sandbox })); }
+    catch (e) { if (seq !== loadSequence.current) return; setList((l) => (quiet && l.status === 'ready' ? l : { ...l, status: 'error', error: errorText(e) })); }
   };
-  // Runs start and end on the server's clock; keep the list's next/last run
-  // fresh, and follow a run that is going closely.
-  const running = list.items.some((a) => a.lastRun?.status === 'running');
-  useEffect(() => { load(); }, []);
-  useEffect(() => { const t = setInterval(() => load(true), running ? 2_000 : 10_000); return () => clearInterval(t); }, [running]);
-  const editing = arg === 'new' ? { isNew: true } : list.items.find((x) => x.id === arg);
+  // Server writes announce themselves as resource.changed; a notice or a
+  // reconnect re-reads the list quietly — no polling.
+  useEffect(() => {
+    load();
+    const off = onResourceChange('automation', () => load(true));
+    return () => { ++loadSequence.current; off(); };
+  }, []);
+  // The edit dialog keeps the first projection it was given: a remote
+  // delete or refetch must not pull the row out from under an open form.
+  const editRef = useRef({ id: null, row: null });
+  if (editRef.current.id !== arg) editRef.current = { id: arg, row: null };
+  if (arg && arg !== 'new') {
+    const found = list.items.find((x) => x.id === arg);
+    if (found && !editRef.current.row) editRef.current.row = found;
+  }
+  const editing = arg === 'new' ? { isNew: true } : editRef.current.row || null;
   const close = () => navigate('#/settings/automations');
   const act = async (key, fn, done) => {
     setBusy(key);
@@ -311,12 +324,21 @@ function Connect({ auto: a }) {
 
 function History({ auto: a }) {
   const [runs, setRuns] = useState({ status: 'loading', items: [] });
+  const loadSequence = useRef(0);
   const load = async () => {
-    try { const r = await api.automationRuns(a.id); setRuns((x) => (x.status === 'ready' && same(x.items, r.data) ? x : { status: 'ready', items: r.data })); }
-    catch (e) { setRuns({ status: 'error', items: [], error: errorText(e) }); }
+    const seq = ++loadSequence.current;
+    try { const r = await api.automationRuns(a.id); if (seq !== loadSequence.current) return; setRuns((x) => (x.status === 'ready' && same(x.items, r.data) ? x : { status: 'ready', items: r.data })); }
+    catch (e) { if (seq !== loadSequence.current) return; setRuns((x) => (x.items.length ? x : { status: 'error', items: [], error: errorText(e) })); }
   };
-  // The list refreshes every few seconds; follow its last run.
-  useEffect(() => { load(); }, [a.lastRun?.id, a.lastRun?.status]);
+  // A run start or finish is an automation notice naming this row; a broad
+  // notice or reconnect re-reads too. A failed read keeps the rows shown.
+  useEffect(() => {
+    load();
+    const off = onResourceChange('automation', ({ all, changes }) => {
+      if (all || changes.some((p) => !p.id || p.id === a.id)) return load();
+    });
+    return () => { ++loadSequence.current; off(); };
+  }, [a.id]);
   return html`<div class="border-t border-line px-4 py-2">
     ${runs.status === 'loading' && html`<div class="flex items-center gap-2 py-2 text-muted text-sm"><${Spinner} size=${12} /> Loading runs…</div>`}
     ${runs.status === 'error' && html`<p class="py-2 text-bad text-xs">${runs.error}</p>`}

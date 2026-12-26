@@ -20,10 +20,22 @@ import (
 )
 
 // Repository is the SQLite Automation store.
-type Repository struct{ db *sql.DB }
+type Repository struct {
+	db       *sql.DB
+	onChange func(id string, deleted bool)
+}
 
 // New wraps an opened application database.
 func New(db *sql.DB) *Repository { return &Repository{db: db} }
+
+// OnChange registers the write notice; it is set before serve starts work.
+func (r *Repository) OnChange(fn func(string, bool)) { r.onChange = fn }
+
+func (r *Repository) changed(id string, deleted bool) {
+	if r.onChange != nil {
+		r.onChange(id, deleted)
+	}
+}
 
 var _ drepo.Automation = (*Repository)(nil)
 
@@ -69,8 +81,10 @@ func (r *Repository) Create(ctx context.Context, a *aggregate.Automation) error 
 		if _, getErr := r.Get(ctx, a.ID()); getErr == nil {
 			return apperror.New(409, "automation already exists", err)
 		}
+		return err
 	}
-	return err
+	r.changed(a.ID(), false)
+	return nil
 }
 
 func (r *Repository) Update(ctx context.Context, a *aggregate.Automation, readAt time.Time) error {
@@ -88,6 +102,7 @@ func (r *Repository) Update(ctx context.Context, a *aggregate.Automation, readAt
 	}
 	if n, _ := res.RowsAffected(); n == 1 {
 		a.BumpVersion()
+		r.changed(a.ID(), false)
 		return nil
 	}
 	if _, err := r.Get(ctx, a.ID()); err != nil {
@@ -151,6 +166,7 @@ func (r *Repository) Delete(ctx context.Context, id string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return apperror.NewNotFoundError("automation "+id, sql.ErrNoRows)
 	}
+	r.changed(id, true)
 	return nil
 }
 
@@ -181,6 +197,7 @@ func (r *Repository) Claim(ctx context.Context, a *aggregate.Automation, run *en
 		return false, err
 	}
 	a.BumpVersion()
+	r.changed(a.ID(), false)
 	return true, nil
 }
 
@@ -199,6 +216,7 @@ func (r *Repository) Skip(ctx context.Context, a *aggregate.Automation) (bool, e
 		return false, nil
 	}
 	a.BumpVersion()
+	r.changed(a.ID(), false)
 	return true, nil
 }
 
@@ -231,7 +249,11 @@ func (r *Repository) SaveCheck(ctx context.Context, automationID, key string, st
 		baseline = CASE WHEN automation_check_state.check_key = excluded.check_key
 			THEN automation_check_state.baseline ELSE '' END`,
 		automationID, key, status.String(), detail, nanos(at))
-	return err
+	if err != nil {
+		return err
+	}
+	r.changed(automationID, false)
+	return nil
 }
 
 // KeepCheckBaseline stores the digest a completed run handled, only while the
@@ -249,6 +271,9 @@ func (r *Repository) KeepConversation(ctx context.Context, id, conversationID st
 		return false, err
 	}
 	n, _ := res.RowsAffected()
+	if n == 1 {
+		r.changed(id, false)
+	}
 	return n == 1, nil
 }
 
@@ -271,6 +296,9 @@ func (r *Repository) StartRun(ctx context.Context, run *entity.AutomationRun, li
 		return false, err
 	}
 	n, _ := res.RowsAffected()
+	if n == 1 {
+		r.changed(run.AutomationID(), false)
+	}
 	return n == 1, nil
 }
 
@@ -289,7 +317,11 @@ func saveRun(ctx context.Context, ex interface {
 }
 
 func (r *Repository) SaveRun(ctx context.Context, run *entity.AutomationRun) error {
-	return saveRun(ctx, r.db, run)
+	if err := saveRun(ctx, r.db, run); err != nil {
+		return err
+	}
+	r.changed(run.AutomationID(), false)
+	return nil
 }
 
 func (r *Repository) Runs(ctx context.Context, automationID string, limit int) ([]entity.AutomationRun, error) {
@@ -343,15 +375,27 @@ func (r *Repository) LastOutcomeHash(ctx context.Context, automationID string) (
 }
 
 func (r *Repository) PruneRuns(ctx context.Context, automationID string, keep int) error {
-	_, err := r.db.ExecContext(ctx, `DELETE FROM automation_runs WHERE automation_id = ? AND id NOT IN (
+	res, err := r.db.ExecContext(ctx, `DELETE FROM automation_runs WHERE automation_id = ? AND id NOT IN (
 		SELECT id FROM automation_runs WHERE automation_id = ? ORDER BY started_at DESC, id LIMIT ?)`, automationID, automationID, keep)
-	return err
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		r.changed(automationID, false)
+	}
+	return nil
 }
 
 func (r *Repository) InterruptRuns(ctx context.Context, at time.Time) error {
-	_, err := r.db.ExecContext(ctx, `UPDATE automation_runs SET status = ?, ended_at = ?, note = 'The server stopped while this run was going; check its thread.' WHERE status = ?`,
+	res, err := r.db.ExecContext(ctx, `UPDATE automation_runs SET status = ?, ended_at = ?, note = 'The server stopped while this run was going; check its thread.' WHERE status = ?`,
 		enum.RunInterrupted.String(), at.UnixNano(), enum.RunRunning.String())
-	return err
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		r.changed("", false)
+	}
+	return nil
 }
 
 type scanner interface{ Scan(dest ...any) error }

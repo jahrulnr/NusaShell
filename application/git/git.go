@@ -18,7 +18,6 @@ import (
 
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
-	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	"github.com/jahrulnr/nusashell/infrastructure/prompt"
@@ -27,7 +26,7 @@ import (
 // Places answers the folders a place works in — *appconversation.ConversationApp
 // satisfies it.
 type Places interface {
-	Roots(ctx context.Context, p appconversation.Place) (drepo.Workspace, []string, error)
+	HostRoots(ctx context.Context, p appconversation.Place) ([]string, error)
 }
 
 // Text asks the utility model for one plain answer — the seam thread titles
@@ -167,7 +166,7 @@ type OpView struct {
 func (a *App) Repos(ctx context.Context, p appconversation.Place) ([]RepoView, error) {
 	ctx, cancel := context.WithTimeout(ctx, localTimeout)
 	defer cancel()
-	_, roots, err := a.places.Roots(ctx, p)
+	roots, err := a.places.HostRoots(ctx, p)
 	if err != nil {
 		return nil, err
 	}
@@ -527,7 +526,7 @@ func (a *App) placeFolder(ctx context.Context, p appconversation.Place, root str
 	if strings.TrimSpace(root) == "" {
 		return "", notPlaceFolder()
 	}
-	_, roots, err := a.places.Roots(ctx, p)
+	roots, err := a.places.HostRoots(ctx, p)
 	if err != nil {
 		return "", err
 	}

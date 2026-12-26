@@ -425,7 +425,7 @@ test('a ticket deleted elsewhere returns to the list on the board frame', async 
   try {
     await waitFor(() => byAria(host, 'button', 'Ticket actions'), 'ticket #1 never opened');
     gone = true;
-    ws.serve({ type: 'board.changed', payload: { projectId: 'pdf', ticketId: 'tk_1' } });
+    ws.serve({ type: 'resource.changed', payload: { kind: 'ticket', projectId: 'pdf', id: 'tk_1' } });
     await waitFor(() => rowButton(host, '#2') && !byAria(host, 'button', 'Ticket actions'), 'the list never came back after the remote delete');
     assert.ok(state.toasts.some((t) => t.message === 'This ticket no longer exists.'), 'no gone-toast');
     assert.equal(r.boardOpen, undefined, 'the shortcut to the remotely deleted ticket stayed');

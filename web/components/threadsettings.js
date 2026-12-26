@@ -5,11 +5,12 @@
 import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { state, useStore } from '../lib/store.js';
 import { api } from '../lib/api.js';
-import { selection, studioKind, studioParams, studioOptions, agentOptionMap, agentChipVisible, sessionOptionValue } from '../lib/chat.js';
+import { useFreshness } from '../lib/freshness.js';
+import { selection, studioKind, studioParams, studioOptions, agentOptionMap, agentChipVisible, sessionOptionValue, isBossRoom } from '../lib/chat.js';
 import { groupCatalogModels, modelRowId } from '../lib/models.js';
 import { catalogChecked, chipName } from '../lib/binding.js';
 import { generationSummary, useStudioCaps, GenerationBody } from './studio.js';
-import { ModelBody, WorkspaceBody, EffortField, contextRing, agentModelLabel } from './pickers.js';
+import { ModelBody, WorkspaceBody, RunsOnField, MachineFolderField, EffortField, contextRing, agentModelLabel } from './pickers.js';
 import { SessionOptionsBody } from './agentbar.js';
 import { PersonaList } from './personas.js';
 import { editProject } from './projects.js';
@@ -137,17 +138,37 @@ export function ThreadSettingsChip({ room, fresh = false, studio = '', onClosed 
     setAgentJump((n) => n + 1);
   }, [room?.pickAgents]);
 
+  // The composer's removed-machine line asks for the Workspace tab by
+  // raising room.pickWorkspace, the same flag pickAgents uses for Model.
+  useEffect(() => {
+    if (!room?.pickWorkspace) return;
+    room.pickWorkspace = false;
+    setOpen(true);
+    setTab(tabs.some((t) => t.id === 'workspace') ? 'workspace' : firstTab);
+  }, [room?.pickWorkspace]);
+
   // A sidekick room names its fusion through its lead: the same read
   // ModelPicker makes, so the body's fusion summary lines stay honest.
   const sidekickOf = room?.info?.sidekickOf || '';
   const [leadInfo, setLeadInfo] = useState({ fusionId: '', title: '' });
-  useEffect(() => {
+  const leadSeq = useRef(0);
+  const readLead = (quiet) => {
     if (!open || !sidekickOf) return;
-    let live = true;
-    api.conversation(sidekickOf).then((info) => { if (live) setLeadInfo({ fusionId: info.fusionId || '', title: info.title || '' }); },
-      () => { if (live) setLeadInfo({ fusionId: '', title: '' }); });
-    return () => { live = false; };
-  }, [open, sidekickOf]);
+    const mine = ++leadSeq.current;
+    api.conversation(sidekickOf).then((info) => {
+      if (mine === leadSeq.current) setLeadInfo({ fusionId: info.fusionId || '', title: info.title || '' });
+    }, () => {
+      // A quiet failure keeps the last answer; the open read still resets.
+      if (mine === leadSeq.current && !quiet) setLeadInfo({ fusionId: '', title: '' });
+    });
+  };
+  useEffect(() => { readLead(); }, [open, sidekickOf]);
+  // A conversation notice naming the lead room — or no room — may have
+  // changed its fusion: re-read quietly. Display data only; nothing the
+  // owner picked or typed lives here.
+  useFreshness(['conversation'], ({ all, changes }) => {
+    if (open && sidekickOf && (all || changes.some((c) => !c.id || c.id === sidekickOf))) readLead(true);
+  });
 
   const opts = room.agentOptions;
   // The same gate AgentOptions applies: an agent selected that is not
@@ -170,8 +191,23 @@ export function ThreadSettingsChip({ room, fresh = false, studio = '', onClosed 
   // The folder half of the Workspace (or studio Output) tab: a project
   // room names its project and lists its folders read-only — edits live
   // in project settings.
+  // A project room on a machine keeps its project but works in the
+  // machine's folder: the local project folders mean nothing there, so the
+  // remote folder field takes their place. The Runs-on select shows under
+  // the same rule the plain picker uses — a saved machine or an existing
+  // ssh binding.
+  const onMachine = sel.environment === 'ssh';
+  const sshMachine = onMachine ? (s.sshTargets?.items || []).find((t) => t.id === sel.environmentTargetId) : null;
+  // Studio, NusaBoss, and sandboxed rooms run on this computer only — the
+  // same gate WorkspaceBody applies before offering "Runs on".
+  const localOnlyRoom = isBossRoom({ id: room?.id, ...(room?.info || {}) }) || !!room?.info?.sandboxed || !!kind;
+  const showRunsOn = !localOnlyRoom && ((s.sshTargets?.items || []).length > 0 || onMachine);
   const folderPanel = project
     ? html`<div>
+        ${showRunsOn && html`<div class="px-3 pt-2.5"><${RunsOnField} room=${room} /></div>`}
+        ${onMachine
+          ? sshMachine && html`<${MachineFolderField} room=${room} machine=${sshMachine} onDone=${close} />`
+          : html`<div>
         <div class="flex items-center gap-2 px-3 pt-2.5 pb-1.5">
           <span class="flex-1 min-w-0 truncate text-xs text-muted">${project.name}</span>
           <button type="button" onClick=${() => editProject(project)} class="text-xs text-accent hover:underline shrink-0">Edit project</button>
@@ -183,6 +219,7 @@ export function ThreadSettingsChip({ room, fresh = false, studio = '', onClosed 
             ${i === 0 && html`<span class="shrink-0 text-2xs text-faint">Primary</span>`}
           </li>`)}
         </ul>`}
+      </div>`}
       </div>`
     : html`<${WorkspaceBody} room=${room} studio=${kind} onDone=${close} />`;
 

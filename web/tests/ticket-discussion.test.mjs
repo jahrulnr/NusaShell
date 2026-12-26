@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { calls, mockApi, sleep } from './env.mjs';
-import { boardChanged } from '../lib/board.js';
+import { resourceChanged } from '../lib/freshness.js';
 
 const { html, render } = await import('/vendor/preact/htm-preact.mjs');
 const { state } = await import('../lib/store.js');
@@ -205,7 +205,7 @@ test('D5 a quiet reload refreshes once and merges the new head', async () => {
   const host = mountTicket();
   await until('the first page count', () => host.textContent.includes('Showing 20 of 132'));
   refreshed = true;
-  boardChanged({ projectId: 'p1', ticketId: 'tk_1' });
+  resourceChanged({ kind: 'ticket', projectId: 'p1', id: 'tk_1' });
   await until('the refreshed count', () => host.textContent.includes('Showing 21 of 133'));
   // The merged list renders whole — 21 is under the window: the oldest
   // held row at the top, the new comment last at the bottom.
@@ -449,7 +449,7 @@ test('D16 a long comment clamps behind a fade with a full-width Show more bar', 
   unmount(host);
 });
 
-// A board.changed commentChange patches the loaded row before the quiet
+// A resource.changed commentChange patches the loaded row before the quiet
 // refresh — the only way an edit on an older loaded page is not stale,
 // since refreshHead refetches the newest page alone.
 
@@ -477,7 +477,7 @@ test('D17 a commentChange edit fetches the loaded comment once and patches the o
   earlierBtn(host).click();
   await until('the older page count', () => host.textContent.includes('Showing 40 of 132'));
   const settled = detailCalls().length;
-  boardChanged({ projectId: 'p1', ticketId: 'tk_1', commentChange: { id: 'c100', deleted: false } });
+  resourceChanged({ kind: 'ticket', projectId: 'p1', id: 'tk_1', commentChange: { id: 'c100', deleted: false } });
   await until('the patched body', () => host.textContent.includes('edited on page two'));
   assert.equal(rows(host).length, 40, 'the patch dropped or duplicated a row');
   assert.equal(host.textContent.includes('comment-100'), false, 'the old body still renders');
@@ -506,7 +506,7 @@ test('D18 a commentChange delete drops the loaded row and keeps the count honest
   earlierBtn(host).click();
   await until('the older page count', () => host.textContent.includes('Showing 40 of 132'));
   const settled = detailCalls().length;
-  boardChanged({ projectId: 'p1', ticketId: 'tk_1', commentChange: { id: 'c100', deleted: true } });
+  resourceChanged({ kind: 'ticket', projectId: 'p1', id: 'tk_1', commentChange: { id: 'c100', deleted: true } });
   await until('the row count', () => host.textContent.includes('Showing 39 of 132'));
   assert.equal(host.textContent.includes('comment-100'), false, 'the deleted comment still renders');
   assert.equal(rows(host).length, 39);
@@ -531,7 +531,7 @@ test('D19 a change on a 5000-comment ticket fetches one comment and mounts a bou
   // answer the edited body, exactly as they do in production — the head
   // refresh then agrees with the patch instead of reverting it.
   comments = seqs.map((c) => (c.id === 'c5000' ? { ...c, body: 'patched at scale' } : c));
-  boardChanged({ projectId: 'p1', ticketId: 'tk_1', commentChange: { id: 'c5000', deleted: false } });
+  resourceChanged({ kind: 'ticket', projectId: 'p1', id: 'tk_1', commentChange: { id: 'c5000', deleted: false } });
   await until('the patched row', () => host.textContent.includes('patched at scale'));
   assert.equal(rows(host).length, 60, 'the window stayed bounded after the patch');
   assert.equal(commentCalls().length, 1, 'the loaded row fetched its comment once');
@@ -813,7 +813,7 @@ test('D30 a refused delete keeps the row and shows the error', async () => {
   unmount(host);
 });
 
-test('D31 an in-progress draft survives a board.changed refresh', async () => {
+test('D31 an in-progress draft survives a resource.changed refresh', async () => {
   let stored = [cmt(1), cmt(2)];
   mockApi({
     'GET /api/projects/p1/tickets/1': () => detailDoc({ comments: stored, commentsPage: pg(stored.length, false), activity: [], apage: pg(0, false) }),
@@ -829,7 +829,7 @@ test('D31 an in-progress draft survives a board.changed refresh', async () => {
   // A remote change refreshes the head page while the editor is open —
   // the row object is replaced but the draft is component state.
   stored = [cmt(1), { ...cmt(2), body: 'remote edit' }];
-  boardChanged({ projectId: 'p1', ticketId: 'tk_1' });
+  resourceChanged({ kind: 'ticket', projectId: 'p1', id: 'tk_1' });
   await until('the remote body', () => host.textContent.includes('remote edit'));
   assert.ok(editArea(row), 'the editor survived the refresh');
   assert.equal(editArea(row).value, 'half-typed draft', 'the draft survived the refresh');
@@ -871,8 +871,10 @@ test('D32 a change for an unloaded comment drops the in-flight older page and fe
   await until('the older read started', () => olderCalls === 1);
   // The change names a comment only the in-flight page can carry — it is
   // not loaded, so the frame invalidates the page read and fetches nothing.
-  boardChanged({ projectId: 'p1', ticketId: 'tk_1', commentChange: { id: 'c100', deleted: false } });
-  await until('the quiet refresh', () => detailCalls().length >= 2);
+  resourceChanged({ kind: 'ticket', projectId: 'p1', id: 'tk_1', commentChange: { id: 'c100', deleted: false } });
+  // The notice batches for 250 ms before the pane applies it; the quiet
+  // refresh is the third detail read (open, the gated older page, then it).
+  await until('the quiet refresh', () => detailCalls().length >= 3);
   releaseOlder();
   await sleep(30);
   assert.equal(commentCalls().length, 0, 'an unloaded id fetched its comment');
@@ -895,7 +897,7 @@ test('D33 a failed comment fetch keeps the row and announces the refresh error',
   });
   const host = mountTicket();
   await until('the replies', () => rows(host).length === 2);
-  boardChanged({ projectId: 'p1', ticketId: 'tk_1', commentChange: { id: 'c1', deleted: false } });
+  resourceChanged({ kind: 'ticket', projectId: 'p1', id: 'tk_1', commentChange: { id: 'c1', deleted: false } });
   await until('the error toast', () => state.toasts.some((t) => t.kind === 'error' && /Could not refresh the ticket/.test(t.message || '')));
   assert.ok(rows(host).some((r) => r.textContent.includes('comment-1')), 'the row kept its body');
   assert.equal(rows(host).length, 2, 'no row was dropped');
@@ -914,11 +916,11 @@ test('D34 a delete during a pending comment fetch keeps the row gone', async () 
   });
   const host = mountTicket();
   await until('the reply', () => rows(host).length === 1);
-  boardChanged({ projectId: 'p1', ticketId: 'tk_1', commentChange: { id: 'c1', deleted: false } });
+  resourceChanged({ kind: 'ticket', projectId: 'p1', id: 'tk_1', commentChange: { id: 'c1', deleted: false } });
   await until('the comment read', () => commentCalls().length === 1);
   // The delete commits while the edit's fetch is still in flight.
   stored = [];
-  boardChanged({ projectId: 'p1', ticketId: 'tk_1', commentChange: { id: 'c1', deleted: true } });
+  resourceChanged({ kind: 'ticket', projectId: 'p1', id: 'tk_1', commentChange: { id: 'c1', deleted: true } });
   await until('the row gone', () => rows(host).length === 0);
   releaseComment({ ...cmt(1), body: 'too late' });
   await sleep(30);

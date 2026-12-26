@@ -73,7 +73,11 @@ func (r *Repository) SavePolicy(ctx context.Context, p aggregate.AccessPolicy, a
 	if err := auditTx(ctx, tx, audit); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	r.changed("", false)
+	return nil
 }
 
 // ClaimTurn implements the repository port: one atomic upsert that

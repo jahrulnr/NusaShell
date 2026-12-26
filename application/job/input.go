@@ -24,25 +24,29 @@ import (
 // a steer replayed after its target turn is gone runs as a send carrying
 // the same words and selections.
 type InputDoc struct {
-	Kind          string                       `json:"kind"` // "send" | "steer"
-	ProviderID    string                       `json:"providerId,omitempty"`
-	ModelID       string                       `json:"modelId,omitempty"`
-	Effort        enum.Effort                  `json:"effort,omitempty"`
-	Upstream      string                       `json:"upstream,omitempty"`
-	Workspace     string                       `json:"workspace,omitempty"`
-	Environment   enum.Environment             `json:"environment,omitempty"`
-	Project       string                       `json:"project,omitempty"`
-	Agent         string                       `json:"agent,omitempty"`
-	Studio        enum.ModelType               `json:"studio,omitempty"`
-	StudioOptions *valueobject.MediaOptions    `json:"studioOptions,omitempty"`
-	StudioParams  *valueobject.StudioParams    `json:"studioParams,omitempty"`
-	Persona       string                       `json:"persona,omitempty"`
-	Fusion        string                       `json:"fusion,omitempty"`
-	SidekickOf    string                       `json:"sidekickOf,omitempty"`
-	Title         string                       `json:"title,omitempty"`
-	AgentOptions  valueobject.ConfigSelections `json:"agentOptions,omitempty"`
-	SystemPayload bool                         `json:"systemPayload,omitempty"`
-	Origin        valueobject.TurnOrigin       `json:"origin"`
+	Kind        string           `json:"kind"` // "send" | "steer"
+	ProviderID  string           `json:"providerId,omitempty"`
+	ModelID     string           `json:"modelId,omitempty"`
+	Effort      enum.Effort      `json:"effort,omitempty"`
+	Upstream    string           `json:"upstream,omitempty"`
+	Workspace   string           `json:"workspace,omitempty"`
+	Environment enum.Environment `json:"environment,omitempty"`
+	// EnvironmentTargetID is the stored execution target the binding
+	// names — an SSH target's id. Absent on documents accepted before
+	// targets existed.
+	EnvironmentTargetID string                       `json:"environmentTargetId,omitempty"`
+	Project             string                       `json:"project,omitempty"`
+	Agent               string                       `json:"agent,omitempty"`
+	Studio              enum.ModelType               `json:"studio,omitempty"`
+	StudioOptions       *valueobject.MediaOptions    `json:"studioOptions,omitempty"`
+	StudioParams        *valueobject.StudioParams    `json:"studioParams,omitempty"`
+	Persona             string                       `json:"persona,omitempty"`
+	Fusion              string                       `json:"fusion,omitempty"`
+	SidekickOf          string                       `json:"sidekickOf,omitempty"`
+	Title               string                       `json:"title,omitempty"`
+	AgentOptions        valueobject.ConfigSelections `json:"agentOptions,omitempty"`
+	SystemPayload       bool                         `json:"systemPayload,omitempty"`
+	Origin              valueobject.TurnOrigin       `json:"origin"`
 	// InputOrigin is where the input's words came from when it differs
 	// from the turn's own — a web steer rescued into the next turn. ""
 	// keeps the turn's origin.
@@ -168,9 +172,9 @@ func (d Deps) ResolveTicketSkills(ctx context.Context, convID string, conv *aggr
 		conv, _ = d.Convs.Load(ctx, convID)
 	}
 	if conv != nil {
-		dir = conv.Workspace()
-		if driver, ok := d.Environments[conv.Environment()]; ok && driver != nil {
-			dir = TurnWorkspace(conv, driver)
+		dir = conv.HostWorkspace()
+		if driver, ok := d.Environments[conv.Environment()]; ok && driver != nil && dir == "" {
+			dir = driver.FallbackRoot()
 		}
 	}
 	available := func(string) bool { return false }
@@ -229,33 +233,34 @@ func inputAttachments(in []valueobject.Attachment) []InputAttachment {
 // OwnerInputPayload builds the replay document for a send's acceptance.
 func OwnerInputPayload(j *Send) InputDoc {
 	return InputDoc{
-		Kind:          "send",
-		ProviderID:    j.ProviderID,
-		ModelID:       j.ModelID,
-		Effort:        j.Opts.Effort,
-		Upstream:      j.Opts.Upstream,
-		Workspace:     j.Opts.Workspace,
-		Environment:   j.Opts.Environment,
-		Project:       j.Opts.Project,
-		Agent:         j.Opts.Agent,
-		Studio:        j.Opts.Studio,
-		StudioOptions: j.Opts.StudioOptions,
-		StudioParams:  j.Opts.StudioParams,
-		Persona:       j.Opts.Persona,
-		Fusion:        j.Opts.Fusion,
-		SidekickOf:    j.Opts.SidekickOf,
-		Title:         j.Opts.Title,
-		AgentOptions:  j.Opts.AgentOptions,
-		SystemPayload: j.Opts.SystemPayload,
-		Origin:        j.Opts.Origin,
-		InputOrigin:   j.Opts.InputOrigin,
-		References:    inputReferences(j.Opts.References),
-		Annotations:   j.Opts.Annotations,
-		Relay:         j.Opts.Relay,
-		Event:         j.Opts.Event,
-		Handoff:       j.Opts.Handoff,
-		Chat:          j.Opts.Chat,
-		Attachments:   inputAttachments(j.Attachments),
+		Kind:                "send",
+		ProviderID:          j.ProviderID,
+		ModelID:             j.ModelID,
+		Effort:              j.Opts.Effort,
+		Upstream:            j.Opts.Upstream,
+		Workspace:           j.Opts.Workspace,
+		Environment:         j.Opts.Environment,
+		EnvironmentTargetID: j.Opts.EnvironmentTargetID,
+		Project:             j.Opts.Project,
+		Agent:               j.Opts.Agent,
+		Studio:              j.Opts.Studio,
+		StudioOptions:       j.Opts.StudioOptions,
+		StudioParams:        j.Opts.StudioParams,
+		Persona:             j.Opts.Persona,
+		Fusion:              j.Opts.Fusion,
+		SidekickOf:          j.Opts.SidekickOf,
+		Title:               j.Opts.Title,
+		AgentOptions:        j.Opts.AgentOptions,
+		SystemPayload:       j.Opts.SystemPayload,
+		Origin:              j.Opts.Origin,
+		InputOrigin:         j.Opts.InputOrigin,
+		References:          inputReferences(j.Opts.References),
+		Annotations:         j.Opts.Annotations,
+		Relay:               j.Opts.Relay,
+		Event:               j.Opts.Event,
+		Handoff:             j.Opts.Handoff,
+		Chat:                j.Opts.Chat,
+		Attachments:         inputAttachments(j.Attachments),
 	}
 }
 

@@ -16,7 +16,6 @@ import (
 
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
-	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	"github.com/jahrulnr/nusashell/infrastructure/prompt"
@@ -189,8 +188,8 @@ type fakePlaces struct {
 	err   error
 }
 
-func (f *fakePlaces) Roots(context.Context, appconversation.Place) (drepo.Workspace, []string, error) {
-	return nil, f.roots, f.err
+func (f *fakePlaces) HostRoots(context.Context, appconversation.Place) ([]string, error) {
+	return f.roots, f.err
 }
 
 // fakeText is the utility model: one canned answer, and what it was asked.

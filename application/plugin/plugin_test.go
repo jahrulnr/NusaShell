@@ -308,6 +308,55 @@ func TestMCPServersProjectionExpansionStableIDsAndSkipping(t *testing.T) {
 	}
 }
 
+// A stdio declaration's threadEnv survives verbatim onto the projected
+// server; a remote declaration that sets it and a stdio one naming an
+// invalid variable are skipped like any other invalid launch.
+func TestMCPServersThreadEnvProjectionAndRejection(t *testing.T) {
+	manifest := `{"name":"demo","version":"1","mcpServers":{
+		"bridge":{"command":"run","args":["serve"],"env":{"BASE":"1"},"threadEnv":"VIRDES_SESSION"},
+		"plain":{"command":"run"},
+		"remote":{"type":"http","url":"https://example.com/mcp","threadEnv":"VIRDES_SESSION"},
+		"badname":{"command":"run","threadEnv":"9BAD-NAME"}
+	}}`
+	dir := writeAppPackage(t, manifest)
+	app, _, _, _ := openApp(t, fakeFetcher{dir: dir})
+	ctx := context.Background()
+	src := valueobject.PluginSource{Kind: enum.PluginSourcePath, Path: dir}
+	v, err := app.Install(ctx, src, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _ := valueobject.ParsePluginID(v.ID)
+	if _, err := app.Enable(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	servers, err := app.MCPServers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(servers) != 2 {
+		t.Fatalf("projected servers = %+v, want bridge and plain only", servers)
+	}
+	byName := map[string]int{}
+	for _, s := range servers {
+		byName[s.Name()] = 1
+		if s.Name() == "demo_bridge" {
+			if s.ThreadEnv() != "VIRDES_SESSION" {
+				t.Fatalf("bridge threadEnv = %q", s.ThreadEnv())
+			}
+			if s.Env()["BASE"] != "1" {
+				t.Fatalf("bridge env = %+v", s.Env())
+			}
+		}
+		if s.Name() == "demo_plain" && s.ThreadEnv() != "" {
+			t.Fatalf("plain threadEnv = %q, want empty", s.ThreadEnv())
+		}
+	}
+	if byName["demo_bridge"] != 1 || byName["demo_plain"] != 1 {
+		t.Fatalf("missing projected servers in %+v", byName)
+	}
+}
+
 func TestSkillDirsProjectionAndSingleSkillRoot(t *testing.T) {
 	dir := writeAppPackage(t, `{"name":"demo","version":"1"}`)
 	app, files, _, _ := openApp(t, fakeFetcher{dir: dir})

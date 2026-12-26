@@ -64,7 +64,7 @@ func (j *Compact) Execute(execCtx context.Context) (err error) {
 			return apperror.New(400, "nothing to compact",
 				fmt.Errorf("conversation %s has no new foldable history (messages %d, keep-tail %d)", convID, len(conv.Messages()), keepTail))
 		}
-		driver, err := d.environment(conv)
+		driver, err := d.environment(ctx, conv)
 		if err != nil {
 			return err
 		}

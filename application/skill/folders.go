@@ -55,7 +55,7 @@ func VisibleFolders(ctx context.Context, s FolderSources, also string) ([]string
 			return nil, err
 		}
 		for _, info := range infos {
-			add(info.Workspace)
+			add(info.HostWorkspace())
 		}
 	}
 	if s.Projects != nil {

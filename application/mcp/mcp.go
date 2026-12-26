@@ -308,7 +308,7 @@ func (a *App) ForAgents(ctx context.Context) []dservice.MCPServer {
 	out := make([]dservice.MCPServer, 0, len(list))
 	for _, s := range list {
 		out = append(out, dservice.MCPServer{Name: s.Name(), Transport: s.Transport(), Command: s.Command(), Args: s.Args(),
-			Env: s.Env(), URL: s.URL(), Headers: s.Headers()})
+			Env: s.Env(), URL: s.URL(), Headers: s.Headers(), ThreadEnv: s.ThreadEnv()})
 	}
 	return out
 }
@@ -398,7 +398,7 @@ func (a *App) signature(ctx context.Context) string {
 			// The env digest makes a contributed server's launch
 			// configuration part of the signature — toggling settings
 			// like computer pace/overlay reloads the runtime.
-			fmt.Fprintf(&b, "plugin:%s/%d/%s/%s;", s.ID(), s.UpdatedAt().UnixNano(), s.Name(), envDigest(s.Env()))
+			fmt.Fprintf(&b, "plugin:%s/%d/%s/%s/%s;", s.ID(), s.UpdatedAt().UnixNano(), s.Name(), envDigest(s.Env()), s.ThreadEnv())
 		}
 	}
 	return b.String()

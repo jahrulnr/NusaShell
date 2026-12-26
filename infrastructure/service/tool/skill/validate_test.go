@@ -32,7 +32,7 @@ func TestSkillValidateSchemaAndConstruction(t *testing.T) {
 	if !schema.ReadOnly() {
 		t.Fatal("skill_validate must declare ReadOnly")
 	}
-	if schema.Permission() != enum.ToolPermissionGeneral {
+	if schema.Permission() != enum.ToolPermissionAgent {
 		t.Fatalf("permission = %v", schema.Permission())
 	}
 }

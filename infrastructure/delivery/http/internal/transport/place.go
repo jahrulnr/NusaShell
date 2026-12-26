@@ -11,15 +11,16 @@ import (
 )
 
 // Place reads where the owner is working from the query: a room, or a
-// draft's project or workspace. A malformed id is answered here and ok is
+// draft's project, workspace and SSH target. A malformed id is answered here and ok is
 // false.
 func Place(c *gin.Context) (appconversation.Place, bool) {
 	p := appconversation.Place{
 		ConversationID: strings.TrimSpace(c.Query("conversationId")),
 		ProjectID:      strings.TrimSpace(c.Query("projectId")),
 		Workspace:      strings.TrimSpace(c.Query("workspace")),
+		TargetID:       strings.TrimSpace(c.Query("environmentTargetId")),
 	}
-	for _, id := range []string{p.ConversationID, p.ProjectID} {
+	for _, id := range []string{p.ConversationID, p.ProjectID, p.TargetID} {
 		if id == "" {
 			continue
 		}

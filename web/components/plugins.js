@@ -3,6 +3,7 @@
 // and the one setup dialog every install and enable passes through.
 import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { api, errorText } from '../lib/api.js';
+import { useLiveRead } from '../lib/freshness.js';
 import { toast } from '../lib/store.js';
 import { searchItems } from '../lib/search.js';
 import { pollMCPRuntime } from '../lib/mcpruntime.js';
@@ -78,14 +79,18 @@ function relTime(t) {
 }
 
 export function Plugins() {
-  const [plugins, setPlugins] = useState({ status: 'loading' });
-  const [markets, setMarkets] = useState({ status: 'loading' });
+  // The three reads are independent live reads: a plugin notice re-reads
+  // each quietly, an older answer never lands over a newer one, and a
+  // failed quiet read keeps the last good data — including while the
+  // first load is still out, where the failure must show.
+  const pluginsLive = useLiveRead(['plugin'], () => api.plugins());
+  const marketsLive = useLiveRead(['plugin'], () => api.marketplaces());
+  const catalogLive = useLiveRead(['plugin'], () => api.skills({ group: 'plugin', limit: 200 }));
   const [query, setQuery] = useState('');
   const [shown, setShown] = useState(50);
   const [setup, setSetup] = useState(null);
   const [expanded, setExpanded] = useState('');
   const [runtime, setRuntime] = useState({});
-  const [catalog, setCatalog] = useState(null);
   const [drafts, setDrafts] = useState({});
   const [busy, setBusy] = useState('');
   const [removeAsk, setRemoveAsk] = useState(null);
@@ -94,29 +99,40 @@ export function Plugins() {
   // rowErrors holds each expanded row's last refused settings check, keyed
   // by plugin id — the same red block the setup dialog shows.
   const [rowErrors, setRowErrors] = useState({});
+  // programViews holds each installing plugin's latest program state from
+  // the per-second poll; the list read stays the rows' source of truth.
+  const [programViews, setProgramViews] = useState({});
+  // listDataRef mirrors the latest list read so a poll answer can tell
+  // whether a newer list read has landed since it was written.
+  const listDataRef = useRef(pluginsLive.data);
+  listDataRef.current = pluginsLive.data;
   const waitingRef = useRef(false);
 
-  const loadPlugins = () => api.plugins().then(
-    (d) => setPlugins({ status: 'ready', data: arr(d.data) }),
-    (e) => setPlugins({ status: 'error', error: errorText(e) }));
-  const loadMarkets = () => api.marketplaces().then(
-    (d) => setMarkets({ status: 'ready', data: arr(d.data), suggested: arr(d.suggested) }),
-    (e) => setMarkets({ status: 'error', error: errorText(e) }));
-  const loadAll = () => { loadPlugins(); loadMarkets(); };
-  useEffect(loadAll, []);
-  useEffect(() => { api.skills({ group: 'plugin', limit: 200 }).then((d) => setCatalog(arr(d.data)), () => setCatalog([])); }, []);
+  // loadAll is the visible re-read every mutation and the setup dialog's
+  // onChanged funnel through; it never throws.
+  const loadAll = () => Promise.all([pluginsLive.reload(), marketsLive.reload(), catalogLive.reload()]);
 
-  const plist = plugins.data || [];
-  const marketList = markets.data || [];
-  const suggested = markets.suggested || [];
+  // The per-second program poll lands in programViews: { program, base }
+  // where base is the list read it was written against. An 'installing'
+  // view always overlays — the poll is still the freshest word and the
+  // list can lag a start — while a settled view yields once a newer list
+  // read lands, so a later change is never masked by a stale poll.
+  const plist = (pluginsLive.data?.data || []).map((p) => {
+    const v = p.program ? programViews[p.id] : undefined;
+    return v?.program && (v.program.state === 'installing' || v.base === pluginsLive.data)
+      ? { ...p, program: v.program } : p;
+  });
+  const marketList = marketsLive.data?.data || [];
+  const suggested = marketsLive.data?.suggested || [];
   const recommended = marketList.find((m) => m.builtin) || null;
   const recEntries = arr(recommended?.entries);
   const addedMarkets = marketList.filter((m) => !m.builtin);
-  const byId = useMemo(() => new Map(plist.map((p) => [p.id, p])), [plugins.data]);
-  const recByName = useMemo(() => new Map(recEntries.map((e) => [e.name, e])), [markets.data]);
+  const byId = useMemo(() => new Map(plist.map((p) => [p.id, p])), [pluginsLive.data, programViews]);
+  const recByName = useMemo(() => new Map(recEntries.map((e) => [e.name, e])), [marketsLive.data]);
   const findPlugin = (market, name) => byId.get(name + '@' + market);
   const enabledCount = plist.filter((p) => p.enabled).length;
   const q = query.trim();
+  const catalog = catalogLive.data?.data || [];
 
   const expandedPlugin = plist.find((p) => p.id === expanded);
   const waitingRuntime = !!(expandedPlugin?.enabled && arr(expandedPlugin.components?.mcpServers).some((s) => {
@@ -130,20 +146,16 @@ export function Plugins() {
     timeoutMs: 60_000,
   }), [expanded, waitingRuntime, plist.map((p) => p.id + p.enabled).join('|')]);
 
-  const refreshPlugin = async (pid) => {
-    const one = await api.plugin(pid);
-    setPlugins((st) => ({ ...st, data: (st.data || []).map((p) => p.id === pid ? one : p) }));
-    return one;
-  };
-
   // While a pinned program downloads the page re-reads its plugin about
   // once a second; program.state on the view is the only progress source.
+  // Each poll lands in programViews — the list read stays the rows'
+  // source of truth and the poll never covers it.
   const programIds = plist.filter((p) => p.program?.state === 'installing').map((p) => p.id).join('|');
   useEffect(() => {
     if (!programIds) return;
     const timer = setInterval(() => {
       for (const pid of programIds.split('|')) {
-        api.plugin(pid).then((one) => setPlugins((st) => ({ ...st, data: (st.data || []).map((x) => x.id === pid ? one : x) })), () => {});
+        api.plugin(pid).then((one) => setProgramViews((m) => ({ ...m, [pid]: { program: one?.program, base: listDataRef.current } })), () => {});
       }
     }, 1000);
     return () => clearInterval(timer);
@@ -153,7 +165,9 @@ export function Plugins() {
     setBusy('program:' + p.id);
     try {
       const view = await api.startProgram(p.id);
-      setPlugins((st) => ({ ...st, data: (st.data || []).map((x) => x.id === p.id ? view : x) }));
+      // The POST's program view is the freshest state — land it against
+      // the current list read; the per-second poll takes over from here.
+      if (view?.program) setProgramViews((m) => ({ ...m, [p.id]: { program: view.program, base: listDataRef.current } }));
     } catch (e) { toast(errorText(e), 'error'); } finally { setBusy(''); }
   };
 
@@ -161,14 +175,14 @@ export function Plugins() {
     setBusy('enable:' + p.id);
     try {
       await api.enablePlugin(p.id);
-      await refreshPlugin(p.id);
+      await pluginsLive.reload();
     } catch (e) { toast(errorText(e), 'error'); } finally { setBusy(''); }
   };
 
   const togglePlugin = async (p, on) => {
     if (!on) {
       setBusy('disable:' + p.id);
-      try { await api.disablePlugin(p.id); await refreshPlugin(p.id); } catch (e) { toast(errorText(e), 'error'); } finally { setBusy(''); }
+      try { await api.disablePlugin(p.id); await pluginsLive.reload(); } catch (e) { toast(errorText(e), 'error'); } finally { setBusy(''); }
       return;
     }
     if (pluginNeedsDialog(p)) {
@@ -202,7 +216,7 @@ export function Plugins() {
     setBusy('update:' + p.id);
     try {
       const r = await api.updatePlugin(p.id);
-      setPlugins((st) => ({ ...st, data: (st.data || []).map((x) => x.id === p.id ? r.view : x) }));
+      await pluginsLive.reload();
       toast(r.upToDate ? `${p.name} is up to date.` : `Updated to ${r.view.version}.`);
     } catch (e) { toast(errorText(e), 'error'); } finally { setBusy(''); }
   };
@@ -229,8 +243,8 @@ export function Plugins() {
     if (!Object.keys(set).length && !unset.length) return;
     setBusy('config:' + p.id);
     try {
-      const one = await api.configurePlugin(p.id, { set, unset });
-      setPlugins((st) => ({ ...st, data: (st.data || []).map((x) => x.id === p.id ? one : x) }));
+      await api.configurePlugin(p.id, { set, unset });
+      await pluginsLive.reload();
       setDrafts((d) => {
         const next = { ...d };
         for (const row of arr(p.config)) delete next[p.id + '\0' + row.key];
@@ -251,8 +265,8 @@ export function Plugins() {
   const clearConfig = async (p, row) => {
     setBusy('config:' + p.id);
     try {
-      const one = await api.configurePlugin(p.id, { set: {}, unset: [row.key] });
-      setPlugins((st) => ({ ...st, data: (st.data || []).map((x) => x.id === p.id ? one : x) }));
+      await api.configurePlugin(p.id, { set: {}, unset: [row.key] });
+      await pluginsLive.reload();
       setDrafts((d) => ({ ...d, [p.id + '\0' + row.key]: undefined }));
     } catch (e) { toast(errorText(e), 'error'); } finally { setBusy(''); }
   };
@@ -269,7 +283,7 @@ export function Plugins() {
         return next;
       });
       if (expanded === p.id) setExpanded('');
-      await Promise.all([loadPlugins(), loadMarkets()]);
+      await Promise.all([pluginsLive.reload(), marketsLive.reload()]);
     } catch (e) { toast(errorText(e), 'error'); } finally { setBusy(''); }
   };
 
@@ -279,7 +293,7 @@ export function Plugins() {
     setSuggestBusy(s.name);
     try {
       const v = await api.addMarketplace({ kind: 'git', url: s.url });
-      await loadMarkets();
+      await marketsLive.reload();
       setOpenMarket(v.name);
     } catch (e) { toast(errorText(e), 'error'); } finally { setSuggestBusy(''); }
   };
@@ -299,7 +313,7 @@ export function Plugins() {
     pushEntries(recommended);
     for (const m of addedMarkets) pushEntries(m);
     return searchItems(items, q, { text: (r) => r.text });
-  }, [q, plugins.data, markets.data]);
+  }, [q, pluginsLive.data, marketsLive.data]);
   const visibleResults = results.slice(0, shown);
 
   const pluginRow = (p, tag) => html`<${PluginRow} key=${p.id} p=${p} tag=${tag} expanded=${expanded === p.id}
@@ -320,8 +334,8 @@ export function Plugins() {
   };
 
   const installedSection = () => {
-    if (plugins.status === 'loading') return html`<${Section} title="Installed"><div class="flex flex-col gap-3">${[72, 72].map((h, i) => html`<div key=${i} class="skeleton rounded-xl" style=${`height:${h}px`}></div>`)}</div></${Section}>`;
-    if (plugins.status === 'error') return html`<${Section} title="Installed"><${ErrorBlock} title="Could not load plugins" message=${plugins.error} onRetry=${loadPlugins} /></${Section}>`;
+    if (pluginsLive.status === 'loading') return html`<${Section} title="Installed"><div class="flex flex-col gap-3">${[72, 72].map((h, i) => html`<div key=${i} class="skeleton rounded-xl" style=${`height:${h}px`}></div>`)}</div></${Section}>`;
+    if (pluginsLive.status === 'error') return html`<${Section} title="Installed"><${ErrorBlock} title="Could not load plugins" message=${pluginsLive.error} onRetry=${pluginsLive.reload} /></${Section}>`;
     if (!plist.length) return null;
     return html`<${Section} title="Installed" action=${html`<span class="text-xs text-faint shrink-0">${enabledCount} enabled</span>`}>
       <div class=${cx(card, 'divide-y divide-line overflow-hidden')}>${plist.map((p) => pluginRow(p))}</div>
@@ -332,8 +346,8 @@ export function Plugins() {
   // row in Installed carries its state, so nothing shows twice.
   const recommendedSection = () => {
     const open = recEntries.filter((e) => !e.installed);
-    if (markets.status === 'loading') return html`<${Section} title="Recommended"><div class="skeleton rounded-xl h-24"></div></${Section}>`;
-    if (markets.status === 'error' || !open.length) return null;
+    if (marketsLive.status === 'loading') return html`<${Section} title="Recommended"><div class="skeleton rounded-xl h-24"></div></${Section}>`;
+    if (marketsLive.status === 'error' || !open.length) return null;
     return html`<${Section} title="Recommended"><div class="flex flex-col gap-2">${open.map((e) => html`<${EntryCard} key=${e.name} entry=${e}
       plugin=${null}
       onOpen=${() => openSetup({ market: recommended, entry: e })} onUpdate=${updatePlugin} busy=${busy} />`)}</div></${Section}>`;
@@ -361,7 +375,7 @@ export function Plugins() {
       <div class="flex flex-col gap-8">
         ${installedSection()}
         ${recommendedSection()}
-        <${MorePlugins} st=${markets} suggested=${suggested} suggestBusy=${suggestBusy} onBrowseSuggested=${addSuggested}
+        <${MorePlugins} st=${{ status: marketsLive.status, data: marketList, error: marketsLive.error }} suggested=${suggested} suggestBusy=${suggestBusy} onBrowseSuggested=${addSuggested}
           openMarket=${openMarket} setOpenMarket=${setOpenMarket} reload=${loadAll} findPlugin=${findPlugin}
           onOpen=${openSetup} onUpdate=${updatePlugin} busy=${busy} />
         <${DirectInstall} onInstall=${(inst) => setSetup({ install: inst })} />

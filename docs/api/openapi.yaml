@@ -130,6 +130,8 @@ tags:
     description: NusaBoss, the resident assistant — status, heartbeat, system events.
   - name: profile
     description: The owner's profile — user.md and soul.md, read by every thread.
+  - name: ssh-target
+    description: The machines threads can run on over SSH.
   - name: persona
     description: Personas — how a thread's assistant works, picked per thread.
   - name: contacts
@@ -5715,6 +5717,124 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
 
+  /api/ssh-targets:
+    get:
+      operationId: listSSHTargets
+      tags: [ssh-target]
+      summary: The machines threads can run on over SSH
+      description: Ordered by name.
+      responses:
+        "200":
+          description: The machines.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/SSHTarget" } }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+    post:
+      operationId: createSSHTarget
+      tags: [ssh-target]
+      summary: Save a machine
+      description: Nothing connects yet; `POST …/check` does.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SSHTargetInput" }
+      responses:
+        "201":
+          description: The stored machine.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SSHTarget" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
+  /api/ssh-targets/{targetId}:
+    parameters:
+      - { name: targetId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    put:
+      operationId: updateSSHTarget
+      tags: [ssh-target]
+      summary: Edit a machine
+      description: Replaces the name, key file, known-hosts file, and folder. `host`, `port`, and `username` must be the stored ones (`400`) — threads refer to the machine by id, so another address is another machine. The open connection is closed; the next call dials with the new settings.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SSHTargetInput" }
+      responses:
+        "200":
+          description: The stored machine.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SSHTarget" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+    delete:
+      operationId: deleteSSHTarget
+      tags: [ssh-target]
+      summary: Remove a machine
+      description: Threads bound to it stay; their next turn fails `400 ssh_target_missing` until another machine or this computer is picked. Commands running over the connection end.
+      responses:
+        "204": { description: Removed. }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/ssh-targets/{targetId}/check:
+    parameters:
+      - { name: targetId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    post:
+      operationId: checkSSHTarget
+      tags: [ssh-target]
+      summary: Connect to a machine now and report what was found
+      description: Uses a connection of its own. A machine that cannot be used is a `200` with the reason in `state`.
+      responses:
+        "200":
+          description: The outcome.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SSHCheck" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/ssh-targets/{targetId}/trust:
+    parameters:
+      - { name: targetId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    post:
+      operationId: trustSSHTarget
+      tags: [ssh-target]
+      summary: Accept a machine's host key
+      description: Stores the key in NusaShell's own known-hosts file when the machine still answers with the fingerprint the owner was shown, then checks again. Only an unknown host can be accepted; a changed key is always refused.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fingerprint]
+              properties:
+                fingerprint: { type: string, description: The `hostKey.fingerprint` a check answered. }
+      responses:
+        "200":
+          description: The check after accepting.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SSHCheck" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: "The key was not accepted (`host_key_not_accepted`): another key answered, or the machine could not be reached."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+
   /api/personas:
     get:
       operationId: listPersonas
@@ -6193,10 +6313,15 @@ paths:
         `studio` field is absent. The exported `workspace` path is never
         carried over — it names
         the source install's filesystem. An existing room keeps the
-        workspace and environment this install already selected; any
+        workspace, environment, and execution target this install
+        already selected; any
         other room lands with an empty workspace so the matched project
-        or environment driver default applies, and a non-default
-        environment with no registered driver falls back to the default.
+        or environment driver default applies. An exported `ssh`
+        environment is kept verbatim — its target id included, possibly
+        empty — even with no registered driver; a room whose ssh binding
+        names no target still reads, but its turns are refused until one
+        is bound. Any other non-default environment with no registered
+        driver falls back to the default.
         Each adjustment is named in `warnings` without echoing the
         source path. Both import routes answer `Cache-Control: no-store`.
       requestBody:
@@ -6749,6 +6874,7 @@ paths:
         - $ref: "#/components/parameters/PlaceConversation"
         - $ref: "#/components/parameters/PlaceProject"
         - $ref: "#/components/parameters/PlaceWorkspace"
+        - $ref: "#/components/parameters/PlaceTarget"
       responses:
         "200":
           description: Candidates.
@@ -6773,6 +6899,7 @@ paths:
         - $ref: "#/components/parameters/PlaceConversation"
         - $ref: "#/components/parameters/PlaceProject"
         - $ref: "#/components/parameters/PlaceWorkspace"
+        - $ref: "#/components/parameters/PlaceTarget"
       responses:
         "200":
           description: The roots.
@@ -6806,6 +6933,7 @@ paths:
         - $ref: "#/components/parameters/PlaceConversation"
         - $ref: "#/components/parameters/PlaceProject"
         - $ref: "#/components/parameters/PlaceWorkspace"
+        - $ref: "#/components/parameters/PlaceTarget"
       responses:
         "200":
           description: The file's bytes; Range requests are honored where the file can seek.
@@ -9076,9 +9204,11 @@ paths:
         ones (active and stale).
       parameters:
         - { name: scope, in: query, schema: { type: string }, description: "`global`, `project:<id>`, or `room:<id>`. Empty is every scope." }
+        - { name: machine, in: query, schema: { type: string }, description: "Where the memory holds: `shared`, `local`, or `ssh:<ssh target id>`. Empty is every machine." }
         - { name: type, in: query, schema: { type: string, enum: [user, feedback, project, reference] } }
         - { name: status, in: query, schema: { type: string, enum: [active, stale, archived] }, description: Empty is the live ones. }
         - { name: q, in: query, schema: { type: string } }
+        - { name: id, in: query, schema: { type: string }, description: "Narrows the page to the one memory — a `resource.changed` notice's targeted re-read — still under the other filters." }
         - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
       responses:
@@ -9094,6 +9224,38 @@ paths:
                   page: { $ref: "#/components/schemas/Page" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+    post:
+      operationId: createMemory
+      tags: [memory]
+      summary: Write a memory
+      description: |
+        Adds a memory the owner wrote. A name is unique among the live
+        memories of one scope on one machine; a taken one is `409`. Text
+        that looks like a credential is refused.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [type, name, description, body]
+              additionalProperties: false
+              properties:
+                scope: { type: string, description: "`global`, `project:<id>`, or `room:<id>`. Empty is `global`." }
+                machine: { type: string, description: "`shared`, `local`, or `ssh:<ssh target id>`. Empty is `shared` for `user` and `feedback`, `local` for `project` and `reference`." }
+                type: { type: string, enum: [user, feedback, project, reference] }
+                name: { type: string, description: "A kebab-case slug of at most 64 characters." }
+                description: { type: string, description: "One line, at most 200 characters." }
+                body: { type: string, description: "Markdown, at most 4000 characters." }
+      responses:
+        "201":
+          description: The memory.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Memory" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409": { $ref: "#/components/responses/Conflict" }
     delete:
       operationId: resetMemories
       tags: [memory]
@@ -9104,7 +9266,7 @@ paths:
         Counts cover live and archived rows and suggestions in every
         state; suggestions clear by their own scope, and the `target_id`
         foreign key's cascade removes a stray suggestion pointing into
-        it.
+        it. Whatever machine a memory is about, its scope decides.
         `project` beside `all`, a missing or malformed branch or id, is
         `400`; an unknown or deleted project is `404`. Memory turned off
         does not block the reset.
@@ -9148,8 +9310,8 @@ paths:
       tags: [memory]
       summary: Rewrite a memory
       description: |
-        Rewrites `type`, `description`, and `body`. Name and scope stay; a
-        body `name` or `scope` is not applied. Text that looks like a
+        Rewrites `type`, `description`, and `body`. Name, scope,
+        and machine stay; a body `name`, `scope`, or `machine` is not applied. Text that looks like a
         credential is refused.
       requestBody:
         required: true
@@ -9163,6 +9325,7 @@ paths:
                 scope: { type: string, description: "Not applied. Name and scope stay." }
                 type: { type: string, enum: [user, feedback, project, reference] }
                 name: { type: string, description: "Not applied." }
+                machine: { type: string, description: "Not applied." }
                 description: { type: string }
                 body: { type: string }
       responses:
@@ -10009,6 +10172,11 @@ components:
       in: query
       schema: { type: string }
       description: Place the call in this folder, before any thread exists.
+    PlaceTarget:
+      name: environmentTargetId
+      in: query
+      schema: { type: string }
+      description: The saved SSH machine the folder is on, before any thread exists. A thread's own binding wins.
 
   schemas:
     GitChange:
@@ -10098,6 +10266,9 @@ components:
         address:
           type: string
           description: "http/sse servers only: the launch URL with non-secret user-config values filled in and sensitive values rendered `•••`; omitted while required config is missing. Never contains a secret value."
+        threadEnv:
+          type: string
+          description: "stdio servers only: the environment variable that carries the conversation id — one process per room. A variable name, not a template; omitted when the declaration does not opt in."
     PluginComponents:
       type: object
       properties:
@@ -11684,6 +11855,58 @@ components:
         id: { $ref: "#/components/schemas/AccessPolicyId" }
         builtIn: { type: boolean }
         rules: { $ref: "#/components/schemas/AccessRules" }
+    SSHTarget:
+      type: object
+      required: [id, name, host, port, username, auth, identityFile, knownHostsFile, workspace, createdAt, updatedAt]
+      properties:
+        id: { type: string, description: What a thread's `environmentTargetId` names. }
+        name: { type: string }
+        host: { type: string }
+        port: { type: integer }
+        username: { type: string }
+        auth: { type: string, enum: [local, private_key, password], description: 'How NusaShell signs in: this computer''s keys (`local`), or a private key or password kept in the encrypted vault. The key and password are never returned.' }
+        identityFile: { type: string, description: With `local`, the path of a private key on the NusaShell machine; empty uses ssh-agent and the default keys in `~/.ssh`. Never the key itself. }
+        knownHostsFile: { type: string, description: Path of a known-hosts file on the NusaShell machine; empty is `~/.ssh/known_hosts`. }
+        workspace: { type: string, description: Absolute folder on the machine that threads work in; empty is the account's home. }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time, description: The version an edit is based on. }
+      additionalProperties: false
+    SSHTargetInput:
+      type: object
+      required: [name, host, username]
+      properties:
+        name: { type: string }
+        host: { type: string, description: 'A host name or IP; `~/.ssh/config` aliases are not read.' }
+        port: { type: integer, description: 0 or absent is 22. }
+        username: { type: string }
+        auth: { type: string, enum: [local, private_key, password], description: Empty is `local`. One way per machine, with no fallback to another. }
+        identityFile: { type: string, description: Used with `local` only. }
+        password: { type: string, writeOnly: true, description: With `password`. Required when the machine starts using it; empty keeps the stored one. }
+        privateKey: { type: string, writeOnly: true, description: 'With `private_key`, the whole private key file. Required when the machine starts using it; empty keeps the stored one. A key that cannot be read is `400`.' }
+        passphrase: { type: string, writeOnly: true, description: 'The passphrase of a protected private key. Sent with a new key, or alone for the stored one; a new key without one clears it.' }
+        knownHostsFile: { type: string }
+        workspace: { type: string }
+        updatedAt: { type: string, format: date-time, description: The version the edit was based on; a machine that changed since is `409`. Omit to skip the check. }
+      additionalProperties: false
+    SSHCheck:
+      type: object
+      required: [state]
+      properties:
+        state:
+          type: string
+          enum: [ready, unknown_host, changed_host, auth_failed, unreachable, unsupported]
+          description: '`unknown_host`: nobody accepted its key yet. `changed_host`: it answers with another key than the known one. `unsupported`: it let us in but has no POSIX shell or no SFTP.'
+        message: { type: string, description: Why the state is not `ready`. }
+        hostKey:
+          type: object
+          required: [type, fingerprint]
+          description: The key the machine presented; absent when it never got that far.
+          properties:
+            type: { type: string }
+            fingerprint: { type: string, description: 'The `SHA256:…` form ssh prints.' }
+        system: { type: string, description: '`uname -sm`, when ready.' }
+        home: { type: string, description: The account's home, when ready. }
+      additionalProperties: false
     Persona:
       type: object
       required: [id, name, icon, description, instructions, builtin, modified, agentOptions, learnedStyle, updatedAt]
@@ -12008,6 +12231,9 @@ components:
           type: string
           enum: [local, ssh, docker]
           description: Persisted execution environment binding. Only registered drivers are available; currently local is registered.
+        environmentTargetId:
+          type: string
+          description: Stored SSH execution target id an `ssh` binding names; absent on every other binding and on an ssh room not yet bound to a target — such a room reads fine but its turns are refused until a target is bound.
         resident:
           type: boolean
           description: 'Present and true on NusaBoss, the one permanent resident assistant. It cannot be deleted (`DELETE` answers 409 `resident_permanent`) or moved into a project; clear and compact remain.'
@@ -12233,6 +12459,9 @@ components:
         upstream: { type: string }
         workspace: { type: string }
         environment: { type: string }
+        environmentTargetId:
+          type: string
+          description: Stored SSH execution target id paired with an `ssh` environment pick; see docs/api/websocket.md `turn.send`.
         agentId: { type: string }
         personaId: { type: string }
         fusionId:
@@ -15345,10 +15574,11 @@ components:
               needsRoot: { type: boolean }
     Memory:
       type: object
-      required: [id, scope, type, name, description, body, source, status, freshness, createdAt, updatedAt, verifiedAt, recalls]
+      required: [id, scope, machine, type, name, description, body, source, status, freshness, createdAt, updatedAt, verifiedAt, recalls]
       properties:
         id: { type: string }
         scope: { type: string, description: "`global`, `project:<id>`, or `room:<id>`." }
+        machine: { type: string, description: "Where it holds: `shared` (every machine), `local` (the computer NusaShell runs on), or `ssh:<ssh target id>`." }
         type: { type: string, enum: [user, feedback, project, reference] }
         name: { type: string }
         description: { type: string }
@@ -15395,13 +15625,14 @@ components:
               suggestions: { type: integer }
     MemorySuggestion:
       type: object
-      required: [id, conversationId, op, scope, name, evidence, status, createdAt]
+      required: [id, conversationId, op, scope, machine, name, evidence, status, createdAt]
       properties:
         id: { type: string }
         conversationId: { type: string }
         messageId: { type: string }
         op: { type: string, enum: [add, update, stale] }
         scope: { type: string, description: "`global`, `project:<id>`, or `room:<id>`." }
+        machine: { type: string, description: "Where it holds: `shared` (every machine), `local` (the computer NusaShell runs on), or `ssh:<ssh target id>`." }
         type: { type: string, enum: [user, feedback, project, reference] }
         name: { type: string }
         description: { type: string }

@@ -3,6 +3,8 @@ package appcontrol
 import (
 	"context"
 	"errors"
+	"io"
+	"io/fs"
 	"testing"
 
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
@@ -43,6 +45,9 @@ func (r wakeRooms) AnswerElicitation(string, string, valueobject.ElicitationAnsw
 }
 func (r wakeRooms) Annotate(context.Context, string, appconversation.Annotation) (bool, error) {
 	return false, nil
+}
+func (r wakeRooms) OpenFile(context.Context, appconversation.Place, string) (io.ReadCloser, fs.FileInfo, string, error) {
+	return nil, nil, "", fs.ErrNotExist
 }
 func (r wakeRooms) Environment(context.Context, string) (enum.Environment, error) {
 	return enum.EnvironmentLocal, nil

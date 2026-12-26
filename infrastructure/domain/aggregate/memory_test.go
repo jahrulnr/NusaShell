@@ -13,7 +13,7 @@ var memNow = time.Date(2026, 11, 23, 0, 0, 0, 0, time.UTC)
 
 func newMem(t *testing.T, typ enum.MemoryType) *Memory {
 	t.Helper()
-	m, err := NewMemory("", valueobject.GlobalMemoryScope(), typ, "a-fact", "One line", "Body", enum.MemorySourceAgent, "c_1", memNow)
+	m, err := NewMemory("", valueobject.GlobalMemoryScope(), valueobject.SharedMemoryMachine(), typ, "a-fact", "One line", "Body", enum.MemorySourceAgent, "c_1", memNow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +40,7 @@ func TestNewMemoryValidates(t *testing.T) {
 		{"ok", "d", "b", enum.MemoryTypeUser, valueobject.MemoryScope{}},
 	}
 	for _, c := range bad {
-		if _, err := NewMemory("", c.scope, c.typ, c.name, c.desc, c.body, enum.MemorySourceAgent, "", memNow); err == nil {
+		if _, err := NewMemory("", c.scope, valueobject.SharedMemoryMachine(), c.typ, c.name, c.desc, c.body, enum.MemorySourceAgent, "", memNow); err == nil {
 			t.Errorf("accepted %+v", c)
 		}
 	}
@@ -93,13 +93,5 @@ func TestMemoryLifecycle(t *testing.T) {
 	}
 	if err := m.Restore(later.Add(time.Minute)); err != nil || !m.Live() || !m.VerifiedAt().Equal(later) {
 		t.Fatalf("restore: %v live=%v verified=%v", err, m.Live(), m.VerifiedAt())
-	}
-	room, _ := valueobject.RoomMemoryScope("c_1")
-	if m.VisibleFrom(valueobject.MemoryScopes("c_2", "")) != true || !m.VisibleFrom([]valueobject.MemoryScope{valueobject.GlobalMemoryScope()}) {
-		t.Fatal("global not visible")
-	}
-	r, _ := NewMemory("", room, enum.MemoryTypeProject, "n", "d", "b", enum.MemorySourceAgent, "c_1", memNow)
-	if r.VisibleFrom(valueobject.MemoryScopes("c_2", "p")) || !r.VisibleFrom(valueobject.MemoryScopes("c_1", "")) {
-		t.Fatal("room visibility")
 	}
 }

@@ -2,6 +2,7 @@ package toolfile
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -269,5 +270,53 @@ func TestSearchSkipsLiveDatabaseFiles(t *testing.T) {
 	}
 	if strings.Contains(out, "a.db") {
 		t.Fatalf("live database file searched:\n%s", out)
+	}
+}
+
+// The texts a remote prefilter may look for: every line the expression
+// matches holds one of them, and "none" is always a safe answer.
+func TestRequiredLiterals(t *testing.T) {
+	for _, tc := range []struct {
+		expr string
+		want string // joined with |
+		fold bool
+	}{
+		{`func Serve\(`, "func Serve(", false},
+		{`(?:foo|barbaz)+\d`, "foo|barbaz", false},
+		{`a.*longer`, "longer", false},
+		{`x?`, "", false},
+		{`foo|\w+`, "", false},
+		{`[abc]{3}`, "", false},
+		{`(foo){0,2}`, "", false},
+		{`(?i)serve`, "ERVE", true}, // S also folds with U+017F
+		{`(?i)token`, "TO", true},   // K also folds with U+212A
+		{`(?i)café`, "CAF", true},   // É is not an ASCII letter
+		{`one\ntwo`, "", false},     // no line holds it
+		{`(?:)`, "", false},
+	} {
+		got, fold := requiredLiterals(tc.expr)
+		if joined := strings.Join(got, "|"); !strings.EqualFold(joined, tc.want) || (joined != "" && fold != tc.fold) {
+			t.Errorf("requiredLiterals(%s) = %q fold %v, want %q fold %v", tc.expr, joined, fold, tc.want, tc.fold)
+		}
+	}
+}
+
+// More files than one scan batch still answer in walk order, and the count
+// covers every file searched.
+func TestSearchAcrossBatches(t *testing.T) {
+	root := t.TempDir()
+	for i := range searchBatch + 3 {
+		body := "nothing\n"
+		if i == 0 || i == searchBatch+2 {
+			body = "needle\n"
+		}
+		if err := os.WriteFile(filepath.Join(root, fmt.Sprintf("f%05d.txt", i)), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := runSearch(t, root, `{"pattern":"needle"}`)
+	want := fmt.Sprintf("f00000.txt:1: needle\nf%05d.txt:1: needle\n[search: 2 matches in %d files searched]", searchBatch+2, searchBatch+3)
+	if out != want {
+		t.Fatalf("got\n%s\nwant\n%s", out, want)
 	}
 }

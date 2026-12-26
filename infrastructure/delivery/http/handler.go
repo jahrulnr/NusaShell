@@ -28,6 +28,7 @@ import (
 	httppersona "github.com/jahrulnr/nusashell/infrastructure/delivery/http/persona"
 	httpprofile "github.com/jahrulnr/nusashell/infrastructure/delivery/http/profile"
 	httprestore "github.com/jahrulnr/nusashell/infrastructure/delivery/http/restore"
+	httpsshtarget "github.com/jahrulnr/nusashell/infrastructure/delivery/http/sshtarget"
 
 	"github.com/gin-gonic/gin"
 
@@ -130,6 +131,9 @@ type Deps struct {
 	Boss httpboss.Service
 	// Profile is the owner's user.md and soul.md; nil registers nothing.
 	Profile httpprofile.Service
+	// SSHTargets manages the machines threads run on over SSH; nil registers
+	// nothing.
+	SSHTargets httpsshtarget.Service
 	// Personas manages personas; nil registers nothing.
 	Personas httppersona.Service
 	// Contacts manages who may talk to the assistant on a chat channel;
@@ -303,6 +307,7 @@ func NewHandler(d Deps) *gin.Engine {
 		httpboss.Register(api, d.Boss)
 	}
 	httppersona.Register(api, d.Personas)
+	httpsshtarget.Register(api, d.SSHTargets)
 	httpcontact.Register(api, d.Contacts)
 	httpcontact.RegisterGuard(api, d.Guard)
 	httptelemetry.Register(api, d.Telemetry)

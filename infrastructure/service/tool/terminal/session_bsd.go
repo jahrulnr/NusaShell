@@ -34,6 +34,6 @@ func killGroup(pid int, sig syscall.Signal) error {
 	return nil
 }
 
-func (s *terminalSession) terminateProcess() {
-	_ = killGroup(s.cmd.Process.Pid, syscall.SIGKILL)
+func (c *localChild) killTree() {
+	_ = killGroup(c.cmd.Process.Pid, syscall.SIGKILL)
 }

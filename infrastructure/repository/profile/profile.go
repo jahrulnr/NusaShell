@@ -21,12 +21,22 @@ import (
 // different files never meet. The mutex serializes this process's writes so
 // a compare-and-write cannot interleave with another write it observed.
 type Store struct {
-	dir string
-	mu  sync.Mutex
+	dir      string
+	mu       sync.Mutex
+	onChange func(id string, deleted bool)
 }
 
 // New keeps the files in dir; the folder is made on the first write.
 func New(dir string) *Store { return &Store{dir: dir} }
+
+// OnChange registers the write notice; a nil fn leaves writes silent.
+func (s *Store) OnChange(fn func(string, bool)) { s.onChange = fn }
+
+func (s *Store) changed(id string, deleted bool) {
+	if s.onChange != nil {
+		s.onChange(id, deleted)
+	}
+}
 
 var _ drepo.OwnerProfile = (*Store)(nil)
 
@@ -59,7 +69,11 @@ func (s *Store) Write(_ context.Context, name, text string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.write(name, text)
+	if err := s.write(name, text); err != nil {
+		return err
+	}
+	s.changed("", false)
+	return nil
 }
 
 // WriteIfUnchanged replaces one profile file only while it still holds
@@ -78,7 +92,11 @@ func (s *Store) WriteIfUnchanged(_ context.Context, name, expected, text string)
 	if current != expected {
 		return false, nil
 	}
-	return true, s.write(name, text)
+	if err := s.write(name, text); err != nil {
+		return false, err
+	}
+	s.changed("", false)
+	return true, nil
 }
 
 func (s *Store) write(name, text string) error {

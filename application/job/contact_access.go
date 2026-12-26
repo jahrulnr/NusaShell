@@ -36,6 +36,11 @@ func (d Deps) bindContactAccess(ctx context.Context, conv *aggregate.Conversatio
 	// turn fact's access a channel reply is delivered under, the fold gate,
 	// and the quota claim all read this admission.
 	adm.Access = rules
+	// Folder grants name folders on this machine; the same path on another
+	// one is not what the owner granted.
+	if conv.Environment() != enum.EnvironmentLocal && !rules.Unrestricted() {
+		return ctx, adm, apperror.NewCoded(403, "channel_access", "this contact cannot use a thread that runs on another machine", nil)
+	}
 	if !rules.AllowsRuntime(conv.Runtime()) || !rules.AllowsProject(conv.ProjectID()) {
 		return ctx, adm, apperror.NewCoded(403, "channel_access", "this contact cannot use the room's runtime or project", nil)
 	}

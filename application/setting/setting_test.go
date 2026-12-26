@@ -610,3 +610,51 @@ func TestServerGuardVetsServerWrites(t *testing.T) {
 		t.Fatalf("guard calls = %+v, want the unset candidate last", got)
 	}
 }
+
+// A committed write announces itself once — Set, SetMany, and Unset all
+// funnel to the same notice — while a refused write announces nothing,
+// and the notice fires after the lock is released so a listener may read
+// the settings it was told about.
+func TestChangeNotices(t *testing.T) {
+	app, _ := newApp(t)
+	count := 0
+	app.OnChange(func() { count++ })
+
+	if _, err := app.SetMany(map[string]string{"log.max_files": "5", "log.max_lines": "42"}); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("SetMany of two keys announced %d times, want 1", count)
+	}
+	// A value the schema refuses announces nothing.
+	if _, err := app.Set("log.max_files", "not-a-number"); err == nil {
+		t.Fatal("an invalid value was accepted")
+	}
+	if count != 1 {
+		t.Fatalf("a refused write announced: %d", count)
+	}
+	if _, err := app.Set("log.max_files", "7"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.Unset("log.max_files"); err != nil {
+		t.Fatal(err)
+	}
+	if count != 3 {
+		t.Fatalf("Set and Unset announced %d times total, want 3", count)
+	}
+
+	// The notice runs after the mutex is released: a listener that reads
+	// the document must not deadlock.
+	reads := 0
+	app.OnChange(func() {
+		if _, err := app.Show(); err == nil {
+			reads++
+		}
+	})
+	if _, err := app.Set("log.max_files", "9"); err != nil {
+		t.Fatal(err)
+	}
+	if reads != 1 {
+		t.Fatalf("the Show-in-callback listener ran %d times, want 1 — a deadlock would hang here", reads)
+	}
+}

@@ -1,9 +1,10 @@
 // No change, no write, no emit: a pull or poll that answers exactly what is
 // shown must keep the state object it already has and ask for no render.
 // The first half covers the store loaders through emitCount(); the second
-// drives the automations page's own poll by hand and counts hook calls —
-// a component's render runs its hooks, so zero new useState calls across a
-// poll means the identical answer re-rendered nothing.
+// drives the automations page's quiet re-read — a resource.changed notice
+// stands in for the poll that used to arm an interval — and counts hook
+// calls: a component's render runs its hooks, so zero new useState calls
+// across a re-read means the identical answer re-rendered nothing.
 import { calls, mockApi, sleep } from './env.mjs';
 import { installDOM, doc } from './dom.mjs';
 
@@ -13,6 +14,7 @@ import assert from 'node:assert/strict';
 import { html, render } from '/vendor/preact/htm-preact.mjs';
 import { hookCalls } from './preact-counted.mjs';
 import { state, emitCount } from '../lib/store.js';
+import { resourceChanged } from '../lib/freshness.js';
 import { loadProjects, loadProviders, loadAgents, loadBoss, loadConversations, loadInfo, room } from '../lib/chat.js';
 import { Automations } from '../components/automations.js';
 
@@ -124,40 +126,46 @@ const AUTO = {
   events: [], createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
 };
 
-test('the automations poll re-renders nothing when the answer is unchanged', async () => {
+const until = async (ok, message, ms = 2500) => {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = ok();
+    if (v) return v;
+    if (Date.now() > end) assert.fail(message);
+    await sleep(10);
+  }
+};
+
+test('an automation notice re-renders nothing when the answer is unchanged', async () => {
   let rows = [AUTO];
   mockApi({ 'GET /api/automations': () => ({ data: rows, timezone: 'UTC' }) });
   state.providers = { status: 'ready', items: [{ id: 'or', name: 'OpenRouter', models: [{ id: 'm1', name: 'M1' }] }], error: null };
   state.agents = { status: 'ready', items: [], error: null };
   state.projects = { status: 'ready', items: [], error: null };
 
-  const timers = [];
-  const realSetInterval = globalThis.setInterval;
-  globalThis.setInterval = (fn, ms, ...rest) => {
-    timers.push({ fn, ms });
-    return realSetInterval(fn, ms, ...rest);
-  };
   const host = doc.createElement('div');
   doc.body.appendChild(host);
   try {
     render(html`<${Automations} />`, host);
     await sleep(60);
     assert.ok(host.textContent.includes('Morning brief'), 'the row rendered');
-    const poll = timers.find((t) => t.ms === 10000);
-    assert.ok(poll, 'the quiet poll is armed');
+    const reads = () => calls.filter((c) => c.method === 'GET' && c.url === '/api/automations').length;
+    const before = reads();
 
+    // A notice earns one quiet re-read; an identical answer keeps the
+    // state object and asks for no render.
     hookCalls.useState = 0;
-    poll.fn();
+    resourceChanged({ kind: 'automation', id: 'au_1' });
+    await until(() => reads() === before + 1, 'the notice did not re-read the list', 3000);
     await sleep(40);
     assert.equal(hookCalls.useState, 0, 'an identical answer re-rendered nothing');
 
     rows = [{ ...AUTO, name: 'Evening brief' }];
-    poll.fn();
-    await sleep(40);
+    resourceChanged({ kind: 'automation', id: 'au_1' });
+    await until(() => reads() === before + 2, 'the second notice did not re-read', 3000);
+    await until(() => host.textContent.includes('Evening brief'), 'the new name never reached the list', 3000);
     assert.ok(hookCalls.useState > 0, 'a changed answer re-renders');
-    assert.ok(host.textContent.includes('Evening brief'), 'the new name reached the list');
   } finally {
-    globalThis.setInterval = realSetInterval;
     render(null, host);
     host.remove();
   }

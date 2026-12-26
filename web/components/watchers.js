@@ -1,9 +1,10 @@
 // Watchers: NusaBoss's server-declared checks run without a model on a
 // schedule and wake it only when their condition holds. The list sits on the
 // NusaBoss settings page; supported checks are edited in a dialog.
-import { html, useEffect, useState } from '/vendor/preact/htm-preact.mjs';
+import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { toast, same } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
+import { onResourceChange } from '../lib/freshness.js';
 import { Icon } from './icons.js';
 import { cx, Button, Dialog, ErrorBlock, EmptyState, Field, Section, Select, TextArea, TextInput, Toggle, relTime } from './ui.js';
 
@@ -42,15 +43,20 @@ export function Watchers() {
   // Output shows by default while a watcher fires or cannot run; the owner
   // can open or close it either way.
   const [shown, setShown] = useState({});
+  const loadSequence = useRef(0);
   const load = async (quiet) => {
-    try { const r = await api.watchers(); setList((l) => (l.status === 'ready' && same(l.items, r.data) ? l : { status: 'ready', items: r.data })); }
-    catch (e) { if (!quiet) setList((l) => ({ ...l, status: 'error', error: errorText(e) })); }
+    const seq = ++loadSequence.current;
+    try { const r = await api.watchers(); if (seq !== loadSequence.current) return; setList((l) => (l.status === 'ready' && same(l.items, r.data) ? l : { status: 'ready', items: r.data })); }
+    catch (e) { if (seq !== loadSequence.current) return; setList((l) => (quiet && l.status === 'ready' ? l : { ...l, status: 'error', error: errorText(e) })); }
   };
-  // A check runs on the server's clock; keep the verdicts fresh while the
-  // page is open, closely while one is running.
-  const running = list.items.some((w) => w.running);
-  useEffect(() => { load(); }, []);
-  useEffect(() => { const t = setInterval(() => load(true), running ? 2_000 : 15_000); return () => clearInterval(t); }, [running]);
+  // Watcher writes and run start/finish announce themselves as
+  // resource.changed; a notice or a reconnect re-reads quietly — the page
+  // does not poll.
+  useEffect(() => {
+    load();
+    const off = onResourceChange('watcher', () => load(true));
+    return () => { ++loadSequence.current; off(); };
+  }, []);
   const act = async (key, fn, done) => {
     setBusy(key);
     try { const r = await fn(); if (done) toast(typeof done === 'function' ? done(r) : done); await load(true); }

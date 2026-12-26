@@ -15,9 +15,21 @@ import (
 // neither does. The preconditions are re-verified inside the transaction —
 // the application checked them against its own read, and anything may have
 // moved since; a promise only the transaction can keep is kept here.
-type Decisions struct{ db *sql.DB }
+type Decisions struct {
+	db       *sql.DB
+	onChange func(id string, deleted bool)
+}
 
 func NewDecisions(db *sql.DB) *Decisions { return &Decisions{db: db} }
+
+// OnChange registers the write notice; a nil fn leaves writes silent.
+func (r *Decisions) OnChange(fn func(string, bool)) { r.onChange = fn }
+
+func (r *Decisions) changed(id string, deleted bool) {
+	if r.onChange != nil {
+		r.onChange(id, deleted)
+	}
+}
 
 var _ drepo.SkillDecisions = (*Decisions)(nil)
 
@@ -61,6 +73,7 @@ func (r *Decisions) BeginApply(ctx context.Context, p *aggregate.SkillProposal) 
 	} else if n == 0 {
 		return apperror.New(409, "the proposal changed since it was read", nil)
 	}
+	r.changed("", false)
 	return nil
 }
 
@@ -90,6 +103,7 @@ func (r *Decisions) ReleaseApply(ctx context.Context, p *aggregate.SkillProposal
 	} else if n == 0 {
 		return apperror.New(409, "the proposal changed since it was read", nil)
 	}
+	r.changed("", false)
 	return nil
 }
 
@@ -180,7 +194,11 @@ func (r *Decisions) Commit(ctx context.Context, p *aggregate.SkillProposal, row 
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	r.changed("", false)
+	return nil
 }
 
 // commitRow persists the accept's ownership writes with their preconditions
@@ -328,5 +346,9 @@ func (r *Decisions) CommitRevert(ctx context.Context, p *aggregate.SkillProposal
 			}
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	r.changed("", false)
+	return nil
 }

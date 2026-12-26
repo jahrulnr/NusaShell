@@ -66,23 +66,30 @@ func (s *SessionStore) OnExit(fn dservice.CompletionSink) {
 // exist in the map before the caller's first Collect so a racing
 // TerminateConversation already sees it.
 func (s *SessionStore) Open(ctx context.Context, convID string, req dservice.TerminalOpenRequest) (dservice.TerminalSession, error) {
+	return s.open(ctx, convID, req, func() (child, error) {
+		var env []string
+		if s.environment != nil {
+			env = s.environment.Environ()
+		}
+		return startLocal(req, env, s.workloads)
+	})
+}
+
+func (s *SessionStore) open(ctx context.Context, convID string, req dservice.TerminalOpenRequest, start func() (child, error)) (dservice.TerminalSession, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 	// Capture the reap generation before spawn. TerminateConversation can
-	// run in the window Environ/spawn occupies; registering afterwards
+	// run in the window start occupies; registering afterwards
 	// would plant the child in a room the reap already finished.
 	s.mu.Lock()
 	gen, global := s.epoch[convID], s.globalEpoch
 	s.mu.Unlock()
-	var env []string
-	if s.environment != nil {
-		env = s.environment.Environ()
-	}
-	sess, err := spawnSession(convID, 0, req, env, s.workloads)
+	c, err := start()
 	if err != nil {
 		return nil, err
 	}
+	sess := startSession(req, c)
 	s.mu.Lock()
 	if s.epoch[convID] != gen || s.globalEpoch != global {
 		s.mu.Unlock()
@@ -218,11 +225,14 @@ func (s *SessionStore) TerminateAll() {
 	s.rooms = map[string]map[int]*terminalSession{}
 	s.globalEpoch++
 	s.mu.Unlock()
+	// Side by side: ending one on an unreachable machine takes seconds.
+	var wg sync.WaitGroup
 	for _, room := range rooms {
 		for _, sess := range room {
-			sess.Terminate()
+			wg.Go(sess.Terminate)
 		}
 	}
+	wg.Wait()
 }
 
 // allocID picks an unused per-room id in [1000, 100000) — codex's range.

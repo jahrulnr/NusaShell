@@ -15,13 +15,24 @@ import (
 
 // Repository is the login store.
 type Repository struct {
-	db      *sql.DB
-	secrets drepo.SecretStore
+	db       *sql.DB
+	secrets  drepo.SecretStore
+	onChange func(id string, deleted bool)
 }
 
 // New wraps the application database and the secret store.
 func New(db *sql.DB, secrets drepo.SecretStore) *Repository {
 	return &Repository{db: db, secrets: secrets}
+}
+
+// OnChange registers the listener a committed write announces to; the id
+// is the login's, never its username, origin, or password.
+func (r *Repository) OnChange(fn func(string, bool)) { r.onChange = fn }
+
+func (r *Repository) changed(id string, deleted bool) {
+	if r.onChange != nil {
+		r.onChange(id, deleted)
+	}
 }
 
 var _ drepo.BrowserLogin = (*Repository)(nil)
@@ -43,7 +54,11 @@ func (r *Repository) Save(ctx context.Context, l *aggregate.BrowserLogin, passwo
 		if _, err := r.db.ExecContext(ctx, `UPDATE browser_logins SET updated_at = ? WHERE id = ?`, old.UpdatedAt().UnixNano(), old.ID()); err != nil {
 			return nil, err
 		}
-		return old, r.secrets.Set(ctx, key(old.ID()), password)
+		if err := r.secrets.Set(ctx, key(old.ID()), password); err != nil {
+			return nil, err
+		}
+		r.changed(old.ID(), false)
+		return old, nil
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
@@ -51,7 +66,11 @@ func (r *Repository) Save(ctx context.Context, l *aggregate.BrowserLogin, passwo
 		l.ID(), l.Profile(), l.Origin(), l.Username(), l.CreatedAt().UnixNano(), l.UpdatedAt().UnixNano()); err != nil {
 		return nil, err
 	}
-	return l, r.secrets.Set(ctx, key(l.ID()), password)
+	if err := r.secrets.Set(ctx, key(l.ID()), password); err != nil {
+		return nil, err
+	}
+	r.changed(l.ID(), false)
+	return l, nil
 }
 
 func (r *Repository) List(ctx context.Context, profile string) ([]aggregate.BrowserLogin, error) {
@@ -98,6 +117,7 @@ func (r *Repository) Delete(ctx context.Context, id string) error {
 	if err := r.secrets.Delete(ctx, key(id)); err != nil && apperror.As(err).StatusCode() != 404 {
 		return err
 	}
+	r.changed(id, true)
 	return nil
 }
 

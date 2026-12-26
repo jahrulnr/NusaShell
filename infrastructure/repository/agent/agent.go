@@ -44,12 +44,24 @@ type Repository struct {
 	path    string
 	secrets drepo.SecretStore
 	mu      sync.Mutex
+	// onChange announces a persisted write to the websocket hub; serve
+	// wires it before any worker goroutine runs, so it is set once.
+	onChange func(id string, deleted bool)
 }
 
 // New returns the store rooted at path. secrets is required for literal
 // environment values; without it Save refuses them.
 func New(path string, secrets drepo.SecretStore) *Repository {
 	return &Repository{path: path, secrets: secrets}
+}
+
+// OnChange registers the write notice; a nil fn leaves writes silent.
+func (r *Repository) OnChange(fn func(string, bool)) { r.onChange = fn }
+
+func (r *Repository) changed(id string, deleted bool) {
+	if r.onChange != nil {
+		r.onChange(id, deleted)
+	}
 }
 
 func (r *Repository) file(id string) string { return filepath.Join(r.path, id+".json") }
@@ -162,6 +174,7 @@ func (r *Repository) Save(ctx context.Context, a *aggregate.Agent) error {
 			r.dropOwnedSecret(ctx, a.ID(), name, v)
 		}
 	}
+	r.changed(a.ID(), false)
 	return nil
 }
 
@@ -269,6 +282,7 @@ func (r *Repository) Delete(ctx context.Context, id string) error {
 	for name, v := range rec.Env {
 		r.dropOwnedSecret(ctx, id, name, v)
 	}
+	r.changed(id, true)
 	return nil
 }
 

@@ -240,9 +240,9 @@ export const api = {
   // the comment and its files (204).
   editTicketComment: (pid, ref, cid, body) => request('PATCH', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}/comments/${id(cid)}`, { body: { body } }),
   deleteTicketComment: (pid, ref, cid) => request('DELETE', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}/comments/${id(cid)}`),
-  // getTicketComment reads one stored comment — the fetch a board.changed
-  // commentChange {id, deleted} makes for a loaded row; the event itself
-  // carries no body by contract.
+  // getTicketComment reads one stored comment — the fetch a
+  // resource.changed commentChange {id, deleted} makes for a loaded row;
+  // the event itself carries no body by contract.
   getTicketComment: (pid, ref, cid) => request('GET', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}/comments/${id(cid)}`),
   archiveTicket: (pid, ref) => request('POST', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}/archive`, { body: {} }),
   restoreTicket: (pid, ref) => request('POST', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}/restore`, { body: {} }),
@@ -296,7 +296,7 @@ export const api = {
   contactRequests: () => request('GET', '/api/contact-requests'),
   dismissContactRequest: (channel, externalId) => request('DELETE', `/api/contact-requests?${new URLSearchParams({ channel, externalId })}`),
   chats: (query = {}) => request('GET', '/api/chats' + q(query)),
-  memories: (f) => request('GET', '/api/memories' + q(f || {})),
+  memories: (f, signal) => request('GET', '/api/memories' + q(f || {}), { signal }),
   createMemory: (doc) => request('POST', '/api/memories', { body: doc }),
   updateMemory: (mid, doc) => request('PUT', `/api/memories/${id(mid)}`, { body: doc }),
   memoryAction: (mid, action, reason) => request('POST', `/api/memories/${id(mid)}/actions`, { body: { action, reason } }),
@@ -305,7 +305,7 @@ export const api = {
   // scope's: { scope: 'all' } or { scope: 'project', project: <id> }.
   resetMemories: (f) => request('DELETE', '/api/memories' + q(f || {})),
   memoryResetSummary: () => request('GET', '/api/memories/reset-summary'),
-  memorySuggestions: (f) => request('GET', '/api/memory-suggestions' + q(f || {})),
+  memorySuggestions: (f, signal) => request('GET', '/api/memory-suggestions' + q(f || {}), { signal }),
   decideMemorySuggestion: (sid, action, edit) => request('POST', `/api/memory-suggestions/${id(sid)}/actions`, { body: { action, edit } }),
   // The nightly memory pass's state and its manual run — 202 starts it in
   // the background, 409 while one already runs.
@@ -562,6 +562,16 @@ export const api = {
   createFusion: (body) => request('POST', '/api/fusions', { body }),
   saveFusion: (fid, body) => request('PUT', `/api/fusions/${id(fid)}`, { body }),
   deleteFusion: (fid) => request('DELETE', `/api/fusions/${id(fid)}`),
+  sshTargets: () => request('GET', '/api/ssh-targets'),
+  createSSHTarget: (body) => request('POST', '/api/ssh-targets', { body }),
+  // saveSSHTarget replaces the whole record: the caller sends the stored
+  // document with its edits and its updatedAt, and a stale one answers 409.
+  saveSSHTarget: (tid, body) => request('PUT', `/api/ssh-targets/${id(tid)}`, { body }),
+  deleteSSHTarget: (tid) => request('DELETE', `/api/ssh-targets/${id(tid)}`),
+  // A check dials the machine: the server bounds it, and the answer names
+  // the state the row shows. Trust posts the fingerprint the owner saw.
+  checkSSHTarget: (tid) => request('POST', `/api/ssh-targets/${id(tid)}/check`, { timeout: LONG_TIMEOUT_MS }),
+  trustSSHTarget: (tid, fingerprint) => request('POST', `/api/ssh-targets/${id(tid)}/trust`, { body: { fingerprint }, timeout: LONG_TIMEOUT_MS }),
   saveProfile: (body) => request('PUT', '/api/profile', { body }),
   bossHeartbeat: () => request('POST', '/api/boss/heartbeat'),
   bossEvent: (body) => request('POST', '/api/boss/events', { body }),

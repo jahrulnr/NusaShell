@@ -700,7 +700,7 @@ func (r *Runtime) ensureSession(ctx context.Context, p *proc, conv *aggregate.Co
 			}
 			cfg.Type, cfg.URL, cfg.Headers = m.Transport.String(), m.URL, vars(m.Headers)
 		default:
-			cfg.Command, cfg.Args, cfg.Env = m.Command, m.Args, vars(m.Env)
+			cfg.Command, cfg.Args, cfg.Env = m.Command, m.Args, vars(dservice.MCPEnvForThread(m.Env, m.ThreadEnv, conv.ID()))
 		}
 		mcp = append(mcp, cfg)
 		// The key changes with any part of the launch, so an edited

@@ -8,6 +8,7 @@
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { askConfirm, toast, useStore } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
+import { useFreshness } from '../lib/freshness.js';
 import { loadAgents, loadProviders } from '../lib/chat.js';
 import { ACP_CONTACT_NOTICE, BROWSER_IDENTITY, EXEC_GUARD_ADVICE, GRANT_ABSENT, GRANT_EFFECT, GRANT_INERT, GRANT_MCP_RULE, GRANT_NO_PROMISE, GUARD_MATRIX_ACP, GUARD_MATRIX_PROVIDER, GUARD_OFF, GUARD_OFF_GRANTS } from '../lib/disclosures.js';
 import { Icon } from './icons.js';
@@ -176,11 +177,41 @@ export function emph(text) {
 // leaving the page, the tab, or the detail never loses typed text; only
 // Discard (or a save) throws it away.
 const drafts = new Map();
+// draftBases freezes the record a draft opened with: a quiet refresh can
+// replace the live record under an open editor, but the draft's diffs and
+// its save's updatedAt must keep describing what the owner saw — a remote
+// change still answers 409 instead of silently overwriting.
+const draftBases = new Map();
 // resetDrafts forgets every draft — a test's fresh page load; the app never
 // calls it, because nothing but Discard or a save throws a draft away.
-export const resetDrafts = () => drafts.clear();
+export const resetDrafts = () => { drafts.clear(); draftBases.clear(); };
 const draftOf = (key) => drafts.get(key) || null;
-const dropDraft = (key) => drafts.delete(key);
+const dropDraft = (key) => { drafts.delete(key); draftBases.delete(key); };
+// draftBase is the record a draft's math reads: the frozen one while a
+// draft exists, the live record while none does.
+const draftBase = (key, live) => draftBases.get(key) || live;
+
+// rebaseDraft is the owner's "Reload latest" after a 409: the draft's
+// fields the owner moved keep their values, every other field takes the
+// freshly landed record's, and the frozen base becomes that record — so
+// the next save stamps the new updatedAt instead of conflicting again.
+// It answers whether a rebase happened; a missing fresh record or no
+// draft leaves everything as it was.
+const rebaseDraft = (entry, fresh) => {
+  const key = entry.key;
+  const draft = drafts.get(key);
+  const oldBase = draftBases.get(key);
+  if (!draft || !oldBase || !fresh || fresh === oldBase) return false;
+  const oldInit = initialDraft(entry, oldBase);
+  const freshInit = initialDraft(entry, fresh);
+  const next = { ...draft };
+  for (const k of Object.keys(next)) {
+    if (k in freshInit && sig(draft[k]) === sig(oldInit[k])) next[k] = freshInit[k];
+  }
+  drafts.set(key, next);
+  draftBases.set(key, fresh);
+  return true;
+};
 
 function initialDraft(entry, record) {
   if (entry.kind === 'group') {
@@ -353,12 +384,17 @@ export function Contacts() {
     setListsState(listsRef.current);
   };
 
-  const load = async () => {
+  const loadSeq = useRef(0);
+  const dataRef = useRef(data);
+  dataRef.current = data;
+  const load = async (quiet = false) => {
+    const my = ++loadSeq.current;
     try {
       const [groups, policies, settings, wa, tg] = await Promise.all([
         api.contactGroups(), api.accessPolicies(),
         api.settings().catch(() => null), api.contactRule('whatsapp'), api.contactRule('telegram'),
       ]);
+      if (my !== loadSeq.current) return;
       setData({
         status: 'ready', error: '',
         groups: groups.items || [],
@@ -371,6 +407,11 @@ export function Contacts() {
         rules: { whatsapp: wa.unknownSender, telegram: tg.unknownSender },
       });
     } catch (e) {
+      if (my !== loadSeq.current) return;
+      // A quiet read keeps the page data it had — but one that supersedes
+      // a read nobody has seen the answer of is not quiet, so its failure
+      // still shows rather than leaving a skeleton forever.
+      if (quiet && dataRef.current.status === 'ready') return;
       setData((d) => (d.status === 'ready' ? { ...d, error: errorText(e) } : { status: 'error', error: errorText(e) }));
     }
   };
@@ -417,9 +458,13 @@ export function Contacts() {
     return () => window.removeEventListener('beforeunload', guard);
   }, []);
 
-  // fetchFirst (re)reads a kind's first page under the applied query. keep
-  // holds the loaded rows on screen while the fresh page lands — a mutation
-  // refetch uses it so the scroll depth survives; a new search or filter
+  // fetchFirst (re)reads a kind's first page under the applied query and
+  // resolves when the answer has landed or dropped. keep holds the loaded
+  // rows on screen while the fresh page lands — a mutation refetch and a
+  // notice refresh use it so scroll depth survives; with more rows loaded
+  // than the page carries, the fresh page replaces the head it covers and
+  // the held tail stays, minus duplicates, under its own cursor — the same
+  // merge refreshHead applies in lib/paged.js. A new search or filter
   // resets the list.
   const fetchFirst = (kind, limit = PAGE, keep = false) => {
     inflight.current[kind]?.abort();
@@ -434,14 +479,44 @@ export function Contacts() {
     setList(kind, keep
       ? { status: 'loading', error: '', more: 'idle', stale: false }
       : { items: [], next: '', matched: 0, status: 'loading', error: '', more: 'idle', stale: false });
-    api.contactsDirectory(params, ctrl.signal)
+    const settle = () => { if (inflight.current[kind] === ctrl) inflight.current[kind] = null; };
+    return api.contactsDirectory(params, ctrl.signal)
       .then((page) => {
+        settle();
         if (my !== seq.current[kind] || ctrl.signal.aborted) return;
-        setList(kind, { items: page.items || [], next: page.next || '', matched: page.matched || 0, status: 'ready', error: '', more: 'idle', stale: false });
+        const fresh = page.items || [];
+        const cur = listsRef.current[kind];
+        let items = fresh, next = page.next || '', matched = page.matched || 0;
+        if (keep && cur.items.length) {
+          // refreshHead's merge, append side: the head range reaches to
+          // the last held row the page still carries; held rows inside it
+          // are replaced or dropped, rows beyond it kept, and page rows
+          // nobody holds join the head. No shared key means the result set
+          // moved, so the page stands alone.
+          const pageByKey = new Map(fresh.map((e) => [e.key, e]));
+          const heldKeys = new Set(cur.items.map((e) => e.key));
+          let boundary = -1;
+          for (let i = cur.items.length - 1; i >= 0; i--) {
+            if (pageByKey.has(cur.items[i].key)) { boundary = i; break; }
+          }
+          if (boundary >= 0) {
+            const merged = [];
+            for (let i = 0; i < cur.items.length; i++) {
+              if (i > boundary) { merged.push(cur.items[i]); continue; }
+              const f2 = pageByKey.get(cur.items[i].key);
+              if (f2) merged.push(f2);
+            }
+            items = [...fresh.filter((e) => !heldKeys.has(e.key)), ...merged];
+            next = cur.next || '';
+            matched = page.matched ?? cur.matched;
+          }
+        }
+        setList(kind, { items, next, matched, status: 'ready', error: '', more: 'idle', stale: false });
         setCounts(page.counts || null);
         setCoverage(page.coverage || []);
       })
       .catch((e) => {
+        settle();
         if (my !== seq.current[kind] || ctrl.signal.aborted) return;
         setList(kind, { status: 'error', error: errorText(e) });
       });
@@ -598,6 +673,80 @@ export function Contacts() {
     }
   };
 
+  // pendingKind is the one-queued slot refreshKind leaves while a read is
+  // in flight: a burst of notices collapses into at most one running read
+  // plus one queued, never a pile of them.
+  const pendingKind = useRef({ person: false, group: false });
+  // refreshKind quietly re-reads a kind's head for a notice — deep enough
+  // to keep a loaded tail — exactly like reload()'s list half but with no
+  // skeleton and no lost scroll.
+  const refreshKind = (kind) => {
+    if (inflight.current[kind]) { pendingKind.current[kind] = true; return; }
+    const limit = Math.min(200, Math.max(PAGE, listsRef.current[kind].items.length));
+    void fetchFirst(kind, limit, true).then(() => {
+      if (!pendingKind.current[kind]) return;
+      pendingKind.current[kind] = false;
+      refreshKind(kind);
+    });
+  };
+  // refreshRecord quietly re-reads one record the screen already shows:
+  // the old one stays until the fresh lands, and a failed read keeps it —
+  // a notice never flashes the detail's spinner or an error over held
+  // data. Records not yet 'ready' are left to requestRecord's own reads.
+  // recordReads is the one-running-plus-one-queued rule refreshKind
+  // already keeps: a notice during a read queues exactly one more, since
+  // the running read may predate the write that notice announced.
+  const recordReads = useRef(new Map());
+  const refreshRecord = (cid) => {
+    if (!cid) return;
+    if (recordState.current.get(cid)?.status !== 'ready') return;
+    const slot = recordReads.current.get(cid) || { busy: false, queued: false };
+    recordReads.current.set(cid, slot);
+    if (slot.busy) { slot.queued = true; return; }
+    slot.busy = true;
+    const run = () => {
+      // reload() swaps both maps; an answer read before the swap must not
+      // land in the fresh ones — the reload's own reads decide instead.
+      const map = recordsRef.current;
+      const state = recordState.current;
+      api.contact(cid).then((rec) => {
+        if (recordsRef.current !== map || recordState.current !== state) return;
+        map.set(cid, rec);
+        state.set(cid, { status: 'ready' });
+        bump((n) => n + 1);
+      }).catch(() => {}).finally(() => {
+        slot.busy = false;
+        if (slot.queued) { slot.queued = false; run(); }
+        else recordReads.current.delete(cid);
+      });
+    };
+    run();
+  };
+  // contact and setting notices nudge quiet re-reads: the page data, the
+  // shown kind's head, the other kind marked stale — reload()'s shape —
+  // plus the records on screen. Drafts, scroll, filters, and the open
+  // editor all stay.
+  useFreshness(['contact', 'setting'], () => {
+    void load(true);
+    const kind = KIND_OF_TAB[tab];
+    if (kind) {
+      refreshKind(kind);
+      setList(kind === 'person' ? 'group' : 'person', { stale: true });
+    } else {
+      setList('person', { stale: true });
+      setList('group', { stale: true });
+    }
+    const cids = new Set();
+    const oe = open?.entry;
+    if (oe?.kind === 'person' && oe.contactId) cids.add(oe.contactId);
+    for (const k of ['person', 'group']) {
+      for (const e of listsRef.current[k].items) {
+        if (e?.kind === 'person' && e.contactId && draftOf(e.key)) cids.add(e.contactId);
+      }
+    }
+    for (const cid of cids) refreshRecord(cid);
+  });
+
   const recordOf = (entry) => (entry?.kind === 'group'
     ? data.groups?.find((g) => g.channel === entry.channels?.[0] && g.chatId === entry.chatId)
     : recordsRef.current.get(entry?.contactId));
@@ -708,7 +857,7 @@ function EntryList({ kind, list, recordOf, policies, q, filter, onSearch, onFilt
     ${list.status === 'error' && !items.length && html`<${ErrorBlock} title="Could not load the directory" message=${list.error} onRetry=${onRetry} />`}
     ${list.status === 'ready' && !items.length && html`<p class="text-sm text-faint px-1">${empty}</p>`}
     ${items.length > 0 && html`<ul class="rounded-xl border border-line bg-panel divide-y divide-line">
-      ${items.map((e) => html`<li key=${e.key}><${ContactRow} entry=${e} status=${statusOf(e, null, policies)} draft=${dirty(e, recordOf(e), draftOf(e.key))} onOpen=${() => onOpen(e)} /></li>`)}
+      ${items.map((e) => html`<li key=${e.key}><${ContactRow} entry=${e} status=${statusOf(e, null, policies)} draft=${dirty(e, draftBase(e.key, recordOf(e)), draftOf(e.key))} onOpen=${() => onOpen(e)} /></li>`)}
     </ul>`}
     ${list.status === 'error' && items.length > 0 && html`<p class="text-xs text-bad text-center">Couldn’t refresh — <button type="button" class="underline" onClick=${onRetry}>Retry</button></p>`}
     ${list.next && html`<div class="flex flex-col items-center gap-1.5">
@@ -784,18 +933,35 @@ function Detail({ open, recordOf, recordStateOf, onRecordRead, onRecordRetry, po
   const [busy, setBusy] = useState(false);
   const [showAll, setShowAll] = useState(false);
   const entrySeq = useRef(0);
-  const loadEntry = () => {
+  const loadEntry = (quiet = false) => {
     const my = ++entrySeq.current;
     api.contactsDirectoryEntry(open.key)
       .then((v) => { if (my === entrySeq.current) setView({ status: 'ready', entry: v.entry, duplicates: v.duplicates || [], error: '' }); })
       .catch((e) => {
         if (my !== entrySeq.current) return;
-        setView((v) => (e?.status === 404
-          ? { status: 'missing', entry: null, duplicates: [], error: '' }
-          : { ...v, status: 'error', error: errorText(e) }));
+        // A draft pins the editor open: an entry deleted elsewhere keeps
+        // its page until the draft is saved or discarded.
+        if (e?.status === 404 && draftOf(open.key)) return;
+        if (e?.status === 404) {
+          setView({ status: 'missing', entry: null, duplicates: [], error: '' });
+          return;
+        }
+        // A quiet re-read that fails keeps the entry on screen — but only
+        // once one has landed: one that supersedes a read nobody has seen
+        // the answer of is not quiet, so its failure still shows rather
+        // than leaving the spinner forever.
+        if (quiet) {
+          setView((v) => (v.status === 'ready' ? v : { ...v, status: 'error', error: errorText(e) }));
+          return;
+        }
+        setView((v) => ({ ...v, status: 'error', error: errorText(e) }));
       });
   };
   useEffect(() => { loadEntry(); }, [open.key, detailSeq]);
+  // A notice re-reads the entry quietly: the view on screen stays until
+  // the fresh one lands, a 404 still reaches the missing state, and a
+  // failed read changes nothing.
+  useFreshness(['contact', 'setting'], () => loadEntry(true));
 
   const entry = view.entry || open.entry;
   // A person entry's record is read on demand; the entry page may name a
@@ -803,6 +969,21 @@ function Detail({ open, recordOf, recordStateOf, onRecordRead, onRecordRetry, po
   useEffect(() => {
     if (entry?.kind === 'person' && entry.contactId) onRecordRead(entry.contactId);
   }, [entry?.kind, entry?.contactId, detailSeq]);
+  // rebasing arms on "Reload latest" after a 409: the draft folds onto the
+  // fresh record when it actually lands — a plain notice never does this,
+  // and a gone entry leaves the draft and the page as they were.
+  const rebasing = useRef(false);
+  const maybeRebase = () => {
+    if (!rebasing.current || !entry) return;
+    const fresh = recordOf(entry);
+    if (fresh && fresh !== draftBases.get(entry.key)) {
+      rebasing.current = false;
+      if (rebaseDraft(entry, fresh)) { setConflict(false); bump((n) => n + 1); }
+      return;
+    }
+    if (!fresh && entry.kind === 'person' && recordStateOf(entry)?.status === 'error') rebasing.current = false;
+  };
+  useEffect(maybeRebase);
   const kindLabel = open.entry?.kind === 'group' || view.entry?.kind === 'group' ? 'Groups' : 'People';
   if (view.status === 'missing') return html`<div class="flex flex-col gap-4">
     <div class="flex items-center gap-2">
@@ -815,7 +996,7 @@ function Detail({ open, recordOf, recordStateOf, onRecordRead, onRecordRetry, po
       <div class="flex items-center gap-2">
         <${Button} kind="ghost" onClick=${onBack}><${Icon} name="arrowLeft" size=${14} /> ${kindLabel}</${Button}>
       </div>
-      <${ErrorBlock} title="Could not load this entry" message=${view.error} onRetry=${loadEntry} />
+      <${ErrorBlock} title="Could not load this entry" message=${view.error} onRetry=${() => loadEntry()} />
     </div>`;
     return html`<div class="flex items-center gap-2 text-muted py-8"><${Spinner} /> Loading…</div>`;
   }
@@ -833,12 +1014,20 @@ function Detail({ open, recordOf, recordStateOf, onRecordRead, onRecordRetry, po
     </div>`;
     return html`<div class="flex items-center gap-2 text-muted py-8"><${Spinner} /> Loading…</div>`;
   }
+  // base is the record the draft's math reads: frozen when the draft
+  // opened, so a quietly refreshed record can never turn the save's
+  // updatedAt into an overwrite of a change the owner never saw.
+  const base = draftBase(entry.key, record);
   const draft = draftOf(entry.key) || initialDraft(entry, record);
   // An entry with no record is not saved yet, so its page always offers the
   // one action that creates it; a recorded one offers Save only when the
   // draft actually differs.
-  const touched = !draft.recorded || dirty(entry, record, draft);
-  const edit = (patch) => { drafts.set(entry.key, { ...draft, ...patch }); setConflict(false); setFailure(''); bump((n) => n + 1); };
+  const touched = !draft.recorded || dirty(entry, base, draft);
+  const edit = (patch) => {
+    if (!drafts.has(entry.key) && record) draftBases.set(entry.key, record);
+    drafts.set(entry.key, { ...draft, ...patch });
+    setConflict(false); setFailure(''); bump((n) => n + 1);
+  };
   const status = statusOf(entry, draft, policies);
   const tone = TONES[status.tone] || TONES.muted;
   const ids = entry.kind === 'group' ? [entry.chatId] : (entry.identities || []).map((i) => identityText(i));
@@ -849,19 +1038,19 @@ function Detail({ open, recordOf, recordStateOf, onRecordRead, onRecordRetry, po
     setFailure('');
     try {
       if (entry.kind === 'group') {
-        await api.saveContactGroup(groupBody(record, draft));
+        await api.saveContactGroup(groupBody(base, draft));
         toast('Saved.');
         dropDraft(entry.key);
         await onReload();
       } else if (!draft.recorded) {
-        const created = await api.createContact(personBody(entry, record, draft).body);
+        const created = await api.createContact(personBody(entry, base, draft).body);
         toast('Contact added.');
         dropDraft(entry.key);
         await onReload();
         // The record has its own key now; the same person stays open.
         if (created?.id) onOpenKey('contact:' + created.id);
       } else {
-        const { body } = personBody(entry, record, draft);
+        const { body } = personBody(entry, base, draft);
         if (Object.keys(body).length) await api.saveContact(entry.contactId, body);
         toast('Saved.');
         dropDraft(entry.key);
@@ -877,6 +1066,8 @@ function Detail({ open, recordOf, recordStateOf, onRecordRead, onRecordRetry, po
   const discard = async () => {
     if (!(await askConfirm({ title: 'Discard these changes?', body: 'Everything you typed on this page is thrown away.', confirm: 'Discard', danger: true }))) return;
     dropDraft(entry.key);
+    setConflict(false);
+    setFailure('');
     bump((n) => n + 1);
   };
 
@@ -906,25 +1097,27 @@ function Detail({ open, recordOf, recordStateOf, onRecordRead, onRecordRetry, po
     </div>
 
     ${entry.kind === 'group'
-      ? html`<${GroupForm} entry=${entry} record=${record} draft=${draft} edit=${edit} policies=${policies} guardAssigned=${guardAssigned} chatModel=${chatModel} showAll=${showAll} setShowAll=${setShowAll} onBack=${onBack} onReload=${onReload} />`
-      : html`<${PersonForm} entry=${entry} record=${record} draft=${draft} edit=${edit} policies=${policies} guardAssigned=${guardAssigned} chatModel=${chatModel} duplicates=${view.duplicates} showAll=${showAll} setShowAll=${setShowAll} onBack=${onBack} onReload=${onReload} />`}
+      ? html`<${GroupForm} entry=${entry} record=${base} draft=${draft} edit=${edit} policies=${policies} guardAssigned=${guardAssigned} chatModel=${chatModel} showAll=${showAll} setShowAll=${setShowAll} onBack=${onBack} onReload=${onReload} />`
+      : html`<${PersonForm} entry=${entry} record=${base} draft=${draft} edit=${edit} policies=${policies} guardAssigned=${guardAssigned} chatModel=${chatModel} duplicates=${view.duplicates} showAll=${showAll} setShowAll=${setShowAll} onBack=${onBack} onReload=${onReload} />`}
 
     ${entry.request && html`<div class="rounded-xl border border-line bg-panel px-4 py-3 text-xs flex flex-wrap items-center gap-2">
       <span class="flex-1 min-w-0">Wrote ${entry.request.count} ${entry.request.count === 1 ? 'time' : 'times'}, last ${relTime(entry.request.lastAt)}${entry.request.chatName ? ` in ${entry.request.chatName}` : ''}.</span>
       <${Button} kind="ghost" onClick=${async () => { try { await api.dismissContactRequest(entry.request.channel, entry.request.externalId); toast('Dismissed.'); onReload(); } catch (e) { toast(errorText(e), 'error'); } }}>Dismiss</${Button}>
     </div>`}
 
-    ${view.status === 'error' && html`<p class="text-xs text-bad">Couldn’t refresh this entry — <button type="button" class="underline" onClick=${loadEntry}>Retry</button></p>`}
-    ${failure && html`<p role="alert" class="text-xs text-bad">${failure}</p>`}
-    ${conflict && html`<div role="alert" class="rounded-xl border border-warn/40 bg-warn/10 px-4 py-3 text-xs flex flex-wrap items-center gap-2">
-      <span class="flex-1 min-w-0">This ${entry.kind === 'group' ? 'group' : 'contact'} changed somewhere else. Your edits are still here — reload to see the latest, then save again.</span>
-      <${Button} onClick=${async () => { await onReload(); bump((n) => n + 1); }}>Reload latest</${Button}>
-    </div>`}
-    ${touched && html`<div class="sticky bottom-0 -mx-1 px-1 py-2 bg-panel border-t border-line flex flex-wrap items-center gap-2">
-      <span class="text-xs text-muted">${draft.recorded ? 'Unsaved changes' : entry.kind === 'group' ? 'Not added yet' : 'Not a contact yet'}</span>
-      <span class="flex-1"></span>
-      <${Button} kind="ghost" onClick=${discard}>Discard</${Button}>
-      <${Button} kind="primary" busy=${busy} onClick=${save}>${!draft.recorded ? (entry.kind === 'group' ? 'Add group' : 'Add as contact') : 'Save'}</${Button}>
+    ${view.status === 'error' && html`<p class="text-xs text-bad">Couldn’t refresh this entry — <button type="button" class="underline" onClick=${() => loadEntry()}>Retry</button></p>`}
+    ${(touched || failure) && html`<div class="sticky bottom-0 -mx-1 px-1 py-2 bg-panel border-t border-line flex flex-col gap-2">
+      ${failure && html`<p role="alert" class="text-xs text-bad">${failure}</p>`}
+      ${touched && conflict && html`<div role="alert" class="rounded-xl border border-warn/40 bg-warn/10 px-4 py-3 text-xs flex flex-wrap items-center gap-2">
+        <span class="flex-1 min-w-48">This ${entry.kind === 'group' ? 'group' : 'contact'} changed somewhere else. Your edits are still here — reload to see the latest, then save again.</span>
+        <${Button} onClick=${async () => { rebasing.current = true; await onReload(); maybeRebase(); bump((n) => n + 1); }}>Reload latest</${Button}>
+      </div>`}
+      ${touched && html`<div class="flex flex-wrap items-center gap-2">
+        <span class="text-xs text-muted">${draft.recorded ? 'Unsaved changes' : entry.kind === 'group' ? 'Not added yet' : 'Not a contact yet'}</span>
+        <span class="flex-1"></span>
+        <${Button} kind="ghost" onClick=${discard}>Discard</${Button}>
+        <${Button} kind="primary" busy=${busy} onClick=${save}>${!draft.recorded ? (entry.kind === 'group' ? 'Add group' : 'Add as contact') : 'Save'}</${Button}>
+      </div>`}
     </div>`}
   </div>`;
 }

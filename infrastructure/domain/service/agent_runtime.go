@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"time"
 
@@ -177,6 +178,27 @@ type MCPServer struct {
 	Env       map[string]string
 	URL       string
 	Headers   map[string]string
+	// ThreadEnv names the environment variable that carries the
+	// conversation id into a stdio server's process — one process per
+	// room. Empty is the ordinary shared server.
+	ThreadEnv string
+}
+
+// MCPEnvForThread is a server's environment for one conversation: the
+// threadEnv name, when set, carries the conversation id so the server can
+// scope itself to the room. Discovery and listing pass "" — the variable
+// is present but empty — and a server without the opt-in gets no variable
+// at all.
+func MCPEnvForThread(env map[string]string, name, conversationID string) map[string]string {
+	if name == "" {
+		return env
+	}
+	next := maps.Clone(env)
+	if next == nil {
+		next = map[string]string{}
+	}
+	next[name] = conversationID
+	return next
 }
 
 // AgentModel is one model an agent offers — or, when the agent advertises

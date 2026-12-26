@@ -40,7 +40,7 @@ func (d Deps) GenerateUsage(ctx context.Context, convID, providerID, modelID, sy
 	if err != nil {
 		return "", valueobject.Usage{}, err
 	}
-	driver, err := d.environment(scratch)
+	driver, err := d.environment(ctx, scratch)
 	if err != nil {
 		return "", valueobject.Usage{}, err
 	}

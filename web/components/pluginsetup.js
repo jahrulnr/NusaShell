@@ -11,6 +11,7 @@
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { api, errorText } from '../lib/api.js';
 import { toast } from '../lib/store.js';
+import { useFreshness } from '../lib/freshness.js';
 import { newThreadIn } from '../lib/chat.js';
 import { pollMCPRuntime } from '../lib/mcpruntime.js';
 import { PLUGIN_MCP_PROGRAMS, PLUGIN_MCP_ADDRESSES } from '../lib/disclosures.js';
@@ -117,6 +118,23 @@ export function PluginSetup({ target, onClose, onChanged }) {
   // presetFilled holds the draft keys a preset wrote, so a later preset
   // may replace them but never something the owner typed.
   const presetFilled = useRef(new Set());
+  // pluginSeq orders the plugin view: every write's own answer and every
+  // notice-driven read bump it, so an older GET never lands after a newer
+  // answer. The step, drafts, and a connect attempt in flight are untouched
+  // — only the view the steps derive from is refreshed.
+  const pluginSeq = useRef(0);
+  const applyPlugin = (view) => { pluginSeq.current += 1; setPlugin(view); };
+  const readPlugin = async () => {
+    const id = pluginRef.current?.id;
+    if (!id) return;
+    const mine = ++pluginSeq.current;
+    try {
+      const one = await api.plugin(id);
+      if (mine === pluginSeq.current) setPlugin(one);
+    } catch {
+      // A failed re-read keeps the view on screen; nothing else reads it.
+    }
+  };
 
   const configRows = arr(plugin?.config);
   const orderedRows = [...configRows].sort((a, b) => Number(b.required) - Number(a.required));
@@ -218,10 +236,16 @@ export function PluginSetup({ target, onClose, onChanged }) {
   useEffect(() => {
     if (!programInstalling || !plugin?.id) return;
     const timer = setInterval(() => {
-      api.plugin(plugin.id).then(setPlugin, () => {});
+      void readPlugin();
     }, 1000);
     return () => clearInterval(timer);
   }, [programInstalling, plugin?.id]);
+
+  // The plugin's own state and the MCP servers it runs can change elsewhere
+  // (another tab, the CLI, an agent): re-read quietly. The view answer lands
+  // through pluginSeq, so it can never overwrite a write's own answer, and
+  // the step, drafts, and pending connect are not touched.
+  useFreshness(['plugin', 'mcp-server'], () => { void readPlugin(); });
 
   // Focus follows the step: each step's heading takes focus when it appears
   // or when the connecting outcome replaces the pending one — except
@@ -257,7 +281,7 @@ export function PluginSetup({ target, onClose, onChanged }) {
     try {
       const view = await api.installPlugin(install.body);
       onChanged?.();
-      setPlugin(view);
+      applyPlugin(view);
       setLabel((l) => l || view.name);
       setStep(firstStep(view));
     } catch (e) {
@@ -321,7 +345,7 @@ export function PluginSetup({ target, onClose, onChanged }) {
     try {
       const one = await api.configurePlugin(plugin.id, { set, unset });
       onChanged?.();
-      setPlugin(one);
+      applyPlugin(one);
       setDrafts({});
       setCleared({});
       presetFilled.current = new Set();
@@ -341,7 +365,7 @@ export function PluginSetup({ target, onClose, onChanged }) {
     try {
       const view = await api.startProgram(plugin.id);
       onChanged?.();
-      setPlugin(view);
+      applyPlugin(view);
     } catch (e) {
       toast(errorText(e), 'error');
     } finally {
@@ -357,7 +381,7 @@ export function PluginSetup({ target, onClose, onChanged }) {
     if (!id) return;
     try {
       const one = await api.plugin(id);
-      setPlugin(one);
+      applyPlugin(one);
       onChanged?.();
     } catch (e) {
       toast(errorText(e), 'error');
@@ -380,7 +404,7 @@ export function PluginSetup({ target, onClose, onChanged }) {
         const result = await api.enablePlugin(p.id);
         if (!live) return;
         onChanged?.();
-        setPlugin(result.view);
+        applyPlugin(result.view);
         const servers = arr(result.view.components?.mcpServers);
         if (!servers.length) {
           setConnect({ state: 'ok', tools: 0 });

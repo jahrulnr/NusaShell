@@ -39,9 +39,9 @@ func (app *ConversationApp) ContextFooterStats(ctx context.Context, convID, prov
 			stats.Total = stats.Agent.Size()
 			return stats, nil
 		} else {
-			driver := deps.Environments[conv.Environment()]
-			if driver == nil {
-				return stats, apperror.New(400, "conversation environment unavailable", nil)
+			driver, err := deps.Environment(ctx, conv.Environment(), conv.EnvironmentTargetID())
+			if err != nil {
+				return stats, err
 			}
 			// Mirror send/runTurn: the system prompt is the committed
 			// head's wire form — code and standing sections applied every

@@ -151,13 +151,29 @@ export function createPagedCollection({ key, paging, pageSize, place = 'append',
     writeCache();
   };
 
-  const refreshHead = async () => {
+  // refreshHead(quiet) re-reads only the first page and merges it by key.
+  // quiet is the notice-driven read: a failed one keeps the held rows and
+  // their status — unless there are none, where the error must show. The
+  // generation bump makes a newer head read (or any other write) drop this
+  // answer, so an older page can never land last.
+  const refreshHead = async (quiet = false) => {
     if (disposed) return;
+    generation += 1;
+    abortPending();
     const res = await run(0, undefined);
     if (!res) return;
     if ('error' in res) {
-      fail(res.error);
-      notify();
+      if (quiet && rows.length) {
+        // A 'more' left by the loadNext this read aborted must settle, or
+        // the paging button spins forever; every other state stays.
+        if (status === 'more') {
+          status = 'idle';
+          notify();
+        }
+      } else {
+        fail(res.error);
+        notify();
+      }
       return;
     }
     const page = res.page;
@@ -166,8 +182,12 @@ export function createPagedCollection({ key, paging, pageSize, place = 'append',
     if (page.replace === true || (rows.length > 0 && !items.some((item) => heldKeys.has(keyOf(item))))) {
       // The page declares itself a replacement first page, or shares no
       // key with the held rows: the collection moved, so restart from
-      // this page like loadFirst.
-      replaceFirst(page);
+      // this page like loadFirst. The generation already advanced above,
+      // so this applies the page directly rather than through
+      // replaceFirst, which would count the read twice.
+      applyFirst(page);
+      notify();
+      writeCache();
       return;
     }
     const pageByKey = new Map(items.map((item) => [keyOf(item), item]));

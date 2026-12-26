@@ -21,6 +21,13 @@ const (
 	writeWait            = 10 * time.Second
 )
 
+// heartbeatFrame is the application-level pulse sent beside each protocol
+// ping: a browser never surfaces control frames to script, so this text
+// frame is the only heartbeat a web client can observe for silence
+// detection. It is liveness, not a command — clients must not treat it
+// as a frame for the turn controller.
+var heartbeatFrame = []byte(`{"type":"ping"}`)
+
 // conn is one socket. A single writer goroutine serializes every write
 // (Gorilla permits one concurrent writer), fed by a bounded queue the
 // hub's event path can never block on. A slow consumer that fills the
@@ -156,6 +163,14 @@ func (c *conn) writeLoop() {
 		case <-ticker.C:
 			_ = c.ws.SetWriteDeadline(time.Now().Add(writeWait))
 			if err := c.ws.WriteMessage(websocket.PingMessage, nil); err != nil {
+				c.kill()
+				return
+			}
+			// The JSON pulse rides the same tick, immediately after the
+			// protocol ping: it is the heartbeat the browser client can
+			// actually see.
+			_ = c.ws.SetWriteDeadline(time.Now().Add(writeWait))
+			if err := c.ws.WriteMessage(websocket.TextMessage, heartbeatFrame); err != nil {
 				c.kill()
 				return
 			}

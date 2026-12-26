@@ -59,7 +59,7 @@ func (tool *SkillsTool) Schema() valueobject.ToolSchema    { return tool.schema 
 func (tool *ReadSkillTool) Schema() valueobject.ToolSchema { return tool.schema }
 
 func (tool *SkillsTool) Execute(ctx context.Context, _ entity.ToolCall, _ dservice.ToolEmitter) (dservice.ToolResult, error) {
-	catalog, err := tool.store.List(ctx, dservice.WorkspaceDir(ctx))
+	catalog, err := tool.store.List(ctx, dservice.HostFolder(ctx))
 	if err != nil {
 		return dservice.ToolResult{}, err
 	}
@@ -95,7 +95,7 @@ func (tool *ReadSkillTool) Execute(ctx context.Context, call entity.ToolCall, _ 
 	if input.Name == "" {
 		return dservice.ToolResult{}, errors.New("name is required")
 	}
-	skill, text, err := tool.store.Read(ctx, dservice.WorkspaceDir(ctx), input.Name)
+	skill, text, err := tool.store.Read(ctx, dservice.HostFolder(ctx), input.Name)
 	if err != nil {
 		return dservice.ToolResult{}, err
 	}

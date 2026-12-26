@@ -60,9 +60,11 @@ func (e *engine) skillSurface(fallback string) skillSurface {
 		return skillSurface{}
 	}
 	places := appskill.FolderSources{Conversations: e.convs, Projects: e.projectRepo, Fallback: fallback}
-	proposals := reposkill.NewProposals(e.db)
-	ownership := reposkill.NewOwnership(e.db)
-	decisions := reposkill.NewDecisions(e.db)
+	// The proposal, ownership, and decision stores are the compose-wide
+	// singletons — the same rows skill_manage and boot recovery write.
+	proposals := e.skillProposals
+	ownership := e.skillOwnership
+	decisions := e.skillDecisions
 	// Pending proposals stay decidable in every mode, so the page and
 	// skill_manage read the budget live whatever the loop mode is.
 	surface := skillSurface{Page: httpskill.Deps{

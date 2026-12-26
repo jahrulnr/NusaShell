@@ -3,9 +3,10 @@
 // take a key, sets the limits, and runs a real search or fetch to see what
 // a thread would get. Keys go in and never come back: only where each one
 // lives (the vault or an environment variable) is shown.
-import { html, useEffect, useState } from '/vendor/preact/htm-preact.mjs';
+import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { toast } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
+import { useFreshness } from '../lib/freshness.js';
 import { Icon } from './icons.js';
 import { cx, Button, Checkbox, Disclosure, ErrorBlock, PageHeader, Section, Select, Spinner, TextInput, Toggle } from './ui.js';
 import { DefaultOptions } from './agent-options.js';
@@ -30,19 +31,38 @@ const kib = (n) => (n >= 1 << 20 ? `${+(n / (1 << 20)).toFixed(1)} MiB` : n >= 1
 export function WebSearch() {
   const [st, setSt] = useState({ status: 'loading' });
   const [busy, setBusy] = useState('');
+  // seq orders the reads against each other and against the writes' own
+  // answers: an older GET never lands after a change's status document.
+  const seq = useRef(0);
 
-  const load = () => {
-    setSt((x) => ({ ...x, status: x.data ? 'ready' : 'loading' }));
-    api.webSearch().then((d) => setSt({ status: 'ready', data: d }), (e) => setSt({ status: 'error', error: errorText(e) }));
+  const load = (quiet = false) => {
+    const mine = ++seq.current;
+    if (!quiet) setSt((x) => ({ ...x, status: x.data ? 'ready' : 'loading' }));
+    api.webSearch().then(
+      (d) => { if (mine === seq.current) setSt({ status: 'ready', data: d }); },
+      (e) => {
+        if (mine !== seq.current) return;
+        // A quiet re-read that fails keeps the status on screen; one over
+        // a first load nobody has seen still shows its error.
+        setSt((s) => (quiet && s.data ? s : { status: 'error', error: errorText(e) }));
+      },
+    );
   };
-  useEffect(load, []);
+  useEffect(() => { load(); }, []);
+  // The status derives from settings leaves and the provider/agent
+  // catalogs, so all three kinds nudge a quiet re-read.
+  useFreshness(['setting', 'provider', 'agent'], () => load(true));
+
+  // answer is any write's own status document — the newest truth the
+  // reads must not overwrite.
+  const answer = (d) => { seq.current += 1; setSt({ status: 'ready', data: d }); };
 
   // change writes settings and shows what the server now holds: the
   // answer is the full status, so nothing on screen is guessed.
   const change = async (what, values) => {
     setBusy(what);
     try {
-      setSt({ status: 'ready', data: await api.updateWebSearch(values) });
+      answer(await api.updateWebSearch(values));
       return true;
     } catch (e) { toast(errorText(e), 'error'); return false; } finally { setBusy(''); }
   };
@@ -51,7 +71,7 @@ export function WebSearch() {
     <${Header} />
     <div class="flex flex-col gap-3">${[64, 140, 260].map((h) => html`<div key=${h} class="skeleton rounded-xl" style=${`height:${h}px`}></div>`)}</div>
   </div>`;
-  if (st.status === 'error') return html`<div><${Header} /><${ErrorBlock} title="Could not load web search settings" message=${st.error} onRetry=${load} /></div>`;
+  if (st.status === 'error') return html`<div><${Header} /><${ErrorBlock} title="Could not load web search settings" message=${st.error} onRetry=${() => load()} /></div>`;
   const d = st.data;
 
   return html`<div>
@@ -70,7 +90,7 @@ export function WebSearch() {
 
     <div class=${cx('transition-opacity flex flex-col gap-8', !d.enabled && 'opacity-60')}>
       <${Backend} d=${d} busy=${busy} change=${change} />
-      <${Sources} d=${d} busy=${busy} change=${change} setSt=${setSt} />
+      <${Sources} d=${d} busy=${busy} change=${change} answer=${answer} />
       <${Limits} d=${d} busy=${busy} change=${change} />
       <${TryIt} enabled=${d.enabled} />
     </div>
@@ -84,7 +104,25 @@ function Header() {
 function Backend({ d, busy, change }) {
   const [model, setModel] = useState(d.model || '');
   const [models, setModels] = useState([]);
-  useEffect(() => setModel(d.model || ''), [d.model]);
+  // holds keeps each control's own in-flight pick on screen so a notice
+  // re-read of the pre-write status cannot flip it back; the answered
+  // status document releases it.
+  const [holds, setHolds] = useState({});
+  const hold = (key, v, write) => {
+    setHolds((h) => ({ ...h, [key]: v }));
+    Promise.resolve(write()).finally(() => setHolds((h) => { const n = { ...h }; delete n[key]; return n; }));
+  };
+  // adoptedModel is the value the field last took from the status: a
+  // refresh adopts a new one only while the text still shows it — or
+  // already is it — so a draft being typed is never replaced.
+  const adoptedModel = useRef(d.model || '');
+  useEffect(() => {
+    const next = d.model || '';
+    if (model === adoptedModel.current || model === next) {
+      adoptedModel.current = next;
+      if (model !== next) setModel(next);
+    }
+  }, [d.model]);
   useEffect(() => {
     setModels([]);
     if (d.backend !== 'provider' || !d.provider) return;
@@ -95,25 +133,25 @@ function Backend({ d, busy, change }) {
   const native = d.providers.filter((p) => p.native);
 
   const pickBackend = (v) => {
-    if (v === d.backend) return;
+    if (v === (holds.backend ?? d.backend)) return;
     if (v === 'provider') {
       const first = d.provider || native[0]?.id || d.providers[0]?.id;
       if (!first) { toast('Add a provider first — Settings → Providers.', 'error'); return; }
-      change('backend', { backend: 'provider', provider: first });
+      hold('backend', v, () => change('backend', { backend: 'provider', provider: first }));
       return;
     }
     if (v === 'acp') {
       const first = d.agent || d.agents[0]?.id;
       if (!first) { toast('Add an agent first — Settings → Agents.', 'error'); return; }
-      change('backend', { backend: 'acp', agent: first });
+      hold('backend', v, () => change('backend', { backend: 'acp', agent: first }));
       return;
     }
-    change('backend', { backend: v });
+    hold('backend', v, () => change('backend', { backend: v }));
   };
 
   return html`<${Section} title="Where searches run" desc=${current.hint}>
     <div class="flex flex-wrap gap-1 p-0.5 rounded-lg bg-raised border border-line w-fit text-sm mb-3" role="radiogroup" aria-label="Where searches run">
-      ${BACKENDS.map((b) => html`<button key=${b.value} type="button" role="radio" aria-checked=${d.backend === b.value} disabled=${!!busy}
+      ${BACKENDS.map((b) => html`<button key=${b.value} type="button" role="radio" aria-checked=${(holds.backend ?? d.backend) === b.value} disabled=${!!busy}
         class=${cx('px-3 h-7 rounded-md', d.backend === b.value ? 'bg-panel text-fg shadow-sm' : 'text-muted hover:text-fg')}
         onClick=${() => pickBackend(b.value)}>${b.text}</button>`)}
       ${busy === 'backend' && html`<span class="flex items-center px-2"><${Spinner} size=${12} /></span>`}
@@ -121,15 +159,20 @@ function Backend({ d, busy, change }) {
     ${d.backend === 'provider' && html`<div class=${cx(card, 'p-4 grid gap-3 sm:grid-cols-2')}>
       <label class="block">
         <span class="block text-xs text-muted mb-1">Provider</span>
-        <${Select} label="Provider" value=${d.provider} search=${d.providers.length > 8}
-          onChange=${(v) => change('backend', { provider: v, model: '' })}
+        <${Select} label="Provider" value=${holds.provider ?? d.provider} search=${d.providers.length > 8}
+          onChange=${(v) => hold('provider', v, () => change('backend', { provider: v, model: '' }))}
           options=${d.providers.map((p) => ({ value: p.id, text: p.id + (p.native ? ' · web search' : p.problem ? ' · signed out' : '') }))} />
       </label>
       <label class="block">
         <span class="block text-xs text-muted mb-1">Model${chosen?.needsModel ? '' : ' (optional)'}</span>
         <${TextInput} list="websearch-models" value=${model} placeholder=${chosen?.needsModel ? 'Searches run through this model' : 'Not needed for this provider'}
           onInput=${(e) => setModel(e.target.value)}
-          onBlur=${() => model.trim() !== (d.model || '') && change('backend', { model: model.trim() })}
+          onBlur=${() => {
+            const sent = model.trim();
+            if (sent === (d.model || '')) return;
+            const draft = model;
+            change('backend', { model: sent }).then((ok) => { if (ok) setModel((m) => (m === draft ? sent : m)); });
+          }}
           onKeyDown=${(e) => e.key === 'Enter' && e.currentTarget.blur()} />
         <datalist id="websearch-models">${models.map((m) => html`<option key=${m} value=${m} />`)}</datalist>
       </label>
@@ -139,8 +182,8 @@ function Backend({ d, busy, change }) {
       ${d.agents.length === 0 ? html`<p class="text-xs text-faint">No agents yet — add one in Settings → Agents.</p>` : html`
         <label class="block max-w-sm">
           <span class="block text-xs text-muted mb-1">Agent</span>
-          <${Select} label="Agent" value=${d.agent} search=${d.agents.length > 8}
-            onChange=${(v) => change('backend', { agent: v, agent_options: [] })}
+          <${Select} label="Agent" value=${holds.agent ?? d.agent} search=${d.agents.length > 8}
+            onChange=${(v) => hold('agent', v, () => change('backend', { agent: v, agent_options: [] }))}
             options=${d.agents.map((a) => ({ value: a.id, text: a.name || a.id }))} />
         </label>
         <div>
@@ -162,7 +205,7 @@ function Backend({ d, busy, change }) {
   </${Section}>`;
 }
 
-function Sources({ d, busy, change, setSt }) {
+function Sources({ d, busy, change, answer }) {
   const [keying, setKeying] = useState('');
   const [value, setValue] = useState('');
   const [saving, setSaving] = useState('');
@@ -171,14 +214,14 @@ function Sources({ d, busy, change, setSt }) {
     if (!value.trim()) return;
     setSaving(id);
     try {
-      setSt({ status: 'ready', data: await api.setWebSearchKey(id, value.trim()) });
+      answer(await api.setWebSearchKey(id, value.trim()));
       setKeying(''); setValue('');
     } catch (e) { toast(errorText(e), 'error'); } finally { setSaving(''); }
   };
   const clearKey = async (id) => {
     setSaving(id);
     try {
-      setSt({ status: 'ready', data: await api.clearWebSearchKey(id) });
+      answer(await api.clearWebSearchKey(id));
     } catch (e) { toast(errorText(e), 'error'); } finally { setSaving(''); }
   };
   const active = d.sources.filter((x) => x.active).length;
@@ -255,7 +298,28 @@ function Limits({ d, busy, change }) {
   };
   const initial = () => Object.fromEntries(fields.map((f) => [f.key, valueOf(f)]));
   const [form, setForm] = useState(initial);
-  useEffect(() => setForm(initial()), [d]);
+  // adopted holds the value each field last took from the status: a
+  // refresh adopts a new one per field only while the form still shows
+  // the last adopted — or already is it — so a field being typed is
+  // never replaced, and a save's own answer resyncs the rest.
+  const adopted = useRef(initial());
+  useEffect(() => {
+    const next = initial();
+    setForm((prev) => {
+      let changed = false;
+      const merged = {};
+      for (const f of fields) {
+        const k = f.key;
+        if (prev[k] === adopted.current[k] || prev[k] === next[k]) {
+          if (next[k] !== prev[k]) changed = true;
+          merged[k] = next[k];
+          adopted.current[k] = next[k];
+        } else merged[k] = prev[k];
+      }
+      return changed ? merged : prev;
+    });
+  }, [d]);
+  const discard = () => { const v = initial(); adopted.current = v; setForm(v); };
   const dirty = fields.filter((f) => form[f.key].trim() !== valueOf(f));
   const custom = fields.some((f) => valueOf(f) !== '');
 
@@ -295,7 +359,7 @@ function Limits({ d, busy, change }) {
       </${Disclosure}>
       <div class="flex items-center justify-end gap-2 mt-3 pt-3 border-t border-line">
         ${custom && html`<${Button} kind="ghost" class="mr-auto text-muted" disabled=${!!busy} onClick=${reset}>Use all defaults</${Button}>`}
-        ${dirty.length > 0 && html`<${Button} kind="ghost" onClick=${() => setForm(initial())}>Discard</${Button}>`}
+        ${dirty.length > 0 && html`<${Button} kind="ghost" onClick=${discard}>Discard</${Button}>`}
         <${Button} kind="primary" busy=${busy === 'limits'} disabled=${!dirty.length} onClick=${save}>Save limits</${Button}>
       </div>
     </div>

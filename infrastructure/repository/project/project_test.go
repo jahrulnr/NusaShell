@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
 	"github.com/jahrulnr/nusashell/migration"
 )
@@ -294,5 +295,71 @@ func TestProjectMemoryGatesRoundTripAndImportDigest(t *testing.T) {
 	differs.SetMemoryProjectEnabled(true)
 	if err := repo.Import(t.Context(), differs, created, created); !errors.Is(err, ErrProjectImportConflict) {
 		t.Fatalf("re-import of different memory gates = %v, want import conflict", err)
+	}
+}
+
+// A committed write announces itself once — the project id and whether it
+// was a delete — while a refused write announces nothing.
+func TestChangeNotices(t *testing.T) {
+	db, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "app.db"), migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	repo := New(db)
+	ctx := t.Context()
+
+	type notice struct {
+		id      string
+		deleted bool
+	}
+	var got []notice
+	repo.OnChange(func(id string, deleted bool) { got = append(got, notice{id, deleted}) })
+
+	p, err := aggregate.NewProject("prj_n1", "Notices", []string{"/tmp"}, time.Unix(1_700_000_000, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Create(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	// A duplicate id is refused and announces nothing.
+	dup, err := aggregate.NewProject("prj_n1", "Other", []string{"/tmp"}, time.Unix(1_700_000_000, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Create(ctx, dup); apperror.As(err).StatusCode() != 409 {
+		t.Fatalf("duplicate create = %v, want 409", err)
+	}
+	stored, err := repo.Get(ctx, "prj_n1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	readAt := stored.UpdatedAt()
+	stored.Rename("Renamed")
+	stored.Touch(readAt.Add(time.Second))
+	if err := repo.Update(ctx, stored, readAt); err != nil {
+		t.Fatal(err)
+	}
+	// A stale readAt is refused and announces nothing.
+	if err := repo.Update(ctx, stored, readAt); apperror.As(err).StatusCode() != 409 {
+		t.Fatalf("stale update = %v, want 409", err)
+	}
+	// The restore-merge upsert announces once too.
+	if err := repo.Merge(ctx, stored); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Delete(ctx, "prj_missing"); apperror.As(err).StatusCode() != 404 {
+		t.Fatalf("missing delete = %v, want 404", err)
+	}
+	want := notice{"prj_n1", false}
+	if len(got) != 3 || got[0] != want || got[1] != want || got[2] != want {
+		t.Fatalf("notices = %+v, want three prj_n1 writes", got)
+	}
+	if err := repo.Delete(ctx, "prj_n1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 4 || got[3] != (notice{"prj_n1", true}) {
+		t.Fatalf("delete notice = %+v, want prj_n1 deleted", got)
 	}
 }

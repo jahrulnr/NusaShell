@@ -20,10 +20,22 @@ import (
 )
 
 // Repository is the SQLite contact store.
-type Repository struct{ db *sql.DB }
+type Repository struct {
+	db       *sql.DB
+	onChange func(id string, deleted bool)
+}
 
 // New wraps an opened application database.
 func New(db *sql.DB) *Repository { return &Repository{db: db} }
+
+// OnChange registers the write notice; a nil fn leaves writes silent.
+func (r *Repository) OnChange(fn func(string, bool)) { r.onChange = fn }
+
+func (r *Repository) changed(id string, deleted bool) {
+	if r.onChange != nil {
+		r.onChange(id, deleted)
+	}
+}
 
 var (
 	_ drepo.Contact       = (*Repository)(nil)
@@ -98,7 +110,11 @@ func (r *Repository) Create(ctx context.Context, c *aggregate.Contact, audit *va
 	if err := auditTx(ctx, tx, audit); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	r.changed(c.ID(), false)
+	return nil
 }
 
 // saveTx rewrites the contact row and replaces its identity set in tx.
@@ -138,7 +154,11 @@ func (r *Repository) Save(ctx context.Context, c *aggregate.Contact, audit *valu
 	if err := auditTx(ctx, tx, audit); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	r.changed(c.ID(), false)
+	return nil
 }
 
 func scanContact(row interface{ Scan(...any) error }, ids []valueobject.ContactIdentity) (*aggregate.Contact, error) {
@@ -236,6 +256,7 @@ func (r *Repository) Delete(ctx context.Context, id string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return apperror.NewNotFoundError("contact "+id, nil)
 	}
+	r.changed(id, true)
 	return nil
 }
 
@@ -282,7 +303,11 @@ func (r *Repository) Merge(ctx context.Context, into *aggregate.Contact, fromID 
 	if err := saveTx(ctx, tx, into); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	r.changed("", false)
+	return nil
 }
 
 const groupColumns = `channel,chat_id,name,brief,model,guard,ceiling,member_default,enabled,configured,created_at,updated_at`
@@ -365,21 +390,37 @@ func (r *Repository) SaveGroup(ctx context.Context, g *aggregate.ContactGroup, a
 	if err := auditTx(ctx, tx, audit); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	r.changed("", false)
+	return nil
 }
 
 // RenameGroup implements the repository port: only the name column
 // moves, so a concurrent ceiling edit by the owner is never reverted by
 // a name learned on the inbound path.
 func (r *Repository) RenameGroup(ctx context.Context, channel, chatID, name string) error {
-	_, err := r.db.ExecContext(ctx, `UPDATE contact_groups SET name=? WHERE channel=? AND chat_id=?`, name, channel, chatID)
-	return err
+	res, err := r.db.ExecContext(ctx, `UPDATE contact_groups SET name=? WHERE channel=? AND chat_id=?`, name, channel, chatID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		r.changed("", false)
+	}
+	return nil
 }
 
 // DeleteGroup implements the repository port.
 func (r *Repository) DeleteGroup(ctx context.Context, channel, chatID string) error {
-	_, err := r.db.ExecContext(ctx, `DELETE FROM contact_groups WHERE channel=? AND chat_id=?`, channel, chatID)
-	return err
+	res, err := r.db.ExecContext(ctx, `DELETE FROM contact_groups WHERE channel=? AND chat_id=?`, channel, chatID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		r.changed("", false)
+	}
+	return nil
 }
 
 // UnknownRule implements the repository port.
@@ -403,7 +444,11 @@ func (r *Repository) UnknownRule(ctx context.Context, channel string) (enum.Unkn
 func (r *Repository) SetUnknownRule(ctx context.Context, channel string, rule enum.UnknownSenderRule) error {
 	_, err := r.db.ExecContext(ctx, `INSERT INTO contact_channel_rules(channel,unknown_sender) VALUES(?,?)
 		ON CONFLICT(channel) DO UPDATE SET unknown_sender=excluded.unknown_sender`, channel, string(rule))
-	return err
+	if err != nil {
+		return err
+	}
+	r.changed("", false)
+	return nil
 }
 
 // Intake implements the repository port.
@@ -427,7 +472,11 @@ func (r *Repository) Intake(ctx context.Context, channel string) (enum.ChannelIn
 func (r *Repository) SetIntake(ctx context.Context, channel string, intake enum.ChannelIntake) error {
 	_, err := r.db.ExecContext(ctx, `INSERT INTO contact_channel_rules(channel,unknown_sender,intake) VALUES(?,?,?)
 		ON CONFLICT(channel) DO UPDATE SET intake=excluded.intake`, channel, string(enum.UnknownSenderRefuse), string(intake))
-	return err
+	if err != nil {
+		return err
+	}
+	r.changed("", false)
+	return nil
 }
 
 // Replies implements the repository port.
@@ -451,7 +500,11 @@ func (r *Repository) Replies(ctx context.Context, channel string) (enum.ChannelR
 func (r *Repository) SetReplies(ctx context.Context, channel string, replies enum.ChannelReplies) error {
 	_, err := r.db.ExecContext(ctx, `INSERT INTO contact_channel_rules(channel,unknown_sender,replies) VALUES(?,?,?)
 		ON CONFLICT(channel) DO UPDATE SET replies=excluded.replies`, channel, string(enum.UnknownSenderRefuse), string(replies))
-	return err
+	if err != nil {
+		return err
+	}
+	r.changed("", false)
+	return nil
 }
 
 // RecordRequest implements the repository port.
@@ -472,7 +525,11 @@ func (r *Repository) RecordRequest(ctx context.Context, q valueobject.ContactReq
 	if _, err := tx.ExecContext(ctx, `DELETE FROM contact_requests WHERE rowid NOT IN (SELECT rowid FROM contact_requests ORDER BY last_at DESC LIMIT 200)`); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	r.changed("", false)
+	return nil
 }
 
 // Requests implements the repository port.
@@ -497,13 +554,25 @@ func (r *Repository) Requests(ctx context.Context) ([]valueobject.ContactRequest
 
 // DeleteRequests implements the repository port.
 func (r *Repository) DeleteRequests(ctx context.Context, channel, externalID string) error {
-	_, err := r.db.ExecContext(ctx, `DELETE FROM contact_requests WHERE channel=? AND external_id=?`, channel, externalID)
-	return err
+	res, err := r.db.ExecContext(ctx, `DELETE FROM contact_requests WHERE channel=? AND external_id=?`, channel, externalID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		r.changed("", false)
+	}
+	return nil
 }
 
 // DeleteRequest implements the repository port: one row, named by its full
 // (channel, external_id, chat_id) key.
 func (r *Repository) DeleteRequest(ctx context.Context, channel, externalID, chatID string) error {
-	_, err := r.db.ExecContext(ctx, `DELETE FROM contact_requests WHERE channel=? AND external_id=? AND chat_id=?`, channel, externalID, chatID)
-	return err
+	res, err := r.db.ExecContext(ctx, `DELETE FROM contact_requests WHERE channel=? AND external_id=? AND chat_id=?`, channel, externalID, chatID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		r.changed("", false)
+	}
+	return nil
 }

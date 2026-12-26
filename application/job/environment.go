@@ -3,6 +3,7 @@ package job
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -24,6 +25,8 @@ type EnvironmentDriver interface {
 	// FallbackRoot is the working directory a turn reports and executes
 	// in when the room binds no workspace — "" means unset.
 	FallbackRoot() string
+	// Machine names the machine this environment is on, "" for this one.
+	Machine() string
 	TextService(enum.Style) (dservice.TextModelService, bool)
 	Tool(string) (dservice.Tool, bool)
 	ToolSchemas() []valueobject.ToolSchema
@@ -99,6 +102,9 @@ type EnvironmentBundle struct {
 	// workspace resolves file tools and exec against. Each delivery picks
 	// it: serve passes the owner's home.
 	DefaultRoot string
+	// MachineName is set when the bundle's workspace and commands are on
+	// another machine.
+	MachineName string
 	Services    map[enum.Style]dservice.TextModelService
 	Tools       map[string]dservice.Tool
 	// Extra offers tools that change while the server runs (the owner's
@@ -117,6 +123,8 @@ func (b EnvironmentBundle) Workspace() drepo.Workspace { return b.WorkspaceStore
 // FallbackRoot reports the driver's default working directory — "" when the
 // composition wired none.
 func (b EnvironmentBundle) FallbackRoot() string { return b.DefaultRoot }
+
+func (b EnvironmentBundle) Machine() string { return b.MachineName }
 
 func (b EnvironmentBundle) TextService(style enum.Style) (dservice.TextModelService, bool) {
 	s, ok := b.Services[style]
@@ -255,11 +263,30 @@ func TurnWorkspace(conv *aggregate.Conversation, driver EnvironmentDriver) strin
 	return driver.FallbackRoot()
 }
 
-func (d Deps) environment(conv *aggregate.Conversation) (EnvironmentDriver, error) {
-	kind := conv.Environment()
+// Environment answers the driver of one binding. A room bound to an SSH
+// target runs on exactly that target or not at all: a missing one is an
+// error the owner can act on, never a turn on this machine instead.
+func (d Deps) Environment(ctx context.Context, kind enum.Environment, targetID string) (EnvironmentDriver, error) {
+	if kind == enum.EnvironmentSSH {
+		if targetID == "" {
+			return nil, apperror.NewCoded(400, "ssh_target_missing", "this thread runs over SSH but names no machine; pick one for it", nil)
+		}
+		if d.SSH == nil {
+			return nil, apperror.New(400, "conversation environment unavailable", errors.New("no SSH environments in this build"))
+		}
+		driver, err := d.SSH(ctx, targetID)
+		if apperror.As(err).StatusCode() == apperror.StatusNotFound {
+			return nil, apperror.NewCoded(400, "ssh_target_missing", "the SSH machine this thread runs on was removed; pick another for it", err)
+		}
+		return driver, err
+	}
 	driver, ok := d.Environments[kind]
 	if !ok || driver == nil {
 		return nil, apperror.New(400, "conversation environment unavailable", fmt.Errorf("environment %q is not registered", kind))
 	}
 	return driver, nil
+}
+
+func (d Deps) environment(ctx context.Context, conv *aggregate.Conversation) (EnvironmentDriver, error) {
+	return d.Environment(ctx, conv.Environment(), conv.EnvironmentTargetID())
 }

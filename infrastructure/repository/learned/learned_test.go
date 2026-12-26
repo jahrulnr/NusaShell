@@ -112,3 +112,37 @@ func TestLearnedLinesSaveReplacesWholeSet(t *testing.T) {
 		t.Fatalf("empty save left %d lines", len(lines))
 	}
 }
+
+func TestChangeNotices(t *testing.T) {
+	r, ctx := open(t), context.Background()
+	var seen [][2]any
+	r.OnChange(func(id string, deleted bool) { seen = append(seen, [2]any{id, deleted}) })
+
+	// A whole-set save carries no single id, like the memory store's
+	// bulk writes.
+	if err := r.Save(ctx, profile(t)); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != 1 || seen[0] != [2]any{"", false} {
+		t.Fatalf("save notices = %v, want one (\"\", false)", seen)
+	}
+
+	lines, err := r.List(ctx)
+	if err != nil || len(lines) == 0 {
+		t.Fatalf("List = %v, %v", lines, err)
+	}
+	if ok, err := r.Delete(ctx, lines[0].ID()); err != nil || !ok {
+		t.Fatalf("Delete = %v, %v", ok, err)
+	}
+	if len(seen) != 2 || seen[1] != [2]any{lines[0].ID(), true} {
+		t.Fatalf("delete notices = %v, want (%s, true)", seen, lines[0].ID())
+	}
+
+	// A delete of a gone line announces nothing.
+	if ok, _ := r.Delete(ctx, lines[0].ID()); ok {
+		t.Fatal("second Delete reported true")
+	}
+	if len(seen) != 2 {
+		t.Fatalf("a gone delete announced %v", seen[2:])
+	}
+}

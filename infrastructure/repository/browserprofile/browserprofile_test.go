@@ -111,3 +111,49 @@ func TestNamesExistsClearDelete(t *testing.T) {
 		t.Fatalf("delete of an invalid name: err = %v, want 400", err)
 	}
 }
+
+func TestChangeNotices(t *testing.T) {
+	r := New(t.TempDir())
+	var seen [][2]any
+	r.OnChange(func(name string, deleted bool) { seen = append(seen, [2]any{name, deleted}) })
+
+	if err := r.Put("work", valueobject.BrowserProfileSettings{Locale: "id-ID"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != 1 || seen[0] != [2]any{"work", false} {
+		t.Fatalf("put notices = %v, want (work, false)", seen)
+	}
+	if err := r.Put("work", valueobject.BrowserProfileSettings{Locale: "en-US"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != 2 || seen[1] != [2]any{"work", false} {
+		t.Fatalf("second put notices = %v", seen)
+	}
+
+	writeFile(t, filepath.Join(r.dir, "work", "Default", "Cookies"), "c")
+	if err := r.Clear("work"); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != 3 || seen[2] != [2]any{"work", false} {
+		t.Fatalf("clear notices = %v, want (work, false)", seen)
+	}
+	if err := r.Clear("never"); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != 3 {
+		t.Fatalf("clearing a missing folder announced %v", seen)
+	}
+
+	if err := r.Delete("work"); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != 4 || seen[3] != [2]any{"work", true} {
+		t.Fatalf("delete notices = %v, want (work, true)", seen)
+	}
+	if err := r.Delete("work"); err == nil {
+		t.Fatal("deleting a missing profile must fail")
+	}
+	if len(seen) != 4 {
+		t.Fatalf("a refused delete announced %v", seen)
+	}
+}

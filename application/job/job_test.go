@@ -631,11 +631,11 @@ func TestEnvironmentRejectsNilAndUnregisteredDrivers(t *testing.T) {
 	}
 	d := Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t), Environments: map[enum.Environment]EnvironmentDriver{enum.EnvironmentLocal: nil}}
-	if _, err := d.environment(conv); apperror.As(err).StatusCode() != 400 {
+	if _, err := d.environment(t.Context(), conv); apperror.As(err).StatusCode() != 400 {
 		t.Fatalf("nil driver => %v, want 400", err)
 	}
 	d = Deps{Credentials: testCredentials{}, Environments: map[enum.Environment]EnvironmentDriver{}}
-	if _, err := d.environment(conv); apperror.As(err).StatusCode() != 400 {
+	if _, err := d.environment(t.Context(), conv); apperror.As(err).StatusCode() != 400 {
 		t.Fatalf("unregistered driver => %v, want 400", err)
 	}
 }

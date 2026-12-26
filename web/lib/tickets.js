@@ -4,8 +4,8 @@
 // mentions.js's: code, links, chips, and non-prose never link.
 
 import { api } from './api.js';
-import { onBoardChanged } from './board.js';
-import { emit } from './store.js';
+import { onResourceChange } from './freshness.js';
+import { emit, state } from './store.js';
 import { BEFORE, fnv, precedingText, proseText, shielded } from './mentions.js';
 
 const PAGE = 200;
@@ -74,10 +74,20 @@ async function load(projectId, e) {
   }
 }
 
-// A board change in a project the index already loaded reloads it quietly.
-onBoardChanged((p) => {
-  const e = entries.get(p?.projectId);
-  if (e) load(p.projectId, e);
+// A ticket change in a project the index already loaded reloads it
+// quietly. A full pass refreshes only the project on screen — every
+// other index stays cached until its own notice or next look.
+onResourceChange('ticket', ({ all, changes }) => {
+  const pids = new Set();
+  for (const p of changes) if (p?.projectId) pids.add(p.projectId);
+  if (all) {
+    const pid = state.route?.projectId || state.rooms[state.route?.id]?.info?.projectId;
+    if (pid) pids.add(pid);
+  }
+  for (const pid of pids) {
+    const e = entries.get(pid);
+    if (e) load(pid, e);
+  }
 });
 
 // linkTickets links every "#N" the index knows inside rendered prose. It

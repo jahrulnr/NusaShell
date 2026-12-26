@@ -32,11 +32,21 @@ const maxPluginBytes = 200 << 20
 
 // Repository is both the relational plugin store and the on-disk package store.
 type Repository struct {
-	db   *sql.DB
-	root string
+	db       *sql.DB
+	root     string
+	onChange func(id string, deleted bool)
 }
 
 func New(db *sql.DB, root string) *Repository { return &Repository{db: db, root: root} }
+
+// OnChange registers the write notice; a nil fn leaves writes silent.
+func (r *Repository) OnChange(fn func(string, bool)) { r.onChange = fn }
+
+func (r *Repository) changed(id string, deleted bool) {
+	if r.onChange != nil {
+		r.onChange(id, deleted)
+	}
+}
 
 // List answers every stored plugin, hydrated with the manifest currently on disk.
 func (r *Repository) List(ctx context.Context) ([]*aggregate.Plugin, error) {
@@ -127,7 +137,11 @@ func (r *Repository) Save(ctx context.Context, p *aggregate.Plugin) error {
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET version=excluded.version, source=excluded.source, install_path=excluded.install_path, enabled=excluded.enabled, updated_at=excluded.updated_at, config=excluded.config`,
 		p.ID().String(), p.Version(), string(source), rel, boolInt(p.Enabled()), p.InstalledAt().Unix(), p.UpdatedAt().Unix(), string(config))
-	return err
+	if err != nil {
+		return err
+	}
+	r.changed(p.ID().String(), false)
+	return nil
 }
 
 func (r *Repository) Delete(ctx context.Context, id valueobject.PluginID) error {
@@ -138,6 +152,7 @@ func (r *Repository) Delete(ctx context.Context, id valueobject.PluginID) error 
 	if n, _ := res.RowsAffected(); n == 0 {
 		return apperror.New(apperror.StatusNotFound, "plugin not found", sql.ErrNoRows)
 	}
+	r.changed(id.String(), true)
 	return nil
 }
 
@@ -219,7 +234,11 @@ func (r *Repository) MarketplaceSave(ctx context.Context, m *aggregate.PluginMar
 		VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT(name) DO UPDATE SET source=excluded.source, install_path=excluded.install_path, revision=excluded.revision, updated_at=excluded.updated_at`,
 		m.Name(), string(source), rel, m.Revision(), m.AddedAt().Unix(), m.UpdatedAt().Unix())
-	return err
+	if err != nil {
+		return err
+	}
+	r.changed("", false)
+	return nil
 }
 
 func (r *Repository) MarketplaceDelete(ctx context.Context, name string) error {
@@ -230,6 +249,7 @@ func (r *Repository) MarketplaceDelete(ctx context.Context, name string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return apperror.New(apperror.StatusNotFound, "plugin marketplace not found", sql.ErrNoRows)
 	}
+	r.changed("", false)
 	return nil
 }
 

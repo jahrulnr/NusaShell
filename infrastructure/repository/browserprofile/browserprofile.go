@@ -24,11 +24,22 @@ const (
 
 // Repository is the store of profile folders under the browser profile root.
 type Repository struct {
-	dir string
+	dir      string
+	onChange func(name string, deleted bool)
 }
 
 // New returns the store for the profile root dir.
 func New(dir string) *Repository { return &Repository{dir: dir} }
+
+// OnChange registers the listener a committed write announces to; the id
+// is the profile's name.
+func (r *Repository) OnChange(fn func(string, bool)) { r.onChange = fn }
+
+func (r *Repository) changed(name string, deleted bool) {
+	if r.onChange != nil {
+		r.onChange(name, deleted)
+	}
+}
 
 // Get returns a profile's settings; a profile without a settings file has
 // zero settings and ok=false.
@@ -78,7 +89,11 @@ func (r *Repository) Put(name string, s valueobject.BrowserProfileSettings) erro
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), r.settingsPath(name))
+	if err := os.Rename(tmp.Name(), r.settingsPath(name)); err != nil {
+		return err
+	}
+	r.changed(name, false)
+	return nil
 }
 
 // Names lists the profile folders holding browser data or settings, default
@@ -120,7 +135,8 @@ func (r *Repository) Exists(name string) (bool, error) {
 }
 
 // Clear empties a profile folder but keeps its settings file. A folder that
-// does not exist is already empty.
+// does not exist is already empty — and announces nothing, since nothing
+// was written.
 func (r *Repository) Clear(name string) error {
 	entries, err := os.ReadDir(r.folder(name))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -137,6 +153,7 @@ func (r *Repository) Clear(name string) error {
 			return err
 		}
 	}
+	r.changed(name, false)
 	return nil
 }
 
@@ -152,7 +169,11 @@ func (r *Repository) Delete(name string) error {
 		}
 		return err
 	}
-	return os.RemoveAll(dir)
+	if err := os.RemoveAll(dir); err != nil {
+		return err
+	}
+	r.changed(name, true)
+	return nil
 }
 
 // folder is a profile's folder under the root.

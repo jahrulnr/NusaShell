@@ -6,6 +6,7 @@ import { useStore, setPref, toast, emit, state, askConfirm } from '../lib/store.
 import { api, errorText, setCsrf } from '../lib/api.js';
 import { loadProviders, loadUsage, navigate, deleteAllRooms, loadBoss, bossHeartbeat } from '../lib/chat.js';
 import { useSettingsDoc, getPath, DUR_UNIT_MS, durationIn, durationText } from '../lib/settings.js';
+import { useFreshness } from '../lib/freshness.js';
 import { FIELDS, NOTIFY_LABELS } from '../lib/settings-fields.js';
 import { openSetting } from '../lib/settings-target.js';
 import { ensureSkillsRoute, skillsRouteState, watchSkillsRoute } from '../lib/skills.js';
@@ -28,6 +29,7 @@ import { Skills } from './skills.js';
 import { WebSearch } from './websearch.js';
 import { Plugins } from './plugins.js';
 import { Computer } from './computer.js';
+import { SSHMachines } from './sshmachines.js';
 import { DesktopPet } from './pet.js';
 import { hasDesktopPet } from '../lib/desktopshell.js';
 import { McpServers, BrowserSetup, BrowserLogins } from './mcp.js';
@@ -64,6 +66,7 @@ export const SECTION_GROUPS = [
     { id: 'skills', label: 'Skills', icon: 'file', desc: 'Who may change each skill' },
     { id: 'plugins', label: 'Plugins', icon: 'plug', desc: 'Skills, commands, and tools' },
     { id: 'computer', label: 'Computer use', icon: 'fit', desc: 'See the screen, click, and type' },
+    { id: 'ssh', label: 'SSH machines', icon: 'server', desc: 'Where threads can work over SSH' },
   ] },
   { label: 'Reach', items: [
     { id: 'channels', label: 'Channels', icon: 'message', desc: 'WhatsApp, Telegram' },
@@ -230,6 +233,7 @@ export function SettingsView() {
         ${!hidden && section === 'skills' && html`<${Skills} arg=${s.route.arg} />`}
         ${section === 'plugins' && html`<${Plugins} />`}
         ${section === 'computer' && html`<${Computer} />`}
+        ${section === 'ssh' && html`<${SSHMachines} />`}
         ${section === 'web' && html`<${WebSearch} />`}
         ${(section === 'general' || section === 'notifications' || section === 'conversation' || section === 'server') && html`<${General} tab=${section} />`}
         ${section === 'boss' && html`<${BossSettings} />`}
@@ -966,7 +970,11 @@ const DUR_WORD = { ms: 'milliseconds', s: 'seconds', m: 'minutes', h: 'hours' };
 
 export function SettingField({ field, value, onSaved }) {
   const show = (v) => (field.type === 'list' ? (v || []).join(', ') : v ?? '');
-  const [text, setText] = useState(show(value));
+  // text is always a string so a typed draft and an incoming value compare
+  // the same way — show() can answer a number for an int leaf.
+  const [text, setText] = useState(() => String(show(value) ?? ''));
+  const textRef = useRef(text);
+  textRef.current = text;
   const [st, setSt] = useState({ s: 'idle' });
   // pwAsk holds a refused server.* write while the owner sets the
   // password the candidate's login policy demands; null when none waits.
@@ -975,24 +983,48 @@ export function SettingField({ field, value, onSaved }) {
   // while a write is still pending, and a second PATCH must not race
   // the first. The draft and the dialog's cancel stay untouched.
   const inFlight = useRef(false);
+  // pending is the value this field's own write carries while it is in
+  // flight (or queued behind one): a notice re-read of the pre-write
+  // document must not flip a toggle, select, or number back. It is
+  // undefined whenever the field follows the document.
+  const pending = useRef(undefined);
   // A number or a select has no draft to keep, so its latest value waits for
   // the write in flight and goes out after it. The answer to the earlier
   // write is held back then, or the control would jump back for a moment.
   const waiting = useRef(null);
   const held = useRef(null);
-  useEffect(() => setText(show(value)), [JSON.stringify(value)]);
-  const write = async (v, queue = false) => {
+  // adopted is the value the field last took from the document. A refresh
+  // carrying a new value adopts it only while the text still shows that
+  // last adopted one — or already is the new one, which a save's own
+  // answer makes it — so a draft the owner is editing is never replaced.
+  const adopted = useRef(String(show(value) ?? ''));
+  useEffect(() => {
+    const next = String(show(value) ?? '');
+    if (text === adopted.current || text === next) {
+      adopted.current = next;
+      if (text !== next) setText(next);
+    }
+  }, [JSON.stringify(value)]);
+  const write = async (v, queue = false, sent) => {
     if (inFlight.current) {
-      if (queue) waiting.current = { v };
+      if (queue) { waiting.current = { v }; pending.current = v; }
       return;
     }
     inFlight.current = true;
+    pending.current = v;
     setSt({ s: 'saving' });
     try {
       const answer = await api.setSetting(field.key, v);
+      if (sent !== undefined) {
+        // The write landed: the adopted value is the server's answer. A
+        // draft still holding exactly what was sent takes the canonical
+        // form; anything newer the owner typed stays a draft.
+        adopted.current = String(show(v) ?? '');
+        if (textRef.current === sent) setText(adopted.current);
+      }
       if (waiting.current?.v === v) waiting.current = null;
       held.current = waiting.current ? answer : null;
-      if (!waiting.current) onSaved(answer);
+      if (!waiting.current) { pending.current = undefined; onSaved(answer); }
       setSt({ s: 'saved' });
       setTimeout(() => setSt((x) => (x.s === 'saved' ? { s: 'idle' } : x)), 2000);
     } catch (e) {
@@ -1022,7 +1054,7 @@ export function SettingField({ field, value, onSaved }) {
       if (!/^\d+$/.test(v)) { setSt({ s: 'error', m: 'Enter a whole number.' }); return; }
       v = Number(v);
     } else if (field.type === 'list') v = v.split(',').map((x) => x.trim()).filter(Boolean);
-    await write(v);
+    await write(v, false, raw);
   };
   const flip = async (on) => { await write(field.type === 'onoff' ? (on ? 'on' : 'off') : on === true); };
   const pwDialog = pwAsk && html`<${PasswordDialog} hasPassword=${state.auth.hasPassword} reason=${pwAsk.reason}
@@ -1035,10 +1067,15 @@ export function SettingField({ field, value, onSaved }) {
     ${st.s === 'saving' && html`<${Spinner} size=${12} /> Saving…`}
     ${st.s === 'saved' && html`<${Icon} name="check" size=${13} class="text-ok" /> <span class="text-ok">Saved</span>`}
   </span>`;
+  // shown is what a control without a text draft renders: the document's
+  // value, except while this field's own write is in flight or queued —
+  // then the value that write carries, so a notice re-read of the old
+  // document cannot flip it back.
+  const shown = (inFlight.current || waiting.current) && pending.current !== undefined ? pending.current : value;
   if (field.type === 'bool' || field.type === 'onoff') {
     return html`<${Row} inline title=${field.label} desc=${field.desc}>
       <div class="flex items-center gap-2">
-        <${Toggle} label=${field.label} checked=${field.type === 'onoff' ? value === 'on' : value === true} disabled=${st.s === 'saving'} onChange=${flip} />
+        <${Toggle} label=${field.label} checked=${field.type === 'onoff' ? shown === 'on' : shown === true} disabled=${st.s === 'saving'} onChange=${flip} />
         <span class="hidden sm:contents">${status}</span>
       </div>
       ${pwDialog}
@@ -1047,7 +1084,9 @@ export function SettingField({ field, value, onSaved }) {
   // A duration with a unit reads as a number in the largest unit it is whole
   // in, capped at the field's own; min/max/step are declared in the field's
   // unit and convert with the display unit. An unparseable duration falls
-  // back to the plain text box below.
+  // back to the plain text box below. The number box reads the document
+  // value, not shown: it keeps its own draft across a notice or a refused
+  // write, and the pending echo would only round-trip its prop.
   const dur = field.type === 'duration' && field.unit ? durationIn(value, field.unit) : null;
   if ((field.type === 'int' || field.type === 'duration') && field.unit && (field.type === 'int' || dur)) {
     const factor = field.type === 'int' ? 1 : DUR_UNIT_MS[field.unit] / DUR_UNIT_MS[dur.unit];
@@ -1076,8 +1115,8 @@ export function SettingField({ field, value, onSaved }) {
     return html`<${Row} title=${field.label} desc=${field.desc}>
       <div class="flex flex-col items-stretch sm:items-end gap-1 w-full sm:w-auto">
         <div class="flex items-center gap-2">
-          <${Select} label=${field.label} class="w-full sm:w-48" value=${value ?? ''} options=${field.options} disabled=${st.s === 'saving'}
-            onChange=${(v) => { if (v !== (value ?? '')) write(v, true); }} />
+          <${Select} label=${field.label} class="w-full sm:w-48" value=${shown ?? ''} options=${field.options} disabled=${st.s === 'saving'}
+            onChange=${(v) => { if (v !== (shown ?? '')) write(v, true); }} />
           ${status}
         </div>
         ${st.s === 'error' && html`<span class="text-xs text-bad max-w-72">${st.m}</span>`}
@@ -1314,17 +1353,33 @@ function Profile() {
   const [load, setLoad] = useState({ status: 'loading' });
   const [drafts, setDrafts] = useState({});
   const [busy, setBusy] = useState('');
-  const fetchProfile = async () => {
-    setLoad({ status: 'loading' });
-    try { setLoad({ status: 'ready', doc: await api.profile() }); } catch (e) { setLoad({ status: 'error', error: errorText(e) }); }
+  // seq orders the reads against each other and against the writes' own
+  // answers: an older GET never lands after a save or a promote.
+  const seq = useRef(0);
+  const fetchProfile = async (quiet = false) => {
+    const mine = ++seq.current;
+    if (!quiet) setLoad({ status: 'loading' });
+    try {
+      const d = await api.profile();
+      if (mine === seq.current) setLoad({ status: 'ready', doc: d });
+    } catch (e) {
+      if (mine !== seq.current) return;
+      // A quiet re-read that fails keeps the files on screen — drafts
+      // included — unless no read has ever answered.
+      setLoad((s) => (quiet && s.status === 'ready' ? s : { status: 'error', error: errorText(e) }));
+    }
   };
-  useEffect(() => { fetchProfile(); }, []);
+  useEffect(() => { void fetchProfile(); }, []);
+  useFreshness(['profile'], () => { void fetchProfile(true); });
+  // adoptProfile is a write's own answer — a save or a learned-line
+  // promote — the newest truth the reads must not overwrite.
+  const adoptProfile = (d) => { seq.current += 1; setLoad({ status: 'ready', doc: d }); };
   const doc = load.doc;
   const save = async (key) => {
     setBusy(key);
     try {
       const next = await api.saveProfile({ [key]: drafts[key] });
-      setLoad({ status: 'ready', doc: next });
+      adoptProfile(next);
       setDrafts((d) => ({ ...d, [key]: undefined }));
     } catch (e) { toast(errorText(e), 'error'); }
     setBusy('');
@@ -1333,7 +1388,7 @@ function Profile() {
     <${PageHeader} title="Profile" desc="Who you are, and the assistant you want. Every thread reads both — threads on a provider, agents, and NusaBoss — from its next message. Only you change them; the assistant suggests, it never edits." />
     <div class="flex flex-col gap-8">
     ${load.status === 'loading' && html`<div class="flex flex-col gap-2"><div class="skeleton h-5 w-40"></div><div class="skeleton h-40 rounded-xl"></div></div>`}
-    ${load.status === 'error' && html`<${ErrorBlock} title="Could not load your profile" message=${load.error} onRetry=${fetchProfile} />`}
+    ${load.status === 'error' && html`<${ErrorBlock} title="Could not load your profile" message=${load.error} onRetry=${() => fetchProfile()} />`}
     ${doc && PROFILE_FILES.map((f) => {
       const value = drafts[f.key] ?? doc[f.key];
       const size = byteLength(value);
@@ -1356,7 +1411,7 @@ function Profile() {
         </div>
       </${Section}>`;
     })}
-    <${LearnedAboutYou} onProfile=${(d) => setLoad({ status: 'ready', doc: d })} />
+    <${LearnedAboutYou} onProfile=${adoptProfile} />
     ${doc && html`<p class="text-xs text-faint">Both are plain Markdown files in <span class="font-mono break-all">${doc.dir}</span> — edit them by hand if you prefer; threads pick up the change from their next message. Your time zone is read from this machine.</p>`}
     </div>
   </div>`;
@@ -1375,25 +1430,44 @@ function LearnedAboutYou({ onProfile }) {
   const [maintAt, setMaintAt] = useState(null);
   const [busy, setBusy] = useState(() => new Set());
   const [learnBusy, setLearnBusy] = useState(false);
+  // seq orders the reads against each other and against the card's own
+  // writes: a forget, a promote, or the learn switch answers newer than
+  // any GET issued before it, so an older answer never lands last.
+  const seq = useRef(0);
 
-  const fetchLearned = () => api.memoryLearned().then(
-    (view) => setLoad({ status: 'ready', view }),
-    (e) => setLoad({ status: 'error', error: errorText(e) }),
-  );
-  const fetchAll = async () => {
-    setLoad({ status: 'loading' });
-    setSett({ status: 'loading' });
+  const fetchLearned = (quiet = false) => {
+    const mine = ++seq.current;
+    api.memoryLearned().then(
+      (view) => { if (mine === seq.current) setLoad({ status: 'ready', view }); },
+      (e) => {
+        if (mine !== seq.current) return;
+        setLoad((s) => (quiet && s.status === 'ready' ? s : { status: 'error', error: errorText(e) }));
+      },
+    );
+  };
+  const fetchAll = async (quiet = false) => {
+    const mine = ++seq.current;
+    if (!quiet) {
+      setLoad({ status: 'loading' });
+      setSett({ status: 'loading' });
+    }
     try {
       const [view, doc, maint] = await Promise.all([api.memoryLearned(), api.settings(), api.memoryMaintenance()]);
+      if (mine !== seq.current) return;
       setLoad({ status: 'ready', view });
       setSett({ status: 'ready', doc });
       setMaintAt(maint?.at || '03:00');
     } catch (e) {
-      setLoad({ status: 'error', error: errorText(e) });
-      setSett({ status: 'error' });
+      if (mine !== seq.current) return;
+      setLoad((s) => (quiet && s.status === 'ready' ? s : { status: 'error', error: errorText(e) }));
+      setSett((s) => (quiet && s.status === 'ready' ? s : { status: 'error' }));
     }
   };
   useEffect(() => { void fetchAll(); }, []);
+  // Learned lines ride the memory notices their writes now emit, the
+  // profile notice a promote's file write fires, and the setting notice
+  // the learn switch and memory.enabled writes fire.
+  useFreshness(['profile', 'memory', 'setting'], () => { void fetchAll(true); });
 
   const view = load.status === 'ready' ? load.view : null;
   const about = view?.about || [];
@@ -1416,11 +1490,13 @@ function LearnedAboutYou({ onProfile }) {
     try {
       if (kind === 'forget') {
         await api.forgetLearned(line.id);
+        seq.current += 1;
         drop(line.id);
       } else {
         // Promote answers the updated profile; the page's file editors
         // adopt it so a later save does not write the line back out.
         const doc = await api.promoteLearned(line.id);
+        seq.current += 1;
         drop(line.id);
         onProfile?.(doc);
       }
@@ -1433,6 +1509,7 @@ function LearnedAboutYou({ onProfile }) {
     setLearnBusy(true);
     try {
       const d = await api.setSetting('memory.learn', on ? 'on' : 'off');
+      seq.current += 1;
       setSett({ status: 'ready', doc: d });
       void fetchLearned();
     } catch (e) { toast(errorText(e), 'error'); }
@@ -1463,7 +1540,7 @@ function LearnedAboutYou({ onProfile }) {
 
   return html`<${Section} title="Learned about you">
     ${load.status === 'loading' && html`<div class="flex flex-col gap-2"><div class="skeleton h-5 w-40"></div><div class="skeleton h-32 rounded-xl"></div></div>`}
-    ${load.status === 'error' && html`<${ErrorBlock} title="Could not load learned lines" message=${load.error} onRetry=${fetchAll} />`}
+    ${load.status === 'error' && html`<${ErrorBlock} title="Could not load learned lines" message=${load.error} onRetry=${() => fetchAll()} />`}
     ${load.status === 'ready' && html`<${Card}>
       <div class="px-4 py-3.5 flex items-center gap-4">
         <div class="flex-1 min-w-0">
@@ -1606,8 +1683,23 @@ const categoryLabel = (id) => {
 function Notifications({ on, sidekick, onSaved }) {
   const [st, setSt] = useState({ status: 'loading' });
   const [busy, setBusy] = useState('');
-  const load = () => { api.notifications().then((d) => setSt({ status: 'ready', d }), (e) => setSt({ status: 'error', error: errorText(e) })); };
-  useEffect(load, []);
+  // seq orders the category reads against each other and against the
+  // writes' own follow-up reads: an older answer never lands last.
+  const seq = useRef(0);
+  const load = (quiet = false) => {
+    const mine = ++seq.current;
+    api.notifications().then(
+      (d) => { if (mine === seq.current) setSt({ status: 'ready', d }); },
+      (e) => {
+        if (mine !== seq.current) return;
+        // A quiet re-read that fails keeps the categories on screen; one
+        // over a first load nobody has seen still shows its error.
+        setSt((s) => (quiet && s.status === 'ready' ? s : { status: 'error', error: errorText(e) }));
+      },
+    );
+  };
+  useEffect(() => { load(); }, []);
+  useFreshness(['setting'], () => load(true));
   const toggle = async (v) => {
     setBusy('toggle');
     try { onSaved(await api.setSetting('notifications.desktop', v ? 'on' : 'off')); } catch (e) { toast(errorText(e), 'error'); }
@@ -1617,7 +1709,7 @@ function Notifications({ on, sidekick, onSaved }) {
     setBusy(leaf);
     try {
       onSaved(await api.setSetting(leaf, v ? 'on' : 'off'));
-      load();
+      load(true);
     } catch (e) { toast(errorText(e), 'error'); }
     setBusy('');
   };
@@ -1647,7 +1739,7 @@ function Notifications({ on, sidekick, onSaved }) {
     <${Section} title="Notify me about" class=${dimmed ? 'opacity-50' : ''}>
       <${Card} aria-disabled=${dimmed || undefined}>
         ${st.status === 'loading' && html`<div class="px-4 py-3 flex flex-col gap-2">${[1, 2, 3].map((i) => html`<div key=${i} class="skeleton h-6 rounded"></div>`)}</div>`}
-        ${st.status === 'error' && html`<${ErrorBlock} title="Could not load the categories" message=${st.error} onRetry=${load} />`}
+        ${st.status === 'error' && html`<${ErrorBlock} title="Could not load the categories" message=${st.error} onRetry=${() => load()} />`}
         ${categories.map((c) => {
           const known = NOTIFY_LABELS[c.id];
           return html`<${Row} inline key=${c.id} title=${known ? known[0] : categoryLabel(c.id)} desc=${known ? known[1] : undefined}>

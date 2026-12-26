@@ -670,7 +670,7 @@ backpressure the tool, and chunks are never persisted.
 | `workspace` | `tool/workspace` | Harness-side hydration record — `ToolPermissionSystem`, pins the turn's working directory into history as a completed call |
 | `skills` | `tool/skill` | `ToolPermissionGeneral`: the full catalog is recorded as hydration at a conversation's start, after compaction, or on a workspace rebind; later changes land as `skills_changed` notices, and the agent can call it when that catalog is missing from context |
 | `read_skill` | `tool/skill` | Agent-callable full SKILL.md read by catalog name, using the turn's selected workspace |
-| `memory` | `tool/memory` | System-only hydration of the memory index the thread sees (global, its project's, its own); re-recorded only when it changes |
+| `memory` | `tool/memory` | System-only hydration of the memory index the thread sees (global, its project's, its own; about its machine or shared); re-recorded only when it changes |
 | `memory_save`, `memory_recall`, `memory_mark`, `memory_forget` | built-in `memory` MCP server (`delivery/mcp/memory.go`) | Write, read/search, verify or flag stale, and forget memories; ACP agents get the same server as `save`/`recall`/`mark`/`forget` |
 | `summary` | `tool/summary` | Compaction checkpoint contract — injected into `Deps`; its schema rides every room's catalog so turn and fold send the same tools array, and only the fold executes it |
 

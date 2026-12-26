@@ -523,7 +523,7 @@ func reviewWorkspace(ctx context.Context, st drepo.SkillReviewState, src *aggreg
 		}
 	}
 	if src != nil {
-		if dir := strings.TrimSpace(src.Workspace()); dir != "" {
+		if dir := strings.TrimSpace(src.HostWorkspace()); dir != "" {
 			return dir
 		}
 	}

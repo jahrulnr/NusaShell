@@ -91,8 +91,10 @@ func (r *Repository) SaveAccount(ctx context.Context, id valueobject.PluginID, a
 			if strings.Contains(err.Error(), "FOREIGN KEY constraint failed") {
 				return apperror.New(apperror.StatusNotFound, "plugin not found", err)
 			}
+			return err
 		}
-		return err
+		r.changed(id.String(), false)
+		return nil
 	}
 	res, err := r.db.ExecContext(ctx, `UPDATE plugin_accounts SET config = ?, password_ref = ? WHERE plugin_id = ? AND id = ?`,
 		string(configRaw), account.PasswordRef, id.String(), account.ID)
@@ -102,6 +104,7 @@ func (r *Repository) SaveAccount(ctx context.Context, id valueobject.PluginID, a
 	if n, _ := res.RowsAffected(); n == 0 {
 		return apperror.New(apperror.StatusNotFound, "plugin account not found", nil)
 	}
+	r.changed(id.String(), false)
 	return nil
 }
 
@@ -113,6 +116,7 @@ func (r *Repository) DeleteAccount(ctx context.Context, id valueobject.PluginID,
 	if n, _ := res.RowsAffected(); n == 0 {
 		return apperror.New(apperror.StatusNotFound, "plugin account not found", nil)
 	}
+	r.changed(id.String(), false)
 	return nil
 }
 

@@ -5,7 +5,6 @@ import (
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
-	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
 // Environment answers where a room's workspace and commands run. A cross-thread
@@ -31,9 +30,9 @@ func (app *ConversationApp) Workspace(ctx context.Context, convID string) (strin
 	if err != nil {
 		return "", err
 	}
-	driver, ok := deps.Environments[conv.Environment()]
-	if !ok || driver == nil {
-		return "", apperror.New(400, "conversation environment unavailable", nil)
+	driver, err := deps.Environment(ctx, conv.Environment(), conv.EnvironmentTargetID())
+	if err != nil {
+		return "", err
 	}
 	return appjob.ResolveTurnWorkspace(ctx, conv, driver, deps.Projects)
 }

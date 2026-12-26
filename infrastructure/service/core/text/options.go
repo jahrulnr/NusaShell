@@ -43,7 +43,7 @@ type Options struct {
 // conversation's bound workspace wins, the adapter's configured fallback
 // covers unbound rooms.
 func FileRoot(conv *aggregate.Conversation, fallback string) string {
-	if ws := conv.Workspace(); ws != "" {
+	if ws := conv.HostWorkspace(); ws != "" {
 		return ws
 	}
 	return fallback

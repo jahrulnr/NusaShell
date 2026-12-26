@@ -1,13 +1,17 @@
 package appcontrol
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	appboard "github.com/jahrulnr/nusashell/application/board"
@@ -42,6 +46,10 @@ type fakeRooms struct {
 	// env is where the target's workspace runs; the zero value is "", which the
 	// attachment path treats as remote/unknown.
 	env enum.Environment
+	// self is where the calling thread works, "" for this machine; files is
+	// what OpenFile finds there.
+	self  enum.Environment
+	files map[string]string
 	// ws is each room's resolved workspace, as the real implementation reads
 	// it from the room's binding or its driver's fallback root.
 	ws map[string]string
@@ -98,9 +106,27 @@ func (f *fakeRooms) Continuing(string) bool { return f.continuing }
 
 func (f *fakeRooms) ContinuationOwed(drepo.ConversationInfo) bool { return f.owed }
 
-func (f *fakeRooms) Environment(context.Context, string) (enum.Environment, error) {
+func (f *fakeRooms) OpenFile(_ context.Context, p appconversation.Place, path string) (io.ReadCloser, fs.FileInfo, string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	data, ok := f.files[path]
+	if !ok || p.ConversationID != "c_self" {
+		return nil, nil, "", fs.ErrNotExist
+	}
+	file, err := fstest.MapFS{"f": {Data: []byte(data)}}.Open("f")
+	if err != nil {
+		return nil, nil, "", err
+	}
+	info, err := file.Stat()
+	return file, info, "/remote/" + path, err
+}
+
+func (f *fakeRooms) Environment(_ context.Context, convID string) (enum.Environment, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if convID == "c_self" {
+		return cmp.Or(f.self, enum.EnvironmentLocal), nil
+	}
 	return f.env, nil
 }
 

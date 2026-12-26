@@ -79,7 +79,7 @@ func TestContextFooterStats(t *testing.T) {
 	if want := 256_000 - entity.DefaultUnknownMaxOutputTokens; stats.Total != want {
 		t.Fatalf("usable total = %d, want %d", stats.Total, want)
 	}
-	if err := conv.SetEnvironment(enum.EnvironmentSSH); err != nil {
+	if err := conv.SetEnvironment(enum.EnvironmentSSH, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := convs.Save(t.Context(), conv); err != nil {

@@ -4,6 +4,7 @@
 import { html, useEffect, useState } from '/vendor/preact/htm-preact.mjs';
 import { toast } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
+import { useLiveRead } from '../lib/freshness.js';
 import { Icon } from './icons.js';
 import { ReferenceMenuItem, ReferenceSource } from './reference-source.js';
 import { cx, Button, Card, Dialog, EmptyState, ErrorBlock, Field, IconButton, Popover, Section, Spinner, TabIntro, TextInput, Toggle, TextArea } from './ui.js';
@@ -26,32 +27,28 @@ function RefMenu({ name, candidate }) {
 }
 
 export function McpServers() {
-  const [list, setList] = useState({ status: 'loading', items: [] });
+  const live = useLiveRead(['mcp-server'], () => api.mcpServers().then((r) => r.data));
   const [editing, setEditing] = useState(null); // null | {} (new) | server
-  const load = async () => {
-    try { const r = await api.mcpServers(); setList({ status: 'ready', items: r.data }); }
-    catch (e) { setList((l) => ({ ...l, status: 'error', error: errorText(e) })); }
-  };
-  useEffect(() => { load(); }, []);
+  const items = live.data || [];
   // A new server connects in the background; follow it for a bit.
   useEffect(() => {
-    if (!list.items.some((s) => s.enabled && (!s.status || s.status.starting))) return;
-    const t = setTimeout(load, 2000);
+    if (!items.some((s) => s.enabled && (!s.status || s.status.starting))) return;
+    const t = setTimeout(() => live.reload(), 2000);
     return () => clearTimeout(t);
-  }, [list]);
-  const saved = () => { setEditing(null); load(); };
+  }, [live.data]);
+  const saved = () => { setEditing(null); live.reload(); };
   const toggle = async (s, on) => {
-    try { await api.enableMcpServer(s.id, on); load(); } catch (e) { toast(errorText(e), 'error'); }
+    try { await api.enableMcpServer(s.id, on); live.reload(); } catch (e) { toast(errorText(e), 'error'); }
   };
   const add = html`<${Button} kind="primary" onClick=${() => setEditing({})}><${Icon} name="plus" size=${14} /> Add server</${Button}>`;
-  const none = list.status === 'ready' && !list.items.length;
+  const none = live.status === 'ready' && !items.length;
   return html`<div>
     <${TabIntro} desc="Tool servers you add, for every agent session and model thread. Agents pick up changes in their next session." action=${!none && add} />
-    ${list.status === 'loading' && html`<div class="skeleton h-20 rounded-xl"></div>`}
-    ${list.status === 'error' && html`<${ErrorBlock} class="mb-3" title=${list.items.length ? 'Could not refresh MCP servers' : 'Could not load MCP servers'} message=${list.error} onRetry=${load} />`}
+    ${live.status === 'loading' && html`<div class="skeleton h-20 rounded-xl"></div>`}
+    ${live.status === 'error' && html`<${ErrorBlock} class="mb-3" title=${items.length ? 'Could not refresh MCP servers' : 'Could not load MCP servers'} message=${live.error} onRetry=${live.reload} />`}
     ${none && html`<${EmptyState} icon="plug" title="No MCP servers yet" desc="Connect a tool server, such as one for GitHub or a database, and threads can use its tools." action=${add} />`}
-    ${list.items.length > 0 && html`<${Card}>
-      ${list.items.map((s) => {
+    ${items.length > 0 && html`<${Card}>
+      ${items.map((s) => {
         const st = s.status?.starting ? null : s.status;
         const tone = !s.enabled ? 'bg-faint' : !st ? 'bg-warn' : st.connected ? 'bg-ok' : 'bg-bad';
         const note = !s.enabled ? 'Off' : !st ? 'Connecting…' : st.connected ? `${st.tools} tool${st.tools === 1 ? '' : 's'}` : (st.error || 'Not connected');
@@ -215,22 +212,18 @@ export function BrowserSetup() {
 // Logins the browser profiles saved; the agent fills them without seeing
 // the password.
 export function BrowserLogins() {
-  const [list, setList] = useState({ status: 'loading', items: [] });
-  const load = async () => {
-    try { const r = await api.browserLogins(); setList({ status: 'ready', items: r.data }); }
-    catch (e) { setList((l) => ({ ...l, status: 'error', error: errorText(e) })); }
-  };
-  useEffect(() => { load(); }, []);
+  const live = useLiveRead(['browser-login'], () => api.browserLogins().then((r) => r.data));
+  const items = live.data || [];
   const remove = async (l) => {
-    try { await api.deleteBrowserLogin(l.id); load(); }
+    try { await api.deleteBrowserLogin(l.id); live.reload(); }
     catch (e) { toast(errorText(e), 'error'); }
   };
   return html`<${Section} title="Browser logins" desc="Saved when you agree in a thread’s browser. They fill the page again; agents fill them — and answer HTTP sign-in prompts — with browser_vault_fill and never see the password.">
     <${Card}>
-      ${list.status === 'loading' && html`<div class="px-4 py-3 flex items-center gap-2 text-muted text-sm"><${Spinner} size=${12} /> Loading logins…</div>`}
-      ${list.status === 'error' && html`<div class="p-3"><${ErrorBlock} title=${list.items.length ? 'Could not refresh logins' : 'Could not load logins'} message=${list.error} onRetry=${load} /></div>`}
-      ${list.status === 'ready' && !list.items.length && html`<p class="px-4 py-3 text-sm text-muted">No saved logins yet.</p>`}
-      ${list.items.map((l) => html`<div key=${l.id} class="flex items-center gap-3 px-4 py-2.5">
+      ${live.status === 'loading' && html`<div class="px-4 py-3 flex items-center gap-2 text-muted text-sm"><${Spinner} size=${12} /> Loading logins…</div>`}
+      ${live.status === 'error' && html`<div class="p-3"><${ErrorBlock} title=${items.length ? 'Could not refresh logins' : 'Could not load logins'} message=${live.error} onRetry=${live.reload} /></div>`}
+      ${live.status === 'ready' && !items.length && html`<p class="px-4 py-3 text-sm text-muted">No saved logins yet.</p>`}
+      ${items.map((l) => html`<div key=${l.id} class="flex items-center gap-3 px-4 py-2.5">
         <${Icon} name="key" size=${14} class="text-faint shrink-0" />
         <div class="flex-1 min-w-0">
           <div class="text-sm truncate">${l.username || '(no username)'}</div>

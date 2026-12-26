@@ -842,3 +842,60 @@ func TestImportDigestUnchangedWithoutCheck(t *testing.T) {
 		t.Fatalf("cleared check digest = %s, want %s", got, want)
 	}
 }
+
+func TestChangeNotices(t *testing.T) {
+	repo, ctx := setup(t)
+	type notice struct {
+		id      string
+		deleted bool
+	}
+	var got []notice
+	repo.OnChange(func(id string, deleted bool) { got = append(got, notice{id, deleted}) })
+
+	a := auto(t, "Hourly", t0)
+	if err := repo.Create(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	// A refused write — the id is taken — says nothing.
+	if err := repo.Create(ctx, a); apperror.As(err).StatusCode() != 409 {
+		t.Fatalf("duplicate: %v", err)
+	}
+	// A run starting and finishing each announce the automation.
+	r := run(t, a.ID(), t0)
+	if ok, err := repo.StartRun(ctx, r, 2); err != nil || !ok {
+		t.Fatalf("start run = %v, %v", ok, err)
+	}
+	r.Finish(enum.RunCompleted, "", t0.Add(time.Minute))
+	if err := repo.SaveRun(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	// A claim lands and announces; an edit read before it then loses on
+	// the version guard and announces nothing.
+	edit, _ := repo.Get(ctx, a.ID())
+	readAt := edit.UpdatedAt()
+	edit.Touch(t0.Add(2 * time.Minute))
+	if !claim(t, repo, ctx, a, t0.Add(2*time.Minute)) {
+		t.Fatal("the claim should land")
+	}
+	if err := repo.Update(ctx, edit, readAt); apperror.As(err).StatusCode() != 409 {
+		t.Fatalf("stale edit: %v", err)
+	}
+	if err := repo.Delete(ctx, "au_missing"); apperror.As(err).StatusCode() != 404 {
+		t.Fatalf("missing delete: %v", err)
+	}
+	want := []notice{{a.ID(), false}, {a.ID(), false}, {a.ID(), false}, {a.ID(), false}}
+	if len(got) != len(want) {
+		t.Fatalf("notices = %+v, want %d", got, len(want))
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("notice %d = %+v, want %+v (all: %+v)", i, got[i], want[i], got)
+		}
+	}
+	if err := repo.Delete(ctx, a.ID()); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 5 || got[4] != (notice{a.ID(), true}) {
+		t.Fatalf("delete notice = %+v", got)
+	}
+}

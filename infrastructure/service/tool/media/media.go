@@ -13,7 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -24,7 +23,6 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	"github.com/jahrulnr/nusashell/infrastructure/media"
 	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
-	"github.com/jahrulnr/nusashell/infrastructure/system/patharg"
 )
 
 // maxReferences bounds the images one call may hand a model.
@@ -414,14 +412,14 @@ func (d Deps) read(ctx context.Context, path string, kinds ...enum.Modality) (m 
 	if path == "" {
 		return dservice.Media{}, errors.New("an empty path was given")
 	}
-	expanded, err := patharg.Expand(path)
+	paths := d.Workspace.Paths()
+	path, err := paths.Expand(ctx, path)
 	if err != nil {
 		return dservice.Media{}, err
 	}
-	path = expanded
 	var f io.ReadCloser
 	var size int64
-	if filepath.IsAbs(path) {
+	if paths.IsAbs(path) {
 		file, info, err := d.Workspace.OpenHost(ctx, path)
 		if err != nil {
 			return dservice.Media{}, fmt.Errorf("%q is not a readable regular file: %w", path, err)

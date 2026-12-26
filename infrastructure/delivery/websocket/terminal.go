@@ -82,8 +82,9 @@ func (h *TerminalHandler) Serve(c *gin.Context) {
 		ConversationID: c.Param("id"),
 		ProjectID:      strings.TrimSpace(c.Query("projectId")),
 		Workspace:      strings.TrimSpace(c.Query("workspace")),
+		TargetID:       strings.TrimSpace(c.Query("environmentTargetId")),
 	}
-	for _, id := range []string{p.ConversationID, p.ProjectID} {
+	for _, id := range []string{p.ConversationID, p.ProjectID, p.TargetID} {
 		if id != "" && valueobject.ValidID(id) != nil {
 			h.problem(c, http.StatusBadRequest, "invalid_argument", "invalid id")
 			return

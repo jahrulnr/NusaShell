@@ -21,6 +21,7 @@ const PAGE_WORDS = {
   memory: 'remember recall',
   plugins: 'install marketplace extension email home assistant',
   computer: 'mouse keyboard screen optimus desktop control',
+  ssh: 'remote server host dial connect',
   channels: 'whatsapp telegram bot qr pair phone',
   contacts: 'people groups policies policy rules guest trusted allow block whatsapp telegram',
   automations: 'schedule cron webhook recurring',
@@ -83,6 +84,10 @@ const SETTINGS = [
     { title: 'Control this computer', words: 'mouse keyboard screen allow' },
     { title: 'Pace', words: 'speed fast natural' },
     { title: 'Pointer ring', words: 'cursor overlay' },
+  ] },
+  { page: 'ssh', href: '#/settings/ssh', items: [
+    { title: 'SSH machines', words: 'remote host server add check trust key fingerprint' },
+    { title: 'Add machine', words: 'host port user key file folder known hosts' },
   ] },
   { page: 'channels', href: '#/settings/channels', items: [
     { title: 'Chat folders', words: 'workspace path' },

@@ -12,6 +12,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	"github.com/jahrulnr/nusashell/infrastructure/prompt"
 )
@@ -225,10 +226,10 @@ func (a *App) suggest(ctx context.Context, p place, owners map[string]string, s 
 		if err != nil {
 			return nil, "unknown scope"
 		}
-		if _, err := a.repo.FindByName(ctx, scope, in.Name); err == nil {
+		if _, err := a.findIn(ctx, scope, p.machines, in.Name); err == nil {
 			return nil, "a memory of that name exists; an update was due"
 		}
-		in.Type, in.Scope = t, scope
+		in.Type, in.Scope, in.Machine = t, scope, valueobject.DefaultMemoryMachine(t, p.machine)
 	case enum.MemoryProposalUpdate, enum.MemoryProposalStale:
 		// The target is named in one scope: two memories of one name in
 		// different scopes must not be confused.
@@ -239,20 +240,20 @@ func (a *App) suggest(ctx context.Context, p place, owners map[string]string, s 
 		if err != nil {
 			return nil, "unknown scope"
 		}
-		m, err := a.repo.FindByName(ctx, scope, in.Name)
+		m, err := a.findIn(ctx, scope, p.machines, in.Name)
 		if err != nil {
 			return nil, "no such memory in that scope"
 		}
 		if op == enum.MemoryProposalStale && m.Status() == enum.MemoryStatusStale {
 			return nil, "already stale"
 		}
-		in.Scope, in.Type, in.TargetID, in.TargetUpdatedAt = scope, m.Type(), m.ID(), m.UpdatedAt()
+		in.Scope, in.Machine, in.Type, in.TargetID, in.TargetUpdatedAt = scope, m.Machine(), m.Type(), m.ID(), m.UpdatedAt()
 		if t, ok := enum.ParseMemoryType(s.Type); ok && op == enum.MemoryProposalUpdate {
 			in.Type = t
 		}
 		target = m
 	}
-	seen, err := a.proposals.Seen(ctx, drepo.MemoryProposalKey{Op: op, Scope: in.Scope, Name: in.Name}, p.convID, a.now().Add(-SuggestionCooldown))
+	seen, err := a.proposals.Seen(ctx, drepo.MemoryProposalKey{Op: op, Scope: in.Scope, Machine: in.Machine, Name: in.Name}, p.convID, a.now().Add(-SuggestionCooldown))
 	if err != nil || seen {
 		return nil, "suggested already"
 	}
@@ -261,7 +262,7 @@ func (a *App) suggest(ctx context.Context, p place, owners map[string]string, s 
 		return nil, err.Error()
 	}
 	if target == nil {
-		hits, err := a.search(ctx, p.scopes, prop.Description()+"\n"+prop.Body(), similarLimit)
+		hits, err := a.search(ctx, p.reach, prop.Description()+"\n"+prop.Body(), similarLimit)
 		if err == nil {
 			var similar []string
 			for _, h := range hits {
@@ -324,6 +325,7 @@ type ProposalView struct {
 	MessageID      string    `json:"messageId,omitempty"`
 	Op             string    `json:"op"`
 	Scope          string    `json:"scope"`
+	Machine        string    `json:"machine"`
 	Type           string    `json:"type,omitempty"`
 	Name           string    `json:"name"`
 	Description    string    `json:"description,omitempty"`
@@ -343,7 +345,7 @@ type ProposalView struct {
 
 func (a *App) proposalView(ctx context.Context, p *aggregate.MemoryProposal) ProposalView {
 	v := ProposalView{
-		ID: p.ID(), ConversationID: p.ConversationID(), MessageID: p.MessageID(), Op: string(p.Op()), Scope: p.Scope().String(),
+		ID: p.ID(), ConversationID: p.ConversationID(), MessageID: p.MessageID(), Op: string(p.Op()), Scope: p.Scope().String(), Machine: p.Machine().String(),
 		Type: string(p.Type()), Name: p.Name(), Description: p.Description(), Body: p.Body(), Reason: p.Reason(),
 		Evidence: p.Evidence(), Status: string(p.Status()), AcceptedID: p.AcceptedID(), CreatedAt: p.CreatedAt(), DecidedAt: p.DecidedAt(),
 	}
@@ -457,16 +459,16 @@ func (a *App) DecideProposal(ctx context.Context, id, action string, edit *Propo
 		var memoryID string
 		switch p.Op() {
 		case enum.MemoryProposalAdd:
-			if _, err := a.repo.FindByName(ctx, p.Scope(), p.Name()); err == nil {
+			if _, err := a.repo.FindByName(ctx, p.Scope(), p.Machine(), p.Name()); err == nil {
 				return ProposalView{}, apperror.New(409, "a memory named "+p.Name()+" exists there now — dismiss this, or edit that memory", nil)
 			}
-			m, _, err := a.write(ctx, p.Scope(), t, p.Name(), description, body, enum.MemorySourceConsolidation, p.ConversationID(), "")
+			m, _, err := a.write(ctx, p.Scope(), p.Machine(), t, p.Name(), description, body, enum.MemorySourceConsolidation, p.ConversationID(), "")
 			if err != nil {
 				return ProposalView{}, err
 			}
 			memoryID = m.ID()
 		case enum.MemoryProposalUpdate:
-			m, _, err := a.write(ctx, target.Scope(), t, target.Name(), description, body, enum.MemorySourceConsolidation, p.ConversationID(), target.ID())
+			m, _, err := a.write(ctx, target.Scope(), target.Machine(), t, target.Name(), description, body, enum.MemorySourceConsolidation, p.ConversationID(), target.ID())
 			if err != nil {
 				return ProposalView{}, err
 			}

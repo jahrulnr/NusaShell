@@ -1188,6 +1188,7 @@ func TestImportEnvironmentExistingRoomKeepsTargetBinding(t *testing.T) {
 	info := importStoredRoom(t, doc, "g_old", doc.Messages)
 	info.Workspace = "/target/selected"
 	info.Environment = enum.EnvironmentSSH
+	info.EnvironmentTargetID = "ssh_node1"
 
 	convs := &importConvs{
 		infos:  []drepo.ConversationInfo{info},
@@ -1199,8 +1200,9 @@ func TestImportEnvironmentExistingRoomKeepsTargetBinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if plan.Document.Workspace != "/target/selected" || plan.Document.Environment != enum.EnvironmentSSH {
-		t.Fatalf("effective binding = %q/%q", plan.Document.Workspace, plan.Document.Environment)
+	if plan.Document.Workspace != "/target/selected" || plan.Document.Environment != enum.EnvironmentSSH ||
+		plan.Document.EnvironmentTargetID != "ssh_node1" {
+		t.Fatalf("effective binding = %q/%q/%q", plan.Document.Workspace, plan.Document.Environment, plan.Document.EnvironmentTargetID)
 	}
 	if !plan.WorkspaceAdjusted || plan.EnvironmentFallback {
 		t.Fatalf("flags = %+v", plan)
@@ -1224,6 +1226,71 @@ func TestImportEnvironmentExistingRoomKeepsTargetBinding(t *testing.T) {
 	}
 	if !sawWorkspace || sawEnv {
 		t.Fatalf("warnings = %v, want workspace note only", prev.Warnings)
+	}
+}
+
+// An exported ssh binding is kept verbatim — environment and target id —
+// even when this install registers no ssh driver: the room stays ssh and
+// refuses execution until a target is bound, never downgraded to local.
+func TestImportEnvironmentSSHSurvivesWithoutDriver(t *testing.T) {
+	convs := &importConvs{}
+	app := importUseApp(convs, &planProjects{}, &planProviders{}, &planAgents{}, config.ModelRole{})
+
+	doc := importDoc("c_new")
+	doc.Workspace = "/foreign/machine/workspace"
+	doc.Environment = enum.EnvironmentSSH
+	doc.EnvironmentTargetID = "ssh_node1"
+	doc.Messages = []entity.Message{importMsg(t, "m1", "hello")}
+
+	plan, err := app.planImport(t.Context(), doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Document.Environment != enum.EnvironmentSSH || plan.Document.EnvironmentTargetID != "ssh_node1" {
+		t.Fatalf("binding = %q/%q, want ssh/ssh_node1", plan.Document.Environment, plan.Document.EnvironmentTargetID)
+	}
+	if plan.Document.Workspace != "" || !plan.WorkspaceAdjusted || plan.EnvironmentFallback {
+		t.Fatalf("plan = %+v", plan)
+	}
+
+	// A targetless export is just as sticky: ssh with no id imports as
+	// the unbound record, still not the default environment.
+	unbound := importDoc("c_unbound")
+	unbound.Environment = enum.EnvironmentSSH
+	unbound.Messages = doc.Messages
+	plan2, err := app.planImport(t.Context(), unbound)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan2.Document.Environment != enum.EnvironmentSSH || plan2.Document.EnvironmentTargetID != "" || plan2.EnvironmentFallback {
+		t.Fatalf("unbound plan = %+v", plan2.Document)
+	}
+}
+
+// A stored ssh room is this install's own record even with no workspace
+// and no target: the export cannot rebind it.
+func TestImportEnvironmentExistingSSHRoomKeepsBinding(t *testing.T) {
+	doc := importDoc("c1")
+	doc.Environment = enum.EnvironmentDocker
+	doc.Messages = []entity.Message{importMsg(t, "m1", "one")}
+
+	info := importStoredRoom(t, doc, "g_old", doc.Messages)
+	info.Environment = enum.EnvironmentSSH
+	info.EnvironmentTargetID = ""
+	info.Workspace = ""
+
+	convs := &importConvs{
+		infos:  []drepo.ConversationInfo{info},
+		loadAt: map[string][]entity.Message{"c1": doc.Messages},
+	}
+	app := importUseApp(convs, &planProjects{}, &planProviders{}, &planAgents{}, config.ModelRole{})
+
+	plan, err := app.planImport(t.Context(), doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Document.Environment != enum.EnvironmentSSH || plan.Document.EnvironmentTargetID != "" {
+		t.Fatalf("binding = %q/%q, want ssh/unbound", plan.Document.Environment, plan.Document.EnvironmentTargetID)
 	}
 }
 

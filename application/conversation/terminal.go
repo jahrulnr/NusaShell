@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
@@ -44,16 +43,7 @@ func (app *ConversationApp) openTerminal(ctx context.Context, p Place, place, di
 	if shells == nil {
 		return nil, apperror.New(503, "terminals are unavailable", nil)
 	}
-	if p.ConversationID != "" {
-		conv, err := app.depsSnapshot().Convs.Load(ctx, p.ConversationID)
-		if err != nil {
-			return nil, err
-		}
-		if conv.Environment() != enum.EnvironmentLocal {
-			return nil, apperror.New(400, "this thread works on another machine; its terminal is not here", nil)
-		}
-	}
-	_, roots, err := app.Roots(ctx, p)
+	roots, err := app.HostRoots(ctx, p)
 	if err != nil {
 		return nil, err
 	}

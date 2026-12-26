@@ -10,7 +10,7 @@ import (
 
 func proposalIn(op enum.MemoryProposalOp) MemoryProposalInput {
 	in := MemoryProposalInput{
-		ConversationID: "c_1", MessageID: "m_1", Op: op, Scope: valueobject.GlobalMemoryScope(), Type: enum.MemoryTypeUser,
+		ConversationID: "c_1", MessageID: "m_1", Op: op, Scope: valueobject.GlobalMemoryScope(), Machine: valueobject.SharedMemoryMachine(), Type: enum.MemoryTypeUser,
 		Name: "deploy-day", Description: "Owner deploys on Fridays", Body: "Said so in a thread.", Evidence: "I always  deploy\non Fridays",
 	}
 	switch op {

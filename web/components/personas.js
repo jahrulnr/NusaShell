@@ -144,8 +144,17 @@ export function Personas({ arg }) {
   const s = useStore();
   const ps = s.personas;
   useEffect(() => { loadPersonas(); }, []);
+  // The editor keeps the first projection it was given: a remote save or
+  // delete must not remount the form and lose a draft. The row it sends on
+  // save is the frozen one, so a remote write still answers 409.
+  const editRef = useRef({ id: null, row: null });
+  if (editRef.current.id !== arg) editRef.current = { id: arg, row: null };
+  if (arg && arg !== 'new') {
+    const found = ps.items.find((p) => p.id === arg);
+    if (found && !editRef.current.row) editRef.current.row = found;
+  }
+  const editing = arg === 'new' ? null : editRef.current.row || null;
   if (arg) {
-    const editing = arg === 'new' ? null : ps.items.find((p) => p.id === arg);
     if (arg !== 'new' && !editing) {
       if (ps.status === 'loading') return html`<div class="flex items-center gap-2 text-muted"><${Spinner} /> Loading…</div>`;
       return html`<div>
@@ -153,7 +162,7 @@ export function Personas({ arg }) {
         <${ErrorBlock} title="Persona not found" message=${`No persona named “${arg}”.`} />
       </div>`;
     }
-    return html`<${PersonaEditor} key=${arg + ':' + (editing?.updatedAt || '')} persona=${editing} />`;
+    return html`<${PersonaEditor} key=${arg} persona=${editing} />`;
   }
   return html`<div>
     <${PageHeader} title="Personas" desc="How a thread's assistant works. Pick one in the composer; it adds its instructions to every turn and can bring its own model."

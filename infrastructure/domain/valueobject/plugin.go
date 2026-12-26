@@ -231,6 +231,10 @@ type PluginMCPServer struct {
 	Env     map[string]string `json:"env,omitempty"`
 	URL     string            `json:"url,omitempty"`
 	Headers map[string]string `json:"headers,omitempty"`
+	// ThreadEnv names the environment variable a stdio server receives the
+	// conversation id in, one process per room. It is a variable name, not
+	// a template: carried verbatim, never expanded.
+	ThreadEnv string `json:"threadEnv,omitempty"`
 }
 
 func (s PluginMCPServer) NormalizedType() string {
@@ -366,7 +370,7 @@ func (s PluginMCPServer) Launch(v PluginVars, environ []string) PluginMCPServer 
 		}
 		return masked
 	}
-	out := PluginMCPServer{Type: s.Type, Command: expand(s.Command), URL: expand(s.URL)}
+	out := PluginMCPServer{Type: s.Type, Command: expand(s.Command), URL: expand(s.URL), ThreadEnv: s.ThreadEnv}
 	out.Args = make([]string, len(s.Args))
 	for i, arg := range s.Args {
 		out.Args[i] = expand(arg)

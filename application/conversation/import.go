@@ -11,6 +11,7 @@ import (
 	"time"
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
@@ -89,6 +90,16 @@ func validateImportDocument(doc ImportDocument) error {
 	if _, ok := enum.ParseEnvironment(doc.Environment.String()); !ok {
 		return apperror.New(400, "invalid environment",
 			fmt.Errorf("environment %q", doc.Environment))
+	}
+	// The environment/target pair obeys the aggregate's one binding rule —
+	// a scratch room runs the same setter the store hydration uses, so an
+	// import can never carry a pair a live room could not hold.
+	scratch, err := aggregate.NewConversation("")
+	if err != nil {
+		return apperror.New(500, "validate environment binding", err)
+	}
+	if err := scratch.SetEnvironment(doc.Environment, doc.EnvironmentTargetID); err != nil {
+		return apperror.New(400, "invalid environment binding", err)
 	}
 	switch doc.Runtime {
 	case enum.RuntimeHarness:
@@ -248,6 +259,7 @@ func importMetadataEqual(doc ImportDocument, info drepo.ConversationInfo) bool {
 		doc.ProjectID == info.ProjectID && doc.AgentID == info.AgentID &&
 		doc.ProviderID == info.ProviderID && doc.ModelID == info.ModelID &&
 		doc.Workspace == info.Workspace && doc.Environment == info.Environment &&
+		doc.EnvironmentTargetID == info.EnvironmentTargetID &&
 		doc.Pinned == info.Pinned && doc.Runtime == info.Kind() &&
 		importStudioKey(doc.Studio, doc.StudioOptions, doc.StudioParams) ==
 			importStudioKey(info.Studio, info.StudioOptions, info.StudioParams) &&
@@ -321,26 +333,29 @@ func importRoutingEqual(a, b *valueobject.Routing) bool {
 // sidekick's identity. State, Busy, warnings, and ExportedAt take no
 // part.
 type importStateInput struct {
-	ID               string               `json:"id"`
-	Title            string               `json:"title"`
-	Label            string               `json:"label"`
-	ProjectID        string               `json:"projectId"`
-	AgentID          string               `json:"agentId"`
-	ProviderID       string               `json:"providerId"`
-	ModelID          string               `json:"modelId"`
-	Runtime          string               `json:"runtime"`
-	Workspace        string               `json:"workspace"`
-	Environment      string               `json:"environment"`
-	Pinned           bool                 `json:"pinned"`
-	Sandboxed        bool                 `json:"sandboxed"`
-	CreatedAt        time.Time            `json:"createdAt"`
-	UpdatedAt        time.Time            `json:"updatedAt"`
-	Usage            importStateUsage     `json:"usage"`
-	Routing          *valueobject.Routing `json:"routing"`
-	MessageCount     int                  `json:"messageCount"`
-	MessageFP        string               `json:"messageFingerprint"`
-	MissingUploads   int                  `json:"missingUploads"`
-	UnavailableOther int                  `json:"unavailableOther"`
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Label       string `json:"label"`
+	ProjectID   string `json:"projectId"`
+	AgentID     string `json:"agentId"`
+	ProviderID  string `json:"providerId"`
+	ModelID     string `json:"modelId"`
+	Runtime     string `json:"runtime"`
+	Workspace   string `json:"workspace"`
+	Environment string `json:"environment"`
+	// EnvironmentTargetID binds the state digest to the exported target:
+	// a retargeted SSH room cannot confirm against an older preview.
+	EnvironmentTargetID string               `json:"environmentTargetId,omitempty"`
+	Pinned              bool                 `json:"pinned"`
+	Sandboxed           bool                 `json:"sandboxed"`
+	CreatedAt           time.Time            `json:"createdAt"`
+	UpdatedAt           time.Time            `json:"updatedAt"`
+	Usage               importStateUsage     `json:"usage"`
+	Routing             *valueobject.Routing `json:"routing"`
+	MessageCount        int                  `json:"messageCount"`
+	MessageFP           string               `json:"messageFingerprint"`
+	MissingUploads      int                  `json:"missingUploads"`
+	UnavailableOther    int                  `json:"unavailableOther"`
 	// Studio is the canonical projection of a studio room's generation
 	// binding — kind, options, and call-owned params — so a changed
 	// options or params document cannot confirm against an older preview.
@@ -383,7 +398,8 @@ func importStateDigest(comp importComputation) string {
 		ProjectID: doc.ProjectID, AgentID: doc.AgentID,
 		ProviderID: doc.ProviderID, ModelID: doc.ModelID,
 		Runtime: doc.Runtime.String(), Workspace: doc.Workspace,
-		Environment: doc.Environment.String(), Pinned: doc.Pinned,
+		Environment: doc.Environment.String(), EnvironmentTargetID: doc.EnvironmentTargetID,
+		Pinned:    doc.Pinned,
 		Sandboxed: doc.Sandboxed,
 		CreatedAt: doc.CreatedAt, UpdatedAt: doc.UpdatedAt,
 		Usage: importStateUsage{
@@ -722,7 +738,8 @@ func importRoomFromDocument(doc ImportDocument) drepo.ImportedRoom {
 		ID: doc.ID, Title: doc.Title, Label: doc.Label,
 		AgentID: doc.AgentID, ProjectID: doc.ProjectID, Workspace: doc.Workspace,
 		ProviderID: doc.ProviderID, ModelID: doc.ModelID,
-		Environment: doc.Environment.String(), Pinned: doc.Pinned,
+		Environment: doc.Environment.String(), EnvironmentTargetID: doc.EnvironmentTargetID,
+		Pinned:    doc.Pinned,
 		Sandboxed: doc.Sandboxed,
 		Studio:    doc.Studio, StudioOptions: doc.StudioOptions, StudioParams: doc.StudioParams,
 		Routing: doc.Routing,

@@ -16,13 +16,27 @@ import (
 )
 
 // Proposals keeps memory suggestions beside the memories they point at.
-type Proposals struct{ db *sql.DB }
+type Proposals struct {
+	db *sql.DB
+	// onChange announces a persisted write; serve wires it before any
+	// worker goroutine runs, so it is set once.
+	onChange func(id string, deleted bool)
+}
 
 func NewProposals(db *sql.DB) *Proposals { return &Proposals{db: db} }
 
+// OnChange registers the write notice; a nil fn leaves writes silent.
+func (r *Proposals) OnChange(fn func(string, bool)) { r.onChange = fn }
+
+func (r *Proposals) changed(id string, deleted bool) {
+	if r.onChange != nil {
+		r.onChange(id, deleted)
+	}
+}
+
 var _ drepo.MemoryProposals = (*Proposals)(nil)
 
-const proposalCols = `id, conversation_id, message_id, op, scope, type, name, description, body, reason, evidence,
+const proposalCols = `id, conversation_id, message_id, op, scope, machine, type, name, description, body, reason, evidence,
 	COALESCE(target_id, ''), target_updated_at, similar, status, accepted_id, created_at, decided_at`
 
 func (r *Proposals) Add(ctx context.Context, p *aggregate.MemoryProposal) error {
@@ -38,16 +52,20 @@ func (r *Proposals) Add(ctx context.Context, p *aggregate.MemoryProposal) error 
 		target = p.TargetID()
 	}
 	_, err = r.db.ExecContext(ctx, `INSERT INTO memory_proposals (`+
-		`id, conversation_id, message_id, op, scope, type, name, description, body, reason, evidence,
+		`id, conversation_id, message_id, op, scope, machine, type, name, description, body, reason, evidence,
 		 target_id, target_updated_at, similar, status, accepted_id, created_at, decided_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		p.ID(), p.ConversationID(), p.MessageID(), string(p.Op()), p.Scope().String(), string(p.Type()), p.Name(),
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.ID(), p.ConversationID(), p.MessageID(), string(p.Op()), p.Scope().String(), p.Machine().String(), string(p.Type()), p.Name(),
 		p.Description(), p.Body(), p.Reason(), p.Evidence(), target, ms(p.TargetUpdatedAt()), string(similar),
 		string(p.Status()), p.AcceptedID(), ms(p.CreatedAt()), ms(p.DecidedAt()))
-	if err != nil && strings.Contains(err.Error(), "FOREIGN KEY constraint failed") {
-		return apperror.New(409, "the memory this suggestion changes is gone", err)
+	if err != nil {
+		if strings.Contains(err.Error(), "FOREIGN KEY constraint failed") {
+			return apperror.New(409, "the memory this suggestion changes is gone", err)
+		}
+		return err
 	}
-	return err
+	r.changed(p.ID(), false)
+	return nil
 }
 
 func (r *Proposals) Get(ctx context.Context, id string) (*aggregate.MemoryProposal, error) {
@@ -121,34 +139,47 @@ func (r *Proposals) Decide(ctx context.Context, p *aggregate.MemoryProposal) err
 	} else if n == 0 {
 		return apperror.New(409, "this suggestion was already decided", nil)
 	}
+	r.changed(p.ID(), false)
 	return nil
 }
 
 func (r *Proposals) Seen(ctx context.Context, key drepo.MemoryProposalKey, convID string, since time.Time) (bool, error) {
 	var n int
 	err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM memory_proposals
-		WHERE scope = ? AND name = ? AND op = ?
+		WHERE scope = ? AND machine = ? AND name = ? AND op = ?
 		  AND (status = 'pending' OR (conversation_id = ? AND decided_at >= ?))`,
-		key.Scope.String(), key.Name, string(key.Op), convID, ms(since)).Scan(&n)
+		key.Scope.String(), key.Machine.String(), key.Name, string(key.Op), convID, ms(since)).Scan(&n)
 	return n > 0, err
 }
 
 func (r *Proposals) DismissFrom(ctx context.Context, convID string, now time.Time) (int64, error) {
-	res, err := r.db.ExecContext(ctx, `UPDATE memory_proposals SET status = 'dismissed', decided_at = ?
-		WHERE conversation_id = ? AND status = 'pending'`, ms(now), convID)
-	if err != nil {
-		return 0, err
-	}
-	return res.RowsAffected()
+	return r.dismissWhere(ctx, "conversation_id", convID, now)
 }
 
 func (r *Proposals) DismissIn(ctx context.Context, scope valueobject.MemoryScope, now time.Time) (int64, error) {
+	return r.dismissWhere(ctx, "scope", scope.String(), now)
+}
+
+func (r *Proposals) DismissAbout(ctx context.Context, machine valueobject.MemoryMachine, now time.Time) (int64, error) {
+	return r.dismissWhere(ctx, "machine", machine.String(), now)
+}
+
+// dismissWhere dismisses the pending suggestions whose column — one this
+// file names, never a caller's text — holds value.
+func (r *Proposals) dismissWhere(ctx context.Context, column, value string, now time.Time) (int64, error) {
 	res, err := r.db.ExecContext(ctx, `UPDATE memory_proposals SET status = 'dismissed', decided_at = ?
-		WHERE scope = ? AND status = 'pending'`, ms(now), scope.String())
+		WHERE `+column+` = ? AND status = 'pending'`, ms(now), value)
 	if err != nil {
 		return 0, err
 	}
-	return res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	if n > 0 {
+		r.changed("", false)
+	}
+	return n, nil
 }
 
 func (r *Proposals) PurgeDecided(ctx context.Context, before time.Time) (int64, error) {
@@ -156,13 +187,20 @@ func (r *Proposals) PurgeDecided(ctx context.Context, before time.Time) (int64, 
 	if err != nil {
 		return 0, err
 	}
-	return res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	if n > 0 {
+		r.changed("", false)
+	}
+	return n, nil
 }
 
 func scanProposal(s interface{ Scan(...any) error }) (*aggregate.MemoryProposal, error) {
-	var id, conv, msg, op, scope, mtype, name, desc, body, reason, evidence, target, similar, status, accepted string
+	var id, conv, msg, op, scope, machine, mtype, name, desc, body, reason, evidence, target, similar, status, accepted string
 	var targetAt, created, decided int64
-	if err := s.Scan(&id, &conv, &msg, &op, &scope, &mtype, &name, &desc, &body, &reason, &evidence,
+	if err := s.Scan(&id, &conv, &msg, &op, &scope, &machine, &mtype, &name, &desc, &body, &reason, &evidence,
 		&target, &targetAt, &similar, &status, &accepted, &created, &decided); err != nil {
 		return nil, err
 	}
@@ -170,8 +208,12 @@ func scanProposal(s interface{ Scan(...any) error }) (*aggregate.MemoryProposal,
 	if err != nil {
 		return nil, err
 	}
+	mc, err := valueobject.ParseMemoryMachine(machine)
+	if err != nil {
+		return nil, err
+	}
 	p, err := aggregate.NewMemoryProposal(id, aggregate.MemoryProposalInput{
-		ConversationID: conv, MessageID: msg, Op: enum.MemoryProposalOp(op), Scope: sc, Type: enum.MemoryType(mtype),
+		ConversationID: conv, MessageID: msg, Op: enum.MemoryProposalOp(op), Scope: sc, Machine: mc, Type: enum.MemoryType(mtype),
 		Name: name, Description: desc, Body: body, Reason: reason, Evidence: evidence, TargetID: target, TargetUpdatedAt: at(targetAt),
 	}, at(created))
 	if err != nil {

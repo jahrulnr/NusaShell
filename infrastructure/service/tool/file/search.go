@@ -8,11 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"path"
 	"path/filepath"
 	"regexp"
+	"regexp/syntax"
 	"strings"
 	"unicode/utf8"
 
@@ -30,6 +30,7 @@ const (
 	searchMaxResults     = 500
 	searchFileMax        = 2 << 20 // larger files are data, not source
 	searchLineMax        = 240     // runes of a matched line shown
+	searchBatch          = 512     // files read per workspace scan
 )
 
 // FileSearchTool finds files by path and text by regular expression in
@@ -123,64 +124,79 @@ func (tool *FileSearchTool) Execute(ctx context.Context, call entity.ToolCall, _
 	}
 	limit = min(limit, searchMaxResults)
 
-	root, rel, err := placeOf(ctx, tool.dir, cmp.Or(input.Path, "."))
-	if err != nil {
-		return service.ToolResult{}, err
-	}
-	session, err := tool.store.Open(ctx, root)
+	root, rel, session, err := placeOf(ctx, tool.store, tool.dir, cmp.Or(input.Path, "."))
 	if err != nil {
 		return service.ToolResult{}, err
 	}
 	defer session.Close()
-	rel = filepath.Clean(rel)
+	paths := tool.store.Paths()
+	rel = paths.Clean(rel)
 	// A path naming a file searches that file alone.
-	var files []string
-	if info, err := session.Stat(rel); err != nil {
+	info, err := session.Stat(rel)
+	if err != nil {
 		return service.ToolResult{}, fmt.Errorf("%q: %w", input.Path, err)
-	} else if !info.IsDir() {
-		files = []string{rel}
 	}
 	if input.Meaning {
-		return tool.meaningSearch(ctx, root, rel, files != nil, glob, input)
+		return tool.meaningSearch(ctx, root, rel, !info.IsDir(), glob, input)
 	}
 
 	var out []string
 	matches, scanned, more := 0, 0, false
-	consider := func(name string) error {
-		if glob != nil && !glob.MatchString(filepath.ToSlash(name)) && !(!strings.Contains(input.Glob, "/") && glob.MatchString(path.Base(filepath.ToSlash(name)))) {
-			return nil
-		}
-		if re == nil {
-			if matches == limit {
+	scan := drepo.TextScan{MaxBytes: searchFileMax}
+	if re != nil {
+		scan.Literals, scan.FoldCase = requiredLiterals(re.String())
+	}
+	// grep searches the files gathered so far.
+	grep := func() error {
+		err := tool.store.Scan(ctx, root, scan, func(name string, data []byte) error {
+			scanned++
+			hits, full := grepText(paths.ToSlash(name), data, re, limit-matches)
+			out = append(out, hits...)
+			matches += len(hits)
+			if full {
 				more = true
 				return fs.SkipAll
 			}
-			out = append(out, filepath.ToSlash(name))
-			matches++
+			return nil
+		})
+		scan.Names = scan.Names[:0]
+		return err
+	}
+	consider := func(name string) error {
+		if glob != nil && !glob.MatchString(paths.ToSlash(name)) && !(!strings.Contains(input.Glob, "/") && glob.MatchString(path.Base(paths.ToSlash(name)))) {
 			return nil
 		}
-		scanned++
-		hits, full, err := grepFile(session, name, re, limit-matches)
-		if err != nil {
-			return nil // unreadable, binary or too large: not text to search
+		if re != nil {
+			if scan.Names = append(scan.Names, name); len(scan.Names) < searchBatch {
+				return nil
+			}
+			if err := grep(); err != nil || !more {
+				return err
+			}
+			return fs.SkipAll
 		}
-		out = append(out, hits...)
-		matches += len(hits)
-		if full {
+		if matches == limit {
 			more = true
 			return fs.SkipAll
 		}
+		out = append(out, paths.ToSlash(name))
+		matches++
 		return nil
 	}
-	if files != nil {
-		_ = consider(files[0])
-	} else if err := tool.store.Entries(ctx, filepath.Join(root, rel), func(name string, isDir bool) error {
+	if !info.IsDir() {
+		_ = consider(rel)
+	} else if err := tool.store.Entries(ctx, paths.Join(root, rel), func(name string, isDir bool) error {
 		if isDir {
 			return nil
 		}
-		return consider(filepath.Join(rel, name))
+		return consider(paths.Join(rel, name))
 	}); err != nil && !errors.Is(err, fs.SkipAll) {
 		return service.ToolResult{}, err
+	}
+	if len(scan.Names) > 0 && !more {
+		if err := grep(); err != nil {
+			return service.ToolResult{}, err
+		}
 	}
 
 	if len(out) == 0 {
@@ -212,13 +228,14 @@ func (tool *FileSearchTool) Execute(ctx context.Context, call entity.ToolCall, _
 // back to workspace-relative paths so glob filters exactly as the regex
 // path's consider does.
 func (tool *FileSearchTool) meaningSearch(ctx context.Context, root, rel string, isFile bool, glob *regexp.Regexp, input searchInput) (service.ToolResult, error) {
+	paths := tool.store.Paths()
 	indexRel := rel
 	fileBase := ""
 	if isFile {
-		indexRel = filepath.Dir(rel)
-		fileBase = filepath.ToSlash(filepath.Base(rel))
+		indexRel = paths.Dir(rel)
+		fileBase = paths.Base(rel)
 	}
-	prefix := filepath.ToSlash(indexRel)
+	prefix := paths.ToSlash(indexRel)
 	if prefix == "." {
 		prefix = ""
 	}
@@ -233,14 +250,13 @@ func (tool *FileSearchTool) meaningSearch(ctx context.Context, root, rel string,
 		if prefix != "" {
 			name = prefix + "/" + p
 		}
-		name = filepath.ToSlash(name)
 		return glob.MatchString(name) || (!strings.Contains(input.Glob, "/") && glob.MatchString(path.Base(name)))
 	}
 
 	res := appfilesearch.Result{State: "off"}
 	if tool.meaning != nil {
 		var err error
-		if res, err = tool.meaning.Meaning(ctx, filepath.Join(root, indexRel), input.Pattern, include); err != nil {
+		if res, err = tool.meaning.Meaning(ctx, paths.Join(root, indexRel), input.Pattern, include); err != nil {
 			return service.ToolResult{}, err
 		}
 	}
@@ -267,24 +283,82 @@ func (tool *FileSearchTool) meaningSearch(ctx context.Context, root, rel string,
 	return service.ToolResult{Text: b.String()}, nil
 }
 
-// grepFile answers up to limit "path:line: text" hits for re in one text
-// file, and whether it stopped at the limit with more to find. A binary,
-// non-UTF-8 or oversized file is an error: it is not text to search.
-func grepFile(session drepo.WorkspaceSession, name string, re *regexp.Regexp, limit int) ([]string, bool, error) {
-	f, info, err := session.OpenRegular(name)
+// requiredLiterals answers texts one of which every line expr matches must
+// contain, so a remote machine can leave out files before they travel. nil
+// means expr names no such text. fold asks for ASCII letters in either
+// case.
+func requiredLiterals(expr string) (literals []string, fold bool) {
+	tree, err := syntax.Parse(expr, syntax.Perl)
 	if err != nil {
-		return nil, false, err
+		return nil, false
 	}
-	defer f.Close()
-	if info.Size() > searchFileMax {
-		return nil, false, errors.New("too large")
+	const most = 16
+	shortest := func(list []string) int {
+		n := len(list[0])
+		for _, s := range list {
+			n = min(n, len(s))
+		}
+		return n
 	}
-	data, err := io.ReadAll(io.LimitReader(f, searchFileMax+1))
-	if err != nil {
-		return nil, false, err
+	var walk func(t *syntax.Regexp) []string
+	walk = func(t *syntax.Regexp) []string {
+		switch t.Op {
+		case syntax.OpLiteral:
+			text := string(t.Rune)
+			if t.Flags&syntax.FoldCase != 0 {
+				// Go also folds K and S with letters outside ASCII, which a
+				// byte comparison does not; the longest run without them is
+				// still required.
+				best := ""
+				for run := range strings.FieldsFuncSeq(text, func(r rune) bool {
+					return r >= utf8.RuneSelf || strings.ContainsRune("kKsS", r)
+				}) {
+					if len(run) > len(best) {
+						best = run
+					}
+				}
+				text, fold = best, true
+			}
+			if text == "" || strings.ContainsAny(text, "\n\x00") {
+				return nil
+			}
+			return []string{text}
+		case syntax.OpCapture, syntax.OpPlus:
+			return walk(t.Sub[0])
+		case syntax.OpRepeat:
+			if t.Min > 0 {
+				return walk(t.Sub[0])
+			}
+		case syntax.OpConcat:
+			var best []string
+			for _, sub := range t.Sub {
+				if list := walk(sub); list != nil && (best == nil || shortest(list) > shortest(best)) {
+					best = list
+				}
+			}
+			return best
+		case syntax.OpAlternate:
+			var all []string
+			for _, sub := range t.Sub {
+				list := walk(sub)
+				if list == nil || len(all)+len(list) > most {
+					return nil
+				}
+				all = append(all, list...)
+			}
+			return all
+		}
+		return nil
 	}
+	return walk(tree), fold
+}
+
+// grepText answers up to limit "path:line: text" hits for re in one file's
+// bytes, and whether it stopped at the limit with more to find. Binary and
+// non-UTF-8 data is not text to search.
+func grepText(name string, data []byte, re *regexp.Regexp, limit int) ([]string, bool) {
 	if bytes.IndexByte(data[:min(len(data), 8000)], 0) >= 0 || !utf8.Valid(data) {
-		return nil, false, errors.New("not text")
+		return nil, false
 	}
 	var hits []string
 	sc := bufio.NewScanner(bytes.NewReader(data))
@@ -295,15 +369,15 @@ func grepFile(session drepo.WorkspaceSession, name string, re *regexp.Regexp, li
 			continue
 		}
 		if len(hits) == limit {
-			return hits, true, nil
+			return hits, true
 		}
 		line = strings.TrimSpace(line)
 		if utf8.RuneCountInString(line) > searchLineMax {
 			line = string([]rune(line)[:searchLineMax]) + "…"
 		}
-		hits = append(hits, fmt.Sprintf("%s:%d: %s", filepath.ToSlash(name), n, line))
+		hits = append(hits, fmt.Sprintf("%s:%d: %s", name, n, line))
 	}
-	return hits, false, nil
+	return hits, false
 }
 
 // globRegexp turns a glob into an anchored expression over slash paths:
@@ -311,8 +385,8 @@ func grepFile(session drepo.WorkspaceSession, name string, re *regexp.Regexp, li
 func globRegexp(glob string) *regexp.Regexp {
 	var b strings.Builder
 	b.WriteString("^")
-	glob = filepath.ToSlash(strings.TrimPrefix(glob, "./"))
-	depth := 0 // inside {…}
+	glob = filepath.ToSlash(strings.TrimPrefix(glob, "./")) // a Windows owner may write it with backslashes
+	depth := 0                                              // inside {…}
 	for i := 0; i < len(glob); i++ {
 		switch c := glob[i]; c {
 		case '*':

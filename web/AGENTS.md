@@ -72,8 +72,9 @@ few seconds while connected, and right after a reconnect or wake.
   expanded rows, and drafts stay. No skeleton comes back over held rows, and
   a failed re-read keeps the last good data.
 - **Every server-backed screen has a freshness path.** It re-reads what it
-  shows when the server announces a change on `/api/ws` (as `board.changed`
-  does), when the socket reconnects, and when the window becomes visible or
+  shows when the server announces a change on `/api/ws` (as
+  `resource.changed` does, through `lib/freshness.js`), when the socket
+  reconnects, and when the window becomes visible or
   the network returns. Data with no notice gets one in the contract first,
   emitted by the write's owner, so agent and tool writes announce it too.
 - **A notice nudges, a read decides.** A notice names what changed; the

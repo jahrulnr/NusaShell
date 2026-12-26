@@ -26,6 +26,7 @@ type MemoryProposal struct {
 	messageID       string // the owner's message the evidence is from, or for a feedback suggestion, the reply the owner rated
 	op              enum.MemoryProposalOp
 	scope           valueobject.MemoryScope
+	machine         valueobject.MemoryMachine
 	mtype           enum.MemoryType
 	name            string
 	description     string
@@ -46,6 +47,7 @@ type MemoryProposalInput struct {
 	ConversationID, MessageID string
 	Op                        enum.MemoryProposalOp
 	Scope                     valueobject.MemoryScope
+	Machine                   valueobject.MemoryMachine
 	Type                      enum.MemoryType
 	Name                      string
 	Description, Body         string
@@ -70,6 +72,9 @@ func NewMemoryProposal(id string, in MemoryProposalInput, now time.Time) (*Memor
 	if in.Scope.IsZero() {
 		return nil, errors.New("memory scope is required")
 	}
+	if in.Machine.IsZero() {
+		return nil, errors.New("memory machine is required")
+	}
 	name, err := memoryNameOf(in.Name)
 	if err != nil {
 		return nil, err
@@ -82,7 +87,7 @@ func NewMemoryProposal(id string, in MemoryProposalInput, now time.Time) (*Memor
 		return nil, fmt.Errorf("the quoted words are at most %d characters", MemoryEvidenceMax)
 	}
 	p := &MemoryProposal{
-		id: vo.String(), conversationID: in.ConversationID, messageID: in.MessageID, op: in.Op, scope: in.Scope,
+		id: vo.String(), conversationID: in.ConversationID, messageID: in.MessageID, op: in.Op, scope: in.Scope, machine: in.Machine,
 		mtype: in.Type, name: name, evidence: evidence, status: enum.MemoryProposalPending, createdAt: now,
 	}
 	switch in.Op {
@@ -142,21 +147,22 @@ func (p *MemoryProposal) SetStored(status enum.MemoryProposalStatus, acceptedID 
 	p.status, p.acceptedID, p.createdAt, p.decidedAt = status, acceptedID, createdAt, decidedAt
 }
 
-func (p *MemoryProposal) ID() string                        { return p.id }
-func (p *MemoryProposal) ConversationID() string            { return p.conversationID }
-func (p *MemoryProposal) MessageID() string                 { return p.messageID }
-func (p *MemoryProposal) Op() enum.MemoryProposalOp         { return p.op }
-func (p *MemoryProposal) Scope() valueobject.MemoryScope    { return p.scope }
-func (p *MemoryProposal) Type() enum.MemoryType             { return p.mtype }
-func (p *MemoryProposal) Name() string                      { return p.name }
-func (p *MemoryProposal) Description() string               { return p.description }
-func (p *MemoryProposal) Body() string                      { return p.body }
-func (p *MemoryProposal) Reason() string                    { return p.reason }
-func (p *MemoryProposal) Evidence() string                  { return p.evidence }
-func (p *MemoryProposal) TargetID() string                  { return p.targetID }
-func (p *MemoryProposal) TargetUpdatedAt() time.Time        { return p.targetUpdatedAt }
-func (p *MemoryProposal) Similar() []string                 { return p.similar }
-func (p *MemoryProposal) Status() enum.MemoryProposalStatus { return p.status }
-func (p *MemoryProposal) AcceptedID() string                { return p.acceptedID }
-func (p *MemoryProposal) CreatedAt() time.Time              { return p.createdAt }
-func (p *MemoryProposal) DecidedAt() time.Time              { return p.decidedAt }
+func (p *MemoryProposal) ID() string                         { return p.id }
+func (p *MemoryProposal) ConversationID() string             { return p.conversationID }
+func (p *MemoryProposal) MessageID() string                  { return p.messageID }
+func (p *MemoryProposal) Op() enum.MemoryProposalOp          { return p.op }
+func (p *MemoryProposal) Scope() valueobject.MemoryScope     { return p.scope }
+func (p *MemoryProposal) Machine() valueobject.MemoryMachine { return p.machine }
+func (p *MemoryProposal) Type() enum.MemoryType              { return p.mtype }
+func (p *MemoryProposal) Name() string                       { return p.name }
+func (p *MemoryProposal) Description() string                { return p.description }
+func (p *MemoryProposal) Body() string                       { return p.body }
+func (p *MemoryProposal) Reason() string                     { return p.reason }
+func (p *MemoryProposal) Evidence() string                   { return p.evidence }
+func (p *MemoryProposal) TargetID() string                   { return p.targetID }
+func (p *MemoryProposal) TargetUpdatedAt() time.Time         { return p.targetUpdatedAt }
+func (p *MemoryProposal) Similar() []string                  { return p.similar }
+func (p *MemoryProposal) Status() enum.MemoryProposalStatus  { return p.status }
+func (p *MemoryProposal) AcceptedID() string                 { return p.acceptedID }
+func (p *MemoryProposal) CreatedAt() time.Time               { return p.createdAt }
+func (p *MemoryProposal) DecidedAt() time.Time               { return p.decidedAt }

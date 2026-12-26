@@ -126,6 +126,7 @@ const PAGE_FILES = {
   skills: ['skills.js'],
   plugins: ['plugins.js'],
   computer: ['computer.js'],
+  ssh: ['sshmachines.js'],
   channels: ['channels.js'],
   contacts: ['contacts.js'],
   profile: ['settings.js'],

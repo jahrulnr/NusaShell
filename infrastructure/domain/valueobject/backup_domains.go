@@ -118,6 +118,7 @@ type ExportedChannelSettings struct {
 type ExportedMemory struct {
 	ID          string     `json:"id"`
 	Scope       string     `json:"scope"`
+	Machine     string     `json:"machine"`
 	Type        string     `json:"type"`
 	Name        string     `json:"name"`
 	Description string     `json:"description"`

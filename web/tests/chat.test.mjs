@@ -693,8 +693,8 @@ test('pending drained by the next turn drops the marker back to the running valu
   delete info.pending;
   info.providerId = 'p2';
   info.modelId = 'm2';
-  ws.serve({ type: 'conversation.updated', conversationId: 'c_1', payload: { state: 'option' } });
-  await sleep(60);
+  ws.serve({ type: 'resource.changed', payload: { kind: 'conversation', id: 'c_1' } });
+  await sleep(350);
   assert.equal(r.info.pending, undefined, 'the drained record carries no pending');
   assert.equal(r.info.providerId, 'p2');
   assert.deepEqual([chat.selection(r).providerId, chat.selection(r).modelId], ['p2', 'm2'], 'now the running value');
@@ -2761,7 +2761,7 @@ test('a hidden tab polls nothing, and a visible one is owed one read at once', a
   assert.equal(reads(), hid, 'hidden means no polling, ever');
   document.hidden = false;
   fireEvent('visibilitychange');
-  await sleep(40);
+  await sleep(300); // the wake coalesces into one read 250 ms out
   assert.equal(reads(), hid + 1, 'one catch-up read now, not a wait for the clock');
 });
 
@@ -2959,7 +2959,7 @@ test('a sidekick answer for an id the lead no longer names is dropped', async ()
   assert.notEqual(r.sidekick?.id, 'c_old');
 });
 
-test('a providers.changed frame rereads the shared provider catalog', async () => {
+test('a resource.changed provider notice rereads the shared provider catalog', async () => {
   let body = { data: [{ id: 'or', name: 'OpenRouter', broken: false, models: [{ id: 'm1', name: 'Model One', listed: true }] }] };
   mockApi({ 'GET /api/providers': () => body });
   await chat.loadProviders();
@@ -2967,7 +2967,7 @@ test('a providers.changed frame rereads the shared provider catalog', async () =
 
   body = { data: [{ id: 'or', name: 'OpenRouter', broken: false, models: [{ id: 'm2', name: 'Model Two', listed: true }] }] };
   calls.length = 0;
-  ws.serve({ type: 'providers.changed', payload: { providerId: 'or' } });
+  ws.serve({ type: 'resource.changed', payload: { kind: 'provider', id: 'or' } });
   for (let i = 0; i < 20 && state.providers.items[0]?.models?.[0]?.id !== 'm2'; i++) await sleep(50);
   assert.deepEqual(state.providers.items, body.data);
   const reads = calls.filter((c) => c.method === 'GET' && c.url.startsWith('/api/providers'));

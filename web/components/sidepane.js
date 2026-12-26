@@ -15,7 +15,7 @@ import { GitPane } from './git.js';
 import { WorkersPane } from './workers.js';
 import { FilesPane } from './filespane.js';
 import { repoChoices, useGitRepos } from '../lib/git.js';
-import { placeParams } from '../lib/place.js';
+import { placeParams, remotePlace } from '../lib/place.js';
 
 const TABS = [
   { id: 'browser', icon: 'globe', label: 'Browser' },
@@ -63,10 +63,13 @@ export function paneProjectId(r) {
 // Git only when the server reports a folder git serves, and Workers only
 // while the room has worker rows. Availability is the server's answer — a
 // place still loading, or one whose folders are not repositories, shows no
-// Git tab at all.
-export function paneTabs(projectId, repos, workerCount = 0) {
-  const git = repoChoices(repos?.roots).length > 0;
-  return TABS.filter((t) => (t.id !== 'board' || projectId) && (t.id !== 'git' || git) && (t.id !== 'workers' || workerCount > 0));
+// Git tab at all. A remote place drops the tabs that only this computer
+// can serve.
+const LOCAL_PANE_TABS = new Set(['files', 'git', 'terminal']);
+export function paneTabs(projectId, repos, workerCount = 0, remote = false) {
+  const git = !remote && repoChoices(repos?.roots).length > 0;
+  return TABS.filter((t) => (!remote || !LOCAL_PANE_TABS.has(t.id))
+    && (t.id !== 'board' || projectId) && (t.id !== 'git' || git) && (t.id !== 'workers' || workerCount > 0));
 }
 
 // TabButton is one pane tab. In a narrow pane its word drops and the icon
@@ -82,8 +85,8 @@ function TabButton({ tab, active, onClick, children }) {
 
 export function PaneButtons({ pane, setPane, room: r }) {
   const pid = paneProjectId(r);
-  const repos = useGitRepos(placeParams(r));
-  return html`${paneTabs(pid, repos, r.workers?.items?.length || 0).slice(1).map((t) => html`<${IconButton} key=${t.id} icon=${t.icon} label=${t.label} active=${pane === t.id}
+  const repos = useGitRepos(placeParams(r), !remotePlace(r));
+  return html`${paneTabs(pid, repos, r.workers?.items?.length || 0, remotePlace(r)).slice(1).map((t) => html`<${IconButton} key=${t.id} icon=${t.icon} label=${t.label} active=${pane === t.id}
     aria-pressed=${pane === t.id} onClick=${() => setPane(pane === t.id ? null : t.id)} />`)}`;
 }
 
@@ -93,10 +96,18 @@ export function SidePane({ room: r, browser, pane, setPane }) {
   const place = placeParams(r);
   const scope = scopeKey(r);
   const pid = paneProjectId(r);
-  const repos = useGitRepos(place);
+  const remote = remotePlace(r);
+  const repos = useGitRepos(place, !remote);
   const tabs = mounted.scope === scope ? mounted.tabs : {};
-  const shown = paneTabs(pid, repos, r.workers?.items?.length || 0);
-  const roots = useRoots(r, pane === 'files' || pane === 'terminal' || pane === 'git');
+  const shown = paneTabs(pid, repos, r.workers?.items?.length || 0, remote);
+  // A pane open on a tab this place no longer offers — the room moved to a
+  // machine, or the folder it read went away — switches to the first tab
+  // still offered, or closes when none is.
+  const offeredPane = shown.some((t) => t.id === pane) ? pane : (shown[0]?.id || null);
+  useEffect(() => {
+    if (pane && offeredPane !== pane) setPane(offeredPane);
+  }, [pane, offeredPane, setPane]);
+  const roots = useRoots(r, offeredPane === 'files' || offeredPane === 'terminal' || offeredPane === 'git');
   // The tab strip shows no scrollbar: the wheel scrolls it, and the active
   // tab comes into view when the pane or the tab count changes, or when the
   // strip loses room.
@@ -109,8 +120,8 @@ export function SidePane({ room: r, browser, pane, setPane }) {
     const ro = new ResizeObserver(show);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [pane, shown.length]);
-  useEffect(() => { if (pane) setMounted((m) => ({ scope, tabs: { ...(m.scope === scope ? m.tabs : {}), [pane]: true } })); }, [pane, scope]);
+  }, [offeredPane, shown.length]);
+  useEffect(() => { if (pane && offeredPane) setMounted((m) => ({ scope, tabs: { ...(m.scope === scope ? m.tabs : {}), [offeredPane]: true } })); }, [pane, offeredPane, scope]);
   if (!pane) return null;
   return html`<aside id="thread-sidepane" ref=${aside} aria-label="Side pane"
     style=${state.prefs.threadSidePaneWidth ? { '--pane-width': `${state.prefs.threadSidePaneWidth}px` } : undefined}
@@ -119,17 +130,17 @@ export function SidePane({ room: r, browser, pane, setPane }) {
     <div class="sidepane-head flex items-center gap-1 h-12 pr-2 border-b border-line shrink-0 window-drag">
       <div ref=${strip} role="tablist" aria-label="Side pane tabs" onWheel=${(e) => { e.currentTarget.scrollLeft += e.deltaY; }}
         class="sidepane-tabs flex items-center gap-1 flex-1 min-w-0 h-full px-2 overflow-x-auto overflow-y-hidden">
-        ${shown.map((t) => html`<${TabButton} key=${t.id} tab=${t} active=${pane === t.id} onClick=${() => setPane(t.id)}>
+        ${shown.map((t) => html`<${TabButton} key=${t.id} tab=${t} active=${offeredPane === t.id} onClick=${() => setPane(t.id)}>
           ${t.id === 'browser' && browser.open && html`<span class="size-1.5 rounded-full bg-ok"></span>`}
         <//>`)}
       </div>
       <${IconButton} icon="x" label="Close the side pane" class="shrink-0" onClick=${() => setPane(null)} />
     </div>
-    ${pane === 'browser' && html`<${BrowserPanel} room=${r} browser=${browser} />`}
-    ${(tabs.files || pane === 'files') && html`<div key=${'files' + scope} class=${cx('flex-1 min-h-0 flex-col', pane === 'files' ? 'flex' : 'hidden')}><${FilesPane} room=${r} place=${place} roots=${roots} active=${pane === 'files'} /></div>`}
-    ${(tabs.git || pane === 'git') && html`<div key=${'git' + scope} class=${cx('flex-1 min-h-0 flex-col', pane === 'git' ? 'flex' : 'hidden')}><${GitPane} place=${place} room=${r} roots=${roots} /></div>`}
-    ${(tabs.board || pane === 'board') && html`<div key=${'board' + pid} class=${cx('flex-1 min-h-0 flex-col', pane === 'board' ? 'flex' : 'hidden')}><${BoardPane} room=${r} projectId=${pid} open=${r.boardOpen} /></div>`}
-    ${(tabs.terminal || pane === 'terminal') && html`<div key=${'terminal' + scope} class=${cx('flex-1 min-h-0 flex-col', pane === 'terminal' ? 'flex' : 'hidden')}><${TerminalPane} room=${r} place=${place} roots=${roots} active=${pane === 'terminal'} /></div>`}
-    ${(tabs.workers || pane === 'workers') && html`<div key=${'workers' + scope} class=${cx('flex-1 min-h-0 flex-col', pane === 'workers' ? 'flex' : 'hidden')}><${WorkersPane} room=${r} /></div>`}
+    ${offeredPane === 'browser' && html`<${BrowserPanel} room=${r} browser=${browser} />`}
+    ${(tabs.files || offeredPane === 'files') && html`<div key=${'files' + scope} class=${cx('flex-1 min-h-0 flex-col', offeredPane === 'files' ? 'flex' : 'hidden')}><${FilesPane} room=${r} place=${place} roots=${roots} active=${offeredPane === 'files'} /></div>`}
+    ${(tabs.git || offeredPane === 'git') && html`<div key=${'git' + scope} class=${cx('flex-1 min-h-0 flex-col', offeredPane === 'git' ? 'flex' : 'hidden')}><${GitPane} place=${place} room=${r} roots=${roots} /></div>`}
+    ${(tabs.board || offeredPane === 'board') && html`<div key=${'board' + pid} class=${cx('flex-1 min-h-0 flex-col', offeredPane === 'board' ? 'flex' : 'hidden')}><${BoardPane} room=${r} projectId=${pid} open=${r.boardOpen} /></div>`}
+    ${(tabs.terminal || offeredPane === 'terminal') && html`<div key=${'terminal' + scope} class=${cx('flex-1 min-h-0 flex-col', offeredPane === 'terminal' ? 'flex' : 'hidden')}><${TerminalPane} room=${r} place=${place} roots=${roots} active=${offeredPane === 'terminal'} /></div>`}
+    ${(tabs.workers || offeredPane === 'workers') && html`<div key=${'workers' + scope} class=${cx('flex-1 min-h-0 flex-col', offeredPane === 'workers' ? 'flex' : 'hidden')}><${WorkersPane} room=${r} /></div>`}
   </aside>`;
 }

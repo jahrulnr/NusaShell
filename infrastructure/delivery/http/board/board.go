@@ -323,7 +323,7 @@ func (s *server) comment(c *gin.Context, projectID string) {
 }
 
 // getComment answers one stored comment — the read a client makes when a
-// board.changed commentChange names a loaded row. It is a plain read: no
+// resource.changed commentChange names a loaded row. It is a plain read: no
 // owner restriction, archived tickets still answer.
 func (s *server) getComment(c *gin.Context, projectID string) {
 	out, err := s.board.GetComment(c.Request.Context(), projectID, c.Param("ref"), c.Param("commentId"))

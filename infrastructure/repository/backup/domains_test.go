@@ -95,7 +95,7 @@ func seedDomains(t *testing.T, l *testLayout) {
 	}
 
 	memRepo := repomemory.New(l.appDB)
-	live, err := aggregate.NewMemory("", valueobject.GlobalMemoryScope(), enum.MemoryTypeUser,
+	live, err := aggregate.NewMemory("", valueobject.GlobalMemoryScope(), valueobject.SharedMemoryMachine(), enum.MemoryTypeUser,
 		"pref-dark", "UI preference", "prefers dark mode", enum.MemorySourceOwner, "owner", now)
 	if err != nil {
 		t.Fatal(err)
@@ -103,7 +103,7 @@ func seedDomains(t *testing.T, l *testLayout) {
 	if err := memRepo.Save(ctx, live); err != nil {
 		t.Fatal(err)
 	}
-	archived, err := aggregate.NewMemory("", valueobject.GlobalMemoryScope(), enum.MemoryTypeFeedback,
+	archived, err := aggregate.NewMemory("", valueobject.GlobalMemoryScope(), valueobject.SharedMemoryMachine(), enum.MemoryTypeFeedback,
 		"old-note", "stale", "no longer true", enum.MemorySourceAgent, "c_1", now)
 	if err != nil {
 		t.Fatal(err)
@@ -120,7 +120,7 @@ func seedDomains(t *testing.T, l *testLayout) {
 
 	proposal, err := aggregate.NewMemoryProposal("", aggregate.MemoryProposalInput{
 		ConversationID: "c_1", MessageID: "m_1", Op: enum.MemoryProposalAdd,
-		Scope: valueobject.GlobalMemoryScope(), Type: enum.MemoryTypeUser,
+		Scope: valueobject.GlobalMemoryScope(), Machine: valueobject.SharedMemoryMachine(), Type: enum.MemoryTypeUser,
 		Name: "maybe-fact", Description: "d", Body: "b", Evidence: "remember this fact",
 	}, now)
 	if err != nil {

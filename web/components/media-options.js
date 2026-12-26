@@ -4,6 +4,7 @@
 // on the model in its provider, one model at a time.
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { api, errorText } from '../lib/api.js';
+import { useFreshness } from '../lib/freshness.js';
 import { Icon } from './icons.js';
 import { Button, Select, Spinner, TextInput } from './ui.js';
 
@@ -58,15 +59,17 @@ export function MediaOptions({ media, providerId, modelId, value, onSaved }) {
   const [saveErr, setSaveErr] = useState('');
   const flight = useRef(0);
 
-  const load = async (refresh) => {
+  const load = async (refresh, quiet) => {
     const n = ++flight.current;
-    setPhase('loading'); setErr(''); setSlow(false);
+    if (!quiet) { setPhase('loading'); setErr(''); setSlow(false); }
     const timer = setTimeout(() => { if (n === flight.current) setSlow(true); }, 2500);
     try {
       const res = await api.mediaCapabilities(providerId, modelId, endpoint, refresh);
       if (n === flight.current) { setCaps(res); setPhase('ready'); }
     } catch (e) {
-      if (n === flight.current) { setErr(errorText(e)); setPhase('error'); }
+      // A quiet failure keeps the capabilities on screen; the saved values
+      // and the owner's picks are untouched either way.
+      if (n === flight.current && !quiet) { setErr(errorText(e)); setPhase('error'); }
     }
     clearTimeout(timer);
   };
@@ -74,6 +77,10 @@ export function MediaOptions({ media, providerId, modelId, value, onSaved }) {
   // counter; a new model starts from its own capabilities.
   useEffect(() => { setCaps(null); setSaveErr(''); }, [providerId, modelId]);
   useEffect(() => { load(false); }, [providerId, modelId, endpoint]);
+  // Provider and setting changes elsewhere can change what this model
+  // takes: re-read quietly (the provider record is always fresh; only the
+  // live probe stays cached). No loading flash, no lost picks.
+  useFreshness(['provider', 'setting'], () => { if (providerId && modelId) void load(false, true); });
 
   const write = async (next) => {
     const clean = { endpoint: next.endpoint || '', options: next.options || {}, providerOptions: {} };
@@ -193,7 +200,19 @@ export function MediaOptions({ media, providerId, modelId, value, onSaved }) {
 export function OptionControl({ d, value, onSet }) {
   const [text, setText] = useState(value === undefined ? '' : String(value));
   const [bad, setBad] = useState('');
-  useEffect(() => { setText(value === undefined ? '' : String(value)); setBad(''); }, [value]);
+  // adopted is the value the field last took from the document: an incoming
+  // value replaces the text only while the text still equals it (or the
+  // value itself), so a typed draft survives a quiet capabilities re-read.
+  const adopted = useRef(value === undefined ? '' : String(value));
+  useEffect(() => {
+    const next = value === undefined ? '' : String(value);
+    setText((t) => {
+      const keep = t !== adopted.current && t !== next;
+      if (!keep) adopted.current = next;
+      return keep ? t : next;
+    });
+    setBad('');
+  }, [value]);
   const help = html`${d.description && html`<span class="text-xs text-faint">${d.description}</span>`}
     ${d.warning && html`<span class="text-xs text-warn">${d.warning}</span>`}`;
   const label = d.label || d.key;

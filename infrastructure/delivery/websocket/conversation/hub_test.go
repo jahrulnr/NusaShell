@@ -2101,6 +2101,28 @@ func TestPlanUsageBroadcastsServerLevelNotice(t *testing.T) {
 	}
 }
 
+// A room change belongs to no turn: every socket hears the resource
+// notice as an unsequenced payload-only frame.
+func TestRoomChangedBroadcastsResourceNotice(t *testing.T) {
+	h := newHub(t, stubSender{})
+	ws := dial(t, h)
+	h.RoomChanged("c_1")
+	f := readFrame(t, ws)
+	if f.Type != "resource.changed" || f.ConversationID != "" || f.TurnID != "" || f.Seq != nil {
+		t.Fatalf("resource frame = %+v", f)
+	}
+	var payload struct {
+		Kind string `json:"kind"`
+		ID   string `json:"id"`
+	}
+	if err := json.Unmarshal(f.Payload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.Kind != "conversation" || payload.ID != "c_1" {
+		t.Fatalf("payload = %+v", payload)
+	}
+}
+
 // A board change belongs to no room and no turn: every socket hears the
 // project ticket notice as an unsequenced payload-only frame.
 func TestBoardChangedBroadcastsServerLevelNotice(t *testing.T) {
@@ -2108,22 +2130,23 @@ func TestBoardChangedBroadcastsServerLevelNotice(t *testing.T) {
 	ws := dial(t, h)
 	h.BoardChanged("p_1", "tk_1")
 	f := readFrame(t, ws)
-	if f.Type != "board.changed" || f.ConversationID != "" || f.TurnID != "" || f.Seq != nil {
+	if f.Type != "resource.changed" || f.ConversationID != "" || f.TurnID != "" || f.Seq != nil {
 		t.Fatalf("board frame = %+v", f)
 	}
 	var payload struct {
+		Kind      string `json:"kind"`
+		ID        string `json:"id"`
 		ProjectID string `json:"projectId"`
-		TicketID  string `json:"ticketId"`
 	}
 	if err := json.Unmarshal(f.Payload, &payload); err != nil {
 		t.Fatal(err)
 	}
-	if payload.ProjectID != "p_1" || payload.TicketID != "tk_1" {
+	if payload.Kind != "ticket" || payload.ID != "tk_1" || payload.ProjectID != "p_1" {
 		t.Fatalf("payload = %+v", payload)
 	}
 }
 
-// A comment edit or delete rides the same board.changed frame with the
+// A comment edit or delete rides the same resource.changed frame with the
 // targeted commentChange: an edit carries id and body — the empty string
 // included — while a delete carries id and deleted instead.
 func TestBoardCommentChangedBroadcastsTargetedNotice(t *testing.T) {
@@ -2133,18 +2156,19 @@ func TestBoardCommentChangedBroadcastsTargetedNotice(t *testing.T) {
 	// never leaves the server in an event.
 	h.BoardCommentChanged("p_1", "tk_1", appboard.CommentChange{ID: "cm_1", Deleted: false})
 	f := readFrame(t, ws)
-	if f.Type != "board.changed" || f.ConversationID != "" || f.TurnID != "" || f.Seq != nil {
+	if f.Type != "resource.changed" || f.ConversationID != "" || f.TurnID != "" || f.Seq != nil {
 		t.Fatalf("board frame = %+v", f)
 	}
 	var payload struct {
+		Kind          string         `json:"kind"`
+		ID            string         `json:"id"`
 		ProjectID     string         `json:"projectId"`
-		TicketID      string         `json:"ticketId"`
 		CommentChange map[string]any `json:"commentChange"`
 	}
 	if err := json.Unmarshal(f.Payload, &payload); err != nil {
 		t.Fatal(err)
 	}
-	if payload.ProjectID != "p_1" || payload.TicketID != "tk_1" {
+	if payload.Kind != "ticket" || payload.ID != "tk_1" || payload.ProjectID != "p_1" {
 		t.Fatalf("payload = %+v", payload)
 	}
 	change := payload.CommentChange
@@ -2179,16 +2203,17 @@ func TestProvidersChangedBroadcastsServerLevelNotice(t *testing.T) {
 	ws := dial(t, h)
 	h.ProvidersChanged("or")
 	f := readFrame(t, ws)
-	if f.Type != "providers.changed" || f.ConversationID != "" || f.TurnID != "" || f.Seq != nil {
+	if f.Type != "resource.changed" || f.ConversationID != "" || f.TurnID != "" || f.Seq != nil {
 		t.Fatalf("providers frame = %+v", f)
 	}
 	var payload struct {
-		ProviderID string `json:"providerId"`
+		Kind string `json:"kind"`
+		ID   string `json:"id"`
 	}
 	if err := json.Unmarshal(f.Payload, &payload); err != nil {
 		t.Fatal(err)
 	}
-	if payload.ProviderID != "or" {
+	if payload.Kind != "provider" || payload.ID != "or" {
 		t.Fatalf("payload = %+v", payload)
 	}
 }

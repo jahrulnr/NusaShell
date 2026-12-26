@@ -46,7 +46,7 @@ func NewSkillValidateTool(validate ValidateFunc) (dservice.Tool, error) {
 		"Check a staged skill directory against the rules the learned-skill catalog enforces, without writing anything: the frontmatter keys, the name and description, the genre's body contract (procedure: ## Steps and ## Verify within the size caps; manual: routing sections and every named file shipped), the supporting-file layout under references/, templates/, assets/ and scripts/, the content scan, and overlap with the live catalog. Evidence is not checked here; skill_manage proves it when the skill is submitted. Run it after each edit until it reports no violations.",
 		json.RawMessage(`{"type":"object","properties":{"path":{"type":"string","description":"the skill directory holding SKILL.md: absolute, or relative to the thread's workspace"},"kind":{"type":"string","enum":["tool","method"],"description":"default method"},"genre":{"type":"string","enum":["procedure","manual"],"description":"default procedure"}},"required":["path"]}`),
 		true,
-		enum.ToolPermissionGeneral,
+		enum.ToolPermissionAgent,
 		valueobject.ReadOnly(),
 	)
 	if err != nil {
@@ -74,7 +74,7 @@ func (tool *SkillValidateTool) Execute(ctx context.Context, call entity.ToolCall
 		return dservice.ToolResult{}, errors.New("path is required")
 	}
 	if !filepath.IsAbs(in.Path) {
-		workspace := dservice.WorkspaceDir(ctx)
+		workspace := dservice.HostFolder(ctx)
 		if workspace == "" {
 			return dservice.ToolResult{}, errors.New("path is relative and the turn has no workspace to resolve it against")
 		}
@@ -84,7 +84,7 @@ func (tool *SkillValidateTool) Execute(ctx context.Context, call entity.ToolCall
 	// staging folder only; an absolute path outside it is refused like the
 	// file tools refuse it.
 	if dservice.ConfinedWorkspace(ctx) {
-		root := filepath.Clean(dservice.WorkspaceDir(ctx))
+		root := filepath.Clean(dservice.HostFolder(ctx))
 		rel, err := filepath.Rel(root, filepath.Clean(in.Path))
 		if root == "." || root == "" || err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			return dservice.ToolResult{}, errors.New("path is outside this room's workspace")

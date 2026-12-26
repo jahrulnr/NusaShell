@@ -10,6 +10,7 @@ import (
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
@@ -68,7 +69,11 @@ func (r rooms) Info(_ context.Context, id string) (drepo.ConversationInfo, error
 		}
 		return info, nil
 	}
-	return drepo.ConversationInfo{ID: id, ProjectID: p}, nil
+	// "p_1@st_a" is a thread of project p_1 whose tools run on SSH machine st_a.
+	if project, target, remote := strings.Cut(p, "@"); remote {
+		return drepo.ConversationInfo{ID: id, ProjectID: project, Environment: enum.EnvironmentSSH, EnvironmentTargetID: target}, nil
+	}
+	return drepo.ConversationInfo{ID: id, ProjectID: p, Environment: enum.EnvironmentLocal}, nil
 }
 
 func (r rooms) LoadAt(context.Context, string, int, int) ([]entity.Message, error) {
@@ -119,7 +124,7 @@ func setupWithProjects(t *testing.T, emb dservice.Embedder, projects drepo.Proje
 	mode := "suggest"
 	app := New(Deps{
 		Memories: repomemory.New(db), Proposals: repomemory.NewProposals(db),
-		Projects: projects, Rooms: rooms{"c_web": "", "c_proj": "p_1", "c_other": "p_2", "c_off": "off", "c_sbx": "sandboxed"}, Embed: emb, Redact: redact.String,
+		Projects: projects, Rooms: rooms{"c_web": "", "c_proj": "p_1", "c_other": "p_2", "c_off": "off", "c_sbx": "sandboxed", "c_ssh_a": "p_1@st_a", "c_ssh_b": "p_1@st_b"}, Embed: emb, Redact: redact.String,
 		Enabled: func() bool { return on }, Consolidation: func() string { return mode },
 	})
 	now := time.Date(2026, 11, 23, 10, 0, 0, 0, time.UTC)
@@ -215,7 +220,7 @@ func TestVisibilityAndIndex(t *testing.T) {
 	if idx, _ := app.Index(ctx, "c_proj"); !strings.Contains(idx, "Postgres · STALE") {
 		t.Fatalf("stale:\n%s", idx)
 	}
-	if _, err := app.Mark(ctx, "c_proj", "stack", "", "verified", ""); err != nil {
+	if _, err := app.Mark(ctx, "c_proj", "stack", "", "", "verified", ""); err != nil {
 		t.Fatal(err)
 	}
 	if idx, _ := app.Index(ctx, "c_proj"); strings.Contains(idx, "Postgres · ") {
@@ -289,10 +294,10 @@ func TestProjectMemoryGatesBlockDisabledScopes(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"who", "stack"} {
-		if _, err := app.Mark(ctx, "c_proj", name, "", "verified", ""); code(err) != 404 {
+		if _, err := app.Mark(ctx, "c_proj", name, "", "", "verified", ""); code(err) != 404 {
 			t.Fatalf("default mark reached disabled memory %q: %v", name, err)
 		}
-		if _, err := app.Forget(ctx, "c_proj", name, "", "test"); code(err) != 404 {
+		if _, err := app.Forget(ctx, "c_proj", name, "", "", "test"); code(err) != 404 {
 			t.Fatalf("default forget reached disabled memory %q: %v", name, err)
 		}
 	}
@@ -303,10 +308,10 @@ func TestProjectMemoryGatesBlockDisabledScopes(t *testing.T) {
 		if _, err := app.Recall(ctx, "c_proj", RecallInput{Query: "Postgres", Scope: scope}); code(err) != 409 {
 			t.Fatalf("scoped search in disabled %s = %v, want 409", scope, err)
 		}
-		if _, err := app.Mark(ctx, "c_proj", "who", scope, "verified", ""); code(err) != 409 {
+		if _, err := app.Mark(ctx, "c_proj", "who", scope, "", "verified", ""); code(err) != 409 {
 			t.Fatalf("mark in disabled %s = %v, want 409", scope, err)
 		}
-		if _, err := app.Forget(ctx, "c_proj", "who", scope, "test"); code(err) != 409 {
+		if _, err := app.Forget(ctx, "c_proj", "who", scope, "", "test"); code(err) != 409 {
 			t.Fatalf("forget in disabled %s = %v, want 409", scope, err)
 		}
 	}
@@ -387,10 +392,10 @@ func TestMarkForgetRestorePurge(t *testing.T) {
 	app, now, _ := setup(t, nil)
 	ctx := context.Background()
 	res, _ := app.Save(ctx, "c_web", SaveInput{Name: "editor", Type: "user", Description: "Owner uses Helix", Body: "b"})
-	if _, err := app.Mark(ctx, "c_web", "editor", "", "stale", ""); code(err) != 400 {
+	if _, err := app.Mark(ctx, "c_web", "editor", "", "", "stale", ""); code(err) != 400 {
 		t.Fatalf("stale without a reason: %v", err)
 	}
-	v, err := app.Mark(ctx, "c_web", "editor", "", "stale", "owner mentioned switching to Zed")
+	v, err := app.Mark(ctx, "c_web", "editor", "", "", "stale", "owner mentioned switching to Zed")
 	if err != nil || v.Status != "stale" || v.Freshness != "stale" {
 		t.Fatalf("mark stale: %+v %v", v, err)
 	}
@@ -403,7 +408,7 @@ func TestMarkForgetRestorePurge(t *testing.T) {
 	if got, _ := app.Recall(ctx, "c_web", RecallInput{Query: "helix editor", IncludeStale: true}); len(got.Memories) != 1 {
 		t.Fatalf("include_stale: %+v", got)
 	}
-	if _, err := app.Forget(ctx, "c_web", "editor", "", "owner asked"); err != nil {
+	if _, err := app.Forget(ctx, "c_web", "editor", "", "", "owner asked"); err != nil {
 		t.Fatal(err)
 	}
 	if idx, _ := app.Index(ctx, "c_web"); strings.Contains(idx, "editor") {
@@ -511,7 +516,7 @@ func TestProjectDeleteArchivesAndRestoreBringsBack(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := app.Forget(ctx, "c_proj", "gone", "", "was wrong"); err != nil {
+	if _, err := app.Forget(ctx, "c_proj", "gone", "", "", "was wrong"); err != nil {
 		t.Fatal(err)
 	}
 	if err := app.ForgetProject(ctx, "p_1"); err != nil {
@@ -544,17 +549,17 @@ func TestMarkForgetGlobalRefusedInLocalOnlyProject(t *testing.T) {
 		fn   func() error
 	}{
 		{"mark", func() error {
-			_, err := app.Mark(ctx, "c_proj", "shared", "global", "stale", "reason text")
+			_, err := app.Mark(ctx, "c_proj", "shared", "global", "", "stale", "reason text")
 			return err
 		}},
-		{"forget", func() error { _, err := app.Forget(ctx, "c_proj", "shared", "global", "reason text"); return err }},
+		{"forget", func() error { _, err := app.Forget(ctx, "c_proj", "shared", "global", "", "reason text"); return err }},
 	} {
 		if err := call.fn(); err == nil || !strings.Contains(err.Error(), "stay in the project") {
 			t.Fatalf("%s on a global memory from a switched room: %v", call.name, err)
 		}
 	}
 	// The same calls from an ordinary room still work.
-	if _, err := app.Mark(ctx, "c_web", "shared", "global", "stale", "owner said so"); err != nil {
+	if _, err := app.Mark(ctx, "c_web", "shared", "global", "", "stale", "owner said so"); err != nil {
 		t.Fatalf("outside room mark refused: %v", err)
 	}
 }

@@ -30,6 +30,7 @@ import (
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
 	repoprovider "github.com/jahrulnr/nusashell/infrastructure/repository/provider"
 	reposecret "github.com/jahrulnr/nusashell/infrastructure/repository/secret"
+	repoworkspace "github.com/jahrulnr/nusashell/infrastructure/repository/workspace"
 	coretext "github.com/jahrulnr/nusashell/infrastructure/service/core/text"
 	textcompletion "github.com/jahrulnr/nusashell/infrastructure/service/core/text/completion"
 	toolsummary "github.com/jahrulnr/nusashell/infrastructure/service/tool/summary"
@@ -1183,6 +1184,12 @@ func (virtualWorkspace) OpenHost(context.Context, string) (io.ReadCloser, fs.Fil
 
 func (virtualWorkspace) HostURI(string) string { return "" }
 
+func (virtualWorkspace) Paths() drepo.Paths { return repoworkspace.NewLocal().Paths() }
+
+func (virtualWorkspace) Scan(context.Context, string, drepo.TextScan, func(string, []byte) error) error {
+	return fmt.Errorf("scans unsupported on virtual workspace")
+}
+
 func (t environmentTool) Execute(context.Context, entity.ToolCall, dservice.ToolEmitter) (dservice.ToolResult, error) {
 	return dservice.ToolResult{Text: t.label}, nil
 }
@@ -1290,7 +1297,7 @@ func TestSendSelectsEnvironmentPerConversationAndResume(t *testing.T) {
 	orphan, _ := aggregate.NewConversation("unavailable-room")
 	orphan.SetProviderID("gw1")
 	orphan.SetModelID("m1")
-	if err := orphan.SetEnvironment(enum.EnvironmentSSH); err != nil {
+	if err := orphan.SetEnvironment(enum.EnvironmentSSH, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := convs.Save(t.Context(), orphan); err != nil {

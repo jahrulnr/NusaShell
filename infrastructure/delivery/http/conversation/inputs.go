@@ -136,17 +136,18 @@ func (s *server) queueInput(c *gin.Context) {
 		return
 	}
 	opts := appjob.SendOptions{
-		Origin:        valueobject.TurnOrigin{Kind: enum.TurnOriginWeb},
-		Upstream:      strings.TrimSpace(payload.Upstream),
-		Workspace:     strings.TrimSpace(payload.Workspace),
-		Agent:         strings.TrimSpace(payload.AgentID),
-		Persona:       strings.TrimSpace(payload.PersonaID),
-		Fusion:        strings.TrimSpace(payload.FusionID),
-		AgentOptions:  payload.AgentOptions,
-		Project:       strings.TrimSpace(payload.ProjectID),
-		Studio:        enum.ModelType(strings.TrimSpace(payload.Studio)),
-		StudioOptions: nil,
-		StudioParams:  nil,
+		Origin:              valueobject.TurnOrigin{Kind: enum.TurnOriginWeb},
+		Upstream:            strings.TrimSpace(payload.Upstream),
+		Workspace:           strings.TrimSpace(payload.Workspace),
+		EnvironmentTargetID: strings.TrimSpace(payload.EnvironmentTargetID),
+		Agent:               strings.TrimSpace(payload.AgentID),
+		Persona:             strings.TrimSpace(payload.PersonaID),
+		Fusion:              strings.TrimSpace(payload.FusionID),
+		AgentOptions:        payload.AgentOptions,
+		Project:             strings.TrimSpace(payload.ProjectID),
+		Studio:              enum.ModelType(strings.TrimSpace(payload.Studio)),
+		StudioOptions:       nil,
+		StudioParams:        nil,
 	}
 	if payload.Environment != "" {
 		environment, ok := enum.ParseEnvironment(strings.TrimSpace(payload.Environment))

@@ -151,6 +151,9 @@ type Deps struct {
 	// api key or refreshed account sign-in.
 	Credentials  appprovider.CredentialResolver
 	Environments map[enum.Environment]EnvironmentDriver
+	// SSH answers the environment of one saved SSH target; not found, with
+	// a stable error identity, when the target does not exist.
+	SSH func(ctx context.Context, targetID string) (EnvironmentDriver, error)
 	// Media is the explicit-model generation surface studio rooms use; nil
 	// means studio rooms are unavailable in this build.
 	Media StudioMedia

@@ -842,6 +842,12 @@ before sealing, or under a lost key — reads as absent (404), so it is set
 again like a missing one. The key and the database live side by side: sealing protects a
 copied database or backup, not a reader of the whole storage directory.
 
+An SSH machine's password, pasted private key, and passphrase are entries
+named `ssh/<target id>/password`, `.../private_key`, and `.../passphrase`.
+The `ssh_targets` row holds only which way the machine signs in (`auth`,
+migration `0078`); the entries it no longer uses are deleted with the edit
+that stops using them, or with the machine.
+
 ## Diagnostic log
 
 `logs/` implements the `Logger` port — a write-only diagnostic sink for
@@ -959,7 +965,9 @@ names alone, and automation run history, memory embeddings, and
 proposals are never exported. Project records carry
 `memoryGlobalEnabled`, `memoryProjectEnabled`, and `localModelsOnly`;
 a document written before a field existed restores the released default
-(memory enabled, local-models-only off). `hasOwnerPassword`
+(memory enabled, local-models-only off). A memory record carries its
+`machine`; one written before the field existed restores as shared for
+`user` and `feedback` and `local` for the rest. `hasOwnerPassword`
 stays false for a partial selection because no `nusashell.db` rides along.
 
 A `.nsbak` is the zip sealed in the envelope

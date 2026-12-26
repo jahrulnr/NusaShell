@@ -8,7 +8,9 @@
 import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, toast, askConfirm } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
+import { loadSSHTargets } from '../lib/chat.js';
 import { createPagedCollection } from '../lib/paged.js';
+import { onResourceChange } from '../lib/freshness.js';
 import {
   RESET_ACTION, RESET_CANCEL, RESET_CONFIRM, RESET_EMPTY, RESET_LOADING, RESET_NO_PROJECTS, RESET_PROJECT_GONE,
   RESET_RELOAD, RESET_TITLE, RESET_ZONE, RESET_ZONE_DESC,
@@ -55,6 +57,30 @@ function scopeLabel(s, scope) {
   return { text: c?.title || 'One thread', icon: 'message', href: '#/c/' + encodeURIComponent(sid) };
 }
 
+// machineLabel names where a memory holds, beside its scope. "shared"
+// needs no word — it holds on every machine — and "local" only matters
+// once an SSH machine exists to tell it apart from. An "ssh:<id>" memory
+// is its machine's name, or "Removed machine" once the target list is
+// ready and lacks it; while the list still loads the label stays absent
+// rather than flash the wrong word. The target is matched by its full
+// "ssh:" + id text, never by parsing the id back out.
+function machineLabel(s, machine) {
+  if (!machine || machine === 'shared') return null;
+  const targets = s.sshTargets?.items || [];
+  if (machine === 'local') return targets.length ? { text: 'This computer', icon: 'server' } : null;
+  if (!machine.startsWith('ssh:') || s.sshTargets?.status !== 'ready') return null;
+  const t = targets.find((x) => 'ssh:' + x.id === machine);
+  return t ? { text: t.name, icon: 'server' } : { text: 'Removed machine', icon: 'server', faint: true };
+}
+
+// placeLabels is where a memory reaches, in the words a row shows. On one
+// machine a global memory is not "Everywhere": the machine alone says it.
+function placeLabels(s, scope, machine) {
+  const held = machineLabel(s, machine);
+  if (!held) return [scopeLabel(s, scope)];
+  return scope === 'global' ? [held] : [scopeLabel(s, scope), held];
+}
+
 // Freshness is a small marker on purpose: a memory nobody verified lately is
 // the common case, not a warning.
 function Freshness({ m }) {
@@ -98,7 +124,7 @@ export function Memory({ arg }) {
   // has its own paged collection and cache entry, so returning restores
   // the same view the owner left.
   const [f, setF] = useState(() => {
-    const x = { q: '', type: '', status: 'active', scope: '', ...(memoryView.filters || {}) };
+    const x = { q: '', type: '', status: 'active', scope: '', machine: '', ...(memoryView.filters || {}) };
     if (!x.status) x.status = 'active';
     return x;
   });
@@ -136,13 +162,13 @@ export function Memory({ arg }) {
         paging: 'offset',
         pageSize: PAGE,
         keyOf: memoryRowKey,
-        fetchPage: async ({ offset, limit, params }) => {
+        fetchPage: async ({ offset, limit, params, signal }) => {
           const p = params || {};
-          const r = await api.memories({ q: p.q || '', type: p.type || '', status: p.status || '', scope: p.scope || '', offset, limit });
+          const r = await api.memories({ q: p.q || '', type: p.type || '', status: p.status || '', scope: p.scope || '', machine: p.machine || '', offset, limit }, signal);
           const items = Array.isArray(r?.data) ? r.data : null;
           if (items === null) throw new Error('The memories list did not come back as a list.');
           const total = typeof r?.page?.total === 'number' ? r.page.total : items.length;
-          metaRef.current.set(key, { answered: true, total });
+          if (!signal.aborted) metaRef.current.set(key, { answered: true, total });
           return { items, hasMore: offset + items.length < total };
         },
       });
@@ -159,9 +185,19 @@ export function Memory({ arg }) {
   useEffect(() => { api.memorySuggestions({ limit: 1 }).then((r) => setPending(r.pending), () => {}); }, []);
   // Typing narrows the list after a short pause, not on every key.
   useEffect(() => { const t = setTimeout(() => setF((x) => ({ ...x, q: query.trim() })), 250); return () => clearTimeout(t); }, [query]);
+  // The machine names the labels and the filter read: one quiet list load
+  // on mount, kept fresh by chat.js's 'ssh-target' notice subscription —
+  // a failed read leaves the labels absent, never an error on this page.
+  useEffect(() => { loadSSHTargets(); }, []);
 
   // Subscribe to the active combination's collection: a never-visited one
-  // loads its first page, a cached one refreshes its head quietly.
+  // loads its first page, a cached one refreshes its head quietly. A
+  // resource.changed notice patches the loaded rows it names — one
+  // filtered read each — and only a change the rows do not cover earns
+  // the quiet head read; freshness.js coalesces the burst into one batch.
+  // A broad memory notice can be a reset, which clears suggestions too:
+  // the mounted Suggestions child re-reads through reloadKey and every
+  // other tab takes one isolated pending read for the badge.
   useEffect(() => {
     const c = getCollection(activeKey);
     const push = () => {
@@ -174,8 +210,67 @@ export function Memory({ arg }) {
     const st = c.getState();
     if (st.params === undefined) void c.loadFirst({ ...fRef.current });
     else void c.refreshHead();
-    return unsub;
-  }, [activeKey]);
+    let alive = true;
+    const ac = new AbortController();
+    // The badge's one pending read: memory-suggestion notices and broad
+    // memory writes (a reset moves suggestions too) share it, coalesced
+    // to a single read per notice tick; badgeSeq keeps an older answer
+    // from landing after a newer one.
+    let badgeSeq = 0;
+    let badgeQueued = false;
+    const queueBadge = () => {
+      if (tab.id === 'suggested' || badgeQueued) return;
+      badgeQueued = true;
+      Promise.resolve().then(() => {
+        badgeQueued = false;
+        if (!alive || tab.id === 'suggested' || ac.signal.aborted) return;
+        const seq = ++badgeSeq;
+        api.memorySuggestions({ limit: 1 }, ac.signal).then((r) => {
+          if (alive && seq === badgeSeq && !ac.signal.aborted) setPending(r.pending);
+        }, () => {});
+      });
+    };
+    const revalidate = async ({ all, changes }) => {
+      if (!all && changes.some((p) => !p.id)) queueBadge();
+      if (tab.id !== 'memories') return;
+      const rows = c.getState().rows;
+      const byID = new Set(rows.map(memoryRowKey));
+      c.invalidatePending();
+      const known = changes.filter((p) => byID.has(p.id));
+      const head = all || known.length !== changes.length;
+      const writes = await Promise.all(known.map(async ({ id, deleted }) => {
+        if (deleted) return [id, null];
+        try {
+          const rsp = await api.memories({ ...c.getState().params, id, limit: 1 }, ac.signal);
+          if (!Array.isArray(rsp?.data)) throw new Error('The memory read did not come back as a list.');
+          return [id, rsp.data[0] ?? null];
+        } catch { return null; }
+      }));
+      if (!alive) return;
+      let dropped = false;
+      for (const result of writes) {
+        if (!result) continue;
+        const [id, row] = result;
+        patchedRef.current.delete(id);
+        hiddenRef.current.delete(id);
+        if (row === null) dropped = true;
+        c.updateItem(id, () => row);
+      }
+      // A row that left the filters — or is gone — moved the head's
+      // count and page boundaries with it, so it earns the quiet read
+      // even when every notice named a held row.
+      if (head || dropped) await c.refreshHead();
+    };
+    // Batches drain one at a time: a newer notice waits for the reads
+    // before it instead of making an older row's patch vanish unresolved.
+    let reads = Promise.resolve();
+    const offFresh = onResourceChange('memory', (batch) => {
+      reads = reads.catch(() => {}).then(() => { if (alive) return revalidate(batch); });
+      return reads;
+    });
+    const offSug = onResourceChange('memory-suggestion', queueBadge);
+    return () => { alive = false; ac.abort(); offFresh(); offSug(); unsub(); };
+  }, [activeKey, tab.id]);
 
   useEffect(() => () => {
     for (const c of collsRef.current.values()) c.dispose();
@@ -199,15 +294,24 @@ export function Memory({ arg }) {
     api.memorySuggestions({ limit: 1 }).then((r) => setPending(r.pending), () => {});
   };
 
-  // A row action changes what the server would return for it: verify and
-  // stale keep the row listed under the live filters with new fields,
-  // while archive, restore, and delete take it out of the filtered view.
-  const rowChanged = (action, m, why) => {
+  // A row action changes what the server would return for it: the
+  // mutation's answer is the row's authoritative state, patched in place
+  // — or dropped when it leaves these filters or is gone. An answer
+  // without a view (a stubbed fixture) falls back to the transition
+  // table until the head read lands.
+  const rowChanged = (action, m, why, view) => {
+    const c = collsRef.current.get(memoryKey(fRef.current));
     const next = { verify: 'active', stale: 'stale', archive: 'archived', restore: 'active' }[action] || '';
-    const fits = next !== '' && next === f.status;
-    if (!fits) {
+    const status = view?.status || next;
+    const fits = status !== '' && (f.status === '' ? status !== 'archived' : status === f.status);
+    patchedRef.current.delete(m.id);
+    hiddenRef.current.delete(m.id);
+    if (action === 'delete' || (view && !fits)) {
+      c?.updateItem(m.id, () => null);
+    } else if (view) {
+      c?.updateItem(m.id, () => view);
+    } else if (!fits) {
       hiddenRef.current.add(m.id);
-      patchedRef.current.delete(m.id);
     } else if (action === 'verify') {
       patchedRef.current.set(m.id, { status: 'active', freshness: 'fresh', verifiedAt: new Date().toISOString(), reason: '' });
     } else if (action === 'stale') {
@@ -216,10 +320,25 @@ export function Memory({ arg }) {
     refresh();
   };
 
-  const filtered = f.q || f.type || f.scope || (f.status === 'active' ? '' : f.status);
+  const filtered = f.q || f.type || f.scope || f.machine || (f.status === 'active' ? '' : f.status);
   const scopeOptions = [{ value: '', text: 'Anywhere' }, { value: 'global', text: 'Everywhere (global)' },
     ...s.projects.items.map((p) => ({ value: 'project:' + p.id, text: p.name }))];
   if (f.scope && !scopeOptions.some((o) => o.value === f.scope)) scopeOptions.push({ value: f.scope, text: scopeLabel(s, f.scope).text });
+  // The machine filter exists only where there is something to tell apart:
+  // a saved SSH machine, or a filter already set on one that may be gone.
+  const machines = s.sshTargets?.items || [];
+  const machineOptions = [
+    { value: '', text: 'Any machine' },
+    { value: 'shared', text: 'Every machine' },
+    { value: 'local', text: 'This computer' },
+    ...machines.map((t) => ({ value: 'ssh:' + t.id, text: t.name })),
+  ];
+  if (f.machine && !machineOptions.some((o) => o.value === f.machine)) {
+    // A gone machine stays listed; until the target list answers, nothing
+    // says which one it is, so it keeps a neutral word.
+    machineOptions.push({ value: f.machine, text: machineLabel(s, f.machine)?.text || 'SSH machine' });
+  }
+  const showMachineFilter = machines.length > 0 || !!f.machine;
 
   // The active combination's last snapshot: rows are the collection's,
   // with the row actions' patches and hides applied for display.
@@ -270,10 +389,12 @@ export function Memory({ arg }) {
         <${TextInput} class="pl-8" type="search" aria-label="Search memories" placeholder="Search names, descriptions, and bodies"
           value=${query} onInput=${(e) => setQuery(e.target.value)} />
       </label>
-      <div class="flex gap-2">
+      <div class="flex flex-wrap gap-2">
         <${Select} label="Type" class="w-36" value=${f.type} onChange=${(v) => setF((x) => ({ ...x, type: v }))}
           options=${[{ value: '', text: 'All types' }, ...TYPES.map((t) => ({ value: t.value, text: t.text }))]} />
         <${Select} label="Scope" class="w-44" value=${f.scope} search=${scopeOptions.length > 8} onChange=${(v) => setF((x) => ({ ...x, scope: v }))} options=${scopeOptions} />
+        ${showMachineFilter && html`<${Select} label="Machine" class="w-40" value=${f.machine} search=${machineOptions.length > 8}
+          onChange=${(v) => setF((x) => ({ ...x, machine: v }))} options=${machineOptions} />`}
       </div>
     </div>
     <div class="shrink-0 flex items-center justify-between gap-3 mb-3">
@@ -289,7 +410,7 @@ export function Memory({ arg }) {
     ${phase === 'idle' && answered && total === 0 && (filtered
       ? html`<${EmptyState} title="Nothing matches"
           desc=${f.status === 'archived' ? 'Forgotten memories are kept for 30 days, then deleted.' : 'Try other words, or clear the filters.'}
-          action=${html`<${Button} kind="ghost" onClick=${() => { setQuery(''); setF({ q: '', type: '', status: 'active', scope: '' }); }}>Clear filters</${Button}>`} />`
+          action=${html`<${Button} kind="ghost" onClick=${() => { setQuery(''); setF({ q: '', type: '', status: 'active', scope: '', machine: '' }); }}>Clear filters</${Button}>`} />`
       : html`<${EmptyState} icon="layers" title="Nothing remembered yet"
           desc="Tell a thread “remember that …”, or correct how it works. It saves what should carry over to later threads, and it shows up here."
           action=${html`<${Button} onClick=${() => setEditing({ isNew: true })}>Write one yourself</${Button}>`} />`)}
@@ -405,7 +526,7 @@ function MemoryRow({ m, open, onEdit, onChanged }) {
     ? { kind: 'memory', id: m.id, name: m.name, detail: m.description || '' } : null;
   const act = async (action, why = '') => {
     setBusy(action);
-    try { await api.memoryAction(m.id, action, why); setStaling(false); setReason(''); onChanged(action, m, why); }
+    try { const v = await api.memoryAction(m.id, action, why); setStaling(false); setReason(''); onChanged(action, m, why, v); }
     catch (e) { toast(errorText(e), 'error'); }
     setBusy('');
   };
@@ -429,7 +550,7 @@ function MemoryRow({ m, open, onEdit, onChanged }) {
       </div>
       <span class="shrink-0 mt-0.5 flex flex-col items-end gap-0.5 text-2xs text-faint">
         <span>${type?.text || m.type}</span>
-        <span class="flex items-center gap-1"><${Icon} name=${where.icon} size=${11} /><span class="max-w-28 sm:max-w-36 truncate">${where.text}</span></span>
+        ${placeLabels(s, m.scope, m.machine).map((l) => html`<span key=${l.icon} class="flex items-center gap-1"><${Icon} name=${l.icon} size=${11} /><span class="max-w-28 sm:max-w-36 truncate">${l.text}</span></span>`)}
       </span>
       <${Icon} name="chevronRight" size=${14} class=${cx("shrink-0 text-muted mt-0.5 transition-transform", open && "rotate-90")} />
     </button>
@@ -471,6 +592,9 @@ function MemoryDialog({ memory: m, onClose, onSaved }) {
   const isNew = !!m?.isNew;
   const [f, setF] = useState(() => ({
     scope: m?.scope || 'global', type: m?.type || 'feedback', name: m?.name || '', description: m?.description || '', body: m?.body || '',
+    // machine stays undefined until the owner picks: the select then
+    // follows the type's default and moves with it.
+    machine: undefined,
   }));
   const set = (k) => (v) => setF((x) => ({ ...x, [k]: v }));
   const [busy, setBusy] = useState(false);
@@ -479,6 +603,7 @@ function MemoryDialog({ memory: m, onClose, onSaved }) {
     setErr(''); setBusy(true);
     try {
       const doc = { scope: f.scope, type: f.type, name: f.name.trim(), description: f.description.trim(), body: f.body.trim() };
+      if (isNew && showHoldsOn) doc.machine = holdsOn;
       if (isNew) await api.createMemory(doc); else await api.updateMemory(m.id, doc);
       onSaved(); onClose();
     } catch (e) { setErr(errorText(e)); }
@@ -488,6 +613,19 @@ function MemoryDialog({ memory: m, onClose, onSaved }) {
   const count = (v, max) => html`<span class=${cx('tabular-nums', v.length > max && 'text-bad')}>${v.length}/${max}</span>`;
   const scopes = [{ value: 'global', text: 'Everywhere (global)' }, ...s.projects.items.map((p) => ({ value: 'project:' + p.id, text: 'Project · ' + p.name }))];
   const type = TYPES.find((t) => t.value === f.type);
+  // "Holds on" exists only where a machine can tell memories apart. Until
+  // the owner picks, it follows the type — who the owner is and how they
+  // work hold everywhere, the work belongs to the machine it was learned
+  // on — and a pick then stays whatever the type becomes.
+  const machines = s.sshTargets?.items || [];
+  const showHoldsOn = isNew && machines.length > 0;
+  const holdsOn = f.machine ?? (f.type === 'project' || f.type === 'reference' ? 'local' : 'shared');
+  const holdsOnOptions = [
+    { value: 'shared', text: 'Every machine' },
+    { value: 'local', text: 'This computer' },
+    ...machines.map((t) => ({ value: 'ssh:' + t.id, text: t.name })),
+  ];
+  const places = placeLabels(s, m?.scope || 'global', m?.machine);
 
   return html`<${Dialog} open=${open} onClose=${() => !busy && onClose()} title=${isNew ? 'New memory' : `Edit ${m?.name || ''}`}
     footer=${html`<${Button} kind="ghost" disabled=${busy} onClick=${onClose}>Cancel</${Button}>
@@ -498,7 +636,12 @@ function MemoryDialog({ memory: m, onClose, onSaved }) {
         ${field('Type', html`<${Select} label="Type" value=${f.type} onChange=${set('type')} options=${TYPES.map((t) => ({ value: t.value, text: t.text }))} />`, type?.hint)}
         ${isNew
           ? field('Applies', html`<${Select} label="Applies" search=${scopes.length > 8} value=${f.scope} onChange=${set('scope')} options=${scopes} />`, 'A project memory reaches only that project’s threads.')
-          : field('Applies', html`<div class="h-8 flex items-center text-muted">${scopeLabel(s, m?.scope || 'global').text}</div>`, 'Name and scope stay; forget it and write a new one to move it.')}
+          : field('Applies', html`<div class="h-8 flex items-center gap-1.5 text-muted min-w-0">
+              <span class="truncate">${places.map((l) => l.text).join(' · ')}</span>
+            </div>`,
+            machineLabel(s, m?.machine) ? 'Name, scope, and machine stay; forget it and write a new one to move it.' : 'Name and scope stay; forget it and write a new one to move it.')}
+        ${showHoldsOn && field('Holds on', html`<${Select} label="Holds on" search=${holdsOnOptions.length > 8} value=${holdsOn} onChange=${set('machine')} options=${holdsOnOptions} />`,
+          'A fact about one machine reaches only the threads that work there.')}
       </div>
       ${isNew && field('Name', html`<${TextInput} class="font-mono" value=${f.name} onInput=${(e) => set('name')(e.target.value.toLowerCase().replace(/\s+/g, '-'))} placeholder="prefers-short-replies" />`,
         'A short kebab-case slug, unique where it applies.')}
@@ -546,13 +689,15 @@ function Suggestions({ onPending, reloadKey, onChanged }) {
         paging: 'offset',
         pageSize: PAGE,
         keyOf: suggestionRowKey,
-        fetchPage: async ({ offset, limit }) => {
-          const r = await api.memorySuggestions({ status: st, offset, limit });
+        fetchPage: async ({ offset, limit, signal }) => {
+          const r = await api.memorySuggestions({ status: st, offset, limit }, signal);
           const items = Array.isArray(r?.data) ? r.data : null;
           if (items === null) throw new Error('The suggestions list did not come back as a list.');
           const total = typeof r?.page?.total === 'number' ? r.page.total : items.length;
-          metaRef.current.set(key, { answered: true, total });
-          if (typeof r?.pending === 'number') onPendingRef.current?.(r.pending);
+          if (!signal.aborted) {
+            metaRef.current.set(key, { answered: true, total });
+            if (typeof r?.pending === 'number') onPendingRef.current?.(r.pending);
+          }
           return { items, hasMore: offset + items.length < total };
         },
       });
@@ -577,6 +722,31 @@ function Suggestions({ onPending, reloadKey, onChanged }) {
     else void c.refreshHead();
     return unsub;
   }, [activeKey]);
+
+  // A suggestion notice — or a broad memory write such as a reset —
+  // re-reads the collection on screen: pending answers drop (they may
+  // carry pre-change rows) and the head merges quietly; the response's
+  // pending count reaches the badge through onPending. Both kinds share
+  // one in-tick coalesced read.
+  useEffect(() => {
+    let queued = false;
+    const kick = () => {
+      if (queued) return;
+      queued = true;
+      Promise.resolve().then(() => {
+        queued = false;
+        const c = collsRef.current.get(suggestionKey(statusRef.current));
+        if (!c) return;
+        c.invalidatePending();
+        return c.refreshHead();
+      });
+    };
+    const offSug = onResourceChange('memory-suggestion', kick);
+    const offMem = onResourceChange('memory', ({ all, changes }) => {
+      if (!all && changes.some((p) => !p.id)) kick();
+    });
+    return () => { offSug(); offMem(); };
+  }, []);
 
   useEffect(() => () => {
     for (const c of collsRef.current.values()) c.dispose();
@@ -654,7 +824,6 @@ function SuggestionCard({ p, onDecided }) {
   const [busy, setBusy] = useState('');
   const [editing, setEditing] = useState(false);
   const [f, setF] = useState({ type: p.type, description: p.description, body: p.body, reason: p.reason });
-  const where = scopeLabel(s, p.scope);
   const op = OPS[p.op] || OPS.add;
   const type = TYPES.find((t) => t.value === p.type);
   const pending = p.status === 'pending';
@@ -675,8 +844,9 @@ function SuggestionCard({ p, onDecided }) {
       <span class=${cx('text-2xs px-1.5 py-px rounded-md shrink-0', op.cls)}>${op.text}</span>
       <span class="font-mono text-sm min-w-0 truncate">${p.name}</span>
       ${p.op !== 'stale' && html`<span class="text-2xs px-1.5 py-px rounded-md bg-raised border border-line text-muted shrink-0">${type?.text || p.type}</span>`}
-      <span class=${cx('text-xs flex items-center gap-1 ml-auto', where.faint ? 'text-faint' : 'text-muted')}>
-        <${Icon} name=${where.icon} size=${12} /><span class="max-w-36 truncate">${where.text}</span>
+      <span class="ml-auto flex items-center gap-2 text-xs">
+        ${placeLabels(s, p.scope, p.machine).map((l) => html`<span key=${l.icon} class=${cx('flex items-center gap-1', l.faint ? 'text-faint' : 'text-muted')}>
+          <${Icon} name=${l.icon} size=${12} /><span class="max-w-36 truncate">${l.text}</span></span>`)}
       </span>
     </div>
     <div class="px-4 pb-3 flex flex-col gap-2.5">

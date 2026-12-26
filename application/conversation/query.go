@@ -55,7 +55,7 @@ func (app *ConversationApp) Info(ctx context.Context, id string) (drepo.Conversa
 		info.ModelID = active.ModelID
 	}
 	info.BindingStatus, info.BindingFallback, info.ChatLinks = status, fallback, chatLinks
-	resolveCwd(&info, deps)
+	resolveCwd(ctx, &info, deps)
 	if info.FusionID != "" {
 		side, ok, err := app.Sidekick(ctx, id)
 		if err != nil {
@@ -211,7 +211,7 @@ func (app *ConversationApp) decorateRows(ctx context.Context, deps appjob.Deps, 
 		return err
 	}
 	for i := range rows {
-		resolveCwd(&rows[i], deps)
+		resolveCwd(ctx, &rows[i], deps)
 	}
 	return nil
 }
@@ -326,12 +326,12 @@ func providerIDOf(p *aggregate.Provider) string {
 // resolution TurnWorkspace makes for a turn. An unregistered driver
 // leaves it empty rather than failing the projection: the room still
 // opens, its turns just cannot run.
-func resolveCwd(info *drepo.ConversationInfo, deps appjob.Deps) {
+func resolveCwd(ctx context.Context, info *drepo.ConversationInfo, deps appjob.Deps) {
 	info.Cwd = info.Workspace
 	if info.Cwd != "" {
 		return
 	}
-	if driver, ok := deps.Environments[info.Environment]; ok && driver != nil {
+	if driver, err := deps.Environment(ctx, info.Environment, info.EnvironmentTargetID); err == nil {
 		info.Cwd = driver.FallbackRoot()
 	}
 }
@@ -376,18 +376,18 @@ func (app *ConversationApp) History(ctx context.Context, id string, start, end i
 // not-yet-persisted room uses the local environment's starting catalog.
 func (app *ConversationApp) ToolSchemas(ctx context.Context, convID string) ([]valueobject.ToolSchema, error) {
 	deps := app.depsSnapshot()
-	kind := aggregate.DefaultEnvironment
+	kind, targetID := aggregate.DefaultEnvironment, ""
 	if convID != "" {
 		conv, err := deps.Convs.Load(ctx, convID)
 		if err == nil {
-			kind = conv.Environment()
+			kind, targetID = conv.Environment(), conv.EnvironmentTargetID()
 		} else if apperror.As(err).StatusCode() != apperror.StatusNotFound {
 			return nil, err
 		}
 	}
-	driver := deps.Environments[kind]
-	if driver == nil {
-		return nil, apperror.New(400, "conversation environment unavailable", nil)
+	driver, err := deps.Environment(ctx, kind, targetID)
+	if err != nil {
+		return nil, err
 	}
 	return driver.ToolSchemas(), nil
 }

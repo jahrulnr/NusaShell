@@ -38,6 +38,17 @@ const resetQuarantineName = ".skills-reset-quarantine"
 // settles it. Other platforms rely on the rename's own atomicity, the same
 // pattern the per-skill quarantine accepts.
 func (r *Deletions) ResetLearned(ctx context.Context) (drepo.SkillResetResult, error) {
+	result, err := r.resetLearned(ctx)
+	if err != nil {
+		return result, err
+	}
+	r.changed("", false)
+	return result, nil
+}
+
+// resetLearned is the wipe itself; RecoverReset calls it directly so boot
+// recovery does not announce a write nobody made this session.
+func (r *Deletions) resetLearned(ctx context.Context) (drepo.SkillResetResult, error) {
 	// The file half cannot be rolled back, so the wipe finishes even when the
 	// client disconnects — the same rule the per-skill delete follows.
 	ctx = context.WithoutCancel(ctx)
@@ -222,7 +233,7 @@ func (r *Deletions) RecoverReset(ctx context.Context) error {
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return apperror.New(500, "the reset quarantine is not a real directory; remove it by hand", nil)
 	}
-	if _, err := r.ResetLearned(ctx); err != nil {
+	if _, err := r.resetLearned(ctx); err != nil {
 		return err
 	}
 	return nil

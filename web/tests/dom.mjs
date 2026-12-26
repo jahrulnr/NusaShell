@@ -221,7 +221,26 @@ function selectorGroups(sel) {
     else if (c === ',' && depth === 0) { arms.push(sel.slice(start, i)); start = i + 1; }
   }
   arms.push(sel.slice(start));
-  return arms.map((arm) => arm.trim().split(/\s+/).filter(Boolean).map(parseSimple)).filter((parts) => parts.length);
+  return arms.map((arm) => splitDescendants(arm.trim())).filter((parts) => parts.length);
+}
+// Descendant combinators are whitespace, but not inside brackets or quotes:
+// 'select[aria-label="Holds on"]' is one compound, not two.
+function splitDescendants(arm) {
+  const parts = [];
+  let depth = 0, quote = null, start = 0;
+  for (let i = 0; i <= arm.length; i++) {
+    const c = arm[i];
+    if (quote) { if (c === quote) quote = null; continue; }
+    if (c === '"' || c === "'") { quote = c; continue; }
+    if (c === '[') depth++;
+    else if (c === ']') depth--;
+    else if ((c === ' ' || c === '\t' || c === '\n' || c === '>' || i === arm.length) && depth === 0) {
+      if (i > start) parts.push(arm.slice(start, i).trim());
+      start = i + 1;
+      if (c === '>') { while (arm[start] === ' ') start++; }
+    }
+  }
+  return parts.filter(Boolean).map(parseSimple);
 }
 function parseSimple(s) {
   const m = { tag: null, classes: [], attrs: [] };

@@ -3,6 +3,8 @@ package deliverymcp
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"io/fs"
 	"strings"
 	"sync"
 	"testing"
@@ -181,6 +183,9 @@ func (s stubRooms) Annotate(context.Context, string, appconversation.Annotation)
 }
 func (s stubRooms) Environment(context.Context, string) (enum.Environment, error) {
 	return enum.EnvironmentLocal, nil
+}
+func (s stubRooms) OpenFile(context.Context, appconversation.Place, string) (io.ReadCloser, fs.FileInfo, string, error) {
+	return nil, nil, "", fs.ErrNotExist
 }
 func (s stubRooms) Workspace(context.Context, string) (string, error) { return "", nil }
 func (s stubRooms) Workers(context.Context, string) ([]drepo.ConversationInfo, error) {

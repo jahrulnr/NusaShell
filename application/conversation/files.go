@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"io/fs"
-	"path/filepath"
 	"regexp"
 
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
@@ -25,16 +24,20 @@ func (app *ConversationApp) OpenFile(ctx context.Context, p Place, path string) 
 	if err != nil {
 		return nil, nil, "", err
 	}
+	paths := ws.Paths()
+	if path, err = paths.Expand(ctx, path); err != nil {
+		return nil, nil, "", apperror.New(400, "the path cannot be read", err)
+	}
 	if path == "" {
 		return nil, nil, "", apperror.New(400, "a file path is required", nil)
 	}
-	if !filepath.IsAbs(path) {
+	if !paths.IsAbs(path) {
 		if len(roots) == 0 {
 			return nil, nil, "", apperror.New(400, "a relative path needs a workspace", nil)
 		}
-		path = filepath.Join(roots[0], path)
+		path = paths.Join(roots[0], path)
 	}
-	path = filepath.Clean(path)
+	path = paths.Clean(path)
 	rc, info, err := ws.OpenHost(ctx, path)
 	if err != nil {
 		if bare := lineSuffix.ReplaceAllString(path, ""); bare != path {

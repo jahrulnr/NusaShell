@@ -29,7 +29,7 @@ func open(t *testing.T) *Repository {
 
 func memory(t *testing.T, scope valueobject.MemoryScope, typ enum.MemoryType, name, desc, body string, now time.Time) *aggregate.Memory {
 	t.Helper()
-	m, err := aggregate.NewMemory("", scope, typ, name, desc, body, enum.MemorySourceAgent, "c_1", now)
+	m, err := aggregate.NewMemory("", scope, valueobject.SharedMemoryMachine(), typ, name, desc, body, enum.MemorySourceAgent, "c_1", now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,11 +52,11 @@ func TestSaveFindAndUniqueLiveName(t *testing.T) {
 	if err := r.Save(ctx, m); err != nil {
 		t.Fatal(err)
 	}
-	got, err := r.FindByName(ctx, global, "terse-replies")
+	got, err := r.FindByName(ctx, global, valueobject.SharedMemoryMachine(), "terse-replies")
 	if err != nil || got.ID() != m.ID() || got.Body() != m.Body() || !got.VerifiedAt().Equal(now) || got.Status() != enum.MemoryStatusActive {
 		t.Fatalf("got %+v, %v", got, err)
 	}
-	if _, err := r.FindByName(ctx, proj, "terse-replies"); status(err) != 404 {
+	if _, err := r.FindByName(ctx, proj, valueobject.SharedMemoryMachine(), "terse-replies"); status(err) != 404 {
 		t.Fatalf("other scope: %v", err)
 	}
 	dup := memory(t, global, enum.MemoryTypeUser, "terse-replies", "d", "b", now)
@@ -139,7 +139,7 @@ func TestUpdateRewritesOnlyExistingRows(t *testing.T) {
 	if err := r.Update(ctx, m); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := r.Embeddings(ctx, "e1", nil); len(got[m.ID()]) != 2 {
+	if got, _ := r.Embeddings(ctx, "e1", nil, nil); len(got[m.ID()]) != 2 {
 		t.Fatal("a recall dropped the embedding")
 	}
 	// A text rewrite drops it.
@@ -147,7 +147,7 @@ func TestUpdateRewritesOnlyExistingRows(t *testing.T) {
 	if err := r.Update(ctx, m); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := r.Embeddings(ctx, "e1", nil); len(got) != 0 {
+	if got, _ := r.Embeddings(ctx, "e1", nil, nil); len(got) != 0 {
 		t.Fatal("a rewrite kept the old embedding")
 	}
 	// A gone row is not found — Update cannot resurrect what a reset removed.
@@ -172,27 +172,27 @@ func TestEmbeddingsFollowText(t *testing.T) {
 	if err := r.SetEmbedding(ctx, m.ID(), "e1", []float32{0.5, -1, 3}); err != nil {
 		t.Fatal(err)
 	}
-	got, err := r.Embeddings(ctx, "e1", nil)
+	got, err := r.Embeddings(ctx, "e1", nil, nil)
 	if err != nil || len(got[m.ID()]) != 3 || got[m.ID()][1] != -1 {
 		t.Fatalf("got %v, %v", got, err)
 	}
-	if got, err = r.Embeddings(ctx, "e1", []valueobject.MemoryScope{valueobject.GlobalMemoryScope()}); err != nil || len(got) != 1 {
+	if got, err = r.Embeddings(ctx, "e1", []valueobject.MemoryScope{valueobject.GlobalMemoryScope()}, nil); err != nil || len(got) != 1 {
 		t.Fatalf("scoped embeddings = %v, %v", got, err)
 	}
-	if got, err = r.Embeddings(ctx, "e1", []valueobject.MemoryScope{}); err != nil || len(got) != 0 {
+	if got, err = r.Embeddings(ctx, "e1", []valueobject.MemoryScope{}, nil); err != nil || len(got) != 0 {
 		t.Fatalf("an explicitly empty embedding scope list must match none, not all: %v, %v", got, err)
 	}
-	if got, _ := r.Embeddings(ctx, "other-model", nil); len(got) != 0 {
+	if got, _ := r.Embeddings(ctx, "other-model", nil, nil); len(got) != 0 {
 		t.Fatalf("another model's vectors: %v", got)
 	}
 	m.Recalled(now)
 	_ = r.Save(ctx, m)
-	if got, _ := r.Embeddings(ctx, "e1", nil); len(got) != 1 {
+	if got, _ := r.Embeddings(ctx, "e1", nil, nil); len(got) != 1 {
 		t.Fatal("a recall dropped the embedding")
 	}
 	_ = m.Revise("Owner is in Bali", "UTC+8", enum.MemorySourceOwner, "", now)
 	_ = r.Save(ctx, m)
-	if got, _ := r.Embeddings(ctx, "e1", nil); len(got) != 0 {
+	if got, _ := r.Embeddings(ctx, "e1", nil, nil); len(got) != 0 {
 		t.Fatal("a rewrite kept the old embedding")
 	}
 }
@@ -331,5 +331,164 @@ func TestListBreaksBm25Ties(t *testing.T) {
 		"room:t06", "room:t05", "room:t04", "room:t03", "room:t02", "room:t01", "room:t00"}
 	if fmt.Sprint(order) != fmt.Sprint(want) {
 		t.Fatalf("tie order %v, want seq DESC %v", order, want)
+	}
+}
+
+// A persisted write announces itself once through OnChange — the id and
+// whether it was a delete — while a refused write announces nothing. Bulk
+// writes announce broadly (empty id), and only when rows actually moved.
+func TestChangeNotices(t *testing.T) {
+	r, ctx := open(t), context.Background()
+	now := time.UnixMilli(1_800_000_000_000)
+	global := valueobject.GlobalMemoryScope()
+	proj, _ := valueobject.ProjectMemoryScope("p_1")
+	type notice struct {
+		id      string
+		deleted bool
+	}
+	var got []notice
+	r.OnChange(func(id string, deleted bool) { got = append(got, notice{id, deleted}) })
+
+	m := memory(t, global, enum.MemoryTypeUser, "editor", "Owner uses Helix", "b", now)
+	if err := r.Save(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	// A refused save — the live name is taken — says nothing.
+	dup := memory(t, global, enum.MemoryTypeUser, "editor", "d", "b", now)
+	if err := r.Save(ctx, dup); status(err) != 409 {
+		t.Fatalf("duplicate: %v", err)
+	}
+	m.Recalled(now.Add(time.Minute))
+	if err := r.Update(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	// An update of a gone row announces nothing.
+	gone := memory(t, proj, enum.MemoryTypeUser, "gone", "d", "b", now)
+	if err := r.Update(ctx, gone); status(err) != 404 {
+		t.Fatalf("missing update: %v", err)
+	}
+	if err := r.Delete(ctx, "mem_missing"); status(err) != 404 {
+		t.Fatalf("missing delete: %v", err)
+	}
+	// Embeddings are not display state: no notice.
+	if err := r.SetEmbedding(ctx, m.ID(), "e1", []float32{1}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := r.DeleteScope(ctx, proj); err != nil || n != 0 {
+		t.Fatalf("empty scope delete = %d, %v", n, err)
+	}
+	if len(got) != 2 || got[0] != (notice{m.ID(), false}) || got[1] != (notice{m.ID(), false}) {
+		t.Fatalf("notices = %+v", got)
+	}
+	if err := r.Delete(ctx, m.ID()); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || got[2] != (notice{m.ID(), true}) {
+		t.Fatalf("delete notice = %+v", got)
+	}
+
+	// A scope sweep and an archive purge announce broadly — once each,
+	// and a second sweep over nothing announces nothing.
+	p1 := memory(t, proj, enum.MemoryTypeProject, "one", "d", "b", now)
+	p2 := memory(t, proj, enum.MemoryTypeProject, "two", "d", "b", now)
+	for _, mm := range []*aggregate.Memory{p1, p2} {
+		if err := r.Save(ctx, mm); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got = nil
+	if n, err := r.DeleteScope(ctx, proj); err != nil || n != 2 {
+		t.Fatalf("scope delete = %d, %v", n, err)
+	}
+	if len(got) != 1 || got[0] != (notice{"", false}) {
+		t.Fatalf("scope notices = %+v", got)
+	}
+	arch := memory(t, global, enum.MemoryTypeProject, "old", "d", "b", now)
+	if err := arch.Archive("wrong", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Save(ctx, arch); err != nil {
+		t.Fatal(err)
+	}
+	got = nil
+	if n, err := r.PurgeArchived(ctx, now.Add(time.Second)); err != nil || n != 1 {
+		t.Fatalf("purge = %d, %v", n, err)
+	}
+	if len(got) != 1 || got[0] != (notice{"", false}) {
+		t.Fatalf("purge notices = %+v", got)
+	}
+	if n, err := r.PurgeArchived(ctx, now.Add(time.Second)); err != nil || n != 0 {
+		t.Fatalf("second purge = %d, %v", n, err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("empty purge noticed: %+v", got)
+	}
+
+	// A reset announces once, after the commit, and only when it removed
+	// something.
+	keep := memory(t, global, enum.MemoryTypeUser, "keep", "d", "b", now)
+	if err := r.Save(ctx, keep); err != nil {
+		t.Fatal(err)
+	}
+	got = nil
+	if _, err := r.Reset(ctx, &global); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != (notice{"", false}) {
+		t.Fatalf("reset notices = %+v", got)
+	}
+	got = nil
+	if _, err := r.Reset(ctx, &global); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("empty reset noticed: %+v", got)
+	}
+}
+
+// Every read narrows by machine the same way: names, pages with their
+// totals, full text, and vectors.
+func TestMachinesKeepTheirMemoriesApart(t *testing.T) {
+	r := open(t)
+	ctx := context.Background()
+	now := time.UnixMilli(1_790_000_000_000)
+	a, _ := valueobject.SSHMemoryMachine("st_a")
+	local, shared := valueobject.LocalMemoryMachine(), valueobject.SharedMemoryMachine()
+	ids := map[valueobject.MemoryMachine]string{}
+	for _, mc := range []valueobject.MemoryMachine{local, shared, a} {
+		m, err := aggregate.NewMemory("", valueobject.GlobalMemoryScope(), mc, enum.MemoryTypeProject, "nginx", "where nginx lives", "on "+mc.String(), enum.MemorySourceAgent, "c_1", now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Save(ctx, m); err != nil {
+			t.Fatalf("%s: %v", mc, err)
+		}
+		if err := r.SetEmbedding(ctx, m.ID(), "e1", []float32{1}); err != nil {
+			t.Fatal(err)
+		}
+		ids[mc] = m.ID()
+	}
+	twin, _ := aggregate.NewMemory("", valueobject.GlobalMemoryScope(), a, enum.MemoryTypeUser, "nginx", "d", "b", enum.MemorySourceAgent, "c_1", now)
+	if err := r.Save(ctx, twin); status(err) != 409 {
+		t.Fatalf("a second live name on one machine: %v", err)
+	}
+	for mc, id := range ids {
+		m, err := r.FindByName(ctx, valueobject.GlobalMemoryScope(), mc, "nginx")
+		if err != nil || m.ID() != id || m.Machine() != mc {
+			t.Fatalf("%s by name: %v %v", mc, m, err)
+		}
+		for _, q := range []string{"", "nginx"} {
+			hits, total, err := r.List(ctx, drepo.MemoryFilter{Machines: []valueobject.MemoryMachine{mc}, Query: q})
+			if err != nil || total != 1 || len(hits) != 1 || hits[0].Memory.ID() != id {
+				t.Fatalf("%s list %q: %d %v", mc, q, total, err)
+			}
+		}
+	}
+	vecs, err := r.Embeddings(ctx, "e1", nil, valueobject.MemoryMachines(a))
+	if err != nil || len(vecs) != 2 || vecs[ids[local]] != nil {
+		t.Fatalf("vectors for the SSH machine: %v %v", vecs, err)
+	}
+	if _, total, err := r.List(ctx, drepo.MemoryFilter{}); err != nil || total != 3 {
+		t.Fatalf("no machine named lists %d %v", total, err)
 	}
 }

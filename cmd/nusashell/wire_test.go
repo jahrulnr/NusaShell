@@ -3,15 +3,20 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/gorilla/websocket"
 	appprofile "github.com/jahrulnr/nusashell/application/profile"
 	appprovider "github.com/jahrulnr/nusashell/application/provider"
 	"github.com/jahrulnr/nusashell/infrastructure/config"
+	wsconversation "github.com/jahrulnr/nusashell/infrastructure/delivery/websocket/conversation"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/redact"
@@ -302,5 +307,74 @@ func TestRedactWithoutBodiesOmitsConversationAndStream(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), `"request_id":"req-1"`) || !strings.Contains(string(raw), `"chunks":1`) {
 		t.Fatalf("diagnostic metadata missing: %s", raw)
+	}
+}
+
+// announceWrites hangs every store's notice on the hub: a persona save
+// and a settings write each reach an open socket as resource.changed.
+func TestAnnounceWritesBroadcastsStoreNotices(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cfg := config.NewConfig()
+	cfg.Storage.Dir = t.TempDir()
+	cfg.Skills.Improvement = "off"
+	configPath := writeConfigForTest(t, cfg)
+	eng := composeTest(t, cfg, nil, configPath, t.TempDir(), testCredentials{})
+	t.Cleanup(func() { eng.conversations.Shutdown(t.Context()); eng.logger.Close() })
+
+	hub := wsconversation.NewHub(t.Context(), eng.conversations)
+	t.Cleanup(hub.Shutdown)
+	eng.announceWrites(hub)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+		ws, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		hub.Attach(ws)
+	}))
+	t.Cleanup(srv.Close)
+	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ws.Close() })
+	// Attach registers the socket on the handler goroutine just after the
+	// 101 lands; give it a beat so the writes below cannot outrun it.
+	time.Sleep(100 * time.Millisecond)
+
+	p, err := aggregate.NewPersona("persona_test", "Test", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.personaRepo.Save(t.Context(), p, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.settings.Set("log.max_files", "5"); err != nil {
+		t.Fatal(err)
+	}
+
+	type frame struct {
+		Type    string                        `json:"type"`
+		Payload wsconversation.ResourceChange `json:"payload"`
+	}
+	read := func() frame {
+		t.Helper()
+		_ = ws.SetReadDeadline(time.Now().Add(15 * time.Second))
+		_, raw, err := ws.ReadMessage()
+		if err != nil {
+			t.Fatalf("read frame: %v", err)
+		}
+		var f frame
+		if err := json.Unmarshal(raw, &f); err != nil {
+			t.Fatalf("frame not JSON: %v", err)
+		}
+		return f
+	}
+	for _, want := range []string{"persona", "setting"} {
+		f := read()
+		if f.Type != "resource.changed" || f.Payload.Kind != want {
+			t.Fatalf("frame = %+v, want resource.changed kind %s", f, want)
+		}
 	}
 }

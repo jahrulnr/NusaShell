@@ -91,7 +91,7 @@ func seedMCP(t *testing.T, repo *repomcpserver.Repository, id, name string, env 
 
 func seedMemory(t *testing.T, repo *repomemory.Repository, id, name, body string) {
 	t.Helper()
-	m, err := aggregate.NewMemory(id, valueobject.GlobalMemoryScope(), enum.MemoryTypeProject,
+	m, err := aggregate.NewMemory(id, valueobject.GlobalMemoryScope(), valueobject.LocalMemoryMachine(), enum.MemoryTypeProject,
 		name, "desc for "+name, body, enum.MemorySourceOwner, "", time.Now())
 	if err != nil {
 		t.Fatal(err)

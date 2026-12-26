@@ -228,7 +228,7 @@ func (a *App) Start(req Request) (Progress, error) {
 	a.cancel = cancel
 	a.mu.Unlock()
 	go a.run(ctx, cancel, job.ID, req, cats, whole)
-	return a.Progress(), nil
+	return job, nil
 }
 
 // Progress reports the latest job, or idle before any has run.

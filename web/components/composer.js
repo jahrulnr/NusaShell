@@ -457,7 +457,15 @@ export function Composer({ room }) {
     }
     return '';
   })();
-  const canSend = (hasText || readyFiles.length > 0 || r.quotes.length > 0) && !uploading && !(studioMissing && !native) && !localRefused;
+  // A room (or draft) whose SSH machine was deleted keeps its binding but
+  // cannot run: sending would fail ssh_target_missing and the refused turn
+  // would sit in the durable queue replaying the dead binding — so the
+  // line blocks Send the way localRefused does, once the list has answered
+  // and the target is really gone.
+  const machineRemoved = selNow.environment === 'ssh' && !!selNow.environmentTargetId
+    && s.sshTargets?.status === 'ready'
+    && !(s.sshTargets.items || []).some((t) => t.id === selNow.environmentTargetId);
+  const canSend = (hasText || readyFiles.length > 0 || r.quotes.length > 0) && !uploading && !(studioMissing && !native) && !localRefused && !machineRemoved;
   // "@" and "/" open the reference picker at the caret; Tab picks, Escape
   // closes it until the caret leaves that word.
   const cmds = useCommands(r);
@@ -703,10 +711,18 @@ export function Composer({ room }) {
   // once the catalog knows it, the id until then — else the draft's
   // workspace. Only a thread not started yet shows it.
   const projectId = s.newProjectId || '';
-  const workspace = selection(r).workspace || '';
-  const placeText = projectId
-    ? 'Project: ' + ((s.projects?.items || []).find((p) => p.id === projectId)?.name || projectId)
-    : 'No project' + (workspace ? ' · ' + workspace : '');
+  const workspace = selNow.workspace || '';
+  // A draft on a machine names the machine before the folder — "Build box
+  // · /srv/app" — the same order the room header's chip uses. Local drafts
+  // keep the project-or-folder line.
+  const machine = selNow.environment === 'ssh'
+    ? (s.sshTargets?.items || []).find((t) => t.id === selNow.environmentTargetId) : null;
+  const placeText = selNow.environment === 'ssh'
+    ? (projectId ? 'Project: ' + ((s.projects?.items || []).find((p) => p.id === projectId)?.name || projectId) + ' · ' : '')
+      + (machine?.name || 'SSH machine') + ' · ' + (workspace || machine?.workspace || '~')
+    : projectId
+      ? 'Project: ' + ((s.projects?.items || []).find((p) => p.id === projectId)?.name || projectId)
+      : 'No project' + (workspace ? ' · ' + workspace : '');
   const attachLabel = !studio ? 'Attach files'
     : positiveHint && studio === 'image' ? 'Add reference images'
       : positiveHint && studio === 'video' ? 'Add a first frame, a last frame, or audio'
@@ -721,6 +737,11 @@ export function Composer({ room }) {
           ? (r.pickAgents = true, emit())
           : navigate('#/settings/providers')}>
         ${hasLocalTextModel(s) ? 'Choose a model' : 'Add a provider'}</button>
+    </div>`}
+    ${machineRemoved && html`<div class="mb-1.5 px-1 flex items-start gap-2 text-sm text-muted">
+      <span class="flex-1 min-w-0 break-words">The machine this thread works on was removed.</span>
+      <button type="button" class="shrink-0 text-accent hover:underline"
+        onClick=${() => { r.pickWorkspace = true; emit(); }}>Pick another</button>
     </div>`}
     ${(bindingLine || seedLine) && html`<p data-binding-line class="mb-1.5 px-1 text-sm text-muted break-words">${bindingLine || seedLine}</p>`}
     <${QuestionDock} room=${r} />

@@ -1,7 +1,7 @@
 // Project-board client data: filter-state ↔ query-param mapping (pure, so
-// tests pin it), the ticket metadata the pane draws with, and the tiny
-// subscriber set `board.changed` socket frames fan out to. The fetch calls
-// themselves live in lib/api.js; this module owns meaning, not transport.
+// tests pin it) and the ticket metadata the pane draws with. Change notices
+// arrive through lib/freshness.js; the fetch calls themselves live in
+// lib/api.js — this module owns meaning, not transport.
 
 // STATUS, KIND, and PRIORITY carry every label/colour/icon the pane needs,
 // keyed by the server's enum spellings.
@@ -103,20 +103,6 @@ export function activeFilterChips(f) {
   if (f.unread) chips.push({ key: 'unread', value: '', text: 'Only unread' });
   if (f.sort && f.sort !== 'updated') chips.push({ key: 'sort', value: '', text: 'Sort: ' + { created: 'Newest', priority: 'Priority', number: 'Number' }[f.sort] });
   return chips;
-}
-
-// The socket frame fan-out. chat.js calls boardChanged for every
-// board.changed frame; pane instances subscribe while mounted.
-const subs = new Set();
-export function onBoardChanged(fn) {
-  subs.add(fn);
-  return () => subs.delete(fn);
-}
-export function boardChanged(payload) {
-  if (!payload || typeof payload.projectId !== 'string') return;
-  for (const fn of [...subs]) {
-    try { fn(payload); } catch { /* one pane's failure never silences another */ }
-  }
 }
 
 // ticketCandidate is what dragging a ticket carries: its id for the runtime,

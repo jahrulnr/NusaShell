@@ -79,6 +79,7 @@ type Local struct {
 
 	scanMu    sync.Mutex
 	scanCache map[string]map[string]skillScanEntry
+	onChange  func(id string, deleted bool)
 }
 
 // NewLocal discovers skills across the roots in precedence order: builtin,
@@ -87,6 +88,15 @@ type Local struct {
 // same type reads and writes the format so the two cannot drift apart.
 func NewLocal(home, nusashell, builtin string, plugins func(context.Context) ([]drepo.PluginSkillDir, error)) *Local {
 	return &Local{home: home, nusashell: nusashell, builtin: builtin, plugins: plugins}
+}
+
+// OnChange registers the write notice; a nil fn leaves writes silent.
+func (s *Local) OnChange(fn func(string, bool)) { s.onChange = fn }
+
+func (s *Local) changed(id string, deleted bool) {
+	if s.onChange != nil {
+		s.onChange(id, deleted)
+	}
 }
 
 func (s *Local) List(ctx context.Context, workspace string) (drepo.SkillCatalog, error) {

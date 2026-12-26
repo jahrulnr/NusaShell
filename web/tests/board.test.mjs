@@ -6,7 +6,8 @@ installDOM();
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { calls, mockApi, sleep, fireEvent } from './env.mjs';
-import { filterQuery, defaultFilters, statusGroups, activeFilterChips, onBoardChanged, boardChanged } from '../lib/board.js';
+import { filterQuery, defaultFilters, statusGroups, activeFilterChips } from '../lib/board.js';
+import { resourceChanged } from '../lib/freshness.js';
 
 test('filterQuery omits every default', () => {
   assert.deepEqual(filterQuery(defaultFilters()), { status: 'backlog,todo,in_progress,review' });
@@ -49,20 +50,6 @@ test('activeFilterChips names each narrowing and skips defaults', () => {
   });
   assert.equal(chips.length, 6);
   assert.deepEqual(chips.map((c) => c.key), ['status', 'kind', 'assignee', 'label', 'unread', 'sort']);
-});
-
-test('boardChanged fans out to subscribers and tolerates one failing', () => {
-  const seen = [];
-  const off1 = onBoardChanged((p) => seen.push(['a', p.projectId]));
-  const off2 = onBoardChanged(() => { throw new Error('broken pane'); });
-  const off3 = onBoardChanged((p) => seen.push(['b', p.projectId]));
-  boardChanged({ projectId: 'p1', ticketId: 't1' });
-  assert.deepEqual(seen, [['a', 'p1'], ['b', 'p1']]);
-  off1(); off2(); off3();
-  boardChanged({ projectId: 'p2' });
-  assert.equal(seen.length, 2, 'unsubscribed panes hear nothing');
-  boardChanged(null);
-  boardChanged({});
 });
 
 // ---------- the pane's render ----------
@@ -353,7 +340,7 @@ test('a live board update reloads the list with the current filters, not the mou
   await until('the searched request', () => listCalls().some((c) => c.url.includes('q=needle')));
 
   const settledCalls = listCalls().length;
-  boardChanged({ projectId: 'p1', ticketId: 'tk_1' });
+  resourceChanged({ kind: 'ticket', projectId: 'p1', id: 'tk_1' });
   await until('the quiet reload', () => listCalls().length > settledCalls);
   const reload = listCalls().at(-1);
   assert.ok(reload.url.includes('q=needle'), 'the frame reload carries the current search');

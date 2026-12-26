@@ -67,6 +67,12 @@ func (a *App) SpawnThread(ctx context.Context, in appboard.ThreadSpawn) (appboar
 // ReadAttachment reads one file a board comment attaches. Relative paths mean
 // the calling thread's workspace, the same contract relayed attachments use.
 func (a *App) ReadAttachment(ctx context.Context, self, spec string) (appboard.FileInput, error) {
+	if a.elsewhere(ctx, self) {
+		name, mediaType, data, err := a.readElsewhere(ctx, self, spec, func(string) (int64, string) {
+			return entity.MaxTicketFileBytes, "ticket file cap"
+		})
+		return appboard.FileInput{Name: name, MediaType: mediaType, Data: data}, err
+	}
 	abs, err := a.senderPath(ctx, self, spec)
 	if err != nil {
 		return appboard.FileInput{}, err

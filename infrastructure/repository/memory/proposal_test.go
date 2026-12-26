@@ -14,7 +14,7 @@ import (
 func proposal(t *testing.T, conv string, op enum.MemoryProposalOp, target *aggregate.Memory, now time.Time) *aggregate.MemoryProposal {
 	t.Helper()
 	in := aggregate.MemoryProposalInput{
-		ConversationID: conv, MessageID: "m_1", Op: op, Scope: valueobject.GlobalMemoryScope(), Type: enum.MemoryTypeUser,
+		ConversationID: conv, MessageID: "m_1", Op: op, Scope: valueobject.GlobalMemoryScope(), Machine: valueobject.SharedMemoryMachine(), Type: enum.MemoryTypeUser,
 		Name: "deploy-day", Description: "Owner deploys on Fridays", Body: "Fridays.", Evidence: "I deploy on Fridays",
 	}
 	if target != nil {
@@ -44,7 +44,7 @@ func TestProposalsRoundTripAndDecideOnce(t *testing.T) {
 	if n, _ := props.CountPending(ctx); n != 1 {
 		t.Fatalf("pending = %d", n)
 	}
-	key := drepo.MemoryProposalKey{Op: enum.MemoryProposalAdd, Scope: valueobject.GlobalMemoryScope(), Name: "deploy-day"}
+	key := drepo.MemoryProposalKey{Op: enum.MemoryProposalAdd, Scope: valueobject.GlobalMemoryScope(), Machine: valueobject.SharedMemoryMachine(), Name: "deploy-day"}
 	if seen, _ := props.Seen(ctx, key, "c_2", now); !seen {
 		t.Fatal("a pending suggestion was not seen")
 	}
@@ -54,7 +54,7 @@ func TestProposalsRoundTripAndDecideOnce(t *testing.T) {
 	}
 	// A copy read before the dismissal loses when it decides too.
 	stale, _ := aggregate.NewMemoryProposal(p.ID(), aggregate.MemoryProposalInput{
-		ConversationID: "c_1", Op: enum.MemoryProposalAdd, Scope: valueobject.GlobalMemoryScope(), Type: enum.MemoryTypeUser,
+		ConversationID: "c_1", Op: enum.MemoryProposalAdd, Scope: valueobject.GlobalMemoryScope(), Machine: valueobject.SharedMemoryMachine(), Type: enum.MemoryTypeUser,
 		Name: "deploy-day", Description: "d", Body: "b", Evidence: "e"}, now)
 	_ = stale.Accept("mem_x", now)
 	if err := props.Decide(ctx, stale); status(err) != 409 {
@@ -114,5 +114,71 @@ func TestProposalsDismissedWithTheirThreadOrScope(t *testing.T) {
 	}
 	if n, _ := props.CountPending(ctx); n != 0 {
 		t.Fatalf("pending %d", n)
+	}
+}
+
+// Suggestion writes announce like memory writes: a targeted notice for an
+// added or decided row, a broad one for bulk dismissals and purges — and
+// nothing for a refused write or an empty sweep.
+func TestProposalChangeNotices(t *testing.T) {
+	repo := open(t)
+	props := NewProposals(repo.db)
+	ctx := context.Background()
+	now := time.UnixMilli(1_790_000_000_000)
+	type notice struct {
+		id      string
+		deleted bool
+	}
+	var got []notice
+	props.OnChange(func(id string, deleted bool) { got = append(got, notice{id, deleted}) })
+
+	p := proposal(t, "c_1", enum.MemoryProposalAdd, nil, now)
+	if err := props.Add(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	got = got[:0]
+	if n, err := props.DismissFrom(ctx, "c_9", now); err != nil || n != 0 {
+		t.Fatalf("empty dismiss = %d, %v", n, err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("empty dismiss noticed: %+v", got)
+	}
+	if n, err := props.DismissFrom(ctx, "c_1", now); err != nil || n != 1 {
+		t.Fatalf("dismiss = %d, %v", n, err)
+	}
+	if len(got) != 1 || got[0] != (notice{"", false}) {
+		t.Fatalf("dismiss notices = %+v", got)
+	}
+
+	p2 := proposal(t, "c_2", enum.MemoryProposalAdd, nil, now)
+	if err := props.Add(ctx, p2); err != nil {
+		t.Fatal(err)
+	}
+	got = got[:0]
+	_ = p2.Accept("mem_x", now)
+	if err := props.Decide(ctx, p2); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != (notice{p2.ID(), false}) {
+		t.Fatalf("decide notices = %+v", got)
+	}
+	// A second decision is refused and announces nothing.
+	stale, _ := aggregate.NewMemoryProposal(p2.ID(), aggregate.MemoryProposalInput{
+		ConversationID: "c_2", Op: enum.MemoryProposalAdd, Scope: valueobject.GlobalMemoryScope(), Machine: valueobject.SharedMemoryMachine(), Type: enum.MemoryTypeUser,
+		Name: "deploy-day", Description: "d", Body: "b", Evidence: "e"}, now)
+	_ = stale.Dismiss(now)
+	if err := props.Decide(ctx, stale); status(err) != 409 {
+		t.Fatalf("second decide: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("refused decide noticed: %+v", got)
+	}
+	// The purge takes the accepted row and the one dismissed earlier —
+	// one broad notice for the sweep.
+	if n, err := props.PurgeDecided(ctx, now.Add(time.Minute)); err != nil || n != 2 {
+		t.Fatalf("purge = %d, %v", n, err)
+	}
+	if len(got) != 2 || got[1] != (notice{"", false}) {
+		t.Fatalf("purge notices = %+v", got)
 	}
 }

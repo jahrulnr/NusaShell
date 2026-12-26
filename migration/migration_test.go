@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"maps"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -2098,8 +2099,8 @@ func TestMigration0074AutomationSandboxed(t *testing.T) {
 	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 75 {
-		t.Fatalf("user_version = %d, want 75", version)
+	if want := newestVersion(t); version != want {
+		t.Fatalf("user_version = %d, want %d", version, want)
 	}
 }
 
@@ -2220,5 +2221,88 @@ func TestMigration0075PluginAccounts(t *testing.T) {
 	}
 	if got := pluginConfig(t, db, "email@nusashell-recommended"); got != `{"address":"me@gmail.com"}` {
 		t.Fatalf("non-1.0.0 config changed: %s", got)
+	}
+}
+
+// Migration 0077 applies on a database at 0076, over the memory tables
+// 0.2.1 shipped: every memory and suggestion survives, who the owner is
+// becomes shared, what is known about the work belongs to this computer,
+// and one name can then live once per machine.
+func TestMigration0077MemoryMachine(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "app.db")
+	db, err := store.Open(ctx, path, fsUpTo(t, 76))
+	if err != nil {
+		t.Fatal(err)
+	}
+	memory := `INSERT INTO memories(id, scope, type, name, description, body, source, created_at, updated_at, verified_at, status, embedding, embedding_model)
+		VALUES(?, ?, ?, ?, 'd', 'deploy body', 'agent', 1, 1, 1, ?, x'0000803f', 'e')`
+	for _, r := range [][]any{
+		{"mem_user", "global", "user", "who", "active"},
+		{"mem_feedback", "project:p_1", "feedback", "terse", "stale"},
+		{"mem_project", "project:p_1", "project", "stack", "active"},
+		{"mem_reference", "global", "reference", "dash", "active"},
+		{"mem_old", "project:p_1", "project", "stack", "archived"},
+	} {
+		if _, err := db.ExecContext(ctx, memory, r...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	proposal := `INSERT INTO memory_proposals(id, conversation_id, op, scope, type, name, evidence, target_id, status, created_at)
+		VALUES(?, 'c_1', ?, 'project:p_1', ?, 'n', 'e', ?, 'pending', 1)`
+	for _, r := range [][]any{
+		{"mprop_user", "add", "user", nil},
+		{"mprop_project", "add", "project", nil},
+		// The suggestion follows its memory, not the type it would write.
+		{"mprop_retype", "update", "feedback", "mem_project"},
+	} {
+		if _, err := db.ExecContext(ctx, proposal, r...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if db, err = store.Open(ctx, path, migration.Files); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for table, want := range map[string]map[string]string{
+		"memories":         {"mem_user": "shared", "mem_feedback": "shared", "mem_project": "local", "mem_reference": "local", "mem_old": "local"},
+		"memory_proposals": {"mprop_user": "shared", "mprop_project": "local", "mprop_retype": "local"},
+	} {
+		rows, err := db.QueryContext(ctx, `SELECT id, machine FROM `+table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]string{}
+		for rows.Next() {
+			var id, machine string
+			if err := rows.Scan(&id, &machine); err != nil {
+				t.Fatal(err)
+			}
+			got[id] = machine
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			t.Fatal(err)
+		}
+		if !maps.Equal(got, want) {
+			t.Fatalf("%s = %v, want %v", table, got, want)
+		}
+	}
+	var found, vectors int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM memories_fts WHERE memories_fts MATCH 'deploy'`).Scan(&found); err != nil || found != 5 {
+		t.Fatalf("full-text rows = %d %v", found, err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM memories WHERE embedding IS NOT NULL`).Scan(&vectors); err != nil || vectors != 5 {
+		t.Fatalf("vectors = %d %v", vectors, err)
+	}
+	insert := `INSERT INTO memories(id, scope, machine, type, name, description, body, source, created_at, updated_at, verified_at, status)
+		VALUES(?, 'project:p_1', ?, 'project', 'stack', 'd', 'b', 'agent', 1, 1, 1, 'active')`
+	if _, err := db.ExecContext(ctx, insert, "mem_remote", "ssh:st_a"); err != nil {
+		t.Fatalf("the same name on another machine: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, insert, "mem_twin", "local"); err == nil {
+		t.Fatal("two live memories share a scope, machine, and name")
 	}
 }

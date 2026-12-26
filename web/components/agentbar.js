@@ -1,9 +1,10 @@
 // The agent side of the composer: the room's agent session options (its
 // mode first). Its slash commands come from the room's command catalog, with
 // the native commands — see lib/commands.js.
-import { html, useEffect, useLayoutEffect, useState } from '/vendor/preact/htm-preact.mjs';
+import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { toast, useStore } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
+import { useFreshness } from '../lib/freshness.js';
 import { selection, isBusy, loadAgentOptions, sessionModeName, setSessionOption, sessionOptionValue, agentOptionMap, agentChipVisible, showOptionsInline } from '../lib/chat.js';
 import { Icon } from './icons.js';
 import { Button, ErrorBlock, Popover, Select, Spinner, Toggle, usePopoverOpen, usePopoverTrigger } from './ui.js';
@@ -86,8 +87,20 @@ export function SessionOptionsBody({ room: r, showHeading = true }) {
   useStore(); // the room's list is mutated in place, then announced
   const [busy, setBusy] = useState('');
   const [rules, setRules] = useState([]);
+  const rulesSeq = useRef(0);
   const busyTurn = isBusy(r);
   const opts = r.agentOptions;
+  // rulesSeq orders the rules reads and a forget's own answer, so an older
+  // GET never lands after them. A quiet failure keeps the chips on screen.
+  const readRules = (quiet) => {
+    if (!r.id) { setRules([]); return; }
+    const mine = ++rulesSeq.current;
+    api.approvalRules(r.id).then((res) => {
+      if (mine === rulesSeq.current) setRules(res.data || []);
+    }, () => {
+      if (mine === rulesSeq.current && !quiet) setRules([]);
+    });
+  };
   const load = async () => {
     // A fresh thread has no id to ask for approval rules or thread-scoped
     // options; the agent's own option list (loadAgentOptions reads
@@ -95,17 +108,25 @@ export function SessionOptionsBody({ room: r, showHeading = true }) {
     // controls edit, and a pick stages on the draft.
     if (!sel.agentId) return;
     loadAgentOptions(r);
-    if (!r.id) { setRules([]); return; }
-    api.approvalRules(r.id).then((res) => setRules(res.data || []), () => setRules([]));
+    readRules();
   };
   const forget = async (rule) => {
-    try { await api.deleteApprovalRule(r.id, rule.id); setRules((l) => l.filter((x) => x.id !== rule.id)); }
+    try {
+      await api.deleteApprovalRule(r.id, rule.id);
+      rulesSeq.current += 1;
+      setRules((l) => l.filter((x) => x.id !== rule.id));
+    }
     catch (e) { toast(errorText(e), 'error'); }
   };
   // Refresh when the room changes or a turn ends: the agent may change
   // its own mode.
   useEffect(() => { load(); }, [r.id, sel.agentId]);
   useEffect(() => { if (!busyTurn) load(); }, [busyTurn]);
+  // Approval rules are conversation-scoped: a notice for this room — or
+  // one naming no room — re-reads them quietly; another room's never does.
+  useFreshness(['conversation'], ({ all, changes }) => {
+    if (r.id && sel.agentId && (all || changes.some((c) => !c.id || c.id === r.id))) readRules(true);
+  });
   const empty = opts.status === 'ready' && !opts.list.length;
   const set = async (o, value) => {
     setBusy(o.id);

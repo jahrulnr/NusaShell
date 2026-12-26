@@ -27,7 +27,7 @@ nusashell automation list
 nusashell browser status
 ```
 
-`channel`, `automation`, `model`, `conversations`, `describe`, `embedding`, `rerank`, and `create` talk to the running server over its loopback API; they need the server up. `provider`, `agent`, `persona`, `fusion`, `config`, `browser`, `backup`, and `serve` read or write local state directly; persona/fusion writes still work without a server, but setting custom agent options asks the server for a validation catalog unless `--no-options-check` is passed. `--addr HOST:PORT` selects the server, else `$NUSASHELL_ADDR`, else the configured port. Where a command accepts `--json`, prefer it when you need to parse the result.
+`channel`, `automation`, `model`, `conversations`, `describe`, `embedding`, `rerank`, and `create` talk to the running server over its loopback API; they need the server up. `provider`, `agent`, `persona`, `fusion`, `ssh`, `config`, `browser`, `backup`, and `serve` read or write local state directly; persona/fusion writes still work without a server, but setting custom agent options asks the server for a validation catalog unless `--no-options-check` is passed. `--addr HOST:PORT` selects the server, else `$NUSASHELL_ADDR`, else the configured port. Where a command accepts `--json`, prefer it when you need to parse the result.
 
 Never print API keys, bot tokens, or other secret values. Provider and agent records store references (`env:NAME` or a vault reference), not the key itself.
 
@@ -126,6 +126,17 @@ Settings → Computer use installs Optimus (Mercury Agent's open-source desktop 
 ## Projects and workspaces
 
 A project groups threads and supplies their workspace: the first folder is the working directory, additional folders are reachable by absolute path. A thread outside a project can bind its own workspace from the **Workspace** tab of the composer's thread-settings chip. The workspace binds file tools, terminal execution, and the `workspace` context record. The folder picker offers **Browse** and **Recent** tabs (up to ten recent folders, also used by the studio's output-folder picker) and accepts a typed path on Enter. Use the sidebar's project controls or the thread's project menu; project membership is metadata, not a copy of the files. When the owner asks a thread to create one, `conversation_create_project` binds existing folders (the first primary) without creating directories or moving the calling thread; shell-only agents can use `nusashell conversations create-project <folder...>`. When the owner asks to edit a project, the resident thread can call `conversation_edit_project` with the project id and only the name and/or folders to change. The first supplied folder is primary, and the tool does not change files on disk. The owner-only memory gates (**Enable global memory** and **Enable project memory**) and **Local models only** are edited in the WebUI project dialog, not through agent tools or the CLI; agent-created projects keep the defaults (memory enabled, local models off). Local models only keeps every model call carrying the project's content on this computer and refuses cloud models and agents there. The resident thread can also delete a project with `conversation_delete_project` when the owner asks: only the record goes, the folders on disk and the project's threads stay (the threads are released), and the WebUI's Undo only covers a delete made in the WebUI.
+
+## Machines over SSH
+
+```sh
+nusashell ssh add --name "Build box" --host build.example.com --user deploy --folder /srv/app
+nusashell ssh check "Build box"
+nusashell ssh trust "Build box" --fingerprint SHA256:...
+nusashell ssh list --json
+```
+
+A provider-model thread can work on a saved machine: file tools and `exec` run there, everything else stays here. The owner picks the machine in the composer's workspace menu. A machine signs in one way: this computer's keys (default; `ssh-agent`, `~/.ssh`, `--key PATH`), a key kept in the vault (`--store-key PATH`, `--passphrase-stdin`), or a password (`--password-stdin`). Never ask the owner to paste a key or password into the chat: they add it in Settings → SSH machines or run the command themselves. `~/.ssh/config` aliases are not read. Host, port, and user are fixed once added. Accept a host key only after the owner confirmed the fingerprint, and never work around a `changed_host` state: it can mean another machine answers under that name. Agents, studio rooms, and sandboxed automations run on this computer only. In a thread on another machine, attachments and generated media stay on the owner's computer: read them with the file tools; `exec` does not see them. Project and reference memories saved there belong to that machine and other machines' threads do not see them; save with `machine: "shared"` when a fact holds everywhere. Removing a machine forgets its memories, restorable for 30 days.
 
 ## Chat channels
 

@@ -112,7 +112,7 @@ func mustMemory(t *testing.T, repo *repomemory.Repository, id, scopeKind, scopeI
 			t.Fatal(err)
 		}
 	}
-	m, err := aggregate.NewMemory(id, scope, enum.MemoryTypeProject, name, desc, body, enum.MemorySourceOwner, "", time.Now())
+	m, err := aggregate.NewMemory(id, scope, valueobject.LocalMemoryMachine(), enum.MemoryTypeProject, name, desc, body, enum.MemorySourceOwner, "", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -307,7 +307,7 @@ func TestMergeDomainsWholeSource(t *testing.T) {
 	if err != nil || m1.Body() != "source body" || m1.Name() != "src-memory" {
 		t.Fatalf("merged memory mem_s1 = %+v err %v", m1, err)
 	}
-	emb, err := tgtMem.Embeddings(ctx, "embed-model", nil)
+	emb, err := tgtMem.Embeddings(ctx, "embed-model", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

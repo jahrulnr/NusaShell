@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { html, render } from '/vendor/preact/htm-preact.mjs';
 import { state } from '../lib/store.js';
 import { api } from '../lib/api.js';
+import { resourceChanged, revalidateResources } from '../lib/freshness.js';
 import { Automations } from '../components/automations.js';
 
 const MODELS = [
@@ -807,4 +808,121 @@ test('the save body carries sandboxed and the chain warning names an unconfined 
     await sleep(30);
     assert.equal(saveBody().sandboxed, false, 'turning the switch off saves false');
   } finally { render(null, host); host.remove(); }
+});
+
+// ---- resource.changed freshness ----
+// The list subscribes to the registry: a notice or a reconnect re-reads
+// quietly; the interval that used to poll is gone.
+
+const AUTO = {
+  id: 'au_1', name: 'Morning', prompt: 'Summarize the night.', agentId: 'devin', modelId: '',
+  providerId: '', fusionId: '', schedule: 'cron', cron: '0 9 * * *', timezone: 'UTC', events: [],
+  thread: 'new', projectId: '', notify: null, next: '', gate: { when: 'always' }, quiet: false,
+  sandboxed: false, check: null, enabled: true, expired: false,
+  nextRunAt: '2026-11-30T09:00:00Z', lastRun: null,
+  createdAt: '2026-11-29T00:00:00Z', updatedAt: '2026-11-29T00:00:00Z',
+};
+
+const until = async (ok, message, ms = 2500) => {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = ok();
+    if (v) return v;
+    if (Date.now() > end) assert.fail(message);
+    await sleep(10);
+  }
+};
+
+test('a resource notice and a wake re-read the list; nothing polls', async () => {
+  mockApi({
+    'GET /api/automations': { data: [AUTO], timezone: 'UTC' },
+    'GET /api/chats': { data: [] },
+    'GET /api/agents/devin/models': { status: 'known', data: MODELS },
+  });
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${Automations} />`, host);
+  try {
+    await until(() => host.textContent.includes('Morning'), 'the automation row did not render');
+    const reads = () => calls.filter((c) => c.method === 'GET' && c.url === '/api/automations').length;
+    const before = reads();
+    resourceChanged({ kind: 'automation', id: 'au_1' });
+    await until(() => reads() === before + 1, 'the notice did not re-read the list', 3000);
+    revalidateResources();
+    await until(() => reads() === before + 2, 'the wake did not re-read the list', 3000);
+    await sleep(400);
+    assert.equal(reads(), before + 2, 'the list kept polling without a notice');
+  } finally {
+    render(null, host);
+    host.remove();
+  }
+});
+
+test('History keeps its rows when a notice-triggered read fails', async () => {
+  const RUN = {
+    id: 'run_1', automationId: 'au_1', scheduledAt: '2026-11-30T09:00:00Z',
+    startedAt: '2026-11-30T09:00:01Z', endedAt: '2026-11-30T09:00:31Z',
+    conversationId: 'c_1', event: '', status: 'completed', note: '', quiet: false,
+    skipped: false, finalHash: '', causeRunId: '', nextRunId: '',
+  };
+  let failRuns = false;
+  mockApi({
+    // The runs route must precede the list route: both share the prefix.
+    'GET /api/automations/au_1/runs': () => (failRuns ? [500, { code: 'internal', detail: 'runs broke' }] : { data: [RUN] }),
+    'GET /api/automations': { data: [AUTO], timezone: 'UTC' },
+    'GET /api/chats': { data: [] },
+  });
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${Automations} />`, host);
+  try {
+    await until(() => host.textContent.includes('Morning'), 'the automation row did not render');
+    const historyBtn = byText(host, 'button', 'History');
+    assert.ok(historyBtn, 'the card has no History button');
+    historyBtn.click();
+    await sleep(30);
+    await until(() => host.textContent.includes('completed'), 'the run row did not render');
+    const runsReads = () => calls.filter((c) => c.method === 'GET' && c.url === '/api/automations/au_1/runs').length;
+    const before = runsReads();
+    failRuns = true;
+    resourceChanged({ kind: 'automation', id: 'au_1' });
+    await until(() => runsReads() === before + 1, 'the notice did not re-read the runs', 3000);
+    await sleep(50);
+    assert.ok(host.textContent.includes('completed'), 'the failed read dropped the run rows');
+  } finally {
+    render(null, host);
+    host.remove();
+  }
+});
+
+test('a failed quiet read during the first load still lands an error', async () => {
+  let releaseInitial;
+  const initial = new Promise((r) => { releaseInitial = r; });
+  let listCalls = 0;
+  mockApi({
+    'GET /api/automations': () => {
+      listCalls += 1;
+      return listCalls === 1
+        ? initial.then(() => ({ data: [AUTO], timezone: 'UTC' }))
+        : [500, { code: 'internal', detail: 'list broke' }];
+    },
+    'GET /api/chats': { data: [] },
+    'GET /api/agents/devin/models': { status: 'known', data: MODELS },
+  });
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${Automations} />`, host);
+  try {
+    await sleep(20);
+    assert.equal(listCalls, 1, 'the first read is still in flight');
+    // A notice supersedes the gated first read with a quiet one that fails;
+    // the stale first answer must not resurrect the spinner.
+    resourceChanged({ kind: 'automation', id: 'au_1' });
+    await until(() => listCalls === 2, 'the notice did not re-read the list', 3000);
+    releaseInitial();
+    await until(() => host.textContent.includes('Could not load automations'), 'the failed quiet read left the page loading', 3000);
+  } finally {
+    render(null, host);
+    host.remove();
+  }
 });

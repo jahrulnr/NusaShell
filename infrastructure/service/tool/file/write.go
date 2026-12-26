@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
@@ -75,7 +74,7 @@ func (tool *FileWriteTool) Execute(ctx context.Context, call entity.ToolCall, _ 
 	if info, err := root.Stat(rel); err == nil && info.IsDir() {
 		return service.ToolResult{}, fmt.Errorf("%q is a directory", input.Path)
 	}
-	if dir := filepath.Dir(rel); dir != "." {
+	if dir := tool.store.Paths().Dir(rel); dir != "." {
 		// 0o700: created dirs may hold agent-written secrets, matching the
 		// repository convention for key-bearing content.
 		if err := root.MkdirAll(dir, 0o700); err != nil {

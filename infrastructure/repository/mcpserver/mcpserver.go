@@ -19,13 +19,23 @@ import (
 
 // Repository is the MCP server store.
 type Repository struct {
-	db      *sql.DB
-	secrets drepo.SecretStore
+	db       *sql.DB
+	secrets  drepo.SecretStore
+	onChange func(id string, deleted bool)
 }
 
 // New wraps the application database and the secret store.
 func New(db *sql.DB, secrets drepo.SecretStore) *Repository {
 	return &Repository{db: db, secrets: secrets}
+}
+
+// OnChange registers the write notice; a nil fn leaves writes silent.
+func (r *Repository) OnChange(fn func(string, bool)) { r.onChange = fn }
+
+func (r *Repository) changed(id string, deleted bool) {
+	if r.onChange != nil {
+		r.onChange(id, deleted)
+	}
 }
 
 var _ drepo.MCPServer = (*Repository)(nil)
@@ -66,7 +76,11 @@ func (r *Repository) Create(ctx context.Context, s *aggregate.MCPServer) error {
 	if err != nil {
 		return err
 	}
-	return r.saveValues(ctx, s)
+	if err := r.saveValues(ctx, s); err != nil {
+		return err
+	}
+	r.changed(s.ID(), false)
+	return nil
 }
 
 func (r *Repository) Update(ctx context.Context, s *aggregate.MCPServer, readAt time.Time) error {
@@ -89,7 +103,11 @@ func (r *Repository) Update(ctx context.Context, s *aggregate.MCPServer, readAt 
 		}
 		return apperror.New(409, "the MCP server was changed elsewhere — reload it and try again", aggregate.ErrMCPServerChanged)
 	}
-	return r.saveValues(ctx, s)
+	if err := r.saveValues(ctx, s); err != nil {
+		return err
+	}
+	r.changed(s.ID(), false)
+	return nil
 }
 
 func (r *Repository) Get(ctx context.Context, id string) (*aggregate.MCPServer, error) {
@@ -128,6 +146,7 @@ func (r *Repository) Delete(ctx context.Context, id string) error {
 	if err := r.secrets.Delete(ctx, secretKey(id)); err != nil && apperror.As(err).StatusCode() != 404 {
 		return err
 	}
+	r.changed(id, true)
 	return nil
 }
 

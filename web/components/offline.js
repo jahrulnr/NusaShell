@@ -16,6 +16,7 @@ import {
   installTTS, cancelTTS, removeTTS,
   installProgressText, formatBytes,
 } from '../lib/offline.js';
+import { useFreshness } from '../lib/freshness.js';
 import { Icon } from './icons.js';
 import { Button, Dialog, ErrorBlock, Select, Spinner } from './ui.js';
 
@@ -50,9 +51,16 @@ const DETAIL = {
 
 export function OfflineSpeech({ onSaved }) {
   const [snap, setSnap] = useState(offlineSnapshot());
-  const [busy, setBusy] = useState(''); // 'install' | 'cancel' | 'remove' | a model id
+  const [busy, setBusy] = useState(''); // 'install' | 'cancel' | 'remove' | 'save' | a model id
+  // hold keeps the language select's own in-flight value on screen so a
+  // notice re-read of the pre-write status cannot flip it back.
+  const [hold, setHold] = useState(undefined);
   useEffect(() => subscribeOffline(setSnap), []);
   useEffect(() => { void loadOffline(); }, []);
+  // The status derives from the media.* settings leaves; a change made
+  // elsewhere re-reads it — loadOffline already keeps the last good
+  // snapshot on a failure.
+  useFreshness(['setting'], () => { void loadOffline(); });
 
   const stt = snap.data?.stt;
   if (snap.status === 'error' && !stt) {
@@ -91,10 +99,12 @@ export function OfflineSpeech({ onSaved }) {
   // page, the same path the role pickers take.
   const save = async (key, value) => {
     setBusy('save');
+    setHold(value);
     try {
       onSaved(await api.setSetting(key, value));
       await loadOffline();
     } catch (e) { toast(errorText(e), 'error'); }
+    setHold(undefined);
     setBusy('');
   };
 
@@ -141,7 +151,7 @@ export function OfflineSpeech({ onSaved }) {
       <label class="flex flex-col gap-1">
         <span class="text-xs text-muted">Offline STT language</span>
         <span class="text-xs text-faint -mt-1">Language hint for offline transcription.</span>
-        <${Select} label="Offline STT language" dense value=${stt.language || 'auto'} options=${LANGUAGE_OPTIONS}
+        <${Select} label="Offline STT language" dense value=${hold ?? (stt.language || 'auto')} options=${LANGUAGE_OPTIONS}
           onChange=${(v) => save('media.stt_offline_language', v)} />
       </label>
     </div>

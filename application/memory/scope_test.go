@@ -38,8 +38,8 @@ func TestContactScopeDeniesOwnerMemory(t *testing.T) {
 			_, err := app.Save(scoped, "c_proj", SaveInput{Name: "x", Type: "user", Description: "d", Body: "b"})
 			return err
 		},
-		"mark":   func() error { _, err := app.Mark(scoped, "c_proj", "terse", "", "", ""); return err },
-		"forget": func() error { _, err := app.Forget(scoped, "c_proj", "terse", "", ""); return err },
+		"mark":   func() error { _, err := app.Mark(scoped, "c_proj", "terse", "", "", "", ""); return err },
+		"forget": func() error { _, err := app.Forget(scoped, "c_proj", "terse", "", "", ""); return err },
 	} {
 		if err := call(); err == nil || code(err) != 403 {
 			t.Errorf("%s under denied scope = %v, want 403", name, err)

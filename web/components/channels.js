@@ -44,8 +44,15 @@ export function Channels() {
     try { const r = await api.channels(); setList((l) => (l.status === 'ready' && l.error === '' && same(l.items, r.data) ? l : { status: 'ready', items: r.data, error: '' })); }
     catch (e) { setList((l) => { const error = errorText(e); const status = l.items.length ? 'ready' : 'error'; return l.status === status && l.error === error ? l : { ...l, status, error }; }); }
   };
-  // Pairing and connecting change state on their own; poll while open.
-  useEffect(() => { load(); const t = setInterval(load, 2500); return () => clearInterval(t); }, []);
+  // Pairing and connecting change state on their own; poll while open —
+  // and only while the page is visible, with one read the moment it is.
+  useEffect(() => {
+    load();
+    const t = setInterval(() => { if (!document.hidden) load(); }, 2500);
+    const onVis = () => { if (!document.hidden) load(); };
+    document.addEventListener('visibilitychange', onVis);
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', onVis); };
+  }, []);
   const status = (name) => list.items.find((x) => x.name === name);
   return html`<div>
     <${PageHeader} title="Channels" desc=${html`Talk to your threads from WhatsApp and Telegram. Each chat gets its own thread; replies go back — thoughts and tool output stay here. Who may write in — you included — is set in <a class="text-accent hover:underline" href="#/settings/contacts">Contacts</a>.`} />

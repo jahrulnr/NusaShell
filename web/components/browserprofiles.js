@@ -5,6 +5,7 @@
 import { html, useEffect, useState } from '/vendor/preact/htm-preact.mjs';
 import { toast, askConfirm } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
+import { useLiveRead } from '../lib/freshness.js';
 import {
   UA_PRESETS, LANGUAGES, emptyHeader, settingsToForm, formToSettings, slugProfileName, validProfileName,
   sourceLine, bytesText, browserLabel,
@@ -18,18 +19,14 @@ const TIME_ZONES = (() => {
 })();
 
 export function BrowserProfiles() {
-  const [list, setList] = useState({ status: 'loading', items: [] });
+  const live = useLiveRead(['browser-profile'], () => api.browserProfiles().then((r) => r.data || []));
   const [editing, setEditing] = useState(null); // a profile name, or null
   const [creating, setCreating] = useState(false);
   const [importing, setImporting] = useState(null); // null | { key, refresh? }
-  const load = async () => {
-    try { const r = await api.browserProfiles(); setList({ status: 'ready', items: r.data || [] }); }
-    catch (e) { setList((l) => ({ ...l, status: 'error', error: errorText(e) })); }
-  };
-  useEffect(() => { load(); }, []);
-  const names = list.items.map((p) => p.name);
+  const items = live.data || [];
+  const names = items.map((p) => p.name);
   const restart = async (p) => {
-    try { await api.restartBrowserProfile(p.name); toast(`Restarted ${p.name}; its tabs closed.`); load(); }
+    try { await api.restartBrowserProfile(p.name); toast(`Restarted ${p.name}; its tabs closed.`); live.reload(); }
     catch (e) { toast(errorText(e), 'error'); }
   };
   const remove = async (p) => {
@@ -42,7 +39,7 @@ export function BrowserProfiles() {
     try {
       await api.deleteBrowserProfile(p.name);
       if (editing === p.name) setEditing(null);
-      load();
+      live.reload();
     } catch (e) { toast(errorText(e), 'error'); }
   };
   const refresh = async (p) => {
@@ -59,12 +56,12 @@ export function BrowserProfiles() {
         <${Button} onClick=${() => setImporting({ key: 'import-' + Date.now() })}><${Icon} name="download" size=${14} /> Import from a browser</${Button}>
         <${Button} kind="primary" onClick=${() => setCreating(true)}><${Icon} name="plus" size=${14} /> New profile</${Button}>
       </div>`}>
-    ${creating && html`<${NewProfile} names=${names} onCancel=${() => setCreating(false)} onCreated=${(name) => { setCreating(false); setEditing(name); load(); }} />`}
+    ${creating && html`<${NewProfile} names=${names} onCancel=${() => setCreating(false)} onCreated=${(name) => { setCreating(false); setEditing(name); live.reload(); }} />`}
     <${Card}>
-      ${list.status === 'loading' && html`<div class="px-4 py-3 flex items-center gap-2 text-muted text-sm"><${Spinner} size=${12} /> Loading profiles…</div>`}
-      ${list.status === 'error' && html`<div class="p-3"><${ErrorBlock} title=${list.items.length ? 'Could not refresh profiles' : 'Could not load profiles'} message=${list.error} onRetry=${load} /></div>`}
-      ${list.status === 'ready' && !list.items.length && html`<p class="px-4 py-3 text-sm text-muted">No profiles yet. Create one, or import one from a browser.</p>`}
-      ${list.items.map((p) => html`<div key=${p.name} class="px-4 py-3">
+      ${live.status === 'loading' && html`<div class="px-4 py-3 flex items-center gap-2 text-muted text-sm"><${Spinner} size=${12} /> Loading profiles…</div>`}
+      ${live.status === 'error' && html`<div class="p-3"><${ErrorBlock} title=${items.length ? 'Could not refresh profiles' : 'Could not load profiles'} message=${live.error} onRetry=${live.reload} /></div>`}
+      ${live.status === 'ready' && !items.length && html`<p class="px-4 py-3 text-sm text-muted">No profiles yet. Create one, or import one from a browser.</p>`}
+      ${items.map((p) => html`<div key=${p.name} class="px-4 py-3">
         <div class="flex items-center gap-3 flex-wrap">
           <div class="flex-1 min-w-0">
             <div class="flex items-center gap-2 flex-wrap">
@@ -81,11 +78,11 @@ export function BrowserProfiles() {
             ${p.name !== 'default' && html`<button type="button" class="h-7 px-2 rounded-md hover:bg-hover text-muted hover:text-bad" onClick=${() => remove(p)}>Delete</button>`}
           </div>
         </div>
-        ${editing === p.name && html`<${ProfileEditor} key=${p.name} profile=${p} onSaved=${load} />`}
+        ${editing === p.name && html`<${ProfileEditor} key=${p.name} profile=${p} onSaved=${live.reload} />`}
       </div>`)}
     </${Card}>
     ${importing && html`<${ImportDialog} key=${importing.key} refresh=${importing.refresh} names=${names}
-      onClose=${() => setImporting(null)} onDone=${load} />`}
+      onClose=${() => setImporting(null)} onDone=${live.reload} />`}
   </${Section}>`;
 }
 

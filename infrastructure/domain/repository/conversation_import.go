@@ -24,7 +24,11 @@ type ImportedUsage struct {
 type ImportedRoom struct {
 	ID, Title, Label, AgentID, ProjectID, Workspace, ProviderID, ModelID string
 	Environment                                                          string
-	Pinned                                                               bool
+	// EnvironmentTargetID is the exported execution target's id — an
+	// SSH target's. It stays empty on every non-SSH room and on an SSH
+	// room exported before targets existed.
+	EnvironmentTargetID string
+	Pinned              bool
 	// Sandboxed carries the room's confinement mark (#395) through an
 	// import: the history it protects must never land unmarked.
 	Sandboxed            bool

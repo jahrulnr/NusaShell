@@ -30,3 +30,9 @@ export function desktopPet(action, arg) {
 export function onDesktopPetChanged(fn) {
   return window.nusashellDesktop.onPetChanged(fn);
 }
+
+// The shell announces a native show/restore the DOM never sees — a
+// tray-hidden window coming back. A browser has no bridge and no wake.
+export function onWindowWake(fn) {
+  return window?.nusashellDesktop?.onWindowWake?.(fn);
+}

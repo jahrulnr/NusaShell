@@ -182,5 +182,9 @@ func (s *Local) Archive(ctx context.Context, root enum.SkillRoot, name, expectDi
 		return err
 	}
 	dest := filepath.Join(archive, fmt.Sprintf("%s-%d", name, time.Now().UnixNano()))
-	return os.Rename(dir, dest)
+	if err := os.Rename(dir, dest); err != nil {
+		return err
+	}
+	s.changed("", false)
+	return nil
 }

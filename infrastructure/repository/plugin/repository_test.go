@@ -225,3 +225,84 @@ func TestStoreRefusesRecursiveInsideSymlinkAndUnsafeVersion(t *testing.T) {
 		t.Fatalf("unsafe version err = %v", err)
 	}
 }
+
+// A committed write announces itself once — the plugin id for plugin and
+// account writes (accounts carry their plugin's id), an empty id for
+// marketplace writes — while a refused write announces nothing.
+func TestChangeNotices(t *testing.T) {
+	r, _ := openRepository(t)
+	ctx := context.Background()
+	type notice struct {
+		id      string
+		deleted bool
+	}
+	var got []notice
+	r.OnChange(func(id string, deleted bool) { got = append(got, notice{id, deleted}) })
+
+	p := testPlugin(t, "1.0.0")
+	if err := r.Save(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	id := p.ID()
+	// A refused plugin delete announces nothing.
+	missing, err := valueobject.NewPluginID("ghost", "direct")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Delete(ctx, missing); apperror.As(err).StatusCode() != 404 {
+		t.Fatalf("missing delete = %v, want 404", err)
+	}
+	if len(got) != 1 || got[0] != (notice{id.String(), false}) {
+		t.Fatalf("save notice = %+v", got)
+	}
+
+	// Accounts announce under their plugin's id; refused account writes
+	// announce nothing.
+	account := valueobject.PluginAccount{ID: "work", Config: valueobject.PluginConfigValues{"address": "me@example.com"}}
+	if err := r.SaveAccount(ctx, id, account, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SaveAccount(ctx, id, account, true); apperror.As(err).StatusCode() != 409 {
+		t.Fatalf("duplicate account = %v, want 409", err)
+	}
+	if err := r.SaveAccount(ctx, id, valueobject.PluginAccount{ID: "ghost", Config: valueobject.PluginConfigValues{}}, false); apperror.As(err).StatusCode() != 404 {
+		t.Fatalf("missing account update = %v, want 404", err)
+	}
+	if len(got) != 2 || got[1] != (notice{id.String(), false}) {
+		t.Fatalf("account notices = %+v", got)
+	}
+	if err := r.DeleteAccount(ctx, id, "work"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.DeleteAccount(ctx, id, "work"); apperror.As(err).StatusCode() != 404 {
+		t.Fatalf("second account delete = %v, want 404", err)
+	}
+	if len(got) != 3 || got[2] != (notice{id.String(), false}) {
+		t.Fatalf("account delete notice = %+v", got)
+	}
+
+	// Marketplace writes are collection writes: no id.
+	mkt, err := aggregate.NewPluginMarketplace("test-mkt", valueobject.PluginSource{Kind: enum.PluginSourcePath, Path: "/tmp/mkt"}, "rev1", time.Unix(100, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.MarketplaceSave(ctx, mkt); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.MarketplaceDelete(ctx, "test-mkt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.MarketplaceDelete(ctx, "test-mkt"); apperror.As(err).StatusCode() != 404 {
+		t.Fatalf("second marketplace delete = %v, want 404", err)
+	}
+	if len(got) != 5 || got[3] != (notice{"", false}) || got[4] != (notice{"", false}) {
+		t.Fatalf("marketplace notices = %+v", got)
+	}
+
+	if err := r.Delete(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 6 || got[5] != (notice{id.String(), true}) {
+		t.Fatalf("delete notice = %+v", got)
+	}
+}

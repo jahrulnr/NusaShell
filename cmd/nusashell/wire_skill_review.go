@@ -37,7 +37,7 @@ func (e *engine) skillReview(fallback string) appskill.ReviewDeps {
 		Launch:       e.launchSkillReview,
 		Passes:       e.skillPasses,
 		Catalog:      e.skills,
-		Ownership:    reposkill.NewOwnership(e.db),
+		Ownership:    e.skillOwnership,
 		Budget:       e.skillCatalogBudget,
 		Resolve:      e.resolveReviewModel,
 		Instructions: prompt.UserPrompt("skill-review"),

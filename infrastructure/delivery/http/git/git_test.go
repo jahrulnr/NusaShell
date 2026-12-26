@@ -14,7 +14,6 @@ import (
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	appgit "github.com/jahrulnr/nusashell/application/git"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
-	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 )
 
@@ -130,8 +129,8 @@ func (f *fakeGit) Push(_ context.Context, root string) (string, error) {
 // fakePlaces answers the folders of the place.
 type fakePlaces struct{ roots []string }
 
-func (f fakePlaces) Roots(context.Context, appconversation.Place) (drepo.Workspace, []string, error) {
-	return nil, f.roots, nil
+func (f fakePlaces) HostRoots(context.Context, appconversation.Place) ([]string, error) {
+	return f.roots, nil
 }
 
 // fakeText is the utility model's one answer.

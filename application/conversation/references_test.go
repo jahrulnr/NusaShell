@@ -300,7 +300,7 @@ func (r referenceProjects) Delete(context.Context, string) error              { 
 
 func saveReferenceMemory(t *testing.T, repo *repomemory.Repository, scope valueobject.MemoryScope, name, desc string, now time.Time) *aggregate.Memory {
 	t.Helper()
-	m, err := aggregate.NewMemory("", scope, enum.MemoryTypeProject, name, desc, "body of "+name, enum.MemorySourceOwner, "", now)
+	m, err := aggregate.NewMemory("", scope, valueobject.LocalMemoryMachine(), enum.MemoryTypeProject, name, desc, "body of "+name, enum.MemorySourceOwner, "", now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -372,6 +372,18 @@ func TestReferenceCandidatesListsMemoryAndAutomation(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := memories.Save(t.Context(), archived); err != nil {
+		t.Fatal(err)
+	}
+	// What is known about an SSH machine is no use to a thread on this one.
+	remote, err := valueobject.SSHMemoryMachine("st_a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	elsewhere, err := aggregate.NewMemory("", projectScope, remote, enum.MemoryTypeProject, "deploy-remote", "deploys on the build box", "b", enum.MemorySourceOwner, "", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := memories.Save(t.Context(), elsewhere); err != nil {
 		t.Fatal(err)
 	}
 	deploy := saveReferenceAutomation(t, automations, "Deploy Bot", now)

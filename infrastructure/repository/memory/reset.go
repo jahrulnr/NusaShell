@@ -45,7 +45,15 @@ func (r *Repository) Reset(ctx context.Context, scope *valueobject.MemoryScope) 
 	if counts.Memories, err = res.RowsAffected(); err != nil {
 		return counts, err
 	}
-	return counts, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return counts, err
+	}
+	// One broad notice covers both tables: a reset can empty memories and
+	// suggestions together, and the client re-reads both on it.
+	if counts.Memories+counts.Suggestions > 0 {
+		r.changed("", false)
+	}
+	return counts, nil
 }
 
 // ResetCounts groups both tables by scope — every scope holding a row,

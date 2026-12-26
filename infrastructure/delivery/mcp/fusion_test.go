@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"io/fs"
 	"slices"
 	"strings"
 	"sync"
@@ -208,6 +210,9 @@ func (r *fusionDispatchRooms) Annotate(context.Context, string, appconversation.
 }
 func (r *fusionDispatchRooms) Environment(context.Context, string) (enum.Environment, error) {
 	return enum.EnvironmentLocal, nil
+}
+func (r *fusionDispatchRooms) OpenFile(context.Context, appconversation.Place, string) (io.ReadCloser, fs.FileInfo, string, error) {
+	return nil, nil, "", fs.ErrNotExist
 }
 func (r *fusionDispatchRooms) Workspace(context.Context, string) (string, error) { return "", nil }
 func (r *fusionDispatchRooms) Workers(context.Context, string) ([]drepo.ConversationInfo, error) {

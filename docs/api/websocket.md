@@ -44,20 +44,50 @@ upgrade — it does not define frames.
   items) rather than replaying old counts. `plan.usage` is likewise
   unsequenced, but belongs to no room either: it carries the changed
   usage reading as its payload, and a tab that missed it reads
-  `GET /api/usage`. `board.changed` is the
-  same kind of nudge for project boards: broadcast to every socket
-  whenever a ticket changes, its payload is
-  `{projectId, ticketId}` — identifiers only, never comment text. A comment
-  edit or deletion also carries `commentChange: {id, deleted}`; a client
+  `GET /api/usage`. `resource.changed` is the
+  same kind of nudge for stored resources that change outside a turn:
+  broadcast to every socket with a payload naming what changed —
+  `{kind, id, projectId?, commentChange?, deleted?}`. `kind` is
+  `conversation` (a room's stored history changed — a reply delivered
+  to a linked chat, a receipt, a worker spawn), `ticket` (a project
+  board ticket; `projectId` names its project, and a comment edit or
+  deletion also carries `commentChange: {id, deleted}` — a client
   fetches an edited comment by ID if it is loaded, or removes a deleted
-  one, without re-reading older pages. A tab with a board open also reloads
-  the list or the ticket it shows instead of replaying frames. It carries no `seq`, belongs to no room, and a
-  tab that missed it simply reads `GET /api/projects/{id}/tickets` when
-  it next looks. `providers.changed` is the same kind of nudge for
-  provider records: broadcast to every socket whenever a provider record
-  changes — a save, a catalog import merge, or a removal — with payload
-  `{providerId}`, identifiers only. It carries no `seq`, belongs to no
-  room, and a tab that missed it reads `GET /api/providers`.
+  one, without re-reading older pages), `provider` (a provider
+  record — a save, a catalog import merge, or a removal), `memory`
+  (a stored memory — a save, an edit, a forget, a delete, a scope or
+  archive sweep — or a learned line: a forget or a promote names the
+  line's `id` with `deleted`, the nightly pass's whole-set save
+  carries no `id`; a memory reset emits it with no `id`),
+  `memory-suggestion` (a memory suggestion — added, decided, dismissed
+  in bulk, or purged), `automation` (an automation — created, edited,
+  enabled or disabled, deleted, a check baseline or run saved, a run
+  starting or finishing; a run prune or interrupt sweep carries no
+  `id`), or `watcher` (a watcher — a collection write carries no `id`,
+  while a check starting or finishing names its `id`). The remaining
+  kinds are `persona`, `fusion`, `agent` (an agent's record, not its
+  model catalog), `mcp-server`, `contact` (a group, a join request, a
+  channel rule, or an access policy carries no `id`), `plugin` (the
+  plugin's id, also for its accounts; a marketplace carries no `id`),
+  `project`, `skill` (any skill file, level, or suggestion; never an
+  `id`), `setting` (the settings document; never an `id`),
+  `profile` (the owner's `user.md` or `soul.md`; never an `id`),
+  `browser-login` (a saved login — saved, imported, or deleted; the
+  login's id only, never its origin, username, or password), and
+  `browser-profile` (a browser profile — written, cleared, or deleted;
+  the profile's name only), and `ssh-target` (a machine threads run on
+  over SSH — added, edited, or removed; a check changes nothing).
+  Payloads are identifiers only, never content. It carries no `seq`,
+  belongs to no room, and a tab that missed it simply re-reads over
+  HTTP — `GET /api/conversations`, `GET /api/projects/{id}/tickets`,
+  `GET /api/providers`, `GET /api/memories`,
+  `GET /api/memory/learned`, `GET /api/memory-suggestions`,
+  `GET /api/automations`,
+  `GET /api/boss/watchers`, `GET /api/personas`, `GET /api/fusions`,
+  `GET /api/agents`, `GET /api/mcp-servers`, `GET /api/contacts`,
+  `GET /api/plugins`, `GET /api/projects`, `GET /api/skills`,
+  `GET /api/settings`, `GET /api/profile`, `GET /api/browser/logins`,
+  `GET /api/browser/profiles`, `GET /api/ssh-targets` — when it next looks.
   `offline.install` is the same kind of broadcast for the offline speech
   install's progress — see [Offline install](#offline-install).
   `computer.install` is the same kind of broadcast for the Optimus
@@ -80,7 +110,10 @@ upgrade — it does not define frames.
 ## Frame model
 
 All messages are **JSON text frames**; binary frames are not used.
-Ping/pong uses the protocol's own control frames, not JSON.
+Liveness uses two beats: the protocol's own ping/pong control frames —
+which browsers answer automatically but never show to script — and a
+`{"type":"ping"}` text frame the server sends on the same tick, which is
+the only heartbeat a web client can observe.
 
 Common envelope fields:
 
@@ -139,7 +172,7 @@ Common envelope fields:
   chosen; clearing it is a `PATCH /api/conversations/{id}` with
   `"upstream": ""`. A successful turn stores a pin it named.
 - `payload.workspace` — optional absolute directory the room's tools work
-  in. The selected environment's workspace repository validates it when the
+  in, on the machine of the selected environment. The selected environment's workspace repository validates it when the
   turn runs; an invalid path ends in `turn.failed` `400`. A successful turn
   re-binds it to the room — per-conversation, like provider/model.
 - `payload.environment` — optional `local`, `ssh`, or `docker`; absent keeps
@@ -147,8 +180,19 @@ Common envelope fields:
   at command validation. A known but unregistered driver ends in
   `turn.failed` `400` before a user message is persisted. Changing the
   environment without a workspace override clears the previous driver's
-  workspace path so the new driver's default applies. Only `local` is
-  registered by the current binary.
+  workspace path so the new driver's default applies. `local` and `ssh`
+  are registered by the current binary. An agent, studio, sandboxed, or
+  resident room runs only on `local`.
+- `payload.environmentTargetId` — optional id of a stored SSH execution
+  target the binding names; it pairs with `payload.environment`. A target
+  on a non-SSH environment fails the turn `400` ("invalid conversation
+  environment binding"), and an `ssh` selection without one keeps the
+  room's stored target — empty on a room that never had one, which reads
+  fine but whose turns fail `400 ssh_target_missing` until a target is
+  bound; a removed target fails the same way. A machine that cannot be
+  reached fails the tool calls that need it, never the turn's own model
+  call, and nothing runs on this machine instead. A successful
+  turn stores the pair it ran with.
 - `payload.agentId` — optional id of a configured external agent. It moves
   the room onto that agent: the agent runs the turn with its own tools, and
   `payload.modelId` names the agent's model (empty keeps the agent's
@@ -299,8 +343,8 @@ Common envelope fields:
   with the same contract as `turn.send` (`""`/absent keeps the stored
   binding; an unknown `effort` word is `invalid_argument`; a successful
   turn re-binds `providerId`/`modelId`/`workspace`/`effort`/`upstream` to
-  the room). `environment` is not accepted — an edit never re-homes the
-  room.
+  the room). `environment` and `environmentTargetId` are not accepted —
+  an edit never re-homes the room.
 - `payload.studioOptions`, `payload.studioParams` — optional replacements
   in the same shapes as `turn.send`; absent keeps the studio room's values.
   `studio` itself is immutable and is not carried on an edit. A studio
@@ -350,7 +394,8 @@ Common envelope fields:
   `payload.upstream`, `payload.workspace` — optional per-turn overrides
   with the same contract as `turn.edit`. Carrying the current selection
   is what lets a retry escape the model that just failed. `environment`
-  is not accepted — a resume never re-homes the room. An empty room is
+  and `environmentTargetId` are not accepted — a resume never re-homes
+  the room. An empty room is
   `turn.failed` `400`; a missing room is `404`.
 - A turn that already has an answer cannot be resumed; the request is
   refused with a conflict error.
@@ -704,19 +749,53 @@ nothing was allocated — and no turn frames follow.
 }
 ```
 
-### Room changed
+### Resource changes
 
-`conversation.updated` — a room-level notice **broadcast to every
-connected socket** when a room's stored history changed outside a turn:
-a reply was delivered to a linked chat with files, the chat sent a
-delivered/read receipt for it, or a worker was spawned by that room (its
-Workers tab reloads). Like `conversation.activity` it carries no
-`seq`, is never journaled, and has no payload; a client showing the room
-reloads its newest messages to pick up `sentFiles` and `receipt`.
+`resource.changed` — a server-level notice **broadcast to every
+connected socket** when a stored resource changed outside a turn: a
+room's history (a reply delivered to a linked chat with files, the
+chat's delivered/read receipt, a worker spawn), a project ticket or one
+of its comments, or a provider record. Like `conversation.activity` it
+carries no `seq`, is never journaled, and has no top-level
+`conversationId`; the payload names the resource.
 
 ```json
-{ "type": "conversation.updated", "conversationId": "c_k4j9xm2p8q1vz7w0t6nb5r3yhd" }
+{ "type": "resource.changed", "payload": { "kind": "conversation", "id": "c_k4j9xm2p8q1vz7w0t6nb5r3yhd" } }
 ```
+
+- `kind` — `"conversation"`, `"ticket"`, `"provider"`, `"memory"`,
+  `"memory-suggestion"`, `"automation"`, `"watcher"`, `"persona"`,
+  `"fusion"`, `"agent"`, `"mcp-server"`, `"contact"`, `"plugin"`,
+  `"project"`, `"skill"`, `"setting"`, `"profile"`, `"browser-login"`,
+  `"browser-profile"`, or `"ssh-target"`.
+- `id` — the changed resource: the conversation id, the ticket id, the
+  provider id, the memory or learned-line id, the suggestion id, the
+  automation id, the
+  watcher id, the persona id, the fusion id, the agent id, the MCP
+  server id, the contact id, the plugin id (also for its accounts), the
+  project id, the browser login id, the browser profile name, or the SSH target id. A
+  bulk change — a scope delete, an archive purge, a
+  reset, bulk dismissals, an automation run sweep, a watcher
+  collection write, a contact collection write (a group, a join
+  request, a channel rule, or an access policy), a plugin marketplace
+  write, and every `skill`, `setting`, and `profile` change — carries
+  no `id`.
+- `projectId` — present on `ticket` changes: the project the ticket
+  belongs to.
+- `commentChange` — present when a ticket comment was edited or
+  deleted: `{id, deleted}`. A client patches a loaded comment row from
+  it — fetching the comment itself for an edit — without re-reading
+  older pages.
+- `deleted` — true when the write removed the resource itself.
+
+A client showing the room reloads its newest messages to pick up
+`sentFiles` and `receipt`; a board pane reloads the list and the open
+ticket; a provider picker re-reads `GET /api/providers`; the Memory
+page re-reads the memory or suggestion the notice names — one row by
+`id` when it is loaded, the head page when it is not — and a broad
+memory notice (a reset clears both tables) re-reads suggestions and
+the pending count too; the Automations and Watchers pages re-read
+their lists.
 
 ### Room activity
 
@@ -893,6 +972,20 @@ frame has `phase` `done` or `failed`; `failed` carries `error`.
 `done` or `failed`. `bytesFetched`/`bytesTotal` count within `download`;
 `bytesTotal` `0` means the size is not known yet. `message` is the
 installer's own progress text; `error` is set only on `failed`.
+
+### Heartbeat
+
+`{"type":"ping"}` — a server-level pulse sent on the same interval as the
+protocol ping, as a plain JSON text frame. It carries no `conversationId`,
+no `seq`, is never journaled, and expects no reply: it exists so a client
+can tell a live link from a silently dead one, since control frames never
+reach page script. A client must treat it as liveness only — never as a
+frame for the turn controller — and may use the arrival of any valid
+frame, this one included, as proof the socket is hearing.
+
+```json
+{ "type": "ping" }
+```
 
 ### Stream frames
 
@@ -1467,7 +1560,9 @@ allocation gets `error`, not this frame — there is no turn to fail.)
   that the bound exists.
 - **Ping/pong** ride the WebSocket control frames: the server pings on a
   regular interval and drops a socket that misses its pong deadline;
-  client pings are answered. Intervals are implementation constants,
+  client pings are answered. On the same tick the server also sends the
+  `{"type":"ping"}` heartbeat text frame, the only liveness signal page
+  script can observe. Intervals are implementation constants,
   not negotiated.
 - **Frame size** is bounded in both directions. An oversized inbound
   frame is a connection-level violation: it is rejected with an `error`
@@ -1498,7 +1593,8 @@ outbound frames per socket, a hard 1 MiB cap on any single outbound
 frame (a frame that can't fit — e.g. oversized provider-originated
 metadata — terminates that turn with a sanitized `turn.failed` `413`),
 a journal of 512 frames / 4 MiB / 2 minutes post-terminal retention,
-pings every 25 s with a 60 s pong deadline, a 10 s write deadline,
+pings every 25 s with a 60 s pong deadline — each tick also writes the
+`{"type":"ping"}` heartbeat frame — a 10 s write deadline,
 32 steering submissions per turn lifetime, requestIds of at most 128
 bytes on `turn.steer` and `turn.steer_recall`, and
 `turn.delta`, `turn.reasoning`, `turn.tool_input`, `turn.tool_output`,

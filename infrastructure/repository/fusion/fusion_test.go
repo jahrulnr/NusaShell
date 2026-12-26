@@ -155,3 +155,47 @@ func TestFusionWaitSettingsHydrationRejectsOutOfRange(t *testing.T) {
 		t.Fatalf("out-of-range stored target err = %v, want a corrupt record", err)
 	}
 }
+
+// A committed write announces itself once — the fusion id and whether it
+// was a delete — while a refused write announces nothing.
+func TestChangeNotices(t *testing.T) {
+	r := open(t)
+	ctx := t.Context()
+	type notice struct {
+		id      string
+		deleted bool
+	}
+	var got []notice
+	r.OnChange(func(id string, deleted bool) { got = append(got, notice{id, deleted}) })
+
+	f := storedFusion(t, "Notices")
+	if err := r.Save(ctx, f, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := r.Get(ctx, f.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	readAt := stored.UpdatedAt()
+	f.Touch(readAt.Add(time.Second))
+	if err := r.Save(ctx, f, readAt); err != nil {
+		t.Fatal(err)
+	}
+	// A stale readAt is refused and announces nothing; so is a missing id.
+	if err := r.Save(ctx, f, readAt); apperror.As(err).StatusCode() != 409 {
+		t.Fatalf("stale save = %v, want 409", err)
+	}
+	if err := r.Delete(ctx, "fusion_missing"); apperror.As(err).StatusCode() != 404 {
+		t.Fatalf("missing delete = %v, want 404", err)
+	}
+	want := notice{f.ID(), false}
+	if len(got) != 2 || got[0] != want || got[1] != want {
+		t.Fatalf("notices = %+v, want two %s writes", got, f.ID())
+	}
+	if err := r.Delete(ctx, f.ID()); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || got[2] != (notice{f.ID(), true}) {
+		t.Fatalf("delete notice = %+v, want %s deleted", got, f.ID())
+	}
+}

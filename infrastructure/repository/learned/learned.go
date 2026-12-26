@@ -19,12 +19,24 @@ import (
 // Repository stores the owner's learned lines.
 type Repository struct {
 	db *sql.DB
+	// onChange announces a persisted write to the websocket hub; serve
+	// wires it before any worker goroutine runs, so it is set once.
+	onChange func(id string, deleted bool)
 }
 
 var _ drepo.LearnedLines = (*Repository)(nil)
 
 // New wraps an opened application database.
 func New(db *sql.DB) *Repository { return &Repository{db: db} }
+
+// OnChange registers the write notice; a nil fn leaves writes silent.
+func (r *Repository) OnChange(fn func(string, bool)) { r.onChange = fn }
+
+func (r *Repository) changed(id string, deleted bool) {
+	if r.onChange != nil {
+		r.onChange(id, deleted)
+	}
+}
 
 const cols = `id, kind, text, evidence, evidence_message_id, created_at, updated_at`
 
@@ -83,7 +95,13 @@ func (r *Repository) Save(ctx context.Context, p *aggregate.LearnedProfile) erro
 	if _, err := tx.ExecContext(ctx, query, args...); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	// The whole set was replaced; the notice carries no single id, like
+	// the memory store's bulk writes.
+	r.changed("", false)
+	return nil
 }
 
 func (r *Repository) Get(ctx context.Context, id string) (valueobject.LearnedLine, bool, error) {
@@ -103,7 +121,13 @@ func (r *Repository) Delete(ctx context.Context, id string) (bool, error) {
 		return false, err
 	}
 	n, err := res.RowsAffected()
-	return n > 0, err
+	if err != nil {
+		return false, err
+	}
+	if n > 0 {
+		r.changed(id, true)
+	}
+	return n > 0, nil
 }
 
 type scanner interface{ Scan(dest ...any) error }

@@ -369,7 +369,7 @@ func TestAgentTitleAndSessionPersist(t *testing.T) {
 func TestEnvironmentBindingPersistsAndProjects(t *testing.T) {
 	repo := newRepo(t)
 	c := newConv(t, "env-room")
-	if err := c.SetEnvironment(enum.EnvironmentSSH); err != nil {
+	if err := c.SetEnvironment(enum.EnvironmentSSH, "ssh_abc123"); err != nil {
 		t.Fatal(err)
 	}
 	c.SetWorkspace("/remote/project")
@@ -380,15 +380,23 @@ func TestEnvironmentBindingPersistsAndProjects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.Environment() != enum.EnvironmentSSH || loaded.Workspace() != "/remote/project" {
-		t.Fatalf("loaded binding = %q %q", loaded.Environment(), loaded.Workspace())
+	if loaded.Environment() != enum.EnvironmentSSH || loaded.EnvironmentTargetID() != "ssh_abc123" || loaded.Workspace() != "/remote/project" {
+		t.Fatalf("loaded binding = %q target %q workspace %q", loaded.Environment(), loaded.EnvironmentTargetID(), loaded.Workspace())
 	}
 	info, err := repo.Info(t.Context(), c.ID())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Environment != enum.EnvironmentSSH {
-		t.Fatalf("projected environment = %q", info.Environment)
+	if info.Environment != enum.EnvironmentSSH || info.EnvironmentTargetID != "ssh_abc123" {
+		t.Fatalf("projected binding = %q target %q", info.Environment, info.EnvironmentTargetID)
+	}
+	// A fork carries the bound pair and keeps the workspace chosen for it.
+	fork, err := loaded.Fork()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fork.Environment() != enum.EnvironmentSSH || fork.EnvironmentTargetID() != "ssh_abc123" || fork.Workspace() != "/remote/project" {
+		t.Fatalf("fork binding = %q target %q workspace %q", fork.Environment(), fork.EnvironmentTargetID(), fork.Workspace())
 	}
 }
 

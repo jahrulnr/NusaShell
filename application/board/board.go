@@ -331,10 +331,10 @@ type CommentView struct {
 	CreatedAt time.Time  `json:"createdAt"`
 }
 
-// CommentChange is the targeted board.changed payload one committed comment
-// edit or delete carries: the comment id and whether it was deleted. The
-// frame stays identifiers-only like every board.changed — a client that
-// needs the new body reads the comment itself.
+// CommentChange is the targeted resource.changed payload one committed
+// comment edit or delete carries: the comment id and whether it was
+// deleted. The frame stays identifiers-only like every resource change —
+// a client that needs the new body reads the comment itself.
 type CommentChange struct {
 	ID      string `json:"id"`
 	Deleted bool   `json:"deleted"`

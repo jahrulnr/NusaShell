@@ -35,6 +35,10 @@ type External struct {
 	Env       map[string]string
 	URL       string
 	Headers   map[string]string
+	// ThreadEnv names the environment variable that carries the
+	// conversation id into a stdio server's process — one child process
+	// per room. Empty is the ordinary shared server.
+	ThreadEnv string
 }
 
 // ExternalStatus is how one server is doing.
@@ -47,10 +51,10 @@ type ExternalStatus struct {
 	ErrorKind string `json:"errorKind,omitempty"`
 }
 
-// Registry holds the tools of the owner's MCP servers for the model
-// runtime. Each server has one connection shared by every thread — an
-// outside server knows nothing of threads — reopened when it drops. Load
-// replaces the set when the owner changes it.
+// Registry holds the model runtime's external MCP tools. Servers share a
+// catalog connection; an opted-in stdio server runs calls in a separate
+// connection per conversation. Load replaces the set when the owner changes
+// it.
 type Registry struct {
 	outputs    drepo.ToolOutput
 	log        *slog.Logger
@@ -75,6 +79,10 @@ type external struct {
 	ready  bool // the first tool list landed; until then the verdict is "starting"
 	err    string
 	kind   string
+	// rooms holds the per-conversation children of a threadEnv server,
+	// keyed by conversation id. Only the shared parent lists tools; calls
+	// run on the child whose environment names their room.
+	rooms map[string]*external
 }
 
 // NewRegistry returns an empty registry.
@@ -143,7 +151,8 @@ func (e *external) reusable(cfg External) bool {
 
 func sameExternal(a, b External) bool {
 	return a.Name == b.Name && a.Transport == b.Transport && a.Command == b.Command &&
-		slices.Equal(a.Args, b.Args) && maps.Equal(a.Env, b.Env) && a.URL == b.URL && maps.Equal(a.Headers, b.Headers)
+		slices.Equal(a.Args, b.Args) && maps.Equal(a.Env, b.Env) && a.URL == b.URL && maps.Equal(a.Headers, b.Headers) &&
+		a.ThreadEnv == b.ThreadEnv
 }
 
 // list asks a freshly connected server for its tools; its verdict is final
@@ -279,6 +288,27 @@ func (r *Registry) Close() {
 	}
 }
 
+// Release drops the per-conversation children of threadEnv servers for one
+// room — a deleted conversation's processes do not outlive it. The room's
+// worker serializes the delete against its calls, so no tombstone is kept:
+// a call that arrives after this simply spawns the room's child again.
+func (r *Registry) Release(conversationID string) {
+	r.mu.RLock()
+	var closed []*external
+	for _, e := range r.servers {
+		e.mu.Lock()
+		if child := e.rooms[conversationID]; child != nil {
+			delete(e.rooms, conversationID)
+			closed = append(closed, child)
+		}
+		e.mu.Unlock()
+	}
+	r.mu.RUnlock()
+	for _, child := range closed {
+		child.close()
+	}
+}
+
 func (e *external) connect(ctx context.Context, r *Registry) error {
 	e.dial.Lock()
 	defer e.dial.Unlock()
@@ -287,6 +317,16 @@ func (e *external) connect(ctx context.Context, r *Registry) error {
 	}
 	if e.up() {
 		return nil
+	}
+	// A dead-looking connection can still hold a live process — the client
+	// reports done when its stream breaks, not when the child exits. Detach
+	// and close it before the replacement dials, or the process leaks.
+	e.mu.Lock()
+	dead := e.client
+	e.client = nil
+	e.mu.Unlock()
+	if dead != nil {
+		_ = dead.Close()
 	}
 	ctx, cancel := context.WithTimeout(ctx, connectWait)
 	defer cancel()
@@ -302,7 +342,10 @@ func (e *external) connect(ctx context.Context, r *Registry) error {
 	case enum.MCPHTTP, enum.MCPSSE:
 		conn, err = mcp.Dial(e.cfg.URL, e.cfg.Headers, e.cfg.Transport == enum.MCPSSE)
 	default:
-		conn, err = mcp.Spawn(e.cfg.Command, e.cfg.Args, e.cfg.Env)
+		// The shared discovery connection of a threadEnv server gets the
+		// variable present but empty; calls never run on it — they run on
+		// the per-room child, whose environment already names its room.
+		conn, err = mcp.Spawn(e.cfg.Command, e.cfg.Args, dservice.MCPEnvForThread(e.cfg.Env, e.cfg.ThreadEnv, ""))
 	}
 	if err == nil {
 		client, err = mcp.Connect(ctx, conn, r.clientName, r.version)
@@ -349,15 +392,49 @@ func (e *external) up() bool {
 	}
 }
 
-// close ends the connection, or the attempt to make one.
+// room returns the per-conversation child of a threadEnv server, creating
+// it on first use. The child's context ends with the parent's, so a server
+// leaving the set takes every room's process with it; a dropped child
+// reconnects under the same key with the same environment.
+func (e *external) room(conversationID string) (*external, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.ctx.Err() != nil {
+		return nil, errServerRemoved
+	}
+	if e.rooms == nil {
+		e.rooms = map[string]*external{}
+	}
+	child := e.rooms[conversationID]
+	if child == nil {
+		cfg := e.cfg
+		cfg.Env = dservice.MCPEnvForThread(cfg.Env, cfg.ThreadEnv, conversationID)
+		cfg.ThreadEnv = ""
+		child = &external{cfg: cfg}
+		child.ctx, child.stop = context.WithCancel(e.ctx)
+		e.rooms[conversationID] = child
+	}
+	return child, nil
+}
+
+// close ends the connection, or the attempt to make one, and every
+// per-room child with it.
 func (e *external) close() {
 	e.stop()
 	e.mu.Lock()
 	client := e.client
 	e.client = nil
+	rooms := e.rooms
+	e.rooms = nil
 	e.mu.Unlock()
+	for _, child := range rooms {
+		child.stop()
+	}
 	if client != nil {
 		_ = client.Close()
+	}
+	for _, child := range rooms {
+		child.close()
 	}
 }
 
@@ -393,6 +470,20 @@ func (t *externalTool) Execute(ctx context.Context, call entity.ToolCall, _ dser
 	t.reg.mu.RUnlock()
 	if e == nil {
 		return dservice.ToolResult{}, fmt.Errorf("the MCP server %s was removed", t.server)
+	}
+	if e.cfg.ThreadEnv != "" {
+		// A threadEnv server scopes itself per room: the call runs on the
+		// child whose environment carries this conversation's id, never on
+		// the shared discovery connection.
+		id := dservice.ConversationID(ctx)
+		if id == "" {
+			return dservice.ToolResult{}, errors.New("this MCP server requires a conversation")
+		}
+		child, err := e.room(id)
+		if err != nil {
+			return dservice.ToolResult{}, fmt.Errorf("the MCP server %s is unavailable: %w", t.server, err)
+		}
+		e = child
 	}
 	if err := e.connect(ctx, t.reg); err != nil {
 		return dservice.ToolResult{}, fmt.Errorf("the MCP server %s is unavailable: %w", t.server, err)

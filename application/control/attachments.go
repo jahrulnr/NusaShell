@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/service"
@@ -38,6 +39,8 @@ const (
 //     as a remote target;
 //   - a remote (or unknown) target gets a stored copy, because a path there
 //     names a file on another host;
+//   - a sender that works on another machine hands over a stored copy of the
+//     file there, whatever the target;
 //   - an http(s) reference passes through, because the provider fetches it and
 //     copying would duplicate content NusaShell does not own.
 //
@@ -52,6 +55,7 @@ func (a *App) relayAttachments(ctx context.Context, self string, target drepo.Co
 		return nil, nil, apperror.New(400, fmt.Sprintf("a message carries at most %d attachments (%d given)", maxRelayAttachments, len(paths)), nil)
 	}
 	local := a.localTarget(ctx, target.ID)
+	elsewhere := a.elsewhere(ctx, self)
 	out := make([]valueobject.Attachment, 0, len(paths))
 	// created names the copies this call stored: a send that is refused later
 	// deletes exactly these, never another message's upload.
@@ -70,6 +74,28 @@ func (a *App) relayAttachments(ctx context.Context, self string, target drepo.Co
 			}
 			att.SetName(pathName(spec))
 			out = append(out, att)
+			continue
+		}
+		if elsewhere {
+			if a.uploads == nil {
+				return nil, created, apperror.New(503, "attachments unavailable in this build", nil)
+			}
+			name, mediaType, data, err := a.readElsewhere(ctx, self, spec, func(mediaType string) (int64, string) {
+				modality := modalityOf(mediaType)
+				if limit := wire.MaxAttachmentBytes(modality); limit < maxRelayBytes-total {
+					return limit, "cap for " + modality.String()
+				}
+				return maxRelayBytes - total, "left of the per-message cap"
+			})
+			if err != nil {
+				return nil, created, err
+			}
+			id, att, err := a.uploads.Save(ctx, name, mediaType, data)
+			if err != nil {
+				return nil, created, err
+			}
+			created, out = append(created, id), append(out, att)
+			total += int64(len(data))
 			continue
 		}
 		abs, err := a.senderPath(ctx, self, spec)
@@ -102,6 +128,38 @@ func (a *App) relayAttachments(ctx context.Context, self string, target drepo.Co
 		out = append(out, att)
 	}
 	return out, created, nil
+}
+
+// elsewhere reports a thread that works on another machine: a path it names
+// is a path there.
+func (a *App) elsewhere(ctx context.Context, convID string) bool {
+	if convID == "" {
+		return false
+	}
+	env, err := a.rooms.Environment(ctx, convID)
+	return err == nil && env != "" && env != enum.EnvironmentLocal
+}
+
+// readElsewhere reads a regular file from the machine the thread works on,
+// up to the cap its media type has.
+func (a *App) readElsewhere(ctx context.Context, self, spec string, capFor func(mediaType string) (int64, string)) (name, mediaType string, data []byte, err error) {
+	f, info, path, err := a.rooms.OpenFile(ctx, appconversation.Place{ConversationID: self}, spec)
+	if err != nil {
+		return "", "", nil, apperror.New(400, "cannot read "+spec, err)
+	}
+	defer f.Close()
+	name, mediaType = pathName(path), mediaTypeFor(path)
+	if limit, what := capFor(mediaType); info.Size() > limit {
+		return "", "", nil, apperror.New(413, fmt.Sprintf("%s is %s, over the %s %s", name, humanBytes(info.Size()), humanBytes(limit), what), nil)
+	}
+	data, err = io.ReadAll(io.LimitReader(f, info.Size()+1))
+	if err != nil {
+		return "", "", nil, apperror.New(400, "cannot read "+spec, err)
+	}
+	if int64(len(data)) != info.Size() {
+		return "", "", nil, apperror.New(409, name+" changed while it was read; try again", nil)
+	}
+	return name, mediaType, data, nil
 }
 
 // relayFile builds the attachment for one regular file — a pinned path for a

@@ -61,6 +61,10 @@ type ConversationInfo struct {
 	// The application resolves it; storage never holds it.
 	Cwd         string
 	Environment enum.Environment
+	// EnvironmentTargetID names the stored execution target the
+	// environment binding points at — an SSH target's id. Empty is legal
+	// for unbound records; such a room is not eligible for execution.
+	EnvironmentTargetID string
 	// AgentID names the bound external agent; empty = no agent.
 	AgentID string
 	// Studio is the media kind a studio room generates; empty = a chat room.
@@ -149,6 +153,14 @@ type ChatLinkInfo struct {
 	Display string
 	Group   bool
 	Since   time.Time
+}
+
+// HostWorkspace is the bound folder when it is on this machine.
+func (i ConversationInfo) HostWorkspace() string {
+	if i.Environment != "" && i.Environment != enum.EnvironmentLocal {
+		return ""
+	}
+	return i.Workspace
 }
 
 // Kind is the room's runtime. A projection that already carries one wins,

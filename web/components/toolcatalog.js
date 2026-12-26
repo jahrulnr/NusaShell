@@ -1,8 +1,9 @@
 // The Tool catalog tab of Settings → Tools: every registered tool, grouped by
 // the MCP server that provides it. A group opens on a click and shows its rows
 // fifty at a time; a search opens the groups that hold a match.
-import { html, useEffect, useMemo, useState } from '/vendor/preact/htm-preact.mjs';
+import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { api, errorText } from '../lib/api.js';
+import { useFreshness } from '../lib/freshness.js';
 import { searchItems } from '../lib/search.js';
 import { Icon } from './icons.js';
 import { cx, Button, Card, EmptyState, ErrorBlock, TabIntro, TextInput } from './ui.js';
@@ -51,12 +52,26 @@ export function ToolCatalog() {
   const [view, setView] = useState(kept);
   const [read, setRead] = useState({ status: kept.tools ? 'ready' : 'loading' });
   const change = (patch) => { Object.assign(kept, patch); setView({ ...kept }); };
-  const load = () => {
-    if (!kept.tools) setRead({ status: 'loading' });
-    api.tools().then((r) => { change({ tools: r.data || [] }); setRead({ status: 'ready' }); },
-      (e) => setRead({ status: 'error', error: errorText(e), notFound: e.status === 404 }));
+  const seq = useRef(0);
+  const run = (quiet) => {
+    const mine = ++seq.current;
+    if (!quiet && !kept.tools) setRead({ status: 'loading' });
+    api.tools().then((r) => {
+      if (mine !== seq.current) return;
+      change({ tools: r.data || [] });
+      setRead({ status: 'ready' });
+    }, (e) => {
+      if (mine !== seq.current) return;
+      // A quiet failure keeps the held catalog; only a bare read errors.
+      setRead((rd) => (quiet && kept.tools ? rd : { status: 'error', error: errorText(e), notFound: e.status === 404 }));
+    });
   };
+  const load = () => run(false);
   useEffect(load, []);
+  // Tools come from agents, MCP servers, providers, and settings — any of
+  // those changing elsewhere re-reads the catalog quietly. The search, open
+  // groups, and expanded rows live in `kept`, untouched by the answer.
+  useFreshness(['agent', 'mcp-server', 'provider', 'setting'], () => run(true));
   const { tools, query } = view;
   const searching = !!query.trim();
   const groups = useMemo(() => toolGroups(searching ? searchItems(tools, query, { text: toolText }) : tools || []), [tools, query]);

@@ -319,6 +319,9 @@ func (a *App) storeWatchersLocked(ctx context.Context, next []*aggregate.Watcher
 		return apperror.New(500, "could not save the watchers", err)
 	}
 	a.watchers = next
+	if a.watcherChanged != nil {
+		a.watcherChanged("")
+	}
 	return nil
 }
 
@@ -385,10 +388,16 @@ func (a *App) runWatcher(ctx context.Context, id string) bool {
 	a.watchRunning[id] = true
 	check, target, definition := w.Check(), w.Target(), w
 	a.watchMu.Unlock()
+	if a.watcherChanged != nil {
+		a.watcherChanged(id)
+	}
 	defer func() {
 		a.watchMu.Lock()
 		delete(a.watchRunning, id)
 		a.watchMu.Unlock()
+		if a.watcherChanged != nil {
+			a.watcherChanged(id)
+		}
 	}()
 
 	res := a.probe.Probe(ctx, check, target)

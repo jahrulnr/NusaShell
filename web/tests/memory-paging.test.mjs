@@ -5,6 +5,7 @@
 import { calls, mockApi, sleep } from './env.mjs';
 import { Ev, doc, installDOM } from './dom.mjs';
 import { fixtureRows, flushPagedCache, mountedRowCount } from './growth.mjs';
+import { resourceChanged, revalidateResources } from '../lib/freshness.js';
 import { afterEach, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { html, render } from '/vendor/preact/htm-preact.mjs';
@@ -68,9 +69,13 @@ const serveMemories = (rows) => (call) => {
   const limit = +(url.searchParams.get('limit') || 50);
   const status = url.searchParams.get('status') || '';
   const q = (url.searchParams.get('q') || '').trim().toLowerCase();
+  const id = url.searchParams.get('id') || '';
+  const machine = url.searchParams.get('machine') || '';
   // The contract: active is active-only, stale is stale-only, archived is
   // archived-only, and an empty status is every non-archived row.
   let matched = rows.filter((r) => (status === 'archived' ? r.status === 'archived' : status === 'stale' ? r.status === 'stale' : status === 'active' ? r.status === 'active' : r.status !== 'archived'));
+  if (id) matched = matched.filter((r) => r.id === id);
+  if (machine) matched = matched.filter((r) => (r.machine || 'shared') === machine);
   if (q) matched = matched.filter((r) => [r.name, r.description, r.body].some((v) => String(v ?? '').toLowerCase().includes(q)));
   const items = matched.slice(offset, offset + limit);
   return { data: items, page: { offset, limit, total: matched.length, hasMore: offset + items.length < matched.length } };
@@ -418,4 +423,180 @@ test('P13 the Show more row loads the next page on click but is never keyboard-s
   // A click on Show more still loads the next page for a pointer user.
   showMore.click();
   await until(() => listCalls().some((c) => param(c.url, 'offset') === '50'), 'Show more did not read the next page');
+});
+
+// ---- resource.changed freshness ----
+// The Memory page subscribes to the registry: a notice naming a loaded row
+// re-reads just that row under the active filters; anything else — unknown
+// ids, a broad notice — earns one quiet head read. Rows, tail pages, and
+// the open row stay put throughout.
+
+test('N1 a memory notice re-reads only the loaded row it names, under the active filters', async () => {
+  const rows = fixtureRows(100, (i) => mem(i));
+  memoryApi({ 'GET /api/memories': serveMemories(rows) });
+  mount();
+  await toTop();
+  await until(() => rowOf('m-0'), 'the first page did not render');
+  await scrollToEnd();
+  await until(() => listCalls().some((c) => param(c.url, 'offset') === '50'), 'the second page was not asked for');
+  const tail = await until(() => rowOf('m-95'), 'the tail row did not render');
+
+  // Another writer edits the tail row; the notice names it.
+  rows[95].description = 're-read description';
+  const before = listCalls().length;
+  resourceChanged({ kind: 'memory', id: 'm-95' });
+  await until(() => rowOf('m-95')?.textContent.includes('re-read description'), 'the named row was not patched', 3000);
+  const reads = listCalls().slice(before);
+  assert.equal(reads.length, 1, `expected one targeted read, got ${reads.map((c) => c.url).join(' | ')}`);
+  assert.equal(param(reads[0].url, 'id'), 'm-95');
+  assert.equal(param(reads[0].url, 'limit'), '1');
+  assert.equal(param(reads[0].url, 'status'), 'active', 'the read dropped the active filters');
+  assert.equal(param(reads[0].url, 'offset'), null, 'the read was not the head page');
+  assert.ok(tail.isConnected, 'the row was remounted instead of patched');
+});
+
+test('N2 a failed targeted read keeps the row it was going to patch', async () => {
+  const rows = fixtureRows(100, (i) => mem(i));
+  const serve = serveMemories(rows);
+  memoryApi({
+    'GET /api/memories': (call) => {
+      const url = new URL(call.url, 'http://x');
+      if (url.searchParams.get('id')) return [500, { code: 'internal', detail: 'row read broke' }];
+      return serve(call);
+    },
+  });
+  mount();
+  await toTop();
+  await until(() => rowOf('m-0'), 'the first page did not render');
+  await scrollToEnd();
+  await until(() => rowOf('m-95'), 'the tail row did not render');
+
+  rows[95].description = 'never shown';
+  const before = listCalls().length;
+  resourceChanged({ kind: 'memory', id: 'm-95' });
+  await sleep(600);
+  const reads = listCalls().slice(before);
+  assert.equal(reads.length, 1, `expected only the failed targeted read, got ${reads.map((c) => c.url).join(' | ')}`);
+  assert.equal(param(reads[0].url, 'id'), 'm-95');
+  const row = rowOf('m-95');
+  assert.ok(row.textContent.includes('memory 95 description'), 'the failed read dropped the row body');
+  assert.ok(!row.textContent.includes('never shown'), 'the failed read still patched the row');
+});
+
+test('N3 a burst of unknown ids reads the head once and keeps the loaded tail and open row', async () => {
+  const rows = fixtureRows(100, (i) => mem(i));
+  memoryApi({ 'GET /api/memories': serveMemories(rows) });
+  mount();
+  await toTop();
+  await until(() => rowOf('m-0'), 'the first page did not render');
+  rowOf('m-0').querySelector('button').click();
+  await until(() => doc.body.textContent.includes('memory 0 body'), 'the row did not open');
+  await scrollToEnd();
+  await until(() => rowOf('m-95'), 'the tail did not load');
+
+  const before = listCalls().length;
+  resourceChanged({ kind: 'memory', id: 'm-900' });
+  resourceChanged({ kind: 'memory', id: 'm-901' });
+  resourceChanged({ kind: 'memory', id: 'm-902' });
+  await until(() => listCalls().length > before, 'the head was not re-read', 3000);
+  await sleep(100);
+  const reads = listCalls().slice(before);
+  assert.equal(reads.length, 1, `expected one head read, got ${reads.map((c) => c.url).join(' | ')}`);
+  assert.equal(param(reads[0].url, 'offset'), '0');
+  // Still at the end: the tail the head does not cover stayed mounted.
+  assert.ok(rowOf('m-95'), 'the loaded tail was dropped by the head read');
+  // Back at the head the open row is still expanded.
+  await scrollToTop();
+  await until(() => doc.body.textContent.includes('memory 0 body'), 'the open row collapsed on refresh');
+});
+
+test('N4 a full revalidation reads the head once and keeps the rows', async () => {
+  const rows = fixtureRows(40, (i) => mem(i));
+  memoryApi({ 'GET /api/memories': serveMemories(rows) });
+  mount();
+  await toTop();
+  await until(() => rowOf('m-0'), 'the first page did not render');
+
+  const before = listCalls().length;
+  revalidateResources();
+  await until(() => listCalls().length > before, 'the head was not re-read', 3000);
+  await sleep(100);
+  const reads = listCalls().slice(before).filter((c) => param(c.url, 'offset') === '0');
+  assert.equal(reads.length, 1, `expected one head read, got ${reads.map((c) => c.url).join(' | ')}`);
+  assert.ok(rowOf('m-0'), 'the head row was dropped by the revalidation');
+  // The window mounts a handful of rows at the top; the tail proves
+  // itself once the scroll reaches it — no page was refetched for it.
+  await scrollToEnd();
+  await until(() => rowOf('m-39'), 'the tail row was dropped by the revalidation');
+});
+
+test('N5 overlapping known-row notices drain in order — neither patch is lost', async () => {
+  const rows = fixtureRows(40, (i) => mem(i));
+  const serve = serveMemories(rows);
+  let release;
+  const gate = new Promise((res) => { release = res; });
+  let gated = true;
+  memoryApi({
+    'GET /api/memories': (call) => {
+      const url = new URL(call.url, 'http://x');
+      if (gated && url.searchParams.get('id') === 'm-0') {
+        gated = false;
+        return gate.then(() => serve(call));
+      }
+      return serve(call);
+    },
+  });
+  mount();
+  await toTop();
+  await until(() => rowOf('m-0'), 'the first page did not render');
+
+  rows[0].description = 'first patch landed';
+  rows[1].description = 'second patch landed';
+  const headsBefore = listCalls().filter((c) => param(c.url, 'offset') === '0').length;
+  resourceChanged({ kind: 'memory', id: 'm-0' });
+  // The first targeted read is in flight and held; a second known-row
+  // notice must wait its turn instead of making the older patch vanish.
+  await until(() => listCalls().some((c) => param(c.url, 'id') === 'm-0'), 'the first targeted read never started', 3000);
+  resourceChanged({ kind: 'memory', id: 'm-1' });
+  await sleep(400);
+  release();
+  await until(() => rowOf('m-0')?.textContent.includes('first patch landed'), 'the older row lost its patch', 3000);
+  await until(() => rowOf('m-1')?.textContent.includes('second patch landed'), 'the newer row never patched', 3000);
+  const targeted = listCalls().filter((c) => param(c.url, 'id'));
+  assert.deepEqual(targeted.map((c) => param(c.url, 'id')).sort(), ['m-0', 'm-1'], 'the targeted reads did not cover both rows');
+  assert.equal(listCalls().filter((c) => param(c.url, 'offset') === '0').length, headsBefore, 'a known-row burst earned a head read');
+});
+
+test('N6 a broad memory notice re-reads the head and the suggestion badge once', async () => {
+  const rows = fixtureRows(40, (i) => mem(i));
+  memoryApi({ 'GET /api/memories': serveMemories(rows) });
+  mount();
+  await toTop();
+  await until(() => rowOf('m-0'), 'the first page did not render');
+  const heads = () => listCalls().filter((c) => param(c.url, 'offset') === '0').length;
+  const badges = () => badgeCalls().length;
+  const headBefore = heads();
+  const badgeBefore = badges();
+  resourceChanged({ kind: 'memory' });
+  await until(() => heads() === headBefore + 1, 'the broad notice did not re-read the head', 3000);
+  await until(() => badges() === badgeBefore + 1, 'the broad notice did not re-read the badge', 3000);
+  await sleep(100);
+  assert.equal(heads(), headBefore + 1, 'the broad notice read the head more than once');
+  assert.equal(badges(), badgeBefore + 1, 'the broad notice read the badge more than once');
+});
+
+test('N7 a broad memory notice reaches the mounted Suggested tab without a badge read', async () => {
+  const pending = fixtureRows(30, (i) => sug(i));
+  memoryApi({ 'GET /api/memory-suggestions': serveSuggestions(pending) });
+  mount('suggested');
+  await until(() => rowOf('s-0'), 'the pending rows did not render');
+  const heads = () => suggestionCalls().filter((c) => param(c.url, 'offset') === '0').length;
+  const badges = () => badgeCalls().length;
+  const headBefore = heads();
+  const badgeBefore = badges();
+  resourceChanged({ kind: 'memory' });
+  await until(() => heads() === headBefore + 1, 'the broad notice did not reach Suggested', 3000);
+  await sleep(100);
+  assert.equal(heads(), headBefore + 1, 'the broad notice read Suggested more than once');
+  assert.equal(badges(), badgeBefore, 'the Suggested tab read the badge for a broad memory notice');
 });

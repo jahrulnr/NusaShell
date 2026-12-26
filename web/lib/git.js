@@ -51,17 +51,20 @@ export async function loadGitRepos(place) {
 // useGitRepos answers the place's repository detection, loading it on first
 // use — and again when the kept answer is older than gitReposTTL — and
 // reloading it when the place changes. reload is the retry the pane offers.
-export function useGitRepos(place) {
+// enabled = false (a place on an SSH machine, which /api/git refuses)
+// reads as never-loaded without firing the request.
+export function useGitRepos(place, enabled = true) {
   useStore();
   const key = gitPlaceKey(place);
   const seen = useRef('');
   const got = state.gitRepos[key];
   const stale = !got || Date.now() - (got.at || 0) > gitReposTTL;
   useEffect(() => {
-    if (seen.current === key && !stale) return;
+    if (!enabled || (seen.current === key && !stale)) return;
     seen.current = key;
     if (stale) loadGitRepos(place);
-  }, [key, stale]);
+  }, [key, stale, enabled]);
+  if (!enabled) return { status: 'idle', roots: [], error: null, reload: () => {} };
   return {
     status: got?.status || 'idle',
     roots: got?.roots || [],

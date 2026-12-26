@@ -55,6 +55,7 @@ type fakeWorkspace struct {
 	session *fakeWorkspaceSession
 }
 
+func (w fakeWorkspace) Paths() drepo.Paths               { return repoworkspace.NewLocal().Paths() }
 func (w fakeWorkspace) CheckRoot(string) (string, error) { return "/remote/work", nil }
 func (w fakeWorkspace) Open(context.Context, string) (drepo.WorkspaceSession, error) {
 	return w.session, nil

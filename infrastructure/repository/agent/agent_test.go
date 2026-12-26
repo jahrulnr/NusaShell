@@ -5,9 +5,11 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
@@ -85,5 +87,43 @@ func TestDefaultsObjectFormIsCorrupt(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "cannot unmarshal object") || !strings.Contains(err.Error(), "defaults") {
 		t.Fatalf("object-form error is not clear: %v", err)
+	}
+}
+
+// A committed record write announces itself once — the agent id and
+// whether it was a delete. The model catalog is another surface and
+// announces nothing, and a refused write announces nothing either.
+func TestChangeNotices(t *testing.T) {
+	repo := New(t.TempDir(), nil)
+	ctx := t.Context()
+	type notice struct {
+		id      string
+		deleted bool
+	}
+	var got []notice
+	repo.OnChange(func(id string, deleted bool) { got = append(got, notice{id, deleted}) })
+
+	a, err := aggregate.NewAgent("claude", "Claude", "claude-agent-acp", nil, enum.ApprovalPolicyAsk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Save(ctx, &a); err != nil {
+		t.Fatal(err)
+	}
+	// The catalog write is silent, as is a refused record write.
+	if err := repo.SaveCatalog(ctx, "claude", drepo.AgentCatalog{ProbedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Delete(ctx, "ghost"); err == nil {
+		t.Fatal("deleting a missing agent succeeded")
+	}
+	if len(got) != 1 || got[0] != (notice{"claude", false}) {
+		t.Fatalf("notices = %+v, want one claude write", got)
+	}
+	if err := repo.Delete(ctx, "claude"); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[1] != (notice{"claude", true}) {
+		t.Fatalf("delete notice = %+v, want claude deleted", got)
 	}
 }

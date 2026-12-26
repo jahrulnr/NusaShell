@@ -171,6 +171,7 @@ func importConversationMeta(conv conversationDTO, exportedAt time.Time) (appconv
 		return appconversation.ImportDocument{}, fmt.Errorf("import document: conversation.environment: unknown environment")
 	}
 	doc.Environment = env
+	doc.EnvironmentTargetID = conv.EnvironmentTargetID
 	switch conv.Runtime {
 	case enum.RuntimeAgent:
 		if doc.AgentID == "" { // binding-constructor

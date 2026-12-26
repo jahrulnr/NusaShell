@@ -27,5 +27,9 @@ func (r *Repository) Merge(ctx context.Context, p *aggregate.Project) error {
 			memory_project_enabled = excluded.memory_project_enabled,
 			local_models_only = excluded.local_models_only`,
 		p.ID(), p.Name(), string(folders), p.Pinned(), p.CreatedAt().UnixNano(), p.UpdatedAt().UnixNano(), p.Instructions(), p.MemoryGlobalEnabled(), p.MemoryProjectEnabled(), p.LocalModelsOnly())
-	return err
+	if err != nil {
+		return err
+	}
+	r.changed(p.ID(), false)
+	return nil
 }

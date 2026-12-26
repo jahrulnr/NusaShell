@@ -3,6 +3,7 @@ package job
 import (
 	"context"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/jahrulnr/nusashell/application/skill"
@@ -91,7 +92,7 @@ func (d Deps) syncSystemHead(ctx context.Context, conv *aggregate.Conversation, 
 // audience.
 func (d Deps) headCanonCtx(ctx context.Context, conv *aggregate.Conversation, driver EnvironmentDriver) context.Context {
 	dir := TurnWorkspace(conv, driver)
-	return dservice.WithWorkspaceDir(dservice.WithoutContactAccess(ctx), dir)
+	return dservice.WithMachine(dservice.WithWorkspaceDir(dservice.WithoutContactAccess(ctx), dir), driver.Machine())
 }
 
 // HeadPrompt answers the system prompt an unscoped turn sends — the
@@ -146,7 +147,7 @@ func (d Deps) headSections(ctx context.Context, conv *aggregate.Conversation, dr
 	dir := dservice.WorkspaceDir(ctx)
 	rules, scoped := dservice.ContactAccessFrom(ctx)
 	if !scoped || rules.Unrestricted() || (dir != "" && rules.AllowsTool(valueobject.AccessReadWorkspace)) {
-		sections = append(sections, headSection{headWorkspace, workspaceSectionText(dir, dservice.ExtraFolders(ctx)), nil})
+		sections = append(sections, headSection{headWorkspace, workspaceSectionText(dir, dservice.Machine(ctx), dservice.ExtraFolders(ctx)), nil})
 	}
 	records, err := headContextRecords(ctx, driver)
 	if err != nil {
@@ -215,7 +216,7 @@ func (d Deps) headSkillsSection(ctx context.Context, driver EnvironmentDriver) (
 	if d.Skills == nil || !headSkillsVisible(ctx, driver) {
 		return headSection{}, nil, nil
 	}
-	catalog, err := d.Skills.List(ctx, dservice.WorkspaceDir(ctx))
+	catalog, err := d.Skills.List(ctx, dservice.HostFolder(ctx))
 	if err != nil {
 		return headSection{}, map[string]bool{headSkills: true}, nil
 	}
@@ -233,14 +234,18 @@ func headSkillsVisible(ctx context.Context, driver EnvironmentDriver) bool {
 
 // workspaceSectionText is the workspace section's content — the same
 // sentence the retired workspace pin recorded, extras and "(unset)"
-// included.
-func workspaceSectionText(dir string, extra []string) string {
+// included. A room on another machine is told so, with the one thing that
+// differs: what NusaShell itself saves stays with the owner.
+func workspaceSectionText(dir, machine string, extra []string) string {
 	shown := dir
 	if shown == "" {
 		shown = "(unset)"
 	}
 	if len(extra) > 0 {
 		shown += "; also reachable by absolute path: " + strings.Join(extra, ", ")
+	}
+	if machine != "" {
+		return "workspace changed to " + shown + " on the SSH machine " + strconv.Quote(machine) + ".\nFile tools and exec work on that machine, and ~ is the account's home there. Files NusaShell itself saves for this thread (the owner's attachments, generated media, the full output of a long command) stay on the owner's machine: the file tools read them at the paths they are given with, read-only, and exec does not see them. Skills, memory, the browser, and MCP servers also run on the owner's machine."
 	}
 	return "workspace changed to " + shown
 }

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
@@ -74,11 +73,7 @@ func (tool *FileReadTool) Execute(ctx context.Context, call entity.ToolCall, _ s
 	}
 	// placeOf answers the folder and the relative name; the folder joins
 	// back into the absolute path the turn's read mark records.
-	dir, rel, err := placeOf(ctx, tool.dir, input.Path)
-	if err != nil {
-		return service.ToolResult{}, err
-	}
-	root, err := tool.store.Open(ctx, dir)
+	dir, rel, root, err := placeOf(ctx, tool.store, tool.dir, input.Path)
 	if err != nil {
 		return service.ToolResult{}, err
 	}
@@ -135,7 +130,7 @@ func (tool *FileReadTool) Execute(ctx context.Context, call entity.ToolCall, _ s
 	}
 	// The turn's scratch pad records the resolved path this pass saw — a
 	// managing tool's read-before-write rule reads it back.
-	service.TurnStateFrom(ctx).Mark("read", filepath.Join(dir, rel))
+	service.TurnStateFrom(ctx).Mark("read", tool.store.Paths().Join(dir, rel))
 	return service.ToolResult{Text: text}, nil
 }
 

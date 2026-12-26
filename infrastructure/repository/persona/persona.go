@@ -21,10 +21,22 @@ import (
 )
 
 // Repository is the SQLite Persona store.
-type Repository struct{ db *sql.DB }
+type Repository struct {
+	db       *sql.DB
+	onChange func(id string, deleted bool)
+}
 
 // New wraps an opened application database.
 func New(db *sql.DB) *Repository { return &Repository{db: db} }
+
+// OnChange registers the write notice; a nil fn leaves writes silent.
+func (r *Repository) OnChange(fn func(string, bool)) { r.onChange = fn }
+
+func (r *Repository) changed(id string, deleted bool) {
+	if r.onChange != nil {
+		r.onChange(id, deleted)
+	}
+}
 
 var _ drepo.Persona = (*Repository)(nil)
 
@@ -128,7 +140,11 @@ func (r *Repository) Save(ctx context.Context, p *aggregate.Persona, readAt time
 		if err != nil && r.exists(ctx, p.ID()) {
 			return apperror.New(409, "the persona was changed elsewhere — reload it and try again", aggregate.ErrPersonaChanged)
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		r.changed(p.ID(), false)
+		return nil
 	}
 	res, err := r.db.ExecContext(ctx, `UPDATE personas SET name = ?, icon = ?, description = ?, instructions = ?, agent_id = ?, agent_model = ?, provider_id = ?, model_id = ?, effort = ?, upstream = ?, agent_options = ?, learned_style = ?, updated_at = ? WHERE id = ? AND updated_at = ?`,
 		append(fields, p.UpdatedAt().UnixNano(), p.ID(), readAt.UnixNano())...)
@@ -141,6 +157,7 @@ func (r *Repository) Save(ctx context.Context, p *aggregate.Persona, readAt time
 		}
 		return apperror.New(409, "the persona was changed elsewhere — reload it and try again", aggregate.ErrPersonaChanged)
 	}
+	r.changed(p.ID(), false)
 	return nil
 }
 
@@ -157,6 +174,7 @@ func (r *Repository) Delete(ctx context.Context, id string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return apperror.NewNotFoundError("persona "+id, sql.ErrNoRows)
 	}
+	r.changed(id, true)
 	return nil
 }
 

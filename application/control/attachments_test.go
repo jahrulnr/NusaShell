@@ -122,6 +122,41 @@ func TestSendCopiesForARemoteTarget(t *testing.T) {
 	}
 }
 
+// A thread on another machine names files there. They travel as copies even
+// to a target on this machine, and a same-named file here is never served.
+func TestSendFromAnotherMachineCopiesThatMachinesFile(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "uploads")
+	uploads, err := repoupload.New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app, rooms, turns := setupWith(t, &fakeQueue{}, uploads)
+	dir := t.TempDir()
+	fileWith(t, dir, "notes.txt", 32)
+	rooms.env, rooms.self = enum.EnvironmentLocal, enum.EnvironmentSSH
+	rooms.files = map[string]string{"notes.txt": "from the server", "big.txt": strings.Repeat("x", maxRelayBytes+1)}
+	ctx := service.WithWorkspaceDir(t.Context(), dir)
+	if _, err := app.Send(ctx, "c_self", SendInput{Thread: "c_other", Text: "read this", Attachments: []string{"notes.txt"}}); err != nil {
+		t.Fatal(err)
+	}
+	got := attachmentsOf(t, turns.runs)
+	if len(got) != 1 || got[0].Name() != "notes.txt" {
+		t.Fatalf("attachments = %+v", got)
+	}
+	if raw, err := os.ReadFile(strings.TrimPrefix(got[0].URI(), "file://")); err != nil || string(raw) != "from the server" {
+		t.Fatalf("copy = %q %v", raw, err)
+	}
+	for _, bad := range []string{"missing.txt", "big.txt"} {
+		if _, err := app.Send(ctx, "c_self", SendInput{Thread: "c_other", Text: "read this", Attachments: []string{bad}}); err == nil {
+			t.Fatalf("%s was sent", bad)
+		}
+	}
+	file, err := app.ReadAttachment(ctx, "c_self", "notes.txt")
+	if err != nil || string(file.Data) != "from the server" {
+		t.Fatalf("ticket file = %q %v", file.Data, err)
+	}
+}
+
 // A stored upload's own file:// path is never pinned into another room: the
 // upload's lifecycle belongs to the artifact that owns it, so relaying it —
 // even to a local target — stores an independent copy the source room's

@@ -17,6 +17,7 @@ import { cx, Button, IconButton, Spinner, ErrorBlock, Dialog, Popover } from './
 import { RootPicker } from './pickers.js';
 import { Player } from './player.js';
 import { fileCandidate } from '../lib/references.js';
+import { remotePlace } from '../lib/place.js';
 import { ReferenceSource, ReferenceMenuItem } from './reference-source.js';
 
 // revealCls keeps an action out of the way until the pointer rests on its row
@@ -59,7 +60,10 @@ function keepGit(r, patch) {
 }
 
 export function GitPane({ place, room: r, roots }) {
-  const repos = useGitRepos(place);
+  // A pane kept mounted after its place went remote stops re-reading: the
+  // server refuses /api/git there, so the quiet TTL refresh would only
+  // collect errors.
+  const repos = useGitRepos(place, !(r && remotePlace(r)));
   const available = repoChoices(repos.roots);
   const [root, setRootState] = useState(() => r?.panes?.git?.root || '');
   const [view, setView] = useState({ status: 'idle', key: '', data: null, error: null });

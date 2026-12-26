@@ -47,8 +47,8 @@ import (
 	appplanusage "github.com/jahrulnr/nusashell/application/planusage"
 	appprovider "github.com/jahrulnr/nusashell/application/provider"
 	apprestore "github.com/jahrulnr/nusashell/application/restore"
-	"github.com/jahrulnr/nusashell/application/setting"
 	appskill "github.com/jahrulnr/nusashell/application/skill"
+	appsshtarget "github.com/jahrulnr/nusashell/application/sshtarget"
 	appupdate "github.com/jahrulnr/nusashell/application/update"
 	"github.com/jahrulnr/nusashell/infrastructure/config"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/cli/admin"
@@ -79,7 +79,6 @@ import (
 	repofiletree "github.com/jahrulnr/nusashell/infrastructure/repository/filetree"
 	repoguard "github.com/jahrulnr/nusashell/infrastructure/repository/guard"
 	repoleaderboard "github.com/jahrulnr/nusashell/infrastructure/repository/leaderboard"
-	repomcpserver "github.com/jahrulnr/nusashell/infrastructure/repository/mcpserver"
 	reporestore "github.com/jahrulnr/nusashell/infrastructure/repository/restore"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/storagelease"
 	repothreadview "github.com/jahrulnr/nusashell/infrastructure/repository/threadview"
@@ -275,6 +274,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	// cancellation so terminal frames land before teardown, never on
 	// signal arrival. Deferred so an early Serve failure still closes it.
 	hub := wsconversation.NewHub(context.WithoutCancel(ctx), eng.conversations)
+	eng.announceWrites(hub)
 	hub.UseUploads(eng.conversations)
 	// The queued notice names the worker's own queue depth, read when the
 	// frame is emitted.
@@ -506,6 +506,9 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		}
 	}()
 	eng.conversations.OnChanged(hub.RoomChanged)
+	eng.conversations.OnDeleted(func(convID string) {
+		hub.ResourceChanged(wsconversation.ResourceChange{Kind: "conversation", ID: convID, Deleted: true})
+	})
 	b.Providers().OnChange(hub.ProvidersChanged)
 	// Model catalogs refresh on an hourly cadence, first pass at boot —
 	// newly advertised ids merge into provider records so the WebUI picker
@@ -564,6 +567,9 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		}
 	}
 	profileSettings := repobrowserprofile.New(profileDir)
+	profileSettings.OnChange(func(name string, deleted bool) {
+		hub.ResourceChanged(wsconversation.ResourceChange{Kind: "browser-profile", ID: name, Deleted: deleted})
+	})
 	browserMgr := servicebrowser.New(servicebrowser.Options{
 		ExecPath: b.Config().Browser.Exec, InstallDir: filepath.Join(eng.storageDir, "chrome"),
 		ProfileDir: profileDir, Idle: 30 * time.Minute, Settings: profileSettings, Log: slog.Default(),
@@ -595,6 +601,10 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	defer stopBrowser()
 	// [[env:NAME]] in typed text resolves against the thread's agent's
 	// saved environment; a model thread has none.
+	loginRepo := repobrowserlogin.New(eng.db, b.Secrets())
+	loginRepo.OnChange(func(id string, deleted bool) {
+		hub.ResourceChanged(wsconversation.ResourceChange{Kind: "browser-login", ID: id, Deleted: deleted})
+	})
 	browsers := appbrowser.New(browserMgr, func(ctx context.Context, convID string) (map[string]string, error) {
 		info, err := eng.conversations.Info(ctx, convID)
 		if err != nil || !info.Kind().ReadsAgentLaunchEnvironment() {
@@ -605,7 +615,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 			return nil, err
 		}
 		return a.Env(), nil
-	}, repobrowserlogin.New(eng.db, b.Secrets()), profileSettings)
+	}, loginRepo, profileSettings)
 	defer browsers.StopNative()
 	// The desktop shell registers its private browser bridge as a lease;
 	// while one is live every room's browser calls route to it.
@@ -794,7 +804,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	}
 	// The owner's MCP servers: the model runtime connects to them in the
 	// background, agents get them with the built-in ones in each session.
-	mcpServers := appmcp.New(repomcpserver.New(eng.db, b.Secrets()), mcpRuntime{eng.mcpTools}, slog.Default(), func(ctx context.Context) ([]aggregate.MCPServer, error) {
+	mcpServers := appmcp.New(eng.mcpServerRepo, mcpRuntime{eng.mcpTools}, slog.Default(), func(ctx context.Context) ([]aggregate.MCPServer, error) {
 		servers, err := eng.plugins.MCPServers(ctx)
 		if err != nil {
 			return nil, err
@@ -860,6 +870,11 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	})
 	eng.conversations.UseBrowser(browserMgr)
 	automationRepo := repoautomation.New(eng.db)
+	// Automation writes announce themselves so an open Automations page
+	// patches what changed instead of polling.
+	automationRepo.OnChange(func(id string, deleted bool) {
+		hub.ResourceChanged(wsconversation.ResourceChange{Kind: "automation", ID: id, Deleted: deleted})
+	})
 	eng.conversations.UseReferenceSources(eng.skills, func(ctx context.Context) []string {
 		var names []string
 		if launch.Exec != "" {
@@ -877,6 +892,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		browsers.Close(convID)
 		browsers.ForgetNative(convID)
 		mcpPool.Release(convID)
+		eng.mcpTools.Release(convID)
 		grants.Revoke(convID)
 	})
 	// Desktop notifications read their setting on each send, so turning
@@ -934,6 +950,9 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		// The owner's watchers: checks run without a model, reported as
 		// NusaBoss incidents.
 		Watchers: repoboss.NewWatchers(filepath.Join(eng.storageDir, "boss", "watchers.json")), Probe: watchProbe,
+		WatcherChanged: func(id string) {
+			hub.ResourceChanged(wsconversation.ResourceChange{Kind: "watcher", ID: id})
+		},
 		Crashes: system.NewHostCrashLog(), BootTime: system.BootTime,
 		Settings: func() (config.BossConfig, error) {
 			c, err := liveConfig()
@@ -994,7 +1013,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	automations.Start(context.WithoutCancel(ctx))
 	stopAutomations := sync.OnceFunc(func() { automations.Stop() })
 	defer stopAutomations()
-	settings := setting.New(repoconfig.NewLocal(), b.ConfigPath())
+	settings := eng.settings
 	// server.* writes are vetted against the owner password the running
 	// database holds — the same check `config set` applies — so an
 	// exposed candidate cannot strand a UI-only owner without a login.
@@ -1038,6 +1057,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 			closeMCPPool()
 			closeMCPTools()
 			err := eng.conversations.TerminateChildren(phaseCtx)
+			eng.ssh.pool.Close()
 			eng.workloads.Close()
 			return err
 		},
@@ -1213,6 +1233,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		Boss:               boss,
 		Profile:            eng.profile,
 		Personas:           eng.personas,
+		SSHTargets:         appsshtarget.New(eng.ssh.targets, eng.ssh.pool, eng.ssh.secrets, eng.forgetSSHMachine),
 		Contacts:           eng.contacts,
 		Guard:              eng.guard,
 		Telemetry:          eng.telemetry,
@@ -1334,6 +1355,37 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	return nil
 }
 
+// announceWrites hangs one resource.changed notice off every store the
+// screens read, so a write from any path — the page, a tool, a worker —
+// reaches an open screen.
+func (e *engine) announceWrites(hub *wsconversation.Hub) {
+	notice := func(kind string) func(string, bool) {
+		return func(id string, deleted bool) {
+			hub.ResourceChanged(wsconversation.ResourceChange{Kind: kind, ID: id, Deleted: deleted})
+		}
+	}
+	e.memoryRepo.OnChange(notice("memory"))
+	e.learnedRepo.OnChange(notice("memory"))
+	e.memoryProposals.OnChange(notice("memory-suggestion"))
+	e.personaRepo.OnChange(notice("persona"))
+	e.fusionRepo.OnChange(notice("fusion"))
+	e.agentRepo.OnChange(notice("agent"))
+	e.mcpServerRepo.OnChange(notice("mcp-server"))
+	e.contactRepo.OnChange(notice("contact"))
+	e.pluginRepo.OnChange(notice("plugin"))
+	e.projectStore.OnChange(notice("project"))
+	e.skillLocal.OnChange(notice("skill"))
+	e.skillProposals.OnChange(notice("skill"))
+	e.skillOwnership.OnChange(notice("skill"))
+	e.skillDecisions.OnChange(notice("skill"))
+	e.skillDeletions.OnChange(notice("skill"))
+	e.profileStore.OnChange(notice("profile"))
+	e.ssh.targets.OnChange(notice("ssh-target"))
+	e.settings.OnChange(func() {
+		hub.ResourceChanged(wsconversation.ResourceChange{Kind: "setting"})
+	})
+}
+
 // restartHook is what the update job runs before a process-mode restart: the
 // one shutdown barrier, created at composition time and passed by value to the
 // hook, so a restart can never find it missing. A service-mode restart skips
@@ -1439,7 +1491,7 @@ func (m mcpRuntime) Load(ctx context.Context, list []aggregate.MCPServer) {
 	ext := make([]toolmcp.External, 0, len(list))
 	for _, s := range list {
 		ext = append(ext, toolmcp.External{Name: s.Name(), Transport: s.Transport(), Command: s.Command(), Args: s.Args(),
-			Env: s.Env(), URL: s.URL(), Headers: s.Headers()})
+			Env: s.Env(), URL: s.URL(), Headers: s.Headers(), ThreadEnv: s.ThreadEnv()})
 	}
 	m.reg.Load(ctx, ext)
 }

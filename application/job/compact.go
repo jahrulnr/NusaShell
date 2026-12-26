@@ -146,10 +146,12 @@ func (d Deps) compact(ctx context.Context, convID string, conv *aggregate.Conver
 			return nil, err
 		}
 		s.SetSystemPrompt(conv.SystemPrompt())
-		s.SetWorkspace(conv.Workspace())
-		if err := s.SetEnvironment(conv.Environment()); err != nil {
+		// The bound pair lands before the workspace: a changed environment
+		// or target clears the stored cwd, and the scratch keeps its source's.
+		if err := s.SetEnvironment(conv.Environment(), conv.EnvironmentTargetID()); err != nil {
 			return nil, err
 		}
+		s.SetWorkspace(conv.Workspace())
 		for _, m := range history {
 			s.Append(m)
 		}

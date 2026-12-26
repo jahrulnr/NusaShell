@@ -50,7 +50,7 @@ func (j *AgentFollow) Execute(execCtx context.Context) (err error) {
 	if conv.Runtime() != enum.RuntimeAgent || conv.AgentSession() == "" {
 		return nil
 	}
-	driver, err := d.environment(conv)
+	driver, err := d.environment(ctx, conv)
 	if err != nil {
 		return err
 	}

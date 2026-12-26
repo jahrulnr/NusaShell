@@ -18,6 +18,13 @@ func (d Deps) applyProject(ctx context.Context, conv *aggregate.Conversation) (e
 	if conv.ProjectID() == "" || d.Projects == nil {
 		return nil, nil
 	}
+	if !conv.WorksInProjectFolders() {
+		_, _, missing, err := projectFolders(ctx, d.Projects, conv.ProjectID())
+		if missing {
+			_ = conv.SetProject("")
+		}
+		return nil, err
+	}
 	primary, extra, missing, err := projectFolders(ctx, d.Projects, conv.ProjectID())
 	if missing {
 		_ = conv.SetProject("")
@@ -106,7 +113,7 @@ func projectFolders(ctx context.Context, projects drepo.Project, id string) (pri
 // ResolveTurnWorkspace answers the primary working directory a turn in this
 // room would use, without mutating the room.
 func ResolveTurnWorkspace(ctx context.Context, conv *aggregate.Conversation, driver EnvironmentDriver, projects drepo.Project) (string, error) {
-	if conv.ProjectID() == "" || projects == nil {
+	if !conv.WorksInProjectFolders() || projects == nil {
 		return TurnWorkspace(conv, driver), nil
 	}
 	primary, _, missing, err := projectFolders(ctx, projects, conv.ProjectID())

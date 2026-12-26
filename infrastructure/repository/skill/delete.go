@@ -33,6 +33,7 @@ type Deletions struct {
 	// over whatever the library holds by then, so writes fail closed until
 	// a retried reset confirms the removal durable.
 	unsynced atomic.Bool
+	onChange func(id string, deleted bool)
 }
 
 // NewDeletions wires the deletion adapter to the learned-skill writer it
@@ -45,6 +46,15 @@ func NewDeletions(db *sql.DB, writer drepo.SkillWriter) *Deletions {
 // quarantines — the same path the writer's nusashell root names.
 func NewDeletionsAt(db *sql.DB, writer drepo.SkillWriter, learnedRoot string) *Deletions {
 	return &Deletions{db: db, writer: writer, root: learnedRoot}
+}
+
+// OnChange registers the write notice; a nil fn leaves writes silent.
+func (r *Deletions) OnChange(fn func(string, bool)) { r.onChange = fn }
+
+func (r *Deletions) changed(id string, deleted bool) {
+	if r.onChange != nil {
+		r.onChange(id, deleted)
+	}
 }
 
 // DeleteLearned removes the ownership row and retires every still-pending
@@ -143,6 +153,7 @@ func (r *Deletions) DeleteLearned(ctx context.Context, ownership *aggregate.Skil
 		// delete failed.
 		slog.Warn("could not finish a deleted skill's cleanup", "skill", ownership.Name(), "err", err)
 	}
+	r.changed("", false)
 	return nil
 }
 
@@ -298,6 +309,7 @@ func (r *Deletions) ForgetMissing(ctx context.Context, retirement *aggregate.Ski
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	r.changed("", false)
 	return dropped, nil
 }
 

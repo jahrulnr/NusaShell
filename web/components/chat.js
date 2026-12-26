@@ -1,6 +1,6 @@
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, state, emit, toast } from '../lib/store.js';
-import { room, freshRoom, rename, removeRoom, runCommand, isBusy, openRoom, navigate, annotateRoom, watching, rowWorkTitle, rowStatus, isBossRoom, personaOf, setStudioMode, setStudioKindDraft, studioKind, studioEntryKind, studioSeedMissing, studioTaskState, STUDIO_TASKS } from '../lib/chat.js';
+import { room, freshRoom, rename, removeRoom, runCommand, isBusy, openRoom, navigate, annotateRoom, watching, rowWorkTitle, rowStatus, isBossRoom, personaOf, setStudioMode, setStudioKindDraft, studioKind, studioEntryKind, studioSeedMissing, studioTaskState, STUDIO_TASKS, selection } from '../lib/chat.js';
 import { BossStrip } from './boss.js';
 import { useCommands } from '../lib/commands.js';
 import { Icon, Logo } from './icons.js';
@@ -17,7 +17,7 @@ import { LabelChip, LinksMenu } from './links.js';
 import { useBrowser } from './browser.js';
 import { SidePane, paneTabs, paneProjectId } from './sidepane.js';
 import { useGitRepos } from '../lib/git.js';
-import { placeParams } from '../lib/place.js';
+import { placeParams, remotePlace } from '../lib/place.js';
 import { SelectionBar } from './selectionbar.js';
 import { WindowControls } from './window-controls.js';
 
@@ -30,8 +30,9 @@ export function MenuButton() {
 // when that tab is no longer offered here — a kept pane can outlive the
 // folder or workers it belonged to).
 function PaneToggle({ room: r, pane, setPane }) {
-  const repos = useGitRepos(placeParams(r));
-  const offered = paneTabs(paneProjectId(r), repos, r.workers?.items?.length || 0);
+  const remote = remotePlace(r);
+  const repos = useGitRepos(placeParams(r), !remote);
+  const offered = paneTabs(paneProjectId(r), repos, r.workers?.items?.length || 0, remote);
   const last = r.paneLast && offered.some((t) => t.id === r.paneLast) ? r.paneLast : 'browser';
   return html`<${IconButton} icon="panelRight" size=${15} label="Toggle right panel" title="Right panel"
     aria-pressed=${!!pane} active=${!!pane}
@@ -50,6 +51,13 @@ export function Header({ room: r, pane, setPane }) {
   useEffect(() => { if (editing) { titleInput.current?.focus(); titleInput.current?.select(); } }, [editing]);
   const title = r.info?.title || 'Untitled thread';
   const ws = r.info?.workspace;
+  // A room on an SSH machine names the machine before the folder — the
+  // path alone reads like a local one. Local rooms keep the folder chip.
+  const sel = selection(r);
+  const machine = sel.environment === 'ssh'
+    ? (state.sshTargets?.items || []).find((t) => t.id === sel.environmentTargetId) : null;
+  const machinePlace = sel.environment === 'ssh'
+    ? `${machine?.name || 'SSH machine'} · ${ws || machine?.workspace || '~'}` : '';
   // Compact in this menu is the native action. An agent-reported compact is
   // a turn the composer sends; this button does not run it.
   const compact = useCommands(r).find((c) => c.name === 'compact' && c.native);
@@ -87,9 +95,13 @@ export function Header({ room: r, pane, setPane }) {
       ${r.info?.localModels?.only && html`<span class="inline-flex items-center gap-1 h-5 px-1.5 rounded-md bg-accent/15 text-accent text-2xs font-semibold shrink-0 max-w-28 sm:max-w-none"
         title="Commands, web tools, the browser, MCP servers, and chat channels can still send data out. What was sent before is not recalled."
         aria-label="Local models only"><${Icon} name="shield" size=${11} class="shrink-0" /><span class="truncate">Local models only</span></span>`}
-      ${ws && html`<span class="hidden sm:flex items-center gap-1.5 text-sm text-faint min-w-0" title=${ws}>
-        <${Icon} name="folder" size=${14} /><span class="truncate max-w-56">${ws.split('/').pop()}</span>
-      </span>`}
+      ${sel.environment === 'ssh'
+        ? html`<span class="hidden sm:flex items-center gap-1.5 text-sm text-faint min-w-0" title=${machinePlace}>
+          <${Icon} name="server" size=${14} /><span class="truncate max-w-56">${machinePlace}</span>
+        </span>`
+        : ws && html`<span class="hidden sm:flex items-center gap-1.5 text-sm text-faint min-w-0" title=${ws}>
+          <${Icon} name="folder" size=${14} /><span class="truncate max-w-56">${ws.split('/').pop()}</span>
+        </span>`}
     </div>
     ${!editing && html`<${PaneToggle} room=${r} pane=${pane} setPane=${setPane} />`}
     ${!editing && html`<div class="relative">

@@ -3,7 +3,7 @@
 // hands-on work to one persistent sidekick through NusaShell's fusion tools.
 // Each side is an agent (ACP) or a provider model (API), so any of the four
 // pairings works. A thread picks a fusion in the composer's model picker.
-import { html, useEffect, useState } from '/vendor/preact/htm-preact.mjs';
+import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, askConfirm } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { loadFusions, navigate } from '../lib/chat.js';
@@ -46,8 +46,17 @@ export function Fusions({ arg }) {
   const s = useStore();
   const fs = s.fusions;
   useEffect(() => { loadFusions(); }, []);
+  // The editor keeps the first projection it was given: a remote save or
+  // delete must not remount the form and lose a draft. The row it sends on
+  // save is the frozen one, so a remote write still answers 409.
+  const editRef = useRef({ id: null, row: null });
+  if (editRef.current.id !== arg) editRef.current = { id: arg, row: null };
+  if (arg && arg !== 'new') {
+    const found = fs.items.find((f) => f.id === arg);
+    if (found && !editRef.current.row) editRef.current.row = found;
+  }
+  const editing = arg === 'new' ? null : editRef.current.row || null;
   if (arg) {
-    const editing = arg === 'new' ? null : fs.items.find((f) => f.id === arg);
     if (arg !== 'new' && !editing) {
       if (fs.status === 'loading') return html`<div class="flex items-center gap-2 text-muted"><${Spinner} /> Loading…</div>`;
       return html`<div>
@@ -55,7 +64,7 @@ export function Fusions({ arg }) {
         <${ErrorBlock} title="Fusion not found" message=${`No fusion named “${arg}”. It may have been deleted.`} />
       </div>`;
     }
-    return html`<${FusionEditor} key=${arg + ':' + (editing?.updatedAt || '')} fusion=${editing} />`;
+    return html`<${FusionEditor} key=${arg} fusion=${editing} />`;
   }
   return html`<div>
     <${PageHeader} title="Fusions" desc="Two runtimes in one thread. The lead talks to you, plans, and reviews; one persistent sidekick does the hands-on work it hands off. Pick a fusion in a thread's model picker."

@@ -245,13 +245,14 @@ func (a *App) openSidekick(ctx context.Context, lead drepo.ConversationInfo, f *
 		title = f.Name()
 	}
 	opts := appjob.SendOptions{
-		Title:       "Sidekick · " + title,
-		Origin:      valueobject.TurnOrigin{Kind: enum.TurnOriginConversation},
-		Handoff:     &valueobject.Handoff{Kind: enum.HandoffFirst},
-		SidekickOf:  lead.ID,
-		Project:     lead.ProjectID,
-		Workspace:   lead.Workspace,
-		Environment: lead.Environment,
+		Title:               "Sidekick · " + title,
+		Origin:              valueobject.TurnOrigin{Kind: enum.TurnOriginConversation},
+		Handoff:             &valueobject.Handoff{Kind: enum.HandoffFirst},
+		SidekickOf:          lead.ID,
+		Project:             lead.ProjectID,
+		Workspace:           lead.Workspace,
+		Environment:         lead.Environment,
+		EnvironmentTargetID: lead.EnvironmentTargetID,
 	}
 	provider, model := "", ""
 	// The sidekick room runs with the fusion's sidekick side on every turn

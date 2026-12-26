@@ -527,6 +527,7 @@ func (h *Hub) turnSend(c *conn, cmd command) {
 		}
 		opts.Environment = environment
 	}
+	opts.EnvironmentTargetID = strings.TrimSpace(payload.EnvironmentTargetID)
 	if !studioSelection(c, cmd, payload.Studio, payload.StudioOptions, payload.StudioParams, &opts) {
 		return
 	}
@@ -1279,13 +1280,32 @@ func clipTerminalMessage(s string) string {
 	return s
 }
 
+// ResourceChange is the payload of one resource.changed notice: what kind
+// of stored resource changed, which one, and — for a ticket comment — the
+// targeted commentChange clients patch loaded comment pages from. The
+// frame stays identifiers-only like every room-level notice.
+type ResourceChange struct {
+	Kind          string                  `json:"kind"`
+	ID            string                  `json:"id,omitempty"`
+	Deleted       bool                    `json:"deleted,omitempty"`
+	ProjectID     string                  `json:"projectId,omitempty"`
+	CommentChange *appboard.CommentChange `json:"commentChange,omitempty"`
+}
+
+// ResourceChanged tells every socket that stored resources changed outside
+// a turn. It belongs to no room, so the frame is unsequenced and
+// unjournaled; a tab that missed it re-reads over HTTP.
+func (h *Hub) ResourceChanged(change ResourceChange) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.broadcastLocked(serverFrame{Type: "resource.changed", Payload: change})
+}
+
 // RoomChanged tells every socket that a room changed outside a turn (a
 // reply's delivery to a chat, a generated title), so a tab showing it
 // reloads.
 func (h *Hub) RoomChanged(conversationID string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.broadcastLocked(serverFrame{Type: "conversation.updated", ConversationID: conversationID})
+	h.ResourceChanged(ResourceChange{Kind: "conversation", ID: conversationID})
 }
 
 // PlanUsage tells every socket that one subject's plan-usage reading changed.
@@ -1297,35 +1317,21 @@ func (h *Hub) PlanUsage(payload any) {
 }
 
 // BoardChanged tells every socket that one project ticket changed outside a
-// turn. It belongs to no room, so the frame is unsequenced and unjournaled.
+// turn.
 func (h *Hub) BoardChanged(projectID, ticketID string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.broadcastLocked(serverFrame{Type: "board.changed", Payload: map[string]string{"projectId": projectID, "ticketId": ticketID}})
+	h.ResourceChanged(ResourceChange{Kind: "ticket", ID: ticketID, ProjectID: projectID})
 }
 
 // BoardCommentChanged tells every socket that one comment on a project
-// ticket was edited or deleted outside a turn. The frame is the ordinary
-// board.changed plus the targeted commentChange clients patch loaded comment
-// pages from; like BoardChanged it belongs to no room, so it is unsequenced
-// and unjournaled.
+// ticket was edited or deleted outside a turn.
 func (h *Hub) BoardCommentChanged(projectID, ticketID string, change appboard.CommentChange) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.broadcastLocked(serverFrame{Type: "board.changed", Payload: map[string]any{
-		"projectId":     projectID,
-		"ticketId":      ticketID,
-		"commentChange": change,
-	}})
+	h.ResourceChanged(ResourceChange{Kind: "ticket", ID: ticketID, ProjectID: projectID, CommentChange: &change})
 }
 
 // ProvidersChanged tells every socket that a provider record changed outside a
-// room — a save, a catalog merge, or a removal. It belongs to no room, so the
-// frame is unsequenced and unjournaled; the payload names the provider.
+// room — a save, a catalog merge, or a removal.
 func (h *Hub) ProvidersChanged(providerID string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.broadcastLocked(serverFrame{Type: "providers.changed", Payload: map[string]string{"providerId": providerID}})
+	h.ResourceChanged(ResourceChange{Kind: "provider", ID: providerID})
 }
 
 // OfflineInstall tells every socket about an offline speech install's

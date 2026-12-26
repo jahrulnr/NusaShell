@@ -172,7 +172,7 @@ test('unattended turns, turns it never saw open, and a lost socket leave it at r
     pet.receive(frame('completed', origin, { origin }));
   }
   pet.receive(frame('completed', 'unseen'));
-  pet.receive({ type: 'board.changed' });
+  pet.receive({ type: 'resource.changed', payload: { kind: 'ticket' } });
   assert.deepEqual(seen, []);
   pet.receive(frame('opened'));
   pet.reset();

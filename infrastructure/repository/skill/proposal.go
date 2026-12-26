@@ -19,9 +19,21 @@ import (
 
 // Proposals keeps learned-skill proposals in the application database. It owns
 // the row encoding only; what a proposal may say is the aggregate's decision.
-type Proposals struct{ db *sql.DB }
+type Proposals struct {
+	db       *sql.DB
+	onChange func(id string, deleted bool)
+}
 
 func NewProposals(db *sql.DB) *Proposals { return &Proposals{db: db} }
+
+// OnChange registers the write notice; a nil fn leaves writes silent.
+func (r *Proposals) OnChange(fn func(string, bool)) { r.onChange = fn }
+
+func (r *Proposals) changed(id string, deleted bool) {
+	if r.onChange != nil {
+		r.onChange(id, deleted)
+	}
+}
 
 var _ drepo.SkillProposals = (*Proposals)(nil)
 
@@ -131,7 +143,11 @@ func (r *Proposals) Add(ctx context.Context, p *aggregate.SkillProposal) error {
 		}
 		return apperror.New(409, "a proposal with this id already exists", err)
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	r.changed("", false)
+	return nil
 }
 
 func (r *Proposals) Get(ctx context.Context, id string) (*aggregate.SkillProposal, error) {

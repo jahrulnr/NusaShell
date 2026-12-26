@@ -115,10 +115,12 @@ func (r *ConversationRepository) Load(ctx context.Context, convID string) (*aggr
 			return nil, fmt.Errorf("conversation %s: %w", meta.ID, err)
 		}
 	}
-	c.SetWorkspace(meta.Workspace)
-	if err := c.SetEnvironment(enum.Environment(meta.Environment)); err != nil {
+	// The bound pair lands before the workspace: a changed environment or
+	// target clears the stored cwd, and hydration restores it after.
+	if err := c.SetEnvironment(enum.Environment(meta.Environment), meta.EnvironmentTargetID); err != nil {
 		return nil, err
 	}
+	c.SetWorkspace(meta.Workspace)
 	if err := c.SetProject(meta.ProjectID); err != nil {
 		return nil, err
 	}

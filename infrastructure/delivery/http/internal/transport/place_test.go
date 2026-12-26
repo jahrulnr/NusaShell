@@ -12,7 +12,7 @@ import (
 )
 
 // TestPlace reads the place the owner's surfaces send as query parameters: all
-// three arrive, blanks are trimmed, a malformed id is answered here, and an
+// arrive, blanks are trimmed, a malformed id is answered here, and an
 // empty query is an empty place.
 func TestPlace(t *testing.T) {
 	gin.SetMode(gin.TestMode)
@@ -23,9 +23,9 @@ func TestPlace(t *testing.T) {
 		refuse bool // the id is malformed: Place answers 400 and reports ok=false
 	}{
 		{
-			name:  "the three parameters arrive",
-			query: "conversationId=c_1&projectId=p_1&workspace=/w/dir",
-			want:  appconversation.Place{ConversationID: "c_1", ProjectID: "p_1", Workspace: "/w/dir"},
+			name:  "the parameters arrive",
+			query: "conversationId=c_1&projectId=p_1&workspace=/w/dir&environmentTargetId=ssh_1",
+			want:  appconversation.Place{ConversationID: "c_1", ProjectID: "p_1", Workspace: "/w/dir", TargetID: "ssh_1"},
 		},
 		{
 			name:  "blanks around the values are trimmed",
@@ -45,6 +45,11 @@ func TestPlace(t *testing.T) {
 		{
 			name:   "a malformed projectId is refused",
 			query:  "projectId=..",
+			refuse: true,
+		},
+		{
+			name:   "a malformed target id is refused",
+			query:  "environmentTargetId=a%2Fb",
 			refuse: true,
 		},
 	}

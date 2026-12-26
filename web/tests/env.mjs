@@ -112,9 +112,16 @@ class FakeWebSocket {
     sockets.push(this);
   }
   send(data) { this.sent.push(JSON.parse(data)); }
-  close() { this.readyState = 3; this.onclose?.(); }
+  close() { clearInterval(this.pingTimer); this.readyState = 3; this.onclose?.(); }
   // open and serve are the test's side of the wire.
-  open() { this.readyState = 1; this.onopen?.(); }
+  open() {
+    this.readyState = 1;
+    clearInterval(this.pingTimer);
+    this.onopen?.();
+    // The real server pulses {"type":"ping"} every 25 s; the fake keeps
+    // the same beat so the client's silence detection sees a live link.
+    this.pingTimer = setInterval(() => { if (this.readyState === 1) this.serve({ type: 'ping' }); }, 25_000);
+  }
   serve(frame) { this.onmessage?.({ data: JSON.stringify(frame) }); }
 }
 globalThis.WebSocket = FakeWebSocket;

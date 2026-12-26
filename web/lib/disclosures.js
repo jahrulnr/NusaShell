@@ -127,6 +127,8 @@ export const AWAY_REASON = {
   forwards: 'Passes requests on',
   cloud_model: 'Cloud model',
   agent: 'Agent',
+  // A thread on an SSH machine: agents only ever run on this computer.
+  ssh: 'Runs on this computer only',
 };
 
 // The composer's refusal line for a fresh thread: an existing room reads

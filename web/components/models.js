@@ -116,7 +116,7 @@ function decode(v) {
 // arg is the route's tab; an unknown one opens Text rather than an empty page.
 export function Models({ arg }) {
   const s = useStore();
-  const [doc, { reload, saved }] = useSettingsDoc();
+  const [doc, { reload, saved }] = useSettingsDoc(['setting', 'provider']);
   const tab = TABS.find((t) => t.id === arg) || TABS[0];
   const roles = ROLES.filter((r) => r.tab === tab.id);
   const wantsFusions = roles.some((r) => r.fusions);
@@ -283,6 +283,9 @@ function offlineGroup(role, snap) {
 function ReadingConsent({ d, onSaved }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
+  // hold keeps the toggle's own in-flight answer on screen so a notice
+  // re-read of the pre-write document cannot flip it back.
+  const [hold, setHold] = useState(undefined);
   const on = readingConsent(d);
   const vision = d?.models?.vision;
   const stt = d?.models?.transcription;
@@ -292,9 +295,11 @@ function ReadingConsent({ d, onSaved }) {
   const save = async (next) => {
     setBusy(true);
     setError(null);
+    setHold(next);
     try {
       onSaved(await setReadingConsent(next));
     } catch (e) { setError(errorText(e)); }
+    setHold(undefined);
     setBusy(false);
   };
   // What is still missing before the switch can keep its promise. One consent
@@ -317,7 +322,7 @@ function ReadingConsent({ d, onSaved }) {
           speech-to-text model ${sttName ? html`(<span class="font-mono text-xs">${sttName}</span>)` : html`(none is set; choose one on the <a href="#/settings/models/audio" class="underline">Audio</a> tab)`} for a transcript.
           Off by default. Only a file the model explicitly asks for is sent; each thread caches its answers for itself and never shares them with another thread.</p>
       </div>
-      <${Toggle} checked=${on} disabled=${busy} onChange=${save} label="Send files to a model that can read them" />
+      <${Toggle} checked=${hold ?? on} disabled=${busy} onChange=${save} label="Send files to a model that can read them" />
     </div>
     ${on && needs.length > 0 && html`<p class="text-xs text-warn sm:pl-11">${note}</p>`}
     ${error && html`<p role="alert" class="text-xs text-bad sm:pl-11">${error}</p>`}
@@ -380,6 +385,14 @@ function RolePresets({ role }) {
 function RoleCard({ role, value, d, onSaved }) {
   const s = useStore();
   const [busy, setBusy] = useState(false);
+  // holds keeps the value each control's own in-flight write carries, so a
+  // notice re-read of the pre-write document cannot flip a picker, effort,
+  // or toggle back; the answered document releases it.
+  const [holds, setHolds] = useState({});
+  const hold = async (key, v, write) => {
+    setHolds((h) => ({ ...h, [key]: v }));
+    try { await write(); } finally { setHolds((h) => { const n = { ...h }; delete n[key]; return n; }); }
+  };
   const [freeOnly, setFreeOnly] = useState(false);
   // The two speech roles read the same offline snapshot the Audio tiles
   // keep; every other card ignores it. An install or remove re-reads the
@@ -501,16 +514,16 @@ function RoleCard({ role, value, d, onSaved }) {
       </div>
     </div>
     <div class="flex flex-col sm:flex-row gap-2 sm:pl-11">
-      <${Select} label=${role.title} search class="flex-1 min-w-0" value=${cur} options=${options}
-        onChange=${(v) => save(decode(v))} />
-      ${!agentId && !fusionId && takesEffort && html`<${Select} label=${role.title + ' effort'} class="sm:w-44" value=${effort}
+      <${Select} label=${role.title} search class="flex-1 min-w-0" value=${holds.pick ?? cur} options=${options}
+        onChange=${(v) => hold('pick', v, () => save(decode(v)))} />
+      ${!agentId && !fusionId && takesEffort && html`<${Select} label=${role.title + ' effort'} class="sm:w-44" value=${holds.effort ?? effort}
         options=${effortOptions}
-        onChange=${saveEffort} />`}
+        onChange=${(v) => hold('effort', v, () => saveEffort(v))} />`}
       ${role.agents && agentId && html`<${Select} label=${role.title + ' agent model'} class=${cx('sm:w-56', am?.status === 'loading' && 'opacity-60')}
-        value=${value.model || ''}
+        value=${holds.agent ?? (value.model || '')}
         options=${[{ value: '', text: am?.status === 'loading' ? 'Loading models…' : 'Agent’s default model' },
           ...(am?.list || []).map((m) => ({ value: m.id, text: m.name || m.id }))]}
-        onChange=${(m) => save({ agent: agentId, provider: '', model: m })} />`}
+        onChange=${(m) => hold('agent', m, () => save({ agent: agentId, provider: '', model: m }))} />`}
     </div>
     ${hint && html`<p class="text-xs ${hint.warn ? 'text-warn' : 'text-faint'} sm:pl-11">${hint.text}</p>`}
     ${role.id === 'skill-review' && html`<div class="-mx-4 sm:pl-11">
@@ -524,7 +537,8 @@ function RoleCard({ role, value, d, onSaved }) {
         <span id="role-embedding-backfill" class="block text-sm font-medium">Search older threads by meaning</span>
         <span class="block text-xs text-muted mt-0.5">Also embeds messages written before the Embedding model was set. Each message costs one embedding call. Off: only newer messages are searchable by meaning.</span>
       </span>
-      <${Toggle} label="Search older threads by meaning" checked=${backfill} disabled=${busy} onChange=${saveBackfill} />
+      <${Toggle} label="Search older threads by meaning" checked=${holds.backfill ?? backfill} disabled=${busy}
+        onChange=${(on) => hold('backfill', on, () => saveBackfill(on))} />
     </label>`}
     ${hasProviders && html`<div class="sm:pl-11"><${Checkbox} checked=${freeOnly} onChange=${setFreeOnly} class="text-xs text-muted">Free models only</${Checkbox}></div>`}
     ${offerPresets && html`<${RolePresets} role=${role} />`}

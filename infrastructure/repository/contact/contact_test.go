@@ -630,3 +630,152 @@ func TestGroupGuardRoundTripsStored(t *testing.T) {
 		}
 	}
 }
+
+// Every committed write announces itself once — a contact id for the
+// contact writes, an empty id for the collection writes — while a refused
+// write and the turn-usage counter announce nothing.
+func TestChangeNotices(t *testing.T) {
+	r, ctx := open(t)
+	type notice struct {
+		id      string
+		deleted bool
+	}
+	var got []notice
+	r.OnChange(func(id string, deleted bool) { got = append(got, notice{id, deleted}) })
+	count := func() int { return len(got) }
+	bulk := notice{"", false}
+
+	c := contact(t, "Budi", "trusted", cid("whatsapp", "b"))
+	if err := r.Create(ctx, c, nil); err != nil {
+		t.Fatal(err)
+	}
+	if count() != 1 || got[0] != (notice{c.ID(), false}) {
+		t.Fatalf("create notice = %+v", got)
+	}
+	// A duplicate identity is refused and announces nothing.
+	dup := contact(t, "Other", "guest", cid("whatsapp", "b"))
+	if err := r.Create(ctx, dup, nil); apperror.As(err).StatusCode() != 409 {
+		t.Fatalf("duplicate create = %v, want 409", err)
+	}
+	if count() != 1 {
+		t.Fatalf("a refused create announced: %+v", got)
+	}
+	// Save rewrites the row and announces the contact id.
+	if err := c.Rename("Budi Baru", time.Unix(200, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Save(ctx, c, nil); err != nil {
+		t.Fatal(err)
+	}
+	// A save of a missing contact is a 404 and announces nothing.
+	ghost := contact(t, "Ghost", "guest")
+	if err := r.Save(ctx, ghost, nil); apperror.As(err).StatusCode() != 404 {
+		t.Fatalf("save missing = %v, want 404", err)
+	}
+	if count() != 2 || got[1] != (notice{c.ID(), false}) {
+		t.Fatalf("save notices = %+v", got)
+	}
+
+	// Merge deletes the source row and rewrites the target — one bulk notice.
+	into := contact(t, "Into", "trusted", cid("whatsapp", "into"))
+	from := contact(t, "From", "guest", cid("telegram", "from"))
+	if err := r.Create(ctx, into, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Create(ctx, from, nil); err != nil {
+		t.Fatal(err)
+	}
+	before := count()
+	if err := into.Absorb(from, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Merge(ctx, into, from.ID()); err != nil {
+		t.Fatal(err)
+	}
+	if count() != before+1 || got[count()-1] != bulk {
+		t.Fatalf("merge notices = %+v, want one bulk notice", got)
+	}
+
+	// Groups, channel rules, requests, and policies are collection writes.
+	g, err := aggregate.NewContactGroup("whatsapp", "g@g.us", "Group", valueobject.ContactPolicyTrusted, enum.UnknownSenderGuest, time.Unix(10, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SaveGroup(ctx, g, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.RenameGroup(ctx, "whatsapp", "g@g.us", "Renamed"); err != nil {
+		t.Fatal(err)
+	}
+	// A rename or delete of a group that is not there announces nothing.
+	if err := r.RenameGroup(ctx, "whatsapp", "missing@g.us", "Nobody"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.DeleteGroup(ctx, "whatsapp", "missing@g.us"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetUnknownRule(ctx, "whatsapp", enum.UnknownSenderAsk); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetIntake(ctx, "whatsapp", enum.ChannelIntakeSteer); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetReplies(ctx, "whatsapp", enum.ChannelRepliesProgress); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1000, 0)
+	q := valueobject.ContactRequest{Channel: "whatsapp", ExternalID: "x", ChatID: "c", Name: "X", Group: true, FirstAt: now, LastAt: now}
+	if err := r.RecordRequest(ctx, q); err != nil {
+		t.Fatal(err)
+	}
+	p, err := aggregate.NewAccessPolicy("team", valueobject.AccessRules{TurnsPerDay: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SavePolicy(ctx, p, nil); err != nil {
+		t.Fatal(err)
+	}
+	// The turn-usage counter is not a resource write: it announces nothing.
+	ok, err := r.ClaimTurn(ctx, "contact:c1", "2025-01-01", 2)
+	if err != nil || !ok {
+		t.Fatalf("claim = %v, %v", ok, err)
+	}
+	// Every collection write above announced exactly one bulk notice.
+	if count() != before+8 {
+		t.Fatalf("collection notices = %+v, want eight bulk writes after merge", got[before:])
+	}
+	for _, n := range got[before:] {
+		if n != bulk {
+			t.Fatalf("collection write carried an id: %+v", n)
+		}
+	}
+	// Deletes of rows that are not there announce nothing either.
+	if err := r.DeleteRequests(ctx, "whatsapp", "missing"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.DeleteRequest(ctx, "whatsapp", "missing", "c"); err != nil {
+		t.Fatal(err)
+	}
+	if count() != before+8 {
+		t.Fatalf("a refused collection delete announced: %+v", got[before+8:])
+	}
+	if err := r.DeleteRequests(ctx, "whatsapp", "x"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.DeleteGroup(ctx, "whatsapp", "g@g.us"); err != nil {
+		t.Fatal(err)
+	}
+	if count() != before+10 || got[count()-2] != bulk || got[count()-1] != bulk {
+		t.Fatalf("collection deletes = %+v", got[before+8:])
+	}
+	// The contact delete announces its id.
+	if err := r.Delete(ctx, c.ID()); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Delete(ctx, c.ID()); apperror.As(err).StatusCode() != 404 {
+		t.Fatalf("second delete = %v, want 404", err)
+	}
+	if count() != before+11 || got[count()-1] != (notice{c.ID(), true}) {
+		t.Fatalf("delete notices = %+v", got)
+	}
+}

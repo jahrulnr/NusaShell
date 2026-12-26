@@ -124,7 +124,8 @@ lib/
   markdown.js         block-incremental Markdown → sanitized DOM
   frontmatter.js      a document's YAML header: validated as a mapping before it becomes a table
   mdedit.js           markdown editing as selection transforms (toolbar, list Enter)
-  board.js            board filters, labels, and the `board.changed` fan-out
+  board.js            board filters and labels
+  freshness.js        the `resource.changed` notice registry: batches per kind
   git.js              which folders git serves (per place), the two-list split, row letters, commit gate reasons
   gitdiff.js          line-up of a file's two sides for the diff dialog
   generate.js         one-shot model requests that outlive their component: commit messages, enhanced instructions

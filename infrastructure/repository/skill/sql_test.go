@@ -1322,3 +1322,83 @@ func TestSQLChangesNamesABrokenRowAndReadsTheRepairedOne(t *testing.T) {
 		t.Fatalf("body still carries the stored frontmatter: %q", p.Body()[:60])
 	}
 }
+
+// Every committed write on the SQL-backed stores announces itself once —
+// always an empty id, the screens re-read the whole suggestion, ownership,
+// and decision state — while a refused write announces nothing.
+func TestSQLChangeNotices(t *testing.T) {
+	db := openSQL(t)
+	props, rows, decisions := NewProposals(db), NewOwnership(db), NewDecisions(db)
+	ctx := context.Background()
+	type notice struct {
+		id      string
+		deleted bool
+	}
+	var got []notice
+	onChange := func(id string, deleted bool) { got = append(got, notice{id, deleted}) }
+	props.OnChange(onChange)
+	rows.OnChange(onChange)
+	decisions.OnChange(onChange)
+	bulk := notice{"", false}
+
+	// Proposals.Add announces once; a duplicate add is refused silently.
+	p := sqlProposal(t, "sprop_n1", "release-notes")
+	if err := props.Add(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if err := props.Add(ctx, p); sqlStatus(err) != 409 {
+		t.Fatalf("duplicate add = %v, want 409", err)
+	}
+	if len(got) != 1 || got[0] != bulk {
+		t.Fatalf("proposal notices = %+v", got)
+	}
+
+	// Ownership.Save announces on insert and on a compare-and-swap update;
+	// a stale or repeated write is refused silently.
+	row, err := aggregate.NewSkillOwnership(enum.SkillRootNusashell, "own-a", enum.SkillLevelAgent, "d1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rows.Save(ctx, row, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := rows.Save(ctx, row, ""); sqlStatus(err) != 409 {
+		t.Fatalf("second insert = %v, want 409", err)
+	}
+	flipped, err := aggregate.NewSkillOwnership(enum.SkillRootNusashell, "own-a", enum.SkillLevelUser, "d1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rows.Save(ctx, flipped, "stale"); sqlStatus(err) != 409 {
+		t.Fatalf("stale ownership write = %v, want 409", err)
+	}
+	if err := rows.Save(ctx, flipped, "d1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || got[1] != bulk || got[2] != bulk {
+		t.Fatalf("ownership notices = %+v", got)
+	}
+
+	// Decisions announce on BeginApply and Commit; a refused begin and a
+	// re-commit announce nothing.
+	if err := decisions.BeginApply(ctx, sqlProposal(t, "sprop_ghost", "ghost-skill")); sqlStatus(err) != 409 {
+		t.Fatalf("begin apply of a missing proposal = %v, want 409", err)
+	}
+	sqlBeginApply(t, decisions, p)
+	if err := p.Accept("/skills/release-notes/SKILL.md", enum.SkillLevelAgent, sqlNow.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	commitRow, err := aggregate.NewSkillOwnership(enum.SkillRootNusashell, "release-notes", enum.SkillLevelAgent, "dw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := decisions.Commit(ctx, p, commitRow); err != nil {
+		t.Fatal(err)
+	}
+	if err := decisions.Commit(ctx, p, commitRow); sqlStatus(err) != 409 {
+		t.Fatalf("re-commit = %v, want 409", err)
+	}
+	if len(got) != 5 || got[3] != bulk || got[4] != bulk {
+		t.Fatalf("decision notices = %+v", got)
+	}
+}

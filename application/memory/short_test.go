@@ -35,7 +35,7 @@ type shortRooms struct {
 }
 
 func (r *shortRooms) Info(_ context.Context, id string) (drepo.ConversationInfo, error) {
-	return drepo.ConversationInfo{ID: id, ProjectID: r.projects[id], MemoryOff: r.off[id], Sandboxed: r.sandboxed[id]}, nil
+	return drepo.ConversationInfo{ID: id, ProjectID: r.projects[id], MemoryOff: r.off[id], Sandboxed: r.sandboxed[id], Environment: enum.EnvironmentLocal}, nil
 }
 
 func (r *shortRooms) LoadAt(_ context.Context, convID string, _, _ int) ([]entity.Message, error) {

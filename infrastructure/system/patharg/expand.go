@@ -41,6 +41,12 @@ type hostPaths struct {
 // exactly the same folder rule as any other path.
 func Expand(path string) (string, error) { return expandWith(processHost(), path) }
 
+// ExpandPOSIX is Expand for a path on another machine: a POSIX host whose
+// account has the given home.
+func ExpandPOSIX(home, path string) (string, error) {
+	return expandWith(hostPaths{goos: "linux", sep: "/", home: strings.TrimRight(home, "/")}, path)
+}
+
 // expandWith is Expand against host facts the caller supplies.
 func expandWith(h hostPaths, path string) (string, error) {
 	if path == "" {

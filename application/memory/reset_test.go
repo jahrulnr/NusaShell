@@ -49,7 +49,7 @@ func addProject(t *testing.T, ctx context.Context, repo *repoproject.Repository,
 func addProposal(t *testing.T, ctx context.Context, db *sql.DB, scope valueobject.MemoryScope, name string) *aggregate.MemoryProposal {
 	t.Helper()
 	p, err := aggregate.NewMemoryProposal("", aggregate.MemoryProposalInput{
-		ConversationID: "c_p1", MessageID: "m_1", Op: enum.MemoryProposalAdd, Scope: scope,
+		ConversationID: "c_p1", MessageID: "m_1", Op: enum.MemoryProposalAdd, Scope: scope, Machine: valueobject.LocalMemoryMachine(),
 		Type: enum.MemoryTypeUser, Name: name, Description: "Owner said so", Body: "Said in a thread.", Evidence: "I said so",
 	}, time.Now())
 	if err != nil {

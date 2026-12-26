@@ -5,6 +5,7 @@
 // form never touches the plugin-level config endpoint.
 import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { api, errorText } from '../lib/api.js';
+import { useFreshness } from '../lib/freshness.js';
 import { Button, ErrorBlock, TextInput, Toggle } from './ui.js';
 
 const arr = (x) => Array.isArray(x) ? x : [];
@@ -69,15 +70,16 @@ export function PluginAccounts({ plugin, headingRef, programGate, onChanged }) {
   // load fetches one page; the sequence guard drops answers that arrive
   // after a newer query or offset already moved on. force skips the cache —
   // a mutation reload must see what the server now holds, not the page the
-  // owner clicked away from.
-  const load = async (off, q, force = false) => {
+  // owner clicked away from. quiet is the notice-driven re-read: no
+  // skeleton, a failed read keeps the rows and shows no error.
+  const load = async (off, q, force = false, quiet = false) => {
     const mine = ++seq.current;
     const cached = !force && pagesRef.current.get(off);
     if (cached && cached.q === q) {
-      setListState({ status: 'ready' });
+      if (!quiet) setListState({ status: 'ready' });
       return;
     }
-    setListState({ status: 'loading' });
+    if (!quiet) setListState({ status: 'loading' });
     try {
       const params = { limit: accountPageSize, offset: off };
       if (q) params.q = q;
@@ -91,10 +93,28 @@ export function PluginAccounts({ plugin, headingRef, programGate, onChanged }) {
       });
       setListState({ status: 'ready' });
     } catch (e) {
-      if (mine !== seq.current) return;
+      if (mine !== seq.current || quiet) return;
       setListState({ status: 'error', error: errorText(e) });
     }
   };
+
+  // A plugin write — this plugin's or a bulk one — drops every cached page
+  // but the one on screen and re-reads it; another plugin's notice is none
+  // of this list's business. The re-read is quiet only once the list has
+  // shown rows: one that supersedes a still-loading first read is visible,
+  // so its failure can show instead of leaving a skeleton forever. An
+  // account open for editing keeps its draft: the reload only replaces
+  // the rows beneath it.
+  useFreshness(['plugin'], ({ all, changes }) => {
+    if (!all && !changes.some((c) => c.id === pid)) return;
+    setPages((prev) => {
+      const next = new Map();
+      const cur = prev.get(offset);
+      if (cur) next.set(offset, cur);
+      return next;
+    });
+    void load(offset, query.trim(), true, listState.status !== 'loading');
+  });
 
   // A new plugin or query restarts paging; the cache stays keyed by query
   // so back-navigation never refetches a page it already holds.

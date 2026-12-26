@@ -8,6 +8,8 @@ package appcontrol
 import (
 	"context"
 	"fmt"
+	"io"
+	"io/fs"
 	"log/slog"
 	"slices"
 	"strings"
@@ -49,6 +51,9 @@ type Rooms interface {
 	// only means something to a local target, so the attachment form depends
 	// on it.
 	Environment(ctx context.Context, convID string) (enum.Environment, error)
+	// OpenFile opens a file by the path a thread knows it by, on the
+	// machine that thread works on.
+	OpenFile(ctx context.Context, p appconversation.Place, path string) (io.ReadCloser, fs.FileInfo, string, error)
 	// Workspace is the working directory the room's turns resolve to; a
 	// sender's relative attachment resolves there when the call carries no
 	// turn workspace of its own. "" means the room has none.

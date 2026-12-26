@@ -411,7 +411,12 @@ function AgentUpdate({ id }) {
     clearTimeout(timer.current);
     timer.current = 0;
     if (data && UPDATE_POLLING.has(data.state)) {
-      timer.current = setTimeout(() => { void refresh(); }, UPDATE_POLL_MS);
+      timer.current = setTimeout(() => {
+        // Hidden pages do not poll; the visibility listener reads once on
+        // return, and this timer re-arms so the chain survives the hide.
+        if (document.hidden) { arm(dataRef.current); return; }
+        void refresh();
+      }, UPDATE_POLL_MS);
     }
   };
   const refresh = async () => {
@@ -464,6 +469,17 @@ function AgentUpdate({ id }) {
       clearTimeout(timer.current);
       timer.current = 0;
     };
+  }, [id]);
+  // Becoming visible earns one read now instead of waiting out the poll.
+  useEffect(() => {
+    const onVis = () => {
+      if (document.hidden) return;
+      clearTimeout(timer.current);
+      timer.current = 0;
+      if (dataRef.current && UPDATE_POLLING.has(dataRef.current.state)) void refresh();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
   }, [id]);
 
   const data = st.data;
@@ -524,8 +540,12 @@ function AgentRuntime({ id }) {
     setSt({ status: 'loading', data: null, error: '' });
     setElapsed(0);
     load();
-    const t = setInterval(load, 3000);
-    return () => clearInterval(t);
+    // The status poll runs only while the page is visible, with one read
+    // the moment it is.
+    const t = setInterval(() => { if (!document.hidden) load(); }, 3000);
+    const onVis = () => { if (!document.hidden) load(); };
+    document.addEventListener('visibilitychange', onVis);
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', onVis); };
   }, [id]);
   useEffect(() => {
     if (st.status !== 'loading') return;

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -24,22 +23,35 @@ type Place struct {
 	ConversationID string
 	ProjectID      string
 	Workspace      string
+	// TargetID is the SSH target a draft will run on, "" for this machine.
+	// A room's own binding wins.
+	TargetID string
 }
 
-// placeBinding resolves what a place binds its turns to: the room's
-// aggregate when it names one (nil for a draft), the environment, and
-// the project — the room's own when it has one, else the draft's pick.
-// Roots and the reference candidates share it, so both see the same
-// project.
-func placeBinding(ctx context.Context, deps appjob.Deps, p Place) (*aggregate.Conversation, enum.Environment, string, error) {
+// binding is what a place's turns are bound to.
+type binding struct {
+	conv        *aggregate.Conversation // nil for a draft
+	environment enum.Environment
+	targetID    string
+	projectID   string
+}
+
+// placeBinding resolves what a place binds its turns to: the room's own
+// binding when it names one, the draft's picks otherwise. Roots and the
+// reference candidates share it, so both see the same machine and project.
+func placeBinding(ctx context.Context, deps appjob.Deps, p Place) (binding, error) {
 	if p.ConversationID == "" {
-		return nil, enum.EnvironmentLocal, p.ProjectID, nil
+		b := binding{environment: enum.EnvironmentLocal, targetID: p.TargetID, projectID: p.ProjectID}
+		if p.TargetID != "" {
+			b.environment = enum.EnvironmentSSH
+		}
+		return b, nil
 	}
 	conv, err := deps.Convs.Load(ctx, p.ConversationID)
 	if err != nil {
-		return nil, "", "", err
+		return binding{}, err
 	}
-	return conv, conv.Environment(), conv.ProjectID(), nil
+	return binding{conv: conv, environment: conv.Environment(), targetID: conv.EnvironmentTargetID(), projectID: conv.ProjectID()}, nil
 }
 
 // Roots resolves the folders a turn at the place works in, primary first,
@@ -47,57 +59,81 @@ func placeBinding(ctx context.Context, deps appjob.Deps, p Place) (*aggregate.Co
 // turn makes, so what the owner can pick is what the turn can open.
 func (app *ConversationApp) Roots(ctx context.Context, p Place) (drepo.Workspace, []string, error) {
 	deps := app.depsSnapshot()
-	conv, env, projectID, err := placeBinding(ctx, deps, p)
+	b, err := placeBinding(ctx, deps, p)
 	if err != nil {
 		return nil, nil, err
 	}
-
-	ws, roots, _, err := placeRoots(ctx, deps, p, conv, env, projectID)
+	ws, roots, _, err := placeRoots(ctx, deps, p, b)
 	return ws, roots, err
 }
 
-// placeRoots is the folder half of Roots over an already-bound place:
-// the room's turn workspace or the draft's own, the project's folders,
-// then the driver's fallback.
-func placeRoots(ctx context.Context, deps appjob.Deps, p Place, conv *aggregate.Conversation, env enum.Environment, projectID string) (drepo.Workspace, []string, *aggregate.Project, error) {
-	var roots []string
-	if conv != nil {
-		driver, ok := deps.Environments[env]
-		if !ok || driver == nil {
-			return nil, nil, nil, apperror.New(400, "conversation environment unavailable", nil)
-		}
-		if projectID == "" {
-			if dir := appjob.TurnWorkspace(conv, driver); dir != "" {
-				roots = []string{dir}
-			}
-		}
-	} else if dir := strings.TrimSpace(p.Workspace); dir != "" && projectID == "" {
-		if !filepath.IsAbs(dir) {
-			return nil, nil, nil, apperror.New(400, "workspace must be an absolute path", nil)
-		}
-		roots = []string{filepath.Clean(dir)}
+// HostRoots is Roots for what works on this machine's own disk — the Git
+// tab, the owner's terminal. A place on another machine is refused: the
+// same path here is another folder.
+func (app *ConversationApp) HostRoots(ctx context.Context, p Place) ([]string, error) {
+	deps := app.depsSnapshot()
+	b, err := placeBinding(ctx, deps, p)
+	if err != nil {
+		return nil, err
 	}
-	driver, ok := deps.Environments[env]
-	if !ok || driver == nil {
-		return nil, nil, nil, apperror.New(400, "conversation environment unavailable", nil)
+	if b.environment != enum.EnvironmentLocal {
+		return nil, apperror.NewCoded(400, "remote_thread", "this thread works on another machine", nil)
+	}
+	_, roots, _, err := placeRoots(ctx, deps, p, b)
+	return roots, err
+}
+
+// placeRoots is the folder half of Roots over an already-bound place: the
+// project's folders when the place works in them, the room's turn
+// workspace or the draft's own otherwise, then the driver's fallback.
+func placeRoots(ctx context.Context, deps appjob.Deps, p Place, b binding) (drepo.Workspace, []string, *aggregate.Project, error) {
+	driver, err := deps.Environment(ctx, b.environment, b.targetID)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 	var proj *aggregate.Project
-	if projectID != "" {
+	if b.projectID != "" {
 		if deps.Projects == nil {
 			return nil, nil, nil, apperror.New(503, "projects are unavailable", nil)
 		}
-		got, err := deps.Projects.Get(ctx, projectID)
-		if err != nil && apperror.As(err).StatusCode() != apperror.StatusNotFound {
-			return nil, nil, nil, err
+		if proj, err = deps.Projects.Get(ctx, b.projectID); err != nil {
+			if apperror.As(err).StatusCode() != apperror.StatusNotFound {
+				return nil, nil, nil, err
+			}
+			proj = nil
 		}
-		if err == nil {
-			proj = got
+	}
+	var roots []string
+	switch {
+	case b.projectID != "" && b.environment == enum.EnvironmentLocal:
+		if proj != nil {
 			roots = proj.Folders()
 		}
+	case b.conv != nil:
+		if dir := appjob.TurnWorkspace(b.conv, driver); dir != "" {
+			roots = []string{dir}
+		}
+	case strings.TrimSpace(p.Workspace) != "":
+		paths := driver.Workspace().Paths()
+		dir, err := paths.Expand(ctx, strings.TrimSpace(p.Workspace))
+		if err != nil || !paths.IsAbs(dir) {
+			return nil, nil, nil, apperror.New(400, "workspace must be an absolute path", err)
+		}
+		roots = []string{paths.Clean(dir)}
 	}
 	if len(roots) == 0 {
 		if dir := driver.FallbackRoot(); dir != "" {
 			roots = []string{dir}
+		}
+	}
+	// A machine's default folder is written ~ until someone asks it for the
+	// real path. An unreachable one keeps the spelling: what needs its files
+	// reports that itself.
+	for i, root := range roots {
+		if ws := driver.Workspace(); ws != nil && !ws.Paths().IsAbs(root) {
+			if full, err := ws.Paths().Expand(ctx, root); err == nil {
+				roots[i] = full
+			}
 		}
 	}
 	return driver.Workspace(), roots, proj, nil
@@ -166,7 +202,7 @@ func (app *ConversationApp) UseReferenceSources(skills drepo.Skills, mcpNames fu
 
 // ReferenceCandidates searches the files and folders under the place's
 // roots, the skills its workspace sees, the MCP servers, the memories its
-// scopes see, the automations, and — when the kinds filter names it — the
+// scopes and machine see, the automations, and — when the kinds filter names it — the
 // project board's tickets, for names containing query. kinds nil asks for
 // the default set: every kind but ticket, so the "/" and "@" callers see
 // no change; a list names exactly the kinds wanted, and an unknown name is
@@ -175,11 +211,12 @@ func (app *ConversationApp) UseReferenceSources(skills drepo.Skills, mcpNames fu
 // some were left out.
 func (app *ConversationApp) ReferenceCandidates(ctx context.Context, p Place, query string, kinds []string) ([]ReferenceCandidate, bool, error) {
 	deps := app.depsSnapshot()
-	conv, env, projectID, err := placeBinding(ctx, deps, p)
+	b, err := placeBinding(ctx, deps, p)
 	if err != nil {
 		return nil, false, err
 	}
-	ws, roots, proj, err := placeRoots(ctx, deps, p, conv, env, projectID)
+	projectID := b.projectID
+	ws, roots, proj, err := placeRoots(ctx, deps, p, b)
 	if err != nil {
 		return nil, false, err
 	}
@@ -229,7 +266,12 @@ func (app *ConversationApp) ReferenceCandidates(ctx context.Context, p Place, qu
 		}
 	}
 	if skills != nil && len(roots) > 0 && want[enum.ReferenceSkill.String()] {
-		catalog, err := skills.List(ctx, roots[0])
+		// Workspace skills are read from this machine's disk.
+		folder := roots[0]
+		if b.environment != enum.EnvironmentLocal {
+			folder = ""
+		}
+		catalog, err := skills.List(ctx, folder)
 		if err != nil {
 			return nil, false, err
 		}
@@ -254,8 +296,13 @@ func (app *ConversationApp) ReferenceCandidates(ctx context.Context, p Place, qu
 		// A draft can validly have no visible memory scope. Skip the read
 		// explicitly rather than relying on filter representation alone.
 		if len(scopes) > 0 {
+			machine, err := valueobject.MemoryMachineOf(b.environment, b.targetID)
+			if err != nil {
+				return nil, false, err
+			}
 			hits, total, err := memories.List(ctx, drepo.MemoryFilter{
 				Scopes:   scopes,
+				Machines: valueobject.MemoryMachines(machine),
 				Statuses: []enum.MemoryStatus{enum.MemoryStatusActive, enum.MemoryStatusStale},
 				Query:    query,
 				Limit:    referencesPerKind,
@@ -316,6 +363,7 @@ func (app *ConversationApp) ReferenceCandidates(ctx context.Context, p Place, qu
 	if walkFiles || walkFolders {
 		visited := 0
 		for _, root := range roots {
+			paths := ws.Paths()
 			err := ws.Entries(ctx, root, func(rel string, isDir bool) error {
 				visited++
 				if visited > referenceWalk {
@@ -329,7 +377,7 @@ func (app *ConversationApp) ReferenceCandidates(ctx context.Context, p Place, qu
 				if !want[kind.String()] {
 					return nil
 				}
-				add(ReferenceCandidate{Kind: kind.String(), ID: filepath.Join(root, rel), Name: filepath.Base(rel), Detail: filepath.ToSlash(rel)})
+				add(ReferenceCandidate{Kind: kind.String(), ID: paths.Join(root, rel), Name: paths.Base(rel), Detail: paths.ToSlash(rel)})
 				return nil
 			})
 			if ctx.Err() != nil {

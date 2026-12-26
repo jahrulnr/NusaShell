@@ -112,7 +112,7 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 	if confined && !accessRules.AllowsFolder(dir) {
 		dir = ""
 	}
-	ctx = dservice.WithWorkspaceDir(ctx, dir)
+	ctx = dservice.WithMachine(dservice.WithWorkspaceDir(ctx, dir), driver.Machine())
 	// The model's declared input modalities ride the context: a file tool
 	// attaches what this model can read and reads it for the model when it
 	// cannot — the model never has to know its own capability, and a turn

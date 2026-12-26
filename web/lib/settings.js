@@ -1,19 +1,118 @@
 // The settings document as a page edits it: one read when the page opens, a
 // retry, and the document a write answers with, so the fields keep showing
 // what the server holds instead of a stale copy.
-import { useEffect, useState } from '/vendor/preact/htm-preact.mjs';
+import { useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { api, errorText } from './api.js';
+import { useFreshness, freshnessMark } from './freshness.js';
+
+// Every mounted consumer reads the same document, so the fetches share one
+// sequence and one slot: docSeq orders every read and every save's answer —
+// an older GET can never overwrite the document a newer save returned. A
+// mount may join the read already out while it is still current, but a
+// notice or a retry never joins one: the GET in flight may have been
+// answered before the write its notice announces, so it queues the single
+// follow-up read every waiter shares (docFollow). A burst of notices and
+// mounts then costs at most two GETs. A save moves docSeq, so a read issued
+// before it is never joined: the next read goes out fresh.
+let docSeq = 0;
+let docInflight = null;
+let docFollow = null;
+
+const issueRead = () => {
+  const mine = ++docSeq;
+  const promise = api.settings().then(
+    (d) => ({ mine, ok: true, d }),
+    (e) => ({ mine, ok: false, e }),
+  );
+  // stamp is the freshness mark at issue time: a notice flush newer than
+  // it announces writes this GET may not carry, so its callers must queue
+  // the follow-up instead of joining.
+  docInflight = { promise, seq: mine, stamp: freshnessMark() };
+  const settle = () => {
+    if (docInflight?.promise !== promise) return;
+    docInflight = null;
+    if (docFollow) {
+      const f = docFollow;
+      docFollow = null;
+      f.start();
+    }
+  };
+  promise.then(settle, settle);
+  return promise;
+};
+
+// readDoc(join) answers the promise a caller waits on. A joiner — a mount —
+// may share the newest read already ordered (the queued follow-up first,
+// then a still-current read in flight). Anyone else queues the one
+// follow-up behind the read in flight, or reads now when none is out.
+const readDoc = (join) => {
+  if (docFollow) return docFollow.promise;
+  if (docInflight) {
+    const current = docInflight.seq === docSeq;
+    // A joiner shares any still-current read; a notice or retry shares one
+    // only when it was issued during this flush or a later one — an older
+    // GET can carry the document from before the write announced.
+    if (join ? current : current && docInflight.stamp >= freshnessMark()) return docInflight.promise;
+    let start;
+    const promise = new Promise((resolve) => { start = () => resolve(issueRead()); });
+    docFollow = { promise, start };
+    return promise;
+  }
+  return issueRead();
+};
 
 // useSettingsDoc answers [doc, { reload, saved }]. doc is
 // { status: 'loading' } | { status: 'error', error } | { status: 'ready', d }.
-export function useSettingsDoc() {
+// It loads on mount, re-reads quietly when one of kinds changes, and keeps
+// the document on a quiet failure — one that supersedes a read nobody has
+// seen the answer of is not quiet, so its failure still shows.
+export function useSettingsDoc(kinds = ['setting']) {
   const [doc, setDoc] = useState({ status: 'loading' });
-  const reload = () => {
-    setDoc({ status: 'loading' });
-    api.settings().then((d) => setDoc({ status: 'ready', d }), (e) => setDoc({ status: 'error', error: errorText(e) }));
-  };
-  useEffect(reload, []);
-  return [doc, { reload, saved: (d) => setDoc({ status: 'ready', d }) }];
+  const seen = useRef(false);
+  const alive = useRef(true);
+  // run issues one read and applies its answer unless a newer read or save
+  // has moved the sequence on. A dropped answer re-reads when this consumer
+  // has never seen a document, so a superseded first load cannot stick the
+  // skeleton forever.
+  const runRef = useRef(null);
+  if (runRef.current === null) {
+    runRef.current = (quiet, join) => {
+      const p = readDoc(join);
+      p.then((res) => {
+        if (!alive.current) return;
+        if (res.mine !== docSeq) {
+          // A newer read or save superseded this answer. Re-run as a
+          // joiner: whatever is current now was ordered after everything
+          // this consumer has seen, so sharing it is the fresh read —
+          // queueing behind it would only add a GET.
+          if (!seen.current) runRef.current(quiet, true);
+          return;
+        }
+        if (res.ok) {
+          seen.current = true;
+          setDoc({ status: 'ready', d: res.d });
+        } else if (!(quiet && seen.current)) {
+          setDoc({ status: 'error', error: errorText(res.e) });
+        }
+      });
+      return p;
+    };
+  }
+  const run = runRef.current;
+  useEffect(() => {
+    alive.current = true;
+    void run(false, true);
+    return () => { alive.current = false; };
+  }, []);
+  useFreshness(kinds, () => { void run(true, false); });
+  // saved is the document a write answered with: it is the newest truth, so
+  // it moves the shared sequence and every older GET drops.
+  const saved = (d) => { docSeq += 1; seen.current = true; setDoc({ status: 'ready', d }); };
+  // reload is the visible re-read — after a save or a retry press. It never
+  // joins a read already out: that answer may predate what the owner asked
+  // for, so it queues the same single follow-up a notice would.
+  const reload = () => { setDoc({ status: 'loading' }); return run(false, false); };
+  return [doc, { reload, saved }];
 }
 
 // getPath reads a dotted key of the settings document ('notifications.desktop').

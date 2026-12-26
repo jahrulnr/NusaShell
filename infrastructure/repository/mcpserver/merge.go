@@ -32,7 +32,11 @@ func (r *Repository) Merge(ctx context.Context, s *aggregate.MCPServer) error {
 	if err := r.mergeRow(ctx, s); err != nil {
 		return err
 	}
-	return r.saveValues(ctx, s)
+	if err := r.saveValues(ctx, s); err != nil {
+		return err
+	}
+	r.changed(s.ID(), false)
+	return nil
 }
 
 // MergeMetadata upserts only the mcp_servers row by id and never touches
@@ -40,5 +44,9 @@ func (r *Repository) Merge(ctx context.Context, s *aggregate.MCPServer) error {
 // where the target vault must keep whatever values it already holds,
 // including under a server this merge creates.
 func (r *Repository) MergeMetadata(ctx context.Context, s *aggregate.MCPServer) error {
-	return r.mergeRow(ctx, s)
+	if err := r.mergeRow(ctx, s); err != nil {
+		return err
+	}
+	r.changed(s.ID(), false)
+	return nil
 }

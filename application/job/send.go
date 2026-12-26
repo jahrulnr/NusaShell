@@ -102,6 +102,10 @@ type SendOptions struct {
 	Upstream    string           // aggregator backend name; "" = the provider decides
 	Workspace   string           // absolute dir; "" = keep the room's binding
 	Environment enum.Environment // "" = keep the room's binding (local for a new room)
+	// EnvironmentTargetID names the stored execution target the binding
+	// points at — an SSH target's id. "" keeps the room's target when the
+	// environment stays, and unbinds it when the environment changes.
+	EnvironmentTargetID string
 	// Project opens a new room inside a project. Ignored for an existing
 	// room, which moves between projects through its own metadata.
 	Project string
@@ -423,18 +427,22 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		// A room that moves to another agent, or back to a provider, leaves
 		// its old agent's session behind; remember it to remove afterwards.
 		prevAgent, prevSession := conv.AgentID(), conv.AgentSession()
-		prevEnv := conv.Environment()
+		prevEnv, prevTargetID := conv.Environment(), conv.EnvironmentTargetID()
 		prevWorkspace := conv.Workspace()
-		if j.Opts.Environment != "" {
-			previous := conv.Environment()
-			if err := conv.SetEnvironment(j.Opts.Environment); err != nil {
-				return apperror.New(400, "unknown conversation environment", err)
+		if j.Opts.Environment != "" || j.Opts.EnvironmentTargetID != "" {
+			nextEnv := j.Opts.Environment
+			if nextEnv == "" {
+				nextEnv = conv.Environment()
 			}
-			if !fresh && previous != j.Opts.Environment {
-				conv.SetWorkspace("")
+			nextTargetID := j.Opts.EnvironmentTargetID
+			if nextTargetID == "" && nextEnv == conv.Environment() {
+				nextTargetID = conv.EnvironmentTargetID()
+			}
+			if err := conv.SetEnvironment(nextEnv, nextTargetID); err != nil {
+				return apperror.New(400, "invalid conversation environment binding", err)
 			}
 		}
-		driver, err := d.environment(conv)
+		driver, err := d.environment(ctx, conv)
 		if err != nil {
 			return err
 		}
@@ -916,8 +924,8 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 			// environment must follow that rule for an existing room: a
 			// per-step Save during the failed turn would otherwise keep
 			// the override.
-			if !fresh && (conv.Environment() != prevEnv || conv.Workspace() != prevWorkspace) {
-				if setErr := conv.SetEnvironment(prevEnv); setErr == nil {
+			if !fresh && (conv.Environment() != prevEnv || conv.EnvironmentTargetID() != prevTargetID || conv.Workspace() != prevWorkspace) {
+				if setErr := conv.SetEnvironment(prevEnv, prevTargetID); setErr == nil {
 					conv.SetWorkspace(prevWorkspace)
 					_ = d.Convs.Save(context.WithoutCancel(ctx), conv)
 				}

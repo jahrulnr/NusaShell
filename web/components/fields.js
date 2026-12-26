@@ -21,9 +21,23 @@ export function NumberField({ value, onChange, onCommit, min = -Infinity, max = 
   const show = (v) => (v === undefined || v === null ? '' : String(v));
   const [draft, setDraft] = useState(show(value));
   const timer = useRef(null);
-  // An answer to an earlier write must not undo a step that is still waiting
-  // to be committed.
-  useEffect(() => { if (timer.current === null) setDraft(show(value)); }, [value]);
+  // adopted is the value the field last took from the document. An answer
+  // to an earlier write must not undo a step that is still waiting to be
+  // committed, and a refresh adopts a new value only while the draft still
+  // shows the last adopted one — or already is it — so typing is never
+  // replaced.
+  const adopted = useRef(show(value));
+  useEffect(() => {
+    if (timer.current !== null) return;
+    const next = show(value);
+    setDraft((prev) => {
+      if (prev === adopted.current || prev === next) {
+        adopted.current = next;
+        return next;
+      }
+      return prev;
+    });
+  }, [value]);
   const read = (raw) => {
     const num = raw.trim() === '' ? null : Number(raw);
     return { n: num, valid: num !== null && Number.isFinite(num) && (!integer || Number.isInteger(num)) && num >= min && num <= max };
@@ -57,13 +71,16 @@ export function NumberField({ value, onChange, onCommit, min = -Infinity, max = 
   const leaving = useRef(false);
   // The box holds the commit: an Enter that lands before the typed text has
   // rendered must not save the number shown before it.
+  // revert drops the draft back to the shown value and marks it adopted,
+  // so the next refresh is free to move the field again.
+  const revert = () => { const v = show(value); adopted.current = v; setDraft(v); };
   const commit = (e) => {
     cancelStep();
     if (leaving.current) return;
     const typed = read(e.target.value);
     if (typed.valid) { if (typed.n !== value) onCommit?.(typed.n); return; }
     if (typed.n === null && optional) { onChange(undefined); return; }
-    setDraft(show(value));
+    revert();
   };
   return html`<span class=${cx('inline-flex items-center rounded-lg border bg-raised overflow-hidden', !valid && !optionalEmpty ? 'border-bad' : 'border-line focus-within:border-accent', cls)}>
     <button type="button" tabindex="-1" aria-label=${'Decrease ' + (label || 'value')} class=${stepBtn} disabled=${valid && n <= min} onClick=${() => bump(-step)}><${Icon} name="minus" size=${13} /></button>
@@ -80,7 +97,7 @@ export function NumberField({ value, onChange, onCommit, min = -Infinity, max = 
         if (e.key === 'ArrowUp') { e.preventDefault(); bump(step); }
         else if (e.key === 'ArrowDown') { e.preventDefault(); bump(-step); }
         else if (e.key === 'Enter') { e.preventDefault(); commit(e); leaving.current = true; e.target.blur(); leaving.current = false; }
-        else if (e.key === 'Escape') { cancelStep(); setDraft(show(value)); }
+        else if (e.key === 'Escape') { cancelStep(); revert(); }
       }} />
     <button type="button" tabindex="-1" aria-label=${'Increase ' + (label || 'value')} class=${stepBtn} disabled=${valid && n >= max} onClick=${() => bump(step)}><${Icon} name="plus" size=${13} /></button>
   </span>`;

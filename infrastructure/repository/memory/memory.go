@@ -20,22 +20,36 @@ import (
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
-type Repository struct{ db *sql.DB }
+type Repository struct {
+	db *sql.DB
+	// onChange announces a persisted write to the websocket hub; serve
+	// wires it before any worker goroutine runs, so it is set once.
+	onChange func(id string, deleted bool)
+}
 
 func New(db *sql.DB) *Repository { return &Repository{db: db} }
 
+// OnChange registers the write notice; a nil fn leaves writes silent.
+func (r *Repository) OnChange(fn func(string, bool)) { r.onChange = fn }
+
+func (r *Repository) changed(id string, deleted bool) {
+	if r.onChange != nil {
+		r.onChange(id, deleted)
+	}
+}
+
 var _ drepo.Memories = (*Repository)(nil)
 
-const cols = `m.id, m.scope, m.type, m.name, m.description, m.body, m.source, m.origin,
+const cols = `m.id, m.scope, m.machine, m.type, m.name, m.description, m.body, m.source, m.origin,
 	m.created_at, m.updated_at, m.verified_at, m.recalled_at, m.recalls, m.status, m.reason, m.archived_at`
 
 func (r *Repository) Save(ctx context.Context, m *aggregate.Memory) error {
 	_, err := r.db.ExecContext(ctx, `INSERT INTO memories
-		(id, scope, type, name, description, body, source, origin, created_at, updated_at, verified_at,
+		(id, scope, machine, type, name, description, body, source, origin, created_at, updated_at, verified_at,
 		 recalled_at, recalls, status, reason, archived_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
-			scope = excluded.scope, type = excluded.type, name = excluded.name,
+			scope = excluded.scope, machine = excluded.machine, type = excluded.type, name = excluded.name,
 			embedding = CASE WHEN memories.description = excluded.description AND memories.body = excluded.body
 				AND memories.name = excluded.name THEN memories.embedding ELSE NULL END,
 			embedding_model = CASE WHEN memories.description = excluded.description AND memories.body = excluded.body
@@ -45,12 +59,13 @@ func (r *Repository) Save(ctx context.Context, m *aggregate.Memory) error {
 			updated_at = excluded.updated_at, verified_at = excluded.verified_at,
 			recalled_at = excluded.recalled_at, recalls = excluded.recalls,
 			status = excluded.status, reason = excluded.reason, archived_at = excluded.archived_at`,
-		m.ID(), m.Scope().String(), string(m.Type()), m.Name(), m.Description(), m.Body(), string(m.Source()), m.Origin(),
+		m.ID(), m.Scope().String(), m.Machine().String(), string(m.Type()), m.Name(), m.Description(), m.Body(), string(m.Source()), m.Origin(),
 		ms(m.CreatedAt()), ms(m.UpdatedAt()), ms(m.VerifiedAt()), ms(m.RecalledAt()), m.Recalls(),
 		string(m.Status()), m.Reason(), ms(m.ArchivedAt()))
 	if err != nil {
 		return memoryWriteErr(err, m)
 	}
+	r.changed(m.ID(), false)
 	return nil
 }
 
@@ -58,7 +73,7 @@ func (r *Repository) Save(ctx context.Context, m *aggregate.Memory) error {
 // so a stale in-memory copy cannot resurrect what a reset removed.
 func (r *Repository) Update(ctx context.Context, m *aggregate.Memory) error {
 	res, err := r.db.ExecContext(ctx, `UPDATE memories SET
-		scope = ?, type = ?, name = ?, description = ?, body = ?, source = ?, origin = ?,
+		scope = ?, machine = ?, type = ?, name = ?, description = ?, body = ?, source = ?, origin = ?,
 		embedding = CASE WHEN description = ? AND body = ? AND name = ?
 			THEN embedding ELSE NULL END,
 		embedding_model = CASE WHEN description = ? AND body = ? AND name = ?
@@ -66,7 +81,7 @@ func (r *Repository) Update(ctx context.Context, m *aggregate.Memory) error {
 		updated_at = ?, verified_at = ?, recalled_at = ?, recalls = ?,
 		status = ?, reason = ?, archived_at = ?
 		WHERE id = ?`,
-		m.Scope().String(), string(m.Type()), m.Name(), m.Description(), m.Body(), string(m.Source()), m.Origin(),
+		m.Scope().String(), m.Machine().String(), string(m.Type()), m.Name(), m.Description(), m.Body(), string(m.Source()), m.Origin(),
 		m.Description(), m.Body(), m.Name(), m.Description(), m.Body(), m.Name(),
 		ms(m.UpdatedAt()), ms(m.VerifiedAt()), ms(m.RecalledAt()), m.Recalls(),
 		string(m.Status()), m.Reason(), ms(m.ArchivedAt()), m.ID())
@@ -76,6 +91,7 @@ func (r *Repository) Update(ctx context.Context, m *aggregate.Memory) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return apperror.New(404, "memory not found", nil)
 	}
+	r.changed(m.ID(), false)
 	return nil
 }
 
@@ -114,9 +130,9 @@ func (r *Repository) ListAll(ctx context.Context) ([]*aggregate.Memory, error) {
 	return out, rows.Err()
 }
 
-func (r *Repository) FindByName(ctx context.Context, scope valueobject.MemoryScope, name string) (*aggregate.Memory, error) {
-	row := r.db.QueryRowContext(ctx, `SELECT `+cols+` FROM memories m WHERE m.scope = ? AND m.name = ? AND m.status <> 'archived'`,
-		scope.String(), name)
+func (r *Repository) FindByName(ctx context.Context, scope valueobject.MemoryScope, machine valueobject.MemoryMachine, name string) (*aggregate.Memory, error) {
+	row := r.db.QueryRowContext(ctx, `SELECT `+cols+` FROM memories m WHERE m.scope = ? AND m.machine = ? AND m.name = ? AND m.status <> 'archived'`,
+		scope.String(), machine.String(), name)
 	m, err := scan(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, apperror.New(404, "no memory named "+name+" in "+scope.String(), nil)
@@ -140,10 +156,20 @@ func (r *Repository) List(ctx context.Context, f drepo.MemoryFilter) ([]drepo.Me
 	offset := max(f.Offset, 0)
 	var where []string
 	var args []any
+	if f.ID != "" {
+		where = append(where, "m.id = ?")
+		args = append(args, f.ID)
+	}
 	if len(f.Scopes) > 0 {
 		where = append(where, "m.scope IN ("+marks(len(f.Scopes))+")")
 		for _, s := range f.Scopes {
 			args = append(args, s.String())
+		}
+	}
+	if len(f.Machines) > 0 {
+		where = append(where, "m.machine IN ("+marks(len(f.Machines))+")")
+		for _, mc := range f.Machines {
+			args = append(args, mc.String())
 		}
 	}
 	if len(f.Types) > 0 {
@@ -182,7 +208,7 @@ func (r *Repository) List(ctx context.Context, f drepo.MemoryFilter) ([]drepo.Me
 		// weigh more than the body, since they say what a memory is.
 		// Equal scores fall to seq, so pages never repeat or skip a row.
 		query = `SELECT ` + cols + `, bm25(memories_fts, 4.0, 2.0, 1.0) FROM ` + from
-		order = ` ORDER BY 17, m.seq DESC`
+		order = ` ORDER BY 18, m.seq DESC`
 	}
 	rows, err := r.db.QueryContext(ctx, query+clause+order+` LIMIT ? OFFSET ?`, append(args, limit, offset)...)
 	if err != nil {
@@ -220,6 +246,7 @@ func (r *Repository) Delete(ctx context.Context, id string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return apperror.New(404, "memory not found", nil)
 	}
+	r.changed(id, true)
 	return nil
 }
 
@@ -228,7 +255,14 @@ func (r *Repository) DeleteScope(ctx context.Context, scope valueobject.MemorySc
 	if err != nil {
 		return 0, err
 	}
-	return res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	if n > 0 {
+		r.changed("", false)
+	}
+	return n, nil
 }
 
 func (r *Repository) PurgeArchived(ctx context.Context, before time.Time) (int64, error) {
@@ -236,7 +270,14 @@ func (r *Repository) PurgeArchived(ctx context.Context, before time.Time) (int64
 	if err != nil {
 		return 0, err
 	}
-	return res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	if n > 0 {
+		r.changed("", false)
+	}
+	return n, nil
 }
 
 func (r *Repository) SetEmbedding(ctx context.Context, id, model string, vector []float32) error {
@@ -248,7 +289,7 @@ func (r *Repository) SetEmbedding(ctx context.Context, id, model string, vector 
 	return err
 }
 
-func (r *Repository) Embeddings(ctx context.Context, model string, scopes []valueobject.MemoryScope) (map[string][]float32, error) {
+func (r *Repository) Embeddings(ctx context.Context, model string, scopes []valueobject.MemoryScope, machines []valueobject.MemoryMachine) (map[string][]float32, error) {
 	if scopes != nil && len(scopes) == 0 {
 		return map[string][]float32{}, nil
 	}
@@ -258,6 +299,12 @@ func (r *Repository) Embeddings(ctx context.Context, model string, scopes []valu
 		query += " AND scope IN (" + marks(len(scopes)) + ")"
 		for _, s := range scopes {
 			args = append(args, s.String())
+		}
+	}
+	if len(machines) > 0 {
+		query += " AND machine IN (" + marks(len(machines)) + ")"
+		for _, mc := range machines {
+			args = append(args, mc.String())
 		}
 	}
 	rows, err := r.db.QueryContext(ctx, query, args...)
@@ -309,10 +356,10 @@ func scan(row *sql.Row) (*aggregate.Memory, error) {
 }
 
 func scanRow(s interface{ Scan(...any) error }, rank *float64) (*aggregate.Memory, error) {
-	var id, scope, mtype, name, desc, body, source, origin, status, reason string
+	var id, scope, machine, mtype, name, desc, body, source, origin, status, reason string
 	var created, updated, verified, recalled, archived int64
 	var recalls int
-	dest := []any{&id, &scope, &mtype, &name, &desc, &body, &source, &origin,
+	dest := []any{&id, &scope, &machine, &mtype, &name, &desc, &body, &source, &origin,
 		&created, &updated, &verified, &recalled, &recalls, &status, &reason, &archived}
 	if rank != nil {
 		dest = append(dest, rank)
@@ -324,7 +371,11 @@ func scanRow(s interface{ Scan(...any) error }, rank *float64) (*aggregate.Memor
 	if err != nil {
 		return nil, err
 	}
-	m, err := aggregate.NewMemory(id, sc, enum.MemoryType(mtype), name, desc, body, enum.MemorySource(source), origin, at(created))
+	mc, err := valueobject.ParseMemoryMachine(machine)
+	if err != nil {
+		return nil, err
+	}
+	m, err := aggregate.NewMemory(id, sc, mc, enum.MemoryType(mtype), name, desc, body, enum.MemorySource(source), origin, at(created))
 	if err != nil {
 		return nil, err
 	}

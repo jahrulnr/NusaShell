@@ -65,7 +65,14 @@ func (r *Repository) Import(ctx context.Context, a *aggregate.Agent) error {
 		}
 		return fmt.Errorf("%w: agent %s", ErrAgentImportConflict, a.ID())
 	}
-	return r.writeRecord(a.ID(), raw)
+	wrote, err := r.writeRecord(a.ID(), raw)
+	if err != nil {
+		return err
+	}
+	if wrote {
+		r.changed(a.ID(), false)
+	}
+	return nil
 }
 
 // ImportDefaults replaces one imported agent's session defaults. It is the
@@ -92,7 +99,14 @@ func (r *Repository) ImportDefaults(ctx context.Context, id string, defaults val
 	if err != nil {
 		return err
 	}
-	return r.writeRecord(id, raw)
+	wrote, err := r.writeRecord(id, raw)
+	if err != nil {
+		return err
+	}
+	if wrote {
+		r.changed(id, false)
+	}
+	return nil
 }
 
 func (r *Repository) readRecordFile(id string) (agentRecord, error) {
@@ -107,28 +121,33 @@ func (r *Repository) readRecordFile(id string) (agentRecord, error) {
 	return rec, nil
 }
 
-func (r *Repository) writeRecord(id string, raw []byte) error {
+// writeRecord publishes raw as the agent's record and reports whether the
+// file actually changed — identical bytes are a no-op, not a write.
+func (r *Repository) writeRecord(id string, raw []byte) (bool, error) {
 	if existing, err := os.ReadFile(r.file(id)); err == nil && bytes.Equal(existing, raw) {
-		return nil
+		return false, nil
 	}
 	if err := os.MkdirAll(r.path, 0o700); err != nil {
-		return err
+		return false, err
 	}
 	f, err := os.CreateTemp(r.path, id+".json.tmp-*")
 	if err != nil {
-		return err
+		return false, err
 	}
 	tmp := f.Name()
 	defer os.Remove(tmp)
 	_ = f.Chmod(0o600)
 	if _, err := f.Write(raw); err != nil {
 		_ = f.Close()
-		return err
+		return false, err
 	}
 	if err := f.Close(); err != nil {
-		return err
+		return false, err
 	}
-	return os.Rename(tmp, r.file(id))
+	if err := os.Rename(tmp, r.file(id)); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // ImportDigest digests the stored record bytes plus every secret value the

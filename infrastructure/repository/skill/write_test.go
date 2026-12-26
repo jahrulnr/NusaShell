@@ -357,3 +357,66 @@ func TestDeleteKeepsADirectoryWithSupportingFiles(t *testing.T) {
 		t.Fatalf("supporting file = %q, %v", raw, err)
 	}
 }
+
+// A committed manifest write announces itself once — an empty id, the
+// screens re-read the whole catalog — while a refused compare-and-swap,
+// a no-op rewrite of identical bytes, and a refused archive announce
+// nothing.
+func TestLocalChangeNotices(t *testing.T) {
+	root := t.TempDir()
+	store := NewLocal("", root, "", nil)
+	ctx := context.Background()
+	type notice struct {
+		id      string
+		deleted bool
+	}
+	var got []notice
+	store.OnChange(func(id string, deleted bool) { got = append(got, notice{id, deleted}) })
+	bulk := notice{"", false}
+
+	written, err := store.Write(ctx, enum.SkillRootNusashell, writeTestDoc(), "")
+	if err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if len(got) != 1 || got[0] != bulk {
+		t.Fatalf("write notice = %+v", got)
+	}
+	// The same bytes again are a successful no-op: no notice.
+	if _, err := store.Write(ctx, enum.SkillRootNusashell, writeTestDoc(), ""); err != nil {
+		t.Fatalf("idempotent rewrite: %v", err)
+	}
+	// A stale digest is refused and announces nothing.
+	other := writeTestDoc()
+	other.Body += "\n3. changed"
+	if _, err := store.Write(ctx, enum.SkillRootNusashell, other, "stale"); writeStatus(err) != 409 {
+		t.Fatalf("stale write = %v, want 409", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("a refused or no-op write announced: %+v", got)
+	}
+	// WriteFile publishes exact owner-edited bytes and announces once.
+	edited := "---\nname: release-notes\ndescription: Use when writing release notes\n---\n\n## Steps\n1. read the log\n2. group by area\n3. extra\n"
+	if _, err := store.WriteFile(ctx, enum.SkillRootNusashell, edited, written.Digest); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+	if len(got) != 2 || got[1] != bulk {
+		t.Fatalf("write-file notice = %+v", got)
+	}
+	// A refused archive announces nothing; a committed one announces once.
+	if err := store.Archive(ctx, enum.SkillRootNusashell, "release-notes", "stale"); writeStatus(err) != 409 {
+		t.Fatalf("stale archive = %v, want 409", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("a refused archive announced: %+v", got)
+	}
+	manifest, err := store.List(ctx, "")
+	if err != nil || len(manifest.Skills) != 1 {
+		t.Fatalf("list = %+v, %v", manifest, err)
+	}
+	if err := store.Archive(ctx, enum.SkillRootNusashell, "release-notes", manifest.Skills[0].Digest); err != nil {
+		t.Fatalf("archive: %v", err)
+	}
+	if len(got) != 3 || got[2] != bulk {
+		t.Fatalf("archive notice = %+v", got)
+	}
+}

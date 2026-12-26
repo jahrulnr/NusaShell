@@ -22,8 +22,9 @@ workspace. The selected driver validates workspace overrides. If the stored
 driver is unavailable, the turn fails; it never silently uses local. Changing
 drivers without a workspace override clears the old driver's path.
 
-Only the local driver is currently registered. `ssh` and `docker` are known
-identities, not implemented backends. Conversation/config storage remains
+`local` and `ssh` are registered; `docker` is a known identity, not an
+implemented backend. An `ssh` binding also names a stored target, and the
+driver is built for that target: a missing one fails the turn. Conversation/config storage remains
 application data, separate from the agent's execution environment.
 
 ## Consequences
@@ -37,10 +38,12 @@ application data, separate from the agent's execution environment.
 
 ### Negative
 
-- Provider adapters are instantiated per driver because attachment resolution
-  is driver-specific.
-- The local-only filesystem picker and CLI attachment session need their own
-  driver-aware browsing/selection UX when a remote backend is introduced.
+- Attachments are resolved on this machine whatever the driver, so a file a
+  remote driver attaches is first copied into the owner's upload store. That
+  lets the drivers share the provider adapters, and history never opens a
+  path on a machine the room has since left.
+- The filesystem picker, the Files, Git, and terminal tabs, agents, and studio
+  rooms work on this machine only; a room on another one says so.
 - Removing a registered driver makes its conversations unavailable until that
   driver is restored or the conversation is explicitly rebound.
 

@@ -36,6 +36,9 @@ type SettingApp struct {
 	// provider mutex this is process-local; a concurrent `nusashell config
 	// set` process writing the same file can still interleave.
 	mu sync.Mutex
+	// onChange announces a committed write; it fires after mu is released
+	// so a listener that reads or writes settings cannot deadlock.
+	onChange func()
 }
 
 // New binds the app to the resolved config path. An empty path means the
@@ -53,6 +56,15 @@ func (a *SettingApp) Path() string { return a.path }
 // write itself, so the decision and the document never interleave.
 func (a *SettingApp) UseServerGuard(guard func(config.ServerConfig) error) {
 	a.serverGuard = guard
+}
+
+// OnChange registers the write notice; a nil fn leaves writes silent.
+func (a *SettingApp) OnChange(fn func()) { a.onChange = fn }
+
+func (a *SettingApp) changed() {
+	if a.onChange != nil {
+		a.onChange()
+	}
 }
 
 // Show returns the effective config — file values merged over the
@@ -134,8 +146,17 @@ func (a *SettingApp) SetMany(values map[string]string) ([]byte, error) {
 	}
 
 	a.mu.Lock()
-	defer a.mu.Unlock()
+	raw, err := a.setMany(values, decoded)
+	a.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	a.changed()
+	return raw, nil
+}
 
+// setMany is SetMany's read-modify-write, run under a.mu.
+func (a *SettingApp) setMany(values map[string]string, decoded map[string]any) ([]byte, error) {
 	doc, err := a.doc(true)
 	if err != nil {
 		return nil, err
@@ -201,8 +222,17 @@ func quotedKeys(m map[string]string) string {
 // dropped.
 func (a *SettingApp) Unset(key string) ([]byte, error) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
+	raw, err := a.unset(key)
+	a.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	a.changed()
+	return raw, nil
+}
 
+// unset is Unset's read-modify-write, run under a.mu.
+func (a *SettingApp) unset(key string) ([]byte, error) {
 	doc, err := a.doc(false)
 	if err != nil {
 		return nil, err

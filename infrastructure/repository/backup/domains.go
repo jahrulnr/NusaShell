@@ -246,7 +246,7 @@ func exportMemories(ctx context.Context, repo drepo.Memories) (string, any, erro
 	records := make([]valueobject.ExportedMemory, 0, len(list))
 	for _, m := range list {
 		rec := valueobject.ExportedMemory{
-			ID: m.ID(), Scope: m.Scope().String(), Type: string(m.Type()), Name: m.Name(),
+			ID: m.ID(), Scope: m.Scope().String(), Machine: m.Machine().String(), Type: string(m.Type()), Name: m.Name(),
 			Description: m.Description(), Body: m.Body(), Source: string(m.Source()), Origin: m.Origin(),
 			Status: string(m.Status()), Reason: m.Reason(), Recalls: m.Recalls(),
 			CreatedAt: m.CreatedAt().UTC(), UpdatedAt: m.UpdatedAt().UTC(),

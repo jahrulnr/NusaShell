@@ -16,7 +16,7 @@ import (
 func scopedProposal(t *testing.T, scope valueobject.MemoryScope, op enum.MemoryProposalOp, name string, target *aggregate.Memory) *aggregate.MemoryProposal {
 	t.Helper()
 	in := aggregate.MemoryProposalInput{
-		ConversationID: "c_1", MessageID: "m_1", Op: op, Scope: scope, Type: enum.MemoryTypeUser,
+		ConversationID: "c_1", MessageID: "m_1", Op: op, Scope: scope, Machine: valueobject.SharedMemoryMachine(), Type: enum.MemoryTypeUser,
 		Name: name, Description: "Owner said so", Body: "Said in a thread.", Evidence: "I said so",
 	}
 	if target != nil {

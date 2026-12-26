@@ -39,17 +39,66 @@ func TestConversationEnvironmentBinding(t *testing.T) {
 	if c.Environment() != enum.EnvironmentLocal {
 		t.Fatalf("new room environment = %q, want local", c.Environment())
 	}
-	if err := c.SetEnvironment(enum.EnvironmentDocker); err != nil {
+	if err := c.SetEnvironment(enum.EnvironmentDocker, ""); err != nil {
 		t.Fatal(err)
 	}
 	if c.Environment() != enum.EnvironmentDocker {
 		t.Fatalf("environment = %q, want docker", c.Environment())
 	}
-	if err := c.SetEnvironment(enum.Environment("unregistered")); err == nil {
+	if err := c.SetEnvironment(enum.Environment("unregistered"), ""); err == nil {
 		t.Fatal("unknown environment must not replace the binding")
 	}
 	if c.Environment() != enum.EnvironmentDocker {
 		t.Fatal("invalid environment changed the binding")
+	}
+}
+
+func TestConversationEnvironmentTargetBinding(t *testing.T) {
+	c := mustConv(t)
+	c.SetWorkspace("/rooms/a")
+	// local → ssh with a target: the pair changes and the cwd goes with it.
+	if err := c.SetEnvironment(enum.EnvironmentSSH, "ssh_1"); err != nil {
+		t.Fatal(err)
+	}
+	if c.EnvironmentTargetID() != "ssh_1" || c.Workspace() != "" {
+		t.Fatalf("binding = %q target %q workspace %q", c.Environment(), c.EnvironmentTargetID(), c.Workspace())
+	}
+	// The same pair again keeps the workspace the room bound since.
+	c.SetWorkspace("/remote/b")
+	if err := c.SetEnvironment(enum.EnvironmentSSH, "ssh_1"); err != nil {
+		t.Fatal(err)
+	}
+	if c.Workspace() != "/remote/b" {
+		t.Fatalf("unchanged pair cleared workspace: %q", c.Workspace())
+	}
+	// Retargeting clears the cwd chosen for the old target.
+	if err := c.SetEnvironment(enum.EnvironmentSSH, "ssh_2"); err != nil {
+		t.Fatal(err)
+	}
+	if c.EnvironmentTargetID() != "ssh_2" || c.Workspace() != "" {
+		t.Fatalf("retarget = target %q workspace %q", c.EnvironmentTargetID(), c.Workspace())
+	}
+	// A target on a non-SSH environment is refused without mutating.
+	if err := c.SetEnvironment(enum.EnvironmentLocal, "ssh_1"); err == nil {
+		t.Fatal("local accepted a target")
+	}
+	if c.Environment() != enum.EnvironmentSSH || c.EnvironmentTargetID() != "ssh_2" {
+		t.Fatal("refused target changed the binding")
+	}
+	// Back to local the pair is legal and clears the workspace again.
+	c.SetWorkspace("/remote/c")
+	if err := c.SetEnvironment(enum.EnvironmentLocal, ""); err != nil {
+		t.Fatal(err)
+	}
+	if c.EnvironmentTargetID() != "" || c.Workspace() != "" {
+		t.Fatalf("local switch = target %q workspace %q", c.EnvironmentTargetID(), c.Workspace())
+	}
+	// An id the identity rule rejects never lands.
+	if err := c.SetEnvironment(enum.EnvironmentSSH, "bad/id"); err == nil {
+		t.Fatal("invalid target id accepted")
+	}
+	if c.Environment() != enum.EnvironmentLocal {
+		t.Fatal("invalid target changed the environment")
 	}
 }
 
@@ -845,5 +894,24 @@ func TestConversationSandboxed(t *testing.T) {
 	}
 	if !fork.Sandboxed() {
 		t.Fatal("a fork of a marked room must carry the mark")
+	}
+}
+
+// Rooms NusaShell runs for itself stay on this machine, whichever of the
+// two marks lands first.
+func TestSandboxedAndBuildRoomsStayLocal(t *testing.T) {
+	sandboxed, _ := NewConversation("c_sandbox")
+	if err := sandboxed.SetSandboxed(); err != nil {
+		t.Fatal(err)
+	}
+	if err := sandboxed.SetEnvironment(enum.EnvironmentSSH, "ssh_1"); !errors.Is(err, ErrRoomNeedsLocal) {
+		t.Fatalf("moving a sandboxed room = %v", err)
+	}
+	remote, _ := NewConversation("c_remote")
+	if err := remote.SetEnvironment(enum.EnvironmentSSH, "ssh_1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := remote.SetSandboxed(); !errors.Is(err, ErrRoomNeedsLocal) {
+		t.Fatalf("sandboxing a remote room = %v", err)
 	}
 }

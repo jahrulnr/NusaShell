@@ -337,6 +337,7 @@ func seedMemories(ctx context.Context, repo *repomemory.Repository, n int, at fu
 		m, err := aggregate.NewMemory(
 			fmt.Sprintf("mem_growth%05d", i),
 			valueobject.GlobalMemoryScope(),
+			valueobject.SharedMemoryMachine(),
 			types[i%len(types)],
 			fmt.Sprintf("growth-memory-%05d", i),
 			fmt.Sprintf("Seeded memory %05d — description.", i),

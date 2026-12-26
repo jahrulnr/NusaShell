@@ -137,6 +137,8 @@ func main() {
 			os.Exit(admin.Create(args[1:], os.Stdout, os.Stderr))
 		case "password":
 			os.Exit(admin.Password(args[1:], os.Stdin, os.Stdout, os.Stderr))
+		case "ssh":
+			os.Exit(admin.SSH(args[1:], os.Stdin, os.Stdout, os.Stderr))
 		case "persona":
 			os.Exit(admin.Persona(args[1:], os.Stdin, os.Stdout, os.Stderr))
 		case "fusion":
@@ -208,6 +210,7 @@ Usage:
   ` + admin.CLIName + ` provider <...>   manage API providers — list/show/add/set/delete
   ` + admin.CLIName + ` agent <...>      manage external ACP agents — list/show/detect/add/set/remove
   ` + admin.CLIName + ` password         set the owner password for WebUI logins
+  ` + admin.CLIName + ` ssh <...>        machines threads run on over SSH — list/add/edit/delete/check/trust
   ` + admin.CLIName + ` persona <...>    personas in local storage — list/show/create/edit/delete/reset
   ` + admin.CLIName + ` fusion <...>     fusion definitions in local storage — list/show/create/edit/delete
   ` + admin.CLIName + ` config <...>     inspect and patch the config file — show/path/set/unset/validate

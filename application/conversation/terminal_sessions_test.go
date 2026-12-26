@@ -13,6 +13,7 @@ import (
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	repoworkspace "github.com/jahrulnr/nusashell/infrastructure/repository/workspace"
 )
 
 // fakeTermShell is a Shell whose output the test writes and whose exit
@@ -122,7 +123,7 @@ func ownerTermTestApp(t *testing.T, dir string) (*ConversationApp, *fakeTermShel
 	shells := &fakeTermShells{}
 	app := &ConversationApp{}
 	app.deps.Environments = map[enum.Environment]appjob.EnvironmentDriver{
-		enum.EnvironmentLocal: appjob.EnvironmentBundle{DefaultRoot: dir},
+		enum.EnvironmentLocal: appjob.EnvironmentBundle{WorkspaceStore: repoworkspace.NewLocal(), DefaultRoot: dir},
 	}
 	app.UseShells(shells)
 	return app, shells

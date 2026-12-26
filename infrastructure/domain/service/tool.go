@@ -154,6 +154,33 @@ func WorkspaceDir(ctx context.Context) string {
 	return dir
 }
 
+type machineCtxKey struct{}
+
+// WithMachine marks a turn whose folder and commands are on another
+// machine, under the name the owner gave it.
+func WithMachine(ctx context.Context, name string) context.Context {
+	if name == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, machineCtxKey{}, name)
+}
+
+// Machine names the other machine this turn works on, "" for this one.
+func Machine(ctx context.Context) string {
+	name, _ := ctx.Value(machineCtxKey{}).(string)
+	return name
+}
+
+// HostFolder is the turn's working directory when it is on this machine.
+// What reads this machine's disk for itself — skill discovery — asks here:
+// the same path on another machine is another folder.
+func HostFolder(ctx context.Context) string {
+	if Machine(ctx) != "" {
+		return ""
+	}
+	return WorkspaceDir(ctx)
+}
+
 type extraFoldersCtxKey struct{}
 
 // WithExtraFolders returns a ctx carrying further absolute directories the

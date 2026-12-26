@@ -7,17 +7,18 @@
 import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { state, useStore, toast } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
-import { selection, setSelection, setFusion, loadProviders, loadAgents, loadAgentModels, isBusy, loadAgentOptions, sessionOptionValue, setSessionOption, agentOptionMap, setStudioModel, studioKind } from '../lib/chat.js';
+import { selection, setSelection, setFusion, loadProviders, loadAgents, loadAgentModels, isBusy, loadAgentOptions, sessionOptionValue, setSessionOption, agentOptionMap, setStudioModel, studioKind, isBossRoom } from '../lib/chat.js';
 import { studioModelServes } from '../lib/studio-capabilities.js';
 import { groupCatalogModels, modelRowId, rankModels, shortModelName, variantOptions, variantRepick } from '../lib/models.js';
 import { normalizeSearchText, searchMatches } from '../lib/search.js';
+import { useFreshness } from '../lib/freshness.js';
 import { pinnedModelIds, recentModelIds, togglePinnedModel } from '../lib/model-prefs.js';
 import { readRecentFolders, recordRecentFolder, removeRecentFolder } from '../lib/recent-folders.js';
-import { Icon } from './icons.js';
+import { Icon, iconSVG } from './icons.js';
 import { AgentOptionsNotice } from './agentbar.js';
 import { FolderBrowser } from './folders.js';
 import { WindowedList } from './windowed-list.js';
-import { Button, cx, Popover, Spinner, ErrorBlock, Select, Toggle, fmtTokens, usePopoverTrigger } from './ui.js';
+import { Button, cx, Popover, Spinner, ErrorBlock, Field, Select, TextInput, Toggle, fmtTokens, usePopoverTrigger } from './ui.js';
 import { COULD_NOT_CHECK, bindingName, catalogChecked, catalogFailed, chipName, fallbackOffer, isBindingBroken, missingRowTitle } from '../lib/binding.js';
 import { AWAY_REASON } from '../lib/disclosures.js';
 import { sideEffort } from '../lib/fusions.js';
@@ -145,13 +146,22 @@ export function ModelPicker({ room, value, onPick, simple = false, allowFusion =
   // picker opens; the body reads the same answer for its summary lines.
   const [leadInfo, setLeadInfo] = useState({ fusionId: '', title: '' });
   const sidekickOf = room?.info?.sidekickOf || '';
-  useEffect(() => {
+  const leadSeq = useRef(0);
+  const readLead = (quiet) => {
     if (simple || !open || !sidekickOf) return;
-    let live = true;
-    api.conversation(sidekickOf).then((info) => { if (live) setLeadInfo({ fusionId: info.fusionId || '', title: info.title || '' }); },
-      () => { if (live) setLeadInfo({ fusionId: '', title: '' }); });
-    return () => { live = false; };
-  }, [open, sidekickOf]);
+    const mine = ++leadSeq.current;
+    api.conversation(sidekickOf).then((info) => {
+      if (mine === leadSeq.current) setLeadInfo({ fusionId: info.fusionId || '', title: info.title || '' });
+    }, () => {
+      if (mine === leadSeq.current && !quiet) setLeadInfo({ fusionId: '', title: '' });
+    });
+  };
+  useEffect(() => { readLead(); }, [open, sidekickOf]);
+  // A conversation notice naming the lead room — or no room — may have
+  // changed its fusion: re-read quietly. Display data only.
+  useFreshness(['conversation'], ({ all, changes }) => {
+    if (open && sidekickOf && (all || changes.some((c) => !c.id || c.id === sidekickOf))) readLead(true);
+  });
   const provs = s.providers;
   const cur = sel.runtime === 'agent' ? null : provs.items.find((g) => g.id === sel.providerId)?.models.find((m) => m.id === sel.modelId);
   // A lead room runs its fusion's lead side; a sidekick room runs the sidekick
@@ -248,6 +258,11 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
     ? { runtime: '', agentId: '', providerId: '', modelId: '', effort: 'default', upstream: '', ...(value || {}) }
     : selection(room);
   const studio = !simple && studioKind(room);
+  // A room on an SSH machine runs there, but agents only ever run on this
+  // computer: under the pick every agent row and every fusion an agent
+  // leads stays listed, disabled, with its reason — the same away
+  // mechanism the local-models rule uses.
+  const sshRule = !simple && !studio && sel.environment === 'ssh';
   // In controlled use the owner of the dialog stores the pick; in a room the
   // room binding store owns it. The rows themselves are one implementation.
   // A simple picker is a form field with no controls under its list, so a
@@ -310,23 +325,46 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
     loadAgentOptions(room);
   }, [sel.runtime, room?.id]);
 
+  // upSeq orders upstream reads: the pick effect, a retry, and a provider
+  // notice all share it, so an older answer never lands after a newer one.
+  const upSeq = useRef(0);
+  const mounted = useRef(true);
+  useEffect(() => () => { mounted.current = false; }, []);
+  const readUpstreams = (key, quiet) => {
+    const mine = ++upSeq.current;
+    if (!quiet) setUpstreams((u) => ({ status: 'loading', key, list: [], had: u.had }));
+    api.upstreams(sel.providerId, sel.modelId).then((r) => {
+      const list = r.data || [];
+      upstreamCache.set(key, list);
+      if (mine === upSeq.current && mounted.current) setUpstreams((u) => ({ status: 'ready', key, list, had: u.had || list.length > 0 }));
+    }, () => {
+      // A quiet failure keeps the list on screen; the pick stays either way.
+      if (mine !== upSeq.current || !mounted.current || quiet) return;
+      setUpstreams((u) => ({ status: 'error', key, list: [], had: u.had }));
+    });
+  };
   useEffect(() => {
     if (simple || studio || sel.runtime === 'agent' || !sel.providerId || !sel.modelId) return;
     const key = sel.providerId + '|' + sel.modelId;
     if (upstreamCache.has(key)) {
       const list = upstreamCache.get(key);
+      ++upSeq.current;
       setUpstreams((u) => ({ status: 'ready', key, list, had: u.had || list.length > 0 }));
       return;
     }
-    setUpstreams((u) => ({ status: 'loading', key, list: [], had: u.had }));
-    let live = true;
-    api.upstreams(sel.providerId, sel.modelId).then((r) => {
-      const list = r.data || [];
-      upstreamCache.set(key, list);
-      if (live) setUpstreams((u) => ({ status: 'ready', key, list, had: u.had || list.length > 0 }));
-    }, () => { if (live) setUpstreams((u) => ({ status: 'error', key, list: [], had: u.had })); });
-    return () => { live = false; };
+    readUpstreams(key, false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sel.providerId, sel.modelId, upToken]);
+
+  // A provider changed elsewhere can change this model's upstreams: drop the
+  // cached answer and re-read quietly — the open picker's query, highlight,
+  // scroll, and pick are state this never touches.
+  useFreshness(['provider'], () => {
+    if (simple || studio || sel.runtime === 'agent' || !sel.providerId || !sel.modelId) return;
+    const key = sel.providerId + '|' + sel.modelId;
+    upstreamCache.delete(key);
+    readUpstreams(key, true);
+  });
 
   // The catalog is the expensive read, memoized on the catalog identities:
   // provider and agent rows flattened once, with the provider fields
@@ -414,7 +452,7 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
     // visible, disabled, with its reason — so the owner sees what the
     // project cannot use rather than finding it gone. Agents are always
     // away there: NusaShell cannot see where an agent sends content.
-    const awayFor = (r) => !localRule ? '' : (r.kind === 'agent' ? 'agent' : (r.away || ''));
+    const awayFor = (r) => sshRule && r.kind === 'agent' ? 'ssh' : (!localRule ? '' : (r.kind === 'agent' ? 'agent' : (r.away || '')));
     const modelItem = (r, key, showProvider) => ({ key, t: 'model', row: r, showProvider, active: rowActive(r), pinned: pinSet.has(r.id), away: awayFor(r) });
 
     if (broken && checked) {
@@ -445,7 +483,7 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
       : !simple && !studio ? s.fusions.items.filter(fusionMatch) : [];
     if (fusionRows.length) {
       out.push({ key: 'fusion:head', t: 'note', note: 'fusion-head' });
-      for (const f of fusionRows) out.push({ key: 'fusion:' + f.id, t: 'fusion', f, active: sel.fusionId === f.id, away: localRule && f.away ? f.away : '' });
+      for (const f of fusionRows) out.push({ key: 'fusion:' + f.id, t: 'fusion', f, active: sel.fusionId === f.id, away: sshRule && f.lead?.agentId ? 'ssh' : (localRule && f.away ? f.away : '') });
     }
 
     if (searching) {
@@ -458,7 +496,7 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
       }
       const ranked = rankModels(catalog.flat, q, { scope, pins, recents });
       for (const r of ranked) {
-        if (r.__bare) out.push({ key: 'q:bare:' + r.agentId, t: 'bare', row: r, active: sel.runtime === 'agent' && sel.agentId === r.agentId && !sel.modelId, away: localRule ? 'agent' : '' });
+        if (r.__bare) out.push({ key: 'q:bare:' + r.agentId, t: 'bare', row: r, active: sel.runtime === 'agent' && sel.agentId === r.agentId && !sel.modelId, away: sshRule ? 'ssh' : (localRule ? 'agent' : '') });
         else if (r.__unknown) out.push({ key: 'q:unknown:' + r.agentId, t: 'note', note: 'agent-unknown', row: r });
         else out.push(modelItem(r, 'q:' + rowKey(r), true));
       }
@@ -524,13 +562,13 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
       for (const r of shown) out.push(modelItem(r, 'grp:' + gk + ':' + rowKey(r), false));
       if (grp.rows.length > PICKER_GROUP_VISIBLE) out.push({ key: 'more:' + gk, t: 'more', grp, expanded: open, total: grp.rows.length });
       if (grp.unknown) out.push({ key: 'ast:' + gk + ':unknown', t: 'note', note: 'agent-unknown', grp });
-      if (grp.bare) out.push({ key: 'bare:' + gk, t: 'bare', grp, active: sel.runtime === 'agent' && sel.agentId === grp.id && !sel.modelId, away: localRule ? 'agent' : '' });
+      if (grp.bare) out.push({ key: 'bare:' + gk, t: 'bare', grp, active: sel.runtime === 'agent' && sel.agentId === grp.id && !sel.modelId, away: sshRule ? 'ssh' : (localRule ? 'agent' : '') });
     }
     if (!loading && !nothing && !catalog.groups.length && !(fusionPick && fusionRows.length > 0)) {
       out.push({ key: 'note:empty', t: 'note', note: 'empty' });
     }
     return out;
-  }, [catalog, q, scope, pinsKey, recentsKey, expandedKey, selKey, roomInfo, simple, allowFusion, studio, localRule,
+  }, [catalog, q, scope, pinsKey, recentsKey, expandedKey, selKey, roomInfo, simple, allowFusion, studio, localRule, sshRule,
     provs.status, provs.error, agents.status, agents.error, s.fusions.items, s.fusions.status]);
   itemsRef.current = items;
 
@@ -1039,17 +1077,126 @@ function FusionSummary({ s, fusion, room, sideRoom, close }) {
   </div>`;
 }
 
+// sshMachines offers the "Runs on" select's machine rows: each saved
+// target by name with the server glyph, disabled while an agent is bound —
+// agents only run on this computer. `removed` is the room's bound target
+// the list no longer holds: it stays visible, disabled, so the owner sees
+// what the room points at instead of a silent fallback.
+function sshMachineOptions(s, agentBound, boundId) {
+  const items = s.sshTargets?.items || [];
+  const esc = (x) => String(x ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const opts = items.map((t) => ({
+    value: t.id,
+    text: t.name,
+    search: `${t.name} ${t.host} ${t.username}`,
+    disabled: agentBound,
+    html: `<span style="display:inline-flex;align-items:center;gap:6px;vertical-align:middle">${iconSVG('server', 13)}<span>${esc(t.name)}</span></span>`,
+  }));
+  if (boundId && !items.some((t) => t.id === boundId)) {
+    opts.push({ value: boundId, text: 'Removed machine', disabled: true });
+  }
+  return opts;
+}
+
+// RunsOnField is the "Runs on" select the workspace picker shows once a
+// machine exists (or the room is already bound to one): This computer, or
+// a saved SSH machine. Picking either clears the workspace — a local path
+// means nothing on the machine and a machine path nothing here — and the
+// turn carries the environment pair only when it differs from the room's.
+export function RunsOnField({ room }) {
+  const s = useStore();
+  const sel = selection(room);
+  const items = s.sshTargets?.items || [];
+  const onMachine = sel.environment === 'ssh';
+  const boundId = onMachine ? (sel.environmentTargetId || '') : '';
+  const removed = !!boundId && s.sshTargets?.status === 'ready' && !items.some((t) => t.id === boundId);
+  // An ssh binding that names no target can't run until one is picked;
+  // it shows as its own disabled row rather than impersonating This
+  // computer.
+  const UNBOUND = '__ssh-unbound__';
+  const value = onMachine ? (boundId || UNBOUND) : '';
+  const agentBound = sel.runtime === 'agent';
+  const options = [
+    { value: '', text: 'This computer' },
+    ...(onMachine && !boundId ? [{ value: UNBOUND, text: 'No machine picked', disabled: true }] : []),
+    ...sshMachineOptions(s, agentBound, boundId),
+  ];
+  const pick = (v) => {
+    if (v === UNBOUND) return;
+    if (v) {
+      setSelection(room, { environment: 'ssh', environmentTargetId: v, workspace: '' });
+      return;
+    }
+    // Back on this computer. A room already bound local keeps its folder —
+    // the round trip reverts clean and nothing is sent; a room leaving ssh
+    // clears to the local default, the same way the contract's environment
+    // change drops the old driver's workspace path.
+    const wasRemote = (room.info?.environment || 'local') !== 'local';
+    setSelection(room, { environment: 'local', environmentTargetId: '', workspace: wasRemote ? '' : undefined });
+  };
+  return html`<div class="flex flex-col gap-1">
+    <${Select} label="Runs on" value=${value} options=${options} onChange=${pick} search=${items.length > 6} />
+    ${agentBound && html`<div class="text-2xs text-faint px-0.5">Agents run on this computer only.</div>`}
+    ${removed && html`<div class="text-2xs text-faint px-0.5">The machine this thread works on was removed.</div>`}
+  </div>`;
+}
+
+// MachineFolderField replaces the folder browser once a machine is picked:
+// the working folder lives on that machine, so browsing this computer's
+// disk would lie. The text must be a full remote path — '/', '~/…', or
+// empty for the machine's own folder — and Enter or the button applies it
+// like a browser pick does.
+export function MachineFolderField({ room, machine, onDone }) {
+  const [text, setText] = useState('');
+  const [error, setError] = useState('');
+  const apply = () => {
+    const path = text.trim();
+    if (path && !path.startsWith('/') && !path.startsWith('~/')) {
+      setError('Type a full path on the machine, like /srv/app.');
+      return;
+    }
+    // Empty means the machine's own folder — the target's configured one
+    // when it has one, else the driver's default (the remote home), which
+    // an absent workspace already resolves to.
+    setSelection(room, { workspace: path || machine?.workspace || '' });
+    onDone();
+  };
+  return html`<div class="flex flex-col gap-2 px-3 py-3">
+    <${Field} label=${`Folder on ${machine?.name || 'the machine'}`} id="machine-folder" hint="Empty uses the machine's own folder.">
+      <${TextInput} id="machine-folder" value=${text} placeholder=${machine?.workspace || '~'}
+        onInput=${(e) => { setText(e.target.value); setError(''); }}
+        onKeyDown=${(e) => { if (e.key === 'Enter') { e.preventDefault(); apply(); } }} />
+    </${Field}>
+    ${error && html`<div class="text-xs text-bad px-0.5">${error}</div>`}
+    <div class="flex items-center justify-end gap-2">
+      <button type="button" onClick=${onDone} class="h-8 px-3 rounded-lg text-muted hover:bg-hover">Cancel</button>
+      <${Button} kind="primary" onClick=${apply}>Use this folder</${Button}>
+    </div>
+  </div>`;
+}
+
 // WorkspaceBody is the folder browser half of the thread-settings chip's
 // Workspace section: the project branch stays on the chip, which only
 // offers this when no project holds the room. A pick binds the room's
 // workspace and closes the popover, as the inline FolderBrowser did. The
 // Browse/Recent tabs share one recent-folders list between the working
-// directory and the studio output directory.
+// directory and the studio output directory. Once an SSH machine exists —
+// or the room already runs on one — a "Runs on" select sits on top, and a
+// machine pick swaps the browser for the remote folder field.
 export function WorkspaceBody({ room, studio, onDone }) {
   const sel = selection(room);
   const s = useStore();
   const outDir = studio === 'speech' ? 'audio' : studio;
   const base = s.boss?.workspace || 'NusaBoss workspace';
+  const machines = s.sshTargets?.items || [];
+  // Studio, NusaBoss, sandboxed, and agent-bound rooms only ever run on
+  // this computer — the server refuses a remote binding on them, so the
+  // select never offers one. A sandboxed room's flag lives on its info.
+  const boss = isBossRoom({ id: room?.id, ...(room?.info || {}) });
+  const localOnlyRoom = boss || !!room?.info?.sandboxed;
+  const onMachine = !studio && !localOnlyRoom && sel.environment === 'ssh';
+  const machine = onMachine ? machines.find((t) => t.id === sel.environmentTargetId) : null;
+  const showRunsOn = !studio && !localOnlyRoom && (machines.length > 0 || onMachine);
   const [tab, setTab] = useState('browse');
   const [recent, setRecent] = useState(() => readRecentFolders());
   const [recentError, setRecentError] = useState(null);
@@ -1059,24 +1206,42 @@ export function WorkspaceBody({ room, studio, onDone }) {
   // alone: the studio output directory and project folders never show it.
   const wsPath = sel.workspace || '';
   const [consent, setConsent] = useState({ path: '', enabled: false, busy: false, status: 'idle' });
+  // consentSeq orders the consent reads and the save's answer: a notice
+  // re-read or a save landing later always wins over an older GET.
+  const consentSeq = useRef(0);
+  const readConsent = (quiet) => {
+    if (!wsPath || studio) return;
+    const mine = ++consentSeq.current;
+    api.meaningConsent(wsPath)
+      .then((d) => {
+        if (mine !== consentSeq.current) return;
+        setConsent({ path: wsPath, enabled: d.enabled === true, busy: false, status: 'ready' });
+      })
+      .catch(() => {
+        if (mine !== consentSeq.current) return;
+        // A quiet failure keeps the box as it is; a first read still errors.
+        setConsent((x) => (quiet && x.status === 'ready' ? x : { path: wsPath, enabled: false, busy: false, status: 'error' }));
+      });
+  };
   useEffect(() => {
     if (!wsPath || studio) {
       setConsent({ path: '', enabled: false, busy: false, status: 'idle' });
-      return undefined;
+      return;
     }
-    let live = true;
     setConsent({ path: wsPath, enabled: false, busy: false, status: 'loading' });
-    api.meaningConsent(wsPath)
-      .then((d) => { if (live) setConsent({ path: wsPath, enabled: d.enabled === true, busy: false, status: 'ready' }); })
-      .catch(() => { if (live) setConsent({ path: wsPath, enabled: false, busy: false, status: 'error' }); });
-    return () => { live = false; };
+    readConsent(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wsPath, studio]);
+  // Consent is a setting: a change elsewhere re-reads it quietly. The box
+  // keeps its place; only the stored answer lands.
+  useFreshness(['setting'], () => { if (wsPath && !studio) readConsent(true); });
   // The box shows what the server holds; a refused or failed save leaves
   // the owner's click showing nothing it did not earn.
   const saveConsent = async (on) => {
     setConsent((x) => ({ ...x, busy: true }));
     try {
       const d = await api.putMeaningConsent(wsPath, on);
+      consentSeq.current += 1;
       setConsent({ path: wsPath, enabled: d.enabled === true, busy: false, status: 'ready' });
     } catch (err) {
       setConsent((x) => ({ ...x, busy: false }));
@@ -1099,6 +1264,10 @@ export function WorkspaceBody({ room, studio, onDone }) {
   };
   return html`<div class="flex flex-col flex-1 min-h-0">
     ${studio && html`<div class="px-3 pt-2.5 text-xs text-faint truncate shrink-0">Default: ${base}/${outDir}</div>`}
+    ${showRunsOn && html`<div class="px-3 pt-2.5 shrink-0"><${RunsOnField} room=${room} /></div>`}
+    ${onMachine
+      ? machine && html`<${MachineFolderField} room=${room} machine=${machine} onDone=${onDone} />`
+      : html`
     <div role="tablist" aria-label="Folder picker" class="flex gap-1 px-3 pt-2 border-b border-line shrink-0">
       ${[['browse', 'Browse'], ['recent', 'Recent']].map(([id, label]) => html`<button key=${id} type="button" role="tab" aria-selected=${tab === id}
         class=${cx('inline-flex items-center h-8 px-2.5 -mb-px border-b-2 text-sm whitespace-nowrap', tab === id ? 'border-accent text-fg font-medium' : 'border-transparent text-muted hover:text-fg')}
@@ -1132,6 +1301,7 @@ export function WorkspaceBody({ room, studio, onDone }) {
       </span>
       <${Toggle} label="Search files by meaning" checked=${consent.enabled} disabled=${consent.busy} onChange=${saveConsent} />
     </label>`}
+    `}
   </div>`;
 }
 

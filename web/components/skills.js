@@ -10,6 +10,7 @@ import { renderInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
 import { openFileLink, openDiagramLink, openDiagramKey } from './preview.js';
 import { bytesText } from '../lib/browserprofiles.js';
 import { createPagedCollection } from '../lib/paged.js';
+import { useFreshness } from '../lib/freshness.js';
 import { useWide } from '../lib/breakpoint.js';
 import { WindowedList } from './windowed-list.js';
 import { OptionSearch } from './option-search.js';
@@ -204,6 +205,16 @@ export function Skills({ arg }) {
     return () => { unsub(); c.dispose(); };
   }, [workspace]);
 
+  // skill, plugin, and setting notices re-read the catalog's head
+  // quietly: the held rows, the open detail's own subscription, the
+  // filters, and the scroll all stay, and a failed read keeps the last
+  // good page — refreshHead merges by key so a moved or new row lands in
+  // place and a deleted one drops out.
+  useFreshness(['skill', 'plugin', 'setting'], () => {
+    const c = collRef.current?.ctl;
+    if (c) void c.refreshHead(true);
+  });
+
   // q and group are the server's filters: a group pick applies at once, the
   // search text waits out its debounce so a burst of keystrokes is one read.
   useEffect(() => {
@@ -229,14 +240,16 @@ export function Skills({ arg }) {
   useEffect(() => { if (settled && wide) searchRef.current?.focus({ preventScroll: true }); }, [settled, wide]);
   // A refresh that drops the selected skill — deleted, or moved under a
   // workspace the list no longer shows — falls back to the first loaded row
-  // and says so; the pane is never left blank.
+  // and says so; the pane is never left blank. A skill whose move dialog
+  // is open keeps its selection: the dialog is deciding on it.
   useEffect(() => {
     const rows = snap?.rows;
     if (!sel || !rows || (snap.status !== 'idle' && snap.status !== 'more')) return;
     if (rows.some((row) => row.name === sel && !hiddenRef.current.has(row.name))) return;
+    if (session?.name === sel) return;
     setGoneNote(SKILL_DETAIL_GONE);
     setSel(rows.find((row) => !hiddenRef.current.has(row.name))?.name || '');
-  }, [snap, sel]);
+  }, [snap, sel, session]);
   // Back returns keyboard focus to the selected catalog row once the
   // catalog is back on screen.
   useEffect(() => {
@@ -294,10 +307,13 @@ export function Skills({ arg }) {
     void reloadCatalog();
   };
   // The detail read answered 404: the skill left the catalog since the list
-  // was read. Fall back to the first loaded row that is not it.
+  // was read. Fall back to the first loaded row that is not it — unless its
+  // move dialog is open, which keeps the detail (and its not-found state)
+  // under the dialog until the owner closes it.
   const detailGone = (name) => {
     hiddenRef.current.add(name);
     setGoneNote(SKILL_DETAIL_GONE);
+    if (session?.name === name) return;
     const rows = collRef.current?.ctl.getState().rows || [];
     setSel(rows.find((row) => row.name !== name && !hiddenRef.current.has(row.name))?.name || '');
   };
@@ -586,16 +602,22 @@ function SkillRow({ row, selected, onClick }) {
 
 // SkillDetail reads one skill once per selection — and again when the
 // catalog reloads (rev) or the selection changes, since the detail answer
-// carries the digest the move and delete witness against. The tree lists
+// carries the digest the move and delete witness against. Only that
+// first read may skeleton: a rev bump or a notice re-reads quietly, and
+// the document on screen stays until the fresh one lands. The tree lists
 // what the server walked; a supporting file's text is read on selection,
 // never for the whole tree at once.
 function SkillDetail({ name, workspace, rev, row, onGone, onMove, onDeleted, onReload, onDigest }) {
   const [st, setSt] = useState({ status: 'loading', doc: null, error: '' });
   const seq = useRef(0);
+  // docRef is the last document this detail showed: a quiet read that
+  // fails over one is silent, while one with nothing shown must surface
+  // its error — the same rule useLiveRead applies.
+  const docRef = useRef(null);
 
-  const load = async () => {
+  const load = async (quiet = false) => {
     const mine = ++seq.current;
-    setSt((s) => ({ ...s, status: 'loading', error: '' }));
+    if (!quiet) setSt((s) => ({ ...s, status: 'loading', error: '' }));
     try {
       const r = await api.skill(name, workspace);
       if (mine !== seq.current) return;
@@ -604,6 +626,7 @@ function SkillDetail({ name, workspace, rev, row, onGone, onMove, onDeleted, onR
         setSt({ status: 'error', doc: null, error: 'The skill did not come back as a document.' });
         return;
       }
+      docRef.current = doc;
       onDigest?.({ name: doc.name, digest: typeof doc.digest === 'string' ? doc.digest : '' });
       setSt({ status: 'ready', doc, error: '' });
     } catch (err) {
@@ -613,10 +636,22 @@ function SkillDetail({ name, workspace, rev, row, onGone, onMove, onDeleted, onR
         onGone?.(name);
         return;
       }
+      if (quiet && docRef.current) return;
       setSt({ status: 'error', doc: null, error: errorText(err) });
     }
   };
-  useEffect(() => { load(); }, [name, workspace, rev]);
+  useEffect(() => { load(); }, [name, workspace]);
+  // rev is the page's own catalog reload — a move, a delete, a reset — so
+  // the detail re-reads quietly; the document stays until it lands.
+  const seenRev = useRef(rev);
+  useEffect(() => {
+    if (rev === seenRev.current) return;
+    seenRev.current = rev;
+    void load(true);
+  }, [rev]);
+  // skill, plugin, and setting notices re-read the open skill the same
+  // quiet way.
+  useFreshness(['skill', 'plugin', 'setting'], () => { void load(true); });
 
   if (st.status === 'loading') {
     return html`<div aria-busy="true" class="rounded-xl border border-line bg-panel">
@@ -631,7 +666,7 @@ function SkillDetail({ name, workspace, rev, row, onGone, onMove, onDeleted, onR
     </div>`;
   }
   if (st.status === 'error') {
-    return html`<div class="rounded-xl border border-line bg-panel p-4"><${ErrorBlock} title=${SKILL_DETAIL_FAILED} message=${st.error} onRetry=${load} /></div>`;
+    return html`<div class="rounded-xl border border-line bg-panel p-4"><${ErrorBlock} title=${SKILL_DETAIL_FAILED} message=${st.error} onRetry=${() => load()} /></div>`;
   }
   // key= digest remounts the body when the file changed, so cached file
   // text and the open file never describe bytes the server replaced.
@@ -817,10 +852,12 @@ function ModeStrip() {
   const [busy, setBusy] = useState(false);
   const [waited, setWaited] = useState(0);
   const seq = useRef(0);
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
 
-  const load = async () => {
+  const load = async (quiet = false) => {
     const mine = ++seq.current;
-    setMode((m) => ({ ...m, status: 'loading', error: '', refused: '' }));
+    if (!quiet) setMode((m) => ({ ...m, status: 'loading', error: '', refused: '' }));
     try {
       const doc = await api.settings();
       if (mine !== seq.current) return;
@@ -832,10 +869,16 @@ function ModeStrip() {
       setMode({ status: 'ready', value, utility: utilityAssigned(doc), error: '', refused: '' });
     } catch (err) {
       if (mine !== seq.current) return;
+      // A quiet read that fails keeps the strip it had — 'ready' and
+      // 'absent' are both answers it already showed; with neither, the
+      // error must show.
+      if (quiet && (modeRef.current.status === 'ready' || modeRef.current.status === 'absent')) return;
       setMode({ status: 'error', value: '', utility: false, error: errorText(err), refused: '' });
     }
   };
   useEffect(() => { load(); }, []);
+  // setting notices — this strip's own save included — re-read quietly.
+  useFreshness(['setting'], () => { void load(true); });
   useEffect(() => {
     if (!busy) { setWaited(0); return; }
     const start = Date.now();
@@ -864,7 +907,7 @@ function ModeStrip() {
     return html`<div aria-busy="true" class="mb-6 skeleton h-20 rounded-xl"></div>`;
   }
   if (mode.status === 'error') {
-    return html`<div class="mb-6"><${ErrorBlock} title=${MODE_READ_FAILED} message=${mode.error} onRetry=${load} /></div>`;
+    return html`<div class="mb-6"><${ErrorBlock} title=${MODE_READ_FAILED} message=${mode.error} onRetry=${() => load()} /></div>`;
   }
   const saveNote = modeSaveNote(busy ? waited : 0);
   const noModel = mode.value === 'suggest' && !mode.utility;
@@ -1114,6 +1157,8 @@ function ChangesSection({ workspace, revision = 0, focus = '', onFocusHandled, o
   const [openID, setOpenID] = useState('');
   const [reverting, setReverting] = useState(null);
   const seq = useRef(0);
+  const stateRef = useRef(state);
+  stateRef.current = state;
 
   const load = async (quiet = false) => {
     const mine = ++seq.current;
@@ -1125,6 +1170,9 @@ function ChangesSection({ workspace, revision = 0, focus = '', onFocusHandled, o
       const r = await api.skillChanges({ workspace });
       if (mine !== seq.current) return;
       if (!Array.isArray(r?.data)) {
+        // A quiet read that answers garbage keeps the list it had; with
+        // nothing read yet the error must show.
+        if (quiet && stateRef.current.status === 'ready') return;
         setState({ status: 'error', items: [], error: 'The changes did not come back as a list.' });
         return;
       }
@@ -1135,10 +1183,16 @@ function ChangesSection({ workspace, revision = 0, focus = '', onFocusHandled, o
         onRouteMissing?.(err);
         return;
       }
+      // A quiet read that fails keeps the items on screen — unless there
+      // are none, where the error must show.
+      if (quiet && stateRef.current.status === 'ready') return;
       setState({ status: 'error', items: [], error: errorText(err) });
     }
   };
   useEffect(() => { load(revision > 0); }, [workspace, revision]);
+  // skill, plugin, and setting notices re-read the changes quietly: the
+  // list, the open row's files, and the revert dialog all stay.
+  useFreshness(['skill', 'plugin', 'setting'], () => { void load(true); });
   useEffect(() => {
     if (state.status !== 'loading') return;
     const start = Date.now();

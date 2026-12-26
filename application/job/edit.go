@@ -158,7 +158,7 @@ func (j *Edit) Execute(execCtx context.Context) (err error) {
 			return err
 		}
 
-		driver, err := d.environment(conv)
+		driver, err := d.environment(ctx, conv)
 		if err != nil {
 			return err
 		}

@@ -40,6 +40,7 @@ type MCPServer struct {
 	env       map[string]string
 	url       string
 	headers   map[string]string
+	threadEnv string
 	enabled   bool
 	createdAt time.Time
 	updatedAt time.Time
@@ -127,9 +128,22 @@ func (s *MCPServer) SetRemote(t enum.MCPTransport, rawURL string, headers map[st
 	}
 	s.transport, s.url, s.headers = t, u.String(), maps.Clone(headers)
 	s.command, s.args, s.env = "", nil, map[string]string{}
+	s.threadEnv = ""
 	if s.headers == nil {
 		s.headers = map[string]string{}
 	}
+	return nil
+}
+
+// SetThreadEnv names the environment variable a stdio server receives the
+// conversation id in — one process per room instead of one shared one. Only
+// a stdio launch can carry it; a remote server has no process environment.
+// An empty name clears the opt-in.
+func (s *MCPServer) SetThreadEnv(name string) error {
+	if name != "" && (s.transport != enum.MCPStdio || !envName.MatchString(name)) {
+		return errors.New("threadEnv must name a stdio environment variable")
+	}
+	s.threadEnv = name
 	return nil
 }
 
@@ -162,5 +176,6 @@ func (s MCPServer) Env() map[string]string       { return maps.Clone(s.env) }
 func (s MCPServer) URL() string                  { return s.url }
 func (s MCPServer) Headers() map[string]string   { return maps.Clone(s.headers) }
 func (s MCPServer) Enabled() bool                { return s.enabled }
+func (s MCPServer) ThreadEnv() string            { return s.threadEnv }
 func (s MCPServer) CreatedAt() time.Time         { return s.createdAt }
 func (s MCPServer) UpdatedAt() time.Time         { return s.updatedAt }

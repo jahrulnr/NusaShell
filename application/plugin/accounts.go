@@ -637,6 +637,9 @@ func (a *App) accountServers(ctx context.Context, p *aggregate.Plugin) ([]aggreg
 			} else {
 				err = server.SetRemote(transport, launched.URL, launched.Headers)
 			}
+			if err == nil {
+				err = server.SetThreadEnv(launched.ThreadEnv)
+			}
 			if err != nil {
 				a.log.Warn("plugin MCP server skipped", "plugin", p.ID().String(), "server", serverName, "account", ra.account.ID, "name", name, "error", err)
 				continue

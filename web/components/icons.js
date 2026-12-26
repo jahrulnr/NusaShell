@@ -146,6 +146,18 @@ export function Icon({ name, size = 16, class: cls = '', stroke = 1.75 }) {
     stroke="currentColor" stroke-width=${stroke} stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d=${P[name] || ''} /></svg>`;
 }
 
+// iconSVG is the same glyph as Icon as a markup string, for hosts that take
+// HTML rather than a vnode — a SlimSelect option's `html`. The name comes
+// from the closed set and size is a number, so the markup is safe to embed;
+// a caller's own text still needs escaping.
+export function iconSVG(name, size = 14) {
+  if (FILLED[name]) {
+    const paths = Array.isArray(FILLED[name]) ? FILLED[name] : [FILLED[name]];
+    return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">${paths.map((d) => `<path fill-rule="evenodd" d="${d}" />`).join('')}</svg>`;
+  }
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${P[name] || ''}" /></svg>`;
+}
+
 // Logo is the app's mark — the very file the browser tab shows as its icon,
 // so the tab, the README, and the in-app logo cannot drift apart. The
 // artwork carries its own rounded tile and transparent corners, so it needs

@@ -201,7 +201,7 @@ test('T11 dispose stops loadEarlier from reading', async () => {
   assert.equal(calls.length, 1);
 });
 
-// applyCommentChange is the data half of a board.changed commentChange —
+// applyCommentChange is the data half of a resource.changed commentChange —
 // and of a local edit/delete's own confirmation, which sends the same
 // shape. It patches loaded rows only and never reads.
 
@@ -289,7 +289,7 @@ test('T17 two controllers on the same ticket converge on the same change', async
   const b = createTicketDetail({ projectId: 'p', ref: 'tc6', read: makeRead([doc()]).read });
   await a.open({});
   await b.open({});
-  // The board.changed fan-out reaches every open pane: each applies the
+  // The resource.changed fan-out reaches every open pane: each applies the
   // same change to its own loaded rows.
   const change = { id: 'c2', body: 'synced' };
   a.applyCommentChange(change);

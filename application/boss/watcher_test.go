@@ -466,3 +466,61 @@ func TestMigrationPersistenceErrorDoesNotReenableLegacyWatcher(t *testing.T) {
 		t.Fatal("failed migration made the legacy watcher runnable")
 	}
 }
+
+func TestWatcherChangeNotices(t *testing.T) {
+	r := newWatchRig(t)
+	var mu sync.Mutex
+	var got []string
+	// The capture only records — it never calls back into the app, so it
+	// is safe wherever the emit lands relative to watchMu.
+	r.app.watcherChanged = func(id string) { mu.Lock(); got = append(got, id); mu.Unlock() }
+	ctx := context.Background()
+
+	v, err := r.app.AddWatcher(ctx, WatcherInput{Name: new("api"), Check: new("tcp"), Target: new("127.0.0.1:5432")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The collection write announces broadly — no id.
+	if len(got) != 1 || got[0] != "" {
+		t.Fatalf("add notices = %v, want one broad notice", got)
+	}
+
+	// A run announces its start before the probe blocks, and its finish
+	// after — the page sees Checking… then the verdict without polling.
+	started := make(chan struct{})
+	release := make(chan struct{})
+	r.probe.started = started
+	r.probe.release = release
+	result := make(chan error, 1)
+	go func() {
+		_, err := r.app.RunWatcher(ctx, v.ID)
+		result <- err
+	}()
+	<-started
+	mu.Lock()
+	n, ids := len(got), append([]string(nil), got...)
+	mu.Unlock()
+	if n != 2 || ids[1] != v.ID {
+		t.Fatalf("start notices = %v, want broad + %q", ids, v.ID)
+	}
+	close(release)
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	ids = append([]string(nil), got...)
+	mu.Unlock()
+	if len(ids) != 3 || ids[2] != v.ID {
+		t.Fatalf("finish notices = %v, want %q again", ids, v.ID)
+	}
+
+	if err := r.app.DeleteWatcher(ctx, v.ID); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	ids = append([]string(nil), got...)
+	mu.Unlock()
+	if len(ids) != 4 || ids[3] != "" {
+		t.Fatalf("delete notices = %v, want a closing broad notice", ids)
+	}
+}

@@ -404,6 +404,11 @@ function createMainWindow(url) {
   window.webContents.setUserAgent(`${window.webContents.getUserAgent()} NusaShellDesktop/${app.getVersion()}`);
 
   window.once('ready-to-show', () => window.show());
+  // A tray/pet hide and show fires no DOM visibilitychange the page can
+  // hear; the shell tells it directly so the freshness wake still runs.
+  const wake = () => { if (!window.webContents.isDestroyed()) window.webContents.send('nusashell:window-wake'); };
+  window.on('show', wake);
+  window.on('restore', wake);
   // While the pet is out, closing the window leaves the app with the pet.
   window.on('close', (event) => {
     if (applicationQuitting || !companion?.enabled) return;

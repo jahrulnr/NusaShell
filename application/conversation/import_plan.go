@@ -193,26 +193,32 @@ func (app *ConversationApp) planImportDeps(ctx context.Context, deps appjob.Deps
 
 // planImportEnvironment decides the room's execution binding without
 // ever resolving the source install's paths. An existing room keeps the
-// workspace and environment this install already selected for it; every
-// other outcome leaves the workspace empty so the matched project or the
-// environment driver's own default applies — an exported absolute path
-// is never persisted as a capability. The exported environment survives
-// only when this install registers its driver; an unavailable
-// non-default falls back to the aggregate default, reported through
-// EnvironmentFallback. Only the driver registry is consulted — no driver
-// is ever initiated.
+// workspace, environment, and target this install already selected for
+// it whenever it holds a workspace or an SSH binding — a targetless SSH
+// room is still this install's unbound record, not the export's to
+// overwrite. Every other outcome leaves the workspace empty so the
+// matched project or the environment driver's own default applies — an
+// exported absolute path is never persisted as a capability. An exported
+// SSH binding survives verbatim, target included or empty, even with no
+// registered driver: the room stays SSH and refuses execution until a
+// target is bound. Any other non-default environment survives only when
+// this install registers its driver; an unavailable one falls back to
+// the aggregate default, reported through EnvironmentFallback. Only the
+// driver registry is consulted — no driver is ever initiated.
 func (app *ConversationApp) planImportEnvironment(deps appjob.Deps, plan *importPlan) {
 	doc := &plan.Document
 	srcWorkspace := doc.Workspace
-	if existing := plan.Existing; existing != nil && existing.Workspace != "" {
+	if existing := plan.Existing; existing != nil && (existing.Workspace != "" || existing.Environment == enum.EnvironmentSSH) {
 		doc.Workspace = existing.Workspace
 		doc.Environment = existing.Environment
+		doc.EnvironmentTargetID = existing.EnvironmentTargetID
 	} else {
 		doc.Workspace = ""
-		if doc.Environment != aggregate.DefaultEnvironment {
+		if doc.Environment != enum.EnvironmentSSH && doc.Environment != aggregate.DefaultEnvironment {
 			driver, ok := deps.Environments[doc.Environment]
 			if !ok || driver == nil {
 				doc.Environment = aggregate.DefaultEnvironment
+				doc.EnvironmentTargetID = ""
 				plan.EnvironmentFallback = true
 			}
 		}

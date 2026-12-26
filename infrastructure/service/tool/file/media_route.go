@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
@@ -57,6 +56,9 @@ type MediaDeps struct {
 	// Offline is the local speech engine — the source the one rule
 	// picks when no cloud transcription role is set.
 	Offline dservice.OfflineTranscriber
+	// Keep stores a copy of a file that is not on this machine, so what the
+	// model was handed stays readable after the connection is gone.
+	Keep func(ctx context.Context, name, mediaType string, data []byte) (valueobject.Attachment, error)
 }
 
 // mediaRoute is the path a file tool takes for a payload that cannot go back
@@ -80,11 +82,11 @@ func (r mediaRoute) attachOrRead(ctx context.Context, call entity.ToolCall, path
 	if path == "" {
 		return dservice.ToolResult{}, errors.New("path is required")
 	}
-	expanded, err := expandPath(path)
+	paths := r.workspace.Paths()
+	path, err := paths.Expand(ctx, path)
 	if err != nil {
 		return dservice.ToolResult{}, err
 	}
-	path = expanded
 	var f io.ReadCloser
 	var info fs.FileInfo
 	var uri string
@@ -92,7 +94,7 @@ func (r mediaRoute) attachOrRead(ctx context.Context, call entity.ToolCall, path
 	// session relative paths do — the kernel resolves symlinks and `..`
 	// inside the granted root. OpenHost's bare host open is the unscoped
 	// path's privilege.
-	if filepath.IsAbs(path) && !dservice.ConfinedWorkspace(ctx) {
+	if paths.IsAbs(path) && !dservice.ConfinedWorkspace(ctx) {
 		file, stat, err := r.workspace.OpenHost(ctx, path)
 		if err != nil {
 			return dservice.ToolResult{}, fmt.Errorf("%q is not a readable regular file: %w", path, err)
@@ -156,7 +158,7 @@ func (r mediaRoute) attachOrReadOpen(ctx context.Context, call entity.ToolCall, 
 	if accepted, known := dservice.ModelAccepts(ctx, modality); known && !accepted {
 		return r.readForModel(ctx, path, mediaType, modality, prefix, f, limit)
 	}
-	return r.attach(path, att, prefix, f, info, limit, modality)
+	return r.attach(ctx, path, att, prefix, f, info, limit, modality)
 }
 
 // readText renders a payload the sniff called text the way read_file does:
@@ -187,8 +189,29 @@ func (r mediaRoute) readText(call entity.ToolCall, prefix []byte, f io.Reader, i
 
 // attach hands the payload to the model as a stored reference, pinned to the
 // bytes hashed through this same confined handle so send-time resolution
-// verifies exactly what the model was promised.
-func (r mediaRoute) attach(path string, att valueobject.Attachment, prefix []byte, f io.Reader, info fs.FileInfo, limit int64, modality enum.Modality) (dservice.ToolResult, error) {
+// verifies exactly what the model was promised. A file on another machine is
+// copied here first: adapters and the owner's screen read this disk only.
+func (r mediaRoute) attach(ctx context.Context, path string, att valueobject.Attachment, prefix []byte, f io.Reader, info fs.FileInfo, limit int64, modality enum.Modality) (dservice.ToolResult, error) {
+	loaded := func(att valueobject.Attachment, size int64) dservice.ToolResult {
+		return dservice.ToolResult{
+			Text:        fmt.Sprintf("loaded %s %s (%s, %d bytes) — it is now attached for the model", modality, att.Name(), att.MediaType(), size),
+			Attachments: []valueobject.Attachment{att},
+		}
+	}
+	if !strings.HasPrefix(att.URI(), "file://") {
+		if r.media.Keep == nil {
+			return dservice.ToolResult{}, errors.New("this build cannot copy media from another machine")
+		}
+		data, err := readRest(prefix, f, limit)
+		if err != nil {
+			return dservice.ToolResult{}, err
+		}
+		kept, err := r.media.Keep(ctx, r.workspace.Paths().Base(path), att.MediaType(), data)
+		if err != nil {
+			return dservice.ToolResult{}, err
+		}
+		return loaded(kept, int64(len(data))), nil
+	}
 	h := sha256.New()
 	_, _ = h.Write(prefix)
 	rest, err := io.Copy(h, io.LimitReader(f, limit+1-int64(len(prefix))))
@@ -199,11 +222,8 @@ func (r mediaRoute) attach(path string, att valueobject.Attachment, prefix []byt
 		return dservice.ToolResult{}, fmt.Errorf("%q exceeds the %d MiB limit for %s media", path, limit>>20, modality)
 	}
 	att.SetSHA256(hex.EncodeToString(h.Sum(nil)))
-	att.SetName(filepath.Base(path))
-	return dservice.ToolResult{
-		Text:        fmt.Sprintf("loaded %s %s (%s, %d bytes) — it is now attached for the model", modality, att.Name(), att.MediaType(), info.Size()),
-		Attachments: []valueobject.Attachment{att},
-	}, nil
+	att.SetName(r.workspace.Paths().Base(path))
+	return loaded(att, info.Size()), nil
 }
 
 // readForModel answers for a model that cannot take the modality: an image is
@@ -262,7 +282,7 @@ func (r mediaRoute) describe(ctx context.Context, path, mediaType string, raw []
 		return dservice.ToolResult{}, errors.New("no media description adapter is wired in this build")
 	}
 	text, err := r.media.Describer.Describe(ctx, target.Provider, target.Key, target.AccountID, target.Model,
-		dservice.Media{MediaType: mediaType, Data: raw, Name: filepath.Base(path)}, descriptionPrompt)
+		dservice.Media{MediaType: mediaType, Data: raw, Name: r.workspace.Paths().Base(path)}, descriptionPrompt)
 	if err != nil {
 		return dservice.ToolResult{}, err
 	}

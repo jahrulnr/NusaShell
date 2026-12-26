@@ -6,6 +6,7 @@ import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs
 import { emit, toast } from '../lib/store.js';
 import { applyRoomInfo, loadConversations, loadChannelRooms } from '../lib/chat.js';
 import { api, errorText } from '../lib/api.js';
+import { useFreshness } from '../lib/freshness.js';
 import { channelName, channelBadge } from '../lib/turn.js';
 import { IconButton, Spinner, Toggle } from './ui.js';
 
@@ -52,12 +53,25 @@ export function LabelChip({ room: r }) {
 // same as the popover it replaced.
 export function LinksMenu({ room: r }) {
   const [links, setLinks] = useState({ status: 'idle', list: [] });
-  const load = async () => {
-    setLinks((l) => ({ ...l, status: 'loading' }));
-    try { const res = await api.links(r.id); setLinks({ status: 'ready', list: res.data }); }
-    catch (e) { setLinks({ status: 'error', list: [], error: errorText(e) }); }
+  const seq = useRef(0);
+  const load = async (quiet) => {
+    const mine = ++seq.current;
+    if (!quiet) setLinks((l) => ({ ...l, status: 'loading' }));
+    try {
+      const res = await api.links(r.id);
+      if (mine === seq.current) setLinks({ status: 'ready', list: res.data });
+    } catch (e) {
+      // A quiet failure keeps the list on screen; anything else shows why.
+      if (mine === seq.current) setLinks((l) => (quiet && l.status === 'ready' ? l : { status: 'error', list: [], error: errorText(e) }));
+    }
   };
   useEffect(() => { if (r.id) load(); }, [r.id]);
+  // A conversation notice for this room — or one naming no room — may have
+  // changed its links: re-read quietly. The toggles and rows stay; only the
+  // list answer lands.
+  useFreshness(['conversation'], ({ all, changes }) => {
+    if (r.id && (all || changes.some((c) => !c.id || c.id === r.id))) void load(true);
+  });
   if (!r.id) return null;
   const routing = { ...DEFAULT_ROUTING, ...(r.info?.routing || {}) };
   const setRouting = async (key, value) => {

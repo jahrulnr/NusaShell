@@ -31,7 +31,11 @@ func (r *Repository) Import(ctx context.Context, l *aggregate.BrowserLogin, pass
 		l.ID(), l.Profile(), l.Origin(), l.Username(), l.CreatedAt().UnixNano(), l.UpdatedAt().UnixNano()); err != nil {
 		return err
 	}
-	return r.secrets.Set(ctx, key(l.ID()), password)
+	if err := r.secrets.Set(ctx, key(l.ID()), password); err != nil {
+		return err
+	}
+	r.changed(l.ID(), false)
+	return nil
 }
 
 // loginDigest hashes the canonical row values plus the password's hash —

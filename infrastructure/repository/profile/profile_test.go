@@ -94,3 +94,40 @@ func TestWriteIfUnchanged(t *testing.T) {
 		t.Fatal("a CAS outside the two profile files was accepted")
 	}
 }
+
+// A committed write announces itself once — always an empty id, the
+// profile is one document — while a refused write announces nothing.
+func TestChangeNotices(t *testing.T) {
+	s := New(t.TempDir())
+	ctx := t.Context()
+	type notice struct {
+		id      string
+		deleted bool
+	}
+	var got []notice
+	s.OnChange(func(id string, deleted bool) { got = append(got, notice{id, deleted}) })
+	bulk := notice{"", false}
+
+	if err := s.Write(ctx, valueobject.OwnerUserFile, "I am Jahrul."); err != nil {
+		t.Fatal(err)
+	}
+	// A name outside the two profile files is refused and announces nothing.
+	if err := s.Write(ctx, "notes.txt", "x"); err == nil {
+		t.Fatal("a write outside the profile files was accepted")
+	}
+	if len(got) != 1 || got[0] != bulk {
+		t.Fatalf("write notice = %+v", got)
+	}
+	// A compare-and-write that lands announces; a stale one does not.
+	ok, err := s.WriteIfUnchanged(ctx, valueobject.OwnerSoulFile, "", "Be brief.")
+	if err != nil || !ok {
+		t.Fatalf("cas = %v, %v", ok, err)
+	}
+	ok, err = s.WriteIfUnchanged(ctx, valueobject.OwnerSoulFile, "stale", "Again.")
+	if err != nil || ok {
+		t.Fatalf("stale cas = %v, %v; want false", ok, err)
+	}
+	if len(got) != 2 || got[1] != bulk {
+		t.Fatalf("cas notices = %+v", got)
+	}
+}

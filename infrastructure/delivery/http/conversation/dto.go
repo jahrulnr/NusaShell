@@ -95,15 +95,19 @@ type conversationDTO struct {
 	// Cwd is the directory the room's tools run in — the bound workspace,
 	// or the environment driver's default when none is bound. The
 	// application resolves it; empty only when no driver answers.
-	Cwd            string                 `json:"cwd,omitempty"`
-	Environment    enum.Environment       `json:"environment"`
-	Usage          transport.UsagePayload `json:"usage"`
-	CreatedAt      time.Time              `json:"createdAt"`
-	UpdatedAt      time.Time              `json:"updatedAt"`
-	MessageCount   int                    `json:"messageCount"`
-	ActiveCount    int                    `json:"activeCount"`
-	SealedSegments int                    `json:"sealedSegments"`
-	CanCompact     *bool                  `json:"canCompact,omitempty"`
+	Cwd         string           `json:"cwd,omitempty"`
+	Environment enum.Environment `json:"environment"`
+	// EnvironmentTargetID names the stored execution target the
+	// environment binding points at — an SSH target's id. Absent on
+	// non-SSH rooms and on SSH rooms not yet bound to a target.
+	EnvironmentTargetID string                 `json:"environmentTargetId,omitempty"`
+	Usage               transport.UsagePayload `json:"usage"`
+	CreatedAt           time.Time              `json:"createdAt"`
+	UpdatedAt           time.Time              `json:"updatedAt"`
+	MessageCount        int                    `json:"messageCount"`
+	ActiveCount         int                    `json:"activeCount"`
+	SealedSegments      int                    `json:"sealedSegments"`
+	CanCompact          *bool                  `json:"canCompact,omitempty"`
 	// ActiveTurnID is the hub's in-progress transport turn for this room.
 	// Detail and list items set it while a non-terminal turn exists;
 	// writes leave it empty so it stays off the wire. It is not
@@ -364,45 +368,46 @@ func autoContinueWord(a enum.AutoContinue) string {
 
 func toConversation(i drepo.ConversationInfo) conversationDTO {
 	return conversationDTO{
-		ID:              i.ID,
-		Title:           i.Title,
-		ProviderID:      i.ProviderID,
-		ModelID:         i.ModelID,
-		Effort:          i.Effort,
-		Upstream:        i.Upstream,
-		PersonaID:       personaOf(i.PersonaID),
-		FusionID:        i.FusionID,
-		SidekickOf:      i.SidekickOf,
-		SidekickID:      i.SidekickID,
-		WorkerOf:        i.WorkerOf,
-		WorkerGroup:     i.WorkerGroup,
-		ReviewOf:        i.ReviewOf,
-		Build:           skillBuildDTO(i.Build),
-		Sandboxed:       i.Sandboxed,
-		Runtime:         i.Kind(),
-		AgentID:         i.AgentID,
-		Studio:          i.Studio.String(),
-		StudioOptions:   mediacodec.EncodeOptions(i.StudioOptions),
-		StudioParams:    mediacodec.EncodeParams(i.StudioParams),
-		BindingStatus:   i.BindingStatus,
-		BindingFallback: i.BindingFallback,
-		ProjectID:       i.ProjectID,
-		Pinned:          i.Pinned,
-		Resident:        i.Resident,
-		MemoryOff:       i.MemoryOff,
-		LocalModels:     localModelsDTO{Only: i.LocalModels.Only, Refused: i.LocalModels.Refused},
-		Label:           i.Label,
-		AutoContinue:    autoContinueWord(i.AutoContinue),
-		Routing:         i.Routing,
-		Workspace:       i.Workspace,
-		Cwd:             i.Cwd,
-		Environment:     i.Environment,
-		Usage:           transport.MarshalUsage(i.Usage),
-		CreatedAt:       i.CreatedAt,
-		UpdatedAt:       i.UpdatedAt,
-		MessageCount:    i.MessageCount,
-		ActiveCount:     i.ActiveCount,
-		SealedSegments:  i.SealedSegments,
+		ID:                  i.ID,
+		Title:               i.Title,
+		ProviderID:          i.ProviderID,
+		ModelID:             i.ModelID,
+		Effort:              i.Effort,
+		Upstream:            i.Upstream,
+		PersonaID:           personaOf(i.PersonaID),
+		FusionID:            i.FusionID,
+		SidekickOf:          i.SidekickOf,
+		SidekickID:          i.SidekickID,
+		WorkerOf:            i.WorkerOf,
+		WorkerGroup:         i.WorkerGroup,
+		ReviewOf:            i.ReviewOf,
+		Build:               skillBuildDTO(i.Build),
+		Sandboxed:           i.Sandboxed,
+		Runtime:             i.Kind(),
+		AgentID:             i.AgentID,
+		Studio:              i.Studio.String(),
+		StudioOptions:       mediacodec.EncodeOptions(i.StudioOptions),
+		StudioParams:        mediacodec.EncodeParams(i.StudioParams),
+		BindingStatus:       i.BindingStatus,
+		BindingFallback:     i.BindingFallback,
+		ProjectID:           i.ProjectID,
+		Pinned:              i.Pinned,
+		Resident:            i.Resident,
+		MemoryOff:           i.MemoryOff,
+		LocalModels:         localModelsDTO{Only: i.LocalModels.Only, Refused: i.LocalModels.Refused},
+		Label:               i.Label,
+		AutoContinue:        autoContinueWord(i.AutoContinue),
+		Routing:             i.Routing,
+		Workspace:           i.Workspace,
+		Cwd:                 i.Cwd,
+		Environment:         i.Environment,
+		EnvironmentTargetID: i.EnvironmentTargetID,
+		Usage:               transport.MarshalUsage(i.Usage),
+		CreatedAt:           i.CreatedAt,
+		UpdatedAt:           i.UpdatedAt,
+		MessageCount:        i.MessageCount,
+		ActiveCount:         i.ActiveCount,
+		SealedSegments:      i.SealedSegments,
 		// Unknown until applyLifecycle reads the live turn and the terminal.
 		// A forgotten call stays unknown, which is never a claim of idle.
 		Lifecycle: appconversation.LifecycleUnknown,

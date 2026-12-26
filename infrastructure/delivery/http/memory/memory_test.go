@@ -111,7 +111,7 @@ func TestListPagesJSON(t *testing.T) {
 		if i >= 110 {
 			desc = "special desc"
 		}
-		m, err := aggregate.NewMemory("", valueobject.GlobalMemoryScope(), enum.MemoryTypeUser,
+		m, err := aggregate.NewMemory("", valueobject.GlobalMemoryScope(), valueobject.SharedMemoryMachine(), enum.MemoryTypeUser,
 			fmt.Sprintf("json-%03d", i), desc, "body", enum.MemorySourceOwner, "c_1", time.Now())
 		if err != nil {
 			t.Fatal(err)
@@ -173,7 +173,7 @@ func TestSuggestionsPageJSON(t *testing.T) {
 	ctx := context.Background()
 	add := func(conv, name string) {
 		p, err := aggregate.NewMemoryProposal("", aggregate.MemoryProposalInput{
-			ConversationID: conv, MessageID: "m_1", Op: enum.MemoryProposalAdd, Scope: valueobject.GlobalMemoryScope(),
+			ConversationID: conv, MessageID: "m_1", Op: enum.MemoryProposalAdd, Scope: valueobject.GlobalMemoryScope(), Machine: valueobject.SharedMemoryMachine(),
 			Type: enum.MemoryTypeUser, Name: name, Description: "d", Body: "b", Evidence: "e",
 		}, time.Now())
 		if err != nil {
@@ -260,7 +260,7 @@ func TestSuggestionReview(t *testing.T) {
 	props := repomemory.NewProposals(db)
 	add := func(name string) string {
 		p, err := aggregate.NewMemoryProposal("", aggregate.MemoryProposalInput{
-			ConversationID: "c_1", MessageID: "m_1", Op: enum.MemoryProposalAdd, Scope: valueobject.GlobalMemoryScope(),
+			ConversationID: "c_1", MessageID: "m_1", Op: enum.MemoryProposalAdd, Scope: valueobject.GlobalMemoryScope(), Machine: valueobject.SharedMemoryMachine(),
 			Type: enum.MemoryTypeUser, Name: name, Description: "Owner deploys on Fridays", Body: "Fridays.", Evidence: "I deploy on Fridays",
 		}, time.Now())
 		if err != nil {
@@ -317,7 +317,7 @@ func TestResetEndpoints(t *testing.T) {
 		t.Fatal(err)
 	}
 	prop, err := aggregate.NewMemoryProposal("", aggregate.MemoryProposalInput{
-		ConversationID: "c_1", MessageID: "m_1", Op: enum.MemoryProposalAdd, Scope: projScope,
+		ConversationID: "c_1", MessageID: "m_1", Op: enum.MemoryProposalAdd, Scope: projScope, Machine: valueobject.LocalMemoryMachine(),
 		Type: enum.MemoryTypeUser, Name: "prop-one", Description: "d", Body: "b", Evidence: "e",
 	}, time.Now())
 	if err != nil {
@@ -397,7 +397,7 @@ type maintRooms struct {
 }
 
 func (r maintRooms) Info(_ context.Context, id string) (drepo.ConversationInfo, error) {
-	return drepo.ConversationInfo{ID: id}, nil
+	return drepo.ConversationInfo{ID: id, Environment: enum.EnvironmentLocal}, nil
 }
 
 func (r maintRooms) LoadAt(_ context.Context, id string, _, _ int) ([]entity.Message, error) {

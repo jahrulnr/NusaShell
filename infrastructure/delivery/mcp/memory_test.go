@@ -10,6 +10,7 @@ import (
 
 	appmemory "github.com/jahrulnr/nusashell/application/memory"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/redact"
 	repomemory "github.com/jahrulnr/nusashell/infrastructure/repository/memory"
@@ -20,7 +21,7 @@ import (
 type oneRoom struct{}
 
 func (oneRoom) Info(_ context.Context, id string) (drepo.ConversationInfo, error) {
-	return drepo.ConversationInfo{ID: id}, nil
+	return drepo.ConversationInfo{ID: id, Environment: enum.EnvironmentLocal}, nil
 }
 
 func (oneRoom) LoadAt(context.Context, string, int, int) ([]entity.Message, error) {

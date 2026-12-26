@@ -70,8 +70,9 @@ that already do this learned.
 |---|---|
 | `id` | `mem_…` |
 | `scope` | `global`, `project:<id>`, or `room:<conversation id>` |
+| `machine` | where the fact holds: `shared`, `local`, or `ssh:<target id>` |
 | `type` | `user`, `feedback`, `project`, `reference` |
-| `name` | kebab-case slug, unique among a scope's live memories |
+| `name` | kebab-case slug, unique among the live memories of one scope on one machine |
 | `description` | one line the index shows — what it is and when it matters |
 | `body` | the fact, Markdown; `feedback` and `project` carry **Why:** and **How to apply:** |
 | `source` | who wrote it last: `agent` (a model or agent), `owner` (Settings), or `consolidation` (a suggestion the owner accepted) |
@@ -92,6 +93,8 @@ Rules on the aggregate, not in callers:
 - **Visibility**: a thread sees global memories, its project's, and its own,
   except that the project's **Enable global memory** and **Enable project
   memory** settings close those two scopes for agents while they are off.
+  Within those scopes it sees the memories about the machine its tools run
+  on and the shared ones.
 
 ## Lifecycle
 
@@ -100,7 +103,8 @@ Claude Code does: on an explicit request, a correction, a confirmed
 approach, or a decision worth keeping. The application:
 
 1. refuses text that looks like a credential;
-2. revises the memory of that name in the target scope, or creates one;
+2. revises the memory of that name the thread sees in the target scope, or
+   creates one;
 3. embeds it when an embedding model is set (best effort);
 4. answers the similar memories it found, so the model can merge or
    forget the overlap in the same turn.
@@ -113,9 +117,37 @@ is disabled for the thread's project, the write is refused instead of being
 silently retargeted; an explicit `global` or `project` scope is refused the
 same way.
 
+**Machines.** A thread can work on another machine over SSH, and what is
+true there (a path, a service, an installed version) is wrong here. So a
+memory also says where it holds. The machine is not part of the scope: a
+scope says which threads may read a memory, the machine says where it is
+true, and a project has threads on several machines.
+
+- `shared` holds on every machine, `local` on the computer NusaShell runs
+  on, `ssh:<target id>` on one saved SSH machine. The id is the thread's
+  `environmentTargetId`, so renaming a machine keeps its memories.
+- A thread sees its own machine's memories and the shared ones, through
+  every read: the index, names, full text, vectors, rerank, the similar
+  memories a save reports, suggestions, and the composer's `@` list.
+- A new memory defaults by type: `user` and `feedback` are shared, since
+  who the owner is does not depend on a machine; `project` and `reference`
+  belong to the thread's machine. `memory_save` takes `machine` as `this`
+  or `shared` to say otherwise.
+- A save that names no machine rewrites the memory of that name the thread
+  already sees, its own machine's first. Otherwise updating a shared memory
+  would leave the old one beside a second of the same name.
+- The index marks a machine's lines `(this machine)` only in a thread that
+  runs on an SSH machine. In a local thread there is nothing to tell apart.
+- Removing an SSH machine forgets its memories (restorable for 30 days) and
+  dismisses its suggestions: no thread can run there any more.
+
+Before migration `0077` every thread ran locally, so it made existing
+`user` and `feedback` memories shared and the rest `local`.
+
 **Recall.** The `memory` hydration record carries the index into every
-model turn, re-recorded only when it changes. The index and search contain
-only scopes currently enabled for the thread's project, so a memory stored
+model turn, re-recorded only when it changes. The index and search hold
+the shared memories and those about the thread's machine, only in the
+scopes currently enabled for the thread's project, so a memory stored
 before its scope was turned off leaves the agent-visible index without being
 deleted. `memory_recall` reads bodies
 by name, or searches: full-text (FTS5, BM25) always, blended with cosine
@@ -160,7 +192,7 @@ memories its deletion archived.
 **Reset.** The danger action in Settings → Memory → Settings clears memory for good,
 one scope at a time or all of it: `DELETE /api/memories?scope=project&project=<id>`
 or `?scope=all` removes the memories and the suggestions of that scope in
-one transaction — live and archived rows, suggestions waiting or decided,
+one transaction — on every machine, live and archived rows, suggestions waiting or decided,
 each cleared by its own scope (a stray suggestion pointing into the scope
 from outside goes with it through the database's own cascade). The reply names the scope
 and the counts removed; `GET /api/memories/reset-summary` says what a
@@ -187,7 +219,7 @@ at most eight per pass:
 
 | Op | Says | Rules the application enforces |
 |---|---|---|
-| `add` | a new memory | a type; the name is not already live in its scope (else it must be an `update`); the similar live memories (search top 3) are stored with it |
+| `add` | a new memory | a type; the name is not already one the thread sees in its scope (else it must be an `update`); the similar live memories (search top 3) are stored with it |
 | `update` | rewrite a memory | an explicit scope; the memory must exist there; keeps its type unless one is given |
 | `stale` | the owner contradicted a memory | an explicit scope; a reason; the memory is not already stale |
 
@@ -203,7 +235,8 @@ refused (compare-and-set), and the card says so. Accepting writes through
 the same path as `memory_save` (source `consolidation`, the thread as
 origin); the owner may edit the text first. A suggestion is decided once.
 Deleting a thread dismisses its pending suggestions; deleting a project
-dismisses those scoped to it; a deleted memory takes its suggestions with
+dismisses those scoped to it; removing an SSH machine dismisses those
+about it; a deleted memory takes its suggestions with
 it; decided suggestions are purged with archived memories after 30 days.
 
 **Thread opt-out.** A thread can keep memory out (thread menu → "Keep
@@ -378,9 +411,9 @@ lines stay either way.
 
 | Layer | Code |
 |---|---|
-| Domain | `aggregate.Memory`, `enum` memory types/statuses/scopes, `valueobject.MemoryScope`, port `repository.Memories`, `service.MemoryIndex` / `EmbeddingModelService` |
-| Storage | `repository/memory` — SQLite table `memories` (migration `0009`) with an FTS5 index kept by triggers and an optional float32 embedding per memory; `memory_proposals` (migration `0010`), its target a foreign key that cascades |
-| Use case | `application/memory` — save, recall, mark, forget, index, project memory-scope gates, the owner's list/create/update/act/delete, purge, thread/project hooks; `consolidate.go` reads a sealed segment and decides suggestions |
+| Domain | `aggregate.Memory`, `enum` memory types/statuses/scopes, `valueobject.MemoryScope`, `valueobject.MemoryMachine`, port `repository.Memories`, `service.MemoryIndex` / `EmbeddingModelService` |
+| Storage | `repository/memory` — SQLite table `memories` (migration `0009`) with an FTS5 index kept by triggers and an optional float32 embedding per memory; `memory_proposals` (migration `0010`), its target a foreign key that cascades; the `machine` column on both (migration `0077`) |
+| Use case | `application/memory` — save, recall, mark, forget, index, project memory-scope gates, the owner's list/create/update/act/delete, purge, thread/project/SSH-machine hooks; `consolidate.go` reads a sealed segment and decides suggestions |
 | Suggestions | `aggregate.MemoryProposal`, port `repository.MemoryProposals`; the compaction job's `OnCompacted` hook starts a pass beside the turn (`cmd/nusashell/serve.go`), on `ConversationApp.Utility`; prompt `prompt/system/memory-consolidate.md` |
 | Embedding | `application/media.Embed` on the embedding role, adapter `core/embedding`; no role assigned = full text only |
 | Rerank | `application/media.Rerank` on the rerank role, adapter `core/rerank`, gated by `memory.rerank`; a recall's shortlist is reordered only when both are set |

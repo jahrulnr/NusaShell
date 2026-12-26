@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { html, render } from '/vendor/preact/htm-preact.mjs';
 import { state } from '../lib/store.js';
 import { api } from '../lib/api.js';
+import { resourceChanged, revalidateResources } from '../lib/freshness.js';
 import { Watchers } from '../components/watchers.js';
 
 const CATALOG = { data: [
@@ -369,5 +370,40 @@ test('the list keeps its loading, error/retry, and command-free empty states', a
     assert.match(retryHost.textContent, /No watchers yet/);
   } finally {
     unmount(retryHost);
+  }
+});
+
+// ---- resource.changed freshness ----
+// The list subscribes to the registry: a notice or a reconnect re-reads
+// quietly; the interval that used to poll is gone.
+
+const until = async (ok, message, ms = 2500) => {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = ok();
+    if (v) return v;
+    if (Date.now() > end) assert.fail(message);
+    await sleep(10);
+  }
+};
+
+test('a resource notice and a wake re-read the list; nothing polls', async () => {
+  mockApi({
+    'GET /api/boss/watchers/catalog': CATALOG,
+    'GET /api/boss/watchers': { data: [watcher()] },
+  });
+  const host = await mount();
+  try {
+    await until(() => doc.body.textContent.includes('database'), 'the watcher row did not render');
+    const reads = () => calls.filter((c) => c.method === 'GET' && c.url === '/api/boss/watchers').length;
+    const before = reads();
+    resourceChanged({ kind: 'watcher', id: 'wa_1' });
+    await until(() => reads() === before + 1, 'the notice did not re-read the list', 3000);
+    revalidateResources();
+    await until(() => reads() === before + 2, 'the wake did not re-read the list', 3000);
+    await sleep(400);
+    assert.equal(reads(), before + 2, 'the list kept polling without a notice');
+  } finally {
+    unmount(host);
   }
 });

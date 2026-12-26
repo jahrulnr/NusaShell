@@ -48,16 +48,21 @@ type Conversation struct {
 	title          string            // optional display title for conversation lists
 	workspace      string            // absolute directory the room's tools work in; empty = the delivery's default
 	environment    enum.Environment
-	agentID        string                       // bound external agent; empty = the model runtime
-	studio         enum.ModelType               // media kind a studio room generates; empty = a chat room
-	studioOptions  valueobject.MediaOptions     // the studio room's generation options
-	studioParams   valueobject.StudioParams     // call-owned generation fields for a studio room
-	agentSession   string                       // the agent's own session handle, opaque to the domain
-	agentOptions   valueobject.ConfigSelections // the owner's picks of the agent's session options (mode, …), in apply order
-	agentContext   valueobject.AgentContext     // what the agent last reported about its session's context; belongs to agentSession
-	agentTitle     string                       // the title an agent last gave the room; a title that differs is the owner's
-	projectID      string                       // owning project; empty = none
-	pinned         bool                         // kept at the top of the owner's list
+	// environmentTargetID names the stored execution target the
+	// environment binding points at — an SSH target's id. Empty is legal
+	// in storage for preexisting or imported unbound records; such a room
+	// is not eligible for execution until a target is bound.
+	environmentTargetID string
+	agentID             string                       // bound external agent; empty = the model runtime
+	studio              enum.ModelType               // media kind a studio room generates; empty = a chat room
+	studioOptions       valueobject.MediaOptions     // the studio room's generation options
+	studioParams        valueobject.StudioParams     // call-owned generation fields for a studio room
+	agentSession        string                       // the agent's own session handle, opaque to the domain
+	agentOptions        valueobject.ConfigSelections // the owner's picks of the agent's session options (mode, …), in apply order
+	agentContext        valueobject.AgentContext     // what the agent last reported about its session's context; belongs to agentSession
+	agentTitle          string                       // the title an agent last gave the room; a title that differs is the owner's
+	projectID           string                       // owning project; empty = none
+	pinned              bool                         // kept at the top of the owner's list
 	// resident marks the one permanent owner-facing assistant room
 	// (NusaBoss). It is never deleted, never joins a project, and a fork of
 	// it is an ordinary room.
@@ -194,10 +199,12 @@ func (c Conversation) Fork() (*Conversation, error) {
 	// A fork of a lead runs the same fusion and opens its own sidekick on
 	// its first handoff; a fork of a sidekick is an ordinary room.
 	fork.fusionID = c.fusionID
-	fork.workspace = c.workspace
-	if err := fork.SetEnvironment(c.environment); err != nil {
+	// The bound pair lands before the workspace: a changed environment or
+	// target clears the stored cwd, and the fork keeps its source's.
+	if err := fork.SetEnvironment(c.environment, c.environmentTargetID); err != nil {
 		return nil, err
 	}
+	fork.workspace = c.workspace
 	if err := fork.SetProject(c.projectID); err != nil {
 		return nil, err
 	}
@@ -1027,6 +1034,9 @@ func (c *Conversation) SetBuild(b valueobject.SkillBuild) error {
 	if b.IsZero() {
 		return errors.New("a skill build room needs its build marker")
 	}
+	if c.environment != enum.EnvironmentLocal {
+		return ErrRoomNeedsLocal
+	}
 	if c.reviewOf != "" {
 		return errors.New("a skill build room cannot be a review room")
 	}
@@ -1090,6 +1100,9 @@ func (c *Conversation) SetSandboxed() error {
 	if c.agentID != "" {
 		return errors.New("a sandboxed room cannot run on an agent")
 	}
+	if c.environment != enum.EnvironmentLocal {
+		return ErrRoomNeedsLocal
+	}
 	c.sandboxed = true
 	return nil
 }
@@ -1130,18 +1143,42 @@ func (c *Conversation) SetWorkspace(dir string) {
 	c.workspace = dir
 }
 
-// SetEnvironment binds this room to one execution environment. A registered
-// driver is checked by the application before work starts; the domain only
-// validates the known identity.
 // ErrAgentNeedsLocal is the binding rule that an agent runs only in the
 // local environment. A provider route has no such limit.
 var ErrAgentNeedsLocal = errors.New("agents run only in the local environment")
 
-func (c *Conversation) SetEnvironment(environment enum.Environment) error {
+// ErrRoomNeedsLocal keeps the rooms NusaShell runs for itself on this
+// machine: a sandboxed or skill build room is confined by this machine's
+// kernel, and the resident assistant's folder is its own.
+var ErrRoomNeedsLocal = errors.New("this room runs only on this machine")
+
+// SetEnvironment binds this room to one execution environment and,
+// for SSH, the stored target it runs against. A registered driver is
+// checked by the application before work starts; the domain only
+// validates the known identity. An environment target is only valid for
+// SSH; an empty SSH target is legal in storage for preexisting or
+// imported unbound records, which are not eligible for execution until
+// a target is bound. A changed pair clears the bound workspace — a cwd
+// chosen for one environment or target means nothing under another.
+func (c *Conversation) SetEnvironment(environment enum.Environment, targetID string) error {
 	if _, ok := enum.ParseEnvironment(environment.String()); !ok {
 		return fmt.Errorf("unknown environment %q", environment)
 	}
-	c.environment = environment
+	if targetID != "" {
+		if environment != enum.EnvironmentSSH {
+			return errors.New("an environment target is only valid for SSH")
+		}
+		if err := valueobject.ValidID(targetID); err != nil {
+			return fmt.Errorf("environment target id: %w", err)
+		}
+	}
+	if environment != enum.EnvironmentLocal && (c.sandboxed || c.resident || c.watchOf != "" || !c.build.IsZero()) {
+		return ErrRoomNeedsLocal
+	}
+	if environment != c.environment || targetID != c.environmentTargetID {
+		c.workspace = ""
+	}
+	c.environment, c.environmentTargetID = environment, targetID
 	return nil
 }
 
@@ -1588,12 +1625,30 @@ func (c Conversation) Effort() enum.Effort           { return c.effort }
 func (c Conversation) Upstream() string              { return c.upstream }
 func (c Conversation) Workspace() string             { return c.workspace }
 func (c Conversation) Environment() enum.Environment { return c.environment }
-func (c Conversation) AgentID() string               { return c.agentID }
-func (c Conversation) AgentSession() string          { return c.agentSession }
-func (c Conversation) ProjectID() string             { return c.projectID }
-func (c Conversation) Pinned() bool                  { return c.pinned }
-func (c Conversation) MemoryOff() bool               { return c.memoryOff }
-func (c Conversation) Label() string                 { return c.label }
+func (c Conversation) EnvironmentTargetID() string   { return c.environmentTargetID }
+
+// HostWorkspace is the bound folder when it is on this machine: a path
+// chosen on another machine names nothing here.
+func (c Conversation) HostWorkspace() string {
+	if c.environment != enum.EnvironmentLocal {
+		return ""
+	}
+	return c.workspace
+}
+
+// WorksInProjectFolders reports whether the room's turns work in its
+// project's folders. Those are on this machine, so a room that runs
+// elsewhere keeps the project for its board, memory, and instructions, and
+// its own folder for its work.
+func (c Conversation) WorksInProjectFolders() bool {
+	return c.projectID != "" && c.environment == enum.EnvironmentLocal
+}
+func (c Conversation) AgentID() string      { return c.agentID }
+func (c Conversation) AgentSession() string { return c.agentSession }
+func (c Conversation) ProjectID() string    { return c.projectID }
+func (c Conversation) Pinned() bool         { return c.pinned }
+func (c Conversation) MemoryOff() bool      { return c.memoryOff }
+func (c Conversation) Label() string        { return c.label }
 func (c Conversation) Routing() *valueobject.Routing {
 	if c.routing == nil {
 		return nil

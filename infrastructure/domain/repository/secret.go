@@ -36,6 +36,16 @@ func AutomationWebhookSecretKey(automationID string) string {
 	return "automation/" + automationID + "/webhook_secret"
 }
 
+// SSHPasswordSecretKey names the vault entry of an SSH machine's password.
+func SSHPasswordSecretKey(targetID string) string { return "ssh/" + targetID + "/password" }
+
+// SSHPrivateKeySecretKey names the vault entry of a private key the owner
+// pasted for an SSH machine.
+func SSHPrivateKeySecretKey(targetID string) string { return "ssh/" + targetID + "/private_key" }
+
+// SSHPassphraseSecretKey names the vault entry of that key's passphrase.
+func SSHPassphraseSecretKey(targetID string) string { return "ssh/" + targetID + "/passphrase" }
+
 // SecretStore is a key-value port for credential material — api keys,
 // passwords, tokens. Records elsewhere carry a "secret:<key>" reference
 // instead of plaintext; the value resolves through this port at load.

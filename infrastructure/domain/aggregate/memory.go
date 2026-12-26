@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -36,12 +35,14 @@ var memoryHorizon = map[enum.MemoryType]time.Duration{
 var memoryName = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
 // Memory is one remembered fact: what the owner or their work is, typed by
-// purpose, scoped to where it applies, and dated so its trust can decay.
+// purpose, scoped to the threads it reaches, tied to the machine it is
+// about, and dated so its trust can decay.
 // A memory is the model's own note from the past — evidence, never an
 // instruction — so it carries when it was last confirmed true.
 type Memory struct {
 	id          string
 	scope       valueobject.MemoryScope
+	machine     valueobject.MemoryMachine // where the fact holds
 	mtype       enum.MemoryType
 	name        string
 	description string
@@ -59,13 +60,16 @@ type Memory struct {
 }
 
 // NewMemory builds an active memory, verified now. An empty id mints one.
-func NewMemory(id string, scope valueobject.MemoryScope, t enum.MemoryType, name, description, body string, source enum.MemorySource, origin string, now time.Time) (*Memory, error) {
+func NewMemory(id string, scope valueobject.MemoryScope, machine valueobject.MemoryMachine, t enum.MemoryType, name, description, body string, source enum.MemorySource, origin string, now time.Time) (*Memory, error) {
 	vo, err := valueobject.NewID("mem", id)
 	if err != nil {
 		return nil, err
 	}
 	if scope.IsZero() {
 		return nil, errors.New("memory scope is required")
+	}
+	if machine.IsZero() {
+		return nil, errors.New("memory machine is required")
 	}
 	if _, ok := enum.ParseMemoryType(string(t)); !ok {
 		return nil, fmt.Errorf("memory type %q is not one of user, feedback, project, reference", t)
@@ -74,7 +78,7 @@ func NewMemory(id string, scope valueobject.MemoryScope, t enum.MemoryType, name
 	if err != nil {
 		return nil, err
 	}
-	m := &Memory{id: vo.String(), scope: scope, mtype: t, name: name, createdAt: now, status: enum.MemoryStatusActive}
+	m := &Memory{id: vo.String(), scope: scope, machine: machine, mtype: t, name: name, createdAt: now, status: enum.MemoryStatusActive}
 	if err := m.Revise(description, body, source, origin, now); err != nil {
 		return nil, err
 	}
@@ -197,11 +201,6 @@ func (m *Memory) Purgeable(now time.Time) bool {
 	return m.status == enum.MemoryStatusArchived && now.Sub(m.archivedAt) > MemoryArchiveRetention
 }
 
-// VisibleFrom reports whether a thread with the given scopes sees it.
-func (m *Memory) VisibleFrom(scopes []valueobject.MemoryScope) bool {
-	return slices.Contains(scopes, m.scope)
-}
-
 func memoryNameOf(name string) (string, error) {
 	name = strings.TrimSpace(name)
 	if len(name) > MemoryNameMax || !memoryName.MatchString(name) {
@@ -221,22 +220,23 @@ func memoryReason(reason string) (string, error) {
 	return reason, nil
 }
 
-func (m *Memory) ID() string                     { return m.id }
-func (m *Memory) Scope() valueobject.MemoryScope { return m.scope }
-func (m *Memory) Type() enum.MemoryType          { return m.mtype }
-func (m *Memory) Name() string                   { return m.name }
-func (m *Memory) Description() string            { return m.description }
-func (m *Memory) Body() string                   { return m.body }
-func (m *Memory) Source() enum.MemorySource      { return m.source }
-func (m *Memory) Origin() string                 { return m.origin }
-func (m *Memory) CreatedAt() time.Time           { return m.createdAt }
-func (m *Memory) UpdatedAt() time.Time           { return m.updatedAt }
-func (m *Memory) VerifiedAt() time.Time          { return m.verifiedAt }
-func (m *Memory) RecalledAt() time.Time          { return m.recalledAt }
-func (m *Memory) Recalls() int                   { return m.recalls }
-func (m *Memory) Status() enum.MemoryStatus      { return m.status }
-func (m *Memory) Reason() string                 { return m.reason }
-func (m *Memory) ArchivedAt() time.Time          { return m.archivedAt }
+func (m *Memory) ID() string                         { return m.id }
+func (m *Memory) Machine() valueobject.MemoryMachine { return m.machine }
+func (m *Memory) Scope() valueobject.MemoryScope     { return m.scope }
+func (m *Memory) Type() enum.MemoryType              { return m.mtype }
+func (m *Memory) Name() string                       { return m.name }
+func (m *Memory) Description() string                { return m.description }
+func (m *Memory) Body() string                       { return m.body }
+func (m *Memory) Source() enum.MemorySource          { return m.source }
+func (m *Memory) Origin() string                     { return m.origin }
+func (m *Memory) CreatedAt() time.Time               { return m.createdAt }
+func (m *Memory) UpdatedAt() time.Time               { return m.updatedAt }
+func (m *Memory) VerifiedAt() time.Time              { return m.verifiedAt }
+func (m *Memory) RecalledAt() time.Time              { return m.recalledAt }
+func (m *Memory) Recalls() int                       { return m.recalls }
+func (m *Memory) Status() enum.MemoryStatus          { return m.status }
+func (m *Memory) Reason() string                     { return m.reason }
+func (m *Memory) ArchivedAt() time.Time              { return m.archivedAt }
 
 // SetStored hydrates the persisted lifecycle fields — the repository's
 // path back from storage, after NewMemory rebuilt the identity and content.

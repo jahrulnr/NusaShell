@@ -87,7 +87,7 @@ func (s *server) list(c *gin.Context) {
 		return
 	}
 	items, total, err := s.svc.List(c.Request.Context(), appmemory.Filter{
-		Scope: c.Query("scope"), Type: c.Query("type"), Status: c.Query("status"), Query: c.Query("q"),
+		Scope: c.Query("scope"), Machine: c.Query("machine"), Type: c.Query("type"), Status: c.Query("status"), Query: c.Query("q"), ID: c.Query("id"),
 		Offset: offset, Limit: limit,
 	})
 	if err != nil {

@@ -18,40 +18,44 @@ type metaRecord struct {
 	// Generation is the room incarnation's identity (ADR-0006): minted
 	// once, preserved by every rewrite, and the scope every durable input
 	// record carries so an old input can never run under a reused room id.
-	Generation     string                       `json:"generation,omitempty"`
-	Title          string                       `json:"title,omitempty"`
-	ProviderID     string                       `json:"providerId,omitempty"`
-	ModelID        string                       `json:"modelId,omitempty"`
-	Effort         string                       `json:"effort,omitempty"`
-	Upstream       string                       `json:"upstream,omitempty"`
-	PersonaID      string                       `json:"personaId,omitempty"`
-	FusionID       string                       `json:"fusionId,omitempty"`
-	SidekickOf     string                       `json:"sidekickOf,omitempty"`
-	WatchOf        string                       `json:"watchOf,omitempty"`
-	ReviewOf       string                       `json:"reviewOf,omitempty"`
-	Build          *skillBuildRecord            `json:"build,omitempty"`
-	Sandboxed      bool                         `json:"sandboxed,omitempty"`
-	WorkerOf       string                       `json:"workerOf,omitempty"`
-	WorkerGroup    string                       `json:"workerGroup,omitempty"`
-	WorkerEnvelope string                       `json:"workerEnvelope,omitempty"`
-	WorkerNotify   bool                         `json:"workerNotify,omitempty"`
-	Workspace      string                       `json:"workspace,omitempty"`
-	Environment    string                       `json:"environment"`
-	AgentID        string                       `json:"agentId,omitempty"`
-	Studio         string                       `json:"studio,omitempty"`
-	StudioOptions  *mediaOptionsRecord          `json:"studioOptions,omitempty"`
-	StudioParams   *studioParamsRecord          `json:"studioParams,omitempty"`
-	ProjectID      string                       `json:"projectId,omitempty"`
-	Pinned         bool                         `json:"pinned,omitempty"`
-	Resident       bool                         `json:"resident,omitempty"`
-	MemoryOff      bool                         `json:"memoryOff,omitempty"`
-	Label          string                       `json:"label,omitempty"`
-	Routing        *routingRecord               `json:"routing,omitempty"`
-	AgentSession   string                       `json:"agentSession,omitempty"`
-	AgentOptions   valueobject.ConfigSelections `json:"agentOptions,omitempty"`
-	AgentContext   *agentContextRecord          `json:"agentContext,omitempty"`
-	AgentTitle     string                       `json:"agentTitle,omitempty"`
-	Tools          []toolSchemaRecord           `json:"tools,omitempty"`
+	Generation     string            `json:"generation,omitempty"`
+	Title          string            `json:"title,omitempty"`
+	ProviderID     string            `json:"providerId,omitempty"`
+	ModelID        string            `json:"modelId,omitempty"`
+	Effort         string            `json:"effort,omitempty"`
+	Upstream       string            `json:"upstream,omitempty"`
+	PersonaID      string            `json:"personaId,omitempty"`
+	FusionID       string            `json:"fusionId,omitempty"`
+	SidekickOf     string            `json:"sidekickOf,omitempty"`
+	WatchOf        string            `json:"watchOf,omitempty"`
+	ReviewOf       string            `json:"reviewOf,omitempty"`
+	Build          *skillBuildRecord `json:"build,omitempty"`
+	Sandboxed      bool              `json:"sandboxed,omitempty"`
+	WorkerOf       string            `json:"workerOf,omitempty"`
+	WorkerGroup    string            `json:"workerGroup,omitempty"`
+	WorkerEnvelope string            `json:"workerEnvelope,omitempty"`
+	WorkerNotify   bool              `json:"workerNotify,omitempty"`
+	Workspace      string            `json:"workspace,omitempty"`
+	Environment    string            `json:"environment"`
+	// EnvironmentTargetID is the bound execution target's id — an SSH
+	// target's. Absent on records written before targets existed and on
+	// every non-SSH room.
+	EnvironmentTargetID string                       `json:"environmentTargetId,omitempty"`
+	AgentID             string                       `json:"agentId,omitempty"`
+	Studio              string                       `json:"studio,omitempty"`
+	StudioOptions       *mediaOptionsRecord          `json:"studioOptions,omitempty"`
+	StudioParams        *studioParamsRecord          `json:"studioParams,omitempty"`
+	ProjectID           string                       `json:"projectId,omitempty"`
+	Pinned              bool                         `json:"pinned,omitempty"`
+	Resident            bool                         `json:"resident,omitempty"`
+	MemoryOff           bool                         `json:"memoryOff,omitempty"`
+	Label               string                       `json:"label,omitempty"`
+	Routing             *routingRecord               `json:"routing,omitempty"`
+	AgentSession        string                       `json:"agentSession,omitempty"`
+	AgentOptions        valueobject.ConfigSelections `json:"agentOptions,omitempty"`
+	AgentContext        *agentContextRecord          `json:"agentContext,omitempty"`
+	AgentTitle          string                       `json:"agentTitle,omitempty"`
+	Tools               []toolSchemaRecord           `json:"tools,omitempty"`
 	// ToolFamilies is the room's active deferred built-in tool families —
 	// new data with no migration: absent means none activated.
 	ToolFamilies   []string    `json:"toolFamilies,omitempty"`
@@ -139,38 +143,39 @@ type routingRecord struct {
 // source's.
 func metaFor(conv *aggregate.Conversation) metaRecord {
 	m := metaRecord{
-		ID:             conv.ID(),
-		Title:          conv.Title(),
-		ProviderID:     conv.ProviderID(),
-		ModelID:        conv.ModelID(),
-		Effort:         conv.Effort().String(),
-		Upstream:       conv.Upstream(),
-		PersonaID:      personaRecord(conv.PersonaID()),
-		FusionID:       conv.FusionID(),
-		SidekickOf:     conv.SidekickOf(),
-		WatchOf:        conv.WatchOf(),
-		ReviewOf:       conv.ReviewOf(),
-		Sandboxed:      conv.Sandboxed(),
-		WorkerOf:       conv.WorkerOf(),
-		WorkerGroup:    conv.WorkerGroup(),
-		WorkerEnvelope: conv.WorkerEnvelope().String(),
-		WorkerNotify:   conv.WorkerNotify(),
-		Workspace:      conv.Workspace(),
-		Environment:    conv.Environment().String(),
-		AgentID:        conv.AgentID(),
-		Studio:         conv.Studio().String(),
-		ProjectID:      conv.ProjectID(),
-		Pinned:         conv.Pinned(),
-		Resident:       conv.Resident(),
-		MemoryOff:      conv.MemoryOff(),
-		Label:          conv.Label(),
-		AgentSession:   conv.AgentSession(),
-		AgentOptions:   conv.AgentOptions(),
-		AgentTitle:     conv.AgentTitle(),
-		Usage:          encodeUsage(conv.Usage()),
-		Terminal:       conv.Terminal(),
-		Head:           conv.Head(),
-		Announced:      conv.Announced(),
+		ID:                  conv.ID(),
+		Title:               conv.Title(),
+		ProviderID:          conv.ProviderID(),
+		ModelID:             conv.ModelID(),
+		Effort:              conv.Effort().String(),
+		Upstream:            conv.Upstream(),
+		PersonaID:           personaRecord(conv.PersonaID()),
+		FusionID:            conv.FusionID(),
+		SidekickOf:          conv.SidekickOf(),
+		WatchOf:             conv.WatchOf(),
+		ReviewOf:            conv.ReviewOf(),
+		Sandboxed:           conv.Sandboxed(),
+		WorkerOf:            conv.WorkerOf(),
+		WorkerGroup:         conv.WorkerGroup(),
+		WorkerEnvelope:      conv.WorkerEnvelope().String(),
+		WorkerNotify:        conv.WorkerNotify(),
+		Workspace:           conv.Workspace(),
+		Environment:         conv.Environment().String(),
+		EnvironmentTargetID: conv.EnvironmentTargetID(),
+		AgentID:             conv.AgentID(),
+		Studio:              conv.Studio().String(),
+		ProjectID:           conv.ProjectID(),
+		Pinned:              conv.Pinned(),
+		Resident:            conv.Resident(),
+		MemoryOff:           conv.MemoryOff(),
+		Label:               conv.Label(),
+		AgentSession:        conv.AgentSession(),
+		AgentOptions:        conv.AgentOptions(),
+		AgentTitle:          conv.AgentTitle(),
+		Usage:               encodeUsage(conv.Usage()),
+		Terminal:            conv.Terminal(),
+		Head:                conv.Head(),
+		Announced:           conv.Announced(),
 		// SystemPrompt is deliberately absent: the prompt ships embedded in
 		// the binary, so it is applied in memory, never persisted.
 	}

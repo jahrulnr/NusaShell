@@ -24,6 +24,32 @@ func filePlaceApp() *ConversationApp {
 	return app
 }
 
+// What an agent links is expanded on the machine the thread works on: a
+// file: URL, a leading ~, a relative path, an editor's line suffix.
+func TestOpenFileExpandsLinkedPaths(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	want := filepath.Join(home, "a#b.md")
+	if err := os.WriteFile(want, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app := filePlaceApp()
+	for _, link := range []string{"~/a#b.md", "file://" + filepath.ToSlash(home) + "/a%23b.md", "a#b.md", want + ":12:4"} {
+		rc, _, got, err := app.OpenFile(t.Context(), Place{Workspace: home}, link)
+		if err != nil {
+			t.Fatalf("OpenFile(%s): %v", link, err)
+		}
+		_ = rc.Close()
+		if got != want {
+			t.Fatalf("OpenFile(%s) opened %s, want %s", link, got, want)
+		}
+	}
+	if _, _, _, err := app.OpenFile(t.Context(), Place{Workspace: home}, "file://server/share/a.md"); apperror.As(err).StatusCode() != 400 {
+		t.Fatalf("a file URL naming another host = %v, want 400", err)
+	}
+}
+
 // A live database file — or a companion that does not exist yet — is
 // refused before any handle opens: closing one in-process would drop
 // SQLite's locks. Everything else keeps the missing-file 404.

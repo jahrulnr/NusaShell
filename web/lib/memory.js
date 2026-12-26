@@ -12,7 +12,7 @@ import { ApiError, errorText } from './api.js';
 // page restores them; the collections' cache entries hold the rows.
 export const memoryView = { filters: null, openKey: null, openId: null, suggestStatus: null };
 
-const FILTER_ORDER = ['scope', 'type', 'status', 'q'];
+const FILTER_ORDER = ['scope', 'machine', 'type', 'status', 'q'];
 export function memoryKey(f) {
   const o = {};
   for (const k of FILTER_ORDER) {

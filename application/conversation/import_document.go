@@ -35,6 +35,11 @@ type ImportDocument struct {
 	Workspace  string
 
 	Environment enum.Environment
+	// EnvironmentTargetID is the exported execution target's id — an SSH
+	// target's. Empty on every non-SSH room and on an SSH room exported
+	// before targets existed; such a room stays SSH but refuses
+	// execution until a target is bound.
+	EnvironmentTargetID string
 	// Runtime is the exported binding kind. The store derives it again
 	// from AgentID at write time; the decoder keeps the exported word so
 	// the caller can refuse a document whose binding cannot be honored.

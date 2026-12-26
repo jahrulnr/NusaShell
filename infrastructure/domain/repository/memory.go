@@ -10,16 +10,20 @@ import (
 )
 
 // MemoryFilter narrows Memories.List. Nil Scopes means every scope, while
-// a non-nil empty scope list matches none; empty Statuses means the live
+// a non-nil empty scope list matches none; empty Machines means every
+// machine; empty Statuses means the live
 // ones (active and stale). A Query ranks
 // the result by full-text relevance (best first) and drops what does not
-// match; without one the newest change comes first. Offset and Limit
+// match; without one the newest change comes first. ID narrows to the one
+// memory — a change notice's targeted re-read. Offset and Limit
 // pick one page of the matches; Limit is the page size, 1–200.
 type MemoryFilter struct {
 	Scopes   []valueobject.MemoryScope
+	Machines []valueobject.MemoryMachine
 	Types    []enum.MemoryType
 	Statuses []enum.MemoryStatus
 	Query    string
+	ID       string
 	Offset   int
 	Limit    int
 }
@@ -31,8 +35,8 @@ type MemoryHit struct {
 	Score  float64
 }
 
-// Memories keeps memories. A name is unique among a scope's live
-// memories: saving a second live one under it is a conflict. A missing
+// Memories keeps memories. A name is unique among the live memories of
+// one scope on one machine: saving a second live one under it is a conflict. A missing
 // memory is not found, reported with a stable error identity.
 type Memories interface {
 	// Save upserts by id. Changing a memory's text drops its embedding.
@@ -45,8 +49,9 @@ type Memories interface {
 	// archived — with no listing cap. An export that must not silently
 	// drop rows uses this.
 	ListAll(ctx context.Context) ([]*aggregate.Memory, error)
-	// FindByName answers the live memory of that name in the scope.
-	FindByName(ctx context.Context, scope valueobject.MemoryScope, name string) (*aggregate.Memory, error)
+	// FindByName answers the live memory of that name in the scope that is
+	// about the machine.
+	FindByName(ctx context.Context, scope valueobject.MemoryScope, machine valueobject.MemoryMachine, name string) (*aggregate.Memory, error)
 	// List answers one page of the memories the filter matches and the
 	// total number of matches, so a caller can page to the end.
 	List(ctx context.Context, f MemoryFilter) ([]MemoryHit, int, error)
@@ -61,8 +66,9 @@ type Memories interface {
 	SetEmbedding(ctx context.Context, id, model string, vector []float32) error
 	// Embeddings answers the vectors model made for the live memories of
 	// the scopes, by memory id; memories without one are absent. Nil scopes
-	// means every scope, while a non-nil empty list matches none.
-	Embeddings(ctx context.Context, model string, scopes []valueobject.MemoryScope) (map[string][]float32, error)
+	// means every scope, while a non-nil empty list matches none; empty
+	// machines means every machine.
+	Embeddings(ctx context.Context, model string, scopes []valueobject.MemoryScope, machines []valueobject.MemoryMachine) (map[string][]float32, error)
 }
 
 // MemoryResetCounts is what one scope's reset removes: every memory row —
@@ -87,9 +93,10 @@ type MemoryResets interface {
 
 // MemoryProposalKey is what makes two suggestions the same suggestion.
 type MemoryProposalKey struct {
-	Op    enum.MemoryProposalOp
-	Scope valueobject.MemoryScope
-	Name  string
+	Op      enum.MemoryProposalOp
+	Scope   valueobject.MemoryScope
+	Machine valueobject.MemoryMachine
+	Name    string
 }
 
 // MemoryProposals keeps memory suggestions. A missing suggestion is not
@@ -113,6 +120,8 @@ type MemoryProposals interface {
 	DismissFrom(ctx context.Context, convID string, now time.Time) (int64, error)
 	// DismissIn dismisses the pending suggestions for a scope.
 	DismissIn(ctx context.Context, scope valueobject.MemoryScope, now time.Time) (int64, error)
+	// DismissAbout dismisses the pending suggestions about a machine.
+	DismissAbout(ctx context.Context, machine valueobject.MemoryMachine, now time.Time) (int64, error)
 	// PurgeDecided removes suggestions decided before the time.
 	PurgeDecided(ctx context.Context, before time.Time) (int64, error)
 }

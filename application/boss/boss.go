@@ -278,12 +278,14 @@ type App struct {
 
 	// Watchers: the owner's checks, the store they live in, the probe that
 	// runs them, and which are running now. watchMu is taken before mu,
-	// never after.
-	watchStore   drepo.WatcherRepository
-	probe        dservice.WatchProbe
-	watchMu      sync.Mutex
-	watchers     []*aggregate.Watcher
-	watchRunning map[string]bool
+	// never after. watcherChanged announces a watcher write so an open
+	// Watchers page refreshes instead of polling.
+	watchStore     drepo.WatcherRepository
+	probe          dservice.WatchProbe
+	watchMu        sync.Mutex
+	watchers       []*aggregate.Watcher
+	watchRunning   map[string]bool
+	watcherChanged func(string)
 
 	// The finished-turn hook decides in memory and enqueues deliverWork
 	// here; deliverWorker — one goroutine started with Start — is the
@@ -329,10 +331,12 @@ type Deps struct {
 	// DataDir is the storage directory the disk probe watches.
 	DataDir string
 	// Watchers keeps the owner's watchers and Probe runs their checks; with
-	// either nil there are no watchers.
-	Watchers drepo.WatcherRepository
-	Probe    dservice.WatchProbe
-	Log      *slog.Logger
+	// either nil there are no watchers. WatcherChanged announces each
+	// watcher write.
+	Watchers       drepo.WatcherRepository
+	Probe          dservice.WatchProbe
+	WatcherChanged func(id string)
+	Log            *slog.Logger
 }
 
 // New wires the use case; Start runs it.
@@ -346,7 +350,7 @@ func New(d Deps) *App {
 		dataDir: d.DataDir, log: log.With("component", "boss"), now: time.Now, tick: time.Minute,
 		incidents: map[string]*Incident{}, crashSeen: map[string]time.Time{}, crashTimes: map[string][]time.Time{},
 		streaks: map[string]*failureStreak{}, wake: make(chan struct{}, 1), enabled: true,
-		watchStore: d.Watchers, probe: d.Probe, watchRunning: map[string]bool{},
+		watchStore: d.Watchers, probe: d.Probe, watchRunning: map[string]bool{}, watcherChanged: d.WatcherChanged,
 		deliverSig: make(chan struct{}, 1), deliverDone: make(chan struct{})}
 }
 

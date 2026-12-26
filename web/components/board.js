@@ -2,14 +2,15 @@
 // for a narrow column, a one-column ticket view with its timeline and
 // composer, and an inline new-ticket form. Tickets are the project's shared
 // memory of work — the owner reads and edits them here, threads work them
-// through their board tools, and `board.changed` socket frames keep every
-// open pane current without a poll.
+// through their board tools, and `resource.changed` socket notices keep
+// every open pane current without a poll.
 import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { api, errorText, ticketRef } from '../lib/api.js';
 import { state, useStore, emit, toast, askConfirm, currentRoomId } from '../lib/store.js';
 import { loadProjectThreads, PROJECT_THREADS } from '../lib/chat.js';
 import { createTicketDetail } from '../lib/ticket-detail.js';
-import { onBoardChanged, ticketCandidate, filterQuery, refQuery, activeFilterChips, defaultFilters, blockedSummary, STATUS, KIND, PRIORITY, STATUS_ORDER, KIND_ORDER, PRIORITY_ORDER } from '../lib/board.js';
+import { ticketCandidate, filterQuery, refQuery, activeFilterChips, defaultFilters, blockedSummary, STATUS, KIND, PRIORITY, STATUS_ORDER, KIND_ORDER, PRIORITY_ORDER } from '../lib/board.js';
+import { onResourceChange } from '../lib/freshness.js';
 import { neighbour, recentTickets, recordRecent } from '../lib/board-nav.js';
 import { useAutoGrow } from '../lib/autogrow.js';
 import { renderInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
@@ -135,9 +136,20 @@ export function BoardPane({ projectId, open, room }) {
     try {
       const res = await api.tickets(projectId, { ...filterQuery(latest.current.filters), limit: PAGE, offset });
       if (n !== gen.current) return;
-      setList({
-        status: 'ready', error: null, total: res.total || 0, counts: res.counts || null,
-        tickets: more ? [...list.tickets, ...(res.tickets || [])] : res.tickets || [],
+      const fresh = res.tickets || [];
+      const freshIDs = new Set(fresh.map((t) => t.id));
+      setList((l) => {
+        let tickets = fresh;
+        if (more) tickets = [...l.tickets, ...fresh];
+        else if (quiet && fresh.length === PAGE) {
+          // A quiet first-page refresh keeps the held rows the fresh head
+          // does not cover — everything after the last held row it does
+          // name — so a row new arrivals pushed out of the head stays put
+          // until a full reload or a page of its own.
+          const boundary = l.tickets.findLastIndex((t) => freshIDs.has(t.id));
+          tickets = [...fresh, ...l.tickets.slice(boundary + 1).filter((t) => !freshIDs.has(t.id))];
+        }
+        return { status: 'ready', error: null, total: res.total || 0, counts: res.counts || null, tickets };
       });
     } catch (e) {
       if (n !== gen.current) return;
@@ -319,32 +331,47 @@ export function BoardPane({ projectId, open, room }) {
 
   // Live updates: a change in this project quietly reloads the list; a change
   // to the open ticket quietly reloads it. Quiet means no skeleton — the rows
-  // and the draft stay exactly where they are.
-  useEffect(() => onBoardChanged((p) => {
-    if (p.projectId !== projectId) return;
+  // and the draft stay exactly where they are. freshness.js coalesces the
+  // burst into one batch per flush.
+  useEffect(() => onResourceChange('ticket', ({ all, changes }) => {
+    const local = changes.filter((p) => !p.projectId || p.projectId === projectId);
+    if (!all && !local.length) return;
     loadList({ quiet: true });
     // Read the committed detail through latest, not this render's
-    // closure: a frame landing between the ready commit and this
+    // closure: a notice landing between the ready commit and this
     // effect's re-subscribe must still see the loaded ticket.
+    const ref = detailRef.current;
     const d = latest.current.detail;
-    if (detailRef.current && d.ref === detailRef.current && p.ticketId && d.data?.ticket?.id === p.ticketId) {
-      // A comment edit or delete patches the loaded row before the quiet
-      // refresh: refreshHead only refetches the newest page, so a change
-      // on an older loaded comment would otherwise stay stale. The frame
-      // carries {id, deleted} only — an edit fetches the comment itself
-      // when its row is loaded. Frames without commentChange take
-      // exactly the old path.
-      if (p.commentChange) {
-        const ctl = ctlRef.current.ref === detailRef.current ? ctlRef.current.ctl : null;
-        const applied = ctl?.applyCommentChange(p.commentChange);
-        // A failed comment fetch keeps the displayed row; its rejection
-        // takes the same quiet-refresh error path a failed reload does.
-        if (applied && typeof applied.catch === 'function') {
-          applied.catch((e) => toast('Could not refresh the ticket: ' + errorText(e), 'error'));
-        }
+    if (!ref || d.ref !== ref) return;
+    const ticketId = d.data?.ticket?.id;
+    const hits = ticketId ? local.filter((p) => p.id === ticketId) : [];
+    // A change that names no ticket (a broad notice) cannot say whether
+    // the open one moved, so the detail reloads; only a change naming it
+    // earns comment patches below.
+    if (!(all || hits.length || local.some((p) => !p.id))) return;
+    const ctl = ctlRef.current.ref === ref ? ctlRef.current.ctl : null;
+    const patches = [];
+    for (const p of hits) {
+      if (!p.commentChange) continue;
+      // The frame carries {id, deleted} only — an edit fetches the
+      // comment itself when its row is loaded. Notices without
+      // commentChange take exactly the old path.
+      const applied = ctl?.applyCommentChange(p.commentChange);
+      // A failed comment fetch keeps the displayed row; its rejection
+      // takes the same quiet-refresh error path a failed reload does.
+      if (applied && typeof applied.catch === 'function') {
+        patches.push(applied.catch((e) => toast('Could not refresh the ticket: ' + errorText(e), 'error')));
       }
-      loadDetail(detailRef.current, { quiet: true });
     }
+    void (async () => {
+      // Every comment patch lands before the quiet refresh: refreshHead
+      // only refetches the newest page, so a change on an older loaded
+      // comment would otherwise stay stale — and the patches order the
+      // paged flight the refresh starts.
+      await Promise.all(patches);
+      if (detailRef.current !== ref) return;
+      loadDetail(ref, { quiet: true });
+    })();
   }), [projectId]);
 
   // Pane-scoped keys: Escape walks back, '/' focuses the search.

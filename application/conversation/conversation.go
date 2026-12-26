@@ -263,6 +263,12 @@ func New(
 	return app
 }
 
+// WithSSHEnvironments sets how a room bound to a saved SSH target gets its
+// environment.
+func WithSSHEnvironments(driver func(ctx context.Context, targetID string) (appjob.EnvironmentDriver, error)) Option {
+	return func(app *ConversationApp) { app.deps.SSH = driver }
+}
+
 // WithUtilityWorkspace names the throwaway directory a utility agent's
 // one-shot sessions work in — outside every thread's folders.
 func WithUtilityWorkspace(dir string) Option {

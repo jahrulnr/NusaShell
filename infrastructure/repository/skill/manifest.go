@@ -378,6 +378,7 @@ func (s *Local) writeManifestCAS(ctx context.Context, name, skillMD string, file
 	if err := applyManifestRemovals(dir, keep, remove); err != nil {
 		return written, err
 	}
+	s.changed("", false)
 	return written, nil
 }
 
@@ -491,6 +492,7 @@ func (s *Local) RemoveManifestFiles(ctx context.Context, root enum.SkillRoot, na
 	if entries, err := os.ReadDir(dir); err == nil && len(entries) == 0 {
 		_ = os.Remove(dir)
 	}
+	s.changed("", false)
 	return nil
 }
 

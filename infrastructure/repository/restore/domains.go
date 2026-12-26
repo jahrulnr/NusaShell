@@ -154,14 +154,14 @@ func MergeDomains(ctx context.Context, in ExtendDomainInput) (map[string]int, er
 		}
 		for _, m := range list {
 			if m.Live() {
-				live[memoryLiveKey(m.Scope(), m.Name())] = m.ID()
+				live[memoryLiveKey(m)] = m.ID()
 			}
 		}
 		for _, m := range src.memories {
 			if !m.Live() {
 				continue
 			}
-			if id, ok := live[memoryLiveKey(m.Scope(), m.Name())]; ok && id != m.ID() {
+			if id, ok := live[memoryLiveKey(m)]; ok && id != m.ID() {
 				return nil, fmt.Errorf("memories: a live memory named %q already exists in %s", m.Name(), m.Scope())
 			}
 		}
@@ -206,8 +206,8 @@ func MergeDomains(ctx context.Context, in ExtendDomainInput) (map[string]int, er
 	return counts, nil
 }
 
-func memoryLiveKey(scope valueobject.MemoryScope, name string) string {
-	return scope.String() + "\x00" + name
+func memoryLiveKey(m *aggregate.Memory) string {
+	return m.Scope().String() + "\x00" + m.Machine().String() + "\x00" + m.Name()
 }
 
 // loadDomainSourcesFromDB reads the selected definitions through the
@@ -497,7 +497,15 @@ func exportedMemory(e valueobject.ExportedMemory) (*aggregate.Memory, error) {
 	if !ok {
 		return nil, fmt.Errorf("unknown status %q", e.Status)
 	}
-	m, err := aggregate.NewMemory(e.ID, scope, enum.MemoryType(e.Type), e.Name, e.Description, e.Body,
+	// An archive from before memories named their machine was written when
+	// every thread ran on the computer NusaShell is on.
+	machine := valueobject.DefaultMemoryMachine(enum.MemoryType(e.Type), valueobject.LocalMemoryMachine())
+	if e.Machine != "" {
+		if machine, err = valueobject.ParseMemoryMachine(e.Machine); err != nil {
+			return nil, err
+		}
+	}
+	m, err := aggregate.NewMemory(e.ID, scope, machine, enum.MemoryType(e.Type), e.Name, e.Description, e.Body,
 		enum.MemorySource(e.Source), e.Origin, e.CreatedAt)
 	if err != nil {
 		return nil, err

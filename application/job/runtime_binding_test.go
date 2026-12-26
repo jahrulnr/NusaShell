@@ -146,7 +146,7 @@ func TestBindRuntimeRefusesUnknownTargets(t *testing.T) {
 // refuses the switch instead of binding an agent that cannot start.
 func TestBindRuntimeRefusesAgentOutsideLocalEnvironment(t *testing.T) {
 	d, conv := bindDeps(t)
-	if err := conv.SetEnvironment(enum.Environment("docker")); err != nil {
+	if err := conv.SetEnvironment(enum.Environment("docker"), ""); err != nil {
 		t.Fatalf("environment %q: %v", "docker", err)
 	}
 	err := BindRuntime(t.Context(), d, conv, mustAgent(t, "claude", ""))

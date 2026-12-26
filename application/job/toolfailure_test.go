@@ -32,6 +32,9 @@ func TestToolFailureText(t *testing.T) {
 		{"unexpected eof", io.ErrUnexpectedEOF, "the connection closed before the answer finished"},
 		{"eof", io.EOF, "the connection closed before the answer finished"},
 		{"application error", apperror.New(503, "the browser is unavailable", errors.New("raw cause")), "error: the browser is unavailable"},
+		{"machine refused", fmt.Errorf("exec: %w", &dservice.SSHConnectError{Machine: "box", Err: refused}), `error: cannot use the SSH machine "box": connection refused (127.0.0.1:9)`},
+		{"machine with its own reason", &dservice.SSHConnectError{Machine: "box", Err: errors.New("no SSH key is available")}, `error: cannot use the SSH machine "box": no SSH key is available`},
+		{"canceled while connecting", &dservice.SSHConnectError{Machine: "box", Err: context.Canceled}, "canceled before it finished"},
 		{"plain error", errors.New("context deadline exceeded"), "error: context deadline exceeded"},
 	}
 	for _, tt := range tests {

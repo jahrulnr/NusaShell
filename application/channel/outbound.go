@@ -69,6 +69,7 @@ func (a *App) prepare(ctx context.Context, convID, text string, media []valueobj
 	if access, ok := dservice.ContactAccessFrom(ctx); ok {
 		roots = slices.DeleteFunc(roots, func(root string) bool { return !access.AllowsFolder(root) })
 	}
+	paths := ws.Paths()
 	base := ""
 	if len(roots) > 0 {
 		base = roots[0]
@@ -86,7 +87,7 @@ func (a *App) prepare(ctx context.Context, convID, text string, media []valueobj
 		if sent[ref] {
 			return
 		}
-		for _, p := range localPaths(ref, base) {
+		for _, p := range localPaths(paths, ref, base) {
 			if read[p] {
 				sent[ref] = true
 				return
@@ -95,8 +96,8 @@ func (a *App) prepare(ctx context.Context, convID, text string, media []valueobj
 				return
 			}
 			for _, root := range roots {
-				rel, err := filepath.Rel(root, p)
-				if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				rel, ok := paths.Rel(root, p)
+				if !ok || rel == "." {
 					continue
 				}
 				s := sessions[root]
@@ -110,7 +111,7 @@ func (a *App) prepare(ctx context.Context, convID, text string, media []valueobj
 				if !ok {
 					continue
 				}
-				name := filepath.Base(p)
+				name := paths.Base(p)
 				if label = strings.TrimSpace(label); label != "" && filepath.Ext(label) != "" {
 					name = filepath.Base(label)
 				}
@@ -166,7 +167,7 @@ func (a *App) prepare(ctx context.Context, convID, text string, media []valueobj
 // sometimes encode a space), and without the editor position when one
 // trails it. A relative path resolves against base; a destination with a
 // remote scheme (https:, mailto:) names no file.
-func localPaths(ref, base string) []string {
+func localPaths(paths drepo.Paths, ref, base string) []string {
 	spellings := []string{ref}
 	if strings.HasPrefix(ref, "file://") {
 		u, err := url.Parse(ref)
@@ -174,20 +175,20 @@ func localPaths(ref, base string) []string {
 			return nil
 		}
 		spellings = []string{u.Path}
-	} else if remoteRe.MatchString(ref) && !filepath.IsAbs(ref) {
+	} else if remoteRe.MatchString(ref) && !paths.IsAbs(ref) {
 		return nil
 	} else if dec, err := url.PathUnescape(ref); err == nil && dec != ref {
 		spellings = append(spellings, dec)
 	}
 	var out []string
 	for _, p := range spellings {
-		if !filepath.IsAbs(p) {
+		if !paths.IsAbs(p) {
 			if base == "" || p == "" || strings.HasPrefix(p, "#") || strings.HasPrefix(p, "~") {
 				continue
 			}
-			p = filepath.Join(base, p)
+			p = paths.Join(base, p)
 		}
-		if p = filepath.Clean(p); p != string(filepath.Separator) {
+		if p = paths.Clean(p); p != paths.Dir(p) {
 			out = append(out, p)
 			// A file really named "a:12" wins by being tried first; the
 			// stripped spelling is the file an editor position names.
@@ -214,7 +215,7 @@ func mediaTypeOf(path string, data []byte) string {
 // recorded when it was kept is sent.
 func readPinned(ctx context.Context, ws drepo.Workspace, m valueobject.Attachment) ([]byte, bool) {
 	path, ok := strings.CutPrefix(m.URI(), "file://")
-	if !ok || m.SHA256() == "" || !filepath.IsAbs(path) {
+	if !ok || m.SHA256() == "" || !ws.Paths().IsAbs(path) {
 		return nil, false
 	}
 	r, info, err := ws.OpenHost(ctx, path)

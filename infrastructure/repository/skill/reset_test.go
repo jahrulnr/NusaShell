@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -463,3 +464,52 @@ func TestDeletionsWithoutARootRefusesTheReset(t *testing.T) {
 }
 
 var _ drepo.SkillResets = (*Deletions)(nil)
+
+// A committed wipe announces itself once — an empty id, the screens
+// re-read the whole learned library — while a forget that drops nothing
+// and boot recovery announce nothing.
+func TestDeletionsChangeNotices(t *testing.T) {
+	f, d := resetWorld(t)
+	ctx := context.Background()
+	type notice struct {
+		id      string
+		deleted bool
+	}
+	var got []notice
+	d.OnChange(func(id string, deleted bool) { got = append(got, notice{id, deleted}) })
+	bulk := notice{"", false}
+
+	// Nothing missing yet: the forget is a no-op and announces nothing.
+	if names := forget(t, d); len(names) != 0 {
+		t.Fatalf("forget dropped %v with nothing missing", names)
+	}
+	if len(got) != 0 {
+		t.Fatalf("an empty forget announced: %+v", got)
+	}
+	// An ownership row whose directory is gone is dropped — one notice.
+	f.proposal(t, "sprop_done", "ghost", "accepted")
+	if names := forget(t, d); !slices.Equal(names, []string{"ghost"}) {
+		t.Fatalf("forget dropped %v, want [ghost]", names)
+	}
+	if len(got) != 1 || got[0] != bulk {
+		t.Fatalf("forget notice = %+v", got)
+	}
+	// The wipe announces once too.
+	if _, err := d.ResetLearned(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[1] != bulk {
+		t.Fatalf("reset notice = %+v", got)
+	}
+	// Boot recovery replays the same wipe — marker standing — without
+	// announcing it again.
+	if err := os.MkdirAll(quarantineOf(f.nusashell), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.RecoverReset(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("recovery announced: %+v", got)
+	}
+}

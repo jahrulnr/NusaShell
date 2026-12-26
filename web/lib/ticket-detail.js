@@ -113,8 +113,8 @@ export function createTicketDetail({ projectId, ref, read, readComment }) {
 
   const loadEarlier = (which) => (which === 'history' ? history : comments).loadNext();
 
-  // applyCommentChange applies one comment change — a board.changed
-  // frame's commentChange or a local edit/delete confirmation, which
+  // applyCommentChange applies one comment change — a resource.changed
+  // notice's commentChange or a local edit/delete confirmation, which
   // sends the same shapes. {id, deleted:true} drops the row; {id, body}
   // rewrites it — local confirmations only, the wire never carries a
   // body; {id, deleted:false} is a remote edit notice: it invalidates

@@ -61,7 +61,11 @@ func (r *Repository) Import(ctx context.Context, s *aggregate.MCPServer) error {
 		s.CreatedAt().UnixNano(), s.UpdatedAt().UnixNano()); err != nil {
 		return err
 	}
-	return r.saveValues(ctx, s)
+	if err := r.saveValues(ctx, s); err != nil {
+		return err
+	}
+	r.changed(s.ID(), false)
+	return nil
 }
 
 // ImportDigest returns SHA-256 over the canonical stored column values plus

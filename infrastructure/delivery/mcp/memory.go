@@ -16,6 +16,9 @@ import (
 func Memory(app *appmemory.App) Catalog {
 	name := str("The memory's kebab-case name, as the index shows it")
 	scope := str(`"global", "project" (this thread's project), or "thread"; omit to use the type's default`)
+	machine := func(description string) map[string]any {
+		return map[string]any{"type": "string", "enum": []string{"this", "shared"}, "description": description}
+	}
 	return Catalog{
 		Name:    "memory",
 		Purpose: "Remember the owner and their work across threads",
@@ -35,6 +38,7 @@ func Memory(app *appmemory.App) Catalog {
 					"description": str("One line the index shows: what it is and when it matters (at most 200 characters)"),
 					"body":        str("The fact, in Markdown"),
 					"scope":       scope,
+					"machine":     machine(`"this": it holds only on the machine this thread's tools run on (a path, a service, an installed version); "shared": it holds on every machine; omit to keep a saved memory where it is, or for a new one use the type's default — user and feedback are shared, project and reference are this machine`),
 				}, "name", "type", "description", "body")},
 			{Name: "recall", ReadOnly: true, Description: oneLine(`Read memories. With names, answer their full bodies; with query, search every
 				memory this thread sees by meaning and words. With neither, answer the index — one line per memory —
@@ -52,18 +56,20 @@ func Memory(app *appmemory.App) Catalog {
 				"verified" when it still holds, "stale" with the reason when it no longer seems to and you do not know
 				the right value. When you do know it, save the memory again instead.`),
 				InputSchema: schema(map[string]any{
-					"name":   name,
-					"state":  map[string]any{"type": "string", "enum": []string{"verified", "stale"}},
-					"reason": str("Why it is stale (required for stale)"),
-					"scope":  str("The memory's scope when two scopes share the name"),
+					"name":    name,
+					"state":   map[string]any{"type": "string", "enum": []string{"verified", "stale"}},
+					"reason":  str("Why it is stale (required for stale)"),
+					"scope":   str("The memory's scope when two scopes share the name"),
+					"machine": machine("Which one when this machine and the shared memories both have the name"),
 				}, "name", "state")},
 			{Name: "forget", Description: oneLine(`Forget a memory: it leaves the index and search at once, and the owner can
 				restore it for 30 days. Forget when the owner asks, when it was never true, or after merging it into
 				another memory.`),
 				InputSchema: schema(map[string]any{
-					"name":   name,
-					"reason": str("Why it is forgotten"),
-					"scope":  str("The memory's scope when two scopes share the name"),
+					"name":    name,
+					"reason":  str("Why it is forgotten"),
+					"scope":   str("The memory's scope when two scopes share the name"),
+					"machine": machine("Which one when this machine and the shared memories both have the name"),
 				}, "name", "reason")},
 		},
 		Call: func(ctx context.Context, self, tool string, args json.RawMessage) (mcp.Result, error) {
@@ -86,18 +92,19 @@ func Memory(app *appmemory.App) Catalog {
 				return jsonResult(res, err)
 			case "mark", "forget":
 				var in struct {
-					Name   string `json:"name"`
-					State  string `json:"state"`
-					Reason string `json:"reason"`
-					Scope  string `json:"scope"`
+					Name    string `json:"name"`
+					State   string `json:"state"`
+					Reason  string `json:"reason"`
+					Scope   string `json:"scope"`
+					Machine string `json:"machine"`
 				}
 				if err := decode(args, &in); err != nil {
 					return mcp.Result{}, err
 				}
 				if tool == "mark" {
-					return jsonResult(app.Mark(ctx, self, in.Name, in.Scope, in.State, in.Reason))
+					return jsonResult(app.Mark(ctx, self, in.Name, in.Scope, in.Machine, in.State, in.Reason))
 				}
-				return jsonResult(app.Forget(ctx, self, in.Name, in.Scope, in.Reason))
+				return jsonResult(app.Forget(ctx, self, in.Name, in.Scope, in.Machine, in.Reason))
 			}
 			return mcp.Result{}, fmt.Errorf("unknown tool %q", tool)
 		},
