@@ -874,6 +874,37 @@ func TestAgentOptionsKeepApplyOrderThroughStorage(t *testing.T) {
 	}
 }
 
+func TestAgentOptionsByModelSurvivesStorage(t *testing.T) {
+	repo := newRepo(t).(*ConversationRepository)
+	room := newConv(t, "c_models")
+	if err := room.BindAgent("a_x"); err != nil {
+		t.Fatal(err)
+	}
+	room.SetModelID("grok-4.7")
+	if err := room.SetAgentOption("fast", "true"); err != nil {
+		t.Fatal(err)
+	}
+	room.SetModelID("composer-2.5")
+	if err := room.SetAgentOption("mode", "build"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Save(t.Context(), room); err != nil {
+		t.Fatal(err)
+	}
+	live, err := repo.Load(t.Context(), room.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	live.SetModelID("grok-4.7")
+	if got, _ := live.AgentOptions().Value("fast"); got != "true" {
+		t.Fatalf("grok pick = %q", got)
+	}
+	live.SetModelID("composer-2.5")
+	if got, _ := live.AgentOptions().Value("mode"); got != "build" {
+		t.Fatalf("composer pick = %q", got)
+	}
+}
+
 // A stored {id: value} object is corrupt now: the room must fail loudly
 // rather than lose the unordered picks or invent an order for them.
 func TestAgentOptionsObjectFormIsCorrupt(t *testing.T) {

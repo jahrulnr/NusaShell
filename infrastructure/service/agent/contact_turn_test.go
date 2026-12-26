@@ -61,7 +61,7 @@ func TestContactTurnAlwaysAskAndIsolation(t *testing.T) {
 	if profileReads == 0 {
 		t.Fatal("the owner turn never read the profile — the isolation check below proves nothing")
 	}
-	opts, state, _, err := rt.Options(ctx, in.Agent, in.Conversation.ID())
+	opts, state, _, err := rt.Options(ctx, in.Agent, in.Conversation.ID(), "")
 	if err != nil || state != dservice.OptionsReady {
 		t.Fatalf("owner options = %v, %v, %v", opts, state, err)
 	}
@@ -87,7 +87,7 @@ func TestContactTurnAlwaysAskAndIsolation(t *testing.T) {
 	}
 	in.Conversation.Append(user)
 	restricted := in
-	restricted.Input = user
+	restricted.Inputs = []entity.Message{user}
 	restricted.AlwaysAsk = true
 	// The job withholds Transcript for a contact turn; the runtime's recap
 	// then reads only the room's filtered ReplayWindow.
@@ -169,7 +169,7 @@ func TestContactTurnAlwaysAskAndIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	in.Conversation.Append(user2)
-	in.Input = user2
+	in.Inputs = []entity.Message{user2}
 	ctx2, cancel2 := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel2()
 	if err := rt.Prompt(ctx2, in, nil, allow); err != nil {

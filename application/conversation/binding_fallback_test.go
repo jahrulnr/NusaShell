@@ -91,7 +91,12 @@ func fallbackNotices(msgs []entity.Message) []entity.Message {
 }
 
 func sendPlain(app *ConversationApp, room, text string, origin valueobject.TurnOrigin) error {
-	_, err := app.Send(context.Background(), room, "", "", text, nil, appjob.SendOptions{Origin: origin}, nil)
+	opts := appjob.SendOptions{Origin: origin}
+	if origin.Kind == enum.TurnOriginAutomation {
+		d := valueobject.NewAutomationDispatch("au_1", origin.Name)
+		opts.Dispatch = &d
+	}
+	_, err := app.Send(context.Background(), room, "", "", text, nil, opts, nil)
 	return err
 }
 

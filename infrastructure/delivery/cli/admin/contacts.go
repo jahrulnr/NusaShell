@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -24,11 +25,11 @@ $` + EnvAddr + `, else the configured port) and prints JSON.
                                 changes it); --q searches names and channel
                                 ids; --all prints every page
   show ID                       one contact
-  add --name S --policy P [--notes S] [--brief S] [--model M] [--id CHANNEL:ID]...
+  add --name S --policy P [--notes S] [--brief S] [--model M] [--id CHANNEL:ID]... [--answer on|off] [--off-channels LIST]
                                 a new contact; --id repeats (a WhatsApp JID
                                 such as whatsapp:6281234567890@s.whatsapp.net,
                                 or telegram:123456789)
-  set ID [--name S] [--policy P] [--notes S] [--brief S] [--model M] [--id CHANNEL:ID]...
+  set ID [--name S] [--policy P] [--notes S] [--brief S] [--model M] [--id CHANNEL:ID]... [--answer on|off] [--off-channels LIST]
                                 change a contact; --id replaces its identities
   remove ID                     delete a contact (never the owner)
   merge INTO FROM               move FROM's identities into INTO, delete FROM
@@ -48,6 +49,11 @@ language, register. It shapes tone only; it grants nothing. --model names
 what serves their chats: agent:ID or provider/model; an empty --model
 clears it back to the Chat channels model. A model applies to rooms
 opened after the change; /use switches an existing room.
+
+--answer off stops the assistant answering a person and keeps everything
+set for them. --off-channels does that for the channels it lists only
+(whatsapp, telegram, separated by commas; empty clears it). Both work on
+your own contact too.
 `
 
 // parseServingModel turns a --model value into its JSON shape: agent:ID,
@@ -89,6 +95,7 @@ func Contacts(args []string, stdout, stderr io.Writer) int {
 	addr := fs.String("addr", "", "the server's HOST:PORT")
 	var (
 		name, policy, notes, brief, modelSpec, channel, chat, ceiling, memberDefault, externalID string
+		answer, offList                                                                          string
 		ids                                                                                      repeated
 		query                                                                                    string
 		limit                                                                                    int
@@ -102,6 +109,8 @@ func Contacts(args []string, stdout, stderr io.Writer) int {
 		fs.StringVar(&brief, "brief", "", "")
 		fs.StringVar(&modelSpec, "model", "", "")
 		fs.Var(&ids, "id", "")
+		fs.StringVar(&answer, "answer", "", "")
+		fs.StringVar(&offList, "off-channels", "", "")
 	case "group-set", "group-remove":
 		fs.StringVar(&channel, "channel", "", "")
 		fs.StringVar(&chat, "chat", "", "")
@@ -155,6 +164,24 @@ func Contacts(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "%s: --model %q: expected agent:ID, provider/model, or empty to clear\n", CLIName, modelSpec)
 		return 2
 	}
+	// Who the assistant answers: each field is sent only when its flag is.
+	answering := map[string]any{}
+	if given["answer"] {
+		if answer != "on" && answer != "off" {
+			fmt.Fprintf(stderr, "%s: --answer %q: expected on or off\n", CLIName, answer)
+			return 2
+		}
+		answering["enabled"] = answer == "on"
+	}
+	if given["off-channels"] {
+		off := []string{}
+		if strings.TrimSpace(offList) != "" {
+			for name := range strings.SplitSeq(offList, ",") {
+				off = append(off, strings.TrimSpace(name))
+			}
+		}
+		answering["offChannels"] = off
+	}
 	q := url.Values{}
 	switch op {
 	case "list":
@@ -170,9 +197,11 @@ func Contacts(args []string, stdout, stderr io.Writer) int {
 			identities = []map[string]string{}
 		}
 		method, path = http.MethodPost, "/api/contacts"
-		body = map[string]any{"name": name, "policy": policy, "notes": notes, "brief": brief, "model": model, "identities": identities}
+		add := map[string]any{"name": name, "policy": policy, "notes": notes, "brief": brief, "model": model, "identities": identities}
+		maps.Copy(add, answering)
+		body = add
 	case "set":
-		patch := map[string]any{}
+		patch := answering
 		for flagName, v := range map[string]string{"name": name, "policy": policy, "notes": notes, "brief": brief} {
 			if given[flagName] {
 				patch[flagName] = v

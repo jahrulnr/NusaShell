@@ -48,4 +48,13 @@ func TestMessageRateable(t *testing.T) {
 	if toolOnly.Rateable() {
 		t.Fatal("a tool-only assistant line must not be rateable")
 	}
+
+	withheld, err := NewMessage(enum.RoleAssistant, "NO_REPLY")
+	if err != nil {
+		t.Fatal(err)
+	}
+	withheld.SetNoReply(true)
+	if withheld.Rateable() {
+		t.Fatal("a withheld reply must not be rateable")
+	}
 }

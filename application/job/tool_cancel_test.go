@@ -466,7 +466,10 @@ func TestRelayedAttachmentIsNotEditableInTheTarget(t *testing.T) {
 	j := &Send{Deps: d, Ctx: t.Context(), Receipt: NewPersistenceReceipt(),
 		ProviderID: "gw1", ModelID: "m1", Message: "look at this",
 		Attachments: []valueobject.Attachment{att},
-		Opts:        SendOptions{Origin: valueobject.TurnOrigin{Kind: enum.TurnOriginConversation}},
+		Opts: SendOptions{Origin: valueobject.TurnOrigin{Kind: enum.TurnOriginConversation}, Relay: func() *valueobject.Relay {
+			r := valueobject.NewRelay("c_from", "lion", "ask")
+			return &r
+		}()},
 	}
 	j.Result = make(chan error, 1)
 	j.Bind("room", nil)

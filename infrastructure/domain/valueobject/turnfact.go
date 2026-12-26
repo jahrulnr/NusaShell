@@ -67,15 +67,23 @@ type TurnFact struct {
 // ChannelTurnFact is the origin and exact assistant reply of a channel
 // turn.
 type ChannelTurnFact struct {
-	Source     ChatSource
-	Access     AccessRules
-	Routing    Routing
-	ReplyID    string
+	Source  ChatSource
+	Access  AccessRules
+	Routing Routing
+	ReplyID string
+	// ReplyText is the closing text without reserved words, "" when nothing
+	// is left.
 	ReplyText  string
 	ReplyMedia []Attachment
 	// Declined marks a reply the guard refused to send (ADR-0015 §4):
 	// the channel answers with the decline instead of the reply.
 	Declined bool
+}
+
+// Silent reports a turn that answered with nothing to send: the reply was a
+// reserved word alone and brought no file.
+func (f ChannelTurnFact) Silent() bool {
+	return f.ReplyID != "" && !f.Declined && f.ReplyText == "" && len(f.ReplyMedia) == 0
 }
 
 // OwnerFacing reports whether the room the turn ran in is one of the owner's

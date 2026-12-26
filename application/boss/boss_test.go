@@ -556,6 +556,14 @@ func TestQuietReplyGoesNowhere(t *testing.T) {
 	}
 }
 
+func TestEventNoReplyRaisesNoAlert(t *testing.T) {
+	r := newRig(t, link(t))
+	finishWith(t, r, enum.EventUrgent, valueobject.NoReply)
+	if len(r.alerts.reports) != 0 || len(r.sender.sent) != 0 {
+		t.Fatalf("NO_REPLY event alerted: alerts %v sent %v", r.alerts.reports, r.sender.sent)
+	}
+}
+
 func TestEventReplyAlertsButDoesNotReportItselfToChats(t *testing.T) {
 	r := newRig(t, link(t))
 	finishWith(t, r, enum.EventUrgent, "Disk is full")

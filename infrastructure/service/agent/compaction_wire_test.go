@@ -59,7 +59,7 @@ func compactionWireRoom(t *testing.T, extraEnv map[string]string) (*Runtime, dse
 	conv.Append(user)
 	rt := New(Options{ClientName: "nusashell-test", ClientVersion: "0", Profile: store})
 	t.Cleanup(func() { _ = rt.Shutdown(context.Background()) })
-	in := dservice.AgentPrompt{Agent: &a, Conversation: conv, Workspace: t.TempDir(), Input: user,
+	in := dservice.AgentPrompt{Agent: &a, Conversation: conv, Workspace: t.TempDir(), Inputs: []entity.Message{user},
 		Persona: "PERSONA-WIRE-233", ProjectInstructions: "PROJECT-WIRE-233", ContactBrief: "BRIEF-WIRE-233"}
 	logPath := filepath.Join(t.TempDir(), "prompts.jsonl")
 	env := map[string]string{"FAKE_ACP_PROMPT_LOG": logPath}
@@ -258,7 +258,7 @@ func TestCompactionWireW7OtherSession(t *testing.T) {
 	conv2.Append(user2)
 	in2 := in
 	in2.Conversation = conv2
-	in2.Input = user2
+	in2.Inputs = []entity.Message{user2}
 	in2.Persona, in2.ProjectInstructions, in2.ContactBrief = "", "", ""
 
 	wirePrompt(t, rt, &in2, &recorder{}, "/compact-ok")

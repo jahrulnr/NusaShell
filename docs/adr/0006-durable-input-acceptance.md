@@ -98,3 +98,7 @@ A turn that ends failed, or that the owner stopped, holds the room's waiting inp
 ## Amendment — 2026-12-19 — Failure before dispatch
 
 A queued send that fails before its claim — a provider or model that no longer resolves, a contact grant refused, or a storage error while the room is read — holds its acceptance with reason `failed`, as a turn that ended failed does. A cancellation before claim (restart, caller gone, or stop) keeps it waiting for the boot or idle drain (ADR-0005). The queue never retries a held record on its own; an owner send or an explicit resume does.
+
+## Amendment — 2026-12-27 — A sender no longer admitted
+
+One failure before the claim does not hold: when a queued chat message's sender is no longer admitted (turned Off, blocked, or removed, or their group is; ADR-0015 §1), the acceptance moves to `recalled` and the next one runs. A hold would let a person the owner just turned off block the room, the owner's own web messages included, and the owner has nothing to decide: turning the person back on does not bring the message back. Every other refusal, a contact grant that no longer covers the room included, still holds.

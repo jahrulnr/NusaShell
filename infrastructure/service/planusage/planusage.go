@@ -33,6 +33,7 @@ import (
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	"github.com/jahrulnr/nusashell/infrastructure/repository/cursortrust"
 	serviceagent "github.com/jahrulnr/nusashell/infrastructure/service/agent"
 	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 )
@@ -294,6 +295,44 @@ func agentBrand(command string, args []string) string {
 	}
 }
 
+// agentUsageBrand picks the usage reader identity for an agent. A launcher
+// named agent that resolves to cursor-agent is Cursor even when agentBrand
+// does not recognize the command name.
+func agentUsageBrand(agent *aggregate.Agent) string {
+	if agent == nil {
+		return ""
+	}
+	brand := agentBrand(agent.Command(), agent.Args())
+	if brand == "cursor" {
+		return "cursor"
+	}
+	if brand != "" {
+		return brand
+	}
+	resolved, err := resolveAgentCommand(agent)
+	if err != nil {
+		return ""
+	}
+	if cursortrust.IsCursorAgent(agent.Command(), resolved) {
+		return "cursor"
+	}
+	return ""
+}
+
+// cursorCommandRenews reports whether the configured executable may run
+// `models` to renew an expired sign-in. Launchers such as npx that merely
+// wrap cursor-agent read usage but must not run renew.
+func cursorCommandRenews(agent *aggregate.Agent) bool {
+	if agent == nil {
+		return false
+	}
+	resolved, err := resolveAgentCommand(agent)
+	if err != nil {
+		return cursortrust.IsCursorAgent(agent.Command(), "")
+	}
+	return cursortrust.IsCursorAgent(agent.Command(), resolved)
+}
+
 func isLauncher(base string) bool {
 	switch strings.ToLower(base) {
 	case "npx", "npx.exe", "npx.cmd", "bunx", "bunx.exe", "bunx.cmd", "pnpm", "pnpm.exe", "pnpm.cmd", "node", "node.exe", "node.cmd", "uvx", "uvx.exe", "uvx.cmd":
@@ -355,7 +394,7 @@ func (s *Source) ReadAgent(ctx context.Context, agent *aggregate.Agent) (valueob
 	if agent == nil {
 		return valueobject.PlanUsage{}, dservice.ErrPlanUsageUnsupported
 	}
-	brand := agentBrand(agent.Command(), agent.Args())
+	brand := agentUsageBrand(agent)
 	env := agent.Env()
 	var usage valueobject.PlanUsage
 	var err error
@@ -939,7 +978,7 @@ func (s *Source) readCursor(ctx context.Context, agent *aggregate.Agent) (valueo
 		return valueobject.PlanUsage{}, err
 	}
 	usage, err := s.fetchCursor(ctx, token)
-	if err == nil || !errors.Is(err, dservice.ErrPlanUsageExpired) || agentBrand(agent.Command(), nil) != "cursor" {
+	if err == nil || !errors.Is(err, dservice.ErrPlanUsageExpired) || !cursorCommandRenews(agent) {
 		return usage, err
 	}
 	// `cursor-agent models` renews an expired session and writes it back

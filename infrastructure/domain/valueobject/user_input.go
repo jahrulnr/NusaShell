@@ -27,6 +27,14 @@ type UserInput struct {
 	// another thread's words, accepted with a stored line before delivery like
 	// a relay, so the room draws the lead's handoff and never an owner line.
 	Handoff *Handoff
+	// Dispatch is the provenance of a prompt an automation or the project
+	// board sent into this room. Like a relay, the accepting room writes
+	// its line first.
+	Dispatch *Dispatch
+	// SystemPayload marks a line the server wrote rather than words the
+	// owner typed. NewUserMessage is the one place that turns it into the
+	// system user type.
+	SystemPayload bool
 	// Chat is the provenance of a message a linked chat delivered — channel,
 	// group sender, owner recognition, reply quote. It is not accepted ahead
 	// of delivery: the line it rides is the owner's ordinary input, written
@@ -45,10 +53,43 @@ type UserInput struct {
 	Origin enum.TurnOriginKind
 }
 
+// NeedsSenderRecord reports whether this origin must name its sender and
+// does not: a conversation, automation, or board prompt with no record.
+// A system payload is the server's own line and needs none.
+func (u UserInput) NeedsSenderRecord() bool {
+	if u.SystemPayload || u.Recorded() {
+		return false
+	}
+	switch u.Origin {
+	case enum.TurnOriginConversation, enum.TurnOriginAutomation, enum.TurnOriginBoard:
+		return true
+	}
+	return false
+}
+
 // Recorded reports whether the input carries provenance its accepting room
 // must write as one line before delivery — a relay, a system event, or a
 // lead's handoff. Such an input is never folded as a fresh owner line.
-func (u UserInput) Recorded() bool { return u.Relay != nil || u.Event != nil || u.Handoff != nil }
+func (u UserInput) Recorded() bool {
+	return u.Relay != nil || u.Event != nil || u.Handoff != nil || u.Dispatch != nil
+}
+
+// UserType is the user type this input is stored as. A relay or a handoff
+// is relay, an event is event, a dispatch is dispatch, a system payload is
+// system, and anything else is the owner's own line.
+func (u UserInput) UserType() enum.LLMUserType {
+	switch {
+	case u.Relay != nil || u.Handoff != nil:
+		return enum.LLMUserTypeRelay
+	case u.Event != nil:
+		return enum.LLMUserTypeEvent
+	case u.Dispatch != nil:
+		return enum.LLMUserTypeDispatch
+	case u.SystemPayload:
+		return enum.LLMUserTypeSystem
+	}
+	return ""
+}
 
 // Empty reports whether the input carries nothing — no text, uploads,
 // or marks. An empty submission would mint an empty room and

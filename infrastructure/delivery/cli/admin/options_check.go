@@ -41,8 +41,8 @@ type optionsTarget struct {
 	media    map[string]any
 }
 
-func agentOptionsTarget(label, id string, picks valueobject.ConfigSelections) optionsTarget {
-	return optionsTarget{label: label, kind: optionsTargetAgent, id: id, agent: picks}
+func agentOptionsTarget(label, id, model string, picks valueobject.ConfigSelections) optionsTarget {
+	return optionsTarget{label: label, kind: optionsTargetAgent, id: id, model: model, agent: picks}
 }
 
 func mediaOptionsTarget(label, providerID, modelID, endpoint string, values map[string]any) optionsTarget {
@@ -103,7 +103,7 @@ func optionsCheck(stderr io.Writer, addr string, require bool, targets ...option
 	}
 	defer client.close()
 
-	agentAnswers := map[string]agentOptionsAnswer{}
+	agentAnswers := map[agentOptionsKey]agentOptionsAnswer{}
 	mediaAnswers := map[mediaOptionsKey]mediaOptionsAnswer{}
 	ok := true
 	for _, target := range active {
@@ -134,11 +134,17 @@ type agentOptionsAnswer struct {
 	ready   bool
 }
 
-func checkAgentOptions(ctx context.Context, client *serverClient, target optionsTarget, cache map[string]agentOptionsAnswer) optionsResult {
-	answer, ok := cache[target.id]
+type agentOptionsKey struct {
+	id    string
+	model string
+}
+
+func checkAgentOptions(ctx context.Context, client *serverClient, target optionsTarget, cache map[agentOptionsKey]agentOptionsAnswer) optionsResult {
+	key := agentOptionsKey{id: target.id, model: target.model}
+	answer, ok := cache[key]
 	if !ok {
-		answer = fetchAgentOptions(ctx, client, target.id)
-		cache[target.id] = answer
+		answer = fetchAgentOptions(ctx, client, target.id, target.model)
+		cache[key] = answer
 	}
 	result := optionsResult{target: target, status: answer.status, reason: answer.reason}
 	if answer.ready {
@@ -147,14 +153,18 @@ func checkAgentOptions(ctx context.Context, client *serverClient, target options
 	return result
 }
 
-func fetchAgentOptions(ctx context.Context, client *serverClient, id string) agentOptionsAnswer {
+func fetchAgentOptions(ctx context.Context, client *serverClient, id, modelID string) agentOptionsAnswer {
 	answer := agentOptionsAnswer{status: optionsSkipped}
 	var wire struct {
 		Data   []dservice.AgentOption `json:"data"`
 		Status string                 `json:"status"`
 		Source string                 `json:"source"`
 	}
-	if err := client.call(ctx, http.MethodGet, "/api/agents/"+url.PathEscape(id)+"/options", nil, nil, &wire); err != nil {
+	var query url.Values
+	if modelID != "" {
+		query = url.Values{"modelId": {modelID}}
+	}
+	if err := client.call(ctx, http.MethodGet, "/api/agents/"+url.PathEscape(id)+"/options", query, nil, &wire); err != nil {
 		answer.reason = "agent options unavailable: " + err.Error()
 		return answer
 	}

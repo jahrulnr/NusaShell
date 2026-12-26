@@ -2,6 +2,7 @@ package aggregate
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -11,9 +12,11 @@ import (
 )
 
 // Contact is one person the assistant may know, across their channel
-// identities. Enabled false is Off: the record and everything it configures
-// stay, but the assistant does not answer the person (ADR-0015 §1) — Off is
-// not Blocked, which refuses them everywhere.
+// identities. Enabled false is Off everywhere, and offChannels are the
+// channels an enabled contact is Off on: the record and everything it
+// configures stay, but the assistant does not answer the person there
+// (ADR-0015 §1) — Off is not Blocked, which refuses them everywhere. The
+// owner can be Off like anyone else.
 type Contact struct {
 	id, name, notes string
 	brief           string
@@ -22,6 +25,7 @@ type Contact struct {
 	override        valueobject.AccessOverride
 	identities      []valueobject.ContactIdentity
 	enabled         bool
+	offChannels     []string // sorted, no repeats
 	configured      bool
 	createdAt       time.Time
 	updatedAt       time.Time
@@ -33,24 +37,21 @@ func NewContact(id, name string, policy valueobject.PolicyID, ids []valueobject.
 	if err != nil {
 		return nil, err
 	}
-	return hydrateContact(vo.String(), name, "", "", valueobject.ServingModel{}, policy, valueobject.AccessOverride{}, ids, true, false, now, now)
+	return hydrateContact(vo.String(), name, "", "", valueobject.ServingModel{}, policy, valueobject.AccessOverride{}, ids, true, nil, false, now, now)
 }
 
 // HydrateContact validates a stored contact without minting its id. The
-// owner is always enabled: the record that says otherwise is corrupted,
-// and the owner's permanent place does not depend on a column.
-func HydrateContact(id, name, notes, brief string, model valueobject.ServingModel, policy valueobject.PolicyID, override valueobject.AccessOverride, ids []valueobject.ContactIdentity, enabled bool, configured bool, createdAt, updatedAt time.Time) (*Contact, error) {
+// Off channels are taken as stored, sorted and without repeats, and their
+// names are not checked, so a stored row can always load.
+func HydrateContact(id, name, notes, brief string, model valueobject.ServingModel, policy valueobject.PolicyID, override valueobject.AccessOverride, ids []valueobject.ContactIdentity, enabled bool, offChannels []string, configured bool, createdAt, updatedAt time.Time) (*Contact, error) {
 	if err := valueobject.ValidID(id); err != nil {
 		return nil, err
 	}
-	if policy == valueobject.ContactPolicyOwner {
-		enabled = true
-	}
-	return hydrateContact(id, name, notes, brief, model, policy, override, ids, enabled, configured, createdAt, updatedAt)
+	return hydrateContact(id, name, notes, brief, model, policy, override, ids, enabled, offChannels, configured, createdAt, updatedAt)
 }
 
-func hydrateContact(id, name, notes, brief string, model valueobject.ServingModel, policy valueobject.PolicyID, override valueobject.AccessOverride, ids []valueobject.ContactIdentity, enabled bool, configured bool, createdAt, updatedAt time.Time) (*Contact, error) {
-	c := &Contact{id: id, enabled: enabled, configured: configured, createdAt: createdAt, updatedAt: updatedAt}
+func hydrateContact(id, name, notes, brief string, model valueobject.ServingModel, policy valueobject.PolicyID, override valueobject.AccessOverride, ids []valueobject.ContactIdentity, enabled bool, offChannels []string, configured bool, createdAt, updatedAt time.Time) (*Contact, error) {
+	c := &Contact{id: id, enabled: enabled, offChannels: sortedChannels(offChannels), configured: configured, createdAt: createdAt, updatedAt: updatedAt}
 	if err := c.Rename(name, updatedAt); err != nil {
 		return nil, err
 	}
@@ -112,10 +113,28 @@ func (c *Contact) UpdatedAt() time.Time { return c.updatedAt }
 // Owner reports whether this is the owner contact.
 func (c *Contact) Owner() bool { return c.policy == valueobject.ContactPolicyOwner }
 
-// Enabled reports whether the assistant answers this person. False is Off:
-// a direct message is refused and, in a group, the person counts as a
-// member without a contact.
+// Enabled reports whether the contact is on. False is Off on every channel;
+// AnswersOn is the rule for one channel.
 func (c *Contact) Enabled() bool { return c.enabled }
+
+// OffChannels are the channels an enabled contact is Off on.
+func (c *Contact) OffChannels() []string { return append([]string{}, c.offChannels...) }
+
+// AnswersOn reports whether the assistant answers this person on a channel:
+// the contact is on, and the channel is not one it is Off on. Admission and
+// the directory both read this one rule (ADR-0015 §1).
+func (c *Contact) AnswersOn(channel string) bool {
+	return c.enabled && !slices.Contains(c.offChannels, channel)
+}
+
+// AnswersAnywhere reports whether any channel the contact has an address on
+// answers it. A contact with no address answers when it is on.
+func (c *Contact) AnswersAnywhere() bool {
+	if len(c.identities) == 0 {
+		return c.enabled
+	}
+	return slices.ContainsFunc(c.identities, func(x valueobject.ContactIdentity) bool { return c.AnswersOn(x.Channel) })
+}
 
 // Configured reports whether the owner ever saved this contact. An imported
 // default the owner never opened stays unconfigured, so unlinking its
@@ -130,15 +149,30 @@ func (c *Contact) MarkConfigured(now time.Time) {
 	}
 }
 
-// SetEnabled switches the contact on or off. Off keeps the record — policy,
-// override, brief, model, identities, guard — so re-enabling costs nothing.
-// The owner can never be turned off: their place is not a decision.
-func (c *Contact) SetEnabled(on bool, now time.Time) error {
-	if !on && c.Owner() {
-		return errors.New("the owner contact cannot be turned off")
-	}
+// SetEnabled switches the contact on or off, the owner included. Off keeps
+// the record — policy, override, brief, model, identities, guard, and the
+// channels it is Off on — so re-enabling costs nothing.
+func (c *Contact) SetEnabled(on bool, now time.Time) {
 	c.enabled, c.updatedAt = on, now
+}
+
+// SetOffChannels replaces the channels the contact is Off on.
+func (c *Contact) SetOffChannels(channels []string, now time.Time) error {
+	names := make([]string, 0, len(channels))
+	for _, name := range channels {
+		name = strings.ToLower(strings.TrimSpace(name))
+		if !slices.Contains(valueobject.ContactChannels, name) {
+			return fmt.Errorf("unknown contact channel %q", name)
+		}
+		names = append(names, name)
+	}
+	c.offChannels, c.updatedAt = sortedChannels(names), now
 	return nil
+}
+
+// sortedChannels is a sorted copy without repeats.
+func sortedChannels(channels []string) []string {
+	return slices.Compact(slices.Sorted(slices.Values(channels)))
 }
 
 // Rename sets the display name.
@@ -238,7 +272,7 @@ func (c *Contact) RemoveIdentity(id valueobject.ContactIdentity, now time.Time) 
 }
 
 // Absorb moves from's identities into c. c keeps its own name, notes,
-// brief, model, and policy.
+// brief, model, policy, and Off settings.
 func (c *Contact) Absorb(from *Contact, now time.Time) error {
 	if from == nil || c.id == from.id {
 		return errors.New("a contact cannot be merged into itself")

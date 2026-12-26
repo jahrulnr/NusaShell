@@ -965,7 +965,7 @@ func TestRunTurnRecordsOriginAndDedups(t *testing.T) {
 	if !strings.Contains(got[0], "turn origin: web") {
 		t.Fatalf("web origin reminder = %q", got[0])
 	}
-	if want := `{"kind":"web"}`; conv.Announced()["origin"] != want {
+	if want := "turn origin: web"; conv.Announced()["origin"] != want {
 		t.Fatalf("announced origin = %q, want %q", conv.Announced()["origin"], want)
 	}
 
@@ -1006,8 +1006,33 @@ func TestRunTurnRecordsOriginAndDedups(t *testing.T) {
 	if got := recordReminders(stored, "origin"); len(got) != 3 {
 		t.Fatal("origin reminders did not persist")
 	}
-	if want := `{"kind":"automation","name":"Daily report"}`; stored.Announced()["origin"] != want {
+	if want := `turn origin: automation "Daily report"`; stored.Announced()["origin"] != want {
 		t.Fatalf("persisted announced origin = %q, want %q", stored.Announced()["origin"], want)
+	}
+}
+
+func TestOriginOldJSONBaselineAnnouncedOnce(t *testing.T) {
+	d := Deps{Credentials: testCredentials{},
+		SummaryTool: mustSummaryTool(t),
+		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
+		Config:      config.ConversationConfig{MaxTurnStep: 4},
+	}
+	conv := seedRoom(t, d.Convs, "room", "hi")
+	driver := EnvironmentBundle{DefaultRoot: "/work"}
+	conv.Announce("origin", `{"kind":"web"}`)
+	origin := valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}
+	if err := d.syncContext(t.Context(), conv.ID(), conv, driver, origin); err != nil {
+		t.Fatal(err)
+	}
+	got := recordReminders(conv, "origin")
+	if len(got) != 1 || !strings.Contains(got[0], "turn origin: web") {
+		t.Fatalf("origin reminders = %v", got)
+	}
+	if err := d.syncContext(t.Context(), conv.ID(), conv, driver, origin); err != nil {
+		t.Fatal(err)
+	}
+	if len(recordReminders(conv, "origin")) != 1 {
+		t.Fatal("second sync should not re-announce the same origin line")
 	}
 }
 
@@ -1113,7 +1138,7 @@ func TestSyncContextBundlesWorkerNote(t *testing.T) {
 	if notes != 1 {
 		t.Fatalf("reminder messages = %d, want the two blocks in one", notes)
 	}
-	if got := conv.Announced()["origin"]; got != `{"kind":"web"}` {
+	if got := conv.Announced()["origin"]; got != "turn origin: web" {
 		t.Fatalf("announced origin = %q", got)
 	}
 	if got := conv.Announced()["worker"]; got != `{"workerOf":"c_parent","envelope":"read"}` {

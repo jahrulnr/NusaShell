@@ -15,8 +15,8 @@ func TestTurnOriginNormalizesAndDescribes(t *testing.T) {
 		want     string
 	}{
 		{"web drops name", TurnOrigin{Kind: enum.TurnOriginWeb, Name: "ignored"}, true, "", "web"},
-		{"channel names the chat", TurnOrigin{Kind: enum.TurnOriginChannel, Name: " telegram "}, true, "telegram", "chat channel telegram"},
-		{"channel without a name", TurnOrigin{Kind: enum.TurnOriginChannel}, true, "", "a chat channel"},
+		{"channel names the chat", TurnOrigin{Kind: enum.TurnOriginChannel, Name: " telegram "}, true, "telegram", "chat channel telegram — when its message needs no answer (a bare acknowledgement, an emoji, a closing thanks, a bot repeating itself), reply with exactly NO_REPLY and nothing is sent"},
+		{"channel without a name", TurnOrigin{Kind: enum.TurnOriginChannel}, true, "", "a chat channel — when its message needs no answer (a bare acknowledgement, an emoji, a closing thanks, a bot repeating itself), reply with exactly NO_REPLY and nothing is sent"},
 		{"automation quotes its name", TurnOrigin{Kind: enum.TurnOriginAutomation, Name: "Daily report"}, true, "Daily report", `automation "Daily report"`},
 		{"automation without a name", TurnOrigin{Kind: enum.TurnOriginAutomation}, true, "", "an automation run"},
 		{"conversation drops name", TurnOrigin{Kind: enum.TurnOriginConversation, Name: "ignored"}, true, "", "another NusaShell thread"},

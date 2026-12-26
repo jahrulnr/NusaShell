@@ -24,14 +24,20 @@ import (
 // payload's restorable fields let a recalled input return to the draft
 // unchanged.
 type inputDTO struct {
-	InputID      string     `json:"inputId"`
-	Status       string     `json:"status"`
-	Text         string     `json:"text"`
-	Origin       string     `json:"origin,omitempty"`
-	TargetTurnID string     `json:"targetTurnId,omitempty"`
-	AcceptedAt   time.Time  `json:"acceptedAt"`
-	HeldAt       *time.Time `json:"heldAt,omitempty"`
-	HoldReason   string     `json:"holdReason,omitempty"`
+	InputID      string                   `json:"inputId"`
+	Status       string                   `json:"status"`
+	Text         string                   `json:"text"`
+	Origin       string                   `json:"origin,omitempty"`
+	UserType     string                   `json:"userType,omitempty"`
+	Relay        *valueobject.Relay       `json:"relay,omitempty"`
+	Event        *valueobject.SystemEvent `json:"event,omitempty"`
+	Handoff      *valueobject.Handoff     `json:"handoff,omitempty"`
+	Dispatch     *valueobject.Dispatch    `json:"dispatch,omitempty"`
+	Chat         *valueobject.ChatSource  `json:"chat,omitempty"`
+	TargetTurnID string                   `json:"targetTurnId,omitempty"`
+	AcceptedAt   time.Time                `json:"acceptedAt"`
+	HeldAt       *time.Time               `json:"heldAt,omitempty"`
+	HoldReason   string                   `json:"holdReason,omitempty"`
 	// Input is the restorable submission resolved for the draft —
 	// references, live upload refs, annotation notes, and
 	// what could not be restored. Absent when the document cannot be read.
@@ -67,6 +73,8 @@ func (s *server) toInputDTO(ctx context.Context, convID string, rec entity.Accep
 		return inputDTO{}, err
 	}
 	out.Input = input
+	p := appjob.ProvenanceFromPayload(rec.Payload())
+	out.UserType, out.Relay, out.Event, out.Handoff, out.Dispatch, out.Chat = p.UserType, p.Relay, p.Event, p.Handoff, p.Dispatch, p.Chat
 	return out, nil
 }
 

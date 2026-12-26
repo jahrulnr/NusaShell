@@ -167,6 +167,64 @@ test('the tray renders the server list — preview, Edit, and remove', async () 
   }
 });
 
+test('a foreign queued line names its sender and has no Edit', async () => {
+  const cases = [
+    [item({ inputId: 'in_a', text: 'run the watch', userType: 'dispatch', dispatch: { source: 'automation', id: 'au_1', name: 'WEC CVE watch' } }), /Automation · WEC CVE watch/, false],
+    [item({ inputId: 'in_b', text: 'do the ticket', userType: 'dispatch', dispatch: { source: 'board', ref: '448', name: 'Title', projectId: 'p1' } }), /Board · #448/, false],
+    [item({ inputId: 'in_c', text: 'from lion', userType: 'relay', relay: { id: 'c_lion', label: 'lion' } }), /Relayed · @lion/, false],
+    [item({ inputId: 'in_d', text: 'brief', userType: 'relay', handoff: { kind: 'update' } }), /Fusion lead · Update from the lead/, false],
+    [item({ inputId: 'in_e', text: 'from Ana', chat: { channel: 'whatsapp', sender: 'Ana', owner: false } }), /Ana · WhatsApp/, false],
+    [item({ inputId: 'in_f', text: 'owner words' }), /owner words/, true],
+  ];
+  for (const [queued, label, editable] of cases) {
+    const r = chat.room('c_tray_' + queued.inputId);
+    r.id = r.id || ('c_tray_' + queued.inputId);
+    r.info = { projectId: 'p1' };
+    r.inputItems = [queued];
+    const host = mount(html`<${Tray} room=${r} />`);
+    try {
+      const row = host.querySelector('[data-tray-row="queued"]');
+      assert.ok(row, 'the queued row is missing for ' + queued.inputId);
+      assert.match(row.textContent, label);
+      assert.equal([...row.querySelectorAll('button')].some((b) => b.textContent === 'Edit'), editable);
+      assert.ok([...row.querySelectorAll('button')].some((b) => b.getAttribute('aria-label') === 'Remove from queue'));
+    } finally {
+      render(null, host);
+      host.remove();
+    }
+  }
+});
+
+test('editQueuedInput refuses a foreign item and leaves the draft alone', async () => {
+  mockApi({
+    'POST /api/conversations/c_tray/inputs/in_1/recall': 204,
+    'GET /api/conversations/c_tray/inputs': { data: [] },
+  });
+  const r = chat.room('c_tray');
+  r.id = 'c_tray';
+  r.draft = 'keep me';
+  r.queueState = { waiting: 1, held: null };
+  const foreign = item({ inputId: 'in_1', text: 'run the watch', userType: 'dispatch', dispatch: { source: 'automation', name: 'Watch' } });
+  r.inputItems = [foreign];
+  assert.equal(await chat.editQueuedInput(r, foreign), false);
+  assert.equal(r.draft, 'keep me');
+  assert.equal(inputActions().length, 0, 'a refused edit does not recall');
+});
+
+test('✕ still removes a foreign queued line', async () => {
+  mockApi({
+    'POST /api/conversations/c_tray/inputs/in_1/recall': 204,
+    'GET /api/conversations/c_tray/inputs': { data: [] },
+  });
+  const r = chat.room('c_tray');
+  r.id = 'c_tray';
+  r.queueState = { waiting: 1, held: null };
+  r.inputItems = [item({ inputId: 'in_1', text: 'run the watch', userType: 'dispatch', dispatch: { source: 'automation', name: 'Watch' } })];
+  assert.equal(await chat.recallQueuedInput(r, r.inputItems[0]), true);
+  await sleep(20);
+  assert.ok(inputActions().some((c) => c.url.endsWith('/inputs/in_1/recall')));
+});
+
 test('✕ recalls the acceptance without a confirm', async () => {
   // Action routes precede nothing here — there is no collection POST to
   // shadow them; the list read answers empty after the recall.

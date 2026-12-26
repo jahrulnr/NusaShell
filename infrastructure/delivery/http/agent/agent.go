@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -36,7 +37,7 @@ type Service interface {
 	ModelList(ctx context.Context, id string) (appagent.ModelList, error)
 	// Options reports the session options the agent offers — its modes and
 	// config options — before any room exists.
-	Options(ctx context.Context, id string) ([]dservice.AgentOption, dservice.OptionsState, dservice.OptionsSource, error)
+	Options(ctx context.Context, id, modelID string) ([]dservice.AgentOption, dservice.OptionsState, dservice.OptionsSource, error)
 	Status(ctx context.Context, id string) (appagent.Status, error)
 	Authenticate(ctx context.Context, id, methodID string) error
 	Logout(ctx context.Context, id string) error
@@ -310,7 +311,7 @@ func (s *server) options(c *gin.Context) {
 	if !ok {
 		return
 	}
-	out, state, source, err := s.svc.Options(c.Request.Context(), id)
+	out, state, source, err := s.svc.Options(c.Request.Context(), id, strings.TrimSpace(c.Query("modelId")))
 	if err != nil {
 		transport.RespondError(c, err)
 		return

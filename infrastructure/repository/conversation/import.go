@@ -10,9 +10,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 // ErrRoomImportConflict reports an existing room whose stored content differs
@@ -44,7 +46,6 @@ func importedMeta(room ImportedRoom) metaRecord {
 		EnvironmentTargetID: room.EnvironmentTargetID,
 		Pinned:              room.Pinned,
 		Sandboxed:           room.Sandboxed,
-		AgentOptions:        room.AgentOptions,
 		Studio:              room.Studio.String(),
 		Usage:               usageRecord{InputTokens: room.Usage.InputTokens, CacheReadTokens: room.Usage.CacheReadTokens, CacheWriteTokens: room.Usage.CacheWriteTokens, OutputTokens: room.Usage.OutputTokens},
 		MessageCount:        len(room.Messages),
@@ -65,7 +66,23 @@ func importedMeta(room ImportedRoom) metaRecord {
 			Count: p.Count(), Duration: p.Duration(), GenerateAudio: p.GenerateAudio(),
 		}
 	}
+	m.AgentOptionsByModel = importAgentOptionsByModel(room)
 	return m
+}
+
+func importAgentOptionsByModel(room ImportedRoom) map[string]valueobject.ConfigSelections {
+	if len(room.AgentOptionsByModel) > 0 {
+		out := make(map[string]valueobject.ConfigSelections, len(room.AgentOptionsByModel))
+		for k, v := range room.AgentOptionsByModel {
+			out[k] = slices.Clone(v)
+		}
+		return out
+	}
+	if len(room.AgentOptions) == 0 {
+		return nil
+	}
+	base, _ := valueobject.ParseAgentModelID(room.ModelID)
+	return map[string]valueobject.ConfigSelections{base: slices.Clone(room.AgentOptions)}
 }
 
 // importedActive encodes the message tail exactly as Import always has —

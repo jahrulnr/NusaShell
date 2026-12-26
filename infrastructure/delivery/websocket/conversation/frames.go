@@ -15,6 +15,7 @@ import (
 	"io"
 	"time"
 
+	appjob "github.com/jahrulnr/nusashell/application/job"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/mediacodec"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/turninput"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
@@ -210,14 +211,20 @@ type inputsPayload struct {
 
 // heldInputPayload is the held head as the room DTO renders it.
 type heldInputPayload struct {
-	InputID      string     `json:"inputId"`
-	Status       string     `json:"status"`
-	Text         string     `json:"text"`
-	Origin       string     `json:"origin,omitempty"`
-	TargetTurnID string     `json:"targetTurnId,omitempty"`
-	AcceptedAt   time.Time  `json:"acceptedAt"`
-	HeldAt       *time.Time `json:"heldAt,omitempty"`
-	HoldReason   string     `json:"holdReason,omitempty"`
+	InputID      string                   `json:"inputId"`
+	Status       string                   `json:"status"`
+	Text         string                   `json:"text"`
+	Origin       string                   `json:"origin,omitempty"`
+	TargetTurnID string                   `json:"targetTurnId,omitempty"`
+	AcceptedAt   time.Time                `json:"acceptedAt"`
+	HeldAt       *time.Time               `json:"heldAt,omitempty"`
+	HoldReason   string                   `json:"holdReason,omitempty"`
+	UserType     string                   `json:"userType,omitempty"`
+	Relay        *valueobject.Relay       `json:"relay,omitempty"`
+	Event        *valueobject.SystemEvent `json:"event,omitempty"`
+	Handoff      *valueobject.Handoff     `json:"handoff,omitempty"`
+	Dispatch     *valueobject.Dispatch    `json:"dispatch,omitempty"`
+	Chat         *valueobject.ChatSource  `json:"chat,omitempty"`
 }
 
 func heldInputFrame(rec entity.AcceptedInput) *heldInputPayload {
@@ -236,6 +243,8 @@ func heldInputFrame(rec entity.AcceptedInput) *heldInputPayload {
 	if reason := rec.HoldReason(); reason != "" {
 		out.HoldReason = reason.String()
 	}
+	p := appjob.ProvenanceFromPayload(rec.Payload())
+	out.UserType, out.Relay, out.Event, out.Handoff, out.Dispatch, out.Chat = p.UserType, p.Relay, p.Event, p.Handoff, p.Dispatch, p.Chat
 	return out
 }
 
@@ -378,6 +387,7 @@ type steerOrigin struct {
 	Relay    *valueobject.Relay       `json:"relay,omitempty"`
 	Event    *valueobject.SystemEvent `json:"event,omitempty"`
 	Handoff  *valueobject.Handoff     `json:"handoff,omitempty"`
+	Dispatch *valueobject.Dispatch    `json:"dispatch,omitempty"`
 	Chat     *valueobject.ChatSource  `json:"chat,omitempty"`
 }
 

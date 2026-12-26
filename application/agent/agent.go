@@ -251,28 +251,35 @@ func (app *AgentApp) checkDefaults(ctx context.Context, candidate *aggregate.Age
 	if err := probe.SetDefaults(candidate.Defaults()); err != nil {
 		return apperror.New(400, "invalid agent defaults", err)
 	}
-	options, _, _, err := app.runtime.Options(ctx, &probe, "")
-	if err != nil {
-		return apperror.New(502, "could not check the defaults against the agent", err)
-	}
+	modelID := ""
 	for _, pick := range defaults {
 		// The model selector is kept out of the session-option list — the
 		// picker renders it as a model, not as config — but it is still a
 		// valid default. Validate it against the model catalog instead of
 		// asking the option list for an entry it deliberately does not have.
+		if pick.ID != "model" {
+			continue
+		}
+		models, err := app.runtime.Models(ctx, &probe)
+		if err != nil {
+			return apperror.New(502, "could not check the defaults against the agent", err)
+		}
+		// A model default is a row id or one of the group's advertised
+		// member ids — the same ids a send may name (#285 design B).
+		offered := slices.ContainsFunc(models, func(m dservice.AgentModel) bool {
+			return m.ID == pick.Value || slices.ContainsFunc(m.Members, func(mm dservice.AgentModelMember) bool { return mm.ID == pick.Value })
+		})
+		if !offered {
+			return apperror.New(400, "the agent does not offer "+pick.Value+" for "+pick.ID, nil)
+		}
+		modelID = pick.Value
+	}
+	options, _, _, err := app.runtime.Options(ctx, &probe, "", modelID)
+	if err != nil {
+		return apperror.New(502, "could not check the defaults against the agent", err)
+	}
+	for _, pick := range defaults {
 		if pick.ID == "model" {
-			models, err := app.runtime.Models(ctx, &probe)
-			if err != nil {
-				return apperror.New(502, "could not check the defaults against the agent", err)
-			}
-			// A model default is a row id or one of the group's advertised
-			// member ids — the same ids a send may name (#285 design B).
-			offered := slices.ContainsFunc(models, func(m dservice.AgentModel) bool {
-				return m.ID == pick.Value || slices.ContainsFunc(m.Members, func(mm dservice.AgentModelMember) bool { return mm.ID == pick.Value })
-			})
-			if !offered {
-				return apperror.New(400, "the agent does not offer "+pick.Value+" for "+pick.ID, nil)
-			}
 			continue
 		}
 		i := slices.IndexFunc(options, func(o dservice.AgentOption) bool { return o.ID == pick.ID })
@@ -597,7 +604,7 @@ func (app *AgentApp) ModelList(ctx context.Context, id string) (ModelList, error
 // Each agent defines its own set — the ids, names, and values are the
 // agent's, not ours — so the owner's UI is generated from this rather than
 // from a fixed list.
-func (app *AgentApp) Options(ctx context.Context, id string) ([]dservice.AgentOption, dservice.OptionsState, dservice.OptionsSource, error) {
+func (app *AgentApp) Options(ctx context.Context, id, modelID string) ([]dservice.AgentOption, dservice.OptionsState, dservice.OptionsSource, error) {
 	if app.runtime == nil {
 		return nil, dservice.OptionsUnavailable, dservice.OptionsSourceNone, apperror.New(503, "agent runtime unavailable", nil)
 	}
@@ -605,7 +612,7 @@ func (app *AgentApp) Options(ctx context.Context, id string) ([]dservice.AgentOp
 	if err != nil {
 		return nil, dservice.OptionsUnavailable, dservice.OptionsSourceNone, err
 	}
-	return app.runtime.Options(ctx, a, "")
+	return app.runtime.Options(ctx, a, "", modelID)
 }
 
 // AuthMethod is one way to sign the agent in. A terminal method is

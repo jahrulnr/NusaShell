@@ -191,6 +191,26 @@ test('continuing says the harness is on it', () => {
   } finally { unmount(host); }
 });
 
+test('the interrupted divider carries the transcript row gap as its bottom margin', () => {
+  const r = chat.room('c_gap');
+  Object.assign(r, interruptedRoom({
+    id: 'c_gap',
+    messages: [
+      { id: 'u1', role: 'user', content: 'answer this' },
+      { id: 'm2', role: 'assistant', content: 'partial', finishReason: 'interrupted' },
+    ],
+  }));
+  const host = mount(html`<${Transcript} room=${r} scroller=${{ current: doc.createElement('div') }} />`);
+  try {
+    const line = [...host.querySelectorAll('div.text-xs.text-faint')]
+      .find((el) => el.textContent.trim() === '— interrupted');
+    assert.ok(line, 'the interrupted divider did not render');
+    // mb-4 is the same 1rem the transcript's gap-4 puts between sibling rows,
+    // matching the compacted block after the copy footer pulls itself up.
+    assert.ok(line.classList.contains('mb-4'), 'the interrupted divider has no bottom margin');
+  } finally { unmount(host); }
+});
+
 test('the settings page carries the global auto-continue toggle', () => {
   const convo = FIELDS.find((g) => g.group === 'Turns');
   const leaf = convo.items.find((f) => f.key === 'conversation.auto_continue');

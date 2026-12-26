@@ -190,3 +190,39 @@ func TestContactsListPaging(t *testing.T) {
 		t.Fatalf("filtered queries = %v", f.queries)
 	}
 }
+
+// --answer and --off-channels send enabled and offChannels, and only when
+// they are given; a bad --answer never reaches the server.
+func TestContactsAnswerFlags(t *testing.T) {
+	t.Setenv("CONFIG_PATH", filepath.Join(t.TempDir(), "config.json"))
+	f := &fakeServer{reply: `{"id":"contact_1"}`}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"set", "contact_1", "--answer", "off"}, `{"enabled":false}`},
+		{[]string{"set", "contact_1", "--answer", "on", "--off-channels", "telegram, whatsapp"}, `{"enabled":true,"offChannels":["telegram","whatsapp"]}`},
+		{[]string{"set", "contact_1", "--off-channels", ""}, `{"offChannels":[]}`},
+		{[]string{"set", "contact_1", "--notes", "n"}, `{"notes":"n"}`},
+		{[]string{"add", "--name", "Ana", "--policy", "trusted", "--answer", "off", "--off-channels", "telegram"},
+			`{"brief":"","enabled":false,"identities":[],"model":{},"name":"Ana","notes":"","offChannels":["telegram"],"policy":"trusted"}`},
+	} {
+		f.body = nil
+		code, _, errOut := runContacts(t, srv, tc.args...)
+		if got, _ := json.Marshal(f.body); code != 0 || string(got) != tc.want {
+			t.Fatalf("%v = %d %s, body %s, want %s", tc.args, code, errOut, got, tc.want)
+		}
+	}
+
+	f.method, f.path = "", ""
+	for _, op := range [][]string{{"set", "contact_1"}, {"add", "--name", "x", "--policy", "guest"}} {
+		for _, value := range []string{"maybe", ""} {
+			if code, _, _ := runContacts(t, srv, append(op, "--answer", value)...); code != 2 || f.method != "" || f.path != "" {
+				t.Fatalf("%v --answer %q = %d, request %q %q", op, value, code, f.method, f.path)
+			}
+		}
+	}
+}

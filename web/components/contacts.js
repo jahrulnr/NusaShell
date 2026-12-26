@@ -58,7 +58,7 @@ const TONES = {
 };
 
 const POLICY_STATUS = {
-  owner: { label: 'Owner', tone: 'accent', reason: 'This is you — always on.' },
+  owner: { label: 'Owner', tone: 'accent', reason: 'This is you.' },
   trusted: { label: 'Trusted', tone: 'ok', reason: 'A contact with the Trusted policy.' },
   guest: { label: 'Guest', tone: 'warn', reason: 'A contact with the Guest policy.' },
   blocked: { label: 'Blocked', tone: 'bad', reason: 'Blocked. Never answered — not in direct messages, not in any group.' },
@@ -85,6 +85,21 @@ export const primaryChannel = (entry) => entry?.identities?.[0]?.channel || entr
 
 export const entryName = (entry) => entry?.name || fallbackName(entry);
 
+// offState is the one Off rule a person's status, sentence, and switches
+// read. `addressed` are the channels the person has an address on, and `off`
+// the ones among them they are Off on; a stored Off channel without an
+// address is not in either. `full` is Off everywhere: the switch, or every
+// addressed channel — the server's own word when no draft stands in.
+function offState(entry, draft) {
+  const from = draft || entry;
+  const addressed = CHANNELS.map((c) => c.value).filter((c) => (from?.identities || []).some((i) => i.channel === c));
+  const off = addressed.filter((c) => (from?.offChannels || []).includes(c));
+  const full = !draft && entry?.recorded
+    ? entry.status === 'off'
+    : from?.enabled === false || (addressed.length > 0 && off.length === addressed.length);
+  return { addressed, off, full, partly: !full && off.length > 0, names: off.map(channelName) };
+}
+
 // statusOf is the permission decision for an entry, with a draft's choices
 // standing in when one exists. It is deliberately not derived from `health`.
 export function statusOf(entry, draft, policies = []) {
@@ -96,8 +111,13 @@ export function statusOf(entry, draft, policies = []) {
     if (draft.memberDefault === 'guest') return { key: 'guests_allowed', ...GROUP_STATUS.guests_allowed };
     return { key: 'contacts_only', ...GROUP_STATUS.contacts_only };
   }
+  const { full, partly, names } = offState(entry, draft);
+  const offOn = names.join(' and ');
   if (entry.recorded && (draft?.policy ?? entry.policy) === 'owner') {
-    return { key: 'owner', ...POLICY_STATUS.owner };
+    const owner = { key: 'owner', ...POLICY_STATUS.owner };
+    if (full) return { key: 'off', label: 'Owner · Off', tone: 'faint', reason: 'This is you. The assistant isn’t answering your messages.' };
+    if (partly) return { ...owner, label: `Owner · Off on ${offOn}`, reason: `This is you. Your messages on ${offOn} aren’t answered.` };
+    return owner;
   }
   if (!entry.recorded && !draft) {
     // What happens if this person writes now: their channel's stranger rule.
@@ -105,11 +125,13 @@ export function statusOf(entry, draft, policies = []) {
     return { key: 'off', ...POLICY_STATUS.off, reason: `Not a contact — ${channelName(primaryChannel(entry))}’s stranger rule doesn’t answer their direct messages.` };
   }
   const policy = draft?.policy ?? entry.policy;
-  const enabled = draft ? draft.enabled !== false : entry.enabled !== false;
   if (policy === 'blocked') return { key: 'blocked', ...POLICY_STATUS.blocked };
-  if (!enabled) return { key: 'off', ...POLICY_STATUS.off };
-  if (POLICY_STATUS[policy]) return { key: policy, ...POLICY_STATUS[policy] };
-  return { key: 'custom', label: policyName(policies, policy), tone: 'muted', reason: `A contact with the ${policyName(policies, policy)} policy.` };
+  if (full) return { key: 'off', ...POLICY_STATUS.off };
+  const status = POLICY_STATUS[policy]
+    ? { key: policy, ...POLICY_STATUS[policy] }
+    : { key: 'custom', label: policyName(policies, policy), tone: 'muted', reason: `A contact with the ${policyName(policies, policy)} policy.` };
+  if (partly) return { ...status, label: `${status.label} · Off on ${offOn}`, reason: `${status.reason} Off on ${offOn}.` };
+  return status;
 }
 
 // HEALTH is the metadata badge vocabulary; each one explains itself on the
@@ -148,20 +170,20 @@ export function effectSentence(kind, entry, draft, coverage = []) {
     if (rule === 'guest') return `Not a contact. ${channel}’s stranger rule answers their direct messages as a **Guest**.`;
     return `Not a contact. Their direct messages aren’t answered (${channel}’s stranger rule: ${RULE_LABEL[rule] || 'Refuse'}).`;
   }
-  if (draft && !draft.recorded) {
-    // Adding this person: the sentence describes what saving would do.
-    if (draft.policy === 'blocked') return POLICY_STATUS.blocked.reason;
-    return `This person can write direct messages as **${policyShort(draft.policy)}**. In groups, the group’s ceiling still applies.`;
+  // A new contact's draft reads the same way: what saving would do.
+  const policy = draft?.policy ?? entry?.policy;
+  if (policy === 'blocked') return POLICY_STATUS.blocked.reason;
+  const { full, partly, names } = offState(entry, draft);
+  const offOn = names.map((n) => `**${n}**`).join(' and ');
+  if (policy === 'owner') {
+    if (full) return 'Turned off. The assistant doesn’t answer your messages on any channel. In a group that allows guests you speak as a guest. Your settings are kept for when you turn it back on.';
+    if (partly) return `This is you. You can use everything here, except on ${offOn}, where your messages aren’t answered.`;
+    return 'This is you. You can use everything here.';
   }
-  if (draft?.policy === 'owner' || (!draft && entry?.policy === 'owner')) {
-    return 'This is you. You can use everything here, and this can’t be turned off.';
-  }
-  if (draft?.policy === 'blocked' || (!draft && entry?.policy === 'blocked')) return POLICY_STATUS.blocked.reason;
-  if (draft?.enabled === false || (!draft && entry?.recorded && entry?.enabled === false)) {
+  if (full) {
     return 'Turned off. Their direct messages aren’t answered. In a group that allows guests they speak as a guest, like anyone who isn’t a contact. Their settings are kept for when you turn them back on.';
   }
-  const policy = draft?.policy ?? entry?.policy;
-  return `This person can write direct messages as **${policyShort(policy)}**. In groups, the group’s ceiling still applies.`;
+  return `This person can write direct messages as **${policyShort(policy)}**${partly ? `, but not on ${offOn}, where they’re turned off` : ''}. In groups, the group’s ceiling still applies.`;
 }
 
 const policyShort = (id) => (POLICY_LABELS.get(id) || id || '').replace(' — you', '').replace(' — never answered', '');
@@ -227,7 +249,7 @@ function initialDraft(entry, record) {
   if (entry.recorded && record) {
     return {
       kind: 'person', recorded: true, contactId: record.id, name: record.name, policy: record.policy,
-      enabled: record.enabled !== false, notes: record.notes || '', brief: record.brief || '', model: record.model || {},
+      enabled: record.enabled !== false, offChannels: [...(record.offChannels || [])].sort(), notes: record.notes || '', brief: record.brief || '', model: record.model || {},
       identities: record.identities || [],
       override: record.accessOverride || {},
       overrideTools: record.accessOverride?.tools ?? null,
@@ -236,7 +258,7 @@ function initialDraft(entry, record) {
     };
   }
   return {
-    kind: 'person', recorded: false, name: entry.name || '', policy: 'guest', enabled: true,
+    kind: 'person', recorded: false, name: entry.name || '', policy: 'guest', enabled: true, offChannels: [],
     notes: '', brief: '', model: {},
     identities: entry.identities?.length ? entry.identities : entry.externalId ? [{ channel: entry.channels[0], externalId: entry.externalId }] : [],
     override: {}, overrideTools: null, guardOn: false, guard: guardValue(null),
@@ -258,6 +280,7 @@ export function personBody(entry, record, draft) {
   const base = initialDraft(entry, record);
   if (!draft.recorded) {
     const body = { name: draft.name.trim(), policy: draft.policy, enabled: draft.enabled, identities: draft.identities };
+    if (draft.offChannels.length) body.offChannels = draft.offChannels;
     if (draft.notes) body.notes = draft.notes;
     if (draft.brief) body.brief = draft.brief;
     if (!isEmptyModel(draft.model)) body.model = draft.model;
@@ -280,6 +303,7 @@ export function personBody(entry, record, draft) {
   if (sig(draft.identities) !== sig(base.identities)) body.identities = draft.identities;
   if (draft.policy !== base.policy) body.policy = draft.policy;
   if (draft.enabled !== base.enabled) body.enabled = draft.enabled;
+  if (sig(draft.offChannels) !== sig(base.offChannels)) body.offChannels = draft.offChannels;
   const toolsMoved = sig(draft.overrideTools ?? null) !== sig(base.overrideTools ?? null);
   if (draft.guardOn !== base.guardOn || (draft.guardOn && sig(draft.guard) !== sig(base.guard)) || toolsMoved) {
     // The override is replaced whole, so every field this page does not edit
@@ -879,7 +903,7 @@ function ContactRow({ entry, status, draft, onOpen }) {
     <span class="flex-1 min-w-0 flex flex-col gap-1">
       <span class="flex flex-wrap items-center gap-2">
         <span class="truncate text-sm font-medium">${entryName(entry)}</span>
-        <span class=${cx('text-2xs px-1.5 py-0.5 rounded border shrink-0', tone.chip)} title=${status.reason || ''}>${status.label}</span>
+        <span class=${cx('text-2xs px-1.5 py-0.5 rounded border min-w-0 break-words', tone.chip)} title=${status.reason || ''}>${status.label}</span>
         ${draft && html`<span class="text-2xs px-1 rounded border border-accent text-accent shrink-0">Draft</span>`}
       </span>
       <span class="flex flex-wrap items-center gap-x-2 gap-y-1 text-2xs text-faint">
@@ -1071,26 +1095,34 @@ function Detail({ open, recordOf, recordStateOf, onRecordRead, onRecordRetry, po
     bump((n) => n + 1);
   };
 
-  return html`<div class="flex flex-col gap-4">
-    <div class="flex items-center gap-2">
+  const shownIds = ids.filter(Boolean);
+  const meta = [
+    (entry.channels || []).map(channelName).join(', '),
+    entry.lastSeenAt && `last seen ${relTime(entry.lastSeenAt)}`,
+    entry.participants ? `${entry.participants} members` : '',
+  ].filter(Boolean);
+  const chips = healthChips(entry);
+  const hasHealth = chips.length > 0 || (entry.recorded && !entry.configured);
+
+  return html`<div class="flex flex-col">
+    <div class="flex items-center gap-2 mb-4">
       <${Button} kind="ghost" onClick=${onBack}><${Icon} name="arrowLeft" size=${14} /> ${kindLabel}</${Button}>
     </div>
     <${PageHeader}
-      title=${html`<span class="inline-flex flex-wrap items-center gap-2 min-w-0">${entryName(entry)}<span class=${cx('text-2xs px-1.5 py-0.5 rounded border', tone.chip)} title=${status.reason || ''}>${status.label}</span></span>`}
-      desc=${html`<span class="flex flex-wrap items-center gap-2 text-xs text-faint">
-        ${ids.filter(Boolean).map((x) => html`<span key=${x} class="font-mono">${x}</span><${Copy} text=${x} label=${'Copy ' + x} />`)}
-        <span>· ${(entry.channels || []).map(channelName).join(', ')}</span>
-        ${entry.lastSeenAt && html`<span>· last seen ${relTime(entry.lastSeenAt)}</span>`}
-        ${entry.participants ? html`<span>· ${entry.participants} members</span>` : null}
+      title=${html`<span class="inline-flex flex-wrap items-center gap-2 min-w-0">${entryName(entry)}<span class=${cx('text-2xs px-1.5 py-0.5 rounded border min-w-0 break-words', tone.chip)} title=${status.reason || ''}>${status.label}</span></span>`}
+      desc=${(shownIds.length > 0 || meta.length > 0) && html`<span class="flex flex-wrap items-center gap-2 text-xs text-faint">
+        ${shownIds.map((x) => html`<span key=${x} class="font-mono">${x}</span><${Copy} text=${x} label=${'Copy ' + x} />`)}
+        ${meta.map((m, i) => html`<span key=${m}>${i > 0 || shownIds.length > 0 ? '· ' : ''}${m}</span>`)}
       </span>`} />
-    <div class="flex flex-col gap-1">
-      ${healthChips(entry).length > 0 && html`<div class="flex flex-col gap-1">
-        ${healthChips(entry).map((h) => html`<span key=${h.key} class="text-2xs text-warn flex items-start gap-1.5">
+    <div class="flex flex-col gap-4">
+    ${hasHealth && html`<div class="flex flex-col gap-1">
+      ${chips.length > 0 && html`<div class="flex flex-col gap-1">
+        ${chips.map((h) => html`<span key=${h.key} class="text-2xs text-warn flex items-start gap-1.5">
           <${Icon} name="alert" size=${12} class="shrink-0 mt-0.5" /><span><span class="font-medium">${h.label}:</span> ${h.why}</span>
         </span>`)}
       </div>`}
       ${entry.recorded && !entry.configured && html`<p class="text-2xs text-faint">Imported and never configured — unlinking ${channelName(primaryChannel(entry))} forgets this record.</p>`}
-    </div>
+    </div>`}
 
     <div class="rounded-xl border border-accent/40 bg-accent/5 px-4 py-3">
       <p class="text-sm leading-relaxed">${emph(effectSentence(entry.kind, entry, draft, coverage))}</p>
@@ -1119,6 +1151,7 @@ function Detail({ open, recordOf, recordStateOf, onRecordRead, onRecordRetry, po
         <${Button} kind="primary" busy=${busy} onClick=${save}>${!draft.recorded ? (entry.kind === 'group' ? 'Add group' : 'Add as contact') : 'Save'}</${Button}>
       </div>`}
     </div>`}
+    </div>
   </div>`;
 }
 
@@ -1138,6 +1171,11 @@ function PersonForm({ entry, record, draft, edit, policies, guardAssigned, chatM
   const policyRules = policies.find((p) => p.value === draft.policy)?.rules;
   const runtimes = policyRules?.runtimes;
   const candidates = duplicates || [];
+  const answering = draft.policy === 'blocked' ? 'blocked' : draft.enabled === false ? 'off' : 'on';
+  const { addressed, off } = offState(entry, draft);
+  // One answered channel needs no switch; an Off one always keeps its own, so
+  // it can be turned back on.
+  const channelSwitches = answering === 'on' && (addressed.length > 1 || off.length > 0);
   const policyGuard = (id) => guardValue(policies.find((p) => p.value === id)?.rules?.guard);
   // The exec box edits the contact's tool override (#209): the checked
   // state reads the effective tools — the override when set, else the
@@ -1166,19 +1204,25 @@ function PersonForm({ entry, record, draft, edit, policies, guardAssigned, chatM
   return html`<div class="flex flex-col gap-3">
     <${FormSection} title="Answering">
       <div class="flex gap-1 p-0.5 rounded-lg bg-raised border border-line w-fit" role="radiogroup" aria-label="Answering">
-        ${[['on', 'On'], ['off', 'Off'], ['blocked', 'Blocked']].map(([v, t]) => {
-          const cur = draft.policy === 'blocked' ? 'blocked' : draft.enabled === false ? 'off' : 'on';
-          return html`<button key=${v} type="button" role="radio" aria-checked=${cur === v} disabled=${owner && v !== 'on'}
-            class=${cx('px-3 h-7 rounded-md text-sm disabled:opacity-40', cur === v ? 'bg-panel text-fg shadow-sm' : 'text-muted hover:text-fg')}
+        ${[['on', 'On'], ['off', 'Off'], ...(owner ? [] : [['blocked', 'Blocked']])].map(([v, t]) => html`<button key=${v} type="button" role="radio" aria-checked=${answering === v}
+            class=${cx('px-3 h-7 rounded-md text-sm', answering === v ? 'bg-panel text-fg shadow-sm' : 'text-muted hover:text-fg')}
             onClick=${() => {
               if (v === 'blocked') edit({ policy: 'blocked', enabled: true });
-              else if (v === 'off') edit({ enabled: false, policy: draft.policy === 'blocked' ? 'guest' : draft.policy });
-              else edit({ enabled: true, policy: draft.policy === 'blocked' ? 'guest' : draft.policy });
-            }}>${t}</button>`;
-        })}
+              else edit({ enabled: v === 'on', policy: draft.policy === 'blocked' ? 'guest' : draft.policy });
+            }}>${t}</button>`)}
       </div>
+      ${channelSwitches && html`<div class="flex flex-col gap-1.5 max-w-xs" role="group" aria-label="Answer on">
+        <span class="text-muted text-xs">Answer on</span>
+        <div class="flex flex-col">
+          ${addressed.map((c) => html`<label key=${c} class="flex items-center justify-between gap-3 min-h-10 text-sm">
+            <span>${channelName(c)}</span>
+            <${Toggle} label=${channelName(c)} checked=${!off.includes(c)}
+              onChange=${(on) => edit({ offChannels: on ? draft.offChannels.filter((x) => x !== c) : [...draft.offChannels, c].sort() })} />
+          </label>`)}
+        </div>
+      </div>`}
       ${owner
-        ? html`<p class="text-2xs text-faint">The owner is always on.</p>`
+        ? html`<p class="text-2xs text-faint">Off stops answers to your messages. This app keeps working, and NusaBoss’s reports still arrive there.</p>`
         : html`<div class="flex flex-col gap-1.5 max-w-xs">
             <span class="text-muted text-xs">Policy</span>
             <${Select} label="Policy" value=${draft.policy === 'blocked' ? 'blocked' : draft.policy} disabled=${draft.enabled === false}

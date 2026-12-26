@@ -414,8 +414,9 @@ export const api = {
   resumeInput: (cid, inputId) => request('POST', `/api/conversations/${id(cid)}/inputs/${id(inputId)}/resume`, { body: {} }),
   agentOptions: (cid) => request('GET', `/api/conversations/${id(cid)}/agent-options`),
   // agentOptionsFor reads the agent's own session options before a thread
-  // exists — the modes and config it reports for a fresh session.
-  agentOptionsFor: (aid) => request('GET', `/api/agents/${id(aid)}/options`, { timeout: 2 * 60_000 }),
+  // exists — the modes and config it reports for a fresh session. A modelId
+  // asks for the list that model offers; an empty one keeps the agent-level URL.
+  agentOptionsFor: (aid, modelId) => request('GET', `/api/agents/${id(aid)}/options` + q({ modelId }), { timeout: 2 * 60_000 }),
   setAgentOption: (cid, oid, value) => request('PUT', `/api/conversations/${id(cid)}/agent-options`, { body: { id: oid, value } }),
   approvalRules: (cid) => request('GET', `/api/conversations/${id(cid)}/approval-rules`),
   deleteApprovalRule: (cid, rid) => request('DELETE', `/api/conversations/${id(cid)}/approval-rules/${id(rid)}`),

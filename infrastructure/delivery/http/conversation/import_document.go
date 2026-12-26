@@ -270,7 +270,14 @@ func importMessage(dto messageDTO) (entity.Message, error) {
 		if !ok {
 			return entity.Message{}, fmt.Errorf("handoff: unknown kind")
 		}
-		m.SetHandoff(valueobject.Handoff{Kind: kind})
+		m.SetHandoff(valueobject.NewHandoff(kind, dto.Handoff.ID, dto.Handoff.Label, dto.Handoff.Title))
+	}
+	if dto.Dispatch != nil {
+		d, ok := valueobject.NormalizeDispatch(*dto.Dispatch)
+		if !ok {
+			return entity.Message{}, fmt.Errorf("dispatch: unknown source")
+		}
+		m.SetDispatch(d)
 	}
 	if dto.Chat != nil {
 		m.SetChat(valueobject.NewChatSource(dto.Chat.Channel, dto.Chat.Sender, dto.Chat.Owner, dto.Chat.Quote, dto.Chat.Lost))
@@ -310,6 +317,12 @@ func importMessage(dto messageDTO) (entity.Message, error) {
 	}
 	if dto.TurnStats != nil {
 		m.SetTurnStats(valueobject.TurnStats{DurationMS: dto.TurnStats.DurationMS, AnswerTokens: dto.TurnStats.AnswerTokens, OutputSpanMS: dto.TurnStats.OutputSpanMS})
+	}
+	if dto.NoReply {
+		if m.Role() != enum.RoleAssistant {
+			return entity.Message{}, fmt.Errorf("noReply: only an assistant message carries it")
+		}
+		m.SetNoReply(true)
 	}
 	if len(dto.Parts) > 0 {
 		parts, err := importParts(dto.Parts)

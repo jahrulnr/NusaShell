@@ -32,6 +32,9 @@ func (app *ConversationApp) Info(ctx context.Context, id string) (drepo.Conversa
 	if err != nil {
 		return info, err
 	}
+	if _, _, err := deps.ProjectSidekick(ctx, &info); err != nil {
+		return info, err
+	}
 	info.Runtime = enum.RuntimeOfBinding(info.AgentID, info.Studio)
 	// Binding health is a fact about the stored owner intent. A running
 	// fallback turn may answer with another model, but it never makes that
@@ -465,9 +468,19 @@ type RuntimeBinding = appjob.RuntimeBinding
 // parked reports that a pick waits for the next turn: the difference between
 // "accepted, applies to the next turn" and "done", which a caller must not blur.
 func (app *ConversationApp) Annotate(ctx context.Context, convID string, a Annotation) (parked bool, err error) {
+	owned, err := app.sidekickOwnsRuntime(ctx, convID)
+	if err != nil {
+		return false, err
+	}
+	if owned && (a.Runtime != nil || a.Effort != nil || a.Upstream != nil || len(a.AgentOptions) > 0) {
+		return false, fusionOwnedRefusal()
+	}
 	if a.Persona != nil {
 		if a, err = app.withPersona(ctx, a); err != nil {
 			return false, err
+		}
+		if owned {
+			a.Runtime, a.Effort, a.Upstream, a.AgentOptions = nil, nil, nil, nil
 		}
 	}
 	if a.Fusion != nil {
@@ -720,6 +733,14 @@ func (app *ConversationApp) AgentOptions(ctx context.Context, convID string) ([]
 	if err != nil {
 		return nil, dservice.OptionsUnavailable, dservice.OptionsSourceNone, err
 	}
+	sideOpts, owned, err := deps.ProjectSidekick(ctx, &info)
+	if err != nil {
+		return nil, dservice.OptionsUnavailable, dservice.OptionsSourceNone, err
+	}
+	picks := info.AgentOptions
+	if owned {
+		picks = sideOpts
+	}
 	opts, state, source, err := app.optionReport(ctx, deps, info)
 	if err != nil {
 		return nil, state, source, err
@@ -731,7 +752,7 @@ func (app *ConversationApp) AgentOptions(ctx context.Context, convID string) ([]
 	for i, o := range opts {
 		// A stored value this option does not offer is not a current one: the
 		// session would refuse it, and the picker must not draw it as applied.
-		if v, ok := info.AgentOptions.Value(o.ID); ok && o.Offers(v) {
+		if v, ok := picks.Value(o.ID); ok && o.Offers(v) {
 			opts[i].Current = v
 		}
 	}
@@ -740,7 +761,7 @@ func (app *ConversationApp) AgentOptions(ctx context.Context, convID string) ([]
 	// active choice. It shows as its own marked entry, named from the
 	// stored catalog when that remembers the id.
 	deferred := make([]dservice.AgentOption, 0)
-	for _, pick := range info.AgentOptions {
+	for _, pick := range picks {
 		if slices.ContainsFunc(opts, func(o dservice.AgentOption) bool { return o.ID == pick.ID }) {
 			continue
 		}
@@ -780,7 +801,7 @@ func (app *ConversationApp) optionReport(ctx context.Context, deps appjob.Deps, 
 	if err != nil {
 		return nil, dservice.OptionsUnavailable, dservice.OptionsSourceNone, err
 	}
-	return deps.AgentRuntime.Options(ctx, agent, info.ID)
+	return deps.AgentRuntime.Options(ctx, agent, info.ID, info.ModelID)
 }
 
 // SetAgentOption validates the owner's pick against the agent's catalog,
@@ -791,6 +812,13 @@ func (app *ConversationApp) optionReport(ctx context.Context, deps appjob.Deps, 
 // the catalog is the only thing standing between the store and a value the
 // agent never took.
 func (app *ConversationApp) SetAgentOption(ctx context.Context, convID, id, value string) (parked bool, err error) {
+	owned, err := app.sidekickOwnsRuntime(ctx, convID)
+	if err != nil {
+		return false, err
+	}
+	if owned {
+		return false, fusionOwnedRefusal()
+	}
 	deps := app.depsSnapshot()
 	if value != "" {
 		info, err := deps.Convs.Info(ctx, convID)
@@ -849,8 +877,27 @@ func (app *ConversationApp) AgentCommands(ctx context.Context, convID string) []
 		return []dservice.AgentCommand{}
 	}
 	info, err := deps.Convs.Info(ctx, convID)
-	if err != nil || !info.Kind().MirrorsAgentCommands() {
+	if err != nil {
+		return []dservice.AgentCommand{}
+	}
+	if _, _, err := deps.ProjectSidekick(ctx, &info); err != nil || !info.Kind().MirrorsAgentCommands() {
 		return []dservice.AgentCommand{}
 	}
 	return deps.AgentRuntime.Commands(ctx, convID, info.AgentID)
+}
+
+func fusionOwnedRefusal() error {
+	return apperror.NewCoded(409, "fusion_owned", "This sidekick runs the model and options its fusion sets. Change them in Settings → Fusions.", nil)
+}
+
+// sidekickOwnsRuntime reports whether the room's next turn runs a fusion's
+// sidekick side. A missing room keeps its current error.
+func (app *ConversationApp) sidekickOwnsRuntime(ctx context.Context, convID string) (bool, error) {
+	deps := app.depsSnapshot()
+	info, err := deps.Convs.Info(ctx, convID)
+	if err != nil {
+		return false, err
+	}
+	_, ok, err := deps.ProjectSidekick(ctx, &info)
+	return ok, err
 }

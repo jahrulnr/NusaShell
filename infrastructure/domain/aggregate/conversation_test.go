@@ -471,6 +471,42 @@ func TestAgentDefaultsAndAutoStart(t *testing.T) {
 	}
 }
 
+// Session-option picks are keyed by the active model's base id: switching models
+// reads another bucket, and switching back restores the first model's picks.
+func TestAgentOptionsPerModel(t *testing.T) {
+	c := agentRoom(t)
+	c.SetModelID("grok-4.7")
+	if err := c.SetAgentOption("fast", "true"); err != nil {
+		t.Fatal(err)
+	}
+	c.SetModelID("composer-2.5")
+	if got, _ := c.AgentOptions().Value("fast"); got != "" {
+		t.Fatalf("composer bucket leaked grok pick %q", got)
+	}
+	c.SetModelID("grok-4.7")
+	if got, _ := c.AgentOptions().Value("fast"); got != "true" {
+		t.Fatalf("grok pick after switch back = %q, want true", got)
+	}
+	if m := c.AgentOptionsByModel(); len(m["grok-4.7"]) != 1 || m["grok-4.7"][0].Value != "true" {
+		t.Fatalf("stored map = %+v", m)
+	}
+}
+
+// Binding another agent clears every model's session-option picks.
+func TestBindAgentClearsAgentOptionsByModel(t *testing.T) {
+	c := agentRoom(t)
+	c.SetModelID("grok-4.7")
+	_ = c.SetAgentOption("fast", "true")
+	c.SetModelID("composer-2.5")
+	_ = c.SetAgentOption("mode", "build")
+	if err := c.BindAgent("codex"); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.AgentOptionsByModel()) != 0 {
+		t.Fatalf("rebind left picks %+v", c.AgentOptionsByModel())
+	}
+}
+
 // Stored picks are ordered: a room pick for an id already recorded keeps its
 // place, a new id appends, and clearing removes only that entry.
 func TestSetAgentOptionKeepsApplyOrder(t *testing.T) {

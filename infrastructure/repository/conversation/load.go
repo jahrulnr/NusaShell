@@ -35,9 +35,6 @@ func (r *ConversationRepository) Load(ctx context.Context, convID string) (*aggr
 			return nil, err
 		}
 		c.SetAgentSession(meta.AgentSession)
-		for _, pick := range meta.AgentOptions {
-			_ = c.SetAgentOption(pick.ID, pick.Value)
-		}
 		if r := meta.AgentContext; r != nil {
 			a, err := valueobject.NewAgentContext(r.Used, r.Size, r.CostAmount, r.CostCurrency)
 			if err != nil {
@@ -72,6 +69,9 @@ func (r *ConversationRepository) Load(ctx context.Context, convID string) (*aggr
 	}
 	c.SetProviderID(meta.ProviderID)
 	c.SetModelID(meta.ModelID)
+	if meta.AgentID != "" && len(meta.AgentOptionsByModel) > 0 {
+		c.RestoreAgentOptionsByModel(meta.AgentOptionsByModel)
+	}
 	effort, ok := enum.ParseEffort(meta.Effort)
 	if !ok && meta.Effort != "" {
 		return nil, fmt.Errorf("conversation %s: unknown effort %q", meta.ID, meta.Effort)

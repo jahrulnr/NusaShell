@@ -111,7 +111,7 @@ const fromPicker = (v) => (v.runtime === 'agent' ? { agentId: v.agentId, provide
 function SideRuns({ side, efforts, onChange }) {
   if (side.agentId) {
     return html`<div class="flex flex-col gap-2 min-w-0">
-      <${DefaultOptions} id=${side.agentId} value=${side.options || []} model=${false} action="Choose options"
+      <${DefaultOptions} id=${side.agentId} value=${side.options || []} model=${false} modelId=${side.modelId} action="Choose options"
         onChange=${(v) => onChange({ options: v })} />
       <p class="text-xs text-faint">Applied on this side's next turn. Mode, effort, and the rest the agent offers.</p>
     </div>`;
@@ -261,7 +261,7 @@ function FusionEditor({ fusion }) {
           <${TextInput} id="fusion-wait-target" inputmode="numeric" value=${f.waitTarget}
             aria-invalid=${waitError ? 'true' : undefined} aria-describedby="fusion-wait-hint${waitError ? ' fusion-wait-error' : ''}"
             onInput=${(e) => { const v = e.target.value; set({ waitTarget: v }); if (parseWaitTarget(v) !== null) setWaitError(false); }} />
-          <span id="fusion-wait-hint" class="text-xs text-faint">1–1440 minutes; the wait ends 30 seconds before the target.</span>
+          <span id="fusion-wait-hint" class="text-xs text-faint">1–1440 minutes. Under 5 minutes the wait uses the full target; from 5 minutes it ends 30 seconds early.</span>
           ${effectiveWait !== null && html`<span class="text-xs text-muted">Effective wait: ${effectiveWait} seconds</span>`}
           ${waitError && html`<span id="fusion-wait-error" role="alert" class="text-xs text-bad">Enter a whole number between 1 and 1440 minutes.</span>`}
         </div>

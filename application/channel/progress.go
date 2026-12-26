@@ -27,7 +27,7 @@ type progressRoom struct {
 // working (ADR-0015 §9). It returns at once; a worker sends it right away, as a
 // message of its own. Only the channel's own pace can hold it back.
 func (a *App) Progress(convID string, fact valueobject.ChannelTurnFact, text string) {
-	text = strings.TrimSpace(text)
+	text = strings.TrimSpace(valueobject.SpokenReply(text))
 	if text == "" {
 		return
 	}

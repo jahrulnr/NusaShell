@@ -105,7 +105,7 @@ func (a *scriptedAgent) Prompt(ctx context.Context, p dservice.AgentPrompt, onEv
 		return err
 	}
 	onEvent(event.NewToolCallEvent(call))
-	if strings.Contains(p.Input.Content(), "wait for steer") && a.steerable {
+	if strings.Contains(p.Inputs[0].Content(), "wait for steer") && a.steerable {
 		select {
 		case text := <-a.steered:
 			onEvent(event.NewSteerEvent(text))
@@ -115,7 +115,7 @@ func (a *scriptedAgent) Prompt(ctx context.Context, p dservice.AgentPrompt, onEv
 	}
 	// An agent that cannot take input mid-turn is asked to yield; its turn
 	// then ends as an interrupted one, and the input starts the next prompt.
-	if strings.Contains(p.Input.Content(), "wait for yield") && a.yielded != nil {
+	if strings.Contains(p.Inputs[0].Content(), "wait for yield") && a.yielded != nil {
 		select {
 		case <-a.yielded:
 		case <-ctx.Done():
@@ -127,7 +127,7 @@ func (a *scriptedAgent) Prompt(ctx context.Context, p dservice.AgentPrompt, onEv
 		return nil
 	}
 	// A prompt asking for a form asks the owner first through Elicit.
-	if strings.Contains(p.Input.Content(), "form") && p.Elicit != nil {
+	if strings.Contains(p.Inputs[0].Content(), "form") && p.Elicit != nil {
 		e, err := valueobject.NewElicitation("eli_1", "form", "Pick one", json.RawMessage(`{"type":"object","properties":{"env":{"type":"string","enum":["dev","prod"]}},"required":["env"]}`), "")
 		if err != nil {
 			return err
@@ -237,7 +237,7 @@ func (a *scriptedAgent) Exclusive(ctx context.Context, _ string, fn func(context
 	return fn(ctx)
 }
 func (a *scriptedAgent) Command(*aggregate.Agent) (string, error) { return "", nil }
-func (a *scriptedAgent) Options(context.Context, *aggregate.Agent, string) ([]dservice.AgentOption, dservice.OptionsState, dservice.OptionsSource, error) {
+func (a *scriptedAgent) Options(context.Context, *aggregate.Agent, string, string) ([]dservice.AgentOption, dservice.OptionsState, dservice.OptionsSource, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.emptyLive {
@@ -549,7 +549,7 @@ func TestMissedSteerYieldsTheTurn(t *testing.T) {
 	if rt.yields != 1 {
 		t.Fatalf("the agent was asked to yield %d times, want once", rt.yields)
 	}
-	if len(rt.prompts) != 2 || rt.prompts[1].Input.Content() != "go left" {
+	if len(rt.prompts) != 2 || rt.prompts[1].Inputs[0].Content() != "go left" {
 		t.Fatalf("the steered input did not start the next prompt: %d prompts", len(rt.prompts))
 	}
 }
@@ -621,13 +621,13 @@ func TestSteerAcceptedBeforeACPStarts(t *testing.T) {
 	if rt.yields != 1 {
 		t.Fatalf("the agent was asked to yield %d times, want once", rt.yields)
 	}
-	if len(rt.prompts) != 2 || rt.prompts[1].Input.Content() != "go left\n\nslow down @dog" {
+	if len(rt.prompts) != 2 || rt.prompts[1].Inputs[0].Content() != "go left\n\nslow down @dog" {
 		t.Fatalf("the follow-up did not join both inputs: %d prompts", len(rt.prompts))
 	}
-	if refs := rt.prompts[1].Input.References(); len(refs) != 1 || refs[0].Start() != 19 || refs[0].End() != 23 || refs[0].ID() != "c_dog" {
+	if refs := rt.prompts[1].Inputs[0].References(); len(refs) != 1 || refs[0].Start() != 19 || refs[0].End() != 23 || refs[0].ID() != "c_dog" {
 		t.Fatalf("follow-up references = %v, want @dog shifted to 19:23", refs)
 	}
-	if atts := rt.prompts[1].Input.Attachments(); len(atts) != 1 || atts[0].URI() != "file:///tmp/steer-note.png" {
+	if atts := rt.prompts[1].Inputs[0].Attachments(); len(atts) != 1 || atts[0].URI() != "file:///tmp/steer-note.png" {
 		t.Fatalf("follow-up attachments = %v, want the steered upload", atts)
 	}
 	if r1.State() != appjob.SteeringPersisted || r2.State() != appjob.SteeringPersisted {
@@ -1015,8 +1015,8 @@ func TestAgentThreadEditAndRetry(t *testing.T) {
 	}
 	prompts := rt.Prompts()
 	last := prompts[len(prompts)-1]
-	if last.Input.Content() != "look closer" || rt.sessions[len(rt.sessions)-1] != "" {
-		t.Fatalf("edit prompt = %q on session %q", last.Input.Content(), rt.sessions[len(rt.sessions)-1])
+	if last.Inputs[0].Content() != "look closer" || rt.sessions[len(rt.sessions)-1] != "" {
+		t.Fatalf("edit prompt = %q on session %q", last.Inputs[0].Content(), rt.sessions[len(rt.sessions)-1])
 	}
 	msgs, _ = app.History(ctx, "c_edit", 0, 10)
 	if len(msgs) != 2 || msgs[0].Content() != "look closer" || msgs[1].Role() != enum.RoleAssistant {
@@ -1037,7 +1037,7 @@ func TestAgentThreadEditAndRetry(t *testing.T) {
 	if err := app.Resume(ctx, "c_edit", "", "", appjob.SendOptions{}, nil); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
-	if prompts = rt.Prompts(); len(prompts) != before+1 || prompts[before].Input.Content() != "are you there" {
+	if prompts = rt.Prompts(); len(prompts) != before+1 || prompts[before].Inputs[0].Content() != "are you there" {
 		t.Fatalf("retry did not hand the message to the agent: %d prompts", len(prompts))
 	}
 }
@@ -1135,8 +1135,8 @@ func TestRoomSwitchesBetweenAgentAndProvider(t *testing.T) {
 		t.Fatalf("edit err = %v", err)
 	}
 	prompts := rt.Prompts()
-	if last, session := prompts[len(prompts)-1], rt.sessions[len(rt.sessions)-1]; last.Input.Content() != "other" || session != "" {
-		t.Fatalf("edit prompt = %q, session %q", last.Input.Content(), session)
+	if last, session := prompts[len(prompts)-1], rt.sessions[len(rt.sessions)-1]; last.Inputs[0].Content() != "other" || session != "" {
+		t.Fatalf("edit prompt = %q, session %q", last.Inputs[0].Content(), session)
 	}
 	if msgs, _ = app.History(ctx, "c_switch", 0, 10); msgs[0].Content() != "other" || msgs[len(msgs)-1].Role() != enum.RoleAssistant {
 		t.Fatalf("history after edit = %d messages, first %q", len(msgs), msgs[0].Content())

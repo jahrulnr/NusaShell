@@ -1,6 +1,7 @@
 // B-134: live steer bubble head from frame provenance (same as history).
-// Transcript's Markdown needs a real DOM purify path; this test mounts the
-// same UserMessage wiring the transcript uses for a steer segment.
+// The live row and the history row both go through senderHead, so a
+// dispatch or a bare relay cannot look like the owner on one path and
+// named on the other.
 import { installDOM, doc } from './dom.mjs';
 installDOM();
 import { test } from 'node:test';
@@ -11,34 +12,29 @@ if (!purify.addHook) purify.addHook = () => {};
 
 const { html, render } = await import('/vendor/preact/htm-preact.mjs');
 const { Icon } = await import('../components/icons.js');
-const { relayName, userLayout, applyFrame, newTurn } = await import('../lib/turn.js');
+const { provenance, senderHead, applyFrame, newTurn } = await import('../lib/turn.js');
 
-// Mirrors transcript.js RelayHead + the steer branch of renderItem — the
-// production path for a live segment that already carries userType/relay.
-function RelayHead({ relay }) {
-  const name = relayName(relay);
-  const inner = html`
-    <span class="flex items-center justify-center size-8 rounded-xl bg-accent/15 text-accent"><${Icon} name="bot" size=${16} /></span>
-    <span class="min-w-0 flex-1 leading-tight">
-      <span class="block text-2xs font-semibold uppercase tracking-[0.08em] text-accent">Relayed</span>
-      <span class="flex items-baseline gap-1.5 min-w-0 text-sm mt-0.5">
-        <span class="font-medium text-fg">${name}</span>
-        ${relay.label && relay.title && html`<span class="text-muted truncate">${relay.title}</span>`}
-      </span>
-    </span>`;
-  return html`<div data-relay-head class="group/relay flex items-center gap-2.5 px-3 py-2">${inner}</div>`;
+function SenderHead({ head }) {
+  return html`<div data-sender-head class="flex items-start gap-2.5 px-3 py-2 min-h-11">
+    <${Icon} name=${head.icon} size=${16} />
+    <span>
+      ${head.eyebrow && html`<span>${head.eyebrow}</span>`}
+      <span>${head.name}</span>
+      ${head.detail && html`<span>${head.detail}</span>`}
+      ${head.by && html`<span>${head.by}</span>`}
+    </span>
+  </div>`;
 }
 
 function SteerBubble({ seg }) {
-  const layout = userLayout(seg);
-  const relay = layout.relayed ? seg.relay : null;
+  const head = senderHead(provenance(seg));
   return html`<div class="group flex flex-col items-end gap-1">
     <span class="text-2xs text-faint">steered</span>
-    ${seg.text && relay && html`<div class="max-w-[85%] rounded-2xl bg-raised border border-accent/25 overflow-hidden">
-      <${RelayHead} relay=${relay} />
+    ${seg.text && head && html`<div class="max-w-[85%] rounded-2xl bg-raised border border-accent/25 overflow-hidden">
+      <${SenderHead} head=${head} />
       <div class="px-3.5 py-2.5">${seg.text}</div>
     </div>`}
-    ${seg.text && !relay && html`<div class="max-w-[85%] rounded-2xl bg-raised border border-line border-dashed px-3.5 py-2">${seg.text}</div>`}
+    ${seg.text && !head && html`<div class="max-w-[85%] rounded-2xl bg-raised border border-line border-dashed px-3.5 py-2">${seg.text}</div>`}
   </div>`;
 }
 
@@ -55,8 +51,8 @@ test('a relay steer segment draws the head without a history reload', () => {
     userType: 'relay', relay: { id: 'c_SENDER', label: 'bobcat', title: 'BE room' },
   });
   try {
-    const head = host.querySelector('[data-relay-head]');
-    assert.ok(head, 'relay head present on the live bubble');
+    const head = host.querySelector('[data-sender-head]');
+    assert.ok(head, 'sender head present on the live bubble');
     assert.ok(head.textContent.includes('@bobcat'));
     assert.ok(head.textContent.includes('BE room'));
     assert.ok(host.textContent.includes('steered'));
@@ -72,7 +68,7 @@ test('an owner steer segment has no head — even when the body looks like a rel
     text: '[From thread @hawk Lead]\nown words', final: true,
   });
   try {
-    assert.equal(host.querySelector('[data-relay-head]'), null);
+    assert.equal(host.querySelector('[data-sender-head]'), null);
     assert.ok(host.textContent.includes('steered'));
     assert.ok(host.textContent.includes('[From thread @hawk Lead]'));
   } finally {
@@ -92,17 +88,37 @@ test('applyFrame provenance renders the same head history would show after refre
   });
   const live = mount(t.segments[0]);
   const history = mount({
-    // Same fields a reloaded history row carries after the store writes the relay.
     text: 'from live frame', userType: 'relay',
     relay: { id: 'c_A', label: 'hawk', title: 'Lead' },
   });
   try {
     assert.equal(
-      live.querySelector('[data-relay-head]')?.textContent.replace(/\s+/g, ' ').trim(),
-      history.querySelector('[data-relay-head]')?.textContent.replace(/\s+/g, ' ').trim(),
+      live.querySelector('[data-sender-head]')?.textContent.replace(/\s+/g, ' ').trim(),
+      history.querySelector('[data-sender-head]')?.textContent.replace(/\s+/g, ' ').trim(),
     );
   } finally {
     render(null, live); live.remove();
     render(null, history); history.remove();
+  }
+});
+
+test('a dispatch steer frame draws the same head a snapshot would', () => {
+  const t = newTurn({ turnId: 't3', requestId: 'r3', conversationId: 'c_x', kind: 'send' });
+  applyFrame(t, {
+    type: 'turn.steer', seq: 0,
+    payload: {
+      text: 'run the watch', final: true, inputId: 'req-4',
+      userType: 'dispatch', dispatch: { source: 'automation', id: 'au_1', name: 'WEC CVE watch' },
+    },
+  });
+  const live = mount(t.segments[0]);
+  try {
+    const head = live.querySelector('[data-sender-head]');
+    assert.ok(head, 'dispatch head present on the live bubble');
+    assert.match(head.textContent, /Automation/);
+    assert.match(head.textContent, /WEC CVE watch/);
+  } finally {
+    render(null, live);
+    live.remove();
   }
 });

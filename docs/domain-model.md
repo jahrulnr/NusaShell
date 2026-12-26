@@ -190,7 +190,7 @@ indexes.
 | `role` | `enum.Role` — required by `validate()` |
 | `content` | Text body |
 | `userType` | `enum.LLMUserType` — provenance of user-role messages |
-| `relay`, `event`, `handoff`, `chat` | Provenance records of a user line — the relaying thread, the system event, the fusion lead's brief, the linked chat. `content` stays the sender's words; `coretext.UserText` renders the head a model reads from these at request time |
+| `relay`, `event`, `handoff`, `dispatch`, `chat` | Provenance records of a user line — the relaying thread, the system event, the fusion lead's brief, the automation or board ticket that sent it, the linked chat. `NewUserMessage` sets the type and the record together, and refuses a `conversation`, `automation`, or `board` input that names no sender. `From()` names the sender in one line. `content` stays the sender's words; `coretext.UserText` renders the head a model reads from these at request time |
 | `finishReason` | `enum.FinishReason` — normalized stop reason for assistant turns |
 | `parts` | Ordered assistant response text, reasoning, and tool-call positions |
 | `toolCalls` | Tool invocations this message produced (`[]ToolCall`) |
@@ -198,9 +198,10 @@ indexes.
 | `optionalContent` | Provider replay artifacts, namespaced by adapter (`map[string]string`) |
 | `createdAt` | Timestamp — `time.Now()` at construction, `SetCreatedAt` on hydration |
 
-`Editable()` is the single rule behind message editing: `role == user`
-*and* `userType != system`. The same decision is exported as
-`EditableMessage(role, userType)` for storage tuples that haven't been
+`Editable()` is the single rule behind message editing: `role == user`,
+`userType.OwnerInput()` (empty or `origin`), and no linked chat. The same
+decision is exported as `EditableMessage(role, userType, channelInput)` for
+storage tuples that haven't been
 hydrated yet — the repository's rewrite path applies it to raw records,
 which is why the rule exists in both shapes rather than being
 reimplemented.
@@ -386,7 +387,7 @@ adapter.
 | `Aggregator` | `""`, `omniroute`, `9router` | Self-hosted aggregator a provider declares; adapters key its media and web surfaces on it |
 | `Tooltype` | `origin`, `delegated` | Model-originated call, or a call an external ACP agent ran inside its own turn (name is its tool name or ACP kind; title and kind ride beside it) |
 | `TurnOriginKind` | `web`, `channel`, `automation`, `conversation` | Where a turn started; carried per turn, never in the system prompt |
-| `LLMUserType` | `origin`, `system` | Real user input vs system payload (compaction checkpoints are `system`) |
+| `LLMUserType` | `origin`, `system`, `compaction`, `relay`, `event`, `harness`, `dispatch` | Who a user-role line comes from. Only `origin` (or empty, on older records) is the owner's own input; `dispatch` is a prompt an automation or the project board sent |
 | `ToolPermission` | `system`, `agent`, `general` | Who may invoke a `ToolSchema` |
 | `FinishReason` | `stop`, `tool_calls`, `length`, `content_filter`, `interrupted` | Normalized turn end; `length` means tool arguments may be truncated and must not be executed; `interrupted` is a caller cancel, never a provider verdict |
 | `Effort` | `default`, `none`, `low`, `medium`, `high`, `xhigh`, `max` | `IsUnset()` = `""` or `default` → omit from the wire; a level the wire has is sent as chosen, and pickers offer only the catalog's declared levels when there are any |
@@ -469,7 +470,8 @@ readers may surface a ref but never the resolved value.
 **`TurnOrigin` — `turnorigin.go`.** Where one turn started: `web`, a chat
 `channel`, an `automation`, or another `conversation`. `Normalized()` trims
 the optional name and rejects the zero value and unknown kinds; `Description()`
-renders the one-line form the model reads. It is per-turn context, not
+renders the one-line form the model reads, which for a chat `channel` also says
+when to answer `NO_REPLY`. It is per-turn context, not
 conversation state — the API runtime records it as an `origin` context
 record and the agent runtime sends it ahead of the prompt.
 

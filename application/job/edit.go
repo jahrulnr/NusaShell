@@ -168,6 +168,9 @@ func (j *Edit) Execute(execCtx context.Context) (err error) {
 		if err != nil {
 			return err
 		}
+		if err := d.bindSidekick(ctx, conv, &j.ProviderID, &j.ModelID, &j.Opts); err != nil {
+			return err
+		}
 		j.fact.bound(conv, j.ProviderID, j.ModelID)
 		// Refused before the rewrite below is stored, the same rule Send applies.
 		ex, err := executorFor(conv.Runtime())

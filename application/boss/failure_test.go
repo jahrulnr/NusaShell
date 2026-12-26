@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	appcontact "github.com/jahrulnr/nusashell/application/contact"
 	wsconversation "github.com/jahrulnr/nusashell/infrastructure/delivery/websocket/conversation"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
@@ -480,6 +481,30 @@ func TestHeldChatSendDoesNotHoldTheNextFinishedTurns(t *testing.T) {
 			t.Fatalf("the held send never landed: %+v", r.app.Status().Deliveries)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// A chat sender the owner no longer admits is not the runtime failing: it
+// opens no streak and no incident, while another refusal still counts.
+func TestRefusedSenderIsNoRuntimeFailure(t *testing.T) {
+	r := newRig(t)
+	room := otherRoom(t, r)
+	chat := valueobject.TurnOrigin{Kind: enum.TurnOriginChannel, Name: "telegram"}
+	streaks := func() int {
+		r.app.mu.Lock()
+		defer r.app.mu.Unlock()
+		return len(r.app.streaks)
+	}
+	refused := apperror.NewCoded(403, appcontact.CodeSenderRefused, "channel contact is no longer admitted", nil)
+	for range threadFailingAfter + 1 {
+		r.app.TurnFinished(room, "send", chat, true, refused, providerFact())
+	}
+	if n := streaks(); n != 0 || incident(r, "runtime.failing.provider.p") != nil {
+		t.Fatalf("a refused sender counted as a runtime failure: %d streak(s)", n)
+	}
+	r.app.TurnFinished(room, "send", chat, true, apperror.NewCoded(403, "channel_access", "this contact cannot use this runtime", nil), providerFact())
+	if n := streaks(); n != 1 {
+		t.Fatalf("streaks after another refusal = %d, want 1", n)
 	}
 }
 

@@ -454,6 +454,9 @@ func steerOriginOf(ev event.TurnEvent) steerOrigin {
 	if h := ev.SteerHandoff(); h.Set() {
 		o.Handoff = &h
 	}
+	if d := ev.SteerDispatch(); d.Set() {
+		o.Dispatch = &d
+	}
 	if c := ev.SteerChat(); c.Set() {
 		o.Chat = &c
 	}

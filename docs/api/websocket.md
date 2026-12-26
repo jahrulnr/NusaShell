@@ -1004,6 +1004,12 @@ One turn's frames, in order. Every stream frame carries `conversationId`,
 }
 ```
 
+In a turn that answers a linked chat, text that may still turn out to be a
+reserved word (`NO_REPLY`, `HEARTBEAT_OK`) is held back. It is sent as one delta
+as soon as it can no longer be one, or when the step ends. A reply that is only
+the word never streams; the history read after `turn.completed` brings the
+message with `noReply: true` ([`contract.md`](./contract.md)).
+
 `turn.phase` — a coarse status marker. `phase` is `"reasoning"` while the
 model produces reasoning: one marker per reasoning stretch, no matter how
 many chunks the provider streams. It is `"retry_wait"` while the harness
@@ -1193,8 +1199,10 @@ separate segments, never concatenated.
 carries the same provenance records the persisted user message keeps and
 history renders from: `userType` and `relay: { id, label, title }` for a
 prompt another thread sent; `userType: "event"` and `event` for a system
-event; `userType: "relay"` and `handoff: { kind }` for a fusion lead's brief
-to its sidekick; `chat: { channel, sender, owner, quote, lost }` for a message
+event; `userType: "relay"` and `handoff: { kind, id?, label?, title? }` for a
+fusion lead's brief to its sidekick; `userType: "dispatch"` and
+`dispatch: { source, id?, name?, ref?, projectId?, by? }` for a prompt an
+automation or the project board sent; `chat: { channel, sender, owner, quote, lost }` for a message
 a linked chat delivered; `userType: "harness"` for machine context the
 harness writes into the room itself — the auto-continue nudge, or the typed
 resolution record a settled non-blocking `ask_owner` question injects, whose
@@ -1206,7 +1214,7 @@ in this room omits them all.
 never the head or frame a model reads around it. The client draws the live
 bubble's head from those frame fields alone, never from the text body, and the
 live head must match the reloaded history line exactly — no flash of a bare id
-that later becomes a name. Parsing a `[From thread …]`,
+that later becomes a name. Parsing a `[From thread …]`, `[From automation …]`,
 `[This message comes from the owner]`, `<lead_handoff>` (or any other) prefix
 out of `text` is not a provenance path: that is what made live and history
 disagree, and it is forbidden.

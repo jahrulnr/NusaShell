@@ -3,6 +3,7 @@ package repoconversation
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
@@ -40,22 +41,23 @@ type metaRecord struct {
 	// EnvironmentTargetID is the bound execution target's id — an SSH
 	// target's. Absent on records written before targets existed and on
 	// every non-SSH room.
-	EnvironmentTargetID string                       `json:"environmentTargetId,omitempty"`
-	AgentID             string                       `json:"agentId,omitempty"`
-	Studio              string                       `json:"studio,omitempty"`
-	StudioOptions       *mediaOptionsRecord          `json:"studioOptions,omitempty"`
-	StudioParams        *studioParamsRecord          `json:"studioParams,omitempty"`
-	ProjectID           string                       `json:"projectId,omitempty"`
-	Pinned              bool                         `json:"pinned,omitempty"`
-	Resident            bool                         `json:"resident,omitempty"`
-	MemoryOff           bool                         `json:"memoryOff,omitempty"`
-	Label               string                       `json:"label,omitempty"`
-	Routing             *routingRecord               `json:"routing,omitempty"`
-	AgentSession        string                       `json:"agentSession,omitempty"`
-	AgentOptions        valueobject.ConfigSelections `json:"agentOptions,omitempty"`
-	AgentContext        *agentContextRecord          `json:"agentContext,omitempty"`
-	AgentTitle          string                       `json:"agentTitle,omitempty"`
-	Tools               []toolSchemaRecord           `json:"tools,omitempty"`
+	EnvironmentTargetID string                                  `json:"environmentTargetId,omitempty"`
+	AgentID             string                                  `json:"agentId,omitempty"`
+	Studio              string                                  `json:"studio,omitempty"`
+	StudioOptions       *mediaOptionsRecord                     `json:"studioOptions,omitempty"`
+	StudioParams        *studioParamsRecord                     `json:"studioParams,omitempty"`
+	ProjectID           string                                  `json:"projectId,omitempty"`
+	Pinned              bool                                    `json:"pinned,omitempty"`
+	Resident            bool                                    `json:"resident,omitempty"`
+	MemoryOff           bool                                    `json:"memoryOff,omitempty"`
+	Label               string                                  `json:"label,omitempty"`
+	Routing             *routingRecord                          `json:"routing,omitempty"`
+	AgentSession        string                                  `json:"agentSession,omitempty"`
+	AgentOptions        valueobject.ConfigSelections            `json:"agentOptions,omitempty"` // legacy; file migration v5 retires it
+	AgentOptionsByModel map[string]valueobject.ConfigSelections `json:"agentOptionsByModel,omitempty"`
+	AgentContext        *agentContextRecord                     `json:"agentContext,omitempty"`
+	AgentTitle          string                                  `json:"agentTitle,omitempty"`
+	Tools               []toolSchemaRecord                      `json:"tools,omitempty"`
 	// ToolFamilies is the room's active deferred built-in tool families —
 	// new data with no migration: absent means none activated.
 	ToolFamilies   []string    `json:"toolFamilies,omitempty"`
@@ -131,6 +133,17 @@ type skillBuildRecord struct {
 	Project string `json:"project,omitempty"`
 }
 
+func agentOptionsFromMeta(meta metaRecord) valueobject.ConfigSelections {
+	if len(meta.AgentOptionsByModel) == 0 {
+		return nil
+	}
+	base, _ := valueobject.ParseAgentModelID(meta.ModelID)
+	if picks, ok := meta.AgentOptionsByModel[base]; ok {
+		return slices.Clone(picks)
+	}
+	return nil
+}
+
 type routingRecord struct {
 	ReplyToOrigin   bool `json:"replyToOrigin"`
 	MirrorFinal     bool `json:"mirrorFinal"`
@@ -170,7 +183,7 @@ func metaFor(conv *aggregate.Conversation) metaRecord {
 		MemoryOff:           conv.MemoryOff(),
 		Label:               conv.Label(),
 		AgentSession:        conv.AgentSession(),
-		AgentOptions:        conv.AgentOptions(),
+		AgentOptionsByModel: conv.AgentOptionsByModel(),
 		AgentTitle:          conv.AgentTitle(),
 		Usage:               encodeUsage(conv.Usage()),
 		Terminal:            conv.Terminal(),
@@ -278,6 +291,8 @@ type messageRecord struct {
 	// Handoff is a fusion lead's brief on a sidekick line. Its own record,
 	// never the brief's frame inside Content.
 	Handoff *handoffRecord `json:"handoff,omitempty"`
+	// Dispatch is an automation or board prompt's provenance.
+	Dispatch *valueobject.Dispatch `json:"dispatch,omitempty"`
 	// CheckpointAnchor is what a compaction checkpoint carries forward by
 	// code — the requests and plan the next fold reads without a summary's
 	// paraphrase. Its own record, never text inside Content.
@@ -312,8 +327,11 @@ type messageRecord struct {
 	// TurnStats is what the completed turn measured, kept on the reply
 	// that closed it. Absent on every other message and on records
 	// written before the field existed — those load as not recorded.
-	TurnStats    *turnStatsRecord `json:"turnStats,omitempty"`
-	FinishReason string           `json:"finishReason,omitempty"`
+	TurnStats *turnStatsRecord `json:"turnStats,omitempty"`
+	// NoReply marks a reply whose closing text was a reserved word: the
+	// assistant chose to send nothing to the chat.
+	NoReply      bool   `json:"noReply,omitempty"`
+	FinishReason string `json:"finishReason,omitempty"`
 	// InterruptCause is why the harness cut this reply; present only on an
 	// interrupted assistant message.
 	InterruptCause  string              `json:"interruptCause,omitempty"`
@@ -466,6 +484,7 @@ func encodeMessage(m entity.Message) messageRecord {
 		Relay:            relayOf(m.Relay()),
 		Event:            eventOf(m.Event()),
 		Handoff:          handoffOf(m.Handoff()),
+		Dispatch:         dispatchOf(m.Dispatch()),
 		CheckpointAnchor: checkpointAnchorOf(m.CheckpointAnchor()),
 		Heartbeat:        heartbeatOf(m.Heartbeat()),
 		Chat:             chatOf(m.Chat()),
@@ -484,6 +503,9 @@ func encodeMessage(m entity.Message) messageRecord {
 	}
 	if s := m.TurnStats(); !s.IsZero() {
 		r.TurnStats = &turnStatsRecord{DurationMS: s.DurationMS, AnswerTokens: s.AnswerTokens, OutputSpanMS: s.OutputSpanMS}
+	}
+	if m.NoReply() {
+		r.NoReply = true
 	}
 	for _, part := range m.Parts() {
 		r.Parts = append(r.Parts, encodeMessagePart(part))
@@ -600,6 +622,9 @@ func decodeMessage(r messageRecord) (entity.Message, error) {
 	if s := r.TurnStats; s != nil {
 		m.SetTurnStats(valueobject.TurnStats{DurationMS: s.DurationMS, AnswerTokens: s.AnswerTokens, OutputSpanMS: s.OutputSpanMS})
 	}
+	if r.NoReply {
+		m.SetNoReply(true)
+	}
 	if r.UserType != "" {
 		ut, ok := enum.ParseLLMUserType(r.UserType)
 		if !ok {
@@ -624,7 +649,17 @@ func decodeMessage(r messageRecord) (entity.Message, error) {
 		if !ok {
 			return entity.Message{}, fmt.Errorf("unknown handoff kind %q", r.Handoff.Kind)
 		}
-		m.SetHandoff(valueobject.Handoff{Kind: kind})
+		m.SetHandoff(valueobject.NewHandoff(kind, r.Handoff.ID, r.Handoff.Label, r.Handoff.Title))
+	}
+	if r.Dispatch != nil {
+		if r.Dispatch.Source != valueobject.DispatchSourceAutomation && r.Dispatch.Source != valueobject.DispatchSourceBoard {
+			return entity.Message{}, fmt.Errorf("unknown dispatch source %q", r.Dispatch.Source)
+		}
+		d, ok := valueobject.NormalizeDispatch(*r.Dispatch)
+		if !ok {
+			return entity.Message{}, fmt.Errorf("unknown dispatch source %q", r.Dispatch.Source)
+		}
+		m.SetDispatch(d)
 	}
 	if r.CheckpointAnchor != nil {
 		anchor := valueobject.CheckpointAnchor{

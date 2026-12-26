@@ -181,6 +181,22 @@ func TestChannelProgressRefusedSenderGetsNoUpdate(t *testing.T) {
 	}
 }
 
+func TestProgressDropsTokenOnlyStretch(t *testing.T) {
+	app, ch, runner, _, _ := setup(t)
+	app.contacts.(*fakeContacts).replies = enum.ChannelRepliesProgress
+	ctx := context.Background()
+	app.process(ctx, msg("42", "1", "hello"))
+	convID := runner.calls[0].convID
+	ch.take()
+	f := turnFact(runner)
+	app.Progress(convID, f, "working")
+	waitProgressSent(t, app, convID)
+	app.Progress(convID, f, valueobject.NoReply)
+	if got := ch.take(); len(got) != 1 || got[0] != "42: working" {
+		t.Fatalf("sent %q, want only the earlier stretch", got)
+	}
+}
+
 // A turn the room's queue drains delivers through TurnFinished: its
 // progress still lands before the reply it carried.
 func TestChannelProgressQueueDrainedTurn(t *testing.T) {

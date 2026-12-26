@@ -560,6 +560,7 @@ paths:
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
         "408": { $ref: "#/components/responses/Interrupted" }
+        "409": { $ref: "#/components/responses/Conflict" }
         "410": { $ref: "#/components/responses/Gone" }
         "413": { $ref: "#/components/responses/InputTooLarge" }
         "429": { $ref: "#/components/responses/QueueFull" }
@@ -3459,11 +3460,12 @@ paths:
   /api/agents/{agentId}/options:
     parameters:
       - { name: agentId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: modelId, in: query, required: false, schema: { type: string }, description: "When set, the offered list for this model from a throwaway session; the stored catalog is skipped and not overwritten. Unknown model is 400." }
     get:
       operationId: listAgentSessionOptions
       tags: [agents]
       summary: The agent's own session options
-      description: The session options (and legacy modes) the agent offers before any thread exists — from its stored catalog or a probe session — so a picker can show them; values are the agent's, and a thread's own overrides are read from its agent-options. Starts the agent on first use, which can take a while.
+      description: The session options (and legacy modes) the agent offers before any thread exists — from its stored catalog or a probe session — so a picker can show them; values are the agent's, and a thread's own overrides are read from its agent-options. Optional `modelId` applies that model on a throwaway session and answers with `source` `agent-default`. Starts the agent on first use, which can take a while.
       responses:
         "200":
           description: The options.
@@ -6628,6 +6630,7 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
 
   /api/commands:
     get:
@@ -11193,7 +11196,7 @@ components:
         externalId: { type: string, description: "A WhatsApp JID without its device part (`…@s.whatsapp.net`, `…@lid`, `…@hosted`, `…@hosted.lid`) or a Telegram user id.", example: "6281234567890@s.whatsapp.net" }
     Contact:
       type: object
-      required: [id, name, notes, brief, model, policy, accessOverride, identities, createdAt, updatedAt]
+      required: [id, name, notes, brief, model, policy, enabled, offChannels, accessOverride, identities, createdAt, updatedAt]
       properties:
         id: { type: string }
         name: { type: string }
@@ -11209,7 +11212,8 @@ components:
             refused — no stranger rule, no owner prompt, no request. In a group
             an Off contact is an ordinary member without a contact, and the
             group's `memberDefault` decides. Off is not `blocked`, which refuses
-            everywhere. The owner is always `true`.
+            everywhere. The owner can be Off too.
+        offChannels: { type: array, items: { type: string, enum: [whatsapp, telegram] }, description: "Channels this contact is Off on while `enabled` is true: `whatsapp`, `telegram`. Sorted, without repeats; empty when none. Off here means what `enabled: false` means, for that channel only." }
         accessOverride: { $ref: "#/components/schemas/AccessOverride", description: "The contact's per-field deviation from its policy; an omitted field inherits, a present empty list removes every grant for that field." }
         identities: { type: array, items: { $ref: "#/components/schemas/ContactIdentity" } }
         createdAt: { type: string, format: date-time }
@@ -11224,6 +11228,7 @@ components:
         model: { $ref: "#/components/schemas/ServingModel" }
         policy: { $ref: "#/components/schemas/AccessPolicyId" }
         enabled: { type: boolean, description: "Omitted is on. `false` creates the contact Off; the record is complete and can be turned on later." }
+        offChannels: { type: array, items: { type: string, enum: [whatsapp, telegram] }, description: "Channels to create the contact Off on; omitted is none. An unknown name is `400`." }
         accessOverride: { $ref: "#/components/schemas/AccessOverride" }
         identities: { type: array, items: { $ref: "#/components/schemas/ContactIdentity" } }
     ContactPatch:
@@ -11238,7 +11243,8 @@ components:
             - type: "null"
           description: "Replaces the serving model; `{}` clears it back to the Chat channels model. Absent or `null` leaves it alone. The shape is validated at save; existence is resolved when a room opens." 
         policy: { $ref: "#/components/schemas/AccessPolicyId" }
-        enabled: { type: boolean, description: "Turns the contact On or Off; absent leaves it. Off keeps the record and its configuration. The owner cannot be turned off, nor moved off the owner policy (`400`)." }
+        enabled: { type: boolean, description: "Turns the contact On or Off; absent leaves it. Off keeps the record and its configuration, `offChannels` included. The owner can be turned Off, but not moved off the owner policy (`400`)." }
+        offChannels: { type: array, items: { type: string, enum: [whatsapp, telegram] }, description: "Replaces the list of channels the contact is Off on; `[]` clears it, absent leaves it. An unknown name is `400`." }
         accessOverride:
           oneOf:
             - $ref: "#/components/schemas/AccessOverride"
@@ -11343,7 +11349,7 @@ components:
           description: What an unadded person's direct chat gets on this channel.
     DirectoryEntry:
       type: object
-      required: [key, kind, channels, name, sources, status, statusReason, recorded, enabled, configured, health]
+      required: [key, kind, channels, name, sources, status, statusReason, recorded, enabled, offChannels, configured, health]
       properties:
         key:
           type: string
@@ -11365,15 +11371,16 @@ components:
           description: |
             The permission decision, never a metadata fact. For a person:
             `owner`, `trusted`, `guest`, `blocked`, `custom` (an owner-defined
-            policy), or `off` (disabled, or no record and the stranger rule is
-            not guest). For a group: `contacts_only`, `guests_allowed`, or
+            policy), or `off` (disabled, Off on every channel they have an
+            address on, or no record and the stranger rule is not guest). For a group: `contacts_only`, `guests_allowed`, or
             `off` (disabled, or no record).
         statusReason:
           type: string
           enum: [contact, stranger_rule, disabled, not_added]
-          description: "Why the status says what it says: a record, the channel's stranger rule, a disabled record, or no record at all."
+          description: "Why the status says what it says: a record, the channel's stranger rule, a record that is Off (everywhere, or on every channel it has an address on), or no record at all."
         recorded: { type: boolean, description: Whether an admission record exists. }
         enabled: { type: boolean, description: "`recorded && enabled` — an unrecorded entry is never enabled." }
+        offChannels: { type: array, items: { type: string, enum: [whatsapp, telegram] }, description: "The channels a recorded person is Off on, as stored on the contact — one may have no address here. Empty for everyone else and for groups." }
         configured: { type: boolean, description: "Whether the owner ever saved this record (`recorded && configured`). An imported record the owner never opened is `false`, and unlinking its channel forgets it." }
         contactId: { type: string }
         policy: { type: string, description: A recorded person's policy id. }
@@ -11976,7 +11983,7 @@ components:
         description: { type: string, maxLength: 160 }
         lead: { $ref: "#/components/schemas/FusionSide" }
         sidekick: { $ref: "#/components/schemas/FusionSide" }
-        waitTargetMinutes: { type: integer, minimum: 1, maximum: 1440, default: 5, description: Target duration for one wait; NusaShell subtracts 30 seconds. }
+        waitTargetMinutes: { type: integer, minimum: 1, maximum: 1440, default: 5, description: Target duration for one wait. Under 5 minutes NusaShell uses the full target; from 5 minutes it subtracts 30 seconds. }
         waitUnlimitedWithProgress: { type: boolean, default: true, description: Allow a progress-capable client to wait without a periodic NusaShell release. }
         updatedAt: { type: string, format: date-time, description: The version a rewrite is based on. }
       additionalProperties: false
@@ -12203,6 +12210,9 @@ components:
         sidekickId:
           type: string
           description: On a lead room, its sidekick room once the first handoff opened it.
+        sidekickFusionId:
+          type: string
+          description: On a sidekick room, the fusion whose sidekick side it runs. The fusion owns the room's runtime, effort, and session options, so a PATCH that names one is refused with 409 fusion_owned. Absent when the fusion was deleted and the room runs its own picks.
         workerOf:
           type: string
           description: Present on an ephemeral worker room — the parent thread that spawned it. The room list badges it `worker` and links to the parent; its settlement returns there exactly once when its turn ends.
@@ -12349,7 +12359,8 @@ components:
         carries open records only, so `status` is `waiting` or `held`;
         `holdReason` names the rule that held it — `aged` (past the hold
         window) or `failed` (the room's last turn ended failed or
-        owner-stopped, or a queued send failed before dispatch).
+        owner-stopped, or a queued send failed before dispatch). A chat
+        message whose sender is no longer admitted is recalled instead.
         `targetTurnId` names the turn a steer targeted
         when it was accepted; a record is not listed while that turn is still live in this process, `origin` is the acceptance's provenance
         kind. `input` carries the restorable submission resolved for the
@@ -12363,6 +12374,12 @@ components:
         status: { type: string, enum: [waiting, held] }
         text: { type: string }
         origin: { type: string }
+        userType: { type: string, enum: [relay, event, dispatch], description: 'Present when the input is not the owner''s own: what the stored line will carry. A client shows its sender and offers no edit.' }
+        relay: { type: object, required: [id, label, title], properties: { id: { type: string }, label: { type: string }, title: { type: string } } }
+        event: { $ref: "#/components/schemas/SystemEvent" }
+        handoff: { $ref: "#/components/schemas/Handoff" }
+        dispatch: { $ref: "#/components/schemas/Dispatch" }
+        chat: { $ref: "#/components/schemas/ChatSource" }
         targetTurnId: { type: string }
         acceptedAt: { type: string, format: date-time }
         heldAt: { type: string, format: date-time }
@@ -12601,8 +12618,8 @@ components:
           items: { $ref: "#/components/schemas/MessagePart" }
         userType:
           type: string
-          enum: [origin, system, compaction, relay, event, harness]
-          description: 'Present on `role: "user"` messages only — `origin` is real user input, `system` is a synthetic user-role artifact (compaction instruction, or a binding-fallback notice), `compaction` is the checkpoint a fold writes, `relay` is a prompt another thread sent, `event` is a system event the harness delivered to NusaBoss, `harness` is a line the harness itself wrote — an auto-continue nudge, a resume prompt, or a context reminder announcing a change to standing context (its text is wrapped in `<system-reminder>`). Harness lines are model-facing data, never owner words.'
+          enum: [origin, system, compaction, relay, event, harness, dispatch]
+          description: 'Present on `role: "user"` messages only — `origin` is real user input, `dispatch` is a prompt an automation or the project board sent (its `dispatch` record says which), `system` is a synthetic user-role artifact (compaction instruction, or a binding-fallback notice), `compaction` is the checkpoint a fold writes, `relay` is a prompt another thread sent, `event` is a system event the harness delivered to NusaBoss, `harness` is a line the harness itself wrote — an auto-continue nudge, a resume prompt, or a context reminder announcing a change to standing context (its text is wrapped in `<system-reminder>`). Harness lines are model-facing data, never owner words.'
         bindingFallback:
           $ref: "#/components/schemas/BindingFallbackNotice"
         guard:
@@ -12625,6 +12642,8 @@ components:
           $ref: "#/components/schemas/SystemEvent"
         handoff:
           $ref: "#/components/schemas/Handoff"
+        dispatch:
+          $ref: "#/components/schemas/Dispatch"
         heartbeat:
           type: object
           description: 'Heartbeat provenance, including on assistant messages copied into NusaBoss. `room` is the watch room and `run` is the original reply''s message id there. Only `routine: true` identifies an all-clear copy for folding; a finding or a stored ref without a routine flag reads as `false`.'
@@ -12658,6 +12677,9 @@ components:
             answerTokens: { type: integer }
             outputSpanMs: { type: integer, format: int64, minimum: 1, description: Elapsed time between the first and last visible text updates when measurable. }
           additionalProperties: false
+        noReply:
+          type: boolean
+          description: 'Present, and `true`, only on an assistant reply the assistant chose not to send: its turn answered a linked chat with a reserved word alone (`NO_REPLY`, or `HEARTBEAT_OK`), or answered a system event with `NO_REPLY`. The message''s last text part is that word; draw a marker in its place.'
         toolCalls:
           type: array
           items: { $ref: "#/components/schemas/ToolCallRef" }
@@ -12735,6 +12757,24 @@ components:
           type: string
           enum: [first, next, update]
           description: '`first` opened the sidekick''s work, `next` continues it after a report, `update` was folded into work still running.'
+        id: { type: string, description: The lead thread's conversation id. Absent on a line stored before the lead was recorded. }
+        label: { type: string, description: The lead's @handle when the brief was written. Absent when it had none. }
+        title: { type: string, description: The lead's title when the brief was written. Absent when it had none. }
+      additionalProperties: false
+
+    Dispatch:
+      type: object
+      description: 'Present beside `userType: "dispatch"`: the automation or board ticket that sent this prompt. The owner did not type it, so it is never editable. `content` is the prompt alone — the head a model reads is assembled from this record at request time. A client draws the sender from these fields, and names only the source ("Automation", "Board") when `name` and `ref` are absent.'
+      required: [source]
+      properties:
+        source: { type: string, enum: [automation, board] }
+        id: { type: string, description: The automation's or ticket's id. }
+        name: { type: string, description: The automation's name or the ticket's title when the prompt was sent. }
+        ref: { type: string, description: 'Board only: the ticket number, `#448`.' }
+        projectId: { type: string, description: 'Board only: the project whose board holds the ticket.' }
+        by:
+          description: 'Board only: who assigned the ticket. Absent when unknown.'
+          allOf: [{ $ref: "#/components/schemas/BoardActor" }]
       additionalProperties: false
 
     ChatSource:

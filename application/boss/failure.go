@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	appcontact "github.com/jahrulnr/nusashell/application/contact"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
@@ -58,7 +59,8 @@ type failureStreak struct {
 }
 
 // reportable says whether a failed turn is a failure at all. The owner's stop,
-// a restart cutting a turn, and a caller that went away are not.
+// a restart cutting a turn, a caller that went away, and a chat sender the
+// owner no longer admits are not.
 func reportable(err error) bool {
 	if err == nil {
 		return false
@@ -67,6 +69,9 @@ func reportable(err error) bool {
 		return false
 	}
 	ae := apperror.As(err)
+	if ae.Code() == appcontact.CodeSenderRefused {
+		return false
+	}
 	return ae.StatusCode() != 408 || ae.IsUpstream()
 }
 

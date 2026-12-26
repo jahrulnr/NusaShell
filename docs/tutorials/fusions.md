@@ -34,7 +34,7 @@ Then work with the lead as usual. When the lead decides part of the work should 
 
 ## Configure the wait
 
-In **Settings → Fusions**, edit **Sidekick wait** for the lead's harness. The target is 1–1440 whole minutes, default 5; NusaShell subtracts 30 seconds, so 5 minutes gives a 270-second window and 30 gives 1770 seconds. This limits one wait call, not the sidekick's work. The default checkbox allows a progress-capable client to wait without periodic NusaShell releases; turn it off to enforce the window even with progress. Without progress the window always applies. Reset restores both defaults in the draft; save to apply them. The setting applies to every thread using that Fusion on its next wait call, not to a wait already running.
+In **Settings → Fusions**, edit **Sidekick wait** for the lead's harness. The target is 1–1440 whole minutes, default 5. Under 5 minutes NusaShell uses the full target, so 1 minute gives a 60-second window. From 5 minutes it subtracts 30 seconds, so 5 minutes gives a 270-second window and 30 gives 1770 seconds. This limits one wait call, not the sidekick's work. The default checkbox allows a progress-capable client to wait without periodic NusaShell releases; turn it off to enforce the window even with progress. Without progress the window always applies. Reset restores both defaults in the draft; save to apply them. The setting applies to every thread using that Fusion on its next wait call, not to a wait already running.
 
 Progress does not override an external client's hard timeout. The margin cannot guarantee a cache hit: provider retention varies and inference time can consume cache lifetime before the wait starts. A longer wait can miss a cache; a shorter one may require more full-context reads. Choose based on the actual harness and provider rather than assuming a universal optimum.
 
@@ -44,13 +44,15 @@ Sidekick threads are not listed with your other threads. Once the first handoff 
 
 You can type in the sidekick thread, but that message goes to the sidekick only; the lead does not see it. In most cases, talk to the lead and let it relay.
 
+The sidekick's model, effort, and session options come from the fusion, so its thread does not offer them. Change them in **Settings → Fusions**.
+
 When the sidekick needs your permission for an action, the approval waits in the sidekick thread. The lead is told that the sidekick is waiting on you, and the Sidekick row says **Waiting on you**; open the sidekick thread to answer.
 
 ## Leave or change a fusion
 
 - **Leave:** pick a plain model or agent in the picker. The thread runs that runtime alone from its next turn, and the sidekick tools go away. Its sidekick thread is deleted: that context belonged to the fusion, so it cannot silently keep working as another runtime.
 - **Change:** pick another fusion. The old sidekick is deleted the same way; the next handoff opens a fresh one on the new fusion. Picking the fusion the thread already runs keeps the sidekick and its context.
-- **Edit:** a changed sidekick applies to the sidekick's next turn; the rooms are not rewritten. A changed lead applies when you pick the fusion again in a thread.
+- **Edit:** a changed sidekick applies to the sidekick's next turn, and its thread names the new model right away. It keeps its thread and history. A changed lead applies when you pick the fusion again in a thread.
 - **Delete:** threads that led the fusion run their lead alone from their next turn; their sidekick thread is deleted too.
 
 Deleting a lead thread also deletes its sidekick thread.

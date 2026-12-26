@@ -6,6 +6,7 @@ import { toast, useStore } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { useFreshness } from '../lib/freshness.js';
 import { selection, isBusy, loadAgentOptions, sessionModeName, setSessionOption, sessionOptionValue, agentOptionMap, agentChipVisible, showOptionsInline } from '../lib/chat.js';
+import { roomFusion } from '../lib/fusions.js';
 import { Icon } from './icons.js';
 import { Button, ErrorBlock, Popover, Select, Spinner, Toggle, usePopoverOpen, usePopoverTrigger } from './ui.js';
 
@@ -50,7 +51,7 @@ export function AgentOptions({ room: r }) {
   const s = useStore(); // the room's list is mutated in place, then announced
   // A room that runs a fusion takes its options from the fusion's side
   // (Settings → Fusions), so the composer offers no session options for it.
-  const runsFusion = !!r.info?.sidekickOf || (!!sel.fusionId && s.fusions.items.some((f) => f.id === sel.fusionId));
+  const runsFusion = !!roomFusion(r.info, sel, s.fusions);
   const visible = !!r.id && !!sel.agentId && !runsFusion && agentChipVisible(r.agentOptions);
   const [open, setOpen] = usePopoverOpen(visible);
   const press = usePopoverTrigger(open, setOpen);

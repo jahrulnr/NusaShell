@@ -81,6 +81,7 @@ type ThreadSpawn struct {
 	Model    string
 	Effort   enum.Effort
 	Fusion   string
+	Dispatch valueobject.Dispatch
 }
 
 // SpawnedThread is the admitted room a spawn produced. Label is the room's
@@ -1233,7 +1234,8 @@ func (a *App) assignNewAgent(ctx context.Context, projectID string, by valueobje
 	spawned, err := a.spawner.SpawnThread(ctx, ThreadSpawn{
 		Prompt: prompt.String(), Title: title, Project: projectID,
 		Agent: route.Agent, Provider: route.Provider, Model: route.Model, Effort: route.Effort,
-		Fusion: route.Fusion,
+		Fusion:   route.Fusion,
+		Dispatch: valueobject.NewBoardDispatch(t.ID(), t.Ref(), t.Title(), projectID, by),
 	})
 	if err != nil {
 		return a.newAgentFailed(ctx, t, err), nil

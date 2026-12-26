@@ -4,7 +4,7 @@
 import { state, emit, toast, dismissToast, askConfirm, setPref, same } from './store.js';
 import { api, errorText, ApiError, placeFileURL } from './api.js';
 import { TurnSocket, newRequestId } from './socket.js';
-import { newTurn, applyFrame, snapshotSegments, isPrompt, roomSubjects, shortHandle, STEER_INPUT, COMPACTING } from './turn.js';
+import { newTurn, applyFrame, snapshotSegments, isPrompt, roomSubjects, shortHandle, STEER_INPUT, COMPACTING, provenance, userLayout } from './turn.js';
 import { forgetQueued, resetQueued, setQueued, queuedFor, queuedNote } from './queued.js';
 import { referencesForSend, referencesToDraft, liveReferences } from './references.js';
 import { parseCommand, isNativeCommand, catalogRow, loadCommands } from './commands.js';
@@ -19,6 +19,8 @@ import { placeParams } from './place.js';
 import { recordRecentModel } from './model-prefs.js';
 import { offlineInstallFrame } from './offline.js';
 import { computerInstallFrame } from './computer.js';
+import { rememberOptionCatalog } from './fusions.js';
+import { modelRowId } from './models.js';
 
 // studioKind lives in studio-intake.js with the intake rules that read it;
 // it is re-exported here because the room's studio medium is a chat
@@ -2141,6 +2143,7 @@ export function setSelection(r, patch) {
   // pick, even inside the agent the room is already bound to.
   const before = selection(r);
   const prevAgent = before.agentId;
+  const prevModelBase = modelRowId(before.modelId);
   r.sel = { ...r.sel, ...patch };
   // A plain model pick leaves the fusion; the server drops it with the same
   // write, so the staged value only keeps the picker honest meanwhile.
@@ -2163,6 +2166,18 @@ export function setSelection(r, patch) {
     // until it is, nothing of the last agent's is shown.
     r.agentOptions = { status: 'idle', list: [], error: null, at: 0, key: '', failures: 0, toastId: null };
     loadAgentOptions(r, { force: true });
+  }
+  // A different model base offers a different option list. Drop the last
+  // model's staged picks unless this same patch carried replacements, and
+  // clear the previous rows at once so they cannot be read as this model's.
+  let reloadModelOptions = false;
+  if (patch.modelId !== undefined && modelRowId(selection(r).modelId) !== prevModelBase) {
+    const now = selection(r);
+    if (now.runtime === 'agent' && now.agentId) {
+      if (!patch.agentOptions) r.sel = { ...r.sel, agentOptions: undefined };
+      r.agentOptions = { status: 'idle', list: [], error: null, at: 0, key: '', failures: 0, toastId: null };
+      reloadModelOptions = true;
+    }
   }
   if (patch.runtime !== undefined || patch.providerId !== undefined || patch.agentId !== undefined || patch.modelId !== undefined || patch.effort !== undefined || patch.upstream !== undefined) {
     const s = selection(r);
@@ -2187,6 +2202,14 @@ export function setSelection(r, patch) {
     if (r.id && (patch.runtime !== undefined || patch.agentId !== undefined || patch.providerId !== undefined || patch.modelId !== undefined)) {
       void saved.then(() => loadCommands(r, { force: true }));
     }
+    // The room's option list is read for the model the server stores. Wait
+    // until that bind lands; a thread with no id has nothing to persist.
+    if (reloadModelOptions) {
+      if (r.id) void saved.then(() => loadAgentOptions(r, { force: true }));
+      else loadAgentOptions(r, { force: true });
+    }
+  } else if (reloadModelOptions) {
+    loadAgentOptions(r, { force: true });
   }
   emit();
 }
@@ -2199,9 +2222,11 @@ export function setSelection(r, patch) {
 
 // agentOptionsKey names what a room's list is read from: the room when it
 // exists, else the agent standing in for a thread that does not exist yet.
+// The model base is part of the key because each model offers its own list.
 const agentOptionsKey = (r) => {
   const s = selection(r);
-  return r.id ? `c:${r.id}` : s.runtime === 'agent' && s.agentId ? `a:${s.agentId}` : '';
+  const modelBase = modelRowId(s.modelId);
+  return r.id ? `c:${r.id}:${modelBase}` : s.runtime === 'agent' && s.agentId ? `a:${s.agentId}:${modelBase}` : '';
 };
 
 // agentOptionMap reads a pick list in either wire form — the ordered
@@ -2271,12 +2296,13 @@ export async function loadAgentOptions(r, { force = false, silent = false } = {}
       if (o.status !== 'ready') { o.status = 'loading'; emit(); }
       try {
         const agentId = selection(r).agentId;
-        const res = r.id ? await api.agentOptions(r.id) : await api.agentOptionsFor(agentId);
+        const res = r.id ? await api.agentOptions(r.id) : await api.agentOptionsFor(agentId, selection(r).modelId);
         // report carries the wire status: 'ready' is the agent's definitive
         // answer (an empty list then means it truly offers no options), while
         // 'empty' is transient — the agent has nothing right now and a later
         // read may fill the list without anything changing.
         Object.assign(o, { status: 'ready', list: res.data || [], report: res.status === 'empty' ? 'empty' : 'ready', error: null, at: Date.now(), key, failures: 0 });
+        rememberOptionCatalog(agentId, o.list);
       } catch (e) {
         // An error already standing means the outage was announced; this read
         // only repeats it, and the count in the notice grows. The attempt counts
@@ -2372,7 +2398,7 @@ let writes = 0;
 // what a stream of refreshes does all day. A different key is a change, and
 // the record is applied.
 const RECORD_FIELDS = ['title', 'projectId', 'pinned', 'resident', 'memoryOff', 'sandboxed', 'label', 'runtime', 'providerId', 'modelId',
-  'agentId', 'studio', 'studioOptions', 'studioParams', 'effort', 'upstream', 'personaId', 'fusionId', 'sidekickId', 'sidekickOf', 'workerOf', 'workerGroup', 'workspace', 'environment', 'environmentTargetId', 'messageCount', 'activeTurnId', 'activeTurnKind', 'pending', 'turnActive', 'compacting',
+  'agentId', 'studio', 'studioOptions', 'studioParams', 'effort', 'upstream', 'personaId', 'fusionId', 'sidekickId', 'sidekickOf', 'sidekickFusionId', 'workerOf', 'workerGroup', 'workspace', 'environment', 'environmentTargetId', 'messageCount', 'activeTurnId', 'activeTurnKind', 'pending', 'turnActive', 'compacting',
   'lifecycle', 'agentClass', 'retry', 'retryAt', 'agentMessage',
   // Binding health is a fact about the room a pull can change (a provider or
   // agent deleted elsewhere): without these two, sameRecords() would call the
@@ -3024,6 +3050,7 @@ export function retry(r) {
 // stored files then additions), so a studio regeneration faces the same
 // positive-evidence gate as a new send. Annotations stay with the message; the payload never names them.
 export function editMessage(r, msg, edit, files = []) {
+  if (!userLayout(provenance(msg)).editable) return false;
   const text = (edit.text || '').trim();
   const keep = edit.keep || [];
   const uploads = edit.uploads || [];
@@ -3075,12 +3102,20 @@ export async function recallQueuedInput(r, item) {
   return ok;
 }
 
+// queuedEditable answers whether a queued line may return to the draft: only
+// the owner's own words may — never another thread's, an automation's, the
+// board's, or a contact's.
+export function queuedEditable(item) {
+  return userLayout(provenance(item)).editable && !(item.chat?.channel && !item.chat.owner);
+}
+
 // editQueuedInput is the tray row's ↩: recall, then put the item's stored
 // input back into the draft — text, references, attachments and
 // annotation screenshots as file chips, annotation marks as note lines.
 // The server resolved what still exists; what it could not restore is
 // named in input.missing and said, not dropped.
 export async function editQueuedInput(r, item) {
+  if (!queuedEditable(item)) return false;
   if (!await recallQueuedInput(r, item)) return false;
   const input = item.input || {};
   const notes = (Array.isArray(input.notes) ? input.notes : []).map((n) => n?.text).filter(Boolean);
@@ -3308,7 +3343,26 @@ const listLoaded = (slot) => slot.status === 'ready' || slot.status === 'error';
 onResourceChange('provider', () => { if (listLoaded(state.providers)) loadProviders({ quiet: true }); });
 onResourceChange('project', () => { if (listLoaded(state.projects)) loadProjects({ quiet: true }); });
 onResourceChange('persona', () => { if (listLoaded(state.personas)) loadPersonas({ quiet: true }); });
-onResourceChange('fusion', () => { if (listLoaded(state.fusions)) loadFusions({ quiet: true }); });
+onResourceChange('fusion', async ({ all }) => {
+  if (listLoaded(state.fusions)) loadFusions({ quiet: true });
+  // A full pass already marks rooms stale through the conversation listener.
+  if (all) return;
+  for (const r of Object.values(state.rooms)) {
+    if (r.info?.sidekickOf) r.infoStale = true;
+  }
+  const visible = state.route.view === 'chat' ? state.rooms[state.route.id] : null;
+  if (!visible?.info?.sidekickOf) { emit(); return; }
+  // The options read names the agent from the room record. After a fusion
+  // edit that record is the only place the new agent appears, so it is
+  // read first; otherwise the new list is remembered under the old agent.
+  if (visible.infoStatus === 'ready') {
+    await loadInfo(visible);
+    const still = state.route.view === 'chat' ? state.rooms[state.route.id] : null;
+    if (still !== visible) return;
+  }
+  visible.agentOptions.at = 0;
+  loadAgentOptions(visible, { force: true });
+});
 onResourceChange('agent', () => { if (listLoaded(state.agents)) loadAgents({ quiet: true }); });
 onResourceChange('ssh-target', () => { if (listLoaded(state.sshTargets)) loadSSHTargets({ quiet: true }); });
 // The settings document carries the new-thread default; one cheap read

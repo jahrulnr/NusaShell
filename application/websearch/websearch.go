@@ -154,7 +154,8 @@ func (a *App) AgentWebSearch(ctx context.Context, query string, limit int) (dser
 		picks = append(picks, valueobject.ConfigSelection{ID: opt.ID, Value: opt.Value})
 	}
 	if _, picked := picks.Value("mode"); !picked {
-		offered, _, _, err := a.agentRuntime.Options(ctx, agent, "")
+		modelID, _ := picks.Value("model")
+		offered, _, _, err := a.agentRuntime.Options(ctx, agent, "", modelID)
 		if err != nil {
 			a.d.Log.Debug("websearch: the agent's session options could not be read; using its configured mode", "agent", agent.ID(), "err", err)
 		} else {

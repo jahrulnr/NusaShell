@@ -937,6 +937,10 @@ func (s *server) prompt(id json.RawMessage, sessionID string, prompt []struct {
 		s.infoDemo(id)
 		return
 	}
+	if strings.Contains(text.String(), "no-reply-test") {
+		s.noReplyDemo(id, sessionID)
+		return
+	}
 	if strings.Contains(text.String(), "send-media-test") {
 		s.mediaDemo(id, text.String())
 		return
@@ -1088,6 +1092,36 @@ func (s *server) v2MessageDemo(id json.RawMessage) {
 		map[string]any{"type": "text", "text": "Replaced: a whole message replaces what the same id carried."},
 	}})
 	send(map[string]any{"sessionUpdate": "plan_update", "plan": plan("completed")})
+	s.respond(id, map[string]any{"stopReason": "end_turn"})
+}
+
+// noReplyDemo is a chat turn that needs no answer: a thought, one completed
+// read, then the reserved word in two chunks 300 ms apart.
+func (s *server) noReplyDemo(id json.RawMessage, sessionID string) {
+	s.update(map[string]any{"sessionUpdate": "agent_thought_chunk", "content": map[string]any{
+		"type": "text", "text": "Nothing here needs an answer.",
+	}})
+	s.update(map[string]any{
+		"sessionUpdate": "tool_call", "toolCallId": "no-reply-read", "title": "Read workspace files",
+		"name": "read", "kind": "read", "status": "pending",
+		"rawInput":  map[string]any{"path": "."},
+		"locations": []any{map[string]any{"path": "workspace/README.md"}},
+	})
+	option := s.askPermission(sessionID, fakeTool{id: "no-reply-read", title: "Read workspace files", name: "read", kind: "read"})
+	if option == "" {
+		s.update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "no-reply-read", "status": "failed", "rawOutput": map[string]any{"error": "permission denied"}})
+		s.chunk("I did not get permission to inspect the workspace, so I stopped there.")
+		s.respond(id, map[string]any{"stopReason": "end_turn"})
+		return
+	}
+	s.update(map[string]any{
+		"sessionUpdate": "tool_call_update", "toolCallId": "no-reply-read", "status": "completed",
+		"rawOutput": map[string]any{"files": []string{"README.md"}, "note": "read-only inspection"},
+		"content":   []any{map[string]any{"type": "content", "content": map[string]any{"type": "text", "text": "README.md"}}},
+	})
+	s.chunk("NO_")
+	time.Sleep(300 * time.Millisecond)
+	s.chunk("REPLY")
 	s.respond(id, map[string]any{"stopReason": "end_turn"})
 }
 

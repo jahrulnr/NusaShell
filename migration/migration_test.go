@@ -2306,3 +2306,41 @@ func TestMigration0077MemoryMachine(t *testing.T) {
 		t.Fatal("two live memories share a scope, machine, and name")
 	}
 }
+
+// Migration 0079 adds the channels a contact is Off on (#447). Nobody's
+// answer changes: every contact starts with none, and an owner row stored
+// Off — which every earlier version read as On — becomes On.
+func TestMigration0079ContactOffChannels(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "app.db")
+	db, err := store.Open(ctx, path, fsUpTo(t, 78))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		id, policy string
+		enabled    int
+	}{{"contact_on", "trusted", 1}, {"contact_off", "trusted", 0}, {"contact_owner", "owner", 0}} {
+		if _, err := db.ExecContext(ctx, `INSERT INTO contacts(id,name,notes,brief,model,policy,access_override,enabled,configured,created_at,updated_at)
+			VALUES(?,?,'','','{}',?,'{}',?,1,100,150)`, c.id, c.id, c.policy, c.enabled); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if db, err = store.Open(ctx, path, migration.Files); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for id, want := range map[string]int{"contact_on": 1, "contact_off": 0, "contact_owner": 1} {
+		var enabled, updated int
+		var off string
+		if err := db.QueryRowContext(ctx, `SELECT enabled, off_channels, updated_at FROM contacts WHERE id=?`, id).Scan(&enabled, &off, &updated); err != nil {
+			t.Fatal(err)
+		}
+		if enabled != want || off != "[]" || updated != 150 {
+			t.Fatalf("%s: enabled=%d off_channels=%q updated_at=%d, want %d [] 150", id, enabled, off, updated, want)
+		}
+	}
+}

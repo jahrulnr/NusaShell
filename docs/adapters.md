@@ -550,13 +550,11 @@ ghost the next `session/set_config_option` fails on. An empty list is not a
 truncated one — the handler ignores a notification that carries no options
 rather than wiping the catalog.
 
-**A response is a patch — absorb.** `session/set_config_option` answers with only
-what the write changed, often one entry and often without the fields that
-define it. `absorbConfigResponse` (`models.go`) therefore merges per id: an
-option the response names replaces its stored entry, an id it does not name
-keeps what the session knew, and an entry carrying none of `name`, `type`,
-`options`, or `currentValue` says nothing and is ignored — a bare id must not
-erase a definition.
+**A response is a patch or the offered list.** `session/set_config_option` sometimes answers with only what the write changed, often one entry and often without the fields that define it. `absorbConfigResponse` (`models.go`) therefore merges per id: an option the response names replaces its stored entry, an id it does not name keeps what the session knew, and an entry carrying none of `name`, `type`, `options`, or `currentValue` says nothing and is ignored — a bare id must not erase a definition.
+
+When the same response carries defining fields for two or more options, it is the offered list. Cursor answers a model change that way and sends no `config_option_update`. `foldConfigResponse` then stores the response as given: an option the response does not name is gone. A one-option echo still merges.
+
+A model-specific agent-options read (`GET /api/agents/{id}/options?modelId=`) applies that model on a throwaway session and does not write the catalog.
 
 **Order decides, not arrival.** Every frame the client reads takes one `wireSeq`
 from a single counter (`acp/process.go`), and the `session/new` response stamps
@@ -573,12 +571,13 @@ lands when its wire position is newer. `s.modes == nil` means the agent
 reported no modes at all; the update is dropped there, because there is no
 catalog to keep correct.
 
-The asymmetry is the rule, not an implementation detail. Treating a response as
-authoritative deletes options the write never mentioned; treating a
-notification as a patch leaves options the agent has already removed, so the
-picker keeps offering a ghost and the next pick on it fails. Anything that
-mirrors an agent catalog — a new ACP method, a second agent runtime — copies
-these two shapes rather than inventing its own.
+The two shapes are the rule, not an implementation detail. Treating a one-option
+response as the offered list deletes options the write never mentioned; treating
+a notification, or a response that defines two or more options, as a patch
+leaves options the agent has already removed, so the picker keeps offering a
+ghost and the next pick on it fails. Anything that mirrors an agent catalog — a
+new ACP method, a second agent runtime — copies these shapes rather than
+inventing its own.
 
 **Model selection uses the same short ids.** `selectModel` accepts only an id
 from the session's model config option; the stored catalog and the picker must
@@ -598,7 +597,17 @@ third path that omits the head on one timing and adds it on the other. The
 ACP content blocks can carry that full string on both paths; there is no
 protocol reason for mid-turn to strip the head. If a future transport truly
 could not send a head mid-turn, both timings would omit it — two shapes for
-the same record are wrong.
+the same record are wrong. The same rule covers every line that is not the
+owner's: a system event, a fusion lead's handoff, and an automation's or the
+project board's prompt (`valueobject.Dispatch`).
+
+**A follow-up prompt keeps every sender apart.** When an agent that cannot take
+input mid-turn finishes, the waiting input goes out as one ACP prompt.
+`AgentPrompt.Inputs` holds each input as its own message, in history order, and
+the runtime renders each one's content blocks with its own head. Only the
+owner's plain inputs are joined into one line. Lines with a sender record and
+the owner's plain input never share a prompt, so the owner's words cannot read
+as another sender's.
 
 When an agent reports that it compacted its own context (`compaction_update` with status `completed`), NusaShell sends the owner profile, the room persona, the project instructions, the contact brief, and, for an agent that takes instructions by preamble, the session instructions again. The re-send lands on the next message that is not a slash command, because a slash command carries no standing context. `failed` and `cancelled` compactions change nothing. NusaShell advertises `session.compaction` in its `initialize` request, so agents report compaction through this signal.
 

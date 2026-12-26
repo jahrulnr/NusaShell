@@ -48,7 +48,7 @@ func TestSessionMCPThreadEnvCarriesConversationID(t *testing.T) {
 		t.Fatal(err)
 	}
 	convB.Append(userB)
-	inB := dservice.AgentPrompt{Agent: in.Agent, Conversation: convB, Workspace: in.Workspace, Input: userB, MCPServers: servers}
+	inB := dservice.AgentPrompt{Agent: in.Agent, Conversation: convB, Workspace: in.Workspace, Inputs: []entity.Message{userB}, MCPServers: servers}
 	if err := rt.Prompt(ctx, inB, nil, nil); err != nil {
 		t.Fatal(err)
 	}

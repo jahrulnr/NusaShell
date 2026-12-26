@@ -32,14 +32,6 @@ const EventSourceHeartbeat = "heartbeat"
 // watches a ticket.
 const EventSourceBoard = "board"
 
-// QuietReply is the whole reply the resident assistant gives when a heartbeat
-// or event leaves nothing for the owner. Surfaces hide it and deliver it
-// nowhere.
-const QuietReply = "HEARTBEAT_OK"
-
-// IsQuietReply reports whether a reply is the quiet acknowledgement.
-func IsQuietReply(text string) bool { return strings.TrimSpace(text) == QuietReply }
-
 const eventTitleRunes = 120
 
 // NewSystemEvent normalizes a producer's event: fields trimmed, the title

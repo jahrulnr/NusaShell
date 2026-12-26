@@ -25,7 +25,7 @@ func projectBlocks(t *testing.T, rt *Runtime, s *session, text, instructions str
 	if err != nil {
 		t.Fatal(err)
 	}
-	blocks, _ := rt.promptBlocks(context.Background(), dservice.AgentPrompt{Conversation: conv, Input: msg, ProjectInstructions: instructions}, s)
+	blocks, _ := rt.promptBlocks(context.Background(), dservice.AgentPrompt{Conversation: conv, Inputs: []entity.Message{msg}, ProjectInstructions: instructions}, s)
 	return blocks
 }
 

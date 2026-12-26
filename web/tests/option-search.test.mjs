@@ -4,7 +4,8 @@
 // the contract the two callers (the automation result-chat picker and the
 // agent's session-default model picker) rely on.
 import { sleep } from './env.mjs';
-import { installDOM, doc, Ev } from './dom.mjs';
+import { installDOM, doc, Ev, Element } from './dom.mjs';
+import { inLayout } from './viewport.mjs';
 
 installDOM();
 import { beforeEach, test } from 'node:test';
@@ -180,3 +181,42 @@ test('O6 onOpen fires once each time the popover opens', async () => {
     host.remove();
   }
 });
+
+test('O7 a desktop open uses the top layer so the panel has popover auto and no flow overlay', () => inLayout('desktop', async () => {
+  const prevHtml = globalThis.HTMLElement;
+  const prevWidth = globalThis.innerWidth;
+  const prevMatch = globalThis.matchMedia;
+  globalThis.HTMLElement = Element;
+  globalThis.innerWidth = 1280;
+  globalThis.matchMedia = (query) => ({
+    matches: query.includes('min-width'),
+    addEventListener() {},
+    removeEventListener() {},
+  });
+  Object.defineProperty(Element.prototype, 'popover', {
+    configurable: true,
+    get() { return this.getAttribute('popover'); },
+    set(v) { if (v == null || v === false) this.removeAttribute('popover'); else this.setAttribute('popover', v === true ? 'auto' : String(v)); },
+  });
+  const host = mount({ items: [{ value: 'a', text: 'Alpha' }] });
+  try {
+    const wrap = host.querySelector('.relative');
+    const rect = () => ({ top: 200, bottom: 230, left: 100, right: 276, width: 176, height: 30 });
+    wrap.getBoundingClientRect = rect;
+    triggerOf(host).getBoundingClientRect = rect;
+    await openPicker(host);
+    await sleep(20);
+    const panel = doc.querySelector('[role="dialog"]');
+    assert.ok(panel, 'the picker panel rendered');
+    assert.equal(panel.getAttribute('popover'), 'auto');
+    assert.equal(panel.hasAttribute('data-overlay'), false);
+  } finally {
+    delete Element.prototype.popover;
+    delete Element.prototype.showPopover;
+    globalThis.HTMLElement = prevHtml;
+    globalThis.innerWidth = prevWidth;
+    globalThis.matchMedia = prevMatch;
+    render(null, host);
+    host.remove();
+  }
+}));

@@ -452,6 +452,12 @@ func (s *SteeringInput) claimRun() []steeringEntry {
 // actor identity. A quote or a lost-file note belongs to its own message,
 // so a later entry carrying either never joins the run.
 func sameSender(first, later valueobject.UserInput) bool {
+	if first.Recorded() != later.Recorded() {
+		return false
+	}
+	if first.Recorded() && later.Recorded() && first.Chat == nil && later.Chat == nil {
+		return true
+	}
 	fc, lc := first.Chat, later.Chat
 	if fc == nil || lc == nil {
 		return fc == nil && lc == nil

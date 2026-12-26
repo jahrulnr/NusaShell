@@ -71,27 +71,12 @@ func TestEnqueuedConversationSendWithoutRelayRuns(t *testing.T) {
 	}
 	if _, err := app.Enqueue(ctx, "c_side", "", "", "next handoff", nil, appjob.SendOptions{
 		Origin: valueobject.TurnOrigin{Kind: enum.TurnOriginConversation},
-	}); err != nil {
-		t.Fatal(err)
+	}); apperror.As(err).StatusCode() != 400 {
+		t.Fatalf("a conversation send with no sender record = %v, want 400", err)
 	}
-	rows := userRowsWithText(t, app, "c_side", "next handoff")
-	if len(rows) != 1 {
-		t.Fatalf("the handoff has %d lines, want one", len(rows))
+	if rows := userRowsWithText(t, app, "c_side", "next handoff"); len(rows) != 0 {
+		t.Fatalf("a refused send wrote %d lines", len(rows))
 	}
-	if rows[0].UserType() != enum.LLMUserTypeRelay || rows[0].Relay().ID != "" || rows[0].Editable() {
-		t.Fatalf("the handoff reads as %s (relay %q, editable %v); want another thread's words with no relay head",
-			rows[0].UserType(), rows[0].Relay().ID, rows[0].Editable())
-	}
-	// The turn runs on that line: the room answers after it.
-	waitFor(t, "the queued handoff's turn", func() bool {
-		conv, err := app.deps.Convs.Load(ctx, "c_side")
-		if err != nil {
-			return false
-		}
-		msgs := conv.Messages()
-		return len(msgs) > 0 && msgs[len(msgs)-1].Role() == enum.RoleAssistant &&
-			len(userRowsWithText(t, app, "c_side", "next handoff")) == 1
-	})
 }
 
 // A recorded relay an agent turn could not consume rides the next turn through

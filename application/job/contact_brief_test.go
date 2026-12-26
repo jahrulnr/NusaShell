@@ -92,7 +92,7 @@ func TestDMBriefInSystemPromptNotInTranscript(t *testing.T) {
 	if err := ana.SetBrief("formal Indonesian, precise numbers", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	adm := aggregate.AdmitSender(ana, false, nil, enum.UnknownSenderRefuse)
+	adm := aggregate.AdmitSender("telegram", ana, false, nil, enum.UnknownSenderRefuse)
 	adm.Access = ownerRules(t)
 	d.Contacts = &fakeContactAccess{adm: adm}
 
@@ -144,7 +144,7 @@ func TestGroupSpeakerBriefOnFirstReplayedLineOnly(t *testing.T) {
 	if err := ana.SetBrief("my manager at work", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	adm := aggregate.AdmitSender(ana, true, group, enum.UnknownSenderRefuse)
+	adm := aggregate.AdmitSender("telegram", ana, true, group, enum.UnknownSenderRefuse)
 	adm.Access = ownerRules(t)
 	d.Contacts = &fakeContactAccess{
 		adm:      adm,

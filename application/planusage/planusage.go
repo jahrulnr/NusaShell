@@ -471,18 +471,20 @@ func (a *App) refreshSubject(ctx context.Context, kind Kind, id, name string, th
 	if stored {
 		prev = cur.reading
 	}
-	reading := Reading{Kind: kind, ID: id, Name: name, Usage: prev.Usage, ReadAt: prev.ReadAt}
-	if err != nil {
-		// A subject with no meter is not a failed read: it is listed under its
-		// brand with empty rings and no error to show.
-		if !errors.Is(err, dservice.ErrPlanUsageUnsupported) {
-			reading.Error = err.Error()
-		}
-		if usage.Provider != "" {
-			reading.Usage.Provider = usage.Provider
-		}
+	var reading Reading
+	if err != nil && errors.Is(err, dservice.ErrPlanUsageUnsupported) {
+		// No meter: list the brand with empty rings; do not keep a prior read.
+		reading = Reading{Kind: kind, ID: id, Name: name, Usage: valueobject.PlanUsage{Provider: usage.Provider}}
 	} else {
-		reading.Usage, reading.ReadAt = usage, a.now()
+		reading = Reading{Kind: kind, ID: id, Name: name, Usage: prev.Usage, ReadAt: prev.ReadAt}
+		if err != nil {
+			reading.Error = err.Error()
+			if usage.Provider != "" {
+				reading.Usage.Provider = usage.Provider
+			}
+		} else {
+			reading.Usage, reading.ReadAt = usage, a.now()
+		}
 	}
 	changed := !reflect.DeepEqual(prev, reading)
 	limited := false

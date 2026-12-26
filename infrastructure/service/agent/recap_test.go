@@ -78,7 +78,7 @@ func TestRecapKeepsCheckpointAndRelayedPrompts(t *testing.T) {
 	input := recapMessage(t, enum.RoleUser, "go on", now)
 
 	got := renderRecap([]entity.Message{checkpoint, note, relayed, input}, input.ID(), dservice.ThreadTranscript{}, now)
-	wantInRecap(t, got, "SUMMARY-OF-SEALED", "Another thread: ", "please review")
+	wantInRecap(t, got, "SUMMARY-OF-SEALED", "Thread @boss Boss (c_other): ", "please review")
 	if strings.Contains(got, "SERVER-NOTE") || strings.Contains(got, "seq ") {
 		t.Fatalf("a server note, or a seq with no transcript to match, is in the recap:\n%s", got)
 	}
@@ -137,7 +137,7 @@ func TestRecapKeepsDelegatedCallOutputsOut(t *testing.T) {
 	input := recapMessage(t, enum.RoleUser, "go on", start.Add(2*time.Minute))
 	conv.Append(input)
 
-	got := rt.recap(context.Background(), dservice.AgentPrompt{Conversation: conv, Input: input})
+	got := rt.recap(context.Background(), dservice.AgentPrompt{Conversation: conv, Inputs: []entity.Message{input}})
 	wantInRecap(t, got, "Assistant (devin · swe): ", `- shell {"cmd":"make"}`, "[the user, mid-turn]: also check the logs")
 	for _, banned := range []string{"RECAP-OUTPUT-SECRET", "output:", "[agent tool:", "[written by the agent"} {
 		if strings.Contains(got, banned) {
@@ -155,7 +155,7 @@ func TestRecapWritesTheTranscriptOnlyWhenNeeded(t *testing.T) {
 	input := recapMessage(t, enum.RoleUser, "hello", time.Now())
 	conv.Append(input)
 	calls := 0
-	in := dservice.AgentPrompt{Conversation: conv, Input: input, Transcript: func(context.Context) (dservice.ThreadTranscript, error) {
+	in := dservice.AgentPrompt{Conversation: conv, Inputs: []entity.Message{input}, Transcript: func(context.Context) (dservice.ThreadTranscript, error) {
 		calls++
 		return dservice.ThreadTranscript{}, errors.New("disk full")
 	}}
@@ -164,7 +164,7 @@ func TestRecapWritesTheTranscriptOnlyWhenNeeded(t *testing.T) {
 	}
 	next := recapMessage(t, enum.RoleUser, "again", time.Now())
 	conv.Append(next)
-	in.Input = next
+	in.Inputs = []entity.Message{next}
 	if got := rt.recap(context.Background(), in); !strings.Contains(got, "User: hello") || calls != 1 {
 		t.Fatalf("recap %q, %d transcript writes", got, calls)
 	}

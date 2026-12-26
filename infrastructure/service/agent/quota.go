@@ -52,7 +52,9 @@ func (r *Runtime) Quota(ctx context.Context, a *aggregate.Agent) (valueobject.Pl
 	// ask opens a throwaway session, asks quota/status once, and discards
 	// the session on every path — the shape Models' catalog probe uses.
 	ask := func() (acp.QuotaStatus, error) {
-		state, err := p.client.NewSession(ctx, acp.NewSessionRequest{Cwd: os.TempDir()})
+		probeCwd := os.TempDir()
+		r.ensureWorkspaceTrust(ctx, a, probeCwd)
+		state, err := p.client.NewSession(ctx, acp.NewSessionRequest{Cwd: probeCwd})
 		if err != nil {
 			if acp.IsAuthRequired(err) {
 				r.noteFailure(p.agentID, err)

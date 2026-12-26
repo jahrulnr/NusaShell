@@ -62,6 +62,10 @@ type conversationDTO struct {
 	Sandboxed bool `json:"sandboxed,omitempty"`
 	// SidekickID is a lead's sidekick room, once its first handoff opened it.
 	SidekickID string `json:"sidekickId,omitempty"`
+	// SidekickFusionID is the fusion whose sidekick side this room runs: the
+	// fusion owns its runtime, effort, and options. Absent when the room is
+	// no sidekick or its fusion was deleted.
+	SidekickFusionID string `json:"sidekickFusionId,omitempty"`
 	// Runtime is the kind the server decided. Clients read it. They do
 	// not infer a kind from agentId. AgentID is that kind's identifier.
 	Runtime enum.Runtime `json:"runtime"`
@@ -378,6 +382,7 @@ func toConversation(i drepo.ConversationInfo) conversationDTO {
 		FusionID:            i.FusionID,
 		SidekickOf:          i.SidekickOf,
 		SidekickID:          i.SidekickID,
+		SidekickFusionID:    i.SidekickFusionID,
 		WorkerOf:            i.WorkerOf,
 		WorkerGroup:         i.WorkerGroup,
 		ReviewOf:            i.ReviewOf,
@@ -506,6 +511,8 @@ type messageDTO struct {
 	// ("relay"): kind is "first", "next", or "update". Content is the brief
 	// alone; the frame a model reads around it is never stored.
 	Handoff *handoffDTO `json:"handoff,omitempty"`
+	// Dispatch is an automation or board prompt beside userType ("dispatch").
+	Dispatch *valueobject.Dispatch `json:"dispatch,omitempty"`
 	// Heartbeat marks a heartbeat report copied into the resident thread:
 	// the watch room and the run's message id there, so the UI can link
 	// the line to its run.
@@ -542,6 +549,9 @@ type messageDTO struct {
 	// that closed it: duration and the estimated answer tokens. Present
 	// only on that reply of a completed turn.
 	TurnStats *turnStatsDTO `json:"turnStats,omitempty"`
+	// NoReply marks a reply whose closing text was a reserved word: the
+	// assistant chose to send nothing to the chat.
+	NoReply bool `json:"noReply,omitempty"`
 	// InterruptCause is why the harness cut this reply; present only on an
 	// interrupted assistant message.
 	InterruptCause string          `json:"interruptCause,omitempty"`
@@ -639,6 +649,9 @@ func toMessage(m entity.Message, ratings map[string]valueobject.MessageFeedback)
 		if s := m.TurnStats(); !s.IsZero() {
 			out.TurnStats = &turnStatsDTO{DurationMS: s.DurationMS, AnswerTokens: s.AnswerTokens, OutputSpanMS: s.OutputSpanMS}
 		}
+		if m.NoReply() {
+			out.NoReply = true
+		}
 		if fb, ok := ratings[m.ID()]; ok {
 			out.Feedback = feedbackDTO{
 				Verdict:   fb.Verdict().String(),
@@ -665,7 +678,10 @@ func toMessage(m entity.Message, ratings map[string]valueobject.MessageFeedback)
 			out.Event = &eventDTO{Key: e.Key, Source: e.Source, Severity: e.Severity.String(), Title: e.Title}
 		}
 		if h := m.Handoff(); h.Set() {
-			out.Handoff = &handoffDTO{Kind: h.Kind.String()}
+			out.Handoff = &handoffDTO{Kind: h.Kind.String(), ID: h.ID, Label: h.Label, Title: h.Title}
+		}
+		if d := m.Dispatch(); d.Set() {
+			out.Dispatch = &d
 		}
 		if c := m.Chat(); c.Set() {
 			out.Chat = &chatDTO{Channel: c.Channel, Sender: c.Sender, Owner: c.Owner, Quote: c.Quote, Lost: c.Lost}
@@ -756,7 +772,10 @@ type heartbeatDTO struct {
 
 // handoffDTO is a fusion lead's brief's provenance.
 type handoffDTO struct {
-	Kind string `json:"kind"`
+	Kind  string `json:"kind"`
+	ID    string `json:"id,omitempty"`
+	Label string `json:"label,omitempty"`
+	Title string `json:"title,omitempty"`
 }
 
 // chatDTO is a linked chat's provenance. sender is "" in a private chat.

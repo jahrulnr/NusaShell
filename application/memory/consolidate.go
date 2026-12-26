@@ -83,7 +83,7 @@ func (a *App) Consolidate(ctx context.Context, convID string, sealed []entity.Me
 			}
 			owners[m.ID()] = text
 			lines = append(lines, line{text: "[owner #" + m.ID() + "] " + text, owner: true})
-		case m.Role() == enum.RoleUser && m.UserType().OwnerInput():
+		case m.Role() == enum.RoleUser && m.UserType().OwnerSide():
 			if text := strings.TrimSpace(m.Content()); text != "" {
 				lines = append(lines, line{text: "[other] " + a.scrub(clipRunes(text, consolidateContextMax))})
 			}

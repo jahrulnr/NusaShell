@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"time"
 
 	appagent "github.com/jahrulnr/nusashell/application/agent"
@@ -59,6 +60,7 @@ import (
 	repoconfig "github.com/jahrulnr/nusashell/infrastructure/repository/config"
 	repocontact "github.com/jahrulnr/nusashell/infrastructure/repository/contact"
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
+	repocursortrust "github.com/jahrulnr/nusashell/infrastructure/repository/cursortrust"
 	repofilemigration "github.com/jahrulnr/nusashell/infrastructure/repository/filemigration"
 	repofiletree "github.com/jahrulnr/nusashell/infrastructure/repository/filetree"
 	repofilevector "github.com/jahrulnr/nusashell/infrastructure/repository/filevector"
@@ -475,6 +477,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	// repository or worker can read it, and the ledger row lands only
 	// after each step's files are converted.
 	fileSteps := append(repoconversation.FileMigrationSteps(), repoleaderboard.FileMigrationSteps()...)
+	sort.Slice(fileSteps, func(i, j int) bool { return fileSteps[i].Version < fileSteps[j].Version })
 	if err := repofilemigration.Run(context.Background(), db, dir, fileSteps); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -939,6 +942,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		LearnedBlocks:    memory.LearnedBlocks,
 		LoginPath:        system.LoginPath,
 		Workloads:        workloads,
+		WorkspaceTrust:   repocursortrust.New(),
 		OnAgentRun: func(convID string) {
 			if conversations != nil {
 				conversations.OnAgentRun(convID)

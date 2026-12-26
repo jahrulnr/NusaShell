@@ -380,7 +380,7 @@ func personaOptionsTargets(in apppersona.Input, setting bool) []optionsTarget {
 	// A bracketed agent model id carries no session picks anymore — the
 	// runtime resolves split and member ids itself (#285 design B) — so the
 	// only options to validate are the explicit list.
-	return []optionsTarget{agentOptionsTarget("agent "+id, id, in.AgentOptions)}
+	return []optionsTarget{agentOptionsTarget("agent "+id, id, strings.TrimSpace(in.ModelID), in.AgentOptions)}
 }
 
 // resolvePersona finds one persona by exact id, then by case-insensitive

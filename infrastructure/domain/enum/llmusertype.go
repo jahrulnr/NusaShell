@@ -11,7 +11,8 @@ package enum
 // monitoring source), a system payload the UI draws as its own card — and
 // harness is a line the harness itself wrote into the room (an auto-continue
 // nudge, a resume prompt): server payload like system, but never the owner's
-// words, so no title, edit, or memory may quote it.
+// words, so no title, edit, or memory may quote it — and dispatch is a prompt
+// NusaShell itself sent into a room for an automation or the project board.
 type LLMUserType string
 
 const (
@@ -33,6 +34,10 @@ const (
 	// auto-continue nudge or a resume prompt. It prompts the model like
 	// owner input but is never the owner's words.
 	LLMUserTypeHarness LLMUserType = "harness"
+	// dispatch for a prompt an automation or the project board sent into
+	// this room. It prompts the model like a relay; it is never owner
+	// input, never editable, and never a title or a memory quote.
+	LLMUserTypeDispatch LLMUserType = "dispatch"
 )
 
 func (t LLMUserType) String() string {
@@ -57,9 +62,22 @@ func (t LLMUserType) OwnerInput() bool {
 	return t == "" || t == LLMUserTypeOrigin
 }
 
+// OwnerSide reports whether the line started a turn on the owner's side:
+// the owner's own words, or a prompt an automation or the board sent on
+// the owner's behalf. A relay, an event, and a harness line did not.
+func (t LLMUserType) OwnerSide() bool {
+	return t.OwnerInput() || t == LLMUserTypeDispatch
+}
+
+// AnswersPrompt reports whether the line is a prompt the room owes an
+// answer to: the owner's words, a relay, an event, or a dispatch.
+func (t LLMUserType) AnswersPrompt() bool {
+	return t.OwnerInput() || t == LLMUserTypeRelay || t == LLMUserTypeEvent || t == LLMUserTypeDispatch
+}
+
 func ParseLLMUserType(v string) (LLMUserType, bool) {
 	switch t := LLMUserType(v); t {
-	case LLMUserTypeOrigin, LLMUserTypeSystem, LLMUserTypeCompaction, LLMUserTypeRelay, LLMUserTypeEvent, LLMUserTypeHarness:
+	case LLMUserTypeOrigin, LLMUserTypeSystem, LLMUserTypeCompaction, LLMUserTypeRelay, LLMUserTypeEvent, LLMUserTypeHarness, LLMUserTypeDispatch:
 		return t, true
 	}
 	return "", false

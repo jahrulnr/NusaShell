@@ -42,10 +42,11 @@ func (o TurnOrigin) Description() string {
 	case enum.TurnOriginWeb:
 		return "web"
 	case enum.TurnOriginChannel:
-		if o.Name == "" {
-			return "a chat channel"
+		name := "a chat channel"
+		if o.Name != "" {
+			name = "chat channel " + o.Name
 		}
-		return "chat channel " + o.Name
+		return name + " — when its message needs no answer (a bare acknowledgement, an emoji, a closing thanks, a bot repeating itself), reply with exactly " + NoReply + " and nothing is sent"
 	case enum.TurnOriginAutomation:
 		if o.Name == "" {
 			return "an automation run"

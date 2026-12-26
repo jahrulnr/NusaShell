@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	appcontact "github.com/jahrulnr/nusashell/application/contact"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
@@ -182,6 +183,9 @@ type SendOptions struct {
 	// sidekick room gets its first line from the job — and the frame is
 	// rendered from it at request time.
 	Handoff *valueobject.Handoff
+	// Dispatch is the automation or board prompt this input carries. Like a
+	// relay, the accepting room writes its line first.
+	Dispatch *valueobject.Dispatch
 	// Chat is the linked chat that delivered this input. The job records it
 	// on the user message; the sender's head is rendered from it at request
 	// time, never stored.
@@ -359,6 +363,7 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 	// the fact, so a socket-admitted turn never double-delivers.
 	if j.Opts.Chat != nil && j.Opts.Chat.Actor != nil {
 		fact.fact.Channel = &valueobject.ChannelTurnFact{Source: *j.Opts.Chat}
+		ctx = withChatAnswer(ctx)
 	}
 	defer fact.publish()
 	// Any failure before the claim holds this acceptance failed — a
@@ -366,7 +371,10 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 	// never redrains a permanent refusal on every idle; the owner's
 	// resume or cancel decides (ADR-0006 §5 as amended). A cancel,
 	// restart, or caller-gone stays waiting for the boot or idle drain
-	// (ADR-0005). The hold runs before the Live seal like the fact does.
+	// (ADR-0005). A sender no longer admitted is the one refusal no
+	// decision can redeem: their message leaves the queue instead, so the
+	// room's next one runs. Either runs before the Live seal like the fact
+	// does.
 	var claimID string
 	var claimed bool
 	defer func() {
@@ -376,8 +384,14 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		if interruptedTurn(err) || ctx.Err() != nil {
 			return
 		}
-		err := d.Inputs.HoldInput(context.WithoutCancel(ctx), j.InputID, claimID, time.Now())
-		if err == nil {
+		var settle string
+		var serr error
+		if apperror.As(err).Code() == appcontact.CodeSenderRefused {
+			settle, serr = "recall", d.Inputs.Recall(context.WithoutCancel(ctx), j.InputID, time.Now())
+		} else {
+			settle, serr = "hold", d.Inputs.HoldInput(context.WithoutCancel(ctx), j.InputID, claimID, time.Now())
+		}
+		if serr == nil {
 			if d.InputQueueChanged != nil {
 				d.InputQueueChanged(convID)
 			}
@@ -386,11 +400,11 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		// The owner may have recalled the record, or a fresh room's first
 		// acceptance was never stored — both are expected. Anything else
 		// is logged; the turn's own error stands.
-		if errors.Is(err, entity.ErrInputTransition) || apperror.As(err).StatusCode() == apperror.StatusNotFound {
+		if errors.Is(serr, entity.ErrInputTransition) || apperror.As(serr).StatusCode() == apperror.StatusNotFound {
 			return
 		}
 		if d.Log != nil {
-			d.Log.Warn("accepted input hold failed", "conversation", convID, "input", j.InputID, "error", err)
+			d.Log.Warn("accepted input "+settle+" failed", "conversation", convID, "input", j.InputID, "error", serr)
 		}
 	}()
 	err = func() error {
@@ -519,6 +533,11 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 				return err
 			}
 		}
+		if !fresh {
+			if err := d.bindSidekick(ctx, conv, &j.ProviderID, &j.ModelID, &j.Opts); err != nil {
+				return err
+			}
+		}
 		// The picker names either an agent or a provider; naming one
 		// moves the room onto that runtime, naming neither keeps it.
 		switch {
@@ -531,6 +550,14 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 			}
 		case j.ProviderID != "":
 			conv.UnbindAgent()
+		}
+		// Session-option picks are stored per model. A first send names the
+		// model before the later fresh-room write, so those picks land on
+		// that model's bucket rather than the empty-string key.
+		if conv.Runtime().QueriesAgentSessionOptions() {
+			if model := strings.TrimSpace(j.ModelID); model != "" {
+				conv.SetModelID(model)
+			}
 		}
 		// Options the picker staged before the room existed apply to it
 		// now, ahead of the first turn: a mode chosen here is what the
@@ -634,7 +661,8 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 			bound, adm, err = d.bindContactAccess(ctx, conv, driver, source, extra)
 			if err != nil {
 				// Any bind failure — policy or storage — would redrain
-				// forever; the pre-claim hold keeps it once.
+				// forever; the pre-claim defer holds it once, or recalls
+				// it when the sender is no longer admitted.
 				return err
 			}
 			ctx = bound
@@ -648,7 +676,7 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 					f.Routing = *routing
 				}
 			}
-			onEvent = d.reportChannelProgress(ctx, convID, fact.fact.Channel, onEvent)
+			onEvent = d.reportChannelProgress(ctx, convID, fact.fact.Channel, holdQuietReply(onEvent))
 		}
 
 		// The fold gate (ADR-0015 §7): a channel message may join this turn
@@ -699,36 +727,27 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		} else {
 			var err error
 			user, err = entity.NewUserMessage(valueobject.UserInput{
-				Text:        j.Message,
-				References:  j.Opts.References,
-				Attachments: j.Attachments,
-				Annotations: j.Opts.Annotations,
-				Handoff:     j.Opts.Handoff,
-				Chat:        j.Opts.Chat,
-				Origin:      cmp.Or(j.Opts.InputOrigin, j.Opts.Origin.Kind),
+				Text:          j.Message,
+				References:    j.Opts.References,
+				Attachments:   j.Attachments,
+				Annotations:   j.Opts.Annotations,
+				Relay:         j.Opts.Relay,
+				Event:         j.Opts.Event,
+				Handoff:       j.Opts.Handoff,
+				Dispatch:      j.Opts.Dispatch,
+				Chat:          j.Opts.Chat,
+				SystemPayload: j.Opts.SystemPayload,
+				Origin:        cmp.Or(j.Opts.InputOrigin, j.Opts.Origin.Kind),
 			})
 			if err != nil {
-				return apperror.New(400, "invalid references", err)
+				return apperror.New(400, err.Error(), err)
 			}
 		}
-		// A prompt another thread handed over carries its own relay head; the
-		// owner cannot rewrite that room's words from here, so the provenance
-		// says so and the message stays non-editable in the target.
+		// A relayed send into a room that already exists must carry the line
+		// the accepting path wrote. A fresh room writes its first line here.
 		if j.Opts.AcceptedRecord == nil {
-			if j.Opts.SystemPayload {
-				user.SetUserType(enum.LLMUserTypeSystem)
-			}
-			if origin, ok := j.Opts.Origin.Normalized(); ok && (origin.Kind == enum.TurnOriginConversation) {
-				if !fresh {
-					return apperror.NewInternalError("relayed send has no acceptance record", nil)
-				}
-				// A freshly spawned room does not exist when control accepts the
-				// prompt, so its first line is written here with the room. Every
-				// send to an existing room carries AcceptedRecord instead.
-				user.SetUserType(enum.LLMUserTypeRelay)
-				if j.Opts.Relay != nil {
-					user.SetRelay(*j.Opts.Relay)
-				}
+			if origin, ok := j.Opts.Origin.Normalized(); ok && origin.Kind == enum.TurnOriginConversation && !fresh && !j.Opts.SystemPayload {
+				return apperror.NewInternalError("relayed send has no acceptance record", nil)
 			}
 		}
 		if inputID != "" {

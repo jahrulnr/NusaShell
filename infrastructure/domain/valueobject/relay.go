@@ -30,7 +30,7 @@ const relayNameRunes = 80
 
 // relayMarkers are the head's own bracket markers. A title carrying one was
 // itself relayed; it must not travel another hop.
-var relayMarkers = []string{"[From thread", "[From another thread", "[From resident NusaBoss", "[Your answer here", "[Task from parent thread", "[You are this thread's worker"}
+var relayMarkers = []string{"[From thread", "[From another thread", "[From resident NusaBoss", "[Your answer here", "[Task from parent thread", "[You are this thread's worker", "[From automation", "[From an automation", "[From the project board", "[From lead thread"}
 
 // NewRelay takes the sender's identity at write time and normalizes it: a title
 // that was itself a relayed head sheds those blocks, every newline folds into

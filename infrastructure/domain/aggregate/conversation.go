@@ -53,16 +53,16 @@ type Conversation struct {
 	// in storage for preexisting or imported unbound records; such a room
 	// is not eligible for execution until a target is bound.
 	environmentTargetID string
-	agentID             string                       // bound external agent; empty = the model runtime
-	studio              enum.ModelType               // media kind a studio room generates; empty = a chat room
-	studioOptions       valueobject.MediaOptions     // the studio room's generation options
-	studioParams        valueobject.StudioParams     // call-owned generation fields for a studio room
-	agentSession        string                       // the agent's own session handle, opaque to the domain
-	agentOptions        valueobject.ConfigSelections // the owner's picks of the agent's session options (mode, …), in apply order
-	agentContext        valueobject.AgentContext     // what the agent last reported about its session's context; belongs to agentSession
-	agentTitle          string                       // the title an agent last gave the room; a title that differs is the owner's
-	projectID           string                       // owning project; empty = none
-	pinned              bool                         // kept at the top of the owner's list
+	agentID             string                                  // bound external agent; empty = the model runtime
+	studio              enum.ModelType                          // media kind a studio room generates; empty = a chat room
+	studioOptions       valueobject.MediaOptions                // the studio room's generation options
+	studioParams        valueobject.StudioParams                // call-owned generation fields for a studio room
+	agentSession        string                                  // the agent's own session handle, opaque to the domain
+	agentOptionsByModel map[string]valueobject.ConfigSelections // session-option picks keyed by ParseAgentModelID base
+	agentContext        valueobject.AgentContext                // what the agent last reported about its session's context; belongs to agentSession
+	agentTitle          string                                  // the title an agent last gave the room; a title that differs is the owner's
+	projectID           string                                  // owning project; empty = none
+	pinned              bool                                    // kept at the top of the owner's list
 	// resident marks the one permanent owner-facing assistant room
 	// (NusaBoss). It is never deleted, never joins a project, and a fork of
 	// it is an ordinary room.
@@ -250,7 +250,7 @@ func (c *Conversation) copyBinding(src Conversation) error {
 		if err := c.BindAgent(src.agentID); err != nil {
 			return err
 		}
-		c.agentOptions = slices.Clone(src.agentOptions)
+		c.agentOptionsByModel = cloneAgentOptionsMap(src.agentOptionsByModel)
 		return nil
 	}
 	return fmt.Errorf("unknown runtime %q", src.Runtime())
@@ -821,7 +821,7 @@ func (c *Conversation) ContinueEligibility(globalOn bool) ContinueVerdict {
 // owes an answer to — the owner's own words, a relayed prompt, or a system
 // event. Payload notes (system, compaction) and harness lines are not.
 func continueTailInput(t enum.LLMUserType) bool {
-	return t.OwnerInput() || t == enum.LLMUserTypeRelay || t == enum.LLMUserTypeEvent
+	return t.AnswersPrompt()
 }
 
 // MarkContinueAttempted spends the interruption's one automatic attempt and
@@ -1205,7 +1205,7 @@ func (c *Conversation) BindAgent(agentID string) error {
 	}
 	c.agentID = agentID
 	c.forgetSession()
-	c.agentOptions = nil
+	c.agentOptionsByModel = nil
 	// The provider binding goes with what only a provider call can honour:
 	// its model, and the two picks that ride it — effort and upstream. An
 	// agent picks its own model and reasoning, so a room that kept them
@@ -1224,7 +1224,7 @@ func (c *Conversation) UnbindAgent() {
 	}
 	c.agentID = ""
 	c.forgetSession()
-	c.agentOptions = nil
+	c.agentOptionsByModel = nil
 	c.providerID, c.modelID = "", ""
 }
 
@@ -1244,24 +1244,78 @@ func (c *Conversation) SetAgentOption(id, value string) error {
 	} else if id == "" {
 		return fmt.Errorf("invalid agent option")
 	}
+	key := c.agentOptionsModelKey()
+	list := c.agentOptionsForKey(key)
 	if value == "" {
-		c.agentOptions = slices.DeleteFunc(c.agentOptions, func(s valueobject.ConfigSelection) bool { return s.ID == id })
+		list = slices.DeleteFunc(list, func(s valueobject.ConfigSelection) bool { return s.ID == id })
+		c.setAgentOptionsForKey(key, list)
 		return nil
 	}
 	// A pick for an id already stored keeps its place in the apply order;
 	// a new one appends — agent defaults first, room picks after.
-	if i := slices.IndexFunc(c.agentOptions, func(s valueobject.ConfigSelection) bool { return s.ID == id }); i >= 0 {
-		c.agentOptions[i].Value = value
+	if i := slices.IndexFunc(list, func(s valueobject.ConfigSelection) bool { return s.ID == id }); i >= 0 {
+		list[i].Value = value
 	} else {
-		c.agentOptions = append(c.agentOptions, valueobject.ConfigSelection{ID: id, Value: value})
+		list = append(list, valueobject.ConfigSelection{ID: id, Value: value})
 	}
+	c.setAgentOptionsForKey(key, list)
 	return nil
 }
 
-// AgentOptions are the owner's picks of the agent's session options, in
-// apply order.
+// AgentOptions are the active model's picks of the agent's session options,
+// in apply order.
 func (c Conversation) AgentOptions() valueobject.ConfigSelections {
-	return slices.Clone(c.agentOptions)
+	return slices.Clone(c.agentOptionsForKey(c.agentOptionsModelKey()))
+}
+
+// AgentOptionsByModel is a copy of every model's stored session-option picks.
+func (c Conversation) AgentOptionsByModel() map[string]valueobject.ConfigSelections {
+	return cloneAgentOptionsMap(c.agentOptionsByModel)
+}
+
+func (c *Conversation) agentOptionsModelKey() string {
+	base, _ := valueobject.ParseAgentModelID(c.modelID)
+	return base
+}
+
+func (c *Conversation) agentOptionsForKey(key string) valueobject.ConfigSelections {
+	if len(c.agentOptionsByModel) == 0 {
+		return nil
+	}
+	return slices.Clone(c.agentOptionsByModel[key])
+}
+
+func (c *Conversation) setAgentOptionsForKey(key string, list valueobject.ConfigSelections) {
+	if len(list) == 0 {
+		if len(c.agentOptionsByModel) == 0 {
+			return
+		}
+		delete(c.agentOptionsByModel, key)
+		if len(c.agentOptionsByModel) == 0 {
+			c.agentOptionsByModel = nil
+		}
+		return
+	}
+	if c.agentOptionsByModel == nil {
+		c.agentOptionsByModel = make(map[string]valueobject.ConfigSelections)
+	}
+	c.agentOptionsByModel[key] = list
+}
+
+// RestoreAgentOptionsByModel replaces every stored session-option bucket — hydration after BindAgent and SetModelID.
+func (c *Conversation) RestoreAgentOptionsByModel(m map[string]valueobject.ConfigSelections) {
+	c.agentOptionsByModel = cloneAgentOptionsMap(m)
+}
+
+func cloneAgentOptionsMap(m map[string]valueobject.ConfigSelections) map[string]valueobject.ConfigSelections {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make(map[string]valueobject.ConfigSelections, len(m))
+	for k, v := range m {
+		out[k] = slices.Clone(v)
+	}
+	return out
 }
 
 // SetProject moves the room into a project, or out of any with "". While in

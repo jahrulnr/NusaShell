@@ -220,6 +220,9 @@ func TestSendRoundtrip(t *testing.T) {
 func TestQueuedRelayKeepsItsProvenance(t *testing.T) {
 	app, _ := fixture(t, okHandler)
 	ctx := t.Context()
+	if _, err := app.Send(ctx, "c_relay", "gw1", "m1", "seed", nil, appjob.SendOptions{}, nil); err != nil {
+		t.Fatal(err)
+	}
 	block := newWedgeJob()
 	app.post("c_relay", block)
 	select {
@@ -228,9 +231,9 @@ func TestQueuedRelayKeepsItsProvenance(t *testing.T) {
 		t.Fatal("the blocking job never started")
 	}
 
-	head := "[From thread @otter Planner (c_self)]\n[Your answer here does not reach that thread. If it needs a reply, send one to c_self with the conversation MCP tool send.]\n\n"
-	if _, err := app.Enqueue(ctx, "c_relay", "gw1", "m1", head+"ship it", nil,
-		appjob.SendOptions{Origin: valueobject.TurnOrigin{Kind: enum.TurnOriginConversation}}); err != nil {
+	relay := valueobject.NewRelay("c_self", "otter", "Planner")
+	if _, err := app.Enqueue(ctx, "c_relay", "gw1", "m1", "ship it", nil,
+		appjob.SendOptions{Origin: valueobject.TurnOrigin{Kind: enum.TurnOriginConversation}, Relay: &relay}); err != nil {
 		t.Fatal(err)
 	}
 	close(block.release)
@@ -241,7 +244,7 @@ func TestQueuedRelayKeepsItsProvenance(t *testing.T) {
 		if err == nil {
 			msgs := conv.Messages()
 			for _, m := range msgs {
-				if m.Role() != enum.RoleUser {
+				if m.Role() != enum.RoleUser || m.Content() != "ship it" {
 					continue
 				}
 				if m.UserType() != enum.LLMUserTypeRelay {
@@ -250,8 +253,8 @@ func TestQueuedRelayKeepsItsProvenance(t *testing.T) {
 				if m.Editable() {
 					t.Fatal("a relayed prompt is editable in the target room")
 				}
-				if !strings.HasPrefix(m.Content(), head) || strings.TrimPrefix(m.Content(), head) != "ship it" {
-					t.Fatalf("stored relay = %q, want the head then the body alone", m.Content())
+				if m.Content() != "ship it" || m.Relay().ID != "c_self" {
+					t.Fatalf("stored relay = %q id %q, want the body alone", m.Content(), m.Relay().ID)
 				}
 				return
 			}

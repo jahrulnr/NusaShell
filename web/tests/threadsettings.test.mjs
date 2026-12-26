@@ -551,7 +551,7 @@ test('T21b a fresh agent thread shows the options its probe answers', async () =
     assert.ok(dlg, 'the popover opened');
     const model = tabpanel(dlg, 'Model');
     assert.ok(headings(model).includes('Agent options'), 'a fresh agent thread hid its Agent options section');
-    assert.ok(calls.some((c) => c.url === '/api/agents/devin/options'), 'the panel did not ask the agent for its options');
+    assert.ok(calls.some((c) => c.url.includes('/api/agents/devin/options') && c.url.includes('modelId=devin-model')), 'the panel did not ask the agent for its options');
     assert.ok(!calls.some((c) => c.url.startsWith('/api/conversations/')), 'a fresh thread read a conversation endpoint');
     assert.ok(!calls.some((c) => c.url.startsWith('/api/approval-rules')), 'a fresh thread read thread approval rules');
     assert.match(dlg.textContent, /Applies to the thread this message starts\./,

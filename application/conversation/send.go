@@ -77,6 +77,12 @@ func (app *ConversationApp) Send(
 	if in.Empty() {
 		return SendResult{}, apperror.New(400, "empty message", fmt.Errorf("send has no text, attachments, or annotations"))
 	}
+	if (valueobject.UserInput{
+		Relay: opts.Relay, Event: opts.Event, Handoff: opts.Handoff, Dispatch: opts.Dispatch,
+		SystemPayload: opts.SystemPayload, Origin: cmp.Or(opts.InputOrigin, opts.Origin.Kind),
+	}).NeedsSenderRecord() {
+		return SendResult{}, apperror.New(400, "a prompt from a thread, an automation, or the board needs its sender record", nil)
+	}
 	if err := valueobject.CheckReferences(message, opts.References); err != nil {
 		return SendResult{}, apperror.New(400, "invalid references", err)
 	}

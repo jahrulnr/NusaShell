@@ -277,6 +277,9 @@ func (agentExec) edit(ctx context.Context, d Deps, j *Edit, conv *aggregate.Conv
 		if _, _, err := applyPendingSelection(ctx, d, conv, onEvent); err != nil {
 			return err
 		}
+		if err := d.bindSidekick(ctx, conv, &j.ProviderID, &j.ModelID, &j.Opts); err != nil {
+			return err
+		}
 	}
 	j.fact.dispatched("", "", false)
 	err := d.runAgentTurn(ctx, convID, conv, driver, *conv.Last(), onEvent, j.mailbox(), j.Opts.Origin, "")

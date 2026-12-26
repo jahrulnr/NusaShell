@@ -15,7 +15,8 @@ const (
 	AdmitGuest AdmissionReason = "guest"
 	// RefuseBlocked refuses a blocked contact.
 	RefuseBlocked AdmissionReason = "blocked"
-	// RefuseOff refuses a direct message from a contact that is Off. Off is
+	// RefuseOff refuses a direct message from a contact that is Off on the
+	// channel, or everywhere. Off is
 	// not Blocked: the record keeps its configuration, and the person is
 	// simply not answered — no stranger rule, no owner prompt, no request.
 	RefuseOff AdmissionReason = "contact_off"
@@ -80,10 +81,11 @@ func (a Admission) Brief() valueobject.ContactBrief {
 
 // AdmitSender decides whether a message may become a turn. In a group, a
 // group record must exist — for the owner too — and a group that is Off
-// answers nobody. Blocked refuses a person everywhere; Off refuses their
-// direct messages while leaving them an ordinary member in a group, where
-// the group's member default decides (ADR-0015 §1).
-func AdmitSender(sender *Contact, inGroup bool, group *ContactGroup, unknown enum.UnknownSenderRule) Admission {
+// answers nobody. Blocked refuses a person everywhere; Off on this channel
+// refuses their direct messages while leaving them an ordinary member in a
+// group, where the group's member default decides — the owner included
+// (ADR-0015 §1).
+func AdmitSender(channel string, sender *Contact, inGroup bool, group *ContactGroup, unknown enum.UnknownSenderRule) Admission {
 	if inGroup && group == nil {
 		return Admission{Reason: RefuseGroupNotAdded}
 	}
@@ -96,7 +98,7 @@ func AdmitSender(sender *Contact, inGroup bool, group *ContactGroup, unknown enu
 		base.Contact = sender
 		return base
 	}
-	if sender != nil && !sender.Enabled() {
+	if sender != nil && !sender.AnswersOn(channel) {
 		if !inGroup {
 			base.Reason = RefuseOff
 			base.Contact = sender

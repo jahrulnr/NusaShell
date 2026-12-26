@@ -332,14 +332,16 @@ export function snapshotSegments(t, parts) {
 // a turn.steer frame, or a snapshot part, which all use the same fields — and
 // is the one place the client takes them. Each is the server's word: who
 // relayed it (relay), the system event (event), the fusion lead's brief
-// (handoff), the linked chat that delivered it (chat). Nothing is read out of
-// the text, which is always the sender's words alone. A record is kept only
-// when it names something, so a consumer tests the key, never a shape.
+// (handoff), the automation or board prompt (dispatch), the linked chat that
+// delivered it (chat). Nothing is read out of the text, which is always the
+// sender's words alone. A record is kept only when it names something, so a
+// consumer tests the key, never a shape.
 export function provenance(src) {
   const out = {};
   if (src?.userType) out.userType = src.userType;
   if (src?.userType === 'relay' && src.relay?.id) out.relay = src.relay;
   if (src?.userType === 'event' && src.event?.source) out.event = src.event;
+  if (src?.userType === 'dispatch' && src.dispatch?.source) out.dispatch = src.dispatch;
   if (src?.handoff?.kind) out.handoff = src.handoff;
   if (src?.chat?.channel) out.chat = src.chat;
   return out;
@@ -432,23 +434,94 @@ export function toolEnding(item) {
 }
 
 // userLayout answers how a user message is laid out, from its provenance
-// (provenance above). Whether it came from another thread is the server's word
-// — userType 'relay' on the stored line or the steer frame — not something read
-// back out of the text: a prompt the owner happens to start with the relay
-// head's wording is still theirs. Another thread's prompt — a relay, or a
-// fusion lead's brief — carries what it brought inside its own block, and is
-// not the owner's to rewrite.
+// (provenance above). Whether it came from another sender is the server's word
+// — userType 'relay' or 'dispatch' on the stored line or the steer frame — not
+// something read back out of the text: a prompt the owner happens to start
+// with a head's wording is still theirs. A foreign prompt carries what it
+// brought inside its own block, and is not the owner's to rewrite.
 export function userLayout(origin) {
-  const relayed = origin?.userType === 'relay';
-  return { relayed, extras: relayed ? 'relay' : 'own', editable: !relayed };
+  const foreign = origin?.userType === 'relay' || origin?.userType === 'dispatch';
+  return { foreign, extras: foreign ? 'foreign' : 'own', editable: !foreign };
+}
+
+// ticketRef shows a board ref with exactly one leading #.
+function ticketRef(ref) {
+  const raw = String(ref || '').trim().replace(/^#+/, '');
+  return raw ? '#' + raw : '';
+}
+
+// atHandle shows a handle with exactly one leading @.
+function atHandle(name) {
+  const raw = String(name || '').trim().replace(/^@+/, '');
+  return raw ? '@' + raw : '';
+}
+
+// senderHead names who sent a line that is not the owner's own. Null means
+// the owner wrote it. The transcript block and the queue tray both read this,
+// so they cannot disagree. Names come only from the records.
+export function senderHead(origin, room) {
+  if (!origin) return null;
+  if (origin.userType === 'dispatch') return dispatchHead(origin.dispatch, room);
+  if (origin.userType !== 'relay') return null;
+  if (origin.handoff) return handoffHead(origin.handoff, room);
+  if (origin.relay) {
+    const relay = origin.relay;
+    return {
+      kind: 'relay', icon: 'bot', eyebrow: 'Relayed', name: relayName(relay),
+      detail: relay.label && relay.title ? relay.title : '', by: '',
+      href: relay.id ? '#/c/' + encodeURIComponent(relay.id) : '', ticket: '',
+      hrefTitle: 'Open the thread that sent this',
+    };
+  }
+  return { kind: 'relay', icon: 'bot', eyebrow: 'Relayed', name: 'Another thread', detail: '', by: '', href: '', ticket: '', hrefTitle: '' };
+}
+
+function handoffHead(handoff, room) {
+  const lead = handoff.id || room?.info?.sidekickOf || '';
+  const detail = handoff.label ? atHandle(handoff.label) : (handoff.title || '');
+  return {
+    kind: 'handoff', icon: 'link', eyebrow: 'Fusion lead', name: handoffTitle(handoff),
+    detail, by: '', href: lead ? '#/c/' + encodeURIComponent(lead) : '', ticket: '',
+    hrefTitle: 'Open the lead',
+  };
+}
+
+function dispatchHead(dispatch, room) {
+  if (dispatch?.source === 'board') {
+    const ref = ticketRef(dispatch.ref);
+    const known = !!(ref || dispatch.name);
+    const project = room?.info?.projectId || '';
+    const ticket = ref && project && dispatch.projectId === project ? ref.replace(/^#/, '') : '';
+    return {
+      kind: 'board', icon: 'board', eyebrow: known ? 'Board' : '', name: ref || 'Board',
+      detail: dispatch.name || '', by: assignedBy(dispatch.by),
+      href: '', ticket, hrefTitle: 'Open this ticket',
+    };
+  }
+  const name = dispatch?.name || '';
+  return {
+    kind: 'automation', icon: 'clock', eyebrow: name ? 'Automation' : '', name: name || 'Automation',
+    detail: '', by: '',
+    href: dispatch?.id ? '#/settings/automations/' + encodeURIComponent(dispatch.id) : '', ticket: '',
+    hrefTitle: 'Open this automation',
+  };
+}
+
+// assignedBy is the quiet line under a board head. Unknown says nothing.
+function assignedBy(by) {
+  if (!by?.kind) return '';
+  if (by.kind === 'owner') return 'Assigned by you';
+  if (by.kind !== 'thread') return '';
+  const who = by.name ? atHandle(by.name) : relayName({ id: by.id || '' });
+  return who ? 'Assigned by ' + who : '';
 }
 
 // isPrompt answers whether a stored line is a prompt the room owes an answer
 // to. Synthetic rows are never prompts: a note (system) is a report, a
 // compaction checkpoint is a boundary — the domain's SystemPayload(). A
 // harness line is the runtime's own word — a nudge or a resume prompt —
-// never the owner's prompt. A relayed prompt stays a prompt: its answer is
-// still this room's to give. A system event is the harness's report to the
+// never the owner's prompt. A relayed prompt and a dispatch stay prompts:
+// the room still owes an answer. A system event is the harness's report to the
 // resident assistant, not the owner's prompt — it is drawn as its own card.
 export function isPrompt(m) {
   return m.role === 'user' && m.userType !== 'system' && m.userType !== 'compaction' && m.userType !== 'event' && m.userType !== 'harness';
@@ -795,8 +868,9 @@ const userRow = (m, id) => ({
   // steering — the flag decides the steered rendering, never an id.
   steer: m[STEER] === true,
   // Who the line came from is the server's to say — another thread, a
-  // system event, the lead's brief, a linked chat — never something the
-  // transcript guesses from the text: the header reads these records,
+  // system event, the lead's brief, an automation or board prompt, a linked
+  // chat — never something the transcript guesses from the text: the header
+  // reads these records,
   // the body stays the sender's words.
   ...provenance(m),
 });
@@ -855,9 +929,24 @@ export function historyItems(messages) {
       ...(m.content ? [{ kind: 'text', text: m.content }] : []),
       ...(m.toolCalls || []).map((c) => ({ kind: 'tool_call', toolCallId: c.id })),
     ];
+    // The client draws from noReply only — never from the reserved word in
+    // the text. The last non-blank text part is that word: a marker when
+    // nothing else left the room, or nothing when a media part did go out.
+    const silent = m.noReply === true;
+    const hasMedia = silent && parts.some((p) => p.kind === 'media');
+    let reservedAt = -1;
+    if (silent) {
+      for (let k = parts.length - 1; k >= 0; k--) {
+        if (parts[k].kind === 'text' && parts[k].text?.trim()) { reservedAt = k; break; }
+      }
+    }
     let i = 0;
     for (const part of parts) {
       const id = `${m.id}:${i++}`;
+      if (silent && i - 1 === reservedAt) {
+        if (!hasMedia) out.push({ id, kind: 'noReply', source: m.id });
+        continue;
+      }
       if (part.kind === 'text' && part.text) {
         // A heartbeat report copied into the resident thread carries its
         // run — the transcript marks it and links back to the watch room.
@@ -865,8 +954,8 @@ export function historyItems(messages) {
         // reply into a neighbouring one (user items keep their record on
         // msg instead).
         out.push(m.heartbeat
-          ? { id, kind: 'text', text: part.text, heartbeat: m.heartbeat, source: m.id, feedback: m.feedback ?? null, author: m.author ?? null, stats: m.turnStats ?? null }
-          : { id, kind: 'text', text: part.text, source: m.id, feedback: m.feedback ?? null, author: m.author ?? null, stats: m.turnStats ?? null, ...(withheld.has(m.id) ? { withheld: true } : {}) });
+          ? { id, kind: 'text', text: part.text, heartbeat: m.heartbeat, source: m.id, feedback: m.feedback ?? null, author: m.author ?? null, stats: m.turnStats ?? null, ...(silent ? { noReply: true } : {}) }
+          : { id, kind: 'text', text: part.text, source: m.id, feedback: m.feedback ?? null, author: m.author ?? null, stats: m.turnStats ?? null, ...(withheld.has(m.id) ? { withheld: true } : {}), ...(silent ? { noReply: true } : {}) });
       }
       else if (part.kind === 'reasoning' && part.text) out.push({ id, kind: 'reasoning', text: part.text, done: true });
       else if (part.kind === 'plan') {
@@ -1123,7 +1212,7 @@ export function foldHeartbeats(items, { running = false } = {}) {
     if (it.kind === 'event' && it.event?.source === 'heartbeat') {
       let j = i + 1;
       while (j < items.length && (items[j].kind === 'activity' || items[j].kind === 'ghosts')) j++;
-      if (j < items.length && items[j].kind === 'text' && isQuietReply(items[j].text)) {
+      if (j < items.length && ((items[j].kind === 'text' && isQuietReply(items[j].text)) || items[j].kind === 'noReply')) {
         const run = { id: it.id, at: it.msg?.createdAt || '', event: it, items: items.slice(i + 1, j) };
         if (!fold) { fold = { id: 'hb:' + it.id, kind: 'heartbeats', runs: [] }; out.push(fold); }
         fold.runs.push(run);
@@ -1379,6 +1468,15 @@ export function turnEndDetails(items) {
   };
   items.forEach((it, i) => {
     if (it.kind === 'user' || it.kind === 'event' || it.kind === 'heartbeats' || it.kind === 'routineHeartbeats') { close(); return; }
+    if (it.kind === 'noReply') {
+      texts = [];
+      source = '';
+      feedback = null;
+      author = null;
+      stats = null;
+      last = i;
+      return;
+    }
     if (it.kind === 'text' && it.heartbeat) {
       close();
       // A heartbeat copy is its own response by ref: a routine one says
@@ -1397,7 +1495,7 @@ export function turnEndDetails(items) {
     // The quiet all-clear is not an answer to copy.
     if (it.kind === 'text' && it.text?.trim() && !isQuietReply(it.text)) {
       texts.push(it.text.trim());
-      if (it.source) {
+      if (it.source && !it.noReply) {
         source = it.source;
         feedback = it.feedback ?? null;
         author = it.author ?? null;

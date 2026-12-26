@@ -57,7 +57,7 @@ func exclusiveRoom(t *testing.T, id, command string) dservice.AgentPrompt {
 		t.Fatal(err)
 	}
 	conv.Append(user)
-	return dservice.AgentPrompt{Agent: &a, Conversation: conv, Workspace: t.TempDir(), Input: user}
+	return dservice.AgentPrompt{Agent: &a, Conversation: conv, Workspace: t.TempDir(), Inputs: []entity.Message{user}}
 }
 
 // With nothing launched there is nothing to wait for: fn runs at once.

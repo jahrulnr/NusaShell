@@ -55,7 +55,11 @@ type ConversationInfo struct {
 	// SidekickID is the sidekick room of a lead, once its first handoff
 	// opened one. The application decorates it; storage never holds it.
 	SidekickID string
-	Workspace  string
+	// SidekickFusionID is the fusion whose sidekick side this sidekick room
+	// runs; empty when the room is no sidekick or its fusion is gone. The
+	// application decorates it; storage never holds it.
+	SidekickFusionID string
+	Workspace        string
 	// Cwd is the directory the room's tools actually run in — the bound
 	// workspace, or the environment driver's default when none is bound.
 	// The application resolves it; storage never holds it.

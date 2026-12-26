@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -466,9 +467,7 @@ func TestContactAndGroupOffRoundTrip(t *testing.T) {
 	if err := r.Create(ctx, c, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.SetEnabled(false, time.Unix(200, 0)); err != nil {
-		t.Fatal(err)
-	}
+	c.SetEnabled(false, time.Unix(200, 0))
 	if err := r.Save(ctx, c, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -479,9 +478,7 @@ func TestContactAndGroupOffRoundTrip(t *testing.T) {
 	if got.Model() != (valueobject.ServingModel{Provider: "or", Model: "auto"}) || len(got.Identities()) != 1 {
 		t.Fatalf("off lost the contact's configuration: %+v", got)
 	}
-	if err := got.SetEnabled(true, time.Unix(300, 0)); err != nil {
-		t.Fatal(err)
-	}
+	got.SetEnabled(true, time.Unix(300, 0))
 	if err := r.Save(ctx, got, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -778,4 +775,48 @@ func TestChangeNotices(t *testing.T) {
 	if count() != before+11 || got[count()-1] != (notice{c.ID(), true}) {
 		t.Fatalf("delete notices = %+v", got)
 	}
+}
+
+// The Off channels round-trip (migration 0079), and none is stored as [] —
+// never null.
+func TestOffChannelsRoundTrip(t *testing.T) {
+	r, ctx := open(t)
+	c := contact(t, "Ana", "trusted", cid("telegram", "42"))
+	stored := func(want string, list ...string) {
+		t.Helper()
+		var raw string
+		if err := r.db.QueryRowContext(ctx, `SELECT off_channels FROM contacts WHERE id=?`, c.ID()).Scan(&raw); err != nil || raw != want {
+			t.Fatalf("stored off_channels = %q %v, want %q", raw, err, want)
+		}
+		got, err := r.Get(ctx, c.ID())
+		if err != nil || got.OffChannels() == nil || !slices.Equal(got.OffChannels(), list) {
+			t.Fatalf("read back %#v %v, want %v", got.OffChannels(), err, list)
+		}
+	}
+	if err := r.Create(ctx, c, nil); err != nil {
+		t.Fatal(err)
+	}
+	stored(`[]`)
+	if err := c.SetOffChannels([]string{"whatsapp", "telegram"}, time.Unix(200, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Save(ctx, c, nil); err != nil {
+		t.Fatal(err)
+	}
+	stored(`["telegram","whatsapp"]`, "telegram", "whatsapp")
+	if err := c.SetOffChannels(nil, time.Unix(300, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Save(ctx, c, nil); err != nil {
+		t.Fatal(err)
+	}
+	stored(`[]`)
+
+	// A contact created with a list keeps it.
+	c = contact(t, "Budi", "trusted")
+	_ = c.SetOffChannels([]string{"telegram"}, time.Unix(200, 0))
+	if err := r.Create(ctx, c, nil); err != nil {
+		t.Fatal(err)
+	}
+	stored(`["telegram"]`, "telegram")
 }

@@ -233,6 +233,9 @@ func TestScheduledRunsKeepTheirThread(t *testing.T) {
 	if got := calls[0].opts.Origin; got.Kind != enum.TurnOriginAutomation || got.Name != "Standup" {
 		t.Fatalf("origin = %+v, want the Standup automation", got)
 	}
+	if calls[0].opts.Dispatch == nil || calls[0].opts.Dispatch.Source != valueobject.DispatchSourceAutomation || calls[0].opts.Dispatch.Name != "Standup" {
+		t.Fatalf("dispatch = %+v, want the Standup automation", calls[0].opts.Dispatch)
+	}
 	first := calls[0].convID
 	if rooms.titles[first] != "Automation · Standup" {
 		t.Fatalf("title = %q", rooms.titles[first])
@@ -245,6 +248,9 @@ func TestScheduledRunsKeepTheirThread(t *testing.T) {
 	app.wg.Wait()
 	if calls = runner.snapshot(); len(calls) != 2 || calls[1].convID != first {
 		t.Fatalf("the second run must continue the kept thread: %+v", calls)
+	}
+	if calls[1].opts.Dispatch == nil || calls[1].opts.Dispatch.Name != "Standup" {
+		t.Fatalf("kept thread dispatch = %+v", calls[1].opts.Dispatch)
 	}
 	runs, err := app.Runs(ctx, v.ID)
 	if err != nil || len(runs) != 2 || runs[0].Status != "completed" || runs[0].ConversationID != first {

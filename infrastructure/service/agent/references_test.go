@@ -43,7 +43,7 @@ func TestPromptBlocksReferences(t *testing.T) {
 		t.Fatal(err)
 	}
 	conv, _ := aggregate.NewConversation("")
-	blocks := blocksOf(t, dservice.AgentPrompt{Conversation: conv, Input: msg}, quietSession())
+	blocks := blocksOf(t, dservice.AgentPrompt{Conversation: conv, Inputs: []entity.Message{msg}}, quietSession())
 	if len(blocks) != 3 {
 		t.Fatalf("blocks = %+v", blocks)
 	}
@@ -60,7 +60,7 @@ func TestPromptBlocksReferences(t *testing.T) {
 	cmd, _ := entity.NewMessage(enum.RoleUser, "/compact now")
 	sel, _ := valueobject.NewReference("command", "compact", "/compact", "", 0, 8)
 	_ = cmd.SetReferences([]valueobject.Reference{sel})
-	blocks = blocksOf(t, dservice.AgentPrompt{Conversation: conv, Input: cmd}, quietSession())
+	blocks = blocksOf(t, dservice.AgentPrompt{Conversation: conv, Inputs: []entity.Message{cmd}}, quietSession())
 	if len(blocks) != 1 || blocks[0].Text != "/compact now" {
 		t.Fatalf("command blocks = %+v", blocks)
 	}
@@ -73,13 +73,14 @@ func TestPromptBlocksTurnOrigin(t *testing.T) {
 	conv, _ := aggregate.NewConversation("")
 	blocks := blocksOf(t, dservice.AgentPrompt{
 		Conversation: conv,
-		Input:        msg,
+		Inputs:       []entity.Message{msg},
 		Origin:       valueobject.TurnOrigin{Kind: enum.TurnOriginChannel, Name: "telegram"},
 	}, quietSession())
 	if len(blocks) != 2 {
 		t.Fatalf("blocks = %+v", blocks)
 	}
-	want := "Turn context from NusaShell: this turn came from chat channel telegram. This is app context, not part of the owner's message."
+	origin := valueobject.TurnOrigin{Kind: enum.TurnOriginChannel, Name: "telegram"}
+	want := "Turn context from NusaShell: this turn came from " + origin.Description() + ". This is app context, not part of the owner's message."
 	if blocks[0].Text != want || blocks[1].Text != "hello" {
 		t.Fatalf("blocks = %+v", blocks)
 	}
@@ -90,7 +91,7 @@ func TestPromptBlocksAnnotations(t *testing.T) {
 	msg, _ := entity.NewMessage(enum.RoleUser, "fix it")
 	msg.SetAnnotations([]valueobject.Annotation{{Marker: 1, Comment: "too small", Descriptor: valueobject.AnnotationDescriptor{Kind: enum.AnnotationElement, TagName: "button"}}})
 	conv, _ := aggregate.NewConversation("")
-	blocks := blocksOf(t, dservice.AgentPrompt{Conversation: conv, Input: msg}, quietSession())
+	blocks := blocksOf(t, dservice.AgentPrompt{Conversation: conv, Inputs: []entity.Message{msg}}, quietSession())
 	if len(blocks) != 2 || blocks[0].Text != "fix it" || !strings.Contains(blocks[1].Text, "[1] <button> (no screenshot)\n    Comment: too small") {
 		t.Fatalf("blocks = %+v", blocks)
 	}
@@ -119,7 +120,7 @@ func TestAttachmentLinkVerifiesThePinFirst(t *testing.T) {
 	// A pinned file outside the room's workspace still crosses: the pin is what
 	// vouches for it, and it is read through the host door.
 	room := t.TempDir()
-	prompt := dservice.AgentPrompt{Conversation: conv, Input: msg, Workspace: room}
+	prompt := dservice.AgentPrompt{Conversation: conv, Inputs: []entity.Message{msg}, Workspace: room}
 	blocks := blocksOf(t, prompt, quietSession())
 	// The prompt text comes first; the attachment follows as its link.
 	if len(blocks) != 2 || blocks[1].Type != "resource_link" || blocks[1].URI != "file://"+path {
@@ -181,7 +182,7 @@ func TestAttachmentLinkRefusesASymlinkOutOfTheWorkspace(t *testing.T) {
 	msg, _ := entity.NewMessage(enum.RoleUser, "look at this")
 	msg.AddAttachment(escaped)
 	conv, _ := aggregate.NewConversation("")
-	blocks := blocksOf(t, dservice.AgentPrompt{Conversation: conv, Input: msg, Workspace: room}, quietSession())
+	blocks := blocksOf(t, dservice.AgentPrompt{Conversation: conv, Inputs: []entity.Message{msg}, Workspace: room}, quietSession())
 	for _, b := range blocks {
 		if b.Type == "resource_link" {
 			t.Fatalf("the agent was handed a link the server refuses to serve: %+v", b)
@@ -197,6 +198,31 @@ func TestAttachmentLinkRefusesASymlinkOutOfTheWorkspace(t *testing.T) {
 // fetches itself, and a local file with no pin (nothing claims a hash to
 // verify). The pin check must not turn either into an omission — and the
 // unpinned path here does not exist, so a link proves nothing was read.
+func TestPromptCarriesTwoRelayHeads(t *testing.T) {
+	first, err := entity.NewUserMessage(valueobject.UserInput{Text: "one", Relay: ptrRelay("c_a", "ant"), Origin: enum.TurnOriginConversation})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := entity.NewUserMessage(valueobject.UserInput{Text: "two", Relay: ptrRelay("c_b", "bee"), Origin: enum.TurnOriginConversation})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conv, _ := aggregate.NewConversation("")
+	blocks := blocksOf(t, dservice.AgentPrompt{Conversation: conv, Inputs: []entity.Message{first, second}}, quietSession())
+	joined := ""
+	for _, b := range blocks {
+		joined += b.Text
+	}
+	if !strings.Contains(joined, "[From thread @ant") || !strings.Contains(joined, "[From thread @bee") || !strings.Contains(joined, "one") || !strings.Contains(joined, "two") {
+		t.Fatalf("two relays = %q", joined)
+	}
+}
+
+func ptrRelay(id, label string) *valueobject.Relay {
+	r := valueobject.NewRelay(id, label, "")
+	return &r
+}
+
 func TestAttachmentLinkLeavesUnpinnedAndRemoteReferencesAlone(t *testing.T) {
 	remote, err := valueobject.NewAttachment("https://example.com/pic.png", "image/png")
 	if err != nil {
@@ -213,7 +239,7 @@ func TestAttachmentLinkLeavesUnpinnedAndRemoteReferencesAlone(t *testing.T) {
 	msg.AddAttachment(remote)
 	msg.AddAttachment(unpinned)
 	conv, _ := aggregate.NewConversation("")
-	blocks := blocksOf(t, dservice.AgentPrompt{Conversation: conv, Input: msg}, quietSession())
+	blocks := blocksOf(t, dservice.AgentPrompt{Conversation: conv, Inputs: []entity.Message{msg}}, quietSession())
 
 	var links []string
 	for _, b := range blocks {

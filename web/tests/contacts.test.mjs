@@ -26,7 +26,7 @@ const fieldValue = (el) => el?.value ?? el?.getAttribute?.('value');
 
 const person = (over = {}) => ({
   key: 'contact:c_ana', kind: 'person', channels: ['telegram'], name: 'Ana', nameSource: 'contact',
-  sources: ['record'], status: 'trusted', statusReason: 'contact', recorded: true, configured: true, enabled: true,
+  sources: ['record'], status: 'trusted', statusReason: 'contact', recorded: true, configured: true, enabled: true, offChannels: [],
   contactId: 'c_ana', policy: 'trusted', health: [], identities: [{ channel: 'telegram', externalId: '42' }],
   updatedAt: '2026-12-01T09:00:00Z', ...over,
 });
@@ -37,7 +37,7 @@ const group = (over = {}) => ({
   updatedAt: '2026-12-01T09:00:00Z', ...over,
 });
 const record = (over = {}) => ({
-  id: 'c_ana', name: 'Ana', notes: 'manager', brief: 'formal', model: {}, policy: 'trusted', enabled: true,
+  id: 'c_ana', name: 'Ana', notes: 'manager', brief: 'formal', model: {}, policy: 'trusted', enabled: true, offChannels: [],
   accessOverride: {}, identities: [{ channel: 'telegram', externalId: '42' }],
   createdAt: '2026-11-01T09:00:00Z', updatedAt: '2026-12-01T09:00:00Z', ...over,
 });
@@ -150,7 +150,7 @@ test('the effect sentence says what a draft would do, in the owner’s words', (
   const ana = person();
   const off = { channel: 'telegram', connected: false, people: 'seen_only', groups: 'seen_only', strangerRule: 'refuse' };
   assert.equal(effectSentence('person', ana, { ...person(), policy: 'owner', recorded: true }),
-    'This is you. You can use everything here, and this can’t be turned off.');
+    'This is you. You can use everything here.');
   assert.equal(effectSentence('person', ana, { ...ana, policy: 'trusted', enabled: true }),
     'This person can write direct messages as **Trusted**. In groups, the group’s ceiling still applies.');
   assert.equal(effectSentence('person', ana, { ...ana, policy: 'family', enabled: true }),
@@ -474,7 +474,7 @@ test('the person body builder keeps untouched fields out of the save', () => {
   const entry = person();
   const rec = record();
   const base = { kind: 'person', recorded: true, contactId: 'c_ana', name: 'Ana', policy: 'trusted', enabled: true,
-    notes: 'manager', brief: 'formal', model: {}, identities: [{ channel: 'telegram', externalId: '42' }],
+    offChannels: [], notes: 'manager', brief: 'formal', model: {}, identities: [{ channel: 'telegram', externalId: '42' }],
     override: {}, guardOn: false, guard: { input: false, tool: false, reply: false, prompt: '', sensitiveMcp: [] } };
   assert.deepEqual(personBody(entry, rec, base).body, { expectUpdatedAt: '2026-12-01T09:00:00Z' }, 'nothing changed, nothing sent');
   assert.deepEqual(personBody(entry, rec, { ...base, policy: 'family', enabled: true }).body,
@@ -499,7 +499,7 @@ test('a contact body carries the exec override and keeps the stored guard', () =
   const storedGuard = { input: true, tool: true, reply: true, prompt: 'g', sensitiveMcp: [] };
   const rec = record({ accessOverride: { guard: storedGuard } });
   const base = { kind: 'person', recorded: true, contactId: 'c_ana', name: 'Ana', policy: 'trusted', enabled: true,
-    notes: 'manager', brief: 'formal', model: {}, identities: [{ channel: 'telegram', externalId: '42' }],
+    offChannels: [], notes: 'manager', brief: 'formal', model: {}, identities: [{ channel: 'telegram', externalId: '42' }],
     override: { guard: storedGuard }, overrideTools: null, guardOn: true, guard: storedGuard };
   // Ticking exec on trusted: the override tools are the policy's plus exec.
   const execTools = ['read_workspace', 'write_workspace', 'network_egress', 'send_files', 'exec'];
@@ -513,12 +513,230 @@ test('unticking exec back to the policy tools drops the override tools key', () 
   const storedGuard = { input: true, tool: true, reply: false, prompt: '', sensitiveMcp: [] };
   const rec = record({ accessOverride: { tools: ['read_workspace', 'exec'], guard: storedGuard } });
   const draft = { kind: 'person', recorded: true, contactId: 'c_ana', name: 'Ana', policy: 'trusted', enabled: true,
-    notes: 'manager', brief: 'formal', model: {}, identities: [{ channel: 'telegram', externalId: '42' }],
+    offChannels: [], notes: 'manager', brief: 'formal', model: {}, identities: [{ channel: 'telegram', externalId: '42' }],
     override: rec.accessOverride, overrideTools: null, guardOn: true, guard: storedGuard };
   const { body } = personBody(entry, rec, draft);
   assert.ok(body.accessOverride, 'the tools change still sends the override');
   assert.equal('tools' in body.accessOverride, false, 'inheriting again removes the tools key');
   assert.deepEqual(body.accessOverride.guard, storedGuard, 'the stored guard rides along');
+});
+
+// ── Off everywhere, or on one channel ──────────────────────────────────
+
+const TG = { channel: 'telegram', externalId: '42' };
+const WA = { channel: 'whatsapp', externalId: '62811@s.whatsapp.net' };
+const both = { channels: ['telegram', 'whatsapp'], identities: [TG, WA] };
+const words = (s) => [s.key, s.label, s.tone, s.reason];
+
+test('the owner’s status says Off, or the channel they are Off on', () => {
+  const owner = person({ ...both, status: 'owner', policy: 'owner' });
+  const on = ['owner', 'Owner', 'accent', 'This is you.'];
+  const off = ['off', 'Owner · Off', 'faint', 'This is you. The assistant isn’t answering your messages.'];
+  const partly = ['owner', 'Owner · Off on Telegram', 'accent', 'This is you. Your messages on Telegram aren’t answered.'];
+  assert.deepEqual(words(statusOf(owner, null)), on);
+  assert.deepEqual(words(statusOf({ ...owner, status: 'off', enabled: false }, null)), off);
+  assert.deepEqual(words(statusOf({ ...owner, status: 'off', offChannels: ['telegram', 'whatsapp'] }, null)), off);
+  assert.deepEqual(words(statusOf({ ...owner, offChannels: ['telegram'] }, null)), partly);
+  // A draft decides over what is stored.
+  assert.deepEqual(words(statusOf({ ...owner, status: 'off', enabled: false }, { ...owner })), on);
+  assert.deepEqual(words(statusOf(owner, { ...owner, enabled: false })), off);
+  assert.deepEqual(words(statusOf(owner, { ...owner, offChannels: ['telegram', 'whatsapp'] })), off);
+  assert.deepEqual(words(statusOf(owner, { ...owner, offChannels: ['telegram'] })), partly);
+});
+
+test('a contact’s status keeps its policy while Off on only one channel', () => {
+  const ana = person(both);
+  const off = ['off', 'Off', 'faint', 'Turned off; the record keeps its settings for when you turn it back on.'];
+  const partly = ['trusted', 'Trusted · Off on Telegram', 'ok', 'A contact with the Trusted policy. Off on Telegram.'];
+  assert.deepEqual(words(statusOf({ ...ana, offChannels: ['telegram'] }, null)), partly);
+  assert.deepEqual(words(statusOf(ana, { ...ana, offChannels: ['telegram'] })), partly);
+  assert.deepEqual(words(statusOf({ ...ana, status: 'off', offChannels: ['telegram', 'whatsapp'] }, null)), off);
+  assert.deepEqual(words(statusOf(ana, { ...ana, offChannels: ['telegram', 'whatsapp'] })), off);
+  // A new contact's draft follows the same rule.
+  assert.deepEqual(words(statusOf({ ...ana, recorded: false, policy: undefined }, { ...ana, recorded: false, offChannels: ['telegram'] })), partly);
+  const family = person({ ...both, status: 'custom', policy: 'family', offChannels: ['whatsapp'] });
+  const named = [{ value: 'family', text: 'Family' }];
+  const custom = ['custom', 'Family · Off on WhatsApp', 'muted', 'A contact with the Family policy. Off on WhatsApp.'];
+  assert.deepEqual(words(statusOf(family, null, named)), custom);
+  assert.deepEqual(words(statusOf(family, { ...family }, named)), custom);
+  // Blocked wins over any Off channel, and a channel without an address is no news.
+  const blocked = person({ ...both, status: 'blocked', policy: 'blocked', offChannels: ['telegram'] });
+  assert.equal(statusOf(blocked, null).label, 'Blocked');
+  assert.equal(statusOf(blocked, { ...blocked, offChannels: ['telegram', 'whatsapp'] }).label, 'Blocked');
+  assert.equal(statusOf(person({ offChannels: ['whatsapp'] }), null).label, 'Trusted');
+  assert.equal(statusOf(person(), { ...person(), offChannels: ['whatsapp'] }).label, 'Trusted');
+});
+
+test('the effect sentence names the channel somebody is Off on', () => {
+  const says = (draft) => effectSentence('person', person(both), draft);
+  const owner = person({ ...both, policy: 'owner' });
+  assert.equal(says({ ...owner }), 'This is you. You can use everything here.');
+  const ownerOff = 'Turned off. The assistant doesn’t answer your messages on any channel. In a group that allows guests you speak as a guest. Your settings are kept for when you turn it back on.';
+  assert.equal(says({ ...owner, enabled: false }), ownerOff);
+  assert.equal(says({ ...owner, offChannels: ['telegram', 'whatsapp'] }), ownerOff);
+  assert.equal(says({ ...owner, offChannels: ['telegram'] }),
+    'This is you. You can use everything here, except on **Telegram**, where your messages aren’t answered.');
+  const off = 'Turned off. Their direct messages aren’t answered. In a group that allows guests they speak as a guest, like anyone who isn’t a contact. Their settings are kept for when you turn them back on.';
+  const partly = 'This person can write direct messages as **Trusted**, but not on **Telegram**, where they’re turned off. In groups, the group’s ceiling still applies.';
+  for (const recorded of [true, false]) {
+    const draft = { ...person(both), recorded };
+    assert.equal(says({ ...draft, enabled: false }), off, `recorded ${recorded}`);
+    assert.equal(says({ ...draft, offChannels: ['telegram', 'whatsapp'] }), off, `recorded ${recorded}`);
+    assert.equal(says({ ...draft, offChannels: ['telegram'] }), partly, `recorded ${recorded}`);
+    assert.equal(says({ ...draft, policy: 'blocked', offChannels: ['telegram'] }),
+      'Blocked. Never answered — not in direct messages, not in any group.', `recorded ${recorded}`);
+  }
+  // Without a draft the entry's own Off settings speak.
+  assert.equal(effectSentence('person', person({ ...both, offChannels: ['telegram'] }), null), partly);
+  assert.equal(effectSentence('person', person({ ...both, status: 'off', offChannels: ['telegram', 'whatsapp'] }), null), off);
+});
+
+// openAna mounts the page on one person's detail, whose saves are answered.
+const openAna = async (entry = {}, rec = {}) => {
+  const p = person(entry);
+  const routes = pageRoutes({ people: [p], groups: [], coverage: coverage() }, [record({ policy: p.policy, identities: p.identities, ...rec })]);
+  routes['PATCH /api/contacts/c_ana'] = (call) => [200, record({ ...rec, ...call.body })];
+  const host = await mount(routes);
+  await openPerson(host);
+  return host;
+};
+const radios = (host) => [...host.querySelectorAll('[role="radio"]')].map((b) => b.textContent.trim());
+const pick = async (host, text) => { fire([...host.querySelectorAll('[role="radio"]')].find((b) => b.textContent.trim() === text), 'click'); await sleep(10); };
+const switchGroup = (host) => [...host.querySelectorAll('[role="group"]')].find((g) => g.getAttribute('aria-label') === 'Answer on');
+const switches = (host) => [...(switchGroup(host)?.querySelectorAll('[role="switch"]') || [])].map((b) => [b.getAttribute('aria-label'), b.getAttribute('aria-checked')]);
+const flip = async (host, channel) => { fire(switchGroup(host).querySelector(`[aria-label="${channel}"]`), 'click'); await sleep(10); };
+const savedBody = async (host) => {
+  calls.length = 0;
+  fire(byText(host, 'button', 'Save'), 'click');
+  await sleep(30);
+  const patches = calls.filter((c) => c.method === 'PATCH');
+  assert.equal(patches.length, 1, 'one request saves the page');
+  return patches[0].body;
+};
+const STAMP = '2026-12-01T09:00:00Z';
+
+test('the owner can be turned Off, never Blocked, and Off saves alone', async () => {
+  const host = await openAna({ status: 'owner', policy: 'owner' });
+  try {
+    assert.deepEqual(radios(host), ['On', 'Off']);
+    const note = 'Off stops answers to your messages. This app keeps working, and NusaBoss’s reports still arrive there.';
+    assert.ok(contains(host, note));
+    assert.ok(!contains(host, 'always on'));
+    await pick(host, 'Off');
+    assert.ok(contains(host, 'Owner · Off'), 'the chip follows the draft');
+    assert.ok(contains(host, note), 'the note stays while Off');
+    assert.deepEqual(await savedBody(host), { enabled: false, expectUpdatedAt: STAMP });
+  } finally { unmount(host); }
+});
+
+test('everybody else still has On, Off, and Blocked', async () => {
+  const host = await openAna();
+  try {
+    assert.deepEqual(radios(host), ['On', 'Off', 'Blocked']);
+    assert.ok(!contains(host, 'Off stops answers to your messages'));
+  } finally { unmount(host); }
+});
+
+test('turning one channel off saves the channel alone, and turning it back on is no change', async () => {
+  const host = await openAna(both);
+  try {
+    assert.deepEqual(switches(host), [['WhatsApp', 'true'], ['Telegram', 'true']]);
+    await flip(host, 'Telegram');
+    assert.deepEqual(switches(host), [['WhatsApp', 'true'], ['Telegram', 'false']]);
+    assert.ok(contains(host, 'Trusted · Off on Telegram'));
+    assert.ok(contains(host, 'but not on Telegram, where they’re turned off'));
+    await flip(host, 'Telegram');
+    assert.ok(!contains(host, 'Unsaved changes'), 'off and on again is not a change');
+    await flip(host, 'Telegram');
+    assert.deepEqual(await savedBody(host), { offChannels: ['telegram'], expectUpdatedAt: STAMP });
+  } finally { unmount(host); }
+});
+
+test('the order the switches are used in is not a change', async () => {
+  const off = { offChannels: ['telegram', 'whatsapp'] };
+  const host = await openAna({ ...both, ...off, status: 'off' }, off);
+  try {
+    // Every channel Off leaves the answer On and the switches in reach.
+    assert.deepEqual(switches(host), [['WhatsApp', 'false'], ['Telegram', 'false']]);
+    await flip(host, 'Telegram');
+    await flip(host, 'WhatsApp');
+    await flip(host, 'WhatsApp');
+    await flip(host, 'Telegram');
+    assert.ok(!contains(host, 'Unsaved changes'));
+  } finally { unmount(host); }
+});
+
+test('the channel switches show for two channels, or for one that is Off', async () => {
+  const one = await openAna();
+  try { assert.equal(switchGroup(one), undefined, 'one answered channel needs no switch'); } finally { unmount(one); }
+  resetContactsSnapshot();
+  const offOne = await openAna({ status: 'off', offChannels: ['telegram'] }, { offChannels: ['telegram'] });
+  try { assert.deepEqual(switches(offOne), [['Telegram', 'false']], 'a lone Off channel can be turned back on'); } finally { unmount(offOne); }
+  resetContactsSnapshot();
+  const blocked = await openAna({ ...both, status: 'blocked', policy: 'blocked', offChannels: ['telegram'] }, { offChannels: ['telegram'] });
+  try { assert.equal(switchGroup(blocked), undefined, 'a blocked contact is answered nowhere'); } finally { unmount(blocked); }
+});
+
+test('a stored Off channel without an address is neither shown nor lost', async () => {
+  const host = await openAna({ offChannels: ['whatsapp'] }, { offChannels: ['whatsapp'] });
+  try {
+    assert.equal(switchGroup(host), undefined);
+    assert.ok(!contains(host, 'Off on WhatsApp'));
+    const name = host.querySelector('input[aria-label="Name"]');
+    name.value = 'Ana Renamed';
+    fire(name, 'input');
+    await sleep(10);
+    assert.deepEqual(await savedBody(host), { name: 'Ana Renamed', expectUpdatedAt: STAMP }, 'the save leaves the stored channel alone');
+  } finally { unmount(host); }
+});
+
+test('Off then On keeps the channel choices', async () => {
+  const host = await openAna({ ...both, offChannels: ['telegram'] }, { offChannels: ['telegram'] });
+  try {
+    await pick(host, 'Off');
+    assert.equal(switchGroup(host), undefined, 'Off everywhere has no channels to choose');
+    assert.ok(contains(host, 'Turned off. Their direct messages aren’t answered.'));
+    await pick(host, 'On');
+    assert.deepEqual(switches(host), [['WhatsApp', 'true'], ['Telegram', 'false']]);
+    assert.ok(!contains(host, 'Unsaved changes'));
+  } finally { unmount(host); }
+});
+
+test('an address on a second channel shows the switches at once', async () => {
+  const host = await openAna();
+  try {
+    const address = host.querySelector('input[aria-label="Address"]');
+    address.value = '+62 811 000';
+    fire(address, 'input');
+    await sleep(10);
+    fire(byText(host, 'button', 'Add'), 'click');
+    await sleep(10);
+    assert.deepEqual(switches(host), [['WhatsApp', 'true'], ['Telegram', 'true']]);
+  } finally { unmount(host); }
+});
+
+test('a new contact is created with the channel it is Off on', async () => {
+  const entry = person({ ...both, key: 'person:telegram:42', contactId: undefined, recorded: false, enabled: false, policy: undefined, status: 'off', statusReason: 'stranger_rule' });
+  const routes = pageRoutes({ people: [entry], groups: [], coverage: coverage() });
+  routes['POST /api/contacts'] = (call) => [201, record({ id: 'c_new', ...call.body })];
+  const host = await mount(routes);
+  try {
+    await openPerson(host);
+    await flip(host, 'Telegram');
+    assert.ok(contains(host, 'Guest · Off on Telegram'));
+    fire(byText(host, 'button', 'Add as contact'), 'click');
+    await sleep(30);
+    const post = calls.find((c) => c.method === 'POST' && c.url === '/api/contacts');
+    assert.deepEqual(post.body.offChannels, ['telegram']);
+    assert.equal(post.body.enabled, true);
+  } finally { unmount(host); }
+  const draft = { ...entry, recorded: false, policy: 'guest', notes: '', brief: '', model: {}, offChannels: [] };
+  assert.equal('offChannels' in personBody(entry, undefined, draft).body, false, 'answered everywhere is the default and stays out');
+});
+
+test('the list row carries the channel a contact is Off on', async () => {
+  const host = await mount(pageRoutes({ people: [person({ ...both, offChannels: ['telegram'] })], groups: [], coverage: coverage() }));
+  try { assert.ok(contains(host, 'Trusted · Off on Telegram')); } finally { unmount(host); }
 });
 
 // ── paging and the entry page ──────────────────────────────────────────
@@ -1661,7 +1879,7 @@ test('a group that does not exist yet starts with the guard off and shows no mat
 
 test('a person create keeps an explicitly edited guard override in the body', () => {
   const draft = {
-    kind: 'person', recorded: false, name: 'Bo', policy: 'trusted', enabled: true,
+    kind: 'person', recorded: false, name: 'Bo', policy: 'trusted', enabled: true, offChannels: [],
     notes: '', brief: '', model: {}, identities: [{ channel: 'telegram', externalId: '7' }],
     override: {}, guardOn: true,
     guard: { input: false, tool: false, reply: false, prompt: '', sensitiveMcp: [] },
@@ -1795,4 +2013,41 @@ test('C4 leaving and returning restores the page and refreshes only the shown ki
   assert.equal(dirs.length, 1, `the second return issued ${dirs.length} directory reads`);
   assert.ok(dirs[0].url.includes('limit=50'), `the refresh was not capped at the page size: ${dirs[0].url}`);
   unmount(host3);
+});
+
+// ── the detail header line never opens with "·" ────────────────────────
+
+const headerOf = async (entry, records = [record()]) => {
+  const dir = { people: [entry], groups: [], coverage: coverage() };
+  const h = await mount(pageRoutes(dir, records));
+  await openPerson(h);
+  return h;
+};
+
+test('a contact with no ids, channels, or seen line shows no "·" in its header', async () => {
+  const bare = person({ channels: [], identities: [] });
+  const host = await headerOf(bare);
+  try {
+    const header = host.querySelector('header');
+    assert.ok(header, 'the detail header rendered');
+    assert.ok(!header.textContent.includes('·'), `a lone separator reached the header: ${header.textContent}`);
+  } finally { unmount(host); }
+});
+
+test('a contact with a channel but no id does not start its meta line with "·"', async () => {
+  const noIds = person({ identities: [] });
+  const host = await headerOf(noIds);
+  try {
+    const header = host.querySelector('header');
+    assert.ok(header.textContent.includes('Telegram'), 'the channel still shows');
+    assert.ok(!header.textContent.includes('·'), `the meta line opened with a separator: ${header.textContent}`);
+  } finally { unmount(host); }
+});
+
+test('a contact with an id and a channel separates them with "· "', async () => {
+  const host = await headerOf(person());
+  try {
+    const header = host.querySelector('header');
+    assert.ok(header.textContent.includes('· Telegram'), `the channel lost its separator: ${header.textContent}`);
+  } finally { unmount(host); }
 });

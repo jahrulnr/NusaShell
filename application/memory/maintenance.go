@@ -232,7 +232,7 @@ func (a *App) feedbackGroup(ctx context.Context, convID string, rows []drepo.Mes
 	lastInput := -1
 	for i, m := range msgs {
 		byID[m.ID()] = i
-		if m.Role() == enum.RoleUser && m.UserType().OwnerInput() {
+		if m.Role() == enum.RoleUser && m.UserType().OwnerSide() {
 			lastInput = i
 		}
 		nearestInput[i] = lastInput

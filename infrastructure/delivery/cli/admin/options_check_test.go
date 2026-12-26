@@ -106,27 +106,27 @@ func TestOptionsCheckAgentSuccessWarningAndStrict(t *testing.T) {
 	srv := httptest.NewServer(f)
 	defer srv.Close()
 
-	ok, errOut := runOptionsCheck(srv, false, agentOptionsTarget("agent claude", "claude", valueobject.ConfigSelections{{ID: "mode", Value: "plan"}}))
+	ok, errOut := runOptionsCheck(srv, false, agentOptionsTarget("agent claude", "claude", "", valueobject.ConfigSelections{{ID: "mode", Value: "plan"}}))
 	if !ok || errOut != "agent claude options ok · live · 3 declared · 1 applied\n" {
 		t.Fatalf("valid pick: ok=%v stderr=%q", ok, errOut)
 	}
 
-	ok, errOut = runOptionsCheck(srv, false, agentOptionsTarget("agent claude", "claude", valueobject.ConfigSelections{{ID: "mode", Value: "weird"}}))
+	ok, errOut = runOptionsCheck(srv, false, agentOptionsTarget("agent claude", "claude", "", valueobject.ConfigSelections{{ID: "mode", Value: "weird"}}))
 	if !ok || !strings.Contains(errOut, "agent claude options warning · live · 3 declared · 0 applied · mode=weird must be one of plan, build") {
 		t.Fatalf("invalid enum default: ok=%v stderr=%q", ok, errOut)
 	}
 
-	ok, errOut = runOptionsCheck(srv, true, agentOptionsTarget("agent claude", "claude", valueobject.ConfigSelections{{ID: "mode", Value: "weird"}}))
+	ok, errOut = runOptionsCheck(srv, true, agentOptionsTarget("agent claude", "claude", "", valueobject.ConfigSelections{{ID: "mode", Value: "weird"}}))
 	if ok || !strings.Contains(errOut, "nusashell: agent claude options refused · live · 3 declared · 0 applied · mode=weird must be one of plan, build — write refused by --require-options") {
 		t.Fatalf("invalid enum strict: ok=%v stderr=%q", ok, errOut)
 	}
 
-	ok, errOut = runOptionsCheck(srv, true, agentOptionsTarget("agent claude", "claude", valueobject.ConfigSelections{{ID: "note", Value: "any free-form value"}}))
+	ok, errOut = runOptionsCheck(srv, true, agentOptionsTarget("agent claude", "claude", "", valueobject.ConfigSelections{{ID: "note", Value: "any free-form value"}}))
 	if !ok || strings.Contains(errOut, "warning") || strings.Contains(errOut, "refused") {
 		t.Fatalf("free-form declared option strict: ok=%v stderr=%q", ok, errOut)
 	}
 
-	ok, errOut = runOptionsCheck(srv, true, agentOptionsTarget("agent claude", "claude", valueobject.ConfigSelections{{ID: "theme", Value: "dark"}}))
+	ok, errOut = runOptionsCheck(srv, true, agentOptionsTarget("agent claude", "claude", "", valueobject.ConfigSelections{{ID: "theme", Value: "dark"}}))
 	if !ok || !strings.Contains(errOut, "theme=dark is not declared") || strings.Contains(errOut, "write refused") {
 		t.Fatalf("undeclared free agent option strict: ok=%v stderr=%q", ok, errOut)
 	}
@@ -139,8 +139,8 @@ func TestOptionsCheckReusesOneAgentAnswerWithinAWrite(t *testing.T) {
 	defer srv.Close()
 
 	ok, errOut := runOptionsCheck(srv, true,
-		agentOptionsTarget("lead agent claude", "claude", valueobject.ConfigSelections{{ID: "mode", Value: "plan"}}),
-		agentOptionsTarget("sidekick agent claude", "claude", valueobject.ConfigSelections{{ID: "mode", Value: "build"}}),
+		agentOptionsTarget("lead agent claude", "claude", "", valueobject.ConfigSelections{{ID: "mode", Value: "plan"}}),
+		agentOptionsTarget("sidekick agent claude", "claude", "", valueobject.ConfigSelections{{ID: "mode", Value: "build"}}),
 	)
 	if !ok || strings.Contains(errOut, "stored") || strings.Count(errOut, "options ok · live") != 2 {
 		t.Fatalf("same-agent sides: ok=%v stderr=%q", ok, errOut)
@@ -151,6 +151,29 @@ func TestOptionsCheckReusesOneAgentAnswerWithinAWrite(t *testing.T) {
 	}
 }
 
+func TestOptionsCheckAsksEachModelSeparately(t *testing.T) {
+	t.Setenv("CONFIG_PATH", t.TempDir()+"/config.json")
+	f := newOptionsFakeServer()
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+
+	ok, errOut := runOptionsCheck(srv, true,
+		agentOptionsTarget("lead agent claude", "claude", "opus", valueobject.ConfigSelections{{ID: "mode", Value: "plan"}}),
+		agentOptionsTarget("sidekick agent claude", "claude", "composer", valueobject.ConfigSelections{{ID: "mode", Value: "build"}}),
+	)
+	if !ok || strings.Count(errOut, "options ok · live") != 2 {
+		t.Fatalf("different models: ok=%v stderr=%q", ok, errOut)
+	}
+	hits, queries := f.seen()
+	if len(hits) != 2 {
+		t.Fatalf("same agent different models asked %d times, want 2", len(hits))
+	}
+	got := []string{queries[0].Get("modelId"), queries[1].Get("modelId")}
+	if got[0] != "opus" || got[1] != "composer" {
+		t.Fatalf("modelId queries = %v, want opus then composer", got)
+	}
+}
+
 func TestOptionsCheckReportsStoredAsNotValidatedLive(t *testing.T) {
 	t.Setenv("CONFIG_PATH", t.TempDir()+"/config.json")
 	f := newOptionsFakeServer()
@@ -158,12 +181,12 @@ func TestOptionsCheckReportsStoredAsNotValidatedLive(t *testing.T) {
 	srv := httptest.NewServer(f)
 	defer srv.Close()
 
-	ok, errOut := runOptionsCheck(srv, false, agentOptionsTarget("agent claude", "claude", valueobject.ConfigSelections{{ID: "mode", Value: "plan"}}))
+	ok, errOut := runOptionsCheck(srv, false, agentOptionsTarget("agent claude", "claude", "", valueobject.ConfigSelections{{ID: "mode", Value: "plan"}}))
 	if !ok || !strings.Contains(errOut, "agent claude options warning · stored · 3 declared · 1 applied · not validated live") {
 		t.Fatalf("stored default: ok=%v stderr=%q", ok, errOut)
 	}
 
-	ok, errOut = runOptionsCheck(srv, true, agentOptionsTarget("agent claude", "claude", valueobject.ConfigSelections{{ID: "mode", Value: "plan"}}))
+	ok, errOut = runOptionsCheck(srv, true, agentOptionsTarget("agent claude", "claude", "", valueobject.ConfigSelections{{ID: "mode", Value: "plan"}}))
 	if ok || !strings.Contains(errOut, "write refused by --require-options") {
 		t.Fatalf("stored strict: ok=%v stderr=%q", ok, errOut)
 	}
@@ -209,7 +232,7 @@ func TestOptionsCheckAgentEndpointFailureIsSkipped(t *testing.T) {
 	srv := httptest.NewServer(f)
 	defer srv.Close()
 
-	ok, errOut := runOptionsCheck(srv, false, agentOptionsTarget("agent claude", "claude", valueobject.ConfigSelections{{ID: "mode", Value: "plan"}}))
+	ok, errOut := runOptionsCheck(srv, false, agentOptionsTarget("agent claude", "claude", "", valueobject.ConfigSelections{{ID: "mode", Value: "plan"}}))
 	if !ok || !strings.Contains(errOut, "agent claude options skipped(agent options unavailable: agent could not be asked) · not validated") || strings.Contains(errOut, "must be one of") {
 		t.Fatalf("endpoint failure skipped: ok=%v stderr=%q", ok, errOut)
 	}
@@ -218,13 +241,13 @@ func TestOptionsCheckAgentEndpointFailureIsSkipped(t *testing.T) {
 func TestOptionsCheckServerFailureIsSkippedNotInvalid(t *testing.T) {
 	t.Setenv("CONFIG_PATH", t.TempDir()+"/config.json")
 	var errb bytes.Buffer
-	ok := optionsCheck(&errb, "127.0.0.1:1", false, agentOptionsTarget("agent claude", "claude", valueobject.ConfigSelections{{ID: "mode", Value: "plan"}}))
+	ok := optionsCheck(&errb, "127.0.0.1:1", false, agentOptionsTarget("agent claude", "claude", "", valueobject.ConfigSelections{{ID: "mode", Value: "plan"}}))
 	if !ok || !strings.Contains(errb.String(), "agent claude options skipped(no server at 127.0.0.1:1) · not validated") || strings.Contains(errb.String(), "not declared") {
 		t.Fatalf("no server default: ok=%v stderr=%q", ok, errb.String())
 	}
 
 	errb.Reset()
-	ok = optionsCheck(&errb, "127.0.0.1:1", true, agentOptionsTarget("agent claude", "claude", valueobject.ConfigSelections{{ID: "mode", Value: "plan"}}))
+	ok = optionsCheck(&errb, "127.0.0.1:1", true, agentOptionsTarget("agent claude", "claude", "", valueobject.ConfigSelections{{ID: "mode", Value: "plan"}}))
 	if ok || !strings.Contains(errb.String(), "write refused by --require-options") {
 		t.Fatalf("no server strict: ok=%v stderr=%q", ok, errb.String())
 	}

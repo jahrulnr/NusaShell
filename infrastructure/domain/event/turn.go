@@ -38,6 +38,7 @@ type TurnEvent struct {
 	steerRelay        valueobject.Relay
 	steerEvent        valueobject.SystemEvent
 	steerHandoff      valueobject.Handoff
+	steerDispatch     valueobject.Dispatch
 	steerChat         valueobject.ChatSource
 	// steerRecordID is the stored user line's message id — the key a
 	// transcript joins the fold to history; empty when the input has no
@@ -146,7 +147,7 @@ func NewSteerRecordEvent(record entity.Message) TurnEvent {
 		kind: enum.TurnEventSteer, delta: record.Content(), steerAttachments: record.Attachments(),
 		steerInputID: record.InputID(), steerRecordID: record.ID(),
 		steerUserType: record.UserType(), steerRelay: record.Relay(), steerEvent: record.Event(),
-		steerHandoff: record.Handoff(), steerChat: record.Chat(),
+		steerHandoff: record.Handoff(), steerDispatch: record.Dispatch(), steerChat: record.Chat(),
 		transcriptPart: entity.NewSteerPart(in, record.ID()), hasTranscriptPart: true,
 	}
 }
@@ -288,6 +289,7 @@ func (e TurnEvent) SteerUserType() enum.LLMUserType     { return e.steerUserType
 func (e TurnEvent) SteerRelay() valueobject.Relay       { return e.steerRelay }
 func (e TurnEvent) SteerEvent() valueobject.SystemEvent { return e.steerEvent }
 func (e TurnEvent) SteerHandoff() valueobject.Handoff   { return e.steerHandoff }
+func (e TurnEvent) SteerDispatch() valueobject.Dispatch { return e.steerDispatch }
 func (e TurnEvent) SteerChat() valueobject.ChatSource   { return e.steerChat }
 func (e TurnEvent) ToolCall() entity.ToolCall           { return e.toolCall }
 func (e TurnEvent) ToolFailed() bool                    { return e.toolFailed }

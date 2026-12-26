@@ -50,7 +50,7 @@ func TestCatalogOnlyModelPickRunsAndKeepsItsLevel(t *testing.T) {
 		t.Fatal(err)
 	}
 	in.Conversation.Append(again)
-	in.Input = again
+	in.Inputs = []entity.Message{again}
 	if err := rt.Prompt(ctx, in, nil, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +64,7 @@ func TestCatalogOnlyModelPickRunsAndKeepsItsLevel(t *testing.T) {
 		t.Fatal(err)
 	}
 	in.Conversation.Append(third)
-	in.Input = third
+	in.Inputs = []entity.Message{third}
 	if err := rt.Prompt(ctx, in, nil, nil); err != nil {
 		t.Fatal(err)
 	}

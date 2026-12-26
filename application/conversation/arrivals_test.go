@@ -109,12 +109,8 @@ func TestArrivalsCountAcceptedInput(t *testing.T) {
 
 	if _, err := app.Enqueue(t.Context(), "c_in", "", "", "plain owner follow-up", nil, appjob.SendOptions{
 		Origin: valueobject.TurnOrigin{Kind: enum.TurnOriginConversation},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	got = app.LastArrival("c_in")
-	if got.Seq != 3 || got.Via != "queued" || got.Source != "owner" || got.Preview != "plain owner follow-up" || got.InputID == "" {
-		t.Fatalf("arrival after a queued plain send = %+v", got)
+	}); err == nil {
+		t.Fatal("a conversation-origin line with no sender record was queued")
 	}
 
 	release(t, app, p, done, "c_in")

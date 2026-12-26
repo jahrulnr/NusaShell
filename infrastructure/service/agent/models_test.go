@@ -9,6 +9,68 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
+// A model-change response that defines several options is the offered list:
+// options the previous model advertised and this one does not are gone.
+func TestFoldConfigResponseReplacesWhenTheResponseIsTheOfferedList(t *testing.T) {
+	stored := json.RawMessage(`[
+		{"id":"mode","name":"Mode","type":"select","currentValue":"agent","options":[{"value":"agent"},{"value":"plan"}]},
+		{"id":"model","name":"Model","category":"model","type":"select","currentValue":"grok-4.7","options":[{"value":"grok-4.7"},{"value":"composer-2.5"}]},
+		{"id":"context","name":"Context","type":"select","currentValue":"256k","options":[{"value":"256k"},{"value":"500k"}]},
+		{"id":"reasoning_effort","name":"Effort","type":"select","currentValue":"high","options":[{"value":"low"},{"value":"high"}]},
+		{"id":"fast","name":"Fast","type":"select","currentValue":"false","options":[{"value":"false"},{"value":"true"}]}
+	]`)
+	update := json.RawMessage(`[
+		{"id":"mode","name":"Mode","type":"select","currentValue":"agent","options":[{"value":"agent"},{"value":"plan"}]},
+		{"id":"model","name":"Model","category":"model","type":"select","currentValue":"composer-2.5","options":[{"value":"grok-4.7"},{"value":"composer-2.5"}]},
+		{"id":"fast","name":"Fast","type":"select","currentValue":"true","options":[{"value":"false"},{"value":"true"}]}
+	]`)
+
+	got := foldConfigResponse(stored, update)
+	ids := optionIDs(t, got)
+	want := []string{"mode", "model", "fast"}
+	if !reflect.DeepEqual(ids, want) {
+		t.Fatalf("folded ids = %v, want %v (%s)", ids, want, got)
+	}
+	if containsOption(t, got, "context") || containsOption(t, got, "reasoning_effort") {
+		t.Fatalf("previous-model options survived the offered list: %s", got)
+	}
+	if current := currentOf(t, got, "model"); current != "composer-2.5" {
+		t.Fatalf("model = %q, want composer-2.5", current)
+	}
+	if current := currentOf(t, got, "fast"); current != "true" {
+		t.Fatalf("fast = %q, want true", current)
+	}
+}
+
+// Two bare-id entries carry no definition, so fold still merges and keeps
+// options the response does not name.
+func TestFoldConfigResponseMergesBareIdEntries(t *testing.T) {
+	stored := json.RawMessage(`[
+		{"id":"mode","type":"select","currentValue":"ask","options":[{"value":"ask"},{"value":"accept-edits"}]},
+		{"id":"model","type":"select","currentValue":"fake-fast","options":[{"value":"fake-fast"},{"value":"fake-smart"}]},
+		{"id":"effort","type":"select","currentValue":"high","options":[{"value":"low"},{"value":"high"}]}
+	]`)
+	update := json.RawMessage(`[{"id":"mode"},{"id":"effort","currentValue":null}]`)
+	if n := definingOptionCount(update); n != 0 {
+		t.Fatalf("definingOptionCount = %d, want 0 for bare ids", n)
+	}
+	got := foldConfigResponse(stored, update)
+	for _, id := range []string{"mode", "model", "effort"} {
+		if !containsOption(t, got, id) {
+			t.Fatalf("option %q vanished after a bare-id fold: %s", id, got)
+		}
+	}
+	if current := currentOf(t, got, "effort"); current != "high" {
+		t.Fatalf("effort = %q, want it untouched", current)
+	}
+}
+
+func TestDefiningOptionCountInvalidJSONIsZero(t *testing.T) {
+	if n := definingOptionCount(json.RawMessage(`{`)); n != 0 {
+		t.Fatalf("definingOptionCount(invalid) = %d, want 0", n)
+	}
+}
+
 // A set_config_option response names what the write changed. Folding it into the
 // session's catalog must keep the options it does not mention — treating it as
 // the offered list narrows the picker to whatever the agent echoed.
@@ -57,7 +119,7 @@ func TestModelSwitchKeepsTheCatalogAPartialResponseOmits(t *testing.T) {
 	rt, in := setup(t, "hello")
 	ctx := t.Context()
 	liveMode(t, ctx, rt, in) // open the session
-	before, _, _, err := rt.Options(ctx, in.Agent, in.Conversation.ID())
+	before, _, _, err := rt.Options(ctx, in.Agent, in.Conversation.ID(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +127,7 @@ func TestModelSwitchKeepsTheCatalogAPartialResponseOmits(t *testing.T) {
 	if err := rt.Prompt(ctx, in, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	after, _, _, err := rt.Options(ctx, in.Agent, in.Conversation.ID())
+	after, _, _, err := rt.Options(ctx, in.Agent, in.Conversation.ID(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,6 +247,16 @@ func TestModelOptionGroupsUndeclaredBracketIDs(t *testing.T) {
 	}
 }
 
+func optionIDs(t *testing.T, raw json.RawMessage) []string {
+	t.Helper()
+	var ids []string
+	for _, o := range decodeOptions(t, raw) {
+		id, _ := o["id"].(string)
+		ids = append(ids, id)
+	}
+	return ids
+}
+
 func containsOption(t *testing.T, raw json.RawMessage, id string) bool {
 	t.Helper()
 	for _, o := range decodeOptions(t, raw) {
@@ -233,7 +305,7 @@ func TestSetOptionKeepsTheCatalogAPartialResponseOmits(t *testing.T) {
 	rt, in := setup(t, "hello")
 	ctx := t.Context()
 	mode := liveMode(t, ctx, rt, in)
-	before, _, _, err := rt.Options(ctx, in.Agent, in.Conversation.ID())
+	before, _, _, err := rt.Options(ctx, in.Agent, in.Conversation.ID(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +319,7 @@ func TestSetOptionKeepsTheCatalogAPartialResponseOmits(t *testing.T) {
 	if err := rt.SetOption(ctx, in.Conversation.ID(), mode.ID, next); err != nil {
 		t.Fatal(err)
 	}
-	after, _, _, err := rt.Options(ctx, in.Agent, in.Conversation.ID())
+	after, _, _, err := rt.Options(ctx, in.Agent, in.Conversation.ID(), "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -346,6 +346,7 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 			d.settleOutcome(ctx, convID, conv, err)
 		}
 	}()
+	promptInputs := []entity.Message{input}
 	for {
 		if perr := waitAgentPause(ctx, agent.ID(), conv.ModelID(), conv.Upstream(), release); perr != nil {
 			ClearAgentHold(convID)
@@ -483,7 +484,7 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		if follow {
 			err = d.AgentRuntime.Follow(promptCtx, dservice.AgentFollow{Agent: agent, Conversation: conv, Workspace: dir, Elicit: elicit}, emit, approve)
 		} else {
-			err = d.AgentRuntime.Prompt(promptCtx, dservice.AgentPrompt{Agent: agent, Conversation: conv, Transcript: writeTranscript, Workspace: dir, Input: input, Model: attempted, Persona: persona, ProjectInstructions: projectInstructions, ContactBrief: contactBrief, ExtraFolders: extra, MCPServers: servers, Options: agent.SessionOptions(picks), Elicit: elicit, OnStarted: started, Origin: origin, AlwaysAsk: restricted, GuardFeedback: guardFeedback}, emit, approve)
+			err = d.AgentRuntime.Prompt(promptCtx, dservice.AgentPrompt{Agent: agent, Conversation: conv, Transcript: writeTranscript, Workspace: dir, Inputs: promptInputs, Model: attempted, Persona: persona, ProjectInstructions: projectInstructions, ContactBrief: contactBrief, ExtraFolders: extra, MCPServers: servers, Options: agent.SessionOptions(picks), Elicit: elicit, OnStarted: started, Origin: origin, AlwaysAsk: restricted, GuardFeedback: guardFeedback}, emit, approve)
 		}
 		promptCancel()
 		// The attempt is over: disarm the shadow before the turn's own
@@ -719,6 +720,7 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 					answerBytes += len(added[i].Content())
 				}
 			}
+			stampNoReply(ctx, origin, &added[stampIdx])
 			added[stampIdx].SetTurnStats(valueobject.NewTurnStats(time.Since(promptStart), answerBytes, outputSpanMS))
 		}
 		for i := range added {
@@ -830,21 +832,17 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 			}
 			emit(event.NewInputSteerEvent(in.input))
 		}
-		// The prompt carries every text: the relayed ones live in their own
-		// records, and a join of plain inputs is the line written above. With
-		// nothing but records, the newest record is the prompt itself.
-		switch {
-		case len(recorded) == 0:
-			input = *next
-		case len(plain) == 0 && len(recorded) == 1:
-			input = *recorded[0].record
-		default:
-			joined, jerr := joinedInput(claimed)
-			if jerr != nil {
-				return jerr
-			}
-			input = joined
+		// Every stored record rides the prompt, in the order it was claimed,
+		// and the joined plain line follows when there is one. The last of
+		// those is the input the rest of the turn reads (contact, guard scope).
+		promptInputs = make([]entity.Message, 0, len(recorded)+1)
+		for _, e := range recorded {
+			promptInputs = append(promptInputs, *e.record)
 		}
+		if next != nil {
+			promptInputs = append(promptInputs, *next)
+		}
+		input = promptInputs[len(promptInputs)-1]
 	}
 }
 
@@ -1038,9 +1036,6 @@ func joinedInput(entries []steeringEntry) (entity.Message, error) {
 	}
 	if len(entries) == 1 {
 		nextIn.InputID = entries[0].input.InputID
-		nextIn.Relay = entries[0].input.Relay
-		nextIn.Event = entries[0].input.Event
-		nextIn.Handoff = entries[0].input.Handoff
 	}
 	return entity.NewUserMessage(nextIn)
 }

@@ -88,6 +88,9 @@ type Options struct {
 	// runtime launches — agent processes and the terminals they create.
 	// Nil launches them unwrapped.
 	Workloads *workload.Supervisor
+	// WorkspaceTrust records host-side trust markers an agent CLI needs
+	// before session/open in a folder; nil skips.
+	WorkspaceTrust drepo.AgentWorkspaceTrust
 }
 
 // Runtime is the ACP-backed AgentRuntime.
@@ -672,7 +675,7 @@ type opened struct{ fresh, recovered bool }
 
 // ensureSession returns the conversation's session inside p, restoring the
 // stored one when the agent can, else opening a fresh one.
-func (r *Runtime) ensureSession(ctx context.Context, p *proc, conv *aggregate.Conversation, cwd string, extra []string, servers []dservice.MCPServer, instructionOverride string, alwaysAsk bool) (s *session, how opened, err error) {
+func (r *Runtime) ensureSession(ctx context.Context, p *proc, a *aggregate.Agent, conv *aggregate.Conversation, cwd string, extra []string, servers []dservice.MCPServer, instructionOverride string, alwaysAsk bool) (s *session, how opened, err error) {
 	client := p.client
 	// The project's other folders go to every agent that takes them; an
 	// agent that does not is told about them in the session's instructions.
@@ -764,12 +767,14 @@ func (r *Runtime) ensureSession(ctx context.Context, p *proc, conv *aggregate.Co
 		case client.SupportsResume():
 			// A v1 resume reattaches without replaying conversation history,
 			// so its pre-response updates are live synchronization, not noise.
+			r.ensureWorkspaceTrust(ctx, a, cwd)
 			state, err = client.ResumeSession(ctx, acp.ResumeSessionRequest{SessionID: stored, Cwd: cwd, AdditionalDirectories: extra, MCPServers: mcp, SystemPrompt: system})
 		case client.SupportsLoad():
 			// session/load replays history as session/update notifications
 			// before this response. The response's wire position becomes the
 			// session's restoration boundary: replayed activity before it is
 			// dropped because this conversation's record is the source of truth.
+			r.ensureWorkspaceTrust(ctx, a, cwd)
 			state, err = client.LoadSession(ctx, acp.LoadSessionRequest{SessionID: stored, Cwd: cwd, AdditionalDirectories: extra, MCPServers: mcp, SystemPrompt: system})
 			loadRestore = err == nil
 		default:
@@ -787,6 +792,7 @@ func (r *Runtime) ensureSession(ctx context.Context, p *proc, conv *aggregate.Co
 		}
 	}
 	if !restored {
+		r.ensureWorkspaceTrust(ctx, a, cwd)
 		state, err = client.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, AdditionalDirectories: extra, MCPServers: mcp, SystemPrompt: system})
 		if err != nil && system != nil && acp.IsInvalidParams(err) {
 			// An agent that advertises the capability but rejects the
@@ -917,7 +923,7 @@ func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent e
 		return err
 	}
 	defer end()
-	s, how, err := r.ensureSession(ctx, p, in.Conversation, in.Workspace, in.ExtraFolders, in.MCPServers, in.Instructions, in.AlwaysAsk)
+	s, how, err := r.ensureSession(ctx, p, in.Agent, in.Conversation, in.Workspace, in.ExtraFolders, in.MCPServers, in.Instructions, in.AlwaysAsk)
 	if err != nil {
 		return err
 	}
@@ -1252,6 +1258,11 @@ func (r *Runtime) writeCatalog(s *session) {
 	if r.opts.Catalog == nil {
 		return
 	}
+	// A throwaway probe session is not a room: its model-specific list
+	// must not replace the agent catalog a later read without modelId uses.
+	if s.convID == "" {
+		return
+	}
 	s.mu.Lock()
 	cat := drepo.AgentCatalog{
 		Options:        sessionOptions(s.configs, s.modes),
@@ -1288,10 +1299,9 @@ func (r *Runtime) applyModelSet(ctx context.Context, s *session, configID, value
 	}
 	s.mu.Lock()
 	if len(state.ConfigOptions) > 0 && state.WireSeq > s.configSeq {
-		// A response names what the write changed; merging keeps the options it
-		// does not mention (a notification still replaces: it is the authoritative
-		// offered list).
-		s.configs = absorbConfigResponse(s.configs, state.ConfigOptions)
+		// A one-option echo is a patch and merges; a response that defines two
+		// or more options is the offered list and replaces.
+		s.configs = foldConfigResponse(s.configs, state.ConfigOptions)
 		s.configSeq = state.WireSeq
 	}
 	after := optionCurrents(sessionOptions(s.configs, s.modes))
@@ -1496,7 +1506,9 @@ func (r *Runtime) Models(ctx context.Context, a *aggregate.Agent) ([]dservice.Ag
 		return nil, err
 	}
 	defer end()
-	state, err := p.client.NewSession(ctx, acp.NewSessionRequest{Cwd: os.TempDir()})
+	probeCwd := os.TempDir()
+	r.ensureWorkspaceTrust(ctx, a, probeCwd)
+	state, err := p.client.NewSession(ctx, acp.NewSessionRequest{Cwd: probeCwd})
 	if err != nil {
 		if acp.IsAuthRequired(err) {
 			r.noteFailure(p.agentID, err)
@@ -1585,7 +1597,9 @@ func (r *Runtime) Probe(ctx context.Context, a *aggregate.Agent) (dservice.Agent
 	probe := dservice.AgentProbe{
 		AuthMethods: agentAuthMethods(client.AuthMethods(), append([]string{a.Command()}, a.Args()...)),
 	}
-	state, err := client.NewSession(ctx, acp.NewSessionRequest{Cwd: os.TempDir()})
+	probeCwd := os.TempDir()
+	r.ensureWorkspaceTrust(ctx, a, probeCwd)
+	state, err := client.NewSession(ctx, acp.NewSessionRequest{Cwd: probeCwd})
 	if err != nil {
 		if acp.IsAuthRequired(err) {
 			probe.AuthNeeded = true
@@ -1644,7 +1658,10 @@ func processError(p *proc, err error) error {
 // context. A slash command carries none of that, so the agent recognizes it
 // as a command; the preamble waits for the input after it.
 func (r *Runtime) promptBlocks(ctx context.Context, in dservice.AgentPrompt, s *session) (blocks []acp.ContentBlock, taken preamble) {
-	user := r.userBlocks(ctx, inputForAgent(in.Input), in.Workspace, s)
+	var user []acp.ContentBlock
+	for _, msg := range in.Inputs {
+		user = append(user, r.userBlocks(ctx, inputForAgent(msg), in.Workspace, s)...)
+	}
 	// A selected path at the very start ("/README.md …") would read as an
 	// agent command; userBlocks already prefixes it with "Reference:" —
 	// only a real command or a command selection suppresses the preamble.
@@ -2828,17 +2845,25 @@ func sensitivePath(p string) bool {
 // options, and the picker must not read a transient as "no options". An
 // empty probe, on the other hand, is the best statement available for an
 // agent nobody runs: it stays ready.
-func (r *Runtime) Options(ctx context.Context, a *aggregate.Agent, conversationID string) ([]dservice.AgentOption, dservice.OptionsState, dservice.OptionsSource, error) {
+func (r *Runtime) Options(ctx context.Context, a *aggregate.Agent, conversationID, modelID string) ([]dservice.AgentOption, dservice.OptionsState, dservice.OptionsSource, error) {
 	r.mu.Lock()
 	s := r.sessions[conversationID]
 	r.mu.Unlock()
 	if s != nil && s.proc.agentID == a.ID() && !s.proc.isDead() {
+		if strings.TrimSpace(modelID) != "" {
+			if err := r.selectModel(ctx, s, modelID); err != nil {
+				return nil, dservice.OptionsUnavailable, dservice.OptionsSourceSession, err
+			}
+		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if opts := sessionOptions(s.configs, s.modes); len(opts) > 0 {
 			return opts, dservice.OptionsReady, dservice.OptionsSourceSession, nil
 		}
 		return nil, dservice.OptionsEmpty, dservice.OptionsSourceSession, nil
+	}
+	if modelID = strings.TrimSpace(modelID); modelID != "" && conversationID == "" {
+		return r.modelOptions(ctx, a, modelID)
 	}
 	// Stored before the probe: the catalog holds the list a real session
 	// last reported — a throwaway probe session can offer less (codex's
@@ -2856,6 +2881,73 @@ func (r *Runtime) Options(ctx context.Context, a *aggregate.Agent, conversationI
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.models[a.ID()].options), dservice.OptionsReady, dservice.OptionsSourceAgentDefault, nil
+}
+
+// modelOptions opens a throwaway session, applies modelID, and returns the
+// options that model offers. The session is registered on the process so
+// config notifications land, then discarded. It is not a room session and
+// does not write the agent catalog.
+func (r *Runtime) modelOptions(ctx context.Context, a *aggregate.Agent, modelID string) ([]dservice.AgentOption, dservice.OptionsState, dservice.OptionsSource, error) {
+	p, end, err := r.acquireProc(ctx, a)
+	if err != nil {
+		return nil, dservice.OptionsUnavailable, dservice.OptionsSourceNone, err
+	}
+	defer end()
+	probeCwd := os.TempDir()
+	r.ensureWorkspaceTrust(ctx, a, probeCwd)
+	state, err := p.client.NewSession(ctx, acp.NewSessionRequest{Cwd: probeCwd})
+	if err != nil {
+		if acp.IsAuthRequired(err) {
+			r.noteFailure(p.agentID, err)
+			return nil, dservice.OptionsUnavailable, dservice.OptionsSourceNone, errAuthRequired(err)
+		}
+		return nil, dservice.OptionsUnavailable, dservice.OptionsSourceNone, apperror.New(502, "agent could not open a session", err)
+	}
+	if state.SessionID == "" {
+		return nil, dservice.OptionsUnavailable, dservice.OptionsSourceNone, apperror.New(502, "agent opened a session without an id", nil)
+	}
+	configSeq, modesSeq := uint64(0), uint64(0)
+	if len(state.ConfigOptions) > 0 {
+		configSeq = state.WireSeq
+	}
+	if state.Modes != nil {
+		modesSeq = state.WireSeq
+	}
+	catalogModels, catalogCurrent, catalogModelsKnown := sessionCatalogModels(&state)
+	catalogCurrentRaw := ""
+	if state.Models != nil {
+		catalogCurrentRaw = state.Models.CurrentModelID
+	}
+	s := &session{acpID: state.SessionID, proc: p, configs: state.ConfigOptions, modes: state.Modes,
+		configSeq: configSeq, modesSeq: modesSeq, catalogModels: catalogModels, catalogModelsKnown: catalogModelsKnown,
+		catalogCurrent: catalogCurrent, catalogCurrentRaw: catalogCurrentRaw, warned: map[string]bool{}}
+	p.mu.Lock()
+	p.sessions[s.acpID] = s
+	early := p.early[s.acpID]
+	delete(p.early, s.acpID)
+	p.mu.Unlock()
+	defer func() {
+		p.mu.Lock()
+		delete(p.sessions, s.acpID)
+		p.mu.Unlock()
+		discardCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		_ = p.client.DiscardSession(discardCtx, state.SessionID)
+		cancel()
+	}()
+	h := &handler{runtime: r, proc: p}
+	for _, e := range early {
+		h.OnNotification("session/update", s.acpID, e.raw, e.seq)
+	}
+	if err := r.selectModel(ctx, s, modelID); err != nil {
+		return nil, dservice.OptionsUnavailable, dservice.OptionsSourceAgentDefault, err
+	}
+	s.mu.Lock()
+	opts := sessionOptions(s.configs, s.modes)
+	s.mu.Unlock()
+	if len(opts) == 0 {
+		return nil, dservice.OptionsEmpty, dservice.OptionsSourceAgentDefault, nil
+	}
+	return opts, dservice.OptionsReady, dservice.OptionsSourceAgentDefault, nil
 }
 
 // SetOption applies an option to the room's live session; without one the
@@ -3039,10 +3131,10 @@ func (r *Runtime) applyOption(ctx context.Context, s *session, id, value string)
 	}
 	s.mu.Lock()
 	if len(state.ConfigOptions) > 0 && state.WireSeq > s.configSeq {
-		// A response names what the write changed; merging keeps the options it
-		// does not mention instead of narrowing the session's catalog to one
-		// entry (the bug that dropped a materialized effort from the list).
-		s.configs = absorbConfigResponse(s.configs, state.ConfigOptions)
+		// A one-option echo is a patch and merges, so a materialized effort
+		// stays on the list; a response that defines two or more options is
+		// the offered list and replaces.
+		s.configs = foldConfigResponse(s.configs, state.ConfigOptions)
 		s.configSeq = state.WireSeq
 	}
 	s.mu.Unlock()

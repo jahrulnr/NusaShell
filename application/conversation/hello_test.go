@@ -228,7 +228,7 @@ func TestHelloAgentGreetsAndRecords(t *testing.T) {
 	if rt.prompt.Instructions != prompt.SystemPrompt("hello") {
 		t.Fatal("one-shot instructions are not the hello prompt")
 	}
-	if got := rt.prompt.Input.Content(); got != "Language: id-ID" {
+	if got := rt.prompt.Inputs[0].Content(); got != "Language: id-ID" {
 		t.Fatalf("one-shot user text = %q, want Language: id-ID", got)
 	}
 	rows := calls.recorded()

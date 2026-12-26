@@ -31,7 +31,7 @@ type stubRuntime struct {
 	warmed []string
 }
 
-func (s *stubRuntime) Options(context.Context, *aggregate.Agent, string) ([]dservice.AgentOption, dservice.OptionsState, dservice.OptionsSource, error) {
+func (s *stubRuntime) Options(context.Context, *aggregate.Agent, string, string) ([]dservice.AgentOption, dservice.OptionsState, dservice.OptionsSource, error) {
 	return s.options, dservice.OptionsReady, dservice.OptionsSourceAgentDefault, s.probe
 }
 func (s *stubRuntime) Models(context.Context, *aggregate.Agent) ([]dservice.AgentModel, error) {

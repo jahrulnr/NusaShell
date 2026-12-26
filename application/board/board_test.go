@@ -1332,6 +1332,16 @@ func TestCreateNewAgentSpawnsRoomAndAssignsLabel(t *testing.T) {
 	if in.Title != "Board #1: Spawn me" {
 		t.Fatalf("spawn title = %q", in.Title)
 	}
+	if in.Dispatch.Source != valueobject.DispatchSourceBoard || in.Dispatch.Ref != "#1" || in.Dispatch.By == nil || in.Dispatch.By.Kind != valueobject.BoardActorKindOwner {
+		t.Fatalf("owner spawn dispatch = %+v", in.Dispatch)
+	}
+	ownerLine, err := entity.NewUserMessage(valueobject.UserInput{Text: in.Prompt, Dispatch: &in.Dispatch, Origin: enum.TurnOriginBoard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ownerLine.From(), "assigned by the owner") || !strings.Contains(ownerLine.Dispatch().Head(), "assigned by the owner") {
+		t.Fatalf("owner from %q head %q", ownerLine.From(), ownerLine.Dispatch().Head())
+	}
 	detail, err := fx.app.Get(ctx, "p_1", v.Ref, false, DetailQuery{})
 	if err != nil {
 		t.Fatal(err)
@@ -1375,6 +1385,32 @@ func TestCreateNewAgentSpawnsFusionLead(t *testing.T) {
 	in := calls[0]
 	if in.Fusion != "fusion_pair" || in.Agent != "" || in.Provider != "" || in.Model != "" {
 		t.Fatalf("spawn input = %+v, want the fusion alone", in)
+	}
+}
+
+func TestThreadAssignNewCarriesBoardDispatch(t *testing.T) {
+	spawner := &fakeSpawner{thread: SpawnedThread{ID: "c_new", Label: "newbie", Title: "Board #1: Spawn me"}}
+	route := func() (ThreadRoute, error) {
+		return ThreadRoute{Provider: "prov", Model: "m1"}, nil
+	}
+	fx := setupBoardOptions(t, Options{Spawner: spawner, ThreadRoute: route})
+	ctx := context.Background()
+	v := createFixtureTicket(t, fx.app, "Spawn me")
+	assignee := "new"
+	by := valueobject.ThreadActor("c_a", "fox", "Fox room")
+	if _, err := fx.app.Update(ctx, "p_1", by, v.Ref, UpdateInput{Assignee: &assignee}); err != nil {
+		t.Fatal(err)
+	}
+	calls := spawner.snapshot()
+	if len(calls) != 1 || calls[0].Dispatch.By == nil || calls[0].Dispatch.By.Kind != valueobject.BoardActorKindThread || calls[0].Dispatch.By.ID != "c_a" {
+		t.Fatalf("thread spawn dispatch = %+v", calls)
+	}
+	line, err := entity.NewUserMessage(valueobject.UserInput{Text: calls[0].Prompt, Dispatch: &calls[0].Dispatch, Origin: enum.TurnOriginBoard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if line.From() == "" || !strings.Contains(line.Dispatch().Head(), "assigned by @fox") {
+		t.Fatalf("from %q head %q", line.From(), line.Dispatch().Head())
 	}
 }
 

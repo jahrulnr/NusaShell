@@ -140,6 +140,9 @@ func (j *Resume) Execute(execCtx context.Context) (err error) {
 		if err != nil {
 			return err
 		}
+		if err := d.bindSidekick(ctx, conv, &j.ProviderID, &j.ModelID, &j.Opts); err != nil {
+			return err
+		}
 		j.fact.bound(conv, j.ProviderID, j.ModelID)
 		driver, err := d.environment(ctx, conv)
 		if err != nil {
@@ -170,7 +173,7 @@ func (j *Resume) Execute(execCtx context.Context) (err error) {
 		// recheck the original sender, even after a fold sealed that input.
 		retrySource := func(messages []entity.Message) (valueobject.ChatSource, bool) {
 			for _, m := range slices.Backward(messages) {
-				if m.Role() == enum.RoleUser && !m.Steer() && (m.UserType().OwnerInput() || m.Chat().Set()) {
+				if m.Role() == enum.RoleUser && !m.Steer() && (m.UserType().OwnerSide() || m.Chat().Set()) {
 					return m.Chat(), true
 				}
 			}
@@ -201,7 +204,7 @@ func (j *Resume) Execute(execCtx context.Context) (err error) {
 				msgs := conv.Messages()
 				for i, m := range slices.Backward(msgs) {
 
-					if m.Role() != enum.RoleUser || !m.UserType().OwnerInput() {
+					if m.Role() != enum.RoleUser || !m.UserType().OwnerSide() {
 						continue
 					}
 					scope.setRequest(m.Chat().Asked(m.Content()))
@@ -230,7 +233,8 @@ func (j *Resume) Execute(execCtx context.Context) (err error) {
 				if routing := conv.Routing(); routing != nil {
 					j.fact.fact.Channel.Routing = *routing
 				}
-				onEvent = d.reportChannelProgress(ctx, convID, j.fact.fact.Channel, onEvent)
+				ctx = withChatAnswer(ctx)
+				onEvent = d.reportChannelProgress(ctx, convID, j.fact.fact.Channel, holdQuietReply(onEvent))
 			}
 		}
 		ex, err := executorFor(conv.Runtime())

@@ -54,13 +54,15 @@ func (app *ConversationApp) Enqueue(ctx context.Context, convID, providerID, mod
 	// The line is written before the sender is told the message waits: a queue
 	// that lives only in memory must never be the only copy of a prompt another
 	// room already handed over. The job uses this record instead of writing a
-	// second one when it runs. Another thread's words with no relay head are
-	// such a line too once the room exists; a room the send itself opens gets
-	// its first line from the job, with the room.
-	recorded := opts.Relay != nil || opts.Event != nil || opts.Handoff != nil
-	if origin, _ := opts.Origin.Normalized(); !recorded && (origin.Kind == enum.TurnOriginConversation) {
-		_, err := app.depsSnapshot().Convs.Info(ctx, convID)
-		recorded = err == nil
+	// second one when it runs. A conversation, automation, or board prompt
+	// with no sender record is refused here; a room the send itself opens
+	// gets its first line from the job, with the room.
+	recorded := opts.Relay != nil || opts.Event != nil || opts.Handoff != nil || opts.Dispatch != nil
+	if opts.AcceptedRecord == nil && (valueobject.UserInput{
+		Relay: opts.Relay, Event: opts.Event, Handoff: opts.Handoff, Dispatch: opts.Dispatch,
+		SystemPayload: opts.SystemPayload, Origin: cmp.Or(opts.InputOrigin, opts.Origin.Kind),
+	}).NeedsSenderRecord() {
+		return 0, apperror.New(400, "a prompt from a thread, an automation, or the board needs its sender record", nil)
 	}
 	// The accepted message outlives the caller's turn: a sender that ends its
 	// own turn must not cancel the message it just handed over.
@@ -96,6 +98,7 @@ func (app *ConversationApp) Enqueue(ctx context.Context, convID, providerID, mod
 			Relay:       opts.Relay,
 			Event:       opts.Event,
 			Handoff:     opts.Handoff,
+			Dispatch:    opts.Dispatch,
 			InputID:     j.InputID,
 			Origin:      cmp.Or(opts.InputOrigin, opts.Origin.Kind),
 		}, false, opts.Agent)
@@ -112,6 +115,7 @@ func (app *ConversationApp) Enqueue(ctx context.Context, convID, providerID, mod
 		Relay:       opts.Relay,
 		Event:       opts.Event,
 		Handoff:     opts.Handoff,
+		Dispatch:    opts.Dispatch,
 		Chat:        opts.Chat,
 		Origin:      cmp.Or(opts.InputOrigin, opts.Origin.Kind),
 	}

@@ -92,7 +92,7 @@ func infoForMeta(meta metaRecord) drepo.ConversationInfo {
 		Sandboxed:           meta.Sandboxed,
 		MemoryOff:           meta.MemoryOff,
 		Label:               meta.Label,
-		AgentOptions:        meta.AgentOptions,
+		AgentOptions:        agentOptionsFromMeta(meta),
 		AgentSession:        meta.AgentSession,
 		Routing:             decodeRouting(meta.Routing),
 		Usage:               mustUsage(meta.Usage),

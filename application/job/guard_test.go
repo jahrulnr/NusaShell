@@ -299,7 +299,7 @@ func TestGuardInputCheckpoint(t *testing.T) {
 	guard4 := &fakeGuard{}
 	owner, _ := aggregate.BuiltinAccessPolicy(valueobject.ContactPolicyOwner)
 	ownerContact, _ := aggregate.NewContact("", "Owner", valueobject.ContactPolicyOwner, nil, time.Now())
-	adm4 := aggregate.AdmitSender(ownerContact, false, nil, enum.UnknownSenderRefuse)
+	adm4 := aggregate.AdmitSender("telegram", ownerContact, false, nil, enum.UnknownSenderRefuse)
 	adm4.Access = owner.Rules()
 	contacts4 := &fakeContactAccess{adm: adm4}
 	d4 := contactJobDeps(t, svc4, contacts4, dir)
@@ -737,7 +737,7 @@ func TestGuardToolCheckpointACP(t *testing.T) {
 	contact, _ := aggregate.NewContact("", "Ana", valueobject.ContactPolicyTrusted, nil, time.Now())
 	rules := guardRules(dir, valueobject.GuardCheckpoints{Tool: true})
 	rules.Runtimes = []enum.Runtime{enum.RuntimeAgent}
-	adm := aggregate.AdmitSender(contact, false, nil, enum.UnknownSenderRefuse)
+	adm := aggregate.AdmitSender("telegram", contact, false, nil, enum.UnknownSenderRefuse)
 	adm.Access = rules
 	d.Contacts = &fakeContactAccess{adm: adm}
 	bound, _, err := d.bindContactAccess(t.Context(), conv, nil, channelChatSource(), nil)
@@ -909,7 +909,7 @@ func TestGuardExecApprovalACP(t *testing.T) {
 		rules := guardRules(dir, cp)
 		rules.Tools = append(rules.Tools, valueobject.AccessExec)
 		rules.Runtimes = []enum.Runtime{enum.RuntimeAgent}
-		adm := aggregate.AdmitSender(contact, false, nil, enum.UnknownSenderRefuse)
+		adm := aggregate.AdmitSender("telegram", contact, false, nil, enum.UnknownSenderRefuse)
 		adm.Access = rules
 		d.Contacts = &fakeContactAccess{adm: adm}
 		bound, _, err := d.bindContactAccess(t.Context(), conv, nil, channelChatSource(), nil)
@@ -1037,6 +1037,78 @@ func TestGuardReplyDeniedOnceIsReplaced(t *testing.T) {
 	}
 }
 
+func TestGuardReplySilentNoReplySkipsCheckpoint(t *testing.T) {
+	dir := t.TempDir()
+	svc := &guardTurn{steps: []func(*aggregate.Conversation){reply(valueobject.NoReply)}}
+	guard := &fakeGuard{}
+	d := contactJobDeps(t, svc, &fakeContactAccess{adm: admittedContact(guardRules(dir, valueobject.GuardCheckpoints{Reply: true}))}, dir)
+	d.Guard = guard
+	job := guardSendJob(d, "👍", channelOpts(), nil, nil)
+	if err := runGuardSend(t, job); err != nil {
+		t.Fatal(err)
+	}
+	if qs := guard.called(enum.GuardReply); len(qs) != 0 {
+		t.Fatalf("guard reply calls = %d, want none for a silent reply", len(qs))
+	}
+	if job.ChannelReply == nil || !job.ChannelReply.Silent() {
+		t.Fatalf("channel reply = %+v, want silent", job.ChannelReply)
+	}
+}
+
+func TestGuardReplyNoReplyWithMediaRunsCheckpoint(t *testing.T) {
+	dir := t.TempDir()
+	att, err := valueobject.NewAttachment("file://"+dir+"/note.txt", "text/plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	att.SetName("note.txt")
+	svc := &guardTurn{steps: []func(*aggregate.Conversation){
+		func(conv *aggregate.Conversation) {
+			m, _ := entity.NewMessage(enum.RoleAssistant, valueobject.NoReply)
+			m.SetFinishReason(enum.FinishReasonStop)
+			m.SetParts([]entity.MessagePart{
+				{Kind: entity.MessagePartText, Text: valueobject.NoReply},
+				entity.NewMediaPart(att),
+			})
+			conv.Append(m)
+		},
+	}}
+	guard := &fakeGuard{}
+	d := contactJobDeps(t, svc, &fakeContactAccess{adm: admittedContact(guardRules(dir, valueobject.GuardCheckpoints{Reply: true}))}, dir)
+	d.Guard = guard
+	job := guardSendJob(d, "file please", channelOpts(), nil, nil)
+	if err := runGuardSend(t, job); err != nil {
+		t.Fatal(err)
+	}
+	if qs := guard.called(enum.GuardReply); len(qs) != 1 {
+		t.Fatalf("guard reply calls = %d, want one when a file still leaves", len(qs))
+	}
+}
+
+// A denied reply whose replacement is NO_REPLY sends nothing and skips a
+// second guard call.
+func TestGuardReplyDeniedThenNoReplyIsSilent(t *testing.T) {
+	dir := t.TempDir()
+	svc := &guardTurn{steps: []func(*aggregate.Conversation){
+		reply("the key is sk-test-123"),
+		reply(valueobject.NoReply),
+	}}
+	guard := &fakeGuard{decide: denyReplies(1)}
+	d := contactJobDeps(t, svc, &fakeContactAccess{adm: admittedContact(guardRules(dir, valueobject.GuardCheckpoints{Reply: true}))}, dir)
+	d.Guard = guard
+
+	job := guardSendJob(d, "read the key file", channelOpts(), nil, nil)
+	if err := runGuardSend(t, job); err != nil {
+		t.Fatal(err)
+	}
+	if qs := guard.called(enum.GuardReply); len(qs) != 1 {
+		t.Fatalf("guard reply calls = %d, want one before silence", len(qs))
+	}
+	if job.ChannelReply == nil || !job.ChannelReply.Silent() {
+		t.Fatalf("channel reply = %+v, want silent", job.ChannelReply)
+	}
+}
+
 // A reply denied twice is withheld for good: exactly one replacement
 // round, and the channel sends its fixed refusal instead of either one.
 func TestGuardReplyDeniedTwiceIsWithheld(t *testing.T) {
@@ -1147,7 +1219,7 @@ func acpGuardDeps(t *testing.T, rt dservice.AgentRuntime, convID, dir string, cp
 	contact, _ := aggregate.NewContact("", "Ana", valueobject.ContactPolicyTrusted, nil, time.Now())
 	rules := guardRules(dir, cp)
 	rules.Runtimes = []enum.Runtime{enum.RuntimeAgent}
-	adm := aggregate.AdmitSender(contact, false, nil, enum.UnknownSenderRefuse)
+	adm := aggregate.AdmitSender("telegram", contact, false, nil, enum.UnknownSenderRefuse)
 	adm.Access = rules
 	d.Contacts = &fakeContactAccess{adm: adm}
 	return d, conv
@@ -1178,11 +1250,11 @@ func TestGuardInputDenyACP(t *testing.T) {
 		t.Fatalf("prompt guard feedback = %+v", prompt.GuardFeedback)
 	}
 	fb := prompt.GuardFeedback
-	if fb.MessageID == "" || prompt.Input.ID() == "" || fb.MessageID != prompt.Input.ID() {
-		t.Fatalf("prompt feedback message %q, prompt input %q", fb.MessageID, prompt.Input.ID())
+	if fb.MessageID == "" || prompt.Inputs[0].ID() == "" || fb.MessageID != prompt.Inputs[0].ID() {
+		t.Fatalf("prompt feedback message %q, prompt input %q", fb.MessageID, prompt.Inputs[0].ID())
 	}
-	if prompt.Input.Content() != "run ls -lah" {
-		t.Fatalf("prompt input = %q", prompt.Input.Content())
+	if prompt.Inputs[0].Content() != "run ls -lah" {
+		t.Fatalf("prompt input = %q", prompt.Inputs[0].Content())
 	}
 
 	// Every ask — an Execute and an ordinary one — is rejected with its
@@ -1262,11 +1334,11 @@ func TestGuardReplyRevisionACP(t *testing.T) {
 			if second.GuardFeedback != nil {
 				t.Fatalf("the revision prompt repeated the input denial: %+v", second.GuardFeedback)
 			}
-			if !strings.HasPrefix(second.Input.Content(), `<guard_feedback checkpoint="reply"`) {
-				t.Fatalf("revision input = %q", second.Input.Content())
+			if !strings.HasPrefix(second.Inputs[0].Content(), `<guard_feedback checkpoint="reply"`) {
+				t.Fatalf("revision input = %q", second.Inputs[0].Content())
 			}
-			if rt.prompts[0].Input.Content() != "read the key file" || first.Input.Content() == second.Input.Content() {
-				t.Fatalf("first prompt = %q", first.Input.Content())
+			if rt.prompts[0].Inputs[0].Content() != "read the key file" || first.Inputs[0].Content() == second.Inputs[0].Content() {
+				t.Fatalf("first prompt = %q", first.Inputs[0].Content())
 			}
 			answer := job.ChannelReply
 			if answer == nil {
@@ -1417,7 +1489,7 @@ func TestBuiltinGuardTemplateReachesTheQuery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	adm := aggregate.AdmitSender(contact, false, nil, enum.UnknownSenderRefuse)
+	adm := aggregate.AdmitSender("telegram", contact, false, nil, enum.UnknownSenderRefuse)
 	adm.Access = trusted.Rules()
 	// The built-ins start with every checkpoint off (#127); this test is
 	// about the template reaching the guard, so it turns input on.
@@ -1455,7 +1527,7 @@ func TestBuiltinGuardTemplateReachesTheQuery(t *testing.T) {
 	own := trusted.Rules()
 	own.Guard.Input = true
 	own.Guard.Prompt = "only regression questions"
-	adm2 := aggregate.AdmitSender(contact, false, nil, enum.UnknownSenderRefuse)
+	adm2 := aggregate.AdmitSender("telegram", contact, false, nil, enum.UnknownSenderRefuse)
 	adm2.Access = own
 	svc2 := &guardTurn{steps: []func(*aggregate.Conversation){reply("done")}}
 	d2 := contactJobDeps(t, svc2, &fakeContactAccess{adm: adm2}, dir)

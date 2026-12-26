@@ -25,6 +25,7 @@ type Message struct {
 	relay    valueobject.Relay       // who relayed this prompt; empty id = not relayed
 	event    valueobject.SystemEvent // the system event this line delivers; unset = none
 	handoff  valueobject.Handoff     // the fusion lead's brief this line carries; unset = none
+	dispatch valueobject.Dispatch    // the automation or board prompt this line carries; unset = none
 	// checkpointAnchor is what this checkpoint carries forward by code;
 	// unset = none.
 	checkpointAnchor valueobject.CheckpointAnchor
@@ -68,6 +69,9 @@ type Message struct {
 	// turnStats is what the completed turn measured, kept on the reply
 	// that closed it; zero = not recorded.
 	turnStats valueobject.TurnStats
+	// noReply marks a reply whose closing text was a reserved word: the
+	// assistant chose to send nothing, so that text was withheld.
+	noReply bool
 	// origin is where a user line's words came from — web, channel,
 	// automation, conversation, board, or event. "" = unknown, and an
 	// unknown origin is never counted as the owner's own chat.
@@ -277,11 +281,24 @@ func NewUserMessage(in valueobject.UserInput) (Message, error) {
 		m.AddAttachment(a)
 	}
 	m.SetAnnotations(in.Annotations)
+	if in.Relay != nil {
+		m.SetRelay(*in.Relay)
+	}
+	if in.Event != nil {
+		m.SetEvent(*in.Event)
+	}
 	if in.Handoff != nil {
 		m.SetHandoff(*in.Handoff)
 	}
+	if in.Dispatch != nil {
+		m.SetDispatch(*in.Dispatch)
+	}
 	if in.Chat != nil {
 		m.SetChat(*in.Chat)
+	}
+	m.SetUserType(in.UserType())
+	if in.NeedsSenderRecord() {
+		return Message{}, errors.New("a prompt from a thread, an automation, or the board needs its sender record")
 	}
 	// The request/acceptance id rides into the stored line, "" when the
 	// transport issued none. It is provenance, not a join key.
@@ -318,9 +335,9 @@ func EditableMessage(role enum.Role, userType enum.LLMUserType, channelInput boo
 }
 
 // Rateable reports whether the owner can rate this line: an assistant
-// reply with text.
+// reply with text, except one whose closing text was withheld.
 func (m Message) Rateable() bool {
-	return m.role == enum.RoleAssistant && strings.TrimSpace(m.content) != ""
+	return m.role == enum.RoleAssistant && strings.TrimSpace(m.content) != "" && !m.noReply
 }
 
 // SetContent replaces the message text — the edit primitive. Only the
@@ -352,6 +369,7 @@ func (m Message) UserType() enum.LLMUserType     { return m.userType }
 func (m Message) Relay() valueobject.Relay       { return m.relay }
 func (m Message) Event() valueobject.SystemEvent { return m.event }
 func (m Message) Handoff() valueobject.Handoff   { return m.handoff }
+func (m Message) Dispatch() valueobject.Dispatch { return m.dispatch }
 func (m Message) CheckpointAnchor() valueobject.CheckpointAnchor {
 	return m.checkpointAnchor
 }
@@ -509,6 +527,11 @@ func (m *Message) SetHandoff(h valueobject.Handoff) {
 	m.handoff = h
 }
 
+// SetDispatch records the automation or board prompt this line carries.
+func (m *Message) SetDispatch(d valueobject.Dispatch) {
+	m.dispatch = d
+}
+
 // SetCheckpointAnchor records what this checkpoint carries forward by code —
 // the requests the room was given and the last open plan, copied fold after
 // fold without passing through the model's summary.
@@ -548,6 +571,107 @@ func (m Message) OwnerChat() bool {
 		return m.chat.OwnerPrivate()
 	}
 	return false
+}
+
+// From names who sent this user line, in one line a reader can show.
+// The owner in the app is "owner". Every other sender is named from the
+// record the line carries.
+func (m Message) From() string {
+	if m.role != enum.RoleUser {
+		return ""
+	}
+	switch m.userType {
+	case enum.LLMUserTypeSystem, enum.LLMUserTypeCompaction, enum.LLMUserTypeHarness:
+		return "NusaShell"
+	case enum.LLMUserTypeEvent:
+		if m.event.Source != "" && m.event.Title != "" {
+			return "event " + m.event.Source + ": " + m.event.Title
+		}
+		if m.event.Title != "" {
+			return "event " + m.event.Title
+		}
+		return "event"
+	case enum.LLMUserTypeDispatch:
+		return dispatchFrom(m.dispatch)
+	case enum.LLMUserTypeRelay:
+		if m.handoff.Set() {
+			return handoffFrom(m.handoff)
+		}
+		return relayFrom(m.relay)
+	}
+	if m.chat.Set() {
+		return chatFrom(m.chat)
+	}
+	return "owner"
+}
+
+func chatFrom(c valueobject.ChatSource) string {
+	channel := c.Channel
+	switch c.Channel {
+	case "whatsapp":
+		channel = "WhatsApp"
+	case "telegram":
+		channel = "Telegram"
+	}
+	who := strings.TrimSpace(c.Sender)
+	if c.Owner {
+		who = "owner"
+	} else if who == "" {
+		who = "someone"
+	}
+	if channel == "" {
+		return who
+	}
+	return who + " on " + channel
+}
+
+func relayFrom(r valueobject.Relay) string {
+	if r.ID == "" {
+		return "another thread"
+	}
+	if r.Resident {
+		return "NusaBoss (" + r.ID + ")"
+	}
+	name := r.Display()
+	if r.Worker {
+		return "parent thread " + name + " (" + r.ID + ")"
+	}
+	return "thread " + name + " (" + r.ID + ")"
+}
+
+func handoffFrom(h valueobject.Handoff) string {
+	if h.ID == "" {
+		return "fusion lead"
+	}
+	return "fusion lead " + valueobject.Relay{ID: h.ID, Label: h.Label, Title: h.Title}.Display() + " (" + h.ID + ")"
+}
+
+func dispatchFrom(d valueobject.Dispatch) string {
+	switch d.Source {
+	case valueobject.DispatchSourceAutomation:
+		switch {
+		case d.Name != "" && d.ID != "":
+			return `automation "` + d.Name + `" (` + d.ID + `)`
+		case d.Name != "":
+			return `automation "` + d.Name + `"`
+		case d.ID != "":
+			return "automation (" + d.ID + ")"
+		}
+		return "automation"
+	case valueobject.DispatchSourceBoard:
+		out := "board ticket"
+		if d.Ref != "" {
+			out += " " + d.Ref
+		}
+		if d.Name != "" {
+			out += ` "` + d.Name + `"`
+		}
+		if by := d.AssignedBy(); by != "" {
+			out += ", assigned by " + by
+		}
+		return out
+	}
+	return "dispatch"
 }
 
 // SetBindingFallback records why this system line exists: the configured role
@@ -623,6 +747,14 @@ func (m *Message) SetTurnStats(s valueobject.TurnStats) { m.turnStats = s }
 
 // TurnStats is the completed turn's measurement; zero when not recorded.
 func (m Message) TurnStats() valueobject.TurnStats { return m.turnStats }
+
+// SetNoReply records that this reply's closing text was withheld by the
+// assistant's own choice.
+func (m *Message) SetNoReply(v bool) { m.noReply = v }
+
+// NoReply reports whether this reply's closing text was withheld by the
+// assistant's own choice.
+func (m Message) NoReply() bool { return m.noReply }
 
 // InputID is the submitting request's or acceptance id, "" when the
 // message carries none.

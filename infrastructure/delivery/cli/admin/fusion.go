@@ -369,12 +369,12 @@ func fusionOptionsTargets(in appfusion.Input, setLead, setSidekick bool) []optio
 	var out []optionsTarget
 	if setLead {
 		if id := strings.TrimSpace(in.Lead.AgentID); id != "" {
-			out = append(out, agentOptionsTarget("lead agent "+id, id, fusionAgentPicks(in.Lead)))
+			out = append(out, agentOptionsTarget("lead agent "+id, id, strings.TrimSpace(in.Lead.ModelID), fusionAgentPicks(in.Lead)))
 		}
 	}
 	if setSidekick {
 		if id := strings.TrimSpace(in.Sidekick.AgentID); id != "" {
-			out = append(out, agentOptionsTarget("sidekick agent "+id, id, fusionAgentPicks(in.Sidekick)))
+			out = append(out, agentOptionsTarget("sidekick agent "+id, id, strings.TrimSpace(in.Sidekick.ModelID), fusionAgentPicks(in.Sidekick)))
 		}
 	}
 	return out

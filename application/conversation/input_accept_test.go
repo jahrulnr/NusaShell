@@ -15,7 +15,9 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
 	"github.com/jahrulnr/nusashell/migration"
 
+	appcontact "github.com/jahrulnr/nusashell/application/contact"
 	appjob "github.com/jahrulnr/nusashell/application/job"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
 // durableFixtureAt is fixtureAt plus the durable acceptance queue
@@ -188,14 +190,16 @@ func TestWaitingRecordSurvivesReopen(t *testing.T) {
 // tightenedContacts stands in for the contact use case whose grant
 // tightened after the acceptance committed: while allow holds the sender
 // admits with the owner's rules; once it drops, the turn's re-resolution
-// refuses and the queued acceptance must hold — not redrain.
+// refuses with channel_access — the sender is still a contact, but this room
+// is outside what they may use — and the queued acceptance must hold, not
+// redrain.
 type tightenedContacts struct {
 	allow atomic.Bool
 }
 
 func (c *tightenedContacts) AuthorizeTurn(context.Context, valueobject.ChatSource) (aggregate.Admission, error) {
 	if !c.allow.Load() {
-		return aggregate.Admission{Admit: false, Reason: aggregate.RefuseBlocked}, nil
+		return aggregate.Admission{}, apperror.NewCoded(403, "channel_access", "this contact cannot use this room", nil)
 	}
 	p, _ := aggregate.BuiltinAccessPolicy(valueobject.ContactPolicyOwner)
 	return aggregate.Admission{Admit: true, Reason: aggregate.AdmitContact, Access: p.Rules()}, nil
@@ -286,5 +290,149 @@ func TestQueuedChannelTurnHeldOnTighterPolicy(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	if got := calls.Load(); got != 1 {
 		t.Fatalf("provider calls after settle = %d, want 1", got)
+	}
+}
+
+// refusedSenderContacts admits everybody with the owner's rules except the
+// Telegram user "u1" while off holds: the contact use case's own refusal of a
+// sender turned Off, blocked, or removed after the acceptance committed.
+type refusedSenderContacts struct {
+	tightenedContacts
+	off atomic.Bool
+}
+
+func (c *refusedSenderContacts) AuthorizeTurn(_ context.Context, source valueobject.ChatSource) (aggregate.Admission, error) {
+	if c.off.Load() && source.Actor.Identities[0].ExternalID == "u1" {
+		return aggregate.Admission{}, apperror.NewCoded(403, appcontact.CodeSenderRefused, "channel contact is no longer admitted", nil)
+	}
+	p, _ := aggregate.BuiltinAccessPolicy(valueobject.ContactPolicyOwner)
+	return aggregate.Admission{Admit: true, Reason: aggregate.AdmitContact, Access: p.Rules()}, nil
+}
+
+// refusedSenderRoom is an idle group room with one answered seed turn, whose
+// fixture counts every model call.
+func refusedSenderRoom(t *testing.T, convID string) (*ConversationApp, *refusedSenderContacts, *atomic.Int32) {
+	t.Helper()
+	calls := &atomic.Int32{}
+	app, _, _ := durableFixtureAt(t, t.TempDir(), func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		okHandler(w, r)
+	})
+	contacts := &refusedSenderContacts{}
+	WithContacts(contacts)(app)
+	web := appjob.SendOptions{Origin: valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}}
+	if _, err := app.Send(t.Context(), convID, "gw1", "m1", "seed", nil, web, nil); err != nil {
+		t.Fatal(err)
+	}
+	return app, contacts, calls
+}
+
+// enqueueFrom queues one group message from a Telegram user and answers its
+// acceptance's id.
+func enqueueFrom(t *testing.T, app *ConversationApp, convID, user string) string {
+	t.Helper()
+	opts := appjob.SendOptions{
+		Origin: valueobject.TurnOrigin{Kind: enum.TurnOriginChannel, Name: "telegram"},
+		Chat: &valueobject.ChatSource{Channel: "telegram", Actor: &valueobject.ChannelActor{
+			ChatID: "g", Group: true, Identities: []valueobject.ContactIdentity{{Channel: "telegram", ExternalID: user}},
+		}},
+	}
+	return enqueueInput(t, app, convID, "words from "+user, opts)
+}
+
+func enqueueInput(t *testing.T, app *ConversationApp, convID, text string, opts appjob.SendOptions) string {
+	t.Helper()
+	ctx := t.Context()
+	if _, err := app.Enqueue(ctx, convID, "", "", text, nil, opts); err != nil {
+		t.Fatal(err)
+	}
+	gen, err := app.deps.Convs.RoomGeneration(ctx, convID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	open, err := app.deps.Inputs.Queue(ctx, convID, gen, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rec := range open {
+		if rec.Text() == text {
+			return rec.InputID()
+		}
+	}
+	t.Fatalf("%q is not in the queue: %+v", text, open)
+	return ""
+}
+
+// A sender turned Off while their message waited leaves the queue, and the
+// next person's message runs with no owner action: a group is never stuck
+// behind somebody the owner turned away.
+func TestRefusedSenderLeavesTheQueueAndTheNextRuns(t *testing.T) {
+	app, contacts, calls := refusedSenderRoom(t, "c_ref")
+	release := holdRoom(t, app, "c_ref")
+	first, second := enqueueFrom(t, app, "c_ref", "u1"), enqueueFrom(t, app, "c_ref", "u2")
+	contacts.off.Store(true)
+	release()
+	waitInputState(t, app, second, enum.InputStatusPersisted, "")
+	waitInputState(t, app, first, enum.InputStatusRecalled, "")
+	waitIdle(t, app, "c_ref")
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("model calls = %d, want the seed's and u2's", got)
+	}
+	if rows := userRowsWithText(t, app, "c_ref", "words from u1"); len(rows) != 0 {
+		t.Fatalf("the refused message reached the history: %+v", rows)
+	}
+	if rows := userRowsWithText(t, app, "c_ref", "words from u2"); len(rows) != 1 {
+		t.Fatalf("u2's lines = %d, want 1", len(rows))
+	}
+}
+
+// The refusal is not the room's failure: nothing is stored that would hold
+// the rest, so the owner's own queued message runs behind it.
+func TestRefusedSenderDoesNotHoldTheOwnersMessage(t *testing.T) {
+	app, contacts, calls := refusedSenderRoom(t, "c_own")
+	release := holdRoom(t, app, "c_own")
+	refused := enqueueFrom(t, app, "c_own", "u1")
+	contacts.off.Store(true)
+	owner := enqueueInput(t, app, "c_own", "owner words", appjob.SendOptions{Origin: valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}})
+	release()
+	waitInputState(t, app, owner, enum.InputStatusPersisted, "")
+	waitInputState(t, app, refused, enum.InputStatusRecalled, "")
+	waitIdle(t, app, "c_own")
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("model calls = %d, want the seed's and the owner's", got)
+	}
+}
+
+// Turning the sender On again answers what they write next, never the
+// message that was refused; the refusal leaves no failure on the room.
+func TestRefusedMessageStaysGoneWhenTheSenderIsOnAgain(t *testing.T) {
+	app, contacts, calls := refusedSenderRoom(t, "c_back")
+	release := holdRoom(t, app, "c_back")
+	refused := enqueueFrom(t, app, "c_back", "u1")
+	contacts.off.Store(true)
+	release()
+	waitInputState(t, app, refused, enum.InputStatusRecalled, "")
+	waitIdle(t, app, "c_back")
+	conv, err := app.deps.Convs.Load(t.Context(), "c_back")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f, ok := conv.Failure(); ok {
+		t.Fatalf("the refusal left a failure on the room: %+v", f)
+	}
+	contacts.off.Store(false)
+	release = holdRoom(t, app, "c_back")
+	next := enqueueInput(t, app, "c_back", "owner words", appjob.SendOptions{Origin: valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}})
+	release()
+	waitInputState(t, app, next, enum.InputStatusPersisted, "")
+	waitIdle(t, app, "c_back")
+	if got := recordStatus(t, app, refused); got != enum.InputStatusRecalled {
+		t.Fatalf("the refused message is %s after the sender came back", got)
+	}
+	if rows := userRowsWithText(t, app, "c_back", "words from u1"); len(rows) != 0 {
+		t.Fatalf("the refused message came back: %+v", rows)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("model calls = %d, want the seed's and the owner's", got)
 	}
 }

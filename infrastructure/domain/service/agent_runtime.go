@@ -52,8 +52,9 @@ type AgentPrompt struct {
 	// a session that has to be told about earlier messages. Nil, or an
 	// error, leaves the recap without a file.
 	Transcript func(ctx context.Context) (ThreadTranscript, error)
-	// Input is the user message just appended to the room.
-	Input entity.Message
+	// Inputs are the user messages this prompt carries, in history order.
+	// At least one, except a follow, which sends none.
+	Inputs []entity.Message
 	// Origin says where this turn started — the web UI, a chat channel,
 	// an automation, or another thread. The runtime sends it as turn
 	// context ahead of the prompt; the zero value adds nothing.
@@ -304,7 +305,7 @@ type AgentRuntime interface {
 	// Options lists the agent's session options for a room: its live
 	// session's when one runs, else the best fallback evidence available. State
 	// says what the answer means and source says where it came from.
-	Options(ctx context.Context, agent *aggregate.Agent, conversationID string) ([]AgentOption, OptionsState, OptionsSource, error)
+	Options(ctx context.Context, agent *aggregate.Agent, conversationID, modelID string) ([]AgentOption, OptionsState, OptionsSource, error)
 	// SetOption applies one option to the room's live session, if any.
 	SetOption(ctx context.Context, conversationID, id, value string) error
 	// DeleteCommands drops the conversation's stored command report after the

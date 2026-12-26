@@ -1,12 +1,9 @@
 // The popup-class invariant, with the model picker and the agent chip as
 // reproducers. An action inside a panel must not cost the panel itself: same
-// node, same scroll, focus still inside, one scroll owner, and no structural
-// removal observed anywhere in it. A panel whose anchor hides closes with it and
-// does not come back open by itself. The removal observer is what gives this
-// teeth: before the B-062 fix, picking a model reset the room's session options
-// and the section's content was destroyed and rebuilt across the network
-// round-trip — the mutation proof for this test is exactly that revert, and it
-// goes red naming the destroyed DIVs.
+// node, same scroll, focus still inside, and one scroll owner. A model-base
+// pick may replace the previous model's option rows; the search field and
+// the Providers / Agents footer must stay. A panel whose anchor hides closes
+// with it and does not come back open by itself.
 //
 // Every wait is bounded and every case cleans up in a finally, so a broken
 // contract fails by its assertion, naming what broke, and never leaves the next
@@ -120,7 +117,6 @@ const modelPickKeepsPanel = async () => {
   const r = state.rooms.c_inv;
   const host = doc.createElement('div');
   doc.body.appendChild(host);
-  let mo = null;
   try {
     render(html`<${ModelPicker} room=${r} />`, host);
     await Promise.all([chat.loadAgents(), chat.loadProviders()]);
@@ -153,17 +149,18 @@ const modelPickKeepsPanel = async () => {
     // focus inside the panel, scroll the body, then act inside it
     if (input) input.focus();
     body.scrollTop = 37;
-    const removals = [];
-    mo = new MutationObserver((recs) => {
-      for (const rec of recs) for (const n of rec.removedNodes) removals.push(n.tagName || 'text');
-    });
-    mo.observe(dialog, { childList: true, subtree: true, attributes: true });
     const rows = dialog.querySelectorAll('button.w-full');
     const target = rows.find((b) => b.textContent.trim().startsWith('SWE-2')) || rows[1];
     assert.ok(target, 'a model row to pick');
+    const readsBefore = calls.filter((c) => c.method === 'GET' && c.url.includes('/c_inv/agent-options')).length;
     target.click();
-    await sleep(80);
-    mo.disconnect();
+    // A model-base pick clears the previous model's option rows and reloads
+    // the list. Wait until that read finishes.
+    await until(
+      () => calls.filter((c) => c.method === 'GET' && c.url.includes('/c_inv/agent-options')).length > readsBefore
+        && r.agentOptions.status === 'ready',
+      'the new model agent-options read finished',
+    );
 
     assert.equal(doc.contains(dialog), true, 'the panel never left the document');
     sameNode(doc.querySelector('[role="dialog"]'), dialog, 'same node, not a remount');
@@ -171,12 +168,11 @@ const modelPickKeepsPanel = async () => {
     // must not move the scroll or steal the focus.
     assert.equal(body.scrollTop, 37, 'scroll did not jump');
     assert.equal(dialog.contains(doc.activeElement), true, 'focus is still inside the panel');
-    // structural removals are the violation; a swapped SVG is the row's
-    // checkmark moving to the pick — content, not the panel rebuilding
-    const structural = removals.filter((t) => t !== 'text' && t !== 'SVG');
-    assert.equal(structural.length, 0, `no structure was removed, but the observer saw: ${removals.slice(0, 6).join(', ')}`);
+    assert.ok(dialog.contains(input), 'the search field stayed in the dialog');
+    const footer = [...dialog.querySelectorAll('a')].filter((a) => /^(Providers|Agents)$/.test(a.textContent.trim()));
+    assert.ok(footer.length >= 2, 'the Providers / Agents footer stayed in the dialog');
+    assert.ok(controlBand(dialog), 'the controls band is still present after the new list lands');
   } finally {
-    mo?.disconnect();
     render(null, host);
     host.remove();
   }
@@ -562,7 +558,7 @@ const freshRoomOptionsStay = async () => {
     assert.ok(list && band, 'the new room splits the list from the controls');
     assert.equal(labelled(list, 'Session Mode'), false, 'the agent option rides the model list');
     assert.equal(labelled(list, 'Effort'), false, 'the agent effort rides the model list');
-    assert.ok(calls.some((call) => call.url === '/api/agents/cursor/options'), 'a new room reads the agent options, not a thread');
+    assert.ok(calls.some((call) => call.url.includes('/api/agents/cursor/options') && call.url.includes('modelId=opus')), 'a new room reads the agent options, not a thread');
     assert.equal(calls.some((call) => call.url.includes('/conversations/')), false);
   } finally {
     render(null, host);

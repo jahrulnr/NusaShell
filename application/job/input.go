@@ -56,8 +56,35 @@ type InputDoc struct {
 	Relay       *valueobject.Relay       `json:"relay,omitempty"`
 	Event       *valueobject.SystemEvent `json:"event,omitempty"`
 	Handoff     *valueobject.Handoff     `json:"handoff,omitempty"`
+	Dispatch    *valueobject.Dispatch    `json:"dispatch,omitempty"`
 	Chat        *valueobject.ChatSource  `json:"chat,omitempty"`
 	Attachments []InputAttachment        `json:"attachments,omitempty"`
+}
+
+// InputProvenance is the sender a queued input will be stored with: the
+// user type and the records, read from the replay document.
+type InputProvenance struct {
+	UserType string
+	Relay    *valueobject.Relay
+	Event    *valueobject.SystemEvent
+	Handoff  *valueobject.Handoff
+	Dispatch *valueobject.Dispatch
+	Chat     *valueobject.ChatSource
+}
+
+// ProvenanceFromPayload reads the sender records off a stored replay
+// document. A document that cannot be read names no sender.
+func ProvenanceFromPayload(payload string) InputProvenance {
+	var doc InputDoc
+	if json.Unmarshal([]byte(payload), &doc) != nil {
+		return InputProvenance{}
+	}
+	in := valueobject.UserInput{Relay: doc.Relay, Event: doc.Event, Handoff: doc.Handoff, Dispatch: doc.Dispatch, Chat: doc.Chat, SystemPayload: doc.SystemPayload}
+	out := InputProvenance{Relay: doc.Relay, Event: doc.Event, Handoff: doc.Handoff, Dispatch: doc.Dispatch, Chat: doc.Chat}
+	if t := in.UserType(); t != "" {
+		out.UserType = t.String()
+	}
+	return out
 }
 
 // InputReference is the stored form of one content reference —
@@ -259,6 +286,7 @@ func OwnerInputPayload(j *Send) InputDoc {
 		Relay:               j.Opts.Relay,
 		Event:               j.Opts.Event,
 		Handoff:             j.Opts.Handoff,
+		Dispatch:            j.Opts.Dispatch,
 		Chat:                j.Opts.Chat,
 		Attachments:         inputAttachments(j.Attachments),
 	}
@@ -275,6 +303,7 @@ func SteerInputPayload(in *valueobject.UserInput) InputDoc {
 		Relay:       in.Relay,
 		Event:       in.Event,
 		Handoff:     in.Handoff,
+		Dispatch:    in.Dispatch,
 		Chat:        in.Chat,
 		Attachments: inputAttachments(in.Attachments),
 	}

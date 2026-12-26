@@ -7,7 +7,7 @@
 import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { state, useStore, toast } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
-import { selection, setSelection, setFusion, loadProviders, loadAgents, loadAgentModels, isBusy, loadAgentOptions, sessionOptionValue, setSessionOption, agentOptionMap, setStudioModel, studioKind, isBossRoom } from '../lib/chat.js';
+import { selection, setSelection, setFusion, loadProviders, loadAgents, loadAgentModels, isBusy, loadAgentOptions, sessionOptionValue, setSessionOption, agentOptionMap, setStudioModel, studioKind, isBossRoom, loadFusions } from '../lib/chat.js';
 import { studioModelServes } from '../lib/studio-capabilities.js';
 import { groupCatalogModels, modelRowId, rankModels, shortModelName, variantOptions, variantRepick } from '../lib/models.js';
 import { normalizeSearchText, searchMatches } from '../lib/search.js';
@@ -21,7 +21,7 @@ import { WindowedList } from './windowed-list.js';
 import { Button, cx, Popover, Spinner, ErrorBlock, Field, Select, TextInput, Toggle, fmtTokens, usePopoverTrigger } from './ui.js';
 import { COULD_NOT_CHECK, bindingName, catalogChecked, catalogFailed, chipName, fallbackOffer, isBindingBroken, missingRowTitle } from '../lib/binding.js';
 import { AWAY_REASON } from '../lib/disclosures.js';
-import { sideEffort } from '../lib/fusions.js';
+import { roomFusion, sideEffort } from '../lib/fusions.js';
 import { rootOf } from '../lib/place.js';
 
 const ALL_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
@@ -142,39 +142,14 @@ export function ModelPicker({ room, value, onPick, simple = false, allowFusion =
     ? { runtime: '', agentId: '', providerId: '', modelId: '', effort: 'default', upstream: '', ...(value || {}) }
     : selection(room);
   const studio = !simple && studioKind(room);
-  // A sidekick room names its fusion through its lead: read the lead once the
-  // picker opens; the body reads the same answer for its summary lines.
-  const [leadInfo, setLeadInfo] = useState({ fusionId: '', title: '' });
-  const sidekickOf = room?.info?.sidekickOf || '';
-  const leadSeq = useRef(0);
-  const readLead = (quiet) => {
-    if (simple || !open || !sidekickOf) return;
-    const mine = ++leadSeq.current;
-    api.conversation(sidekickOf).then((info) => {
-      if (mine === leadSeq.current) setLeadInfo({ fusionId: info.fusionId || '', title: info.title || '' });
-    }, () => {
-      if (mine === leadSeq.current && !quiet) setLeadInfo({ fusionId: '', title: '' });
-    });
-  };
-  useEffect(() => { readLead(); }, [open, sidekickOf]);
-  // A conversation notice naming the lead room — or no room — may have
-  // changed its fusion: re-read quietly. Display data only.
-  useFreshness(['conversation'], ({ all, changes }) => {
-    if (open && sidekickOf && (all || changes.some((c) => !c.id || c.id === sidekickOf))) readLead(true);
-  });
+  const ownedRoom = !simple ? roomFusion(room?.info, sel, s.fusions) : null;
+  const fusion = ownedRoom?.fusion || null;
   const provs = s.providers;
   const cur = sel.runtime === 'agent' ? null : provs.items.find((g) => g.id === sel.providerId)?.models.find((m) => m.id === sel.modelId);
-  // A lead room runs its fusion's lead side; a sidekick room runs the sidekick
-  // side of the fusion its lead leads. Either way the fusion owns the room's
-  // effort and options, so the picker shows them read-only and offers no
-  // control for them. A deleted fusion is no fusion: the room runs its picks.
-  const sideRoom = !simple && !!sidekickOf;
-  const fusionId = sideRoom ? leadInfo.fusionId : sel.fusionId;
-  const fusion = fusionId ? s.fusions.items.find((f) => f.id === fusionId) : null;
   // A simple picker is a form field with no room. The band below reads and writes room
   // state, so it never mounts there: the form's own controls carry effort and session
   // options, as SideRuns does in fusions.js.
-  const owned = !simple && (!!fusion || sideRoom);
+  const owned = !!ownedRoom;
   // A form field picks one runtime, not a pair — unless the caller opts into
   // fusions (the automation editor). There the rows come from the ready
   // catalog only: an error or a still-loading read offers nothing clickable,
@@ -222,7 +197,7 @@ export function ModelPicker({ room, value, onPick, simple = false, allowFusion =
       class="text-xs text-accent shrink-0 px-1">Retry</button>`}
     <${Popover} open=${open} onClose=${() => setOpen(false)} layer="top" placement=${placement} label="Choose model" scroll="list" class="sm:w-[400px]">
       <${ModelBody} room=${room} value=${value} onPick=${onPick} simple=${simple} allowFusion=${allowFusion} localOnly=${localOnly}
-        onClose=${() => setOpen(false)} active=${agentJump} leadInfo=${leadInfo} />
+        onClose=${() => setOpen(false)} active=${agentJump} />
     </${Popover}>
   </div>`;
 }
@@ -233,7 +208,7 @@ export function ModelPicker({ room, value, onPick, simple = false, allowFusion =
 // picker keeps the trigger and the open state; the body mounts with the
 // popover, so its state is per open. `active` is the picker's agent-jump
 // counter — a raise re-arms the agent scope and scroll on the next render.
-export function ModelBody({ room, value, onPick, simple = false, allowFusion = false, onClose, active = 0, leadInfo = { fusionId: '', title: '' }, showEffort = true, showAgentOptions = true, localOnly = false }) {
+export function ModelBody({ room, value, onPick, simple = false, allowFusion = false, onClose, active = 0, showEffort = true, showAgentOptions = true, localOnly = false }) {
   const s = useStore();
   // A room picker reads the rule off the room (or the fresh thread's
   // project); a form field's caller passes it — the automation editor knows
@@ -587,15 +562,10 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
     if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'start' });
   }, [active, scope]);
 
-  const sidekickOf = room?.info?.sidekickOf || '';
-  // A lead room runs its fusion's lead side; a sidekick room runs the sidekick
-  // side of the fusion its lead leads. Either way the fusion owns the room's
-  // effort and options, so the picker shows them read-only and offers no
-  // control for them. A deleted fusion is no fusion: the room runs its picks.
-  const sideRoom = !simple && !!sidekickOf;
-  const fusionId = sideRoom ? leadInfo.fusionId : sel.fusionId;
-  const fusion = fusionId ? s.fusions.items.find((f) => f.id === fusionId) : null;
-  const owned = !simple && (!!fusion || sideRoom);
+  const ownedRoom = !simple ? roomFusion(room?.info, sel, s.fusions) : null;
+  const fusion = ownedRoom?.fusion || null;
+  const sideRoom = ownedRoom?.role === 'sidekick';
+  const owned = !!ownedRoom;
   // A form field picks one runtime, not a pair — unless the caller opts into
   // fusions (the automation editor). There the rows come from the ready
   // catalog only: an error or a still-loading read offers nothing clickable,
@@ -789,6 +759,14 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
     return null;
   };
 
+  if (sideRoom) {
+    if (fusion) return html`<${FusionSummary} s=${s} fusion=${fusion} room=${room} sideRoom=${true} close=${onClose} />`;
+    if (s.fusions.status === 'error') {
+      return html`<div class="p-2"><${ErrorBlock} title="Could not read the fusion" message=${s.fusions.error || ''} onRetry=${loadFusions} /></div>`;
+    }
+    return html`<div class="shrink-0 bg-raised px-3 py-2.5 text-xs text-muted">Reading the fusion…</div>`;
+  }
+
   return html`
       <div class="shrink-0 bg-raised flex items-center gap-2 px-3 h-11 border-b border-line">
         <${Icon} name="search" class="text-faint" />
@@ -806,8 +784,7 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
           height="100%" estimateRowHeight=${34} overscan=${8} resetKey=${q + ' ' + scope}
           data-scroll="list" ariaLabel="Models" />
       </div>
-      ${sideRoom && !fusion && html`<div class="shrink-0 border-t border-line bg-raised px-3 py-2.5 text-xs text-muted">Reading the fusion…</div>`}
-      ${!simple && fusion && html`<${FusionSummary} s=${s} fusion=${fusion} room=${room} sideRoom=${sideRoom} close=${onClose} />`}
+      ${!simple && fusion && html`<${FusionSummary} s=${s} fusion=${fusion} room=${room} sideRoom=${false} close=${onClose} />`}
       ${!studio && !owned && !simple && (cur || (showAgentOptions && sel.runtime === 'agent')) && html`<div data-scroll="controls" class="shrink-0 min-h-0 overflow-y-auto border-t border-line bg-raised" style=${{ maxHeight: 'calc(var(--panel-room) * 0.4)' }}>
       ${cur && html`<div class="px-3 py-2.5 grid grid-cols-2 gap-x-3 gap-y-2">
         ${showEffort && html`<${EffortField} room=${room} />`}
@@ -886,9 +863,7 @@ export function EffortField({ room }) {
   const s = useStore();
   const sel = selection(room);
   if (!room || studioKind(room)) return null;
-  const sideRoom = !!room.info?.sidekickOf;
-  const fusion = sel.fusionId ? s.fusions.items.find((f) => f.id === sel.fusionId) : null;
-  if (sideRoom || fusion) return null;
+  if (roomFusion(room.info, sel, s.fusions)) return null;
   const provs = s.providers;
   const cur = sel.runtime === 'agent' ? null : provs.items.find((g) => g.id === sel.providerId)?.models.find((m) => m.id === sel.modelId);
   if (cur) {
@@ -1060,7 +1035,7 @@ function VariantControls({ room, group, modelId }) {
 // runtime and effort, with the links that go to the fusion and its other
 // thread. The effort is the fusion's; the picker does not change it.
 function FusionSummary({ s, fusion, room, sideRoom, close }) {
-  return html`<div class="shrink-0 border-t border-line bg-raised px-3 py-2.5 flex flex-col gap-2 text-xs">
+  return html`<div class=${cx('shrink-0 bg-raised px-3 py-2.5 flex flex-col gap-2 text-xs', !sideRoom && 'border-t border-line')}>
     ${[['Lead', fusion.lead], ['Sidekick', fusion.sidekick]].map(([role, side]) => html`<div key=${role} class="flex items-center gap-2 min-w-0">
       <span class="shrink-0 text-faint w-16">${role}</span>
       <span class="truncate min-w-0">${sideLabel(s, side)}</span>

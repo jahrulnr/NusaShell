@@ -919,13 +919,18 @@ func (a *App) runTurn(ctx context.Context, in dservice.InboundMessage, convID, b
 }
 
 // replyTurnError is the chat's answer to a turn that failed: a stop reads
-// as a stop, anything else names the failure.
+// as a stop, anything else names the failure. A sender no longer admitted
+// when their turn came up gets nothing, as if they had written just now.
 func (a *App) replyTurnError(ctx context.Context, chat valueobject.ChatRef, err error) {
-	if ae := apperror.As(err); ae.StatusCode() == 408 && !ae.IsUpstream() {
+	ae := apperror.As(err)
+	if ae.Code() == appcontact.CodeSenderRefused {
+		return
+	}
+	if ae.StatusCode() == 408 && !ae.IsUpstream() {
 		a.reply(ctx, chat, "Stopped.")
 		return
 	}
-	a.reply(ctx, chat, "That did not go through: "+apperror.As(err).Error())
+	a.reply(ctx, chat, "That did not go through: "+ae.Error())
 }
 
 // deliverAnswer sends one exact reply — the one a queued turn produced —
@@ -1013,7 +1018,11 @@ func (a *App) sendFinal(ctx context.Context, convID string, chats []valueobject.
 // shows them, and the ids receipts will name. It fails when every chat
 // failed.
 func (a *App) sendAnswer(ctx context.Context, convID, replyID, text string, media []valueobject.Attachment, chats []valueobject.ChatRef) error {
-	out := a.prepare(ctx, convID, strings.TrimSpace(text), media)
+	text = strings.TrimSpace(valueobject.SpokenReply(text))
+	out := a.prepare(ctx, convID, text, media)
+	if text == "" && len(out.files) == 0 {
+		return nil
+	}
 	sent := map[string]dservice.ChannelFile{}
 	var errs []error
 	var failures []valueobject.DeliveryFailure
@@ -1216,7 +1225,7 @@ func (a *App) finalReply(ctx context.Context, convID string) (entity.Message, bo
 		return entity.Message{}, false
 	}
 	for _, m := range slices.Backward(msgs) {
-		if m.Role() == enum.RoleUser && m.UserType().OwnerInput() {
+		if m.Role() == enum.RoleUser && m.UserType().OwnerSide() {
 			return entity.Message{}, false
 		}
 		if m.Role() == enum.RoleAssistant && (strings.TrimSpace(m.Closing()) != "" || len(m.Media()) > 0) {

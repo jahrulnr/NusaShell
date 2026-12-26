@@ -393,7 +393,7 @@ function PersonaEditor({ persona }) {
               options=${[{ value: '', text: 'Agent’s default' }, ...agentEfforts.map((e) => ({ value: e, text: cap(e) }))]}
               onChange=${(v) => setPick('reasoning_effort', v)} />
           </div>`}
-          <${DefaultOptions} key=${f.agentId} id=${f.agentId} value=${f.agentOptions} model=${false} action="Choose options"
+          <${DefaultOptions} key=${f.agentId} id=${f.agentId} value=${f.agentOptions} model=${false} modelId=${f.modelId} action="Choose options"
             onChange=${(v) => set({ agentOptions: v })} />
         </div>`}
       </div>

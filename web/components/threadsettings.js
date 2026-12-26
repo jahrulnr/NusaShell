@@ -4,11 +4,10 @@
 // pickers render, so no capability is forked and no behavior is duplicated.
 import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { state, useStore } from '../lib/store.js';
-import { api } from '../lib/api.js';
-import { useFreshness } from '../lib/freshness.js';
 import { selection, studioKind, studioParams, studioOptions, agentOptionMap, agentChipVisible, sessionOptionValue, isBossRoom } from '../lib/chat.js';
 import { groupCatalogModels, modelRowId } from '../lib/models.js';
 import { catalogChecked, chipName } from '../lib/binding.js';
+import { roomFusion, sideEffort } from '../lib/fusions.js';
 import { generationSummary, useStudioCaps, GenerationBody } from './studio.js';
 import { ModelBody, WorkspaceBody, RunsOnField, MachineFolderField, EffortField, contextRing, agentModelLabel } from './pickers.js';
 import { SessionOptionsBody } from './agentbar.js';
@@ -29,13 +28,17 @@ export function threadSettingsLabel(room, { fresh: _fresh, studio } = {}) {
   const info = room?.info || {};
   const provs = s.providers;
   const cur = sel.runtime === 'agent' ? null : provs.items.find((g) => g.id === sel.providerId)?.models.find((m) => m.id === sel.modelId);
-  const fusion = sel.fusionId ? s.fusions.items.find((f) => f.id === sel.fusionId) : null;
+  const owned = roomFusion(info, sel, s.fusions);
   const storedLabel = sel.runtime === 'agent' ? agentModelLabel(s, sel.agentId, sel.modelId)
     : cur ? (cur.name || cur.id) : sel.modelId || 'Choose model';
-  const model = fusion ? fusion.name : chipName(storedLabel, info, catalogChecked(s, info.runtime || sel.runtime));
+  const model = owned?.role === 'lead' && owned.fusion ? owned.fusion.name
+    : chipName(storedLabel, info, catalogChecked(s, info.runtime || sel.runtime));
   let detail = '';
   if (kind) {
     detail = generationSummary(kind, studioParams(room), studioOptions(room));
+  } else if (owned) {
+    const effort = owned.side ? sideEffort(owned.side) : '';
+    detail = effort && effort !== 'Default effort' ? effort : '';
   } else if (sel.runtime === 'agent') {
     const opt = (room.agentOptions?.list || []).find((o) => o.id === 'reasoning_effort');
     const effort = opt ? sessionOptionValue(room, opt)
@@ -59,8 +62,7 @@ export function threadSettingsLabel(room, { fresh: _fresh, studio } = {}) {
 // not already offer — outside studio and fusion-owned rooms — so the
 // Effort heading shows only when the field has something to draw.
 function effortVisible(room, s, sel, kind, opts) {
-  if (kind || room.info?.sidekickOf) return false;
-  if (sel.fusionId && s.fusions.items.some((f) => f.id === sel.fusionId)) return false;
+  if (kind || roomFusion(room.info, sel, s.fusions)) return false;
   const provs = s.providers;
   const cur = sel.runtime === 'agent' ? null : provs.items.find((g) => g.id === sel.providerId)?.models.find((m) => m.id === sel.modelId);
   if (cur) return true;
@@ -147,39 +149,13 @@ export function ThreadSettingsChip({ room, fresh = false, studio = '', onClosed 
     setTab(tabs.some((t) => t.id === 'workspace') ? 'workspace' : firstTab);
   }, [room?.pickWorkspace]);
 
-  // A sidekick room names its fusion through its lead: the same read
-  // ModelPicker makes, so the body's fusion summary lines stay honest.
-  const sidekickOf = room?.info?.sidekickOf || '';
-  const [leadInfo, setLeadInfo] = useState({ fusionId: '', title: '' });
-  const leadSeq = useRef(0);
-  const readLead = (quiet) => {
-    if (!open || !sidekickOf) return;
-    const mine = ++leadSeq.current;
-    api.conversation(sidekickOf).then((info) => {
-      if (mine === leadSeq.current) setLeadInfo({ fusionId: info.fusionId || '', title: info.title || '' });
-    }, () => {
-      // A quiet failure keeps the last answer; the open read still resets.
-      if (mine === leadSeq.current && !quiet) setLeadInfo({ fusionId: '', title: '' });
-    });
-  };
-  useEffect(() => { readLead(); }, [open, sidekickOf]);
-  // A conversation notice naming the lead room — or no room — may have
-  // changed its fusion: re-read quietly. Display data only; nothing the
-  // owner picked or typed lives here.
-  useFreshness(['conversation'], ({ all, changes }) => {
-    if (open && sidekickOf && (all || changes.some((c) => !c.id || c.id === sidekickOf))) readLead(true);
-  });
-
   const opts = room.agentOptions;
   // The same gate AgentOptions applies: an agent selected that is not
   // fusion-owned and whose option list is not a definitive empty. A fresh
   // thread has no id yet — its options are the agent's own list
   // (`GET /api/agents/:id/options`), the same probe an existing room reads,
   // and a pick stages on the draft until the first message creates the room.
-  // Effective fusion id, the same gate effortVisible and ModelBody's owned
-  // read: a fresh thread's pick lives in sel.fusionId before any room info
-  // exists, and an existing room's pick is staged there until annotate lands.
-  const runsFusion = !!room.info?.sidekickOf || (!!sel.fusionId && s.fusions.items.some((f) => f.id === sel.fusionId));
+  const runsFusion = !!roomFusion(room.info, sel, s.fusions);
   const agentSection = !!sel.agentId && !runsFusion && agentChipVisible(opts);
   const warn = !!opts?.error && agentSection;
 
@@ -232,7 +208,7 @@ export function ThreadSettingsChip({ room, fresh = false, studio = '', onClosed 
       ${warn && html`<span class="size-1.5 rounded-full bg-warn shrink-0" aria-hidden="true" title="Session options can't be read right now"></span>`}
       <${Icon} name="chevronDown" size=${14} class="text-faint shrink-0" />
     </button>
-    <${Popover} open=${open} onClose=${close} layer="top" placement="top-start" label="Thread settings" class="sm:w-[420px] h-[min(75dvh,640px)] flex flex-col">
+    <${Popover} open=${open} onClose=${close} layer="top" placement="top-start" label="Thread settings" class=${cx('sm:w-[420px] flex flex-col', runsFusion && room.info?.sidekickFusionId ? 'max-h-[min(75dvh,640px)]' : 'h-[min(75dvh,640px)]')}>
       <div class="flex items-stretch shrink-0">
         <div role="tablist" aria-label="Thread settings" class="flex flex-1 min-w-0 border-b border-line" onKeyDown=${onTabKey}>
           ${tabs.map((t) => html`<button key=${t.id} ref=${(el) => { tabEls.current[t.id] = el; }}
@@ -258,7 +234,7 @@ export function ThreadSettingsChip({ room, fresh = false, studio = '', onClosed 
         </div>`}
         ${!kind && html`<div role="tabpanel" aria-label="Model"
             class=${tab === 'model' ? 'flex-1 min-h-0 flex flex-col' : 'hidden'}>
-          <${ModelBody} room=${room} onClose=${close} active=${agentJump} leadInfo=${leadInfo} showEffort=${false} showAgentOptions=${false} />
+          <${ModelBody} room=${room} onClose=${close} active=${agentJump} showEffort=${false} showAgentOptions=${false} />
           <div class="shrink-0 max-h-[45%] overflow-y-auto">
             ${effort && html`<div class="px-3 pt-3 pb-1 text-xs text-faint">Effort</div>
               <div class="px-3 pb-3"><${EffortField} room=${room} /></div>`}

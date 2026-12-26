@@ -513,6 +513,9 @@ type Message struct {
 	// Calls replaces Tools on a whole-message read.
 	Calls []transcript.Tool `json:"calls,omitempty"`
 	At    string            `json:"at"`
+	// UserType and From name a user line's sender. Absent on assistant lines.
+	UserType string `json:"userType,omitempty"`
+	From     string `json:"from,omitempty"`
 }
 
 // Read returns a thread's state and a window of its messages, oldest
@@ -580,6 +583,10 @@ func (a *App) window(ctx context.Context, id string, start, end int, tools, whol
 			text = m.Content()
 		}
 		msg := Message{Seq: start + n, Role: string(m.Role()), By: transcript.AuthorOf(m), Text: text, At: m.CreatedAt().UTC().Format(time.RFC3339)}
+		if m.Role() == enum.RoleUser {
+			msg.UserType = m.UserType().String()
+			msg.From = m.From()
+		}
 		for _, c := range m.ToolCalls() {
 			if whole {
 				msg.Calls = append(msg.Calls, transcript.Tool{Name: c.Name(), Description: c.Activity(), Input: c.Input(), Output: c.Output(), Failed: c.Failed()})
@@ -901,6 +908,8 @@ type SpawnInput struct {
 	// resolves it authoritatively and any runtime fields are only fallback.
 	// Internal callers only — never decoded from a tool call.
 	Fusion string `json:"-"`
+	// Dispatch is the board prompt's sender record. Internal callers only.
+	Dispatch *valueobject.Dispatch `json:"-"`
 	// Lifecycle picks the room kind: "" or "thread" opens an ordinary
 	// thread; "worker" opens an ephemeral task-scoped worker of the calling
 	// room — read-bounded, settled back exactly once.
@@ -926,7 +935,7 @@ func (a *App) Spawn(ctx context.Context, self string, in SpawnInput) (result map
 	if origin == "" {
 		origin = enum.TurnOriginConversation
 	}
-	opts := appjob.SendOptions{Title: strings.TrimSpace(in.Title), Origin: valueobject.TurnOrigin{Kind: origin}, Relay: a.relayOrigin(ctx, self)}
+	opts := appjob.SendOptions{Title: strings.TrimSpace(in.Title), Origin: valueobject.TurnOrigin{Kind: origin}, Relay: a.relayOrigin(ctx, self), Dispatch: in.Dispatch}
 	lifecycle := strings.ToLower(strings.TrimSpace(in.Lifecycle))
 	switch lifecycle {
 	case "", "thread", "worker":
@@ -1284,6 +1293,8 @@ type Hit struct {
 	// Match is "word" or "meaning"; Score is the cosine, meaning hits only.
 	Match string  `json:"match"`
 	Score float64 `json:"score,omitempty"`
+	// From names the sender of a quoted user line.
+	From string `json:"from,omitempty"`
 }
 
 // Search finds message text (and, with kinds tool, tool calls) in the
@@ -1354,8 +1365,12 @@ func (a *App) Search(ctx context.Context, self string, in SearchInput) (result m
 			m := hist[n]
 			hit := func(kind, text, match string, score float64) {
 				if i := strings.Index(strings.ToLower(text), q); i >= 0 && len(hits) < limit {
-					hits = append(hits, Hit{ThreadID: info.ID, Label: info.Label, Title: info.Title, Seq: n, Kind: kind,
-						Role: string(m.Role()), Snippet: snippet(text, i, len(q)), Match: match, Score: score})
+					h := Hit{ThreadID: info.ID, Label: info.Label, Title: info.Title, Seq: n, Kind: kind,
+						Role: string(m.Role()), Snippet: snippet(text, i, len(q)), Match: match, Score: score}
+					if kind == "text" && m.Role() == enum.RoleUser {
+						h.From = m.From()
+					}
+					hits = append(hits, h)
 				}
 			}
 			if slices.Contains(kinds, "text") && (m.Role() == enum.RoleUser || m.Role() == enum.RoleAssistant) {
@@ -1447,8 +1462,12 @@ func (a *App) Search(ctx context.Context, self string, in SearchInput) (result m
 			if len(runes) > 200 {
 				runes = runes[:200]
 			}
-			hits = append(hits, Hit{ThreadID: s.ConversationID, Label: r.info.Label, Title: r.info.Title, Seq: s.Seq, Kind: "text",
-				Role: string(m.Role()), Snippet: string(runes), Match: "meaning", Score: s.Score})
+			hit := Hit{ThreadID: s.ConversationID, Label: r.info.Label, Title: r.info.Title, Seq: s.Seq, Kind: "text",
+				Role: string(m.Role()), Snippet: string(runes), Match: "meaning", Score: s.Score}
+			if m.Role() == enum.RoleUser {
+				hit.From = m.From()
+			}
+			hits = append(hits, hit)
 		}
 	}
 	if hits == nil {

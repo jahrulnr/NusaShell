@@ -53,8 +53,8 @@ export function sideFromPick(prev, pick) {
 }
 
 // The sidekick wait settings the fusion editor drafts. The server owns the
-// rules — a whole number of minutes from 1 to 1440, a fixed 30-second margin
-// under the target, and unlimited waits only for progress-capable clients —
+// rules — a whole number of minutes from 1 to 1440, a 30-second margin only
+// from 5 minutes up, and unlimited waits only for progress-capable clients —
 // and rejects what these helpers refuse to coerce.
 export const WAIT_TARGET_DEFAULT_MINUTES = 5;
 export const WAIT_UNLIMITED_DEFAULT = true;
@@ -68,8 +68,32 @@ export function parseWaitTarget(draft) {
   return minutes >= 1 && minutes <= 1440 ? minutes : null;
 }
 
-// waitEffectiveSeconds is the window a valid target produces: the target
-// less the fixed margin the server subtracts.
+// waitEffectiveSeconds is the window a valid target produces: the full
+// minute count under 5, and 30 seconds less from 5 minutes up.
 export function waitEffectiveSeconds(minutes) {
-  return minutes * 60 - 30;
+  return minutes < 5 ? minutes * 60 : minutes * 60 - 30;
+}
+
+// roomFusion says which fusion decides how a room runs, or null when the room
+// runs its own picks. A sidekick room names its fusion in sidekickFusionId and
+// runs the sidekick side; a lead names it in the selection and runs the lead
+// side. `fusion` and `side` are null while the fusion list is still unread:
+// the room is fusion-owned either way, so no caller offers or shows its own
+// picks in the meantime. A lead's fusion missing from a list that was read is
+// gone, and the room runs its own picks.
+export function roomFusion(info, sel, fusions) {
+  info = info || {};
+  sel = sel || {};
+  const items = fusions?.items || [];
+  if (info.sidekickOf && !info.sidekickFusionId) return null;
+  if (info.sidekickFusionId) {
+    const fusion = items.find((f) => f.id === info.sidekickFusionId) || null;
+    return { role: 'sidekick', id: info.sidekickFusionId, fusion, side: fusion?.sidekick || null };
+  }
+  if (sel.fusionId) {
+    const fusion = items.find((f) => f.id === sel.fusionId) || null;
+    if (fusions?.status === 'ready' && !fusion) return null;
+    return { role: 'lead', id: sel.fusionId, fusion, side: fusion?.lead || null };
+  }
+  return null;
 }

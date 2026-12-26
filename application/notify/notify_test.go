@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	appcontact "github.com/jahrulnr/nusashell/application/contact"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
@@ -170,6 +171,23 @@ func approvalEvent(t *testing.T, id string) event.TurnEvent {
 		t.Fatal(err)
 	}
 	return event.NewApprovalEvent(req)
+}
+
+func TestSilentChannelTurnDoesNotNotify(t *testing.T) {
+	app, s := setup(t, true)
+	src := valueobject.ChatSource{Channel: "telegram", Actor: &valueobject.ChannelActor{ChatID: "1"}}
+	fact := valueobject.TurnFact{Channel: &valueobject.ChannelTurnFact{
+		Source: src, ReplyID: "m1", ReplyText: "",
+	}}
+	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginChannel}, false, nil, fact)
+	assertSilent(t, s)
+	spoken := valueobject.TurnFact{Channel: &valueobject.ChannelTurnFact{
+		Source: src, ReplyID: "m2", ReplyText: "hello",
+	}}
+	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginChannel}, false, nil, spoken)
+	waitFor(t, s, 1)
+	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginChannel}, false, apperror.New(502, "boom", nil), spoken)
+	waitForMatch(t, s, func(n dservice.Notification) bool { return n.Title == "Turn failed" })
 }
 
 func TestSourceClassificationAndStandaloneKeyShapes(t *testing.T) {
@@ -351,6 +369,19 @@ func TestExternalAndCancelledTurnsStaySilent(t *testing.T) {
 	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, true, nil, valueobject.TurnFact{})
 	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, apperror.New(408, "turn canceled", nil), valueobject.TurnFact{})
 	assertSilent(t, s)
+}
+
+// A message whose sender the owner turned Off, blocked, or removed was turned
+// away as asked; every other refusal is still a failed turn.
+func TestRefusedSenderSendsNoFailedTurn(t *testing.T) {
+	app, s := setup(t, true)
+	chat := valueobject.TurnOrigin{Kind: enum.TurnOriginChannel, Name: "telegram"}
+	app.TurnFinished("c_1", "send", chat, false, apperror.NewCoded(403, appcontact.CodeSenderRefused, "channel contact is no longer admitted", nil), valueobject.TurnFact{})
+	assertSilent(t, s)
+	app.TurnFinished("c_1", "send", chat, false, apperror.NewCoded(403, "channel_access", "this contact cannot use this runtime", nil), valueobject.TurnFact{})
+	if got := waitFor(t, s, 1); len(got) != 1 || got[0].Category != enum.NotificationTurnFailed {
+		t.Fatalf("another refusal must notify: %+v", got)
+	}
 }
 
 func TestFailedTurnIsProtectedNormalUrgencyError(t *testing.T) {

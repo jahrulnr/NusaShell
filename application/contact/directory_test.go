@@ -783,3 +783,77 @@ func TestDirectoryPageCaseVariantsOrderByKey(t *testing.T) {
 		t.Fatalf("case-variant order %v", got)
 	}
 }
+
+// Off per channel in the directory: an Off owner stays first across pages,
+// a person nothing answers reads off, and the off filter also finds a
+// person who is Off on one of their channels.
+func TestDirectoryOffChannels(t *testing.T) {
+	a, _, ctx := setup(t)
+	a.UseDirectory(fakeDirectory{discoveries: []ChannelDiscovery{{Channel: "telegram",
+		Seen: []drepo.ChatSummary{{Channel: "telegram", Chat: "-7", ChatName: "Team", Group: true, LastAt: time.Unix(5, 0)}}}}})
+	off := false
+	create := func(in CreateInput) string {
+		t.Helper()
+		v, err := a.Create(ctx, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return "contact:" + v.ID
+	}
+	both := func(id string) []valueobject.ContactIdentity {
+		return []valueobject.ContactIdentity{cid("telegram", id), cid("whatsapp", id)}
+	}
+	owner := create(CreateInput{Name: "Zed", Policy: "owner", Enabled: &off, Identities: both("1")})
+	partly := create(CreateInput{Name: "Ana", Policy: "trusted", OffChannels: []string{"telegram"}, Identities: both("2")})
+	only := create(CreateInput{Name: "Budi", Policy: "trusted", OffChannels: []string{"telegram"}, Identities: []valueobject.ContactIdentity{cid("telegram", "3")}})
+	elsewhere := create(CreateInput{Name: "Citra", Policy: "trusted", OffChannels: []string{"whatsapp"}, Identities: []valueobject.ContactIdentity{cid("telegram", "4")}})
+	blocked := create(CreateInput{Name: "Dodi", Policy: "blocked", Enabled: &off, OffChannels: []string{"telegram"}, Identities: []valueobject.ContactIdentity{cid("telegram", "5")}})
+
+	dir, err := a.Directory(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string][2]string{
+		owner: {"off", "disabled"}, partly: {"trusted", "contact"}, only: {"off", "disabled"},
+		elsewhere: {"trusted", "contact"}, blocked: {"blocked", "contact"},
+	} {
+		if e := entryByKey(t, dir.People, key); e.Status != want[0] || e.StatusReason != want[1] || e.OffChannels == nil {
+			t.Fatalf("%s: %s/%s offChannels=%v, want %v", e.Name, e.Status, e.StatusReason, e.OffChannels, want)
+		}
+	}
+	if e := entryByKey(t, dir.People, partly); !slices.Equal(e.OffChannels, []string{"telegram"}) {
+		t.Fatalf("offChannels %v", e.OffChannels)
+	}
+	if len(dir.Groups) != 1 || dir.Groups[0].OffChannels == nil {
+		t.Fatalf("groups %+v", dir.Groups)
+	}
+
+	// One row at a time from the Off owner: every row once, the owner first.
+	var walked []string
+	cursor := ""
+	for range len(dir.People) + 1 {
+		p, err := a.DirectoryPage(ctx, DirectoryQuery{Kind: "person", Cursor: cursor, Limit: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		walked = append(walked, pageKeys(t, p)...)
+		if cursor = p.Next; cursor == "" {
+			break
+		}
+	}
+	if want := []string{owner, partly, only, elsewhere, blocked}; !slices.Equal(walked, want) {
+		t.Fatalf("walked %v, want %v", walked, want)
+	}
+
+	for filter, want := range map[string][]string{
+		"off": {owner, partly, only}, "allowed": {partly, elsewhere}, "blocked": {blocked},
+	} {
+		p, err := a.DirectoryPage(ctx, DirectoryQuery{Kind: "person", Filter: filter})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := pageKeys(t, p); !slices.Equal(got, want) {
+			t.Fatalf("filter %s = %v, want %v", filter, got, want)
+		}
+	}
+}

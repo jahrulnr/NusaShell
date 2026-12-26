@@ -11,17 +11,19 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
-// selectionSpy records the effort and upstream each provider call ran with,
-// and fails the calls it is told to.
+// selectionSpy records the effort, upstream, and model each provider call ran
+// with, and fails the calls it is told to.
 type selectionSpy struct {
 	efforts   []enum.Effort
 	upstreams []string
+	models    []string
 	fail      error
 }
 
 func (s *selectionSpy) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, model entity.Model, _ event.TurnEventHandler) error {
 	s.efforts = append(s.efforts, model.Effort())
 	s.upstreams = append(s.upstreams, model.Upstream())
+	s.models = append(s.models, model.ID())
 	if s.fail != nil {
 		return s.fail
 	}

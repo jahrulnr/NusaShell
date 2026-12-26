@@ -802,3 +802,40 @@ func TestContactListPagingRoute(t *testing.T) {
 		}
 	}
 }
+
+// offChannels on the wire: a patch replaces the list and answers it
+// normalized, leaving it out keeps it, and an unknown name is a 400 that
+// changes nothing. The owner takes both switches like anyone else.
+func TestContactOffChannelsRoutes(t *testing.T) {
+	r := router(t)
+	list := func(body map[string]any) string {
+		raw, _ := json.Marshal(body["offChannels"])
+		return string(raw)
+	}
+	code, ana := do(t, r, http.MethodPost, "/api/contacts", `{"name":"Ana","policy":"owner","offChannels":["whatsapp"]}`)
+	if code != 201 || list(ana) != `["whatsapp"]` {
+		t.Fatalf("create = %d %v", code, ana)
+	}
+	if code, body := do(t, r, http.MethodPost, "/api/contacts", `{"name":"Budi","policy":"trusted"}`); code != 201 || list(body) != `[]` {
+		t.Fatalf("create without a list = %d %v", code, body)
+	}
+	if code, body := do(t, r, http.MethodPost, "/api/contacts", `{"name":"Citra","policy":"trusted","offChannels":["signal"]}`); code != 400 {
+		t.Fatalf("create with an unknown channel = %d %v", code, body)
+	}
+	path := "/api/contacts/" + ana["id"].(string)
+	if code, body := do(t, r, http.MethodPatch, path, `{"offChannels":["Telegram","telegram"]}`); code != 200 || list(body) != `["telegram"]` {
+		t.Fatalf("patch = %d %v", code, body)
+	}
+	if code, body := do(t, r, http.MethodPatch, path, `{"enabled":false}`); code != 200 || body["enabled"] != false || list(body) != `["telegram"]` {
+		t.Fatalf("patch without the list = %d %v", code, body)
+	}
+	if code, body := do(t, r, http.MethodPatch, path, `{"name":"X","offChannels":["signal"]}`); code != 400 {
+		t.Fatalf("unknown channel = %d %v", code, body)
+	}
+	if code, body := do(t, r, http.MethodGet, path, ""); code != 200 || body["name"] != "Ana" || list(body) != `["telegram"]` {
+		t.Fatalf("after a refused patch = %d %v", code, body)
+	}
+	if code, body := do(t, r, http.MethodPatch, path, `{"enabled":true,"offChannels":[]}`); code != 200 || body["enabled"] != true || list(body) != `[]` {
+		t.Fatalf("clear = %d %v", code, body)
+	}
+}

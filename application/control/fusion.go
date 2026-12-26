@@ -41,21 +41,31 @@ const (
 	// landingWait bounds how long a handoff with wait false returns while its
 	// brief is still on the way into the sidekick's room.
 	landingWait = 30 * time.Second
-	// waitMargin is subtracted from the target. It does not guarantee that
-	// the client's deadline or the prompt cache outlasts the wait.
+	// waitMargin is subtracted from a target of 5 minutes or more. Shorter
+	// targets keep the full minute count: a 1-minute target minus 30s would
+	// release at 30s, which is the whole wait a 1-minute harness timeout
+	// can spare. The margin does not guarantee that the client's deadline
+	// or the prompt cache outlasts the wait.
 	waitMargin = 30 * time.Second
+	// waitMarginFromMinutes is the first target that takes waitMargin.
+	waitMarginFromMinutes = 5
 )
 
 // waitWindow is the wait window and unlimited flag one call runs with,
 // snapshotted from the fusion's settings as the call resolves them: the
-// target minutes less waitMargin, and unlimited only when the caller's
-// client keeps the call alive itself and the fusion allows it. Unlimited
-// lifts this call's window only — progress does not guarantee an external
-// deadline or cache retention on the client, so it says nothing about how
-// long the client's own harness lets the call run.
+// target minutes, less waitMargin only when the target is at least
+// waitMarginFromMinutes, and unlimited only when the caller's client keeps
+// the call alive itself and the fusion allows it. Unlimited lifts this
+// call's window only — progress does not guarantee an external deadline
+// or cache retention on the client, so it says nothing about how long the
+// client's own harness lets the call run.
 func waitWindow(f *aggregate.Fusion, keepAlive bool) (time.Duration, bool) {
-	return time.Duration(f.WaitTargetMinutes())*time.Minute - waitMargin,
-		keepAlive && f.WaitUnlimitedWithProgress()
+	minutes := f.WaitTargetMinutes()
+	window := time.Duration(minutes) * time.Minute
+	if minutes >= waitMarginFromMinutes {
+		window -= waitMargin
+	}
+	return window, keepAlive && f.WaitUnlimitedWithProgress()
 }
 
 // UseFusions lets a fusion's lead hand work to its sidekick. Without it the
@@ -150,13 +160,13 @@ func (a *App) Sidekick(ctx context.Context, self string, in HandoffInput, keepAl
 			side, err = a.openSidekick(ctx, lead, f, brief)
 			return side, "opened", before, err
 		case a.turns.Busy(side.ID):
-			delivery, err := a.updateSidekick(ctx, side, brief)
+			delivery, err := a.updateSidekick(ctx, lead, side, brief)
 			return side, delivery, before, err
 		default:
 			if n := len(a.rooms.PendingApprovals(side.ID)); n > 0 {
 				return side, "", before, apperror.New(409, "the sidekick waits on a permission answer from the owner", nil)
 			}
-			_, err = a.queueHandoff(ctx, side, brief, enum.HandoffNext, nil)
+			_, err = a.queueHandoff(ctx, lead, side, brief, enum.HandoffNext, nil)
 			return side, "continued", before, err
 		}
 	}()
@@ -244,10 +254,11 @@ func (a *App) openSidekick(ctx context.Context, lead drepo.ConversationInfo, f *
 	if title == "" {
 		title = f.Name()
 	}
+	first := valueobject.NewHandoff(enum.HandoffFirst, lead.ID, lead.Label, lead.Title)
 	opts := appjob.SendOptions{
 		Title:               "Sidekick · " + title,
 		Origin:              valueobject.TurnOrigin{Kind: enum.TurnOriginConversation},
-		Handoff:             &valueobject.Handoff{Kind: enum.HandoffFirst},
+		Handoff:             &first,
 		SidekickOf:          lead.ID,
 		Project:             lead.ProjectID,
 		Workspace:           lead.Workspace,
@@ -255,8 +266,8 @@ func (a *App) openSidekick(ctx context.Context, lead drepo.ConversationInfo, f *
 		EnvironmentTargetID: lead.EnvironmentTargetID,
 	}
 	provider, model := "", ""
-	// The sidekick room runs with the fusion's sidekick side on every turn
-	// (the turn resolves it), so nothing about the side is copied into the room.
+	// The first turn starts on this binding and every later turn takes the
+	// side's current one.
 	b := f.Sidekick().Binding()
 	if b.Kind() == enum.RuntimeAgent {
 		opts.Agent, model = b.AgentID(), b.AgentModel()
@@ -280,29 +291,31 @@ func (a *App) openSidekick(ctx context.Context, lead drepo.ConversationInfo, f *
 
 // updateSidekick folds a brief into the sidekick's running work. A turn that
 // ended in between takes it as its next handoff instead.
-func (a *App) updateSidekick(ctx context.Context, side drepo.ConversationInfo, brief string) (string, error) {
+func (a *App) updateSidekick(ctx context.Context, lead, side drepo.ConversationInfo, brief string) (string, error) {
+	handoff := valueobject.NewHandoff(enum.HandoffUpdate, lead.ID, lead.Label, lead.Title)
 	if a.steers != nil {
-		taken, record, err := a.steers.SteerInput(ctx, side.ID, valueobject.UserInput{Text: brief, Handoff: &valueobject.Handoff{Kind: enum.HandoffUpdate}, Origin: enum.TurnOriginConversation})
+		taken, record, err := a.steers.SteerInput(ctx, side.ID, valueobject.UserInput{Text: brief, Handoff: &handoff, Origin: enum.TurnOriginConversation})
 		if err != nil {
 			return "", err
 		}
 		if taken {
 			return "update", nil
 		}
-		return a.queueHandoff(ctx, side, brief, enum.HandoffUpdate, record)
+		return a.queueHandoff(ctx, lead, side, brief, enum.HandoffUpdate, record)
 	}
-	return a.queueHandoff(ctx, side, brief, enum.HandoffUpdate, nil)
+	return a.queueHandoff(ctx, lead, side, brief, enum.HandoffUpdate, nil)
 }
 
 // queueHandoff starts the sidekick's next turn on the brief through its
 // queue, so it keeps arrival order behind anything already waiting there.
-func (a *App) queueHandoff(ctx context.Context, side drepo.ConversationInfo, brief string, kind enum.HandoffKind, accepted *entity.Message) (string, error) {
+func (a *App) queueHandoff(ctx context.Context, lead, side drepo.ConversationInfo, brief string, kind enum.HandoffKind, accepted *entity.Message) (string, error) {
 	if a.queue == nil {
 		return "", apperror.New(503, "thread delivery is unavailable in this build", nil)
 	}
+	handoff := valueobject.NewHandoff(kind, lead.ID, lead.Label, lead.Title)
 	position, err := a.queue.Enqueue(ctx, side.ID, "", "", brief, nil, appjob.SendOptions{
 		Origin:         valueobject.TurnOrigin{Kind: enum.TurnOriginConversation},
-		Handoff:        &valueobject.Handoff{Kind: kind},
+		Handoff:        &handoff,
 		AcceptedRecord: accepted,
 	})
 	if err != nil {

@@ -794,7 +794,10 @@ func TestWaitWindowFromFusionSettings(t *testing.T) {
 		{"30m with progress disallowed", 30, false, true, 1770 * time.Second, false},
 		{"30m without progress, allowed", 30, true, false, 1770 * time.Second, false},
 		{"30m without progress, disallowed", 30, false, false, 1770 * time.Second, false},
-		{"1m floor with progress", 1, true, true, 30 * time.Second, true},
+		{"1m keeps the full minute", 1, true, true, 60 * time.Second, true},
+		{"2m keeps the full minutes", 2, true, false, 120 * time.Second, false},
+		{"3m keeps the full minutes", 3, false, true, 180 * time.Second, false},
+		{"4m keeps the full minutes", 4, true, true, 240 * time.Second, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

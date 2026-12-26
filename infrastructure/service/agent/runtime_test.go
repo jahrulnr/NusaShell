@@ -115,7 +115,7 @@ func setupWith(t *testing.T, text string, opts Options) (*Runtime, dservice.Agen
 	conv.Append(user)
 	rt := New(opts)
 	t.Cleanup(func() { _ = rt.Shutdown(context.Background()) })
-	return rt, dservice.AgentPrompt{Agent: &a, Conversation: conv, Workspace: t.TempDir(), Input: user}
+	return rt, dservice.AgentPrompt{Agent: &a, Conversation: conv, Workspace: t.TempDir(), Inputs: []entity.Message{user}}
 }
 
 func TestPromptAllowedToolTurn(t *testing.T) {
@@ -217,7 +217,7 @@ func TestPromptCancelWhileAwaitingApproval(t *testing.T) {
 	session := in.Conversation.AgentSession()
 	user, _ := entity.NewMessage(enum.RoleUser, "write a poem")
 	in.Conversation.Append(user)
-	in.Input = user
+	in.Inputs = []entity.Message{user}
 	allow := func(_ context.Context, req valueobject.ApprovalRequest) (string, error) {
 		opt, _ := req.AutoAnswer(enum.ApprovalPolicyAutoAll)
 		return opt.ID, nil
@@ -252,7 +252,7 @@ func TestPromptRestartsAgentAfterConfigChange(t *testing.T) {
 	}
 	user, _ := entity.NewMessage(enum.RoleUser, "another poem")
 	in.Conversation.Append(user)
-	in.Input = user
+	in.Inputs = []entity.Message{user}
 	if err := rt.Prompt(ctx, in, nil, allow); err != nil {
 		t.Fatal(err)
 	}
@@ -325,7 +325,7 @@ func TestSessionReopensWhenFoldersChange(t *testing.T) {
 	in.Workspace = moved
 	user, _ := entity.NewMessage(enum.RoleUser, "another poem")
 	in.Conversation.Append(user)
-	in.Input = user
+	in.Inputs = []entity.Message{user}
 	if err := rt.Prompt(ctx, in, nil, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -594,7 +594,7 @@ func TestOptionsAndCommands(t *testing.T) {
 	rt, in := setup(t, "hello")
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	opts, _, _, err := rt.Options(ctx, in.Agent, in.Conversation.ID())
+	opts, _, _, err := rt.Options(ctx, in.Agent, in.Conversation.ID(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -608,7 +608,7 @@ func TestOptionsAndCommands(t *testing.T) {
 	if len(cmds) == 0 || cmds[0].Name != "compact" {
 		t.Fatalf("commands = %+v", cmds)
 	}
-	live, _, _, _ := rt.Options(ctx, in.Agent, in.Conversation.ID())
+	live, _, _, _ := rt.Options(ctx, in.Agent, in.Conversation.ID(), "")
 	var mode *dservice.AgentOption
 	for i := range live {
 		if live[i].Category == "mode" {
@@ -622,7 +622,7 @@ func TestOptionsAndCommands(t *testing.T) {
 	if err := rt.SetOption(ctx, in.Conversation.ID(), mode.ID, next); err != nil {
 		t.Fatal(err)
 	}
-	after, _, _, _ := rt.Options(ctx, in.Agent, in.Conversation.ID())
+	after, _, _, _ := rt.Options(ctx, in.Agent, in.Conversation.ID(), "")
 	for _, o := range after {
 		if o.ID == mode.ID && o.Current != next {
 			t.Fatalf("mode after set = %q, want %q", o.Current, next)
@@ -637,7 +637,7 @@ func liveMode(t *testing.T, ctx context.Context, rt *Runtime, in dservice.AgentP
 	if err := rt.Prompt(ctx, in, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	opts, _, _, err := rt.Options(ctx, in.Agent, in.Conversation.ID())
+	opts, _, _, err := rt.Options(ctx, in.Agent, in.Conversation.ID(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -653,7 +653,7 @@ func liveMode(t *testing.T, ctx context.Context, rt *Runtime, in dservice.AgentP
 // currentOption answers one option's current value on the live session.
 func currentOption(t *testing.T, ctx context.Context, rt *Runtime, in dservice.AgentPrompt, id string) string {
 	t.Helper()
-	opts, _, _, err := rt.Options(ctx, in.Agent, in.Conversation.ID())
+	opts, _, _, err := rt.Options(ctx, in.Agent, in.Conversation.ID(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -750,7 +750,7 @@ func TestConfigOptionUpdateReplacesTheOfferedList(t *testing.T) {
 	if len(ids) != 2 || ids[0].ID != "mode" || ids[1].ID != "model" {
 		t.Fatalf("session configs = %+v, want [mode model]", ids)
 	}
-	opts, _, _, err := rt.Options(ctx, in.Agent, in.Conversation.ID())
+	opts, _, _, err := rt.Options(ctx, in.Agent, in.Conversation.ID(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1026,7 +1026,7 @@ func TestSessionResumesWithChangedMCPServers(t *testing.T) {
 		t.Fatal(err)
 	}
 	in.Conversation.Append(user)
-	in.Input = user
+	in.Inputs = []entity.Message{user}
 	in.MCPServers = []dservice.MCPServer{{Name: "skill", Command: "nusashell", Args: []string{"mcp", "run", "skill"}}}
 	if err := rt.Prompt(ctx, in, nil, nil); err != nil {
 		t.Fatal(err)
@@ -1076,7 +1076,7 @@ func TestSessionLoadReplayDoesNotOpenHeldRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	in.Conversation.Append(user)
-	in.Input = user
+	in.Inputs = []entity.Message{user}
 	if err := rt.Prompt(ctx, in, nil, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -1134,7 +1134,7 @@ func TestSessionResumeKeepsLiveSynchronization(t *testing.T) {
 		t.Fatal(err)
 	}
 	in.Conversation.Append(user)
-	in.Input = user
+	in.Inputs = []entity.Message{user}
 	if err := rt.Prompt(ctx, in, nil, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -1307,7 +1307,7 @@ func TestRecordedRelaySteerUsesTheFollowUpText(t *testing.T) {
 	record.SetUserType(enum.LLMUserTypeRelay)
 	record.SetRelay(relay)
 
-	followUp := blocksOf(t, dservice.AgentPrompt{Conversation: mustRoom(t), Input: record}, quietSession())
+	followUp := blocksOf(t, dservice.AgentPrompt{Conversation: mustRoom(t), Inputs: []entity.Message{record}}, quietSession())
 	if len(followUp) == 0 || followUp[0].Text != expected {
 		t.Fatalf("follow-up text = %+v, want first block %q", followUp, expected)
 	}
@@ -1478,7 +1478,7 @@ func TestJournalNamesOnlyThePicksTheSessionDoesNotTake(t *testing.T) {
 		t.Fatal(err)
 	}
 	in.Conversation.Append(again)
-	in.Input = again
+	in.Inputs = []entity.Message{again}
 	if err := rt.Prompt(ctx, in, nil, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -1508,7 +1508,7 @@ func TestSelectModelRefreshesTheOfferedListWithoutAChange(t *testing.T) {
 	if !strings.Contains(readTrace(t, trace), "config model fake-fast") {
 		t.Fatal("no refresh set_config_option ran on an unchanged model pick")
 	}
-	opts, _, _, err := rt.Options(ctx, in.Agent, in.Conversation.ID())
+	opts, _, _, err := rt.Options(ctx, in.Agent, in.Conversation.ID(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1583,7 +1583,7 @@ func setupCatalog(t *testing.T, text string, store drepo.AgentCatalogStore) (*Ru
 	conv.Append(user)
 	rt := New(Options{ClientName: "nusashell-test", ClientVersion: "0", Catalog: store})
 	t.Cleanup(func() { _ = rt.Shutdown(context.Background()) })
-	return rt, dservice.AgentPrompt{Agent: &a, Conversation: conv, Workspace: t.TempDir(), Input: user}
+	return rt, dservice.AgentPrompt{Agent: &a, Conversation: conv, Workspace: t.TempDir(), Inputs: []entity.Message{user}}
 }
 
 // B-033: a live session writes the catalog; a runtime started after it —
@@ -1610,7 +1610,7 @@ func TestCatalogSurvivesARestart(t *testing.T) {
 	// A "restart": a new runtime on the same store has no live session.
 	rt2 := New(Options{ClientName: "nusashell-test", ClientVersion: "0", Catalog: store})
 	t.Cleanup(func() { _ = rt2.Shutdown(context.Background()) })
-	opts, _, _, err := rt2.Options(ctx, in.Agent, in.Conversation.ID())
+	opts, _, _, err := rt2.Options(ctx, in.Agent, in.Conversation.ID(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1636,7 +1636,7 @@ func TestOptionsEmptyWhenLiveSurfaceShrinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A live session with its full surface answers ready — never empty.
-	opts, state, _, err := rt.Options(ctx, in.Agent, in.Conversation.ID())
+	opts, state, _, err := rt.Options(ctx, in.Agent, in.Conversation.ID(), "")
 	if err != nil || state != dservice.OptionsReady || len(opts) == 0 {
 		t.Fatalf("full session = %d options, state %q, %v — want ready non-empty", len(opts), state, err)
 	}
@@ -1648,7 +1648,7 @@ func TestOptionsEmptyWhenLiveSurfaceShrinks(t *testing.T) {
 	// A sparse authoritative update retracts everything but the model.
 	user, _ := entity.NewMessage(enum.RoleUser, "sparse-update")
 	in.Conversation.Append(user)
-	in.Input = user
+	in.Inputs = []entity.Message{user}
 	if err := rt.Prompt(ctx, in, nil, approve); err != nil {
 		t.Fatal(err)
 	}
@@ -1657,7 +1657,7 @@ func TestOptionsEmptyWhenLiveSurfaceShrinks(t *testing.T) {
 	// since updates apply on the reader goroutine.
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		opts, state, _, err = rt.Options(ctx, in.Agent, in.Conversation.ID())
+		opts, state, _, err = rt.Options(ctx, in.Agent, in.Conversation.ID(), "")
 		if err == nil && state == dservice.OptionsEmpty {
 			break
 		}
@@ -1692,7 +1692,7 @@ func TestStoredCatalogWinsOverTheProbe(t *testing.T) {
 	rt, in := setupCatalog(t, "hello", store)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	opts, _, _, err := rt.Options(ctx, in.Agent, in.Conversation.ID())
+	opts, _, _, err := rt.Options(ctx, in.Agent, in.Conversation.ID(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1817,7 +1817,7 @@ func TestBooleanOptionGatedOnTheAdvertisedCapability(t *testing.T) {
 	if err := rt.Prompt(ctx, in, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	opts, _, _, err := rt.Options(ctx, in.Agent, in.Conversation.ID())
+	opts, _, _, err := rt.Options(ctx, in.Agent, in.Conversation.ID(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1831,7 +1831,7 @@ func TestBooleanOptionGatedOnTheAdvertisedCapability(t *testing.T) {
 	if err := rt.SetOption(ctx, in.Conversation.ID(), "cap_bool", "true"); err != nil {
 		t.Fatalf("a boolean pick was refused: %v", err)
 	}
-	opts, _, _, _ = rt.Options(ctx, in.Agent, in.Conversation.ID())
+	opts, _, _, _ = rt.Options(ctx, in.Agent, in.Conversation.ID(), "")
 	i = slices.IndexFunc(opts, func(o dservice.AgentOption) bool { return o.ID == "cap_bool" })
 	if i < 0 || opts[i].Current != "true" {
 		t.Fatalf("after the pick cap_bool = %+v, want current true", opts[i:])
@@ -1873,20 +1873,174 @@ func TestRefusedStoredOptionDropsPickAndTurnContinues(t *testing.T) {
 	}
 }
 
+// A live options read applies the room's stored model before listing what the
+// session offers, so the picker matches the model the next turn will run.
+func TestOptionsAppliesStoredRoomModel(t *testing.T) {
+	t.Setenv("FAKE_ACP_DYNAMIC_CONFIG", "1")
+	rt, in := setup(t, "hello")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	liveMode(t, ctx, rt, in)
+	s := rt.sessions[in.Conversation.ID()]
+	if s == nil {
+		t.Fatal("no live session")
+	}
+	s.mu.Lock()
+	_, before, _ := modelOption(s.configs)
+	s.mu.Unlock()
+	if before != "fake-fast" {
+		t.Fatalf("precondition: session model = %q, want fake-fast", before)
+	}
+	fast, _, _, err := rt.Options(ctx, in.Agent, in.Conversation.ID(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if optionOffers(fast, "effort", "high") {
+		t.Fatalf("fake-fast effort choices include high: %+v", fast)
+	}
+	opts, _, _, err := rt.Options(ctx, in.Agent, in.Conversation.ID(), "fake-smart")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	_, after, _ := modelOption(s.configs)
+	s.mu.Unlock()
+	if after != "fake-smart" {
+		t.Fatalf("after options read model = %q, want fake-smart", after)
+	}
+	if !optionOffers(opts, "effort", "high") {
+		t.Fatalf("fake-smart offered list missing effort high: %+v", opts)
+	}
+}
+
+// A live options read applies the room model. Fake ACP answers that set with
+// the full offered list, which does not include a ghost option injected into
+// the stored session configs — the ghost must disappear.
+func TestOptionsDropsGhostOptionAfterModelApply(t *testing.T) {
+	rt, in := setup(t, "hello")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	liveMode(t, ctx, rt, in)
+	s := rt.sessions[in.Conversation.ID()]
+	if s == nil {
+		t.Fatal("no live session")
+	}
+	s.mu.Lock()
+	_, before, _ := modelOption(s.configs)
+	var stored []map[string]any
+	if err := json.Unmarshal(s.configs, &stored); err != nil {
+		s.mu.Unlock()
+		t.Fatal(err)
+	}
+	stored = append(stored, map[string]any{
+		"id": "ghost", "name": "Ghost", "type": "select", "currentValue": "x",
+		"options": []any{map[string]any{"value": "x", "name": "X"}},
+	})
+	raw, err := json.Marshal(stored)
+	if err != nil {
+		s.mu.Unlock()
+		t.Fatal(err)
+	}
+	s.configs = raw
+	s.mu.Unlock()
+	if before != "fake-fast" {
+		t.Fatalf("precondition: session model = %q, want fake-fast", before)
+	}
+	opts, _, _, err := rt.Options(ctx, in.Agent, in.Conversation.ID(), "fake-smart")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range opts {
+		if o.ID == "ghost" {
+			t.Fatalf("ghost option survived the model apply: %+v", opts)
+		}
+	}
+	s.mu.Lock()
+	_, after, _ := modelOption(s.configs)
+	s.mu.Unlock()
+	if after != "fake-smart" {
+		t.Fatalf("after options read model = %q, want fake-smart", after)
+	}
+}
+
+// A model-specific agent-options read with no room session applies that
+// model on a throwaway session. The default catalog stays the empty-model
+// answer afterwards.
+func TestOptionsWithoutRoomAppliesNamedModel(t *testing.T) {
+	t.Setenv("FAKE_ACP_DYNAMIC_CONFIG", "1")
+	store := repoagent.New(t.TempDir(), nil)
+	rt, in := setupCatalog(t, "hello", store)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	base, _, source, err := rt.Options(ctx, in.Agent, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if optionOffers(base, "effort", "high") {
+		t.Fatalf("default probe already offers effort high: %+v", base)
+	}
+
+	smart, state, source, err := rt.Options(ctx, in.Agent, "", "fake-smart")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if source != dservice.OptionsSourceAgentDefault {
+		t.Fatalf("fake-smart source = %q, want agent-default", source)
+	}
+	if state != dservice.OptionsReady {
+		t.Fatalf("fake-smart status = %q, want ready", state)
+	}
+	if !optionOffers(smart, "effort", "high") {
+		t.Fatalf("fake-smart offered list missing effort high: %+v", smart)
+	}
+
+	fast, _, source, err := rt.Options(ctx, in.Agent, "", "fake-fast")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if source != dservice.OptionsSourceAgentDefault {
+		t.Fatalf("fake-fast source = %q, want agent-default", source)
+	}
+	if optionOffers(fast, "effort", "high") {
+		t.Fatalf("fake-fast effort choices include high: %+v", fast)
+	}
+
+	again, _, source, err := rt.Options(ctx, in.Agent, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if optionOffers(again, "effort", "high") {
+		t.Fatalf("empty-model read was overwritten by the fake-smart probe: source=%q opts=%+v", source, again)
+	}
+	if len(rt.sessions) != 0 {
+		t.Fatalf("throwaway session left in r.sessions: %d", len(rt.sessions))
+	}
+}
+
+func optionOffers(opts []dservice.AgentOption, id, value string) bool {
+	for _, o := range opts {
+		if o.ID == id && o.Offers(value) {
+			return true
+		}
+	}
+	return false
+}
+
 // The options contract names its evidence: a probe/default answer before the
 // room runs is not the same thing as the live session's answer afterwards.
 func TestOptionsSourceSeparatesDefaultsFromTheLiveSession(t *testing.T) {
 	rt, in := setup(t, "hello")
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	_, _, source, err := rt.Options(ctx, in.Agent, in.Conversation.ID())
+	_, _, source, err := rt.Options(ctx, in.Agent, in.Conversation.ID(), "")
 	if err != nil || source != dservice.OptionsSourceAgentDefault {
 		t.Fatalf("before a session source=%q err=%v, want agent-default", source, err)
 	}
 	if err := rt.Prompt(ctx, in, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	_, _, source, err = rt.Options(ctx, in.Agent, in.Conversation.ID())
+	_, _, source, err = rt.Options(ctx, in.Agent, in.Conversation.ID(), "")
 	if err != nil || source != dservice.OptionsSourceSession {
 		t.Fatalf("live session source=%q err=%v, want session", source, err)
 	}

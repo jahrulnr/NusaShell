@@ -44,15 +44,16 @@ func (a *App) Wake(ctx context.Context, convID, text string) (appboard.WakeOutco
 }
 
 // SpawnThread opens the project room a board "new" assignee names. It is
-// the board's own spawn: board-originated, with no relay head — the room
-// is the owner's new teammate, not a message from the assigning thread.
+// the board's own spawn: the first line carries the ticket's dispatch
+// record, and no relay head — the room is the owner's new teammate, not a
+// message from the assigning thread.
 // The admitted row must carry its @label; a room without one broke the
 // harness contract the board assigns by.
 func (a *App) SpawnThread(ctx context.Context, in appboard.ThreadSpawn) (appboard.SpawnedThread, error) {
 	out, err := a.Spawn(ctx, "", SpawnInput{
 		Prompt: in.Prompt, Title: in.Title, Project: in.Project,
 		Agent: in.Agent, Provider: in.Provider, Model: in.Model,
-		Effort: in.Effort, Origin: enum.TurnOriginBoard, Fusion: in.Fusion,
+		Effort: in.Effort, Origin: enum.TurnOriginBoard, Fusion: in.Fusion, Dispatch: &in.Dispatch,
 	})
 	if err != nil {
 		return appboard.SpawnedThread{}, err

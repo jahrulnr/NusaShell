@@ -59,7 +59,7 @@ func next(t *testing.T, in *dservice.AgentPrompt, text string) {
 		t.Fatal(err)
 	}
 	in.Conversation.Append(user)
-	in.Input = user
+	in.Inputs = []entity.Message{user}
 }
 
 // A project's other folders reach an agent that says it takes them, even when
@@ -221,7 +221,7 @@ func TestAttachmentsGoByCapability(t *testing.T) {
 	trace := traceTo(t, in.Agent, map[string]string{})
 	in.Workspace = dir
 	for _, a := range attachments {
-		in.Input.AddAttachment(a)
+		in.Inputs[0].AddAttachment(a)
 	}
 	if err := rt.Prompt(timeout(t), in, nil, nil); err != nil {
 		t.Fatal(err)

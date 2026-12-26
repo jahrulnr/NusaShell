@@ -34,7 +34,8 @@ bottom sheet on narrow ones. Beside its wrapper it opens on the side
 `placement` asks for unless its content does not fit there and the other side
 is clearly better (`lib/placement.js`), and it is capped at the room on the
 side it took, measured after every render while open, so the cap follows the
-content and the anchor, and a tall panel never runs off the screen. Measuring
+content and the anchor, and a tall panel never runs off the screen.
+OptionSearch opens on the top layer, so a picker inside a dialog does not widen the dialog's scroll. Measuring
 only reads the panel: a render never writes its style or its scroll, so a
 re-render cannot move the owner's scroll. The panel is the one scroll owner:
 its parts do not scroll themselves (no `overflow-y-auto` or `max-h` on a part),

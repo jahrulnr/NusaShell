@@ -76,7 +76,7 @@ func (r *utilityAgentRuntime) Prompt(_ context.Context, p dservice.AgentPrompt, 
 	return nil
 }
 
-func (r *utilityAgentRuntime) Options(context.Context, *aggregate.Agent, string) ([]dservice.AgentOption, dservice.OptionsState, dservice.OptionsSource, error) {
+func (r *utilityAgentRuntime) Options(context.Context, *aggregate.Agent, string, string) ([]dservice.AgentOption, dservice.OptionsState, dservice.OptionsSource, error) {
 	r.mu.Lock()
 	r.options++
 	r.mu.Unlock()

@@ -950,15 +950,79 @@ func TestAgentOptionsSecondRunNoop(t *testing.T) {
 
 func TestAgentOptionsStepRegistered(t *testing.T) {
 	steps := FileMigrationSteps()
-	if len(steps) != 4 {
-		t.Fatalf("steps = %d, want 4", len(steps))
+	if len(steps) != 6 {
+		t.Fatalf("steps = %d, want 6", len(steps))
 	}
-	last := steps[3]
-	if last.Version != 4 || last.Name != "browser_recording_takeout" || last.Apply == nil {
-		t.Fatalf("step 4 = %+v", last)
+	last := steps[5]
+	if last.Version != 7 || last.Name != "dispatch_provenance" || last.Apply == nil {
+		t.Fatalf("step 7 = %+v", last)
 	}
-	if steps[2].Version != 3 || steps[2].Name != "agent_options_map_to_list" {
-		t.Fatalf("step 3 changed: %+v", steps[2])
+	if steps[4].Version != 6 || steps[4].Name != "agent_options_by_model" || steps[4].Apply == nil {
+		t.Fatalf("step 6 = %+v", steps[4])
+	}
+	if steps[3].Version != 4 || steps[3].Name != "browser_recording_takeout" {
+		t.Fatalf("step 4 changed: %+v", steps[3])
+	}
+}
+
+func TestAgentOptionsByModelMigration(t *testing.T) {
+	storageDir, convDir := migStorage(t, "ao-by-model")
+	backupDir := filepath.Join(t.TempDir(), "backups")
+	writeMetaRaw(t, convDir, `{"id":"c7","modelId":"grok-4.7","agentId":"a","agentOptions":[{"id":"fast","value":"true"}],"messageCount":0,"activeCount":0,"usage":{},"environment":"local","createdAt":"2025-01-01T00:00:00Z","updatedAt":"2025-01-01T00:00:00Z"}`)
+	if err := migrateAgentOptionsByModel(t.Context(), storageDir, backupDir); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(convDir, metaFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(got, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := doc["agentOptions"]; ok {
+		t.Fatalf("agentOptions survived: %s", got)
+	}
+	var byModel map[string][]struct {
+		ID, Value string
+	}
+	if err := json.Unmarshal(doc["agentOptionsByModel"], &byModel); err != nil {
+		t.Fatal(err)
+	}
+	picks := byModel["grok-4.7"]
+	if len(picks) != 1 || picks[0].ID != "fast" || picks[0].Value != "true" {
+		t.Fatalf("agentOptionsByModel = %+v", byModel)
+	}
+}
+
+func TestAgentOptionsByModelMigrationNoopWhenMapPresent(t *testing.T) {
+	storageDir, convDir := migStorage(t, "ao-by-model-noop")
+	backupDir := filepath.Join(t.TempDir(), "backups")
+	before := `{"id":"c8","modelId":"m","agentOptionsByModel":{"m":[{"id":"x","value":"y"}]},"messageCount":0,"activeCount":0,"usage":{},"environment":"local","createdAt":"2025-01-01T00:00:00Z","updatedAt":"2025-01-01T00:00:00Z"}`
+	writeMetaRaw(t, convDir, before)
+	if err := migrateAgentOptionsByModel(t.Context(), storageDir, backupDir); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := os.ReadFile(filepath.Join(convDir, metaFile))
+	if before != string(after) {
+		t.Fatalf("file changed:\nbefore=%s\nafter=%s", before, after)
+	}
+}
+
+func TestAgentOptionsByModelMigrationSecondRunNoop(t *testing.T) {
+	storageDir, convDir := migStorage(t, "ao-by-model-rerun")
+	backupDir := filepath.Join(t.TempDir(), "backups")
+	writeMetaRaw(t, convDir, `{"id":"c9","modelId":"grok-4.7","agentOptions":[{"id":"fast","value":"true"}],"messageCount":0,"activeCount":0,"usage":{},"environment":"local","createdAt":"2025-01-01T00:00:00Z","updatedAt":"2025-01-01T00:00:00Z"}`)
+	if err := migrateAgentOptionsByModel(t.Context(), storageDir, backupDir); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := os.ReadFile(filepath.Join(convDir, metaFile))
+	if err := migrateAgentOptionsByModel(t.Context(), storageDir, backupDir); err != nil {
+		t.Fatal(err)
+	}
+	again, _ := os.ReadFile(filepath.Join(convDir, metaFile))
+	if string(after) != string(again) {
+		t.Fatal("second run rewrote the file")
 	}
 }
 
@@ -1158,8 +1222,11 @@ func TestBrowserRecordingTakeoutRemovesRecordingStoreAndIsNoop(t *testing.T) {
 
 func TestBrowserRecordingTakeoutStepRegisteredAndRoomLoads(t *testing.T) {
 	steps := FileMigrationSteps()
-	if len(steps) != 4 || steps[3].Version != 4 || steps[3].Name != "browser_recording_takeout" || steps[3].Apply == nil {
+	if len(steps) != 6 || steps[5].Version != 7 || steps[5].Name != "dispatch_provenance" || steps[5].Apply == nil {
 		t.Fatalf("step = %+v", steps)
+	}
+	if steps[3].Version != 4 || steps[3].Name != "browser_recording_takeout" || steps[3].Apply == nil {
+		t.Fatalf("step 4 = %+v", steps[3])
 	}
 	storageDir, convDir := migStorage(t, "loaded")
 	writeMetaRaw(t, convDir, `{"id":"loaded","environment":"local","title":"room","messageCount":1,"activeCount":1,"createdAt":"2025-01-02T03:04:05Z","updatedAt":"2025-01-02T03:04:05Z"}`)
@@ -1183,9 +1250,12 @@ func TestAgentOptionsConvertedRoomLoads(t *testing.T) {
 
 	// The room shape that stopped boot: map agentOptions plus enough
 	// meta for Info to project.
-	writeMetaRaw(t, convDir, `{"id":"c7","environment":"local","title":"old room","agentOptions":{"mode":"bypass","reasoning_effort":"max"},"messageCount":0,"activeCount":0,"createdAt":"2025-01-02T03:04:05Z","updatedAt":"2025-01-02T03:04:05Z"}`)
+	writeMetaRaw(t, convDir, `{"id":"c7","environment":"local","title":"old room","agentId":"a","agentOptions":{"mode":"bypass","reasoning_effort":"max"},"messageCount":0,"activeCount":0,"createdAt":"2025-01-02T03:04:05Z","updatedAt":"2025-01-02T03:04:05Z"}`)
 
 	if err := migrateAgentOptionsToList(t.Context(), storageDir, backupDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateAgentOptionsByModel(t.Context(), storageDir, backupDir); err != nil {
 		t.Fatal(err)
 	}
 	repo := NewConversationRepository(filepath.Join(storageDir, "conversations"))
@@ -1195,5 +1265,16 @@ func TestAgentOptionsConvertedRoomLoads(t *testing.T) {
 	}
 	if info.ID != "c7" {
 		t.Fatalf("info id = %q", info.ID)
+	}
+	conv, err := repo.Load(t.Context(), "c7")
+	if err != nil {
+		t.Fatalf("Load on converted room: %v", err)
+	}
+	got := conv.AgentOptions()
+	if mode, _ := got.Value("mode"); mode != "bypass" {
+		t.Fatalf("converted mode = %q, want bypass (picks=%v)", mode, got)
+	}
+	if effort, _ := got.Value("reasoning_effort"); effort != "max" {
+		t.Fatalf("converted reasoning_effort = %q, want max (picks=%v)", effort, got)
 	}
 }

@@ -100,7 +100,7 @@ func OneShot(ctx context.Context, agents drepo.Agent, runtime dservice.AgentRunt
 		}
 	}
 	err = runtime.Prompt(ctx, dservice.AgentPrompt{
-		Agent: agent, Conversation: conv, Workspace: req.Workspace, Input: input,
+		Agent: agent, Conversation: conv, Workspace: req.Workspace, Inputs: []entity.Message{input},
 		Model: req.Model, Options: options, Instructions: req.Instructions,
 	}, onEvent, oneShotApprove)
 	if err != nil {
@@ -147,7 +147,7 @@ var restrictiveModeOrder = []string{"read-only", "readonly", "ask", "plan"}
 // as configured — the approval callback still bounds what the session may
 // do, and the prompt itself reports a dead agent.
 func pinRestrictiveMode(ctx context.Context, runtime dservice.AgentRuntime, agent *aggregate.Agent, conversationID string, options valueobject.ConfigSelections) valueobject.ConfigSelections {
-	offered, _, _, err := runtime.Options(ctx, agent, conversationID)
+	offered, _, _, err := runtime.Options(ctx, agent, conversationID, "")
 	if err != nil {
 		return options
 	}

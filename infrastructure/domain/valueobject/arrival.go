@@ -32,6 +32,10 @@ func NewInputArrival(in UserInput, via string) InputArrival {
 		source = "lead"
 	case in.Relay != nil:
 		source = "thread"
+	case in.Dispatch != nil && in.Dispatch.Source == DispatchSourceAutomation:
+		source = "automation"
+	case in.Dispatch != nil && in.Dispatch.Source == DispatchSourceBoard:
+		source = "board"
 	case in.Chat != nil:
 		source = "chat"
 	}

@@ -373,7 +373,7 @@ test('a persisted relay steer and its keyed part render one row with its relay h
   const host = mount(html`<${Transcript} room=${r} scroller=${{ current: doc.createElement('div') }} />`);
   try {
     await tick();
-    const heads = host.querySelectorAll('[data-relay-head]');
+    const heads = host.querySelectorAll('[data-sender-head]');
     assert.equal(heads.length, 1, 'one relay head — the record’s provenance, not a plain bubble');
     assert.match(heads[0].textContent, /@bobcat/);
     const metas = host.querySelectorAll('[data-user-meta]');
@@ -402,7 +402,7 @@ test('an ordinary typed steer joins once even when the record’s inputId differ
     const metas = host.querySelectorAll('[data-user-meta]');
     assert.equal(metas.length, 1, 'one steered bubble');
     assert.match(metas[0].textContent, /steered/);
-    assert.equal(host.querySelectorAll('[data-relay-head]').length, 0);
+    assert.equal(host.querySelectorAll('[data-sender-head]').length, 0);
     assert.equal(host.querySelectorAll('[data-event-card]').length, 0);
     assert.equal(host.textContent.split('go left instead').length - 1, 1, 'the words draw once');
   } finally { unmount(host); }

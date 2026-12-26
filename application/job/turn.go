@@ -811,6 +811,7 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 				// turn's measurement — an interrupted or failed turn, and a
 				// step that still owes tool output, records none.
 				if conv.Terminal() == "completed" && len(pendingCalls(added[stampIdx])) == 0 {
+					stampNoReply(ctx, origin, &added[i])
 					added[i].SetTurnStats(valueobject.NewTurnStats(time.Since(turnStart), answerBytes, lastAnswerAt.Sub(firstAnswerAt).Milliseconds()))
 				}
 				if err := rs.persist(persistCtx, &added[i]); err != nil {

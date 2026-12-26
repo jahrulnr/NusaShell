@@ -207,7 +207,8 @@ func TestOriginWebSteerRescuedFromAutomationTurn(t *testing.T) {
 	app, convs := originStack(t, svc)
 	sent := make(chan error, 1)
 	go func() {
-		_, err := app.Send(t.Context(), "room", "gw1", "m1", "automation prompt", nil, appjob.SendOptions{Origin: origin(enum.TurnOriginAutomation)}, nil)
+		dispatch := valueobject.NewAutomationDispatch("au_1", "nightly")
+		_, err := app.Send(t.Context(), "room", "gw1", "m1", "automation prompt", nil, appjob.SendOptions{Origin: origin(enum.TurnOriginAutomation), Dispatch: &dispatch}, nil)
 		sent <- err
 	}()
 	<-svc.entered
@@ -345,7 +346,19 @@ func TestOriginNonOwnerTurns(t *testing.T) {
 		{"c_conv", enum.TurnOriginConversation, "conversation words"},
 		{"c_board", enum.TurnOriginBoard, "board words"},
 	} {
-		if _, err := app.Send(ctx, tc.convID, "gw1", "m1", tc.text, nil, appjob.SendOptions{Origin: origin(tc.kind)}, nil); err != nil {
+		opts := appjob.SendOptions{Origin: origin(tc.kind)}
+		switch tc.kind {
+		case enum.TurnOriginAutomation:
+			d := valueobject.NewAutomationDispatch("au_1", "nightly")
+			opts.Dispatch = &d
+		case enum.TurnOriginBoard:
+			d := valueobject.NewBoardDispatch("tk_1", "#1", "Ticket", "p1", valueobject.OwnerActor())
+			opts.Dispatch = &d
+		case enum.TurnOriginConversation:
+			r := valueobject.NewRelay("c_from", "lion", "ask")
+			opts.Relay = &r
+		}
+		if _, err := app.Send(ctx, tc.convID, "gw1", "m1", tc.text, nil, opts, nil); err != nil {
 			t.Fatal(err)
 		}
 		if _, ok := storedUser(t, app, tc.convID, tc.text); ok {

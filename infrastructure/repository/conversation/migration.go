@@ -14,6 +14,7 @@ import (
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/filemigration"
 )
 
@@ -46,6 +47,16 @@ func FileMigrationSteps() []filemigration.Step {
 			Version: 4,
 			Name:    "browser_recording_takeout",
 			Apply:   migrateBrowserRecordingTakeout,
+		},
+		{
+			Version: 6,
+			Name:    "agent_options_by_model",
+			Apply:   migrateAgentOptionsByModel,
+		},
+		{
+			Version: 7,
+			Name:    "dispatch_provenance",
+			Apply:   migrateDispatchProvenance,
 		},
 	}
 }
@@ -1141,4 +1152,212 @@ func migrateConversationAgentOptions(dir, backupDir, convID string) error {
 	slog.Info("file migration agent_options_map_to_list",
 		"conversation", convID, "options", len(picks))
 	return nil
+}
+
+func migrateAgentOptionsByModel(ctx context.Context, storageDir, backupDir string) error {
+	root := filepath.Join(storageDir, "conversations")
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	for _, e := range entries {
+		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+		if err := migrateConversationAgentOptionsByModel(filepath.Join(root, e.Name()), backupDir, e.Name()); err != nil {
+			return fmt.Errorf("conversation %s: %w", e.Name(), err)
+		}
+	}
+	return nil
+}
+
+// migrateConversationAgentOptionsByModel copies a released flat agentOptions
+// list under the room's current modelId base and removes agentOptions.
+func migrateConversationAgentOptionsByModel(dir, backupDir, convID string) error {
+	path := filepath.Join(dir, metaFile)
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	pairs, err := metaObjectPairs(raw)
+	if err != nil {
+		return fmt.Errorf("meta.json: %w", err)
+	}
+	for _, p := range pairs {
+		if p.key == "agentOptionsByModel" {
+			return nil
+		}
+	}
+	aoIdx := -1
+	modelIdx := -1
+	for i, p := range pairs {
+		if p.key == "agentOptions" {
+			aoIdx = i
+		}
+		if p.key == "modelId" {
+			modelIdx = i
+		}
+	}
+	if aoIdx < 0 {
+		return nil
+	}
+	var probe any
+	if err := json.Unmarshal(pairs[aoIdx].val, &probe); err != nil {
+		return fmt.Errorf("agentOptions: %w", err)
+	}
+	if _, ok := probe.([]any); !ok {
+		return nil // not the released list shape
+	}
+	modelID := ""
+	if modelIdx >= 0 {
+		var mid string
+		if err := json.Unmarshal(pairs[modelIdx].val, &mid); err != nil {
+			return fmt.Errorf("modelId: %w", err)
+		}
+		modelID = mid
+	}
+	base, _ := valueobject.ParseAgentModelID(modelID)
+	byModel, err := json.Marshal(map[string]json.RawMessage{base: pairs[aoIdx].val})
+	if err != nil {
+		return err
+	}
+	out := make([]metaKV, 0, len(pairs))
+	for i, p := range pairs {
+		if i == aoIdx {
+			continue
+		}
+		out = append(out, p)
+	}
+	out = append(out, metaKV{key: "agentOptionsByModel", val: byModel})
+	var b strings.Builder
+	b.Grow(len(raw) + 128)
+	b.WriteByte('{')
+	for i, p := range out {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		key, err := json.Marshal(p.key)
+		if err != nil {
+			return err
+		}
+		b.Write(key)
+		b.WriteByte(':')
+		b.Write(p.val)
+	}
+	b.WriteByte('}')
+	if err := backupMigrationFile(backupDir, convID, path); err != nil {
+		return err
+	}
+	if err := writeFileAtomic(path, []byte(b.String()), 0o600); err != nil {
+		return err
+	}
+	slog.Info("file migration agent_options_by_model", "conversation", convID, "model", base)
+	return nil
+}
+
+// migrateDispatchProvenance marks released automation and board prompts.
+// 0.2.1 stored origin automation or board on a user line with an empty
+// userType. Those lines become userType dispatch with dispatch {source}.
+// The name is unknown and is not guessed. A line that already has a type
+// or a sender record is left alone.
+func migrateDispatchProvenance(ctx context.Context, storageDir, backupDir string) error {
+	root := filepath.Join(storageDir, "conversations")
+	entries, err := os.ReadDir(root)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !entry.IsDir() {
+			continue
+		}
+		room := filepath.Join(root, entry.Name())
+		files, err := historyFiles(room)
+		if err != nil {
+			return fmt.Errorf("conversation %s: %w", entry.Name(), err)
+		}
+		for _, path := range files {
+			if err := rewriteDispatchFile(path, backupDir, entry.Name()); err != nil {
+				return fmt.Errorf("conversation %s: %w", entry.Name(), err)
+			}
+		}
+	}
+	return nil
+}
+
+func rewriteDispatchFile(path, backupDir, convID string) error {
+	lines, err := readLines(path)
+	if err != nil {
+		return err
+	}
+	changed := false
+	out := make([][]byte, 0, len(lines))
+	for _, line := range lines {
+		next, did, err := rewriteDispatchLine(line)
+		if err != nil {
+			return fmt.Errorf("%s: %w", filepath.Base(path), err)
+		}
+		if did {
+			changed = true
+		}
+		out = append(out, next)
+	}
+	if !changed {
+		return nil
+	}
+	if err := backupMigrationFile(backupDir, convID, path); err != nil {
+		return err
+	}
+	return writeFileAtomic(path, joinLines(out), 0o600)
+}
+
+func rewriteDispatchLine(line []byte) ([]byte, bool, error) {
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(line, &envelope); err != nil {
+		return nil, false, fmt.Errorf("corrupt line: %w", err)
+	}
+	if string(envelope["type"]) != `"message"` {
+		return line, false, nil
+	}
+	var data map[string]json.RawMessage
+	if err := json.Unmarshal(envelope["data"], &data); err != nil {
+		return nil, false, fmt.Errorf("corrupt message data: %w", err)
+	}
+	var role, userType, origin string
+	_ = json.Unmarshal(data["role"], &role)
+	_ = json.Unmarshal(data["userType"], &userType)
+	_ = json.Unmarshal(data["origin"], &origin)
+	if role != "user" || (userType != "" && userType != "origin") || (origin != "automation" && origin != "board") {
+		return line, false, nil
+	}
+	for _, key := range []string{"relay", "event", "handoff", "dispatch", "chat"} {
+		if _, ok := data[key]; ok {
+			return line, false, nil
+		}
+	}
+	data["userType"] = json.RawMessage(`"dispatch"`)
+	data["dispatch"] = json.RawMessage(`{"source":"` + origin + `"}`)
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return nil, false, err
+	}
+	envelope["data"] = raw
+	next, err := json.Marshal(envelope)
+	if err != nil {
+		return nil, false, err
+	}
+	return next, true, nil
 }

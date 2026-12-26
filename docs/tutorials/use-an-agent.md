@@ -33,5 +33,6 @@ This works on Linux and macOS (not yet tested on a real Mac) for the Claude and 
 - **Agent needs sign-in:** run that agent's own login command locally, then retry its model list in NusaShell.
 - **No model appears:** check the agent's CLI configuration and its ACP support.
 - **An update keeps waiting:** the agent still has a running turn, background task, or terminal. Let it finish, or stop it with **Restart** on the agent's page.
+- **Cursor says Workspace Trust Required:** Cursor CLI 2026.12.14 and later refuse an ACP session in a folder they have never trusted. When a Cursor room opens, NusaShell writes Cursor's workspace-trust marker for that room's folder. Cursor then treats the folder as trusted and loads its project config. You do not need to run `agent` interactively there, and the agent launch does not need `--yolo`.
 
 Next: [choose between models and agents](connect-a-model.md#choose-a-model), [pair an agent with a model in a fusion](fusions.md), or give a conversation a [project and working folders](projects-and-folders.md).

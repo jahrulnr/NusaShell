@@ -831,7 +831,7 @@ returns the shipped value (`on` for `default`, off for the rest).
 
 ## Managing fusions: `nusashell fusion`
 
-Configure the per-Fusion sidekick wait in **Settings → Fusions**; the CLI shows these values and preserves them on edits but has no wait-setting flags. The target defaults to 5 minutes (270 seconds after the 30-second margin). Progress-capable clients may wait without periodic releases by default; the setting can be disabled. External timeouts and cache retention are not guaranteed. See [Pair two runtimes in a fusion](tutorials/fusions.md#configure-the-wait).
+Configure the per-Fusion sidekick wait in **Settings → Fusions**; the CLI shows these values and preserves them on edits but has no wait-setting flags. The target defaults to 5 minutes (270 seconds after the 30-second margin). Targets under 5 minutes keep the full minute count. Progress-capable clients may wait without periodic releases by default; the setting can be disabled. External timeouts and cache retention are not guaranteed. See [Pair two runtimes in a fusion](tutorials/fusions.md#configure-the-wait).
 
 A *fusion* pairs a lead and one sidekick in a thread — the lead the owner
 talks to, and a persistent sidekick the lead hands work to. Each side is
@@ -1234,6 +1234,8 @@ nusashell contacts add --name "Me" --policy owner \
   --id whatsapp:6281234567890@s.whatsapp.net --id telegram:520213916
 nusashell contacts add --name "Bos" --policy trusted --id whatsapp:6281111111111@s.whatsapp.net
 nusashell contacts set contact_… --notes "formal Indonesian" --policy guest
+nusashell contacts set contact_… --off-channels telegram   # Off on Telegram only; "" clears
+nusashell contacts set contact_… --answer off       # Off everywhere; on turns it back on
 nusashell contacts merge contact_INTO contact_FROM   # FROM's addresses move to INTO
 nusashell contacts suggestions                      # same name; never merged on its own
 nusashell contacts group-set --channel whatsapp --chat 120363…@g.us --ceiling trusted --member-default refuse
@@ -1241,6 +1243,11 @@ nusashell contacts rule telegram ask                # strangers' direct chats
 nusashell contacts requests                         # senders turned away, newest first
 nusashell contacts dismiss --channel whatsapp --id 1234…@lid
 ```
+
+`--answer off` stops the assistant answering a person and keeps everything set
+for them; `--off-channels` does it for the channels it lists (`whatsapp`,
+`telegram`, separated by commas) and replaces the earlier list. Both work on
+your own contact; NusaBoss's reports still reach you there.
 
 `set --id` replaces a contact's addresses. `contacts list` prints one page —
 `{ items, page }` — and when more pages exist it says so on stderr
@@ -1359,7 +1366,7 @@ allowance is spent, as the running server last read it from the provider
 window shows its percent used and when it resets — `5h`, `7d`, `30d`, or a
 named bucket such as Cursor's `Auto` and `API`. Nothing is sent to a model,
 so it costs no quota to ask; a refresh may start the Claude or Codex agent
-to ask it for its usage, or run `cursor-agent models` so Cursor renews an
+to ask it for its usage, or run the configured Cursor command with `models` so Cursor renews an
 expired sign-in.
 
 - `nusashell usage agent:<id>` or `provider:<id>` prints one subject.
@@ -1433,7 +1440,7 @@ and on the model it brings when you name no `--agent` or `--provider`. With no r
 does not wait for the reply; follow it with `wait`. `export` writes JSONL into
 the calling thread's tool-output folder and prints the path. `read` cuts long text;
 `read --seq N` answers that one message whole, with each tool call's input
-and output. Project edit and delete are available through the resident conversation's
+and output. On a user message, `from` names who sent it: `owner`, another thread, an automation, a board ticket, or a system event. Project edit and delete are available through the resident conversation's
 MCP `edit_project` and `delete_project` tools; there is no corresponding CLI command.
 The owner-only **Enable global memory** and **Enable project memory** gates are
 edited in the WebUI project dialog, not through the CLI or the agent-facing

@@ -324,7 +324,7 @@ func countPromptText(rt *scriptedAgent, text string) int {
 	defer rt.mu.Unlock()
 	n := 0
 	for _, p := range rt.prompts {
-		if strings.Contains(p.Input.Content(), text) {
+		if strings.Contains(p.Inputs[0].Content(), text) {
 			n++
 		}
 	}

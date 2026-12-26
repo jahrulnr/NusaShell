@@ -92,7 +92,7 @@ func (r *oneShotRuntime) Prompt(_ context.Context, p dservice.AgentPrompt, onEve
 	return nil
 }
 
-func (r *oneShotRuntime) Options(context.Context, *aggregate.Agent, string) ([]dservice.AgentOption, dservice.OptionsState, dservice.OptionsSource, error) {
+func (r *oneShotRuntime) Options(context.Context, *aggregate.Agent, string, string) ([]dservice.AgentOption, dservice.OptionsState, dservice.OptionsSource, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return append([]dservice.AgentOption{}, r.offered...), dservice.OptionsReady, dservice.OptionsSourceAgentDefault, r.optionsErr
@@ -155,7 +155,7 @@ func TestOneShotRunsATrowlessThrowawaySession(t *testing.T) {
 	if got.Instructions != "be brief" {
 		t.Fatalf("instructions = %q", got.Instructions)
 	}
-	if got.Input.Content() != "name this" || got.Workspace != "/tmp/util-ws" || got.Model != "fake-explicit" {
+	if len(got.Inputs) == 0 || got.Inputs[0].Content() != "name this" || got.Workspace != "/tmp/util-ws" || got.Model != "fake-explicit" {
 		t.Fatalf("prompt = %+v", got)
 	}
 	if got.Persona != "" || got.ProjectInstructions != "" || got.Transcript != nil || len(got.MCPServers) != 0 || len(got.ExtraFolders) != 0 {

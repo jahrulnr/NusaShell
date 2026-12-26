@@ -33,6 +33,7 @@ type ImportedRoom struct {
 	// import: the history it protects must never land unmarked.
 	Sandboxed            bool
 	AgentOptions         valueobject.ConfigSelections
+	AgentOptionsByModel  map[string]valueobject.ConfigSelections
 	Routing              *valueobject.Routing
 	Usage                ImportedUsage
 	Studio               enum.ModelType

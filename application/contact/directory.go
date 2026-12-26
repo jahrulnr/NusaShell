@@ -86,7 +86,8 @@ type DirectoryEntry struct {
 	StatusReason  string                        `json:"statusReason"`
 	Recorded      bool                          `json:"recorded"`
 	Enabled       bool                          `json:"enabled"`
-	Configured    bool                          `json:"configured"` // true only for a record the owner saved
+	OffChannels   []string                      `json:"offChannels"` // the channels a recorded person is Off on
+	Configured    bool                          `json:"configured"`  // true only for a record the owner saved
 	ContactID     string                        `json:"contactId,omitempty"`
 	Policy        string                        `json:"policy,omitempty"`
 	Ceiling       string                        `json:"ceiling,omitempty"`
@@ -430,7 +431,7 @@ func personEntry(b *entryBuilder, rule func(string) enum.UnknownSenderRule, disc
 	})
 	e := DirectoryEntry{
 		Key: b.key, Kind: "person", Channels: b.channels, Name: b.name, NameSource: b.nameFrom,
-		Identities: b.ids, Sources: b.sources, Recorded: b.contact != nil, Health: []string{},
+		Identities: b.ids, Sources: b.sources, Recorded: b.contact != nil, OffChannels: []string{}, Health: []string{},
 	}
 	if len(b.ids) > 0 {
 		e.ExternalID = b.ids[0].ExternalID
@@ -446,10 +447,13 @@ func personEntry(b *entryBuilder, rule func(string) enum.UnknownSenderRule, disc
 		e.ContactID, e.Policy, e.Enabled, e.Configured = c.ID(), c.Policy().String(), c.Enabled(), c.Configured()
 		at := c.UpdatedAt()
 		e.UpdatedAt = &at
-		if c.Enabled() {
-			e.Status, e.StatusReason = personStatus(c.Policy()), "contact"
-		} else {
+		e.OffChannels = c.OffChannels()
+		// Blocked wins over Off, as it does at admission. A person Off on
+		// only some of their channels keeps their policy's word.
+		if c.Policy() != valueobject.ContactPolicyBlocked && !c.AnswersAnywhere() {
 			e.Status, e.StatusReason = "off", "disabled"
+		} else {
+			e.Status, e.StatusReason = personStatus(c.Policy()), "contact"
 		}
 	} else {
 		e.Status, e.StatusReason = "off", "stranger_rule"
@@ -487,7 +491,7 @@ func groupEntry(b *entryBuilder, live map[string]bool, liveErr bool, serving []v
 	}
 	e := DirectoryEntry{
 		Key: b.key, Kind: "group", Channels: b.channels, Name: b.name, NameSource: b.nameFrom,
-		ChatID: b.groupChatID(), Sources: b.sources, Recorded: b.group != nil, Health: []string{},
+		ChatID: b.groupChatID(), Sources: b.sources, Recorded: b.group != nil, OffChannels: []string{}, Health: []string{},
 		Participants: b.participants,
 	}
 	if b.hasSeen {
@@ -651,10 +655,11 @@ func sortEntries(rows []DirectoryEntry) {
 // seek so a page boundary can never disagree with the list order: the owner
 // first, then recorded before discovered, then newest LastSeenAt, then the
 // lowercased name, then the key — a total order, so names that differ only
-// in case still land on their keys.
+// in case still land on their keys. The owner is known by policy: their
+// status reads off when they are Off, and they stay first.
 func entryLess(a, b DirectoryEntry) bool {
-	if (a.Status == "owner") != (b.Status == "owner") {
-		return a.Status == "owner"
+	if (a.Policy == "owner") != (b.Policy == "owner") {
+		return a.Policy == "owner"
 	}
 	if a.Recorded != b.Recorded {
 		return a.Recorded
@@ -847,8 +852,9 @@ func badQuery(msg string) error {
 
 // personDirectoryFilter narrows people by the server Status: allowed is
 // every policy status that answers (owner, trusted, guest, custom — a
-// stranger the channel answers as a guest included), off and blocked their
-// own words, attention any entry carrying a health badge.
+// stranger the channel answers as a guest included), off its own word plus
+// anyone Off on a channel they have an address on, blocked its own word,
+// attention any entry carrying a health badge.
 func personDirectoryFilter(f string) (func(DirectoryEntry) bool, error) {
 	switch f {
 	case "", "all":
@@ -862,7 +868,10 @@ func personDirectoryFilter(f string) (func(DirectoryEntry) bool, error) {
 			return false
 		}, nil
 	case "off":
-		return func(e DirectoryEntry) bool { return e.Status == "off" }, nil
+		return func(e DirectoryEntry) bool {
+			return e.Status == "off" || e.Recorded && e.Status != "blocked" &&
+				slices.ContainsFunc(e.Identities, func(x valueobject.ContactIdentity) bool { return slices.Contains(e.OffChannels, x.Channel) })
+		}, nil
 	case "blocked":
 		return func(e DirectoryEntry) bool { return e.Status == "blocked" }, nil
 	case "attention":
@@ -931,7 +940,7 @@ type directoryCursor struct {
 }
 
 func encodeDirectoryCursor(e DirectoryEntry) string {
-	cur := directoryCursor{Owner: e.Status == "owner", Recorded: e.Recorded, Name: e.Name, Key: e.Key}
+	cur := directoryCursor{Owner: e.Policy == "owner", Recorded: e.Recorded, Name: e.Name, Key: e.Key}
 	if e.LastSeenAt != nil {
 		cur.Seen = e.LastSeenAt.UTC().Format(time.RFC3339Nano)
 	}
@@ -950,7 +959,7 @@ func decodeDirectoryCursor(s string) (DirectoryEntry, error) {
 	}
 	e := DirectoryEntry{Key: cur.Key, Name: cur.Name, Recorded: cur.Recorded}
 	if cur.Owner {
-		e.Status = "owner"
+		e.Policy = "owner"
 	}
 	if cur.Seen != "" {
 		t, err := time.Parse(time.RFC3339Nano, cur.Seen)

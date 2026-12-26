@@ -321,16 +321,7 @@ func (app *ConversationApp) persistAcceptedLine(ctx context.Context, convID stri
 	if err != nil {
 		return nil, apperror.New(400, "invalid recorded message", err)
 	}
-	switch {
-	case in.Relay != nil:
-		msg.SetUserType(enum.LLMUserTypeRelay)
-		msg.SetRelay(*in.Relay)
-	case in.Event != nil:
-		msg.SetUserType(enum.LLMUserTypeEvent)
-		msg.SetEvent(*in.Event)
-	default:
-		msg.SetUserType(enum.LLMUserTypeRelay)
-	}
+	// NewUserMessage already set the type and every record from the input.
 	if steer && msg.InputID() == "" {
 		msg.SetInputID(msg.ID())
 	}
@@ -342,6 +333,9 @@ func (app *ConversationApp) persistAcceptedLine(ctx context.Context, convID stri
 	// canceled sender must not sneak a line past the agent check.
 	deps := app.depsSnapshot()
 	if info, err := deps.Convs.Info(context.WithoutCancel(ctx), convID); err == nil {
+		if _, _, err := deps.ProjectSidekick(context.WithoutCancel(ctx), &info); err != nil {
+			return nil, err
+		}
 		agent := agentOverride
 		if agent == "" {
 			agent = info.AgentID

@@ -994,3 +994,114 @@ func TestListQueryWords(t *testing.T) {
 		t.Fatalf("external id q = %+v %v", page, err)
 	}
 }
+
+// Off on one channel through the use cases: create and patch carry the list,
+// a merge keeps the survivor's, and an unknown name changes nothing.
+func TestOffChannelsCreateUpdateMerge(t *testing.T) {
+	a, _, ctx := setup(t)
+	ana, err := a.Create(ctx, CreateInput{Name: "Ana", Policy: "trusted", OffChannels: []string{"Telegram", "telegram"}, Identities: []valueobject.ContactIdentity{cid("telegram", "1")}})
+	if err != nil || !slices.Equal(ana.OffChannels, []string{"telegram"}) {
+		t.Fatalf("create %+v %v", ana, err)
+	}
+	budi, err := a.Create(ctx, CreateInput{Name: "Budi", Policy: "trusted", Identities: []valueobject.ContactIdentity{cid("whatsapp", "2")}})
+	if err != nil || budi.OffChannels == nil || len(budi.OffChannels) != 0 {
+		t.Fatalf("create without a list %#v %v", budi.OffChannels, err)
+	}
+	if budi, err = a.Update(ctx, budi.ID, UpdateInput{OffChannels: &[]string{"whatsapp"}}); err != nil || !slices.Equal(budi.OffChannels, []string{"whatsapp"}) {
+		t.Fatalf("patch %+v %v", budi, err)
+	}
+	name := "Budi S"
+	if _, err := a.Update(ctx, budi.ID, UpdateInput{Name: &name, OffChannels: &[]string{"signal"}}); apperror.As(err).StatusCode() != 400 {
+		t.Fatalf("unknown channel: %v", err)
+	}
+	if got, _ := a.Get(ctx, budi.ID); got.Name != "Budi" || !slices.Equal(got.OffChannels, []string{"whatsapp"}) {
+		t.Fatalf("a refused patch changed the contact: %+v", got)
+	}
+	merged, err := a.Merge(ctx, ana.ID, budi.ID)
+	if err != nil || len(merged.Identities) != 2 || !merged.Enabled || !slices.Equal(merged.OffChannels, []string{"telegram"}) {
+		t.Fatalf("merge %+v %v", merged, err)
+	}
+}
+
+// Linking a WhatsApp LID to a contact that is Off there does not turn the
+// channel back on, and the refusal records no request.
+func TestResolveLinksWhileOffOnTheChannel(t *testing.T) {
+	a, _, ctx := setup(t)
+	pn, lid := cid("whatsapp", "6281@s.whatsapp.net"), cid("whatsapp", "999@lid")
+	ana, err := a.Create(ctx, CreateInput{Name: "Ana", Policy: "trusted", OffChannels: []string{"whatsapp"}, Identities: []valueobject.ContactIdentity{pn, cid("telegram", "42")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetUnknownRule(ctx, "whatsapp", "ask"); err != nil {
+		t.Fatal(err)
+	}
+	adm, err := a.Resolve(ctx, ResolveInput{Channel: "whatsapp", Sender: []valueobject.ContactIdentity{pn, lid}, SenderName: "Ana"})
+	if err != nil || adm.Admit || adm.Reason != aggregate.RefuseOff || adm.AskOwner {
+		t.Fatalf("resolve on whatsapp %+v %v", adm, err)
+	}
+	got, err := a.Get(ctx, ana.ID)
+	if err != nil || !slices.Contains(got.Identities, lid) || !slices.Equal(got.OffChannels, []string{"whatsapp"}) {
+		t.Fatalf("after linking %+v %v", got, err)
+	}
+	if reqs, _ := a.Requests(ctx); len(reqs) != 0 {
+		t.Fatalf("an off sender recorded a request: %+v", reqs)
+	}
+	adm, err = a.Resolve(ctx, ResolveInput{Channel: "telegram", Sender: []valueobject.ContactIdentity{cid("telegram", "42")}})
+	if err != nil || !adm.Admit || adm.Contact == nil {
+		t.Fatalf("resolve on telegram %+v %v", adm, err)
+	}
+}
+
+// What an Off contact configures never reaches a turn, their group persona
+// included — on the channel they are Off on, and only there.
+func TestSpeakerBriefsSkipOffChannels(t *testing.T) {
+	a, _, ctx := setup(t)
+	ids := []valueobject.ContactIdentity{cid("telegram", "42"), cid("whatsapp", "6281@s.whatsapp.net")}
+	ana, err := a.Create(ctx, CreateInput{Name: "Ana", Policy: "trusted", Brief: "my manager", OffChannels: []string{"telegram"}, Identities: ids})
+	if err != nil {
+		t.Fatal(err)
+	}
+	notes, err := a.SpeakerBriefs(ctx, ids)
+	if err != nil || len(notes) != 1 || notes["whatsapp|6281@s.whatsapp.net"].Brief != "my manager" {
+		t.Fatalf("notes off on telegram %+v %v", notes, err)
+	}
+	off := false
+	if _, err := a.Update(ctx, ana.ID, UpdateInput{Enabled: &off}); err != nil {
+		t.Fatal(err)
+	}
+	if notes, err = a.SpeakerBriefs(ctx, ids); err != nil || len(notes) != 0 {
+		t.Fatalf("notes while off %+v %v", notes, err)
+	}
+}
+
+// A sender admitted at acceptance and not any more has its own code; a
+// sender the channel never verified keeps channel_access.
+func TestAuthorizeTurnSenderRefusedCode(t *testing.T) {
+	a, _, ctx := setup(t)
+	ana, err := a.Create(ctx, CreateInput{Name: "Ana", Policy: "trusted", Identities: []valueobject.ContactIdentity{cid("telegram", "42")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := valueobject.NewChatSource("telegram", "Ana", false, "", 0)
+	source.Actor = &valueobject.ChannelActor{ChatID: "42", Identities: []valueobject.ContactIdentity{cid("telegram", "42")}}
+	if _, err := a.AuthorizeTurn(ctx, source); err != nil {
+		t.Fatal(err)
+	}
+	on, blocked := true, "blocked"
+	for name, in := range map[string]UpdateInput{
+		"off on telegram": {OffChannels: &[]string{"telegram"}},
+		"blocked":         {Enabled: &on, OffChannels: &[]string{}, Policy: &blocked},
+	} {
+		if _, err := a.Update(ctx, ana.ID, in); err != nil {
+			t.Fatal(err)
+		}
+		_, err := a.AuthorizeTurn(ctx, source)
+		if ae := apperror.As(err); ae.Code() != CodeSenderRefused || ae.StatusCode() != 403 {
+			t.Fatalf("%s: %v (%s)", name, err, ae.Code())
+		}
+	}
+	source.Actor = nil
+	if _, err := a.AuthorizeTurn(ctx, source); apperror.As(err).Code() != "channel_access" {
+		t.Fatalf("unverified sender: %v", err)
+	}
+}

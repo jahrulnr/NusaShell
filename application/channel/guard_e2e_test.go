@@ -295,7 +295,7 @@ func newGuardE2E(t *testing.T, decide func(checkpoint, subject string) stubAnswe
 	if !ok {
 		t.Fatal("trusted builtin policy missing")
 	}
-	adm := aggregate.AdmitSender(contact, false, nil, enum.UnknownSenderRefuse)
+	adm := aggregate.AdmitSender("telegram", contact, false, nil, enum.UnknownSenderRefuse)
 	adm.Access = trusted.Rules()
 	// The built-ins start with every checkpoint off (#127); this suite
 	// exercises the guard, so the contact turns them all on.

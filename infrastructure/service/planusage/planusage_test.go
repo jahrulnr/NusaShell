@@ -523,6 +523,86 @@ func TestCursorSecondExpiredAnswerIsReturned(t *testing.T) {
 
 // An npx-style launcher resolves to the cursor brand for the read, but the
 // renewal run needs the cursor-agent command itself.
+func cursorAgentLauncher(t *testing.T) (command string, cleanup func()) {
+	t.Helper()
+	dir := t.TempDir()
+	cursor := filepath.Join(dir, "cursor-agent")
+	if err := os.WriteFile(cursor, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	launcher := filepath.Join(dir, "agent")
+	if err := os.Symlink(cursor, launcher); err != nil {
+		t.Skip("symlink:", err)
+	}
+	return launcher, func() {}
+}
+
+func TestReadAgentAgentSymlinkResolvesToCursor(t *testing.T) {
+	command, _ := cursorAgentLauncher(t)
+	files := fakeFiles{"/cfg/cursor/auth.json": `{"accessToken":"live-token"}`}
+	srv, _ := cursorUsageServer(t, func(string) (int, string) {
+		return http.StatusOK, cursorUsageOK
+	}, `{"planInfo":{"planName":"Pro"}}`)
+	src := New(srv.Client(), files, Options{CursorURL: srv.URL})
+	usage, err := src.ReadAgent(context.Background(), testAgent(t, command, map[string]string{"XDG_CONFIG_HOME": "/cfg"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if usage.Provider != "cursor" || usage.Primary == nil || usage.Primary.UsedPercent != 40 {
+		t.Fatalf("usage = %+v", usage)
+	}
+}
+
+func TestReadAgentAgentNotResolvingToCursorStaysUnsupported(t *testing.T) {
+	dir := t.TempDir()
+	other := filepath.Join(dir, "not-cursor")
+	if err := os.WriteFile(other, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	launcher := filepath.Join(dir, "agent")
+	if err := os.Symlink(other, launcher); err != nil {
+		t.Skip("symlink:", err)
+	}
+	src := New(http.DefaultClient, fakeFiles{}, Options{})
+	usage, err := src.ReadAgent(context.Background(), testAgent(t, launcher, nil))
+	if !errors.Is(err, dservice.ErrPlanUsageUnsupported) {
+		t.Fatalf("err = %v, want unsupported", err)
+	}
+	if usage.Provider != "" {
+		t.Fatalf("usage = %+v", usage)
+	}
+}
+
+func TestCursorRenewRunsConfiguredAgentLauncher(t *testing.T) {
+	command, _ := cursorAgentLauncher(t)
+	files := cursorRenewFiles()
+	srv, _ := cursorUsageServer(t, func(token string) (int, string) {
+		if token == "new-token" {
+			return http.StatusOK, cursorUsageOK
+		}
+		return http.StatusUnauthorized, `{}`
+	}, `{"planInfo":{"planName":"Pro"}}`)
+	var runName string
+	var runArgs []string
+	run := func(_ context.Context, _ []string, _ string, name string, args ...string) ([]byte, []byte, error) {
+		runName = name
+		runArgs = append([]string(nil), args...)
+		files["/cfg/cursor/auth.json"] = `{"accessToken":"new-token"}`
+		return nil, nil, nil
+	}
+	src := New(srv.Client(), files, Options{CursorURL: srv.URL, Run: run})
+	usage, err := src.ReadAgent(context.Background(), testAgent(t, command, cursorRenewEnv()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if usage.Primary == nil || usage.Primary.UsedPercent != 40 {
+		t.Fatalf("usage = %+v", usage)
+	}
+	if runName != command || strings.Join(runArgs, " ") != "models" {
+		t.Fatalf("renew run = %q %v, want %q [models]", runName, runArgs, command)
+	}
+}
+
 func TestCursorLauncherDoesNotRenew(t *testing.T) {
 	files := cursorRenewFiles()
 	srv, usageCalls := cursorUsageServer(t, func(string) (int, string) {

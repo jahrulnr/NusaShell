@@ -21,8 +21,9 @@ import (
 // test can count the follow-up prompts a run of pending steering became.
 type followStub struct {
 	dservice.AgentRuntime
-	mu     sync.Mutex
-	inputs []entity.Message
+	mu      sync.Mutex
+	inputs  []entity.Message
+	prompts [][]entity.Message
 }
 
 func (s *followStub) Exclusive(ctx context.Context, _ string, fn func(context.Context) error) error {
@@ -31,12 +32,15 @@ func (s *followStub) Exclusive(ctx context.Context, _ string, fn func(context.Co
 
 func (s *followStub) Prompt(_ context.Context, p dservice.AgentPrompt, _ event.TurnEventHandler, _ dservice.Approver) error {
 	s.mu.Lock()
-	s.inputs = append(s.inputs, p.Input)
+	if len(p.Inputs) > 0 {
+		s.inputs = append(s.inputs, p.Inputs[0])
+	}
+	s.prompts = append(s.prompts, append([]entity.Message(nil), p.Inputs...))
 	s.mu.Unlock()
 	if p.OnStarted != nil {
 		p.OnStarted()
 	}
-	m, err := entity.NewMessage(enum.RoleAssistant, "ack "+p.Input.Content())
+	m, err := entity.NewMessage(enum.RoleAssistant, "ack "+p.Inputs[0].Content())
 	if err != nil {
 		return err
 	}
@@ -56,6 +60,12 @@ func (s *followStub) promptInputs() []entity.Message {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]entity.Message(nil), s.inputs...)
+}
+
+func (s *followStub) promptRuns() [][]entity.Message {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([][]entity.Message(nil), s.prompts...)
 }
 
 // followQueue answers durable claims: the ids in withdrawn report the

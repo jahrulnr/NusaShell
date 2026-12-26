@@ -150,6 +150,36 @@ func catalogModelRows(advertised []advertisedModel, current string, declared map
 	return models, currentKey
 }
 
+// foldConfigResponse applies a set_config_option response to the stored list.
+// A response that carries defining fields for two or more options is the
+// offered list and replaces the stored list, the same way a
+// config_option_update does. A response that names one option, or only
+// bare ids, is a patch and absorbConfigResponse merges it.
+func foldConfigResponse(stored, update json.RawMessage) json.RawMessage {
+	if definingOptionCount(update) >= 2 {
+		return update
+	}
+	return absorbConfigResponse(stored, update)
+}
+
+// definingOptionCount counts response entries that name an id and carry a
+// definition. Invalid JSON counts as 0.
+func definingOptionCount(raw json.RawMessage) int {
+	var opts []map[string]json.RawMessage
+	if json.Unmarshal(raw, &opts) != nil {
+		return 0
+	}
+	n := 0
+	for _, o := range opts {
+		var id string
+		_ = json.Unmarshal(o["id"], &id)
+		if id != "" && carriesOption(o) {
+			n++
+		}
+	}
+	return n
+}
+
 // absorbConfigResponse folds a set_config_option response into the session's
 // catalog. A response is not the offered list — it names what the write changed,
 // and an agent may answer with only that entry. An option the response omits

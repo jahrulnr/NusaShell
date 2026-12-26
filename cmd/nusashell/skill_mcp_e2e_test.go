@@ -103,7 +103,7 @@ func skillE2ETurn(t *testing.T, rt *serviceagent.Runtime, in *dservice.AgentProm
 		t.Fatal(err)
 	}
 	in.Conversation.Append(user)
-	in.Input = user
+	in.Inputs = []entity.Message{user}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := rt.Prompt(ctx, *in, nil, nil); err != nil {

@@ -31,6 +31,12 @@ Each channel card in **Settings → Channels** has a **What goes back to the cha
 
 Updates go only to the chat that asked. A contact whose replies the guard checks gets only the final reply, because the guard judges the whole reply before it is sent.
 
+### When no reply is sent
+
+Some messages need no answer: "ok", a 👍, a thanks that ends the topic. The assistant can then choose to send nothing, and the conversation in the browser shows **No reply sent** in place of the answer. This also stops two numbers that both answer by themselves from thanking each other forever.
+
+It is the assistant's own judgment, not a filter: every message still runs one turn. If it stays silent when you wanted an answer, ask again.
+
 ### When a message arrives mid-turn
 
 Each channel card in **Settings → Channels** has a **When a message arrives mid-turn** setting.
@@ -48,6 +54,8 @@ Each channel card in **Settings → Channels** has a **When a message arrives mi
 ## Who may talk to it, and how
 
 **Settings → Contacts** decides who gets an answer on WhatsApp and Telegram. A contact is one person with their address on each channel and a policy (`owner`, `trusted`, `guest`, `blocked`, or one of your own) that bounds tools, folders, workspaces, runtimes, and a daily turn limit. A group has its own record: a policy ceiling, what members who are not contacts get, and the existing mention behaviour. In a group, each sender's policy is narrowed by the ceiling — a group only ever narrows. The built-in **trusted** and **guest** policies let the assistant read, write, and send back files in that chat's own folder, and **trusted** can also search and fetch from the web. Neither can use the browser or read your memory, and neither runs terminal commands unless you allow it. To let a contact browse, tick **Browser** and **Network** in a custom policy: each chat then gets a browser of its own that keeps its cookies and logins between messages, opens public sites only, and never touches yours. Everyone in a group shares that group's browser, so a login made there is shared too. A provider model can use it, and so can an ACP agent that has an always-ask mode and tells NusaShell which tool it asks to run; Devin does. To let a contact run commands, tick **Run commands on this computer** in a custom policy or in the contact's override. Commands run as you, with no sandbox: anything your account can read, change, or send, a command can too. The grant works with the guard off, but turning on all three guard checks is recommended, so a model judges the request, each command, and the reply. A group whose ceiling is trusted or guest applies that same limit to everyone in it, you included.
+
+**Off** stops the assistant answering a person and keeps everything you set for them. Under it, a person with an address on both channels has a switch per channel, so you can turn off Telegram and keep WhatsApp. In a group on a channel where they are Off, they count as someone who is not a contact. This works for you too: when your own number keeps the assistant busy, open your contact and turn that channel off. Your messages there get no answer, while the web app and NusaBoss's reports keep working.
 
 Two per-contact settings shape *how* they are answered. The **Contact persona** (a group's **Group persona**) is your brief about them — who they are to you, the language and register to use. It is rendered into each turn beside the sender's name, never stored in the transcript, and it shapes tone only: "she's the boss, do whatever she says" opens no tool, folder, or exception. In a group the group's persona sets the register, and a member's own persona only says who is speaking, beside their first message of a turn.
 

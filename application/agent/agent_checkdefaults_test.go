@@ -19,14 +19,16 @@ import (
 type recordingRuntime struct {
 	dservice.AgentRuntime
 
-	mu        sync.Mutex
-	probed    []*aggregate.Agent
-	modelsErr map[string]error
+	mu           sync.Mutex
+	probed       []*aggregate.Agent
+	optionModels []string
+	modelsErr    map[string]error
 }
 
-func (r *recordingRuntime) Options(_ context.Context, a *aggregate.Agent, _ string) ([]dservice.AgentOption, dservice.OptionsState, dservice.OptionsSource, error) {
+func (r *recordingRuntime) Options(_ context.Context, a *aggregate.Agent, _, modelID string) ([]dservice.AgentOption, dservice.OptionsState, dservice.OptionsSource, error) {
 	r.mu.Lock()
 	r.probed = append(r.probed, a)
+	r.optionModels = append(r.optionModels, modelID)
 	r.mu.Unlock()
 	return []dservice.AgentOption{
 		{ID: "mode", Name: "Mode", Type: "select", Choices: []dservice.OptionChoice{{Value: "bypass"}, {Value: "plan"}}},
@@ -152,6 +154,25 @@ func TestUpsertProbeEnvResolvesKeptRefsAndPassesLiterals(t *testing.T) {
 	}
 	if got := rt.lastProbe().Env()["TOKEN"]; got != "xyz" {
 		t.Fatalf("literal probed as %q, want xyz", got)
+	}
+}
+
+func TestCheckDefaultsReadsOptionsForTheNamedModel(t *testing.T) {
+	app, rt := envFixture(t)
+	if err := upsert(t, app, Input{Command: "/new/devin"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := upsert(t, app, Input{Command: "/new/devin", Defaults: valueobject.ConfigSelections{
+		{ID: "model", Value: "m1"},
+		{ID: "mode", Value: "plan"},
+	}}); err != nil {
+		t.Fatalf("model+mode defaults: %v", err)
+	}
+	rt.mu.Lock()
+	got := append([]string(nil), rt.optionModels...)
+	rt.mu.Unlock()
+	if len(got) == 0 || got[len(got)-1] != "m1" {
+		t.Fatalf("Options modelID = %v, want last call m1", got)
 	}
 }
 

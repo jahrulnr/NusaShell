@@ -78,7 +78,7 @@ func (d Deps) fusionRole(ctx context.Context, conv *aggregate.Conversation) (str
 	if conv.FusionID() == "" || d.Fusions == nil {
 		return "", nil
 	}
-	f, _, err := d.roomFusion(ctx, conv)
+	f, _, err := d.roomFusion(ctx, conv.FusionID(), conv.SidekickOf())
 	if err != nil {
 		return "", err
 	}

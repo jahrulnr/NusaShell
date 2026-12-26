@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { newTurn, applyFrame, snapshotSegments, historyItems, liveHistory, liveSegments, joinText, group, thoughtRuns, foldGhosts, isGhostTool, toolSummary, toolFailed, closeStatus, toolEnding, userLayout, formatDuration, toolClock, provenance, chatOrigin, handoffTitle, relayName, turnEnds, turnEndDetails, replyPace, toolRoom, shortHandle, reminderBody, reminderBodies } from '../lib/turn.js';
+import { newTurn, applyFrame, snapshotSegments, historyItems, liveHistory, liveSegments, joinText, group, thoughtRuns, foldGhosts, isGhostTool, toolSummary, toolFailed, closeStatus, toolEnding, userLayout, formatDuration, toolClock, provenance, chatOrigin, handoffTitle, relayName, senderHead, isPrompt, turnEnds, turnEndDetails, replyPace, toolRoom, shortHandle, reminderBody, reminderBodies } from '../lib/turn.js';
 
 const turn = () => newTurn({ turnId: 't1', requestId: 'r1', conversationId: 'c1', kind: 'send' });
 const frame = (type, payload, seq) => ({ type, payload, seq });
@@ -483,7 +483,7 @@ test('a relay header is named by its provenance, not its text', () => {
     id: 'm1', role: 'user', userType: 'relay', content: 'ship it',
     relay: { id: 'c_self', label: 'otter', title: 'Planner' },
   }])[0];
-  assert.equal(userLayout(item).relayed, true);
+  assert.equal(userLayout(item).foreign, true);
   assert.deepEqual(item.relay, { id: 'c_self', label: 'otter', title: 'Planner' });
   assert.equal(item.msg.content, 'ship it', 'the body is only what the sender wrote');
   assert.equal(relayName(item.relay), '@otter');
@@ -493,10 +493,11 @@ test('a relay header is named by its provenance, not its text', () => {
   assert.equal(relayName({ id: 'c_A1', label: '', title: '' }), 'c_A1');
   const long = relayName({ id: 'c_4TCLFPOTI7LSWB4FYSYZWY4V5N', label: '', title: '' });
   assert.equal(long, 'c_4TCLFPOTI7…', 'a long id still shortens');
-  // no provenance at all renders nothing — a relay the server marks but
-  // whose record predates it is a plain message
+  // a relay the server marks but whose record predates it still names
+  // the sender as Another thread, never as the owner
   const bare = historyItems([{ id: 'm2', role: 'user', userType: 'relay', content: 'older head-in-text' }])[0];
-  assert.equal(bare.relay, undefined, 'no head to draw from data');
+  assert.equal(bare.relay, undefined, 'no record to draw from');
+  assert.equal(senderHead(bare).name, 'Another thread');
 });
 
 test('turnEnds marks each turn\'s last item with the Markdown the turn said', () => {
@@ -939,22 +940,22 @@ test('a relayed prompt is told by its field, not by its text', () => {
 
   // the server says relay: its artefacts stay inside the block, no edit
   const relayed = userLayout({ userType: 'relay' });
-  assert.deepEqual(relayed, { relayed: true, extras: 'relay', editable: false });
+  assert.deepEqual(relayed, { foreign: true, extras: 'foreign', editable: false });
 
   // an owner message that merely starts like a relay is the owner's own
   const own = userLayout({});
-  assert.deepEqual(own, { relayed: false, extras: 'own', editable: true });
+  assert.deepEqual(own, { foreign: false, extras: 'own', editable: true });
   const ownItem = historyItems([{ id: 'm1', role: 'user', content: head }])[0];
-  assert.equal(userLayout(ownItem).relayed, false, 'the text does not decide it');
+  assert.equal(userLayout(ownItem).foreign, false, 'the text does not decide it');
   assert.equal(userLayout(ownItem).editable, true, 'so its Edit stays');
 
   // a relay the server marks but whose provenance is missing (a record that
-  // predates the field) is still not editable — and renders as a plain
-  // message, its head not guessed from the text
+  // predates the field) is still not editable, and still names Another thread
   const bare = historyItems([{ id: 'm2', role: 'user', content: 'no head here', userType: 'relay' }])[0];
-  assert.equal(userLayout(bare).relayed, true);
+  assert.equal(userLayout(bare).foreign, true);
   assert.equal(bare.relay, undefined);
   assert.equal(userLayout(bare).editable, false);
+  assert.equal(senderHead(bare).name, 'Another thread');
 
   // a note is not a prompt
   assert.equal(historyItems([{ id: 'm3', role: 'user', userType: 'system', content: 'note' }])[0].kind, 'note');
@@ -985,7 +986,10 @@ test('a compaction checkpoint becomes one divider between the messages it seals'
   // the owner's own and a relayed prompt are still prompts
   const relay = historyItems([{ id: 'm7', role: 'user', userType: 'relay', content: 'x' }])[0];
   assert.equal(relay.kind, 'user');
-  assert.equal(userLayout(relay).relayed, true);
+  assert.equal(userLayout(relay).foreign, true);
+  const dispatched = historyItems([{ id: 'm8', role: 'user', userType: 'dispatch', content: 'run', dispatch: { source: 'automation', id: 'au_1', name: 'Watch' } }])[0];
+  assert.equal(dispatched.kind, 'user');
+  assert.equal(isPrompt(dispatched.msg), true, 'a dispatch is still a prompt the room owes an answer');
 });
 
 // A tool row that points at another room shows a name, never a raw id: the
@@ -1218,6 +1222,92 @@ test('steer frames and snapshots keep handoff and chat provenance', () => {
   const s = turn();
   snapshotSegments(s, [{ kind: 'steer', inputId: 'i1', text: 'brief', final: true, userType: 'relay', handoff: { kind: 'next' } }]);
   assert.deepEqual(s.segments[0].handoff, { kind: 'next' });
+});
+
+test('steer frames and snapshots keep dispatch provenance', () => {
+  const t = turn();
+  applyFrame(t, frame('turn.steer', { inputId: 'm_d', text: 'run the watch', final: true, userType: 'dispatch', dispatch: { source: 'automation', id: 'au_1', name: 'WEC CVE watch' } }, 0));
+  assert.equal(t.segments[0].userType, 'dispatch');
+  assert.deepEqual(t.segments[0].dispatch, { source: 'automation', id: 'au_1', name: 'WEC CVE watch' });
+  assert.equal(userLayout(t.segments[0]).editable, false);
+
+  const s = turn();
+  snapshotSegments(s, [{ kind: 'steer', inputId: 'i1', text: 'assign', final: true, userType: 'dispatch', dispatch: { source: 'board', ref: '448', name: 'Title', projectId: 'p1' } }]);
+  assert.equal(s.segments[0].dispatch.source, 'board');
+  assert.equal(userLayout(s.segments[0]).foreign, true);
+});
+
+test('provenance keeps each of the seven kinds only from its record', () => {
+  assert.deepEqual(provenance({ userType: 'origin' }), { userType: 'origin' });
+  assert.deepEqual(provenance({ userType: 'relay', relay: { id: 'c_1', label: 'lion' } }).relay.id, 'c_1');
+  assert.equal(provenance({ userType: 'relay', relay: {} }).relay, undefined);
+  assert.deepEqual(provenance({ userType: 'event', event: { source: 'board' } }).event.source, 'board');
+  assert.equal(provenance({ userType: 'event', event: {} }).event, undefined);
+  assert.deepEqual(provenance({ userType: 'relay', handoff: { kind: 'next' } }).handoff.kind, 'next');
+  assert.equal(provenance({ handoff: {} }).handoff, undefined);
+  assert.deepEqual(provenance({ userType: 'dispatch', dispatch: { source: 'automation', name: 'Watch' } }).dispatch.source, 'automation');
+  assert.equal(provenance({ userType: 'dispatch', dispatch: { name: 'Watch' } }).dispatch, undefined);
+  assert.deepEqual(provenance({ chat: { channel: 'whatsapp', sender: 'Ana' } }).chat.sender, 'Ana');
+  assert.equal(provenance({ chat: {} }).chat, undefined);
+  assert.equal(provenance({ userType: 'harness' }).userType, 'harness');
+  assert.equal(provenance({ userType: 'system' }).userType, 'system');
+  assert.equal(provenance({ userType: 'compaction' }).userType, 'compaction');
+});
+
+test('senderHead names every foreign kind from its record', () => {
+  const room = { info: { projectId: 'p1', sidekickOf: 'c_lead' } };
+  assert.equal(senderHead({}), null);
+  assert.equal(senderHead({ userType: 'origin' }), null);
+
+  const relay = senderHead({ userType: 'relay', relay: { id: 'c_1', label: 'lion', title: 'Heartbeat' } });
+  assert.equal(relay.eyebrow, 'Relayed');
+  assert.equal(relay.name, '@lion');
+  assert.equal(relay.detail, 'Heartbeat');
+  assert.equal(relay.href, '#/c/c_1');
+  assert.equal(relay.icon, 'bot');
+
+  const bare = senderHead({ userType: 'relay' });
+  assert.equal(bare.name, 'Another thread');
+  assert.equal(bare.href, '');
+
+  const handoff = senderHead({ userType: 'relay', handoff: { kind: 'update', id: 'c_lead', label: 'dragonfly', title: 'Lead' } }, room);
+  assert.equal(handoff.eyebrow, 'Fusion lead');
+  assert.equal(handoff.name, 'Update from the lead');
+  assert.equal(handoff.detail, '@dragonfly');
+  assert.equal(handoff.href, '#/c/c_lead');
+  const handoffNoId = senderHead({ userType: 'relay', handoff: { kind: 'first', title: 'Lead room' } }, room);
+  assert.equal(handoffNoId.detail, 'Lead room');
+  assert.equal(handoffNoId.href, '#/c/c_lead');
+  const handoffBare = senderHead({ userType: 'relay', handoff: { kind: 'next' } }, {});
+  assert.equal(handoffBare.detail, '');
+  assert.equal(handoffBare.href, '');
+
+  const auto = senderHead({ userType: 'dispatch', dispatch: { source: 'automation', id: 'au_1', name: 'WEC CVE watch' } });
+  assert.equal(auto.eyebrow, 'Automation');
+  assert.equal(auto.name, 'WEC CVE watch');
+  assert.equal(auto.href, '#/settings/automations/au_1');
+  assert.equal(auto.icon, 'clock');
+  const autoBare = senderHead({ userType: 'dispatch', dispatch: { source: 'automation' } });
+  assert.equal(autoBare.name, 'Automation');
+  assert.equal(autoBare.eyebrow, '');
+  assert.equal(autoBare.href, '');
+
+  const board = senderHead({ userType: 'dispatch', dispatch: { source: 'board', ref: '##448', name: 'Title', projectId: 'p1', by: { kind: 'owner' } } }, room);
+  assert.equal(board.eyebrow, 'Board');
+  assert.equal(board.name, '#448');
+  assert.equal(board.detail, 'Title');
+  assert.equal(board.by, 'Assigned by you');
+  assert.equal(board.ticket, '448');
+  assert.equal(board.icon, 'board');
+  const thread = senderHead({ userType: 'dispatch', dispatch: { source: 'board', ref: '448', projectId: 'p1', by: { kind: 'thread', name: '@@hornet', id: 'c_h' } } }, room);
+  assert.equal(thread.by, 'Assigned by @hornet');
+  const unnamed = senderHead({ userType: 'dispatch', dispatch: { source: 'board', ref: '448', projectId: 'p9', by: { kind: 'thread', id: 'c_4TCLFPOTI7LSWB4FYSYZWY4V5N' } } }, room);
+  assert.equal(unnamed.by, 'Assigned by c_4TCLFPOTI7…');
+  assert.equal(unnamed.ticket, '', 'a board from another project does not open here');
+  const unknown = senderHead({ userType: 'dispatch', dispatch: { source: 'board' } }, room);
+  assert.equal(unknown.name, 'Board');
+  assert.equal(unknown.eyebrow, '');
+  assert.equal(unknown.by, '');
 });
 
 // The reply footer's pace line: duration always, speed only when the

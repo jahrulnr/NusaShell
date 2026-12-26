@@ -76,7 +76,7 @@ func TestRestrictedContactRefusedOnAnotherMachine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	adm := aggregate.AdmitSender(contact, false, nil, enum.UnknownSenderRefuse)
+	adm := aggregate.AdmitSender("telegram", contact, false, nil, enum.UnknownSenderRefuse)
 	adm.Access = guardRules("/srv/app", valueobject.GuardCheckpoints{})
 	d := Deps{Contacts: &fakeContactAccess{adm: adm}}
 	conv := sshRoom(t, "ssh_1")

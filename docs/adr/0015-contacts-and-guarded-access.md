@@ -61,6 +61,14 @@ request is matched to an attached server by a name made for that turn, and
 NusaShell's relay runs the guard on every call it carries, asked for or not
 (§2, §4).
 
+**Amended — 2026-12-26 (#446):** the assistant may answer a chat turn with
+nothing. The reserved reply `NO_REPLY` is never sent, and the room marks the
+turn (§9).
+
+**Amended — 2026-12-27 (#447, owner decision):** the owner contact can be turned
+Off, and any contact can be Off on one channel only (§1). This replaces the rule
+that the owner is always on.
+
 ## Context
 
 A linked chat (WhatsApp, Telegram) knows only two kinds of sender: the owner
@@ -142,10 +150,9 @@ The rules for creating and changing contacts:
   merge (same number, same name) but never performs one. A contact is the
   basis of access, so a wrong merge grants a person someone else's rights.
 - **The owner.** The owner is a contact like any other, holding the built-in
-  `owner` policy. That contact replaces `ownerNumber` and `ownerUserId`. The
-  owner is the one exception that is not a decision about someone else: the
-  owner contact can never be turned Off and can never leave the `owner`
-  policy.
+  `owner` policy. That contact replaces `ownerNumber` and `ownerUserId`. It can
+  be turned Off, but it can never leave the `owner` policy, so it is never
+  Blocked, deleted, or merged away.
 - **Off is not Blocked.** A contact can be switched **Off** while keeping
   everything it configures — policy, override, brief, model, identities,
   guard — so turning it back on costs nothing. The two are different
@@ -157,6 +164,22 @@ The rules for creating and changing contacts:
     record can be Off the same way: every message from it is refused, the
     owner's included, and its ceiling, member default, brief, model, and guard
     stay. Re-enabling never loses configuration.
+- **Off can cover one channel.** A contact that is on may still be Off on
+  chosen channels. A contact answers on a channel when it is on **and** that
+  channel is not in its Off list; admission and the directory read that one
+  rule. On an Off channel, Off means exactly what it means above; the other
+  channels keep working. The list belongs to the person, not to an address, so
+  linking a phone number to its LID never turns a channel back on, and a merge
+  keeps the surviving contact's own list.
+- **Off covers the owner too.** On a channel where the owner is Off, their
+  direct messages, commands, and poll votes get no answer, and in a group they
+  are a member without a contact, with no owner rights. Off is about answering
+  the owner's messages: NusaBoss's own reports still go to that channel, and the
+  web app is not affected.
+- **A refusal is silent, even late.** A queued message is admitted again when
+  its turn starts. When its sender is no longer admitted, the turn does not run
+  and the chat gets nothing, as if the message had arrived just then. It
+  leaves the queue, so the room's next message runs (ADR-0006).
 - **Groups.** A group is not a contact. A group keeps its own record, with a
   policy ceiling (§2) and the existing `groupPolicy`. Each sender in a group
   resolves to their own contact.
@@ -592,6 +615,27 @@ Rules that hold in `progress`:
   whole reply; an update sent before it would go around it.
 - **Access is read again.** Before an update is sent, the chat must still be
   linked to the room and its sender still admitted.
+
+**A reply can be nothing.** An assistant that sees a message needing no answer
+replies `NO_REPLY`, in any letter case, and nothing is sent. Without this, two
+numbers that both reply by themselves acknowledge each other forever.
+
+- **The rule sits on the shared send path,** so it holds for the origin chat,
+  the mirrors, an automation's result chat, progress updates, and any channel
+  added later. A channel adapter never checks for it.
+- **The word itself never reaches a chat.** Alone on a line beside other text,
+  that line is removed and the rest is sent. A sentence that mentions the word
+  is sent as written. Files of the reply still go out. `HEARTBEAT_OK`, the
+  resident's quiet answer to an event, is treated the same way.
+- **Silence is a success.** It records no delivery failure and raises no
+  notification. Errors, "Stopped.", the guard's refusal, approvals, and command
+  answers are still sent.
+- **The guard has nothing to judge** when nothing leaves, so a silent reply
+  skips the reply checkpoint. This includes the replacement for a denied reply.
+- **The room shows it.** The stored reply carries `noReply`, and the web draws a
+  marker from that field.
+
+It depends on the model's judgment; it is not a rate limit or a loop breaker.
 
 ## Consequences
 

@@ -6,6 +6,8 @@
 // picks, retries, and end-of-list reaches. `none` is the pinned first row
 // (value ''), always shown and never filtered; the rows are
 // [{ value, text }] and the list root carries role listbox.
+// The panel uses the top layer so a picker inside a dialog or another
+// scrolling ancestor does not widen that ancestor's horizontal scroll.
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { Icon } from './icons.js';
 import { cx, Popover, usePopoverTrigger, TextInput } from './ui.js';
@@ -93,7 +95,7 @@ export function OptionSearch({
       <span class="truncate">${text}</span>
       <${Icon} name="chevronDown" size=${12} class="opacity-60 shrink-0" />
     </button>
-    <${Popover} open=${open} onClose=${() => setOpen(false)} placement="bottom-start" label=${label} scroll="list" class="w-72">
+    <${Popover} open=${open} onClose=${() => setOpen(false)} layer="top" placement="bottom-start" label=${label} scroll="list" class="w-72">
       ${open && html`<div class="flex flex-col" onKeyDown=${onKey}>
         <div class="p-2 border-b border-line">
           <${TextInput} inputRef=${inputRef} value=${query} onInput=${(e) => onQuery?.(e.target.value)}

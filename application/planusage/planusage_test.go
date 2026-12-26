@@ -329,6 +329,27 @@ func TestFailureKeepsPreviousUsageAndSetsError(t *testing.T) {
 	}
 }
 
+func TestUnsupportedRefreshDropsPreviousWindows(t *testing.T) {
+	agents := newFakeAgents("cursor")
+	src := &fakeSource{usage: goodUsage()}
+	app := New(Deps{Credentials: testCredentials{}, Agents: agents, Providers: newFakeProviders(), Source: src})
+	first, err := app.Refresh(context.Background(), KindAgent, "cursor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Usage.Primary == nil || first.ReadAt.IsZero() {
+		t.Fatalf("first = %+v, want cached windows", first)
+	}
+	src.set(valueobject.PlanUsage{Provider: "claude"}, dservice.ErrPlanUsageUnsupported)
+	second, err := app.Refresh(context.Background(), KindAgent, "cursor")
+	if !errors.Is(err, dservice.ErrPlanUsageUnsupported) {
+		t.Fatalf("refresh err = %v", err)
+	}
+	if second.Error != "" || !second.ReadAt.IsZero() || second.Usage.Primary != nil || second.Usage.Provider != "claude" {
+		t.Fatalf("unsupported refresh kept prior windows: %+v", second)
+	}
+}
+
 func TestUnsupportedAgentIsListedUnderItsBrand(t *testing.T) {
 	agents := newFakeAgents("other")
 	src := &fakeSource{usage: valueobject.PlanUsage{Provider: "claude"}, err: dservice.ErrPlanUsageUnsupported}

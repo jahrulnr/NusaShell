@@ -550,26 +550,79 @@ test('the composer chip hides only for a definitive empty', () => {
   assert.equal(chat.agentChipVisible({ status: 'ready', list: [{ id: 'mode' }], report: 'ready' }), true, 'options to pick show as before');
 });
 
-// B-062: the picker's session options rebuilt on every model pick — the
-// "popup renders all over again" the owner saw. persistSelection clears
-// r.sel once the server echoes a pick, so r.sel.agentId is undefined in the
-// steady state; comparing the patch against it fired the options reset on
-// every pick, wiping the list and remounting the whole section. The reset
-// is only for a pick that lands on a DIFFERENT agent.
-test('a model pick inside the same agent keeps the options list mounted', async () => {
-  serveRoom('c_ao_keep');
-  chat.navigate('#/c/c_ao_keep');
+test('on the same agent, a model pick to a different model base clears the previous list immediately, then after the PATCH a new GET agent-options runs', async () => {
+  let modelId = 'grok-4.7';
+  const grokList = LIST('code');
+  const composerList = [{ id: 'fast', name: 'Fast', type: 'boolean', current: 'false' }];
+  const order = [];
+  mockApi({
+    'GET /api/conversations/c_ao_model/agent-options': () => {
+      order.push('get');
+      return [200, { data: modelId === 'composer-2.5' ? composerList : grokList }];
+    },
+    'GET /api/conversations/c_ao_model/messages': { messages: [{ id: 'm1', role: 'user', content: 'hi' }], effectiveStart: 0, total: 1 },
+    'PATCH /api/conversations/c_ao_model': (call) => {
+      order.push('patch');
+      if (call.body.modelId) modelId = call.body.modelId;
+      return { id: 'c_ao_model', title: 'Agent room', workspace: '', runtime: 'agent', agentId: 'claude', modelId };
+    },
+    'GET /api/conversations/c_ao_model': () => ({ id: 'c_ao_model', title: 'Agent room', workspace: '', runtime: 'agent', agentId: 'claude', modelId }),
+    'GET /api/approval-rules': { data: [] },
+  });
+  chat.navigate('#/c/c_ao_model');
   await sleep(40);
-  const r = state.rooms.c_ao_keep;
+  const r = state.rooms.c_ao_model;
   assert.equal(r.agentOptions.status, 'ready');
   assert.equal(r.agentOptions.list.length, 2);
-  assert.equal(r.sel.agentId, undefined, 'a freshly opened room carries no tab-local override');
+  calls.length = 0;
+  order.length = 0;
 
-  // same agent, another model: the options belong to the agent, not the
-  // model — nothing about them changes, so nothing may be reset
-  chat.setSelection(r, { runtime: 'agent', agentId: 'claude', providerId: '', modelId: 'opus', effort: 'default', upstream: '' });
-  assert.equal(r.agentOptions.status, 'ready', 'no reset inside the agent the room is bound to');
-  assert.equal(r.agentOptions.list.length, 2, 'the list the controls draw survives the pick');
+  chat.setSelection(r, { runtime: 'agent', agentId: 'claude', providerId: '', modelId: 'composer-2.5', effort: 'default', upstream: '' });
+  assert.equal(r.agentOptions.status, 'idle', 'the previous model list is cleared at once');
+  assert.equal(r.agentOptions.list.length, 0, 'the previous model rows leave the screen');
+  assert.equal(r.agentOptions.key, '');
+
+  await sleep(40);
+  assert.deepEqual(order, ['patch', 'get'], 'the new list is read only after the model bind lands');
+  assert.equal(r.agentOptions.status, 'ready');
+  assert.equal(r.agentOptions.list.length, 1);
+  assert.equal(r.agentOptions.list[0].id, 'fast', 'the list is the GET answer for the new model');
+});
+
+test('a staged pick on a thread with no id is dropped when the model base changes, and the agent options are read again', async () => {
+  mockApi({
+    'GET /api/agents/claude/options': { data: LIST('code') },
+    'GET /api/providers': { items: [], page: { total: 0 } },
+    'GET /api/agents': { items: [{ id: 'claude', name: 'Claude' }], page: { total: 1 } },
+  });
+  const home = chat.freshRoom();
+  chat.setSelection(home, { runtime: 'agent', agentId: 'claude', modelId: 'grok-4.7' });
+  await chat.loadAgentOptions(home);
+  await chat.setSessionOption(home, 'mode', 'plan');
+  assert.equal(home.sel.agentOptions.mode, 'plan');
+  calls.length = 0;
+
+  chat.setSelection(home, { modelId: 'composer-2.5' });
+  assert.equal(home.sel.agentOptions, undefined, 'the previous model staged picks are gone');
+  await sleep(40);
+  assert.ok(calls.some((c) => c.method === 'GET' && c.url.includes('/api/agents/claude/options') && c.url.includes('modelId=composer-2.5')),
+    'the agent probe is read again for the new model');
+});
+
+test('a pick whose modelRowId stays the same does not clear the list or read agent-options again', async () => {
+  serveRoom('c_ao_same', { info: { modelId: 'grok-4.7' } });
+  chat.navigate('#/c/c_ao_same');
+  await sleep(40);
+  const r = state.rooms.c_ao_same;
+  assert.equal(r.agentOptions.status, 'ready');
+  assert.equal(r.agentOptions.list.length, 2);
+  calls.length = 0;
+
+  chat.setSelection(r, { runtime: 'agent', agentId: 'claude', providerId: '', modelId: 'grok-4.7[fast=true]', effort: 'default', upstream: '' });
+  assert.equal(r.agentOptions.status, 'ready', 'the same model base keeps the list mounted');
+  assert.equal(r.agentOptions.list.length, 2);
+  await sleep(40);
+  assert.equal(optionReads('c_ao_same'), 0, 'no extra agent-options GET for a same-base pick');
 });
 
 test('a pick that lands on a different agent still resets the options', async () => {
@@ -663,5 +716,163 @@ test('A2 an empty model query lists every model in input order, bounded at 5,000
     mounted.render(null, mounted.host);
     mounted.host.remove();
     mounted.restore();
+  }
+});
+
+test('A3 changing the model reloads that model list and drops unoffered picks', async () => {
+  const restore = installDOM();
+  const { html, render, useState } = await import('/vendor/preact/htm-preact.mjs');
+  const { DefaultOptions } = await import('../components/agent-options.js');
+  const grok = [
+    { id: 'mode', name: 'Mode', type: 'select', choices: [{ value: 'plan', name: 'Plan' }] },
+    { id: 'effort', name: 'Effort', type: 'select', choices: [{ value: 'high', name: 'High' }] },
+  ];
+  const composer = [
+    { id: 'mode', name: 'Mode', type: 'select', choices: [{ value: 'plan', name: 'Plan' }] },
+    { id: 'fast', name: 'Fast', type: 'boolean' },
+  ];
+  mockApi({
+    'GET /api/agents/agent1/options': (call) => {
+      const model = new URL(call.url, 'http://localhost').searchParams.get('modelId');
+      return { data: model === 'composer-2.5' ? composer : grok, status: 'ready' };
+    },
+    'GET /api/agents/agent1/models': {
+      status: 'known',
+      data: [{ id: 'grok-4.7', name: 'Grok' }, { id: 'composer-2.5', name: 'Composer' }],
+    },
+  });
+  let latest = [];
+  function Harness() {
+    const [value, setValue] = useState([]);
+    return html`<${DefaultOptions} id="agent1" value=${value} onChange=${(v) => { latest = v; setValue(v); }} />`;
+  }
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  const labelled = (text) => [...host.querySelectorAll('span')].some((el) => el.textContent.trim() === text);
+  const until = async (ok, message) => {
+    const end = Date.now() + 1500;
+    while (!ok()) {
+      if (Date.now() > end) assert.fail(message);
+      await sleep(10);
+    }
+  };
+  const pickModel = async (name) => {
+    const trigger = host.querySelector('button[aria-haspopup="listbox"]');
+    assert.ok(trigger, 'the model row is the searchable picker');
+    fire(trigger, 'click', { detail: 0 });
+    await sleep(40);
+    const row = [...doc.querySelectorAll('[role="option"]')].find((el) => el.textContent.trim() === name);
+    assert.ok(row, `the model list offers ${name}`);
+    fire(row, 'click', { detail: 0 });
+    await until(() => host.textContent.includes(name), `the model pick ${name} did not land`);
+  };
+  try {
+    render(html`<${Harness} />`, host);
+    await sleep(40);
+    const load = [...host.querySelectorAll('button')].find((el) => el.textContent.includes('Choose defaults'));
+    assert.ok(load, 'the defaults editor offers its load action');
+    fire(load, 'click', { detail: 0 });
+    await until(() => labelled('Effort'), 'the first load did not show Effort');
+
+    await pickModel('Grok');
+    await until(() => calls.some((c) => c.url.includes('/api/agents/agent1/options') && c.url.includes('modelId=grok-4.7')),
+      'picking Grok did not read that model list');
+    await until(() => labelled('Effort'), 'Grok did not show Effort');
+
+    const effort = host.querySelector('select[aria-label="Effort"]');
+    assert.ok(effort?._slim, 'the Effort select mounted');
+    effort._slim.events.afterChange([{ value: 'high' }]);
+    await until(() => latest.some((p) => p.id === 'effort' && p.value === 'high'), 'the Effort pick was not stored');
+
+    await pickModel('Composer');
+    await until(() => calls.some((c) => c.url.includes('modelId=composer-2.5')),
+      'picking Composer did not read that model list');
+    await until(() => labelled('Fast') && !labelled('Effort'), 'Composer still showed Effort or hid Fast');
+    assert.equal(labelled('Effort'), false, 'the Effort row stayed after the model change');
+    assert.equal(labelled('Fast'), true, 'the Fast row is missing for Composer');
+    assert.equal(latest.some((p) => p.id === 'effort'), false, 'onChange still carries effort');
+    assert.equal(latest.some((p) => p.id === 'model' && p.value === 'composer-2.5'), true, 'the model pick was dropped');
+  } finally {
+    render(null, host);
+    host.remove();
+    restore();
+  }
+});
+
+test('A4 a transient empty answer keeps stored picks until a definitive list arrives', async () => {
+  const restore = installDOM();
+  const { html, render, useState } = await import('/vendor/preact/htm-preact.mjs');
+  const { DefaultOptions } = await import('../components/agent-options.js');
+  const ready = [
+    { id: 'mode', name: 'Mode', type: 'select', choices: [{ value: 'plan', name: 'Plan' }] },
+    { id: 'effort', name: 'Effort', type: 'select', choices: [{ value: 'high', name: 'High' }] },
+  ];
+  const composer = [
+    { id: 'mode', name: 'Mode', type: 'select', choices: [{ value: 'plan', name: 'Plan' }] },
+    { id: 'fast', name: 'Fast', type: 'boolean' },
+  ];
+  let phase = 'ready';
+  mockApi({
+    'GET /api/agents/agent1/options': () => {
+      if (phase === 'empty') return { data: [], status: 'empty' };
+      if (phase === 'composer') return { data: composer, status: 'ready' };
+      return { data: ready, status: 'ready' };
+    },
+    'GET /api/agents/agent1/models': {
+      status: 'known',
+      data: [{ id: 'grok-4.7', name: 'Grok' }, { id: 'composer-2.5', name: 'Composer' }],
+    },
+  });
+  let latest = [];
+  function Harness() {
+    const [value, setValue] = useState([]);
+    return html`<${DefaultOptions} id="agent1" value=${value} onChange=${(v) => { latest = v; setValue(v); }} />`;
+  }
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  const labelled = (text) => [...host.querySelectorAll('span')].some((el) => el.textContent.trim() === text);
+  const until = async (ok, message) => {
+    const end = Date.now() + 1500;
+    while (!ok()) {
+      if (Date.now() > end) assert.fail(message);
+      await sleep(10);
+    }
+  };
+  try {
+    render(html`<${Harness} />`, host);
+    await sleep(40);
+    const load = [...host.querySelectorAll('button')].find((el) => el.textContent.includes('Choose defaults'));
+    assert.ok(load, 'the defaults editor offers its load action');
+    fire(load, 'click', { detail: 0 });
+    await until(() => labelled('Effort'), 'the first load did not show Effort');
+
+    const effort = host.querySelector('select[aria-label="Effort"]');
+    assert.ok(effort?._slim, 'the Effort select mounted');
+    effort._slim.events.afterChange([{ value: 'high' }]);
+    await until(() => latest.some((p) => p.id === 'effort' && p.value === 'high'), 'the Effort pick was not stored');
+
+    phase = 'empty';
+    const trigger = host.querySelector('button[aria-haspopup="listbox"]');
+    assert.ok(trigger, 'the model row is the searchable picker');
+    fire(trigger, 'click', { detail: 0 });
+    await sleep(40);
+    const row = [...doc.querySelectorAll('[role="option"]')].find((el) => el.textContent.trim() === 'Composer');
+    assert.ok(row, 'the model list offers Composer');
+    fire(row, 'click', { detail: 0 });
+    await until(() => host.textContent.includes('The agent reports no options right now.'),
+      'the transient empty answer did not show');
+    assert.equal(latest.some((p) => p.id === 'effort' && p.value === 'high'), true,
+      'a transient empty answer dropped the stored Effort pick');
+
+    phase = 'composer';
+    const refresh = [...host.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Refresh');
+    assert.ok(refresh, 'the empty answer offers Refresh');
+    fire(refresh, 'click', { detail: 0 });
+    await until(() => labelled('Fast'), 'the later ready list did not show Fast');
+    assert.equal(latest.some((p) => p.id === 'effort'), false, 'the definitive composer list kept effort');
+  } finally {
+    render(null, host);
+    host.remove();
+    restore();
   }
 });

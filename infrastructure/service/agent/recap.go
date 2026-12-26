@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
@@ -50,7 +51,7 @@ func (r *Runtime) recap(ctx context.Context, in dservice.AgentPrompt) string {
 	// room's replay starts at its latest heartbeat line, so an earlier run
 	// never leaks into the next one.
 	msgs := in.Conversation.ReplayWindow()
-	if checkpoint, entries := recapEntries(msgs, in.Input.ID()); checkpoint == nil && len(entries) == 0 {
+	if checkpoint, entries := recapEntries(msgs, firstInputID(in)); checkpoint == nil && len(entries) == 0 {
 		return ""
 	}
 	var file dservice.ThreadTranscript
@@ -62,7 +63,7 @@ func (r *Runtime) recap(ctx context.Context, in dservice.AgentPrompt) string {
 			file = written
 		}
 	}
-	return renderRecap(msgs, in.Input.ID(), file, time.Now())
+	return renderRecap(msgs, firstInputID(in), file, time.Now())
 }
 
 // recapEntries picks what the thread said before inputID: the newest
@@ -83,16 +84,7 @@ func recapEntries(msgs []entity.Message, inputID string) (checkpoint *recapEntry
 		case m.Role() == enum.RoleUser && m.UserType() == enum.LLMUserTypeSystem:
 			continue
 		case m.Role() == enum.RoleUser:
-			e.label = "User"
-			switch m.UserType() {
-			case enum.LLMUserTypeRelay:
-				e.label = "Another thread"
-				if m.Handoff().Set() {
-					e.label = "The lead"
-				}
-			case enum.LLMUserTypeEvent:
-				e.label = "App event"
-			}
+			e.label = recapUserLabel(m)
 			e.body = strings.TrimSpace(coretext.UserText(m))
 			var names []string
 			for _, a := range m.Attachments() {
@@ -249,6 +241,26 @@ func clipMiddle(text string, limit int) string {
 		tail++
 	}
 	return fmt.Sprintf("%s\n[… %d bytes clipped …]\n%s", text[:head], tail-head, text[tail:])
+}
+
+// recapUserLabel names a user line the way From() does, with the first
+// letter upper-cased. The owner's own line stays "User".
+func recapUserLabel(m entity.Message) string {
+	from := m.From()
+	if from == "" || from == "owner" {
+		return "User"
+	}
+	r := []rune(from)
+	r[0] = unicode.ToUpper(r[0])
+	return string(r)
+}
+
+// firstInputID is the id the recap stops before: the first input of the prompt.
+func firstInputID(in dservice.AgentPrompt) string {
+	if len(in.Inputs) == 0 {
+		return ""
+	}
+	return in.Inputs[0].ID()
 }
 
 // spell writes a long silence in days, hours, and minutes.

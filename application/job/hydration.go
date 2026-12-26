@@ -2,7 +2,6 @@ package job
 
 import (
 	"context"
-	"encoding/json"
 	"slices"
 	"strconv"
 	"strings"
@@ -11,7 +10,6 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
-	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
 // stepAnnouncedKeys are announced baselines the step boundary owns outside
@@ -90,13 +88,9 @@ func (d Deps) syncContext(ctx context.Context, convID string, conv *aggregate.Co
 	announced := conv.Announced()
 
 	if o, ok := origin.Normalized(); ok {
-		raw, err := json.Marshal(o)
-		if err != nil {
-			return apperror.New(500, "turn origin marshal failed", err)
-		}
-		baseline := string(raw)
+		baseline := "turn origin: " + o.Description()
 		if announced["origin"] != baseline {
-			blocks = append(blocks, entity.RecordReminder("origin", "turn origin: "+o.Description()))
+			blocks = append(blocks, entity.RecordReminder("origin", baseline))
 			announces["origin"] = baseline
 		}
 	}

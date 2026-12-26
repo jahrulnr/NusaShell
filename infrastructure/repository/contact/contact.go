@@ -94,13 +94,17 @@ func (r *Repository) Create(ctx context.Context, c *aggregate.Contact, audit *va
 	if err != nil {
 		return err
 	}
+	offChannels, err := json.Marshal(c.OffChannels())
+	if err != nil {
+		return err
+	}
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	_, err = tx.ExecContext(ctx, `INSERT INTO contacts(id,name,notes,brief,model,policy,access_override,enabled,configured,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-		c.ID(), c.Name(), c.Notes(), c.Brief(), model, c.Policy().String(), string(override), c.Enabled(), c.Configured(), unix(c.CreatedAt()), unix(c.UpdatedAt()))
+	_, err = tx.ExecContext(ctx, `INSERT INTO contacts(id,name,notes,brief,model,policy,access_override,enabled,off_channels,configured,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+		c.ID(), c.Name(), c.Notes(), c.Brief(), model, c.Policy().String(), string(override), c.Enabled(), string(offChannels), c.Configured(), unix(c.CreatedAt()), unix(c.UpdatedAt()))
 	if err != nil {
 		return constraint(err)
 	}
@@ -127,8 +131,12 @@ func saveTx(ctx context.Context, tx *sql.Tx, c *aggregate.Contact) error {
 	if err != nil {
 		return err
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE contacts SET name=?,notes=?,brief=?,model=?,policy=?,access_override=?,enabled=?,configured=?,updated_at=? WHERE id=?`,
-		c.Name(), c.Notes(), c.Brief(), model, c.Policy().String(), string(override), c.Enabled(), c.Configured(), unix(c.UpdatedAt()), c.ID())
+	offChannels, err := json.Marshal(c.OffChannels())
+	if err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE contacts SET name=?,notes=?,brief=?,model=?,policy=?,access_override=?,enabled=?,off_channels=?,configured=?,updated_at=? WHERE id=?`,
+		c.Name(), c.Notes(), c.Brief(), model, c.Policy().String(), string(override), c.Enabled(), string(offChannels), c.Configured(), unix(c.UpdatedAt()), c.ID())
 	if err != nil {
 		return constraint(err)
 	}
@@ -162,10 +170,10 @@ func (r *Repository) Save(ctx context.Context, c *aggregate.Contact, audit *valu
 }
 
 func scanContact(row interface{ Scan(...any) error }, ids []valueobject.ContactIdentity) (*aggregate.Contact, error) {
-	var id, name, notes, brief, policy, overrideJSON, modelText string
+	var id, name, notes, brief, policy, overrideJSON, modelText, offJSON string
 	var enabled, configured bool
 	var ca, ua int64
-	if err := row.Scan(&id, &name, &notes, &brief, &modelText, &policy, &overrideJSON, &enabled, &configured, &ca, &ua); err != nil {
+	if err := row.Scan(&id, &name, &notes, &brief, &modelText, &policy, &overrideJSON, &enabled, &offJSON, &configured, &ca, &ua); err != nil {
 		return nil, err
 	}
 	p, _ := valueobject.ParseContactPolicy(policy)
@@ -177,10 +185,14 @@ func scanContact(row interface{ Scan(...any) error }, ids []valueobject.ContactI
 	if err := json.Unmarshal([]byte(modelText), &model); err != nil {
 		return nil, err
 	}
-	return aggregate.HydrateContact(id, name, notes, brief, model, p, override, ids, enabled, configured, at(ca), at(ua))
+	var offChannels []string
+	if err := json.Unmarshal([]byte(offJSON), &offChannels); err != nil {
+		return nil, err
+	}
+	return aggregate.HydrateContact(id, name, notes, brief, model, p, override, ids, enabled, offChannels, configured, at(ca), at(ua))
 }
 
-const contactColumns = `id,name,notes,brief,model,policy,access_override,enabled,configured,created_at,updated_at`
+const contactColumns = `id,name,notes,brief,model,policy,access_override,enabled,off_channels,configured,created_at,updated_at`
 
 func (r *Repository) identities(ctx context.Context, contactID string) ([]valueobject.ContactIdentity, error) {
 	rows, err := r.db.QueryContext(ctx, `SELECT channel,external_id FROM contact_identities WHERE contact_id=? ORDER BY channel,external_id`, contactID)

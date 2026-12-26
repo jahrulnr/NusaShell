@@ -69,7 +69,7 @@ func standingBlocks(t *testing.T, rt *Runtime, s *session) []acp.ContentBlock {
 	}
 	blocks, _ := rt.promptBlocks(context.Background(), dservice.AgentPrompt{
 		Conversation:        conv,
-		Input:               msg,
+		Inputs:              []entity.Message{msg},
 		Persona:             "PERSONA-CANARY-233",
 		ProjectInstructions: "PROJECT-CANARY-233",
 		ContactBrief:        "BRIEF-CANARY-233",

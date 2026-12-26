@@ -50,7 +50,7 @@ func contactAdmission(t *testing.T, id, name string, policy valueobject.PolicyID
 	if err != nil {
 		t.Fatal(err)
 	}
-	adm := aggregate.AdmitSender(c, false, nil, enum.UnknownSenderRefuse)
+	adm := aggregate.AdmitSender("telegram", c, false, nil, enum.UnknownSenderRefuse)
 	adm.Access = rules
 	return adm
 }

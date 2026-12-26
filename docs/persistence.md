@@ -186,7 +186,7 @@ counters `Info` serves, so inspection never has to scan message files:
 | `effort`, `upstream` | the reasoning effort and the aggregator backend the owner picked for the room, applied to every turn that does not name its own; absent = the model's configured effort / the provider decides |
 | `environment`, `workspace` | execution-driver identity and that driver's bound workspace path; both survive resume |
 | `agentId`, `agentSession` | bound external agent and its session handle; absent on provider rooms |
-| `agentOptions` | the owner's picks of the agent's session options (option id → value), applied before each turn; cleared when the room binds another runtime |
+| `agentOptionsByModel` | the owner's picks of the agent's session options, keyed by the model id base from `ParseAgentModelID`; the active model's list is applied before each turn; cleared when the room binds another runtime |
 | `projectId`, `pinned` | owning project (absent = none) and the pin flag |
 | `label` | the room's `@handle` for chat channels (`/room @label`); unique across rooms, absent = none |
 | `routing` | `replyToOrigin`, `mirrorFinal`, `notifyApprovals` for chat delivery; absent = defaults (true, false, true) |
@@ -253,9 +253,9 @@ A `message` line's `data` is a `messageRecord`:
 | Field | Notes |
 |---|---|
 | `id`, `role`, `content`, `createdAt` | `role` is `system`/`user`/`developer`/`assistant` |
-| `userType` | `origin` (real user input), `system` (harness-injected), `compaction`, `relay` (another thread's words), `event` (a system event), or `harness` (machine context the harness writes itself — an auto-continue nudge, the typed `owner_question_resolution` record a settled non-blocking `ask_owner` question injects, or a `<system-reminder>` context note announcing a change to standing context) |
+| `userType` | `origin` (real user input), `system` (harness-injected), `compaction`, `relay` (another thread's words), `event` (a system event), `dispatch` (a prompt an automation or the project board sent), or `harness` (machine context the harness writes itself — an auto-continue nudge, the typed `owner_question_resolution` record a settled non-blocking `ask_owner` question injects, or a `<system-reminder>` context note announcing a change to standing context) |
 | `origin` | where a user line's words came from: `web`, `channel`, `automation`, `conversation`, `board`, or `event` — the input's origin when it differs from the turn's own. Absent on records written before the field existed, and an unrecognized stored value reads as absent: both mean unknown, never the owner's own chat |
-| `relay`, `event`, `handoff`, `chat` | provenance records, each its own object and never text inside `content`: who relayed the prompt `{id, label, title}` (`worker` marks the parent's task prompt to its worker, omitted when false); the system event `{key, source, severity, title}`; a fusion lead's brief `{kind}` (`first`/`next`/`update`); the linked chat that delivered the line `{channel, sender, owner, quote, lost}`. The head or frame a model reads is rendered from them at request time |
+| `relay`, `event`, `handoff`, `dispatch`, `chat` | provenance records, each its own object and never text inside `content`: who relayed the prompt `{id, label, title}` (`worker` marks the parent's task prompt to its worker, omitted when false); the system event `{key, source, severity, title}`; a fusion lead's brief `{kind, id, label, title}` (`first`/`next`/`update`, and the lead thread; the last three absent on older lines); the automation or board ticket `{source, id, name, ref, projectId, by}` (`source` is `automation` or `board`; empty fields omitted); the linked chat that delivered the line `{channel, sender, owner, quote, lost}`. The head or frame a model reads is rendered from them at request time |
 | `bindingFallback` | a fallback turn's routing provenance `{reason, role, from, to}` on its own system line — the notice clients draw from the record, never by parsing `content` |
 | `guard` | a guard denial (ADR-0015 §4) on its own system line: `{decisionId?, checkpoint, verdict, reason, confidence?, withheld, misconfigured?, checkFailed?, messageId?}`. `content` is the feedback a model reads; a client draws the line from this record. `messageId` names the message judged — the contact's input line (`input`) or the withheld reply (`reply`) — and `verdict` is always `deny`; a record with any other checkpoint or verdict fails the load. `misconfigured` marks a deny that is a configuration gap, not a judgment: no guard model is assigned, so every checkpoint denies (fail-closed). `checkFailed` marks a deny where the guard could not return a judgment — its model call failed, its answer was unreadable, or it refused to judge; the verdict stays `deny` and it is never true together with `misconfigured` |
 | `inputId` | on a line a client request submitted: the submitting request id (`turn.steer`'s requestId, or the durable acceptance id), or the line's own id when it was written at acceptance. It names the submission — never a join key, and never a claim the line was steered. Absent on a queued line |
@@ -267,6 +267,7 @@ A `message` line's `data` is a `messageRecord`:
 | `references` | the owner's selections in `content`: `{kind, id, label, start, end}`, byte offsets; `kind` is `file`, `folder`, `skill`, `mcp`, `command`, `conversation`, or `project`. Checked against `content` on load; an edit of the text drops them |
 | `annotations` | live-page marks the message carried: `{marker, comment, screenshot, descriptor}`; `descriptor.kind` is `element`, `region`, or `page`. Their kept screenshots are the last `attachments`, in order |
 | `deliveryFailures` | the chats that refused this reply: `{channel, chat?, reason}` each — a lost message the room states rather than hides |
+| `noReply` | `true` on an assistant reply that was a reserved word alone (`NO_REPLY`, or `HEARTBEAT_OK` in a chat turn): the assistant chose to send nothing. `content` keeps the word, which the model reads back; absent on every other message |
 | `optionalContent` | adapter-namespaced extras like `completion.reasoning_content`; domain never interprets values |
 
 Hydration (`decodeMessage`) goes through the public entity constructors
@@ -295,6 +296,9 @@ unpaired part stays keyless and the transcript draws its text rather
 than dropping it. Parts that already carry `steerInput` are never
 overwritten, other fields round-trip untouched, and a rerun changes no
 file.
+
+Version 6 `agent_options_by_model` copies a released flat `agentOptions` list under the room's current model key and removes `agentOptions`.
+Version 7 `dispatch_provenance` finds user lines a released version stored with `origin` `automation` or `board` and no sender (`userType` empty or `origin`, no provenance record), and sets `userType: dispatch` with `dispatch: {source}`. Those lines never held the automation's or ticket's name, so none is written.
 
 ### Write mechanics
 
@@ -738,7 +742,7 @@ admin CLIs that open the store directly never run them.
 | `channel_links` | which room a chat talks to: key (`channel`, `chat_id`, `thread_id`) → `conversation_id`, display name, group flag. A chat has one room; a room may have many chats |
 | `channel_inbound` | (`channel`, `message_id`) of messages already taken, so a redelivered message runs once; pruned after a week |
 | `channel_settings` | one JSON document per key: each channel's settings (group policy, receipts, pacing) and the Telegram update offset (`telegram.offset`). Who may talk is not here; it is the contact tables below |
-| `contacts` | one person each (ADR-0015): `id`, `name`, `notes`, `brief` (the owner's register brief, rendered at request time only), `model` (serving-model JSON: an agent, or provider + model; `{}` = Chat channels model), `policy` (`owner`/`trusted`/`guest`/`blocked`; one `owner` at most), created / updated times (unix seconds) |
+| `contacts` | one person each (ADR-0015): `id`, `name`, `notes`, `brief` (the owner's register brief, rendered at request time only), `model` (serving-model JSON: an agent, or provider + model; `{}` = Chat channels model), `policy` (`owner`/`trusted`/`guest`/`blocked`; one `owner` at most), `enabled` (0 = Off everywhere), `off_channels` (JSON list of the channels an enabled contact is Off on; `[]` = none), created / updated times (unix seconds) |
 | `contact_identities` | (`channel`, `external_id`) → `contact_id`: a person's address on a channel — a WhatsApp JID without its device part, a Telegram user id; one contact per address. Deleting a contact deletes its addresses |
 | `contact_groups` | (`channel`, `chat_id`) of each group the assistant may answer in: `name` (mirrors the channel's group title: WhatsApp reports titles on connect, on a rename, and when a message's title is first fetched; Telegram on any group message whose title changed — whether or not the message is answered. Only registered groups are renamed), `brief` (the group's register brief), `model` (serving-model JSON as on `contacts`), `guard` (checkpoint toggles JSON: `input`/`tool`/`reply`; in a group these replace members' own), `ceiling` (a policy), `member_default` (`refuse`/`ask`/`guest`), created time |
 | `access_policies` | owner-defined policies by `id`: `rules` (the grant set as JSON, including its `guard` block — checkpoints, the owner's instructions to the guard, and the sensitive MCP servers; a contact's `access_override` may replace that block whole) |

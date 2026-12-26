@@ -357,6 +357,21 @@ func TestFeedbackWireShape(t *testing.T) {
 
 // The reply footer's two facts ride the wire on assistant messages only:
 // who answered and what the completed turn measured. A user line carries
+func TestNoReplyWireShape(t *testing.T) {
+	reply, err := entity.NewMessage(enum.RoleAssistant, valueobject.NoReply)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply.SetNoReply(true)
+	raw, err := json.Marshal(toMessage(reply, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"noReply":true`) {
+		t.Fatalf("wire = %s", raw)
+	}
+}
+
 // neither key, and an assistant line without them omits both.
 func TestReplyMetaWireShape(t *testing.T) {
 	author := valueobject.Author{AgentID: "agent-1", ProviderID: "prov-1", ModelID: "model-1"}
@@ -449,5 +464,23 @@ func TestConversationProjectionCarriesBuild(t *testing.T) {
 	}
 	if strings.Contains(string(raw), `"build"`) {
 		t.Fatalf("an ordinary room's projection carries build: %s", raw)
+	}
+}
+
+// Case 13: the conversation DTO carries sidekickFusionId and omits it when empty.
+func TestConversationDTOCarriesSidekickFusionID(t *testing.T) {
+	raw, err := json.Marshal(toConversation(drepo.ConversationInfo{ID: "c_side", SidekickFusionID: "fusion_t"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"sidekickFusionId":"fusion_t"`) {
+		t.Fatalf("dto = %s, want sidekickFusionId", raw)
+	}
+	raw, err = json.Marshal(toConversation(drepo.ConversationInfo{ID: "c_plain"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"sidekickFusionId"`) {
+		t.Fatalf("empty sidekickFusionId leaked: %s", raw)
 	}
 }

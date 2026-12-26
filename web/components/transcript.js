@@ -3,7 +3,7 @@
 // calls fold into collapsible "work" groups between prose.
 import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { renderInto, renderUserInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
-import { historyItems, liveHistory, liveSegments, joinText, group, joinLiveWork, thoughtRuns, foldGhosts, placeSubagents, applyLiveEnd, toolEnding, userLayout, relayName, chatOrigin, handoffTitle, provenance, turnEndDetails, turnSeconds, isQuietReply, foldHeartbeats, ownerResolution, reminderBody, reminderBodies, COMPACTING, askInline, replyPace } from '../lib/turn.js';
+import { historyItems, liveHistory, liveSegments, joinText, group, joinLiveWork, thoughtRuns, foldGhosts, placeSubagents, applyLiveEnd, toolEnding, userLayout, chatOrigin, provenance, senderHead, turnEndDetails, turnSeconds, isQuietReply, foldHeartbeats, ownerResolution, reminderBody, reminderBodies, COMPACTING, askInline, replyPace } from '../lib/turn.js';
 import { queuedFor, watchQueued } from '../lib/queued.js';
 import { ToolRow, SubagentCard, DelegatedRow, Clip } from './toolcard.js';
 import { Attachments, ToolMedia } from './media.js';
@@ -295,41 +295,37 @@ function PromptText({ id, text, refs, room, bleed }) {
   </div>`;
 }
 
-// OriginHead heads a prompt that is not the owner's own words: who sent it,
-// drawn from the provenance record the server stored — the body it heads is
-// only what the sender wrote — and, when that thread is known, a link to it.
-// data-relay-head marks the block's own head: what the message carried is
-// drawn under it, and the layout check reads the DOM order from here.
-function OriginHead({ icon, eyebrow, name, detail, href, hrefTitle }) {
+// SenderHead draws the object senderHead returns: who sent a line that is
+// not the owner's, from the records alone. data-sender-head marks the block's
+// head. Names wrap; the icon stays at the top when they do.
+function SenderHead({ head, room }) {
+  const label = [head.eyebrow, head.name, head.detail, head.by, head.hrefTitle].filter(Boolean).join('. ');
   const inner = html`
-    <span class="flex items-center justify-center size-8 shrink-0 rounded-xl bg-accent/15 text-accent"><${Icon} name=${icon} size=${16} /></span>
-    <span class="min-w-0 flex-1 leading-tight">
-      <span class="block text-2xs font-semibold uppercase tracking-[0.08em] text-accent">${eyebrow}</span>
-      <span class="flex items-baseline gap-1.5 min-w-0 text-sm mt-0.5">
-        <span class="font-medium text-fg shrink-0">${name}</span>
-        ${detail && html`<span class="text-muted truncate">${detail}</span>`}
+    <span class="flex items-center justify-center size-8 shrink-0 rounded-xl bg-accent/15 text-accent"><${Icon} name=${head.icon} size=${16} /></span>
+    <span class="min-w-0 flex-1 self-center leading-tight">
+      ${head.eyebrow && html`<span class="block text-2xs font-semibold uppercase tracking-[0.08em] text-accent">${head.eyebrow}</span>`}
+      <span class="flex flex-wrap items-baseline gap-1.5 min-w-0 text-sm mt-0.5">
+        <span class="font-medium text-fg break-words min-w-0">${head.name}</span>
+        ${head.detail && html`<span class="text-muted break-words min-w-0">${head.detail}</span>`}
       </span>
+      ${head.by && html`<span class="block text-2xs text-faint break-words">${head.by}</span>`}
     </span>
-    ${href && html`<${Icon} name="link" size=${14} class="shrink-0 text-faint group-hover/relay:text-accent transition-colors" />`}`;
-  const cls = 'group/relay flex items-center gap-2.5 px-3 py-2 bg-accent/[0.06] border-b border-accent/20';
-  return href
-    ? html`<a data-relay-head href=${href} title=${hrefTitle} class=${cx(cls, 'hover:bg-accent/10 transition-colors')}>${inner}</a>`
-    : html`<div data-relay-head class=${cls}>${inner}</div>`;
-}
-
-// RelayHead is a prompt another thread sent: its name, and its title beside
-// the handle when it had both.
-function RelayHead({ relay }) {
-  return html`<${OriginHead} icon="bot" eyebrow="Relayed" name=${relayName(relay)} detail=${relay.label && relay.title ? relay.title : ''}
-    href=${relay.id ? '#/c/' + encodeURIComponent(relay.id) : ''} hrefTitle="Open the thread that sent this" />`;
-}
-
-// HandoffHead is a brief this sidekick's fusion lead handed over — the first,
-// a next one, or an update to work still running — and opens the lead.
-function HandoffHead({ room, handoff }) {
-  const lead = room?.info?.sidekickOf || '';
-  return html`<${OriginHead} icon="link" eyebrow="Fusion lead" name=${handoffTitle(handoff)}
-    href=${lead ? '#/c/' + encodeURIComponent(lead) : ''} hrefTitle="Open the lead" />`;
+    ${(head.href || head.ticket) && html`<${Icon} name="link" size=${14} class="shrink-0 text-faint" />`}`;
+  const cls = 'group/sender flex items-start gap-2.5 px-3 py-2 min-h-11 bg-accent/[0.06] border-b border-accent/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent';
+  if (head.href) {
+    return html`<a data-sender-head href=${head.href} title=${head.hrefTitle} aria-label=${label} class=${cx(cls, 'hover:bg-accent/10 transition-colors')}>${inner}</a>`;
+  }
+  if (head.ticket) {
+    const open = () => {
+      room.pane = 'board';
+      room.paneLast = 'board';
+      room.boardOpen = { ref: head.ticket, at: Date.now() };
+      emit();
+    };
+    return html`<button type="button" data-sender-head title=${head.hrefTitle} aria-label=${label} onClick=${open}
+      class=${cx(cls, 'w-full text-left hover:bg-accent/10 transition-colors')}>${inner}</button>`;
+  }
+  return html`<div data-sender-head class=${cls}>${inner}</div>`;
 }
 
 // clockTime is a message's wall-clock time, "" when it has none (a live
@@ -402,6 +398,14 @@ export function EventCard({ room, event, text, at, steer, compact }) {
 function QuietLine() {
   return html`<div data-quiet-reply class="flex items-center gap-1.5 text-xs text-faint">
     <${Icon} name="check" size=${12} class="text-ok" /> All clear — nothing needs you
+  </div>`;
+}
+
+// NoReplyLine is a turn that answered a chat with nothing on purpose — drawn
+// from the message's noReply field as one muted line, never the word it said.
+function NoReplyLine() {
+  return html`<div data-no-reply class="flex items-center gap-1.5 text-xs text-faint">
+    <${Icon} name="reply" size=${12} /> No reply sent
   </div>`;
 }
 
@@ -647,17 +651,18 @@ function EditSheet({ room, msg, text, onClose }) {
 }
 
 // UserMessage draws one prompt: the owner's own words as a right-hand bubble,
-// or another thread's — a relay, the fusion lead's brief — as a block headed
-// by who sent it. origin is the provenance the line carries (lib/turn.js
-// provenance): the head, the chat line, and the quote are drawn from it, and
-// the text is always the sender's words alone, rendered literally.
+// or a line that is not the owner's — a relay, the fusion lead's brief, an
+// automation or a board ticket — as a block headed by who sent it. origin is
+// the provenance the line carries (lib/turn.js provenance): the head, the
+// chat line, and the quote are drawn from it, and the text is always the
+// sender's words alone, rendered literally.
 function UserMessage({ id, room, msg, text, refs, files, annotations, pending, steer, enter = false, origin = {} }) {
   const [editing, setEditing] = useState(false);
   // Where this message's uploads belong, and whether it is the owner's to
-  // rewrite: the server marks a prompt from another thread (userType 'relay'),
-  // and lib/turn.js says what that means for the layout.
+  // rewrite: the server marks a prompt from another sender (userType 'relay'
+  // or 'dispatch'), and lib/turn.js says what that means for the layout.
   const layout = userLayout(origin);
-  const own = layout.extras === 'own';
+  const own = !layout.foreign;
   // A steered input is not a prompt the owner can rewrite either: it was
   // folded into the turn that already consumed it, and the bubble drawn from
   // the journal never offers an edit.
@@ -668,19 +673,17 @@ function UserMessage({ id, room, msg, text, refs, files, annotations, pending, s
   if (editing) {
     return html`<div class="flex justify-end"><${EditSheet} room=${room} msg=${msg} text=${text} onClose=${() => setEditing(false)} /></div>`;
   }
-  // Another thread's prompt is a block headed by its sender: a relay names
-  // the thread, the lead's brief says which handoff it is. A chat message is
+  // A foreign prompt is a block headed by its sender. A chat message is
   // the owner's bubble with a line naming who wrote it and where, and the
   // message it answers quoted inside — all from the chat record.
-  const relay = layout.relayed ? origin.relay || null : null;
-  const handoff = layout.relayed && !relay ? origin.handoff || null : null;
+  const head = senderHead(origin, room);
   const chat = chatOrigin(origin.chat);
   const quote = origin.chat?.quote || '';
   const lost = origin.chat?.lost || 0;
   const shownRefs = referencesFromStored(text, refs || msg?.references);
   // What the message carried: a bubble shows its extras above it; a block
   // from another thread shows them inside, under its head, where they read as its own.
-  const block = relay || handoff;
+  const block = head != null;
   const extras = html`<${Attachments} room=${room} list=${attList} start=${!!block} />
     <${Annotations} list=${annList} />`;
   return html`<div class=${cx('msg-with-actions relative flex flex-col items-end gap-1', enter && 'msg-enter')}>
@@ -693,7 +696,7 @@ function UserMessage({ id, room, msg, text, refs, files, annotations, pending, s
     </div>`}
     ${!block && extras}
     ${(text || hasExtras) && block && html`<div class=${cx('max-w-[85%] min-w-0 sm:min-w-72 rounded-2xl bg-raised border border-accent/25 overflow-hidden break-words', steer && 'border-dashed', pending && 'opacity-70')}>
-      ${relay ? html`<${RelayHead} relay=${relay} />` : html`<${HandoffHead} room=${room} handoff=${handoff} />`}
+      <${SenderHead} head=${head} room=${room} />
       ${hasExtras && html`<div class="px-3.5 pt-2 pb-1 flex flex-col items-start gap-1">${extras}</div>`}
       ${text && html`<div class="px-3.5 py-2.5"><${PromptText} id=${id} text=${text} refs=${shownRefs} room=${room} bleed="-mx-3.5 -mb-2.5" /></div>`}
     </div>`}
@@ -1390,6 +1393,7 @@ export function Transcript({ room, scroller, onAnchorLost }) {
         </summary>
         <pre class="rawtext mt-1">${it.msg.content}</pre>
       </details>`;
+      case 'noReply': return html`<${NoReplyLine} key=${it.id} />`;
       case 'text': {
         // The quiet all-clear is a bare acknowledgement only when no
         // heartbeat ref marks the line — a copied report keeps its mark
@@ -1427,7 +1431,7 @@ export function Transcript({ room, scroller, onAnchorLost }) {
       // `guard` field, never from the line's body (that text is the feedback
       // a model reads) and never shown to a contact.
       case 'guard': return html`<${GuardLine} key=${it.id} item=${it} />`;
-      case 'interrupted': return html`<div key=${it.id} class="text-xs text-faint">— interrupted</div>`;
+      case 'interrupted': return html`<div key=${it.id} class="text-xs text-faint mb-4">— interrupted</div>`;
       case 'ghosts': return html`<p key=${it.id} class="text-xs text-faint">${it.text}</p>`;
       case 'resync': return html`<div key=${it.id} class="text-xs text-faint">${it.text}</div>`;
       case 'approval': return html`<${ApprovalCard} key=${it.id} room=${r} seg=${it} />`;
@@ -1454,7 +1458,7 @@ export function Transcript({ room, scroller, onAnchorLost }) {
   // offered only once the latest answer has settled.
   const lastUser = [...r.messages].reverse().find((m) => m.role === 'user');
   const lastAnswer = lastUser && [...r.messages].reverse().find((m) => m.role === 'assistant' && new Date(m.at || 0) >= new Date(lastUser.at || 0));
-  const canRegenerate = r.info?.runtime === 'studio' && !!lastUser && !!lastAnswer && !isBusy(r) && !r.live && !r.pendingOpen;
+  const canRegenerate = r.info?.runtime === 'studio' && !!lastUser && userLayout(provenance(lastUser)).editable && !!lastAnswer && !isBusy(r) && !r.live && !r.pendingOpen;
   const regenerate = () => editMessage(r, lastUser, storedEditBody(lastUser), fileAttachments(lastUser));
   return html`<div class="flex flex-col gap-4 py-6">
     ${r.hist.more && html`<div ref=${sentinel} aria-busy=${r.hist.loadingEarlier ? 'true' : 'false'} aria-label="Earlier messages">

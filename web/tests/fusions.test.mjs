@@ -132,7 +132,7 @@ const pickSide = async (host, index, name) => {
   await sleep(40);
 };
 
-test('wait drafts parse only whole minutes from 1 to 1440, and the effective wait subtracts the margin', () => {
+test('wait drafts parse only whole minutes from 1 to 1440, and the effective wait subtracts the margin from 5 minutes up', () => {
   assert.equal(parseWaitTarget('5'), 5);
   assert.equal(parseWaitTarget('1'), 1);
   assert.equal(parseWaitTarget('1440'), 1440);
@@ -141,9 +141,12 @@ test('wait drafts parse only whole minutes from 1 to 1440, and the effective wai
   }
   assert.equal(parseWaitTarget(5), null, 'a number is not a string draft');
   assert.equal(parseWaitTarget(null), null);
+  assert.equal(waitEffectiveSeconds(1), 60);
+  assert.equal(waitEffectiveSeconds(2), 120);
+  assert.equal(waitEffectiveSeconds(3), 180);
+  assert.equal(waitEffectiveSeconds(4), 240);
   assert.equal(waitEffectiveSeconds(5), 270);
   assert.equal(waitEffectiveSeconds(30), 1770);
-  assert.equal(waitEffectiveSeconds(1), 30);
   assert.equal(waitEffectiveSeconds(1440), 86370);
 });
 
@@ -154,11 +157,17 @@ test('a new fusion drafts the default wait: 5 minutes, unlimited on, 270 seconds
     assert.equal(draft(input), '5');
     assert.equal(input.getAttribute('aria-invalid'), null);
     assert.ok(host.textContent.includes('Effective wait: 270 seconds'));
+    await setDraft(input, '1');
+    await sleep(20);
+    assert.ok(host.textContent.includes('Effective wait: 60 seconds'), 'a 1-minute target keeps the full minute');
+    await setDraft(input, '5');
+    await sleep(20);
+    assert.ok(host.textContent.includes('Effective wait: 270 seconds'));
     assert.equal(waitBox(host).getAttribute('aria-checked'), 'true');
     for (const text of [
       'Sidekick wait',
       'Target duration (minutes)',
-      '1–1440 minutes; the wait ends 30 seconds before the target.',
+      '1–1440 minutes. Under 5 minutes the wait uses the full target; from 5 minutes it ends 30 seconds early.',
       'Wait without a window when progress is supported',
       "Clients may time out sooner; cache hits aren't guaranteed.",
       'Reset wait settings',

@@ -727,9 +727,10 @@ func TestSpawnThreadBoardOrigin(t *testing.T) {
 	ctx := context.Background()
 	turns.spawnLabel = "newbie"
 
+	boardDispatch := valueobject.NewBoardDispatch("tk_1", "#1", "Work", "p1", valueobject.OwnerActor())
 	spawned, err := app.SpawnThread(ctx, appboard.ThreadSpawn{
 		Prompt: "You have been assigned ticket #1: Work", Title: "Board #1: Work",
-		Project: "Site", Provider: "prov", Model: "m1", Effort: enum.EffortHigh,
+		Project: "Site", Provider: "prov", Model: "m1", Effort: enum.EffortHigh, Dispatch: boardDispatch,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -743,6 +744,9 @@ func TestSpawnThreadBoardOrigin(t *testing.T) {
 	}
 	if r.relay != nil {
 		t.Fatalf("board spawn carried relay provenance: %+v", r.relay)
+	}
+	if r.opts.Dispatch == nil || r.opts.Dispatch.Source != valueobject.DispatchSourceBoard {
+		t.Fatalf("board spawn dispatch = %+v", r.opts.Dispatch)
 	}
 	if r.opts.Effort != enum.EffortHigh {
 		t.Fatalf("spawn effort = %q, want high", r.opts.Effort)

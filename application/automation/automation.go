@@ -1310,8 +1310,9 @@ func (a *App) launch(ctx context.Context, au aggregate.Automation, run *entity.A
 	if err := a.repo.SaveRun(context.Background(), run); err != nil {
 		a.log.Warn("could not record a run", "automation", au.ID(), "error", err)
 	}
+	dispatch := valueobject.NewAutomationDispatch(au.ID(), au.Name())
 	opts := appjob.SendOptions{Agent: au.AgentID(), Fusion: au.FusionID(), Project: au.ProjectID(), Sandboxed: au.Sandboxed(),
-		Origin: valueobject.TurnOrigin{Kind: enum.TurnOriginAutomation, Name: au.Name()}}
+		Origin: valueobject.TurnOrigin{Kind: enum.TurnOriginAutomation, Name: au.Name()}, Dispatch: &dispatch}
 	// The reply's final text feeds the changed gate and the chain: deltas
 	// accumulate per assistant message, and a tool boundary means the text
 	// before it was mid-turn narration, not the reply's end.

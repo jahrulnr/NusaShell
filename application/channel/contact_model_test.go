@@ -55,7 +55,7 @@ func modelAdmission(t *testing.T, contactModel, groupModel valueobject.ServingMo
 			t.Fatal(err)
 		}
 	}
-	adm := aggregate.AdmitSender(contact, inGroup, group, enum.UnknownSenderRefuse)
+	adm := aggregate.AdmitSender("telegram", contact, inGroup, group, enum.UnknownSenderRefuse)
 	p, _ := aggregate.BuiltinAccessPolicy(valueobject.ContactPolicyOwner)
 	adm.Access = p.Rules()
 	return adm

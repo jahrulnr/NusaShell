@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	appcontact "github.com/jahrulnr/nusashell/application/contact"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
@@ -567,6 +568,9 @@ func (a *App) TurnFinished(convID, _ string, origin valueobject.TurnOrigin, exte
 		return
 	}
 	if err == nil {
+		if fact.Channel != nil && fact.Channel.Silent() {
+			return
+		}
 		a.send(enum.NotificationReplyReady, convID, func(ctx context.Context) dservice.Notification {
 			return a.replyNotification(ctx)
 		}, func() {
@@ -574,7 +578,12 @@ func (a *App) TurnFinished(convID, _ string, origin valueobject.TurnOrigin, exte
 		})
 		return
 	}
-	if ae := apperror.As(err); ae.StatusCode() == 408 && !ae.IsUpstream() {
+	ae := apperror.As(err)
+	if ae.StatusCode() == 408 && !ae.IsUpstream() {
+		return
+	}
+	// A sender the owner no longer admits was turned away, as asked.
+	if ae.Code() == appcontact.CodeSenderRefused {
 		return
 	}
 	a.send(enum.NotificationTurnFailed, convID, a.roomPresentation(convID, func(room string) dservice.Notification {

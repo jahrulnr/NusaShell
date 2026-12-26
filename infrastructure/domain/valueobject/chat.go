@@ -5,6 +5,9 @@ import (
 	"strings"
 )
 
+// ContactChannels are the chat channels a contact can have an address on.
+var ContactChannels = []string{"telegram", "whatsapp"}
+
 // ChatRef names one chat on an external channel: the channel ("whatsapp",
 // "telegram"), the chat's id on that channel, and an optional thread inside
 // it (a Telegram forum topic). Ids are opaque to the domain.

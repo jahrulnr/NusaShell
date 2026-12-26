@@ -247,7 +247,7 @@ func TestPromptContactTurnAlwaysAskUnavailableKeepsItsCode(t *testing.T) {
 		t.Fatal(err)
 	}
 	in.Conversation.Append(user)
-	in.Input = user
+	in.Inputs = []entity.Message{user}
 	in.AlwaysAsk = true
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -284,7 +284,7 @@ func TestPromptContactTurnReusedSessionKeepsItsCode(t *testing.T) {
 		t.Fatal(err)
 	}
 	in.Conversation.Append(user)
-	in.Input = user
+	in.Inputs = []entity.Message{user}
 	in.AlwaysAsk = true
 	err = rt.Prompt(ctx, in, nil, nil)
 	if err == nil {

@@ -97,7 +97,7 @@ func (r *searchRuntime) Prompt(_ context.Context, p dservice.AgentPrompt, _ even
 	return nil
 }
 
-func (r *searchRuntime) Options(context.Context, *aggregate.Agent, string) ([]dservice.AgentOption, dservice.OptionsState, dservice.OptionsSource, error) {
+func (r *searchRuntime) Options(context.Context, *aggregate.Agent, string, string) ([]dservice.AgentOption, dservice.OptionsState, dservice.OptionsSource, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.optionsCalls++
@@ -208,8 +208,8 @@ func TestAgentWebSearchPromptsOneThrowawayReadOnlySession(t *testing.T) {
 	if got.Instructions != prompt.SystemPrompt("websearch-agent") {
 		t.Fatalf("instructions = %q, want websearch-agent prompt", got.Instructions)
 	}
-	if !strings.Contains(got.Input.Content(), "Query: latest Go version") || !strings.Contains(got.Input.Content(), "up to 7 pages") {
-		t.Fatalf("rendered input = %q", got.Input.Content())
+	if len(got.Inputs) == 0 || !strings.Contains(got.Inputs[0].Content(), "Query: latest Go version") || !strings.Contains(got.Inputs[0].Content(), "up to 7 pages") {
+		t.Fatalf("rendered input = %q", got.Inputs[0].Content())
 	}
 	if got.Workspace != fx.workspace || len(got.ExtraFolders) != 0 || len(got.MCPServers) != 0 || got.Model != "" || got.Persona != "" || got.Transcript != nil {
 		t.Fatalf("prompt wiring = %+v", got)
@@ -254,8 +254,8 @@ func TestAgentWebSearchOwnersModePickWins(t *testing.T) {
 	if mode, ok := got.Options.Value("mode"); !ok || mode != "plan" {
 		t.Fatalf("mode = %q/%v in %v", mode, ok, got.Options)
 	}
-	if !strings.Contains(got.Input.Content(), "up to 3 pages") {
-		t.Fatalf("explicit limit was not rendered: %q", got.Input.Content())
+	if len(got.Inputs) == 0 || !strings.Contains(got.Inputs[0].Content(), "up to 3 pages") {
+		t.Fatalf("explicit limit was not rendered: %q", got.Inputs[0].Content())
 	}
 }
 

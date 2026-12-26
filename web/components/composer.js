@@ -7,12 +7,13 @@
 // then the next prompt, not the ordinary queue. Stop is always its own control.
 import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, emit, toast } from '../lib/store.js';
-import { submit, cancel, roomBusy, canSteer, hasOpenInputs, selection, retryCommand, dismissCommand, recallSteer, recallQueuedInput, editQueuedInput, resumeHeldInputs, cancelHeldInputs, attachFiles, attachWorkspaceFile, removeFile, navigate, quotedDraft, removeQuote, loadSidekick, loadLead, fusionPeerState, studioKind, studioSeedNotice, studioSeedMissing, studioEvidence, studioIntakeState } from '../lib/chat.js';
+import { submit, cancel, roomBusy, canSteer, hasOpenInputs, selection, retryCommand, dismissCommand, recallSteer, recallQueuedInput, editQueuedInput, queuedEditable, resumeHeldInputs, cancelHeldInputs, attachFiles, attachWorkspaceFile, removeFile, navigate, quotedDraft, removeQuote, loadSidekick, loadLead, fusionPeerState, studioKind, studioSeedNotice, studioSeedMissing, studioEvidence, studioIntakeState } from '../lib/chat.js';
 import { openPreview } from './preview.js';
 import { QuestionDock } from './elicitation.js';
 import { api, errorText } from '../lib/api.js';
 import { Icon } from './icons.js';
 import { cx, Popover, Kbd, Spinner, Marker, usePopoverOpen } from './ui.js';
+import { chatOrigin, provenance, senderHead } from '../lib/turn.js';
 import { ThreadSettingsChip, ContextBar } from './threadsettings.js';
 import { useReferenceChoices, ReferenceMenu, stepSlashTab } from './references.js';
 import { StudioReferences } from './studio-references.js';
@@ -215,11 +216,18 @@ export function Tray({ room }) {
     const held = item.status === 'held';
     const names = (item.input?.attachments || []).map((a) => a.name).filter(Boolean);
     const preview = item.text || names.join(', ');
+    const origin = provenance(item);
+    const head = senderHead(origin, r);
+    const contact = item.chat?.channel && !item.chat.owner ? chatOrigin(item.chat) : null;
+    const sender = head ? [head.eyebrow, head.name].filter(Boolean).join(' · ') : (contact?.label || '');
     return html`<div key=${'i:' + item.inputId} data-tray-row="queued" class="flex items-center gap-2 min-w-0">
       <${Icon} name="queue" size=${14} class=${cx('shrink-0', held ? 'text-warn' : 'text-faint')} />
-      <span class="flex-1 truncate ${held ? '' : 'text-muted'}">${preview || 'Message'}</span>
+      <span class="flex-1 min-w-0">
+        ${sender && html`<span class="block text-2xs text-faint break-words">${sender}</span>`}
+        <span class=${cx('block truncate', held ? '' : 'text-muted')}>${preview || 'Message'}</span>
+      </span>
       <span class=${cx('text-xs shrink-0', held ? 'text-warn' : 'text-faint')}>${held ? 'Held' : 'Queued'}</span>
-      <button type="button" title="Move back to the draft" onClick=${() => editQueuedInput(r, item)} class="text-xs text-muted hover:text-fg px-1.5 h-6 rounded hover:bg-hover">Edit</button>
+      ${queuedEditable(item) && html`<button type="button" title="Move back to the draft" onClick=${() => editQueuedInput(r, item)} class="text-xs text-muted hover:text-fg px-1.5 h-6 rounded hover:bg-hover">Edit</button>`}
       <button type="button" aria-label="Remove from queue" onClick=${() => recallQueuedInput(r, item)} class="text-faint hover:text-fg size-6 inline-flex items-center justify-center rounded hover:bg-hover"><${Icon} name="x" size=${13} /></button>
     </div>`;
   });

@@ -93,7 +93,9 @@ type View struct {
 	Policy string                   `json:"policy"`
 	// Enabled is Off when false: the record keeps everything it configures
 	// and the assistant stops answering the person.
-	Enabled        bool                          `json:"enabled"`
+	Enabled bool `json:"enabled"`
+	// OffChannels are the channels an enabled contact is Off on.
+	OffChannels    []string                      `json:"offChannels"`
 	AccessOverride valueobject.AccessOverride    `json:"accessOverride"`
 	Identities     []valueobject.ContactIdentity `json:"identities"`
 	CreatedAt      time.Time                     `json:"createdAt"`
@@ -125,7 +127,8 @@ type GroupView struct {
 }
 
 // CreateInput is a new contact as the owner submits it. Enabled nil is on: a
-// new contact is enabled unless the owner creates it Off.
+// new contact is enabled unless the owner creates it Off. OffChannels absent
+// is none.
 type CreateInput struct {
 	Name           string                        `json:"name"`
 	Notes          string                        `json:"notes"`
@@ -133,12 +136,14 @@ type CreateInput struct {
 	Model          valueobject.ServingModel      `json:"model"`
 	Policy         string                        `json:"policy"`
 	Enabled        *bool                         `json:"enabled"`
+	OffChannels    []string                      `json:"offChannels"`
 	AccessOverride valueobject.AccessOverride    `json:"accessOverride"`
 	Identities     []valueobject.ContactIdentity `json:"identities"`
 }
 
 // UpdateInput patches a contact; a nil field leaves it unchanged. A present
-// accessOverride replaces the whole override — {} clears it.
+// accessOverride replaces the whole override — {} clears it — and a present
+// offChannels replaces the whole list.
 type UpdateInput struct {
 	Name           *string                        `json:"name"`
 	Notes          *string                        `json:"notes"`
@@ -146,6 +151,7 @@ type UpdateInput struct {
 	Model          *valueobject.ServingModel      `json:"model"`
 	Policy         *string                        `json:"policy"`
 	Enabled        *bool                          `json:"enabled"`
+	OffChannels    *[]string                      `json:"offChannels"`
 	AccessOverride *valueobject.AccessOverride    `json:"accessOverride"`
 	Identities     *[]valueobject.ContactIdentity `json:"identities"`
 	// ExpectUpdatedAt refuses the save when the stored contact moved since
@@ -174,7 +180,7 @@ func view(c *aggregate.Contact) View {
 	if ids == nil {
 		ids = []valueobject.ContactIdentity{}
 	}
-	return View{ID: c.ID(), Name: c.Name(), Notes: c.Notes(), Brief: c.Brief(), Model: c.Model(), Policy: c.Policy().String(), Enabled: c.Enabled(), AccessOverride: c.AccessOverride(), Identities: ids, CreatedAt: c.CreatedAt(), UpdatedAt: c.UpdatedAt()}
+	return View{ID: c.ID(), Name: c.Name(), Notes: c.Notes(), Brief: c.Brief(), Model: c.Model(), Policy: c.Policy().String(), Enabled: c.Enabled(), OffChannels: c.OffChannels(), AccessOverride: c.AccessOverride(), Identities: ids, CreatedAt: c.CreatedAt(), UpdatedAt: c.UpdatedAt()}
 }
 
 func groupView(g *aggregate.ContactGroup) GroupView {
@@ -329,9 +335,10 @@ func (a *App) Create(ctx context.Context, in CreateInput) (View, error) {
 		return View{}, bad(err)
 	}
 	if in.Enabled != nil && !*in.Enabled {
-		if err := c.SetEnabled(false, a.now()); err != nil {
-			return View{}, bad(err)
-		}
+		c.SetEnabled(false, a.now())
+	}
+	if err := c.SetOffChannels(in.OffChannels, a.now()); err != nil {
+		return View{}, bad(err)
 	}
 	// The owner's create is a save: the record counts as configured, so
 	// unlinking its channel never forgets it (ADR-0015 §1).
@@ -393,7 +400,10 @@ func (a *App) Update(ctx context.Context, id string, in UpdateInput) (View, erro
 		}
 	}
 	if in.Enabled != nil {
-		if err := c.SetEnabled(*in.Enabled, now); err != nil {
+		c.SetEnabled(*in.Enabled, now)
+	}
+	if in.OffChannels != nil {
+		if err := c.SetOffChannels(*in.OffChannels, now); err != nil {
 			return View{}, bad(err)
 		}
 	}
@@ -702,7 +712,7 @@ func (a *App) Resolve(ctx context.Context, in ResolveInput) (aggregate.Admission
 	if err != nil {
 		return aggregate.Admission{}, err
 	}
-	adm := aggregate.AdmitSender(c, in.Group, group, rule)
+	adm := aggregate.AdmitSender(in.Channel, c, in.Group, group, rule)
 	if adm.Admit {
 		access, err := a.effectiveAccess(ctx, c, group)
 		if err != nil {
@@ -760,7 +770,9 @@ func (a *App) LearnGroupNames(ctx context.Context, channel string, names []dserv
 // SpeakerBriefs answers, for each identity that names a contact with a
 // non-empty brief, that contact's id and brief. Keys are
 // "channel|externalId". A group turn renders each such brief beside that
-// speaker's first replayed line; it never feeds admission or access.
+// speaker's first replayed line; it never feeds admission or access. An
+// address on a channel the contact is Off on has none: what an Off contact
+// configures never reaches a turn (ADR-0015 §1).
 func (a *App) SpeakerBriefs(ctx context.Context, ids []valueobject.ContactIdentity) (map[string]valueobject.SpeakerNote, error) {
 	out := map[string]valueobject.SpeakerNote{}
 	if len(ids) == 0 {
@@ -779,6 +791,9 @@ func (a *App) SpeakerBriefs(ctx context.Context, ids []valueobject.ContactIdenti
 			continue
 		}
 		for _, id := range c.Identities() {
+			if !c.AnswersOn(id.Channel) {
+				continue
+			}
 			if key := id.Channel + "|" + id.ExternalID; want[key] {
 				out[key] = valueobject.SpeakerNote{ContactID: c.ID(), Brief: c.Brief()}
 			}

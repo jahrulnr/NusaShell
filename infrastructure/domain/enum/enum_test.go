@@ -42,9 +42,19 @@ func TestParseRoundtrips(t *testing.T) {
 			t.Fatalf("TurnOriginKind %q roundtrip failed", v)
 		}
 	}
-	for _, v := range []LLMUserType{LLMUserTypeOrigin, LLMUserTypeSystem, LLMUserTypeCompaction, LLMUserTypeRelay, LLMUserTypeEvent, LLMUserTypeHarness} {
+	for _, v := range []LLMUserType{LLMUserTypeOrigin, LLMUserTypeSystem, LLMUserTypeCompaction, LLMUserTypeRelay, LLMUserTypeEvent, LLMUserTypeHarness, LLMUserTypeDispatch} {
 		if got, f := ParseLLMUserType(v.String()); !f || got != v {
 			t.Fatalf("LLMUserType %q roundtrip failed", v)
+		}
+	}
+	for _, v := range []LLMUserType{"", LLMUserTypeOrigin, LLMUserTypeDispatch} {
+		if !v.OwnerSide() {
+			t.Fatalf("%q is owner-side", v)
+		}
+	}
+	for _, v := range []LLMUserType{LLMUserTypeRelay, LLMUserTypeEvent, LLMUserTypeHarness, LLMUserTypeSystem} {
+		if v.OwnerSide() {
+			t.Fatalf("%q is not owner-side", v)
 		}
 	}
 	for _, v := range []InterruptCause{InterruptCauseRestart, InterruptCauseUser, InterruptCauseCallerGone, InterruptCauseTransient} {

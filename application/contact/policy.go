@@ -91,6 +91,11 @@ func (a *App) SavePolicy(ctx context.Context, id string, rules valueobject.Acces
 	return PolicyView{ID: p.ID().String(), BuiltIn: false, Rules: p.Rules()}, nil
 }
 
+// CodeSenderRefused marks a turn whose sender is no longer admitted: turned
+// Off, blocked, or removed after the message was accepted. The chat gets no
+// text about it, as it would for a message that arrived just now.
+const CodeSenderRefused = "sender_refused"
+
 // AuthorizeTurn re-resolves a channel turn's asserted sender identities
 // into a fresh admission at execution time — the queued record carries who
 // the channel verified, never a grant snapshot, so a policy tightened
@@ -111,7 +116,7 @@ func (a *App) AuthorizeTurn(ctx context.Context, source valueobject.ChatSource) 
 		return aggregate.Admission{}, err
 	}
 	if !adm.Admit {
-		return aggregate.Admission{}, apperror.NewCoded(403, "channel_access", "channel contact is no longer admitted", nil)
+		return aggregate.Admission{}, apperror.NewCoded(403, CodeSenderRefused, "channel contact is no longer admitted", nil)
 	}
 	return adm, nil
 }
