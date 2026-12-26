@@ -634,6 +634,12 @@ func TestDirectoryRoute(t *testing.T) {
 	if len(coverage) != 2 {
 		t.Fatalf("coverage rows %v", coverage)
 	}
+	if _, ok := doc["owner"]; !ok {
+		t.Fatalf("owner key missing %v", doc)
+	}
+	if doc["owner"] != nil {
+		t.Fatalf("owner = %v, want null without an owner contact", doc["owner"])
+	}
 	if len(people) != 2 {
 		t.Fatalf("people page %v", people)
 	}
@@ -654,6 +660,9 @@ func TestDirectoryRoute(t *testing.T) {
 	code, gpage := do(t, r, http.MethodGet, "/api/contacts/directory?kind=group", "")
 	if code != 200 {
 		t.Fatalf("group page = %d %v", code, gpage)
+	}
+	if _, ok := gpage["owner"]; !ok || gpage["owner"] != nil {
+		t.Fatalf("group page owner %v", gpage["owner"])
 	}
 	groups, _ := gpage["items"].([]any)
 	if len(groups) != 1 {

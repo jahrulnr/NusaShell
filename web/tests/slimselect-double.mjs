@@ -10,7 +10,12 @@ export default class SlimSelect {
     this.selectEl = config.select;
     this.events = config.events || {};
     this.settings = { isOpen: false, ...config.settings };
-    this.render = { content: { main: { contains: () => false } } };
+    this.moveCalls = 0;
+    this.render = {
+      main: { main: config.select },
+      moveContent: () => { this.moveCalls += 1; },
+      content: { main: { contains: () => false } },
+    };
     this.data = [];
     this.disabled = false;
     if (config.select) config.select._slim = this;

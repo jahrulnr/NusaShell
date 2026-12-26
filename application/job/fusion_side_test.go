@@ -2,6 +2,7 @@ package job
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -679,5 +680,163 @@ func TestPrecreatedAgentFusionFirstBindingHandsFusionToMCPServers(t *testing.T) 
 	}
 	if info.FusionID != "fusion_t" || info.AgentID != "claude" {
 		t.Fatalf("room = %+v, want fusion_t on agent claude", info)
+	}
+}
+
+func agentLeadFusionSetup(t *testing.T, leadModel string) (Deps, *bindSpy) {
+	t.Helper()
+	d := hydrationDeps(t, &selectionSpy{})
+	spy := saveAgents(t, &d, "claude", "cursor")
+	fusions := &memFusions{m: map[string]*aggregate.Fusion{}}
+	d.Fusions = fusions
+	fusionWith(t, fusions, agentSide(t, "claude", leadModel, nil), agentSide(t, "cursor", "grok-4.7", nil))
+	return d, spy
+}
+
+func assertAgentFusionLeadRoom(t *testing.T, d Deps, spy *bindSpy, convID, wantModel string) {
+	t.Helper()
+	info, err := d.Convs.Info(t.Context(), convID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.AgentID != "claude" {
+		t.Fatalf("stored AgentID = %q, want claude", info.AgentID)
+	}
+	if info.ProviderID != "" {
+		t.Fatalf("stored ProviderID = %q, want empty", info.ProviderID)
+	}
+	if info.ModelID != wantModel {
+		t.Fatalf("stored ModelID = %q, want %q", info.ModelID, wantModel)
+	}
+	for i, m := range spy.models {
+		if m != wantModel {
+			t.Errorf("turn %d ran model %q, want %q", i+1, m, wantModel)
+		}
+	}
+}
+
+// A fresh agent-led fusion keeps the lead model on the first and second turn,
+// however the room starts.
+func TestFreshAgentFusionLeadKeepsModelAcrossOrigins(t *testing.T) {
+	disp := valueobject.NewAutomationDispatch("au_1", "nightly")
+	bd := valueobject.NewBoardDispatch("tk_1", "#1", "brief", "p_1", valueobject.BoardActor{})
+	rel := valueobject.Relay{ID: "c_lead"}
+	for name, opts := range map[string]SendOptions{
+		"web":          {Fusion: "fusion_t", Origin: valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}},
+		"automation":   {Fusion: "fusion_t", Dispatch: &disp, Origin: valueobject.TurnOrigin{Kind: enum.TurnOriginAutomation}},
+		"board":        {Fusion: "fusion_t", Dispatch: &bd, Origin: valueobject.TurnOrigin{Kind: enum.TurnOriginBoard}},
+		"conversation": {Fusion: "fusion_t", Relay: &rel, Origin: valueobject.TurnOrigin{Kind: enum.TurnOriginConversation}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, spy := agentLeadFusionSetup(t, "sonnet")
+			convID := "room-" + name
+			if err := sendFresh(t, d, convID, "", "", opts); err != nil {
+				t.Fatal(err)
+			}
+			if err := sendAgent(t, d, convID); err != nil {
+				t.Fatal(err)
+			}
+			assertAgentFusionLeadRoom(t, d, spy, convID, "sonnet")
+		})
+	}
+}
+
+// A fresh agent-led fusion whose lead names no model keeps the room empty.
+func TestFreshAgentFusionLeadWithNoModel(t *testing.T) {
+	d, spy := agentLeadFusionSetup(t, "")
+	if err := sendFresh(t, d, "room", "", "", SendOptions{Fusion: "fusion_t"}); err != nil {
+		t.Fatal(err)
+	}
+	assertAgentFusionLeadRoom(t, d, spy, "room", "")
+}
+
+// Bracketed member ids pass through verbatim on bind and on every turn.
+func TestFreshAgentFusionLeadKeepsBracketModelIDVerbatim(t *testing.T) {
+	const want = "grok-4.7[effort=high]"
+	d, spy := agentLeadFusionSetup(t, want)
+	if err := sendFresh(t, d, "room", "", "", SendOptions{Fusion: "fusion_t"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sendAgent(t, d, "room"); err != nil {
+		t.Fatal(err)
+	}
+	assertAgentFusionLeadRoom(t, d, spy, "room", want)
+}
+
+// An agent room without a fusion keeps an explicit first-send model on later turns.
+func TestFreshAgentRoomWithoutFusionKeepsExplicitModel(t *testing.T) {
+	d := hydrationDeps(t, &selectionSpy{})
+	spy := saveAgents(t, &d, "claude")
+	d.Fusions = &memFusions{m: map[string]*aggregate.Fusion{}}
+	if err := sendFresh(t, d, "room", "", "opus", SendOptions{Agent: "claude"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sendAgent(t, d, "room"); err != nil {
+		t.Fatal(err)
+	}
+	assertAgentFusionLeadRoom(t, d, spy, "room", "opus")
+}
+
+type boomAgentRuntime struct {
+	dservice.AgentRuntime
+}
+
+func (boomAgentRuntime) Exclusive(ctx context.Context, _ string, fn func(context.Context) error) error {
+	return fn(ctx)
+}
+
+func (boomAgentRuntime) Prompt(context.Context, dservice.AgentPrompt, event.TurnEventHandler, dservice.Approver) error {
+	return errors.New("transient upstream failure")
+}
+
+func (boomAgentRuntime) Steer(context.Context, string, valueobject.UserInput, *entity.Message, func()) bool {
+	return false
+}
+
+// A failed first turn after a fresh bind still leaves the fusion lead model stored.
+func TestFreshAgentFusionLeadKeepsModelWhenFirstTurnFails(t *testing.T) {
+	d, _ := agentLeadFusionSetup(t, "sonnet")
+	d.AgentRuntime = boomAgentRuntime{}
+	if err := sendFresh(t, d, "room", "", "", SendOptions{Fusion: "fusion_t"}); err == nil {
+		t.Fatal("want the runtime error")
+	}
+	info, err := d.Convs.Info(t.Context(), "room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.ModelID != "sonnet" {
+		t.Fatalf("stored ModelID = %q, want sonnet after the failed turn", info.ModelID)
+	}
+}
+
+// A refused fusion lead model stays today's path: visible refusal, empty store.
+func TestFreshAgentFusionLeadRefusedModelUnchanged(t *testing.T) {
+	rt := &refuseThenRun{}
+	d := hydrationDeps(t, &selectionSpy{})
+	saveAgents(t, &d, "claude")
+	fusions := &memFusions{m: map[string]*aggregate.Fusion{}}
+	d.Fusions = fusions
+	fusionWith(t, fusions, agentSide(t, "claude", "grok-4.7-high", nil), providerSide(t, enum.Effort("")))
+	d.AgentRuntime = rt
+
+	err := sendFresh(t, d, "room", "", "", SendOptions{Fusion: "fusion_t", Agent: "claude"})
+	if apperror.As(err).StatusCode() != 400 {
+		t.Fatalf("send = %v, want the model refusal", err)
+	}
+	conv, err := d.Convs.Load(t.Context(), "room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if conv.ModelID() == "grok-4.7-high" {
+		t.Fatal("the refused model was stored")
+	}
+	seen := false
+	for _, m := range conv.Messages() {
+		if m.Role() == enum.RoleAssistant && strings.Contains(m.Content(), "grok-4.7-high") {
+			seen = true
+		}
+	}
+	if !seen {
+		t.Fatal("want an assistant line naming the refused model")
 	}
 }

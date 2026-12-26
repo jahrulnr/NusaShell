@@ -119,6 +119,47 @@ func TestStatus(t *testing.T) {
 		}
 	})
 
+	t.Run("untracked folder lists files not the folder", func(t *testing.T) {
+		dir := repo(t)
+		write(t, dir, ".gitignore", "*.log\n")
+		write(t, dir, "dir/a.txt", "a\n")
+		write(t, dir, "dir/sub/b.txt", "b\n")
+		write(t, dir, "dir/c.log", "ignored\n")
+		assertChanges(t, readStatus(t, dir).Changes,
+			dservice.GitChange{Path: ".gitignore", Untracked: true},
+			dservice.GitChange{Path: "dir/a.txt", Untracked: true},
+			dservice.GitChange{Path: "dir/sub/b.txt", Untracked: true},
+		)
+	})
+
+	t.Run("empty untracked folder yields no path", func(t *testing.T) {
+		dir := repo(t)
+		write(t, dir, "seed.txt", "s\n")
+		commitAll(t, dir, "base")
+		mkdir(t, filepath.Join(dir, "empty"))
+		assertChanges(t, readStatus(t, dir).Changes)
+	})
+
+	t.Run("nested repository folder is not an untracked path", func(t *testing.T) {
+		dir := repo(t)
+		write(t, dir, "seed.txt", "s\n")
+		commitAll(t, dir, "base")
+		nested := filepath.Join(dir, "vendor", "lib")
+		mkdir(t, nested)
+		run(t, nested, "init", "--quiet")
+		write(t, nested, "pkg.go", "package lib\n")
+		st := readStatus(t, dir)
+		for _, c := range st.Changes {
+			if c.Untracked && strings.HasSuffix(c.Path, "/") {
+				t.Fatalf("untracked folder path %q, want only files", c.Path)
+			}
+		}
+		// Files inside a nested repository belong to that repository's own reading.
+		if len(st.Changes) != 0 {
+			t.Fatalf("changes = %+v, want none from the nested repo", st.Changes)
+		}
+	})
+
 	t.Run("combined working tree", func(t *testing.T) {
 		dir := repo(t)
 		for _, name := range []string{"staged.txt", "unstaged.txt", "both.txt", "deleted.txt"} {
@@ -148,7 +189,8 @@ func TestStatus(t *testing.T) {
 			dservice.GitChange{Path: "added.txt", Index: "A"},
 			dservice.GitChange{Path: "deleted.txt", Worktree: "D"},
 			dservice.GitChange{Path: "loose.txt", Untracked: true},
-			dservice.GitChange{Path: "newdir/", Untracked: true},
+			dservice.GitChange{Path: "newdir/x.txt", Untracked: true},
+			dservice.GitChange{Path: "newdir/y.txt", Untracked: true},
 		)
 	})
 
@@ -211,7 +253,7 @@ func TestStatus(t *testing.T) {
 		commitAll(t, dir, "base")
 		write(t, dir, "one.txt", "1\n")
 		write(t, dir, "two.txt", "2\n")
-		raw := []byte(run(t, dir, "status", "--porcelain=v2", "--branch", "--no-renames", "--untracked-files=normal", "-z"))
+		raw := []byte(run(t, dir, "status", "--porcelain=v2", "--branch", "--no-renames", "--untracked-files=all", "-z"))
 		full := parseStatus(dir, raw, false)
 		if len(full.Changes) != 2 {
 			t.Fatalf("full reading has %d changes, want 2", len(full.Changes))
@@ -319,6 +361,36 @@ func TestStageUnstageRestore(t *testing.T) {
 		assertGitError(t, local.Restore(ctx, dir, []string{"loose.txt"}))
 	})
 
+	t.Run("stage one file in a new folder leaves siblings untracked", func(t *testing.T) {
+		dir := repo(t)
+		write(t, dir, "seed.txt", "s\n")
+		commitAll(t, dir, "base")
+		write(t, dir, "newdir/a.txt", "a\n")
+		write(t, dir, "newdir/b.txt", "b\n")
+		if err := local.Stage(ctx, dir, []string{"newdir/a.txt"}); err != nil {
+			t.Fatal(err)
+		}
+		assertChanges(t, readStatus(t, dir).Changes,
+			dservice.GitChange{Path: "newdir/a.txt", Index: "A"},
+			dservice.GitChange{Path: "newdir/b.txt", Untracked: true},
+		)
+	})
+
+	t.Run("StageAll stages every file in a new folder", func(t *testing.T) {
+		dir := repo(t)
+		write(t, dir, "seed.txt", "s\n")
+		commitAll(t, dir, "base")
+		write(t, dir, "newdir/a.txt", "a\n")
+		write(t, dir, "newdir/b.txt", "b\n")
+		if err := local.StageAll(ctx, dir); err != nil {
+			t.Fatal(err)
+		}
+		assertChanges(t, readStatus(t, dir).Changes,
+			dservice.GitChange{Path: "newdir/a.txt", Index: "A"},
+			dservice.GitChange{Path: "newdir/b.txt", Index: "A"},
+		)
+	})
+
 	t.Run("StageAll stages a modify, a delete, and an untracked file at once", func(t *testing.T) {
 		dir := repo(t)
 		write(t, dir, "mod.txt", "a\n")
@@ -406,19 +478,41 @@ func TestDelete(t *testing.T) {
 	ctx := context.Background()
 	local := Local{}
 
-	t.Run("removes an untracked folder with everything under it", func(t *testing.T) {
+	t.Run("refuses an untracked folder and removes nothing", func(t *testing.T) {
 		dir := repo(t)
 		write(t, dir, "keep.txt", "k\n")
 		commitAll(t, dir, "base")
 		write(t, dir, "newdir/x.txt", "x\n")
 		write(t, dir, "newdir/sub/y.txt", "y\n")
-		if err := local.Delete(ctx, dir, []string{"newdir/"}); err != nil {
+		assertRefusal(t, local.Delete(ctx, dir, []string{"newdir/"}), "is a folder")
+		mustExist(t, filepath.Join(dir, "newdir", "x.txt"))
+		mustExist(t, filepath.Join(dir, "newdir", "sub", "y.txt"))
+	})
+
+	t.Run("refuses a folder when a valid untracked file is in the same batch", func(t *testing.T) {
+		dir := repo(t)
+		write(t, dir, "keep.txt", "k\n")
+		commitAll(t, dir, "base")
+		write(t, dir, "loose.txt", "l\n")
+		mkdir(t, filepath.Join(dir, "newdir"))
+		assertRefusal(t, local.Delete(ctx, dir, []string{"loose.txt", "newdir/"}), "is a folder")
+		mustExist(t, filepath.Join(dir, "loose.txt"))
+	})
+
+	t.Run("removes one untracked file in a new folder", func(t *testing.T) {
+		dir := repo(t)
+		write(t, dir, "keep.txt", "k\n")
+		commitAll(t, dir, "base")
+		write(t, dir, "newdir/x.txt", "x\n")
+		write(t, dir, "newdir/y.txt", "y\n")
+		if err := local.Delete(ctx, dir, []string{"newdir/x.txt"}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := os.Stat(filepath.Join(dir, "newdir")); !errors.Is(err, fs.ErrNotExist) {
-			t.Fatalf("newdir survived: %v", err)
+		if _, err := os.Stat(filepath.Join(dir, "newdir", "x.txt")); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("x.txt survived: %v", err)
 		}
-		assertChanges(t, readStatus(t, dir).Changes)
+		mustExist(t, filepath.Join(dir, "newdir", "y.txt"))
+		assertChanges(t, readStatus(t, dir).Changes, dservice.GitChange{Path: "newdir/y.txt", Untracked: true})
 	})
 
 	t.Run("refuses a tracked file and leaves it on disk", func(t *testing.T) {
@@ -664,9 +758,7 @@ func TestContent(t *testing.T) {
 		dir := repo(t)
 		write(t, dir, "sub/x.txt", "x\n")
 		commitAll(t, dir, "base")
-		if _, err := (Local{}).Content(context.Background(), dir, "sub", dservice.GitWorktree, 100); err == nil {
-			t.Fatal("a folder read as content without error")
-		}
+		assertRefusal(t, errOf((Local{}).Content(context.Background(), dir, "sub", dservice.GitWorktree, 100)), "is a folder")
 	})
 }
 

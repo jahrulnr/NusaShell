@@ -125,7 +125,8 @@ const workingChanges = () => [
   change('README.md', { worktree: 'M' }),
   change('old.txt', { worktree: 'D' }),
   change('notes.md', { untracked: true }),
-  change('drafts/', { untracked: true }),
+  change('drafts/one.md', { untracked: true }),
+  change('drafts/two.md', { untracked: true }),
   change('conflict.go', { conflict: true }),
 ];
 
@@ -148,7 +149,7 @@ function mountPane() {
 test('splitChanges separates the index from the working tree', () => {
   const { staged, changes } = splitChanges(workingChanges());
   assert.deepEqual(staged.map((c) => c.path), ['internal/service.go']);
-  assert.deepEqual(changes.map((c) => c.path), ['README.md', 'old.txt', 'notes.md', 'drafts/', 'conflict.go']);
+  assert.deepEqual(changes.map((c) => c.path), ['README.md', 'old.txt', 'notes.md', 'drafts/one.md', 'drafts/two.md', 'conflict.go']);
 });
 
 test('a path git reports twice lands in both lists', () => {
@@ -168,7 +169,7 @@ test('changeBadge letters follow git and the list a row is in', () => {
 test('changeName keeps the file name and mutes the folder without its slash', () => {
   assert.deepEqual(changeName('internal/service.go'), { dir: 'internal', name: 'service.go' });
   assert.deepEqual(changeName('a/b/c.txt'), { dir: 'a/b', name: 'c.txt' });
-  assert.deepEqual(changeName('drafts/'), { dir: '', name: 'drafts/' });
+  assert.deepEqual(changeName('drafts/one.md'), { dir: 'drafts', name: 'one.md' });
   assert.deepEqual(changeName('README.md'), { dir: '', name: 'README.md' });
 });
 
@@ -292,6 +293,24 @@ test('the pane buttons show Git only when a folder is served', async () => {
 
 // ---------- the pane ----------
 
+test('untracked files in a folder render as file rows not the folder', async () => {
+  mockApi({
+    'GET /api/git?workspace=%2Fw': served,
+    'GET /api/git/status?workspace=%2Fw&root=%2Fw%2Frepo': reading([
+      change('drafts/one.md', { untracked: true }),
+      change('drafts/two.md', { untracked: true }),
+    ]),
+  });
+  const host = mountPane();
+  await until(() => labelled(host, 'Open the diff of drafts/one.md'));
+  const openBtn = (path) => labelled(host, 'Open the diff of ' + path);
+  assert.equal(openBtn('drafts/'), undefined, 'no row names the folder');
+  assert.equal(openBtn('drafts/one.md')?.children[1]?.textContent, 'one.md');
+  assert.ok(openBtn('drafts/one.md')?.textContent.includes('drafts'), 'the folder mutes beside the file name');
+  assert.equal(openBtn('drafts/two.md')?.children[1]?.textContent, 'two.md');
+  host.remove();
+});
+
 test('the pane renders the branch, its position, and both groups with badges', async () => {
   mockApi({
     'GET /api/git?workspace=%2Fw': served,
@@ -304,14 +323,14 @@ test('the pane renders the branch, its position, and both groups with badges', a
   assert.ok(labelled(host, 'Pull 2 commits')?.textContent.includes('2') && labelled(host, 'Push 1 commit')?.textContent.includes('1'), 'the upstream position shows');
   assert.ok(text.includes('Staged Changes') && text.includes('Changes'), 'both groups render');
   assert.ok(labelled(host, 'Open the diff of internal/service.go') && labelled(host, 'Open the diff of README.md'), 'rows render their paths');
-  for (const label of ['Unstage internal/service.go', 'Stage README.md', 'Discard README.md', 'Delete notes.md', 'Delete drafts/']) {
+  for (const label of ['Unstage internal/service.go', 'Stage README.md', 'Discard README.md', 'Delete notes.md', 'Delete drafts/one.md', 'Delete drafts/two.md']) {
     assert.ok(labelled(host, label), 'missing control: ' + label);
   }
   assert.ok(host.textContent.includes('One conflicted file'), 'the conflict strip renders');
   // Badge letters and group counts: what the owner reads on each row. The
   // name comes before its folder inside the row's button; the status letter
   // is the row's last element, toned by what it says.
-  assert.ok(host.textContent.includes('Staged Changes1') && host.textContent.includes('Changes5'), 'the group counts show 1 and 5');
+  assert.ok(host.textContent.includes('Staged Changes1') && host.textContent.includes('Changes6'), 'the group counts show 1 and 6');
   const openBtn = (path) => labelled(host, 'Open the diff of ' + path);
   const letterOf = (path) => {
     const row = openBtn(path)?.parentElement;
@@ -319,7 +338,7 @@ test('the pane renders the branch, its position, and both groups with badges', a
   };
   assert.equal(openBtn('internal/service.go')?.textContent, 'service.gointernal', 'the name renders before its folder');
   assert.equal(openBtn('README.md')?.textContent, 'README.md', 'a root-level file has no folder');
-  assert.equal(openBtn('drafts/')?.textContent, 'drafts/', 'an untracked folder keeps its slash as its name');
+  assert.equal(openBtn('drafts/one.md')?.children[1]?.textContent, 'one.md', 'a file in a folder shows its name');
   const nameOf = (path) => openBtn(path)?.children[1];
   assert.equal(nameOf('old.txt')?.classList.contains('line-through'), true, 'a deleted file’s name is struck');
   assert.equal(nameOf('internal/service.go')?.classList.contains('line-through'), false, 'a modified file is not');
@@ -330,7 +349,8 @@ test('the pane renders the branch, its position, and both groups with badges', a
   assert.equal(letter('README.md'), 'M');
   assert.equal(letter('old.txt'), 'D');
   assert.equal(letter('notes.md'), '??');
-  assert.equal(letter('drafts/'), '??');
+  assert.equal(letter('drafts/one.md'), '??');
+  assert.equal(letter('drafts/two.md'), '??');
   assert.equal(letter('conflict.go'), 'U');
   assert.equal(tone('old.txt'), 'text-bad', 'a delete reads bad');
   assert.equal(tone('conflict.go'), 'text-bad', 'a conflict reads bad');
@@ -352,7 +372,8 @@ test('staging a path posts it and shows the answering reading', async () => {
         change('README.md', { index: 'M' }),
         change('old.txt', { worktree: 'D' }),
         change('notes.md', { untracked: true }),
-        change('drafts/', { untracked: true }),
+        change('drafts/one.md', { untracked: true }),
+        change('drafts/two.md', { untracked: true }),
         change('conflict.go', { conflict: true }),
       ]);
       return staged;
@@ -1314,6 +1335,25 @@ test('a deleted file shows its Before side alone, at full width', async () => {
   assert.equal(host.querySelectorAll('pre').length, 1, 'a deleted file still draws two boxes');
   assert.equal(host.querySelector('pre code').style.gridTemplateColumns, 'repeat(1, minmax(max-content, 1fr))', 'the one side does not take the full width');
   assert.equal(host.textContent.includes('After'), false, 'the missing side still has a column');
+  host.remove();
+});
+
+test('a long untracked section mounts 200 rows at a time', async () => {
+  const many = Array.from({ length: 2000 }, (_, i) => change(`bulk/f${String(i).padStart(4, '0')}.txt`, { untracked: true }));
+  mockApi({
+    'GET /api/git?workspace=%2Fw': served,
+    'GET /api/git/status?workspace=%2Fw&root=%2Fw%2Frepo': reading(many),
+  });
+  const host = mountPane();
+  await until(() => host.textContent.includes('Changes2000'));
+  const openPaths = () => [...host.querySelectorAll('[aria-label^="Open the diff of bulk/"]')].map((el) => el.getAttribute('aria-label'));
+  assert.equal(openPaths().length, 200, 'the first page mounts 200 rows');
+  const more = [...host.querySelectorAll('button')].find((b) => b.textContent.includes('Show 200 more'));
+  assert.ok(more, 'the show-more control renders');
+  more.click();
+  await until(() => openPaths().length === 400, 'show more did not mount another page');
+  assert.ok(host.textContent.includes('Changes2000'), 'the section count still names every path');
+  assert.ok(more.textContent.includes('1600 left'), 'the remainder updates');
   host.remove();
 });
 

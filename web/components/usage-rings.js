@@ -1,7 +1,8 @@
 // The sidebar's Usage entry: a panel with every agent's and API provider's
-// limits and balance. A subject close to its limit also shows as a ring above
-// the entry — its icon inside its primary and secondary windows — so on a
-// normal day the footer holds one line.
+// limits and balance. Above it, the subjects used most in the last 7 days show
+// as rings — an icon inside its primary and secondary windows — four in the wide
+// sidebar and three in the compact one. A subject close to its limit always
+// gets one of those places.
 import { html, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore } from '../lib/store.js';
 import { usageRefreshing, refreshUsage } from '../lib/chat.js';
@@ -107,11 +108,38 @@ export function usageDescription(reading) {
   return lines.join('\n');
 }
 
-// needsAttention says which subjects earn a ring: a window at the warning
-// threshold, or a balance the server's tone marks.
+// needsAttention says which subjects are close to a limit: a window at the
+// warning threshold, or a balance the server's tone marks.
 export function needsAttention(reading) {
   return windowsOf(reading).some((w) => usageRingTone(w.usedPercent || 0) !== 'accent')
     || reading.balance?.tone === 'warn' || reading.balance?.tone === 'bad';
+}
+
+// usageByUse orders readings by how often each subject was used in the last 7
+// days, most first; a tie goes by name, then by id. Without counts the
+// readings keep the order the server gave.
+export function usageByUse(readings, counts) {
+  if (!counts || !Object.keys(counts).length) return readings;
+  const keyOf = (r) => `${r.kind}:${r.id}`;
+  const nameOf = (r) => String(r.name || r.id);
+  return [...readings].sort((a, b) => (counts[keyOf(b)] || 0) - (counts[keyOf(a)] || 0)
+    || nameOf(a).localeCompare(nameOf(b)) || keyOf(a).localeCompare(keyOf(b)));
+}
+
+// usageRingsFor picks which of the ordered readings get a ring: the first `cap`
+// that have a window or a balance. One that needs attention further down takes
+// the place of the least used calm one, so a plan about to run out is never
+// hidden behind quieter favourites. The order stays the order given.
+export function usageRingsFor(ordered, cap) {
+  const metered = ordered.filter((r) => windowsOf(r).length > 0 || r.balance);
+  const picked = metered.slice(0, cap);
+  for (const reading of metered.slice(cap).filter(needsAttention)) {
+    const calm = picked.findLastIndex((r) => !needsAttention(r));
+    if (calm < 0) break;
+    picked.splice(calm, 1);
+    picked.push(reading);
+  }
+  return metered.filter((r) => picked.includes(r));
 }
 
 function Ring({ radius, window, noData }) {
@@ -156,7 +184,7 @@ function Meter({ reading }) {
   </span>`;
 }
 
-function AttentionRing({ reading, onOpen }) {
+function UsageRing({ reading, onOpen }) {
   const description = usageDescription(reading);
   const { balance } = reading;
   return html`<button type="button" aria-label=${description.replace(/\n/g, ' · ')} data-tip=${description} onClick=${onOpen}
@@ -194,13 +222,13 @@ function UsageRow({ reading }) {
 export function UsageRings({ compact = false }) {
   const s = useStore();
   const [open, setOpen] = useState(false);
-  const readings = s.usage || [];
+  const readings = usageByUse(s.usage || [], s.usageCounts);
   if (!readings.length) return null;
-  const near = readings.filter(needsAttention).slice(0, compact ? 3 : 4);
+  const shown = usageRingsFor(readings, compact ? 3 : 4);
   const show = () => setOpen(true);
   return html`<div class="relative" data-usage-rings="true">
-    ${near.length > 0 && html`<div class=${compact ? 'flex flex-col items-center gap-3 pt-1 pb-3' : 'grid grid-cols-4 justify-items-center gap-1 pt-1 pb-2.5'}>
-      ${near.map((reading) => html`<${AttentionRing} key=${`${reading.kind}:${reading.id}`} reading=${reading} onOpen=${show} />`)}
+    ${shown.length > 0 && html`<div class=${compact ? 'flex flex-col items-center gap-3 pt-1 pb-3' : 'grid grid-cols-4 justify-items-center gap-1 pt-1 pb-2.5'}>
+      ${shown.map((reading) => html`<${UsageRing} key=${`${reading.kind}:${reading.id}`} reading=${reading} onOpen=${show} />`)}
     </div>`}
     <button type="button" aria-haspopup="dialog" aria-expanded=${open} onClick=${() => setOpen(!open)}
       aria-label=${compact ? 'Usage' : undefined} data-tip=${compact ? 'Usage' : undefined}

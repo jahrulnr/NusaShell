@@ -150,7 +150,7 @@ components/
   sidebar.js          thread list (paged), new thread, settings
   chat.js             thread header/actions, ChatView, HomeView
   transcript.js       messages, thoughts, tool groups, status, failure card
-  selectionbar.js     card over selected message text: reply as a quote, dictate, side chat
+  selectionbar.js     card over selected message text: reply as a quote, dictate, side chat; survives a redraw of the message
   toolcard.js         tool call row + terminal-style input/output card
   composer.js         draft, send/steer/queue/stop, pending tray, voice input; the control row is attach, the thread-settings chip, the context bar, dictate, stop, send. The stack above the draft scrolls itself past 20vh (30vh from sm), and the draft grows through `lib/autogrow.js`
   threadsettings.js   the thread-settings chip and its popover (tabs Model, Workspace, Persona, or Generation and Output for a studio room; Effort, Agent options, and Context sit under Model, and a fresh agent thread reads the agent's own option list until the thread exists), and the context bar
@@ -461,8 +461,9 @@ not-found view (`MissingView`).
   full width. Below md each side is its own box and scrolls alone. Images
   (SVG included), audio, video, and PDFs load from the selected revision into
   their own panels; each media side is bounded to 25 MiB. Discarding asks
-  first and names the file; discarding an untracked path deletes it, and the
-  question says so. The message box is one rounded field with **Generate** as
+  first and names the file; discarding an untracked file deletes it, and the
+  question says so. Untracked files are listed one by one, and a section mounts
+  its rows 200 at a time. The message box is one rounded field with **Generate** as
   an icon inside it, and it grows with its text like the composer draft
   (`lib/autogrow.js`, up to 40% of the window) — it asks the
   utility model for a message from the staged diff and only fills the box

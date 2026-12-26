@@ -194,7 +194,7 @@ export function ChatView({ id }) {
         <${Transcript} room=${r} scroller=${scroller} onAnchorLost=${follow.jump} />
       </div>
     </div>
-    <${SelectionBar} room=${r} scroller=${scroller} />
+    <${SelectionBar} room=${r} scroller=${scroller} onHold=${follow.hold} />
     ${follow.away && html`<div class="relative h-0">
       <button type="button" onClick=${follow.jump}
         class="absolute bottom-3 left-1/2 -translate-x-1/2 h-8 pl-2.5 pr-3 inline-flex items-center gap-1.5 rounded-full border border-line bg-raised text-sm text-fg shadow-pop hover:bg-hover">

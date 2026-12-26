@@ -79,7 +79,7 @@ func (l Local) Locate(ctx context.Context, dir string) (dservice.GitRepo, error)
 
 func (l Local) Status(ctx context.Context, root string) (dservice.GitStatus, error) {
 	data, cut, err := l.read(ctx, root, statusLimit,
-		"status", "--porcelain=v2", "--branch", "--no-renames", "--untracked-files=normal", "-z")
+		"status", "--porcelain=v2", "--branch", "--no-renames", "--untracked-files=all", "-z")
 	if err != nil {
 		return dservice.GitStatus{}, err
 	}
@@ -136,11 +136,12 @@ func (l Local) Restore(ctx context.Context, root string, paths []string) error {
 	return l.onPaths(ctx, root, []string{"restore", "--worktree"}, paths)
 }
 
-// Delete removes untracked paths. Every path is checked before any is
-// removed, so a single refusal leaves the tree as it was. Paths are refused
-// when they are tracked (a folder holding any tracked path counts, since
-// removing it would remove that path too), name git's own metadata, leave
-// the root, or run through a symbolic link. Refusals are *GitError with
+// Delete removes untracked files from the working tree. Every path is checked
+// before any is removed, so a single refusal leaves the tree as it was. Paths
+// are refused when they are tracked (a folder holding any tracked path
+// counts, since removing it would remove that path too), when they are a
+// folder on disk, when they name git's own metadata, when they leave the root,
+// or when they run through a symbolic link. Refusals are *GitError with
 // Command "git delete" and Code 0: git did not run for them.
 func (l Local) Delete(ctx context.Context, root string, paths []string) error {
 	targets := make([]string, 0, len(paths))
@@ -159,10 +160,14 @@ func (l Local) Delete(ctx context.Context, root string, paths []string) error {
 		case !exitedWith(err, 1):
 			return err
 		}
+		info, err := os.Lstat(full)
+		if err == nil && info.IsDir() {
+			return &dservice.GitError{Command: "git delete", Message: strconv.Quote(rel) + " is a folder; only untracked files are deleted here"}
+		}
 		targets = append(targets, full)
 	}
 	for _, full := range targets {
-		if err := os.RemoveAll(full); err != nil {
+		if err := os.Remove(full); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 	}
@@ -424,9 +429,11 @@ func worktreeFile(root, rel string, limit int) (dservice.GitFile, error) {
 			return dservice.GitFile{}, err
 		}
 		return fileOf(rel, []byte(target), limit), nil
+	case info.IsDir():
+		return dservice.GitFile{}, &dservice.GitError{Command: "git show", Message: strconv.Quote(rel) + " is a folder, so there is no file to compare"}
 	case !info.Mode().IsRegular():
 		// A FIFO or device would block the read; git has no content for it either.
-		return dservice.GitFile{}, fmt.Errorf("%s is not a regular file", rel)
+		return dservice.GitFile{}, &dservice.GitError{Command: "git show", Message: strconv.Quote(rel) + " is not a regular file, so there is nothing to compare"}
 	}
 	f, err := os.Open(full)
 	if err != nil {
@@ -564,7 +571,12 @@ func parseChange(rec string) (dservice.GitChange, bool) {
 		}
 		return dservice.GitChange{Path: fields[10], Conflict: true}, true
 	case strings.HasPrefix(rec, "? "):
-		// Untracked directories keep their trailing slash.
+		// Status lists untracked files one by one. The only path that still ends
+		// in a slash is another repository inside this one: it has no file to
+		// show here, and discovery lists it as a repository of its own.
+		if strings.HasSuffix(rec, "/") {
+			return dservice.GitChange{}, false
+		}
 		return dservice.GitChange{Path: rec[2:], Untracked: true}, true
 	}
 	return dservice.GitChange{}, false

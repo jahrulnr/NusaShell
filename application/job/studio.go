@@ -343,7 +343,10 @@ func (studioExec) commit(conv *aggregate.Conversation, rt resolvedRoute, _ SendO
 	conv.SetModelID(rt.modelID)
 }
 
-func (studioExec) rememberFresh(*aggregate.Conversation, SendOptions)           {}
+func (studioExec) rememberFresh(conv *aggregate.Conversation, rt resolvedRoute, _ SendOptions) {
+	conv.SetProviderID(rt.providerID)
+	conv.SetModelID(rt.modelID)
+}
 func (studioExec) retire(Deps, string, string, string, *aggregate.Conversation) {}
 func (studioExec) retireUnconditionally() bool                                  { return false }
 func (studioExec) followUpRelay() bool                                          { return false }

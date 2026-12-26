@@ -16,6 +16,13 @@ import { cx, Button, Card, Checkbox, ErrorBlock, Field, PageHeader, Select, Spin
 import { EnhanceButton } from './enhance.js';
 
 const CHANNELS = [{ value: 'whatsapp', text: 'WhatsApp' }, { value: 'telegram', text: 'Telegram' }];
+// A People page always has a place for the owner. Before an owner contact exists
+// that place opens this blank entry, which no server list holds.
+export const OWNER_KEY = 'owner:new';
+export const blankOwner = () => ({
+  key: OWNER_KEY, kind: 'person', name: 'Owner', policy: 'owner', status: 'owner', recorded: false, configured: false,
+  enabled: true, channels: [], identities: [], sources: [], health: [],
+});
 const channelName = (c) => CHANNELS.find((x) => x.value === c)?.text || c;
 const POLICY_LABELS = new Map([
   ['owner', 'Owner — you'],
@@ -29,6 +36,17 @@ const RULES = [
   { value: 'guest', text: 'Answer as a guest' },
 ];
 const RULE_LABEL = { refuse: 'Refuse', ask: 'Refuse and tell me', guest: 'Answer as a guest' };
+
+// draftIdentities is the address set a save sends: the ones on the page plus
+// what was typed in an empty channel field. Text that is no address has an
+// empty id here, so the draft counts as changed and Save says what is wrong.
+export function draftIdentities(draft) {
+  return [
+    ...draft.identities,
+    ...Object.entries(draft.typed || {}).filter(([, v]) => v.trim())
+      .map(([channel, v]) => ({ channel, externalId: channel === 'whatsapp' ? waIdentity(v) : v.trim() })),
+  ];
+}
 
 // waIdentity turns what the owner typed for WhatsApp into a JID: a phone
 // number with its country code becomes its number JID; a JID stays.
@@ -176,6 +194,8 @@ export function effectSentence(kind, entry, draft, coverage = []) {
   const { full, partly, names } = offState(entry, draft);
   const offOn = names.map((n) => `**${n}**`).join(' and ');
   if (policy === 'owner') {
+    const ids = draft ? draftIdentities(draft) : (entry?.identities || []);
+    if (!ids.some((i) => i.externalId)) return 'You have no address here yet. Until you add one, your own messages are treated like a stranger’s.';
     if (full) return 'Turned off. The assistant doesn’t answer your messages on any channel. In a group that allows guests you speak as a guest. Your settings are kept for when you turn it back on.';
     if (partly) return `This is you. You can use everything here, except on ${offOn}, where your messages aren’t answered.`;
     return 'This is you. You can use everything here.';
@@ -250,7 +270,7 @@ function initialDraft(entry, record) {
     return {
       kind: 'person', recorded: true, contactId: record.id, name: record.name, policy: record.policy,
       enabled: record.enabled !== false, offChannels: [...(record.offChannels || [])].sort(), notes: record.notes || '', brief: record.brief || '', model: record.model || {},
-      identities: record.identities || [],
+      identities: record.identities || [], typed: {},
       override: record.accessOverride || {},
       overrideTools: record.accessOverride?.tools ?? null,
       guardOn: !!record.accessOverride?.guard,
@@ -258,8 +278,8 @@ function initialDraft(entry, record) {
     };
   }
   return {
-    kind: 'person', recorded: false, name: entry.name || '', policy: 'guest', enabled: true, offChannels: [],
-    notes: '', brief: '', model: {},
+    kind: 'person', recorded: false, name: entry.name || '', policy: entry.policy === 'owner' ? 'owner' : 'guest', enabled: true, offChannels: [],
+    notes: '', brief: '', model: {}, typed: {},
     identities: entry.identities?.length ? entry.identities : entry.externalId ? [{ channel: entry.channels[0], externalId: entry.externalId }] : [],
     override: {}, overrideTools: null, guardOn: false, guard: guardValue(null),
   };
@@ -279,7 +299,7 @@ export function dirty(entry, record, draft) {
 export function personBody(entry, record, draft) {
   const base = initialDraft(entry, record);
   if (!draft.recorded) {
-    const body = { name: draft.name.trim(), policy: draft.policy, enabled: draft.enabled, identities: draft.identities };
+    const body = { name: draft.name.trim(), policy: draft.policy, enabled: draft.enabled, identities: draftIdentities(draft) };
     if (draft.offChannels.length) body.offChannels = draft.offChannels;
     if (draft.notes) body.notes = draft.notes;
     if (draft.brief) body.brief = draft.brief;
@@ -300,7 +320,7 @@ export function personBody(entry, record, draft) {
   if (draft.notes !== base.notes) body.notes = draft.notes;
   if (draft.brief !== base.brief) body.brief = draft.brief;
   if (sig(draft.model) !== sig(base.model)) body.model = draft.model;
-  if (sig(draft.identities) !== sig(base.identities)) body.identities = draft.identities;
+  if (sig(draftIdentities(draft)) !== sig(draftIdentities(base))) body.identities = draftIdentities(draft);
   if (draft.policy !== base.policy) body.policy = draft.policy;
   if (draft.enabled !== base.enabled) body.enabled = draft.enabled;
   if (sig(draft.offChannels) !== sig(base.offChannels)) body.offChannels = draft.offChannels;
@@ -372,6 +392,7 @@ export function Contacts() {
   const [lists, setListsState] = useState(listsRef.current);
   const [counts, setCounts] = useState(snap?.counts ?? null);
   const [coverage, setCoverage] = useState(snap?.coverage || []);
+  const [owner, setOwner] = useState(snap?.owner);
   const [detailSeq, setDetailSeq] = useState(0);
   const page = useRef(null);
   const scroller = useRef(null);
@@ -398,7 +419,7 @@ export function Contacts() {
   // list position, which back() restores.
   const live = useRef({});
   const snapScroll = useRef(0);
-  live.current = { tab, search, filter, counts, coverage };
+  live.current = { tab, search, filter, counts, coverage, owner };
 
   // setList is the one writer of a kind's list state; listsRef mirrors it
   // synchronously so guards (loadMore, the tab effect) never read a stale
@@ -457,7 +478,7 @@ export function Contacts() {
     pageSnapshot = {
       tab: lv.tab, search: lv.search, filter: lv.filter,
       lists: { person: pick(listsRef.current.person), group: pick(listsRef.current.group) },
-      counts: lv.counts, coverage: lv.coverage,
+      counts: lv.counts, coverage: lv.coverage, owner: lv.owner,
       scrollTop: snapScroll.current,
     };
   }, []);
@@ -536,6 +557,7 @@ export function Contacts() {
           }
         }
         setList(kind, { items, next, matched, status: 'ready', error: '', more: 'idle', stale: false });
+        if (kind === 'person') setOwner(page.owner ?? null);
         setCounts(page.counts || null);
         setCoverage(page.coverage || []);
       })
@@ -571,6 +593,7 @@ export function Contacts() {
           matched: page.matched ?? cur.matched,
           more: 'idle',
         });
+        if (kind === 'person') setOwner(page.owner ?? null);
         setCounts(page.counts || null);
         setCoverage(page.coverage || []);
       })
@@ -677,6 +700,8 @@ export function Contacts() {
     }
     const oe = open?.entry;
     if (oe?.kind === 'person' && oe.contactId) requestRecord(oe.contactId);
+    const ow = owner;
+    if (ow?.kind === 'person' && ow.contactId && draftOf(ow.key)) requestRecord(ow.contactId);
   });
 
   // After any mutation the records reload, the open entry refetches, the
@@ -763,6 +788,8 @@ export function Contacts() {
     const cids = new Set();
     const oe = open?.entry;
     if (oe?.kind === 'person' && oe.contactId) cids.add(oe.contactId);
+    const ow = owner;
+    if (ow?.kind === 'person' && ow.contactId && draftOf(ow.key)) cids.add(ow.contactId);
     for (const k of ['person', 'group']) {
       for (const e of listsRef.current[k].items) {
         if (e?.kind === 'person' && e.contactId && draftOf(e.key)) cids.add(e.contactId);
@@ -795,7 +822,7 @@ export function Contacts() {
           class=${cx('inline-flex items-center h-9 px-2.5 -mb-px border-b-2 text-sm whitespace-nowrap', tab === id ? 'border-accent text-fg font-medium' : 'border-transparent text-muted hover:text-fg')}
           onClick=${() => setTab(id)}>${label}</button>`)}
       </div>`}
-      ${!open && tab === 'people' && html`<${EntryList} kind="person" list=${lists.person} recordOf=${recordOf} policies=${data.policies}
+      ${!open && tab === 'people' && html`<${EntryList} kind="person" list=${lists.person} owner=${owner} recordOf=${recordOf} policies=${data.policies}
         q=${search.person} filter=${filter.person} onSearch=${(v) => onSearch('person', v)} onFilter=${(v) => onFilter('person', v)}
         onOpen=${openEntry} onMore=${loadMore} onRetry=${() => fetchFirst('person', PAGE, lists.person.items.length > 0)} sentinel=${sentinel} />`}
       ${!open && tab === 'groups' && html`<${EntryList} kind="group" list=${lists.group} recordOf=${recordOf} policies=${data.policies}
@@ -854,19 +881,56 @@ const GROUP_FILTERS = [
   { value: 'attention', text: 'Needs attention' },
 ];
 
+function channelAddress(entry, channel) {
+  const ids = (entry?.identities || []).filter((i) => i.channel === channel);
+  return ids.length ? ids.map(identityText).join(', ') : '';
+}
+
+function OwnerSlot({ owner, draft, onOpen }) {
+  if (owner === undefined) return html`<div class="skeleton h-20 rounded-xl" aria-hidden="true"></div>`;
+  const entry = owner || blankOwner();
+  const st = statusOf(entry, null, []);
+  const tone = TONES[st.tone] || TONES.muted;
+  const chipLabel = owner ? st.label : 'Not set';
+  const chipTone = owner ? tone : TONES.warn;
+  const missing = CHANNELS.some((c) => !channelAddress(entry, c.value));
+  return html`<button type="button" aria-label="Owner: you" onClick=${() => onOpen(entry)}
+    class="w-full text-left rounded-xl border border-line bg-panel px-3 py-2.5 flex items-start gap-3 hover:bg-raised focus-visible:ring-1 ring-accent">
+    <span class="mt-1.5 size-2 shrink-0 rounded-full ${chipTone.dot}" aria-hidden="true"></span>
+    <span class="flex-1 min-w-0 flex flex-col gap-1.5">
+      <span class="flex flex-wrap items-center gap-2">
+        <span class="truncate text-sm font-medium">${owner ? entryName(entry) : 'Owner'}</span>
+        <span class=${cx('text-2xs px-1.5 py-0.5 rounded border min-w-0 break-words', chipTone.chip)}>${chipLabel}</span>
+        ${draft && html`<span class="text-2xs px-1 rounded border border-accent text-accent shrink-0">Draft</span>`}
+      </span>
+      ${CHANNELS.map((c) => html`<span key=${c.value} class="flex gap-2 text-2xs">
+        <span class="w-20 shrink-0 text-muted">${c.text}</span>
+        <span class=${cx('min-w-0 truncate font-mono', channelAddress(entry, c.value) ? '' : 'text-faint')}>${channelAddress(entry, c.value) || 'Not set'}</span>
+      </span>`)}
+      ${missing && html`<span class="text-xs text-muted">Add the number or id you write from, so your messages are answered as yours.</span>`}
+    </span>
+    <${Icon} name="chevronRight" size=${13} class="text-faint mt-1 shrink-0" />
+  </button>`;
+}
+
 // EntryList is one tab's list: the server owns the search, the filter, and
 // the order; this draws one page at a time and asks for more as it scrolls.
 // Nothing here mutates a decision — a row opens the entry.
-function EntryList({ kind, list, recordOf, policies, q, filter, onSearch, onFilter, onOpen, onMore, onRetry, sentinel }) {
+function EntryList({ kind, list, owner, recordOf, policies, q, filter, onSearch, onFilter, onOpen, onMore, onRetry, sentinel }) {
   const filters = kind === 'group' ? GROUP_FILTERS : PEOPLE_FILTERS;
-  const items = list.items || [];
+  const items = (list.items || []).filter((e) => e.policy !== 'owner');
   const pristine = !q.trim() && filter === 'all';
-  const empty = pristine && list.matched === 0
+  const empty = pristine && !list.next && items.length === 0 && (kind === 'group' || owner !== undefined)
     ? (kind === 'group'
       ? 'No groups yet. Groups appear when WhatsApp is connected or a group writes to NusaShell.'
       : 'No one yet. People appear here when they’re in your WhatsApp address book or write to NusaShell.')
     : (kind === 'group' ? 'No group matches.' : 'No one matches.');
+  const ownerEntry = owner || blankOwner();
+  const ownerDraft = draftOf(ownerEntry.key);
+  const ownerDirty = ownerDraft && dirty(ownerEntry, draftBase(ownerEntry.key, recordOf(ownerEntry)), ownerDraft);
   return html`<section class="flex flex-col gap-3">
+    ${kind === 'person' && (owner !== undefined || list.status !== 'error') && html`<${OwnerSlot} owner=${owner} draft=${ownerDirty}
+      onOpen=${onOpen} />`}
     <div class="flex flex-wrap items-center gap-2">
       <${TextInput} class="sm:w-64" aria-label=${kind === 'group' ? 'Search groups' : 'Search people'} value=${q}
         onInput=${(ev) => onSearch(ev.target.value)} placeholder=${kind === 'group' ? 'Search groups by name or id' : 'Search people by name or address'} />
@@ -981,11 +1045,19 @@ function Detail({ open, recordOf, recordStateOf, onRecordRead, onRecordRetry, po
         setView((v) => ({ ...v, status: 'error', error: errorText(e) }));
       });
   };
-  useEffect(() => { loadEntry(); }, [open.key, detailSeq]);
+  useEffect(() => {
+    if (open.key === OWNER_KEY) {
+      setView({ status: 'ready', entry: open.entry || blankOwner(), duplicates: [], error: '' });
+      return;
+    }
+    // Another entry's view never stands in for this one while it loads.
+    if (view.entry && view.entry.key !== open.key) setView({ status: 'loading', entry: null, duplicates: [], error: '' });
+    loadEntry();
+  }, [open.key, detailSeq]);
   // A notice re-reads the entry quietly: the view on screen stays until
   // the fresh one lands, a 404 still reaches the missing state, and a
   // failed read changes nothing.
-  useFreshness(['contact', 'setting'], () => loadEntry(true));
+  useFreshness(['contact', 'setting'], () => { if (open.key !== OWNER_KEY) loadEntry(true); });
 
   const entry = view.entry || open.entry;
   // A person entry's record is read on demand; the entry page may name a
@@ -1048,8 +1120,11 @@ function Detail({ open, recordOf, recordStateOf, onRecordRead, onRecordRetry, po
   // draft actually differs.
   const touched = !draft.recorded || dirty(entry, base, draft);
   const edit = (patch) => {
+    const cur = drafts.get(entry.key) ?? draft;
     if (!drafts.has(entry.key) && record) draftBases.set(entry.key, record);
-    drafts.set(entry.key, { ...draft, ...patch });
+    const next = { ...cur, ...patch };
+    if (patch.typed) next.typed = { ...(cur.typed || {}), ...patch.typed };
+    drafts.set(entry.key, next);
     setConflict(false); setFailure(''); bump((n) => n + 1);
   };
   const status = statusOf(entry, draft, policies);
@@ -1057,6 +1132,10 @@ function Detail({ open, recordOf, recordStateOf, onRecordRead, onRecordRetry, po
   const ids = entry.kind === 'group' ? [entry.chatId] : (entry.identities || []).map((i) => identityText(i));
 
   const save = async () => {
+    const typed = draft.typed || {};
+    const problem = (typed.whatsapp?.trim() && !waIdentity(typed.whatsapp) && 'Enter the WhatsApp number with its country code, like +62 812 3456 7890.')
+      || (typed.telegram?.trim() && !/^\d+$/.test(typed.telegram.trim()) && 'A Telegram user id is digits only, like 123456789. It is not the @username.');
+    if (problem) { setConflict(false); setFailure(problem); return; }
     setBusy(true);
     setConflict(false);
     setFailure('');
@@ -1067,8 +1146,14 @@ function Detail({ open, recordOf, recordStateOf, onRecordRead, onRecordRetry, po
         dropDraft(entry.key);
         await onReload();
       } else if (!draft.recorded) {
+        if (draft.policy === 'owner' && !draftIdentities(draft).length) {
+          setFailure('Enter your WhatsApp number or your Telegram user id.');
+          setBusy(false);
+          bump((n) => n + 1);
+          return;
+        }
         const created = await api.createContact(personBody(entry, base, draft).body);
-        toast('Contact added.');
+        toast(draft.policy === 'owner' ? 'Saved.' : 'Contact added.');
         dropDraft(entry.key);
         await onReload();
         // The record has its own key now; the same person stays open.
@@ -1145,10 +1230,10 @@ function Detail({ open, recordOf, recordStateOf, onRecordRead, onRecordRetry, po
         <${Button} onClick=${async () => { rebasing.current = true; await onReload(); maybeRebase(); bump((n) => n + 1); }}>Reload latest</${Button}>
       </div>`}
       ${touched && html`<div class="flex flex-wrap items-center gap-2">
-        <span class="text-xs text-muted">${draft.recorded ? 'Unsaved changes' : entry.kind === 'group' ? 'Not added yet' : 'Not a contact yet'}</span>
+        <span class="text-xs text-muted">${draft.recorded ? 'Unsaved changes' : draft.policy === 'owner' ? 'Not set yet' : entry.kind === 'group' ? 'Not added yet' : 'Not a contact yet'}</span>
         <span class="flex-1"></span>
         <${Button} kind="ghost" onClick=${discard}>Discard</${Button}>
-        <${Button} kind="primary" busy=${busy} onClick=${save}>${!draft.recorded ? (entry.kind === 'group' ? 'Add group' : 'Add as contact') : 'Save'}</${Button}>
+        <${Button} kind="primary" busy=${busy} onClick=${save}>${!draft.recorded ? (entry.kind === 'group' ? 'Add group' : draft.policy === 'owner' ? 'Save' : 'Add as contact') : 'Save'}</${Button}>
       </div>`}
     </div>`}
     </div>
@@ -1201,7 +1286,48 @@ function PersonForm({ entry, record, draft, edit, policies, guardAssigned, chatM
   const guardBaseline = draft.recorded
     ? (stored.guardOn ? stored.guard : policyGuard(stored.policy))
     : policyGuard(draft.policy);
+  const hasChannel = (ch) => draft.identities.some((i) => i.channel === ch);
+  const removeIdentity = (i) => edit({
+    identities: draft.identities.filter((x) => !(x.channel === i.channel && x.externalId === i.externalId)),
+    typed: { [i.channel]: '' },
+  });
+  const addIdentity = (i) => edit({
+    identities: [...draft.identities, i],
+    typed: { [i.channel]: '' },
+  });
+  const addresses = html`<${FormSection} title=${owner ? 'Your addresses' : 'Addresses'} hint=${owner ? 'The number or id you write from, not the number linked to the assistant.' : 'The same person on each channel.'}>
+      ${draft.identities.length > 0 && html`<div class="flex flex-wrap gap-1.5">${draft.identities.map((i) => html`<span key=${i.channel + i.externalId} class="inline-flex items-center gap-1 rounded-full border border-line px-2 py-0.5 text-xs">
+        <span class="text-muted">${channelName(i.channel)}</span><span class="font-mono">${identityText(i)}</span>
+        <button type="button" aria-label=${'Remove ' + i.externalId} class="text-faint hover:text-bad"
+          onClick=${() => removeIdentity(i)}><${Icon} name="x" size=${12} /></button>
+      </span>`)}</div>`}
+      ${owner && !hasChannel('whatsapp') && html`<${Field} label="WhatsApp number">
+        <${TextInput} aria-label="WhatsApp number" value=${draft.typed?.whatsapp || ''} placeholder="+62 812 3456 7890"
+          onInput=${(e) => edit({ typed: { whatsapp: e.target.value } })} />
+      </${Field}>`}
+      ${owner && !hasChannel('telegram') && html`<${Field} label="Telegram user id">
+        <${TextInput} aria-label="Telegram user id" inputmode="numeric" value=${draft.typed?.telegram || ''} placeholder="123456789"
+          onInput=${(e) => edit({ typed: { telegram: e.target.value } })} />
+      </${Field}>`}
+      ${(!owner || draft.identities.length > 0) && html`<div class="flex flex-col gap-1.5">
+        ${owner && html`<span class="text-2xs text-muted">Another address</span>`}
+        <${IdentityAdd} onAdd=${addIdentity} />
+      </div>`}
+      ${candidates.length > 0 && html`<div class="flex flex-col gap-1.5 pt-1 border-t border-line">
+        <span class="text-2xs text-warn">Looks like the same person as ${candidates.map((c) => entryName(c)).join(', ')}.</span>
+        ${candidates.map((c) => html`<div key=${c.key} class="flex items-center gap-2 text-xs">
+          <span class="flex-1 min-w-0 truncate">${entryName(c)} <span class="text-faint">· ${(c.identities || []).map(identityText).join(', ')}</span></span>
+          ${c.recorded && draft.recorded && c.contactId && c.contactId !== draft.contactId
+            ? html`<${Button} kind="ghost" onClick=${async () => {
+                if (!(await askConfirm({ title: `Merge ${entryName(c)} into this contact?`, body: `${entryName(c)} is removed; their addresses move here, and this contact keeps its own name, notes, and policy.`, confirm: 'Merge' }))) return;
+                try { await api.mergeContact(draft.contactId, c.contactId); toast('Merged.'); dropDraft(entry.key); onBack(); await onReload(); } catch (e) { toast(errorText(e), 'error'); }
+              }}>Merge into this contact</${Button}>`
+            : html`<${Button} kind="ghost" onClick=${() => edit({ identities: unionIdentities(draft.identities, c.identities || []) })}>Add this address here</${Button}>`}
+        </div>`)}
+      </div>`}
+    </${FormSection}>`;
   return html`<div class="flex flex-col gap-3">
+    ${owner && addresses}
     <${FormSection} title="Answering">
       <div class="flex gap-1 p-0.5 rounded-lg bg-raised border border-line w-fit" role="radiogroup" aria-label="Answering">
         ${[['on', 'On'], ['off', 'Off'], ...(owner ? [] : [['blocked', 'Blocked']])].map(([v, t]) => html`<button key=${v} type="button" role="radio" aria-checked=${answering === v}
@@ -1230,7 +1356,7 @@ function PersonForm({ entry, record, draft, edit, policies, guardAssigned, chatM
             ${draft.enabled === false && html`<span class="text-2xs text-faint">Kept for when you turn them back on.</span>`}
           </div>`}
       ${!owner && html`<${ExecGrant} checked=${execOn} guarded=${effGuard.input && effGuard.tool && effGuard.reply} onChange=${setExec} />`}
-      ${!draft.recorded && html`<p class="text-2xs text-faint">Not added yet — saving turns this into a contact with these settings.</p>`}
+      ${!draft.recorded && !owner && html`<p class="text-2xs text-faint">Not added yet — saving turns this into a contact with these settings.</p>`}
     </${FormSection}>
 
     <${FormSection} title="Who they are">
@@ -1251,26 +1377,7 @@ function PersonForm({ entry, record, draft, edit, policies, guardAssigned, chatM
       </div>
     </${FormSection}>
 
-    <${FormSection} title="Addresses" hint="The same person on each channel.">
-      ${draft.identities.length > 0 && html`<div class="flex flex-wrap gap-1.5">${draft.identities.map((i) => html`<span key=${i.channel + i.externalId} class="inline-flex items-center gap-1 rounded-full border border-line px-2 py-0.5 text-xs">
-        <span class="text-muted">${channelName(i.channel)}</span><span class="font-mono">${identityText(i)}</span>
-        <button type="button" aria-label=${'Remove ' + i.externalId} class="text-faint hover:text-bad"
-          onClick=${() => edit({ identities: draft.identities.filter((x) => !(x.channel === i.channel && x.externalId === i.externalId)) })}><${Icon} name="x" size=${12} /></button>
-      </span>`)}</div>`}
-      <${IdentityAdd} onAdd=${(i) => edit({ identities: [...draft.identities, i] })} />
-      ${candidates.length > 0 && html`<div class="flex flex-col gap-1.5 pt-1 border-t border-line">
-        <span class="text-2xs text-warn">Looks like the same person as ${candidates.map((c) => entryName(c)).join(', ')}.</span>
-        ${candidates.map((c) => html`<div key=${c.key} class="flex items-center gap-2 text-xs">
-          <span class="flex-1 min-w-0 truncate">${entryName(c)} <span class="text-faint">· ${(c.identities || []).map(identityText).join(', ')}</span></span>
-          ${c.recorded && draft.recorded && c.contactId && c.contactId !== draft.contactId
-            ? html`<${Button} kind="ghost" onClick=${async () => {
-                if (!(await askConfirm({ title: `Merge ${entryName(c)} into this contact?`, body: `${entryName(c)} is removed; their addresses move here, and this contact keeps its own name, notes, and policy.`, confirm: 'Merge' }))) return;
-                try { await api.mergeContact(draft.contactId, c.contactId); toast('Merged.'); dropDraft(entry.key); onBack(); await onReload(); } catch (e) { toast(errorText(e), 'error'); }
-              }}>Merge into this contact</${Button}>`
-            : html`<${Button} kind="ghost" onClick=${() => edit({ identities: unionIdentities(draft.identities, c.identities || []) })}>Add this address here</${Button}>`}
-        </div>`)}
-      </div>`}
-    </${FormSection}>
+    ${!owner && addresses}
 
     <${FormSection} title="How it answers">
       <${ServingModelPicker} value=${draft.model} runtimes=${runtimes} chatModel=${chatModel} onChange=${(m) => edit({ model: m })} />

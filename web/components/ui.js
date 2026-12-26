@@ -501,12 +501,33 @@ function selectHost(el) {
   return document.body;
 }
 
+// inView says whether an element still shows inside the window and inside every
+// box that clips it.
+function inView(el) {
+  const r = el.getBoundingClientRect();
+  if (!(r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth)) return false;
+  for (let n = el.parentElement; n && n !== document.body; n = n.parentElement) {
+    if (getComputedStyle(n).overflowY === 'visible') continue;
+    const b = n.getBoundingClientRect();
+    if (r.bottom <= b.top || r.top >= b.bottom) return false;
+  }
+  return true;
+}
+
 // Select wraps slim-select; options: [{ value, text }].
 export function Select({ value, options, onChange, search = false, class: cls = '', label, disabled = false, dense = false, deferSelection = false }) {
   const el = useRef();
   const ss = useRef();
   const cb = useRef(onChange);
   cb.current = onChange;
+  // place keeps an open list on its select, which a scroll or a redraw can
+  // move. A select that left view takes its list with it.
+  const place = () => {
+    const c = ss.current;
+    if (!c?.settings.isOpen) return;
+    if (inView(c.render.main.main)) c.render.moveContent();
+    else c.close();
+  };
   useEffect(() => {
     ss.current = new SlimSelect({
       select: el.current,
@@ -524,12 +545,12 @@ export function Select({ value, options, onChange, search = false, class: cls = 
         searchFilter: (opt, query) => searchMatches(`${opt.text} ${opt.data?.search ?? ''}`, query),
       },
     });
-    // A scroll inside a dialog's container never reaches slim-select's window
-    // scroll handler, so the fixed list would stay behind, detached from its
-    // select. Close on any scroll outside the list, like a native dropdown.
+    // The list has fixed coordinates, so it follows its select. Only a box that
+    // holds the select can move it: a transcript following a reply elsewhere on
+    // the page is not about this list.
     const onScroll = (e) => {
-      const c = ss.current;
-      if (c?.settings.isOpen && !(e.target instanceof Element && c.render.content.main.contains(e.target))) c.close();
+      if (e.target instanceof Element && !e.target.contains(el.current)) return;
+      place();
     };
     document.addEventListener('scroll', onScroll, true);
     return () => { document.removeEventListener('scroll', onScroll, true); ss.current?.destroy(); };
@@ -544,8 +565,17 @@ export function Select({ value, options, onChange, search = false, class: cls = 
   // divergence, not change, is what asks for it.
   useEffect(() => {
     if (ss.current && el.current) selectResync(el.current, ss.current, value, options);
+    place();
   });
-  return html`<div class=${cx('min-w-40', dense && 'ss-dense', cls)}><select ref=${el} aria-label=${label}></select></div>`;
+  // Escape in an open list closes the list alone, not the ticket or dialog
+  // around it.
+  const onKey = (e) => {
+    if (e.key !== 'Escape' || !ss.current?.settings.isOpen) return;
+    e.preventDefault();
+    e.stopPropagation();
+    ss.current.close();
+  };
+  return html`<div class=${cx('min-w-40', dense && 'ss-dense', cls)} onKeyDownCapture=${onKey}><select ref=${el} aria-label=${label}></select></div>`;
 }
 
 // selectResync pushes the props into slim-select when its display differs

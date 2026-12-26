@@ -425,11 +425,11 @@ func TestDiscardPassesUntrackedThrough(t *testing.T) {
 
 	t.Run("untracked true deletes", func(t *testing.T) {
 		g := &fakeGit{statuses: []dservice.GitStatus{
-			{Root: folder, Changes: []dservice.GitChange{{Path: "scratch/", Untracked: true}}}, {Root: folder},
+			{Root: folder, Changes: []dservice.GitChange{{Path: "scratch/one.txt", Untracked: true}}}, {Root: folder},
 		}}
-		rec := do(router(g, []string{folder}), http.MethodPost, "/api/git/discard?"+place, `{"root":"/w/repo","paths":["scratch/"],"untracked":true}`)
+		rec := do(router(g, []string{folder}), http.MethodPost, "/api/git/discard?"+place, `{"root":"/w/repo","paths":["scratch/one.txt"],"untracked":true}`)
 		wantOK(t, rec, "changes")
-		if !contains(g.calls, "Delete "+folder+" scratch/") || contains(g.calls, "Restore "+folder+" scratch/") {
+		if !contains(g.calls, "Delete "+folder+" scratch/one.txt") || contains(g.calls, "Restore "+folder+" scratch/one.txt") {
 			t.Fatalf("calls = %v", g.calls)
 		}
 	})

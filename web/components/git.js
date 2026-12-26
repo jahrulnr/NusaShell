@@ -114,7 +114,7 @@ export function GitPane({ place, room: r, roots }) {
   // own root makes the path repo-relative, and fileCandidate resolves it
   // against the place's folders the same way.
   const rowCandidate = (change) => {
-    const rel = String(change.path || '').replace(/\/+$/, '');
+    const rel = change.path || '';
     return fileCandidate(roots, 'file', { name: baseName(rel), path: active ? active + '/' + rel : rel });
   };
   const key = JSON.stringify([place, active]);
@@ -222,11 +222,10 @@ export function GitPane({ place, room: r, roots }) {
 
   const discard = async (change) => {
     if (busy) return;
-    const directory = change.untracked && change.path.endsWith('/');
     const yes = change.untracked
       ? await askConfirm({
-        title: (directory ? 'Delete untracked folder ' : 'Delete untracked file ') + change.path + '?',
-        body: directory ? 'This deletes the folder and everything in it. It cannot be undone.' : 'This deletes the file from disk. It cannot be undone.',
+        title: 'Delete untracked file ' + change.path + '?',
+        body: 'This deletes the file from disk. It cannot be undone.',
         confirm: 'Delete',
         danger: true,
       })
@@ -335,15 +334,13 @@ export function GitPane({ place, room: r, roots }) {
       ${reading.status === 'error' && html`<div class="p-3"><${ErrorBlock} title="Could not read the repository" message=${reading.error} onRetry=${() => load()} /></div>`}
       ${reading.status === 'ready' && html`
         ${groups.staged.length > 0 && html`<${ChangeGroup} key=${key + '|staged'} title="Staged Changes" count=${groups.staged.length}
-          actionIcon="minus" actionLabel="Unstage all" actionReason="" busy=${busy} onAction=${unstageAll}>
-          ${groups.staged.map((c) => html`<${ChangeRow} key=${'s' + c.path} change=${c} staged=${true} busy=${busy} op=${op} candidate=${rowCandidate(c)}
-            onOpen=${() => setDiff({ change: c, staged: true })} onAct=${unstage} onDiscard=${discard} />`)}
-        <//>`}
+          actionIcon="minus" actionLabel="Unstage all" actionReason="" busy=${busy} onAction=${unstageAll}
+          rows=${(n) => groups.staged.slice(0, n).map((c) => html`<${ChangeRow} key=${'s' + c.path} change=${c} staged=${true} busy=${busy} op=${op} candidate=${rowCandidate(c)}
+            onOpen=${() => setDiff({ change: c, staged: true })} onAct=${unstage} onDiscard=${discard} />`)} />`}
         ${groups.changes.length > 0 && html`<${ChangeGroup} key=${key + '|changes'} title="Changes" count=${groups.changes.length}
-          actionIcon="plus" actionLabel="Stage all changes" actionReason=${conflicts.length ? 'Resolve the conflicts first' : ''} busy=${busy} onAction=${stageAll}>
-          ${groups.changes.map((c) => html`<${ChangeRow} key=${'c' + c.path} change=${c} staged=${false} busy=${busy} op=${op} candidate=${rowCandidate(c)}
-            onOpen=${() => setDiff({ change: c, staged: false })} onAct=${stage} onDiscard=${discard} />`)}
-        <//>`}
+          actionIcon="plus" actionLabel="Stage all changes" actionReason=${conflicts.length ? 'Resolve the conflicts first' : ''} busy=${busy} onAction=${stageAll}
+          rows=${(n) => groups.changes.slice(0, n).map((c) => html`<${ChangeRow} key=${'c' + c.path} change=${c} staged=${false} busy=${busy} op=${op} candidate=${rowCandidate(c)}
+            onOpen=${() => setDiff({ change: c, staged: false })} onAct=${stage} onDiscard=${discard} />`)} />`}
         ${!groups.staged.length && !groups.changes.length && html`<div class="flex flex-col items-center gap-1.5 px-4 py-10 text-muted text-sm">
           <${Icon} name="check" size=${18} class="text-ok" />
           <p>Nothing to commit — the working tree is clean.</p>
@@ -355,11 +352,19 @@ export function GitPane({ place, room: r, roots }) {
   </div>`;
 }
 
+// ROWS_STEP is how many rows a section mounts at a time. One reading holds up
+// to 2,000 paths, and a new folder full of files would otherwise mount them all.
+const ROWS_STEP = 200;
+
 // ChangeGroup is one collapsible section of the change list. Its open state is
 // local, so a fresh reading keeps it and a repository switch — the key —
 // starts it open again. The whole header row sticks while its rows scroll.
-function ChangeGroup({ title, count, actionIcon, actionLabel, actionReason, busy, onAction, children }) {
+function ChangeGroup({ title, count, actionIcon, actionLabel, actionReason, busy, onAction, rows }) {
   const [open, setOpen] = useState(true);
+  const [mounted, setMounted] = useState(ROWS_STEP);
+  const left = count - mounted;
+  const step = left > 0 ? Math.min(ROWS_STEP, left) : 0;
+  const visible = open && rows ? rows(mounted) : null;
   return html`<div class="py-1">
     <div class="group sticky top-0 z-10 flex items-center gap-0.5 h-6 pl-2.5 pr-1.5 rounded bg-bg hover:bg-hover">
       <button type="button" aria-expanded=${open} onClick=${() => setOpen(!open)}
@@ -375,7 +380,11 @@ function ChangeGroup({ title, count, actionIcon, actionLabel, actionReason, busy
       </span>`}
       <span class="ml-auto shrink-0 rounded-full min-w-5 px-1.5 text-center bg-raised text-2xs text-muted">${count}</span>
     </div>
-    ${open && children}
+    ${open && html`${visible}
+      ${left > 0 && html`<button type="button" onClick=${() => setMounted((n) => n + ROWS_STEP)}
+        class="w-full h-7 px-2.5 text-left text-xs text-muted hover:bg-hover rounded">
+        Show ${step} more <span class="text-faint">${left} left</span>
+      </button>`}`}
   </div>`;
 }
 
@@ -387,7 +396,7 @@ function ChangeRow({ change, staged, busy, op, onOpen, onAct, onDiscard, candida
   return html`<${ReferenceSource} candidate=${candidate} class="group flex items-center h-6 min-w-0 pl-2 pr-1.5 rounded hover:bg-hover">
     <button type="button" onClick=${onOpen} aria-label=${'Open the diff of ' + change.path}
       class="flex-1 min-w-0 flex items-center gap-1 h-full rounded text-left">
-      <${Icon} name=${change.untracked && change.path.endsWith('/') ? 'folder' : 'file'} size=${13} class="shrink-0 text-faint" />
+      <${Icon} name="file" size=${13} class="shrink-0 text-faint" />
       <span class=${cx('min-w-0 truncate text-xs', deleted && 'line-through text-muted')}>${name}</span>
       <span class="min-w-0 flex-1 truncate ml-1.5 text-faint text-xs">${dir}</span>
     </button>

@@ -15,7 +15,7 @@ type Git interface {
 	// that holds it is not entered. The walk stops at its configured limits.
 	Discover(ctx context.Context, root string) (GitDiscovery, error)
 	// Status reads the repository's branch, its upstream position, and every
-	// changed path.
+	// changed path. Untracked files are listed one by one, never as a folder.
 	Status(ctx context.Context, root string) (GitStatus, error)
 	// Stage records paths' current working-tree state in the index.
 	Stage(ctx context.Context, root string, paths []string) error
@@ -29,8 +29,8 @@ type Git interface {
 	// Restore discards a tracked path's working-tree change, leaving the
 	// index as it is.
 	Restore(ctx context.Context, root string, paths []string) error
-	// Delete removes untracked paths from the working tree — a file, or a
-	// directory and everything under it. It refuses a tracked path.
+	// Delete removes untracked files from the working tree. It refuses a
+	// tracked path and a folder.
 	Delete(ctx context.Context, root string, paths []string) error
 	// Content reads one path at one revision, bounded to limit bytes.
 	Content(ctx context.Context, root, path string, rev GitRevision, limit int) (GitFile, error)

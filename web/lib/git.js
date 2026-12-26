@@ -131,11 +131,10 @@ export function commitBlock(status, groups, message) {
 
 // changeName splits a path for a narrow row: the folder mutes and truncates
 // last, so the file name keeps its end and a long path still says which file
-// it is. dir carries no trailing slash; an untracked folder's name keeps its
-// own, which is what marks it a folder.
+// it is. dir carries no trailing slash.
 export function changeName(path) {
   const raw = String(path || '');
-  const slash = raw.lastIndexOf('/', raw.endsWith('/') ? raw.length - 2 : raw.length);
+  const slash = raw.lastIndexOf('/');
   if (slash < 0) return { dir: '', name: raw };
   return { dir: raw.slice(0, slash).replace(/\/+$/, ''), name: raw.slice(slash + 1) };
 }

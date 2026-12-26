@@ -32,3 +32,55 @@ export function selectionPlacement({ sel, area, w, h, vw, vh, edge = SELECTION_E
   const left = Math.min(Math.max((sel.left + sel.right) / 2 - w / 2, minX), Math.max(minX, maxX));
   return { top, left: Math.min(Math.max(left, edge), vw - w - edge) };
 }
+
+// A passage is kept as text and a place in its message, not only as DOM nodes:
+// the transcript redraws a message while the card over it is open (a new ticket,
+// a renamed thread, a finished turn), and a redraw empties the range.
+
+// markPassage answers { host, start, raw } for a range inside host: raw is the
+// range's own text, start is how many characters of host come before it.
+export function markPassage(host, range) {
+  const before = range.cloneRange();
+  before.selectNodeContents(host);
+  before.setEnd(range.startContainer, range.startOffset);
+  return { host, start: before.toString().length, raw: range.toString() };
+}
+
+// passageIn answers where raw sits in text: at start when it is still there,
+// else the nearest other place, or -1.
+export function passageIn(text, start, raw) {
+  if (text.startsWith(raw, start)) return start;
+  let best = -1;
+  for (let at = text.indexOf(raw); at >= 0; at = text.indexOf(raw, at + 1)) {
+    if (best < 0 || Math.abs(at - start) < Math.abs(best - start)) best = at;
+  }
+  return best;
+}
+
+// findPassage looks a passage up again after a redraw, as { host, start } or
+// null. When the message itself was replaced, another one counts only with the
+// same text at the same place, newest first: the same words elsewhere are not
+// the passage the owner picked.
+export function findPassage(root, { host, start, raw }) {
+  if (host.isConnected) {
+    const at = passageIn(host.textContent, start, raw);
+    return at < 0 ? null : { host, start: at };
+  }
+  const next = [...root.querySelectorAll('[data-quote]')].reverse().find((h) => h.textContent.startsWith(raw, start));
+  return next ? { host: next, start } : null;
+}
+
+// passageRange is the DOM range over `length` characters of host from start.
+export function passageRange(host, start, length) {
+  const range = document.createRange();
+  const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+  let at = 0;
+  let opened = false;
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    const end = at + n.data.length;
+    if (!opened && start < end) { range.setStart(n, start - at); opened = true; }
+    if (opened && start + length <= end) { range.setEnd(n, start + length - at); return range; }
+    at = end;
+  }
+  return null;
+}

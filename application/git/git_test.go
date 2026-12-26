@@ -742,16 +742,16 @@ func TestDiscard(t *testing.T) {
 		wantAppError(t, err, 409, "a.go changed since it was listed")
 	})
 
-	t.Run("untracked discard deletes the untracked path", func(t *testing.T) {
+	t.Run("untracked discard deletes the untracked file", func(t *testing.T) {
 		r := newRig()
 		r.git.statuses = []dservice.GitStatus{
-			status(dservice.GitChange{Path: "newdir/", Untracked: true}),
+			status(dservice.GitChange{Path: "newdir/a.txt", Untracked: true}),
 			status(),
 		}
-		if _, err := r.app.Discard(ctx, thread, folder, []string{"newdir/"}, true); err != nil {
+		if _, err := r.app.Discard(ctx, thread, folder, []string{"newdir/a.txt"}, true); err != nil {
 			t.Fatal(err)
 		}
-		wantCalls(t, r.git.calls, "Locate "+folder, "Status "+folder, "Delete "+folder+" newdir/", "Status "+folder)
+		wantCalls(t, r.git.calls, "Locate "+folder, "Status "+folder, "Delete "+folder+" newdir/a.txt", "Status "+folder)
 	})
 }
 
@@ -846,6 +846,25 @@ func TestDiff(t *testing.T) {
 		_, err := r.app.Diff(ctx, thread, folder, " ", true)
 		wantAppError(t, err, 400, "a path is required")
 		wantCalls(t, r.git.calls)
+	})
+
+	t.Run("folder content refusal is conflict not git failed", func(t *testing.T) {
+		r := newRig()
+		r.git.statuses = []dservice.GitStatus{status(dservice.GitChange{Path: "pkg.go", Untracked: true})}
+		r.git.contents[dservice.GitIndex] = dservice.GitFile{Missing: true}
+		r.git.contentErr = &dservice.GitError{Command: "git show", Message: `"pkg" is a folder, so there is no file to compare`}
+		_, err := r.app.Diff(ctx, thread, folder, "pkg.go", false)
+		wantAppError(t, err, 409, "is a folder")
+	})
+
+	t.Run("diff refuses a folder path that is not in the live reading", func(t *testing.T) {
+		r := newRig()
+		r.git.statuses = []dservice.GitStatus{status(
+			dservice.GitChange{Path: "drafts/one.md", Untracked: true},
+			dservice.GitChange{Path: "drafts/two.md", Untracked: true},
+		)}
+		_, err := r.app.Diff(ctx, thread, folder, "drafts/", false)
+		wantAppError(t, err, 409, "changed since")
 	})
 }
 

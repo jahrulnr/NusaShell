@@ -41,7 +41,9 @@ type turnExecutor interface {
 	resolve(ctx context.Context, d Deps, convID string, conv *aggregate.Conversation, driver EnvironmentDriver, providerID, modelID string, opts *SendOptions) (resolvedRoute, error)
 	run(ctx context.Context, d Deps, convID string, conv *aggregate.Conversation, driver EnvironmentDriver, user entity.Message, rt resolvedRoute, onEvent event.TurnEventHandler, box *SteeringInput, origin valueobject.TurnOrigin, askedModel string) error
 	commit(conv *aggregate.Conversation, rt resolvedRoute, opts SendOptions)
-	rememberFresh(conv *aggregate.Conversation, opts SendOptions)
+	// rememberFresh stores what a new room keeps from its first send, before
+	// the first write: the resolved route, and the picks that ride it.
+	rememberFresh(conv *aggregate.Conversation, rt resolvedRoute, opts SendOptions)
 	retire(d Deps, convID, prevAgent, prevSession string, conv *aggregate.Conversation)
 	retireUnconditionally() bool
 	followUpRelay() bool
@@ -105,7 +107,9 @@ func (harnessExec) commit(conv *aggregate.Conversation, rt resolvedRoute, opts S
 	rememberSelection(conv, opts)
 }
 
-func (harnessExec) rememberFresh(conv *aggregate.Conversation, opts SendOptions) {
+func (harnessExec) rememberFresh(conv *aggregate.Conversation, rt resolvedRoute, opts SendOptions) {
+	conv.SetProviderID(rt.providerID)
+	conv.SetModelID(rt.modelID)
 	rememberSelection(conv, opts)
 }
 
@@ -246,7 +250,10 @@ func (agentExec) run(ctx context.Context, d Deps, convID string, conv *aggregate
 
 func (agentExec) commit(*aggregate.Conversation, resolvedRoute, SendOptions) {}
 
-func (agentExec) rememberFresh(*aggregate.Conversation, SendOptions) {}
+// rememberFresh writes nothing: an agent turn resolves no route, and the
+// room already holds its model — from the fusion's lead side or the
+// owner's pick.
+func (agentExec) rememberFresh(*aggregate.Conversation, resolvedRoute, SendOptions) {}
 
 func (agentExec) retire(d Deps, convID, prevAgent, prevSession string, conv *aggregate.Conversation) {
 	d.retireAgentSession(convID, prevAgent, prevSession, conv)

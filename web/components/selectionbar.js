@@ -4,23 +4,34 @@
 // passage and the reply on the composer's draft as a quote, the mic
 // dictates the reply, and the side-chat button starts a new thread about
 // the passage instead. Typing while the selection is up starts the reply.
+// While it is open the transcript holds its position, and a redraw of the
+// message keeps the card and the reply.
 import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { addQuote, startSideChat } from '../lib/chat.js';
-import { selectionPlacement } from '../lib/selectionbar.js';
+import { findPassage, markPassage, passageRange, selectionPlacement } from '../lib/selectionbar.js';
 import { canDictate, useDictation } from './composer.js';
 import { Icon } from './icons.js';
 import { Spinner } from './ui.js';
 
-export function SelectionBar({ room, scroller }) {
-  const [hit, setHit] = useState(null); // { text, range }
+function highlight(range) {
+  if (window.Highlight && CSS.highlights) CSS.highlights.set('quote-pick', new Highlight(range));
+}
+
+export function SelectionBar({ room, scroller, onHold }) {
+  const holdRef = useRef(onHold);
+  holdRef.current = onHold;
+  const holdState = useRef(false);
+  const [hit, setHit] = useState(null); // { text, range, host, start, raw }
   const [pos, setPos] = useState(null);
   const [reply, setReply] = useState('');
   const [, remeasure] = useState(0);
+  const lost = useRef(0);
   const retried = useRef(0);
   const bar = useRef();
   const input = useRef();
   const shown = useRef(null);
   shown.current = hit;
+  const dragging = useRef(false);
   // engaged: the owner is answering in the card — the page's selection has
   // gone to the reply box, so it no longer says what is quoted.
   const engaged = useRef(false);
@@ -34,7 +45,6 @@ export function SelectionBar({ room, scroller }) {
   useEffect(() => {
     const root = scroller.current;
     if (!root) return;
-    let dragging = false;
     let frame = 0;
     // read answers the selection when it is worth a bar: not collapsed, both
     // ends in the same quotable message, not in a control, with text.
@@ -50,29 +60,54 @@ export function SelectionBar({ room, scroller }) {
       const text = sel.toString().trim();
       if (!text) return null;
       if (![...range.getClientRects()].some((r) => r.width > 0 && r.height > 0)) return null;
-      return { text, range: range.cloneRange() };
+      return { text, range: range.cloneRange(), ...markPassage(host, range) };
     };
     const update = () => {
       if (engaged.current) return;
-      const next = dragging ? null : read();
-      setHit((cur) => (cur && next && cur.text === next.text ? cur : next));
+      const next = dragging.current ? null : read();
+      const cur = shown.current;
+      // A redraw of the message also clears the page's selection. That is not
+      // the owner letting go: the layout effect finds the passage again.
+      if (!next && !dragging.current && cur && cur.range.toString() !== cur.raw) { remeasure((n) => n + 1); return; }
+      if (!dragging.current) {
+        const on = !!next;
+        if (on !== holdState.current) {
+          holdState.current = on;
+          holdRef.current(on);
+        }
+      }
+      setHit((h) => (h && next && h.text === next.text ? h : next));
     };
     const onSelection = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(update); };
     // A press outside the bar starts a new selection or clears this one: the
     // bar waits for the release, so it never chases a drag.
     const down = (e) => {
       if (bar.current?.contains(e.target)) return;
-      dragging = true;
+      dragging.current = true;
+      holdState.current = true;
+      holdRef.current(true);
       setHit(null);
     };
     const up = () => {
-      if (!dragging) return;
-      dragging = false;
+      if (!dragging.current) return;
+      dragging.current = false;
       setTimeout(update, 0);
     };
-    // Scrolling moves an answer being written along with its passage;
-    // a bar nobody has engaged with just goes.
-    const hide = () => (engaged.current ? remeasure((n) => n + 1) : setHit(null));
+    // The card moves along with its passage. One nobody has typed in closes
+    // when its passage is scrolled out of view.
+    const onScroll = () => {
+      const cur = shown.current;
+      const r = cur?.range.getBoundingClientRect();
+      const box = root.getBoundingClientRect();
+      if (cur && !engaged.current && r.height > 0 && (r.bottom <= box.top || r.top >= box.bottom)) {
+        // A queued selection update would reopen the card after this close.
+        cancelAnimationFrame(frame);
+        frame = 0;
+        setHit(null);
+        return;
+      }
+      replace();
+    };
     const replace = () => remeasure((n) => n + 1);
     const viewport = window.visualViewport;
     viewport?.addEventListener('resize', replace);
@@ -81,6 +116,9 @@ export function SelectionBar({ room, scroller }) {
       if (!shown.current) return;
       if (e.key === 'Escape') {
         const inside = bar.current?.contains(document.activeElement);
+        // A queued selection update would reopen the card after Escape.
+        cancelAnimationFrame(frame);
+        frame = 0;
         setHit(null);
         if (inside) { e.preventDefault(); e.stopPropagation(); }
         return;
@@ -102,7 +140,7 @@ export function SelectionBar({ room, scroller }) {
     document.addEventListener('pointerup', up, true);
     document.addEventListener('pointercancel', up, true);
     document.addEventListener('keydown', key, true);
-    root.addEventListener('scroll', hide, { passive: true });
+    root.addEventListener('scroll', onScroll, { passive: true });
     addEventListener('resize', replace);
     return () => {
       cancelAnimationFrame(frame);
@@ -111,7 +149,7 @@ export function SelectionBar({ room, scroller }) {
       document.removeEventListener('pointerup', up, true);
       document.removeEventListener('pointercancel', up, true);
       document.removeEventListener('keydown', key, true);
-      root.removeEventListener('scroll', hide);
+      root.removeEventListener('scroll', onScroll);
       removeEventListener('resize', replace);
       viewport?.removeEventListener('resize', replace);
       viewport?.removeEventListener('scroll', replace);
@@ -122,11 +160,28 @@ export function SelectionBar({ room, scroller }) {
   // and the highlight that stood in for the page's selection.
   useEffect(() => {
     setReply('');
+    lost.current = 0;
     retried.current = 0;
     if (hit) return;
     engaged.current = false;
     voice.discard();
     CSS.highlights?.delete('quote-pick');
+    if (!dragging.current) {
+      holdState.current = false;
+      holdRef.current(false);
+    }
+  }, [hit]);
+  // The transcript changes under an open card: messages are redrawn and content
+  // above it grows. Each change places the card again, once a frame.
+  useEffect(() => {
+    const root = scroller.current;
+    if (!hit || !root) return;
+    let frame = 0;
+    const mo = new MutationObserver(() => {
+      frame ||= requestAnimationFrame(() => { frame = 0; remeasure((n) => n + 1); });
+    });
+    mo.observe(root, { childList: true, characterData: true, subtree: true });
+    return () => { mo.disconnect(); cancelAnimationFrame(frame); };
   }, [hit]);
 
   // Above the selection, below it when that would cross the top of the
@@ -135,8 +190,27 @@ export function SelectionBar({ room, scroller }) {
   useLayoutEffect(() => {
     const el = bar.current;
     if (!hit || !el) { setPos(null); return; }
+    if (hit.range.toString() !== hit.raw) {
+      const found = findPassage(scroller.current, hit);
+      const range = found && passageRange(found.host, found.start, hit.raw.length);
+      if (range) {
+        // In place, not through setHit: a new hit would start an empty reply.
+        Object.assign(hit, found, { range });
+        if (engaged.current) highlight(range);
+        else { const sel = getSelection(); sel.removeAllRanges(); sel.addRange(range); }
+      }
+    }
     const rects = [...hit.range.getClientRects()].filter((r) => r.width > 0 && r.height > 0);
-    if (!rects.length) { setHit(null); return; }
+    if (!rects.length) {
+      // A redraw can take a frame to land. After that a card nobody typed in has
+      // nothing to sit over and goes; a reply being written stays where it is.
+      if (engaged.current) return;
+      lost.current += 1;
+      if (lost.current > 2) setHit(null);
+      else requestAnimationFrame(() => remeasure((n) => n + 1));
+      return;
+    }
+    lost.current = 0;
     const box = hit.range.getBoundingClientRect();
     const sel = { top: rects[0].top, bottom: rects[rects.length - 1].bottom, left: box.left, right: box.right };
     const next = selectionPlacement({
@@ -188,7 +262,7 @@ export function SelectionBar({ room, scroller }) {
   // passage marked while the owner writes.
   const engage = () => {
     engaged.current = true;
-    if (window.Highlight && CSS.highlights) CSS.highlights.set('quote-pick', new Highlight(hit.range));
+    highlight(hit.range);
   };
   const icon = 'size-8 shrink-0 inline-flex items-center justify-center rounded-lg text-muted hover:text-fg hover:bg-hover outline-none focus-visible:ring-2 focus-visible:ring-accent/60';
   return html`<div ref=${bar} role="dialog" aria-label="Reply to the selected text" data-overlay=${''}

@@ -17,7 +17,7 @@ export const BACK = 12;
 // within BACK of the bottom, the scroll event reads that as "back at the
 // bottom", and the next delta pins the line away from the hand scrolling it.
 export function newFollow({ threshold = 80 } = {}) {
-  return { stick: true, held: false, dir: 0, at: -1, wrote: -1, geo: -1, tick: 0, threshold };
+  return { stick: true, held: false, paused: false, dir: 0, at: -1, wrote: -1, geo: -1, tick: 0, threshold };
 }
 
 const move = (f, to) => {
@@ -44,7 +44,9 @@ export function followToward(f) {
 // it: returning needs a reader's downward gesture newer than the last position
 // this page wrote and newer than the last time the geometry moved.
 export function followScrolled(f, dist) {
-  if (dist > f.threshold) return move(f, false);
+  // While the position is held the bottom moves away by itself; the distance
+  // says nothing about the reader.
+  if (dist > f.threshold) return f.paused ? false : move(f, false);
   if (dist <= BACK && f.dir > 0 && f.at > f.wrote && f.at > f.geo) return move(f, true);
   return false;
 }
@@ -91,8 +93,9 @@ export function followEnter(f, startAway) {
 // key resets follow (a different thread starts at its bottom, or away from
 // it when startAway says the reader left a position to restore); enabled
 // turns pinning off without losing the reader's choice. It answers
-// { away, jump }: away is true while the reader has left the bottom, jump
-// returns there and follows again.
+// { away, jump, hold }: away is true while the reader has left the bottom,
+// jump returns there and follows again, and hold pauses the pin while an
+// overlay such as the selection reply card stays open.
 export function useFollow(ref, { threshold = 80, key, enabled = true, startAway = false } = {}) {
   const model = useRef(null);
   if (!model.current) model.current = newFollow({ threshold });
@@ -100,21 +103,31 @@ export function useFollow(ref, { threshold = 80, key, enabled = true, startAway 
   f.enabled = enabled;
   const [away, setAway] = useState(!f.stick);
   const sync = (changed) => { if (changed) setAway(!f.stick); };
-  const pin = () => {
+  const pinRef = useRef(() => {});
+  pinRef.current = () => {
     const el = ref.current;
-    if (!el || !f.enabled || !f.stick || f.held) return;
+    const m = model.current;
+    if (!el || !m.enabled || !m.stick || m.held || m.paused) return;
     const bottom = el.scrollHeight - el.clientHeight;
     if (el.scrollTop >= bottom - 1) return;
-    followWrote(f);
+    followWrote(m);
     el.scrollTop = bottom;
   };
+  const holdStable = useRef(null);
+  if (!holdStable.current) {
+    holdStable.current = (on) => {
+      const m = model.current;
+      m.paused = on;
+      if (!on) pinRef.current();
+    };
+  }
 
   useLayoutEffect(() => {
     if (f.key !== key) {
       f.key = key;
       sync(followEnter(f, startAway));
     }
-    pin();
+    pinRef.current();
   });
 
   const el = ref.current;
@@ -154,7 +167,7 @@ export function useFollow(ref, { threshold = 80, key, enabled = true, startAway 
       }
       touchY = y ?? null;
     };
-    const onTouchEnd = () => { followHeld(f, false); pin(); };
+    const onTouchEnd = () => { followHeld(f, false); pinRef.current(); };
     // Scroll keys reach the scroller from a focused descendant or, after a
     // click on its text, from the body.
     const onKey = (e) => {
@@ -170,7 +183,7 @@ export function useFollow(ref, { threshold = 80, key, enabled = true, startAway 
       // client area — and only when it has one.
       if (e.target === el && el.offsetWidth - el.clientWidth > 1 && e.offsetX >= el.clientWidth) release();
     };
-    const onUp = () => { followHeld(f, false); pin(); };
+    const onUp = () => { followHeld(f, false); pinRef.current(); };
     // A disclosure the reader opens or closes is their own gesture away from the
     // newest content: what it reveals grows below the row they chose, so the pin
     // yields until the reader comes back to the bottom or asks for it.
@@ -181,7 +194,7 @@ export function useFollow(ref, { threshold = 80, key, enabled = true, startAway 
       // The contact area moving under the reader (a keyboard, a shorter
       // window) is not the reader coming back to the bottom.
       if (entries.some((e) => e.target === el)) followResized(f);
-      pin();
+      pinRef.current();
     });
     ro.observe(el);
     if (el.firstElementChild) ro.observe(el.firstElementChild);
@@ -212,11 +225,14 @@ export function useFollow(ref, { threshold = 80, key, enabled = true, startAway 
     };
   }, [el, threshold]);
 
+  // hold keeps the position still without touching the reader's choice to
+  // follow: an open reply card sits over a passage that must not move away.
   return {
     away: away && enabled,
     jump: () => {
       sync(followJump(f));
-      pin();
+      pinRef.current();
     },
+    hold: holdStable.current,
   };
 }

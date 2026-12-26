@@ -5290,8 +5290,8 @@ paths:
       summary: One page of the people or groups the owner could meet
       description: |
         The unified directory (ADR-0015 §1), served one kind at a time:
-        `kind=person` (the default) or `kind=group` answers `{ items, next,
-        matched, counts, coverage }` — one page of `DirectoryEntry` rows in
+        `kind=person` (the default) or `kind=group` answers `{ items, owner,
+        next, matched, counts, coverage }` — one page of `DirectoryEntry` rows in
         the directory's stable order (owner first, recorded, newest
         `lastSeenAt`, name, key). Every contact and group record is merged
         with what each channel can list live (the WhatsApp address book and
@@ -7203,9 +7203,9 @@ paths:
       description: |
         `untracked: false` restores each tracked path's working-tree change from
         the index; the path must have one, and an untracked or conflicted path is
-        refused. `untracked: true` deletes each untracked file or folder from
-        disk, and nothing is kept; a tracked path is refused. A path outside the
-        repository is refused. The answer is a fresh reading.
+        refused. `untracked: true` deletes each untracked file from disk, and
+        nothing is kept; a tracked path or a folder is refused. A path outside
+        the repository is refused. The answer is a fresh reading.
       parameters:
         - $ref: "#/components/parameters/PlaceConversation"
         - $ref: "#/components/parameters/PlaceProject"
@@ -11302,9 +11302,13 @@ components:
             it.
     ContactDirectoryPage:
       type: object
-      required: [items, next, matched, counts, coverage]
+      required: [items, owner, next, matched, counts, coverage]
       properties:
         items: { type: array, items: { $ref: "#/components/schemas/DirectoryEntry" }, description: "One page, in the directory's stable order (owner first, recorded, newest `lastSeenAt`, name, key)." }
+        owner:
+          allOf: [{ $ref: "#/components/schemas/DirectoryEntry" }]
+          nullable: true
+          description: "The owner's entry on every people page, whatever the query, filter, and cursor; null without an owner contact and on group pages."
         next:
           type: string
           description: "Opaque keyset cursor for the page after this — the sort position of the page's last row, stable under new activity; empty on the last page."

@@ -14,7 +14,7 @@
 // read from the overflow the panel declares, and the browser check stays the
 // proof for the rendered CSS.
 import { calls, mockApi, sleep, sockets } from './env.mjs';
-import { installDOM, doc, MutationObserver, Ev } from './dom.mjs';
+import { installDOM, doc, Ev } from './dom.mjs';
 installDOM();
 import { before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';

@@ -758,12 +758,6 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		}
 		fact.eventLine(user)
 		if fresh {
-			// Bind before the first write — a failed send still leaves a
-			// room that can retry with providerID/modelID "". An agent
-			// target stores no provider route; the executor drops the picks
-			// a provider call would have kept.
-			conv.SetProviderID(rt.providerID)
-			conv.SetModelID(rt.modelID)
 			if err := conv.SetPersona(j.Opts.Persona); err != nil {
 				return apperror.New(400, "invalid persona", err)
 			}
@@ -786,7 +780,9 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 			if err := conv.SetFusion(j.Opts.Fusion); err != nil {
 				return roomMoveError(err, "invalid fusion")
 			}
-			ex.rememberFresh(conv, j.Opts)
+			// Bind before the first write: a failed send still leaves a room
+			// that can retry without naming a provider or model.
+			ex.rememberFresh(conv, rt, j.Opts)
 			// An explicit creation title names the room from its first
 			// save; otherwise the first message's head does — SetTitle
 			// normalizes either to one bounded line.

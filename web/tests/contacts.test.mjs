@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 
 installDOM();
 const { html, render } = await import('/vendor/preact/htm-preact.mjs');
-const { Contacts, effectSentence, statusOf, fallbackName, entryName, healthChips, primaryID, personBody, groupBody, resetDrafts, resetContactsSnapshot, hostExec, inertGrant } = await import('../components/contacts.js');
+const { Contacts, effectSentence, statusOf, fallbackName, entryName, healthChips, primaryID, personBody, groupBody, resetDrafts, resetContactsSnapshot, hostExec, inertGrant, blankOwner } = await import('../components/contacts.js');
 const { loadAgents, loadProviders } = await import('../lib/chat.js');
 const { ACP_CONTACT_NOTICE, BROWSER_IDENTITY, EXEC_GUARD_ADVICE, GRANT_ABSENT, GRANT_EFFECT, GRANT_INERT, GRANT_MCP_RULE, GRANT_NO_PROMISE, GUARD_MATRIX_ACP, GUARD_MATRIX_PROVIDER, GUARD_OFF, GUARD_OFF_GRANTS } = await import('../lib/disclosures.js');
 
@@ -86,6 +86,7 @@ const directoryMock = (dir) => {
     return true;
   };
   const counts = () => ({ people: (dir.people || []).length, groups: (dir.groups || []).length });
+  const pageOwner = (people) => (people || []).find((e) => e.policy === 'owner') || null;
   return {
     'GET /api/contacts/directory/entry': (call) => {
       const key = new URL(call.url, 'http://localhost').searchParams.get('key');
@@ -99,7 +100,10 @@ const directoryMock = (dir) => {
       const kind = url.searchParams.get('kind') || 'person';
       const src = (kind === 'group' ? dir.groups : dir.people) || [];
       const items = src.filter((e) => hit(e, needles(url.searchParams.get('q'))) && filterOk(e, kind, url.searchParams.get('filter')));
-      return { items, next: '', matched: items.length, counts: counts(), coverage: dir.coverage || [] };
+      return {
+        items, next: '', matched: items.length, counts: counts(), coverage: dir.coverage || [],
+        owner: kind === 'person' ? pageOwner(dir.people) : null,
+      };
     },
   };
 };
@@ -2050,4 +2054,315 @@ test('a contact with an id and a channel separates them with "· "', async () =>
     const header = host.querySelector('header');
     assert.ok(header.textContent.includes('· Telegram'), `the channel lost its separator: ${header.textContent}`);
   } finally { unmount(host); }
+});
+
+// ── owner slot (#467) ───────────────────────────────────────────────────
+
+const ownerSlot = (root) => root.querySelector('[aria-label="Owner: you"]');
+const openOwnerSlot = async (host) => {
+  ownerSlot(host)?.click();
+  await sleep(40);
+};
+
+test('with no owner contact the slot shows Not set for both channels and the add line', async () => {
+  const host = await mount(pageRoutes({ people: [person()], groups: [], coverage: coverage() }));
+  try {
+    await sleep(40);
+    const slot = ownerSlot(host);
+    assert.ok(slot, 'the owner slot did not render');
+    const text = slot.textContent;
+    assert.ok(text.includes('Not set'), `the slot hid missing addresses: ${text}`);
+    assert.ok((text.match(/Not set/g) || []).length >= 2, `both channels should show Not set: ${text}`);
+    assert.ok(text.includes('Add the number or id you write from'), 'the add line is missing');
+  } finally { unmount(host); }
+});
+
+test('with an owner who has only Telegram the slot shows the id and Not set on WhatsApp', async () => {
+  const owner = person({
+    key: 'contact:c_owner', contactId: 'c_owner', name: 'Owner', policy: 'owner', status: 'owner',
+    identities: [{ channel: 'telegram', externalId: '520213916' }], channels: ['telegram'],
+  });
+  const host = await mount(pageRoutes({ people: [owner, person()], groups: [], coverage: coverage() }, [record({ id: 'c_owner', name: 'Owner', policy: 'owner', identities: owner.identities })]));
+  try {
+    await sleep(40);
+    const text = ownerSlot(host).textContent;
+    assert.ok(text.includes('520213916'), `telegram id missing: ${text}`);
+    assert.ok(text.includes('Not set'), `whatsapp should be unset: ${text}`);
+  } finally { unmount(host); }
+});
+
+test('the owner row is not in the list and the slot stays under search and a filter that match nobody', async () => {
+  const owner = person({
+    key: 'contact:c_owner', contactId: 'c_owner', name: 'Owner', policy: 'owner', status: 'owner',
+    identities: [{ channel: 'telegram', externalId: '520213916' }], channels: ['telegram'],
+  });
+  const routes = pageRoutes({ people: [owner, person()], groups: [], coverage: coverage() });
+  const host = await mount(routes);
+  try {
+    await sleep(40);
+    const rowButtons = [...host.querySelectorAll('button.w-full.text-left')].filter((b) => b.getAttribute('aria-label') !== 'Owner: you');
+    assert.ok(!rowButtons.some((b) => b.textContent.includes('Owner') && b.textContent.includes('520213916')), 'the owner duplicated in the list');
+    const search = host.querySelector('input[aria-label="Search people"]');
+    search.value = 'nope';
+    fire(search, 'input');
+    await sleep(320);
+    assert.ok(ownerSlot(host), 'the slot disappeared during search');
+    assert.ok(contains(host, 'No one matches.'));
+    fire(byText(host, 'button', 'Blocked'), 'click');
+    await sleep(40);
+    assert.ok(ownerSlot(host), 'the slot disappeared under a filter with no hits');
+  } finally { unmount(host); }
+});
+
+test('filling the blank owner slot posts once with policy owner and both identities', async () => {
+  let created = null;
+  const dir = { people: [person()], groups: [], coverage: coverage() };
+  const routes = pageRoutes(dir);
+  routes['POST /api/contacts'] = (call) => {
+    created = call.body;
+    const owner = person({
+      key: 'contact:c_owner', contactId: 'c_owner', name: 'Owner', policy: 'owner', status: 'owner',
+      identities: created.identities, channels: ['whatsapp', 'telegram'],
+    });
+    dir.people = [owner, person()];
+    return [201, record({ id: 'c_owner', name: 'Owner', policy: 'owner', identities: created.identities })];
+  };
+  routes['GET /api/contacts/c_owner'] = () => record({ id: 'c_owner', name: 'Owner', policy: 'owner', identities: created.identities });
+  const host = await mount(routes);
+  try {
+    await sleep(40);
+    await openOwnerSlot(host);
+    const wa = host.querySelector('input[aria-label="WhatsApp number"]');
+    const tg = host.querySelector('input[aria-label="Telegram user id"]');
+    wa.value = '628123456789';
+    fire(wa, 'input');
+    tg.value = '520213916';
+    fire(tg, 'input');
+    await sleep(20);
+    calls.length = 0;
+    fire(byText(host, 'button', 'Save'), 'click');
+    await sleep(60);
+    const post = calls.find((c) => c.method === 'POST' && c.url === '/api/contacts');
+    assert.ok(post, 'no create was sent');
+    assert.equal(post.body.policy, 'owner');
+    assert.equal(post.body.name, 'Owner');
+    assert.equal(post.body.identities.length, 2);
+    assert.ok(post.body.identities.some((i) => i.channel === 'whatsapp' && i.externalId === '628123456789@s.whatsapp.net'));
+    assert.ok(post.body.identities.some((i) => i.channel === 'telegram' && i.externalId === '520213916'));
+    for (let i = 0; i < 15 && !contains(host, 'Answering'); i++) await sleep(40);
+    assert.ok(host.querySelector('input[aria-label="WhatsApp number"]') == null, 'chips should replace the blank fields');
+    assert.ok(calls.some((c) => c.method === 'GET' && c.url.endsWith('/api/contacts/c_owner')), 'the saved contact record was read');
+    assert.ok(contains(host, 'Answering'), 'the saved owner page is open');
+  } finally { unmount(host); }
+});
+
+test('adding a WhatsApp number to an owner with Telegram patches identities with both', async () => {
+  const owner = person({
+    key: 'contact:c_owner', contactId: 'c_owner', name: 'Owner', policy: 'owner', status: 'owner',
+    identities: [{ channel: 'telegram', externalId: '520213916' }], channels: ['telegram'],
+  });
+  const rec = record({ id: 'c_owner', name: 'Owner', policy: 'owner', identities: owner.identities });
+  let saved = null;
+  const routes = {
+    ...pageRoutes({ people: [owner, person({ key: 'contact:c_ana', name: 'Ana' })], groups: [], coverage: coverage() }, [rec]),
+    'PATCH /api/contacts/c_owner': (call) => {
+      saved = call.body;
+      return [200, record({ ...rec, identities: saved.identities, updatedAt: '2026-12-02T09:00:00Z' })];
+    },
+  };
+  const host = await mount(routes);
+  try {
+    await openOwnerSlot(host);
+    const wa = [...host.querySelectorAll('input')].find((i) => i.getAttribute('aria-label') === 'WhatsApp number');
+    assert.ok(wa, 'the WhatsApp field is missing');
+    wa.value = '628123456789';
+    fire(wa, 'input');
+    await sleep(20);
+    fire(byText(host, 'button', 'Save'), 'click');
+    await sleep(60);
+    assert.ok(saved, 'no save was sent');
+    assert.equal(saved.identities.length, 2);
+    assert.ok(saved.identities.some((i) => i.channel === 'whatsapp' && i.externalId === '628123456789@s.whatsapp.net'));
+    assert.ok(saved.identities.some((i) => i.channel === 'telegram' && i.externalId === '520213916'));
+    assert.equal(saved.expectUpdatedAt, rec.updatedAt);
+    assert.equal(Object.keys(saved).sort().join(','), 'expectUpdatedAt,identities');
+  } finally { unmount(host); }
+});
+
+test('a refused WhatsApp number shows the server message and keeps the typed text', async () => {
+  const owner = person({
+    key: 'contact:c_owner', contactId: 'c_owner', name: 'Owner', policy: 'owner', status: 'owner',
+    identities: [{ channel: 'telegram', externalId: '520213916' }], channels: ['telegram'],
+  });
+  const rec = record({ id: 'c_owner', name: 'Owner', policy: 'owner', identities: owner.identities });
+  const routes = {
+    ...pageRoutes({ people: [owner], groups: [], coverage: coverage() }, [rec]),
+    'PATCH /api/contacts/c_owner': [409, { code: 'identity_taken', detail: 'identity whatsapp:628123456789@s.whatsapp.net belongs to another contact' }],
+  };
+  const host = await mount(routes);
+  try {
+    await openOwnerSlot(host);
+    const wa = host.querySelector('input[aria-label="WhatsApp number"]');
+    wa.value = '628123456789';
+    fire(wa, 'input');
+    await sleep(20);
+    fire(byText(host, 'button', 'Save'), 'click');
+    await sleep(40);
+    assert.ok(contains(host, 'identity whatsapp:628123456789@s.whatsapp.net belongs to another contact'));
+    assert.equal(fieldValue(wa), '628123456789');
+  } finally { unmount(host); }
+});
+
+test('owner_exists on create keeps the draft and shows the message', async () => {
+  const routes = pageRoutes({ people: [person()], groups: [], coverage: coverage() });
+  routes['POST /api/contacts'] = [409, { code: 'owner_exists', detail: 'there is already an owner contact' }];
+  const host = await mount(routes);
+  try {
+    await openOwnerSlot(host);
+    const tg = host.querySelector('input[aria-label="Telegram user id"]');
+    tg.value = '99';
+    fire(tg, 'input');
+    await sleep(20);
+    fire(byText(host, 'button', 'Save'), 'click');
+    await sleep(40);
+    assert.ok(contains(host, 'there is already an owner contact'));
+    assert.equal(fieldValue(tg), '99');
+  } finally { unmount(host); }
+});
+
+test('text that is no address sends nothing, says what to enter, and stays in the field', async () => {
+  const host = await mount(pageRoutes({ people: [person()], groups: [], coverage: coverage() }));
+  const type = async (label, value) => {
+    const field = host.querySelector(`input[aria-label="${label}"]`);
+    field.value = value;
+    fire(field, 'input');
+    await sleep(20);
+    fire(byText(host, 'button', 'Save'), 'click');
+    await sleep(30);
+    return field;
+  };
+  try {
+    await openOwnerSlot(host);
+    calls.length = 0;
+    const wa = await type('WhatsApp number', 'abc');
+    assert.ok(contains(host, 'Enter the WhatsApp number with its country code'));
+    assert.ok(contains(host, 'You have no address here yet'), 'a word counted as an address');
+    assert.equal(fieldValue(wa), 'abc');
+    wa.value = '';
+    fire(wa, 'input');
+    const tg = await type('Telegram user id', '@someone');
+    assert.ok(contains(host, 'A Telegram user id is digits only'));
+    assert.equal(fieldValue(tg), '@someone');
+    assert.equal(calls.filter((c) => c.method === 'POST').length, 0);
+  } finally { unmount(host); }
+});
+
+test('saving the blank owner with nothing typed sends no request and shows the sentence', async () => {
+  const host = await mount(pageRoutes({ people: [person()], groups: [], coverage: coverage() }));
+  try {
+    await openOwnerSlot(host);
+    calls.length = 0;
+    fire(byText(host, 'button', 'Save'), 'click');
+    await sleep(30);
+    assert.equal(calls.filter((c) => c.method === 'POST').length, 0);
+    assert.ok(contains(host, 'Enter your WhatsApp number or your Telegram user id.'));
+  } finally { unmount(host); }
+});
+
+test('a guest Policy list has no Owner and the page still opens on Answering', async () => {
+  const host = await mount(pageRoutes({ people: [person({ policy: 'guest', status: 'guest' })], groups: [], coverage: coverage() }, [record({ policy: 'guest' })]));
+  try {
+    await openPerson(host);
+    const titles = [...host.querySelectorAll('h3')].map((h) => h.textContent);
+    assert.equal(titles[0], 'Answering');
+    const picker = host.querySelector('select[aria-label="Policy"]');
+    const labels = (picker._slim?.data || []).map((o) => o.text);
+    assert.ok(!labels.some((l) => l.startsWith('Owner')));
+  } finally { unmount(host); }
+});
+
+test('while the first directory read runs the owner slot is a skeleton', async () => {
+  const routes = pageRoutes({ people: [person()], groups: [], coverage: coverage() });
+  const base = routes['GET /api/contacts/directory'];
+  routes['GET /api/contacts/directory'] = (call) => sleep(120).then(() => base(call));
+  const host = await mount(routes);
+  try {
+    assert.ok(host.querySelector('.skeleton.h-20'), 'no skeleton on first load');
+    assert.ok(!ownerSlot(host));
+    await sleep(160);
+    assert.ok(ownerSlot(host));
+  } finally { unmount(host); }
+});
+
+test('when the directory read fails there is no owner slot until Retry succeeds', async () => {
+  const ok = pageRoutes({ people: [person()], groups: [], coverage: coverage() });
+  const host = await mount({ ...ok, 'GET /api/contacts/directory': [500, { code: 'internal', detail: 'boom' }] });
+  try {
+    await sleep(40);
+    assert.ok(!ownerSlot(host));
+    assert.ok(contains(host, 'Could not load the directory'));
+    mockApi(ok);
+    const retry = [...host.querySelectorAll('button')].find((b) => /Retry/.test(b.textContent));
+    retry.click();
+    await sleep(60);
+    assert.ok(ownerSlot(host));
+  } finally { unmount(host); }
+});
+
+test('a failed refresh keeps the owner slot that was already read', async () => {
+  const ok = pageRoutes({ people: [person()], groups: [], coverage: coverage() });
+  const host = await mount(ok);
+  await sleep(40);
+  unmount(host);
+  mockApi({ ...ok, 'GET /api/contacts/directory': [500, { code: 'internal', detail: 'boom' }] });
+  const back = doc.createElement('div');
+  doc.body.appendChild(back);
+  render(html`<${Contacts} />`, back);
+  try {
+    await sleep(60);
+    assert.ok(contains(back, 'Couldn’t refresh'), 'the refresh did not fail');
+    assert.ok(ownerSlot(back), 'the slot went away with the failed refresh');
+  } finally { unmount(back); }
+});
+
+test('leaving People and returning shows the owner slot from the snapshot with search restored', async () => {
+  const host = await mount(pageRoutes({ people: [person()], groups: [], coverage: coverage() }));
+  try {
+    await sleep(40);
+    assert.ok(ownerSlot(host));
+    const search = host.querySelector('input[aria-label="Search people"]');
+    search.value = 'Ana';
+    fire(search, 'input');
+    await sleep(320);
+  } finally { unmount(host); }
+  const host2 = doc.createElement('div');
+  doc.body.appendChild(host2);
+  render(html`<${Contacts} />`, host2);
+  await sleep(10);
+  assert.ok(ownerSlot(host2), 'the slot did not restore from snapshot');
+  assert.equal(fieldValue(host2.querySelector('input[aria-label="Search people"]')), 'Ana');
+  unmount(host2);
+});
+
+test('removing the only WhatsApp chip shows the WhatsApp field again', async () => {
+  const owner = person({
+    key: 'contact:c_owner', contactId: 'c_owner', name: 'Owner', policy: 'owner', status: 'owner',
+    identities: [{ channel: 'whatsapp', externalId: '628123456789@s.whatsapp.net' }, { channel: 'telegram', externalId: '520213916' }],
+    channels: ['whatsapp', 'telegram'],
+  });
+  const rec = record({ id: 'c_owner', name: 'Owner', policy: 'owner', identities: owner.identities });
+  const host = await mount(pageRoutes({ people: [owner], groups: [], coverage: coverage() }, [rec]));
+  try {
+    await openOwnerSlot(host);
+    const chip = host.querySelector('button[aria-label="Remove 628123456789@s.whatsapp.net"]');
+    chip.click();
+    await sleep(20);
+    assert.ok(host.querySelector('input[aria-label="WhatsApp number"]'));
+  } finally { unmount(host); }
+});
+
+test('the owner effect sentence warns without an address and clears when a number is typed', async () => {
+  const entry = blankOwner();
+  assert.ok(effectSentence('person', entry, { ...entry, policy: 'owner', recorded: false, typed: {} }).includes('no address here yet'));
+  assert.ok(effectSentence('person', entry, { ...entry, policy: 'owner', recorded: false, typed: { whatsapp: '6281' }, identities: [] }).includes('This is you'));
 });

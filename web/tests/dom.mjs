@@ -282,7 +282,13 @@ function matchChain(el, parts) {
   return true;
 }
 export class Ev {
-  constructor(type, opts = {}) { this.type = type; this._stopped = false; this.defaultPrevented = false; this.bubbles = !!opts.bubbles; }
+  constructor(type, opts = {}) {
+    Object.assign(this, opts);
+    this.type = type;
+    this._stopped = false;
+    this.defaultPrevented = false;
+    this.bubbles = !!opts.bubbles;
+  }
   stopPropagation() { this._stopped = true; }
   preventDefault() { this.defaultPrevented = true; }
   stopImmediatePropagation() { this._stopped = true; }
@@ -313,6 +319,19 @@ class ShimRange {
   setStart(node, offset) { this.s = [node, offset]; }
   setEnd(node, offset) { this.e = [node, offset]; }
   get collapsed() { return !this.s || !this.e || (this.s[0] === this.e[0] && this.s[1] === this.e[1]); }
+  cloneRange() { const r = new ShimRange(); r.s = this.s; r.e = this.e; return r; }
+  toString() {
+    if (!this.s || !this.e || this.s[0] !== this.e[0] || this.s[0].nodeType !== 3) return '';
+    const t = this.s[0].data;
+    return t.slice(this.s[1], this.e[1]);
+  }
+  getClientRects() {
+    return this.toString() ? [{ top: 100, bottom: 120, left: 554, right: 1116, width: 562, height: 20 }] : [];
+  }
+  getBoundingClientRect() {
+    const r = this.getClientRects();
+    return r[0] || { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 };
+  }
   surroundContents(el) {
     const [node, from] = this.s;
     const [other, to] = this.e;
@@ -395,6 +414,9 @@ export function installDOM() {
   globalThis.requestAnimationFrame = globalThis.requestAnimationFrame || ((fn) => setTimeout(() => fn(Date.now()), 0));
   globalThis.cancelAnimationFrame = globalThis.cancelAnimationFrame || ((id) => clearTimeout(id));
   globalThis.NodeFilter = globalThis.NodeFilter || NODE_FILTER;
+  globalThis.Element = Element;
+  globalThis.innerHeight = globalThis.innerHeight || 800;
+  globalThis.innerWidth = globalThis.innerWidth || 1280;
   return () => {
     if (prev.document === undefined) delete globalThis.document; else globalThis.document = prev.document;
     if (prev.MutationObserver === undefined) delete globalThis.MutationObserver; else globalThis.MutationObserver = prev.MutationObserver;

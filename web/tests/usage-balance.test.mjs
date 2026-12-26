@@ -79,7 +79,7 @@ test('tooltip carries the balance line, then spend, after the name line', () => 
 
 // ---------- chip colour ----------
 
-test('chip colour is the server tone verbatim; a neutral balance has no chip', async () => {
+test('chip colour is the server tone verbatim; a neutral balance chip matches the panel', async () => {
   const host = await draw([
     reading({ id: 'w', balance: balance({ tone: 'warn' }) }),
     reading({ id: 'b', balance: balance({ tone: 'bad' }) }),
@@ -90,14 +90,17 @@ test('chip colour is the server tone verbatim; a neutral balance has no chip', a
       .find((el) => el.closest('button')?.getAttribute('data-usage-ring') === key);
     const warn = chipOf('provider:w');
     const bad = chipOf('provider:b');
+    const neutral = chipOf('provider:n');
     assert.ok(warn, 'the warn balance earned no ring and chip');
     assert.ok(bad, 'the bad balance earned no ring and chip');
     assert.equal(warn.style.color, 'var(--warn)');
     assert.equal(warn.dataset.balanceTone, 'warn');
     assert.equal(bad.style.color, 'var(--bad)');
     assert.equal(bad.dataset.balanceTone, 'bad');
-    assert.equal(chipOf('provider:n'), undefined, 'a neutral balance drew a chip');
-    assert.ok(host.querySelector('button[data-usage-ring="provider:n"]') === null, 'a neutral balance drew a ring');
+    assert.ok(neutral, 'a neutral balance drew no chip on its ring');
+    assert.equal(neutral.style.color, 'var(--muted)');
+    assert.equal(neutral.dataset.balanceTone, 'neutral');
+    assert.ok(host.querySelector('button[data-usage-ring="provider:n"]'), 'a neutral balance drew no ring');
 
     await openPanel(host);
     const row = subject(host, 'provider:n');

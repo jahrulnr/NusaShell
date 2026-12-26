@@ -291,7 +291,7 @@ func (a *App) mutateAll(ctx context.Context, p appconversation.Place, root strin
 }
 
 // Discard throws a tracked path's working-tree change away (untracked false),
-// or deletes an untracked file or folder (untracked true).
+// or deletes an untracked file (untracked true).
 func (a *App) Discard(ctx context.Context, p appconversation.Place, root string, paths []string, untracked bool) (StatusView, error) {
 	ctx, cancel := context.WithTimeout(ctx, localTimeout)
 	defer cancel()

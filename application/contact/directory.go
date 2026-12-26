@@ -718,7 +718,11 @@ type DirectoryQuery struct {
 
 // DirectoryPage is one page of the directory in its stable order.
 type DirectoryPage struct {
-	Items    []DirectoryEntry  `json:"items"`
+	Items []DirectoryEntry `json:"items"`
+	// Owner is the owner's entry whatever the query, filter, or page, so the
+	// people page can always show it; nil without an owner contact, and on the
+	// group page.
+	Owner    *DirectoryEntry   `json:"owner"`
 	Next     string            `json:"next"`    // cursor for the page after this; "" when this is the last
 	Matched  int               `json:"matched"` // entries of this kind matching query+filter
 	Counts   DirectoryCounts   `json:"counts"`  // unfiltered totals per kind
@@ -805,6 +809,15 @@ func (a *App) DirectoryPage(ctx context.Context, q DirectoryQuery) (DirectoryPag
 	}
 	if page.Items == nil {
 		page.Items = []DirectoryEntry{}
+	}
+	if q.Kind == "person" {
+		for i := range dir.People {
+			if dir.People[i].Policy == "owner" {
+				o := dir.People[i]
+				page.Owner = &o
+				break
+			}
+		}
 	}
 	return page, nil
 }

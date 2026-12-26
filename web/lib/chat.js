@@ -710,6 +710,8 @@ export function start() {
   loadProjects();
   loadChannelRooms();
   loadUsage();
+  loadUsageCounts();
+  setInterval(() => { if (!document.hidden) loadUsageCounts(); }, 30 * 60_000);
   checkUpdate();
   setInterval(checkUpdate, 60 * 60_000);
   startViews();
@@ -1209,6 +1211,25 @@ export async function loadUsage() {
     emit();
   } catch {
     // Usage rings are advisory. Keep the last good readings and stay quiet.
+  }
+}
+
+// loadUsageCounts reads how many requests each subject had in the last 7 days,
+// which orders the Usage rings. Telemetry calls an API provider's runtime
+// "harness"; a reading calls it "provider". A failed read keeps the last counts.
+export async function loadUsageCounts() {
+  try {
+    const res = await api.telemetryUsage({ range: '7d' });
+    const counts = {};
+    for (const m of res.models || []) {
+      const key = `${m.runtime === 'agent' ? 'agent' : 'provider'}:${m.runtimeId}`;
+      counts[key] = (counts[key] || 0) + (m.requests || 0);
+    }
+    if (same(state.usageCounts, counts)) return;
+    state.usageCounts = counts;
+    emit();
+  } catch {
+    // The order is advisory: without counts the readings keep their own order.
   }
 }
 
