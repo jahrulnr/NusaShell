@@ -831,7 +831,7 @@ function Activity({ room, item, live, cwd }) {
         ? html`<span class="text-bad text-xs"> · ${failed} failed</span>`
         : timedOut > 0 && html`<span class="text-warn text-xs"> · ${timedOut} timed out</span>`}
     </button>
-    ${media.length > 0 && html`<div class="ml-[21px] mb-1"><${ToolMedia} room=${room} list=${media} size="strip" /></div>`}
+    ${media.length > 0 && html`<div class="ml-[21px] my-1"><${ToolMedia} room=${room} list=${media} size="strip" /></div>`}
     ${open && html`<div ref=${column} onScroll=${onScroll} onClick=${onOpenRow} class="ml-[7px] pl-4 border-l border-line flex flex-col max-h-[min(26rem,55vh)] overflow-y-auto">
       ${hiddenSteps > 0 && html`<button type="button" onClick=${showEarlier} class="h-8 shrink-0 text-left text-xs text-muted hover:text-fg">Show earlier steps (${hiddenSteps})</button>`}
       ${runs.slice(first).map((run, i, list) => renderRun(run, i === list.length - 1))}
@@ -1232,7 +1232,9 @@ export function Transcript({ room, scroller, onAnchorLost }) {
   const withCopy = (ends) => (it, i, live) => {
     const node = renderItem(it, live);
     const end = ends.get(i);
-    return end === undefined ? node : html`${node}<div key=${it.id + ':copy'} class="flex -mt-2 -ml-1.5 min-w-0 items-center gap-0.5"><${CopyButton} text=${end.md} label="Copy response" />${end.source ? html`<${FeedbackButtons} room=${r} messageId=${end.source} feedback=${end.feedback} />` : null}<${ReplyMeta} author=${end.author} stats=${end.stats} /></div>`;
+    // The row tucks up under a paragraph's own line space. Tool steps and their
+    // thumbnails end flush, so after them it keeps its distance.
+    return end === undefined ? node : html`${node}<div key=${it.id + ':copy'} class=${cx('flex', it.kind === 'text' ? '-mt-2' : 'mt-1', '-ml-1.5 min-w-0 items-center gap-0.5')}><${CopyButton} text=${end.md} label="Copy response" />${end.source ? html`<${FeedbackButtons} room=${r} messageId=${end.source} feedback=${end.feedback} />` : null}<${ReplyMeta} author=${end.author} stats=${end.stats} /></div>`;
   };
 
   // Older pages load as the reader nears the top, one page for one crossing

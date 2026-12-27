@@ -226,22 +226,45 @@ func (m Model) SentPromptCacheTTL(rejected bool) (ttl string, ok bool) {
 	return token.String(), true
 }
 
+// MessagesPromptCacheTTL is the ttl of the cache_control a messages call
+// carries by default: the token the owner configured when the model declares
+// it (SentPromptCacheTTL), else the shortest token the model declares, when a
+// request may carry it. "" leaves the ttl out, which is the wire's own 5m.
+// Caching on this wire is opt-in, so the object itself is always sent; only
+// its ttl is decided here.
+func (m Model) MessagesPromptCacheTTL() string {
+	if ttl, ok := m.SentPromptCacheTTL(false); ok {
+		return ttl
+	}
+	if t, ok := m.shortestDeclaredPromptCache(); ok && t.Requestable() {
+		return t.String()
+	}
+	return ""
+}
+
+// shortestDeclaredPromptCache is the declared token that expires first; ok is
+// false when the model declares none that parses.
+func (m Model) shortestDeclaredPromptCache() (shortest enum.PromptCacheTTL, ok bool) {
+	for _, token := range m.PromptCacheDeclared() {
+		if t, valid := enum.ParsePromptCacheTTL(token); valid && (!ok || t.Lifetime() < shortest.Lifetime()) {
+			shortest, ok = t, true
+		}
+	}
+	return shortest, ok
+}
+
 // PromptCacheLifetime is how long the provider keeps warm the prefix a call
 // on wire style cached, measured from the call's start. The first match
-// wins: the ttl a completion call sends (SentPromptCacheTTL); on messages,
-// the "ttl" inside the model's messages.cache_control option when it is a
-// Requestable token, else the default; the shortest declared token that
+// wins: on messages, the "ttl" inside the model's own messages.cache_control
+// option when it is a Requestable token, else the default; the ttl a
+// completion or messages call sends (SentPromptCacheTTL,
+// MessagesPromptCacheTTL); the shortest declared token that
 // parses, unless the provider refused the option this turn (rejected); the
 // lifetime the provider publishes for the endpoint and model
 // (enum.PublishedPromptCacheTTL); and finally DefaultPromptCacheLifetime.
 // style is the surface the call speaks — WireStyle of the serving provider —
 // and endpoint the provider's, "" when there is none.
 func (m Model) PromptCacheLifetime(style enum.Style, endpoint string, rejected bool) time.Duration {
-	if style == enum.StyleCompletion {
-		if sent, ok := m.SentPromptCacheTTL(rejected); ok {
-			return enum.PromptCacheTTL(sent).Lifetime()
-		}
-	}
 	if style == enum.StyleMessages {
 		if raw, ok := m.OptionalContent()["messages.cache_control"]; ok {
 			var control map[string]any
@@ -253,17 +276,14 @@ func (m Model) PromptCacheLifetime(style enum.Style, endpoint string, rejected b
 			return DefaultPromptCacheLifetime
 		}
 	}
-	if !rejected {
-		var declared time.Duration
-		for _, token := range m.PromptCacheDeclared() {
-			if t, ok := enum.ParsePromptCacheTTL(token); ok {
-				if d := t.Lifetime(); declared == 0 || d < declared {
-					declared = d
-				}
-			}
+	if style == enum.StyleCompletion || style == enum.StyleMessages {
+		if sent, ok := m.SentPromptCacheTTL(rejected); ok {
+			return enum.PromptCacheTTL(sent).Lifetime()
 		}
-		if declared != 0 {
-			return declared
+	}
+	if !rejected {
+		if t, ok := m.shortestDeclaredPromptCache(); ok {
+			return t.Lifetime()
 		}
 	}
 	if ttl, ok := enum.PublishedPromptCacheTTL(endpoint, m.ID()); ok {

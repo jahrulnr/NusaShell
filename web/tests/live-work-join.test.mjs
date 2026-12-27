@@ -147,3 +147,17 @@ test('settled history draws one Used group and one Copy response at the end', ()
     assert.equal(buttons(host).filter((button) => button.getAttribute('aria-label') === 'Copy response').length, 1);
   } finally { render(null, host); host.remove(); }
 });
+
+test('the reply buttons keep their distance from tool work and tuck under text', () => {
+  const user = { id: 'u1', role: 'user', userType: 'origin', content: 'Run the tools' };
+  const text = { id: 'a-text', role: 'assistant', content: 'Answer', parts: [{ kind: 'text', text: 'Answer' }] };
+  const row = (history) => {
+    const host = mountTranscript(roomForTranscript(history, null));
+    try {
+      return buttons(host).find((button) => button.getAttribute('aria-label') === 'Copy response').parentNode.className;
+    } finally { render(null, host); host.remove(); }
+  };
+  const afterTools = row([user, text, { id: 'a-tools', role: 'assistant', toolCalls: calls('history', 3) }]);
+  assert.ok(!afterTools.includes('-mt-2'), `the row overlaps the steps above it: ${afterTools}`);
+  assert.ok(row([user, text]).includes('-mt-2'));
+});

@@ -277,6 +277,12 @@ func (s *Service) commitStream(ctx context.Context, conv *aggregate.Conversation
 	if rb == nil {
 		rb = &ResponseBody{Status: "completed", Output: fallback}
 	}
+	// Usage first: a reply the checks below refuse was billed all the same.
+	u, err := decodeUsage(rb.Usage)
+	if err != nil {
+		return err
+	}
+	conv.AddUsage(u)
 	msg, meta, err := decodeResponse(rb) // reasoning already streamed live
 	if err != nil {
 		return err
@@ -298,12 +304,7 @@ func (s *Service) commitStream(ctx context.Context, conv *aggregate.Conversation
 	if err := coretext.EmptyAnswerError(ctx, msg, meta.artifacts, "", logged); err != nil {
 		return err
 	}
-	u, err := decodeUsage(rb.Usage)
-	if err != nil {
-		return err
-	}
 	conv.Append(msg)
-	conv.AddUsage(u)
 	for _, tc := range msg.ToolCalls() {
 		emit(onEvent, event.NewToolCallEvent(tc))
 	}

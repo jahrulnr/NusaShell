@@ -125,10 +125,28 @@ func TestKeepAliveReasoningOnlyReply(t *testing.T) {
 
 			t.Run("turn still fails empty", func(t *testing.T) {
 				conv := newRoom(t)
+				msgs := len(conv.Messages())
 				ctx := valueobject.WithCallPurpose(t.Context(), enum.CallPurposeTurn)
 				err := svc.Send(ctx, conv, prov, "sk-test", "", model, nil)
 				if got := apperror.As(err).StatusCode(); err == nil || got != 502 {
 					t.Fatalf("reasoning-only turn → %v, want 502", err)
+				}
+				// The provider billed the reply it sent, verdict or not:
+				// the room's usage and the recorded call carry the
+				// reported counters exactly once.
+				u := conv.Usage()
+				if u.InputTokens() != 100 || u.CacheReadTokens() != 900 || u.OutputTokens() != 16 {
+					t.Fatalf("failed turn's reported usage not committed once: %+v", u)
+				}
+				if got := len(conv.Messages()); got != msgs {
+					t.Fatalf("failed turn appended a message: %d → %d", msgs, got)
+				}
+				rec := calls.last(t)
+				if !rec.Failed || rec.Purpose != enum.CallPurposeTurn {
+					t.Fatalf("recorded call: %+v", rec)
+				}
+				if rec.Input != 100 || rec.CacheRead != 900 || rec.Output != 16 {
+					t.Fatalf("recorded counters: %+v", rec)
 				}
 			})
 		})

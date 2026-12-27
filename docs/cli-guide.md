@@ -615,7 +615,7 @@ The config file holds tunables — never credentials — under these sections:
 | `conversation.slow_down` | duration | `"0s"` | pause before each model call of a provider thread, for a tightly rate-limited provider; a retry waits at least this long too. `0s` is off; more than `1m` is lowered to `1m`. Applies at once, also to running turns |
 | `conversation.compact_budget_pct` | int | `80` | percent of the model's input budget that triggers compaction |
 | `conversation.compact_keep_tail` | int | `4` | messages kept live across a compaction |
-| `conversation.prompt_cache_ttl` | `""`/`"5m"`/`"1h"` | `""` | turns on chat-completions `prompt_cache_options` when the model's catalog (or a manual `promptCacheTtl` on the provider model) declares that token. Empty is off. It decides only what is requested: idle compaction resolves the cache lifetime itself — the requested ttl, else the model's `promptCacheTtl`, else what the provider publishes, else `5m`. Applies to the next submitted job; no restart. See [Prompt cache](api/contract.md#prompt-cache) |
+| `conversation.prompt_cache_ttl` | `""`/`"5m"`/`"1h"` | `""` | turns on chat-completions `prompt_cache_options`, and sets the ttl of the `cache_control` that Anthropic Messages requests always carry, when the model's catalog (or a manual `promptCacheTtl` on the provider model) declares that token. Empty turns the first off and leaves the second at the model's `promptCacheTtl`, else `5m`. It decides only what is requested: idle compaction resolves the cache lifetime itself — the requested ttl, else the model's `promptCacheTtl`, else what the provider publishes, else `5m`. Applies to the next submitted job; no restart. See [Prompt cache](api/contract.md#prompt-cache) |
 | `conversation.idle_compact` | `"on"`/`"off"` | `"on"` | compacts a provider room shortly before the prompt cache its last turn warmed expires, so the next message does not cache the whole history again. Skipped while the thread waits for a background run or sidekick that will wake it. Applies to the next turn that ends. See [Idle compaction](api/contract.md#idle-compaction) |
 | `conversation.idle_compact_lead` | duration | `"60s"` | how long before the cache expires the idle compaction starts; a value under `30s` is raised to `30s` |
 | `conversation.idle_compact_min_tokens` | int | `32000` | smallest estimated context an idle compaction runs for |
@@ -1649,9 +1649,10 @@ turns never see it.
 The file tools resolve a relative path inside the workspace and accept an
 absolute path anywhere on disk (a plan under `~/.memory`, a file in
 `/tmp`), so nothing they reach is off-limits to the agent; `read_media`
-takes absolute host paths the same way (the returned reference is still
-content-pinned — send-time resolution re-reads the file and verifies the
-sha256 the tool recorded). `exec` is not confined at all — it runs in
+takes absolute host paths the same way. The thread keeps its own copy of
+the media it read, in `<storage.dir>/conversations/<id>/tool-output/` and
+named after the path (`/tmp/shot.png` becomes `--tmp--shot.png`), so
+changing or deleting the original does not change what the model was shown. `exec` is not confined at all — it runs in
 the launch environment with a default 120 s timeout (the model may ask
 for up to 600 s) and spills oversized output to
 `<storage.dir>/conversations/<id>/tool-output/`. Spill files remain available

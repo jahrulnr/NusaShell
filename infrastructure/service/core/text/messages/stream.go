@@ -249,6 +249,12 @@ func applyDelta(blocks []*blockAcc, i int, d DeltaBody, onEvent event.TurnEventH
 // commitStream turns the accumulated blocks into the assistant message
 // exactly once — called on clean close after message_stop.
 func (s *Service) commitStream(ctx context.Context, conv *aggregate.Conversation, onEvent event.TurnEventHandler, blocks []*blockAcc, finish string, usage *UsageBody, logged []json.RawMessage) error {
+	// Usage first: a reply the checks below refuse was billed all the same.
+	u, err := decodeUsage(usage)
+	if err != nil {
+		return err
+	}
+	conv.AddUsage(u)
 	raw := make([]json.RawMessage, 0, len(blocks))
 	for _, b := range blocks {
 		switch b.kind {
@@ -277,12 +283,7 @@ func (s *Service) commitStream(ctx context.Context, conv *aggregate.Conversation
 	if err := coretext.EmptyAnswerError(ctx, msg, meta.artifacts, "", logged); err != nil {
 		return err
 	}
-	u, err := decodeUsage(usage)
-	if err != nil {
-		return err
-	}
 	conv.Append(msg)
-	conv.AddUsage(u)
 	for _, tc := range msg.ToolCalls() {
 		emit(onEvent, event.NewToolCallEvent(tc))
 	}

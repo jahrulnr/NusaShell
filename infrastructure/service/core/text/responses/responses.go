@@ -179,6 +179,12 @@ func (s *Service) unaryResponse(ctx context.Context, resp *http.Response, conv *
 		// streamFailure owns the routing remaps for both.
 		return wire.WithRetryAfter(streamFailure(&rb, raw), wire.RetryAfter(resp.Header.Get("Retry-After")))
 	}
+	// Usage first: a reply the checks below refuse was billed all the same.
+	usage, err := decodeUsage(rb.Usage)
+	if err != nil {
+		return err
+	}
+	conv.AddUsage(usage)
 	msg, meta, err := decodeResponse(&rb)
 	if err != nil {
 		return err
@@ -186,12 +192,7 @@ func (s *Service) unaryResponse(ctx context.Context, resp *http.Response, conv *
 	if err := coretext.EmptyAnswerError(ctx, msg, meta.artifacts, "", []json.RawMessage{raw}); err != nil {
 		return err
 	}
-	usage, err := decodeUsage(rb.Usage)
-	if err != nil {
-		return err
-	}
 	conv.Append(msg)
-	conv.AddUsage(usage)
 	if meta.reasoning != "" {
 		// decodeResponse collects summary_text parts from this response.
 		emit(onEvent, event.NewReasoningSummaryEvent(meta.reasoning))

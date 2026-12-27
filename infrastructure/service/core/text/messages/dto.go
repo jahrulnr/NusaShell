@@ -27,6 +27,7 @@ type RequestBody struct {
 	TopK          *int                       `json:"top_k,omitempty"`
 	Stream        bool                       `json:"stream,omitempty"`
 	Metadata      *MetadataBody              `json:"metadata,omitempty"`
+	CacheControl  *CacheControlBody          `json:"cache_control,omitempty"`
 	Extra         map[string]json.RawMessage `json:"-"` // flattened at marshal
 }
 
@@ -47,6 +48,14 @@ func (b RequestBody) MarshalJSON() ([]byte, error) {
 	}
 	maps.Copy(m, b.Extra)
 	return json.Marshal(m)
+}
+
+// CacheControlBody is the top-level automatic cache breakpoint: the wire puts
+// it on the last cacheable block, so it moves with the conversation. Without
+// it this wire caches nothing at all.
+type CacheControlBody struct {
+	Type string `json:"type"`          // ephemeral
+	TTL  string `json:"ttl,omitempty"` // 5m | 1h; absent is the wire's 5m
 }
 
 // OutputConfig carries output shaping — effort on current models.

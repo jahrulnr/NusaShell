@@ -133,8 +133,8 @@ func TestSSHEnvironmentTools(t *testing.T) {
 		t.Fatalf("read_media = %+v", loaded)
 	}
 	att := loaded.Attachments[0]
-	if _, ok, err := eng.uploads.StoredRef(t.Context(), att.URI()); err != nil || !ok || att.Name() != "p.png" || att.SHA256() == "" {
-		t.Fatalf("attachment = %s %q (stored %v, %v)", att.URI(), att.Name(), ok, err)
+	if !strings.HasPrefix(att.URI(), "file://") || filepath.Base(filepath.Dir(att.URI())) != "tool-output" || att.Name() != "p.png" || att.SHA256() == "" {
+		t.Fatalf("attachment = %s %q, want the thread's own copy", att.URI(), att.Name())
 	}
 	// The copy is readable by its path in the same room, though the target
 	// has no such file.

@@ -20,6 +20,22 @@ Treat the context as several layers with different retention rules:
 Compaction reduces context size; it does not prove that an external action
 completed. Keep action state and provider correlation ids outside the summary.
 
+## Keep the prompt cache through a compaction
+
+The skill's hard rule applies here: history is append-only between
+compactions, and a compaction breaks the cached prefix once, not twice.
+
+- Send the summary request as the conversation itself: same model, system
+  prompt, tools, and messages, reasoning included, with the instruction as a
+  last user message. It then reads the cache the turns already paid for.
+- Strip prefix-bound reasoning only from the history that is kept after the
+  compaction, or when the provider refuses the summary request.
+- Build the new system prompt at that same moment. If it changes one turn
+  later, that turn misses the cache a second time.
+- Do not trim old tool results or images on each request instead of compacting:
+  every trim moves the prefix. Drop them in one large step when a limit forces
+  it.
+
 ## When to compact
 
 Compact before the next request would exceed the effective budget:

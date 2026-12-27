@@ -148,8 +148,9 @@ verbatim).
    `RequestBody.Extra`. The domain never interprets these values. If a
    template entry is bound to the exact request prefix (signed thinking,
    encrypted reasoning), implement the optional
-   `dservice.CompactionSanitizer` so compaction can strip it from both the
-   summary request and the persisted tail; preserving array length lets the
+   `dservice.CompactionSanitizer` so compaction can strip it from the
+   persisted tail (the summary request keeps it to read the turns' prompt
+   cache, and loses it only when refitted or refused); preserving array length lets the
    conversation aggregate and repository apply the same cut safely.
    Provider-epsilon on the wire itself — like
    the `x-opencode-session` header each adapter sets for
@@ -269,11 +270,12 @@ tool.
    wrapped in the untrusted-evidence envelope by the provider getter
    (`infrastructure/domain/entity/toolcall.go`) — confirm, don't echo
    (`write.go` returns a byte count, not the content). `Attachments` carry
-   *references*, never bytes: `read_media.go` emits a `file://` URI —
-   under the workspace, or a host URI via `Workspace.HostURI` for the
-   absolute paths it accepts — sniffs the real media type, caps by
-   `wire.MaxAttachmentBytes(modality)`, and pins content with
-   `att.SetSHA256` so send-time resolution detects a swapped file. Whether
+   *references*, never bytes, and the file behind one must outlive the
+   request: history replays it on every later step, so a file that changes
+   or goes breaks the prompt cache. `read_media.go` sniffs the real media
+   type, caps by `wire.MaxAttachmentBytes(modality)`, and attaches the
+   conversation's own sha256-pinned copy from `ToolOutput.KeepRead`; a tool
+   that makes media uses `ToolOutput.Keep`. Whether
    attachments reach the model is decided per-request by the bound model's
    `AcceptsInput`.
 

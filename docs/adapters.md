@@ -363,6 +363,17 @@ byte-exact — Anthropic thinking signatures are bound to the prompt prefix,
 so those blocks must never be reserialized through a narrower struct. The
 decoder is why the DTO's `Content` is `[]json.RawMessage`.
 
+Prompt caching is opt-in on this wire, so every turn, compaction, and
+keep-alive request carries the top-level `cache_control`
+(`{"type":"ephemeral"}`), the automatic breakpoint that moves with the
+conversation. Its `ttl` is `conversation.prompt_cache_ttl` when the model
+declares that token, else the model's shortest declared one when it is `5m` or
+`1h`, else absent, which is the wire's own `5m`. A one-shot title, guard, or
+utility call leaves it out: nothing reads that cache later. The owner's
+`messages.cache_control` option replaces it. A host that refuses the field
+with a `400` or `422` naming `cache_control` gets the request once more
+without it, and the rest of the turn leaves it out.
+
 `messages.anthropic_beta` is the one adapter key that is not a body escape
 hatch: a JSON string array, JSON string, or comma/whitespace separated list
 is flattened into the comma-separated `anthropic-beta` header and skipped
@@ -671,7 +682,7 @@ backpressure the tool, and chunks are never persisted.
 | `read_file` | `tool/file` (`read.go`) | UTF-8 text under the root; rejects non-regular files and anything over the call's `OutputBudget` before reading |
 | `write_file` | `tool/file` (`write.go`) | Create/overwrite; parent dirs `0o700`, new files `0o600` (agent output may carry secrets); confirms rather than echoing content |
 | `apply_patch` | `tool/file` (`patch.go`) | Literal search/replace — deliberately not unified diff; files > 4 MiB are rejected in favor of `exec`/`sed`; ambiguous anchors must gain context or `replace_all` |
-| `read_media` | `tool/file` (`read_media.go`) | Attaches a non-text file to the result as a pinned `file://` reference — see below |
+| `read_media` | `tool/file` (`read_media.go`) | Attaches a non-text file to the result as a pinned reference to the thread's own copy — see below |
 | `exec` | `tool/terminal` (`exec.go`) | Shell command, merged output — see below |
 | `exec_session` | `tool/terminal` (`exec_session.go`) | Open a persistent terminal session — see below |
 | `write_stdin` | `tool/terminal` (`write_stdin.go`) | Write/poll an open session; writes need `tty`, `\x03` maps to Ctrl-C |
@@ -904,10 +915,16 @@ screenshot to `/tmp` names it directly). `read_media` and
 `/attach`-style resolution share the same discipline: sniff the first 512
 bytes for `http.DetectContentType` (a `.csv` *is* text and is refused — use
 `read_file`), enforce `wire.MaxAttachmentBytes` from the stat rather than a
-read, then hash the content through the opened handle and pin the
-`Attachment` with that sha256. The result carries a `file://` reference the
-wire adapter reopens and re-verifies at send time, so a swapped file degrades
-to a placeholder instead of sending unchecked bytes. For references outside
+read, then read the content through the opened handle and pin the
+`Attachment` with its sha256. Both file readers attach the conversation's own
+copy (`ToolOutput.KeepRead`), never the original: a file under the thread's
+`tool-output/` named after the path it came from (`/tmp/shot.png` →
+`--tmp--shot.png`; other bytes later read at the same path get a content
+suffix). History replays the attachment on every request, so an original that
+changed or went would rewrite a message already sent and break the prompt
+cache from there on. The wire adapter reopens and re-verifies the copy at
+send time, so a swapped file degrades to a placeholder instead of sending
+unchecked bytes. For references outside
 the workspace root the pin is mandatory — `readLocal` only opens a host
 path when a sha256 was recorded by the producing tool, so an unmediated
 `file://` escape stays rejected. How those attachments
@@ -1208,8 +1225,13 @@ terminal-session port.
 
 **Prefix-bound replay artifacts.** Signed thinking cannot survive a fold.
 The checkpoint replaces the sealed prefix, so the job consults the adapter's optional
-`dservice.CompactionSanitizer` twice: before building the scratch request
-and on the retained tail it persists. `textmessages` drops
+`dservice.CompactionSanitizer` on the retained tail it persists. The scratch
+request keeps the reasoning, because it must repeat the turns' prefix byte for
+byte to read their prompt cache; it is sanitized only when that prefix is lost
+anyway (a refit for size) or when the provider refuses the request with a
+`400`, and then goes once more. A fold inside a turn commits the room's new
+system head right away, so the steps after it and the next turn send one
+prompt. `textmessages` drops
 `thinking`/`redacted_thinking` blocks (keeping text/tool_use placeholders),
 and `textcompletion` drops `completion.reasoning_details` while preserving
 plain reasoning text. `textgeneratecontent` implements no sanitizer because

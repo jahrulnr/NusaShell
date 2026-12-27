@@ -47,7 +47,6 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
-	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	"github.com/jahrulnr/nusashell/infrastructure/redact"
 	repoagent "github.com/jahrulnr/nusashell/infrastructure/repository/agent"
 	repoagentinstall "github.com/jahrulnr/nusashell/infrastructure/repository/agentinstall"
@@ -783,11 +782,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	// Descriptions live behind a repository, so a deleted room's text leaves
 	// with the room: the tool writes it and the broker purges it.
 	descriptions := mediadescription.New(filepath.Join(dir, "media-descriptions"))
-	media := toolfile.MediaDeps{Descriptions: descriptions, Vision: vision, Describer: applocalmodel.Description(coredescription.New(services), localGate), Transcriber: mediaModels, Offline: offlineSTT,
-		Keep: func(ctx context.Context, name, mediaType string, data []byte) (valueobject.Attachment, error) {
-			_, kept, err := uploads.Save(ctx, name, mediaType, data)
-			return kept, err
-		}}
+	media := toolfile.MediaDeps{Descriptions: descriptions, Vision: vision, Describer: applocalmodel.Description(coredescription.New(services), localGate), Transcriber: mediaModels, Offline: offlineSTT, Outputs: toolOutputs}
 	readMedia, err := toolfile.NewReadMediaTool(workspaceStore, workspaceRoot, media)
 	if err != nil {
 		_ = logger.Close()

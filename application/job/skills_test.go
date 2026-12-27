@@ -170,9 +170,9 @@ func (s *skillsSeeingService) Send(_ context.Context, conv *aggregate.Conversati
 	return nil
 }
 
-// A fold clears the committed head, but the prompt the turn already
-// carries keeps the catalog text — the model never goes blind mid-turn —
-// and the next turn recommits silently (covered in head_test.go).
+// A fold clears the committed head and the turn commits a new one at once:
+// the model never goes blind mid-turn, and the next turn sends the same
+// prompt this one ends with.
 func TestSkillsHeadSurvivesCompaction(t *testing.T) {
 	for _, reactive := range []bool{false, true} {
 		t.Run(map[bool]string{false: "budget", true: "413"}[reactive], func(t *testing.T) {
@@ -201,8 +201,8 @@ func TestSkillsHeadSurvivesCompaction(t *testing.T) {
 			if conv.Messages()[0].UserType() != enum.LLMUserTypeCompaction {
 				t.Fatal("fixture did not compact")
 			}
-			if conv.HeadCommitted() {
-				t.Fatal("the fold kept the committed head — the next turn must recommit")
+			if !conv.HeadCommitted() || conv.Head() != conv.SystemPrompt() {
+				t.Fatal("the fold must commit the head this turn goes on with")
 			}
 			if !strings.Contains(conv.SystemPrompt(), "- fixture [builtin]") {
 				t.Fatal("the post-fold prompt lost the catalog the committed head carried")
@@ -211,8 +211,8 @@ func TestSkillsHeadSurvivesCompaction(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if stored.HeadCommitted() {
-				t.Fatal("persisted head state wrong: the fold's uncommitted head was stored")
+			if stored.Head() != conv.Head() {
+				t.Fatal("the head committed at the fold was not stored, so the next turn would render another")
 			}
 		})
 	}

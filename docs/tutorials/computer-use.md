@@ -78,12 +78,12 @@ again until the next action.
 ## What the model sees
 
 Screenshots a tool returns are stored once with the conversation's tool
-output — they go away with the room — and only the two newest tool-output
-images in a request are sent to the model, for every tool, browser
-screenshots included. Older ones become a note naming the saved path, so
-a long session does not resend every screenshot each turn. They go to the
-same model provider the room's turns already use; there is no separate
-computer-use endpoint.
+output and go away with the room. The model sees all of them, browser
+screenshots included, until the thread is compacted; the ones already sent
+are read from the provider's prompt cache. When a model takes only so many
+images per request, the thread is compacted at that point and goes on. They
+go to the same model provider the room's turns already use; there is no
+separate computer-use endpoint.
 
 ## Which rooms can use it
 

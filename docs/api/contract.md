@@ -755,10 +755,12 @@ are never given the server, while an owner room's session receives it and
 answers its own permission prompts.
 
 Screenshots the tools return are kept once under the conversation's
-`tool-output/` like every tool image. Only the two newest tool-output
-images in a request's history go on the wire to the model — for every
-tool, browser screenshots included; older ones travel as a one-line note
-naming the saved path.
+`tool-output/` like every tool image. Every tool image in a thread's history
+goes to the model with each request, browser screenshots included; NusaShell
+sets no count of its own. The only limits are the model's `maxImages`, when
+declared, and the provider's: at either one the thread is compacted, which
+seals the older images, and the turn goes on. A provider refusal counts when
+it is a `400` or `422` about too many images in one request.
 
 ### Source control
 
@@ -1186,12 +1188,22 @@ summary is never sent with effort `none`. Absent keeps the default; other
 surfaces and hosts ignore them.
 
 The declaration vocabulary is `5m`, `30m`, `1h`, `12h`, and `24h`; `""`
-declares nothing. Only `5m` and `1h` can also be requested on a wire —
-the pair a chat-completions provider required when it rejected `30m` with
-`422` `Input should be '5m' or '1h'` — and only when
-`conversation.prompt_cache_ttl` names the same token the model declares.
-A declared token never reaches the wire by itself. `prompt_cache_retention`
-and messages `cache_control` are different fields and are not this object.
+declares nothing. Only `5m` and `1h` can also be requested on a wire. On
+chat-completions they are the pair a provider required when it rejected `30m` with
+`422` `Input should be '5m' or '1h'`, and one is sent only when
+`conversation.prompt_cache_ttl` names the same token the model declares; a
+declared token never becomes `prompt_cache_options` by itself.
+`prompt_cache_retention` is a different field and is not this object.
+
+Messages (Anthropic) caches only when asked, so NusaShell always asks: every
+turn, compaction, and keep-alive request carries
+`cache_control: {"type":"ephemeral"}` at the top level. Its `ttl` is
+`conversation.prompt_cache_ttl` when the model declares that token, else the
+shortest token the model declares when it is `5m` or `1h`, else absent (`5m`).
+One-shot calls (a title, a guard check) leave the field out. The model option
+`messages.cache_control` replaces it. A `400` or `422` that names
+`cache_control` sends the request once more without it and keeps it off for
+the rest of the turn.
 
 `conversation.prompt_cache_ttl` turns the option on. The default is `""`,
 which is off. The only other legal values are `5m` and `1h`. Any other
@@ -1227,9 +1239,8 @@ The fold starts `conversation.idle_compact_lead` (default `60s`; a value
 under `30s` is raised to `30s`) before the cache expires. Expiry is the
 start of the turn's last model call plus the lifetime of its cache. The
 first of these that applies sets it: the ttl the call requested
-(`prompt_cache_options` on chat-completions; the `ttl` inside
-`messages.cache_control` on messages, `5m` when `cache_control` carries
-none); the model's `promptCacheTtl`, on every API style, also when
+(`prompt_cache_options` on chat-completions, `cache_control` on messages; a
+`messages.cache_control` option without a `ttl` is `5m`); the model's `promptCacheTtl`, on every API style, also when
 `conversation.prompt_cache_ttl` is empty or names another token, unless
 the provider refused the option in this turn; the lifetime the provider
 publishes (`30m` for GPT-5.5 and later on OpenAI, ChatGPT, and
@@ -1578,7 +1589,8 @@ shape in brief:
   nothing, so history keeps only the attempt that succeeds and a client
   drops the failed attempt's transcript-free live segment when the status
   arrives; a `turn.watch` snapshot taken during or after the pause carries
-  only the surviving attempt's output. Once transcript output has streamed, the
+  only the surviving attempt's output. Tokens the provider reported for the
+  failed attempt still count in the room's usage. Once transcript output has streamed, the
   harness does not discard it for an automatic retry: the failure ends the
   turn and the durable partial remains recoverable. Withdrawn output is not
   counted as partial recovery (`dropped`). When a `502`/`503`/`504` attempt

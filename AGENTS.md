@@ -104,6 +104,37 @@ hides the symptom. If the design is sound and the issue is genuinely missing
 handling (for example, an unhandled error), add the necessary targeted handling
 without forcing a broader refactor.
 
+## Prompt cache is a hard rule
+
+Every provider caches by prefix: one changed byte makes everything after it
+full price, on every step, in every room. A request must therefore begin with
+exactly what the previous request of that conversation sent. The same rule is
+in `assets/skills/ai-provider-integration/SKILL.md` for the apps we help build.
+
+- **History only grows.** Append; never edit, reorder, trim, or re-render a
+  message, tool result, image, or reasoning block that was already sent.
+  Something new to say about old content is a new message at the end.
+- **The front is frozen.** The system prompt and the tools list are committed
+  once per conversation and serialized the same way every time. A change
+  reaches the model as an appended reminder. Nothing that varies (time, ids,
+  counters, map order) goes in front.
+- **What history points at must not move.** Anything replayed from disk is the
+  conversation's own copy (`ToolOutput.Keep`, `ToolOutput.KeepRead`).
+- **A side request reuses the parent's prefix.** Compaction and keep-alive send
+  the same prompt, tools, and messages, with their instruction appended as a
+  user message.
+- **Only a fold may break the prefix, and it breaks it once.** Whatever has to
+  change (a new head, stripped reasoning) changes at that fold. A limit that
+  forces old content out drops it in large steps, never one item per request.
+- **Ask for the cache where the wire makes it opt-in.** On such a wire it is
+  on by default, not a setting the owner has to find.
+
+A change that touches what a request carries runs
+`TestEveryWireKeepsTheSentPrefix` (`infrastructure/service/core/text`) and
+extends it when it adds a new kind of content. A deliberate exception is
+written down with its cost before it is merged; saving a few tokens per request
+is not a reason.
+
 ## Board tickets in this project
 
 A ticket is the work agreement another room executes cold, so it carries the

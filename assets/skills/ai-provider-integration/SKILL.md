@@ -78,6 +78,45 @@ public provider API or ACP contracts.
 
 Balance readings: OpenRouter (`GET /api/v1/key`), DeepSeek (`GET /user/balance`), Kimi/Moonshot (`GET /v1/users/me/balance`), Vercel AI Gateway (`GET /v1/credits`). No balance endpoint: OpenAI API platform, Groq, Mistral, Gemini.
 
+## Hard rule: protect the prompt cache
+
+Providers call prompt caching optional. In an integration it is not: any
+feature that sends more than one request over the same context (a chat, an
+agent loop, a compaction, repeated questions over one document) ships with
+caching working and verified. Without it every step pays full price for the
+whole history again.
+
+Caching is a prefix match: one changed byte makes everything after it full
+price. So each request starts with exactly what the previous one sent, then
+adds to the end.
+
+1. **Turn it on where it is opt-in, by default.** Anthropic Messages caches
+   nothing without `cache_control`. OpenAI, Gemini, DeepSeek and others cache by
+   themselves, but some also need a stable key or session header to reach the
+   same server. Check the wire's own reference.
+2. **Append only.** Never edit, reorder, trim, or re-render a message, tool
+   result, image, or reasoning block that was already sent. Replay reasoning
+   and signatures unchanged. A correction is a new message.
+3. **Freeze the front.** Keep the system prompt and tools identical for the
+   whole conversation, with deterministic JSON. Time, ids, and changing state go
+   in a later message.
+4. **Keep your own copy of attached files.** Reading the original again on each
+   request breaks the cache when that file changes or disappears.
+5. **Side requests reuse the parent's prefix.** A summary or compaction request
+   keeps the same model, system prompt, tools, and messages, and adds its
+   instruction as a last user message.
+6. **Break it rarely, and once.** Compaction may rewrite history; make every
+   other pending change at that same moment. If a limit forces old content out,
+   drop a large block at once, not one item per request.
+7. **Prove it.** Add a test that captures consecutive request bodies and checks
+   that each begins with the previous one, and read the cached-token counters of
+   a real second call. Zero cached tokens on a long repeated prefix is a bug.
+
+A truly one-shot request has nothing to reuse and may skip an opt-in cache that
+charges for writes. Any other exception is stated to the user with its cost.
+Details: `references/_shared/context-management.md` and
+`references/anthropic/prompt-caching.md`.
+
 ## Cross-provider rules
 
 - Keep credentials out of source code and output. Treat model and tool
@@ -87,7 +126,7 @@ Balance readings: OpenRouter (`GET /api/v1/key`), DeepSeek (`GET /user/balance`)
 - Give requests, streams, jobs, and any tool loop explicit limits. Preserve
   partial results without claiming success, and retry only documented
   transient failures when the operation is safe to repeat. Record usage or
-  costs only when the wire supplies them.
+  costs only when the wire supplies them, cached tokens included.
 - For context, orchestration, MCP, or hooks, read only the relevant guide:
   `references/_shared/context-management.md`,
   `references/_shared/usecase-patterns.md`, `references/_shared/mcp.md`, or

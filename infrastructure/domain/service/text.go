@@ -43,7 +43,9 @@ type CachePinger interface {
 // adapters that emit such artifacts implement this method to return a tail
 // with those artifacts removed. The input and its messages are not mutated;
 // order and length are preserved so the caller can persist the rewritten
-// tail alongside the checkpoint.
+// tail alongside the checkpoint. The summary request itself keeps the
+// artifacts, because dropping them would miss the turns' prompt cache; it is
+// sanitized only when it has to be refitted or the provider refuses it.
 //
 // Adapters whose replay artifacts remain valid across a prefix change do
 // not implement this capability.

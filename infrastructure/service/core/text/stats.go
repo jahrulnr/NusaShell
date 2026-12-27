@@ -113,8 +113,9 @@ func (a *Attempt) CaptureRawUsage(u valueobject.RawTokenUsage) {
 
 // Record writes the attempt's telemetry row. err is the Send result: nil
 // reports the committed reply's verdict and counters; non-nil reports
-// status/error_kind instead — a failed attempt can still carry partial
-// usage when a canceled stream committed a partial reply. Token counters
+// status/error_kind instead — a failed attempt still carries the usage
+// the provider reported, for an empty answer or a canceled stream's
+// partial reply. Token counters
 // are the attempt's deltas off the conversation's accumulated usage, so
 // earlier turns never leak into this call's row. Cost is priced from the
 // model's rate card over those deltas; a model with all four rates zero

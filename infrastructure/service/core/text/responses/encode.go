@@ -38,9 +38,8 @@ func encodeRequest(conv *aggregate.Conversation, model entity.Model, stream bool
 		body.Instructions = sp
 	}
 	history := conv.ModelReplay()
-	keep := entity.NewestToolImages(history)
 	for _, m := range history {
-		items, err := encodeMessage(m, model, fileRoot, keep)
+		items, err := encodeMessage(m, model, fileRoot)
 		if err != nil {
 			return nil, err
 		}
@@ -135,7 +134,7 @@ func encodeRequest(conv *aggregate.Conversation, model entity.Model, stream bool
 // through untouched, so a typed item envelope can't carry them.
 // A call's output attachments ride inside its function_call_output —
 // this surface carries content parts there.
-func encodeMessage(m entity.Message, model entity.Model, fileRoot wire.MediaRoot, keep map[string]bool) ([]json.RawMessage, error) {
+func encodeMessage(m entity.Message, model entity.Model, fileRoot wire.MediaRoot) ([]json.RawMessage, error) {
 	origin := m.ToolCalls()
 
 	var text strings.Builder
@@ -143,7 +142,7 @@ func encodeMessage(m entity.Message, model entity.Model, fileRoot wire.MediaRoot
 
 	if m.Role() == enum.RoleAssistant {
 		items := assistantItems(m, text.String(), origin)
-		return append(items, toolResultItems(origin, model, fileRoot, keep)...), nil
+		return append(items, toolResultItems(origin, model, fileRoot)...), nil
 	}
 
 	role := m.Role().String() // user/developer/system pass through as items
@@ -241,28 +240,15 @@ func assistantItems(m entity.Message, text string, origin []entity.ToolCall) []j
 
 // toolResultItems emits one function_call_output per origin call; media
 // attachments ride inside its output alongside the text — this wire
-// carries parts there, so nothing is synthesized as a user item. A
-// tool-output image outside the request's newest-ToolImagesOnWire set
-// emits no part: its note joins the output text instead.
-func toolResultItems(origin []entity.ToolCall, model entity.Model, fileRoot wire.MediaRoot, keep map[string]bool) []json.RawMessage {
+// carries parts there, so nothing is synthesized as a user item.
+func toolResultItems(origin []entity.ToolCall, model entity.Model, fileRoot wire.MediaRoot) []json.RawMessage {
 	if len(origin) == 0 {
 		return nil
 	}
 	var items []json.RawMessage
 	for _, tc := range origin {
 		content := tc.OutputWithUntrustedTagOrInterrupted()
-		var kept []valueobject.Attachment
-		var notes []string
-		for i, a := range tc.OutputAttachments() {
-			if a.Modality() == enum.ModalityImage && !keep[entity.ToolImageKey(tc.ID(), i)] {
-				notes = append(notes, wire.OlderToolImage(a))
-				continue
-			}
-			kept = append(kept, a)
-		}
-		if len(notes) > 0 {
-			content += "\n" + strings.Join(notes, "\n")
-		}
+		kept := tc.OutputAttachments()
 		var out any = content
 		if len(kept) > 0 {
 			parts := []any{PartBody{Type: "input_text", Text: content}}

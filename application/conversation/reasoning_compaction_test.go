@@ -74,13 +74,13 @@ func writeMessagesResponse(w http.ResponseWriter, content string, stop string) {
 }
 
 // TestMessagesCompactionSanitizesSignedThinking drives the real messages
-// adapter through the application compaction path. The upstream rejects any
-// thinking block in the summary request (the summary dialogue changes the
-// tool prefix) and any thinking replay after the fold; the retained assistant
-// turn must survive as text only.
+// adapter through the application compaction path. The first summary request
+// carries the thinking blocks the turns sent, so it reads their prompt cache.
+// The upstream refuses them, so the request goes once more without; after the
+// fold the retained assistant turn survives as text only.
 func TestMessagesCompactionSanitizesSignedThinking(t *testing.T) {
 	var calls atomic.Int32
-	var replay []byte
+	var first, second, replay []byte
 	handler := func(w http.ResponseWriter, r *http.Request) {
 		n := calls.Add(1)
 		raw, _ := io.ReadAll(r.Body)
@@ -94,11 +94,11 @@ func TestMessagesCompactionSanitizesSignedThinking(t *testing.T) {
 		case 2:
 			writeMessagesResponse(w, `[{"type":"text","text":"two"}]`, "end_turn")
 		case 3:
-			if bodyHasThinking(raw) {
-				w.WriteHeader(http.StatusBadRequest)
-				io.WriteString(w, `{"type":"error","error":{"type":"invalid_request_error","message":"Invalid signature in thinking block"}}`)
-				return
-			}
+			first = raw
+			w.WriteHeader(http.StatusBadRequest)
+			io.WriteString(w, `{"type":"error","error":{"type":"invalid_request_error","message":"Invalid signature in thinking block"}}`)
+		case 4:
+			second = raw
 			writeMessagesResponse(w, `[{"type":"tool_use","id":"sum_1","name":"`+toolsummary.ToolName+`","input":{"text":"CHECKPOINT"}}]`, "tool_use")
 		default:
 			replay = raw
@@ -115,7 +115,13 @@ func TestMessagesCompactionSanitizesSignedThinking(t *testing.T) {
 		}
 	}
 	if err := app.Compact(t.Context(), "room"); err != nil {
-		t.Fatalf("compaction with signed thinking must sanitize the scratch request: %v", err)
+		t.Fatalf("a compaction whose reasoning is refused must go again without it: %v", err)
+	}
+	if !bodyHasThinking(first) {
+		t.Fatalf("the first compaction request dropped the reasoning the turns sent, so it misses their prompt cache:\n%s", first)
+	}
+	if bodyHasThinking(second) {
+		t.Fatalf("the repeat still carries the refused reasoning:\n%s", second)
 	}
 	if _, err := app.Send(t.Context(), "room", "", "", "third", nil, appjob.SendOptions{}, nil); err != nil {
 		t.Fatal(err)

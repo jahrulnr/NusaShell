@@ -69,6 +69,9 @@ func StatusError(status int, publicMsg, code string, body []byte) error {
 	if status == 400 && ContextOverflow(code, publicMsg) {
 		return apperror.FromStatus(413, "context length exceeded", UpstreamError(body))
 	}
+	if (status == 400 || status == 422) && tooManyImages(body) {
+		return apperror.FromStatus(413, "too many images in one request for this model", UpstreamError(body))
+	}
 	return apperror.FromStatus(status, FailureMessage(status, publicMsg, code), UpstreamError(body))
 }
 
@@ -111,6 +114,24 @@ func ContextOverflow(code, msg string) bool {
 		"context_length", "context length", "context window",
 		"maximum context", "maximum number of tokens",
 		"prompt is too long", "input is too long",
+	} {
+		if strings.Contains(s, frag) {
+			return true
+		}
+	}
+	return false
+}
+
+// tooManyImages spots a refusal over how many images one request carries. A
+// request replays every image the thread holds, and only a fold frees them, so
+// it takes the same compact-remap as a full context window. Limits differ per
+// host and most publish none, so the refusal is what tells. The whole body is
+// read: a router wraps the upstream's text in its own envelope. "many-image
+// requests" is Anthropic's smaller per-image size limit past 20 images.
+func tooManyImages(body []byte) bool {
+	s := strings.ToLower(string(body))
+	for _, frag := range []string{
+		"too many images", "too many input images", "image(s) may be provided", "many-image requests",
 	} {
 		if strings.Contains(s, frag) {
 			return true

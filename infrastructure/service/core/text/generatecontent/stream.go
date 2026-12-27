@@ -232,6 +232,12 @@ func mergeableText(raw json.RawMessage, thought bool) bool {
 // committing an empty turn; everything else commits through the shared
 // decode.
 func (s *Service) commitStream(ctx context.Context, conv *aggregate.Conversation, onEvent event.TurnEventHandler, parts []json.RawMessage, finish string, usage *UsageBody, blocked string, logged []json.RawMessage) error {
+	// Usage first: a reply the checks below refuse was billed all the same.
+	u, err := decodeUsage(usage)
+	if err != nil {
+		return err
+	}
+	conv.AddUsage(u)
 	msg, meta, err := decodeParts(parts, finish) // reasoning already streamed live
 	if err != nil {
 		return err
@@ -242,12 +248,7 @@ func (s *Service) commitStream(ctx context.Context, conv *aggregate.Conversation
 	if blocked != "" && msg.FinishReason() == "" {
 		msg.SetFinishReason(enum.FinishReasonContentFilter)
 	}
-	u, err := decodeUsage(usage)
-	if err != nil {
-		return err
-	}
 	conv.Append(msg)
-	conv.AddUsage(u)
 	for _, tc := range msg.ToolCalls() {
 		emit(onEvent, event.NewToolCallEvent(tc))
 	}

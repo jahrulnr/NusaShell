@@ -406,6 +406,8 @@ func TestPromptCacheLifetime(t *testing.T) {
 		{"messages cache_control without ttl assumes the default", model("", nil, `{"type":"ephemeral"}`), enum.StyleMessages, "", false, DefaultPromptCacheLifetime},
 		{"messages cache_control ttl outside the requestable pair assumes the default", model("", nil, `{"type":"ephemeral","ttl":"24h"}`), enum.StyleMessages, "", false, DefaultPromptCacheLifetime},
 		{"messages without cache_control keeps the declared 1h", model("", []string{"1h"}, ""), enum.StyleMessages, "", false, time.Hour},
+		{"messages sends the configured 1h the model declares beside 5m", model("1h", []string{"5m", "1h"}, ""), enum.StyleMessages, "", false, time.Hour},
+		{"messages whose cache_control was refused assumes the default", model("1h", []string{"1h"}, ""), enum.StyleMessages, "", true, DefaultPromptCacheLifetime},
 		{"messages cache_control wins over the declaration", model("", []string{"1h"}, `{"type":"ephemeral"}`), enum.StyleMessages, "", false, DefaultPromptCacheLifetime},
 		{"messages cache_control that is not an object assumes the default", model("", nil, "ephemeral"), enum.StyleMessages, "", false, DefaultPromptCacheLifetime},
 		{"responses keeps the declared 1h", model("5m", []string{"1h"}, ""), enum.StyleResponses, "", false, time.Hour},

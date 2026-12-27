@@ -368,8 +368,7 @@ func (s *overflowOnceSvc) Send(_ context.Context, conv *aggregate.Conversation, 
 
 // keepTail=1 is the tightest tail the config admits: after the 413-driven
 // fold the history is checkpoint + kept tail + retried reply, with no
-// workspace record anywhere — the fold also dropped the committed head,
-// which the next turn rebuilds silently.
+// workspace record anywhere, and the fold commits the new head at once.
 func TestRunTurn413FoldLeavesNoWorkspaceRecord(t *testing.T) {
 	d := Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
@@ -394,10 +393,8 @@ func TestRunTurn413FoldLeavesNoWorkspaceRecord(t *testing.T) {
 	if got := contextRecordCalls(msgs); got != 0 {
 		t.Fatalf("workspace records = %d, want 0 — the fold retired the pin", got)
 	}
-	// The fold cleared the committed head; this turn's prompt still holds
-	// the text it started with, and the next turn recommits.
-	if conv.HeadCommitted() {
-		t.Fatal("the fold kept the committed head")
+	if !conv.HeadCommitted() || conv.Head() != conv.SystemPrompt() {
+		t.Fatal("the fold must commit the head this turn goes on with")
 	}
 	stored, err := d.Convs.Load(t.Context(), "room")
 	if err != nil {
@@ -635,6 +632,7 @@ type foldWatchSvc struct {
 	realCalls atomic.Int32
 	failAt    int32 // real call number to 413; 0 = never
 	promptWS  bool
+	prompt    string // the last real call's system prompt
 }
 
 func (s *foldWatchSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
@@ -650,6 +648,7 @@ func (s *foldWatchSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *
 		return nil
 	}
 	n := s.realCalls.Add(1)
+	s.prompt = conv.SystemPrompt()
 	if n == s.failAt {
 		return apperror.New(413, "context overflow", errors.New("too long"))
 	}
@@ -675,10 +674,10 @@ func (s *foldWatchSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *
 
 // The fold fires mid-turn on a tail that ends with the answered
 // assistant call — the user line is sealed inside the checkpoint — and
-// it drops the committed head. The retried call still carries the head
-// text the turn started with, so the workspace citation is never lost;
-// the next turn recommits silently. [checkpoint, answered call, reply].
-func TestRunTurnCompactDropsHeadPromptSurvives(t *testing.T) {
+// it drops the committed head. The turn commits a new one right there, so
+// the next call still cites the workspace and the next turn sends the very
+// same prompt. [checkpoint, answered call, reply].
+func TestRunTurnCompactRecommitsHeadAtTheFold(t *testing.T) {
 	d := Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
@@ -715,8 +714,8 @@ func TestRunTurnCompactDropsHeadPromptSurvives(t *testing.T) {
 	if !svc.promptWS {
 		t.Fatal("the post-fold provider call lost the workspace citation — the prompt must keep the committed head's text")
 	}
-	if conv.HeadCommitted() {
-		t.Fatal("the fold kept the committed head — the next turn must recommit")
+	if !conv.HeadCommitted() || conv.Head() != svc.prompt {
+		t.Fatal("the fold must commit the head its next call sends, or the next turn misses the cache again")
 	}
 	if got := contextRecordCalls(msgs); got != 0 {
 		t.Fatalf("workspace records = %d, want 0", got)
@@ -732,10 +731,10 @@ func TestRunTurnCompactDropsHeadPromptSurvives(t *testing.T) {
 
 // The provider's own 413 verdict folds mid-turn onto the same kind of
 // non-editable tail — the kept assistant call — so the retried call
-// finds the same state as after a budget fold: the committed head is
-// dropped, its text still rides the prompt, and nothing is re-recorded.
+// finds the same state as after a budget fold: a new head is committed at
+// the fold, rides the prompt, and nothing is re-recorded.
 // [checkpoint, answered call, reply].
-func TestRunTurn413FoldDropsHeadPromptSurvives(t *testing.T) {
+func TestRunTurn413FoldRecommitsHeadAtTheFold(t *testing.T) {
 	d := Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
@@ -770,8 +769,8 @@ func TestRunTurn413FoldDropsHeadPromptSurvives(t *testing.T) {
 	if !svc.promptWS {
 		t.Fatal("the retried provider call lost the workspace citation")
 	}
-	if conv.HeadCommitted() {
-		t.Fatal("the fold kept the committed head")
+	if !conv.HeadCommitted() || conv.Head() != svc.prompt {
+		t.Fatal("the fold must commit the head its retried call sends")
 	}
 	if got := contextRecordCalls(msgs); got != 0 {
 		t.Fatalf("workspace records = %d, want 0", got)
@@ -786,10 +785,10 @@ func TestRunTurn413FoldDropsHeadPromptSurvives(t *testing.T) {
 }
 
 // A fold whose kept tail retains the editable user line changes nothing
-// about delivery: the head drops with the fold, the prompt keeps its
-// text, and the kept tail rides forward untouched —
+// about delivery: the head is committed again at the fold and the kept
+// tail rides forward untouched —
 // [checkpoint, user, answered call, reply].
-func TestRunTurn413FoldKeepsTailAcrossHeadDrop(t *testing.T) {
+func TestRunTurn413FoldKeepsTailAcrossTheNewHead(t *testing.T) {
 	d := Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
@@ -822,8 +821,8 @@ func TestRunTurn413FoldKeepsTailAcrossHeadDrop(t *testing.T) {
 	if !svc.promptWS {
 		t.Fatal("the retried provider call lost the workspace citation")
 	}
-	if conv.HeadCommitted() {
-		t.Fatal("the fold kept the committed head")
+	if !conv.HeadCommitted() || conv.Head() != svc.prompt {
+		t.Fatal("the fold must commit the head its retried call sends")
 	}
 	if got := contextRecordCalls(msgs); got != 0 {
 		t.Fatalf("workspace records = %d, want 0", got)

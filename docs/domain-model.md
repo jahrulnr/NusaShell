@@ -306,7 +306,12 @@ image attachments (`Conversation.MediaCount`) before recording a tool's
 output and, past the bound model's `maxImages`, withholds the new images
 with a note in the tool output — the recorded history is never rewritten —
 then folds via the normal compaction pipeline so the sealed images stop
-counting. `maxImages` is manually declared per serving; `0` fails open.
+counting. `maxImages` is manually declared per serving; `0` declares none.
+NusaShell sets no cap of its own: without a declaration every image is sent,
+and a provider's refusal over the count becomes the same `413` as a full
+context window (`wire.StatusError`), so the thread folds and the turn goes
+on. A fold request that is refused, or that would pass a declared cap, goes
+without images.
 
 ### Model — `entity/model.go`
 

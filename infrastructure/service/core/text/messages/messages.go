@@ -20,6 +20,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	coretext "github.com/jahrulnr/nusashell/infrastructure/service/core/text"
 	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
@@ -78,6 +79,16 @@ func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *
 	if err != nil {
 		return err
 	}
+	// Prompt caching is opt-in on this wire, so every call that shares a
+	// room's prefix asks for it; the owner's messages.cache_control wins. A
+	// one-shot utility call has no later reader and would only pay the
+	// cache-write premium.
+	if _, own := body.Extra["cache_control"]; !own && !conv.PromptCacheRejected() {
+		switch valueobject.CallPurposeOf(ctx) {
+		case enum.CallPurposeTurn, enum.CallPurposeCompact, enum.CallPurposeKeepAlive:
+			body.CacheControl = &CacheControlBody{Type: "ephemeral", TTL: model.MessagesPromptCacheTTL()}
+		}
+	}
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return err
@@ -90,9 +101,57 @@ func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *
 	// prov.Endpoint() is the provider's base URL (e.g.
 	// https://api.anthropic.com/v1); this wire lives at /messages under it.
 	url := strings.TrimRight(prov.Endpoint(), "/") + "/messages"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(raw))
+	resp, err := s.post(ctx, url, prov, key, conv, model, raw)
 	if err != nil {
 		return err
+	}
+	if resp.StatusCode != http.StatusOK {
+		failure, _ := wire.ReadBody(ctx, resp.Body, s.idle)
+		_ = resp.Body.Close()
+		s.logAppend(ctx, "provider.error", map[string]any{
+			"status": resp.StatusCode, "request_id": resp.Header.Get("request-id"), "body": json.RawMessage(failure),
+		})
+		// A host that speaks this wire without prompt caching refuses our own
+		// cache_control: one more attempt without it, and the mark keeps it off
+		// for the rest of the turn. Nothing was answered yet, so the repeat is
+		// safe. Any other refusal is the turn's to handle.
+		refused := body.CacheControl != nil && bytes.Contains(failure, []byte("cache_control")) &&
+			(resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity)
+		if !refused {
+			return wire.WithRetryAfter(statusError(resp.StatusCode, failure), wire.RetryAfter(resp.Header.Get("Retry-After")))
+		}
+		conv.MarkPromptCacheRejected()
+		body.CacheControl = nil
+		if raw, err = json.Marshal(body); err != nil {
+			return err
+		}
+		s.logAppend(ctx, "provider.request", json.RawMessage(raw))
+		if resp, err = s.post(ctx, url, prov, key, conv, model, raw); err != nil {
+			return err
+		}
+		if resp.StatusCode != http.StatusOK {
+			failure, _ := wire.ReadBody(ctx, resp.Body, s.idle)
+			_ = resp.Body.Close()
+			s.logAppend(ctx, "provider.error", map[string]any{
+				"status": resp.StatusCode, "request_id": resp.Header.Get("request-id"), "body": json.RawMessage(failure),
+			})
+			return wire.WithRetryAfter(statusError(resp.StatusCode, failure), wire.RetryAfter(resp.Header.Get("Retry-After")))
+		}
+	}
+	defer resp.Body.Close()
+
+	if stream {
+		return s.streamResponse(ctx, resp, conv, onEvent, att)
+	}
+	return s.unaryResponse(ctx, resp, conv, onEvent, att)
+}
+
+// post sends one encoded body. Send posts twice when the provider refuses
+// cache_control, so the headers live here once.
+func (s *Service) post(ctx context.Context, url string, prov *aggregate.Provider, key string, conv *aggregate.Conversation, model entity.Model, raw []byte) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
 	}
 	req.Header.Set("User-Agent", wire.UserAgent())
 	// x-api-key is canonical on this surface; the version header is a
@@ -112,25 +171,7 @@ func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *
 	if s.title != "" {
 		req.Header.Set("X-Title", s.title)
 	}
-
-	resp, err := coretext.DoRequest(ctx, s.client, req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		raw, _ := wire.ReadBody(ctx, resp.Body, s.idle)
-		s.logAppend(ctx, "provider.error", map[string]any{
-			"status": resp.StatusCode, "request_id": resp.Header.Get("request-id"), "body": json.RawMessage(raw),
-		})
-		return wire.WithRetryAfter(statusError(resp.StatusCode, raw), wire.RetryAfter(resp.Header.Get("Retry-After")))
-	}
-
-	if stream {
-		return s.streamResponse(ctx, resp, conv, onEvent, att)
-	}
-	return s.unaryResponse(ctx, resp, conv, onEvent, att)
+	return coretext.DoRequest(ctx, s.client, req)
 }
 
 // CanPingCache reports whether the request may be repeated with a small
@@ -181,6 +222,12 @@ func (s *Service) unaryResponse(ctx context.Context, resp *http.Response, conv *
 	if rb.Error != nil {
 		return wire.WithRetryAfter(statusError(streamStatusHint(rb.Error), raw), wire.RetryAfter(resp.Header.Get("Retry-After")))
 	}
+	// Usage first: a reply the checks below refuse was billed all the same.
+	usage, err := decodeUsage(rb.Usage)
+	if err != nil {
+		return err
+	}
+	conv.AddUsage(usage)
 	// A complete JSON body is this wire's settled terminal — a response
 	// without stop_reason still committed, so the verdict is end_turn.
 	stopReason := rb.StopReason
@@ -194,12 +241,7 @@ func (s *Service) unaryResponse(ctx context.Context, resp *http.Response, conv *
 	if err := coretext.EmptyAnswerError(ctx, msg, meta.artifacts, "", []json.RawMessage{raw}); err != nil {
 		return err
 	}
-	usage, err := decodeUsage(rb.Usage)
-	if err != nil {
-		return err
-	}
 	conv.Append(msg)
-	conv.AddUsage(usage)
 	if meta.reasoning != "" {
 		emit(onEvent, event.NewReasoningEvent(meta.reasoning))
 	}

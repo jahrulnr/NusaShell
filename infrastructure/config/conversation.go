@@ -22,8 +22,9 @@ type ConversationConfig struct {
 	// CompactKeepTail is how many recent messages survive a compaction
 	// alongside the checkpoint.
 	CompactKeepTail int `json:"compact_keep_tail" default:"4"`
-	// PromptCacheTTL asks chat-completions providers for a prompt-cache TTL.
-	// "" is off; the only other legal values are 5m and 1h — the vocabulary the
+	// PromptCacheTTL asks chat-completions and messages providers for a
+	// prompt-cache TTL. "" asks for none (messages still caches, for the ttl
+	// the model declares or the wire's 5m); the only other legal values are 5m and 1h — the vocabulary the
 	// contract admits. The option is still absent unless the model's catalog
 	// declares that token under capabilities.prompt_cache.ttl.
 	PromptCacheTTL string `json:"prompt_cache_ttl"`

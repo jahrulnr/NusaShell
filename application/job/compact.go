@@ -96,13 +96,6 @@ func (d Deps) compact(ctx context.Context, convID string, conv *aggregate.Conver
 		return apperror.New(500, "compaction unavailable", fmt.Errorf("no summary tool injected"))
 	}
 	prefix := conv.Messages()
-	if sanitizer, ok := svc.(dservice.CompactionSanitizer); ok {
-		prefix = sanitizer.SanitizeCompactedTail(prefix)
-	}
-	if len(prefix) != len(conv.Messages()) {
-		return apperror.New(500, "compaction sanitizer changed history length",
-			fmt.Errorf("got %d messages, want %d", len(prefix), len(conv.Messages())))
-	}
 	// The handoff is a second provider request: a scoped turn's replay
 	// filter applies here too, or memory and workspace records the primary
 	// replay hid would be written into the checkpoint.
@@ -159,8 +152,26 @@ func (d Deps) compact(ctx context.Context, convID string, conv *aggregate.Conver
 		s.SetTools(list)
 		return s, nil
 	}
+	sanitizer, canSanitize := svc.(dservice.CompactionSanitizer)
 	fitted := func() (*aggregate.Conversation, error) {
-		history, err := fitCompactionInput(prefix, func(h []entity.Message) bool {
+		// A refit gives up the cached prefix, and reasoning signed over the
+		// unedited history no longer verifies: it goes.
+		input := prefix
+		if canSanitize {
+			input = sanitizer.SanitizeCompactedTail(prefix)
+			if len(input) != len(prefix) {
+				return nil, apperror.New(500, "compaction sanitizer changed history length",
+					fmt.Errorf("got %d messages, want %d", len(input), len(prefix)))
+			}
+		}
+		// The images go too. A provider counts them apart from tokens, and its
+		// refusal does not always say which limit was hit; the checkpoint is
+		// written from what the thread said about them.
+		input = slices.Clone(input)
+		for i, m := range input {
+			input[i] = m.WithoutImages()
+		}
+		history, err := fitCompactionInput(input, func(h []entity.Message) bool {
 			s, err := scratchOf(h)
 			return err != nil || budget <= 0 || s.EstimatedTokens() <= budget
 		})
@@ -170,8 +181,8 @@ func (d Deps) compact(ctx context.Context, convID string, conv *aggregate.Conver
 		return scratchOf(history)
 	}
 	// The first attempt sends the prefix exactly as the turn sends it —
-	// the same system prompt, the same messages whole, the compaction
-	// instruction appended — so a provider that cached the turn's prefix
+	// the same system prompt, the same messages whole with their reasoning,
+	// the compaction instruction appended as a user message — so a provider that cached the turn's prefix
 	// can reuse it instead of paying for the whole history again. Only a
 	// prefix whose estimate exceeds the model's real input allowance at
 	// all goes straight to the refit ladder: a request the provider must
@@ -181,7 +192,9 @@ func (d Deps) compact(ctx context.Context, convID string, conv *aggregate.Conver
 	if err != nil {
 		return err
 	}
-	if allowance > 0 && scratch.EstimatedTokens() > allowance {
+	maxImages := wire.MaxImages()
+	if (allowance > 0 && scratch.EstimatedTokens() > allowance) ||
+		(maxImages > 0 && scratch.MediaCount(enum.ModalityImage) > maxImages) {
 		if scratch, err = fitted(); err != nil {
 			return err
 		}
@@ -196,6 +209,7 @@ func (d Deps) compact(ctx context.Context, convID string, conv *aggregate.Conver
 	// mandate still produced a checkpoint, which beats failing into a
 	// 413 loop.
 	checkpoint, err := func() (string, error) {
+		stripped := false
 		for range compactAttempts {
 			if err := ctx.Err(); err != nil {
 				return "", apperror.New(408, "compaction canceled", err)
@@ -206,6 +220,16 @@ func (d Deps) compact(ctx context.Context, convID string, conv *aggregate.Conver
 				// believe it, and send a smaller handoff.
 				if apperror.As(err).StatusCode() == 413 && budget > 1 {
 					budget /= 2
+					if scratch, err = fitted(); err != nil {
+						return "", err
+					}
+					continue
+				}
+				// A provider that refuses the replayed reasoning would refuse
+				// every later turn as well, and this fold is what clears it:
+				// ask once more without the reasoning.
+				if apperror.As(err).StatusCode() == 400 && canSanitize && !stripped {
+					stripped = true
 					if scratch, err = fitted(); err != nil {
 						return "", err
 					}

@@ -437,6 +437,19 @@ func (m Message) OptionalContent() map[string]string { return m.optionalContent 
 // clone returns a copy whose optionalContent map is detached from the
 // receiver — sanitizers edit provider replay artifacts without mutating
 // the stored history they were handed.
+// WithoutImages returns a copy that carries no image, the owner's and the
+// tools' alike; what was written about them stays.
+func (m Message) WithoutImages() Message {
+	isImage := func(a valueobject.Attachment) bool { return a.Modality() == enum.ModalityImage }
+	out := m.clone()
+	out.attachments = slices.DeleteFunc(slices.Clone(m.attachments), isImage)
+	out.toolCalls = slices.Clone(m.toolCalls)
+	for i := range out.toolCalls {
+		out.toolCalls[i].SetOutputAttachments(slices.DeleteFunc(slices.Clone(out.toolCalls[i].OutputAttachments()), isImage))
+	}
+	return out
+}
+
 func (m Message) clone() Message {
 	out := m
 	if m.optionalContent != nil {

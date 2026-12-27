@@ -132,10 +132,10 @@ type Conversation struct {
 }
 
 // MarkPromptCacheRejected records that the provider refused the prompt-cache
-// TTL object, so the rest of this turn sends the request without it.
+// option (the completion TTL object, the messages cache_control), so the rest of this turn sends the request without it.
 func (c *Conversation) MarkPromptCacheRejected() { c.promptCacheRejected = true }
 
-// PromptCacheRejected reports whether this turn already had the TTL object
+// PromptCacheRejected reports whether this turn already had that option
 // refused. A new turn loads a fresh aggregate, so it is false again.
 func (c *Conversation) PromptCacheRejected() bool { return c.promptCacheRejected }
 
@@ -292,8 +292,9 @@ func (c *Conversation) Compact(summary entity.Message, dropBefore int, retained 
 		retained = live
 	}
 	c.messages = append([]entity.Message{summary}, retained...)
-	// A fold rebuilds the head next turn: the committed head and the
-	// section texts it announced describe the pre-fold context.
+	// The committed head and the section texts it announced describe the
+	// pre-fold context: the running turn commits a new head right after its
+	// fold, and a fold outside a turn leaves that to the next one.
 	c.head, c.announced = "", nil
 }
 

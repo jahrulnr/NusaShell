@@ -234,7 +234,13 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 	// prompt the caller already set is kept. A channel contact's register
 	// brief (ADR-0015 §3) joins it for this turn only — rendered at request
 	// time, never stored with the room, and never part of the head.
-	if conv.SystemPrompt() == "" {
+	// It is a closure because a fold runs it again: a fold drops the
+	// committed head with the history it folds.
+	ownPrompt := conv.SystemPrompt() == ""
+	syncPrompt := func() error {
+		if !ownPrompt {
+			return nil
+		}
 		if err := d.syncSystemHead(ctx, conv, driver, origin); err != nil {
 			return err
 		}
@@ -243,6 +249,10 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 				conv.SetSystemPrompt(conv.SystemPrompt() + "\n\n" + standing)
 			}
 		}
+		return nil
+	}
+	if err := syncPrompt(); err != nil {
+		return err
 	}
 	// A long turn can fill the window more than once, so it may fold
 	// again — but only over history it added since the last fold: a fat
@@ -262,23 +272,32 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 		return folds < maxFolds && conv.CanManualCompact(ccfg.CompactKeepTail) &&
 			(folds == 0 || len(conv.Messages()) >= foldedAt+max(ccfg.CompactKeepTail, 1))
 	}
-	fold := func(m entity.Model) error {
-		if err := d.compact(ctx, convID, conv, driver, prov, m, svc, ccfg.CompactKeepTail, onEvent); err != nil {
-			return err
-		}
-		folds++
-		foldedAt = len(conv.Messages())
-		// A fold rewrites the prefix, so the request it just sent may not
-		// be repeated: no keep-alive ping survives it.
-		lastRequestMessages = 0
-		return nil
-	}
 	// Set by the media gate below when a tool's image output had to be
 	// withheld for the serving's per-request cap — the fold that frees
 	// the count happens at the next step or turn end. A history that
 	// arrives already over the cap — user attachments are not withheld
 	// like tool output — asks for the same fold.
 	hitMediaLimit := false
+	fold := func(m entity.Model) error {
+		if err := d.compact(ctx, convID, conv, driver, prov, m, svc, ccfg.CompactKeepTail, onEvent); err != nil {
+			return err
+		}
+		// The fold already costs this room its cached prefix, so the new head
+		// is committed now. Left to the next turn, it would change the system
+		// prompt under the steps after the fold and miss the cache again.
+		if err := syncPrompt(); err != nil {
+			return err
+		}
+		folds++
+		foldedAt = len(conv.Messages())
+		// The fold answered the limit. Left set, it would fold again as soon
+		// as the tail grew, at full price for nothing.
+		hitMediaLimit = false
+		// A fold rewrites the prefix, so the request it just sent may not
+		// be repeated: no keep-alive ping survives it.
+		lastRequestMessages = 0
+		return nil
+	}
 	if limit := model.MaxImages(); limit > 0 && conv.MediaCount(enum.ModalityImage) > limit {
 		hitMediaLimit = true
 	}

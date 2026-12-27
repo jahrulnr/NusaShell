@@ -13,6 +13,9 @@ to and including the marked block is cached. A breakpoint caches one entry —
 the cumulative hash ending there — so changing anything at/before it starts a
 new prefix.
 
+Nothing is cached until the request asks. Send the top-level form on every
+request of a conversation by default; do not leave it as a setting.
+
 ## Honest cost model
 
 - Cache **writes**: 1.25× base input (5m TTL) / 2× (1h TTL).

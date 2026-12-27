@@ -53,9 +53,8 @@ func encodeRequest(conv *aggregate.Conversation, model entity.Model, stream bool
 		body.System = sp
 	}
 	history := conv.ModelReplay()
-	keep := entity.NewestToolImages(history)
 	for _, m := range history {
-		msgs, err := encodeMessage(m, model, fileRoot, keep)
+		msgs, err := encodeMessage(m, model, fileRoot)
 		if err != nil {
 			return nil, err
 		}
@@ -100,8 +99,8 @@ func encodeRequest(conv *aggregate.Conversation, model entity.Model, stream bool
 	}
 	body.Thinking = thinkingRequest(model, body.MaxTokens)
 	// Adapter-namespaced escape hatch: "messages.<param>" lands verbatim —
-	// this is how thinking config and cache_control ride through without
-	// dedicated fields. Beta selectors are headers, not body fields.
+	// this is how thinking config and an owner's own cache_control ride
+	// through. Beta selectors are headers, not body fields.
 	for k, v := range model.OptionalContent() {
 		if k == betaKey {
 			continue
@@ -292,7 +291,7 @@ func contentBlocks(content any) []any {
 // ride inside the next user turn. A call's own output attachments ride
 // inside its tool_result block — this wire carries media there natively,
 // no synthetic user message needed.
-func encodeMessage(m entity.Message, model entity.Model, fileRoot wire.MediaRoot, keep map[string]bool) ([]MessageBody, error) {
+func encodeMessage(m entity.Message, model entity.Model, fileRoot wire.MediaRoot) ([]MessageBody, error) {
 	role := "user"
 	if m.Role() == enum.RoleAssistant {
 		role = "assistant"
@@ -328,20 +327,7 @@ func encodeMessage(m entity.Message, model entity.Model, fileRoot wire.MediaRoot
 		var results []any
 		for _, tc := range origin {
 			content := tc.OutputWithUntrustedTagOrInterrupted()
-			// A tool-output image outside the request's newest set emits
-			// no block: its note joins the tool_result text instead.
-			var kept []valueobject.Attachment
-			var notes []string
-			for i, a := range tc.OutputAttachments() {
-				if a.Modality() == enum.ModalityImage && !keep[entity.ToolImageKey(tc.ID(), i)] {
-					notes = append(notes, wire.OlderToolImage(a))
-					continue
-				}
-				kept = append(kept, a)
-			}
-			if len(notes) > 0 {
-				content += "\n" + strings.Join(notes, "\n")
-			}
+			kept := tc.OutputAttachments()
 			if len(kept) > 0 {
 				parts := []any{ContentBlock{Type: "text", Text: content}}
 				for _, a := range kept {

@@ -420,12 +420,12 @@ func TestWarmCachePingNilWhenKeepAliveOff(t *testing.T) {
 // the fold rewrote the prefix the cache was keyed on.
 func TestWarmCachePingNilAfterEndFold(t *testing.T) {
 	cfg := warmConfig()
-	// keepTail 1 survives Normalize (only <1 is rewritten) and makes the
-	// turn-end fold's growth check exactly the one message the last call
-	// appended — the fold that runs after the last provider call.
-	cfg.CompactKeepTail = 1
+	// The tool's image is withheld at the cap while the history is exactly
+	// keepTail long, so the fold waits for the message the last call appends
+	// and runs after that call.
+	cfg.CompactKeepTail = 4
 	model := pingModel(t, "m1")
-	model.SetMaxImages(1)
+	model.SetMaxImages(4)
 	prov, repo := savePingProvider(t, "gw1", "http://provider.test", enum.StyleCompletion, model)
 	d := Deps{
 		Credentials: testCredentials{},
@@ -434,16 +434,20 @@ func TestWarmCachePingNilAfterEndFold(t *testing.T) {
 		Providers:   repo,
 		Config:      cfg,
 	}
-	conv := snapRoom(t, d, 3, 4) // three seeded images over the serving's cap of one
-	svc := &warmSvc{live: conv, canPing: true, cacheRead: 100}
+	conv := snapRoom(t, d, 4, 2)
+	driver := EnvironmentBundle{Tools: map[string]dservice.Tool{"ping": snapTool{images: 1, name: "ping"}}}
+	svc := &warmSvc{live: conv, canPing: true, cacheRead: 100, toolCalls: 1}
 	var warm WarmCache
 	calls := 0
 	d.CacheWarm = func(_ string, w WarmCache) { calls++; warm = w }
-	if err := d.runTurn(t.Context(), "room", conv, EnvironmentBundle{}, prov, model, svc, nil, nil, valueobject.TurnOrigin{}); err != nil {
+	if err := d.runTurn(t.Context(), "room", conv, driver, prov, model, svc, nil, nil, valueobject.TurnOrigin{}); err != nil {
 		t.Fatal(err)
 	}
 	if calls != 1 {
 		t.Fatalf("CacheWarm calls = %d, want 1", calls)
+	}
+	if svc.scratch != 1 {
+		t.Fatalf("folds = %d, want the one after the last call", svc.scratch)
 	}
 	if warm.Ping != nil {
 		t.Fatal("a turn that folded after its last call must not offer a ping")

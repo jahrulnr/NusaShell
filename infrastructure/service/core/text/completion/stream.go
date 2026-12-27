@@ -203,6 +203,12 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 // commitStream turns the accumulated stream state into the assistant
 // message exactly once — called on clean close or EOF-after-terminal.
 func (s *Service) commitStream(ctx context.Context, conv *aggregate.Conversation, onEvent event.TurnEventHandler, content, reasoning, reasoningContent string, details []json.RawMessage, calls []ToolCallBody, finish string, usage *UsageBody, logged []json.RawMessage, audio *chatAudio) error {
+	// Usage first: a reply the checks below refuse was billed all the same.
+	u, err := decodeUsage(usage)
+	if err != nil {
+		return err
+	}
+	conv.AddUsage(u)
 	var rawDetails json.RawMessage
 	if len(details) > 0 {
 		if raw, err := json.Marshal(details); err == nil {
@@ -226,10 +232,6 @@ func (s *Service) commitStream(ctx context.Context, conv *aggregate.Conversation
 	if err := coretext.EmptyAnswerError(ctx, msg, false, "", logged); err != nil {
 		return err
 	}
-	u, err := decodeUsage(usage)
-	if err != nil {
-		return err
-	}
 	var replyMedia *valueobject.Attachment
 	if audio != nil && len(audio.data) > 0 {
 		att, err := s.keepChatAudio(ctx, conv, &msg, audio.data)
@@ -239,7 +241,6 @@ func (s *Service) commitStream(ctx context.Context, conv *aggregate.Conversation
 		replyMedia = att
 	}
 	conv.Append(msg)
-	conv.AddUsage(u)
 	for _, tc := range msg.ToolCalls() {
 		emit(onEvent, event.NewToolCallEvent(tc))
 	}

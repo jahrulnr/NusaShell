@@ -289,3 +289,67 @@ func TestToolOutputTranscriptIsReplacedWhole(t *testing.T) {
 		t.Fatalf("tool-output folder holds %v, want the transcript alone", entries)
 	}
 }
+
+// A file the model was shown is kept under the path it came from. The history
+// replays the copy, so it must not move when the original does: the same bytes
+// are one copy, new bytes at that path are a second copy beside the first.
+func TestToolOutputKeepReadHoldsWhatWasSent(t *testing.T) {
+	root := t.TempDir()
+	repo, err := NewToolOutputRepository(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "c1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "c1", toolOutputDir)
+	keep := func(source, data string) string {
+		t.Helper()
+		att, err := repo.KeepRead(t.Context(), "c1", source, "image/png", []byte(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := strings.TrimPrefix(att.URI(), "file://")
+		if got, err := os.ReadFile(path); err != nil || string(got) != data || filepath.Dir(path) != dir || len(att.SHA256()) != 64 {
+			t.Fatalf("kept %q at %q (sha %q): %v", got, path, att.SHA256(), err)
+		}
+		return path
+	}
+
+	first := keep("/tmp/some image.png", "one")
+	if filepath.Base(first) != "--tmp--some_image.png" {
+		t.Fatalf("name = %q", filepath.Base(first))
+	}
+	if again := keep("/tmp/some image.png", "one"); again != first {
+		t.Fatalf("the same bytes were kept twice: %q and %q", first, again)
+	}
+	second := keep("/tmp/some image.png", "two")
+	if second == first || filepath.Ext(second) != ".png" {
+		t.Fatalf("new bytes were kept at %q", second)
+	}
+	if got, _ := os.ReadFile(first); string(got) != "one" {
+		t.Fatalf("the first copy now reads %q", got)
+	}
+	if again := keep("/tmp/some image.png", "two"); again != second {
+		t.Fatalf("the second version was kept twice: %q and %q", second, again)
+	}
+	if again := keep(second, "two"); again != second {
+		t.Fatalf("a file already in the store was copied to %q", again)
+	}
+	long := keep("/"+strings.Repeat("folder/", 80)+"shot.png", "long")
+	if name := filepath.Base(long); len(name) > maxReadName || !strings.HasSuffix(name, "--shot.png") {
+		t.Fatalf("long name = %q (%d bytes)", name, len(name))
+	}
+
+	// A link planted at the name is neither followed nor written through.
+	outside := filepath.Join(t.TempDir(), "outside")
+	if err := os.WriteFile(outside, []byte("link"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "--tmp--link.png")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if path := keep("/tmp/link.png", "link"); filepath.Base(path) == "--tmp--link.png" {
+		t.Fatal("the planted link was accepted as the copy")
+	}
+}

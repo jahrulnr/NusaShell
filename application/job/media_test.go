@@ -1,8 +1,11 @@
 package job
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,15 +16,19 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
 )
 
 // snapTool produces a fixed number of image attachments per call — the
 // screenshot loop that walks a serving into its per-request image cap.
-type snapTool struct{ images int }
+type snapTool struct {
+	images int
+	name   string // "" is snap
+}
 
 func (t snapTool) Schema() valueobject.ToolSchema {
-	s, _ := valueobject.NewToolSchema("snap", "take a screenshot", nil, true, enum.ToolPermissionAgent)
+	s, _ := valueobject.NewToolSchema(cmp.Or(t.name, "snap"), "take a screenshot", nil, true, enum.ToolPermissionAgent)
 	return s
 }
 
@@ -294,5 +301,64 @@ func TestToolResultEventCarriesTheMediaTheModelSees(t *testing.T) {
 				t.Fatalf("the event listed %d, the record keeps %d: the owner must see what the record holds", len(sent), len(stored))
 			}
 		})
+	}
+}
+
+// imageLimitSvc refuses any request with more images than it takes, as a host
+// that publishes no limit does, and records how many each request carried.
+type imageLimitSvc struct {
+	live  *aggregate.Conversation
+	limit int
+	turns []int
+	folds []int
+}
+
+func (s *imageLimitSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+	n := conv.MediaCount(enum.ModalityImage)
+	if conv == s.live {
+		s.turns = append(s.turns, n)
+	} else {
+		s.folds = append(s.folds, n)
+	}
+	if n > s.limit {
+		return apperror.New(413, "too many images in one request for this model", errors.New("refused"))
+	}
+	m, _ := entity.NewMessage(enum.RoleAssistant, "done")
+	m.SetFinishReason(enum.FinishReasonStop)
+	conv.Append(m)
+	return nil
+}
+
+// Every image rides until a host refuses the count. The thread then folds and
+// answers instead of failing on every later message, although the fold's own
+// first request carries the same images and is refused too.
+func TestUndeclaredImageLimitFoldsAndGoesOn(t *testing.T) {
+	d := mediaDeps(t, 1)
+	conv := snapRoom(t, d, 12, 3)
+	svc := &imageLimitSvc{live: conv, limit: 5}
+	if err := d.runTurn(t.Context(), "room", conv, EnvironmentBundle{}, nil, entity.Model{}, svc, nil, nil, valueobject.TurnOrigin{}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(svc.turns, []int{12, 0}) || !slices.Equal(svc.folds, []int{12, 0}) {
+		t.Fatalf("images per request: turn %v, fold %v; want [12 0] and [12 0]", svc.turns, svc.folds)
+	}
+	if conv.Last().Content() != "done" {
+		t.Fatalf("reply = %q", conv.Last().Content())
+	}
+}
+
+// A declared limit is known before the fold, so its request never carries
+// more images than the model takes.
+func TestDeclaredImageLimitBoundsTheFoldRequest(t *testing.T) {
+	d := mediaDeps(t, 1)
+	conv := snapRoom(t, d, 12, 3)
+	model := entity.Model{}
+	model.SetMaxImages(5)
+	svc := &imageLimitSvc{live: conv, limit: 5}
+	if err := d.runTurn(t.Context(), "room", conv, EnvironmentBundle{}, nil, model, svc, nil, nil, valueobject.TurnOrigin{}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(svc.turns, []int{0}) || !slices.Equal(svc.folds, []int{0}) {
+		t.Fatalf("images per request: turn %v, fold %v; want [0] and [0]", svc.turns, svc.folds)
 	}
 }

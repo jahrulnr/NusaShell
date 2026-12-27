@@ -56,9 +56,10 @@ type MediaDeps struct {
 	// Offline is the local speech engine — the source the one rule
 	// picks when no cloud transcription role is set.
 	Offline dservice.OfflineTranscriber
-	// Keep stores a copy of a file that is not on this machine, so what the
-	// model was handed stays readable after the connection is gone.
-	Keep func(ctx context.Context, name, mediaType string, data []byte) (valueobject.Attachment, error)
+	// Outputs keeps the conversation's own copy of a file the model was
+	// shown. The history replays that copy on every request, so the original
+	// may be overwritten, deleted, or sit on a machine that is gone.
+	Outputs drepo.ToolOutput
 }
 
 // mediaRoute is the path a file tool takes for a payload that cannot go back
@@ -158,7 +159,7 @@ func (r mediaRoute) attachOrReadOpen(ctx context.Context, call entity.ToolCall, 
 	if accepted, known := dservice.ModelAccepts(ctx, modality); known && !accepted {
 		return r.readForModel(ctx, path, mediaType, modality, prefix, f, limit)
 	}
-	return r.attach(ctx, path, att, prefix, f, info, limit, modality)
+	return r.attach(ctx, path, att, prefix, f, limit, modality)
 }
 
 // readText renders a payload the sniff called text the way read_file does:
@@ -187,43 +188,37 @@ func (r mediaRoute) readText(call entity.ToolCall, prefix []byte, f io.Reader, i
 	return dservice.ToolResult{Text: text}, nil
 }
 
-// attach hands the payload to the model as a stored reference, pinned to the
-// bytes hashed through this same confined handle so send-time resolution
-// verifies exactly what the model was promised. A file on another machine is
-// copied here first: adapters and the owner's screen read this disk only.
-func (r mediaRoute) attach(ctx context.Context, path string, att valueobject.Attachment, prefix []byte, f io.Reader, info fs.FileInfo, limit int64, modality enum.Modality) (dservice.ToolResult, error) {
-	loaded := func(att valueobject.Attachment, size int64) dservice.ToolResult {
-		return dservice.ToolResult{
-			Text:        fmt.Sprintf("loaded %s %s (%s, %d bytes) — it is now attached for the model", modality, att.Name(), att.MediaType(), size),
-			Attachments: []valueobject.Attachment{att},
-		}
-	}
-	if !strings.HasPrefix(att.URI(), "file://") {
-		if r.media.Keep == nil {
-			return dservice.ToolResult{}, errors.New("this build cannot copy media from another machine")
-		}
-		data, err := readRest(prefix, f, limit)
-		if err != nil {
-			return dservice.ToolResult{}, err
-		}
-		kept, err := r.media.Keep(ctx, r.workspace.Paths().Base(path), att.MediaType(), data)
-		if err != nil {
-			return dservice.ToolResult{}, err
-		}
-		return loaded(kept, int64(len(data))), nil
-	}
-	h := sha256.New()
-	_, _ = h.Write(prefix)
-	rest, err := io.Copy(h, io.LimitReader(f, limit+1-int64(len(prefix))))
+// attach hands the payload to the model as a reference to the conversation's
+// own copy, written from the bytes read through this same confined handle and
+// pinned to them. Referencing the original instead would let any later edit or
+// delete rewrite a request already sent, which also breaks the prompt cache
+// from that message on. A call outside a conversation has no history to
+// protect: it references the original, pinned the same way.
+func (r mediaRoute) attach(ctx context.Context, path string, att valueobject.Attachment, prefix []byte, f io.Reader, limit int64, modality enum.Modality) (dservice.ToolResult, error) {
+	data, err := readRest(prefix, f, limit)
 	if err != nil {
-		return dservice.ToolResult{}, err
+		return dservice.ToolResult{}, fmt.Errorf("%q: %w", path, err)
 	}
-	if int64(len(prefix))+rest > limit {
-		return dservice.ToolResult{}, fmt.Errorf("%q exceeds the %d MiB limit for %s media", path, limit>>20, modality)
+	source, local := strings.CutPrefix(att.URI(), "file://")
+	if convID := dservice.ConversationID(ctx); r.media.Outputs != nil && convID != "" {
+		if !local {
+			// "ssh://host/srv/a.png" is named after the host and the path.
+			_, source, _ = strings.Cut(att.URI(), "://")
+		}
+		if att, err = r.media.Outputs.KeepRead(ctx, convID, source, att.MediaType(), data); err != nil {
+			return dservice.ToolResult{}, fmt.Errorf("keep a copy of %q for this conversation: %w", path, err)
+		}
+	} else if !local {
+		return dservice.ToolResult{}, errors.New("media on another machine can only be read inside a conversation")
+	} else {
+		sum := sha256.Sum256(data)
+		att.SetSHA256(hex.EncodeToString(sum[:]))
 	}
-	att.SetSHA256(hex.EncodeToString(h.Sum(nil)))
 	att.SetName(r.workspace.Paths().Base(path))
-	return loaded(att, info.Size()), nil
+	return dservice.ToolResult{
+		Text:        fmt.Sprintf("loaded %s %s (%s, %d bytes) — it is now attached for the model", modality, att.Name(), att.MediaType(), len(data)),
+		Attachments: []valueobject.Attachment{att},
+	}, nil
 }
 
 // readForModel answers for a model that cannot take the modality: an image is

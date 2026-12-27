@@ -47,6 +47,8 @@ conventions:
 │       ├── pending-selection.json  a pick parked for the next turn (absent when nothing waits)
 │       ├── completions.json    async finishes no turn has read yet, plus the keys already read
 │       └── tool-output/        created on exec; full-output files only when result exceeds budget,
+│                               media a tool made, a copy of each media file the model was shown
+│                               (--tmp--shot.png for /tmp/shot.png),
 │                               and transcript.jsonl — the snapshot a fresh agent session is pointed at
 ├── logs/
 │   ├── active.jsonl            current diagnostic log

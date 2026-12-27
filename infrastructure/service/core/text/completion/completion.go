@@ -207,6 +207,12 @@ func (s *Service) unaryResponse(ctx context.Context, resp *http.Response, conv *
 	if rb.Error != nil {
 		return statusError(statusHint(rb.Error), wire.RetryAfter(resp.Header.Get("Retry-After")), raw)
 	}
+	// Usage first: a reply the checks below refuse was billed all the same.
+	usage, err := decodeUsage(rb.Usage)
+	if err != nil {
+		return err
+	}
+	conv.AddUsage(usage)
 	if len(rb.Choices) == 0 {
 		return apperror.New(502, "upstream returned no choices", nil)
 	}
@@ -226,10 +232,6 @@ func (s *Service) unaryResponse(ctx context.Context, resp *http.Response, conv *
 	if err := coretext.EmptyAnswerError(ctx, msg, false, "", []json.RawMessage{raw}); err != nil {
 		return err
 	}
-	usage, err := decodeUsage(rb.Usage)
-	if err != nil {
-		return err
-	}
 	var replyMedia *valueobject.Attachment
 	if ch.Message.Audio != nil && ch.Message.Audio.Data != "" {
 		att, err := s.keepChatAudio(ctx, conv, &msg, []string{ch.Message.Audio.Data})
@@ -239,7 +241,6 @@ func (s *Service) unaryResponse(ctx context.Context, resp *http.Response, conv *
 		replyMedia = att
 	}
 	conv.Append(msg)
-	conv.AddUsage(usage)
 	// Preserve reasoning separately so the application can store it in
 	// the message timeline and the delivery layer can render it. Prefer
 	// the provider's plaintext field; older OpenRouter-shaped responses

@@ -11,13 +11,19 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"unicode"
 
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
-type ToolOutputRepository struct{ root string }
+type ToolOutputRepository struct {
+	root string
+	// readMu serialises KeepRead's look-then-write, so two calls reading one
+	// file at once settle on one copy.
+	readMu sync.Mutex
+}
 
 func NewToolOutputRepository(root string) (drepo.ToolOutput, error) {
 	if root == "" {
@@ -152,6 +158,65 @@ func (r *ToolOutputRepository) Keep(ctx context.Context, conversationID, callID,
 	att.SetSHA256(hex.EncodeToString(sum[:]))
 	att.SetName(name)
 	return att, nil
+}
+
+// maxReadName bounds a kept copy's file name in bytes: below the 255 most
+// file systems allow, with room for the content suffix.
+const maxReadName = 200
+
+func (r *ToolOutputRepository) KeepRead(ctx context.Context, conversationID, sourcePath, mediaType string, data []byte) (valueobject.Attachment, error) {
+	dir, err := r.outputDir(ctx, conversationID)
+	if err != nil {
+		return valueobject.Attachment{}, err
+	}
+	sum := sha256.Sum256(data)
+	digest := hex.EncodeToString(sum[:])
+	// holds reports whether path is a plain file with exactly these bytes. A
+	// link is not followed: its target could change under the history.
+	holds := func(path string) bool {
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() || info.Size() != int64(len(data)) {
+			return false
+		}
+		stored, err := os.ReadFile(path)
+		return err == nil && sha256.Sum256(stored) == sum
+	}
+	attach := func(path string) (valueobject.Attachment, error) {
+		att, err := valueobject.NewAttachment("file://"+path, mediaType)
+		if err != nil {
+			return valueobject.Attachment{}, err
+		}
+		att.SetSHA256(digest)
+		return att, nil
+	}
+	if filepath.Dir(sourcePath) == dir && holds(sourcePath) {
+		return attach(sourcePath)
+	}
+	// "/tmp/shot.png" is kept as "--tmp--shot.png": flat, and still readable
+	// as the path it came from. A long path keeps its end, the file's name.
+	name := safeName(strings.NewReplacer("/", "--", `\`, "--").Replace(sourcePath))
+	if len(name) > maxReadName {
+		name = strings.ToValidUTF8(name[len(name)-maxReadName:], "")
+	}
+	r.readMu.Lock()
+	defer r.readMu.Unlock()
+	path := filepath.Join(dir, name)
+	if holds(path) {
+		return attach(path)
+	}
+	if _, err := os.Lstat(path); err == nil {
+		// The name holds an earlier version of the file, which the history
+		// still replays: this version is kept beside it.
+		ext := filepath.Ext(name)
+		path = filepath.Join(dir, strings.TrimSuffix(name, ext)+"-"+digest[:12]+ext)
+		if holds(path) {
+			return attach(path)
+		}
+	}
+	if err := writeFileAtomic(path, data, 0o600); err != nil {
+		return valueobject.Attachment{}, err
+	}
+	return attach(path)
 }
 
 // outputDir checks that the conversation is a real directory of the

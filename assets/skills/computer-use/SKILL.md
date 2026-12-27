@@ -52,9 +52,9 @@ Your runtime names the tools after the server: `computer_look`,
    the message is in the sent list, the file is saved, the setting shows
    the new value — and tell the owner what you saw.
 
-Only the two newest tool screenshots stay in your view; older ones become a
-note with their saved path. Write down in text anything from an earlier
-screen you will need later (a code, a name, a position).
+Your screenshots stay in view until the thread is compacted; after that only
+what was written down is left. Write down in text anything from a screen you
+will need later (a code, a name, a position).
 
 ## Action format
 

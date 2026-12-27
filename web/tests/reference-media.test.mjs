@@ -1,6 +1,7 @@
 // #203 chapter 4: transcript and studio media on the shared affordance —
-// a stored file: URI makes the item a ReferenceSource with the RowMenu
-// popover; a pending upload or a remote address gets neither. The action
+// a stored file: URI makes the item a ReferenceSource, and a click opens the
+// preview that carries the same action; a pending upload or a remote address
+// gets neither. Only an inline player keeps a menu beside it. The action
 // path asks the studio intake the same question a drop does.
 import { readFileSync } from 'node:fs';
 import { installDOM, doc, Ev, Element } from './dom.mjs';
@@ -23,6 +24,7 @@ const { html, render } = await import('/vendor/preact/htm-preact.mjs');
 const { state } = await import('../lib/store.js');
 const { room } = await import('../lib/chat.js');
 const { Media, Attachments } = await import('../components/media.js');
+const { FilePreview } = await import('../components/preview.js');
 const { StudioReferences } = await import('../components/studio-references.js');
 const { readDrag } = await import('../lib/dnd.js');
 const studioCaps = await import('../lib/studio-capabilities.js');
@@ -84,7 +86,7 @@ const chatRoom = () => {
   return r;
 };
 
-test('a transcript file with a workspace path drags, answers R, and offers the shared menu row', async () => {
+test('a transcript file with a workspace path drags, answers R, and opens a preview that can reference it', async () => {
   const r = chatRoom();
   const a = { uri: 'file:///w/repo/docs/note.md', name: 'note.md', mediaType: 'text/markdown', size: 10 };
   const host = mount(html`<${Attachments} room=${r} list=${[a]} />`);
@@ -92,7 +94,7 @@ test('a transcript file with a workspace path drags, answers R, and offers the s
   assert.ok(wrap, 'the attachment is not a ReferenceSource');
   assert.equal(wrap.getAttribute('draggable'), 'true');
   assert.equal(wrap.getAttribute('data-tip'), 'Drag into the message, or press R');
-  // The drag and the R key carry the same candidate the menu offers.
+  // The drag and the R key carry the same candidate the preview gets.
   const drag = new Ev('dragstart', { bubbles: true });
   drag.dataTransfer = new FakeTransfer();
   wrap.dispatchEvent(drag);
@@ -100,56 +102,38 @@ test('a transcript file with a workspace path drags, answers R, and offers the s
   assert.deepEqual(payload, { kind: 'file', id: '/w/repo/docs/note.md', name: 'note.md', detail: 'docs/note.md' });
   keyR(wrap);
   assert.deepEqual(state.pendingReferences['c_room'], [payload], 'R on the item queued the drag candidate');
-  // The "more" button sits outside the chip's box: its wrapper is a sibling
-  // placed after the media view, never a child of the chip element itself.
-  // (assert.ok, not assert.equal — the shim has no lastElementChild and a
-  // failed element comparison would serialize a circular DOM.)
-  const menuBtn = labelled(host, 'Attachment actions: note.md');
-  assert.ok(menuBtn, 'missing attachment actions button');
-  const nameEl = [...wrap.querySelectorAll('.truncate')].find((el) => el.textContent === 'note.md');
-  const chipEl = nameEl?.parentElement;
-  assert.ok(chipEl && chipEl !== wrap, 'the chip element was not found');
-  assert.ok(!chipEl.contains(menuBtn), 'the menu button must not sit inside the chip');
-  const menuWrap = menuBtn.parentElement;
-  assert.ok(menuWrap && menuWrap.parentElement === wrap && menuWrap !== chipEl,
-    'the menu wrapper is not a sibling of the media view');
-  assert.ok(wrap.children.at(-1) === menuWrap, 'the menu wrapper is not placed after the media view');
-  // A transform on the wrapper would make it the containing block for the
-  // popover's fixed bottom sheet — the class must stay transform-free.
-  assert.ok(!/translate|transform/.test(menuWrap.className), 'the menu wrapper must not carry a transform');
-  await openMenu(host, 'Attachment actions: note.md');
-  menuRow(host).click();
-  assert.equal(state.pendingReferences['c_room'].length, 2, 'the menu row queued the same candidate again');
+  [...wrap.querySelectorAll('button')].find((b) => b.textContent === 'note.md').click();
+  assert.deepEqual(state.preview?.candidate, payload, 'the preview opened without the reference candidate');
+  state.preview = null;
 });
 
-test('stored attachments each reserve an in-flow menu slot beside the media', async () => {
+test('thumbnails reserve no space for a menu; the preview carries the action', async () => {
   const r = chatRoom();
   const files = [
     { uri: 'file:///w/repo/a.png', name: 'a.png', mediaType: 'image/png', size: 10 },
-    { uri: 'file:///w/repo/b.png', name: 'b.png', mediaType: 'image/png', size: 10 },
+    { uri: 'file:///w/repo/b.mp4', name: 'b.mp4', mediaType: 'video/mp4', size: 10 },
     { preview: 'blob:up', name: 'up.png', mediaType: 'image/png', size: 3 },
   ];
   const host = mount(html`<${Attachments} room=${r} list=${files} />`);
+  const preview = mount(html`<${FilePreview} />`);
   const wraps = host.querySelectorAll('[data-reference-kind="file"]');
   assert.equal(wraps.length, 2, 'only the stored files are reference sources');
-  assert.equal(host.querySelectorAll('img').length, 3, 'every attachment keeps its preview');
-  for (const [i, name] of ['a.png', 'b.png'].entries()) {
-    const wrap = wraps[i];
-    assert.ok(wrap.classList.contains('flex'), name + ' source is not a flex line');
-    const menuBtn = labelled(wrap, 'Attachment actions: ' + name);
-    assert.ok(menuBtn, 'missing menu for ' + name);
-    const slot = menuBtn.parentElement;
-    assert.ok(slot.classList.contains('relative') && !slot.classList.contains('absolute'), name + ' menu must sit in flow');
-    assert.equal(slot.parentElement, wrap);
-    assert.equal(wrap.children.at(-1), slot, name + ' menu slot is not last in the row');
-    keyR(wrap);
-  }
-  assert.deepEqual(state.pendingReferences['c_room'].map((c) => c.name), ['a.png', 'b.png']);
-  state.pendingReferences = {};
-  assert.ok(!labelled(host, 'Attachment actions: up.png'), 'the pending upload offers no menu');
-  await openMenu(host, 'Attachment actions: a.png');
+  assert.equal([...host.querySelectorAll('button')].length, 3, 'a thumbnail is its only button');
+  wraps[0].querySelector('button').click();
+  await until('the preview action', () => menuRow(preview));
+  menuRow(preview).click();
+  assert.deepEqual(state.pendingReferences['c_room'].map((c) => c.name), ['a.png']);
+  assert.equal(state.preview, null, 'referencing closes the preview');
+  render(null, preview);
+});
+
+test('an inline audio player has no preview, so it keeps the menu', async () => {
+  const r = chatRoom();
+  const a = { uri: 'file:///w/repo/voice.mp3', name: 'voice.mp3', mediaType: 'audio/mpeg' };
+  const host = mount(html`<${Attachments} room=${r} list=${[a]} player=${true} />`);
+  await openMenu(host, 'Attachment actions: voice.mp3');
   menuRow(host).click();
-  assert.equal(state.pendingReferences['c_room'].length, 1, 'the menu row queued the same candidate');
+  assert.deepEqual(state.pendingReferences['c_room'].map((c) => c.name), ['voice.mp3']);
 });
 
 test('a transcript upload without a workspace path gets no affordance', () => {

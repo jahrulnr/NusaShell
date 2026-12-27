@@ -177,6 +177,12 @@ func (s *Service) unaryResponse(ctx context.Context, resp *http.Response, conv *
 	if rb.Error != nil {
 		return wire.WithRetryAfter(streamError(rb.Error, raw), wire.RetryAfter(resp.Header.Get("Retry-After")))
 	}
+	// Usage first: a reply the checks below refuse was billed all the same.
+	usage, err := decodeUsage(rb.Usage)
+	if err != nil {
+		return err
+	}
+	conv.AddUsage(usage)
 	if len(rb.Candidates) == 0 {
 		if rb.PromptFeedback != nil && rb.PromptFeedback.BlockReason != "" {
 			return apperror.New(400, "prompt blocked: "+rb.PromptFeedback.BlockReason, wire.UpstreamError(raw))
@@ -200,12 +206,7 @@ func (s *Service) unaryResponse(ctx context.Context, resp *http.Response, conv *
 	if err := coretext.EmptyAnswerError(ctx, msg, meta.artifacts, blocked, []json.RawMessage{raw}); err != nil {
 		return err
 	}
-	usage, err := decodeUsage(rb.Usage)
-	if err != nil {
-		return err
-	}
 	conv.Append(msg)
-	conv.AddUsage(usage)
 	if meta.reasoning != "" {
 		emit(onEvent, event.NewReasoningEvent(meta.reasoning))
 	}

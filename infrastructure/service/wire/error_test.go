@@ -115,3 +115,26 @@ func TestStatusErrorSurfacesFallbackAndKeepsBody(t *testing.T) {
 		t.Fatalf("cause lost the raw body: %s", appErr.Caused())
 	}
 }
+
+// A refusal over the number of images takes the compact-remap in whichever
+// words the host uses, also inside a router's envelope. Other refusals that
+// mention an image keep their own status.
+func TestStatusErrorRemapsTooManyImages(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		body   string
+		want   int
+	}{
+		{400, `{"error":{"message":"Too many images in request: 20, maximum allowed: 10."}}`, 413},
+		{400, `{"error":{"message":"At most 1 image(s) may be provided in one request."}}`, 413},
+		{400, `{"message":"Too many input images: 4, max allowed: 3"}`, 413},
+		{422, `{"error":{"message":"Provider returned error","metadata":{"raw":"too many images and documents: 101 + 0 > 100"}}}`, 413},
+		{400, `{"error":{"message":"messages.59: At least one of the image dimensions exceed max allowed size for many-image requests: 2000 pixels"}}`, 413},
+		{400, `{"error":{"message":"Could not process image"}}`, 400},
+		{429, `{"error":{"message":"too many images per minute"}}`, 429},
+	} {
+		if got := apperror.As(StatusError(tc.status, "", "", []byte(tc.body))).StatusCode(); got != tc.want {
+			t.Errorf("%d %s = %d, want %d", tc.status, tc.body, got, tc.want)
+		}
+	}
+}

@@ -1,6 +1,6 @@
 // #355: the file preview footer carries "Reference in message" when the
-// preview was opened with a reference candidate — the same action the
-// attachment menu offers. Without a candidate (a diagram, a pending
+// preview was opened with a reference candidate — the one place a
+// thumbnail offers it. Without a candidate (a diagram, a pending
 // upload's blob) the button is not rendered. A click queues the candidate
 // for the open room's composer and closes the popup; a refusal keeps it
 // open with the toast's reason.
