@@ -154,15 +154,15 @@ type ResponseBody struct {
 // total (cached tokens are a subset), so decode goes through
 // NewUsageFromTotal.
 type UsageBody struct {
-	PromptTokens     int `json:"prompt_tokens"`
-	CompletionTokens int `json:"completion_tokens"`
-	TotalTokens      int `json:"total_tokens"`
+	PromptTokens     *int `json:"prompt_tokens"`
+	CompletionTokens int  `json:"completion_tokens"`
+	TotalTokens      int  `json:"total_tokens"`
 	PromptDetails    struct {
-		CachedTokens int `json:"cached_tokens"`
+		CachedTokens *int `json:"cached_tokens"`
 	} `json:"prompt_tokens_details"`
-	CacheWrite int `json:"cache_write_tokens"`
+	CacheWrite *int `json:"cache_write_tokens"`
 	// Anthropic-via-OpenRouter spells cache write differently.
-	CacheCreationInput int `json:"cache_creation_input_tokens"`
+	CacheCreationInput *int `json:"cache_creation_input_tokens"`
 }
 
 // ErrorBody is the error envelope shared by both providers.

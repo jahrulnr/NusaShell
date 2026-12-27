@@ -44,14 +44,26 @@ func (s *server) list(c *gin.Context) {
 			transport.WriteProblem(c, 400, "invalid_argument", "workerOf answers every worker of the room; offset and limit do not apply")
 			return
 		}
-		if c.Query("projectId") != "" || c.Query("channelLinked") != "" {
-			transport.WriteProblem(c, 400, "invalid_argument", "workerOf cannot be combined with projectId or channelLinked")
+		if c.Query("projectId") != "" || c.Query("channelLinked") != "" || c.Query("automationRooms") != "" {
+			transport.WriteProblem(c, 400, "invalid_argument", "workerOf cannot be combined with projectId, channelLinked, or automationRooms")
 			return
 		}
 	}
 	// channelLinked=true answers the complete set of chat-linked rooms in one
 	// response — the sidebar's Channels section must never depend on a page —
 	// so offset and limit do not apply to it.
+	automation := c.Query("automationRooms")
+	switch automation {
+	case "":
+	case "true":
+		if c.Query("projectId") != "" || c.Query("channelLinked") != "" || workersOf != "" {
+			transport.WriteProblem(c, 400, "invalid_argument", "automationRooms cannot be combined with projectId, channelLinked, or workerOf")
+			return
+		}
+	default:
+		transport.WriteProblem(c, 400, "invalid_argument", "automationRooms must be true")
+		return
+	}
 	linked := c.Query("channelLinked")
 	switch linked {
 	case "":
@@ -79,6 +91,9 @@ func (s *server) list(c *gin.Context) {
 	if err != nil {
 		transport.RespondError(c, err)
 		return
+	}
+	if automation == "true" {
+		infos = slices.DeleteFunc(infos, func(i drepo.ConversationInfo) bool { return !i.AutomationRoom() })
 	}
 	// q narrows the list to titles carrying every word of the query and
 	// ranks exact, then prefix, then the rest; the filters below keep that

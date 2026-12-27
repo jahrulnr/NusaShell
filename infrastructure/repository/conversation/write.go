@@ -51,6 +51,11 @@ func (r *ConversationRepository) Save(ctx context.Context, conv *aggregate.Conve
 	switch {
 	case prevErr == nil:
 		m.CreatedAt = prev.CreatedAt
+		// Preparation is storage lifecycle state: AppendMessage clears it in
+		// the same write as the first handoff, and no later aggregate save may
+		// resurrect it. A still-prepared record likewise keeps the mark even
+		// when the saving aggregate was built before the reservation.
+		m.SidekickPrepared = prev.SidekickPrepared
 		m.MessageCount = prev.MessageCount
 		m.ActiveCount = prev.ActiveCount
 		m.SealedSegments = prev.SealedSegments
@@ -59,6 +64,14 @@ func (r *ConversationRepository) Save(ctx context.Context, conv *aggregate.Conve
 		m.CreatedAt = time.Now()
 	default:
 		return prevErr
+	}
+	// A detach mark is storage-owned terminal state: no aggregate save may
+	// erase it, and a marked room never re-enters the live reverse index.
+	// The live paths cannot load such a room, so reaching this is already
+	// exceptional; preserving the mark is the safe write.
+	detached := prev.SidekickDetachedAt
+	if detached != nil {
+		m.SidekickDetachedAt = detached
 	}
 	// The incarnation identity is minted once and preserved: a fresh room
 	// gets one here, and a record predating the field heals on its next
@@ -75,8 +88,10 @@ func (r *ConversationRepository) Save(ctx context.Context, conv *aggregate.Conve
 	if prevErr == nil {
 		previousLead = prev.SidekickOf
 	}
-	if err := r.claimSidekickLocked(conv.ID(), m.SidekickOf, previousLead); err != nil {
-		return err
+	if detached == nil {
+		if err := r.claimSidekickLocked(conv.ID(), m.SidekickOf, previousLead); err != nil {
+			return err
+		}
 	}
 	if err := r.claimWorkerLocked(conv.ID(), m.WorkerOf); err != nil {
 		return err

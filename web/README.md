@@ -14,7 +14,7 @@ under `vendor/` (see `vendor/README.md`).
   `styles/app.css`, which also owns rendered Markdown, syntax colors, and
   third-party widget styling.
 - **marked + DOMPurify + highlight.js** — Markdown rendering.
-- **Emoji** — Noto Color Emoji is bundled under `vendor/fonts/` and listed second in every font stack, so the same emoji looks the same on every OS. Each subset downloads only when a page shows a character in it, and a face claims only emoji-presentation characters plus sequence builders (ZWJ, VS16, keycap, skin tones, tags, flags), so digits, `#`, `*`, ©, ®, ™ and arrows stay in the interface font; a text symbol drawn in emoji style needs U+FE0F and then comes from the OS emoji font.
+- **Emoji** — modern Chromium and Firefox draw emoji from Noto Color Emoji, bundled under `vendor/fonts/` and listed second in every font stack; browsers without COLRv1 support use the system emoji font. Each subset downloads only when a page shows a character in it, and a face claims only emoji-presentation characters plus sequence builders (ZWJ, VS16, keycap, skin tones, tags, flags), so digits, `#`, `*`, ©, ®, ™ and arrows stay in the interface font; a text symbol drawn in emoji style needs U+FE0F and then comes from the OS emoji font.
 - **Pele** — Mermaid-syntax diagrams, rendered to SVG locally.
 - **slim-select** — styled `<select>` replacement (`components/ui.js` `Select`).
 

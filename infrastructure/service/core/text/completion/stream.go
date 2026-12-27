@@ -136,6 +136,7 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 				return err
 			}
 			if chunk.Usage != nil {
+				att.CaptureRawUsage(chunk.Usage.rawUsage())
 				usage = chunk.Usage // may ride an empty-delta choice — keep both
 			}
 			for _, ch := range chunk.Choices {

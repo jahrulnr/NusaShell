@@ -2344,3 +2344,40 @@ func TestMigration0079ContactOffChannels(t *testing.T) {
 		}
 	}
 }
+
+// Migration 0080 adds the raw token counters as nullable facts (#452): rows
+// written before the runtime distinction existed stay unknown, never zero.
+func TestMigration0080ModelCallRawUsageUnknown(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "app.db")
+	db, err := store.Open(ctx, path, fsUpTo(t, 79))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO model_calls(at_ms,runtime,runtime_id,purpose) VALUES(100,'harness','prov','turn')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if db, err = store.Open(ctx, path, migration.Files); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, column := range []string{"raw_input", "raw_cache_read", "raw_cache_write", "raw_cache_creation_input", "raw_output", "raw_total"} {
+		var value sql.NullInt64
+		if err := db.QueryRowContext(ctx, `SELECT `+column+` FROM model_calls`).Scan(&value); err != nil {
+			t.Fatal(err)
+		}
+		if value.Valid {
+			t.Fatalf("%s = %d, want NULL for a pre-0080 row", column, value.Int64)
+		}
+	}
+	var notnull int
+	if err := db.QueryRowContext(ctx, `SELECT "notnull" FROM pragma_table_info('model_calls') WHERE name='raw_input'`).Scan(&notnull); err != nil {
+		t.Fatal(err)
+	}
+	if notnull != 0 {
+		t.Fatalf("raw_input notnull = %d, want nullable", notnull)
+	}
+}

@@ -199,7 +199,7 @@ function FusionEditor({ fusion }) {
     setBusy('');
   };
   const remove = async () => {
-    if (!await askConfirm({ title: `Delete ${fusion.name}?`, body: 'Threads on this fusion run on their lead alone from their next turn, and their sidekick thread is deleted then — that context belonged to the fusion.', confirm: 'Delete', danger: true })) return;
+    if (!await askConfirm({ title: `Delete ${fusion.name}?`, body: 'Threads on this fusion run on their lead alone from their next turn. Their sidekick leaves the thread list then and stays available for its lead to read or export for 24 hours before cleanup — that context belonged to the fusion.', confirm: 'Delete', danger: true })) return;
     setBusy('delete');
     try {
       await api.deleteFusion(fusion.id);

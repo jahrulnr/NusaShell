@@ -9,6 +9,8 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/config"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
@@ -124,5 +126,124 @@ func TestRoomPersonaConfinedGetsNoStyle(t *testing.T) {
 	}
 	if strings.Contains(got, "## Learned style") {
 		t.Fatalf("a confined turn received the style block:\n%s", got)
+	}
+}
+
+func TestRoomPersonaRetainedSidekickNoticeScopeAndExpiry(t *testing.T) {
+	d := personaDeps(t)
+	conv, err := aggregate.NewConversation("lead")
+	if err != nil {
+		t.Fatal(err)
+	}
+	expires := time.Date(2026, 12, 28, 8, 0, 0, 0, time.UTC)
+	if err := conv.SetRetainedSidekick("side", expires); err != nil {
+		t.Fatal(err)
+	}
+	want := "Previous sidekick side is detached; retained until 2026-12-28T08:00:00Z. Use conversation_read or conversation_export with this conversationId."
+	got, err := d.RoomPersona(t.Context(), conv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, want) {
+		t.Fatalf("retained notice missing from lead persona: %q", got)
+	}
+
+	scoped := dservice.WithContactAccess(t.Context(), valueobject.AccessRules{})
+	got, err = d.RoomPersona(scoped, conv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(got, "Previous sidekick") {
+		t.Fatalf("contact-scoped persona carried the retained notice: %q", got)
+	}
+
+	if err := conv.SetRetainedSidekick("side", time.Now().Add(-time.Nanosecond)); err != nil {
+		t.Fatal(err)
+	}
+	got, err = d.RoomPersona(t.Context(), conv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(got, "Previous sidekick") {
+		t.Fatalf("expired retained notice still rendered: %q", got)
+	}
+}
+
+// A retention pointer that appears after the lead's head committed rides the
+// harness's ordinary next-turn section reminder, not a synthetic owner line.
+func TestRetainedSidekickNoticeLandsInNextHarnessReminder(t *testing.T) {
+	d := personaDeps(t)
+	conv := seedRoom(t, d.Convs, "lead", "first")
+	svc := &captureSvc{}
+	if err := d.runTurn(t.Context(), "lead", conv, EnvironmentBundle{}, nil, entity.Model{}, svc, nil, nil, valueobject.TurnOrigin{}); err != nil {
+		t.Fatal(err)
+	}
+	expires := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
+	if err := conv.SetRetainedSidekick("side", expires); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Convs.Save(t.Context(), conv); err != nil {
+		t.Fatal(err)
+	}
+	user, err := entity.NewMessage(enum.RoleUser, "second")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conv.Append(user)
+	if _, err := d.Convs.AppendMessage(t.Context(), "lead", user); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.runTurn(t.Context(), "lead", conv, EnvironmentBundle{}, nil, entity.Model{}, svc, nil, nil, valueobject.TurnOrigin{}); err != nil {
+		t.Fatal(err)
+	}
+	want := "Previous sidekick side is detached; retained until " + expires.Format(time.RFC3339) + ". Use conversation_read or conversation_export with this conversationId."
+	reminders := headSectionReminders(conv)
+	found := false
+	for _, reminder := range reminders {
+		if strings.Contains(reminder, want) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("next-turn head reminders lack the retained notice %q: %v", want, reminders)
+	}
+	for _, m := range conv.Messages() {
+		if m.Role() == enum.RoleUser && m.UserType() != enum.LLMUserTypeHarness && strings.Contains(m.Content(), "Previous sidekick") {
+			t.Fatalf("retained notice became a conversation user line: %+v", m)
+		}
+	}
+}
+
+// The ACP path receives the same standing notice through the prompt's
+// persona-change channel.
+func TestRetainedSidekickNoticeReachesAgentPromptPersona(t *testing.T) {
+	stub := &promptStub{}
+	d := honestDeps(t, stub)
+	conv, input := agentRoom(t, d, "lead-agent", "continue")
+	expires := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
+	if err := conv.SetRetainedSidekick("side", expires); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Convs.Save(t.Context(), conv); err != nil {
+		t.Fatal(err)
+	}
+	want := "Previous sidekick side is detached; retained until " + expires.Format(time.RFC3339) + ". Use conversation_read or conversation_export with this conversationId."
+	stub.fn = func(p dservice.AgentPrompt, _ int, _ event.TurnEventHandler) error {
+		if !strings.Contains(p.Persona, want) {
+			t.Errorf("agent prompt persona lacks retained notice %q: %q", want, p.Persona)
+		}
+		m, err := entity.NewMessage(enum.RoleAssistant, "done")
+		if err != nil {
+			return err
+		}
+		m.SetFinishReason(enum.FinishReasonStop)
+		p.Conversation.Append(m)
+		return nil
+	}
+	if err := d.runAgentTurn(t.Context(), conv.ID(), conv, nil, input, nil, nil, valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if stub.callCount() != 1 {
+		t.Fatalf("agent prompts = %d, want 1", stub.callCount())
 	}
 }

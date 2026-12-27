@@ -110,6 +110,10 @@ type SendOptions struct {
 	// Project opens a new room inside a project. Ignored for an existing
 	// room, which moves between projects through its own metadata.
 	Project string
+	// AutomationWorkspace is the isolated folder a project-less automation
+	// prepared for this run. Internal automation launches only; unlike
+	// Workspace, it binds only an automation room with no workspace yet.
+	AutomationWorkspace string
 	// Agent binds a new room to a configured external agent instead of a
 	// provider. "" keeps the room's runtime.
 	Agent string
@@ -615,6 +619,29 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 				return roomMoveError(err, "invalid project")
 			}
 		}
+		automationChanged := false
+		if j.Opts.Origin.Kind == enum.TurnOriginAutomation && j.Opts.Dispatch != nil && j.Opts.Dispatch.Source == valueobject.DispatchSourceAutomation && j.Opts.Project == "" && conv.ProjectID() == "" {
+			if conv.AutomationID() != j.Opts.Dispatch.ID {
+				if err := conv.SetAutomationID(j.Opts.Dispatch.ID); err != nil {
+					return apperror.New(400, "invalid automation room", err)
+				}
+				automationChanged = true
+			}
+			if conv.Workspace() == "" {
+				if j.Opts.AutomationWorkspace == "" || conv.Environment() != enum.EnvironmentLocal {
+					return apperror.New(400, "automation workspace is unavailable", nil)
+				}
+				if driver.Workspace() == nil {
+					return apperror.New(500, "environment workspace unavailable", nil)
+				}
+				root, err := driver.Workspace().CheckRoot(j.Opts.AutomationWorkspace)
+				if err != nil {
+					return apperror.New(400, "invalid conversation workspace", err)
+				}
+				conv.SetWorkspace(root)
+				automationChanged = true
+			}
+		}
 		if fresh && j.Opts.ReviewOf != "" {
 			if err := conv.SetReviewOf(j.Opts.ReviewOf); err != nil {
 				return apperror.New(400, "invalid review room", err)
@@ -797,6 +824,13 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 			if err := d.Convs.Save(ctx, conv); err != nil {
 				return err
 			}
+		} else if automationChanged {
+			if err := d.Convs.Save(ctx, conv); err != nil {
+				return err
+			}
+			// The adopted binding is committed now, so a model failure below
+			// must not roll it back with the per-send workspace override rule.
+			prevWorkspace = conv.Workspace()
 		}
 		if j.Receipt == nil {
 			return apperror.NewInternalError("send persistence receipt missing", nil)

@@ -47,6 +47,10 @@ type AgentPrompt struct {
 	// project's non-primary folders). Agents that cannot take extra
 	// directories work in Workspace only.
 	ExtraFolders []string
+	// RoomFolders is the subset of ExtraFolders backed by NusaShell room
+	// stores. Runtime adapters use it only to describe or emulate those
+	// roots; attachment still uses ExtraFolders alone.
+	RoomFolders []string
 	// Transcript writes the whole thread before Input, sealed history
 	// included, to a file the agent can read. The runtime calls it only for
 	// a session that has to be told about earlier messages. Nil, or an

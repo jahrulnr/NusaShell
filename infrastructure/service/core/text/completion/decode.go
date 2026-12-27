@@ -9,6 +9,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	coretext "github.com/jahrulnr/nusashell/infrastructure/service/core/text"
 	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 )
 
@@ -126,11 +127,20 @@ func decodeUsage(u *UsageBody) (valueobject.Usage, error) {
 	if u == nil {
 		return valueobject.Usage{}, nil
 	}
-	cacheWrite := u.CacheWrite
+	cacheWrite := coretext.TokenCount(u.CacheWrite)
 	if cacheWrite == 0 {
-		cacheWrite = u.CacheCreationInput
+		cacheWrite = coretext.TokenCount(u.CacheCreationInput)
 	}
-	return valueobject.NewUsageFromTotal(u.PromptTokens, u.PromptDetails.CachedTokens, cacheWrite, u.CompletionTokens)
+	return valueobject.NewUsageFromTotal(coretext.TokenCount(u.PromptTokens), coretext.TokenCount(u.PromptDetails.CachedTokens), cacheWrite, u.CompletionTokens)
+}
+
+// rawUsage preserves both cache-write aliases exactly as the wire reported
+// them; normalized decoding still follows the existing cacheWrite-first rule.
+func (u *UsageBody) rawUsage() valueobject.RawTokenUsage {
+	if u == nil {
+		return valueobject.RawTokenUsage{}
+	}
+	return valueobject.RawTokenUsage{Input: u.PromptTokens, CacheRead: u.PromptDetails.CachedTokens, CacheWrite: u.CacheWrite, CacheCreationInput: u.CacheCreationInput}
 }
 
 // statusError builds the routing-facing error for a non-200 response via

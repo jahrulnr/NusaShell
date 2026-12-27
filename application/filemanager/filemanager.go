@@ -24,6 +24,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
@@ -84,6 +85,13 @@ type Result struct {
 	Failed *Failure
 }
 
+// CodeWorkspaceCodec owns the on-disk workspace format; the application keeps
+// stat, digest, and write sequencing.
+type CodeWorkspaceCodec interface {
+	Parse(text, workspacePath string) (valueobject.CodeWorkspace, []valueobject.WorkspaceFolder, error)
+	Serialize(existingText *string, targetPath string, folders []string, project valueobject.WorkspaceProject) ([]byte, error)
+}
+
 // TextFile is the /fs/text body — the text and the digest a save names.
 type TextFile struct {
 	Path   string
@@ -99,6 +107,7 @@ type App struct {
 	protected []protectedRoot
 	caseFold  bool
 	goos      string
+	codec     CodeWorkspaceCodec
 }
 
 // protectedRoot keeps every spelling a protected path answers to — the
@@ -107,8 +116,8 @@ type protectedRoot struct{ forms []string }
 
 // New wires the use case. protected paths are resolved once here so a
 // link in one cannot smuggle an action past the check later.
-func New(fm drepo.FileManager, protected []string, goos string) *App {
-	a := &App{fm: fm, goos: goos, caseFold: goos == "windows" || goos == "darwin"}
+func New(fm drepo.FileManager, protected []string, goos string, codec CodeWorkspaceCodec) *App {
+	a := &App{fm: fm, goos: goos, caseFold: goos == "windows" || goos == "darwin", codec: codec}
 	for _, p := range protected {
 		forms := []string{filepath.Clean(p)}
 		if r, err := fm.Resolve(p); err == nil {
@@ -857,6 +866,151 @@ func (a *App) WriteText(ctx context.Context, path, text, digest string) (TextFil
 		return TextFile{}, a.ioErr(err, p, "write")
 	}
 	return TextFile{Path: p, Text: text, Digest: digestOf([]byte(text))}, nil
+}
+
+// CodeWorkspaceImport is the successful read of one workspace file: the
+// usable resolved roots in file order, the NusaShell fields present in the
+// document, and the entries skipped as non-local or unusable.
+type CodeWorkspaceImport struct {
+	Folders []string
+	Project valueobject.WorkspaceProject
+	Skipped []string
+}
+
+// CodeWorkspaceSave is one workspace-file write. Name is the target file
+// name, not the project name; the project fields live in Project.
+type CodeWorkspaceSave struct {
+	Dir     string
+	Name    string
+	Folders []string
+	Project valueobject.WorkspaceProject
+	Digest  string
+}
+
+// ReadCodeWorkspace resolves a workspace file into existing, readable
+// directories. Unusable entries stay visible as skipped spellings; a file
+// with no usable root is a failed import rather than an empty project.
+func (a *App) ReadCodeWorkspace(ctx context.Context, path string) (CodeWorkspaceImport, error) {
+	p, err := a.abs(path)
+	if err != nil {
+		return CodeWorkspaceImport{}, err
+	}
+	if !strings.HasSuffix(strings.ToLower(p), ".code-workspace") {
+		return CodeWorkspaceImport{}, invalidArg("path must name a .code-workspace file")
+	}
+	text, err := a.ReadText(ctx, p)
+	if err != nil {
+		return CodeWorkspaceImport{}, err
+	}
+	parsed, entries, err := a.codec.Parse(text.Text, p)
+	if err != nil {
+		return CodeWorkspaceImport{}, apperror.New(http.StatusBadRequest, "the workspace file is malformed", err)
+	}
+	folders := make([]string, 0, len(parsed.Folders))
+	skipped := make([]string, 0)
+	for _, folder := range entries {
+		if err := ctx.Err(); err != nil {
+			return CodeWorkspaceImport{}, interrupted(err)
+		}
+		if folder.Path == "" {
+			skipped = append(skipped, folder.Original)
+			continue
+		}
+		info, err := a.fm.Stat(folder.Path)
+		if err != nil || !info.IsDir() {
+			skipped = append(skipped, folder.Original)
+			continue
+		}
+		if _, err := a.fm.ReadDir(folder.Path); err != nil {
+			skipped = append(skipped, folder.Original)
+			continue
+		}
+		folders = append(folders, folder.Path)
+	}
+	if len(folders) == 0 {
+		return CodeWorkspaceImport{}, invalidArg("the workspace file names no usable folders")
+	}
+	return CodeWorkspaceImport{Folders: folders, Project: parsed.Project, Skipped: skipped}, nil
+}
+
+// WriteCodeWorkspace writes the current project draft in VS Code's
+// workspace shape. An absent target is created no-clobber; an existing one
+// is replaced only against the exact digest the owner confirmed, with all
+// unrelated top-level fields preserved.
+func (a *App) WriteCodeWorkspace(ctx context.Context, in CodeWorkspaceSave) (string, error) {
+	dir, err := a.abs(in.Dir)
+	if err != nil {
+		return "", err
+	}
+	if _, err := a.requireDir(dir); err != nil {
+		return "", err
+	}
+	fn, err := valueobject.NewFileName(in.Name, a.goos)
+	if err != nil {
+		return "", invalidName(in.Name, err)
+	}
+	if !strings.HasSuffix(strings.ToLower(fn.String()), ".code-workspace") {
+		return "", invalidArg("the file name must end in .code-workspace")
+	}
+	projectName := ""
+	if in.Project.Name != nil {
+		projectName = *in.Project.Name
+	}
+	validated, err := aggregate.NewProject("", projectName, in.Folders, time.Now())
+	if err != nil {
+		return "", apperror.New(http.StatusBadRequest, "invalid workspace folders", err)
+	}
+	if in.Project.Instructions != nil {
+		if err := validated.SetInstructions(*in.Project.Instructions); err != nil {
+			return "", apperror.New(http.StatusBadRequest, "invalid workspace project: "+err.Error(), err)
+		}
+	}
+	roots := validated.Folders()
+	for _, folder := range roots {
+		info, err := a.fm.Stat(folder)
+		if err != nil || !info.IsDir() {
+			return "", invalidArg("folder does not exist or is not a directory: " + folder)
+		}
+	}
+
+	target := filepath.Join(dir, fn.String())
+	if in.Digest == "" {
+		data, err := a.codec.Serialize(nil, target, roots, in.Project)
+		if err != nil {
+			return "", err
+		}
+		if len(data) > textMaxBytes {
+			return "", apperror.New(http.StatusRequestEntityTooLarge, "workspace file is larger than 1 MiB", nil)
+		}
+		if _, err := a.Upload(ctx, dir, fn.String(), "fail", bytes.NewReader(data)); err != nil {
+			if apperror.As(err).Code() == "name_exists" {
+				if existing, rerr := a.ReadText(ctx, target); rerr == nil {
+					return "", apperror.NewCodedExtra(http.StatusConflict, "name_exists", "the name is taken: "+filepath.Base(target), map[string]any{"digest": existing.Digest}, nil)
+				}
+			}
+			return "", err
+		}
+		return target, nil
+	}
+
+	existing, err := a.ReadText(ctx, target)
+	if err != nil {
+		return "", err
+	}
+	if existing.Digest != in.Digest {
+		return "", fileChanged(target)
+	}
+	data, err := a.codec.Serialize(&existing.Text, target, roots, in.Project)
+	if err != nil {
+		return "", apperror.New(http.StatusBadRequest, "the existing workspace file is malformed", err)
+	}
+	if len(data) > textMaxBytes {
+		return "", apperror.New(http.StatusRequestEntityTooLarge, "workspace file is larger than 1 MiB", nil)
+	}
+	if _, err := a.WriteText(ctx, target, string(data), in.Digest); err != nil {
+		return "", err
+	}
+	return target, nil
 }
 
 // abs normalizes an input path — absolute or invalid_argument.

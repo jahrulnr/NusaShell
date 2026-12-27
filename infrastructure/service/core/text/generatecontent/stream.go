@@ -121,6 +121,7 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 				}
 			}
 			if rb.Usage != nil {
+				att.CaptureRawUsage(rb.Usage.rawUsage())
 				usage = rb.Usage // cumulative — the last one wins
 			}
 		}

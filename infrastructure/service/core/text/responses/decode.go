@@ -8,6 +8,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	coretext "github.com/jahrulnr/nusashell/infrastructure/service/core/text"
 	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 )
 
@@ -152,7 +153,15 @@ func decodeUsage(u *UsageBody) (valueobject.Usage, error) {
 	if u == nil {
 		return valueobject.Usage{}, nil
 	}
-	return valueobject.NewUsageFromTotal(u.InputTokens, u.InputDetails.CachedTokens, u.CacheWrite, u.OutputTokens)
+	return valueobject.NewUsageFromTotal(coretext.TokenCount(u.InputTokens), coretext.TokenCount(u.InputDetails.CachedTokens), coretext.TokenCount(u.CacheWrite), u.OutputTokens)
+}
+
+// rawUsage preserves the cache-related counters Responses reported.
+func (u *UsageBody) rawUsage() valueobject.RawTokenUsage {
+	if u == nil {
+		return valueobject.RawTokenUsage{}
+	}
+	return valueobject.RawTokenUsage{Input: u.InputTokens, CacheRead: u.InputDetails.CachedTokens, CacheWrite: u.CacheWrite}
 }
 
 // statusError builds the routing-facing error for a non-200 response. The

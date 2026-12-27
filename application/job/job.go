@@ -84,10 +84,11 @@ type EditEvidence interface {
 }
 
 // SidekickLifecycle owns the persistent sidekick room behind a lead. A
-// fusion change or manual reset ends that room; its next handoff opens a
-// fresh one on the fusion then in force.
+// fusion change detaches that room for retention; a hard cascade still
+// resets it. Its next handoff opens a fresh one on the fusion then in force.
 type SidekickLifecycle interface {
 	ResetSidekick(ctx context.Context, leadID string) error
+	DetachSidekick(ctx context.Context, leadID string) (drepo.ConversationInfo, error)
 }
 
 // ContactAccess re-resolves a channel turn's asserted sender into a fresh

@@ -142,10 +142,10 @@ type ResponseBody struct {
 // count (cache read/write are disjoint fields), so decode goes through
 // NewUsage, not NewUsageFromTotal.
 type UsageBody struct {
-	InputTokens              int `json:"input_tokens"`
-	OutputTokens             int `json:"output_tokens"`
-	CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
-	CacheReadInputTokens     int `json:"cache_read_input_tokens"`
+	InputTokens              *int `json:"input_tokens"`
+	OutputTokens             int  `json:"output_tokens"`
+	CacheCreationInputTokens *int `json:"cache_creation_input_tokens"`
+	CacheReadInputTokens     *int `json:"cache_read_input_tokens"`
 }
 
 // ErrorBody is the error envelope shared by HTTP errors and error events.

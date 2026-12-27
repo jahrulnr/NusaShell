@@ -8,8 +8,8 @@
 // answer it, drawn by the same ThreadRow as everywhere else, and a linked room
 // that belongs to a project is also still in that project.
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
-import { useStore, setPref } from '../lib/store.js';
-import { loadConversations, loadProjects, loadProjectThreads, loadChannelRooms, PROJECT_THREADS, newThreadIn, annotateRoom, removeRoomById, watching, rowWorkTitle, rowStatus, isBossRoom } from '../lib/chat.js';
+import { useStore, setPref, state } from '../lib/store.js';
+import { loadConversations, loadAutomationRooms, automationRoomsLastOperationMore, setAutomationRoomsWindowStart, loadProjects, loadProjectThreads, loadChannelRooms, PROJECT_THREADS, AUTOMATION_PAGE, newThreadIn, annotateRoom, removeRoomById, watching, rowWorkTitle, rowStatus, isBossRoom } from '../lib/chat.js';
 import { searchThreads, searchThreadsSoon } from '../lib/thread-search.js';
 import { channelName, channelBadge } from '../lib/turn.js';
 import { api, errorText } from '../lib/api.js';
@@ -138,10 +138,21 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
   const channelHits = channelRows.filter(matchChannel);
   // A search opens the section: its hits are the only rows worth seeing then.
   const channelsOpen = needle ? true : s.prefs.channelsOpen === true;
+  const automationRows = s.automationRooms.items;
+  const automationsOpen = needle ? true : s.prefs.automationRoomsOpen === true;
+  const lastAutomationPage = Math.max(0, Math.ceil(automationRows.length / AUTOMATION_PAGE) - 1) * AUTOMATION_PAGE;
+  const automationStart = Math.min(s.automationRooms.windowStart, lastAutomationPage);
+  const automationWindow = automationRows.slice(automationStart, automationStart + AUTOMATION_PAGE);
+  const automationVisible = automationRows.length > 0 || s.automationRooms.status === 'loading' || s.automationRooms.status === 'error';
+  const loadMoreAutomations = async () => {
+    const nextStart = state.automationRooms.items.length;
+    await loadAutomationRooms(true);
+    if (state.automationRooms.items.length > nextStart) setAutomationRoomsWindowStart(Math.max(0, nextStart));
+  };
   // NusaBoss has its own fixed entry above the lists, never a row in them. A
   // linked room is the Channels section's: loose Threads does not repeat it,
   // while a project keeps the linked rooms assigned to it.
-  const loose = c.items.filter((x) => !isBossRoom(x) && !inProject(x) && !x.links?.length && match(x.title || 'Untitled thread'));
+  const loose = c.items.filter((x) => !isBossRoom(x) && !inProject(x) && !x.links?.length && x.automationRoom !== true && match(x.title || 'Untitled thread'));
   const collapsed = new Set(s.prefs.collapsedProjects || []);
   const toggle = (id) => {
     const next = new Set(collapsed);
@@ -300,6 +311,30 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
             </div>`}
       </div>`}
 
+      ${automationVisible && html`<div class="pt-4 pb-1">
+        <${AutomationsRow} open=${automationsOpen} count=${s.automationRooms.hasMore && s.automationRooms.total > automationRows.length ? `${automationRows.length}/${s.automationRooms.total}` : automationRows.length} onToggle=${() => setPref('automationRoomsOpen', !automationsOpen)} />
+        ${s.automationRooms.status === 'error' && html`<div class="flex items-center gap-2 h-8 px-2.5 text-sm text-faint">
+          <span>Automations unavailable</span>
+          <button type="button" onClick=${() => (automationRoomsLastOperationMore() ? loadMoreAutomations() : loadAutomationRooms())} class="text-accent hover:underline focus-visible:ring-1 ring-accent rounded">Retry</button>
+        </div>`}
+        ${automationsOpen && html`<div id="automation-rooms">
+          ${s.automationRooms.status === 'loading' && html`<div class="flex flex-col gap-2 px-2 pt-1 ml-3">
+            ${[64, 76, 58].map((w) => html`<div key=${w} class="skeleton h-4" style=${{ width: w + '%' }}></div>`)}
+          </div>`}
+          ${automationStart > 0 && html`<button type="button" onClick=${() => setAutomationRoomsWindowStart(Math.max(0, automationStart - AUTOMATION_PAGE))}
+            class="w-full h-7 rounded-md text-xs text-muted hover:bg-hover hover:text-fg">Show earlier</button>`}
+          <ul class="ml-3 pl-2 border-l border-line flex flex-col gap-px my-0.5">
+            ${automationWindow.map((x) => html`<li key=${x.id}>${thread(x, true)}</li>`)}
+          </ul>
+          ${automationStart + AUTOMATION_PAGE < automationRows.length && html`<button type="button" onClick=${() => setAutomationRoomsWindowStart(automationStart + AUTOMATION_PAGE)}
+            class="w-full h-7 rounded-md text-xs text-muted hover:bg-hover hover:text-fg">Show later</button>`}
+          ${s.automationRooms.hasMore && automationStart + AUTOMATION_PAGE >= automationRows.length && html`<button type="button" onClick=${loadMoreAutomations} disabled=${s.automationRooms.more}
+            class="w-full flex items-center justify-center gap-2 h-8 rounded-lg text-sm text-muted hover:bg-hover hover:text-fg disabled:opacity-60">
+            ${s.automationRooms.more && html`<${Spinner} />`} Load more
+          </button>`}
+        </div>`}
+      </div>`}
+
       <div class="flex items-center justify-between pl-2 pr-1 pt-5 pb-1 text-xs text-faint">
         <span>Projects</span>
         <${IconButton} icon="plus" size=${14} label="New project" class="size-6" onClick=${() => editProject({ isNew: true })} />
@@ -400,6 +435,16 @@ function ChannelsRow({ open, rows, onToggle }) {
     ${channels.map((c) => html`<span key=${c} title=${channelName(c)}
       class="text-2xs leading-4 px-1 rounded border border-line text-faint">${channelBadge(c)}</span>`)}
     <span class="text-2xs text-faint tabular-nums">${rows.length}</span>
+  </button>`;
+}
+
+function AutomationsRow({ open, count, onToggle }) {
+  return html`<button type="button" onClick=${onToggle} aria-expanded=${open} aria-controls="automation-rooms"
+    class="w-full flex items-center gap-1.5 h-8 rounded-lg hover:bg-hover pl-1.5 pr-1 text-sm text-left focus-visible:ring-1 ring-accent">
+    <${Icon} name=${open ? 'chevronDown' : 'chevronRight'} size=${13} class="text-faint" />
+    <${Icon} name="clock" size=${14} class="text-muted" />
+    <span class="flex-1 truncate">Automations</span>
+    <span class="text-2xs text-faint tabular-nums">${count}</span>
   </button>`;
 }
 

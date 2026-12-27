@@ -32,6 +32,13 @@ nusashell automation add --name "Morning brief" \
 
 Reusing one conversation lets each run see the previous one. Both skills also work in any conversation: ask "what needs me today?" or "how did my week go?". A third, **`quick-capture`**, saves a thought, a link, or a voice note as a Markdown note when you say "save this".
 
+
+## Where project-less automations work
+
+An automation without a project works in its own folder under `automation.workspace` (`~/nusashell/automation` by default). Both thread modes use that same automation folder: runs that start a new conversation share it, and a reused conversation that has no workspace yet adopts it. A conversation with a workspace you chose keeps that workspace, and an automation bound to a project still works in the project's folders.
+
+Project-less automation conversations also appear in the sidebar's collapsible **Automations** group below Channels, so they do not fill loose **Threads**. Search still searches every conversation, including automation rooms.
+
 ## Skip runs when nothing changed
 
 A schedule that asks "anything new?" pays for a model run every time, even when the answer is no. Under **When**, set **Before each run** to a check that uses no model:

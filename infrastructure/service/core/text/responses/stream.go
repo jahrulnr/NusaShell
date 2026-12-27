@@ -89,6 +89,9 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 				continue // partial/garbage lines are dropped, not fatal
 			}
 			logged = append(logged, ev.data)
+			if se.Response != nil {
+				att.CaptureRawUsage(se.Response.Usage.rawUsage())
+			}
 			// The event name is the dispatch token when the payload omits
 			// type — proxies emit `event: response.completed` with a data
 			// object that has no type field. A present type still wins.

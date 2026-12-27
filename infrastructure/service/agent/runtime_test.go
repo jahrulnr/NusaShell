@@ -1973,7 +1973,7 @@ func TestOptionsWithoutRoomAppliesNamedModel(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	base, _, source, err := rt.Options(ctx, in.Agent, "", "")
+	base, _, _, err := rt.Options(ctx, in.Agent, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

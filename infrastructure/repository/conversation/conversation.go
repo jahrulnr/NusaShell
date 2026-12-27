@@ -11,6 +11,7 @@ package repoconversation
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -181,6 +182,17 @@ func writeFileAtomicImpl(path string, data []byte, perm os.FileMode) error {
 		_ = d.Close()
 	}
 	return nil
+}
+
+// RoomFolder answers the absolute storage folder of one room without
+// opening its metadata. Runtime attachment uses it after the room itself was
+// resolved by the repository, so the path is a storage fact, not a capability
+// grant decided here.
+func (r *ConversationRepository) RoomFolder(ctx context.Context, id string) (string, error) {
+	if err := validID(id); err != nil {
+		return "", err
+	}
+	return filepath.Abs(r.convDir(id))
 }
 
 // --- meta -----------------------------------------------------------------

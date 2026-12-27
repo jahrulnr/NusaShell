@@ -326,3 +326,20 @@ test('reset restores 5/true without saving, and the toggle keeps the target draf
     assert.ok(host.textContent.includes('Effective wait: 690 seconds'));
   } finally { unmount(host); }
 });
+
+test('fusion delete confirmation names the 24-hour retained handoff', async () => {
+  seedWaitFusion();
+  state.confirm = null;
+  const host = await mountEditor('fus_wait');
+  try {
+    button(host, 'Delete').click();
+    await sleep(20);
+    assert.equal(state.confirm?.title, 'Delete Wait pair?');
+    assert.match(state.confirm?.body || '', /leaves the thread list/);
+    assert.match(state.confirm?.body || '', /read or export for 24 hours before cleanup/);
+    state.confirm.resolve(false);
+    state.confirm = null;
+  } finally {
+    unmount(host);
+  }
+});

@@ -166,9 +166,11 @@ type App struct {
 	// persona instead of ignoring it.
 	personas drepo.Persona
 	// fusions and sidekicks let a fusion's lead hand work to its sidekick;
-	// nil answers that fusions are unavailable.
-	fusions   drepo.Fusion
-	sidekicks FusionRooms
+	// nil answers that fusions are unavailable. retainedSidekicks is the
+	// narrow exact-id admission for a lead reading a detached sidekick.
+	fusions           drepo.Fusion
+	sidekicks         FusionRooms
+	retainedSidekicks RetainedSidekickLookup
 	// threadDefault is the owner's live default thread runtime
 	// (models.threads); nil refuses a spawn that names no runtime.
 	threadDefault func() (ThreadDefault, error)
@@ -523,7 +525,7 @@ type Message struct {
 func (a *App) Read(ctx context.Context, self string, in ReadInput) (result map[string]any, err error) {
 	target := ""
 	defer func(start time.Time) { a.note(self, "read", target, start, err) }(time.Now())
-	info, err := a.resolve(ctx, in.Thread)
+	info, err := a.resolveRetained(ctx, self, in.Thread)
 	if err != nil {
 		return nil, err
 	}
@@ -1229,6 +1231,25 @@ func (a *App) resolve(ctx context.Context, ref string) (drepo.ConversationInfo, 
 	return drepo.ConversationInfo{}, apperror.NewNotFoundError("no thread with id or label "+ref, nil)
 }
 
+// resolveRetained is the read/export-only resolution ladder: ordinary exact
+// ids and labels first, then — only for an unscoped caller and an exact id —
+// the original lead's retained sidekick admission. List, search, project
+// export, send, and every mutation stay on the ordinary hidden path.
+func (a *App) resolveRetained(ctx context.Context, self, ref string) (drepo.ConversationInfo, error) {
+	info, err := a.resolve(ctx, ref)
+	if err == nil || apperror.As(err).StatusCode() != apperror.StatusNotFound || a.retainedSidekicks == nil {
+		return info, err
+	}
+	if _, scoped := dservice.ContactAccessFrom(ctx); scoped {
+		return info, err
+	}
+	ref = strings.TrimSpace(ref)
+	if strings.HasPrefix(ref, "@") {
+		return info, err
+	}
+	return a.retainedSidekicks(ctx, self, ref)
+}
+
 func (a *App) project(ctx context.Context, ref string) (*aggregate.Project, error) {
 	if p, err := a.projects.Get(ctx, ref); err == nil {
 		return p, nil
@@ -1514,7 +1535,7 @@ func (a *App) Export(ctx context.Context, self string, in ExportInput) (result m
 	rule := a.ruleFor(self)
 	switch {
 	case in.Thread != "":
-		info, err := a.resolve(ctx, in.Thread)
+		info, err := a.resolveRetained(ctx, self, in.Thread)
 		if err != nil {
 			return nil, err
 		}

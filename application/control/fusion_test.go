@@ -878,3 +878,39 @@ func TestSidekickWaitFinishesInsideTheWindow(t *testing.T) {
 		t.Fatalf("wait inside window = %v", out)
 	}
 }
+
+func TestFirstHandoffActivatesAPreparedSidekickInsteadOfOpeningAnother(t *testing.T) {
+	app, rooms, turns := setupFusion(t, &fakeSteers{})
+	rooms.mu.Lock()
+	rooms.infos = append(rooms.infos, drepo.ConversationInfo{
+		ID: "c_prepared", Title: "Sidekick · Planner", SidekickOf: "c_self", SidekickPrepared: true, ProjectID: "p1",
+	})
+	rooms.mu.Unlock()
+
+	out, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "use the prepared room"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := <-turns.runs
+	if r.conv != "c_prepared" {
+		t.Fatalf("first handoff ran %q, want the prepared room", r.conv)
+	}
+	if r.opts.Handoff == nil || r.opts.Handoff.Kind != enum.HandoffFirst || r.opts.Handoff.ID != "c_self" {
+		t.Fatalf("prepared activation handoff = %+v", r.opts.Handoff)
+	}
+	if r.opts.SidekickOf != "" || r.opts.Agent != "" || r.provider != "" || r.model != "" {
+		t.Fatalf("prepared activation must reuse the room and let its job bind the current side: %+v provider=%q model=%q", r.opts, r.provider, r.model)
+	}
+	if out["delivery"] != "opened" || out["status"] != "completed" {
+		t.Fatalf("out = %v", out)
+	}
+	count := 0
+	for _, info := range rooms.infos {
+		if info.SidekickOf == "c_self" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("sidekick rows = %d, want exactly the prepared one", count)
+	}
+}

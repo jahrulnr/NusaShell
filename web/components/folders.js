@@ -10,19 +10,25 @@ import { drivesAbove } from '../lib/place.js';
 import { Icon } from './icons.js';
 import { cx, Checkbox, Spinner, ErrorBlock } from './ui.js';
 
-export function FolderBrowser({ start = '', title = 'Folder', pickLabel = 'Use this folder', onPick, onCancel, scroll }) {
+export function FolderBrowser({ start = '', title = 'Folder', pickLabel = 'Use this folder', onPick, onCancel, onWorkspace, scroll }) {
   const [dir, setDir] = useState({ status: 'idle' });
   const [showHidden, setShowHidden] = useState(false);
   const [pathText, setPathText] = useState('');
   const [drives, setDrives] = useState(false);
+  const [workspacePending, setWorkspacePending] = useState('');
+  const [workspaceError, setWorkspaceError] = useState('');
   const req = useRef(0);
+  const workspaceReq = useRef('');
   const list = useRef();
   const browse = async (path) => {
     setDrives(false);
     const n = ++req.current;
+    workspaceReq.current = '';
+    setWorkspacePending('');
+    setWorkspaceError('');
     setDir((d) => ({ ...d, status: 'loading' }));
     try {
-      const r = await api.browse(path);
+      const r = await api.browse(path, { workspaceFiles: !!onWorkspace });
       if (n !== req.current) return null;
       setDir({ status: 'ready', ...r });
       setPathText(r.path);
@@ -33,6 +39,31 @@ export function FolderBrowser({ start = '', title = 'Folder', pickLabel = 'Use t
     }
   };
   useEffect(() => { browse(start); }, []);
+  // A navigation or unmount retires every in-flight read: a late workspace
+  // answer must not mutate a picker the owner has already left.
+  useEffect(() => () => { req.current++; workspaceReq.current = ''; }, []);
+  const importWorkspace = async (path) => {
+    if (!onWorkspace || workspaceReq.current) return;
+    workspaceReq.current = path;
+    const n = req.current;
+    setWorkspacePending(path);
+    setWorkspaceError('');
+    try {
+      const result = await api.readCodeWorkspace(path);
+      if (n !== req.current) return;
+      await onWorkspace(result, path);
+      if (n === req.current) {
+        workspaceReq.current = '';
+        setWorkspacePending('');
+      }
+    } catch (err) {
+      if (n === req.current) {
+        workspaceReq.current = '';
+        setWorkspacePending('');
+        setWorkspaceError(errorText(err));
+      }
+    }
+  };
   // The pick button commits typed text first: a path the owner typed but has
   // not navigated to yet is browsed, and only a folder that lists picks. A
   // failed browse leaves the error on screen instead of picking the old one.
@@ -58,7 +89,7 @@ export function FolderBrowser({ start = '', title = 'Folder', pickLabel = 'Use t
         <${Checkbox} checked=${showHidden} onChange=${setShowHidden} class="text-xs text-faint">Hidden</${Checkbox}>
       </div>
       <div class="flex items-center gap-1">
-        <button type="button" disabled=${drives || (!dir.parent && !drivesAbove(dir)) || dir.status === 'loading'}
+        <button type="button" disabled=${drives || (!dir.parent && !drivesAbove(dir)) || dir.status === 'loading' || !!workspacePending}
           onClick=${() => { if (!dir.parent && drivesAbove(dir)) { setDrives(true); setPathText(''); } else browse(dir.parent); }} title="Parent folder" aria-label="Parent folder"
           class="size-7 inline-flex items-center justify-center rounded-md text-muted hover:bg-hover hover:text-fg disabled:opacity-30"><${Icon} name="folderUp" size=${15} /></button>
         <${PathInput} value=${pathText} shown=${drives ? '' : (dir.path || '')} onChange=${setPathText} onGo=${browse} placeholder=${drives ? 'Drives' : undefined} />
@@ -71,12 +102,14 @@ export function FolderBrowser({ start = '', title = 'Folder', pickLabel = 'Use t
       </button>`)}
       ${!drives && dir.status === 'loading' && !dir.entries && html`<div class="flex items-center gap-2 px-3 py-3 text-muted"><${Spinner} /> Reading folder…</div>`}
       ${!drives && dir.status === 'error' && html`<div class="p-2"><${ErrorBlock} title=${dir.notFound ? 'Folder not found' : 'Cannot open folder'} message=${dir.error} onRetry=${() => browse(dir.notFound ? '' : dir.path || '')} /></div>`}
-      ${!drives && dir.status !== 'error' && dir.entries && !entries.length && html`<div class="px-3 py-3 text-faint">No subfolders here.</div>`}
-      ${!drives && dir.status !== 'error' && entries.map((e) => html`<button key=${e.path} type="button" onClick=${() => browse(e.path)}
-        class=${cx('w-full flex items-center gap-2 px-3 h-8 text-left hover:bg-hover', dir.status === 'loading' && 'opacity-60', e.hidden && 'text-muted')}>
-        <${Icon} name="folder" size=${15} class="text-faint" /><span class="truncate">${e.name}</span>
+      ${!drives && dir.status !== 'error' && dir.entries && !entries.length && html`<div class="px-3 py-3 text-faint">${onWorkspace ? 'No subfolders or workspace files here.' : 'No subfolders here.'}</div>`}
+      ${!drives && workspaceError && html`<div class="p-2"><${ErrorBlock} title="Could not import workspace" message=${workspaceError} /></div>`}
+      ${!drives && dir.status !== 'error' && entries.map((e) => html`<button key=${e.path} type="button" disabled=${!!workspacePending} onClick=${() => (e.workspaceFile ? importWorkspace(e.path) : browse(e.path))}
+        class=${cx('w-full flex items-center gap-2 px-3 h-8 text-left hover:bg-hover disabled:opacity-60', dir.status === 'loading' && 'opacity-60', e.hidden && 'text-muted')}>
+        <${Icon} name=${e.workspaceFile ? 'file' : 'folder'} size=${15} class="text-faint" /><span class="truncate">${e.name}</span>
+        ${workspacePending === e.path && html`<span class="ml-auto"><${Spinner} /></span>`}
       </button>`)}
-      ${!drives && dir.truncated && html`<div class="px-3 py-2 text-xs text-faint">Showing the first 1000 folders.</div>`}
+      ${!drives && dir.truncated && html`<div class="px-3 py-2 text-xs text-faint">Showing the first 1000 ${onWorkspace ? 'folders and workspace files' : 'folders'}.</div>`}
     </div>
     <div class="flex items-center justify-end gap-2 px-3 py-2 border-t border-line shrink-0">
       <button type="button" onClick=${onCancel} class="h-8 px-3 rounded-lg text-muted hover:bg-hover">Cancel</button>

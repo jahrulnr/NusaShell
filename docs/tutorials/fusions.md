@@ -24,7 +24,7 @@ If that fusion is deleted after becoming the default, Settings keeps its id mark
 
 Then work with the lead as usual. When the lead decides part of the work should go to the sidekick, it writes a brief and hands it off:
 
-- **The first handoff opens the sidekick.** It is a separate thread in the same project, folders, and environment, with its own context window.
+- **The first handoff opens the sidekick.** It is a separate thread in the same project, folders, and environment, with its own context window. When the lead is an ACP agent, NusaShell reserves that room before the lead's first session opens and attaches both room stores to the lead's session; the sidekick still receives no prompt and stays hidden until the first brief. The lead can therefore inspect the sidekick's history JSONL and `tool-output/` files as soon as it hands work off. Contact-scoped or AlwaysAsk sessions never receive these room-store roots.
 - **Every later handoff continues the same sidekick.** It keeps what it learned, so the lead does not have to repeat earlier context. A thread has one sidekick, never more.
 - **The lead waits for the report.** The sidekick ends each handoff with a report: what it did, how it checked it, and anything it needs. The lead reviews that report before it tells you the work is done. The report is the sidekick's closing text — what it wrote after its last tool call — so its progress notes along the way do not stand in for it. A report longer than 16,000 characters is cut in the lead's answer, and the lead can read it whole from the sidekick thread.
 - **The lead can hand off without waiting.** A brief sent with `wait: false` returns as soon as the sidekick has it, so the lead can do independent work in the meantime, then wait for the report before it answers you.
@@ -50,10 +50,10 @@ When the sidekick needs your permission for an action, the approval waits in the
 
 ## Leave or change a fusion
 
-- **Leave:** pick a plain model or agent in the picker. The thread runs that runtime alone from its next turn, and the sidekick tools go away. Its sidekick thread is deleted: that context belonged to the fusion, so it cannot silently keep working as another runtime.
-- **Change:** pick another fusion. The old sidekick is deleted the same way; the next handoff opens a fresh one on the new fusion. Picking the fusion the thread already runs keeps the sidekick and its context.
+- **Leave:** pick a plain model or agent in the picker. The thread runs that runtime alone from its next turn, and the sidekick tools go away. Its sidekick leaves the thread list at once: that context belonged to the fusion, so it cannot silently keep working as another runtime. For 24 hours the lead can still read or export its final handoff by id; the room cannot take new work, and cleanup then deletes its files.
+- **Change:** pick another fusion. The old sidekick is detached the same way; the next handoff opens a fresh one on the new fusion. Picking the fusion the thread already runs keeps the sidekick and its context.
 - **Edit:** a changed sidekick applies to the sidekick's next turn, and its thread names the new model right away. It keeps its thread and history. A changed lead applies when you pick the fusion again in a thread.
-- **Delete:** threads that led the fusion run their lead alone from their next turn; their sidekick thread is deleted too.
+- **Delete:** threads that led the fusion run their lead alone from their next turn; their sidekick is detached with the same 24-hour read/export retention.
 
 Deleting a lead thread also deletes its sidekick thread.
 

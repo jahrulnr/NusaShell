@@ -17,10 +17,12 @@ func TestConfigPaths(t *testing.T) {
 		"server": {"port": 1, "auth": "on"},
 		"boss": {"workspace": "~/boss-ws"},
 		"chats": {"workspace": "/srv/chats"},
+		"automation": {"workspace": "~/automation-ws"},
 		"browser": {"dir": "~/browser-prof"}
 	}`)
 	got := ConfigPaths(doc)
 	want := []string{
+		filepath.Join(home, "automation-ws"),
 		filepath.Join(home, "boss-ws"),
 		filepath.Join(home, "browser-prof"),
 		"/srv/chats",
@@ -62,10 +64,11 @@ func TestConfigPathFieldsClassified(t *testing.T) {
 	// json path → "include" (reported when missing on the target) or
 	// "exclude" (machine-local or derived, never reported).
 	classified := map[string]string{
-		"storage.dir":     "exclude", // the target keeps its own storage.dir
-		"browser.dir":     "include",
-		"boss.workspace":  "include",
-		"chats.workspace": "include",
+		"storage.dir":          "exclude", // the target keeps its own storage.dir
+		"browser.dir":          "include",
+		"automation.workspace": "include",
+		"boss.workspace":       "include",
+		"chats.workspace":      "include",
 	}
 	const configPkg = "github.com/jahrulnr/nusashell/infrastructure/config"
 	var walk func(t reflect.Type, prefix string)

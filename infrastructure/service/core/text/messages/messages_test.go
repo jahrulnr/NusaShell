@@ -1675,3 +1675,43 @@ func TestOnlyTheTwoNewestToolImagesRide(t *testing.T) {
 		t.Fatal("owner-uploaded image must still encode as an image block")
 	}
 }
+
+func TestRawUsageStreamKeepsMessageStartCountersMissingFromDelta(t *testing.T) {
+	calls := &fakeCalls{}
+	_, prov, _ := newService(t, true, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Write([]byte("event: message_start\n" +
+			"data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"content\":[],\"usage\":{\"input_tokens\":25,\"output_tokens\":1,\"cache_read_input_tokens\":7}}}\n\n" +
+			"event: content_block_start\n" +
+			"data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n" +
+			"event: content_block_delta\n" +
+			"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\n" +
+			"event: message_delta\n" +
+			"data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":15}}\n\n" +
+			"event: message_stop\n" +
+			"data: {\"type\":\"message_stop\"}\n\n"))
+	})
+	svc := New(coretext.Options{FileStore: repoworkspace.NewLocal(), Calls: calls})
+	conv := newConv(t)
+	m, _ := entity.NewMessage(enum.RoleUser, "hi")
+	conv.Append(m)
+	model, _ := entity.NewModel("claude-x")
+	if err := svc.Send(t.Context(), conv, prov, "sk-ant-test", "", model, nil); err != nil {
+		t.Fatal(err)
+	}
+	rec := calls.last(t)
+	// Normalized usage still comes from the final cumulative frame exactly as
+	// before; the raw ledger retains what message_start reported.
+	if rec.Input != 0 || rec.CacheRead != 0 || rec.Output != 15 {
+		t.Fatalf("normalized usage changed: %+v", rec)
+	}
+	if rec.RawUsage.Input == nil || *rec.RawUsage.Input != 25 {
+		t.Fatalf("raw input lost: %+v", rec.RawUsage)
+	}
+	if rec.RawUsage.CacheRead == nil || *rec.RawUsage.CacheRead != 7 {
+		t.Fatalf("raw cache read lost: %+v", rec.RawUsage)
+	}
+	if rec.RawUsage.CacheCreationInput != nil {
+		t.Fatalf("unreported cache creation = %d: %+v", *rec.RawUsage.CacheCreationInput, rec.RawUsage)
+	}
+}

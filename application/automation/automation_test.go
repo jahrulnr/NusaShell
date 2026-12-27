@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -89,11 +90,13 @@ func (r *fakeRunner) snapshot() []call {
 }
 
 type fakeRooms struct {
-	mu       sync.Mutex
-	known    map[string]bool
-	fusionOf map[string]string
-	titles   map[string]string
-	infoErr  map[string]error
+	mu         sync.Mutex
+	known      map[string]bool
+	fusionOf   map[string]string
+	titles     map[string]string
+	workspaces map[string]string
+	projects   map[string]string
+	infoErr    map[string]error
 }
 
 func (r *fakeRooms) Info(_ context.Context, id string) (drepo.ConversationInfo, error) {
@@ -105,7 +108,7 @@ func (r *fakeRooms) Info(_ context.Context, id string) (drepo.ConversationInfo, 
 	if !r.known[id] {
 		return drepo.ConversationInfo{}, apperror.NewNotFoundError("conversation "+id, nil)
 	}
-	return drepo.ConversationInfo{ID: id, FusionID: r.fusionOf[id]}, nil
+	return drepo.ConversationInfo{ID: id, FusionID: r.fusionOf[id], Workspace: r.workspaces[id], ProjectID: r.projects[id]}, nil
 }
 
 func (r *fakeRooms) Annotate(_ context.Context, id string, a appconversation.Annotation) (bool, error) {
@@ -198,9 +201,11 @@ func setupWithChecks(t *testing.T, checks Checks) (*App, *fakeRunner, *fakeRooms
 	}
 	t.Cleanup(func() { db.Close() })
 	runner := &fakeRunner{}
-	rooms := &fakeRooms{known: map[string]bool{}, fusionOf: map[string]string{}, titles: map[string]string{}}
+	rooms := &fakeRooms{known: map[string]bool{}, fusionOf: map[string]string{}, titles: map[string]string{}, workspaces: map[string]string{}, projects: map[string]string{}}
 	chats := &fakeChats{}
 	app := New(repoautomation.New(db), nil, nil, nil, &fakeSecrets{values: map[string]string{}}, runner, rooms, chats, &fakeAlerts{}, checks, "UTC", nil)
+	workspaceRoot := t.TempDir()
+	app.UseWorkspaceRoot(func() (string, error) { return workspaceRoot, nil })
 	now := time.Date(2026, 11, 22, 8, 0, 0, 0, time.UTC)
 	app.now = func() time.Time { return now }
 	return app, runner, rooms, chats, &now
@@ -961,7 +966,7 @@ func setupProjects(t *testing.T) (*App, drepo.Project, *fakeRunner, fusionMap, *
 	}
 	fusions := fusionMap{}
 	runner := &fakeRunner{}
-	rooms := &fakeRooms{known: map[string]bool{}, fusionOf: map[string]string{}, titles: map[string]string{}}
+	rooms := &fakeRooms{known: map[string]bool{}, fusionOf: map[string]string{}, titles: map[string]string{}, workspaces: map[string]string{}, projects: map[string]string{}}
 	app := New(repoautomation.New(db), projects, providers, fusions, secrets, runner, rooms, &fakeChats{}, &fakeAlerts{}, Checks{}, "UTC", nil)
 	now := time.Date(2026, 11, 22, 8, 0, 0, 0, time.UTC)
 	app.now = func() time.Time { return now }
@@ -1901,5 +1906,170 @@ func TestSandboxedFlipClearsThread(t *testing.T) {
 	}
 	if v.Sandboxed || v.AgentID != "claude" {
 		t.Fatalf("view after rebind = %+v", v)
+	}
+}
+
+func TestProjectlessAutomationNewRoomsReuseAutomationWorkspace(t *testing.T) {
+	app, runner, _, _, now := setup(t)
+	root := t.TempDir()
+	app.UseWorkspaceRoot(func() (string, error) { return root, nil })
+	ctx := context.Background()
+	v, err := app.Create(ctx, Input{Name: "New each time", Prompt: "Hi", ProviderID: "mock", ModelID: "m", Schedule: "once", RunAt: now.Add(time.Hour), Thread: "new"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.RunNow(ctx, v.ID); err != nil {
+		t.Fatal(err)
+	}
+	app.wg.Wait()
+	if _, err := app.RunNow(ctx, v.ID); err != nil {
+		t.Fatal(err)
+	}
+	app.wg.Wait()
+	calls := runner.snapshot()
+	if len(calls) != 2 || calls[0].convID == calls[1].convID {
+		t.Fatalf("new-thread calls = %+v, want two distinct rooms", calls)
+	}
+	want, err := valueobject.AutomationWorkspaceDir(root, v.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, c := range calls {
+		if c.opts.AutomationWorkspace != want {
+			t.Fatalf("call %d automation workspace = %q, want %q", i, c.opts.AutomationWorkspace, want)
+		}
+	}
+	if st, err := os.Stat(want); err != nil || !st.IsDir() {
+		t.Fatalf("automation workspace was not created at %q: %v", want, err)
+	}
+}
+
+func TestProjectlessAutomationSameThreadWorkspaceAdoptionAndPrecedence(t *testing.T) {
+	app, runner, rooms, _, now := setup(t)
+	root := t.TempDir()
+	app.UseWorkspaceRoot(func() (string, error) { return root, nil })
+	ctx := context.Background()
+	v, err := app.Create(ctx, Input{Name: "Same thread", Prompt: "Hi", ProviderID: "mock", ModelID: "m", Schedule: "once", RunAt: now.Add(time.Hour), Thread: "same"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.RunNow(ctx, v.ID); err != nil {
+		t.Fatal(err)
+	}
+	app.wg.Wait()
+	calls := runner.snapshot()
+	if len(calls) != 1 {
+		t.Fatalf("calls = %+v", calls)
+	}
+	want, err := valueobject.AutomationWorkspaceDir(root, v.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls[0].opts.AutomationWorkspace != want {
+		t.Fatalf("first workspace = %q, want %q", calls[0].opts.AutomationWorkspace, want)
+	}
+	room := calls[0].convID
+
+	// An older kept room with no workspace adopts the same prepared folder.
+	if _, err := app.RunNow(ctx, v.ID); err != nil {
+		t.Fatal(err)
+	}
+	app.wg.Wait()
+	calls = runner.snapshot()
+	if len(calls) != 2 || calls[1].convID != room || calls[1].opts.AutomationWorkspace != want {
+		t.Fatalf("older empty workspace adoption = %+v, want room %s at %q", calls, room, want)
+	}
+
+	// An owner's explicit workspace wins: the launch prepares nothing.
+	rooms.workspaces[room] = filepath.Join(t.TempDir(), "owner")
+	if _, err := app.RunNow(ctx, v.ID); err != nil {
+		t.Fatal(err)
+	}
+	app.wg.Wait()
+	calls = runner.snapshot()
+	if len(calls) != 3 || calls[2].opts.AutomationWorkspace != "" {
+		t.Fatalf("explicit workspace call = %+v, want no automation override", calls)
+	}
+
+	// A project keeps precedence over the automation folder.
+	rooms.projects[room] = "p_1"
+	if _, err := app.RunNow(ctx, v.ID); err != nil {
+		t.Fatal(err)
+	}
+	app.wg.Wait()
+	calls = runner.snapshot()
+	if len(calls) != 4 || calls[3].opts.AutomationWorkspace != "" {
+		t.Fatalf("project call = %+v, want no automation override", calls)
+	}
+}
+
+func TestProjectAutomationDoesNotPrepareAutomationWorkspace(t *testing.T) {
+	app, projects, runner, _, now := setupProjects(t)
+	root := t.TempDir()
+	app.UseWorkspaceRoot(func() (string, error) { return root, nil })
+	ctx := context.Background()
+	localProject(t, projects, "p_auto", false)
+	in := modelInput("Project automation", "Hi", "p_auto")
+	in.Schedule = "once"
+	in.RunAt = now.Add(time.Hour)
+	v, err := app.Create(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.RunNow(ctx, v.ID); err != nil {
+		t.Fatal(err)
+	}
+	app.wg.Wait()
+	calls := runner.snapshot()
+	if len(calls) != 1 || calls[0].opts.AutomationWorkspace != "" {
+		t.Fatalf("project automation call = %+v, want no automation workspace override", calls)
+	}
+}
+
+func TestAutomationWorkspacePreparationFailureSkipsRunner(t *testing.T) {
+	app, runner, _, _, now := setup(t)
+	rootFile := filepath.Join(t.TempDir(), "root-file")
+	if err := os.WriteFile(rootFile, []byte("not a directory"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	app.UseWorkspaceRoot(func() (string, error) { return rootFile, nil })
+	ctx := context.Background()
+	v, err := app.Create(ctx, Input{Name: "Blocked", Prompt: "Hi", ProviderID: "mock", ModelID: "m", Schedule: "once", RunAt: now.Add(time.Hour), Thread: "new"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.RunNow(ctx, v.ID); err != nil {
+		t.Fatal(err)
+	}
+	app.wg.Wait()
+	if calls := runner.snapshot(); len(calls) != 0 {
+		t.Fatalf("runner calls = %+v, want none before workspace preparation", calls)
+	}
+	runs, err := app.Runs(ctx, v.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 || runs[0].Status != string(enum.RunFailed) || !strings.HasPrefix(runs[0].Note, "Could not prepare the automation workspace: ") {
+		t.Fatalf("runs = %+v, want a preparation failure note", runs)
+	}
+
+	app.UseWorkspaceRoot(nil)
+	v2, err := app.Create(ctx, Input{Name: "No root", Prompt: "Hi", ProviderID: "mock", ModelID: "m", Schedule: "once", RunAt: now.Add(time.Hour), Thread: "new"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.RunNow(ctx, v2.ID); err != nil {
+		t.Fatal(err)
+	}
+	app.wg.Wait()
+	if calls := runner.snapshot(); len(calls) != 0 {
+		t.Fatalf("nil-root runner calls = %+v, want none", calls)
+	}
+	runs, err = app.Runs(ctx, v2.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 || runs[0].Status != string(enum.RunFailed) || !strings.Contains(runs[0].Note, "automation workspace is unavailable") {
+		t.Fatalf("nil-root runs = %+v, want the unavailable workspace failure", runs)
 	}
 }

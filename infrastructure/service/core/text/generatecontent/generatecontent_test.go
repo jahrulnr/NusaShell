@@ -1598,3 +1598,53 @@ func TestOnlyTheTwoNewestToolImagesRide(t *testing.T) {
 		t.Fatal("owner-uploaded image must still encode as an inlineData part")
 	}
 }
+
+func TestRawUsageGeminiReportedZeroVersusAbsent(t *testing.T) {
+	cases := []struct {
+		name         string
+		usage        map[string]any
+		wantOutput   int
+		wantReported bool
+	}{
+		{"absent", nil, 0, false},
+		{"reported zero", map[string]any{"promptTokenCount": 0, "cachedContentTokenCount": 0, "candidatesTokenCount": 5}, 5, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := &fakeCalls{}
+			_, prov, _ := newService(t, false, func(w http.ResponseWriter, r *http.Request) {
+				body := map[string]any{
+					"candidates": []any{map[string]any{
+						"content":      map[string]any{"role": "model", "parts": []any{map[string]any{"text": "hi"}}},
+						"finishReason": "STOP",
+					}},
+				}
+				if tc.usage != nil {
+					body["usageMetadata"] = tc.usage
+				}
+				json.NewEncoder(w).Encode(body)
+			})
+			svc := New(coretext.Options{FileStore: repoworkspace.NewLocal(), Calls: calls})
+			conv := newConv(t)
+			m, _ := entity.NewMessage(enum.RoleUser, "hi")
+			conv.Append(m)
+			model, _ := entity.NewModel("gemini-x")
+			if err := svc.Send(t.Context(), conv, prov, "gkey-test", "", model, nil); err != nil {
+				t.Fatal(err)
+			}
+			rec := calls.last(t)
+			if rec.Input != 0 || rec.CacheRead != 0 || rec.Output != tc.wantOutput {
+				t.Fatalf("normalized usage changed: %+v", rec)
+			}
+			if !tc.wantReported {
+				if rec.RawUsage.Input != nil || rec.RawUsage.CacheRead != nil {
+					t.Fatalf("absent usage must stay unreported: %+v", rec.RawUsage)
+				}
+				return
+			}
+			if rec.RawUsage.Input == nil || *rec.RawUsage.Input != 0 || rec.RawUsage.CacheRead == nil || *rec.RawUsage.CacheRead != 0 {
+				t.Fatalf("reported zeroes did not survive: %+v", rec.RawUsage)
+			}
+		})
+	}
+}

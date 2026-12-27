@@ -74,6 +74,18 @@ func (a *App) UseFusions(fusions drepo.Fusion, sidekicks FusionRooms) {
 	a.fusions, a.sidekicks = fusions, sidekicks
 }
 
+// RetainedSidekickLookup admits one exact detached room id for one lead,
+// enforcing the room's own retention deadline. It answers the room
+// projection or the same not-found an ordinary hidden room would give.
+type RetainedSidekickLookup func(ctx context.Context, lead, id string) (drepo.ConversationInfo, error)
+
+// UseRetainedSidekicks wires the narrow retained-read exception. It is not
+// a room source: only Read and explicit single-thread Export consult it
+// after ordinary resolution fails.
+func (a *App) UseRetainedSidekicks(lookup RetainedSidekickLookup) {
+	a.retainedSidekicks = lookup
+}
+
 // HandoffInput is one brief from the lead. Wait false returns as soon as the
 // brief is delivered, so the lead can work on something else before it waits;
 // nil means wait.
@@ -158,6 +170,17 @@ func (a *App) Sidekick(ctx context.Context, self string, in HandoffInput, keepAl
 		switch {
 		case !ok:
 			side, err = a.openSidekick(ctx, lead, f, brief)
+			return side, "opened", before, err
+		case side.SidekickPrepared:
+			_, err := a.queueHandoff(ctx, lead, side, brief, enum.HandoffFirst, nil)
+			if err == nil {
+				if current, rerr := a.rooms.Info(ctx, side.ID); rerr == nil {
+					side = current
+				}
+				if a.roomChanged != nil {
+					a.roomChanged(lead.ID)
+				}
+			}
 			return side, "opened", before, err
 		case a.turns.Busy(side.ID):
 			delivery, err := a.updateSidekick(ctx, lead, side, brief)
@@ -341,7 +364,7 @@ func (a *App) SidekickWait(ctx context.Context, self string, keepAlive bool) (re
 	if err != nil {
 		return nil, err
 	}
-	if !ok {
+	if !ok || side.SidekickPrepared {
 		return nil, apperror.New(400, "there is no sidekick yet — the first sidekick call opens it", nil)
 	}
 	target = side.ID
@@ -407,7 +430,7 @@ func (a *App) SidekickStop(ctx context.Context, self string) (result map[string]
 	if err != nil {
 		return nil, err
 	}
-	if !ok {
+	if !ok || side.SidekickPrepared {
 		return map[string]any{"stopped": false, "reason": "there is no sidekick yet", "runtime": sidekickRuntime(f)}, nil
 	}
 	target = side.ID
@@ -653,7 +676,7 @@ func (a *App) SidekickAnswer(ctx context.Context, self string, in AnswerInput) (
 	if err != nil {
 		return nil, err
 	}
-	if !ok {
+	if !ok || side.SidekickPrepared {
 		return nil, apperror.New(400, "there is no sidekick yet — the first sidekick call opens it", nil)
 	}
 	target = side.ID

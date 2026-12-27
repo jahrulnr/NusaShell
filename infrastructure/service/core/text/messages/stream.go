@@ -126,6 +126,7 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 			switch se.Type {
 			case "message_start":
 				if se.Message != nil {
+					att.CaptureRawUsage(se.Message.Usage.rawUsage())
 					usage = se.Message.Usage
 				}
 			case "content_block_start":
@@ -141,6 +142,7 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 					finish = se.Delta.StopReason
 				}
 				if se.Usage != nil {
+					att.CaptureRawUsage(se.Usage.rawUsage())
 					usage = se.Usage // cumulative — the last one wins
 				}
 			case "content_block_stop":

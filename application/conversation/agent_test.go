@@ -28,6 +28,7 @@ import (
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
 	repoprovider "github.com/jahrulnr/nusashell/infrastructure/repository/provider"
 	reposecret "github.com/jahrulnr/nusashell/infrastructure/repository/secret"
+	repoworkspace "github.com/jahrulnr/nusashell/infrastructure/repository/workspace"
 	coretext "github.com/jahrulnr/nusashell/infrastructure/service/core/text"
 	textcompletion "github.com/jahrulnr/nusashell/infrastructure/service/core/text/completion"
 )
@@ -347,8 +348,9 @@ func agentFixture(t *testing.T, policy enum.ApprovalPolicy, opts ...Option) (*Co
 		repoconversation.NewConversationRepository(t.TempDir()),
 		providers,
 		map[enum.Environment]appjob.EnvironmentDriver{enum.EnvironmentLocal: appjob.EnvironmentBundle{
-			DefaultRoot: t.TempDir(),
-			Services:    map[enum.Style]dservice.TextModelService{enum.StyleCompletion: textcompletion.New(coretext.Options{})},
+			DefaultRoot:    t.TempDir(),
+			WorkspaceStore: repoworkspace.NewLocal(),
+			Services:       map[enum.Style]dservice.TextModelService{enum.StyleCompletion: textcompletion.New(coretext.Options{})},
 		}},
 		config.NewConfig(), nil, "", nil, nil,
 		append([]Option{WithAgents(agents, agents, rt), WithCredentials(testCredentials{})}, opts...)...,

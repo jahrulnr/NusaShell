@@ -59,7 +59,9 @@ export function createPagedCollection({ key, paging, pageSize, place = 'append',
 
   // One fetchPage round-trip. Resolves { page }, { error }, or null when
   // the answer is stale — an older generation, an aborted signal, or a
-  // disposed controller — which is dropped silently.
+  // disposed controller — which is dropped silently. The caller checks the
+  // generation again after the await so a mutation queued between resolution
+  // and continuation cannot resurrect an older page.
   const run = async (offsetArg, cursorArg) => {
     const ac = new AbortController();
     const gen = generation;
@@ -72,9 +74,9 @@ export function createPagedCollection({ key, paging, pageSize, place = 'append',
         params,
         signal: ac.signal,
       });
-      return disposed || gen !== generation || ac.signal.aborted ? null : { page };
+      return disposed || gen !== generation || ac.signal.aborted ? null : { page, gen };
     } catch (err) {
-      return disposed || gen !== generation || ac.signal.aborted ? null : { error: err };
+      return disposed || gen !== generation || ac.signal.aborted ? null : { error: err, gen };
     } finally {
       pending.delete(ac);
     }
@@ -114,7 +116,7 @@ export function createPagedCollection({ key, paging, pageSize, place = 'append',
     status = 'loading';
     notify();
     const res = await run(0, undefined);
-    if (!res) return;
+    if (!res || res.gen !== generation) return;
     if ('error' in res) {
       fail(res.error);
     } else {
@@ -130,7 +132,7 @@ export function createPagedCollection({ key, paging, pageSize, place = 'append',
     error = null;
     notify();
     const res = await run(offset, nextCursor);
-    if (!res) return;
+    if (!res || res.gen !== generation) return;
     if ('error' in res) {
       fail(res.error);
       notify();
@@ -161,7 +163,7 @@ export function createPagedCollection({ key, paging, pageSize, place = 'append',
     generation += 1;
     abortPending();
     const res = await run(0, undefined);
-    if (!res) return;
+    if (!res || res.gen !== generation) return;
     if ('error' in res) {
       if (quiet && rows.length) {
         // A 'more' left by the loadNext this read aborted must settle, or
@@ -238,7 +240,7 @@ export function createPagedCollection({ key, paging, pageSize, place = 'append',
     let more = true;
     while (more && next.length < held) {
       const res = await run(next.length, undefined);
-      if (!res) return;
+      if (!res || res.gen !== generation) return;
       if ('error' in res) {
         fail(res.error);
         notify();

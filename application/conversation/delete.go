@@ -34,6 +34,9 @@ type DeleteReport struct {
 // The repository delete runs under a background context: a caller who
 // abandons Delete mid-flight must not half-delete a room.
 func (app *ConversationApp) Delete(ctx context.Context, convID string) error {
+	if info, err := app.depsSnapshot().Convs.Info(ctx, convID); err == nil && !info.SidekickDetachedAt.IsZero() {
+		return apperror.NewNotFoundError("conversation "+convID, nil)
+	}
 	_, err := app.DeleteReport(ctx, convID, false)
 	return err
 }
@@ -177,7 +180,7 @@ func (app *ConversationApp) DeleteAll(ctx context.Context) (int, error) {
 			}
 			continue
 		}
-		err := app.Delete(ctx, info.ID)
+		_, err := app.DeleteReport(ctx, info.ID, false)
 		if err == nil || apperror.As(err).StatusCode() == 404 {
 			deleted++
 			continue

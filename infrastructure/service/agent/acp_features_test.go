@@ -8,7 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -832,5 +834,197 @@ func TestStaleCommandUpdateCannotClobberTheStoredReport(t *testing.T) {
 	}
 	if len(stored.Commands) != 1 || stored.Commands[0].Name != "new" {
 		t.Fatalf("stored commands = %+v, want the newer report", stored.Commands)
+	}
+}
+
+type recordingWorkspace struct {
+	drepo.Workspace
+	mu    sync.Mutex
+	opens []string
+}
+
+func (w *recordingWorkspace) Open(ctx context.Context, dir string) (drepo.WorkspaceSession, error) {
+	w.mu.Lock()
+	w.opens = append(w.opens, filepath.Clean(dir))
+	w.mu.Unlock()
+	return w.Workspace.Open(ctx, dir)
+}
+
+func (w *recordingWorkspace) opened(root string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Contains(w.opens, filepath.Clean(root))
+}
+
+// A capable ACP agent receives the room store in session/new's additional
+// directories, and a file under that store is served by opening the room root
+// itself — not the owner absolute-path fallback.
+func TestRoomStoreFolderReachesACPWireAndNativeFiles(t *testing.T) {
+	rt, in := setup(t, "room-store-read-test")
+	roomStore := t.TempDir()
+	proof := filepath.Join(roomStore, "active.jsonl")
+	if err := os.WriteFile(proof, []byte("ROOM_STORE_PROOF"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	trace := traceTo(t, in.Agent, map[string]string{
+		"FAKE_ACP_ADDITIONAL_DIRS": "1", "FAKE_ACP_TRACE_SESSION_PROMPT": "1", "FAKE_ACP_READ_PATH": proof,
+	})
+	workspace := &recordingWorkspace{Workspace: repoworkspace.NewLocal()}
+	rt.opts.Workspace = workspace
+	in.ExtraFolders = []string{roomStore}
+	in.RoomFolders = []string{roomStore}
+	in.Options = valueobject.ConfigSelections{{ID: "mode", Value: "bypass"}}
+	if err := rt.Prompt(timeout(t), in, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	got := readTrace(t, trace)
+	line := lineWith(got, "lifecycle session/new")
+	if !strings.Contains(line, `"additionalDirectories"`) || !strings.Contains(line, roomStore) {
+		t.Fatalf("session/new lacks the room store in additionalDirectories: %s", line)
+	}
+	if !strings.Contains(got, "(NusaShell room store)") || !strings.Contains(got, "The NusaShell room store folders contain history JSONL and tool-output/.") {
+		t.Fatalf("the room-store note is missing or unannotated: %s", got)
+	}
+	if !strings.Contains(in.Conversation.Last().Content(), "ROOM_STORE_PROOF") {
+		t.Fatalf("answer = %q, want the room-store file content", in.Conversation.Last().Content())
+	}
+	if !workspace.opened(roomStore) {
+		t.Fatalf("workspace opens = %v, want the attached room root itself", workspace.opens)
+	}
+	rt.mu.Lock()
+	s := rt.sessions[in.Conversation.ID()]
+	rt.mu.Unlock()
+	if s == nil || len(s.folders) != 2 || filepath.Clean(s.folders[0]) != filepath.Clean(in.Workspace) || filepath.Clean(s.folders[1]) != filepath.Clean(roomStore) {
+		t.Fatalf("native fs/terminal roots = %+v, want workspace then room store", s.folders)
+	}
+	raw, err := json.Marshal(map[string]any{
+		"sessionId": in.Conversation.AgentSession(), "command": buildFake(t), "args": []string{"--emit-terminal-demo"}, "cwd": roomStore,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, rpcErr := (&handler{runtime: rt, proc: s.proc}).OnRequest(timeout(t), "terminal/create", raw)
+	if rpcErr != nil {
+		t.Fatalf("terminal/create in the room store: %+v", rpcErr)
+	}
+	created, _ := res.(acp.TerminalCreateResponse)
+	termID := created.TerminalID
+	rt.terms.mu.Lock()
+	term := rt.terms.terms[termID]
+	rt.terms.mu.Unlock()
+	if term == nil || filepath.Clean(term.cwd) != filepath.Clean(roomStore) {
+		t.Fatalf("terminal cwd = %+v, want the room store root", term)
+	}
+}
+
+// The same directories ride session/load and session/resume when a stored
+// owner session is restored.
+func TestRoomStoreFolderRidesSessionRestore(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		env    map[string]string
+		method string
+	}{
+		{name: "load", env: map[string]string{}, method: "session/load"},
+		{name: "resume", env: map[string]string{"FAKE_ACP_RESUME": "1"}, method: "session/resume"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rt, in := setup(t, "hello")
+			env := map[string]string{"FAKE_ACP_ADDITIONAL_DIRS": "1", "FAKE_ACP_TRACE_SESSION_PROMPT": "1"}
+			maps.Copy(env, tc.env)
+			trace := traceTo(t, in.Agent, env)
+			roomStore := t.TempDir()
+			in.ExtraFolders = []string{roomStore}
+			in.RoomFolders = []string{roomStore}
+			ctx := timeout(t)
+			if err := rt.Prompt(ctx, in, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			rt.Release(ctx, in.Conversation.ID())
+			next(t, &in, "again")
+			if err := rt.Prompt(ctx, in, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			line := lineWith(readTrace(t, trace), "lifecycle "+tc.method)
+			if !strings.Contains(line, `"additionalDirectories"`) || !strings.Contains(line, roomStore) {
+				t.Fatalf("%s lacks the room store in additionalDirectories: trace=%s", tc.method, readTrace(t, trace))
+			}
+		})
+	}
+}
+
+// An agent without additionalDirectories gets no wire field, but the room
+// store is still in its client-side roots and the fallback text names it.
+func TestRoomStoreFallbackForAgentWithoutAdditionalDirectories(t *testing.T) {
+	rt, in := setup(t, "hello")
+	trace := traceTo(t, in.Agent, map[string]string{"FAKE_ACP_TRACE_SESSION_PROMPT": "1"})
+	roomStore := t.TempDir()
+	in.ExtraFolders = []string{roomStore}
+	in.RoomFolders = []string{roomStore}
+	if err := rt.Prompt(timeout(t), in, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	got := readTrace(t, trace)
+	if strings.Contains(got, "additionalDirectories") {
+		t.Fatalf("the wire carried directories the agent did not advertise: %s", got)
+	}
+	line := lineWith(got, "prompt_start")
+	if !strings.Contains(line, roomStore) || !strings.Contains(line, "(NusaShell room store)") || !strings.Contains(line, "The NusaShell room store folders contain history JSONL and tool-output/.") {
+		t.Fatalf("fallback input lacks the annotated room store: %s", line)
+	}
+	rt.mu.Lock()
+	s := rt.sessions[in.Conversation.ID()]
+	rt.mu.Unlock()
+	if s == nil || len(s.folders) != 2 || filepath.Clean(s.folders[1]) != filepath.Clean(roomStore) {
+		t.Fatalf("client roots = %+v, want the room store retained", s.folders)
+	}
+}
+
+// Contact-scoped and AlwaysAsk turns are isolated owner sessions: hidden room
+// stores never reach their wire roots, their transcript writer is not called,
+// and the owner's session handle is not overwritten.
+func TestIsolatedTurnsDropRoomStoreReach(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		alwaysAsk bool
+		scoped    bool
+	}{
+		{name: "always ask", alwaysAsk: true},
+		{name: "unrestricted contact scoped", scoped: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rt, in := setup(t, "hello")
+			trace := traceTo(t, in.Agent, map[string]string{"FAKE_ACP_ADDITIONAL_DIRS": "1", "FAKE_ACP_TRACE_SESSION_PROMPT": "1"})
+			roomStore, project := t.TempDir(), t.TempDir()
+			in.ExtraFolders = []string{project, roomStore}
+			in.RoomFolders = []string{roomStore}
+			in.Conversation.SetAgentSession("owner-session")
+			called := false
+			in.Transcript = func(context.Context) (dservice.ThreadTranscript, error) {
+				called = true
+				return dservice.ThreadTranscript{}, nil
+			}
+			in.AlwaysAsk = tc.alwaysAsk
+			ctx := timeout(t)
+			if tc.scoped {
+				ctx = dservice.WithContactAccess(ctx, valueobject.AccessRules{Folders: []string{"*"}})
+			}
+			if err := rt.Prompt(ctx, in, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			line := lineWith(readTrace(t, trace), "lifecycle session/new")
+			if strings.Contains(line, roomStore) {
+				t.Fatalf("isolated session/new carried the hidden room store: %s", line)
+			}
+			if tc.alwaysAsk && !strings.Contains(line, project) {
+				t.Fatalf("isolated session/new lost the explicitly granted project folder: %s", line)
+			}
+			if called {
+				t.Fatal("isolated turn called the owner transcript writer")
+			}
+			if in.Conversation.AgentSession() != "owner-session" {
+				t.Fatalf("owner session handle = %q, want preserved", in.Conversation.AgentSession())
+			}
+		})
 	}
 }

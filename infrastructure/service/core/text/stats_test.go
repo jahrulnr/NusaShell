@@ -237,6 +237,21 @@ func TestAttemptPartialCommitHasNoVerdict(t *testing.T) {
 	}
 }
 
+func TestAttemptCaptureRawUsageMergesReportedCounters(t *testing.T) {
+	forty, zero := 40, 0
+	att := &Attempt{}
+	att.CaptureRawUsage(valueobject.RawTokenUsage{Input: &forty, CacheRead: &forty})
+	att.CaptureRawUsage(valueobject.RawTokenUsage{Input: &zero})
+	if att.rawUsage.Input == nil || *att.rawUsage.Input != 0 {
+		t.Fatalf("explicit zero did not overwrite input: %+v", att.rawUsage)
+	}
+	if att.rawUsage.CacheRead == nil || *att.rawUsage.CacheRead != 40 {
+		t.Fatalf("an omitted counter must keep the earlier snapshot: %+v", att.rawUsage)
+	}
+	var nilAtt *Attempt
+	nilAtt.CaptureRawUsage(valueobject.RawTokenUsage{Input: &zero})
+}
+
 func TestAttemptRecordNeverPanics(t *testing.T) {
 	conv := newConv(t)
 	m, _ := entity.NewModel("m1")

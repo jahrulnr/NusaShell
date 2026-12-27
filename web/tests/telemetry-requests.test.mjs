@@ -24,7 +24,8 @@ const callRow = (patch = {}) => ({
 const rows = [
   callRow({ id: 1, runtime: 'agent', runtimeId: 'claude', model: 'opus', output: 100, outputEstimated: true, outputSpanMs: 2500, ttftMs: 1200, durationMs: 90000 }),
   callRow({ id: 2, runtime: 'agent', runtimeId: 'claude', model: 'opus', output: 20, outputEstimated: true, outputSpanMs: 0, durationMs: 30000 }),
-  callRow({ id: 3, runtime: 'harness', runtimeId: 'provider', model: 'fast', output: 100, outputSpanMs: 0, ttftMs: 1000, durationMs: 3000 }),
+  callRow({ id: 3, runtime: 'harness', runtimeId: 'provider', model: 'fast', output: 100, outputSpanMs: 0, ttftMs: 1000, durationMs: 3000,
+    rawUsage: { input: 10281, cacheRead: null, cacheWrite: 0, cacheCreationInput: null, output: null, total: null } }),
   // No count and no estimate: the zero is an absence, not a measurement.
   callRow({ id: 4, runtime: 'agent', runtimeId: 'claude', model: 'opus', output: 0, outputEstimated: false, outputSpanMs: 0, durationMs: 20000 }),
 ];
@@ -86,6 +87,9 @@ test('the expanded row explains TTFT, output, and speed provenance per runtime',
     text = host.textContent;
     assert.ok(text.includes('Provider-reported'), 'harness output provenance missing');
     assert.ok(text.includes('Request sent to the first provider stream payload (a unary request records none)'), 'harness TTFT scope missing');
+    assert.match(text, /Raw input10281/, 'a diagnostic raw count must render exactly, not rounded');
+    assert.match(text, /Raw cache write0/, 'a reported raw zero must render as 0');
+    assert.match(text, /Raw cache readNot reported/, 'an omitted raw counter must render as Not reported');
     assert.ok(!text.includes('Visible answer text spanned 2.5 s'), 'the agent detail stayed open');
 
     absent.click();

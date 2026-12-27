@@ -206,7 +206,7 @@ func TestFusionDeleteNeedsYesAndSaysDefinitionOnly(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("delete --yes: code=%d stderr=%q", code, errs)
 	}
-	if !strings.Contains(out, "only the definition was removed — a room on it runs on its lead alone from the next turn, and its sidekick thread is deleted then") {
+	if !strings.Contains(out, "only the definition was removed — a room on it runs on its lead alone from the next turn; its sidekick leaves the thread list then and stays available for that lead to read or export for 24 hours before cleanup") {
 		t.Fatalf("delete output = %q", out)
 	}
 	for _, v := range listFusions(t) {

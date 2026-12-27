@@ -3,11 +3,13 @@ package repoconversation
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
 // Load rebuilds meta + the active segment only — the live context the
@@ -18,6 +20,12 @@ func (r *ConversationRepository) Load(ctx context.Context, convID string) (*aggr
 	meta, lines, err := r.snapshotHistory(convID, false)
 	if err != nil {
 		return nil, err
+	}
+	if meta.SidekickDetachedAt != nil {
+		return nil, apperror.New(410, "conversation detached", fmt.Errorf("sidekick room %s detached at %s", convID, meta.SidekickDetachedAt.UTC().Format(time.RFC3339)))
+	}
+	if meta.SidekickPrepared {
+		return nil, apperror.New(409, "sidekick waits for its first handoff", fmt.Errorf("prepared sidekick room %s has no first handoff", convID))
 	}
 	c, err := aggregate.NewConversation(meta.ID)
 	if err != nil {
@@ -69,7 +77,7 @@ func (r *ConversationRepository) Load(ctx context.Context, convID string) (*aggr
 	}
 	c.SetProviderID(meta.ProviderID)
 	c.SetModelID(meta.ModelID)
-	if meta.AgentID != "" && len(meta.AgentOptionsByModel) > 0 {
+	if c.Runtime() == enum.RuntimeAgent && len(meta.AgentOptionsByModel) > 0 {
 		c.RestoreAgentOptionsByModel(meta.AgentOptionsByModel)
 	}
 	effort, ok := enum.ParseEffort(meta.Effort)
@@ -80,6 +88,11 @@ func (r *ConversationRepository) Load(ctx context.Context, convID string) (*aggr
 	c.SetUpstream(meta.Upstream)
 	if err := c.SetPersona(meta.PersonaID); err != nil {
 		return nil, fmt.Errorf("conversation %s: %w", meta.ID, err)
+	}
+	if meta.LastRetainedSidekick != nil {
+		if err := c.SetRetainedSidekick(meta.LastRetainedSidekick.ID, meta.LastRetainedSidekick.ExpiresAt); err != nil {
+			return nil, fmt.Errorf("conversation %s: lastRetainedSidekick: %w", meta.ID, err)
+		}
 	}
 	if meta.SidekickOf != "" {
 		if err := c.SetSidekickOf(meta.SidekickOf); err != nil {
@@ -123,6 +136,11 @@ func (r *ConversationRepository) Load(ctx context.Context, convID string) (*aggr
 	c.SetWorkspace(meta.Workspace)
 	if err := c.SetProject(meta.ProjectID); err != nil {
 		return nil, err
+	}
+	if meta.AutomationID != "" {
+		if err := c.SetAutomationID(meta.AutomationID); err != nil {
+			return nil, fmt.Errorf("conversation %s: %w", meta.ID, err)
+		}
 	}
 	c.SetPinned(meta.Pinned)
 	c.SetResident(meta.Resident)

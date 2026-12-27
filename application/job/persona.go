@@ -2,7 +2,9 @@ package job
 
 import (
 	"context"
+	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
@@ -52,13 +54,30 @@ func (d Deps) RoomPersona(ctx context.Context, conv *aggregate.Conversation) (st
 	if err != nil {
 		return "", err
 	}
+	standing := ""
 	switch {
 	case persona == "":
-		return role, nil
+		standing = role
 	case role == "":
-		return persona, nil
+		standing = persona
+	default:
+		standing = persona + "\n\n" + role
 	}
-	return persona + "\n\n" + role, nil
+	// The latest detached sidekick is standing lead context, never a
+	// transcript copy and never contact-scoped context. Its deadline comes
+	// from the detach commit itself, so the notice disappears when retention
+	// ends even if the sweep has not removed the files yet.
+	if _, scoped := dservice.ContactAccessFrom(ctx); !scoped {
+		if retained := conv.RetainedSidekick(); !retained.IsZero() && time.Now().UTC().Before(retained.ExpiresAt()) {
+			notice := fmt.Sprintf("Previous sidekick %s is detached; retained until %s. Use conversation_read or conversation_export with this conversationId.",
+				retained.ID(), retained.ExpiresAt().UTC().Format(time.RFC3339))
+			if standing != "" {
+				standing += "\n\n"
+			}
+			standing += notice
+		}
+	}
+	return standing, nil
 }
 
 // fusionRole is the doctrine of the room's part in a fusion: the lead's,
@@ -83,13 +102,10 @@ func (d Deps) fusionRole(ctx context.Context, conv *aggregate.Conversation) (str
 		return "", err
 	}
 	if f == nil {
-		// Leaving because the fusion itself is gone is still leaving it:
-		// the sidekick's context belongs to that fusion and must not keep
-		// running invisibly while the lead falls back to its own picks.
-		if err := ResetSidekickForFusionChange(ctx, d, conv.ID(), conv.FusionID(), ""); err != nil {
-			return "", err
-		}
-		return "", conv.SetFusion("")
+		// A missing fusion is reconciled on the job path before rendering;
+		// the renderer itself stays read-only so context estimates never
+		// detach a sidekick or rewrite the lead.
+		return "", nil
 	}
 	return strings.NewReplacer("{{FUSION}}", f.Name(), "{{SIDEKICK}}", bindingName(f.Sidekick().Binding())).Replace(prompt.SystemPrompt("fusion-lead")), nil
 }

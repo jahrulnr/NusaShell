@@ -1945,3 +1945,35 @@ func TestSandboxedRoomRoundTrips(t *testing.T) {
 		t.Fatal("a meta.json with sandboxed + agentId loaded")
 	}
 }
+
+func TestAutomationMarkerRoundTripsThroughMetaAndProjection(t *testing.T) {
+	r := newRepo(t)
+	conv := newConv(t, "cauto")
+	if err := conv.SetAutomationID("au_1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Save(t.Context(), conv); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := r.Load(t.Context(), "cauto")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.AutomationID() != "au_1" || !stored.IsAutomationRoom() {
+		t.Fatalf("hydrated marker = %q / room %v", stored.AutomationID(), stored.IsAutomationRoom())
+	}
+	info, err := r.Info(t.Context(), "cauto")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.AutomationID != "au_1" || !info.AutomationRoom() {
+		t.Fatalf("projected marker = %q / room %v", info.AutomationID, info.AutomationRoom())
+	}
+
+	if err := stored.SetProject("p_1"); err != nil {
+		t.Fatal(err)
+	}
+	if stored.IsAutomationRoom() || valueobject.AutomationRoom(info.AutomationID, "p_1") {
+		t.Fatal("project membership must take precedence over the automation marker")
+	}
+}

@@ -19,25 +19,36 @@ type metaRecord struct {
 	// Generation is the room incarnation's identity (ADR-0006): minted
 	// once, preserved by every rewrite, and the scope every durable input
 	// record carries so an old input can never run under a reused room id.
-	Generation     string            `json:"generation,omitempty"`
-	Title          string            `json:"title,omitempty"`
-	ProviderID     string            `json:"providerId,omitempty"`
-	ModelID        string            `json:"modelId,omitempty"`
-	Effort         string            `json:"effort,omitempty"`
-	Upstream       string            `json:"upstream,omitempty"`
-	PersonaID      string            `json:"personaId,omitempty"`
-	FusionID       string            `json:"fusionId,omitempty"`
-	SidekickOf     string            `json:"sidekickOf,omitempty"`
-	WatchOf        string            `json:"watchOf,omitempty"`
-	ReviewOf       string            `json:"reviewOf,omitempty"`
-	Build          *skillBuildRecord `json:"build,omitempty"`
-	Sandboxed      bool              `json:"sandboxed,omitempty"`
-	WorkerOf       string            `json:"workerOf,omitempty"`
-	WorkerGroup    string            `json:"workerGroup,omitempty"`
-	WorkerEnvelope string            `json:"workerEnvelope,omitempty"`
-	WorkerNotify   bool              `json:"workerNotify,omitempty"`
-	Workspace      string            `json:"workspace,omitempty"`
-	Environment    string            `json:"environment"`
+	Generation string `json:"generation,omitempty"`
+	Title      string `json:"title,omitempty"`
+	ProviderID string `json:"providerId,omitempty"`
+	ModelID    string `json:"modelId,omitempty"`
+	Effort     string `json:"effort,omitempty"`
+	Upstream   string `json:"upstream,omitempty"`
+	PersonaID  string `json:"personaId,omitempty"`
+	FusionID   string `json:"fusionId,omitempty"`
+	SidekickOf string `json:"sidekickOf,omitempty"`
+	// SidekickDetachedAt is optional additive state: absent means the room
+	// is its lead's live sidekick (or no sidekick at all). The pointer keeps
+	// a zero time out of records that predate retention.
+	SidekickDetachedAt *time.Time `json:"sidekickDetachedAt,omitempty"`
+	// SidekickPrepared is optional additive internal state: a reserved
+	// sidekick exists for its lead's runtime but cannot run before its
+	// first handoff clears the mark.
+	SidekickPrepared bool `json:"sidekickPrepared,omitempty"`
+	// LastRetainedSidekick is a lead's pointer to its newest detached
+	// sidekick; it is absent on ordinary rooms and older leads.
+	LastRetainedSidekick *retainedSidekickRecord `json:"lastRetainedSidekick,omitempty"`
+	WatchOf              string                  `json:"watchOf,omitempty"`
+	ReviewOf             string                  `json:"reviewOf,omitempty"`
+	Build                *skillBuildRecord       `json:"build,omitempty"`
+	Sandboxed            bool                    `json:"sandboxed,omitempty"`
+	WorkerOf             string                  `json:"workerOf,omitempty"`
+	WorkerGroup          string                  `json:"workerGroup,omitempty"`
+	WorkerEnvelope       string                  `json:"workerEnvelope,omitempty"`
+	WorkerNotify         bool                    `json:"workerNotify,omitempty"`
+	Workspace            string                  `json:"workspace,omitempty"`
+	Environment          string                  `json:"environment"`
 	// EnvironmentTargetID is the bound execution target's id — an SSH
 	// target's. Absent on records written before targets existed and on
 	// every non-SSH room.
@@ -47,6 +58,7 @@ type metaRecord struct {
 	StudioOptions       *mediaOptionsRecord                     `json:"studioOptions,omitempty"`
 	StudioParams        *studioParamsRecord                     `json:"studioParams,omitempty"`
 	ProjectID           string                                  `json:"projectId,omitempty"`
+	AutomationID        string                                  `json:"automationId,omitempty"`
 	Pinned              bool                                    `json:"pinned,omitempty"`
 	Resident            bool                                    `json:"resident,omitempty"`
 	MemoryOff           bool                                    `json:"memoryOff,omitempty"`
@@ -87,6 +99,11 @@ type metaRecord struct {
 	// migration: absent means the next turn builds the head.
 	Head      string            `json:"head,omitempty"`
 	Announced map[string]string `json:"announced,omitempty"`
+}
+
+type retainedSidekickRecord struct {
+	ID        string    `json:"id"`
+	ExpiresAt time.Time `json:"expiresAt"`
 }
 
 type turnFailureRecord struct {
@@ -165,6 +182,7 @@ func metaFor(conv *aggregate.Conversation) metaRecord {
 		PersonaID:           personaRecord(conv.PersonaID()),
 		FusionID:            conv.FusionID(),
 		SidekickOf:          conv.SidekickOf(),
+		SidekickPrepared:    conv.SidekickPrepared(),
 		WatchOf:             conv.WatchOf(),
 		ReviewOf:            conv.ReviewOf(),
 		Sandboxed:           conv.Sandboxed(),
@@ -178,6 +196,7 @@ func metaFor(conv *aggregate.Conversation) metaRecord {
 		AgentID:             conv.AgentID(),
 		Studio:              conv.Studio().String(),
 		ProjectID:           conv.ProjectID(),
+		AutomationID:        conv.AutomationID(),
 		Pinned:              conv.Pinned(),
 		Resident:            conv.Resident(),
 		MemoryOff:           conv.MemoryOff(),
@@ -191,6 +210,9 @@ func metaFor(conv *aggregate.Conversation) metaRecord {
 		Announced:           conv.Announced(),
 		// SystemPrompt is deliberately absent: the prompt ships embedded in
 		// the binary, so it is applied in memory, never persisted.
+	}
+	if retained := conv.RetainedSidekick(); !retained.IsZero() {
+		m.LastRetainedSidekick = &retainedSidekickRecord{ID: retained.ID(), ExpiresAt: retained.ExpiresAt()}
 	}
 	if f, ok := conv.Failure(); ok {
 		m.Failure = &turnFailureRecord{Status: f.Status, Code: f.Code, Message: f.Message, At: f.At, AfterText: f.AfterText}

@@ -32,6 +32,7 @@ type Config struct {
 	Browser       BrowserConfig       `json:"browser"`
 	Boss          BossConfig          `json:"boss"`
 	Chats         ChatsConfig         `json:"chats"`
+	Automation    AutomationConfig    `json:"automation"`
 	Leaderboard   LeaderboardConfig   `json:"leaderboard"`
 	Terminal      TerminalConfig      `json:"terminal"`
 	Computer      ComputerConfig      `json:"computer"`
@@ -57,6 +58,7 @@ func (c *Config) Normalize() {
 	c.Browser.Normalize()
 	c.Boss.Normalize()
 	c.Chats.Normalize()
+	c.Automation.Normalize()
 	c.Leaderboard.Normalize()
 	c.Terminal.Normalize()
 	c.Computer.Normalize()
@@ -184,6 +186,9 @@ func validate(raw []byte, strict bool) (Config, error) {
 		return Config{}, apperror.NewInternalError("config load failed", err)
 	}
 	if err := fresh.Chats.validate(); err != nil {
+		return Config{}, apperror.NewInternalError("config load failed", err)
+	}
+	if err := fresh.Automation.validate(); err != nil {
 		return Config{}, apperror.NewInternalError("config load failed", err)
 	}
 	if err := fresh.Leaderboard.validate(); err != nil {

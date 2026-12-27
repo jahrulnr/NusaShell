@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
@@ -46,7 +47,7 @@ func (r *ConversationRepository) Sidekick(ctx context.Context, leadID string) (d
 		return drepo.ConversationInfo{}, false, nil
 	}
 	meta, err := r.readMetaUnvalidated(sideID)
-	if err != nil || meta.SidekickOf != leadID {
+	if err != nil || meta.SidekickOf != leadID || meta.SidekickDetachedAt != nil {
 		if err != nil && apperror.As(err).StatusCode() != apperror.StatusNotFound {
 			return drepo.ConversationInfo{}, false, err
 		}
@@ -57,6 +58,55 @@ func (r *ConversationRepository) Sidekick(ctx context.Context, leadID string) (d
 		return drepo.ConversationInfo{}, false, nil
 	}
 	return infoForMeta(meta), true, nil
+}
+
+// DetachSidekick marks one live sidekick as detached without touching its
+// history or tool output. The first timestamp is authoritative: a repeated
+// detach of the same room only completes index retirement and never moves
+// the deadline. The meta write lands before the index write; a lookup also
+// treats a marked indexed room as stale, so a crash between the two cannot
+// make the detached room live again.
+func (r *ConversationRepository) DetachSidekick(ctx context.Context, id, leadID string, at time.Time) error {
+	if err := validID(id); err != nil {
+		return err
+	}
+	if err := validID(leadID); err != nil {
+		return err
+	}
+	if at.IsZero() {
+		return apperror.New(400, "sidekick detach time is required", nil)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	unlock, err := r.lockStore()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	meta, err := r.readMeta(id)
+	if err != nil {
+		return err
+	}
+	if meta.SidekickOf != leadID {
+		return apperror.New(409, "thread is not this lead's sidekick", fmt.Errorf("sidekick detach: room %s has lead %q, not %q", id, meta.SidekickOf, leadID))
+	}
+	if meta.SidekickDetachedAt == nil {
+		detached := at.UTC()
+		meta.SidekickDetachedAt = &detached
+		if err := r.writeMeta(id, meta); err != nil {
+			return err
+		}
+	}
+	index, err := r.readSidekickIndexLocked()
+	if err != nil {
+		return err
+	}
+	if index[leadID] == id {
+		delete(index, leadID)
+		return r.writeSidekickIndexLocked(index)
+	}
+	return nil
 }
 
 // readSidekickIndexLocked reads the reverse index, rebuilding it once when an
@@ -103,7 +153,7 @@ func (r *ConversationRepository) rebuildSidekickIndexLocked() (map[string]string
 			continue
 		}
 		meta, err := r.readMetaUnvalidated(entry.Name())
-		if err != nil || meta.SidekickOf == "" {
+		if err != nil || meta.SidekickOf == "" || meta.SidekickDetachedAt != nil {
 			continue
 		}
 		if _, exists := index[meta.SidekickOf]; !exists {
@@ -142,8 +192,17 @@ func (r *ConversationRepository) claimSidekickLocked(roomID, leadID, previousLea
 		return nil
 	}
 	if existing := index[leadID]; existing != "" && existing != roomID {
-		return apperror.New(409, "this lead already has a sidekick thread",
-			fmt.Errorf("sidekick index: lead %s already maps to room %s; refusing %s", leadID, existing, roomID))
+		existingMeta, readErr := r.readMetaUnvalidated(existing)
+		stale := readErr != nil || existingMeta.SidekickOf != leadID || existingMeta.SidekickDetachedAt != nil
+		if !stale {
+			return apperror.New(409, "this lead already has a sidekick thread",
+				fmt.Errorf("sidekick index: lead %s already maps to room %s; refusing %s", leadID, existing, roomID))
+		}
+		if readErr != nil && apperror.As(readErr).StatusCode() != apperror.StatusNotFound {
+			return readErr
+		}
+		delete(index, leadID)
+		dirty = true
 	}
 	if index[leadID] != roomID {
 		index[leadID] = roomID

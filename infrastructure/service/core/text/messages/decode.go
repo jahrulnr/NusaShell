@@ -8,6 +8,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	coretext "github.com/jahrulnr/nusashell/infrastructure/service/core/text"
 	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 )
 
@@ -114,7 +115,16 @@ func decodeUsage(u *UsageBody) (valueobject.Usage, error) {
 	if u == nil {
 		return valueobject.Usage{}, nil
 	}
-	return valueobject.NewUsage(u.InputTokens, u.CacheReadInputTokens, u.CacheCreationInputTokens, u.OutputTokens)
+	return valueobject.NewUsage(coretext.TokenCount(u.InputTokens), coretext.TokenCount(u.CacheReadInputTokens), coretext.TokenCount(u.CacheCreationInputTokens), u.OutputTokens)
+}
+
+// rawUsage preserves Anthropic's disjoint input and cache counters exactly
+// as reported.
+func (u *UsageBody) rawUsage() valueobject.RawTokenUsage {
+	if u == nil {
+		return valueobject.RawTokenUsage{}
+	}
+	return valueobject.RawTokenUsage{Input: u.InputTokens, CacheRead: u.CacheReadInputTokens, CacheCreationInput: u.CacheCreationInputTokens}
 }
 
 // statusError builds the routing-facing error for a non-200 response.

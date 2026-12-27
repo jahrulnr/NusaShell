@@ -209,10 +209,11 @@ type session struct {
 	// tools keys the MCP servers the session was opened with; a change
 	// reopens the session.
 	tools string
-	// alwaysAsk marks a contact-scoped session: it never resumes the
-	// owner's, the turn's fs and terminal requests pass the contact's
-	// access rules, and its options cannot change mid-turn.
+	// alwaysAsk marks a session whose permission mode is pinned to ask.
+	// scoped marks a contact-scoped session: it never resumes the owner's,
+	// and the turn's fs and terminal requests pass the contact's access rules.
 	alwaysAsk bool
+	scoped    bool
 	// profileSeen is the owner profile record this session last read.
 	profileSeen string
 	// personaSeen is the room persona this session last read; "" = none, so
@@ -675,15 +676,20 @@ type opened struct{ fresh, recovered bool }
 
 // ensureSession returns the conversation's session inside p, restoring the
 // stored one when the agent can, else opening a fresh one.
-func (r *Runtime) ensureSession(ctx context.Context, p *proc, a *aggregate.Agent, conv *aggregate.Conversation, cwd string, extra []string, servers []dservice.MCPServer, instructionOverride string, alwaysAsk bool) (s *session, how opened, err error) {
+func (r *Runtime) ensureSession(ctx context.Context, p *proc, a *aggregate.Agent, conv *aggregate.Conversation, cwd string, extra, roomFolders []string, servers []dservice.MCPServer, instructionOverride string, alwaysAsk, isolated bool) (s *session, how opened, err error) {
 	client := p.client
-	// The project's other folders go to every agent that takes them; an
-	// agent that does not is told about them in the session's instructions.
+	// Every extra folder rides the wire only for agents that advertise the
+	// capability. Room stores are different: when the wire cannot carry
+	// them, the client-side fs/terminal roots still include them so the
+	// session-note fallback is real; project folders are not broadened.
 	listed := extra
+	wireExtra := extra
+	clientExtra := extra
 	if !client.SupportsAdditionalDirectories() {
-		extra = nil
+		wireExtra = nil
+		clientExtra = roomFolders
 	}
-	folders := append([]string{cwd}, extra...)
+	folders := append([]string{cwd}, clientExtra...)
 	mcp := make([]acp.MCPServerConfig, 0, len(servers))
 	names := make([]string, 0, len(servers))
 	vars := func(m map[string]string) []acp.EnvVar {
@@ -716,11 +722,11 @@ func (r *Runtime) ensureSession(ctx context.Context, p *proc, a *aggregate.Agent
 	// Agents that take a system prompt get NusaShell's guidance appended
 	// to their own once per session, with the folders the room works in;
 	// the others get the same text ahead of their first input.
-	instructions := prompt.SystemPrompt("agent-session") + workspaceNote(cwd, listed)
-	if !alwaysAsk {
+	instructions := prompt.SystemPrompt("agent-session") + workspaceNote(cwd, listed, roomFolders)
+	if !isolated {
 		instructions += builtinSkillsNote(r.opts.BuiltinSkillsDir)
 	}
-	if conv.Resident() && !alwaysAsk {
+	if conv.Resident() && !isolated {
 		// The resident assistant's role rides the same standing
 		// instructions; the flag never changes for a room, so a reused
 		// session already carries it.
@@ -732,7 +738,7 @@ func (r *Runtime) ensureSession(ctx context.Context, p *proc, a *aggregate.Agent
 	replaced := false
 	r.mu.Lock()
 	if old := r.sessions[conv.ID()]; old != nil {
-		if !alwaysAsk && !old.alwaysAsk && old.proc == p && old.acpID == conv.AgentSession() && slices.Equal(old.folders, folders) && old.tools == tools && old.instructions == instructions {
+		if !isolated && !old.scoped && old.proc == p && old.acpID == conv.AgentSession() && slices.Equal(old.folders, folders) && old.tools == tools && old.instructions == instructions {
 			r.mu.Unlock()
 			return old, opened{}, nil
 		}
@@ -756,8 +762,8 @@ func (r *Runtime) ensureSession(ctx context.Context, p *proc, a *aggregate.Agent
 	}
 	var state acp.SessionState
 	stored := ""
-	if !alwaysAsk {
-		// A contact turn never resumes the owner's session: it opens fresh
+	if !isolated {
+		// An isolated turn never resumes the owner's session: it opens fresh
 		// so nothing the owner said or allowed reaches it.
 		stored = conv.AgentSession()
 	}
@@ -768,14 +774,14 @@ func (r *Runtime) ensureSession(ctx context.Context, p *proc, a *aggregate.Agent
 			// A v1 resume reattaches without replaying conversation history,
 			// so its pre-response updates are live synchronization, not noise.
 			r.ensureWorkspaceTrust(ctx, a, cwd)
-			state, err = client.ResumeSession(ctx, acp.ResumeSessionRequest{SessionID: stored, Cwd: cwd, AdditionalDirectories: extra, MCPServers: mcp, SystemPrompt: system})
+			state, err = client.ResumeSession(ctx, acp.ResumeSessionRequest{SessionID: stored, Cwd: cwd, AdditionalDirectories: wireExtra, MCPServers: mcp, SystemPrompt: system})
 		case client.SupportsLoad():
 			// session/load replays history as session/update notifications
 			// before this response. The response's wire position becomes the
 			// session's restoration boundary: replayed activity before it is
 			// dropped because this conversation's record is the source of truth.
 			r.ensureWorkspaceTrust(ctx, a, cwd)
-			state, err = client.LoadSession(ctx, acp.LoadSessionRequest{SessionID: stored, Cwd: cwd, AdditionalDirectories: extra, MCPServers: mcp, SystemPrompt: system})
+			state, err = client.LoadSession(ctx, acp.LoadSessionRequest{SessionID: stored, Cwd: cwd, AdditionalDirectories: wireExtra, MCPServers: mcp, SystemPrompt: system})
 			loadRestore = err == nil
 		default:
 			err = errors.New("agent cannot restore sessions")
@@ -793,11 +799,11 @@ func (r *Runtime) ensureSession(ctx context.Context, p *proc, a *aggregate.Agent
 	}
 	if !restored {
 		r.ensureWorkspaceTrust(ctx, a, cwd)
-		state, err = client.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, AdditionalDirectories: extra, MCPServers: mcp, SystemPrompt: system})
+		state, err = client.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, AdditionalDirectories: wireExtra, MCPServers: mcp, SystemPrompt: system})
 		if err != nil && system != nil && acp.IsInvalidParams(err) {
 			// An agent that advertises the capability but rejects the
 			// field still opens a plain session.
-			state, err = client.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, AdditionalDirectories: extra, MCPServers: mcp})
+			state, err = client.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, AdditionalDirectories: wireExtra, MCPServers: mcp})
 			takesSystemPrompt = false
 		}
 		if err != nil {
@@ -812,7 +818,7 @@ func (r *Runtime) ensureSession(ctx context.Context, p *proc, a *aggregate.Agent
 		}
 	}
 
-	if alwaysAsk && state.SessionID == conv.AgentSession() {
+	if isolated && state.SessionID == conv.AgentSession() {
 		// The agent answered a contact turn with the owner's own session
 		// id: whatever it resumes would carry the owner's context.
 		return nil, opened{}, apperror.NewCoded(502, "agent_contact_session", "This agent can't serve contacts: it reused the owner's session for a contact turn.", nil)
@@ -837,10 +843,10 @@ func (r *Runtime) ensureSession(ctx context.Context, p *proc, a *aggregate.Agent
 	if state.Models != nil {
 		catalogCurrentRaw = state.Models.CurrentModelID
 	}
-	s = &session{convID: conv.ID(), acpID: state.SessionID, proc: p, replaySeq: replaySeq, folders: folders, tools: tools, alwaysAsk: alwaysAsk, configs: state.ConfigOptions, modes: state.Modes,
+	s = &session{convID: conv.ID(), acpID: state.SessionID, proc: p, replaySeq: replaySeq, folders: folders, tools: tools, alwaysAsk: alwaysAsk, scoped: isolated, configs: state.ConfigOptions, modes: state.Modes,
 		configSeq: configSeq, modesSeq: modesSeq, catalogModels: catalogModels, catalogModelsKnown: catalogModelsKnown, catalogCurrent: catalogCurrent, catalogCurrentRaw: catalogCurrentRaw,
 		cost:         agentCost{baseline: !restored},
-		instructions: instructions, instructionsByPreamble: !takesSystemPrompt, warned: map[string]bool{}, preamble: preamble{recap: !restored, instructions: !takesSystemPrompt && (!restored || replaced)},
+		instructions: instructions, instructionsByPreamble: !takesSystemPrompt, warned: map[string]bool{}, preamble: preamble{recap: !restored, instructions: !takesSystemPrompt && (!restored || replaced || len(roomFolders) > 0)},
 		bgSeen: map[string]bool{}, wake: make(chan struct{})}
 	p.mu.Lock()
 	// Notifications and requests are routed by session id, so an agent that
@@ -868,21 +874,33 @@ func (r *Runtime) ensureSession(ctx context.Context, p *proc, a *aggregate.Agent
 // workspaceNote tells the agent which folders the thread works in when it
 // works in more than one: the first is where commands start, the rest are
 // the project's other folders, which the agent reaches by absolute path.
-func workspaceNote(cwd string, extra []string) string {
+func workspaceNote(cwd string, extra, roomFolders []string) string {
 	if len(extra) == 0 {
 		return ""
+	}
+	rooms := make(map[string]bool, len(roomFolders))
+	for _, dir := range roomFolders {
+		rooms[filepath.Clean(dir)] = true
 	}
 	var b strings.Builder
 	b.WriteString("\nThis thread works in several folders, not only the current directory. ")
 	b.WriteString("The primary folder, where commands start, is ")
 	b.WriteString(cwd)
 	b.WriteString(". It also works in:\n")
+	annotated := false
 	for _, dir := range extra {
 		b.WriteString("- ")
 		b.WriteString(dir)
+		if rooms[filepath.Clean(dir)] {
+			b.WriteString(" (NusaShell room store)")
+			annotated = true
+		}
 		b.WriteString("\n")
 	}
 	b.WriteString("Read, search, and change files in all of them by absolute path, as the task needs.\n")
+	if annotated {
+		b.WriteString("The NusaShell room store folders contain history JSONL and tool-output/.\n")
+	}
 	return b.String()
 }
 
@@ -918,19 +936,39 @@ func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent e
 	if in.Agent == nil || in.Conversation == nil {
 		return apperror.NewInternalError("agent prompt is incomplete", nil)
 	}
+	_, contactScoped := dservice.ContactAccessFrom(ctx)
+	isolated := in.AlwaysAsk || contactScoped
+	if isolated {
+		// A scoped or always-ask turn never receives hidden room-store reach.
+		// Drop that subset before the session key is built or opened; the
+		// defense is useless once a session or turn has started.
+		rooms := make(map[string]bool, len(in.RoomFolders))
+		for _, folder := range in.RoomFolders {
+			rooms[filepath.Clean(folder)] = true
+		}
+		kept := make([]string, 0, len(in.ExtraFolders))
+		for _, folder := range in.ExtraFolders {
+			if !rooms[filepath.Clean(folder)] {
+				kept = append(kept, folder)
+			}
+		}
+		in.ExtraFolders = kept
+		in.RoomFolders = nil
+		in.Transcript = nil
+	}
 	p, end, err := r.acquireProc(ctx, in.Agent)
 	if err != nil {
 		return err
 	}
 	defer end()
-	s, how, err := r.ensureSession(ctx, p, in.Agent, in.Conversation, in.Workspace, in.ExtraFolders, in.MCPServers, in.Instructions, in.AlwaysAsk)
+	s, how, err := r.ensureSession(ctx, p, in.Agent, in.Conversation, in.Workspace, in.ExtraFolders, in.RoomFolders, in.MCPServers, in.Instructions, in.AlwaysAsk, isolated)
 	if err != nil {
 		return err
 	}
-	if !in.AlwaysAsk {
+	if !isolated {
 		in.Conversation.SetAgentSession(s.acpID)
 	} else {
-		// The contact's session is this turn's alone: it is released when
+		// The isolated session is this turn's alone: it is released when
 		// the turn ends so the owner's stored handle — untouched above —
 		// is what the next owner turn resumes.
 		defer r.Release(context.WithoutCancel(ctx), in.Conversation.ID())
@@ -942,13 +980,15 @@ func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent e
 	if err := r.selectModel(ctx, s, in.Model); err != nil {
 		return err
 	}
-	if in.AlwaysAsk {
-		// A contact turn replays no stored option picks — an opaque bypass
-		// config included — and the session must prove its always-ask
-		// mode before anything is dispatched. Failure ends the turn here,
-		// before a sink or a prompt exists.
-		if err := r.requireAlwaysAsk(ctx, s); err != nil {
-			return err
+	if isolated {
+		// An isolated turn replays no stored option picks — an opaque bypass
+		// config included. Only a restricted contact turn also pins the
+		// agent's advertised always-ask mode; unrestricted contact access
+		// does not invent that requirement.
+		if in.AlwaysAsk {
+			if err := r.requireAlwaysAsk(ctx, s); err != nil {
+				return err
+			}
 		}
 	} else {
 		// An explicit turn model has already been applied; a session-option
@@ -2699,7 +2739,7 @@ func (h *handler) file(ctx context.Context, method string, params json.RawMessag
 	if write && sensitivePath(clean) {
 		return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: "writing secret or execution-control files is refused; do it outside the agent"}
 	}
-	if s.alwaysAsk {
+	if s.scoped {
 		// A contact turn's file access is the contact's policy, checked
 		// against the live turn's rules — before any workspace open.
 		turn := s.activeTurn()
@@ -2737,7 +2777,7 @@ func (h *handler) file(ctx context.Context, method string, params json.RawMessag
 		break
 	}
 	if ws == nil {
-		if s.alwaysAsk {
+		if s.scoped {
 			// A contact turn never reaches outside its session folders —
 			// the anchored fallback exists for the owner's convenience.
 			return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: "file operation not permitted by contact policy"}
@@ -2755,7 +2795,7 @@ func (h *handler) file(ctx context.Context, method string, params json.RawMessag
 	if write {
 		s.mu.Lock()
 		t = s.turn
-		if t != nil && !s.alwaysAsk {
+		if t != nil && !s.scoped {
 			approval.AgentBypassesPermissions = slices.ContainsFunc(sessionOptions(s.configs, s.modes), func(o dservice.AgentOption) bool {
 				return o.Category == "mode" && (o.Current == "bypass" || o.Current == "bypassPermissions") && o.Offers(o.Current)
 			})

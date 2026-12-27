@@ -32,6 +32,9 @@ func (app *ConversationApp) Info(ctx context.Context, id string) (drepo.Conversa
 	if err != nil {
 		return info, err
 	}
+	if !info.SidekickDetachedAt.IsZero() || info.SidekickPrepared {
+		return info, apperror.NewNotFoundError("conversation "+id, nil)
+	}
 	if _, _, err := deps.ProjectSidekick(ctx, &info); err != nil {
 		return info, err
 	}
@@ -64,7 +67,7 @@ func (app *ConversationApp) Info(ctx context.Context, id string) (drepo.Conversa
 		if err != nil {
 			return info, err
 		}
-		if ok {
+		if ok && !side.SidekickPrepared {
 			info.SidekickID = side.ID
 		}
 	}
@@ -144,6 +147,11 @@ func (app *ConversationApp) List(ctx context.Context) ([]drepo.ConversationInfo,
 		roomExists[r.ID] = true
 	}
 	rows = slices.DeleteFunc(rows, func(r drepo.ConversationInfo) bool {
+		// A detached sidekick is retained only for its original lead's tools:
+		// it never resurfaces as an owner thread, even when the lead is gone.
+		if !r.SidekickDetachedAt.IsZero() || r.SidekickPrepared {
+			return true
+		}
 		// A sidekick whose lead still exists is an implementation detail of
 		// that lead. One whose lead is gone is an orphan: hiding it would make
 		// a failed cascade invisible, so it surfaces as an ordinary row.

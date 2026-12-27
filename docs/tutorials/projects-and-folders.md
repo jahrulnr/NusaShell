@@ -13,6 +13,14 @@ A project groups related conversations and the folders they should work in. Use 
 
 Create a conversation from the project in the sidebar, or move an existing conversation into it from that conversation's menu. You can also ask an agent to create a project for existing folders; the agent can then start a new conversation in that project.
 
+## Import or save a VS Code workspace
+
+The project editor's **Add a folder** browser also shows `.code-workspace` files. Pick one to append its folders to the draft in the file's order, skipping roots already in the list. VS Code and Cursor workspace files may use `folders[].path` for a path relative to the workspace file or an absolute path, or `folders[].uri` for a local `file:` URI. Entries that cannot be used are named under **Skipped:**; a broken file or one with no usable folder does not change the draft.
+
+When the file has a `nusashell` object, the project name, instructions, pin, memory gates, and **Local models only** values it carries fill the same draft fields. Importing does not save the project: use **Create project** or **Save** when the draft is right.
+
+Use **Save workspace** in the project editor to write the current draft as a `.code-workspace` file that VS Code or Cursor can open. Choose a folder, edit the file name, and save. The project's folders are written in their primary-first order, relative to the workspace file when possible, and NusaShell's project fields go under the top-level `nusashell` key. Saving this file does not create or update the NusaShell project. If the file exists, NusaShell asks before replacing it; an existing `settings` object and other VS Code fields are preserved.
+
 ## Control project memory
 
 The project editor's **Enable global memory** and **Enable project memory** switches are both on by default. Turn one off when agents in this project should not use that memory scope: global memory is shared across projects, while project memory is shared by this project's threads. Thread-only memory is unaffected.

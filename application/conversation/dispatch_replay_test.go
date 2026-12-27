@@ -20,7 +20,7 @@ func TestAutomationDispatchSurvivesRestart(t *testing.T) {
 	release := holdRoom(t, app, "c_auto")
 	dispatch := valueobject.NewAutomationDispatch("au_9", "WEC CVE watch")
 	if _, err := app.Enqueue(ctx, "c_auto", "gw1", "m1", "run the watch", nil, appjob.SendOptions{
-		Origin: origin(enum.TurnOriginAutomation), Dispatch: &dispatch,
+		Origin: origin(enum.TurnOriginAutomation), Dispatch: &dispatch, AutomationWorkspace: t.TempDir(),
 	}); err != nil {
 		t.Fatal(err)
 	}

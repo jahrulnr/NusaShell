@@ -131,8 +131,8 @@ func ApplyPendingSelection(ctx context.Context, d Deps, conv *aggregate.Conversa
 	if sel.Fusion != nil {
 		if err := conv.SetFusion(*sel.Fusion); err != nil {
 			notice("the fusion you picked is not valid: " + err.Error())
-		} else if err := ResetSidekickForFusionChange(ctx, d, conv.ID(), beforeFusion, conv.FusionID()); err != nil {
-			return apperror.New(500, "the fusion changed but its old sidekick could not be reset", err)
+		} else if err := DetachSidekickForFusionChange(ctx, d, conv, beforeFusion, conv.FusionID()); err != nil {
+			return apperror.New(500, "the fusion changed but its old sidekick could not be detached", err)
 		}
 	}
 	if len(sel.Options) > 0 {
@@ -232,8 +232,24 @@ func applyPendingSelection(ctx context.Context, d Deps, conv *aggregate.Conversa
 	if err != nil || !ok {
 		return time.Time{}, false, err
 	}
+	retainedBefore := conv.RetainedSidekick()
+	fusionBefore := conv.FusionID()
 	if err := ApplyPendingSelection(ctx, d, conv, sel, onEvent); err != nil {
 		return time.Time{}, false, err
+	}
+	if conv.FusionID() != fusionBefore {
+		if err := d.Convs.Save(context.WithoutCancel(ctx), conv); err != nil {
+			if conv.RetainedSidekick() != retainedBefore {
+				return time.Time{}, false, apperror.New(500, "the old sidekick detached, but the thread state could not be saved", err)
+			}
+			return time.Time{}, false, apperror.New(500, "the fusion changed, but the thread state could not be saved", err)
+		}
+		// The fusion change itself is already durable, including its retained
+		// sidekick pointer. Replaying this parked selection after a pre-model
+		// failure would only repeat a change the room has already taken.
+		if err := d.Convs.ClearPendingSelection(context.WithoutCancel(ctx), conv.ID(), sel.AcceptedAt); err != nil {
+			slog.Warn("pending fusion selection not cleared", "conversation", conv.ID(), "error", err)
+		}
 	}
 	if d.Turns != nil {
 		d.Turns.ConsumePending(conv.ID(), sel.AcceptedAt)

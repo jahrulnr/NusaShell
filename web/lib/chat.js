@@ -21,6 +21,7 @@ import { offlineInstallFrame } from './offline.js';
 import { computerInstallFrame } from './computer.js';
 import { rememberOptionCatalog } from './fusions.js';
 import { modelRowId } from './models.js';
+import { createPagedCollection } from './paged.js';
 
 // studioKind lives in studio-intake.js with the intake rules that read it;
 // it is re-exported here because the room's studio medium is a chat
@@ -709,6 +710,7 @@ export function start() {
   loadSSHTargets();
   loadProjects();
   loadChannelRooms();
+  loadAutomationRooms();
   loadUsage();
   loadUsageCounts();
   setInterval(() => { if (!document.hidden) loadUsageCounts(); }, 30 * 60_000);
@@ -848,6 +850,112 @@ export async function loadConversations(more = false) {
   try { await flight; } finally { if (c.flight === flight) c.flight = null; }
 }
 
+// AUTOMATION_PAGE is the sidebar automation group's server page size and
+// the largest window it mounts at once.
+export const AUTOMATION_PAGE = 30;
+let automationRoomsCtl = null;
+let automationRoomsLoaded = false;
+let automationRoomsGeneration = 0;
+let automationTotal = 0;
+let automationLastMore = false;
+
+function automationRoomsController() {
+  if (automationRoomsCtl) return automationRoomsCtl;
+  automationRoomsCtl = createPagedCollection({
+    key: `sidebar:automationRooms:${automationRoomsGeneration}`,
+    paging: 'offset',
+    pageSize: AUTOMATION_PAGE,
+    keyOf: (x) => x.id,
+    fetchPage: async ({ offset = 0, limit, signal }) => {
+      const page = await api.conversations(offset, limit, { automationRooms: true, signal });
+      if (!signal.aborted) {
+        automationTotal = page.page.total;
+        noteRooms(page.data.map((x) => x.id));
+      }
+      const loadedPages = Math.ceil((automationRoomsCtl?.getState().rows.length || 0) / AUTOMATION_PAGE);
+      return {
+        items: page.data,
+        hasMore: page.page.hasMore,
+        // A replacement head is safe only while nothing past it is held;
+        // with lower pages mounted state must merge rather than drop them.
+        ...(offset === 0 && loadedPages <= 1 ? { replace: true } : {}),
+      };
+    },
+  });
+  automationRoomsLoaded = automationRoomsCtl.getState().rows.length > 0;
+  automationRoomsCtl.subscribe(mirrorAutomationRooms);
+  mirrorAutomationRooms();
+  return automationRoomsCtl;
+}
+
+function mirrorAutomationRooms() {
+  const ctl = automationRoomsCtl;
+  if (!ctl) return;
+  const snap = ctl.getState();
+  const status = snap.status === 'loading' ? 'loading'
+    : snap.status === 'error' ? 'error'
+    : automationRoomsLoaded || snap.rows.length ? 'ready' : 'idle';
+  const cur = state.automationRooms;
+  const next = {
+    ...cur,
+    items: snap.rows,
+    status,
+    error: snap.error,
+    total: automationTotal,
+    hasMore: snap.hasMore,
+    more: snap.status === 'more',
+  };
+  if (cur.items !== next.items || cur.status !== next.status || cur.error !== next.error || cur.total !== next.total || cur.hasMore !== next.hasMore || cur.more !== next.more) {
+    state.automationRooms = next;
+    emit();
+  }
+}
+
+function refreshAutomationRooms(deep = false) {
+  automationLastMore = false;
+  const ctl = automationRoomsController();
+  if (deep || ctl.getState().rows.length > AUTOMATION_PAGE) return ctl.reload();
+  return ctl.refreshHead(false);
+}
+
+// loadAutomationRooms reads the sidebar automation group's first or next
+// page. Without pages it starts the collection; with pages it is the quiet
+// freshness read, never a reset that blanks the rows the owner is reading.
+export async function loadAutomationRooms(more = false) {
+  automationLastMore = more === true;
+  const ctl = automationRoomsController();
+  if (more) return ctl.loadNext();
+  if (!ctl.getState().rows.length && ctl.getState().status !== 'error') {
+    const out = await ctl.loadFirst();
+    automationRoomsLoaded = true;
+    mirrorAutomationRooms();
+    return out;
+  }
+  return refreshAutomationRooms();
+}
+
+export function automationRoomsLastOperationMore() {
+  return automationLastMore;
+}
+
+export function setAutomationRoomsWindowStart(windowStart) {
+  if (state.automationRooms.windowStart === windowStart) return;
+  state.automationRooms = { ...state.automationRooms, windowStart };
+  emit();
+}
+
+// resetAutomationRoomsForTest drops the module collection and its cache key;
+// the app itself keeps one collection for the session.
+export function resetAutomationRoomsForTest() {
+  automationRoomsCtl?.dispose();
+  automationRoomsCtl = null;
+  automationRoomsLoaded = false;
+  automationRoomsGeneration++;
+  automationTotal = 0;
+  automationLastMore = false;
+  state.automationRooms = { status: 'idle', items: [], error: null, total: 0, hasMore: false, more: false, windowStart: 0 };
+}
+
 let convTimer;
 // refreshConversationsSoon batches bursts of list-affecting notices into
 // one refresh after `ms` — activity storms (and reconnects) collapse to
@@ -857,10 +965,11 @@ function refreshConversationsSoon(ms = 250) {
   convTimer = setTimeout(() => {
     loadConversations();
     loadBoss();
-    // Thread counts, the project lists, and the chats that answer a room
-    // change with the threads.
+    // Thread counts, the project lists, the chats that answer a room, and
+    // the automation group change with the threads.
     loadProjects();
     loadChannelRooms();
+    refreshAutomationRooms();
     for (const pid of Object.keys(state.projectThreads)) loadProjectThreads(pid);
   }, ms);
 }
@@ -2425,7 +2534,7 @@ const RECORD_FIELDS = ['title', 'projectId', 'pinned', 'resident', 'memoryOff', 
   // agent deleted elsewhere): without these two, sameRecords() would call the
   // answer unchanged and the page would keep claiming binding=ok until a
   // full reload (B-143).
-  'bindingStatus', 'bindingFallback',
+  'bindingStatus', 'bindingFallback', 'automationRoom',
   // The chats that answer the room (#50) change without touching anything
   // else a row shows: an unlinked chat must not leave the sidebar's Channels
   // section claiming the room until a reload.
@@ -2457,6 +2566,16 @@ export function applyRoomInfo(info) {
   const channels = state.channelRooms.items;
   const j = channels.findIndex((c) => c.id === info.id);
   if (j >= 0) state.channelRooms = { ...state.channelRooms, items: channels.map((c, k) => (k === j ? row(c) : c)) };
+  // The automation group is a server-filtered projection of the same record:
+  // a move into or out of a project changes membership here, not only the row.
+  const ctl = automationRoomsController();
+  const rows = ctl.getState().rows;
+  const held = rows.some((x) => x.id === info.id);
+  if (held) {
+    const deep = rows.length > AUTOMATION_PAGE;
+    ctl.updateItem(info.id, (prev) => (info.automationRoom ? row(prev) : null));
+    if (!info.automationRoom) void refreshAutomationRooms(deep);
+  } else if (info.automationRoom) void refreshAutomationRooms();
 }
 
 // persistSelection binds the room to what the picker shows, so a turn that
@@ -4076,9 +4195,19 @@ export async function deleteAllRooms() {
   state.convs = { items: [], total: 0, hasMore: false, status: 'loading', error: null, more: false };
   state.projectThreads = {};
   state.channelRooms = { status: 'idle', items: [], error: null, total: 0 };
+  if (automationRoomsCtl) {
+    automationRoomsCtl.dispose();
+    automationRoomsCtl = null;
+    automationRoomsLoaded = false;
+    automationRoomsGeneration++;
+    automationTotal = 0;
+    automationLastMore = false;
+    state.automationRooms = { status: 'idle', items: [], error: null, total: 0, hasMore: false, more: false, windowStart: 0 };
+  }
   navigate('#/');
   loadProjects();
   loadConversations();
+  loadAutomationRooms();
   emit();
   return res;
 }
@@ -4093,6 +4222,14 @@ function forgetThread(id) {
   state.convs.items = state.convs.items.filter((c) => c.id !== id);
   state.projectThreads = Object.fromEntries(Object.entries(state.projectThreads).map(([pid, list]) => [pid, list.filter((c) => c.id !== id)]));
   state.channelRooms = { ...state.channelRooms, items: state.channelRooms.items.filter((c) => c.id !== id) };
+  if (automationRoomsCtl) {
+    const rows = automationRoomsCtl.getState().rows;
+    if (rows.some((x) => x.id === id)) {
+      const deep = rows.length > AUTOMATION_PAGE;
+      automationRoomsCtl.updateItem(id, () => null);
+      void refreshAutomationRooms(deep);
+    }
+  }
   if (state.route.id === id) navigate('#/');
   loadProjects();
   loadConversations();

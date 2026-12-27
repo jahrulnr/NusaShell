@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -103,6 +104,9 @@ type App struct {
 	// sandboxProbe answers the host's confinement capability for the
 	// list view's sandbox field; nil reads as unavailable.
 	sandboxProbe func() (available bool, reason string)
+	// workspaceRoot resolves the configured automation workspace at launch;
+	// nil means the use case cannot prepare one.
+	workspaceRoot func() (string, error)
 
 	mu       sync.Mutex
 	cancel   context.CancelCauseFunc
@@ -134,6 +138,15 @@ func (a *App) Zone() string { return a.zone }
 func (a *App) UseSandboxGate(fn func(ctx context.Context, projectID string) error) {
 	a.mu.Lock()
 	a.sandboxGate = fn
+	a.mu.Unlock()
+}
+
+// UseWorkspaceRoot wires the configured root project-less automation rooms
+// work under. The closure reads live config, so a settings change reaches
+// rooms bound after it while existing workspace bindings stay unchanged.
+func (a *App) UseWorkspaceRoot(fn func() (string, error)) {
+	a.mu.Lock()
+	a.workspaceRoot = fn
 	a.mu.Unlock()
 }
 
@@ -1273,11 +1286,13 @@ func (a *App) launch(ctx context.Context, au aggregate.Automation, run *entity.A
 		}
 	}
 	convID := ""
+	var kept drepo.ConversationInfo
 	if au.Thread() == enum.AutomationThreadSame && au.ConversationID() != "" {
 		info, err := a.rooms.Info(ctx, au.ConversationID())
 		switch {
 		case err == nil && (au.FusionID() == "" || info.FusionID == au.FusionID()):
 			convID = au.ConversationID()
+			kept = info
 		case err == nil:
 			// The kept thread leads a different fusion — its history
 			// belongs to that runtime, so the run opens a new one.
@@ -1285,6 +1300,26 @@ func (a *App) launch(ctx context.Context, au aggregate.Automation, run *entity.A
 			// The kept thread is gone — the run opens a new one.
 		default:
 			finish(enum.RunFailed, apperror.As(err).Error())
+			return
+		}
+	}
+	workspace := ""
+	if au.ProjectID() == "" && kept.ProjectID == "" && kept.Workspace == "" {
+		a.mu.Lock()
+		rootOf := a.workspaceRoot
+		a.mu.Unlock()
+		var root string
+		var err error
+		if rootOf == nil {
+			err = errors.New("automation workspace is unavailable")
+		} else if root, err = rootOf(); err == nil {
+			workspace, err = valueobject.AutomationWorkspaceDir(root, au.ID())
+			if err == nil {
+				err = os.MkdirAll(workspace, 0o755)
+			}
+		}
+		if err != nil {
+			finish(enum.RunFailed, "Could not prepare the automation workspace: "+err.Error())
 			return
 		}
 	}
@@ -1311,7 +1346,7 @@ func (a *App) launch(ctx context.Context, au aggregate.Automation, run *entity.A
 		a.log.Warn("could not record a run", "automation", au.ID(), "error", err)
 	}
 	dispatch := valueobject.NewAutomationDispatch(au.ID(), au.Name())
-	opts := appjob.SendOptions{Agent: au.AgentID(), Fusion: au.FusionID(), Project: au.ProjectID(), Sandboxed: au.Sandboxed(),
+	opts := appjob.SendOptions{Agent: au.AgentID(), Fusion: au.FusionID(), Project: au.ProjectID(), Sandboxed: au.Sandboxed(), AutomationWorkspace: workspace,
 		Origin: valueobject.TurnOrigin{Kind: enum.TurnOriginAutomation, Name: au.Name()}, Dispatch: &dispatch}
 	// The reply's final text feeds the changed gate and the chain: deltas
 	// accumulate per assistant message, and a tool boundary means the text

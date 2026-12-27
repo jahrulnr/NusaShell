@@ -135,12 +135,12 @@ type messagePlaceholder struct {
 // UsageBody maps Responses usage — input_tokens is the INCLUSIVE total
 // (cached tokens are a subset), so decode goes through NewUsageFromTotal.
 type UsageBody struct {
-	InputTokens  int `json:"input_tokens"`
-	OutputTokens int `json:"output_tokens"`
-	TotalTokens  int `json:"total_tokens"`
-	CacheWrite   int `json:"cache_write_tokens"`
+	InputTokens  *int `json:"input_tokens"`
+	OutputTokens int  `json:"output_tokens"`
+	TotalTokens  int  `json:"total_tokens"`
+	CacheWrite   *int `json:"cache_write_tokens"`
 	InputDetails struct {
-		CachedTokens int `json:"cached_tokens"`
+		CachedTokens *int `json:"cached_tokens"`
 	} `json:"input_tokens_details"`
 }
 

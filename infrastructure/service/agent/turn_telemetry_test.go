@@ -115,6 +115,9 @@ func TestAgentTelemetryExactUsageWins(t *testing.T) {
 
 	res := acp.PromptResult{StopReason: "end_turn", Usage: json.RawMessage(`{"outputTokens":42}`)}
 	telemetry := finishTelemetry(t, sink, &events, res)
+	if telemetry.RawUsage.Output == nil || *telemetry.RawUsage.Output != 42 {
+		t.Fatalf("raw output = %+v, want reported 42", telemetry.RawUsage)
+	}
 	if telemetry.OutputEstimate != 0 {
 		t.Fatalf("output estimate = %d, want none beside exact usage", telemetry.OutputEstimate)
 	}
@@ -222,5 +225,15 @@ func TestAgentTelemetryBeforePromptMeasuresNothing(t *testing.T) {
 	telemetry := finishTelemetry(t, sink, &events, acp.PromptResult{StopReason: "end_turn"})
 	if telemetry.TTFTMS != 0 || telemetry.OutputEstimate != 0 {
 		t.Fatalf("pre-prompt telemetry = %+v, want zero", telemetry)
+	}
+}
+
+func TestAgentUsageReturnsRawWhenNormalizationRejects(t *testing.T) {
+	u, raw := usage(json.RawMessage(`{"inputTokens":-1,"outputTokens":2,"totalTokens":1}`))
+	if u != (valueobject.Usage{}) {
+		t.Fatalf("invalid normalized usage = %+v, want zero", u)
+	}
+	if raw.Input == nil || *raw.Input != -1 || raw.Output == nil || *raw.Output != 2 || raw.Total == nil || *raw.Total != 1 {
+		t.Fatalf("raw usage did not survive normalization rejection: %+v", raw)
 	}
 }

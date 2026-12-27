@@ -2,9 +2,13 @@ package repoconversation
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 )
 
 // AppendMessage appends one message line to active.jsonl without rewriting
@@ -27,12 +31,26 @@ func (r *ConversationRepository) AppendMessage(ctx context.Context, convID strin
 	if err != nil {
 		return false, err
 	}
+	if meta.SidekickDetachedAt != nil {
+		return false, apperror.New(410, "conversation detached", fmt.Errorf("sidekick room %s detached", convID))
+	}
+	activatePrepared := false
+	if meta.SidekickPrepared {
+		handoff := msg.Handoff()
+		if handoff.Kind != enum.HandoffFirst || handoff.ID != meta.SidekickOf {
+			return false, apperror.New(409, "sidekick waits for its first handoff", fmt.Errorf("prepared sidekick room %s cannot accept a message before its first handoff", convID))
+		}
+		activatePrepared = true
+	}
 	line := lineRecord{Type: lineMessage, Data: messageEnvelope(msg)}
 	if err := appendLine(filepath.Join(r.convDir(convID), activeFile), line); err != nil {
 		return false, err
 	}
 	meta.MessageCount++
 	meta.ActiveCount++
+	if activatePrepared {
+		meta.SidekickPrepared = false
+	}
 	if err := r.writeMeta(convID, meta); err != nil {
 		return true, err
 	}

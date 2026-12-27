@@ -1725,3 +1725,62 @@ func TestOtherTextFilesArriveAsText(t *testing.T) {
 		})
 	}
 }
+
+func TestRawUsageStreamAbsenceZeroAndHit(t *testing.T) {
+	cases := []struct {
+		name             string
+		usage            string
+		wantInput        int
+		wantCacheRead    int
+		wantRawInput     *int
+		wantRawCacheRead *int
+	}{
+		{"reported cache hit", `,"usage":{"input_tokens":100,"output_tokens":15,"input_tokens_details":{"cached_tokens":40}}`, 60, 40, rawIntPtr(100), rawIntPtr(40)},
+		{"usage without nested details", `,"usage":{"input_tokens":100,"output_tokens":15}`, 100, 0, rawIntPtr(100), nil},
+		{"omitted", "", 0, 0, nil, nil},
+		{"reported zero", `,"usage":{"input_tokens":0,"output_tokens":0,"input_tokens_details":{"cached_tokens":0}}`, 0, 0, rawIntPtr(0), rawIntPtr(0)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := &fakeCalls{}
+			_, prov, _ := newService(t, true, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.Write([]byte("data: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"hi\"}\n\n" +
+					"event: response.completed\n" +
+					"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hi\"}]}]" + tc.usage + "}}\n\n"))
+			})
+			svc := New(coretext.Options{FileStore: repoworkspace.NewLocal(), Calls: calls})
+			conv := newConv(t)
+			m, _ := entity.NewMessage(enum.RoleUser, "hi")
+			conv.Append(m)
+			model, _ := entity.NewModel("gpt-x")
+			if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil {
+				t.Fatal(err)
+			}
+			rec := calls.last(t)
+			if rec.Input != tc.wantInput || rec.CacheRead != tc.wantCacheRead {
+				t.Fatalf("normalized usage = in %d read %d, want %d/%d: %+v", rec.Input, rec.CacheRead, tc.wantInput, tc.wantCacheRead, rec)
+			}
+			assertRawCounter(t, "input", rec.RawUsage.Input, tc.wantRawInput)
+			assertRawCounter(t, "cache read", rec.RawUsage.CacheRead, tc.wantRawCacheRead)
+			if rec.RawUsage.Output != nil || rec.RawUsage.Total != nil {
+				t.Fatalf("Responses raw output/total must stay unreported: %+v", rec.RawUsage)
+			}
+		})
+	}
+}
+
+func rawIntPtr(n int) *int { return &n }
+
+func assertRawCounter(t *testing.T, name string, got, want *int) {
+	t.Helper()
+	if want == nil {
+		if got != nil {
+			t.Fatalf("raw %s = %d, want unreported", name, *got)
+		}
+		return
+	}
+	if got == nil || *got != *want {
+		t.Fatalf("raw %s = %v, want reported %d", name, got, *want)
+	}
+}

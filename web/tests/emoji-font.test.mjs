@@ -118,6 +118,36 @@ test('each emoji subset downloads only when a page shows its characters', () => 
   assert.equal(onDisk.size, 0, `vendored but unreferenced: ${[...onDisk].join(', ')}`);
 });
 
+// The WOFF2 table directory (WOFF2 §4.1) uses a six-bit table index in the
+// low flags bits; COLR and CPAL are indices 34 and 35.
+test('each bundled emoji subset contains a COLR color table and its palette', () => {
+  for (const { src } of emojiFontBodies()) {
+    const data = fs.readFileSync(path.join(fontsDir, src));
+    assert.equal(data.toString('ascii', 0, 4), 'wOF2', src);
+    const tables = new Set();
+    let offset = 48;
+    const skipBase128 = () => {
+      while (data.readUInt8(offset++) & 0x80) {}
+    };
+    for (let i = 0; i < data.readUInt16BE(12); i++) {
+      const flags = data.readUInt8(offset++);
+      const tag = flags & 0x3f;
+      const version = flags >> 6;
+      if (tag === 63) {
+        tables.add(data.toString('ascii', offset, offset + 4));
+        offset += 4;
+      } else if (tag === 34) {
+        tables.add('COLR');
+      } else if (tag === 35) {
+        tables.add('CPAL');
+      }
+      skipBase128();
+      if (tag === 10 || tag === 11 ? version !== 3 : version !== 0) skipBase128();
+    }
+    assert.ok(tables.has('COLR') && tables.has('CPAL'), `${src} lacks COLR or CPAL`);
+  }
+});
+
 test('emoji faces claim only emoji-presentation code points and sequence builders', () => {
   const faces = emojiFontBodies();
   assert.ok(faces.length > 0, 'fonts.css declares no bundled emoji face');

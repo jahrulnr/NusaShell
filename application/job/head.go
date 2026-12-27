@@ -56,6 +56,9 @@ type headSection struct {
 // step-boundary reminders — while a room without one commits the canonical
 // join and announces every section silently.
 func (d Deps) syncSystemHead(ctx context.Context, conv *aggregate.Conversation, driver EnvironmentDriver, origin valueobject.TurnOrigin) error {
+	if err := d.reconcileDeletedFusion(ctx, conv); err != nil {
+		return err
+	}
 	base := prompt.ConversationPrompt(conv.Resident() || conv.WatchOf() != "", "", "")
 	if dservice.ConfinedWorkspace(ctx) {
 		sections, _, err := d.headSections(ctx, conv, driver)

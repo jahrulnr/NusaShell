@@ -626,6 +626,7 @@ The config file holds tunables — never credentials — under these sections:
 | `terminal.memory.max` | size | `"0B"` | memory that commands, terminals, and local agents may use together, such as `"16GiB"`; `0` is 80% of RAM. Read at startup, so changes require a restart |
 | `agents.idle_timeout` | duration | `"5m0s"` | how long an agent's process may run no turn before the server stops it (at least `1m`); the next message starts it again. Read every minute, so a change needs no restart. An agent set `--auto-start` is never stopped |
 | `storage.dir` | string | `"./data"` | the data directory above |
+| `automation.workspace` | string | `"~/nusashell/automation"` | root under which each project-less automation keeps its own folder. It must be absolute or start with `~/`, applies to rooms a run newly binds and to a previously unbound reused room, and never moves a room that already has a workspace or belongs to a project |
 | `log.max_lines` | int | `2000` | rotate `active.jsonl` past this many records |
 | `log.max_files` | int | `9` | cap on compressed archives (10 files including active); oldest are pruned |
 | `leaderboard.thresholds.arena.frontier_min` / `.mid_min` | number | unset | LMArena cutoffs in Elo rating units — the only benchmark source: a matched model is `frontier` at/above `frontier_min`, `mid` at/above `mid_min`, `small` below. A bound left unset follows the fetched snapshot: 100 points below its best rating for `frontier_min`, 200 below for `mid_min` |

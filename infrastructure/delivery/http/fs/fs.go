@@ -1,5 +1,5 @@
 // Package fs is the Files pane's boundary — the workspace picker's
-// directory browse (directories only), the pane's paged listing, and
+// directory browse (with opt-in workspace files), the pane's paged listing, and
 // its file actions: create, rename, copy, move, trash, delete, upload,
 // and the bounded text read/write. Text contents and uploaded bytes do
 // cross this boundary; the rules — protection, collisions, conflicts,
@@ -26,6 +26,7 @@ import (
 	"github.com/jahrulnr/nusashell/application/filemanager"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/internal/transport"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
@@ -50,9 +51,10 @@ type rootDTO struct {
 }
 
 type entryDTO struct {
-	Name   string `json:"name"`
-	Path   string `json:"path"`
-	Hidden bool   `json:"hidden,omitempty"`
+	Name          string `json:"name"`
+	Path          string `json:"path"`
+	Hidden        bool   `json:"hidden,omitempty"`
+	WorkspaceFile bool   `json:"workspaceFile,omitempty"`
 }
 
 type fileEntryDTO struct {
@@ -92,6 +94,21 @@ type textFileDTO struct {
 	Digest string `json:"digest"`
 }
 
+type workspaceProjectDTO struct {
+	Name                 *string `json:"name,omitempty"`
+	Instructions         *string `json:"instructions,omitempty"`
+	Pinned               *bool   `json:"pinned,omitempty"`
+	MemoryGlobalEnabled  *bool   `json:"memoryGlobalEnabled,omitempty"`
+	MemoryProjectEnabled *bool   `json:"memoryProjectEnabled,omitempty"`
+	LocalModelsOnly      *bool   `json:"localModelsOnly,omitempty"`
+}
+
+type codeWorkspaceDTO struct {
+	Folders   []string             `json:"folders"`
+	Nusashell *workspaceProjectDTO `json:"nusashell,omitempty"`
+	Skipped   []string             `json:"skipped,omitempty"`
+}
+
 // ConsentService is the application use case behind the meaning-consent
 // endpoints; nil leaves them unregistered.
 type ConsentService interface {
@@ -117,6 +134,8 @@ func Register(api *gin.RouterGroup, tree drepo.FileTree, files *filemanager.App,
 		api.PUT("/fs/upload", func(c *gin.Context) { uploadEntry(c, files) })
 		api.GET("/fs/text", func(c *gin.Context) { readText(c, files) })
 		api.PUT("/fs/text", func(c *gin.Context) { writeText(c, files) })
+		api.GET("/fs/code-workspace", func(c *gin.Context) { readCodeWorkspace(c, files) })
+		api.PUT("/fs/code-workspace", func(c *gin.Context) { writeCodeWorkspace(c, files) })
 	}
 	if consent != nil {
 		api.GET("/fs/meaning-consent", func(c *gin.Context) { getConsent(c, consent) })
@@ -305,6 +324,68 @@ func writeText(c *gin.Context, files *filemanager.App) {
 	c.JSON(http.StatusOK, textFileDTO{Path: t.Path, Text: t.Text, Digest: t.Digest})
 }
 
+func workspaceProjectOut(p valueobject.WorkspaceProject) *workspaceProjectDTO {
+	out := &workspaceProjectDTO{
+		Name: p.Name, Instructions: p.Instructions, Pinned: p.Pinned,
+		MemoryGlobalEnabled: p.MemoryGlobalEnabled, MemoryProjectEnabled: p.MemoryProjectEnabled,
+		LocalModelsOnly: p.LocalModelsOnly,
+	}
+	if out.Name == nil && out.Instructions == nil && out.Pinned == nil && out.MemoryGlobalEnabled == nil && out.MemoryProjectEnabled == nil && out.LocalModelsOnly == nil {
+		return nil
+	}
+	return out
+}
+
+func workspaceProjectIn(p *workspaceProjectDTO) valueobject.WorkspaceProject {
+	if p == nil {
+		return valueobject.WorkspaceProject{}
+	}
+	return valueobject.WorkspaceProject{
+		Name: p.Name, Instructions: p.Instructions, Pinned: p.Pinned,
+		MemoryGlobalEnabled: p.MemoryGlobalEnabled, MemoryProjectEnabled: p.MemoryProjectEnabled,
+		LocalModelsOnly: p.LocalModelsOnly,
+	}
+}
+
+// readCodeWorkspace resolves the workspace file's local roots for the
+// project picker.
+func readCodeWorkspace(c *gin.Context, files *filemanager.App) {
+	out, err := files.ReadCodeWorkspace(c.Request.Context(), c.Query("path"))
+	if err != nil {
+		respond(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, codeWorkspaceDTO{Folders: out.Folders, Nusashell: workspaceProjectOut(out.Project), Skipped: out.Skipped})
+}
+
+// writeCodeWorkspace creates or digest-replaces one workspace file without
+// touching the project record.
+func writeCodeWorkspace(c *gin.Context, files *filemanager.App) {
+	var in struct {
+		Dir       string               `json:"dir"`
+		Name      string               `json:"name"`
+		Folders   []string             `json:"folders"`
+		Nusashell *workspaceProjectDTO `json:"nusashell"`
+		Digest    string               `json:"digest,omitempty"`
+	}
+	if !transport.DecodeJSONLimit(c, &in, textBodyLimit, "request body exceeds 8 MiB") {
+		return
+	}
+	if in.Nusashell == nil {
+		transport.WriteProblem(c, 400, "invalid_argument", "nusashell is required")
+		return
+	}
+	path, err := files.WriteCodeWorkspace(c.Request.Context(), filemanager.CodeWorkspaceSave{
+		Dir: in.Dir, Name: in.Name, Folders: in.Folders,
+		Project: workspaceProjectIn(in.Nusashell), Digest: in.Digest,
+	})
+	if err != nil {
+		respond(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"path": path})
+}
+
 func entryJSON(e filemanager.Entry) fileEntryDTO {
 	return fileEntryDTO{
 		Name: e.Name, Path: e.Path, Kind: string(e.Kind),
@@ -324,6 +405,12 @@ func resultJSON(r filemanager.Result) fileResultDTO {
 }
 
 func browse(c *gin.Context, tree drepo.FileTree) {
+	workspaceFiles := c.Query("workspaceFiles")
+	if workspaceFiles != "" && workspaceFiles != "true" {
+		transport.WriteProblem(c, 400, "invalid_argument", "workspaceFiles must be true when present")
+		return
+	}
+	includeWorkspaceFiles := workspaceFiles == "true"
 	dir := strings.TrimSpace(c.Query("path"))
 	if dir == "" {
 		home, err := tree.HomeDir()
@@ -364,29 +451,41 @@ func browse(c *gin.Context, tree drepo.FileTree) {
 	}
 	truncated := false
 	for _, e := range ents {
-		if !e.IsDir() && e.Type()&os.ModeSymlink == 0 {
-			continue // picker feeds directories; symlinks get statted below
-		}
+		isDir := e.IsDir()
+		workspaceFile := false
 		if e.Type()&os.ModeSymlink != 0 {
-			// A symlink counts only if it resolves to a directory — the
-			// picker navigates real trees.
+			// A link counts only when it resolves to a directory or, in the
+			// project picker's opt-in listing, a regular workspace file.
 			fi, err := tree.Stat(filepath.Join(dir, e.Name()))
-			if err != nil || !fi.IsDir() {
+			if err != nil {
 				continue
 			}
+			isDir = fi.IsDir()
+			workspaceFile = includeWorkspaceFiles && !isDir && fi.Mode().IsRegular() && strings.HasSuffix(strings.ToLower(e.Name()), ".code-workspace")
+		} else if !isDir {
+			workspaceFile = includeWorkspaceFiles && e.Type().IsRegular() && strings.HasSuffix(strings.ToLower(e.Name()), ".code-workspace")
+		}
+		if !isDir && !workspaceFile {
+			continue
 		}
 		if len(out.Entries) >= maxEntries {
 			truncated = true
 			break
 		}
 		out.Entries = append(out.Entries, entryDTO{
-			Name:   e.Name(),
-			Path:   filepath.Join(dir, e.Name()),
-			Hidden: strings.HasPrefix(e.Name(), "."),
+			Name:          e.Name(),
+			Path:          filepath.Join(dir, e.Name()),
+			Hidden:        strings.HasPrefix(e.Name(), "."),
+			WorkspaceFile: workspaceFile,
 		})
 	}
 	out.Truncated = truncated
-	sort.Slice(out.Entries, func(i, j int) bool { return out.Entries[i].Name < out.Entries[j].Name })
+	sort.Slice(out.Entries, func(i, j int) bool {
+		if out.Entries[i].WorkspaceFile != out.Entries[j].WorkspaceFile {
+			return !out.Entries[i].WorkspaceFile
+		}
+		return out.Entries[i].Name < out.Entries[j].Name
+	})
 	c.JSON(http.StatusOK, out)
 }
 

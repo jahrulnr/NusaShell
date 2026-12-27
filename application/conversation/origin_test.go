@@ -16,6 +16,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
 	repoprovider "github.com/jahrulnr/nusashell/infrastructure/repository/provider"
+	repoworkspace "github.com/jahrulnr/nusashell/infrastructure/repository/workspace"
 )
 
 // storedUser finds the stored user line with the given text and reports
@@ -187,7 +188,8 @@ func originStack(t *testing.T, svc dservice.TextModelService) (*ConversationApp,
 	convs := repoconversation.NewConversationRepository(t.TempDir())
 	app := New(convs, providers,
 		map[enum.Environment]appjob.EnvironmentDriver{enum.EnvironmentLocal: appjob.EnvironmentBundle{
-			Services: map[enum.Style]dservice.TextModelService{enum.StyleCompletion: svc},
+			WorkspaceStore: repoworkspace.NewLocal(),
+			Services:       map[enum.Style]dservice.TextModelService{enum.StyleCompletion: svc},
 		}},
 		config.NewConfig(), nil, "", nil, nil, WithCredentials(testCredentials{}))
 	seed, _ := aggregate.NewConversation("room")
@@ -208,10 +210,16 @@ func TestOriginWebSteerRescuedFromAutomationTurn(t *testing.T) {
 	sent := make(chan error, 1)
 	go func() {
 		dispatch := valueobject.NewAutomationDispatch("au_1", "nightly")
-		_, err := app.Send(t.Context(), "room", "gw1", "m1", "automation prompt", nil, appjob.SendOptions{Origin: origin(enum.TurnOriginAutomation), Dispatch: &dispatch}, nil)
+		_, err := app.Send(t.Context(), "room", "gw1", "m1", "automation prompt", nil, appjob.SendOptions{Origin: origin(enum.TurnOriginAutomation), Dispatch: &dispatch, AutomationWorkspace: t.TempDir()}, nil)
 		sent <- err
 	}()
-	<-svc.entered
+	select {
+	case <-svc.entered:
+	case err := <-sent:
+		t.Fatalf("automation turn ended before reaching its runtime: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("automation turn never reached its runtime")
+	}
 	if _, _, err := app.SteerInput(t.Context(), "room", valueobject.UserInput{Text: "rescued steer", Origin: enum.TurnOriginWeb, InputID: "st-rescue"}); err != nil {
 		t.Fatal(err)
 	}
@@ -351,6 +359,7 @@ func TestOriginNonOwnerTurns(t *testing.T) {
 		case enum.TurnOriginAutomation:
 			d := valueobject.NewAutomationDispatch("au_1", "nightly")
 			opts.Dispatch = &d
+			opts.AutomationWorkspace = t.TempDir()
 		case enum.TurnOriginBoard:
 			d := valueobject.NewBoardDispatch("tk_1", "#1", "Ticket", "p1", valueobject.OwnerActor())
 			opts.Dispatch = &d

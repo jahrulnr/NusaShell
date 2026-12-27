@@ -16,6 +16,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/jahrulnr/nusashell/application/filemanager"
+	repocodeworkspace "github.com/jahrulnr/nusashell/infrastructure/repository/codeworkspace"
 	repofiletree "github.com/jahrulnr/nusashell/infrastructure/repository/filetree"
 )
 
@@ -26,7 +27,7 @@ func newMux(t *testing.T, protected ...string) (*gin.Engine, string) {
 	gin.SetMode(gin.TestMode)
 	root := t.TempDir()
 	fm := repofiletree.NewLocal()
-	files := filemanager.New(fm, protected, runtime.GOOS)
+	files := filemanager.New(fm, protected, runtime.GOOS, repocodeworkspace.Codec{})
 	r := gin.New()
 	Register(r.Group("/api"), fm, files, nil)
 	return r, root
@@ -756,4 +757,199 @@ func TestTextEndpoints(t *testing.T) {
 	if rec.Code != 413 {
 		t.Fatalf("oversize write status = %d", rec.Code)
 	}
+}
+
+func TestBrowseWorkspaceFilesOptIn(t *testing.T) {
+	r, root := newMux(t)
+	if err := os.Mkdir(filepath.Join(root, "adir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(root, "Team.CODE-WORKSPACE"), `{"folders":[]}`)
+	write(t, filepath.Join(root, ".hidden.code-workspace"), `{"folders":[]}`)
+	write(t, filepath.Join(root, "notes.txt"), "x")
+
+	rec := do(r, "GET", "/api/fs/browse?path="+url.QueryEscape(root), "")
+	if rec.Code != 200 {
+		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	var plain browseDTO
+	if err := json.Unmarshal(rec.Body.Bytes(), &plain); err != nil {
+		t.Fatal(err)
+	}
+	if len(plain.Entries) != 1 || plain.Entries[0].Name != "adir" || plain.Entries[0].WorkspaceFile {
+		t.Fatalf("default entries = %+v", plain.Entries)
+	}
+
+	rec = do(r, "GET", "/api/fs/browse?path="+url.QueryEscape(root)+"&workspaceFiles=true", "")
+	if rec.Code != 200 {
+		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	var out browseDTO
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Entries) != 3 {
+		t.Fatalf("entries = %+v", out.Entries)
+	}
+	if out.Entries[0].Name != "adir" || out.Entries[0].WorkspaceFile {
+		t.Fatalf("directory did not sort first: %+v", out.Entries)
+	}
+	if !out.Entries[1].WorkspaceFile || !out.Entries[1].Hidden || out.Entries[1].Name != ".hidden.code-workspace" {
+		t.Fatalf("hidden workspace entry = %+v", out.Entries[1])
+	}
+	if !out.Entries[2].WorkspaceFile || out.Entries[2].Hidden || out.Entries[2].Name != "Team.CODE-WORKSPACE" {
+		t.Fatalf("workspace entry = %+v", out.Entries[2])
+	}
+}
+
+func TestBrowseWorkspaceFilesRejectsBadFlag(t *testing.T) {
+	r, root := newMux(t)
+	rec := do(r, "GET", "/api/fs/browse?path="+url.QueryEscape(root)+"&workspaceFiles=yes", "")
+	if rec.Code != 400 {
+		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	_, code := problem(t, rec)
+	if code != "invalid_argument" {
+		t.Fatalf("code = %q", code)
+	}
+}
+
+func workspaceFileURI(path string) string {
+	p := filepath.ToSlash(path)
+	if runtime.GOOS == "windows" && len(p) >= 2 && p[1] == ':' {
+		p = "/" + p
+	}
+	return (&url.URL{Scheme: "file", Path: p}).String()
+}
+
+func TestCodeWorkspaceHTTPImport(t *testing.T) {
+	r, root := newMux(t)
+	one := filepath.Join(root, "one")
+	space := filepath.Join(root, "space dir")
+	mkdirTest(t, one)
+	mkdirTest(t, space)
+	uri := workspaceFileURI(space)
+	if !strings.Contains(uri, "%20") {
+		t.Fatalf("test URI %q does not exercise percent encoding", uri)
+	}
+	ws := filepath.Join(root, "team.code-workspace")
+	write(t, ws, `{
+  // jsonc
+  "folders":[{"path":"one"},{"uri":"`+uri+`"},{"path":"missing"},{"uri":"https://example.test/x"}],
+  "nusashell":{"name":"","pinned":false,"memoryGlobalEnabled":false}
+}`)
+	rec := do(r, "GET", "/api/fs/code-workspace?path="+url.QueryEscape(ws), "")
+	if rec.Code != 200 {
+		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	var out codeWorkspaceDTO
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Folders) != 2 || out.Folders[0] != one || out.Folders[1] != space {
+		t.Fatalf("folders = %+v want %q,%q", out.Folders, one, space)
+	}
+	if len(out.Skipped) != 2 || out.Skipped[0] != "missing" || out.Skipped[1] != "https://example.test/x" {
+		t.Fatalf("skipped = %+v", out.Skipped)
+	}
+	if out.Nusashell == nil || out.Nusashell.Name == nil || *out.Nusashell.Name != "" || out.Nusashell.Pinned == nil || *out.Nusashell.Pinned != false || out.Nusashell.MemoryGlobalEnabled == nil || *out.Nusashell.MemoryGlobalEnabled != false {
+		t.Fatalf("nusashell = %+v", out.Nusashell)
+	}
+}
+
+func mkdirTest(t *testing.T, path string) {
+	t.Helper()
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCodeWorkspaceHTTPWriteConflictAndReplace(t *testing.T) {
+	r, root := newMux(t)
+	folder := filepath.Join(root, "folder")
+	mkdirTest(t, folder)
+	body := `{"dir":` + strconvQuote(root) + `,"name":"team.code-workspace","folders":[` + strconvQuote(folder) + `],"nusashell":{"name":"Team","instructions":"","pinned":false}}`
+	rec := do(r, "PUT", "/api/fs/code-workspace", body)
+	if rec.Code != 200 {
+		t.Fatalf("create status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	var created struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.Path != filepath.Join(root, "team.code-workspace") {
+		t.Fatalf("path = %q", created.Path)
+	}
+
+	rec = do(r, "PUT", "/api/fs/code-workspace", body)
+	if rec.Code != 409 {
+		t.Fatalf("conflict status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	var problemDoc map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &problemDoc); err != nil {
+		t.Fatal(err)
+	}
+	if problemDoc["code"] != "name_exists" || problemDoc["digest"] == "" {
+		t.Fatalf("problem = %+v", problemDoc)
+	}
+
+	// A confirmed replace preserves settings already in the target.
+	existing := `{"folders":[{"path":"old"}],"settings":{"editor.tabSize":2},"nusashell":{"name":"old"}}`
+	write(t, created.Path, existing)
+	rec = do(r, "GET", "/api/fs/text?path="+url.QueryEscape(created.Path), "")
+	var textDoc textFileDTO
+	if err := json.Unmarshal(rec.Body.Bytes(), &textDoc); err != nil {
+		t.Fatal(err)
+	}
+	confirmed := `{"dir":` + strconvQuote(root) + `,"name":"team.code-workspace","folders":[` + strconvQuote(folder) + `],"nusashell":{"name":"Team","instructions":"","pinned":false},"digest":` + strconvQuote(textDoc.Digest) + `}`
+	rec = do(r, "PUT", "/api/fs/code-workspace", confirmed)
+	if rec.Code != 200 {
+		t.Fatalf("replace status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	data, err := os.ReadFile(created.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"editor.tabSize": 2`) || !strings.Contains(string(data), `"path": "folder"`) {
+		t.Fatalf("replaced file = %s", data)
+	}
+}
+
+func TestCodeWorkspaceHTTPConfirmedOverwriteOfMalformedFileLeavesBytes(t *testing.T) {
+	for _, existing := range []string{"", `{"settings":`} {
+		t.Run(fmt.Sprintf("existing-%d", len(existing)), func(t *testing.T) {
+			r, root := newMux(t)
+			folder := filepath.Join(root, "folder")
+			mkdirTest(t, folder)
+			target := filepath.Join(root, "team.code-workspace")
+			write(t, target, existing)
+			rec := do(r, "GET", "/api/fs/text?path="+url.QueryEscape(target), "")
+			if rec.Code != 200 {
+				t.Fatalf("read status = %d body = %s", rec.Code, rec.Body.String())
+			}
+			var textDoc textFileDTO
+			if err := json.Unmarshal(rec.Body.Bytes(), &textDoc); err != nil {
+				t.Fatal(err)
+			}
+			confirmed := `{"dir":` + strconvQuote(root) + `,"name":"team.code-workspace","folders":[` + strconvQuote(folder) + `],"nusashell":{"name":"Team"},"digest":` + strconvQuote(textDoc.Digest) + `}`
+			rec = do(r, "PUT", "/api/fs/code-workspace", confirmed)
+			if rec.Code != 400 {
+				t.Fatalf("status = %d body = %s, want malformed existing refused", rec.Code, rec.Body.String())
+			}
+			data, err := os.ReadFile(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(data) != existing {
+				t.Fatalf("existing bytes changed: %q -> %q", existing, data)
+			}
+		})
+	}
+}
+
+func strconvQuote(s string) string {
+	data, _ := json.Marshal(s)
+	return string(data)
 }

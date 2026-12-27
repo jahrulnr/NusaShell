@@ -69,12 +69,12 @@ func TestWorkerOfRefusesPaging(t *testing.T) {
 // with workerOf is a 400, not a silent precedence.
 func TestWorkerOfRefusesNarrowing(t *testing.T) {
 	room := &liveRoom{info: drepo.ConversationInfo{ID: "c_p"}}
-	for _, q := range []string{"projectId=p_x", "channelLinked=true"} {
+	for _, q := range []string{"projectId=p_x", "channelLinked=true", "automationRooms=true"} {
 		rec := serveRoom(t, room, http.MethodGet, "/api/conversations?workerOf=c_p&"+q, "")
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("workerOf&%s = %d, want 400: %s", q, rec.Code, rec.Body.String())
 		}
-		if want := "workerOf cannot be combined with projectId or channelLinked"; !strings.Contains(rec.Body.String(), want) {
+		if want := "workerOf cannot be combined with projectId, channelLinked, or automationRooms"; !strings.Contains(rec.Body.String(), want) {
 			t.Fatalf("workerOf&%s body = %s, want the exact refusal %q", q, rec.Body.String(), want)
 		}
 	}

@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
@@ -26,28 +27,34 @@ var (
 // Slice and map getters share internal storage by design — this is an
 // internal domain, not a defensive boundary.
 type Conversation struct {
-	id             string
-	providerID     string                 // bound provider/account id for resume — strict DDD: aggregate roots reference by id, resolved via Provider repository
-	modelID        string                 // bound model id on that providerID — Send may still override per request
-	effort         enum.Effort            // reasoning effort the owner picked for the room; unset = the model's configured effort
-	upstream       string                 // aggregator backend the owner pinned for the room; "" = the provider decides
-	personaID      string                 // the persona the owner picked for the room; "" = DefaultPersonaID
-	fusionID       string                 // the fusion the room leads; "" = the room runs alone
-	sidekickOf     string                 // the lead room this room is the sidekick of; "" = an owner's room
-	watchOf        string                 // the resident room this room is the heartbeat watch room of; "" = not a watch room
-	workerOf       string                 // the parent room this ephemeral worker reports its settlement to; "" = not a worker
-	workerGroup    string                 // the optional label the spawner gave this worker set
-	workerEnvelope enum.WorkerEnvelope    // the capability boundary the worker's turns run under; "" = unrestricted
-	workerNotify   bool                   // the settlement also reaches the parent's origin chat
-	reviewOf       string                 // the skill review scope this room ran a pass for; "" = an ordinary room
-	build          valueobject.SkillBuild // the skill build this room exists for; zero = an ordinary room
-	sandboxed      bool                   // the room's turns run confined to the project's folders (#395); once set it never comes off — the room keeps strangers' text
-	systemPrompt   string
-	head           string            // committed system head; "" = not yet committed
-	announced      map[string]string // section name -> text last announced to the model
-	title          string            // optional display title for conversation lists
-	workspace      string            // absolute directory the room's tools work in; empty = the delivery's default
-	environment    enum.Environment
+	id         string
+	providerID string      // bound provider/account id for resume — strict DDD: aggregate roots reference by id, resolved via Provider repository
+	modelID    string      // bound model id on that providerID — Send may still override per request
+	effort     enum.Effort // reasoning effort the owner picked for the room; unset = the model's configured effort
+	upstream   string      // aggregator backend the owner pinned for the room; "" = the provider decides
+	personaID  string      // the persona the owner picked for the room; "" = DefaultPersonaID
+	fusionID   string      // the fusion the room leads; "" = the room runs alone
+	sidekickOf string      // the lead room this room is the sidekick of; "" = an owner's room
+	// sidekickPrepared marks a room the lead worker reserved before the
+	// first handoff; storage clears it when that handoff is appended.
+	sidekickPrepared bool
+	// lastRetainedSidekick is the lead's pointer to its newest detached
+	// sidekick; zero on sidekicks themselves and on leads without one.
+	lastRetainedSidekick valueobject.RetainedSidekick
+	watchOf              string                 // the resident room this room is the heartbeat watch room of; "" = not a watch room
+	workerOf             string                 // the parent room this ephemeral worker reports its settlement to; "" = not a worker
+	workerGroup          string                 // the optional label the spawner gave this worker set
+	workerEnvelope       enum.WorkerEnvelope    // the capability boundary the worker's turns run under; "" = unrestricted
+	workerNotify         bool                   // the settlement also reaches the parent's origin chat
+	reviewOf             string                 // the skill review scope this room ran a pass for; "" = an ordinary room
+	build                valueobject.SkillBuild // the skill build this room exists for; zero = an ordinary room
+	sandboxed            bool                   // the room's turns run confined to the project's folders (#395); once set it never comes off — the room keeps strangers' text
+	systemPrompt         string
+	head                 string            // committed system head; "" = not yet committed
+	announced            map[string]string // section name -> text last announced to the model
+	title                string            // optional display title for conversation lists
+	workspace            string            // absolute directory the room's tools work in; empty = the delivery's default
+	environment          enum.Environment
 	// environmentTargetID names the stored execution target the
 	// environment binding points at — an SSH target's id. Empty is legal
 	// in storage for preexisting or imported unbound records; such a room
@@ -62,6 +69,7 @@ type Conversation struct {
 	agentContext        valueobject.AgentContext                // what the agent last reported about its session's context; belongs to agentSession
 	agentTitle          string                                  // the title an agent last gave the room; a title that differs is the owner's
 	projectID           string                                  // owning project; empty = none
+	automationID        string                                  // automation that owns the room when it has no project; empty = none
 	pinned              bool                                    // kept at the top of the owner's list
 	// resident marks the one permanent owner-facing assistant room
 	// (NusaBoss). It is never deleted, never joins a project, and a fork of
@@ -915,6 +923,38 @@ func (c *Conversation) SetSidekickOf(leadID string) error {
 // ordinary room.
 func (c Conversation) SidekickOf() string { return c.sidekickOf }
 
+// MarkSidekickPrepared reserves this sidekick room before its first brief.
+// The room exists so its owner lead can reach its files, but it is not a
+// runnable conversation until the first handoff lands.
+func (c *Conversation) MarkSidekickPrepared() error {
+	if c.sidekickOf == "" {
+		return errors.New("only a sidekick thread can be prepared")
+	}
+	c.sidekickPrepared = true
+	return nil
+}
+
+// SidekickPrepared reports whether the room still waits for its first brief.
+func (c Conversation) SidekickPrepared() bool { return c.sidekickPrepared }
+
+// SetRetainedSidekick records the newest detached sidekick this lead may
+// still read until expiresAt. It is a pointer for the lead's standing
+// context only — it neither reopens nor copies the detached room.
+func (c *Conversation) SetRetainedSidekick(id string, expiresAt time.Time) error {
+	retained, err := valueobject.NewRetainedSidekick(id, expiresAt)
+	if err != nil {
+		return err
+	}
+	c.lastRetainedSidekick = retained
+	return nil
+}
+
+// RetainedSidekick is the newest detached sidekick this lead may still
+// read; zero when none is recorded.
+func (c Conversation) RetainedSidekick() valueobject.RetainedSidekick {
+	return c.lastRetainedSidekick
+}
+
 // workerGroupMax bounds the label a spawner gives a worker set.
 const workerGroupMax = 80
 
@@ -1337,6 +1377,17 @@ func (c *Conversation) SetProject(projectID string) error {
 	return nil
 }
 
+// SetAutomationID records the automation whose project-less runs own this
+// room. The id is durable provenance; a later project move decides listing,
+// it does not erase the marker.
+func (c *Conversation) SetAutomationID(id string) error {
+	if err := valueobject.ValidID(id); err != nil {
+		return fmt.Errorf("automation id: %w", err)
+	}
+	c.automationID = id
+	return nil
+}
+
 // SetLabel sets the room's handle. The label must already be normalized and
 // valid; uniqueness across rooms is checked by whoever assigns it. "" clears.
 func (c *Conversation) SetLabel(label string) error {
@@ -1700,9 +1751,17 @@ func (c Conversation) WorksInProjectFolders() bool {
 func (c Conversation) AgentID() string      { return c.agentID }
 func (c Conversation) AgentSession() string { return c.agentSession }
 func (c Conversation) ProjectID() string    { return c.projectID }
-func (c Conversation) Pinned() bool         { return c.pinned }
-func (c Conversation) MemoryOff() bool      { return c.memoryOff }
-func (c Conversation) Label() string        { return c.label }
+func (c Conversation) AutomationID() string { return c.automationID }
+
+// IsAutomationRoom reports whether this room belongs to the owner's
+// automation group. A later project move takes precedence; the marker stays
+// as provenance.
+func (c Conversation) IsAutomationRoom() bool {
+	return valueobject.AutomationRoom(c.automationID, c.projectID)
+}
+func (c Conversation) Pinned() bool    { return c.pinned }
+func (c Conversation) MemoryOff() bool { return c.memoryOff }
+func (c Conversation) Label() string   { return c.label }
 func (c Conversation) Routing() *valueobject.Routing {
 	if c.routing == nil {
 		return nil

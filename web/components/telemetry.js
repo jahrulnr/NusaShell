@@ -479,6 +479,7 @@ function RequestsTab({ onLoaded }) {
   };
   const head = ['Time', 'Model', 'Thread', 'Purpose', 'Input', 'Cache read', 'Output', 'Cost', 'TTFT', 'Elapsed', 'Speed', 'Status'];
   const detailRow = (c) => {
+    const rawTok = (n) => n == null ? 'Not reported' : String(n);
     const fields = [
       ['Elapsed scope', elapsedScope(c)],
       ['TTFT scope', ttftScope(c)],
@@ -489,6 +490,12 @@ function RequestsTab({ onLoaded }) {
       ['Error kind', c.errorKind || '—'],
       ['Finish reason', c.finishReason || '—'],
       ['Cache write', fmtTok(c.cacheWrite)],
+      ['Raw input', rawTok(c.rawUsage?.input)],
+      ['Raw cache read', rawTok(c.rawUsage?.cacheRead)],
+      ['Raw cache write', rawTok(c.rawUsage?.cacheWrite)],
+      ['Raw cache creation input', rawTok(c.rawUsage?.cacheCreationInput)],
+      ['Raw output', rawTok(c.rawUsage?.output)],
+      ['Raw total', rawTok(c.rawUsage?.total)],
       ['Request bytes', fmtCount(c.requestBytes)],
       ['Messages', fmtCount(c.messages)],
       ['Tools', fmtCount(c.tools)],

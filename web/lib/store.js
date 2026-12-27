@@ -28,6 +28,9 @@ export const state = {
   // projectThreads: project id → its threads, fetched when the project
   // has more than the main list paged in.
   projectThreads: {},
+  // automationRooms are the project-less automation rooms, paged through
+  // the sidebar group. windowStart is the page window the group mounts.
+  automationRooms: { status: 'idle', items: [], error: null, total: 0, hasMore: false, more: false, windowStart: 0 },
   // channelRooms are the rooms a chat answers, fetched whole (the server
   // answers that set without paging). The sidebar's Channels section reads
   // them; a room's row also appears in the main list and its project.

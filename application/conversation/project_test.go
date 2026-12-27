@@ -43,8 +43,11 @@ func TestRoomsWorkInTheirProjectFolders(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := rt.Prompts()[0]
-	if real(got.Workspace) != real(primary) || len(got.ExtraFolders) != 1 || real(got.ExtraFolders[0]) != real(extra) {
+	if real(got.Workspace) != real(primary) || len(got.ExtraFolders) != 2 || real(got.ExtraFolders[0]) != real(extra) {
 		t.Fatalf("prompt folders = %q + %q", got.Workspace, got.ExtraFolders)
+	}
+	if len(got.RoomFolders) != 1 || real(got.RoomFolders[0]) != real(got.ExtraFolders[1]) {
+		t.Fatalf("room folders = %q inside %q", got.RoomFolders, got.ExtraFolders)
 	}
 	info, _ := app.Info(ctx, "c_proj1")
 	if info.ProjectID != p.ID {
@@ -66,8 +69,8 @@ func TestRoomsWorkInTheirProjectFolders(t *testing.T) {
 	if _, err := app.Send(ctx, "c_proj1", "", "", "again", nil, appjob.SendOptions{}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if got := rt.Prompts()[1]; real(got.Workspace) != real(extra) || len(got.ExtraFolders) != 0 {
-		t.Fatalf("after edit folders = %q + %q", got.Workspace, got.ExtraFolders)
+	if got := rt.Prompts()[1]; real(got.Workspace) != real(extra) || len(got.ExtraFolders) != 1 || len(got.RoomFolders) != 1 || real(got.ExtraFolders[0]) != real(got.RoomFolders[0]) {
+		t.Fatalf("after edit folders = %q + %q (rooms %q)", got.Workspace, got.ExtraFolders, got.RoomFolders)
 	}
 
 	// Pin a room; delete the project — the room stays, outside any project.

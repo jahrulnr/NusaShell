@@ -145,7 +145,7 @@ func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *
 	if stream {
 		return s.streamResponse(ctx, resp, conv, onEvent, att)
 	}
-	return s.unaryResponse(ctx, resp, conv, onEvent)
+	return s.unaryResponse(ctx, resp, conv, onEvent, att)
 }
 
 // modelPath strips provider prefixes from the model id — native ids are
@@ -160,7 +160,7 @@ func modelPath(id string) string {
 
 // unaryResponse decodes the full body, appends the message, and emits the
 // synthetic delta+finished pair the port promises non-stream callers.
-func (s *Service) unaryResponse(ctx context.Context, resp *http.Response, conv *aggregate.Conversation, onEvent event.TurnEventHandler) error {
+func (s *Service) unaryResponse(ctx context.Context, resp *http.Response, conv *aggregate.Conversation, onEvent event.TurnEventHandler, att *coretext.Attempt) error {
 	raw, err := wire.ReadBody(ctx, resp.Body, s.idle)
 	if err != nil {
 		return err
@@ -173,6 +173,7 @@ func (s *Service) unaryResponse(ctx context.Context, resp *http.Response, conv *
 	if err := json.Unmarshal(raw, &rb); err != nil {
 		return apperror.New(502, "malformed upstream body", err)
 	}
+	att.CaptureRawUsage(rb.Usage.rawUsage())
 	if rb.Error != nil {
 		return wire.WithRetryAfter(streamError(rb.Error, raw), wire.RetryAfter(resp.Header.Get("Retry-After")))
 	}

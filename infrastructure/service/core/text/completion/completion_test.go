@@ -2071,3 +2071,71 @@ func TestStreamEmitsReasoningBeforeContentInSameChunk(t *testing.T) {
 		})
 	}
 }
+
+func TestRawUsageStreamAbsenceZeroHitAndWriteAliases(t *testing.T) {
+	base := `"prompt_tokens":100,"completion_tokens":5,"total_tokens":105,"prompt_tokens_details":{"cached_tokens":40}`
+	cases := []struct {
+		name            string
+		usage           string
+		wantInput       int
+		wantCacheRead   int
+		wantCacheWrite  int
+		wantRawInput    *int
+		wantRawRead     *int
+		wantRawWrite    *int
+		wantRawCreation *int
+	}{
+		{"reported cache hit", `{` + base + `}`, 60, 40, 0, rawIntPtr(100), rawIntPtr(40), nil, nil},
+		{"usage without nested details", `{"prompt_tokens":100,"completion_tokens":15,"total_tokens":115}`, 100, 0, 0, rawIntPtr(100), nil, nil, nil},
+		{"omitted counters", `{"completion_tokens":5}`, 0, 0, 0, nil, nil, nil, nil},
+		{"reported zero", `{"prompt_tokens":0,"completion_tokens":5,"total_tokens":5,"prompt_tokens_details":{"cached_tokens":0}}`, 0, 0, 0, rawIntPtr(0), rawIntPtr(0), nil, nil},
+		{"cache write alias", `{` + base + `,"cache_write_tokens":7}`, 53, 40, 7, rawIntPtr(100), rawIntPtr(40), rawIntPtr(7), nil},
+		{"cache creation alias", `{` + base + `,"cache_creation_input_tokens":9}`, 51, 40, 9, rawIntPtr(100), rawIntPtr(40), nil, rawIntPtr(9)},
+		{"explicit zero write keeps creation fallback normalized", `{` + base + `,"cache_write_tokens":0,"cache_creation_input_tokens":9}`, 51, 40, 9, rawIntPtr(100), rawIntPtr(40), rawIntPtr(0), rawIntPtr(9)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := &fakeCalls{}
+			_, prov, _ := newService(t, true, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.Write([]byte("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n" +
+					"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":" + tc.usage + "}\n\n" +
+					"data: [DONE]\n\n"))
+			})
+			svc := New(coretext.Options{FileStore: repoworkspace.NewLocal(), Calls: calls})
+			conv := newConv(t)
+			m, _ := entity.NewMessage(enum.RoleUser, "hi")
+			conv.Append(m)
+			model, _ := entity.NewModel("m")
+			if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil {
+				t.Fatal(err)
+			}
+			rec := calls.last(t)
+			if rec.Input != tc.wantInput || rec.CacheRead != tc.wantCacheRead || rec.CacheWrite != tc.wantCacheWrite {
+				t.Fatalf("normalized usage = in %d read %d write %d, want %d/%d/%d: %+v", rec.Input, rec.CacheRead, rec.CacheWrite, tc.wantInput, tc.wantCacheRead, tc.wantCacheWrite, rec)
+			}
+			assertRawCounter(t, "input", rec.RawUsage.Input, tc.wantRawInput)
+			assertRawCounter(t, "cache read", rec.RawUsage.CacheRead, tc.wantRawRead)
+			assertRawCounter(t, "cache write", rec.RawUsage.CacheWrite, tc.wantRawWrite)
+			assertRawCounter(t, "cache creation input", rec.RawUsage.CacheCreationInput, tc.wantRawCreation)
+			if rec.RawUsage.Output != nil || rec.RawUsage.Total != nil {
+				t.Fatalf("completion raw output/total must stay unreported: %+v", rec.RawUsage)
+			}
+		})
+	}
+}
+
+func rawIntPtr(n int) *int { return &n }
+
+func assertRawCounter(t *testing.T, name string, got, want *int) {
+	t.Helper()
+	if want == nil {
+		if got != nil {
+			t.Fatalf("raw %s = %d, want unreported", name, *got)
+		}
+		return
+	}
+	if got == nil || *got != *want {
+		t.Fatalf("raw %s = %v, want reported %d", name, got, *want)
+	}
+}

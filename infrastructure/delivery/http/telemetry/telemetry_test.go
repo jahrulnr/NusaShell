@@ -385,3 +385,46 @@ func TestBadParamsAre400(t *testing.T) {
 		}
 	}
 }
+
+func TestRawUsageJSONNullAndReportedZeroRoundTrip(t *testing.T) {
+	zero, input := 0, 100
+	r := routerWithCalls(t, []valueobject.ModelCall{
+		{
+			At: time.Now().Add(-time.Hour), ConversationID: "room-old",
+			Runtime: enum.RuntimeHarness, RuntimeID: "prov-old", Model: "m-old", Purpose: enum.CallPurposeTurn,
+			Input: 10, Output: 5,
+		},
+		{
+			At: time.Now().Add(-time.Minute), ConversationID: "room-new",
+			Runtime: enum.RuntimeHarness, RuntimeID: "prov-new", Model: "m-new", Purpose: enum.CallPurposeTurn,
+			Input: 10, Output: 5,
+			RawUsage: valueobject.RawTokenUsage{Input: &input, CacheRead: &zero, CacheWrite: &zero},
+		},
+	})
+	code, body := do(t, r, "/api/telemetry/calls?range=7d")
+	if code != 200 {
+		t.Fatalf("calls = %d %v", code, body)
+	}
+	calls, _ := body["calls"].([]any)
+	if len(calls) != 2 {
+		t.Fatalf("calls = %v, want 2", calls)
+	}
+	newest := calls[0].(map[string]any)
+	old := calls[1].(map[string]any)
+	if newest["input"] != float64(10) || old["input"] != float64(10) {
+		t.Fatalf("normalized input changed: new %v old %v", newest["input"], old["input"])
+	}
+	newRaw, _ := newest["rawUsage"].(map[string]any)
+	if newRaw["input"] != float64(100) || newRaw["cacheRead"] != float64(0) || newRaw["cacheWrite"] != float64(0) {
+		t.Fatalf("reported raw usage = %v", newRaw)
+	}
+	if newRaw["cacheCreationInput"] != nil || newRaw["output"] != nil || newRaw["total"] != nil {
+		t.Fatalf("unreported raw fields must be null: %v", newRaw)
+	}
+	oldRaw, _ := old["rawUsage"].(map[string]any)
+	for _, key := range []string{"input", "cacheRead", "cacheWrite", "cacheCreationInput", "output", "total"} {
+		if v, ok := oldRaw[key]; !ok || v != nil {
+			t.Fatalf("old row rawUsage.%s = %v present %v, want null", key, v, ok)
+		}
+	}
+}

@@ -350,6 +350,15 @@ paths:
             match ranks first, then a title that starts with the query,
             then the rest by most recently updated. Paging and `total`
             apply to the matching threads.
+        - name: automationRooms
+          in: query
+          schema: { type: string, enum: ["true"] }
+          description: |
+            `true` filters the ordinary paged list to project-less rooms owned
+            by automations before ranking and paging. `q`, `offset`, and
+            `limit` combine with it; `projectId`, `channelLinked`, and
+            `workerOf` do not (`400` `invalid_argument`). Any other value is
+            `400` `invalid_argument`.
         - name: channelLinked
           in: query
           schema: { type: string, enum: ["true"] }
@@ -367,8 +376,8 @@ paths:
             A room id answers **the complete set, not a page**: every worker
             room that room spawned, decorated like list rows — the parent's
             Workers tab. `offset`/`limit` do not apply (`400`
-            `invalid_argument`), and combining it with `projectId` or
-            `channelLinked` is `400` `invalid_argument`; the page meta is
+            `invalid_argument`), and combining it with `projectId`,
+            `channelLinked`, or `automationRooms` is `400` `invalid_argument`; the page meta is
             `offset: 0`, `limit` = `total` = the row count, `hasMore: false`.
             An empty value is absent — the ordinary list, which omits a
             worker whose parent still exists (an orphaned worker lists as an
@@ -1604,20 +1613,26 @@ paths:
     get:
       operationId: browseFilesystem
       tags: [fs]
-      summary: Directory listing for the workspace picker
+      summary: Directory listing for a workspace picker
       description: |
-        Lists the subdirectories of one absolute path — directories only,
-        never file contents. An empty `path` defaults to the owner's home
-        directory. `parent` ascends toward the filesystem root and
-        `roots` lists jump targets ("/" on unix; present drive letters on
-        Windows) so targets outside home stay reachable. Listings cap at
-        1000 directories.
+        Lists the subdirectories of one absolute path — directories only
+        unless `workspaceFiles=true` opts into `.code-workspace` files.
+        Never returns file contents. An empty `path` defaults to the
+        owner's home directory. `parent` ascends toward the filesystem
+        root and `roots` lists jump targets ("/" on unix; present drive
+        letters on Windows) so targets outside home stay reachable.
+        Directories list first. Listings cap at 1000 entries.
       parameters:
         - name: path
           in: query
           required: false
           schema: { type: string }
           description: Absolute directory path; empty means the owner's home.
+        - name: workspaceFiles
+          in: query
+          required: false
+          schema: { type: string, enum: ["true"] }
+          description: When `true`, include regular files and links to regular files whose names end in `.code-workspace`, case-insensitive. Any other nonempty value is `400`.
       responses:
         "200":
           description: The directory listing.
@@ -1646,6 +1661,9 @@ paths:
                         name: { type: string }
                         path: { type: string }
                         hidden: { type: boolean }
+                        workspaceFile:
+                          type: boolean
+                          description: True when this entry is a `.code-workspace` file in the opt-in project picker listing.
                   truncated:
                     type: boolean
                     description: True when more than 1000 directories exist under path.
@@ -1918,6 +1936,77 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409":
           description: "The file changed since it was read (`file_changed`)."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "413": { $ref: "#/components/responses/InputTooLarge" }
+        "507":
+          description: "The disk is full (`no_space`)."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+
+  /api/fs/code-workspace:
+    get:
+      operationId: readCodeWorkspace
+      tags: [fs]
+      summary: Resolve a VS Code workspace file
+      description: |
+        Parses the `.code-workspace` JSONC file. A folder entry uses either
+        `folders[].path` — relative to the workspace file or absolute — or
+        `folders[].uri` for a local `file:` URI (empty host or localhost; a
+        Windows drive URI resolves only on Windows). Entries that cannot be
+        used are reported in `skipped` in file order. Canonical duplicate
+        roots collapse. A malformed file or one with no usable root is an
+        error.
+      parameters:
+        - { name: path, in: query, required: true, schema: { type: string }, description: Absolute `.code-workspace` path. }
+      responses:
+        "200":
+          description: The resolved roots and optional NusaShell project fields.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CodeWorkspace" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403":
+          description: "`Host`/`Origin` check failed, or the operating system refused (`access_denied`)."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "413": { $ref: "#/components/responses/InputTooLarge" }
+    put:
+      operationId: writeCodeWorkspace
+      tags: [fs]
+      summary: Save a VS Code workspace file
+      description: |
+        Writes the project draft in VS Code workspace shape without
+        changing any NusaShell project. Without `digest` the target is
+        created atomically with no clobber; a collision answers
+        `name_exists` with the existing file's digest in the problem
+        body. With that digest the existing file must still match and be
+        valid JSONC; unrelated top-level fields such as `settings` are
+        preserved while `folders` and `nusashell` are replaced.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CodeWorkspaceWrite" }
+      responses:
+        "200":
+          description: The written workspace file.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CodeWorkspaceWritten" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403":
+          description: "`Host`/`Origin` check failed, or the operating system refused (`access_denied`)."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: "The name is taken (`name_exists`, carrying the existing file's `digest`), or the confirmed file changed (`file_changed`)."
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -5495,6 +5584,11 @@ paths:
         the agent reported no usage — and `outputSpanMs` is the span that text
         arrived over: the basis of an agent row's speed, printed `~x tok/s` in
         the WebUI and `0` when the text arrived in fewer than two updates.
+        `rawUsage` always carries `input`, `cacheRead`, `cacheWrite`,
+        `cacheCreationInput`, `output`, and `total`; each is null when the
+        runtime did not report that counter (rows written before migration
+        0080 included), while numeric zero is a reported zero. Raw counters
+        never change normalized usage, totals, or pricing.
         For an agent row whose agent is Devin, `input`, `cacheRead`,
         `cacheWrite`, and `output` come from ACP `PromptResponse.usage`, which
         covers only the prompt turn's last model request — a turn that ran
@@ -5986,7 +6080,7 @@ paths:
       operationId: deleteFusion
       tags: [fusion]
       summary: Delete a fusion
-      description: A room that led it runs its lead alone from its next turn, without the sidekick tools.
+      description: A room that led it runs its lead alone from its next turn, without the sidekick tools. Its sidekick leaves ordinary conversation reads and lists immediately; for 24 hours the original lead can still read or export it by exact id through the conversation tools, after which cleanup deletes it.
       responses:
         "204": { description: Deleted. }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
@@ -11446,6 +11540,47 @@ components:
         path: { type: string }
         text: { type: string }
         digest: { type: string, description: Names the version of the file this text is. }
+    CodeWorkspaceProject:
+      type: object
+      description: NusaShell project fields stored under a workspace file's `nusashell` key. Every scalar is optional; absence is distinct from false or empty.
+      properties:
+        name: { type: string }
+        instructions: { type: string, maxLength: 16384 }
+        pinned: { type: boolean }
+        memoryGlobalEnabled: { type: boolean }
+        memoryProjectEnabled: { type: boolean }
+        localModelsOnly: { type: boolean }
+    CodeWorkspace:
+      type: object
+      required: [folders]
+      properties:
+        folders:
+          type: array
+          items: { type: string }
+          description: Existing readable local directories in workspace file order, resolved to absolute paths with canonical duplicates collapsed.
+        nusashell: { $ref: "#/components/schemas/CodeWorkspaceProject" }
+        skipped:
+          type: array
+          items: { type: string }
+          description: Folder entries that could not be used, in file order and original spelling.
+    CodeWorkspaceWrite:
+      type: object
+      required: [dir, name, folders, nusashell]
+      properties:
+        dir: { type: string, description: Absolute directory in which the workspace file is written. }
+        name: { type: string, description: One file name ending in `.code-workspace`. }
+        folders:
+          type: array
+          minItems: 1
+          items: { type: string }
+          description: Existing absolute project folders in primary-first order.
+        nusashell: { $ref: "#/components/schemas/CodeWorkspaceProject" }
+        digest: { type: string, description: Digest of the existing file the owner confirmed replacing. Omit only for a no-clobber create. }
+    CodeWorkspaceWritten:
+      type: object
+      required: [path]
+      properties:
+        path: { type: string }
     ContactRule:
       type: object
       required: [channel, unknownSender, intake, replies]
@@ -11640,9 +11775,20 @@ components:
             conversationId: { type: string }
             title: { type: string }
             deleted: { type: boolean }
+    TelemetryRawUsage:
+      type: object
+      required: [input, cacheRead, cacheWrite, cacheCreationInput, output, total]
+      description: Token counters exactly as the runtime last reported them on the wire. Null means the counter was not reported (including rows written before migration 0080); numeric zero is a reported zero. Raw output and total are recorded for ACP only. Normalized usage and pricing do not derive from these fields.
+      properties:
+        input: { type: integer, nullable: true }
+        cacheRead: { type: integer, nullable: true }
+        cacheWrite: { type: integer, nullable: true }
+        cacheCreationInput: { type: integer, nullable: true }
+        output: { type: integer, nullable: true }
+        total: { type: integer, nullable: true }
     TelemetryCall:
       type: object
-      required: [id, at, conversationId, title, deleted, runtime, runtimeId, model, purpose, stream, failed, statusCode, errorKind, error, finishReason, input, cacheRead, cacheWrite, output, outputEstimated, outputSpanMs, costUsd, costEstimated, durationMs, ttftMs, requestBytes, messages, tools, toolSchemaBytes]
+      required: [id, at, conversationId, title, deleted, runtime, runtimeId, model, purpose, stream, failed, statusCode, errorKind, error, finishReason, input, cacheRead, cacheWrite, output, rawUsage, outputEstimated, outputSpanMs, costUsd, costEstimated, durationMs, ttftMs, requestBytes, messages, tools, toolSchemaBytes]
       properties:
         id: { type: integer, format: int64 }
         at: { type: string, format: date-time }
@@ -11663,6 +11809,7 @@ components:
         cacheRead: { type: integer }
         cacheWrite: { type: integer }
         output: { type: integer }
+        rawUsage: { $ref: "#/components/schemas/TelemetryRawUsage" }
         outputEstimated: { type: boolean, description: "True when output is an estimate for an ACP agent turn; never feeds cost." }
         outputSpanMs: { type: integer, format: int64, description: "Agent rows: first to last visible answer-text update, the basis of the speed estimate; 0 when unmeasurable." }
         costUsd: { type: number, format: double, nullable: true, description: "Reported by the provider's rate card or the agent, or estimated (see costEstimated). Null when no price is known." }
@@ -12235,6 +12382,9 @@ components:
         sandboxed:
           type: boolean
           description: "Present and true on a room a sandboxed automation marked (#395): every turn — the automation's retries, resumes, and continuations, and the owner's own messages — runs confined to the project's folders. The mark never comes off; a move to an agent, a fusion, or another project answers `409 room_sandboxed`, and fork, import, and resume carry it."
+        automationRoom:
+          type: boolean
+          description: Present and true when an automation owns the room and no project does. A project move takes precedence over the automation marker; clients read this field rather than inferring ownership from a title, origin, or history.
         workspace:
           type: string
           description: Directory the room's tools work in according to its selected environment; empty defers to that driver's default workspace.

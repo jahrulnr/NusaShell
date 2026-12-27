@@ -14,7 +14,9 @@ import (
 	"unicode/utf8"
 
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	repocodeworkspace "github.com/jahrulnr/nusashell/infrastructure/repository/codeworkspace"
 	repofiletree "github.com/jahrulnr/nusashell/infrastructure/repository/filetree"
 )
 
@@ -24,7 +26,7 @@ func newApp(t *testing.T, protected ...string) (*App, string) {
 	t.Helper()
 	root := t.TempDir()
 	fm := repofiletree.NewLocal()
-	return New(fm, protected, "linux"), root
+	return New(fm, protected, "linux", repocodeworkspace.Codec{}), root
 }
 
 func write(t *testing.T, path, data string) {
@@ -808,7 +810,7 @@ func TestTransferMoveAcrossDevices(t *testing.T) {
 	mkdir(t, dst)
 
 	fm := crossDeviceFM{FileManager: repofiletree.NewLocal()}
-	app := New(fm, nil, "linux")
+	app := New(fm, nil, "linux", repocodeworkspace.Codec{})
 
 	res, err := app.Transfer(context.Background(), "move",
 		[]string{filepath.Join(root, "f.txt"), filepath.Join(root, "tree")}, dst, "fail")
@@ -842,7 +844,7 @@ func TestTransferMoveAcrossKeepsCopyWhenSourceStays(t *testing.T) {
 	mkdir(t, dst)
 
 	fm := crossDeviceFM{FileManager: repofiletree.NewLocal(), removeErr: errors.New("busy")}
-	app := New(fm, nil, "linux")
+	app := New(fm, nil, "linux", repocodeworkspace.Codec{})
 
 	res, err := app.Transfer(context.Background(), "move",
 		[]string{filepath.Join(root, "f.txt")}, dst, "fail")
@@ -990,7 +992,7 @@ func TestDeleteTrashUnavailable(t *testing.T) {
 	root := t.TempDir()
 	write(t, filepath.Join(root, "f.txt"), "x")
 	fm := trashFailFM{FileManager: repofiletree.NewLocal()}
-	app := New(fm, nil, "linux")
+	app := New(fm, nil, "linux", repocodeworkspace.Codec{})
 
 	res, err := app.Delete(context.Background(), []string{filepath.Join(root, "f.txt")}, false)
 	if err != nil {
@@ -1066,7 +1068,7 @@ func TestUpload(t *testing.T) {
 	if _, err := app.Upload(context.Background(), root, "a/b", "fail", strings.NewReader("x")); statusOf(t, err) != 400 {
 		t.Fatalf("slash name = %v", err)
 	}
-	bigApp := New(tooLargeFM{FileManager: repofiletree.NewLocal()}, nil, "linux")
+	bigApp := New(tooLargeFM{FileManager: repofiletree.NewLocal()}, nil, "linux", repocodeworkspace.Codec{})
 	_, err = bigApp.Upload(context.Background(), root, "huge.bin", "fail", strings.NewReader("x"))
 	if statusOf(t, err) != 413 {
 		t.Fatalf("oversize = %v", err)
@@ -1462,7 +1464,7 @@ func BenchmarkList(b *testing.B) {
 		b.Run(fmt.Sprintf("entries=%d", n), func(b *testing.B) {
 			root := b.TempDir()
 			fm := repofiletree.NewLocal()
-			app := New(fm, nil, "linux")
+			app := New(fm, nil, "linux", repocodeworkspace.Codec{})
 			for i := range n {
 				p := filepath.Join(root, fmt.Sprintf("f%06d.txt", i))
 				if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
@@ -1476,5 +1478,178 @@ func BenchmarkList(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+// --- .code-workspace ------------------------------------------------
+
+func wsProject(name, instructions string, pinned bool) valueobject.WorkspaceProject {
+	return valueobject.WorkspaceProject{Name: &name, Instructions: &instructions, Pinned: &pinned}
+}
+
+func TestReadCodeWorkspaceResolvesAndSkipsInOrder(t *testing.T) {
+	app, root := newApp(t)
+	one := filepath.Join(root, "one")
+	two := filepath.Join(root, "two")
+	mkdir(t, one)
+	mkdir(t, two)
+	ws := filepath.Join(root, "team.code-workspace")
+	write(t, ws, `{
+  // comments are part of VS Code workspace files
+  "folders": [
+    {"path":"one"},
+    {"path":"missing"},
+    {"path":"https://example.test/remote"},
+    {"path":"`+filepath.ToSlash(two)+`"},
+    {"path":"./one"}
+  ],
+  "nusashell":{"name":"","pinned":false}
+}`)
+
+	out, err := app.ReadCodeWorkspace(context.Background(), ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(out.Folders) != fmt.Sprint([]string{one, two}) {
+		t.Fatalf("folders = %v, want %v", out.Folders, []string{one, two})
+	}
+	if fmt.Sprint(out.Skipped) != fmt.Sprint([]string{"missing", "https://example.test/remote"}) {
+		t.Fatalf("skipped = %v", out.Skipped)
+	}
+	if out.Project.Name == nil || *out.Project.Name != "" || out.Project.Pinned == nil || *out.Project.Pinned != false {
+		t.Fatalf("project scalars = %+v", out.Project)
+	}
+}
+
+func TestReadCodeWorkspaceMalformedAndNoUsableRoots(t *testing.T) {
+	app, root := newApp(t)
+	bad := filepath.Join(root, "bad.code-workspace")
+	write(t, bad, `{"folders":`)
+	if _, err := app.ReadCodeWorkspace(context.Background(), bad); statusOf(t, err) != 400 {
+		t.Fatalf("malformed status = %d err = %v", statusOf(t, err), err)
+	}
+
+	empty := filepath.Join(root, "empty.code-workspace")
+	write(t, empty, `{"folders":[{"path":"missing"},{"path":"https://example.test/x"}]}`)
+	if _, err := app.ReadCodeWorkspace(context.Background(), empty); statusOf(t, err) != 400 {
+		t.Fatalf("no usable roots status = %d err = %v", statusOf(t, err), err)
+	}
+}
+
+func TestWriteCodeWorkspaceCreateConflictAndConfirmedReplace(t *testing.T) {
+	app, root := newApp(t)
+	one := filepath.Join(root, "one")
+	two := filepath.Join(root, "two")
+	mkdir(t, one)
+	mkdir(t, two)
+	in := CodeWorkspaceSave{Dir: root, Name: "team.code-workspace", Folders: []string{one, two}, Project: wsProject("Team", "", false)}
+
+	path, err := app.WriteCodeWorkspace(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path != filepath.Join(root, "team.code-workspace") {
+		t.Fatalf("path = %q", path)
+	}
+	first, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(first), `"path": "one"`) || !strings.Contains(string(first), `"name": "Team"`) {
+		t.Fatalf("written workspace = %s", first)
+	}
+
+	_, err = app.WriteCodeWorkspace(context.Background(), in)
+	if statusOf(t, err) != 409 || codeOf(t, err) != "name_exists" {
+		t.Fatalf("second create err = %v", err)
+	}
+	digest, _ := apperror.ExtraFields(err)["digest"].(string)
+	if digest == "" {
+		t.Fatalf("name_exists lacks digest: %v", apperror.ExtraFields(err))
+	}
+	if _, err := app.WriteCodeWorkspace(context.Background(), CodeWorkspaceSave{Dir: root, Name: in.Name, Folders: in.Folders, Project: in.Project, Digest: "wrong"}); statusOf(t, err) != 409 || codeOf(t, err) != "file_changed" {
+		t.Fatalf("stale digest err = %v", err)
+	}
+	before, _ := os.ReadFile(path)
+	if string(before) != string(first) {
+		t.Fatal("stale digest changed the file")
+	}
+
+	if _, err := app.WriteCodeWorkspace(context.Background(), CodeWorkspaceSave{Dir: root, Name: in.Name, Folders: []string{two, one}, Project: in.Project, Digest: digest}); err != nil {
+		t.Fatal(err)
+	}
+	replaced, _ := os.ReadFile(path)
+	text := string(replaced)
+	if strings.Index(text, `"path": "two"`) > strings.Index(text, `"path": "one"`) {
+		t.Fatalf("folder order not replaced: %s", text)
+	}
+}
+
+func TestWriteCodeWorkspacePreservesSettingsAndRefusesMalformedExisting(t *testing.T) {
+	app, root := newApp(t)
+	folder := filepath.Join(root, "folder")
+	mkdir(t, folder)
+	target := filepath.Join(root, "team.code-workspace")
+	write(t, target, `{
+  "folders":[{"path":"old"}],
+  "settings":{"editor.tabSize":2},
+  "extensions":{"recommendations":["golang.go"]},
+  "nusashell":{"name":"old"}
+}`)
+	tf, err := app.ReadText(context.Background(), target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := CodeWorkspaceSave{Dir: root, Name: "team.code-workspace", Folders: []string{folder}, Project: wsProject("Team", "", false), Digest: tf.Digest}
+	if _, err := app.WriteCodeWorkspace(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(target)
+	text := string(data)
+	if !strings.Contains(text, `"editor.tabSize": 2`) || !strings.Contains(text, `"extensions"`) {
+		t.Fatalf("unrelated fields were not preserved: %s", text)
+	}
+
+	write(t, target, `{"settings":`)
+	tf, err = app.ReadText(context.Background(), target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Digest = tf.Digest
+	if _, err := app.WriteCodeWorkspace(context.Background(), in); statusOf(t, err) != 400 {
+		t.Fatalf("malformed existing err = %v", err)
+	}
+	after, _ := os.ReadFile(target)
+	if string(after) != `{"settings":` {
+		t.Fatal("malformed existing file was overwritten")
+	}
+}
+
+func TestWriteCodeWorkspaceRejectsInvalidInput(t *testing.T) {
+	app, root := newApp(t)
+	folder := filepath.Join(root, "folder")
+	mkdir(t, folder)
+	base := CodeWorkspaceSave{Dir: root, Name: "team.code-workspace", Folders: []string{folder}, Project: wsProject("Team", "", false)}
+
+	bad := base
+	bad.Name = "team.txt"
+	if _, err := app.WriteCodeWorkspace(context.Background(), bad); statusOf(t, err) != 400 {
+		t.Fatalf("suffix err = %v", err)
+	}
+	bad = base
+	bad.Folders = nil
+	if _, err := app.WriteCodeWorkspace(context.Background(), bad); statusOf(t, err) != 400 {
+		t.Fatalf("zero folders err = %v", err)
+	}
+	bad = base
+	bad.Folders = []string{"relative"}
+	if _, err := app.WriteCodeWorkspace(context.Background(), bad); statusOf(t, err) != 400 {
+		t.Fatalf("relative folder err = %v", err)
+	}
+	bad = base
+	long := strings.Repeat("x", 16*1024+1)
+	bad.Project.Instructions = &long
+	if _, err := app.WriteCodeWorkspace(context.Background(), bad); statusOf(t, err) != 400 {
+		t.Fatalf("long instructions err = %v", err)
 	}
 }

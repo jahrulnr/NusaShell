@@ -2,6 +2,7 @@ package repoconversation
 
 import (
 	"context"
+	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
@@ -52,6 +53,10 @@ func infoForMeta(meta metaRecord) drepo.ConversationInfo {
 	if autoContinue != enum.AutoContinueOn && autoContinue != enum.AutoContinueOff {
 		autoContinue = enum.AutoContinueInherit
 	}
+	var detachedAt time.Time
+	if meta.SidekickDetachedAt != nil {
+		detachedAt = meta.SidekickDetachedAt.UTC()
+	}
 	// A stored build marker that no longer validates projects as an
 	// ordinary room here — Info cannot fail the way Load does.
 	var build valueobject.SkillBuild
@@ -71,6 +76,8 @@ func infoForMeta(meta metaRecord) drepo.ConversationInfo {
 		PersonaID:           meta.PersonaID,
 		FusionID:            meta.FusionID,
 		SidekickOf:          meta.SidekickOf,
+		SidekickDetachedAt:  detachedAt,
+		SidekickPrepared:    meta.SidekickPrepared,
 		WatchOf:             meta.WatchOf,
 		ReviewOf:            meta.ReviewOf,
 		Build:               build,
@@ -87,6 +94,7 @@ func infoForMeta(meta metaRecord) drepo.ConversationInfo {
 		StudioParams:        decodeStudioParams(meta.StudioParams),
 		Runtime:             enum.RuntimeOfBinding(meta.AgentID, enum.ModelType(meta.Studio)),
 		ProjectID:           meta.ProjectID,
+		AutomationID:        meta.AutomationID,
 		Pinned:              meta.Pinned,
 		Resident:            meta.Resident,
 		Sandboxed:           meta.Sandboxed,

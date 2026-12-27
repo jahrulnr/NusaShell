@@ -81,7 +81,10 @@ type conversationDTO struct {
 	BindingStatus   enum.BindingStatus                  `json:"bindingStatus"`
 	BindingFallback *valueobject.BindingFallbackPreview `json:"bindingFallback,omitempty"`
 	ProjectID       string                              `json:"projectId,omitempty"`
-	Pinned          bool                                `json:"pinned,omitempty"`
+	// AutomationRoom marks a project-less room an automation owns. The
+	// server computes it; a client never infers it from a title or origin.
+	AutomationRoom bool `json:"automationRoom,omitempty"`
+	Pinned         bool `json:"pinned,omitempty"`
 	// Resident marks the permanent resident assistant: no delete, no project.
 	Resident  bool `json:"resident,omitempty"`
 	MemoryOff bool `json:"memoryOff,omitempty"`
@@ -396,6 +399,7 @@ func toConversation(i drepo.ConversationInfo) conversationDTO {
 		BindingStatus:       i.BindingStatus,
 		BindingFallback:     i.BindingFallback,
 		ProjectID:           i.ProjectID,
+		AutomationRoom:      i.AutomationRoom(),
 		Pinned:              i.Pinned,
 		Resident:            i.Resident,
 		MemoryOff:           i.MemoryOff,

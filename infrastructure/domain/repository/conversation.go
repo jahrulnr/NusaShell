@@ -33,6 +33,13 @@ type ConversationInfo struct {
 	// lead room this room is the sidekick of; empty = an owner's room.
 	FusionID   string
 	SidekickOf string
+	// SidekickDetachedAt is when this sidekick stopped being its lead's live
+	// sidekick; zero means live or not a sidekick. The lead id stays in
+	// SidekickOf so the original lead can read the room until retention ends.
+	SidekickDetachedAt time.Time
+	// SidekickPrepared marks a reserved sidekick whose first handoff has not
+	// landed. Internal control uses it; public projections never expose it.
+	SidekickPrepared bool
 	// WatchOf is the resident room this room is the heartbeat watch room
 	// of; empty = not a watch room.
 	WatchOf string
@@ -82,7 +89,10 @@ type ConversationInfo struct {
 	Runtime enum.Runtime
 	// ProjectID names the owning project; empty = none.
 	ProjectID string
-	Pinned    bool
+	// AutomationID names the automation whose project-less runs own the
+	// room; empty = none.
+	AutomationID string
+	Pinned       bool
 	// Resident marks the permanent resident assistant (NusaBoss).
 	Resident bool
 	// Sandboxed marks a room whose turns run confined to the project's
@@ -146,6 +156,15 @@ type LocalModelsInfo struct {
 	Refused string
 }
 
+// RetainedSidekickFor reports whether this projection is the detached
+// sidekick leadID may still read at now. The detach timestamp is the sole
+// authority: expiry is enforced here even when the periodic sweep has not
+// removed the files yet.
+func (i ConversationInfo) RetainedSidekickFor(leadID string, now time.Time) bool {
+	return leadID != "" && i.SidekickOf == leadID && !i.SidekickDetachedAt.IsZero() &&
+		now.Before(valueobject.SidekickRetentionDeadline(i.SidekickDetachedAt))
+}
+
 // ChatLinkInfo is one chat linked to a room, as a room projection carries
 // it: the channel and its chat id, the optional thread inside it, the stable
 // key, the display name, whether it is a group, and when the link was made.
@@ -157,6 +176,12 @@ type ChatLinkInfo struct {
 	Display string
 	Group   bool
 	Since   time.Time
+}
+
+// AutomationRoom reports whether the room belongs to the owner's
+// automation group. A project move takes precedence over the marker.
+func (i ConversationInfo) AutomationRoom() bool {
+	return valueobject.AutomationRoom(i.AutomationID, i.ProjectID)
 }
 
 // HostWorkspace is the bound folder when it is on this machine.
@@ -448,11 +473,17 @@ type Conversation interface {
 	// ask; the answer is stable for the life of the room directory.
 	RoomGeneration(ctx context.Context, convID string) (string, error)
 
-	// Sidekick returns the sidekick room stored for leadID, or false when
-	// its first handoff has not opened one. The lookup is indexed; it must
-	// not scan every room, and a stale index entry is dropped when its room
-	// no longer exists or no longer works for this lead.
+	// Sidekick returns the live sidekick room stored for leadID, or false
+	// when its first handoff has not opened one. The lookup is indexed; it
+	// must not scan every room, and a stale index entry is dropped when its
+	// room no longer exists, no longer works for this lead, or is detached.
 	Sidekick(ctx context.Context, leadID string) (ConversationInfo, bool, error)
+
+	// DetachSidekick marks id, currently leadID's live sidekick, as detached
+	// at the supplied time. The room's files stay intact; only the metadata
+	// mark and reverse-index retirement change. A repeated detach of the
+	// same room never moves the first timestamp.
+	DetachSidekick(ctx context.Context, id, leadID string, at time.Time) error
 
 	// Workers returns the ephemeral worker rooms parentID spawned, in
 	// spawn order. The lookup is indexed like Sidekick's; a stale entry —
@@ -482,6 +513,11 @@ type Conversation interface {
 	// (LoadAt(id, -10, 0) reads the latest 10), and end <= 0 reads through
 	// the most recent message.
 	LoadAt(ctx context.Context, convID string, start, end int) ([]entity.Message, error)
+
+	// RoomFolder returns the absolute local folder holding this room's
+	// journal and tool-output store. The id is validated before it becomes
+	// a path segment; the method does not create or inspect the folder.
+	RoomFolder(ctx context.Context, id string) (string, error)
 
 	// Delete removes the whole conversation and its owned files, including
 	// tool output, while leaving other conversations untouched.

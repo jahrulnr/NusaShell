@@ -452,3 +452,40 @@ func TestUsageReportsEstimated(t *testing.T) {
 			sawSeries, sawModel, sawPurpose, sawThread)
 	}
 }
+
+func TestRawUsageNullAndReportedZeroRoundTrip(t *testing.T) {
+	r := newRepo(t)
+	zero, input := 0, 100
+	record(t, r, valueobject.ModelCall{
+		At: time.Now(), ConversationID: "room-old", Runtime: enum.RuntimeHarness, RuntimeID: "prov-old",
+		Model: "m-old", Purpose: enum.CallPurposeTurn, Input: 10, Output: 5,
+	})
+	record(t, r, valueobject.ModelCall{
+		At: time.Now().Add(time.Second), ConversationID: "room-new", Runtime: enum.RuntimeHarness, RuntimeID: "prov-new",
+		Model: "m-new", Purpose: enum.CallPurposeTurn, Input: 10, Output: 5,
+		RawUsage: valueobject.RawTokenUsage{Input: &input, CacheRead: &zero, CacheWrite: &zero},
+	})
+	rows, err := r.List(t.Context(), drepo.ModelCallQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("rows = %d, want 2", len(rows))
+	}
+	newest, old := rows[0], rows[1]
+	if newest.Input != 10 || newest.Output != 5 || old.Input != 10 || old.Output != 5 {
+		t.Fatalf("normalized usage changed: new %+v old %+v", newest, old)
+	}
+	if old.RawUsage != (valueobject.RawTokenUsage{}) {
+		t.Fatalf("unreported raw usage must scan as all null: %+v", old.RawUsage)
+	}
+	if newest.RawUsage.Input == nil || *newest.RawUsage.Input != 100 {
+		t.Fatalf("raw input did not round-trip: %+v", newest.RawUsage)
+	}
+	if newest.RawUsage.CacheRead == nil || *newest.RawUsage.CacheRead != 0 || newest.RawUsage.CacheWrite == nil || *newest.RawUsage.CacheWrite != 0 {
+		t.Fatalf("reported zeroes did not round-trip: %+v", newest.RawUsage)
+	}
+	if newest.RawUsage.CacheCreationInput != nil || newest.RawUsage.Output != nil || newest.RawUsage.Total != nil {
+		t.Fatalf("unreported counters became zero: %+v", newest.RawUsage)
+	}
+}

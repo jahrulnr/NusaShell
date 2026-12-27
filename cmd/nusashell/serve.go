@@ -75,6 +75,7 @@ import (
 	repobrowserprofile "github.com/jahrulnr/nusashell/infrastructure/repository/browserprofile"
 	repochannel "github.com/jahrulnr/nusashell/infrastructure/repository/channel"
 	repochatindex "github.com/jahrulnr/nusashell/infrastructure/repository/chatindex"
+	repocodeworkspace "github.com/jahrulnr/nusashell/infrastructure/repository/codeworkspace"
 	repoconfig "github.com/jahrulnr/nusashell/infrastructure/repository/config"
 	repofiletree "github.com/jahrulnr/nusashell/infrastructure/repository/filetree"
 	repoguard "github.com/jahrulnr/nusashell/infrastructure/repository/guard"
@@ -687,6 +688,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	control := appcontrol.New(context.WithoutCancel(ctx), eng.conversations, hub, eng.conversations, eng.conversations, eng.conversations, eng.uploads, eng.projectRepo, eng.projects, chats, eng.toolOutputs, slog.Default(), eng.agentCatalog, eng.personaRepo,
 		appcontrol.WorkerCaps{MaxConcurrent: b.Config().Conversation.WorkersMaxConcurrent, MaxPerTurn: b.Config().Conversation.WorkersMaxPerTurn})
 	control.UseFusions(eng.fusionRepo, eng.conversations)
+	control.UseRetainedSidekicks(eng.conversations.RetainedSidekick)
 	// A spawn that names no runtime resolves from the live models.threads
 	// role, read on each call like the board's owner route below.
 	control.UseThreadDefault(func() (appcontrol.ThreadDefault, error) {
@@ -744,7 +746,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	// dir, and the config dir — and only those roots; their children
 	// stay reachable.
 	fileManager := appfilemanager.New(fileTree,
-		[]string{home, eng.storageDir, filepath.Dir(b.ConfigPath())}, runtime.GOOS)
+		[]string{home, eng.storageDir, filepath.Dir(b.ConfigPath())}, runtime.GOOS, repocodeworkspace.Codec{})
 	eng.conversations.OnDeleted(func(convID string) {
 		if err := boardApp.ForgetThread(context.Background(), convID); err != nil {
 			slog.Warn("could not forget a deleted thread's board state", "conversation", convID, "err", err)
@@ -1010,6 +1012,13 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	// check; the list reports the same capability (ADR-0019 §8).
 	automations.UseSandboxGate(eng.sandboxGate)
 	automations.UseSandboxProbe(eng.sandboxProbe)
+	automations.UseWorkspaceRoot(func() (string, error) {
+		c, err := liveConfig()
+		if err != nil {
+			return "", err
+		}
+		return c.Automation.WorkspaceDir()
+	})
 	automations.Start(context.WithoutCancel(ctx))
 	stopAutomations := sync.OnceFunc(func() { automations.Stop() })
 	defer stopAutomations()
@@ -1145,12 +1154,16 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	// begins, and shutdown waits on it only through that context.
 	go func() {
 		for {
-			err := appskill.CleanupReviewRooms(ctx, eng.convs, func(delCtx context.Context, convID string) error {
+			deleteIdle := func(delCtx context.Context, convID string) error {
 				_, derr := eng.conversations.DeleteReport(delCtx, convID, true)
 				return derr
-			}, time.Now())
-			if err != nil {
+			}
+			now := time.Now()
+			if err := appskill.CleanupReviewRooms(ctx, eng.convs, deleteIdle, now); err != nil {
 				slog.Warn("skill review room cleanup", "err", err)
+			}
+			if err := appconversation.CleanupDetachedSidekicks(ctx, eng.convs, deleteIdle, now); err != nil {
+				slog.Warn("detached sidekick cleanup", "err", err)
 			}
 			select {
 			case <-ctx.Done():

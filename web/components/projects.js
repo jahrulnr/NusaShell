@@ -2,7 +2,7 @@
 // first folder is the primary one — every thread in the project works
 // there; agents may also reach the others.
 import { html, useRef, useState } from '/vendor/preact/htm-preact.mjs';
-import { useStore, toast, state, emit } from '../lib/store.js';
+import { useStore, toast, state, emit, askConfirm } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { loadProjects, loadConversations, newThreadIn } from '../lib/chat.js';
 import { Icon } from './icons.js';
@@ -58,6 +58,9 @@ export function ProjectDialog({ project, onClose }) {
   const [err, setErr] = useState('');
   const [conflict, setConflict] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [workspaceSkipped, setWorkspaceSkipped] = useState([]);
+  const [workspaceSave, setWorkspaceSave] = useState(null);
+  const [workspaceSaveErr, setWorkspaceSaveErr] = useState('');
   const instructionsArea = useRef(null);
   const added = isNew ? folders : folders.filter((f) => !(project?.folders || []).includes(f));
   const size = byteLength(instructions);
@@ -112,6 +115,52 @@ export function ProjectDialog({ project, onClose }) {
   };
   const move = (i, to) => setFolders((fs) => { const n = fs.slice(); const [f] = n.splice(i, 1); n.splice(to, 0, f); return n; });
 
+  const importWorkspace = (result) => {
+    setFolders((fs) => [...new Set([...fs, ...result.folders])]);
+    const p = result.nusashell;
+    if (p?.name !== undefined) setName(p.name);
+    if (p?.instructions !== undefined) setInstructions(p.instructions);
+    if (p?.pinned !== undefined) setPinned(p.pinned);
+    if (p?.memoryGlobalEnabled !== undefined) setMemoryGlobal(p.memoryGlobalEnabled);
+    if (p?.memoryProjectEnabled !== undefined) setMemoryProject(p.memoryProjectEnabled);
+    if (p?.localModelsOnly !== undefined) setLocalOnly(p.localModelsOnly);
+    setWorkspaceSkipped(result.skipped || []);
+    setBrowsing(false);
+  };
+
+  const workspaceFileName = () => `${(name.trim() || base(folders[0]) || 'project').replace(/[\\/]+/g, '-')}.code-workspace`;
+  const saveWorkspaceFile = async () => {
+    if (!workspaceSave?.dir || busy) return;
+    setBusy('workspace');
+    setWorkspaceSaveErr('');
+    const body = {
+      dir: workspaceSave.dir,
+      name: workspaceSave.name.trim(),
+      folders,
+      nusashell: {
+        name: name.trim(), instructions, pinned,
+        memoryGlobalEnabled: memoryGlobal, memoryProjectEnabled: memoryProject, localModelsOnly: localOnly,
+      },
+    };
+    try {
+      let out;
+      try {
+        out = await api.writeCodeWorkspace(body);
+      } catch (e) {
+        if (e?.status !== 409 || e.code !== 'name_exists' || !e.data?.digest) throw e;
+        const yes = await askConfirm({ title: 'Replace workspace file?', body: workspaceSave.name.trim(), confirm: 'Replace', danger: true });
+        if (!yes) return;
+        out = await api.writeCodeWorkspace({ ...body, digest: e.data.digest });
+      }
+      toast(`Saved workspace file ${out.path}.`);
+      setWorkspaceSave(null);
+    } catch (e) {
+      setWorkspaceSaveErr(errorText(e));
+    } finally {
+      setBusy('');
+    }
+  };
+
   return html`<${Dialog} open=${open} onClose=${() => !busy && onClose()} title=${isNew ? 'New project' : `Edit ${project?.name || ''}`}
     footer=${html`
       ${!isNew && (confirmDelete
@@ -147,11 +196,34 @@ export function ProjectDialog({ project, onClose }) {
         ${browsing
           ? html`<div class="rounded-lg border border-line bg-panel">
               <${FolderBrowser} scroll="list" start=${folders[folders.length - 1] || ''} title="Add a folder" pickLabel="Add folder"
+                onWorkspace=${importWorkspace}
                 onPick=${(p) => { setFolders((fs) => (fs.includes(p) ? fs : [...fs, p])); setBrowsing(false); }} onCancel=${() => setBrowsing(false)} />
             </div>`
-          : html`<div><${Button} onClick=${() => setBrowsing(true)}><${Icon} name="plus" size=${14} /> Add folder</${Button}></div>`}
+          : html`<div class="flex flex-wrap items-center gap-2">
+              <${Button} onClick=${() => { setWorkspaceSave(null); setBrowsing(true); }}><${Icon} name="plus" size=${14} /> Add folder</${Button}>
+              <${Button} disabled=${!folders.length || over || !!busy} onClick=${() => { setBrowsing(false); setWorkspaceSaveErr(''); setWorkspaceSave({ dir: '', name: workspaceFileName() }); }}><${Icon} name="file" size=${14} /> Save workspace</${Button}>
+            </div>`}
+        ${workspaceSkipped.length > 0 && html`<p class="text-xs text-warn">Skipped: ${workspaceSkipped.join(', ')}</p>`}
         ${added.length > 0 && html`<p class="text-xs text-warn">Threads in this project — and the agents they run — will be able to read and change files in ${added.length === 1 ? 'this folder' : 'these folders'}.</p>`}
       </div>
+      ${workspaceSave && html`<div class="rounded-lg border border-line bg-panel text-sm">
+        ${!workspaceSave.dir
+          ? html`<${FolderBrowser} scroll="list" start=${folders[0] || ''} title="Save workspace in" pickLabel="Choose folder"
+              onPick=${(p) => setWorkspaceSave((w) => ({ ...w, dir: p }))} onCancel=${() => setWorkspaceSave(null)} />`
+          : html`<div class="flex flex-col gap-3 p-3">
+              <div class="min-w-0">
+                <div class="text-muted">Save workspace</div>
+                <div class="truncate font-mono text-xs text-faint" title=${workspaceSave.dir}>${workspaceSave.dir}</div>
+              </div>
+              <${Field} label="File name" error=${workspaceSaveErr || undefined}>
+                <${TextInput} value=${workspaceSave.name} disabled=${busy === 'workspace'} onInput=${(e) => setWorkspaceSave((w) => ({ ...w, name: e.target.value }))} />
+              </${Field}>
+              <div class="flex flex-wrap items-center justify-end gap-2">
+                <${Button} kind="ghost" disabled=${busy === 'workspace'} onClick=${() => setWorkspaceSave(null)}>Cancel</${Button}>
+                <${Button} kind="primary" busy=${busy === 'workspace'} disabled=${!workspaceSave.name.trim()} onClick=${saveWorkspaceFile}>Save workspace</${Button}>
+              </div>
+            </div>`}
+      </div>`}
       <div class="flex flex-col gap-1.5 text-sm">
         <${Field} label="Instructions">
           <${TextArea} inputRef=${instructionsArea} class="min-h-28 max-h-80" rows="6" value=${instructions} disabled=${!!busy}

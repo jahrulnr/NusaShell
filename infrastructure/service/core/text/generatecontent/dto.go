@@ -146,11 +146,11 @@ type CandidateBody struct {
 // (cachedContentTokenCount is a subset); thoughts bill as output, so they
 // fold into the generated-token count.
 type UsageBody struct {
-	PromptTokens     int `json:"promptTokenCount"`
-	CachedTokens     int `json:"cachedContentTokenCount"`
-	CandidatesTokens int `json:"candidatesTokenCount"`
-	ThoughtsTokens   int `json:"thoughtsTokenCount"`
-	TotalTokens      int `json:"totalTokenCount"`
+	PromptTokens     *int `json:"promptTokenCount"`
+	CachedTokens     *int `json:"cachedContentTokenCount"`
+	CandidatesTokens int  `json:"candidatesTokenCount"`
+	ThoughtsTokens   int  `json:"thoughtsTokenCount"`
+	TotalTokens      int  `json:"totalTokenCount"`
 }
 
 // ErrorBody is the error envelope — code is the HTTP number, status the

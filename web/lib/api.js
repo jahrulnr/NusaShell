@@ -156,10 +156,11 @@ export const api = {
   // conversations reads the room list: one page by default, one project's
   // threads with projectId. channelLinked asks for every room a chat answers —
   // the server answers that set whole, so it takes no offset and no limit.
-  // q is the title search: the server matches and ranks, the client sends it
-  // raw (the helper drops an empty one).
-  conversations: (offset = 0, limit = 30, { projectId, channelLinked, q: query } = {}) => request('GET', '/api/conversations'
-    + q(channelLinked ? { channelLinked: true } : { offset, limit, projectId, q: query })),
+  // automationRooms is the ordinary paged list narrowed to project-less
+  // automation rooms. q is the title search: the server matches and ranks,
+  // the client sends it raw (the helper drops an empty one).
+  conversations: (offset = 0, limit = 30, { projectId, channelLinked, automationRooms, q: query, signal } = {}) => request('GET', '/api/conversations'
+    + q(channelLinked ? { channelLinked: true } : { offset, limit, projectId, automationRooms, q: query }), { signal }),
   // workers answers one parent's complete worker set — the Workers tab's
   // rows; the server pages nothing for it, so this resolves to the rows.
   workers: async (parentId) => (await request('GET', '/api/conversations' + q({ workerOf: parentId })))?.data || [],
@@ -594,7 +595,9 @@ export const api = {
   updateMcpServer: (sid, body) => request('PUT', `/api/mcp-servers/${id(sid)}`, { body }),
   enableMcpServer: (sid, enabled) => request('PATCH', `/api/mcp-servers/${id(sid)}`, { body: { enabled } }),
   deleteMcpServer: (sid) => request('DELETE', `/api/mcp-servers/${id(sid)}`),
-  browse: (path) => request('GET', '/api/fs/browse' + q({ path })),
+  browse: (path, { workspaceFiles = false } = {}) => request('GET', '/api/fs/browse' + q({ path, workspaceFiles: workspaceFiles ? 'true' : undefined })),
+  readCodeWorkspace: (path) => request('GET', '/api/fs/code-workspace' + q({ path })),
+  writeCodeWorkspace: (body) => request('PUT', '/api/fs/code-workspace', { body }),
   // list answers one page of a directory for the Files pane: q and hidden
   // are server filters, offset/limit the page (the server caps limit at
   // 1000). A caller checking that a path still lists passes limit 1.

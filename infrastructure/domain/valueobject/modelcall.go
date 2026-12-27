@@ -29,6 +29,19 @@ func CutErrorMessage(s string) string {
 // call on a model with no price set (all four rates zero), or an agent
 // turn whose agent reports none, that no estimate has priced since — an
 // agent row otherwise holds the agent-reported per-turn cost in USD.
+// RawTokenUsage is the token accounting exactly as one runtime reported it.
+// A nil counter means the runtime did not report it; a non-nil zero is a
+// reported zero. Usage stays the normalized accounting — this struct only
+// preserves what the wire said.
+type RawTokenUsage struct {
+	Input              *int `json:"input"`
+	CacheRead          *int `json:"cacheRead"`
+	CacheWrite         *int `json:"cacheWrite"`
+	CacheCreationInput *int `json:"cacheCreationInput"`
+	Output             *int `json:"output"`
+	Total              *int `json:"total"`
+}
+
 type ModelCall struct {
 	ID             int64
 	At             time.Time
@@ -65,6 +78,7 @@ type ModelCall struct {
 	Messages        int
 	Tools           int
 	ToolSchemaBytes int
+	RawUsage        RawTokenUsage
 }
 
 // AgentTurnTelemetry is what an ACP session's update stream let one prompt
@@ -78,7 +92,8 @@ type AgentTurnTelemetry struct {
 	OutputEstimate int
 	OutputSpanMS   int64
 	// Model is the model the agent reports it served the prompt with; empty when it reports none.
-	Model string
+	Model    string
+	RawUsage RawTokenUsage
 }
 
 // callPurposeKey tags a context with the purpose of the model calls made

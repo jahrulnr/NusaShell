@@ -29,9 +29,9 @@ var _ drepo.ModelCallCosts = (*Repository)(nil)
 // output count.
 const unpricedCond = `cost_usd IS NULL AND model != '' AND output_estimated = 0 AND purpose IN ('turn','compact','title','guard','utility') AND input + cache_read + cache_write + output > 0`
 
-const columns = `id,at_ms,conversation_id,runtime,runtime_id,model,purpose,stream,failed,status_code,error_kind,error,finish_reason,input,cache_read,cache_write,output,cost_usd,cost_estimated,duration_ms,ttft_ms,request_bytes,messages,tools,tool_schema_bytes,output_estimated,output_span_ms`
+const columns = `id,at_ms,conversation_id,runtime,runtime_id,model,purpose,stream,failed,status_code,error_kind,error,finish_reason,input,cache_read,cache_write,output,cost_usd,cost_estimated,duration_ms,ttft_ms,request_bytes,messages,tools,tool_schema_bytes,output_estimated,output_span_ms,raw_input,raw_cache_read,raw_cache_write,raw_cache_creation_input,raw_output,raw_total`
 
-const insertColumns = `at_ms,conversation_id,runtime,runtime_id,model,purpose,stream,failed,status_code,error_kind,error,finish_reason,input,cache_read,cache_write,output,cost_usd,cost_estimated,duration_ms,ttft_ms,request_bytes,messages,tools,tool_schema_bytes,output_estimated,output_span_ms`
+const insertColumns = `at_ms,conversation_id,runtime,runtime_id,model,purpose,stream,failed,status_code,error_kind,error,finish_reason,input,cache_read,cache_write,output,cost_usd,cost_estimated,duration_ms,ttft_ms,request_bytes,messages,tools,tool_schema_bytes,output_estimated,output_span_ms,raw_input,raw_cache_read,raw_cache_write,raw_cache_creation_input,raw_output,raw_total`
 
 // Record implements the repository port. A zero At is stored as the
 // current time; a nil CostUSD stores NULL (no price set).
@@ -48,11 +48,12 @@ func (r *Repository) Record(ctx context.Context, c valueobject.ModelCall) error 
 	if c.CostEstimated {
 		estimated = 1
 	}
-	_, err := r.db.ExecContext(ctx, `INSERT INTO model_calls(`+insertColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := r.db.ExecContext(ctx, `INSERT INTO model_calls(`+insertColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		at.UnixMilli(), c.ConversationID, string(c.Runtime), c.RuntimeID, c.Model, string(c.Purpose),
 		c.Stream, c.Failed, c.StatusCode, c.ErrorKind, c.Error, c.FinishReason,
 		c.Input, c.CacheRead, c.CacheWrite, c.Output, cost, estimated, c.DurationMS, c.TTFTMS,
-		c.RequestBytes, c.Messages, c.Tools, c.ToolSchemaBytes, c.OutputEstimated, c.OutputSpanMS)
+		c.RequestBytes, c.Messages, c.Tools, c.ToolSchemaBytes, c.OutputEstimated, c.OutputSpanMS,
+		c.RawUsage.Input, c.RawUsage.CacheRead, c.RawUsage.CacheWrite, c.RawUsage.CacheCreationInput, c.RawUsage.Output, c.RawUsage.Total)
 	return err
 }
 
@@ -65,7 +66,8 @@ func scan(row interface{ Scan(...any) error }) (valueobject.ModelCall, error) {
 	if err := row.Scan(&c.ID, &at, &c.ConversationID, &runtime, &c.RuntimeID, &c.Model, &purpose,
 		&c.Stream, &c.Failed, &c.StatusCode, &c.ErrorKind, &c.Error, &c.FinishReason,
 		&c.Input, &c.CacheRead, &c.CacheWrite, &c.Output, &cost, &estimated, &c.DurationMS, &c.TTFTMS,
-		&c.RequestBytes, &c.Messages, &c.Tools, &c.ToolSchemaBytes, &c.OutputEstimated, &c.OutputSpanMS); err != nil {
+		&c.RequestBytes, &c.Messages, &c.Tools, &c.ToolSchemaBytes, &c.OutputEstimated, &c.OutputSpanMS,
+		&c.RawUsage.Input, &c.RawUsage.CacheRead, &c.RawUsage.CacheWrite, &c.RawUsage.CacheCreationInput, &c.RawUsage.Output, &c.RawUsage.Total); err != nil {
 		return valueobject.ModelCall{}, err
 	}
 	c.At = time.UnixMilli(at).UTC()

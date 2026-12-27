@@ -76,6 +76,9 @@ type server struct {
 	mcp map[string]mcpServer
 	// cwd is the working directory of the latest session call.
 	cwd string
+	// sessionDirs are the additional directories each session call carried,
+	// used only by deterministic filesystem fixtures.
+	sessionDirs map[string][]string
 	// authed reports a sign-in; with FAKE_ACP_AUTH=1 sessions need one.
 	authed bool
 	// openSessions are the session ids a session call opened and no
@@ -145,6 +148,7 @@ func main() {
 		values:       map[string]any{"mode": "ask", "model": "fake-fast"},
 		legacy:       os.Getenv("FAKE_ACP_MODES") == "legacy",
 		openSessions: map[string]bool{},
+		sessionDirs:  map[string][]string{},
 	}
 	if os.Getenv("FAKE_ACP_GROUP_MODELS") == "1" {
 		// The #285 design-B surface: bracketed model ids whose keys the
@@ -360,8 +364,9 @@ func (s *server) handle(msg message) {
 		traceSessionPrompt(msg.Method, msg.Params)
 		trace("session_new")
 		var request struct {
-			Cwd        string      `json:"cwd"`
-			MCPServers []mcpServer `json:"mcpServers"`
+			Cwd                   string      `json:"cwd"`
+			MCPServers            []mcpServer `json:"mcpServers"`
+			AdditionalDirectories []string    `json:"additionalDirectories"`
 		}
 		if json.Unmarshal(msg.Params, &request) == nil {
 			s.mu.Lock()
@@ -377,6 +382,7 @@ func (s *server) handle(msg message) {
 		s.mu.Lock()
 		s.cancel = make(chan struct{})
 		s.openSessions[id] = true
+		s.sessionDirs[id] = append([]string(nil), request.AdditionalDirectories...)
 		s.values["mode"] = "ask"
 		s.mu.Unlock()
 		s.notify("session/update", map[string]any{
@@ -402,8 +408,9 @@ func (s *server) handle(msg message) {
 		// Resume echoes the requested id, like an agent that owns its
 		// sessions; it also becomes the id subsequent updates carry.
 		var req struct {
-			SessionID  string      `json:"sessionId"`
-			MCPServers []mcpServer `json:"mcpServers"`
+			SessionID             string      `json:"sessionId"`
+			MCPServers            []mcpServer `json:"mcpServers"`
+			AdditionalDirectories []string    `json:"additionalDirectories"`
 		}
 		_ = json.Unmarshal(msg.Params, &req)
 		s.mu.Lock()
@@ -417,6 +424,7 @@ func (s *server) handle(msg message) {
 		id := s.current
 		if id != "" {
 			s.openSessions[id] = true
+			s.sessionDirs[id] = append([]string(nil), req.AdditionalDirectories...)
 		}
 		s.mu.Unlock()
 		if msg.Method == "session/resume" && os.Getenv("FAKE_ACP_RESUME_SYNC") == "1" {
@@ -903,6 +911,14 @@ func (s *server) prompt(id json.RawMessage, sessionID string, prompt []struct {
 	}
 	if strings.Contains(text.String(), "fs-demo") {
 		s.fsDemo(id, sessionID)
+		return
+	}
+	if strings.Contains(text.String(), "Hand off the proof task to the sidekick, then read its room journal before finishing this turn.") {
+		s.fusionProofDemo(id, sessionID)
+		return
+	}
+	if strings.Contains(text.String(), "ROOM_STORE_PROOF_TASK") || strings.Contains(text.String(), "room-store-read-test") {
+		s.roomStoreReadDemo(id, sessionID)
 		return
 	}
 	if rest, ok := strings.CutPrefix(strings.TrimSpace(text.String()), "mcp-call "); ok {
@@ -1557,6 +1573,14 @@ func (s *server) chunk(text string) {
 	s.update(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": text}})
 }
 
+// chunkFor is used by multi-session fixtures. The ordinary chunk helper keeps
+// the fixture's single-session behavior of tagging the process's current
+// session; lead and sidekick prompts can overlap in one process here, so their
+// proof output must name the session ACP gave the prompt.
+func (s *server) chunkFor(sessionID, text string) {
+	s.notify("session/update", map[string]any{"sessionId": sessionID, "update": map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": text}}})
+}
+
 func (s *server) notify(method string, params any) {
 	s.write(map[string]any{"jsonrpc": "2.0", "method": method, "params": params})
 }
@@ -1681,6 +1705,88 @@ func (s *server) elicitDemo(id json.RawMessage, sessionID string, variant string
 	s.chunk("Asking you first. ")
 	raw := s.callClientWait("elicitation/create", params, 10*time.Minute)
 	s.chunk("answer: " + string(raw))
+	s.respond(id, map[string]any{"stopReason": "end_turn"})
+}
+
+// readRoomJournals reads active.jsonl under every additional directory the
+// session carries. A test that needs one exact file can still pin it through
+// FAKE_ACP_READ_PATH. Every read goes through fs/read_text_file, so the answer
+// proves which client-side roots the agent could use.
+func (s *server) readRoomJournals(sessionID string) string {
+	if path := os.Getenv("FAKE_ACP_READ_PATH"); path != "" {
+		raw := s.callClient("fs/read_text_file", map[string]any{"sessionId": sessionID, "path": path})
+		var read struct {
+			Content string `json:"content"`
+		}
+		_ = json.Unmarshal(raw, &read)
+		return read.Content
+	}
+	s.mu.Lock()
+	dirs := append([]string(nil), s.sessionDirs[sessionID]...)
+	s.mu.Unlock()
+	var out []string
+	for _, dir := range dirs {
+		path := filepath.Join(dir, "active.jsonl")
+		raw := s.callClient("fs/read_text_file", map[string]any{"sessionId": sessionID, "path": path})
+		var read struct {
+			Content string `json:"content"`
+		}
+		_ = json.Unmarshal(raw, &read)
+		if read.Content != "" {
+			out = append(out, path+": "+read.Content)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+// roomStoreReadDemo reports the room journal content this session can read.
+func (s *server) roomStoreReadDemo(id json.RawMessage, sessionID string) {
+	s.chunkFor(sessionID, "room-store-read: "+s.readRoomJournals(sessionID))
+	s.respond(id, map[string]any{"stopReason": "end_turn"})
+}
+
+// fusionProofDemo is the deterministic fusion end-to-end fixture: hand the
+// proof task to the sidekick through the session's fusion MCP server, wait for
+// its report, then read every room journal this lead session can reach.
+func (s *server) fusionProofDemo(id json.RawMessage, sessionID string) {
+	s.mu.Lock()
+	cfg, ok := s.mcp["fusion"]
+	s.mu.Unlock()
+	if !ok {
+		s.chunkFor(sessionID, "fusion-proof: no fusion MCP server")
+		s.respond(id, map[string]any{"stopReason": "end_turn"})
+		return
+	}
+	cmd := exec.Command(cfg.Command, cfg.Args...)
+	cmd.Env = os.Environ()
+	for _, e := range cfg.Env {
+		cmd.Env = append(cmd.Env, e.Name+"="+e.Value)
+	}
+	cmd.Stderr = os.Stderr
+	in, _ := cmd.StdinPipe()
+	out, _ := cmd.StdoutPipe()
+	if err := cmd.Start(); err != nil {
+		s.chunkFor(sessionID, "fusion-proof mcp start: "+err.Error())
+		s.respond(id, map[string]any{"stopReason": "end_turn"})
+		return
+	}
+	defer func() { _ = in.Close(); _ = cmd.Wait() }()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	c, err := mcp.Connect(ctx, pipe{out, in}, "fake-acp", "0.1.0")
+	if err != nil {
+		s.chunkFor(sessionID, "fusion-proof mcp connect: "+err.Error())
+		s.respond(id, map[string]any{"stopReason": "end_turn"})
+		return
+	}
+	res, err := c.Call(ctx, "sidekick", json.RawMessage(`{"message":"ROOM_STORE_PROOF_TASK","wait":true}`))
+	report := ""
+	if err != nil {
+		report = "mcp call: " + err.Error()
+	} else {
+		report = res.Text()
+	}
+	s.chunkFor(sessionID, "fusion-proof report: "+report+"\njournals:\n"+s.readRoomJournals(sessionID))
 	s.respond(id, map[string]any{"stopReason": "end_turn"})
 }
 

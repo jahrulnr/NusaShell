@@ -109,7 +109,9 @@ func TestAgentTurnRecordsFailedRow(t *testing.T) {
 // Without provider output accounting, the turn's measured visible-text
 // estimate fills the row and is marked as an estimate.
 func TestAgentTurnTelemetryEstimateFillsMissingOutput(t *testing.T) {
-	telemetry := valueobject.AgentTurnTelemetry{TTFTMS: 80, OutputEstimate: 12, OutputSpanMS: 900}
+	rawInput := 25
+	telemetry := valueobject.AgentTurnTelemetry{TTFTMS: 80, OutputEstimate: 12, OutputSpanMS: 900,
+		RawUsage: valueobject.RawTokenUsage{Input: &rawInput}}
 	stub := &promptStub{}
 	stub.fn = func(p dservice.AgentPrompt, _ int, on event.TurnEventHandler) error {
 		p.Conversation.SetAgentSession("sess-1")
@@ -135,6 +137,9 @@ func TestAgentTurnTelemetryEstimateFillsMissingOutput(t *testing.T) {
 	rec := calls.recs[0]
 	if rec.Output != 12 || !rec.OutputEstimated {
 		t.Fatalf("estimated output = %d marked %v, want 12 marked true", rec.Output, rec.OutputEstimated)
+	}
+	if rec.RawUsage.Input == nil || *rec.RawUsage.Input != 25 {
+		t.Fatalf("raw input did not reach the ledger row: %+v", rec.RawUsage)
 	}
 	if rec.TTFTMS != 80 || rec.OutputSpanMS != 900 {
 		t.Fatalf("measured latencies = ttft %d span %d, want 80/900", rec.TTFTMS, rec.OutputSpanMS)

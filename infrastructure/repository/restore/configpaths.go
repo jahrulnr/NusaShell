@@ -50,6 +50,11 @@ func ConfigPaths(configJSON []byte) []string {
 			add(dir)
 		}
 	}
+	if ws := strings.TrimSpace(cfg.Automation.Workspace); ws != "" {
+		if dir, err := cfg.Automation.WorkspaceDir(); err == nil {
+			add(dir)
+		}
+	}
 	if dir := strings.TrimSpace(cfg.Browser.Dir); dir != "" {
 		add(browserDir(dir))
 	}

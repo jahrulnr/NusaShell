@@ -373,10 +373,14 @@ func (j *Annotate) Execute(execCtx context.Context) (err error) {
 				return apperror.New(500, "the room's waiting pick cannot be read, so nothing was saved", err)
 			}
 		}
-		if err := ResetSidekickForFusionChange(ctx, d, conv.ID(), fusionBefore, fusionAfter); err != nil {
-			return apperror.New(500, "the fusion changed but its old sidekick could not be reset", err)
+		retainedBefore := conv.RetainedSidekick()
+		if err := DetachSidekickForFusionChange(ctx, d, conv, fusionBefore, fusionAfter); err != nil {
+			return apperror.New(500, "the fusion changed but its old sidekick could not be detached", err)
 		}
 		if err := d.Convs.Save(ctx, conv); err != nil {
+			if conv.RetainedSidekick() != retainedBefore {
+				return apperror.New(500, "the fusion changed and the old sidekick detached, but the thread state could not be saved", err)
+			}
 			return err
 		}
 		if err := d.Convs.SupersedePendingSelection(ctx, conv.ID(), cover); err != nil {

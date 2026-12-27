@@ -506,6 +506,7 @@ func callJSON(c apptelemetry.CallView) map[string]any {
 		"cacheRead":       m.CacheRead,
 		"cacheWrite":      m.CacheWrite,
 		"output":          m.Output,
+		"rawUsage":        m.RawUsage,
 		"outputEstimated": m.OutputEstimated,
 		"costUsd":         cost,
 		"costEstimated":   m.CostEstimated,

@@ -23,19 +23,57 @@ const (
 	conversationDeleteProjectTool = "conversation_delete_project"
 )
 
-// ResetSidekickForFusionChange ends the sidekick a fusion change leaves
-// behind. The sidekick's context belongs to the fusion that opened it, not
-// to whatever fusion the room picks next; keeping it would silently answer
-// as the new fusion while running the old one. Re-picking the same fusion
-// is not a change and keeps the context.
-func ResetSidekickForFusionChange(ctx context.Context, d Deps, convID, before, after string) error {
+// DetachSidekickForFusionChange retires the sidekick a fusion change leaves
+// behind while keeping its files readable for the retention window. The
+// sidekick's context belongs to the fusion that opened it, not to whatever
+// fusion the room picks next; keeping it live would silently answer as the
+// new fusion while running the old one. Re-picking the same fusion is not a
+// change and keeps the context.
+func DetachSidekickForFusionChange(ctx context.Context, d Deps, conv *aggregate.Conversation, before, after string) error {
 	if before == after {
 		return nil
 	}
 	if d.Sidekicks == nil {
 		return fmt.Errorf("fusion sidekick lifecycle is unavailable")
 	}
-	return d.Sidekicks.ResetSidekick(ctx, convID)
+	info, err := d.Sidekicks.DetachSidekick(ctx, conv.ID())
+	if err != nil {
+		return err
+	}
+	if info.ID != "" && !info.SidekickDetachedAt.IsZero() {
+		if err := conv.SetRetainedSidekick(info.ID, valueobject.SidekickRetentionDeadline(info.SidekickDetachedAt)); err != nil {
+			return fmt.Errorf("old sidekick detached but the lead's retained pointer is invalid: %w", err)
+		}
+	}
+	return nil
+}
+
+// reconcileDeletedFusion runs the deleted-fusion lifecycle on a job path.
+// Rendering paths only read the fusion role; this worker-owned reconciliation
+// is what detaches the old sidekick, clears the dead fusion, and commits both
+// facts on the lead aggregate.
+func (d Deps) reconcileDeletedFusion(ctx context.Context, conv *aggregate.Conversation) error {
+	if conv.FusionID() == "" || conv.SidekickOf() != "" || d.Fusions == nil {
+		return nil
+	}
+	f, _, err := d.roomFusion(ctx, conv.FusionID(), conv.SidekickOf())
+	if err != nil || f != nil {
+		return err
+	}
+	before := conv.RetainedSidekick()
+	if err := DetachSidekickForFusionChange(ctx, d, conv, conv.FusionID(), ""); err != nil {
+		return err
+	}
+	if err := conv.SetFusion(""); err != nil {
+		return fmt.Errorf("old sidekick detached but the dead fusion could not be cleared: %w", err)
+	}
+	if err := d.Convs.Save(ctx, conv); err != nil {
+		if conv.RetainedSidekick() != before {
+			return fmt.Errorf("old sidekick detached but the lead state could not be saved: %w", err)
+		}
+		return err
+	}
+	return nil
 }
 
 // roomAdmitsTool is the structural half of a room's call surface — the

@@ -25,6 +25,9 @@ const continueCap = 2
 // reads here either: how long the machine stayed off says nothing about
 // whether the turn is still owed.
 func continueInfoEligible(info drepo.ConversationInfo, globalOn bool) bool {
+	if !info.SidekickDetachedAt.IsZero() {
+		return false
+	}
 	if info.Kind() != enum.RuntimeHarness {
 		return false
 	}

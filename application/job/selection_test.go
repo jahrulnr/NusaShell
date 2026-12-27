@@ -17,10 +17,12 @@ type selectionSpy struct {
 	efforts   []enum.Effort
 	upstreams []string
 	models    []string
+	prompts   []string
 	fail      error
 }
 
 func (s *selectionSpy) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, model entity.Model, _ event.TurnEventHandler) error {
+	s.prompts = append(s.prompts, conv.SystemPrompt())
 	s.efforts = append(s.efforts, model.Effort())
 	s.upstreams = append(s.upstreams, model.Upstream())
 	s.models = append(s.models, model.ID())

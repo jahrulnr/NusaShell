@@ -144,9 +144,10 @@ func TestElicitationAutomationDeclinesAtOnce(t *testing.T) {
 	start := time.Now()
 	dispatch := valueobject.NewAutomationDispatch("au_1", "nightly")
 	if _, err := app.Send(ctx, "c_auto", "", "", "fill the form", nil, appjob.SendOptions{
-		Agent:    "fake",
-		Origin:   valueobject.TurnOrigin{Kind: enum.TurnOriginAutomation},
-		Dispatch: &dispatch,
+		Agent:               "fake",
+		Origin:              valueobject.TurnOrigin{Kind: enum.TurnOriginAutomation},
+		Dispatch:            &dispatch,
+		AutomationWorkspace: t.TempDir(),
 	}, nil); err != nil {
 		t.Fatal(err)
 	}

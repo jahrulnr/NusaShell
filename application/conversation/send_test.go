@@ -129,7 +129,8 @@ func fixtureAt(t *testing.T, dir string, handler http.HandlerFunc, wrap func(dre
 		convs,
 		providers,
 		map[enum.Environment]appjob.EnvironmentDriver{enum.EnvironmentLocal: appjob.EnvironmentBundle{
-			Services: map[enum.Style]dservice.TextModelService{enum.StyleCompletion: textcompletion.New(coretext.Options{})},
+			WorkspaceStore: repoworkspace.NewLocal(),
+			Services:       map[enum.Style]dservice.TextModelService{enum.StyleCompletion: textcompletion.New(coretext.Options{})},
 		}},
 		config.NewConfig(),
 		nil,

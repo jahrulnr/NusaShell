@@ -18,6 +18,7 @@ import (
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	repoagent "github.com/jahrulnr/nusashell/infrastructure/repository/agent"
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
+	repoworkspace "github.com/jahrulnr/nusashell/infrastructure/repository/workspace"
 )
 
 // memFusions is the fusion store the turns read, held in memory.
@@ -187,7 +188,8 @@ func TestDeletedFusionReturnsTheRoomToItsOwnPicks(t *testing.T) {
 	d := hydrationDeps(t, spy)
 	fusions := &memFusions{m: map[string]*aggregate.Fusion{}}
 	d.Fusions = fusions
-	resets := &sidekickResetSpy{}
+	detachedAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	resets := &sidekickResetSpy{info: drepo.ConversationInfo{ID: "side", SidekickDetachedAt: detachedAt}}
 	d.Sidekicks = resets
 	fusionWith(t, fusions, providerSide(t, enum.EffortLow), providerSide(t, enum.Effort("")))
 	conv := seedRoom(t, d.Convs, "room", "hi")
@@ -208,13 +210,22 @@ func TestDeletedFusionReturnsTheRoomToItsOwnPicks(t *testing.T) {
 		t.Fatalf("efforts = %v, want the room's high once the fusion is gone", spy.efforts)
 	}
 	if len(resets.leads) != 1 || resets.leads[0] != "room" {
-		t.Fatalf("deleted fusion sidekick resets = %v, want the room once", resets.leads)
+		t.Fatalf("deleted fusion sidekick detaches = %v, want the room once", resets.leads)
+	}
+	reloaded, err := d.Convs.Load(t.Context(), "room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	retained := reloaded.RetainedSidekick()
+	if reloaded.FusionID() != "" || retained.ID() != "side" || !retained.ExpiresAt().Equal(valueobject.SidekickRetentionDeadline(detachedAt)) {
+		t.Fatalf("reloaded fusion=%q retained=%+v, want fusion cleared and pointer persisted", reloaded.FusionID(), retained)
 	}
 }
 
-// sidekickResetSpy records the leads whose sidekicks a fusion change ended.
+// sidekickResetSpy records the leads whose sidekicks a fusion change detached.
 type sidekickResetSpy struct {
 	leads []string
+	info  drepo.ConversationInfo
 	err   error
 }
 
@@ -223,8 +234,58 @@ func (s *sidekickResetSpy) ResetSidekick(_ context.Context, leadID string) error
 	return s.err
 }
 
+func (s *sidekickResetSpy) DetachSidekick(_ context.Context, leadID string) (drepo.ConversationInfo, error) {
+	s.leads = append(s.leads, leadID)
+	return s.info, s.err
+}
+
 // A parked fusion change ends the sidekick the old fusion opened; re-picking
 // the same fusion keeps its context.
+
+func TestParkedFusionChangeSurvivesPreModelFailure(t *testing.T) {
+	spy := &selectionSpy{fail: errors.New("upstream exploded")}
+	d := hydrationDeps(t, spy)
+	conv := seedRoom(t, d.Convs, "room", "hi")
+	if err := conv.SetFusion("fusion_old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Convs.Save(t.Context(), conv); err != nil {
+		t.Fatal(err)
+	}
+	d.Sidekicks = &sidekickResetSpy{info: drepo.ConversationInfo{
+		ID:                 "side-old",
+		SidekickOf:         "room",
+		SidekickDetachedAt: time.Date(2026, 12, 27, 9, 0, 0, 0, time.UTC),
+	}}
+	next := "fusion_new"
+	if err := d.Convs.SavePendingSelection(t.Context(), "room", drepo.PendingSelection{Fusion: &next}); err != nil {
+		t.Fatal(err)
+	}
+
+	err := send(t, d, spy, SendOptions{})
+	if err == nil || !strings.Contains(err.Error(), "upstream exploded") {
+		t.Fatalf("send err=%v, want the pre-save model failure", err)
+	}
+	reloaded, err := d.Convs.Load(t.Context(), "room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.FusionID() != next {
+		t.Fatalf("parked fusion = %q, want durable %q", reloaded.FusionID(), next)
+	}
+	retained := reloaded.RetainedSidekick()
+	if retained.ID() != "side-old" || retained.ExpiresAt().IsZero() {
+		t.Fatalf("retained pointer after failed turn = %+v", retained)
+	}
+	got, ok, err := d.Convs.PendingSelection(t.Context(), "room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok {
+		t.Fatalf("consumed selection still parked: %+v", got)
+	}
+}
+
 func TestPendingFusionChangeResetsOnlyAChangedFusionSidekick(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -241,7 +302,8 @@ func TestPendingFusionChangeResetsOnlyAChangedFusionSidekick(t *testing.T) {
 			if err := conv.SetFusion(tc.before); err != nil {
 				t.Fatal(err)
 			}
-			reset := &sidekickResetSpy{}
+			detachedAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+			reset := &sidekickResetSpy{info: drepo.ConversationInfo{ID: "side", SidekickDetachedAt: detachedAt}}
 			next := tc.next
 			err := ApplyPendingSelection(t.Context(), Deps{Credentials: testCredentials{}, Sidekicks: reset}, conv, drepo.PendingSelection{Fusion: &next}, nil)
 			if err != nil {
@@ -252,6 +314,14 @@ func TestPendingFusionChangeResetsOnlyAChangedFusionSidekick(t *testing.T) {
 			}
 			if tc.resets == 1 && reset.leads[0] != "lead" {
 				t.Fatalf("reset lead = %q", reset.leads[0])
+			}
+			retained := conv.RetainedSidekick()
+			if tc.resets == 0 {
+				if !retained.IsZero() {
+					t.Fatalf("same-fusion retained pointer = %+v, want none", retained)
+				}
+			} else if retained.ID() != "side" || !retained.ExpiresAt().Equal(valueobject.SidekickRetentionDeadline(detachedAt)) {
+				t.Fatalf("retained pointer = %+v, want side through the detach deadline", retained)
 			}
 		})
 	}
@@ -274,8 +344,9 @@ func TestPendingFusionChangeRequiresSidekickLifecycle(t *testing.T) {
 // optionsSpy records the session options each agent prompt is given.
 type optionsSpy struct {
 	dservice.AgentRuntime
-	mu    sync.Mutex
-	picks []valueobject.ConfigSelections
+	mu      sync.Mutex
+	picks   []valueobject.ConfigSelections
+	prompts []dservice.AgentPrompt
 }
 
 func (s *optionsSpy) Exclusive(ctx context.Context, _ string, fn func(context.Context) error) error {
@@ -285,6 +356,10 @@ func (s *optionsSpy) Exclusive(ctx context.Context, _ string, fn func(context.Co
 func (s *optionsSpy) Prompt(_ context.Context, p dservice.AgentPrompt, _ event.TurnEventHandler, _ dservice.Approver) error {
 	s.mu.Lock()
 	s.picks = append(s.picks, p.Options)
+	captured := p
+	captured.ExtraFolders = append([]string(nil), p.ExtraFolders...)
+	captured.RoomFolders = append([]string(nil), p.RoomFolders...)
+	s.prompts = append(s.prompts, captured)
 	s.mu.Unlock()
 	m, err := entity.NewMessage(enum.RoleAssistant, "agent reply")
 	if err != nil {
@@ -719,16 +794,20 @@ func assertAgentFusionLeadRoom(t *testing.T, d Deps, spy *bindSpy, convID, wantM
 // however the room starts.
 func TestFreshAgentFusionLeadKeepsModelAcrossOrigins(t *testing.T) {
 	disp := valueobject.NewAutomationDispatch("au_1", "nightly")
+	automationWorkspace := t.TempDir()
 	bd := valueobject.NewBoardDispatch("tk_1", "#1", "brief", "p_1", valueobject.BoardActor{})
 	rel := valueobject.Relay{ID: "c_lead"}
 	for name, opts := range map[string]SendOptions{
 		"web":          {Fusion: "fusion_t", Origin: valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}},
-		"automation":   {Fusion: "fusion_t", Dispatch: &disp, Origin: valueobject.TurnOrigin{Kind: enum.TurnOriginAutomation}},
+		"automation":   {Fusion: "fusion_t", Dispatch: &disp, AutomationWorkspace: automationWorkspace, Origin: valueobject.TurnOrigin{Kind: enum.TurnOriginAutomation}},
 		"board":        {Fusion: "fusion_t", Dispatch: &bd, Origin: valueobject.TurnOrigin{Kind: enum.TurnOriginBoard}},
 		"conversation": {Fusion: "fusion_t", Relay: &rel, Origin: valueobject.TurnOrigin{Kind: enum.TurnOriginConversation}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			d, spy := agentLeadFusionSetup(t, "sonnet")
+			bundle := d.Environments[enum.EnvironmentLocal].(EnvironmentBundle)
+			bundle.WorkspaceStore = repoworkspace.NewLocal()
+			d.Environments[enum.EnvironmentLocal] = bundle
 			convID := "room-" + name
 			if err := sendFresh(t, d, convID, "", "", opts); err != nil {
 				t.Fatal(err)
@@ -838,5 +917,40 @@ func TestFreshAgentFusionLeadRefusedModelUnchanged(t *testing.T) {
 	}
 	if !seen {
 		t.Fatal("want an assistant line naming the refused model")
+	}
+}
+
+type failSaveConvs struct {
+	drepo.Conversation
+	err error
+}
+
+func (c failSaveConvs) Save(context.Context, *aggregate.Conversation) error { return c.err }
+
+// When the detach committed but the lead write does not, reconciliation says
+// so distinctly instead of presenting a clean retryable no-op.
+func TestDeletedFusionReconcileReportsDetachThenLeadSaveFailure(t *testing.T) {
+	base := repoconversation.NewConversationRepository(t.TempDir())
+	conv := seedRoom(t, base, "lead", "hi")
+	if err := conv.SetFusion("fusion_gone"); err != nil {
+		t.Fatal(err)
+	}
+	if err := base.Save(t.Context(), conv); err != nil {
+		t.Fatal(err)
+	}
+	detachedAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	sidekicks := &sidekickResetSpy{info: drepo.ConversationInfo{ID: "side", SidekickDetachedAt: detachedAt}}
+	d := Deps{
+		Credentials: testCredentials{},
+		Convs:       failSaveConvs{Conversation: base, err: errors.New("sqlite locked")},
+		Fusions:     &memFusions{m: map[string]*aggregate.Fusion{}},
+		Sidekicks:   sidekicks,
+	}
+	err := d.reconcileDeletedFusion(t.Context(), conv)
+	if err == nil || !strings.Contains(err.Error(), "old sidekick detached but the lead state could not be saved") {
+		t.Fatalf("reconcile err=%v, want distinct partial mutation", err)
+	}
+	if len(sidekicks.leads) != 1 || sidekicks.leads[0] != "lead" {
+		t.Fatalf("detaches = %v, want lead once before the failed save", sidekicks.leads)
 	}
 }

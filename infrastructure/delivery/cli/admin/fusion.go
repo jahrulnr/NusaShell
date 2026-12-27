@@ -328,7 +328,7 @@ func Fusion(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			printErr(stderr, err)
 			return 1
 		}
-		fmt.Fprintf(stdout, "fusion %s deleted; only the definition was removed — a room on it runs on its lead alone from the next turn, and its sidekick thread is deleted then\n", v.ID)
+		fmt.Fprintf(stdout, "fusion %s deleted; only the definition was removed — a room on it runs on its lead alone from the next turn; its sidekick leaves the thread list then and stays available for that lead to read or export for 24 hours before cleanup\n", v.ID)
 		return 0
 	}
 	return 2

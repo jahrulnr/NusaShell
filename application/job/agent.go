@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -29,6 +30,47 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 	return d.runAgentTurnMode(ctx, convID, conv, driver, input, onEvent, steers, origin, model, false)
 }
 
+// agentRoomFolders resolves the room stores this agent turn may read. The
+// owner room is first; an ACP fusion lead's prepared or active sidekick
+// follows, so its first handoff is already inside the lead session's roots.
+func (d Deps) agentRoomFolders(ctx context.Context, conv *aggregate.Conversation) ([]string, error) {
+	if d.Convs == nil {
+		return nil, nil
+	}
+	ids := []string{conv.ID()}
+	prepared, err := d.prepareFusionSidekick(ctx, conv)
+	if err != nil {
+		return nil, err
+	}
+	ids = append(ids, prepared...)
+	folders := make([]string, 0, len(ids))
+	for _, id := range ids {
+		folder, err := d.Convs.RoomFolder(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		folders = append(folders, folder)
+	}
+	return folders, nil
+}
+
+// mergeRoomFolders folds room stores into the turn's extra folders. Cleaning
+// is the identity rule, first occurrence wins, and the working directory is
+// never repeated as an extra root.
+func mergeRoomFolders(extra, roomFolders []string, cwd string) []string {
+	seen := map[string]bool{filepath.Clean(cwd): true}
+	out := make([]string, 0, len(extra)+len(roomFolders))
+	for _, folder := range append(append([]string{}, extra...), roomFolders...) {
+		clean := filepath.Clean(folder)
+		if clean == "." || seen[clean] {
+			continue
+		}
+		seen[clean] = true
+		out = append(out, clean)
+	}
+	return out
+}
+
 // runAgentTurnMode is the agent turn. follow runs it for a run the room's
 // agent started on its own — a background task it launched finished and it
 // woke itself: there is no input, so no user line, no steering, no contact
@@ -42,6 +84,9 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		if apperror.As(err).StatusCode() == apperror.StatusNotFound {
 			return apperror.NewCoded(400, "agent_unavailable", "conversation agent unavailable", err)
 		}
+		return err
+	}
+	if err := d.reconcileDeletedFusion(ctx, conv); err != nil {
 		return err
 	}
 	// A follow attaches to the session the room already runs: the persona,
@@ -130,7 +175,16 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 			}
 		}
 	}
+	var roomFolders []string
+	if !follow && !scoped && !restricted {
+		var err error
+		roomFolders, err = d.agentRoomFolders(ctx, conv)
+		if err != nil {
+			return err
+		}
+	}
 	dir := TurnWorkspace(conv, driver)
+	extra = mergeRoomFolders(extra, roomFolders, dir)
 	roots := append([]string{dir}, extra...)
 	// The room's identity rides the context for the local-models-only
 	// gate, as runTurn binds it for provider turns: the agent runtime's
@@ -464,7 +518,7 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		stream, streamCtx, streamCancel = rs, promptCtx, promptCancel
 		mu.Unlock()
 		var writeTranscript func(context.Context) (dservice.ThreadTranscript, error)
-		if !follow && !restricted && d.ToolOutputs != nil {
+		if !follow && !scoped && d.ToolOutputs != nil {
 			inputID := input.ID()
 			writeTranscript = func(tctx context.Context) (dservice.ThreadTranscript, error) {
 				return d.writeThreadTranscript(tctx, conv, inputID)
@@ -484,7 +538,7 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		if follow {
 			err = d.AgentRuntime.Follow(promptCtx, dservice.AgentFollow{Agent: agent, Conversation: conv, Workspace: dir, Elicit: elicit}, emit, approve)
 		} else {
-			err = d.AgentRuntime.Prompt(promptCtx, dservice.AgentPrompt{Agent: agent, Conversation: conv, Transcript: writeTranscript, Workspace: dir, Inputs: promptInputs, Model: attempted, Persona: persona, ProjectInstructions: projectInstructions, ContactBrief: contactBrief, ExtraFolders: extra, MCPServers: servers, Options: agent.SessionOptions(picks), Elicit: elicit, OnStarted: started, Origin: origin, AlwaysAsk: restricted, GuardFeedback: guardFeedback}, emit, approve)
+			err = d.AgentRuntime.Prompt(promptCtx, dservice.AgentPrompt{Agent: agent, Conversation: conv, Transcript: writeTranscript, Workspace: dir, Inputs: promptInputs, Model: attempted, Persona: persona, ProjectInstructions: projectInstructions, ContactBrief: contactBrief, ExtraFolders: extra, RoomFolders: roomFolders, MCPServers: servers, Options: agent.SessionOptions(picks), Elicit: elicit, OnStarted: started, Origin: origin, AlwaysAsk: restricted, GuardFeedback: guardFeedback}, emit, approve)
 		}
 		promptCancel()
 		// The attempt is over: disarm the shadow before the turn's own
@@ -539,6 +593,7 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		// rides WithoutCancel so a canceled turn still records.
 		if d.Calls != nil {
 			var usage valueobject.Usage
+			var rawUsage valueobject.RawTokenUsage
 			var telemetry valueobject.AgentTurnTelemetry
 			var served string
 			var costUSD float64
@@ -547,6 +602,9 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 				if ev.Kind() == enum.TurnEventFinished {
 					usage = usage.Add(ev.Usage())
 					telemetry = ev.AgentTelemetry()
+					if telemetry.RawUsage != (valueobject.RawTokenUsage{}) {
+						rawUsage = telemetry.RawUsage
+					}
 					if telemetry.Model != "" {
 						served = telemetry.Model
 					}
@@ -570,6 +628,7 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 				CacheRead:      usage.CacheReadTokens(),
 				CacheWrite:     usage.CacheWriteTokens(),
 				Output:         usage.OutputTokens(),
+				RawUsage:       rawUsage,
 			}
 			// The model the agent reports it served the turn with names
 			// the row; the picked name stands in when it reported none.

@@ -14,6 +14,15 @@ import (
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
+// TokenCount reads a wire token counter that may be absent, treating absence
+// as the normalized zero. RawUsage keeps the absence separately.
+func TokenCount(n *int) int {
+	if n == nil {
+		return 0
+	}
+	return *n
+}
+
 // Attempt accumulates the per-request metrics one provider call leaves
 // behind: Send constructs it just before the POST (the clock starts there),
 // the stream reader calls MarkFirst on the first payload event, and Record
@@ -33,6 +42,7 @@ type Attempt struct {
 	first     time.Time
 	before    valueobject.Usage
 	msgBefore int
+	rawUsage  valueobject.RawTokenUsage
 }
 
 // NewAttempt opens the metrics window for one send. messages is the wire
@@ -72,6 +82,33 @@ func (a *Attempt) MarkFirst() {
 		return
 	}
 	a.first = time.Now()
+}
+
+// CaptureRawUsage merges one usage snapshot exactly as the wire reported it:
+// each reported counter replaces the prior value, including an explicit zero,
+// while an absent counter keeps the earlier snapshot's value.
+func (a *Attempt) CaptureRawUsage(u valueobject.RawTokenUsage) {
+	if a == nil {
+		return
+	}
+	if u.Input != nil {
+		a.rawUsage.Input = u.Input
+	}
+	if u.CacheRead != nil {
+		a.rawUsage.CacheRead = u.CacheRead
+	}
+	if u.CacheWrite != nil {
+		a.rawUsage.CacheWrite = u.CacheWrite
+	}
+	if u.CacheCreationInput != nil {
+		a.rawUsage.CacheCreationInput = u.CacheCreationInput
+	}
+	if u.Output != nil {
+		a.rawUsage.Output = u.Output
+	}
+	if u.Total != nil {
+		a.rawUsage.Total = u.Total
+	}
 }
 
 // Record writes the attempt's telemetry row. err is the Send result: nil
@@ -120,6 +157,7 @@ func (a *Attempt) Record(ctx context.Context, calls drepo.ModelCalls, conv *aggr
 		Messages:        a.messages,
 		Tools:           a.tools,
 		ToolSchemaBytes: a.toolSchemaBytes,
+		RawUsage:        a.rawUsage,
 	}
 	if pricing := a.model.Pricing(); pricing.InputPerM() != 0 || pricing.OutputPerM() != 0 || pricing.CacheReadPerM() != 0 || pricing.CacheWritePerM() != 0 {
 		if usage, uerr := valueobject.NewUsage(input, cacheRead, cacheWrite, output); uerr == nil {

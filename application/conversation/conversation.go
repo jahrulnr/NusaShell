@@ -711,6 +711,8 @@ func (app *ConversationApp) submit(convID string, j queuedJob, detached bool, re
 			x.Deps = deps
 		case *appjob.Delete:
 			x.Deps = deps
+		case *appjob.DetachSidekick:
+			x.Deps = deps
 		case *appjob.Compact:
 			x.Deps = deps
 		case *appjob.Clear:

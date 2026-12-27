@@ -25,6 +25,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	"github.com/jahrulnr/nusashell/infrastructure/media"
 	"github.com/jahrulnr/nusashell/infrastructure/service/agent/acp"
+	coretext "github.com/jahrulnr/nusashell/infrastructure/service/core/text"
 	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 	"github.com/jahrulnr/nusashell/infrastructure/system/livedb"
 )
@@ -1276,8 +1277,9 @@ func (t *turnSink) finish(res acp.PromptResult, callErr error, cancelled bool) (
 	}
 	msg.SetParts(t.parts)
 	msg.SetFinishReason(reason)
-	u := usage(res.Usage)
+	u, rawUsage := usage(res.Usage)
 	telemetry := t.telemetryLocked(u, res.Meta)
+	telemetry.RawUsage = rawUsage
 	var costUSD *float64
 	if t.cost != nil {
 		costUSD = t.cost.close()
@@ -1453,27 +1455,39 @@ func finishReason(stop string) enum.FinishReason {
 // totalTokens — "the sum of all token types" — tells the layouts apart; with
 // no total to check, an input smaller than its cache counters can only be the
 // uncached part.
-func usage(raw json.RawMessage) valueobject.Usage {
+func usage(raw json.RawMessage) (valueobject.Usage, valueobject.RawTokenUsage) {
 	var u struct {
-		TotalTokens       int `json:"totalTokens"`
-		InputTokens       int `json:"inputTokens"`
-		OutputTokens      int `json:"outputTokens"`
-		CachedReadTokens  int `json:"cachedReadTokens"`
-		CachedWriteTokens int `json:"cachedWriteTokens"`
+		TotalTokens       *int `json:"totalTokens"`
+		InputTokens       *int `json:"inputTokens"`
+		OutputTokens      *int `json:"outputTokens"`
+		CachedReadTokens  *int `json:"cachedReadTokens"`
+		CachedWriteTokens *int `json:"cachedWriteTokens"`
 	}
 	if len(raw) == 0 || json.Unmarshal(raw, &u) != nil {
-		return valueobject.Usage{}
+		return valueobject.Usage{}, valueobject.RawTokenUsage{}
 	}
-	cached := u.CachedReadTokens + u.CachedWriteTokens
+	rawUsage := valueobject.RawTokenUsage{
+		Input:      u.InputTokens,
+		CacheRead:  u.CachedReadTokens,
+		CacheWrite: u.CachedWriteTokens,
+		Output:     u.OutputTokens,
+		Total:      u.TotalTokens,
+	}
+	input := coretext.TokenCount(u.InputTokens)
+	cacheRead := coretext.TokenCount(u.CachedReadTokens)
+	cacheWrite := coretext.TokenCount(u.CachedWriteTokens)
+	output := coretext.TokenCount(u.OutputTokens)
+	total := coretext.TokenCount(u.TotalTokens)
+	cached := cacheRead + cacheWrite
 	build := valueobject.NewUsageFromTotal
-	if u.InputTokens < cached || (u.TotalTokens > 0 && u.TotalTokens == u.InputTokens+cached+u.OutputTokens) {
+	if input < cached || (total > 0 && total == input+cached+output) {
 		build = valueobject.NewUsage
 	}
-	v, err := build(u.InputTokens, u.CachedReadTokens, u.CachedWriteTokens, u.OutputTokens)
+	v, err := build(input, cacheRead, cacheWrite, output)
 	if err != nil {
-		return valueobject.Usage{}
+		return valueobject.Usage{}, rawUsage
 	}
-	return v
+	return v, rawUsage
 }
 
 // toolOutput renders a tool call's content blocks as display text: text

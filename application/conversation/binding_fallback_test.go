@@ -22,6 +22,7 @@ import (
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
 	repoprovider "github.com/jahrulnr/nusashell/infrastructure/repository/provider"
 	reposecret "github.com/jahrulnr/nusashell/infrastructure/repository/secret"
+	repoworkspace "github.com/jahrulnr/nusashell/infrastructure/repository/workspace"
 	coretext "github.com/jahrulnr/nusashell/infrastructure/service/core/text"
 	textcompletion "github.com/jahrulnr/nusashell/infrastructure/service/core/text/completion"
 )
@@ -72,7 +73,8 @@ func fallbackFixtureRoles(t *testing.T, threadsRole, chatRole config.ModelRole, 
 	app := New(
 		repoconversation.NewConversationRepository(t.TempDir()), providers,
 		map[enum.Environment]appjob.EnvironmentDriver{enum.EnvironmentLocal: appjob.EnvironmentBundle{
-			Services: map[enum.Style]dservice.TextModelService{enum.StyleCompletion: textcompletion.New(coretext.Options{})},
+			WorkspaceStore: repoworkspace.NewLocal(),
+			Services:       map[enum.Style]dservice.TextModelService{enum.StyleCompletion: textcompletion.New(coretext.Options{})},
 		}},
 		cfg, nil, "", nil, nil, append([]Option{WithCredentials(testCredentials{})}, opts...)...,
 	)
@@ -90,11 +92,12 @@ func fallbackNotices(msgs []entity.Message) []entity.Message {
 	return out
 }
 
-func sendPlain(app *ConversationApp, room, text string, origin valueobject.TurnOrigin) error {
+func sendPlain(t *testing.T, app *ConversationApp, room, text string, origin valueobject.TurnOrigin) error {
 	opts := appjob.SendOptions{Origin: origin}
 	if origin.Kind == enum.TurnOriginAutomation {
 		d := valueobject.NewAutomationDispatch("au_1", origin.Name)
 		opts.Dispatch = &d
+		opts.AutomationWorkspace = t.TempDir()
 	}
 	_, err := app.Send(context.Background(), room, "", "", text, nil, opts, nil)
 	return err
@@ -125,7 +128,7 @@ func TestFallbackAfterProviderDeleteRunsRoleKeepsBindingAndWritesOneNotice(t *te
 	if len(notices) != 1 {
 		t.Fatalf("fallback notices = %d, want 1; messages=%v", len(notices), msgs)
 	}
-	if err := sendPlain(app, "fallback-room", "third", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}); err != nil {
+	if err := sendPlain(t, app, "fallback-room", "third", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}); err != nil {
 		t.Fatalf("repeated interactive send did not fall back: %v", err)
 	}
 	msgs, err = app.History(ctx, "fallback-room", 0, 100)
@@ -193,7 +196,7 @@ func TestFallbackAfterModelLeavesCatalogUsesSameRole(t *testing.T) {
 	if err := providers.Save(ctx, oldProv); err != nil {
 		t.Fatal(err)
 	}
-	if err := sendPlain(app, "model-room", "second", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}); err != nil {
+	if err := sendPlain(t, app, "model-room", "second", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}); err != nil {
 		t.Fatalf("missing model did not fall back: %v", err)
 	}
 	msgs, _ := app.History(ctx, "model-room", 0, 100)
@@ -237,7 +240,7 @@ func TestBindingFallbackRefusalsReturnOriginalFailure(t *testing.T) {
 			if err := providers.Delete(ctx, "gw-old"); err != nil {
 				t.Fatal(err)
 			}
-			err := sendPlain(app, "room", "second", tc.origin)
+			err := sendPlain(t, app, "room", "second", tc.origin)
 			if apperror.As(err).StatusCode() != 404 || !strings.Contains(err.Error(), "provider gw-old not found") {
 				t.Fatalf("err = %v, want original dangling-provider 404", err)
 			}
@@ -298,7 +301,7 @@ func TestChannelOriginUsesChatRole(t *testing.T) {
 	if err := providers2.Delete(ctx, "gw-old"); err != nil {
 		t.Fatal(err)
 	}
-	if err := sendPlain(app2, "chan", "second", valueobject.TurnOrigin{Kind: enum.TurnOriginChannel, Name: "telegram"}); err != nil {
+	if err := sendPlain(t, app2, "chan", "second", valueobject.TurnOrigin{Kind: enum.TurnOriginChannel, Name: "telegram"}); err != nil {
 		t.Fatalf("channel send did not fall back: %v", err)
 	}
 	msgs, _ := app2.History(ctx, "chan", 0, 100)
@@ -409,7 +412,7 @@ func TestMissingAgentHardFailsWithoutProviderFallback(t *testing.T) {
 	if err := agents.Delete(ctx, "fake"); err != nil {
 		t.Fatal(err)
 	}
-	err := sendPlain(app, "agent-room", "second", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb})
+	err := sendPlain(t, app, "agent-room", "second", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb})
 	if apperror.As(err).StatusCode() != 400 || !strings.Contains(err.Error(), "conversation agent unavailable") {
 		t.Fatalf("err = %v, want original agent-unavailable 400", err)
 	}

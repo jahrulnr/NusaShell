@@ -9,6 +9,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	coretext "github.com/jahrulnr/nusashell/infrastructure/service/core/text"
 	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 )
 
@@ -207,7 +208,16 @@ func decodeUsage(u *UsageBody) (valueobject.Usage, error) {
 	if u == nil {
 		return valueobject.Usage{}, nil
 	}
-	return valueobject.NewUsageFromTotal(u.PromptTokens, u.CachedTokens, 0, u.CandidatesTokens+u.ThoughtsTokens)
+	return valueobject.NewUsageFromTotal(coretext.TokenCount(u.PromptTokens), coretext.TokenCount(u.CachedTokens), 0, u.CandidatesTokens+u.ThoughtsTokens)
+}
+
+// rawUsage preserves Gemini's inclusive input and cached-input counters
+// exactly as reported.
+func (u *UsageBody) rawUsage() valueobject.RawTokenUsage {
+	if u == nil {
+		return valueobject.RawTokenUsage{}
+	}
+	return valueobject.RawTokenUsage{Input: u.PromptTokens, CacheRead: u.CachedTokens}
 }
 
 // statusError builds the routing-facing error for a non-200 response —
