@@ -24,6 +24,8 @@ type fakeExecTerms struct {
 }
 
 func (f *fakeExecTerms) Live(string) []dservice.LiveExecSession { return f.live }
+func (f *fakeExecTerms) TerminateAll()                          {}
+func (f *fakeExecTerms) TerminateConversation(string)           {}
 func (f *fakeExecTerms) Stop(convID string, id int) error {
 	f.stopRoom = convID
 	f.stopped = append(f.stopped, id)

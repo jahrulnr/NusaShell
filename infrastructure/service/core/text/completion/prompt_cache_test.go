@@ -57,7 +57,9 @@ func TestPromptCacheOptionMatrix(t *testing.T) {
 	}{
 		{"no declaration", nil, "1h", ""},
 		{"declared 5m, owner 1h", []string{"5m"}, "1h", ""},
+		{"declared 30m only, owner off", []string{"30m"}, "", ""},
 		{"declared 30m only, owner 5m", []string{"30m"}, "5m", ""},
+		{"declared 30m only, owner 1h", []string{"30m"}, "1h", ""},
 		{"owner off, declared both", []string{"5m", "1h"}, "", ""},
 		{"both match 5m", []string{"5m"}, "5m", "5m"},
 		{"both match 1h beside 5m", []string{"5m", "1h"}, "1h", "1h"},

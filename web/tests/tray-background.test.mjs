@@ -14,7 +14,7 @@ const purify = (await import('/vendor/dompurify/purify.es.mjs')).default;
 if (!purify.addHook) purify.addHook = () => {};
 if (typeof purify.sanitize !== 'function') purify.sanitize = (h) => String(h);
 const { html, render } = await import('/vendor/preact/htm-preact.mjs');
-const { state } = await import('../lib/store.js');
+const { state, emit } = await import('../lib/store.js');
 const chat = await import('../lib/chat.js');
 const { Composer } = await import('../components/composer.js');
 const { resourceChanged, revalidateResources } = await import('../lib/freshness.js');
@@ -203,15 +203,35 @@ test('the sidekick row offers Stop while its turn waits on the owner, never whil
   await sleep(40);
   const r = state.rooms.c_lead_stop;
   const host = mount(html`<${Composer} room=${r} />`);
+  const stopButton = () => host.querySelector('[data-tray-row="sidekick"] button[aria-label="Stop sidekick"]');
+  const answer = (yes) => { const q = state.confirm; state.confirm = null; q?.resolve(yes); };
   try {
     await until(() => host.querySelector('[data-tray-row="sidekick"]')?.textContent.includes('Waiting on you'), 'the waiting state never rendered');
     const row = host.querySelector('[data-tray-row="sidekick"]');
     // The live turn's clock rides the waiting state.
     assert.match(row.textContent, /0:[0-9]{2}/, 'the elapsed clock is missing while waiting');
-    const stop = row.querySelector('button[aria-label="Stop sidekick"]');
+    const stop = stopButton();
     assert.ok(stop, 'no Stop while the sidekick waits on the owner');
+    // Stop sits by the name, before the state word — never beside Open.
+    const kids = [...row.children];
+    const open = [...row.querySelectorAll('a')].find((a) => a.textContent === 'Open');
+    const word = kids.find((el) => el.textContent === 'Waiting on you');
+    assert.ok(open && word, 'the state word or the Open link is missing');
+    assert.ok(kids.indexOf(stop) > -1 && kids.indexOf(stop) < kids.indexOf(word), 'Stop must come before the state word');
+    assert.ok(kids.indexOf(open) - kids.indexOf(stop) > 1, 'Stop and Open must not be adjacent siblings');
+    // One click asks first; a no answer sends nothing.
     stop.click();
-    await until(() => stops.length === 1, 'the stop POST never ran');
+    await until(() => state.confirm?.title === 'Stop the sidekick?', 'the stop question never asked');
+    assert.equal(stops.length, 0, 'the click stopped the sidekick without asking');
+    assert.equal(getCount('POST', '/api/conversations/c_lead_stop/sidekick/c_side/stop'), 0);
+    answer(false);
+    await sleep(20);
+    assert.equal(stops.length, 0, 'a no answer stopped the sidekick');
+    // A yes stops exactly the room's named sidekick.
+    stopButton().click();
+    await until(() => state.confirm?.title === 'Stop the sidekick?', 'the second question never asked');
+    answer(true);
+    await until(() => stops.length === 1, 'the confirmed stop never ran');
     assert.equal(getCount('POST', '/api/conversations/c_lead_stop/sidekick/c_side/stop'), 1, 'the stop did not address room and sidekick');
 
     // Idle: no live turn, no Stop — and no clock.
@@ -221,5 +241,34 @@ test('the sidekick row offers Stop while its turn waits on the owner, never whil
     const idleRow = host.querySelector('[data-tray-row="sidekick"]');
     assert.equal(idleRow.querySelector('button[aria-label="Stop sidekick"]'), null, 'Stop showed on an idle sidekick');
     assert.equal(stops.length, 1, 'an idle sidekick was stopped');
-  } finally { render(null, host); host.remove(); }
+  } finally { render(null, host); host.remove(); state.confirm?.resolve(false); state.confirm = null; }
+});
+
+test('a yes answered after the room names another sidekick stops nothing', async () => {
+  const peer = { id: 'c_side', title: 'Side thread', lifecycle: 'approval', activeTurnId: 't_1', activeTurnStartedAt: iso(42_000) };
+  const stops = [];
+  serveThread('c_rebind', { info: { fusionId: 'f1', sidekickId: 'c_side' } }, {
+    'GET /api/conversations/c_side': () => peer,
+    'GET /api/conversations/c_other': () => ({ id: 'c_other', title: 'Other', lifecycle: 'idle' }),
+    'POST /api/conversations/c_rebind/sidekick/c_side/stop': () => { stops.push(1); return [204]; },
+  });
+  chat.navigate('#/c/c_rebind');
+  await sleep(40);
+  const r = state.rooms.c_rebind;
+  const host = mount(html`<${Composer} room=${r} />`);
+  try {
+    await until(() => host.querySelector('[data-tray-row="sidekick"]')?.textContent.includes('Waiting on you'), 'the waiting state never rendered');
+    host.querySelector('[data-tray-row="sidekick"] button[aria-label="Stop sidekick"]').click();
+    await until(() => state.confirm?.title === 'Stop the sidekick?', 'the stop question never asked');
+    // The room rebinds while the question is open; the stale row's yes
+    // must not stop the sidekick it no longer names.
+    r.info.sidekickId = 'c_other';
+    emit();
+    const q = state.confirm;
+    state.confirm = null;
+    q.resolve(true);
+    await sleep(30);
+    assert.equal(stops.length, 0, 'a stale yes stopped the previous sidekick');
+    assert.equal(getCount('POST', '/api/conversations/c_rebind/sidekick/c_side/stop'), 0);
+  } finally { render(null, host); host.remove(); state.confirm?.resolve(false); state.confirm = null; }
 });

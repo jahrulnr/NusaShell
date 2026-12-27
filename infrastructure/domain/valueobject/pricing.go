@@ -85,9 +85,31 @@ func (p Pricing) WithCatalogRequestRate(catalog Pricing) (Pricing, bool) {
 	return filled, filled.requestRate != nil
 }
 
+// maxCachePings bounds a keep-alive whatever the prices say.
+const maxCachePings = 12
+
+// unknownCacheReadShare is the cache-read price assumed for a card that
+// names none, as a share of the input price: what most providers charge.
+const unknownCacheReadShare = 0.1
+
 // IsFree reports a declared rate card with no charges.
 func (p Pricing) IsFree() bool {
 	return p.declared && !p.otherCharges && p.inputPerM == 0 && p.outputPerM == 0 && p.cacheReadPerM == 0 && p.cacheWritePerM == 0
+}
+
+// CachePings is how many times an idle prompt cache may be read again, only
+// to keep it warm, before the reads cost as much as caching the prompt once
+// more. A free model has nothing to save and answers zero.
+func (p Pricing) CachePings() int {
+	if p.IsFree() {
+		return 0
+	}
+	read, rewrite := p.cacheReadPerM, max(p.inputPerM, p.cacheWritePerM)
+	if read == 0 || rewrite == 0 {
+		read, rewrite = unknownCacheReadShare, 1
+	}
+	// The epsilon keeps an exact ratio from landing one short in floats.
+	return max(0, min(int((rewrite-read)/read+1e-9), maxCachePings))
 }
 
 // Cost estimates the USD cost of usage against this rate card.

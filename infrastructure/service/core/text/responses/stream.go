@@ -53,7 +53,7 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 		select {
 		case <-ctx.Done():
 			s.logAppend(ctx, "provider.stream", logged)
-			if err := s.commitCanceled(conv, onEvent, text.String(), reason.String(), fns, nil, logged); err != nil {
+			if err := s.commitCanceled(ctx, conv, onEvent, text.String(), reason.String(), fns, nil, logged); err != nil {
 				return err
 			}
 			return wire.ContextError(ctx)
@@ -146,7 +146,7 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 			case "response.completed", "response.incomplete":
 				// The terminal event is the commit point — close now per
 				// the wire rules instead of waiting for server EOF.
-				return s.commitStream(conv, onEvent, se.Response, fallback, logged)
+				return s.commitStream(ctx, conv, onEvent, se.Response, fallback, logged)
 			case "response.failed":
 				err := wire.WithRetryAfter(streamFailure(se.Response, ev.data), wire.RetryAfter(resp.Header.Get("Retry-After")))
 				s.logAppend(ctx, "provider.stream", logged)
@@ -226,7 +226,7 @@ func fnComplete(c *fnAcc) bool {
 // synthesized status stays empty: a caller cancel is not truncation, so
 // the partial must reach the turn with no verdict and be stamped
 // interrupted there — not read as a settled "length" reply.
-func (s *Service) commitCanceled(conv *aggregate.Conversation, onEvent event.TurnEventHandler, text, reasoning string, calls []*fnAcc, usage *UsageBody, logged []json.RawMessage) error {
+func (s *Service) commitCanceled(ctx context.Context, conv *aggregate.Conversation, onEvent event.TurnEventHandler, text, reasoning string, calls []*fnAcc, usage *UsageBody, logged []json.RawMessage) error {
 	var output []json.RawMessage
 	if text != "" {
 		raw, err := json.Marshal(map[string]any{
@@ -265,14 +265,14 @@ func (s *Service) commitCanceled(conv *aggregate.Conversation, onEvent event.Tur
 	if len(output) == 0 {
 		return nil
 	}
-	return s.commitStream(conv, onEvent, &ResponseBody{Output: output, Usage: usage}, nil, logged)
+	return s.commitStream(ctx, conv, onEvent, &ResponseBody{Output: output, Usage: usage}, nil, logged)
 }
 
 // commitStream turns the terminal response into the assistant message
 // exactly once. response.completed carries the full output array; when it
 // is missing (partial implementations), the accumulated output_item.done
 // items stand in — better a faithful commit than none.
-func (s *Service) commitStream(conv *aggregate.Conversation, onEvent event.TurnEventHandler, terminal *ResponseBody, fallback []json.RawMessage, logged []json.RawMessage) error {
+func (s *Service) commitStream(ctx context.Context, conv *aggregate.Conversation, onEvent event.TurnEventHandler, terminal *ResponseBody, fallback []json.RawMessage, logged []json.RawMessage) error {
 	rb := terminal
 	if rb == nil {
 		rb = &ResponseBody{Status: "completed", Output: fallback}
@@ -295,7 +295,7 @@ func (s *Service) commitStream(conv *aggregate.Conversation, onEvent event.TurnE
 			rb, msg, meta = &cp, alt, altMeta
 		}
 	}
-	if err := coretext.EmptyAnswerError(msg, meta.artifacts, "", logged); err != nil {
+	if err := coretext.EmptyAnswerError(ctx, msg, meta.artifacts, "", logged); err != nil {
 		return err
 	}
 	u, err := decodeUsage(rb.Usage)

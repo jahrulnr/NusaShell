@@ -432,13 +432,15 @@ func promptCacheDeclaration(in ModelInput) (string, error) {
 	if in.PromptCacheTtl == nil {
 		return "", nil
 	}
-	switch token := *in.PromptCacheTtl; token {
-	case "", "5m", "1h":
-		return token, nil
-	default:
-		return "", apperror.New(400,
-			fmt.Sprintf("model %q: promptCacheTtl %q is not a value — the admitted tokens are \"\", \"5m\", \"1h\"", in.ID, token), nil)
+	token := *in.PromptCacheTtl
+	if token == "" {
+		return "", nil
 	}
+	if t, ok := enum.ParsePromptCacheTTL(token); ok {
+		return t.String(), nil
+	}
+	return "", apperror.New(400,
+		fmt.Sprintf("model %q: promptCacheTtl %q is not a value — the admitted tokens are \"\", \"5m\", \"30m\", \"1h\", \"12h\", \"24h\"", in.ID, token), nil)
 }
 
 func (app *ProviderApp) badModel(modelID, field, v string) error {

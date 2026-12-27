@@ -197,7 +197,7 @@ func (s *Service) unaryResponse(ctx context.Context, resp *http.Response, conv *
 	if rb.PromptFeedback != nil {
 		blocked = rb.PromptFeedback.BlockReason
 	}
-	if err := coretext.EmptyAnswerError(msg, meta.artifacts, blocked, []json.RawMessage{raw}); err != nil {
+	if err := coretext.EmptyAnswerError(ctx, msg, meta.artifacts, blocked, []json.RawMessage{raw}); err != nil {
 		return err
 	}
 	usage, err := decodeUsage(rb.Usage)

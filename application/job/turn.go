@@ -252,6 +252,12 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 	// left; maxFolds bounds the summaries one turn pays for.
 	const maxFolds = 8
 	folds, foldedAt := 0, 0
+	// lastRequestMessages/lastRequestTools remember the last provider call
+	// that ended cleanly: its request prefix is the only one a keep-alive
+	// ping may resend. A failed or canceled call, and every fold — which
+	// rewrites the prefix — zero it.
+	var lastRequestMessages int
+	var lastRequestTools []valueobject.ToolSchema
 	canFold := func() bool {
 		return folds < maxFolds && conv.CanManualCompact(ccfg.CompactKeepTail) &&
 			(folds == 0 || len(conv.Messages()) >= foldedAt+max(ccfg.CompactKeepTail, 1))
@@ -262,6 +268,9 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 		}
 		folds++
 		foldedAt = len(conv.Messages())
+		// A fold rewrites the prefix, so the request it just sent may not
+		// be repeated: no keep-alive ping survives it.
+		lastRequestMessages = 0
 		return nil
 	}
 	// Set by the media gate below when a tool's image output had to be
@@ -293,24 +302,42 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 		defer d.Elicitations.endTurn(convID)
 	}
 	// usageBefore snapshots the room's counters before the turn's first
-	// model call; cacheExpiresAt tracks the last call's end plus the
-	// cache lifetime it declared. The deferred block reports a warm
-	// prompt cache on every outcome — success, failure, or cancel.
+	// model call; cacheExpiresAt tracks the last call's start plus the
+	// cache lifetime it declared — providers count the lifetime from the
+	// request, not its end. The deferred block reports a warm prompt
+	// cache on every outcome — success, failure, or cancel.
 	usageBefore := conv.Usage()
 	var cacheExpiresAt time.Time
 	defer func() {
-		if d.CacheWarm == nil || cacheExpiresAt.IsZero() || ccfg.IdleCompact != "on" ||
-			conv.WorkerOf() != "" {
+		if d.CacheWarm == nil || cacheExpiresAt.IsZero() || conv.WorkerOf() != "" {
 			return
 		}
 		after := conv.Usage()
 		delta := (after.CacheReadTokens() - usageBefore.CacheReadTokens()) +
 			(after.CacheWriteTokens() - usageBefore.CacheWriteTokens())
-		if delta <= 0 || conv.EstimatedTokens() < ccfg.IdleCompactMinTokens ||
-			!conv.CanManualCompact(ccfg.CompactKeepTail) {
+		if delta <= 0 || conv.EstimatedTokens() < ccfg.IdleCompactMinTokens {
 			return
 		}
-		d.CacheWarm(convID, cacheExpiresAt)
+		warm := WarmCache{
+			ExpiresAt: cacheExpiresAt,
+			Foldable:  ccfg.IdleCompact == "on" && conv.CanManualCompact(ccfg.CompactKeepTail),
+		}
+		// A ping resends the last call's request under a small output cap:
+		// it needs a call that ended cleanly, a provider pair that still
+		// resolves, an adapter that can repeat the request cheaply, and a
+		// rate card where the reads pay for themselves.
+		if ccfg.CacheKeepAlive == "on" && lastRequestMessages > 0 && prov != nil && d.Providers != nil {
+			if pinger, ok := svc.(dservice.CachePinger); ok && pinger.CanPingCache(prov, wireModel) {
+				if pings := wireModel.Pricing().CachePings(); pings > 0 {
+					warm.Ping = d.cachePing(ctx, convID, conv.RequestCopy(lastRequestMessages, lastRequestTools), driver, prov, wireModel, wireStyle, svc)
+					warm.MaxPings = pings
+				}
+			}
+		}
+		if !warm.Foldable && warm.Ping == nil {
+			return
+		}
+		d.CacheWarm(convID, warm)
 	}()
 	for step := 0; step < ccfg.MaxTurnStep; step++ {
 		if err := ctx.Err(); err != nil {
@@ -563,13 +590,20 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 			// showed can splice into the answer this one commits.
 			parts = nil
 			streamCtx, streamCancel = context.WithCancel(ctx)
+			// The cache lifetime counts from the request's start, so the
+			// stamp is taken before the call, not after it returns.
+			callStarted := time.Now()
 			err = svc.Send(valueobject.WithCallPurpose(streamCtx, enum.CallPurposeTurn), conv, prov, bearerToken, bearerAccountID, wireModel, captureEvent)
 			// The stream is over — journal writes already rode their own
 			// detached ctx, so the child can die with the call.
 			streamCancel()
 			// Every attempt re-arms the idle fold's clock: the last call's
-			// end plus the cache lifetime it declared is what stays warm.
-			cacheExpiresAt = time.Now().Add(wireModel.PromptCacheLifetime(wireStyle, conv.PromptCacheRejected()))
+			// start plus the cache lifetime it declared is what stays warm.
+			endpoint := ""
+			if prov != nil {
+				endpoint = prov.Endpoint()
+			}
+			cacheExpiresAt = callStarted.Add(wireModel.PromptCacheLifetime(wireStyle, endpoint, conv.PromptCacheRejected()))
 			added = conv.Messages()[before:]
 			if rs.err != nil {
 				// The journal refused mid-stream: the latch wins over
@@ -674,6 +708,15 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 				return err
 			}
 			attempt++
+		}
+		// The last cleanly ended call leaves the request a keep-alive ping
+		// may resend; a failed or canceled one leaves nothing worth
+		// repeating.
+		if err == nil {
+			lastRequestMessages = before
+			lastRequestTools = conv.Tools()
+		} else {
+			lastRequestMessages = 0
 		}
 		// A canceled stream may already have appended the text and
 		// reasoning that arrived, plus tool calls whose argument deltas

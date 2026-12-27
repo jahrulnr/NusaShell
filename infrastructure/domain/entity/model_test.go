@@ -357,13 +357,14 @@ func TestModelHasAudioOutput(t *testing.T) {
 }
 
 // The prompt-cache lifetime is what the call itself requested on the surface
-// it speaks, then what the model declares on any surface, then the shortest
-// published lifetime. A completion call requests the TTL SentPromptCacheTTL
-// admits, a messages call the ttl inside its cache_control option. The style is the wire style, so a model that
-// inherits the provider's style (catalog style "") still resolves.
+// it speaks, then what the model declares on any surface, then the lifetime
+// the provider publishes for the endpoint and model, then the default. A
+// completion call requests the TTL SentPromptCacheTTL admits, a messages call
+// the ttl inside its cache_control option. The style is the wire style, so a
+// model that inherits the provider's style (catalog style "") still resolves.
 func TestPromptCacheLifetime(t *testing.T) {
-	model := func(ttl string, declared []string, cacheControl string) Model {
-		m, err := NewModel("m")
+	modelAs := func(id, ttl string, declared []string, cacheControl string) Model {
+		m, err := NewModel(id)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -374,33 +375,45 @@ func TestPromptCacheLifetime(t *testing.T) {
 		}
 		return m
 	}
+	model := func(ttl string, declared []string, cacheControl string) Model {
+		return modelAs("m", ttl, declared, cacheControl)
+	}
 	for _, tc := range []struct {
 		name         string
 		m            Model
 		style        enum.Style
+		endpoint     string
 		rejected     bool
 		wantLifetime time.Duration
 	}{
-		{"completion sends the declared 1h", model("1h", []string{"5m", "1h"}, ""), enum.StyleCompletion, false, time.Hour},
-		{"completion ttl the catalog does not declare sends nothing", model("1h", []string{"5m"}, ""), enum.StyleCompletion, false, DefaultPromptCacheLifetime},
-		{"completion keeps the model's 1h when the configured ttl differs", model("5m", []string{"1h"}, ""), enum.StyleCompletion, false, time.Hour},
-		{"completion keeps the model's 1h when no ttl is configured", model("", []string{"1h"}, ""), enum.StyleCompletion, false, time.Hour},
-		{"several declared and none sent takes the shortest", model("", []string{"1h", "5m"}, ""), enum.StyleCompletion, false, 5 * time.Minute},
-		{"completion ttl the provider refused sends nothing", model("1h", []string{"1h"}, ""), enum.StyleCompletion, true, DefaultPromptCacheLifetime},
-		{"completion without a configured ttl sends nothing", model("", nil, ""), enum.StyleCompletion, false, DefaultPromptCacheLifetime},
-		{"completion ttl outside the vocabulary sends nothing", model("2h", []string{"2h"}, ""), enum.StyleCompletion, false, DefaultPromptCacheLifetime},
-		{"messages cache_control ttl 1h lives an hour", model("", nil, `{"type":"ephemeral","ttl":"1h"}`), enum.StyleMessages, false, time.Hour},
-		{"messages cache_control without ttl assumes the default", model("", nil, `{"type":"ephemeral"}`), enum.StyleMessages, false, DefaultPromptCacheLifetime},
-		{"messages cache_control ttl outside the vocabulary assumes the default", model("", nil, `{"type":"ephemeral","ttl":"24h"}`), enum.StyleMessages, false, DefaultPromptCacheLifetime},
-		{"messages without cache_control keeps the declared 1h", model("", []string{"1h"}, ""), enum.StyleMessages, false, time.Hour},
-		{"messages cache_control wins over the declaration", model("", []string{"1h"}, `{"type":"ephemeral"}`), enum.StyleMessages, false, DefaultPromptCacheLifetime},
-		{"messages cache_control that is not an object assumes the default", model("", nil, "ephemeral"), enum.StyleMessages, false, DefaultPromptCacheLifetime},
-		{"responses keeps the declared 1h", model("5m", []string{"1h"}, ""), enum.StyleResponses, false, time.Hour},
-		{"responses without a declaration assumes the default", model("1h", nil, ""), enum.StyleResponses, false, DefaultPromptCacheLifetime},
-		{"no style keeps the declared 1h", model("1h", []string{"1h"}, ""), "", false, time.Hour},
+		{"completion sends the declared 1h", model("1h", []string{"5m", "1h"}, ""), enum.StyleCompletion, "", false, time.Hour},
+		{"completion ttl the catalog does not declare sends nothing", model("1h", []string{"5m"}, ""), enum.StyleCompletion, "", false, DefaultPromptCacheLifetime},
+		{"completion keeps the model's 1h when the configured ttl differs", model("5m", []string{"1h"}, ""), enum.StyleCompletion, "", false, time.Hour},
+		{"completion keeps the model's 1h when no ttl is configured", model("", []string{"1h"}, ""), enum.StyleCompletion, "", false, time.Hour},
+		{"several declared and none sent takes the shortest", model("", []string{"1h", "5m"}, ""), enum.StyleCompletion, "", false, 5 * time.Minute},
+		{"completion ttl the provider refused sends nothing", model("1h", []string{"1h"}, ""), enum.StyleCompletion, "", true, DefaultPromptCacheLifetime},
+		{"completion without a configured ttl sends nothing", model("", nil, ""), enum.StyleCompletion, "", false, DefaultPromptCacheLifetime},
+		{"completion ttl outside the vocabulary sends nothing", model("2h", []string{"2h"}, ""), enum.StyleCompletion, "", false, DefaultPromptCacheLifetime},
+		{"declared 30m times a completion call", model("30m", []string{"30m"}, ""), enum.StyleCompletion, "", false, 30 * time.Minute},
+		{"declared 30m times a responses call", model("30m", []string{"30m"}, ""), enum.StyleResponses, "", false, 30 * time.Minute},
+		{"declared 30m times a generatecontent call", model("30m", []string{"30m"}, ""), enum.StyleGenerateContent, "", false, 30 * time.Minute},
+		{"declared 30m times a messages call without cache_control", model("30m", []string{"30m"}, ""), enum.StyleMessages, "", false, 30 * time.Minute},
+		{"the owner's 5m beats the published 30m", modelAs("gpt-6.2-sol", "5m", []string{"5m"}, ""), enum.StyleCompletion, "https://api.openai.com/v1", false, 5 * time.Minute},
+		{"nothing declared takes the published 30m", modelAs("gpt-6.2-sol", "", nil, ""), enum.StyleResponses, "https://api.openai.com/v1", false, 30 * time.Minute},
+		{"rejected completion on an unknown host assumes the default", model("1h", []string{"1h"}, ""), enum.StyleCompletion, "https://example.com/v1", true, DefaultPromptCacheLifetime},
+		{"rejected completion still takes deepseek's published 1h", model("1h", []string{"1h"}, ""), enum.StyleCompletion, "https://api.deepseek.com/v1", true, time.Hour},
+		{"messages cache_control ttl 1h lives an hour", model("", nil, `{"type":"ephemeral","ttl":"1h"}`), enum.StyleMessages, "", false, time.Hour},
+		{"messages cache_control without ttl assumes the default", model("", nil, `{"type":"ephemeral"}`), enum.StyleMessages, "", false, DefaultPromptCacheLifetime},
+		{"messages cache_control ttl outside the requestable pair assumes the default", model("", nil, `{"type":"ephemeral","ttl":"24h"}`), enum.StyleMessages, "", false, DefaultPromptCacheLifetime},
+		{"messages without cache_control keeps the declared 1h", model("", []string{"1h"}, ""), enum.StyleMessages, "", false, time.Hour},
+		{"messages cache_control wins over the declaration", model("", []string{"1h"}, `{"type":"ephemeral"}`), enum.StyleMessages, "", false, DefaultPromptCacheLifetime},
+		{"messages cache_control that is not an object assumes the default", model("", nil, "ephemeral"), enum.StyleMessages, "", false, DefaultPromptCacheLifetime},
+		{"responses keeps the declared 1h", model("5m", []string{"1h"}, ""), enum.StyleResponses, "", false, time.Hour},
+		{"responses without a declaration assumes the default", model("1h", nil, ""), enum.StyleResponses, "", false, DefaultPromptCacheLifetime},
+		{"no style keeps the declared 1h", model("1h", []string{"1h"}, ""), "", "", false, time.Hour},
 	} {
-		if got := tc.m.PromptCacheLifetime(tc.style, tc.rejected); got != tc.wantLifetime {
-			t.Errorf("%s: PromptCacheLifetime(%q, %v) = %v, want %v", tc.name, tc.style, tc.rejected, got, tc.wantLifetime)
+		if got := tc.m.PromptCacheLifetime(tc.style, tc.endpoint, tc.rejected); got != tc.wantLifetime {
+			t.Errorf("%s: PromptCacheLifetime(%q, %q, %v) = %v, want %v", tc.name, tc.style, tc.endpoint, tc.rejected, got, tc.wantLifetime)
 		}
 	}
 	for _, tc := range []struct {
@@ -415,6 +428,7 @@ func TestPromptCacheLifetime(t *testing.T) {
 		{"refused option is not sent", model("1h", []string{"1h"}, ""), true, "", false},
 		{"unset ttl is not sent", model("", nil, ""), false, "", false},
 		{"ttl outside the vocabulary is not sent", model("2h", []string{"2h"}, ""), false, "", false},
+		{"declared 30m is never sent", model("30m", []string{"30m"}, ""), false, "", false},
 	} {
 		if ttl, ok := tc.m.SentPromptCacheTTL(tc.rejected); ttl != tc.wantTTL || ok != tc.wantOK {
 			t.Errorf("%s: SentPromptCacheTTL(%v) = (%q, %v), want (%q, %v)", tc.name, tc.rejected, ttl, ok, tc.wantTTL, tc.wantOK)

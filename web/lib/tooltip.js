@@ -28,23 +28,41 @@ function hide() {
   bubble?.remove();
 }
 
+// area is where a bubble may sit: the window, less the side the native
+// browser tab is on. Desktop paints that tab above the page, at the slot's
+// rectangle, so a bubble reaching into it would be hidden.
+function area(r) {
+  const box = { left: 4, top: 4, right: innerWidth - 4, bottom: innerHeight - 4 };
+  const slot = document.querySelector('[data-native-browser-slot]')?.getBoundingClientRect();
+  if (!slot?.width || !slot.height) return box;
+  if (r.right <= slot.left) box.right = slot.left - 4;
+  else if (r.left >= slot.right) box.left = slot.right + 4;
+  else if (r.bottom <= slot.top) box.bottom = slot.top - 4;
+  else if (r.top >= slot.bottom) box.top = slot.bottom + 4;
+  return box;
+}
+
 function show(el, text) {
   hide();
   current = el;
   bubble = document.createElement('div');
   bubble.setAttribute('role', 'tooltip');
-  bubble.className = 'fixed z-[10002] pointer-events-none max-w-72 rounded-lg border border-line bg-raised px-2.5 py-1.5 text-xs text-fg shadow-pop break-words';
+  bubble.className = 'fixed z-[10002] pointer-events-none rounded-lg border border-line bg-raised px-2.5 py-1.5 text-xs text-fg shadow-pop break-words';
   bubble.style.whiteSpace = 'pre-line';
   bubble.style.left = '0';
   bubble.style.top = '0';
   bubble.textContent = text;
   host(el).appendChild(bubble);
   const r = el.getBoundingClientRect();
+  const box = area(r);
+  bubble.style.maxWidth = `min(18rem, ${box.right - box.left}px)`;
   const b = bubble.getBoundingClientRect();
-  const below = r.bottom + 6 + b.height <= innerHeight - 4;
-  const left = Math.min(Math.max(4, r.left + r.width / 2 - b.width / 2), innerWidth - b.width - 4);
-  bubble.style.left = left + 'px';
-  bubble.style.top = (below ? r.bottom + 6 : Math.max(4, r.top - 6 - b.height)) + 'px';
+  bubble.style.left = Math.max(box.left, Math.min(r.left + r.width / 2 - b.width / 2, box.right - b.width)) + 'px';
+  const below = r.bottom + 6;
+  const above = r.top - 6 - b.height;
+  bubble.style.top = (below + b.height <= box.bottom ? below
+    : above >= box.top ? above
+    : Math.max(box.top, Math.min(below, box.bottom - b.height))) + 'px';
   dwell = setTimeout(hide, DWELL);
 }
 
@@ -55,16 +73,18 @@ export function tipAt(x, y, content) {
   hide();
   bubble = document.createElement('div');
   bubble.setAttribute('role', 'tooltip');
-  bubble.className = 'fixed z-[10002] pointer-events-none max-w-72 rounded-lg border border-line bg-raised px-2.5 py-1.5 text-xs text-fg shadow-pop break-words';
+  bubble.className = 'fixed z-[10002] pointer-events-none rounded-lg border border-line bg-raised px-2.5 py-1.5 text-xs text-fg shadow-pop break-words';
   bubble.style.whiteSpace = 'pre-line';
   bubble.style.left = '0';
   bubble.style.top = '0';
   if (typeof content === 'string') bubble.textContent = content;
   else bubble.append(content);
   document.body.appendChild(bubble);
+  const box = area({ left: x, right: x, top: y, bottom: y });
+  bubble.style.maxWidth = `min(18rem, ${box.right - box.left}px)`;
   const b = bubble.getBoundingClientRect();
-  bubble.style.left = Math.min(Math.max(4, x + 12), innerWidth - b.width - 4) + 'px';
-  bubble.style.top = Math.min(y + 16, innerHeight - b.height - 4) + 'px';
+  bubble.style.left = Math.max(box.left, Math.min(x + 12, box.right - b.width)) + 'px';
+  bubble.style.top = Math.max(box.top, Math.min(y + 16, box.bottom - b.height)) + 'px';
   dwell = setTimeout(hide, DWELL);
 }
 

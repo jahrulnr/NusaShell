@@ -39,6 +39,12 @@ type ConversationConfig struct {
 	// is worth: below it, caching the history again costs less than the
 	// summary does.
 	IdleCompactMinTokens int `json:"idle_compact_min_tokens" default:"32000"`
+	// CacheKeepAlive keeps a harness room's prompt cache warm while the room
+	// waits for its own background work, by sending its last request again
+	// with a small output cap shortly before the cache expires. "on" or
+	// "off" — a token, because ApplyDefaults refills a false bool. It uses
+	// IdleCompactLead and IdleCompactMinTokens, but not IdleCompact.
+	CacheKeepAlive string `json:"cache_keep_alive" default:"on"`
 	// AutoContinue is the server default for resuming a turn the harness
 	// cut: a room on inherit follows it, on/off override it per room.
 	AutoContinue bool `json:"auto_continue"`
@@ -75,6 +81,7 @@ func (c *ConversationConfig) Normalize() {
 	}
 	c.PromptCacheTTL = strings.TrimSpace(c.PromptCacheTTL)
 	c.IdleCompact = strings.TrimSpace(c.IdleCompact)
+	c.CacheKeepAlive = strings.TrimSpace(c.CacheKeepAlive)
 	if c.IdleCompactMinTokens < 0 {
 		c.IdleCompactMinTokens = 0
 	}
@@ -96,7 +103,12 @@ func (c ConversationConfig) validate() error {
 	}
 	switch c.IdleCompact {
 	case "", "on", "off":
+	default:
+		return fmt.Errorf(`conversation.idle_compact %q is not a value — the admitted tokens are "on", "off"`, c.IdleCompact)
+	}
+	switch c.CacheKeepAlive {
+	case "", "on", "off":
 		return nil
 	}
-	return fmt.Errorf(`conversation.idle_compact %q is not a value — the admitted tokens are "on", "off"`, c.IdleCompact)
+	return fmt.Errorf(`conversation.cache_keep_alive %q is not a value — the admitted tokens are "on", "off"`, c.CacheKeepAlive)
 }

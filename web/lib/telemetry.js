@@ -22,6 +22,7 @@ export const RANGE_LABELS = { '24h': '24h', '7d': '7 days', '30d': '30 days', '9
 export const PURPOSE_LABELS = {
   turn: 'Turn',
   compact: 'Compaction',
+  keepalive: 'Cache keep-alive',
   title: 'Title',
   guard: 'Guard',
   utility: 'Utility',

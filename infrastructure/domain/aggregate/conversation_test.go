@@ -951,3 +951,72 @@ func TestSandboxedAndBuildRoomsStayLocal(t *testing.T) {
 		t.Fatalf("sandboxing a remote room = %v", err)
 	}
 }
+
+// RequestCopy is the room as one earlier call sent it: the first n
+// messages and that call's tools, under the same prompt, filters, and
+// briefs. A send on the copy — the keep-alive ping's whole point —
+// appends and bills the copy alone; the room's history and usage never
+// see it.
+func TestRequestCopyIsolatesTheSend(t *testing.T) {
+	c := mustConv(t)
+	c.SetSystemPrompt("system prompt")
+	c.SetMessageReplayFilter(func(m entity.Message) bool { return m.Content() != "hidden" })
+	tools, err := valueobject.NewToolSchema("search", "d", nil, true, enum.ToolPermissionGeneral)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{"keep", "hidden", "keep2", "keep3"} {
+		role := enum.RoleUser
+		if text == "keep3" {
+			role = enum.RoleAssistant
+		}
+		m, err := entity.NewMessage(role, text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Append(m)
+	}
+	usage, err := valueobject.NewUsage(10, 4, 2, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.AddUsage(usage)
+
+	copy := c.RequestCopy(3, []valueobject.ToolSchema{tools})
+	if got := len(copy.Messages()); got != 3 {
+		t.Fatalf("copy messages = %d, want 3", got)
+	}
+	if got := copy.Tools(); len(got) != 1 || got[0].Name() != "search" {
+		t.Fatalf("copy tools = %+v", got)
+	}
+	if copy.SystemPrompt() != "system prompt" {
+		t.Fatalf("copy system prompt = %q", copy.SystemPrompt())
+	}
+	// The replay filter carried over: "hidden" is stored on the copy but
+	// the model view drops it, exactly as on the room.
+	if got := len(copy.ModelReplay()); got != 2 {
+		t.Fatalf("copy ModelReplay = %d messages, want 2 (filter dropped one)", got)
+	}
+
+	// A send on the copy appends and bills the copy alone.
+	reply, err := entity.NewMessage(enum.RoleAssistant, "ping")
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy.Append(reply)
+	pingUsage, err := valueobject.NewUsage(7, 6, 1, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy.AddUsage(pingUsage)
+
+	if got := len(c.Messages()); got != 4 {
+		t.Fatalf("room messages = %d, want 4 — the copy's append leaked", got)
+	}
+	if got := c.Usage(); got != usage {
+		t.Fatalf("room usage = %+v, want %+v — the copy's usage leaked", got, usage)
+	}
+	if got := len(copy.Messages()); got != 4 {
+		t.Fatalf("copy messages after append = %d, want 4", got)
+	}
+}

@@ -70,7 +70,7 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 			s.logAppend(ctx, "provider.stream", logged)
 			kept := replayableBlocks(blocks)
 			if blocksHaveContent(kept) {
-				if err := s.commitStream(conv, onEvent, kept, "", usage, logged); err != nil {
+				if err := s.commitStream(ctx, conv, onEvent, kept, "", usage, logged); err != nil {
 					return err
 				}
 			}
@@ -88,7 +88,7 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 			if finish == "" {
 				finish = "end_turn"
 			}
-			return s.commitStream(conv, onEvent, replayableBlocks(blocks), finish, usage, logged)
+			return s.commitStream(ctx, conv, onEvent, replayableBlocks(blocks), finish, usage, logged)
 		case err := <-errs:
 			s.logAppend(ctx, "provider.stream", logged)
 			if ctx.Err() != nil {
@@ -111,7 +111,7 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 				// partial (canceled) commits.
 				finish = "end_turn"
 			}
-			return s.commitStream(conv, onEvent, replayableBlocks(blocks), finish, usage, logged)
+			return s.commitStream(ctx, conv, onEvent, replayableBlocks(blocks), finish, usage, logged)
 		case ev := <-events:
 			timer.Reset(s.idle)
 			if len(ev.data) == 0 {
@@ -248,7 +248,7 @@ func applyDelta(blocks []*blockAcc, i int, d DeltaBody, onEvent event.TurnEventH
 
 // commitStream turns the accumulated blocks into the assistant message
 // exactly once — called on clean close after message_stop.
-func (s *Service) commitStream(conv *aggregate.Conversation, onEvent event.TurnEventHandler, blocks []*blockAcc, finish string, usage *UsageBody, logged []json.RawMessage) error {
+func (s *Service) commitStream(ctx context.Context, conv *aggregate.Conversation, onEvent event.TurnEventHandler, blocks []*blockAcc, finish string, usage *UsageBody, logged []json.RawMessage) error {
 	raw := make([]json.RawMessage, 0, len(blocks))
 	for _, b := range blocks {
 		switch b.kind {
@@ -274,7 +274,7 @@ func (s *Service) commitStream(conv *aggregate.Conversation, onEvent event.TurnE
 	if err != nil {
 		return err
 	}
-	if err := coretext.EmptyAnswerError(msg, meta.artifacts, "", logged); err != nil {
+	if err := coretext.EmptyAnswerError(ctx, msg, meta.artifacts, "", logged); err != nil {
 		return err
 	}
 	u, err := decodeUsage(usage)

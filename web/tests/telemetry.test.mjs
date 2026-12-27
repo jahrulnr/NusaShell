@@ -320,3 +320,44 @@ test('Top models: name carries a title, header labels align on the shared grid',
     render(null, host);
   }
 });
+
+// The keepalive purpose is a first-class label: the Purpose filter offers
+// "Cache keep-alive" and the Requests by purpose card prints it in full —
+// the row's span is wide enough not to truncate it.
+test('the keepalive purpose reads "Cache keep-alive" in the filter and the list', async () => {
+  const { html, render } = await import('/vendor/preact/htm-preact.mjs');
+  const { TelemetryView } = await import('../components/telemetry.js');
+  setFilters({
+    range: '7d', runtime: '', runtimeId: '', model: '', purpose: '', status: '',
+    conversation: '', conversationTitle: '', guardContact: '', guardCheckpoint: '', guardVerdict: '',
+    modelQuery: '',
+  });
+  setModelsQuery('');
+  mockApi({
+    'GET /api/telemetry/usage': {
+      range: '7d', from: '', to: '', zone: 'UTC', bucket: 'day', buckets: [],
+      totals: T({ requests: 3, input: 300, output: 60 }), previous: T(),
+      series: [], threads: [], models: [],
+      purposes: [{ purpose: 'keepalive', ...T({ requests: 3, input: 300, cacheRead: 290, output: 60 }) }],
+    },
+  });
+  chat.navigate('#/telemetry/overview');
+  await sleep(10);
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${TelemetryView} />`, host);
+  try {
+    for (let i = 0; i < 150 && !host.textContent.includes('Requests by purpose'); i++) await sleep(10);
+    const purposeSelect = [...doc.querySelectorAll('select')].find((el) => el.getAttribute('aria-label') === 'Purpose');
+    assert.ok(purposeSelect?._slim, 'the Purpose select never mounted');
+    const option = purposeSelect._slim.data.find((o) => o.value === 'keepalive');
+    assert.equal(option?.text, 'Cache keep-alive', 'the filter does not offer the keepalive label');
+    const card = [...host.querySelectorAll('span')].find((s) => s.textContent === 'Requests by purpose')?.closest('.bg-panel');
+    assert.ok(card, 'Requests by purpose card missing');
+    const label = [...card.querySelectorAll('span')].find((s) => s.textContent === 'Cache keep-alive');
+    assert.ok(label, 'the purpose row does not read "Cache keep-alive"');
+    assert.ok(label.className.includes('w-32'), 'the label span is too narrow for the full text');
+  } finally {
+    render(null, host);
+  }
+});

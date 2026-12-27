@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -132,6 +133,30 @@ func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *
 	return s.unaryResponse(ctx, resp, conv, onEvent, att)
 }
 
+// CanPingCache reports whether the request may be repeated with a small
+// output cap and read the same cached prefix. A configured
+// messages.max_tokens would land verbatim beside the cap, and an enabled
+// thinking budget must stay under max_tokens — the ping's small cap would
+// drop or break it, and a changed thinking config misses the cached
+// messages. Adaptive thinking carries no budget_tokens, so it survives.
+func (s *Service) CanPingCache(_ *aggregate.Provider, model entity.Model) bool {
+	if _, ok := model.OptionalContent()["messages.max_tokens"]; ok {
+		return false
+	}
+	if t := thinkingRequest(model, math.MaxInt); t != nil && t.Type == "enabled" {
+		return false
+	}
+	if raw, ok := model.OptionalContent()["messages.thinking"]; ok {
+		var v struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal([]byte(raw), &v) == nil && v.Type == "enabled" {
+			return false
+		}
+	}
+	return true
+}
+
 // unaryResponse decodes the full body, appends the message, and emits the
 // synthetic delta+finished pair the port promises non-stream callers.
 func (s *Service) unaryResponse(ctx context.Context, resp *http.Response, conv *aggregate.Conversation, onEvent event.TurnEventHandler, att *coretext.Attempt) error {
@@ -166,7 +191,7 @@ func (s *Service) unaryResponse(ctx context.Context, resp *http.Response, conv *
 	if err != nil {
 		return err
 	}
-	if err := coretext.EmptyAnswerError(msg, meta.artifacts, "", []json.RawMessage{raw}); err != nil {
+	if err := coretext.EmptyAnswerError(ctx, msg, meta.artifacts, "", []json.RawMessage{raw}); err != nil {
 		return err
 	}
 	usage, err := decodeUsage(rb.Usage)

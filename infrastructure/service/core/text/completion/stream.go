@@ -223,7 +223,7 @@ func (s *Service) commitStream(ctx context.Context, conv *aggregate.Conversation
 	}
 	// This wire's optionalContent is reasoning surfaces only — replay
 	// metadata, never the answer — so it never counts as an artifact.
-	if err := coretext.EmptyAnswerError(msg, false, "", logged); err != nil {
+	if err := coretext.EmptyAnswerError(ctx, msg, false, "", logged); err != nil {
 		return err
 	}
 	u, err := decodeUsage(usage)

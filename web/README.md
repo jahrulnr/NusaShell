@@ -68,7 +68,8 @@ tooltip bubble (`lib/tooltip.js` takes any `title` over and draws its own, so
 keep writing `title=` — a few words naming the control, never an explanation:
 a long one lands as a panel over the content the reader was reading, and the
 bubble leaves on its own after a few seconds; put explanations in the
-interface), and no `controls` on media (`components/player.js`).
+interface; Desktop draws the browser tab above the page, so a bubble is placed
+outside `[data-native-browser-slot]`), and no `controls` on media (`components/player.js`).
 Ask a yes-or-no question with `askConfirm()` from `lib/store.js`, which
 `ConfirmHost` renders; forms carry `noValidate` so the browser never shows its
 own validation bubbles. The exceptions are the file picker behind Attach, the
@@ -210,7 +211,8 @@ not-found view (`MissingView`).
   live `exec_session` list, even after the turn ends or the page reloads.
   Each row shows a description or command, elapsed time, and **Stop**.
   The sidekick keeps **Open** and also has **Stop** while working or waiting
-  on approval. Stop affects only that row’s process group or sidekick turn;
+  on approval. That Stop sits beside the sidekick's name, away from
+  **Open**, and asks before it stops. Stop affects only that row’s process group or sidekick turn;
   a failed session stop keeps the live row and its error. An ended session
   leaves the list. Over two rows the tray folds and counts the running
   items. This is separate from the owner’s Terminal tab.

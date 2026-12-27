@@ -53,6 +53,46 @@ func TestPricingDeclaredAndFree(t *testing.T) {
 	}
 }
 
+// CachePings counts the cache reads a keep-alive may buy before they cost
+// as much as writing the prompt's cache once more: (rewrite − read) / read,
+// bounded, with the unknown-rate fallback when the card names no read or
+// no rewrite price. A free model saves nothing and a card that reads at
+// the rewrite price gains nothing.
+func TestPricingCachePings(t *testing.T) {
+	card := func(in, read, write float64) Pricing {
+		p, err := NewPricing(in, 1, read, write, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	free, err := NewPricing(0, 0, 0, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		p    Pricing
+		want int
+	}{
+		{"tenth read", card(1, 0.1, 0), 9},
+		{"write pricier than input", card(1, 0.1, 1.25), 11},
+		{"ratio over the bound", card(1, 0.05, 1.25), 12},
+		{"quarter read", card(1, 0.25, 0), 3},
+		{"half read", card(1, 0.5, 0), 1},
+		{"read at rewrite price", card(1, 1, 0), 0},
+		{"undeclared", Pricing{}, 9},
+		{"declared without read price", card(1, 0, 0), 9},
+		{"declared free", free, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.p.CachePings(); got != tc.want {
+				t.Fatalf("CachePings = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
 // Cost maps the four rate card entries onto the four Usage counters.
 func TestPricingCost(t *testing.T) {
 	p, err := NewPricing(2, 12, 0.2, 2.5, false) // USD per 1M tokens

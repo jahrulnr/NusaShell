@@ -33,7 +33,7 @@ func (app *ConversationApp) Shutdown(ctx context.Context) error {
 			rooms = append(rooms, room{id: id, w: w})
 		}
 		app.workers = make(map[string]*worker.Worker)
-		app.stopIdleFoldsLocked()
+		app.stopWarmRoomsLocked()
 		grace := app.stopGrace
 		go func() {
 			defer close(done)
@@ -98,17 +98,16 @@ func (app *ConversationApp) Shutdown(ctx context.Context) error {
 func (app *ConversationApp) CloseAdmission() {
 	app.mu.Lock()
 	app.shuttingDown = true
-	app.stopIdleFoldsLocked()
+	app.stopWarmRoomsLocked()
 	app.mu.Unlock()
 }
 
-// stopIdleFoldsLocked retires every armed idle-compaction timer; app.mu
-// must be held. A timer already firing sees its map entry gone and
-// returns without posting.
-func (app *ConversationApp) stopIdleFoldsLocked() {
-	for convID, t := range app.idleFolds {
-		t.Stop()
-		delete(app.idleFolds, convID)
+// stopWarmRoomsLocked retires every armed warm-cache entry; app.mu must be
+// held. A timer already firing sees its map entry gone and returns without
+// posting or pinging.
+func (app *ConversationApp) stopWarmRoomsLocked() {
+	for convID := range app.warmRooms {
+		app.disarmWarmRoomLocked(convID)
 	}
 	// The completion batch timers go the same way: shutdown posts no wake,
 	// and a firing callback finds its entry gone.

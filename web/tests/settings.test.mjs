@@ -618,11 +618,13 @@ test('a second commit while a write is pending sends nothing', async () => {
 });
 
 // The idle-compaction switch sits right after the prompt cache it works with;
-// its two tuning values are among the Advanced ones of the same tab.
-test('idle compaction follows the prompt cache, its tuning sits under Advanced', () => {
+// the keep-alive switch follows it, and the two tuning values are among the
+// Advanced ones of the same tab.
+test('idle compaction follows the prompt cache, keep-alive follows it, tuning sits under Advanced', () => {
   const group = (name) => FIELDS.find((g) => g.tab === 'conversation' && g.group === name);
   const context = group('Context').items.map((f) => f.key);
   assert.equal(context[context.indexOf('conversation.prompt_cache_ttl') + 1], 'conversation.idle_compact');
+  assert.equal(context[context.indexOf('conversation.idle_compact') + 1], 'conversation.cache_keep_alive');
   assert.equal(group('Advanced').advanced, true);
   const advanced = group('Advanced').items.map((f) => f.key);
   assert.ok(advanced.includes('conversation.idle_compact_lead'));
@@ -669,6 +671,22 @@ test('flipping an onoff leaf writes the on/off token, not a boolean', async () =
     await until(() => calls.filter((c) => c.method === 'PATCH').length === 2, 'the tick never reached the server');
     assert.deepEqual(calls.at(-1).body, { values: { 'conversation.idle_compact': 'on' } }, 'ticking did not write "on"');
   } finally { unmount(host2); }
+});
+
+// The keep-alive leaf is the same onoff row under its own key: switching it
+// off writes {"conversation.cache_keep_alive":"off"}.
+test('switching cache keep-alive off writes its own off token', async () => {
+  const keepAliveField = { key: 'conversation.cache_keep_alive', label: 'Keep the cache warm during background work', desc: '', type: 'onoff' };
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  mockApi({ 'PATCH /api/settings': [200, { conversation: { cache_keep_alive: 'off' } }] });
+  try {
+    render(html`<${SettingField} field=${keepAliveField} value="on" onSaved=${() => {}} />`, host);
+    await until(() => onoffSwitch(host) !== null, 'the keep-alive switch did not render');
+    onoffSwitch(host).click();
+    await until(() => calls.some((c) => c.method === 'PATCH'), 'the switch-off never reached the server');
+    assert.deepEqual(calls.find((c) => c.method === 'PATCH').body, { values: { 'conversation.cache_keep_alive': 'off' } });
+  } finally { unmount(host); }
 });
 
 // Settings → Models → Embedding: the card's backfill box is the

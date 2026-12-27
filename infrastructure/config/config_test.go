@@ -629,6 +629,33 @@ func TestIdleCompactDefaultsAndValidation(t *testing.T) {
 	}
 }
 
+// conversation.cache_keep_alive defaults on and shares idle_compact's
+// closed "on"/"off" vocabulary — it pings instead of folding, so it must
+// not inherit IdleCompact's switch.
+func TestCacheKeepAliveDefaultsAndValidation(t *testing.T) {
+	cfg, err := Validate([]byte(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Conversation.CacheKeepAlive; got != "on" {
+		t.Fatalf("zero config must default cache_keep_alive to on, got %q", got)
+	}
+
+	cfg, err = Validate([]byte(`{"conversation":{"cache_keep_alive":"off"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Conversation.CacheKeepAlive; got != "off" {
+		t.Fatalf("off must stay off, got %q", got)
+	}
+
+	if _, err := Validate([]byte(`{"conversation":{"cache_keep_alive":"maybe"}}`)); err == nil {
+		t.Fatal("cache_keep_alive must reject a value outside on/off")
+	} else if cause := apperror.As(err).Caused(); !strings.Contains(cause, `conversation.cache_keep_alive "maybe" is not a value — the admitted tokens are "on", "off"`) {
+		t.Fatalf("unexpected validation error: %q", cause)
+	}
+}
+
 // conversation.auto_continue_window shipped in 0.2.0 and was removed when
 // the crash-loop budget replaced the window: a released install's file may
 // still carry the key, and strict decoding must drop it rather than refuse

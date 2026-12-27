@@ -146,6 +146,17 @@ func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *
 	return s.unaryResponse(ctx, resp, conv, onEvent, att)
 }
 
+// CanPingCache reports whether the request may be repeated with a small
+// output cap and read the same cached prefix: a configured
+// completion.max_tokens or completion.max_completion_tokens escape hatch
+// would land verbatim beside the cap and change the body.
+func (s *Service) CanPingCache(_ *aggregate.Provider, model entity.Model) bool {
+	optional := model.OptionalContent()
+	_, maxTokens := optional["completion.max_tokens"]
+	_, maxCompletion := optional["completion.max_completion_tokens"]
+	return !maxTokens && !maxCompletion
+}
+
 // post sends one prepared body to the completion endpoint. A retry is the same
 // request with a different body, so the headers are rebuilt per attempt rather
 // than carried across it.
@@ -212,7 +223,7 @@ func (s *Service) unaryResponse(ctx context.Context, resp *http.Response, conv *
 	}
 	// This wire's optionalContent is reasoning surfaces only — replay
 	// metadata, never the answer — so it never counts as an artifact.
-	if err := coretext.EmptyAnswerError(msg, false, "", []json.RawMessage{raw}); err != nil {
+	if err := coretext.EmptyAnswerError(ctx, msg, false, "", []json.RawMessage{raw}); err != nil {
 		return err
 	}
 	usage, err := decodeUsage(rb.Usage)

@@ -33,6 +33,22 @@ func (s *cacheSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggr
 	return nil
 }
 
+// slowCacheSvc holds the call open so a test can tell a clock that starts
+// at the request from one that starts when it returns.
+type slowCacheSvc struct {
+	cacheSvc
+	delay time.Duration
+}
+
+func (s *slowCacheSvc) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, token, accountID string, m entity.Model, h event.TurnEventHandler) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(s.delay):
+	}
+	return s.cacheSvc.Send(ctx, conv, prov, token, accountID, m, h)
+}
+
 // cacheWarmRoom builds a Deps with a real conversation store and a room
 // holding messages user seeds plus room — enough live tail for the fold
 // checks the defer runs.
@@ -61,22 +77,23 @@ func warmCacheConfig() config.ConversationConfig {
 	return config.ConversationConfig{
 		MaxTurnStep:          4,
 		CompactKeepTail:      2,
+		IdleCompact:          "on",
 		IdleCompactMinTokens: 1,
 	}
 }
 
 // A turn whose call read and wrote cache, on a foldable room over the
 // token floor, reports the warm cache once: expiresAt is the last call's
-// end plus the lifetime it declared — the zero Model declares none, so
+// start plus the lifetime it declared — the zero Model declares none, so
 // the default five minutes.
 func TestRunTurnReportsWarmCache(t *testing.T) {
 	d, conv := cacheWarmRoom(t, warmCacheConfig(), 3)
 	var gotConv string
 	var gotExpiry time.Time
 	calls := 0
-	d.CacheWarm = func(convID string, expiresAt time.Time) {
+	d.CacheWarm = func(convID string, warm WarmCache) {
 		calls++
-		gotConv, gotExpiry = convID, expiresAt
+		gotConv, gotExpiry = convID, warm.ExpiresAt
 	}
 	before := time.Now()
 	err := d.runTurn(t.Context(), "room", conv, EnvironmentBundle{}, nil, entity.Model{},
@@ -97,11 +114,31 @@ func TestRunTurnReportsWarmCache(t *testing.T) {
 	}
 }
 
+// Providers count the cache lifetime from the request, not its end: a call
+// that takes 60ms must not push expiresAt 60ms later. The bound leaves 40ms
+// of slack for the turn's setup before the call.
+func TestRunTurnCacheExpiryCountsFromCallStart(t *testing.T) {
+	d, conv := cacheWarmRoom(t, warmCacheConfig(), 3)
+	var gotExpiry time.Time
+	d.CacheWarm = func(_ string, warm WarmCache) { gotExpiry = warm.ExpiresAt }
+	before := time.Now()
+	err := d.runTurn(t.Context(), "room", conv, EnvironmentBundle{}, nil, entity.Model{},
+		&slowCacheSvc{cacheSvc: cacheSvc{cacheRead: 100, cacheWrite: 50}, delay: 60 * time.Millisecond},
+		nil, nil, valueobject.TurnOrigin{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lifetime := entity.DefaultPromptCacheLifetime
+	if gotExpiry.After(before.Add(lifetime + 40*time.Millisecond)) {
+		t.Fatalf("expiresAt %v is later than call start + %v + 40ms — the clock counted from the call's end", gotExpiry, lifetime)
+	}
+}
+
 // A call that moved no cache tokens leaves nothing worth folding for.
 func TestRunTurnSkipsColdCache(t *testing.T) {
 	d, conv := cacheWarmRoom(t, warmCacheConfig(), 3)
 	calls := 0
-	d.CacheWarm = func(string, time.Time) { calls++ }
+	d.CacheWarm = func(string, WarmCache) { calls++ }
 	if err := d.runTurn(t.Context(), "room", conv, EnvironmentBundle{}, nil, entity.Model{},
 		&cacheSvc{}, nil, nil, valueobject.TurnOrigin{}); err != nil {
 		t.Fatal(err)
@@ -117,7 +154,7 @@ func TestRunTurnSkipsBelowTokenFloor(t *testing.T) {
 	cfg.IdleCompactMinTokens = 1 << 30
 	d, conv := cacheWarmRoom(t, cfg, 3)
 	calls := 0
-	d.CacheWarm = func(string, time.Time) { calls++ }
+	d.CacheWarm = func(string, WarmCache) { calls++ }
 	if err := d.runTurn(t.Context(), "room", conv, EnvironmentBundle{}, nil, entity.Model{},
 		&cacheSvc{cacheRead: 100}, nil, nil, valueobject.TurnOrigin{}); err != nil {
 		t.Fatal(err)
@@ -133,7 +170,7 @@ func TestRunTurnSkipsWhenIdleCompactOff(t *testing.T) {
 	cfg.IdleCompact = "off"
 	d, conv := cacheWarmRoom(t, cfg, 3)
 	calls := 0
-	d.CacheWarm = func(string, time.Time) { calls++ }
+	d.CacheWarm = func(string, WarmCache) { calls++ }
 	if err := d.runTurn(t.Context(), "room", conv, EnvironmentBundle{}, nil, entity.Model{},
 		&cacheSvc{cacheRead: 100}, nil, nil, valueobject.TurnOrigin{}); err != nil {
 		t.Fatal(err)
@@ -151,7 +188,7 @@ func TestRunTurnSkipsWorkerRoom(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := 0
-	d.CacheWarm = func(string, time.Time) { calls++ }
+	d.CacheWarm = func(string, WarmCache) { calls++ }
 	if err := d.runTurn(t.Context(), "room", conv, EnvironmentBundle{}, nil, entity.Model{},
 		&cacheSvc{cacheRead: 100}, nil, nil, valueobject.TurnOrigin{}); err != nil {
 		t.Fatal(err)
@@ -165,7 +202,7 @@ func TestRunTurnSkipsWorkerRoom(t *testing.T) {
 func TestRunTurnSkipsUnfoldableRoom(t *testing.T) {
 	d, conv := cacheWarmRoom(t, warmCacheConfig(), 1)
 	calls := 0
-	d.CacheWarm = func(string, time.Time) { calls++ }
+	d.CacheWarm = func(string, WarmCache) { calls++ }
 	if err := d.runTurn(t.Context(), "room", conv, EnvironmentBundle{}, nil, entity.Model{},
 		&cacheSvc{cacheRead: 100}, nil, nil, valueobject.TurnOrigin{}); err != nil {
 		t.Fatal(err)

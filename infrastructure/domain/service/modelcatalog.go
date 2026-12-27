@@ -29,8 +29,9 @@ type CatalogModel struct {
 	SupportedEfforts []enum.Effort
 	// PromptCacheTTL is the prompt-cache TTL vocabulary this entry declares —
 	// `capabilities.prompt_cache.ttl`. Empty means the catalog did not declare
-	// prompt caching for this model. The only admitted tokens are 5m and 1h; a
-	// declared token outside that pair is ignored by the caller.
+	// prompt caching for this model. The admitted tokens are the
+	// enum.PromptCacheTTL vocabulary; a declared token outside it is ignored
+	// by the caller.
 	PromptCacheTTL []string
 	Pricing        *valueobject.Pricing // per-1M USD rates, nil = undeclared
 }

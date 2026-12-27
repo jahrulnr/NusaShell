@@ -6,7 +6,7 @@
 // busy, queues — except an agent Yield path, whose words wait for tools
 // then the next prompt, not the ordinary queue. Stop is always its own control.
 import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
-import { useStore, emit, toast } from '../lib/store.js';
+import { useStore, emit, toast, askConfirm } from '../lib/store.js';
 import { submit, cancel, roomBusy, canSteer, hasOpenInputs, selection, retryCommand, dismissCommand, recallSteer, recallQueuedInput, editQueuedInput, queuedEditable, resumeHeldInputs, cancelHeldInputs, attachFiles, attachWorkspaceFile, removeFile, navigate, quotedDraft, removeQuote, loadSidekick, loadLead, loadExecSessions, stopExecSession, stopSidekick, fusionPeerState, fusionPeerElapsed, studioKind, studioSeedNotice, studioSeedMissing, studioEvidence, studioIntakeState } from '../lib/chat.js';
 import { openPreview } from './preview.js';
 import { QuestionDock } from './elicitation.js';
@@ -180,20 +180,24 @@ function FusionPeerRow({ room: r, kind }) {
   const name = label || (lead ? peer?.title || '' : '');
   const noun = lead ? 'Lead' : 'Sidekick';
   const hint = lead
-    ? "Back to the lead's thread — the room that hands this one its work"
-    : "Open the sidekick's thread — what it was handed and what it did";
+    ? "Back to the lead's thread"
+    : "Open the sidekick's thread";
   const timed = fusionPeerElapsed(peer);
   const stoppable = !lead && !!peer?.activeTurnId;
   const stopping = !!r.sidekickStopping;
+  const stop = async () => {
+    const yes = await askConfirm({ title: 'Stop the sidekick?', body: 'Its current work ends here. What it has read and done stays for the next handoff.', confirm: 'Stop', danger: true });
+    if (yes && r.info?.sidekickId === id) stopSidekick(r);
+  };
   return html`<div data-tray-row=${kind} class="flex items-center gap-2 min-w-0">
     ${state.busy ? html`<${Spinner} size=${14} />` : html`<${Icon} name="link" size=${14} class="text-accent shrink-0" />`}
     <span class="shrink-0">${noun}</span>
     ${name && html`<span class="min-w-0 truncate font-mono text-xs text-muted">${name}</span>`}
+    ${stoppable && html`<button type="button" disabled=${stopping} aria-label="Stop sidekick" onClick=${stop}
+      class="text-xs text-muted hover:text-fg px-1.5 h-6 rounded hover:bg-hover disabled:opacity-50 shrink-0">${stopping ? 'Stopping…' : 'Stop'}</button>`}
     <span class="flex-1"></span>
     ${state.word && html`<span class=${cx('text-xs shrink-0', TONE[state.tone])}>${state.word}</span>`}
     ${timed > 0 && html`<span class="text-xs shrink-0 tabular-nums text-faint" aria-hidden="true">${fmtElapsed(Date.now() - timed)}</span>`}
-    ${stoppable && html`<button type="button" disabled=${stopping} aria-label="Stop sidekick" onClick=${() => stopSidekick(r)}
-      class="text-xs text-muted hover:text-fg px-1.5 h-6 rounded hover:bg-hover disabled:opacity-50 shrink-0">${stopping ? 'Stopping…' : 'Stop'}</button>`}
     <a href=${'#/c/' + encodeURIComponent(id)} title=${hint}
       class="text-xs text-muted hover:text-fg px-1.5 h-6 inline-flex items-center rounded hover:bg-hover shrink-0">Open</a>
   </div>`;

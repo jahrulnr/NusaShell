@@ -354,7 +354,7 @@ function OverviewTab({ onLoaded }) {
           ? html`<p class="text-muted text-sm py-8 text-center">No calls recorded in this range.</p>`
           : html`<div class="flex flex-col gap-2.5 py-1">
             ${(u.purposes || []).map((row) => html`<div key=${row.purpose} class="flex items-center gap-3 text-sm">
-              <span class="w-24 shrink-0 truncate">${PURPOSE_LABELS[row.purpose] || row.purpose}</span>
+              <span class="w-32 shrink-0 truncate">${PURPOSE_LABELS[row.purpose] || row.purpose}</span>
               <span class="flex-1 h-2 rounded-full bg-hover overflow-hidden">
                 <span class="block h-full rounded-full" style=${{ width: `${t.requests ? Math.max(1.5, (row.requests / t.requests) * 100) : 0}%`, background: 'var(--accent)' }}></span>
               </span>

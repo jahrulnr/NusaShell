@@ -74,7 +74,8 @@ type modelDTO struct {
 	// Derived on read by the application rule; never stored.
 	Variant *modelVariantDTO `json:"variant,omitempty"`
 	// PromptCacheTtl is the model's prompt-cache declaration: "" (not
-	// declared), 5m, or 1h. It is always written — a client must be able to see
+	// declared), or one token of the prompt-cache vocabulary — 5m, 30m,
+	// 1h, 12h, 24h. It is always written — a client must be able to see
 	// "not declared" without guessing from an absent field.
 	PromptCacheTtl string `json:"promptCacheTtl"`
 	// MediaOptions are an image or video model's generation defaults;
@@ -173,13 +174,13 @@ func toModel(endpoint string, aggregator enum.Aggregator, m entity.Model) modelD
 
 // promptCacheDeclarationOf reports the one prompt-cache token this model
 // declares, "" when it declares none. The wire carries a single token by
-// contract; a catalog that declared more than one (no importer fills this yet)
-// answers the first admitted one, and one outside the vocabulary answers
+// contract; a catalog that declared more than one (no importer fills this
+// yet) answers the first token in the vocabulary, and one outside it answers
 // nothing.
 func promptCacheDeclarationOf(m entity.Model) string {
 	for _, token := range m.PromptCacheDeclared() {
-		if token == "5m" || token == "1h" {
-			return token
+		if t, ok := enum.ParsePromptCacheTTL(token); ok {
+			return t.String()
 		}
 	}
 	return ""

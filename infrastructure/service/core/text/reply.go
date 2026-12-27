@@ -1,11 +1,13 @@
 package coretext
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 )
@@ -22,10 +24,14 @@ import (
 // blocked carries a prompt-side suppression word where the wire has one
 // (Gemini promptFeedback); finish-side filtering is read from the
 // decoded verdict. Wire evidence marshals lazily — it only costs when
-// the send already failed.
-func EmptyAnswerError(msg entity.Message, artifacts bool, blocked string, logged []json.RawMessage) error {
+// the send already failed. A keep-alive ping has no answer to deliver —
+// its reply is discarded — so the gate does not apply to it either.
+func EmptyAnswerError(ctx context.Context, msg entity.Message, artifacts bool, blocked string, logged []json.RawMessage) error {
 	if msg.FinishReason() == "" {
 		return nil // partial commit — not a settled reply
+	}
+	if valueobject.CallPurposeOf(ctx) == enum.CallPurposeKeepAlive {
+		return nil
 	}
 	if strings.TrimSpace(msg.Content()) != "" || len(msg.ToolCalls()) > 0 ||
 		len(msg.Attachments()) > 0 || artifacts {

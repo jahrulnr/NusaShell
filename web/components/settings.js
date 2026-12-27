@@ -486,7 +486,9 @@ function stripModel(m) {
   // Read-only facts the server derives; the write schema refuses them.
   const { listed, free, variant, away, ...rest } = m;
   // An empty or unknown token is not a declaration. Absent clears it.
-  if (rest.promptCacheTtl !== '5m' && rest.promptCacheTtl !== '1h') delete rest.promptCacheTtl;
+  const ttl = promptCacheTtlValue(rest.promptCacheTtl);
+  if (ttl) rest.promptCacheTtl = ttl;
+  else delete rest.promptCacheTtl;
   // requestUsd is server-owned like free/listed: the write schema is
   // strict, so the read-only field must not echo back inside pricing.
   if (rest.pricing) {
@@ -915,10 +917,10 @@ function ModelRow({ model: m, providerStyle, onChange, onRemove }) {
         <a class="underline" href=${'#/settings/models/' + MEDIA_TAB[kind]}>Models → ${MEDIA_TAB[kind][0].toUpperCase() + MEDIA_TAB[kind].slice(1)}</a>.
       </p>`}
       ${!media && html`<label class="flex flex-col gap-1 sm:col-span-2">
-        <span class="text-xs text-muted">Prompt cache</span>
-        <${Select} label="Prompt cache" value=${promptCacheTtlValue(m.promptCacheTtl)}
+        <span class="text-xs text-muted">Cache lifetime</span>
+        <${Select} label="Cache lifetime" value=${promptCacheTtlValue(m.promptCacheTtl)}
           options=${PROMPT_CACHE_TTLS} onChange=${(v) => put('promptCacheTtl', v)} />
-        <span class="text-xs text-faint">How long the provider keeps this model’s context cached. An idle thread is compacted shortly before that. Not declared counts as 5 minutes.</span>
+        <span class="text-xs text-faint">How long the provider keeps this model’s context cached. An idle thread is compacted shortly before that. Automatic uses what the provider publishes, or 5 minutes.</span>
       </label>
       <label class="flex flex-col gap-1">
         <span class="text-xs text-muted">Default reasoning effort</span>

@@ -1,5 +1,6 @@
 // The two prompt-cache controls: a model declaration on the provider, and
-// the conversation setting that turns it on. The server admits "" / 5m / 1h.
+// the conversation setting that turns it on. The model admits "" / 5m / 30m /
+// 1h / 12h / 24h; the conversation setting keeps "" / 5m / 1h.
 import { calls, mockApi, sleep } from './env.mjs';
 import { doc, installDOM } from './dom.mjs';
 import { afterEach, beforeEach, test } from 'node:test';
@@ -24,6 +25,7 @@ const until = async (ok, message, ms = 1000) => {
 const button = (text) => [...doc.querySelectorAll('button')].find((el) => el.textContent.trim() === text);
 const modelButton = () => [...doc.querySelectorAll('button')].find((el) => el.textContent.includes('M1'));
 const cacheSelect = () => [...doc.querySelectorAll('select')].find((el) => el.getAttribute('aria-label') === 'Prompt cache');
+const lifetimeSelect = () => [...doc.querySelectorAll('select')].find((el) => el.getAttribute('aria-label') === 'Cache lifetime');
 
 const provider = (ttl) => ({
   id: 'or', name: 'OpenRouter', style: 'completion', endpoint: 'https://openrouter.ai/api/v1', stream: true,
@@ -59,19 +61,22 @@ function mount() {
   render(html`<${SettingsView} />`, host);
 }
 
-test('a prompt-cache declaration is not declared unless it is 5m or 1h', () => {
-  assert.deepEqual(PROMPT_CACHE_TTLS.map((o) => o.text), ['Not declared', '5m', '1h']);
-  assert.deepEqual(PROMPT_CACHE_TTLS.map((o) => o.value), ['', '5m', '1h']);
+test('a prompt-cache declaration is automatic unless it is a vocabulary token', () => {
+  assert.deepEqual(PROMPT_CACHE_TTLS.map((o) => o.text), ['Automatic', '5 minutes', '30 minutes', '1 hour', '12 hours', '24 hours']);
+  assert.deepEqual(PROMPT_CACHE_TTLS.map((o) => o.value), ['', '5m', '30m', '1h', '12h', '24h']);
   assert.equal(promptCacheTtlValue(undefined), '');
   assert.equal(promptCacheTtlValue(''), '');
-  assert.equal(promptCacheTtlValue('30m'), '');
+  assert.equal(promptCacheTtlValue('2h'), '');
+  assert.equal(promptCacheTtlValue('30m'), '30m');
+  assert.equal(promptCacheTtlValue('12h'), '12h');
+  assert.equal(promptCacheTtlValue('24h'), '24h');
   assert.equal(promptCacheTtlValue('5m'), '5m');
   assert.equal(promptCacheTtlValue('1h'), '1h');
 });
 
-test('the model editor shows an unknown token as not declared and saves 1h on the provider', async () => {
+test('the model editor shows an unknown token as automatic and saves 30m on the provider', async () => {
   state.route = { view: 'settings', section: 'providers', arg: 'or' };
-  state.providers = { status: 'ready', items: [provider('30m')], error: null };
+  state.providers = { status: 'ready', items: [provider('2h')], error: null };
   mockApi({
     'GET /api/skills': [404, { code: 'not_found', detail: 'no such skill' }],
     'GET /api/providers': { data: [provider('1h')] },
@@ -80,15 +85,15 @@ test('the model editor shows an unknown token as not declared and saves 1h on th
   mount();
   await until(() => modelButton(), 'the model row did not open');
   modelButton().click();
-  await until(() => cacheSelect()?.getAttribute('aria-label') === 'Prompt cache', 'the prompt-cache select was not there');
-  await until(() => cacheSelect()._value === '', 'an unknown token was not shown as not declared');
-  assert.deepEqual(cacheSelect()._slim.data.map((o) => o.text), ['Not declared', '5m', '1h']);
-  cacheSelect()._slim.events.afterChange([{ value: '1h' }]);
+  await until(() => lifetimeSelect(), 'the cache-lifetime select was not there');
+  await until(() => lifetimeSelect()._value === '', 'an unknown token was not shown as automatic');
+  assert.deepEqual(lifetimeSelect()._slim.data.map((o) => o.text), ['Automatic', '5 minutes', '30 minutes', '1 hour', '12 hours', '24 hours']);
+  lifetimeSelect()._slim.events.afterChange([{ value: '30m' }]);
   await sleep(20);
   button('Save').click();
   await until(() => calls.some((call) => call.method === 'PUT'), 'the provider was not saved');
   const body = calls.find((call) => call.method === 'PUT').body;
-  assert.equal(body.models[0].promptCacheTtl, '1h');
+  assert.equal(body.models[0].promptCacheTtl, '30m');
   assert.equal(body.models[0].id, 'm1');
 });
 
@@ -103,8 +108,8 @@ test('choosing not declared omits the token from the provider document', async (
   mount();
   await until(() => modelButton(), 'the model row did not open');
   modelButton().click();
-  await until(() => cacheSelect()?._value === '1h', 'the stored 1h was not shown');
-  cacheSelect()._slim.events.afterChange([{ value: '' }]);
+  await until(() => lifetimeSelect()?._value === '1h', 'the stored 1h was not shown');
+  lifetimeSelect()._slim.events.afterChange([{ value: '' }]);
   await sleep(20);
   button('Save').click();
   await until(() => calls.some((call) => call.method === 'PUT'), 'the provider was not saved');

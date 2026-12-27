@@ -12,6 +12,8 @@ const (
 	CallPurposeTurn CallPurpose = "turn"
 	// CallPurposeCompact is a compaction handoff request.
 	CallPurposeCompact CallPurpose = "compact"
+	// CallPurposeKeepAlive is a request sent only to keep a prompt cache warm.
+	CallPurposeKeepAlive CallPurpose = "keepalive"
 	// CallPurposeTitle is the utility call that names a thread.
 	CallPurposeTitle CallPurpose = "title"
 	// CallPurposeGuard is the guard's one judging call (ADR-0015 §4).
@@ -34,7 +36,7 @@ func (p CallPurpose) String() string { return string(p) }
 // ParseCallPurpose validates a stored or input purpose.
 func ParseCallPurpose(v string) (CallPurpose, bool) {
 	switch p := CallPurpose(v); p {
-	case CallPurposeTurn, CallPurposeCompact, CallPurposeTitle, CallPurposeGuard, CallPurposeUtility,
+	case CallPurposeTurn, CallPurposeCompact, CallPurposeKeepAlive, CallPurposeTitle, CallPurposeGuard, CallPurposeUtility,
 		CallPurposeImage, CallPurposeVideo, CallPurposeSpeech, CallPurposeTranscription, CallPurposeMusic:
 		return p, true
 	}

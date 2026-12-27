@@ -29,6 +29,14 @@ type TextModelService interface {
 	Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, key string, accountID string, model entity.Model, onEvent event.TurnEventHandler) error
 }
 
+// CachePinger is the optional ability to say whether a request may be sent
+// again only to keep the provider's prompt cache warm: with a small output
+// cap and nothing else changed, so it reads the same cached prefix. An
+// adapter without it is never pinged.
+type CachePinger interface {
+	CanPingCache(prov *aggregate.Provider, model entity.Model) bool
+}
+
 // CompactionSanitizer is the optional provider capability that owns
 // prefix-bound replay artifacts. When compaction replaces the conversation
 // prefix, signatures recorded against the old prefix cannot be replayed;

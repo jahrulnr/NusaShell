@@ -2381,3 +2381,90 @@ func TestMigration0080ModelCallRawUsageUnknown(t *testing.T) {
 		t.Fatalf("raw_input notnull = %d, want nullable", notnull)
 	}
 }
+
+// Migration 0081 widens model_calls.purpose to 'keepalive' (#472) by
+// rebuilding the table: rows written at 0080 keep every counter — the
+// estimated cost and the raw usage facts, NULL and set alike — the new
+// purpose inserts, a bogus one is still refused, and both indexes land
+// again on the renamed table.
+func TestMigration0081ModelCallKeepalive(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "app.db")
+	db, err := store.Open(ctx, path, fsUpTo(t, 80))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO model_calls(at_ms,conversation_id,runtime,runtime_id,model,purpose,input,cache_read,cache_write,output,cost_usd,cost_estimated,raw_input,raw_cache_read,raw_cache_write,raw_cache_creation_input,raw_output,raw_total)
+		VALUES(100,'room','harness','gw1','m1','turn',10,20,30,40,0.5,7,11,22,33,44,55,66)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO model_calls(at_ms,runtime,runtime_id,purpose) VALUES(200,'harness','gw1','compact')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if db, err = store.Open(ctx, path, migration.Files); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	var costEstimated int64
+	var rawInput, rawRead, rawWrite, rawCreation, rawOutput, rawTotal sql.NullInt64
+	if err := db.QueryRowContext(ctx, `SELECT cost_estimated, raw_input, raw_cache_read, raw_cache_write, raw_cache_creation_input, raw_output, raw_total FROM model_calls WHERE at_ms=100`).Scan(
+		&costEstimated, &rawInput, &rawRead, &rawWrite, &rawCreation, &rawOutput, &rawTotal); err != nil {
+		t.Fatal(err)
+	}
+	if costEstimated != 7 {
+		t.Fatalf("cost_estimated = %d, want 7", costEstimated)
+	}
+	// Compare the raw counters pairwise — a rebuild must not drift one.
+	raws := []struct {
+		name string
+		got  sql.NullInt64
+		want int64
+	}{
+		{"raw_input", rawInput, 11}, {"raw_cache_read", rawRead, 22},
+		{"raw_cache_write", rawWrite, 33}, {"raw_cache_creation_input", rawCreation, 44},
+		{"raw_output", rawOutput, 55}, {"raw_total", rawTotal, 66},
+	}
+	for _, r := range raws {
+		if !r.got.Valid || r.got.Int64 != r.want {
+			t.Fatalf("%s = %+v, want %d", r.name, r.got, r.want)
+		}
+	}
+	// The sparse row keeps its NULLs and default cost.
+	var sparseCost int64
+	var sparseRaw sql.NullInt64
+	if err := db.QueryRowContext(ctx, `SELECT cost_estimated, raw_total FROM model_calls WHERE at_ms=200`).Scan(&sparseCost, &sparseRaw); err != nil {
+		t.Fatal(err)
+	}
+	if sparseCost != 0 || sparseRaw.Valid {
+		t.Fatalf("sparse row: cost_estimated=%d raw_total=%+v, want 0 NULL", sparseCost, sparseRaw)
+	}
+
+	if _, err := db.ExecContext(ctx, `INSERT INTO model_calls(at_ms,runtime,runtime_id,purpose) VALUES(300,'harness','gw1','keepalive')`); err != nil {
+		t.Fatalf("keepalive purpose refused: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO model_calls(at_ms,runtime,runtime_id,purpose) VALUES(400,'harness','gw1','bogus')`); err == nil {
+		t.Fatal("purpose CHECK accepted 'bogus'")
+	}
+	rows, err := db.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='model_calls'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	indexes := map[string]bool{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		indexes[name] = true
+	}
+	for _, want := range []string{"model_calls_at", "model_calls_conversation"} {
+		if !indexes[want] {
+			t.Fatalf("index %s missing after the rebuild (have %v)", want, indexes)
+		}
+	}
+}

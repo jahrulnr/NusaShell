@@ -46,7 +46,7 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 			s.logAppend(ctx, "provider.stream", logged)
 			kept := completeParts(parts)
 			if partsHaveContent(kept) {
-				if err := s.commitStream(conv, onEvent, kept, "", usage, blocked, logged); err != nil {
+				if err := s.commitStream(ctx, conv, onEvent, kept, "", usage, blocked, logged); err != nil {
 					return err
 				}
 			}
@@ -61,7 +61,7 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 			if finish == "" {
 				return wire.StreamIdleError()
 			}
-			return s.commitStream(conv, onEvent, parts, finish, usage, blocked, logged)
+			return s.commitStream(ctx, conv, onEvent, parts, finish, usage, blocked, logged)
 		case err := <-errs:
 			s.logAppend(ctx, "provider.stream", logged)
 			if ctx.Err() != nil {
@@ -90,7 +90,7 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 				// "" only survives on partial (canceled) commits.
 				finish = "STOP"
 			}
-			return s.commitStream(conv, onEvent, parts, finish, usage, blocked, logged)
+			return s.commitStream(ctx, conv, onEvent, parts, finish, usage, blocked, logged)
 		case data := <-events:
 			timer.Reset(s.idle)
 			if len(data) == 0 {
@@ -231,12 +231,12 @@ func mergeableText(raw json.RawMessage, thought bool) bool {
 // EOF — a stream whose decode carries nothing usable fails instead of
 // committing an empty turn; everything else commits through the shared
 // decode.
-func (s *Service) commitStream(conv *aggregate.Conversation, onEvent event.TurnEventHandler, parts []json.RawMessage, finish string, usage *UsageBody, blocked string, logged []json.RawMessage) error {
+func (s *Service) commitStream(ctx context.Context, conv *aggregate.Conversation, onEvent event.TurnEventHandler, parts []json.RawMessage, finish string, usage *UsageBody, blocked string, logged []json.RawMessage) error {
 	msg, meta, err := decodeParts(parts, finish) // reasoning already streamed live
 	if err != nil {
 		return err
 	}
-	if err := coretext.EmptyAnswerError(msg, meta.artifacts, blocked, logged); err != nil {
+	if err := coretext.EmptyAnswerError(ctx, msg, meta.artifacts, blocked, logged); err != nil {
 		return err
 	}
 	if blocked != "" && msg.FinishReason() == "" {

@@ -124,11 +124,15 @@ export const STYLE_SHORT = Object.fromEntries(API_STYLES.map((s) => [s.value, s.
 export const UNUSED_MODEL_TYPES = new Set(['audio', 'realtime']);
 
 // PROMPT_CACHE_TTLS is the manual declaration on a provider model.
-// Empty is not declared. Anything outside 5m and 1h is shown as not declared.
+// Empty is not declared — automatic follows what the provider publishes,
+// or 5 minutes. Anything outside the vocabulary is shown as automatic.
 export const PROMPT_CACHE_TTLS = [
-  { value: '', text: 'Not declared' },
-  { value: '5m', text: '5m' },
-  { value: '1h', text: '1h' },
+  { value: '', text: 'Automatic' },
+  { value: '5m', text: '5 minutes' },
+  { value: '30m', text: '30 minutes' },
+  { value: '1h', text: '1 hour' },
+  { value: '12h', text: '12 hours' },
+  { value: '24h', text: '24 hours' },
 ];
 
 // Reply settings OpenAI models take per model. Empty sends the default.
@@ -146,7 +150,7 @@ export const VERBOSITIES = [
 ];
 
 export function promptCacheTtlValue(raw) {
-  return raw === '5m' || raw === '1h' ? raw : '';
+  return PROMPT_CACHE_TTLS.some((o) => o.value === raw) ? raw : '';
 }
 
 // MODEL_TYPES is the type select's full offer: the domain's types, with the

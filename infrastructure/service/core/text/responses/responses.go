@@ -146,6 +146,18 @@ func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *
 	return s.unaryResponse(ctx, resp, conv, onEvent, att)
 }
 
+// CanPingCache reports whether the request may be repeated with a small
+// output cap and read the same cached prefix. The ChatGPT-plan backend
+// takes no output cap at all, and a configured responses.max_output_tokens
+// escape hatch would land verbatim beside the cap and change the body.
+func (s *Service) CanPingCache(prov *aggregate.Provider, model entity.Model) bool {
+	if codexPlanEndpoint(prov.Endpoint()) {
+		return false
+	}
+	_, ok := model.OptionalContent()["responses.max_output_tokens"]
+	return !ok
+}
+
 // unaryResponse decodes the full body, appends the message, and emits the
 // synthetic delta+finished pair the port promises non-stream callers.
 func (s *Service) unaryResponse(ctx context.Context, resp *http.Response, conv *aggregate.Conversation, onEvent event.TurnEventHandler, att *coretext.Attempt) error {
@@ -171,7 +183,7 @@ func (s *Service) unaryResponse(ctx context.Context, resp *http.Response, conv *
 	if err != nil {
 		return err
 	}
-	if err := coretext.EmptyAnswerError(msg, meta.artifacts, "", []json.RawMessage{raw}); err != nil {
+	if err := coretext.EmptyAnswerError(ctx, msg, meta.artifacts, "", []json.RawMessage{raw}); err != nil {
 		return err
 	}
 	usage, err := decodeUsage(rb.Usage)

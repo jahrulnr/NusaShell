@@ -101,12 +101,29 @@ func TestPromptCacheDeclarationThroughPut(t *testing.T) {
 	}
 }
 
+// The whole declaration vocabulary round-trips: 30m, 12h, and 24h are
+// lifetimes the owner can declare even though no wire may request them.
+func TestPromptCacheDeclarationRoundTripsTheFullVocabulary(t *testing.T) {
+	app, _ := declaredProvider(t)
+	r := router(Deps{Reads: app, Writes: app})
+	for _, token := range []string{"30m", "12h", "24h"} {
+		rec := doJSON(r, "PUT", "/api/providers/g", `{"name":"G","style":"completion","stream":false,`+
+			`"endpoint":"https://x","models":[{"id":"m","promptCacheTtl":"`+token+`"}]}`)
+		if rec.Code != 200 {
+			t.Fatalf("%q = %d: %s", token, rec.Code, rec.Body.String())
+		}
+		if models := readModels(t, r, "g"); models[0]["promptCacheTtl"] != token {
+			t.Fatalf("%q reads back %v", token, models[0]["promptCacheTtl"])
+		}
+	}
+}
+
 // Anything outside the vocabulary is the caller's typo, and the detail has to
 // name both the field and the model or the owner cannot find the row.
 func TestPromptCacheDeclarationRejectsAnUnknownToken(t *testing.T) {
 	app, providers := declaredProvider(t)
 	r := router(Deps{Reads: app, Writes: app})
-	for _, token := range []string{"30m", "1d", "5", "1H"} {
+	for _, token := range []string{"2h", "1d", "5", "1H"} {
 		rec := doJSON(r, "PUT", "/api/providers/g", `{"name":"G","style":"completion","stream":false,`+
 			`"endpoint":"https://x","models":[{"id":"m","promptCacheTtl":"`+token+`"}]}`)
 		if rec.Code != 400 {

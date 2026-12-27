@@ -85,7 +85,7 @@ func TestIdleFoldCompactsBeforeCacheExpiry(t *testing.T) {
 	seedFoldableRoom(t, app)
 	changed := make(chan string, 4)
 	app.OnChanged(func(convID string) { changed <- convID })
-	app.armIdleFold("room", time.Now().Add(idleLead(app)+100*time.Millisecond))
+	app.armWarmRoom("room", appjob.WarmCache{ExpiresAt: time.Now().Add(idleLead(app) + 100*time.Millisecond), Foldable: true})
 	select {
 	case id := <-changed:
 		if id != "room" {
@@ -125,7 +125,7 @@ func TestIdleFoldDisarmedBySend(t *testing.T) {
 	svc := &foldCountingSvc{}
 	app, _ := compactApp(t, svc, 0)
 	seedFoldableRoom(t, app)
-	app.armIdleFold("room", time.Now().Add(idleLead(app)+100*time.Millisecond))
+	app.armWarmRoom("room", appjob.WarmCache{ExpiresAt: time.Now().Add(idleLead(app) + 100*time.Millisecond), Foldable: true})
 	if _, err := app.Send(t.Context(), "room", "gw1", "m1", "more", nil, appjob.SendOptions{}, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +134,7 @@ func TestIdleFoldDisarmedBySend(t *testing.T) {
 		t.Fatalf("disarmed fold still ran: %d fold calls", got)
 	}
 	app.mu.Lock()
-	_, armed := app.idleFolds["room"]
+	_, armed := app.warmRooms["room"]
 	app.mu.Unlock()
 	if armed {
 		t.Fatal("the disarmed room still holds an idle-fold timer")
@@ -147,7 +147,7 @@ func TestIdleFoldSurvivesFork(t *testing.T) {
 	svc := &foldCountingSvc{}
 	app, _ := compactApp(t, svc, 0)
 	seedFoldableRoom(t, app)
-	app.armIdleFold("room", time.Now().Add(idleLead(app)+250*time.Millisecond))
+	app.armWarmRoom("room", appjob.WarmCache{ExpiresAt: time.Now().Add(idleLead(app) + 250*time.Millisecond), Foldable: true})
 	dst, err := aggregate.NewConversation("fork-dst")
 	if err != nil {
 		t.Fatal(err)
@@ -163,9 +163,9 @@ func TestIdleFoldPastDeadlineArmsNothing(t *testing.T) {
 	svc := &foldCountingSvc{}
 	app, _ := compactApp(t, svc, 0)
 	seedFoldableRoom(t, app)
-	app.armIdleFold("room", time.Now().Add(-time.Hour))
+	app.armWarmRoom("room", appjob.WarmCache{ExpiresAt: time.Now().Add(-time.Hour), Foldable: true})
 	app.mu.Lock()
-	_, armed := app.idleFolds["room"]
+	_, armed := app.warmRooms["room"]
 	app.mu.Unlock()
 	if armed {
 		t.Fatal("a past deadline must not arm a timer")
@@ -181,8 +181,8 @@ func TestIdleFoldRearmFiresOnce(t *testing.T) {
 	svc := &foldCountingSvc{}
 	app, _ := compactApp(t, svc, 0)
 	seedFoldableRoom(t, app)
-	app.armIdleFold("room", time.Now().Add(idleLead(app)+150*time.Millisecond))
-	app.armIdleFold("room", time.Now().Add(idleLead(app)+150*time.Millisecond))
+	app.armWarmRoom("room", appjob.WarmCache{ExpiresAt: time.Now().Add(idleLead(app) + 150*time.Millisecond), Foldable: true})
+	app.armWarmRoom("room", appjob.WarmCache{ExpiresAt: time.Now().Add(idleLead(app) + 150*time.Millisecond), Foldable: true})
 	waitFold(t, svc, 1)
 	time.Sleep(200 * time.Millisecond)
 	if got := svc.folds.Load(); got != 1 {
@@ -203,7 +203,7 @@ func TestIdleFoldSkipsBusyRoom(t *testing.T) {
 		done <- err
 	}()
 	<-svc.entered
-	app.armIdleFold("room", time.Now().Add(idleLead(app)+80*time.Millisecond))
+	app.armWarmRoom("room", appjob.WarmCache{ExpiresAt: time.Now().Add(idleLead(app) + 80*time.Millisecond), Foldable: true})
 	time.Sleep(300 * time.Millisecond)
 	if got := svc.folds.Load(); got != 0 {
 		t.Fatalf("busy room folded anyway: %d", got)
@@ -213,7 +213,7 @@ func TestIdleFoldSkipsBusyRoom(t *testing.T) {
 		t.Fatal(err)
 	}
 	app.mu.Lock()
-	_, armed := app.idleFolds["room"]
+	_, armed := app.warmRooms["room"]
 	app.mu.Unlock()
 	if armed {
 		t.Fatal("a skipped fold re-armed itself")
@@ -225,7 +225,7 @@ func TestIdleFoldStopsOnShutdown(t *testing.T) {
 	svc := &foldCountingSvc{}
 	app, _ := compactApp(t, svc, 0)
 	seedFoldableRoom(t, app)
-	app.armIdleFold("room", time.Now().Add(idleLead(app)+80*time.Millisecond))
+	app.armWarmRoom("room", appjob.WarmCache{ExpiresAt: time.Now().Add(idleLead(app) + 80*time.Millisecond), Foldable: true})
 	if err := app.Shutdown(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +287,7 @@ func TestIdleFoldHeldByBackgroundWork(t *testing.T) {
 			app, _ := compactApp(t, svc, 0)
 			seedFoldableRoom(t, app)
 			tc.setup(t, app, svc)
-			app.armIdleFold("room", time.Now().Add(idleLead(app)+50*time.Millisecond))
+			app.armWarmRoom("room", appjob.WarmCache{ExpiresAt: time.Now().Add(idleLead(app) + 50*time.Millisecond), Foldable: true})
 			if tc.folds > 0 {
 				waitFold(t, &svc.foldCountingSvc, tc.folds)
 				return

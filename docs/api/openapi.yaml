@@ -5511,7 +5511,7 @@ paths:
         - { name: runtime, in: query, required: false, schema: { type: string, enum: [harness, agent] } }
         - { name: runtimeId, in: query, required: false, schema: { type: string }, description: Provider id or agent id. }
         - { name: model, in: query, required: false, schema: { type: string } }
-        - { name: purpose, in: query, required: false, schema: { type: string, enum: [turn, compact, title, guard, utility, image, video, speech, transcription, music] } }
+        - { name: purpose, in: query, required: false, schema: { type: string, enum: [turn, compact, keepalive, title, guard, utility, image, video, speech, transcription, music] } }
         - { name: conversation, in: query, required: false, schema: { type: string }, description: Only calls made for this room. }
       responses:
         "200":
@@ -5605,7 +5605,7 @@ paths:
         - { name: runtime, in: query, required: false, schema: { type: string, enum: [harness, agent] } }
         - { name: runtimeId, in: query, required: false, schema: { type: string }, description: Provider id or agent id. }
         - { name: model, in: query, required: false, schema: { type: string } }
-        - { name: purpose, in: query, required: false, schema: { type: string, enum: [turn, compact, title, guard, utility, image, video, speech, transcription, music] } }
+        - { name: purpose, in: query, required: false, schema: { type: string, enum: [turn, compact, keepalive, title, guard, utility, image, video, speech, transcription, music] } }
         - { name: conversation, in: query, required: false, schema: { type: string } }
         - { name: status, in: query, required: false, schema: { type: string, enum: [ok, error] } }
       responses:
@@ -11881,7 +11881,7 @@ components:
         - type: object
           required: [purpose]
           properties:
-            purpose: { type: string, enum: [turn, compact, title, guard, utility, image, video, speech, transcription, music] }
+            purpose: { type: string, enum: [turn, compact, keepalive, title, guard, utility, image, video, speech, transcription, music] }
     TelemetryThreadRow:
       allOf:
         - $ref: "#/components/schemas/TelemetryTotals"
@@ -11914,7 +11914,7 @@ components:
         runtime: { type: string, enum: [harness, agent] }
         runtimeId: { type: string, description: "Provider id (harness) or agent id (agent)." }
         model: { type: string }
-        purpose: { type: string, enum: [turn, compact, title, guard, utility, image, video, speech, transcription, music] }
+        purpose: { type: string, enum: [turn, compact, keepalive, title, guard, utility, image, video, speech, transcription, music] }
         stream: { type: boolean }
         failed: { type: boolean }
         statusCode: { type: integer }
@@ -13613,12 +13613,13 @@ components:
           description: Effort levels the catalog declares; empty = unknown (picker fails open).
         promptCacheTtl:
           type: string
-          enum: ["", "5m", "1h"]
+          enum: ["", "5m", "30m", "1h", "12h", "24h"]
           description: |
             Prompt-cache declaration for this model, always present on read.
-            `""` means not declared. `5m` or `1h` declares that one token.
-            Idle compaction treats it as how long the cache stays warm; not
-            declared counts as `5m`.
+            `""` means automatic — idle compaction uses the lifetime the
+            provider publishes, or `5m`. `5m`, `30m`, `1h`, `12h`, or `24h`
+            declares that lifetime; only `5m` and `1h` can also be
+            requested on a wire.
             No catalog importer fills the field yet — a declaration is
             manual until one does.
         pricing:
@@ -13732,10 +13733,12 @@ components:
           items: { type: string, enum: [none, minimal, low, medium, high, xhigh, max] }
         promptCacheTtl:
           type: string
-          enum: ["", "5m", "1h"]
+          enum: ["", "5m", "30m", "1h", "12h", "24h"]
           description: |
-            `""` or absent clears the declaration. `5m` or `1h` declares
-            that one token. Any other value is `400` and `detail` names
+            `""` or absent clears the declaration. `5m`, `30m`, `1h`,
+            `12h`, or `24h` declares that lifetime — how long the provider
+            keeps the cache; only `5m` and `1h` can also be requested on a
+            wire. Any other value is `400` and `detail` names
             `promptCacheTtl`.
         pricing: { $ref: "#/components/schemas/Pricing" }
         inputModalities:
@@ -14122,6 +14125,10 @@ components:
               type: integer
               minimum: 0
               description: Smallest estimated context, in tokens, an idle compaction runs for (default 32000).
+            cache_keep_alive:
+              type: string
+              enum: ["on", "off"]
+              description: Keep a provider room's prompt cache warm with small requests while it waits for its own background work (default `on`). See the contract's Cache keep-alive section.
             auto_continue:
               type: boolean
               description: Server default a room's inherit pick follows for resuming interrupted turns (default false); a room overrides it with its own autoContinue pick — inherit, on, or off. Automatic continuation requires a safe tail — an interrupted reply, an unanswered input, or a tool-call step whose origin calls all have terminal output; a call without output is never re-run.

@@ -1545,6 +1545,17 @@ func (c Conversation) ModelReplay() []entity.Message {
 	return window
 }
 
+// RequestCopy is the room as one earlier model call sent it: its first n
+// messages and that call's tool list, under the same system prompt, replay
+// filters, and speaker briefs. A send on the copy appends to the copy alone,
+// so the room's history and usage never see it.
+func (c *Conversation) RequestCopy(n int, tools []valueobject.ToolSchema) *Conversation {
+	request := *c
+	request.messages = slices.Clone(c.messages[:n])
+	request.tools = tools
+	return &request
+}
+
 // quietHeartbeatEnd is the index of the quiet reply that closes a quiet
 // heartbeat starting at i, or i when no such heartbeat starts there. It is
 // the one definition ReplayWindow and EstimatedTokens skip by.

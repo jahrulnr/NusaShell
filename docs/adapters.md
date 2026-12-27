@@ -177,7 +177,7 @@ immediately and one instance serves all providers (`completion.go`).
 - `prompt_cache_options` is the object `{ "ttl": "<token>" }`. It is sent
   only when the model's catalog declares `capabilities.prompt_cache.ttl`
   and `conversation.prompt_cache_ttl` is a token that declaration lists.
-  The only tokens this contract admits are `5m` and `1h` — the vocabulary
+  The only tokens a request may carry are `5m` and `1h` — the vocabulary
   a chat-completions provider answered with when it rejected `30m` (`422`,
   `Input should be '5m' or '1h'`). A missing declaration, an empty
   setting, or a configured token the declaration does not list means the
@@ -185,14 +185,19 @@ immediately and one instance serves all providers (`completion.go`).
   name, the endpoint host, and the model id are not a declaration.
   No catalog importer fills `capabilities.prompt_cache.ttl` yet. Until
   one does, the declaration is manual: `promptCacheTtl` on the provider
-  model is `""` (not declared), `5m`, or `1h`.
-  A token in the declaration other than `5m` or `1h` is ignored. This
-  object is not `prompt_cache_retention`, and it is not messages
+  model is `""` (automatic), `5m`, `30m`, `1h`, `12h`, or `24h` — how
+  long the provider keeps the cache. A declared token outside the
+  requestable pair still times idle compaction; it is simply never sent.
+  This object is not `prompt_cache_retention`, and it is not messages
   `cache_control`. `stream_options.include_usage` always rides with
   `stream: true` because providers omit the final usage chunk otherwise.
-- The ttl this request sends is also the cache lifetime idle compaction
-  times its fold against (`entity.Model.PromptCacheLifetime`); a request
-  that sends none assumes `5m`. See
+- The cache lifetime idle compaction times its fold against
+  (`entity.Model.PromptCacheLifetime`) resolves in order: the ttl this
+  request sends; the model's declared `promptCacheTtl`, unless the
+  provider refused the option this turn; the lifetime the provider
+  publishes for the host and model (`30m` for GPT-5.5 and later on
+  OpenAI, ChatGPT, and OpenRouter; `1h` on DeepSeek's own API); `5m`.
+  It counts from the call's start. See
   [Idle compaction](api/contract.md#idle-compaction).
 - A `422` that names the TTL does not end the turn. It names the TTL when
   that request included `prompt_cache_options` and the upstream detail

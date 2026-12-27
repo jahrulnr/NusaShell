@@ -39,7 +39,7 @@ const DOC = {
   notifications: { desktop: 'on', sidekick: 'off' },
   conversation: {
     max_turn_steps: 512, slow_down: '0s', compact_budget_pct: 80, compact_keep_tail: 4, mailbox_cap: 128,
-    prompt_cache_ttl: '', idle_compact: 'on', idle_compact_lead: '1m0s', idle_compact_min_tokens: 32000, auto_continue: false,
+    prompt_cache_ttl: '', idle_compact: 'on', idle_compact_lead: '1m0s', idle_compact_min_tokens: 32000, cache_keep_alive: 'on', auto_continue: false,
   },
   agents: { idle_timeout: '5m0s' },
   service: { header_timeout: '2m0s', idle_timeout: '1m30s' },

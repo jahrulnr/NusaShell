@@ -20,6 +20,7 @@ export const FIELDS = [
       { value: '1h', text: '1 hour' },
     ] },
     { key: 'conversation.idle_compact', label: 'Compact idle threads before the cache expires', desc: 'On by default. A provider thread with a large context that goes quiet is compacted shortly before its prompt cache expires, so your next message does not pay to cache the whole history again. A thread you never return to still pays for that one compaction.', type: 'onoff' },
+    { key: 'conversation.cache_keep_alive', label: 'Keep the cache warm during background work', desc: 'On by default. While a provider thread waits for its own background command or sidekick, a small request now and then keeps its prompt cache from expiring, so the result does not cost the whole history again. It stops when it would cost more than it saves.', type: 'onoff' },
   ] },
   { tab: 'conversation', group: 'Agents', items: [
     { key: 'agents.idle_timeout', label: 'Stop idle agents after', desc: 'An agent that runs no turn for this long stops. The next message starts it again. Agents set to start with the server stay.', type: 'duration', unit: 'm', min: 1 },

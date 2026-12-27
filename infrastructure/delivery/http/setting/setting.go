@@ -72,6 +72,7 @@ var leaves = map[string]bool{
 	"conversation.idle_compact":            true,
 	"conversation.idle_compact_lead":       true,
 	"conversation.idle_compact_min_tokens": true,
+	"conversation.cache_keep_alive":        true,
 	"service.connect_timeout":              true,
 	"service.header_timeout":               true,
 	"service.idle_timeout":                 true,

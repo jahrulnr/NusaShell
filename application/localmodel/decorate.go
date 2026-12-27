@@ -21,8 +21,9 @@ func admit(ctx context.Context, g *Gate, prov *aggregate.Provider, model entity.
 	return g.Admit(ctx, prov, model)
 }
 
-// TextModel wraps a TextModelService. The CompactionSanitizer capability
-// is preserved only when the inner adapter has it.
+// TextModel wraps a TextModelService, preserving the inner adapter's
+// optional capabilities — CompactionSanitizer and CachePinger — only when
+// it has them.
 func TextModel(inner dservice.TextModelService, g *Gate) dservice.TextModelService {
 	if _, ok := inner.(dservice.CompactionSanitizer); ok {
 		return textModelSanitizer{textModel: textModel{inner: inner, gate: g}}
@@ -40,6 +41,13 @@ func (t textModel) Send(ctx context.Context, conv *aggregate.Conversation, prov 
 		return err
 	}
 	return t.inner.Send(ctx, conv, prov, key, accountID, model, onEvent)
+}
+
+// CanPingCache forwards the inner adapter's answer; an inner adapter
+// without the capability is never pinged.
+func (t textModel) CanPingCache(prov *aggregate.Provider, model entity.Model) bool {
+	p, ok := t.inner.(dservice.CachePinger)
+	return ok && p.CanPingCache(prov, model)
 }
 
 type textModelSanitizer struct{ textModel }
