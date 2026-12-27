@@ -219,6 +219,37 @@ func TestKillEndsTheTree(t *testing.T) {
 	}
 }
 
+// A Stop whose kill cannot land leaves the process and its channel
+// alone — the owner removes the cause and asks again.
+func TestStopFailureKeepsProcessThenRetry(t *testing.T) {
+	s, _, conn, _ := connect(t)
+	p, err := conn.Start(t.Context(), ssh.Command{Script: "echo alive; exec sleep 60"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.BlockKill.Store(true)
+	if err := p.Stop(); err == nil {
+		t.Fatal("a kill the host refused reported success")
+	}
+	// The channel still streams and the connection still serves: the
+	// failed stop touched nothing.
+	buf := make([]byte, 64)
+	n, err := p.Read(buf)
+	if err != nil || !strings.Contains(string(buf[:n]), "alive") {
+		t.Fatalf("after the failed stop the channel read %v %q", err, buf[:n])
+	}
+	if out, _ := run(t, conn, ssh.Command{Script: "echo back"}); out != "back\n" {
+		t.Fatalf("after the failed stop: %q", out)
+	}
+	s.BlockKill.Store(false)
+	if err := p.Stop(); err != nil {
+		t.Fatalf("retry stop = %v", err)
+	}
+	if exit := p.Wait(); exit.Signal == "" {
+		t.Fatalf("exit = %+v", exit)
+	}
+}
+
 func TestInterrupt(t *testing.T) {
 	_, _, conn, _ := connect(t)
 	for _, tty := range []bool{false, true} {

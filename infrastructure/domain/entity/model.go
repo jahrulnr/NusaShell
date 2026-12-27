@@ -201,8 +201,8 @@ func (m *Model) SetPromptCacheDeclared(v []string) { m.promptCacheDeclared = v }
 func (m Model) PromptCacheTTL() string             { return m.promptCacheTTL }
 func (m *Model) SetPromptCacheTTL(v string)        { m.promptCacheTTL = v }
 
-// DefaultPromptCacheLifetime is the lifetime assumed for a call that
-// declared none — the shortest TTL providers publish (Anthropic's
+// DefaultPromptCacheLifetime is the lifetime assumed when neither the call
+// nor its model declares one — the shortest TTL providers publish (Anthropic's
 // ephemeral cache, OpenAI's in-memory retention).
 const DefaultPromptCacheLifetime = 5 * time.Minute
 
@@ -222,43 +222,46 @@ func (m Model) SentPromptCacheTTL(rejected bool) (ttl string, ok bool) {
 	return ttl, true
 }
 
-// PromptCacheLifetime is how long the provider keeps warm the prefix a
-// call on wire style cached, as the call itself declared it: a completion
-// call the ttl SentPromptCacheTTL sends; a messages call the "ttl" inside
-// its messages.cache_control option, or 5m when cache_control carries none.
-// A ttl other than "5m" or "1h", and every other call, answers
+// PromptCacheLifetime is how long the provider keeps warm the prefix a call
+// on wire style cached. The call's own request decides first: the ttl a
+// completion call sends (SentPromptCacheTTL), or the "ttl" inside a messages
+// call's messages.cache_control option, 5m when cache_control carries none.
+// A call that requested nothing lives as long as the model declares, on every
+// wire: the declaration holds whether or not the call could ask for it. With
+// several declared tokens the shortest counts, so a cache is never assumed
+// warm on a guess. A model that declares nothing, a refused option
+// (rejected), and a token outside "5m"/"1h" answer
 // DefaultPromptCacheLifetime. style is the surface the call speaks —
 // WireStyle of the serving provider — not the catalog override alone.
 func (m Model) PromptCacheLifetime(style enum.Style, rejected bool) time.Duration {
-	var ttl string
-	switch style {
-	case enum.StyleCompletion:
-		sent, ok := m.SentPromptCacheTTL(rejected)
-		if !ok {
+	lifetimes := map[string]time.Duration{"5m": 5 * time.Minute, "1h": time.Hour}
+	if style == enum.StyleCompletion {
+		if rejected {
 			return DefaultPromptCacheLifetime
 		}
-		ttl = sent
-	case enum.StyleMessages:
-		raw, ok := m.OptionalContent()["messages.cache_control"]
-		if !ok {
-			return DefaultPromptCacheLifetime
+		if sent, ok := m.SentPromptCacheTTL(rejected); ok {
+			return lifetimes[sent]
 		}
+	}
+	if raw, ok := m.OptionalContent()["messages.cache_control"]; ok && style == enum.StyleMessages {
 		var control map[string]any
-		if err := json.Unmarshal([]byte(raw), &control); err != nil {
-			return DefaultPromptCacheLifetime
+		_ = json.Unmarshal([]byte(raw), &control) // malformed reads as no ttl
+		ttl, _ := control["ttl"].(string)
+		if d, ok := lifetimes[ttl]; ok {
+			return d
 		}
-		ttl, _ = control["ttl"].(string)
-	default:
 		return DefaultPromptCacheLifetime
 	}
-	switch ttl {
-	case "5m":
-		return 5 * time.Minute
-	case "1h":
-		return time.Hour
-	default:
+	var declared time.Duration
+	for _, token := range m.PromptCacheDeclared() {
+		if d, ok := lifetimes[token]; ok && (declared == 0 || d < declared) {
+			declared = d
+		}
+	}
+	if declared == 0 {
 		return DefaultPromptCacheLifetime
 	}
+	return declared
 }
 
 func (m *Model) SetSupportedEfforts(v []enum.Effort) { m.supportedEfforts = v }

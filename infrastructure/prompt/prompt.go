@@ -3,6 +3,8 @@ package prompt
 import (
 	"embed"
 	"strings"
+
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 )
 
 //go:embed system/*.md user/*.md persona/*.md
@@ -64,6 +66,17 @@ func ConversationPrompt(resident bool, persona, projectInstructions string) stri
 		out += "\n\n" + block
 	}
 	return out
+}
+
+// ModelPrompt returns the working notes a model lineage adds to the system
+// prompt, or "" for a lineage that has none. The notes only add: a rule every
+// model follows belongs in the conversation prompt.
+func ModelPrompt(lineage enum.ModelLineage) string {
+	switch lineage {
+	case enum.LineageGPT:
+		return strings.TrimSpace(SystemPrompt("model-gpt"))
+	}
+	return ""
 }
 
 // ProjectInstructionsPrompt renders the framed project-instructions block

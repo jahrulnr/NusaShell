@@ -413,6 +413,13 @@ export const api = {
   queueInput: (cid, body) => request('POST', `/api/conversations/${id(cid)}/inputs`, { body }),
   recallInput: (cid, inputId) => request('POST', `/api/conversations/${id(cid)}/inputs/${id(inputId)}/recall`, { body: {} }),
   resumeInput: (cid, inputId) => request('POST', `/api/conversations/${id(cid)}/inputs/${id(inputId)}/resume`, { body: {} }),
+  // execSessions is the room's live agent background work — the roster the
+  // tray renders; stopExecSession ends one session's process tree by the
+  // id the list answered. stopSidekick is the owner's cancel of the lead's
+  // attached sidekick turn, addressed by the exact room id the row named.
+  execSessions: (cid) => request('GET', `/api/conversations/${id(cid)}/exec-sessions`),
+  stopExecSession: (cid, sid) => request('DELETE', `/api/conversations/${id(cid)}/exec-sessions/${id(sid)}`),
+  stopSidekick: (cid, sid) => request('POST', `/api/conversations/${id(cid)}/sidekick/${id(sid)}/stop`, { body: {} }),
   agentOptions: (cid) => request('GET', `/api/conversations/${id(cid)}/agent-options`),
   // agentOptionsFor reads the agent's own session options before a thread
   // exists — the modes and config it reports for a fresh session. A modelId

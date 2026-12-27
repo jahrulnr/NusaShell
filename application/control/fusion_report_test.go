@@ -10,6 +10,7 @@ import (
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
 )
 
@@ -285,5 +286,47 @@ func TestSidekickResultsNameTheRuntime(t *testing.T) {
 	}
 	if stop["runtime"] != "agent codex · model gpt-x" {
 		t.Fatalf("stop runtime = %v", stop["runtime"])
+	}
+}
+
+// The owner's stop names the exact sidekick the row showed: an attached
+// sidekick with no live turn is a conflict, a stale or foreign id is
+// not-found and cancels nothing, and only the running turn's room reaches
+// Cancel — the same tail the sidekick_stop tool shares.
+func TestStopSidekickRequiresTheAttachedLiveTurn(t *testing.T) {
+	app, rooms, turns := setupFusion(t, &fakeSteers{})
+	sidekickInfo(rooms)
+	if err := app.StopSidekick(t.Context(), "c_self", "c_side"); apperror.As(err).StatusCode() != 409 {
+		t.Fatalf("idle sidekick stop = %v, want 409", err)
+	}
+	turns.mu.Lock()
+	if turns.busy == nil {
+		turns.busy = map[string]bool{}
+	}
+	turns.busy["c_side"] = true
+	turns.mu.Unlock()
+	if err := app.StopSidekick(t.Context(), "c_self", "c_side"); err != nil {
+		t.Fatalf("live sidekick stop = %v", err)
+	}
+	// Cancel is the cancellability probe: the idle attempt above recorded
+	// one refused call, the accepted stop one more — both on c_side.
+	cancels := turns.cancels()
+	if len(cancels) != 2 || cancels[1] != "c_side" {
+		t.Fatalf("cancels = %v, want the probe and the stop on c_side", cancels)
+	}
+	// A stale row's id cannot stop the replacement the index now names,
+	// and a room that leads no sidekick answers the same not-found —
+	// neither reaches Cancel.
+	for _, lead := range []string{"c_self", "c_other"} {
+		id := "c_old"
+		if lead == "c_other" {
+			id = "c_side"
+		}
+		if err := app.StopSidekick(t.Context(), lead, id); apperror.As(err).StatusCode() != 404 {
+			t.Fatalf("stop(%s, %s) = %v, want 404", lead, id, err)
+		}
+	}
+	if got := turns.cancels(); len(got) != 2 {
+		t.Fatalf("refused stops still cancelled: %v", got)
 	}
 }

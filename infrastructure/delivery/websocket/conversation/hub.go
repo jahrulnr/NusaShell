@@ -1397,6 +1397,20 @@ func (h *Hub) ActiveTurn(conversationID string) (turnID, kind string, ok bool) {
 	return best.id, best.kind.String(), true
 }
 
+// ActiveTurnStartedAt is the admission stamp of the live turn
+// ActiveTurn named — the elapsed-time fact a room's detail projection
+// carries beside activeTurnId. ok is false when the id is unknown, belongs
+// to another room, or has already ended.
+func (h *Hub) ActiveTurnStartedAt(conversationID, turnID string) (time.Time, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	t, found := h.turns[turnID]
+	if !found || t.terminal || t.conversationID != conversationID {
+		return time.Time{}, false
+	}
+	return t.startedAt, true
+}
+
 // dropConn removes a socket from every turn's subscriber set — turns
 // run on, their journals intact for watchers.
 func (h *Hub) dropConn(c *conn) {

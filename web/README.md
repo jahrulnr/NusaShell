@@ -206,6 +206,14 @@ not-found view (`MissingView`).
   its own input runs; nothing the tab queued is ever dispatched by the
   tab itself. A refused queue post keeps the draft; only an accepted one
   spends it.
+- **Background work.** The tray above the composer follows the server’s
+  live `exec_session` list, even after the turn ends or the page reloads.
+  Each row shows a description or command, elapsed time, and **Stop**.
+  The sidekick keeps **Open** and also has **Stop** while working or waiting
+  on approval. Stop affects only that row’s process group or sidekick turn;
+  a failed session stop keeps the live row and its error. An ended session
+  leaves the list. Over two rows the tray folds and counts the running
+  items. This is separate from the owner’s Terminal tab.
 - **Steering receipts.** Pending steers can be recalled; a fold removes them
   from the tray. Recall and a terminal snapshot that confirms a steer was not
   consumed return its complete input to the draft, not to the queue. An
@@ -420,6 +428,17 @@ not-found view (`MissingView`).
   fixed presets and Custom keep their viewport. On narrow screens the
   sidebar is a drawer (under `md`) and the side pane an overlay (under
   `lg`), and no divider shows.
+- **Links.** External HTTP(S) anchors show the external arrow and the
+  app tooltip with the destination. On Desktop, an unmodified primary
+  activation (including from the keyboard) opens the thread’s Browser
+  pane, including links from the terminal. Terminal links show the arrow
+  in their hover tooltip, not in the terminal’s text. Core in a normal
+  browser keeps its usual link behavior. Modified clicks, downloads,
+  `mailto:`, and internal links are not sent to the Browser pane.
+  A linked folder in the local workspace opens the Files tab at that
+  folder; a regular file still previews, including its `:line` position.
+  An unresolved folder shows an error without opening a preview. Remote
+  SSH places still have no Files tab.
 - **Files.** The side pane's Files tab (`components/filespane.js`, state and
   actions in `lib/files.js`) is a file manager over `/api/fs/*`. The server
   filters, sorts, and pages (500 rows, `WindowedList`), so the pane never

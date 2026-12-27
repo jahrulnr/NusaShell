@@ -87,7 +87,7 @@ func (a *App) UseRetainedSidekicks(lookup RetainedSidekickLookup) {
 }
 
 // HandoffInput is one brief from the lead. Wait false returns as soon as the
-// brief is delivered, so the lead can work on something else before it waits;
+// brief is delivered. The lead can finish its turn and receive a completion;
 // nil means wait.
 type HandoffInput struct {
 	Message string `json:"message"`
@@ -212,7 +212,7 @@ func (a *App) Sidekick(ctx context.Context, self string, in HandoffInput, keepAl
 		}
 		return map[string]any{
 			"status": "running", "delivery": delivery, "runtime": runtime, "sidekick": a.thread(ctx, self, side),
-			"next": "The sidekick works on it. Do your independent work, then call sidekick_wait for the report — before you report to the owner.",
+			"next": "The sidekick keeps working. You can end this turn; this room receives a completion when it finishes or needs your attention. Call sidekick_wait only if you choose to wait.",
 		}, nil
 	}
 	window, unlimited := waitWindow(f, keepAlive)
@@ -437,6 +437,28 @@ func (a *App) SidekickStop(ctx context.Context, self string) (result map[string]
 	return map[string]any{"stopped": a.turns.Cancel(side.ID), "sidekick": a.thread(ctx, self, side), "runtime": sidekickRuntime(f)}, nil
 }
 
+// StopSidekick is the owner's stop of a lead's sidekick — the same cancel
+// sidekick_stop runs, addressed by the exact room the caller saw so a stale
+// row cannot stop a replacement the index now names. A sidekick that is not
+// the lead's current one answers not-found; an attached one with no live
+// turn answers conflict. Queued handoffs stay: only the running turn ends.
+func (a *App) StopSidekick(ctx context.Context, leadID, sidekickID string) error {
+	if a.sidekicks == nil {
+		return apperror.New(503, "fusions are unavailable in this build", nil)
+	}
+	side, ok, err := a.sidekicks.Sidekick(ctx, leadID)
+	if err != nil {
+		return err
+	}
+	if !ok || side.ID != sidekickID {
+		return apperror.New(404, "the sidekick is no longer attached to this room", nil)
+	}
+	if !a.turns.Cancel(side.ID) {
+		return apperror.New(409, "the sidekick is no longer working", nil)
+	}
+	return nil
+}
+
 // awaitReport parks the lead until its sidekick settles and answers the
 // report: the final reply after the latest handoff. A brief handed to the
 // queue lands a moment later than the call returns, and the room is idle in
@@ -524,7 +546,7 @@ func (a *App) awaitReport(ctx context.Context, self, sideID string, before int, 
 			out, err := a.report(ctx, self, sideID, false)
 			if out != nil {
 				out["released"] = "waiting_on_owner"
-				out["next"] = "The sidekick waits on the owner's permission (" + r.Title() + ") in its own thread. Tell the owner plainly, then call sidekick_wait: it keeps waiting while the permission is open."
+				out["next"] = "The sidekick waits on the owner's permission (" + r.Title() + ") in its own thread. Tell the owner plainly. You can end this turn; the sidekick stays paused until the owner answers."
 			}
 			return out, err
 		}
@@ -542,9 +564,9 @@ func (a *App) awaitReport(ctx context.Context, self, sideID string, before int, 
 				out["waitedSeconds"] = waited
 				out["windowSeconds"] = int(window.Seconds())
 				if out["activity"] == "no_tool_calls_yet" {
-					out["next"] = fmt.Sprintf("The sidekick is still working (waited %ds of this call). No tool calls have been observed yet; empty recentToolCalls means no observed tool activity, not a stall. Call sidekick_wait again to keep waiting — the work continues; do not restart the handoff, do not redo its work.", waited)
+					out["next"] = fmt.Sprintf("The sidekick is still working (waited %ds of this call). No tool calls have been observed yet; empty recentToolCalls means no observed tool activity, not a stall. You can end this turn and receive a completion, or call sidekick_wait to keep waiting. Do not restart the handoff or redo its work.", waited)
 				} else {
-					out["next"] = fmt.Sprintf("The sidekick is still working (waited %ds of this call). Call sidekick_wait again to keep waiting — the work continues; do not restart the handoff, do not redo its work.", waited)
+					out["next"] = fmt.Sprintf("The sidekick is still working (waited %ds of this call). You can end this turn and receive a completion, or call sidekick_wait to keep waiting. Do not restart the handoff or redo its work.", waited)
 				}
 			}
 			return out, err
@@ -607,9 +629,9 @@ func (a *App) questionRelease(ctx context.Context, self, sideID string, q valueo
 				"When the answer is yours to give — implementation, design inside the brief, a direction you set — answer it yourself with sidekick_answer (content must match question.schema). When it needs the owner's decision — scope, a product preference, anything outside your brief — ask the owner, then answer with sidekick_answer in their words, or let them answer it in the sidekick's thread. "
 		}
 		if q.Mode() == "question" {
-			out["next"] = next + "Then call sidekick_wait for the sidekick's report."
+			out["next"] = next + "A completion will report how the sidekick finishes. Call sidekick_wait only if you choose to wait."
 		} else {
-			out["next"] = next + "Then call sidekick_wait; it keeps waiting while the question is open."
+			out["next"] = next + "You can end your turn while the question is open."
 		}
 	}
 	return out, err
@@ -703,7 +725,7 @@ func (a *App) SidekickAnswer(ctx context.Context, self string, in AnswerInput) (
 	return map[string]any{
 		"answered": true, "id": id, "action": in.Action,
 		"sidekick": a.thread(ctx, self, side), "runtime": sidekickRuntime(f),
-		"next": "The sidekick continues with your answer. Call sidekick_wait for its report.",
+		"next": "The sidekick continues with your answer. You can end this turn and receive a completion, or call sidekick_wait to keep waiting.",
 	}, nil
 }
 

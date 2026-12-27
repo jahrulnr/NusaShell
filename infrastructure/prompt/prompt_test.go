@@ -10,7 +10,7 @@ import "testing"
 // renamed/deleted file.
 func TestUsedPromptNamesExist(t *testing.T) {
 	for _, name := range []string{"conversation", "commit-message", "memory-learn",
-		"enhance-persona", "enhance-project", "enhance-guard", "enhance-contact-brief", "enhance-automation"} {
+		"enhance-persona", "enhance-project", "enhance-guard", "enhance-contact-brief", "enhance-automation", "model-gpt"} {
 		if SystemPrompt(name) == "" {
 			t.Fatalf("system prompt %s is empty", name)
 		}

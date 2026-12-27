@@ -90,7 +90,7 @@ func TestNativeBlockingQuestionReleaseCarriesItsAnswerContract(t *testing.T) {
 	if _, ok := lite["description"]; ok {
 		t.Fatalf("empty description must be omitted: %v", lite)
 	}
-	wantNext := `The sidekick asked a question: "Pick a database.". Answer with sidekick_answer using question.id. For accept, content is {"selected":["option-id"],"custom":"text"}: use the selected option IDs and custom text as allowed by question.answerType and question.allowCustom. If the answer needs the owner's decision, ask the owner first. Then call sidekick_wait for the sidekick's report.`
+	wantNext := `The sidekick asked a question: "Pick a database.". Answer with sidekick_answer using question.id. For accept, content is {"selected":["option-id"],"custom":"text"}: use the selected option IDs and custom text as allowed by question.answerType and question.allowCustom. If the answer needs the owner's decision, ask the owner first. A completion will report how the sidekick finishes. Call sidekick_wait only if you choose to wait.`
 	if out["next"] != wantNext {
 		t.Fatalf("next = %q, want %q", out["next"], wantNext)
 	}

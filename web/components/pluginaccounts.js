@@ -6,7 +6,7 @@
 import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { api, errorText } from '../lib/api.js';
 import { useFreshness } from '../lib/freshness.js';
-import { Button, ErrorBlock, TextInput, Toggle } from './ui.js';
+import { Button, ErrorBlock, ExternalLink, TextInput, Toggle } from './ui.js';
 
 const arr = (x) => Array.isArray(x) ? x : [];
 const accountPageSize = 25;
@@ -347,7 +347,7 @@ export function PluginAccounts({ plugin, headingRef, programGate, onChanged }) {
       </label>
     </div>
     ${match?.blocked && html`<p class="mt-3 text-xs text-warn">${match.blocked}</p>`}
-    ${match && !match.blocked && html`<p class="mt-3 text-xs text-muted">${match.title} settings filled in.${match.help && html` <a href=${match.help} target="_blank" rel="noopener noreferrer" class="text-accent hover:underline">Get an app password</a>`}</p>`}
+    ${match && !match.blocked && html`<p class="mt-3 text-xs text-muted">${match.title} settings filled in.${match.help && html` <${ExternalLink} href=${match.help} class="text-accent hover:underline">Get an app password</${ExternalLink}>`}</p>`}
     ${needsProgram && html`<p class="mt-3 text-xs text-faint">Download the program above before saving — the settings check needs it.</p>`}
     <div class="mt-4 flex flex-wrap items-center gap-2">
       <${Button} type="submit" kind="primary" busy=${busy === 'save'} disabled=${!canSubmit}>${busy === 'save' ? 'Saving…' : editing === 'new' ? 'Add account' : 'Save'}</${Button}>

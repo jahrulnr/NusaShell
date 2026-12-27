@@ -240,6 +240,23 @@ func WebProviderFrom(ctx context.Context) (WebProvider, bool) {
 	return p, ok
 }
 
+type modelIDCtxKey struct{}
+
+// WithModelID binds the id of the model a turn calls, for what depends on
+// which model reads it. An empty id binds nothing.
+func WithModelID(ctx context.Context, id string) context.Context {
+	if id == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, modelIDCtxKey{}, id)
+}
+
+// ModelID returns the turn's bound model id, "" when none is bound.
+func ModelID(ctx context.Context) string {
+	id, _ := ctx.Value(modelIDCtxKey{}).(string)
+	return id
+}
+
 type modelModalitiesCtxKey struct{}
 
 // WithModelModalities binds the turn model's declared input modalities for

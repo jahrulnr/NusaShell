@@ -36,6 +36,10 @@ func (s *pollStore) Interact(_ context.Context, _ string, _ int, fn func(dservic
 func (s *pollStore) Terminate(string, int) bool   { return false }
 func (s *pollStore) TerminateConversation(string) {}
 func (s *pollStore) TerminateAll()                {}
+func (s *pollStore) Live(string) []dservice.LiveExecSession {
+	return nil
+}
+func (s *pollStore) Stop(string, int) error { return dservice.ErrTerminalSessionGone }
 
 type pollSession struct{ store *pollStore }
 

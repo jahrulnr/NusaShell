@@ -2,6 +2,7 @@ package appconversation
 
 import (
 	"context"
+	"time"
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
@@ -12,13 +13,19 @@ import (
 // wake, never the record — the completion still lands on the next natural turn.
 const maxMachineTurns = 3
 
+// completionBatch is the coalescing window finishes share per room: finishes
+// that land inside it park side by side and spend one wake between them,
+// instead of one turn per arrival.
+const completionBatch = 100 * time.Millisecond
+
 // OnCompletion parks one asynchronous finish for a room and, when the room is idle
 // and under the cap, spends a turn on it.
 //
 // The record is durable first: it goes to the room's sidecar before anything else
 // happens, so neither a busy room, a spent cap, nor a restart between the exit and
 // the turn that reads it can lose it. The wake is the bounded convenience; only the
-// turn is ever refused.
+// turn is ever refused. The wake itself waits out the batch window, so finishes
+// that arrive together are read together.
 func (app *ConversationApp) OnCompletion(convID string, c dservice.Completion) {
 	if convID == "" || c.Source == "" || c.ID == "" {
 		return
@@ -29,7 +36,34 @@ func (app *ConversationApp) OnCompletion(convID string, c dservice.Completion) {
 		// is a reason to spend a turn.
 		return
 	}
-	app.wakeFor(convID)
+	app.armCompletionWake(convID)
+}
+
+// armCompletionWake holds the room's wake for the batch window. The first
+// finish of a window arms the one timer; later finishes inside it ride the
+// same wake, which reads every record the sidecar kept. An already-armed
+// timer is never re-armed — the window is fixed from the first arrival.
+func (app *ConversationApp) armCompletionWake(convID string) {
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	if app.shuttingDown || app.completionTimers[convID] != nil {
+		return
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(completionBatch, func() {
+		app.mu.Lock()
+		if app.completionTimers[convID] != timer {
+			app.mu.Unlock()
+			return
+		}
+		delete(app.completionTimers, convID)
+		app.mu.Unlock()
+		app.wakeFor(convID)
+	})
+	if app.completionTimers == nil {
+		app.completionTimers = map[string]*time.Timer{}
+	}
+	app.completionTimers[convID] = timer
 }
 
 // OnAgentRun queues one follow turn for a run the room's agent started on
@@ -82,7 +116,14 @@ func (app *ConversationApp) wake(convID string, idle *worker.Worker) {
 	app.mu.Lock()
 	w := app.workers[convID]
 	settled := idle != nil && w == idle
+	armed := app.completionTimers[convID] != nil
 	app.mu.Unlock()
+	// An armed batch timer owns this room's wake: it fires once the window
+	// closes and reads every record the sidecar kept, so an idle release
+	// inside the window must not split the batch into two turns.
+	if armed {
+		return
+	}
 	if w != nil && (w.Depth() > 0 || (!settled && w.Running() != nil)) {
 		return
 	}
@@ -178,5 +219,9 @@ func (app *ConversationApp) forgetCompletionState(convID string) {
 	delete(app.machineTurns, convID)
 	delete(app.wakeQueued, convID)
 	delete(app.continuePending, convID)
+	if t := app.completionTimers[convID]; t != nil {
+		t.Stop()
+		delete(app.completionTimers, convID)
+	}
 	app.mu.Unlock()
 }

@@ -7024,19 +7024,28 @@ paths:
         Content-Security-Policy (not on PDF). This serves the owner's own
         machine to them:
         any regular file the server can read, inside the place's folders or not.
+        With `resolve=1` the same request answers what the path is —
+        `{kind, path}` — instead of bytes: `file` for what the file read
+        would serve (the live-database `409` still applies), `folder` for
+        a directory inside the place's folders; a folder outside them or
+        behind a symlink that leaves them is `404`, and a folder on a
+        remote thread is `400` (a remote file still answers `file`).
       parameters:
         - { name: path, in: query, required: true, schema: { type: string } }
         - { name: download, in: query, schema: { type: string, enum: ["1"] } }
+        - { name: resolve, in: query, schema: { type: string, enum: ["1"] }, description: "Answer `{kind, path}` for the link instead of the file's bytes." }
         - $ref: "#/components/parameters/PlaceConversation"
         - $ref: "#/components/parameters/PlaceProject"
         - $ref: "#/components/parameters/PlaceWorkspace"
         - $ref: "#/components/parameters/PlaceTarget"
       responses:
         "200":
-          description: The file's bytes; Range requests are honored where the file can seek.
+          description: The file's bytes; Range requests are honored where the file can seek. With `resolve=1`, the linked path's `{kind, path}`.
           content:
             "*/*":
               schema: { type: string, format: binary }
+            application/json:
+              schema: { $ref: "#/components/schemas/LinkedPath" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "409": { $ref: "#/components/responses/LiveDatabaseFile" }
@@ -7049,16 +7058,19 @@ paths:
       operationId: readConversationFile
       tags: [workspace]
       summary: Read a file inside a thread's folders
-      description: The same as `GET /api/files`, with the place fixed to the thread (it only changes what a relative `path` resolves against).
+      description: The same as `GET /api/files`, with the place fixed to the thread (it only changes what a relative `path` resolves against). `resolve=1` answers the linked path's `{kind, path}` the same way.
       parameters:
         - { name: path, in: query, required: true, schema: { type: string } }
         - { name: download, in: query, schema: { type: string, enum: ["1"] } }
+        - { name: resolve, in: query, schema: { type: string, enum: ["1"] }, description: "Answer `{kind, path}` for the link instead of the file's bytes." }
       responses:
         "200":
-          description: The file's bytes.
+          description: The file's bytes; with `resolve=1`, the linked path's `{kind, path}`.
           content:
             "*/*":
               schema: { type: string, format: binary }
+            application/json:
+              schema: { $ref: "#/components/schemas/LinkedPath" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "409": { $ref: "#/components/responses/LiveDatabaseFile" }
@@ -7600,6 +7612,98 @@ paths:
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
         "413": { $ref: "#/components/responses/InputTooLarge" }
+
+  /api/conversations/{conversationId}/exec-sessions:
+    parameters:
+      - $ref: "#/components/parameters/ConversationId"
+    get:
+      operationId: listExecSessions
+      tags: [conversations]
+      summary: The room's live agent background sessions
+      description: |
+        The `exec_session` processes still running after their turn
+        ended — in memory only, so a server restart empties the list.
+        Each row is `id` (what write_stdin and the stop route address),
+        `label` (the agent's description, or its command), and
+        `startedAt`. A `resource.changed` notice of kind
+        `exec-sessions` carrying this room's id announces every roster
+        change — a session registered, exited, or was evicted.
+      responses:
+        "200":
+          description: The live sessions, oldest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/LiveExecSession" }
+                additionalProperties: false
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
+  /api/conversations/{conversationId}/exec-sessions/{sessionId}:
+    parameters:
+      - $ref: "#/components/parameters/ConversationId"
+      - name: sessionId
+        in: path
+        required: true
+        schema: { type: integer, minimum: 1 }
+        description: The session's numeric id from the list.
+    delete:
+      operationId: stopExecSession
+      tags: [conversations]
+      summary: Stop a live agent background session
+      description: |
+        Ends the session's whole process tree and waits for the reap —
+        the owner-side kill of the work exec_session left running. A
+        session that already exited, was evicted, or belongs to another
+        room answers `404`; a kill that fails answers `500` and the
+        session stays live for a retry. A session opened with `wake`
+        reports its end to the room as a `stopped` completion.
+        Requires a same-origin `Origin` header.
+      responses:
+        "204": { description: Stopped. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
+  /api/conversations/{conversationId}/sidekick/{sidekickId}/stop:
+    parameters:
+      - $ref: "#/components/parameters/ConversationId"
+      - name: sidekickId
+        in: path
+        required: true
+        schema: { type: string }
+        description: The sidekick room id the caller's row named — the exact attachment, so a stale row cannot stop a replacement.
+    post:
+      operationId: stopSidekick
+      tags: [conversations]
+      summary: Stop a lead room's sidekick turn
+      description: |
+        The owner's cancel of the sidekick's live turn — the same decision
+        the `sidekick_stop` tool runs, addressed by room id so the web
+        tray's row can stop the work it shows. `204` once the cancel is
+        accepted; the turn's own notifications carry the terminal
+        outcome. A sidekick that is not the room's current attachment
+        answers `404`; an attached one with no live turn answers `409`.
+        Queued handoffs stay — only the running turn ends. Requires a
+        same-origin `Origin` header.
+      responses:
+        "204": { description: Cancellation accepted. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
 
   /api/view:
     get:
@@ -11137,6 +11241,18 @@ components:
         runtime: { $ref: "#/components/schemas/ComputerRuntime" }
         readiness: { $ref: "#/components/schemas/ComputerReadiness" }
 
+    LinkedPath:
+      type: object
+      required: [kind, path]
+      properties:
+        kind:
+          type: string
+          enum: [file, folder]
+          description: "`file` streams through the same rules as the file read; `folder` is a directory inside the place's folders the Files tab can list."
+        path:
+          type: string
+          description: "The canonical absolute path the link resolved to."
+
     Problem:
       type: object
       required: [type, title, status, code]
@@ -12426,6 +12542,10 @@ components:
           type: string
           enum: [send, edit]
           description: Command that opened activeTurnId. Present only together with that field.
+        activeTurnStartedAt:
+          type: string
+          format: date-time
+          description: When the turn activeTurnId names was admitted — the detail read's elapsed-time fact for the same live turn. Present on detail only, only together with activeTurnId, and never on list items.
         compacting:
           type: boolean
           description: The room's history is being folded right now — the owner's /compact, the idle warm-cache fold, or a fold inside a turn. A fold has no stream, so this is the one signal a viewer gets; queued messages wait for it. Present on detail and on list items only while true.
@@ -12605,6 +12725,24 @@ components:
               minimum: 1
               description: The input's 1-based place in the room's open FIFO.
           additionalProperties: false
+      additionalProperties: false
+
+    LiveExecSession:
+      type: object
+      required: [id, label, startedAt]
+      description: |
+        One agent background session still running in the room — an
+        exec_session process that outlived its turn.
+      properties:
+        id:
+          type: integer
+          description: The session id write_stdin and the stop route address.
+        label:
+          type: string
+          description: The agent's description for the session, or its command when it gave none.
+        startedAt:
+          type: string
+          format: date-time
       additionalProperties: false
 
     TurnSendPayload:
@@ -13479,6 +13617,8 @@ components:
           description: |
             Prompt-cache declaration for this model, always present on read.
             `""` means not declared. `5m` or `1h` declares that one token.
+            Idle compaction treats it as how long the cache stays warm; not
+            declared counts as `5m`.
             No catalog importer fills the field yet — a declaration is
             manual until one does.
         pricing:

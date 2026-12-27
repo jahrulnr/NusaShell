@@ -131,8 +131,17 @@ export function FilesPane({ room: r, place, roots, active = true }) {
   // are in: a saved path inside a root is listed — walking up to the
   // nearest folder that still lists, with the note — anything else falls
   // back to the first root with no note. Once decided, the owner's own
-  // navigation is never overridden.
+  // navigation is never overridden. A folder a Markdown link resolved is
+  // different: r.filesNav is explicit navigation on this room, so it wins
+  // over the kept folder, lists without waiting on the roots read, and is
+  // spent once — only this room's own record is ever read here.
   useEffect(() => {
+    const nav = r.filesNav;
+    if (nav) {
+      r.filesNav = null;
+      show(nav.path, r.panes?.files?.hidden === true);
+      return;
+    }
     if (decided || roots.status !== 'ready') return;
     if (r.view && !r.view.ready) return;
     const saved = r.panes?.files;
@@ -148,7 +157,7 @@ export function FilesPane({ room: r, place, roots, active = true }) {
       return () => { live = false; };
     }
     show(roots.list[0] || '', h);
-  }, [decided, roots.status, roots.list, r.view?.ready]);
+  }, [decided, roots.status, roots.list, r.view?.ready, r.filesNav]);
 
   // A folder lands in the listing once decided; the dotfile toggle and
   // the debounced filter are server parameters, so they reread quietly.

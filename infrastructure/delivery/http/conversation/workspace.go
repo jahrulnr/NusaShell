@@ -25,6 +25,7 @@ type WorkspaceSurface interface {
 	Roots(ctx context.Context, p appconversation.Place) (drepo.Workspace, []string, error)
 	ReferenceCandidates(ctx context.Context, p appconversation.Place, query string, kinds []string) ([]appconversation.ReferenceCandidate, bool, error)
 	OpenFile(ctx context.Context, p appconversation.Place, path string) (io.ReadCloser, fs.FileInfo, string, error)
+	ResolveLinkedPath(ctx context.Context, p appconversation.Place, path string) (appconversation.LinkedPath, error)
 }
 
 type workspace struct{ svc WorkspaceSurface }
@@ -103,6 +104,18 @@ func (w *workspace) file(c *gin.Context) {
 	path, err := localPath(c.Query("path"))
 	if err != nil {
 		transport.RespondError(c, apperror.New(400, err.Error(), err))
+		return
+	}
+	// resolve=1 asks what the path is instead of streaming it: a file the
+	// preview serves, or a folder inside the place's roots the Files tab
+	// can list. Everything else keeps the file answer's own errors.
+	if c.Query("resolve") == "1" {
+		lp, err := w.svc.ResolveLinkedPath(c.Request.Context(), p, path)
+		if err != nil {
+			transport.RespondError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, lp)
 		return
 	}
 	rc, info, path, err := w.svc.OpenFile(c.Request.Context(), p, path)

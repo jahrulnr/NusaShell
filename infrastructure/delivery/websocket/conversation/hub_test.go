@@ -1188,6 +1188,45 @@ func TestActiveTurnEditKind(t *testing.T) {
 	}
 }
 
+// ActiveTurnStartedAt answers the admission stamp of the live turn
+// ActiveTurn named — the detail projection's elapsed-time fact. It is a
+// lookup by id, so a wrong room, an unknown id, or a finished turn all
+// answer false rather than guessing.
+func TestActiveTurnStartedAt(t *testing.T) {
+	release := make(chan struct{})
+	h := newHub(t, stubSender{fn: func(ctx context.Context, _, _, _, _ string, _ event.TurnEventHandler) (appconversation.SendResult, error) {
+		select {
+		case <-release:
+			return appconversation.SendResult{ConversationID: "c_room", UserMessagePersisted: true}, nil
+		case <-ctx.Done():
+			return appconversation.SendResult{}, ctx.Err()
+		}
+	}})
+	ws := dial(t, h)
+	sendCommand(t, ws, `{"type":"turn.send","requestId":"r","conversationId":"c_room","payload":{"content":"x"}}`)
+	opened := readFrame(t, ws)
+	if opened.Type != "turn.opened" {
+		t.Fatalf("opened: %+v", opened)
+	}
+	started, ok := h.ActiveTurnStartedAt("c_room", opened.TurnID)
+	if !ok || started.IsZero() {
+		t.Fatalf("started = %v %v, want the admission stamp", started, ok)
+	}
+	if _, other := h.ActiveTurnStartedAt("c_other", opened.TurnID); other {
+		t.Fatal("another room's turn id answered a start")
+	}
+	if _, unknown := h.ActiveTurnStartedAt("c_room", "t_unknown"); unknown {
+		t.Fatal("an unknown turn id answered a start")
+	}
+	close(release)
+	if f := readFrame(t, ws); f.Type != "turn.completed" {
+		t.Fatalf("terminal: %+v", f)
+	}
+	if _, gone := h.ActiveTurnStartedAt("c_room", opened.TurnID); gone {
+		t.Fatal("a finished turn still answered a start")
+	}
+}
+
 // assertActivity validates one conversation.activity broadcast: the
 // envelope names the room and turn, the payload reports the edge and
 // the opening command's requestId — and nothing sequenced or

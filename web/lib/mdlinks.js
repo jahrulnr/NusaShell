@@ -53,6 +53,33 @@ export function mediaKind(path) {
 
 export const baseName = (path) => String(path ?? '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || String(path ?? '');
 
+// externalURL is the canonical absolute http(s) address a link
+// destination names when it leaves this app — '' for everything else:
+// app routes, files, mailto, downloads, and same-origin pages keep the
+// browser's own handling. The comparison is URL.origin against the
+// app's, never a string prefix, so a lookalike host is not mistaken for
+// the app. base defaults to the page's own address; tests pass one
+// explicitly.
+export function externalURL(href, base = globalThis.location?.href) {
+  let u;
+  try { u = new URL(String(href ?? '').trim(), base); } catch { return ''; }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+  if (base) {
+    try { if (u.origin === new URL(base).origin) return ''; } catch { /* an unreadable base cannot match */ }
+  }
+  return u.href;
+}
+
+// The external-link mark's glyph: icons.js draws it for Icon name
+// "external", and Markdown decorates its links with the same path, so the
+// two surfaces cannot drift apart.
+export const EXTERNAL_ICON = 'M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6M15 3h6v6M10 14L21 3';
+
+// externalMark is that glyph as inline markup for hosts that build DOM
+// rather than vnodes — the path is a constant, so the string is safe.
+export const externalMark = () =>
+  `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${EXTERNAL_ICON}"/></svg>`;
+
 // renderImage is the image renderer both profiles use. A local picture,
 // video, sound, or PDF becomes a placeholder that lib/markdown.js turns into
 // the playable embed once the block is sanitized; another local file

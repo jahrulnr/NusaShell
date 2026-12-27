@@ -8,7 +8,7 @@ import { toast } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { useFreshness } from '../lib/freshness.js';
 import { Icon } from './icons.js';
-import { cx, Button, Checkbox, Disclosure, ErrorBlock, PageHeader, Section, Select, Spinner, TextInput, Toggle } from './ui.js';
+import { cx, Button, Checkbox, Disclosure, ErrorBlock, ExternalLink, PageHeader, Section, Select, Spinner, TextInput, Toggle } from './ui.js';
 import { DefaultOptions } from './agent-options.js';
 
 const card = 'rounded-xl border border-line bg-panel';
@@ -250,7 +250,7 @@ function Sources({ d, busy, change, answer }) {
               ${x.keyed && keying !== x.id && html`<div class="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1.5 text-xs">
                 <button type="button" class="text-accent hover:underline disabled:opacity-50" disabled=${!!saving}
                   onClick=${() => { setKeying(x.id); setValue(''); }}>${hasKey && !fromEnvDefault ? 'Replace key' : x.id === 'github' ? 'Add token' : 'Add key'}</button>
-                ${x.keyUrl && html`<a href=${x.keyUrl} target="_blank" rel="noopener noreferrer" class="text-muted hover:text-fg inline-flex items-center gap-1">${x.id === 'github' ? 'Get token' : 'Get API key'}<${Icon} name="external" size=${11} /></a>`}
+                ${x.keyUrl && html`<${ExternalLink} href=${x.keyUrl} class="text-muted hover:text-fg inline-flex items-center gap-1">${x.id === 'github' ? 'Get token' : 'Get API key'}</${ExternalLink}>`}
                 ${hasKey && !fromEnvDefault && (saving === x.id ? html`<${Spinner} size=${11} />`
                   : html`<button type="button" class="text-muted hover:text-bad disabled:opacity-50" disabled=${!!saving} onClick=${() => clearKey(x.id)}>Remove</button>`)}
               </div>`}
@@ -435,7 +435,7 @@ function TestResult({ tool, res }) {
             const link = pick(r, 'url', 'URL', 'link');
             const srcs = pick(r, 'sources', 'Sources') || [];
             return html`<li key=${i} class="min-w-0">
-              <a href=${link} target="_blank" rel="noopener noreferrer" class="text-sm text-accent hover:underline break-words">${pick(r, 'title', 'Title') || link}</a>
+              <${ExternalLink} href=${link} class="text-sm text-accent hover:underline break-words">${pick(r, 'title', 'Title') || link}</${ExternalLink}>
               <div class="text-2xs text-faint truncate">${link}${srcs.length ? ' · ' + srcs.join(', ') : ''}</div>
               ${pick(r, 'snippet', 'Snippet') && html`<p class="text-xs text-muted mt-0.5 line-clamp-2">${pick(r, 'snippet', 'Snippet')}</p>`}
             </li>`;
@@ -452,7 +452,7 @@ function TestResult({ tool, res }) {
             const attribution = pick(r, 'attribution', 'Attribution');
             return html`<li key=${i} class="min-w-0">
               ${href
-                ? html`<a href=${href} target="_blank" rel="noopener noreferrer" class="text-sm text-accent hover:underline break-words">${pick(r, 'title', 'Title') || link}</a>`
+                ? html`<${ExternalLink} href=${href} class="text-sm text-accent hover:underline break-words">${pick(r, 'title', 'Title') || link}</${ExternalLink}>`
                 : html`<span class="text-sm">${pick(r, 'title', 'Title') || link || 'Untitled'}</span>`}
               ${meta && html`<div class="text-2xs text-faint truncate">${meta}</div>`}
               ${attribution && html`<div class="text-2xs text-faint">${attribution}</div>`}

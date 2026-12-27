@@ -199,7 +199,7 @@ counters `Info` serves, so inspection never has to scan message files:
 | `messageCount` | total logical messages — sealed plus live |
 | `activeCount` | messages in the live tail only — the range `Load` returns |
 | `sealedSegments` | how many `N.jsonl` files are committed; also the index the next `Compact` writes |
-| `head` | the room's committed system head — the joined standing-context sections (persona, project, skills, workspace) the model was given once; optional, absent = the next turn builds it |
+| `head` | the room's committed system head — the joined standing-context sections (model notes, persona, project, skills, workspace) the model was given once; optional, absent = the next turn builds it |
 | `announced` | per-section record of the text the model was last told — head section names to their text, plus named context records (`origin`, `worker`, `mcp_inventory`, `builtin_inventory`, tool-context `name`+`input` keys); a change against it is what a `<system-reminder>` line announces; optional, absent = everything announces fresh |
 | `createdAt`, `updatedAt` | timestamps; `updatedAt` is restamped on every meta write |
 

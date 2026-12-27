@@ -18,7 +18,7 @@ import {
 } from '../lib/offline.js';
 import { useFreshness } from '../lib/freshness.js';
 import { Icon } from './icons.js';
-import { Button, Dialog, ErrorBlock, Select, Spinner } from './ui.js';
+import { Button, Dialog, ErrorBlock, ExternalLink, Select, Spinner } from './ui.js';
 
 // LANGUAGE_OPTIONS are the whisper language hints the field offers; "auto"
 // is the config default and detects per clip.
@@ -279,7 +279,7 @@ export function OfflineVoice() {
         <${Button} kind="primary" onClick=${acceptConsent}>Accept and install</${Button}>`}>
       <div class="flex flex-col gap-3">
         <p class="text-muted text-sm">This voice's training data is licensed ${consent.licence.name}. You may use it for personal, non-commercial use only. Read the full licence before you install.</p>
-        <p><a href=${consent.licence.url} target="_blank" rel="noopener noreferrer" class="text-accent hover:underline">Read the licence</a></p>
+        <p><${ExternalLink} href=${consent.licence.url} class="text-accent hover:underline">Read the licence</${ExternalLink}></p>
       </div>
     <//>`}
   </section>`;

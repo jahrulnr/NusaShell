@@ -30,8 +30,18 @@ type completionBook struct {
 // completionKey is one value identity in its stored form: a JSON list of
 // "source\x00id" strings would hide the NUL, one object per key does not.
 type completionKey struct {
-	Source string `json:"source"`
-	ID     string `json:"id"`
+	Source     string `json:"source"`
+	ID         string `json:"id"`
+	Occurrence string `json:"occurrence,omitempty"`
+}
+
+// key rebuilds the value identity the same way Completion.Key does, so a
+// stored record without an occurrence keeps matching the released form.
+func (k completionKey) key() string {
+	if k.Occurrence == "" {
+		return k.Source + "\x00" + k.ID
+	}
+	return k.Source + "\x00" + k.ID + "\x00" + k.Occurrence
 }
 
 // SaveCompletions appends the finishes not yet known to the room's book, in
@@ -63,7 +73,7 @@ func (r *ConversationRepository) SaveCompletions(ctx context.Context, convID str
 	}
 	known := make(map[string]bool, len(book.Seen))
 	for _, k := range book.Seen {
-		known[k.Source+"\x00"+k.ID] = true
+		known[k.key()] = true
 	}
 	added := false
 	for _, c := range list {
@@ -75,7 +85,7 @@ func (r *ConversationRepository) SaveCompletions(ctx context.Context, convID str
 			continue
 		}
 		known[key] = true
-		book.Seen = append(book.Seen, completionKey{Source: c.Source, ID: c.ID})
+		book.Seen = append(book.Seen, completionKey{Source: c.Source, ID: c.ID, Occurrence: c.Occurrence})
 		if c.At.IsZero() {
 			c.At = time.Now().UTC()
 		}

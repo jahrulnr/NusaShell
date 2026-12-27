@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
@@ -49,7 +50,11 @@ func (app *ConversationApp) ContextFooterStats(ctx context.Context, convID, prov
 			// canonical view is the room's upper bound, which is what an
 			// estimate wants.
 			if conv.SystemPrompt() == "" {
-				sp, err := deps.HeadPrompt(ctx, conv, driver)
+				headModel := modelID
+				if headModel == "" {
+					headModel = conv.ModelID()
+				}
+				sp, err := deps.HeadPrompt(dservice.WithModelID(ctx, headModel), conv, driver)
 				if err != nil {
 					return stats, err
 				}

@@ -5,13 +5,15 @@ import { installDOM, doc, Ev } from './dom.mjs';
 installDOM();
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mockApi, sleep } from './env.mjs';
+import { mockApi, calls, sleep } from './env.mjs';
 
 const { html, render } = await import('/vendor/preact/htm-preact.mjs');
 const { state, emit } = await import('../lib/store.js');
 const { openFileLink, openPreview, FilePreview } = await import('../components/preview.js');
 const { Markdown } = await import('../components/transcript.js');
 const { MdEditor } = await import('../components/mdeditor.js');
+const { room } = await import('../lib/chat.js');
+const { FilesPane } = await import('../components/filespane.js');
 
 beforeEach(() => {
   state.preview = null;
@@ -40,14 +42,16 @@ function click(el) {
   return e;
 }
 
-// until waits, bounded, for the rendered state a check reads.
-async function until(check, ms = 2000) {
+// until waits, bounded, for the rendered state a check reads; a timeout
+// fails the test rather than returning falsy for the next assert to trip
+// over.
+async function until(check, message = '', ms = 2000) {
   for (let t = 0; t < ms; t += 20) {
     const found = check();
     if (found) return found;
     await sleep(20);
   }
-  return check();
+  assert.fail(message || 'timed out waiting');
 }
 
 function clearPreview(host) {
@@ -56,7 +60,11 @@ function clearPreview(host) {
   unmount(host);
 }
 
-test('openFileLink strips the editor position and keeps the room file endpoint', () => {
+test('openFileLink strips the editor position and keeps the room file endpoint', async () => {
+  mockApi({
+    'GET /api/conversations/c1/files': { kind: 'file', path: '/w/web/a.go' },
+    'GET /api/files': { kind: 'file', path: '/w/x' },
+  });
   const a = doc.createElement('a');
   a.setAttribute('href', '/api/conversations/c1/files?path=web%2Fa.go%3A12');
   a.setAttribute('data-file', 'web/a.go:12');
@@ -65,9 +73,13 @@ test('openFileLink strips the editor position and keeps the room file endpoint',
   e.target = a;
   assert.equal(openFileLink(e), true);
   assert.equal(e.defaultPrevented, true);
-  assert.equal(state.preview?.url, '/api/conversations/c1/files?path=web%2Fa.go');
+  await until(() => state.preview?.url === '/api/conversations/c1/files?path=web%2Fa.go');
   assert.equal(state.preview?.name, 'a.go');
   assert.equal(state.preview?.line, 12);
+  // The resolve read asked the same endpoint with resolve=1.
+  const resolve = calls.find((c) => c.url.includes('resolve=1'));
+  assert.ok(resolve, 'the click resolved the link kind first');
+  assert.ok(resolve.url.startsWith('/api/conversations/c1/files?'));
 
   const plain = doc.createElement('a');
   plain.setAttribute('href', '/api/files?path=x');
@@ -76,19 +88,20 @@ test('openFileLink strips the editor position and keeps the room file endpoint',
   e2.button = 0;
   e2.target = plain;
   assert.equal(openFileLink(e2), true);
-  assert.equal(state.preview?.url, '/api/files?path=x');
+  await until(() => state.preview?.url === '/api/files?path=x');
   assert.equal(state.preview?.line, 0);
 });
 
 test('a transcript file link opens the room file preview at its line', async () => {
   state.route = { view: 'chat', id: 'c1' };
+  mockApi({ 'GET /api/conversations/c1/files': { kind: 'file', path: '/w/web/c.go' } });
   const host = mount(html`<${Markdown} room=${{ id: 'c1' }} text="[c.go:7](web/c.go:7)" />`);
   try {
     const a = await until(() => host.querySelector('a[data-file]'));
     assert.ok(a, 'the transcript renders the local file link');
     assert.equal(a.getAttribute('href'), '/api/conversations/c1/files?path=web%2Fc.go%3A7');
     click(a);
-    assert.equal(state.preview?.url, '/api/conversations/c1/files?path=web%2Fc.go');
+    await until(() => state.preview?.url === '/api/conversations/c1/files?path=web%2Fc.go');
     assert.equal(state.preview?.name, 'c.go');
     assert.equal(state.preview?.line, 7);
   } finally {
@@ -97,6 +110,7 @@ test('a transcript file link opens the room file preview at its line', async () 
 });
 
 test('the markdown editor Preview surface opens a file link in the overlay', async () => {
+  mockApi({ 'GET /api/files': { kind: 'file', path: '/w/web/d.go' } });
   const host = mount(html`<${MdEditor} value="[d.go:3](web/d.go:3)" onInput=${() => {}} />`);
   try {
     const tab = await until(() => [...host.querySelectorAll('[role="tab"]')].find((b) => b.textContent === 'Preview'));
@@ -105,7 +119,7 @@ test('the markdown editor Preview surface opens a file link in the overlay', asy
     const a = await until(() => host.querySelector('a[data-file]'));
     assert.ok(a, 'Preview renders the local file link');
     click(a);
-    assert.equal(state.preview?.url, '/api/files?path=web%2Fd.go');
+    await until(() => state.preview?.url === '/api/files?path=web%2Fd.go');
     assert.equal(state.preview?.name, 'd.go');
     assert.equal(state.preview?.line, 3);
   } finally {
@@ -172,5 +186,215 @@ test('Back returns to the preview a nested file link was opened over', async () 
     assert.deepEqual(state.preview?.back, []);
   } finally {
     clearPreview(host);
+  }
+});
+
+// ---------- folder links → the Files tab ----------
+
+// A folder answer never opens the preview: the link's one pending
+// navigation lands on the room's Files tab instead, listing the folder
+// through the pane's normal flow.
+const entry = (dir, name, kind = 'file') => ({
+  name, path: dir + '/' + name, kind, size: 0, modifiedAt: '2024-01-01T00:00:00Z',
+});
+const listing = (table) => (call) => {
+  const q = new URL(call.url, 'http://x').searchParams;
+  const p = q.get('path');
+  const all = table[p] || [];
+  const hidden = q.get('hidden') === '1' || q.get('hidden') === 'true';
+  const rows = all.filter((e) => hidden || !e.name.startsWith('.'));
+  const off = Number(q.get('offset') || 0);
+  const lim = Number(q.get('limit') || 500);
+  const slice = rows.slice(off, off + lim);
+  return [200, {
+    path: p, parent: p.replace(/\/[^/]+$/, '') || '/', roots: [],
+    entries: slice, total: rows.length, offset: off, limit: lim,
+    hasMore: off + slice.length < rows.length,
+  }];
+};
+const listCallsFor = (p) => calls.filter((c) => c.method === 'GET'
+  && c.url.startsWith('/api/fs/list')
+  && new URL(c.url, 'http://x').searchParams.get('path') === p);
+const paneRoots = { status: 'ready', list: ['/w'], error: null, reload: () => {} };
+const fileAnchor = (href, dataFile) => {
+  const a = doc.createElement('a');
+  a.setAttribute('href', href);
+  a.setAttribute('data-file', dataFile);
+  return a;
+};
+const primaryClick = (a) => {
+  const e = new Ev('click', { bubbles: true });
+  e.button = 0;
+  e.target = a;
+  return e;
+};
+
+test('a folder link switches the mounted Files tab to the folder and never previews', async () => {
+  state.route = { view: 'chat', id: 'c_fnav' };
+  const r = room('c_fnav');
+  r.panes = { files: { path: '/w/old', hidden: false } };
+  mockApi({
+    'GET /api/conversations/c_fnav/files': { kind: 'folder', path: '/w/sub' },
+    'GET /api/fs/list': listing({
+      '/w/old': [entry('/w/old', 'old.txt')],
+      '/w/sub': [entry('/w/sub', 'a.txt'), entry('/w/sub', 'b.txt')],
+    }),
+  });
+  // A fresh vnode each draw: the pane is not a store subscriber, the chat
+  // view around it is — the emit's re-render, done by hand.
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  const draw = () => render(html`<${FilesPane} room=${r} place=${{ workspace: '/w' }} roots=${paneRoots} active=${true} />`, host);
+  draw();
+  try {
+    // The kept folder decides first, the way a revisited tab does.
+    await until(() => host.querySelector('[data-file-row="/w/old/old.txt"]'), 'the saved folder never listed');
+    assert.equal(openFileLink(primaryClick(fileAnchor('/api/conversations/c_fnav/files?path=sub', 'sub'))), true);
+    await until(() => r.filesNav !== undefined || r.pane === 'files', 'the folder navigation never landed');
+    draw();
+    await until(() => host.querySelector('[data-file-row="/w/sub/a.txt"]'), 'the linked folder never listed');
+    assert.equal(host.querySelector('[data-file-row="/w/old/old.txt"]'), null, 'the old folder is gone');
+    assert.equal(r.pane, 'files', 'the Files tab is the active pane');
+    assert.equal(r.panes.files.path, '/w/sub', 'the kept view carries the linked folder');
+    assert.equal(state.preview, null, 'a folder never opens the preview');
+    assert.equal(listCallsFor('/w/old').length > 0, true, 'the saved folder listed before the link');
+    // The only read the link made was the resolve — no file stream.
+    const streams = calls.filter((c) => c.url.startsWith('/api/conversations/c_fnav/files') && !c.url.includes('resolve=1'));
+    assert.equal(streams.length, 0, 'a folder link never streams the file endpoint');
+  } finally {
+    unmount(host);
+    state.preview = null;
+  }
+});
+
+test('a folder link landing before the pane mounts wins over the saved path', async () => {
+  state.route = { view: 'chat', id: 'c_fnav2' };
+  const r = room('c_fnav2');
+  r.panes = { files: { path: '/w/old', hidden: false } };
+  mockApi({
+    'GET /api/conversations/c_fnav2/files': { kind: 'folder', path: '/w/sub' },
+    'GET /api/fs/list': listing({
+      '/w/old': [entry('/w/old', 'old.txt')],
+      '/w/sub': [entry('/w/sub', 'a.txt')],
+    }),
+  });
+  assert.equal(openFileLink(primaryClick(fileAnchor('/api/conversations/c_fnav2/files?path=sub', 'sub'))), true);
+  await until(() => r.pane === 'files', 'the Files tab was never armed');
+  const host = mount(html`<${FilesPane} room=${r} place=${{ workspace: '/w' }} roots=${paneRoots} active=${true} />`);
+  try {
+    await until(() => host.querySelector('[data-file-row="/w/sub/a.txt"]'), 'the linked folder never listed');
+    assert.equal(listCallsFor('/w/old').length, 0, 'the saved folder never listed — the link won at mount');
+    assert.equal(r.panes.files.path, '/w/sub');
+    assert.equal(state.preview, null);
+  } finally {
+    unmount(host);
+    state.preview = null;
+  }
+});
+
+test('a folder link pinned to another thread navigates to its room', async () => {
+  state.route = { view: 'chat', id: 'c_src' };
+  mockApi({ 'GET /api/conversations/c_dst/files': { kind: 'folder', path: '/w/dst' } });
+  const src = room('c_src');
+  const dst = room('c_dst');
+  assert.equal(openFileLink(primaryClick(fileAnchor('/api/conversations/c_dst/files?path=dst', 'dst'))), true);
+  await until(() => dst.pane === 'files', 'the destination room never armed its Files tab');
+  assert.equal(location.hash, '#/c/c_dst', 'the click navigated to the link\'s own room');
+  assert.deepEqual(dst.filesNav, { path: '/w/dst' }, 'the pending navigation waits on the destination room');
+  assert.notEqual(src.pane, 'files', 'the source room kept its own pane');
+  assert.equal(state.preview, null);
+});
+
+test('a link the server cannot resolve toasts and never previews', async () => {
+  state.route = { view: 'chat', id: 'c_err' };
+  const r = room('c_err');
+  mockApi({
+    'GET /api/conversations/c_err/files': [404, { code: 'not_found', detail: 'The linked path is missing, unreadable, or outside the workspace folders.' }],
+  });
+  assert.equal(openFileLink(primaryClick(fileAnchor('/api/conversations/c_err/files?path=gone', 'gone'))), true);
+  const toast = await until(() => state.toasts[0]);
+  assert.ok(toast.message.startsWith('Could not open link: The linked path is missing'), `toast = ${toast.message}`);
+  assert.equal(toast.kind, 'error');
+  assert.equal(state.preview, null);
+  assert.notEqual(r.pane, 'files');
+  assert.equal(r.filesNav, undefined);
+});
+
+test('a slow resolve never lands over a newer click or another room', async () => {
+  state.route = { view: 'chat', id: 'c_slow' };
+  const slow = room('c_slow');
+  let release;
+  const gate = new Promise((res) => { release = res; });
+  mockApi({
+    'GET /api/conversations/c_slow/files': () => gate.then(() => ({ kind: 'folder', path: '/w/dirA' })),
+    'GET /api/conversations/c_fast/files': { kind: 'file', path: '/w/fB.txt' },
+  });
+  assert.equal(openFileLink(primaryClick(fileAnchor('/api/conversations/c_slow/files?path=dirA', 'dirA'))), true);
+  assert.equal(openFileLink(primaryClick(fileAnchor('/api/conversations/c_fast/files?path=fB.txt', 'fB.txt'))), true);
+  await until(() => state.preview?.name === 'fB.txt', 'the newer file link never previewed');
+  release();
+  await sleep(30);
+  assert.equal(state.preview?.name, 'fB.txt', 'the stale folder answer never replaced the newer preview');
+  assert.equal(slow.filesNav, undefined, 'the stale folder never navigated its room');
+  assert.notEqual(slow.pane, 'files');
+  state.preview = null;
+});
+
+test('a resolve that lands after the route changed is dropped', async () => {
+  state.route = { view: 'chat', id: 'c_gone' };
+  const r = room('c_gone');
+  let release;
+  const gate = new Promise((res) => { release = res; });
+  mockApi({
+    'GET /api/conversations/c_gone/files': () => gate.then(() => ({ kind: 'folder', path: '/w/dir' })),
+  });
+  assert.equal(openFileLink(primaryClick(fileAnchor('/api/conversations/c_gone/files?path=dir', 'dir'))), true);
+  // The owner navigated away while the read was out — no second click.
+  state.route = { view: 'chat', id: 'c_elsewhere' };
+  release();
+  await sleep(30);
+  assert.equal(r.filesNav, undefined, 'the late folder answer never navigated its room');
+  assert.notEqual(r.pane, 'files');
+  assert.equal(state.preview, null);
+  assert.equal(state.toasts.length, 0, 'a dropped answer never toasts');
+});
+
+test('the preview keeps the link\'s place query and swaps only the path', async () => {
+  state.route = { view: 'chat', id: 'c_keep' };
+  mockApi({ 'GET /api/files': { kind: 'file', path: '/w/x.txt' } });
+  assert.equal(openFileLink(primaryClick(fileAnchor('/api/files?path=x.txt', 'x.txt'))), true);
+  await until(() => state.preview?.name === 'x.txt');
+  const u = new URL(state.preview.url, 'http://x');
+  assert.equal(u.pathname, '/api/files');
+  assert.equal(u.searchParams.get('path'), 'x.txt');
+  assert.equal(u.searchParams.get('conversationId'), 'c_keep', 'the room on screen stayed bound');
+  assert.equal(u.searchParams.get('resolve'), null, 'resolve never reaches the preview');
+  state.preview = null;
+});
+
+test('an unpinned link resolves against the room or draft on screen', async () => {
+  state.route = { view: 'chat', id: 'c_place' };
+  let seen = '';
+  mockApi({
+    'GET /api/files': (call) => { seen = call.url; return { kind: 'file', path: '/w/x.txt' }; },
+  });
+  assert.equal(openFileLink(primaryClick(fileAnchor('/api/files?path=x.txt', 'x.txt'))), true);
+  await until(() => state.preview?.name === 'x.txt');
+  assert.ok(seen.includes('resolve=1'), `resolve read = ${seen}`);
+  assert.ok(seen.includes('conversationId=c_place'), `the room on screen bound the place: ${seen}`);
+  state.preview = null;
+
+  // A draft names its project instead of a conversation.
+  state.route = { view: 'home' };
+  state.newProjectId = 'proj_1';
+  try {
+    seen = '';
+    assert.equal(openFileLink(primaryClick(fileAnchor('/api/files?path=y.txt', 'y.txt'))), true);
+    await until(() => state.preview?.name === 'y.txt');
+    assert.ok(seen.includes('projectId=proj_1'), `the draft's project bound the place: ${seen}`);
+    state.preview = null;
+  } finally {
+    state.newProjectId = '';
+    state.preview = null;
   }
 });

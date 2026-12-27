@@ -4,6 +4,9 @@
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { api, errorText } from '../lib/api.js';
 import { emit } from '../lib/store.js';
+import { externalMark, externalURL } from '../lib/mdlinks.js';
+import { routeExternalClick } from '../lib/extlinks.js';
+import { tipAt, hideTip } from '../lib/tooltip.js';
 import { Icon } from './icons.js';
 import { cx, IconButton, Spinner } from './ui.js';
 import { RootPicker } from './pickers.js';
@@ -32,6 +35,52 @@ function loadXterm() {
 const cssVar = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 const theme = () => ({ background: cssVar('--bg'), foreground: cssVar('--fg'), cursor: cssVar('--accent'), selectionBackground: cssVar('--accent') + '55' });
 
+// termTip shows the app's own tooltip for a hovered terminal link that
+// really leaves the app: the glyph grid cannot carry an element, so the
+// bubble anchors to the pointer and carries the same external mark and
+// canonical destination an anchor would. Anything internal stays silent.
+const termTip = (event, uri, show) => {
+  if (!show) { hideTip(); return; }
+  const url = externalURL(uri);
+  if (!url) { hideTip(); return; }
+  const tip = document.createElement('span');
+  tip.className = 'inline-flex items-center gap-1.5';
+  tip.innerHTML = externalMark();
+  const label = document.createElement('span');
+  label.textContent = url;
+  tip.append(label);
+  tipAt(event.clientX, event.clientY, tip);
+};
+
+// osc8Fallback is the activation the bundled xterm gives an OSC 8 link
+// when no linkHandler claims it — its confirm, then a blank window with
+// the opener cleared before the address lands. linkHandler.activate
+// replaces that default wholesale, so a link the router declines gets it
+// back here unchanged.
+const osc8Fallback = (uri) => {
+  if (!confirm(`Do you want to navigate to ${uri}?\n\nWARNING: This link could potentially be dangerous`)) return;
+  const w = window.open();
+  if (w) {
+    try { w.opener = null; } catch { /* the host refused the clear */ }
+    w.location.href = uri;
+  } else console.warn('Opening link blocked as opener could not be cleared');
+};
+
+// osc8Link activates an OSC 8 hyperlink: the desktop shell routes an
+// external one into the thread's browser pane; everything else keeps the
+// bundled confirmation and opener behavior it always had.
+const osc8Link = (event, uri) => {
+  if (!routeExternalClick(event, uri)) osc8Fallback(uri);
+};
+
+// termLink activates a plain web-links addon URL: the same router first,
+// then the window.open the addon links always had — never over a click
+// something already prevented.
+const termLink = (event, uri) => {
+  if (routeExternalClick(event, uri) || event?.defaultPrevented) return;
+  window.open(uri, '_blank', 'noopener');
+};
+
 // fit sizes the terminal to its box in whole cells.
 function fit(term, box) {
   const cell = term._core?._renderService?.dimensions?.css?.cell;
@@ -58,8 +107,21 @@ export function useXterm(box, path, params, gen, failed, enabled = true) {
     if (!enabled) return;
     loadXterm().then((Terminal) => {
       if (closed) return;
-      const t = new Terminal({ cursorBlink: true, fontSize: 13, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', theme: theme(), allowProposedApi: false });
-      if (window.WebLinksAddon) t.loadAddon(new window.WebLinksAddon.WebLinksAddon((_e, uri) => window.open(uri, '_blank', 'noopener')));
+      const t = new Terminal({
+        cursorBlink: true, fontSize: 13, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', theme: theme(), allowProposedApi: false,
+        // OSC 8 hyperlinks activate through the core's linkHandler —
+        // without it xterm falls back to a native confirm() dialog, and
+        // the protocol filter stays at its http(s) default.
+        linkHandler: {
+          activate: osc8Link,
+          hover: (event, uri) => termTip(event, uri, true),
+          leave: (event, uri) => termTip(event, uri, false),
+        },
+      });
+      if (window.WebLinksAddon) t.loadAddon(new window.WebLinksAddon.WebLinksAddon(termLink, {
+        hover: (event, text) => termTip(event, text, true),
+        leave: (event, text) => termTip(event, text, false),
+      }));
       t.open(box.current);
       term.current = t;
       fit(t, box.current);

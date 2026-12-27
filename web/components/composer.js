@@ -7,10 +7,11 @@
 // then the next prompt, not the ordinary queue. Stop is always its own control.
 import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, emit, toast } from '../lib/store.js';
-import { submit, cancel, roomBusy, canSteer, hasOpenInputs, selection, retryCommand, dismissCommand, recallSteer, recallQueuedInput, editQueuedInput, queuedEditable, resumeHeldInputs, cancelHeldInputs, attachFiles, attachWorkspaceFile, removeFile, navigate, quotedDraft, removeQuote, loadSidekick, loadLead, fusionPeerState, studioKind, studioSeedNotice, studioSeedMissing, studioEvidence, studioIntakeState } from '../lib/chat.js';
+import { submit, cancel, roomBusy, canSteer, hasOpenInputs, selection, retryCommand, dismissCommand, recallSteer, recallQueuedInput, editQueuedInput, queuedEditable, resumeHeldInputs, cancelHeldInputs, attachFiles, attachWorkspaceFile, removeFile, navigate, quotedDraft, removeQuote, loadSidekick, loadLead, loadExecSessions, stopExecSession, stopSidekick, fusionPeerState, fusionPeerElapsed, studioKind, studioSeedNotice, studioSeedMissing, studioEvidence, studioIntakeState } from '../lib/chat.js';
 import { openPreview } from './preview.js';
 import { QuestionDock } from './elicitation.js';
 import { api, errorText } from '../lib/api.js';
+import { useFreshness } from '../lib/freshness.js';
 import { Icon } from './icons.js';
 import { cx, Popover, Kbd, Spinner, Marker, usePopoverOpen } from './ui.js';
 import { chatOrigin, provenance, senderHead } from '../lib/turn.js';
@@ -144,13 +145,30 @@ function QuoteChip({ room, q }) {
 // TRAY_FOLD is how many rows the tray shows before it folds the rest behind
 // one summary line, so a busy room does not push the transcript away.
 const TRAY_FOLD = 2;
+// EXEC_TRAY_WINDOW is how many roster rows the expanded tray mounts at
+// once; Show more grows it by the same step. The roster itself is the
+// server's whole list — the window only bounds the DOM.
+const EXEC_TRAY_WINDOW = 10;
 
 const TONE = { accent: 'text-accent', muted: 'text-muted', warn: 'text-warn', faint: 'text-faint', bad: 'text-bad' };
+
+// fmtElapsed is the tray's running clock: m:ss under an hour — the same
+// shape fmtClock gives the dictation timer — and h:mm:ss once the work
+// outlives one.
+const fmtElapsed = (ms) => {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  const mm = String(m).padStart(2, '0'), ss = String(sec).padStart(2, '0');
+  return h ? `${h}:${mm}:${ss}` : `${m}:${ss}`;
+};
 
 // FusionPeerRow is one fusion peer in the tray — a lead's sidekick or a
 // sidekick's lead: what the peer is doing now, read from its own room, and
 // the way into that room. A fusion peer stays out of the thread list, so
-// this row is where the owner finds their way between the two.
+// this row is where the owner finds their way between the two. The clock
+// rides the states that mean the peer's turn is live — Working, or parked
+// on the owner's answer — and Stop is the owner's cancel of a sidekick's
+// live turn; the lead row has no such route.
 function FusionPeerRow({ room: r, kind }) {
   const lead = kind === 'lead';
   const id = lead ? r.info.sidekickOf : r.info.sidekickId;
@@ -164,14 +182,42 @@ function FusionPeerRow({ room: r, kind }) {
   const hint = lead
     ? "Back to the lead's thread — the room that hands this one its work"
     : "Open the sidekick's thread — what it was handed and what it did";
+  const timed = fusionPeerElapsed(peer);
+  const stoppable = !lead && !!peer?.activeTurnId;
+  const stopping = !!r.sidekickStopping;
   return html`<div data-tray-row=${kind} class="flex items-center gap-2 min-w-0">
     ${state.busy ? html`<${Spinner} size=${14} />` : html`<${Icon} name="link" size=${14} class="text-accent shrink-0" />`}
     <span class="shrink-0">${noun}</span>
     ${name && html`<span class="min-w-0 truncate font-mono text-xs text-muted">${name}</span>`}
     <span class="flex-1"></span>
     ${state.word && html`<span class=${cx('text-xs shrink-0', TONE[state.tone])}>${state.word}</span>`}
+    ${timed > 0 && html`<span class="text-xs shrink-0 tabular-nums text-faint" aria-hidden="true">${fmtElapsed(Date.now() - timed)}</span>`}
+    ${stoppable && html`<button type="button" disabled=${stopping} aria-label="Stop sidekick" onClick=${() => stopSidekick(r)}
+      class="text-xs text-muted hover:text-fg px-1.5 h-6 rounded hover:bg-hover disabled:opacity-50 shrink-0">${stopping ? 'Stopping…' : 'Stop'}</button>`}
     <a href=${'#/c/' + encodeURIComponent(id)} title=${hint}
       class="text-xs text-muted hover:text-fg px-1.5 h-6 inline-flex items-center rounded hover:bg-hover shrink-0">Open</a>
+  </div>`;
+}
+
+// ExecRow is one live agent background session in the tray — the label
+// the session carries, how long it has run, and the owner's Stop. The
+// label truncates with its full text on title; the clock and the action
+// never give way, and a refused stop's reason wraps under the row.
+function ExecRow({ room: r, item }) {
+  const sess = r.execSessions;
+  const stopping = !!sess.stopping[item.id];
+  const err = sess.stopErrors[item.id] || '';
+  const started = item.startedAt ? Date.parse(item.startedAt) : 0;
+  const label = item.label || 'Background session';
+  return html`<div data-tray-row="exec" class="flex flex-col min-w-0">
+    <div class="flex items-center gap-2 min-w-0">
+      <${Icon} name="terminal" size=${14} class="text-accent shrink-0" />
+      <span class="flex-1 min-w-0 truncate" title=${label}>${label}</span>
+      ${started > 0 && html`<span class="text-xs shrink-0 tabular-nums text-faint" aria-hidden="true">${fmtElapsed(Date.now() - started)}</span>`}
+      <button type="button" disabled=${stopping} aria-label=${'Stop ' + label} onClick=${() => stopExecSession(r, item)}
+        class="text-xs text-muted hover:text-fg px-1.5 h-6 rounded hover:bg-hover disabled:opacity-50 shrink-0">${stopping ? 'Stopping…' : 'Stop'}</button>
+    </div>
+    ${err && html`<div class="text-xs text-bad break-words" role="alert">Could not stop: ${err}</div>`}
   </div>`;
 }
 
@@ -183,10 +229,18 @@ function FusionPeerRow({ room: r, kind }) {
 export function Tray({ room }) {
   const r = room;
   const [open, setOpen] = useState(false);
+  const [, setClockTick] = useState(0);
   const sideId = r.info?.sidekickId || '';
   const leadId = r.info?.sidekickOf || '';
   useEffect(() => { if (sideId) loadSidekick(r); }, [r.id, sideId]);
   useEffect(() => { if (leadId) loadLead(r); }, [r.id, leadId]);
+  // The background roster is the room's own read: it loads with the tray,
+  // follows exec-sessions notices for this room only, and revalidates
+  // fully on reconnect and focus like every freshness subscriber.
+  useEffect(() => { if (r.id) loadExecSessions(r); }, [r.id]);
+  useFreshness(['exec-sessions'], ({ all, changes }) => {
+    if (all || changes.some((c) => !c.id || c.id === r.id)) loadExecSessions(r);
+  });
   // A file-only input still reads as something: the names it carried.
   const inputLabel = (input) => input.text || (input.files || []).map((f) => f.name).join(', ');
   // Status names the path — steered / queued / held — and never claims
@@ -231,8 +285,53 @@ export function Tray({ room }) {
       <button type="button" aria-label="Remove from queue" onClick=${() => recallQueuedInput(r, item)} class="text-faint hover:text-fg size-6 inline-flex items-center justify-center rounded hover:bg-hover"><${Icon} name="x" size=${13} /></button>
     </div>`;
   });
-  const rows = [...sideRows, ...steerRows, ...queueRows];
-  if (!rows.length) return null;
+  // The roster is the server's whole list; only the first window mounts,
+  // and Show more grows the window — the fold and its counts below see the
+  // mounted rows, while the running tally also counts what the window has
+  // not reached yet.
+  const execAll = r.execSessions?.items || [];
+  const execShown = r.execShown || EXEC_TRAY_WINDOW;
+  const execVisible = execAll.slice(0, execShown);
+  const execRows = execVisible.map((item) => html`<${ExecRow} key=${'x:' + item.id} room=${r} item=${item} />`);
+  // unmountedExec counts roster rows the window has not reached — hidden
+  // from the owner exactly like the folded ones, so the counts include it.
+  const unmountedExec = execAll.length - execVisible.length;
+  const rows = [...sideRows, ...steerRows, ...queueRows, ...execRows];
+  const folds = rows.length > TRAY_FOLD;
+  const folded = folds && !open;
+  // The folded line names what it hides, by kind, so held messages, a
+  // steer still waiting, or background work still running are never out
+  // of sight — including roster rows the mount window has not reached.
+  const hidden = rows.slice(1);
+  const count = (kind) => hidden.filter((x) => x.key.startsWith(kind)).length;
+  const runningHidden = count('x:') + unmountedExec;
+  const hiddenWords = [
+    count('s:') && `${count('s:')} steered`,
+    count('i:') && `${count('i:')} queued`,
+    runningHidden && `${runningHidden} running`,
+    heldItems.length > 0 && `${heldItems.length} held`,
+  ].filter(Boolean).join(' · ');
+  // Timed rows are the exec sessions with a start and the fusion peers
+  // whose live turn has one — only the rows actually rendered count, so a
+  // studio room's unloaded peer records never tick a clock nobody sees.
+  // The tray runs one clock, and only while a timed row is on screen —
+  // folded shows just the first row.
+  const timedKeys = new Set();
+  if (sideRows.length) {
+    if (sideId && fusionPeerElapsed(r.sidekick) > 0) timedKeys.add('sidekick');
+    if (leadId && fusionPeerElapsed(r.lead) > 0) timedKeys.add('lead');
+  }
+  for (const item of execVisible) if (item.startedAt) timedKeys.add('x:' + item.id);
+  const visibleTimed = folded ? timedKeys.has(rows[0]?.key) : timedKeys.size > 0;
+  useEffect(() => {
+    if (!visibleTimed) return;
+    const t = setInterval(() => setClockTick((n) => n + 1), 1000);
+    return () => clearInterval(t);
+  }, [visibleTimed]);
+  // A first-read failure is its own row with Retry; an empty or unread
+  // roster adds nothing, and a room with nothing else still shows it.
+  const execFailed = r.execSessions?.status === 'error' && !execAll.length;
+  if (!rows.length && !execFailed) return null;
   // The held banner heads the tray whenever the server list holds records
   // the owner must decide on — Resume returns them to waiting in order,
   // Cancel recalls each. The reason line names the rule that held them.
@@ -245,28 +344,24 @@ export function Tray({ room }) {
       <button type="button" onClick=${() => cancelHeldInputs(r)} class="text-xs text-muted hover:text-fg">Cancel</button>
     </div>
   </div>`;
-  const folds = rows.length > TRAY_FOLD;
-  const folded = folds && !open;
-  // The folded line names what it hides, by kind, so held messages or a
-  // steer still waiting are never out of sight.
-  const hidden = rows.slice(1);
-  const count = (kind) => hidden.filter((x) => x.key.startsWith(kind)).length;
-  const hiddenWords = [
-    count('s:') && `${count('s:')} steered`,
-    count('i:') && `${count('i:')} queued`,
-    heldItems.length > 0 && `${heldItems.length} held`,
-  ].filter(Boolean).join(' · ');
   return html`<div data-tray class="mx-3 mb-0 rounded-t-xl border border-b-0 border-line bg-panel/80 px-3 py-2 flex flex-col gap-1.5 text-sm max-h-[20vh] overflow-y-auto sm:max-h-[30vh]">
     ${heldBanner}
+    ${execFailed && html`<div data-tray-row="exec-error" class="flex items-center gap-2 text-xs text-muted min-w-0">
+      <span class="flex-1 min-w-0 truncate">Could not load background work</span>
+      <button type="button" onClick=${() => loadExecSessions(r)} class="shrink-0 text-accent hover:underline">Retry</button>
+    </div>`}
     ${folded ? rows[0] : html`<div class="flex flex-col gap-1.5 max-h-48 overflow-y-auto">
       ${sideRows}${steerRows}
       ${queueRows}
+      ${execRows}
+      ${unmountedExec > 0 && html`<button type="button" onClick=${() => { r.execShown = execShown + EXEC_TRAY_WINDOW; emit(); }}
+        class="self-start text-xs text-accent hover:underline px-1 h-6">Show more</button>`}
     </div>`}
     ${folds && html`<div class="flex items-center gap-2 text-xs text-faint">
       <button type="button" onClick=${() => setOpen(!open)} aria-expanded=${open}
         class="inline-flex items-center gap-1 shrink-0 whitespace-nowrap hover:text-fg">
         <${Icon} name=${open ? 'chevronUp' : 'chevronDown'} size=${13} />
-        ${open ? 'Show less' : `${hidden.length} more${hiddenWords ? ' — ' + hiddenWords : ''}`}
+        ${open ? 'Show less' : `${hidden.length + unmountedExec} more${hiddenWords ? ' — ' + hiddenWords : ''}`}
       </button>
     </div>`}
   </div>`;

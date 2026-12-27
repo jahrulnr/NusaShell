@@ -66,7 +66,7 @@ func New(opts coretext.Options) *Service {
 
 // codexPlanEndpoint reports whether the provider endpoint is the
 // ChatGPT-plan Codex backend — the surface that requires the codex
-// originator and product-sku headers. The rule keys on the endpoint
+// originator, product-sku, and session headers. The rule keys on the endpoint
 // host, like the OpenCode session rule, so a lookalike host never
 // inherits them. Pure predicate: testable without a live ChatGPT host.
 func codexPlanEndpoint(endpoint string) bool {
@@ -117,6 +117,13 @@ func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *
 	if codexPlanEndpoint(prov.Endpoint()) {
 		req.Header.Set("originator", "codex_cli_rs")
 		req.Header.Set("OAI-Product-Sku", "codex")
+		// This backend routes by the session-id header, not by the body's
+		// prompt_cache_key: without it each request lands on an arbitrary
+		// machine and misses the cache the previous one wrote. Keep it equal
+		// to PromptCacheKey, as the Codex CLI does.
+		req.Header.Set("session-id", conv.ID())
+		req.Header.Set("thread-id", conv.ID())
+		req.Header.Set("x-client-request-id", conv.ID())
 	}
 
 	resp, err := coretext.DoRequest(ctx, s.client, req)

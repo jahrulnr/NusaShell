@@ -964,6 +964,9 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 			}
 		}
 		fact.dispatched(rt.providerID, rt.modelID, rt.fallback != nil)
+		// Marked before the run so a turn that fails or is stopped still
+		// settles for the lead; the report pointer lands after the save.
+		fact.sidekickTurn(factTurnID, user.Handoff().Set())
 		err = ex.run(ctx, d, convID, conv, driver, user, rt, onEvent, j.mailbox(), j.Opts.Origin, j.ModelID)
 		if ex.retireUnconditionally() {
 			ex.retire(d, convID, prevAgent, prevSession, conv)
@@ -985,6 +988,9 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		if err := d.Convs.Save(ctx, conv); err != nil {
 			return err
 		}
+		// The report is persisted now, so the sidekick fact can name where it
+		// landed — only a turn the lead's handoff prompted settles for it.
+		fact.sidekickReport(ctx, d.Convs, convID)
 		// The pick rode this turn's own save; the claim release runs after this
 		// clear, so a failed save leaves both the file and the projection honest.
 		clearConsumedPending(ctx, d, convID, consumedAt, appliedPending)

@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -41,6 +42,10 @@ type Server struct {
 	Interactive bool
 	// Lag holds back a command's first output, as a slow link does.
 	Lag time.Duration
+	// BlockKill, when set, refuses both ways a stop signals: the
+	// channel's signal request is ignored and the fallback kill
+	// command is rejected — the process keeps running.
+	BlockKill atomic.Bool
 
 	mu    sync.Mutex
 	key   ssh.Signer
@@ -186,6 +191,12 @@ func (s *Server) session(ch ssh.Channel, reqs <-chan *ssh.Request) {
 			var m struct{ Command string }
 			_ = ssh.Unmarshal(req.Payload, &m)
 			s.Execs.Add(1)
+			if s.BlockKill.Load() && strings.Contains(m.Command, "kill -s KILL") {
+				// The fallback signal path opens a fresh command; while
+				// kills are blocked it is refused like a stopped exec.
+				ok = false
+				break
+			}
 			// Accepted before it runs, as OpenSSH does: a command that ends
 			// at once closes the channel.
 			_ = req.Reply(true, nil)
@@ -194,7 +205,7 @@ func (s *Server) session(ch ssh.Channel, reqs <-chan *ssh.Request) {
 		case "signal":
 			var m struct{ Signal string }
 			_ = ssh.Unmarshal(req.Payload, &m)
-			if cmd != nil && m.Signal == "KILL" {
+			if cmd != nil && m.Signal == "KILL" && !s.BlockKill.Load() {
 				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 			}
 		case "subsystem":

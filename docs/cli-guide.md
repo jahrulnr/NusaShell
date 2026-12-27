@@ -615,8 +615,8 @@ The config file holds tunables — never credentials — under these sections:
 | `conversation.slow_down` | duration | `"0s"` | pause before each model call of a provider thread, for a tightly rate-limited provider; a retry waits at least this long too. `0s` is off; more than `1m` is lowered to `1m`. Applies at once, also to running turns |
 | `conversation.compact_budget_pct` | int | `80` | percent of the model's input budget that triggers compaction |
 | `conversation.compact_keep_tail` | int | `4` | messages kept live across a compaction |
-| `conversation.prompt_cache_ttl` | `""`/`"5m"`/`"1h"` | `""` | turns on chat-completions `prompt_cache_options` when the model's catalog (or a manual `promptCacheTtl` on the provider model) declares that token. Empty is off. Applies to the next submitted job; no restart. See [Prompt cache](api/contract.md#prompt-cache) |
-| `conversation.idle_compact` | `"on"`/`"off"` | `"on"` | compacts a provider room shortly before the prompt cache its last turn warmed expires, so the next message does not cache the whole history again. Applies to the next turn that ends. See [Idle compaction](api/contract.md#idle-compaction) |
+| `conversation.prompt_cache_ttl` | `""`/`"5m"`/`"1h"` | `""` | turns on chat-completions `prompt_cache_options` when the model's catalog (or a manual `promptCacheTtl` on the provider model) declares that token. Empty is off. It decides only what is requested: idle compaction uses the model's own `promptCacheTtl` when nothing is requested. Applies to the next submitted job; no restart. See [Prompt cache](api/contract.md#prompt-cache) |
+| `conversation.idle_compact` | `"on"`/`"off"` | `"on"` | compacts a provider room shortly before the prompt cache its last turn warmed expires, so the next message does not cache the whole history again. Skipped while the thread waits for a background run or sidekick that will wake it. Applies to the next turn that ends. See [Idle compaction](api/contract.md#idle-compaction) |
 | `conversation.idle_compact_lead` | duration | `"60s"` | how long before the cache expires the idle compaction starts; a value under `30s` is raised to `30s` |
 | `conversation.idle_compact_min_tokens` | int | `32000` | smallest estimated context an idle compaction runs for |
 | `conversation.auto_continue` | bool | `false` | server default for resuming an interrupted turn by itself; a room's own `autoContinue` pick (`inherit`, `on`, `off`) follows or overrides it. A tool call without terminal output never resumes automatically because the harness would have to run it again |
@@ -1659,17 +1659,23 @@ them together with its history. `exec` also accepts a `stdin` field —
 one-shot input piped to the command, useful for prompts that read
 scripted answers (`sudo -S`, `read`-driven installers).
 
-For actual back-and-forth, `exec_session` opens a persistent terminal
-session: the tool waits `yield_time_ms`, then reports either the exit
+For background work or actual back-and-forth, `exec_session` opens a
+persistent terminal session: the tool waits `yield_time_ms`, then reports either the exit
 code or `Process running with session ID N`. `write_stdin` continues
 that session — `chars` feeds stdin (an empty `chars` polls output; a
 single `\u0003` is Ctrl-C on either backend), so the model can answer prompts,
 drive installers, or keep a dev server running across tool calls.
 Interactive stdin requires `tty:true` — the default pipes backend gives
 the child a closed stdin, and a write attempt fails with guidance to
-respawn with `tty`. Sessions
-survive turn interruption and die only with their conversation (room
-delete or shutdown reaps them); `tty:true` upgrades the backend to a real
+respawn with `tty`. A running session stays in the owner’s composer tray
+across turns. Give it a short `description`; otherwise the row shows the
+command. **Stop** ends that session, not the room’s current turn. Deleting
+the room or shutting down the server reaps its sessions.
+
+Set `wake: true` to receive a completion when the process exits, fails, or
+is stopped, without polling `write_stdin`. It wakes an idle room or waits
+for the next turn of a busy room. The default is off; opt-in is not needed
+for the tray. `tty:true` upgrades the backend to a real
 pseudo-terminal (Linux) for programs that probe `isatty` — password
 prompts reading `/dev/tty`, REPLs. One-shot `exec` stays the right tool
 for commands that just run to completion.

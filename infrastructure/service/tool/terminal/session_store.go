@@ -40,6 +40,9 @@ type SessionStore struct {
 	workloads *workload.Supervisor
 	// onExit hears every opted-in session's exit.
 	onExit dservice.CompletionSink
+	// onChanged hears the room id whenever its live-session roster
+	// changes — a session registered, exited, or was reaped by eviction.
+	onChanged func(convID string)
 }
 
 func NewSessionStore(environment dservice.CommandEnvironment, workloads *workload.Supervisor) *SessionStore {
@@ -59,6 +62,16 @@ var errOpenReaped = errors.New("conversation terminated during session open")
 func (s *SessionStore) OnExit(fn dservice.CompletionSink) {
 	s.mu.Lock()
 	s.onExit = fn
+	s.mu.Unlock()
+}
+
+// OnChanged registers the roster listener: it hears the room id whenever
+// its live exec-session set changes — a session registered, exited, or
+// was reaped by eviction — for opted-in and default sessions alike. It
+// runs on the store's own goroutines and must not block.
+func (s *SessionStore) OnChanged(fn func(convID string)) {
+	s.mu.Lock()
+	s.onChanged = fn
 	s.mu.Unlock()
 }
 
@@ -104,15 +117,18 @@ func (s *SessionStore) open(ctx context.Context, convID string, req dservice.Ter
 	sess.id = s.allocID(room)
 	room[sess.id] = sess
 	evicted := s.pruneLocked(room)
+	changed := s.onChanged
 	s.mu.Unlock()
 	for _, dead := range evicted {
 		dead.Terminate()
 	}
-	if req.Wake {
-		// Opt-in only, and off the caller's path: a session that did not ask wakes
-		// nothing, and an exit never waits on the sink.
-		go s.watchExit(convID, gen, global, sess)
+	if changed != nil {
+		changed(convID)
 	}
+	// Every session is watched: the exit feeds the roster notice, and an
+	// opted-in one additionally reports its completion — off the caller's
+	// path, so an exit never waits on the sink.
+	go s.watchExit(convID, gen, global, sess)
 	return sess, nil
 }
 
@@ -120,31 +136,52 @@ func (s *SessionStore) open(ctx context.Context, convID string, req dservice.Ter
 // happened, never the whole stream.
 const completionTail = 2000
 
-// watchExit reports one opted-in session's exit. A room reaped while the session
-// ran — TerminateConversation bumps its epoch — takes the callback with it, so a
-// deleted room never leaves an orphan record.
+// watchExit reports one session's exit: the roster notice for every
+// session, and — for an opted-in one — the completion the room reads. A
+// room reaped while the session ran — TerminateConversation bumps its
+// epoch — takes both with it, so a deleted room never leaves an orphan
+// record or a stale live row.
 func (s *SessionStore) watchExit(convID string, gen, global uint64, sess *terminalSession) {
 	<-sess.done
+	s.mu.Lock()
+	reaped := s.epoch[convID] != gen || s.globalEpoch != global
+	fn := s.onExit
+	changed := s.onChanged
+	s.mu.Unlock()
+	if reaped {
+		return
+	}
+	if changed != nil {
+		changed(convID)
+	}
+	if !sess.wake || fn == nil {
+		return
+	}
 	select {
 	case <-sess.readerEOF:
 	case <-time.After(postExitDrainWait):
 	}
-	s.mu.Lock()
-	reaped := s.epoch[convID] != gen || s.globalEpoch != global
-	fn := s.onExit
-	s.mu.Unlock()
-	if reaped || fn == nil {
-		return
-	}
+	// ownerStop settles under stopMu — the lock Stop and Terminate hold for
+	// their whole signal-and-wait — so by the time this read runs, a
+	// delivered stop is already claimed and a failed one already abandoned.
+	// Neither side can deadlock the other: this watcher only waits on done
+	// and readerEOF, which stop() never holds stopMu against.
+	sess.stopMu.Lock()
 	sess.mu.Lock()
 	tail := string(sess.pending)
 	code, signal, oom := sess.exitCode, sess.signal, sess.oomKilled
+	stopped := sess.ownerStop
 	sess.mu.Unlock()
+	sess.stopMu.Unlock()
 	if len(tail) > completionTail {
 		tail = tail[len(tail)-completionTail:]
 	}
 	status, detail := "exited", fmt.Sprintf("exit %d", code)
 	switch {
+	case stopped && (signal != "" || code != 0):
+		// The owner claimed this end. A clean exit 0 still reads as the
+		// completed outcome it was — only a killed or failed end is a stop.
+		status, detail = "stopped", "stopped by owner"
 	case signal != "" && oom:
 		status, detail = "failed", "killed: out of memory"
 	case signal != "":
@@ -206,6 +243,46 @@ func (s *SessionStore) Terminate(convID string, id int) bool {
 	}
 	sess.Terminate()
 	return true
+}
+
+// Live lists the room's sessions still running, oldest first. Exited
+// sessions stay in the registry for a final Collect but are not live
+// work — they never list.
+func (s *SessionStore) Live(convID string) []dservice.LiveExecSession {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	room := s.rooms[convID]
+	out := make([]dservice.LiveExecSession, 0, len(room))
+	for _, sess := range room {
+		if sess.exited.Load() {
+			continue
+		}
+		out = append(out, dservice.LiveExecSession{
+			ID:        sess.id,
+			Label:     sess.label,
+			StartedAt: sess.startedAt,
+			Wake:      sess.wake,
+		})
+	}
+	slices.SortFunc(out, func(a, b dservice.LiveExecSession) int {
+		return cmp.Or(a.StartedAt.Compare(b.StartedAt), cmp.Compare(a.ID, b.ID))
+	})
+	return out
+}
+
+// Stop ends one live session for its owner: unlike Terminate the kill
+// reports failure, and a session that could not be signaled stays live.
+// The lookup and the kill are not one critical section — a session that
+// exits, is evicted, or whose room is reaped in between still answers
+// through stop's own exited check.
+func (s *SessionStore) Stop(convID string, id int) error {
+	s.mu.Lock()
+	sess, ok := s.rooms[convID][id]
+	s.mu.Unlock()
+	if !ok {
+		return dservice.ErrTerminalSessionGone
+	}
+	return sess.stop()
 }
 
 func (s *SessionStore) TerminateConversation(convID string) {

@@ -48,6 +48,28 @@ function show(el, text) {
   dwell = setTimeout(hide, DWELL);
 }
 
+// tipAt shows the same bubble anchored to a viewport point, for hover
+// surfaces that have no element of their own — the terminal's link grid.
+// content is a node the caller built; a string shows as text.
+export function tipAt(x, y, content) {
+  hide();
+  bubble = document.createElement('div');
+  bubble.setAttribute('role', 'tooltip');
+  bubble.className = 'fixed z-[10002] pointer-events-none max-w-72 rounded-lg border border-line bg-raised px-2.5 py-1.5 text-xs text-fg shadow-pop break-words';
+  bubble.style.whiteSpace = 'pre-line';
+  bubble.style.left = '0';
+  bubble.style.top = '0';
+  if (typeof content === 'string') bubble.textContent = content;
+  else bubble.append(content);
+  document.body.appendChild(bubble);
+  const b = bubble.getBoundingClientRect();
+  bubble.style.left = Math.min(Math.max(4, x + 12), innerWidth - b.width - 4) + 'px';
+  bubble.style.top = Math.min(y + 16, innerHeight - b.height - 4) + 'px';
+  dwell = setTimeout(hide, DWELL);
+}
+
+export function hideTip() { hide(); }
+
 // tipFor takes over an element's title and answers its text.
 function tipFor(el) {
   const title = el.getAttribute('title');

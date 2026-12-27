@@ -352,3 +352,83 @@ func TestCompletionWhileATurnRunsRidesItsHydration(t *testing.T) {
 		t.Fatalf("reminder shape: %s", reminder)
 	}
 }
+
+// Finishes that land inside the batch window park side by side and spend one
+// wake between them: two near exits are one record message naming both, not
+// two turns racing each other.
+func TestNearCompletionsShareOneWake(t *testing.T) {
+	app, _ := fixture(t, okHandler)
+	ctx := t.Context()
+	if _, err := app.Send(ctx, "c_batch", "gw1", "m1", "hi", nil, appjob.SendOptions{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	app.OnCompletion("c_batch", dservice.Completion{Source: "sidekick", ID: "c_side", Occurrence: "turn:t1",
+		Status: "completed", Detail: "conversationId c_side, reportSeq 9"})
+	app.OnCompletion("c_batch", dservice.Completion{Source: "sidekick", ID: "c_side", Occurrence: "turn:t2",
+		Status: "failed", Detail: "conversationId c_side, no written report"})
+	waitFor(t, "the batched wake landing both records", func() bool {
+		return recordsInHistory(t, app, "c_batch") == 1 && len(app.PendingCompletions("c_batch")) == 0
+	})
+	conv, err := app.deps.Convs.Load(ctx, "c_batch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record string
+	for _, m := range conv.Messages() {
+		if m.Role() == enum.RoleUser && m.UserType() == enum.LLMUserTypeSystem &&
+			strings.Contains(m.Content(), "Background completions") {
+			record = m.Content()
+		}
+	}
+	for _, want := range []string{"sidekick c_side: completed", "sidekick c_side: failed"} {
+		if !strings.Contains(record, want) {
+			t.Fatalf("the one wake's record lacks %q: %q", want, record)
+		}
+	}
+	// The detail each finish carries rides the hydration reminder, where the
+	// model reads it: both reports' pointers are there, once.
+	reminder := completionReminder(t, app, "c_batch")
+	for _, want := range []string{"reportSeq 9", "no written report"} {
+		if !strings.Contains(reminder, want) {
+			t.Fatalf("the wake's reminder lacks %q: %q", want, reminder)
+		}
+	}
+	// And the window is spent: a later finish wakes on its own again.
+	app.OnCompletion("c_batch", dservice.Completion{Source: "session", ID: "3", Status: "exited", Detail: "exit 0"})
+	waitFor(t, "the next finish's own wake", func() bool {
+		return recordsInHistory(t, app, "c_batch") == 2 && len(app.PendingCompletions("c_batch")) == 0
+	})
+}
+
+// A repeated settlement under the same occurrence is the same record: the
+// sidecar's dedupe keeps one, so a replayed finish never spends a second wake.
+func TestRepeatedOccurrenceIsOneRecord(t *testing.T) {
+	app, _ := fixture(t, okHandler)
+	ctx := t.Context()
+	if _, err := app.Send(ctx, "c_dedupe", "gw1", "m1", "hi", nil, appjob.SendOptions{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	c := dservice.Completion{Source: "sidekick", ID: "c_side", Occurrence: "turn:t1", Status: "completed"}
+	app.OnCompletion("c_dedupe", c)
+	app.OnCompletion("c_dedupe", c)
+	app.OnCompletion("c_dedupe", dservice.Completion{Source: "sidekick", ID: "c_side", Occurrence: "turn:t2", Status: "failed"})
+	waitFor(t, "the wake landing the distinct records", func() bool {
+		return recordsInHistory(t, app, "c_dedupe") == 1 && len(app.PendingCompletions("c_dedupe")) == 0
+	})
+	conv, err := app.deps.Convs.Load(ctx, "c_dedupe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record string
+	for _, m := range conv.Messages() {
+		if m.Role() == enum.RoleUser && m.UserType() == enum.LLMUserTypeSystem &&
+			strings.Contains(m.Content(), "Background completions") {
+			record = m.Content()
+		}
+	}
+	// The replayed turn:t1 parked once; turn:t2 is the second line — two
+	// records, not three.
+	if n := strings.Count(record, "sidekick c_side:"); n != 2 {
+		t.Fatalf("record lines = %d, want the two distinct finishes: %q", n, record)
+	}
+}

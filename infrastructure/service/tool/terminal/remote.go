@@ -86,3 +86,15 @@ func (c remoteChild) Wait() dservice.ProcessExit {
 	exit := c.Process.Wait()
 	return dservice.ProcessExit{Code: exit.Code, Signal: exit.Signal, Err: exit.Err}
 }
+
+// Kill is the owner stop: the remote process is asked to die and a
+// confirmed exit answers nil; a signal that cannot be confirmed is an
+// error and leaves the process — and the session — live for a retry.
+func (c remoteChild) Kill() error { return c.Process.Stop() }
+
+// ForceKill is the best-effort reaper: the local end goes even when
+// the remote signal cannot be confirmed, which is all Terminate needs.
+func (c remoteChild) ForceKill() error {
+	c.Process.Kill()
+	return nil
+}

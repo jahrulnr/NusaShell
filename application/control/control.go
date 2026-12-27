@@ -171,6 +171,9 @@ type App struct {
 	fusions           drepo.Fusion
 	sidekicks         FusionRooms
 	retainedSidekicks RetainedSidekickLookup
+	// sidekickSink is where a sidekick's finishes report — the lead room's
+	// completion broker; nil keeps the settlement hooks silent.
+	sidekickSink dservice.CompletionSink
 	// threadDefault is the owner's live default thread runtime
 	// (models.threads); nil refuses a spawn that names no runtime.
 	threadDefault func() (ThreadDefault, error)

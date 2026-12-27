@@ -110,6 +110,12 @@ func (app *ConversationApp) stopIdleFoldsLocked() {
 		t.Stop()
 		delete(app.idleFolds, convID)
 	}
+	// The completion batch timers go the same way: shutdown posts no wake,
+	// and a firing callback finds its entry gone.
+	for convID, t := range app.completionTimers {
+		t.Stop()
+		delete(app.completionTimers, convID)
+	}
 }
 
 // TerminateChildren kills every child process the conversations own — shell

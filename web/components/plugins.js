@@ -8,7 +8,7 @@ import { toast } from '../lib/store.js';
 import { searchItems } from '../lib/search.js';
 import { pollMCPRuntime } from '../lib/mcpruntime.js';
 import { Icon } from './icons.js';
-import { cx, Button, Checkbox, Dialog, Disclosure, ErrorBlock, PageHeader, Section, Spinner, TextInput, Toggle } from './ui.js';
+import { cx, Button, Checkbox, Dialog, Disclosure, ErrorBlock, ExternalLink, PageHeader, Section, Spinner, TextInput, Toggle } from './ui.js';
 import { ConfigField, LONG_COPY, PluginSetup, pluginConfigMissing, pluginNeedsDialog } from './pluginsetup.js';
 
 const card = 'rounded-xl border border-line bg-panel';
@@ -551,7 +551,7 @@ function EntryCard({ entry, plugin, onOpen, onUpdate, busy }) {
           </${Disclosure}>
         </div>`}
         <div class="flex flex-wrap items-center gap-x-3 gap-y-1 mt-2">
-          ${entry.homepage && html`<a href=${entry.homepage} target="_blank" rel="noreferrer" class="text-xs text-accent hover:underline">About</a>`}
+          ${entry.homepage && html`<${ExternalLink} href=${entry.homepage} rel="noreferrer" class="text-xs text-accent hover:underline">About</${ExternalLink}>`}
           ${!!others.length && html`<span class="text-2xs text-faint">Also installed from ${others.join(', ')}.</span>`}
         </div>
         ${!entry.installable && entry.reason && html`<p class="mt-2 text-xs text-faint">${entry.reason}</p>`}

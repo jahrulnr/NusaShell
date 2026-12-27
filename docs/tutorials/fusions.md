@@ -40,7 +40,7 @@ Progress does not override an external client's hard timeout. The margin cannot 
 
 ## Follow the sidekick
 
-Sidekick threads are not listed with your other threads. Once the first handoff opens one, the lead thread shows a **Sidekick** row above its composer — beside any steered or queued messages — that says whether the sidekick is working, waiting on you, idle, or has handoffs waiting; **Open** takes you to its thread. To start the sidekick over, run `/clear` in its thread: the history and the agent's session are dropped, and the next handoff starts from a fresh context. When the tray holds more than two rows it folds to one, with a line that counts the rest; select it to see them all. The model picker's fusion footer links to the sidekick thread too. A banner at the top of the sidekick thread links back to the lead.
+Sidekick threads are not listed with your other threads. Once the first handoff opens one, the lead thread shows a **Sidekick** row above its composer — beside any steered or queued messages — that says whether the sidekick is working, waiting on you, idle, or has handoffs waiting; **Open** takes you to its thread. While it works, the row shows elapsed time; **Stop** cancels just the sidekick’s turn, even while it waits on you. To start the sidekick over, run `/clear` in its thread: the history and the agent's session are dropped, and the next handoff starts from a fresh context. When the tray holds more than two rows it folds to one, with a line that counts the rest; select it to see them all. The model picker's fusion footer links to the sidekick thread too. A banner at the top of the sidekick thread links back to the lead.
 
 You can type in the sidekick thread, but that message goes to the sidekick only; the lead does not see it. In most cases, talk to the lead and let it relay.
 
@@ -60,6 +60,8 @@ Deleting a lead thread also deletes its sidekick thread.
 ## How it works
 
 The lead gets four tools, `sidekick`, `sidekick_wait`, `sidekick_answer`, and `sidekick_stop`, from a built-in `fusion` MCP server. NusaShell attaches that server only while a thread leads a fusion: an ACP agent reaches it through its MCP relay, and an API model gets the tools directly. Picking a plain runtime detaches it.
+
+The lead can hand off with `wait: false` and end its turn. A completion names the sidekick and its report when it finishes, or tells the lead when the sidekick asks a question or needs your approval. An idle lead wakes; a busy lead reads it on its next turn. `sidekick_wait` is optional.
 
 When the sidekick asks a question with its own ask tool, the lead's wait ends with the question, including its choices and whether it blocks. If an answer fails, the next wait can deliver the open question again. The lead answers what is within its brief with `sidekick_answer`, and brings you what needs your decision. You can also answer it yourself in the sidekick thread; the first answer counts, and an answer from the lead is marked as the lead's. A permission the sidekick asks for is always yours.
 

@@ -8,7 +8,7 @@ import { api, errorText } from '../lib/api.js';
 import { loadProviders, loadAgents, loadUsage, navigate } from '../lib/chat.js';
 import { editProject } from './projects.js';
 import { Icon, Logo } from './icons.js';
-import { cx, Button, Checkbox, ErrorBlock, EmptyState, Field, Select, Spinner, TextInput } from './ui.js';
+import { cx, Button, Checkbox, ErrorBlock, EmptyState, ExternalLink, Field, Select, Spinner, TextInput } from './ui.js';
 import { Water } from './wave.js';
 import { WindowedList } from './windowed-list.js';
 import { API_STYLES, presetsForTab, presetProviderDocument } from '../lib/providers.js';
@@ -567,8 +567,8 @@ export function SignInStep({ providerId, name, onBack, onSignedIn }) {
       <code class="select-all font-mono text-xl font-semibold tracking-[0.18em]">${view.userCode}</code>
       <div class="flex items-center gap-3">
         <${Button} class="max-sm:h-10" onClick=${() => copy(view.userCode)}>${copied === 'code' ? COPIED : COPY}</${Button}>
-        ${safeUrl && html`<a href=${url} target="_blank" rel="noopener noreferrer"
-          class="inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg px-3 h-8 max-sm:h-10 text-sm font-medium bg-accent text-accent-fg hover:brightness-110 transition">${CODE_OPEN}</a>`}
+        ${safeUrl && html`<${ExternalLink} href=${url}
+          class="inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg px-3 h-8 max-sm:h-10 text-sm font-medium bg-accent text-accent-fg hover:brightness-110 transition">${CODE_OPEN}</${ExternalLink}>`}
       </div>
       <p class="flex items-center gap-1.5 text-xs text-muted"><${Spinner} size=${12} /> ${CODE_WAITING}</p>
     </div>`}
@@ -708,14 +708,14 @@ export function AcpStep({ onBack, onSaved }) {
       <p class="text-xs text-faint">${e.termsNote}</p>
       ${inst.text
         ? inst.kind === 'download'
-          ? html`<a href=${inst.text} target="_blank" rel="noopener noreferrer" class="font-mono text-xs text-accent hover:underline break-all block">${inst.text}</a>`
+          ? html`<${ExternalLink} href=${inst.text} class="font-mono text-xs text-accent hover:underline break-all block">${inst.text}</${ExternalLink}>`
           : html`<div class="flex items-center gap-2">
               <code class="font-mono text-xs text-muted flex-1 min-w-0 break-all">${inst.text}</code>
               <${Button} disabled=${!!p.busy} onClick=${() => copy(key('install'), inst.text)}>${copied === key('install') ? COPIED : COPY}</${Button}>
             </div>`
         : html`<p class="text-xs text-faint">${INSTALL_MISSING}</p>`}
       <div class="flex items-center gap-3">
-        <a href=${e.docsUrl} target="_blank" rel="noopener noreferrer" class="text-xs text-muted hover:text-fg underline">Documentation</a>
+        <${ExternalLink} href=${e.docsUrl} class="text-xs text-muted hover:text-fg underline">Documentation</${ExternalLink}>
         <span class="flex-1"></span>
         ${p.auth || p.timedOut
           ? html`<${Button} onClick=${use}>${CHECK_AGAIN}</${Button}>`

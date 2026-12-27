@@ -7,7 +7,7 @@ import { answerElicitation } from '../lib/chat.js';
 import { dismissAsk, openAsks } from '../lib/turn.js';
 import { emit } from '../lib/store.js';
 import { Icon } from './icons.js';
-import { cx, Button, Select, Toggle, TextInput, TextArea } from './ui.js';
+import { cx, Button, ExternalLink, Select, Toggle, TextInput, TextArea } from './ui.js';
 import { NumberField } from './fields.js';
 
 
@@ -269,10 +269,10 @@ export function ElicitationCard({ room, seg, more = false, showDecline = true })
       </div>
     </div>
     ${pending && isURL && html`<div class="mt-2.5 flex flex-col gap-1.5">
-      <a href=${r.url} target="_blank" rel="noopener noreferrer"
+      <${ExternalLink} href=${r.url}
         class="self-start inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-line hover:bg-hover">
         <${Icon} name="globe" size=${14} /> Open ${host}
-      </a>
+      </${ExternalLink}>
       <span class="text-xs text-faint break-all">${r.url}</span>
     </div>`}
     ${pending && q && html`<div class="mt-3 flex flex-col gap-2">

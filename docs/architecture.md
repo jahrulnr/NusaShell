@@ -321,6 +321,14 @@ is reused. Each iteration:
   sealed by compaction, records again. ACP agents receive the same value
   as a prompt context block, since their sessions do not read NusaShell
   history.
+- **Add notes for a model line, never a second prompt.** Every model gets
+  the same `conversation.md`. A line that needs more (today only hosted GPT,
+  read from the model id by `enum.ModelLineageOf`) also gets
+  `infrastructure/prompt/system/model-<line>.md` as the head's first section,
+  before the persona and the project's instructions. Switching a thread to
+  another line announces the new notes or their removal in one reminder. To
+  add a line, add its constant, its id rule, and its file; a rule every model
+  should follow goes in `conversation.md`.
 - **Carry the skills catalog in the head.** The committed system head's
   skills section renders the effective catalog as one compact line per
   skill — name, source, single-line description — the same text the

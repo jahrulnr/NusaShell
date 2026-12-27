@@ -132,3 +132,67 @@ func TestPendingCompletionsReportsACorruptBook(t *testing.T) {
 		t.Fatal("a corrupt book read as empty")
 	}
 }
+
+// Occurrence is the dedupe's third part: one sidekick room reports every
+// handoff turn and parked request under the same id, and each must be its own
+// record — while a replay of the same occurrence still is not news. Records
+// without one keep the released source+id identity.
+func TestOccurrenceSeparatesSharedProducerIDs(t *testing.T) {
+	r, _ := completionRoom(t)
+	ctx := t.Context()
+	first, err := r.SaveCompletions(ctx, "c_finish", []valueobject.Completion{
+		{Source: "sidekick", ID: "c_side", Occurrence: "turn:t1", Status: "completed"},
+		{Source: "sidekick", ID: "c_side", Occurrence: "question:q1", Status: "waiting_on_question"},
+	})
+	if err != nil || !first {
+		t.Fatalf("record the finishes: %v %v", first, err)
+	}
+	// The same turn reported again is one record; a new occurrence is another.
+	again, err := r.SaveCompletions(ctx, "c_finish", []valueobject.Completion{
+		{Source: "sidekick", ID: "c_side", Occurrence: "turn:t1", Status: "completed"},
+		{Source: "sidekick", ID: "c_side", Occurrence: "turn:t2", Status: "failed"},
+	})
+	if err != nil || !again {
+		t.Fatalf("record the new finish: %v %v", again, err)
+	}
+	pending, err := r.PendingCompletions(ctx, "c_finish")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 3 {
+		t.Fatalf("pending = %+v, want the two occurrences plus the new turn", pending)
+	}
+	// Clearing by key keeps the occurrence: a rendered turn:t1 never re-parks,
+	// and turn:t2's record goes with its own key.
+	if err := r.ClearCompletions(ctx, "c_finish", []string{
+		"sidekick\x00c_side\x00turn:t1", "sidekick\x00c_side\x00question:q1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pending, err = r.PendingCompletions(ctx, "c_finish")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 1 || pending[0].Occurrence != "turn:t2" {
+		t.Fatalf("pending after clear = %+v, want only turn:t2", pending)
+	}
+	replay, err := r.SaveCompletions(ctx, "c_finish", []valueobject.Completion{
+		{Source: "sidekick", ID: "c_side", Occurrence: "turn:t1", Status: "completed"},
+	})
+	if err != nil || replay {
+		t.Fatalf("a rendered occurrence re-parked: %v %v", replay, err)
+	}
+	// And the released form is untouched: source+id still dedupes alone.
+	plain, err := r.SaveCompletions(ctx, "c_finish", []valueobject.Completion{
+		{Source: "session", ID: "7", Status: "exited"},
+	})
+	if err != nil || !plain {
+		t.Fatalf("plain record: %v %v", plain, err)
+	}
+	dup, err := r.SaveCompletions(ctx, "c_finish", []valueobject.Completion{
+		{Source: "session", ID: "7", Status: "exited"},
+	})
+	if err != nil || dup {
+		t.Fatalf("plain dedupe broke: %v %v", dup, err)
+	}
+}

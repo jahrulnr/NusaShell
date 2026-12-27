@@ -9,7 +9,7 @@ import hljs from '/vendor/highlight/highlight.min.mjs';
 import { mountDiagram, validateDiagramSource, copyDiagramImage, DIAGRAM_COPY_OK, DIAGRAM_COPY_FALLBACK, DIAGRAM_SOURCE_FAIL, DIAGRAM_RENDER_FAIL } from './diagram.js';
 import { lexUser, userMarked, withRefSentinels, applyRefHighlights, literalTags } from './usermark.js';
 import { splitFrontmatter } from './frontmatter.js';
-import { renderImage, localTarget, baseName } from './mdlinks.js';
+import { renderImage, localTarget, baseName, externalURL, externalMark } from './mdlinks.js';
 import { CHROME_ATTRS, CHROME_CLASSES, NONCE_ATTR, newNonce, stripForeignChrome, diagramParts } from './mdchrome.js';
 import { fileURL, errorText } from './api.js';
 import { toast } from './store.js';
@@ -332,6 +332,20 @@ function decorate(wrap, reuse) {
       dropCopy();
       if (parts.details) parts.details.open = true;
     }
+  }
+  // A link that really leaves the app gets the external mark and the
+  // destination as its tooltip — classified from the sanitized href, the
+  // same reading activation uses, so a lookalike string never decides it.
+  for (const a of wrap.querySelectorAll('a[href]')) {
+    const url = externalURL(a.getAttribute('href'));
+    if (!url) continue;
+    a.dataset.tip = url;
+    a.removeAttribute('title');
+    const mark = document.createElement('span');
+    mark.className = 'ext-mark';
+    mark.setAttribute('aria-hidden', 'true');
+    mark.innerHTML = externalMark();
+    a.append(mark);
   }
   // A finished block is where a mention in its prose becomes a link to the
   // thread it names, and a "#N" becomes a link to the ticket it names; the

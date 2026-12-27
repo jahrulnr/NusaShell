@@ -13,6 +13,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	"github.com/jahrulnr/nusashell/infrastructure/prompt"
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
 	toolskill "github.com/jahrulnr/nusashell/infrastructure/service/tool/skill"
 )
@@ -388,5 +389,75 @@ func TestConfinedTurnBypassesTheCommittedHead(t *testing.T) {
 		if strings.Contains(line, "<system-reminder>") {
 			t.Fatal("confined replay saw a head reminder")
 		}
+	}
+}
+
+// A GPT turn's head carries the lineage's notes ahead of the owner's own
+// sections. Switching the room to another lineage announces the removal once
+// and leaves the frozen head alone; switching back announces the notes again.
+func TestHeadCarriesModelNotesAndFollowsTheSwitch(t *testing.T) {
+	d, driver := headDeps(t, &scriptedSkillsStore{catalog: deltaCatalog("alpha")})
+	seedRoom(t, d.Convs, "lineage-room", "seed")
+	svc := &headRecordingSvc{}
+	notes := prompt.ModelPrompt(enum.LineageGPT)
+	turn := func(modelID string) *aggregate.Conversation {
+		t.Helper()
+		conv, err := d.Convs.Load(t.Context(), "lineage-room")
+		if err != nil {
+			t.Fatal(err)
+		}
+		model, err := entity.NewModel(modelID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.runTurn(t.Context(), "lineage-room", conv, driver, nil, model, svc, nil, nil, valueobject.TurnOrigin{}); err != nil {
+			t.Fatal(err)
+		}
+		return conv
+	}
+
+	turn("gpt-6.2-sol")
+	head := svc.calls[0].prompt
+	at := strings.Index(head, notes)
+	if at < 0 || at > strings.Index(head, "# Skills\n\n") {
+		t.Fatalf("GPT head must carry the notes before the other sections; at %d", at)
+	}
+	for i, step := range []struct {
+		model, want string
+		reminders   int
+	}{
+		{"openai/gpt-6.1-terra", "", 0},
+		{"deepseek-v4.1-flash", `Head section "model" was removed.`, 1},
+		{"deepseek-v4.1-flash", "", 1},
+		{"gpt-6.2-sol", notes, 2},
+	} {
+		conv := turn(step.model)
+		if svc.calls[i+1].prompt != head {
+			t.Fatalf("turn on %s moved the committed head", step.model)
+		}
+		got := headReminders(conv)
+		if len(got) != step.reminders {
+			t.Fatalf("turn on %s: reminders = %d, want %d", step.model, len(got), step.reminders)
+		}
+		if step.want != "" && !strings.Contains(got[len(got)-1], step.want) {
+			t.Fatalf("turn on %s: reminder = %q", step.model, got[len(got)-1])
+		}
+	}
+}
+
+// A lineage without notes adds nothing: its head is the shared prompt alone.
+func TestHeadOmitsModelNotesForOtherLineages(t *testing.T) {
+	d, driver := headDeps(t, &scriptedSkillsStore{catalog: deltaCatalog("alpha")})
+	conv, err := aggregate.NewConversation("other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := dservice.WithModelID(t.Context(), "deepseek-v4.1-flash")
+	head, err := d.HeadPrompt(ctx, conv, driver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(head, prompt.ModelPrompt(enum.LineageGPT)) {
+		t.Fatal("a DeepSeek head carries the GPT notes")
 	}
 }

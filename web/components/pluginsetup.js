@@ -15,7 +15,7 @@ import { useFreshness } from '../lib/freshness.js';
 import { newThreadIn } from '../lib/chat.js';
 import { pollMCPRuntime } from '../lib/mcpruntime.js';
 import { PLUGIN_MCP_PROGRAMS, PLUGIN_MCP_ADDRESSES } from '../lib/disclosures.js';
-import { Button, Dialog, Spinner, TextInput, Toggle } from './ui.js';
+import { Button, Dialog, ExternalLink, Spinner, TextInput, Toggle } from './ui.js';
 import { PluginAccounts } from './pluginaccounts.js';
 
 const arr = (x) => Array.isArray(x) ? x : [];
@@ -528,7 +528,7 @@ export function PluginSetup({ target, onClose, onChanged }) {
       <p class="text-muted text-sm mt-1">Fill in the required settings to finish setup.</p>
       <${ProgramStatus} program=${program} busy=${busy} onRetry=${retryProgram} />
       ${presetNote?.blocked && html`<p class="mt-3 text-xs text-warn">${presetNote.blocked}</p>`}
-      ${presetNote && !presetNote.blocked && html`<p class="mt-3 text-xs text-muted">${presetNote.title} settings filled in.${presetNote.help && html` <a href=${presetNote.help} target="_blank" rel="noopener noreferrer" class="text-accent hover:underline">Get an app password</a>`}</p>`}
+      ${presetNote && !presetNote.blocked && html`<p class="mt-3 text-xs text-muted">${presetNote.title} settings filled in.${presetNote.help && html` <${ExternalLink} href=${presetNote.help} class="text-accent hover:underline">Get an app password</${ExternalLink}>`}</p>`}
       <div class="grid gap-3 sm:grid-cols-2 mt-4">${visibleRows.map((row) => html`<${ConfigField} key=${row.key} p=${plugin}
         row=${condRequired.has(row.key) ? { ...row, required: true } : row} drafts=${drafts} setDrafts=${ownerSetDrafts}
         onClear=${(p, r) => { setCleared((c) => ({ ...c, [r.key]: true })); ownerSetDrafts((d) => ({ ...d, [p.id + '\0' + r.key]: undefined })); }} />`)}</div>
@@ -546,7 +546,7 @@ export function PluginSetup({ target, onClose, onChanged }) {
       ${reviewServers.length > 0 && html`<div class="mt-3">
         <p class="text-muted text-sm">${PLUGIN_MCP_PROGRAMS}</p>
         <div class="mt-2 rounded-lg bg-raised border border-line p-3 font-mono text-xs flex flex-col gap-1.5">${reviewServers.map((s) => html`<div key=${s.name} class="break-all">${s.command} ${arr(s.args).join(' ')}</div>`)}</div>
-        ${program && html`<p class="mt-2 text-xs text-faint">${[program.title || program.name, program.version, program.license].filter(Boolean).join(' · ')}${program.homepage && html` · `}${program.homepage && html`<a href=${program.homepage} target="_blank" rel="noopener noreferrer" class="text-accent hover:underline">homepage</a>`}</p>`}
+        ${program && html`<p class="mt-2 text-xs text-faint">${[program.title || program.name, program.version, program.license].filter(Boolean).join(' · ')}${program.homepage && html` · `}${program.homepage && html`<${ExternalLink} href=${program.homepage} class="text-accent hover:underline">homepage</${ExternalLink}>`}</p>`}
       </div>`}
       ${addresses.length > 0 && html`<div class=${reviewServers.length ? 'mt-4' : 'mt-3'}>
         <p class="text-muted text-sm">${PLUGIN_MCP_ADDRESSES}</p>

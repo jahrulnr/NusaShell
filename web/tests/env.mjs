@@ -40,6 +40,10 @@ Object.defineProperty(loc, 'hash', {
     queueMicrotask(() => fire('hashchange'));
   },
 });
+// href is what URL resolution reads — externalURL's default base.
+Object.defineProperty(loc, 'href', {
+  get() { return this.protocol + '//' + this.host + this.pathname + this.search + this._hash; },
+});
 globalThis.location = loc;
 
 // history.replaceState rewrites the address without a navigation or a

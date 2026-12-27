@@ -121,6 +121,10 @@ type conversationDTO struct {
 	// persisted conversation state.
 	ActiveTurnID   string `json:"activeTurnId,omitempty"`
 	ActiveTurnKind string `json:"activeTurnKind,omitempty"`
+	// ActiveTurnStartedAt is when the named live turn began — the detail
+	// projection's elapsed-time fact for the same activeTurnId. Absent
+	// with the turn, and on list items, which never pay the lookup.
+	ActiveTurnStartedAt *time.Time `json:"activeTurnStartedAt,omitempty"`
 	// Waiting is how many jobs queue behind that turn, read from the
 	// worker queue itself. Detail and list items set it, so a tab that
 	// never saw a `conversation.queued` frame still opens on the real

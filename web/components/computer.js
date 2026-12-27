@@ -13,7 +13,7 @@ import {
   removeComputer, requestPermissions, installStatusText, installPercent,
 } from '../lib/computer.js';
 import { Icon } from './icons.js';
-import { Button, ErrorBlock, PageHeader, Select, Spinner, Toggle } from './ui.js';
+import { Button, ErrorBlock, ExternalLink, PageHeader, Select, Spinner, Toggle } from './ui.js';
 
 // PACE_OPTIONS are the two speeds Optimus understands; the server
 // normalizes anything else back to natural.
@@ -123,7 +123,7 @@ export function Computer() {
               <${Button} busy=${busy === 'remove'} disabled=${!!busy} aria-label="Remove Optimus" onClick=${remove}>Remove</${Button}>`}
           </div>
         </div>
-        <p class="text-xs text-faint sm:pl-11">Optimus by Cosmic Stack · <a href=${data.licence?.url} target="_blank" rel="noopener noreferrer" class="text-accent hover:underline">${data.licence?.name} licence</a></p>
+        <p class="text-xs text-faint sm:pl-11">Optimus by Cosmic Stack · <${ExternalLink} href=${data.licence?.url} class="text-accent hover:underline">${data.licence?.name} licence</${ExternalLink}></p>
       </section>
       ${controlsVisible ? html`<section class="rounded-xl border border-line bg-panel px-4 py-3.5 flex flex-col gap-3">
         <div class="flex items-center gap-3">

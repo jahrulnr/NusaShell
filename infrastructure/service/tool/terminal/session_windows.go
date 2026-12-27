@@ -29,6 +29,6 @@ func killGroup(pid int, sig syscall.Signal) error {
 	return errors.New("process-group signals are unsupported on windows")
 }
 
-func (c *localChild) killTree() {
-	_ = c.cmd.Process.Kill()
+func (c *localChild) killTree() error {
+	return c.cmd.Process.Kill()
 }

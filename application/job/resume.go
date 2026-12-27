@@ -134,6 +134,20 @@ func (j *Resume) Execute(execCtx context.Context) (err error) {
 		if len(conv.Messages()) == 0 {
 			return apperror.New(400, "nothing to resume", nil)
 		}
+		// A resumed turn settles for the lead only when the work it carries
+		// on is a handoff's: the last real input line decides, and harness
+		// nudges and the room's own wakes never count. Marked before the run
+		// so a turn that fails or is stopped still settles.
+		handed := false
+		for i := len(conv.Messages()) - 1; i >= 0; i-- {
+			m := conv.Messages()[i]
+			if m.Role() != enum.RoleUser || m.Steer() || !m.UserType().AnswersPrompt() {
+				continue
+			}
+			handed = m.Handoff().Set()
+			break
+		}
+		j.fact.sidekickTurn(factTurnID, handed)
 		// A retry is a turn: the pick parked for the next turn belongs to it,
 		// applied before anything reads the room's runtime.
 		consumedAt, applied, err = applyPendingSelection(ctx, d, conv, onEvent)
@@ -248,6 +262,7 @@ func (j *Resume) Execute(execCtx context.Context) (err error) {
 		if err := ex.resume(ctx, d, j, conv, driver, onEvent); err != nil {
 			return err
 		}
+		j.fact.sidekickReport(ctx, d.Convs, convID)
 		// A retried channel turn answers its chat too: the fact carries
 		// the destination the retry re-authorized, and the shared reply
 		// capture picks this turn's answer the way Send's does.

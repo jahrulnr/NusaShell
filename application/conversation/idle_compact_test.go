@@ -11,6 +11,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 )
 
 // foldCountingSvc counts the scratch dialogues folds run — one per
@@ -232,4 +233,82 @@ func TestIdleFoldStopsOnShutdown(t *testing.T) {
 	if got := svc.folds.Load(); got != 0 {
 		t.Fatalf("fold ran after shutdown: %d", got)
 	}
+}
+
+// A room whose own background work will wake it keeps its history: the fold
+// is skipped for a session opened with wake, a finish it has not read, and a
+// working sidekick. A session that never asked to wake the room does not
+// hold it.
+func TestIdleFoldHeldByBackgroundWork(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, app *ConversationApp, svc *blockingTurnSvc)
+		folds int32
+	}{
+		{"wake session", func(t *testing.T, app *ConversationApp, _ *blockingTurnSvc) {
+			useTerminals(t, app, dservice.LiveExecSession{ID: 1}, dservice.LiveExecSession{ID: 2, Wake: true})
+		}, 0},
+		{"session without wake", func(t *testing.T, app *ConversationApp, _ *blockingTurnSvc) {
+			useTerminals(t, app, dservice.LiveExecSession{ID: 1})
+		}, 1},
+		{"unread finish", func(t *testing.T, app *ConversationApp, _ *blockingTurnSvc) {
+			c := dservice.Completion{Source: "session", ID: "1", Status: "exited"}
+			if _, err := app.depsSnapshot().Convs.SaveCompletions(t.Context(), "room", []dservice.Completion{c}); err != nil {
+				t.Fatal(err)
+			}
+		}, 0},
+		{"working sidekick", func(t *testing.T, app *ConversationApp, svc *blockingTurnSvc) {
+			side, err := aggregate.NewConversation("side")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := side.SetSidekickOf("room"); err != nil {
+				t.Fatal(err)
+			}
+			if err := app.depsSnapshot().Convs.Save(t.Context(), side); err != nil {
+				t.Fatal(err)
+			}
+			svc.armed.Store(true)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				_, _ = app.Send(context.Background(), "side", "gw1", "m1", "work", nil, appjob.SendOptions{}, nil)
+			}()
+			select {
+			case <-svc.entered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the sidekick's turn never started")
+			}
+			t.Cleanup(func() { close(svc.release); <-done })
+		}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &blockingTurnSvc{entered: make(chan struct{}), release: make(chan struct{})}
+			app, _ := compactApp(t, svc, 0)
+			seedFoldableRoom(t, app)
+			tc.setup(t, app, svc)
+			app.armIdleFold("room", time.Now().Add(idleLead(app)+50*time.Millisecond))
+			if tc.folds > 0 {
+				waitFold(t, &svc.foldCountingSvc, tc.folds)
+				return
+			}
+			time.Sleep(300 * time.Millisecond)
+			if got := svc.folds.Load(); got != 0 {
+				t.Fatalf("fold calls = %d, want 0 while background work is pending", got)
+			}
+		})
+	}
+}
+
+// useTerminals gives the app canned live sessions and takes them away before
+// the app's own shutdown, which the double does not implement.
+func useTerminals(t *testing.T, app *ConversationApp, live ...dservice.LiveExecSession) {
+	t.Helper()
+	set := func(terms dservice.TerminalSessions) {
+		app.mu.Lock()
+		app.deps.Terminals = terms
+		app.mu.Unlock()
+	}
+	set(&fakeExecTerms{live: live})
+	t.Cleanup(func() { set(nil) })
 }

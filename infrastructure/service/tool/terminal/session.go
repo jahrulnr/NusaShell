@@ -60,7 +60,18 @@ type terminalSession struct {
 	// tell a shell (typed lines are commands) from a REPL or editor (they are
 	// input).
 	command string
-	child   child
+	// label is the owner's live-list row: the agent's description, or the
+	// command itself when it gave none. startedAt orders the list.
+	label     string
+	startedAt time.Time
+	child     child
+	// wake is the session's opt-in to reporting its exit; ownerStop marks
+	// an end the owner asked for, so the watcher reports "stopped" rather
+	// than a signal failure. Both are read under mu; stopMu serializes
+	// owner stops against the reaper.
+	wake      bool
+	ownerStop bool
+	stopMu    sync.Mutex
 
 	done      chan struct{} // closed when Wait() returns
 	readerEOF chan struct{} // closed when the output stream hits EOF
@@ -110,17 +121,29 @@ type child interface {
 	// Wait blocks until the process itself has ended. A descendant that
 	// keeps the output open never holds it back.
 	Wait() dservice.ProcessExit
-	// Kill ends the process tree and releases the streams, which unblocks
-	// a parked Read or Write.
-	Kill()
+	// Kill ends the process tree for the owner and reports a signal
+	// that could not be delivered; the session then stays live for a
+	// retry. It releases the streams once the end was signaled.
+	Kill() error
+	// ForceKill is the best-effort reaper: it ends the tree and
+	// releases the streams even when the signal fails, reporting
+	// whether the end was signaled so a reap wait can finish.
+	ForceKill() error
 }
 
 // startSession runs a started child as a session. A session must outlive
 // the tool call that opened it, so nothing here is bound to a caller ctx.
 func startSession(req dservice.TerminalOpenRequest, c child) *terminalSession {
+	label := strings.TrimSpace(req.Description)
+	if label == "" {
+		label = req.Command
+	}
 	s := &terminalSession{
 		tty:         req.TTY,
 		command:     req.Command,
+		label:       label,
+		startedAt:   time.Now(),
+		wake:        req.Wake,
 		child:       c,
 		done:        make(chan struct{}),
 		readerEOF:   make(chan struct{}),
@@ -254,9 +277,21 @@ func (c *localChild) Wait() dservice.ProcessExit {
 	return exit
 }
 
-func (c *localChild) Kill() {
-	c.killTree()
+func (c *localChild) Kill() error {
+	if err := c.killTree(); err != nil {
+		return err
+	}
 	_ = c.stream.Close()
+	return nil
+}
+
+// ForceKill ends the tree even when the signal fails — the stream
+// closes regardless, and the error tells the reaper there is no exit
+// to wait for.
+func (c *localChild) ForceKill() error {
+	err := c.killTree()
+	_ = c.stream.Close()
+	return err
 }
 
 // append drops bytes into pending under the cap — the oldest bytes go and
@@ -493,12 +528,50 @@ func (s *terminalSession) Terminate() {
 	if !s.terminated.CompareAndSwap(false, true) {
 		return
 	}
-	s.child.Kill()
-	<-s.done
+	s.stopMu.Lock()
+	// ForceKill reports whether the end was signaled; a signal that
+	// failed leaves the process running, so there is no reap to wait
+	// for — waiting on done would hang until it exits on its own.
+	err := s.child.ForceKill()
+	s.stopMu.Unlock()
+	if err == nil {
+		<-s.done
+	}
 	// Reap the reader goroutine — bounded in case it is parked on a
 	// stream whose far end an escaped process still holds.
 	select {
 	case <-s.readerEOF:
 	case <-time.After(waitDelay):
 	}
+}
+
+// stop is the owner's end of a live session: it signals the process
+// tree, claims the exit only once the signal landed, and waits for the
+// reap. A kill that fails claims nothing — the exit then reads as
+// whatever it naturally was — and leaves the session live for a retry.
+// Unlike Terminate it reports the failure instead of swallowing it.
+func (s *terminalSession) stop() error {
+	s.stopMu.Lock()
+	defer s.stopMu.Unlock()
+	// A reaper that already owns the end — Terminate's CAS or a natural
+	// exit — leaves nothing for an owner stop to claim.
+	if s.exited.Load() || s.terminated.Load() {
+		return dservice.ErrTerminalSessionGone
+	}
+	if err := s.child.Kill(); err != nil {
+		return err
+	}
+	// The claim lands under the mutex the exit watcher reads it with,
+	// and only on a delivered signal — never set-then-cleared, so a
+	// failed kill cannot leave a stale claim behind.
+	s.mu.Lock()
+	s.ownerStop = true
+	s.mu.Unlock()
+	<-s.done
+	// Same bounded reader reap as Terminate.
+	select {
+	case <-s.readerEOF:
+	case <-time.After(waitDelay):
+	}
+	return nil
 }

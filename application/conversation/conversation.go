@@ -115,6 +115,10 @@ type ConversationApp struct {
 	// Fork disarms it; only a settled turn re-arms. Lazy-init so literal
 	// test apps work.
 	idleFolds map[string]*time.Timer
+	// completionTimers holds each room's armed completion-batch timer: the
+	// finishes a burst reports wake the room once, after the window closes,
+	// instead of spending a turn per arrival. Same lazy-init rule.
+	completionTimers map[string]*time.Timer
 	// steering maps a live turn id to the mailbox its send bound: the app owns
 	// the mailbox, and a transport that names a turn reaches it here instead of
 	// keeping one of its own. Cleared when the send returns.
@@ -656,6 +660,14 @@ func (app *ConversationApp) armIdleFold(convID string, expiresAt time.Time) {
 		delete(app.idleFolds, convID)
 		app.mu.Unlock()
 
+		if app.awaitsBackground(convID) {
+			log := app.depsSnapshot().Log
+			if log == nil {
+				log = slog.Default()
+			}
+			log.Info("idle compaction held: background work will wake the room", "conversation", convID)
+			return
+		}
 		res := make(chan error, 1)
 		j := &appjob.Compact{Ctx: context.Background(), Idle: true}
 		j.Result = res
@@ -684,6 +696,34 @@ func (app *ConversationApp) armIdleFold(convID string, expiresAt time.Time) {
 		app.idleFolds = map[string]*time.Timer{}
 	}
 	app.idleFolds[convID] = timer
+}
+
+// awaitsBackground reports whether work this room started will wake it with a
+// result: a live exec session opened with wake, a sidekick still working, or a
+// finish the room has not read yet. Such a room is in the middle of its task,
+// so folding it away trades the detail its next step needs for one cache
+// write. A session that never asked to wake the room (a dev server) does not
+// count: nothing says the room is coming back for it.
+func (app *ConversationApp) awaitsBackground(convID string) bool {
+	deps := app.depsSnapshot()
+	if deps.Terminals != nil {
+		for _, s := range deps.Terminals.Live(convID) {
+			if s.Wake {
+				return true
+			}
+		}
+	}
+	if len(app.PendingCompletions(convID)) > 0 {
+		return true
+	}
+	side, ok, err := app.Sidekick(context.Background(), convID)
+	if err != nil || !ok {
+		return false
+	}
+	app.mu.Lock()
+	w := app.workers[side.ID]
+	app.mu.Unlock()
+	return w != nil && (w.Running() != nil || w.Depth() > 0)
 }
 
 func (app *ConversationApp) submit(convID string, j queuedJob, detached bool, refuseIf func(*worker.Worker) bool) (int, error) {

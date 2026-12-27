@@ -304,13 +304,23 @@ func TestConversationListPaging(t *testing.T) {
 	}
 }
 
-type scriptedTurn struct{ id, kind, room string }
+type scriptedTurn struct {
+	id, kind, room string
+	startedAt      time.Time
+}
 
 func (s scriptedTurn) ActiveTurn(conversationID string) (string, string, bool) {
 	if s.id == "" || conversationID != s.room {
 		return "", "", false
 	}
 	return s.id, s.kind, true
+}
+
+func (s scriptedTurn) ActiveTurnStartedAt(conversationID, turnID string) (time.Time, bool) {
+	if s.startedAt.IsZero() || conversationID != s.room || turnID != s.id {
+		return time.Time{}, false
+	}
+	return s.startedAt, true
 }
 
 func TestConversationDetailActiveTurn(t *testing.T) {
@@ -351,6 +361,51 @@ func TestConversationDetailActiveTurn(t *testing.T) {
 	for _, item := range decodeBody(t, rec)["data"].([]any) {
 		if _, ok := item.(map[string]any)["activeTurnId"]; ok {
 			t.Fatal("list without a turn hub must omit activeTurnId")
+		}
+	}
+}
+
+// activeTurnStartedAt is the detail read's elapsed-time fact for the turn
+// activeTurnId names — present only there, only while the hub still holds
+// the turn, and never on a list item, which pays no second lookup.
+func TestConversationDetailActiveTurnStartedAt(t *testing.T) {
+	fc := &fakeConversations{infos: []drepo.ConversationInfo{mkInfo("c_1"), mkInfo("c_2")}}
+	started := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+	h := newTestHandler(t, Deps{
+		Conversations: fc,
+		LiveTurns:     scriptedTurn{id: "t_live", kind: "send", room: "c_1", startedAt: started},
+	})
+	doc := decodeBody(t, do(t, h, "GET", "/api/conversations/c_1", "", ""))
+	if doc["activeTurnId"] != "t_live" {
+		t.Fatalf("detail turn: %v", doc["activeTurnId"])
+	}
+	got, ok := doc["activeTurnStartedAt"].(string)
+	if !ok || got != started.Format(time.RFC3339) {
+		t.Fatalf("activeTurnStartedAt = %v, want %s", doc["activeTurnStartedAt"], started.Format(time.RFC3339))
+	}
+	// A room whose turn the hub cannot date omits the field, and so does
+	// every list item even for the live room.
+	h = newTestHandler(t, Deps{
+		Conversations: fc,
+		LiveTurns:     scriptedTurn{id: "t_live", kind: "send", room: "c_1"},
+	})
+	if _, ok := decodeBody(t, do(t, h, "GET", "/api/conversations/c_1", "", ""))["activeTurnStartedAt"]; ok {
+		t.Fatal("a turn with no admission stamp must omit activeTurnStartedAt")
+	}
+	h = newTestHandler(t, Deps{
+		Conversations: fc,
+		LiveTurns:     scriptedTurn{id: "t_live", kind: "send", room: "c_1", startedAt: started},
+	})
+	rec := do(t, h, "GET", "/api/conversations?limit=10", "", "")
+	for _, item := range decodeBody(t, rec)["data"].([]any) {
+		m := item.(map[string]any)
+		if m["id"] == "c_1" {
+			if m["activeTurnId"] != "t_live" {
+				t.Fatalf("list item for the live room must carry the turn: %v", m)
+			}
+			if _, ok := m["activeTurnStartedAt"]; ok {
+				t.Fatalf("list item must never carry activeTurnStartedAt: %v", m)
+			}
 		}
 	}
 }

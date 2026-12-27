@@ -214,10 +214,13 @@ immediately and one instance serves all providers (`completion.go`).
 Headers: `Authorization: Bearer <gw.ApiKey()>`, `Content-Type: application/json`,
 plus optional `HTTP-Referer`/`X-Title` (OpenRouter attribution, fed from
 `Options.Referer`/`Options.Title`). Every adapter also sends `wire.UserAgent()`:
-`NusaShell/<version> (+https://github.com/jahrulnr/NusaShell)`. One provider
-quirk is baked in: when the endpoint contains `opencode.ai`, the adapter sets
-`x-opencode-session` to the conversation ID. Quirks like this live here
-precisely so the rest of the system never sees them.
+`NusaShell/<version> (+https://github.com/jahrulnr/NusaShell)`. Two provider
+quirks are baked in: on an `opencode.ai` endpoint the adapter sets
+`x-opencode-session` to the conversation ID, and on the ChatGPT-plan backend
+(`chatgpt.com`) the Responses adapter sets `session-id`, `thread-id`, and
+`x-client-request-id` to it. That backend picks the machine holding the prompt
+cache from `session-id`; `prompt_cache_key` in the body is not enough. Quirks
+like these live here precisely so the rest of the system never sees them.
 
 ### Messages, tools, and media on the wire
 

@@ -755,7 +755,8 @@ nothing was allocated — and no turn frames follow.
 connected socket** when a stored resource changed outside a turn: a
 room's history (a reply delivered to a linked chat with files, the
 chat's delivered/read receipt, a worker spawn), a project ticket or one
-of its comments, or a provider record. Like `conversation.activity` it
+of its comments, a provider record, or a room's live exec-session
+roster. Like `conversation.activity` it
 carries no `seq`, is never journaled, and has no top-level
 `conversationId`; the payload names the resource.
 
@@ -767,13 +768,16 @@ carries no `seq`, is never journaled, and has no top-level
   `"memory-suggestion"`, `"automation"`, `"watcher"`, `"persona"`,
   `"fusion"`, `"agent"`, `"mcp-server"`, `"contact"`, `"plugin"`,
   `"project"`, `"skill"`, `"setting"`, `"profile"`, `"browser-login"`,
-  `"browser-profile"`, or `"ssh-target"`.
+  `"browser-profile"`, `"ssh-target"`, or `"exec-sessions"`.
 - `id` — the changed resource: the conversation id, the ticket id, the
   provider id, the memory or learned-line id, the suggestion id, the
   automation id, the
   watcher id, the persona id, the fusion id, the agent id, the MCP
   server id, the contact id, the plugin id (also for its accounts), the
-  project id, the browser login id, the browser profile name, or the SSH target id. A
+  project id, the browser login id, the browser profile name, the SSH
+  target id, or — for `exec-sessions` — the room whose live
+  `exec_session` roster changed (a session registered, exited, or was
+  evicted; re-read `GET /api/conversations/{id}/exec-sessions`). A
   bulk change — a scope delete, an archive purge, a
   reset, bulk dismissals, an automation run sweep, a watcher
   collection write, a contact collection write (a group, a join

@@ -193,6 +193,10 @@ type engine struct {
 	// workloads is the shared CPU/memory boundary exec, sessions, and
 	// locally launched agents run under; serve closes it at shutdown.
 	workloads *serviceworkload.Supervisor
+	// terminals is the agent exec-session registry — the owner surface
+	// lists and stops through the conversation app; serve hangs the
+	// exec-sessions resource.changed notice off it.
+	terminals *toolexec.SessionStore
 	// mediaTools are the media role tools provider rooms run natively; the
 	// server also serves the same instances as the "media" MCP catalog for
 	// ACP rooms.
@@ -1078,6 +1082,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		tools:           tools,
 		toolOutputs:     toolOutputs,
 		workloads:       workloads,
+		terminals:       terminals,
 		mediaTools:      mediaTools,
 		mcpTools:        mcpTools,
 		planEvents:      planEvents,

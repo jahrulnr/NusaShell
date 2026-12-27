@@ -119,6 +119,9 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 	// that declares none keeps the old attach-and-let-the-encoder-degrade
 	// behaviour.
 	ctx = dservice.WithModelModalities(ctx, model.InputModalities())
+	// The room's own model id is updated only after the turn, so the head
+	// reads the model this turn really calls from here.
+	ctx = dservice.WithModelID(ctx, model.ID())
 	ctx = dservice.WithConversationID(ctx, convID)
 	// The turn's scratch pad and the room's tool allowlist bind here, once,
 	// before the offered list is cut: every choke point — the wire list,

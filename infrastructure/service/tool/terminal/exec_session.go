@@ -35,8 +35,8 @@ func NewExecSessionTool(store dservice.TerminalSessions) (dservice.Tool, error) 
 	}
 	schema, err := valueobject.NewToolSchema(
 		"exec_session",
-		"Run a shell command in a persistent terminal session. Waits yield_time_ms, then returns the output plus either the exit code or a session id for ongoing interaction through write_stdin. Use tty only for programs that require a real terminal or interactive stdin (isatty checks, password prompts, REPLs) — the default pipes backend suits everything else but has closed stdin, so write_stdin on it only accepts the Ctrl-C byte. Sessions survive turn interruption and die with the conversation.",
-		json.RawMessage(`{"type":"object","properties":{"command":{"type":"string","description":"Shell command to execute"},"description":{"type":"string","description":"Optional: a few words on what this run is for, shown to the owner and to a lead thread (e.g. \"Run the control package tests\"). Never executed."},"tty":{"type":"boolean","description":"Allocate a pseudo-terminal — required for isatty-checking programs and any interactive stdin through write_stdin; default false"},"yield_time_ms":{"type":"integer","description":"Milliseconds to wait for initial output before returning the session id — default 10000, clamped 250-30000"},"wake":{"type":"boolean","description":"Report this session's exit to the room so the result is read on its next turn, waking it when it is idle. Off by default: a session that does not ask reports nothing"},"allow_broad_kill":{"type":"boolean","description":"Allow a session command that stops every matching process (pkill, killall, fuser -k, kill -9 of a pattern). Off by default: it can kill other threads' work, an agent's process, or this server"}},"required":["command"]}`),
+		"Run a shell command in a persistent terminal session. Waits yield_time_ms, then returns the output plus either the exit code or a session id for ongoing interaction through write_stdin. Use tty only for programs that require a real terminal or interactive stdin (isatty checks, password prompts, REPLs) — the default pipes backend suits everything else but has closed stdin, so write_stdin on it only accepts the Ctrl-C byte. Sessions survive turn interruption and appear in the owner’s composer tray while running. Use wake: true to receive the final result without polling.",
+		json.RawMessage(`{"type":"object","properties":{"command":{"type":"string","description":"Shell command to execute"},"description":{"type":"string","description":"Optional: a few words on what this run is for, shown in the owner’s tray and to a lead thread (e.g. \"Run the control package tests\"). Never executed."},"tty":{"type":"boolean","description":"Allocate a pseudo-terminal — required for isatty-checking programs and any interactive stdin through write_stdin; default false"},"yield_time_ms":{"type":"integer","description":"Milliseconds to wait for initial output before returning the session id — default 10000, clamped 250-30000"},"wake":{"type":"boolean","description":"Report this session's exit or owner stop as a completion. It wakes an idle room or is read on its next turn when busy. Off by default; the tray still shows running sessions."},"allow_broad_kill":{"type":"boolean","description":"Allow a session command that stops every matching process (pkill, killall, fuser -k, kill -9 of a pattern). Off by default: it can kill other threads' work, an agent's process, or this server"}},"required":["command"]}`),
 		true,
 		enum.ToolPermissionAgent,
 	)
@@ -59,7 +59,10 @@ func (tool *ExecSessionTool) Execute(ctx context.Context, call entity.ToolCall, 
 		return dservice.ToolResult{}, fmt.Errorf("exec_session conversation id: %w", err)
 	}
 	var input struct {
-		Command     string `json:"command"`
+		Command string `json:"command"`
+		// Description labels the session for the owner's live list; it is
+		// never executed.
+		Description string `json:"description"`
 		TTY         bool   `json:"tty"`
 		YieldTimeMS int    `json:"yield_time_ms"`
 		// Wake opts this session in to reporting its exit; absent means off.
@@ -82,10 +85,11 @@ func (tool *ExecSessionTool) Execute(ctx context.Context, call entity.ToolCall, 
 
 	yield := clampYield(input.YieldTimeMS, defaultSessionYield, minSessionYield, maxSessionYield)
 	sess, err := tool.store.Open(ctx, convID, dservice.TerminalOpenRequest{
-		Command: input.Command,
-		Dir:     dservice.WorkspaceDir(ctx),
-		TTY:     input.TTY,
-		Wake:    input.Wake,
+		Command:     input.Command,
+		Dir:         dservice.WorkspaceDir(ctx),
+		TTY:         input.TTY,
+		Description: input.Description,
+		Wake:        input.Wake,
 	})
 	if err != nil {
 		return dservice.ToolResult{}, fmt.Errorf("exec_session: %w", err)

@@ -31,21 +31,23 @@ func Fusion(app *appcontrol.App) Catalog {
 				failed, or stopped with its report. While the call waits you cannot act; do not check on the sidekick's
 				work. A release and another wait can cause another model request. The wait ends early with status "running" when new input
 				reaches you (answer it, then call sidekick_wait — or sidekick to redirect the work), when the sidekick
-				needs the owner's permission (tell the owner, then call sidekick_wait), or when the sidekick asks a
+				needs the owner's permission (tell the owner), or when the sidekick asks a
 				question (answer it with sidekick_answer, or take it to the owner). A configured wait window can also
-				release "wait_window" — the work continues; call sidekick_wait again. A progress-capable client may
+				release "wait_window" — the work continues; you can end your turn or wait again. A progress-capable client may
 				instead wait without a periodic window when the fusion allows it. The client may still end a call earlier.
 				With wait false the call returns status "running" as soon as the brief is delivered, so you can
-				do independent work meanwhile; then call sidekick_wait for the report. Calling this while the sidekick
+				end your turn. The room gets a completion with a report pointer when the sidekick finishes, or a
+				request id when it asks a question or needs owner approval. Do not poll. Use sidekick_wait only
+				if you want to keep the turn open. Calling this while the sidekick
 				is still working folds your message into that work as an update, never a second sidekick. The message
 				is the brief: goal, settled plan and exact interfaces, files not to touch, runtime state, verification
 				commands with what counts as passing, edge cases, and the evidence to return.`),
 				InputSchema: schema(map[string]any{
 					"message": str("The brief, or an update to the running one"),
-					"wait":    flag("false returns as soon as the brief is delivered, so you can do independent work meanwhile; then call sidekick_wait. Default true."),
+					"wait":    flag("False returns when the brief is delivered. You can end the turn and receive a completion instead of waiting. Default true."),
 				}, "message")},
-			{Name: wait, Description: oneLine(`Wait again for the report of the sidekick's current handoff, after a wait
-				ended early for new input, a permission, a question, or a wait_window release. Waits until the sidekick
+			{Name: wait, Description: oneLine(`Optionally wait for the report of the sidekick's current handoff instead of ending the turn
+				and receiving a completion. Can wait again after new input, a permission, a question, or a wait_window release. Waits until the sidekick
 				finishes and returns completed, failed, or stopped with the report; it ends early only for the same
 				reasons. A configured wait window can release "wait_window"; call again to keep waiting. A progress-capable
 				client may instead wait without a periodic window when the fusion allows it. The client may still end a call
@@ -54,15 +56,15 @@ func Fusion(app *appcontrol.App) Catalog {
 			{Name: stop, Description: oneLine(`Stop the sidekick's running work. Its context stays, so the next sidekick
 				call continues it; files it already touched stay as they are.`),
 				InputSchema: schema(map[string]any{})},
-			{Name: answer, Description: oneLine(`Answer the question your sidekick asked — the one a wait released on
-				with released "waiting_on_question". Answer it yourself when the answer is yours to give: implementation,
+			{Name: answer, Description: oneLine(`Answer the question your sidekick asked — identified in its completion or a wait
+				released with "waiting_on_question". Answer it yourself when the answer is yours to give: implementation,
 				design inside the brief, a direction you set. When it needs the owner's decision (scope, a product
 				preference, anything outside your brief), ask the owner first and answer in their words. accept carries
 				content matching question.schema for a form; for mode question use {"selected":["option-id"],"custom":"text"} as allowed by answerType and allowCustom. decline refuses; cancel withdraws it. The answer is recorded as
 				yours in the sidekick's thread. A permission is never answered here — it stays the owner's. 409 when the
 				owner answered first.`),
 				InputSchema: schema(map[string]any{
-					"id":      str("Required: the question id from the release's question.id"),
+					"id":      str("Required: the question id from the completion or the release's question.id"),
 					"action":  map[string]any{"type": "string", "enum": []string{"accept", "decline", "cancel"}, "description": "accept answers; decline refuses; cancel withdraws the question"},
 					"content": map[string]any{"type": "object", "description": "For accept: a form answer matching question.schema, or for mode question {selected: [option IDs], custom: text} as allowed by answerType and allowCustom"},
 				}, "action")},

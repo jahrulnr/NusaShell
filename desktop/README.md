@@ -71,6 +71,12 @@ shortcut` remove the WebUI entry while Desktop is installed, and
 
 ## Desktop-native browser
 
+Primary-click an external HTTP(S) link in the app or terminal to open it
+in the thread’s **Browser** pane. The app shows the destination on hover.
+If the pane cannot open it, the app shows an error instead of launching
+your OS browser. Modified clicks and `mailto:` keep their usual behavior.
+Core opened in an ordinary browser is unchanged.
+
 The shell runs **one** native browser per Electron run — a
 `NativeBrowser` plus the loopback MCP bridge server — and registers it
 with the running Core as a **lease**, whichever way the Core was reached:

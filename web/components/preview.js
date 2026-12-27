@@ -3,9 +3,12 @@
 // server sends at most the window shown; media and PDFs load directly.
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import hljs from '/vendor/highlight/highlight.min.mjs';
-import { useStore, state, emit } from '../lib/store.js';
+import { useStore, state, emit, toast, currentRoomId } from '../lib/store.js';
 import { renderInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
 import { baseName, fileLine } from '../lib/mdlinks.js';
+import { request, errorText } from '../lib/api.js';
+import { room, freshRoom, navigate } from '../lib/chat.js';
+import { placeParams } from '../lib/place.js';
 import { diagramParts } from '../lib/mdchrome.js';
 import { Icon } from './icons.js';
 import { Player } from './player.js';
@@ -82,21 +85,93 @@ export function openDiagramKey(ev) {
   return true;
 }
 
+// linkSeq numbers the file-link reads this page has out: a newer click
+// owns the outcome, so a slow resolve never lands over it.
+let linkSeq = 0;
+
+// linkPlace reads where a file link's resolve request goes and which
+// room's Files tab a folder answer belongs to. The href's own place wins
+// — a thread's files route or a place query — and a link naming no place
+// uses the room or draft the owner is composing in. room is true only
+// when the href named a conversation: that is the one destination a click
+// navigates to.
+function linkPlace(a) {
+  const href = a.getAttribute('href') || '';
+  const [base, query = ''] = href.split('?');
+  const params = new URLSearchParams(query);
+  params.set('resolve', '1');
+  const conv = /\/api\/conversations\/([^/?]+)\/files$/.exec(base)?.[1] || params.get('conversationId') || '';
+  const placed = conv || ['projectId', 'workspace', 'environmentTargetId'].some((k) => params.has(k));
+  if (!placed) {
+    const r = currentRoomId() ? room(currentRoomId()) : freshRoom();
+    for (const [k, v] of Object.entries(placeParams(r))) if (v) params.set(k, v);
+  }
+  return {
+    url: base + '?' + params.toString(),
+    key: conv || currentRoomId() || freshRoom().key,
+    room: !!conv,
+  };
+}
+
+// openFolderLink spends a resolved folder on its room: r.filesNav is the
+// one pending navigation FilesPane consumes — this room's own record, so
+// another room's link cannot land here — and the Files tab is armed
+// unless the owner already chose another tab while the read was out. A
+// link that named its room navigates there when it is not the one on
+// screen.
+function openFolderLink(target, path, paneBefore, dest) {
+  target.filesNav = { path };
+  if (target.pane === paneBefore) {
+    target.pane = 'files';
+    target.paneLast = 'files';
+  }
+  emit();
+  if (dest.room && dest.key !== currentRoomId()) navigate('#/c/' + encodeURIComponent(dest.key));
+}
+
 // openFileLink opens the local file a rendered Markdown link names, at the
-// line its editor position points at, in the preview overlay. Every surface
-// that renders Markdown delegates its file links here, so a click never
-// leaves the app for a tab of raw text. A modified click keeps the
-// browser's own handling.
+// line its editor position points at, in the preview overlay — or, when
+// the path resolves to a folder inside the place's folders, the Files tab
+// at that folder. Every surface that renders Markdown delegates its file
+// links here, so a click never leaves the app for a tab of raw text. The
+// kind is the server's answer (resolve=1 on the same file read); a file
+// keeps the preview exactly as the href always opened it and a folder
+// never opens one. A modified click keeps the browser's own handling.
 export function openFileLink(ev) {
   const a = ev.target.closest?.('a[data-file]');
   if (!a || ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) return false;
   const { path, line } = fileLine(a.dataset.file);
   if (!path) return false;
   ev.preventDefault();
-  // The renderer built the href for the room the message belongs to; only
-  // the position comes off it, so the file — not "file:line" — loads.
-  const base = (a.getAttribute('href') || '').split('?')[0] || '/api/files';
-  openPreview(`${base}?path=${encodeURIComponent(path)}`, baseName(path), line, a);
+  const seq = ++linkSeq;
+  // The route object is the click's frame of reference: a navigation while
+  // the resolve is out drops its answer entirely — a pinned link only ever
+  // navigates from the view the owner clicked in.
+  const routeAtClick = state.route;
+  const dest = linkPlace(a);
+  const target = room(dest.key);
+  const paneBefore = target.pane;
+  request('GET', dest.url).then((lp) => {
+    if (seq !== linkSeq || state.route !== routeAtClick) return;
+    if (lp?.kind === 'folder') {
+      openFolderLink(target, lp.path, paneBefore, dest);
+      return;
+    }
+    if (lp?.kind !== 'file') {
+      toast('Could not open link: unexpected response', 'error');
+      return;
+    }
+    // The preview keeps the resolve URL's place — its query minus resolve,
+    // with only the path value swapped for the clean one (no editor line).
+    const base = dest.url.split('?')[0];
+    const params = new URLSearchParams(dest.url.split('?')[1] || '');
+    params.delete('resolve');
+    params.set('path', path);
+    openPreview(`${base}?${params.toString()}`, baseName(path), line, a);
+  }).catch((err) => {
+    if (seq !== linkSeq || state.route !== routeAtClick) return;
+    toast('Could not open link: ' + errorText(err), 'error');
+  });
   return true;
 }
 

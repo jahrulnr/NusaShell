@@ -557,7 +557,7 @@ func TestAwaitReportReleasesOnItsWindow(t *testing.T) {
 		t.Fatalf("waitedSeconds = %d windowSeconds = %d, want window = %d and waited >= window", waited, seconds, want)
 	}
 	next, _ := out["next"].(string)
-	if !strings.Contains(next, "sidekick_wait") || !strings.Contains(next, "continues") {
+	if !strings.Contains(next, "sidekick_wait") || !strings.Contains(next, "end this turn and receive a completion") {
 		t.Fatalf("next = %q", next)
 	}
 	if got := turns.cancels(); len(got) != 0 {

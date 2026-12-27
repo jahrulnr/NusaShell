@@ -22,7 +22,7 @@ Relative paths (appended to base):
 SSE: `POST {base}{path}` with `Accept: text/event-stream`, `Content-Type: application/json`.
 WebSocket: same path with `https`→`wss` / `http`→`ws` (e.g. `wss://chatgpt.com/backend-api/codex/responses`). Auth headers on the upgrade. Optional permessage-deflate.
 
-Session correlation (HTTP): `session-id`, `thread-id`, `x-client-request-id`; subagent turns may send `x-openai-subagent`. Turn state may round-trip via response / WS header `x-codex-turn-state`.
+Session correlation (HTTP): `session-id`, `thread-id`, `x-client-request-id`. The ChatGPT backend derives prompt-cache affinity from `session-id`: keep it stable per conversation and equal to `prompt_cache_key`, which alone does not keep requests on the cached machine; subagent turns may send `x-openai-subagent`. Turn state may round-trip via response / WS header `x-codex-turn-state`.
 
 Auth / OAuth / account selection: [chatgpt-backend.md](chatgpt-backend.md). Legacy unary compact: [compact.md](compact.md). Public OpenAI Responses: `../openai/responses.md` (different product contract).
 

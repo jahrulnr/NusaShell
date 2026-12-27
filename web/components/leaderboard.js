@@ -23,7 +23,7 @@ import {
   createLeaderboardCollection, leaderboardKey, leaderboardView, setLeaderboardView,
 } from '../lib/leaderboard.js';
 import { WindowedList } from './windowed-list.js';
-import { cx, Spinner, ErrorBlock, Button, IconButton, Tabs, TextInput } from './ui.js';
+import { cx, Spinner, ErrorBlock, Button, ExternalLink, IconButton, Tabs, TextInput } from './ui.js';
 import { Icon, hasLogo } from './icons.js';
 import { MenuButton } from './chat.js';
 import { WindowControls } from './window-controls.js';
@@ -368,7 +368,7 @@ function FirstRun({ busy, onFetch }) {
 function Footer({ source }) {
   if (!source) return null;
   return html`<div class="mt-6 pt-4 border-t border-line text-xs text-faint">
-    Data: <a href=${source.sourceUrl} target="_blank" rel="noopener noreferrer" class="text-accent hover:underline">${source.name}</a>${source.upstreamDate ? ` (${source.upstreamDate})` : ''}
+    Data: <${ExternalLink} href=${source.sourceUrl} class="text-accent hover:underline">${source.name}</${ExternalLink}>${source.upstreamDate ? ` (${source.upstreamDate})` : ''}
   </div>`;
 }
 

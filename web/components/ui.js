@@ -4,9 +4,23 @@ import SlimSelect from '/vendor/slim-select/slimselect.es.js';
 import { state, emit, useStore, dismissToast, answerNameConflict, setNameConflictAll } from '../lib/store.js';
 import { chooseSide } from '../lib/placement.js';
 import { searchMatches } from '../lib/search.js';
+import { externalURL } from '../lib/mdlinks.js';
 import { Icon } from './icons.js';
 
 export const cx = (...a) => a.filter(Boolean).join(' ');
+
+// ExternalLink is an anchor that leaves the app: when the href is another
+// origin's http(s) address it carries the destination tooltip and the
+// external mark — the same reading lib/mdlinks.js gives Markdown links —
+// and stays a plain anchor for anything internal. class, children, and
+// target/rel pass through unchanged.
+export function ExternalLink({ href, class: cls = '', children, ...rest }) {
+  const url = externalURL(href);
+  return html`<a href=${href} target="_blank" rel="noopener noreferrer" data-tip=${url || undefined}
+    class=${cx(cls, url && 'ext-link')} ...${rest}>
+    ${children}${url ? html`<span class="ext-mark" aria-hidden="true"><${Icon} name="external" size=${12} /></span>` : null}
+  </a>`;
+}
 
 export function Spinner({ size = 14, class: cls = '' }) {
   return html`<svg class=${cx('animate-spin shrink-0', cls)} width=${size} height=${size} viewBox="0 0 24 24" fill="none" aria-hidden="true">

@@ -689,6 +689,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		appcontrol.WorkerCaps{MaxConcurrent: b.Config().Conversation.WorkersMaxConcurrent, MaxPerTurn: b.Config().Conversation.WorkersMaxPerTurn})
 	control.UseFusions(eng.fusionRepo, eng.conversations)
 	control.UseRetainedSidekicks(eng.conversations.RetainedSidekick)
+	control.UseSidekickCompletions(eng.conversations.OnCompletion)
 	// A spawn that names no runtime resolves from the live models.threads
 	// role, read on each call like the board's owner route below.
 	control.UseThreadDefault(func() (appcontrol.ThreadDefault, error) {
@@ -776,10 +777,12 @@ func serve(args []string, svc system.Service) (serveErr error) {
 			}
 		}
 	}()
-	hub.OnFinished(func(convID, _ string, origin valueobject.TurnOrigin, _ bool, err error, _ valueobject.TurnFact) {
+	hub.OnFinished(func(convID, _ string, origin valueobject.TurnOrigin, _ bool, err error, fact valueobject.TurnFact) {
 		control.TurnEnded(convID, err)
 		control.WorkerSettled(convID, err, origin.Kind == enum.TurnOriginContinue)
+		control.SidekickSettled(convID, origin, err, fact)
 	})
+	hub.OnEvent(control.SidekickEvent)
 	// A tool that quotes a time writes it in this machine's zone: the owner
 	// reads the report where the server runs, not in UTC.
 	chatLoc := time.Local
@@ -1270,6 +1273,8 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		Workspace:          eng.conversations,
 		Uploads:            eng.conversations,
 		Views:              eng.conversations,
+		ExecSessions:       eng.conversations,
+		SidekickStops:      control,
 		Feedback:           eng.conversations,
 		Updates:            updates,
 		DesktopUpdates:     desktopUpdates,
@@ -1394,6 +1399,11 @@ func (e *engine) announceWrites(hub *wsconversation.Hub) {
 	e.skillDeletions.OnChange(notice("skill"))
 	e.profileStore.OnChange(notice("profile"))
 	e.ssh.targets.OnChange(notice("ssh-target"))
+	// The room id is the notice's id: a client's exec-session list for
+	// that room re-reads on register, exit, and eviction alike.
+	e.terminals.OnChanged(func(convID string) {
+		hub.ResourceChanged(wsconversation.ResourceChange{Kind: "exec-sessions", ID: convID})
+	})
 	e.settings.OnChange(func() {
 		hub.ResourceChanged(wsconversation.ResourceChange{Kind: "setting"})
 	})

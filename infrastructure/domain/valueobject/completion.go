@@ -17,8 +17,17 @@ type Completion struct {
 	// At is when the producer reported it. The sidecar keeps arrival order, so a
 	// process that restarts reads what waited in the order it happened.
 	At time.Time `json:"at"`
+	// Occurrence tells apart finishes that share one producer handle — a
+	// sidekick's successive turns and parked requests all report under its
+	// room id. Empty keeps the released key bytes: source and id alone.
+	Occurrence string `json:"occurrence,omitempty"`
 }
 
 // Key is the value that identifies one finish: a producer reporting the same
 // exit twice is one record, not two.
-func (c Completion) Key() string { return c.Source + "\x00" + c.ID }
+func (c Completion) Key() string {
+	if c.Occurrence == "" {
+		return c.Source + "\x00" + c.ID
+	}
+	return c.Source + "\x00" + c.ID + "\x00" + c.Occurrence
+}

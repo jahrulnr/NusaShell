@@ -219,6 +219,11 @@
 .md li:has(> input[type=checkbox]) { list-style: none; margin-left: -1.3em; }
 .md input[type=checkbox] { margin-right: .45em; vertical-align: -1px; accent-color: var(--accent); }
 .md a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+/* The external-link mark: the same glyph Icon name "external" draws,
+   shrunk to the text's size and set on its baseline after a short gap —
+   inside Markdown anchors and the shared ExternalLink component alike. */
+.ext-mark { display: inline-flex; align-items: center; margin-left: .3em; vertical-align: -0.1em; }
+.ext-mark svg { width: .8em; height: .8em; }
 .md strong { font-weight: 600; }
 .md blockquote { border-left: 3px solid var(--line); padding-left: .9em; color: var(--muted); }
 .md hr { border: 0; border-top: 1px solid color-mix(in srgb, var(--fg) 22%, transparent); margin: 1.4em 0; }

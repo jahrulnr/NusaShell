@@ -2,6 +2,7 @@ package conversation
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"io/fs"
 	"net/http"
@@ -44,6 +45,16 @@ func (f fileWorkspace) OpenFile(_ context.Context, _ appconversation.Place, path
 		return nil, nil, "", err
 	}
 	return rc, info, path, nil
+}
+
+func (f fileWorkspace) ResolveLinkedPath(_ context.Context, _ appconversation.Place, path string) (appconversation.LinkedPath, error) {
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(f.root, path)
+	}
+	if st, err := os.Stat(path); err == nil && st.IsDir() {
+		return appconversation.LinkedPath{Kind: "folder", Path: path}, nil
+	}
+	return appconversation.LinkedPath{Kind: "file", Path: path}, nil
 }
 
 func fileRoute(t *testing.T, root string) *gin.Engine {
@@ -109,6 +120,47 @@ func TestFilesRouteServesTextInline(t *testing.T) {
 	}
 	if got := rec.Header().Get("Content-Type"); got != "text/plain; charset=utf-8" {
 		t.Fatalf("download content type = %q — download keeps the chosen type", got)
+	}
+}
+
+// resolve=1 answers what the path is — file or folder — as JSON on both
+// files routes instead of streaming bytes.
+func TestFilesRouteResolve(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "sub")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(root, "a.go")
+	if err := os.WriteFile(file, []byte("package a"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := fileRoute(t, root)
+
+	for _, target := range []string{
+		"/api/files?path=" + urlQuery(dir) + "&resolve=1",
+		"/api/conversations/c1/files?path=" + urlQuery(dir) + "&resolve=1",
+	} {
+		rec := getFile(t, r, target)
+		if rec.Code != 200 {
+			t.Fatalf("%s = %d: %s", target, rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("Content-Type"); !strings.HasPrefix(got, "application/json") {
+			t.Fatalf("resolve content type = %q", got)
+		}
+		var lp appconversation.LinkedPath
+		if err := json.Unmarshal(rec.Body.Bytes(), &lp); err != nil {
+			t.Fatalf("resolve body: %v", err)
+		}
+		if lp.Kind != "folder" || lp.Path != dir {
+			t.Fatalf("resolve = %+v, want folder %s", lp, dir)
+		}
+	}
+
+	rec := getFile(t, r, "/api/files?path="+urlQuery(file)+"&resolve=1")
+	var lp appconversation.LinkedPath
+	if err := json.Unmarshal(rec.Body.Bytes(), &lp); err != nil || lp.Kind != "file" || lp.Path != file {
+		t.Fatalf("file resolve = %+v, %v", lp, err)
 	}
 }
 

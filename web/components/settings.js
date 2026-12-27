@@ -14,7 +14,7 @@ import { API_STYLES, AGGREGATORS, STYLE_SHORT, MODEL_TYPES, UNUSED_MODEL_TYPES, 
 import { useProviderSignIn } from '../lib/signin.js';
 import { keySignInLabel, KEY_SIGN_IN_HINT } from '../lib/keysignin.js';
 import { Icon } from './icons.js';
-import { cx, Button, Card, Checkbox, Dialog, Disclosure, ErrorBlock, EmptyState, Field, PageHeader, Row, Section, Select, Spinner, Tabs, TextInput, Toggle, TabIntro, fmtTokens, TextArea } from './ui.js';
+import { cx, Button, Card, Checkbox, Dialog, Disclosure, ErrorBlock, EmptyState, ExternalLink, Field, PageHeader, Row, Section, Select, Spinner, Tabs, TextInput, Toggle, TabIntro, fmtTokens, TextArea } from './ui.js';
 import { NumberField } from './fields.js';
 import { MenuButton } from './chat.js';
 import { WindowControls } from './window-controls.js';
@@ -469,7 +469,7 @@ function SignInView({ view }) {
     const url = view.verificationUrl || '';
     const safe = url.startsWith('https://') || url.startsWith('http://');
     const link = safe
-      ? html`<a href=${url} target="_blank" rel="noopener noreferrer" class="text-accent hover:underline break-all">${url}</a>`
+      ? html`<${ExternalLink} href=${url} class="text-accent hover:underline break-all">${url}</${ExternalLink}>`
       : url;
     return html`<div class="flex flex-col gap-1 text-xs text-muted">
       <p>Open ${link} and enter the code ${view.userCode}.</p>
@@ -918,7 +918,7 @@ function ModelRow({ model: m, providerStyle, onChange, onRemove }) {
         <span class="text-xs text-muted">Prompt cache</span>
         <${Select} label="Prompt cache" value=${promptCacheTtlValue(m.promptCacheTtl)}
           options=${PROMPT_CACHE_TTLS} onChange=${(v) => put('promptCacheTtl', v)} />
-        <span class="text-xs text-faint">Not declared, or 5m, or 1h. Anything else is not declared.</span>
+        <span class="text-xs text-faint">How long the provider keeps this model’s context cached. An idle thread is compacted shortly before that. Not declared counts as 5 minutes.</span>
       </label>
       <label class="flex flex-col gap-1">
         <span class="text-xs text-muted">Default reasoning effort</span>
@@ -1885,7 +1885,7 @@ function About() {
         ${u?.available && html`<div class="px-4 py-3.5 flex flex-col gap-3">
           <div class="flex items-center justify-between gap-4">
             <div><div class="text-sm font-medium">Update to ${u.latest}</div>
-              ${u.releaseUrl && html`<a class="text-xs text-accent underline" href=${u.releaseUrl} target="_blank" rel="noopener noreferrer">Release notes</a>`}</div>
+              ${u.releaseUrl && html`<${ExternalLink} class="text-xs text-accent underline" href=${u.releaseUrl}>Release notes</${ExternalLink}>`}</div>
             ${u.installable
               ? html`<${Button} kind="primary" busy=${busy === 'install'} disabled=${!!busy} onClick=${install}><${Icon} name="download" size=${14} /> Install & restart</${Button}>`
               : html`<code class="text-xs text-muted">${u.installCommand}</code>`}
@@ -1910,9 +1910,9 @@ function About() {
     <${DesktopUpdate} />
     <${Section} title="Links">
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
-        ${ABOUT_LINKS.map((l) => html`<a key=${l.label} href=${l.href} target="_blank" rel="noopener noreferrer"
+        ${ABOUT_LINKS.map((l) => html`<${ExternalLink} key=${l.label} href=${l.href}
           class="flex items-center gap-2 h-10 px-3 rounded-lg border border-line bg-panel hover:bg-hover text-sm">
-          <${Icon} name=${l.icon} size=${15} class="text-muted shrink-0" /><span class="truncate">${l.label}</span></a>`)}
+          <${Icon} name=${l.icon} size=${15} class="text-muted shrink-0" /><span class="truncate">${l.label}</span></${ExternalLink}>`)}
       </div>
     </${Section}>
     </div>
@@ -1975,7 +1975,7 @@ function DesktopUpdate() {
       ${d.available && html`<div class="px-4 py-3.5 flex flex-col gap-3">
         <div class="flex items-center justify-between gap-4">
           <div><div class="text-sm font-medium">Update to ${d.latest}</div>
-            ${d.releaseUrl && html`<a class="text-xs text-accent underline" href=${d.releaseUrl} target="_blank" rel="noopener noreferrer">Release notes</a>`}</div>
+            ${d.releaseUrl && html`<${ExternalLink} class="text-xs text-accent underline" href=${d.releaseUrl}>Release notes</${ExternalLink}>`}</div>
           ${d.installable
             ? html`<${Button} kind="primary" busy=${busy === 'install'} disabled=${!!busy} onClick=${install}><${Icon} name="download" size=${14} /> Install & reopen</${Button}>`
             : html`<code class="text-xs text-muted">${d.installCommand}</code>`}

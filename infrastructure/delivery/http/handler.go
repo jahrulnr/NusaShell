@@ -184,6 +184,12 @@ type Deps struct {
 	Uploads conversation.Uploader
 	// Views keeps each thread's draft and side pane.
 	Views conversation.Viewer
+	// ExecSessions lists and stops a room's live agent background
+	// sessions; nil leaves its routes unregistered.
+	ExecSessions conversation.ExecSessionSurface
+	// SidekickStops cancels a lead room's attached sidekick for the owner;
+	// nil leaves its route unregistered.
+	SidekickStops conversation.SidekickStopper
 	// Feedback rates assistant replies; nil leaves the routes unregistered.
 	Feedback feedback.Service
 	// AgentSurface serves rooms' agent options and approval rules.
@@ -282,6 +288,8 @@ func NewHandler(d Deps) *gin.Engine {
 		Workspace:       d.Workspace,
 		Uploads:         d.Uploads,
 		Views:           d.Views,
+		ExecSessions:    d.ExecSessions,
+		SidekickStops:   d.SidekickStops,
 		Agent:           d.AgentSurface,
 		Commands:        d.Commands,
 		Hello:           d.Hello,

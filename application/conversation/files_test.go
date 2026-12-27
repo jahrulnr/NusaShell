@@ -85,3 +85,115 @@ func TestOpenFileRefusesLiveDatabase(t *testing.T) {
 		t.Fatalf("missing file status = %d, want 404", ae.StatusCode())
 	}
 }
+
+// ResolveLinkedPath answers what a link names without streaming it: a
+// file the preview serves — wherever OpenFile would read it — or a
+// folder inside the place's roots the Files tab can list.
+func TestResolveLinkedPath(t *testing.T) {
+	root := t.TempDir()
+	sub := filepath.Join(root, "sub")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dotted := filepath.Join(root, "notes.d")
+	if err := os.Mkdir(dotted, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(root, "a.go")
+	if err := os.WriteFile(file, []byte("package a"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	outsideDir := filepath.Join(outside, "out")
+	if err := os.Mkdir(outsideDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outsideFile := filepath.Join(outside, "free.txt")
+	if err := os.WriteFile(outsideFile, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	app := filePlaceApp()
+	place := Place{Workspace: root}
+	for _, tc := range []struct {
+		link, kind, want string
+	}{
+		{sub, "folder", sub},                          // an absolute folder
+		{"sub", "folder", filepath.Join(root, "sub")}, // a relative folder lands on the primary root
+		{"notes.d", "folder", dotted},                 // a directory whose name has an extension
+		{file, "file", file},
+		{file + ":12", "file", file},       // an editor line suffix resolves like OpenFile's retry
+		{outsideFile, "file", outsideFile}, // a file outside the roots still previews
+	} {
+		got, err := app.ResolveLinkedPath(t.Context(), place, tc.link)
+		if err != nil {
+			t.Fatalf("ResolveLinkedPath(%s): %v", tc.link, err)
+		}
+		if got.Kind != tc.kind || got.Path != tc.want {
+			t.Fatalf("ResolveLinkedPath(%s) = %+v, want %s %s", tc.link, got, tc.kind, tc.want)
+		}
+	}
+
+	// A folder outside every root, a missing path, and a symlink that
+	// would lead the confined stat out of one are all the same refusal.
+	escape := filepath.Join(root, "escape")
+	if err := os.Symlink(outsideDir, escape); err != nil {
+		t.Fatal(err)
+	}
+	for _, link := range []string{outsideDir, escape, filepath.Join(root, "missing")} {
+		_, err := app.ResolveLinkedPath(t.Context(), place, link)
+		ae := apperror.As(err)
+		if ae.StatusCode() != 404 || ae.Error() != "The linked path is missing, unreadable, or outside the workspace folders." {
+			t.Fatalf("ResolveLinkedPath(%s) = status %d %q, want the 404 refusal", link, ae.StatusCode(), ae.Error())
+		}
+	}
+}
+
+// The live-database guard is OpenFile's own: a database the server holds
+// open keeps its coded 409 through resolve, before any folder question.
+func TestResolveLinkedPathRefusesLiveDatabase(t *testing.T) {
+	dir := t.TempDir()
+	db := filepath.Join(dir, "a.db")
+	if err := os.WriteFile(db, []byte("db"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	livedb.Register(db)
+
+	app := filePlaceApp()
+	_, err := app.ResolveLinkedPath(t.Context(), Place{Workspace: dir}, db)
+	ae := apperror.As(err)
+	if ae.StatusCode() != 409 || ae.Code() != "live_database_file" {
+		t.Fatalf("ResolveLinkedPath(a.db) = status %d code %q, want 409 live_database_file", ae.StatusCode(), ae.Code())
+	}
+}
+
+// The Files tab lists this machine's disk only: on a remote place a
+// folder is refused outright while a regular file still resolves — the
+// preview serves it the way it always did.
+func TestResolveLinkedPathRemote(t *testing.T) {
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "sub")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "a.go")
+	if err := os.WriteFile(file, []byte("package a"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	app := filePlaceApp()
+	app.deps.SSH = func(context.Context, string) (appjob.EnvironmentDriver, error) {
+		return appjob.EnvironmentBundle{WorkspaceStore: repoworkspace.NewLocal(), DefaultRoot: dir}, nil
+	}
+	place := Place{TargetID: "t1", Workspace: dir}
+
+	got, err := app.ResolveLinkedPath(t.Context(), place, file)
+	if err != nil || got.Kind != "file" || got.Path != file {
+		t.Fatalf("remote file = %+v, %v — want file %s", got, err, file)
+	}
+	_, err = app.ResolveLinkedPath(t.Context(), place, sub)
+	ae := apperror.As(err)
+	if ae.StatusCode() != 400 || ae.Error() != "The Files tab is not available on a remote thread." {
+		t.Fatalf("remote folder = status %d %q, want the 400 refusal", ae.StatusCode(), ae.Error())
+	}
+}

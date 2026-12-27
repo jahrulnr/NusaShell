@@ -107,6 +107,11 @@ func (s *server) project(ctx context.Context, info drepo.ConversationInfo) (conv
 		if turnID, kind, ok := s.live.ActiveTurn(info.ID); ok {
 			out.ActiveTurnID = turnID
 			out.ActiveTurnKind = kind
+			// The same turn's admission stamp — a turn that ended between
+			// the two reads simply leaves the field off.
+			if started, ok := s.live.ActiveTurnStartedAt(info.ID, turnID); ok {
+				out.ActiveTurnStartedAt = &started
+			}
 		}
 	}
 	if s.queue != nil {

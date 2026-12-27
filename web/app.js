@@ -13,6 +13,7 @@ import { TelemetryView } from './components/telemetry.js';
 import { LeaderboardView } from './components/leaderboard.js';
 import { ConfirmHost, NameConflictHost, Toasts } from './components/ui.js';
 import { installTooltips } from './lib/tooltip.js';
+import { installExternalLinkRouting } from './lib/extlinks.js';
 import { FilePreview } from './components/preview.js';
 import { ProjectEditor } from './components/projects.js';
 import { PaneSplitter } from './components/splitter.js';
@@ -134,6 +135,7 @@ onUnauthenticated(() => { if (state.auth.phase !== 'login') { state.auth.phase =
 
 applyAppearance();
 installTooltips();
+installExternalLinkRouting();
 boot();
 const root = document.getElementById('app');
 root.textContent = '';

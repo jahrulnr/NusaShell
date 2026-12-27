@@ -316,28 +316,54 @@ func (p *Process) Interrupt() error {
 	return nil
 }
 
-// Kill ends the whole process group and drops the channel. Closing a
-// channel alone leaves the command running. The protocol's own signal
-// request goes first, since it needs no further channel; a server that
-// ignores it gets a kill command.
+// Kill ends the whole process group and drops the channel — the
+// best-effort reaper. Closing a channel alone leaves the command
+// running. The protocol's own signal request goes first, since it
+// needs no further channel; a server that ignores it gets a kill
+// command. The local end runs regardless: an unreachable host never
+// answers, and nobody waits for it.
 func (p *Process) Kill() {
 	p.killed.Do(func() {
-		if !p.done() {
-			_ = p.request("KILL")
-			select {
-			case <-p.exited:
-			case <-time.After(500 * time.Millisecond):
-				_ = p.signal("KILL")
-				select {
-				case <-p.exited:
-				case <-time.After(drainWait):
-				}
-			}
-		}
+		_ = p.signalKill()
 		_ = p.ch.Close()
-		// An unreachable host never answers; nobody waits for it.
 		p.end(Exit{Signal: "signal: killed"})
 	})
+}
+
+// Stop ends the process for its owner: the same kill sequence as Kill,
+// but it answers whether the end was confirmed — a signal path that
+// failed, or a process still running after both attempts, is an error
+// and the process and its channel are left alone for a retry.
+func (p *Process) Stop() error {
+	return p.signalKill()
+}
+
+// signalKill runs the kill sequence both ends share: the protocol's
+// signal request, then a kill command on a channel of its own for a
+// server that ignores it. A confirmed exit answers nil; anything less
+// is the error the caller reports.
+func (p *Process) signalKill() error {
+	if p.done() {
+		return nil
+	}
+	var sigErr error
+	if err := p.request("KILL"); err != nil {
+		sigErr = err
+	}
+	select {
+	case <-p.exited:
+		return nil
+	case <-time.After(500 * time.Millisecond):
+	}
+	if err := p.signal("KILL"); err != nil {
+		sigErr = errors.Join(sigErr, err)
+	}
+	select {
+	case <-p.exited:
+		return nil
+	case <-time.After(drainWait):
+	}
+	return cmp.Or(sigErr, errors.New("the remote process did not end"))
 }
 
 // request asks the server to signal the channel's process.

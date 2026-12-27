@@ -8,6 +8,7 @@ package conversation
 
 import (
 	"context"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -72,6 +73,11 @@ type Approver interface {
 // omits it. kind is "send" or "edit".
 type LiveTurn interface {
 	ActiveTurn(conversationID string) (turnID, kind string, ok bool)
+	// ActiveTurnStartedAt names when the turn ActiveTurn answered began —
+	// the detail projection's elapsed-time fact for the same live turn. It
+	// is a second lookup by id, never a list scan, and ok is false once the
+	// turn it names has ended.
+	ActiveTurnStartedAt(conversationID, turnID string) (time.Time, bool)
 }
 
 // TurnLiveness reports whether work is executing in a room right now. It is not
@@ -172,6 +178,12 @@ type Deps struct {
 	// Imports previews and confirms conversation imports; nil leaves its
 	// routes unregistered.
 	Imports ImportSurface
+	// ExecSessions serves the room's live agent background sessions —
+	// list and stop; nil leaves its routes unregistered.
+	ExecSessions ExecSessionSurface
+	// SidekickStops cancels a lead room's attached sidekick for the owner;
+	// nil leaves its route unregistered.
+	SidekickStops SidekickStopper
 	// Jobs is the server-lifecycle context for accepted background work
 	// (delete, compact) — decoupled from any single request so a client
 	// disconnect can't cancel accepted work; nil means Background.
@@ -189,7 +201,7 @@ func Register(api *gin.RouterGroup, d Deps) {
 	if jobs == nil {
 		jobs = context.Background()
 	}
-	s := &server{reads: d.Reads, writes: d.Writes, jobs: jobs, live: d.LiveTurns, queue: d.Queue, turns: d.Turns, continuing: d.Continuing, inputs: d.Inputs, clearActivity: d.ActivityClearer, commands: d.Commands, hello: d.Hello, agent: d.Agent, approvals: d.Approvals, elicitations: d.Elicitations}
+	s := &server{reads: d.Reads, writes: d.Writes, jobs: jobs, live: d.LiveTurns, queue: d.Queue, turns: d.Turns, continuing: d.Continuing, inputs: d.Inputs, clearActivity: d.ActivityClearer, commands: d.Commands, hello: d.Hello, agent: d.Agent, approvals: d.Approvals, elicitations: d.Elicitations, execSessions: d.ExecSessions, sidekickStops: d.SidekickStops}
 	if d.Approvals != nil {
 		a := &approvals{svc: d.Approvals}
 		api.GET("/conversations/:id/approvals", a.list)
@@ -232,6 +244,13 @@ func Register(api *gin.RouterGroup, d Deps) {
 		api.POST("/conversations/:id/inputs/:inputId/recall", s.recallInput)
 		api.POST("/conversations/:id/inputs/:inputId/resume", s.resumeInput)
 	}
+	if d.ExecSessions != nil {
+		api.GET("/conversations/:id/exec-sessions", s.listExecSessions)
+		api.DELETE("/conversations/:id/exec-sessions/:sessionId", s.stopExecSession)
+	}
+	if d.SidekickStops != nil {
+		api.POST("/conversations/:id/sidekick/:sidekickId/stop", s.stopSidekick)
+	}
 	if d.Reads != nil {
 		api.GET("/conversations", s.list)
 		api.GET("/conversations/:id", s.get)
@@ -266,4 +285,6 @@ type server struct {
 	approvals     Approver
 	elicitations  Elicitor
 	inputs        InputSurface
+	execSessions  ExecSessionSurface
+	sidekickStops SidekickStopper
 }

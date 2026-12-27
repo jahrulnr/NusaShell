@@ -356,11 +356,10 @@ func TestModelHasAudioOutput(t *testing.T) {
 	}
 }
 
-// The prompt-cache lifetime is what the call itself declared on the
-// surface it speaks: a completion call sends the TTL SentPromptCacheTTL
-// admits, a messages call reads the ttl inside its cache_control option, and
-// everything else — including a call that declared nothing — assumes the
-// shortest published lifetime. The style is the wire style, so a model that
+// The prompt-cache lifetime is what the call itself requested on the surface
+// it speaks, then what the model declares on any surface, then the shortest
+// published lifetime. A completion call requests the TTL SentPromptCacheTTL
+// admits, a messages call the ttl inside its cache_control option. The style is the wire style, so a model that
 // inherits the provider's style (catalog style "") still resolves.
 func TestPromptCacheLifetime(t *testing.T) {
 	model := func(ttl string, declared []string, cacheControl string) Model {
@@ -384,16 +383,21 @@ func TestPromptCacheLifetime(t *testing.T) {
 	}{
 		{"completion sends the declared 1h", model("1h", []string{"5m", "1h"}, ""), enum.StyleCompletion, false, time.Hour},
 		{"completion ttl the catalog does not declare sends nothing", model("1h", []string{"5m"}, ""), enum.StyleCompletion, false, DefaultPromptCacheLifetime},
+		{"completion keeps the model's 1h when the configured ttl differs", model("5m", []string{"1h"}, ""), enum.StyleCompletion, false, time.Hour},
+		{"completion keeps the model's 1h when no ttl is configured", model("", []string{"1h"}, ""), enum.StyleCompletion, false, time.Hour},
+		{"several declared and none sent takes the shortest", model("", []string{"1h", "5m"}, ""), enum.StyleCompletion, false, 5 * time.Minute},
 		{"completion ttl the provider refused sends nothing", model("1h", []string{"1h"}, ""), enum.StyleCompletion, true, DefaultPromptCacheLifetime},
 		{"completion without a configured ttl sends nothing", model("", nil, ""), enum.StyleCompletion, false, DefaultPromptCacheLifetime},
 		{"completion ttl outside the vocabulary sends nothing", model("2h", []string{"2h"}, ""), enum.StyleCompletion, false, DefaultPromptCacheLifetime},
 		{"messages cache_control ttl 1h lives an hour", model("", nil, `{"type":"ephemeral","ttl":"1h"}`), enum.StyleMessages, false, time.Hour},
 		{"messages cache_control without ttl assumes the default", model("", nil, `{"type":"ephemeral"}`), enum.StyleMessages, false, DefaultPromptCacheLifetime},
 		{"messages cache_control ttl outside the vocabulary assumes the default", model("", nil, `{"type":"ephemeral","ttl":"24h"}`), enum.StyleMessages, false, DefaultPromptCacheLifetime},
-		{"messages ignores the completion option", model("1h", []string{"1h"}, ""), enum.StyleMessages, false, DefaultPromptCacheLifetime},
+		{"messages without cache_control keeps the declared 1h", model("", []string{"1h"}, ""), enum.StyleMessages, false, time.Hour},
+		{"messages cache_control wins over the declaration", model("", []string{"1h"}, `{"type":"ephemeral"}`), enum.StyleMessages, false, DefaultPromptCacheLifetime},
 		{"messages cache_control that is not an object assumes the default", model("", nil, "ephemeral"), enum.StyleMessages, false, DefaultPromptCacheLifetime},
-		{"responses declares no ttl", model("1h", []string{"1h"}, ""), enum.StyleResponses, false, DefaultPromptCacheLifetime},
-		{"no style declares no ttl", model("1h", []string{"1h"}, ""), "", false, DefaultPromptCacheLifetime},
+		{"responses keeps the declared 1h", model("5m", []string{"1h"}, ""), enum.StyleResponses, false, time.Hour},
+		{"responses without a declaration assumes the default", model("1h", nil, ""), enum.StyleResponses, false, DefaultPromptCacheLifetime},
+		{"no style keeps the declared 1h", model("1h", []string{"1h"}, ""), "", false, time.Hour},
 	} {
 		if got := tc.m.PromptCacheLifetime(tc.style, tc.rejected); got != tc.wantLifetime {
 			t.Errorf("%s: PromptCacheLifetime(%q, %v) = %v, want %v", tc.name, tc.style, tc.rejected, got, tc.wantLifetime)

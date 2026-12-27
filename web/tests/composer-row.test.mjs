@@ -90,6 +90,9 @@ const chatRoom = (key, patch = {}) => {
   const r = room(key);
   r.id = r.key;
   r.draft = 'hello';
+  // These rooms never fetch their detail, so the tray's roster read would
+  // 404 and draw its error row — seed the read as answered-empty instead.
+  r.execSessions = { status: 'ready', items: [], error: '', stopping: {}, stopErrors: {} };
   Object.assign(r, patch);
   return r;
 };

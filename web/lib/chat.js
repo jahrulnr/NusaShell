@@ -95,6 +95,19 @@ function blankRoom(key, id) {
     // in-flight queue POSTs so a second send queues behind the first
     // instead of racing it onto turn.send.
     queueState: null, inputItems: null, inputFlight: null, inputAgain: false, queuePosting: 0,
+    // execSessions is the room's live agent background work — the roster
+    // GET /exec-sessions answers for the tray. status walks idle → ready/
+    // error; items stay through a quiet re-read, stopping marks a session
+    // whose stop is in flight, and stopErrors keeps a refused stop's
+    // message on its row until the roster or a retry moves it. execShown
+    // is how many roster rows the tray has mounted — Show more grows it
+    // by the same step, never the whole list at once.
+    execSessions: { status: 'idle', items: [], error: '', stopping: {}, stopErrors: {} },
+    execFlight: null, execAgain: false, execShown: 10,
+    // sidekickStopping marks the owner stop of this lead's sidekick while
+    // its POST is in flight — the row shows Stopping…, never an
+    // optimistic "stopped".
+    sidekickStopping: false,
     // command is the native command running on this room right now (its name),
     // and catalog what the server says this room offers: the native commands
     // and its agent's own, with availability. Both follow the room, not a tab.
@@ -120,6 +133,9 @@ function blankRoom(key, id) {
     // dismissedAsks the ids of closed questions the owner dismissed from
     // the dock, kept on the server with the rest of the view.
     pane: undefined, paneKept: '', browserUrl: '', view: null, dismissedAsks: [],
+    // pendingBrowserURL is a one-shot { url } an external link asked this
+    // room's browser pane to open; useBrowser spends it once, latest wins.
+    pendingBrowserURL: null,
     // agentOptions is the agent session options of this room: the one list the
     // composer's chip and the picker's Session Mode both read (see
     // loadAgentOptions). A room without an id keeps the agent's own probe here
@@ -583,6 +599,24 @@ function syncLivePoll() {
 export function navigate(hash) {
   if (location.hash !== hash) location.hash = hash;
   else applyRoute();
+}
+
+// requestBrowserURL sends an external link to the thread's browser pane.
+// The room on screen keeps it — the chat view's own room, the home
+// draft's — and anywhere else it lands on the last thread visited, or
+// the home draft when there is none: a link never mints a conversation
+// just to host it. The room's useBrowser spends the one-shot request.
+export function requestBrowserURL(url) {
+  const view = state.route?.view;
+  let r;
+  if (view === 'chat') r = room(state.route.id);
+  else if (view === 'home') r = freshRoom();
+  else {
+    r = state.lastRoomId ? room(state.lastRoomId) : freshRoom();
+    navigate(state.lastRoomId ? '#/c/' + encodeURIComponent(state.lastRoomId) : '#/');
+  }
+  r.pendingBrowserURL = { url };
+  emit();
 }
 
 function applyRoute() {
@@ -1588,6 +1622,70 @@ async function loadInputs(r) {
   })();
   r.inputFlight = flight;
   try { await flight; } finally { if (r.inputFlight === flight) r.inputFlight = null; }
+}
+
+// loadExecSessions reads the room's live agent background sessions — the
+// roster the tray renders. Concurrent triggers share one flight and a
+// trigger mid-flight queues one follow-up, the same dedupe the room reads
+// use; a stale answer for a room no longer open is dropped. A failed read
+// keeps the last good list — only a first-read failure leaves status
+// 'error' for the tray's retry row.
+export async function loadExecSessions(r) {
+  if (!r.id) return; // the fresh room has no roster to read
+  if (r.execFlight) { r.execAgain = true; return r.execFlight; }
+  const flight = (async () => {
+    do {
+      r.execAgain = false;
+      try {
+        const res = await api.execSessions(r.id);
+        if (state.rooms[r.id] !== r) return;
+        const items = Array.isArray(res?.items) ? res.items : [];
+        r.execSessions.items = items;
+        r.execSessions.status = 'ready';
+        r.execSessions.error = '';
+        // A session the roster no longer lists takes its pending marks
+        // with it — a stop in flight on a gone row has nothing to mark.
+        const live = new Set(items.map((x) => String(x.id)));
+        for (const k of Object.keys(r.execSessions.stopping)) if (!live.has(k)) delete r.execSessions.stopping[k];
+        for (const k of Object.keys(r.execSessions.stopErrors)) if (!live.has(k)) delete r.execSessions.stopErrors[k];
+      } catch (err) {
+        if (state.rooms[r.id] !== r) return;
+        if (!r.execSessions.items.length && r.execSessions.status !== 'ready') {
+          r.execSessions.status = 'error';
+          r.execSessions.error = errorText(err);
+        }
+      }
+      emit();
+    } while (r.execAgain);
+  })();
+  r.execFlight = flight;
+  try { await flight; } finally { if (r.execFlight === flight) r.execFlight = null; }
+}
+
+// stopExecSession ends one live session's process tree for the room's
+// owner. On success the roster re-reads at once — the row leaves only on
+// the server's own answer, never on the click. A refusal keeps the row
+// and names the reason beside it; the quiet re-read still retires a
+// session that actually ended.
+export async function stopExecSession(r, item) {
+  const sess = r.execSessions;
+  const sid = item?.id;
+  if (sid == null || sess.stopping[sid]) return;
+  sess.stopping[sid] = true;
+  delete sess.stopErrors[sid];
+  emit();
+  try {
+    await api.stopExecSession(r.id, sid);
+  } catch (err) {
+    delete sess.stopping[sid];
+    sess.stopErrors[sid] = errorText(err);
+    emit();
+    loadExecSessions(r);
+    return;
+  }
+  await loadExecSessions(r);
+  delete sess.stopping[sid];
+  emit();
 }
 
 // DEEP_ROOMS is how many rooms keep more than their newest page; the
@@ -4027,6 +4125,18 @@ export function fusionPeerState(info) {
   return { word: 'Idle', tone: 'faint' };
 }
 
+// fusionPeerElapsed is the peer turn's start when its row carries a clock
+// — Working or Waiting on you with the record's activeTurnStartedAt — and
+// 0 otherwise. The row renders it and the tray's one timer reads the same
+// answer for every peer, so the two never disagree about a timed row.
+export function fusionPeerElapsed(info) {
+  if (!info) return 0;
+  const live = info.turnActive || info.activeTurnId || info.lifecycle === 'approval';
+  if (!live) return 0;
+  const t = Date.parse(info.activeTurnStartedAt || '');
+  return Number.isFinite(t) ? t : 0;
+}
+
 // loadPeer reads one fusion peer's room record for a tray row: field names
 // the peer's id on this room's info (sidekickId on a lead, sidekickOf on a
 // sidekick) and slot is where the answer lands. A need that lands mid-read
@@ -4058,6 +4168,27 @@ export function loadSidekick(r) { return loadPeer(r, 'sidekickId', 'sidekick'); 
 
 // loadLead reads the sidekick's lead record for its tray.
 export function loadLead(r) { return loadPeer(r, 'sidekickOf', 'lead'); }
+
+// stopSidekick is the owner's cancel of this lead's attached sidekick —
+// the exact room id the row named, so a stale row cannot stop a
+// replacement. On success the peer re-reads; the turn's own durable
+// notifications carry the terminal outcome, never an optimistic "stopped"
+// here. A refusal toasts the server's reason.
+export async function stopSidekick(r) {
+  const id = r.info?.sidekickId;
+  if (!id || r.sidekickStopping) return;
+  r.sidekickStopping = true;
+  emit();
+  try {
+    await api.stopSidekick(r.id, id);
+    await loadSidekick(r);
+  } catch (err) {
+    toast('Could not stop the sidekick: ' + errorText(err), 'error');
+  } finally {
+    r.sidekickStopping = false;
+    emit();
+  }
+}
 
 // ---------- approvals ----------
 

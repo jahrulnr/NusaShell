@@ -62,6 +62,15 @@ type TurnFact struct {
 	// Channel is the origin and exact assistant reply of a channel turn
 	// — internal hand-off data, never a wire frame.
 	Channel *ChannelTurnFact `json:"-"`
+	// SidekickTurnID, SidekickReportSeq and SidekickReportID mark a sidekick
+	// room's handoff turn for the lead's completion record: the turn's own
+	// identity and where its report landed, read from the job's aggregate
+	// after the report persisted — never re-read from the store later,
+	// when another turn may already have advanced the room. Internal
+	// hand-off data like Channel, never a wire frame.
+	SidekickTurnID    string `json:"-"`
+	SidekickReportSeq *int   `json:"-"`
+	SidekickReportID  string `json:"-"`
 }
 
 // ChannelTurnFact is the origin and exact assistant reply of a channel

@@ -38,6 +38,15 @@ type TerminalSessions interface {
 	Terminate(convID string, id int) bool
 	TerminateConversation(convID string)
 	TerminateAll()
+	// Live lists the room's sessions still running, oldest first — the
+	// rows an owner's surface shows and a stop addresses. An exited
+	// session stays collectible through Interact but is not live work.
+	Live(convID string) []LiveExecSession
+	// Stop ends one live session's process tree and waits for it to be
+	// reaped. A missing, already-exited, or other-room id reports
+	// ErrTerminalSessionGone; a kill that fails propagates its error and
+	// the session stays live. Terminate stays the best-effort reaper.
+	Stop(convID string, id int) error
 }
 
 // TerminalSession is one running child process. Write feeds stdin — TTY
@@ -83,10 +92,26 @@ type TerminalOpenRequest struct {
 	Command string
 	Dir     string
 	TTY     bool
+	// Description is the agent's own label for the session — shown to the
+	// owner, never executed. Live falls back to Command when it is empty.
+	Description string
 	// Wake opts this session in to reporting its exit: the room then reads the
 	// completion on its next turn, and may be woken for it. Off by default — an
 	// agent that says nothing wakes nothing.
 	Wake bool
+}
+
+// LiveExecSession is one agent background session still running in a room —
+// the exec_session processes that outlived their turn. It is the owner
+// surface's row: the id write_stdin and the stop route address, the label
+// the agent gave it (or its command), and when it started.
+type LiveExecSession struct {
+	ID        int       `json:"id"`
+	Label     string    `json:"label"`
+	StartedAt time.Time `json:"startedAt"`
+	// Wake is the session's opt-in to waking the room when it exits — read
+	// by the server only, never part of the row a client sees.
+	Wake bool `json:"-"`
 }
 
 // TerminalPoll is one Collect result: the output drained since the previous

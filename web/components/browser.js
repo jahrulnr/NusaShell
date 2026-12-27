@@ -4,7 +4,7 @@
 // the button, and the panel opens by itself when a running turn starts a
 // session.
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
-import { toast, emit, askConfirm, same } from '../lib/store.js';
+import { toast, emit, askConfirm, same, state } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { isBusy, annotate, nextMarker, annotationLabel } from '../lib/chat.js';
 import { wasStable } from '../lib/socket.js';
@@ -75,7 +75,7 @@ export function useBrowser(r, pane, setPane) {
       latest.current = target;
       emit();
     }
-    epoch.current++;
+    const at = ++epoch.current;
     starting.current++;
     let res;
     try {
@@ -83,12 +83,51 @@ export function useBrowser(r, pane, setPane) {
     } finally {
       starting.current--;
     }
-    if (latest.current === target) {
+    // A start that a newer one superseded drops its answer entirely:
+    // applying it would put the older navigation back over the newer.
+    if (latest.current === target && epoch.current === at) {
       claimed.current = true;
       apply(res);
     }
     return true;
   };
+  // linkStart is a browser open an external link asked for: the pane is
+  // already up and the start runs the same path the form's does, so the
+  // panel shows its usual pending and error states. The room's
+  // pendingBrowserURL is spent only once its start can run — after the
+  // kept view hydrated, so the pane selection made here is the last word
+  // and no restore overwrites it; once a busy draft's first send settles;
+  // and never over a start still outstanding. r.browserLink is that
+  // room-scoped flight: a remount or the draft's mint still sees it, so a
+  // queued URL waits for the older one instead of racing it, and only the
+  // newest queued object ever starts. A failure the owner cannot see —
+  // a live browser is already up — toasts; the start form keeps its
+  // ErrorBlock.
+  const [linkStart, setLinkStart] = useState(null);
+  const stRef = useRef(st);
+  stRef.current = st;
+  useEffect(() => {
+    const req = r.pendingBrowserURL;
+    if (!req?.url) return;
+    if (r.view && !r.view.ready) return;
+    if (startBlocked || r.browserLink) return;
+    r.pendingBrowserURL = null;
+    const flight = { url: req.url };
+    r.browserLink = flight;
+    emit();
+    setPane('browser');
+    setLinkStart({ url: req.url, error: '' });
+    const settle = (err) => {
+      // The flight may have ridden the draft's mint onto another room
+      // object; clear whichever record still holds it.
+      for (const held of Object.values(state.rooms)) if (held.browserLink === flight) held.browserLink = null;
+      emit();
+      const detail = err ? errorText(err) : '';
+      if (err && stRef.current.open) toast('Could not open the browser: ' + detail, 'error');
+      setLinkStart(err ? { url: req.url, error: detail } : null);
+    };
+    start(req.url).then(() => settle(null), settle);
+  }, [r.pendingBrowserURL, r.view?.ready, startBlocked, r.browserLink]);
   // liveConnected is set by the panel while its live-view socket is open:
   // that socket already pushes a `state` frame on every change (page,
   // device, lease, profile), so polling the status route on top of it is
@@ -133,7 +172,7 @@ export function useBrowser(r, pane, setPane) {
     const t = setInterval(tick, 1000);
     return () => { stopped = true; clearInterval(t); };
   }, [id, panel, st.native, st.open]);
-  return { ...st, id, panel, claimed, liveConnected, start, startBlocked, setPanel: (v) => setPane(v ? 'browser' : null), reload: () => load(false), applyStatus: apply };
+  return { ...st, id, panel, claimed, liveConnected, start, startBlocked, linkStart, setPanel: (v) => setPane(v ? 'browser' : null), reload: () => load(false), applyStatus: apply };
 }
 
 // AddressInput is an address bar that suggests pages the profile visited:
@@ -207,6 +246,12 @@ function BrowserStart({ room: r, browser: b }) {
   const [url, setUrl] = useState(r.browserUrl || '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  // A link's open runs through the same start path: while it is in flight
+  // the form shows its pending state, and its failure lands in the same
+  // error block a typed address's would.
+  const link = b.linkStart || null;
+  const linkBusy = !!link && !link.error;
+  const shownError = error || link?.error || '';
   const [offer, setOffer] = useState(null);
   const checkOffer = () => api.browserInstallOffer().then(setOffer, () => { /* the start call says what is wrong */ });
   useEffect(() => { checkOffer(); }, []);
@@ -233,10 +278,10 @@ function BrowserStart({ room: r, browser: b }) {
       <form noValidate onSubmit=${(e) => { e.preventDefault(); open(url); }} class="mt-4 flex gap-2">
         <${AddressInput} value=${url} onInput=${setUrl} onGo=${(u) => { setUrl(u); open(u); }} aria-label="Address" placeholder="example.com" autofocus
           class="w-full h-8 rounded-lg bg-raised border border-line px-2.5 text-sm outline-none focus:border-accent" />
-        <${Button} kind="primary" type="submit" busy=${busy} disabled=${missing || b.startBlocked}>${url.trim() ? 'Open' : 'Open blank'}</${Button}>
+        <${Button} kind="primary" type="submit" busy=${busy || linkBusy} disabled=${missing || b.startBlocked || linkBusy}>${url.trim() ? 'Open' : 'Open blank'}</${Button}>
       </form>
       ${b.startBlocked && html`<p class="mt-3 text-sm text-muted">The browser opens once this message has started.</p>`}
-      ${error && html`<${ErrorBlock} class="mt-4 text-left" title="Could not open the browser" message=${error} />`}
+      ${shownError && html`<${ErrorBlock} class="mt-4 text-left" title="Could not open the browser" message=${shownError} />`}
     </div>
   </div>`;
 }

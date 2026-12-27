@@ -8,6 +8,7 @@ import (
 
 	"github.com/jahrulnr/nusashell/application/skill"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	"github.com/jahrulnr/nusashell/infrastructure/prompt"
@@ -21,6 +22,7 @@ import (
 // into one harness reminder per step boundary, and the announced texts —
 // never the head string — are the baseline those reminders diff against.
 const (
+	headModel     = "model" // working notes for the turn's model lineage
 	headPersona   = "persona"
 	headProject   = "project"
 	headSkills    = "skills" // the section name is also the catalog tool's
@@ -117,7 +119,7 @@ func (d Deps) HeadPrompt(ctx context.Context, conv *aggregate.Conversation, driv
 // headSections renders the room's standing sections in head order under
 // the context it is given — the canonical unscoped view for committed
 // state, the turn's own view for what this audience's prompt may carry:
-// persona, project, skills, workspace, the pinned context records, every
+// model notes, persona, project, skills, workspace, the pinned context records, every
 // other admitted tool-context record by name, then the two computed
 // inventories. failed names a section this call could not evaluate (only
 // the skills catalog can fail soft): its announced baseline must survive,
@@ -128,6 +130,12 @@ func (d Deps) headSections(ctx context.Context, conv *aggregate.Conversation, dr
 		return nil, nil, err
 	}
 	var sections []headSection
+	// The lineage's notes come first, so what the owner wrote reads after
+	// them. They follow the turn's model: a switch to another lineage
+	// announces the new notes, or the removal, like any section change.
+	if notes := prompt.ModelPrompt(enum.ModelLineageOf(dservice.ModelID(ctx))); notes != "" {
+		sections = append(sections, headSection{headModel, notes, nil})
+	}
 	if persona != "" {
 		sections = append(sections, headSection{headPersona, persona, nil})
 	}
@@ -306,25 +314,27 @@ func (s headSection) changeBody(prior string, announced bool) (string, bool) {
 // the two computed inventories — so removal blocks land in head order.
 func sectionRank(name string) int {
 	switch name {
-	case headPersona:
+	case headModel:
 		return 0
-	case headProject:
+	case headPersona:
 		return 1
-	case headSkills:
+	case headProject:
 		return 2
-	case headWorkspace:
+	case headSkills:
 		return 3
+	case headWorkspace:
+		return 4
 	case mcpInventoryTool:
-		return 8
-	case builtinInventoryTool:
 		return 9
+	case builtinInventoryTool:
+		return 10
 	}
 	for i, pinned := range contextSectionPinned {
 		if name == pinned {
-			return 4 + i
+			return 5 + i
 		}
 	}
-	return 7
+	return 8
 }
 
 // joinHead renders the system prompt the aggregate carries: the base
@@ -339,14 +349,15 @@ func joinHead(base string, sections []headSection) string {
 	return b.String()
 }
 
-// headBlock renders one section inside the prompt. The persona joins bare
+// headBlock renders one section inside the prompt. The model notes carry
+// their own heading. The persona joins bare
 // — the same slot ConversationPrompt gave it — and the project block
 // carries its own framing; the catalog and the binding keep their
 // headings, and every other standing section announces itself as a named
 // context block so the model can tell it from prose.
 func headBlock(s headSection) string {
 	switch s.name {
-	case headPersona, headProject:
+	case headModel, headPersona, headProject:
 		return s.text
 	case headSkills:
 		return "# Skills\n\n" + s.text
