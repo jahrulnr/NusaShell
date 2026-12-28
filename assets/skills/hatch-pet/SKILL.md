@@ -28,15 +28,15 @@ Call `media_models` with role `image` and check all of these:
 
 Stop until all three hold. Do not switch to another service or script, and do not remove a painted background, recolor edges, or add alpha yourself.
 
-Then set up the shell. The scripts need Pillow:
+Then set up the shell. The scripts need Pillow, which NusaShell's own Python has:
 
 ```bash
-PYTHON=python3
+PYTHON=/absolute/path/to/nusashell-python   # the Python path you got with this skill
 SKILL_DIR=/absolute/path/to/hatch-pet   # the folder this SKILL.md is in
 "$PYTHON" -c "import PIL"
 ```
 
-If Pillow is missing, make a virtual environment outside the workspace, install `pillow` there, and point `PYTHON` at its interpreter. Script names below are short for `"$PYTHON" "$SKILL_DIR/scripts/NAME"`. Keep the run directory outside any repository unless the owner wants the working files there.
+If you got no Python path, make a virtual environment outside the workspace, install `pillow` there, and point `PYTHON` at its interpreter. Script names below are short for `"$PYTHON" "$SKILL_DIR/scripts/NAME"`. Keep the run directory outside any repository unless the owner wants the working files there.
 
 ## Generating images
 

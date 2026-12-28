@@ -19,9 +19,11 @@ import { ThreadSettingsChip, ContextBar } from './threadsettings.js';
 import { useReferenceChoices, ReferenceMenu, stepSlashTab } from './references.js';
 import { StudioReferences } from './studio-references.js';
 import { placeParams } from '../lib/place.js';
-import { referenceTrigger, reconcileReferences, liveReferences, referenceLabel, referenceURL, insertReference } from '../lib/references.js';
+import { referenceTrigger, reconcileReferences, editReferences, withoutReference, liveReferences, referenceLabel, referenceURL, insertReference } from '../lib/references.js';
+import { keepView } from '../lib/views.js';
 import { intakeFileBatch, intakeFor, referenceEvidence, studioReferenceAvailable } from '../lib/studio-intake.js';
-import { readDrag, dragKind, DRAG_KINDS } from '../lib/dnd.js';
+import { readDrag, dragKind, DRAG_KINDS, DRAG_MAX, DRAG_MAX_TEXT } from '../lib/dnd.js';
+import { collectDropped, DROPPED_FOLDER_TEXT } from '../lib/files.js';
 import { useCommands, parseCommand, isNativeCommand, commandBusyLabel, firstEnabled, stepRow } from '../lib/commands.js';
 import { bindingSentence, catalogChecked, isAgentGone, isBindingBroken } from '../lib/binding.js';
 import { localModelsRefusedText } from '../lib/disclosures.js';
@@ -649,8 +651,11 @@ export function Composer({ room }) {
     // value, and reconciling again would write the render's stale refs
     // over the ones the first report just moved.
     if (value !== r.draft) {
-      r.refs = reconcileReferences(r.draft, value, refs, before.start, before.end, before.type);
+      const moved = editReferences(r.draft, value, refs, r.lostRefs, before.start, before.end, before.type);
+      r.refs = moved.refs;
+      r.lostRefs = moved.lost;
       r.draft = value;
+      keepView(r);
     }
     const el = ta.current;
     if (el) setCaret(el.selectionStart === el.selectionEnd ? el.selectionStart : null);
@@ -692,12 +697,20 @@ export function Composer({ room }) {
       ? kept
       : [...kept, ref].sort((a, b) => a.start - b.start);
     r.draft = next;
+    keepView(r);
     const at = t.start + label.length + space.length;
     setDismissed(t.start + ':' + t.prefix);
     bump((n) => n + 1);
     requestAnimationFrame(() => { ta.current?.focus(); ta.current?.setSelectionRange(at, at); setCaret(at); });
   };
-  const unselect = (ref) => { r.refs = refs.filter((x) => x !== ref); bump((n) => n + 1); };
+  // The chip's close button takes its label out of the text with it, through
+  // applyEdit so it is one undo step: Ctrl+Z brings back the text and the chip.
+  const unselect = (ref) => {
+    const cut = withoutReference(r.draft, ref);
+    edit.current = { start: cut.from, end: cut.to, type: 'deleteContentBackward' };
+    editLocked.current = true;
+    try { applyEdit(ta.current, { text: cut.text, start: cut.from, end: cut.from }, noteInput); } finally { editLocked.current = false; }
+  };
 
   // Grow with the draft up to a cap; the textarea scrolls past it (lib/autogrow.js).
   useAutoGrow(ta, measure, r.draft, r.key);
@@ -741,6 +754,7 @@ export function Composer({ room }) {
     if (submit(r, out.text, out.refs, r.files, turnId, queue)) {
       r.draft = '';
       r.refs = [];
+      r.lostRefs = [];
       r.files = [];
       r.quotes = [];
       bump((n) => n + 1);
@@ -748,21 +762,25 @@ export function Composer({ room }) {
     }
   };
   // A selection dragged from the sidebar or the Files pane lands where a pick
-  // would: at the caret, with the label the "@" or "/" menu writes.
-  const dropReference = (c) => {
+  // would: at the caret, with the label the "@" or "/" menu writes. at is
+  // where a run of drops starts — each later one lands after the one before,
+  // and the caret answered is the place the next one asks for.
+  const dropReference = (c, at) => {
     // A thread with no label has no name to mention, so the drop writes nothing.
-    if (c.kind === 'conversation' && !c.name) return;
+    if (c.kind === 'conversation' && !c.name) return at;
     const old = r.draft;
-    const at = Math.min(document.activeElement === ta.current ? ta.current.selectionStart : old.length, old.length);
-    const next = insertReference(old, at, c, refs);
-    const caret = at + next.text.length - old.length;
+    const from = at ?? Math.min(document.activeElement === ta.current ? ta.current.selectionStart : old.length, old.length);
+    const next = insertReference(old, from, c, liveReferences(old, r.refs));
+    const caret = from + next.text.length - old.length;
     r.draft = next.text;
     r.refs = next.refs;
+    keepView(r);
     // The new label is not a word being typed, so the reference menu stays shut.
     const trig = referenceTrigger(next.text, caret);
     setDismissed(trig ? trig.start + ':' + trig.prefix : '');
     bump((n) => n + 1);
     requestAnimationFrame(() => { ta.current?.focus(); ta.current?.setSelectionRange(caret, caret); setCaret(caret); });
+    return caret;
   };
   const onDragOver = (e) => {
     const kind = dragKind(e.dataTransfer);
@@ -777,20 +795,32 @@ export function Composer({ room }) {
     const c = readDrag(e.dataTransfer);
     if (c) {
       e.preventDefault();
-      // intakeFor routes the drop: a studio room attaches the file kinds
-      // its medium takes, refuses the rest, and still takes mentions.
-      const verdict = intakeFor(r, { kind: c.kind, name: c.name, path: c.id }, intakeState());
-      if (verdict.action === 'attach') attachWorkspaceFile(r, { name: c.name, path: c.id, size: 0 }, placeParams(r));
-      else if (verdict.action === 'reference') dropReference(c);
-      else toast(verdict.message, 'info');
+      // A multi-row drag is the dragged row plus the rest of its selection;
+      // past the cap the drop names the folder instead.
+      const items = [c, ...(c.also || [])];
+      if (items.length > DRAG_MAX) { toast(DRAG_MAX_TEXT, 'info'); return; }
+      // intakeFor routes each item: a studio room attaches the file kinds its
+      // medium takes, refuses the rest, and still takes mentions. A refusal
+      // is said once per distinct message.
+      const refused = new Set();
+      let at;
+      for (const item of items) {
+        const verdict = intakeFor(r, { kind: item.kind, name: item.name, path: item.id }, intakeState());
+        if (verdict.action === 'attach') attachWorkspaceFile(r, { name: item.name, path: item.id, size: 0 }, placeParams(r));
+        else if (verdict.action === 'reference') at = dropReference(item, at);
+        else refused.add(verdict.message);
+      }
+      for (const message of refused) toast(message, 'info');
       return;
     }
-    const files = [...(e.dataTransfer?.files || [])];
-    if (!files.length) return;
+    const { files, skippedDir } = collectDropped(e.dataTransfer);
+    if (!files.length && !skippedDir) return;
     e.preventDefault();
+    if (skippedDir) toast(DROPPED_FOLDER_TEXT, 'info');
+    if (!files.length) return;
     // One intake verdict per file, recomputed as chips land: a video
     // studio's two-image cap counts the files this same drop attached.
-    intakeFileBatch(r, files, intakeState, (file) => attachFiles(r, [file]));
+    intakeFileBatch(r, files.map((x) => x.file), intakeState, (file) => attachFiles(r, [file]));
   };
   const onPaste = (e) => {
     const files = [...(e.clipboardData?.files || [])];
@@ -899,6 +929,10 @@ export function Composer({ room }) {
         : positiveHint && studio === 'music' ? 'Add a reference image'
           : 'Attach files';
 
+  // The box, the field, and the actions row are keyed: the drop overlay, the
+  // chips, and the lines above come and go beside them, and an unkeyed
+  // sibling can take over their nodes — a rebuilt textarea loses its caret,
+  // its undo history, and its height.
   return html`<div class="w-full pb-[max(12px,env(safe-area-inset-bottom))]">
     ${localRefused && html`<div class="mb-1.5 px-1 flex items-start gap-2 text-sm text-muted">
       <span class="flex-1 min-w-0 break-words">${localRefused}</span>
@@ -922,7 +956,7 @@ export function Composer({ room }) {
       <${Icon} name="folder" size=${13} class="shrink-0 mt-0.5" />
       <span class="min-w-0 break-words">${placeText}</span>
     </p>`}
-    <div onDragOver=${onDragOver}
+    <div key="box" onDragOver=${onDragOver}
       onDragLeave=${(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDrop(''); }}
       onDrop=${onDrop}
       class=${cx('relative rounded-2xl border border-line bg-raised shadow-sm focus-within:border-[color-mix(in_srgb,var(--accent)_45%,var(--line))] transition-colors', (r.steers.length || (r.inputItems?.length || 0)) && 'rounded-t-xl', drop && 'border-accent')}>
@@ -958,7 +992,7 @@ export function Composer({ room }) {
       ${refs.length > 0 && html`<div class="flex flex-wrap gap-1 px-3 pt-2">
         ${refs.map((x) => html`<span key=${x.start + x.label} title=${x.kind === 'browser_tab' ? x.url || undefined : x.id} class="inline-flex items-center gap-1 h-6 max-w-full pl-2 pr-1 rounded-md border border-line bg-panel text-xs">
           <span class="font-mono truncate">${x.label}</span>
-          <button type="button" aria-label=${'Unselect ' + x.label} title="Keep the text, drop the selection" onClick=${() => unselect(x)}
+          <button type="button" aria-label=${'Remove ' + x.label} title="Remove from the message" onClick=${() => unselect(x)}
             class="size-4 inline-flex items-center justify-center rounded text-faint hover:text-fg"><${Icon} name="x" size=${11} /></button>
         </span>`)}
       </div>`}
@@ -967,7 +1001,7 @@ export function Composer({ room }) {
         : html`<${CommandReceipt} command=${r.command} />`)}
       ${hint && html`<p class="px-3 pt-2.5 pb-1 text-xs text-faint pointer-coarse:hidden">${hint}</p>`}
       </div>`}
-      <div class="relative">
+      <div key="field" class="relative">
         ${blocks && html`<div ref=${marks} class="composer-input composer-marks" aria-hidden="true">${draftLayer(blocks)}</div>`}
         <textarea ref=${ta} rows=${1} value=${r.draft} placeholder=${placeholder} aria-label="Message" enterkeyhint="enter"
         role="combobox" aria-autocomplete="list" aria-expanded=${!!(open && (matches.length || choices.message))}
@@ -994,7 +1028,7 @@ export function Composer({ room }) {
         <textarea ref=${measure} rows=${1} aria-hidden="true" tabIndex=${-1} readOnly
           class="composer-input composer-measure"></textarea>
       </div>
-      <div class="flex items-center gap-1 px-2 pb-2 pt-1">
+      <div key="actions" class="flex items-center gap-1 px-2 pb-2 pt-1">
         <input ref=${fileInput} type="file" multiple class="hidden" accept=${studio === 'image' || studio === 'music' ? 'image/*' : studio === 'video' ? 'image/*,audio/*' : undefined}
           onChange=${(e) => {
             // accept= is only a picker hint; the same intake a drop answers

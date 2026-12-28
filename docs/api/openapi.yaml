@@ -6964,7 +6964,8 @@ paths:
         project's memory gates close their scopes here too), the
         automations whose name matches (`kind: "automation"`, `id` the
         automation id, `name` its name), and — when `conversationId` names a
-        room whose browser has open tabs — one `browser_tab` row per tab
+        room whose browser has open tabs, or `browserId` names the browser a
+        thread not started yet opened — one `browser_tab` row per tab
         (`id` the server tab id, `name` its title, `detail` its URL), matched
         against `q`. `kinds` is a comma-separated list of candidate kind
         names (`skill`, `mcp`, `browser_tab`, `memory`, `automation`,
@@ -6989,6 +6990,7 @@ paths:
         - $ref: "#/components/parameters/PlaceProject"
         - $ref: "#/components/parameters/PlaceWorkspace"
         - $ref: "#/components/parameters/PlaceTarget"
+        - { name: browserId, in: query, schema: { type: string }, description: "The browser a thread not started yet opened: the conversation id its first send will carry. Only browser_tab rows read it; conversationId wins." }
       responses:
         "200":
           description: Candidates.

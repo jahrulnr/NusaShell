@@ -26,13 +26,18 @@ if not (3, 11) <= sys.version_info < (4, 0):
     raise RuntimeError("Python >=3.11 and <4 is required")
 ssl.create_default_context()
 sqlite3.connect(":memory:").execute("select 1").fetchone()
-print(json.dumps({"executable": sys.executable}))`
+print(json.dumps({"executable": sys.executable, "version": "%d.%d.%d" % sys.version_info[:3]}))`
 
 type candidate struct {
 	path string
 	args []string
 }
-type artifact struct{ url, sha256 string }
+type artifact struct{ url, sha256, version string }
+
+type interpreter struct {
+	Executable string `json:"executable"`
+	Version    string `json:"version"`
+}
 
 type Python struct {
 	store      drepo.PythonRuntime
@@ -43,7 +48,7 @@ type Python struct {
 
 // NewPython receives the runtime root so its own PATH launchers are excluded
 // from host detection. Probing them would recursively bootstrap Python.
-func NewPython(store drepo.PythonRuntime, root string) dservice.PythonRuntime {
+func NewPython(store drepo.PythonRuntime, root string) dservice.ManagedRuntime {
 	var candidates []candidate
 	seen := map[string]bool{}
 	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
@@ -77,7 +82,7 @@ func NewPython(store drepo.PythonRuntime, root string) dservice.PythonRuntime {
 	return &Python{store: store, candidates: candidates, client: &http.Client{Timeout: 10 * time.Minute}, artifact: standaloneArtifact}
 }
 
-func probe(ctx context.Context, item candidate) (string, error) {
+func probe(ctx context.Context, item candidate) (interpreter, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	args := append(append([]string{}, item.args...), "-c", pythonProbe)
@@ -86,18 +91,16 @@ func probe(ctx context.Context, item candidate) (string, error) {
 	cmd.Stderr = &stderr
 	raw, err := cmd.Output()
 	if err != nil {
-		return "", fmt.Errorf("%s: %w: %s", item.path, err, stderr.String())
+		return interpreter{}, fmt.Errorf("%s: %w: %s", item.path, err, stderr.String())
 	}
-	var info struct {
-		Executable string `json:"executable"`
-	}
+	var info interpreter
 	if err := json.Unmarshal(raw, &info); err != nil {
-		return "", fmt.Errorf("%s: invalid Python probe: %w", item.path, err)
+		return interpreter{}, fmt.Errorf("%s: invalid Python probe: %w", item.path, err)
 	}
 	if !filepath.IsAbs(info.Executable) {
-		return "", fmt.Errorf("%s: Python probe returned no absolute interpreter path", item.path)
+		return interpreter{}, fmt.Errorf("%s: Python probe returned no absolute interpreter path", item.path)
 	}
-	return info.Executable, nil
+	return info, nil
 }
 
 func (p *Python) Ensure(ctx context.Context, diagnostics io.Writer) (string, error) {
@@ -108,8 +111,8 @@ func (p *Python) Ensure(ctx context.Context, diagnostics io.Writer) (string, err
 		return "", fmt.Errorf("Python runtime repository is required")
 	}
 	for _, item := range p.candidates {
-		if executable, err := probe(ctx, item); err == nil {
-			return executable, nil
+		if found, err := probe(ctx, item); err == nil {
+			return found.Executable, nil
 		}
 		if err := ctx.Err(); err != nil {
 			return "", err
@@ -120,16 +123,36 @@ func (p *Python) Ensure(ctx context.Context, diagnostics io.Writer) (string, err
 		return "", err
 	}
 	if cached != "" {
-		if executable, err := probe(ctx, candidate{path: cached}); err == nil {
-			return executable, nil
+		if found, err := probe(ctx, candidate{path: cached}); err == nil {
+			return found.Executable, nil
 		}
 	}
 	asset, err := p.artifact(ctx)
 	if err != nil {
 		return "", err
 	}
+	return p.managed(ctx, asset, diagnostics)
+}
+
+// managed answers a private installation of exactly the asset's version. Ensure
+// takes any working Python before it comes here; the skills environment does
+// not, because its packages are locked against the pinned one.
+func (p *Python) managed(ctx context.Context, asset artifact, diagnostics io.Writer) (string, error) {
+	current := func() (string, error) {
+		cached, err := p.store.Cached()
+		if err != nil || cached == "" {
+			return "", err
+		}
+		if found, err := probe(ctx, candidate{path: cached}); err == nil && found.Version == asset.version {
+			return found.Executable, nil
+		}
+		return "", nil
+	}
+	if ready, err := current(); err != nil || ready != "" {
+		return ready, err
+	}
 	if diagnostics != nil {
-		fmt.Fprintln(diagnostics, "nusashell: no suitable Python found; downloading standalone CPython from", asset.url)
+		fmt.Fprintln(diagnostics, "nusashell: downloading standalone CPython from", asset.url)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, asset.url, nil)
 	if err != nil {
@@ -158,18 +181,14 @@ func (p *Python) Ensure(ctx context.Context, diagnostics io.Writer) (string, err
 	if got := hex.EncodeToString(hash.Sum(nil)); got != asset.sha256 {
 		return "", fmt.Errorf("Python download checksum mismatch: got %s, want %s", got, asset.sha256)
 	}
-	executable, err := probe(ctx, candidate{path: install.Executable()})
+	staged, err := probe(ctx, candidate{path: install.Executable()})
 	if err != nil {
 		return "", fmt.Errorf("downloaded Python failed validation: %w", err)
 	}
 	// Another launcher may have finished the same bootstrap while we were
 	// downloading. Reuse its immutable installation and discard our stage.
-	if cached, err := p.store.Cached(); err != nil {
-		return "", err
-	} else if cached != "" {
-		if existing, err := probe(ctx, candidate{path: cached}); err == nil {
-			return existing, nil
-		}
+	if ready, err := current(); err != nil || ready != "" {
+		return ready, err
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -178,7 +197,7 @@ func (p *Python) Ensure(ctx context.Context, diagnostics io.Writer) (string, err
 		return "", err
 	}
 	if diagnostics != nil {
-		fmt.Fprintln(diagnostics, "nusashell: Python ready at", executable)
+		fmt.Fprintln(diagnostics, "nusashell: Python ready at", staged.Executable)
 	}
-	return executable, nil
+	return staged.Executable, nil
 }

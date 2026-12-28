@@ -8,8 +8,10 @@ import { queuedFor, watchQueued } from '../lib/queued.js';
 import { ToolRow, SubagentCard, DelegatedRow, Clip } from './toolcard.js';
 import { Attachments, ToolMedia } from './media.js';
 import { ElicitationCard } from './elicitation.js';
-import { referencesFromStored, reconcileReferences } from '../lib/references.js';
+import { referencesFromStored, editReferences, insertReference } from '../lib/references.js';
 import { intakeFileBatch, mediaKindOf, studioMediumRefusal, studioReferenceAvailable } from '../lib/studio-intake.js';
+import { readDrag, dragKind, DRAG_KINDS, DRAG_MAX, DRAG_MAX_TEXT } from '../lib/dnd.js';
+import { collectDropped, DROPPED_FOLDER_TEXT } from '../lib/files.js';
 import { newRequestId } from '../lib/socket.js';
 import { createLru } from '../lib/lru.js';
 import { StudioReferences } from './studio-references.js';
@@ -541,6 +543,8 @@ function EditSheet({ room, msg, text, onClose }) {
   const [draft, setDraft] = useState(() => ({
     text,
     refs: referencesFromStored(msg.content, msg.references),
+    // lost holds the selections an edit broke: the text may name them again.
+    lost: [],
     kept: fileAttachments(msg).map((_, i) => i),
     added: [],
   }));
@@ -548,6 +552,7 @@ function EditSheet({ room, msg, text, onClose }) {
   // r.files does — so its array identity must survive every setDraft.
   const draftRef = useRef(draft);
   draftRef.current = draft;
+  const area = useRef();
   const editRef = useRef();
   const fileInput = useRef();
   const bump = () => setDraft((d) => ({ ...d }));
@@ -592,6 +597,24 @@ function EditSheet({ room, msg, text, onClose }) {
       if (message) { dropFile(done); toast(message, 'info'); }
     });
   });
+  // A dragged selection lands where the caret is, the way a picked one does:
+  // the text and its references change together. A thread with no label has
+  // no name to mention, so it writes nothing.
+  const dropReference = (c) => {
+    const d = draftRef.current;
+    const el = area.current;
+    let text = d.text, refs = d.refs;
+    let at = Math.min(el ? el.selectionStart : text.length, text.length);
+    for (const item of [c, ...(c.also || [])]) {
+      if (item.kind === 'conversation' && !item.name) continue;
+      const next = insertReference(text, at, item, refs);
+      at += next.text.length - text.length;
+      text = next.text;
+      refs = next.refs;
+    }
+    setDraft((cur) => ({ ...cur, text, refs }));
+    requestAnimationFrame(() => { const a = area.current; if (a) { a.focus(); a.setSelectionRange(at, at); } });
+  };
   // The files row is the kept stored files in their kept order, then the
   // added ones — the same order the edit sends them in.
   const sheetFiles = [
@@ -603,12 +626,26 @@ function EditSheet({ room, msg, text, onClose }) {
   const body = pending ? null : buildEditBody(msg, draft);
   const save = () => { if (body && editMessage(room, msg, body, sheetFiles)) onClose(); };
   return html`<div class="w-full max-w-[85%] rounded-2xl border border-line bg-raised p-2"
-    onDragOver=${(e) => { if ([...(e.dataTransfer?.types || [])].includes('Files')) e.preventDefault(); }}
+    onDragOver=${(e) => {
+      if ([...(e.dataTransfer?.types || [])].includes('Files')) { e.preventDefault(); return; }
+      // A studio room's sheet takes files only, the way its composer does.
+      if (!studio && DRAG_KINDS.includes(dragKind(e.dataTransfer))) e.preventDefault();
+    }}
     onDrop=${(e) => {
-      const files = [...(e.dataTransfer?.files || [])];
-      if (!files.length) return;
+      if (!studio) {
+        const c = readDrag(e.dataTransfer);
+        if (c && DRAG_KINDS.includes(c.kind)) {
+          e.preventDefault();
+          if ([c, ...(c.also || [])].length > DRAG_MAX) { toast(DRAG_MAX_TEXT, 'info'); return; }
+          dropReference(c);
+          return;
+        }
+      }
+      const { files, skippedDir } = collectDropped(e.dataTransfer);
+      if (!files.length && !skippedDir) return;
       e.preventDefault();
-      addFiles(files);
+      if (skippedDir) toast(DROPPED_FOLDER_TEXT, 'info');
+      if (files.length) addFiles(files.map((x) => x.file));
     }}>
     ${(sheetFiles.length > 0 || canAdd) && html`<div>
       ${sheetFiles.length > 0 && html`<${StudioReferences} room=${room} files=${sheetFiles} kind=${studio} onRemove=${dropFile} />`}
@@ -628,12 +665,15 @@ function EditSheet({ room, msg, text, onClose }) {
       <span class="text-xs text-faint">Marks stay with this message.</span>
     </div>`}
     ${studio && canAdd && html`<p class="px-3 pb-1 text-xs text-faint">Drop files here to add them.</p>`}
-    <textarea class="w-full min-h-20 resize-y bg-transparent outline-none px-2 py-1.5 text-base" value=${draft.text} autofocus
+    <textarea ref=${area} class="w-full min-h-20 resize-y bg-transparent outline-none px-2 py-1.5 text-base" value=${draft.text} autofocus
       onBeforeInput=${(e) => { editRef.current = { start: e.target.selectionStart, end: e.target.selectionEnd, type: e.inputType || '' }; }}
       onInput=${(e) => {
         const before = editRef.current || {};
         editRef.current = null;
-        setDraft((d) => ({ ...d, refs: reconcileReferences(d.text, e.target.value, d.refs, before.start, before.end, before.type), text: e.target.value }));
+        setDraft((d) => {
+          const moved = editReferences(d.text, e.target.value, d.refs, d.lost, before.start, before.end, before.type);
+          return { ...d, refs: moved.refs, lost: moved.lost, text: e.target.value };
+        });
       }}
       onKeyDown=${(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) save(); if (e.key === 'Escape') onClose(); }}></textarea>
     <div class="flex items-center justify-between gap-2 px-1">
@@ -1232,9 +1272,9 @@ export function Transcript({ room, scroller, onAnchorLost }) {
   const withCopy = (ends) => (it, i, live) => {
     const node = renderItem(it, live);
     const end = ends.get(i);
-    // The row tucks up under a paragraph's own line space. Tool steps and their
-    // thumbnails end flush, so after them it keeps its distance.
-    return end === undefined ? node : html`${node}<div key=${it.id + ':copy'} class=${cx('flex', it.kind === 'text' ? '-mt-2' : 'mt-1', '-ml-1.5 min-w-0 items-center gap-0.5')}><${CopyButton} text=${end.md} label="Copy response" />${end.source ? html`<${FeedbackButtons} room=${r} messageId=${end.source} feedback=${end.feedback} />` : null}<${ReplyMeta} author=${end.author} stats=${end.stats} /></div>`;
+    // The row owns the gap above it, one margin whatever the turn ended with:
+    // an item never adds its own space for it.
+    return end === undefined ? node : html`${node}<div key=${it.id + ':copy'} class="flex mt-1 -ml-1.5 min-w-0 items-center gap-0.5"><${CopyButton} text=${end.md} label="Copy response" />${end.source ? html`<${FeedbackButtons} room=${r} messageId=${end.source} feedback=${end.feedback} />` : null}<${ReplyMeta} author=${end.author} stats=${end.stats} /></div>`;
   };
 
   // Older pages load as the reader nears the top, one page for one crossing

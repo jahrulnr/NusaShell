@@ -26,6 +26,11 @@ type SkillsConfig struct {
 	// Builder is the skill builder room's surface (#318): the model its
 	// turns bind. Read live on each build.
 	Builder SkillBuilderConfig `json:"builder"`
+	// RuntimePrefetch prepares the skills' Python and document
+	// converter in the background when the
+	// server starts. "off" leaves that to the first skill script that runs.
+	// A token, because ApplyDefaults refills a false bool.
+	RuntimePrefetch string `json:"runtime_prefetch" default:"on"`
 }
 
 // defaultCatalogMaxBytes is the catalog's byte budget when the owner never set
@@ -106,6 +111,9 @@ func (c SkillsConfig) validate() error {
 	case "off", "observe", "suggest":
 	default:
 		return fmt.Errorf("skills.improvement must be off, observe, or suggest, got %q", c.Improvement)
+	}
+	if c.RuntimePrefetch != "on" && c.RuntimePrefetch != "off" {
+		return fmt.Errorf("skills.runtime_prefetch must be on or off, got %q", c.RuntimePrefetch)
 	}
 	if c.CatalogMaxBytes != nil && *c.CatalogMaxBytes < 0 {
 		return fmt.Errorf("skills.catalog_max_bytes must not be negative, got %d", *c.CatalogMaxBytes)

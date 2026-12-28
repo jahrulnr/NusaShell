@@ -81,6 +81,7 @@ import (
 	repoguard "github.com/jahrulnr/nusashell/infrastructure/repository/guard"
 	repoleaderboard "github.com/jahrulnr/nusashell/infrastructure/repository/leaderboard"
 	reporestore "github.com/jahrulnr/nusashell/infrastructure/repository/restore"
+	reporuntime "github.com/jahrulnr/nusashell/infrastructure/repository/runtime"
 	reposkill "github.com/jahrulnr/nusashell/infrastructure/repository/skill"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/storagelease"
 	repoterminalhistory "github.com/jahrulnr/nusashell/infrastructure/repository/terminalhistory"
@@ -94,6 +95,7 @@ import (
 	gitlocal "github.com/jahrulnr/nusashell/infrastructure/service/git"
 	servicenetwork "github.com/jahrulnr/nusashell/infrastructure/service/network"
 	"github.com/jahrulnr/nusashell/infrastructure/service/notify"
+	serviceruntime "github.com/jahrulnr/nusashell/infrastructure/service/runtime"
 	"github.com/jahrulnr/nusashell/infrastructure/service/shell"
 	toolmcp "github.com/jahrulnr/nusashell/infrastructure/service/tool/mcp"
 	"github.com/jahrulnr/nusashell/infrastructure/service/watch"
@@ -807,7 +809,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	if l, lerr := time.LoadLocation(system.LocalTimezone()); lerr == nil {
 		chatLoc = l
 	}
-	skillRuntime, err := appskill.NewRuntime(appskill.RuntimeDeps{Workspace: eng.conversations, Catalog: eng.skills, Resources: eng.skillResources})
+	skillRuntime, err := appskill.NewRuntime(appskill.RuntimeDeps{Workspace: eng.conversations, Catalog: eng.skills, Resources: eng.skillResources, Python: reporuntime.SkillLauncher(filepath.Join(eng.storageDir, "runtimes"))})
 	if err != nil {
 		return err
 	}
@@ -1168,6 +1170,30 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	// The cost estimator refreshes OpenRouter's public price list daily
 	// and prices calls whose provider or agent reported no cost.
 	go eng.telemetry.RunCostEstimates(ctx)
+	// The first start after an install or update prepares the skills' Python
+	// and document converter while nobody waits for them. A failure costs
+	// nothing but the wait later: the launchers prepare them on first use, and
+	// the next start tries again.
+	if b.Config().Skills.RuntimePrefetch == "on" {
+		go func() {
+			root := filepath.Join(eng.storageDir, "runtimes")
+			runtimes := reporuntime.NewLocal(root)
+			for name, program := range map[string]dservice.ManagedRuntime{
+				"python":     serviceruntime.NewSkillPython(runtimes, root),
+				"office2pdf": serviceruntime.NewOffice2PDF(runtimes),
+			} {
+				if _, err := program.Ensure(ctx, nil); err != nil && ctx.Err() == nil {
+					slog.Warn("skills runtime is not ready; its first use will prepare it", "runtime", name, "err", err)
+				}
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			if err := runtimes.Prune(); err != nil {
+				slog.Warn("replaced skills runtime cleanup", "err", err)
+			}
+		}()
+	}
 	// Skill review and skill builder rooms are per-run machinery: the
 	// sweep deletes those older than a day through the idle-guarded
 	// delete, so a room mid-pass is refused and retried by a later sweep.

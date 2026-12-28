@@ -316,6 +316,31 @@ export const dirOf = (path) => {
 };
 export const fmtSize = (n) => (n == null ? '' : n < 1024 ? n + ' B' : n < 1 << 20 ? (n / 1024).toFixed(1) + ' KB' : (n / (1 << 20)).toFixed(1) + ' MB');
 
+// DROPPED_FOLDER_TEXT is what a drop holding a directory says: the folder
+// itself cannot come in, the files inside it can. Every drop target that
+// takes OS files says the same thing.
+export const DROPPED_FOLDER_TEXT = "Folders can't be uploaded. Drop the files inside instead.";
+
+// collectDropped reads an OS file drop: real files become upload pairs,
+// directories are skipped and reported so the caller can say why.
+export function collectDropped(dt) {
+  const files = [];
+  let skippedDir = false;
+  const items = [...(dt?.items || [])];
+  if (items.length) {
+    for (const it of items) {
+      if (it.kind === 'string') continue;
+      const entry = it.webkitGetAsEntry?.();
+      if (entry?.isDirectory) { skippedDir = true; continue; }
+      const f = it.getAsFile?.();
+      if (f) files.push({ name: f.name, file: f });
+    }
+  } else {
+    for (const f of [...(dt?.files || [])]) files.push({ name: f.name, file: f });
+  }
+  return { files, skippedDir };
+}
+
 // ---------- running action (transfer / delete) ----------
 
 const setAction = (verb, count, ac) => { fileUi.action = { verb, count, ac }; notifyUi(); };

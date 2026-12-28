@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 )
 
 func archive(t *testing.T, name, body string) []byte {
@@ -89,21 +90,127 @@ func TestDiscardMalformedAndCanceledInstallations(t *testing.T) {
 	}
 }
 
-func TestPreparePythonLaunchers(t *testing.T) {
+func TestSkillsEnvironmentServedOnlyForItsKeyAndPrunedOnceReplaced(t *testing.T) {
 	root := t.TempDir()
-	executable := filepath.Join(t.TempDir(), "application with ' quote")
-	if err := PrepareLaunchers(root, executable); err != nil {
+	store := NewLocal(root)
+	build := func(key string) string {
+		t.Helper()
+		env, err := store.StageEnvironment(key, []byte("lock"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer env.Close()
+		if raw, err := os.ReadFile(env.Lock()); err != nil || string(raw) != "lock" {
+			t.Fatalf("lock=%q %v", raw, err)
+		}
+		if err := os.MkdirAll(filepath.Dir(env.Executable()), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(env.Executable(), nil, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := store.CachedEnvironment(key); err != nil || got != "" {
+			t.Fatalf("unfinished environment served: %q %v", got, err)
+		}
+		if err := env.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := store.CachedEnvironment(key); err != nil || got != env.Executable() {
+			t.Fatalf("cached=%q %v", got, err)
+		}
+		return env.Root()
+	}
+	old, current := build("one"), build("two")
+	if got, err := store.CachedEnvironment("one"); err != nil || got != "" {
+		t.Fatalf("replaced environment served: %q %v", got, err)
+	}
+	recent, installed := filepath.Join(root, "skills-env-building"), filepath.Join(root, "python-registered")
+	for _, dir := range []string{recent, installed} {
+		if err := os.Mkdir(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	past := time.Now().Add(-48 * time.Hour)
+	for _, dir := range []string{old, current, installed} {
+		if err := os.Chtimes(dir, past, past); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Prune(); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"python", "python3"} {
-		want := []byte(`python "$@"`)
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Fatalf("replaced environment kept: %v", err)
+	}
+	for _, dir := range []string{current, recent, installed} {
+		if _, err := os.Stat(dir); err != nil {
+			t.Fatalf("pruned something in use: %v", err)
+		}
+	}
+	if err := os.Remove(filepath.Join(root, "skills-python")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.CachedEnvironment("two"); err != nil || got != "" {
+		t.Fatalf("no pointer=%q %v", got, err)
+	}
+}
+
+func TestPrepareLaunchers(t *testing.T) {
+	root := t.TempDir()
+	executable := filepath.Join(t.TempDir(), "application with ' quote")
+	if err := os.WriteFile(executable, []byte("program"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := PrepareLaunchers(root, executable); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, command := range Launchers {
+		raw, err := os.ReadFile(launcherPath(root, name))
+		if err != nil {
+			t.Fatal(err)
+		}
 		if runtime.GOOS == "windows" {
-			name += ".cmd"
-			want = []byte(`python %*`)
+			if string(raw) != "program" {
+				t.Fatalf("%s is not the program: %q", name, raw)
+			}
+			continue
 		}
-		raw, err := os.ReadFile(filepath.Join(root, "bin", name))
-		if err != nil || !bytes.Contains(raw, want) {
-			t.Fatalf("launcher=%q %v", raw, err)
+		if !bytes.Contains(raw, []byte(" "+command+` "$@"`)) || !bytes.Contains(raw, []byte(root)) {
+			t.Fatalf("%s=%q", name, raw)
 		}
+	}
+}
+
+func TestLinkProgramFollowsAnUpdate(t *testing.T) {
+	dir := t.TempDir()
+	source, target := filepath.Join(dir, "app"), filepath.Join(dir, "bin", "python")
+	for i, body := range []string{"one", "second"} {
+		// An update replaces the file rather than writing into it.
+		next := filepath.Join(dir, "next")
+		if err := os.WriteFile(next, []byte(body), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(next, source); err != nil {
+			t.Fatal(err)
+		}
+		if err := linkProgram(source, target); err != nil {
+			t.Fatal(err)
+		}
+		if raw, err := os.ReadFile(target); err != nil || string(raw) != body {
+			t.Fatalf("pass %d: %q %v", i, raw, err)
+		}
+	}
+	if entries, _ := os.ReadDir(filepath.Dir(target)); len(entries) != 1 {
+		t.Fatalf("the old program was left: %v", entries)
+	}
+	modified := time.Now().Add(-time.Hour).Truncate(time.Second)
+	copied := filepath.Join(dir, "bin", "copied")
+	if err := copyProgram(source, copied, modified); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(copied); err != nil || !info.ModTime().Equal(modified) || info.Mode().Perm()&0100 == 0 && runtime.GOOS != "windows" {
+		t.Fatalf("copy=%v %v", info, err)
 	}
 }

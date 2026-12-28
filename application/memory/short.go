@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	"github.com/jahrulnr/nusashell/infrastructure/prompt"
 )
@@ -220,6 +221,13 @@ func (a *App) shortStep(ctx context.Context, now time.Time, lastOK time.Time, ge
 		case "add":
 			if a.scrub(op.Label) != op.Label || a.scrub(op.Summary) != op.Summary {
 				a.log.Debug("memory: short-memory op skipped", "op", op.Op, "label", op.Label, "why", "holds a credential")
+				continue
+			}
+			// The aggregate refuses the whole pass over one bad add, so a
+			// topic it would refuse (a summary past the limit) is left out
+			// here and the night's other topics still land.
+			if _, err := entity.NewShortTopic("", op.Label, op.Summary, "", now); err != nil {
+				a.log.Info("memory: short-memory op skipped", "op", op.Op, "label", op.Label, "why", err.Error())
 				continue
 			}
 			adds = append(adds, aggregate.ShortTopicAdd{Label: op.Label, Summary: op.Summary})

@@ -148,16 +148,21 @@ test('settled history draws one Used group and one Copy response at the end', ()
   } finally { render(null, host); host.remove(); }
 });
 
-test('the reply buttons keep their distance from tool work and tuck under text', () => {
+test('the reply buttons keep one distance from whatever the turn ended with', () => {
   const user = { id: 'u1', role: 'user', userType: 'origin', content: 'Run the tools' };
-  const text = { id: 'a-text', role: 'assistant', content: 'Answer', parts: [{ kind: 'text', text: 'Answer' }] };
-  const row = (history) => {
+  const said = (id, text) => ({ id, role: 'assistant', content: text, parts: [{ kind: 'text', text }] });
+  const text = said('a-text', 'Answer');
+  const tools = { id: 'a-tools', role: 'assistant', toolCalls: calls('history', 3) };
+  const row = (history, quiet = false) => {
     const host = mountTranscript(roomForTranscript(history, null));
     try {
+      assert.equal(!!host.querySelector('[data-quiet-reply]'), quiet);
       return buttons(host).find((button) => button.getAttribute('aria-label') === 'Copy response').parentNode.className;
     } finally { render(null, host); host.remove(); }
   };
-  const afterTools = row([user, text, { id: 'a-tools', role: 'assistant', toolCalls: calls('history', 3) }]);
-  assert.ok(!afterTools.includes('-mt-2'), `the row overlaps the steps above it: ${afterTools}`);
-  assert.ok(row([user, text]).includes('-mt-2'));
+  const afterText = row([user, text]);
+  assert.match(afterText, /(^| )mt-1( |$)/);
+  assert.ok(!afterText.includes('-mt-'), `the row overlaps the item above it: ${afterText}`);
+  assert.equal(row([user, text, tools]), afterText);
+  assert.equal(row([user, text, tools, said('a-quiet', 'HEARTBEAT_OK')], true), afterText);
 });

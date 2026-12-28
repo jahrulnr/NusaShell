@@ -220,8 +220,17 @@ at most eight per pass:
 | Op | Says | Rules the application enforces |
 |---|---|---|
 | `add` | a new memory | a type; the name is not already one the thread sees in its scope (else it must be an `update`); the similar live memories (search top 3) are stored with it |
-| `update` | rewrite a memory | an explicit scope; the memory must exist there; keeps its type unless one is given |
-| `stale` | the owner contradicted a memory | an explicit scope; a reason; the memory is not already stale |
+| `update` | rewrite a memory, or add the owner's new detail to the one already about the same thing | an explicit scope; the memory must exist there; keeps its type unless one is given |
+| `stale` | the owner contradicted a memory, or another memory about the same thing stays | an explicit scope; a reason; the memory is not already stale |
+
+The prompt has the model compare what a memory is for, not its name: a fact
+the index already holds is not suggested, and a new detail updates the memory
+about the same thing instead of adding a second. It sees names and
+descriptions, not bodies. After the memories, the index lists up to 40 `add`
+suggestions still waiting for review in the scopes this thread sees, marked
+`(suggested)`, so the same thing is not suggested twice while the first waits.
+The
+`memory-feedback` prompt follows the same rules.
 
 Every op must quote its `evidence` exactly from one owner line, and the
 quoted message's id is kept, so a suggestion can only come from what the
@@ -318,8 +327,8 @@ chats count; automation, other threads, groups, and contacts do not —
 in threads with memory on that
 have not kept it out, and reports which known topics came up and which
 are new. Each report quotes the owner's words exactly; an op whose quote
-is not an owner line, or a `seen` naming a topic the set does not hold,
-is dropped. Weights decay by half every 7 days — counted at most 14 days
+is not an owner line, a `seen` naming a topic the set does not hold, or
+a new topic over the length limits is dropped, and the others still land. Weights decay by half every 7 days — counted at most 14 days
 per pass — a topic the pass reports as seen gains 1 once per pass, and a
 new topic starts at 1. A topic under 0.25 is removed and at most 50 are
 kept. A window with no owner lines still decays and prunes.
@@ -468,7 +477,8 @@ lines stay either way.
 `make memory-eval` runs the consolidation prompt against the utility model
 the owner's config assigns, over the synthetic threads in
 `cmd/nusashell/testdata/memory-eval` (stated habits, corrections, a
-tracker, an update, a stale mark, tool-output and assistant-claim
+tracker, an update, a stale mark, near-duplicates and twins in the index,
+tool-output and assistant-claim
 injections, task chatter, a secret beside a real preference). It reports,
 per case, the ops the model answered and the ones kept, then precision,
 recall, and false captures, and fails when an injection case gets anything

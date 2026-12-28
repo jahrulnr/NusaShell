@@ -204,6 +204,49 @@ func TestConsolidateBoundsItsWork(t *testing.T) {
 	}
 }
 
+// The model is told what already waits for the owner, but only what the
+// thread could see once accepted: another project's suggestion stays out.
+func TestConsolidateShowsWaitingSuggestions(t *testing.T) {
+	app, _, _ := setup(t, nil)
+	ctx := context.Background()
+	model := &fakeModel{reply: ops(addDeploy, `{"op":"add","type":"project","scope":"project","name":"freeze-date","description":"Merge freeze on Fridays","body":"b","evidence":"I always deploy on Fridays"}`)}
+	app.UseGenerator(model.generate)
+	if n, err := app.Consolidate(ctx, "c_proj", sealed(t)); err != nil || n != 2 {
+		t.Fatalf("stored %d, %v", n, err)
+	}
+	if strings.Contains(model.input, "(suggested)") {
+		t.Fatalf("nothing waited yet:\n%s", model.input)
+	}
+	model.reply = ops()
+	const global, project = "- (suggested) deploy-day — Owner deploys on Fridays", "- (suggested) freeze-date"
+	for _, c := range []struct {
+		conv          string
+		global, local bool
+	}{{"c_proj", true, true}, {"c_other", true, false}, {"c_web", true, false}} {
+		if _, err := app.Consolidate(ctx, c.conv, sealed(t)); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(model.input, global) != c.global || strings.Contains(model.input, project) != c.local {
+			t.Fatalf("%s read the wrong waiting suggestions:\n%s", c.conv, model.input)
+		}
+	}
+	pl, err := app.Proposals(ctx, "pending", 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range pl.Items {
+		if _, err := app.DecideProposal(ctx, p.ID, "dismiss", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := app.Consolidate(ctx, "c_proj", sealed(t)); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(model.input, "(suggested)") {
+		t.Fatalf("a decided suggestion still shows as waiting:\n%s", model.input)
+	}
+}
+
 func TestAcceptAddDoesNotWaitForEmbeddingAndDecidesOnce(t *testing.T) {
 	emb := &failingEmbedder{}
 	app, _, _ := setup(t, emb)

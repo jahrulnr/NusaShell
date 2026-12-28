@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { calls, mockApi, sleep, fireEvent } from './env.mjs';
 import { filterQuery, defaultFilters, statusGroups, activeFilterChips } from '../lib/board.js';
 import { resourceChanged } from '../lib/freshness.js';
+import { setDrag } from '../lib/dnd.js';
 
 test('filterQuery omits every default', () => {
   assert.deepEqual(filterQuery(defaultFilters()), { status: 'backlog,todo,in_progress,review' });
@@ -652,4 +653,113 @@ test('the list blocked badge tooltip names the active blockers', async () => {
   const badge = [...host.querySelectorAll('span')].find((s) => s.textContent === 'blocked');
   assert.equal(badge.getAttribute('title'), 'Blocked by #9', 'the tooltip names the active blocker');
   host.remove();
+});
+
+// ---------- dropped selections in ticket text ----------
+
+// A DataTransfer as a drop sees it: the dragstart writes, the drop reads.
+class FakeTransfer {
+  constructor() { this.store = new Map(); }
+  get types() { return [...this.store.keys()]; }
+  setData(type, value) { this.store.set(type, String(value)); }
+  getData(type) { return this.store.has(type) ? this.store.get(type) : ''; }
+}
+
+const commentBox = (host) => [...host.querySelectorAll('textarea')].find((a) => a.getAttribute('aria-label') === 'Comment');
+// The composer's own card: the drop handlers sit on it, not on the field.
+const composerCard = (el) => {
+  let node = el;
+  while (node && !(node.getAttribute?.('class') || '').includes('shrink-0 border-t')) node = node.parentNode;
+  return node;
+};
+const dragOf = (candidate) => {
+  const dt = new FakeTransfer();
+  setDrag({ dataTransfer: dt }, candidate);
+  return dt;
+};
+
+test('a dropped selection writes its reference text into the ticket comment box', async () => {
+  mockApi({
+    'GET /api/projects/p1/tickets/1': () => detailDoc([]),
+    'GET /api/projects/p1/tickets': LIST_EMPTY,
+    'POST /api/projects/p1/tickets/1/comments': () => detailDoc([]),
+  });
+  const host = mountTicket();
+  try {
+    await until('the comment box', () => commentBox(host));
+    const area = commentBox(host);
+    const card = composerCard(area);
+    assert.ok(card, 'the comment card did not render');
+
+    // A tab lands as its Markdown link, a file as its full path.
+    area.setSelectionRange(0, 0);
+    const tab = dragOf({ kind: 'browser_tab', id: 't1', label: 'Alpha', url: 'https://x.test/' });
+    const over = new Ev('DragOver', { bubbles: true });
+    over.dataTransfer = tab;
+    card.dispatchEvent(over);
+    assert.equal(over.defaultPrevented, true, 'the comment box refused a dragged tab');
+    const drop = new Ev('Drop', { bubbles: true });
+    drop.dataTransfer = tab;
+    card.dispatchEvent(drop);
+    await until('the dropped link', () => commentBox(host).value === '[Alpha](https://x.test/)');
+    const afterTab = commentBox(host);
+    afterTab.setSelectionRange(afterTab.value.length, afterTab.value.length);
+    const file = dragOf({ kind: 'file', id: '/w/a b.md', name: 'a b.md', detail: 'a b.md' });
+    const drop2 = new Ev('Drop', { bubbles: true });
+    drop2.dataTransfer = file;
+    card.dispatchEvent(drop2);
+    await until('the dropped path', () => commentBox(host).value === '[Alpha](https://x.test/) `/w/a b.md`');
+
+    // What the box says is what the comment carries.
+    const send = [...host.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Send');
+    assert.ok(send, 'the comment box has no Send');
+    send.click();
+    await until('the comment POST', () => calls.some((c) => c.method === 'POST' && c.url === '/api/projects/p1/tickets/1/comments'));
+    const post = calls.find((c) => c.method === 'POST' && c.url === '/api/projects/p1/tickets/1/comments');
+    assert.equal(post.body.get('body'), '[Alpha](https://x.test/) `/w/a b.md`');
+
+    // A drag the box cannot take keeps the browser's own cursor: no
+    // preventDefault for a plain text drag.
+    const plain = new Ev('DragOver', { bubbles: true });
+    plain.dataTransfer = { types: ['text/plain'], getData: () => 'hello' };
+    card.dispatchEvent(plain);
+    assert.equal(plain.defaultPrevented, false, 'a text drag was taken for a comment');
+  } finally { unmount(host); }
+});
+
+test('the description view takes a file drag and nothing else', async () => {
+  const over = (view, dt) => {
+    const e = new Ev('DragOver', { bubbles: true });
+    e.dataTransfer = dt;
+    view.dispatchEvent(e);
+    return e.defaultPrevented;
+  };
+  const descriptionView = (host) => {
+    const label = [...host.querySelectorAll('span')].find((s) => s.textContent === 'Description');
+    return label?.parentNode?.parentNode || null;
+  };
+  mockApi({
+    'GET /api/projects/p1/tickets/1': () => detailDoc([]),
+    'GET /api/projects/p1/tickets': LIST_EMPTY,
+  });
+  let host = mountTicket();
+  try {
+    await until('the description', () => descriptionView(host));
+    const view = descriptionView(host);
+    assert.equal(over(view, { types: ['Files'] }), true, 'the description refused a file drag');
+    // A dragged selection is not a file: the browser keeps its own cursor.
+    assert.equal(over(view, dragOf({ kind: 'file', id: '/w/a.md', name: 'a.md', detail: 'a.md' })), false, 'the description took a reference drag');
+    assert.equal(over(view, { types: ['text/plain'], getData: () => 'hello' }), false, 'the description took a text drag');
+  } finally { unmount(host); }
+
+  // An archived ticket's description is read-only: it takes nothing.
+  mockApi({
+    'GET /api/projects/p1/tickets/1': () => detailDoc([], { archived: true }),
+    'GET /api/projects/p1/tickets': LIST_EMPTY,
+  });
+  host = mountTicket();
+  try {
+    await until('the description', () => descriptionView(host));
+    assert.equal(over(descriptionView(host), { types: ['Files'] }), false, 'a read-only description took a file drag');
+  } finally { unmount(host); }
 });

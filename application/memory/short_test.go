@@ -235,6 +235,7 @@ func TestShortStepAppliesOps(t *testing.T) {
 		`{"op":"seen","id":"`+id+`","evidence":"ship the release on fridays"}`,
 		`{"op":"add","label":"Release train","summary":"weekly ship","evidence":"ship the release on fridays"}`,
 		`{"op":"add","label":"Imagined","summary":"never said","evidence":"words never written"}`,
+		`{"op":"add","label":"Too long","summary":"`+strings.Repeat("x", entity.ShortTopicSummaryMax+1)+`","evidence":"ship the release on fridays"}`,
 		`{"op":"seen","id":"stt_missing","evidence":"ship the release on fridays"}`,
 		`{"op":"teleport","id":"`+id+`","evidence":"ship the release on fridays"}`,
 	)

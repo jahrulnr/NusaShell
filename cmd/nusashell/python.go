@@ -6,6 +6,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"syscall"
 
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/cli/admin"
@@ -14,7 +16,37 @@ import (
 	serviceruntime "github.com/jahrulnr/nusashell/infrastructure/service/runtime"
 )
 
-func runPython(args []string) int {
+// managedInvocation tells whether this process is one of the programs NusaShell
+// provisions: named by the first argument, or on Windows by the launcher this
+// binary was started as. main asks before it looks at anything else, because
+// every argument after the command belongs to the program.
+func managedInvocation(args []string) (string, []string, bool) {
+	if runtime.GOOS == "windows" {
+		if executable, err := os.Executable(); err == nil {
+			if command, ok := launcherCommand(executable); ok {
+				_ = os.Setenv("NUSASHELL_RUNTIME_DIR", filepath.Dir(filepath.Dir(executable)))
+				return command, args, true
+			}
+		}
+	}
+	if len(args) > 0 {
+		switch args[0] {
+		case "python", "skill-python", "office2pdf":
+			return args[0], args[1:], true
+		}
+	}
+	return "", nil, false
+}
+
+func launcherCommand(executable string) (string, bool) {
+	name := strings.ToLower(filepath.Base(executable))
+	command, ok := reporuntime.Launchers[strings.TrimSuffix(name, ".exe")]
+	return command, ok
+}
+
+// runManaged runs a program NusaShell provisions itself; the launchers in
+// <storage.dir>/runtimes/bin call it.
+func runManaged(command string, args []string) int {
 	root := os.Getenv("NUSASHELL_RUNTIME_DIR")
 	if root == "" {
 		cfg, _, err := admin.LoadConfig(true)
@@ -37,5 +69,18 @@ func runPython(args []string) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return admin.Python(ctx, args, os.Stdin, os.Stdout, os.Stderr, serviceruntime.NewPython(reporuntime.NewLocal(root), root))
+	store := reporuntime.NewLocal(root)
+	name, program := "Python", serviceruntime.NewPython(store, root)
+	switch command {
+	case "skill-python":
+		program = serviceruntime.NewSkillPython(store, root)
+		// Windows Python otherwise reads and prints in the machine's old code
+		// page, so a script fails on text it handles elsewhere.
+		if _, set := os.LookupEnv("PYTHONUTF8"); !set {
+			_ = os.Setenv("PYTHONUTF8", "1")
+		}
+	case "office2pdf":
+		name, program = "office2pdf", serviceruntime.NewOffice2PDF(store)
+	}
+	return admin.RunManaged(ctx, name, args, os.Stdin, os.Stdout, os.Stderr, program)
 }

@@ -33,6 +33,11 @@ func TestPlace(t *testing.T) {
 			want:  appconversation.Place{ConversationID: "c_1", ProjectID: "p_1", Workspace: "/w/dir"},
 		},
 		{
+			name:  "a draft's browser id arrives, trimmed like the rest",
+			query: "projectId=p_1&browserId=%20c_draft%20",
+			want:  appconversation.Place{ProjectID: "p_1", BrowserID: "c_draft"},
+		},
+		{
 			name:  "an empty query is an empty place",
 			query: "",
 			want:  appconversation.Place{},
@@ -50,6 +55,11 @@ func TestPlace(t *testing.T) {
 		{
 			name:   "a malformed target id is refused",
 			query:  "environmentTargetId=a%2Fb",
+			refuse: true,
+		},
+		{
+			name:   "a malformed browserId is refused",
+			query:  "browserId=a%2Fb",
 			refuse: true,
 		},
 	}

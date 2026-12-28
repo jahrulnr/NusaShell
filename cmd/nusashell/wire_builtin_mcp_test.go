@@ -45,7 +45,7 @@ func TestBuiltinMCPToolWrappingOmitsTheSkillServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	nativeRead, err := toolskill.NewReadSkillTool(store)
+	nativeRead, err := toolskill.NewReadSkillTool(store, "/data/runtimes/bin/nusashell-python")
 	if err != nil {
 		t.Fatal(err)
 	}

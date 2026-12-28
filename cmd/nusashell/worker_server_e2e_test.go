@@ -153,6 +153,8 @@ func (f *workerServerFixture) writeConfig(perTurn, concurrent int, autoContinue 
 			"auth": "off",
 		},
 		"storage": map[string]any{"dir": f.storage},
+		// Nothing here runs a skill script, so do not download what it needs.
+		"skills": map[string]any{"runtime_prefetch": "off"},
 		"conversation": map[string]any{
 			"auto_continue":          autoContinue,
 			"workers_max_concurrent": concurrent,

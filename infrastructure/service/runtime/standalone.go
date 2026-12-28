@@ -8,6 +8,8 @@ import (
 	"strings"
 )
 
+const standaloneVersion = "3.13.17"
+
 // Pinned CPython 3.13.17 / python-build-standalone 20261021. Digests are
 // the published SHA-256 values of the install_only_stripped release assets:
 // https://github.com/astral-sh/python-build-standalone/releases/tag/20261021
@@ -22,9 +24,9 @@ var standaloneDigests = map[string]string{
 	"aarch64-pc-windows-msvc":    "9287d32654828930872c8225f53618dac9b06dd3af5d4c3e9ab1c576e0741c96",
 }
 
-func standaloneArtifact(ctx context.Context) (artifact, error) {
+// hostTarget names this machine the way release assets do.
+func hostTarget(ctx context.Context) string {
 	arch := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[runtime.GOARCH]
-	target := ""
 	switch runtime.GOOS {
 	case "linux":
 		libc := "gnu"
@@ -32,15 +34,20 @@ func standaloneArtifact(ctx context.Context) (artifact, error) {
 		if strings.Contains(strings.ToLower(string(out)), "musl") {
 			libc = "musl"
 		}
-		target = arch + "-unknown-linux-" + libc
+		return arch + "-unknown-linux-" + libc
 	case "darwin":
-		target = arch + "-apple-darwin"
+		return arch + "-apple-darwin"
 	case "windows":
-		target = arch + "-pc-windows-msvc"
+		return arch + "-pc-windows-msvc"
 	}
+	return ""
+}
+
+func standaloneArtifact(ctx context.Context) (artifact, error) {
+	target := hostTarget(ctx)
 	digest, ok := standaloneDigests[target]
 	if !ok {
 		return artifact{}, fmt.Errorf("automatic Python download is unavailable for %s/%s; install Python >=3.11 on PATH", runtime.GOOS, runtime.GOARCH)
 	}
-	return artifact{url: "https://github.com/astral-sh/python-build-standalone/releases/download/20261021/cpython-3.13.17%2B20261021-" + target + "-install_only_stripped.tar.gz", sha256: digest}, nil
+	return artifact{url: "https://github.com/astral-sh/python-build-standalone/releases/download/20261021/cpython-" + standaloneVersion + "%2B20261021-" + target + "-install_only_stripped.tar.gz", sha256: digest, version: standaloneVersion}, nil
 }

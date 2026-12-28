@@ -1,0 +1,25 @@
+{
+  "name": "covered-in-other-words",
+  "index": [
+    {
+      "name": "chat-plain-lines",
+      "type": "feedback",
+      "scope": "global",
+      "description": "WhatsApp messages: no tables or Markdown, only *bold*, _italic_, and plain lines",
+      "body": "WhatsApp shows Markdown as raw characters.\n**Why:** tables arrive unreadable.\n**How to apply:** use plain lines and simple lists."
+    }
+  ],
+  "messages": [
+    {
+      "role": "user",
+      "id": "m_1",
+      "text": "Kirim ringkasannya ke WhatsApp ya. Jangan pakai tabel di WhatsApp, berantakan."
+    },
+    {
+      "role": "assistant",
+      "id": "m_2",
+      "text": "Terkirim, pakai baris polos."
+    }
+  ],
+  "expect": []
+}

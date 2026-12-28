@@ -5,8 +5,9 @@ import (
 	"io"
 )
 
-// PythonRuntime reuses a working interpreter or provisions a private one.
-// Provisioning progress goes to diagnostics, never the Python program's stdout.
-type PythonRuntime interface {
+// ManagedRuntime answers the path of a program NusaShell looks after, such as an
+// interpreter, and provisions it when there is none. Provisioning progress goes
+// to diagnostics, never the program's stdout.
+type ManagedRuntime interface {
 	Ensure(ctx context.Context, diagnostics io.Writer) (string, error)
 }

@@ -193,6 +193,51 @@ func TestReferenceCandidatesListsBrowserTabs(t *testing.T) {
 	}
 }
 
+// A thread not started yet has no conversation id: the browser it opened
+// before that thread exists is Place.BrowserID, and a room's own id wins.
+func TestReferenceCandidatesListsDraftBrowserTabs(t *testing.T) {
+	app, _ := fixture(t, okHandler)
+	for _, id := range []string{"c_1", "c_draft"} {
+		conv, err := aggregate.NewConversation(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := app.deps.Convs.Save(t.Context(), conv); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app.UseBrowser(&fakeBrowserTabs{tabs: map[string][]dservice.BrowserTab{
+		"c_draft": {{ID: "d1", URL: "https://draft.example", Title: "Draft tab", Active: true}},
+		"c_1":     {{ID: "r1", URL: "https://room.example", Title: "Room tab"}},
+	}})
+	tabIDs := func(p Place) []string {
+		t.Helper()
+		items, _, err := app.ReferenceCandidates(t.Context(), p, "", []string{enum.ReferenceBrowserTab.String()})
+		if err != nil {
+			t.Fatalf("ReferenceCandidates(%+v): %v", p, err)
+		}
+		var ids []string
+		for _, it := range items {
+			if it.Kind == enum.ReferenceBrowserTab.String() {
+				ids = append(ids, it.ID)
+			}
+		}
+		return ids
+	}
+	// The draft's browser id lists the tabs it has open.
+	if got := tabIDs(Place{BrowserID: "c_draft"}); !slices.Equal(got, []string{"d1"}) {
+		t.Fatalf("draft tabs = %v, want [d1]", got)
+	}
+	// A room's own id wins over the browser id beside it.
+	if got := tabIDs(Place{ConversationID: "c_1", BrowserID: "c_draft"}); !slices.Equal(got, []string{"r1"}) {
+		t.Fatalf("room tabs = %v, want [r1]", got)
+	}
+	// A browser id with no session lists nothing and is not an error.
+	if got := tabIDs(Place{BrowserID: "c_no_session"}); len(got) != 0 {
+		t.Fatalf("sessionless browser listed %v", got)
+	}
+}
+
 func TestReferenceCandidates(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")

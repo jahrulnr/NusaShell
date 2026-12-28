@@ -30,12 +30,13 @@ Leave the source file unchanged. For a CSV or TSV, run the bundled profiler; it
 needs only Python's standard library:
 
 ```bash
-python3 <skill-dir>/scripts/profile_table.py data.csv
-python3 <skill-dir>/scripts/profile_table.py orders.csv --key order_id
+<python> <skill-dir>/scripts/profile_table.py data.csv
+<python> <skill-dir>/scripts/profile_table.py orders.csv --key order_id
 ```
 
-`<skill-dir>` is this skill's folder, not the workspace. Use `python3` or `python`,
-whichever exists.
+`<python>` is the Python path you got with this skill, or `python3` when you got none.
+It also has `openpyxl`. `<skill-dir>` is this skill's folder, not the workspace. Quote
+both paths.
 
 It reports encoding, delimiter, row widths, empty cells, duplicate rows and keys,
 and columns with mixed types, leading zeros, or ambiguous numbers and dates. For

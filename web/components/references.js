@@ -69,7 +69,9 @@ const ticketRow = (c) => ({ ...c, name: c.detail || '', detail: c.name || '' });
 export function useReferenceChoices(r, trigger, commands) {
   const [search, setSearch] = useState({ key: '', items: [], status: 'idle' });
   const [, setTabTick] = useState(0);
-  const place = placeParams(r);
+  // A draft not started yet has no conversation id: its browser id is the one
+  // its first send will carry, and only the browser_tab rows read it.
+  const place = { ...placeParams(r), ...(!r.id && r.draftBrowserId ? { browserId: r.draftBrowserId } : {}) };
   const key = trigger && trigger.prefix !== '@' ? JSON.stringify([trigger.prefix, place, trigger.query]) : '';
   const ctl = useRef(null);
   useEffect(() => {

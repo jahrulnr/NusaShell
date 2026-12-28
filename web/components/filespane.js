@@ -23,6 +23,7 @@ import {
   createFileListing, subscribeFiles, filesSnapshot, setClipboard, clearClipboard,
   pasteClipboard, moveEntries, deleteFiles, enqueueUploads, cancelUploads, cancelFileAction,
   noteFolderChanged, baseName, dirName, fmtSize, fileErrorText, busyAction,
+  collectDropped, DROPPED_FOLDER_TEXT,
 } from '../lib/files.js';
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
@@ -202,6 +203,12 @@ export function FilesPane({ room: r, place, roots, active = true }) {
   const refresh = () => listing.refresh();
   const kindsOf = (paths) => Object.fromEntries(paths.map((p) => [p, kindByPath[p] || 'file']));
   const candidateOf = (e) => fileCandidate(roots, e.kind === 'folder' ? 'folder' : 'file', e);
+  // A row dragged out of a multi-row selection carries the rest of it, in
+  // list order; a row outside the selection carries nothing extra.
+  const alsoFor = (e) => {
+    if (selected.size < 2 || !selected.has(e.path)) return [];
+    return entries.filter((x) => x.path !== e.path && selected.has(x.path)).map(candidateOf);
+  };
   const canAttachFile = (e) => {
     if (e.kind === 'folder') return false;
     const intake = studioIntakeState(r);
@@ -627,7 +634,7 @@ export function FilesPane({ room: r, place, roots, active = true }) {
     if (!files.length && !skippedDir) return;
     ev.preventDefault();
     ev.stopPropagation();
-    if (skippedDir) toast("Folders can't be uploaded. Drop the files inside instead.", 'info');
+    if (skippedDir) toast(DROPPED_FOLDER_TEXT, 'info');
     if (files.length) {
       enqueueUploads(shown, files);
     }
@@ -661,7 +668,7 @@ export function FilesPane({ room: r, place, roots, active = true }) {
       return;
     }
     const { files, skippedDir } = collectDropped(ev.dataTransfer);
-    if (skippedDir) toast("Folders can't be uploaded. Drop the files inside instead.", 'info');
+    if (skippedDir) toast(DROPPED_FOLDER_TEXT, 'info');
     if (files.length) enqueueUploads(e.path, files);
   };
   const runTransfer = async (action, paths, dir, kinds, srcDir) => {
@@ -703,7 +710,7 @@ export function FilesPane({ room: r, place, roots, active = true }) {
     const modifiedAt = e.modifiedAt ? new Date(e.modifiedAt) : null;
     const modified = modifiedAt && !Number.isNaN(modifiedAt.getTime()) ? modifiedAt.toLocaleString() : '';
     const title = e.path + (modified ? ' — ' + modified : '');
-    return html`<${ReferenceSource} candidate=${candidate} data-file-row=${e.path}
+    return html`<${ReferenceSource} candidate=${candidate} also=${() => alsoFor(e)} data-file-row=${e.path}
       class=${cx('group/row w-full rounded-lg', renamingThis ? 'flex flex-col' : 'flex items-center',
         sel
           ? 'bg-[color-mix(in_srgb,var(--accent)_14%,transparent)] hover:bg-[color-mix(in_srgb,var(--accent)_22%,transparent)]'
@@ -869,22 +876,3 @@ export function FilesPane({ room: r, place, roots, active = true }) {
   </div>`;
 }
 
-// collectDropped reads an OS file drop: real files become upload pairs,
-// directories are skipped and reported so the pane can say why.
-function collectDropped(dt) {
-  const files = [];
-  let skippedDir = false;
-  const items = [...(dt?.items || [])];
-  if (items.length) {
-    for (const it of items) {
-      if (it.kind === 'string') continue;
-      const entry = it.webkitGetAsEntry?.();
-      if (entry?.isDirectory) { skippedDir = true; continue; }
-      const f = it.getAsFile?.();
-      if (f) files.push({ name: f.name, file: f });
-    }
-  } else {
-    for (const f of [...(dt?.files || [])]) files.push({ name: f.name, file: f });
-  }
-  return { files, skippedDir };
-}

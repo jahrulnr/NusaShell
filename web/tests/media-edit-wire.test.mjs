@@ -3,8 +3,8 @@
 // edit (text, references, kept file attachments, new uploads), the bare
 // selection for a resume, and a studio room's retry routed through edit
 // because the server refuses resume there.
-import { mockApi, sockets } from './env.mjs';
-import { doc, installDOM } from './dom.mjs';
+import { mockApi, sleep, sockets } from './env.mjs';
+import { doc, Ev, installDOM } from './dom.mjs';
 import { before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -200,4 +200,62 @@ test('storedEditBody keeps every file index and never the screenshot tail', () =
   const noShots = chat.storedEditBody({ content: 'plain', attachments: [png('a.png')] });
   assert.deepEqual(noShots.keep, [0]);
   assert.equal('references' in noShots, false);
+});
+
+// A DataTransfer as a drop sees it: the dragstart writes, the drop reads.
+class FakeTransfer {
+  constructor() { this.store = new Map(); }
+  get types() { return [...this.store.keys()]; }
+  setData(type, value) { this.store.set(type, String(value)); }
+  getData(type) { return this.store.has(type) ? this.store.get(type) : ''; }
+}
+
+test('a reference dropped on the edit sheet joins the body turn.edit carries', async () => {
+  const { setDrag } = await import('../lib/dnd.js');
+  const r = chat.room('c_esdrop');
+  Object.assign(r, {
+    messages: [{ id: 'u1', role: 'user', content: 'look at ' }],
+    info: { runtime: 'harness', providerId: 'p', modelId: 'm', effort: 'high', lifecycle: 'idle' },
+    queue: [],
+    hist: { items: [], more: false },
+  });
+  const host = mount(html`<${Transcript} room=${r} scroller=${scroller()} />`);
+  try {
+    const edit = [...host.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Edit and regenerate');
+    assert.ok(edit, 'the prompt offered no edit');
+    edit.click();
+    await sleep(10);
+    const area = host.querySelector('textarea');
+    assert.ok(area, 'the edit sheet did not open');
+    // The sheet's card carries the drop handlers, not the field alone.
+    let sheet = area;
+    while (sheet && !(sheet.getAttribute?.('class') || '').includes('rounded-2xl')) sheet = sheet.parentNode;
+    assert.ok(sheet, 'the edit sheet card did not render');
+
+    area.setSelectionRange(8, 8);
+    const dt = new FakeTransfer();
+    setDrag({ dataTransfer: dt }, { kind: 'browser_tab', id: 't1', label: 'Alpha', url: 'https://x.test/' });
+    const over = new Ev('DragOver', { bubbles: true });
+    over.dataTransfer = dt;
+    sheet.dispatchEvent(over);
+    assert.equal(over.defaultPrevented, true, 'the edit sheet refused a dragged reference');
+    const drop = new Ev('Drop', { bubbles: true });
+    drop.dataTransfer = dt;
+    sheet.dispatchEvent(drop);
+    await sleep(10);
+    // A controlled field's text: the property once written, else the attribute.
+    const textOf = (el) => el?.value ?? el?.getAttribute?.('value');
+    assert.equal(textOf(host.querySelector('textarea')), 'look at Alpha', 'the dropped label is not in the sheet text');
+
+    const send = [...host.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Send');
+    assert.ok(send, 'the edit sheet has no Send');
+    send.click();
+    await sleep(10);
+    assert.equal(edits().length, 1, 'no turn.edit went out');
+    const payload = edits()[0].payload;
+    assert.equal(payload.content, 'look at Alpha');
+    assert.deepEqual(payload.references, [
+      { kind: 'browser_tab', id: 't1', label: 'Alpha', start: 8, end: 13, url: 'https://x.test/' },
+    ]);
+  } finally { unmount(host); }
 });

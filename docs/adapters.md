@@ -758,8 +758,8 @@ exposes its own workspace and global skill roots, so the server projects
 the canonical catalog down to the entries NusaShell contributes — builtin,
 learned, and plugin:
 `list` answers those skills as catalog JSON, `read` answers one served
-skill's name, path, directory, source, digest, and exact file text with
-plugin variables expanded, and `read_resource` answers a UTF-8 supporting
+skill's name, path, directory, source, digest, the skills' Python path, and
+exact file text with plugin variables expanded, and `read_resource` answers a UTF-8 supporting
 text file confined inside the selected skill directory. A canonical skill
 whose source is workspace or global — including one a hidden root wins by
 precedence — answers `unknown skill` to `read` and `read_resource`, so
@@ -773,7 +773,8 @@ fails closed.
 
 Composition embeds and atomically installs `skill-creator`,
 `nusashell`, `coding-workflow`, `playrole`, `mcp-creator`, `computer-use`,
-`hatch-pet`, `morning-brief`, `quick-capture`, and `weekly-review` into the
+`hatch-pet`, `morning-brief`, `quick-capture`, `weekly-review`, `ui-design`,
+`server-ops`, `data-analysis`, `office-files`, and `office-writing` into the
 application-owned builtin root.
 Shipped files are refreshed from the binary on startup; user customizations
 belong in global or workspace roots. The source trees are
@@ -781,8 +782,10 @@ belong in global or workspace roots. The source trees are
 `assets/skills/nusashell/`, `assets/skills/coding-workflow/`,
 `assets/skills/playrole/`, `assets/skills/mcp-creator/`,
 `assets/skills/computer-use/`, `assets/skills/hatch-pet/`,
-`assets/skills/morning-brief/`, `assets/skills/quick-capture/`, and
-`assets/skills/weekly-review/`; nested
+`assets/skills/morning-brief/`, `assets/skills/quick-capture/`,
+`assets/skills/weekly-review/`, `assets/skills/ui-design/`,
+`assets/skills/server-ops/`, `assets/skills/data-analysis/`,
+`assets/skills/office-files/`, and `assets/skills/office-writing/`; nested
 scripts, references, templates, icons, and licenses are embedded and
 materialized with each skill.
 The command environment provides a lazy Python runtime as described below.
@@ -814,8 +817,43 @@ Automatic downloads cover amd64/arm64 Linux (glibc or musl), macOS, and Windows.
 Other platforms can reuse a qualifying host interpreter. Runtime downloads are
 lazy: shell, Node, and native binaries remain usable without Python or network
 access. A valid cached Python works offline. The feature does not install Node,
-Go, third-party Python packages, or ML weights. `NUSASHELL_RUNTIME_DIR`, set in
+Go, or ML weights. `NUSASHELL_RUNTIME_DIR`, set in
 the child environment, points launchers at the engine's runtime store.
+
+On Windows each launcher is the NusaShell binary under the launcher's name (a hard
+link, or a copy across volumes), and it reads its command and runtime root from its
+own path. A `.cmd` script would have `cmd.exe` parse the arguments a second time.
+
+Skill scripts use a second launcher, `<storage.dir>/runtimes/bin/nusashell-python`
+(`.exe` on Windows), which invokes `nusashell skill-python [args...]`. It never uses
+the host's Python, whose version and packages differ between machines. It runs a
+virtual environment on the pinned CPython holding the packages locked in
+`infrastructure/service/runtime/skills.lock` (python-docx, openpyxl, python-pptx,
+pypdf, reportlab, pypdfium2, and what they need, among them lxml and Pillow).
+Every wheel is checked against the lock's hashes and no source build runs, so the
+owner's pip index and proxy settings may apply. `serve` prepares it in the
+background when it starts (`skills.runtime_prefetch`, default `on`); otherwise the
+first script does. It takes about 190 MB on disk. A NusaShell version with another
+lock or CPython builds a new environment, publishes it with an atomic pointer, and
+a later start deletes the replaced one after a day. CPython installations are never
+deleted, because a registered MCP server may name one by path.
+
+Beside it, `office2pdf` (`nusashell office2pdf [args...]`) converts Word and
+PowerPoint files to PDF for the `office-files` skill, so checking how a document
+looks needs no LibreOffice. It is the pinned
+[office2pdf 0.12.1](https://github.com/developer0hye/office2pdf/releases/tag/v0.12.1)
+release (Apache-2.0), checked against its published digest and run once before it is
+stored as `<storage.dir>/runtimes/office2pdf-<version>`, about 90 MB. The same
+prefetch prepares it, and its failure does not hold back the Python. It leaves
+uncalculated Excel formulas blank and draws no Excel charts, so the skill prefers an
+installed LibreOffice for workbooks. ARM Linux needs glibc 2.35 or newer, and musl
+on ARM has no build.
+
+The launchers' own paths never change, because a thread's history keeps naming
+them. They carry their runtime root, so an ACP agent's shell can run them without
+`NUSASHELL_RUNTIME_DIR`. The `skill` MCP server's `read` answers the Python's as `python`, and
+`read_skill` prints it as a `Python:` line, except in a room whose commands run over
+SSH or in a sandbox, where the path cannot be reached.
 The `skill-creator` frontmatter scripts use the bundled pure-Python PyYAML 6.0.1
 modules and license; they do not require system PyYAML or a pip install.
 

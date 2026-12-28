@@ -53,6 +53,31 @@ func TestBuiltinSupportFilesEmbedAndInstall(t *testing.T) {
 		"morning-brief/SKILL.md",
 		"quick-capture/SKILL.md",
 		"weekly-review/SKILL.md",
+		"data-analysis/SKILL.md",
+		"data-analysis/references/recipes.md",
+		"data-analysis/scripts/profile_table.py",
+		"office-files/SKILL.md",
+		"office-files/references/excel.md",
+		"office-files/references/slides.md",
+		"office-files/references/word-pdf.md",
+		"office-files/scripts/check_office.py",
+		"office-files/scripts/render.py",
+		"office-writing/SKILL.md",
+		"office-writing/references/minutes.md",
+		"office-writing/references/reports.md",
+		"office-writing/references/sop.md",
+		"office-writing/references/surat-resmi.md",
+		"server-ops/SKILL.md",
+		"server-ops/references/containers.md",
+		"server-ops/references/database.md",
+		"server-ops/references/host.md",
+		"server-ops/references/incident.md",
+		"server-ops/references/web.md",
+		"ui-design/SKILL.md",
+		"ui-design/references/audit.md",
+		"ui-design/references/layout-and-access.md",
+		"ui-design/references/states-and-copy.md",
+		"ui-design/scripts/ui-probe.js",
 	}
 	builtin := Builtins()
 	installed := t.TempDir()
@@ -110,7 +135,7 @@ func TestBuiltinCatalogAndReadThroughTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(catalog.Skills) != 15 || len(catalog.Diagnostics) != 0 {
+	if len(catalog.Skills) != 20 || len(catalog.Diagnostics) != 0 {
 		t.Fatalf("builtins = %+v", catalog)
 	}
 	// The tool answers the same compact render the head carries: the
@@ -124,7 +149,7 @@ func TestBuiltinCatalogAndReadThroughTools(t *testing.T) {
 			t.Fatalf("catalog render lacks %s [%s]:\n%s", skill.Name, skill.Source, result.Text)
 		}
 	}
-	readTool, err := NewReadSkillTool(store)
+	readTool, err := NewReadSkillTool(store, "/data/runtimes/bin/nusashell-python")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,11 +181,11 @@ func TestReadSkillBindsWorkspaceAndValidatesInput(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "SKILL.md"), []byte("---\nname: local\ndescription: Local only\n---\nworkspace body"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	tool, _ := NewReadSkillTool(reposkill.NewLocal(home, "", "", nil))
+	tool, _ := NewReadSkillTool(reposkill.NewLocal(home, "", "", nil), "python")
 	ctx := dservice.WithWorkspaceDir(t.Context(), workspace)
 	call, _ := entity.NewToolCall("read_1", "read_skill", `{"name":"local"}`, enum.TooltypeOrigin)
 	res, err := tool.Execute(ctx, call, nil)
-	if err != nil || !strings.Contains(res.Text, "workspace body") {
+	if err != nil || !strings.Contains(res.Text, "workspace body") || !strings.Contains(res.Text, "\nPython: python\n") {
 		t.Fatalf("bound read = %+v %v", res, err)
 	}
 	if _, err := tool.Execute(t.Context(), call, nil); err == nil {
@@ -180,7 +205,7 @@ func TestReadSkillBindsWorkspaceAndValidatesInput(t *testing.T) {
 	if _, err := NewSkillsTool(nil); err == nil {
 		t.Fatal("nil discovery repository accepted")
 	}
-	if _, err := NewReadSkillTool(nil); err == nil {
+	if _, err := NewReadSkillTool(nil, "python"); err == nil {
 		t.Fatal("nil read repository accepted")
 	}
 }
@@ -205,7 +230,7 @@ func TestPluginSkillColonNameWorksThroughTools(t *testing.T) {
 	if !strings.Contains(catalogResult.Text, "- demo:helper [plugin]:") {
 		t.Fatalf("plugin catalog rendering = %s", catalogResult.Text)
 	}
-	readTool, _ := NewReadSkillTool(store)
+	readTool, _ := NewReadSkillTool(store, "/data/runtimes/bin/nusashell-python")
 	call, _ := entity.NewToolCall("read_plugin", "read_skill", `{"name":"demo:helper"}`, enum.TooltypeOrigin)
 	result, err := readTool.Execute(t.Context(), call, nil)
 	if err != nil {
@@ -224,7 +249,7 @@ func TestPluginCommandReadsThroughSkillTool(t *testing.T) {
 	store := reposkill.NewLocal(t.TempDir(), "", "", func(context.Context) ([]drepo.PluginSkillDir, error) {
 		return []drepo.PluginSkillDir{{Plugin: "demo", Commands: []string{command}, Vars: valueobject.PluginVars{Root: "/expanded/root"}}}, nil
 	})
-	tool, err := NewReadSkillTool(store)
+	tool, err := NewReadSkillTool(store, "/data/runtimes/bin/nusashell-python")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,6 +359,37 @@ func TestSkillsHydrationDeltaUnparseable(t *testing.T) {
 	} {
 		if _, _, comparable := tool.HydrationDelta(pair[0], pair[1]); comparable {
 			t.Fatalf("HydrationDelta(%q, %q) reported comparable", pair[0], pair[1])
+		}
+	}
+}
+
+// The skills' Python lives on NusaShell's own machine, outside any sandbox: a
+// room whose commands run elsewhere must not be sent to a path it cannot open.
+func TestReadSkillNamesPythonOnlyWhereCommandsReachIt(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, ".agents", "skills", "local")
+	if err := os.MkdirAll(root, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "SKILL.md"), []byte("---\nname: local\ndescription: Local only\n---\nbody"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	tool, err := NewReadSkillTool(reposkill.NewLocal(home, "", "", nil), "/data/nusashell-python")
+	if err != nil {
+		t.Fatal(err)
+	}
+	call, _ := entity.NewToolCall("read_1", "read_skill", `{"name":"local"}`, enum.TooltypeOrigin)
+	for name, test := range map[string]struct {
+		ctx  context.Context
+		want bool
+	}{
+		"this machine": {t.Context(), true},
+		"ssh":          {dservice.WithMachine(t.Context(), "box"), false},
+		"sandbox":      {dservice.WithSandbox(t.Context(), dservice.SandboxScope{}), false},
+	} {
+		res, err := tool.Execute(test.ctx, call, nil)
+		if err != nil || strings.Contains(res.Text, "/data/nusashell-python") != test.want {
+			t.Errorf("%s: %q %v", name, res.Text, err)
 		}
 	}
 }

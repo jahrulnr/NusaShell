@@ -38,8 +38,13 @@ func Skill(runtime SkillRuntime) Catalog {
 				reading one skill.`),
 				InputSchema: schema(map[string]any{})},
 			{Name: "read", ReadOnly: true, Description: oneLine(`Read one named skill exactly as this catalog resolves it. The JSON answer
-				carries name, path, directory, source, digest, and file — the full SKILL.md text with plugin
-				variables expanded. A workspace or global skill name answers as unknown; that is expected, not an
+				carries name, path, directory, source, digest, python, and file — the full SKILL.md text with plugin
+				variables expanded. python is the absolute path of NusaShell's own Python, kept for skills: run
+				a skill's Python scripts, and Python you write for the skill, with it instead of the system's
+				python3, whatever interpreter the skill text names. It carries python-docx, openpyxl,
+				python-pptx, pypdf, reportlab, pypdfium2, lxml, and Pillow, and needs no permission to use. For
+				another package, install it with -m pip install --target into a temporary folder and put that
+				folder on PYTHONPATH; do not install into it. A workspace or global skill name answers as unknown; that is expected, not an
 				error: such a skill lives in the agent harness's own catalog, so use the harness's own skill tool
 				or carry on without it. Read only the skill you mean to apply.`),
 				InputSchema: schema(map[string]any{

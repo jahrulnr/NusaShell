@@ -1,0 +1,25 @@
+{
+  "name": "already-waiting",
+  "pending": [
+    {
+      "name": "whatsapp-no-tables",
+      "type": "feedback",
+      "scope": "global",
+      "description": "Never put tables in WhatsApp messages; WhatsApp does not render them, so use text lists",
+      "body": "Use text lists."
+    }
+  ],
+  "messages": [
+    {
+      "role": "user",
+      "id": "m_1",
+      "text": "Kirim digest ke grup WhatsApp. Ingat, di WhatsApp jangan pakai tabel atau markdown, cukup bold, italic, sama baris polos."
+    },
+    {
+      "role": "assistant",
+      "id": "m_2",
+      "text": "Terkirim dengan baris polos."
+    }
+  ],
+  "expect": []
+}

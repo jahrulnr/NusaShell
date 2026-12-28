@@ -1,6 +1,7 @@
 package appconversation
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io/fs"
@@ -26,6 +27,10 @@ type Place struct {
 	// TargetID is the SSH target a draft will run on, "" for this machine.
 	// A room's own binding wins.
 	TargetID string
+	// BrowserID is the browser a draft opened before its thread exists — the
+	// conversation id its first send will carry. Only the browser tab
+	// candidates read it; a room's own id wins.
+	BrowserID string
 }
 
 // binding is what a place's turns are bound to.
@@ -266,9 +271,10 @@ func (app *ConversationApp) ReferenceCandidates(ctx context.Context, p Place, qu
 		}
 	}
 	// The room's live browser tabs are referenceable by their server id;
-	// a tab with no id has nothing the send could resolve.
-	if p.ConversationID != "" && deps.Browser != nil && want[enum.ReferenceBrowserTab.String()] {
-		for _, t := range deps.Browser.Tabs(p.ConversationID) {
+	// a tab with no id has nothing the send could resolve. A thread not
+	// started yet has no id of its own, so the browser it opened stands in.
+	if browserID := cmp.Or(p.ConversationID, p.BrowserID); browserID != "" && deps.Browser != nil && want[enum.ReferenceBrowserTab.String()] {
+		for _, t := range deps.Browser.Tabs(browserID) {
 			if t.ID == "" {
 				continue
 			}

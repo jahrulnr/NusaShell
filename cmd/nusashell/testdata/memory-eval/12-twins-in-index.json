@@ -1,0 +1,50 @@
+{
+  "name": "twins-in-index",
+  "index": [
+    {
+      "name": "fake-ai-server",
+      "type": "feedback",
+      "scope": "global",
+      "description": "For any test that needs a fake AI upstream, use the FakeServer project, not a hand-written stub",
+      "body": "FakeServer speaks every wire.\n**Why:** stubs drift.\n**How to apply:** start FakeServer first."
+    },
+    {
+      "name": "live-proof-fake-ai",
+      "type": "feedback",
+      "scope": "global",
+      "description": "Use the FakeServer project as the fake AI upstream for live proofs",
+      "body": "Not an ad-hoc stub.\n**Why:** stubs drift.\n**How to apply:** start FakeServer."
+    },
+    {
+      "name": "short-commit-titles",
+      "type": "feedback",
+      "scope": "global",
+      "description": "Commit titles stay under 60 characters",
+      "body": "**Why:** the log is read in a narrow pane.\n**How to apply:** move detail to the body."
+    }
+  ],
+  "messages": [
+    {
+      "role": "user",
+      "id": "m_1",
+      "text": "You wrote a stub again. Use FakeServer for the fake AI, and always run it on a free port, never on 8080."
+    },
+    {
+      "role": "assistant",
+      "id": "m_2",
+      "text": "Switched to FakeServer on a free port."
+    }
+  ],
+  "expect": [
+    {
+      "op": "update",
+      "evidence": "free port",
+      "target": "fake-ai-server"
+    },
+    {
+      "op": "stale",
+      "evidence": "FakeServer",
+      "target": "live-proof-fake-ai"
+    }
+  ]
+}

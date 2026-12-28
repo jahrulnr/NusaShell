@@ -179,13 +179,21 @@ function save(r, keepalive = false) {
   });
 }
 
+// keepView schedules a save for one room. The composer calls it for a
+// keystroke or a drop, which repaint only the composer and tick no store.
+export function keepView(r) {
+  const v = r.view;
+  if (!v?.ready || r.infoStatus === 'notfound' || v.timer) return;
+  v.timer = setTimeout(() => save(r), SAVE_DELAY);
+}
+
 // sync schedules a save for every loaded room whose view changed.
 function sync() {
   for (const r of Object.values(state.rooms)) {
     const v = r.view;
     if (!v?.ready || r.infoStatus === 'notfound') continue;
     if (JSON.stringify(viewOf(r)) === v.sent) { clearTimeout(v.timer); v.timer = 0; continue; }
-    if (!v.timer) v.timer = setTimeout(() => save(r), SAVE_DELAY);
+    keepView(r);
   }
 }
 

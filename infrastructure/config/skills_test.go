@@ -16,7 +16,7 @@ func TestSkillsImprovementDefaultsSuggestAndIsSettable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(raw), `"skills":{"improvement":"suggest","catalog_max_bytes":32768,"review":{"model":{"agent":"","provider":"","model":"","fusion":""},"cadence":15,"budget_percent":60},"builder":{"model":{"agent":"","provider":"","model":"","fusion":""},"daily_nominations":2}}`) {
+	if !strings.Contains(string(raw), `"skills":{"improvement":"suggest","catalog_max_bytes":32768,"review":{"model":{"agent":"","provider":"","model":"","fusion":""},"cadence":15,"budget_percent":60},"builder":{"model":{"agent":"","provider":"","model":"","fusion":""},"daily_nominations":2},"runtime_prefetch":"on"}`) {
 		t.Fatalf("defaults do not carry the documented skills defaults: %s", raw)
 	}
 }
@@ -215,5 +215,17 @@ func TestSkillsImprovementAcceptsTheThreeModes(t *testing.T) {
 		if !strings.Contains(string(raw), fmt.Sprintf(`"improvement":%q`, tc.mode)) {
 			t.Fatalf("the written config lost improvement %q: %s", tc.mode, raw)
 		}
+	}
+}
+
+func TestSkillsRuntimePrefetch(t *testing.T) {
+	for raw, want := range map[string]string{`{}`: "on", `{"skills":{"runtime_prefetch":"off"}}`: "off"} {
+		cfg, err := Validate([]byte(raw))
+		if err != nil || cfg.Skills.RuntimePrefetch != want {
+			t.Errorf("%s = %q %v", raw, cfg.Skills.RuntimePrefetch, err)
+		}
+	}
+	if _, err := Validate([]byte(`{"skills":{"runtime_prefetch":"later"}}`)); err == nil {
+		t.Error("accepted an unknown token")
 	}
 }

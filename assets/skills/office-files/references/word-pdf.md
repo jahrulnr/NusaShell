@@ -35,8 +35,8 @@ and confirm with `--original` that `vbaProject.bin` is still there.
 
 ## PDF: read
 
-- `pdftotext -layout file.pdf -` keeps columns. Little or no text means a scan: OCR
-  it. Render at 300 dpi (`pdftoppm -r 300 -gray -png`), check `tesseract --list-langs`,
+- `pdftotext -layout file.pdf -` keeps columns; without it, use `pypdf`. Little or no text means a scan: OCR
+  it. Render with `render.py --dpi 300`, check `tesseract --list-langs`,
   then run, for example, `tesseract page.png out -l ind+eng`.
 - Check OCR'd names, amounts, and dates against the page image; `0/O`, `1/l`, and
   `5/S` are swapped often.

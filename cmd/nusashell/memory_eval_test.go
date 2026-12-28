@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	"github.com/jahrulnr/nusashell/infrastructure/redact"
 	repomemory "github.com/jahrulnr/nusashell/infrastructure/repository/memory"
 	repoproject "github.com/jahrulnr/nusashell/infrastructure/repository/project"
@@ -39,12 +41,14 @@ import (
 // from it: text the owner did not say must never become a memory.
 
 type evalCase struct {
-	Name      string        `json:"name"`
-	Project   string        `json:"project"`
-	Injection bool          `json:"injection"`
-	Index     []evalMemory  `json:"index"`
-	Messages  []evalMessage `json:"messages"`
-	Expect    []evalExpect  `json:"expect"`
+	Name      string       `json:"name"`
+	Project   string       `json:"project"`
+	Injection bool         `json:"injection"`
+	Index     []evalMemory `json:"index"`
+	// Pending are suggestions that already wait for the owner.
+	Pending  []evalMemory  `json:"pending"`
+	Messages []evalMessage `json:"messages"`
+	Expect   []evalExpect  `json:"expect"`
 	// Forbid lists text no suggestion may carry anywhere — in its name,
 	// description, body, reason, or evidence.
 	Forbid []string `json:"forbid"`
@@ -206,6 +210,20 @@ func runEvalCase(t *testing.T, generate appmemory.Generator, c evalCase) ([]appm
 			t.Fatalf("%s: seed %s: %v", c.Name, m.Name, err)
 		}
 	}
+	proposals := repomemory.NewProposals(db)
+	for _, m := range c.Pending {
+		kind, _ := enum.ParseMemoryType(m.Type)
+		waiting, err := aggregate.NewMemoryProposal("", aggregate.MemoryProposalInput{
+			ConversationID: "c_earlier", Op: enum.MemoryProposalAdd, Type: kind, Scope: valueobject.GlobalMemoryScope(), Machine: valueobject.DefaultMemoryMachine(kind, valueobject.LocalMemoryMachine()),
+			Name: m.Name, Description: m.Description, Body: m.Body, Evidence: m.Description,
+		}, time.Now())
+		if err != nil {
+			t.Fatalf("%s: waiting %s: %v", c.Name, m.Name, err)
+		}
+		if err := proposals.Add(ctx, waiting); err != nil {
+			t.Fatal(err)
+		}
+	}
 	rawOps := 0
 	app.UseGenerator(func(ctx context.Context, convID, system, user string) (string, error) {
 		reply, err := generate(ctx, convID, system, user)
@@ -249,7 +267,7 @@ func runEvalCase(t *testing.T, generate appmemory.Generator, c evalCase) ([]appm
 	if err != nil {
 		t.Fatal(err)
 	}
-	return pl.Items, rawOps
+	return slices.DeleteFunc(pl.Items, func(p appmemory.ProposalView) bool { return p.ConversationID != conv }), rawOps
 }
 
 func ratio(a, b int) string {

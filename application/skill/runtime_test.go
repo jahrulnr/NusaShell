@@ -103,7 +103,7 @@ func runtimeFixture(t *testing.T) (*runtimeCatalog, *runtimeResources, *Runtime)
 		},
 	}
 	resources := &runtimeResources{text: "resource text"}
-	rt, err := NewRuntime(RuntimeDeps{Workspace: &runtimeResolver{workspace: "/work"}, Catalog: catalog, Resources: resources})
+	rt, err := NewRuntime(RuntimeDeps{Workspace: &runtimeResolver{workspace: "/work"}, Catalog: catalog, Resources: resources, Python: "/data/python"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ func TestRuntimeCatalogKeepsServedSources(t *testing.T) {
 		},
 		diagnostics: []string{"one malformed entry"},
 	}
-	rt, err := NewRuntime(RuntimeDeps{Workspace: resolver, Catalog: catalog, Resources: &runtimeResources{}})
+	rt, err := NewRuntime(RuntimeDeps{Workspace: resolver, Catalog: catalog, Resources: &runtimeResources{}, Python: "/data/python"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +150,7 @@ func TestRuntimeReadServesVisibleSourcesExactly(t *testing.T) {
 		}
 		want := catalog.skill(name)
 		if read.Name != want.Name || read.Path != want.Path || read.Directory != filepath.Dir(want.Path) ||
-			read.Source != want.Source || read.Digest != want.Digest || read.File != catalog.files[name] {
+			read.Source != want.Source || read.Digest != want.Digest || read.Python != "/data/python" || read.File != catalog.files[name] {
 			t.Fatalf("read %s = %+v", name, read)
 		}
 	}
@@ -195,7 +195,7 @@ func TestRuntimeUsesResolvedWorkspaceForEveryQuery(t *testing.T) {
 		files:  map[string]string{"learned-only": "exact expanded body"},
 	}
 	resources := &runtimeResources{text: "resource text"}
-	rt, err := NewRuntime(RuntimeDeps{Workspace: resolver, Catalog: catalog, Resources: resources})
+	rt, err := NewRuntime(RuntimeDeps{Workspace: resolver, Catalog: catalog, Resources: resources, Python: "/data/python"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +221,7 @@ func TestRuntimeUsesResolvedWorkspaceForEveryQuery(t *testing.T) {
 
 func TestRuntimeValidatesInputAndPropagatesResolutionFailure(t *testing.T) {
 	resolver := &runtimeResolver{err: errors.New("no driver")}
-	rt, err := NewRuntime(RuntimeDeps{Workspace: resolver, Catalog: &runtimeCatalog{}, Resources: &runtimeResources{}})
+	rt, err := NewRuntime(RuntimeDeps{Workspace: resolver, Catalog: &runtimeCatalog{}, Resources: &runtimeResources{}, Python: "/data/python"})
 	if err != nil {
 		t.Fatal(err)
 	}

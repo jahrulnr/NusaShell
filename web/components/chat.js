@@ -434,7 +434,7 @@ export function HomeView() {
           <a href=${'#/c/' + encodeURIComponent(r.sideOf.id)} title="Back to that thread" class="min-w-0 truncate text-fg hover:underline">${r.sideOf.title}</a>
           <span class="flex-1"></span>
           <${IconButton} icon="x" size=${14} label="Discard the side chat" class="size-7 shrink-0"
-            onClick=${() => { r.sideOf = null; r.draft = ''; r.refs = []; r.quotes = []; emit(); }} />
+            onClick=${() => { r.sideOf = null; r.draft = ''; r.refs = []; r.lostRefs = []; r.quotes = []; emit(); }} />
         </div>`}
         <${Composer} room=${shown || r} />
       </div>`}

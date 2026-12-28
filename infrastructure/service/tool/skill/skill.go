@@ -30,6 +30,7 @@ type SkillsTool struct {
 }
 type ReadSkillTool struct {
 	store  drepo.Skills
+	python string
 	schema valueobject.ToolSchema
 }
 
@@ -44,15 +45,20 @@ func NewSkillsTool(store drepo.Skills) (dservice.Tool, error) {
 	return &SkillsTool{store: store, schema: schema}, nil
 }
 
-func NewReadSkillTool(store drepo.Skills) (dservice.Tool, error) {
+// NewReadSkillTool takes the interpreter a skill's scripts run on beside the
+// catalog, because a skill that has scripts is only usable with one.
+func NewReadSkillTool(store drepo.Skills, python string) (dservice.Tool, error) {
 	if store == nil {
 		return nil, errors.New("skills repository is required")
+	}
+	if python == "" {
+		return nil, errors.New("the skills' Python is required")
 	}
 	schema, err := valueobject.NewToolSchema("read_skill", "Read the complete SKILL.md of an available skill by name. The hydrated skills catalog lists names, descriptions and paths. Resolve supporting files relative to the returned skill directory.", json.RawMessage(`{"type":"object","properties":{"name":{"type":"string","description":"Skill name from the hydrated catalog"}},"required":["name"]}`), true, enum.ToolPermissionAgent, valueobject.ReadOnly())
 	if err != nil {
 		return nil, err
 	}
-	return &ReadSkillTool{store: store, schema: schema}, nil
+	return &ReadSkillTool{store: store, python: python, schema: schema}, nil
 }
 
 func (tool *SkillsTool) Schema() valueobject.ToolSchema    { return tool.schema }
@@ -104,5 +110,11 @@ func (tool *ReadSkillTool) Execute(ctx context.Context, call entity.ToolCall, _ 
 	// and the manifest digest of what it saw, which a merge or delete
 	// citation is proven against.
 	dservice.TurnStateFrom(ctx).MarkDigest("read", skill.Path, skill.Digest)
-	return dservice.ToolResult{Text: fmt.Sprintf("Skill: %s\nPath: %s\nDirectory: %s\n\n%s", skill.Name, skill.Path, filepath.Dir(skill.Path), text)}, nil
+	head := fmt.Sprintf("Skill: %s\nPath: %s\nDirectory: %s\n", skill.Name, skill.Path, filepath.Dir(skill.Path))
+	// The interpreter is on NusaShell's own machine and outside every sandbox,
+	// so a room that runs its commands elsewhere is not pointed at it.
+	if _, sandboxed := dservice.SandboxFrom(ctx); !sandboxed && dservice.Machine(ctx) == "" {
+		head += "Python: " + tool.python + "\n"
+	}
+	return dservice.ToolResult{Text: head + "\n" + text}, nil
 }

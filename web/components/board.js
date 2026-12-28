@@ -16,7 +16,8 @@ import { useAutoGrow } from '../lib/autogrow.js';
 import { renderInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
 import { ReferenceSource, ReferenceMenuItem } from './reference-source.js';
 import { openPreview, openFileLink, openDiagramLink, openDiagramKey } from './preview.js';
-import { MdEditor } from './mdeditor.js';
+import { MdEditor, dropReferenceText } from './mdeditor.js';
+import { readDrag, dragKind, DRAG_KINDS } from '../lib/dnd.js';
 import { Icon } from './icons.js';
 import { cx, Button, Checkbox, ErrorBlock, IconButton, Popover, Select, Spinner, TextInput, Toggle, ShowMoreBar, relTime } from './ui.js';
 
@@ -1358,7 +1359,7 @@ function Description({ t, projectId, readonly, patch, reloadQuiet, reloadList })
     </div>`;
   }
   return html`<div class="flex flex-col gap-1.5"
-    onDragOver=${(e) => { if (!readonly) e.preventDefault(); }}
+    onDragOver=${(e) => { if (!readonly && [...(e.dataTransfer?.types || [])].includes('Files')) e.preventDefault(); }}
     onDrop=${(e) => { if (!readonly && e.dataTransfer?.files?.length) { e.preventDefault(); attach(e.dataTransfer.files); } }}>
     <div class="flex items-center gap-2">
       <span class="text-2xs font-semibold uppercase tracking-[0.08em] text-faint">Description</span>
@@ -1750,9 +1751,17 @@ function Composer({ projectId, t, reloadQuiet, reloadList }) {
     setBusy(false);
   };
 
+  // The box takes OS files and a dragged selection: the files attach, the
+  // selection lands in the text by its referenceText. Anything else keeps the
+  // browser's own cursor and its own drop.
+  const takesDrag = (e) => [...(e.dataTransfer?.types || [])].includes('Files') || DRAG_KINDS.includes(dragKind(e.dataTransfer));
   return html`<div ref=${root} class="shrink-0 border-t border-line bg-panel px-2.5 py-2"
-    onDragOver=${(e) => { e.preventDefault(); }}
-    onDrop=${(e) => { e.preventDefault(); if (e.dataTransfer?.files?.length) addFiles(e.dataTransfer.files); }}>
+    onDragOver=${(e) => { if (takesDrag(e)) e.preventDefault(); }}
+    onDrop=${(e) => {
+      const c = readDrag(e.dataTransfer);
+      if (c && DRAG_KINDS.includes(c.kind)) { e.preventDefault(); dropReferenceText(area.current, c, setText); return; }
+      if (e.dataTransfer?.files?.length) { e.preventDefault(); addFiles(e.dataTransfer.files); }
+    }}>
     ${files.length > 0 && html`<div class="mb-1.5"><${PendingFiles} files=${files} onRemove=${(i) => setFiles(files.filter((_, j) => j !== i))} /></div>`}
     ${error && html`<div class="text-xs text-bad mb-1">${error}</div>`}
     <div class="flex items-end gap-1.5">

@@ -114,6 +114,9 @@ function blankRoom(key, id) {
     // null: no command running; a receipt object while one is (see runCommand).
     command: null, catalog: { status: 'idle', items: [], error: null }, catalogAt: 0,
     draft: '', refs: [], files: [], sel: {}, ctx: null,
+    // lostRefs are the draft's selections a keystroke broke, kept in this
+    // page only (never in the kept view) so a retyped label links back.
+    lostRefs: [],
     // quotes are passages picked from a transcript to answer, each with
     // the owner's reply to it, riding above the draft until it is sent.
     quotes: [],
@@ -2935,6 +2938,7 @@ function holdForCatalog(r, text, refs, files, steerTurnId, queue) {
       if (sent && r.draft === draft) {
         r.draft = '';
         r.refs = [];
+        r.lostRefs = [];
         r.files = [];
         r.quotes = [];
         r.caret = 0;
@@ -2973,6 +2977,7 @@ export function submit(r, text, refs = [], files = [], steerTurnId = '', queue =
     const sent = String(text || '').trim();
     r.draft = '';
     r.refs = [];
+    r.lostRefs = [];
     r.caret = 0;
     runCommand(r, cmd.name, cmd.args, sent);
     return false;
@@ -4677,7 +4682,7 @@ export function startSideChat(origin, text, reply = '') {
   const s = selection(origin);
   const projectId = origin.info?.projectId || '';
   const title = origin.info?.title || 'Untitled thread';
-  const prior = { draft: home.draft, refs: home.refs, files: home.files, quotes: home.quotes, sel: home.sel, sideOf: home.sideOf, projectId: state.newProjectId };
+  const prior = { draft: home.draft, refs: home.refs, lostRefs: home.lostRefs, files: home.files, quotes: home.quotes, sel: home.sel, sideOf: home.sideOf, projectId: state.newProjectId };
   home.sel = s.runtime === 'agent'
     ? { runtime: 'agent', agentId: s.agentId, modelId: s.modelId || undefined }
     : { runtime: 'harness', providerId: s.providerId, modelId: s.modelId, effort: s.effort, upstream: s.upstream };
@@ -4691,6 +4696,7 @@ export function startSideChat(origin, text, reply = '') {
   state.newProjectId = projectId;
   home.draft = '';
   home.refs = [];
+  home.lostRefs = [];
   home.files = [];
   home.quotes = [{ key: newRequestId(), text: text.trim(), reply: reply.trim(), from: { id: origin.id, title } }];
   home.sideOf = { id: origin.id, title };
@@ -4699,7 +4705,7 @@ export function startSideChat(origin, text, reply = '') {
   if (prior.draft.trim() || prior.files.length || prior.quotes.length) {
     toast('Replaced the unsent new-thread draft.', 'info', 8000, { label: 'Undo', run: () => {
       if (isBusy(home)) return;
-      Object.assign(home, { draft: prior.draft, refs: prior.refs, files: prior.files, quotes: prior.quotes, sel: prior.sel, sideOf: prior.sideOf, caret: prior.draft.length });
+      Object.assign(home, { draft: prior.draft, refs: prior.refs, lostRefs: prior.lostRefs, files: prior.files, quotes: prior.quotes, sel: prior.sel, sideOf: prior.sideOf, caret: prior.draft.length });
       state.newProjectId = prior.projectId;
       emit();
     } });

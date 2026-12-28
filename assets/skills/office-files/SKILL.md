@@ -28,19 +28,24 @@ Save the result under a new name. Never overwrite the owner's file unless asked.
 
 ## 2. Find the tools
 
-Check what exists before installing anything:
+**Python.** Reading this skill also gave you a Python path. It is NusaShell's own
+interpreter and already has `python-docx`, `openpyxl`, `python-pptx`, `pypdf`,
+`reportlab`, and `pypdfium2`. Use it for everything here; `<python>` below stands for
+it. The first run after an update may take a minute to prepare it. If you got no
+path, or it cannot be prepared, use `python3` or `python` with a virtual environment
+in a temporary folder. Never install into the system Python or the owner's project.
+
+**Applications.** NusaShell also brings `office2pdf`, which the render script below
+uses, so Word and PowerPoint files need no LibreOffice. Check what else exists:
 
 ```bash
-command -v soffice libreoffice pandoc pdftotext pdftoppm qpdf tesseract
-python3 -c "import openpyxl"    # likewise docx, pptx, pypdf, reportlab
+command -v soffice libreoffice pandoc pdftotext qpdf tesseract
 ```
 
-LibreOffice may exist without being on `PATH`, for example inside
-`/Applications/LibreOffice.app` or `Program Files`. If a Python package is missing,
-make a virtual environment in a temporary folder and install only what you need:
-`python-docx`, `openpyxl`, `python-pptx`, `pypdf`, `reportlab`. Do not install into
-the system Python or the owner's project. Installing an application needs the
-owner's yes.
+LibreOffice is still needed to calculate Excel formulas, draw Excel charts, and read
+old formats. It may exist without being on `PATH`, for example inside
+`/Applications/LibreOffice.app` or `Program Files`. Installing an application needs
+the owner's yes.
 
 Read the reference for the format you touch:
 
@@ -68,12 +73,11 @@ conversion can shift the layout.
 only Python's standard library:
 
 ```bash
-python3 <skill-dir>/scripts/check_office.py result.docx
-python3 <skill-dir>/scripts/check_office.py result.docx --original source.docx
+<python> <skill-dir>/scripts/check_office.py result.docx
+<python> <skill-dir>/scripts/check_office.py result.docx --original source.docx
 ```
 
-`<skill-dir>` is this skill's folder, not the workspace. Use `python3` or `python`,
-whichever exists.
+`<skill-dir>` is this skill's folder, not the workspace. Quote both paths.
 
 It finds damaged packages, leftover placeholders, formula errors, new functions
 stored without their prefix, formulas with no calculated value, and pending tracked changes or comments. With `--original` it
@@ -82,16 +86,20 @@ also reports parts that disappeared.
 **Appearance.** Render, then open the images and look at every page:
 
 ```bash
-soffice --headless --convert-to pdf --outdir OUT result.docx
-pdftoppm -r 80 -png OUT/result.pdf OUT/page    # use 150 when the text is small
+<python> <skill-dir>/scripts/render.py result.docx OUT    # --dpi 150 when the text is small
 ```
+
+It takes `.docx`, `.pptx`, `.xlsx`, and `.pdf`, writes the PDF and one image per page
+to `OUT`, and says which converter it used. An Excel file converted without
+LibreOffice shows blank formulas and empty chart boxes: check those from the data and
+say the charts were not seen.
 
 Look for text cut off or overlapping, a heading alone at the bottom of a page, a
 table running off the edge, a nearly empty last page, blurry or stretched images,
 low contrast, and wrong page numbers. Fix, render again, and look again.
 
-LibreOffice is close to Microsoft Office but not equal: fonts it lacks change the
-line breaks. If no renderer is available, say plainly that the appearance was not
+Neither converter equals Microsoft Office: fonts the machine lacks change the line
+breaks. If the script finds no converter, say plainly that the appearance was not
 checked.
 
 ## 5. Deliver

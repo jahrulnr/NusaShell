@@ -116,7 +116,7 @@ func (a *App) Consolidate(ctx context.Context, convID string, sealed []entity.Me
 			}
 		}
 	}
-	index, err := a.render(ctx, p)
+	index, err := a.suggestionIndex(ctx, p)
 	if err != nil {
 		return 0, err
 	}
@@ -161,6 +161,38 @@ func (a *App) Consolidate(ctx context.Context, convID string, sealed []entity.Me
 		stored++
 	}
 	return stored, nil
+}
+
+// suggestedMax bounds how many waiting suggestions a pass's index lists.
+const suggestedMax = 40
+
+// suggestionIndex is the index a suggestion pass reads: the memories the
+// thread sees, then the ones suggested in that same reach and still
+// waiting for the owner, so the model does not suggest the same thing
+// under another name while the first one waits.
+func (a *App) suggestionIndex(ctx context.Context, p place) (string, error) {
+	index, err := a.render(ctx, p)
+	if err != nil {
+		return "", err
+	}
+	waiting, _, err := a.proposals.List(ctx, []enum.MemoryProposalStatus{enum.MemoryProposalPending}, 0, 200)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	b.WriteString(strings.TrimRight(index, "\n") + "\n")
+	listed := 0
+	for _, s := range waiting {
+		if s.Op() != enum.MemoryProposalAdd || !slices.Contains(p.scopes, s.Scope()) || !slices.Contains(p.machines, s.Machine()) {
+			continue
+		}
+		if listed == suggestedMax {
+			break
+		}
+		b.WriteString("- (suggested) " + s.Name() + " — " + s.Description() + "\n")
+		listed++
+	}
+	return strings.TrimRight(b.String(), "\n"), nil
 }
 
 // suggestion is one op as the model wrote it.

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DRAG_PREFIX, DRAG_KINDS, dragKind, dragMime, readDrag, setDrag } from '../lib/dnd.js';
+import { DRAG_PREFIX, DRAG_KINDS, DRAG_MAX, DRAG_MAX_TEXT, dragKind, dragMime, readDrag, setDrag } from '../lib/dnd.js';
 
 // A DataTransfer as a drag handler sees it: the types are listed, the data is
 // kept per type, and a drop reads what the dragstart wrote.
@@ -11,9 +11,9 @@ class FakeTransfer {
   getData(type) { return this.store.has(type) ? this.store.get(type) : ''; }
 }
 
-const dragging = (candidate) => {
+const dragging = (candidate, also) => {
   const e = { dataTransfer: new FakeTransfer() };
-  setDrag(e, candidate);
+  setDrag(e, candidate, also);
   return e.dataTransfer;
 };
 
@@ -86,4 +86,37 @@ test('a dragged ticket drops into the draft as its board ref', async () => {
   const next = insertReference('look at', 7, dropped, []);
   assert.equal(next.text, 'look at #12');
   assert.deepEqual(next.refs, [{ kind: 'ticket', id: 'tk_ABC', label: '#12', start: 8, end: 11 }]);
+});
+
+test('a multi-row drag carries the rest of its selection, files and folders only', () => {
+  const main = { kind: 'file', id: '/w/a.txt', name: 'a.txt', detail: 'a.txt' };
+  const rest = [
+    { kind: 'file', id: '/w/b.txt', name: 'b.txt', detail: 'b.txt' },
+    { kind: 'folder', id: '/w/sub', name: 'sub', detail: 'sub' },
+  ];
+  // The whole selection round-trips: the dragged row first, the rest under also.
+  const dt = dragging(main, rest);
+  assert.deepEqual(JSON.parse(dt.getData(dragMime('file'))), { ...main, also: rest });
+  assert.deepEqual(readDrag(dt), { ...main, also: rest });
+  // A single-row drag carries no also at all.
+  assert.equal('also' in JSON.parse(dragging(main).getData(dragMime('file'))), false);
+  assert.equal('also' in readDrag(dragging(main)), false);
+
+  // A payload this app did not write is filtered: another kind, or an entry
+  // with no id, is dropped and the rest survives.
+  const raw = new FakeTransfer();
+  raw.setData(dragMime('file'), JSON.stringify({
+    ...main,
+    also: [rest[0], { kind: 'ticket', id: 'tk_1', name: '#1', detail: 'Fix it' }, { kind: 'file', id: '', name: 'x' }, rest[1]],
+  }));
+  assert.deepEqual(readDrag(raw).also, rest);
+  // With nothing usable left the key stays out.
+  const none = new FakeTransfer();
+  none.setData(dragMime('file'), JSON.stringify({ ...main, also: [{ kind: 'ticket', id: 'tk_1', name: '#1' }] }));
+  assert.equal('also' in readDrag(none), false);
+});
+
+test('a drop past the cap says how many and where the rest is', () => {
+  assert.equal(DRAG_MAX, 20);
+  assert.equal(DRAG_MAX_TEXT, 'Drop at most 20 items at once. For more, drop their folder.');
 });

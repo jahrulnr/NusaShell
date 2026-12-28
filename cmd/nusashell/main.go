@@ -66,6 +66,9 @@ func main() {
 	configureServerLog(os.Stderr)
 	admin.UseBuildVersion(version)
 	wire.UseVersion(version)
+	if command, args, ok := managedInvocation(os.Args[1:]); ok {
+		os.Exit(runManaged(command, args))
+	}
 	fileTree := repofiletree.NewLocal()
 	args := os.Args[1:]
 	// People repeat the invocation target via habit — the binary name, or
@@ -88,8 +91,6 @@ func main() {
 	}
 	if len(args) > 0 {
 		switch args[0] {
-		case "python":
-			os.Exit(runPython(args[1:]))
 		case "-h", "--help", "help":
 			fmt.Print(usage)
 			return
@@ -215,6 +216,8 @@ Usage:
   ` + admin.CLIName + ` fusion <...>     fusion definitions in local storage — list/show/create/edit/delete
   ` + admin.CLIName + ` config <...>     inspect and patch the config file — show/path/set/unset/validate
   ` + admin.CLIName + ` python [args...] run Python; reuse a suitable host interpreter or download a private standalone runtime
+  ` + admin.CLIName + ` skill-python [args...] run the Python skills use: a pinned private one with document packages, prepared on first use
+  ` + admin.CLIName + ` office2pdf [args...] convert Word, PowerPoint, and Excel files to PDF; downloaded on first use
   ` + admin.CLIName + ` conversation repair <id> --discard-duplicate|--commit|--finish-rewrite (offline recovery)
   ` + admin.CLIName + ` serve [--port N] WebUI on server.bind:server.port; login per server.auth
   ` + admin.CLIName + ` serve install|start|stop|status|shortcut

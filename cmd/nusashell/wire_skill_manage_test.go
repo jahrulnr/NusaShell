@@ -194,7 +194,7 @@ func TestSkillManageMergeThroughRealTools(t *testing.T) {
 		}
 	}
 
-	readTool, err := toolskill.NewReadSkillTool(catalog)
+	readTool, err := toolskill.NewReadSkillTool(catalog, "python")
 	if err != nil {
 		t.Fatal(err)
 	}

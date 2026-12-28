@@ -8,7 +8,7 @@ A topic is a subject the owner is working on or keeps returning to, named as a n
 
 For each topic the owner discussed in these messages, give one op:
 - `seen`: a topic already in `<topics>`. Give its id and `evidence`.
-- `add`: a topic not in `<topics>`. Give `label` (a noun phrase, at most 60 characters), `summary` (one line saying what the owner is doing with it, at most 200 characters), and `evidence`.
+- `add`: a topic not in `<topics>`. Give `label` (a noun phrase of a few words), `summary` (one short line saying what the owner is doing with it, about 20 words), and `evidence`. A label over 60 characters or a summary over 200 is thrown away.
 
 `evidence` is the owner's words, copied exactly from one `[owner #…]` message — a short phrase, not a paraphrase. An op whose evidence is not copied exactly is thrown away.
 

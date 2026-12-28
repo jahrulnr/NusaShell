@@ -13,7 +13,7 @@ const { html, render } = await import('/vendor/preact/htm-preact.mjs');
 const { state } = await import('../lib/store.js');
 const { BrowserPanel } = await import('../components/browser.js');
 const { useReferenceChoices } = await import('../components/references.js');
-const { room } = await import('../lib/chat.js');
+const { room, freshRoom } = await import('../lib/chat.js');
 const { DRAG_KINDS, dragKind, readDrag, setDrag } = await import('../lib/dnd.js');
 const { browserTabCandidate } = await import('../lib/browsertabs.js');
 const { insertReference, referencesForSend, referenceLabel, referenceURL, KIND_LABEL } = await import('../lib/references.js');
@@ -220,6 +220,44 @@ test('the "/" menu lists browser_tab rows only when the server returns them', as
   assert.equal(host2.querySelectorAll('[data-tab="browser"] [data-kind="browser_tab"]').length, 0, 'no session rows, no tab rows');
   render(null, host2);
   host2.remove();
+});
+
+test('the "/" menu asks for a draft\'s tabs by its browser id, never a thread\'s', async () => {
+  const refCalls = () => calls.filter((c) => c.url.startsWith('/api/references'));
+  // A thread not started yet has no conversation id: the browser it opened
+  // is what its first send will carry, so the request names that instead.
+  const draft = freshRoom();
+  draft.draftBrowserId = 'c_draft';
+  mockApi({ 'GET /api/references': { items: [] } });
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${ChoicesHarness} r=${draft} />`, host);
+  try {
+    await until('the draft references request', () => refCalls().length > 0);
+    const draftCall = refCalls()[0];
+    assert.ok(draftCall.url.includes('browserId=c_draft'), draftCall.url);
+    assert.equal(draftCall.url.includes('conversationId'), false, `a draft named a room: ${draftCall.url}`);
+  } finally {
+    render(null, host);
+    host.remove();
+  }
+
+  // An open thread sends its own id; a browser id beside it changes nothing.
+  calls.length = 0;
+  const open = room('c_openmenu');
+  open.draftBrowserId = 'c_draft';
+  const host2 = doc.createElement('div');
+  doc.body.appendChild(host2);
+  render(html`<${ChoicesHarness} r=${open} />`, host2);
+  try {
+    await until('the room references request', () => refCalls().length > 0);
+    const openCall = refCalls()[0];
+    assert.ok(openCall.url.includes('conversationId=c_openmenu'), openCall.url);
+    assert.equal(openCall.url.includes('browserId'), false, `a room sent a browser id: ${openCall.url}`);
+  } finally {
+    render(null, host2);
+    host2.remove();
+  }
 });
 
 test('a sent browser_tab chip shows its label and hovers its URL; no URL, no tooltip', () => {

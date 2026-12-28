@@ -515,7 +515,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		_ = db.Close()
 		return nil, err
 	}
-	readSkill, err = toolskill.NewReadSkillTool(skillStore)
+	readSkill, err = toolskill.NewReadSkillTool(skillStore, reporuntime.SkillLauncher(filepath.Join(dir, "runtimes")))
 	if err != nil {
 		_ = db.Close()
 		return nil, err

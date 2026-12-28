@@ -1,6 +1,7 @@
 // A thread's kept view: what is restored into a room, what is saved, and
 // that a draft typed before the view arrived is never overwritten.
 import { calls, mockApi, sleep } from './env.mjs';
+import { doc, Ev, installDOM } from './dom.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { emit, state } from '../lib/store.js';
@@ -8,6 +9,7 @@ import { room } from '../lib/chat.js';
 import { applyView, loadView, startViews, viewOf } from '../lib/views.js';
 import { askInline, dismissAsk, openAsks } from '../lib/turn.js';
 
+installDOM();
 startViews();
 
 test('a view keeps only what another page could send', () => {
@@ -157,4 +159,45 @@ test('a dismissal is saved to the kept view', async () => {
   const puts = calls.filter((c) => c.method === 'PUT');
   assert.equal(puts.length, 1, 'one PUT carries the dismissal');
   assert.deepEqual(puts[0].body, { document: { dismissedAsks: ['eli_save_1'] } });
+});
+
+// A keystroke repaints the composer and ticks no store, so nothing would run
+// sync: the composer schedules the save itself (views.keepView).
+test('a composer keystroke saves the draft and its refs without a store tick', async () => {
+  mockApi({
+    'GET /api/commands': { data: [] },
+    'GET /api/references': { items: [] },
+    'PUT /api/conversations/c_keysave/view': (req) => ({ view: { document: req.body.document, updatedAt: 2 } }),
+  });
+  const r = room('c_keysave');
+  r.id = 'c_keysave';
+  r.view = { ready: true, sent: '{}', timer: 0 };
+  r.draft = 'ke ./a.go';
+  r.refs = [{ kind: 'file', id: '/w/a.go', label: './a.go', start: 3, end: 9 }];
+  r.execSessions = { status: 'ready', items: [], error: '', stopping: {}, stopErrors: {} };
+  const { html, render } = await import('/vendor/preact/htm-preact.mjs');
+  const { Composer } = await import('../components/composer.js');
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${Composer} room=${r} />`, host);
+  try {
+    await sleep(50);
+    assert.equal(calls.filter((c) => c.method === 'PUT').length, 0, 'rendering the composer saved something');
+    const el = host.querySelector('textarea[aria-label="Message"]');
+    assert.ok(el, 'the message field did not render');
+    el.value = 'ke ./a.go!';
+    el.setSelectionRange(9, 9);
+    el.dispatchEvent(new Ev('input', { bubbles: true }));
+    // No emit() here: the composer alone put the save on the clock.
+    assert.ok(r.view.timer, 'the keystroke did not schedule a save');
+    assert.equal(calls.filter((c) => c.method === 'PUT').length, 0, 'the save went out before its delay');
+    await sleep(900);
+    const puts = calls.filter((c) => c.method === 'PUT');
+    assert.equal(puts.length, 1, 'the keystroke saved nothing');
+    assert.deepEqual(puts[0].body, { document: { draft: 'ke ./a.go!', refs: [r.refs[0]] } });
+    assert.equal('lostRefs' in puts[0].body.document, false, 'in-page lost selections reached the view document');
+  } finally {
+    render(null, host);
+    host.remove();
+  }
 });

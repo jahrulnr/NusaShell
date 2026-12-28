@@ -11,11 +11,13 @@ import { referenceInMessage } from '../lib/reference-target.js';
 import { Icon } from './icons.js';
 import { cx } from './ui.js';
 
-export function ReferenceSource({ candidate, drag = true, class: cls = '', children, onDragStart, ...rest }) {
+export function ReferenceSource({ candidate, drag = true, also, class: cls = '', children, onDragStart, ...rest }) {
   const dragProps = drag
     ? {
       draggable: 'true', 'data-tip': 'Drag into the message, or press R',
-      onDragStart: (e) => { onDragStart?.(e); setDrag(e, candidate); },
+      // also answers the rest of a multi-row drag at dragstart, after the
+      // caller's own handler: one row drags, the selection travels with it.
+      onDragStart: (e) => { onDragStart?.(e); setDrag(e, candidate, also?.() || []); },
     }
     : { 'data-tip': 'Press R to reference in message' };
   return html`<div ...${rest} ...${dragProps} data-reference-kind=${candidate.kind}

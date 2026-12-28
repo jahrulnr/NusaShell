@@ -27,6 +27,8 @@ type RuntimeDeps struct {
 	Workspace WorkspaceResolver
 	Catalog   repository.Skills
 	Resources repository.SkillResources
+	// Python is the interpreter a skill's scripts run on.
+	Python string
 }
 
 // Runtime is the read-only skill query use case an agent-facing delivery
@@ -49,6 +51,9 @@ func NewRuntime(deps RuntimeDeps) (*Runtime, error) {
 	}
 	if deps.Resources == nil {
 		return nil, errors.New("skill runtime needs skill resources")
+	}
+	if deps.Python == "" {
+		return nil, errors.New("skill runtime needs the skills' Python")
 	}
 	return &Runtime{deps: deps}, nil
 }
@@ -79,6 +84,7 @@ type RuntimeRead struct {
 	Directory string `json:"directory"`
 	Source    string `json:"source"`
 	Digest    string `json:"digest"`
+	Python    string `json:"python"`
 	File      string `json:"file"`
 }
 
@@ -102,6 +108,7 @@ func (r *Runtime) Read(ctx context.Context, convID, name string) (RuntimeRead, e
 		Directory: filepath.Dir(skill.Path),
 		Source:    skill.Source,
 		Digest:    skill.Digest,
+		Python:    r.deps.Python,
 		File:      file,
 	}, nil
 }

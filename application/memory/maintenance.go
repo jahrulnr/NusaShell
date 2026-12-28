@@ -252,7 +252,7 @@ func (a *App) feedbackGroup(ctx context.Context, convID string, rows []drepo.Mes
 	if len(sendable) == 0 {
 		return 0, nil
 	}
-	index, err := a.render(ctx, p)
+	index, err := a.suggestionIndex(ctx, p)
 	if err != nil {
 		return 0, a.groupError(firstErr, err)
 	}

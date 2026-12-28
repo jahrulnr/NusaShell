@@ -276,6 +276,21 @@ not-found view (`MissingView`).
   because a room's metadata write is a job behind the room's turn. The payload
   is `lib/dnd.js`, with one MIME type per kind (`application/x-nusashell-drag+<kind>`):
   a `dragover` may read only `dataTransfer.types`, and the data is hidden until the drop.
+  An edit that breaks a reference's label keeps that selection as lost, and
+  gives it back when the label reads whole in the text again — a retyped
+  letter, an undo, a cut and paste — so text that still names the thing never
+  reaches the agent without the thing. A chip's close button takes its label
+  out of the message with it, in one undo step.
+  Dragging a row out of a multi-row selection in the Files pane carries the
+  rest of the selection with it (`also`), in list order, and a drop of more
+  than 20 items inserts nothing and says to drop their folder instead. A
+  dragged selection also lands in the message edit sheet — outside a studio
+  room — at the field's caret, and where the text carries no selections at
+  all, a ticket's description editor or its comment box, it is written as
+  text that names the thing by itself (`lib/references.js` `referenceText`:
+  a page as a Markdown link, a file by its full path). A folder dropped from
+  the operating system is refused with one line while the files beside it
+  still attach, on the composer, the Files pane, and the edit sheet alike.
 - **Drafts follow the thread.** A room's unsent draft — text, references,
   quotes, and files that finished uploading — its open side pane, and the
   browser's last page are saved to the server 0.7 s after a change and on

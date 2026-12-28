@@ -560,6 +560,47 @@ test('metaKey alone does not make a drag a copy', async () => {
   unmount(host);
 });
 
+test('a dragged row of a multi-row selection carries the rest, in list order', async () => {
+  const { host } = await mountPane({ '/w': [entry('/w', 'a.txt'), entry('/w', 'b.txt'), entry('/w', 'c.txt'), entry('/w', 'd.txt')] });
+  await until(() => rows(host).length === 4, 'rows never rendered');
+  const { readDrag, paneDragInfo, clearPaneDrag } = await import('../lib/dnd.js');
+  const transfer = () => {
+    const store = new Map();
+    return { get types() { return [...store.keys()]; }, setData: (t, v) => store.set(t, String(v)), getData: (t) => store.get(t) || '' };
+  };
+  const dragStart = (p) => {
+    const e = new Ev('dragstart', { bubbles: true });
+    e.dataTransfer = transfer();
+    row(host, p).dispatchEvent(e);
+    return readDrag(e.dataTransfer);
+  };
+  // Select a, b and c — d stays out of it.
+  for (const p of ['/w/a.txt', '/w/b.txt', '/w/c.txt']) {
+    const e = new Ev('click', { bubbles: true });
+    e.ctrlKey = true;
+    row(host, p).querySelector('button').dispatchEvent(e);
+  }
+  await sleep(10);
+
+  // Dragging b takes a and c along, in list order; the dragged row leads.
+  const dragged = dragStart('/w/b.txt');
+  assert.equal(dragged.id, '/w/b.txt');
+  assert.deepEqual(dragged.also, [
+    { kind: 'file', id: '/w/a.txt', name: 'a.txt', detail: 'a.txt' },
+    { kind: 'file', id: '/w/c.txt', name: 'c.txt', detail: 'c.txt' },
+  ]);
+  // The pane's own move keeps carrying every selected path.
+  assert.deepEqual(paneDragInfo().paths, ['/w/a.txt', '/w/b.txt', '/w/c.txt']);
+  clearPaneDrag();
+
+  // A row outside the selection drags alone.
+  const alone = dragStart('/w/d.txt');
+  assert.equal(alone.id, '/w/d.txt');
+  assert.equal('also' in alone, false, 'an unselected row carried the selection');
+  clearPaneDrag();
+  unmount(host);
+});
+
 // ---------- second review ----------
 
 test('dirOf keeps the root of posix and drive paths', async () => {

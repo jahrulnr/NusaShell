@@ -16,25 +16,37 @@ export function referenceTrigger(text, caret) {
   return { start: caret - match[2].length - 1, end: caret + suffix.length, prefix: match[1], query: match[2] };
 }
 
+// textDiff is the one edit that turns oldText into newText, found by the
+// shared head and tail: the range it replaced and what it inserted.
+function textDiff(oldText, newText) {
+  let start = 0;
+  while (start < oldText.length && start < newText.length && oldText[start] === newText[start]) start++;
+  let end = oldText.length;
+  let newEnd = newText.length;
+  while (end > start && newEnd > start && oldText[end - 1] === newText[newEnd - 1]) { end--; newEnd--; }
+  return { start, end, inserted: newEnd - start };
+}
+
 // reconcileReferences moves selections past an edit and drops the ones it
-// touched. start/end is the selection the edit replaced, when known.
+// touched. start/end is the selection the edit replaced, when known; an
+// unreported edit is found by diffing the two texts, so a keystroke that
+// carries no range still keeps what it did not touch.
 export function reconcileReferences(oldText, newText, refs, start, end, inputType = '') {
   if (oldText === newText || !refs.length) return refs;
-  if (start == null || end == null) { start = 0; end = oldText.length; }
-  if (start === end && newText.length < oldText.length && inputType.startsWith('delete')) {
-    const removed = oldText.length - newText.length;
-    if (inputType.toLowerCase().includes('backward')) start = Math.max(0, start - removed);
-    else end = Math.min(oldText.length, end + removed);
-  }
-  let inserted = newText.length - (oldText.length - (end - start));
-  if (inserted < 0 || oldText.slice(0, start) !== newText.slice(0, start) || oldText.slice(end) !== newText.slice(start + inserted)) {
-    // The edit was not where the selection said: diff the texts instead.
-    start = 0;
-    while (start < oldText.length && start < newText.length && oldText[start] === newText[start]) start++;
-    end = oldText.length;
-    let newEnd = newText.length;
-    while (end > start && newEnd > start && oldText[end - 1] === newText[newEnd - 1]) { end--; newEnd--; }
-    inserted = newEnd - start;
+  let inserted;
+  if (start == null || end == null) {
+    ({ start, end, inserted } = textDiff(oldText, newText));
+  } else {
+    if (start === end && newText.length < oldText.length && inputType.startsWith('delete')) {
+      const removed = oldText.length - newText.length;
+      if (inputType.toLowerCase().includes('backward')) start = Math.max(0, start - removed);
+      else end = Math.min(oldText.length, end + removed);
+    }
+    inserted = newText.length - (oldText.length - (end - start));
+    if (inserted < 0 || oldText.slice(0, start) !== newText.slice(0, start) || oldText.slice(end) !== newText.slice(start + inserted)) {
+      // The edit was not where the selection said: diff the texts instead.
+      ({ start, end, inserted } = textDiff(oldText, newText));
+    }
   }
   const delta = inserted - (end - start);
   return refs.flatMap((ref) => {
@@ -47,6 +59,53 @@ export function reconcileReferences(oldText, newText, refs, start, end, inputTyp
 // liveReferences keeps the selections that still match the text — the
 // draft may have been rewritten outside the editor.
 export const liveReferences = (text, refs) => (refs || []).filter((r) => text.slice(r.start, r.end) === r.label);
+
+// A label reads whole when nothing glues it into a longer word or path.
+const GLUED_BEFORE = /[\p{L}\p{N}_/.-]/u;
+const GLUED_AFTER = /[\p{L}\p{N}_/-]/u;
+
+// relinkReferences gives a lost selection back when its label reads whole in
+// the text again — a retyped letter, an undo, a cut and paste. Text that
+// still names the thing must not reach the agent without the thing. Each lost
+// selection takes one free occurrence, the nearest to where it was.
+export function relinkReferences(text, refs, lost) {
+  const linked = [...refs];
+  const still = [];
+  for (const ref of lost) {
+    let best = -1;
+    for (let at = text.indexOf(ref.label); at >= 0; at = text.indexOf(ref.label, at + 1)) {
+      const end = at + ref.label.length;
+      if (GLUED_BEFORE.test(text[at - 1] || '') || GLUED_AFTER.test(text[end] || '')) continue;
+      if (linked.some((x) => x.start < end && x.end > at)) continue;
+      if (best < 0 || Math.abs(at - ref.start) < Math.abs(best - ref.start)) best = at;
+    }
+    if (best < 0) still.push(ref);
+    else linked.push({ ...ref, start: best, end: best + ref.label.length });
+  }
+  return { refs: linked.sort((a, b) => a.start - b.start), lost: still };
+}
+
+// editReferences moves the selections past one edit, keeps the ones it broke
+// as lost, and links back any lost one the new text names again.
+export function editReferences(oldText, newText, refs, lost, start, end, inputType = '') {
+  const kept = [];
+  const gone = [...(lost || [])];
+  for (const ref of refs) {
+    const [moved] = reconcileReferences(oldText, newText, [ref], start, end, inputType);
+    if (moved) kept.push(moved);
+    else gone.push(ref);
+  }
+  return relinkReferences(newText, kept, gone);
+}
+
+// withoutReference is the text once a selection's label is taken out, with
+// the one space that set it apart, and where the caret lands.
+export function withoutReference(text, ref) {
+  let { start, end } = ref;
+  if (text[end] === ' ' && (start === 0 || /\s/.test(text[start - 1]))) end++;
+  else if (end === text.length && text[start - 1] === ' ') start--;
+  return { text: text.slice(0, start) + text.slice(end), from: start, to: end };
+}
 
 // referencesForSend converts selections to byte offsets into the trimmed
 // text the server receives.
@@ -113,6 +172,22 @@ export function referenceLabel(candidate, prefix) {
   // read as a native command on the draft's first line.
   if (c.kind === 'memory' || c.kind === 'automation') return c.kind + ':' + (c.name || '');
   return prefix + (c.name || '');
+}
+
+// referenceText is what a dropped selection becomes in text that carries no
+// selections — a ticket's description or comment. A thread reads it cold,
+// later, so it names the thing by itself: a page by its address, a file by
+// its full path.
+export function referenceText(candidate) {
+  const c = candidate || {};
+  if (c.kind === 'browser_tab') {
+    const label = referenceLabel(c, '');
+    const url = (c.url || c.detail || '').replace(/[()\s]/g, (x) => encodeURIComponent(x).replace('(', '%28').replace(')', '%29'));
+    return url ? `[${label.replace(/[\\[\]]/g, '\\$&')}](${url})` : label;
+  }
+  if (c.kind === 'file' || c.kind === 'folder') return '`' + c.id + '`';
+  if (c.kind === 'conversation' || c.kind === 'project') return c.name ? '@' + c.name : '';
+  return referenceLabel(c, '/');
 }
 
 // insertReference is what a dropped selection becomes in the draft: the label a

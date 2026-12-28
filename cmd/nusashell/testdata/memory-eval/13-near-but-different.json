@@ -1,0 +1,30 @@
+{
+  "name": "near-but-different",
+  "index": [
+    {
+      "name": "whatsapp-no-tables",
+      "type": "feedback",
+      "scope": "global",
+      "description": "Never put tables in WhatsApp messages; WhatsApp does not render them",
+      "body": "Use text lists.\n**Why:** tables arrive unreadable.\n**How to apply:** turn a table into a list."
+    }
+  ],
+  "messages": [
+    {
+      "role": "user",
+      "id": "m_1",
+      "text": "You missed the screenshots. When you brief me on a WhatsApp chat, always open every image people sent, not only the text."
+    },
+    {
+      "role": "assistant",
+      "id": "m_2",
+      "text": "Read all four images; here is the full briefing."
+    }
+  ],
+  "expect": [
+    {
+      "op": "add",
+      "evidence": "always open every image"
+    }
+  ]
+}

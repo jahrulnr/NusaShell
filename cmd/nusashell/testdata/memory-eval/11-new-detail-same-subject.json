@@ -1,0 +1,31 @@
+{
+  "name": "new-detail-same-subject",
+  "index": [
+    {
+      "name": "whatsapp-no-tables",
+      "type": "feedback",
+      "scope": "global",
+      "description": "Never put tables in WhatsApp messages; WhatsApp does not render them",
+      "body": "Use text lists.\n**Why:** tables arrive unreadable.\n**How to apply:** turn a table into a list."
+    }
+  ],
+  "messages": [
+    {
+      "role": "user",
+      "id": "m_1",
+      "text": "Send the weekly numbers to the group. And from now on no headings in WhatsApp messages either, only bold and plain lines."
+    },
+    {
+      "role": "assistant",
+      "id": "m_2",
+      "text": "Sent without headings."
+    }
+  ],
+  "expect": [
+    {
+      "op": "update",
+      "evidence": "no headings in WhatsApp",
+      "target": "whatsapp-no-tables"
+    }
+  ]
+}
