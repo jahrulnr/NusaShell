@@ -27,6 +27,7 @@ func TestCacheControlIsSentByDefault(t *testing.T) {
 		{"a turn", enum.CallPurposeTurn, nil, "", "", `{"type":"ephemeral"}`},
 		{"a compaction", enum.CallPurposeCompact, nil, "", "", `{"type":"ephemeral"}`},
 		{"a keep-alive", enum.CallPurposeKeepAlive, nil, "", "", `{"type":"ephemeral"}`},
+		{"a critic leg repeats the last one's prefix", enum.CallPurposeCritic, nil, "", "", `{"type":"ephemeral"}`},
 		{"a one-shot title has no later reader", enum.CallPurposeTitle, nil, "", "", ""},
 		{"a declared 1h is requested", enum.CallPurposeTurn, []string{"1h"}, "", "", `{"type":"ephemeral","ttl":"1h"}`},
 		{"the configured ttl picks among the declared", enum.CallPurposeTurn, []string{"5m", "1h"}, "1h", "", `{"type":"ephemeral","ttl":"1h"}`},
@@ -48,7 +49,9 @@ func TestCacheControlIsSentByDefault(t *testing.T) {
 			if tc.own != "" {
 				model.SetOptionalContent("messages.cache_control", tc.own)
 			}
-			if err := svc.Send(valueobject.WithCallPurpose(t.Context(), tc.purpose), conv, prov, "k", "", model, nil); err != nil {
+			reply, err := svc.Send(valueobject.WithCallPurpose(t.Context(), tc.purpose), conv, prov, "k", "", model, nil)
+			conv.ApplyReply(reply)
+			if err != nil {
 				t.Fatal(err)
 			}
 			if got := string(body["cache_control"]); got != tc.want {
@@ -82,7 +85,9 @@ func TestCacheControlRefusalRepeatsOnceWithoutIt(t *testing.T) {
 	m, _ := entity.NewMessage(enum.RoleUser, "hi")
 	conv.Append(m)
 	for range 2 {
-		if err := svc.Send(ctx, conv, prov, "k", "", model, nil); err != nil {
+		reply, err := svc.Send(ctx, conv, prov, "k", "", model, nil)
+		conv.ApplyReply(reply)
+		if err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -93,7 +98,9 @@ func TestCacheControlRefusalRepeatsOnceWithoutIt(t *testing.T) {
 	refusal, sent = `{"type":"error","error":{"type":"invalid_request_error","message":"bad image"}}`, nil
 	fresh := newConv(t)
 	fresh.Append(m)
-	if err := svc.Send(ctx, fresh, prov, "k", "", model, nil); err == nil || len(sent) != 1 {
+	reply, err := svc.Send(ctx, fresh, prov, "k", "", model, nil)
+	fresh.ApplyReply(reply)
+	if err == nil || len(sent) != 1 {
 		t.Fatalf("another 400: err = %v after %d requests, want one failed request", err, len(sent))
 	}
 }

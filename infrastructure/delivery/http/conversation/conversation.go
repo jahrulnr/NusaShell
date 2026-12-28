@@ -26,10 +26,6 @@ type Reader interface {
 	Info(ctx context.Context, id string) (drepo.ConversationInfo, error)
 	CanCompact(ctx context.Context, id string) (bool, error)
 	List(ctx context.Context) ([]drepo.ConversationInfo, error)
-	// Workers answers every worker room of one parent — the complete set,
-	// decorated like list rows; an unknown or workerless parent answers an
-	// empty set.
-	Workers(ctx context.Context, parentID string) ([]drepo.ConversationInfo, error)
 	// SkillBuilds answers every skill builder room — the complete set,
 	// decorated like list rows; the ordinary list leaves them out.
 	SkillBuilds(ctx context.Context) ([]drepo.ConversationInfo, error)

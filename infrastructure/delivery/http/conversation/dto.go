@@ -46,11 +46,6 @@ type conversationDTO struct {
 	// sidekick room works for. Absent = an ordinary room.
 	FusionID   string `json:"fusionId,omitempty"`
 	SidekickOf string `json:"sidekickOf,omitempty"`
-	// WorkerOf is the parent room an ephemeral worker reports its
-	// settlement to; WorkerGroup is the spawn set's label. Absent = not a
-	// worker.
-	WorkerOf    string `json:"workerOf,omitempty"`
-	WorkerGroup string `json:"workerGroup,omitempty"`
 	// ReviewOf is the skill review scope a review room ran a pass for.
 	// Absent = an ordinary room; review rooms never list as threads.
 	ReviewOf string `json:"reviewOf,omitempty"`
@@ -399,8 +394,6 @@ func toConversation(i drepo.ConversationInfo) conversationDTO {
 		SidekickOf:          i.SidekickOf,
 		SidekickID:          i.SidekickID,
 		SidekickFusionID:    i.SidekickFusionID,
-		WorkerOf:            i.WorkerOf,
-		WorkerGroup:         i.WorkerGroup,
 		ReviewOf:            i.ReviewOf,
 		Build:               skillBuildDTO(i.Build, i.BuildOutcome),
 		Sandboxed:           i.Sandboxed,
@@ -556,8 +549,12 @@ type messageDTO struct {
 	// Steer marks a line a running turn folded from its steering mailbox — a
 	// prompt sent mid-turn. The server's own record, so a client never infers
 	// it from inputId, which every durable acceptance carries.
-	Steer  bool   `json:"steer,omitempty"`
-	Finish string `json:"finishReason,omitempty"`
+	Steer bool `json:"steer,omitempty"`
+	// Editable is true when turn.edit accepts this message as its target:
+	// the domain's own rule, answered here so no client repeats it. It does
+	// not speak about the room being busy. Derived; an import ignores it.
+	Editable bool   `json:"editable,omitempty"`
+	Finish   string `json:"finishReason,omitempty"`
 	// Author is which runtime wrote an assistant reply — an agent id or a
 	// provider id, and the model it ran on. Present on assistant messages
 	// whose author was recorded, absent elsewhere.
@@ -648,13 +645,13 @@ type messagePartDTO struct {
 }
 
 // toMessage projects one stored line. ratings is the room's feedback map
-// keyed by message id — nil where no rating context exists (the import
-// fingerprint), which reads every assistant line as unrated.
+// keyed by message id; a line it does not name reads as unrated.
 func toMessage(m entity.Message, ratings map[string]valueobject.MessageFeedback) messageDTO {
 	out := messageDTO{
 		ID:        m.ID(),
 		Role:      m.Role().String(),
 		Content:   m.Content(),
+		Editable:  m.Editable(),
 		Finish:    m.FinishReason().String(),
 		CreatedAt: m.CreatedAt(),
 	}

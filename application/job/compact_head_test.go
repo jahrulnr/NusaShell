@@ -105,6 +105,30 @@ func TestCompactJobWithoutACommittedHeadSendsNoPrompt(t *testing.T) {
 	}
 }
 
+// The fold runs on the room's own picks, as its turns do: another effort,
+// upstream, or cache lifetime would miss the prefix the last turn cached.
+func TestCompactJobCarriesTheRoomsPicks(t *testing.T) {
+	svc := &selectionSpy{}
+	d := compactHeadDeps(t, svc, filepath.Join(t.TempDir(), "conversations"))
+	d.Config.PromptCacheTTL = "1h"
+	seedCompactRoom(t, d, "room", "HEAD-TEXT")
+	conv, err := d.Convs.Load(t.Context(), "room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conv.SetEffort(enum.EffortHigh)
+	conv.SetUpstream("fireworks")
+	if err := d.Convs.Save(t.Context(), conv); err != nil {
+		t.Fatal(err)
+	}
+
+	runCompactJob(t, d, "room", true)
+
+	if len(svc.efforts) != 1 || svc.efforts[0] != enum.EffortHigh || svc.upstreams[0] != "fireworks" || svc.cacheTTLs[0] != "1h" {
+		t.Fatalf("fold ran with effort %v, upstream %v, cache ttl %v", svc.efforts, svc.upstreams, svc.cacheTTLs)
+	}
+}
+
 // The fix sets the prompt in memory only: meta.json keeps no systemPrompt
 // field, a reload hydrates none, and the fold's own Compact() already
 // retired the committed head the prompt was borrowed from.

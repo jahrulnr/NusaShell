@@ -281,6 +281,21 @@ const RESOLUTION_LINE = JSON.stringify({
 });
 const harnessNote = (id, content) => ({ id, kind: 'note', msg: { userType: 'harness', content } });
 
+test('an activity keeps its id when an earlier page puts older work in front of it', () => {
+  const tool = (id) => ({ id, kind: 'tool' });
+  const heads = new Map();
+  const [drawn] = group([tool('t3'), tool('t4')], heads);
+  const [grown] = group([tool('t1'), tool('t2'), tool('t3'), tool('t4'), tool('t5')], heads);
+  assert.equal(grown.id, drawn.id);
+  assert.deepEqual(grown.items.map((i) => i.id), ['t1', 't2', 't3', 't4', 't5']);
+  // A trimmed history draws the row from a later step; paging back keeps that name.
+  const [trimmed] = group([tool('t4'), tool('t5')], new Map(heads).set('t4', 'g:t4'));
+  assert.equal(trimmed.id, 'g:t4');
+  // Separate runs never share a name.
+  const split = group([tool('t0'), { id: 'x', kind: 'text', text: 'between' }, tool('t1'), tool('t3')], heads);
+  assert.deepEqual(split.filter((i) => i.kind === 'activity').map((i) => i.id), ['g:t0', drawn.id]);
+});
+
 test('group folds consecutive context notes in with tools', () => {
   const n1 = harnessNote('n1', 'first note');
   const n2 = harnessNote('n2', 'second note');
@@ -370,7 +385,7 @@ test('a lead handoff is read from its record', () => {
   const item = historyItems([{ id: 'm1', role: 'user', userType: 'relay', content: 'add the endpoint', handoff: { kind: 'next' } }])[0];
   assert.deepEqual(item.handoff, { kind: 'next' });
   assert.equal(item.relay, undefined);
-  assert.equal(userLayout(item).editable, false);
+  assert.equal(userLayout(item).foreign, true);
   assert.equal(handoffTitle(item.handoff), 'Next handoff from the lead');
   assert.equal(handoffTitle({ kind: 'update' }), 'Update from the lead');
   // a record without a name is no record
@@ -938,23 +953,21 @@ test('a group counts failures and timeouts, never stops', () => {
 test('a relayed prompt is told by its field, not by its text', () => {
   const head = '[From thread @raven Audit (c_4TCLFPOTI7LSWB4FYSYZWY4V5N)]\n[Your answer here does not reach that thread. Use the send tool.]\n\nhere is the file';
 
-  // the server says relay: its artefacts stay inside the block, no edit
+  // the server says relay: its artefacts stay inside the block
   const relayed = userLayout({ userType: 'relay' });
-  assert.deepEqual(relayed, { foreign: true, extras: 'foreign', editable: false });
+  assert.deepEqual(relayed, { foreign: true, extras: 'foreign' });
 
   // an owner message that merely starts like a relay is the owner's own
   const own = userLayout({});
-  assert.deepEqual(own, { foreign: false, extras: 'own', editable: true });
+  assert.deepEqual(own, { foreign: false, extras: 'own' });
   const ownItem = historyItems([{ id: 'm1', role: 'user', content: head }])[0];
   assert.equal(userLayout(ownItem).foreign, false, 'the text does not decide it');
-  assert.equal(userLayout(ownItem).editable, true, 'so its Edit stays');
 
   // a relay the server marks but whose provenance is missing (a record that
-  // predates the field) is still not editable, and still names Another thread
+  // predates the field) still reads foreign, and still names Another thread
   const bare = historyItems([{ id: 'm2', role: 'user', content: 'no head here', userType: 'relay' }])[0];
   assert.equal(userLayout(bare).foreign, true);
   assert.equal(bare.relay, undefined);
-  assert.equal(userLayout(bare).editable, false);
   assert.equal(senderHead(bare).name, 'Another thread');
 
   // a note is not a prompt
@@ -1215,9 +1228,9 @@ test('steer frames and snapshots keep handoff and chat provenance', () => {
   const [up, chat] = t.segments;
   assert.equal(up.text, 'stop at the API');
   assert.deepEqual(up.handoff, { kind: 'update' });
-  assert.equal(userLayout(up).editable, false);
+  assert.equal(userLayout(up).foreign, true);
   assert.equal(chat.chat.quote, 'ship?');
-  assert.equal(userLayout(chat).editable, true);
+  assert.equal(userLayout(chat).foreign, false);
 
   const s = turn();
   snapshotSegments(s, [{ kind: 'steer', inputId: 'i1', text: 'brief', final: true, userType: 'relay', handoff: { kind: 'next' } }]);
@@ -1229,7 +1242,7 @@ test('steer frames and snapshots keep dispatch provenance', () => {
   applyFrame(t, frame('turn.steer', { inputId: 'm_d', text: 'run the watch', final: true, userType: 'dispatch', dispatch: { source: 'automation', id: 'au_1', name: 'WEC CVE watch' } }, 0));
   assert.equal(t.segments[0].userType, 'dispatch');
   assert.deepEqual(t.segments[0].dispatch, { source: 'automation', id: 'au_1', name: 'WEC CVE watch' });
-  assert.equal(userLayout(t.segments[0]).editable, false);
+  assert.equal(userLayout(t.segments[0]).foreign, true);
 
   const s = turn();
   snapshotSegments(s, [{ kind: 'steer', inputId: 'i1', text: 'assign', final: true, userType: 'dispatch', dispatch: { source: 'board', ref: '448', name: 'Title', projectId: 'p1' } }]);

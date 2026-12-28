@@ -64,28 +64,29 @@ type buildScriptSvc struct {
 	at    atomic.Int32
 }
 
-func (s *buildScriptSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *buildScriptSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	i := int(s.at.Add(1)) - 1
 	if i >= len(s.calls) {
 		m, _ := entity.NewMessage(enum.RoleAssistant, "done")
 		m.SetFinishReason(enum.FinishReasonStop)
-		conv.Append(m)
-		return nil
+		tr.Message = &m
+		return tr, nil
 	}
 	m, err := entity.NewMessage(enum.RoleAssistant, "calling "+s.calls[i].name)
 	if err != nil {
-		return err
+		return tr, err
 	}
 	tc, err := entity.NewToolCall("call_"+string(rune('a'+i)), s.calls[i].name, s.calls[i].input, enum.TooltypeOrigin)
 	if err != nil {
-		return err
+		return tr, err
 	}
 	if err := m.AddToolCall(tc); err != nil {
-		return err
+		return tr, err
 	}
 	m.SetFinishReason(enum.FinishReasonToolCalls)
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
 }
 
 // manageVisibilityProbe is a stand-in for skill_manage: when the gate lets

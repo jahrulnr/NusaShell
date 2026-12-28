@@ -58,12 +58,9 @@ type Rooms interface {
 	// sender's relative attachment resolves there when the call carries no
 	// turn workspace of its own. "" means the room has none.
 	Workspace(ctx context.Context, convID string) (string, error)
-	// Workers lists the ephemeral worker rooms a parent spawned, in spawn
-	// order — the indexed lookup the spawn caps count against.
-	Workers(ctx context.Context, parentID string) ([]drepo.ConversationInfo, error)
 	// Continuing reports whether the room has an automatic continuation
-	// outstanding — claimed or waiting on a gate — so a cut worker turn
-	// knows its resume still owns the next move.
+	// outstanding — claimed or waiting on a gate — so a cut turn knows its
+	// resume still owns the next move.
 	Continuing(convID string) bool
 	// ContinuationOwed reports whether the room's stored interruption
 	// still owes an automatic continuation, with the room's permission
@@ -106,10 +103,6 @@ type Steers interface {
 // still runs one turn at a time.
 type Queue interface {
 	Enqueue(ctx context.Context, convID, providerID, modelID, text string, attachments []valueobject.Attachment, opts appjob.SendOptions) (int, error)
-	// QueueInput accepts one durable input under a caller-minted id — the
-	// dedupe a worker settlement relies on to arrive exactly once. It
-	// answers the queue position and whether the acceptance is new.
-	QueueInput(ctx context.Context, convID, providerID, modelID, text string, attachments []valueobject.Attachment, opts appjob.SendOptions, inputID string) (int, bool, error)
 	QueueDepth(convID string) int
 }
 
@@ -133,16 +126,6 @@ const (
 	reportEvery  = time.Minute
 	maxReport    = 1000
 )
-
-// WorkerCaps are the spawn limits one parent lives under. A zero field
-// means uncapped — tests and minimal wirings may leave them unset.
-type WorkerCaps struct {
-	// MaxConcurrent is how many of one room's workers may be live —
-	// running or queued — at once.
-	MaxConcurrent int
-	// MaxPerTurn is how many workers one of the parent's turns may spawn.
-	MaxPerTurn int
-}
 
 // App is the cross-thread use case.
 type App struct {
@@ -172,6 +155,11 @@ type App struct {
 	fusions           drepo.Fusion
 	sidekicks         FusionRooms
 	retainedSidekicks RetainedSidekickLookup
+	// critic runs one fusion critic review; nil answers that critic reviews
+	// are unavailable. critics holds each lead's one review — running, or
+	// finished and unread for the next call that would have joined it.
+	critic  Critic
+	critics map[string]*criticReview
 	// sidekickSink is where a sidekick's finishes report — the lead room's
 	// completion broker; nil keeps the settlement hooks silent.
 	sidekickSink dservice.CompletionSink
@@ -181,12 +169,8 @@ type App struct {
 	// threadDefault is the owner's live default thread runtime
 	// (models.threads); nil refuses a spawn that names no runtime.
 	threadDefault func() (ThreadDefault, error)
-	// workerDefault is the owner's live models.worker role (UseWorkerDefault).
-	workerDefault func() (WorkerDefault, error)
-	// workers carries the spawn caps; zero fields are uncapped.
-	workers WorkerCaps
 	// roomChanged hears of a room change the conversation broker did not
-	// make itself — a worker spawn admitted here tells the parent's open
+	// make itself — a sidekick opened or retired here tells the lead's open
 	// tab. Nil means no notice.
 	roomChanged func(convID string)
 
@@ -198,13 +182,6 @@ type App struct {
 	// handoffTurns marks the leads whose running turn handed work to their
 	// sidekick; TurnEnded reads and clears it.
 	handoffTurns map[string]bool
-	// spawnCounts tallies worker spawns per parent turn — the
-	// workers.max_per_turn budget. Entries for a turn that is no longer
-	// the parent's active one are stale and drop on the next spawn.
-	spawnCounts map[string]map[string]int
-	// spawnMu serializes worker spawns so the cap check and the room's
-	// first admission cannot interleave into an over-cap count.
-	spawnMu sync.Mutex
 	// sidekickLocks serializes the first-handoff check-and-open per lead;
 	// without it parallel handoffs can both see no sidekick and open two.
 	sidekickLocks map[string]*sync.Mutex
@@ -227,22 +204,18 @@ type ModelCatalog interface {
 	Catalog(ctx context.Context, agentID string) (drepo.AgentCatalog, error)
 }
 
-func New(ctx context.Context, rooms Rooms, turns Turns, deleter RoomDeleter, queue Queue, steers Steers, uploads drepo.Uploads, projects drepo.Project, projectWriter ProjectWriter, chats Chats, outputs drepo.ToolOutput, log *slog.Logger, models ModelCatalog, personas drepo.Persona, workers ...WorkerCaps) *App {
+func New(ctx context.Context, rooms Rooms, turns Turns, deleter RoomDeleter, queue Queue, steers Steers, uploads drepo.Uploads, projects drepo.Project, projectWriter ProjectWriter, chats Chats, outputs drepo.ToolOutput, log *slog.Logger, models ModelCatalog, personas drepo.Persona) *App {
 	if log == nil {
 		log = slog.Default()
 	}
-	var caps WorkerCaps
-	if len(workers) > 0 {
-		caps = workers[0]
-	}
 	return &App{rooms: rooms, turns: turns, deleter: deleter, queue: queue, steers: steers, uploads: uploads, projects: projects, projectWriter: projectWriter, chats: chats, outputs: outputs,
-		log: log.With("component", "control"), ctx: ctx, reported: map[string]time.Time{}, models: models, personas: personas, workers: caps}
+		log: log.With("component", "control"), ctx: ctx, reported: map[string]time.Time{}, models: models, personas: personas}
 }
 
 // OnRoomChanged registers fn to hear of a room changing outside a turn —
 // the same notice ConversationApp.OnChanged sends for the broker's own
-// writes, here for a change the control app makes: a worker spawn admitted
-// by Spawn tells the parent's open tab so its Workers list refreshes.
+// writes, here for a change the control app makes: a sidekick opened or
+// retired here tells the lead's open tab so its handoff row refreshes.
 func (a *App) OnRoomChanged(fn func(convID string)) {
 	a.roomChanged = fn
 }
@@ -281,12 +254,6 @@ type Thread struct {
 	Retry        string `json:"retry,omitempty"`
 	RetryAt      *int64 `json:"retryAt,omitempty"`
 	AgentMessage string `json:"agentMessage,omitempty"`
-	// Worker marks an ephemeral worker room; WorkerOf names its parent and
-	// WorkerGroup the spawn set's label, so a surface can badge the room
-	// and link back to the thread that owns it.
-	Worker      bool   `json:"worker,omitempty"`
-	WorkerOf    string `json:"workerOf,omitempty"`
-	WorkerGroup string `json:"workerGroup,omitempty"`
 }
 
 func (a *App) thread(ctx context.Context, self string, i drepo.ConversationInfo) Thread {
@@ -302,7 +269,6 @@ func (a *App) thread(ctx context.Context, self string, i drepo.ConversationInfo)
 		Messages: i.MessageCount, UpdatedAt: i.UpdatedAt, IsSelf: i.ID == self,
 		BindingStatus: i.BindingStatus.String(), BindingFallback: i.BindingFallback,
 		Lifecycle: appconversation.Lifecycle(live, waitingOnOwner, readable, terminal),
-		Worker:    i.WorkerOf != "", WorkerOf: i.WorkerOf, WorkerGroup: i.WorkerGroup,
 	}
 	if a.queue != nil {
 		t.Waiting = a.queue.QueueDepth(i.ID)
@@ -729,11 +695,6 @@ func (a *App) Send(ctx context.Context, self string, in SendInput) (result map[s
 		return nil, err
 	}
 	relay := a.relayOrigin(ctx, self)
-	if relay != nil && info.WorkerOf == self {
-		// The parent prompting its own worker: the head marks the prompt
-		// as the task whose answer returns through the settlement.
-		relay.Worker = true
-	}
 	d := delivery{text: text, attachments: attachments, relay: relay, origin: valueobject.TurnOrigin{Kind: enum.TurnOriginConversation}}
 	// A busy room takes the message through its running turn. Acceptance writes
 	// the relay line before delivery; the fold only uses that stored line, so
@@ -897,8 +858,8 @@ func (a *App) Stop(ctx context.Context, self string, in StopInput) (result map[s
 
 // SpawnInput opens a thread. Agent or Provider+Model pick its runtime; with
 // neither it runs on the model its Persona brings, else on the owner's
-// default thread model, or for a worker the owner's Worker model. Persona is
-// an id or a name; empty runs the default one.
+// default thread model. Persona is an id or a name; empty runs the default
+// one.
 type SpawnInput struct {
 	Prompt   string `json:"prompt"`
 	Title    string `json:"title"`
@@ -919,17 +880,10 @@ type SpawnInput struct {
 	Fusion string `json:"-"`
 	// Dispatch is the board prompt's sender record. Internal callers only.
 	Dispatch *valueobject.Dispatch `json:"-"`
-	// Lifecycle picks the room kind: "" or "thread" opens an ordinary
-	// thread; "worker" opens an ephemeral task-scoped worker of the calling
-	// room — read-bounded, settled back exactly once.
+	// Lifecycle is "" or "thread". A thread that still holds an older tool
+	// list may ask for "worker"; that is refused, because ignoring it would
+	// open a thread with full tools.
 	Lifecycle string `json:"lifecycle"`
-	// Envelope bounds a worker's tools; only "read" exists and it is the
-	// worker default. Meaningless on a thread.
-	Envelope string `json:"envelope"`
-	// Group labels the worker set this spawn joins; "" = unlabeled.
-	Group string `json:"group"`
-	// Notify also sends the settlement to the caller's origin chat.
-	Notify *bool `json:"notify"`
 }
 
 // Spawn opens a new thread and starts its first turn.
@@ -940,18 +894,17 @@ func (a *App) Spawn(ctx context.Context, self string, in SpawnInput) (result map
 	if text == "" {
 		return nil, apperror.New(400, "prompt is required", nil)
 	}
+	// The tool schema no longer offers lifecycle, but a thread holding an
+	// older tool list may still send it. Only an ordinary thread is opened;
+	// anything else is a refusal, never a silent downgrade to full tools.
+	if lifecycle := strings.ToLower(strings.TrimSpace(in.Lifecycle)); lifecycle != "" && lifecycle != "thread" {
+		return nil, apperror.New(400, fmt.Sprintf("lifecycle %q is not available: spawn opens ordinary threads only. Leave lifecycle out to open one.", in.Lifecycle), nil)
+	}
 	origin := in.Origin
 	if origin == "" {
 		origin = enum.TurnOriginConversation
 	}
 	opts := appjob.SendOptions{Title: strings.TrimSpace(in.Title), Origin: valueobject.TurnOrigin{Kind: origin}, Relay: a.relayOrigin(ctx, self), Dispatch: in.Dispatch}
-	lifecycle := strings.ToLower(strings.TrimSpace(in.Lifecycle))
-	switch lifecycle {
-	case "", "thread", "worker":
-	default:
-		return nil, apperror.New(400, fmt.Sprintf("lifecycle %q is not a value — thread or worker", in.Lifecycle), nil)
-	}
-	isWorker := lifecycle == "worker"
 	agent, provider, model := in.Agent, in.Provider, in.Model
 	if strings.TrimSpace(in.Persona) != "" {
 		p, err := a.persona(ctx, in.Persona)
@@ -972,48 +925,29 @@ func (a *App) Spawn(ctx context.Context, self string, in SpawnInput) (result map
 	}
 	// With no runtime named — agent, provider and model, a persona-brought
 	// binding, or a fusion — a thread spawn resolves from the owner's
-	// default thread model and a worker from the owner's Worker model, each
-	// read live on each call. A worker never runs on its caller's runtime:
-	// fan-out on the parent's model would multiply its cost unseen. A fusion
-	// is itself the spawn's runtime: the first send resolves the lead, so an
-	// incomplete runtime is no refusal.
+	// default thread model, read live on each call. A fusion is itself the
+	// spawn's runtime: the first send resolves the lead, so an incomplete
+	// runtime is no refusal.
 	if agent == "" && provider == "" && in.Fusion == "" {
-		if isWorker {
-			if a.workerDefault == nil {
-				return nil, apperror.New(503, "worker default route is unavailable", nil)
-			}
-			d, err := a.workerDefault()
-			if err != nil {
-				return nil, err
-			}
-			if d.Provider == "" || d.Model == "" {
-				return nil, apperror.New(409, "assign a Worker model in Settings → Models before spawning a worker", nil)
-			}
+		if a.threadDefault == nil {
+			return nil, apperror.New(503, "thread default route is unavailable", nil)
+		}
+		d, err := a.threadDefault()
+		if err != nil {
+			return nil, err
+		}
+		switch {
+		case d.Fusion != "":
+			in.Fusion = d.Fusion
+		case d.Agent != "":
+			agent, model = d.Agent, d.Model
+		case d.Provider != "" && d.Model != "":
 			provider, model = d.Provider, d.Model
 			if in.Effort == "" {
 				opts.Effort = d.Effort
 			}
-		} else {
-			if a.threadDefault == nil {
-				return nil, apperror.New(503, "thread default route is unavailable", nil)
-			}
-			d, err := a.threadDefault()
-			if err != nil {
-				return nil, err
-			}
-			switch {
-			case d.Fusion != "":
-				in.Fusion = d.Fusion
-			case d.Agent != "":
-				agent, model = d.Agent, d.Model
-			case d.Provider != "" && d.Model != "":
-				provider, model = d.Provider, d.Model
-				if in.Effort == "" {
-					opts.Effort = d.Effort
-				}
-			default:
-				return nil, apperror.New(409, "assign a default thread model in Settings → Models before spawning a thread", nil)
-			}
+		default:
+			return nil, apperror.New(409, "assign a default thread model in Settings → Models before spawning a thread", nil)
 		}
 	}
 	if in.Fusion == "" && agent == "" && (provider == "" || model == "") {
@@ -1034,16 +968,6 @@ func (a *App) Spawn(ctx context.Context, self string, in SpawnInput) (result map
 			return nil, err
 		}
 		opts.Project = p.ID()
-	} else if isWorker && self != "" {
-		// A worker is its parent's arm: when the parent's project keeps
-		// model calls on this machine, the worker joins it, so the task
-		// brief it carries stays under the same rule. With the switch off
-		// the spawn is exactly what it was — no project is inherited.
-		if info, err := a.rooms.Info(ctx, self); err == nil && info.ProjectID != "" {
-			if p, err := a.projects.Get(ctx, info.ProjectID); err == nil && p.LocalModelsOnly() {
-				opts.Project = p.ID()
-			}
-		}
 	}
 	// The first turn's prompt is the caller's content reaching the new
 	// room: from inside the rule it may only land in a room that is itself
@@ -1051,63 +975,15 @@ func (a *App) Spawn(ctx context.Context, self string, in SpawnInput) (result map
 	if err := a.ruleFor(self).mayWrite(ctx, opts.Project); err != nil {
 		return nil, err
 	}
-	var workerEnvelope enum.WorkerEnvelope
-	if isWorker {
-		// A worker is task-scoped and read-bounded; it cannot lead a fusion.
-		if in.Fusion != "" {
-			return nil, apperror.New(400, "a worker cannot lead a fusion", nil)
-		}
-		// The read envelope filters the harness tool surface; an agent
-		// runtime's tool set is the ACP session's and cannot be bounded
-		// this way, so v1 workers run on provider bindings only.
-		if agent != "" {
-			return nil, apperror.New(400, "a worker runs on a provider runtime — the agent runtime has no read envelope", nil)
-		}
-		env := strings.TrimSpace(in.Envelope)
-		if env == "" {
-			workerEnvelope = enum.WorkerEnvelopeRead
-		} else {
-			e, ok := enum.ParseWorkerEnvelope(env)
-			if !ok {
-				return nil, apperror.New(400, fmt.Sprintf("worker envelope %q is not a value — read", env), nil)
-			}
-			workerEnvelope = e
-		}
-		a.spawnMu.Lock()
-		if err := a.checkWorkerCaps(ctx, self); err != nil {
-			a.spawnMu.Unlock()
-			return nil, err
-		}
-	}
 	conv, err := aggregate.NewConversation("")
 	if err != nil {
-		if isWorker {
-			a.spawnMu.Unlock()
-		}
 		return nil, err
 	}
 	target = conv.ID()
 	opts.Agent = agent
 	opts.Fusion = in.Fusion
-	if isWorker {
-		opts.WorkerOf = self
-		opts.WorkerGroup = strings.TrimSpace(in.Group)
-		opts.WorkerEnvelope = workerEnvelope
-		opts.WorkerNotify = in.Notify != nil && *in.Notify
-		if opts.Relay != nil {
-			// The first prompt is the parent's task brief: its head says
-			// so, and the answer returns through the settlement.
-			opts.Relay.Worker = true
-		}
-	}
 	done := a.start(conv.ID(), provider, model, text, opts)
 	info, err := a.awaitAdmission(ctx, conv.ID(), done)
-	if isWorker {
-		if err == nil {
-			a.noteWorkerSpawn(self)
-		}
-		a.spawnMu.Unlock()
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -1119,11 +995,6 @@ func (a *App) Spawn(ctx context.Context, self string, in SpawnInput) (result map
 	thread := a.thread(ctx, self, info)
 	if unadmitted(thread) || thread.Lifecycle == appconversation.LifecycleUnknown {
 		return nil, apperror.New(500, "the first turn was not admitted", nil)
-	}
-	if isWorker && a.roomChanged != nil {
-		// The parent's Workers tab learns of the spawn from this notice —
-		// the worker itself never lists as a thread.
-		a.roomChanged(self)
 	}
 	return map[string]any{"threadId": conv.ID(), "afterSeq": -1, "started": true, "thread": thread}, nil
 }
@@ -1235,7 +1106,7 @@ func (a *App) resolve(ctx context.Context, ref string) (drepo.ConversationInfo, 
 			return i, nil
 		}
 	}
-	return drepo.ConversationInfo{}, apperror.NewNotFoundError("no thread with id or label "+ref, nil)
+	return drepo.ConversationInfo{}, apperror.NewNotFoundError("thread "+ref, nil)
 }
 
 // resolveRetained is the read/export-only resolution ladder: ordinary exact
@@ -1270,7 +1141,7 @@ func (a *App) project(ctx context.Context, ref string) (*aggregate.Project, erro
 			return &list[i], nil
 		}
 	}
-	return nil, apperror.NewNotFoundError("no project with id or name "+ref, nil)
+	return nil, apperror.NewNotFoundError("project "+ref, nil)
 }
 
 func clamp(n, def, hi int) int {

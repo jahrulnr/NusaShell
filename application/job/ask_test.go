@@ -27,24 +27,25 @@ type askSvc struct {
 	input string
 }
 
-func (s *askSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *askSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	s.calls++
 	m, err := entity.NewMessage(enum.RoleAssistant, "asking the owner")
 	if err != nil {
-		return err
+		return tr, err
 	}
 	if s.calls == 1 {
 		call, err := entity.NewToolCall("call_1", dservice.ToolAskOwner, s.input, enum.TooltypeOrigin)
 		if err != nil {
-			return err
+			return tr, err
 		}
 		if err := m.AddToolCall(call); err != nil {
-			return err
+			return tr, err
 		}
 		m.SetFinishReason(enum.FinishReasonToolCalls)
 	}
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
 }
 
 const validAskInput = `{"question":"Pick a lane","answerType":"single_select","options":[{"id":"a","label":"A"},{"id":"b","label":"B"}],"blocking":true}`
@@ -302,7 +303,8 @@ type askFlowSvc struct {
 	snapshots [][]entity.Message
 }
 
-func (s *askFlowSvc) Send(ctx context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *askFlowSvc) Send(ctx context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	s.mu.Lock()
 	n := s.calls
 	s.calls++
@@ -315,19 +317,19 @@ func (s *askFlowSvc) Send(ctx context.Context, conv *aggregate.Conversation, _ *
 		select {
 		case <-g:
 		case <-ctx.Done():
-			return ctx.Err()
+			return tr, ctx.Err()
 		}
 	}
 	if n < len(s.respond) && s.respond[n] != nil {
 		s.respond[n](conv)
-		return nil
+		return tr, nil
 	}
 	m, err := entity.NewMessage(enum.RoleAssistant, "done")
 	if err != nil {
-		return err
+		return tr, err
 	}
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
 }
 
 // snapshot returns the messages call i's provider request carried.

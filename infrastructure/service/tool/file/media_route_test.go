@@ -48,15 +48,14 @@ type visionText struct {
 	reply string
 }
 
-func (v *visionText) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (v *visionText) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
 	v.calls++
 	v.seen = append([]entity.Message(nil), conv.Messages()...)
 	answer, err := entity.NewMessage(enum.RoleAssistant, v.reply)
 	if err != nil {
-		return err
+		return entity.TextReply{}, err
 	}
-	conv.Append(answer)
-	return nil
+	return entity.TextReply{Message: &answer}, nil
 }
 
 // scriptedTranscriber answers the audio branch: it records the request and

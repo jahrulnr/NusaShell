@@ -97,7 +97,9 @@ func TestUnaryRoundtrip(t *testing.T) {
 	model.SetTemperature(&half)
 
 	ev, h := events()
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, h); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, h)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -157,7 +159,9 @@ func TestImageFileAttachmentBecomesDataURI(t *testing.T) {
 	conv.Append(m)
 
 	model, _ := entity.NewModel("m")
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 	parts, ok := captured.Messages[0].Content.([]any)
@@ -192,7 +196,9 @@ func TestToolCallsRoundtrip(t *testing.T) {
 	u, _ := entity.NewMessage(enum.RoleUser, "time?")
 	conv.Append(u)
 	model, _ := entity.NewModel("m")
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 	last := conv.Last()
@@ -204,7 +210,9 @@ func TestToolCallsRoundtrip(t *testing.T) {
 
 	// Execute + re-send: wire must carry assistant tool_calls + tool message.
 	last.SetToolOutput("call_1", "12:00")
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err = svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 	var sawAssistant, sawTool bool
@@ -260,7 +268,9 @@ func TestToolOutputAttachmentsBecomeUserParts(t *testing.T) {
 	conv.Append(m)
 
 	model, _ := entity.NewModel("m")
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if len(captured.Messages) != 3 {
@@ -327,7 +337,9 @@ func TestToolOutputAttachmentGatedByModality(t *testing.T) {
 	// no media parts survive, so no synthesized user message at all.
 	model, _ := entity.NewModel("m")
 	model.SetInputModalities([]enum.Modality{enum.ModalityText})
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if len(captured.Messages) != 2 {
@@ -342,7 +354,9 @@ func TestToolOutputAttachmentGatedByModality(t *testing.T) {
 	// the tool output, never a fake user turn. (The first reply appended
 	// an assistant message, so the count is three, not two.)
 	model, _ = entity.NewModel("m")
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err = svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 	for _, mm := range captured.Messages {
@@ -392,7 +406,9 @@ func TestToolOutputAttachmentsKeepToolBlockContiguous(t *testing.T) {
 	conv.Append(m)
 
 	model, _ := entity.NewModel("m")
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if len(captured.Messages) != 4 {
@@ -439,7 +455,9 @@ func TestToolOutputAttachmentPinMismatchDegrades(t *testing.T) {
 	conv.Append(m)
 
 	model, _ := entity.NewModel("m")
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 	text, _ := captured.Messages[1].Content.(string)
@@ -475,7 +493,10 @@ func TestUserAttachmentUnavailableDegradesToPlaceholder(t *testing.T) {
 	conv.Append(m)
 	model, _ := entity.NewModel("m")
 
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+
+	if err != nil {
 		t.Fatalf("missing attachment must not fail the provider request: %v", err)
 	}
 	parts, ok := captured.Messages[0].Content.([]any)
@@ -512,7 +533,10 @@ func TestUserAttachmentGatedByModality(t *testing.T) {
 	model, _ := entity.NewModel("m")
 	model.SetInputModalities([]enum.Modality{enum.ModalityText})
 
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+
+	if err != nil {
 		t.Fatalf("unsupported attachment must degrade instead of failing: %v", err)
 	}
 	parts, ok := captured.Messages[0].Content.([]any)
@@ -553,7 +577,9 @@ func TestUserAttachmentOutsideConfiguredRootDegrades(t *testing.T) {
 	m.AddAttachment(att)
 	conv.Append(m)
 	model, _ := entity.NewModel("m")
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatalf("out-of-root attachment must degrade rather than abort: %v", err)
 	}
 	parts, ok := captured.Messages[0].Content.([]any)
@@ -583,7 +609,9 @@ func TestStreamAssemblesMessage(t *testing.T) {
 	model, _ := entity.NewModel("m")
 
 	ev, h := events()
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, h); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, h)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 	last := conv.Last()
@@ -626,7 +654,9 @@ func TestStreamKeepsZeroArgumentCall(t *testing.T) {
 	u, _ := entity.NewMessage(enum.RoleUser, "hi")
 	conv.Append(u)
 	model, _ := entity.NewModel("m")
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatalf("zero-arg call turn failed: %v", err)
 	}
 	calls := conv.Last().ToolCalls()
@@ -650,7 +680,9 @@ func TestStreamToolCallNameIsIdempotentOnResend(t *testing.T) {
 	u, _ := entity.NewMessage(enum.RoleUser, "hi")
 	conv.Append(u)
 	model, _ := entity.NewModel("m")
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 	calls := conv.Last().ToolCalls()
@@ -676,7 +708,8 @@ func TestErrorMapping(t *testing.T) {
 		})
 		conv := newConv(t)
 		model, _ := entity.NewModel("m")
-		err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+		reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+		conv.ApplyReply(reply)
 		if got := apperror.As(err).StatusCode(); got != tc.want {
 			t.Fatalf("status %d → %d, want %d", tc.status, got, tc.want)
 		}
@@ -702,7 +735,8 @@ func TestStatusErrorFallbackMessage(t *testing.T) {
 		})
 		conv := newConv(t)
 		model, _ := entity.NewModel("m")
-		err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+		reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+		conv.ApplyReply(reply)
 		if err == nil {
 			t.Fatalf("%s: expected send to fail", tc.name)
 		}
@@ -721,7 +755,9 @@ func TestStreamSendsIncludeUsage(t *testing.T) {
 	})
 	conv := newConv(t)
 	model, _ := entity.NewModel("m")
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if captured.StreamOptions == nil || !captured.StreamOptions.IncludeUsage {
@@ -737,7 +773,8 @@ func TestStreamMidStreamError(t *testing.T) {
 	})
 	conv := newConv(t)
 	model, _ := entity.NewModel("m")
-	err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
 	if got := apperror.As(err).StatusCode(); got != 429 {
 		t.Fatalf("mid-stream rate_limit_error → %d, want 429", got)
 	}
@@ -756,7 +793,9 @@ func TestStreamHostileIndex(t *testing.T) {
 	})
 	conv := newConv(t)
 	model, _ := entity.NewModel("m")
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil { // must not panic/OOM
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil { // must not panic/OOM
 		t.Fatal(err)
 	}
 	if len(conv.Last().ToolCalls()) != 0 { // Last() non-nil — turn committed
@@ -772,7 +811,8 @@ func TestStreamTruncatedEOF(t *testing.T) {
 	})
 	conv := newConv(t)
 	model, _ := entity.NewModel("m")
-	err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
 	if got := apperror.As(err).StatusCode(); err == nil || got != 502 {
 		t.Fatalf("truncated stream → %v, want 502", err)
 	}
@@ -792,7 +832,11 @@ func TestStreamCancelIsNotUpstreamError(t *testing.T) {
 	conv := newConv(t)
 	model, _ := entity.NewModel("m")
 	done := make(chan error, 1)
-	go func() { done <- svc.Send(ctx, conv, prov, "sk-test", "", model, nil) }()
+	go func() {
+		reply, err := svc.Send(ctx, conv, prov, "sk-test", "", model, nil)
+		conv.ApplyReply(reply)
+		done <- err
+	}()
 	time.Sleep(100 * time.Millisecond)
 	cancel()
 	select {
@@ -819,7 +863,9 @@ func TestStreamSuccessDropsPartialTool(t *testing.T) {
 	})
 	conv := newConv(t)
 	model, _ := entity.NewModel("m")
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	last := conv.Last()
@@ -842,7 +888,11 @@ func TestStreamCancelKeepsCompleteToolDropsPartial(t *testing.T) {
 	conv := newConv(t)
 	model, _ := entity.NewModel("m")
 	done := make(chan error, 1)
-	go func() { done <- svc.Send(ctx, conv, prov, "sk-test", "", model, nil) }()
+	go func() {
+		reply, err := svc.Send(ctx, conv, prov, "sk-test", "", model, nil)
+		conv.ApplyReply(reply)
+		done <- err
+	}()
 	time.Sleep(100 * time.Millisecond)
 	cancel()
 	select {
@@ -918,7 +968,9 @@ func TestSystemReminderEmitsUserText(t *testing.T) {
 	}
 
 	model, _ := entity.NewModel("m")
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 	var userTexts []string
@@ -958,7 +1010,8 @@ func TestContextLengthMessageMapsTo413(t *testing.T) {
 	m, _ := entity.NewMessage(enum.RoleUser, "hi")
 	conv.Append(m)
 	model, _ := entity.NewModel("m")
-	err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
 	if err == nil {
 		t.Fatal("expected send to fail")
 	}
@@ -997,7 +1050,8 @@ func TestStalledUnaryBodyHonorsIdleDeadline(t *testing.T) {
 	conv.Append(m)
 	model, _ := entity.NewModel("m")
 	start := time.Now()
-	err = svc.Send(t.Context(), conv, &prov, "sk-test", "", model, nil)
+	reply, err := svc.Send(t.Context(), conv, &prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
 	if err == nil {
 		t.Fatal("stalled body must fail")
 	}
@@ -1030,7 +1084,11 @@ func TestStalledUnaryBodyCancelMaps408(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- svc.Send(ctx, conv, prov, "sk-test", "", model, nil) }()
+	go func() {
+		reply, err := svc.Send(ctx, conv, prov, "sk-test", "", model, nil)
+		conv.ApplyReply(reply)
+		done <- err
+	}()
 
 	select {
 	case err := <-done:
@@ -1077,7 +1135,9 @@ func TestStreamResetAfterDoneCommits(t *testing.T) {
 	m, _ := entity.NewMessage(enum.RoleUser, "hi")
 	conv.Append(m)
 	model, _ := entity.NewModel("m")
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatalf("post-[DONE] reset must not fail a completed turn: %v", err)
 	}
 	if last := conv.Last(); last == nil || last.Content() != "hi" {
@@ -1115,7 +1175,9 @@ func TestStreamResetAfterFinishReasonCommits(t *testing.T) {
 	m, _ := entity.NewMessage(enum.RoleUser, "hi")
 	conv.Append(m)
 	model, _ := entity.NewModel("m")
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatalf("reset after finish_reason must not fail a completed turn: %v", err)
 	}
 	if last := conv.Last(); last == nil || last.Content() != "hi" {
@@ -1148,7 +1210,8 @@ func TestStreamIdleTimeoutFires(t *testing.T) {
 	conv.Append(m)
 	model, _ := entity.NewModel("m")
 	start := time.Now()
-	err = svc.Send(t.Context(), conv, &prov, "sk-test", "", model, nil)
+	reply, err := svc.Send(t.Context(), conv, &prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
 	if err == nil {
 		t.Fatal("silent stream must fail")
 	}
@@ -1186,7 +1249,10 @@ func TestUnaryRefusalIsSurfaced(t *testing.T) {
 	conv.Append(m)
 	model, _ := entity.NewModel("m")
 
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+
+	if err != nil {
 		t.Fatal(err)
 	}
 	if got, want := conv.Last().Content(), "I'm sorry, but I can't help with that request."; got != want {
@@ -1217,7 +1283,9 @@ func TestStreamRefusalIsSurfaced(t *testing.T) {
 			deltas.WriteString(e.Delta())
 		}
 	}
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, onEvent); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, onEvent)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 	const want = "I'm sorry, I can't help."
@@ -1242,7 +1310,8 @@ func TestStreamReasoningOnlyIsAnEmptyAnswer(t *testing.T) {
 	})
 	conv := newConv(t)
 	model, _ := entity.NewModel("m")
-	err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
 	if err == nil {
 		t.Fatal("reasoning-only stream must fail as an empty answer")
 	}
@@ -1288,7 +1357,9 @@ func TestStreamKeepaliveCommentsResetIdle(t *testing.T) {
 	svc := New(coretext.Options{IdleTimeout: idle, FileStore: repoworkspace.NewLocal()})
 	conv := newConv(t)
 	model, _ := entity.NewModel("m")
-	if err := svc.Send(t.Context(), conv, &prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(t.Context(), conv, &prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatalf("keepalive comments must keep the stream alive: %v", err)
 	}
 	if last := conv.Last(); last == nil || last.Content() != "alive" {
@@ -1307,7 +1378,8 @@ func TestStreamWhitespaceOnlyIsAnEmptyAnswer(t *testing.T) {
 	})
 	conv := newConv(t)
 	model, _ := entity.NewModel("m")
-	err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
 	if err == nil {
 		t.Fatal("whitespace-only stream must fail as an empty answer")
 	}
@@ -1327,7 +1399,8 @@ func TestRateLimitExposesRetryAfter(t *testing.T) {
 	})
 	conv := newConv(t)
 	model, _ := entity.NewModel("m")
-	err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
 	if err == nil || apperror.As(err).StatusCode() != 429 {
 		t.Fatalf("429 → %v", err)
 	}
@@ -1366,7 +1439,9 @@ func TestStreamIdleAfterFinishCommits(t *testing.T) {
 	svc := New(coretext.Options{IdleTimeout: idle, FileStore: repoworkspace.NewLocal()})
 	conv := newConv(t)
 	model, _ := entity.NewModel("m")
-	if err := svc.Send(t.Context(), conv, &prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(t.Context(), conv, &prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatalf("finish_reason must survive a stalled tail: %v", err)
 	}
 	if last := conv.Last(); last == nil || last.Content() != "hi" {
@@ -1398,7 +1473,8 @@ func TestDuplicateToolCallIDsFailTurn(t *testing.T) {
 	})
 	conv := newConv(t)
 	model, _ := entity.NewModel("m")
-	err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
 	if err == nil {
 		t.Fatalf("duplicate tool ids committed: calls=%+v", conv.Last().ToolCalls())
 	}
@@ -1474,7 +1550,9 @@ func TestUnaryBodyChunksResetTheIdleDeadline(t *testing.T) {
 
 	conv := newConv(t)
 	model, _ := entity.NewModel("m")
-	if err := svc.Send(t.Context(), conv, &prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(t.Context(), conv, &prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatalf("a steadily arriving body was cut as idle: %v", err)
 	}
 	if last := conv.Last(); last == nil || last.Content() != "slow but alive" {
@@ -1532,7 +1610,10 @@ func TestRecordUnary(t *testing.T) {
 	conv.SetTools([]valueobject.ToolSchema{tool})
 	model, _ := entity.NewModel("m")
 
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+
+	if err != nil {
 		t.Fatal(err)
 	}
 	if len(calls.recs) != 1 {
@@ -1584,7 +1665,10 @@ func TestRecordError(t *testing.T) {
 	conv.Append(m)
 	model, _ := entity.NewModel("m")
 
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err == nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+
+	if err == nil {
 		t.Fatal("expected a 429 failure")
 	}
 	rec := calls.last(t)
@@ -1749,7 +1833,9 @@ func TestSendNamesTheReaderOnlyWhenConfigured(t *testing.T) {
 			conv.Append(m)
 			model, _ := entity.NewModel("m")
 			model.SetInputModalities([]enum.Modality{enum.ModalityText})
-			if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil {
+			reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+			conv.ApplyReply(reply)
+			if err != nil {
 				t.Fatal(err)
 			}
 			parts, _ := captured.Messages[0].Content.([]any)
@@ -1858,7 +1944,10 @@ func TestMarkdownAttachmentArrivesAsText(t *testing.T) {
 	conv.Append(m)
 	model, _ := entity.NewModel("m")
 
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+
+	if err != nil {
 		t.Fatalf("a markdown attachment must not fail the request: %v", err)
 	}
 	parts, ok := captured.Messages[0].Content.([]any)
@@ -1911,7 +2000,10 @@ func TestUnreadableAttachmentIsNamed(t *testing.T) {
 	conv.Append(m)
 	model, _ := entity.NewModel("m")
 
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+
+	if err != nil {
 		t.Fatalf("an unreadable attachment must not fail the request: %v", err)
 	}
 	parts, _ := captured.Messages[0].Content.([]any)
@@ -2006,7 +2098,7 @@ func TestStreamEmitsReasoningBeforeContentInSameChunk(t *testing.T) {
 			conv := newConv(t)
 			model, _ := entity.NewModel("m")
 			var got []string
-			err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, func(ev event.TurnEvent) {
+			reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, func(ev event.TurnEvent) {
 				switch ev.Kind() {
 				case enum.TurnEventReasoning:
 					got = append(got, "reasoning:"+ev.Delta())
@@ -2014,6 +2106,7 @@ func TestStreamEmitsReasoningBeforeContentInSameChunk(t *testing.T) {
 					got = append(got, "delta:"+ev.Delta())
 				}
 			})
+			conv.ApplyReply(reply)
 			if err != nil {
 				t.Fatalf("Send: %v", err)
 			}
@@ -2067,7 +2160,9 @@ func TestRawUsageStreamAbsenceZeroHitAndWriteAliases(t *testing.T) {
 			m, _ := entity.NewMessage(enum.RoleUser, "hi")
 			conv.Append(m)
 			model, _ := entity.NewModel("m")
-			if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil {
+			reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+			conv.ApplyReply(reply)
+			if err != nil {
 				t.Fatal(err)
 			}
 			rec := calls.last(t)
@@ -2105,12 +2200,12 @@ func assertRawCounter(t *testing.T, name string, got, want *int) {
 func TestEmptyChoicesCountUsage(t *testing.T) {
 	usage := map[string]any{"prompt_tokens": 1000, "completion_tokens": 7,
 		"total_tokens": 1007, "prompt_tokens_details": map[string]any{"cached_tokens": 900}}
-	svc, prov, _ := newService(t, false, func(w http.ResponseWriter, r *http.Request) {
+	_, prov, _ := newService(t, false, func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]any{
 			"model": "m", "choices": []any{}, "usage": usage})
 	})
 	calls := &fakeCalls{}
-	svc = New(coretext.Options{FileStore: repoworkspace.NewLocal(), Calls: calls})
+	svc := New(coretext.Options{FileStore: repoworkspace.NewLocal(), Calls: calls})
 
 	conv := newConv(t)
 	m, _ := entity.NewMessage(enum.RoleUser, "hi")
@@ -2118,7 +2213,8 @@ func TestEmptyChoicesCountUsage(t *testing.T) {
 	msgs := len(conv.Messages())
 	model, _ := entity.NewModel("m")
 	ctx := valueobject.WithCallPurpose(t.Context(), enum.CallPurposeTurn)
-	err := svc.Send(ctx, conv, prov, "sk-test", "", model, nil)
+	reply, err := svc.Send(ctx, conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
 	if got := apperror.As(err).StatusCode(); err == nil || got != 502 {
 		t.Fatalf("empty choices → %v, want 502", err)
 	}

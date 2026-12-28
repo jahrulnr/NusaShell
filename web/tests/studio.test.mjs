@@ -160,7 +160,7 @@ test('studio edit regeneration applies the same parameter and reference gates', 
     studioParams: { aspectRatio: '', size: '', resolution: '', count: 0, duration: 8, generateAudio: null },
     studioOptions: { endpoint: '', options: {}, providerOptions: {} },
   };
-  const msg = { id: 'u1', role: 'user', content: 'animate it' };
+  const msg = { id: 'u1', role: 'user', content: 'animate it', editable: true };
   assert.equal(chat.editMessage(r, msg, chat.storedEditBody(msg)), false, 'a blocked staged parameter refuses regeneration');
   assert.ok(state.toasts.some((t) => t.message === 'Not supported by this model: Duration. Reset them before sending.' && t.kind === 'error'),
     JSON.stringify(state.toasts));

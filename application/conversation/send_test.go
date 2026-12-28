@@ -1028,8 +1028,9 @@ func TestAdapterNoAppendIsInternalError(t *testing.T) {
 
 type noAppendSvc struct{}
 
-func (noAppendSvc) Send(_ context.Context, _ *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
-	return nil
+func (noAppendSvc) Send(_ context.Context, _ *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
+	return tr, nil
 }
 
 // A model asking for tools drives the loop: the assistant message persists
@@ -1117,14 +1118,15 @@ func TestSendToolLoop(t *testing.T) {
 // answers with finish=stop. It satisfies the TextModelService port.
 type scriptSvc struct{ calls int32 }
 
-func (s *scriptSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *scriptSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	n := atomic.AddInt32(&s.calls, 1)
 	var m entity.Message
 	if n == 1 {
 		m, _ = entity.NewMessage(enum.RoleAssistant, "need a tool")
 		tc, err := entity.NewToolCall("call_1", "echo", `{"text":"hi"}`, enum.TooltypeOrigin)
 		if err != nil {
-			return err
+			return tr, err
 		}
 		m.AddToolCall(tc)
 		m.SetFinishReason(enum.FinishReasonToolCalls)
@@ -1132,15 +1134,16 @@ func (s *scriptSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *agg
 		m, _ = entity.NewMessage(enum.RoleAssistant, "done")
 		m.SetFinishReason(enum.FinishReasonStop)
 	}
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
 }
 
 type echoTool struct{}
 
 type environmentService struct{ label string }
 
-func (s environmentService) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s environmentService) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	last := conv.Last()
 	calls := last.ToolCalls()
 	settled := last.Role() == enum.RoleAssistant && len(calls) > 0 &&
@@ -1151,13 +1154,13 @@ func (s environmentService) Send(_ context.Context, conv *aggregate.Conversation
 		call, _ := entity.NewToolCall("call_1", "echo", `{}`, enum.TooltypeOrigin)
 		m.AddToolCall(call)
 		m.SetFinishReason(enum.FinishReasonToolCalls)
-		conv.Append(m)
-		return nil
+		tr.Message = &m
+		return tr, nil
 	}
 	m, _ := entity.NewMessage(enum.RoleAssistant, s.label+":"+calls[len(calls)-1].Output())
 	m.SetFinishReason(enum.FinishReasonStop)
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
 }
 
 type environmentTool struct {

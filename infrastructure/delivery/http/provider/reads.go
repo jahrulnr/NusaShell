@@ -3,6 +3,7 @@ package provider
 import (
 	"github.com/gin-gonic/gin"
 
+	appprovider "github.com/jahrulnr/nusashell/application/provider"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/internal/transport"
 )
 
@@ -50,6 +51,31 @@ func (s *server) get(c *gin.Context) {
 		return
 	}
 	c.JSON(200, toProvider(info))
+}
+
+// models answers the provider's ModelCatalog document: the models a thread
+// can run on, read from the stored record without calling the provider.
+func (s *server) models(c *gin.Context) {
+	id, ok := transport.PathID(c)
+	if !ok {
+		return
+	}
+	list, err := s.reads.ModelList(c.Request.Context(), id)
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	if !list.Known {
+		by := "unset"
+		if list.DefaultID != "" {
+			by = "settings"
+		}
+		c.JSON(200, transport.UnknownCatalog[appprovider.CatalogModel]("config", list.DefaultID, by, "provider record cannot be read"))
+		return
+	}
+	out := transport.KnownCatalog("config", list.Models)
+	out.Broken = list.Broken
+	c.JSON(200, out)
 }
 
 // providers answers the picker's route layer: the upstream backends the

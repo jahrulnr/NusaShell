@@ -122,16 +122,17 @@ type guardTurn struct {
 }
 
 // send is the step function a provider call runs.
-func (s *guardTurn) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *guardTurn) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.calls++
 	s.seen = append(s.seen, historyText(conv))
 	if s.calls > len(s.steps) {
-		return fmt.Errorf("unscripted provider call %d", s.calls)
+		return tr, fmt.Errorf("unscripted provider call %d", s.calls)
 	}
 	s.steps[s.calls-1](conv)
-	return nil
+	return tr, nil
 }
 
 func (s *guardTurn) history(i int) string {

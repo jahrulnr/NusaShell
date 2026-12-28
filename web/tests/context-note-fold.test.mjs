@@ -187,3 +187,22 @@ test('R4 notes and tools between two messages split the Thoughts runs at the too
   assert.equal(host.textContent.includes('Context note'), false, 'no Context note text anywhere');
   render(null, host);
 });
+
+test('an open work row stays open, and stays the same row, when an earlier page joins it', async () => {
+  const step = (id) => assistant(id, [{ kind: 'tool_call', toolCallId: 't-' + id }], [tool('t-' + id)]);
+  const room = { ...roomForTranscript([step('a3'), step('a4')]), workHeads: new Map() };
+  const host = doc.createElement('div');
+  const scroller = { current: doc.createElement('div') };
+  doc.body.appendChild(host);
+  const draw = () => render(html`<${Transcript} room=${room} scroller=${scroller} />`, host);
+  draw();
+  const work = activityButton(host, 'Used 2 tools');
+  await openWorkRow(work);
+
+  room.messages = [step('a1'), step('a2'), ...room.messages];
+  draw();
+  await sleep(0);
+  const grown = activityButton(host, 'Used 4 tools');
+  assert.equal(grown, work, 'the row was not remounted');
+  assert.equal(grown.getAttribute('aria-expanded'), 'true');
+});

@@ -82,7 +82,7 @@ func (app *ConversationApp) Hello(ctx context.Context, in HelloInput) (HelloResu
 			AgentID: agentID, Model: modelID, RestrictMode: true,
 			Workspace: app.utilityWorkspace, Instructions: prompt.SystemPrompt("hello"), User: user,
 		})
-		app.recordUtilityCall(ctx, "", agentID, res.Model, modelID, enum.CallPurposeUtility, start, oneErr)
+		app.recordUtilityCall(ctx, "", agentID, res.Model, modelID, enum.CallPurposeUtility, start, res.Usage, res.CostUSD, oneErr)
 		raw, err = res.Text, oneErr
 	}
 	if err != nil {

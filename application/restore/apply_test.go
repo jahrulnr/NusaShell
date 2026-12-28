@@ -49,10 +49,11 @@ func applyDepsFor(storage, configPath string, hook func(string) error) ApplyDeps
 		StorageDir: storage,
 		ConfigPath: configPath,
 		FS:         reporestore.OSFS{},
-		OpenAppDB: func(ctx context.Context, p string) (*sql.DB, error) {
-			return store.Open(ctx, p, migration.Files)
-		},
-		Auth: func(db *sql.DB) drepo.Auth { return repoauth.New(db) },
+		Storage: reporestore.NewStorage(storage, reporestore.OSFS{},
+			func(ctx context.Context, p string) (*sql.DB, error) {
+				return store.Open(ctx, p, migration.Files)
+			},
+			func(db *sql.DB) drepo.Auth { return repoauth.New(db) }, nil),
 		ValidateConfig: func(raw []byte) (config.Config, error) {
 			return config.Validate(raw)
 		},
@@ -234,7 +235,7 @@ func TestApplySuccessPlain(t *testing.T) {
 	if !outcome.Applied || outcome.RolledBack {
 		t.Fatalf("outcome %+v", outcome)
 	}
-	if outcome.Result.State != reporestore.ResultSucceeded {
+	if outcome.Result.State != valueobject.RestoreSucceeded {
 		t.Fatalf("result %s: %s", outcome.Result.State, outcome.Result.Error)
 	}
 
@@ -266,7 +267,7 @@ func TestApplySuccessPlain(t *testing.T) {
 	}
 	// Result record on disk.
 	res, err := reporestore.ReadResult(targetStorage)
-	if err != nil || res == nil || res.State != reporestore.ResultSucceeded {
+	if err != nil || res == nil || res.State != valueobject.RestoreSucceeded {
 		t.Fatalf("result record %+v err %v", res, err)
 	}
 	// Config merge: storage.dir + server.* stay the target's.
@@ -326,7 +327,7 @@ func TestApplySealedArchive(t *testing.T) {
 		t.Fatalf("restarter calls=%d", rs.calls)
 	}
 	outcome := Apply(ctx, applyDepsFor(targetStorage, targetConfig, nil))
-	if !outcome.Applied || outcome.Result.State != reporestore.ResultSucceeded {
+	if !outcome.Applied || outcome.Result.State != valueobject.RestoreSucceeded {
 		t.Fatalf("outcome %+v", outcome)
 	}
 	// The staged bytes were sealed — unseal for the entry comparison.
@@ -488,7 +489,7 @@ func TestApplyRollbackEveryStep(t *testing.T) {
 				return nil
 			}
 			outcome := Apply(context.Background(), applyDepsFor(targetStorage, targetConfig, hook))
-			if outcome.Result.State != reporestore.ResultFailed {
+			if outcome.Result.State != valueobject.RestoreFailed {
 				t.Fatalf("result %s", outcome.Result.State)
 			}
 			// Tree byte-identical.
@@ -570,7 +571,7 @@ func TestApplyCorruptDBRollsBack(t *testing.T) {
 	stageArchive(t, app, badArchive, "b.zip", false)
 	beforeTree := hashTree(t, targetStorage)
 	outcome := Apply(context.Background(), applyDepsFor(targetStorage, targetConfig, nil))
-	if outcome.Result.State != reporestore.ResultFailed {
+	if outcome.Result.State != valueobject.RestoreFailed {
 		t.Fatalf("expected failed, got %+v", outcome.Result)
 	}
 	afterTree := hashTree(t, targetStorage)
@@ -616,18 +617,18 @@ func TestCrashThenRecoverAlwaysRollsBack(t *testing.T) {
 			}
 			cleanDeps := applyDepsFor(targetStorage, targetConfig, nil)
 			var outcome Outcome
-			if marker.State == reporestore.PendingApplying {
+			if marker.State == valueobject.RestoreMarkerApplying {
 				outcome = Recover(context.Background(), cleanDeps)
 			} else {
 				outcome = Apply(context.Background(), cleanDeps)
 			}
 			if crashStep == "read" || crashStep == "read-old" || crashStep == "mark" {
-				if !outcome.Applied || outcome.Result.State != reporestore.ResultSucceeded {
+				if !outcome.Applied || outcome.Result.State != valueobject.RestoreSucceeded {
 					t.Fatalf("pre-mark crash should re-apply cleanly: %+v", outcome.Result)
 				}
 				return
 			}
-			if outcome.Result.State != reporestore.ResultFailed {
+			if outcome.Result.State != valueobject.RestoreFailed {
 				t.Fatalf("recover result %s", outcome.Result.State)
 			}
 			if !strings.Contains(outcome.Result.Error, "interrupted") {

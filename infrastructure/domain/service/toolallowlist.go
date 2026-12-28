@@ -60,6 +60,10 @@ var BuilderRoomTools = []string{"skills", "read_skill", "read_file", "search", "
 // room's scope keeps even the offered ones inside the project's folders.
 var SandboxedRoomTools = []string{"read_file", "search", "write_file", "apply_patch", "web_search", "web_fetch", "exec"}
 
+// CriticTools is the exact surface a provider-model critic runs with: it
+// reads files and searches them, and nothing else.
+var CriticTools = []string{"read_file", "search"}
+
 type skillBuilderCtxKey struct{}
 
 // WithSkillBuilder marks the turn as a skill builder room's turn: the
@@ -71,23 +75,5 @@ func WithSkillBuilder(ctx context.Context) context.Context {
 // SkillBuilderFrom reports whether the turn is a skill builder room's.
 func SkillBuilderFrom(ctx context.Context) bool {
 	v, _ := ctx.Value(skillBuilderCtxKey{}).(bool)
-	return v
-}
-
-// readEnvelopeCtxKey carries the worker room's read boundary: a turn
-// bound under it may offer and run only tools whose schema declares
-// ReadOnly. It is bound per turn from the room's worker envelope; a
-// context without one is unrestricted.
-type readEnvelopeCtxKey struct{}
-
-// WithReadEnvelope binds the turn to the read envelope — every schema
-// that does not declare ReadOnly is refused at the tool choke points.
-func WithReadEnvelope(ctx context.Context) context.Context {
-	return context.WithValue(ctx, readEnvelopeCtxKey{}, true)
-}
-
-// ReadEnvelopeFrom reports whether the turn runs under the read envelope.
-func ReadEnvelopeFrom(ctx context.Context) bool {
-	v, _ := ctx.Value(readEnvelopeCtxKey{}).(bool)
 	return v
 }

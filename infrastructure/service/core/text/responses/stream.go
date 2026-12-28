@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	coretext "github.com/jahrulnr/nusashell/infrastructure/service/core/text"
@@ -30,7 +31,7 @@ type sse struct {
 // truncation mapping; response.failed/error events are terminal errors.
 // An idle past s.idle (reset per event) is a dead connection — reasoning
 // phases run minutes with no text output.
-func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv *aggregate.Conversation, onEvent event.TurnEventHandler, att *coretext.Attempt) error {
+func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv *aggregate.Conversation, onEvent event.TurnEventHandler, att *coretext.Attempt) (entity.TextReply, error) {
 	events := make(chan sse)
 	errs := make(chan error, 1)
 	done := make(chan struct{})
@@ -53,31 +54,32 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 		select {
 		case <-ctx.Done():
 			s.logAppend(ctx, "provider.stream", logged)
-			if err := s.commitCanceled(ctx, conv, onEvent, text.String(), reason.String(), fns, nil, logged); err != nil {
-				return err
+			committed, err := s.commitCanceled(ctx, conv, onEvent, text.String(), reason.String(), fns, nil, logged)
+			if err != nil {
+				return committed, err
 			}
-			return wire.ContextError(ctx)
+			return committed, wire.ContextError(ctx)
 		case <-timer.C:
 			s.logAppend(ctx, "provider.stream", logged)
 			if ctx.Err() != nil {
-				return wire.ContextError(ctx)
+				return entity.TextReply{}, wire.ContextError(ctx)
 			}
-			return wire.StreamIdleError()
+			return entity.TextReply{}, wire.StreamIdleError()
 		case err := <-errs:
 			s.logAppend(ctx, "provider.stream", logged)
 			if ctx.Err() != nil {
-				return wire.ContextError(ctx)
+				return entity.TextReply{}, wire.ContextError(ctx)
 			}
 			if err != nil {
 				emit(onEvent, event.NewErrorEvent(err))
-				return err
+				return entity.TextReply{}, err
 			}
 			// stream closed — terminal events commit from the event
 			// branch above, so EOF first means a truncated upstream
 			// stream.
 			err = apperror.New(502, "upstream stream truncated", nil)
 			emit(onEvent, event.NewErrorEvent(err))
-			return err
+			return entity.TextReply{}, err
 		case ev := <-events:
 			timer.Reset(s.idle)
 			if len(ev.data) == 0 {
@@ -151,14 +153,14 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 				err := wire.WithRetryAfter(streamFailure(se.Response, ev.data), wire.RetryAfter(resp.Header.Get("Retry-After")))
 				s.logAppend(ctx, "provider.stream", logged)
 				emit(onEvent, event.NewErrorEvent(err))
-				return err
+				return entity.TextReply{}, err
 			case "error":
 				err := statusError(streamStatusHint(&ErrorBody{
 					Message: se.Message, Code: se.Code, Param: se.Param,
 				}), ev.data)
 				s.logAppend(ctx, "provider.stream", logged)
 				emit(onEvent, event.NewErrorEvent(err))
-				return err
+				return entity.TextReply{}, err
 			}
 			// response.created, content_part.* — nothing else to fold in; a
 			// completed turn still rebuilds from the terminal output.
@@ -226,7 +228,7 @@ func fnComplete(c *fnAcc) bool {
 // synthesized status stays empty: a caller cancel is not truncation, so
 // the partial must reach the turn with no verdict and be stamped
 // interrupted there — not read as a settled "length" reply.
-func (s *Service) commitCanceled(ctx context.Context, conv *aggregate.Conversation, onEvent event.TurnEventHandler, text, reasoning string, calls []*fnAcc, usage *UsageBody, logged []json.RawMessage) error {
+func (s *Service) commitCanceled(ctx context.Context, conv *aggregate.Conversation, onEvent event.TurnEventHandler, text, reasoning string, calls []*fnAcc, usage *UsageBody, logged []json.RawMessage) (entity.TextReply, error) {
 	var output []json.RawMessage
 	if text != "" {
 		raw, err := json.Marshal(map[string]any{
@@ -234,7 +236,7 @@ func (s *Service) commitCanceled(ctx context.Context, conv *aggregate.Conversati
 			"content": []map[string]string{{"type": "output_text", "text": text}},
 		})
 		if err != nil {
-			return err
+			return entity.TextReply{}, err
 		}
 		output = append(output, raw)
 	}
@@ -244,7 +246,7 @@ func (s *Service) commitCanceled(ctx context.Context, conv *aggregate.Conversati
 			"summary": []map[string]string{{"type": "summary_text", "text": reasoning}},
 		})
 		if err != nil {
-			return err
+			return entity.TextReply{}, err
 		}
 		output = append(output, raw)
 	}
@@ -258,12 +260,12 @@ func (s *Service) commitCanceled(ctx context.Context, conv *aggregate.Conversati
 		}
 		raw, err := json.Marshal(ItemBody{Type: "function_call", CallID: c.id, Name: c.name, Arguments: args})
 		if err != nil {
-			return err
+			return entity.TextReply{}, err
 		}
 		output = append(output, raw)
 	}
 	if len(output) == 0 {
-		return nil
+		return entity.TextReply{}, nil
 	}
 	return s.commitStream(ctx, conv, onEvent, &ResponseBody{Output: output, Usage: usage}, nil, logged)
 }
@@ -272,7 +274,8 @@ func (s *Service) commitCanceled(ctx context.Context, conv *aggregate.Conversati
 // exactly once. response.completed carries the full output array; when it
 // is missing (partial implementations), the accumulated output_item.done
 // items stand in — better a faithful commit than none.
-func (s *Service) commitStream(ctx context.Context, conv *aggregate.Conversation, onEvent event.TurnEventHandler, terminal *ResponseBody, fallback []json.RawMessage, logged []json.RawMessage) error {
+func (s *Service) commitStream(ctx context.Context, conv *aggregate.Conversation, onEvent event.TurnEventHandler, terminal *ResponseBody, fallback []json.RawMessage, logged []json.RawMessage) (entity.TextReply, error) {
+	var reply entity.TextReply
 	rb := terminal
 	if rb == nil {
 		rb = &ResponseBody{Status: "completed", Output: fallback}
@@ -280,12 +283,12 @@ func (s *Service) commitStream(ctx context.Context, conv *aggregate.Conversation
 	// Usage first: a reply the checks below refuse was billed all the same.
 	u, err := decodeUsage(rb.Usage)
 	if err != nil {
-		return err
+		return reply, err
 	}
-	conv.AddUsage(u)
+	reply.Usage = u
 	msg, meta, err := decodeResponse(rb) // reasoning already streamed live
 	if err != nil {
-		return err
+		return reply, err
 	}
 	// A partial proxy may repeat only item shells in the terminal
 	// payload — present but carrying nothing deliverable — while the
@@ -302,14 +305,11 @@ func (s *Service) commitStream(ctx context.Context, conv *aggregate.Conversation
 		}
 	}
 	if err := coretext.EmptyAnswerError(ctx, msg, meta.artifacts, "", logged); err != nil {
-		return err
+		return reply, err
 	}
-	conv.Append(msg)
-	for _, tc := range msg.ToolCalls() {
-		emit(onEvent, event.NewToolCallEvent(tc))
-	}
-	emit(onEvent, event.NewFinishedEvent(msg.FinishReason(), u))
-	return nil
+	reply.Message = &msg
+	coretext.Finish(onEvent, msg, u, nil)
+	return reply, nil
 }
 
 // streamFailure builds the error for a response.failed terminal event —

@@ -1,8 +1,11 @@
 package textmessages
 
-import "maps"
+import (
+	"encoding/json"
+	"maps"
 
-import "encoding/json"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+)
 
 // Wire DTOs for the Anthropic /v1/messages surface. Field names here are
 // wire names; domain mapping lives in encode/decode. Content is block-
@@ -56,6 +59,39 @@ func (b RequestBody) MarshalJSON() ([]byte, error) {
 type CacheControlBody struct {
 	Type string `json:"type"`          // ephemeral
 	TTL  string `json:"ttl,omitempty"` // 5m | 1h; absent is the wire's 5m
+}
+
+// sentCacheTTL is the prompt-cache lifetime the request asked for, read off
+// the body it sent: the owner's own cache_control when that option rides the
+// body, our own cache_control's ttl as is ("" leaves the lifetime to the
+// declared, published, and default steps), and "" when the body names no
+// cache at all.
+func sentCacheTTL(body *RequestBody) enum.PromptCacheTTL {
+	if raw, own := body.Extra["cache_control"]; own {
+		return ownCacheControlTTL(raw)
+	}
+	if body.CacheControl != nil {
+		return enum.PromptCacheTTL(body.CacheControl.TTL)
+	}
+	return ""
+}
+
+// ownCacheControlTTL reads the owner's own cache_control option: a ttl that
+// parses into the requestable pair names the lifetime, and anything else —
+// no ttl, not an object, malformed JSON, a token a request may not ask for —
+// is the 5m this wire caches by default.
+func ownCacheControlTTL(raw json.RawMessage) enum.PromptCacheTTL {
+	var control struct {
+		TTL string `json:"ttl"`
+	}
+	if json.Unmarshal(raw, &control) != nil {
+		return enum.PromptCacheTTL5m
+	}
+	token, ok := enum.ParsePromptCacheTTL(control.TTL)
+	if !ok || !token.Requestable() {
+		return enum.PromptCacheTTL5m
+	}
+	return token
 }
 
 // OutputConfig carries output shaping — effort on current models.

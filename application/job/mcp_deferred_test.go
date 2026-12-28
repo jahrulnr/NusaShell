@@ -108,7 +108,7 @@ func TestRoomToolSetKeepsCoreToolsWithoutExternalMCP(t *testing.T) {
 			"browser_open":      tool("browser_open"),
 		},
 	}
-	set := roomToolSchemas(ctx, conv, driver, mustSummaryTool(t))
+	set := roomToolSchemas(ctx, conv, driver, mustSummaryTool(t), false)
 	names := map[string]bool{}
 	for _, s := range set.wire {
 		names[s.Name()] = true
@@ -137,12 +137,12 @@ func TestRoomToolSetWireIsStableAcrossExtraChanges(t *testing.T) {
 	base := EnvironmentBundle{Tools: map[string]dservice.Tool{"read_file": fatTool{schema: allowlistSchema(t, "read_file")}}}
 	summary := mustSummaryTool(t)
 
-	baseline := wireJSON(roomToolSchemas(ctx, conv, base, summary).wire)
+	baseline := wireJSON(roomToolSchemas(ctx, conv, base, summary, false).wire)
 
 	ping := extToolFor(t, "srv", "srv_ping", `{"type":"object","properties":{"host":{"type":"string"}},"required":["host"]}`, "pong", enum.MCPHTTP)
 	withExtra := base
 	withExtra.Extra = stubExtra{tools: []dservice.Tool{ping}}
-	added := roomToolSchemas(ctx, conv, withExtra, summary)
+	added := roomToolSchemas(ctx, conv, withExtra, summary, false)
 	if got := wireJSON(added.wire); got != baseline {
 		t.Fatal("tools[] changed after adding an external MCP server")
 	}
@@ -152,7 +152,7 @@ func TestRoomToolSetWireIsStableAcrossExtraChanges(t *testing.T) {
 
 	// Disable/remove: the registry reloads with the server gone.
 	removed := base
-	if got := wireJSON(roomToolSchemas(ctx, conv, removed, summary).wire); got != baseline {
+	if got := wireJSON(roomToolSchemas(ctx, conv, removed, summary, false).wire); got != baseline {
 		t.Fatal("tools[] changed after removing the external MCP server")
 	}
 
@@ -165,7 +165,7 @@ func TestRoomToolSetWireIsStableAcrossExtraChanges(t *testing.T) {
 	ping2 := &extTool{schema: s2.WithExternalMCPServer("srv", enum.MCPHTTP), text: "pong2"}
 	changed := base
 	changed.Extra = stubExtra{tools: []dservice.Tool{ping2}}
-	set := roomToolSchemas(ctx, conv, changed, summary)
+	set := roomToolSchemas(ctx, conv, changed, summary, false)
 	if got := wireJSON(set.wire); got != baseline {
 		t.Fatal("tools[] changed after a description-only refresh")
 	}
@@ -331,7 +331,8 @@ type mcpScriptedService struct {
 	}
 }
 
-func (s *mcpScriptedService) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *mcpScriptedService) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	s.seq++
 	if s.seq == 1 {
 		s.outs = map[string]struct {
@@ -342,13 +343,13 @@ func (s *mcpScriptedService) Send(_ context.Context, conv *aggregate.Conversatio
 		for i, sc := range s.calls {
 			call, err := entity.NewToolCall(fmt.Sprintf("call_%d", i), sc.name, sc.input, enum.TooltypeOrigin)
 			if err != nil {
-				return err
+				return tr, err
 			}
 			msg.AddToolCall(call)
 		}
 		msg.SetFinishReason(enum.FinishReasonToolCalls)
-		conv.Append(msg)
-		return nil
+		tr.Message = &msg
+		return tr, nil
 	}
 	for _, msg := range conv.Messages() {
 		for _, call := range msg.ToolCalls() {
@@ -362,8 +363,8 @@ func (s *mcpScriptedService) Send(_ context.Context, conv *aggregate.Conversatio
 	}
 	msg, _ := entity.NewMessage(enum.RoleAssistant, "done")
 	msg.SetFinishReason(enum.FinishReasonStop)
-	conv.Append(msg)
-	return nil
+	tr.Message = &msg
+	return tr, nil
 }
 
 func (s *mcpScriptedService) result(id string) (string, bool) {
@@ -403,7 +404,7 @@ func TestRunTurnContactScopeFiltersDeferredMCP(t *testing.T) {
 	ctx := dservice.WithContactAccess(t.Context(), rules)
 
 	// The deferred catalog itself is cut by the grant before the turn runs.
-	set := roomToolSchemas(ctx, conv, driver, d.SummaryTool)
+	set := roomToolSchemas(ctx, conv, driver, d.SummaryTool, false)
 	if names := deferredNames(set.deferred); len(names) != 1 || names[0] != "ext_http_ping" {
 		t.Fatalf("deferred under contact scope = %v, want only [ext_http_ping]", names)
 	}
@@ -491,7 +492,7 @@ func TestMCPInventorySnapshots(t *testing.T) {
 	driver := EnvironmentBundle{Extra: stubExtra{tools: []dservice.Tool{ping}}}
 
 	// No external tools: the section never renders, nothing announces.
-	set := roomToolSchemas(t.Context(), conv, EnvironmentBundle{}, mustSummaryTool(t))
+	set := roomToolSchemas(t.Context(), conv, EnvironmentBundle{}, mustSummaryTool(t), false)
 	ctx := withDeferredTools(t.Context(), set.deferred)
 	if got := mcpInventoryText(ctx, conv); got != "" {
 		t.Fatalf("empty room rendered inventory text %q", got)
@@ -504,7 +505,7 @@ func TestMCPInventorySnapshots(t *testing.T) {
 	}
 
 	// First ref appears → one section-change block naming it.
-	set = roomToolSchemas(t.Context(), conv, driver, mustSummaryTool(t))
+	set = roomToolSchemas(t.Context(), conv, driver, mustSummaryTool(t), false)
 	ctx = withDeferredTools(t.Context(), set.deferred)
 	if err := d.syncContext(ctx, conv.ID(), conv, driver, valueobject.TurnOrigin{}); err != nil {
 		t.Fatal(err)
@@ -529,7 +530,7 @@ func TestMCPInventorySnapshots(t *testing.T) {
 	}
 
 	// Last ref removed → the empty-state line records the change.
-	set = roomToolSchemas(t.Context(), conv, EnvironmentBundle{}, mustSummaryTool(t))
+	set = roomToolSchemas(t.Context(), conv, EnvironmentBundle{}, mustSummaryTool(t), false)
 	ctx = withDeferredTools(t.Context(), set.deferred)
 	if err := d.syncContext(ctx, conv.ID(), conv, driver, valueobject.TurnOrigin{}); err != nil {
 		t.Fatal(err)
@@ -554,7 +555,7 @@ func TestRoomToolSetTurnFoldParity(t *testing.T) {
 		Extra: stubExtra{tools: []dservice.Tool{extToolFor(t, "srv", "srv_ping", `{"type":"object"}`, "pong", enum.MCPHTTP)}},
 	}
 	summary := mustSummaryTool(t)
-	set := roomToolSchemas(ctx, conv, driver, summary)
+	set := roomToolSchemas(ctx, conv, driver, summary, false)
 
 	var names []string
 	for _, s := range set.wire {
@@ -579,7 +580,7 @@ func TestRoomToolSetTurnFoldParity(t *testing.T) {
 		t.Fatalf("deferred = %v, want [srv_ping]", names)
 	}
 	// A second call — the fold's — is byte-identical.
-	again := roomToolSchemas(ctx, conv, driver, summary)
+	again := roomToolSchemas(ctx, conv, driver, summary, false)
 	if wireJSON(again.wire) != wireJSON(set.wire) {
 		t.Fatal("turn and fold tool surfaces diverged")
 	}

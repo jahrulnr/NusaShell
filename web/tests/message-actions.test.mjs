@@ -45,7 +45,7 @@ beforeEach(() => {
 const mountUser = async (content = 'hello there') => {
   const r = chat.room('c_actions');
   Object.assign(r, {
-    messages: [{ id: 'u1', role: 'user', content }],
+    messages: [{ id: 'u1', role: 'user', content, editable: true }],
     info: { runtime: 'harness' },
     infoStatus: 'ready',
     queue: [],

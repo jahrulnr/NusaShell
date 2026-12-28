@@ -118,16 +118,6 @@ func importMsg(t *testing.T, id, content string) entity.Message {
 	return m
 }
 
-// importFingerprint is the test's equality rule over the exported
-// projection: ordered message ids and content.
-func importFingerprint(msgs []entity.Message) (string, error) {
-	parts := make([]string, 0, len(msgs))
-	for _, m := range msgs {
-		parts = append(parts, m.ID()+"="+m.Content())
-	}
-	return strings.Join(parts, "|"), nil
-}
-
 func importCoded(t *testing.T, err error, code string, status int) {
 	t.Helper()
 	ae := apperror.As(err)
@@ -142,7 +132,7 @@ func TestPreviewImportNewRoom(t *testing.T) {
 	doc := importDoc("c_new")
 	doc.Messages = []entity.Message{importMsg(t, "m1", "hello")}
 
-	prev, err := app.PreviewImport(t.Context(), doc, importFingerprint)
+	prev, err := app.PreviewImport(t.Context(), doc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,11 +173,11 @@ func TestImportCreatesRoom(t *testing.T) {
 	doc.Usage = usage
 	doc.Pinned = true
 
-	prev, err := app.PreviewImport(t.Context(), doc, importFingerprint)
+	prev, err := app.PreviewImport(t.Context(), doc)
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := app.Import(t.Context(), doc, prev.State, importFingerprint)
+	res, err := app.Import(t.Context(), doc, prev.State)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,14 +244,14 @@ func TestImportIdenticalIsNoOp(t *testing.T) {
 	}
 	app := importUseApp(convs, &planProjects{}, &planProviders{snaps: []drepo.ProviderSnapshot{planProvider(t, "gw1", "m1")}}, &planAgents{}, config.ModelRole{})
 
-	prev, err := app.PreviewImport(t.Context(), doc, importFingerprint)
+	prev, err := app.PreviewImport(t.Context(), doc)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !prev.Existing || !prev.NoOp || prev.WillOverwrite {
 		t.Fatalf("preview = %+v", prev)
 	}
-	res, err := app.Import(t.Context(), doc, prev.State, importFingerprint)
+	res, err := app.Import(t.Context(), doc, prev.State)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,7 +286,7 @@ func TestImportOverwritePublishesAndCleans(t *testing.T) {
 	app.machineTurns = map[string]int{"c1": 1}
 	app.mu.Unlock()
 
-	prev, err := app.PreviewImport(t.Context(), doc, importFingerprint)
+	prev, err := app.PreviewImport(t.Context(), doc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -306,7 +296,7 @@ func TestImportOverwritePublishesAndCleans(t *testing.T) {
 	if len(prev.Warnings) == 0 || !strings.Contains(prev.Warnings[0], "picks") {
 		t.Fatalf("overwrite warning = %v", prev.Warnings)
 	}
-	res, err := app.Import(t.Context(), doc, prev.State, importFingerprint)
+	res, err := app.Import(t.Context(), doc, prev.State)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +331,7 @@ func TestImportMissingStateIs428(t *testing.T) {
 	app := importUseApp(convs, &planProjects{}, &planProviders{}, &planAgents{}, config.ModelRole{})
 	doc := importDoc("c_new")
 
-	if _, err := app.Import(t.Context(), doc, "", importFingerprint); err == nil {
+	if _, err := app.Import(t.Context(), doc, ""); err == nil {
 		t.Fatal("missing expected state must fail")
 	} else {
 		importCoded(t, err, "conversation_import_preview_required", 428)
@@ -356,10 +346,10 @@ func TestImportStaleStateIs409(t *testing.T) {
 	app := importUseApp(convs, &planProjects{}, &planProviders{}, &planAgents{}, config.ModelRole{})
 	doc := importDoc("c_new")
 
-	if _, err := app.PreviewImport(t.Context(), doc, importFingerprint); err != nil {
+	if _, err := app.PreviewImport(t.Context(), doc); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := app.Import(t.Context(), doc, "not-the-state", importFingerprint); err == nil {
+	if _, err := app.Import(t.Context(), doc, "not-the-state"); err == nil {
 		t.Fatal("wrong state must fail")
 	} else {
 		importCoded(t, err, "conversation_import_stale", 409)
@@ -376,7 +366,7 @@ func TestImportChangedSincePreviewIsStale(t *testing.T) {
 	app := importUseApp(convs, &planProjects{}, &planProviders{}, &planAgents{}, config.ModelRole{})
 	doc := importDoc("c_new")
 
-	prev, err := app.PreviewImport(t.Context(), doc, importFingerprint)
+	prev, err := app.PreviewImport(t.Context(), doc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -390,7 +380,7 @@ func TestImportChangedSincePreviewIsStale(t *testing.T) {
 	}}
 	convs.loadAt = map[string][]entity.Message{"c_new": {}}
 
-	if _, err := app.Import(t.Context(), doc, prev.State, importFingerprint); err == nil {
+	if _, err := app.Import(t.Context(), doc, prev.State); err == nil {
 		t.Fatal("changed store must fail the confirm")
 	} else {
 		importCoded(t, err, "conversation_import_stale", 409)
@@ -422,14 +412,14 @@ func TestImportRefusesBusyRoom(t *testing.T) {
 		app.mu.Unlock()
 
 		doc := importDoc("c_new")
-		prev, err := app.PreviewImport(t.Context(), doc, importFingerprint)
+		prev, err := app.PreviewImport(t.Context(), doc)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !prev.Busy {
 			t.Fatal("advisory Busy not set for an in-flight room")
 		}
-		if _, err := app.Import(t.Context(), doc, prev.State, importFingerprint); err == nil {
+		if _, err := app.Import(t.Context(), doc, prev.State); err == nil {
 			t.Fatal("busy room must refuse the import")
 		} else {
 			busyCode(t, err)
@@ -445,7 +435,6 @@ func TestImportRefusesProtectedRoom(t *testing.T) {
 		{ID: "c1", Resident: true},
 		{ID: "c1", WatchOf: "c_res"},
 		{ID: "c1", ReviewOf: "skill_x"},
-		{ID: "c1", WorkerOf: "c_lead"},
 		{ID: "c1", SidekickOf: "c_lead"},
 	} {
 		doc := importDoc("c1")
@@ -453,11 +442,11 @@ func TestImportRefusesProtectedRoom(t *testing.T) {
 		convs := &importConvs{infos: []drepo.ConversationInfo{info}, loadAt: map[string][]entity.Message{"c1": {}}}
 		app := importUseApp(convs, &planProjects{}, &planProviders{}, &planAgents{}, config.ModelRole{})
 
-		prev, err := app.PreviewImport(t.Context(), doc, importFingerprint)
+		prev, err := app.PreviewImport(t.Context(), doc)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := app.Import(t.Context(), doc, prev.State, importFingerprint); err == nil {
+		if _, err := app.Import(t.Context(), doc, prev.State); err == nil {
 			t.Fatalf("protected room %+v must refuse", info)
 		} else {
 			importCoded(t, err, "conversation_import_protected", 409)
@@ -465,33 +454,6 @@ func TestImportRefusesProtectedRoom(t *testing.T) {
 		if convs.importCall != 0 {
 			t.Fatal("protected room reached the store")
 		}
-	}
-}
-
-// A runtime-owned worker reporting to the lead makes the lead busy: the
-// import must not orphan its settlement.
-func TestImportRefusesRoomWithEphemeralWorker(t *testing.T) {
-	doc := importDoc("c1")
-	convs := &importConvs{infos: []drepo.ConversationInfo{
-		{ID: "c1", Title: doc.Title, Label: doc.Label, CreatedAt: doc.CreatedAt, UpdatedAt: doc.UpdatedAt},
-		{ID: "w1", WorkerOf: "c1"},
-	}, loadAt: map[string][]entity.Message{"c1": {}}}
-	app := importUseApp(convs, &planProjects{}, &planProviders{}, &planAgents{}, config.ModelRole{})
-
-	prev, err := app.PreviewImport(t.Context(), doc, importFingerprint)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !prev.Busy {
-		t.Fatal("worker presence not advisory-busy")
-	}
-	if _, err := app.Import(t.Context(), doc, prev.State, importFingerprint); err == nil {
-		t.Fatal("lead with a live worker must refuse")
-	} else {
-		busyCode(t, err)
-	}
-	if convs.importCall != 0 {
-		t.Fatal("worker-owned lead reached the store")
 	}
 }
 
@@ -516,11 +478,11 @@ func TestImportRemovesAttachedSidekick(t *testing.T) {
 	var deletedRooms []string
 	app.deps.OnDeleted = func(id string) { deletedRooms = append(deletedRooms, id) }
 
-	prev, err := app.PreviewImport(t.Context(), doc, importFingerprint)
+	prev, err := app.PreviewImport(t.Context(), doc)
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := app.Import(t.Context(), doc, prev.State, importFingerprint)
+	res, err := app.Import(t.Context(), doc, prev.State)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -572,11 +534,11 @@ func TestImportRefusesOpenInputs(t *testing.T) {
 			app := importUseApp(convs, &planProjects{}, &planProviders{}, &planAgents{}, config.ModelRole{})
 			app.deps.Inputs = tc.inputs
 
-			prev, err := app.PreviewImport(t.Context(), doc, importFingerprint)
+			prev, err := app.PreviewImport(t.Context(), doc)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := app.Import(t.Context(), doc, prev.State, importFingerprint); err == nil {
+			if _, err := app.Import(t.Context(), doc, prev.State); err == nil {
 				t.Fatal("open inputs must refuse the import")
 			} else {
 				busyCode(t, err)
@@ -608,11 +570,11 @@ func TestImportLiveFailureRunsNoCleanup(t *testing.T) {
 	var deletedRooms []string
 	app.deps.OnDeleted = func(id string) { deletedRooms = append(deletedRooms, id) }
 
-	prev, err := app.PreviewImport(t.Context(), doc, importFingerprint)
+	prev, err := app.PreviewImport(t.Context(), doc)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := app.Import(t.Context(), doc, prev.State, importFingerprint); !errors.Is(err, boom) {
+	if _, err := app.Import(t.Context(), doc, prev.State); !errors.Is(err, boom) {
 		t.Fatalf("import err = %v, want %v", err, boom)
 	}
 	if len(deletedRooms) != 0 || len(inputs.purged) != 0 {
@@ -629,7 +591,7 @@ func TestImportWithoutImporterPortIs503(t *testing.T) {
 	app.deps.Providers = &planProviders{}
 	app.deps.Agents = &planAgents{}
 
-	if _, err := app.Import(t.Context(), importDoc("c_new"), "any", importFingerprint); err == nil {
+	if _, err := app.Import(t.Context(), importDoc("c_new"), "any"); err == nil {
 		t.Fatal("missing importer must fail")
 	} else {
 		importCoded(t, err, "", 503)
@@ -640,12 +602,9 @@ func TestImportValidation(t *testing.T) {
 	convs := &importConvs{}
 	app := importUseApp(convs, &planProjects{}, &planProviders{}, &planAgents{}, config.ModelRole{})
 
-	if _, err := app.PreviewImport(t.Context(), importDoc("c_new"), nil); err == nil {
-		t.Fatal("nil fingerprint must fail")
-	}
 	doc := importDoc("c_new")
 	doc.Runtime = enum.RuntimeStudio
-	if _, err := app.PreviewImport(t.Context(), doc, importFingerprint); err == nil {
+	if _, err := app.PreviewImport(t.Context(), doc); err == nil {
 		t.Fatal("studio document without a media binding must fail")
 	} else {
 		importCoded(t, err, "", 400)
@@ -654,7 +613,7 @@ func TestImportValidation(t *testing.T) {
 	doc.Runtime = enum.RuntimeStudio
 	doc.Studio = enum.ModelTypeImage
 	doc.AgentID = "ag_1"
-	if _, err := app.PreviewImport(t.Context(), doc, importFingerprint); err == nil {
+	if _, err := app.PreviewImport(t.Context(), doc); err == nil {
 		t.Fatal("studio document with an agent id must fail")
 	} else {
 		importCoded(t, err, "", 400)
@@ -662,14 +621,14 @@ func TestImportValidation(t *testing.T) {
 	doc = importDoc("c_new")
 	doc.Runtime = enum.RuntimeStudio
 	doc.Studio = enum.ModelTypeTranscription
-	if _, err := app.PreviewImport(t.Context(), doc, importFingerprint); err == nil {
+	if _, err := app.PreviewImport(t.Context(), doc); err == nil {
 		t.Fatal("studio document with a non-studio kind must fail")
 	} else {
 		importCoded(t, err, "", 400)
 	}
 	doc = importDoc("c_new")
 	doc.Runtime = enum.Runtime("bogus")
-	if _, err := app.PreviewImport(t.Context(), doc, importFingerprint); err == nil {
+	if _, err := app.PreviewImport(t.Context(), doc); err == nil {
 		t.Fatal("invalid runtime must fail")
 	} else {
 		importCoded(t, err, "", 400)
@@ -683,7 +642,7 @@ func TestImportNotifiesAfterRelease(t *testing.T) {
 	app := importUseApp(convs, &planProjects{}, &planProviders{}, &planAgents{}, config.ModelRole{})
 	doc := importDoc("c_new")
 
-	prev, err := app.PreviewImport(t.Context(), doc, importFingerprint)
+	prev, err := app.PreviewImport(t.Context(), doc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -693,7 +652,7 @@ func TestImportNotifiesAfterRelease(t *testing.T) {
 		heldDuringNotify = app.importing[id]
 		app.mu.Unlock()
 	})
-	if _, err := app.Import(t.Context(), doc, prev.State, importFingerprint); err != nil {
+	if _, err := app.Import(t.Context(), doc, prev.State); err != nil {
 		t.Fatal(err)
 	}
 	if heldDuringNotify {
@@ -709,33 +668,16 @@ func TestImportWithMinimalDeps(t *testing.T) {
 	app.deps.Convs = convs
 
 	doc := importDoc("c_new")
-	prev, err := app.PreviewImport(t.Context(), doc, importFingerprint)
+	prev, err := app.PreviewImport(t.Context(), doc)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := app.Import(t.Context(), doc, prev.State, importFingerprint); err != nil {
+	if _, err := app.Import(t.Context(), doc, prev.State); err != nil {
 		t.Fatal(err)
 	}
 	if convs.importCall != 1 {
 		t.Fatal("minimal-deps import did not publish")
 	}
-}
-
-// importFingerprintAttachments is the export-projection fingerprint the
-// attachment tests need: message identity plus every carried reference.
-func importFingerprintAttachments(msgs []entity.Message) (string, error) {
-	parts := make([]string, 0, len(msgs))
-	for _, m := range msgs {
-		uris := []string{}
-		for _, a := range m.Attachments() {
-			uris = append(uris, a.URI())
-		}
-		for _, a := range m.Media() {
-			uris = append(uris, a.URI())
-		}
-		parts = append(parts, m.ID()+"="+m.Content()+"@"+strings.Join(uris, ","))
-	}
-	return strings.Join(parts, "|"), nil
 }
 
 func importAttachmentMsg(t *testing.T, id, content string, atts ...valueobject.Attachment) entity.Message {
@@ -779,7 +721,7 @@ func TestImportResolvesPresentUpload(t *testing.T) {
 	app := importUseApp(convs, &planProjects{}, &planProviders{}, &planAgents{}, config.ModelRole{})
 	app.uploads = store
 
-	prev, err := app.PreviewImport(t.Context(), doc, importFingerprintAttachments)
+	prev, err := app.PreviewImport(t.Context(), doc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -791,7 +733,7 @@ func TestImportResolvesPresentUpload(t *testing.T) {
 			t.Fatalf("unexpected warning %q", w)
 		}
 	}
-	if _, err := app.Import(t.Context(), doc, prev.State, importFingerprintAttachments); err != nil {
+	if _, err := app.Import(t.Context(), doc, prev.State); err != nil {
 		t.Fatal(err)
 	}
 	got := convs.imported[0].Messages[0].Attachments()[0]
@@ -821,7 +763,7 @@ func TestImportMissingUploadMarked(t *testing.T) {
 	app := importUseApp(convs, &planProjects{}, &planProviders{}, &planAgents{}, config.ModelRole{})
 	app.uploads = store
 
-	prev, err := app.PreviewImport(t.Context(), doc, importFingerprintAttachments)
+	prev, err := app.PreviewImport(t.Context(), doc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -837,7 +779,7 @@ func TestImportMissingUploadMarked(t *testing.T) {
 	if !found {
 		t.Fatalf("warnings = %v", prev.Warnings)
 	}
-	if _, err := app.Import(t.Context(), doc, prev.State, importFingerprintAttachments); err != nil {
+	if _, err := app.Import(t.Context(), doc, prev.State); err != nil {
 		t.Fatal(err)
 	}
 	atts := convs.imported[0].Messages[0].Attachments()
@@ -875,7 +817,7 @@ func TestImportUnavailableRefsMarked(t *testing.T) {
 	convs := &importConvs{}
 	app := importUseApp(convs, &planProjects{}, &planProviders{}, &planAgents{}, config.ModelRole{})
 
-	prev, err := app.PreviewImport(t.Context(), doc, importFingerprintAttachments)
+	prev, err := app.PreviewImport(t.Context(), doc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -886,7 +828,7 @@ func TestImportUnavailableRefsMarked(t *testing.T) {
 	if len(prev.Warnings) == 0 {
 		t.Fatal("no unavailable warning")
 	}
-	if _, err := app.Import(t.Context(), doc, prev.State, importFingerprintAttachments); err != nil {
+	if _, err := app.Import(t.Context(), doc, prev.State); err != nil {
 		t.Fatal(err)
 	}
 	got := convs.imported[0].Messages[0].Attachments()
@@ -933,11 +875,11 @@ func TestImportDataURIRules(t *testing.T) {
 		convs := &importConvs{}
 		app := importUseApp(convs, &planProjects{}, &planProviders{}, &planAgents{}, config.ModelRole{})
 
-		prev, err := app.PreviewImport(t.Context(), doc, importFingerprintAttachments)
+		prev, err := app.PreviewImport(t.Context(), doc)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := app.Import(t.Context(), doc, prev.State, importFingerprintAttachments); err != nil {
+		if _, err := app.Import(t.Context(), doc, prev.State); err != nil {
 			t.Fatal(err)
 		}
 		got := convs.imported[0].Messages[0].Attachments()[0]
@@ -963,14 +905,14 @@ func TestImportMarkersIdempotent(t *testing.T) {
 
 	convs := &importConvs{}
 	app := importUseApp(convs, &planProjects{}, &planProviders{}, &planAgents{}, config.ModelRole{})
-	prev, err := app.PreviewImport(t.Context(), doc, importFingerprintAttachments)
+	prev, err := app.PreviewImport(t.Context(), doc)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if prev.MissingUploads != 1 {
 		t.Fatalf("missingUploads = %d", prev.MissingUploads)
 	}
-	if _, err := app.Import(t.Context(), doc, prev.State, importFingerprintAttachments); err != nil {
+	if _, err := app.Import(t.Context(), doc, prev.State); err != nil {
 		t.Fatal(err)
 	}
 	got := convs.imported[0].Messages[0].Attachments()
@@ -998,9 +940,14 @@ func TestImportNoOpStableAcrossNormalization(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// The two messages are one line apart from the attachment's path: same
+	// id, content, and instant — real equality compares all of it.
+	at := time.Date(2026, 2, 3, 10, 0, 0, 0, time.UTC)
 	storedMsg := importAttachmentMsg(t, "m1", "see", stored)
+	storedMsg.SetCreatedAt(at)
 	docMsg := importAttachmentMsg(t, "m1", "see",
 		importTestAttachment(t, "file:///foreign/data/uploads/"+id+"/pixel.png", "image/png", "pixel.png"))
+	docMsg.SetCreatedAt(at)
 
 	doc := importDoc("c1")
 	doc.Title, doc.Label = "Room", "foo"
@@ -1014,14 +961,14 @@ func TestImportNoOpStableAcrossNormalization(t *testing.T) {
 	app := importUseApp(convs, &planProjects{}, &planProviders{}, &planAgents{}, config.ModelRole{})
 	app.uploads = store
 
-	prev, err := app.PreviewImport(t.Context(), doc, importFingerprintAttachments)
+	prev, err := app.PreviewImport(t.Context(), doc)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !prev.NoOp {
 		t.Fatalf("preview = %+v, want no-op across normalization", prev)
 	}
-	res, err := app.Import(t.Context(), doc, prev.State, importFingerprintAttachments)
+	res, err := app.Import(t.Context(), doc, prev.State)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1051,11 +998,11 @@ func TestImportSidekickDeleteFailureWarns(t *testing.T) {
 	var deletedRooms []string
 	app.deps.OnDeleted = func(id string) { deletedRooms = append(deletedRooms, id) }
 
-	prev, err := app.PreviewImport(t.Context(), doc, importFingerprint)
+	prev, err := app.PreviewImport(t.Context(), doc)
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := app.Import(t.Context(), doc, prev.State, importFingerprint)
+	res, err := app.Import(t.Context(), doc, prev.State)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1105,7 +1052,7 @@ func TestImportEnvironmentNewRoomDropsWorkspace(t *testing.T) {
 		t.Fatalf("flags = %+v", plan)
 	}
 
-	prev, err := app.PreviewImport(t.Context(), doc, importFingerprint)
+	prev, err := app.PreviewImport(t.Context(), doc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1129,7 +1076,7 @@ func TestImportEnvironmentNewRoomDropsWorkspace(t *testing.T) {
 	// bind the adjustment into the state, not just the effective values.
 	plain := importDoc("c_new")
 	plain.Messages = doc.Messages
-	prevPlain, err := app.PreviewImport(t.Context(), plain, importFingerprint)
+	prevPlain, err := app.PreviewImport(t.Context(), plain)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1166,7 +1113,7 @@ func TestImportEnvironmentKeepsRegisteredDriver(t *testing.T) {
 		t.Fatalf("flags = %+v", plan)
 	}
 
-	prev, err := app.PreviewImport(t.Context(), doc, importFingerprint)
+	prev, err := app.PreviewImport(t.Context(), doc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1209,7 +1156,7 @@ func TestImportEnvironmentExistingRoomKeepsTargetBinding(t *testing.T) {
 		t.Fatalf("flags = %+v", plan)
 	}
 
-	prev, err := app.PreviewImport(t.Context(), doc, importFingerprint)
+	prev, err := app.PreviewImport(t.Context(), doc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1368,7 +1315,7 @@ func TestImportStudioIdenticalIsNoOp(t *testing.T) {
 	}
 	app := importUseApp(convs, &planProjects{}, importStudioProviders(t, "gw_img", "m_img", enum.ModelTypeImage), &planAgents{}, config.ModelRole{})
 
-	prev, err := app.PreviewImport(t.Context(), doc, importFingerprint)
+	prev, err := app.PreviewImport(t.Context(), doc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1378,7 +1325,7 @@ func TestImportStudioIdenticalIsNoOp(t *testing.T) {
 	if prev.Runtime != enum.RuntimeStudio.String() || prev.Studio != enum.ModelTypeImage.String() {
 		t.Fatalf("preview runtime/studio = %s/%s", prev.Runtime, prev.Studio)
 	}
-	res, err := app.Import(t.Context(), doc, prev.State, importFingerprint)
+	res, err := app.Import(t.Context(), doc, prev.State)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1399,14 +1346,14 @@ func TestImportStudioStateBindsOptionsAndParams(t *testing.T) {
 
 	doc := importStudioDoc(t, "c_new", "gw_img", "m_img", enum.ModelTypeImage)
 	doc.Messages = []entity.Message{importMsg(t, "m1", "one")}
-	prev, err := app.PreviewImport(t.Context(), doc, importFingerprint)
+	prev, err := app.PreviewImport(t.Context(), doc)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	changed := doc
 	changed.StudioOptions, _ = valueobject.NewMediaOptions("up-a", map[string]any{"resolution": "4K"}, nil)
-	prev2, err := app.PreviewImport(t.Context(), changed, importFingerprint)
+	prev2, err := app.PreviewImport(t.Context(), changed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1416,7 +1363,7 @@ func TestImportStudioStateBindsOptionsAndParams(t *testing.T) {
 
 	changedParams := doc
 	changedParams.StudioParams, _ = valueobject.NewStudioParams("1:1", "", "", 1, 0, nil)
-	prev3, err := app.PreviewImport(t.Context(), changedParams, importFingerprint)
+	prev3, err := app.PreviewImport(t.Context(), changedParams)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1424,7 +1371,7 @@ func TestImportStudioStateBindsOptionsAndParams(t *testing.T) {
 		t.Fatal("params-only change did not move the state digest")
 	}
 
-	if _, err := app.Import(t.Context(), changed, prev.State, importFingerprint); err == nil {
+	if _, err := app.Import(t.Context(), changed, prev.State); err == nil {
 		t.Fatal("confirm with a stale options state must fail")
 	} else {
 		importCoded(t, err, "conversation_import_stale", 409)
@@ -1441,7 +1388,7 @@ func TestPreviewImportStudioUnbindsToHarness(t *testing.T) {
 	doc := importStudioDoc(t, "c_new", "gw_gone", "m_gone", enum.ModelTypeImage)
 	doc.Messages = []entity.Message{importMsg(t, "m1", "one")}
 
-	prev, err := app.PreviewImport(t.Context(), doc, importFingerprint)
+	prev, err := app.PreviewImport(t.Context(), doc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1483,7 +1430,7 @@ func TestPreviewImportStudioRoleFallback(t *testing.T) {
 	doc := importStudioDoc(t, "c_new", "gw_gone", "m_gone", enum.ModelTypeImage)
 	doc.Messages = []entity.Message{importMsg(t, "m1", "one")}
 
-	prev, err := app.PreviewImport(t.Context(), doc, importFingerprint)
+	prev, err := app.PreviewImport(t.Context(), doc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1504,7 +1451,7 @@ func TestPreviewImportStudioRoleFallback(t *testing.T) {
 	}
 
 	// Confirm publishes the effective studio binding, not the source's.
-	res, err := app.Import(t.Context(), doc, prev.State, importFingerprint)
+	res, err := app.Import(t.Context(), doc, prev.State)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1544,11 +1491,11 @@ func TestImportCarriesSandboxed(t *testing.T) {
 	doc.Sandboxed = true
 	doc.Messages = []entity.Message{importMsg(t, "m1", "hello")}
 
-	prev, err := app.PreviewImport(t.Context(), doc, importFingerprint)
+	prev, err := app.PreviewImport(t.Context(), doc)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := app.Import(t.Context(), doc, prev.State, importFingerprint); err != nil {
+	if _, err := app.Import(t.Context(), doc, prev.State); err != nil {
 		t.Fatal(err)
 	}
 	if convs.importCall != 1 || !convs.imported[0].Sandboxed {
@@ -1578,7 +1525,7 @@ func TestImportRemoteRoomDropsProject(t *testing.T) {
 	doc.ProjectID = "p_keep"
 	doc.Messages = []entity.Message{importMsg(t, "m1", "hello")}
 
-	prev, err := app.PreviewImport(t.Context(), doc, importFingerprint)
+	prev, err := app.PreviewImport(t.Context(), doc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1593,7 +1540,7 @@ func TestImportRemoteRoomDropsProject(t *testing.T) {
 		t.Fatalf("fallback = %+v, want projectId p_keep → unassigned", fb)
 	}
 
-	if _, err := app.Import(t.Context(), doc, prev.State, importFingerprint); err != nil {
+	if _, err := app.Import(t.Context(), doc, prev.State); err != nil {
 		t.Fatal(err)
 	}
 	conv, err := convs.Load(t.Context(), "c_new")

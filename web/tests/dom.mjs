@@ -143,7 +143,7 @@ export class Element extends Node {
       getPropertyValue(name) { return this[name] || ''; },
     };
     this.scrollTop = 0;
-    hide(this, { classList: new ClassList(this) }); this.onclick = null; this.oninput = null; this.onchange = null; this.onkeydown = null; this.onscroll = null; this.onpaste = null; this.ondragstart = null; this.onsubmit = null; this.oncancel = null; this.onclose = null; this.onwheel = null;
+    hide(this, { classList: new ClassList(this) }); this.onclick = null; this.oninput = null; this.onchange = null; this.onkeydown = null; this.onscroll = null; this.onpaste = null; this.ondragstart = null; this.ondragend = null; this.onsubmit = null; this.oncancel = null; this.onclose = null; this.onwheel = null;
   }
   setAttribute(name, v) {
     this.attributes[name] = String(v);

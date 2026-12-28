@@ -7,6 +7,7 @@ import (
 
 	appcontrol "github.com/jahrulnr/nusashell/application/control"
 	appjob "github.com/jahrulnr/nusashell/application/job"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/service/mcp"
 )
 
@@ -20,6 +21,7 @@ const FusionServer = "fusion"
 // this server agree on which tools a lead alone is offered.
 func Fusion(app *appcontrol.App) Catalog {
 	sidekick, wait, stop, answer := appjob.FusionTools[0], appjob.FusionTools[1], appjob.FusionTools[2], appjob.FusionTools[3]
+	critic := dservice.ToolCritic
 	return Catalog{
 		Name:    FusionServer,
 		Purpose: "Hand work to this fusion's sidekick",
@@ -68,6 +70,30 @@ func Fusion(app *appcontrol.App) Catalog {
 					"action":  map[string]any{"type": "string", "enum": []string{"accept", "decline", "cancel"}, "description": "accept answers; decline refuses; cancel withdraws the question"},
 					"content": map[string]any{"type": "object", "description": "For accept: a form answer matching question.schema, or for mode question {selected: [option IDs], custom: text} as allowed by answerType and allowCustom"},
 				}, "action")},
+			{Name: critic, Description: oneLine(`Ask your critic, a read-only reviewer, for one review and wait for it. It sees only this message and the files it opens, never the conversation, and it starts from nothing each time. Send the goal, the acceptance criteria, and the plan (checkpoint plan) or the diff and test output (checkpoint result); for a long diff give the absolute path of a file that holds it, because the critic cannot run commands. Returns status completed with the critique, or failed with the reason: then go on without the review and tell the owner it did not happen. Status running means new input or the wait window released the call while the critic still works: call critic without a message to keep waiting. One review runs at a time, and it stops when your turn ends.`),
+				InputSchema: schema(map[string]any{
+					"checkpoint": map[string]any{"type": "string", "enum": []string{"plan", "result"}, "description": "What is reviewed: the plan before the work starts, or the finished change. Required with message."},
+					"message":    str("What to review, complete on its own. Leave it out to wait for the review that is already running."),
+				})},
+		},
+		// The critic belongs to a fusion that has one: the relay's list
+		// hides it from every other room, and the use case refuses the call
+		// itself, so a stale tool list cannot reach it either.
+		FilterTools: func(ctx context.Context, self string, tools []mcp.Tool) ([]mcp.Tool, error) {
+			hasCritic, err := app.FusionHasCritic(ctx, self)
+			if err != nil {
+				return nil, err
+			}
+			if hasCritic {
+				return tools, nil
+			}
+			out := make([]mcp.Tool, 0, len(tools))
+			for _, t := range tools {
+				if t.Name != critic {
+					out = append(out, t)
+				}
+			}
+			return out, nil
 		},
 		Call: func(ctx context.Context, self, tool string, args json.RawMessage) (mcp.Result, error) {
 			switch tool {
@@ -87,6 +113,12 @@ func Fusion(app *appcontrol.App) Catalog {
 					return mcp.Result{}, err
 				}
 				return jsonResult(app.SidekickAnswer(ctx, self, in))
+			case critic:
+				var in appcontrol.CriticInput
+				if err := decode(args, &in); err != nil {
+					return mcp.Result{}, err
+				}
+				return jsonResult(app.Critic(ctx, self, in, mcp.KeepsAlive(ctx)))
 			}
 			return mcp.Result{}, fmt.Errorf("unknown tool %q", tool)
 		},

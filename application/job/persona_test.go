@@ -135,11 +135,11 @@ func TestRoomPersonaRetainedSidekickNoticeScopeAndExpiry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	expires := time.Date(2026, 12, 28, 8, 0, 0, 0, time.UTC)
+	expires := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
 	if err := conv.SetRetainedSidekick("side", expires); err != nil {
 		t.Fatal(err)
 	}
-	want := "Previous sidekick side is detached; retained until 2026-12-28T08:00:00Z. Use conversation_read or conversation_export with this conversationId."
+	want := "Previous sidekick side is detached; retained until " + expires.Format(time.RFC3339) + ". Use conversation_read or conversation_export with this conversationId."
 	got, err := d.RoomPersona(t.Context(), conv)
 	if err != nil {
 		t.Fatal(err)

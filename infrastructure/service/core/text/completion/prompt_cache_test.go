@@ -73,7 +73,9 @@ func TestPromptCacheOptionMatrix(t *testing.T) {
 				_, _ = w.Write(okAnswer())
 			})
 			conv := newConv(t)
-			if err := svc.Send(t.Context(), conv, prov, "sk-test", "", cacheModel(t, tc.declared, tc.configured), nil); err != nil {
+			reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", cacheModel(t, tc.declared, tc.configured), nil)
+			conv.ApplyReply(reply)
+			if err != nil {
 				t.Fatal(err)
 			}
 			if string(posted["prompt_cache_key"]) != `"`+conv.ID()+`"` {
@@ -119,7 +121,10 @@ func TestPromptCacheTTLRejectionRetriesOnceAndStaysOffForTheTurn(t *testing.T) {
 	conv := newConv(t)
 	model := cacheModel(t, []string{"5m", "1h"}, "1h")
 
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+
+	if err != nil {
 		t.Fatalf("the turn ended on a 422 that only refused our TTL: %v", err)
 	}
 	if len(bodies) != 2 {
@@ -136,7 +141,9 @@ func TestPromptCacheTTLRejectionRetriesOnceAndStaysOffForTheTurn(t *testing.T) {
 	}
 
 	// A later call in the same turn stays off: the turn already learned.
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err = svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if len(bodies) != 3 {
@@ -148,7 +155,9 @@ func TestPromptCacheTTLRejectionRetriesOnceAndStaysOffForTheTurn(t *testing.T) {
 
 	// The next turn is a fresh conversation state, so it may send it again.
 	next := newConv(t)
-	if err := svc.Send(t.Context(), next, prov, "sk-test", "", model, nil); err != nil {
+	reply, err = svc.Send(t.Context(), next, prov, "sk-test", "", model, nil)
+	next.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if len(bodies) != 5 {
@@ -170,7 +179,8 @@ func TestPromptCache422WithoutTheTTLNamesEndsTheCall(t *testing.T) {
 		_, _ = w.Write([]byte(`{"error":{"message":"messages: field required","type":"invalid_request_error"}}`))
 	})
 	conv := newConv(t)
-	err := svc.Send(t.Context(), conv, prov, "sk-test", "", cacheModel(t, []string{"5m", "1h"}, "1h"), nil)
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", cacheModel(t, []string{"5m", "1h"}, "1h"), nil)
+	conv.ApplyReply(reply)
 	if err == nil {
 		t.Fatal("a 422 that names something else must end the call")
 	}
@@ -190,7 +200,8 @@ func TestPromptCacheRetryFailuresAreNotRetriedAgain(t *testing.T) {
 		_, _ = w.Write([]byte(`{"error":{"message":"Input should be '5m' or '1h'","type":"invalid_request_error"}}`))
 	})
 	conv := newConv(t)
-	err := svc.Send(t.Context(), conv, prov, "sk-test", "", cacheModel(t, []string{"5m", "1h"}, "5m"), nil)
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", cacheModel(t, []string{"5m", "1h"}, "5m"), nil)
+	conv.ApplyReply(reply)
 	if err == nil {
 		t.Fatal("a refused retry must fail the call")
 	}
@@ -213,7 +224,9 @@ func TestPromptCacheSendsOnlyTheAdmittedTokens(t *testing.T) {
 	conv := newConv(t)
 	model := cacheModel(t, []string{"5m", "1h", "30m"}, "30m")
 	model.SetStyle(enum.StyleCompletion)
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if option, sent := posted["prompt_cache_options"]; sent {

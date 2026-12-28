@@ -140,28 +140,6 @@ func TestSpawnPersonaBindingBeatsThreadDefault(t *testing.T) {
 	}
 }
 
-// A worker never inherits its caller's runtime or the thread default: it
-// resolves from the owner's Worker model — here prov/m1 from the fixture —
-// distinct from both the caller's p0/m0 and the threads fusion.
-func TestSpawnWorkerResolvesWorkerModel(t *testing.T) {
-	app, rooms, turns := setup(t)
-	rooms.mu.Lock()
-	for i := range rooms.infos {
-		if rooms.infos[i].ID == "c_self" {
-			rooms.infos[i].ProviderID, rooms.infos[i].ModelID = "p0", "m0"
-		}
-	}
-	rooms.mu.Unlock()
-	useDefault(app, ThreadDefault{Fusion: "f_1"})
-	info, r := spawnThreadDefault(t, app, rooms, turns, "c_self", SpawnInput{Prompt: "go", Lifecycle: "worker"})
-	if info.ProviderID != "prov" || info.ModelID != "m1" || info.FusionID != "" || info.WorkerOf != "c_self" {
-		t.Fatalf("worker room = %+v, want the Worker model prov/m1 and no fusion", info)
-	}
-	if r.provider != "prov" || r.model != "m1" || r.opts.Fusion != "" {
-		t.Fatalf("worker run = %+v, want prov/m1 and no fusion", r)
-	}
-}
-
 // A build that never wired the route refuses a runtime-less spawn with a
 // 503, not a guessed runtime.
 func TestSpawnThreadDefaultUnavailable(t *testing.T) {

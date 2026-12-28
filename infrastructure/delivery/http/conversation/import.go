@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"io"
 	"mime"
@@ -17,7 +16,6 @@ import (
 
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/internal/transport"
-	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 )
 
 // importBodyLimit caps one import document — the released export shape
@@ -28,8 +26,8 @@ const importBodyLimit = 64 << 20 // 64 MiB
 // without writing, confirm applies under the state its preview returned.
 // *appconversation.ConversationApp satisfies it.
 type ImportSurface interface {
-	PreviewImport(ctx context.Context, doc appconversation.ImportDocument, fingerprint appconversation.ImportHistoryFingerprint) (appconversation.ImportPreview, error)
-	Import(ctx context.Context, doc appconversation.ImportDocument, expectedState string, fingerprint appconversation.ImportHistoryFingerprint) (appconversation.ImportResult, error)
+	PreviewImport(ctx context.Context, doc appconversation.ImportDocument) (appconversation.ImportPreview, error)
+	Import(ctx context.Context, doc appconversation.ImportDocument, expectedState string) (appconversation.ImportResult, error)
 }
 
 // registerImport mounts the two import routes. They are ordinary /api
@@ -56,7 +54,7 @@ func (h *importHandler) preview(c *gin.Context) {
 	if !ok {
 		return
 	}
-	prev, err := h.svc.PreviewImport(c.Request.Context(), doc, fingerprintImportHistory)
+	prev, err := h.svc.PreviewImport(c.Request.Context(), doc)
 	if err != nil {
 		transport.RespondError(c, err)
 		return
@@ -89,7 +87,7 @@ func (h *importHandler) confirm(c *gin.Context) {
 			"the request body differs from the previewed document; preview again")
 		return
 	}
-	res, err := h.svc.Import(c.Request.Context(), doc, appState, fingerprintImportHistory)
+	res, err := h.svc.Import(c.Request.Context(), doc, appState)
 	if err != nil {
 		transport.RespondError(c, err)
 		return
@@ -174,35 +172,6 @@ func isHex(s string) bool {
 		}
 	}
 	return true
-}
-
-// fingerprintImportHistory is the app's equality rule over the exported
-// projection: the ordered toMessage DTOs, with timestamps UTC-normalized,
-// the derived-only tool activity description dropped (the import never
-// rehydrates it), and empty collections rendered identically.
-func fingerprintImportHistory(messages []entity.Message) (string, error) {
-	dtos := make([]messageDTO, 0, len(messages))
-	for _, m := range messages {
-		d := toMessage(m, nil)
-		d.CreatedAt = d.CreatedAt.UTC()
-		if d.Annotations == nil {
-			d.Annotations = []annotationDTO{}
-		}
-		for i := range d.ToolCalls {
-			d.ToolCalls[i].Description = ""
-			if d.ToolCalls[i].CalledAt != nil {
-				at := d.ToolCalls[i].CalledAt.UTC()
-				d.ToolCalls[i].CalledAt = &at
-			}
-		}
-		dtos = append(dtos, d)
-	}
-	raw, err := json.Marshal(dtos)
-	if err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:]), nil
 }
 
 // sanitizeImportError bounds the decoder's message for the wire: one

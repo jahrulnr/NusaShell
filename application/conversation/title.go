@@ -178,7 +178,7 @@ func (app *ConversationApp) utilityAgent(ctx context.Context, convID string, rol
 		// keeps the provider path's 502 and never reaches the 409 mapping.
 		err = apperror.New(502, "the model's answer was cut at its output limit", nil)
 	}
-	app.recordUtilityCall(ctx, convID, role.Agent, res.Model, role.AgentModel, purpose, start, err)
+	app.recordUtilityCall(ctx, convID, role.Agent, res.Model, role.AgentModel, purpose, start, res.Usage, res.CostUSD, err)
 	if cut {
 		return "", err
 	}
@@ -199,8 +199,9 @@ func (app *ConversationApp) utilityAgent(ctx context.Context, convID string, rol
 
 // recordUtilityCall writes the one-shot's telemetry row. Recording never
 // breaks the caller — a failed insert is dropped, and the row rides
-// WithoutCancel so a canceled turn still lands.
-func (app *ConversationApp) recordUtilityCall(ctx context.Context, convID, agentID, reported, attempted string, purpose enum.CallPurpose, start time.Time, callErr error) {
+// WithoutCancel so a canceled turn still lands. usage and costUSD are what
+// the agent reported for the call; zero and nil when it reported none.
+func (app *ConversationApp) recordUtilityCall(ctx context.Context, convID, agentID, reported, attempted string, purpose enum.CallPurpose, start time.Time, usage valueobject.Usage, costUSD *float64, callErr error) {
 	deps := app.depsSnapshot()
 	if deps.Calls == nil {
 		return
@@ -216,6 +217,11 @@ func (app *ConversationApp) recordUtilityCall(ctx context.Context, convID, agent
 		RuntimeID:      agentID,
 		Model:          model,
 		Purpose:        purpose,
+		Input:          usage.InputTokens(),
+		CacheRead:      usage.CacheReadTokens(),
+		CacheWrite:     usage.CacheWriteTokens(),
+		Output:         usage.OutputTokens(),
+		CostUSD:        costUSD,
 		DurationMS:     time.Since(start).Milliseconds(),
 	}
 	if callErr != nil {

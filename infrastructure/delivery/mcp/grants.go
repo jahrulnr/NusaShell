@@ -13,7 +13,14 @@ import (
 const (
 	EnvURL   = "NUSASHELL_MCP_URL"
 	EnvToken = "NUSASHELL_MCP_TOKEN"
+	// EnvToolset names the tool set a launched server serves, so a change
+	// in it reopens the agent's session with the new tool list — the
+	// fusion server carries it while its fusion has a critic.
+	EnvToolset = "NUSASHELL_MCP_TOOLSET"
 )
+
+// ToolsetCritic is the tool set name of a fusion that has a critic.
+const ToolsetCritic = "critic"
 
 // Grant is what one MCP token resolves to: the thread it serves and, for a
 // contact-scoped token, the turn context carrying that contact's access
@@ -174,4 +181,16 @@ func (l Launch) ServerWithToken(name, token string) dservice.MCPServer {
 		Name: name, Command: l.Exec, Args: []string{"mcp", "run", name},
 		Env: map[string]string{EnvURL: l.URL, EnvToken: token},
 	}
+}
+
+// ServerWithToolset is Server with the tool set named in the child's
+// environment. An empty toolset adds no variable: the launched server's
+// environment changes exactly when the tool set does, so the agent's
+// session — keyed by its servers' launch — reopens on the new tool list.
+func (l Launch) ServerWithToolset(convID, name, toolset string) dservice.MCPServer {
+	srv := l.Server(convID, name)
+	if toolset != "" {
+		srv.Env[EnvToolset] = toolset
+	}
+	return srv
 }

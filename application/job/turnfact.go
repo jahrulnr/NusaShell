@@ -68,7 +68,7 @@ func (f *turnFact) loaded(ctx context.Context, conv *aggregate.Conversation, pro
 	f.failedBefore, f.hadFailure = conv.Failure()
 	f.storedAgent, f.storedProv, f.storedModel = conv.AgentID(), conv.ProviderID(), conv.ModelID()
 	f.fact.Title = conv.Title()
-	f.fact.SidekickOf, f.fact.WorkerOf, f.fact.WatchOf = conv.SidekickOf(), conv.WorkerOf(), conv.WatchOf()
+	f.fact.SidekickOf, f.fact.WatchOf = conv.SidekickOf(), conv.WatchOf()
 	f.fact.LocalOnly = roomUnderLocalRule(ctx, projects, conv.ProjectID())
 	f.fact.Resolution = enum.TurnFactIntended
 	f.fact.BindingSource = enum.TurnBindingStored

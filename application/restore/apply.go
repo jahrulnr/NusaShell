@@ -2,7 +2,6 @@ package restore
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -12,7 +11,6 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/config"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
-	reporestore "github.com/jahrulnr/nusashell/infrastructure/repository/restore"
 )
 
 // ErrSimulatedCrash is the test seam: a Hook returning it makes Apply
@@ -21,17 +19,16 @@ import (
 var ErrSimulatedCrash = errors.New("restore: simulated crash")
 
 // ApplyDeps are the outside capabilities the boot-time apply needs.
-// OpenAppDB opens (and forward-migrates) the application database at a
-// path — composition passes store.Open(migration.Files). ValidateConfig
-// strictly validates a candidate config document — composition passes
-// config.Validate; the merged document is proven before it may replace
-// the live one.
+// Storage is the storage side of the restore — its staging area, marker,
+// journal, result record, and the application databases; composition
+// passes the repository adapter. ValidateConfig strictly validates a
+// candidate config document — composition passes config.Validate; the
+// merged document is proven before it may replace the live one.
 type ApplyDeps struct {
 	StorageDir     string
 	ConfigPath     string // "" skips the config merge/restore entirely
 	FS             drepo.RestoreFS
-	OpenAppDB      func(ctx context.Context, path string) (*sql.DB, error)
-	Auth           func(db *sql.DB) drepo.Auth
+	Storage        drepo.RestoreStorage
 	ValidateConfig func(raw []byte) (config.Config, error)
 	Now            func() time.Time
 	Log            *slog.Logger
@@ -46,7 +43,7 @@ type ApplyDeps struct {
 type Outcome struct {
 	Applied    bool
 	RolledBack bool
-	Result     reporestore.ResultRecord
+	Result     valueobject.RestoreResult
 }
 
 // applyRun carries the facts gathered across steps so rollback can
@@ -54,8 +51,7 @@ type Outcome struct {
 type applyRun struct {
 	d               ApplyDeps
 	fs              drepo.RestoreFS
-	staging         string
-	marker          *reporestore.PendingMarker
+	marker          *valueobject.RestoreMarker
 	preDir          string
 	archiveConfig   []byte
 	oldConfig       []byte
@@ -72,22 +68,29 @@ type applyRun struct {
 	oldGenerated  bool
 	oldHasOwner   bool
 	wroteConfig   bool
-	res           reporestore.ResultRecord
+	res           valueobject.RestoreResult
 }
 
 func newApplyRun(d ApplyDeps) *applyRun {
-	fs := d.FS
-	if fs == nil {
-		fs = reporestore.OSFS{}
-	}
 	if d.Now == nil {
 		d.Now = time.Now
 	}
 	if d.Log == nil {
 		d.Log = slog.Default()
 	}
-	d.FS = fs
-	return &applyRun{d: d, fs: fs, staging: reporestore.Dir(d.StorageDir)}
+	return &applyRun{d: d, fs: d.FS}
+}
+
+// configured answers whether composition gave this run what it works on,
+// and the outcome to return when it did not.
+func (r *applyRun) configured() (Outcome, bool) {
+	if r.d.Storage != nil && r.fs != nil {
+		return Outcome{}, true
+	}
+	return Outcome{Result: valueobject.RestoreResult{
+		State: valueobject.RestoreFailed, At: r.d.Now(),
+		Error: "restore apply is not configured",
+	}}, false
 }
 
 func (r *applyRun) hook(name string) error {
@@ -113,18 +116,15 @@ func (r *applyRun) stepFailed(err error) Outcome {
 // the mark rolls the install back by filesystem facts.
 func Apply(ctx context.Context, d ApplyDeps) Outcome {
 	r := newApplyRun(d)
-	if d.OpenAppDB == nil || d.Auth == nil {
-		return Outcome{Result: reporestore.ResultRecord{
-			State: reporestore.ResultFailed, At: d.Now(),
-			Error: "restore apply is not configured",
-		}}
+	if out, ok := r.configured(); !ok {
+		return out
 	}
 
 	// 1 read: the marker and the staged inputs. Nothing changes yet.
 	if err := r.hook("read"); err != nil {
 		return r.stepFailed(err)
 	}
-	marker, err := reporestore.ReadPending(r.d.StorageDir)
+	marker, err := r.d.Storage.Marker()
 	if err != nil {
 		return r.rollback(fmt.Errorf("cannot read pending marker: %w", err))
 	}
@@ -132,15 +132,15 @@ func Apply(ctx context.Context, d ApplyDeps) Outcome {
 		return Outcome{}
 	}
 	r.marker = marker
-	if marker.State != reporestore.PendingStaged {
+	if marker.State != valueobject.RestoreMarkerStaged {
 		// An "applying" marker means a previous boot died mid-swap —
 		// never continue it; roll back by facts. The marker's
 		// pre-restore dir is the run's owned one.
 		r.preDir = marker.PreRestoreDir
 		return r.rollback(errors.New("an interrupted restore was rolled back"))
 	}
-	root := filepath.Join(r.staging, reporestore.StagingRootName)
-	configPath := filepath.Join(r.staging, reporestore.ConfigName)
+	root := r.d.Storage.ReplaceTree()
+	configPath := r.d.Storage.ReplaceConfig()
 	for _, p := range []string{root, configPath} {
 		ok, err := r.fs.Exists(p)
 		if err != nil {
@@ -172,7 +172,7 @@ func Apply(ctx context.Context, d ApplyDeps) Outcome {
 	// strict contract rejects fails here with nothing moved, and the
 	// config-write step later only writes these exact bytes.
 	if r.d.ConfigPath != "" {
-		merged, err := reporestore.MergeConfig(r.archiveConfig, r.oldConfig, r.d.StorageDir)
+		merged, err := r.d.Storage.MergeConfig(r.archiveConfig, r.oldConfig)
 		if err != nil {
 			return r.rollback(err)
 		}
@@ -193,7 +193,7 @@ func Apply(ctx context.Context, d ApplyDeps) Outcome {
 	// ("storage and pre-restore both exist") could then point at a
 	// foreign directory holding the only copy of something. The run
 	// owns the name only once the marker records it.
-	preDirName := reporestore.PreRestoreDirName(r.d.StorageDir, r.d.Now())
+	preDirName := r.d.Storage.PreRestoreDir(r.d.Now())
 	if ok, err := r.fs.Exists(preDirName); err != nil {
 		return r.rollback(err)
 	} else if ok {
@@ -202,10 +202,10 @@ func Apply(ctx context.Context, d ApplyDeps) Outcome {
 	if err := r.hook("mark"); err != nil {
 		return r.stepFailed(err)
 	}
-	marker.State = reporestore.PendingApplying
+	marker.State = valueobject.RestoreMarkerApplying
 	marker.PreRestoreDir = preDirName
 	marker.StartedAt = r.d.Now().UTC().Format(time.RFC3339)
-	if err := reporestore.WritePending(r.staging, marker); err != nil {
+	if err := r.d.Storage.SaveMarker(marker); err != nil {
 		return r.rollback(err)
 	}
 	r.preDir = preDirName
@@ -225,7 +225,7 @@ func Apply(ctx context.Context, d ApplyDeps) Outcome {
 		// trust preDir as the old root's only copy location. A failed
 		// write fails the step — rollback still sees the true facts.
 		marker.OldMoved = true
-		if err := reporestore.WritePending(r.staging, marker); err != nil {
+		if err := r.d.Storage.SaveMarker(marker); err != nil {
 			return r.stepFailed(err)
 		}
 	}
@@ -238,7 +238,7 @@ func Apply(ctx context.Context, d ApplyDeps) Outcome {
 		return r.stepFailed(err)
 	}
 	if r.d.ConfigPath != "" && r.oldConfig != nil {
-		if err := r.fs.WriteFileAtomic(filepath.Join(r.staging, reporestore.PreviousConfigName), r.oldConfig); err != nil {
+		if err := r.d.Storage.SavePreviousConfig(r.oldConfig); err != nil {
 			return r.rollback(err)
 		}
 	}
@@ -257,19 +257,19 @@ func Apply(ctx context.Context, d ApplyDeps) Outcome {
 	if err := r.hook("migrate"); err != nil {
 		return r.stepFailed(err)
 	}
-	newDB, err := r.d.OpenAppDB(ctx, filepath.Join(r.d.StorageDir, "nusashell.db"))
+	restored, err := r.d.Storage.RestoredLogin(ctx)
 	if err != nil {
-		return r.rollback(fmt.Errorf("cannot open restored nusashell.db: %w", err))
+		return r.rollback(err)
 	}
 
 	// 9 carry-over: sessions and owner follow D9 — the target's sessions
 	// always win, the target's password wins when it has one.
 	if err := r.hook("carry-over"); err != nil {
-		newDB.Close()
+		restored.Close()
 		return r.stepFailed(err)
 	}
-	carryErr := r.carryOver(ctx, newDB)
-	closeErr := newDB.Close()
+	carryErr := r.carryOver(ctx, restored)
+	closeErr := restored.Close()
 	if carryErr != nil {
 		return r.rollback(carryErr)
 	}
@@ -294,12 +294,12 @@ func Apply(ctx context.Context, d ApplyDeps) Outcome {
 	if err := r.hook("result"); err != nil {
 		return r.stepFailed(err)
 	}
-	r.res.State = reporestore.ResultSucceeded
+	r.res.State = valueobject.RestoreSucceeded
 	r.res.RolledBack = false
 	r.res.Login = r.loginOutcome()
 	r.res.Threads.After = r.countRooms()
 	r.res.At = r.d.Now()
-	if err := reporestore.WriteResult(r.d.StorageDir, &r.res); err != nil {
+	if err := r.d.Storage.SaveResult(&r.res); err != nil {
 		return r.rollback(err)
 	}
 
@@ -325,11 +325,14 @@ func Apply(ctx context.Context, d ApplyDeps) Outcome {
 // finds no marker and does nothing.
 func Recover(ctx context.Context, d ApplyDeps) Outcome {
 	r := newApplyRun(d)
-	marker, err := reporestore.ReadPending(r.d.StorageDir)
+	if out, ok := r.configured(); !ok {
+		return out
+	}
+	marker, err := r.d.Storage.Marker()
 	if err != nil || marker == nil {
 		return Outcome{}
 	}
-	if marker.State != reporestore.PendingApplying {
+	if marker.State != valueobject.RestoreMarkerApplying {
 		// A "staged" marker means the apply never began — the pending
 		// restore is still waiting for its Apply, not a rollback.
 		return Outcome{}
@@ -339,7 +342,7 @@ func Recover(ctx context.Context, d ApplyDeps) Outcome {
 	r.res.Mode = marker.Mode
 	r.res.Categories = marker.Categories
 	r.res.Files = marker.Manifest.Files
-	if marker.Mode == reporestore.ModeExtend {
+	if marker.Mode == valueobject.RestoreModeExtend {
 		// Extend applies item-by-item under a journal — its recovery is
 		// the reverse replay, never the whole-root swap rollback.
 		return r.rollbackExtend(errors.New("an interrupted restore was rolled back"))
@@ -348,7 +351,7 @@ func Recover(ctx context.Context, d ApplyDeps) Outcome {
 	// marker — so it is never read from (or restored out of) a
 	// pre-restore dir the marker cannot prove is ours.
 	if r.d.ConfigPath != "" {
-		if b, err := r.fs.ReadFile(filepath.Join(r.staging, reporestore.PreviousConfigName)); err == nil && len(b) > 0 {
+		if b, err := r.d.Storage.PreviousConfig(); err == nil && len(b) > 0 {
 			r.oldConfig = b
 			r.configFromSaved = true
 		}
@@ -360,32 +363,14 @@ func Recover(ctx context.Context, d ApplyDeps) Outcome {
 // install being replaced: owner hash and provenance, every session row,
 // the config bytes, and the room count.
 func (r *applyRun) readOldState(ctx context.Context) error {
-	dbPath := filepath.Join(r.d.StorageDir, "nusashell.db")
-	if ok, err := r.fs.Exists(dbPath); err != nil {
+	login, err := r.d.Storage.CurrentLogin(ctx)
+	if err != nil {
 		return err
-	} else if ok {
-		db, err := r.d.OpenAppDB(ctx, dbPath)
-		if err != nil {
-			return fmt.Errorf("cannot open current nusashell.db: %w", err)
-		}
-		auth := r.d.Auth(db)
-		if hash, err := auth.OwnerPasswordHash(ctx); err == nil {
-			r.oldHasOwner = true
-			r.oldHash = hash
-			if gen, err := auth.OwnerPasswordGenerated(ctx); err == nil {
-				r.oldGenerated = gen
-			}
-		}
-		sessions, err := auth.Sessions(ctx)
-		if err != nil {
-			db.Close()
-			return fmt.Errorf("cannot list current sessions: %w", err)
-		}
-		r.oldSessions = sessions
-		if err := db.Close(); err != nil {
-			return fmt.Errorf("cannot close current nusashell.db: %w", err)
-		}
 	}
+	r.oldHasOwner = login.HasOwner
+	r.oldHash = login.PasswordHash
+	r.oldGenerated = login.Generated
+	r.oldSessions = login.Sessions
 	if r.d.ConfigPath != "" {
 		if ok, err := r.fs.Exists(r.d.ConfigPath); err != nil {
 			return err
@@ -404,8 +389,7 @@ func (r *applyRun) readOldState(ctx context.Context) error {
 // carryOver writes the D9 login state into the restored database:
 // sessions are always the target's old rows — archives never contribute
 // login state — and the owner row follows the target-first rule.
-func (r *applyRun) carryOver(ctx context.Context, db *sql.DB) error {
-	auth := r.d.Auth(db)
+func (r *applyRun) carryOver(ctx context.Context, auth drepo.Auth) error {
 	if err := auth.ReplaceSessions(ctx, r.oldSessions); err != nil {
 		return fmt.Errorf("restore sessions: %w", err)
 	}
@@ -527,14 +511,14 @@ func (r *applyRun) rollback(cause error) Outcome {
 		}
 	}
 
-	r.res.State = reporestore.ResultFailed
+	r.res.State = valueobject.RestoreFailed
 	r.res.RolledBack = rolledBack
 	r.res.Error = cause.Error()
 	r.res.At = r.d.Now()
 	r.res.Login = r.loginOutcome()
 	r.res.Threads.After = r.countRooms()
 	if storExists, _ := fs.Exists(r.d.StorageDir); storExists {
-		if err := reporestore.WriteResult(r.d.StorageDir, &r.res); err != nil {
+		if err := r.d.Storage.SaveResult(&r.res); err != nil {
 			r.d.Log.Error("restore rollback: cannot write result record", "error", err)
 		}
 	}
@@ -554,16 +538,17 @@ func (r *applyRun) rollback(cause error) Outcome {
 	return Outcome{RolledBack: rolledBack, Result: r.res}
 }
 
-// commitStaging removes pending.json — the apply's commit point — then
-// the rest of the staging area best-effort. The marker must outlive
-// every other staging file: it is what a not-yet-committed apply still
-// needs at the next boot, so nothing under staging may go first.
+// commitStaging runs the restore's commit point — the marker goes first,
+// then the rest of staging. A staging area that survives the removal is
+// named in the log and the restore is decided all the same; its folder is
+// the staging area both staged trees live under.
 func (r *applyRun) commitStaging() error {
-	if err := r.fs.RemoveAll(reporestore.PendingPath(r.staging)); err != nil {
+	leftover, err := r.d.Storage.Commit()
+	if err != nil {
 		return err
 	}
-	if err := r.fs.RemoveAll(r.staging); err != nil {
-		r.d.Log.Error("restore: cannot remove staging after commit", "dir", r.staging, "error", err)
+	if leftover != nil {
+		r.d.Log.Error("restore: cannot remove staging after commit", "dir", filepath.Dir(r.d.Storage.ReplaceTree()), "error", leftover)
 	}
 	return nil
 }

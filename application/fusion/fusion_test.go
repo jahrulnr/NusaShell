@@ -3,12 +3,17 @@ package appfusion
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	repofusion "github.com/jahrulnr/nusashell/infrastructure/repository/fusion"
+	repoprovider "github.com/jahrulnr/nusashell/infrastructure/repository/provider"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
 	"github.com/jahrulnr/nusashell/migration"
 )
@@ -226,5 +231,107 @@ func TestDeleteRemovesTheDefinition(t *testing.T) {
 	}
 	if views, err := app.List(ctx); err != nil || len(views) != 0 {
 		t.Fatalf("list after delete = %+v, %v", views, err)
+	}
+}
+
+// The critic is optional over the use case: an edit that leaves it out
+// clears it, an empty or runtime-less critic side means none, and any side
+// saves — the sidekick's own model included. The critic never marks the
+// fusion away: a cloud critic beside local sides leaves a local-models-only
+// project admitted.
+func TestCriticIsOptionalAndNeverSetsAway(t *testing.T) {
+	db, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "app.db"), migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	providers := repoprovider.NewProviderRepository(t.TempDir(), nil)
+	localProv, err := aggregate.NewProvider("local", "Local", "http://127.0.0.1:11434/v1", enum.StyleCompletion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	localModel, _ := entity.NewModel("llama3")
+	localProv.SetModels([]entity.Model{localModel})
+	if err := providers.Save(t.Context(), &localProv); err != nil {
+		t.Fatal(err)
+	}
+	cloudProv, err := aggregate.NewProvider("cloud", "Cloud", "https://api.openai.com/v1", enum.StyleCompletion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cloudModel, _ := entity.NewModel("gpt-4o")
+	cloudProv.SetModels([]entity.Model{cloudModel})
+	if err := providers.Save(t.Context(), &cloudProv); err != nil {
+		t.Fatal(err)
+	}
+	app := New(repofusion.New(db), providers)
+	ctx := t.Context()
+
+	in := Input{
+		Name: "Local pair",
+		Lead: Side{ProviderID: "local", ModelID: "llama3"},
+		// The critic may repeat a side's model: here the sidekick's own.
+		Sidekick: Side{ProviderID: "local", ModelID: "llama3"},
+	}
+	v, err := app.Create(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Critic != nil || v.Away != "" {
+		t.Fatalf("created without a critic = critic %+v away %q", v.Critic, v.Away)
+	}
+
+	same, err := app.Create(ctx, Input{Name: "Critic repeats sidekick", Lead: in.Lead, Sidekick: in.Sidekick,
+		Critic: &Side{ProviderID: "local", ModelID: "llama3"}})
+	if err != nil {
+		t.Fatalf("critic equal to the sidekick refused: %v", err)
+	}
+	if same.Critic == nil || same.Critic.ProviderID != "local" || same.Critic.ModelID != "llama3" {
+		t.Fatalf("critic = %+v, want the sidekick's model", same.Critic)
+	}
+
+	// A cloud critic never marks the fusion away while its pair runs locally.
+	cloudCritic, err := app.Create(ctx, Input{Name: "Cloud critic", Lead: in.Lead, Sidekick: in.Sidekick,
+		Critic: &Side{ProviderID: "cloud", ModelID: "gpt-4o", Effort: "high"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cloudCritic.Away != "" {
+		t.Fatalf("a cloud critic set away=%q; the critic never sets away", cloudCritic.Away)
+	}
+	if cloudCritic.Critic == nil || cloudCritic.Critic.Effort != "high" {
+		t.Fatalf("cloud critic = %+v", cloudCritic.Critic)
+	}
+
+	// An edit without the critic clears it; a runtime-less critic is none.
+	cleared := in
+	cleared.UpdatedAt = cloudCritic.UpdatedAt
+	got, err := app.Update(ctx, cloudCritic.ID, cleared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Critic != nil {
+		t.Fatalf("an edit leaving the critic out kept %+v", got.Critic)
+	}
+	empty := in
+	empty.Critic = &Side{Effort: "high"}
+	got, err = app.Update(ctx, cloudCritic.ID, empty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Critic != nil {
+		t.Fatalf("a critic object naming no runtime stored %+v", got.Critic)
+	}
+
+	// A half-set critic side is a 400 naming critic.
+	bad := in
+	bad.Critic = &Side{AgentID: "claude", ProviderID: "cloud", ModelID: "gpt-4o"}
+	if _, err := app.Create(ctx, bad); apperror.As(err).StatusCode() != 400 || !strings.Contains(err.Error(), "critic") {
+		t.Fatalf("mixed critic err = %v, want a 400 naming critic", err)
+	}
+	badCritic := in
+	badCritic.Critic = &Side{ProviderID: "cloud"}
+	if _, err := app.Create(ctx, badCritic); apperror.As(err).StatusCode() != 400 {
+		t.Fatalf("provider-only critic err = %v, want 400", err)
 	}
 }

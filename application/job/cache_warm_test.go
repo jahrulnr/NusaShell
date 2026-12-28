@@ -2,6 +2,9 @@ package job
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -12,6 +15,8 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
+	coretext "github.com/jahrulnr/nusashell/infrastructure/service/core/text"
+	textmessages "github.com/jahrulnr/nusashell/infrastructure/service/core/text/messages"
 )
 
 // cacheSvc answers the turn and reports the provider's cache accounting —
@@ -21,16 +26,17 @@ type cacheSvc struct {
 	cacheWrite int
 }
 
-func (s *cacheSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *cacheSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	m, _ := entity.NewMessage(enum.RoleAssistant, "done")
 	m.SetFinishReason(enum.FinishReasonStop)
-	conv.Append(m)
+	tr.Message = &m
 	u, err := valueobject.NewUsage(0, s.cacheRead, s.cacheWrite, 0)
 	if err != nil {
-		return err
+		return tr, err
 	}
-	conv.AddUsage(u)
-	return nil
+	tr.Usage = tr.Usage.Add(u)
+	return tr, nil
 }
 
 // slowCacheSvc holds the call open so a test can tell a clock that starts
@@ -40,10 +46,11 @@ type slowCacheSvc struct {
 	delay time.Duration
 }
 
-func (s *slowCacheSvc) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, token, accountID string, m entity.Model, h event.TurnEventHandler) error {
+func (s *slowCacheSvc) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, token, accountID string, m entity.Model, h event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	select {
 	case <-ctx.Done():
-		return ctx.Err()
+		return tr, ctx.Err()
 	case <-time.After(s.delay):
 	}
 	return s.cacheSvc.Send(ctx, conv, prov, token, accountID, m, h)
@@ -134,6 +141,44 @@ func TestRunTurnCacheExpiryCountsFromCallStart(t *testing.T) {
 	}
 }
 
+// The expiry follows the ttl the request carried: a messages model whose own
+// cache_control asks for 1h reports call start + 1h, not the default 5m the
+// model alone would have resolved to.
+func TestRunTurnCacheExpiryFollowsTheSentTTL(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"content":[{"type":"text","text":"done"}],"stop_reason":"end_turn",`+
+			`"usage":{"input_tokens":10,"output_tokens":2,"cache_read_input_tokens":100}}`)
+	}))
+	defer srv.Close()
+	prov, err := aggregate.NewProvider("gw1", "stub", srv.URL, enum.StyleMessages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prov.SetCredential(valueobject.NewAPIKeyCredential("sk"))
+	prov.DisableStream() // the scripted answer is one JSON body
+	model, err := entity.NewModel("claude-opus-5-6")
+	if err != nil {
+		t.Fatal(err)
+	}
+	model.SetOptionalContent("messages.cache_control", `{"type":"ephemeral","ttl":"1h"}`)
+	prov.SetModels([]entity.Model{model})
+
+	d, conv := cacheWarmRoom(t, warmCacheConfig(), 3)
+	var gotExpiry time.Time
+	d.CacheWarm = func(_ string, warm WarmCache) { gotExpiry = warm.ExpiresAt }
+	before := time.Now()
+	err = d.runTurn(t.Context(), "room", conv, EnvironmentBundle{}, &prov, model,
+		textmessages.New(coretext.Options{}), nil, nil, valueobject.TurnOrigin{})
+	after := time.Now()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lifetime := time.Hour
+	if gotExpiry.Before(before.Add(lifetime)) || gotExpiry.After(after.Add(lifetime)) {
+		t.Fatalf("expiresAt %v outside [%v, %v], want call start + %v", gotExpiry, before.Add(lifetime), after.Add(lifetime), lifetime)
+	}
+}
+
 // A call that moved no cache tokens leaves nothing worth folding for.
 func TestRunTurnSkipsColdCache(t *testing.T) {
 	d, conv := cacheWarmRoom(t, warmCacheConfig(), 3)
@@ -180,24 +225,7 @@ func TestRunTurnSkipsWhenIdleCompactOff(t *testing.T) {
 	}
 }
 
-// A worker room's parent owns the fold decision — the ephemeral room
 // never arms one.
-func TestRunTurnSkipsWorkerRoom(t *testing.T) {
-	d, conv := cacheWarmRoom(t, warmCacheConfig(), 3)
-	if err := conv.SetWorker("parent", "group", enum.WorkerEnvelopeRead, false); err != nil {
-		t.Fatal(err)
-	}
-	calls := 0
-	d.CacheWarm = func(string, WarmCache) { calls++ }
-	if err := d.runTurn(t.Context(), "room", conv, EnvironmentBundle{}, nil, entity.Model{},
-		&cacheSvc{cacheRead: 100}, nil, nil, valueobject.TurnOrigin{}); err != nil {
-		t.Fatal(err)
-	}
-	if calls != 0 {
-		t.Fatalf("worker room must not arm an idle fold, calls = %d", calls)
-	}
-}
-
 // History too short to fold is not worth the summary either.
 func TestRunTurnSkipsUnfoldableRoom(t *testing.T) {
 	d, conv := cacheWarmRoom(t, warmCacheConfig(), 1)

@@ -33,7 +33,8 @@ type streamSvc struct {
 	calls      int32
 }
 
-func (s *streamSvc) Send(ctx context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, emit event.TurnEventHandler) error {
+func (s *streamSvc) Send(ctx context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, emit event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	atomic.AddInt32(&s.calls, 1)
 	for _, ev := range s.events {
 		emit(ev)
@@ -41,27 +42,27 @@ func (s *streamSvc) Send(ctx context.Context, conv *aggregate.Conversation, _ *a
 	// A journal failure cancels the attempt's ctx mid-stream; honor it
 	// once the scripted events are spent, like a real adapter aborting.
 	if ctx.Err() != nil {
-		return ctx.Err()
+		return tr, ctx.Err()
 	}
 	if s.err != nil {
-		return s.err
+		return tr, s.err
 	}
 	if s.appendText != "" || s.call != nil {
 		m, err := entity.NewMessage(enum.RoleAssistant, s.appendText)
 		if err != nil {
-			return err
+			return tr, err
 		}
 		if s.call != nil {
 			if err := m.AddToolCall(*s.call); err != nil {
-				return err
+				return tr, err
 			}
 		}
 		if s.finish != "" {
 			m.SetFinishReason(s.finish)
 		}
-		conv.Append(m)
+		tr.Message = &m
 	}
-	return nil
+	return tr, nil
 }
 
 func streamDeps(t *testing.T) (Deps, string) {

@@ -419,8 +419,8 @@ func TestEditProjectThroughRelay(t *testing.T) {
 	editReceipt := func(res mcp.Result) {
 		t.Helper()
 		var receipt struct {
-			OK          bool   `json:"ok"`
-			ID          string `json:"id"`
+			OK           bool   `json:"ok"`
+			ID           string `json:"id"`
 			Instructions string `json:"instructions"`
 		}
 		if err := json.Unmarshal([]byte(res.Text()), &receipt); err != nil {

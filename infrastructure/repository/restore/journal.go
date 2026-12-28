@@ -19,29 +19,6 @@ import (
 // crash at any point leaves enough facts to undo exactly what ran.
 const JournalName = "journal.jsonl"
 
-// Journal operations.
-const (
-	// JournalDisplace moved a live item into the pre-restore dir.
-	JournalDisplace = "displace"
-	// JournalPlace moved a staged item into the live root.
-	JournalPlace = "place"
-)
-
-// JournalOp is one journal.jsonl line. Rel is storage-root-relative
-// ("conversations/c_x", "nusashell.db"), never staging-relative. Staged
-// is the place op's source path relative to <staging>/extend —
-// "storage/conversations/c_x" for an ordinary payload item,
-// "storage/logs" for the whole logs tree that lands under
-// logs/restored-<ts>, or an exact "work/…" path for a merged database
-// the preparation phase produced. Undo renames the live path back to
-// exactly this staged path, so the journal must record where the bytes
-// actually came from.
-type JournalOp struct {
-	Op     string `json:"op"`
-	Rel    string `json:"rel"`
-	Staged string `json:"staged,omitempty"`
-}
-
 // JournalPath locates the journal inside a staging dir.
 func JournalPath(stagingDir string) string {
 	return filepath.Join(stagingDir, JournalName)
@@ -51,7 +28,7 @@ func JournalPath(stagingDir string) string {
 // write-ahead guarantee the apply depends on. The op is validated like
 // a read would: a bug that would journal an unusable path fails the
 // step instead of poisoning the undo record.
-func JournalAppend(fs drepo.RestoreFS, stagingDir string, op JournalOp) error {
+func JournalAppend(fs drepo.RestoreFS, stagingDir string, op valueobject.RestoreJournalOp) error {
 	if err := validateJournalOp(op); err != nil {
 		return err
 	}
@@ -68,7 +45,7 @@ func JournalAppend(fs drepo.RestoreFS, stagingDir string, op JournalOp) error {
 // operation never ran and is dropped; any other corruption — a bad
 // line, an unknown op, a path outside the extend roots — fails the read
 // so the caller preserves the journal instead of guessing at undo.
-func JournalRead(fs drepo.RestoreFS, stagingDir string) ([]JournalOp, error) {
+func JournalRead(fs drepo.RestoreFS, stagingDir string) ([]valueobject.RestoreJournalOp, error) {
 	data, err := fs.ReadFile(JournalPath(stagingDir))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -86,7 +63,7 @@ func JournalRead(fs drepo.RestoreFS, stagingDir string) ([]JournalOp, error) {
 			data = nil
 		}
 	}
-	var ops []JournalOp
+	var ops []valueobject.RestoreJournalOp
 	sc := bufio.NewScanner(bytes.NewReader(data))
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
 	for sc.Scan() {
@@ -94,7 +71,7 @@ func JournalRead(fs drepo.RestoreFS, stagingDir string) ([]JournalOp, error) {
 		if len(line) == 0 {
 			continue
 		}
-		var op JournalOp
+		var op valueobject.RestoreJournalOp
 		if err := json.Unmarshal(line, &op); err != nil {
 			return nil, fmt.Errorf("journal.jsonl has a corrupt line: %w", err)
 		}
@@ -145,16 +122,16 @@ var journalWorkSources = map[string]string{
 // the extend roots before rollback joins them to the live root, the
 // pre-restore dir, or the staging tree. Anything else is corruption —
 // the journal is owner-adjacent state, not a trusted script.
-func validateJournalOp(op JournalOp) error {
+func validateJournalOp(op valueobject.RestoreJournalOp) error {
 	switch op.Op {
-	case JournalDisplace:
+	case valueobject.RestoreJournalDisplace:
 		if op.Staged != "" {
 			return fmt.Errorf("journal.jsonl displace op carries a staged path")
 		}
 		if !validJournalRel(op.Rel) {
 			return fmt.Errorf("journal.jsonl has unsafe rel path %q", op.Rel)
 		}
-	case JournalPlace:
+	case valueobject.RestoreJournalPlace:
 		if !validJournalPlace(op) {
 			return fmt.Errorf("journal.jsonl place op has unsafe source %q for rel %q", op.Staged, op.Rel)
 		}
@@ -200,7 +177,7 @@ func validJournalRel(rel string) bool {
 // under logs/restored-<ts>. Sidecar rels are never placed, work/
 // sources outside the exact map are refused, and nothing under input/
 // — merge inputs are never publication sources.
-func validJournalPlace(op JournalOp) bool {
+func validJournalPlace(op valueobject.RestoreJournalOp) bool {
 	rel, staged := op.Rel, op.Staged
 	if !validJournalRel(rel) || journalSidecarRel(rel) {
 		return false

@@ -124,8 +124,8 @@ func TestKeepAliveReasoningOnlyReply(t *testing.T) {
 				}
 			}
 			calls := &fakeCalls{}
-			svc, prov, _ := newService(t, stream, handler)
-			svc = New(coretext.Options{FileStore: repoworkspace.NewLocal(), Calls: calls})
+			_, prov, _ := newService(t, stream, handler)
+			svc := New(coretext.Options{FileStore: repoworkspace.NewLocal(), Calls: calls})
 
 			newRoom := func(t *testing.T) *aggregate.Conversation {
 				conv := newConv(t)
@@ -138,7 +138,9 @@ func TestKeepAliveReasoningOnlyReply(t *testing.T) {
 			t.Run("keepalive commits usage", func(t *testing.T) {
 				conv := newRoom(t)
 				ctx := valueobject.WithCallPurpose(t.Context(), enum.CallPurposeKeepAlive)
-				if err := svc.Send(ctx, conv, prov, "sk-ant-test", "", model, nil); err != nil {
+				reply, err := svc.Send(ctx, conv, prov, "sk-ant-test", "", model, nil)
+				conv.ApplyReply(reply)
+				if err != nil {
 					t.Fatalf("keep-alive ping must not fail on a thinking-only reply: %v", err)
 				}
 				u := conv.Usage()
@@ -158,7 +160,8 @@ func TestKeepAliveReasoningOnlyReply(t *testing.T) {
 				conv := newRoom(t)
 				msgs := len(conv.Messages())
 				ctx := valueobject.WithCallPurpose(t.Context(), enum.CallPurposeTurn)
-				err := svc.Send(ctx, conv, prov, "sk-ant-test", "", model, nil)
+				reply, err := svc.Send(ctx, conv, prov, "sk-ant-test", "", model, nil)
+				conv.ApplyReply(reply)
 				if got := apperror.As(err).StatusCode(); err == nil || got != 502 {
 					t.Fatalf("thinking-only turn → %v, want 502", err)
 				}

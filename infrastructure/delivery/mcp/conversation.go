@@ -20,7 +20,6 @@ type projectReceipt struct {
 // stop, and open threads; inspect, create, and edit projects; and list personas.
 func Conversation(app *appcontrol.App) Catalog {
 	thread := str("Thread id, or its @label")
-	const workerRuntime = "A worker runs on a provider runtime only because an agent runtime has no read envelope to bound its tools."
 	return Catalog{
 		Name:    "conversation",
 		Purpose: "Work with NusaShell threads and projects",
@@ -122,22 +121,10 @@ func Conversation(app *appcontrol.App) Catalog {
 			{Name: "stop", Description: "Stop the running turn of another thread. Only when the user asked for it.",
 				InputSchema: schema(map[string]any{"conversationId": thread}, "conversationId")},
 			{Name: "spawn", Description: oneLine(`Open a new thread and start it on a prompt. It runs on agent, or on provider and
-				model; when neither is given, on the model its persona brings, else on the owner's default thread model (Settings → Models, New threads), which may be a fusion. persona sets
-				how the thread works (list them with personas); without it the thread runs the default persona. lifecycle
-				"worker" opens an ephemeral task-scoped worker of this thread instead: read-only tools, a settlement
-				report delivered back here when its turn ends — use it for bounded fan-out, not conversation. group labels
-				the worker set; notify also sends the settlement to this thread's origin chat. Returns its id;
-				use wait to follow it. ` + workerRuntime + ` A worker with no provider and model named, and none from its persona,
-				runs on the owner's Worker model (Settings → Models, Workers) and is refused when none is assigned; it never
-				runs on this thread's model. A worker is refused if its runtime resolves to an agent, named explicitly or set
-				by its persona.`),
+				model; when neither is given, on the model its persona brings, else on the owner's default thread model (Settings → Models, New threads), which may be a fusion. persona sets how the thread works (list them with personas); without it the thread runs the default persona. Returns its id; use wait to follow it.`),
 				InputSchema: schema(map[string]any{"prompt": str("The first prompt"), "title": str("Thread title"),
 					"agent": str("Agent id"), "provider": str("Provider id"), "model": str("Model id"),
-					"project": str("Project id or name"), "persona": str("Persona id or name, from personas"),
-					"lifecycle": map[string]any{"type": "string", "enum": []string{"thread", "worker"}},
-					"envelope":  map[string]any{"type": "string", "enum": []string{"read"}, "description": "Read-only tool boundary for a worker. " + workerRuntime},
-					"group":     str("Label for the worker set this spawn joins"),
-					"notify":    map[string]any{"type": "boolean", "description": "Also send the settlement to this thread's origin chat"}}, "prompt")},
+					"project": str("Project id or name"), "persona": str("Persona id or name, from personas")}, "prompt")},
 			{Name: "delete", Description: oneLine(`Delete one disposable thread and its room-scoped artifacts. Only the resident
 				assistant may call it; every other thread is refused. A busy thread is refused unless force is set, which
 				interrupts its running turn first. The answer counts what was removed — messages, pick screenshots, and pick records; ordinary uploads stay. The resident room itself cannot be deleted.`),

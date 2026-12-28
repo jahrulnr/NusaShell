@@ -43,10 +43,6 @@ type metaRecord struct {
 	ReviewOf             string                  `json:"reviewOf,omitempty"`
 	Build                *skillBuildRecord       `json:"build,omitempty"`
 	Sandboxed            bool                    `json:"sandboxed,omitempty"`
-	WorkerOf             string                  `json:"workerOf,omitempty"`
-	WorkerGroup          string                  `json:"workerGroup,omitempty"`
-	WorkerEnvelope       string                  `json:"workerEnvelope,omitempty"`
-	WorkerNotify         bool                    `json:"workerNotify,omitempty"`
 	Workspace            string                  `json:"workspace,omitempty"`
 	Environment          string                  `json:"environment"`
 	// EnvironmentTargetID is the bound execution target's id — an SSH
@@ -191,10 +187,6 @@ func metaFor(conv *aggregate.Conversation) metaRecord {
 		WatchOf:             conv.WatchOf(),
 		ReviewOf:            conv.ReviewOf(),
 		Sandboxed:           conv.Sandboxed(),
-		WorkerOf:            conv.WorkerOf(),
-		WorkerGroup:         conv.WorkerGroup(),
-		WorkerEnvelope:      conv.WorkerEnvelope().String(),
-		WorkerNotify:        conv.WorkerNotify(),
 		Workspace:           conv.Workspace(),
 		Environment:         conv.Environment().String(),
 		EnvironmentTargetID: conv.EnvironmentTargetID(),
@@ -661,7 +653,6 @@ func decodeMessage(r messageRecord) (entity.Message, error) {
 	}
 	if r.Relay != nil {
 		relay := valueobject.NewRelay(r.Relay.ID, r.Relay.Label, r.Relay.Title)
-		relay.Worker = r.Relay.Worker
 		relay.Resident = r.Relay.Resident
 		m.SetRelay(relay)
 	}

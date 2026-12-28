@@ -36,31 +36,30 @@ import (
 )
 
 // pingProbeSvc is a programmable TextModelService for the keep-alive
-// tests: send decides what one call does to the conversation it was
-// handed — the ping only ever sees a RequestCopy, so appends and usage
-// land there alone.
+// tests: send answers what one call reported, the way a real adapter does,
+// and the ping applies it onto its own RequestCopy — never onto the room.
 type pingProbeSvc struct {
 	calls int
-	send  func(ctx context.Context, conv *aggregate.Conversation, onEvent event.TurnEventHandler) error
+	send  func(ctx context.Context, conv *aggregate.Conversation, onEvent event.TurnEventHandler) (entity.TextReply, error)
 }
 
-func (s *pingProbeSvc) Send(ctx context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, onEvent event.TurnEventHandler) error {
+func (s *pingProbeSvc) Send(ctx context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, onEvent event.TurnEventHandler) (entity.TextReply, error) {
 	s.calls++
 	if s.send != nil {
 		return s.send(ctx, conv, onEvent)
 	}
-	return nil
+	return entity.TextReply{}, nil
 }
 
-// addUsage records one call's token delta on conv, the way a real adapter
-// does once the provider answers.
-func addUsage(t *testing.T, conv *aggregate.Conversation, input, read, write, output int) {
+// usageOf builds one call's token delta, the usage a real adapter answers
+// on entity.TextReply.
+func usageOf(t *testing.T, input, read, write, output int) valueobject.Usage {
 	t.Helper()
 	u, err := valueobject.NewUsage(input, read, write, output)
 	if err != nil {
 		t.Fatal(err)
 	}
-	conv.AddUsage(u)
+	return u
 }
 
 // savePingProvider persists a provider whose catalog carries models, the
@@ -168,19 +167,18 @@ func TestCachePingOutcomes(t *testing.T) {
 	}
 
 	t.Run("full read answers the new expiry", func(t *testing.T) {
-		svc := &pingProbeSvc{send: func(_ context.Context, conv *aggregate.Conversation, _ event.TurnEventHandler) error {
-			addUsage(t, conv, 0, 1000, 0, 16)
-			return nil
+		svc := &pingProbeSvc{send: func(_ context.Context, _ *aggregate.Conversation, _ event.TurnEventHandler) (entity.TextReply, error) {
+			return entity.TextReply{Usage: usageOf(t, 0, 1000, 0, 16)}, nil
 		}}
 		prov, repo := savePingProvider(t, "gw1", "http://provider.test", enum.StyleCompletion, model)
 		d := pingDeps(t, repo)
-		ping := d.cachePing(t.Context(), "room", pingRequest(t, newRoom(t)), cachePingDriver(enum.StyleCompletion, svc), prov, model, enum.StyleCompletion, svc)
+		ping := d.cachePing(t.Context(), "room", pingRequest(t, newRoom(t)), cachePingDriver(enum.StyleCompletion, svc), prov, model, svc)
 		before := time.Now()
 		expiresAt, err := ping(t.Context())
 		if err != nil {
 			t.Fatalf("ping = %v", err)
 		}
-		want := entity.Model{}.PromptCacheLifetime(enum.StyleCompletion, prov.Endpoint(), false)
+		want := entity.Model{}.PromptCacheLifetime("", prov.Endpoint(), false)
 		if expiresAt.Before(before.Add(want)) || expiresAt.After(time.Now().Add(want)) {
 			t.Fatalf("expiresAt %v not ~start+%v", expiresAt, want)
 		}
@@ -189,42 +187,107 @@ func TestCachePingOutcomes(t *testing.T) {
 		}
 	})
 
-	t.Run("no cache read is an error", func(t *testing.T) {
-		svc := &pingProbeSvc{send: func(_ context.Context, conv *aggregate.Conversation, _ event.TurnEventHandler) error {
-			addUsage(t, conv, 1000, 0, 0, 16)
-			return nil
+	t.Run("the expiry follows the ttl the ping sent", func(t *testing.T) {
+		svc := &pingProbeSvc{send: func(_ context.Context, _ *aggregate.Conversation, _ event.TurnEventHandler) (entity.TextReply, error) {
+			return entity.TextReply{Usage: usageOf(t, 0, 1000, 0, 16), CacheTTL: enum.PromptCacheTTL1h}, nil
 		}}
 		prov, repo := savePingProvider(t, "gw1", "http://provider.test", enum.StyleCompletion, model)
 		d := pingDeps(t, repo)
-		ping := d.cachePing(t.Context(), "room", pingRequest(t, newRoom(t)), cachePingDriver(enum.StyleCompletion, svc), prov, model, enum.StyleCompletion, svc)
+		ping := d.cachePing(t.Context(), "room", pingRequest(t, newRoom(t)), cachePingDriver(enum.StyleCompletion, svc), prov, model, svc)
+		before := time.Now()
+		expiresAt, err := ping(t.Context())
+		if err != nil {
+			t.Fatalf("ping = %v", err)
+		}
+		want := time.Hour
+		if expiresAt.Before(before.Add(want)) || expiresAt.After(time.Now().Add(want)) {
+			t.Fatalf("expiresAt %v not ~start+%v", expiresAt, want)
+		}
+	})
+
+	t.Run("a refusal the copy inherited keeps the declared token out", func(t *testing.T) {
+		declared := model
+		declared.SetPromptCacheDeclared([]string{"1h"})
+		svc := &pingProbeSvc{send: func(_ context.Context, conv *aggregate.Conversation, _ event.TurnEventHandler) (entity.TextReply, error) {
+			if !conv.PromptCacheRejected() {
+				t.Error("the ping copy did not inherit the room's refusal")
+			}
+			return entity.TextReply{Usage: usageOf(t, 0, 1000, 0, 16)}, nil
+		}}
+		prov, repo := savePingProvider(t, "gw1", "http://provider.test", enum.StyleCompletion, declared)
+		d := pingDeps(t, repo)
+		room := newRoom(t)
+		room.MarkPromptCacheRejected()
+		ping := d.cachePing(t.Context(), "room", pingRequest(t, room), cachePingDriver(enum.StyleCompletion, svc), prov, declared, svc)
+		before := time.Now()
+		expiresAt, err := ping(t.Context())
+		if err != nil {
+			t.Fatalf("ping = %v", err)
+		}
+		want := entity.DefaultPromptCacheLifetime
+		if expiresAt.Before(before.Add(want)) || expiresAt.After(time.Now().Add(want)) {
+			t.Fatalf("expiresAt %v not ~start+%v — the inherited refusal must drop the declared 1h", expiresAt, want)
+		}
+	})
+
+	t.Run("no cache read is an error", func(t *testing.T) {
+		svc := &pingProbeSvc{send: func(_ context.Context, _ *aggregate.Conversation, _ event.TurnEventHandler) (entity.TextReply, error) {
+			return entity.TextReply{Usage: usageOf(t, 1000, 0, 0, 16)}, nil
+		}}
+		prov, repo := savePingProvider(t, "gw1", "http://provider.test", enum.StyleCompletion, model)
+		d := pingDeps(t, repo)
+		ping := d.cachePing(t.Context(), "room", pingRequest(t, newRoom(t)), cachePingDriver(enum.StyleCompletion, svc), prov, model, svc)
 		if _, err := ping(t.Context()); err == nil || !strings.Contains(err.Error(), "did not read") {
 			t.Fatalf("ping err = %v, want the no-read verdict", err)
 		}
 	})
 
 	t.Run("a tenth of the prompt read is an error", func(t *testing.T) {
-		svc := &pingProbeSvc{send: func(_ context.Context, conv *aggregate.Conversation, _ event.TurnEventHandler) error {
-			addUsage(t, conv, 900, 100, 0, 16) // prompt 1000, read 100
-			return nil
+		svc := &pingProbeSvc{send: func(_ context.Context, _ *aggregate.Conversation, _ event.TurnEventHandler) (entity.TextReply, error) {
+			return entity.TextReply{Usage: usageOf(t, 900, 100, 0, 16)}, nil // prompt 1000, read 100
 		}}
 		prov, repo := savePingProvider(t, "gw1", "http://provider.test", enum.StyleCompletion, model)
 		d := pingDeps(t, repo)
-		ping := d.cachePing(t.Context(), "room", pingRequest(t, newRoom(t)), cachePingDriver(enum.StyleCompletion, svc), prov, model, enum.StyleCompletion, svc)
+		ping := d.cachePing(t.Context(), "room", pingRequest(t, newRoom(t)), cachePingDriver(enum.StyleCompletion, svc), prov, model, svc)
 		if _, err := ping(t.Context()); err == nil {
 			t.Fatal("a read under half the prompt must not count as warm")
 		}
 	})
 
 	t.Run("send error with a full read still succeeds", func(t *testing.T) {
-		svc := &pingProbeSvc{send: func(_ context.Context, conv *aggregate.Conversation, _ event.TurnEventHandler) error {
-			addUsage(t, conv, 0, 1000, 0, 16)
-			return errors.New("stream broke after usage")
+		svc := &pingProbeSvc{send: func(_ context.Context, _ *aggregate.Conversation, _ event.TurnEventHandler) (entity.TextReply, error) {
+			return entity.TextReply{Usage: usageOf(t, 0, 1000, 0, 16)}, errors.New("stream broke after usage")
 		}}
 		prov, repo := savePingProvider(t, "gw1", "http://provider.test", enum.StyleCompletion, model)
 		d := pingDeps(t, repo)
-		ping := d.cachePing(t.Context(), "room", pingRequest(t, newRoom(t)), cachePingDriver(enum.StyleCompletion, svc), prov, model, enum.StyleCompletion, svc)
+		ping := d.cachePing(t.Context(), "room", pingRequest(t, newRoom(t)), cachePingDriver(enum.StyleCompletion, svc), prov, model, svc)
 		if _, err := ping(t.Context()); err != nil {
 			t.Fatalf("usage says the cache was read — the Send error must not decide: %v", err)
+		}
+	})
+
+	t.Run("the attempt lands on neither the room nor its request", func(t *testing.T) {
+		message, err := entity.NewMessage(enum.RoleAssistant, "ping")
+		if err != nil {
+			t.Fatal(err)
+		}
+		svc := &pingProbeSvc{send: func(_ context.Context, _ *aggregate.Conversation, _ event.TurnEventHandler) (entity.TextReply, error) {
+			return entity.TextReply{Message: &message, Usage: usageOf(t, 0, 1000, 0, 16), PromptCacheRejected: true}, nil
+		}}
+		prov, repo := savePingProvider(t, "gw1", "http://provider.test", enum.StyleCompletion, model)
+		d := pingDeps(t, repo)
+		room := newRoom(t)
+		request := pingRequest(t, room)
+		ping := d.cachePing(t.Context(), "room", request, cachePingDriver(enum.StyleCompletion, svc), prov, model, svc)
+		if _, err := ping(t.Context()); err != nil {
+			t.Fatalf("ping = %v", err)
+		}
+		if msgs := room.Messages(); len(msgs) != 1 || room.Usage() != (valueobject.Usage{}) || room.PromptCacheRejected() {
+			t.Fatalf("the ping wrote onto the room: %d messages, usage %+v, refused %v", len(msgs), room.Usage(), room.PromptCacheRejected())
+		}
+		// The request the ping copied from stays the room's snapshot too.
+		if msgs := request.Messages(); len(msgs) != 1 || request.Usage() != (valueobject.Usage{}) || request.PromptCacheRejected() {
+			t.Fatalf("the ping wrote onto the request it was given: %d messages, usage %+v, refused %v", len(msgs), request.Usage(), request.PromptCacheRejected())
 		}
 	})
 
@@ -232,7 +295,7 @@ func TestCachePingOutcomes(t *testing.T) {
 		svc := &pingProbeSvc{}
 		prov, _ := savePingProvider(t, "gw1", "http://provider.test", enum.StyleCompletion, model)
 		d := pingDeps(t, repoprovider.NewProviderRepository(t.TempDir(), nil)) // nothing saved
-		ping := d.cachePing(t.Context(), "room", pingRequest(t, newRoom(t)), cachePingDriver(enum.StyleCompletion, svc), prov, model, enum.StyleCompletion, svc)
+		ping := d.cachePing(t.Context(), "room", pingRequest(t, newRoom(t)), cachePingDriver(enum.StyleCompletion, svc), prov, model, svc)
 		if _, err := ping(t.Context()); err == nil {
 			t.Fatal("a gone provider must end the keep-alive")
 		}
@@ -249,7 +312,7 @@ func TestCachePingOutcomes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ping := d.cachePing(t.Context(), "room", pingRequest(t, newRoom(t)), cachePingDriver(enum.StyleCompletion, svc), &moved, model, enum.StyleCompletion, svc)
+		ping := d.cachePing(t.Context(), "room", pingRequest(t, newRoom(t)), cachePingDriver(enum.StyleCompletion, svc), &moved, model, svc)
 		if _, err := ping(t.Context()); err == nil || !strings.Contains(err.Error(), "endpoint changed") {
 			t.Fatalf("ping err = %v, want endpoint changed", err)
 		}
@@ -259,13 +322,13 @@ func TestCachePingOutcomes(t *testing.T) {
 	})
 
 	t.Run("output past the byte cap cancels the call", func(t *testing.T) {
-		svc := &pingProbeSvc{send: func(ctx context.Context, _ *aggregate.Conversation, onEvent event.TurnEventHandler) error {
+		svc := &pingProbeSvc{send: func(ctx context.Context, _ *aggregate.Conversation, onEvent event.TurnEventHandler) (entity.TextReply, error) {
 			onEvent(event.NewDeltaEvent(strings.Repeat("x", cachePingMaxOutputBytes+1)))
-			return ctx.Err()
+			return entity.TextReply{}, ctx.Err()
 		}}
 		prov, repo := savePingProvider(t, "gw1", "http://provider.test", enum.StyleCompletion, model)
 		d := pingDeps(t, repo)
-		ping := d.cachePing(t.Context(), "room", pingRequest(t, newRoom(t)), cachePingDriver(enum.StyleCompletion, svc), prov, model, enum.StyleCompletion, svc)
+		ping := d.cachePing(t.Context(), "room", pingRequest(t, newRoom(t)), cachePingDriver(enum.StyleCompletion, svc), prov, model, svc)
 		_, err := ping(t.Context())
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("ping err = %v, want the canceled call", err)
@@ -288,33 +351,34 @@ type warmSvc struct {
 	failCall   int // 1-based live call that returns a non-retryable error; 0 = none
 }
 
-func (s *warmSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *warmSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	if s.live != nil && conv != s.live {
 		s.scratch++
 		m, _ := entity.NewMessage(enum.RoleAssistant, "handoff: earlier turns summarized")
-		conv.Append(m)
-		return nil
+		tr.Message = &m
+		return tr, nil
 	}
 	s.calls++
 	if s.calls == s.failCall {
-		return apperror.New(401, "provider rejected the key", errors.New("dead credential"))
+		return tr, apperror.New(401, "provider rejected the key", errors.New("dead credential"))
 	}
 	m, _ := entity.NewMessage(enum.RoleAssistant, "done")
 	if s.calls <= s.toolCalls {
 		tc, err := entity.NewToolCall("call_1", "ping", `{}`, enum.TooltypeOrigin)
 		if err != nil {
-			return err
+			return tr, err
 		}
 		m.AddToolCall(tc)
 		m.SetFinishReason(enum.FinishReasonToolCalls)
 	}
-	conv.Append(m)
+	tr.Message = &m
 	u, err := valueobject.NewUsage(0, s.cacheRead, s.cacheWrite, 16)
 	if err != nil {
-		return err
+		return tr, err
 	}
-	conv.AddUsage(u)
-	return nil
+	tr.Usage = tr.Usage.Add(u)
+	return tr, nil
 }
 
 func (s *warmSvc) CanPingCache(*aggregate.Provider, entity.Model) bool { return s.canPing }

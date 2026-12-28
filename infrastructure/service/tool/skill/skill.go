@@ -38,7 +38,7 @@ func NewSkillsTool(store drepo.Skills) (dservice.Tool, error) {
 	if store == nil {
 		return nil, errors.New("skills repository is required")
 	}
-	schema, err := valueobject.NewToolSchema("skills", "Lists the skills available for the bound workspace, one line each. The same list is in your system prompt and changes arrive as reminders; call this only when you need the current list.", json.RawMessage(`{"type":"object","properties":{"path":{"type":"string","description":"Optional workspace context; execution uses the workspace bound by the harness"}}}`), true, enum.ToolPermissionGeneral, valueobject.ReadOnly())
+	schema, err := valueobject.NewToolSchema("skills", "Lists the skills available for the bound workspace, one line each. The same list is in your system prompt and changes arrive as reminders; call this only when you need the current list.", json.RawMessage(`{"type":"object","properties":{"path":{"type":"string","description":"Optional workspace context; execution uses the workspace bound by the harness"}}}`), true, enum.ToolPermissionGeneral)
 	if err != nil {
 		return nil, err
 	}
@@ -54,7 +54,7 @@ func NewReadSkillTool(store drepo.Skills, python string) (dservice.Tool, error) 
 	if python == "" {
 		return nil, errors.New("the skills' Python is required")
 	}
-	schema, err := valueobject.NewToolSchema("read_skill", "Read the complete SKILL.md of an available skill by name. The hydrated skills catalog lists names, descriptions and paths. Resolve supporting files relative to the returned skill directory.", json.RawMessage(`{"type":"object","properties":{"name":{"type":"string","description":"Skill name from the hydrated catalog"}},"required":["name"]}`), true, enum.ToolPermissionAgent, valueobject.ReadOnly())
+	schema, err := valueobject.NewToolSchema("read_skill", "Read the complete SKILL.md of an available skill by name. The hydrated skills catalog lists names, descriptions and paths. Resolve supporting files relative to the returned skill directory.", json.RawMessage(`{"type":"object","properties":{"name":{"type":"string","description":"Skill name from the hydrated catalog"}},"required":["name"]}`), true, enum.ToolPermissionAgent)
 	if err != nil {
 		return nil, err
 	}

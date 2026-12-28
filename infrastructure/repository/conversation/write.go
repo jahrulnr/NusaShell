@@ -93,9 +93,6 @@ func (r *ConversationRepository) Save(ctx context.Context, conv *aggregate.Conve
 			return err
 		}
 	}
-	if err := r.claimWorkerLocked(conv.ID(), m.WorkerOf); err != nil {
-		return err
-	}
 	return r.writeMeta(conv.ID(), m)
 }
 

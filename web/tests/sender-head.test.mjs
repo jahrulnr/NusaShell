@@ -120,7 +120,7 @@ test('a handoff without a lead id opens the room lead', async () => {
 });
 
 test('the owner line has no sender head and keeps Edit', async () => {
-  const { host } = await show('c_own', [{ id: 'u1', role: 'user', content: 'hello there' }]);
+  const { host } = await show('c_own', [{ id: 'u1', role: 'user', content: 'hello there', editable: true }]);
   try {
     assert.equal(host.querySelector('[data-sender-head]'), null);
     assert.equal(editOf(host), true);

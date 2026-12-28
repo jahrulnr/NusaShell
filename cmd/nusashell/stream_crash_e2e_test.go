@@ -22,7 +22,7 @@ type streamCrashFrame struct {
 	Message string          `json:"message"`
 }
 
-func dialStreamCrashSocket(t *testing.T, f *workerServerFixture) *gorilla.Conn {
+func dialStreamCrashSocket(t *testing.T, f *serverFixture) *gorilla.Conn {
 	t.Helper()
 	wsURL := "ws" + strings.TrimPrefix(f.url, "http") + "/api/ws"
 	header := http.Header{"Origin": []string{f.url}}
@@ -112,7 +112,7 @@ func streamCrashExport(t *testing.T, raw []byte) []streamCrashExportMessage {
 	return ex.Messages
 }
 
-func requireJournalCleared(t *testing.T, f *workerServerFixture, convID string) {
+func requireJournalCleared(t *testing.T, f *serverFixture, convID string) {
 	t.Helper()
 	_, err := os.Stat(filepath.Join(f.storage, "conversations", convID, "stream.jsonl"))
 	if !errors.Is(err, os.ErrNotExist) {
@@ -134,10 +134,10 @@ func TestStreamJournalSurvivesHardDeathEndToEnd(t *testing.T) {
 		}
 		return scriptAnswer{content: "unhandled stream-crash request."}
 	}
-	f := newStreamingWorkerServerFixture(t, 4, 3, script)
+	f := newStreamingServerFixture(t, script)
 	// Auto-continue is orthogonal here: the boot must only materialize the
 	// watched partial, not start a second provider call behind the assertion.
-	f.writeConfig(4, 3, false)
+	f.writeConfig(false)
 	workspace := filepath.Join(f.base, "ws")
 	f.seedRoom("c_streamcrash", workspace)
 
@@ -208,8 +208,8 @@ func TestToolPreviewSurvivesHardDeathEndToEnd(t *testing.T) {
 		}
 		return scriptAnswer{content: "tool crash turn continued unexpectedly."}
 	}
-	f := newWorkerServerFixture(t, 4, 3, script)
-	f.writeConfig(4, 3, false)
+	f := newServerFixture(t, script)
+	f.writeConfig(false)
 	workspace := filepath.Join(f.base, "ws")
 	f.seedRoom("c_toolcrash", workspace)
 

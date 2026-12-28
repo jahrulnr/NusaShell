@@ -81,7 +81,7 @@ func TestAttemptRecordsSuccess(t *testing.T) {
 	type tool struct {
 		Name string `json:"name"`
 	}
-	att := NewAttempt(conv, prov(), pricedModel(t), true, 512, 2, 1, []tool{{"get_time"}})
+	att := NewAttempt(prov(), pricedModel(t), true, 512, 2, 1, []tool{{"get_time"}})
 
 	if att.messages != 2 || att.tools != 1 || att.toolSchemaBytes == 0 {
 		t.Fatalf("request accounting: %+v", att)
@@ -99,13 +99,12 @@ func TestAttemptRecordsSuccess(t *testing.T) {
 
 	reply, _ := entity.NewMessage(enum.RoleAssistant, "hello")
 	reply.SetFinishReason(enum.FinishReasonStop)
-	conv.Append(reply)
 	delta, _ := valueobject.NewUsage(100, 900, 30, 50)
-	conv.AddUsage(delta)
+	conv.ApplyReply(entity.TextReply{Message: &reply, Usage: delta})
 
 	calls := &fakeCalls{}
 	ctx := valueobject.WithCallPurpose(t.Context(), enum.CallPurposeTurn)
-	att.Record(ctx, calls, conv, nil)
+	att.Record(ctx, calls, conv, entity.TextReply{Message: &reply, Usage: delta}, nil)
 	rec := calls.last(t)
 
 	if rec.Runtime != enum.RuntimeHarness || rec.RuntimeID != "p1" || rec.Model != "m1" || !rec.Stream || rec.Failed {
@@ -142,11 +141,10 @@ func TestAttemptRecordsSuccess(t *testing.T) {
 func TestAttemptUnpricedModelAndUtilityDefault(t *testing.T) {
 	conv := newConv(t)
 	m, _ := entity.NewModel("m1") // zero pricing
-	att := NewAttempt(conv, prov(), m, false, 64, 1, 0, nil)
-	conv.AddUsage(valueobject.Usage{})
+	att := NewAttempt(prov(), m, false, 64, 1, 0, nil)
 
 	calls := &fakeCalls{}
-	att.Record(t.Context(), calls, conv, nil)
+	att.Record(t.Context(), calls, conv, entity.TextReply{}, nil)
 	rec := calls.last(t)
 	if rec.CostUSD != nil {
 		t.Fatalf("unpriced cost = %v, want nil", *rec.CostUSD)
@@ -162,9 +160,9 @@ func TestAttemptRecordsError(t *testing.T) {
 	conv.Append(u)
 
 	m, _ := entity.NewModel("m1")
-	att := NewAttempt(conv, prov(), m, false, 128, 1, 0, nil)
+	att := NewAttempt(prov(), m, false, 128, 1, 0, nil)
 	calls := &fakeCalls{}
-	att.Record(t.Context(), calls, conv, apperror.FromStatus(429, "rate limited", nil))
+	att.Record(t.Context(), calls, conv, entity.TextReply{}, apperror.FromStatus(429, "rate limited", nil))
 	rec := calls.last(t)
 
 	if !rec.Failed || rec.StatusCode != 429 {
@@ -197,9 +195,9 @@ func TestAttemptDoesNotLeakPriorFinish(t *testing.T) {
 	conv.Append(reply)
 
 	m, _ := entity.NewModel("m1")
-	att := NewAttempt(conv, prov(), m, false, 64, 1, 0, nil)
+	att := NewAttempt(prov(), m, false, 64, 1, 0, nil)
 	calls := &fakeCalls{}
-	att.Record(t.Context(), calls, conv, apperror.New(502, "upstream unreachable", nil))
+	att.Record(t.Context(), calls, conv, entity.TextReply{}, apperror.New(502, "upstream unreachable", nil))
 	rec := calls.last(t)
 	if rec.FinishReason != "" {
 		t.Fatalf("prior turn's verdict leaked: %+v", rec)
@@ -217,14 +215,14 @@ func TestAttemptPartialCommitHasNoVerdict(t *testing.T) {
 	conv.Append(u)
 
 	m, _ := entity.NewModel("m1")
-	att := NewAttempt(conv, prov(), m, true, 64, 1, 0, nil)
+	att := NewAttempt(prov(), m, true, 64, 1, 0, nil)
 	partial, _ := entity.NewMessage(enum.RoleAssistant, "cut off")
-	conv.Append(partial) // partial commit carries no FinishReason
 	pu, _ := valueobject.NewUsage(10, 0, 0, 4)
-	conv.AddUsage(pu)
+	reply := entity.TextReply{Message: &partial, Usage: pu} // partial commit carries no FinishReason
+	conv.ApplyReply(reply)
 
 	calls := &fakeCalls{}
-	att.Record(t.Context(), calls, conv, apperror.New(408, "request canceled or timed out", nil))
+	att.Record(t.Context(), calls, conv, reply, apperror.New(408, "request canceled or timed out", nil))
 	rec := calls.last(t)
 	if !rec.Failed || rec.StatusCode != 408 {
 		t.Fatalf("status: %+v", rec)
@@ -255,22 +253,21 @@ func TestAttemptCaptureRawUsageMergesReportedCounters(t *testing.T) {
 func TestAttemptRecordNeverPanics(t *testing.T) {
 	conv := newConv(t)
 	m, _ := entity.NewModel("m1")
-	att := NewAttempt(conv, prov(), m, false, 64, 1, 0, nil)
-	att.Record(t.Context(), nil, conv, nil) // no store — silent
+	att := NewAttempt(prov(), m, false, 64, 1, 0, nil)
+	att.Record(t.Context(), nil, conv, entity.TextReply{}, nil) // no store — silent
 	calls := &fakeCalls{}
-	att.Record(t.Context(), calls, nil, nil) // no conversation — silent
+	att.Record(t.Context(), calls, nil, entity.TextReply{}, nil) // no conversation — silent
 	var nilAtt *Attempt
 	nilAtt.MarkFirst()
-	nilAtt.Record(t.Context(), calls, conv, nil) // nil receiver — silent
+	nilAtt.Record(t.Context(), calls, conv, entity.TextReply{}, nil) // nil receiver — silent
 	if len(calls.recs) != 0 {
 		t.Fatal("nothing may be recorded")
 	}
 }
 
 func TestAttemptTTFTMeasuresFirstEvent(t *testing.T) {
-	conv := newConv(t)
 	m, _ := entity.NewModel("m1")
-	att := NewAttempt(conv, prov(), m, true, 64, 1, 0, nil)
+	att := NewAttempt(prov(), m, true, 64, 1, 0, nil)
 	att.start = att.start.Add(-50 * time.Millisecond)
 	att.MarkFirst()
 	if got := att.ttft(); got < 50*time.Millisecond {
@@ -282,13 +279,13 @@ func TestAttemptTTFTMeasuresFirstEvent(t *testing.T) {
 func TestAttemptErrorMessageCut(t *testing.T) {
 	conv := newConv(t)
 	m, _ := entity.NewModel("m1")
-	att := NewAttempt(conv, prov(), m, false, 64, 1, 0, nil)
+	att := NewAttempt(prov(), m, false, 64, 1, 0, nil)
 	long := string(make([]byte, 0, 600))
 	for range 600 {
 		long += "x"
 	}
 	calls := &fakeCalls{}
-	att.Record(t.Context(), calls, conv, apperror.New(502, long, nil))
+	att.Record(t.Context(), calls, conv, entity.TextReply{}, apperror.New(502, long, nil))
 	rec := calls.last(t)
 	if n := len([]rune(rec.Error)); n != valueobject.ModelCallErrorRunes {
 		t.Fatalf("error runes = %d, want %d", n, valueobject.ModelCallErrorRunes)

@@ -37,6 +37,12 @@ type OneShotRequest struct {
 	// offers when Options name none — the ceiling a throwaway session
 	// should not exceed. A mode the options name is kept.
 	RestrictMode bool
+	// ReadOnly runs the turn in a fresh session pinned to a read-only
+	// mode — a fusion critic's review. The runtime applies only
+	// the model and thinking-effort picks, tries the agent's read-only,
+	// readonly, plan, and ask modes in that order, confirms the mode before
+	// prompting, and refuses its file writes and terminal commands.
+	ReadOnly bool
 	// Workspace is the directory the agent works in.
 	Workspace string
 	// Instructions replace the standing session guidance for the call.
@@ -47,12 +53,18 @@ type OneShotRequest struct {
 
 // OneShotResult is what the agent answered: the trimmed reply text, the
 // agent that ran, the model the reply reports ("" when it reports none),
-// and the reply's finish reason.
+// the reply's finish reason, and the usage and cost the agent reported.
 type OneShotResult struct {
 	AgentID string
 	Model   string
 	Text    string
 	Finish  enum.FinishReason
+	// Usage is the tokens the agent reported for the turn; zero when it
+	// reports none.
+	Usage valueobject.Usage
+	// CostUSD is the dollar cost the agent reported, nil when it reports
+	// none.
+	CostUSD *float64
 }
 
 // OneShot runs req against agents through runtime and returns the agent's
@@ -92,16 +104,24 @@ func OneShot(ctx context.Context, agents drepo.Agent, runtime dservice.AgentRunt
 	}
 	conv.Append(input)
 	// The finished event's telemetry names the model the agent says it
-	// served with; the reply author's model stands in when it reports none.
+	// served with, and carries the usage and cost it reported; the reply
+	// author's model stands in when it reports none.
 	var served string
+	var usage valueobject.Usage
+	var costUSD *float64
 	onEvent := func(ev event.TurnEvent) {
-		if ev.Kind() == enum.TurnEventFinished && ev.AgentTelemetry().Model != "" {
+		if ev.Kind() != enum.TurnEventFinished {
+			return
+		}
+		if ev.AgentTelemetry().Model != "" {
 			served = ev.AgentTelemetry().Model
 		}
+		usage = ev.Usage()
+		costUSD = ev.CostUSD()
 	}
 	err = runtime.Prompt(ctx, dservice.AgentPrompt{
 		Agent: agent, Conversation: conv, Workspace: req.Workspace, Inputs: []entity.Message{input},
-		Model: req.Model, Options: options, Instructions: req.Instructions,
+		Model: req.Model, Options: options, Instructions: req.Instructions, ReadOnly: req.ReadOnly,
 	}, onEvent, oneShotApprove)
 	if err != nil {
 		return OneShotResult{}, err
@@ -114,7 +134,27 @@ func OneShot(ctx context.Context, agents drepo.Agent, runtime dservice.AgentRunt
 	if served != "" {
 		model = served
 	}
-	return OneShotResult{AgentID: agent.ID(), Model: model, Text: strings.TrimSpace(last.Content()), Finish: last.FinishReason()}, nil
+	// The stored content runs the text around a tool call together. What the
+	// agent wrote after a call is a new paragraph, so a heading there stays one.
+	var text strings.Builder
+	called := false
+	for _, part := range last.Parts() {
+		switch part.Kind {
+		case entity.MessagePartToolCall:
+			called = true
+		case entity.MessagePartText:
+			if called && text.Len() > 0 {
+				text.WriteString("\n\n")
+			}
+			called = false
+			text.WriteString(part.Text)
+		}
+	}
+	if text.Len() == 0 {
+		text.WriteString(last.Content())
+	}
+	return OneShotResult{AgentID: agent.ID(), Model: model, Text: strings.TrimSpace(text.String()), Finish: last.FinishReason(),
+		Usage: usage, CostUSD: costUSD}, nil
 }
 
 // oneShotApprove allows the side-effect-free actions and rejects every

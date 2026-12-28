@@ -181,9 +181,6 @@ export const api = {
   // the client sends it raw (the helper drops an empty one).
   conversations: (offset = 0, limit = 30, { projectId, channelLinked, automationRooms, skillBuilds, q: query, signal } = {}) => request('GET', '/api/conversations'
     + q(channelLinked ? { channelLinked: true } : { offset, limit, projectId, automationRooms, skillBuilds, q: query }), { signal }),
-  // workers answers one parent's complete worker set — the Workers tab's
-  // rows; the server pages nothing for it, so this resolves to the rows.
-  workers: async (parentId) => (await request('GET', '/api/conversations' + q({ workerOf: parentId })))?.data || [],
   conversation: (cid) => request('GET', `/api/conversations/${id(cid)}`),
   messages: (cid, start, limit = 60) => request('GET', `/api/conversations/${id(cid)}/messages` + q({ start, limit })),
   // rateMessage stores the owner's verdict on an assistant reply — reason

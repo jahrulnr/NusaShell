@@ -297,8 +297,7 @@ func TestBoardUpdateClearSchemaAndIncidentPayload(t *testing.T) {
 	if !strings.Contains(out, `"body": ""`) || !strings.Contains(out, `"backend"`) {
 		t.Fatalf("cleared body not stored: %s", out)
 	}
-	out, err = callBoard(t, cat, "c_a", "update", `{"ref":"#1","clear":["labels"]}`)
-	if err != nil {
+	if _, err = callBoard(t, cat, "c_a", "update", `{"ref":"#1","clear":["labels"]}`); err != nil {
 		t.Fatal(err)
 	}
 	out, err = callBoard(t, cat, "c_a", "get", `{"ref":"#1"}`)

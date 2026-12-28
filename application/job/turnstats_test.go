@@ -23,20 +23,19 @@ import (
 // way a real adapter does.
 type statsSvc struct {
 	calls   int
-	respond func(call int, conv *aggregate.Conversation, on event.TurnEventHandler) error
+	respond func(call int, conv *aggregate.Conversation, on event.TurnEventHandler) (entity.TextReply, error)
 }
 
-func (s *statsSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, on event.TurnEventHandler) error {
+func (s *statsSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, on event.TurnEventHandler) (entity.TextReply, error) {
 	s.calls++
 	if s.respond != nil {
 		return s.respond(s.calls, conv, on)
 	}
 	m, err := entity.NewMessage(enum.RoleAssistant, "final answer")
 	if err != nil {
-		return err
+		return entity.TextReply{}, err
 	}
-	conv.Append(m)
-	return nil
+	return entity.TextReply{Message: &m}, nil
 }
 
 func statsDeps(t *testing.T) (Deps, repository.Conversation) {
@@ -98,30 +97,28 @@ func (b buildTool) Execute(ctx context.Context, call entity.ToolCall, emit dserv
 func TestCompletedTurnStampsReplyStats(t *testing.T) {
 	d, convs := statsDeps(t)
 	conv := statsRoom(t, convs, "room-stats")
-	svc := &statsSvc{respond: func(call int, conv *aggregate.Conversation, on event.TurnEventHandler) error {
+	svc := &statsSvc{respond: func(call int, _ *aggregate.Conversation, on event.TurnEventHandler) (entity.TextReply, error) {
 		time.Sleep(20 * time.Millisecond)
 		on(event.NewDeltaEvent("final answer"))
 		m, err := entity.NewMessage(enum.RoleAssistant, "final answer")
 		if err != nil {
-			return err
+			return entity.TextReply{}, err
 		}
 		if call == 1 {
 			tc, err := entity.NewToolCall("c1", "quiet", `{}`, enum.TooltypeOrigin)
 			if err != nil {
-				return err
+				return entity.TextReply{}, err
 			}
 			if err := m.AddToolCall(tc); err != nil {
-				return err
+				return entity.TextReply{}, err
 			}
 			m.SetFinishReason(enum.FinishReasonToolCalls)
 		}
-		conv.Append(m)
 		usage, err := valueobject.NewUsage(10, 0, 0, 100*call)
 		if err != nil {
-			return err
+			return entity.TextReply{}, err
 		}
-		conv.AddUsage(usage)
-		return nil
+		return entity.TextReply{Message: &m, Usage: usage}, nil
 	}}
 	driver := EnvironmentBundle{Tools: map[string]dservice.Tool{"quiet": buildTool{}}}
 	if err := d.runTurn(t.Context(), conv.ID(), conv, driver, nil, entity.Model{}, svc, nil, nil, valueobject.TurnOrigin{}); err != nil {
@@ -148,16 +145,15 @@ func TestCompletedTurnStampsReplyStats(t *testing.T) {
 func TestCompletedTurnEstimatesUnreportedOutput(t *testing.T) {
 	d, convs := statsDeps(t)
 	conv := statsRoom(t, convs, "room-stats-single")
-	svc := &statsSvc{respond: func(call int, conv *aggregate.Conversation, on event.TurnEventHandler) error {
+	svc := &statsSvc{respond: func(_ int, _ *aggregate.Conversation, on event.TurnEventHandler) (entity.TextReply, error) {
 		time.Sleep(5 * time.Millisecond)
 		on(event.NewReasoningEvent("thinking"))
 		on(event.NewDeltaEvent("final answer"))
 		m, err := entity.NewMessage(enum.RoleAssistant, "final answer")
 		if err != nil {
-			return err
+			return entity.TextReply{}, err
 		}
-		conv.Append(m)
-		return nil
+		return entity.TextReply{Message: &m}, nil
 	}}
 	if err := d.runTurn(t.Context(), conv.ID(), conv, EnvironmentBundle{}, nil, entity.Model{}, svc, nil, nil, valueobject.TurnOrigin{}); err != nil {
 		t.Fatal(err)
@@ -173,25 +169,23 @@ func TestCompletedTurnEstimatesUnreportedOutput(t *testing.T) {
 func TestFailedTurnRecordsNoStats(t *testing.T) {
 	d, convs := statsDeps(t)
 	conv := statsRoom(t, convs, "room-fail")
-	svc := &statsSvc{respond: func(call int, conv *aggregate.Conversation, _ event.TurnEventHandler) error {
+	svc := &statsSvc{respond: func(call int, _ *aggregate.Conversation, _ event.TurnEventHandler) (entity.TextReply, error) {
 		m, err := entity.NewMessage(enum.RoleAssistant, "working")
 		if err != nil {
-			return err
+			return entity.TextReply{}, err
 		}
 		if call == 1 {
 			tc, err := entity.NewToolCall("c1", "quiet", `{}`, enum.TooltypeOrigin)
 			if err != nil {
-				return err
+				return entity.TextReply{}, err
 			}
 			if err := m.AddToolCall(tc); err != nil {
-				return err
+				return entity.TextReply{}, err
 			}
 			m.SetFinishReason(enum.FinishReasonToolCalls)
-			conv.Append(m)
-			return nil
+			return entity.TextReply{Message: &m}, nil
 		}
-		conv.Append(m)
-		return errors.New("provider exploded")
+		return entity.TextReply{Message: &m}, errors.New("provider exploded")
 	}}
 	driver := EnvironmentBundle{Tools: map[string]dservice.Tool{"quiet": quietTool{}}}
 	if err := d.runTurn(t.Context(), conv.ID(), conv, driver, nil, entity.Model{}, svc, nil, nil, valueobject.TurnOrigin{}); err == nil {

@@ -7,7 +7,7 @@
 // Channels is a smart index, not a folder: one row per room however many chats
 // answer it, drawn by the same ThreadRow as everywhere else, and a linked room
 // that belongs to a project is also still in that project.
-import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
+import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, setPref, state } from '../lib/store.js';
 import { loadConversations, loadAutomationRooms, automationRoomsLastOperationMore, setAutomationRoomsWindowStart, loadProjects, loadProjectThreads, loadChannelRooms, PROJECT_THREADS, AUTOMATION_PAGE, newThreadIn, annotateRoom, removeRoomById, watching, rowWorkTitle, rowStatus, isBossRoom } from '../lib/chat.js';
 import { searchThreads, searchThreadsSoon } from '../lib/thread-search.js';
@@ -24,6 +24,7 @@ import { AvatarIcon } from './avatar-icons.js';
 import { UsageRings } from './usage-rings.js';
 import { readDrag, dragKind } from '../lib/dnd.js';
 import { ReferenceSource, ReferenceMenuItem } from './reference-source.js';
+import { WindowedRows } from './windowed-rows.js';
 
 const DAY = 864e5;
 
@@ -53,6 +54,19 @@ export function groups(threads, now = Date.now()) {
   }
   return out.filter(([, list]) => list.length);
 }
+
+// threadRows is the loose list as the sidebar draws it, one flat list of
+// group labels and threads. NusaBoss has its own fixed entry above the lists,
+// never a row in them. A linked room is the Channels section's: loose Threads
+// does not repeat it, while a project keeps the linked rooms assigned to it.
+function threadRows(items, projects) {
+  const known = new Set(projects.map((p) => p.id));
+  const loose = items.filter((x) => !isBossRoom(x) && !known.has(x.projectId) && !x.links?.length && x.automationRoom !== true);
+  return groups(loose.sort(byPinThenRecent)).flatMap(([label, list]) => [{ label }, ...list]);
+}
+const threadRowKey = (row) => row.id || 'group:' + row.label;
+// The heights the classes below give a row, until it is measured.
+const threadRowHeight = (row) => (!row.id ? 25 : rowStatus(row) ? 41 : 33);
 
 // mergeProjectThreads is the project's thread list after pages are combined:
 // pinned first, then newest. Dedupes by id (later sources win).
@@ -124,8 +138,10 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
   const match = (t) => !needle || (t || '').toLowerCase().includes(needle);
 
   const projects = s.projects.items;
-  const known = new Set(projects.map((p) => p.id));
-  const inProject = (x) => x.projectId && known.has(x.projectId);
+  // The day is an input too: at midnight Today becomes Yesterday.
+  const looseRows = useMemo(() => threadRows(c.items, projects), [c.items, projects, new Date().toDateString()]);
+  // Kept here, so the list a search replaced comes back at the same row.
+  const threadHeights = useRef(new Map());
   // Channels: every room a chat answers, from the set the server answers whole
   // plus the rows the lists already carry — so a linked room shows at once,
   // before the Channels read lands. A row the owner searches for also matches
@@ -149,10 +165,6 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
     await loadAutomationRooms(true);
     if (state.automationRooms.items.length > nextStart) setAutomationRoomsWindowStart(Math.max(0, nextStart));
   };
-  // NusaBoss has its own fixed entry above the lists, never a row in them. A
-  // linked room is the Channels section's: loose Threads does not repeat it,
-  // while a project keeps the linked rooms assigned to it.
-  const loose = c.items.filter((x) => !isBossRoom(x) && !inProject(x) && !x.links?.length && x.automationRoom !== true && match(x.title || 'Untitled thread'));
   const collapsed = new Set(s.prefs.collapsedProjects || []);
   const toggle = (id) => {
     const next = new Set(collapsed);
@@ -373,11 +385,10 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
       </div>`}
       ${c.status === 'error' && html`<${ErrorBlock} class="mx-1" title="Threads unavailable" message=${c.error} onRetry=${() => loadConversations()} />`}
       ${c.status === 'ready' && !c.items.length && html`<p class="px-2.5 py-2 text-sm text-faint">No threads yet. Start one from New thread.</p>`}
-      ${c.status === 'ready' && needle && !loose.length && !shownProjects.length && !channelHits.length && html`<p class="px-2.5 py-2 text-sm text-faint">Nothing loaded matches “${q}”.</p>`}
-      ${groups([...loose].sort(byPinThenRecent)).map(([label, list]) => html`<div key=${label}>
-        <div class="px-2.5 pt-2 pb-0.5 text-2xs text-faint">${label}</div>
-        <ul class="flex flex-col gap-px">${list.map((x) => html`<li key=${x.id}>${thread(x, false)}</li>`)}</ul>
-      </div>`)}
+      <${WindowedRows} rows=${looseRows} keyOf=${threadRowKey} estimateOf=${threadRowHeight} heights=${threadHeights.current} scroller=${listEl}
+        renderRow=${(row) => (row.id
+          ? html`<div class="pb-px">${thread(row, false)}</div>`
+          : html`<div class="px-2.5 pt-2 pb-0.5 text-2xs text-faint">${row.label}</div>`)} />
       </div>
       ${c.hasMore && html`<button onClick=${() => loadConversations(true)} disabled=${c.more}
         class="mt-1 w-full flex items-center justify-center gap-2 h-8 rounded-lg text-sm text-muted hover:bg-hover hover:text-fg disabled:opacity-60">
@@ -521,10 +532,7 @@ function BossEntry({ row, boss, active, compact }) {
 
 // chats is optional: the linked chats of a room the Channels section lists.
 // Every other list passes none, and the row reads exactly as it always has.
-// onOpen turns a plain click into an in-pane open (the Workers tab) — a
-// modified click keeps the #/c/ href. actions=false drops the row menu for
-// a surface that offers none, like the Workers tab's read-only rows.
-export function ThreadRow({ thread: x, active, compact, projects, onDelete, chats, onOpen, actions = true, project }) {
+export function ThreadRow({ thread: x, active, compact, projects, onDelete, chats, project }) {
   const s = useStore();
   const [menu, setMenu] = useState(false);
   const press = usePopoverTrigger(menu, setMenu);
@@ -550,13 +558,6 @@ export function ThreadRow({ thread: x, active, compact, projects, onDelete, chat
   const candidate = x.label ? { kind: 'conversation', id: x.id, name: x.label, detail: x.title || '' } : null;
   const avatar = roomAvatar(x);
   const body = html`<a href=${'#/c/' + encodeURIComponent(x.id)} aria-current=${active ? 'page' : undefined} data-thread-row=${x.id}
-      onClick=${onOpen ? (e) => {
-        // A plain click opens the room inside the pane; a modified click
-        // keeps the thread address for a new tab or a copied link.
-        if ((e.button ?? 0) !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-        e.preventDefault();
-        onOpen(x.id);
-      } : undefined}
       title=${chats?.length ? chatTitles(chats) : undefined}
       class=${cx('flex-1 min-w-0 flex items-center gap-2 pl-2.5 pr-1 text-sm', status || chatLine ? 'min-h-8 py-1' : compact ? 'h-7' : 'h-8', active ? 'text-fg' : 'text-muted hover:text-fg')}>
       ${watching(x) ? html`<span class="orb live" title="Working"></span>` : failed ? html`<span class="size-2 shrink-0 rounded-full bg-bad" title="Last turn failed"></span>` : work ? html`<span class="orb idle" title=${work}></span>` : compact ? null : html`<span class="size-2 shrink-0"></span>`}
@@ -578,11 +579,11 @@ export function ThreadRow({ thread: x, active, compact, projects, onDelete, chat
           ? html`<span title="Saving: a busy thread takes the change when its turn ends" class="flex items-center gap-1 text-2xs text-faint shrink-0"><${Spinner} size=${11} /> Saving…</span>`
           : html`<span class=${cx('text-2xs text-faint shrink-0 max-md:hidden', menu ? 'hidden' : 'group-hover:hidden group-focus-within:hidden')}>${relTime(x.updatedAt)}</span>`}
     </a>
-    ${actions && html`<span class=${cx(deleting ? 'hidden' : menu ? 'flex' : 'hidden max-md:flex group-hover:flex group-focus-within:flex')}>
+    <span class=${cx(deleting ? 'hidden' : menu ? 'flex' : 'hidden max-md:flex group-hover:flex group-focus-within:flex')}>
       <${IconButton} icon="more" size=${14} label=${'Thread actions: ' + (x.title || 'Untitled thread')} class="size-7"
         onPointerDownCapture=${press.onPointerDownCapture} onClick=${press.onClick} />
-    </span>`}
-    ${actions && html`<${Popover} open=${menu} onClose=${close} layer="top" placement="bottom-end" label="Thread actions" class="sm:w-56 py-1">
+    </span>
+    <${Popover} open=${menu} onClose=${close} layer="top" placement="bottom-end" label="Thread actions" class="sm:w-56 py-1">
       ${moving
         ? html`<div class="px-3 pt-1.5 pb-1 text-2xs text-faint">Move to</div>
           ${projects.map((p) => html`<${MenuItem} key=${p.id} icon="layers" disabled=${x.projectId === p.id}
@@ -595,7 +596,7 @@ export function ThreadRow({ thread: x, active, compact, projects, onDelete, chat
           <${MenuItem} icon="shield" onClick=${() => { close(); annotateRoom(x.id, { memoryOff: !x.memoryOff }); }}>${x.memoryOff ? 'Use memory here' : 'Keep memory out of here'}</${MenuItem}>
           <div class="my-1 border-t border-line"></div>
           <${MenuItem} icon="trash" danger onClick=${() => { close(); onDelete(); }}>Delete thread</${MenuItem}>`}
-    </${Popover}>`}`;
+    </${Popover}>`;
   const rowClass = cx('group relative flex items-center rounded-lg', active ? 'bg-hover' : 'hover:bg-hover', deleting && 'opacity-50 pointer-events-none');
   const busy = deleting || saving || undefined;
   return candidate

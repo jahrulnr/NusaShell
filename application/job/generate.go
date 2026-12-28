@@ -58,8 +58,10 @@ func (d Deps) GenerateUsage(ctx context.Context, convID, providerID, modelID, sy
 	if err != nil {
 		return "", scratch.Usage(), err
 	}
-	if err := svc.Send(ctx, scratch, prov, bearer.Token, bearer.AccountID, model.ApplyUnknownContextDefaults(), nil); err != nil {
-		return "", scratch.Usage(), err
+	reply, sendErr := svc.Send(ctx, scratch, prov, bearer.Token, bearer.AccountID, model.ApplyUnknownContextDefaults(), nil)
+	scratch.ApplyReply(reply)
+	if sendErr != nil {
+		return "", scratch.Usage(), sendErr
 	}
 	msgs := scratch.Messages()
 	if len(msgs) < 2 {

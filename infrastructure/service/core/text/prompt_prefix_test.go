@@ -149,7 +149,9 @@ func TestEveryWireKeepsTheSentPrefix(t *testing.T) {
 					purpose = enum.CallPurposeCompact
 					say("write the checkpoint")
 				}
-				if err := svc.Send(valueobject.WithCallPurpose(t.Context(), purpose), conv, &prov, "k", "", model, nil); err != nil {
+				reply, err := svc.Send(valueobject.WithCallPurpose(t.Context(), purpose), conv, &prov, "k", "", model, nil)
+				conv.ApplyReply(reply)
+				if err != nil {
 					t.Fatalf("step %d: %v", n, err)
 				}
 				calls := conv.Last().ToolCalls()

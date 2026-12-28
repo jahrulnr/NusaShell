@@ -130,14 +130,6 @@ var extendTopDocs = func() map[string]valueobject.BackupCategory {
 	return m
 }()
 
-// ExtendSelection is the owner's extend choice set: the categories the
-// archive contributes, plus the explicit opt-in that lets the archive's
-// owner password be carried into the working database.
-type ExtendSelection struct {
-	Categories           map[valueobject.BackupCategory]bool
-	RestoreOwnerPassword bool
-}
-
 // extendClass is one archive entry name's canonical extend
 // classification: the category that owns the name, whether the entry
 // lands as live payload (extend/storage) or merge input (extend/input),
@@ -165,7 +157,7 @@ func extendClass(name string) (owner valueobject.BackupCategory, payload bool, k
 // the application database is special — memory and the owner-password
 // opt-in need it even when settings itself is not selected, and it is
 // never staged for file-only selections without the opt-in.
-func extendWants(name string, sel ExtendSelection) bool {
+func extendWants(name string, sel valueobject.RestoreSelection) bool {
 	switch name {
 	case "storage/nusashell.db":
 		return sel.Categories[valueobject.BackupSettings] ||
@@ -205,7 +197,7 @@ func extendTagCouldOwn(name string, tag valueobject.BackupCategory) bool {
 // decides what is wanted; a manifest tag that contradicts it fails
 // closed whenever the content is wanted or a selected category's live
 // claim covers the entry kind — unselected entries are ignored.
-func extendRoute(f valueobject.BackupFile, sel ExtendSelection) (dest string, staged bool, err error) {
+func extendRoute(f valueobject.BackupFile, sel valueobject.RestoreSelection) (dest string, staged bool, err error) {
 	if retiredArchiveEntry(f.Name) {
 		return "", false, nil
 	}
@@ -235,7 +227,7 @@ func extendRoute(f valueobject.BackupFile, sel ExtendSelection) (dest string, st
 // confirm totals: it returns the manifest entries the selection will
 // stage, in manifest order, after the same ownership validation
 // StageArchiveCategories applies before writing a byte.
-func ExtendEntries(entries []valueobject.BackupFile, sel ExtendSelection) ([]valueobject.BackupFile, error) {
+func ExtendEntries(entries []valueobject.BackupFile, sel valueobject.RestoreSelection) ([]valueobject.BackupFile, error) {
 	var out []valueobject.BackupFile
 	for _, f := range entries {
 		_, staged, err := extendRoute(f, sel)
@@ -315,7 +307,7 @@ func StageArchive(archive ArchiveSource, stagingDir string, fs drepo.RestoreFS, 
 // nothing, so the apply always finds its tree. Every routed entry is
 // re-hashed against the manifest while it streams, and every target
 // path is proven to stay under extend/ before a byte is written.
-func StageArchiveCategories(archive ArchiveSource, stagingDir string, sel ExtendSelection, fs drepo.RestoreFS, onFile func(valueobject.BackupFile)) error {
+func StageArchiveCategories(archive ArchiveSource, stagingDir string, sel valueobject.RestoreSelection, fs drepo.RestoreFS, onFile func(valueobject.BackupFile)) error {
 	extendDir := filepath.Join(stagingDir, ExtendName)
 	if err := fs.MkdirAll(filepath.Join(extendDir, "storage"), 0o700); err != nil {
 		return err

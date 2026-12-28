@@ -23,6 +23,12 @@ import (
 // retires the stored shape, so the literal lives here, not in enum.
 const storedInjectionType = "injection"
 
+// storedWorkerIndex is the reverse index released versions kept beside the
+// rooms (parent room id → worker rooms). The worker feature is gone; the
+// migration retires the file, so the literal lives here, not in a repository
+// constant.
+const storedWorkerIndex = ".workers.json"
+
 // FileMigrationSteps is the conversation store's owed file steps, in
 // version order — wire.go hands them to filemigration.Run at serve
 // startup, after the storage lease and before any repository exists.
@@ -57,6 +63,11 @@ func FileMigrationSteps() []filemigration.Step {
 			Version: 7,
 			Name:    "dispatch_provenance",
 			Apply:   migrateDispatchProvenance,
+		},
+		{
+			Version: 8,
+			Name:    "worker_takeout",
+			Apply:   migrateWorkerTakeout,
 		},
 	}
 }
@@ -1360,4 +1371,126 @@ func rewriteDispatchLine(line []byte) ([]byte, bool, error) {
 		return nil, false, err
 	}
 	return next, true, nil
+}
+
+// migrateWorkerTakeout turns every released worker room into an ordinary
+// thread: the four meta.json keys that made it one go, autoContinue turns off
+// so an interrupted worker does not resume with full tools, and the
+// .workers.json reverse index is backed up and retired. Message files are not
+// touched. A room whose record carries no non-empty workerOf is neither
+// rewritten nor backed up, and the index is gone after the first run, so a
+// rerun — or a run after a crash between any two writes — finishes the rest
+// and changes nothing already converted. Dot-directories are skipped like the
+// other meta steps skip them: that includes the .building staging area, whose
+// rooms are not rewritten here. A meta.json that does not parse as an object
+// fails the step, as it does in agent_options_map_to_list.
+func migrateWorkerTakeout(ctx context.Context, storageDir, backupDir string) error {
+	root := filepath.Join(storageDir, "conversations")
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	for _, e := range entries {
+		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+		if err := migrateConversationWorkerTakeout(filepath.Join(root, e.Name()), backupDir, e.Name()); err != nil {
+			return fmt.Errorf("conversation %s: %w", e.Name(), err)
+		}
+	}
+	index := filepath.Join(root, storedWorkerIndex)
+	if _, err := os.Stat(index); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if err := backupMigrationFile(backupDir, "", index); err != nil {
+		return err
+	}
+	if err := os.Remove(index); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	slog.Info("file migration worker_takeout", "index", "removed")
+	return nil
+}
+
+// migrateConversationWorkerTakeout rewrites one worker room's meta.json: the
+// worker link keys go, every other member keeps its value and order, and
+// autoContinue becomes "off" in place (appended when the record named none).
+func migrateConversationWorkerTakeout(dir, backupDir, convID string) error {
+	path := filepath.Join(dir, metaFile)
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil // no meta — nothing to convert
+	}
+	if err != nil {
+		return err
+	}
+	pairs, err := metaObjectPairs(raw)
+	if err != nil {
+		return fmt.Errorf("meta.json: %w", err)
+	}
+	isWorker := false
+	for _, p := range pairs {
+		if p.key != "workerOf" {
+			continue
+		}
+		var parent string
+		if err := json.Unmarshal(p.val, &parent); err != nil {
+			return fmt.Errorf("workerOf: %w", err)
+		}
+		isWorker = parent != "" // last member wins, like encoding/json
+	}
+	if !isWorker {
+		return nil
+	}
+	out := make([]metaKV, 0, len(pairs))
+	autoContinue := false
+	for _, p := range pairs {
+		switch p.key {
+		case "workerOf", "workerGroup", "workerEnvelope", "workerNotify":
+			continue
+		case "autoContinue":
+			out = append(out, metaKV{key: "autoContinue", val: json.RawMessage(`"off"`)})
+			autoContinue = true
+		default:
+			out = append(out, p)
+		}
+	}
+	if !autoContinue {
+		out = append(out, metaKV{key: "autoContinue", val: json.RawMessage(`"off"`)})
+	}
+	var b strings.Builder
+	b.Grow(len(raw) + 32)
+	b.WriteByte('{')
+	for i, p := range out {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		key, err := json.Marshal(p.key)
+		if err != nil {
+			return err
+		}
+		b.Write(key)
+		b.WriteByte(':')
+		b.Write(p.val)
+	}
+	b.WriteByte('}')
+	if err := backupMigrationFile(backupDir, convID, path); err != nil {
+		return err
+	}
+	if err := writeFileAtomic(path, []byte(b.String()), 0o600); err != nil {
+		return err
+	}
+	slog.Info("file migration worker_takeout", "conversation", convID)
+	return nil
 }

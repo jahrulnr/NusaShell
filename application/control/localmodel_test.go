@@ -70,7 +70,6 @@ func setupLocal(t *testing.T, projects drepo.Project, infos ...drepo.Conversatio
 	}
 	app := New(context.Background(), rooms, turns, nil, queue, &fakeSteers{}, nil, projects, nil, nil, outputs, nil, nil, nil)
 	app.UseThreadDefault(func() (ThreadDefault, error) { return ThreadDefault{Provider: "prov", Model: "m1"}, nil })
-	app.UseWorkerDefault(func() (WorkerDefault, error) { return WorkerDefault{Provider: "prov", Model: "m1"}, nil })
 	return app, rooms, turns, queue
 }
 
@@ -266,25 +265,6 @@ func TestLocalOnlySpawnRules(t *testing.T) {
 	ctx := context.Background()
 	writeText := "This project uses local models only, so its content can only go to threads under the same rule."
 
-	// A worker is its parent's arm: inside the rule it joins the parent's
-	// project, so the brief it carries stays under it.
-	out, err := app.Spawn(ctx, "c_in", SpawnInput{Prompt: "survey", Lifecycle: "worker", Group: "g"})
-	if err != nil {
-		t.Fatalf("worker spawn refused: %v", err)
-	}
-	thread := out["thread"].(Thread)
-	if thread.ProjectID != "p_on" {
-		t.Fatalf("worker project = %q, want p_on", thread.ProjectID)
-	}
-	select {
-	case r := <-turns.runs:
-		if r.project != "p_on" {
-			t.Fatalf("worker run project = %q, want p_on", r.project)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("worker spawn never ran")
-	}
-
 	// A thread spawn from inside must land in a room under the rule.
 	if _, err := app.Spawn(ctx, "c_in", SpawnInput{Prompt: "new thread"}); true {
 		wantCode(t, err, 403, writeText)
@@ -292,7 +272,7 @@ func TestLocalOnlySpawnRules(t *testing.T) {
 	if _, err := app.Spawn(ctx, "c_in", SpawnInput{Prompt: "new thread", Project: "p_off"}); true {
 		wantCode(t, err, 403, writeText)
 	}
-	out, err = app.Spawn(ctx, "c_in", SpawnInput{Prompt: "new thread", Project: "p_on", Title: "Inner"})
+	out, err := app.Spawn(ctx, "c_in", SpawnInput{Prompt: "new thread", Project: "p_on", Title: "Inner"})
 	if err != nil {
 		t.Fatalf("inside spawn into the rule refused: %v", err)
 	}
@@ -337,68 +317,4 @@ func TestLocalOnlySpawnRules(t *testing.T) {
 	}
 	_ = turns
 	_ = rooms
-}
-
-func TestWorkerSettlementStaysInsideTheRule(t *testing.T) {
-	projects := flagProjects{on: map[string]bool{"p_on": true}, ids: []string{"p_on"}}
-	app, rooms, turns, queue := setupLocal(t, projects,
-		drepo.ConversationInfo{ID: "c_parent", Title: "Parent", ProviderID: "prov", ModelID: "m1"},
-		drepo.ConversationInfo{ID: "c_worker", Title: "Worker", ProjectID: "p_on", WorkerOf: "c_parent"},
-	)
-	rooms.add("c_worker", enum.RoleUser, "task")
-	rooms.add("c_worker", enum.RoleAssistant, "SECRET RESULT")
-
-	app.WorkerSettled("c_worker", nil, true)
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		queue.mu.Lock()
-		n := len(queue.enqueued)
-		queue.mu.Unlock()
-		if n > 0 {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	queue.mu.Lock()
-	defer queue.mu.Unlock()
-	if len(queue.enqueued) != 1 {
-		t.Fatalf("settlements queued = %v", queue.enqueued)
-	}
-	if strings.Contains(queue.enqueued[0], "SECRET RESULT") || strings.Contains(queue.enqueued[0], `Worker "`) {
-		t.Fatalf("settlement leaked worker content to an outside parent: %q", queue.enqueued[0])
-	}
-	if !strings.Contains(queue.enqueued[0], "settled") {
-		t.Fatalf("settlement lost its notice: %q", queue.enqueued[0])
-	}
-	select {
-	case <-turns.runs:
-	case <-time.After(2 * time.Second):
-	}
-}
-
-func TestWorkerSettlementReachesParentUnderTheRule(t *testing.T) {
-	projects := flagProjects{on: map[string]bool{"p_on": true}, ids: []string{"p_on"}}
-	app, rooms, _, queue := setupLocal(t, projects,
-		drepo.ConversationInfo{ID: "c_parent", Title: "Parent", ProjectID: "p_on", ProviderID: "prov", ModelID: "m1"},
-		drepo.ConversationInfo{ID: "c_worker", Title: "Worker", ProjectID: "p_on", WorkerOf: "c_parent"},
-	)
-	rooms.add("c_worker", enum.RoleUser, "task")
-	rooms.add("c_worker", enum.RoleAssistant, "the result")
-
-	app.WorkerSettled("c_worker", nil, true)
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		queue.mu.Lock()
-		n := len(queue.enqueued)
-		queue.mu.Unlock()
-		if n > 0 {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	queue.mu.Lock()
-	defer queue.mu.Unlock()
-	if len(queue.enqueued) != 1 || !strings.Contains(queue.enqueued[0], "the result") {
-		t.Fatalf("settlement inside the rule lost its content: %v", queue.enqueued)
-	}
 }

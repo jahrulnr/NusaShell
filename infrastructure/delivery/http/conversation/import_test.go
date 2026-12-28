@@ -22,6 +22,8 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
 	repoprovider "github.com/jahrulnr/nusashell/infrastructure/repository/provider"
@@ -57,21 +59,18 @@ type fakeImportSurface struct {
 	importCall  int
 	gotDoc      appconversation.ImportDocument
 	gotState    string
-	gotFP       appconversation.ImportHistoryFingerprint
 }
 
-func (f *fakeImportSurface) PreviewImport(_ context.Context, doc appconversation.ImportDocument, fp appconversation.ImportHistoryFingerprint) (appconversation.ImportPreview, error) {
+func (f *fakeImportSurface) PreviewImport(_ context.Context, doc appconversation.ImportDocument) (appconversation.ImportPreview, error) {
 	f.previewCall++
 	f.gotDoc = doc
-	f.gotFP = fp
 	return f.preview, f.previewErr
 }
 
-func (f *fakeImportSurface) Import(_ context.Context, doc appconversation.ImportDocument, expectedState string, fp appconversation.ImportHistoryFingerprint) (appconversation.ImportResult, error) {
+func (f *fakeImportSurface) Import(_ context.Context, doc appconversation.ImportDocument, expectedState string) (appconversation.ImportResult, error) {
 	f.importCall++
 	f.gotDoc = doc
 	f.gotState = expectedState
-	f.gotFP = fp
 	return f.result, f.err
 }
 
@@ -143,9 +142,6 @@ func TestImportPreviewRoute(t *testing.T) {
 	}
 	if fake.gotDoc.ID != "c_import1" || len(fake.gotDoc.Messages) != 2 {
 		t.Fatalf("doc = %+v", fake.gotDoc)
-	}
-	if fake.gotFP == nil {
-		t.Fatal("fingerprint not supplied")
 	}
 }
 
@@ -333,66 +329,77 @@ func TestImportRouteAppError(t *testing.T) {
 	}
 }
 
-func TestFingerprintImportHistory(t *testing.T) {
-	build := func(zone *time.Location, content string) entity.Message {
-		m, err := entity.NewMessage(enum.RoleUser, content)
-		if err != nil {
-			t.Fatal(err)
-		}
-		m.SetID("m1")
-		m.SetCreatedAt(time.Date(2026, 1, 2, 10, 0, 0, 0, zone))
-		return m
-	}
-	plus7 := time.FixedZone("UTC+7", 7*3600)
-	a := build(plus7, "same instant, different zone") // 10:00+07:00 == 03:00Z
-	b2, err := entity.NewMessage(enum.RoleUser, "same instant, different zone")
-	if err != nil {
-		t.Fatal(err)
-	}
-	b2.SetID("m1")
-	b2.SetCreatedAt(time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC))
-
-	fa, err := fingerprintImportHistory([]entity.Message{a})
-	if err != nil {
-		t.Fatal(err)
-	}
-	fb, err := fingerprintImportHistory([]entity.Message{b2})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fa != fb {
-		t.Fatal("same instant in different zones must fingerprint equal")
-	}
-
-	other, err := entity.NewMessage(enum.RoleUser, "different content")
-	if err != nil {
-		t.Fatal(err)
-	}
-	other.SetID("m1")
-	other.SetCreatedAt(time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC))
-	fc, err := fingerprintImportHistory([]entity.Message{other})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fa == fc {
-		t.Fatal("different content must fingerprint differently")
-	}
+// importRatings is the rating store the app takes: one room's ratings in
+// memory, keyed by message id. The export reads it, so the document a test
+// previews carries a feedback object the import never restores.
+type importRatings struct {
+	byConv map[string]map[string]valueobject.MessageFeedback
 }
 
-// importAppRoute mounts the routes over a real conversation app backed by
-// scratch repositories — the roundtrip exercises decode, plan, reserve,
-// publish, and projection together.
-func importAppRoute(t *testing.T) (*gin.Engine, *repoconversation.ConversationRepository) {
+func newImportRatings() *importRatings {
+	return &importRatings{byConv: map[string]map[string]valueobject.MessageFeedback{}}
+}
+
+func (r *importRatings) Set(_ context.Context, key drepo.MessageFeedbackKey, fb valueobject.MessageFeedback) error {
+	if r.byConv[key.ConversationID] == nil {
+		r.byConv[key.ConversationID] = map[string]valueobject.MessageFeedback{}
+	}
+	r.byConv[key.ConversationID][key.MessageID] = fb
+	return nil
+}
+
+func (r *importRatings) Get(_ context.Context, key drepo.MessageFeedbackKey) (valueobject.MessageFeedback, error) {
+	fb, ok := r.byConv[key.ConversationID][key.MessageID]
+	if !ok {
+		return valueobject.MessageFeedback{}, drepo.ErrMessageFeedbackNotFound
+	}
+	return fb, nil
+}
+
+func (r *importRatings) Delete(_ context.Context, key drepo.MessageFeedbackKey) error {
+	delete(r.byConv[key.ConversationID], key.MessageID)
+	return nil
+}
+
+func (r *importRatings) ForConversation(_ context.Context, id string) (map[string]valueobject.MessageFeedback, error) {
+	out := map[string]valueobject.MessageFeedback{}
+	for k, fb := range r.byConv[id] {
+		out[k] = fb
+	}
+	return out, nil
+}
+
+func (r *importRatings) DeleteConversation(_ context.Context, id string) (int64, error) {
+	n := int64(len(r.byConv[id]))
+	delete(r.byConv, id)
+	return n, nil
+}
+
+func (r *importRatings) Pending(context.Context, int) ([]drepo.MessageFeedbackRow, error) {
+	return nil, nil
+}
+
+func (r *importRatings) MarkProcessed(context.Context, []drepo.MessageFeedbackKey, time.Time) error {
+	return nil
+}
+
+// importAppRoute mounts the read and import routes over a real conversation
+// app backed by scratch repositories — the roundtrip exercises decode, plan,
+// reserve, publish, and projection together, and the export route the
+// document comes from.
+func importAppRoute(t *testing.T) (*gin.Engine, *repoconversation.ConversationRepository, *appconversation.ConversationApp) {
 	t.Helper()
 	repo := repoconversation.NewConversationRepository(t.TempDir())
 	envs := map[enum.Environment]appjob.EnvironmentDriver{enum.EnvironmentLocal: appjob.EnvironmentBundle{
 		WorkspaceStore: repoworkspace.NewLocal(), DefaultRoot: t.TempDir(),
 	}}
 	app := appconversation.New(repo, repoprovider.NewProviderRepository(t.TempDir(), nil),
-		envs, config.NewConfig(), nil, "", nil, nil, appconversation.WithCredentials(testCredentials{}))
+		envs, config.NewConfig(), nil, "", nil, nil,
+		appconversation.WithCredentials(testCredentials{}),
+		appconversation.WithMessageFeedbacks(newImportRatings()))
 	r := gin.New()
-	registerImport(r.Group("/api"), app)
-	return r, repo
+	Register(r.Group("/api"), Deps{Reads: app, Imports: app})
+	return r, repo, app
 }
 
 // seedImportRoom stores one harness room with a short thread and answers
@@ -454,7 +461,7 @@ func seedImportRoom(t *testing.T, repo *repoconversation.ConversationRepository,
 }
 
 func TestImportRoundTripNoOp(t *testing.T) {
-	r, repo := importAppRoute(t)
+	r, repo, _ := importAppRoute(t)
 	ctx := context.Background()
 	body := seedImportRoom(t, repo, "c1")
 	infoBefore, err := repo.Info(ctx, "c1")
@@ -501,7 +508,7 @@ func TestImportRoundTripNoOp(t *testing.T) {
 }
 
 func TestImportRoundTripCreate(t *testing.T) {
-	r, repo := importAppRoute(t)
+	r, repo, _ := importAppRoute(t)
 	ctx := context.Background()
 	body := seedImportRoom(t, repo, "c_seed")
 
@@ -555,5 +562,304 @@ func TestImportRoundTripCreate(t *testing.T) {
 	}
 	if info.ID != "c_fresh" || info.MessageCount != 2 {
 		t.Fatalf("info = %+v", info)
+	}
+}
+
+// exportImportDoc downloads one room's export through the route the client
+// uses, answering the exact bytes it served.
+func exportImportDoc(t *testing.T, r *gin.Engine, id string) []byte {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, "/api/conversations/"+id+"/export", nil)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("export status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	return rec.Body.Bytes()
+}
+
+// seedHistoryRoom stores one harness room whose history holds everything the
+// read projection adds to a line: a rated assistant reply with a tool call
+// and its output, and a user line with an attachment and a reference.
+func seedHistoryRoom(t *testing.T, r *gin.Engine, repo *repoconversation.ConversationRepository, app *appconversation.ConversationApp, id string) []byte {
+	t.Helper()
+	ctx := context.Background()
+	conv, err := aggregate.NewConversation(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, err := entity.NewMessage(enum.RoleUser, "look at a.png now")
+	if err != nil {
+		t.Fatal(err)
+	}
+	att, err := valueobject.NewAttachment("https://example.com/a.png", "image/png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	att.SetName("a.png")
+	user.AddAttachment(att)
+	ref, err := valueobject.NewReference("file", "/w/a.png", "a.png", "", 8, 13)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := user.SetReferences([]valueobject.Reference{ref}); err != nil {
+		t.Fatal(err)
+	}
+	reply, err := entity.NewMessage(enum.RoleAssistant, "I read the file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	call, err := entity.NewToolCall("call_1", "read_file", `{"path":"/w/a.png"}`, enum.TooltypeOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call.SetCallAt(time.Now().Add(-time.Minute))
+	call.SetStoredOutput("png bytes", "")
+	if err := reply.AddToolCall(call); err != nil {
+		t.Fatal(err)
+	}
+	conv.Append(user)
+	conv.Append(reply)
+	if err := repo.Save(ctx, conv); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range conv.Messages() {
+		if _, err := repo.AppendMessage(ctx, id, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := app.RateMessage(ctx, id, reply.ID(), "like", "read the file I asked for"); err != nil {
+		t.Fatalf("rate the reply: %v", err)
+	}
+	return exportImportDoc(t, r, id)
+}
+
+// The export of a room with a rating, a tool call with its output, an
+// attachment, and a reference imports back as a no-op: what the response
+// projection adds takes no part in equality. One changed word is a real
+// difference and plans a write.
+func TestImportRoundTripKeepsDerivedProjectionOutOfEquality(t *testing.T) {
+	r, repo, app := importAppRoute(t)
+	body := seedHistoryRoom(t, r, repo, app, "c_hist")
+
+	// The document the export serves carries the derived fields.
+	var doc struct {
+		Messages []struct {
+			Role     string `json:"role"`
+			Content  string `json:"content"`
+			Editable *bool  `json:"editable"`
+			Feedback *struct {
+				Verdict string `json:"verdict"`
+			} `json:"feedback"`
+			ToolCalls []struct {
+				Description string  `json:"description"`
+				Status      string  `json:"status"`
+				Output      *string `json:"output"`
+			} `json:"toolCalls"`
+			Attachments []struct {
+				Name string `json:"name"`
+			} `json:"attachments"`
+			References []struct {
+				Label string `json:"label"`
+			} `json:"references"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(body, &doc); err != nil {
+		t.Fatal(err)
+	}
+	rated, activity, toolOutput, attachment, reference, editable := false, false, false, false, false, false
+	for _, m := range doc.Messages {
+		if m.Role == "user" && m.Editable != nil && *m.Editable {
+			editable = true
+		}
+		if m.Feedback != nil && m.Feedback.Verdict == "like" {
+			rated = true
+		}
+		for _, tc := range m.ToolCalls {
+			if tc.Description != "" {
+				activity = true
+			}
+			if tc.Status == "completed" && tc.Output != nil && *tc.Output == "png bytes" {
+				toolOutput = true
+			}
+		}
+		for _, a := range m.Attachments {
+			if a.Name == "a.png" {
+				attachment = true
+			}
+		}
+		for _, ref := range m.References {
+			if ref.Label == "a.png" {
+				reference = true
+			}
+		}
+	}
+	for name, ok := range map[string]bool{
+		"rated reply": rated, "tool call activity line": activity, "tool call output": toolOutput,
+		"attachment": attachment, "reference": reference, "editable owner line": editable,
+	} {
+		if !ok {
+			t.Fatalf("fixture: the export carries no %s", name)
+		}
+	}
+
+	// Preview: the room is what the document says — a no-op.
+	rec := postImport(t, r, "/api/conversations/import/preview", body, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	var prev appconversation.ImportPreview
+	if err := json.Unmarshal(rec.Body.Bytes(), &prev); err != nil {
+		t.Fatal(err)
+	}
+	if !prev.Existing || !prev.NoOp || prev.WillOverwrite {
+		t.Fatalf("preview = %+v, want an existing no-op", prev)
+	}
+
+	// Confirm: nothing is replaced.
+	rec = postImport(t, r, "/api/conversations/import", body,
+		map[string]string{"If-Match": `"` + prev.State + `"`})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("confirm status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	var res appconversation.ImportResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Overwritten || !res.NoOp {
+		t.Fatalf("result = %+v, want noOp without overwrite", res)
+	}
+
+	// One changed word in the reply is a real difference.
+	var edited map[string]any
+	if err := json.Unmarshal(body, &edited); err != nil {
+		t.Fatal(err)
+	}
+	changed := false
+	for _, raw := range edited["messages"].([]any) {
+		m := raw.(map[string]any)
+		if m["role"] == enum.RoleAssistant.String() {
+			m["content"] = "I read the file again"
+			changed = true
+		}
+	}
+	if !changed {
+		t.Fatal("fixture: no assistant message to change")
+	}
+	editedBody, err := json.Marshal(edited)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = postImport(t, r, "/api/conversations/import/preview", editedBody, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("edited preview status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	var editedPrev appconversation.ImportPreview
+	if err := json.Unmarshal(rec.Body.Bytes(), &editedPrev); err != nil {
+		t.Fatal(err)
+	}
+	if editedPrev.NoOp || !editedPrev.WillOverwrite {
+		t.Fatalf("edited preview = %+v, want a planned write", editedPrev)
+	}
+}
+
+// The export carries editable; the import decoder accepts the key and the
+// import ignores it, so a WhatsApp line that claims editable: true reads back
+// without the key while the owner line keeps its own.
+func TestImportIgnoresEditableInTheDocument(t *testing.T) {
+	r, repo, _ := importAppRoute(t)
+	body := seedImportRoom(t, repo, "c_ed_src")
+
+	var doc struct {
+		ExportedAt   time.Time        `json:"exportedAt"`
+		Conversation map[string]any   `json:"conversation"`
+		Messages     []map[string]any `json:"messages"`
+	}
+	if err := json.Unmarshal(body, &doc); err != nil {
+		t.Fatal(err)
+	}
+	ownerEditable := false
+	for _, m := range doc.Messages {
+		if m["role"] == "user" && m["chat"] == nil {
+			if v, _ := m["editable"].(bool); v {
+				ownerEditable = true
+			}
+		}
+	}
+	if !ownerEditable {
+		t.Fatal("fixture: the export's owner line carries no editable")
+	}
+
+	doc.Conversation["id"] = "c_ed_new"
+	doc.Conversation["label"] = "ednew"
+	doc.Messages = append(doc.Messages, map[string]any{
+		"id": "m_chat", "role": "user", "content": "ship it",
+		"createdAt": doc.Conversation["createdAt"],
+		"userType":  "origin",
+		"chat":      map[string]any{"channel": "whatsapp", "sender": "Ana", "owner": false, "quote": "", "lost": 0},
+		"editable":  true,
+	})
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rec := postImport(t, r, "/api/conversations/import/preview", raw, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	var prev appconversation.ImportPreview
+	if err := json.Unmarshal(rec.Body.Bytes(), &prev); err != nil {
+		t.Fatal(err)
+	}
+	if prev.Existing || prev.NoOp {
+		t.Fatalf("preview = %+v, want a new room", prev)
+	}
+	rec = postImport(t, r, "/api/conversations/import", raw,
+		map[string]string{"If-Match": `"` + prev.State + `"`})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("confirm status = %d, body %s", rec.Code, rec.Body.String())
+	}
+
+	// Reading the room back: the domain answers editable, never the document.
+	req := httptest.NewRequest(http.MethodGet, "/api/conversations/c_ed_new/messages", nil)
+	list := httptest.NewRecorder()
+	r.ServeHTTP(list, req)
+	if list.Code != http.StatusOK {
+		t.Fatalf("messages status = %d, body %s", list.Code, list.Body.String())
+	}
+	var page struct {
+		Messages []struct {
+			ID       string `json:"id"`
+			Role     string `json:"role"`
+			Editable *bool  `json:"editable"`
+			Chat     *struct {
+				Channel string `json:"channel"`
+			} `json:"chat"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(list.Body.Bytes(), &page); err != nil {
+		t.Fatal(err)
+	}
+	sawChat, sawOwner := false, false
+	for _, m := range page.Messages {
+		if m.ID == "m_chat" {
+			sawChat = true
+			if m.Chat == nil || m.Chat.Channel != "whatsapp" {
+				t.Fatalf("imported chat line lost its chat record: %+v", m)
+			}
+			if m.Editable != nil {
+				t.Fatalf("imported WhatsApp line carries editable = %v, want the key absent", *m.Editable)
+			}
+		}
+		if m.Role == "user" && m.ID != "m_chat" && m.Chat == nil && m.Editable != nil && *m.Editable {
+			sawOwner = true
+		}
+	}
+	if !sawChat {
+		t.Fatal("the imported WhatsApp line is missing from the room")
+	}
+	if !sawOwner {
+		t.Fatal("the imported owner line lost its editable answer")
 	}
 }

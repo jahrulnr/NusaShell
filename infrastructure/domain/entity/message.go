@@ -646,9 +646,6 @@ func relayFrom(r valueobject.Relay) string {
 		return "NusaBoss (" + r.ID + ")"
 	}
 	name := r.Display()
-	if r.Worker {
-		return "parent thread " + name + " (" + r.ID + ")"
-	}
 	return "thread " + name + " (" + r.ID + ")"
 }
 

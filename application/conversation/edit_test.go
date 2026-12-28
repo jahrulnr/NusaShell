@@ -531,13 +531,14 @@ func (b *blockingTool) Execute(ctx context.Context, _ entity.ToolCall, _ dservic
 // "blocking" tool, any later call (the post-edit resend) answers "done".
 type blockingScriptSvc struct{ calls atomic.Int32 }
 
-func (s *blockingScriptSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *blockingScriptSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	var m entity.Message
 	if s.calls.Add(1) == 1 {
 		m, _ = entity.NewMessage(enum.RoleAssistant, "need a tool")
 		tc, err := entity.NewToolCall("call_1", "blocking", "{}", enum.TooltypeOrigin)
 		if err != nil {
-			return err
+			return tr, err
 		}
 		m.AddToolCall(tc)
 		m.SetFinishReason(enum.FinishReasonToolCalls)
@@ -545,8 +546,8 @@ func (s *blockingScriptSvc) Send(_ context.Context, conv *aggregate.Conversation
 		m, _ = entity.NewMessage(enum.RoleAssistant, "done")
 		m.SetFinishReason(enum.FinishReasonStop)
 	}
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
 }
 
 // The driver is resolved before any persistent rewrite: an edit in a room

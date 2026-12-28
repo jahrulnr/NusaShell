@@ -17,8 +17,9 @@ import (
 // refuseSvc is an upstream that rejects the turn and writes no assistant line.
 type refuseSvc struct{}
 
-func (refuseSvc) Send(_ context.Context, _ *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
-	return apperror.New(500, "qa upstream refused the turn", nil)
+func (refuseSvc) Send(_ context.Context, _ *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
+	return tr, apperror.New(500, "qa upstream refused the turn", nil)
 }
 
 func TestProviderRefusalIsAStoredTurnFailure(t *testing.T) {

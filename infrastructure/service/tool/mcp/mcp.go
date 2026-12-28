@@ -105,7 +105,7 @@ func Tools(ctx context.Context, s Server, pool *Pool, outputs drepo.ToolOutput) 
 	}
 	tools := make([]dservice.Tool, 0, len(listed))
 	for _, t := range listed {
-		sch, err := valueobject.NewToolSchema(s.Prefix+t.Name, t.Description, t.InputSchema, true, enum.ToolPermissionAgent, readOnlyOpt(t.ReadOnly))
+		sch, err := valueobject.NewToolSchema(s.Prefix+t.Name, t.Description, t.InputSchema, true, enum.ToolPermissionAgent)
 		if err != nil {
 			return nil, fmt.Errorf("mcp server %s tool %s: %w", s.Name, t.Name, err)
 		}
@@ -199,13 +199,4 @@ func toolResult(ctx context.Context, outputs drepo.ToolOutput, convID, callID st
 		out.Text = "ok"
 	}
 	return out, nil
-}
-
-// readOnlyOpt carries the catalog's read-only declaration into the schema;
-// nil keeps the fail-closed default of mutating.
-func readOnlyOpt(v bool) valueobject.ToolSchemaOption {
-	if !v {
-		return nil
-	}
-	return valueobject.ReadOnly()
 }

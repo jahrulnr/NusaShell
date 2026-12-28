@@ -15,7 +15,6 @@ import (
 
 	apprestore "github.com/jahrulnr/nusashell/application/restore"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
-	reporestore "github.com/jahrulnr/nusashell/infrastructure/repository/restore"
 )
 
 type fakeService struct {
@@ -29,7 +28,7 @@ type fakeService struct {
 	confirmReq    apprestore.ConfirmRequest
 	confirmProg   apprestore.Progress
 	confirmErr    error
-	lastResult    *reporestore.ResultRecord
+	lastResult    *valueobject.RestoreResult
 	lastResultErr error
 	cleared       bool
 	lastName      string
@@ -56,7 +55,7 @@ func (f *fakeService) Confirm(_ context.Context, req apprestore.ConfirmRequest) 
 	return f.confirmProg, f.confirmErr
 }
 func (f *fakeService) ConfirmProgress() apprestore.Progress { return f.confirmProg }
-func (f *fakeService) LastResult() (*reporestore.ResultRecord, error) {
+func (f *fakeService) LastResult() (*valueobject.RestoreResult, error) {
 	return f.lastResult, f.lastResultErr
 }
 func (f *fakeService) ClearResult() error {
@@ -267,7 +266,7 @@ func TestStateRouteIncludesResultAndConfirm(t *testing.T) {
 	svc := &fakeService{
 		stateIntake:   apprestore.Intake{State: apprestore.StateIdle},
 		confirmProg:   apprestore.Progress{State: "succeeded", Phase: apprestore.PhaseRestart},
-		lastResult:    &reporestore.ResultRecord{State: reporestore.ResultSucceeded, Login: "kept"},
+		lastResult:    &valueobject.RestoreResult{State: valueobject.RestoreSucceeded, Login: "kept"},
 		lastResultErr: nil,
 	}
 	w := do(t, newServer(svc), "GET", "/api/restore", "")

@@ -50,7 +50,7 @@ type environmentCompactSvc struct {
 	scratchWorkspace   string
 }
 
-func (s *environmentCompactSvc) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, _ string, _ string, model entity.Model, onEvent event.TurnEventHandler) error {
+func (s *environmentCompactSvc) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, _ string, _ string, model entity.Model, onEvent event.TurnEventHandler) (entity.TextReply, error) {
 	if isFoldRequest(conv) {
 		s.scratchEnvironment = conv.Environment()
 		s.scratchWorkspace = conv.Workspace()
@@ -92,7 +92,7 @@ type promptSvc struct {
 	room []entity.Message
 }
 
-func (s *promptSvc) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, _ string, _ string, model entity.Model, onEvent event.TurnEventHandler) error {
+func (s *promptSvc) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, _ string, _ string, model entity.Model, onEvent event.TurnEventHandler) (entity.TextReply, error) {
 	if conv.ID() == "room" {
 		s.mu.Lock()
 		s.room = slices.Clone(conv.Messages())
@@ -140,23 +140,85 @@ func TestManualCompactKeepsEnvironmentAndWorkspace(t *testing.T) {
 	}
 }
 
-func (s *compactSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *compactSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	s.calls.Add(1)
 	if isFoldRequest(conv) {
 		m, _ := entity.NewMessage(enum.RoleAssistant, "")
 		tc, err := entity.NewToolCall("sum_1", toolsummary.ToolName, `{"text":"CHECKPOINT: earlier turns summarized"}`, enum.TooltypeOrigin)
 		if err != nil {
-			return err
+			return tr, err
 		}
 		m.AddToolCall(tc)
 		m.SetFinishReason(enum.FinishReasonToolCalls)
-		conv.Append(m)
-		return nil
+		tr.Message = &m
+		return tr, nil
 	}
 	m, _ := entity.NewMessage(enum.RoleAssistant, "done")
 	m.SetFinishReason(enum.FinishReasonStop)
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
+}
+
+// billedFoldSvc answers the fold's first attempt with an empty message and
+// usage, then the checkpoint on the second — both attempts bill. The room's
+// ordinary turns answer plainly.
+type billedFoldSvc struct {
+	compactSvc
+	folds atomic.Int32
+	usage []valueobject.Usage
+}
+
+func (s *billedFoldSvc) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, _ string, _ string, model entity.Model, h event.TurnEventHandler) (entity.TextReply, error) {
+	if !isFoldRequest(conv) {
+		return s.compactSvc.Send(ctx, conv, prov, "", "", model, h)
+	}
+	n := int(s.folds.Add(1))
+	u := s.usage[min(n-1, len(s.usage)-1)]
+	if n == 1 {
+		m, err := entity.NewMessage(enum.RoleAssistant, "")
+		if err != nil {
+			return entity.TextReply{}, err
+		}
+		return entity.TextReply{Message: &m, Usage: u}, nil
+	}
+	reply, err := s.compactSvc.Send(ctx, conv, prov, "", "", model, h)
+	reply.Usage = reply.Usage.Add(u)
+	return reply, err
+}
+
+// Every fold attempt bills, and each attempt's usage enters the room once
+// when the fold commits: the refused attempt's counters and the answered
+// checkpoint's, no more.
+func TestCompactionUsageIsAppliedOncePerAttempt(t *testing.T) {
+	first, err := valueobject.NewUsage(100, 900, 0, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := valueobject.NewUsage(200, 800, 0, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := &billedFoldSvc{usage: []valueobject.Usage{first, second}}
+	app, convs := compactApp(t, svc, 0)
+	for _, content := range []string{"first", "second"} {
+		if _, err := app.Send(t.Context(), "room", "gw1", "m1", content, nil, appjob.SendOptions{}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := app.Compact(t.Context(), "room"); err != nil {
+		t.Fatal(err)
+	}
+	if got := svc.folds.Load(); got != 2 {
+		t.Fatalf("fold attempts = %d, want the refused attempt and the checkpoint", got)
+	}
+	loaded, err := convs.Load(t.Context(), "room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := first.Add(second); loaded.Usage() != want {
+		t.Fatalf("stored usage = %+v, want %+v", loaded.Usage(), want)
+	}
 }
 
 // overflowSvc answers the first real call normally, 413s on the second —
@@ -168,13 +230,14 @@ type overflowSvc struct {
 	sawCompact atomic.Bool
 }
 
-func (s *overflowSvc) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, _ string, _ string, m entity.Model, h event.TurnEventHandler) error {
+func (s *overflowSvc) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, _ string, _ string, m entity.Model, h event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	if isFoldRequest(conv) {
 		s.sawCompact.Store(true)
 		return s.inner.Send(ctx, conv, prov, "", "", m, h)
 	}
 	if s.realCalls.Add(1) == 2 {
-		return apperror.New(413, "context overflow", nil)
+		return tr, apperror.New(413, "context overflow", nil)
 	}
 	return s.inner.Send(ctx, conv, prov, "", "", m, h)
 }
@@ -306,12 +369,13 @@ type deadEndSvc struct {
 	sawCompact atomic.Bool
 }
 
-func (s *deadEndSvc) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, _ string, _ string, m entity.Model, h event.TurnEventHandler) error {
+func (s *deadEndSvc) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, _ string, _ string, m entity.Model, h event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	if isFoldRequest(conv) {
 		s.sawCompact.Store(true)
 		return s.inner.Send(ctx, conv, prov, "", "", m, h)
 	}
-	return apperror.New(413, "context overflow", nil)
+	return tr, apperror.New(413, "context overflow", nil)
 }
 
 // Termination: a conversation the provider can never fit must not

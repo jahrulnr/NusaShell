@@ -21,35 +21,36 @@ type toolThenAnswerSvc struct {
 	seen  []string
 }
 
-func (s *toolThenAnswerSvc) Send(ctx context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *toolThenAnswerSvc) Send(ctx context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	info, err := s.convs.Info(ctx, conv.ID())
 	if err != nil {
-		return err
+		return tr, err
 	}
 	s.seen = append(s.seen, info.Terminal)
 	if len(s.seen) == 1 {
 		m, err := entity.NewMessage(enum.RoleAssistant, "")
 		if err != nil {
-			return err
+			return tr, err
 		}
 		call, err := entity.NewToolCall("t1", "not_offered", `{}`, enum.TooltypeOrigin)
 		if err != nil {
-			return err
+			return tr, err
 		}
 		if err := m.AddToolCall(call); err != nil {
-			return err
+			return tr, err
 		}
 		m.SetFinishReason(enum.FinishReasonToolCalls)
-		conv.Append(m)
-		return nil
+		tr.Message = &m
+		return tr, nil
 	}
 	m, err := entity.NewMessage(enum.RoleAssistant, "done")
 	if err != nil {
-		return err
+		return tr, err
 	}
 	m.SetFinishReason(enum.FinishReasonStop)
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
 }
 
 func outcomeRoom(t *testing.T, d Deps, prior string) *aggregate.Conversation {
@@ -100,8 +101,9 @@ func TestATurnStoresRunningUntilItsOutcome(t *testing.T) {
 // brokenSvc fails before writing anything.
 type brokenSvc struct{ err error }
 
-func (b brokenSvc) Send(_ context.Context, _ *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
-	return b.err
+func (b brokenSvc) Send(_ context.Context, _ *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
+	return tr, b.err
 }
 
 // A turn that returns before recording an outcome — here a cancel caught at

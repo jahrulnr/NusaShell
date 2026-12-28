@@ -17,22 +17,25 @@ type selectionSpy struct {
 	efforts   []enum.Effort
 	upstreams []string
 	models    []string
+	cacheTTLs []string
 	prompts   []string
 	fail      error
 }
 
-func (s *selectionSpy) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, model entity.Model, _ event.TurnEventHandler) error {
+func (s *selectionSpy) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, model entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	s.prompts = append(s.prompts, conv.SystemPrompt())
 	s.efforts = append(s.efforts, model.Effort())
 	s.upstreams = append(s.upstreams, model.Upstream())
 	s.models = append(s.models, model.ID())
+	s.cacheTTLs = append(s.cacheTTLs, model.PromptCacheTTL())
 	if s.fail != nil {
-		return s.fail
+		return tr, s.fail
 	}
 	m, _ := entity.NewMessage(enum.RoleAssistant, "done")
 	m.SetFinishReason(enum.FinishReasonStop)
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
 }
 
 // send runs one user turn on room through the Send job.

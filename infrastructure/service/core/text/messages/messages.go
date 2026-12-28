@@ -69,15 +69,15 @@ func New(opts coretext.Options) *Service {
 	}
 }
 
-// Send performs one messages attempt — request marshal, POST, decode,
-// then append the assistant message and usage onto conv. Stream mode is
+// Send performs one messages attempt — request marshal, POST, decode — and
+// answers what came back. It reads conv and never changes it. Stream mode is
 // selected by prov; events reach onEvent uniformly either way.
-func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, key string, accountID string, model entity.Model, onEvent event.TurnEventHandler) (retErr error) {
+func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, key string, accountID string, model entity.Model, onEvent event.TurnEventHandler) (reply entity.TextReply, retErr error) {
 	// accountID is the ChatGPT account header; only the responses style sends it.
 	stream := prov.StreamMode()
 	body, err := encodeRequest(conv, model, stream, wire.MediaRoot{Dir: coretext.FileRoot(conv, s.fileRoot), Store: s.fileStore, Readers: s.readers})
 	if err != nil {
-		return err
+		return reply, err
 	}
 	// Prompt caching is opt-in on this wire, so every call that shares a
 	// room's prefix asks for it; the owner's messages.cache_control wins. A
@@ -85,25 +85,28 @@ func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *
 	// cache-write premium.
 	if _, own := body.Extra["cache_control"]; !own && !conv.PromptCacheRejected() {
 		switch valueobject.CallPurposeOf(ctx) {
-		case enum.CallPurposeTurn, enum.CallPurposeCompact, enum.CallPurposeKeepAlive:
+		case enum.CallPurposeTurn, enum.CallPurposeCompact, enum.CallPurposeKeepAlive, enum.CallPurposeCritic:
 			body.CacheControl = &CacheControlBody{Type: "ephemeral", TTL: model.MessagesPromptCacheTTL()}
 		}
 	}
+	// The reply reports the ttl this request carries, read off the body that
+	// is about to go out — "" when it names none.
+	reply.CacheTTL = sentCacheTTL(body)
 	raw, err := json.Marshal(body)
 	if err != nil {
-		return err
+		return reply, err
 	}
 	s.logAppend(ctx, "provider.request", json.RawMessage(raw))
 
-	att := coretext.NewAttempt(conv, prov, model, stream, len(raw), len(body.Messages), len(body.Tools), body.Tools)
-	defer func() { att.Record(ctx, s.calls, conv, retErr) }()
+	att := coretext.NewAttempt(prov, model, stream, len(raw), len(body.Messages), len(body.Tools), body.Tools)
+	defer func() { att.Record(ctx, s.calls, conv, reply, retErr) }()
 
 	// prov.Endpoint() is the provider's base URL (e.g.
 	// https://api.anthropic.com/v1); this wire lives at /messages under it.
 	url := strings.TrimRight(prov.Endpoint(), "/") + "/messages"
 	resp, err := s.post(ctx, url, prov, key, conv, model, raw)
 	if err != nil {
-		return err
+		return reply, err
 	}
 	if resp.StatusCode != http.StatusOK {
 		failure, _ := wire.ReadBody(ctx, resp.Body, s.idle)
@@ -118,16 +121,17 @@ func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *
 		refused := body.CacheControl != nil && bytes.Contains(failure, []byte("cache_control")) &&
 			(resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity)
 		if !refused {
-			return wire.WithRetryAfter(statusError(resp.StatusCode, failure), wire.RetryAfter(resp.Header.Get("Retry-After")))
+			return reply, wire.WithRetryAfter(statusError(resp.StatusCode, failure), wire.RetryAfter(resp.Header.Get("Retry-After")))
 		}
-		conv.MarkPromptCacheRejected()
+		reply.PromptCacheRejected = true
 		body.CacheControl = nil
+		reply.CacheTTL = sentCacheTTL(body)
 		if raw, err = json.Marshal(body); err != nil {
-			return err
+			return reply, err
 		}
 		s.logAppend(ctx, "provider.request", json.RawMessage(raw))
 		if resp, err = s.post(ctx, url, prov, key, conv, model, raw); err != nil {
-			return err
+			return reply, err
 		}
 		if resp.StatusCode != http.StatusOK {
 			failure, _ := wire.ReadBody(ctx, resp.Body, s.idle)
@@ -135,15 +139,21 @@ func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *
 			s.logAppend(ctx, "provider.error", map[string]any{
 				"status": resp.StatusCode, "request_id": resp.Header.Get("request-id"), "body": json.RawMessage(failure),
 			})
-			return wire.WithRetryAfter(statusError(resp.StatusCode, failure), wire.RetryAfter(resp.Header.Get("Retry-After")))
+			return reply, wire.WithRetryAfter(statusError(resp.StatusCode, failure), wire.RetryAfter(resp.Header.Get("Retry-After")))
 		}
 	}
 	defer resp.Body.Close()
 
+	var out entity.TextReply
+	var err2 error
 	if stream {
-		return s.streamResponse(ctx, resp, conv, onEvent, att)
+		out, err2 = s.streamResponse(ctx, resp, conv, onEvent, att)
+	} else {
+		out, err2 = s.unaryResponse(ctx, resp, conv, onEvent, att)
 	}
-	return s.unaryResponse(ctx, resp, conv, onEvent, att)
+	out.PromptCacheRejected = out.PromptCacheRejected || reply.PromptCacheRejected
+	out.CacheTTL = reply.CacheTTL
+	return out, err2
 }
 
 // post sends one encoded body. Send posts twice when the provider refuses
@@ -198,12 +208,13 @@ func (s *Service) CanPingCache(_ *aggregate.Provider, model entity.Model) bool {
 	return true
 }
 
-// unaryResponse decodes the full body, appends the message, and emits the
+// unaryResponse decodes the full body and answers the reply, emitting the
 // synthetic delta+finished pair the port promises non-stream callers.
-func (s *Service) unaryResponse(ctx context.Context, resp *http.Response, conv *aggregate.Conversation, onEvent event.TurnEventHandler, att *coretext.Attempt) error {
+func (s *Service) unaryResponse(ctx context.Context, resp *http.Response, conv *aggregate.Conversation, onEvent event.TurnEventHandler, att *coretext.Attempt) (entity.TextReply, error) {
+	var reply entity.TextReply
 	raw, err := wire.ReadBody(ctx, resp.Body, s.idle)
 	if err != nil {
-		return err
+		return reply, err
 	}
 	s.logAppend(ctx, "provider.response", map[string]any{
 		"request_id": resp.Header.Get("request-id"),
@@ -212,7 +223,7 @@ func (s *Service) unaryResponse(ctx context.Context, resp *http.Response, conv *
 	})
 	var rb ResponseBody
 	if err := json.Unmarshal(raw, &rb); err != nil {
-		return apperror.New(502, "malformed upstream body", err)
+		return reply, apperror.New(502, "malformed upstream body", err)
 	}
 	att.CaptureRawUsage(rb.Usage.rawUsage())
 	// Some Anthropic-compatible providers answer errors as HTTP 200 with
@@ -220,14 +231,14 @@ func (s *Service) unaryResponse(ctx context.Context, resp *http.Response, conv *
 	// mid-stream error event decodes, or the turn commits an empty
 	// assistant message and reports success.
 	if rb.Error != nil {
-		return wire.WithRetryAfter(statusError(streamStatusHint(rb.Error), raw), wire.RetryAfter(resp.Header.Get("Retry-After")))
+		return reply, wire.WithRetryAfter(statusError(streamStatusHint(rb.Error), raw), wire.RetryAfter(resp.Header.Get("Retry-After")))
 	}
 	// Usage first: a reply the checks below refuse was billed all the same.
 	usage, err := decodeUsage(rb.Usage)
 	if err != nil {
-		return err
+		return reply, err
 	}
-	conv.AddUsage(usage)
+	reply.Usage = usage
 	// A complete JSON body is this wire's settled terminal — a response
 	// without stop_reason still committed, so the verdict is end_turn.
 	stopReason := rb.StopReason
@@ -236,21 +247,18 @@ func (s *Service) unaryResponse(ctx context.Context, resp *http.Response, conv *
 	}
 	msg, meta, err := decodeMessage(rb.Content, stopReason)
 	if err != nil {
-		return err
+		return reply, err
 	}
 	if err := coretext.EmptyAnswerError(ctx, msg, meta.artifacts, "", []json.RawMessage{raw}); err != nil {
-		return err
+		return reply, err
 	}
-	conv.Append(msg)
+	reply.Message = &msg
 	if meta.reasoning != "" {
 		emit(onEvent, event.NewReasoningEvent(meta.reasoning))
 	}
 	emit(onEvent, event.NewDeltaEvent(msg.Content()))
-	for _, tc := range msg.ToolCalls() {
-		emit(onEvent, event.NewToolCallEvent(tc))
-	}
-	emit(onEvent, event.NewFinishedEvent(msg.FinishReason(), usage))
-	return nil
+	coretext.Finish(onEvent, msg, usage, nil)
+	return reply, nil
 }
 
 func emit(h event.TurnEventHandler, e event.TurnEvent) {

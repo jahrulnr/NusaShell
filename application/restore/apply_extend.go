@@ -16,7 +16,6 @@ import (
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
-	reporestore "github.com/jahrulnr/nusashell/infrastructure/repository/restore"
 )
 
 // extendItem is one unit the extend apply moves into the live root:
@@ -54,20 +53,23 @@ type extendItem struct {
 // facts, never by assumption.
 func ApplyExtend(ctx context.Context, d ApplyDeps) Outcome {
 	r := newApplyRun(d)
+	if out, ok := r.configured(); !ok {
+		return out
+	}
 
 	// read: the marker and the staged tree. Nothing changes yet.
 	if err := r.hook("read"); err != nil {
 		return r.stepFailedExtend(err)
 	}
-	marker, err := reporestore.ReadPending(r.d.StorageDir)
+	marker, err := r.d.Storage.Marker()
 	if err != nil {
 		return r.rollbackExtend(fmt.Errorf("cannot read pending marker: %w", err))
 	}
-	if marker == nil || marker.Mode != reporestore.ModeExtend {
+	if marker == nil || marker.Mode != valueobject.RestoreModeExtend {
 		return Outcome{}
 	}
 	r.marker = marker
-	if marker.State != reporestore.PendingStaged {
+	if marker.State != valueobject.RestoreMarkerStaged {
 		// An "applying" marker means a previous boot died mid-apply —
 		// never continue it; undo whatever the journal recorded. The
 		// marker's pre-restore dir is the run's owned one.
@@ -77,7 +79,7 @@ func ApplyExtend(ctx context.Context, d ApplyDeps) Outcome {
 	r.res.Mode = marker.Mode
 	r.res.Categories = marker.Categories
 	r.res.Files = marker.Manifest.Files
-	stagedStorage := filepath.Join(r.staging, reporestore.ExtendName, "storage")
+	stagedStorage := r.d.Storage.ExtendTree()
 	if ok, err := r.fs.Exists(stagedStorage); err != nil {
 		return r.rollbackExtend(err)
 	} else if !ok {
@@ -92,16 +94,16 @@ func ApplyExtend(ctx context.Context, d ApplyDeps) Outcome {
 	if err := r.hook("mark"); err != nil {
 		return r.stepFailedExtend(err)
 	}
-	preDirName := reporestore.PreRestoreDirName(r.d.StorageDir, r.d.Now())
+	preDirName := r.d.Storage.PreRestoreDir(r.d.Now())
 	if ok, err := r.fs.Exists(preDirName); err != nil {
 		return r.rollbackExtend(err)
 	} else if ok {
 		return r.rollbackExtend(fmt.Errorf("pre-restore folder already exists: %s", preDirName))
 	}
-	marker.State = reporestore.PendingApplying
+	marker.State = valueobject.RestoreMarkerApplying
 	marker.PreRestoreDir = preDirName
 	marker.StartedAt = r.d.Now().UTC().Format(time.RFC3339)
-	if err := reporestore.WritePending(r.staging, marker); err != nil {
+	if err := r.d.Storage.SaveMarker(marker); err != nil {
 		return r.rollbackExtend(err)
 	}
 	r.preDir = preDirName
@@ -113,15 +115,9 @@ func ApplyExtend(ctx context.Context, d ApplyDeps) Outcome {
 	if err := r.hook("prepare"); err != nil {
 		return r.stepFailedExtend(err)
 	}
-	work, err := reporestore.PrepareExtendWork(ctx, reporestore.ExtendWorkInput{
-		StorageDir: r.d.StorageDir,
-		StagingDir: r.staging,
-		Selection: reporestore.ExtendSelection{
-			Categories:           extendCategorySet(marker.Categories),
-			RestoreOwnerPassword: marker.RestoreOwnerPassword,
-		},
-		OpenAppDB: r.d.OpenAppDB,
-		Auth:      r.d.Auth,
+	work, err := r.d.Storage.PrepareExtend(ctx, valueobject.RestoreSelection{
+		Categories:           extendCategorySet(marker.Categories),
+		RestoreOwnerPassword: marker.RestoreOwnerPassword,
 	})
 	if err != nil {
 		return r.rollbackExtend(fmt.Errorf("cannot prepare extend work: %w", err))
@@ -172,7 +168,7 @@ func ApplyExtend(ctx context.Context, d ApplyDeps) Outcome {
 		}
 		marker.ConfigWritePending = true
 		marker.ConfigExisted = r.configExisted
-		if err := reporestore.WritePending(r.staging, marker); err != nil {
+		if err := r.d.Storage.SaveMarker(marker); err != nil {
 			return r.rollbackExtend(err)
 		}
 		if err := r.fs.WriteFileAtomic(r.d.ConfigPath, r.mergedConfig); err != nil {
@@ -184,7 +180,7 @@ func ApplyExtend(ctx context.Context, d ApplyDeps) Outcome {
 		// outlives the marker; this one is for the owner's inspection.
 		if r.configExisted && r.preDir != "" {
 			if err := r.checkRealDir(r.preDir); err == nil {
-				_ = r.fs.WriteFileAtomic(filepath.Join(r.preDir, reporestore.PreviousConfigName), r.oldConfig)
+				_ = r.fs.WriteFileAtomic(filepath.Join(r.preDir, valueobject.PreviousConfigName), r.oldConfig)
 			}
 		}
 	}
@@ -195,7 +191,7 @@ func ApplyExtend(ctx context.Context, d ApplyDeps) Outcome {
 		return r.stepFailedExtend(err)
 	}
 	r.finishExtendPreDir()
-	r.res.State = reporestore.ResultSucceeded
+	r.res.State = valueobject.RestoreSucceeded
 	r.res.RolledBack = false
 	r.res.Login = work.Login
 	if r.res.Login == "" {
@@ -203,7 +199,7 @@ func ApplyExtend(ctx context.Context, d ApplyDeps) Outcome {
 	}
 	r.res.Threads.After = r.countRooms()
 	r.res.At = r.d.Now()
-	if err := reporestore.WriteResult(r.d.StorageDir, &r.res); err != nil {
+	if err := r.d.Storage.SaveResult(&r.res); err != nil {
 		return r.rollbackExtend(err)
 	}
 
@@ -237,8 +233,7 @@ func (r *applyRun) stepFailedExtend(err error) Outcome {
 // -journal), then every regular item sorted by storage-relative path.
 // The staged payload tree contributes file items; the preparation
 // phase's work products contribute the merged database publications.
-func (r *applyRun) extendItems(stagedStorage string, work reporestore.ExtendWork, skipBrowser bool) ([]extendItem, error) {
-	extendDir := filepath.Join(r.staging, reporestore.ExtendName)
+func (r *applyRun) extendItems(stagedStorage string, work valueobject.RestoreWork, skipBrowser bool) ([]extendItem, error) {
 	var items []extendItem
 
 	// Replaced databases lose their live SQLite sidecars before the
@@ -283,10 +278,11 @@ func (r *applyRun) extendItems(stagedStorage string, work reporestore.ExtendWork
 		sort.Strings(names)
 		for _, name := range names {
 			rel := root + "/" + name
+			stagedRel := "storage/" + rel
 			items = append(items, extendItem{
 				rel:       rel,
-				staged:    filepath.Join(dir, name),
-				stagedRel: "storage/" + rel,
+				staged:    r.d.Storage.ExtendItem(stagedRel),
+				stagedRel: stagedRel,
 				cat:       cat,
 				roomID:    name,
 				isRoom:    root == "conversations",
@@ -328,10 +324,11 @@ func (r *applyRun) extendItems(stagedStorage string, work reporestore.ExtendWork
 				r.res.Skipped = append(r.res.Skipped, rel)
 				continue
 			}
+			stagedRel := "storage/" + rel
 			items = append(items, extendItem{
 				rel:       rel,
-				staged:    filepath.Join(browserDir, name),
-				stagedRel: "storage/" + rel,
+				staged:    r.d.Storage.ExtendItem(stagedRel),
+				stagedRel: stagedRel,
 				cat:       valueobject.BackupCredentials,
 			})
 		}
@@ -346,7 +343,7 @@ func (r *applyRun) extendItems(stagedStorage string, work reporestore.ExtendWork
 	} else if ok {
 		items = append(items, extendItem{
 			rel:       "whatsapp.db",
-			staged:    filepath.Join(stagedStorage, "whatsapp.db"),
+			staged:    r.d.Storage.ExtendItem("storage/whatsapp.db"),
 			stagedRel: "storage/whatsapp.db",
 			cat:       valueobject.BackupCredentials,
 		})
@@ -363,7 +360,7 @@ func (r *applyRun) extendItems(stagedStorage string, work reporestore.ExtendWork
 		}
 		items = append(items, extendItem{
 			rel:       rel,
-			staged:    filepath.Join(stagedStorage, "logs"),
+			staged:    r.d.Storage.ExtendItem("storage/logs"),
 			stagedRel: "storage/logs",
 			cat:       valueobject.BackupLogs,
 		})
@@ -388,7 +385,7 @@ func (r *applyRun) extendItems(stagedStorage string, work reporestore.ExtendWork
 		stagedRel := filepath.ToSlash(pub.work)
 		items = append(items, extendItem{
 			rel:       pub.rel,
-			staged:    filepath.Join(extendDir, filepath.FromSlash(stagedRel)),
+			staged:    r.d.Storage.ExtendItem(stagedRel),
 			stagedRel: stagedRel,
 		})
 	}
@@ -431,10 +428,11 @@ func (r *applyRun) extendFiles(stagedStorage, root string, cat valueobject.Backu
 				}
 				continue
 			}
+			stagedRel := "storage/" + childRel
 			*items = append(*items, extendItem{
 				rel:       childRel,
-				staged:    p,
-				stagedRel: "storage/" + childRel,
+				staged:    r.d.Storage.ExtendItem(stagedRel),
+				stagedRel: stagedRel,
 				cat:       cat,
 			})
 		}
@@ -476,12 +474,12 @@ func (r *applyRun) freeLogDir() (string, error) {
 // atomically — the mandatory copy recovery restores from, kept until
 // the marker commits. The error is sanitized: it never carries a
 // document value.
-func (r *applyRun) prepareExtendConfig(marker *reporestore.PendingMarker) error {
+func (r *applyRun) prepareExtendConfig(marker *valueobject.RestoreMarker) error {
 	r.configWrite = false
 	if r.d.ConfigPath == "" || !hasCategory(marker.Categories, valueobject.BackupSettings) {
 		return nil
 	}
-	stagedCfg := filepath.Join(r.staging, reporestore.ExtendName, "input", reporestore.ConfigName)
+	stagedCfg := r.d.Storage.ExtendConfig()
 	exists, err := r.fs.Exists(stagedCfg)
 	if err != nil {
 		return err
@@ -501,7 +499,7 @@ func (r *applyRun) prepareExtendConfig(marker *reporestore.PendingMarker) error 
 			return err
 		}
 	}
-	merged, err := reporestore.MergeConfig(archiveCfg, oldCfg, r.d.StorageDir)
+	merged, err := r.d.Storage.MergeConfig(archiveCfg, oldCfg)
 	if err != nil {
 		return err
 	}
@@ -521,7 +519,7 @@ func (r *applyRun) prepareExtendConfig(marker *reporestore.PendingMarker) error 
 	// may land — remember it for the skip decision.
 	r.browserDir = cfg.Browser.Dir
 	if oldCfg != nil {
-		if err := r.fs.WriteFileAtomic(filepath.Join(r.staging, reporestore.PreviousConfigName), oldCfg); err != nil {
+		if err := r.d.Storage.SavePreviousConfig(oldCfg); err != nil {
 			return err
 		}
 	}
@@ -599,8 +597,8 @@ func (r *applyRun) placeExtendItem(ctx context.Context, item extendItem, renames
 		return err
 	}
 	if liveExists {
-		if err := reporestore.JournalAppend(r.fs, r.staging, reporestore.JournalOp{
-			Op: reporestore.JournalDisplace, Rel: item.rel,
+		if err := r.d.Storage.AppendJournal(valueobject.RestoreJournalOp{
+			Op: valueobject.RestoreJournalDisplace, Rel: item.rel,
 		}); err != nil {
 			return err
 		}
@@ -623,8 +621,8 @@ func (r *applyRun) placeExtendItem(ctx context.Context, item extendItem, renames
 	if item.displaceOnly {
 		return nil
 	}
-	if err := reporestore.JournalAppend(r.fs, r.staging, reporestore.JournalOp{
-		Op: reporestore.JournalPlace, Rel: item.rel, Staged: item.stagedRel,
+	if err := r.d.Storage.AppendJournal(valueobject.RestoreJournalOp{
+		Op: valueobject.RestoreJournalPlace, Rel: item.rel, Staged: item.stagedRel,
 	}); err != nil {
 		return err
 	}
@@ -698,7 +696,7 @@ func (r *applyRun) prepareExtendRoom(ctx context.Context, item extendItem, renam
 		if err := repoconversation.RenameRoomFiles(item.staged, rn.Label, rn.Title); err != nil {
 			return fmt.Errorf("rename staged room %s: %w", item.roomID, err)
 		}
-		r.res.Renames = append(r.res.Renames, reporestore.RoomRenameRecord{
+		r.res.Renames = append(r.res.Renames, valueobject.RoomRenameRecord{
 			ID: item.roomID, OldLabel: orig.Label, NewLabel: rn.Label,
 			OldTitle: orig.Title, NewTitle: rn.Title,
 		})
@@ -737,7 +735,7 @@ func (r *applyRun) roomNamesAt(metaPath string) (valueobject.RoomName, error) {
 func (r *applyRun) rollbackExtend(cause error) Outcome {
 	fs := r.fs
 	rolledBack := true
-	ops, err := reporestore.JournalRead(fs, r.staging)
+	ops, err := r.d.Storage.Journal()
 	if err != nil {
 		rolledBack = false
 		r.d.Log.Error("restore rollback: cannot read journal; keeping staging for retry", "error", err)
@@ -757,9 +755,8 @@ func (r *applyRun) rollbackExtend(cause error) Outcome {
 	// complete keeps marker and staging so the next boot retries; the
 	// operation is idempotent.
 	if r.marker != nil && r.marker.ConfigWritePending && r.d.ConfigPath != "" {
-		prevPath := filepath.Join(r.staging, reporestore.PreviousConfigName)
 		if r.marker.ConfigExisted {
-			b, err := fs.ReadFile(prevPath)
+			b, err := r.d.Storage.PreviousConfig()
 			if err != nil {
 				rolledBack = false
 				r.d.Log.Error("restore rollback: cannot read saved config copy", "error", err)
@@ -774,14 +771,14 @@ func (r *applyRun) rollbackExtend(cause error) Outcome {
 	}
 
 	r.finishExtendPreDir()
-	r.res.State = reporestore.ResultFailed
+	r.res.State = valueobject.RestoreFailed
 	r.res.RolledBack = rolledBack
 	r.res.Error = cause.Error()
 	r.res.At = r.d.Now()
 	r.res.Login = "kept"
 	r.res.Threads.After = r.countRooms()
 	if ok, _ := fs.Exists(r.d.StorageDir); ok {
-		if err := reporestore.WriteResult(r.d.StorageDir, &r.res); err != nil {
+		if err := r.d.Storage.SaveResult(&r.res); err != nil {
 			r.d.Log.Error("restore rollback: cannot write result record", "error", err)
 		}
 	}
@@ -802,14 +799,14 @@ func (r *applyRun) rollbackExtend(cause error) Outcome {
 // whether the op's end state is proven. False means the facts were
 // ambiguous or a move failed — the caller stops and preserves the
 // journal for a retry.
-func (r *applyRun) undoExtendOp(op reporestore.JournalOp) bool {
+func (r *applyRun) undoExtendOp(op valueobject.RestoreJournalOp) bool {
 	fs := r.fs
 	rel := filepath.FromSlash(op.Rel)
 	live := filepath.Join(r.d.StorageDir, rel)
 	switch op.Op {
-	case reporestore.JournalPlace:
+	case valueobject.RestoreJournalPlace:
 		// The staged path is <staging>/extend/<staged>.
-		staged := filepath.Join(r.staging, reporestore.ExtendName, filepath.FromSlash(op.Staged))
+		staged := r.d.Storage.ExtendItem(op.Staged)
 		stagedExists, err := lexists(fs, staged)
 		if err != nil {
 			r.d.Log.Error("restore rollback: cannot stat staged item", "rel", op.Rel, "error", err)
@@ -838,7 +835,7 @@ func (r *applyRun) undoExtendOp(op reporestore.JournalOp) bool {
 			return false
 		}
 		return true
-	case reporestore.JournalDisplace:
+	case valueobject.RestoreJournalDisplace:
 		if r.preDir == "" {
 			// A displace can only exist after the mark recorded the
 			// pre-restore dir — without it there is nowhere a parked

@@ -34,21 +34,6 @@ type messagePage struct {
 }
 
 func (s *server) list(c *gin.Context) {
-	// workerOf answers the complete set of one room's worker rooms — the
-	// parent's Workers tab — so it pages like channelLinked: offset, limit,
-	// projectId, and channelLinked do not combine with it. An empty value
-	// is absent.
-	workersOf := c.Query("workerOf")
-	if workersOf != "" {
-		if c.Query("offset") != "" || c.Query("limit") != "" {
-			transport.WriteProblem(c, 400, "invalid_argument", "workerOf answers every worker of the room; offset and limit do not apply")
-			return
-		}
-		if c.Query("projectId") != "" || c.Query("channelLinked") != "" || c.Query("automationRooms") != "" {
-			transport.WriteProblem(c, 400, "invalid_argument", "workerOf cannot be combined with projectId, channelLinked, or automationRooms")
-			return
-		}
-	}
 	// channelLinked=true answers the complete set of chat-linked rooms in one
 	// response — the sidebar's Channels section must never depend on a page —
 	// so offset and limit do not apply to it.
@@ -56,8 +41,8 @@ func (s *server) list(c *gin.Context) {
 	switch automation {
 	case "":
 	case "true":
-		if c.Query("projectId") != "" || c.Query("channelLinked") != "" || workersOf != "" {
-			transport.WriteProblem(c, 400, "invalid_argument", "automationRooms cannot be combined with projectId, channelLinked, or workerOf")
+		if c.Query("projectId") != "" || c.Query("channelLinked") != "" {
+			transport.WriteProblem(c, 400, "invalid_argument", "automationRooms cannot be combined with projectId or channelLinked")
 			return
 		}
 	default:
@@ -83,8 +68,8 @@ func (s *server) list(c *gin.Context) {
 	switch builds {
 	case "":
 	case "true":
-		if c.Query("projectId") != "" || c.Query("channelLinked") != "" || c.Query("automationRooms") != "" || workersOf != "" {
-			transport.WriteProblem(c, 400, "invalid_argument", "skillBuilds cannot be combined with projectId, channelLinked, automationRooms, or workerOf")
+		if c.Query("projectId") != "" || c.Query("channelLinked") != "" || c.Query("automationRooms") != "" {
+			transport.WriteProblem(c, 400, "invalid_argument", "skillBuilds cannot be combined with projectId, channelLinked, or automationRooms")
 			return
 		}
 	default:
@@ -98,9 +83,7 @@ func (s *server) list(c *gin.Context) {
 	q := c.Query("q")
 	var infos []drepo.ConversationInfo
 	var err error
-	if workersOf != "" {
-		infos, err = s.reads.Workers(c.Request.Context(), workersOf)
-	} else if builds == "true" {
+	if builds == "true" {
 		infos, err = s.reads.SkillBuilds(c.Request.Context())
 	} else {
 		infos, err = s.reads.List(c.Request.Context())
@@ -126,11 +109,6 @@ func (s *server) list(c *gin.Context) {
 	total := len(infos)
 	var page []drepo.ConversationInfo
 	switch {
-	case workersOf != "":
-		// Workers already answers the complete set.
-		page = infos
-		total = len(page)
-		offset, limit = 0, total
 	case linked == "true":
 		page = slices.DeleteFunc(infos, func(i drepo.ConversationInfo) bool { return len(i.ChatLinks) == 0 })
 		total = len(page)

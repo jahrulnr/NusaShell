@@ -195,6 +195,9 @@ func TestParseCallPurposeMedia(t *testing.T) {
 			t.Errorf("CallPurpose %q does not round-trip", v)
 		}
 	}
+	if got, ok := ParseCallPurpose("critic"); !ok || got != CallPurposeCritic {
+		t.Errorf("ParseCallPurpose(critic) = %q/%v, want the fusion critic's purpose", got, ok)
+	}
 	if _, ok := ParseCallPurpose("bogus"); ok {
 		t.Error("ParseCallPurpose accepted an unknown purpose")
 	}

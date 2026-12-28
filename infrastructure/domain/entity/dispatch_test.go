@@ -47,12 +47,7 @@ func TestFromTable(t *testing.T) {
 	if line.From() != "thread @lion Heartbeat runs (c_1)" {
 		t.Fatalf("relay = %q", line.From())
 	}
-	relay.Worker = true
-	line.SetRelay(relay)
-	if line.From() != "parent thread @lion Heartbeat runs (c_1)" {
-		t.Fatalf("worker = %q", line.From())
-	}
-	relay.Worker, relay.Resident = false, true
+	relay.Resident = true
 	line.SetRelay(relay)
 	if line.From() != "NusaBoss (c_1)" {
 		t.Fatalf("resident = %q", line.From())

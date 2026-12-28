@@ -44,9 +44,9 @@ func TestSetBuildRefusesBadShapes(t *testing.T) {
 	}
 }
 
-// A builder room is a system kind like the review, worker, sidekick,
-// watch, resident, fusion-lead, and studio rooms: it never shares one
-// room with another.
+// A builder room is a system kind like the review, sidekick, watch,
+// resident, fusion-lead, and studio rooms: it never shares one room with
+// another.
 func TestSetBuildRefusesOtherSystemKinds(t *testing.T) {
 	b := mustBuild(t, valueobject.SkillBuildOwner, "")
 	for _, tc := range []struct {
@@ -54,7 +54,6 @@ func TestSetBuildRefusesOtherSystemKinds(t *testing.T) {
 		prepare func(*Conversation) error
 	}{
 		{"review", func(c *Conversation) error { return c.SetReviewOf("conv:c_src") }},
-		{"worker", func(c *Conversation) error { return c.SetWorker("c_parent", "", "", false) }},
 		{"sidekick", func(c *Conversation) error { return c.SetSidekickOf("c_lead") }},
 		{"watch", func(c *Conversation) error { return c.SetWatchOf("c_res") }},
 		{"resident", func(c *Conversation) error { c.SetResident(true); return nil }},

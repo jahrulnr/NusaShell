@@ -77,7 +77,6 @@ func NewConfig() Config {
 	// own default, then the provider's.
 	c.Models.Threads.Effort = enum.EffortDefault
 	c.Models.Chat.Effort = enum.EffortDefault
-	c.Models.Worker.Effort = enum.EffortDefault
 	// The events leaves are per-category switches that only exist once the
 	// owner turns one off; the schema document still carries every category
 	// so `config set notifications.events.<category>` resolves. A file
@@ -221,9 +220,11 @@ func validate(raw []byte, strict bool) (Config, error) {
 // shipped in 0.2.0 and bounded how long after the cut an automatic
 // continuation could run; the window measured the wrong dimension —
 // downtime the harness was dead for is not staleness — and the crash-loop
-// budget became the only bound. Dropping the keys before the strict
-// decode keeps every other unknown key rejected.
-var retiredKeys = []string{"tools", "skills.review.max_iterations", "symbols", "terminal.memory.aggregate_fraction", "terminal.memory.per_job_max", "terminal.memory.max_workloads", "conversation.auto_continue_window"}
+// budget became the only bound. "models.worker" and "conversation.workers_max_*"
+// shipped in 0.2.1 for the read-only workers a thread could spawn; fusions
+// replaced them. Dropping the keys before the strict decode keeps every other
+// unknown key rejected.
+var retiredKeys = []string{"tools", "skills.review.max_iterations", "symbols", "terminal.memory.aggregate_fraction", "terminal.memory.per_job_max", "terminal.memory.max_workloads", "conversation.auto_continue_window", "models.worker", "conversation.workers_max_concurrent", "conversation.workers_max_per_turn"}
 
 // dropRetiredKeys removes retired keys from a config document ahead of
 // strict decoding. A document that does not unmarshal as a JSON object is

@@ -622,7 +622,7 @@ type reviewActor struct {
 	Model     string
 	Agent     bool // an agent runtime's model is unknown to the harness
 	Effort    enum.Effort
-	Role      string // "", "lead", "sidekick", "worker"
+	Role      string // "", "lead", "sidekick"
 	Bucket    string
 	From, To  time.Time
 }
@@ -649,16 +649,14 @@ func (a reviewActor) label() string {
 	return s
 }
 
-// reviewRole names the room's place in a fusion or worker pairing; "" for
-// an ordinary room.
+// reviewRole names the room's place in a fusion pairing; "" for an ordinary
+// room.
 func reviewRole(c *aggregate.Conversation) string {
 	switch {
 	case c.FusionID() != "":
 		return "lead"
 	case c.SidekickOf() != "":
 		return "sidekick"
-	case c.WorkerOf() != "":
-		return "worker"
 	}
 	return ""
 }

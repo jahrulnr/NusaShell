@@ -18,6 +18,7 @@ import (
 type Reader interface {
 	Get(ctx context.Context, id string) (appprovider.ProviderInfo, error)
 	List(ctx context.Context) ([]appprovider.ProviderInfo, error)
+	ModelList(ctx context.Context, id string) (appprovider.ModelList, error)
 	DiscoverUpstreams(ctx context.Context, id, modelID string) ([]dservice.Upstream, error)
 }
 
@@ -71,6 +72,7 @@ func Register(api *gin.RouterGroup, d Deps) {
 	if d.Reads != nil {
 		api.GET("/providers", catalogTransport(s.list))
 		api.GET("/providers/:id", s.get)
+		api.GET("/providers/:id/models", s.models)
 		api.GET("/providers/:id/upstreams", s.upstreams)
 	}
 	if d.Media != nil {

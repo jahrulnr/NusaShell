@@ -38,11 +38,9 @@ type Attempt struct {
 	tools           int
 	toolSchemaBytes int
 
-	start     time.Time
-	first     time.Time
-	before    valueobject.Usage
-	msgBefore int
-	rawUsage  valueobject.RawTokenUsage
+	start    time.Time
+	first    time.Time
+	rawUsage valueobject.RawTokenUsage
 }
 
 // NewAttempt opens the metrics window for one send. messages is the wire
@@ -53,7 +51,7 @@ type Attempt struct {
 // marshaled size is measured here so adapters stay free of byte
 // accounting. The model itself (not just its id) rides along so Record
 // can price the attempt from the model's rate card.
-func NewAttempt(conv *aggregate.Conversation, prov *aggregate.Provider, model entity.Model, stream bool, requestBytes, messages, toolCount int, toolSchemas any) *Attempt {
+func NewAttempt(prov *aggregate.Provider, model entity.Model, stream bool, requestBytes, messages, toolCount int, toolSchemas any) *Attempt {
 	a := &Attempt{
 		provider:     prov.ID(),
 		model:        model,
@@ -62,8 +60,6 @@ func NewAttempt(conv *aggregate.Conversation, prov *aggregate.Provider, model en
 		messages:     messages,
 		tools:        toolCount,
 		start:        time.Now(),
-		before:       conv.Usage(),
-		msgBefore:    len(conv.Messages()),
 	}
 	if toolCount > 0 {
 		if raw, err := json.Marshal(toolSchemas); err == nil {
@@ -116,24 +112,23 @@ func (a *Attempt) CaptureRawUsage(u valueobject.RawTokenUsage) {
 // status/error_kind instead — a failed attempt still carries the usage
 // the provider reported, for an empty answer or a canceled stream's
 // partial reply. Token counters
-// are the attempt's deltas off the conversation's accumulated usage, so
-// earlier turns never leak into this call's row. Cost is priced from the
-// model's rate card over those deltas; a model with all four rates zero
-// records a nil cost (unknown, not free). Diagnostics never break a send:
+// are the usage the attempt answered with, so earlier turns never leak
+// into this call's row. Cost is priced from the model's rate card over
+// those counters; a model with all four rates zero records a nil cost
+// (unknown, not free). Diagnostics never break a send:
 // a nil store, conversation, or receiver is a no-op, a Record error is
 // swallowed, and the insert rides WithoutCancel so a canceled turn still
 // records. A panic unwinding through the caller's defer arrives as a nil
 // err and records "ok" — the crash itself is the louder signal there; the
 // row only claims a verdict for attempts that returned.
-func (a *Attempt) Record(ctx context.Context, calls drepo.ModelCalls, conv *aggregate.Conversation, err error) {
+func (a *Attempt) Record(ctx context.Context, calls drepo.ModelCalls, conv *aggregate.Conversation, reply entity.TextReply, err error) {
 	if a == nil || calls == nil || conv == nil {
 		return
 	}
-	after := conv.Usage()
-	input := after.InputTokens() - a.before.InputTokens()
-	cacheRead := after.CacheReadTokens() - a.before.CacheReadTokens()
-	cacheWrite := after.CacheWriteTokens() - a.before.CacheWriteTokens()
-	output := after.OutputTokens() - a.before.OutputTokens()
+	input := reply.Usage.InputTokens()
+	cacheRead := reply.Usage.CacheReadTokens()
+	cacheWrite := reply.Usage.CacheWriteTokens()
+	output := reply.Usage.OutputTokens()
 	conversationID := conv.ID()
 	if valueobject.CallRoomless(ctx) {
 		conversationID = ""
@@ -147,7 +142,7 @@ func (a *Attempt) Record(ctx context.Context, calls drepo.ModelCalls, conv *aggr
 		Purpose:         valueobject.CallPurposeOf(ctx),
 		Stream:          a.stream,
 		StatusCode:      http.StatusOK,
-		FinishReason:    a.finishReason(conv),
+		FinishReason:    a.finishReason(reply),
 		Input:           input,
 		CacheRead:       cacheRead,
 		CacheWrite:      cacheWrite,
@@ -195,17 +190,12 @@ func (a *Attempt) ttft() time.Duration {
 	return a.first.Sub(a.start)
 }
 
-// finishReason reads the verdict off the message this attempt appended —
-// identified by history growth, not by position, so a failed send that
-// appended nothing cannot leak an older turn's finish into its row. A
-// partial (canceled) commit carries no verdict and reports "".
-func (a *Attempt) finishReason(conv *aggregate.Conversation) string {
-	msgs := conv.Messages()
-	if len(msgs) <= a.msgBefore {
+// finishReason reads the verdict off the reply's message — an attempt that
+// kept none cannot leak an older turn's finish into its row. A partial
+// (canceled) commit carries no verdict and reports "".
+func (a *Attempt) finishReason(reply entity.TextReply) string {
+	if reply.Message == nil || reply.Message.Role() != enum.RoleAssistant {
 		return ""
 	}
-	if last := msgs[len(msgs)-1]; last.Role() == enum.RoleAssistant {
-		return last.FinishReason().String()
-	}
-	return ""
+	return reply.Message.FinishReason().String()
 }

@@ -68,8 +68,8 @@ func TestRoomToolSetWireStableAcrossTurnsAndFold(t *testing.T) {
 	conv := projectConv(t, "room")
 	conv.ActivateToolFamilies("browser", "memory")
 
-	baseline := wireJSON(roomToolSchemas(ctx, conv, driver, summary).wire)
-	if again := wireJSON(roomToolSchemas(ctx, conv, driver, summary).wire); again != baseline {
+	baseline := wireJSON(roomToolSchemas(ctx, conv, driver, summary, false).wire)
+	if again := wireJSON(roomToolSchemas(ctx, conv, driver, summary, false).wire); again != baseline {
 		t.Fatal("a second turn moved tools[] with an unchanged active set")
 	}
 
@@ -91,7 +91,7 @@ func TestRoomToolSetWireStableAcrossTurnsAndFold(t *testing.T) {
 	if got := conv.ToolFamilies(); !slices.Equal(got, []string{"browser", "memory"}) {
 		t.Fatalf("fold changed the active set: %v", got)
 	}
-	if after := wireJSON(roomToolSchemas(ctx, conv, driver, summary).wire); after != baseline {
+	if after := wireJSON(roomToolSchemas(ctx, conv, driver, summary, false).wire); after != baseline {
 		t.Fatal("the fold moved tools[] with an unchanged active set")
 	}
 }
@@ -105,8 +105,8 @@ func TestToolFamiliesActivationChangesWireExactlyOnce(t *testing.T) {
 	driver := familyDriver(t)
 	conv := projectConv(t, "room")
 
-	before := wireJSON(roomToolSchemas(ctx, conv, driver, summary).wire)
-	names := wireNames(roomToolSchemas(ctx, conv, driver, summary).wire)
+	before := wireJSON(roomToolSchemas(ctx, conv, driver, summary, false).wire)
+	names := wireNames(roomToolSchemas(ctx, conv, driver, summary, false).wire)
 	for _, deferred := range []string{"browser_navigate", "memory_recall", "board_create", "chat_list", "conversation_stop", "generate_image"} {
 		if slices.Contains(names, deferred) {
 			t.Fatalf("inactive family member %q rode tools[]: %v", deferred, names)
@@ -126,11 +126,11 @@ func TestToolFamiliesActivationChangesWireExactlyOnce(t *testing.T) {
 	if added := conv.ActivateToolFamilies("browser"); !slices.Equal(added, []string{"browser"}) {
 		t.Fatalf("ActivateToolFamilies(browser) added %v", added)
 	}
-	after := wireJSON(roomToolSchemas(ctx, conv, driver, summary).wire)
+	after := wireJSON(roomToolSchemas(ctx, conv, driver, summary, false).wire)
 	if after == before {
 		t.Fatal("activation did not change tools[]")
 	}
-	names = wireNames(roomToolSchemas(ctx, conv, driver, summary).wire)
+	names = wireNames(roomToolSchemas(ctx, conv, driver, summary, false).wire)
 	// The whole surface, in order: core tools sorted, the harness
 	// schemas, then active families in table order — browser before
 	// memory though memory activated first — members in driver order,
@@ -151,7 +151,7 @@ func TestToolFamiliesActivationChangesWireExactlyOnce(t *testing.T) {
 	if added := conv.ActivateToolFamilies("browser", "memory"); len(added) != 0 {
 		t.Fatalf("re-activation added %v", added)
 	}
-	if again := wireJSON(roomToolSchemas(ctx, conv, driver, summary).wire); again != after {
+	if again := wireJSON(roomToolSchemas(ctx, conv, driver, summary, false).wire); again != after {
 		t.Fatal("re-activation moved tools[]")
 	}
 }
@@ -161,7 +161,7 @@ func TestToolFamiliesActivationChangesWireExactlyOnce(t *testing.T) {
 // waits for tool_load.
 func TestRoomToolsResidentKeepsChatFamily(t *testing.T) {
 	driver := familyDriver(t)
-	names := func(conv *aggregate.Conversation) []string { return wireNames(RoomTools(conv, driver)) }
+	names := func(conv *aggregate.Conversation) []string { return wireNames(RoomTools(conv, driver, false)) }
 
 	resident := seedConv(t, "resident")
 	resident.SetResident(true)
@@ -387,26 +387,27 @@ type turnWireProbe struct {
 	wires [][]string
 }
 
-func (p *turnWireProbe) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (p *turnWireProbe) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	p.seq++
 	p.wires = append(p.wires, wireNames(conv.Tools()))
 	if p.seq > 1 {
 		msg, _ := entity.NewMessage(enum.RoleAssistant, "done")
 		msg.SetFinishReason(enum.FinishReasonStop)
-		conv.Append(msg)
-		return nil
+		tr.Message = &msg
+		return tr, nil
 	}
 	msg, _ := entity.NewMessage(enum.RoleAssistant, "")
 	for i, sc := range p.calls {
 		call, err := entity.NewToolCall(fmt.Sprintf("call_%d", i), sc.name, sc.input, enum.TooltypeOrigin)
 		if err != nil {
-			return err
+			return tr, err
 		}
 		msg.AddToolCall(call)
 	}
 	msg.SetFinishReason(enum.FinishReasonToolCalls)
-	conv.Append(msg)
-	return nil
+	tr.Message = &msg
+	return tr, nil
 }
 
 // End to end through dispatch in ONE turn: the model calls tool_load for
@@ -588,7 +589,7 @@ func TestBuiltinInventoryPolicyFilter(t *testing.T) {
 	d := Deps{Credentials: testCredentials{}, Convs: repoconversation.NewConversationRepository(t.TempDir())}
 	conv := seedRoom(t, d.Convs, "room", "hi")
 
-	text := builtinInventoryText(ctx, conv, driver)
+	text := builtinInventoryText(ctx, conv, driver, false)
 	if text == "" {
 		t.Fatal("scoped inventory rendered nothing")
 	}
@@ -611,7 +612,7 @@ func TestBuiltinInventoryResidentHasNoChat(t *testing.T) {
 	conv.SetResident(true)
 	driver := familyDriver(t)
 
-	if got := builtinInventoryText(t.Context(), conv, driver); strings.Contains(got, "\nchat: ") {
+	if got := builtinInventoryText(t.Context(), conv, driver, false); strings.Contains(got, "\nchat: ") {
 		t.Fatalf("resident inventory listed the exempt chat family:\n%s", got)
 	}
 }
@@ -915,7 +916,7 @@ func TestBuiltinInventoryBoardFollowsProject(t *testing.T) {
 	driver := familyDriver(t)
 
 	boardMembers := func(conv *aggregate.Conversation) []string {
-		return inventoryFamily(builtinInventoryText(t.Context(), conv, driver), "board")
+		return inventoryFamily(builtinInventoryText(t.Context(), conv, driver, false), "board")
 	}
 
 	plain := seedRoom(t, d.Convs, "plain", "hi")
@@ -923,7 +924,7 @@ func TestBuiltinInventoryBoardFollowsProject(t *testing.T) {
 		t.Fatalf("project-less inventory listed board members %v", got)
 	}
 	// And no other family's member list carries a board_* name either.
-	text := builtinInventoryText(t.Context(), plain, driver)
+	text := builtinInventoryText(t.Context(), plain, driver, false)
 	for line := range strings.SplitSeq(text, "\n") {
 		for name := range strings.SplitSeq(strings.TrimPrefix(line[strings.Index(line, ":")+1:], " "), ", ") {
 			if strings.HasPrefix(name, "board_") {

@@ -98,7 +98,7 @@ func pendingCallRoom(t *testing.T, d Deps, bundle EnvironmentBundle, convID stri
 	}
 	m.SetFinishReason(enum.FinishReasonToolCalls)
 	conv.Append(m)
-	conv.SetTools(roomToolSchemas(t.Context(), conv, bundle, d.SummaryTool).wire)
+	conv.SetTools(roomToolSchemas(t.Context(), conv, bundle, d.SummaryTool, false).wire)
 	if err := d.Convs.Save(t.Context(), conv); err != nil {
 		t.Fatal(err)
 	}

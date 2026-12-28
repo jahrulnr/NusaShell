@@ -38,6 +38,10 @@ func (f *fakeReader) Get(_ context.Context, id string) (appprovider.ProviderInfo
 	return appprovider.ProviderInfo{}, nil
 }
 
+func (f *fakeReader) ModelList(context.Context, string) (appprovider.ModelList, error) {
+	return appprovider.ModelList{}, nil
+}
+
 func (f *fakeReader) DiscoverUpstreams(context.Context, string, string) ([]dservice.Upstream, error) {
 	return nil, nil
 }

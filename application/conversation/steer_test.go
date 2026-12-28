@@ -56,13 +56,14 @@ type gatedScriptSvc struct {
 	prevSeen string
 }
 
-func (s *gatedScriptSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *gatedScriptSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	var m entity.Message
 	if s.calls.Add(1) == 1 {
 		m, _ = entity.NewMessage(enum.RoleAssistant, "need a tool")
 		tc, err := entity.NewToolCall("call_1", "gated", "{}", enum.TooltypeOrigin)
 		if err != nil {
-			return err
+			return tr, err
 		}
 		m.AddToolCall(tc)
 		m.SetFinishReason(enum.FinishReasonToolCalls)
@@ -73,8 +74,8 @@ func (s *gatedScriptSvc) Send(_ context.Context, conv *aggregate.Conversation, _
 		m, _ = entity.NewMessage(enum.RoleAssistant, "done")
 		m.SetFinishReason(enum.FinishReasonStop)
 	}
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
 }
 
 // gatedStack wires a room bound to the scripted provider and the gated
@@ -211,7 +212,8 @@ type parkedSvc struct {
 	lastSeen string
 }
 
-func (s *parkedSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *parkedSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	if s.calls.Add(1) == 1 {
 		select {
 		case s.entered <- struct{}{}:
@@ -220,15 +222,15 @@ func (s *parkedSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *agg
 		<-s.release
 		m, _ := entity.NewMessage(enum.RoleAssistant, "first answer")
 		m.SetFinishReason(enum.FinishReasonStop)
-		conv.Append(m)
-		return nil
+		tr.Message = &m
+		return tr, nil
 	}
 	msgs := conv.Messages()
 	s.lastSeen = msgs[len(msgs)-1].Content()
 	m, _ := entity.NewMessage(enum.RoleAssistant, "done")
 	m.SetFinishReason(enum.FinishReasonStop)
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
 }
 
 // parkedStack wires a room whose provider call parks until released — the

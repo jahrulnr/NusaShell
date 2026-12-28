@@ -108,6 +108,11 @@ type AgentPrompt struct {
 	// permission request from the contact's access rules instead of the
 	// owner's policy or broker.
 	AlwaysAsk bool
+	// ReadOnly marks a review-only turn (a fusion critic): the runtime
+	// opens a fresh session that cannot resume the owner's, applies only the
+	// model and thinking-effort picks, requires and confirms a read-only mode
+	// before prompting, and refuses its file writes and terminal commands.
+	ReadOnly bool
 
 	// OnStarted runs once, after the current prompt is sent to the agent.
 	// It must not block. Nil skips the notification.

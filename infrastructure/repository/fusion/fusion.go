@@ -37,7 +37,7 @@ func (r *Repository) changed(id string, deleted bool) {
 
 var _ drepo.Fusion = (*Repository)(nil)
 
-const cols = `id, name, description, lead_agent_id, lead_agent_model, lead_provider_id, lead_model_id, lead_effort, lead_options, sidekick_agent_id, sidekick_agent_model, sidekick_provider_id, sidekick_model_id, sidekick_effort, sidekick_options, created_at, updated_at, wait_target_minutes, wait_unlimited_with_progress`
+const cols = `id, name, description, lead_agent_id, lead_agent_model, lead_provider_id, lead_model_id, lead_effort, lead_options, sidekick_agent_id, sidekick_agent_model, sidekick_provider_id, sidekick_model_id, sidekick_effort, sidekick_options, critic_agent_id, critic_agent_model, critic_provider_id, critic_model_id, critic_effort, critic_options, created_at, updated_at, wait_target_minutes, wait_unlimited_with_progress`
 
 func (r *Repository) List(ctx context.Context) ([]*aggregate.Fusion, error) {
 	rows, err := r.db.QueryContext(ctx, `SELECT `+cols+` FROM fusions ORDER BY created_at, id`)
@@ -71,7 +71,7 @@ func (r *Repository) Save(ctx context.Context, f *aggregate.Fusion, readAt time.
 		return err
 	}
 	if readAt.IsZero() {
-		_, err := r.db.ExecContext(ctx, `INSERT INTO fusions (`+cols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		_, err := r.db.ExecContext(ctx, `INSERT INTO fusions (`+cols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			append(append([]any{f.ID()}, fields...), f.CreatedAt().UnixNano(), f.UpdatedAt().UnixNano(),
 				f.WaitTargetMinutes(), f.WaitUnlimitedWithProgress())...)
 		if err != nil && r.exists(ctx, f.ID()) {
@@ -83,7 +83,7 @@ func (r *Repository) Save(ctx context.Context, f *aggregate.Fusion, readAt time.
 		r.changed(f.ID(), false)
 		return nil
 	}
-	res, err := r.db.ExecContext(ctx, `UPDATE fusions SET name = ?, description = ?, lead_agent_id = ?, lead_agent_model = ?, lead_provider_id = ?, lead_model_id = ?, lead_effort = ?, lead_options = ?, sidekick_agent_id = ?, sidekick_agent_model = ?, sidekick_provider_id = ?, sidekick_model_id = ?, sidekick_effort = ?, sidekick_options = ?, updated_at = ?, wait_target_minutes = ?, wait_unlimited_with_progress = ? WHERE id = ? AND updated_at = ?`,
+	res, err := r.db.ExecContext(ctx, `UPDATE fusions SET name = ?, description = ?, lead_agent_id = ?, lead_agent_model = ?, lead_provider_id = ?, lead_model_id = ?, lead_effort = ?, lead_options = ?, sidekick_agent_id = ?, sidekick_agent_model = ?, sidekick_provider_id = ?, sidekick_model_id = ?, sidekick_effort = ?, sidekick_options = ?, critic_agent_id = ?, critic_agent_model = ?, critic_provider_id = ?, critic_model_id = ?, critic_effort = ?, critic_options = ?, updated_at = ?, wait_target_minutes = ?, wait_unlimited_with_progress = ? WHERE id = ? AND updated_at = ?`,
 		append(fields, f.UpdatedAt().UnixNano(), f.WaitTargetMinutes(), f.WaitUnlimitedWithProgress(), f.ID(), readAt.UnixNano())...)
 	if err != nil {
 		return err
@@ -99,10 +99,17 @@ func (r *Repository) Save(ctx context.Context, f *aggregate.Fusion, readAt time.
 }
 
 // sideFields are the columns after the name and description: the lead's six,
-// then the sidekick's six — runtime, effort, and options.
+// then the sidekick's six, then the critic's six — runtime, effort, and
+// options. A fusion with no critic writes six empty strings.
 func sideFields(f *aggregate.Fusion) ([]any, error) {
 	out := []any{f.Name(), f.Description()}
-	for _, side := range []valueobject.FusionSide{f.Lead(), f.Sidekick()} {
+	sides := []valueobject.FusionSide{f.Lead(), f.Sidekick()}
+	if critic, ok := f.Critic(); ok {
+		sides = append(sides, critic)
+	} else {
+		sides = append(sides, valueobject.FusionSide{})
+	}
+	for _, side := range sides {
 		b := side.Binding()
 		options := ""
 		if opts := side.Options(); len(opts) > 0 {
@@ -139,11 +146,13 @@ type scanner interface{ Scan(dest ...any) error }
 func scan(s scanner) (*aggregate.Fusion, error) {
 	var id, name, desc, lAgent, lAgentModel, lProvider, lModel, lEffort, lOptions string
 	var sAgent, sAgentModel, sProvider, sModel, sEffort, sOptions string
+	var cAgent, cAgentModel, cProvider, cModel, cEffort, cOptions string
 	var created, updated int64
 	var waitTarget int
 	var waitUnlimited bool
 	if err := s.Scan(&id, &name, &desc, &lAgent, &lAgentModel, &lProvider, &lModel, &lEffort, &lOptions,
-		&sAgent, &sAgentModel, &sProvider, &sModel, &sEffort, &sOptions, &created, &updated,
+		&sAgent, &sAgentModel, &sProvider, &sModel, &sEffort, &sOptions,
+		&cAgent, &cAgentModel, &cProvider, &cModel, &cEffort, &cOptions, &created, &updated,
 		&waitTarget, &waitUnlimited); err != nil {
 		return nil, err
 	}
@@ -165,6 +174,15 @@ func scan(s scanner) (*aggregate.Fusion, error) {
 	}
 	if err := f.SetPair(lead, sidekick); err != nil {
 		return nil, corrupt(err)
+	}
+	// All empty critic columns are a fusion with no critic — what every
+	// fusion saved before the critic existed reads as.
+	if cAgent != "" || cAgentModel != "" || cProvider != "" || cModel != "" || cEffort != "" || cOptions != "" {
+		critic, err := side(cAgent, cAgentModel, cProvider, cModel, cEffort, cOptions)
+		if err != nil {
+			return nil, corrupt(err)
+		}
+		f.SetCritic(critic)
 	}
 	if err := f.SetWaitSettings(waitTarget, waitUnlimited); err != nil {
 		return nil, corrupt(err)

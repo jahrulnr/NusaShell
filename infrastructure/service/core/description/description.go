@@ -49,7 +49,9 @@ func (a *Adapter) Describe(ctx context.Context, prov *aggregate.Provider, key, a
 		return "", err
 	}
 	conv.Append(user)
-	if err := text.Send(ctx, conv, prov, key, accountID, model.ApplyUnknownContextDefaults(), nil); err != nil {
+	reply, err := text.Send(ctx, conv, prov, key, accountID, model.ApplyUnknownContextDefaults(), nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		return "", err
 	}
 	last := conv.Last()

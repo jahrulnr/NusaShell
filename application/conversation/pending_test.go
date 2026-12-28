@@ -408,7 +408,7 @@ type blockingCompactSvc struct {
 	once    sync.Once
 }
 
-func (s *blockingCompactSvc) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, _ string, _ string, model entity.Model, h event.TurnEventHandler) error {
+func (s *blockingCompactSvc) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, _ string, _ string, model entity.Model, h event.TurnEventHandler) (entity.TextReply, error) {
 	// Only the fold's own scratch dialogue holds: the room's ordinary turns run
 	// through the same service and must not block.
 	if isFoldRequest(conv) {

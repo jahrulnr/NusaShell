@@ -16,7 +16,6 @@ import (
 	apprestore "github.com/jahrulnr/nusashell/application/restore"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/internal/transport"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
-	reporestore "github.com/jahrulnr/nusashell/infrastructure/repository/restore"
 )
 
 // Service is the restore use case. *apprestore.App satisfies it.
@@ -27,7 +26,7 @@ type Service interface {
 	Discard()
 	Confirm(ctx context.Context, req apprestore.ConfirmRequest) (apprestore.Progress, error)
 	ConfirmProgress() apprestore.Progress
-	LastResult() (*reporestore.ResultRecord, error)
+	LastResult() (*valueobject.RestoreResult, error)
 	ClearResult() error
 }
 
@@ -131,10 +130,10 @@ type previewDTO struct {
 }
 
 type stateDTO struct {
-	Intake     intakeDTO                 `json:"intake"`
-	Preview    *previewDTO               `json:"preview"`
-	LastResult *reporestore.ResultRecord `json:"lastResult"`
-	Confirm    apprestore.Progress       `json:"confirm"`
+	Intake     intakeDTO                  `json:"intake"`
+	Preview    *previewDTO                `json:"preview"`
+	LastResult *valueobject.RestoreResult `json:"lastResult"`
+	Confirm    apprestore.Progress        `json:"confirm"`
 }
 
 func projectIntake(i apprestore.Intake) intakeDTO {

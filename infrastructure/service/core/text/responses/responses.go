@@ -73,30 +73,30 @@ func codexPlanEndpoint(endpoint string) bool {
 	return enum.ChatGPT.MatchesEndpoint(endpoint)
 }
 
-// Send performs one responses attempt — request marshal, POST, decode,
-// then append the assistant message and usage onto conv. Stream mode is
+// Send performs one responses attempt — request marshal, POST, decode — and
+// answers what came back. It reads conv and never changes it. Stream mode is
 // selected by prov; events reach onEvent uniformly either way.
-func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, key string, accountID string, model entity.Model, onEvent event.TurnEventHandler) (retErr error) {
+func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, key string, accountID string, model entity.Model, onEvent event.TurnEventHandler) (reply entity.TextReply, retErr error) {
 	stream := prov.StreamMode()
 	body, err := encodeRequest(conv, model, stream, wire.MediaRoot{Dir: coretext.FileRoot(conv, s.fileRoot), Store: s.fileStore, Readers: s.readers}, prov.Endpoint())
 	if err != nil {
-		return err
+		return reply, err
 	}
 	raw, err := json.Marshal(body)
 	if err != nil {
-		return err
+		return reply, err
 	}
 	s.logAppend(ctx, "provider.request", json.RawMessage(raw))
 
-	att := coretext.NewAttempt(conv, prov, model, stream, len(raw), len(body.Input), len(body.Tools), body.Tools)
-	defer func() { att.Record(ctx, s.calls, conv, retErr) }()
+	att := coretext.NewAttempt(prov, model, stream, len(raw), len(body.Input), len(body.Tools), body.Tools)
+	defer func() { att.Record(ctx, s.calls, conv, reply, retErr) }()
 
 	// prov.Endpoint() is the provider's base URL (e.g.
 	// https://api.openai.com/v1); this wire lives at /responses under it.
 	url := strings.TrimRight(prov.Endpoint(), "/") + "/responses"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(raw))
 	if err != nil {
-		return err
+		return reply, err
 	}
 	req.Header.Set("User-Agent", wire.UserAgent())
 	// Bearer auth is canonical on this surface.
@@ -128,7 +128,7 @@ func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *
 
 	resp, err := coretext.DoRequest(ctx, s.client, req)
 	if err != nil {
-		return err
+		return reply, err
 	}
 	defer resp.Body.Close()
 
@@ -137,7 +137,7 @@ func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *
 		s.logAppend(ctx, "provider.error", map[string]any{
 			"status": resp.StatusCode, "request_id": resp.Header.Get("x-request-id"), "body": json.RawMessage(raw),
 		})
-		return wire.WithRetryAfter(statusError(resp.StatusCode, raw), wire.RetryAfter(resp.Header.Get("Retry-After")))
+		return reply, wire.WithRetryAfter(statusError(resp.StatusCode, raw), wire.RetryAfter(resp.Header.Get("Retry-After")))
 	}
 
 	if stream {
@@ -158,12 +158,13 @@ func (s *Service) CanPingCache(prov *aggregate.Provider, model entity.Model) boo
 	return !ok
 }
 
-// unaryResponse decodes the full body, appends the message, and emits the
+// unaryResponse decodes the full body and answers the reply, emitting the
 // synthetic delta+finished pair the port promises non-stream callers.
-func (s *Service) unaryResponse(ctx context.Context, resp *http.Response, conv *aggregate.Conversation, onEvent event.TurnEventHandler, att *coretext.Attempt) error {
+func (s *Service) unaryResponse(ctx context.Context, resp *http.Response, conv *aggregate.Conversation, onEvent event.TurnEventHandler, att *coretext.Attempt) (entity.TextReply, error) {
+	var reply entity.TextReply
 	raw, err := wire.ReadBody(ctx, resp.Body, s.idle)
 	if err != nil {
-		return err
+		return reply, err
 	}
 	s.logAppend(ctx, "provider.response", map[string]any{
 		"request_id": resp.Header.Get("x-request-id"),
@@ -171,38 +172,35 @@ func (s *Service) unaryResponse(ctx context.Context, resp *http.Response, conv *
 	})
 	var rb ResponseBody
 	if err := json.Unmarshal(raw, &rb); err != nil {
-		return apperror.New(502, "malformed upstream body", err)
+		return reply, apperror.New(502, "malformed upstream body", err)
 	}
 	att.CaptureRawUsage(rb.Usage.rawUsage())
 	if rb.Status == "failed" {
 		// Same payload shape as the streamed response.failed event —
 		// streamFailure owns the routing remaps for both.
-		return wire.WithRetryAfter(streamFailure(&rb, raw), wire.RetryAfter(resp.Header.Get("Retry-After")))
+		return reply, wire.WithRetryAfter(streamFailure(&rb, raw), wire.RetryAfter(resp.Header.Get("Retry-After")))
 	}
 	// Usage first: a reply the checks below refuse was billed all the same.
 	usage, err := decodeUsage(rb.Usage)
 	if err != nil {
-		return err
+		return reply, err
 	}
-	conv.AddUsage(usage)
+	reply.Usage = usage
 	msg, meta, err := decodeResponse(&rb)
 	if err != nil {
-		return err
+		return reply, err
 	}
 	if err := coretext.EmptyAnswerError(ctx, msg, meta.artifacts, "", []json.RawMessage{raw}); err != nil {
-		return err
+		return reply, err
 	}
-	conv.Append(msg)
+	reply.Message = &msg
 	if meta.reasoning != "" {
 		// decodeResponse collects summary_text parts from this response.
 		emit(onEvent, event.NewReasoningSummaryEvent(meta.reasoning))
 	}
 	emit(onEvent, event.NewDeltaEvent(msg.Content()))
-	for _, tc := range msg.ToolCalls() {
-		emit(onEvent, event.NewToolCallEvent(tc))
-	}
-	emit(onEvent, event.NewFinishedEvent(msg.FinishReason(), usage))
-	return nil
+	coretext.Finish(onEvent, msg, usage, nil)
+	return reply, nil
 }
 
 func emit(h event.TurnEventHandler, e event.TurnEvent) {

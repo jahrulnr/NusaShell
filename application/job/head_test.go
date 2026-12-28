@@ -30,7 +30,8 @@ type headCall struct {
 // prompt and the replayed history each call saw.
 type headRecordingSvc struct{ calls []headCall }
 
-func (s *headRecordingSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *headRecordingSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	call := headCall{prompt: conv.SystemPrompt()}
 	for _, m := range conv.ModelReplay() {
 		call.msgs = append(call.msgs, m.Role().String()+"|"+m.UserType().String()+"|"+m.Content())
@@ -38,8 +39,8 @@ func (s *headRecordingSvc) Send(_ context.Context, conv *aggregate.Conversation,
 	s.calls = append(s.calls, call)
 	m, _ := entity.NewMessage(enum.RoleAssistant, "done")
 	m.SetFinishReason(enum.FinishReasonStop)
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
 }
 
 // headDeps wires the job surface a head turn needs: the conversation

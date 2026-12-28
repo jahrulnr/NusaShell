@@ -223,7 +223,6 @@ type relayRecord struct {
 	ID       string `json:"id"`
 	Label    string `json:"label,omitempty"`
 	Title    string `json:"title,omitempty"`
-	Worker   bool   `json:"worker,omitempty"`
 	Resident bool   `json:"resident,omitempty"`
 }
 
@@ -233,7 +232,7 @@ func relayOf(r valueobject.Relay) *relayRecord {
 	if r.ID == "" {
 		return nil
 	}
-	return &relayRecord{ID: r.ID, Label: r.Label, Title: r.Title, Worker: r.Worker, Resident: r.Resident}
+	return &relayRecord{ID: r.ID, Label: r.Label, Title: r.Title, Resident: r.Resident}
 }
 
 // eventRecord is the stored provenance of a system event line.

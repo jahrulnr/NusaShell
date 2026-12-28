@@ -561,15 +561,15 @@ test('agent rows in the model picker are disabled with the ssh reason', async ()
 
 test('a remote place offers no Files, Git, or Terminal tabs', () => {
   const repos = { roots: [{ path: '/srv/app', available: true }] };
-  const local = paneTabs('p1', repos, 2, false).map((t) => t.id);
-  for (const id of ['files', 'git', 'terminal', 'workers', 'board', 'browser']) {
+  const local = paneTabs('p1', repos, false).map((t) => t.id);
+  for (const id of ['files', 'git', 'terminal', 'board', 'browser']) {
     assert.ok(local.includes(id), `local place lost tab ${id}`);
   }
-  const remote = paneTabs('p1', repos, 2, true).map((t) => t.id);
+  const remote = paneTabs('p1', repos, true).map((t) => t.id);
   for (const id of ['files', 'git', 'terminal']) {
     assert.equal(remote.includes(id), false, `remote place kept tab ${id}`);
   }
-  assert.ok(remote.includes('browser') && remote.includes('board') && remote.includes('workers'),
+  assert.ok(remote.includes('browser') && remote.includes('board'),
     'remote place lost an offered tab');
 });
 

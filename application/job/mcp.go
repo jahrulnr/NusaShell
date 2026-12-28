@@ -62,11 +62,11 @@ const mcpCallParameters = `{
 	}
 }`
 
-var mcpSearchSchema = mustMCPSchema(dservice.ToolMCPSearch, mcpSearchDescription, mcpSearchParameters, valueobject.ReadOnly())
+var mcpSearchSchema = mustMCPSchema(dservice.ToolMCPSearch, mcpSearchDescription, mcpSearchParameters)
 var mcpCallSchema = mustMCPSchema(dservice.ToolMCPCall, mcpCallDescription, mcpCallParameters)
 
-func mustMCPSchema(name, description, parameters string, opts ...valueobject.ToolSchemaOption) valueobject.ToolSchema {
-	s, err := valueobject.NewToolSchema(name, description, json.RawMessage(parameters), true, enum.ToolPermissionAgent, opts...)
+func mustMCPSchema(name, description, parameters string) valueobject.ToolSchema {
+	s, err := valueobject.NewToolSchema(name, description, json.RawMessage(parameters), true, enum.ToolPermissionAgent)
 	if err != nil {
 		panic(fmt.Sprintf("%s schema: %v", name, err))
 	}

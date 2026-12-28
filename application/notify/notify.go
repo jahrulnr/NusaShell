@@ -212,7 +212,7 @@ func New(sender dservice.Notifier, enabled func() bool, rooms Rooms, appName str
 // Policy is the owner's per-event switchboard, read live like enabled.
 // Category nil means every category is on; SidekickOn nil means the role
 // rule applies — a turn the owner did not ask for stays silent in a
-// sidekick, worker, or watch room.
+// sidekick or watch room.
 type Policy struct {
 	Category   func(enum.NotificationCategory) bool
 	SidekickOn func() bool
@@ -559,8 +559,8 @@ func (a *App) TurnFinished(convID, _ string, origin valueobject.TurnOrigin, exte
 		return
 	}
 	// A turn the owner did not ask for, in a room that is not owner-facing,
-	// stays silent: a sidekick's handoff answer, an ephemeral worker's
-	// settlement, the boss watch room's turn. The lead learns about a
+	// stays silent: a sidekick's handoff answer, the boss watch room's
+	// turn. The lead learns about a
 	// failed sidekick from the handoff result, not from a toast. Only an
 	// owner-asked origin (web, channel) or a room the owner faces skips
 	// the check; notifications.sidekick restores the old behaviour.

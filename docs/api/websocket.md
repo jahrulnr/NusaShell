@@ -49,7 +49,7 @@ upgrade — it does not define frames.
   broadcast to every socket with a payload naming what changed —
   `{kind, id, projectId?, commentChange?, deleted?}`. `kind` is
   `conversation` (a room's stored history changed — a reply delivered
-  to a linked chat, a receipt, a worker spawn), `ticket` (a project
+  to a linked chat, a receipt), `ticket` (a project
   board ticket; `projectId` names its project, and a comment edit or
   deletion also carries `commentChange: {id, deleted}` — a client
   fetches an edited comment by ID if it is loaded, or removes a deleted
@@ -757,7 +757,7 @@ nothing was allocated — and no turn frames follow.
 `resource.changed` — a server-level notice **broadcast to every
 connected socket** when a stored resource changed outside a turn: a
 room's history (a reply delivered to a linked chat with files, the
-chat's delivered/read receipt, a worker spawn), a project ticket or one
+chat's delivered/read receipt), a project ticket or one
 of its comments, a provider record, or a room's live exec-session
 roster. Like `conversation.activity` it
 carries no `seq`, is never journaled, and has no top-level

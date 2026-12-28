@@ -66,6 +66,9 @@ const (
 	ToolSidekickWait   = "sidekick_wait"
 	ToolSidekickStop   = "sidekick_stop"
 	ToolSidekickAnswer = "sidekick_answer"
+	// ToolCritic asks the fusion's read-only reviewer for one review and
+	// waits for it. Offered only to a lead whose fusion has a critic.
+	ToolCritic = "critic"
 	// ToolAskOwner is a provider room's question to the owner. No executor
 	// is registered for it: the application intercepts the call and parks
 	// it on the elicitation broker, so the name only marks the contract.
@@ -84,11 +87,12 @@ const (
 // tool.
 const BoardToolPrefix = "board_"
 
-// Unbounded reports whether a call is exempt from ToolCallDeadline. Two
+// Unbounded reports whether a call is exempt from ToolCallDeadline. Three
 // calls qualify, for different reasons. A fusion lead's wait for its
 // sidekick's report parks the lead so it spends nothing while delegated
 // work runs, and it ends when the work ends, when the sidekick needs the
-// owner, or when new input reaches the lead — never on a clock. And
+// owner, or when new input reaches the lead — never on a clock. The
+// critic's wait has its own releases the same way. And
 // ask_owner is not an ordinary tool at all: the application intercepts it
 // and parks the question on the elicitation broker under the explicit
 // 15-minute owner-answer deadline, so the 240s ceiling must not kill it —
@@ -100,7 +104,7 @@ const BoardToolPrefix = "board_"
 // the wait instead of waiting behind it. Every seam that applies the
 // ceiling asks here.
 func Unbounded(name string) bool {
-	return name == ToolSidekick || name == ToolSidekickWait || name == ToolAskOwner
+	return name == ToolSidekick || name == ToolSidekickWait || name == ToolCritic || name == ToolAskOwner
 }
 
 // ToolTimeout is what a tool returns when its own wait on something it

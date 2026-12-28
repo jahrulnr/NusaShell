@@ -63,7 +63,7 @@ func (app *ConversationApp) ContextFooterStats(ctx context.Context, convID, prov
 			// The turn's catalog carries the compaction contract's schema
 			// too — the estimate must count what the request sends, with
 			// the same same-name replacement roomToolSchemas applies.
-			tools := appjob.RoomTools(conv, driver)
+			tools := appjob.RoomTools(conv, driver, deps.FusionHasCritic(ctx, conv))
 			if deps.SummaryTool != nil {
 				name := deps.SummaryTool.Schema().Name()
 				tools = slices.DeleteFunc(tools, func(s valueobject.ToolSchema) bool { return s.Name() == name })

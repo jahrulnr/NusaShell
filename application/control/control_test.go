@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -88,18 +89,6 @@ func storedCount(stored, loaded int) int {
 		return stored
 	}
 	return loaded
-}
-
-func (f *fakeRooms) Workers(_ context.Context, parentID string) ([]drepo.ConversationInfo, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var out []drepo.ConversationInfo
-	for _, i := range f.infos {
-		if i.WorkerOf == parentID {
-			out = append(out, i)
-		}
-	}
-	return out, nil
 }
 
 func (f *fakeRooms) Continuing(string) bool { return f.continuing }
@@ -282,7 +271,7 @@ func (f *fakeTurns) Run(_ context.Context, convID, provider, model, text string,
 		// the send job's Title option mirrors that ordering here.
 		f.rooms.infos = append(f.rooms.infos, drepo.ConversationInfo{ID: convID, AgentID: opts.Agent, ProviderID: provider, ModelID: model, ProjectID: opts.Project, Title: opts.Title, SidekickOf: opts.SidekickOf, Label: f.spawnLabel,
 			FusionID: opts.Fusion, Effort: opts.Effort.String(),
-			WorkerOf: opts.WorkerOf, WorkerGroup: opts.WorkerGroup, WorkerEnvelope: opts.WorkerEnvelope, WorkerNotify: opts.WorkerNotify})
+		})
 	}
 	f.rooms.mu.Unlock()
 	f.rooms.add(convID, enum.RoleUser, text)
@@ -504,12 +493,6 @@ func setupSteer(t *testing.T, queue Queue, uploads drepo.Uploads, steers Steers)
 	// mirrors c_self's runtime so spawns that name none resolve as before.
 	app.UseThreadDefault(func() (ThreadDefault, error) {
 		return ThreadDefault{Provider: "prov", Model: "m1"}, nil
-	})
-	// The Worker model is wired the same way: the fixture mirrors c_self's
-	// runtime, so a worker spawn that names none resolves as the old
-	// parent-inherit did for these callers.
-	app.UseWorkerDefault(func() (WorkerDefault, error) {
-		return WorkerDefault{Provider: "prov", Model: "m1"}, nil
 	})
 	return app, rooms, turns
 }
@@ -802,12 +785,51 @@ func TestSpawnThreadFusionCarriesNoRuntime(t *testing.T) {
 	}
 }
 
-// A worker is task-scoped and read-bounded; it cannot lead a fusion, so the
-// combination refuses before a room exists.
-func TestSpawnWorkerRefusesFusion(t *testing.T) {
-	app, _, _ := setup(t)
-	if _, err := spawnWorker(t, app, SpawnInput{Prompt: "x", Fusion: "fusion_pair"}); err == nil || !strings.Contains(err.Error(), "fusion") {
-		t.Fatalf("fusion worker err = %v", err)
+// Spawn opens ordinary threads only. A thread still holding an older tool list
+// may ask for lifecycle "worker" (or anything else): the request is refused
+// before any room exists or runtime resolves, because ignoring it would open a
+// thread with full tools.
+func TestSpawnRefusesNonThreadLifecycle(t *testing.T) {
+	app, rooms, turns := setup(t)
+	ctx := context.Background()
+	rooms.mu.Lock()
+	before := len(rooms.infos)
+	rooms.mu.Unlock()
+	for _, given := range []string{"worker", " Worker ", "foo"} {
+		_, err := app.Spawn(ctx, "c_self", SpawnInput{Prompt: "x", Lifecycle: given})
+		if err == nil {
+			t.Fatalf("lifecycle %q was accepted", given)
+		}
+		want := fmt.Sprintf("lifecycle %q is not available: spawn opens ordinary threads only. Leave lifecycle out to open one.", given)
+		if ae := apperror.As(err); ae.StatusCode() != 400 || ae.Error() != want {
+			t.Fatalf("lifecycle %q err = %v (status %d), want 400 %q", given, err, ae.StatusCode(), want)
+		}
+	}
+	rooms.mu.Lock()
+	after := len(rooms.infos)
+	rooms.mu.Unlock()
+	if after != before {
+		t.Fatalf("a refused spawn created a room: %d -> %d", before, after)
+	}
+	select {
+	case r := <-turns.runs:
+		t.Fatalf("a refused spawn started a turn: %+v", r)
+	default:
+	}
+	for _, given := range []string{"", "thread", "Thread"} {
+		out, err := app.Spawn(ctx, "c_self", SpawnInput{Prompt: "go", Lifecycle: given})
+		if err != nil {
+			t.Fatalf("lifecycle %q: %v", given, err)
+		}
+		thread, ok := out["thread"].(Thread)
+		if !ok || thread.ID == "" {
+			t.Fatalf("lifecycle %q spawn = %+v, want a thread", given, out)
+		}
+		select {
+		case <-turns.runs:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("lifecycle %q spawn never ran", given)
+		}
 	}
 }
 

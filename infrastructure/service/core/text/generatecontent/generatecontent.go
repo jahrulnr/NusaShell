@@ -68,19 +68,19 @@ func New(opts coretext.Options) *Service {
 }
 
 // Send performs one generateContent attempt — request marshal, POST,
-// decode, then append the assistant message and usage onto conv. Stream
-// mode selects :streamGenerateContent?alt=sse; events reach onEvent
+// decode — and answers what came back. It reads conv and never changes it.
+// Stream mode selects :streamGenerateContent?alt=sse; events reach onEvent
 // uniformly either way.
-func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, key string, accountID string, model entity.Model, onEvent event.TurnEventHandler) (retErr error) {
+func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, key string, accountID string, model entity.Model, onEvent event.TurnEventHandler) (reply entity.TextReply, retErr error) {
 	// accountID is the ChatGPT account header; only the responses style sends it.
 	stream := prov.StreamMode()
 	body, err := encodeRequest(conv, model, wire.MediaRoot{Dir: coretext.FileRoot(conv, s.fileRoot), Store: s.fileStore, Readers: s.readers})
 	if err != nil {
-		return err
+		return reply, err
 	}
 	raw, err := json.Marshal(body)
 	if err != nil {
-		return err
+		return reply, err
 	}
 	s.logAppend(ctx, "provider.request", json.RawMessage(raw))
 
@@ -90,8 +90,8 @@ func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *
 	for _, tb := range body.Tools {
 		decls += len(tb.FunctionDeclarations)
 	}
-	att := coretext.NewAttempt(conv, prov, model, stream, len(raw), len(body.Contents), decls, body.Tools)
-	defer func() { att.Record(ctx, s.calls, conv, retErr) }()
+	att := coretext.NewAttempt(prov, model, stream, len(raw), len(body.Contents), decls, body.Tools)
+	defer func() { att.Record(ctx, s.calls, conv, reply, retErr) }()
 
 	// prov.Endpoint() is the API base (e.g.
 	// https://generativelanguage.googleapis.com/v1beta); the model id
@@ -108,7 +108,7 @@ func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(raw))
 	if err != nil {
-		return err
+		return reply, err
 	}
 	req.Header.Set("User-Agent", wire.UserAgent())
 	if prov.Credential().Kind() == enum.CredentialCloudIdentity {
@@ -130,7 +130,7 @@ func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *
 
 	resp, err := coretext.DoRequest(ctx, s.client, req)
 	if err != nil {
-		return err
+		return reply, err
 	}
 	defer resp.Body.Close()
 
@@ -139,7 +139,7 @@ func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *
 		s.logAppend(ctx, "provider.error", map[string]any{
 			"status": resp.StatusCode, "request_id": resp.Header.Get("x-request-id"), "body": json.RawMessage(raw),
 		})
-		return wire.WithRetryAfter(statusError(resp.StatusCode, raw), wire.RetryAfter(resp.Header.Get("Retry-After")))
+		return reply, wire.WithRetryAfter(statusError(resp.StatusCode, raw), wire.RetryAfter(resp.Header.Get("Retry-After")))
 	}
 
 	if stream {
@@ -158,12 +158,13 @@ func modelPath(id string) string {
 	return id
 }
 
-// unaryResponse decodes the full body, appends the message, and emits the
+// unaryResponse decodes the full body and answers the reply, emitting the
 // synthetic delta+finished pair the port promises non-stream callers.
-func (s *Service) unaryResponse(ctx context.Context, resp *http.Response, conv *aggregate.Conversation, onEvent event.TurnEventHandler, att *coretext.Attempt) error {
+func (s *Service) unaryResponse(ctx context.Context, resp *http.Response, conv *aggregate.Conversation, onEvent event.TurnEventHandler, att *coretext.Attempt) (entity.TextReply, error) {
+	var reply entity.TextReply
 	raw, err := wire.ReadBody(ctx, resp.Body, s.idle)
 	if err != nil {
-		return err
+		return reply, err
 	}
 	s.logAppend(ctx, "provider.response", map[string]any{
 		"request_id": resp.Header.Get("x-request-id"),
@@ -171,23 +172,23 @@ func (s *Service) unaryResponse(ctx context.Context, resp *http.Response, conv *
 	})
 	var rb ResponseBody
 	if err := json.Unmarshal(raw, &rb); err != nil {
-		return apperror.New(502, "malformed upstream body", err)
+		return reply, apperror.New(502, "malformed upstream body", err)
 	}
 	att.CaptureRawUsage(rb.Usage.rawUsage())
 	if rb.Error != nil {
-		return wire.WithRetryAfter(streamError(rb.Error, raw), wire.RetryAfter(resp.Header.Get("Retry-After")))
+		return reply, wire.WithRetryAfter(streamError(rb.Error, raw), wire.RetryAfter(resp.Header.Get("Retry-After")))
 	}
 	// Usage first: a reply the checks below refuse was billed all the same.
 	usage, err := decodeUsage(rb.Usage)
 	if err != nil {
-		return err
+		return reply, err
 	}
-	conv.AddUsage(usage)
+	reply.Usage = usage
 	if len(rb.Candidates) == 0 {
 		if rb.PromptFeedback != nil && rb.PromptFeedback.BlockReason != "" {
-			return apperror.New(400, "prompt blocked: "+rb.PromptFeedback.BlockReason, wire.UpstreamError(raw))
+			return reply, apperror.New(400, "prompt blocked: "+rb.PromptFeedback.BlockReason, wire.UpstreamError(raw))
 		}
-		return apperror.New(502, "upstream returned no candidates", wire.UpstreamError(raw))
+		return reply, apperror.New(502, "upstream returned no candidates", wire.UpstreamError(raw))
 	}
 	// A complete JSON body is this wire's settled terminal — a candidate
 	// without finishReason still committed, so the verdict is stop.
@@ -197,25 +198,22 @@ func (s *Service) unaryResponse(ctx context.Context, resp *http.Response, conv *
 	}
 	msg, meta, err := decodeParts(rb.Candidates[0].Content.Parts, finish)
 	if err != nil {
-		return err
+		return reply, err
 	}
 	blocked := ""
 	if rb.PromptFeedback != nil {
 		blocked = rb.PromptFeedback.BlockReason
 	}
 	if err := coretext.EmptyAnswerError(ctx, msg, meta.artifacts, blocked, []json.RawMessage{raw}); err != nil {
-		return err
+		return reply, err
 	}
-	conv.Append(msg)
+	reply.Message = &msg
 	if meta.reasoning != "" {
 		emit(onEvent, event.NewReasoningEvent(meta.reasoning))
 	}
 	emit(onEvent, event.NewDeltaEvent(msg.Content()))
-	for _, tc := range msg.ToolCalls() {
-		emit(onEvent, event.NewToolCallEvent(tc))
-	}
-	emit(onEvent, event.NewFinishedEvent(msg.FinishReason(), usage))
-	return nil
+	coretext.Finish(onEvent, msg, usage, nil)
+	return reply, nil
 }
 
 func emit(h event.TurnEventHandler, e event.TurnEvent) {

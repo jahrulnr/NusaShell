@@ -121,8 +121,8 @@ func TestMemorySaveReceiptListsSimilarWithoutBodies(t *testing.T) {
 	call("save", `{"name":"cats","type":"user","description":"Owner has two cats","body":"Named Mochi and Kopi."}`)
 	out := call("save", `{"name":"editor-style","type":"feedback","description":"Owner indents code with tabs","body":"gofmt — use tabs."}`)
 	var receipt struct {
-		OK      bool `json:"ok"`
-		Created bool `json:"created"`
+		OK      bool   `json:"ok"`
+		Created bool   `json:"created"`
 		Scope   string `json:"scope"`
 		Machine string `json:"machine"`
 		Similar []struct {

@@ -162,15 +162,16 @@ type blockOnceSvc struct {
 	calls   atomic.Int32
 }
 
-func (s *blockOnceSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *blockOnceSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	if s.calls.Add(1) == 1 {
 		close(s.entered)
 		<-s.release
 	}
 	m, _ := entity.NewMessage(enum.RoleAssistant, "done")
 	m.SetFinishReason(enum.FinishReasonStop)
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
 }
 
 // originStack wires a room on a scripted provider like gatedStack, minus

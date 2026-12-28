@@ -401,6 +401,9 @@ export function relayName(relay) {
 export function toolEnding(item) {
   if (!item) return { kind: 'ok', mark: 'ok', word: '', tone: '' };
   if (item.status === 'requested' || item.status === 'streaming') return { kind: 'running', mark: 'live', word: '', tone: '' };
+  // A review that failed answers normally so the lead goes on; the row still says
+  // that the owner got no review.
+  if (criticView(item)?.status === 'failed') return { kind: 'unreviewed', mark: 'warn', word: 'no review', tone: 'warn' };
   const close = closeStatus(item.output)?.close;
   if (close) {
     switch (close.kind) {
@@ -438,10 +441,10 @@ export function toolEnding(item) {
 // — userType 'relay' or 'dispatch' on the stored line or the steer frame — not
 // something read back out of the text: a prompt the owner happens to start
 // with a head's wording is still theirs. A foreign prompt carries what it
-// brought inside its own block, and is not the owner's to rewrite.
+// brought inside its own block.
 export function userLayout(origin) {
   const foreign = origin?.userType === 'relay' || origin?.userType === 'dispatch';
-  return { foreign, extras: foreign ? 'foreign' : 'own', editable: !foreign };
+  return { foreign, extras: foreign ? 'foreign' : 'own' };
 }
 
 // ticketRef shows a board ref with exactly one leading #.
@@ -1101,8 +1104,11 @@ const foldsAsWork = (it) => it.kind === 'reasoning' || it.kind === 'tool'
 
 // group folds consecutive reasoning, tool, and context-note items into one
 // activity item so the transcript reads as prose with collapsible "work"
-// between.
-export function group(items) {
+// between. An activity is named after its first item, and an earlier page can
+// put older work in front of it: heads (item id → activity id, kept by the
+// room) lets it keep the name it was drawn under, so the row stays the same
+// row — open, scrolled, and mounted — while it grows at either end.
+export function group(items, heads = new Map()) {
   const out = [];
   let cur = null;
   for (const it of items) {
@@ -1117,16 +1123,31 @@ export function group(items) {
       out.push(it);
     }
   }
+  for (const it of out) {
+    if (it.kind !== 'activity') continue;
+    const head = it.items.findLast((x) => heads.has(x.id));
+    if (head) it.id = heads.get(head.id);
+    else heads.set(it.items[0].id, it.id);
+  }
   return out;
 }
 
 // A running turn can have a persisted work prefix in history and its remaining
 // steps in the live journal. They are adjacent parts of one activity, not a
 // transcript boundary; retain the history id so the existing row stays stable.
+// Between two steps the journal holds nothing yet: the work is still running,
+// so it stays the live row instead of settling and reviving at every step.
+// A call stored there without a result is the one the turn is waiting on: a page
+// opened mid-turn shows it running, not as a call that never answered.
 export function joinLiveWork(items, liveGroups) {
-  const historyGroup = items.at(-1);
+  const last = items.at(-1);
   const liveFirst = liveGroups[0];
-  if (historyGroup?.kind !== 'activity' || liveFirst?.kind !== 'activity') return { items, liveGroups };
+  if (last?.kind !== 'activity') return { items, liveGroups };
+  const historyGroup = last.items.some((x) => x.kind === 'tool' && x.status === 'pending')
+    ? { ...last, items: last.items.map((x) => (x.kind === 'tool' && x.status === 'pending' ? { ...x, status: 'requested' } : x)) }
+    : last;
+  if (!liveFirst) return { items: items.slice(0, -1), liveGroups: [historyGroup] };
+  if (liveFirst.kind !== 'activity') return { items, liveGroups };
   return {
     items: items.slice(0, -1),
     liveGroups: [{ ...historyGroup, items: [...historyGroup.items, ...liveFirst.items] }, ...liveGroups.slice(1)],
@@ -1589,6 +1610,40 @@ export function toolSummary(name, input) {
       return { verb: name, detail: first(detail) };
     }
   }
+}
+
+// CRITIC_TOOLS are the names a fusion lead's review call goes by: the tool's own
+// on a provider model, and the MCP name an agent gives it.
+const CRITIC_TOOLS = new Set(['critic', 'mcp__fusion__critic']);
+
+// criticView reads a review call for its row and card, or null for any other
+// tool: what the row says, the message the critic got, and the review itself.
+// A call that failed or was released before the review ended says so — its own
+// result is a success, because the lead goes on without the review.
+export function criticView(item) {
+  if (!CRITIC_TOOLS.has(item?.name)) return null;
+  let args = null;
+  try { args = JSON.parse(item.input || '{}'); } catch { /* partial while streaming */ }
+  let out = null;
+  try { out = JSON.parse(item.output || ''); } catch { /* no result yet, or an error text */ }
+  const running = item.status === 'requested' || item.status === 'streaming';
+  const asked = args?.checkpoint || /"checkpoint"\s*:\s*"(plan|result)"/.exec(item.input || '')?.[1] || '';
+  const what = { plan: 'the plan', result: 'the result' }[out?.checkpoint || asked] || '';
+  const status = running ? 'running' : out?.status || (item.status === 'failed' ? 'refused' : '');
+  let verb = what ? `Critic: ${what}` : 'Critic';
+  if (running) verb = what ? `Critic is reviewing ${what}` : 'Waiting for the critic';
+  else if (status === 'completed') verb = `Critic reviewed ${what || 'the work'}`;
+  else if (status === 'running') verb = `Critic is still reviewing ${what || 'the work'}`;
+  else if (status === 'failed') verb = `Critic could not review ${what || 'the work'}`;
+  return {
+    verb, status,
+    message: typeof args?.message === 'string' ? args.message : '',
+    runtime: String(out?.runtime || ''),
+    critique: String(out?.critique || ''),
+    cut: !!out?.critiqueCut,
+    // An answer the row cannot read, such as a refusal, is shown as it came.
+    note: status === 'completed' || running ? '' : String(out?.error || (out ? '' : item.output) || ''),
+  };
 }
 
 // ROOM_VERBS names the tools whose subject is another room, and the verb the

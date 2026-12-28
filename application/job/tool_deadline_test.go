@@ -43,26 +43,27 @@ func (h *hangingTool) Execute(ctx context.Context, _ entity.ToolCall, _ dservice
 // proof the turn continued past the timed-out tool.
 type hangThenAnswerSvc struct{ calls int }
 
-func (s *hangThenAnswerSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *hangThenAnswerSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	s.calls++
 	m, err := entity.NewMessage(enum.RoleAssistant, "done after the timeout")
 	if err != nil {
-		return err
+		return tr, err
 	}
 	if s.calls == 1 {
 		call, err := entity.NewToolCall("call_1", "exec", `{"command":"sleep 999"}`, enum.TooltypeOrigin)
 		if err != nil {
-			return err
+			return tr, err
 		}
 		if err := m.AddToolCall(call); err != nil {
-			return err
+			return tr, err
 		}
 		m.SetFinishReason(enum.FinishReasonToolCalls)
 	} else {
 		m.SetFinishReason(enum.FinishReasonStop)
 	}
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
 }
 
 func shrinkDeadline(t *testing.T, d time.Duration) {
@@ -303,26 +304,27 @@ type callThenAnswerSvc struct {
 	calls int
 }
 
-func (s *callThenAnswerSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *callThenAnswerSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	s.calls++
 	m, err := entity.NewMessage(enum.RoleAssistant, "reviewed")
 	if err != nil {
-		return err
+		return tr, err
 	}
 	if s.calls == 1 {
 		call, err := entity.NewToolCall("call_1", s.name, `{"message":"build it"}`, enum.TooltypeOrigin)
 		if err != nil {
-			return err
+			return tr, err
 		}
 		if err := m.AddToolCall(call); err != nil {
-			return err
+			return tr, err
 		}
 		m.SetFinishReason(enum.FinishReasonToolCalls)
 	} else {
 		m.SetFinishReason(enum.FinishReasonStop)
 	}
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
 }
 
 // A fusion lead's wait is the one call the turn seam does not bound: it runs

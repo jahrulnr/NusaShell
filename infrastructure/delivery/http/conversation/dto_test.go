@@ -484,3 +484,72 @@ func TestConversationDTOCarriesSidekickFusionID(t *testing.T) {
 		t.Fatalf("empty sidekickFusionId leaked: %s", raw)
 	}
 }
+
+// Editable is the domain's own answer on the wire: true only where turn.edit
+// accepts the line as its target, absent everywhere else.
+func TestEditableWireShape(t *testing.T) {
+	build := func(role enum.Role, content string) entity.Message {
+		t.Helper()
+		m, err := entity.NewMessage(role, content)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	owner := build(enum.RoleUser, "typed here")
+	owner.SetUserType(enum.LLMUserTypeOrigin)
+	chatOwn := build(enum.RoleUser, "from my own chat")
+	chatOwn.SetChat(valueobject.NewChatSource("whatsapp", "", true, "", 0))
+	chatGuest := build(enum.RoleUser, "from a contact")
+	chatGuest.SetChat(valueobject.NewChatSource("whatsapp", "Ana", false, "", 0))
+	relay := build(enum.RoleUser, "another thread's words")
+	relay.SetUserType(enum.LLMUserTypeRelay)
+	relay.SetRelay(valueobject.NewRelay("c_other", "otter", "Planner"))
+	dispatch := build(enum.RoleUser, "run the watch")
+	dispatch.SetUserType(enum.LLMUserTypeDispatch)
+	event := build(enum.RoleUser, "a system event")
+	event.SetUserType(enum.LLMUserTypeEvent)
+	compaction := build(enum.RoleUser, "checkpoint")
+	compaction.SetUserType(enum.LLMUserTypeCompaction)
+	system := build(enum.RoleUser, "a note")
+	system.SetUserType(enum.LLMUserTypeSystem)
+	assistant := build(enum.RoleAssistant, "the answer")
+
+	cases := []struct {
+		name     string
+		msg      entity.Message
+		editable bool
+	}{
+		{"owner text", owner, true},
+		{"whatsapp line from the owner's own chat", chatOwn, false},
+		{"whatsapp line from a contact", chatGuest, false},
+		{"relay", relay, false},
+		{"dispatch", dispatch, false},
+		{"event", event, false},
+		{"compaction checkpoint", compaction, false},
+		{"system note", system, false},
+		{"assistant reply", assistant, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(toMessage(tc.msg, nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var wire map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &wire); err != nil {
+				t.Fatal(err)
+			}
+			got, present := wire["editable"]
+			if !tc.editable {
+				if present {
+					t.Fatalf("editable = %s on %s, want the key absent", got, tc.name)
+				}
+				return
+			}
+			if !present || string(got) != "true" {
+				t.Fatalf("editable = %s (present %v) on %s, want true", got, present, tc.name)
+			}
+		})
+	}
+}

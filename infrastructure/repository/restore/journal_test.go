@@ -15,10 +15,10 @@ import (
 
 func TestJournalRoundTrip(t *testing.T) {
 	dir := t.TempDir()
-	ops := []JournalOp{
-		{Op: JournalDisplace, Rel: "conversations/c1"},
-		{Op: JournalPlace, Rel: "conversations/c1", Staged: "storage/conversations/c1"},
-		{Op: JournalPlace, Rel: "logs/restored-20260102T030405Z", Staged: "storage/logs"},
+	ops := []valueobject.RestoreJournalOp{
+		{Op: valueobject.RestoreJournalDisplace, Rel: "conversations/c1"},
+		{Op: valueobject.RestoreJournalPlace, Rel: "conversations/c1", Staged: "storage/conversations/c1"},
+		{Op: valueobject.RestoreJournalPlace, Rel: "logs/restored-20260102T030405Z", Staged: "storage/logs"},
 	}
 	for _, op := range ops {
 		if err := JournalAppend(OSFS{}, dir, op); err != nil {
@@ -51,7 +51,7 @@ func TestJournalMissingIsEmpty(t *testing.T) {
 // whole journal.
 func TestJournalTornFinalLine(t *testing.T) {
 	dir := t.TempDir()
-	if err := JournalAppend(OSFS{}, dir, JournalOp{Op: JournalDisplace, Rel: "uploads/f.bin"}); err != nil {
+	if err := JournalAppend(OSFS{}, dir, valueobject.RestoreJournalOp{Op: valueobject.RestoreJournalDisplace, Rel: "uploads/f.bin"}); err != nil {
 		t.Fatal(err)
 	}
 	f, err := os.OpenFile(JournalPath(dir), os.O_APPEND|os.O_WRONLY, 0o600)
@@ -66,7 +66,7 @@ func TestJournalTornFinalLine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 1 || got[0].Op != JournalDisplace {
+	if len(got) != 1 || got[0].Op != valueobject.RestoreJournalDisplace {
 		t.Fatalf("ops %+v", got)
 	}
 	// A file that is ONLY a torn line reads as empty.
@@ -82,7 +82,7 @@ func TestJournalTornFinalLine(t *testing.T) {
 
 func TestJournalCorruptMiddleLine(t *testing.T) {
 	dir := t.TempDir()
-	if err := JournalAppend(OSFS{}, dir, JournalOp{Op: JournalDisplace, Rel: "uploads/f.bin"}); err != nil {
+	if err := JournalAppend(OSFS{}, dir, valueobject.RestoreJournalOp{Op: valueobject.RestoreJournalDisplace, Rel: "uploads/f.bin"}); err != nil {
 		t.Fatal(err)
 	}
 	f, err := os.OpenFile(JournalPath(dir), os.O_APPEND|os.O_WRONLY, 0o600)
@@ -91,7 +91,7 @@ func TestJournalCorruptMiddleLine(t *testing.T) {
 	}
 	f.WriteString("{not json}\n")
 	f.Close()
-	if err := JournalAppend(OSFS{}, dir, JournalOp{Op: JournalPlace, Rel: "uploads/f.bin", Staged: "storage/uploads/f.bin"}); err != nil {
+	if err := JournalAppend(OSFS{}, dir, valueobject.RestoreJournalOp{Op: valueobject.RestoreJournalPlace, Rel: "uploads/f.bin", Staged: "storage/uploads/f.bin"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := JournalRead(OSFS{}, dir); err == nil {
@@ -100,32 +100,32 @@ func TestJournalCorruptMiddleLine(t *testing.T) {
 }
 
 func TestJournalRejectsUnsafeOps(t *testing.T) {
-	cases := map[string]JournalOp{
+	cases := map[string]valueobject.RestoreJournalOp{
 		"unknown op":        {Op: "delete", Rel: "conversations/c1"},
-		"rel escapes":       {Op: JournalDisplace, Rel: "../outside"},
-		"rel absolute":      {Op: JournalDisplace, Rel: "/etc/passwd"},
-		"rel backslash":     {Op: JournalDisplace, Rel: `conversations\c1`},
-		"rel bare root":     {Op: JournalDisplace, Rel: "conversations"},
-		"rel domains":       {Op: JournalPlace, Rel: "domains/x.json", Staged: "storage/domains/x.json"},
-		"place no staged":   {Op: JournalPlace, Rel: "conversations/c1"},
-		"place bad staged":  {Op: JournalPlace, Rel: "conversations/c1", Staged: "root/conversations/c1"},
-		"place staged esc":  {Op: JournalPlace, Rel: "conversations/c1", Staged: "storage/../x"},
-		"displace w/staged": {Op: JournalDisplace, Rel: "conversations/c1", Staged: "storage/conversations/c1"},
+		"rel escapes":       {Op: valueobject.RestoreJournalDisplace, Rel: "../outside"},
+		"rel absolute":      {Op: valueobject.RestoreJournalDisplace, Rel: "/etc/passwd"},
+		"rel backslash":     {Op: valueobject.RestoreJournalDisplace, Rel: `conversations\c1`},
+		"rel bare root":     {Op: valueobject.RestoreJournalDisplace, Rel: "conversations"},
+		"rel domains":       {Op: valueobject.RestoreJournalPlace, Rel: "domains/x.json", Staged: "storage/domains/x.json"},
+		"place no staged":   {Op: valueobject.RestoreJournalPlace, Rel: "conversations/c1"},
+		"place bad staged":  {Op: valueobject.RestoreJournalPlace, Rel: "conversations/c1", Staged: "root/conversations/c1"},
+		"place staged esc":  {Op: valueobject.RestoreJournalPlace, Rel: "conversations/c1", Staged: "storage/../x"},
+		"displace w/staged": {Op: valueobject.RestoreJournalDisplace, Rel: "conversations/c1", Staged: "storage/conversations/c1"},
 		// Source→destination pairs: merged databases publish only from
 		// their exact work products, payload keeps its storage name,
 		// input/ is never a publication source, and sidecars are
 		// displace-only.
-		"place db from payload":   {Op: JournalPlace, Rel: "nusashell.db", Staged: "storage/nusashell.db"},
-		"place db wrong work":     {Op: JournalPlace, Rel: "secrets.db", Staged: "work/nusashell.db"},
-		"place db missing work":   {Op: JournalPlace, Rel: "nusashell.db", Staged: "work/vault/nusashell.db"},
-		"place key wrong source":  {Op: JournalPlace, Rel: "secrets.key", Staged: "work/vault/secrets.db"},
-		"place sidecar":           {Op: JournalPlace, Rel: "nusashell.db-wal", Staged: "work/nusashell.db"},
-		"place sidecar payload":   {Op: JournalPlace, Rel: "whatsapp.db-wal", Staged: "storage/whatsapp.db-wal"},
-		"place from input":        {Op: JournalPlace, Rel: "config.json", Staged: "input/config.json"},
-		"place input as storage":  {Op: JournalPlace, Rel: "providers/gw.json", Staged: "input/providers/gw.json"},
-		"place mismatched names":  {Op: JournalPlace, Rel: "providers/other.json", Staged: "storage/providers/gw.json"},
-		"place topfile as file":   {Op: JournalPlace, Rel: "secrets.db", Staged: "storage/secrets.db"},
-		"place logs wrong source": {Op: JournalPlace, Rel: "logs/restored-1", Staged: "storage/logs/app.log"},
+		"place db from payload":   {Op: valueobject.RestoreJournalPlace, Rel: "nusashell.db", Staged: "storage/nusashell.db"},
+		"place db wrong work":     {Op: valueobject.RestoreJournalPlace, Rel: "secrets.db", Staged: "work/nusashell.db"},
+		"place db missing work":   {Op: valueobject.RestoreJournalPlace, Rel: "nusashell.db", Staged: "work/vault/nusashell.db"},
+		"place key wrong source":  {Op: valueobject.RestoreJournalPlace, Rel: "secrets.key", Staged: "work/vault/secrets.db"},
+		"place sidecar":           {Op: valueobject.RestoreJournalPlace, Rel: "nusashell.db-wal", Staged: "work/nusashell.db"},
+		"place sidecar payload":   {Op: valueobject.RestoreJournalPlace, Rel: "whatsapp.db-wal", Staged: "storage/whatsapp.db-wal"},
+		"place from input":        {Op: valueobject.RestoreJournalPlace, Rel: "config.json", Staged: "input/config.json"},
+		"place input as storage":  {Op: valueobject.RestoreJournalPlace, Rel: "providers/gw.json", Staged: "input/providers/gw.json"},
+		"place mismatched names":  {Op: valueobject.RestoreJournalPlace, Rel: "providers/other.json", Staged: "storage/providers/gw.json"},
+		"place topfile as file":   {Op: valueobject.RestoreJournalPlace, Rel: "secrets.db", Staged: "storage/secrets.db"},
+		"place logs wrong source": {Op: valueobject.RestoreJournalPlace, Rel: "logs/restored-1", Staged: "storage/logs/app.log"},
 	}
 	for name, op := range cases {
 		// The writer refuses — a bad op never reaches the journal.
@@ -149,20 +149,20 @@ func TestJournalRejectsUnsafeOps(t *testing.T) {
 // the settings/credentials payload roots, and the exact work→live
 // publication pairs are all valid journal ops now.
 func TestJournalAcceptsExtendedOps(t *testing.T) {
-	ops := []JournalOp{
-		{Op: JournalDisplace, Rel: "nusashell.db-wal"},
-		{Op: JournalDisplace, Rel: "secrets.db-shm"},
-		{Op: JournalDisplace, Rel: "whatsapp.db-journal"},
-		{Op: JournalDisplace, Rel: "providers/gw.json"},
-		{Op: JournalDisplace, Rel: "agents/a1/config.json"},
-		{Op: JournalDisplace, Rel: "browser/profile1"},
-		{Op: JournalPlace, Rel: "nusashell.db", Staged: "work/nusashell.db"},
-		{Op: JournalPlace, Rel: "secrets.db", Staged: "work/vault/secrets.db"},
-		{Op: JournalPlace, Rel: "secrets.key", Staged: "work/vault/secrets.key"},
-		{Op: JournalPlace, Rel: "whatsapp.db", Staged: "storage/whatsapp.db"},
-		{Op: JournalPlace, Rel: "providers/gw.json", Staged: "storage/providers/gw.json"},
-		{Op: JournalPlace, Rel: "agents/a1/config.json", Staged: "storage/agents/a1/config.json"},
-		{Op: JournalPlace, Rel: "browser/profile1", Staged: "storage/browser/profile1"},
+	ops := []valueobject.RestoreJournalOp{
+		{Op: valueobject.RestoreJournalDisplace, Rel: "nusashell.db-wal"},
+		{Op: valueobject.RestoreJournalDisplace, Rel: "secrets.db-shm"},
+		{Op: valueobject.RestoreJournalDisplace, Rel: "whatsapp.db-journal"},
+		{Op: valueobject.RestoreJournalDisplace, Rel: "providers/gw.json"},
+		{Op: valueobject.RestoreJournalDisplace, Rel: "agents/a1/config.json"},
+		{Op: valueobject.RestoreJournalDisplace, Rel: "browser/profile1"},
+		{Op: valueobject.RestoreJournalPlace, Rel: "nusashell.db", Staged: "work/nusashell.db"},
+		{Op: valueobject.RestoreJournalPlace, Rel: "secrets.db", Staged: "work/vault/secrets.db"},
+		{Op: valueobject.RestoreJournalPlace, Rel: "secrets.key", Staged: "work/vault/secrets.key"},
+		{Op: valueobject.RestoreJournalPlace, Rel: "whatsapp.db", Staged: "storage/whatsapp.db"},
+		{Op: valueobject.RestoreJournalPlace, Rel: "providers/gw.json", Staged: "storage/providers/gw.json"},
+		{Op: valueobject.RestoreJournalPlace, Rel: "agents/a1/config.json", Staged: "storage/agents/a1/config.json"},
+		{Op: valueobject.RestoreJournalPlace, Rel: "browser/profile1", Staged: "storage/browser/profile1"},
 	}
 	for _, op := range ops {
 		if err := JournalAppend(OSFS{}, t.TempDir(), op); err != nil {
@@ -242,7 +242,7 @@ func TestRetiredRecordingsAreSkippedByReplaceAndExtendStaging(t *testing.T) {
 	}
 
 	for _, selected := range []bool{true, false} {
-		entries, err := ExtendEntries(read.Entries(), ExtendSelection{Categories: map[valueobject.BackupCategory]bool{valueobject.BackupLogs: selected}})
+		entries, err := ExtendEntries(read.Entries(), valueobject.RestoreSelection{Categories: map[valueobject.BackupCategory]bool{valueobject.BackupLogs: selected}})
 		if err != nil {
 			t.Fatalf("logs selected=%v: %v", selected, err)
 		}
@@ -283,7 +283,7 @@ func TestStageArchiveCategories(t *testing.T) {
 			"storage/conversations/c1/meta.json": valueobject.BackupChats,
 			"config.json":                        valueobject.BackupSettings,
 		})
-		if err := StageArchiveCategories(arc, staging, ExtendSelection{Categories: map[valueobject.BackupCategory]bool{valueobject.BackupUploads: true}}, OSFS{}, nil); err != nil {
+		if err := StageArchiveCategories(arc, staging, valueobject.RestoreSelection{Categories: map[valueobject.BackupCategory]bool{valueobject.BackupUploads: true}}, OSFS{}, nil); err != nil {
 			t.Fatal(err)
 		}
 		fi, err := os.Stat(filepath.Join(staging, ExtendName, "storage"))
@@ -314,7 +314,7 @@ func TestStageArchiveCategories(t *testing.T) {
 		cats := map[valueobject.BackupCategory]bool{
 			valueobject.BackupChats: true, valueobject.BackupUploads: true, valueobject.BackupLogs: true,
 		}
-		if err := StageArchiveCategories(arc, staging, ExtendSelection{Categories: cats}, OSFS{}, nil); err != nil {
+		if err := StageArchiveCategories(arc, staging, valueobject.RestoreSelection{Categories: cats}, OSFS{}, nil); err != nil {
 			t.Fatal(err)
 		}
 		for _, p := range []string{
@@ -343,7 +343,7 @@ func TestStageArchiveCategories(t *testing.T) {
 			"storage/nusashell.db":            valueobject.BackupChats, // the DB is never a chat file
 		})
 		cats := map[valueobject.BackupCategory]bool{valueobject.BackupChats: true}
-		err := StageArchiveCategories(arc, staging2, ExtendSelection{Categories: cats}, OSFS{}, nil)
+		err := StageArchiveCategories(arc, staging2, valueobject.RestoreSelection{Categories: cats}, OSFS{}, nil)
 		if err == nil {
 			t.Fatal("mistagged entry should be refused")
 		}
@@ -365,7 +365,7 @@ func TestStageArchiveCategories(t *testing.T) {
 		})
 		// Memory is selected but uploads content is not wanted — the
 		// entry's canonical owner decides, so it is ignored.
-		sel := ExtendSelection{Categories: map[valueobject.BackupCategory]bool{valueobject.BackupMemory: true}}
+		sel := valueobject.RestoreSelection{Categories: map[valueobject.BackupCategory]bool{valueobject.BackupMemory: true}}
 		if err := StageArchiveCategories(arc, staging3, sel, OSFS{}, nil); err != nil {
 			t.Fatal(err)
 		}

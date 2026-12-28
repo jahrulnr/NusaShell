@@ -1,7 +1,6 @@
 package entity
 
 import (
-	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -265,32 +264,16 @@ func (m Model) shortestDeclaredPromptCache() (shortest enum.PromptCacheTTL, ok b
 }
 
 // PromptCacheLifetime is how long the provider keeps warm the prefix a call
-// on wire style cached, measured from the call's start. The first match
-// wins: on messages, the "ttl" inside the model's own messages.cache_control
-// option when it is a Requestable token, else the default; the ttl a
-// completion or messages call sends (SentPromptCacheTTL,
-// MessagesPromptCacheTTL); the shortest declared token that
-// parses, unless the provider refused the option this turn (rejected); the
-// lifetime the provider publishes for the endpoint and model
+// cached, measured from the call's start. The first match wins: the ttl the
+// request itself asked for (sent, "" when it named none — the adapter reports
+// it as TextReply.CacheTTL); the shortest declared token that parses, unless
+// the provider refused the option this turn (rejected); the lifetime the
+// provider publishes for the endpoint and model
 // (enum.PublishedPromptCacheTTL); and finally DefaultPromptCacheLifetime.
-// style is the surface the call speaks — WireStyle of the serving provider —
-// and endpoint the provider's, "" when there is none.
-func (m Model) PromptCacheLifetime(style enum.Style, endpoint string, rejected bool) time.Duration {
-	if style == enum.StyleMessages {
-		if raw, ok := m.OptionalContent()["messages.cache_control"]; ok {
-			var control map[string]any
-			_ = json.Unmarshal([]byte(raw), &control) // malformed reads as no ttl
-			ttl, _ := control["ttl"].(string)
-			if token, valid := enum.ParsePromptCacheTTL(ttl); valid && token.Requestable() {
-				return token.Lifetime()
-			}
-			return DefaultPromptCacheLifetime
-		}
-	}
-	if style == enum.StyleCompletion || style == enum.StyleMessages {
-		if sent, ok := m.SentPromptCacheTTL(rejected); ok {
-			return enum.PromptCacheTTL(sent).Lifetime()
-		}
+// endpoint is the serving provider's, "" when there is none.
+func (m Model) PromptCacheLifetime(sent enum.PromptCacheTTL, endpoint string, rejected bool) time.Duration {
+	if token, valid := enum.ParsePromptCacheTTL(string(sent)); valid {
+		return token.Lifetime()
 	}
 	if !rejected {
 		if t, ok := m.shortestDeclaredPromptCache(); ok {

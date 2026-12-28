@@ -29,24 +29,9 @@ import (
 type ExtendWorkInput struct {
 	StorageDir string
 	StagingDir string
-	Selection  ExtendSelection
+	Selection  valueobject.RestoreSelection
 	OpenAppDB  func(context.Context, string) (*sql.DB, error)
 	Auth       func(*sql.DB) drepo.Auth
-}
-
-// ExtendWork is the preparation result: the private working files a
-// later publication step may install, reported relative to
-// <staging>/extend. An empty path means that output is unchanged and
-// must not be published. Counts carries MergeDomains' per-domain
-// totals; Login is "kept" or "restored" when the owner-password opt-in
-// ran, and empty when no login decision was made — file-only selections
-// and ordinary merges keep the target clone's own owner row untouched.
-type ExtendWork struct {
-	AppDB      string
-	SecretsDB  string
-	SecretsKey string
-	Counts     map[string]int
-	Login      string
 }
 
 // PrepareExtendWork builds the offline working copies an extend restore
@@ -62,8 +47,8 @@ type ExtendWork struct {
 // staged as input when the selection needs it, is opened the same way
 // and read through the owning repositories; its sessions, proposals,
 // embeddings, links, auth and run history never leave it.
-func PrepareExtendWork(ctx context.Context, in ExtendWorkInput) (ExtendWork, error) {
-	out := ExtendWork{Counts: map[string]int{}}
+func PrepareExtendWork(ctx context.Context, in ExtendWorkInput) (valueobject.RestoreWork, error) {
+	out := valueobject.RestoreWork{Counts: map[string]int{}}
 	sel := in.Selection
 	cats := sel.Categories
 	settings := cats[valueobject.BackupSettings]

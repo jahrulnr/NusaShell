@@ -41,11 +41,8 @@ type importPlan struct {
 	// only way to know it is to scan for the room whose SidekickOf names
 	// this lead. Several claimants is a corrupt store, not a plan.
 	Sidekick *drepo.ConversationInfo
-	// EphemeralWorker reports a runtime-owned worker room reporting to
-	// this lead: replacing the lead would orphan its settlement.
-	EphemeralWorker bool
 	// Protected marks an existing room the store itself refuses to
-	// replace — resident, watch, review, worker, or sidekick.
+	// replace — resident, watch, review, or sidekick.
 	Protected bool
 	// WorkspaceAdjusted reports the exported workspace path was not
 	// carried: the room keeps this install's workspace selection.
@@ -94,8 +91,7 @@ func (app *ConversationApp) planImportDeps(ctx context.Context, deps appjob.Deps
 		}
 		// The sidekick's own record names its lead; the lead's sidekick
 		// id is decorated, never stored, so the link is only visible
-		// from this side. A worker room's WorkerOf names its parent the
-		// same way.
+		// from this side.
 		if info.SidekickOf == doc.ID {
 			if plan.Sidekick != nil {
 				return importPlan{}, apperror.NewCoded(409, "conversation_import_busy",
@@ -103,9 +99,6 @@ func (app *ConversationApp) planImportDeps(ctx context.Context, deps appjob.Deps
 			}
 			cp := info
 			plan.Sidekick = &cp
-		}
-		if info.WorkerOf == doc.ID {
-			plan.EphemeralWorker = true
 		}
 	}
 
@@ -117,10 +110,9 @@ func (app *ConversationApp) planImportDeps(ctx context.Context, deps appjob.Deps
 		sameNames = valueobject.NormalizeLabel(doc.Label) == valueobject.NormalizeLabel(info.Label) &&
 			strings.TrimSpace(doc.Title) == strings.TrimSpace(info.Title)
 		// The same kinds the storage seam refuses to replace: resident,
-		// watch, review, worker, and sidekick rooms belong to a live
-		// role an import must not orphan.
-		plan.Protected = info.Resident || info.WatchOf != "" || info.ReviewOf != "" ||
-			info.WorkerOf != "" || info.SidekickOf != ""
+		// watch, review, and sidekick rooms belong to a live role an import
+		// must not orphan.
+		plan.Protected = info.Resident || info.WatchOf != "" || info.ReviewOf != "" || info.SidekickOf != ""
 	}
 	plan.Existing = existing
 

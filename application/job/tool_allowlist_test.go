@@ -80,7 +80,8 @@ type allowlistService struct {
 	offered map[string]bool
 }
 
-func (s *allowlistService) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *allowlistService) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	s.calls++
 	if s.calls == 1 {
 		s.offered = map[string]bool{}
@@ -91,13 +92,13 @@ func (s *allowlistService) Send(_ context.Context, conv *aggregate.Conversation,
 		for _, name := range []string{"exec", "skills"} {
 			call, err := entity.NewToolCall("call_"+name, name, `{}`, enum.TooltypeOrigin)
 			if err != nil {
-				return err
+				return tr, err
 			}
 			msg.AddToolCall(call)
 		}
 		msg.SetFinishReason(enum.FinishReasonToolCalls)
-		conv.Append(msg)
-		return nil
+		tr.Message = &msg
+		return tr, nil
 	}
 	for _, msg := range conv.Messages() {
 		for _, call := range msg.ToolCalls() {
@@ -118,8 +119,8 @@ func (s *allowlistService) Send(_ context.Context, conv *aggregate.Conversation,
 	}
 	msg, _ := entity.NewMessage(enum.RoleAssistant, "done")
 	msg.SetFinishReason(enum.FinishReasonStop)
-	conv.Append(msg)
-	return nil
+	tr.Message = &msg
+	return tr, nil
 }
 
 // A room whose allowlist names the review surface offers exactly those
@@ -183,17 +184,18 @@ func TestRunTurnSkillManageUnreachableWithoutAllowlist(t *testing.T) {
 // the turn ends only at the step cap.
 type loopService struct{ calls int }
 
-func (s *loopService) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *loopService) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	s.calls++
 	msg, _ := entity.NewMessage(enum.RoleAssistant, "")
 	call, err := entity.NewToolCall("call_"+string(rune('a'+s.calls)), "skills", `{}`, enum.TooltypeOrigin)
 	if err != nil {
-		return err
+		return tr, err
 	}
 	msg.AddToolCall(call)
 	msg.SetFinishReason(enum.FinishReasonToolCalls)
-	conv.Append(msg)
-	return nil
+	tr.Message = &msg
+	return tr, nil
 }
 
 // A room the TurnLimits resolver binds runs under its budgets: a bound
@@ -247,7 +249,8 @@ type manageCraftedService struct {
 	offered map[string]bool
 }
 
-func (s *manageCraftedService) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *manageCraftedService) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	s.calls++
 	if s.calls == 1 {
 		s.offered = map[string]bool{}
@@ -257,12 +260,12 @@ func (s *manageCraftedService) Send(_ context.Context, conv *aggregate.Conversat
 		msg, _ := entity.NewMessage(enum.RoleAssistant, "")
 		call, err := entity.NewToolCall("call_manage", "skill_manage", `{"action":"create","name":"x","evidence":{"kind":"quote","quote":"a b c"}}`, enum.TooltypeOrigin)
 		if err != nil {
-			return err
+			return tr, err
 		}
 		msg.AddToolCall(call)
 		msg.SetFinishReason(enum.FinishReasonToolCalls)
-		conv.Append(msg)
-		return nil
+		tr.Message = &msg
+		return tr, nil
 	}
 	for _, msg := range conv.Messages() {
 		for _, call := range msg.ToolCalls() {
@@ -275,6 +278,6 @@ func (s *manageCraftedService) Send(_ context.Context, conv *aggregate.Conversat
 	}
 	msg, _ := entity.NewMessage(enum.RoleAssistant, "done")
 	msg.SetFinishReason(enum.FinishReasonStop)
-	conv.Append(msg)
-	return nil
+	tr.Message = &msg
+	return tr, nil
 }

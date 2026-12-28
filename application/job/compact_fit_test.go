@@ -94,31 +94,32 @@ type longTurnSvc struct {
 	failHandoff    int32 // handoff number to refuse with a 413; 0 = never
 }
 
-func (s *longTurnSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *longTurnSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	if isFoldRequest(conv) {
 		if s.handoffs.Add(1) == s.failHandoff {
-			return apperror.New(413, "context overflow", nil)
+			return tr, apperror.New(413, "context overflow", nil)
 		}
 		m, _ := entity.NewMessage(enum.RoleAssistant, "")
 		tc, _ := entity.NewToolCall(fmt.Sprintf("sum_%d", s.handoffs.Load()), toolsummary.ToolName, `{"text":"CHECKPOINT"}`, enum.TooltypeOrigin)
 		m.AddToolCall(tc)
 		m.SetFinishReason(enum.FinishReasonToolCalls)
-		conv.Append(m)
-		return nil
+		tr.Message = &m
+		return tr, nil
 	}
 	n := s.real.Add(1)
 	if n > 10 {
 		m, _ := entity.NewMessage(enum.RoleAssistant, "done")
 		m.SetFinishReason(enum.FinishReasonStop)
-		conv.Append(m)
-		return nil
+		tr.Message = &m
+		return tr, nil
 	}
 	m, _ := entity.NewMessage(enum.RoleAssistant, "")
 	tc, _ := entity.NewToolCall(fmt.Sprintf("call_%d", n), "push", `{}`, enum.TooltypeOrigin)
 	m.AddToolCall(tc)
 	m.SetFinishReason(enum.FinishReasonToolCalls)
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
 }
 
 func longTurn(t *testing.T, svc *longTurnSvc) *aggregate.Conversation {
@@ -171,7 +172,8 @@ type compactSpySvc struct {
 	ordinary   bool
 }
 
-func (s *compactSpySvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *compactSpySvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	for _, m := range conv.ModelReplay() {
 		if strings.Contains(m.Content(), "ORDINARY-TEXT-SENTINEL") {
 			s.ordinary = true
@@ -184,8 +186,8 @@ func (s *compactSpySvc) Send(_ context.Context, conv *aggregate.Conversation, _ 
 	}
 	m, _ := entity.NewMessage(enum.RoleAssistant, "CHECKPOINT")
 	m.SetFinishReason(enum.FinishReasonStop)
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
 }
 
 // The compaction handoff is a second provider request: under a scoped

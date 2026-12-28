@@ -21,7 +21,7 @@ import { WindowedList } from './windowed-list.js';
 import { Button, cx, Popover, Spinner, ErrorBlock, Field, Select, TextInput, Toggle, fmtTokens, usePopoverTrigger } from './ui.js';
 import { COULD_NOT_CHECK, bindingName, catalogChecked, catalogFailed, chipName, fallbackOffer, isBindingBroken, missingRowTitle } from '../lib/binding.js';
 import { AWAY_REASON } from '../lib/disclosures.js';
-import { roomFusion, sideEffort, fusionHasAgent } from '../lib/fusions.js';
+import { roomFusion, sideEffort, fusionHasAgent, fusionSides, sidePicked } from '../lib/fusions.js';
 import { rootOf } from '../lib/place.js';
 
 const ALL_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
@@ -127,7 +127,7 @@ export function studioCatalogGroups(providers, kind, needle = '') {
   }).filter((x) => x.models.length);
 }
 
-export function ModelPicker({ room, value, onPick, simple = false, allowFusion = false, placement = 'top-end', localOnly = false }) {
+export function ModelPicker({ room, value, onPick, simple = false, allowFusion = false, placement = 'top-end', localOnly = false, optional = false }) {
   const s = useStore();
   const [open, setOpen] = useState(false);
   // The agent-gone card asks for this picker by raising room.pickAgents: one
@@ -187,7 +187,7 @@ export function ModelPicker({ room, value, onPick, simple = false, allowFusion =
       data-binding=${broken ? 'broken' : 'ok'}
       title=${broken && failed ? COULD_NOT_CHECK : label}
       aria-label=${label}
-      class=${cx('flex min-w-0 items-center gap-1.5 h-8 px-2.5 rounded-lg text-sm hover:bg-hover max-w-[44vw] sm:max-w-64', chosen ? 'text-fg' : 'text-warn', broken && checked && 'text-warn')}>
+      class=${cx('flex min-w-0 items-center gap-1.5 h-8 px-2.5 rounded-lg text-sm hover:bg-hover max-w-[44vw] sm:max-w-64', chosen ? 'text-fg' : optional ? 'text-muted' : 'text-warn', broken && checked && 'text-warn')}>
       ${fusion || fusionSel ? html`<${Icon} name="link" size=${14} class="text-accent shrink-0" />`
         : studio ? html`<${Icon} name=${studio === 'speech' ? 'volume' : studio} size=${14} class="text-accent shrink-0" />`
           : sel.runtime === 'agent' && html`<${Icon} name="bot" size=${14} class="text-faint shrink-0" />`}
@@ -510,7 +510,7 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
     // Fusions list under All — flat hits ahead of the models on a query,
     // the provider-style group on the empty view — and alone under their
     // own chip. A provider, agent, or Recent scope never shows one.
-    const fusionMatch = (f) => searchMatches([f.name, f.description, sideLabel(s, f.lead), sideLabel(s, f.sidekick)].join(' '), q);
+    const fusionMatch = (f) => searchMatches([f.name, f.description, ...fusionSides(f).map(([, side]) => sideLabel(s, side))].join(' '), q);
     const fusionAway = (f) => {
       if (fusionHasAgent(f)) {
         if (sshRule) return 'ssh';
@@ -836,7 +836,7 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
           <${Icon} name="link" size=${14} class=${item.away ? 'text-faint shrink-0' : 'text-accent shrink-0'} />
           <span class="flex-1 min-w-0">
             <span class="block truncate" title=${f.name}>${f.name}</span>
-            <span class="block truncate text-2xs text-faint">${sideLabel(s, f.lead)} → ${sideLabel(s, f.sidekick)}</span>
+            <span class="block truncate text-2xs text-faint">${sideLabel(s, f.lead)} → ${sideLabel(s, f.sidekick)}${sidePicked(f.critic) ? ` · critic ${sideLabel(s, f.critic)}` : ''}</span>
           </span>
           ${item.away && html`<span class="text-2xs text-faint shrink-0">${reason}</span>`}
           ${item.active && html`<${Icon} name="check" size=${14} class="text-accent" />`}
@@ -1128,7 +1128,7 @@ function VariantControls({ room, group, modelId }) {
 // thread. The effort is the fusion's; the picker does not change it.
 function FusionSummary({ s, fusion, room, sideRoom, close }) {
   return html`<div class=${cx('shrink-0 bg-raised px-3 py-2.5 flex flex-col gap-2 text-xs', !sideRoom && 'border-t border-line')}>
-    ${[['Lead', fusion.lead], ['Sidekick', fusion.sidekick]].map(([role, side]) => html`<div key=${role} class="flex items-center gap-2 min-w-0">
+    ${fusionSides(fusion).map(([role, side]) => html`<div key=${role} class="flex items-center gap-2 min-w-0">
       <span class="shrink-0 text-faint w-16">${role}</span>
       <span class="truncate min-w-0">${sideLabel(s, side)}</span>
       <span class="shrink-0 text-muted truncate">· ${sideEffort(side)}</span>

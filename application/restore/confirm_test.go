@@ -203,11 +203,11 @@ func TestConfirmStagesAndRestarts(t *testing.T) {
 	if bytes.Contains(raw, []byte("sekret")) || bytes.Contains(raw, []byte("password\":")) {
 		t.Fatalf("marker leaks: %s", raw)
 	}
-	var marker reporestore.PendingMarker
+	var marker valueobject.RestoreMarker
 	if err := json.Unmarshal(raw, &marker); err != nil {
 		t.Fatal(err)
 	}
-	if marker.State != reporestore.PendingStaged || marker.Mode != "replace" {
+	if marker.State != valueobject.RestoreMarkerStaged || marker.Mode != "replace" {
 		t.Fatalf("marker %+v", marker)
 	}
 }

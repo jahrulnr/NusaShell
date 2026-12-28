@@ -43,7 +43,6 @@ func NewFileReadTool(store drepo.Workspace, root string, media MediaDeps) (servi
 		json.RawMessage(`{"type":"object","properties":{"path":{"type":"string","description":"Path relative to the workspace root, an absolute path anywhere on disk, or ~/… for the owner's home"},"offset":{"type":"integer","description":"First line to read, 1-based (default 1)"},"limit":{"type":"integer","description":"Most lines to read (default: as many as fit)"}},"required":["path"]}`),
 		true,
 		enum.ToolPermissionAgent,
-		valueobject.ReadOnly(),
 	)
 	if err != nil {
 		return nil, err

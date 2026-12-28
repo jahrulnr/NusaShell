@@ -58,10 +58,10 @@ type workLayout struct {
 	extend   string // <staging>/extend
 	inputDir string // <staging>/extend/input
 	work     string // <staging>/extend/work
-	sel      ExtendSelection
+	sel      valueobject.RestoreSelection
 }
 
-func newWorkLayout(t *testing.T, sel ExtendSelection) workLayout {
+func newWorkLayout(t *testing.T, sel valueobject.RestoreSelection) workLayout {
 	t.Helper()
 	dir := t.TempDir()
 	l := workLayout{
@@ -150,7 +150,7 @@ func openWorkDB(t *testing.T, path string) *sql.DB {
 // database while unrelated live rows survive untouched.
 func TestPrepareExtendWorkScopedSettingsMemory(t *testing.T) {
 	ctx := context.Background()
-	l := newWorkLayout(t, ExtendSelection{Categories: map[valueobject.BackupCategory]bool{
+	l := newWorkLayout(t, valueobject.RestoreSelection{Categories: map[valueobject.BackupCategory]bool{
 		valueobject.BackupSettings: true, valueobject.BackupMemory: true,
 	}})
 
@@ -240,7 +240,7 @@ func TestPrepareExtendWorkScopedSettingsMemory(t *testing.T) {
 // publishable file.
 func TestPrepareExtendWorkFreshInstall(t *testing.T) {
 	ctx := context.Background()
-	l := newWorkLayout(t, ExtendSelection{Categories: map[valueobject.BackupCategory]bool{
+	l := newWorkLayout(t, valueobject.RestoreSelection{Categories: map[valueobject.BackupCategory]bool{
 		valueobject.BackupMemory: true,
 	}})
 	srcPath := filepath.Join(l.inputDir, "storage", "nusashell.db")
@@ -267,7 +267,7 @@ func TestPrepareExtendWorkFreshInstall(t *testing.T) {
 // else leaks out of it.
 func TestPrepareExtendWorkWholeMemoryOnly(t *testing.T) {
 	ctx := context.Background()
-	l := newWorkLayout(t, ExtendSelection{Categories: map[valueobject.BackupCategory]bool{
+	l := newWorkLayout(t, valueobject.RestoreSelection{Categories: map[valueobject.BackupCategory]bool{
 		valueobject.BackupMemory: true,
 	}})
 
@@ -350,7 +350,7 @@ func TestPrepareExtendWorkOwnerPassword(t *testing.T) {
 			}
 		})
 	}
-	sel := ExtendSelection{
+	sel := valueobject.RestoreSelection{
 		Categories:           map[valueobject.BackupCategory]bool{valueobject.BackupMemory: true},
 		RestoreOwnerPassword: true,
 	}
@@ -432,7 +432,7 @@ func TestPrepareExtendWorkOwnerPassword(t *testing.T) {
 	})
 
 	t.Run("nil auth fails only for the opt-in", func(t *testing.T) {
-		l := newWorkLayout(t, ExtendSelection{Categories: map[valueobject.BackupCategory]bool{
+		l := newWorkLayout(t, valueobject.RestoreSelection{Categories: map[valueobject.BackupCategory]bool{
 			valueobject.BackupMemory: true,
 		}})
 		srcPath := filepath.Join(l.inputDir, "storage", "nusashell.db")
@@ -459,7 +459,7 @@ func TestPrepareExtendWorkOwnerPassword(t *testing.T) {
 // opened.
 func TestPrepareExtendWorkCredentialsOnly(t *testing.T) {
 	ctx := context.Background()
-	l := newWorkLayout(t, ExtendSelection{Categories: map[valueobject.BackupCategory]bool{
+	l := newWorkLayout(t, valueobject.RestoreSelection{Categories: map[valueobject.BackupCategory]bool{
 		valueobject.BackupCredentials: true,
 	}})
 
@@ -569,7 +569,7 @@ func TestPrepareExtendWorkCredentialsEmptyAndUnused(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("empty archive pair absent", func(t *testing.T) {
-		l := newWorkLayout(t, ExtendSelection{Categories: map[valueobject.BackupCategory]bool{
+		l := newWorkLayout(t, valueobject.RestoreSelection{Categories: map[valueobject.BackupCategory]bool{
 			valueobject.BackupCredentials: true,
 		}})
 		out, err := PrepareExtendWork(ctx, l.deps())
@@ -583,7 +583,7 @@ func TestPrepareExtendWorkCredentialsEmptyAndUnused(t *testing.T) {
 	})
 
 	t.Run("scoped doc without values opens no vault", func(t *testing.T) {
-		l := newWorkLayout(t, ExtendSelection{Categories: map[valueobject.BackupCategory]bool{
+		l := newWorkLayout(t, valueobject.RestoreSelection{Categories: map[valueobject.BackupCategory]bool{
 			valueobject.BackupSettings: true, valueobject.BackupCredentials: true,
 		}})
 		seedAppDB(t, filepath.Join(l.live, "nusashell.db"), func(t *testing.T, db *sql.DB) {})
@@ -611,7 +611,7 @@ func TestPrepareExtendWorkCredentialsEmptyAndUnused(t *testing.T) {
 	})
 
 	t.Run("scoped doc with values and no target key publishes both", func(t *testing.T) {
-		l := newWorkLayout(t, ExtendSelection{Categories: map[valueobject.BackupCategory]bool{
+		l := newWorkLayout(t, valueobject.RestoreSelection{Categories: map[valueobject.BackupCategory]bool{
 			valueobject.BackupSettings: true, valueobject.BackupCredentials: true,
 		}})
 		seedAppDB(t, filepath.Join(l.live, "nusashell.db"), func(t *testing.T, db *sql.DB) {})
@@ -648,7 +648,7 @@ func TestPrepareExtendWorkCredentialsEmptyAndUnused(t *testing.T) {
 // database at all — the opener may even be nil.
 func TestPrepareExtendWorkFileOnly(t *testing.T) {
 	ctx := context.Background()
-	l := newWorkLayout(t, ExtendSelection{Categories: map[valueobject.BackupCategory]bool{
+	l := newWorkLayout(t, valueobject.RestoreSelection{Categories: map[valueobject.BackupCategory]bool{
 		valueobject.BackupChats: true,
 	}})
 	// Staged payload the work phase does not read.
@@ -679,7 +679,7 @@ func TestPrepareExtendWorkFailuresLeaveLiveUntouched(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("live db symlink refused", func(t *testing.T) {
-		l := newWorkLayout(t, ExtendSelection{Categories: map[valueobject.BackupCategory]bool{
+		l := newWorkLayout(t, valueobject.RestoreSelection{Categories: map[valueobject.BackupCategory]bool{
 			valueobject.BackupSettings: true,
 		}})
 		real := filepath.Join(l.live, "real.db")
@@ -694,7 +694,7 @@ func TestPrepareExtendWorkFailuresLeaveLiveUntouched(t *testing.T) {
 	})
 
 	t.Run("orphan wal without db refused", func(t *testing.T) {
-		l := newWorkLayout(t, ExtendSelection{Categories: map[valueobject.BackupCategory]bool{
+		l := newWorkLayout(t, valueobject.RestoreSelection{Categories: map[valueobject.BackupCategory]bool{
 			valueobject.BackupSettings: true,
 		}})
 		if err := os.WriteFile(filepath.Join(l.live, "nusashell.db-wal"), []byte("wal"), 0o600); err != nil {
@@ -706,7 +706,7 @@ func TestPrepareExtendWorkFailuresLeaveLiveUntouched(t *testing.T) {
 	})
 
 	t.Run("live vault db without key refused", func(t *testing.T) {
-		l := newWorkLayout(t, ExtendSelection{Categories: map[valueobject.BackupCategory]bool{
+		l := newWorkLayout(t, valueobject.RestoreSelection{Categories: map[valueobject.BackupCategory]bool{
 			valueobject.BackupCredentials: true,
 		}})
 		// A live vault database whose key is gone.
@@ -738,7 +738,7 @@ func TestPrepareExtendWorkFailuresLeaveLiveUntouched(t *testing.T) {
 	})
 
 	t.Run("incomplete source pair refused", func(t *testing.T) {
-		l := newWorkLayout(t, ExtendSelection{Categories: map[valueobject.BackupCategory]bool{
+		l := newWorkLayout(t, valueobject.RestoreSelection{Categories: map[valueobject.BackupCategory]bool{
 			valueobject.BackupCredentials: true,
 		}})
 		if err := os.WriteFile(filepath.Join(l.inputDir, "storage", "secrets.db"), []byte("not-a-db"), 0o600); err != nil {
@@ -750,7 +750,7 @@ func TestPrepareExtendWorkFailuresLeaveLiveUntouched(t *testing.T) {
 	})
 
 	t.Run("corrupt source vault row fails before publish", func(t *testing.T) {
-		l := newWorkLayout(t, ExtendSelection{Categories: map[valueobject.BackupCategory]bool{
+		l := newWorkLayout(t, valueobject.RestoreSelection{Categories: map[valueobject.BackupCategory]bool{
 			valueobject.BackupCredentials: true,
 		}})
 		// Live vault with its own key.
@@ -795,7 +795,7 @@ func TestPrepareExtendWorkFailuresLeaveLiveUntouched(t *testing.T) {
 // beside the live database.
 func TestPrepareExtendWorkNewVaultKey(t *testing.T) {
 	ctx := context.Background()
-	l := newWorkLayout(t, ExtendSelection{Categories: map[valueobject.BackupCategory]bool{
+	l := newWorkLayout(t, valueobject.RestoreSelection{Categories: map[valueobject.BackupCategory]bool{
 		valueobject.BackupCredentials: true,
 	}})
 	srcVault, err := reposecret.New(filepath.Join(l.inputDir, "storage", "secrets.db"))
@@ -832,7 +832,7 @@ func TestPrepareExtendWorkNewVaultKey(t *testing.T) {
 // db+wal pair, never the shm.
 func TestPrepareExtendWorkLiveWALCopied(t *testing.T) {
 	ctx := context.Background()
-	l := newWorkLayout(t, ExtendSelection{Categories: map[valueobject.BackupCategory]bool{
+	l := newWorkLayout(t, valueobject.RestoreSelection{Categories: map[valueobject.BackupCategory]bool{
 		valueobject.BackupMemory: true,
 	}})
 
@@ -909,7 +909,7 @@ func TestExtendEntriesRouting(t *testing.T) {
 	}
 
 	t.Run("chats only stages payload and nothing else", func(t *testing.T) {
-		got, err := ExtendEntries(entries, ExtendSelection{Categories: map[valueobject.BackupCategory]bool{
+		got, err := ExtendEntries(entries, valueobject.RestoreSelection{Categories: map[valueobject.BackupCategory]bool{
 			valueobject.BackupChats: true,
 		}})
 		if err != nil {
@@ -919,7 +919,7 @@ func TestExtendEntriesRouting(t *testing.T) {
 	})
 
 	t.Run("memory selects the settings-tagged db", func(t *testing.T) {
-		got, err := ExtendEntries(entries, ExtendSelection{Categories: map[valueobject.BackupCategory]bool{
+		got, err := ExtendEntries(entries, valueobject.RestoreSelection{Categories: map[valueobject.BackupCategory]bool{
 			valueobject.BackupMemory: true,
 		}})
 		if err != nil {
@@ -929,7 +929,7 @@ func TestExtendEntriesRouting(t *testing.T) {
 	})
 
 	t.Run("opt-in alone selects the db", func(t *testing.T) {
-		got, err := ExtendEntries(entries, ExtendSelection{
+		got, err := ExtendEntries(entries, valueobject.RestoreSelection{
 			Categories:           map[valueobject.BackupCategory]bool{valueobject.BackupChats: true},
 			RestoreOwnerPassword: true,
 		})
@@ -940,7 +940,7 @@ func TestExtendEntriesRouting(t *testing.T) {
 	})
 
 	t.Run("credentials split input from payload", func(t *testing.T) {
-		got, err := ExtendEntries(entries, ExtendSelection{Categories: map[valueobject.BackupCategory]bool{
+		got, err := ExtendEntries(entries, valueobject.RestoreSelection{Categories: map[valueobject.BackupCategory]bool{
 			valueobject.BackupCredentials: true,
 		}})
 		if err != nil {
@@ -950,7 +950,7 @@ func TestExtendEntriesRouting(t *testing.T) {
 	})
 
 	t.Run("settings selects docs config trees and db", func(t *testing.T) {
-		got, err := ExtendEntries(entries, ExtendSelection{Categories: map[valueobject.BackupCategory]bool{
+		got, err := ExtendEntries(entries, valueobject.RestoreSelection{Categories: map[valueobject.BackupCategory]bool{
 			valueobject.BackupSettings: true,
 		}})
 		if err != nil {
@@ -965,7 +965,7 @@ func TestExtendEntriesRouting(t *testing.T) {
 		withUnknown := append(append([]valueobject.BackupFile{}, entries...), valueobject.BackupFile{
 			Name: "domains/unknown.json", Category: valueobject.BackupSettings, Size: 1, SHA256: "aa",
 		})
-		if _, err := ExtendEntries(withUnknown, ExtendSelection{Categories: map[valueobject.BackupCategory]bool{
+		if _, err := ExtendEntries(withUnknown, valueobject.RestoreSelection{Categories: map[valueobject.BackupCategory]bool{
 			valueobject.BackupSettings: true,
 		}}); err == nil {
 			t.Fatal("undefined domains/ entry should fail when settings selected")
@@ -977,7 +977,7 @@ func TestExtendEntriesRouting(t *testing.T) {
 		bad = append(bad, valueobject.BackupFile{
 			Name: "storage/nusashell.db-wal", Category: valueobject.BackupSettings, Size: 1, SHA256: "aa",
 		})
-		if _, err := ExtendEntries(bad, ExtendSelection{Categories: map[valueobject.BackupCategory]bool{
+		if _, err := ExtendEntries(bad, valueobject.RestoreSelection{Categories: map[valueobject.BackupCategory]bool{
 			valueobject.BackupSettings: true,
 		}}); err == nil {
 			t.Fatal("descendant under a single-file root should fail")
@@ -1020,7 +1020,7 @@ func TestStageArchiveCategoriesInputs(t *testing.T) {
 		},
 	}
 
-	sel := ExtendSelection{Categories: map[valueobject.BackupCategory]bool{
+	sel := valueobject.RestoreSelection{Categories: map[valueobject.BackupCategory]bool{
 		valueobject.BackupSettings: true, valueobject.BackupMemory: true,
 		valueobject.BackupCredentials: true, valueobject.BackupChats: true,
 	}}

@@ -15,29 +15,14 @@
 // ordinary items the caller interleaves; isSelectable marks them so
 // keyboard and activation skip them. Extra props land on the root
 // element, so a caller can mark its scroller (data-scroll) without the
-// list knowing why.
+// list knowing why. A list inside a pane that already scrolls uses
+// windowed-rows.js instead.
 import { html, useEffect, useLayoutEffect, useMemo, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { createLru } from '../lib/lru.js';
+import { layoutOf, rowsBetween } from '../lib/window-layout.js';
 
 const restoreStore = createLru(50);
 const EMPTY = [];
-
-// layoutOf is the windowed math: prefix[i] is row i's top offset,
-// keyToIndex resolves a keyOf value to its row, total is the scroll
-// extent. A height measured above 0 wins; anything else uses the
-// estimate.
-function layoutOf(list, keyOf, heights, estimate) {
-  const prefix = new Array(list.length + 1);
-  const keyToIndex = new Map();
-  prefix[0] = 0;
-  for (let i = 0; i < list.length; i++) {
-    const k = keyOf(list[i]);
-    keyToIndex.set(k, i);
-    const h = heights.get(k);
-    prefix[i + 1] = prefix[i] + (h > 0 ? h : estimate);
-  }
-  return { prefix, keyToIndex, total: prefix[list.length] };
-}
 
 export function WindowedList({
   items, keyOf, renderRow, height, estimateRowHeight = 44, overscan = 8,
@@ -67,7 +52,7 @@ export function WindowedList({
   // Prefix sums are memoized on the items identity and the measured
   // heights version: an unrelated re-render does no per-item work.
   const layout = useMemo(
-    () => layoutOf(list, keyOf, heightsRef.current, estimateRowHeight),
+    () => layoutOf(list, keyOf, heightsRef.current, () => estimateRowHeight),
     [list, heightVersion, estimateRowHeight, keyOf],
   );
 
@@ -77,23 +62,8 @@ export function WindowedList({
   // The mounted index range: the rows intersecting the viewport from the
   // prefix sums, widened by overscan on both sides and clamped.
   const view = useMemo(() => {
-    const n = list.length;
-    if (n === 0) return { start: 0, end: -1 };
-    let a = 0;
-    let b = n;
-    while (a < b) {
-      const m = (a + b) >> 1;
-      if (layout.prefix[m + 1] <= scrollTop) a = m + 1;
-      else b = m;
-    }
-    let c = a;
-    let d = n;
-    while (c < d) {
-      const m = (c + d) >> 1;
-      if (layout.prefix[m] < scrollTop + vh) c = m + 1;
-      else d = m;
-    }
-    return { start: Math.max(0, a - overscan), end: Math.min(n - 1, c - 1 + overscan) };
+    const { first, last } = rowsBetween(layout.prefix, scrollTop, scrollTop + vh);
+    return { start: Math.max(0, first - overscan), end: Math.min(list.length - 1, last + overscan) };
   }, [layout, list.length, scrollTop, vh, overscan]);
 
   const saveRestore = (top, key) => {

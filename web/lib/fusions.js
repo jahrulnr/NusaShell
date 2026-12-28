@@ -40,6 +40,21 @@ export function sideBody(side) {
   return { providerId: side.providerId || '', modelId: side.modelId || '', effort: side.effort || '' };
 }
 
+// NO_SIDE is a side with nothing picked, as the editor drafts it.
+export const NO_SIDE = Object.freeze({ agentId: '', providerId: '', modelId: '' });
+
+// sidePicked says a side names a whole runtime: an agent, or a provider and
+// its model.
+export const sidePicked = (side) => !!(side?.agentId || (side?.providerId && side?.modelId));
+
+// fusionSides lists the sides a fusion has, each with the name the owner reads:
+// the lead, the sidekick, and the critic when there is one.
+export function fusionSides(f) {
+  const sides = [['Lead', f.lead], ['Sidekick', f.sidekick]];
+  if (sidePicked(f.critic)) sides.push(['Critic', f.critic]);
+  return sides;
+}
+
 // sideFromPick is the side a runtime pick makes. The settings of the side it
 // replaces survive only when the runtime is the same (a new model on the same
 // agent or provider keeps its options or effort); a new runtime starts clear.
@@ -74,9 +89,10 @@ export function waitEffectiveSeconds(minutes) {
   return minutes < 5 ? minutes * 60 : minutes * 60 - 30;
 }
 
-// fusionHasAgent says whether either side of a fusion runs an agent. Agents
+// fusionHasAgent says whether the lead or the sidekick runs an agent. Agents
 // run on this computer only, so a fusion carrying one can never leave the
-// local machine — the picker's "away" mark and the Runs on field read this.
+// local machine — the picker's "away" mark and the Runs on field read this. The
+// critic does not count: a thread runs without it.
 export function fusionHasAgent(f) {
   return !!(f?.lead?.agentId || f?.sidekick?.agentId);
 }

@@ -28,7 +28,7 @@ beforeEach(() => { state.rooms = {}; state.deleting = []; });
 async function editSheetText(annotations) {
   const r = chat.room('c_marks');
   Object.assign(r, {
-    messages: [{ id: 'u0', role: 'user', content: 'look here', annotations }],
+    messages: [{ id: 'u0', role: 'user', content: 'look here', annotations, editable: true }],
     info: { runtime: 'harness' }, infoStatus: 'ready', queue: [], hist: { items: [], more: false },
   });
   const host = doc.createElement('div');

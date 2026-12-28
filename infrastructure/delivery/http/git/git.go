@@ -5,12 +5,14 @@
 package git
 
 import (
+	"context"
 	"mime"
 	"net/http"
 	"path"
 
 	"github.com/gin-gonic/gin"
 
+	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	appgit "github.com/jahrulnr/nusashell/application/git"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/internal/transport"
 )
@@ -134,34 +136,17 @@ func (s *server) diffMedia(c *gin.Context) {
 	c.Data(http.StatusOK, mediaType, data)
 }
 
-func (s *server) stage(c *gin.Context) {
-	p, ok := transport.Place(c)
-	if !ok {
-		return
-	}
-	var body pathsBody
-	if !transport.DecodeJSON(c, &body) {
-		return
-	}
-	if body.All && len(body.Paths) > 0 {
-		transport.WriteProblem(c, http.StatusBadRequest, "invalid_argument", "all and paths are alternatives — send one or the other")
-		return
-	}
-	var view appgit.StatusView
-	var err error
-	if body.All {
-		view, err = s.app.StageAll(c.Request.Context(), p, body.Root)
-	} else {
-		view, err = s.app.Stage(c.Request.Context(), p, body.Root, body.Paths)
-	}
-	if err != nil {
-		transport.RespondError(c, err)
-		return
-	}
-	c.JSON(http.StatusOK, view)
-}
+func (s *server) stage(c *gin.Context) { indexChange(c, s.app.StageAll, s.app.Stage) }
 
-func (s *server) unstage(c *gin.Context) {
+func (s *server) unstage(c *gin.Context) { indexChange(c, s.app.UnstageAll, s.app.Unstage) }
+
+// indexChange is the one request path of stage and unstage: a body names
+// either the whole index or a batch of paths, and the answer is the fresh
+// status. The two routes differ only in the use cases they run.
+func indexChange(c *gin.Context,
+	all func(context.Context, appconversation.Place, string) (appgit.StatusView, error),
+	some func(context.Context, appconversation.Place, string, []string) (appgit.StatusView, error),
+) {
 	p, ok := transport.Place(c)
 	if !ok {
 		return
@@ -177,9 +162,9 @@ func (s *server) unstage(c *gin.Context) {
 	var view appgit.StatusView
 	var err error
 	if body.All {
-		view, err = s.app.UnstageAll(c.Request.Context(), p, body.Root)
+		view, err = all(c.Request.Context(), p, body.Root)
 	} else {
-		view, err = s.app.Unstage(c.Request.Context(), p, body.Root, body.Paths)
+		view, err = some(c.Request.Context(), p, body.Root, body.Paths)
 	}
 	if err != nil {
 		transport.RespondError(c, err)

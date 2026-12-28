@@ -96,7 +96,7 @@ if (typeof purify.sanitize !== 'function') {
 const { beforeEach, test } = await import('node:test');
 const assert = (await import('node:assert/strict')).default;
 const { html, render } = await import('/vendor/preact/htm-preact.mjs');
-const { Clip, SubagentCard, clipLong, CLIP_LINES, CLIP_CHARS } = await import('../components/toolcard.js');
+const { Clip, SubagentCard, ToolRow, clipLong, CLIP_LINES, CLIP_CHARS } = await import('../components/toolcard.js');
 
 beforeEach(() => {
   while (doc.body.childNodes.length) doc.body.removeChild(doc.body.childNodes[0]);
@@ -219,4 +219,47 @@ test('subagent report renders markdown: heading, table, code; a script is only t
     render(null, host);
     host.remove();
   }
+});
+
+// #460: the owner sees that a review runs, reads its findings as text, and is
+// told when it did not happen.
+const review = (over) => ({ id: over.id, kind: 'tool', name: 'critic', input: JSON.stringify({ checkpoint: 'plan', message: 'Goal: **ship it**' }), output: '', status: 'settled', ...over });
+const answer = (o) => JSON.stringify({ checkpoint: 'plan', runtime: 'model p/m', ...o });
+
+test('a critic call reads as a review: running, done, failed, and released', async () => {
+  const cases = [
+    [review({ id: 'cr-run', status: 'requested' }), 'Critic is reviewing the plan', 'live'],
+    [review({ id: 'cr-done', output: answer({ status: 'completed', critique: 'No findings.' }) }), 'Critic reviewed the plan', 'ok'],
+    [review({ id: 'cr-acp', name: 'mcp__fusion__critic', output: answer({ status: 'completed', critique: 'No findings.' }) }), 'Critic reviewed the plan', 'ok'],
+    [review({ id: 'cr-fail', output: answer({ status: 'failed', error: 'the provider is down' }) }), 'Critic could not review the plan', 'warn'],
+    [review({ id: 'cr-wait', input: '{}', status: 'requested' }), 'Waiting for the critic', 'live'],
+    [review({ id: 'cr-rel', output: answer({ status: 'running', released: 'new_input' }) }), 'Critic is still reviewing the plan', 'ok'],
+  ];
+  for (const [item, words, mark] of cases) {
+    const host = mount(html`<${ToolRow} item=${item} />`);
+    try {
+      assert.ok(host.textContent.includes(words), `${item.id}: ${host.textContent}`);
+      assert.ok(host.querySelector('.orb').className.includes(mark), `${item.id}: mark`);
+    } finally { render(null, host); host.remove(); }
+  }
+});
+
+test('an open critic card shows the findings as Markdown and never the raw JSON', async () => {
+  const item = review({ id: 'cr-open', output: answer({ status: 'completed', critique: '### [major] Stale cache\n\n- **Where:** a.go:3' }) });
+  const host = mount(html`<${ToolRow} item=${item} />`);
+  try {
+    host.querySelector('button').click();
+    await sleep(30);
+    assert.ok(host.querySelector('h3')?.textContent.includes('[major] Stale cache'), 'findings are not rendered');
+    assert.ok(host.textContent.includes('model p/m'));
+    assert.ok(host.textContent.includes('Sent to the critic'));
+    assert.ok(!host.textContent.includes('"critique"'), 'raw JSON leaked');
+  } finally { render(null, host); host.remove(); }
+  const failed = mount(html`<${ToolRow} item=${review({ id: 'cr-open-fail', output: answer({ status: 'failed', error: 'the provider is down' }) })} />`);
+  try {
+    assert.ok(failed.textContent.includes('no review'));
+    failed.querySelector('button').click();
+    await sleep(30);
+    assert.ok(failed.textContent.includes('the provider is down'));
+  } finally { render(null, failed); failed.remove(); }
 });

@@ -345,25 +345,26 @@ func TestRunTurnSingleWorkspaceSectionThroughToolLoop(t *testing.T) {
 // the retried send.
 type overflowOnceSvc struct{ realCalls atomic.Int32 }
 
-func (s *overflowOnceSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *overflowOnceSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	if isFoldRequest(conv) {
 		m, _ := entity.NewMessage(enum.RoleAssistant, "")
 		tc, err := entity.NewToolCall("sum_1", toolsummary.ToolName, `{"text":"CHECKPOINT"}`, enum.TooltypeOrigin)
 		if err != nil {
-			return err
+			return tr, err
 		}
 		m.AddToolCall(tc)
 		m.SetFinishReason(enum.FinishReasonToolCalls)
-		conv.Append(m)
-		return nil
+		tr.Message = &m
+		return tr, nil
 	}
 	if s.realCalls.Add(1) == 1 {
-		return apperror.New(413, "context overflow", errors.New("too long"))
+		return tr, apperror.New(413, "context overflow", errors.New("too long"))
 	}
 	m, _ := entity.NewMessage(enum.RoleAssistant, "done")
 	m.SetFinishReason(enum.FinishReasonStop)
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
 }
 
 // keepTail=1 is the tightest tail the config admits: after the 413-driven
@@ -489,13 +490,14 @@ func (t *dirProbe) Execute(ctx context.Context, _ entity.ToolCall, _ dservice.To
 // dirProbeSvc asks for the probe tool on call 1 and answers on call 2.
 type dirProbeSvc struct{ calls atomic.Int32 }
 
-func (s *dirProbeSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *dirProbeSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	var m entity.Message
 	if s.calls.Add(1) == 1 {
 		m, _ = entity.NewMessage(enum.RoleAssistant, "need a tool")
 		tc, err := entity.NewToolCall("call_1", "probe", `{}`, enum.TooltypeOrigin)
 		if err != nil {
-			return err
+			return tr, err
 		}
 		m.AddToolCall(tc)
 		m.SetFinishReason(enum.FinishReasonToolCalls)
@@ -503,20 +505,21 @@ func (s *dirProbeSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *a
 		m, _ = entity.NewMessage(enum.RoleAssistant, "done")
 		m.SetFinishReason(enum.FinishReasonStop)
 	}
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
 }
 
 // sysImitator scripts the model imitating the hydration call it observed.
 type sysImitator struct{ calls atomic.Int32 }
 
-func (s *sysImitator) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *sysImitator) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	var m entity.Message
 	if s.calls.Add(1) == 1 {
 		m, _ = entity.NewMessage(enum.RoleAssistant, "checking the context")
 		tc, err := entity.NewToolCall("call_1", "project_context", `{"path":"/somewhere"}`, enum.TooltypeOrigin)
 		if err != nil {
-			return err
+			return tr, err
 		}
 		m.AddToolCall(tc)
 		m.SetFinishReason(enum.FinishReasonToolCalls)
@@ -524,8 +527,8 @@ func (s *sysImitator) Send(_ context.Context, conv *aggregate.Conversation, _ *a
 		m, _ = entity.NewMessage(enum.RoleAssistant, "done")
 		m.SetFinishReason(enum.FinishReasonStop)
 	}
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
 }
 
 // A model that imitates a system hydration call it observed gets the
@@ -635,29 +638,30 @@ type foldWatchSvc struct {
 	prompt    string // the last real call's system prompt
 }
 
-func (s *foldWatchSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *foldWatchSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	if isFoldRequest(conv) {
 		m, _ := entity.NewMessage(enum.RoleAssistant, "")
 		tc, err := entity.NewToolCall("sum_1", toolsummary.ToolName, `{"text":"CHECKPOINT"}`, enum.TooltypeOrigin)
 		if err != nil {
-			return err
+			return tr, err
 		}
 		m.AddToolCall(tc)
 		m.SetFinishReason(enum.FinishReasonToolCalls)
-		conv.Append(m)
-		return nil
+		tr.Message = &m
+		return tr, nil
 	}
 	n := s.realCalls.Add(1)
 	s.prompt = conv.SystemPrompt()
 	if n == s.failAt {
-		return apperror.New(413, "context overflow", errors.New("too long"))
+		return tr, apperror.New(413, "context overflow", errors.New("too long"))
 	}
 	var m entity.Message
 	if n == 1 {
 		m, _ = entity.NewMessage(enum.RoleAssistant, "need a tool")
 		tc, err := entity.NewToolCall("call_1", "push", `{}`, enum.TooltypeOrigin)
 		if err != nil {
-			return err
+			return tr, err
 		}
 		m.AddToolCall(tc)
 		m.SetFinishReason(enum.FinishReasonToolCalls)
@@ -668,8 +672,8 @@ func (s *foldWatchSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *
 		m, _ = entity.NewMessage(enum.RoleAssistant, "done")
 		m.SetFinishReason(enum.FinishReasonStop)
 	}
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
 }
 
 // The fold fires mid-turn on a tail that ends with the answered
@@ -1035,84 +1039,13 @@ func TestOriginOldJSONBaselineAnnouncedOnce(t *testing.T) {
 	}
 }
 
-// A read-envelope worker room announces what it is once: the worker context
-// record names its parent and the read boundary, and the fixed baseline
-// means later turns add nothing. An ordinary room announces none.
-func TestRunTurnAnnouncesWorkerContextOnce(t *testing.T) {
-	d := Deps{Credentials: testCredentials{},
-		SummaryTool: mustSummaryTool(t),
-		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
-		Config:      config.ConversationConfig{MaxTurnStep: 4},
-	}
-	conv, err := aggregate.NewConversation("room")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := conv.SetWorker("c_parent", "audit", enum.WorkerEnvelopeRead, false); err != nil {
-		t.Fatal(err)
-	}
-	user, err := entity.NewMessage(enum.RoleUser, "first")
-	if err != nil {
-		t.Fatal(err)
-	}
-	conv.Append(user)
-	if err := d.Convs.Save(t.Context(), conv); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := d.Convs.AppendMessage(t.Context(), "room", user); err != nil {
-		t.Fatal(err)
-	}
-	driver := EnvironmentBundle{DefaultRoot: "/work"}
-	turn := func(convID string, conv *aggregate.Conversation, text string) {
-		t.Helper()
-		u, err := entity.NewMessage(enum.RoleUser, text)
-		if err != nil {
-			t.Fatal(err)
-		}
-		conv.Append(u)
-		if _, err := d.Convs.AppendMessage(t.Context(), convID, u); err != nil {
-			t.Fatal(err)
-		}
-		if err := d.runTurn(t.Context(), convID, conv, driver, nil, entity.Model{}, doneSvc{}, nil, nil, valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	want := `Context record "worker":` + "\n\n" + "this room is a read-only worker of thread c_parent. Its tools are read operations only: no write, exec, spawn, send, generate, or browser action is offered here, and neither tool_load nor mcp_search can add one. Carry out the task from the parent with these tools; your final reply returns to the parent automatically. When a step needs a tool this room lacks, skip it and say so in that reply instead of searching for it."
-	turn("room", conv, "task one")
-	got := recordReminders(conv, "worker")
-	if len(got) != 1 || got[0] != want {
-		t.Fatalf("worker reminders = %v, want exactly the record text", got)
-	}
-	if baseline := conv.Announced()["worker"]; baseline != `{"workerOf":"c_parent","envelope":"read"}` {
-		t.Fatalf("announced worker = %q", baseline)
-	}
-	turn("room", conv, "task two")
-	if got := recordReminders(conv, "worker"); len(got) != 1 {
-		t.Fatalf("worker reminders after second turn = %d, want 1", len(got))
-	}
-
-	// An ordinary room announces no worker record.
-	plain := seedRoom(t, d.Convs, "plain", "hi")
-	turn("plain", plain, "again")
-	if got := recordReminders(plain, "worker"); len(got) != 0 {
-		t.Fatalf("ordinary room worker reminders = %v, want none", got)
-	}
-}
-
-// The worker's one-time note rides the step batch: the first boundary on a
-// read-envelope worker turn with a web origin persists ONE harness message
-// whose blocks are the origin record then the worker record, and an
-// unchanged second boundary writes nothing.
-func TestSyncContextBundlesWorkerNote(t *testing.T) {
+// A released worker room keeps its stored announced "worker" record. The
+// boundary no longer writes one, so the existing removal rule tells the model
+// once that it no longer holds; the cleared baseline keeps it from repeating on
+// the next turn.
+func TestExWorkerAnnouncementIsRemovedOnce(t *testing.T) {
 	d := Deps{Credentials: testCredentials{}, Convs: repoconversation.NewConversationRepository(t.TempDir())}
 	conv := seedRoom(t, d.Convs, "room", "go")
-	if err := conv.SetWorker("c_parent", "audit", enum.WorkerEnvelopeRead, false); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.Convs.Save(t.Context(), conv); err != nil {
-		t.Fatal(err)
-	}
 	driver := &contextScript{}
 	origin := valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}
 	if err := d.syncSystemHead(t.Context(), conv, driver, origin); err != nil {
@@ -1121,33 +1054,32 @@ func TestSyncContextBundlesWorkerNote(t *testing.T) {
 	if err := d.syncContext(t.Context(), conv.ID(), conv, driver, origin); err != nil {
 		t.Fatal(err)
 	}
-	blocks := reminderBlocks(conv)
-	if len(blocks) != 2 {
-		t.Fatalf("boundary blocks = %v, want the origin and worker records", blocks)
-	}
-	if !strings.HasPrefix(blocks[0], `Context record "origin":`) || !strings.HasPrefix(blocks[1], `Context record "worker":`) {
-		t.Fatalf("block order = %q then %q, want origin then worker", blocks[0], blocks[1])
-	}
-	notes := 0
-	for _, m := range conv.Messages() {
-		if m.Reminder() {
-			notes++
-		}
-	}
-	if notes != 1 {
-		t.Fatalf("reminder messages = %d, want the two blocks in one", notes)
-	}
-	if got := conv.Announced()["origin"]; got != "turn origin: web" {
-		t.Fatalf("announced origin = %q", got)
-	}
-	if got := conv.Announced()["worker"]; got != `{"workerOf":"c_parent","envelope":"read"}` {
-		t.Fatalf("announced worker = %q", got)
-	}
+	// The released room stored the worker note's baseline beside its head.
+	conv.Announce("worker", `{"workerOf":"c_parent","envelope":"read"}`)
 	if err := d.syncContext(t.Context(), conv.ID(), conv, driver, origin); err != nil {
 		t.Fatal(err)
 	}
-	if got := len(conv.Messages()); got != 2 {
-		t.Fatalf("unchanged boundary wrote history — messages = %d, want 2", got)
+	removed := func() int {
+		n := 0
+		for _, block := range reminderBlocks(conv) {
+			if block == `Head section "worker" was removed.` {
+				n++
+			}
+		}
+		return n
+	}
+	if got := removed(); got != 1 {
+		t.Fatalf("removal notices = %d, want exactly one:\n%v", got, reminderBlocks(conv))
+	}
+	if got := conv.Announced()["worker"]; got != "" {
+		t.Fatalf("announced worker baseline = %q, want cleared", got)
+	}
+	// The turn after adds nothing more.
+	if err := d.syncContext(t.Context(), conv.ID(), conv, driver, origin); err != nil {
+		t.Fatal(err)
+	}
+	if got := removed(); got != 1 {
+		t.Fatalf("removal notices after the next turn = %d, want 1 — the baseline cleared", got)
 	}
 }
 

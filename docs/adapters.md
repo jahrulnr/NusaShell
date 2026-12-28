@@ -224,12 +224,17 @@ immediately and one instance serves all providers (`completion.go`).
   `cache_control`. `stream_options.include_usage` always rides with
   `stream: true` because providers omit the final usage chunk otherwise.
 - The cache lifetime idle compaction times its fold against
-  (`entity.Model.PromptCacheLifetime`) resolves in order: the ttl this
-  request sends; the model's declared `promptCacheTtl`, unless the
-  provider refused the option this turn; the lifetime the provider
-  publishes for the host and model (`30m` for GPT-5.5 and later on
-  OpenAI, ChatGPT, and OpenRouter; `1h` on DeepSeek's own API); `5m`.
-  It counts from the call's start. See
+  (`entity.Model.PromptCacheLifetime`) resolves in order: the ttl the
+  request actually carried, which the adapter that built the body reports
+  on `entity.TextReply.CacheTTL` ("" when the body named none — a
+  completion call reads it off `prompt_cache_options`, a messages call off
+  its `cache_control`, where a `ttl` outside the requestable pair or no
+  `ttl` at all is the wire's own `5m`); the model's declared
+  `promptCacheTtl`, unless the provider refused the option this turn; the
+  lifetime the provider publishes for the host and model (`30m` for
+  GPT-5.5 and later on OpenAI, ChatGPT, and OpenRouter; `1h` on DeepSeek's
+  own API); `5m`. A retry that left the option out reports "". It counts
+  from the call's start. See
   [Idle compaction](api/contract.md#idle-compaction).
 - A `422` that names the TTL does not end the turn. It names the TTL when
   that request included `prompt_cache_options` and the upstream detail

@@ -62,25 +62,26 @@ func (s *stoppedTool) Execute(ctx context.Context, _ entity.ToolCall, emit dserv
 // toolCallSvc asks for one exec call and stops there.
 type toolCallSvc struct{ calls int }
 
-func (s *toolCallSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *toolCallSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	s.calls++
 	if s.calls > 1 {
-		return apperror.New(500, "provider called again", nil)
+		return tr, apperror.New(500, "provider called again", nil)
 	}
 	m, err := entity.NewMessage(enum.RoleAssistant, "running it")
 	if err != nil {
-		return err
+		return tr, err
 	}
 	call, err := entity.NewToolCall("call_1", "exec", `{"command":"sleep 30"}`, enum.TooltypeOrigin)
 	if err != nil {
-		return err
+		return tr, err
 	}
 	if err := m.AddToolCall(call); err != nil {
-		return err
+		return tr, err
 	}
 	m.SetFinishReason(enum.FinishReasonToolCalls)
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
 }
 
 // A tool stopped mid-run keeps what it captured: its result is written as the
@@ -394,11 +395,12 @@ type streamThenBlockSvc struct {
 	started chan struct{}
 }
 
-func (s *streamThenBlockSvc) Send(ctx context.Context, _ *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, onEvent event.TurnEventHandler) error {
+func (s *streamThenBlockSvc) Send(ctx context.Context, _ *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, onEvent event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	onEvent(event.NewDeltaEvent("the answer so far"))
 	close(s.started)
 	<-ctx.Done()
-	return apperror.New(408, "turn canceled", ctx.Err())
+	return tr, apperror.New(408, "turn canceled", ctx.Err())
 }
 
 // A restart mid-stream keeps the reply the owner already watched: the partial

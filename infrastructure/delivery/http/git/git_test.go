@@ -335,6 +335,23 @@ func TestRoutesAnswerTheirShapes(t *testing.T) {
 		}
 	})
 
+	t.Run("a path list reaches its own route's verb alone", func(t *testing.T) {
+		for route, tc := range map[string]struct {
+			statuses  []dservice.GitStatus
+			want, not string
+		}{
+			"stage":   {worktree, "Stage", "Unstage"},
+			"unstage": {index, "Unstage", "Stage"},
+		} {
+			g := &fakeGit{statuses: tc.statuses}
+			rec := do(router(g, []string{folder}), http.MethodPost, "/api/git/"+route+"?"+place, `{"root":"/w/repo","paths":["a.go"]}`)
+			wantOK(t, rec, "root")
+			if !contains(g.calls, tc.want+" "+folder+" a.go") || contains(g.calls, tc.not+" "+folder+" a.go") {
+				t.Fatalf("%s calls = %v", route, g.calls)
+			}
+		}
+	})
+
 	t.Run("all together with paths is 400", func(t *testing.T) {
 		for _, route := range []string{"stage", "unstage"} {
 			g := &fakeGit{}

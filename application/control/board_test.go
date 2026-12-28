@@ -52,15 +52,6 @@ func (r wakeRooms) OpenFile(context.Context, appconversation.Place, string) (io.
 func (r wakeRooms) Environment(context.Context, string) (enum.Environment, error) {
 	return enum.EnvironmentLocal, nil
 }
-func (r wakeRooms) Workers(_ context.Context, parentID string) ([]drepo.ConversationInfo, error) {
-	var out []drepo.ConversationInfo
-	for _, info := range r.infos {
-		if info.WorkerOf == parentID {
-			out = append(out, info)
-		}
-	}
-	return out, nil
-}
 func (r wakeRooms) Continuing(string) bool { return false }
 func (r wakeRooms) ContinuationOwed(drepo.ConversationInfo) bool {
 	return false

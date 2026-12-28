@@ -131,11 +131,10 @@ func (app *ConversationApp) CanCompact(ctx context.Context, id string) (bool, er
 
 // List returns conversation projections ordered by recent activity. A
 // fusion's sidekick room is not one of the owner's threads: it is reached
-// through its lead, so it is not listed. A worker room of a living parent
-// is the same — reached from the parent's Workers tab. A skill review room
-// and a skill builder room are machinery the same way — each pass opens
-// its own, reached from the Skills page and Telemetry by id, never from
-// the thread list.
+// through its lead, so it is not listed. A skill review room and a skill
+// builder room are machinery the same way — each pass opens its own,
+// reached from the Skills page and Telemetry by id, never from the thread
+// list.
 func (app *ConversationApp) List(ctx context.Context) ([]drepo.ConversationInfo, error) {
 	app.refreshConfig()
 	deps := app.depsSnapshot()
@@ -166,38 +165,10 @@ func (app *ConversationApp) List(ctx context.Context) ([]drepo.ConversationInfo,
 		if r.WatchOf != "" && roomExists[r.WatchOf] {
 			return true
 		}
-		// A worker whose parent still exists is reached from the parent's
-		// Workers tab, never from the thread list. One whose parent is gone
-		// is an orphan and surfaces as an ordinary row, like a sidekick's.
-		if r.WorkerOf != "" && roomExists[r.WorkerOf] {
-			return true
-		}
 		// A review room and a skill builder room are machinery: the mark
 		// on the room itself is the whole rule, so neither surfaces,
 		// orphaned or not.
 		return r.ReviewOf != "" || !r.Build.IsZero()
-	})
-	if err := app.decorateRows(ctx, deps, rows); err != nil {
-		return nil, err
-	}
-	return rows, nil
-}
-
-// Workers answers every worker room of one parent — the complete set, in the
-// list's order, decorated like list rows. An unknown or workerless parent
-// answers an empty set.
-func (app *ConversationApp) Workers(ctx context.Context, parentID string) ([]drepo.ConversationInfo, error) {
-	if parentID == "" {
-		return nil, nil
-	}
-	app.refreshConfig()
-	deps := app.depsSnapshot()
-	rows, err := deps.Convs.List(ctx)
-	if err != nil {
-		return nil, err
-	}
-	rows = slices.DeleteFunc(rows, func(r drepo.ConversationInfo) bool {
-		return r.WorkerOf != parentID
 	})
 	if err := app.decorateRows(ctx, deps, rows); err != nil {
 		return nil, err

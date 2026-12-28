@@ -50,12 +50,11 @@ type probeSvc struct {
 	folds []probeCall
 }
 
-func (s *probeSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, model entity.Model, _ event.TurnEventHandler) error {
+func (s *probeSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, model entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
 	if s.live != nil && conv != s.live {
 		s.folds = append(s.folds, probeCall{model: model, carried: carriedModalities(conv, model)})
 		m, _ := entity.NewMessage(enum.RoleAssistant, "handoff: earlier history summarized")
-		conv.Append(m)
-		return nil
+		return entity.TextReply{Message: &m}, nil
 	}
 	carried := carriedModalities(conv, model)
 	s.calls = append(s.calls, probeCall{model: model, carried: carried})
@@ -63,24 +62,23 @@ func (s *probeSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggr
 	if step.alwaysRefuse || slices.ContainsFunc(step.refuse, func(mod enum.Modality) bool {
 		return slices.Contains(carried, mod)
 	}) {
-		return apperror.New(400, fmt.Sprintf("upstream refused attempt %d: invalid media input", len(s.calls)), errors.New("invalid_argument"))
+		return entity.TextReply{}, apperror.New(400, fmt.Sprintf("upstream refused attempt %d: invalid media input", len(s.calls)), errors.New("invalid_argument"))
 	}
 	if step.status != 0 {
-		return apperror.New(step.status, fmt.Sprintf("upstream unavailable attempt %d", len(s.calls)), errors.New("server_error"))
+		return entity.TextReply{}, apperror.New(step.status, fmt.Sprintf("upstream unavailable attempt %d", len(s.calls)), errors.New("server_error"))
 	}
 	m, _ := entity.NewMessage(enum.RoleAssistant, step.text)
 	if step.tool != "" {
 		tc, err := entity.NewToolCall(fmt.Sprintf("call_%d", len(s.calls)), step.tool, step.input, enum.TooltypeOrigin)
 		if err != nil {
-			return err
+			return entity.TextReply{}, err
 		}
 		m.AddToolCall(tc)
 		m.SetFinishReason(enum.FinishReasonToolCalls)
 	} else {
 		m.SetFinishReason(enum.FinishReasonStop)
 	}
-	conv.Append(m)
-	return nil
+	return entity.TextReply{Message: &m}, nil
 }
 
 // carriedModalities lists the media modalities a request for conv would

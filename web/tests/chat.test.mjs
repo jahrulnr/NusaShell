@@ -876,7 +876,7 @@ test('picking an effort saves it on the thread without rebinding its model', asy
 test('an edit or a retry in an agent thread carries no agent, a send does', async () => {
   serveThread('c_ag', {
     messages: [{
-      id: 'm1', role: 'user', content: 'first',
+      id: 'm1', role: 'user', content: 'first', editable: true,
       attachments: [{ uri: 'file:///tmp/note.pdf', name: 'note.pdf', mediaType: 'application/pdf' }],
       annotations: [{ pickId: 'p1', label: 'page' }],
     }],
@@ -908,7 +908,7 @@ test('an edit or a retry in an agent thread carries no agent, a send does', asyn
 });
 
 test('an edit in a provider thread still carries the picker\'s model and effort', async () => {
-  serveThread('c_pv', { messages: [{ id: 'm1', role: 'user', content: 'first' }], info: { runtime: 'harness', providerId: 'p', modelId: 'm' } }, {
+  serveThread('c_pv', { messages: [{ id: 'm1', role: 'user', content: 'first', editable: true }], info: { runtime: 'harness', providerId: 'p', modelId: 'm' } }, {
     'GET /api/context': { estimate: 0, total: 1000 },
   });
   chat.navigate('#/c/c_pv');
@@ -918,6 +918,25 @@ test('an edit in a provider thread still carries the picker\'s model and effort'
   const edit = ws.sent.findLast((c) => c.type === 'turn.edit');
   assert.deepEqual([edit.payload.providerId, edit.payload.modelId, edit.payload.effort], ['p', 'm', 'default']);
   assert.equal('agentId' in edit.payload, false);
+});
+
+// A line the server does not mark editable is not the owner's to rewrite:
+// editMessage sends nothing, whatever the line looks like.
+test('editMessage sends nothing for a message without the editable field', async () => {
+  serveThread('c_noedit', {
+    messages: [
+      { id: 'm1', role: 'user', userType: 'origin', content: 'ship it', chat: { channel: 'whatsapp', sender: 'Ana', owner: false, quote: '', lost: 0 } },
+      { id: 'm2', role: 'user', content: 'no field at all' },
+    ],
+    info: { runtime: 'harness', providerId: 'p', modelId: 'm' },
+  }, { 'GET /api/context': { estimate: 0, total: 1000 } });
+  chat.navigate('#/c/c_noedit');
+  await sleep(40);
+  const r = state.rooms.c_noedit;
+  assert.equal(chat.editMessage(r, r.messages[0], { text: 'reworded', keep: [] }), false, 'a channel line accepted an edit');
+  assert.equal(chat.editMessage(r, r.messages[1], { text: 'reworded', keep: [] }), false, 'a line without the field accepted an edit');
+  assert.equal(ws.sent.filter((c) => c.type === 'turn.edit').length, 0, 'a turn.edit left the client');
+  assert.equal(r.pendingOpen, null);
 });
 
 test('every turn from the web names its effort, "default" included', async () => {

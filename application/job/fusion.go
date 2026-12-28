@@ -76,14 +76,34 @@ func (d Deps) reconcileDeletedFusion(ctx context.Context, conv *aggregate.Conver
 	return nil
 }
 
+// FusionHasCritic reports whether the room leads a fusion that has a
+// critic: the critic tool is offered only then. A room outside a fusion, a
+// sidekick room, and a fusion deleted or unreadable answer false.
+func (d Deps) FusionHasCritic(ctx context.Context, conv *aggregate.Conversation) bool {
+	if conv == nil || conv.FusionID() == "" || conv.SidekickOf() != "" || d.Fusions == nil {
+		return false
+	}
+	f, _, err := d.roomFusion(ctx, conv.FusionID(), conv.SidekickOf())
+	if err != nil || f == nil {
+		return false
+	}
+	_, ok := f.Critic()
+	return ok
+}
+
 // roomAdmitsTool is the structural half of a room's call surface — the
 // catalog rules that decide whether a schema may ride tools[] at all,
 // independent of the deferred-family partition and the per-turn policy
 // gate. RoomTools applies it to the whole catalog; the direct-call
 // branch and the builtin inventory read the same predicate, so a tool a
 // room could never be offered is never activated for it or listed to it.
-func roomAdmitsTool(conv *aggregate.Conversation, s valueobject.ToolSchema) bool {
+// hasCritic says whether the room's fusion has a critic: the critic tool
+// is offered to a lead only, and only then.
+func roomAdmitsTool(conv *aggregate.Conversation, s valueobject.ToolSchema, hasCritic bool) bool {
 	if conv.FusionID() == "" && slices.Contains(FusionTools, s.Name()) {
+		return false
+	}
+	if s.Name() == dservice.ToolCritic && (!hasCritic || conv.FusionID() == "" || conv.SidekickOf() != "") {
 		return false
 	}
 	if s.Name() == dservice.ToolAskOwner {
@@ -101,7 +121,8 @@ func roomAdmitsTool(conv *aggregate.Conversation, s valueobject.ToolSchema) bool
 
 // RoomTools is the call surface a harness room is offered on the wire:
 // the driver's fixed tools, without the fusion tools unless the room
-// leads a fusion, without the board tools while the room is outside a
+// leads a fusion and without the critic tool unless that fusion has a
+// critic, without the board tools while the room is outside a
 // project, and without the members of each deferred built-in family the
 // room has not activated — plus the harness-owned schemas: ask_owner,
 // the deferred-catalog pair mcp_search/mcp_call that stand in for the
@@ -113,9 +134,9 @@ func roomAdmitsTool(conv *aggregate.Conversation, s valueobject.ToolSchema) bool
 // members append in table order with members in driver order, and
 // roomToolSchemas lands the summary schema last. A turn and the context
 // meter read it here, so they agree on what the model sees.
-func RoomTools(conv *aggregate.Conversation, driver EnvironmentDriver) []valueobject.ToolSchema {
+func RoomTools(conv *aggregate.Conversation, driver EnvironmentDriver, hasCritic bool) []valueobject.ToolSchema {
 	all := slices.DeleteFunc(driver.CoreToolSchemas(), func(s valueobject.ToolSchema) bool {
-		return !roomAdmitsTool(conv, s)
+		return !roomAdmitsTool(conv, s, hasCritic)
 	})
 	// Deferred built-in families: a member of an inactive family leaves
 	// the core list here and rejoins — in table order, members in driver
@@ -165,8 +186,8 @@ type roomToolSet struct {
 // dispatch. The deferred catalog gets the same restrictedToolAllowed
 // filter as the wire list, so a name a room may not call is never
 // advertised to it.
-func roomToolSchemas(ctx context.Context, conv *aggregate.Conversation, driver EnvironmentDriver, summary dservice.Tool) roomToolSet {
-	all := RoomTools(conv, driver)
+func roomToolSchemas(ctx context.Context, conv *aggregate.Conversation, driver EnvironmentDriver, summary dservice.Tool, hasCritic bool) roomToolSet {
+	all := RoomTools(conv, driver, hasCritic)
 	reserved := map[string]bool{
 		dservice.ToolAskOwner:  true,
 		dservice.ToolMCPSearch: true,

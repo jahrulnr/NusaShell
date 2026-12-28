@@ -950,12 +950,15 @@ func TestAgentOptionsSecondRunNoop(t *testing.T) {
 
 func TestAgentOptionsStepRegistered(t *testing.T) {
 	steps := FileMigrationSteps()
-	if len(steps) != 6 {
-		t.Fatalf("steps = %d, want 6", len(steps))
+	if len(steps) != 7 {
+		t.Fatalf("steps = %d, want 7", len(steps))
 	}
-	last := steps[5]
-	if last.Version != 7 || last.Name != "dispatch_provenance" || last.Apply == nil {
-		t.Fatalf("step 7 = %+v", last)
+	last := steps[6]
+	if last.Version != 8 || last.Name != "worker_takeout" || last.Apply == nil {
+		t.Fatalf("step 8 = %+v", last)
+	}
+	if prior := steps[5]; prior.Version != 7 || prior.Name != "dispatch_provenance" || prior.Apply == nil {
+		t.Fatalf("step 7 = %+v", prior)
 	}
 	if steps[4].Version != 6 || steps[4].Name != "agent_options_by_model" || steps[4].Apply == nil {
 		t.Fatalf("step 6 = %+v", steps[4])
@@ -1222,8 +1225,11 @@ func TestBrowserRecordingTakeoutRemovesRecordingStoreAndIsNoop(t *testing.T) {
 
 func TestBrowserRecordingTakeoutStepRegisteredAndRoomLoads(t *testing.T) {
 	steps := FileMigrationSteps()
-	if len(steps) != 6 || steps[5].Version != 7 || steps[5].Name != "dispatch_provenance" || steps[5].Apply == nil {
+	if len(steps) != 7 || steps[5].Version != 7 || steps[5].Name != "dispatch_provenance" || steps[5].Apply == nil {
 		t.Fatalf("step = %+v", steps)
+	}
+	if steps[6].Version != 8 || steps[6].Name != "worker_takeout" || steps[6].Apply == nil {
+		t.Fatalf("step 8 = %+v", steps[6])
 	}
 	if steps[3].Version != 4 || steps[3].Name != "browser_recording_takeout" || steps[3].Apply == nil {
 		t.Fatalf("step 4 = %+v", steps[3])

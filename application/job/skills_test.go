@@ -122,7 +122,8 @@ type skillsCallingService struct {
 	calls int
 }
 
-func (s *skillsCallingService) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *skillsCallingService) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	s.calls++
 	if s.calls == 1 {
 		agentCallable := false
@@ -138,22 +139,23 @@ func (s *skillsCallingService) Send(_ context.Context, conv *aggregate.Conversat
 		message, _ := entity.NewMessage(enum.RoleAssistant, "refreshing the skill catalog")
 		call, err := entity.NewToolCall("skills_agent_1", "skills", `{}`, enum.TooltypeOrigin)
 		if err != nil {
-			return err
+			return tr, err
 		}
 		message.AddToolCall(call)
 		message.SetFinishReason(enum.FinishReasonToolCalls)
-		conv.Append(message)
-		return nil
+		tr.Message = &message
+		return tr, nil
 	}
 	message, _ := entity.NewMessage(enum.RoleAssistant, "done")
 	message.SetFinishReason(enum.FinishReasonStop)
-	conv.Append(message)
-	return nil
+	tr.Message = &message
+	return tr, nil
 }
 
 type skillsSeeingService struct{ t *testing.T }
 
-func (s *skillsSeeingService) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *skillsSeeingService) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	s.t.Helper()
 	if !conv.HeadCommitted() {
 		s.t.Fatal("provider called before the head committed")
@@ -166,8 +168,8 @@ func (s *skillsSeeingService) Send(_ context.Context, conv *aggregate.Conversati
 	}
 	m, _ := entity.NewMessage(enum.RoleAssistant, "done")
 	m.SetFinishReason(enum.FinishReasonStop)
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
 }
 
 // A fold clears the committed head and the turn commits a new one at once:
@@ -223,7 +225,7 @@ type skillsFoldService struct {
 	inner *foldWatchSvc
 }
 
-func (s *skillsFoldService) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, _ string, _ string, model entity.Model, emit event.TurnEventHandler) error {
+func (s *skillsFoldService) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, _ string, _ string, model entity.Model, emit event.TurnEventHandler) (entity.TextReply, error) {
 	if isFoldRequest(conv) {
 		return s.inner.Send(ctx, conv, prov, "", "", model, emit)
 	}

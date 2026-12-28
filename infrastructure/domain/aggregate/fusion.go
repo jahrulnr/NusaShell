@@ -42,6 +42,7 @@ type Fusion struct {
 	description               string
 	lead                      valueobject.FusionSide
 	sidekick                  valueobject.FusionSide
+	critic                    valueobject.FusionSide
 	waitTargetMinutes         int
 	waitUnlimitedWithProgress bool
 	createdAt                 time.Time
@@ -101,6 +102,18 @@ func (f *Fusion) SetPair(lead, sidekick valueobject.FusionSide) error {
 	return nil
 }
 
+// SetCritic sets the read-only reviewer; the zero side clears it. A critic is
+// optional: with none, the fusion is its lead and sidekick alone. Any side
+// admits — the same model as the sidekick included — because which model
+// reviews well is the owner's call.
+func (f *Fusion) SetCritic(critic valueobject.FusionSide) {
+	if critic.Binding().IsZero() {
+		f.critic = valueobject.FusionSide{}
+		return
+	}
+	f.critic = critic
+}
+
 // SetWaitSettings sets the sidekick-wait target in whole minutes — 1
 // through 1440 — and whether a progress-capable client may keep waiting
 // past that window. An out-of-range target refuses the whole call: neither
@@ -136,7 +149,15 @@ func (f Fusion) Name() string                     { return f.name }
 func (f Fusion) Description() string              { return f.description }
 func (f Fusion) Lead() valueobject.FusionSide     { return f.lead }
 func (f Fusion) Sidekick() valueobject.FusionSide { return f.sidekick }
-func (f Fusion) WaitTargetMinutes() int           { return f.waitTargetMinutes }
-func (f Fusion) WaitUnlimitedWithProgress() bool  { return f.waitUnlimitedWithProgress }
-func (f Fusion) CreatedAt() time.Time             { return f.createdAt }
-func (f Fusion) UpdatedAt() time.Time             { return f.updatedAt }
+
+// Critic is the reviewer side; ok is false when the fusion has none.
+func (f Fusion) Critic() (side valueobject.FusionSide, ok bool) {
+	if f.critic.Binding().IsZero() {
+		return valueobject.FusionSide{}, false
+	}
+	return f.critic, true
+}
+func (f Fusion) WaitTargetMinutes() int          { return f.waitTargetMinutes }
+func (f Fusion) WaitUnlimitedWithProgress() bool { return f.waitUnlimitedWithProgress }
+func (f Fusion) CreatedAt() time.Time            { return f.createdAt }
+func (f Fusion) UpdatedAt() time.Time            { return f.updatedAt }

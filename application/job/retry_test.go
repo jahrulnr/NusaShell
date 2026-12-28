@@ -33,17 +33,18 @@ type flakySvc struct {
 	upstream bool
 }
 
-func (s *flakySvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *flakySvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	if atomic.AddInt32(&s.calls, 1) <= s.fails {
 		if s.upstream {
-			return apperror.FromStatus(s.status, "provider request timed out", errors.New("provider HTTP response"))
+			return tr, apperror.FromStatus(s.status, "provider request timed out", errors.New("provider HTTP response"))
 		}
-		return apperror.New(s.status, "upstream unreachable", errors.New("dial failed"))
+		return tr, apperror.New(s.status, "upstream unreachable", errors.New("dial failed"))
 	}
 	m, _ := entity.NewMessage(enum.RoleAssistant, "done")
 	m.SetFinishReason(enum.FinishReasonStop)
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
 }
 
 // A transient 5xx clears on its own: the turn retries inside the same
@@ -349,15 +350,16 @@ type scriptedFailureSvc struct {
 	first error
 }
 
-func (s *scriptedFailureSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *scriptedFailureSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	s.calls++
 	if s.calls == 1 {
-		return s.first
+		return tr, s.first
 	}
 	m, _ := entity.NewMessage(enum.RoleAssistant, "done")
 	m.SetFinishReason(enum.FinishReasonStop)
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
 }
 
 // The offline cap ends the wait as its own stable failure, in memory and in
@@ -419,10 +421,11 @@ type emitThenFailSvc struct {
 	status int
 }
 
-func (s *emitThenFailSvc) Send(_ context.Context, _ *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, emit event.TurnEventHandler) error {
+func (s *emitThenFailSvc) Send(_ context.Context, _ *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, emit event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	atomic.AddInt32(&s.calls, 1)
 	emit(event.NewDeltaEvent("partial"))
-	return apperror.New(s.status, "upstream stream broken", errors.New("mid-read failure"))
+	return tr, apperror.New(s.status, "upstream stream broken", errors.New("mid-read failure"))
 }
 
 // streamThenRecoverSvc streams deltas and fails transiently on its first
@@ -431,16 +434,17 @@ type streamThenRecoverSvc struct {
 	calls int32
 }
 
-func (s *streamThenRecoverSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, emit event.TurnEventHandler) error {
+func (s *streamThenRecoverSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, emit event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	if atomic.AddInt32(&s.calls, 1) == 1 {
 		emit(event.NewDeltaEvent("failed segment"))
-		return apperror.New(502, "upstream stream broken", errors.New("mid-read failure"))
+		return tr, apperror.New(502, "upstream stream broken", errors.New("mid-read failure"))
 	}
 	emit(event.NewDeltaEvent("answer"))
 	m, _ := entity.NewMessage(enum.RoleAssistant, "the answer")
 	m.SetFinishReason(enum.FinishReasonStop)
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
 }
 
 // A transient failure after durable output does not retry: the journal
@@ -504,11 +508,12 @@ type commitThenFailSvc struct {
 	status int
 }
 
-func (s *commitThenFailSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *commitThenFailSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	atomic.AddInt32(&s.calls, 1)
 	m, _ := entity.NewMessage(enum.RoleAssistant, "committed")
-	conv.Append(m)
-	return apperror.New(s.status, "upstream failed after commit", errors.New("late failure"))
+	tr.Message = &m
+	return tr, apperror.New(s.status, "upstream failed after commit", errors.New("late failure"))
 }
 
 // A call that already appended a message is not retried, however transient
@@ -631,9 +636,10 @@ func (e retryAfterError) Error() string             { return e.err.Error() }
 func (e retryAfterError) Unwrap() error             { return e.err }
 func (e retryAfterError) RetryAfter() time.Duration { return e.delay }
 
-func (s *retryAfterSvc) Send(_ context.Context, _ *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *retryAfterSvc) Send(_ context.Context, _ *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	atomic.AddInt32(&s.calls, 1)
-	return retryAfterError{err: apperror.New(429, "rate limited", errors.New("too many requests")), delay: 5 * time.Second}
+	return tr, retryAfterError{err: apperror.New(429, "rate limited", errors.New("too many requests")), delay: 5 * time.Second}
 }
 
 func TestRunTurnHonorsRetryAfter(t *testing.T) {

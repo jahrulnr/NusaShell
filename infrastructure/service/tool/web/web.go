@@ -143,11 +143,11 @@ func newTool(def searchwire.ToolDef, outputs drepo.ToolOutput) (*Tool, error) {
 	if !strings.HasPrefix(name, "web_") {
 		name = "web_" + name
 	}
-	schema, err := valueobject.NewToolSchema(name, def.Description, def.InputSchema, true, enum.ToolPermissionAgent, valueobject.ReadOnly())
+	schema, err := valueobject.NewToolSchema(name, def.Description, def.InputSchema, true, enum.ToolPermissionAgent)
 	if err != nil {
 		return nil, err
 	}
-	off, err := valueobject.NewToolSchema(name, def.Description, def.InputSchema, false, enum.ToolPermissionAgent, valueobject.ReadOnly())
+	off, err := valueobject.NewToolSchema(name, def.Description, def.InputSchema, false, enum.ToolPermissionAgent)
 	if err != nil {
 		return nil, err
 	}
@@ -221,7 +221,7 @@ func (t *Tool) configured(st service.WebSearchSettings) *compiledTool {
 		if t.name == searchwire.ToolSearch {
 			description += " Named sources apply only when this call runs on the built-in metasearch. Provider-native and agent search do not honor this filter."
 		}
-		if schema, err := valueobject.NewToolSchema(t.schema.Name(), description, def.InputSchema, true, enum.ToolPermissionAgent, valueobject.ReadOnly()); err != nil {
+		if schema, err := valueobject.NewToolSchema(t.schema.Name(), description, def.InputSchema, true, enum.ToolPermissionAgent); err != nil {
 			next.err = err
 		} else {
 			next.schema = schema

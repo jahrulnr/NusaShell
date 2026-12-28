@@ -117,7 +117,9 @@ func TestUnaryRoundtrip(t *testing.T) {
 	model.SetEffort(enum.EffortLow)
 
 	ev, h := events()
-	if err := svc.Send(context.Background(), conv, prov, "gkey-test", "", model, h); err != nil {
+	reply, err := svc.Send(context.Background(), conv, prov, "gkey-test", "", model, h)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -199,7 +201,10 @@ func TestToolCallRoundtrip(t *testing.T) {
 	conv.Append(m)
 	model, _ := entity.NewModel("gemini-3-flash")
 
-	if err := svc.Send(context.Background(), conv, prov, "gkey-test", "", model, nil); err != nil {
+	reply, err := svc.Send(context.Background(), conv, prov, "gkey-test", "", model, nil)
+	conv.ApplyReply(reply)
+
+	if err != nil {
 		t.Fatal(err)
 	}
 	last := conv.Last()
@@ -224,7 +229,9 @@ func TestToolCallRoundtrip(t *testing.T) {
 	}
 	m2, _ := entity.NewMessage(enum.RoleUser, "thanks?")
 	conv.Append(m2)
-	if err := svc.Send(context.Background(), conv, prov, "gkey-test", "", model, nil); err != nil {
+	reply, err = svc.Send(context.Background(), conv, prov, "gkey-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -393,7 +400,9 @@ func TestStreamSkipsEmptyTextPartInTemplate(t *testing.T) {
 	m, _ := entity.NewMessage(enum.RoleUser, "go")
 	conv.Append(m)
 	model, _ := entity.NewModel("gemini-3-flash")
-	if err := svc.Send(context.Background(), conv, prov, "gkey-test", "", model, nil); err != nil {
+	reply, err := svc.Send(context.Background(), conv, prov, "gkey-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 	raw := conv.Last().OptionalContent()[partsKey]
@@ -421,7 +430,9 @@ func TestStreamKeepsUnmodeledPartBeforeText(t *testing.T) {
 	m, _ := entity.NewMessage(enum.RoleUser, "go")
 	conv.Append(m)
 	model, _ := entity.NewModel("gemini-3-flash")
-	if err := svc.Send(context.Background(), conv, prov, "gkey-test", "", model, nil); err != nil {
+	reply, err := svc.Send(context.Background(), conv, prov, "gkey-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 	raw := conv.Last().OptionalContent()[partsKey]
@@ -461,7 +472,9 @@ func TestSystemReminderEmitsUserText(t *testing.T) {
 	}
 
 	model, _ := entity.NewModel("gemini-3-flash")
-	if err := svc.Send(t.Context(), conv, prov, "gkey-test", "", model, nil); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "gkey-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 	wire := mustJSON(captured)
@@ -503,7 +516,9 @@ func TestSignatureReplayAndMerge(t *testing.T) {
 	m, _ := entity.NewMessage(enum.RoleUser, "next")
 	conv.Append(m)
 	model, _ := entity.NewModel("gemini-3-flash")
-	if err := svc.Send(context.Background(), conv, prov, "gkey-test", "", model, nil); err != nil {
+	reply, err := svc.Send(context.Background(), conv, prov, "gkey-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -584,7 +599,9 @@ func TestStreamRoundtrip(t *testing.T) {
 	model, _ := entity.NewModel("gemini-3-flash")
 
 	ev, h := events()
-	if err := svc.Send(context.Background(), conv, prov, "gkey-test", "", model, h); err != nil {
+	reply, err := svc.Send(context.Background(), conv, prov, "gkey-test", "", model, h)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -640,7 +657,8 @@ func TestErrorMapping(t *testing.T) {
 		m, _ := entity.NewMessage(enum.RoleUser, "hi")
 		conv.Append(m)
 		model, _ := entity.NewModel("gemini-3-flash")
-		err := svc.Send(context.Background(), conv, prov, "gkey-test", "", model, nil)
+		reply, err := svc.Send(context.Background(), conv, prov, "gkey-test", "", model, nil)
+		conv.ApplyReply(reply)
 		if err == nil {
 			t.Fatalf("status %d: want error", tc.status)
 		}
@@ -660,7 +678,8 @@ func TestStreamTruncated(t *testing.T) {
 	m, _ := entity.NewMessage(enum.RoleUser, "hi")
 	conv.Append(m)
 	model, _ := entity.NewModel("gemini-3-flash")
-	err := svc.Send(context.Background(), conv, prov, "gkey-test", "", model, nil)
+	reply, err := svc.Send(context.Background(), conv, prov, "gkey-test", "", model, nil)
+	conv.ApplyReply(reply)
 	if err == nil || !strings.Contains(err.Error(), "truncated") {
 		t.Fatalf("want truncated stream error, got %v", err)
 	}
@@ -675,7 +694,8 @@ func TestStreamMidError(t *testing.T) {
 	m, _ := entity.NewMessage(enum.RoleUser, "hi")
 	conv.Append(m)
 	model, _ := entity.NewModel("gemini-3-flash")
-	err := svc.Send(context.Background(), conv, prov, "gkey-test", "", model, nil)
+	reply, err := svc.Send(context.Background(), conv, prov, "gkey-test", "", model, nil)
+	conv.ApplyReply(reply)
 	ae, ok := err.(apperror.IAppError)
 	if !ok || ae.StatusCode() != 429 {
 		t.Fatalf("want 429, got %v", err)
@@ -696,7 +716,8 @@ func TestStreamMidErrorFallback(t *testing.T) {
 	m, _ := entity.NewMessage(enum.RoleUser, "hi")
 	conv.Append(m)
 	model, _ := entity.NewModel("gemini-3-flash")
-	err := svc.Send(context.Background(), conv, prov, "gkey-test", "", model, nil)
+	reply, err := svc.Send(context.Background(), conv, prov, "gkey-test", "", model, nil)
+	conv.ApplyReply(reply)
 	ae, ok := err.(apperror.IAppError)
 	if !ok || ae.StatusCode() != 500 {
 		t.Fatalf("want 500, got %v", err)
@@ -740,7 +761,9 @@ func TestImageFileAttachmentBecomesInlineData(t *testing.T) {
 	conv.Append(m)
 	model, _ := entity.NewModel("gemini-3-flash")
 	model.SetInputModalities([]enum.Modality{enum.ModalityText, enum.ModalityImage})
-	if err := svc.Send(context.Background(), conv, prov, "gkey-test", "", model, nil); err != nil {
+	reply, err := svc.Send(context.Background(), conv, prov, "gkey-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 	contents, _ := captured["contents"].([]any)
@@ -767,7 +790,9 @@ func TestModelPathStripsPrefix(t *testing.T) {
 	m, _ := entity.NewMessage(enum.RoleUser, "hi")
 	conv.Append(m)
 	model, _ := entity.NewModel("google/gemini-3.6-flash")
-	if err := svc.Send(context.Background(), conv, prov, "gkey-test", "", model, nil); err != nil {
+	reply, err := svc.Send(context.Background(), conv, prov, "gkey-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if gotPath != "/v1beta/models/gemini-3.6-flash:generateContent" {
@@ -800,7 +825,9 @@ func TestThinkingConfigFamilies(t *testing.T) {
 			eff = enum.EffortXHigh
 		}
 		model.SetEffort(eff)
-		if err := svc.Send(context.Background(), conv, prov, "gkey-test", "", model, nil); err != nil {
+		reply, err := svc.Send(context.Background(), conv, prov, "gkey-test", "", model, nil)
+		conv.ApplyReply(reply)
+		if err != nil {
 			t.Fatal(err)
 		}
 		gc, _ := captured["generationConfig"].(map[string]any)
@@ -835,7 +862,9 @@ func TestEscapeHatch(t *testing.T) {
 	conv.Append(m)
 	model, _ := entity.NewModel("gemini-3-flash")
 	model.SetOptionalContent("generatecontent.toolConfig", `{"functionCallingConfig":{"mode":"ANY"}}`)
-	if err := svc.Send(context.Background(), conv, prov, "gkey-test", "", model, nil); err != nil {
+	reply, err := svc.Send(context.Background(), conv, prov, "gkey-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 	tc, _ := captured["toolConfig"].(map[string]any)
@@ -874,7 +903,9 @@ func TestStreamResetAfterFinishReasonCommits(t *testing.T) {
 	m, _ := entity.NewMessage(enum.RoleUser, "hi")
 	conv.Append(m)
 	model, _ := entity.NewModel("m")
-	if err := svc.Send(t.Context(), conv, prov, "gkey-test", "", model, nil); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "gkey-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatalf("reset after finishReason must not fail a completed turn: %v", err)
 	}
 	if last := conv.Last(); last == nil || last.Content() != "hi" {
@@ -896,7 +927,8 @@ func TestStreamEmptyCandidatesFails(t *testing.T) {
 	conv.Append(m)
 	model, _ := entity.NewModel("gemini-3-flash")
 
-	err := svc.Send(t.Context(), conv, prov, "gkey-test", "", model, nil)
+	reply, err := svc.Send(t.Context(), conv, prov, "gkey-test", "", model, nil)
+	conv.ApplyReply(reply)
 	if err == nil {
 		t.Fatal("empty candidate list must fail the send")
 	}
@@ -921,7 +953,10 @@ func TestStreamSafetyWithoutTextFails(t *testing.T) {
 	conv.Append(m)
 	model, _ := entity.NewModel("gemini-3-flash")
 
-	if err := svc.Send(t.Context(), conv, prov, "gkey-test", "", model, nil); err == nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "gkey-test", "", model, nil)
+	conv.ApplyReply(reply)
+
+	if err == nil {
 		t.Fatal("safety-blocked stream must fail the send")
 	}
 	if got := len(conv.Messages()); got != 1 {
@@ -946,7 +981,10 @@ func TestUnarySafetyWithoutTextFails(t *testing.T) {
 	conv.Append(m)
 	model, _ := entity.NewModel("gemini-3-flash")
 
-	if err := svc.Send(t.Context(), conv, prov, "gkey-test", "", model, nil); err == nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "gkey-test", "", model, nil)
+	conv.ApplyReply(reply)
+
+	if err == nil {
 		t.Fatal("safety-blocked unary response must fail the send")
 	}
 	if got := len(conv.Messages()); got != 1 {
@@ -977,7 +1015,9 @@ func TestNonAssistantCallNeverEmitsFunctionCall(t *testing.T) {
 	conv.Append(user)
 
 	model, _ := entity.NewModel("gemini-3-flash")
-	if err := svc.Send(t.Context(), conv, prov, "gkey-test", "", model, nil); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "gkey-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -1014,7 +1054,8 @@ func TestStreamThoughtOnlyIsAnEmptyAnswer(t *testing.T) {
 	})
 	conv := newConv(t)
 	model, _ := entity.NewModel("gemini-3-flash")
-	err := svc.Send(t.Context(), conv, prov, "gkey-test", "", model, nil)
+	reply, err := svc.Send(t.Context(), conv, prov, "gkey-test", "", model, nil)
+	conv.ApplyReply(reply)
 	if err == nil {
 		t.Fatal("thought-only stream must fail as an empty answer")
 	}
@@ -1038,7 +1079,9 @@ func TestParallelMissingIDsGetDistinctInternalIDs(t *testing.T) {
 	})
 	conv := newConv(t)
 	model, _ := entity.NewModel("gemini-2.5-flash")
-	if err := svc.Send(t.Context(), conv, prov, "gkey-test", "", model, nil); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "gkey-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 	last := conv.Last()
@@ -1071,7 +1114,9 @@ func TestInlineDataOnlyReplyCarriesAttachment(t *testing.T) {
 	})
 	conv := newConv(t)
 	model, _ := entity.NewModel("gemini-2.5-flash-image")
-	if err := svc.Send(t.Context(), conv, prov, "gkey-test", "", model, nil); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "gkey-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatalf("inline image must settle as a reply, not an error: %v", err)
 	}
 	last := conv.Last()
@@ -1096,7 +1141,9 @@ func TestModelIDIsURLPathEncoded(t *testing.T) {
 	})
 	conv := newConv(t)
 	model, _ := entity.NewModel("gemini?x=1")
-	if err := svc.Send(t.Context(), conv, prov, "gkey-test", "", model, nil); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "gkey-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		return // rejecting the unsafe id is also safe
 	}
 	if gotRawQuery != "" {
@@ -1224,7 +1271,10 @@ func TestRecordUnary(t *testing.T) {
 	conv.SetTools([]valueobject.ToolSchema{tool})
 	model, _ := entity.NewModel("gemini-x")
 
-	if err := svc.Send(t.Context(), conv, prov, "gkey-test", "", model, nil); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "gkey-test", "", model, nil)
+	conv.ApplyReply(reply)
+
+	if err != nil {
 		t.Fatal(err)
 	}
 	rec := calls.last(t)
@@ -1327,7 +1377,10 @@ func TestMarkdownAttachmentArrivesAsText(t *testing.T) {
 	conv.Append(m)
 	model, _ := entity.NewModel("gemini-3-flash")
 
-	if err := svc.Send(context.Background(), conv, prov, "gkey-test", "", model, nil); err != nil {
+	reply, err := svc.Send(context.Background(), conv, prov, "gkey-test", "", model, nil)
+	conv.ApplyReply(reply)
+
+	if err != nil {
 		t.Fatal(err)
 	}
 	raw, _ := json.Marshal(captured)
@@ -1372,7 +1425,10 @@ func TestPdfAttachmentStaysInlineData(t *testing.T) {
 	model, _ := entity.NewModel("gemini-3-flash")
 	model.SetInputModalities([]enum.Modality{enum.ModalityText, enum.ModalityFile})
 
-	if err := svc.Send(context.Background(), conv, prov, "gkey-test", "", model, nil); err != nil {
+	reply, err := svc.Send(context.Background(), conv, prov, "gkey-test", "", model, nil)
+	conv.ApplyReply(reply)
+
+	if err != nil {
 		t.Fatal(err)
 	}
 	contents, _ := captured["contents"].([]any)
@@ -1412,7 +1468,10 @@ func TestUnsupportedDocumentIsNamed(t *testing.T) {
 	model, _ := entity.NewModel("gemini-3-flash")
 	model.SetInputModalities([]enum.Modality{enum.ModalityText, enum.ModalityFile})
 
-	if err := svc.Send(context.Background(), conv, prov, "gkey-test", "", model, nil); err != nil {
+	reply, err := svc.Send(context.Background(), conv, prov, "gkey-test", "", model, nil)
+	conv.ApplyReply(reply)
+
+	if err != nil {
 		t.Fatal(err)
 	}
 	raw, _ := json.Marshal(captured)
@@ -1450,7 +1509,10 @@ func TestToolOutputMarkdownArrivesAsText(t *testing.T) {
 	conv.Append(m)
 	model, _ := entity.NewModel("gemini-3-flash")
 
-	if err := svc.Send(context.Background(), conv, prov, "gkey-test", "", model, nil); err != nil {
+	reply, err := svc.Send(context.Background(), conv, prov, "gkey-test", "", model, nil)
+	conv.ApplyReply(reply)
+
+	if err != nil {
 		t.Fatal(err)
 	}
 	raw, _ := json.Marshal(captured)
@@ -1496,7 +1558,9 @@ func TestCloudIdentitySendsBearer(t *testing.T) {
 	model, _ := entity.NewModel("gemini-3-flash")
 	ev, h := events()
 	_ = ev
-	if err := svc.Send(context.Background(), conv, prov, "ya29.minted", "", model, h); err != nil {
+	reply, err := svc.Send(context.Background(), conv, prov, "ya29.minted", "", model, h)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if auth != "Bearer ya29.minted" {
@@ -1537,7 +1601,9 @@ func TestRawUsageGeminiReportedZeroVersusAbsent(t *testing.T) {
 			m, _ := entity.NewMessage(enum.RoleUser, "hi")
 			conv.Append(m)
 			model, _ := entity.NewModel("gemini-x")
-			if err := svc.Send(t.Context(), conv, prov, "gkey-test", "", model, nil); err != nil {
+			reply, err := svc.Send(t.Context(), conv, prov, "gkey-test", "", model, nil)
+			conv.ApplyReply(reply)
+			if err != nil {
 				t.Fatal(err)
 			}
 			rec := calls.last(t)

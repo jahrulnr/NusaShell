@@ -18,8 +18,9 @@ type pingInner struct {
 	ans    bool
 }
 
-func (s pingInner) Send(context.Context, *aggregate.Conversation, *aggregate.Provider, string, string, entity.Model, event.TurnEventHandler) error {
-	return nil
+func (s pingInner) Send(context.Context, *aggregate.Conversation, *aggregate.Provider, string, string, entity.Model, event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
+	return tr, nil
 }
 
 func (s pingInner) CanPingCache(*aggregate.Provider, entity.Model) bool { return s.ans }
@@ -27,8 +28,9 @@ func (s pingInner) CanPingCache(*aggregate.Provider, entity.Model) bool { return
 // plainInner is a TextModelService without the CachePinger capability.
 type plainInner struct{}
 
-func (plainInner) Send(context.Context, *aggregate.Conversation, *aggregate.Provider, string, string, entity.Model, event.TurnEventHandler) error {
-	return nil
+func (plainInner) Send(context.Context, *aggregate.Conversation, *aggregate.Provider, string, string, entity.Model, event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
+	return tr, nil
 }
 
 // The decorator forwards the inner adapter's CachePinger answer; an inner

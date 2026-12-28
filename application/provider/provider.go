@@ -57,6 +57,9 @@ type ProviderApp struct {
 	// save, a catalog merge, a removal. It is set once at composition; nil is
 	// allowed.
 	onChange func(providerID string)
+	// threadDefault reads the provider and model new threads start on, for
+	// the catalog's current row (UseThreadDefault); nil means none is known.
+	threadDefault func() (providerID, modelID string, err error)
 }
 
 func New(providers drepo.Provider, secrets drepo.SecretStore, catalog dservice.ModelCatalog, oauth OAuthRefresher, signIn DeviceAuthorizerFor, keySignIn KeyAuthorizerFor, cloud CloudIdentityTokens) *ProviderApp {

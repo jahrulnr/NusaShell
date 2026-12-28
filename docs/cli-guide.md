@@ -855,7 +855,7 @@ these commands work on local storage directly; no server needs to run.
 Five subcommands manage the definitions:
 
 ```text
-nusashell fusion list                     every fusion: id, name, lead, sidekick, updated
+nusashell fusion list                     every fusion: id, name, lead, sidekick, critic, updated
 nusashell fusion show <id|name>          one fusion in full
 nusashell fusion create --name <n> [flags]   a new fusion
 nusashell fusion edit <id|name> [flags]      change fields; only the flags given move
@@ -864,7 +864,7 @@ nusashell fusion delete <id|name> --yes      remove a fusion definition
 
 Each side takes the same flag family under its own prefix —
 `--lead-agent`/`--lead-provider`/`--lead-model`/`--lead-effort`/
-`--lead-option` and the `--sidekick-` equivalents:
+`--lead-option` and the `--sidekick-` and `--critic-` equivalents:
 
 | Flag | Meaning |
 |---|---|
@@ -882,6 +882,17 @@ stored value; pass an empty `--agent`/`--provider`/`--model`/`--effort`
 to clear one, `--lead-option=`/`--sidekick-option=` to clear a side's
 options, and `--updated-at` carries the RFC3339 version the edit is
 based on (a stale one answers `409`).
+
+The **critic** is optional and read-only: it reviews the lead's plan and
+the finished change, and reports. `edit` keeps the critic you do not
+mention, and `--no-critic` removes it. An agent can be the critic only if it
+offers a read-only, plan, or ask mode; the check happens when a review
+starts, not when you save.
+
+```sh
+nusashell fusion edit "Opus + Codex" --critic-provider openrouter --critic-model google/gemini-3-pro
+nusashell fusion edit "Opus + Codex" --no-critic
+```
 
 These commands manage **definitions only** — they never create, link, or
 delete rooms; a room picks a fusion separately. Pairing is one level
@@ -1365,8 +1376,11 @@ the `ModelCatalog` object in [the API contract](api/contract.md#read-only-model-
 one in force). A row with `members` prints its base id; its members
 are not printed. A known empty catalog prints `no models`. `unknown`
 prints `unknown`, the default that will apply, and the reason — it
-does not print an empty list. An agent that needs sign-in, or a
-provider that is missing, prints that cause and no catalog.
+does not print an empty list. A provider catalog lists only the models
+a thread can use; when the provider's key or sign-in does not resolve,
+the output starts with `credential: broken` (`"broken": true` with
+`--json`). An agent that needs sign-in, or a provider that is missing,
+prints that cause and no catalog.
 
 `nusashell model <thread> <selector>` remains a runtime binding. It is
 not NusaMation's ACP session-option selector (`value[k=v,...]`);

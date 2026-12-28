@@ -35,9 +35,6 @@ func TestSkillNominateSchemaAndConstruction(t *testing.T) {
 	if schema.CallableBySystem() {
 		t.Fatal("skill_nominate must never hydrate as system context")
 	}
-	if schema.ReadOnly() {
-		t.Fatal("skill_nominate starts a build; it is not read-only")
-	}
 	if !dservice.AllowlistOnlyTool("skill_nominate") {
 		t.Fatal("skill_nominate must be allowlist-only")
 	}

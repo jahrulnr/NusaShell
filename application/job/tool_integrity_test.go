@@ -22,11 +22,12 @@ import (
 // persisting an empty assistant message.
 type emptyToolCallSvc struct{}
 
-func (s *emptyToolCallSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *emptyToolCallSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	m, _ := entity.NewMessage(enum.RoleAssistant, "")
 	m.SetFinishReason(enum.FinishReasonToolCalls)
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
 }
 
 func TestRunTurnRejectsToolCallFinishWithoutCalls(t *testing.T) {
@@ -47,10 +48,11 @@ func TestRunTurnRejectsToolCallFinishWithoutCalls(t *testing.T) {
 // complete answer whose provider omitted finish_reason.
 type canceledPartialSvc struct{}
 
-func (s *canceledPartialSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *canceledPartialSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	m, _ := entity.NewMessage(enum.RoleAssistant, "partial answer")
-	conv.Append(m)
-	return apperror.New(408, "turn canceled", context.Canceled)
+	tr.Message = &m
+	return tr, apperror.New(408, "turn canceled", context.Canceled)
 }
 
 func TestRunTurnStampsInterruptedFinishOnPartialReply(t *testing.T) {

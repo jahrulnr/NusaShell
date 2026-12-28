@@ -137,7 +137,7 @@ tags:
   - name: contacts
     description: Who may talk to the assistant on WhatsApp and Telegram — contacts, groups, stranger rules, and senders turned away (ADR-0015).
   - name: fusion
-    description: Fusions — a lead runtime and one persistent sidekick runtime working one thread together.
+    description: Fusions — a lead runtime and one persistent sidekick runtime working one thread together, with an optional read-only critic.
   - name: browser
     description: A thread's browser - live view, annotations, saved logins, and installing one.
   - name: workspace
@@ -356,8 +356,8 @@ paths:
           description: |
             `true` filters the ordinary paged list to project-less rooms owned
             by automations before ranking and paging. `q`, `offset`, and
-            `limit` combine with it; `projectId`, `channelLinked`, and
-            `workerOf` do not (`400` `invalid_argument`). Any other value is
+            `limit` combine with it; `projectId` and `channelLinked` do not
+            (`400` `invalid_argument`). Any other value is
             `400` `invalid_argument`.
         - name: skillBuilds
           in: query
@@ -366,7 +366,7 @@ paths:
             `true` answers the skill builder rooms instead — they are left
             out of the ordinary list — through the same paged path: `q`,
             `offset`, and `limit` apply as usual. Combining it with
-            `projectId`, `channelLinked`, `automationRooms`, or `workerOf`
+            `projectId`, `channelLinked`, or `automationRooms`
             is `400` `invalid_argument`, and any other value is `400`
             `invalid_argument`.
         - name: channelLinked
@@ -379,19 +379,6 @@ paths:
             page meta is `offset: 0`, `limit` = `total` = the row count,
             `hasMore: false`. The sidebar's Channels section reads exactly this
             set. Any other value is `400` `invalid_argument`.
-        - name: workerOf
-          in: query
-          schema: { type: string }
-          description: |
-            A room id answers **the complete set, not a page**: every worker
-            room that room spawned, decorated like list rows — the parent's
-            Workers tab. `offset`/`limit` do not apply (`400`
-            `invalid_argument`), and combining it with `projectId`,
-            `channelLinked`, or `automationRooms` is `400` `invalid_argument`; the page meta is
-            `offset: 0`, `limit` = `total` = the row count, `hasMore: false`.
-            An empty value is absent — the ordinary list, which omits a
-            worker whose parent still exists (an orphaned worker lists as an
-            ordinary row).
       responses:
         "200":
           description: One page of conversation projections.
@@ -1039,6 +1026,53 @@ paths:
         "500": { $ref: "#/components/responses/Internal" }
         "503": { $ref: "#/components/responses/Unavailable" }
 
+  /api/providers/{providerId}/models:
+    parameters:
+      - $ref: "#/components/parameters/ProviderId"
+    get:
+      operationId: listProviderModels
+      tags: [providers]
+      summary: The models a thread can run on through a provider
+      description: |
+        The provider's model catalog, read from the stored record. This
+        route does not call the provider.
+
+        `known`: `data` holds the models that serve a chat turn and are not
+        below the picker's context-window floor, in provider order.
+        `current` marks the model new threads start on when the
+        `models.threads` setting names this provider; a setting that names a
+        model outside the list marks no row. `broken` is `true` when the
+        credential does not resolve.
+        `unknown`: the stored record cannot be read. `default.by` is
+        `settings` when `models.threads` names this provider and a model,
+        and `unset` otherwise.
+      responses:
+        "200":
+          description: The catalog. Read `status` before `data`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ModelCatalog" }
+              examples:
+                known:
+                  value:
+                    status: known
+                    source: config
+                    data:
+                      - { id: "openai/gpt-5", name: "GPT-5", current: true }
+                unknown:
+                  value:
+                    status: unknown
+                    source: config
+                    default: { id: "", by: unset }
+                    reason: "provider record cannot be read"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503":
+          description: The settings that hold the default model cannot be read.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
   /api/providers/{providerId}/upstreams:
     parameters:
       - $ref: "#/components/parameters/ProviderId"
@@ -5117,7 +5151,7 @@ paths:
                   reason: { type: string, description: Why notifications are unavailable. }
                   sidekick:
                     type: boolean
-                    description: "`notifications.sidekick`: whether a handoff-driven turn in a sidekick, worker, or watch room may notify. Off by default; a turn the owner typed there notifies either way."
+                    description: "`notifications.sidekick`: whether a handoff-driven turn in a sidekick or watch room may notify. Off by default; a turn the owner typed there notifies either way."
                   categories:
                     type: array
                     description: Every category in render order, with its effective state under `notifications.events`.
@@ -5525,7 +5559,7 @@ paths:
         - { name: runtime, in: query, required: false, schema: { type: string, enum: [harness, agent] } }
         - { name: runtimeId, in: query, required: false, schema: { type: string }, description: Provider id or agent id. }
         - { name: model, in: query, required: false, schema: { type: string } }
-        - { name: purpose, in: query, required: false, schema: { type: string, enum: [turn, compact, keepalive, title, guard, utility, image, video, speech, transcription, music] } }
+        - { name: purpose, in: query, required: false, schema: { type: string, enum: [turn, compact, keepalive, title, guard, critic, utility, image, video, speech, transcription, music] } }
         - { name: conversation, in: query, required: false, schema: { type: string }, description: Only calls made for this room. }
       responses:
         "200":
@@ -5622,7 +5656,7 @@ paths:
         - { name: runtime, in: query, required: false, schema: { type: string, enum: [harness, agent] } }
         - { name: runtimeId, in: query, required: false, schema: { type: string }, description: Provider id or agent id. }
         - { name: model, in: query, required: false, schema: { type: string } }
-        - { name: purpose, in: query, required: false, schema: { type: string, enum: [turn, compact, keepalive, title, guard, utility, image, video, speech, transcription, music] } }
+        - { name: purpose, in: query, required: false, schema: { type: string, enum: [turn, compact, keepalive, title, guard, critic, utility, image, video, speech, transcription, music] } }
         - { name: conversation, in: query, required: false, schema: { type: string } }
         - { name: status, in: query, required: false, schema: { type: string, enum: [ok, error] } }
       responses:
@@ -6412,8 +6446,8 @@ paths:
         never a JSONL stream. The 200 `state` is an opaque token binding
         the application's plan digest to the SHA-256 of the exact request
         bytes, trailing whitespace included — the confirm echoes it back
-        in `If-Match`. A room that is busy, protected, or an ephemeral
-        worker answers a coded `409`. A studio document keeps its binding
+        in `If-Match`. A room that is busy or protected answers a coded
+        `409`. A studio document keeps its binding
         only when this install's catalog holds that provider+model pair
         serving the exported kind (`image`, `video`, `speech`, or
         `music`); a
@@ -11973,7 +12007,7 @@ components:
         - type: object
           required: [purpose]
           properties:
-            purpose: { type: string, enum: [turn, compact, keepalive, title, guard, utility, image, video, speech, transcription, music] }
+            purpose: { type: string, enum: [turn, compact, keepalive, title, guard, critic, utility, image, video, speech, transcription, music] }
     TelemetryThreadRow:
       allOf:
         - $ref: "#/components/schemas/TelemetryTotals"
@@ -12006,7 +12040,7 @@ components:
         runtime: { type: string, enum: [harness, agent] }
         runtimeId: { type: string, description: "Provider id (harness) or agent id (agent)." }
         model: { type: string }
-        purpose: { type: string, enum: [turn, compact, keepalive, title, guard, utility, image, video, speech, transcription, music] }
+        purpose: { type: string, enum: [turn, compact, keepalive, title, guard, critic, utility, image, video, speech, transcription, music] }
         stream: { type: boolean }
         failed: { type: boolean }
         statusCode: { type: integer }
@@ -12342,6 +12376,9 @@ components:
         description: { type: string, maxLength: 160 }
         lead: { $ref: "#/components/schemas/FusionSide" }
         sidekick: { $ref: "#/components/schemas/FusionSide" }
+        critic:
+          description: The optional read-only reviewer; absent when the fusion has none.
+          allOf: [{ $ref: "#/components/schemas/FusionSide" }]
         waitTargetMinutes: { type: integer, minimum: 1, maximum: 1440, default: 5, description: Target duration for one wait. Under 5 minutes NusaShell uses the full target; from 5 minutes it subtracts 30 seconds. }
         waitUnlimitedWithProgress: { type: boolean, default: true, description: Allow a progress-capable client to wait without a periodic NusaShell release. }
         updatedAt: { type: string, format: date-time, description: The version a rewrite is based on. }
@@ -12354,6 +12391,10 @@ components:
         description: { type: string, maxLength: 160 }
         lead: { $ref: "#/components/schemas/FusionSide" }
         sidekick: { $ref: "#/components/schemas/FusionSide" }
+        critic:
+          description: The optional read-only reviewer. The body is the whole fusion, so an omitted, `null`, or empty critic saves the fusion without one.
+          nullable: true
+          allOf: [{ $ref: "#/components/schemas/FusionSide" }]
         waitTargetMinutes: { type: integer, minimum: 1, maximum: 1440, default: 5, description: Whole minutes; omitted or null resets to 5. }
         waitUnlimitedWithProgress: { type: boolean, default: true, description: Omitted or null resets to true; false enforces the window even with progress. }
         updatedAt: { type: string, format: date-time, description: The version the edit was based on; a fusion that moved since is `409`. Omit to skip the check. }
@@ -12572,12 +12613,6 @@ components:
         sidekickFusionId:
           type: string
           description: On a sidekick room, the fusion whose sidekick side it runs. The fusion owns the room's runtime, effort, and session options, so a PATCH that names one is refused with 409 fusion_owned. Absent when the fusion was deleted and the room runs its own picks.
-        workerOf:
-          type: string
-          description: Present on an ephemeral worker room — the parent thread that spawned it. The room list badges it `worker` and links to the parent; its settlement returns there exactly once when its turn ends.
-        workerGroup:
-          type: string
-          description: The label the spawning call gave the worker set this room belongs to; absent when unlabeled.
         reviewOf:
           type: string
           description: Present on a skill review room — the review scope (a project id or `conv:<id>`) its pass ran for. Review rooms are left out of the room list; each pass opens its own, reached from the Skills page and Telemetry.
@@ -13005,6 +13040,9 @@ components:
           type: string
           enum: [origin, system, compaction, relay, event, harness, dispatch]
           description: 'Present on `role: "user"` messages only — `origin` is real user input, `dispatch` is a prompt an automation or the project board sent (its `dispatch` record says which), `system` is a synthetic user-role artifact (compaction instruction, or a binding-fallback notice), `compaction` is the checkpoint a fold writes, `relay` is a prompt another thread sent, `event` is a system event the harness delivered to NusaBoss, `harness` is a line the harness itself wrote — an auto-continue nudge, a resume prompt, or a context reminder announcing a change to standing context (its text is wrapped in `<system-reminder>`). Harness lines are model-facing data, never owner words.'
+        editable:
+          type: boolean
+          description: '`true` when `turn.edit` accepts this message as its target. Only text the owner typed in this thread qualifies: a linked chat''s message, a relay, a dispatch, and system lines never do. Absent means false. It does not say whether the thread is busy. Derived on every read; an import ignores it.'
         bindingFallback:
           $ref: "#/components/schemas/BindingFallbackNotice"
         guard:
@@ -14233,14 +14271,6 @@ components:
             auto_continue:
               type: boolean
               description: Server default a room's inherit pick follows for resuming interrupted turns (default false); a room overrides it with its own autoContinue pick — inherit, on, or off. Automatic continuation requires a safe tail — an interrupted reply, an unanswered input, or a tool-call step whose origin calls all have terminal output; a call without output is never re-run.
-            workers_max_concurrent:
-              type: integer
-              minimum: 0
-              description: How many of one room's ephemeral workers may be live at once (default 3).
-            workers_max_per_turn:
-              type: integer
-              minimum: 0
-              description: How many workers one of a room's turns may spawn (default 4).
           additionalProperties: false
         service:
           type: object
@@ -14274,7 +14304,7 @@ components:
             sidekick:
               type: string
               enum: ["on", "off"]
-              description: "Whether a turn the owner did not start in a sidekick, ephemeral-worker, or boss watch room may notify. Off by default; a turn the owner types in such a room notifies regardless."
+              description: "Whether a turn the owner did not start in a sidekick or boss watch room may notify. Off by default; a turn the owner types in such a room notifies regardless."
             events:
               type: object
               description: Per-category policy. A category left out is on.
@@ -14355,7 +14385,7 @@ components:
           additionalProperties: false
         models:
           type: object
-          required: [threads, chat, worker, utility, embedding, rerank, transcription, image, video, speech, music]
+          required: [threads, chat, utility, embedding, rerank, transcription, image, video, speech, music]
           description: The model for each job the app runs on its own; read when the job runs, so a change applies at once. An empty role is unassigned.
           properties:
             threads:
@@ -14391,18 +14421,6 @@ components:
                   type: string
                   enum: ["", default, none, minimal, low, medium, high, xhigh, max]
                   description: Reasoning effort the chat role starts on; only with a provider+model binding — an agent carries its own.
-              additionalProperties: false
-            worker:
-              type: object
-              required: [provider, model]
-              description: What an ephemeral worker runs on when its spawn names no provider and model and its persona brings none — a provider and model with an optional effort. No `agent` or `fusion` (a worker's read envelope bounds only the harness tool surface); unassigned, a worker spawn is refused `409` and never falls back to `threads` or the parent room's model.
-              properties:
-                provider: { type: string }
-                model: { type: string }
-                effort:
-                  type: string
-                  enum: ["", default, none, minimal, low, medium, high, xhigh, max]
-                  description: Reasoning effort a worker starts on; needs a provider and model.
               additionalProperties: false
             utility: { $ref: "#/components/schemas/UtilityModelRole" }
             embedding: { $ref: "#/components/schemas/ModelRole" }
@@ -15191,8 +15209,9 @@ components:
       type: object
       required: [status, source]
       description: |
-        A runtime's model catalog, shared by `GET /api/agents/{agentId}/models`
-        and by `nusashell model list --json`. `status` is never omitted.
+        A runtime's model catalog, shared by `GET /api/agents/{agentId}/models`,
+        `GET /api/providers/{providerId}/models`, and `nusashell model list --json`.
+        `status` is never omitted.
         `known` means `data` is the catalog, and an empty array means
         this runtime offers no models. `unknown` means the catalog
         could not be read: `data` is absent, and `default` is the model
@@ -15203,12 +15222,15 @@ components:
         source:
           type: string
           enum: [cache, config]
-          description: "`cache` is the stored agent catalog. `config` is the stored provider record. This route answers `cache`."
+          description: "`cache` is the stored agent catalog. `config` is the stored provider record."
         data:
           type: array
           items: { $ref: "#/components/schemas/AgentModel" }
           description: Present if and only if `status` is `known`.
         default: { $ref: "#/components/schemas/ModelCatalogDefault" }
+        broken:
+          type: boolean
+          description: '`true` on a known provider catalog whose credential does not resolve: the models are listed, and a turn on them would fail. Absent otherwise.'
         reason:
           type: string
           description: Present when `status` is `unknown`. A short cause, not a stack.

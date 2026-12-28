@@ -5,6 +5,8 @@ import { state, emit, toast, dismissToast, askConfirm, setPref, same } from './s
 import { api, errorText, ApiError, placeFileURL } from './api.js';
 import { TurnSocket, newRequestId } from './socket.js';
 import { newTurn, applyFrame, snapshotSegments, isPrompt, roomSubjects, shortHandle, STEER_INPUT, COMPACTING, provenance, userLayout } from './turn.js';
+import { createRecovery, liveMark, needsLiveConfirmation, recordTurn, sameMark } from './recovery.js';
+import { mergeHead } from './paged.js';
 import { forgetQueued, resetQueued, setQueued, queuedFor, queuedNote } from './queued.js';
 import { referencesForSend, referencesToDraft, liveReferences } from './references.js';
 import { parseCommand, isNativeCommand, catalogRow, loadCommands } from './commands.js';
@@ -76,16 +78,17 @@ function blankRoom(key, id) {
     // end. The transcript writes it on scroll; the loaders clear it when
     // the pages it points into are dropped.
     scrollAnchor: null,
+    // The activity rows' drawn names, by the item each was named after (group()).
+    workHeads: new Map(),
     live: null, pendingOpen: null, settling: false,
     // settleLive is the terminal turn onTerminal is landing: the history
     // publish that carries it retires the live copy in the same update, so
     // the turn never paints in both places. A failed read keeps it for the
     // next successful refresh.
     settleLive: null,
-    // reconcileLive is the live turn an authoritative idle record says is
-    // over while its terminal never arrived: { live, liveSeq, activity }
-    // captured at the detail read. The next successful history publish
-    // retires it only while all three still match.
+    // reconcileLive is the liveMark (recovery.js) of a turn an authoritative
+    // idle record says is over while its terminal never arrived. The next
+    // successful history publish retires it only while the mark still holds.
     reconcileLive: null,
     failed: null, steers: [],
     // The durable input queue (ADR-0006) is the server's, not the tab's:
@@ -147,16 +150,11 @@ function blankRoom(key, id) {
     // loadAgentOptions). A room without an id keeps the agent's own probe here
     // and stages the pick on `sel`.
     agentOptions: { status: 'idle', list: [], error: null, at: 0, key: '', failures: 0, toastId: null },
-    // workers is the parent room's worker set for the side pane's Workers
-    // tab: the rows GET /api/conversations?workerOf= answers, decorated
-    // like list rows. status walks idle → loading → ready/error; items
-    // stay through a refresh so the tab never blanks on a reload.
-    workers: { status: 'idle', items: [], error: '' },
     // Load bookkeeping: *At stamps a successful read, *Stale marks what
     // a broadcast said changed while the room was out of view, *Flight
     // holds the running fetch so concurrent triggers share it.
-    infoAt: 0, histAt: 0, ctxAt: 0, workersAt: 0,
-    infoStale: true, histStale: true, ctxStale: true, workersStale: true,
+    infoAt: 0, histAt: 0, ctxAt: 0,
+    infoStale: true, histStale: true, ctxStale: true,
     // activityVersion counts the room's activity notices; a detail read
     // captures it so a notice landing mid-read voids the idle answer.
     activityVersion: 0,
@@ -217,13 +215,6 @@ export const roomBusy = (r) => isBusy(r) || !!r.command;
 // field is a server that predates the declaration, and the lossless default
 // is to queue.
 export const canSteer = (live) => !!(live && !live.terminal && live.steerable === true);
-
-// needsLiveConfirmation reports whether the room holds a live turn whose
-// end this tab has not confirmed: the stream is open, no send is waiting
-// on its opened frame, and no terminal is being landed. Only such a live
-// copy may be retired by an authoritative idle record — anything else
-// belongs to a flow that owns it.
-const needsLiveConfirmation = (r) => !!(r?.id && r.live && !r.live.terminal && !r.pendingOpen && !r.settling);
 
 // inactiveLifecycle is the record's word for a room with no turn running:
 // idle, or ended in a way that wrote no live continuation. Anything else
@@ -568,38 +559,6 @@ function syncBlindPoll() {
   blindPoll = { id, timer };
 }
 
-// LIVE_CONFIRM_MS is the fallback beat for a live turn whose end was never
-// confirmed: the terminal frame and the activity notice can both be lost,
-// and only the room record can say the turn is over. Visible rooms only,
-// and only while a live copy still waits on that answer — the detail read
-// it fires is the same confirmation every other trigger takes.
-const LIVE_CONFIRM_MS = 15_000;
-let livePoll = null; // { id, timer }
-
-// syncLivePoll arms or disarms the confirmation beat for whatever the
-// route now opens. Cheap to call on every live change, room read, and
-// navigation; the tick re-asks its own question and retires itself the
-// moment the live confirms, the route moves on, or the tab hides.
-function syncLivePoll() {
-  const id = state.route.view === 'chat' ? state.route.id : null;
-  const r = id ? state.rooms[id] : null;
-  if (!id || document.hidden || !needsLiveConfirmation(r)) {
-    if (livePoll) { clearInterval(livePoll.timer); livePoll = null; }
-    return;
-  }
-  if (livePoll?.id === id) return;
-  if (livePoll) clearInterval(livePoll.timer);
-  const timer = setInterval(() => {
-    const room = state.rooms[id];
-    if (state.route.id !== id || document.hidden || !needsLiveConfirmation(room)) {
-      syncLivePoll();
-      return;
-    }
-    if (!room.infoFlight) loadInfo(room, { force: true });
-  }, LIVE_CONFIRM_MS);
-  livePoll = { id, timer };
-}
-
 // ---------- routing ----------
 
 export function navigate(hash) {
@@ -675,7 +634,7 @@ function applyRoute() {
   if (state.route.view === 'chat') { state.lastRoomId = state.route.id; openRoom(state.route.id); }
   if (state.route.view === 'home') fetchContext(freshRoom());
   syncBlindPoll();
-  syncLivePoll();
+  recovery.sync();
   emit();
 }
 
@@ -698,45 +657,33 @@ async function resolveBossHash() {
 
 // ---------- boot ----------
 
-// wake is the freshness beat a returning tab takes — visible again,
-// focused, or back online — coalesced into one delayed pass: the socket
-// is asked whether it still hears, then the room on screen gets the
-// confirmation read a possibly-lost terminal needs, or the queue read
-// it already owed. A terminal live keeps its own retry via openRoom.
-let wakeTimer = null;
-// nativeWake lets the desktop shell's show/restore wake through even
-// while document.hidden still reads true — a tray-hidden window fires
-// no DOM event the page could hear.
-let nativeWake = false;
-function wake(force) {
-  if (force === true) nativeWake = true;
-  if (wakeTimer || (document.hidden && !nativeWake)) return;
-  wakeTimer = setTimeout(() => {
-    wakeTimer = null;
-    const visible = nativeWake || !document.hidden;
-    nativeWake = false;
-    if (!visible) { syncBlindPoll(); syncLivePoll(); return; }
-    socket?.checkSilence();
-    revalidateResources();
-    const r = state.route.view === 'chat' ? state.rooms[state.route.id] : null;
-    if (r?.live?.terminal) openRoom(r.id);
-    else if (r && !r.infoFlight && (needsLiveConfirmation(r) || queuedFor(r.id))) loadInfo(r, { force: true });
-    syncBlindPoll();
-    syncLivePoll();
-  }, 250);
-}
+// recovery decides what a room needs to catch up with the server; the ports
+// are the reads and commands it may ask for.
+const recovery = createRecovery({
+  rooms: () => Object.values(state.rooms),
+  onScreen: () => (state.route.view === 'chat' && state.rooms[state.route.id]) || null,
+  open: (r) => openRoom(r.id),
+  readRecord: (r) => loadInfo(r, { force: true }),
+  follow: (r, afterSeq) => command(r, 'watch', { type: 'turn.watch', conversationId: r.id, turnId: r.live.turnId, afterSeq }),
+  // A live turn turns every native command off for the room.
+  turnStarted: (r) => loadCommands(r, { force: true }),
+  refresh: (r) => { loadInfo(r); loadHistory(r); fetchContext(r); },
+  readQueue: (r) => { if (queuedFor(r.id) && !r.infoFlight) loadInfo(r, { force: true }); },
+  awake: () => { socket?.checkSilence(); revalidateResources(); },
+  pollQueue: syncBlindPoll,
+});
 
 export function start() {
   window.addEventListener('hashchange', applyRoute);
   // A hidden tab must not poll — the read would run unseen for as long as a
   // queue lasts. Coming back is owed one read now, not after the interval.
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) { syncBlindPoll(); syncLivePoll(); return; }
-    wake();
+    if (document.hidden) { syncBlindPoll(); recovery.sync(); return; }
+    recovery.wake();
   });
-  window.addEventListener('focus', wake);
-  window.addEventListener('online', wake);
-  onWindowWake(() => wake(true));
+  window.addEventListener('focus', recovery.wake);
+  window.addEventListener('online', recovery.wake);
+  onWindowWake(() => recovery.wake(true));
   socket = new TurnSocket({
     onFrame,
     onState: (s, info) => { state.conn = s; if (s === 'closed') closeCode = info?.code; emit(); },
@@ -825,58 +772,109 @@ export async function loadConversations(more = false) {
   const before = { status: c.status, total: c.total, hasMore: c.hasMore, items: c.items, error: c.error };
   const flight = (async () => {
   try {
-    // A refresh asks for as much as the reader has paged in (the server caps
-    // a page at 100), so it can see which of those threads still exist.
-    const limit = more ? 30 : Math.min(100, Math.max(30, c.items.length));
-    // A change applied here while this page was in flight is newer than the
+    // Every row of every page read carries the room's queue depth and its
+    // room-index entry: seeding from the rows is what brings a lost count
+    // back without waiting for the next drain frame. read keeps the newest
+    // copy of each row for the active-room block below.
+    const read = new Map();
+    const note = (rows) => {
+      for (const it of rows) {
+        setQueued(it.id, it.waiting ?? 0);
+        read.set(it.id, it);
+      }
+      noteRooms(rows.map((x) => x.id));
+    };
+    // A change applied here while a page was in flight is newer than the
     // page: read again for one that carries it (twice at most).
-    let page;
-    for (let attempt = 0; ; attempt++) {
-      const seen = writes;
-      page = await api.conversations(more ? c.items.length : 0, limit);
-      if (writes === seen || attempt === 1) break;
+    const readPage = async (offset, limit) => {
+      for (let attempt = 0; ; attempt++) {
+        const seen = writes;
+        const page = await api.conversations(offset, limit);
+        note(page.data);
+        if (writes === seen || attempt === 1) return page;
+      }
+    };
+    let items = null;
+    let total = 0;
+    if (more) {
+      const page = await readPage(c.items.length, 30);
+      const held = new Set(c.items.map((x) => x.id));
+      // A Load more is the tail the held rows leave off at — while the count
+      // still stands and nothing it returns is held already. A page that
+      // repeats a held row is a range that moved under them.
+      if (page.page.total === c.total && !page.data.some((x) => held.has(x.id))) {
+        items = [...c.items, ...page.data];
+        total = page.page.total;
+      }
+    } else {
+      // A refresh asks for as much as the reader has paged in (the server
+      // caps a page at 100), so it can see which of those threads still exist.
+      const limit = Math.min(100, Math.max(30, c.items.length));
+      const page = await readPage(0, limit);
+      total = page.page.total;
+      if (page.data.length === total) {
+        // The page is the whole list: a thread it does not name is gone.
+        items = page.data;
+      } else {
+        // The page joins the held rows only where it proves the join, and
+        // only while the count adds up to what was held plus what the page
+        // brought that was not held yet. A page that covers everything held
+        // answers for all of it. Anything else reads the held range again.
+        const added = page.data.filter((x) => !c.items.some((y) => y.id === x.id)).length;
+        const merged = mergeHead(c.items, page.data, (x) => x.id);
+        if (merged && total === c.total + added) items = merged;
+        else if (page.data.length >= c.items.length) items = page.data;
+      }
     }
-    // Every row carries the room's queue depth: seeding from the rows is what
-    // brings a lost count back without waiting for the next drain frame.
-    for (const it of page.data) setQueued(it.id, it.waiting ?? 0);
-    noteRooms(page.data.map((x) => x.id));
-    const items = more ? [...c.items, ...page.data.filter((x) => !c.items.some((y) => y.id === x.id))] : page.data;
-    // A refresh that came back short saw the whole list, and a thread it does
-    // not list is gone (deleted from here or elsewhere). Only a full page may
-    // have left out threads paged in beyond it, and those stay, so the list
-    // never shrinks under the reader.
-    if (!more && items.length === limit && c.items.length > items.length) {
-      for (const it of c.items.slice(items.length)) if (!items.some((x) => x.id === it.id)) items.push(it);
+    if (items === null) {
+      // The held range again: pages of 100 from the head until at least the
+      // held count (and one more page for a Load more) is covered, or the
+      // list ends — deduped by id, the server's own order. It counts only
+      // while every page names one total and nothing was written here during
+      // the read; three tries, else the last good rows stay and the next
+      // refresh reads again.
+      const want = c.items.length + (more ? 30 : 0);
+      for (let attempt = 0; attempt < 3 && items === null; attempt++) {
+        const start = writes;
+        const out = [];
+        const seen = new Set();
+        let pageTotal = null;
+        let stable = true;
+        for (let offset = 0; ;) {
+          const page = await api.conversations(offset, 100);
+          note(page.data);
+          if (writes !== start || (pageTotal !== null && page.page.total !== pageTotal)) {
+            stable = false;
+            break;
+          }
+          pageTotal = page.page.total;
+          for (const row of page.data) {
+            if (seen.has(row.id)) continue;
+            seen.add(row.id);
+            out.push(row);
+          }
+          offset += page.data.length;
+          if (!page.data.length || out.length >= want || offset >= pageTotal) break;
+        }
+        if (stable) {
+          items = out;
+          total = pageTotal ?? c.total;
+        }
+      }
+      if (items === null) {
+        refreshConversationsSoon();
+        return;
+      }
     }
     const same = !more && items.length === c.items.length && items.every((x, i) => sameRecords(x, c.items[i]));
-    const next = { total: page.page.total, hasMore: items.length < page.page.total, status: 'ready', error: null };
+    const next = { total, hasMore: items.length < total, status: 'ready', error: null };
     Object.assign(c, same ? next : { ...next, items });
     if (!more) {
       c.at = Date.now();
-      // The list row carries the room's live turn — a tab that missed
-      // the activity notice (a reconnect, for one) still finds and
-      // reattaches to the running turn on the next list refresh. An
-      // idle visible room marked stale by a missed broadcast gets its
-      // one refresh here, not on every trigger.
-      const r = state.route.view === 'chat' ? state.rooms[state.route.id] : null;
-      if (r?.live?.terminal && !r.settling) { openRoom(r.id); } else if (r && !r.live) {
-        const row = page.data.find((x) => x.id === r.id);
-        if (row?.activeTurnId) watch(r, row.activeTurnId, row.activeTurnKind, -1);
-        else if (r.histStale || r.infoStale) {
-          loadInfo(r);
-          loadHistory(r);
-          fetchContext(r);
-        }
-      }
-      // A cached room still holding an unconfirmed live asks the record
-      // again when its own list row says the room is idle. Only the rows
-      // this page returned can ask: a row that is missing clears nothing.
-      for (const x of page.data) {
-        const candidate = state.rooms[x.id];
-        if (candidate && needsLiveConfirmation(candidate) && !x.activeTurnId && !x.turnActive && !candidate.infoFlight) {
-          void loadInfo(candidate, { force: true });
-        }
-      }
+      // The list rows carry each room's live turn: a tab that missed the
+      // activity notice still finds the running turn here, and an idle room
+      // left stale gets its one refresh here, not on every trigger.
+      recovery.listed(read);
     }
   } catch (err) {
     if (more) toast(errorText(err), 'error');
@@ -1478,15 +1476,11 @@ export async function openRoom(id) {
   loadView(r);
   // The command catalog is the room's: another room has another set.
   loadCommands(r);
-  // The Workers tab's set rides the open too — deduped and stale-gated
-  // inside loadWorkers, so a revisit inside the freshness window is free.
-  loadWorkers(r);
   // A live turn's record may be behind its stream: the forced read is
-  // the confirmation a lost terminal cannot fake. A read already in
-  // flight answers for itself.
-  if (r.live && !r.live.terminal) { if (!r.infoFlight) loadInfo(r, { force: true }); loadInputs(r); return; }
+  // the confirmation a lost terminal cannot fake.
+  if (r.live && !r.live.terminal) { recovery.confirm(r); loadInputs(r); return; }
   await Promise.all([loadInfo(r), loadHistory(r)]);
-  if (r.info?.activeTurnId && !r.live) watch(r, r.info.activeTurnId, r.info.activeTurnKind, -1);
+  if (r.info?.activeTurnId && !r.live) recovery.attach(r, recordTurn(r.info));
   fetchContext(r);
   loadAgentOptions(r);
   // The durable queue needs no local resume: the drain is the server's.
@@ -1524,13 +1518,9 @@ export async function loadInfo(r, { force = false, created = false } = {}) {
         // first send's admission was open classifies its 404 as pending even
         // when the answer lands after the terminal already cleared the flag.
         const pending = r.infoPending;
-        // The live this read may have to confirm: captured before the
-        // request so the answer is judged against the turn it saw, and the
-        // marker a successful idle answer leaves names exactly this turn,
-        // seq, and activity version.
-        const live = needsLiveConfirmation(r) ? r.live : null;
-        const liveSeq = live?.lastSeq;
-        const activity = r.activityVersion;
+        // The live this read may have to confirm, taken before the request
+        // so the answer is judged against the turn it saw.
+        const mark = liveMark(r);
         try {
           const info = await api.conversation(r.id);
           // A change applied here while this read was in flight outranks the
@@ -1550,7 +1540,7 @@ export async function loadInfo(r, { force = false, created = false } = {}) {
           noteQueueState(r, info.inputs);
           if (state.route.view === 'chat' && state.route.id === r.id) loadInputs(r);
           syncBlindPoll();
-          syncLivePoll();
+          recovery.sync();
           r.infoStatus = 'ready';
           r.infoError = null;
           r.infoAt = Date.now();
@@ -1563,12 +1553,11 @@ export async function loadInfo(r, { force = false, created = false } = {}) {
           // seq, or activity version that moved, spends any marker an
           // earlier read left so its history cannot clear what moved.
           const confirmedIdle = info?.id === r.id && !info.activeTurnId && !info.turnActive && inactiveLifecycle(info.lifecycle);
-          if (!confirmedIdle || r.live !== live || r.activityVersion !== activity || live?.lastSeq !== liveSeq) r.reconcileLive = null;
-          if (live && r.live === live && needsLiveConfirmation(r) && state.rooms[r.id] === r
-              && confirmedIdle && r.activityVersion === activity && live.lastSeq === liveSeq
-              && writes === seen && !r.infoAgain
+          if (!confirmedIdle || !sameMark(mark, r)) r.reconcileLive = null;
+          if (mark.live && sameMark(mark, r) && needsLiveConfirmation(r) && state.rooms[r.id] === r
+              && confirmedIdle && writes === seen && !r.infoAgain
               && !(r.reconcileLive && r.histFlight)) {
-            r.reconcileLive = { live, liveSeq, activity };
+            r.reconcileLive = mark;
             r.histStale = true;
             void loadHistory(r);
           }
@@ -1601,43 +1590,6 @@ export async function loadInfo(r, { force = false, created = false } = {}) {
   })();
   r.infoFlight = flight;
   try { await flight; } finally { if (r.infoFlight === flight) r.infoFlight = null; }
-}
-
-// loadWorkers reads the room's worker set for the side pane's Workers tab —
-// workerOf answers the complete set in list order, so there is no paging.
-// Dedupe mirrors loadInfo: a trigger mid-flight queues one follow-up, and a
-// ready set nobody marked stale skips the request. Items stay through a
-// refresh so the tab keeps its rows while they reload; only a first load
-// or a failure leaves it empty.
-export async function loadWorkers(r) {
-  if (r.workersFlight) {
-    if (r.workersStale) r.workersAgain = true;
-    return r.workersFlight;
-  }
-  if (!r.workersStale && r.workers.status === 'ready') return;
-  const flight = (async () => {
-    do {
-      r.workersAgain = false;
-      r.workers.status = 'loading';
-      emit();
-      try {
-        const items = await api.workers(r.id);
-        if (state.rooms[r.id] !== r) return;
-        r.workers.items = items;
-        r.workers.status = 'ready';
-        r.workers.error = '';
-        r.workersAt = Date.now();
-        r.workersStale = false;
-      } catch (err) {
-        if (state.rooms[r.id] !== r) return;
-        r.workers.status = 'error';
-        r.workers.error = errorText(err);
-      }
-      emit();
-    } while (r.workersAgain);
-  })();
-  r.workersFlight = flight;
-  try { await flight; } finally { if (r.workersFlight === flight) r.workersFlight = null; }
 }
 
 // loadInputs reads the room's open acceptances — the detailed list the
@@ -1842,16 +1794,14 @@ export async function loadHistory(r, { force = false } = {}) {
           if (r.settleLive === settle) r.settleLive = null;
           if (r.live === settle) r.live = null;
         }
-        // The same publication retires a live the record called over,
-        // only while the guard the detail read left still holds exactly:
-        // same live, same seq, same activity version. A failed read
-        // never reaches this, so a lost live is never cleared on a page
-        // that did not land.
+        // The same publication retires a live the record called over, only
+        // while the mark that read left still holds. A failed read never
+        // reaches this, so a lost live is never cleared on a page that did
+        // not land.
         if (reconcile && r.reconcileLive === reconcile) {
           r.reconcileLive = null;
           const live = reconcile.live;
-          if (r.live === live && live.lastSeq === reconcile.liveSeq
-              && r.activityVersion === reconcile.activity && needsLiveConfirmation(r)) {
+          if (sameMark(reconcile, r) && needsLiveConfirmation(r)) {
             r.live = null;
             // The terminal that would have settled its steers was lost too;
             // the page released the ones the turn folded.
@@ -1862,7 +1812,7 @@ export async function loadHistory(r, { force = false } = {}) {
             refreshConversationsSoon();
           }
         }
-        syncLivePoll();
+        recovery.sync();
       } catch (err) {
         if (err.status === 404) { r.infoStatus = 'notfound'; r.hist.status = 'ready'; }
         else Object.assign(r.hist, { status: r.messages.length ? 'ready' : 'error', error: errorText(err) });
@@ -2705,7 +2655,7 @@ let writes = 0;
 // what a stream of refreshes does all day. A different key is a change, and
 // the record is applied.
 const RECORD_FIELDS = ['title', 'projectId', 'pinned', 'resident', 'memoryOff', 'sandboxed', 'label', 'runtime', 'providerId', 'modelId',
-  'agentId', 'studio', 'studioOptions', 'studioParams', 'effort', 'upstream', 'personaId', 'fusionId', 'sidekickId', 'sidekickOf', 'sidekickFusionId', 'workerOf', 'workerGroup', 'workspace', 'environment', 'environmentTargetId', 'messageCount', 'activeTurnId', 'activeTurnKind', 'pending', 'turnActive', 'compacting',
+  'agentId', 'studio', 'studioOptions', 'studioParams', 'effort', 'upstream', 'personaId', 'fusionId', 'sidekickId', 'sidekickOf', 'sidekickFusionId', 'workspace', 'environment', 'environmentTargetId', 'messageCount', 'activeTurnId', 'activeTurnKind', 'pending', 'turnActive', 'compacting',
   'lifecycle', 'agentClass', 'retry', 'retryAt', 'agentMessage',
   // Binding health is a fact about the room a pull can change (a provider or
   // agent deleted elsewhere): without these two, sameRecords() would call the
@@ -3367,7 +3317,7 @@ export function retry(r) {
 // stored files then additions), so a studio regeneration faces the same
 // positive-evidence gate as a new send. Annotations stay with the message; the payload never names them.
 export function editMessage(r, msg, edit, files = []) {
-  if (!userLayout(provenance(msg)).editable) return false;
+  if (!msg?.editable) return false;
   const text = (edit.text || '').trim();
   const keep = edit.keep || [];
   const uploads = edit.uploads || [];
@@ -3423,7 +3373,7 @@ export async function recallQueuedInput(r, item) {
 // the owner's own words may — never another thread's, an automation's, the
 // board's, or a contact's.
 export function queuedEditable(item) {
-  return userLayout(provenance(item)).editable && !(item.chat?.channel && !item.chat.owner);
+  return !userLayout(provenance(item)).foreign && !(item.chat?.channel && !item.chat.owner);
 }
 
 // editQueuedInput is the tray row's ↩: recall, then put the item's stored
@@ -3490,21 +3440,6 @@ export async function cancelHeldInputs(r) {
   loadInputs(r);
 }
 
-function watch(r, turnId, kind, afterSeq) {
-  if (!r.live || r.live.turnId !== turnId) {
-    r.live = newTurn({ turnId, conversationId: r.id, kind: kind || 'send' });
-    // adopted marks a turn this tab never opened — another browser, a chat
-    // channel, or a thread relaying a prompt into this room. Its prompt is
-    // not in hand, only in the room's history.
-    r.live.adopted = true;
-    // A live turn turns every native command off for the room.
-    loadCommands(r, { force: true });
-  }
-  command(r, 'watch', { type: 'turn.watch', conversationId: r.id, turnId, afterSeq });
-  syncLivePoll();
-  emit();
-}
-
 // readNewestPage merges the room's newest page into what the transcript
 // holds without dropping the earlier pages the reader loaded — for a change
 // that landed under the room rather than through a turn this tab ran. It
@@ -3538,12 +3473,8 @@ function readLivePrompt(r) {
   readNewestPage(r).catch(() => { /* the turn's end reads it */ });
 }
 
-// After a (re)connect: re-attach every live turn from its last seq and
-// mark the open room's reads stale — broadcast frames sent while the
-// socket was down are gone, so its data may be behind. What a reconnect
-// must NOT do is refetch the world: the debounced list refresh carries
-// each room's live-turn row (which re-watches it), and the marked-stale
-// loaders refetch on the next real need. A send that never got its
+// After a (re)connect: settle the commands the dead socket left unanswered,
+// then let recovery bring the rooms up to date. A send that never got its
 // turn.opened has unknown delivery — the text goes back to the draft and
 // the user decides after checking history.
 // closeCode is the code the last lost socket closed with: 1000 and 1012 are the
@@ -3561,16 +3492,6 @@ function reattach() {
     if (live?.turnId === req.turnId) live.canceling = false;
   }
   for (const r of Object.values(state.rooms)) {
-    if (r.live && !r.live.terminal) {
-      command(r, 'watch', { type: 'turn.watch', conversationId: r.id, turnId: r.live.turnId, afterSeq: r.live.lastSeq });
-    } else if (r.id) {
-      // Missed broadcasts while the socket was down — the next real
-      // load refetches instead of trusting the TTL.
-      r.infoStale = true;
-      r.histStale = true;
-      r.ctxStale = true;
-      r.catalogAt = 0;
-    }
     if (r.pendingOpen) {
       requests.delete(r.pendingOpen.requestId);
       restoreDraft(r, r.pendingOpen.text, r.pendingOpen.references, r.pendingOpen.files);
@@ -3584,13 +3505,9 @@ function reattach() {
     }
     for (const s of r.steers) if (s.state === 'sending') s.state = 'unknown';
   }
-  // The open room is the only one worth a reload — and only when it was
-  // never loaded (a deep link straight into a thread). A loaded room
-  // gets its live turn back through the watch above, or through the
-  // list refresh's activeTurnId row.
+  recovery.reconnected();
   if (state.route.view === 'chat') {
     const r = room(state.route.id);
-    if (r.live?.terminal || (!r.live && r.infoStatus !== 'ready' && r.hist.status !== 'ready')) openRoom(state.route.id);
     // A drain notice sent while the socket was down is gone, and frames are
     // never replayed: the room it was about is read now instead. Its count went
     // with the frames, so the line stops claiming one — and when the server
@@ -3621,9 +3538,6 @@ onResourceChange('conversation', ({ all, changes }) => {
     if (!r) continue;
     r.infoStale = true;
     r.histStale = true;
-    // A spawn announces itself here: the parent's Workers tab reloads
-    // when the parent is the room on screen, else waits for its open.
-    r.workersStale = true;
     if (visible && r === visible) matched = true;
   }
   if (all && visible) {
@@ -3633,7 +3547,6 @@ onResourceChange('conversation', ({ all, changes }) => {
     // firing them here would race the watch a reconnect just sent.
     visible.infoStale = true;
     visible.histStale = true;
-    visible.workersStale = true;
   }
   if (!matched || !visible) { emit(); return; }
   // A pick stored elsewhere is a room change like any other: the list that
@@ -3641,10 +3554,9 @@ onResourceChange('conversation', ({ all, changes }) => {
   // per change, not one per control that shows it).
   visible.agentOptions.at = 0;
   loadAgentOptions(visible);
-  loadWorkers(visible);
   // A targeted notice keeps the direct reads it always had; a full pass
   // that happens to name this room still earns the coalesced store
-  // updates — options and the Workers tab — but leaves info and history
+  // updates (the options) but leaves info and history
   // to the list refresh scheduled above.
   if (all) { emit(); return; }
   if (visible.infoStatus === 'ready') loadInfo(visible);
@@ -3823,7 +3735,7 @@ function onQueuedTerminal(r, f) {
   r.pendingOpen = null;
   if (r.live && !r.live.terminal) r.live = null;
   r.settling = false;
-  syncLivePoll();
+  recovery.sync();
   loadInfo(r);
   loadInputs(r);
 }
@@ -3893,7 +3805,7 @@ function onOpened(f) {
   // A live turn turns every native command off for the room.
   loadCommands(r, { force: true });
   refreshConversationsSoon();
-  syncLivePoll();
+  recovery.sync();
   emit();
 }
 
@@ -3982,9 +3894,8 @@ function onResync(f) {
     // The journal lost this turn but the room record may only be behind:
     // dropping the live here would lose a turn that is still running, so
     // the forced detail read decides — an idle record retires the live
-    // through history, an active one keeps it. A read already in flight
-    // answers for itself.
-    if (needsLiveConfirmation(r) && !r.infoFlight) void loadInfo(r, { force: true });
+    // through history, an active one keeps it.
+    recovery.confirm(r);
   }
   emit();
 }
@@ -4005,14 +3916,6 @@ function onActivity(f) {
     if (room.info.sidekickId === f.conversationId) loadSidekick(room);
     else if (!room.info.sidekickId && state.route.id === room.id) loadInfo(room, { force: true });
   }
-  // A worker's turn moving changes its parent's Workers tab rows. The
-  // parent on screen reloads its worker set now; any other marks it
-  // stale and the next open reads it.
-  for (const room of Object.values(state.rooms)) {
-    if (!room.workers?.items?.some((x) => x.id === f.conversationId)) continue;
-    room.workersStale = true;
-    if (state.route.view === 'chat' && state.route.id === room.id) loadWorkers(room);
-  }
   const r = state.rooms[f.conversationId];
   if (!r) return;
   // Every activity notice moves the room's state version, including the
@@ -4031,7 +3934,7 @@ function onActivity(f) {
   const ours = p.requestId && requests.has(p.requestId);
   if (ours || r.live?.turnId === f.turnId) return;
   if (p.state === 'opened' && !r.live && !r.pendingOpen && state.route.view === 'chat' && state.route.id === r.id) {
-    watch(r, f.turnId, p.kind, -1);
+    recovery.attach(r, { id: f.turnId, kind: p.kind });
     // Show the prompt the turn answers as soon as it is readable; the
     // notice can beat the server's write, and the turn's first streamed
     // frame reads again when it does.
@@ -4182,7 +4085,7 @@ async function onTerminal(r, f) {
   await (wroteNothing ? loadInfo(r) : Promise.all([loadInfo(r), loadHistory(r)]));
   if (wroteNothing && r.live === live) r.live = null;
   r.settling = false;
-  syncLivePoll();
+  recovery.sync();
   if (!wroteNothing) fetchContext(r, { keepLive: true, force: true });
   // The room is idle again: its native commands come back on.
   loadCommands(r, { force: true });

@@ -95,6 +95,35 @@ test('a running turn joins the history work prefix and live tail as one Working 
   } finally { render(null, host); host.remove(); }
 });
 
+test('the work row stays one live row between two steps', async () => {
+  const room = { ...roomForTranscript(messages({ historyCount: 3 }), liveTools('live', 1)), workHeads: new Map() };
+  const host = doc.createElement('div');
+  const scroller = { current: doc.createElement('div') };
+  doc.body.appendChild(host);
+  const draw = () => render(html`<${Transcript} room=${room} scroller=${scroller} />`, host);
+  try {
+    draw();
+    const row = workRow(host, 'Working · 4 steps');
+    assert.ok(row);
+    // The step settles into history and the next one has not started.
+    room.messages = messages({ historyCount: 4 });
+    room.live = { ...room.live, segments: [] };
+    draw();
+    assert.equal(workRow(host, 'Used '), undefined, 'running work never reads as finished');
+    assert.equal(workRow(host, 'Working · 4 steps'), row, 'the row was not remounted');
+  } finally { render(null, host); host.remove(); }
+});
+
+test('a new turn does not take over the work of the turn before its prompt', () => {
+  const room = roomForTranscript(messages({ historyCount: 3 }), []);
+  room.live.userText = 'Next question';
+  const host = mountTranscript(room);
+  try {
+    assert.ok(workRow(host, 'Used 3 tools'));
+    assert.equal(workRow(host, 'Working · '), undefined);
+  } finally { render(null, host); host.remove(); }
+});
+
 test('a live text row keeps history and live activities separate', () => {
   const segments = [
     { id: 'live-text', kind: 'text', text: 'A real assistant sentence' },
@@ -165,4 +194,22 @@ test('the reply buttons keep one distance from whatever the turn ended with', ()
   assert.ok(!afterText.includes('-mt-'), `the row overlaps the item above it: ${afterText}`);
   assert.equal(row([user, text, tools]), afterText);
   assert.equal(row([user, text, tools, said('a-quiet', 'HEARTBEAT_OK')], true), afterText);
+});
+
+test('a stored call without a result reads as running while its turn runs', () => {
+  const waiting = { kind: 'tool', id: 'm1:t', name: 'critic', status: 'pending', output: '' };
+  const done = { kind: 'tool', id: 'm1:d', name: 'exec', status: 'settled', output: 'ok' };
+  const history = [{ kind: 'activity', id: 'work', items: [done, waiting] }];
+
+  const between = joinLiveWork(history, []).liveGroups[0];
+  assert.equal(between.id, 'work');
+  assert.deepEqual(between.items.map((x) => x.status), ['settled', 'requested']);
+
+  const joined = joinLiveWork(history, [{ kind: 'activity', id: 'live', items: [{ kind: 'reasoning', id: 'r' }] }]).liveGroups[0];
+  assert.deepEqual(joined.items.map((x) => x.status), ['settled', 'requested', undefined]);
+
+  // A text answer after the work ends that reach: an old call stays as it was.
+  const past = [...history, { kind: 'text', id: 'x', text: 'done' }];
+  assert.equal(joinLiveWork(past, []).items, past);
+  assert.equal(waiting.status, 'pending');
 });

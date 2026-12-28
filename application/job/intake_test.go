@@ -85,7 +85,8 @@ type steerOnCallSvc struct {
 	hook  func()
 }
 
-func (s *steerOnCallSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *steerOnCallSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	s.mu.Lock()
 	s.calls++
 	hook := s.hook
@@ -95,11 +96,11 @@ func (s *steerOnCallSvc) Send(_ context.Context, conv *aggregate.Conversation, _
 	}
 	m, err := entity.NewMessage(enum.RoleAssistant, "done")
 	if err != nil {
-		return err
+		return tr, err
 	}
 	m.SetFinishReason(enum.FinishReasonStop)
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
 }
 
 // foldedLines answers the room's folded steer lines, in order.

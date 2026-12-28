@@ -356,8 +356,10 @@ is reused. Each iteration:
   `service/runtime`, while launchers, extraction, staging, and cache
   publication belong to `repository/runtime` through the `PythonRuntime`
   repository port.
-- **Call the provider.** `svc.Send(ctx, conv, gw, wireModel, captureEvent)` —
-  one attempt. `captureEvent` is the ADR-0018 boundary: an event that
+- **Call the provider.** `svc.Send(ctx, conv, prov, key, accountID, wireModel, captureEvent)`
+  — one attempt. It reads `conv` and changes nothing: the reply it answers
+  is recorded once with `conv.ApplyReply(reply)`, beside an error too.
+  `captureEvent` is the ADR-0018 boundary: an event that
   becomes transcript data is appended to the room's `stream.jsonl` and
   fsynced before it may reach subscribers; a journal failure suppresses
   the event, cancels only that attempt, and blocks retry once any reply

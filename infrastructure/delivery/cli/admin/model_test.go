@@ -111,7 +111,6 @@ type modelListServer struct {
 	paths []string
 	agent string
 	prov  string
-	sets  string
 	miss  int
 }
 
@@ -126,15 +125,13 @@ func (s *modelListServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/api/agents/cursor/models":
 		w.Write([]byte(s.agent))
-	case "/api/providers/gw":
+	case "/api/providers/gw/models":
 		if s.miss != 0 {
 			w.WriteHeader(s.miss)
 			w.Write([]byte(`{"detail":"provider not found"}`))
 			return
 		}
 		w.Write([]byte(s.prov))
-	case "/api/settings":
-		w.Write([]byte(s.sets))
 	default:
 		w.WriteHeader(404)
 		w.Write([]byte(`{"detail":"not found"}`))
@@ -157,7 +154,7 @@ func runModelList(t *testing.T, srv *httptest.Server, args ...string) (int, stri
 func TestModelListUnknownIsNotAnEmptyCatalog(t *testing.T) {
 	t.Setenv("CONFIG_PATH", filepath.Join(t.TempDir(), "config.json"))
 	body := `{"status":"unknown","source":"cache","data":[],"default":{"id":"grok-4.7","by":"agent"},"reason":"the agent reported no model list"}`
-	f := &modelListServer{agent: body, sets: `{}`}
+	f := &modelListServer{agent: body}
 	srv := httptest.NewServer(f)
 	defer srv.Close()
 
@@ -211,67 +208,51 @@ func TestModelListUsageDoesNotCallTheServer(t *testing.T) {
 	}
 }
 
+// The provider catalog is the server's answer: the command asks one route,
+// prints what it says, and works nothing out from other responses.
 func TestModelListProviderCatalog(t *testing.T) {
 	t.Setenv("CONFIG_PATH", filepath.Join(t.TempDir(), "config.json"))
-	f := &modelListServer{
-		prov: `{"id":"gw","endpoint":"https://example.test","broken":false,"models":[{"id":"grok-4.7","name":"Grok 4.7","listed":true},{"id":"plain","name":"","listed":true},{"id":"hidden","name":"Hidden","listed":false}]}`,
-		sets: `{"models":{"threads":{"provider":"gw","model":"grok-4.7"}}}`,
-	}
+	f := &modelListServer{}
 	srv := httptest.NewServer(f)
 	defer srv.Close()
 
-	code, out, errOut := runModelList(t, srv, "--provider", "gw")
-	if code != 0 {
-		t.Fatalf("known: %d %s", code, errOut)
-	}
-	if !strings.Contains(out, "grok-4.7  Grok 4.7  current") || !strings.Contains(out, "plain  plain") {
-		t.Fatalf("rows = %q", out)
-	}
-	if strings.Contains(out, "hidden") {
-		t.Fatalf("an unlisted model reached the usable catalog: %q", out)
-	}
-	if strings.Contains(out, "unknown") || strings.Contains(out, "no models") {
-		t.Fatalf("known catalog = %q", out)
-	}
-	if strings.Join(f.seen(), ",") != "/api/providers/gw,/api/settings" {
-		t.Fatalf("paths = %v", f.seen())
-	}
-
-	f.paths = nil
-	f.sets = `{"models":{"threads":{"provider":"gw","model":"not-in-the-catalog"}}}`
-	code, out, errOut = runModelList(t, srv, "--provider", "gw", "--json")
-	if code != 0 {
-		t.Fatalf("missing default: %d %s", code, errOut)
-	}
-	if strings.Contains(out, `"current":true`) || strings.Contains(out, `"status":"unknown"`) {
-		t.Fatalf("a settings id outside the catalog changed the answer: %s", out)
-	}
-
-	f.paths = nil
-	f.prov = `{"id":"gw","endpoint":"https://example.test","broken":true,"models":[]}`
-	f.sets = `{}`
-	code, out, errOut = runModelList(t, srv, "--provider", "gw")
-	if code != 0 || !strings.Contains(out, "credential: broken") || !strings.Contains(out, "no models") {
-		t.Fatalf("broken known empty: %d %q %s", code, out, errOut)
-	}
-	if strings.Contains(out, "unknown") {
-		t.Fatalf("a broken credential made a decoded catalog unknown: %q", out)
+	for _, tc := range []struct{ name, body, human string }{
+		{"known", `{"status":"known","source":"config","data":[{"id":"grok-4.7","name":"Grok 4.7","current":true},{"id":"plain","name":"plain","current":false}]}`,
+			"grok-4.7  Grok 4.7  current\nplain  plain\n"},
+		{"known empty", `{"status":"known","source":"config","data":[]}`, "no models\n"},
+		{"broken credential", `{"status":"known","source":"config","data":[{"id":"m","name":"m","current":false}],"broken":true}`,
+			"credential: broken\nm  m\n"},
+		{"unknown with a default", `{"status":"unknown","source":"config","default":{"id":"threads-model","by":"settings"},"reason":"provider record cannot be read"}`,
+			"unknown\ndefault: threads-model (settings)\nprovider record cannot be read\n"},
+		{"unknown without a default", `{"status":"unknown","source":"config","default":{"id":"","by":"unset"},"reason":"provider record cannot be read"}`,
+			"unknown\ndefault: unset\nprovider record cannot be read\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f.prov, f.paths = tc.body, nil
+			code, out, errOut := runModelList(t, srv, "--provider", "gw")
+			if code != 0 || out != tc.human {
+				t.Fatalf("human: %d %q %s; want %q", code, out, errOut, tc.human)
+			}
+			if strings.Join(f.seen(), ",") != "/api/providers/gw/models" {
+				t.Fatalf("paths = %v", f.seen())
+			}
+			code, out, errOut = runModelList(t, srv, "--provider", "gw", "--json")
+			if code != 0 || strings.TrimSpace(out) != tc.body {
+				t.Fatalf("json: %d %s %s; want %s", code, out, errOut, tc.body)
+			}
+		})
 	}
 
-	f.prov = `{"id":"gw","endpoint":"","broken":true,"models":[{"id":"hidden","name":"Hidden"}]}`
-	f.sets = `{"models":{"threads":{"provider":"gw","model":"threads-model"}}}`
-	code, out, errOut = runModelList(t, srv, "--provider", "gw", "--json")
-	if code != 0 {
-		t.Fatalf("undecoded: %d %s", code, errOut)
-	}
-	if strings.Contains(out, `"data"`) || strings.Contains(out, "hidden") || !strings.Contains(out, `"status":"unknown"`) ||
-		!strings.Contains(out, "provider record cannot be read") || !strings.Contains(out, `"id":"threads-model"`) ||
-		!strings.Contains(out, `"by":"settings"`) {
-		t.Fatalf("undecoded catalog = %s", out)
+	// A body that is not a catalog is an error, never an empty one.
+	for _, body := range []string{`{"data":[]}`, `{"status":"known","source":"config"}`, `{"status":"known","source":"config","data":{}}`, `not json`} {
+		f.prov = body
+		if code, out, errOut := runModelList(t, srv, "--provider", "gw"); code != 1 || out != "" || errOut == "" {
+			t.Fatalf("%s: code %d out %q err %q", body, code, out, errOut)
+		}
 	}
 
 	f.miss = 404
-	code, out, errOut = runModelList(t, srv, "--provider", "gw")
+	code, out, errOut := runModelList(t, srv, "--provider", "gw")
 	if code == 0 || strings.TrimSpace(out) != "" || !strings.Contains(errOut, "provider not found") {
 		t.Fatalf("404: code %d out %q err %q", code, out, errOut)
 	}

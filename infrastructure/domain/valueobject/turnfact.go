@@ -29,13 +29,11 @@ type TurnFact struct {
 	BindingSource enum.TurnBindingSource `json:"bindingSource,omitempty"`
 	// Title is the room's title as loaded.
 	Title string `json:"title,omitempty"`
-	// SidekickOf, WorkerOf and WatchOf are the room's role links as loaded —
-	// the lead a sidekick belongs to, the parent a worker reports to, the
-	// resident a watch room serves. Empty means an owner-facing room. A
-	// listener decides from this instead of reading the room again: the
-	// finished-turn hook must not touch storage.
+	// SidekickOf and WatchOf are the room's role links as loaded — the lead
+	// a sidekick belongs to, the resident a watch room serves. Empty means an
+	// owner-facing room. A listener decides from this instead of reading the
+	// room again: the finished-turn hook must not touch storage.
 	SidekickOf string `json:"sidekickOf,omitempty"`
-	WorkerOf   string `json:"workerOf,omitempty"`
 	WatchOf    string `json:"watchOf,omitempty"`
 	// LocalOnly marks a room whose project keeps model calls on this
 	// machine — or whose project could not be read, which a listener
@@ -96,9 +94,8 @@ func (f ChannelTurnFact) Silent() bool {
 }
 
 // OwnerFacing reports whether the room the turn ran in is one of the owner's
-// own: no sidekick, worker, or watch role. It reads the role links the job
-// loaded with the room, so a finished-turn listener decides without touching
-// storage.
+// own: no sidekick or watch role. It reads the role links the job loaded with
+// the room, so a finished-turn listener decides without touching storage.
 func (f TurnFact) OwnerFacing() bool {
-	return f.SidekickOf == "" && f.WorkerOf == "" && f.WatchOf == ""
+	return f.SidekickOf == "" && f.WatchOf == ""
 }

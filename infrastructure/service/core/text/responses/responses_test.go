@@ -104,7 +104,9 @@ func TestUnaryRoundtrip(t *testing.T) {
 	model.SetTemperature(&half)
 
 	ev, h := events()
-	if err := svc.Send(context.Background(), conv, prov, "sk-test", "", model, h); err != nil {
+	reply, err := svc.Send(context.Background(), conv, prov, "sk-test", "", model, h)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -190,7 +192,10 @@ func TestToolCallRoundtrip(t *testing.T) {
 	conv.Append(m)
 	model, _ := entity.NewModel("gpt-x")
 
-	if err := svc.Send(context.Background(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(context.Background(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+
+	if err != nil {
 		t.Fatal(err)
 	}
 	last := conv.Last()
@@ -212,7 +217,9 @@ func TestToolCallRoundtrip(t *testing.T) {
 	}
 	m2, _ := entity.NewMessage(enum.RoleUser, "thanks?")
 	conv.Append(m2)
-	if err := svc.Send(context.Background(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err = svc.Send(context.Background(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -260,7 +267,9 @@ func TestReasoningReplaysVerbatim(t *testing.T) {
 	m, _ := entity.NewMessage(enum.RoleUser, "next")
 	conv.Append(m)
 	model, _ := entity.NewModel("gpt-x")
-	if err := svc.Send(context.Background(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(context.Background(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 	items, _ := captured["input"].([]any)
@@ -335,7 +344,9 @@ func TestStreamRoundtrip(t *testing.T) {
 	model, _ := entity.NewModel("gpt-x")
 
 	ev, h := events()
-	if err := svc.Send(context.Background(), conv, prov, "sk-test", "", model, h); err != nil {
+	reply, err := svc.Send(context.Background(), conv, prov, "sk-test", "", model, h)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -393,7 +404,9 @@ data: {"type":"response.completed","response":{"id":"resp_1","status":"completed
 	conv.Append(m)
 	model, _ := entity.NewModel("gpt-x")
 	ev, h := events()
-	if err := svc.Send(context.Background(), conv, prov, "sk-test", "", model, h); err != nil {
+	reply, err := svc.Send(context.Background(), conv, prov, "sk-test", "", model, h)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 	last := conv.Last()
@@ -427,7 +440,9 @@ func TestIncompleteMapsLength(t *testing.T) {
 	m, _ := entity.NewMessage(enum.RoleUser, "hi")
 	conv.Append(m)
 	model, _ := entity.NewModel("gpt-x")
-	if err := svc.Send(context.Background(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(context.Background(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if conv.Last().FinishReason() != enum.FinishReasonLength {
@@ -454,7 +469,8 @@ func TestErrorMapping(t *testing.T) {
 		m, _ := entity.NewMessage(enum.RoleUser, "hi")
 		conv.Append(m)
 		model, _ := entity.NewModel("gpt-x")
-		err := svc.Send(context.Background(), conv, prov, "sk-test", "", model, nil)
+		reply, err := svc.Send(context.Background(), conv, prov, "sk-test", "", model, nil)
+		conv.ApplyReply(reply)
 		if err == nil {
 			t.Fatalf("status %d: want error", tc.status)
 		}
@@ -480,7 +496,9 @@ func TestStreamTypelessCompletedCommits(t *testing.T) {
 	m, _ := entity.NewMessage(enum.RoleUser, "hi")
 	conv.Append(m)
 	model, _ := entity.NewModel("gpt-x")
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatalf("typeless response.completed treated as truncated: %v", err)
 	}
 	if got := conv.Last().Content(); got != "hi" {
@@ -498,7 +516,8 @@ func TestStreamTruncated(t *testing.T) {
 	m, _ := entity.NewMessage(enum.RoleUser, "hi")
 	conv.Append(m)
 	model, _ := entity.NewModel("gpt-x")
-	err := svc.Send(context.Background(), conv, prov, "sk-test", "", model, nil)
+	reply, err := svc.Send(context.Background(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
 	if err == nil || !strings.Contains(err.Error(), "truncated") {
 		t.Fatalf("want truncated stream error, got %v", err)
 	}
@@ -516,7 +535,8 @@ func TestStreamMidError(t *testing.T) {
 	m, _ := entity.NewMessage(enum.RoleUser, "hi")
 	conv.Append(m)
 	model, _ := entity.NewModel("gpt-x")
-	err := svc.Send(context.Background(), conv, prov, "sk-test", "", model, nil)
+	reply, err := svc.Send(context.Background(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
 	ae, ok := err.(apperror.IAppError)
 	if !ok || ae.StatusCode() != 429 {
 		t.Fatalf("want 429, got %v", err)
@@ -534,7 +554,8 @@ func TestStreamFailedEventFallback(t *testing.T) {
 	m, _ := entity.NewMessage(enum.RoleUser, "hi")
 	conv.Append(m)
 	model, _ := entity.NewModel("gpt-x")
-	err := svc.Send(context.Background(), conv, prov, "sk-test", "", model, nil)
+	reply, err := svc.Send(context.Background(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
 	ae, ok := err.(apperror.IAppError)
 	if !ok || ae.StatusCode() != 502 {
 		t.Fatalf("want 502, got %v", err)
@@ -557,7 +578,8 @@ func TestUnaryFailedFallback(t *testing.T) {
 	m, _ := entity.NewMessage(enum.RoleUser, "hi")
 	conv.Append(m)
 	model, _ := entity.NewModel("gpt-x")
-	err := svc.Send(context.Background(), conv, prov, "sk-test", "", model, nil)
+	reply, err := svc.Send(context.Background(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
 	ae, ok := err.(apperror.IAppError)
 	if !ok || ae.StatusCode() != 502 {
 		t.Fatalf("want 502, got %v", err)
@@ -589,7 +611,8 @@ func TestUnaryFailedRemaps(t *testing.T) {
 		m, _ := entity.NewMessage(enum.RoleUser, "hi")
 		conv.Append(m)
 		model, _ := entity.NewModel("gpt-x")
-		err := svc.Send(context.Background(), conv, prov, "sk-test", "", model, nil)
+		reply, err := svc.Send(context.Background(), conv, prov, "sk-test", "", model, nil)
+		conv.ApplyReply(reply)
 		ae, ok := err.(apperror.IAppError)
 		if !ok || ae.StatusCode() != tc.want {
 			t.Fatalf("%s: want %d, got %v", tc.name, tc.want, err)
@@ -632,7 +655,9 @@ func TestImageFileAttachmentBecomesDataURI(t *testing.T) {
 	conv.Append(m)
 	model, _ := entity.NewModel("gpt-x")
 	model.SetInputModalities([]enum.Modality{enum.ModalityText, enum.ModalityImage})
-	if err := svc.Send(context.Background(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(context.Background(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 	items, _ := captured["input"].([]any)
@@ -685,7 +710,9 @@ func TestToolOutputMediaInsideFunctionCallOutput(t *testing.T) {
 
 	model, _ := entity.NewModel("gpt-x")
 	model.SetInputModalities([]enum.Modality{enum.ModalityText, enum.ModalityImage})
-	if err := svc.Send(context.Background(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(context.Background(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 	items, _ := captured["input"].([]any)
@@ -728,7 +755,9 @@ func TestAudioAttachmentOmitted(t *testing.T) {
 	conv.Append(m)
 	model, _ := entity.NewModel("gpt-x")
 	model.SetInputModalities([]enum.Modality{enum.ModalityText, enum.ModalityAudio})
-	if err := svc.Send(context.Background(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(context.Background(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 	items, _ := captured["input"].([]any)
@@ -754,7 +783,9 @@ func TestEffortAndEscapeHatch(t *testing.T) {
 	model, _ := entity.NewModel("gpt-x")
 	model.SetEffort(enum.EffortXHigh) // sent as chosen — xhigh is a real wire value
 	model.SetOptionalContent("responses.service_tier", `"flex"`)
-	if err := svc.Send(context.Background(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(context.Background(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 	reasoning, _ := captured["reasoning"].(map[string]any)
@@ -814,7 +845,9 @@ func TestNoEffortSendsNoReasoning(t *testing.T) {
 	// Unset effort means provider default — a non-reasoning model must
 	// never see a reasoning object (it would reject the unknown effort).
 	model, _ := entity.NewModel("gpt-x")
-	if err := svc.Send(context.Background(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(context.Background(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if _, sent := captured["reasoning"]; sent {
@@ -872,7 +905,9 @@ func TestSystemReminderEmitsUserText(t *testing.T) {
 	}
 
 	model, _ := entity.NewModel("gpt-x")
-	if err := svc.Send(context.Background(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(context.Background(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 	input, _ := captured["input"].([]any)
@@ -933,7 +968,9 @@ func TestStreamRefusalEmitsDisplayDelta(t *testing.T) {
 			deltas.WriteString(e.Delta())
 		}
 	}
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, onEvent); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, onEvent)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 	const want = "I'm sorry, I can't help."
@@ -965,7 +1002,8 @@ func TestStreamReasoningOnlyIsAnEmptyAnswer(t *testing.T) {
 	})
 	conv := newConv(t)
 	model, _ := entity.NewModel("gpt-x")
-	err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
 	if err == nil {
 		t.Fatal("reasoning-only response must fail as an empty answer")
 	}
@@ -990,7 +1028,9 @@ func TestIncompleteContentFilterMapsContentFilter(t *testing.T) {
 	m, _ := entity.NewMessage(enum.RoleUser, "hi")
 	conv.Append(m)
 	model, _ := entity.NewModel("gpt-x")
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if got := conv.Last().FinishReason(); got != enum.FinishReasonContentFilter {
@@ -1019,7 +1059,9 @@ func TestStreamEmptyTerminalMessageUsesFallbackContent(t *testing.T) {
 	m, _ := entity.NewMessage(enum.RoleUser, "hi")
 	conv.Append(m)
 	model, _ := entity.NewModel("gpt-x")
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatalf("streamed text with an empty terminal shell must commit: %v", err)
 	}
 	if got := conv.Last().Content(); got != "hello" {
@@ -1076,7 +1118,10 @@ func TestRecordStream(t *testing.T) {
 	conv.SetTools([]valueobject.ToolSchema{tool})
 	model, _ := entity.NewModel("gpt-x")
 
-	if err := svc.Send(context.Background(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(context.Background(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+
+	if err != nil {
 		t.Fatal(err)
 	}
 	rec := calls.last(t)
@@ -1179,7 +1224,9 @@ func TestResponsesNeverSendsPromptCacheOptions(t *testing.T) {
 	model.SetPromptCacheDeclared([]string{"5m", "1h"})
 	model.SetPromptCacheTTL("1h")
 	conv := newConv(t)
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if _, sent := captured["prompt_cache_options"]; sent {
@@ -1219,7 +1266,9 @@ func TestStreamInterleavedParallelFunctionCalls(t *testing.T) {
 	m, _ := entity.NewMessage(enum.RoleUser, "hi")
 	conv.Append(m)
 	model, _ := entity.NewModel("gpt-x")
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 	calls := conv.Last().ToolCalls()
@@ -1293,7 +1342,10 @@ func TestMarkdownAttachmentArrivesAsText(t *testing.T) {
 	conv.Append(m)
 	model, _ := entity.NewModel("m")
 
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+
+	if err != nil {
 		status := 0
 		if ae, ok := err.(apperror.IAppError); ok {
 			status = ae.StatusCode()
@@ -1362,7 +1414,10 @@ func TestMarkdownAttachmentWithUndefinedModalitiesStaysText(t *testing.T) {
 	model, _ := entity.NewModel("m")
 	model.SetInputModalities([]enum.Modality{enum.ModalityText})
 
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+
+	if err != nil {
 		t.Fatalf("a text-shaped attachment must not fail the request: %v", err)
 	}
 	if hasPartType(captured, "input_file") {
@@ -1417,7 +1472,10 @@ func TestTextAttachmentInToolOutputArrivesAsText(t *testing.T) {
 	conv.Append(m)
 	model, _ := entity.NewModel("m")
 
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+
+	if err != nil {
 		t.Fatal(err)
 	}
 	if hasPartType(captured, "input_file") {
@@ -1479,7 +1537,10 @@ func TestPdfAttachmentStillRidesAsInputFile(t *testing.T) {
 	model, _ := entity.NewModel("m")
 	model.SetInputModalities([]enum.Modality{enum.ModalityText, enum.ModalityFile})
 
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+
+	if err != nil {
 		t.Fatal(err)
 	}
 	if !hasPartType(captured, "input_file") {
@@ -1537,7 +1598,10 @@ func TestAttachmentBodyWithClosingTagKeepsOnePart(t *testing.T) {
 	conv.Append(m)
 	model, _ := entity.NewModel("m")
 
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+	conv.ApplyReply(reply)
+
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -1607,7 +1671,10 @@ func TestOtherTextFilesArriveAsText(t *testing.T) {
 			conv.Append(m)
 			model, _ := entity.NewModel("m")
 
-			if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil {
+			reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+			conv.ApplyReply(reply)
+
+			if err != nil {
 				t.Fatalf("%s must not fail the request: %v", tc.name, err)
 			}
 			if hasPartType(captured, "input_file") {
@@ -1659,7 +1726,9 @@ func TestRawUsageStreamAbsenceZeroAndHit(t *testing.T) {
 			m, _ := entity.NewMessage(enum.RoleUser, "hi")
 			conv.Append(m)
 			model, _ := entity.NewModel("gpt-x")
-			if err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil); err != nil {
+			reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", model, nil)
+			conv.ApplyReply(reply)
+			if err != nil {
 				t.Fatal(err)
 			}
 			rec := calls.last(t)

@@ -23,7 +23,7 @@ func TestFusionToolsAreOfferedToALeadOnly(t *testing.T) {
 	driver := EnvironmentBundle{Tools: tools}
 	names := func(conv *aggregate.Conversation) []string {
 		var out []string
-		for _, s := range RoomTools(conv, driver) {
+		for _, s := range RoomTools(conv, driver, false) {
 			out = append(out, s.Name())
 		}
 		return out
@@ -56,7 +56,7 @@ func TestRoomToolsReplacesExternalAskOwner(t *testing.T) {
 	}}
 	conv, _ := aggregate.NewConversation("")
 	var asks []valueobject.ToolSchema
-	for _, s := range RoomTools(conv, driver) {
+	for _, s := range RoomTools(conv, driver, false) {
 		if s.Name() == dservice.ToolAskOwner {
 			asks = append(asks, s)
 		}
@@ -91,7 +91,7 @@ func TestRoomToolsHidesResidentProjectAndThreadTools(t *testing.T) {
 	}}
 	names := func(conv *aggregate.Conversation) []string {
 		var out []string
-		for _, s := range RoomTools(conv, driver) {
+		for _, s := range RoomTools(conv, driver, false) {
 			out = append(out, s.Name())
 		}
 		return out
@@ -130,7 +130,7 @@ func TestRoomToolsHidesBoardToolsOutsideAProject(t *testing.T) {
 	driver := EnvironmentBundle{Tools: tools}
 	offered := func(conv *aggregate.Conversation) map[string]bool {
 		out := map[string]bool{}
-		for _, s := range RoomTools(conv, driver) {
+		for _, s := range RoomTools(conv, driver, false) {
 			out[s.Name()] = true
 		}
 		return out

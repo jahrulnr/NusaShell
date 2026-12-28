@@ -129,12 +129,6 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 			ctx = dservice.WithToolAllowlist(ctx, names)
 		}
 	}
-	// A worker room's envelope binds the same way: every choke point —
-	// the wire list, pending-call admission, hydration, the executor
-	// recheck — reads the flag and keeps only read-only schemas.
-	if conv.WorkerEnvelope() == enum.WorkerEnvelopeRead {
-		ctx = dservice.WithReadEnvelope(ctx)
-	}
 	// Provider-capable tools resolve their backend per turn from the bound
 	// provider — the provider id is the provider identity users name. A nil
 	// provider (hand-built deps) binds nothing and tools run provider-free.
@@ -178,12 +172,6 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 	}
 	wireModel := conv.ModelInRoom(providerID, model.ApplyUnknownContextDefaults())
 	ctx = dservice.WithModelInputs(ctx, wireModel)
-	// The cache lifetime depends on the surface this turn's calls speak —
-	// the provider's style unless the model overrides it.
-	wireStyle := wireModel.Style()
-	if prov != nil {
-		wireStyle = wireModel.WireStyle(prov.Style())
-	}
 	// The call surface is live config: a stored conversation can predate
 	// the catalog, so apply the current set every turn — never trust what
 	// the record hydrated. Without this the wire carries no tools and the
@@ -194,7 +182,8 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 	// a turn's summary call is refused in dispatch. A scoped contact sees
 	// only the slice its rules allow; the driver's own slice is never
 	// mutated.
-	toolSet := roomToolSchemas(ctx, conv, driver, d.SummaryTool)
+	hasCritic := d.FusionHasCritic(ctx, conv)
+	toolSet := roomToolSchemas(ctx, conv, driver, d.SummaryTool, hasCritic)
 	conv.SetTools(toolSet.wire)
 	// The deferred catalog binds once per turn beside the wire list, so
 	// the inventory record, mcp_search/mcp_call dispatch, and the replay
@@ -335,7 +324,7 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 	usageBefore := conv.Usage()
 	var cacheExpiresAt time.Time
 	defer func() {
-		if d.CacheWarm == nil || cacheExpiresAt.IsZero() || conv.WorkerOf() != "" {
+		if d.CacheWarm == nil || cacheExpiresAt.IsZero() {
 			return
 		}
 		after := conv.Usage()
@@ -355,7 +344,7 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 		if ccfg.CacheKeepAlive == "on" && lastRequestMessages > 0 && prov != nil && d.Providers != nil {
 			if pinger, ok := svc.(dservice.CachePinger); ok && pinger.CanPingCache(prov, wireModel) {
 				if pings := wireModel.CachePings(); pings > 0 {
-					warm.Ping = d.cachePing(ctx, convID, conv.RequestCopy(lastRequestMessages, lastRequestTools), driver, prov, wireModel, wireStyle, svc)
+					warm.Ping = d.cachePing(ctx, convID, conv.RequestCopy(lastRequestMessages, lastRequestTools), driver, prov, wireModel, svc)
 					warm.MaxPings = pings
 				}
 			}
@@ -609,24 +598,26 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 			// The cache lifetime counts from the request's start, so the
 			// stamp is taken before the call, not after it returns.
 			callStarted := time.Now()
-			outputBefore := conv.Usage().OutputTokens()
-			e := svc.Send(valueobject.WithCallPurpose(streamCtx, enum.CallPurposeTurn), conv, prov, bearerToken, bearerAccountID, m, captureEvent)
+			reply, e := svc.Send(valueobject.WithCallPurpose(streamCtx, enum.CallPurposeTurn), conv, prov, bearerToken, bearerAccountID, m, captureEvent)
 			// The stream is over — journal writes already rode their own
 			// detached ctx, so the child can die with the call.
 			streamCancel()
+			// One place records what the attempt answered, beside an error
+			// too: a refused or canceled reply was billed all the same.
+			conv.ApplyReply(reply)
 			// Every attempt re-arms the idle fold's clock: the last call's
 			// start plus the cache lifetime it declared is what stays warm.
 			endpoint := ""
 			if prov != nil {
 				endpoint = prov.Endpoint()
 			}
-			cacheExpiresAt = callStarted.Add(m.PromptCacheLifetime(wireStyle, endpoint, conv.PromptCacheRejected()))
+			cacheExpiresAt = callStarted.Add(m.PromptCacheLifetime(reply.CacheTTL, endpoint, conv.PromptCacheRejected()))
 			added = conv.Messages()[before:]
 			if e == nil {
 				// A failed attempt counts neither its time nor its tokens. A
 				// provider that reports no usage leaves the streamed bytes.
 				modelMS += time.Since(callStarted).Milliseconds()
-				generated := conv.Usage().OutputTokens() - outputBefore
+				generated := reply.Usage.OutputTokens()
 				if generated <= 0 {
 					bytes := 0
 					for _, p := range parts {
@@ -1194,7 +1185,7 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 			// executes.
 			var directInvalid string
 			if fam := deferredFamily(call.Name(), conv.Resident()); fam != "" && !slices.Contains(conv.ToolFamilies(), fam) {
-				if schema, ok := builtinMemberSchema(call.Name(), driver); ok && roomAdmitsTool(conv, schema) && restrictedToolAllowed(ctx, schema) {
+				if schema, ok := builtinMemberSchema(call.Name(), driver); ok && roomAdmitsTool(conv, schema, d.FusionHasCritic(ctx, conv)) && restrictedToolAllowed(ctx, schema) {
 					if added := conv.ActivateToolFamilies(fam); len(added) > 0 {
 						if err := d.Convs.Save(context.WithoutCancel(ctx), conv); err != nil {
 							return err
@@ -1203,7 +1194,7 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 					if verr := schema.ValidateArguments(json.RawMessage(call.Input())); verr != nil {
 						directInvalid = fmt.Sprintf("error: invalid %s input: %v", call.Name(), verr)
 					} else {
-						conv.SetTools(roomToolSchemas(ctx, conv, driver, d.SummaryTool).wire)
+						conv.SetTools(roomToolSchemas(ctx, conv, driver, d.SummaryTool, d.FusionHasCritic(ctx, conv)).wire)
 					}
 				}
 			}
@@ -1360,7 +1351,7 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 					// new declarations — the same roomToolSchemas the
 					// turn's first build and the fold use, so tools[]
 					// stays a pure function of (policy, active set).
-					conv.SetTools(roomToolSchemas(ctx, conv, driver, d.SummaryTool).wire)
+					conv.SetTools(roomToolSchemas(ctx, conv, driver, d.SummaryTool, d.FusionHasCritic(ctx, conv)).wire)
 				}
 			case !registered:
 				out, failed = "error: unknown tool "+call.Name(), true

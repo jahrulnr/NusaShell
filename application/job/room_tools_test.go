@@ -41,7 +41,8 @@ type summaryCraftedService struct {
 	failed  bool
 }
 
-func (s *summaryCraftedService) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *summaryCraftedService) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	s.calls++
 	if s.calls == 1 {
 		s.offered = map[string]bool{}
@@ -51,12 +52,12 @@ func (s *summaryCraftedService) Send(_ context.Context, conv *aggregate.Conversa
 		msg, _ := entity.NewMessage(enum.RoleAssistant, "")
 		call, err := entity.NewToolCall("call_"+s.tool, s.tool, `{"text":"CHECKPOINT"}`, enum.TooltypeOrigin)
 		if err != nil {
-			return err
+			return tr, err
 		}
 		msg.AddToolCall(call)
 		msg.SetFinishReason(enum.FinishReasonToolCalls)
-		conv.Append(msg)
-		return nil
+		tr.Message = &msg
+		return tr, nil
 	}
 	for _, msg := range conv.Messages() {
 		for _, call := range msg.ToolCalls() {
@@ -67,8 +68,8 @@ func (s *summaryCraftedService) Send(_ context.Context, conv *aggregate.Conversa
 	}
 	msg, _ := entity.NewMessage(enum.RoleAssistant, "done")
 	msg.SetFinishReason(enum.FinishReasonStop)
-	conv.Append(msg)
-	return nil
+	tr.Message = &msg
+	return tr, nil
 }
 
 // The summary schema rides every room's catalog so the turn and the fold
@@ -128,7 +129,7 @@ func TestFoldScratchEstimateCountsTheRoomCatalog(t *testing.T) {
 		tools[schema.Name()] = fatTool{schema: schema}
 	}
 	driver := EnvironmentBundle{Tools: tools}
-	list := roomToolSchemas(ctx, conv, driver, d.SummaryTool).wire
+	list := roomToolSchemas(ctx, conv, driver, d.SummaryTool, false).wire
 
 	// The fold scratch's shape: the room's system prompt, the handoff
 	// instruction, and the call surface under test.

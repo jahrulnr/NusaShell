@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
@@ -33,7 +34,7 @@ const maxCallIndex = 1024
 // deltas in order, treat a terminal finish_reason/[DONE] as the only
 // commit point, and bail on idle past s.idle (reset per chunk) — reasoning
 // models are slow, dead connections are not.
-func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv *aggregate.Conversation, onEvent event.TurnEventHandler, att *coretext.Attempt) error {
+func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv *aggregate.Conversation, onEvent event.TurnEventHandler, att *coretext.Attempt) (entity.TextReply, error) {
 	events := make(chan sse)
 	errs := make(chan error, 1)
 	done := make(chan struct{})
@@ -55,8 +56,9 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 	timer := time.NewTimer(s.idle)
 	defer timer.Stop()
 
-	commitCanceled := func() error {
+	commitCanceled := func() (entity.TextReply, error) {
 		s.logAppend(ctx, "provider.stream", logged)
+		var reply entity.TextReply
 		// Keep text and reasoning that already arrived. A tool call
 		// stays only when its argument delta is valid JSON; a call
 		// still streaming arguments is dropped.
@@ -64,11 +66,13 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 		if content.Len() > 0 || reasoning.Len() > 0 || reasoningContent.Len() > 0 || len(kept) > 0 || audio != nil {
 			// Details are deliberately dropped on cancel: a partially
 			// streamed signature/encrypted blob is not replayable.
-			if err := s.commitStream(ctx, conv, onEvent, content.String(), reasoning.String(), reasoningContent.String(), nil, kept, "", usage, logged, audio); err != nil {
-				return err
+			committed, err := s.commitStream(ctx, conv, onEvent, content.String(), reasoning.String(), reasoningContent.String(), nil, kept, "", usage, logged, audio)
+			if err != nil {
+				return committed, err
 			}
+			reply = committed
 		}
-		return wire.ContextError(ctx)
+		return reply, wire.ContextError(ctx)
 	}
 
 	for {
@@ -84,7 +88,7 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 			// stalled tail after the verdict is data loss only if we
 			// discard it, so the idle path commits like stream EOF.
 			if finish == "" && !doneSeen {
-				return wire.StreamIdleError()
+				return entity.TextReply{}, wire.StreamIdleError()
 			}
 			if finish == "" {
 				finish = "stop"
@@ -104,7 +108,7 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 					err = apperror.New(502, "upstream stream truncated", nil)
 				}
 				emit(onEvent, event.NewErrorEvent(err))
-				return err
+				return entity.TextReply{}, err
 			}
 			if finish == "" {
 				// [DONE] reached without a finish_reason — a settled
@@ -133,7 +137,7 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 				err := statusError(statusHint(chunk.Error), wire.RetryAfter(resp.Header.Get("Retry-After")), raw)
 				s.logAppend(ctx, "provider.stream", logged)
 				emit(onEvent, event.NewErrorEvent(err))
-				return err
+				return entity.TextReply{}, err
 			}
 			if chunk.Usage != nil {
 				att.CaptureRawUsage(chunk.Usage.rawUsage())
@@ -202,13 +206,14 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 
 // commitStream turns the accumulated stream state into the assistant
 // message exactly once — called on clean close or EOF-after-terminal.
-func (s *Service) commitStream(ctx context.Context, conv *aggregate.Conversation, onEvent event.TurnEventHandler, content, reasoning, reasoningContent string, details []json.RawMessage, calls []ToolCallBody, finish string, usage *UsageBody, logged []json.RawMessage, audio *chatAudio) error {
+func (s *Service) commitStream(ctx context.Context, conv *aggregate.Conversation, onEvent event.TurnEventHandler, content, reasoning, reasoningContent string, details []json.RawMessage, calls []ToolCallBody, finish string, usage *UsageBody, logged []json.RawMessage, audio *chatAudio) (entity.TextReply, error) {
+	var reply entity.TextReply
 	// Usage first: a reply the checks below refuse was billed all the same.
 	u, err := decodeUsage(usage)
 	if err != nil {
-		return err
+		return reply, err
 	}
-	conv.AddUsage(u)
+	reply.Usage = u
 	var rawDetails json.RawMessage
 	if len(details) > 0 {
 		if raw, err := json.Marshal(details); err == nil {
@@ -225,30 +230,24 @@ func (s *Service) commitStream(ctx context.Context, conv *aggregate.Conversation
 		Audio: replyAudio,
 	}, finish)
 	if err != nil {
-		return err
+		return reply, err
 	}
 	// This wire's optionalContent is reasoning surfaces only — replay
 	// metadata, never the answer — so it never counts as an artifact.
 	if err := coretext.EmptyAnswerError(ctx, msg, false, "", logged); err != nil {
-		return err
+		return reply, err
 	}
 	var replyMedia *valueobject.Attachment
 	if audio != nil && len(audio.data) > 0 {
 		att, err := s.keepChatAudio(ctx, conv, &msg, audio.data)
 		if err != nil {
-			return err
+			return reply, err
 		}
 		replyMedia = att
 	}
-	conv.Append(msg)
-	for _, tc := range msg.ToolCalls() {
-		emit(onEvent, event.NewToolCallEvent(tc))
-	}
-	if replyMedia != nil {
-		emit(onEvent, event.NewMediaEvent(*replyMedia))
-	}
-	emit(onEvent, event.NewFinishedEvent(msg.FinishReason(), u))
-	return nil
+	reply.Message = &msg
+	coretext.Finish(onEvent, msg, u, replyMedia)
+	return reply, nil
 }
 
 // completeToolCalls keeps calls whose id and name arrived and whose

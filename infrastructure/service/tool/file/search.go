@@ -69,7 +69,6 @@ func NewFileSearchTool(store drepo.Workspace, root string) (*FileSearchTool, err
 		json.RawMessage(`{"type":"object","properties":{"pattern":{"type":"string","description":"Regular expression to find in file contents (RE2). Omit to list the files the glob matches"},"glob":{"type":"string","description":"Only files whose path matches, e.g. *.go, src/**/*.ts. Without a slash it matches the file name"},"path":{"type":"string","description":"Folder or file to search, relative to the workspace root, an absolute path anywhere on disk, or ~/… for the owner's home (default: the workspace root)"},"ignore_case":{"type":"boolean","description":"Match letters in either case"},"meaning":{"type":"boolean","description":"Match passages by meaning instead of by regular expression. pattern is then a question or topic in natural language. Needs the folder's consent (Settings → Workspace) and an embedding model; otherwise the answer says why nothing was searched. Default false."},"max_results":{"type":"integer","description":"Most matches to return — default 100, at most 500"}}}`),
 		true,
 		enum.ToolPermissionAgent,
-		valueobject.ReadOnly(),
 	)
 	if err != nil {
 		return nil, err

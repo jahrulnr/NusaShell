@@ -163,3 +163,52 @@ func TestForkOfALeadKeepsItsFusion(t *testing.T) {
 		t.Fatalf("fork fusion=%q sidekickOf=%q err=%v", fork.FusionID(), fork.SidekickOf(), err)
 	}
 }
+
+// A fusion without a critic answers none; any side admits — the sidekick's
+// own model included — and the zero side clears it. An agent critic on an SSH
+// machine never refuses the thread: CheckEnvironment does not look at it.
+func TestFusionCritic(t *testing.T) {
+	f, err := NewFusion("", "Pair", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if critic, ok := f.Critic(); ok || !critic.Binding().IsZero() {
+		t.Fatalf("a new fusion has critic %+v ok=%v, want none", critic, ok)
+	}
+	agent, _ := valueobject.NewAgentBinding("claude", "")
+	model, _ := valueobject.NewHarnessBinding("prov", "m1")
+	side := func(b valueobject.RuntimeBinding, effort enum.Effort, opts valueobject.ConfigSelections) valueobject.FusionSide {
+		t.Helper()
+		s, err := valueobject.NewFusionSide(b, effort, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	lead, sidekick := side(model, "", nil), side(model, "", nil)
+	if err := f.SetPair(lead, sidekick); err != nil {
+		t.Fatal(err)
+	}
+	// The critic may repeat a side's own binding; any runtime admits.
+	for _, c := range []valueobject.FusionSide{
+		side(model, enum.EffortHigh, nil),
+		sidekick,
+		side(agent, "", nil),
+	} {
+		f.SetCritic(c)
+		got, ok := f.Critic()
+		if !ok || got.Binding() != c.Binding() || got.Effort() != c.Effort() || len(got.Options()) != len(c.Options()) {
+			t.Fatalf("critic = %+v ok=%v, want %+v", got, ok, c)
+		}
+	}
+	// An agent critic on an SSH machine leaves the thread admitted; the
+	// critique is what becomes unavailable.
+	if err := f.CheckEnvironment(enum.EnvironmentSSH); err != nil {
+		t.Fatalf("an agent critic refused the thread on SSH: %v", err)
+	}
+	// The zero side clears it.
+	f.SetCritic(valueobject.FusionSide{})
+	if critic, ok := f.Critic(); ok {
+		t.Fatalf("cleared critic still reads %+v", critic)
+	}
+}

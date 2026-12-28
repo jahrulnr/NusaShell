@@ -110,12 +110,12 @@ func TestSkillBuildsQueryNarrowsTheSet(t *testing.T) {
 // The filters that narrow a different question refuse to combine.
 func TestSkillBuildsRefusesNarrowing(t *testing.T) {
 	room := skillBuildListFixture(t)
-	for _, q := range []string{"projectId=p_x", "channelLinked=true", "automationRooms=true", "workerOf=c_p"} {
+	for _, q := range []string{"projectId=p_x", "channelLinked=true", "automationRooms=true"} {
 		rec := serveRoom(t, room, http.MethodGet, "/api/conversations?skillBuilds=true&"+q, "")
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("skillBuilds&%s = %d, want 400: %s", q, rec.Code, rec.Body.String())
 		}
-		if want := "skillBuilds cannot be combined with projectId, channelLinked, automationRooms, or workerOf"; !strings.Contains(rec.Body.String(), want) {
+		if want := "skillBuilds cannot be combined with projectId, channelLinked, or automationRooms"; !strings.Contains(rec.Body.String(), want) {
 			t.Fatalf("skillBuilds&%s body = %s, want the exact refusal %q", q, rec.Body.String(), want)
 		}
 	}

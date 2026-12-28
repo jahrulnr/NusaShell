@@ -212,8 +212,12 @@ type session struct {
 	// alwaysAsk marks a session whose permission mode is pinned to ask.
 	// scoped marks a contact-scoped session: it never resumes the owner's,
 	// and the turn's fs and terminal requests pass the contact's access rules.
+	// readOnly marks a critic's review session: it never resumes the owner's,
+	// its mode is pinned to a read-only one, and its file writes and terminal
+	// commands are refused.
 	alwaysAsk bool
 	scoped    bool
+	readOnly  bool
 	// profileSeen is the owner profile record this session last read.
 	profileSeen string
 	// personaSeen is the room persona this session last read; "" = none, so
@@ -676,7 +680,7 @@ type opened struct{ fresh, recovered bool }
 
 // ensureSession returns the conversation's session inside p, restoring the
 // stored one when the agent can, else opening a fresh one.
-func (r *Runtime) ensureSession(ctx context.Context, p *proc, a *aggregate.Agent, conv *aggregate.Conversation, cwd string, extra, roomFolders []string, servers []dservice.MCPServer, instructionOverride string, alwaysAsk, isolated bool) (s *session, how opened, err error) {
+func (r *Runtime) ensureSession(ctx context.Context, p *proc, a *aggregate.Agent, conv *aggregate.Conversation, cwd string, extra, roomFolders []string, servers []dservice.MCPServer, instructionOverride string, alwaysAsk, isolated, readOnly bool) (s *session, how opened, err error) {
 	client := p.client
 	// Every extra folder rides the wire only for agents that advertise the
 	// capability. Room stores are different: when the wire cannot carry
@@ -843,7 +847,7 @@ func (r *Runtime) ensureSession(ctx context.Context, p *proc, a *aggregate.Agent
 	if state.Models != nil {
 		catalogCurrentRaw = state.Models.CurrentModelID
 	}
-	s = &session{convID: conv.ID(), acpID: state.SessionID, proc: p, replaySeq: replaySeq, folders: folders, tools: tools, alwaysAsk: alwaysAsk, scoped: isolated, configs: state.ConfigOptions, modes: state.Modes,
+	s = &session{convID: conv.ID(), acpID: state.SessionID, proc: p, replaySeq: replaySeq, folders: folders, tools: tools, alwaysAsk: alwaysAsk, scoped: isolated && !readOnly, readOnly: readOnly, configs: state.ConfigOptions, modes: state.Modes,
 		configSeq: configSeq, modesSeq: modesSeq, catalogModels: catalogModels, catalogModelsKnown: catalogModelsKnown, catalogCurrent: catalogCurrent, catalogCurrentRaw: catalogCurrentRaw,
 		cost:         agentCost{baseline: !restored},
 		instructions: instructions, instructionsByPreamble: !takesSystemPrompt, warned: map[string]bool{}, preamble: preamble{recap: !restored, instructions: !takesSystemPrompt && (!restored || replaced || len(roomFolders) > 0)},
@@ -937,7 +941,7 @@ func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent e
 		return apperror.NewInternalError("agent prompt is incomplete", nil)
 	}
 	_, contactScoped := dservice.ContactAccessFrom(ctx)
-	isolated := in.AlwaysAsk || contactScoped
+	isolated := in.AlwaysAsk || in.ReadOnly || contactScoped
 	if isolated {
 		// A scoped or always-ask turn never receives hidden room-store reach.
 		// Drop that subset before the session key is built or opened; the
@@ -961,7 +965,7 @@ func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent e
 		return err
 	}
 	defer end()
-	s, how, err := r.ensureSession(ctx, p, in.Agent, in.Conversation, in.Workspace, in.ExtraFolders, in.RoomFolders, in.MCPServers, in.Instructions, in.AlwaysAsk, isolated)
+	s, how, err := r.ensureSession(ctx, p, in.Agent, in.Conversation, in.Workspace, in.ExtraFolders, in.RoomFolders, in.MCPServers, in.Instructions, in.AlwaysAsk, isolated, in.ReadOnly)
 	if err != nil {
 		return err
 	}
@@ -980,7 +984,7 @@ func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent e
 	if err := r.selectModel(ctx, s, in.Model); err != nil {
 		return err
 	}
-	if isolated {
+	if isolated && !in.ReadOnly {
 		// An isolated turn replays no stored option picks — an opaque bypass
 		// config included. Only a restricted contact turn also pins the
 		// agent's advertised always-ask mode; unrestricted contact access
@@ -1039,6 +1043,12 @@ func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent e
 					// The model pick moved this option; its consequence stands
 					// over the agent's default. A room pick still wins.
 					verdict[pick.ID] = pickModelOwned
+					continue
+				}
+				if in.ReadOnly && !r.readOnlyTakes(s, pick.ID) {
+					// Asked again next round: a model pick can publish the
+					// effort this one names.
+					next = append(next, pick)
 					continue
 				}
 				outcome, err := r.applyOption(ctx, s, pick.ID, pick.Value)
@@ -1123,6 +1133,12 @@ func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent e
 		if len(current) > 0 {
 			r.log.Debug("agent option picks already at their value",
 				"conversation", in.Conversation.ID(), "picks", pairs(current))
+		}
+	}
+	if in.ReadOnly {
+		// Last, so no other setting can move the mode after it is confirmed.
+		if err := r.requireReadOnly(ctx, s); err != nil {
+			return err
 		}
 	}
 
@@ -2672,6 +2688,10 @@ func (h *handler) OnRequest(ctx context.Context, method string, params json.RawM
 		if s == nil {
 			return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: "unknown session"}
 		}
+		if s.readOnly && method == "terminal/create" {
+			// A critic's review session only reads: it starts no command.
+			return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: "this session is read-only"}
+		}
 		if s.alwaysAsk {
 			// The local terminal has no workspace confinement: a contact
 			// turn reaches it only when its grant covers the whole host.
@@ -2743,6 +2763,10 @@ func (h *handler) file(ctx context.Context, method string, params json.RawMessag
 		return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: "path must be absolute"}
 	}
 	write := method == "fs/write_text_file"
+	if write && s.readOnly {
+		// A critic's review session only reads: it writes no file.
+		return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: "this session is read-only"}
+	}
 	clean := filepath.Clean(req.Path)
 	if write && sensitivePath(clean) {
 		return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: "writing secret or execution-control files is refused; do it outside the agent"}

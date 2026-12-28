@@ -531,6 +531,15 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		hub.ResourceChanged(wsconversation.ResourceChange{Kind: "conversation", ID: convID, Deleted: true})
 	})
 	b.Providers().OnChange(hub.ProvidersChanged)
+	// A provider's catalog marks the model new threads start on, read from the
+	// live models.threads role on each request.
+	b.Providers().UseThreadDefault(func() (string, string, error) {
+		c, err := liveConfig()
+		if err != nil {
+			return "", "", err
+		}
+		return c.Models.Threads.Provider, c.Models.Threads.Model, nil
+	})
 	// Model catalogs refresh on an hourly cadence, first pass at boot —
 	// newly advertised ids merge into provider records so the WebUI picker
 	// sees them without a manual import. Outcomes land in the diagnostic
@@ -705,9 +714,9 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		})
 		browsers.UseChats(appbrowser.New(chatBrowser, nil, nil, nil))
 	}
-	control := appcontrol.New(context.WithoutCancel(ctx), eng.conversations, hub, eng.conversations, eng.conversations, eng.conversations, eng.uploads, eng.projectRepo, eng.projects, chats, eng.toolOutputs, slog.Default(), eng.agentCatalog, eng.personaRepo,
-		appcontrol.WorkerCaps{MaxConcurrent: b.Config().Conversation.WorkersMaxConcurrent, MaxPerTurn: b.Config().Conversation.WorkersMaxPerTurn})
+	control := appcontrol.New(context.WithoutCancel(ctx), eng.conversations, hub, eng.conversations, eng.conversations, eng.conversations, eng.uploads, eng.projectRepo, eng.projects, chats, eng.toolOutputs, slog.Default(), eng.agentCatalog, eng.personaRepo)
 	control.UseFusions(eng.fusionRepo, eng.conversations)
+	control.UseCritic(eng.conversations)
 	control.UseRetainedSidekicks(eng.conversations.RetainedSidekick)
 	control.UseSidekickCompletions(eng.conversations.OnCompletion, eng.conversations.AcknowledgeCompletions)
 	// A spawn that names no runtime resolves from the live models.threads
@@ -719,16 +728,6 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		}
 		r := c.Models.Threads
 		return appcontrol.ThreadDefault{Agent: r.Agent, Provider: r.Provider, Model: r.Model, Effort: r.Effort, Fusion: r.Fusion}, nil
-	})
-	// A worker spawn that names no runtime resolves from the live
-	// models.worker role; unassigned, the spawn is refused.
-	control.UseWorkerDefault(func() (appcontrol.WorkerDefault, error) {
-		c, err := liveConfig()
-		if err != nil {
-			return appcontrol.WorkerDefault{}, err
-		}
-		r := c.Models.Worker
-		return appcontrol.WorkerDefault{Provider: r.Provider, Model: r.Model, Effort: r.Effort}, nil
 	})
 	control.UseThreadSearch(eng.threadSearch)
 	go eng.threadSearch.Run(ctx)
@@ -799,7 +798,6 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	}()
 	hub.OnFinished(func(convID, _ string, origin valueobject.TurnOrigin, _ bool, err error, fact valueobject.TurnFact) {
 		control.TurnEnded(convID, err)
-		control.WorkerSettled(convID, err, origin.Kind == enum.TurnOriginContinue)
 		control.SidekickSettled(convID, origin, err, fact)
 	})
 	hub.OnEvent(control.SidekickEvent)
@@ -883,7 +881,16 @@ func serve(args []string, svc system.Service) (serveErr error) {
 			// in-memory binding — on a pre-created room's first turn it can
 			// name a fusion storage has not saved yet.
 			if fusionID != "" {
-				out = append(out, launch.Server(convID, deliverymcp.FusionServer))
+				// A fusion with a critic names the critic tool set in the
+				// launched server's environment, so adding or removing the
+				// critic reopens the agent's session with the new list.
+				toolset := ""
+				if f, err := eng.fusionRepo.Get(ctx, fusionID); err == nil {
+					if _, ok := f.Critic(); ok {
+						toolset = deliverymcp.ToolsetCritic
+					}
+				}
+				out = append(out, launch.ServerWithToolset(convID, deliverymcp.FusionServer, toolset))
 			}
 		}
 		for _, s := range mcpServers.ForAgents(ctx) {

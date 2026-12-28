@@ -25,18 +25,19 @@ type billedRefusal struct {
 	succeedOn int32
 }
 
-func (s *billedRefusal) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *billedRefusal) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	n := atomic.AddInt32(&s.calls, 1)
 	if int(n)-1 < len(s.usage) {
-		conv.AddUsage(s.usage[n-1])
+		tr.Usage = tr.Usage.Add(s.usage[n-1])
 	}
 	if n == s.succeedOn {
 		m, _ := entity.NewMessage(enum.RoleAssistant, "done")
 		m.SetFinishReason(enum.FinishReasonStop)
-		conv.Append(m)
-		return nil
+		tr.Message = &m
+		return tr, nil
 	}
-	return apperror.New(502, "empty answer", nil)
+	return tr, apperror.New(502, "empty answer", nil)
 }
 
 func billedDeps(t *testing.T) Deps {
@@ -71,6 +72,13 @@ func TestFailedAttemptUsageCountsTowardStoredRoom(t *testing.T) {
 	}
 	if want := u1.Add(u2); loaded.Usage() != want {
 		t.Fatalf("stored usage = %+v, want %+v", loaded.Usage(), want)
+	}
+	// The turn's own measurement counts the answered attempt alone: the
+	// refused one added no generated output to attribute.
+	assistants := storedAssistants(t, d.Convs, "room")
+	stats := assistants[len(assistants)-1].TurnStats()
+	if stats.OutputTokens != u2.OutputTokens() {
+		t.Fatalf("closing reply outputTokens = %d, want the answered attempt's %d", stats.OutputTokens, u2.OutputTokens())
 	}
 }
 

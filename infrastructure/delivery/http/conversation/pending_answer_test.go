@@ -86,23 +86,6 @@ func (r *liveRoom) List(context.Context) ([]drepo.ConversationInfo, error) {
 	return append([]drepo.ConversationInfo{r.info}, r.extra...), nil
 }
 
-func (r *liveRoom) Workers(ctx context.Context, parentID string) ([]drepo.ConversationInfo, error) {
-	if parentID == "" {
-		return nil, nil
-	}
-	rows, err := r.List(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var out []drepo.ConversationInfo
-	for _, i := range rows {
-		if i.WorkerOf == parentID {
-			out = append(out, i)
-		}
-	}
-	return out, nil
-}
-
 func (r *liveRoom) SkillBuilds(ctx context.Context) ([]drepo.ConversationInfo, error) {
 	rows, err := r.List(ctx)
 	if err != nil {

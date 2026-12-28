@@ -357,12 +357,6 @@ var roleCases = map[string]func(*roleEnv) error{
 		_, _, err := e.eng.conversations.GenerateUsage(e.ctx(), e.convID, r.Provider, r.Model, "sys", "user")
 		return err
 	},
-	"Worker": func(e *roleEnv) error {
-		e.setRole("worker", "away", "text")
-		r := e.role("Worker")
-		_, _, err := e.eng.conversations.GenerateUsage(e.ctx(), e.convID, r.Provider, r.Model, "sys", "user")
-		return err
-	},
 }
 
 func TestEveryModelRoleRefusesAwayProviderInLocalOnlyProject(t *testing.T) {

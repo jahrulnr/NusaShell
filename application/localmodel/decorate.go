@@ -36,9 +36,9 @@ type textModel struct {
 	gate  *Gate
 }
 
-func (t textModel) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, key string, accountID string, model entity.Model, onEvent event.TurnEventHandler) error {
+func (t textModel) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, key string, accountID string, model entity.Model, onEvent event.TurnEventHandler) (entity.TextReply, error) {
 	if err := admit(ctx, t.gate, prov, model); err != nil {
-		return err
+		return entity.TextReply{}, err
 	}
 	return t.inner.Send(ctx, conv, prov, key, accountID, model, onEvent)
 }

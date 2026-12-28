@@ -12,19 +12,11 @@ import (
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
-	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
-
-// ImportHistoryFingerprint describes logical equality of two message
-// histories in the *exported* projection — the transport supplies a hash
-// of the ordered message DTOs so derived fields, internal pins, and
-// harmless offsets cannot make identical content look different. The app
-// never compares stored bytes or private state through it.
-type ImportHistoryFingerprint func([]entity.Message) (string, error)
 
 // ImportRename reports one name the plan settled: Field is "label" or
 // "title", From the value the document carried, To the effective one.
@@ -156,7 +148,7 @@ func importStaleError(id string) error {
 // belong to a live role.
 func importProtectedError(id string) error {
 	return apperror.NewCoded(409, "conversation_import_protected",
-		"conversation "+id+" is reserved for a live worker role and cannot be imported over", nil)
+		"conversation "+id+" is reserved for a live role and cannot be imported over", nil)
 }
 
 // importComputation is one planning pass plus the reads the preview
@@ -177,7 +169,7 @@ type importComputation struct {
 // computeImport runs the shared read-only phase under one deps snapshot:
 // plan names and bindings, fingerprint stored and incoming history when
 // a room exists, and digest everything a confirm must reproduce.
-func (app *ConversationApp) computeImport(ctx context.Context, deps appjob.Deps, doc ImportDocument, fingerprint ImportHistoryFingerprint) (importComputation, error) {
+func (app *ConversationApp) computeImport(ctx context.Context, deps appjob.Deps, doc ImportDocument) (importComputation, error) {
 	plan, err := app.planImportDeps(ctx, deps, doc)
 	if err != nil {
 		return importComputation{}, err
@@ -196,7 +188,7 @@ func (app *ConversationApp) computeImport(ctx context.Context, deps appjob.Deps,
 		missingUploads: missing, unavailableOther: other,
 	}
 
-	docFP, err := fingerprint(plan.Document.Messages)
+	docFP, err := importHistoryKey(plan.Document.Messages)
 	if err != nil {
 		return importComputation{}, err
 	}
@@ -218,7 +210,7 @@ func (app *ConversationApp) computeImport(ctx context.Context, deps appjob.Deps,
 		if err != nil {
 			return importComputation{}, err
 		}
-		existingFP, err := fingerprint(existingNorm)
+		existingFP, err := importHistoryKey(existingNorm)
 		if err != nil {
 			return importComputation{}, err
 		}
@@ -467,7 +459,7 @@ func (app *ConversationApp) importPreview(comp importComputation) ImportPreview 
 	if comp.plan.Sidekick != nil {
 		ids = append(ids, comp.plan.Sidekick.ID)
 	}
-	prev.Busy = comp.plan.EphemeralWorker || app.importAdmissionBusy(ids...)
+	prev.Busy = app.importAdmissionBusy(ids...)
 	if prev.WillOverwrite {
 		prev.Warnings = append(prev.Warnings,
 			"overwrite replaces the existing room: its picks and their screenshots, saved thread view, and media descriptions are removed and nothing merges; uploads not linked to picks remain")
@@ -512,12 +504,9 @@ func (app *ConversationApp) importPreview(comp importComputation) ImportPreview 
 
 // PreviewImport answers what importing doc would do — names, binding
 // fallbacks, overwrite/no-op verdict, warnings — without touching the
-// store. fingerprint is required: it is the caller's equality rule over
-// the exported message projection.
-func (app *ConversationApp) PreviewImport(ctx context.Context, doc ImportDocument, fingerprint ImportHistoryFingerprint) (ImportPreview, error) {
-	if fingerprint == nil {
-		return ImportPreview{}, errors.New("import preview requires a history fingerprint")
-	}
+// store. History equality is importHistoryKey's rule over what an export
+// carries back: no response-only field takes part.
+func (app *ConversationApp) PreviewImport(ctx context.Context, doc ImportDocument) (ImportPreview, error) {
 	if err := validateImportDocument(doc); err != nil {
 		return ImportPreview{}, err
 	}
@@ -526,7 +515,7 @@ func (app *ConversationApp) PreviewImport(ctx context.Context, doc ImportDocumen
 	}
 	app.refreshConfig()
 	deps := app.depsSnapshot()
-	comp, err := app.computeImport(ctx, deps, doc, fingerprint)
+	comp, err := app.computeImport(ctx, deps, doc)
 	if err != nil {
 		return ImportPreview{}, err
 	}
@@ -544,10 +533,7 @@ func (app *ConversationApp) PreviewImport(ctx context.Context, doc ImportDocumen
 // identity survived the gap, then publishes through the repository's
 // ImportLive seam. An identical document is a no-op: nothing is written,
 // cleaned, or notified, and the stored generation stays.
-func (app *ConversationApp) Import(ctx context.Context, doc ImportDocument, expectedState string, fingerprint ImportHistoryFingerprint) (ImportResult, error) {
-	if fingerprint == nil {
-		return ImportResult{}, errors.New("import confirm requires a history fingerprint")
-	}
+func (app *ConversationApp) Import(ctx context.Context, doc ImportDocument, expectedState string) (ImportResult, error) {
 	if expectedState == "" {
 		return ImportResult{}, apperror.NewCoded(428, "conversation_import_preview_required",
 			"import preview required: confirm with the state its preview returned", nil)
@@ -586,7 +572,7 @@ func (app *ConversationApp) Import(ctx context.Context, doc ImportDocument, expe
 		}
 	}()
 
-	comp, err := app.computeImport(ctx, deps, doc, fingerprint)
+	comp, err := app.computeImport(ctx, deps, doc)
 	if err != nil {
 		return ImportResult{}, err
 	}
@@ -597,9 +583,6 @@ func (app *ConversationApp) Import(ctx context.Context, doc ImportDocument, expe
 	}
 	if comp.plan.Protected {
 		return ImportResult{}, importProtectedError(doc.ID)
-	}
-	if comp.plan.EphemeralWorker {
-		return ImportResult{}, importBusy(doc.ID)
 	}
 	if comp.state != expectedState {
 		return ImportResult{}, importStaleError(doc.ID)

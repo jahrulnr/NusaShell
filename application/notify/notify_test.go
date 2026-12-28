@@ -78,7 +78,7 @@ func (r *fakeRooms) Info(_ context.Context, id string) (drepo.ConversationInfo, 
 	if !hasTitle && !hasRole {
 		return drepo.ConversationInfo{}, apperror.NewNotFoundError("conversation "+id, nil)
 	}
-	info := drepo.ConversationInfo{ID: id, Title: title, SidekickOf: role.SidekickOf, WorkerOf: role.WorkerOf, WatchOf: role.WatchOf}
+	info := drepo.ConversationInfo{ID: id, Title: title, SidekickOf: role.SidekickOf, WatchOf: role.WatchOf}
 	return info, nil
 }
 
@@ -740,14 +740,13 @@ func TestContactRequestNotification(t *testing.T) {
 func roleRooms() *fakeRooms {
 	return &fakeRooms{titles: map[string]string{
 		"lead": "Lead room", "sidekick": "Sidekick room",
-		"worker": "Worker room", "watch": "Watch room",
+		"watch": "Watch room",
 	}}
 }
 
-// sidekickFact, workerFact and watchFact are the facts a role room's turn
-// publishes: the role links the job loaded with the room.
+// sidekickFact and watchFact are the facts a role room's turn publishes: the
+// role links the job loaded with the room.
 func sidekickFact() valueobject.TurnFact { return valueobject.TurnFact{SidekickOf: "lead"} }
-func workerFact() valueobject.TurnFact   { return valueobject.TurnFact{WorkerOf: "lead"} }
 func watchFact() valueobject.TurnFact    { return valueobject.TurnFact{WatchOf: "lead"} }
 
 func conversationOrigin() valueobject.TurnOrigin {
@@ -762,7 +761,6 @@ func TestRoleRoomTurnsStaySilent(t *testing.T) {
 	app := New(s, func() bool { return true }, roleRooms(), "NusaShell", nil)
 	app.TurnFinished("sidekick", "send", conversationOrigin(), false, nil, sidekickFact())
 	app.TurnFinished("sidekick", "send", conversationOrigin(), false, apperror.New(502, "handoff failed", nil), sidekickFact())
-	app.TurnFinished("worker", "send", conversationOrigin(), false, nil, workerFact())
 	app.TurnFinished("watch", "send", conversationOrigin(), false, nil, watchFact())
 	app.TurnFinished("lead", "send", conversationOrigin(), false, nil, valueobject.TurnFact{})
 	got := waitFor(t, s, 1)
@@ -788,7 +786,7 @@ func TestRoleRoomOwnerAskedTurnNotifies(t *testing.T) {
 	s := newFakeSender()
 	app := New(s, func() bool { return true }, roleRooms(), "NusaShell", nil)
 	app.TurnFinished("sidekick", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil, sidekickFact())
-	app.TurnFinished("worker", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginChannel, Name: "whatsapp"}, false, nil, workerFact())
+	app.TurnFinished("watch", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginChannel, Name: "whatsapp"}, false, nil, watchFact())
 	got := waitForMatch(t, s, func(n dservice.Notification) bool {
 		return n.Category == enum.NotificationReplyReady && strings.Contains(n.Body, "2 replies across 2 rooms")
 	})

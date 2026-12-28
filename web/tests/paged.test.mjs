@@ -4,7 +4,7 @@
 // records every call; each test uses a distinct cache key.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createPagedCollection } from '../lib/paged.js';
+import { createPagedCollection, mergeHead } from '../lib/paged.js';
 
 const keyOf = (item) => item.id;
 const ids = (rows) => rows.map((r) => r.id);
@@ -25,6 +25,14 @@ const cursorFetch = (total, calls = []) => async ({ cursor, limit }) => {
   for (let i = start; i < Math.min(start + limit, total); i++) items.push({ id: `r${i}` });
   const next = start + items.length;
   return { items, hasMore: next < total, nextCursor: next < total ? String(next) : undefined };
+};
+
+// listFetch serves a caller-owned ordered list by offset/limit, so a test
+// can change the server's list between reads and inspect every offset asked.
+const listFetch = (data, calls = []) => async ({ offset = 0, limit }) => {
+  calls.push(offset);
+  const items = data.slice(offset, offset + limit).map((r) => ({ ...r }));
+  return { items, hasMore: offset + items.length < data.length, nextCursor: undefined };
 };
 
 // Scripted fake: each call shifts the next page; the last page repeats.
@@ -112,24 +120,29 @@ test('P4 a slower earlier loadFirst is dropped for the newer generation', async 
 
 test('P5 refreshHead refetches only the first page and merges by key', async () => {
   const calls = [];
-  const fetchPage = scriptedFetch(
-    [
-      page([{ id: 'a' }, { id: 'b' }, { id: 'c' }], true),
-      page([{ id: 'd' }, { id: 'e' }, { id: 'f' }], false),
-      page([{ id: 'a', v: 2 }, { id: 'b', v: 2 }, { id: 'x' }], true),
-    ],
-    calls,
-  );
-  const c = createPagedCollection({ key: 'p5', paging: 'offset', pageSize: 3, keyOf, fetchPage });
+  const data = [
+    { id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }, { id: 'e' }, { id: 'f' }, { id: 'g' }, { id: 'h' },
+  ];
+  const c = createPagedCollection({ key: 'p5', paging: 'offset', pageSize: 3, keyOf, fetchPage: listFetch(data, calls) });
   await c.loadFirst();
   await c.loadNext();
   assert.deepEqual(ids(c.getState().rows), ['a', 'b', 'c', 'd', 'e', 'f']);
+  // A new thread at the head and two rows rewritten: the page proves the join.
+  data.splice(0, 2, { id: 'x' }, { id: 'a', v: 2 }, { id: 'b', v: 2 });
+  calls.length = 0;
   await c.refreshHead();
   const rows = c.getState().rows;
   assert.deepEqual(ids(rows), ['x', 'a', 'b', 'c', 'd', 'e', 'f']);
   assert.equal(rows.filter((r) => r.id === 'a').length, 1);
   assert.equal(rows[1].v, 2);
-  assert.deepEqual(calls, [0, 3, 0]);
+  assert.deepEqual(calls, [0], 'the refresh read the head page only');
+  // Paging continues past the merged rows, at the offset the merged list
+  // ends at (nothing is left on this server, so the page comes back empty).
+  calls.length = 0;
+  await c.loadNext();
+  assert.deepEqual(calls, [7], 'the next page asked the offset the merged list ends at');
+  assert.deepEqual(ids(c.getState().rows), ids(data), 'paging after the merge lost or repeated a row');
+  assert.equal(c.getState().hasMore, false);
   c.dispose();
 });
 
@@ -247,54 +260,46 @@ test('P11 the keyed cache is bounded: the oldest key is evicted', async () => {
   recent.dispose();
 });
 
-test('P12 refreshHead with no shared keys resets to the refreshed first page', async () => {
+test('P12 refreshHead with no shared keys reads the held range again and takes the server list', async () => {
   const calls = [];
-  const fetchPage = scriptedFetch(
-    [
-      page([{ id: 'a' }, { id: 'b' }], true),
-      page([{ id: 'c' }, { id: 'd' }], false),
-      page([{ id: 'x' }, { id: 'y' }, { id: 'z' }], true),
-      page([{ id: 'w' }], false),
-    ],
-    calls,
-  );
-  const c = createPagedCollection({ key: 'p12', paging: 'offset', pageSize: 2, keyOf, fetchPage });
+  const data = [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }];
+  const c = createPagedCollection({ key: 'p12', paging: 'offset', pageSize: 2, keyOf, fetchPage: listFetch(data, calls) });
   await c.loadFirst();
   await c.loadNext();
   assert.deepEqual(ids(c.getState().rows), ['a', 'b', 'c', 'd']);
   const genBefore = c.getState().generation;
+  // The whole collection moved: none of the held keys is on the page.
+  data.splice(0, data.length, { id: 'x' }, { id: 'y' }, { id: 'z' }, { id: 'w' });
+  calls.length = 0;
   await c.refreshHead();
   let s = c.getState();
-  assert.deepEqual(ids(s.rows), ['x', 'y', 'z']);
-  assert.equal(s.hasMore, true);
+  assert.deepEqual(ids(s.rows), ['x', 'y', 'z', 'w'], 'the moved list was not read back');
+  assert.equal(s.hasMore, false);
   assert.equal(s.generation, genBefore + 1);
+  assert.deepEqual(calls, [0, 0, 2], 'the head read, then the held range from the top');
   await c.loadNext();
   s = c.getState();
-  assert.deepEqual(ids(s.rows), ['x', 'y', 'z', 'w']);
-  assert.deepEqual(calls, [0, 2, 0, 3]);
+  assert.equal(s.rows.length, 4, 'a Load more after the re-read fetched a page that was not there');
   c.dispose();
 });
 
-test('P13 refreshHead drops held rows inside the head range missing from the page', async () => {
+test('P13 refreshHead drops a held row the page no longer carries inside its range', async () => {
   const calls = [];
-  const fetchPage = scriptedFetch(
-    [
-      page([{ id: 'a' }, { id: 'b' }, { id: 'c' }], true),
-      page([{ id: 'x' }, { id: 'y' }], false),
-      page([{ id: 'a', v: 2 }, { id: 'x', v: 2 }], true),
-    ],
-    calls,
-  );
-  const c = createPagedCollection({ key: 'p13', paging: 'offset', pageSize: 3, keyOf, fetchPage });
+  const data = [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'x' }, { id: 'y' }];
+  const c = createPagedCollection({ key: 'p13', paging: 'offset', pageSize: 3, keyOf, fetchPage: listFetch(data, calls) });
   await c.loadFirst();
   await c.loadNext();
   assert.deepEqual(ids(c.getState().rows), ['a', 'b', 'c', 'x', 'y']);
+  // b is gone and a was rewritten: the page cannot prove the join, so the
+  // held range is read again rather than guessed.
+  data.splice(1, 1);
+  data[0].v = 2;
+  calls.length = 0;
   await c.refreshHead();
   const rows = c.getState().rows;
-  assert.deepEqual(ids(rows), ['a', 'x', 'y']);
+  assert.deepEqual(ids(rows), ['a', 'c', 'x', 'y']);
   assert.equal(rows[0].v, 2);
-  assert.equal(rows[1].v, 2);
-  assert.deepEqual(calls, [0, 3, 0]);
+  assert.deepEqual(calls, [0, 0, 3], 'the head read, then the held range from the top');
   c.dispose();
 });
 
@@ -378,18 +383,23 @@ test('P16 updateItem patches a loaded row, keeps the rest, and paging continues'
   c.dispose();
 });
 
-test('P17 updateItem with null drops only the matching row', async () => {
+test('P17 updateItem with null drops only the matching row and moves the offset down', async () => {
   const calls = [];
-  const c = createPagedCollection({ key: 'pu2', paging: 'offset', pageSize: 3, keyOf, fetchPage: offsetFetch(9, calls) });
+  const data = [0, 1, 2, 3, 4, 5, 6, 7, 8].map((i) => ({ id: `r${i}` }));
+  const c = createPagedCollection({ key: 'pu2', paging: 'offset', pageSize: 3, keyOf, fetchPage: listFetch(data, calls) });
   await c.loadFirst();
   await c.loadNext();
+  // The server confirmed r2 deleted: the row goes and the list below it
+  // moves up one, so the paging offset must follow.
+  data.splice(2, 1);
   c.updateItem('r2', () => null);
   const s = c.getState();
   assert.deepEqual(ids(s.rows), ['r0', 'r1', 'r3', 'r4', 'r5']);
   assert.equal(s.hasMore, true);
+  calls.length = 0;
   await c.loadNext();
-  assert.equal(c.getState().rows.length, 8, 'paging continued from the preserved cursor');
-  assert.deepEqual(calls, [0, 3, 6]);
+  assert.deepEqual(ids(c.getState().rows), ids(data), 'the next page skipped a row the drop moved up');
+  assert.deepEqual(calls, [5], 'the next page asked the offset one row early');
   c.dispose();
 });
 
@@ -628,5 +638,120 @@ test('P26 reload of an empty collection reads one page', async () => {
   await c.reload();
   assert.deepEqual(calls, [0], 'an empty collection did not read exactly one page');
   assert.equal(c.getState().status, 'idle');
+  c.dispose();
+});
+
+// ---------- mergeHead: the offset list's join rule ----------
+
+test('P27 mergeHead joins a page that proves the join and refuses one that does not', () => {
+  const row = (id) => ({ id });
+  const held = ['a', 'b', 'c', 'd', 'e'].map(row);
+  const page = (...xs) => xs.map(row);
+  const cases = [
+    ['an insert at the head', held, page('x', 'a', 'b'), ['x', 'a', 'b', 'c', 'd', 'e']],
+    ['a deep held row bumped to the head', held, page('e', 'a', 'b'), ['e', 'a', 'b', 'c', 'd']],
+    ['an unheld row bumped to the head', held, page('f', 'a', 'b'), ['f', 'a', 'b', 'c', 'd', 'e']],
+    ['two inserts at the head', held, page('x', 'y', 'a'), ['x', 'y', 'a', 'b', 'c', 'd', 'e']],
+    ['a removed row inside the page range', held, page('a', 'c', 'd'), null],
+    ['a row moved below the page', held, page('b', 'c', 'd'), null],
+    ['a page that shares nothing', held, page('x', 'y', 'z'), null],
+    ['an empty page', held, page(), null],
+    ['nothing held', [], page('x', 'y'), ['x', 'y']],
+    ['a page longer than the held rows', page('a', 'b'), page('a', 'b', 'c'), null],
+  ];
+  for (const [name, rows, items, want] of cases) {
+    const out = mergeHead(rows, items, keyOf);
+    assert.deepEqual(out === null ? null : ids(out), want, name);
+  }
+  assert.deepEqual(ids(held), ['a', 'b', 'c', 'd', 'e'], 'mergeHead mutated the held rows');
+});
+
+// ---------- offset + append: the paging offset and the join ----------
+
+test('P28 offset+append: a deep held row bumped to the head keeps every row, in the server order', async () => {
+  const calls = [];
+  const data = [0, 1, 2, 3, 4, 5].map((i) => ({ id: `r${i}` }));
+  const c = createPagedCollection({ key: 'p28', paging: 'offset', pageSize: 3, keyOf, fetchPage: listFetch(data, calls) });
+  await c.loadFirst();
+  await c.loadNext();
+  assert.deepEqual(ids(c.getState().rows), ['r0', 'r1', 'r2', 'r3', 'r4', 'r5']);
+  data.unshift(data.splice(5, 1)[0]); // r5 bumped to the head
+  calls.length = 0;
+  await c.refreshHead();
+  assert.deepEqual(ids(c.getState().rows), ids(data), 'a held row the page never spoke about was dropped');
+  assert.deepEqual(calls, [0], 'the page proved the join, so no re-read was needed');
+  c.dispose();
+});
+
+test('P29 offset+append: the paging offset follows an insert found by refreshHead', async () => {
+  const calls = [];
+  const data = [0, 1, 2, 3, 4, 5, 6, 7, 8].map((i) => ({ id: `r${i}` }));
+  const c = createPagedCollection({ key: 'p29', paging: 'offset', pageSize: 3, keyOf, fetchPage: listFetch(data, calls) });
+  await c.loadFirst();
+  await c.loadNext();
+  data.unshift({ id: 'n0' });
+  calls.length = 0;
+  await c.refreshHead();
+  assert.deepEqual(ids(c.getState().rows), ['n0', 'r0', 'r1', 'r2', 'r3', 'r4', 'r5']);
+  await c.loadNext();
+  const rows = ids(c.getState().rows);
+  assert.deepEqual(rows, ids(data), 'the next page repeated a row or skipped one');
+  assert.deepEqual(calls, [0, 7], 'the next page did not ask the offset the insert moved to');
+  c.dispose();
+});
+
+test('P30 offset+append: loadNext that repeats a held key reads the held range plus one page', async () => {
+  const calls = [];
+  const data = [0, 1, 2, 3, 4, 5, 6, 7, 8].map((i) => ({ id: `r${i}` }));
+  const c = createPagedCollection({ key: 'p30', paging: 'offset', pageSize: 3, keyOf, fetchPage: listFetch(data, calls) });
+  await c.loadFirst();
+  await c.loadNext();
+  // A thread appeared above the held rows: the page at offset 6 now starts
+  // with r5, which is held.
+  data.unshift({ id: 'n0' });
+  calls.length = 0;
+  await c.loadNext();
+  const rows = ids(c.getState().rows);
+  assert.equal(rows.filter((id, i) => rows.indexOf(id) !== i).length, 0, 'the repeated row was appended twice');
+  assert.deepEqual(rows, ids(data.slice(0, 9)), 'the held range was not read back in the server order');
+  assert.deepEqual(calls, [6, 0, 3, 6], 'the repeated page was appended instead of read again');
+  calls.length = 0;
+  await c.loadNext();
+  assert.deepEqual(calls, [9]);
+  assert.deepEqual(ids(c.getState().rows), ids(data));
+  c.dispose();
+});
+
+test('P31 a quiet refresh whose held-range re-read fails keeps the rows and their status', async () => {
+  const calls = [];
+  const data = [0, 1, 2, 3, 4, 5, 6, 7, 8].map((i) => ({ id: `r${i}` }));
+  let failPage = 0;
+  const fetchPage = async ({ offset = 0, limit }) => {
+    calls.push(offset);
+    if (failPage !== 0 && offset === failPage) throw new Error('page two boom');
+    const items = data.slice(offset, offset + limit).map((r) => ({ ...r }));
+    return { items, hasMore: offset + items.length < data.length, nextCursor: undefined };
+  };
+  const c = createPagedCollection({ key: 'p31', paging: 'offset', pageSize: 3, keyOf, fetchPage });
+  await c.loadFirst();
+  await c.loadNext();
+  const before = ids(c.getState().rows);
+  data.splice(1, 1); // r1 deleted: the head page cannot prove the join
+  failPage = 3; // the second page of the re-read throws
+  calls.length = 0;
+  await c.refreshHead(true);
+  let s = c.getState();
+  assert.deepEqual(ids(s.rows), before, 'a quiet failure dropped the held rows');
+  assert.equal(s.status, 'idle', 'a quiet failure changed the status');
+  assert.equal(s.error, null);
+  assert.deepEqual(calls, [0, 0, 3], 'the quiet refresh never re-read the held range');
+
+  // The same failure on a visible read is reported, and still keeps the rows.
+  calls.length = 0;
+  await c.refreshHead();
+  s = c.getState();
+  assert.equal(s.status, 'error');
+  assert.equal(s.error, 'page two boom');
+  assert.deepEqual(ids(s.rows), before);
   c.dispose();
 });

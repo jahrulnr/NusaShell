@@ -36,7 +36,7 @@ const png = (name) => ({ mediaType: 'image/png', modality: 'image', uri: 'file:/
 const failedHarness = () => {
   const r = chat.room('c_hw');
   Object.assign(r, {
-    messages: [{ id: 'u1', role: 'user', content: 'fix the cache' }],
+    messages: [{ id: 'u1', role: 'user', content: 'fix the cache', editable: true }],
     info: {
       runtime: 'harness', providerId: 'p', modelId: 'm', effort: 'high',
       lifecycle: 'failed', failure: { status: 503, code: 'offline', message: 'upstream down' },
@@ -53,7 +53,7 @@ const failedHarness = () => {
 const studioRoom = (answered = false) => {
   const r = chat.room('c_st');
   const prompt = {
-    id: 'u1', role: 'user', content: 'draw a lighthouse',
+    id: 'u1', role: 'user', content: 'draw a lighthouse', editable: true,
     references: [{ kind: 'file', id: '/p/ref.png', label: 'ref.png', start: 5, end: 12 }],
     attachments: [png('a.png'), png('b.png'), png('shot.png')],
     annotations: [{ marker: 1, screenshot: true, descriptor: { kind: 'page' } }],
@@ -214,7 +214,7 @@ test('a reference dropped on the edit sheet joins the body turn.edit carries', a
   const { setDrag } = await import('../lib/dnd.js');
   const r = chat.room('c_esdrop');
   Object.assign(r, {
-    messages: [{ id: 'u1', role: 'user', content: 'look at ' }],
+    messages: [{ id: 'u1', role: 'user', content: 'look at ', editable: true }],
     info: { runtime: 'harness', providerId: 'p', modelId: 'm', effort: 'high', lifecycle: 'idle' },
     queue: [],
     hist: { items: [], more: false },

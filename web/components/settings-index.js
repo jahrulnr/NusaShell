@@ -44,7 +44,7 @@ const SETTINGS = [
   ] },
   { page: 'general', tab: 'notifications', href: '#/settings/notifications', items: [
     { title: 'Desktop notifications', words: 'alert sound mute' },
-    { title: 'Sidekick and worker turns', words: 'notification' },
+    { title: 'Sidekick turns', words: 'notification' },
   ] },
   { page: 'providers', tab: 'OAuth', href: '#/settings/oauth', items: [{ title: 'OAuth', wholeTab: true, words: 'sign in account chatgpt plan subscription' }] },
   { page: 'providers', tab: 'ACP agents', href: '#/settings/agents', items: [{ title: 'ACP agents', wholeTab: true, words: 'claude codex gemini cli agent' }] },

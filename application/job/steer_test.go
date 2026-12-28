@@ -31,14 +31,15 @@ type steerFoldSvc struct {
 	prevSeen string
 }
 
-func (s *steerFoldSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *steerFoldSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	n := s.calls.Add(1)
 	var m entity.Message
 	if n == 1 {
 		m, _ = entity.NewMessage(enum.RoleAssistant, "need a tool")
 		tc, err := entity.NewToolCall("call_1", "push", `{}`, enum.TooltypeOrigin)
 		if err != nil {
-			return err
+			return tr, err
 		}
 		m.AddToolCall(tc)
 		m.SetFinishReason(enum.FinishReasonToolCalls)
@@ -49,8 +50,8 @@ func (s *steerFoldSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *
 		m, _ = entity.NewMessage(enum.RoleAssistant, "done")
 		m.SetFinishReason(enum.FinishReasonStop)
 	}
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
 }
 
 // pushTool answers instantly; its onExec hook runs inside the turn's
@@ -377,14 +378,15 @@ type lateSteerSvc struct {
 	done atomic.Bool
 }
 
-func (s *lateSteerSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *lateSteerSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	if s.box != nil && s.done.CompareAndSwap(false, true) {
 		s.box.Submit(valueobject.UserInput{Text: "also this", InputID: "st-late"})
 	}
 	m, _ := entity.NewMessage(enum.RoleAssistant, "done")
 	m.SetFinishReason(enum.FinishReasonStop)
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
 }
 
 // message contents plus the system prompt — used to prove what sat in
@@ -398,7 +400,8 @@ type captureSvc struct {
 	sawPrompt string
 }
 
-func (s *captureSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *captureSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	msgs := conv.Messages()
 	s.lastSeen = msgs[len(msgs)-1].Content()
 	if len(msgs) > 1 {
@@ -407,8 +410,8 @@ func (s *captureSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *ag
 	s.sawPrompt = conv.SystemPrompt()
 	m, _ := entity.NewMessage(enum.RoleAssistant, "done")
 	m.SetFinishReason(enum.FinishReasonStop)
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
 }
 
 // Input posted before the job even starts — a steer queued behind the
@@ -452,14 +455,15 @@ func TestRunTurnFoldsSteerBeforeFirstCall(t *testing.T) {
 // provider call — a steer pushed there has no further step to fold at.
 type doneSvc struct{ onSend func() }
 
-func (s doneSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s doneSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	if s.onSend != nil {
 		s.onSend()
 	}
 	m, _ := entity.NewMessage(enum.RoleAssistant, "done")
 	m.SetFinishReason(enum.FinishReasonStop)
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
 }
 
 // A steer arriving during the turn's last provider call is never

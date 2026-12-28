@@ -136,7 +136,8 @@ type scriptSvc struct {
 
 var _ dservice.TextModelService = (*scriptSvc)(nil)
 
-func (s *scriptSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *scriptSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.calls++
@@ -147,15 +148,15 @@ func (s *scriptSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *agg
 	}
 	s.seen = append(s.seen, b.String())
 	if s.calls > len(s.steps) {
-		return fmt.Errorf("unscripted provider call %d", s.calls)
+		return tr, fmt.Errorf("unscripted provider call %d", s.calls)
 	}
 	m, err := entity.NewMessage(enum.RoleAssistant, s.steps[s.calls-1])
 	if err != nil {
-		return err
+		return tr, err
 	}
 	m.SetFinishReason(enum.FinishReasonStop)
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
 }
 
 // jobRunner is the channel.Runner the WebSocket hub plays in production,

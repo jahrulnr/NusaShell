@@ -138,12 +138,6 @@ func restrictedToolAllowed(ctx context.Context, schema valueobject.ToolSchema) b
 	} else if dservice.AllowlistOnlyTool(schema.Name()) {
 		return false
 	}
-	// A worker room's read envelope sits above every other rule: only a
-	// schema that declares itself incapable of mutation survives, so no
-	// contact grant, allowlist, or MCP origin can widen it back.
-	if dservice.ReadEnvelopeFrom(ctx) && !schema.ReadOnly() {
-		return false
-	}
 	rules, scoped := dservice.ContactAccessFrom(ctx)
 	if !scoped || rules.Unrestricted() {
 		return true

@@ -5,7 +5,7 @@
 // an MCP tool still gets a height cap and the same expand control.
 import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import hljs from '/vendor/highlight/highlight.min.mjs';
-import { toolSummary, toolRoom, closeStatus, toolEnding, formatDuration, toolClock, subagentView, shortHandle } from '../lib/turn.js';
+import { toolSummary, toolRoom, criticView, closeStatus, toolEnding, formatDuration, toolClock, subagentView, shortHandle } from '../lib/turn.js';
 import { knownRoom } from '../lib/chat.js';
 import { useFollow } from '../lib/follow.js';
 import { renderInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
@@ -146,14 +146,16 @@ export function ToolRow({ room, item, cwd }) {
   // `room`, and this is what the call named.
   const answered = closeStatus(item.output);
   const subject = toolRoom(item.name, item.input, answered ? answered.body : item.output || '', knownRoom, room?.info?.sidekickId || '');
-  const { verb, detail } = subject || toolSummary(item.name, item.input);
+  const critic = criticView(item);
+  const { verb, detail } = subject || (critic ? { verb: critic.verb, detail: '' } : toolSummary(item.name, item.input));
   const shell = SHELL_TOOLS.has(item.name);
   const args = parseArgs(item.input);
   // The server owns the row's label: `description` is what the call does, one
   // bounded line. The local summary is only the fallback for a segment without
   // one (an old record or an incomplete frame). A room tool keeps its own
-  // rendering — its subject is a thread, not a tool call.
-  const described = !subject && typeof item.description === 'string' && item.description.trim() !== '';
+  // rendering — its subject is a thread, not a tool call — and so does a review,
+  // whose words change when it ends.
+  const described = !subject && !critic && typeof item.description === 'string' && item.description.trim() !== '';
   // How this call ended, in one value (lib/turn.js): the row's word and mark,
   // its footer, and the group's count all read this, so they cannot disagree.
   const ending = toolEnding(item);
@@ -245,7 +247,7 @@ export function ToolRow({ room, item, cwd }) {
           </a>`)}
         </div>
       </section>`}
-      <section class="px-3 pt-2 pb-3">
+      ${critic ? html`<${CriticCard} item=${item} view=${critic} running=${running} />` : html`<section class="px-3 pt-2 pb-3">
         <div class="text-xs text-faint mb-1.5 truncate">${inputLabel}${!shell && html` · <span class="font-mono">${item.name}</span>`}</div>
         <${Clip} id=${item.id + ':in'} text=${inputText || '(no arguments)'} mode="head" lang=${inputLang} />
       </section>
@@ -254,7 +256,7 @@ export function ToolRow({ room, item, cwd }) {
         ${body
           ? html`<${Clip} id=${item.id + ':out'} text=${body} mode="tail" live=${running} />`
           : html`<div class="text-xs text-faint">${running ? 'Waiting for output…' : item.status === 'pending' ? 'No result recorded.' : '(no output)'}</div>`}
-      </section>
+      </section>`}
       ${item.attachments?.length > 0 && html`<section class="px-3 pt-2 pb-3 border-t border-line">
         <div class="text-xs text-faint mb-1.5">${item.attachments.length === 1 ? 'Shown to the model' : `Shown to the model · ${item.attachments.length}`}</div>
         <${ToolMedia} room=${room} list=${item.attachments} />
@@ -262,6 +264,24 @@ export function ToolRow({ room, item, cwd }) {
       ${footer && html`<footer class="card-foot flex items-center gap-2 px-3 py-2 border-t border-line text-xs">${footer}</footer>`}
     </div>`}
   </div>`;
+}
+
+// CriticCard is the body of a fusion lead's review call: the review first, as the
+// owner reads it, then what the critic was sent.
+function CriticCard({ item, view, running }) {
+  return html`<section class="px-3 pt-2 pb-3">
+      <div class="text-xs text-faint mb-1.5 truncate">Review${view.runtime && html` · ${view.runtime}`}</div>
+      ${view.critique
+        ? html`<${Clip} id=${item.id + ':out'} text=${view.critique} mode="head" markdown />
+            ${view.cut && html`<p class="mt-1.5 text-xs text-warn">The review was longer than this; the rest was cut.</p>`}`
+        : view.note
+          ? html`<${Clip} id=${item.id + ':out'} text=${view.note} mode="head" prose />`
+          : html`<div class="text-xs text-faint">${running || view.status === 'running' ? 'The critic is still working…' : 'No result recorded.'}</div>`}
+    </section>
+    ${view.message && html`<section class="px-3 pt-2 pb-3 border-t border-line">
+      <div class="text-xs text-faint mb-1.5">Sent to the critic</div>
+      <${Clip} id=${item.id + ':in'} text=${view.message} mode="head" markdown />
+    </section>`}`;
 }
 
 // SubagentCard is the parent run_subagent call. Expand and collapse are its

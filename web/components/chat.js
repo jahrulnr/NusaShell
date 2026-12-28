@@ -28,11 +28,11 @@ export function MenuButton() {
 // PaneToggle is the header's one pane control: it closes an open side
 // pane and reopens it on the last tab used (browser when none was, or
 // when that tab is no longer offered here — a kept pane can outlive the
-// folder or workers it belonged to).
+// folder it belonged to).
 function PaneToggle({ room: r, pane, setPane }) {
   const remote = remotePlace(r);
   const repos = useGitRepos(placeParams(r), !remote);
-  const offered = paneTabs(paneProjectId(r), repos, r.workers?.items?.length || 0, remote);
+  const offered = paneTabs(paneProjectId(r), repos, remote);
   const last = r.paneLast && offered.some((t) => t.id === r.paneLast) ? r.paneLast : 'browser';
   return html`<${IconButton} icon="panelRight" size=${15} label="Toggle right panel" title="Right panel"
     aria-pressed=${!!pane} active=${!!pane}
@@ -187,7 +187,6 @@ export function ChatView({ id }) {
     <${Header} room=${r} pane=${pane} setPane=${setPane} />
     ${isBossRoom({ id: r.id, ...r.info }) && html`<${BossStrip} room=${r} />`}
     ${r.info?.sidekickOf && html`<${SidekickStrip} />`}
-    ${r.info?.workerOf && html`<${WorkerStrip} workerOf=${r.info.workerOf} />`}
     ${r.infoStatus === 'error' && html`<div class="px-4 pt-3"><${ErrorBlock} title="Could not load thread details" message=${r.infoError} onRetry=${() => openRoom(r.id)} /></div>`}
     <div ref=${scroller} class="flex-1 min-h-0 overflow-y-auto">
       <div class="mx-auto w-full max-w-3xl px-4 sm:px-6">
@@ -226,22 +225,6 @@ function SidekickStrip() {
       <span class="sm:hidden">Sidekick thread — what you type here goes to the sidekick, not the lead.</span>
       <span class="hidden sm:inline">${full}</span>
     </span>
-  </div>`;
-}
-
-// WorkerStrip marks an ephemeral worker thread: the parent's prompt is its
-// task, its tools are read-only, and the final reply returns to the parent —
-// which is why the thread list leaves it out and the parent's Workers tab
-// carries it instead.
-function WorkerStrip({ workerOf }) {
-  const full = "Read-only worker. Its parent's prompt is its task, and its final reply returns to the parent thread.";
-  return html`<div class="flex items-start sm:items-center gap-2 px-3 sm:px-4 py-1.5 sm:py-0 sm:h-9 border-b border-line bg-raised text-xs shrink-0">
-    <${Icon} name="bot" size=${13} class="text-accent shrink-0 mt-0.5 sm:mt-0" />
-    <span class="flex-1 min-w-0 text-muted leading-snug sm:truncate" title=${full}>
-      <span class="sm:hidden">Read-only worker — its reply returns to the parent.</span>
-      <span class="hidden sm:inline">${full}</span>
-    </span>
-    <a href=${'#/c/' + encodeURIComponent(workerOf)} class="shrink-0 text-accent hover:underline">Parent thread</a>
   </div>`;
 }
 

@@ -118,11 +118,6 @@ func (r *ConversationRepository) Load(ctx context.Context, convID string) (*aggr
 			return nil, fmt.Errorf("conversation %s: %w", meta.ID, err)
 		}
 	}
-	if meta.WorkerOf != "" {
-		if err := c.SetWorker(meta.WorkerOf, meta.WorkerGroup, enum.WorkerEnvelope(meta.WorkerEnvelope), meta.WorkerNotify); err != nil {
-			return nil, fmt.Errorf("conversation %s: %w", meta.ID, err)
-		}
-	}
 	if meta.FusionID != "" {
 		if err := c.SetFusion(meta.FusionID); err != nil {
 			return nil, fmt.Errorf("conversation %s: %w", meta.ID, err)
@@ -146,7 +141,7 @@ func (r *ConversationRepository) Load(ctx context.Context, convID string) (*aggr
 	c.SetResident(meta.Resident)
 	c.SetMemoryOff(meta.MemoryOff)
 	// The sandbox mark hydrates last of the binding markers: every guard
-	// SetSandboxed checks — agent, fusion, worker, review, build — is
+	// SetSandboxed checks — agent, fusion, review, build — is
 	// already settled, so a corrupt record fails here, not silently.
 	if meta.Sandboxed {
 		if err := c.SetSandboxed(); err != nil {
@@ -154,22 +149,15 @@ func (r *ConversationRepository) Load(ctx context.Context, convID string) (*aggr
 		}
 	}
 	c.SetTerminal(meta.Terminal)
-	if meta.Terminal == "failed" && meta.Failure != nil {
-		c.Fail(valueobject.TurnFailure{Status: meta.Failure.Status, Code: meta.Failure.Code, Message: meta.Failure.Message, At: meta.Failure.At, AfterText: meta.Failure.AfterText})
+	failure, interruption, err := decodeOutcome(meta)
+	if err != nil {
+		return nil, fmt.Errorf("conversation %s: %w", meta.ID, err)
 	}
-	switch {
-	case meta.Terminal == "running":
-		// A stored running with no live turn is a turn the process died
-		// under without its teardown — a planned shutdown records its own
-		// interrupted outcome, so the word left behind names the died
-		// cause. Synthesized here so no boot-time write is needed.
-		c.Interrupt(valueobject.TurnInterruption{Cause: enum.InterruptCauseDied, At: meta.UpdatedAt})
-	case meta.Terminal == "interrupted" && meta.Interruption != nil:
-		cause, ok := enum.ParseInterruptCause(meta.Interruption.Cause)
-		if !ok {
-			return nil, fmt.Errorf("conversation %s: unknown interruption cause %q", meta.ID, meta.Interruption.Cause)
-		}
-		c.Interrupt(valueobject.TurnInterruption{Cause: cause, At: meta.Interruption.At, Attempted: meta.Interruption.Attempted})
+	if failure != nil {
+		c.Fail(*failure)
+	}
+	if interruption != nil {
+		c.Interrupt(*interruption)
 	}
 	// The stored chain restores after the outcome methods above: their
 	// resets are live-transition semantics, hydration replays the record.

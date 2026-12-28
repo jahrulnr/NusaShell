@@ -1,7 +1,10 @@
 package repoconversation
 
 import (
+	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -126,58 +129,53 @@ func TestResidentRelayRoundTrips(t *testing.T) {
 	}
 }
 
-// A worker relay's flag is part of the stored provenance: the parent's task
-// prompt reloads still marked, while an ordinary relay — whose record never
-// wrote the field — reads back clear.
-func TestRelayWorkerFlagRoundTrips(t *testing.T) {
+// A released worker relay line stored "worker":true. The field is gone from the
+// record, so the line is simply not read: it loads and renders the ordinary
+// relay head, never the removed worker task head.
+func TestStoredWorkerRelayFlagIsNotRead(t *testing.T) {
 	dir := t.TempDir()
 	repo := NewConversationRepository(dir)
-	room := newConv(t, "c_relayworker")
+	room := newConv(t, "c_oldworker")
 	if err := repo.Save(t.Context(), room); err != nil {
 		t.Fatal(err)
 	}
-	worker := valueobject.NewRelay("c_parent", "lead", "Lead")
-	worker.Worker = true
 	task, err := entity.NewUserMessage(valueobject.UserInput{Text: "scan it"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	task.SetUserType(enum.LLMUserTypeRelay)
-	task.SetRelay(worker)
-	line, err := entity.NewUserMessage(valueobject.UserInput{Text: "hi"})
+	task.SetRelay(valueobject.NewRelay("c_parent", "lead", "Lead"))
+	if _, err := repo.AppendMessage(t.Context(), room.ID(), task); err != nil {
+		t.Fatal(err)
+	}
+	// Rewrite the stored line into the 0.2.1 shape that carried the flag.
+	path := filepath.Join(dir, room.ID(), activeFile)
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	line.SetUserType(enum.LLMUserTypeRelay)
-	line.SetRelay(valueobject.NewRelay("c_other", "", "Other"))
-	for _, m := range []entity.Message{task, line} {
-		if _, err := repo.AppendMessage(t.Context(), room.ID(), m); err != nil {
-			t.Fatal(err)
-		}
+	needle := `"relay":{"id":"c_parent","label":"lead","title":"Lead"}`
+	if !strings.Contains(string(raw), needle) {
+		t.Fatalf("stored line = %s", raw)
+	}
+	raw = bytes.Replace(raw, []byte(needle), []byte(`"relay":{"id":"c_parent","label":"lead","title":"Lead","worker":true}`), 1)
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	loaded, err := NewConversationRepository(dir).Load(t.Context(), room.ID())
 	if err != nil {
 		t.Fatal(err)
 	}
 	msgs := loaded.Messages()
-	if len(msgs) != 2 {
-		t.Fatalf("history = %d messages, want 2", len(msgs))
+	if len(msgs) != 1 {
+		t.Fatalf("history = %d messages, want 1", len(msgs))
 	}
-	if r := msgs[0].Relay(); !r.Worker || r.ID != "c_parent" {
-		t.Fatalf("worker relay = %+v, want Worker set on c_parent", r)
+	relay := msgs[0].Relay()
+	if relay.ID != "c_parent" || relay.Label != "lead" || msgs[0].From() != "thread @lead Lead (c_parent)" {
+		t.Fatalf("relay = %+v from = %q", relay, msgs[0].From())
 	}
-	if r := msgs[1].Relay(); r.Worker {
-		t.Fatalf("plain relay = %+v, want Worker clear", r)
-	}
-	// The flag is omitted when false, so the stored shape of an ordinary
-	// relay is unchanged — a record written before the field existed decodes
-	// to the same zero value.
-	raw, err := json.Marshal(relayOf(valueobject.NewRelay("c_old", "l", "t")))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(raw), "worker") {
-		t.Fatalf("ordinary relay record carries the flag: %s", raw)
+	if head := relay.Head(); !strings.HasPrefix(head, "[From thread @lead Lead (c_parent)]\n[Your answer here does not reach that thread") {
+		t.Fatalf("stored worker relay head = %q, want the ordinary relay head", head)
 	}
 }
 

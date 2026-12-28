@@ -198,10 +198,10 @@ func TestImportLiveRefusesNonDirectoryName(t *testing.T) {
 	}
 }
 
-// A room that belongs to a live worker role is never replaced, whatever
+// A room that belongs to a live role is never replaced, whatever
 // version the caller holds.
 func TestImportLiveProtectsWorkerRooms(t *testing.T) {
-	for _, field := range []string{"resident", "watchOf", "reviewOf", "workerOf", "sidekickOf", "build"} {
+	for _, field := range []string{"resident", "watchOf", "reviewOf", "sidekickOf", "build"} {
 		t.Run(field, func(t *testing.T) {
 			repo := newRepo(t).(*ConversationRepository)
 			id := "c_live_" + field
@@ -220,8 +220,6 @@ func TestImportLiveProtectsWorkerRooms(t *testing.T) {
 				m.WatchOf = "w1"
 			case "reviewOf":
 				m.ReviewOf = "r1"
-			case "workerOf":
-				m.WorkerOf = "w1"
 			case "sidekickOf":
 				m.SidekickOf = "s1"
 			case "build":

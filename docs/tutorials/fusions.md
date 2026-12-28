@@ -8,11 +8,12 @@ Either side can be an API model or an ACP agent, so any of the four pairings wor
 
 1. Open **Settings → Fusions** and select **New**.
 2. Give it a name, such as *Opus + Sonnet*, and optionally a one-line description.
-3. Under **Lead**, pick the runtime that should talk with you and plan. Under **Sidekick**, pick the one that should do the work. Both lists are the same model picker the composer uses, with API models and ACP agents.
+3. Under **Lead**, pick the runtime that should talk with you and plan. Use a strong model here: it judges, decides, and reviews, so its mistakes cost the most. Under **Sidekick**, pick the one that should do the work. A medium-to-low model that can code fits, because this side does the most work. Both lists are the same model picker the composer uses, with API models and ACP agents.
 4. For an API sidekick, you can also set its reasoning effort.
-5. Save.
+5. Optionally, under **Critic**, pick a read-only reviewer. See [Add a critic](#add-a-critic).
+6. Save.
 
-A fusion with an agent on either side runs on this computer only. To use a fusion on an [SSH machine](ssh-machines.md), make both sides API models.
+A fusion with an agent as its lead or sidekick runs on this computer only. To use a fusion on an [SSH machine](ssh-machines.md), make both of them API models. An agent critic does not keep the thread here, but it cannot review a thread on another machine.
 
 Both sides need a model or agent that is already set up: [connect a provider](connect-a-model.md) or [add an agent](use-an-agent.md) first.
 
@@ -33,6 +34,22 @@ Then work with the lead as usual. When the lead decides part of the work should 
 - **The lead waits for the report.** While a wait call is open the lead does not poll the sidekick. A message or a permission request can end the wait early; a configured window can also release it while the sidekick keeps working. Each release may cause another model request with the full context. An ACP client may end a call earlier on its own deadline.
 - **Stopping the lead stops the handoff.** If you stop the lead's turn while it waits on the sidekick, the sidekick's work stops too. Its context stays for the next handoff.
 - **The lead can redirect or stop the sidekick.** A brief sent while the sidekick works is folded in as an update to the work in flight, so the lead uses it to redirect, not to queue the next task: it hands work over one task at a time and briefs the next after reviewing the report. Stopping keeps its context for the next handoff.
+
+## Add a critic
+
+A critic is a third, optional side. It reviews the lead's plan before the work starts and the finished change before the lead tells you it is done. It only reports: it never edits, never runs a command that changes something, and never talks to you. The sidekick stays the only side the lead gives work to.
+
+Use a strong model from a different family than the sidekick. A weak critic, or one from the same family, misses the same things, and a wrong critique costs a second round of work. This is advice: NusaShell saves any choice, also the sidekick's own model.
+
+- **When it runs.** The lead decides, following its instructions: once for the plan and once for the result. It skips both for small changes. A cheap lead can forget; if a review matters to you, ask for it.
+- **What it sees.** Only what the lead sends and the files it opens. It starts fresh each time and does not know your conversation.
+- **What you see.** A row in the lead thread says that the critic is reviewing. Open it to read the findings, each with its severity, location, consequence, and smallest fix. "No findings" is a valid answer.
+- **Who decides.** The lead checks each finding and keeps or rejects it. The sidekick makes the fixes.
+- **When it fails.** The row says **no review**, and the lead goes on and tells you. Stopping the lead's turn stops the review too.
+
+An API critic can read and search files, and has no other tool. An agent critic must offer a read-only, plan, or ask mode. NusaShell turns that mode on for the review, whatever mode you picked, and refuses its file writes and terminals. An agent with no such mode cannot be a critic, and the review says so.
+
+To remove the critic, select **Remove** on its card and save. Adding or removing one changes the lead's tools, so each open thread on the fusion pays full price for its next request once.
 
 ## Configure the wait
 
@@ -61,7 +78,7 @@ Deleting a lead thread also deletes its sidekick thread.
 
 ## How it works
 
-The lead gets four tools, `sidekick`, `sidekick_wait`, `sidekick_answer`, and `sidekick_stop`, from a built-in `fusion` MCP server. NusaShell attaches that server only while a thread leads a fusion: an ACP agent reaches it through its MCP relay, and an API model gets the tools directly. Picking a plain runtime detaches it.
+With a critic, the lead gets a fifth tool, `critic`. Otherwise it gets four tools, `sidekick`, `sidekick_wait`, `sidekick_answer`, and `sidekick_stop`, from a built-in `fusion` MCP server. NusaShell attaches that server only while a thread leads a fusion: an ACP agent reaches it through its MCP relay, and an API model gets the tools directly. Picking a plain runtime detaches it.
 
 The lead can hand off with `wait: false` and end its turn. A completion names the sidekick and its report when it finishes, or tells the lead when the sidekick asks a question or needs your approval. An idle lead wakes, and a busy lead reads the completion on its next turn. A report the lead already received through `sidekick` or `sidekick_wait` counts as read as soon as the wait returns. If an automatic wake fails, unread completions wait for the next ordinary turn or a new completion.
 

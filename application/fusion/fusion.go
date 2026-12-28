@@ -47,11 +47,14 @@ type Side struct {
 
 // View is the fusion projection.
 type View struct {
-	ID                        string    `json:"id"`
-	Name                      string    `json:"name"`
-	Description               string    `json:"description"`
-	Lead                      Side      `json:"lead"`
-	Sidekick                  Side      `json:"sidekick"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Lead        Side   `json:"lead"`
+	Sidekick    Side   `json:"sidekick"`
+	// Critic is the optional read-only reviewer; the key is omitted when
+	// the fusion has none.
+	Critic                    *Side     `json:"critic,omitempty"`
 	WaitTargetMinutes         int       `json:"waitTargetMinutes"`
 	WaitUnlimitedWithProgress bool      `json:"waitUnlimitedWithProgress"`
 	UpdatedAt                 time.Time `json:"updatedAt"`
@@ -73,9 +76,14 @@ func side(s valueobject.FusionSide) Side {
 }
 
 func view(f *aggregate.Fusion) View {
-	return View{ID: f.ID(), Name: f.Name(), Description: f.Description(), Lead: side(f.Lead()), Sidekick: side(f.Sidekick()),
+	v := View{ID: f.ID(), Name: f.Name(), Description: f.Description(), Lead: side(f.Lead()), Sidekick: side(f.Sidekick()),
 		WaitTargetMinutes: f.WaitTargetMinutes(), WaitUnlimitedWithProgress: f.WaitUnlimitedWithProgress(),
 		UpdatedAt: f.UpdatedAt()}
+	if critic, ok := f.Critic(); ok {
+		s := side(critic)
+		v.Critic = &s
+	}
+	return v
 }
 
 // Input is a whole fusion as the editor submits it.
@@ -84,6 +92,10 @@ type Input struct {
 	Description string `json:"description"`
 	Lead        Side   `json:"lead"`
 	Sidekick    Side   `json:"sidekick"`
+	// Critic is the optional read-only reviewer. Absent, null, or an object
+	// naming no runtime all mean no critic; the body is the whole fusion,
+	// so leaving it out on a PUT clears it.
+	Critic *Side `json:"critic,omitempty"`
 	// WaitTargetMinutes is the sidekick-wait target in whole minutes and
 	// WaitUnlimitedWithProgress whether a progress-capable client may wait
 	// past it; a nil field takes the fusion default — an explicit false is
@@ -126,6 +138,22 @@ func (s Side) fusionSide(which string) (valueobject.FusionSide, error) {
 	return valueobject.NewFusionSide(b, effort, s.Options)
 }
 
+// optionalFusionSide is fusionSide for a side a fusion may leave out: a
+// nil side, or one naming no runtime, is the zero side — no critic.
+func (s *Side) optionalFusionSide(which string) (valueobject.FusionSide, error) {
+	if s == nil {
+		return valueobject.FusionSide{}, nil
+	}
+	b, err := s.runtime(which)
+	if err != nil {
+		return valueobject.FusionSide{}, err
+	}
+	if b.IsZero() {
+		return valueobject.FusionSide{}, nil
+	}
+	return s.fusionSide(which)
+}
+
 // apply writes every field of in onto f, refusing the whole edit on the
 // first invalid one.
 func apply(f *aggregate.Fusion, in Input) error {
@@ -137,9 +165,14 @@ func apply(f *aggregate.Fusion, in Input) error {
 	if err != nil {
 		return apperror.New(400, err.Error(), err)
 	}
+	critic, err := in.Critic.optionalFusionSide("critic")
+	if err != nil {
+		return apperror.New(400, err.Error(), err)
+	}
 	if err := errors.Join(f.Rename(in.Name), f.SetDescription(in.Description), f.SetPair(lead, sidekick)); err != nil {
 		return apperror.New(400, err.Error(), err)
 	}
+	f.SetCritic(critic)
 	target, unlimited := aggregate.FusionWaitTargetDefaultMinutes, aggregate.FusionWaitUnlimitedWithProgressDefault
 	if in.WaitTargetMinutes != nil {
 		target = *in.WaitTargetMinutes

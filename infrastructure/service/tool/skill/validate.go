@@ -50,7 +50,6 @@ func NewSkillValidateTool(validate ValidateFunc) (dservice.Tool, error) {
 		json.RawMessage(`{"type":"object","properties":{"path":{"type":"string","description":"the skill directory holding SKILL.md: absolute, or relative to the thread's workspace"},"kind":{"type":"string","enum":["tool","method"],"description":"default method"},"genre":{"type":"string","enum":["procedure","manual"],"description":"default procedure"}},"required":["path"]}`),
 		true,
 		enum.ToolPermissionAgent,
-		valueobject.ReadOnly(),
 	)
 	if err != nil {
 		return nil, err

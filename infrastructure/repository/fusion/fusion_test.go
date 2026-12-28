@@ -199,3 +199,84 @@ func TestChangeNotices(t *testing.T) {
 		t.Fatalf("delete notice = %+v, want %s deleted", got, f.ID())
 	}
 }
+
+// A fusion without a critic reads as one, and a critic round-trips for both
+// an API model side and an ACP agent side — the same model as the sidekick
+// included — then clears again: no critic is the zero side.
+func TestFusionCriticRoundTrip(t *testing.T) {
+	r := open(t)
+	ctx := t.Context()
+
+	plain := storedFusion(t, "No critic")
+	if err := r.Save(ctx, plain, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.Get(ctx, plain.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if critic, ok := got.Critic(); ok || !critic.Binding().IsZero() {
+		t.Fatalf("a fusion saved without a critic read critic=%+v ok=%v", critic, ok)
+	}
+
+	// A provider critic repeating the sidekick's own model and effort.
+	repeated := storedFusion(t, "Same model")
+	repeated.SetCritic(repeated.Sidekick())
+	if err := r.Save(ctx, repeated, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = r.Get(ctx, repeated.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	critic, ok := got.Critic()
+	if !ok || critic.Binding() != got.Sidekick().Binding() || critic.Effort() != "high" {
+		t.Fatalf("provider critic round-trip = %+v ok=%v, want the sidekick's own side", critic, ok)
+	}
+
+	// An agent critic keeps its session options.
+	agentSide, err := valueobject.NewFusionSide(func() valueobject.RuntimeBinding {
+		b, _ := valueobject.NewAgentBinding("claude", "sonnet")
+		return b
+	}(), "", valueobject.ConfigSelections{{ID: "mode", Value: "plan"}, {ID: "effort", Value: "high"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	readAt := got.UpdatedAt()
+	got.SetCritic(agentSide)
+	got.Touch(readAt.Add(time.Second))
+	if err := r.Save(ctx, got, readAt); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := r.Get(ctx, got.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	critic, ok = loaded.Critic()
+	if !ok || critic.Binding().Kind() != enum.RuntimeAgent || critic.Binding().AgentID() != "claude" ||
+		critic.Binding().AgentModel() != "sonnet" || len(critic.Options()) != 2 || critic.Options()[0].Value != "plan" {
+		t.Fatalf("agent critic round-trip = %+v ok=%v", critic, ok)
+	}
+
+	// Clearing the critic drops all six columns again.
+	readAt = loaded.UpdatedAt()
+	loaded.SetCritic(valueobject.FusionSide{})
+	loaded.Touch(readAt.Add(time.Second))
+	if err := r.Save(ctx, loaded, readAt); err != nil {
+		t.Fatal(err)
+	}
+	cleared, err := r.Get(ctx, loaded.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if critic, ok := cleared.Critic(); ok {
+		t.Fatalf("cleared critic still reads %+v", critic)
+	}
+	var cols int
+	if err := r.db.QueryRowContext(ctx, `SELECT (critic_agent_id != '') + (critic_agent_model != '') + (critic_provider_id != '') + (critic_model_id != '') + (critic_effort != '') + (critic_options != '') FROM fusions WHERE id = ?`, loaded.ID()).Scan(&cols); err != nil {
+		t.Fatal(err)
+	}
+	if cols != 0 {
+		t.Fatalf("cleared critic left %d non-empty columns", cols)
+	}
+}

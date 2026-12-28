@@ -67,8 +67,6 @@ func importConvDTO() conversationDTO {
 		Pending:         &pendingDTO{Runtime: "harness", AcceptedAt: importTestTime},
 		Resident:        true,
 		MemoryOff:       true,
-		WorkerOf:        "c_parent",
-		WorkerGroup:     "grp",
 		FusionID:        "f_1",
 		SidekickOf:      "c_lead",
 		SidekickID:      "c_side",

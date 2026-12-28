@@ -65,19 +65,6 @@ func (f *fakeConversations) List(context.Context) ([]drepo.ConversationInfo, err
 	return f.infos, f.err
 }
 
-func (f *fakeConversations) Workers(_ context.Context, parentID string) ([]drepo.ConversationInfo, error) {
-	if parentID == "" {
-		return nil, nil
-	}
-	var out []drepo.ConversationInfo
-	for _, i := range f.infos {
-		if i.WorkerOf == parentID {
-			out = append(out, i)
-		}
-	}
-	return out, nil
-}
-
 func (f *fakeConversations) SkillBuilds(context.Context) ([]drepo.ConversationInfo, error) {
 	var out []drepo.ConversationInfo
 	for _, i := range f.infos {
@@ -133,6 +120,10 @@ type fakeProviders struct {
 
 func (f *fakeProviders) DiscoverUpstreams(context.Context, string, string) ([]dservice.Upstream, error) {
 	return nil, nil
+}
+
+func (f *fakeProviders) ModelList(context.Context, string) (appprovider.ModelList, error) {
+	return appprovider.ModelList{}, nil
 }
 
 func (f *fakeProviders) List(context.Context) ([]appprovider.ProviderInfo, error) {

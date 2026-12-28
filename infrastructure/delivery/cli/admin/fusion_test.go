@@ -2,6 +2,7 @@ package admin
 
 import (
 	"encoding/json"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -283,5 +284,143 @@ func TestFusionUsage(t *testing.T) {
 	code, _, errs2 := runFusion("bogus")
 	if code != 2 || !strings.Contains(errs2, `unknown fusion command "bogus"`) {
 		t.Fatalf("bogus: code=%d errs=%q", code, errs2)
+	}
+}
+
+// Critic flags: create sets the optional reviewer; list and show render it;
+// edit keeps an unmentioned critic, moves it when named, and --no-critic
+// removes it. The critic may repeat the sidekick's model.
+func TestFusionCriticFlags(t *testing.T) {
+	storeSandbox(t, "fusion-cli-")
+	created := createFusion(t, "--name", "With critic", "--lead-agent", "claude",
+		"--sidekick-provider", "gw", "--sidekick-model", "m1",
+		"--critic-provider", "gw", "--critic-model", "m1", "--critic-effort", "high")
+	if created.Critic == nil || created.Critic.ProviderID != "gw" || created.Critic.ModelID != "m1" || created.Critic.Effort != "high" {
+		t.Fatalf("critic = %+v, want the sidekick's own model at effort high", created.Critic)
+	}
+	code, out, errs := runFusion("show", created.ID)
+	if code != 0 {
+		t.Fatalf("show: code=%d stderr=%q", code, errs)
+	}
+	for _, want := range []string{"critic:", "gw/m1", "critic effort:", "high"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("show output missing %q:\n%s", want, out)
+		}
+	}
+	// An agent critic renders its options too.
+	agentCritic := createFusion(t, "--name", "Agent critic", "--lead-agent", "claude",
+		"--sidekick-provider", "gw", "--sidekick-model", "m1",
+		"--critic-agent", "claude", "--critic-model", "sonnet", "--critic-option", "mode=plan")
+	if agentCritic.Critic == nil || agentCritic.Critic.AgentID != "claude" || len(agentCritic.Critic.Options) != 1 {
+		t.Fatalf("agent critic = %+v", agentCritic.Critic)
+	}
+	_, out, _ = runFusion("show", agentCritic.ID)
+	for _, want := range []string{"critic:", "agent:claude/sonnet", "critic options:", "mode=plan"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("show agent critic missing %q:\n%s", want, out)
+		}
+	}
+
+	// List carries the CRITIC column; a fusion without one shows a dash and
+	// its show prints no critic lines at all.
+	plain := createFusion(t, "--name", "Plain pair", "--lead-agent", "claude",
+		"--sidekick-provider", "gw", "--sidekick-model", "m1")
+	code, out, errs = runFusion("list")
+	if code != 0 {
+		t.Fatalf("list: code=%d stderr=%q", code, errs)
+	}
+	header := strings.SplitN(out, "\n", 2)[0]
+	if !strings.Contains(header, "CRITIC") {
+		t.Fatalf("list header = %q, want a CRITIC column", header)
+	}
+	var row string
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, plain.ID) {
+			row = line
+		}
+	}
+	if row == "" || !strings.Contains(row, "—") {
+		t.Fatalf("row for a fusion without a critic = %q, want a dash", row)
+	}
+	_, out, _ = runFusion("show", plain.ID)
+	if strings.Contains(out, "critic") {
+		t.Fatalf("a fusion without a critic printed critic lines:\n%s", out)
+	}
+
+	// Edit not mentioning the critic keeps it; naming a flag moves it.
+	code, _, errs = runFusion("edit", created.ID, "--name", "Renamed")
+	if code != 0 {
+		t.Fatalf("edit: code=%d stderr=%q", code, errs)
+	}
+	after := showFusion(t, created.ID)
+	if after.Critic == nil || after.Critic.ProviderID != "gw" || after.Critic.Effort != "high" {
+		t.Fatalf("an edit not mentioning the critic moved it: %+v", after.Critic)
+	}
+	code, _, errs = runFusion("edit", created.ID, "--critic-effort", "low")
+	if code != 0 {
+		t.Fatalf("edit critic effort: code=%d stderr=%q", code, errs)
+	}
+	after = showFusion(t, created.ID)
+	if after.Critic == nil || after.Critic.Effort != "low" || after.Critic.ModelID != "m1" {
+		t.Fatalf("critic after effort edit = %+v", after.Critic)
+	}
+
+	// --no-critic clears the side; combining it with another critic flag or
+	// passing it to create is a usage error before storage.
+	code, _, errs = runFusion("edit", created.ID, "--no-critic", "--critic-model", "m2")
+	if code != 2 || !strings.Contains(errs, "--no-critic") {
+		t.Fatalf("--no-critic with another flag: code=%d stderr=%q", code, errs)
+	}
+	if v := showFusion(t, created.ID); v.Critic == nil {
+		t.Fatal("the refused edit cleared the critic")
+	}
+	code, _, _ = runFusion("create", "--name", "Nope", "--lead-agent", "claude", "--sidekick-provider", "gw", "--sidekick-model", "m1", "--no-critic")
+	if code != 2 {
+		t.Fatalf("create --no-critic: code=%d, want the unknown-flag exit 2", code)
+	}
+	code, _, errs = runFusion("edit", created.ID, "--no-critic")
+	if code != 0 {
+		t.Fatalf("--no-critic: code=%d stderr=%q", code, errs)
+	}
+	if v := showFusion(t, created.ID); v.Critic != nil {
+		t.Fatalf("--no-critic left %+v", v.Critic)
+	}
+
+	// Usage names the critic rule and the flag.
+	var usage strings.Builder
+	code = Fusion([]string{"--help"}, strings.NewReader(""), &usage, &strings.Builder{})
+	if code != 0 {
+		t.Fatalf("--help: code=%d", code)
+	}
+	for _, want := range []string{"The critic is optional and read-only: it reviews the lead's plan and the finished change. --no-critic removes it (edit only).", "--critic-agent"} {
+		if !strings.Contains(usage.String(), want) {
+			t.Fatalf("usage missing %q:\n%s", want, usage.String())
+		}
+	}
+}
+
+// The custom-option check covers the critic: an invalid critic option pick
+// warns on a plain write and refuses under --require-options.
+func TestFusionCriticOptionsAreChecked(t *testing.T) {
+	f := newOptionsFakeServer()
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	addr := strings.TrimPrefix(srv.URL, "http://")
+
+	storeSandbox(t, "fusion-options-cli-")
+	code, out, errs := runFusion("create", "--name", "Critic opts", "--lead-agent", "claude",
+		"--sidekick-provider", "gw", "--sidekick-model", "m1",
+		"--critic-agent", "claude", "--critic-option", "mode=weird", "--addr", addr)
+	if code != 0 || !strings.HasPrefix(out, "fusion fusion_") {
+		t.Fatalf("create: code=%d stdout=%q stderr=%q", code, out, errs)
+	}
+	if !strings.Contains(errs, "critic agent claude options warning") {
+		t.Fatalf("warning = %q, want the critic agent checked", errs)
+	}
+	code, _, errs = runFusion("create", "--name", "Strict critic", "--lead-agent", "claude",
+		"--sidekick-provider", "gw", "--sidekick-model", "m1",
+		"--critic-agent", "claude", "--critic-option", "mode=weird", "--addr", addr, "--require-options")
+	if code != 1 || !strings.Contains(errs, "critic agent claude") || !strings.Contains(errs, "write refused by --require-options") {
+		t.Fatalf("strict create: code=%d stderr=%q", code, errs)
 	}
 }

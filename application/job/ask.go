@@ -73,7 +73,7 @@ var askOwnerSchema = mustAskOwnerSchema()
 
 func mustAskOwnerSchema() valueobject.ToolSchema {
 	s, err := valueobject.NewToolSchema(dservice.ToolAskOwner, askOwnerDescription,
-		json.RawMessage(askOwnerParameters), true, enum.ToolPermissionAgent, valueobject.ReadOnly())
+		json.RawMessage(askOwnerParameters), true, enum.ToolPermissionAgent)
 	if err != nil {
 		panic(fmt.Sprintf("ask_owner schema: %v", err))
 	}

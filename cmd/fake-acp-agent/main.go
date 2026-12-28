@@ -758,13 +758,24 @@ func (s *server) configOptions() []any {
 		// always-ask proof could pin.
 		return options
 	}
+	choices := []any{
+		map[string]any{"value": "ask", "name": "Ask"},
+		map[string]any{"value": "accept-edits", "name": "Code"},
+		map[string]any{"value": bypassID, "name": "Bypass permissions"},
+	}
+	if raw := strings.TrimSpace(os.Getenv("FAKE_ACP_MODE_CHOICES")); raw != "" {
+		// A test-named mode list, e.g. "plan,ask" for an agent whose most
+		// restrictive offered mode is plan.
+		choices = nil
+		for _, v := range strings.Split(raw, ",") {
+			if v = strings.TrimSpace(v); v != "" {
+				choices = append(choices, map[string]any{"value": v, "name": v})
+			}
+		}
+	}
 	mode := map[string]any{
 		"id": "mode", "name": "Session Mode", "category": "mode", "type": "select",
-		"currentValue": s.values["mode"], "options": []any{
-			map[string]any{"value": "ask", "name": "Ask"},
-			map[string]any{"value": "accept-edits", "name": "Code"},
-			map[string]any{"value": bypassID, "name": "Bypass permissions"},
-		},
+		"currentValue": s.values["mode"], "options": choices,
 	}
 	return append([]any{mode}, options...)
 }
@@ -922,6 +933,10 @@ func (s *server) prompt(id json.RawMessage, sessionID string, prompt []struct {
 		s.fsDemo(id, sessionID)
 		return
 	}
+	if strings.Contains(text.String(), "critic-readonly-probe") {
+		s.criticReadOnlyDemo(id, sessionID)
+		return
+	}
 	if strings.Contains(text.String(), "Hand off the proof task to the sidekick, then read its room journal before finishing this turn.") {
 		s.fusionProofDemo(id, sessionID)
 		return
@@ -930,7 +945,12 @@ func (s *server) prompt(id json.RawMessage, sessionID string, prompt []struct {
 		s.roomStoreReadDemo(id, sessionID)
 		return
 	}
-	if rest, ok := strings.CutPrefix(strings.TrimSpace(text.String()), "mcp-call "); ok {
+	// The owner's words are the last block; the app's context comes before it.
+	var said string
+	if len(prompt) > 0 {
+		said = prompt[len(prompt)-1].Text
+	}
+	if rest, ok := strings.CutPrefix(strings.TrimSpace(said), "mcp-call "); ok {
 		s.mcpDemo(id, rest)
 		return
 	}
@@ -1796,6 +1816,24 @@ func (s *server) fusionProofDemo(id json.RawMessage, sessionID string) {
 		report = res.Text()
 	}
 	s.chunkFor(sessionID, "fusion-proof report: "+report+"\njournals:\n"+s.readRoomJournals(sessionID))
+	s.respond(id, map[string]any{"stopReason": "end_turn"})
+}
+
+// criticReadOnlyDemo is the fusion critic's read-only probe: the session
+// tries to write a file and to start a command, reports whether both were
+// refused, and names the mode the session runs in — so a test can prove the
+// read-only pick landed and the session stayed read-only.
+func (s *server) criticReadOnlyDemo(id json.RawMessage, sessionID string) {
+	s.mu.Lock()
+	cwd := s.cwd
+	mode, _ := s.values["mode"].(string)
+	s.mu.Unlock()
+	writePath := filepath.Join(cwd, "critic-write.txt")
+	write := s.callClient("fs/write_text_file", map[string]any{"sessionId": sessionID, "path": writePath, "content": "should not be written"})
+	exe, _ := os.Executable()
+	term := s.callClient("terminal/create", map[string]any{"sessionId": sessionID, "command": exe, "args": []string{"--emit-terminal-demo"}})
+	_, statErr := os.Stat(writePath)
+	s.chunk(fmt.Sprintf("mode: %s write-refused: %v file-exists: %v terminal-refused: %v", mode, write == nil, statErr == nil, term == nil))
 	s.respond(id, map[string]any{"stopReason": "end_turn"})
 }
 

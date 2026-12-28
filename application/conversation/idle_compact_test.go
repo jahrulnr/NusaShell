@@ -21,7 +21,7 @@ type foldCountingSvc struct {
 	folds atomic.Int32
 }
 
-func (s *foldCountingSvc) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, _ string, _ string, model entity.Model, h event.TurnEventHandler) error {
+func (s *foldCountingSvc) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, _ string, _ string, model entity.Model, h event.TurnEventHandler) (entity.TextReply, error) {
 	if isFoldRequest(conv) {
 		s.folds.Add(1)
 	}
@@ -38,7 +38,7 @@ type blockingTurnSvc struct {
 	armed   atomic.Bool
 }
 
-func (s *blockingTurnSvc) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, _ string, _ string, model entity.Model, h event.TurnEventHandler) error {
+func (s *blockingTurnSvc) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, _ string, _ string, model entity.Model, h event.TurnEventHandler) (entity.TextReply, error) {
 	if isFoldRequest(conv) {
 		return s.foldCountingSvc.Send(ctx, conv, prov, "", "", model, h)
 	}
@@ -47,7 +47,7 @@ func (s *blockingTurnSvc) Send(ctx context.Context, conv *aggregate.Conversation
 		select {
 		case <-s.release:
 		case <-ctx.Done():
-			return ctx.Err()
+			return entity.TextReply{}, ctx.Err()
 		}
 	}
 	return s.foldCountingSvc.Send(ctx, conv, prov, "", "", model, h)

@@ -14,8 +14,6 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
-	"github.com/jahrulnr/nusashell/infrastructure/service/mcp"
-	toolmcp "github.com/jahrulnr/nusashell/infrastructure/service/tool/mcp"
 )
 
 // fakeMediaTool is a dservice.Tool whose Execute records what the catalog
@@ -232,38 +230,7 @@ func TestMediaResultInlinesOnlySmallImages(t *testing.T) {
 	}
 }
 
-// toolmcpTools wraps a catalog the way the model runtime does, over the
 // in-process MCP connection, so a test sees the schemas a room's tool gate
 // would classify.
-func toolmcpTools(t *testing.T, cat Catalog) ([]dservice.Tool, error) {
-	t.Helper()
-	pool := toolmcp.NewPool()
-	t.Cleanup(pool.Close)
-	return toolmcp.Tools(t.Context(), toolmcp.Server{
-		Name: cat.Name,
-		Connect: func(ctx context.Context, convID string) (*mcp.Client, error) {
-			return mcp.Local(ctx, cat.Server(convID), "test", "0")
-		},
-	}, pool, nil)
-}
-
-// The read-only declaration is what a worker room's read envelope filters
 // on: wrapped into a tool schema it must mark media_models read-only and
 // leave the four generating tools mutating.
-func TestMediaCatalogReadOnlySurvivesTheToolWrap(t *testing.T) {
-	tools, _ := mediaFixture(t)
-	cat := Media(tools, func(context.Context, string) (string, error) { return t.TempDir(), nil })
-	wrapped, err := toolmcpTools(t, cat)
-	if err != nil {
-		t.Fatal(err)
-	}
-	readOnly := map[string]bool{}
-	for _, tool := range wrapped {
-		readOnly[tool.Schema().Name()] = tool.Schema().ReadOnly()
-	}
-	for _, name := range []string{"media_models", "generate_image", "generate_video", "speak", "transcribe", "generate_music"} {
-		if got, ok := readOnly[name]; !ok || got != (name == "media_models") {
-			t.Fatalf("wrapped %s readOnly = %v (present %v)", name, got, ok)
-		}
-	}
-}

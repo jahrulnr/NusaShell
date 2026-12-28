@@ -56,7 +56,7 @@ type confirmJob struct {
 	renames              []valueobject.RoomRename
 	restoreOwnerPassword bool
 	sourceName           string
-	manifest             reporestore.PendingManifest
+	manifest             valueobject.RestoreManifest
 }
 
 func (j *confirmJob) running() bool {
@@ -169,7 +169,7 @@ func (a *App) Confirm(ctx context.Context, req ConfirmRequest) (Progress, error)
 		// ExtendEntries routing StageArchiveCategories applies —
 		// including the shared private database, config, and domain
 		// documents a category selection pulls in as merge inputs.
-		sel := reporestore.ExtendSelection{
+		sel := valueobject.RestoreSelection{
 			Categories:           extendCategorySet(cats),
 			RestoreOwnerPassword: req.RestoreOwnerPassword,
 		}
@@ -221,7 +221,7 @@ func (a *App) Confirm(ctx context.Context, req ConfirmRequest) (Progress, error)
 		renames:              renames,
 		restoreOwnerPassword: req.RestoreOwnerPassword,
 		sourceName:           a.intake.Name,
-		manifest: reporestore.PendingManifest{
+		manifest: valueobject.RestoreManifest{
 			AppVersion:      base.archive.AppVersion,
 			MigrationNumber: base.archive.MigrationNumber,
 			Files:           filesTotal,
@@ -247,7 +247,7 @@ func (a *App) ConfirmProgress() Progress {
 
 // LastResult reads restore-result.json from the live storage root —
 // nil when no restore has completed here.
-func (a *App) LastResult() (*reporestore.ResultRecord, error) {
+func (a *App) LastResult() (*valueobject.RestoreResult, error) {
 	return reporestore.ReadResult(a.d.StorageDir)
 }
 
@@ -335,8 +335,8 @@ func (a *App) runConfirm(job *confirmJob) {
 		return
 	}
 	fs := reporestore.OSFS{}
-	if job.mode == reporestore.ModeExtend {
-		err = reporestore.StageArchiveCategories(r, job.staging, reporestore.ExtendSelection{
+	if job.mode == valueobject.RestoreModeExtend {
+		err = reporestore.StageArchiveCategories(r, job.staging, valueobject.RestoreSelection{
 			Categories:           extendCategorySet(job.categories),
 			RestoreOwnerPassword: job.restoreOwnerPassword,
 		}, fs, func(f valueobject.BackupFile) {
@@ -355,8 +355,8 @@ func (a *App) runConfirm(job *confirmJob) {
 
 	// The marker is the contract the next boot applies — write it
 	// atomically before the restart is requested.
-	marker := &reporestore.PendingMarker{
-		State:                reporestore.PendingStaged,
+	marker := &valueobject.RestoreMarker{
+		State:                valueobject.RestoreMarkerStaged,
 		Mode:                 job.mode,
 		Categories:           job.categories,
 		RestoreOwnerPassword: job.restoreOwnerPassword,

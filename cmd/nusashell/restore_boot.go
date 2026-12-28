@@ -11,6 +11,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/config"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/cli/admin"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	repoauth "github.com/jahrulnr/nusashell/infrastructure/repository/auth"
 	reporestore "github.com/jahrulnr/nusashell/infrastructure/repository/restore"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/storagelease"
@@ -45,7 +46,13 @@ func applyPendingRestore(cfg config.Config, configPath string, version string, l
 	}
 	defer lease.Close()
 
-	marker, err := reporestore.ReadPending(dir)
+	storage := reporestore.NewStorage(dir, reporestore.OSFS{},
+		func(ctx context.Context, path string) (*sql.DB, error) {
+			return store.Open(ctx, path, migration.Files)
+		},
+		func(db *sql.DB) drepo.Auth { return repoauth.New(db) },
+		fileMigrationSteps())
+	marker, err := storage.Marker()
 	if err != nil {
 		log.Error("restore: cannot read pending marker", "error", err)
 	}
@@ -53,10 +60,7 @@ func applyPendingRestore(cfg config.Config, configPath string, version string, l
 		StorageDir: dir,
 		ConfigPath: configPath,
 		FS:         reporestore.OSFS{},
-		OpenAppDB: func(ctx context.Context, path string) (*sql.DB, error) {
-			return store.Open(ctx, path, migration.Files)
-		},
-		Auth: func(db *sql.DB) drepo.Auth { return repoauth.New(db) },
+		Storage:    storage,
 		ValidateConfig: func(raw []byte) (config.Config, error) {
 			return config.Validate(raw)
 		},
@@ -64,9 +68,9 @@ func applyPendingRestore(cfg config.Config, configPath string, version string, l
 		Log: log,
 	}
 	var outcome apprestore.Outcome
-	if marker != nil && marker.State == reporestore.PendingApplying {
+	if marker != nil && marker.State == valueobject.RestoreMarkerApplying {
 		outcome = apprestore.Recover(context.Background(), deps)
-	} else if marker != nil && marker.Mode == reporestore.ModeExtend {
+	} else if marker != nil && marker.Mode == valueobject.RestoreModeExtend {
 		outcome = apprestore.ApplyExtend(context.Background(), deps)
 	} else {
 		outcome = apprestore.Apply(context.Background(), deps)

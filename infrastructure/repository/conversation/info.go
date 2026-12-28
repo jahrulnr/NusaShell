@@ -32,23 +32,9 @@ func (r *ConversationRepository) Info(ctx context.Context, convID string) (drepo
 // infoForMeta projects one metadata record. Info and the indexed sidekick
 // lookup share it so both read the same storage contract.
 func infoForMeta(meta metaRecord) drepo.ConversationInfo {
-	var failure *valueobject.TurnFailure
-	if meta.Terminal == "failed" && meta.Failure != nil {
-		failure = &valueobject.TurnFailure{Status: meta.Failure.Status, Code: meta.Failure.Code, Message: meta.Failure.Message, At: meta.Failure.At, AfterText: meta.Failure.AfterText}
-	}
-	var interruption *valueobject.TurnInterruption
-	switch {
-	case meta.Terminal == "running":
-		// The same synthesis Load makes: a stored running read with no
-		// live turn is an interruption by the process's death. Consumers
-		// gate on liveness — a live turn's own running word must not read
-		// as one.
-		interruption = &valueobject.TurnInterruption{Cause: enum.InterruptCauseDied, At: meta.UpdatedAt}
-	case meta.Terminal == "interrupted" && meta.Interruption != nil:
-		if cause, ok := enum.ParseInterruptCause(meta.Interruption.Cause); ok {
-			interruption = &valueobject.TurnInterruption{Cause: cause, At: meta.Interruption.At, Attempted: meta.Interruption.Attempted}
-		}
-	}
+	// Info cannot fail the way Load does: an outcome that does not decode
+	// projects as the terminal word with nothing behind it.
+	failure, interruption, _ := decodeOutcome(meta)
 	autoContinue := enum.AutoContinue(meta.AutoContinue)
 	if autoContinue != enum.AutoContinueOn && autoContinue != enum.AutoContinueOff {
 		autoContinue = enum.AutoContinueInherit
@@ -81,10 +67,6 @@ func infoForMeta(meta metaRecord) drepo.ConversationInfo {
 		WatchOf:             meta.WatchOf,
 		ReviewOf:            meta.ReviewOf,
 		Build:               build,
-		WorkerOf:            meta.WorkerOf,
-		WorkerGroup:         meta.WorkerGroup,
-		WorkerEnvelope:      enum.WorkerEnvelope(meta.WorkerEnvelope),
-		WorkerNotify:        meta.WorkerNotify,
 		Workspace:           meta.Workspace,
 		Environment:         enum.Environment(meta.Environment),
 		EnvironmentTargetID: meta.EnvironmentTargetID,

@@ -98,50 +98,59 @@ func TestCreateProjectToolSchema(t *testing.T) {
 	t.Fatal("no create_project tool")
 }
 
-// The spawn tool is where a caller learns the worker rule: its description
-// must state that a worker runs on a provider runtime only, that an
-// agent-resolved runtime is refused however it was named, that a worker
-// with no runtime of its own runs on the owner's Worker model or is
-// refused — never this thread's model — and the envelope field repeats
-// the same reason at the boundary it names.
-func TestSpawnToolDisclosesWorkerRuntimeRule(t *testing.T) {
+// The spawn tool opens ordinary threads only: its schema offers no lifecycle,
+// envelope, group, or notify field, and its description carries the settled
+// text with no trace of the removed worker path.
+func TestSpawnToolSchemaAndDescription(t *testing.T) {
 	cat := Conversation(nil)
 	for _, tool := range cat.Tools {
 		if tool.Name != "spawn" {
 			continue
 		}
-		for _, want := range []string{"provider runtime", "read envelope"} {
-			if !strings.Contains(tool.Description, want) {
-				t.Fatalf("spawn description misses %q: %q", want, tool.Description)
-			}
-		}
-		for _, want := range []string{"resolves to an agent", "named explicitly", "set by its persona", "Worker model", "never runs on this thread's model"} {
-			if !strings.Contains(tool.Description, want) {
-				t.Fatalf("spawn description misses the resolved-runtime guidance %q: %q", want, tool.Description)
-			}
-		}
 		var s struct {
-			Properties map[string]struct {
-				Type        string   `json:"type"`
-				Enum        []string `json:"enum"`
-				Description string   `json:"description"`
-			} `json:"properties"`
+			Properties map[string]json.RawMessage `json:"properties"`
+			Required   []string                   `json:"required"`
 		}
 		if err := json.Unmarshal(tool.InputSchema, &s); err != nil {
 			t.Fatal(err)
 		}
-		env := s.Properties["envelope"]
-		if env.Type != "string" || len(env.Enum) != 1 || env.Enum[0] != "read" {
-			t.Fatalf("envelope schema = %+v", env)
-		}
-		for _, want := range []string{"provider runtime", "read envelope"} {
-			if !strings.Contains(env.Description, want) {
-				t.Fatalf("envelope description misses %q: %q", want, env.Description)
+		for _, gone := range []string{"lifecycle", "envelope", "group", "notify"} {
+			if _, ok := s.Properties[gone]; ok {
+				t.Fatalf("spawn schema still offers %q", gone)
 			}
+		}
+		for _, want := range []string{"prompt", "title", "agent", "provider", "model", "project", "persona"} {
+			if _, ok := s.Properties[want]; !ok {
+				t.Fatalf("spawn schema lost %q", want)
+			}
+		}
+		if len(s.Required) != 1 || s.Required[0] != "prompt" {
+			t.Fatalf("spawn required = %v, want only prompt", s.Required)
+		}
+		want := "Open a new thread and start it on a prompt. It runs on agent, or on provider and model; when neither is given, on the model its persona brings, else on the owner's default thread model (Settings → Models, New threads), which may be a fusion. persona sets how the thread works (list them with personas); without it the thread runs the default persona. Returns its id; use wait to follow it."
+		if tool.Description != want {
+			t.Fatalf("spawn description = %q, want %q", tool.Description, want)
 		}
 		return
 	}
 	t.Fatal("no spawn tool")
+}
+
+// A thread that still holds the older tool list can send lifecycle "worker"
+// beside envelope, group, and notify: the tool answers the same 400 spawn
+// gives, before any room exists.
+func TestSpawnToolRefusesWorkerLifecycle(t *testing.T) {
+	app := appcontrol.New(context.Background(), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	cat := Conversation(app)
+	_, err := cat.Call(t.Context(), "c_self", "spawn",
+		json.RawMessage(`{"prompt":"x","lifecycle":"worker","envelope":"read","group":"g","notify":true}`))
+	if err == nil {
+		t.Fatal("the tool accepted lifecycle worker")
+	}
+	want := `lifecycle "worker" is not available: spawn opens ordinary threads only. Leave lifecycle out to open one.`
+	if ae := apperror.As(err); ae.StatusCode() != 400 || ae.Error() != want {
+		t.Fatalf("err = %v (status %d), want 400 %q", err, ae.StatusCode(), want)
+	}
 }
 
 // The catalog boundary only decodes and renders: the same values reach the

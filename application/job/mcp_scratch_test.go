@@ -167,7 +167,7 @@ func TestScratchMCPServerContactScopeDenied(t *testing.T) {
 	}
 	ctx := dservice.WithContactAccess(t.Context(), rules)
 
-	set := roomToolSchemas(ctx, conv, driver, d.SummaryTool)
+	set := roomToolSchemas(ctx, conv, driver, d.SummaryTool, false)
 	if len(set.deferred) != 0 {
 		t.Fatalf("deferred under denied scope = %v, want empty", deferredNames(set.deferred))
 	}

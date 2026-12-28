@@ -260,6 +260,14 @@ func (s fusionDispatchSidekicks) LastArrival(string) valueobject.InputArrival {
 // open native question, the way a fusion mid-wait looks to the tools.
 func fusionDispatchFixture(t *testing.T) (*appcontrol.App, *fusionDispatchRooms, Catalog) {
 	t.Helper()
+	app, rooms, cat, _ := fusionDispatchFixtureCritic(t, false)
+	return app, rooms, cat
+}
+
+// fusionDispatchFixtureCritic is fusionDispatchFixture returning the fusion
+// aggregate too, so a test can give it a critic.
+func fusionDispatchFixtureCritic(t *testing.T, withCritic bool) (*appcontrol.App, *fusionDispatchRooms, Catalog, *aggregate.Fusion) {
+	t.Helper()
 	f, err := aggregate.NewFusion("fusion_pair", "Pair", time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -283,10 +291,22 @@ func fusionDispatchFixture(t *testing.T) (*appcontrol.App, *fusionDispatchRooms,
 	if err := f.SetPair(lead, side); err != nil {
 		t.Fatal(err)
 	}
+	if withCritic {
+		criticRuntime, err := valueobject.NewHarnessBinding("prov", "m2")
+		if err != nil {
+			t.Fatal(err)
+		}
+		critic, err := valueobject.NewFusionSide(criticRuntime, "high", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.SetCritic(critic)
+	}
 	rooms := &fusionDispatchRooms{
 		infos: map[string]drepo.ConversationInfo{
-			"c_self": {ID: "c_self", FusionID: f.ID(), Title: "lead"},
-			"c_side": {ID: "c_side", SidekickOf: "c_self", Title: "sidekick"},
+			"c_self":  {ID: "c_self", FusionID: f.ID(), Title: "lead"},
+			"c_side":  {ID: "c_side", SidekickOf: "c_self", Title: "sidekick"},
+			"c_plain": {ID: "c_plain", Title: "plain"},
 		},
 		questions: map[string][]valueobject.Elicitation{},
 		answers:   map[string]valueobject.ElicitationAnswer{},
@@ -295,7 +315,7 @@ func fusionDispatchFixture(t *testing.T) (*appcontrol.App, *fusionDispatchRooms,
 		fusionDispatchTurns{busy: map[string]bool{"c_side": true}},
 		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	app.UseFusions(fusionDispatchFusions{f: f}, fusionDispatchSidekicks{side: rooms.infos["c_side"]})
-	return app, rooms, Fusion(app)
+	return app, rooms, Fusion(app), f
 }
 
 func fusionQuestionOption(t *testing.T, id, label string) valueobject.ElicitationOption {
@@ -429,5 +449,129 @@ func TestSidekickAnswerMissingIDFailsAndTheNextWaitRetells(t *testing.T) {
 	defer cancel()
 	if _, err := cat.Call(short, "c_self", "sidekick_wait", nil); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("wait after the answer = %v, want it to keep waiting", err)
+	}
+}
+
+// The critic tool's declaration is the settled text: the description block,
+// the checkpoint enum plan/result, the message string, and no required list
+// — so a call without a message reaches the use case's wait path.
+func TestFusionCatalogCriticToolDeclaration(t *testing.T) {
+	cat := Fusion(nil)
+	var tool *mcp.Tool
+	for i := range cat.Tools {
+		if cat.Tools[i].Name == dservice.ToolCritic {
+			tool = &cat.Tools[i]
+		}
+	}
+	if tool == nil {
+		t.Fatal("the fusion catalog offers no critic tool")
+	}
+	want := "Ask your critic, a read-only reviewer, for one review and wait for it. It sees only this message and the files it opens, never the conversation, and it starts from nothing each time. Send the goal, the acceptance criteria, and the plan (checkpoint plan) or the diff and test output (checkpoint result); for a long diff give the absolute path of a file that holds it, because the critic cannot run commands. Returns status completed with the critique, or failed with the reason: then go on without the review and tell the owner it did not happen. Status running means new input or the wait window released the call while the critic still works: call critic without a message to keep waiting. One review runs at a time, and it stops when your turn ends."
+	if tool.Description != want {
+		t.Fatalf("critic description = %q", tool.Description)
+	}
+	var s struct {
+		Properties map[string]struct {
+			Type        string   `json:"type"`
+			Description string   `json:"description"`
+			Enum        []string `json:"enum"`
+		} `json:"properties"`
+		Required []string `json:"required"`
+	}
+	if err := json.Unmarshal(tool.InputSchema, &s); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Required) != 0 {
+		t.Fatalf("critic schema required = %v, want none", s.Required)
+	}
+	cp, ok := s.Properties["checkpoint"]
+	if !ok || cp.Type != "string" || !slices.Equal(cp.Enum, []string{"plan", "result"}) ||
+		cp.Description != "What is reviewed: the plan before the work starts, or the finished change. Required with message." {
+		t.Fatalf("checkpoint property = %+v", cp)
+	}
+	msg, ok := s.Properties["message"]
+	if !ok || msg.Type != "string" ||
+		msg.Description != "What to review, complete on its own. Leave it out to wait for the review that is already running." {
+		t.Fatalf("message property = %+v", msg)
+	}
+	sch, err := valueobject.NewToolSchema(tool.Name, tool.Description, tool.InputSchema, true, enum.ToolPermissionAgent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range []string{`{}`, `{"checkpoint":"plan","message":"review the plan"}`, `{"message":"x"}`} {
+		if err := sch.ValidateArguments(json.RawMessage(args)); err != nil {
+			t.Fatalf("ValidateArguments(%s) = %v, want nil", args, err)
+		}
+	}
+	if err := sch.ValidateArguments(json.RawMessage(`{"checkpoint":"bogus"}`)); err == nil {
+		t.Fatal("checkpoint outside plan/result passed validation")
+	}
+}
+
+// The fusion catalog's relay list hides the critic tool from every room whose
+// fusion has no critic — a lead without one, a sidekick room, a plain room —
+// and offers it to a lead whose fusion has one.
+func TestFusionFilterHidesCriticWithoutACritic(t *testing.T) {
+	names := func(tools []mcp.Tool) []string {
+		var out []string
+		for _, t := range tools {
+			out = append(out, t.Name)
+		}
+		return out
+	}
+	_, _, cat, f := fusionDispatchFixtureCritic(t, false)
+	ctx := t.Context()
+	for _, room := range []string{"c_self", "c_side", "c_plain"} {
+		listed, err := cat.FilterTools(ctx, room, cat.Tools)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.Contains(names(listed), dservice.ToolCritic) {
+			t.Fatalf("room %s with no critic was offered the critic tool: %v", room, names(listed))
+		}
+		for _, keep := range []string{dservice.ToolSidekick, dservice.ToolSidekickWait, dservice.ToolSidekickStop, dservice.ToolSidekickAnswer} {
+			if !slices.Contains(names(listed), keep) {
+				t.Fatalf("room %s lost %s: %v", room, keep, names(listed))
+			}
+		}
+	}
+
+	b, _ := valueobject.NewHarnessBinding("prov", "m2")
+	critic, err := valueobject.NewFusionSide(b, "high", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.SetCritic(critic)
+	listed, err := cat.FilterTools(ctx, "c_self", cat.Tools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(names(listed), dservice.ToolCritic) {
+		t.Fatalf("a lead with a critic was not offered the critic tool: %v", names(listed))
+	}
+	plain, err := cat.FilterTools(ctx, "c_plain", cat.Tools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(names(plain), dservice.ToolCritic) {
+		t.Fatalf("a plain room was offered the critic tool: %v", names(plain))
+	}
+}
+
+// The fusion server's launch environment names the critic tool set only when
+// the fusion has one, so adding or removing the critic changes the launched
+// server's environment and reopens the agent's session with the new list.
+func TestLaunchToolsetEnvNamesTheCriticSet(t *testing.T) {
+	l := Launch{Exec: "/bin/nusashell", URL: "http://127.0.0.1:1", Grants: NewGrants()}
+	plain := l.ServerWithToolset("c1", FusionServer, "")
+	if v, ok := plain.Env[EnvToolset]; ok {
+		t.Fatalf("a fusion without a critic named toolset %q", v)
+	}
+	with := l.ServerWithToolset("c1", FusionServer, ToolsetCritic)
+	if with.Env[EnvToolset] != "critic" {
+		t.Fatalf("toolset env = %q, want critic", with.Env[EnvToolset])
+	}
+	if with.Env[EnvURL] != l.URL || with.Env[EnvToken] == "" {
+		t.Fatalf("toolset launch lost the relay env: %v", with.Env)
 	}
 }

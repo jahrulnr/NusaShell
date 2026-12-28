@@ -15,6 +15,7 @@ import (
 	appbackup "github.com/jahrulnr/nusashell/application/backup"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	repoauth "github.com/jahrulnr/nusashell/infrastructure/repository/auth"
 	repoautomation "github.com/jahrulnr/nusashell/infrastructure/repository/automation"
@@ -297,7 +298,7 @@ func TestApplyExtendScopedMergeEndToEnd(t *testing.T) {
 		t.Fatalf("apply %+v result %+v", out, out.Result)
 	}
 	res := out.Result
-	if res.State != reporestore.ResultSucceeded {
+	if res.State != valueobject.RestoreSucceeded {
 		t.Fatalf("result %+v", res)
 	}
 
@@ -527,7 +528,8 @@ func TestApplyExtendCredentialsOnlyNoAppDB(t *testing.T) {
 
 	opens := 0
 	deps := applyDepsFor(tgtStorage, tgtConfig, nil)
-	deps.OpenAppDB = openAppDBCounted(&opens)
+	deps.Storage = reporestore.NewStorage(tgtStorage, deps.FS, openAppDBCounted(&opens),
+		func(db *sql.DB) drepo.Auth { return repoauth.New(db) }, nil)
 	out := ApplyExtend(ctx, deps)
 	if !out.Applied {
 		t.Fatalf("apply %+v result %+v", out, out.Result)
@@ -711,7 +713,7 @@ func TestApplyExtendConfigMerge(t *testing.T) {
 	if preDir == "" {
 		t.Fatal("no preRestorePath")
 	}
-	prev, err := os.ReadFile(filepath.Join(preDir, reporestore.PreviousConfigName))
+	prev, err := os.ReadFile(filepath.Join(preDir, valueobject.PreviousConfigName))
 	if err != nil || string(prev) != targetCfg {
 		t.Fatalf("preDir config copy: %v %q", err, prev)
 	}
@@ -758,7 +760,7 @@ func TestApplyExtendBadConfigRefuses(t *testing.T) {
 	beforeTree := hashTree(t, storage)
 	beforeCfg, _ := os.ReadFile(configPath)
 	out := ApplyExtend(ctx, applyDepsFor(storage, configPath, nil))
-	if out.Result.State != reporestore.ResultFailed || !out.RolledBack {
+	if out.Result.State != valueobject.RestoreFailed || !out.RolledBack {
 		t.Fatalf("outcome %+v result %+v", out, out.Result)
 	}
 	afterTree := hashTree(t, storage)
@@ -904,12 +906,12 @@ func TestApplyExtendSidecarOrderAndRecover(t *testing.T) {
 	}
 	// Sidecars displace in deterministic rel order — per database
 	// -journal, -shm, -wal — all ahead of the main file's own pair.
-	want := []reporestore.JournalOp{
-		{Op: reporestore.JournalDisplace, Rel: "whatsapp.db-journal"},
-		{Op: reporestore.JournalDisplace, Rel: "whatsapp.db-shm"},
-		{Op: reporestore.JournalDisplace, Rel: "whatsapp.db-wal"},
-		{Op: reporestore.JournalDisplace, Rel: "whatsapp.db"},
-		{Op: reporestore.JournalPlace, Rel: "whatsapp.db", Staged: "storage/whatsapp.db"},
+	want := []valueobject.RestoreJournalOp{
+		{Op: valueobject.RestoreJournalDisplace, Rel: "whatsapp.db-journal"},
+		{Op: valueobject.RestoreJournalDisplace, Rel: "whatsapp.db-shm"},
+		{Op: valueobject.RestoreJournalDisplace, Rel: "whatsapp.db-wal"},
+		{Op: valueobject.RestoreJournalDisplace, Rel: "whatsapp.db"},
+		{Op: valueobject.RestoreJournalPlace, Rel: "whatsapp.db", Staged: "storage/whatsapp.db"},
 	}
 	if len(ops) != len(want) {
 		t.Fatalf("journal ops %+v", ops)

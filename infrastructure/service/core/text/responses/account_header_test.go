@@ -35,7 +35,9 @@ func TestSendAccountIDHeader(t *testing.T) {
 		conv := newConv(t)
 		m, _ := entity.NewMessage(enum.RoleUser, "hi")
 		conv.Append(m)
-		if err := svc.Send(context.Background(), conv, prov, "sk-test", accountID, model, nil); err != nil {
+		reply, err := svc.Send(context.Background(), conv, prov, "sk-test", accountID, model, nil)
+		conv.ApplyReply(reply)
+		if err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -94,7 +96,9 @@ func TestSendCodexSessionHeaders(t *testing.T) {
 		for range 2 {
 			m, _ := entity.NewMessage(enum.RoleUser, "hi")
 			conv.Append(m)
-			if err := svc.Send(context.Background(), conv, &prov, "sk-test", "", model, nil); err != nil {
+			reply, err := svc.Send(context.Background(), conv, &prov, "sk-test", "", model, nil)
+			conv.ApplyReply(reply)
+			if err != nil {
 				t.Fatal(err)
 			}
 		}

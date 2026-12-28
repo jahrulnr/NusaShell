@@ -44,8 +44,8 @@ func TestFailedReplyCountsUsage(t *testing.T) {
 				}
 			}
 			calls := &fakeCalls{}
-			svc, prov, _ := newService(t, stream, handler)
-			svc = New(coretext.Options{FileStore: repoworkspace.NewLocal(), Calls: calls})
+			_, prov, _ := newService(t, stream, handler)
+			svc := New(coretext.Options{FileStore: repoworkspace.NewLocal(), Calls: calls})
 
 			conv := newConv(t)
 			m, _ := entity.NewMessage(enum.RoleUser, "hi")
@@ -53,7 +53,8 @@ func TestFailedReplyCountsUsage(t *testing.T) {
 			msgs := len(conv.Messages())
 			model, _ := entity.NewModel("gemini-x")
 			ctx := valueobject.WithCallPurpose(t.Context(), enum.CallPurposeTurn)
-			err := svc.Send(ctx, conv, prov, "gkey-test", "", model, nil)
+			reply, err := svc.Send(ctx, conv, prov, "gkey-test", "", model, nil)
+			conv.ApplyReply(reply)
 			if got := apperror.As(err).StatusCode(); err == nil || got != 502 {
 				t.Fatalf("thought-only turn → %v, want 502", err)
 			}
@@ -84,8 +85,8 @@ func TestPromptBlockedCountsUsage(t *testing.T) {
 			"usageMetadata":  map[string]any{"promptTokenCount": 1000, "cachedContentTokenCount": 900, "totalTokenCount": 1000}})
 	}
 	calls := &fakeCalls{}
-	svc, prov, _ := newService(t, false, handler)
-	svc = New(coretext.Options{FileStore: repoworkspace.NewLocal(), Calls: calls})
+	_, prov, _ := newService(t, false, handler)
+	svc := New(coretext.Options{FileStore: repoworkspace.NewLocal(), Calls: calls})
 
 	conv := newConv(t)
 	m, _ := entity.NewMessage(enum.RoleUser, "hi")
@@ -93,7 +94,8 @@ func TestPromptBlockedCountsUsage(t *testing.T) {
 	msgs := len(conv.Messages())
 	model, _ := entity.NewModel("gemini-x")
 	ctx := valueobject.WithCallPurpose(t.Context(), enum.CallPurposeTurn)
-	err := svc.Send(ctx, conv, prov, "gkey-test", "", model, nil)
+	reply, err := svc.Send(ctx, conv, prov, "gkey-test", "", model, nil)
+	conv.ApplyReply(reply)
 	if got := apperror.As(err).StatusCode(); err == nil || got != 400 {
 		t.Fatalf("blocked prompt → %v, want 400", err)
 	}

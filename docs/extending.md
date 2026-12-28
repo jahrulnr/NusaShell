@@ -96,19 +96,21 @@ verbatim).
    (`infrastructure/domain/service/text.go`) is a single method:
 
    ```go
-   Send(ctx context.Context, conv *aggregate.Conversation, gw *aggregate.Provider,
-       model entity.Model, onEvent event.TurnEventHandler) error
+   Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider,
+       key, accountID string, model entity.Model, onEvent event.TurnEventHandler) (entity.TextReply, error)
    ```
 
    The contract, taken from the port's own doc comment: the adapter is a
-   stateless translator — endpoint, credentials, and stream preference are
-   read from `gw` on every call (`gw.Endpoint()`, `gw.ApiKey()`,
-   `gw.StreamMode()`), so a rotated key or moved endpoint takes effect
-   immediately. `Send` mutates `conv`: append the assistant message with
-   `conv.Append(msg)` and account the spend with `conv.AddUsage(usage)` — see
-   `unaryResponse` in `completion.go` for the exact sequence. Route
-   selection, retries, and fallback are application work; the adapter owns
-   one attempt.
+   stateless translator — endpoint and stream preference are read from
+   `prov` on every call (`prov.Endpoint()`, `prov.StreamMode()`), and `key`
+   carries the resolved credential, so a rotated key or moved endpoint takes
+   effect immediately. `Send` reads `conv` and never changes it: it answers
+   an `entity.TextReply` — the assistant message when the attempt kept one,
+   the usage the provider billed, and whether the prompt-cache option was
+   refused — and the caller records it once with `conv.ApplyReply(reply)`,
+   beside an error too. See `unaryResponse` in `completion.go` for the exact
+   sequence. Route selection, retries, and fallback are application work;
+   the adapter owns one attempt.
 
 3. **Keep wire shapes in DTOs.** `dto.go` holds structs whose field names are
    wire names, tagged for `encoding/json`, `omitempty` throughout — an unset

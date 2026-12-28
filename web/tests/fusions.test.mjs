@@ -343,3 +343,76 @@ test('fusion delete confirmation names the 24-hour retained handoff', async () =
     unmount(host);
   }
 });
+
+test('both fusion forms say why the lead wants a strong model and the sidekick a cheaper one', async () => {
+  const phrases = [
+    'Use a strong model: it judges, decides, and reviews, so its mistakes cost the most.',
+    'A medium-to-low model that can code fits',
+  ];
+  const fresh = await mountEditor('new');
+  try {
+    for (const text of phrases) assert.ok(fresh.textContent.includes(text), `new form: ${text}`);
+  } finally { unmount(fresh); }
+  seedWaitFusion();
+  const edit = await mountEditor('fus_wait');
+  try {
+    for (const text of phrases) assert.ok(edit.textContent.includes(text), `edit form: ${text}`);
+  } finally { unmount(edit); }
+});
+
+// ---- the optional critic ----
+
+const cardOf = (host, title) => [...host.querySelectorAll('div')].find((d) => /rounded-xl border border-line bg-panel px-4/.test(d.className || '')
+  && d.querySelector('span')?.textContent.trim() === title);
+
+test('the critic card says what the role does and is optional', async () => {
+  const host = await mountEditor('new');
+  try {
+    const card = cardOf(host, 'Critic');
+    for (const text of ['Reviews the plan and the finished change, and only reports. It never edits.',
+      'Use a strong model from a different family than the sidekick', 'Optional']) {
+      assert.ok(card.textContent.includes(text), text);
+    }
+    assert.ok(!card.textContent.includes('Required'), 'an empty critic reads as missing');
+    assert.equal(button(card, 'Remove'), undefined, 'Remove shows with nothing to remove');
+  } finally { unmount(host); }
+});
+
+test('a fusion saves without a critic, with one, and with the sidekick model as its critic', async () => {
+  seedWaitFusion();
+  let host = await mountEditor('fus_wait');
+  try {
+    await setDraft(waitInput(host), '31');
+    submitForm(host);
+    await sleep(60);
+    assert.equal(puts()[0].body.critic, null, 'no critic was picked');
+  } finally { unmount(host); }
+  host = await mountEditor('fus_wait');
+  try {
+    await pickSide(host, 2, 'Side Model');
+    submitForm(host);
+    await sleep(60);
+    assert.deepEqual(puts()[1].body.critic, { providerId: 'prov', modelId: 'side-m', effort: '' });
+    assert.deepEqual(puts()[1].body.sidekick, { providerId: 'prov', modelId: 'side-m', effort: '' });
+  } finally { unmount(host); }
+});
+
+test('a stored critic loads, shows in the list, and Remove clears it', async () => {
+  const stored = { ...WAIT_FUSION, critic: { providerId: 'prov', modelId: 'gone-m', effort: 'high' } };
+  state.fusions = { items: [stored], status: 'ready', error: null };
+  mockApi({ 'GET /api/fusions': { items: [stored] }, 'PUT /api/fusions/fus_wait': (call) => ({ ...stored, ...call.body }) });
+  const list = await mountEditor('');
+  try { assert.ok(/Critic.*gone-m \(not found\)/.test(list.textContent), 'the list hides the critic'); } finally { unmount(list); }
+  const host = await mountEditor('fus_wait');
+  try {
+    assert.notEqual(button(host, 'Save').getAttribute('disabled'), null, 'an untouched critic makes the form dirty');
+    const card = cardOf(host, 'Critic');
+    assert.ok(card.textContent.includes('Not found any more'), 'a model that is gone is not reported');
+    button(card, 'Remove').click();
+    await sleep(20);
+    assert.equal(button(host, 'Save').getAttribute('disabled'), null, 'removing the critic is a change');
+    submitForm(host);
+    await sleep(60);
+    assert.equal(puts()[0].body.critic, null);
+  } finally { unmount(host); }
+});

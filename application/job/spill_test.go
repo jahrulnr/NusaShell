@@ -26,21 +26,22 @@ type spillSvc struct {
 	tool  string
 }
 
-func (s *spillSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *spillSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	s.calls++
 	m, _ := entity.NewMessage(enum.RoleAssistant, "working")
 	if s.calls == 1 {
 		tc, err := entity.NewToolCall("c1", s.tool, "{}", enum.TooltypeOrigin)
 		if err != nil {
-			return err
+			return tr, err
 		}
 		m.AddToolCall(tc)
 		m.SetFinishReason(enum.FinishReasonToolCalls)
 	} else {
 		m, _ = entity.NewMessage(enum.RoleAssistant, "done")
 	}
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
 }
 
 // oversizedTool returns its whole text as the result — a tool that never

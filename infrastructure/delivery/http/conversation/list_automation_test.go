@@ -101,6 +101,16 @@ func TestAutomationRoomsQueryFindsLaterRowsAndProjectPrecedence(t *testing.T) {
 	}
 }
 
+// The retired workerOf filter is an unknown query parameter now: the list
+// route ignores it and answers the ordinary page.
+func TestRetiredWorkerOfQueryIsIgnored(t *testing.T) {
+	room := automationListFixture()
+	rec := serveRoom(t, room, http.MethodGet, "/api/conversations?workerOf=c_p", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("workerOf query = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestAutomationRoomsRejectsBadValuesAndConflictingFilters(t *testing.T) {
 	room := automationListFixture()
 	for _, query := range []string{
@@ -108,7 +118,6 @@ func TestAutomationRoomsRejectsBadValuesAndConflictingFilters(t *testing.T) {
 		"automationRooms=1",
 		"automationRooms=true&projectId=p_1",
 		"automationRooms=true&channelLinked=true",
-		"automationRooms=true&workerOf=c_p",
 	} {
 		rec := serveRoom(t, room, http.MethodGet, "/api/conversations?"+query, "")
 		if rec.Code != http.StatusBadRequest {

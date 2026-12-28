@@ -574,14 +574,18 @@ before write. Rotation and retention are implementation concerns.
 exactly one attempt:
 
 ```go
-Send(ctx, conv *aggregate.Conversation, gw *aggregate.Provider,
-     model entity.Model, onEvent event.TurnEventHandler) error
+Send(ctx, conv *aggregate.Conversation, prov *aggregate.Provider, key, accountID string,
+     model entity.Model, onEvent event.TurnEventHandler) (entity.TextReply, error)
 ```
 
-Implementations are stateless translators — endpoint and credentials are
-read from `gw` per call, so a re-`Load`ed provider (rotated key, moved
-endpoint) takes effect immediately. `Send` appends the resulting assistant
-message and usage onto `conv`. In stream mode `onEvent` receives deltas,
+Implementations are stateless translators — endpoint is read from `prov`
+per call and `key` carries the resolved credential, so a re-`Load`ed
+provider (rotated key, moved endpoint) takes effect immediately. `Send`
+reads `conv` and never changes it: it answers an `entity.TextReply` — the
+assistant message when the attempt kept one, the usage the provider
+billed, and whether the prompt-cache option was refused — and the caller
+records it once with `Conversation.ApplyReply`, beside an error too, since
+a refused or canceled attempt was billed all the same. In stream mode `onEvent` receives deltas,
 completed tool calls, and the terminal finished/error events as they
 arrive; in non-stream mode the implementation emits one delta with the
 full content followed by finished, so callers consume both modes

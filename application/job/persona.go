@@ -107,7 +107,19 @@ func (d Deps) fusionRole(ctx context.Context, conv *aggregate.Conversation) (str
 		// detach a sidekick or rewrite the lead.
 		return "", nil
 	}
-	return strings.NewReplacer("{{FUSION}}", f.Name(), "{{SIDEKICK}}", bindingName(f.Sidekick().Binding())).Replace(prompt.SystemPrompt("fusion-lead")), nil
+	return fusionLeadPrompt(f), nil
+}
+
+// fusionLeadPrompt is the lead's doctrine: the lead part naming its sidekick,
+// and — only when the fusion has a critic — the critic part appended after a
+// blank line, naming it. A fusion without a critic sends the same bytes it
+// sent before the critic existed.
+func fusionLeadPrompt(f *aggregate.Fusion) string {
+	lead := strings.NewReplacer("{{FUSION}}", f.Name(), "{{SIDEKICK}}", bindingName(f.Sidekick().Binding())).Replace(prompt.SystemPrompt("fusion-lead"))
+	if critic, ok := f.Critic(); ok {
+		lead += "\n" + strings.NewReplacer("{{CRITIC}}", bindingName(critic.Binding())).Replace(prompt.SystemPrompt("fusion-lead-critic"))
+	}
+	return lead
 }
 
 // bindingName describes a runtime to the model on the other side of a pair.

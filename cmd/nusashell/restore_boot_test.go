@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/config"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	reporestore "github.com/jahrulnr/nusashell/infrastructure/repository/restore"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/storagelease"
 )
@@ -28,8 +29,8 @@ func TestApplyPendingRestoreLeaseBusy(t *testing.T) {
 	if err := os.MkdirAll(staging, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := reporestore.WritePending(staging, &reporestore.PendingMarker{
-		State: reporestore.PendingStaged, Mode: "replace", SourceName: "a.zip",
+	if err := reporestore.WritePending(staging, &valueobject.RestoreMarker{
+		State: valueobject.RestoreMarkerStaged, Mode: "replace", SourceName: "a.zip",
 	}); err != nil {
 		t.Fatal(err)
 	}

@@ -191,18 +191,20 @@ type streamFailSvc struct {
 	err  error
 }
 
-func (s *streamFailSvc) Send(_ context.Context, _ *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, onEvent event.TurnEventHandler) error {
+func (s *streamFailSvc) Send(_ context.Context, _ *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, onEvent event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	if onEvent != nil {
 		onEvent(event.NewDeltaEvent(s.text))
 	}
-	return s.err
+	return tr, s.err
 }
 
 // silentFailSvc fails before anything client-visible — no delta, no append.
 type silentFailSvc struct{ err error }
 
-func (s *silentFailSvc) Send(context.Context, *aggregate.Conversation, *aggregate.Provider, string, string, entity.Model, event.TurnEventHandler) error {
-	return s.err
+func (s *silentFailSvc) Send(context.Context, *aggregate.Conversation, *aggregate.Provider, string, string, entity.Model, event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
+	return tr, s.err
 }
 
 func swapTextService(t *testing.T, d *Deps, svc dservice.TextModelService) {

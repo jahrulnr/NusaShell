@@ -3,7 +3,6 @@ package job
 import (
 	"context"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
@@ -14,9 +13,9 @@ import (
 )
 
 // stepAnnouncedKeys are announced baselines the step boundary owns outside
-// the head — the turn's origin and the worker-envelope note. They are never
-// head sections, so the removal pass must not read them as vanished ones.
-var stepAnnouncedKeys = map[string]bool{"origin": true, "worker": true}
+// the head — the turn's origin. They are never head sections, so the removal
+// pass must not read them as vanished ones.
+var stepAnnouncedKeys = map[string]bool{"origin": true}
 
 // syncContext is the step boundary's one announcement pass, run before
 // each provider call on unconfined turns. Every standing section re-renders
@@ -24,8 +23,8 @@ var stepAnnouncedKeys = map[string]bool{"origin": true, "worker": true}
 // text contributes one block — the skills catalog's line delta, a
 // Delta-declaring record's own notice, the full text otherwise — then
 // vanished sections report their removal in head order, the turn's origin
-// lands when it differs from the last announced one, a read-envelope
-// worker's fixed note joins it, and pending completions close the bundle.
+// lands when it differs from the last announced one, and pending completions
+// close the bundle.
 // All of it persists as ONE harness message:
 // the model reads the boundary's whole context delta at once. Announced
 // baselines advance only for what was written, so a section the pass could
@@ -93,19 +92,6 @@ func (d Deps) syncContext(ctx context.Context, convID string, conv *aggregate.Co
 		if announced["origin"] != baseline {
 			blocks = append(blocks, entity.RecordReminder("origin", baseline))
 			announces["origin"] = baseline
-		}
-	}
-
-	// A read-envelope worker room is told what it is once: whose worker it
-	// is and that its tools are read-only, so a missing write or send tool
-	// reads as the envelope, not as something to search for. The baseline
-	// is fixed for the room's life, so the note lands once.
-	if conv.WorkerOf() != "" && conv.WorkerEnvelope() == enum.WorkerEnvelopeRead {
-		baseline := `{"workerOf":` + strconv.Quote(conv.WorkerOf()) + `,"envelope":"read"}`
-		if announced["worker"] != baseline {
-			text := "this room is a read-only worker of thread " + conv.WorkerOf() + ". Its tools are read operations only: no write, exec, spawn, send, generate, or browser action is offered here, and neither tool_load nor mcp_search can add one. Carry out the task from the parent with these tools; your final reply returns to the parent automatically. When a step needs a tool this room lacks, skip it and say so in that reply instead of searching for it."
-			blocks = append(blocks, entity.RecordReminder("worker", text))
-			announces["worker"] = baseline
 		}
 	}
 

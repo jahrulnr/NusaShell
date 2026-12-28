@@ -7,6 +7,7 @@ import (
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
@@ -45,4 +46,24 @@ func EmptyAnswerError(ctx context.Context, msg entity.Message, artifacts bool, b
 		return apperror.New(400, "response blocked by content filter", wire.UpstreamError(raw))
 	}
 	return apperror.New(502, "upstream returned an empty answer", wire.UpstreamError(raw))
+}
+
+// Finish emits the tail every text wire shares once its answer is settled:
+// the completed tool calls, then the media attachment when the reply carries
+// one, then finished with the usage. Each adapter emits what precedes it —
+// reasoning, and the full delta on a unary call.
+func Finish(onEvent event.TurnEventHandler, msg entity.Message, usage valueobject.Usage, media *valueobject.Attachment) {
+	for _, tc := range msg.ToolCalls() {
+		emit(onEvent, event.NewToolCallEvent(tc))
+	}
+	if media != nil {
+		emit(onEvent, event.NewMediaEvent(*media))
+	}
+	emit(onEvent, event.NewFinishedEvent(msg.FinishReason(), usage))
+}
+
+func emit(h event.TurnEventHandler, e event.TurnEvent) {
+	if h != nil {
+		h(e)
+	}
 }

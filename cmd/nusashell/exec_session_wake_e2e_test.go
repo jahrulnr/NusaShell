@@ -23,7 +23,7 @@ const wakeRecord = "user(system): Background completions"
 // parked exit must not wake the room. A session still running when its turn
 // ends must wake the room exactly once.
 func TestExecSessionExitReadEndToEnd(t *testing.T) {
-	var f *workerServerFixture
+	var f *serverFixture
 	script := func(marker, userText string, stage int, tools []string) scriptAnswer {
 		// A wake turn carries the record as its own message, with no scenario marker.
 		if marker == "__other__" && strings.Contains(userText, "Background completions") {
@@ -60,7 +60,7 @@ func TestExecSessionExitReadEndToEnd(t *testing.T) {
 		return scriptAnswer{content: "unhandled e2e request."}
 	}
 
-	f = newWorkerServerFixture(t, 4, 3, script)
+	f = newServerFixture(t, script)
 	workspace := filepath.Join(f.base, "ws")
 
 	// The exit came back inside the call that started it: no record, no reminder, no wake.

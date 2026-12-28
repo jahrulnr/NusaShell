@@ -45,11 +45,11 @@ func TestPendingMarkerRoundTrip(t *testing.T) {
 	if PendingExists(storage) {
 		t.Fatal("no marker expected")
 	}
-	m := &PendingMarker{
-		State: PendingStaged, Mode: "replace",
+	m := &valueobject.RestoreMarker{
+		State: valueobject.RestoreMarkerStaged, Mode: "replace",
 		Categories: valueobject.AllBackupCategories,
 		SourceName: "b.zip", CreatedAt: time.Now(),
-		Manifest: PendingManifest{AppVersion: "1.0", MigrationNumber: 3, Files: 9},
+		Manifest: valueobject.RestoreManifest{AppVersion: "1.0", MigrationNumber: 3, Files: 9},
 	}
 	staging := Dir(storage)
 	if err := os.MkdirAll(staging, 0o700); err != nil {
@@ -65,18 +65,18 @@ func TestPendingMarkerRoundTrip(t *testing.T) {
 	if err != nil || got == nil {
 		t.Fatalf("read: %v %v", got, err)
 	}
-	if got.State != PendingStaged || got.Mode != "replace" || got.Manifest.Files != 9 {
+	if got.State != valueobject.RestoreMarkerStaged || got.Mode != "replace" || got.Manifest.Files != 9 {
 		t.Fatalf("marker %+v", got)
 	}
 	// Atomic rewrite to applying.
-	got.State = PendingApplying
+	got.State = valueobject.RestoreMarkerApplying
 	got.PreRestoreDir = "/tmp/pre"
 	got.StartedAt = "2026-01-01T00:00:00Z"
 	if err := WritePending(staging, got); err != nil {
 		t.Fatal(err)
 	}
 	got2, _ := ReadPending(storage)
-	if got2.State != PendingApplying || got2.PreRestoreDir != "/tmp/pre" {
+	if got2.State != valueobject.RestoreMarkerApplying || got2.PreRestoreDir != "/tmp/pre" {
 		t.Fatalf("marker %+v", got2)
 	}
 }
@@ -86,10 +86,10 @@ func TestResultRecordRoundTrip(t *testing.T) {
 	if _, err := ReadResult(storage); err != nil {
 		t.Fatal(err)
 	}
-	r := &ResultRecord{
-		State: ResultSucceeded, At: time.Now(), Mode: "replace",
+	r := &valueobject.RestoreResult{
+		State: valueobject.RestoreSucceeded, At: time.Now(), Mode: "replace",
 		Categories: valueobject.AllBackupCategories, Files: 3,
-		Threads: ResultThreads{Before: 2, After: 5}, Login: "kept",
+		Threads: valueobject.RestoreThreads{Before: 2, After: 5}, Login: "kept",
 		PreRestorePath: "/tmp/pre", RolledBack: false,
 	}
 	if err := WriteResult(storage, r); err != nil {
@@ -99,7 +99,7 @@ func TestResultRecordRoundTrip(t *testing.T) {
 	if err != nil || got == nil {
 		t.Fatalf("read: %v %v", got, err)
 	}
-	if got.State != ResultSucceeded || got.Login != "kept" || got.Threads.After != 5 {
+	if got.State != valueobject.RestoreSucceeded || got.Login != "kept" || got.Threads.After != 5 {
 		t.Fatalf("result %+v", got)
 	}
 	if err := RemoveResult(storage); err != nil {

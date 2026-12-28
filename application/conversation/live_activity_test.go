@@ -77,28 +77,29 @@ func TestLiveActivityFollowsAnAgentTurn(t *testing.T) {
 // answers final text once the question carries its result.
 type askOwnerSvc struct{ calls atomic.Int32 }
 
-func (s *askOwnerSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, onEvent event.TurnEventHandler) error {
+func (s *askOwnerSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, onEvent event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	if s.calls.Add(1) == 1 {
 		m, err := entity.NewMessage(enum.RoleAssistant, "asking the owner")
 		if err != nil {
-			return err
+			return tr, err
 		}
 		call, err := entity.NewToolCall("call_1", dservice.ToolAskOwner, `{"question":"q","answerType":"free_text","blocking":false}`, enum.TooltypeOrigin)
 		if err != nil {
-			return err
+			return tr, err
 		}
 		if err := m.AddToolCall(call); err != nil {
-			return err
+			return tr, err
 		}
 		m.SetFinishReason(enum.FinishReasonToolCalls)
-		conv.Append(m)
+		tr.Message = &m
 		onEvent(event.NewToolCallEvent(call))
-		return nil
+		return tr, nil
 	}
 	m, _ := entity.NewMessage(enum.RoleAssistant, "done")
 	m.SetFinishReason(enum.FinishReasonStop)
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
 }
 
 // LiveActivity is a subscriber, not an owner answer surface: a surface-less

@@ -479,9 +479,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	// held: the file steps migrate data outside the database before any
 	// repository or worker can read it, and the ledger row lands only
 	// after each step's files are converted.
-	fileSteps := append(repoconversation.FileMigrationSteps(), repoleaderboard.FileMigrationSteps()...)
-	sort.Slice(fileSteps, func(i, j int) bool { return fileSteps[i].Version < fileSteps[j].Version })
-	if err := repofilemigration.Run(context.Background(), db, dir, fileSteps); err != nil {
+	if err := repofilemigration.Run(context.Background(), db, dir, fileMigrationSteps()); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -1250,4 +1248,11 @@ func localEnvironment(root string, workspaceStore drepo.Workspace, services map[
 		Tools:          tools,
 		Extra:          extra,
 	}
+}
+
+// fileMigrationSteps is every store's file steps as one sequence.
+func fileMigrationSteps() []repofilemigration.Step {
+	steps := append(repoconversation.FileMigrationSteps(), repoleaderboard.FileMigrationSteps()...)
+	sort.Slice(steps, func(i, j int) bool { return steps[i].Version < steps[j].Version })
+	return steps
 }

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
@@ -22,7 +23,7 @@ import (
 // and adopt the latest signature), the last finishReason/usageMetadata
 // win, and EOF is the commit point. An idle past s.idle (reset per chunk)
 // is a dead connection — thinking phases run silent for minutes.
-func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv *aggregate.Conversation, onEvent event.TurnEventHandler, att *coretext.Attempt) error {
+func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv *aggregate.Conversation, onEvent event.TurnEventHandler, att *coretext.Attempt) (entity.TextReply, error) {
 	events := make(chan []byte)
 	errs := make(chan error, 1)
 	done := make(chan struct{})
@@ -44,28 +45,31 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 		select {
 		case <-ctx.Done():
 			s.logAppend(ctx, "provider.stream", logged)
+			var reply entity.TextReply
 			kept := completeParts(parts)
 			if partsHaveContent(kept) {
-				if err := s.commitStream(ctx, conv, onEvent, kept, "", usage, blocked, logged); err != nil {
-					return err
+				committed, err := s.commitStream(ctx, conv, onEvent, kept, "", usage, blocked, logged)
+				if err != nil {
+					return committed, err
 				}
+				reply = committed
 			}
-			return wire.ContextError(ctx)
+			return reply, wire.ContextError(ctx)
 		case <-timer.C:
 			s.logAppend(ctx, "provider.stream", logged)
 			if ctx.Err() != nil {
-				return wire.ContextError(ctx)
+				return entity.TextReply{}, wire.ContextError(ctx)
 			}
 			// finishReason already proved the turn ended — a stalled tail
 			// after the verdict commits like EOF, not a 502.
 			if finish == "" {
-				return wire.StreamIdleError()
+				return entity.TextReply{}, wire.StreamIdleError()
 			}
 			return s.commitStream(ctx, conv, onEvent, parts, finish, usage, blocked, logged)
 		case err := <-errs:
 			s.logAppend(ctx, "provider.stream", logged)
 			if ctx.Err() != nil {
-				return wire.ContextError(ctx)
+				return entity.TextReply{}, wire.ContextError(ctx)
 			}
 			// EOF is this wire's terminal marker — commit whatever
 			// accumulated. Unlike completion/messages, a clean EOF
@@ -78,12 +82,12 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 			// discard a complete turn.
 			if err != nil && finish == "" {
 				emit(onEvent, event.NewErrorEvent(err))
-				return err
+				return entity.TextReply{}, err
 			}
 			if !anyChunk {
 				err := apperror.New(502, "upstream stream truncated", nil)
 				emit(onEvent, event.NewErrorEvent(err))
-				return err
+				return entity.TextReply{}, err
 			}
 			if finish == "" {
 				// A settled commit always carries a finish verdict —
@@ -106,7 +110,7 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 				err := wire.WithRetryAfter(streamError(rb.Error, data), wire.RetryAfter(resp.Header.Get("Retry-After")))
 				s.logAppend(ctx, "provider.stream", logged)
 				emit(onEvent, event.NewErrorEvent(err))
-				return err
+				return entity.TextReply{}, err
 			}
 			anyChunk = true
 			if rb.PromptFeedback != nil && rb.PromptFeedback.BlockReason != "" {
@@ -231,29 +235,27 @@ func mergeableText(raw json.RawMessage, thought bool) bool {
 // EOF — a stream whose decode carries nothing usable fails instead of
 // committing an empty turn; everything else commits through the shared
 // decode.
-func (s *Service) commitStream(ctx context.Context, conv *aggregate.Conversation, onEvent event.TurnEventHandler, parts []json.RawMessage, finish string, usage *UsageBody, blocked string, logged []json.RawMessage) error {
+func (s *Service) commitStream(ctx context.Context, conv *aggregate.Conversation, onEvent event.TurnEventHandler, parts []json.RawMessage, finish string, usage *UsageBody, blocked string, logged []json.RawMessage) (entity.TextReply, error) {
+	var reply entity.TextReply
 	// Usage first: a reply the checks below refuse was billed all the same.
 	u, err := decodeUsage(usage)
 	if err != nil {
-		return err
+		return reply, err
 	}
-	conv.AddUsage(u)
+	reply.Usage = u
 	msg, meta, err := decodeParts(parts, finish) // reasoning already streamed live
 	if err != nil {
-		return err
+		return reply, err
 	}
 	if err := coretext.EmptyAnswerError(ctx, msg, meta.artifacts, blocked, logged); err != nil {
-		return err
+		return reply, err
 	}
 	if blocked != "" && msg.FinishReason() == "" {
 		msg.SetFinishReason(enum.FinishReasonContentFilter)
 	}
-	conv.Append(msg)
-	for _, tc := range msg.ToolCalls() {
-		emit(onEvent, event.NewToolCallEvent(tc))
-	}
-	emit(onEvent, event.NewFinishedEvent(msg.FinishReason(), u))
-	return nil
+	reply.Message = &msg
+	coretext.Finish(onEvent, msg, u, nil)
+	return reply, nil
 }
 
 // readSSE pumps SSE data payloads until EOF — no [DONE] sentinel on this

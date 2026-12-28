@@ -168,7 +168,7 @@ func (d Deps) headSections(ctx context.Context, conv *aggregate.Conversation, dr
 	if text := mcpInventoryText(ctx, conv); text != "" {
 		sections = append(sections, headSection{name: mcpInventoryTool, text: text})
 	}
-	if text := builtinInventoryText(ctx, conv, driver); text != "" {
+	if text := builtinInventoryText(ctx, conv, driver, d.FusionHasCritic(ctx, conv)); text != "" {
 		sections = append(sections, headSection{name: builtinInventoryTool, text: text})
 	}
 	return sections, failed, nil

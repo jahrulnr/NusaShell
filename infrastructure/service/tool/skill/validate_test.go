@@ -29,9 +29,6 @@ func TestSkillValidateSchemaAndConstruction(t *testing.T) {
 	if schema.Name() != "skill_validate" {
 		t.Fatalf("name = %q", schema.Name())
 	}
-	if !schema.ReadOnly() {
-		t.Fatal("skill_validate must declare ReadOnly")
-	}
 	if schema.Permission() != enum.ToolPermissionAgent {
 		t.Fatalf("permission = %v", schema.Permission())
 	}

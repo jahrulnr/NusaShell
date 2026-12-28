@@ -2526,3 +2526,112 @@ func TestMigration0083SkillBuildOutcomes(t *testing.T) {
 		t.Fatal("a result outside installed/refused was accepted")
 	}
 }
+
+// Migration 0084 gives fusions the critic's six columns: a fusion saved
+// before the critic existed reads back with no critic at all.
+func TestMigration0084FusionCritic(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "app.db")
+	db, err := store.Open(ctx, path, fsUpTo(t, 83))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO fusions(id,name,lead_provider_id,lead_model_id,sidekick_provider_id,sidekick_model_id,created_at,updated_at)
+		VALUES('fusion_old','Old pair','gw','m1','gw','m2',1,2)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if db, err = store.Open(ctx, path, migration.Files); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	cols := columnNames(t, migration.Files, filepath.Join(t.TempDir(), "cols.db"), "fusions")
+	for _, want := range []string{"critic_agent_id", "critic_agent_model", "critic_provider_id", "critic_model_id", "critic_effort", "critic_options"} {
+		if !slices.Contains(cols, want) {
+			t.Fatalf("fusions columns = %v, missing %s", cols, want)
+		}
+	}
+	// The pre-critic row loads through the repository as a fusion without a
+	// critic: every new column reads empty, which is how "no critic" is stored.
+	fusions := repofusion.New(db)
+	f, err := fusions.Get(ctx, "fusion_old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if critic, ok := f.Critic(); ok {
+		t.Fatalf("a row written before 0084 read critic=%+v ok=%v", critic, ok)
+	}
+	var filled int
+	if err := db.QueryRowContext(ctx, `SELECT (critic_agent_id != '') + (critic_agent_model != '') + (critic_provider_id != '') + (critic_model_id != '') + (critic_effort != '') + (critic_options != '') FROM fusions WHERE id = 'fusion_old'`).Scan(&filled); err != nil {
+		t.Fatal(err)
+	}
+	if filled != 0 {
+		t.Fatalf("pre-0084 fusion has %d non-empty critic columns, want 0", filled)
+	}
+}
+
+// Migration 0085 widens the model_calls purpose CHECK to critic: an existing
+// row crosses the rebuild unchanged, a critic row is accepted, any other
+// purpose is still refused, and both indexes are recreated.
+func TestMigration0085ModelCallCritic(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "app.db")
+	db, err := store.Open(ctx, path, fsUpTo(t, 84))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO model_calls(at_ms,conversation_id,runtime,runtime_id,model,purpose,input,cache_read,cache_write,output,cost_usd,cost_estimated,duration_ms,model_ms,raw_input,raw_total)
+		VALUES(100,'room','harness','gw1','m1','turn',10,20,30,40,0.5,7,1500,1200,11,66)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if db, err = store.Open(ctx, path, migration.Files); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	var model, purpose string
+	var input, cacheRead, cacheWrite, output, costEstimated, durationMS, modelMS, rawTotal int64
+	var cost float64
+	if err := db.QueryRowContext(ctx, `SELECT model,purpose,input,cache_read,cache_write,output,cost_usd,cost_estimated,duration_ms,model_ms,raw_total FROM model_calls WHERE at_ms=100`).Scan(
+		&model, &purpose, &input, &cacheRead, &cacheWrite, &output, &cost, &costEstimated, &durationMS, &modelMS, &rawTotal); err != nil {
+		t.Fatal(err)
+	}
+	if model != "m1" || purpose != "turn" || input != 10 || cacheRead != 20 || cacheWrite != 30 || output != 40 ||
+		cost != 0.5 || costEstimated != 7 || durationMS != 1500 || modelMS != 1200 || rawTotal != 66 {
+		t.Fatalf("row after the rebuild = model %q purpose %q in %d/%d/%d out %d cost %v est %d dur %d modelMS %d rawTotal %d",
+			model, purpose, input, cacheRead, cacheWrite, output, cost, costEstimated, durationMS, modelMS, rawTotal)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO model_calls(at_ms,runtime,runtime_id,purpose) VALUES(300,'harness','gw1','critic')`); err != nil {
+		t.Fatalf("critic purpose refused: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO model_calls(at_ms,runtime,runtime_id,purpose) VALUES(400,'agent','claude','critic')`); err != nil {
+		t.Fatalf("agent critic purpose refused: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO model_calls(at_ms,runtime,runtime_id,purpose) VALUES(500,'harness','gw1','bogus')`); err == nil {
+		t.Fatal("purpose CHECK accepted 'bogus'")
+	}
+	rows, err := db.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='model_calls'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	indexes := map[string]bool{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		indexes[name] = true
+	}
+	for _, want := range []string{"model_calls_at", "model_calls_conversation"} {
+		if !indexes[want] {
+			t.Fatalf("index %s missing after the rebuild (have %v)", want, indexes)
+		}
+	}
+}

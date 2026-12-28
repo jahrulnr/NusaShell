@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
@@ -42,10 +41,6 @@ type Conversation struct {
 	// sidekick; zero on sidekicks themselves and on leads without one.
 	lastRetainedSidekick valueobject.RetainedSidekick
 	watchOf              string                 // the resident room this room is the heartbeat watch room of; "" = not a watch room
-	workerOf             string                 // the parent room this ephemeral worker reports its settlement to; "" = not a worker
-	workerGroup          string                 // the optional label the spawner gave this worker set
-	workerEnvelope       enum.WorkerEnvelope    // the capability boundary the worker's turns run under; "" = unrestricted
-	workerNotify         bool                   // the settlement also reaches the parent's origin chat
 	reviewOf             string                 // the skill review scope this room ran a pass for; "" = an ordinary room
 	build                valueobject.SkillBuild // the skill build this room exists for; zero = an ordinary room
 	sandboxed            bool                   // the room's turns run confined to the project's folders (#395); once set it never comes off — the room keeps strangers' text
@@ -328,6 +323,19 @@ func (c *Conversation) copyBinding(src Conversation) error {
 // Append adds a message to the conversation history.
 func (c *Conversation) Append(m entity.Message) {
 	c.messages = append(c.messages, m)
+}
+
+// ApplyReply records one attempt's reply: its usage, the refused cache
+// option, and the message when it kept one. It is the one place a
+// text-model reply enters a conversation.
+func (c *Conversation) ApplyReply(r entity.TextReply) {
+	c.AddUsage(r.Usage)
+	if r.PromptCacheRejected {
+		c.MarkPromptCacheRejected()
+	}
+	if r.Message != nil {
+		c.Append(*r.Message)
+	}
 }
 
 // Compact replaces messages[:dropBefore] with a summary message — the live
@@ -943,9 +951,6 @@ func (c *Conversation) SetFusion(id string) error {
 		if c.sidekickOf != "" {
 			return ErrSidekickLeads
 		}
-		if c.workerOf != "" {
-			return errors.New("a worker thread cannot lead a fusion")
-		}
 		if err := valueobject.ValidID(id); err != nil {
 			return err
 		}
@@ -966,9 +971,6 @@ var ErrSidekickLeads = errors.New("a sidekick thread cannot lead a fusion")
 func (c *Conversation) SetSidekickOf(leadID string) error {
 	if c.studio != "" {
 		return ErrStudioRoom
-	}
-	if c.workerOf != "" {
-		return errors.New("a worker thread cannot be a sidekick")
 	}
 	leadID = strings.TrimSpace(leadID)
 	if leadID == "" || leadID == c.id {
@@ -1016,57 +1018,6 @@ func (c *Conversation) SetRetainedSidekick(id string, expiresAt time.Time) error
 func (c Conversation) RetainedSidekick() valueobject.RetainedSidekick {
 	return c.lastRetainedSidekick
 }
-
-// workerGroupMax bounds the label a spawner gives a worker set.
-const workerGroupMax = 80
-
-// SetWorker marks the room as an ephemeral worker of the parent room
-// parentID: task-scoped, read-bounded in v1, and settled back to that
-// parent exactly once when its turn ends. It is set once, when the spawn
-// opens the room, and never changes — a worker belongs to exactly one
-// parent for its whole life.
-func (c *Conversation) SetWorker(parentID, group string, envelope enum.WorkerEnvelope, notify bool) error {
-	if c.studio != "" {
-		return ErrStudioRoom
-	}
-	if c.sidekickOf != "" || c.fusionID != "" {
-		return errors.New("a worker thread cannot be a sidekick or lead a fusion")
-	}
-	parentID = strings.TrimSpace(parentID)
-	if parentID == "" || parentID == c.id {
-		return errors.New("a worker needs a parent thread other than itself")
-	}
-	if err := valueobject.ValidID(parentID); err != nil {
-		return err
-	}
-	if envelope == "" {
-		envelope = enum.WorkerEnvelopeRead
-	}
-	if _, ok := enum.ParseWorkerEnvelope(envelope.String()); !ok {
-		return fmt.Errorf("worker envelope %q is not a value", envelope)
-	}
-	group = strings.Join(strings.Fields(group), " ")
-	if utf8.RuneCountInString(group) > workerGroupMax {
-		return fmt.Errorf("worker group is longer than %d characters", workerGroupMax)
-	}
-	c.workerOf, c.workerGroup, c.workerEnvelope, c.workerNotify = parentID, group, envelope, notify
-	return nil
-}
-
-// WorkerOf is the parent room this worker reports its settlement to; ""
-// = the room is not a worker.
-func (c Conversation) WorkerOf() string { return c.workerOf }
-
-// WorkerGroup is the label the spawner gave this worker set; "" = none.
-func (c Conversation) WorkerGroup() string { return c.workerGroup }
-
-// WorkerEnvelope is the capability boundary the worker's turns run under;
-// "" = unrestricted (only reachable on a non-worker room).
-func (c Conversation) WorkerEnvelope() enum.WorkerEnvelope { return c.workerEnvelope }
-
-// WorkerNotify reports whether the settlement also reaches the parent's
-// origin chat.
-func (c Conversation) WorkerNotify() bool { return c.workerNotify }
 
 // ErrWatchRoomMutation refuses owner-level changes to a watch room: it is
 // owned by the resident assistant, the way a sidekick is owned by its lead.
@@ -1127,8 +1078,8 @@ func (c Conversation) ReviewOf() string { return c.reviewOf }
 // SetBuild marks the room as a skill builder room (#318): who started the
 // build and which project's folders it may read as references. It is set
 // once, when the build opens the room, and never changes. A room that is
-// already another system kind — a review, worker, sidekick, watch, or
-// resident room, a fusion lead, or a studio — refuses.
+// already another system kind — a review, sidekick, watch, or resident
+// room, a fusion lead, or a studio — refuses.
 func (c *Conversation) SetBuild(b valueobject.SkillBuild) error {
 	if c.studio != "" {
 		return ErrStudioRoom
@@ -1141,9 +1092,6 @@ func (c *Conversation) SetBuild(b valueobject.SkillBuild) error {
 	}
 	if c.reviewOf != "" {
 		return errors.New("a skill build room cannot be a review room")
-	}
-	if c.workerOf != "" {
-		return errors.New("a skill build room cannot be a worker")
 	}
 	if c.sidekickOf != "" {
 		return errors.New("a skill build room cannot be a sidekick")
@@ -1183,9 +1131,6 @@ func (c *Conversation) SetSandboxed() error {
 	}
 	if c.reviewOf != "" {
 		return errors.New("a sandboxed room cannot be a review room")
-	}
-	if c.workerOf != "" {
-		return errors.New("a sandboxed room cannot be a worker")
 	}
 	if c.sidekickOf != "" {
 		return errors.New("a sandboxed room cannot be a sidekick")
@@ -1678,7 +1623,7 @@ func (c *Conversation) SetStudio(kind enum.ModelType) error {
 	if len(c.messages) > 0 {
 		return errors.New("a studio can only be chosen before the room's first message")
 	}
-	if c.agentID != "" || c.fusionID != "" || c.sidekickOf != "" || c.personaID != "" || c.workerOf != "" {
+	if c.agentID != "" || c.fusionID != "" || c.sidekickOf != "" || c.personaID != "" {
 		return ErrStudioRoom
 	}
 	c.studio = kind

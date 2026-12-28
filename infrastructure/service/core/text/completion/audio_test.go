@@ -141,7 +141,9 @@ func TestChatAudioOpenAIUnary(t *testing.T) {
 
 	conv := audioConv(t)
 	ev, h := events()
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", audioModel(t), h); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", audioModel(t), h)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -210,7 +212,9 @@ func TestChatAudioOpenRouterStream(t *testing.T) {
 
 	conv := audioConv(t)
 	ev, h := events()
-	if err := svc.Send(t.Context(), conv, prov, "sk-test", "", audioModel(t), h); err != nil {
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", audioModel(t), h)
+	conv.ApplyReply(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -246,7 +250,8 @@ func TestChatAudioRefusedOnUnknownHost(t *testing.T) {
 	prov := audioProvider(t, "https://api.deepseek.com", false)
 
 	conv := audioConv(t)
-	err := svc.Send(t.Context(), conv, prov, "sk-test", "", audioModel(t), nil)
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", audioModel(t), nil)
+	conv.ApplyReply(reply)
 	if err == nil {
 		t.Fatal("expected refusal")
 	}

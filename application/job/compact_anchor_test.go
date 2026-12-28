@@ -21,11 +21,12 @@ import (
 // checkpoint; these tests only ever aim it at the fold.
 type anchorSvc struct{}
 
-func (anchorSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (anchorSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	m, _ := entity.NewMessage(enum.RoleAssistant, "CHECKPOINT-TEXT")
 	m.SetFinishReason(enum.FinishReasonStop)
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
 }
 
 func anchorDeps(t *testing.T) Deps {

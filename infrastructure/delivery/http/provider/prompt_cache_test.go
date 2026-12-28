@@ -191,7 +191,9 @@ func TestDeclaredModelSendsPromptCacheOptionsOnTheWire(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := svc.Send(t.Context(), conv, prov, "", "", model, nil); err != nil {
+		reply, err := svc.Send(t.Context(), conv, prov, "", "", model, nil)
+		conv.ApplyReply(reply)
+		if err != nil {
 			t.Fatal(err)
 		}
 		return bodies[len(bodies)-1]

@@ -48,18 +48,19 @@ type loopSvc struct {
 	seenConversationID string
 }
 
-func (s *loopSvc) Send(ctx context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *loopSvc) Send(ctx context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	s.calls++
 	s.seenConversationID = dservice.ConversationID(ctx)
 	m, _ := entity.NewMessage(enum.RoleAssistant, "one more tool")
 	tc, err := entity.NewToolCall("call_"+string(rune('a'+s.calls)), "echo", `{}`, enum.TooltypeOrigin)
 	if err != nil {
-		return err
+		return tr, err
 	}
 	m.AddToolCall(tc)
 	m.SetFinishReason(enum.FinishReasonToolCalls)
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
 }
 
 func TestRunTurnStepCap(t *testing.T) {
@@ -92,11 +93,12 @@ func TestRunTurnStepCap(t *testing.T) {
 // in-memory entry was never persisted.
 type partial413Svc struct{ calls int }
 
-func (s *partial413Svc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *partial413Svc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	s.calls++
 	m, _ := entity.NewMessage(enum.RoleAssistant, "partial")
-	conv.Append(m)
-	return apperror.New(413, "context overflow", errors.New("prompt too long"))
+	tr.Message = &m
+	return tr, apperror.New(413, "context overflow", errors.New("prompt too long"))
 }
 
 func TestRunTurn413WithAppendedMessagePropagates(t *testing.T) {
@@ -141,8 +143,9 @@ func TestRunTurn413WithAppendedMessagePropagates(t *testing.T) {
 // the right adapter, which this compares by identity.
 type markerSvc struct{ name string }
 
-func (s *markerSvc) Send(_ context.Context, _ *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
-	return nil
+func (s *markerSvc) Send(_ context.Context, _ *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
+	return tr, nil
 }
 
 // A model-level style pin outranks the provider's declared style — one
@@ -294,21 +297,22 @@ func (chattyTool) Execute(_ context.Context, _ entity.ToolCall, emit dservice.To
 // first live Send, then answers finally on the second.
 type twoToolSvc struct{ calls int }
 
-func (s *twoToolSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *twoToolSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	s.calls++
 	m, _ := entity.NewMessage(enum.RoleAssistant, "working")
 	if s.calls == 1 {
 		for _, c := range [][2]string{{"c1", "quiet"}, {"c2", "chatty"}, {"c3", "ghost"}} {
 			tc, err := entity.NewToolCall(c[0], c[1], `{}`, enum.TooltypeOrigin)
 			if err != nil {
-				return err
+				return tr, err
 			}
 			m.AddToolCall(tc)
 		}
 		m.SetFinishReason(enum.FinishReasonToolCalls)
 	}
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
 }
 
 func TestToolOutputExposedLive(t *testing.T) {
@@ -482,21 +486,22 @@ func (t cancelingTool) Execute(ctx context.Context, _ entity.ToolCall, _ dservic
 // first executes (and cancels), the second never runs.
 type twoPendingSvc struct{ calls int }
 
-func (s *twoPendingSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *twoPendingSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	s.calls++
 	m, _ := entity.NewMessage(enum.RoleAssistant, "dispatching")
 	if s.calls == 1 {
 		for _, c := range [][2]string{{"t1", "push"}, {"t2", "push"}} {
 			tc, err := entity.NewToolCall(c[0], c[1], `{}`, enum.TooltypeOrigin)
 			if err != nil {
-				return err
+				return tr, err
 			}
 			m.AddToolCall(tc)
 		}
 		m.SetFinishReason(enum.FinishReasonToolCalls)
 	}
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
 }
 
 // The turn's cancel path persists "interrupted by user" markers and the

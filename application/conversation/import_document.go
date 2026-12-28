@@ -18,7 +18,7 @@ import (
 // label, binding references, routing, usage, and the source timestamps.
 // ExportedAt is provenance only — it never becomes a message or room
 // timestamp. Live-state projections the export carries (lifecycle,
-// pending picks, resident/worker/fusion bindings, sessions, channel
+// pending picks, resident/fusion bindings, sessions, channel
 // links, counts) are transport facts, not importable state, and are
 // deliberately absent here.
 type ImportDocument struct {

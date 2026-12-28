@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	coretext "github.com/jahrulnr/nusashell/infrastructure/service/core/text"
@@ -47,7 +48,7 @@ type blockAcc struct {
 // cumulative usage, message_stop is the only commit point, and an idle
 // past s.idle (reset per event) is a dead connection — thinking phases
 // run minutes with no text output.
-func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv *aggregate.Conversation, onEvent event.TurnEventHandler, att *coretext.Attempt) error {
+func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv *aggregate.Conversation, onEvent event.TurnEventHandler, att *coretext.Attempt) (entity.TextReply, error) {
 	events := make(chan sse)
 	errs := make(chan error, 1)
 	done := make(chan struct{})
@@ -68,22 +69,25 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 		select {
 		case <-ctx.Done():
 			s.logAppend(ctx, "provider.stream", logged)
+			var reply entity.TextReply
 			kept := replayableBlocks(blocks)
 			if blocksHaveContent(kept) {
-				if err := s.commitStream(ctx, conv, onEvent, kept, "", usage, logged); err != nil {
-					return err
+				committed, err := s.commitStream(ctx, conv, onEvent, kept, "", usage, logged)
+				if err != nil {
+					return committed, err
 				}
+				reply = committed
 			}
-			return wire.ContextError(ctx)
+			return reply, wire.ContextError(ctx)
 		case <-timer.C:
 			s.logAppend(ctx, "provider.stream", logged)
 			if ctx.Err() != nil {
-				return wire.ContextError(ctx)
+				return entity.TextReply{}, wire.ContextError(ctx)
 			}
 			// message_stop already proved the turn ended — a stalled
 			// tail after it commits like stream EOF, not a 502.
 			if !stopSeen {
-				return wire.StreamIdleError()
+				return entity.TextReply{}, wire.StreamIdleError()
 			}
 			if finish == "" {
 				finish = "end_turn"
@@ -92,7 +96,7 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 		case err := <-errs:
 			s.logAppend(ctx, "provider.stream", logged)
 			if ctx.Err() != nil {
-				return wire.ContextError(ctx)
+				return entity.TextReply{}, wire.ContextError(ctx)
 			}
 			// stream closed — only commit when the terminal marker was
 			// seen; EOF or a transport error without one means a
@@ -103,7 +107,7 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 					err = apperror.New(502, "upstream stream truncated", nil)
 				}
 				emit(onEvent, event.NewErrorEvent(err))
-				return err
+				return entity.TextReply{}, err
 			}
 			if finish == "" {
 				// message_stop reached without stop_reason — a settled
@@ -143,7 +147,7 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 				}
 				if se.Usage != nil {
 					att.CaptureRawUsage(se.Usage.rawUsage())
-					usage = se.Usage // cumulative — the last one wins
+					usage = usage.updated(se.Usage)
 				}
 			case "content_block_stop":
 				if se.Index >= 0 && se.Index < len(blocks) {
@@ -157,7 +161,7 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 					err := wire.WithRetryAfter(statusError(streamStatusHint(se.Error), raw), wire.RetryAfter(resp.Header.Get("Retry-After")))
 					s.logAppend(ctx, "provider.stream", logged)
 					emit(onEvent, event.NewErrorEvent(err))
-					return err
+					return entity.TextReply{}, err
 				}
 			}
 			// ping, content_block_stop, unknown types — nothing to fold in.
@@ -248,13 +252,14 @@ func applyDelta(blocks []*blockAcc, i int, d DeltaBody, onEvent event.TurnEventH
 
 // commitStream turns the accumulated blocks into the assistant message
 // exactly once — called on clean close after message_stop.
-func (s *Service) commitStream(ctx context.Context, conv *aggregate.Conversation, onEvent event.TurnEventHandler, blocks []*blockAcc, finish string, usage *UsageBody, logged []json.RawMessage) error {
+func (s *Service) commitStream(ctx context.Context, conv *aggregate.Conversation, onEvent event.TurnEventHandler, blocks []*blockAcc, finish string, usage *UsageBody, logged []json.RawMessage) (entity.TextReply, error) {
+	var reply entity.TextReply
 	// Usage first: a reply the checks below refuse was billed all the same.
 	u, err := decodeUsage(usage)
 	if err != nil {
-		return err
+		return reply, err
 	}
-	conv.AddUsage(u)
+	reply.Usage = u
 	raw := make([]json.RawMessage, 0, len(blocks))
 	for _, b := range blocks {
 		switch b.kind {
@@ -278,17 +283,14 @@ func (s *Service) commitStream(ctx context.Context, conv *aggregate.Conversation
 	}
 	msg, meta, err := decodeMessage(raw, finish) // reasoning already streamed live as thinking_delta
 	if err != nil {
-		return err
+		return reply, err
 	}
 	if err := coretext.EmptyAnswerError(ctx, msg, meta.artifacts, "", logged); err != nil {
-		return err
+		return reply, err
 	}
-	conv.Append(msg)
-	for _, tc := range msg.ToolCalls() {
-		emit(onEvent, event.NewToolCallEvent(tc))
-	}
-	emit(onEvent, event.NewFinishedEvent(msg.FinishReason(), u))
-	return nil
+	reply.Message = &msg
+	coretext.Finish(onEvent, msg, u, nil)
+	return reply, nil
 }
 
 func mustMarshal(v any) json.RawMessage {

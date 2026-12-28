@@ -168,7 +168,7 @@ func TestMCPWireToolsAreByteStableAcrossExtraChanges(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				set := roomToolSchemas(t.Context(), conv, driver, summary)
+				set := roomToolSchemas(t.Context(), conv, driver, summary, false)
 				conv.SetTools(set.wire)
 				u, err := entity.NewMessage(enum.RoleUser, "hi")
 				if err != nil {
@@ -187,7 +187,9 @@ func TestMCPWireToolsAreByteStableAcrossExtraChanges(t *testing.T) {
 					t.Fatal(err)
 				}
 				handler := func(event.TurnEvent) {}
-				if err := ad.svc().Send(t.Context(), conv, &prov, "", "", model, handler); err != nil {
+				reply, err := ad.svc().Send(t.Context(), conv, &prov, "", "", model, handler)
+				conv.ApplyReply(reply)
+				if err != nil {
 					t.Fatalf("%s send: %v", sc.name, err)
 				}
 				if len(capture.bodies) != 1 {

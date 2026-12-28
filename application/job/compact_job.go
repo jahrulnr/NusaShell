@@ -71,11 +71,17 @@ func (j *Compact) Execute(execCtx context.Context) (err error) {
 		if err != nil {
 			return err
 		}
+		// The request also carries the room's own picks — effort, upstream pin,
+		// cache lifetime — as its turns do: another upstream or effort would
+		// miss the prefix the room's last turn cached.
+		if err := d.applySelection(ctx, &model, conv, SendOptions{}); err != nil {
+			return err
+		}
 		// The fold sends the room's whole call surface — the same list the
 		// turn builds — so it binds the same per-room limits first: the
-		// identical scope, allowlist, and worker-envelope bindings runTurn
-		// performs before cutting the catalog. Without them a scoped
-		// room's fold would offer a wider list than its own turn.
+		// identical scope and allowlist bindings runTurn performs before
+		// cutting the catalog. Without them a scoped room's fold would offer
+		// a wider list than its own turn.
 		var scopeErr error
 		ctx, scopeErr = d.bindRoomScope(ctx, conv)
 		if scopeErr != nil {
@@ -85,9 +91,6 @@ func (j *Compact) Execute(execCtx context.Context) (err error) {
 			if names, ok := d.ToolAllowlist(conv); ok {
 				ctx = dservice.WithToolAllowlist(ctx, names)
 			}
-		}
-		if conv.WorkerEnvelope() == enum.WorkerEnvelopeRead {
-			ctx = dservice.WithReadEnvelope(ctx)
 		}
 		// The system prompt is never persisted, so a loaded room carries
 		// none. A room whose head is committed sends exactly that head on

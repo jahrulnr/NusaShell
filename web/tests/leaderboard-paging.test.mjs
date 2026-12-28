@@ -349,14 +349,16 @@ test('L14 a new snapshot stamp replaces the collection on refreshHead even when 
   assert.equal(c.getState().rows.length, 150);
   assert.equal(c.getState().rows[0].key, 'arena 0');
 
-  // Same stamp, reordered page: the merge still applies — held rows keep
-  // their collection order and the head range drops what fell out of it.
+  // Same stamp, reordered page: the page shares keys with the held rows but
+  // cannot prove the join (the held head is now the page's tail), so the
+  // held range is read again and the server's order wins — no loaded row
+  // falls out of the list.
   rows.reverse();
   await c.refreshHead();
   let s = c.getState();
-  assert.equal(s.rows.length, 100, 'the same-stamp refresh did not drop the fallen head range');
-  assert.equal(s.rows[0].key, 'arena 50', 'the merge reordered held rows');
-  assert.equal(s.rows[99].key, 'arena 149');
+  assert.equal(s.rows.length, 150, 'the reordered refresh dropped rows the server still lists');
+  assert.equal(s.rows[0].key, 'arena 149', 'the re-read did not take the server order');
+  assert.equal(s.rows[149].key, 'arena 0');
 
   // New stamp: the whole snapshot moved, so the page is a replacement —
   // page order leads and nothing stale survives behind it.

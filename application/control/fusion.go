@@ -95,22 +95,7 @@ type HandoffInput struct {
 
 // sidekickRuntime names the fusion's configured sidekick binding for results:
 // the agent and its model, or the provider model and its effort.
-func sidekickRuntime(f *aggregate.Fusion) string {
-	side := f.Sidekick()
-	b := side.Binding()
-	if b.Kind() == enum.RuntimeAgent {
-		s := "agent " + b.AgentID()
-		if m := b.AgentModel(); m != "" {
-			s += " · model " + m
-		}
-		return s
-	}
-	s := "model " + b.ProviderID() + "/" + b.ModelID()
-	if e := side.Effort(); !e.IsUnset() {
-		s += " · effort " + e.String()
-	}
-	return s
-}
+func sidekickRuntime(f *aggregate.Fusion) string { return sideRuntime(f.Sidekick()) }
 
 // lead checks that self leads a fusion and answers the fusion.
 func (a *App) lead(ctx context.Context, self string) (drepo.ConversationInfo, *aggregate.Fusion, error) {
@@ -395,6 +380,9 @@ func (a *App) handedOff(lead string) {
 // agent's MCP client may drop a long call on its own clock, and that must
 // not kill the work.
 func (a *App) TurnEnded(convID string, err error) {
+	// A lead's critic review belongs to the turn that asked for it, whatever
+	// ended that turn: it stops here and its unread answer is dropped.
+	a.endCritic(convID)
 	a.mu.Lock()
 	handed := a.handoffTurns[convID]
 	delete(a.handoffTurns, convID)
@@ -513,14 +501,7 @@ func (a *App) awaitReport(ctx context.Context, self, sideID string, before int, 
 		if arrival := a.sidekicks.LastArrival(self); arrival.Seq > start {
 			out, err := a.report(ctx, self, sideID, false)
 			if out != nil {
-				count := arrival.Seq - start
-				input := map[string]any{"source": arrival.Source, "via": arrival.Via, "count": count}
-				if arrival.InputID != "" {
-					input["inputId"] = arrival.InputID
-				}
-				if arrival.Preview != "" {
-					input["preview"] = arrival.Preview
-				}
+				input, count := arrivalInput(arrival, start)
 				clause := ""
 				if arrival.Preview != "" {
 					clause = ` ("` + arrival.Preview + `")`
@@ -577,6 +558,22 @@ func (a *App) awaitReport(ctx context.Context, self, sideID string, before int, 
 		case <-tick.C:
 		}
 	}
+}
+
+// arrivalInput is the input object a release carries for the newest arrival
+// a wait saw: its source, how it reached the room, how many inputs arrived
+// since the wait began, and its id and preview when it has them. The
+// sidekick and critic releases answer the same shape.
+func arrivalInput(arrival valueobject.InputArrival, since uint64) (input map[string]any, count uint64) {
+	count = arrival.Seq - since
+	input = map[string]any{"source": arrival.Source, "via": arrival.Via, "count": count}
+	if arrival.InputID != "" {
+		input["inputId"] = arrival.InputID
+	}
+	if arrival.Preview != "" {
+		input["preview"] = arrival.Preview
+	}
+	return input, count
 }
 
 // questionRelease answers a wait with the sidekick's open question: the

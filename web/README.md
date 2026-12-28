@@ -121,6 +121,7 @@ lib/
   api.js              fetch wrapper → ApiError(status, code, message); timeouts
   socket.js           reconnecting turn socket
   chat.js             controller: routing, rooms, every socket command and frame
+  recovery.js         one flow that catches a room up after a drop, a wake, or a reopen
   views.js            a thread's draft, side pane, and dismissed questions, kept on the server
   turn.js             frames/history → transcript items; tool summaries
   markdown.js         block-incremental Markdown → sanitized DOM
@@ -433,9 +434,8 @@ not-found view (`MissingView`).
   preload exposed `window.nusashellDesktop.windowControl`
   (`lib/desktopshell.js`), so a browser never sees the buttons.
 - **Side panels.** On desktop the threads sidebar and the thread's side
-  pane (Browser/Files/Git/Board/Terminal/Workers; Board only in a project, Git
-  only when a folder of the place is a repository, Workers only while the thread
-  has workers) drag from a divider on the panel's edge
+  pane (Browser/Files/Git/Board/Terminal; Board only in a project, Git
+  only when a folder of the place is a repository) drag from a divider on the panel's edge
   next to the chat; the handle also takes arrow keys (Shift for bigger
   steps, Home/End for the bounds), and the width is remembered. Its centre
   line alone marks hover, drag, and keyboard focus; it draws no outline. The
@@ -579,12 +579,18 @@ reference demo `tests/growth-demo.test.mjs`:
 
 - **Paging** — `createPagedCollection` (`lib/paged.js`) owns the keyed
   collection: `loadFirst`/`loadNext` page through the contract's
-  `offset`/`cursor` paging, `place: 'prepend'` puts new pages at the
-  front, and `refreshHead()` refetches the first page and merges by
-  `keyOf` — held rows inside the head range that the page no longer
-  carries drop, page rows not held insert on the head side, and a page
-  sharing no key with the held rows resets the list. Controller state
-  restores from a bounded LRU (`lib/lru.js`, 50 keys).
+  `offset`/`cursor` paging and `place: 'prepend'` puts new pages at the
+  front. `refreshHead()` refetches the first page and merges by `keyOf`.
+  An offset list on the append side joins it with `mergeHead`: the page's
+  last row must be held and every held row above it must be on the page.
+  A page that does not prove this makes the controller read the held
+  range again, and so does a `loadNext` page that repeats a held row. The
+  paging offset is the number of held rows, so it follows an insert and a
+  row dropped by `updateItem`. The sidebar's thread list uses the same
+  `mergeHead` and also checks the server's total. On a cursor or prepend
+  list the page replaces the head range, and a page that shares no key
+  with the held rows resets the list. Controller state restores from a
+  bounded LRU (`lib/lru.js`, 50 keys).
 - **Windowing** — `WindowedList` (`components/windowed-list.js`) owns
   its scroll element: a focusable root with `role="list"` that mounts
   only the rows around the viewport plus overscan and pads the rest
@@ -601,6 +607,12 @@ reference demo `tests/growth-demo.test.mjs`:
   `createPagedCollection` must be a module-level function or memoized —
   an inline arrow defeats the memo on every render, the same trap as
   `text` in `searchItems`.
+- **A list inside a pane that already scrolls** uses `WindowedRows`
+  (`components/windowed-rows.js`): the sidebar's Threads section is one. It
+  takes the pane's ref as `scroller`, mounts the rows around the visible part
+  of that pane, and keeps the focused row, its neighbours, and a dragged row
+  mounted wherever the pane scrolls. The caller holds `heights`, a Map, so a
+  list that unmounts for a search comes back at the same row.
 - A Settings page whose list is the page marks its root `data-fill`
   (`styles/app.css`): the page takes the screen's height and the list
   inside is the one thing that scrolls. Memory does this, and Skills on a

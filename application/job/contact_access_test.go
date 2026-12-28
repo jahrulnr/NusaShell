@@ -397,28 +397,29 @@ type scriptedTurn struct {
 	tool  string
 }
 
-func (s *scriptedTurn) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *scriptedTurn) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	s.calls++
 	if s.calls == 1 && s.tool != "" {
 		m, err := entity.NewMessage(enum.RoleAssistant, "calling "+s.tool)
 		if err != nil {
-			return err
+			return tr, err
 		}
 		call, err := entity.NewToolCall("call_1", s.tool, `{}`, enum.TooltypeOrigin)
 		if err != nil {
-			return err
+			return tr, err
 		}
 		if err := m.AddToolCall(call); err != nil {
-			return err
+			return tr, err
 		}
 		m.SetFinishReason(enum.FinishReasonToolCalls)
-		conv.Append(m)
-		return nil
+		tr.Message = &m
+		return tr, nil
 	}
 	m, _ := entity.NewMessage(enum.RoleAssistant, "done")
 	m.SetFinishReason(enum.FinishReasonStop)
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
 }
 
 // spyTool records whether the executor ran and answers with fixed text.

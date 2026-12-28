@@ -271,36 +271,11 @@ func (s *server) models(c *gin.Context) {
 	c.JSON(200, toModelCatalog(out))
 }
 
-// catalogDefaultWire is the model a turn uses when the catalog is unknown.
-type catalogDefaultWire struct {
-	ID string `json:"id"`
-	By string `json:"by"`
-}
-
-// modelCatalogWire is the ModelCatalog document. Data is present only for
-// a known catalog, and an empty slice there means the runtime offers no
-// models. Unknown omits data; an empty list is not that answer.
-type modelCatalogWire struct {
-	Status  string              `json:"status"`
-	Source  string              `json:"source"`
-	Data    *[]appagent.Model   `json:"data,omitempty"`
-	Default *catalogDefaultWire `json:"default,omitempty"`
-	Reason  string              `json:"reason,omitempty"`
-}
-
-func toModelCatalog(in appagent.ModelList) modelCatalogWire {
-	w := modelCatalogWire{Status: in.Status, Source: in.Source, Reason: in.Reason}
+func toModelCatalog(in appagent.ModelList) transport.ModelCatalog[appagent.Model] {
 	if in.Status == "known" {
-		rows := in.Models
-		if rows == nil {
-			rows = []appagent.Model{}
-		}
-		w.Data = &rows
-		return w
+		return transport.KnownCatalog(in.Source, in.Models)
 	}
-	w.Default = &catalogDefaultWire{ID: in.DefaultID, By: in.DefaultBy}
-	w.Reason = in.Reason
-	return w
+	return transport.UnknownCatalog[appagent.Model](in.Source, in.DefaultID, in.DefaultBy, in.Reason)
 }
 
 // options answers the agent's own session options — modes and config —

@@ -53,25 +53,26 @@ type snapSvc struct {
 	folded bool
 }
 
-func (s *snapSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *snapSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	if s.live != nil && conv != s.live {
 		s.folded = true
 		m, _ := entity.NewMessage(enum.RoleAssistant, "handoff: earlier screenshots summarized")
-		conv.Append(m)
-		return nil
+		tr.Message = &m
+		return tr, nil
 	}
 	s.calls++
 	m, _ := entity.NewMessage(enum.RoleAssistant, "working")
 	if s.calls == 1 {
 		tc, err := entity.NewToolCall("snap1", "snap", `{}`, enum.TooltypeOrigin)
 		if err != nil {
-			return err
+			return tr, err
 		}
 		m.AddToolCall(tc)
 		m.SetFinishReason(enum.FinishReasonToolCalls)
 	}
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
 }
 
 func snapRoom(t *testing.T, d Deps, userImages, extra int) *aggregate.Conversation {
@@ -245,11 +246,12 @@ type mediaCountSvc struct {
 	seen int
 }
 
-func (s *mediaCountSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *mediaCountSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	s.seen = conv.MediaCount(enum.ModalityImage)
 	m, _ := entity.NewMessage(enum.RoleAssistant, "done")
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
 }
 
 func TestUserAttachmentsRespectMaxImages(t *testing.T) {
@@ -313,7 +315,8 @@ type imageLimitSvc struct {
 	folds []int
 }
 
-func (s *imageLimitSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *imageLimitSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+	var tr entity.TextReply
 	n := conv.MediaCount(enum.ModalityImage)
 	if conv == s.live {
 		s.turns = append(s.turns, n)
@@ -321,12 +324,12 @@ func (s *imageLimitSvc) Send(_ context.Context, conv *aggregate.Conversation, _ 
 		s.folds = append(s.folds, n)
 	}
 	if n > s.limit {
-		return apperror.New(413, "too many images in one request for this model", errors.New("refused"))
+		return tr, apperror.New(413, "too many images in one request for this model", errors.New("refused"))
 	}
 	m, _ := entity.NewMessage(enum.RoleAssistant, "done")
 	m.SetFinishReason(enum.FinishReasonStop)
-	conv.Append(m)
-	return nil
+	tr.Message = &m
+	return tr, nil
 }
 
 // Every image rides until a host refuses the count. The thread then folds and

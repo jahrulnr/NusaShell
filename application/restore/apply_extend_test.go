@@ -69,11 +69,11 @@ func stageExtend(t *testing.T, storage string, files map[string]string, cats []v
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := reporestore.WritePending(staging, &reporestore.PendingMarker{
-		State:      reporestore.PendingStaged,
-		Mode:       reporestore.ModeExtend,
+	if err := reporestore.WritePending(staging, &valueobject.RestoreMarker{
+		State:      valueobject.RestoreMarkerStaged,
+		Mode:       valueobject.RestoreModeExtend,
 		Categories: cats,
-		Manifest:   reporestore.PendingManifest{Files: len(files)},
+		Manifest:   valueobject.RestoreManifest{Files: len(files)},
 		Renames:    renames,
 	}); err != nil {
 		t.Fatal(err)
@@ -90,10 +90,9 @@ func extendDepsFor(storage string, fs drepo.RestoreFS, now time.Time, hook func(
 		d.FS = fs
 	}
 	d.Now = func() time.Time { return now }
-	d.OpenAppDB = func(context.Context, string) (*sql.DB, error) {
+	d.Storage = reporestore.NewStorage(storage, d.FS, func(context.Context, string) (*sql.DB, error) {
 		return nil, errors.New("extend apply must never open nusashell.db")
-	}
-	d.Auth = nil
+	}, nil, composeSteps())
 	return d
 }
 
@@ -284,7 +283,7 @@ func TestApplyExtendSuccess(t *testing.T) {
 		t.Fatalf("outcome %+v result %+v", outcome, outcome.Result)
 	}
 	res := outcome.Result
-	if res.State != reporestore.ResultSucceeded || res.Mode != reporestore.ModeExtend {
+	if res.State != valueobject.RestoreSucceeded || res.Mode != valueobject.RestoreModeExtend {
 		t.Fatalf("result %+v", res)
 	}
 
@@ -406,7 +405,7 @@ func TestApplyExtendCrashThenRecover(t *testing.T) {
 			if step == "read" || step == "mark" {
 				// The apply never began: the marker still says staged,
 				// Recover is a no-op, and a fresh ApplyExtend completes.
-				if marker.State != reporestore.PendingStaged {
+				if marker.State != valueobject.RestoreMarkerStaged {
 					t.Fatalf("marker state %s", marker.State)
 				}
 				if out := Recover(context.Background(), deps); out.Applied || out.RolledBack {
@@ -420,11 +419,11 @@ func TestApplyExtendCrashThenRecover(t *testing.T) {
 			}
 
 			// Mid/late crash: Recover must roll everything back by facts.
-			if marker.State != reporestore.PendingApplying {
+			if marker.State != valueobject.RestoreMarkerApplying {
 				t.Fatalf("marker state %s", marker.State)
 			}
 			out := Recover(context.Background(), extendDepsFor(st, nil, now, nil))
-			if !out.RolledBack || out.Result.State != reporestore.ResultFailed {
+			if !out.RolledBack || out.Result.State != valueobject.RestoreFailed {
 				t.Fatalf("recover outcome %+v result %+v", out, out.Result)
 			}
 			after := hashTree(t, st)
@@ -523,7 +522,7 @@ func TestApplyExtendCorruptRoomRefuses(t *testing.T) {
 	before := hashTree(t, storage)
 
 	out := ApplyExtend(context.Background(), extendDepsFor(storage, nil, now, nil))
-	if out.Result.State != reporestore.ResultFailed || !out.RolledBack {
+	if out.Result.State != valueobject.RestoreFailed || !out.RolledBack {
 		t.Fatalf("outcome %+v result %+v", out, out.Result)
 	}
 	after := hashTree(t, storage)
@@ -587,7 +586,7 @@ func TestApplyExtendSymlinkParentRefused(t *testing.T) {
 	}, []valueobject.BackupCategory{valueobject.BackupUploads}, nil)
 
 	out := ApplyExtend(context.Background(), extendDepsFor(storage, nil, now, nil))
-	if out.Result.State != reporestore.ResultFailed || !out.RolledBack {
+	if out.Result.State != valueobject.RestoreFailed || !out.RolledBack {
 		t.Fatalf("outcome %+v result %+v", out, out.Result)
 	}
 	if _, err := os.Stat(filepath.Join(outside, "evil.txt")); !os.IsNotExist(err) {
@@ -694,7 +693,7 @@ func TestApplyPreRestoreDirCollision(t *testing.T) {
 	deps := applyDepsFor(targetStorage, targetConfig, nil)
 	deps.Now = func() time.Time { return now }
 	out := Apply(context.Background(), deps)
-	if out.Result.State != reporestore.ResultFailed {
+	if out.Result.State != valueobject.RestoreFailed {
 		t.Fatalf("result %+v", out.Result)
 	}
 	// Live tree untouched apart from the result record.
@@ -748,9 +747,9 @@ func TestRecoverBothTreesWithoutOldMoved(t *testing.T) {
 	}
 	// A marker claiming applying WITHOUT the recorded move — the
 	// pre-restore dir may be foreign.
-	if err := reporestore.WritePending(staging, &reporestore.PendingMarker{
-		State:         reporestore.PendingApplying,
-		Mode:          reporestore.ModeReplace,
+	if err := reporestore.WritePending(staging, &valueobject.RestoreMarker{
+		State:         valueobject.RestoreMarkerApplying,
+		Mode:          valueobject.RestoreModeReplace,
 		PreRestoreDir: preDir,
 		OldMoved:      false,
 	}); err != nil {
@@ -761,7 +760,7 @@ func TestRecoverBothTreesWithoutOldMoved(t *testing.T) {
 	if out.RolledBack {
 		t.Fatalf("recover claimed rollback on unproven facts: %+v", out)
 	}
-	if out.Result.State != reporestore.ResultFailed {
+	if out.Result.State != valueobject.RestoreFailed {
 		t.Fatalf("result %+v", out.Result)
 	}
 	// Both trees survive byte-for-byte.
@@ -819,12 +818,12 @@ func TestRecoverConfigFromStagingNotPreDir(t *testing.T) {
 	if err := os.WriteFile(configPath, merged, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(staging, reporestore.PreviousConfigName), origConfig, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(staging, valueobject.PreviousConfigName), origConfig, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := reporestore.WritePending(staging, &reporestore.PendingMarker{
-		State:         reporestore.PendingApplying,
-		Mode:          reporestore.ModeReplace,
+	if err := reporestore.WritePending(staging, &valueobject.RestoreMarker{
+		State:         valueobject.RestoreMarkerApplying,
+		Mode:          valueobject.RestoreModeReplace,
 		PreRestoreDir: preDir,
 		OldMoved:      true,
 	}); err != nil {
@@ -940,7 +939,7 @@ func TestConfirmExtendEndToEnd(t *testing.T) {
 	if err != nil || marker == nil {
 		t.Fatalf("marker: %v %v", marker, err)
 	}
-	if marker.Mode != reporestore.ModeExtend || len(marker.Categories) != 2 {
+	if marker.Mode != valueobject.RestoreModeExtend || len(marker.Categories) != 2 {
 		t.Fatalf("marker %+v", marker)
 	}
 	var cNewRename *valueobject.RoomRename
@@ -965,10 +964,9 @@ func TestConfirmExtendEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	deps := applyDepsFor(targetStorage, targetConfig, nil)
-	deps.OpenAppDB = func(context.Context, string) (*sql.DB, error) {
+	deps.Storage = reporestore.NewStorage(targetStorage, deps.FS, func(context.Context, string) (*sql.DB, error) {
 		return nil, errors.New("extend apply must never open nusashell.db")
-	}
-	deps.Auth = nil
+	}, nil, composeSteps())
 	out := ApplyExtend(context.Background(), deps)
 	if !out.Applied {
 		t.Fatalf("apply %+v result %+v", out, out.Result)

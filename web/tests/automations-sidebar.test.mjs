@@ -296,3 +296,29 @@ test('a new head row with two pages held reloads before Load more without duplic
     assert.deepEqual(rowsIn(automationList(host)), [rows.at(-1).id]);
   } finally { unmount(host); }
 });
+
+test('an unannounced new automation room makes Load more read the held range again instead of repeating a row', async () => {
+  const rows = Array.from({ length: 90 }, (_, i) => autoRoom(i));
+  mockApi({
+    'GET /api/conversations': (call) => {
+      const url = new URL(call.url, 'http://test');
+      if (url.searchParams.get('automationRooms') !== 'true') return { data: [], page: { offset: 0, limit: 30, total: 0, hasMore: false } };
+      const offset = Number(url.searchParams.get('offset') || 0);
+      const limit = Number(url.searchParams.get('limit') || 30);
+      const data = rows.slice(offset, offset + limit);
+      return { data, page: { offset, limit, total: rows.length, hasMore: offset + data.length < rows.length } };
+    },
+    'GET /api/projects': { data: [] },
+    'GET /api/boss': { status: {} },
+  });
+  await loadAutomationRooms();
+  assert.equal(state.automationRooms.items.length, 30);
+  // A new automation room at the head, with no refresh in between: the page
+  // at offset 30 now starts with a row the collection already holds.
+  rows.unshift(room('c_auto_new_head', 'Automation new head', { automationRoom: true }));
+  await loadAutomationRooms(true);
+  const ids = state.automationRooms.items.map((x) => x.id);
+  assert.equal(new Set(ids).size, ids.length, 'the moved list duplicated a row: ' + ids.join(','));
+  // The held range plus one page: the 30 held rows and the page above them.
+  assert.deepEqual(ids, rows.slice(0, 60).map((x) => x.id), 'the held range was not read back in the server order');
+});

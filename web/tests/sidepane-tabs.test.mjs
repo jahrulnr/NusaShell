@@ -38,16 +38,15 @@ async function until(what, ok, tries = 200) {
   assert.fail('timed out waiting for ' + what);
 }
 
-// A project thread whose folder git serves and which has a worker: all six
-// tabs. A plain thread drops projectId, the repo answer, and the worker.
-const room = ({ project = true, workers = true } = {}) => ({
+// A project thread whose folder git serves: all five tabs. A plain
+// thread drops projectId and the repo answer.
+const room = ({ project = true } = {}) => ({
   key: 'c1', id: 'c1',
   info: { projectId: project ? 'p1' : '', workspace: '/w' },
-  workers: workers ? { items: [{ id: 'w1' }] } : { items: [] },
   panes: {}, sel: {},
 });
 
-const mountPane = async (r, setPane = () => {}, repo = true, count = 6) => {
+const mountPane = async (r, setPane = () => {}, repo = true, count = 5) => {
   mockApi({
     'GET /api/git': { roots: repo ? [{ path: '/w', available: true }] : [] },
     'GET /api/roots': { roots: ['/w'] },
@@ -68,13 +67,13 @@ beforeEach(() => {
   state.toasts = [];
 });
 
-test('a project thread with a repo and workers shows all six tabs in order, close outside the strip', async () => {
+test('a project thread with a repo shows all five tabs in order, close outside the strip', async () => {
   const host = await mountPane(room());
   try {
     const strip = host.querySelector('[role="tablist"]');
     assert.equal(strip.getAttribute('aria-label'), 'Side pane tabs');
     assert.deepEqual(tabs(host).map((t) => t.getAttribute('aria-label')),
-      ['Browser', 'Files', 'Git', 'Board', 'Terminal', 'Workers']);
+      ['Browser', 'Files', 'Git', 'Board', 'Terminal']);
     const close = closeButton(host);
     assert.ok(close, 'the close button rendered');
     assert.equal(strip.contains(close), false, 'the close button must sit outside the scrolling strip');
@@ -82,7 +81,7 @@ test('a project thread with a repo and workers shows all six tabs in order, clos
 });
 
 test('a plain thread drops the gated tabs', async () => {
-  const host = await mountPane(room({ project: false, workers: false }), () => {}, false, 3);
+  const host = await mountPane(room({ project: false }), () => {}, false, 3);
   try {
     assert.deepEqual(tabs(host).map((t) => t.getAttribute('aria-label')), ['Browser', 'Files', 'Terminal']);
   } finally { unmount(host); }

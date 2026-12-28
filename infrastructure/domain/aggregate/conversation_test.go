@@ -868,7 +868,6 @@ func TestConversationSandboxed(t *testing.T) {
 	for name, mark := range map[string]func(*Conversation) error{
 		"studio":   func(c *Conversation) error { return c.SetStudio(enum.ModelTypeImage) },
 		"review":   func(c *Conversation) error { return c.SetReviewOf("conv:c_src") },
-		"worker":   func(c *Conversation) error { return c.SetWorker("c_parent", "", "", false) },
 		"sidekick": func(c *Conversation) error { return c.SetSidekickOf("c_lead") },
 		"watch":    func(c *Conversation) error { return c.SetWatchOf("c_resident") },
 		"resident": func(c *Conversation) error { c.SetResident(true); return nil },

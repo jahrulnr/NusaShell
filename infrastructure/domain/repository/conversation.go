@@ -54,15 +54,6 @@ type ConversationInfo struct {
 	// decorated by the application on the skill builds list; storage never
 	// holds it.
 	BuildOutcome *SkillBuildOutcome
-	// WorkerOf is the parent room this ephemeral worker reports its
-	// settlement to; empty = not a worker. WorkerGroup is the spawner's
-	// label for the worker set, WorkerEnvelope the capability boundary its
-	// turns run under, and WorkerNotify whether the settlement also
-	// reaches the parent's origin chat.
-	WorkerOf       string
-	WorkerGroup    string
-	WorkerEnvelope enum.WorkerEnvelope
-	WorkerNotify   bool
 	// SidekickID is the sidekick room of a lead, once its first handoff
 	// opened one. The application decorates it; storage never holds it.
 	SidekickID string
@@ -486,11 +477,6 @@ type Conversation interface {
 	// mark and reverse-index retirement change. A repeated detach of the
 	// same room never moves the first timestamp.
 	DetachSidekick(ctx context.Context, id, leadID string, at time.Time) error
-
-	// Workers returns the ephemeral worker rooms parentID spawned, in
-	// spawn order. The lookup is indexed like Sidekick's; a stale entry —
-	// a room that is gone or no longer names this parent — drops out.
-	Workers(ctx context.Context, parentID string) ([]ConversationInfo, error)
 
 	// List returns infos for all stored conversations, newest activity
 	// first — backs the conversation list UI.

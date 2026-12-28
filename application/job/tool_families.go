@@ -111,7 +111,7 @@ func mustToolLoadSchema() valueobject.ToolSchema {
 		". A loaded family's tools become callable natively from the next request and stay loaded for the rest of the room's life; call it when the task needs a capability the loaded tools lack."
 	parameters := `{"type":"object","additionalProperties":false,"required":["families"],"properties":{"families":{"type":"array","minItems":1,"uniqueItems":true,"items":{"type":"string","enum":[` +
 		strings.Join(quoted, ",") + `]}}}}`
-	return mustMCPSchema(toolLoadTool, description, parameters, valueobject.ReadOnly())
+	return mustMCPSchema(toolLoadTool, description, parameters)
 }
 
 // toolLoad runs one tool_load call: validate the requested families
@@ -172,7 +172,7 @@ func (d Deps) toolLoad(ctx context.Context, convID string, conv *aggregate.Conve
 	// A member a gate still holds back (a board tool outside a project,
 	// say) is honestly absent.
 	tools := []string{}
-	for _, s := range roomToolSchemas(ctx, conv, driver, d.SummaryTool).wire {
+	for _, s := range roomToolSchemas(ctx, conv, driver, d.SummaryTool, d.FusionHasCritic(ctx, conv)).wire {
 		if fam := deferredFamily(s.Name(), resident); fam != "" && requested[fam] {
 			tools = append(tools, s.Name())
 		}
@@ -200,7 +200,7 @@ const builtinInventoryTool = "builtin_inventory"
 // room's exempt chat family is never listed. "" while a room that never
 // had deferred members has nothing to say; once it has, an emptied list
 // reports itself so the model never trusts a stale one.
-func builtinInventoryText(ctx context.Context, conv *aggregate.Conversation, driver EnvironmentDriver) string {
+func builtinInventoryText(ctx context.Context, conv *aggregate.Conversation, driver EnvironmentDriver, hasCritic bool) string {
 	resident := conv.Resident()
 	active := make(map[string]bool, len(conv.ToolFamilies()))
 	for _, name := range conv.ToolFamilies() {
@@ -217,7 +217,7 @@ func builtinInventoryText(ctx context.Context, conv *aggregate.Conversation, dri
 		}
 		members := []string{}
 		for _, s := range driver.CoreToolSchemas() {
-			if f.member(s.Name()) && s.CallableByAgent() && roomAdmitsTool(conv, s) && restrictedToolAllowed(ctx, s) {
+			if f.member(s.Name()) && s.CallableByAgent() && roomAdmitsTool(conv, s, hasCritic) && restrictedToolAllowed(ctx, s) {
 				members = append(members, s.Name())
 			}
 		}

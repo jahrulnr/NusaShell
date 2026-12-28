@@ -3,7 +3,7 @@
 // calls fold into collapsible "work" groups between prose.
 import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { renderInto, renderUserInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
-import { historyItems, liveHistory, liveSegments, joinText, group, joinLiveWork, thoughtRuns, foldGhosts, placeSubagents, applyLiveEnd, toolEnding, userLayout, chatOrigin, provenance, senderHead, turnEndDetails, turnSeconds, isQuietReply, foldHeartbeats, ownerResolution, reminderBody, reminderBodies, COMPACTING, askInline, replyPace } from '../lib/turn.js';
+import { historyItems, liveHistory, liveSegments, joinText, group, joinLiveWork, thoughtRuns, foldGhosts, placeSubagents, applyLiveEnd, toolEnding, chatOrigin, provenance, senderHead, turnEndDetails, turnSeconds, isQuietReply, foldHeartbeats, ownerResolution, reminderBody, reminderBodies, COMPACTING, askInline, replyPace } from '../lib/turn.js';
 import { queuedFor, watchQueued } from '../lib/queued.js';
 import { ToolRow, SubagentCard, DelegatedRow, Clip } from './toolcard.js';
 import { Attachments, ToolMedia } from './media.js';
@@ -698,15 +698,14 @@ function EditSheet({ room, msg, text, onClose }) {
 // sender's words alone, rendered literally.
 function UserMessage({ id, room, msg, text, refs, files, annotations, pending, steer, enter = false, origin = {} }) {
   const [editing, setEditing] = useState(false);
-  // Where this message's uploads belong, and whether it is the owner's to
-  // rewrite: the server marks a prompt from another sender (userType 'relay'
-  // or 'dispatch'), and lib/turn.js says what that means for the layout.
-  const layout = userLayout(origin);
-  const own = !layout.foreign;
+  // Layout says who the line is from — another thread, an automation, the
+  // board, a linked chat, the owner. Whether it may be rewritten is the
+  // server's answer on the line itself: editable is true only where
+  // turn.edit accepts this message as its target.
   // A steered input is not a prompt the owner can rewrite either: it was
   // folded into the turn that already consumed it, and the bubble drawn from
   // the journal never offers an edit.
-  const canEdit = msg && !steer && own && !isBusy(room);
+  const canEdit = !!msg?.editable && !steer && !isBusy(room);
   const attList = files ? files.filter((f) => !f.pickId) : msg?.attachments;
   const annList = annotations || (files ? files.filter((f) => f.pickId) : msg?.annotations);
   const hasExtras = !!(attList?.length || annList?.length);
@@ -1253,10 +1252,13 @@ export function Transcript({ room, scroller, onAnchorLost }) {
   })();
   // A run of all-clear heartbeats in history is one row; the live turn is
   // never folded, so a heartbeat in progress is seen as it works.
-  let items = foldHeartbeats(group(joinText(foldGhosts(placeSubagents(applyLiveEnd(hist, r.live), { blind: workingBlind(r) })))), { running: !!(r.live && !r.live.terminal) });
+  let items = foldHeartbeats(group(joinText(foldGhosts(placeSubagents(applyLiveEnd(hist, r.live), { blind: workingBlind(r) }))), r.workHeads), { running: !!(r.live && !r.live.terminal) });
   let liveGroups = group(joinText(foldGhosts(placeSubagents(liveItems, liveEnd))));
   const liveRunning = !!(r.live && !r.live.terminal);
-  if (liveRunning) ({ items, liveGroups } = joinLiveWork(items, liveGroups));
+  // The turn's own prompt, drawn from the live copy, sits between the two: work
+  // in front of it belongs to the turn before.
+  const livePrompt = !!(r.live?.userText || r.live?.userFiles?.length || r.live?.userAnnotations?.length);
+  if (liveRunning && !livePrompt) ({ items, liveGroups } = joinLiveWork(items, liveGroups));
   // A finished turn ends with a button that copies what it said, as the
   // Markdown it was written in; a running turn gets one once it ends.
   // The same row carries the reply's rating pair — bound to the stored
@@ -1500,7 +1502,7 @@ export function Transcript({ room, scroller, onAnchorLost }) {
   // offered only once the latest answer has settled.
   const lastUser = [...r.messages].reverse().find((m) => m.role === 'user');
   const lastAnswer = lastUser && [...r.messages].reverse().find((m) => m.role === 'assistant' && new Date(m.at || 0) >= new Date(lastUser.at || 0));
-  const canRegenerate = r.info?.runtime === 'studio' && !!lastUser && userLayout(provenance(lastUser)).editable && !!lastAnswer && !isBusy(r) && !r.live && !r.pendingOpen;
+  const canRegenerate = r.info?.runtime === 'studio' && !!lastUser?.editable && !!lastAnswer && !isBusy(r) && !r.live && !r.pendingOpen;
   const regenerate = () => editMessage(r, lastUser, storedEditBody(lastUser), fileAttachments(lastUser));
   return html`<div class="flex flex-col gap-4 py-6">
     ${r.hist.more && html`<div ref=${sentinel} aria-busy=${r.hist.loadingEarlier ? 'true' : 'false'} aria-label="Earlier messages">
@@ -1526,7 +1528,7 @@ export function Transcript({ room, scroller, onAnchorLost }) {
       </${RecycledRow}>`;
     })}
     ${!!(r.pendingOpen?.text || r.pendingOpen?.files?.length) && r.pendingOpen.kind === 'send' && html`<${UserMessage} id=${'pending:' + r.id} room=${r} text=${r.pendingOpen.text} refs=${r.pendingOpen.references} files=${r.pendingOpen.files} pending enter />`}
-    ${!!(r.live?.userText || r.live?.userFiles?.length || r.live?.userAnnotations?.length) && html`<${UserMessage} id=${'live:' + r.id} room=${r} text=${r.live.userText} refs=${r.live.userRefs} files=${r.live.userFiles} annotations=${r.live.userAnnotations} pending=${!r.live.terminal} />`}
+    ${livePrompt && html`<${UserMessage} id=${'live:' + r.id} room=${r} text=${r.live.userText} refs=${r.live.userRefs} files=${r.live.userFiles} annotations=${r.live.userAnnotations} pending=${!r.live.terminal} />`}
     ${liveGroups.map((it, i) => html`<${RecycledRow} key=${'live:' + it.id} rowKey=${'live:' + it.id} scroller=${scroller} estimate=${estimateRowHeight(it)} initiallyMounted=${i >= liveGroups.length - START_ROWS}>
       ${withCopy(liveEnds)(it, i, !r.live.terminal && i === liveGroups.length - 1)}
     </${RecycledRow}>`)}

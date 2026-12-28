@@ -46,9 +46,9 @@ const (
 // flight. The provider and credential are re-resolved on every ping: the
 // provider or model may be gone, the endpoint may have moved, or the
 // project may now allow local models only. The room's aggregate is never
-// touched — each ping sends a fresh RequestCopy, so appends and usage stay
-// on the copy, and no event is published.
-func (d Deps) cachePing(turnCtx context.Context, convID string, request *aggregate.Conversation, driver EnvironmentDriver, prov *aggregate.Provider, model entity.Model, style enum.Style, svc dservice.TextModelService) func(context.Context) (time.Time, error) {
+// touched — each ping sends a fresh RequestCopy and reads the reply itself,
+// and no event is published.
+func (d Deps) cachePing(turnCtx context.Context, convID string, request *aggregate.Conversation, driver EnvironmentDriver, prov *aggregate.Provider, model entity.Model, svc dservice.TextModelService) func(context.Context) (time.Time, error) {
 	capped := model
 	out := cachePingOutputTokens
 	capped.SetMaxOutputTokens(&out)
@@ -71,22 +71,23 @@ func (d Deps) cachePing(turnCtx context.Context, convID string, request *aggrega
 		}
 		fresh := request.RequestCopy(len(request.Messages()), request.Tools())
 		start := time.Now()
-		before := fresh.Usage()
 		sent := 0
-		sendErr := svc.Send(valueobject.WithCallPurpose(callCtx, enum.CallPurposeKeepAlive),
+		reply, sendErr := svc.Send(valueobject.WithCallPurpose(callCtx, enum.CallPurposeKeepAlive),
 			fresh, newProv, bearer.Token, bearer.AccountID, capped, func(ev event.TurnEvent) {
 				sent += len(ev.Delta())
 				if sent > cachePingMaxOutputBytes {
 					cancel()
 				}
 			})
-		after := fresh.Usage()
-		read := after.CacheReadTokens() - before.CacheReadTokens()
-		prompt := after.InputTokens() - before.InputTokens() + read + after.CacheWriteTokens() - before.CacheWriteTokens()
+		// The reply is the attempt: its usage decides the verdict, its ttl
+		// the new expiry. A refusal the copy inherited stays refused.
+		read := reply.Usage.CacheReadTokens()
+		prompt := reply.Usage.InputTokens() + read + reply.Usage.CacheWriteTokens()
 		// The verdict is the usage, not the Send error: a reply cut at
 		// cachePingMaxOutputBytes ends as an error although the cache was read.
 		if read > 0 && read*2 >= prompt {
-			return start.Add(model.PromptCacheLifetime(style, newProv.Endpoint(), fresh.PromptCacheRejected())), nil
+			rejected := reply.PromptCacheRejected || fresh.PromptCacheRejected()
+			return start.Add(model.PromptCacheLifetime(reply.CacheTTL, newProv.Endpoint(), rejected)), nil
 		}
 		if sendErr != nil {
 			return time.Time{}, sendErr

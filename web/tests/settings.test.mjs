@@ -339,15 +339,15 @@ test('the Notifications card renders server categories and writes their leaves',
     assert.ok(doc.body.textContent.includes('An agent asks for permission to go on.'), 'the event is not explained');
     assert.equal(switchButton('Turn failed').getAttribute('aria-checked'), 'false');
     assert.equal(switchButton('Approval needed').getAttribute('aria-checked'), 'true');
-    assert.ok(switchButton('Sidekick and worker turns'), 'the sidekick row is missing');
-    assert.equal(switchButton('Sidekick and worker turns').getAttribute('aria-checked'), 'false');
+    assert.ok(switchButton('Sidekick turns'), 'the sidekick row is missing');
+    assert.equal(switchButton('Sidekick turns').getAttribute('aria-checked'), 'false');
 
     switchButton('Approval needed').click();
     await until(() => calls.some((c) => c.method === 'PATCH'), 'the toggle wrote nothing');
     assert.deepEqual(calls.find((c) => c.method === 'PATCH').body,
       { values: { 'notifications.events.approval': 'off' } });
 
-    switchButton('Sidekick and worker turns').click();
+    switchButton('Sidekick turns').click();
     await until(() => calls.filter((c) => c.method === 'PATCH').length === 2, 'the sidekick toggle wrote nothing');
     assert.deepEqual(calls.at(-1).body, { values: { 'notifications.sidekick': 'on' } });
   } finally {

@@ -129,7 +129,7 @@ func (d Deps) compact(ctx context.Context, convID string, conv *aggregate.Conver
 	// zero (no known window) sends the history whole. Only the summary
 	// executor is the fold's; a turn's summary call is refused in
 	// dispatch, and the fold's own loop refuses every other tool name.
-	list := roomToolSchemas(ctx, conv, driver, summary).wire
+	list := roomToolSchemas(ctx, conv, driver, summary, d.FusionHasCritic(ctx, conv)).wire
 	// The fold encodes the room's history exactly as the turn does: the
 	// catalog model plus what this room proved the provider refuses, so a
 	// refused attachment folds to the same placeholder the turn sent.
@@ -222,10 +222,12 @@ func (d Deps) compact(ctx context.Context, convID string, conv *aggregate.Conver
 				return "", apperror.New(408, "compaction canceled", err)
 			}
 			before := len(scratch.Messages())
-			if err := svc.Send(valueobject.WithCallPurpose(ctx, enum.CallPurposeCompact), scratch, prov, bearer.Token, bearer.AccountID, wire, nil); err != nil {
+			reply, sendErr := svc.Send(valueobject.WithCallPurpose(ctx, enum.CallPurposeCompact), scratch, prov, bearer.Token, bearer.AccountID, wire, nil)
+			scratch.ApplyReply(reply)
+			if sendErr != nil {
 				// The provider counts differently than the estimate:
 				// believe it, and send a smaller handoff.
-				if apperror.As(err).StatusCode() == 413 && budget > 1 {
+				if apperror.As(sendErr).StatusCode() == 413 && budget > 1 {
 					budget /= 2
 					if scratch, err = fitted(); err != nil {
 						return "", err
@@ -235,14 +237,14 @@ func (d Deps) compact(ctx context.Context, convID string, conv *aggregate.Conver
 				// A provider that refuses the replayed reasoning would refuse
 				// every later turn as well, and this fold is what clears it:
 				// ask once more without the reasoning.
-				if apperror.As(err).StatusCode() == 400 && canSanitize && !stripped {
+				if apperror.As(sendErr).StatusCode() == 400 && canSanitize && !stripped {
 					stripped = true
 					if scratch, err = fitted(); err != nil {
 						return "", err
 					}
 					continue
 				}
-				return "", err
+				return "", sendErr
 			}
 			msgs := scratch.Messages()
 			if len(msgs) == before {

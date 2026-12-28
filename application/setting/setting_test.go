@@ -232,25 +232,13 @@ func TestSetManyThreadsFusionSwapsRuntimeAtomically(t *testing.T) {
 // roles': Set writes them and the stored document round-trips them. The
 // role's agent and fusion leaves exist in the defaults document but fail
 // validation on write — a worker runs on a provider runtime only.
-func TestSetWorkerModelLeaves(t *testing.T) {
-	app, path := newApp(t)
-	if _, err := app.SetMany(map[string]string{
-		"models.worker.provider": `"wp"`,
-		"models.worker.model":    `"wm"`,
-		"models.worker.effort":   `"low"`,
-	}); err != nil {
-		t.Fatalf("set worker role: %v", err)
-	}
-	var cfg config.Config
-	if err := cfg.Load(repoconfig.NewLocal(), path); err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Models.Worker.Provider != "wp" || cfg.Models.Worker.Model != "wm" || cfg.Models.Worker.Effort != "low" {
-		t.Fatalf("worker role = %+v", cfg.Models.Worker)
-	}
-	for _, leaf := range []string{"models.worker.agent", "models.worker.fusion"} {
+// The worker role is retired: its leaves are refused like any other unknown
+// leaf, so a settings PATCH cannot write one back.
+func TestSetWorkerRoleLeavesAreRefused(t *testing.T) {
+	app, _ := newApp(t)
+	for _, leaf := range []string{"models.worker.provider", "models.worker.model", "models.worker.effort"} {
 		if _, err := app.Set(leaf, `"x"`); err == nil {
-			t.Fatalf("set %s must be refused — a worker runs on a provider runtime", leaf)
+			t.Fatalf("set %s must be refused — the worker role is retired", leaf)
 		}
 	}
 }

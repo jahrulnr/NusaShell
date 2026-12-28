@@ -74,6 +74,18 @@ func Run(ctx context.Context, db *sql.DB, storageDir string, steps []Step) error
 	return nil
 }
 
+// Convert runs every step over a tree that carries no ledger — files staged
+// from a backup, whose version is unknown. Steps are idempotent, so a tree
+// that is already current is left as it is.
+func Convert(ctx context.Context, storageDir, backupDir string, steps []Step) error {
+	for _, s := range steps {
+		if err := s.Apply(ctx, storageDir, filepath.Join(backupDir, fmt.Sprintf("%d_%s", s.Version, s.Name))); err != nil {
+			return fmt.Errorf("file migration %d_%s: %w", s.Version, s.Name, err)
+		}
+	}
+	return nil
+}
+
 // ledger reads the applied steps: version → recorded name.
 func ledger(ctx context.Context, db *sql.DB) (map[int]string, error) {
 	rows, err := db.QueryContext(ctx, `SELECT version, name FROM file_migrations ORDER BY version`)

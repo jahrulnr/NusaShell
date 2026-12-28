@@ -118,6 +118,26 @@ func decodeUsage(u *UsageBody) (valueobject.Usage, error) {
 	return valueobject.NewUsage(coretext.TokenCount(u.InputTokens), coretext.TokenCount(u.CacheReadInputTokens), coretext.TokenCount(u.CacheCreationInputTokens), u.OutputTokens)
 }
 
+// updated is the usage after a later stream event. The counts are cumulative,
+// so a count the event names replaces the earlier one; message_delta may name
+// output_tokens alone, and the input and cache counts message_start gave stay.
+func (u *UsageBody) updated(next *UsageBody) *UsageBody {
+	if u == nil {
+		return next
+	}
+	merged := *next
+	if merged.InputTokens == nil {
+		merged.InputTokens = u.InputTokens
+	}
+	if merged.CacheReadInputTokens == nil {
+		merged.CacheReadInputTokens = u.CacheReadInputTokens
+	}
+	if merged.CacheCreationInputTokens == nil {
+		merged.CacheCreationInputTokens = u.CacheCreationInputTokens
+	}
+	return &merged
+}
+
 // rawUsage preserves Anthropic's disjoint input and cache counters exactly
 // as reported.
 func (u *UsageBody) rawUsage() valueobject.RawTokenUsage {
