@@ -13,7 +13,7 @@ const { html, render } = await import('/vendor/preact/htm-preact.mjs');
 const { state } = await import('../lib/store.js');
 const { openDiagram, FilePreview } = await import('../components/preview.js');
 const { Markdown } = await import('../components/transcript.js');
-const { copyDiagramImage, DIAGRAM_COPY_OK, DIAGRAM_COPY_FALLBACK, DIAGRAM_SOURCE_FAIL } = await import('../lib/diagram.js');
+const { copyDiagramImage, DIAGRAM_COPY_OK, DIAGRAM_COPY_FALLBACK, DIAGRAM_SOURCE_FAIL, validateDiagramSource } = await import('../lib/diagram.js');
 
 const SRC = 'graph TD\n  A[Start] --> B[End]';
 const BAD = 'graph TD\n  A --> B\n  click A callback "https://evil.example"';
@@ -327,4 +327,17 @@ test('copyDiagramImage answers download when the browser has no image clipboard'
   } finally {
     stub.restore();
   }
+});
+
+test('HTML in a label passes the gate, resources and behavior do not', () => {
+  const gate = (label) => validateDiagramSource(`graph TD\n  A["${label}"] --> B`);
+  for (const ok of ['a<br/>b', '<b>x</b>', '<span style=color:red>x</span>', '<b onclick=x>y</b>',
+    '+data: string', 'metadata:x', 'Docker image: nginx']) {
+    assert.equal(gate(ok), true, ok);
+  }
+  for (const bad of ['<a href=https://evil.example>x</a>', '<a href=javascript:x>y</a>',
+    'data:text/html,x', 'file:/etc/passwd']) {
+    assert.equal(gate(bad), false, bad);
+  }
+  assert.equal(validateDiagramSource('graph TD\n  A@{ img: "/api/files", label: "x" }'), false);
 });

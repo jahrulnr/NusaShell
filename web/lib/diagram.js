@@ -19,17 +19,15 @@ export function validateDiagramSource(source) {
   if (/^---[ \t]*\r?\n/.test(s) || /%%[ \t]*\{/.test(s)) return false;
   // click directives attach navigation/JS callbacks to nodes.
   if (/^[ \t]*click[ \t]+\S/im.test(s)) return false;
-  // img:/image: shape declarations load resources by URL (any scheme,
-  // including same-origin paths).
-  if (/\b(?:img|image)\s*:/i.test(s)) return false;
-  // External/dangerous resource syntax anywhere in the source.
-  if (/https?:\/\/|\/\/|javascript:|data:|file:|blob:|url\(|@import/i.test(s)) return false;
-  // HTML-like tags, literal or entity-encoded. Class-diagram stereotypes
-  // like <<interface>> are stripped first; arrow shapes never put a
-  // letter or ! right after '<' so they pass.
-  const deStereotyped = s.replace(/<<\s*[a-zA-Z][\w -]*\s*>>/g, '');
-  if (/<\/?[a-zA-Z!]/.test(deStereotyped)) return false;
-  if (/&(?:lt|#0*60|#x0*3c);?\s*\/?[a-zA-Z!]/i.test(s)) return false;
+  // img:/image: in an @{ … } shape declaration loads a resource by URL (any
+  // scheme, including same-origin paths). In a plain label they are words.
+  if (/@\{[\s\S]*\b(?:img|image)\s*:/i.test(s)) return false;
+  // External/dangerous resource syntax anywhere in the source. A URI has no
+  // space after its scheme, so "data: string" or "metadata:" stay text.
+  if (/https?:\/\/|\/\/|javascript:|\b(?:data|file|blob):(?!\s)|url\(|@import/i.test(s)) return false;
+  // HTML tags in labels are not checked here: Pele writes only SVG, dropping
+  // every tag and attribute it does not draw as a line break or text style,
+  // and sanitizeSvg scrubs what it writes.
   return true;
 }
 
