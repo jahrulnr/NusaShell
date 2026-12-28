@@ -8,6 +8,8 @@ NusaShell Desktop releases separately; its notes are in [desktop/CHANGELOG.md](d
 
 ## [Unreleased]
 
+- **A compacted thread is told how to find what the summary left out.** The checkpoint now points the assistant at a search of its own earlier messages, tool output included, before it reads back page by page.
+- **Team threads accept work from NusaBoss again.** The `playrole` skill's team protocol still said NusaBoss could not assign new work, against the session instructions that make it the owner's deputy. Both now say the same.
 - **Diagrams with HTML in their labels render.** A Mermaid diagram using `<br>`, `<b>`, or other tags showed only its source, as did one whose label said `data:` or `image:` as plain words; they now draw. Resource links and click actions in a diagram are still refused.
 - **Fusion waits acknowledge reports before a wake can replay them.** A report or request returned by a wait counts as read even when its completion is still being published. A failed completion wake waits for an ordinary turn or fresh work before delivering its unread records again. (#492)
 - **A finish the room already read no longer wakes it again.** An `exec_session` or `write_stdin` result that returns a background session's exit now counts as read, and so does a question the lead answers with `sidekick_answer`. A sidekick permission or question that the owner resolves in its thread is read too, so a later turn does not report it as still waiting. A sidekick run that broke off counts as read too once the lead has received its last words; before, it came back later as **failed** with no report. (#492, #468)

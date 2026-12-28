@@ -62,9 +62,9 @@ The project's NusaShell board is the source of truth for shared work. Check the
 actual assignment (even if another thread assigned it), owner attribution,
 and feedback from the responsible reviewer on work you already own; no
 separate owner relay is needed. The
-newest owner instruction always wins. NusaBoss's verified resident thread has
-a separate continuity-only mandate in the session instructions; it cannot
-assign new work under that mandate.
+newest owner instruction always wins. NusaBoss's verified resident thread is
+the owner's deputy and may assign new work, within the limits in the session
+instructions.
 
 Use the builtin `board` skill for tickets. Where there is no NusaShell project
 board and the owner has designated a Markdown board instead, use the layout
