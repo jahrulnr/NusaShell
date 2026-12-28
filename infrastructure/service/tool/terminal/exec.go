@@ -199,7 +199,7 @@ func (tool *ExecTool) Execute(ctx context.Context, call entity.ToolCall, emit se
 	} else if len(head) > 0 {
 		lastByte = head[len(head)-1]
 	}
-	line := fmt.Sprintf("(%s, %.1fs)", status, elapsed.Seconds())
+	line := service.ExecStatusLine(status, elapsed)
 	// A long run is a fact, not a guess: neither the model nor the harness can
 	// know a command's duration before it runs, so the tool does not route on
 	// it — it reports once it knows. The hint names the tool that would have

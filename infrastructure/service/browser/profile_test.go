@@ -84,7 +84,7 @@ func TestProfileIdentityAndHeaderRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Navigate(ctx, srv.URL+"/"); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL + "/", Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := s.Eval(ctx, `(async () => {
@@ -175,7 +175,7 @@ func seedProfile(t *testing.T, m *Manager, srvURL, name string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Navigate(ctx, srvURL+"/cookie"); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: srvURL + "/cookie", Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	m.RestartProfile(name)
@@ -246,7 +246,7 @@ func assertCookie(t *testing.T, ctx context.Context, m *Manager, profile, srvURL
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Navigate(ctx, srvURL+"/"); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: srvURL + "/", Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := s.Eval(ctx, `fetch('/echo').then(r => r.json())`)

@@ -145,6 +145,36 @@ func Omitted(a valueobject.Attachment, readers Readers) string {
 	return b.String()
 }
 
+// Refused is the placeholder that stands in for an attachment the provider
+// proved it refuses: the turn's probe resent without it and the send
+// landed, so the room remembers and every later request — turn, fold,
+// keep-alive — carries this note instead of the bytes. Like Omitted it
+// names the file and the local copy's path when one exists; unlike it, the
+// reader clause points at read_media for every media kind, because that one
+// tool routes image and video to the vision model and audio to
+// transcription — the modality no longer decides which tool can help.
+func Refused(a valueobject.Attachment, readers Readers) string {
+	modality := a.Modality()
+	var b strings.Builder
+	b.WriteString("(" + modality.String())
+	if name := safeName(a.Name()); name != "" {
+		b.WriteString(" " + strconv.Quote(name))
+	}
+	b.WriteString(" omitted: this model's provider refused it")
+	p := LocalPath(a)
+	if p != "" {
+		b.WriteString("; saved at " + strconv.Quote(p))
+	}
+	if p != "" && readers.Image != "" {
+		switch modality {
+		case enum.ModalityImage, enum.ModalityAudio, enum.ModalityVideo:
+			b.WriteString("; call " + readers.Image + " on that path to have it read for you")
+		}
+	}
+	b.WriteString(")")
+	return b.String()
+}
+
 // Uncarried names an attachment whose format the wire has no document part
 // for: a provider answers 400 for the whole request on an unsupported MIME
 // type, so the file is named with its local copy instead of sent. accepts says

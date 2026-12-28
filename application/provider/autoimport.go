@@ -351,38 +351,36 @@ func applyCatalogModel(m *entity.Model, cm dservice.CatalogModel, provStyle enum
 		m.SetPromptCacheDeclared(cm.PromptCacheTTL)
 		changed = true
 	}
-	if !m.Pricing().Declared() && cm.Pricing != nil {
+	if cm.Pricing != nil && !m.Pricing().Declared() {
 		m.SetPricing(*cm.Pricing)
+		m.SetPricingOwned(false)
 		changed = true
-	} else if cm.Pricing != nil {
-		// A declared card is never replaced by the catalog's — but a card
-		// written before the per-request price existed carries none, and
-		// that is the one field a refresh may still teach it: media calls
-		// bill per item, not per token.
+	} else if cm.Pricing != nil && m.PricingOwned() {
+		// An owner-written card is never replaced by the catalog's — but
+		// a card written before the per-request price existed carries
+		// none, and that is the one field a refresh may still teach it:
+		// media calls bill per item, not per token.
 		if filled, ok := m.Pricing().WithCatalogRequestRate(*cm.Pricing); ok {
 			m.SetPricing(filled)
 			changed = true
 		}
-	} else if cm.Pricing == nil && m.Pricing().IsFree() && mediaCatalogKind(cm.ModelType) {
+	} else if cm.Pricing != nil {
+		// A catalog-owned card follows the catalog: it is replaced
+		// whenever the declared price differs, and an unchanged card
+		// marks nothing so a refresh with stable prices saves nothing.
+		if !m.Pricing().Equal(*cm.Pricing) {
+			m.SetPricing(*cm.Pricing)
+			changed = true
+		}
+	} else if cm.Pricing == nil && m.Pricing().IsFree() && cm.ModelType.PerItemBilled() && !m.PricingOwned() {
 		// A media-kind entry whose catalog now declares no card had its
 		// stored zero card written by the placeholder-pricing bug — media
 		// endpoints report zero rates that mean "unknown", not "free".
 		// IsFree already excludes nonzero and undeclared cards; the kind
-		// check keeps chat models' genuine :free cards untouched.
+		// check keeps chat models' genuine :free cards untouched, and an
+		// owner-written card is never the catalog's to clear.
 		m.SetPricing(valueobject.Pricing{})
 		changed = true
 	}
 	return changed
-}
-
-// mediaCatalogKind reports whether a catalog entry's declared kind is one
-// of the media surfaces whose zero rate cards mean "unknown" rather than
-// "free". Text/chat, embedding, and undeclared kinds are excluded.
-func mediaCatalogKind(t enum.ModelType) bool {
-	switch t {
-	case enum.ModelTypeVideo, enum.ModelTypeImage, enum.ModelTypeSpeech,
-		enum.ModelTypeTranscription, enum.ModelTypeAudio, enum.ModelTypeMusic:
-		return true
-	}
-	return false
 }

@@ -76,6 +76,9 @@ type ConversationApp struct {
 	// the room's sidecar, not here — they must outlive this process.
 	wakeQueued   map[string]bool
 	machineTurns map[string]int
+	// wakeFailed holds occurrences in a failed wake batch. They stay readable
+	// but cannot trigger another automatic turn by themselves.
+	wakeFailed map[string]map[string]bool
 	// continuePending marks rooms with an automatic continuation owed —
 	// eligible but gated, cap-waiting, or already running. continueRunning
 	// is the in-flight count the cap reads; continueActive is the
@@ -130,11 +133,15 @@ type ConversationApp struct {
 	// room must not leave the text it lifted from its files behind.
 	mediaDescriptions dservice.MediaDescriptions
 	shells            dservice.Shells
+	termHist          drepo.TerminalHistory
 	// ownerTerms is the detachable owner-terminal registry; nil until the
 	// first terminal use, so apps built without terminals still work.
 	ownerTerms   *ownerTermRegistry
 	views        drepo.ThreadViews
 	channelLinks drepo.ChannelLink
+	// buildOutcomes decorates the skill builds list with what each builder
+	// room's submissions came to (#484); nil leaves the rows bare.
+	buildOutcomes drepo.SkillBuildOutcomes
 	// skills, mcpNames, memories, automations and tickets feed reference search.
 	skills      drepo.Skills
 	mcpNames    func(context.Context) []string
@@ -356,6 +363,12 @@ func WithChatWorkspaceRoot(root func() (string, error)) Option {
 // channel-born room's interactive send would use.
 func WithChannelLinks(links drepo.ChannelLink) Option {
 	return func(app *ConversationApp) { app.channelLinks = links }
+}
+
+// WithSkillBuildOutcomes lets the skill builds list carry each builder
+// room's recorded outcome (#484).
+func WithSkillBuildOutcomes(outcomes drepo.SkillBuildOutcomes) Option {
+	return func(app *ConversationApp) { app.buildOutcomes = outcomes }
 }
 
 // WithInputs wires the durable acceptance queue (ADR-0006): every owner

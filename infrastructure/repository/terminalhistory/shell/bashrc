@@ -1,0 +1,24 @@
+# NusaShell starts the owner's bash with this file so each project keeps its
+# own history. It reads what a login shell reads, then points HISTFILE at the
+# project's file, which bash loads right after this one.
+if [ -r /etc/profile ]; then . /etc/profile; fi
+if [ -r ~/.bash_profile ]; then . ~/.bash_profile
+elif [ -r ~/.bash_login ]; then . ~/.bash_login
+elif [ -r ~/.profile ]; then . ~/.profile
+fi
+# An empty HISTFILE or /dev/null is the owner keeping no history.
+if [ -n "${NUSASHELL_HISTFILE-}" ] && [ -n "${HISTFILE-}" ] && [ "$HISTFILE" != /dev/null ]; then
+  HISTFILE=$NUSASHELL_HISTFILE
+  # A program started from here must not write to this file.
+  export -n HISTFILE
+  # Two terminals of one project add to the file instead of replacing it.
+  shopt -s histappend
+  # Closing a terminal kills bash before its own save, so save per command.
+  __nusashell_save_history() { builtin history -a; }
+  case "$(declare -p PROMPT_COMMAND 2>/dev/null)" in
+    "declare -a"*) PROMPT_COMMAND+=(__nusashell_save_history) ;;
+    *) PROMPT_COMMAND="${PROMPT_COMMAND:+$PROMPT_COMMAND
+}__nusashell_save_history" ;;
+  esac
+fi
+unset NUSASHELL_HISTFILE

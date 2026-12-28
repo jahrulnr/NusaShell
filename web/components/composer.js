@@ -5,7 +5,7 @@
 // A turn that does not declare it, and anything else that keeps the room
 // busy, queues — except an agent Yield path, whose words wait for tools
 // then the next prompt, not the ordinary queue. Stop is always its own control.
-import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
+import { html, useEffect, useLayoutEffect, useMemo, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, emit, toast, askConfirm } from '../lib/store.js';
 import { submit, cancel, roomBusy, canSteer, hasOpenInputs, selection, retryCommand, dismissCommand, recallSteer, recallQueuedInput, editQueuedInput, queuedEditable, resumeHeldInputs, cancelHeldInputs, attachFiles, attachWorkspaceFile, removeFile, navigate, quotedDraft, removeQuote, loadSidekick, loadLead, loadExecSessions, stopExecSession, stopSidekick, fusionPeerState, fusionPeerElapsed, studioKind, studioSeedNotice, studioSeedMissing, studioEvidence, studioIntakeState } from '../lib/chat.js';
 import { openPreview } from './preview.js';
@@ -27,6 +27,8 @@ import { bindingSentence, catalogChecked, isAgentGone, isBindingBroken } from '.
 import { localModelsRefusedText } from '../lib/disclosures.js';
 import { hasLocalTextModel } from '../lib/models.js';
 import { useAutoGrow } from '../lib/autogrow.js';
+import { draftBlocks, draftEdit } from '../lib/draftblocks.js';
+import { applyEdit } from './mdeditor.js';
 
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
 
@@ -55,6 +57,22 @@ const dropLine = (room, kind) => {
   }
   return DROP_LINE[kind] || '';
 };
+
+// draftLayer is the drawn side of the composer draft: the same text the
+// textarea holds, with fenced blocks boxed and quotes barred. Every text
+// div ends in a zero-width space so an empty last line keeps its height.
+// Nothing here may move a glyph — the layer borrows the field's box and
+// typography through the shared .composer-input class.
+const ZWSP = '\u200b';
+const draftLayer = (segs) => segs.map((s, i) => {
+  if (s.kind === 'plain') return html`<div key=${i}>${s.text}${ZWSP}</div>`;
+  if (s.kind === 'code') return html`<div key=${i} class="draft-code">
+    <div class="draft-open"><span class="draft-codeicon"><${Icon} name="code" size=${12} /></span><span class="draft-mark">${s.open.mark}</span><span class="draft-info">${s.open.info}</span>${!s.open.info && html`<span class="draft-hint">language</span>`}${ZWSP}</div>
+    ${s.body !== null && html`<div>${s.body}${ZWSP}</div>`}
+    ${s.close !== null && html`<div class="draft-mark">${s.close}${ZWSP}</div>`}
+  </div>`;
+  return html`<div key=${i} class="draft-quote">${s.lines.map((l, j) => html`<div key=${j}><span class="draft-mark">${l.mark}</span>${l.text}${ZWSP}</div>`)}</div>`;
+});
 
 // studioHint is the composer's affirmative reference hint. It appears only
 // for positive supported evidence: image and music have one reference kind,
@@ -479,6 +497,7 @@ export function Composer({ room }) {
   const hint = studio && canAttach && !studioFiles.length ? positiveHint : '';
   const ta = useRef();
   const measure = useRef();
+  const marks = useRef();
   const [, bump] = useState(0);
   const live = r.live && !r.live.terminal;
   const steering = canSteer(r.live);
@@ -579,6 +598,7 @@ export function Composer({ room }) {
   const [caret, setCaret] = useState(null);
   const [dismissed, setDismissed] = useState('');
   const edit = useRef(null);
+  const editLocked = useRef(false);
   const trigger = caret == null ? null : referenceTrigger(r.draft, caret);
   const triggerKey = trigger ? trigger.start + ':' + trigger.prefix : '';
   const open = trigger && dismissed !== triggerKey ? trigger : null;
@@ -614,6 +634,45 @@ export function Composer({ room }) {
     emit();
   }, [pending, r.key]);
   const trackCaret = (e) => setCaret(e.target.selectionStart === e.target.selectionEnd ? e.target.selectionStart : null);
+  // The drawn layer behind the draft: null for an ordinary draft, so the
+  // field looks exactly as it does without blocks. Memoized on the draft —
+  // draftBlocks re-lexes, and the lex is the same one the sent message uses.
+  const blocks = useMemo(() => draftBlocks(r.draft), [r.draft]);
+  // One path for every way the draft changes under the field: the input
+  // event, and applyEdit's own report after a block-edge edit. Repeating it
+  // is safe — an unchanged draft leaves the references alone.
+  const noteInput = (value) => {
+    const before = edit.current || {};
+    edit.current = null;
+    // applyEdit's execCommand fires a nested input event and then reports
+    // the same text itself: the second report finds the draft already at
+    // value, and reconciling again would write the render's stale refs
+    // over the ones the first report just moved.
+    if (value !== r.draft) {
+      r.refs = reconcileReferences(r.draft, value, refs, before.start, before.end, before.type);
+      r.draft = value;
+    }
+    const el = ta.current;
+    if (el) setCaret(el.selectionStart === el.selectionEnd ? el.selectionStart : null);
+    bump((n) => n + 1);
+  };
+  // The layer wraps exactly like the field, so its scroll and width track
+  // the textarea's: same scrollTop, same clientWidth (a scrollbar in the
+  // field must not move where lines wrap).
+  const syncMarks = () => {
+    const m = marks.current, el = ta.current;
+    if (!m || !el) return;
+    m.scrollTop = el.scrollTop;
+    const w = (el.clientWidth || 0) + 'px';
+    if (m.style.width !== w) m.style.width = w;
+  };
+  useEffect(() => {
+    const el = ta.current;
+    if (!el || typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver(syncMarks);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [r.key]);
   const pick = (c) => {
     const t = open;
     if (!t) return;
@@ -642,6 +701,8 @@ export function Composer({ room }) {
 
   // Grow with the draft up to a cap; the textarea scrolls past it (lib/autogrow.js).
   useAutoGrow(ta, measure, r.draft, r.key);
+  // After the grow: the layer's scroll and width track the field's new box.
+  useLayoutEffect(syncMarks, [r.draft, r.key, blocks]);
   useEffect(() => { if (window.matchMedia('(pointer:fine)').matches) ta.current?.focus(); }, [r.key]);
   // A draft changed from outside — a quote from the transcript — asks for
   // the caret at r.caret; r.dictate asks for voice input after it.
@@ -816,19 +877,21 @@ export function Composer({ room }) {
   // placeLine names where the first send lands, read from the same fields
   // submit uses: the project the home composer was opened for — its name
   // once the catalog knows it, the id until then — else the draft's
-  // workspace. Only a thread not started yet shows it.
+  // workspace. Only a thread not started yet shows it. A project thread
+  // only ever runs on this computer, so it names the project alone — the
+  // machine branch below never applies to it.
   const projectId = s.newProjectId || '';
+  const projectName = projectId && ((s.projects?.items || []).find((p) => p.id === projectId)?.name || projectId);
   const workspace = selNow.workspace || '';
   // A draft on a machine names the machine before the folder — "Build box
   // · /srv/app" — the same order the room header's chip uses. Local drafts
   // keep the project-or-folder line.
   const machine = selNow.environment === 'ssh'
     ? (s.sshTargets?.items || []).find((t) => t.id === selNow.environmentTargetId) : null;
-  const placeText = selNow.environment === 'ssh'
-    ? (projectId ? 'Project: ' + ((s.projects?.items || []).find((p) => p.id === projectId)?.name || projectId) + ' · ' : '')
-      + (machine?.name || 'SSH machine') + ' · ' + (workspace || machine?.workspace || '~')
-    : projectId
-      ? 'Project: ' + ((s.projects?.items || []).find((p) => p.id === projectId)?.name || projectId)
+  const placeText = projectId
+    ? 'Project: ' + projectName
+    : selNow.environment === 'ssh'
+      ? (machine?.name || 'SSH machine') + ' · ' + (workspace || machine?.workspace || '~')
       : 'No project' + (workspace ? ' · ' + workspace : '');
   const attachLabel = !studio ? 'Attach files'
     : positiveHint && studio === 'image' ? 'Add reference images'
@@ -904,23 +967,33 @@ export function Composer({ room }) {
         : html`<${CommandReceipt} command=${r.command} />`)}
       ${hint && html`<p class="px-3 pt-2.5 pb-1 text-xs text-faint pointer-coarse:hidden">${hint}</p>`}
       </div>`}
-      <textarea ref=${ta} rows=${1} value=${r.draft} placeholder=${placeholder} aria-label="Message" enterkeyhint="enter"
+      <div class="relative">
+        ${blocks && html`<div ref=${marks} class="composer-input composer-marks" aria-hidden="true">${draftLayer(blocks)}</div>`}
+        <textarea ref=${ta} rows=${1} value=${r.draft} placeholder=${placeholder} aria-label="Message" enterkeyhint="enter"
         role="combobox" aria-autocomplete="list" aria-expanded=${!!(open && (matches.length || choices.message))}
         aria-controls="reference-menu" aria-activedescendant=${open && matches.length ? 'ref-opt-' + Math.min(active, matches.length - 1) : undefined}
-        onBeforeInput=${(e) => { edit.current = { start: e.target.selectionStart, end: e.target.selectionEnd, type: e.inputType || '' }; }}
-        onInput=${(e) => {
-          const before = edit.current || {};
-          edit.current = null;
-          r.refs = reconcileReferences(r.draft, e.target.value, refs, before.start, before.end, before.type);
-          r.draft = e.target.value;
-          trackCaret(e);
-          bump((n) => n + 1);
+        onBeforeInput=${(e) => {
+          // applyEdit's own nested input must not overwrite the selection
+          // the owner's keystroke recorded — reconcileReferences maps the
+          // edit through it.
+          if (editLocked.current) return;
+          const start = e.target.selectionStart, end = e.target.selectionEnd;
+          edit.current = { start, end, type: e.inputType || '' };
+          if (e.isComposing || !e.cancelable) return;
+          const next = draftEdit(r.draft, start, end, e.inputType || '', e.data ?? null);
+          if (!next) return;
+          e.preventDefault();
+          editLocked.current = true;
+          try { applyEdit(ta.current, next, noteInput); } finally { editLocked.current = false; }
         }}
+        onInput=${(e) => noteInput(e.target.value)}
+        onScroll=${syncMarks}
         onKeyDown=${onKey} onPaste=${onPaste}
         onKeyUp=${trackCaret} onClick=${trackCaret} onFocus=${trackCaret} onBlur=${() => setCaret(null)}
-        class="composer-input"></textarea>
-      <textarea ref=${measure} rows=${1} aria-hidden="true" tabIndex=${-1} readOnly
-        class="composer-input composer-measure"></textarea>
+        class=${cx('composer-input', blocks && 'composer-marked')}></textarea>
+        <textarea ref=${measure} rows=${1} aria-hidden="true" tabIndex=${-1} readOnly
+          class="composer-input composer-measure"></textarea>
+      </div>
       <div class="flex items-center gap-1 px-2 pb-2 pt-1">
         <input ref=${fileInput} type="file" multiple class="hidden" accept=${studio === 'image' || studio === 'music' ? 'image/*' : studio === 'video' ? 'image/*,audio/*' : undefined}
           onChange=${(e) => {

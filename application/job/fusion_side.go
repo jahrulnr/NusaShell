@@ -2,7 +2,6 @@ package job
 
 import (
 	"context"
-	"errors"
 	"strings"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
@@ -109,10 +108,7 @@ func (d Deps) bindSidekick(ctx context.Context, conv *aggregate.Conversation, pr
 	switch binding.Kind() {
 	case enum.RuntimeAgent:
 		if err := conv.BindAgent(binding.AgentID()); err != nil {
-			if errors.Is(err, aggregate.ErrAgentNeedsLocal) {
-				return apperror.New(400, err.Error(), err)
-			}
-			return roomMoveError(err, "invalid agent")
+			return RoomMoveError(err, "invalid agent")
 		}
 		conv.SetModelID(strings.TrimSpace(binding.AgentModel()))
 	default:

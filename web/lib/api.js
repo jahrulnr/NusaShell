@@ -141,6 +141,25 @@ export const placeFileURL = (r, path, place) => r.id
   ? fileURL(r.id, path)
   : '/api/files?' + new URLSearchParams({ ...place, path });
 
+// linkedFileURL is the files-API URL a link or picture inside a previewed
+// document resolves through: the document's own route and place params,
+// the link as path, and the document's path as from — the server joins a
+// relative link under the document's folder. download and resolve do not
+// carry over. A docURL that is not a files-API URL — a blob, a ticket
+// attachment, empty — names no document folder, so the answer is ''.
+export const linkedFileURL = (docURL, path) => {
+  const [base, query = ''] = String(docURL ?? '').split('?');
+  if (base !== '/api/files' && !/^\/api\/conversations\/[^/]+\/files$/.test(base)) return '';
+  const params = new URLSearchParams(query);
+  const from = params.get('path');
+  if (from === null) return '';
+  params.delete('download');
+  params.delete('resolve');
+  params.set('path', path);
+  params.set('from', from);
+  return base + '?' + params.toString();
+};
+
 // sourceOf is where a piece of media is served from: the local preview of
 // a file still being attached, else the files API for a stored file. A
 // remote address is never fetched on the owner's behalf — it shows as a
@@ -157,10 +176,11 @@ export const api = {
   // threads with projectId. channelLinked asks for every room a chat answers —
   // the server answers that set whole, so it takes no offset and no limit.
   // automationRooms is the ordinary paged list narrowed to project-less
-  // automation rooms. q is the title search: the server matches and ranks,
+  // automation rooms. skillBuilds swaps the set for the skill builder rooms,
+  // paged the same way. q is the title search: the server matches and ranks,
   // the client sends it raw (the helper drops an empty one).
-  conversations: (offset = 0, limit = 30, { projectId, channelLinked, automationRooms, q: query, signal } = {}) => request('GET', '/api/conversations'
-    + q(channelLinked ? { channelLinked: true } : { offset, limit, projectId, automationRooms, q: query }), { signal }),
+  conversations: (offset = 0, limit = 30, { projectId, channelLinked, automationRooms, skillBuilds, q: query, signal } = {}) => request('GET', '/api/conversations'
+    + q(channelLinked ? { channelLinked: true } : { offset, limit, projectId, automationRooms, skillBuilds, q: query }), { signal }),
   // workers answers one parent's complete worker set — the Workers tab's
   // rows; the server pages nothing for it, so this resolves to the rows.
   workers: async (parentId) => (await request('GET', '/api/conversations' + q({ workerOf: parentId })))?.data || [],
@@ -365,6 +385,10 @@ export const api = {
   // background. brief and project are sent only when set.
   startSkillBuild: ({ topic, brief = '', project = '' } = {}) =>
     request('POST', '/api/skill-builds', { body: { topic, ...(brief ? { brief } : {}), ...(project ? { project } : {}) } }),
+  // submitSkillBuild runs a builder room's last refused create again with no
+  // model call and answers the outcome it left — a second refusal is still a
+  // 200. busy and nothing_to_submit answer 409.
+  submitSkillBuild: (roomId) => request('POST', `/api/skill-builds/${id(roomId)}/submit`),
   plugins: () => request('GET', '/api/plugins'),
   plugin: (pid) => request('GET', `/api/plugins/${id(pid)}`),
   installPlugin: (body) => request('POST', '/api/plugins', { body, timeout: 5 * 60_000 }),
@@ -487,7 +511,7 @@ export const api = {
   // Tabs of the thread's browser: the active one is the browser's target.
   browserTabIconURL: (cid, tab, icon) => `/api/conversations/${id(cid)}/browser/tabs/${id(tab)}/icon/${id(icon)}`,
   browserTabs: (cid) => request('GET', `/api/conversations/${id(cid)}/browser/tabs`),
-  newBrowserTab: (cid, url) => request('POST', `/api/conversations/${id(cid)}/browser/tabs`, { body: url ? { url } : {}, timeout: 60_000 }),
+  newBrowserTab: (cid, url, reuse) => request('POST', `/api/conversations/${id(cid)}/browser/tabs`, { body: { ...(url ? { url } : {}), ...(reuse ? { reuse: true } : {}) }, timeout: 60_000 }),
   selectBrowserTab: (cid, tab) => request('PUT', `/api/conversations/${id(cid)}/browser/tabs/${id(tab)}/active`),
   closeBrowserTab: (cid, tab) => request('DELETE', `/api/conversations/${id(cid)}/browser/tabs/${id(tab)}`),
   // The P1 control routes: each answers the status read. browserHistory
@@ -499,8 +523,9 @@ export const api = {
   browserFind: (cid, query, step) => request('POST', `/api/conversations/${id(cid)}/browser/find`, { body: { query, step } }),
   setBrowserDevice: (cid, preset) => request('PUT', `/api/conversations/${id(cid)}/browser/device`, { body: { preset } }),
   // annotateMode arms the native in-page pick listener; it answers the
-  // status read with the annotation field included.
-  setBrowserAnnotateMode: (cid, armed) => request('PUT', `/api/conversations/${id(cid)}/browser/annotate/mode`, { body: { armed } }),
+  // status read with the annotation field included. Arming carries the
+  // theme the comment card and hover chip draw in; disarming sends none.
+  setBrowserAnnotateMode: (cid, armed, theme) => request('PUT', `/api/conversations/${id(cid)}/browser/annotate/mode`, { body: armed ? { armed, theme } : { armed } }),
   browserInstallOffer: () => request('GET', '/api/browser/install'),
   // The server gives an install 15 minutes.
   browserInstall: (method) => request('POST', '/api/browser/install', { body: { method }, timeout: 16 * 60_000 }),

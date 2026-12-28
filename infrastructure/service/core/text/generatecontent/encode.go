@@ -393,7 +393,11 @@ func attachmentParts(a valueobject.Attachment, model entity.Model, fileRoot wire
 		}
 	}
 	if !model.AcceptsInput(a.Modality()) {
-		return []any{PartBody{Text: wire.Omitted(a, fileRoot.Readers)}}
+		label := wire.Omitted(a, fileRoot.Readers)
+		if model.RefusesInput(a.Modality()) {
+			label = wire.Refused(a, fileRoot.Readers)
+		}
+		return []any{PartBody{Text: label}}
 	}
 	// PDF is the one document this wire takes by bytes; an unsupported MIME is
 	// a 400 for the whole request, so another format is named instead.

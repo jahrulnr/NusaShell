@@ -466,16 +466,16 @@ function RequestsTab({ onLoaded }) {
     : 'Request sent to the first provider stream payload (a unary request records none)';
   const outputBasis = (c) => {
     if (c.runtime !== 'agent') return 'Provider-reported';
-    if (c.outputEstimated) return 'Estimated — about four characters per token of the visible answer text, because the agent reported no usage';
+    if (c.outputEstimated) return 'Estimated — about four characters per token of the streamed reasoning, tool input, and answer, because the agent reported no usage';
     if (c.output > 0) return 'Provider-reported';
-    // Neither a count nor an estimate: the agent reported no usage and sent no
-    // visible answer text, so the zero is an absence, not a measurement.
-    return 'Not reported — the turn carried no output count and no visible answer text';
+    // Neither a count nor an estimate: the agent reported no usage and streamed
+    // nothing, so the zero is an absence, not a measurement.
+    return 'Not reported — the turn carried no output count and streamed nothing';
   };
   const speedBasis = (c) => {
-    if (c.runtime !== 'agent') return 'Provider request elapsed after TTFT';
-    if (!(c.outputSpanMs > 0)) return 'Unmeasured — the answer text arrived in fewer than two updates';
-    return `Visible answer text spanned ${fmtMs(c.outputSpanMs)}; narration between tool runs lengthens it`;
+    if (!(c.modelMs > 0)) return 'Unmeasured — the model time is unknown, or the agent reported tokens for only part of the turn';
+    if (c.runtime !== 'agent') return 'The whole provider request, first-token wait included';
+    return `The model worked for ${fmtMs(c.modelMs)} — the turn without its tool runs and owner waits`;
   };
   const head = ['Time', 'Model', 'Thread', 'Purpose', 'Input', 'Cache read', 'Output', 'Cost', 'TTFT', 'Elapsed', 'Speed', 'Status'];
   const detailRow = (c) => {
@@ -561,8 +561,8 @@ function RequestsTab({ onLoaded }) {
                   <div class="text-2xs text-faint">${c.runtime === 'agent' ? 'agent turn' : 'provider request'}</div>
                 </td>
                 <td class="py-2 px-2 whitespace-nowrap" title=${c.runtime === 'agent'
-                  ? 'Estimated: the visible answer text over the span it arrived in'
-                  : 'Provider-reported output over the request after TTFT'}>${speed(c) != null ? `${c.runtime === 'agent' ? '~' : ''}${Math.round(speed(c))} tok/s` : '—'}</td>
+                  ? 'Output over the turn without its tool runs and owner waits'
+                  : 'Provider-reported output over the whole request'}>${speed(c) != null ? `${c.runtime === 'agent' ? '~' : ''}${Math.round(speed(c))} tok/s` : '—'}</td>
                 <td class="py-2 px-2 whitespace-nowrap">
                   ${c.failed
                     ? html`<span class="inline-flex items-center gap-1 text-2xs font-medium text-bad border border-bad/30 bg-bad/10 rounded-full px-2 py-0.5">${c.errorKind || 'failed'}</span>`

@@ -174,7 +174,7 @@ test('the vision picker offers text models that take an image, and nothing else'
     { id: 'nothing', name: 'Nothing', inputModalities: [] },
   ] }];
   const options = rolePicker(role('vision'), providers, [], null);
-  assert.deepEqual(options.flatMap((o) => o.options || [o]).map((o) => o.text), ['Off', 'Seer', 'Plain'],
+  assert.deepEqual(options.flatMap((o) => o.options || [o]).map((o) => o.text), ['Off', 'Seer · No price listed', 'Plain · No price listed'],
     'a text model that can see, declared or untyped; never an embedding');
 });
 
@@ -185,7 +185,7 @@ test('an assigned vision model the filter leaves out still reads as itself', () 
   ] }];
   const assigned = rolePicker(role('vision'), providers, [], { provider: 'openrouter', model: 'blind' });
   const shown = assigned.at(-1);
-  assert.equal(shown.text, 'OpenRouter · Blind', 'its own name, no invented (not found)');
+  assert.equal(shown.text, 'OpenRouter · Blind · No price listed', 'its own name, no invented (not found)');
   assert.ok(!assigned.slice(0, -1).some((o) => o.options?.some((x) => x.text === 'Blind')), 'and the filter still leaves it out of the list');
 
   // the model this role names but the catalog no longer has says so

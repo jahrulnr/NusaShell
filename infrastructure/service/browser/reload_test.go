@@ -62,7 +62,7 @@ func TestSessionReloadWaitHardAndFailure(t *testing.T) {
 		return n
 	}
 
-	if err := s.Navigate(ctx, srv.URL+"/"); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL + "/", Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	first := build()
@@ -84,7 +84,7 @@ func TestSessionReloadWaitHardAndFailure(t *testing.T) {
 	}
 
 	// Cookies are not cache: the page's cookie survives the hard reload.
-	if err := s.Navigate(ctx, srv.URL+"/cookie"); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL + "/cookie", Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Reload(ctx, dservice.BrowserReload{Hard: true, Wait: true}); err != nil {
@@ -158,7 +158,7 @@ func TestSessionReloadWaitAuthPrompt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Navigate(ctx, srv.URL+"/arm"); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL + "/arm", Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	start := time.Now()
@@ -212,7 +212,7 @@ func TestSessionReloadWaitReplacesPendingLoad(t *testing.T) {
 	}
 	// Navigate's own load wait parks on the held image; it answers when
 	// the reload's document finishes loading instead.
-	go func() { _ = s.Navigate(ctx, srv.URL+"/") }()
+	go func() { _ = s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL + "/", Wait: true}) }()
 	waitUntil(t, 10*time.Second, "the held image request", func() bool {
 		return heldHits.Load() == 1
 	})
@@ -299,7 +299,7 @@ func TestSessionReloadAfterStopOnUnopenedTab(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := s.Navigate(ctx, srv.URL); err != nil {
+			if err := s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL, Wait: true}); err != nil {
 				t.Fatal(err)
 			}
 			awaitAuthPrompt(t, s)
@@ -369,7 +369,7 @@ func TestSessionReloadAfterStopSlowFirstPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	nav := make(chan error, 1)
-	go func() { nav <- s.Navigate(ctx, srv.URL) }()
+	go func() { nav <- s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL, Wait: true}) }()
 	waitUntil(t, 10*time.Second, "the held document request", func() bool {
 		return docHits.Load() == 1
 	})
@@ -415,11 +415,11 @@ func TestSessionReloadAfterStopKeepsShownPage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Navigate(ctx, srv.URL+"/one"); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL + "/one", Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	nav := make(chan error, 1)
-	go func() { nav <- s.Navigate(ctx, srv.URL+"/held") }()
+	go func() { nav <- s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL + "/held", Wait: true}) }()
 	waitUntil(t, 10*time.Second, "the held page's request", func() bool {
 		return hits.get("/held") == 1
 	})
@@ -457,7 +457,7 @@ func TestSessionReloadWithOpenAuthPrompt(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := s.Navigate(ctx, srv.URL); err != nil {
+			if err := s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL, Wait: true}); err != nil {
 				t.Fatal(err)
 			}
 			first := awaitAuthPrompt(t, s)
@@ -500,12 +500,12 @@ func TestSessionNavigateSameAddressWithOpenAuthPrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	address := srv.URL + "/same"
-	if err := s.Navigate(ctx, address); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: address, Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	first := awaitAuthPrompt(t, s)
 	before := hits.get("/same")
-	if err := s.Navigate(ctx, address); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: address, Wait: true}); err != nil {
 		t.Fatalf("second Navigate: %v", err)
 	}
 	if got := hits.get("/same"); got <= before {
@@ -558,12 +558,12 @@ func TestSessionNavigateAnotherPathWithOpenAuthPrompt(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := s.Navigate(ctx, srv.URL+"/first"); err != nil {
+			if err := s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL + "/first", Wait: true}); err != nil {
 				t.Fatal(err)
 			}
 			first := awaitAuthPrompt(t, s)
 			before := hits.get(path)
-			if err := s.Navigate(ctx, srv.URL+path); err != nil {
+			if err := s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL + path, Wait: true}); err != nil {
 				t.Fatalf("Navigate %s: %v", path, err)
 			}
 			if hits.get(path) <= before {
@@ -592,11 +592,11 @@ func TestSessionNavigateWithoutAuthReplacesParkedPrompt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Navigate(ctx, srv.URL+"/challenge"); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL + "/challenge", Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	awaitAuthPrompt(t, s)
-	if err := s.Navigate(ctx, srv.URL+"/plain"); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL + "/plain", Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	awaitTitle(t, ctx, s, "plain")
@@ -615,14 +615,14 @@ func TestSessionNavigateFromShownPageWithPrompt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Navigate(ctx, srv.URL+"/one"); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL + "/one", Wait: true}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Navigate(ctx, srv.URL+"/challenge"); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL + "/challenge", Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	awaitAuthPrompt(t, s)
-	if err := s.Navigate(ctx, srv.URL+"/two"); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL + "/two", Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	awaitTitle(t, ctx, s, "two")
@@ -642,7 +642,7 @@ func TestSessionHistoryWithOpenAuthPrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, path := range []string{"/one", "/two", "/challenge"} {
-		if err := s.Navigate(ctx, srv.URL+path); err != nil {
+		if err := s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL + path, Wait: true}); err != nil {
 			t.Fatal(err)
 		}
 		if path == "/challenge" {
@@ -668,10 +668,10 @@ func TestSessionReloadShownPageWithOpenAuthPrompt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Navigate(ctx, srv.URL+"/one"); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL + "/one", Wait: true}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Navigate(ctx, srv.URL+"/challenge"); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL + "/challenge", Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	awaitAuthPrompt(t, s)
@@ -716,7 +716,7 @@ func TestSessionReloadWhileFirstPageLoads(t *testing.T) {
 		t.Fatal(err)
 	}
 	nav := make(chan error, 1)
-	go func() { nav <- s.Navigate(ctx, srv.URL) }()
+	go func() { nav <- s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL, Wait: true}) }()
 	waitUntil(t, 10*time.Second, "the held document request", func() bool {
 		return docHits.Load() == 1
 	})

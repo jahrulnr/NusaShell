@@ -348,7 +348,16 @@ limit check reads stays the true `contextWindow`. Catalog import
 (`ModelCatalog.ListModels`) backfills these fields from provider
 declarations onto entries that leave them unknown; it never clears or
 overwrites an owner-set usable window, and skips a declared maximum below
-it because that pair is invalid. `Family()` groups a
+it because that pair is invalid. `pricing` is the exception to
+fill-only-when-unknown: `pricingOwned` records that the owner wrote the
+rate card through the provider write, and a catalog refresh replaces any
+other stored card whenever the declared price differs — records written
+before the flag existed carry none and count as the catalog's.
+`IsFree` is the declared card's verdict first, falling back to the id's
+`:free`/`-free` suffix only when no card is declared; `CachePings` is
+the card's keep-warm count, zero for a free model. `ModelFree` in
+`domain/service` adds the local verdict: with no declared card, a model
+that runs on this machine is free. `Family()` groups a
 model to its alias target or canonical base (minus `:variant` suffix and
 trailing `-YYYYMMDD` snapshot date); `Variant()` reports the colon suffix
 the id carries. `SupportsEffort` gates effort selection against the
@@ -601,8 +610,8 @@ of the answer), `NewToolCallEvent` (completed call), `NewToolOutputEvent`
 (live chunk from a running call, with the call id riding in `ToolCall()` so
 parallel calls stay attributable), `NewFinishedEvent` (finish reason plus
 usage), `NewAgentFinishedEvent` (the same for an ACP turn, plus what its update
-stream measured: the wait for the agent's first activity, the span its
-visible answer text arrived over, and the turn's agent-reported cost in USD
+stream measured: the wait for the agent's first activity, the time the
+model had the work, an estimate of what it wrote, and the turn's agent-reported cost in USD
 when the agent reports one), `NewErrorEvent`. `TurnEventHandler` is a synchronous `func` —
 slow handlers apply backpressure on the read loop, and implementations
 must not invoke it concurrently.

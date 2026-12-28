@@ -273,7 +273,7 @@ const placeBrowser = async (host, options = {}) => {
   };
   browser.attach(host ?? hostWin);
   const opened = await browser.open({ roomId: 'room-a', profile: 'work' });
-  await browser.navigate({ roomId: 'room-a', tabId: opened.tabId, url: 'https://example.test/' });
+  await browser.navigate({ roomId: 'room-a', tabId: opened.tabId, url: 'https://example.test/', wait: true });
   return { browser, opened, sent, boundsCalls, visibilityCalls, ctl, host: host ?? hostWin, stashes, view, contents };
 };
 
@@ -1048,7 +1048,7 @@ test('the still clears one probe tick after the live view returns, and only once
 test('a covered probe for a tab that was not shown hides it without a capture', async () => {
   const { browser, opened, ctl } = await placeBrowser();
   const other = await browser.open({ roomId: 'room-b', profile: 'work' });
-  await browser.navigate({ roomId: 'room-b', tabId: other.tabId, url: 'https://b.test/' });
+  await browser.navigate({ roomId: 'room-b', tabId: other.tabId, url: 'https://b.test/', wait: true });
   browser.place({
     conversationId: 'room-a', tabId: opened.tabId,
     x: 10, y: 20, width: 1000, height: 600, covered: false,
@@ -1091,7 +1091,7 @@ test('a rejected or stalled capture still hides the covered view', async () => {
 test('a covered probe naming another tab clears the still on the slot', async () => {
   const { browser, opened, ctl } = await placeBrowser();
   const other = await browser.open({ roomId: 'room-b', profile: 'work' });
-  await browser.navigate({ roomId: 'room-b', tabId: other.tabId, url: 'https://b.test/' });
+  await browser.navigate({ roomId: 'room-b', tabId: other.tabId, url: 'https://b.test/', wait: true });
   const slot = {
     conversationId: 'room-a', tabId: opened.tabId,
     x: 10, y: 20, width: 1000, height: 600, covered: false,
@@ -1225,6 +1225,60 @@ test('an open sign-in prompt lifts the loading gate but not the busy one', () =>
   assert.deepEqual(operationGate(promptTab, false), { blocked: false, mark: true });
   assert.deepEqual(operationGate({ ...promptTab, busy: true }, false), { blocked: true });
   assert.deepEqual(operationGate({ ...promptTab, authPrompt: null }, false), { blocked: true });
+});
+
+// wait:false navigate is a live operation: it starts the load and answers
+// at once with page.loading true, even while the frame reports loading —
+// and it never marks the tab busy, so the next link opens too. A waited
+// navigate on the same tab is still refused.
+test('navigate wait:false answers at once on a loading tab and marks nothing busy', async () => {
+  const { browser, opened, contents } = await placeBrowser();
+  const instant = contents.loadURL;
+  const pending = [];
+  contents.loadURL = () => new Promise((resolve) => { pending.push(resolve); });
+  contents.isLoadingMainFrame = () => true;
+
+  const started = Date.now();
+  const res = await browser.navigate({ roomId: 'room-a', tabId: opened.tabId, url: 'https://slow.test/', wait: false });
+  assert.ok(Date.now() - started < 2000, 'wait:false navigate did not answer promptly');
+  assert.equal(res.page.loading, true, 'the answer did not report the started load');
+
+  const second = await browser.navigate({ roomId: 'room-a', tabId: opened.tabId, url: 'https://next.test/', wait: false });
+  assert.equal(second.page.loading, true, 'the second link was not accepted while the first loads');
+  await assert.rejects(
+    browser.navigate({ roomId: 'room-a', tabId: opened.tabId, url: 'https://third.test/', wait: true }),
+    /tab_busy/,
+  );
+
+  // The started loads left no busy mark: once the frame stops reporting
+  // loading a waited navigate is admitted again.
+  contents.loadURL = instant;
+  contents.isLoadingMainFrame = () => false;
+  for (const resolve of pending) resolve();
+  await browser.navigate({ roomId: 'room-a', tabId: opened.tabId, url: 'https://done.test/', wait: true });
+});
+
+// The same live admission holds while a waited navigate itself holds the
+// tab busy: a clicked link still opens, a second waited call does not.
+test('navigate wait:false is accepted while a waited navigate holds the tab busy', async () => {
+  const { browser, opened, contents } = await placeBrowser();
+  const instant = contents.loadURL;
+  const pending = [];
+  // The frame reads not-loading while the load's promise is still out —
+  // the shape a busy tab takes once its load event already fired.
+  contents.loadURL = () => new Promise((resolve) => { pending.push(resolve); });
+
+  const parked = browser.navigate({ roomId: 'room-a', tabId: opened.tabId, url: 'https://slow.test/', wait: true });
+  const link = await browser.navigate({ roomId: 'room-a', tabId: opened.tabId, url: 'https://next.test/', wait: false });
+  assert.equal(typeof link.page, 'object');
+  await assert.rejects(
+    browser.navigate({ roomId: 'room-a', tabId: opened.tabId, url: 'https://third.test/', wait: true }),
+    /tab_busy/,
+  );
+
+  contents.loadURL = instant;
+  for (const resolve of pending) resolve();
+  await parked;
 });
 
 // The hidden-tab input rule: mouse, wheel, key_event, and insert_text
@@ -1687,7 +1741,7 @@ test('navListeners ends blank on a failed first load but not on an abort', () =>
 test('a first real navigation clears the blank history entry', async () => {
   const { browser, opened, ctl } = await placeBrowser();
   assert.equal(ctl.historyClears, 0, 'open cleared the history');
-  await browser.navigate({ roomId: 'room-a', tabId: opened.tabId, url: 'https://example.test/' });
+  await browser.navigate({ roomId: 'room-a', tabId: opened.tabId, url: 'https://example.test/', wait: true });
   assert.equal(ctl.historyClears, 0, 'navigate itself cleared the history');
   ctl.handlers['did-navigate']({}, 'https://example.test/', 200, 'OK');
   assert.equal(ctl.historyClears, 1);
@@ -1702,6 +1756,88 @@ test('a blank tab reports an empty title so the client names it "New tab"', asyn
   assert.equal(blank.page.title, '', 'the blank document titled itself after its address');
   const state = await browser.state({ roomId: 'room-a', tabId: blank.tabId });
   assert.equal(state.page.title, '');
+});
+
+test('a blank tab names its pending address until any page commits', async () => {
+  const { browser, ctl } = await placeBrowser();
+  const blank = await browser.open({ roomId: 'room-a', profile: 'work' });
+  const started = await browser.navigate({ roomId: 'room-a', tabId: blank.tabId, url: 'https://pending.test/', wait: false });
+  assert.equal(started.page.pendingUrl, 'https://pending.test/', 'the started load names its address while the tab is blank');
+  // The fake never fires did-navigate, so the tab is still blank: state
+  // and list keep reporting the pending address.
+  const pending = await browser.state({ roomId: 'room-a', tabId: blank.tabId });
+  assert.equal(pending.page.pendingUrl, 'https://pending.test/');
+  // A commit — here the error page's — ends blank and the pending
+  // address is gone.
+  ctl.handlers['did-fail-load']({}, -105, 'ERR_NAME_NOT_RESOLVED', 'https://pending.test/', true);
+  const failed = await browser.state({ roomId: 'room-a', tabId: blank.tabId });
+  assert.equal(failed.page.pendingUrl, undefined, 'the error page still carries the pending address');
+  assert.equal(failed.page.error?.url, 'https://pending.test/');
+});
+
+// requestedUrl is the address the current history entry was asked for —
+// Page.getNavigationHistory's userTypedURL — so a link finds the tab a
+// redirect landed on, by either address.
+test('a navigation reports the address it was asked for', async () => {
+  const { browser, opened, ctl, contents } = await placeBrowser();
+  contents.debugger.sendCommand = (method) => {
+    if (method === 'Page.getNavigationHistory') {
+      return Promise.resolve({ currentIndex: 1, entries: [
+        { url: 'https://a.test/', userTypedURL: 'https://a.test/' },
+        { url: 'https://a.test/new', userTypedURL: 'https://a.test/old' },
+      ] });
+    }
+    return Promise.resolve({ cssLayoutViewport: { clientWidth: 1000, clientHeight: 600 } });
+  };
+  ctl.handlers['did-navigate']({}, 'https://a.test/new', 200, 'OK');
+  await delay(0);
+  const state = await browser.state({ roomId: 'room-a', tabId: opened.tabId });
+  assert.equal(state.page.requestedUrl, 'https://a.test/old', 'the redirected page did not name its asked-for address');
+});
+
+// A pushState move inherits the asked-for address of the entry before
+// it: the page moved on from what was asked for, and nothing is reported.
+test('an in-page move away from the asked-for page reports no requestedUrl', async () => {
+  const { browser, opened, ctl, contents } = await placeBrowser();
+  contents.debugger.sendCommand = (method) => {
+    if (method === 'Page.getNavigationHistory') {
+      return Promise.resolve({ currentIndex: 1, entries: [
+        { url: 'https://a.test/repo', userTypedURL: 'https://a.test/repo' },
+        { url: 'https://a.test/repo/issues', userTypedURL: 'https://a.test/repo' },
+      ] });
+    }
+    return Promise.resolve({ cssLayoutViewport: { clientWidth: 1000, clientHeight: 600 } });
+  };
+  ctl.handlers['did-navigate-in-page']({}, 'https://a.test/repo/issues', true);
+  await delay(0);
+  const state = await browser.state({ roomId: 'room-a', tabId: opened.tabId });
+  assert.equal(state.page.requestedUrl, undefined, 'a pushState move kept the asked-for address');
+});
+
+// A history read that answers after a newer navigation began is stale:
+// it must not overwrite the newer address.
+test('a late history answer of an older navigation does not win', async () => {
+  const { browser, opened, ctl, contents } = await placeBrowser();
+  const pending = [];
+  contents.debugger.sendCommand = (method) => {
+    if (method === 'Page.getNavigationHistory') return new Promise((resolve) => pending.push(resolve));
+    return Promise.resolve({ cssLayoutViewport: { clientWidth: 1000, clientHeight: 600 } });
+  };
+  ctl.handlers['did-navigate']({}, 'https://a.test/old', 200, 'OK');
+  ctl.handlers['did-navigate-in-page']({}, 'https://a.test/new', true);
+  assert.equal(pending.length, 2, 'the navigations did not each ask for history');
+  pending[1]({ currentIndex: 1, entries: [
+    { url: 'https://a.test/', userTypedURL: 'https://a.test/' },
+    { url: 'https://a.test/new', userTypedURL: 'https://a.test/new' },
+  ] });
+  await delay(0);
+  pending[0]({ currentIndex: 1, entries: [
+    { url: 'https://a.test/', userTypedURL: 'https://a.test/' },
+    { url: 'https://a.test/old', userTypedURL: 'https://a.test/old' },
+  ] });
+  await delay(0);
+  const state = await browser.state({ roomId: 'room-a', tabId: opened.tabId });
+  assert.equal(state.page.requestedUrl, 'https://a.test/new', 'the older navigation overwrote the newer address');
 });
 
 test('profileApplyPlan maps an empty proxy to direct and splits extensions', () => {

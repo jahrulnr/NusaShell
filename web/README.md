@@ -126,6 +126,7 @@ lib/
   markdown.js         block-incremental Markdown → sanitized DOM
   frontmatter.js      a document's YAML header: validated as a mapping before it becomes a table
   mdedit.js           markdown editing as selection transforms (toolbar, list Enter)
+  draftblocks.js      code boxes and quotes in the composer draft: what to draw, and the edits at a block's edge
   board.js            board filters and labels
   freshness.js        the `resource.changed` notice registry: batches per kind
   git.js              which folders git serves (per place), the two-list split, row letters, commit gate reasons
@@ -141,6 +142,7 @@ lib/
   settings-fields.js  the General page's settings and notification names: label, unit, bounds, tab
   settings-target.js  opens a setting the search found: page, Advanced, scroll, mark the row
   tooltip.js          the app's own tooltips, taking over `title`
+  toplayer.js         the dialog or popover a select list or tooltip must sit in to stay visible
   thread-avatar.js    a room row's avatar: animal label → icon name, letter fallback
   lru.js              bounded least-recently-used key store
   paged.js            keyed collection controller: offset/cursor paging, prepend place, refreshHead
@@ -194,6 +196,7 @@ not-found view (`MissingView`).
   delete, commit, or switch the owner can see on the page gets none. An agent's
   `info` notice (context compaction, for one) is not shown.
 - **Send, steer, queue, stop.** Enter inserts a newline on desktop and mobile.
+- **Blocks in the draft.** The draft is always plain Markdown in a textarea. When it holds a fenced block or a quote, a layer behind the field draws the text with its box or bar, and the field's own text is transparent. `lib/draftblocks.js` reads the blocks with the sent message's own lexer, so the box and the bubble agree, and answers the edits at a block's edge: the closing fence, the next quote line, and Backspace that unwraps. The layer must wrap exactly like the field: never give it another font, or a margin or padding that moves text.
   Ctrl/⌘+Enter does the same thing as the composer’s primary button: send in an
   idle room, steer the exact turn when it accepts steering (`turn.steer`),
   or queue when the room is otherwise busy or already has queued inputs.
@@ -432,13 +435,19 @@ not-found view (`MissingView`).
   `lg`), and no divider shows.
 - **Links.** External HTTP(S) anchors show the external arrow and the
   app tooltip with the destination. On Desktop, an unmodified primary
-  activation (including from the keyboard) opens the thread’s Browser
-  pane, including links from the terminal. Terminal links show the arrow
-  in their hover tooltip, not in the terminal’s text. Core in a normal
-  browser keeps its usual link behavior. Modified clicks, downloads,
-  `mailto:`, and internal links are not sent to the Browser pane.
+  activation (including from the keyboard) opens the link in the tab
+  already holding its address, or its own new tab of the thread's
+  Browser pane — every different link, in click
+  order, each showing its loading state from the first frame; the pane
+  switches to it, including links from the terminal. Terminal links show
+  the arrow in their hover tooltip, not in the terminal’s text. Core in
+  a normal browser keeps its usual link behavior. Modified clicks,
+  downloads, `mailto:`, and internal links are not sent to the Browser
+  pane.
   A linked folder in the local workspace opens the Files tab at that
   folder; a regular file still previews, including its `:line` position.
+  A link inside a previewed document carries `from`, so the server
+  resolves it from that document's folder rather than the place's.
   An unresolved folder shows an error without opening a preview. Remote
   SSH places still have no Files tab.
 - **Files.** The side pane's Files tab (`components/filespane.js`, state and
@@ -511,10 +520,10 @@ not-found view (`MissingView`).
   and top models/threads. **Requests** lists every recorded call
   (`GET /api/telemetry/calls`) with usage, cost, TTFT, duration and
   speed, expandable to the full row. The thread filter a **Requests →**
-  link sets narrows this tab only, never Overview. An agent row's speed
-  is an estimate measured over the span its visible answer text arrived
-  in and printed `~x tok/s`; an answer that arrived in one update shows
-  `—`. A cost that includes an estimate starts with `~`. **Server log** reads the retained
+  link sets narrows this tab only, never Overview. Speed is
+  output over `modelMs`: the whole request for a provider row, the turn
+  without its tool runs and owner waits for an agent row (printed
+  `~x tok/s`); an unmeasured row shows `—`. A cost that includes an estimate starts with `~`. **Server log** reads the retained
   slog records (`GET /api/telemetry/server-log`) — the in-memory ring
   of the last 5,000 lines since process start, with a follow mode.
   **Diagnostics** reads the rotating diagnostic log

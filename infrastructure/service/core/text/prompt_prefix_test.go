@@ -21,6 +21,7 @@ import (
 	textgeneratecontent "github.com/jahrulnr/nusashell/infrastructure/service/core/text/generatecontent"
 	textmessages "github.com/jahrulnr/nusashell/infrastructure/service/core/text/messages"
 	textresponses "github.com/jahrulnr/nusashell/infrastructure/service/core/text/responses"
+	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 )
 
 // A provider's prompt cache is a prefix match, so a request must start with
@@ -98,9 +99,15 @@ func TestEveryWireKeepsTheSentPrefix(t *testing.T) {
 			}
 			prov.DisableStream()
 			root := t.TempDir()
-			svc := w.build(coretext.Options{FileRoot: root, FileStore: repoworkspace.NewLocal()})
+			svc := w.build(coretext.Options{FileRoot: root, FileStore: repoworkspace.NewLocal(),
+				MediaReaders: wire.Readers{Image: "read_media"}})
 			model, _ := entity.NewModel(w.model)
 			model.SetInputModalities([]enum.Modality{enum.ModalityText, enum.ModalityImage})
+			// The provider proved it refuses audio in this room: every
+			// request below carries the refused placeholder for it, on the
+			// user message and on each tool result alike — byte-stable like
+			// everything else in the prefix.
+			model = model.RefusingInput([]enum.Modality{enum.ModalityAudio})
 			model.SetEffort(enum.EffortHigh)
 
 			conv, _ := aggregate.NewConversation("c1")
@@ -122,6 +129,17 @@ func TestEveryWireKeepsTheSentPrefix(t *testing.T) {
 				conv.Append(m)
 			}
 			say("start")
+			tone, err := valueobject.NewAttachment("file://"+filepath.Join(root, "tone.wav"), "audio/wav")
+			if err != nil {
+				t.Fatal(err)
+			}
+			tone.SetName("tone.wav")
+			hey, err := entity.NewMessage(enum.RoleUser, "and this recording")
+			if err != nil {
+				t.Fatal(err)
+			}
+			hey.AddAttachment(tone)
+			conv.Append(hey)
 			// More images than any fixed cap this project has tried: only a model's
 			// own limit, through a fold, may take one out.
 			const steps = 14
@@ -146,7 +164,7 @@ func TestEveryWireKeepsTheSentPrefix(t *testing.T) {
 				att.SetName(filepath.Base(path))
 				last := conv.Last()
 				_ = last.SetToolOutput(calls[0].ID(), fmt.Sprintf("saw %d", n))
-				last.SetToolOutputAttachments(calls[0].ID(), []valueobject.Attachment{att})
+				last.SetToolOutputAttachments(calls[0].ID(), []valueobject.Attachment{att, tone})
 				if n%3 == 0 {
 					say(fmt.Sprintf("also check %d", n))
 				}

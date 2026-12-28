@@ -30,7 +30,7 @@ type authSession struct {
 func (s *authSession) State() dservice.BrowserState { return s.state }
 func (s *authSession) Page() dservice.BrowserPage   { return s.state.Page }
 func (s *authSession) Profile() string              { return "default" }
-func (s *authSession) Navigate(context.Context, string) error {
+func (s *authSession) Navigate(context.Context, dservice.BrowserLoad) error {
 	return nil
 }
 func (s *authSession) Screenshot(context.Context) ([]byte, error) {

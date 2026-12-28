@@ -1,9 +1,18 @@
 package valueobject
 
+import "github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+
+// DecisionMessage is one message of the trajectory a choice question's
+// state carries: who said it and what it says.
+type DecisionMessage struct {
+	Role    enum.Role
+	Content string
+}
+
 // ChoiceQuestion is one choice question asked of a decision model: the
-// state it judges, how to judge it, and the options it picks from.
+// trajectory it judges, how to judge it, and the options it picks from.
 type ChoiceQuestion struct {
-	State        any // JSON-encodable context the question judges
+	State        []DecisionMessage // the trajectory the question judges
 	Instructions string
 	Criteria     map[string]string // option key → what it means; at least two
 }

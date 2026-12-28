@@ -33,7 +33,7 @@ In the NusaShell Desktop app, right-click a page for the menu you know from Chro
 
 ## Links that open a new tab
 
-A link or button that opens a new window opens a tab in the Browser pane instead, and the pane switches to it. Sign-in windows work too: when one closes itself, you are back on the page that opened it. In the NusaShell Desktop app, a page can only do this right after you or an agent clicked in it, so pop-up ads stay closed.
+A link or button that opens a new window opens a tab in the Browser pane instead, and the pane switches to it. A link in a reply opens the same way — its own tab, with the tab strip showing that it is loading while the page is on its way, so a slow page never holds up the next link. If the page is already open in a tab, the link takes you to that tab. Sign-in windows work too: when one closes itself, you are back on the page that opened it. In the NusaShell Desktop app, a page can only do this right after you or an agent clicked in it, so pop-up ads stay closed.
 
 ## Troubleshooting
 

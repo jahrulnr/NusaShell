@@ -19,7 +19,7 @@ import { placeParams } from './place.js';
 import { recordRecentModel } from './model-prefs.js';
 import { offlineInstallFrame } from './offline.js';
 import { computerInstallFrame } from './computer.js';
-import { rememberOptionCatalog } from './fusions.js';
+import { rememberOptionCatalog, fusionHasAgent } from './fusions.js';
 import { modelRowId } from './models.js';
 import { createPagedCollection } from './paged.js';
 
@@ -133,9 +133,12 @@ function blankRoom(key, id) {
     // dismissedAsks the ids of closed questions the owner dismissed from
     // the dock, kept on the server with the rest of the view.
     pane: undefined, paneKept: '', browserUrl: '', view: null, dismissedAsks: [],
-    // pendingBrowserURL is a one-shot { url } an external link asked this
-    // room's browser pane to open; useBrowser spends it once, latest wins.
-    pendingBrowserURL: null,
+    // pendingBrowserURLs is the queue of addresses external links asked
+    // this room's browser pane to open, in click order; useBrowser drains
+    // it one tab open at a time. browserLinks is the room-scoped record of
+    // the opens in flight — a remount or the draft's mint still sees it,
+    // so the same address is never queued twice while its open runs.
+    pendingBrowserURLs: [], browserLinks: [], browserLinkError: null,
     // agentOptions is the agent session options of this room: the one list the
     // composer's chip and the picker's Session Mode both read (see
     // loadAgentOptions). A room without an id keeps the agent's own probe here
@@ -605,7 +608,8 @@ export function navigate(hash) {
 // The room on screen keeps it — the chat view's own room, the home
 // draft's — and anywhere else it lands on the last thread visited, or
 // the home draft when there is none: a link never mints a conversation
-// just to host it. The room's useBrowser spends the one-shot request.
+// just to host it. The room's useBrowser drains the queue one tab open
+// at a time; every different link opens, in click order.
 export function requestBrowserURL(url) {
   const view = state.route?.view;
   let r;
@@ -615,7 +619,11 @@ export function requestBrowserURL(url) {
     r = state.lastRoomId ? room(state.lastRoomId) : freshRoom();
     navigate(state.lastRoomId ? '#/c/' + encodeURIComponent(state.lastRoomId) : '#/');
   }
-  r.pendingBrowserURL = { url };
+  // The same address already queued or in flight is not added again —
+  // its tab is on its way, and the pane still shows the pending chip.
+  const queue = r.pendingBrowserURLs ||= [];
+  const flying = r.browserLinks ||= [];
+  if (!queue.includes(url) && !flying.includes(url)) queue.push(url);
   emit();
 }
 
@@ -1201,10 +1209,52 @@ export async function setPersona(r, id) {
   if (!p) return;
   setPref('lastPersona', id);
   const bind = personaBinding(p);
+  // A persona that suggests an agent cannot move the thread onto a machine:
+  // on ssh the persona applies alone and the model stays. A room asks the
+  // server, which keeps the model the same way; a draft never stages the
+  // bind, so its staged machine pick is untouched.
+  const agentOnSSH = bind?.runtime === 'agent'
+    && (r.id ? r.info?.environment === 'ssh' : selection(r).environment === 'ssh');
+  const stays = `${p.name} suggests an agent, which runs on this computer only. The model stays.`;
   if (!r.id) {
     r.sel = { ...r.sel, personaId: id };
-    if (bind) setSelection(r, bind);
-    else emit();
+    if (agentOnSSH) {
+      toast(stays);
+      emit();
+      return;
+    }
+    if (bind) {
+      // The first binding persona parks the resolved selection so a later
+      // persona without one can hand it back; a second keeps the original,
+      // so Default always returns to what the owner had picked.
+      if (!r.personaDraft) {
+        const s = selection(r);
+        r.personaDraft = {
+          runtime: s.runtime, agentId: s.agentId, providerId: s.providerId, modelId: s.modelId,
+          effort: s.effort, upstream: s.upstream, fusionId: s.fusionId, agentOptions: r.sel.agentOptions,
+        };
+      }
+      setSelection(r, bind, { persona: true });
+    } else if (r.personaDraft) {
+      const back = r.personaDraft;
+      delete r.personaDraft;
+      setSelection(r, back, { persona: true });
+    } else emit();
+    return;
+  }
+  if (agentOnSSH) {
+    r.sel = { ...r.sel, personaId: id };
+    emit();
+    try {
+      applyRoomInfo(await api.annotate(r.id, { personaId: id }));
+      r.sel = { ...r.sel, personaId: undefined };
+      toast(stays);
+      if (!isBusy(r)) fetchContext(r, { force: true });
+    } catch (err) {
+      r.sel = { ...r.sel, personaId: undefined };
+      toast('Could not switch the persona: ' + errorText(err), 'error');
+    }
+    emit();
     return;
   }
   const before = selection(r);
@@ -1983,6 +2033,22 @@ function resolveSelection(r) {
     base = providerDefault && catalogLive(providerDefault.providerId, providerDefault.modelId) ? providerDefault : {};
   }
   const agent = base.runtime === 'agent';
+  // The fusion the room leads, resolved the same way the sel below reads
+  // it — a pick in flight, a parked one, the room's own, the threads
+  // default's — so the here-only rule sees the same fusion the picker does.
+  const fusionId = r.sel.fusionId ?? pend?.fusionId ?? info?.fusionId ?? (!r.id && t?.fusion ? t.fusion : '');
+  const selFusion = fusionId ? state.fusions.items.find((x) => x.id === fusionId) : null;
+  // hereOnly marks the threads that can only ever run on this computer: a
+  // studio, an agent — picked directly or carried by the fusion — a project
+  // thread, a sandboxed room, and NusaBoss's. A staged machine pick on one
+  // resolves to the room's own place instead, staying staged for the pick
+  // that can use it again; a staged "This computer" and a staged workspace
+  // without a staged ssh are honoured as ever.
+  const hereOnly = studio || agent || fusionHasAgent(selFusion)
+    || (r.id ? !!info?.projectId : !!state.newProjectId)
+    || !!info?.sandboxed
+    || isBossRoom({ id: r.id, ...(info || {}) });
+  const stagedSSH = hereOnly && r.sel.environment === 'ssh';
   const sel = {
     runtime: agent ? 'agent' : base.runtime === 'harness' ? 'harness' : base.runtime === 'studio' ? 'studio' : '',
     agentId: agent ? (base.agentId || '') : '',
@@ -1990,11 +2056,11 @@ function resolveSelection(r) {
     modelId: base.modelId || '',
     effort: stalePick ? (base.effort || 'default') : r.sel.effort ?? (stored ? stored.effort || 'default' : fallback ? (fallback.effort || 'default') : p.effort) ?? 'default',
     upstream: stalePick ? '' : r.sel.upstream ?? (stored ? stored.upstream || '' : fallback ? '' : p.upstream) ?? '',
-    workspace: r.sel.workspace ?? r.info?.workspace ?? '',
+    workspace: stagedSSH ? (r.info?.workspace ?? '') : (r.sel.workspace ?? r.info?.workspace ?? ''),
     // Where the next turn runs: a staged pick, else the room's binding.
     // 'local' when nothing named an environment — the server's default.
-    environment: r.sel.environment ?? r.info?.environment ?? 'local',
-    environmentTargetId: r.sel.environmentTargetId ?? r.info?.environmentTargetId ?? '',
+    environment: stagedSSH ? (r.info?.environment ?? 'local') : (r.sel.environment ?? r.info?.environment ?? 'local'),
+    environmentTargetId: stagedSSH ? (r.info?.environmentTargetId ?? '') : (r.sel.environmentTargetId ?? r.info?.environmentTargetId ?? ''),
     // The persona: a switch in flight, else one parked for the next turn,
     // else the room's own; a thread not started yet takes the last one the
     // owner picked.
@@ -2003,7 +2069,8 @@ function resolveSelection(r) {
     // next turn ("" there means leaving it), else the room's own — and for a
     // thread not started yet, the threads default's fusion, which the
     // server resolves authoritatively on the first send.
-    fusionId: r.sel.fusionId ?? pend?.fusionId ?? info?.fusionId ?? (!r.id && t?.fusion ? t.fusion : ''),
+    fusionId,
+    hereOnly,
   };
   return {
     sel,
@@ -2358,12 +2425,19 @@ export function studioSeedNotice(room) {
   return `Settings → Models → ${title} points at ${pointed}, which ${problem}.${tail}`;
 }
 
-export function setSelection(r, patch) {
+export function setSelection(r, patch, opts) {
   // A pick that touches the binding supersedes a missing-agent card: the
   // owner has just chosen the agent the room will run (B-144). Any other
   // failure card stays until its own Retry or Dismiss.
   if (patch.runtime !== undefined || patch.agentId !== undefined || patch.providerId !== undefined || patch.modelId !== undefined) {
     if (r.failed?.code === 'agent_unavailable') r.failed = null;
+  }
+  // The owner's own pick is the later word over a persona's parked
+  // selection: touching the binding spends it. A persona's own bind and
+  // restore pass opts.persona and keep it; effort alone never spends it.
+  if (!r.id && !opts?.persona && r.personaDraft
+    && (patch.runtime !== undefined || patch.agentId !== undefined || patch.providerId !== undefined || patch.modelId !== undefined || patch.fusionId !== undefined)) {
+    delete r.personaDraft;
   }
   // The agent the room runs with now, through the whole fallback chain —
   // not r.sel.agentId: persistSelection clears r.sel once the server echoes
@@ -2409,7 +2483,9 @@ export function setSelection(r, patch) {
   }
   if (patch.runtime !== undefined || patch.providerId !== undefined || patch.agentId !== undefined || patch.modelId !== undefined || patch.effort !== undefined || patch.upstream !== undefined) {
     const s = selection(r);
-    if (!studioKind(r)) {
+    // A persona's bind and restore are suggestions, not the owner's pick —
+    // neither becomes the model a new thread starts on.
+    if (!studioKind(r) && !opts?.persona) {
       state.prefs = { ...state.prefs, lastModel: { runtime: s.runtime, agentId: s.agentId, providerId: s.providerId, modelId: s.modelId, effort: s.effort, upstream: s.upstream } };
       try { localStorage.setItem('nusashell.prefs', JSON.stringify(state.prefs)); } catch { /* ignore */ }
     }
@@ -2760,22 +2836,20 @@ function turnPayload(r, extra, resend = false) {
     p.effort = s.effort;
     if (s.upstream) p.upstream = s.upstream;
   }
-  if (r.sel.workspace !== undefined && r.sel.workspace !== (r.info?.workspace || '')) p.workspace = r.sel.workspace;
+  if (s.workspace !== (r.info?.workspace || '')) p.workspace = s.workspace;
   // The environment pick rides the turn only when it differs from the
   // room's binding — absent keeps it, like workspace. A target pairs with
   // ssh alone: sending one on a non-ssh environment is a 400, so "This
   // computer" never carries the id the room stored for its old machine.
   // An edit (resend) never re-homes the room — the contract refuses both
-  // fields there, so they stay off its payload entirely. Agent, studio,
-  // sandboxed, and resident rooms run on this computer only, so a staged
-  // pick can never leak onto their turns either.
-  const envLocalOnly = studio || s.runtime === 'agent' || !!r.info?.sandboxed
-    || isBossRoom({ id: r.id, ...(r.info || {}) });
-  if (!resend && !envLocalOnly) {
-    const env = r.sel.environment !== undefined ? r.sel.environment : (r.info?.environment || 'local');
-    const tgt = r.sel.environmentTargetId;
+  // fields there, so they stay off its payload entirely. A here-only room
+  // resolves a staged machine pick to this computer, so it can never leak
+  // — but a staged move BACK to this computer is a real pick and rides.
+  if (!resend) {
+    const env = s.environment;
+    const tgt = s.environmentTargetId;
     if (env !== (r.info?.environment || 'local')) p.environment = env;
-    if (env === 'ssh' && tgt !== undefined && tgt !== (r.info?.environmentTargetId || '')) {
+    if (env === 'ssh' && tgt !== '' && tgt !== (r.info?.environmentTargetId || '')) {
       p.environment = 'ssh';
       p.environmentTargetId = tgt;
     }
@@ -3912,6 +3986,9 @@ function onResync(f) {
 
 function onActivity(f) {
   refreshConversationsSoon();
+  // A list outside this module that shows a room's status (the Skills page's
+  // builds) reads again on the same edge the sidebar does.
+  resourceChanged({ kind: 'activity', id: f.conversationId });
   // A fusion peer's turn moving changes the other room's tray row. The peer
   // is often a room this tab never opened, so each side finds it by the id
   // its own record names; a lead whose first handoff is opening the sidekick

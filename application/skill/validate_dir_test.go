@@ -3,11 +3,15 @@ package skill
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
@@ -242,5 +246,170 @@ func TestValidateDirBudgetNote(t *testing.T) {
 	}
 	if validateDirNoteHas(res, "budget") {
 		t.Fatalf("a zero budget still noted: %v", res.Notes)
+	}
+}
+
+// citableCallMsg is one stored call round: name, raw JSON input, stored
+// output, failed flag — the shape LoadAt replays for the citable list.
+func citableCallMsg(t *testing.T, id, name, input, output string, failed bool) entity.Message {
+	t.Helper()
+	m := newMsg(t, id, enum.RoleAssistant, "")
+	tc, err := entity.NewToolCall(id+"-call", name, input, enum.TooltypeOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.AddToolCall(tc); err != nil {
+		t.Fatal(err)
+	}
+	if output != "" {
+		if err := m.SetToolOutput(id+"-call", output); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if failed {
+		if err := m.SetToolFailed(id+"-call", true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return m
+}
+
+// citableConvs answers LoadAt with the room's stored calls, or an error.
+type citableConvs struct {
+	drepo.Conversation
+	msgs []entity.Message
+	err  error
+}
+
+func (f *citableConvs) LoadAt(context.Context, string, int, int) ([]entity.Message, error) {
+	return f.msgs, f.err
+}
+
+func citableCtx(convID string) context.Context {
+	return dservice.WithSkillBuilder(dservice.WithConversationID(context.Background(), convID))
+}
+
+func citableDeps(msgs []entity.Message, err error) ValidateDirDeps {
+	deps := validateDirDeps(validateDirDraft(), drepo.SkillCatalog{}, 1<<20)
+	deps.Convs = &citableConvs{msgs: msgs, err: err}
+	return deps
+}
+
+// In a builder room the result lists the calls a file citation can rest
+// on, oldest first, each "<call id> <tool>: <what>" — failed calls,
+// outputless calls, non-passing exec runs, and other tools are absent.
+func TestValidateDirCitableListsTheRoomsCalls(t *testing.T) {
+	msgs := []entity.Message{
+		newMsg(t, "brief", enum.RoleUser, "build a skill"),
+		citableCallMsg(t, "w1", "write_file", `{"path":"/x"}`, "wrote", false),
+		citableCallMsg(t, "f1", "web_fetch", `{"url":"https://example.com/spec"}`, "page text", false),
+		citableCallMsg(t, "s1", "web_search", `{"query":"csv format"}`, "results", false),
+		citableCallMsg(t, "r1", "read_file", `{"path":"/staging/notes.md"}`, "notes", false),
+		citableCallMsg(t, "e1", "exec", `{"command":"sh scripts/run.sh"}`, "ok\n(exit 0, 0.2s)", false),
+		citableCallMsg(t, "e2", "exec", `{"command":"sh scripts/bad.sh"}`, "boom\n(exit 1, 0.2s)", false),
+		citableCallMsg(t, "e3", "exec", `{"command":"sleep 1"}`, "", false),
+		citableCallMsg(t, "f2", "web_fetch", `{"url":"https://example.com/gone"}`, "oops", true),
+	}
+	res, err := ValidateDir(citableCtx("room"), citableDeps(msgs, nil), ValidateDirInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"f1-call web_fetch: https://example.com/spec",
+		"s1-call web_search: csv format",
+		"r1-call read_file: /staging/notes.md",
+		"e1-call exec: sh scripts/run.sh",
+	}
+	if len(res.Citable) != len(want) {
+		t.Fatalf("citable = %v, want %v", res.Citable, want)
+	}
+	for i, w := range want {
+		if res.Citable[i] != w {
+			t.Fatalf("citable[%d] = %q, want %q (all: %v)", i, res.Citable[i], w, res.Citable)
+		}
+	}
+}
+
+// The "what" collapses newlines and cuts at 100 characters on a rune
+// boundary, ellipsis included.
+func TestValidateDirCitableWhatClips(t *testing.T) {
+	long := strings.Repeat("a", 96) + "é" + strings.Repeat("b", 20) // é is two bytes
+	msgs := []entity.Message{
+		citableCallMsg(t, "e1", "exec", `{"command":"`+long+`\nsecond line"}`, "ok\n(exit 0, 0.1s)", false),
+	}
+	res, err := ValidateDir(citableCtx("room"), citableDeps(msgs, nil), ValidateDirInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Citable) != 1 {
+		t.Fatalf("citable = %v", res.Citable)
+	}
+	entry := res.Citable[0]
+	if !strings.HasPrefix(entry, "e1-call exec: ") || !strings.HasSuffix(entry, "…") {
+		t.Fatalf("entry = %q", entry)
+	}
+	what := strings.TrimPrefix(entry, "e1-call exec: ")
+	if n := len([]rune(what)); n != citableWhatRunes {
+		t.Fatalf("what runes = %d, want %d: %q", n, citableWhatRunes, what)
+	}
+	if strings.Contains(what, "\n") {
+		t.Fatalf("newline survived: %q", what)
+	}
+}
+
+// At most the 40 newest calls are listed, oldest first.
+func TestValidateDirCitableKeepsFortyNewest(t *testing.T) {
+	var msgs []entity.Message
+	for i := 1; i <= 41; i++ {
+		msgs = append(msgs, citableCallMsg(t, fmt.Sprintf("c%d", i), "read_file",
+			fmt.Sprintf(`{"path":"/f%d"}`, i), "x", false))
+	}
+	res, err := ValidateDir(citableCtx("room"), citableDeps(msgs, nil), ValidateDirInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Citable) != 40 {
+		t.Fatalf("citable len = %d, want 40", len(res.Citable))
+	}
+	if res.Citable[0] != "c2-call read_file: /f2" || res.Citable[39] != "c41-call read_file: /f41" {
+		t.Fatalf("citable ends = %q … %q", res.Citable[0], res.Citable[39])
+	}
+}
+
+// A builder room with nothing citable yet answers an empty list — which
+// the tool renders as "none yet" — while a room outside the builder mark
+// answers nil, which renders as silence.
+func TestValidateDirCitableScope(t *testing.T) {
+	msgs := []entity.Message{
+		citableCallMsg(t, "w1", "write_file", `{"path":"/x"}`, "wrote", false),
+	}
+	res, err := ValidateDir(citableCtx("room"), citableDeps(msgs, nil), ValidateDirInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Citable == nil || len(res.Citable) != 0 {
+		t.Fatalf("builder citable = %#v, want empty non-nil", res.Citable)
+	}
+
+	res, err = ValidateDir(t.Context(), citableDeps(msgs, nil), ValidateDirInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Citable != nil {
+		t.Fatalf("outside a builder room citable = %v, want nil", res.Citable)
+	}
+
+	// A builder mark without a conversation id cannot name a room to read.
+	res, err = ValidateDir(dservice.WithSkillBuilder(context.Background()), citableDeps(msgs, nil), ValidateDirInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Citable != nil {
+		t.Fatalf("builder mark without room id citable = %v, want nil", res.Citable)
+	}
+
+	// A failed history read is the tool call's error.
+	if _, err = ValidateDir(citableCtx("room"), citableDeps(nil, errors.New("store gone")), ValidateDirInput{}); err == nil {
+		t.Fatal("a LoadAt failure must surface as the call's error")
 	}
 }

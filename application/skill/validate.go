@@ -1,8 +1,10 @@
 package skill
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -11,6 +13,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
@@ -77,9 +80,9 @@ type Draft struct {
 }
 
 // DraftSource is one learned skill a merge removes or a delete targets, as
-// the draft cites it: the name and the manifest digest the pass read. The
-// validator proves the read against the pass's own read log, never against
-// the draft's word.
+// the draft records it: the name, the manifest digest the pass's read log
+// recorded, and the catalog path. The validator proves the read against
+// that log, never against the draft's word.
 type DraftSource struct {
 	Name   string
 	Digest string
@@ -87,17 +90,16 @@ type DraftSource struct {
 }
 
 // Citation is the evidence the candidate claims, checked against Facts. Tool
-// names the tool a call citation is about. Skill and Digest are the read
-// citation's target: the learned skill and the manifest digest a merge or
-// delete was read at.
+// names the tool a call citation is about. Skill is the read citation's
+// target: the learned skill a merge or delete was read at — the digest the
+// read log recorded is the server's own, never the call's.
 type Citation struct {
-	Kind   string
-	Quote  string
-	Call   string
-	Tool   string
-	Turns  []string
-	Skill  string
-	Digest string
+	Kind  string
+	Quote string
+	Call  string
+	Tool  string
+	Turns []string
+	Skill string
 }
 
 // Facts is everything this turn and thread show. Only these texts can be cited,
@@ -106,6 +108,9 @@ type Facts struct {
 	OwnerLines []OwnerLine
 	Calls      []entity.ToolCall
 	Rewrite    bool
+	// Builder is set when the facts are a skill builder room's: a scripts/
+	// file's citation then owes the exec run that passed, not just any call.
+	Builder bool
 	// TurnAt is when the turn's anchor line was written. A rewrite is of that
 	// turn, so it carries the turn's time.
 	TurnAt time.Time
@@ -149,8 +154,8 @@ type Check struct {
 	// Reads is the pass's read log as the caller resolved it: for each
 	// learned skill the pass read in full this pass — SKILL.md through
 	// read_skill and every manifest file through the file read — the manifest
-	// digest those bytes carried. A merge or delete citation names a skill
-	// and a digest; the proof is that this map holds exactly that pair.
+	// digest those bytes carried. A merge or delete citation names a skill;
+	// the proof is that this map holds it, still at the live digest.
 	Reads map[string]string
 }
 
@@ -357,6 +362,8 @@ func Validate(c Check) Result {
 		cite := Citation{Kind: f.Evidence.Kind, Quote: f.Evidence.Quote, Call: f.Evidence.Call, Tool: f.Evidence.Tool, Turns: f.Evidence.Turns}
 		if _, problem := AdmissionProveEvidence(cite, c.Facts); problem != "" {
 			report(RuleFileEvidence, "%s: %s", f.Path, problem)
+		} else if problem := builderScriptEvidence(f, cite, c.Facts); problem != "" {
+			report(RuleFileEvidence, "%s: %s", f.Path, problem)
 		}
 	}
 	for _, v := range AdmissionScan(d.Name, d.Description, d.Body, d.Reason) {
@@ -376,6 +383,37 @@ func (r Result) Proposal(id string, now time.Time) (*aggregate.SkillProposal, er
 		return nil, errors.New("a skill proposal rests on a validation that admitted the draft")
 	}
 	return aggregate.NewSkillProposal(id, r.shape, now)
+}
+
+// builderScriptEvidence is the extra proof a builder room's scripts/ file
+// owes (#485): once the citation itself is proven, it must name an exec
+// call whose recorded output closes with a passing run and whose command
+// names the script's file. Review rooms and every other file kind keep the
+// ordinary proof.
+func builderScriptEvidence(f valueobject.SkillFile, cite Citation, facts Facts) string {
+	if !facts.Builder || !strings.HasPrefix(f.Path, "scripts/") {
+		return ""
+	}
+	if cite.Kind != string(enum.SkillEvidenceCall) || cite.Tool != "exec" {
+		return "a script rests on the exec run that passed; cite that call"
+	}
+	for _, tc := range facts.Calls {
+		if tc.ID() != strings.TrimPrefix(cite.Call, "#") {
+			continue
+		}
+		if !dservice.ExecPassed(tc.Output()) {
+			return "the cited run did not end with exit 0; run the script until it passes and cite that call"
+		}
+		var in struct {
+			Command string `json:"command"`
+		}
+		_ = json.Unmarshal([]byte(tc.Input()), &in)
+		if base := path.Base(f.Path); !strings.Contains(in.Command, base) {
+			return fmt.Sprintf("the cited run's command does not name %s; run the script by its file name and cite that call", base)
+		}
+		return ""
+	}
+	return ""
 }
 
 // proveEvidence checks the citation against the facts and returns the evidence
@@ -517,14 +555,14 @@ func validateTriage(c Check, d Draft, op enum.SkillProposalOp, target *LiveSkill
 		report(RuleEvidenceCited, "a merge or delete rests on read citations, and the evidence kind is %q, not read", d.Cite.Kind)
 	} else if target == nil || d.Cite.Skill != target.Name {
 		report(RuleEvidenceCited, "the read citation names %q; it must name the skill the change rewrites or removes", d.Cite.Skill)
-	} else if problem := readProof(c, target.Name, d.Cite.Digest); problem != "" {
+	} else if problem := readProof(c, target.Name); problem != "" {
 		report(RuleEvidenceCited, "%s", problem)
 	}
 	seen := map[string]bool{}
 	for _, s := range d.Sources {
 		switch {
-		case s.Name == "" || s.Digest == "":
-			report(RuleOpTarget, "a merge or delete source names the skill and the digest it was read at")
+		case s.Name == "":
+			report(RuleOpTarget, "a merge source names a learned skill")
 		case op == enum.SkillProposalMerge && s.Name == d.Name:
 			report(RuleOpTarget, "the merge's survivor is its target, never one of the sources it removes")
 		case seen[s.Name]:
@@ -543,7 +581,7 @@ func validateTriage(c Check, d Draft, op enum.SkillProposalOp, target *LiveSkill
 		case live.Level != enum.SkillLevelAgent:
 			report(RuleOpTarget, "source %q is not at agent level; the review pass removes only what the loop itself wrote", s.Name)
 		default:
-			if problem := readProof(c, s.Name, s.Digest); problem != "" {
+			if problem := readProof(c, s.Name); problem != "" {
 				report(RuleEvidenceCited, "%s: %s", s.Name, problem)
 			}
 		}
@@ -554,10 +592,10 @@ func validateTriage(c Check, d Draft, op enum.SkillProposalOp, target *LiveSkill
 }
 
 // readProof answers why a read citation does not prove what it claims, or ""
-// when it does: the skill must be live in the learned root, still at the
-// digest the citation names, and fully read this pass at that same digest —
-// the read log's record, not the draft's word.
-func readProof(c Check, name, digest string) string {
+// when it does: the skill must be live in the learned root, read in full this
+// pass, and still at the digest those reads saw — the read log's record,
+// never the draft's word.
+func readProof(c Check, name string) string {
 	var live *LiveSkill
 	for i := range c.Live {
 		if c.Live[i].Root == enum.SkillRootNusashell && c.Live[i].Name == name {
@@ -567,11 +605,12 @@ func readProof(c Check, name, digest string) string {
 	if live == nil {
 		return fmt.Sprintf("%q is not a learned skill", name)
 	}
-	if live.Digest != digest {
-		return fmt.Sprintf("%q changed since it was read; read it again and cite the digest it holds now", name)
+	read := c.Reads[name]
+	if read == "" {
+		return fmt.Sprintf("%q was not read in full this pass; read_skill it and every file it carries, then call again", name)
 	}
-	if c.Reads[name] != digest {
-		return fmt.Sprintf("%q was not read in full this pass at that digest; read_skill it and every manifest file it carries, then cite again", name)
+	if live.Digest != read {
+		return fmt.Sprintf("%q changed since it was read; read it again, then call again", name)
 	}
 	return ""
 }

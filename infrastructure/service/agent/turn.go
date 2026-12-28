@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -97,12 +98,23 @@ type turnSink struct {
 // can hold it — and stays 0 until written.
 type turnMeasure struct {
 	firstActivityAt int64
-	firstTextAt     int64
-	lastTextAt      int64
-	textUpdates     int
-	visibleChars    int
-	upserts         map[string]string // answer text per ACP message id: chunks appended, whole messages replaced
+	streamed        int               // bytes of reasoning, tool arguments, and answer text
+	upserts         map[string]string // text per part kind and ACP message id: chunks appended, whole messages replaced
+	inputs          map[string]int    // bytes of each tool call's latest input
+	running         map[string]toolRun
+	local           []localSpan
 }
+
+// toolRun is one open tool call: since when it runs locally, and whether the
+// agent said so. Until it does, more input means the model is still writing it.
+type toolRun struct {
+	since   int64
+	started bool
+}
+
+// localSpan is a stretch the turn spent away from the model: a tool run or a
+// question to the owner. Spans of parallel calls overlap.
+type localSpan struct{ from, to int64 }
 
 // callRecord is the latest known state of one agent tool call.
 type callRecord struct {
@@ -284,47 +296,100 @@ func (t *turnSink) noteArrivalLocked(u acp.SessionUpdate, at int64) {
 	if t.measure.firstActivityAt == 0 {
 		t.measure.firstActivityAt = at
 	}
-	text, messageID, whole := answerText(u)
-	if text == "" && !whole {
+	switch u.SessionUpdate {
+	case "tool_call", "tool_call_update":
+		t.noteToolLocked(u, at)
 		return
 	}
-	if text != "" {
-		if t.measure.firstTextAt == 0 {
-			t.measure.firstTextAt = at
-		}
-		t.measure.lastTextAt = at
-		t.measure.textUpdates++
+	w, ok := messageWriteOf(u)
+	if !ok {
+		return
 	}
-	if messageID == "" {
-		t.measure.visibleChars += len(text)
+	if w.text != "" {
+		// The model is writing, so nothing holds the turn: a call still open
+		// now went to the background and its remaining time is not a wait.
+		for id, run := range t.measure.running {
+			t.measure.local = append(t.measure.local, localSpan{run.since, at})
+			delete(t.measure.running, id)
+		}
+	}
+	if w.id == "" {
+		t.measure.streamed += len(w.text)
 		return
 	}
 	if t.measure.upserts == nil {
 		t.measure.upserts = map[string]string{}
 	}
-	prev := t.measure.upserts[messageID]
-	if whole {
+	key := w.kind + "\x1f" + w.id
+	prev := t.measure.upserts[key]
+	if w.whole {
 		// A whole message replaces what the id carried, chunks included:
 		// re-sending streamed text adds nothing to the estimate.
-		t.measure.visibleChars += len(text) - len(prev)
-		t.measure.upserts[messageID] = text
+		t.measure.streamed += len(w.text) - len(prev)
+		t.measure.upserts[key] = w.text
 		return
 	}
-	t.measure.visibleChars += len(text)
-	t.measure.upserts[messageID] = prev + text
+	t.measure.streamed += len(w.text)
+	t.measure.upserts[key] = prev + w.text
 }
 
-// answerText answers the visible answer text one update carries, the ACP
-// message carrying it, and whether the update replaces that message's content
-// instead of appending to it. Reasoning, tool content, plans, media, and the
-// owner's own echoed message carry none: the estimate counts only what the
-// owner reads.
-func answerText(u acp.SessionUpdate) (text, messageID string, whole bool) {
-	w, ok := messageWriteOf(u)
-	if !ok || w.kind != entity.MessagePartText {
-		return "", "", false
+// noteToolLocked times one tool call. It runs from its first update, moved
+// forward while the agent still streams its input, until a terminal status. A
+// subagent's own calls are skipped: the call that launched it is the wait.
+func (t *turnSink) noteToolLocked(u acp.SessionUpdate, at int64) {
+	meta := parseDevinMeta(u.Meta)
+	if u.ToolCallID == "" || meta.parent() != "" || meta.Started != nil || meta.Completed != nil {
+		return
 	}
-	return w.text, w.id, w.whole
+	m := &t.measure
+	if m.running == nil {
+		m.running, m.inputs = map[string]toolRun{}, map[string]int{}
+	}
+	input := strings.TrimSpace(string(u.RawInput))
+	hasInput := input != "" && input != "null" && input != "{}"
+	if hasInput {
+		m.streamed += len(input) - m.inputs[u.ToolCallID]
+		m.inputs[u.ToolCallID] = len(input)
+	}
+	run, open := m.running[u.ToolCallID]
+	started := u.Status == "in_progress"
+	switch {
+	case u.Status == "completed" || u.Status == "failed":
+		if open {
+			m.local = append(m.local, localSpan{run.since, at})
+			delete(m.running, u.ToolCallID)
+		}
+	case !open && (u.SessionUpdate == "tool_call" || hasInput || started),
+		open && !run.started && (hasInput || started):
+		m.running[u.ToolCallID] = toolRun{since: at, started: started}
+	}
+}
+
+// noteOwnerWaitLocked records a question the owner took from `from` to answer.
+// Callers hold t.mu.
+func (t *turnSink) noteOwnerWaitLocked(from int64) {
+	t.measure.local = append(t.measure.local, localSpan{from, time.Now().UnixMilli()})
+}
+
+// modelTimeLocked is the prompt's time up to end less the union of its local
+// spans: overlapping tool runs count once. Callers hold t.mu.
+func (t *turnSink) modelTimeLocked(end int64) int64 {
+	if t.promptedAt == 0 {
+		return 0
+	}
+	spans := slices.Clone(t.measure.local)
+	for _, run := range t.measure.running {
+		spans = append(spans, localSpan{run.since, end})
+	}
+	slices.SortFunc(spans, func(a, b localSpan) int { return cmp.Compare(a.from, b.from) })
+	away, reached := int64(0), t.promptedAt
+	for _, s := range spans {
+		if from := max(s.from, reached); s.to > from {
+			away += s.to - from
+			reached = s.to
+		}
+	}
+	return max(end-t.promptedAt-away, 0)
 }
 
 // noteWorkingLocked stamps the update. Callers hold t.mu. A clock of
@@ -1128,10 +1193,12 @@ func (t *turnSink) permission(ctx context.Context, req acp.PermissionRequest) ac
 	defer stop()
 	t.mu.Lock()
 	t.asking++
+	askedAt := time.Now().UnixMilli()
 	t.mu.Unlock()
 	optionID, err := t.approve(askCtx, request)
 	t.mu.Lock()
 	t.asking--
+	t.noteOwnerWaitLocked(askedAt)
 	t.mu.Unlock()
 	if askCtx.Err() != nil {
 		// A canceled turn never gets an answer selected — the request is
@@ -1185,7 +1252,11 @@ func (t *turnSink) elicitation(ctx context.Context, params json.RawMessage) (val
 	defer cancel()
 	stop := context.AfterFunc(t.ctx, cancel)
 	defer stop()
+	askedAt := time.Now().UnixMilli()
 	answer, err := t.elicit(askCtx, e)
+	t.mu.Lock()
+	t.noteOwnerWaitLocked(askedAt)
+	t.mu.Unlock()
 	if err != nil {
 		// The request died with its context — cancelled for the agent,
 		// recorded unanswered.
@@ -1278,7 +1349,7 @@ func (t *turnSink) finish(res acp.PromptResult, callErr error, cancelled bool) (
 	msg.SetParts(t.parts)
 	msg.SetFinishReason(reason)
 	u, rawUsage := usage(res.Usage)
-	telemetry := t.telemetryLocked(u, res.Meta)
+	telemetry := t.telemetryLocked(res.Meta)
 	telemetry.RawUsage = rawUsage
 	var costUSD *float64
 	if t.cost != nil {
@@ -1288,20 +1359,16 @@ func (t *turnSink) finish(res acp.PromptResult, callErr error, cancelled bool) (
 	return &msg, nil
 }
 
-// telemetryLocked answers what this prompt measured for the telemetry row. The
-// output count is an estimate only when the prompt result reported no output
-// tokens; provider-reported usage always wins. A span needs two text updates to
-// exist at all, and a zero span yields no speed.
-func (t *turnSink) telemetryLocked(u valueobject.Usage, meta json.RawMessage) valueobject.AgentTurnTelemetry {
-	out := valueobject.AgentTurnTelemetry{Model: servedModel(meta, t.askedModel)}
+// telemetryLocked answers what this prompt measured for the telemetry row and
+// the reply's stats.
+func (t *turnSink) telemetryLocked(meta json.RawMessage) valueobject.AgentTurnTelemetry {
+	out := valueobject.AgentTurnTelemetry{
+		Model:          servedModel(meta, t.askedModel),
+		ModelMS:        t.modelTimeLocked(time.Now().UnixMilli()),
+		StreamedTokens: t.measure.streamed / 4,
+	}
 	if t.promptedAt > 0 && t.measure.firstActivityAt > t.promptedAt {
 		out.TTFTMS = t.measure.firstActivityAt - t.promptedAt
-	}
-	if t.measure.textUpdates >= 2 && t.measure.lastTextAt > t.measure.firstTextAt {
-		out.OutputSpanMS = t.measure.lastTextAt - t.measure.firstTextAt
-	}
-	if u.OutputTokens() == 0 && t.measure.visibleChars > 0 {
-		out.OutputEstimate = t.measure.visibleChars / 4
 	}
 	return out
 }
@@ -1462,6 +1529,7 @@ func usage(raw json.RawMessage) (valueobject.Usage, valueobject.RawTokenUsage) {
 		OutputTokens      *int `json:"outputTokens"`
 		CachedReadTokens  *int `json:"cachedReadTokens"`
 		CachedWriteTokens *int `json:"cachedWriteTokens"`
+		ThoughtTokens     *int `json:"thoughtTokens"`
 	}
 	if len(raw) == 0 || json.Unmarshal(raw, &u) != nil {
 		return valueobject.Usage{}, valueobject.RawTokenUsage{}
@@ -1479,6 +1547,13 @@ func usage(raw json.RawMessage) (valueobject.Usage, valueobject.RawTokenUsage) {
 	output := coretext.TokenCount(u.OutputTokens)
 	total := coretext.TokenCount(u.TotalTokens)
 	cached := cacheRead + cacheWrite
+	// ACP does not say whether outputTokens holds the thoughts; the total
+	// does. When it only adds up with them counted separately, they are
+	// output the count left out.
+	if thought := coretext.TokenCount(u.ThoughtTokens); thought > 0 &&
+		(total == input+cached+output+thought || total == input+output+thought) {
+		output += thought
+	}
 	build := valueobject.NewUsageFromTotal
 	if input < cached || (total > 0 && total == input+cached+output) {
 		build = valueobject.NewUsage

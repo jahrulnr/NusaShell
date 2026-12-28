@@ -19,12 +19,11 @@ const CompletionRecord = "completions"
 // not read yet. The record is durable there; the wake only spends a turn on it.
 type Completions interface {
 	PendingCompletions(convID string) []dservice.Completion
-	// ClearCompletions drops the records a turn rendered, by their keys: a record
-	// reported while that turn ran has another key and stays.
-	ClearCompletions(convID string, keys []string)
-	// WakeDone releases the room's in-flight mark: a wake that failed leaves its
-	// records pending, and the next turn may retry them.
-	WakeDone(convID string)
+	// AcknowledgeCompletions marks the exact records the turn received.
+	AcknowledgeCompletions(convID string, list []dservice.Completion)
+	// WakeDone releases the in-flight mark and keeps a failed batch from
+	// immediately starting another wake for the same records.
+	WakeDone(convID string, failed []dservice.Completion)
 }
 
 // Wake runs one turn so a room reads its pending completions. It is a turn like
@@ -44,8 +43,14 @@ func (j *Wake) Execute(execCtx context.Context) (err error) {
 	if j.Deps.Completions == nil {
 		return nil
 	}
-	defer j.Deps.Completions.WakeDone(j.ConvID())
 	pending := j.Deps.Completions.PendingCompletions(j.ConvID())
+	defer func() {
+		if err != nil {
+			j.Deps.Completions.WakeDone(j.ConvID(), pending)
+		} else {
+			j.Deps.Completions.WakeDone(j.ConvID(), nil)
+		}
+	}()
 	if len(pending) == 0 {
 		return nil
 	}
@@ -67,11 +72,7 @@ func (j *Wake) Execute(execCtx context.Context) (err error) {
 	inner.Bind(j.ConvID(), nil)
 	err = inner.Execute(execCtx)
 	if err == nil {
-		keys := make([]string, 0, len(pending))
-		for _, c := range pending {
-			keys = append(keys, c.Key())
-		}
-		j.Deps.Completions.ClearCompletions(j.ConvID(), keys)
+		j.Deps.Completions.AcknowledgeCompletions(j.ConvID(), pending)
 	}
 	return err
 }

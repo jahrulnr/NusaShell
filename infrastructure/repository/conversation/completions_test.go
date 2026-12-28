@@ -77,7 +77,9 @@ func TestCompletionsDedupeByValue(t *testing.T) {
 		t.Fatalf("arrival order: %+v (err %v)", pending, err)
 	}
 	// The room reads both; a replay of either is still the same record.
-	if err := r.ClearCompletions(ctx, "c_finish", []string{"session\x009", "session\x0010"}); err != nil {
+	if err := r.AcknowledgeCompletions(ctx, "c_finish", []valueobject.Completion{
+		{Source: "session", ID: "9"}, {Source: "session", ID: "10"},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if pending, err := r.PendingCompletions(ctx, "c_finish"); err != nil || len(pending) != 0 {
@@ -164,8 +166,9 @@ func TestOccurrenceSeparatesSharedProducerIDs(t *testing.T) {
 	}
 	// Clearing by key keeps the occurrence: a rendered turn:t1 never re-parks,
 	// and turn:t2's record goes with its own key.
-	if err := r.ClearCompletions(ctx, "c_finish", []string{
-		"sidekick\x00c_side\x00turn:t1", "sidekick\x00c_side\x00question:q1",
+	if err := r.AcknowledgeCompletions(ctx, "c_finish", []valueobject.Completion{
+		{Source: "sidekick", ID: "c_side", Occurrence: "turn:t1"},
+		{Source: "sidekick", ID: "c_side", Occurrence: "question:q1"},
 	}); err != nil {
 		t.Fatal(err)
 	}

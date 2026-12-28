@@ -181,6 +181,27 @@ func (app *ProviderApp) write(ctx context.Context, in ProviderInput) error {
 			models[i].ModelType() != "" && models[i].ModelType() == sm.ModelType() {
 			models[i].SetTypeSource(sm.TypeSource())
 		}
+		// Pricing provenance is the same keep-on-echo rule on the card's
+		// own terms: a resent card equal to the stored one (four rates and
+		// otherCharges — the request rate is not writable) keeps the
+		// stored card verbatim, its request rate, and its source, so a
+		// read→write round trip never turns a catalog price into the
+		// owner's. A different card is the owner's; a model absent from
+		// the record was hand-entered, so its card is too. No card at all
+		// clears both — the fresh model carries neither.
+		if models[i].Pricing().Declared() {
+			if sm, ok := storedModels[models[i].ID()]; ok && sm.Pricing().Declared() &&
+				models[i].Pricing().InputPerM() == sm.Pricing().InputPerM() &&
+				models[i].Pricing().OutputPerM() == sm.Pricing().OutputPerM() &&
+				models[i].Pricing().CacheReadPerM() == sm.Pricing().CacheReadPerM() &&
+				models[i].Pricing().CacheWritePerM() == sm.Pricing().CacheWritePerM() &&
+				models[i].Pricing().HasOtherCharges() == sm.Pricing().HasOtherCharges() {
+				models[i].SetPricing(sm.Pricing())
+				models[i].SetPricingOwned(sm.PricingOwned())
+			} else {
+				models[i].SetPricingOwned(true)
+			}
+		}
 	}
 	prov.SetModels(models)
 

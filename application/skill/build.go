@@ -2,11 +2,13 @@ package skill
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
 	"unicode/utf8"
 
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
@@ -45,11 +47,14 @@ type BuildDeps struct {
 	Projects     drepo.Project
 	Staging      func(roomID string) (dir string, err error) // creates <storage>/skill-staging/<roomID>, mode 0700
 	Model        func(ctx context.Context) (providerID, modelID string, err error)
-	Exec         func() BuildExec
-	Launch       func(ctx context.Context, l BuildLaunch) error // runs the turn and blocks until it settles
-	NewRoomID    func() string
-	Gate         *BuildGate
-	Log          *slog.Logger
+	// Library answers the learned-skill bytes in use and the byte budget, so
+	// a build that could never install its skill is refused before it runs.
+	Library   func(ctx context.Context) (used, budget int, err error)
+	Exec      func() BuildExec
+	Launch    func(ctx context.Context, l BuildLaunch) error // runs the turn and blocks until it settles
+	NewRoomID func() string
+	Gate      *BuildGate
+	Log       *slog.Logger
 }
 
 // BuildGate admits one build at a time in this process.
@@ -104,6 +109,17 @@ func StartBuild(ctx context.Context, deps BuildDeps, req BuildRequest) (string, 
 			return "", err
 		}
 		reference = project.Folders()
+	}
+	used, budget, err := deps.Library(ctx)
+	if err != nil {
+		return "", err
+	}
+	if !aggregate.LearnedLibraryHasRoom(used, budget) {
+		text := fmt.Sprintf("the skill library is full: learned skills use %d of %d bytes, and a new skill needs up to %d; remove a learned skill you do not need, or raise skills.catalog_max_bytes", used, budget, aggregate.SkillCreateReserve)
+		if budget <= 0 {
+			text = "no learned-skill budget is set, so a new skill cannot be installed; set skills.catalog_max_bytes"
+		}
+		return "", apperror.NewCoded(409, "library_full", text, nil)
 	}
 	providerID, modelID, err := deps.Model(ctx)
 	if err != nil {

@@ -149,6 +149,153 @@ func TestResolveLinkedPath(t *testing.T) {
 	}
 }
 
+// LinkFrom answers the absolute path a link written in a document names:
+// a relative one joins under the document's own folder — parent folders
+// included — while an absolute, ~, or file: path ignores from entirely.
+func TestLinkFrom(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	base := t.TempDir()
+	root := filepath.Join(base, "proj")
+	docs := filepath.Join(root, "docs")
+	for _, dir := range []string{docs, filepath.Join(root, "api"), filepath.Join(root, "img")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	guide := filepath.Join(docs, "guide.md")
+	for name, content := range map[string]string{
+		guide:                                   "guide",
+		filepath.Join(docs, "sibling.md"):       "sibling",
+		filepath.Join(root, "README.md"):        "readme",
+		filepath.Join(root, "api", "some.json"): `{"a":1}`,
+		filepath.Join(base, "outside.txt"):      "outside",
+	} {
+		if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	app := filePlaceApp()
+	place := Place{Workspace: root}
+	fromAbs := filepath.Join(docs, "guide.md")
+	for _, tc := range []struct{ from, path, want string }{
+		{fromAbs, "../README.md", filepath.Join(root, "README.md")},
+		{fromAbs, "../api/some.json", filepath.Join(root, "api", "some.json")},
+		{fromAbs, "sibling.md", filepath.Join(docs, "sibling.md")},
+		{fromAbs, "./sibling.md", filepath.Join(docs, "sibling.md")},
+		{fromAbs, "../../outside.txt", filepath.Join(base, "outside.txt")},
+		{fromAbs, filepath.Join(root, "README.md"), filepath.Join(root, "README.md")}, // absolute ignores from
+		{fromAbs, "~/x", filepath.Join(home, "x")},                                    // ~ ignores from
+		{"docs/guide.md", "../README.md", filepath.Join(root, "README.md")},           // relative from lands on the primary root
+		{"file://" + filepath.ToSlash(docs) + "/guide.md", "../README.md", filepath.Join(root, "README.md")},
+	} {
+		got, err := app.LinkFrom(t.Context(), place, tc.from, tc.path)
+		if err != nil {
+			t.Fatalf("LinkFrom(%q, %q): %v", tc.from, tc.path, err)
+		}
+		if got != tc.want {
+			t.Fatalf("LinkFrom(%q, %q) = %s, want %s", tc.from, tc.path, got, tc.want)
+		}
+	}
+
+	// The answer feeds OpenFile unchanged — including a file above the
+	// workspace roots, which the file read still serves.
+	for _, link := range []string{"../README.md", "../../outside.txt"} {
+		abs, err := app.LinkFrom(t.Context(), place, fromAbs, link)
+		if err != nil {
+			t.Fatalf("LinkFrom(%q): %v", link, err)
+		}
+		rc, _, got, err := app.OpenFile(t.Context(), place, abs)
+		if err != nil {
+			t.Fatalf("OpenFile(LinkFrom(%q)=%s): %v", link, abs, err)
+		}
+		_ = rc.Close()
+		if got != abs {
+			t.Fatalf("OpenFile opened %s, want %s", got, abs)
+		}
+	}
+}
+
+// A path missing as written is retried without an editor :line suffix or
+// a #fragment — but a file really named with the suffix still wins, and a
+// folder behind one still resolves as a folder.
+func TestLinkedPathStripsSuffix(t *testing.T) {
+	root := t.TempDir()
+	readme := filepath.Join(root, "README.md")
+	hash := filepath.Join(root, "a#b.md")
+	sub := filepath.Join(root, "sub")
+	for _, f := range []struct {
+		path string
+		body string
+	}{{readme, "readme"}, {hash, "hash"}} {
+		if err := os.WriteFile(f.path, []byte(f.body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	app := filePlaceApp()
+	place := Place{Workspace: root}
+
+	rc, _, got, err := app.OpenFile(t.Context(), place, readme+"#install")
+	if err != nil {
+		t.Fatalf("OpenFile(README.md#install): %v", err)
+	}
+	_ = rc.Close()
+	if got != readme {
+		t.Fatalf("OpenFile(README.md#install) opened %s, want %s", got, readme)
+	}
+	lp, err := app.ResolveLinkedPath(t.Context(), place, readme+"#install")
+	if err != nil || lp.Kind != "file" || lp.Path != readme {
+		t.Fatalf("ResolveLinkedPath(README.md#install) = %+v, %v", lp, err)
+	}
+
+	// The real a#b.md opens as written — the suffix retry never fires.
+	rc, _, got, err = app.OpenFile(t.Context(), place, hash)
+	if err != nil {
+		t.Fatalf("OpenFile(a#b.md): %v", err)
+	}
+	_ = rc.Close()
+	if got != hash {
+		t.Fatalf("OpenFile(a#b.md) opened %s, want %s", got, hash)
+	}
+	lp, err = app.ResolveLinkedPath(t.Context(), place, "sub#x")
+	if err != nil || lp.Kind != "folder" || lp.Path != sub {
+		t.Fatalf("ResolveLinkedPath(sub#x) = %+v, %v — want folder %s", lp, err, sub)
+	}
+}
+
+// A live database reached through LinkFrom keeps OpenFile's 409: LinkFrom
+// answers the path, the open decides what it is.
+func TestLinkFromLiveDatabase(t *testing.T) {
+	dir := t.TempDir()
+	docs := filepath.Join(dir, "docs")
+	if err := os.Mkdir(docs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	db := filepath.Join(dir, "a.db")
+	if err := os.WriteFile(db, []byte("db"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	livedb.Register(db)
+
+	app := filePlaceApp()
+	place := Place{Workspace: dir}
+	abs, err := app.LinkFrom(t.Context(), place, filepath.Join(docs, "guide.md"), "../a.db")
+	if err != nil {
+		t.Fatalf("LinkFrom(../a.db): %v", err)
+	}
+	_, _, _, err = app.OpenFile(t.Context(), place, abs)
+	ae := apperror.As(err)
+	if ae.StatusCode() != 409 || ae.Code() != "live_database_file" {
+		t.Fatalf("OpenFile(LinkFrom a.db) = status %d code %q, want 409 live_database_file", ae.StatusCode(), ae.Code())
+	}
+}
+
 // The live-database guard is OpenFile's own: a database the server holds
 // open keeps its coded 409 through resolve, before any folder question.
 func TestResolveLinkedPathRefusesLiveDatabase(t *testing.T) {

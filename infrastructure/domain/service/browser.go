@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"math"
+	"net/url"
 	"strings"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
@@ -28,15 +29,87 @@ type BrowserPage struct {
 	// nothing was reached there, so it says nothing about the page's
 	// origin or security.
 	Error *BrowserLoadError `json:"error,omitempty"`
+	// PendingURL is the address a tab still on its blank page was asked
+	// to load; it stays after a stop — a reload loads it — and is gone
+	// once any page commits, including an error page. It is display
+	// state only: nothing security-related may use it.
+	PendingURL string `json:"pendingUrl,omitempty"`
+	// RequestedURL is the address the page on screen was asked for,
+	// before any redirect; empty when the page moved on from it by
+	// itself. It only finds a tab again, so no client reads it.
+	RequestedURL string `json:"-"`
 }
 
 // Address is where the page was meant to be: the address that failed to
-// load on an error page, the page's own URL otherwise.
+// load on an error page, the address a blank page is loading, the page's
+// own URL otherwise.
 func (p BrowserPage) Address() string {
 	if p.Error != nil {
 		return p.Error.URL
 	}
+	if p.PendingURL != "" {
+		return p.PendingURL
+	}
 	return p.URL
+}
+
+// Holds reports whether the tab is on address: the page is there, failed
+// to load there, is still loading it, or was redirected from it. The
+// comparison ignores scheme and host case and the default port; the path,
+// query, and fragment must be equal. about:blank never matches, and an
+// address that does not parse holds nothing.
+func (p BrowserPage) Holds(address string) bool {
+	want, ok := holdAddress(address)
+	if !ok {
+		return false
+	}
+	for _, candidate := range p.holdAddresses() {
+		if key, ok := holdAddress(candidate); ok && key == want {
+			return true
+		}
+	}
+	return false
+}
+
+// holdAddresses are the addresses the page can answer for: the address
+// it is on — or was asked for, on an error or still-blank page — and,
+// while the page is simply there, the address it was asked for before
+// any redirect.
+func (p BrowserPage) holdAddresses() []string {
+	addresses := []string{p.Address()}
+	if p.Error == nil && p.PendingURL == "" && p.RequestedURL != "" {
+		addresses = append(addresses, p.RequestedURL)
+	}
+	return addresses
+}
+
+// holdKey is an address reduced to what Holds compares: lower-case
+// scheme and host, the default port dropped, an empty path read as "/".
+type holdKey struct {
+	scheme, host, port, path, query, fragment string
+}
+
+func holdAddress(raw string) (holdKey, bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return holdKey{}, false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	key := holdKey{
+		scheme:   scheme,
+		host:     strings.ToLower(u.Hostname()),
+		port:     u.Port(),
+		path:     u.Path,
+		query:    u.RawQuery,
+		fragment: u.Fragment,
+	}
+	if key.path == "" {
+		key.path = "/"
+	}
+	if (scheme == "http" && key.port == "80") || (scheme == "https" && key.port == "443") {
+		key.port = ""
+	}
+	return key, true
 }
 
 // BrowserLoadError is a page that failed to load. Code is Chromium's
@@ -146,6 +219,8 @@ type BrowserTab struct {
 	URL    string `json:"url"`
 	Title  string `json:"title"`
 	Active bool   `json:"active"`
+	// Loading is true while the tab's page loads.
+	Loading bool `json:"loading"`
 	// Icon is the BrowserIcon.ID of the site's icon, empty when it has none.
 	Icon string `json:"icon,omitempty"`
 }
@@ -331,8 +406,12 @@ type Browser interface {
 	Tabs(conversationID string) []BrowserTab
 	// TabIcon returns the icon of the site a tab shows; false when it has none.
 	TabIcon(conversationID, id string) (BrowserIcon, bool)
-	// NewTab opens a tab in the thread's profile (default when none runs), carrying the active tab's device, routes, init scripts and WebSocket routes; it becomes active and loads url when set.
-	NewTab(ctx context.Context, conversationID, url string) (BrowserSession, error)
+	// NewTab opens a tab in the thread's profile (default when none runs), carrying the active tab's device, routes, init scripts and WebSocket routes; it becomes active and loads load's address when set.
+	NewTab(ctx context.Context, conversationID string, load BrowserLoad) (BrowserSession, error)
+	// TabHolding returns the id of the thread's tab on address — the page is there,
+	// failed there, is loading it, or was redirected from it — the active
+	// one first, else the last in tab order; false when none holds it.
+	TabHolding(conversationID, address string) (string, bool)
 	// SelectTab makes a tab active.
 	SelectTab(conversationID, id string) (BrowserSession, error)
 	// CloseTab closes one tab; the most recently active remaining tab becomes active; closing the last one ends the thread's browser.
@@ -473,6 +552,15 @@ type BrowserReload struct {
 	Wait bool
 }
 
+// BrowserLoad is an address a tab opens. Wait returns once the page has
+// loaded, or once its load parks on an HTTP sign-in prompt; without it the
+// call returns as soon as the load has started, and a page that then fails
+// is on Page as its error.
+type BrowserLoad struct {
+	URL  string
+	Wait bool
+}
+
 // BrowserSession is one tab. Coordinates are CSS pixels in the viewport.
 // Element refs come from the latest Snapshot; a stale ref fails with a hint
 // to snapshot again.
@@ -485,7 +573,7 @@ type BrowserSession interface {
 	UpdateDevice(ctx context.Context, change func(BrowserDevice) (BrowserDevice, error)) error
 	// State is the page, device, lease, and profile together.
 	State() BrowserState
-	Navigate(ctx context.Context, url string) error
+	Navigate(ctx context.Context, load BrowserLoad) error
 	// Reload reloads the page as r says.
 	Reload(ctx context.Context, r BrowserReload) error
 	// StopLoading stops the page's current load.

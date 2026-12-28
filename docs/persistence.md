@@ -45,7 +45,7 @@ conventions:
 │       ├── active.jsonl        the live tail
 │       ├── stream.jsonl        pre-publication crash evidence for a streaming turn (absent when nothing is pending)
 │       ├── pending-selection.json  a pick parked for the next turn (absent when nothing waits)
-│       ├── completions.json    async finishes no turn has read yet, plus the keys already read
+│       ├── completions.json    unread async finishes and known occurrence keys
 │       └── tool-output/        created on exec; full-output files only when result exceeds budget,
 │                               media a tool made, a copy of each media file the model was shown
 │                               (--tmp--shot.png for /tmp/shot.png),
@@ -60,6 +60,8 @@ conventions:
 ├── whatsapp.db                 WhatsApp device keys and sessions (whatsmeow) — created on first pairing
 ├── browser/<profile>/          a browser profile (Chrome user data: cookies, storage, history) — created on first use
 ├── browser-chats/<chat-…>/     the browser profile of one contact's chat (beside `browser.dir` when that is set) — never in a backup; delete a folder while the server is stopped to sign that chat out everywhere
+├── terminal/history/<key>/     commands typed in the Terminal pane, one folder per project (or per folder outside a project), one file per shell — dir 0700; never in a backup
+├── terminal/shell/             the startup files that point bash and zsh at that history
 ├── uploads/<id>/               a file the owner attached to a message (or a live-page mark's screenshot): the file and meta.json (name, media type, sha256)
 ├── picks/<id>.json             a mark made on a thread's live page, until a message carries it: descriptor, badge number, screenshot upload
 ├── secrets.db                  sqlite key-value store, values sealed — file 0600
@@ -637,7 +639,8 @@ provider's), the generation parameters (`temperature`, `topP`, `topK`,
 `contextWindow`, `usableContextWindow`, `outputLimit`, `maxImages`, `name`,
 `canonical`, `aliasOf`, `supportedEfforts`, `pricing` with per-million
 `inputPerM`/`outputPerM`/`cacheReadPerM`/`cacheWritePerM`,
-`inputModalities`, `outputModalities`, `optionalContent`, `addedBy`).
+`inputModalities`, `outputModalities`, `optionalContent`, `addedBy`,
+`pricingSource`).
 Numeric parameters serialize as pointers' values and are `omitempty` —
 unset means "don't send", not zero. `usableContextWindow` is the owner's
 usable window below the maximum: optional and omitted when unset, so a
@@ -652,9 +655,15 @@ resolved value, so a record written before the field existed reads it as
 pre-flag id eligible for pruning on the first successful refresh (the
 removal is reported like any other), and typing it again stores `owner`.
 The next save stores the flag explicitly; an unrecognized value fails
-decode like any other enum. Hydration again goes through constructors
-and setters with strict enum parsing, so a catalog entry round-trips
-losslessly or fails loudly.
+decode like any other enum. `pricingSource` is `owner` only when the
+owner wrote the rate card through the provider write; absent means the
+catalog's — records written before the field existed carry none and
+count as catalog, so no migration is owed. A catalog refresh replaces a
+stored card whenever the declared price differs unless the source is
+`owner`, which keeps its rates and only gains a missing per-request
+rate; a refresh whose prices are unchanged saves nothing. Hydration
+again goes through constructors and setters with strict enum parsing,
+so a catalog entry round-trips losslessly or fails loudly.
 
 ### Credentials are references, never plaintext
 
@@ -766,13 +775,14 @@ admin CLIs that open the store directly never run them.
 | `contact_channel_rules` | per channel, what a stranger's direct chat gets (`unknown_sender`) and what a message that arrives while the room's turn runs does (`intake`: `queue` — the default — or `steer`, ADR-0015 §7), and what a chat gets back from a turn it started (`replies`: `final` — the default — or `progress`, ADR-0015 §9); no row is `refuse`/`queue`/`final` |
 | `contact_requests` | senders turned away: (`channel`, `external_id`, `chat_id`), `name`, `chat_name` (the group's title as the channel last reported it; empty in a direct chat), `is_group`, first / last time, `count`; the newest 200 are kept |
 | `guard_decisions` | the guard's audit log (ADR-0015 §4): `id`, `at_ms`, `conversation_id`, `channel`, `contact_id`, `contact_name`, `checkpoint` (`input`/`tool`/`reply`), `decision` (`allow`/`deny` — binary, and a question the guard could not judge is a deny), `reason` (a mechanical summary with the pick's confidence — the decision model returns no prose), `failed` (fail-closed: no model, an error, the timeout, or a refusal), `confidence` (the pick's confidence, 0 when none), latency and token counts, and the guard `model` (`provider/model`). Migration 0037 rewrote older `escalate` rows as `deny` and dropped the `resolution` column: a verdict is final. Migration 0053 added the configuration-change kind (#126): `kind` (`decision` default | `change`), `actor`, `scope_kind` (`policy`/`contact`/`group`), `scope_id`, `checkpoints_before`/`checkpoints_after` (JSON `{input,tool,reply}`, `''` on decision rows), and `guard_assigned` — a change row leaves `checkpoint`/`decision` empty and commits in the same transaction as the owner save it records |
-| `model_calls` | the telemetry ledger (migrations 0034, 0063, 0073, 0080, 0081): one row per model call — a provider request (`runtime` `harness`, `runtime_id` the provider) or one agent turn (`runtime` `agent`, `runtime_id` the agent; studio is never recorded). `at_ms`, `conversation_id`, `model`, `purpose` (`turn`/`compact`/`keepalive`/`title`/`guard`/`utility`/`image`/`video`/`speech`/`transcription`/`music` — the media kinds each record one row per generation call, priced per request rather than per token), `stream`, `failed`, `status_code`, `error_kind`, `error` (public message, ≤500 runes), `finish_reason`, token counts (`input` uncached, `cache_read`, `cache_write`, `output`), `cost_usd` (NULL when no price is known — a harness call on a model with no price set and no catalog match, or an agent turn whose agent reports no cost; an agent row otherwise carries the agent-reported per-turn USD cost), `cost_estimated` (1 when `cost_usd` is an estimate from OpenRouter's public price list), `duration_ms`, `ttft_ms`, `output_estimated` (1 when `output` is an estimate), `output_span_ms` (the span its visible answer text arrived over), `request_bytes`, `messages`, `tools`, `tool_schema_bytes`, and raw wire token counters (`raw_input`, `raw_cache_read`, `raw_cache_write`, `raw_cache_creation_input`, `raw_output`, `raw_total`). Each raw counter is NULL when the runtime did not report it — migration 0080 backfills nothing, so rows written before it read unknown — while a stored 0 is a reported zero; the normalized token counts, aggregates, and pricing remain the accounting values. Rows older than 90 days are pruned at start and daily. Read via `GET /api/telemetry/usage` and `/api/telemetry/calls` |
+| `model_calls` | the telemetry ledger (migrations 0034, 0063, 0073, 0080, 0081, 0082): one row per model call — a provider request (`runtime` `harness`, `runtime_id` the provider) or one agent turn (`runtime` `agent`, `runtime_id` the agent; studio is never recorded). `at_ms`, `conversation_id`, `model`, `purpose` (`turn`/`compact`/`keepalive`/`title`/`guard`/`utility`/`image`/`video`/`speech`/`transcription`/`music` — the media kinds each record one row per generation call, priced per request rather than per token), `stream`, `failed`, `status_code`, `error_kind`, `error` (public message, ≤500 runes), `finish_reason`, token counts (`input` uncached, `cache_read`, `cache_write`, `output`), `cost_usd` (NULL when no price is known — a harness call on a model with no price set and no catalog match, or an agent turn whose agent reports no cost; an agent row otherwise carries the agent-reported per-turn USD cost), `cost_estimated` (1 when `cost_usd` is an estimate from OpenRouter's public price list), `duration_ms`, `ttft_ms`, `output_estimated` (1 when `output` is an estimate), `model_ms` (the time the model had the work), `request_bytes`, `messages`, `tools`, `tool_schema_bytes`, and raw wire token counters (`raw_input`, `raw_cache_read`, `raw_cache_write`, `raw_cache_creation_input`, `raw_output`, `raw_total`). Each raw counter is NULL when the runtime did not report it — migration 0080 backfills nothing, so rows written before it read unknown — while a stored 0 is a reported zero; the normalized token counts, aggregates, and pricing remain the accounting values. Rows older than 90 days are pruned at start and daily. Read via `GET /api/telemetry/usage` and `/api/telemetry/calls` |
 | `automations` | scheduled prompts: name, prompt, runtime (`agent_id` or `provider_id` + `model_id`), schedule (`schedule_kind` `once`/`cron`, `cron`, `run_at`, `timezone`), `thread` (`new`/`same`) and the kept `conversation_id`, `project_id`, result chat (`notify_channel`, `notify_chat`, `notify_thread`), `expires_at`, `enabled`, `next_run_at`, `version`, created / updated times. Times are unix nanoseconds, `0` = unset. `version` grows on every write and guards claims and saves against each other; `updated_at` changes only on owner edits and refuses an edit based on a stale read |
 | `browser_logins` | logins saved in a browser profile: `profile`, `origin`, `username` (unique together), created / updated times. Passwords live in `secrets.db` under `browser-login/<id>` |
 | `mcp_servers` | the owner's MCP servers: `name` (unique), `transport`, `command`, `args` (JSON), `url`, `enabled`, created / updated times. Environment and header values live in `secrets.db` under `mcp/<id>` |
 | `approval_rules` | a room's "always allow" answers: `conversation_id`, `agent_id`, `action` (the tool action kind; unique with the room), created time. Deleting a room deletes its rules |
 | `chat_messages` | messages a channel account saw or sent, for search: (`channel`, `chat_id`, `message_id`) unique, sender id and name, chat name, `at_ms`, from-me and group flags, `text`, `raw` (the channel's own payload, protojson for WhatsApp), `is_live` (a history-sync copy never replaces a live one), `explicit` (sent by `nusashell channel … send`; votes on such a poll reach the room as text), `receipt`. An integer `id` keeps the FTS5 index `chat_messages_fts` (over `text`, kept by triggers) stable. A revoke clears `text`/`raw`; `retentionDays` drops old rows daily |
 | `automation_runs` | one row per firing: scheduled / started / ended times, the thread it ran in, `status` (`running`, `completed`, `failed`, `cancelled`, `interrupted`), and a note; the newest 100 per automation are kept, and they are deleted with their automation |
+| `skill_build_outcomes` | what each skill builder room's submissions came to (migration `0083_skill_build_outcomes.sql`, #484): `room_id` primary key, `result` (`installed`/`refused`), `skill`, `reason` (empty when installed), `change_id` (empty when refused), `updated_at` (unix milliseconds, the unit the other skill tables use). One row per room, written when `skill_manage` answers a create; a refusal never replaces an installed row — decided in the one upsert statement. Rows of rooms that are gone are pruned by the skill-room sweep |
 | `file_migrations` | the file-step ledger (migration 0055): `version` (the step's number, contiguous from 1), `name`, `applied_at` — one row per file migration that ran at `serve` startup; see the file-step paragraph above |
 
 `at_ms` marks the model-call attempt start. `duration_ms` is one provider HTTP
@@ -784,9 +794,9 @@ not text. A unary harness request has no TTFT sample.
 
 An agent row carries only what the ACP update stream let NusaShell measure, and
 says so. When the prompt result reports no output tokens, `output` is an
-estimate — about four characters per token of the visible answer text, read from
-`agent_message_chunk` and (per message id, replacing earlier content) ACP v2
-`agent_message` updates, the same heuristic as the conversation's context
+estimate — about four characters per token of the reasoning, tool input, and
+answer the agent streamed, with each message and each call's input counted once
+however often it is re-sent, the same heuristic as the conversation's context
 estimate — and `output_estimated` is 1. Provider-reported output always wins and
 keeps the flag 0; the estimate is never written over it, and it never feeds cost. An estimate counts in the token totals — `output`
 is a plain `SUM` — and in the charts exactly like a provider count; the row's own
@@ -798,14 +808,16 @@ accounting.
 
 A text call with tokens but no reported price gets a cost estimate. NusaShell reads OpenRouter's public model list once a day, without a key and without sending anything about your calls, matches it by model name, and stores the result with `cost_estimated` 1. The estimate is OpenRouter's list price, not what a plan or a free tier charged. A reported cost is never overwritten.
 
-`output_span_ms` is the first visible answer-text update to the last — the only
-honest basis for an agent turn's speed, since the turn's duration also holds
-tool execution, approvals, and waits. It is 0 when the text arrived in fewer than
-two updates, and no speed is shown then. Narration chunks interleaved with long
-tool runs inflate the span, so the number is an estimate and the WebUI prints it
-with a `~`. ACP v2's whole-message updates feed the same estimate: a message's
-chunks and the whole-message updates that replace it share one count per
-message id, so re-sending text that already streamed adds nothing.
+`model_ms` is the time the model had the work, and `output / model_ms` is a
+row's speed. A harness row's is its request. An agent row's is the turn less the
+union of its tool runs and its questions to the owner: a call runs from the last
+update that still changed its input, or its `in_progress`, to its terminal
+status, and one still open when the model writes again counts as gone to the
+background. The first-token wait stays in for both, because hidden reasoning is
+in `output` and happens there; this is OpenRouter's definition of throughput.
+It is 0, and no speed is shown, when unmeasured: agent rows from before
+migration 0082, and turns whose agent reported fewer tokens than it visibly
+streamed (Devin reports only the last model request of a turn).
 
 An agent reply's text and reasoning parts are keyed the same way: a chunk
 appends to the message it names and a whole-message `agent_message` /

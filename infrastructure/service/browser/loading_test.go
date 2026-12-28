@@ -41,7 +41,7 @@ func TestSessionLoadingStateFlipsWithMainFrame(t *testing.T) {
 	}
 	frames := s.Watch(ctx)
 	nav := make(chan error, 1)
-	go func() { nav <- s.Navigate(ctx, srv.URL+"/slow") }()
+	go func() { nav <- s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL + "/slow", Wait: true}) }()
 	awaitBrowserState(t, frames, func(st *dservice.BrowserState) bool { return st.Page.Loading }, "loading to start")
 	close(release)
 	if err := <-nav; err != nil {
@@ -76,7 +76,7 @@ func TestSessionNavigationErrorClearsLoading(t *testing.T) {
 	refused := func(url string) dservice.BrowserLoadError {
 		return dservice.BrowserLoadError{URL: url, Code: "ERR_CONNECTION_REFUSED"}
 	}
-	if err := s.Navigate(ctx, first); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: first, Wait: true}); err != nil {
 		t.Fatalf("a refused page is state, not a failed call: %v", err)
 	}
 	if e := s.Page().Error; e == nil || *e != refused(first) {
@@ -91,7 +91,7 @@ func TestSessionNavigationErrorClearsLoading(t *testing.T) {
 	// A second failure on the same host still pushes its own address: URL
 	// and title alone would look unchanged to refresh().
 	second := "http://" + addr + "/second"
-	if err := s.Navigate(ctx, second); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: second, Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	awaitBrowserState(t, frames, func(st *dservice.BrowserState) bool { return st.Page.Error != nil && *st.Page.Error == refused(second) }, "the second failed address to reach viewers")
@@ -102,7 +102,7 @@ func TestSessionNavigationErrorClearsLoading(t *testing.T) {
 		_, _ = w.Write([]byte(`<title>Back</title>`))
 	}))
 	defer srv.Close()
-	if err := s.Navigate(ctx, srv.URL+"/ok"); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL + "/ok", Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	awaitBrowserState(t, frames, func(st *dservice.BrowserState) bool {
@@ -136,7 +136,7 @@ func TestSessionStopLoadingClearsLoading(t *testing.T) {
 	}
 	frames := s.Watch(ctx)
 	nav := make(chan error, 1)
-	go func() { nav <- s.Navigate(ctx, srv.URL) }()
+	go func() { nav <- s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL, Wait: true}) }()
 	awaitBrowserState(t, frames, func(st *dservice.BrowserState) bool { return st.Page.Loading }, "loading to start")
 	if err := s.StopLoading(ctx); err != nil {
 		t.Fatal(err)
@@ -212,7 +212,7 @@ func TestSessionLoadErrorsAndHistoryOutsideNavigate(t *testing.T) {
 			t.Fatalf("%s: %v", what, err)
 		}
 	}
-	do("one", s.Navigate(ctx, srv.URL+"/one"))
+	do("one", s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL + "/one", Wait: true}))
 	is("first page, a failed image", srv.URL+"/one", false, false, "")
 	if tabs := m.Tabs("c-load-errors"); len(tabs) != 1 || !tabs[0].Active {
 		t.Fatalf("tabs = %+v, want the one active tab", tabs)
@@ -240,7 +240,7 @@ func TestSessionLoadErrorsAndHistoryOutsideNavigate(t *testing.T) {
 	is("back within the document", srv.URL+"/one", false, true, "")
 	do("past the end", s.History(ctx, -1))
 	is("a step past the end", srv.URL+"/one", false, true, "")
-	do("empty", s.Navigate(ctx, srv.URL+"/empty"))
+	do("empty", s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL + "/empty", Wait: true}))
 	is("an empty 500", srv.URL+"/empty", true, false, "ERR_HTTP_RESPONSE_CODE_FAILURE")
 	do("empty reload", s.Reload(ctx, dservice.BrowserReload{Wait: true}))
 	is("reload of an empty 500", srv.URL+"/empty", true, false, "ERR_HTTP_RESPONSE_CODE_FAILURE")

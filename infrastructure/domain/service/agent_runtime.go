@@ -63,6 +63,11 @@ type AgentPrompt struct {
 	// an automation, or another thread. The runtime sends it as turn
 	// context ahead of the prompt; the zero value adds nothing.
 	Origin valueobject.TurnOrigin
+	// Completions answers the background finishes the room has not read yet,
+	// rendered for the agent. The runtime calls it only for a prompt that
+	// carries context, so a slash command leaves them unread. Nil, or "",
+	// adds nothing.
+	Completions func() string
 	// GuardFeedback is the input denial this turn carries (ADR-0015 §4);
 	// the runtime renders it beside the user's message as control-plane
 	// feedback, never as the contact's words. Nil adds nothing.

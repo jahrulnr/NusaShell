@@ -17,6 +17,7 @@ import (
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
 	repoupload "github.com/jahrulnr/nusashell/infrastructure/repository/upload"
 )
 
@@ -1555,5 +1556,54 @@ func TestImportCarriesSandboxed(t *testing.T) {
 	}
 	if convs.imported[0].ProjectID != "p_1" {
 		t.Fatalf("project = %q", convs.imported[0].ProjectID)
+	}
+}
+
+// A document bound for another machine cannot keep its project — the
+// folders it names are this install's, meaningless there. The plan drops
+// the reference with one projectId fallback, and the committed room
+// loads.
+func TestImportRemoteRoomDropsProject(t *testing.T) {
+	convs := repoconversation.NewConversationRepository(t.TempDir())
+	app := &ConversationApp{}
+	app.deps.Convs = convs
+	app.deps.Projects = &planProjects{ids: map[string]bool{"p_keep": true}}
+	app.deps.Providers = &planProviders{}
+	app.deps.Agents = &planAgents{}
+	app.deps.Models.Threads = config.ModelRole{}
+
+	doc := importDoc("c_new")
+	doc.Environment = enum.EnvironmentSSH
+	doc.EnvironmentTargetID = "ssh_node1"
+	doc.ProjectID = "p_keep"
+	doc.Messages = []entity.Message{importMsg(t, "m1", "hello")}
+
+	prev, err := app.PreviewImport(t.Context(), doc, importFingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prev.ProjectID != "" {
+		t.Fatalf("projectId = %q, want cleared", prev.ProjectID)
+	}
+	if len(prev.Fallbacks) != 1 {
+		t.Fatalf("fallbacks = %+v, want one projectId entry", prev.Fallbacks)
+	}
+	fb := prev.Fallbacks[0]
+	if fb.Field != "projectId" || fb.From != "p_keep" || fb.To != "" {
+		t.Fatalf("fallback = %+v, want projectId p_keep → unassigned", fb)
+	}
+
+	if _, err := app.Import(t.Context(), doc, prev.State, importFingerprint); err != nil {
+		t.Fatal(err)
+	}
+	conv, err := convs.Load(t.Context(), "c_new")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if conv.Environment() != enum.EnvironmentSSH || conv.EnvironmentTargetID() != "ssh_node1" {
+		t.Fatalf("env = %q/%q, want ssh/ssh_node1", conv.Environment(), conv.EnvironmentTargetID())
+	}
+	if conv.ProjectID() != "" {
+		t.Fatalf("projectId = %q, want empty", conv.ProjectID())
 	}
 }

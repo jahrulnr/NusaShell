@@ -4,11 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"unicode/utf8"
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
@@ -182,27 +182,22 @@ func (a *App) settleWorker(convID string, turnErr error, continued bool) {
 	}
 }
 
-// workerClosing reads the tail of the worker's thread and answers the
-// closing text of its last reply — the same rule a fusion report uses, so
-// mid-turn narration never stands in for the result.
+// workerClosing reads the tail of the worker's thread and answers its report
+// by the rule a fusion report uses (entity.HandoffReport), so mid-turn
+// narration never stands in for the result.
 func (a *App) workerClosing(ctx context.Context, convID string) string {
 	info, err := a.rooms.Info(ctx, convID)
 	if err != nil {
 		return ""
 	}
-	start := max(info.MessageCount-maxRead, 0)
+	start := max(info.MessageCount-entity.HandoffWindow, 0)
 	hist, err := a.rooms.History(ctx, convID, start, info.MessageCount)
 	if err != nil {
 		return ""
 	}
 	closing := ""
-	for _, h := range slices.Backward(hist) {
-		if h.Role() == enum.RoleAssistant {
-			if text := h.Closing(); text != "" {
-				closing = text
-			}
-			break
-		}
+	if idx, ok := entity.HandoffReport(hist); ok {
+		closing = hist[idx].Closing()
 	}
 	closing = strings.TrimSpace(closing)
 	if closing == "" {

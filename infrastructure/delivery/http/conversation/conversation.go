@@ -30,6 +30,9 @@ type Reader interface {
 	// decorated like list rows; an unknown or workerless parent answers an
 	// empty set.
 	Workers(ctx context.Context, parentID string) ([]drepo.ConversationInfo, error)
+	// SkillBuilds answers every skill builder room — the complete set,
+	// decorated like list rows; the ordinary list leaves them out.
+	SkillBuilds(ctx context.Context) ([]drepo.ConversationInfo, error)
 	History(ctx context.Context, id string, start, end int) ([]entity.Message, error)
 	// MessageFeedbacks answers the room's reply ratings keyed by message
 	// id — the feedback field's read half. A room with none answers an

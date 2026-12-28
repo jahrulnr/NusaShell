@@ -1,6 +1,7 @@
 package appconversation
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -305,6 +306,68 @@ func TestCompletionReportedWhileBusyIsReadWhenIdle(t *testing.T) {
 	waitIdle(t, app, "c_later")
 }
 
+func TestFailedCompletionWakeWaitsForNewWork(t *testing.T) {
+	for _, trigger := range []string{"owner", "new completion"} {
+		t.Run(trigger, func(t *testing.T) {
+			app, rt, _ := agentFixture(t, enum.ApprovalPolicyAutoAll)
+			ctx := t.Context()
+			const room = "c_wake_quota"
+			if _, err := app.Send(ctx, room, "", "", "hi", nil, appjob.SendOptions{Agent: "fake"}, nil); err != nil {
+				t.Fatal(err)
+			}
+			var failed atomic.Int32
+			rt.mu.Lock()
+			rt.beforePrompt = func(_ context.Context) error {
+				failed.Add(1)
+				rt.mu.Lock()
+				prompt := rt.prompts[len(rt.prompts)-1]
+				rt.mu.Unlock()
+				if prompt.Completions == nil || !strings.Contains(prompt.Completions(), "sidekick c_side: completed") {
+					t.Error("the failed wake did not render the completion")
+				}
+				return apperror.NewAgentFailure(apperror.AgentClassQuotaExhausted, 429, "quota", "usage limit", nil, 0)
+			}
+			rt.mu.Unlock()
+
+			c := dservice.Completion{Source: "sidekick", ID: "c_side", Occurrence: "turn:t_1", Status: "completed"}
+			app.OnCompletion(room, c)
+			waitFor(t, "the failing wake reaching the agent", func() bool { return failed.Load() > 0 })
+			waitIdle(t, app, room)
+			app.OnCompletion(room, c)
+			time.Sleep(2 * completionBatch)
+			if attempts := failed.Load(); attempts != 1 {
+				t.Fatalf("wake attempts for one unread batch = %d, want 1", attempts)
+			}
+			if pending := app.PendingCompletions(room); len(pending) != 1 || pending[0].Key() != c.Key() {
+				t.Fatalf("pending after the failed wake = %+v, want the original occurrence", pending)
+			}
+
+			rt.mu.Lock()
+			rt.beforePrompt = func(_ context.Context) error {
+				rt.mu.Lock()
+				prompt := rt.prompts[len(rt.prompts)-1]
+				rt.mu.Unlock()
+				if prompt.Completions == nil || !strings.Contains(prompt.Completions(), "sidekick c_side: completed") {
+					t.Error("the next prompt did not render the pending completion")
+				}
+				return nil
+			}
+			rt.mu.Unlock()
+			if trigger == "owner" {
+				if _, err := app.Send(ctx, room, "", "", "continue", nil, appjob.SendOptions{}, nil); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				c.Occurrence = "turn:t_2"
+				app.OnCompletion(room, c)
+			}
+			waitFor(t, "the next turn acknowledging the completion", func() bool {
+				return len(app.PendingCompletions(room)) == 0
+			})
+		})
+	}
+}
+
 // A finish reported while a turn runs rides that turn's next hydration step: no
 // job is queued behind the running turn, and the record the model reads is the
 // same shape every other system record takes.
@@ -431,4 +494,45 @@ func TestRepeatedOccurrenceIsOneRecord(t *testing.T) {
 	if n := strings.Count(record, "sidekick c_side:"); n != 2 {
 		t.Fatalf("record lines = %d, want the two distinct finishes: %q", n, record)
 	}
+}
+
+// assertNoWake waits out the batch window and checks that the room kept no
+// pending finish, wrote no completions record, and queued no turn.
+func assertNoWake(t *testing.T, app *ConversationApp, convID string) {
+	t.Helper()
+	time.Sleep(300 * time.Millisecond) // the batch window is 100 ms
+	if got := app.PendingCompletions(convID); len(got) != 0 {
+		t.Fatalf("an acknowledged finish is still pending: %+v", got)
+	}
+	if n := recordsInHistory(t, app, convID); n != 0 {
+		t.Fatalf("an acknowledged finish woke the room: %d records", n)
+	}
+	if depth := app.QueueDepth(convID); depth != 0 {
+		t.Fatalf("an acknowledged finish queued %d turns", depth)
+	}
+}
+
+// A finish a tool result already returned is acknowledged inside the batch
+// window, so no wake spends a turn on it. The same holds whichever side of
+// publication the acknowledgement lands on.
+func TestAcknowledgedFinishNeverWakesTheRoom(t *testing.T) {
+	c := dservice.Completion{Source: "session", ID: "5151", Status: "exited", Detail: "exit 0"}
+	t.Run("publication first", func(t *testing.T) {
+		app, _ := fixture(t, okHandler)
+		if _, err := app.Send(t.Context(), "c_pub", "gw1", "m1", "hi", nil, appjob.SendOptions{}, nil); err != nil {
+			t.Fatal(err)
+		}
+		app.OnCompletion("c_pub", c)
+		app.AcknowledgeCompletions("c_pub", []dservice.Completion{c})
+		assertNoWake(t, app, "c_pub")
+	})
+	t.Run("acknowledgement first", func(t *testing.T) {
+		app, _ := fixture(t, okHandler)
+		if _, err := app.Send(t.Context(), "c_ack", "gw1", "m1", "hi", nil, appjob.SendOptions{}, nil); err != nil {
+			t.Fatal(err)
+		}
+		app.AcknowledgeCompletions("c_ack", []dservice.Completion{c})
+		app.OnCompletion("c_ack", c)
+		assertNoWake(t, app, "c_ack")
+	})
 }

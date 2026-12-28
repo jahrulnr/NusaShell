@@ -164,3 +164,64 @@ func TestSkillValidateRendersViolationsAndNotes(t *testing.T) {
 		}
 	}
 }
+
+// The citable block prints only when the use case filled it: entries list
+// under their heading, an empty builder-room list says "none yet", and a
+// nil list — outside a builder room — prints nothing.
+func TestSkillValidateRendersCitable(t *testing.T) {
+	tool, err := NewSkillValidateTool(func(context.Context, string, string, string) (ValidateResponse, error) {
+		return ValidateResponse{
+			Name:    "release-notes",
+			Valid:   true,
+			Citable: []string{"c1 exec: sh scripts/run.sh", "c2 web_fetch: https://example.com/spec"},
+		}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call, err := entity.NewToolCall("v1", "skill_validate", `{"path":"/tmp/skill"}`, enum.TooltypeOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := tool.Execute(t.Context(), call, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"calls you can cite (id tool: what):",
+		"- c1 exec: sh scripts/run.sh",
+		"- c2 web_fetch: https://example.com/spec",
+	} {
+		if !strings.Contains(res.Text, want) {
+			t.Fatalf("result %q missing %q", res.Text, want)
+		}
+	}
+
+	tool, err = NewSkillValidateTool(func(context.Context, string, string, string) (ValidateResponse, error) {
+		return ValidateResponse{Name: "release-notes", Valid: true, Citable: []string{}}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err = tool.Execute(t.Context(), call, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.Text, "calls you can cite: none yet") {
+		t.Fatalf("empty builder list result %q", res.Text)
+	}
+
+	tool, err = NewSkillValidateTool(func(context.Context, string, string, string) (ValidateResponse, error) {
+		return ValidateResponse{Name: "release-notes", Valid: true}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err = tool.Execute(t.Context(), call, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(res.Text, "calls you can cite") {
+		t.Fatalf("nil citable printed anyway: %q", res.Text)
+	}
+}

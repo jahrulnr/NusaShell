@@ -151,8 +151,11 @@ func encodeMessage(m entity.Message, model entity.Model, fileRoot wire.MediaRoot
 		}
 		for _, a := range m.Attachments() {
 			if !model.AcceptsInput(a.Modality()) {
-				parts = append(parts, map[string]any{"type": "text",
-					"text": wire.Omitted(a, fileRoot.Readers)})
+				label := wire.Omitted(a, fileRoot.Readers)
+				if model.RefusesInput(a.Modality()) {
+					label = wire.Refused(a, fileRoot.Readers)
+				}
+				parts = append(parts, map[string]any{"type": "text", "text": label})
 				continue
 			}
 			p, inline, err := encodeAttachment(a, fileRoot)
@@ -228,7 +231,11 @@ func encodeMessage(m entity.Message, model entity.Model, fileRoot wire.MediaRoot
 			var notes []string
 			for _, a := range atts {
 				if !model.AcceptsInput(a.Modality()) {
-					notes = append(notes, wire.WithSavedAt("("+a.Modality().String()+" output omitted: model does not accept it)", a))
+					if model.RefusesInput(a.Modality()) {
+						notes = append(notes, wire.Refused(a, fileRoot.Readers))
+					} else {
+						notes = append(notes, wire.WithSavedAt("("+a.Modality().String()+" output omitted: model does not accept it)", a))
+					}
 					continue
 				}
 				p, inline, err := encodeAttachment(a, fileRoot)

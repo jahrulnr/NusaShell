@@ -112,6 +112,21 @@ func (p Pricing) CachePings() int {
 	return max(0, min(int((rewrite-read)/read+1e-9), maxCachePings))
 }
 
+// Equal reports whether two cards declare the same price: the four token
+// rates, the other-charges flag, and the per-request rate. The declared
+// flag itself is not compared — every card this compares is declared.
+func (p Pricing) Equal(o Pricing) bool {
+	if p.inputPerM != o.inputPerM || p.outputPerM != o.outputPerM ||
+		p.cacheReadPerM != o.cacheReadPerM || p.cacheWritePerM != o.cacheWritePerM ||
+		p.otherCharges != o.otherCharges {
+		return false
+	}
+	if p.requestRate == nil || o.requestRate == nil {
+		return p.requestRate == nil && o.requestRate == nil
+	}
+	return *p.requestRate == *o.requestRate
+}
+
 // Cost estimates the USD cost of usage against this rate card.
 func (p Pricing) Cost(u Usage) float64 {
 	const perM = 1_000_000

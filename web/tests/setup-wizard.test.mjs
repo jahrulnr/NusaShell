@@ -8,7 +8,7 @@ import { test, beforeEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { html, render } from '/vendor/preact/htm-preact.mjs';
 import { emit, state } from '../lib/store.js';
-import { providerForKey, priceText } from '../lib/setup.js';
+import { providerForKey, priceText, priceLabel } from '../lib/setup.js';
 import { SETUP_SIGN_IN_KEY } from '../lib/keysignin.js';
 
 installDOM();
@@ -138,6 +138,21 @@ test('priceText reads the server fields — free, priced, or nothing', () => {
   assert.equal(priceText({ pricing: { requestUsd: 0.5 } }), '$0.50 per request');
   assert.equal(priceText({}), '');
   assert.equal(priceText({ pricing: {} }), '');
+});
+
+test('priceLabel is the three-state verdict: rate, Paid, or No price listed', () => {
+  assert.equal(priceLabel({ free: true, away: 'cloud_provider' }), 'Free');
+  assert.equal(priceLabel({ pricing: { inputPerMillionUsd: 1, outputPerMillionUsd: 2 }, away: 'cloud_provider' }), '$1 in · $2 out');
+  assert.equal(priceLabel({ pricing: { requestUsd: 0.5 }, away: 'cloud_provider' }), '$0.50 per request');
+  // A declared card with charges outside the readable rates is Paid, not
+  // free and not unknown.
+  assert.equal(priceLabel({ pricing: { otherCharges: true }, away: 'cloud_provider' }), 'Paid');
+  assert.equal(priceLabel({ pricing: { inputPerMillionUsd: 0, outputPerMillionUsd: 0, otherCharges: true }, away: 'cloud_provider' }), 'Paid');
+  assert.equal(priceLabel({ away: 'cloud_provider' }), 'No price listed');
+  // A model on this machine is free by the server's verdict, so the label
+  // never special-cases away: undeclared reads "No price listed" anywhere.
+  assert.equal(priceLabel({ away: '' }), 'No price listed');
+  assert.equal(priceLabel({}), 'No price listed');
 });
 
 // ---------- connect ----------
@@ -315,6 +330,46 @@ test('pick search and the Free toggle filter the list', async () => {
   assert.ok(text(host).includes('Model-00'), 'a free model vanished under the Free filter');
   assert.ok(!text(host).includes('Model-01'), 'a paid model showed under the Free filter');
   unmount(host);
+});
+
+test('pick shows price labels only when the catalog knows a price', async () => {
+  // An all-unknown provider lists clean names — a wall of "No price
+  // listed" says nothing the owner can act on.
+  const { host } = mount({ routes: {
+    'PUT /api/providers/openrouter': () => {
+      const p = provider({ models: [
+        { id: 'u1', name: 'Unknown One', listed: true, away: 'cloud_provider' },
+        { id: 'u2', name: 'Unknown Two', listed: true, away: 'cloud_provider' },
+      ] });
+      state.providers.items = [p];
+      emit();
+      return p;
+    },
+  } });
+  await connectViaKey(host);
+  await until(() => host.querySelector('[role="listitem"]'), 'the model list never rendered');
+  assert.ok(!text(host).includes('No price listed'), 'an all-unknown catalog showed price labels');
+  unmount(host);
+
+  // Once one entry is priced or free, every row carries its verdict —
+  // including "No price listed" on the unknown ones.
+  const second = mount({ routes: {
+    'PUT /api/providers/openrouter': () => {
+      const p = provider({ models: [
+        { id: 'u1', name: 'Unknown One', listed: true, away: 'cloud_provider' },
+        { id: 'f1', name: 'Free One', listed: true, free: true, away: 'cloud_provider' },
+      ] });
+      state.providers.items = [p];
+      emit();
+      return p;
+    },
+  } });
+  await connectViaKey(second.host);
+  await until(() => second.host.querySelector('[role="listitem"]'), 'the model list never rendered');
+  assert.ok(text(second.host).includes('No price listed'), 'the unknown row did not say so');
+  const freeRow = [...second.host.querySelectorAll('[role="listitem"]')].find((el) => text(el).includes('Free One'));
+  assert.ok(text(freeRow).includes('Free'), 'the free row lost its label');
+  unmount(second.host);
 });
 
 // ---------- hello ----------

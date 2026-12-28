@@ -81,6 +81,51 @@ func forCatalog(t *testing.T) *aggregate.Provider {
 
 func statusFor(err error) int { return httpStatus(err) }
 
+func TestEmbeddingModelNamesTheRoleWithoutCallingTheAdapter(t *testing.T) {
+	prov := providers{prov: forCatalog(t)}
+	emb := &forEmbed{}
+	// A failing credential resolver proves the lookup never reaches the
+	// bearer path: any credential call would surface its error.
+	app := New(prov, func() (Roles, error) {
+		return Roles{Embedding: Assignment{ProviderID: "or", ModelID: "embed"}}, nil
+	}, Adapters{Embedding: emb}, failingCredentials{err: errors.New("no bearer")}, nil, nil)
+
+	model, err := app.EmbeddingModel(context.Background())
+	if err != nil || model != "or/embed" {
+		t.Fatalf("EmbeddingModel = %q, %v; want or/embed", model, err)
+	}
+	if emb.calls != 0 {
+		t.Fatalf("adapter calls = %d, want 0: the lookup must not embed", emb.calls)
+	}
+
+	// Unset role: "" and no error.
+	unset := New(prov, func() (Roles, error) { return Roles{}, nil }, Adapters{Embedding: emb}, testCredentials{}, nil, nil)
+	model, err = unset.EmbeddingModel(context.Background())
+	if err != nil || model != "" {
+		t.Fatalf("unset EmbeddingModel = %q, %v; want \"\"", model, err)
+	}
+
+	// A role naming a non-embedding model is a broken assignment: error.
+	wrong := New(prov, func() (Roles, error) {
+		return Roles{Embedding: Assignment{ProviderID: "or", ModelID: "chat"}}, nil
+	}, Adapters{Embedding: emb}, testCredentials{}, nil, nil)
+	if model, err = wrong.EmbeddingModel(context.Background()); err == nil || model != "" {
+		t.Fatalf("wrong-type EmbeddingModel = %q, %v; want an error", model, err)
+	}
+
+	// No embedding adapter in this build: "" and no error.
+	noAdapter := New(prov, func() (Roles, error) {
+		return Roles{Embedding: Assignment{ProviderID: "or", ModelID: "embed"}}, nil
+	}, Adapters{}, testCredentials{}, nil, nil)
+	model, err = noAdapter.EmbeddingModel(context.Background())
+	if err != nil || model != "" {
+		t.Fatalf("adapterless EmbeddingModel = %q, %v; want \"\"", model, err)
+	}
+	if emb.calls != 0 {
+		t.Fatalf("adapter calls = %d, want 0 across all lookups", emb.calls)
+	}
+}
+
 func TestForMethodsRequireConfiguredRoles(t *testing.T) {
 	p := providers{prov: forCatalog(t)}
 	roles := func() (Roles, error) { return Roles{}, nil }

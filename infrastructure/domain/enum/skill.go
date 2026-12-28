@@ -211,3 +211,22 @@ func (g SkillGroup) Rank() int {
 	}
 	return 4
 }
+
+// SkillBuildResult is what a skill builder room's submissions came to: the
+// skill was installed, or the create was refused and the reason says why.
+type SkillBuildResult string
+
+const (
+	SkillBuildInstalled SkillBuildResult = "installed"
+	SkillBuildRefused   SkillBuildResult = "refused"
+)
+
+func (r SkillBuildResult) String() string { return string(r) }
+
+func ParseSkillBuildResult(v string) (SkillBuildResult, bool) {
+	switch r := SkillBuildResult(v); r {
+	case SkillBuildInstalled, SkillBuildRefused:
+		return r, true
+	}
+	return "", false
+}

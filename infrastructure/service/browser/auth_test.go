@@ -85,7 +85,7 @@ func TestSessionAuthPromptOpensOnChallenge(t *testing.T) {
 	srv := authServer(t)
 	s, ctx := openAuthSession(t, "c-auth-prompt")
 	start := time.Now()
-	if err := s.Navigate(ctx, srv.URL); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL, Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	if took := time.Since(start); took > 10*time.Second {
@@ -110,7 +110,7 @@ func TestSessionAuthPromptOpensOnChallenge(t *testing.T) {
 func TestSessionAnswerAuthLoadsPage(t *testing.T) {
 	srv := authServer(t)
 	s, ctx := openAuthSession(t, "c-auth-answer")
-	if err := s.Navigate(ctx, srv.URL); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL, Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	p := awaitAuthPrompt(t, s)
@@ -127,7 +127,7 @@ func TestSessionAnswerAuthLoadsPage(t *testing.T) {
 func TestSessionAnswerAuthRejectsWrongID(t *testing.T) {
 	srv := authServer(t)
 	s, ctx := openAuthSession(t, "c-auth-wrongid")
-	if err := s.Navigate(ctx, srv.URL); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL, Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	p := awaitAuthPrompt(t, s)
@@ -144,7 +144,7 @@ func TestSessionAnswerAuthRejectsWrongID(t *testing.T) {
 func TestSessionAnswerAuthCancel(t *testing.T) {
 	srv := authServer(t)
 	s, ctx := openAuthSession(t, "c-auth-cancel")
-	if err := s.Navigate(ctx, srv.URL); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL, Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	p := awaitAuthPrompt(t, s)
@@ -166,7 +166,7 @@ func TestSessionAnswerAuthCancel(t *testing.T) {
 func TestSessionAnswerAuthWrongCredentialsReprompts(t *testing.T) {
 	srv := authServer(t)
 	s, ctx := openAuthSession(t, "c-auth-reprompt")
-	if err := s.Navigate(ctx, srv.URL); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL, Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	p := awaitAuthPrompt(t, s)
@@ -186,7 +186,7 @@ func TestSessionAnswerAuthWrongCredentialsReprompts(t *testing.T) {
 func TestSessionAuthPromptWithRouteRule(t *testing.T) {
 	srv := authServer(t)
 	s, ctx := openAuthSession(t, "c-auth-route")
-	if err := s.Navigate(ctx, srv.URL+"/plain"); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL + "/plain", Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	awaitTitle(t, ctx, s, "plain")
@@ -196,7 +196,7 @@ func TestSessionAuthPromptWithRouteRule(t *testing.T) {
 	if _, err := s.AddRoute(RouteRule{Pattern: srv.URL + "/**", Action: RouteContinue}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Navigate(ctx, srv.URL); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL, Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	p := awaitAuthPrompt(t, s)
@@ -210,11 +210,11 @@ func TestSessionAuthPromptWithRouteRule(t *testing.T) {
 func TestSessionNavigateCancelsOpenPrompt(t *testing.T) {
 	srv := authServer(t)
 	s, ctx := openAuthSession(t, "c-auth-renav")
-	if err := s.Navigate(ctx, srv.URL); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL, Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	awaitAuthPrompt(t, s)
-	if err := s.Navigate(ctx, srv.URL+"/plain"); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL + "/plain", Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	if p := s.State().AuthPrompt; p != nil {
@@ -229,7 +229,7 @@ func TestSessionNavigateCancelsOpenPrompt(t *testing.T) {
 func TestSessionStopLoadingCancelsOpenPrompt(t *testing.T) {
 	srv := authServer(t)
 	s, ctx := openAuthSession(t, "c-auth-stop")
-	if err := s.Navigate(ctx, srv.URL); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL, Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	awaitAuthPrompt(t, s)

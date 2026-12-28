@@ -91,8 +91,9 @@ type AnnotateScripts struct {
 	// DescribeAt builds the merged pick + descriptor expression for a
 	// viewport point.
 	DescribeAt func(x, y float64) string
-	// Picker installs the capture-phase click listener once per page.
-	Picker string
+	// Picker builds the install expression for one theme — "dark" or
+	// "light" — the comment card and hover chip follow.
+	Picker func(theme string) string
 	// PickerOff removes that listener and the recorded pick.
 	PickerOff string
 	// PickerRead answers window.__nusaAnnotate or null.
@@ -311,7 +312,7 @@ func (a *App) Navigate(ctx context.Context, convID, raw string) (Result, error) 
 	if err != nil {
 		return Result{}, err
 	}
-	if err := s.Navigate(ctx, target); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: target, Wait: true}); err != nil {
 		return Result{}, err
 	}
 	return shotWithPrompt(ctx, s)
@@ -338,7 +339,9 @@ func (a *App) Start(ctx context.Context, convID, raw string) error {
 	if target == "" {
 		return nil
 	}
-	return s.Navigate(ctx, target)
+	// The owner's start never waits on the load: a slow page answers at
+	// once and its failure lands on the page, like a link's new tab.
+	return s.Navigate(ctx, dservice.BrowserLoad{URL: target})
 }
 
 func normalizeURL(raw string) (string, error) {
@@ -1183,7 +1186,7 @@ func (a *App) drive(ctx context.Context, convID string, s dservice.BrowserSessio
 	case "navigate":
 		var target string
 		if target, err = normalizeURL(in.URL); err == nil {
-			err = s.Navigate(ctx, target)
+			err = s.Navigate(ctx, dservice.BrowserLoad{URL: target, Wait: true})
 		}
 	case "back", "forward":
 		step := -1

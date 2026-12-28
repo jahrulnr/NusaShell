@@ -972,3 +972,29 @@ func TestExecSandboxNoteNeedsPermissionError(t *testing.T) {
 		t.Fatalf("non-denial failure carried the note: %q", res.Text)
 	}
 }
+
+// The stored result is what evidence rules read: a passing run, a silent
+// passing run, and a failing run each end with the status line ExecPassed
+// judges.
+func TestExecResultsFeedExecPassed(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		command string
+		want    bool
+	}{
+		{"passing", "echo hi", true},
+		{"silent passing", "sleep 0.05", true},
+		{"failing", "echo boom; exit 3", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := newTool(t).Execute(testContext(),
+				mustCall(t, "pass-"+tc.name, `{"command":`+strconv.Quote(tc.command)+`}`, 0), nil)
+			if err != nil {
+				t.Fatalf("Execute: %v", err)
+			}
+			if got := service.ExecPassed(res.Text); got != tc.want {
+				t.Fatalf("ExecPassed(%q) = %v, want %v", res.Text, got, tc.want)
+			}
+		})
+	}
+}

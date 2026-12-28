@@ -181,13 +181,13 @@ func (app *ConversationApp) planImportDeps(ctx context.Context, deps appjob.Deps
 	plan.Document.Label = rn.Label
 	plan.Document.Title = rn.Title
 
+	app.planImportEnvironment(deps, &plan)
 	if err := app.planImportProject(ctx, deps, &plan); err != nil {
 		return importPlan{}, err
 	}
 	if err := app.planImportBinding(ctx, deps, &plan); err != nil {
 		return importPlan{}, err
 	}
-	app.planImportEnvironment(deps, &plan)
 	return plan, nil
 }
 
@@ -321,20 +321,33 @@ func studioMediaRole(models config.ModelsConfig, kind enum.ModelType) config.Mod
 	return config.ModelRole{}
 }
 
-// planImportProject clears a project reference the target install does
-// not have. There is no default project to fall back to, so the room
-// lands unassigned and the loss is reported. Only a stable not-found
-// clears; any other read failure is the caller's problem, propagated.
+// planImportProject clears a project reference the room cannot keep: the
+// target install does not have it, or the room lands on another machine,
+// where a project's folders mean nothing. There is no default project to
+// fall back to, so the room lands unassigned and the loss is reported.
+// Only a stable not-found clears on the install's side; any other read
+// failure is the caller's problem, propagated. The environment is already
+// decided when this runs, so the remote-machine rule reads the plan's own
+// answer, not the document's exported one.
 func (app *ConversationApp) planImportProject(ctx context.Context, deps appjob.Deps, plan *importPlan) error {
-	if plan.Document.ProjectID == "" || deps.Projects == nil {
+	doc := &plan.Document
+	if doc.ProjectID == "" {
 		return nil
 	}
-	if _, err := deps.Projects.Get(ctx, plan.Document.ProjectID); err != nil {
+	if doc.Environment != enum.EnvironmentLocal {
+		plan.Fallbacks = append(plan.Fallbacks, ImportFallback{Field: "projectId", From: doc.ProjectID})
+		doc.ProjectID = ""
+		return nil
+	}
+	if deps.Projects == nil {
+		return nil
+	}
+	if _, err := deps.Projects.Get(ctx, doc.ProjectID); err != nil {
 		if apperror.As(err).StatusCode() != apperror.StatusNotFound {
 			return err
 		}
-		plan.Fallbacks = append(plan.Fallbacks, ImportFallback{Field: "projectId", From: plan.Document.ProjectID})
-		plan.Document.ProjectID = ""
+		plan.Fallbacks = append(plan.Fallbacks, ImportFallback{Field: "projectId", From: doc.ProjectID})
+		doc.ProjectID = ""
 	}
 	return nil
 }

@@ -106,7 +106,7 @@ func tabList(tabs []*Session, active *Session) []dservice.BrowserTab {
 	for _, t := range tabs {
 		p := t.Page()
 		icon, _ := t.Icon()
-		out = append(out, dservice.BrowserTab{ID: t.tabID, URL: p.Address(), Title: p.Title, Active: t == active, Icon: icon.ID})
+		out = append(out, dservice.BrowserTab{ID: t.tabID, URL: p.Address(), Title: p.Title, Active: t == active, Loading: p.Loading, Icon: icon.ID})
 	}
 	return out
 }
@@ -166,8 +166,8 @@ func (m *Manager) TabIcon(conversationID, id string) (dservice.BrowserIcon, bool
 
 // NewTab opens a tab in the active tab's profile, carrying its device, routes,
 // init scripts and WebSocket routes, or in the default profile when no tab
-// runs. It becomes active and loads url when set.
-func (m *Manager) NewTab(ctx context.Context, conversationID, url string) (dservice.BrowserSession, error) {
+// runs. It becomes active and loads load's address when set.
+func (m *Manager) NewTab(ctx context.Context, conversationID string, load dservice.BrowserLoad) (dservice.BrowserSession, error) {
 	m.mu.Lock()
 	live, active := m.tabsOf(conversationID)
 	m.mu.Unlock()
@@ -194,12 +194,32 @@ func (m *Manager) NewTab(ctx context.Context, conversationID, url string) (dserv
 	if err != nil {
 		return nil, err
 	}
-	if url != "" && tab == s {
-		if err := s.Navigate(ctx, url); err != nil {
+	if load.URL != "" && tab == s {
+		if err := s.Navigate(ctx, load); err != nil {
 			return nil, err
 		}
 	}
 	return tab, nil
+}
+
+// TabHolding returns the id of the thread's tab on address: the page is there,
+// failed there, is loading it, or was redirected from it. The active tab
+// wins; otherwise the last one in tab order. False when none holds it.
+func (m *Manager) TabHolding(conversationID, address string) (string, bool) {
+	m.mu.Lock()
+	tabs, active := m.tabsOf(conversationID)
+	m.mu.Unlock()
+	held := ""
+	for _, t := range tabs {
+		if !t.Page().Holds(address) {
+			continue
+		}
+		if t == active {
+			return t.tabID, true
+		}
+		held = t.tabID
+	}
+	return held, held != ""
 }
 
 // SelectTab makes a tab of the thread active. Viewers of the previous tab are

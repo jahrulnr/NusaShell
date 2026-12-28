@@ -225,6 +225,28 @@ func TestWorkerSettledDeliversOnceWithOutcomeAndClosing(t *testing.T) {
 	}
 }
 
+// A worker reports by the fusion report's rule: a textless last reply does not
+// hide the text the same work wrote before it, and text from before the latest
+// input is never this work's report.
+func TestWorkerClosingFollowsTheHandoffReportRule(t *testing.T) {
+	app, rooms, _ := setupWith(t, &fakeQueue{}, nil)
+	rooms.infos = append(rooms.infos, repository.ConversationInfo{ID: "w_rule", WorkerOf: "c_self"})
+	rooms.add("w_rule", enum.RoleUser, "first task")
+	rooms.add("w_rule", enum.RoleAssistant, "first report")
+	rooms.add("w_rule", enum.RoleUser, "second task")
+	if got := app.workerClosing(t.Context(), "w_rule"); got != "(the worker left no closing text)" {
+		t.Fatalf("closing = %q, want none before the second task wrote anything", got)
+	}
+	rooms.add("w_rule", enum.RoleAssistant, "partial result")
+	rooms.add("w_rule", enum.RoleAssistant, "")
+	if last := rooms.msgs["w_rule"][4]; last.Role() != enum.RoleAssistant || last.Closing() != "" {
+		t.Fatalf("fixture: last message = %q %q, want a textless reply", last.Role(), last.Closing())
+	}
+	if got := app.workerClosing(t.Context(), "w_rule"); got != "partial result" {
+		t.Fatalf("closing = %q, want the last text the work wrote", got)
+	}
+}
+
 func TestWorkerSettledReportsFailureAndCancellation(t *testing.T) {
 	q := &fakeQueue{}
 	app, rooms, _ := setupWith(t, q, nil)

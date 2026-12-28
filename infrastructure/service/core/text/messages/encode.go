@@ -430,7 +430,11 @@ func attachmentBlocks(a valueobject.Attachment, model entity.Model, fileRoot wir
 		}
 	}
 	if !model.AcceptsInput(a.Modality()) {
-		return []any{ContentBlock{Type: "text", Text: wire.Omitted(a, fileRoot.Readers)}}
+		label := wire.Omitted(a, fileRoot.Readers)
+		if model.RefusesInput(a.Modality()) {
+			label = wire.Refused(a, fileRoot.Readers)
+		}
+		return []any{ContentBlock{Type: "text", Text: label}}
 	}
 	// One document format is all this wire takes by bytes; the rest is named
 	// with its local copy, because an unsupported document is a 400 for the

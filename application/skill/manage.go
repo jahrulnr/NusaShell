@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"path/filepath"
 	"strings"
@@ -39,6 +40,11 @@ type ManageDeps struct {
 	// Deletions forgets learned skills whose files were deleted outside
 	// NusaShell before the catalog is read; nil skips the cleanup.
 	Deletions drepo.SkillDeletions
+	// Builds records what a builder room's creates came to (#484); nil
+	// records nothing.
+	Builds drepo.SkillBuildOutcomes
+	// Log records a failed outcome write; nil logs to the default logger.
+	Log *slog.Logger
 }
 
 // Manage actions. Create writes a new learned skill; patch rewrites
@@ -75,10 +81,11 @@ type ManageInput struct {
 	FilePath    string // write_file/remove_file: path inside references/, templates/, assets/, or scripts/
 	FileContent string // write_file
 	Files       []valueobject.SkillFile
-	// Sources is the merge's removal list — every learned skill the merged
-	// content absorbs, each with the manifest digest the pass read it at.
-	// Delete names its target in Name and carries no sources.
-	Sources []ManageSource
+	// Sources is the merge's removal list — the name of every learned
+	// skill the merged content absorbs. The digest each source record
+	// carries is filled from the pass's read log, never taken on the
+	// call's word. Delete names its target in Name and carries no sources.
+	Sources []string
 	// Genre declares the body contract a create writes — procedure when
 	// empty. The patch-shaped actions infer it from the resulting body.
 	Genre     string
@@ -86,14 +93,6 @@ type ManageInput struct {
 	Reason    string
 	Workspace string
 	Now       time.Time
-}
-
-// ManageSource is one learned skill a merge removes, as the call cites it:
-// the name and the manifest digest the pass's read showed. The path is
-// resolved from the catalog, never taken on the call's word.
-type ManageSource struct {
-	Name   string
-	Digest string
 }
 
 // ManageResult is what the tool shows the model: either the applied change,
@@ -124,6 +123,26 @@ func Manage(ctx context.Context, deps ManageDeps, in ManageInput) (ManageResult,
 	if err != nil {
 		return ManageResult{}, err
 	}
+	// A builder room submits the skill it was built to make and nothing
+	// else: before any catalog read, every other action is a refused
+	// result, not an error the model must decode.
+	if !conv.Build().IsZero() && in.Action != ManageCreate {
+		return ManageResult{Violations: []Violation{{
+			Rule:    RuleOp,
+			Message: "a skill builder submits its own skill with create; it does not change or remove other skills",
+		}}}, nil
+	}
+	builderCreate := !conv.Build().IsZero() && in.Action == ManageCreate
+	res, err := manageApply(ctx, deps, conv, in)
+	if builderCreate {
+		recordBuildOutcome(ctx, deps, conv.ID(), in, res, err)
+	}
+	return res, err
+}
+
+// manageApply is Manage's flow once the room and action are known: facts,
+// catalog, draft, validation, proposal, and the gated write.
+func manageApply(ctx context.Context, deps ManageDeps, conv *aggregate.Conversation, in ManageInput) (ManageResult, error) {
 	forgetMissing(ctx, deps.Library, deps.Deletions, in.Now)
 	facts, err := manageFacts(ctx, deps, conv)
 	if err != nil {
@@ -148,7 +167,7 @@ func Manage(ctx context.Context, deps ManageDeps, in ManageInput) (ManageResult,
 	read := readSkillNames(ctx, catalog.Skills)
 	reads := readSkillDigests(ctx, deps.Writer, catalog.Skills)
 
-	draft, files, previous, vs, err := manageDraft(ctx, deps, in, catalog.Skills, live)
+	draft, files, previous, vs, err := manageDraft(ctx, deps, in, catalog.Skills, live, reads)
 	if err != nil {
 		return ManageResult{}, err
 	}
@@ -259,6 +278,7 @@ func builderFacts(ctx context.Context, deps ManageDeps, conv *aggregate.Conversa
 		return Facts{}, err
 	}
 	var f Facts
+	f.Builder = true
 	for _, m := range msgs {
 		if m.Role() == enum.RoleUser && len(f.OwnerLines) == 0 {
 			f.OwnerLines = append(f.OwnerLines, OwnerLine{Turn: m.ID(), At: m.CreatedAt(), Text: m.Content(), OpensTurn: true})
@@ -327,7 +347,7 @@ func readSkillDigests(ctx context.Context, writer drepo.SkillWriter, skills []dr
 // per-file evidence rule reads. Read-before-write refusals come back as
 // violations here, before Validate runs: they are this use case's own rule,
 // not the draft rules'. Store reads that fail are errors, not refusals.
-func manageDraft(ctx context.Context, deps ManageDeps, in ManageInput, skills []drepo.Skill, live []LiveSkill) (Draft, []valueobject.SkillFile, map[string]string, []Violation, error) {
+func manageDraft(ctx context.Context, deps ManageDeps, in ManageInput, skills []drepo.Skill, live []LiveSkill, reads map[string]string) (Draft, []valueobject.SkillFile, map[string]string, []Violation, error) {
 	switch in.Action {
 	case ManageCreate:
 		return Draft{
@@ -338,7 +358,7 @@ func manageDraft(ctx context.Context, deps ManageDeps, in ManageInput, skills []
 	case ManagePatch, ManageWriteFile, ManageRemoveFile:
 		return managePatchDraft(ctx, deps, in, skills, live)
 	case ManageMerge, ManageDelete:
-		return manageTriageDraft(ctx, deps, in, skills, live)
+		return manageTriageDraft(ctx, deps, in, skills, live, reads)
 	default:
 		return Draft{}, nil, nil, []Violation{{
 			Rule:    RuleOp,
@@ -500,7 +520,7 @@ func manifestReadPath(skillMD, rel string) string {
 // can answer: the survivor or target must be a learned agent-level skill,
 // and every merge source resolves to its catalog path. The read proof
 // itself is Validate's, through Check.Reads.
-func manageTriageDraft(ctx context.Context, deps ManageDeps, in ManageInput, skills []drepo.Skill, live []LiveSkill) (Draft, []valueobject.SkillFile, map[string]string, []Violation, error) {
+func manageTriageDraft(ctx context.Context, deps ManageDeps, in ManageInput, skills []drepo.Skill, live []LiveSkill, reads map[string]string) (Draft, []valueobject.SkillFile, map[string]string, []Violation, error) {
 	target, vs := learnedTarget(in, skills, live)
 	if len(vs) > 0 {
 		return Draft{}, nil, nil, vs, nil
@@ -547,11 +567,11 @@ func manageTriageDraft(ctx context.Context, deps ManageDeps, in ManageInput, ski
 	if m, err := deps.Writer.ReadFiles(ctx, enum.SkillRootNusashell, in.Name); err == nil {
 		manifests = append(manifests, m)
 	}
-	for _, s := range in.Sources {
-		ds := DraftSource{Name: s.Name, Digest: s.Digest}
-		if cat, ok := byName[s.Name]; ok {
+	for _, name := range in.Sources {
+		ds := DraftSource{Name: name, Digest: reads[name]}
+		if cat, ok := byName[name]; ok {
 			ds.Path = cat.Path
-			if m, err := deps.Writer.ReadFiles(ctx, enum.SkillRootNusashell, s.Name); err == nil {
+			if m, err := deps.Writer.ReadFiles(ctx, enum.SkillRootNusashell, name); err == nil {
 				manifests = append(manifests, m)
 			}
 		}
@@ -606,4 +626,39 @@ func retireManageLeftover(ctx context.Context, deps ManageDeps, workspace string
 		return err
 	}
 	return deps.Decisions.Commit(ctx, p, nil)
+}
+
+// recordBuildOutcome stores what a builder room's create came to (#484):
+// installed with its change id, refused with every violation's message or
+// the error's text. A failed write is logged and never changes the answer
+// the model reads.
+func recordBuildOutcome(ctx context.Context, deps ManageDeps, roomID string, in ManageInput, res ManageResult, err error) {
+	if deps.Builds == nil {
+		return
+	}
+	o := drepo.SkillBuildOutcome{RoomID: roomID, Skill: in.Name, At: in.Now}
+	switch {
+	case err != nil:
+		o.Result = enum.SkillBuildRefused
+		o.Reason = err.Error()
+	case res.Applied:
+		o.Result = enum.SkillBuildInstalled
+		o.ChangeID = res.ChangeID
+	case len(res.Violations) > 0:
+		o.Result = enum.SkillBuildRefused
+		msgs := make([]string, len(res.Violations))
+		for i, v := range res.Violations {
+			msgs[i] = v.Message
+		}
+		o.Reason = strings.Join(msgs, "; ")
+	default:
+		return
+	}
+	if rerr := deps.Builds.Record(ctx, o); rerr != nil {
+		log := deps.Log
+		if log == nil {
+			log = slog.Default()
+		}
+		log.Warn("skill_build_outcome", "room", roomID, "err", rerr)
+	}
 }

@@ -50,6 +50,10 @@ type ConversationInfo struct {
 	// Build is the skill build this room exists for (#318); zero = an
 	// ordinary room.
 	Build valueobject.SkillBuild
+	// BuildOutcome is what the builder room's submissions came to (#484);
+	// decorated by the application on the skill builds list; storage never
+	// holds it.
+	BuildOutcome *SkillBuildOutcome
 	// WorkerOf is the parent room this ephemeral worker reports its
 	// settlement to; empty = not a worker. WorkerGroup is the spawner's
 	// label for the worker set, WorkerEnvelope the capability boundary its
@@ -444,9 +448,8 @@ type Conversation interface {
 	SupersedePendingSelection(ctx context.Context, convID string, cover Covered) error
 
 	// SaveCompletions parks the asynchronous finishes a room has not read yet
-	// beside its record, merging with what already waits: a finish whose
-	// source+id is already known is the same exit reported twice and is not
-	// repeated. The write is atomic and survives the process that reported it —
+	// beside its record, merging with what already waits. A known occurrence
+	// never parks again. The write is atomic and survives the process that reported it —
 	// a restart between the exit and the turn that reads it must not lose it
 	// silently. The bool reports whether the finish was recorded now (false for
 	// a repeat), so the caller wakes only for news.
@@ -455,10 +458,9 @@ type Conversation interface {
 	// PendingCompletions reads the finishes the room has not read, oldest first.
 	PendingCompletions(ctx context.Context, convID string) ([]valueobject.Completion, error)
 
-	// ClearCompletions drops the records a turn rendered, identified by
-	// Completion.Key. The keys stay known, so a producer that replays an exit
-	// already read does not park it again.
-	ClearCompletions(ctx context.Context, convID string, keys []string) error
+	// AcknowledgeCompletions records which occurrences a turn received. They
+	// stop waiting and stay known even when acknowledgement beats publication.
+	AcknowledgeCompletions(ctx context.Context, convID string, list []valueobject.Completion) error
 
 	// DropCompletions removes a deleted room's pending list with the room: no
 	// record outlives the room it belonged to.

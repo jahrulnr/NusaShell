@@ -195,16 +195,17 @@ test('picking a Workers model and effort PATCHes only models.worker leaves', asy
   }
 });
 
-// A declared zero rate card is the only thing the picker calls free:
-// paid and undeclared models carry no suffix, the free filter offers
-// declared-free models only, and a current binding stays selectable.
-test('rolePicker marks declared-free models and filters to them', async () => {
+// The server's free verdict is the only thing the picker calls free:
+// a declared card shows its rate, an undeclared price reads "No price
+// listed", the free filter offers free models only, and a current
+// binding stays selectable.
+test('rolePicker marks free models and filters to them', async () => {
   const { ROLES, rolePicker } = await import('../components/models.js');
   const utility = ROLES.find((r) => r.id === 'utility');
   const threads = ROLES.find((r) => r.id === 'threads');
   const providers = [{ id: 'or', name: 'OpenRouter', models: [
     { id: 'free-one', name: 'Free One', modelType: 'text', free: true },
-    { id: 'paid-one', name: 'Paid One', modelType: 'text', free: false },
+    { id: 'paid-one', name: 'Paid One', modelType: 'text', free: false, pricing: { inputPerMillionUsd: 1, outputPerMillionUsd: 2 } },
     { id: 'unknown-one', name: 'Unknown One', modelType: 'text' },
   ] }];
   const flat = (options) => options.flatMap((o) => o.options || [o]);
@@ -212,8 +213,8 @@ test('rolePicker marks declared-free models and filters to them', async () => {
   const all = flat(rolePicker(utility, providers, [], null));
   const text = Object.fromEntries(all.filter((o) => String(o.value).startsWith('p:')).map((o) => [o.value, o.text]));
   assert.equal(text['p:or\nfree-one'], 'Free One · Free');
-  assert.equal(text['p:or\npaid-one'], 'Paid One', 'a declared non-free card carries no suffix');
-  assert.equal(text['p:or\nunknown-one'], 'Unknown One', 'an undeclared price is not free');
+  assert.equal(text['p:or\npaid-one'], 'Paid One · $1 in · $2 out', 'a declared card shows its rate');
+  assert.equal(text['p:or\nunknown-one'], 'Unknown One · No price listed', 'an undeclared price is unknown, not free');
 
   const free = flat(rolePicker(utility, providers, [], null, { status: 'ready', items: [] }, true));
   const freeValues = free.map((o) => o.value);
@@ -226,7 +227,7 @@ test('rolePicker marks declared-free models and filters to them', async () => {
   const kept = flat(rolePicker(utility, providers, [], { provider: 'or', model: 'paid-one' }, { status: 'ready', items: [] }, true));
   const keptEntry = kept.find((o) => o.value === 'p:or\npaid-one');
   assert.ok(keptEntry, 'the current paid model must stay selectable');
-  assert.equal(keptEntry.text, 'OpenRouter · Paid One');
+  assert.equal(keptEntry.text, 'OpenRouter · Paid One · $1 in · $2 out');
 
   // Agents and fusions have no free API rate card: the filter offers
   // models only, while an assigned agent keeps its own entry.
@@ -249,6 +250,27 @@ test('rolePicker marks declared-free models and filters to them', async () => {
   const fusionEntry = fusionKept.find((o) => o.value === 'f:fu');
   assert.ok(fusionEntry, 'the current fusion stays selectable under the free filter');
   assert.equal(fusionEntry.text, 'Fusion');
+});
+
+test('rolePicker labels each model with its three-state price', async () => {
+  const { ROLES, rolePicker } = await import('../components/models.js');
+  const utility = ROLES.find((r) => r.id === 'utility');
+  const providers = [{ id: 'or', name: 'OpenRouter', models: [
+    { id: 'free-zero', name: 'Zero Card', modelType: 'text', free: true, pricing: { inputPerMillionUsd: 0, outputPerMillionUsd: 0, otherCharges: false }, away: 'cloud_provider' },
+    { id: 'free-name', name: 'Name Free', modelType: 'text', free: true, away: 'cloud_provider' },
+    { id: 'paid', name: 'Paid Model', modelType: 'text', free: false, pricing: { inputPerMillionUsd: 1, outputPerMillionUsd: 2 }, away: 'cloud_provider' },
+    { id: 'other-charge', name: 'Other Charge', modelType: 'text', free: false, pricing: { otherCharges: true }, away: 'cloud_provider' },
+    { id: 'unknown', name: 'Unknown', modelType: 'text', away: 'cloud_provider' },
+    { id: 'local', name: 'Local', modelType: 'text', free: true, away: '' },
+  ] }];
+  const flat = rolePicker(utility, providers, [], null).flatMap((o) => o.options || [o]);
+  const text = Object.fromEntries(flat.filter((o) => String(o.value).startsWith('p:')).map((o) => [o.value, o.text]));
+  assert.equal(text['p:or\nfree-zero'], 'Zero Card · Free');
+  assert.equal(text['p:or\nfree-name'], 'Name Free · Free');
+  assert.equal(text['p:or\npaid'], 'Paid Model · $1 in · $2 out');
+  assert.equal(text['p:or\nother-charge'], 'Other Charge · Paid');
+  assert.equal(text['p:or\nunknown'], 'Unknown · No price listed');
+  assert.equal(text['p:or\nlocal'], 'Local · Free', 'a model on this machine is free by the server verdict');
 });
 
 test('rolePicker carries each provider model id as the option search text', async () => {
@@ -429,6 +451,53 @@ test('the free-models filter does not move the preset offer', async () => {
   assert.ok(roleCard('Embedding').textContent.includes('Free or local provider connections'), 'the offer vanished with the free filter');
 });
 
+test('the free filter reports the models it hid for having no price', async () => {
+  modelsApi({ data: [] });
+  state.providers = {
+    items: [{ id: 'or', name: 'OpenRouter', models: [
+      { id: 'free-one', name: 'Free One', modelType: 'text', free: true, away: 'cloud_provider' },
+      { id: 'unknown-a', name: 'Unknown A', modelType: 'text', away: 'cloud_provider' },
+      { id: 'unknown-b', name: 'Unknown B', modelType: 'text', away: 'cloud_provider' },
+      { id: 'paid-one', name: 'Paid One', modelType: 'text', free: false, pricing: { inputPerMillionUsd: 1, outputPerMillionUsd: 2 }, away: 'cloud_provider' },
+      { id: 'local-one', name: 'Local One', modelType: 'text', free: true, away: '' },
+    ] }],
+    status: 'ready', error: null,
+  };
+  mountModels();
+  await until(() => roleCard('Utility'), 'the utility card never rendered');
+  const card = roleCard('Utility');
+  const freeBox = [...card.querySelectorAll('button')].find((b) => b.textContent.includes('Free models only'));
+  assert.ok(freeBox, 'the utility card has no free-models checkbox');
+  freeBox.click();
+  await sleep(30);
+  // unknown-a/b are hidden for having no price; paid-one declares a card
+  // and local-one is free on this machine — the server's verdict — so it
+  // is listed, not counted.
+  assert.ok(card.textContent.includes('2 models without a price are hidden.'), 'the hidden count is missing or wrong');
+});
+
+test('the free filter says a role has no free model and what it hid', async () => {
+  modelsApi({ data: [] });
+  state.providers = {
+    items: [{ id: 'or', name: 'OpenRouter', models: [
+      { id: 'unknown-a', name: 'Unknown A', modelType: 'text', away: 'cloud_provider' },
+      { id: 'local-paid', name: 'Local Paid', modelType: 'text', free: false, pricing: { inputPerMillionUsd: 1, outputPerMillionUsd: 2 }, away: '' },
+    ] }],
+    status: 'ready', error: null,
+  };
+  mountModels();
+  await until(() => roleCard('Utility'), 'the utility card never rendered');
+  const card = roleCard('Utility');
+  const freeBox = [...card.querySelectorAll('button')].find((b) => b.textContent.includes('Free models only'));
+  assert.ok(freeBox, 'the utility card has no free-models checkbox');
+  freeBox.click();
+  await sleep(30);
+  // unknown-a is the only model with no price; local-paid declares a card,
+  // so a priced model on this machine is not free and not counted.
+  assert.ok(card.textContent.includes('No free model for this role.'), 'the empty state is missing');
+  assert.ok(card.textContent.includes('1 model without a price is hidden.'), 'the hidden count is missing or wrong');
+});
+
 test('a provider list that failed to read does not offer free models', async () => {
   modelsApi({ data: PRESETS });
   // Unknown is not empty: a failed read must not be read as "nothing connected".
@@ -499,15 +568,15 @@ test('the free filter empties a role with no declared-free model, writes nothing
   const utility = utilityNow();
   const freeBox = freeBoxNow();
   assert.ok(freeBox, 'the utility card has no free-models checkbox');
-  assert.ok(!utility.textContent.includes('No connected provider declares a free model'), 'no empty note before filtering');
+  assert.ok(!utility.textContent.includes('No free model for this role'), 'no empty note before filtering');
 
   freeBox.click();
-  await until(() => utilityNow().textContent.includes('No connected provider declares a free model for this role.'),
+  await until(() => utilityNow().textContent.includes('No free model for this role.'),
     'the free-empty note never rendered');
   assert.equal(calls.filter((c) => c.method === 'PATCH' && c.url === '/api/settings').length, 0,
     'the filter is a view state — it must not write settings');
   freeBoxNow().click();
-  await until(() => !utilityNow().textContent.includes('No connected provider declares a free model'),
+  await until(() => !utilityNow().textContent.includes('No free model for this role'),
     'the empty note survived toggling the filter off');
 });
 

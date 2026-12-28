@@ -881,7 +881,7 @@ func mergeDraft() Draft {
 		Body:        "## Steps\n1. Read the log with `journalctl -u app`.\n2. Group the lines by area.\n\n## Verify\n`sort | uniq -c` shows it worked.\n\n## Verified\n- `sort | uniq -c` grouped the lines on 2026-11-26.",
 		Genre:       "procedure",
 		Reason:      "the sources are the same class as a live skill",
-		Cite:        Citation{Kind: "read", Skill: "release-notes", Digest: "d-surv"},
+		Cite:        Citation{Kind: "read", Skill: "release-notes"},
 		Sources: []DraftSource{
 			{Name: "release-digest", Digest: "d-a"},
 			{Name: "release-log", Digest: "d-b"},
@@ -1002,7 +1002,7 @@ func TestValidateDeleteAdmitted(t *testing.T) {
 		Op: "delete", Kind: "method", Name: "release-log", Target: "release-log",
 		Description: "Use when keeping a running release log",
 		Reason:      "stale procedure — the steps were falsified",
-		Cite:        Citation{Kind: "read", Skill: "release-log", Digest: "d-b"},
+		Cite:        Citation{Kind: "read", Skill: "release-log"},
 		Sources:     []DraftSource{{Name: "release-log", Digest: "d-b"}},
 	}
 	live := []LiveSkill{
@@ -1029,7 +1029,7 @@ func TestValidateDeleteNeedsAQualityGround(t *testing.T) {
 		Op: "delete", Kind: "method", Name: "release-log", Target: "release-log",
 		Description: "Use when keeping a running release log",
 		Reason:      "it seems unnecessary",
-		Cite:        Citation{Kind: "read", Skill: "release-log", Digest: "d-b"},
+		Cite:        Citation{Kind: "read", Skill: "release-log"},
 		Sources:     []DraftSource{{Name: "release-log", Digest: "d-b"}},
 	}
 	live := triageSkills()

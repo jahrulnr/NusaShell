@@ -122,9 +122,41 @@ import, because a partial list would prune the models it missed.
 Every optional field of an entry decodes through an `optional` wrapper,
 so one field in a shape this reader does not know reads as undeclared
 instead of failing the list; `alias_target` takes `{"slug": …}` or a
-bare string, and an unread `pricing` stays unknown rather than free.
-Entries that are not objects, or that carry no usable id, are skipped; a
-body without a `data` array still fails.
+bare string. Entries that are not objects, or that carry no usable id,
+are skipped; a body without a `data` array still fails.
+
+The rate card is read by field name, never by host, from three spellings
+in precedence order: the flat `pricing` map, models.dev's `cost` block
+(OpenCode zen/go), then Venice's `model_spec.pricing`. In the flat map,
+`prompt`/`input`, `completion`/`output`, `input_cache_read`, and
+`input_cache_write` are per-token USD unless the card's `unit` says
+`per_million_tokens`; the `*_per_1M_tokens` names (PPQ) and
+`per_million_tokens` are already per-1M, the camelCase `*Per1kTokens`
+names (NanoGPT) are per-1K, and Venice's `{usd, diem}` pairs read the
+same way — its `generation` leg is the per-request price. models.dev's
+`cost` prices USD per 1M under `text.input`/`text.output` with cache
+read/write inside input; cache write as an object of lifetimes takes its
+lowest value, a leg or text sub-price carrying a `unit` is a charge
+rather than a token rate, and overrides and multipliers are tier rates.
+A per-token rate above USD 1,000 per 1M cannot be per token — Chutes
+sends per-1M numbers under token names — a negative rate or a non-USD
+`currency` makes the card unknown, and `type`, `unit`, `note`, and
+`discount` describe the card without blocking a free verdict. Every
+other field with a positive number is an other charge; a field that
+cannot be read at all blocks a free verdict, and tier, override, or
+multiplier rates count only when every base token rate is zero — an
+all-zero card that cannot prove it stays undeclared rather than free.
+An all-zero card also drops when it cannot price the surface the model
+is billed on: endpoints that are all non-chat media wires (OpenRouter's
+placeholder zeros), a `per_token` card on a decision model, and a model
+outputting image, video, or audio — or a per-item media kind — whose
+card states no zero outside the token slots, where the zeros only say
+"not billed by tokens" (PPQ's Lyria models bill per request upstream).
+A stated $0 on a non-token leg — Vercel's `request:"0"`, a per-second
+transcription cost — vouches for the media wire and keeps the verdict;
+zeros inside other token-unit fields do not count either way. A dropped
+card leaves `pricing` absent, and the `:free`/`-free` id suffix carries
+the verdict instead.
 
 A model's kind is read in evidence order: the entry's stated type word
 (`type`, including provider dialects such as `openai/image-generations`

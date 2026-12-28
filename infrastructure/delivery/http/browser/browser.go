@@ -36,7 +36,9 @@ type Service interface {
 	Profile(ctx context.Context, convID, profile string) (appbrowser.Result, error)
 	Tabs(ctx context.Context, convID string) ([]dservice.BrowserTab, error)
 	TabIcon(ctx context.Context, convID, tab, icon string) (dservice.BrowserIcon, error)
-	NewTab(ctx context.Context, convID, url string) (appbrowser.Result, error)
+	// OpenTab opens a tab on url — or activates the one already holding it
+	// when reuse says so — and reports whether a tab was opened.
+	OpenTab(ctx context.Context, convID, url string, reuse bool) (bool, error)
 	SelectTab(ctx context.Context, convID, id string) (appbrowser.Result, error)
 	CloseTab(ctx context.Context, convID, id string) error
 	Profiles() []dservice.BrowserProfile
@@ -59,7 +61,7 @@ type Service interface {
 	Annotate(ctx context.Context, convID string, in appbrowser.AnnotateInput) (appbrowser.AnnotationPick, error)
 	PreviewAnnotate(ctx context.Context, convID string, x, y float64) (dservice.BrowserMarkPreview, error)
 	ClearAnnotate(ctx context.Context, convID string)
-	SetAnnotateMode(ctx context.Context, convID string, armed bool) (appbrowser.Result, error)
+	SetAnnotateMode(ctx context.Context, convID string, armed bool, theme string) (appbrowser.Result, error)
 	InstallOffer() (dservice.BrowserInstallOffer, error)
 	Install(ctx context.Context, method string) (appbrowser.InstallResult, error)
 }
@@ -339,20 +341,29 @@ func (s *server) tabIcon(c *gin.Context) {
 	c.Data(http.StatusOK, icon.MediaType, icon.Data)
 }
 
-// newTab opens a tab, on the address given if any, and answers the state with
-// it active. The body is optional.
+// newTab opens a tab, on the address given if any, and answers the state
+// with it active. With reuse, a tab already holding the address becomes
+// active instead, and the answer is 200 rather than 201. The load is not
+// waited on, so a slow page answers at once; when the thread has no
+// browser yet the tab becomes its first. The body is optional.
 func (s *server) newTab(c *gin.Context) {
 	var body struct {
-		URL string `json:"url"`
+		URL   string `json:"url"`
+		Reuse bool   `json:"reuse"`
 	}
 	if c.Request.ContentLength != 0 && !transport.DecodeJSON(c, &body) {
 		return
 	}
-	if _, err := s.svc.NewTab(c.Request.Context(), c.Param("id"), body.URL); err != nil {
+	opened, err := s.svc.OpenTab(c.Request.Context(), c.Param("id"), body.URL, body.Reuse)
+	if err != nil {
 		transport.RespondError(c, err)
 		return
 	}
-	s.stateData(c, http.StatusCreated)
+	status := http.StatusCreated
+	if !opened {
+		status = http.StatusOK
+	}
+	s.stateData(c, status)
 }
 
 // selectTab makes a tab active and answers the state.
@@ -612,7 +623,8 @@ func (s *server) clearAnnotate(c *gin.Context) {
 // answers as status does — the annotation field rides the same body.
 func (s *server) annotateMode(c *gin.Context) {
 	var body struct {
-		Armed *bool `json:"armed"`
+		Armed *bool           `json:"armed"`
+		Theme json.RawMessage `json:"theme"`
 	}
 	if !transport.DecodeJSON(c, &body) {
 		return
@@ -621,7 +633,17 @@ func (s *server) annotateMode(c *gin.Context) {
 		transport.WriteProblem(c, http.StatusBadRequest, "invalid_argument", "armed must be a boolean")
 		return
 	}
-	if _, err := s.svc.SetAnnotateMode(c.Request.Context(), c.Param("id"), *body.Armed); err != nil {
+	var theme string
+	if *body.Armed {
+		if err := json.Unmarshal(body.Theme, &theme); err != nil || (theme != "dark" && theme != "light") {
+			transport.WriteProblem(c, http.StatusBadRequest, "invalid_argument", `theme must be "dark" or "light"`)
+			return
+		}
+	} else if len(body.Theme) > 0 {
+		transport.WriteProblem(c, http.StatusBadRequest, "invalid_argument", "theme goes only with armed: true")
+		return
+	}
+	if _, err := s.svc.SetAnnotateMode(c.Request.Context(), c.Param("id"), *body.Armed, theme); err != nil {
 		transport.RespondError(c, err)
 		return
 	}

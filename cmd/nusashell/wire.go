@@ -530,6 +530,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 			Drafts:  skillStore,
 			Catalog: skillStore,
 			Budget:  eng.skillCatalogBudget,
+			Convs:   convs,
 		}, appskill.ValidateDirInput{
 			Workspace: dservice.HostFolder(ctx),
 			Dir:       path,
@@ -540,7 +541,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 			return toolskill.ValidateResponse{}, err
 		}
 		out := toolskill.ValidateResponse{
-			Name: res.Name, Valid: len(res.Violations) == 0, Notes: res.Notes,
+			Name: res.Name, Valid: len(res.Violations) == 0, Notes: res.Notes, Citable: res.Citable,
 		}
 		for _, v := range res.Violations {
 			out.Violations = append(out.Violations, toolskill.ManageViolation{Rule: string(v.Rule), Message: v.Message})
@@ -1011,7 +1012,8 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		appconversation.WithInputs(repoinputqueue.New(db)),
 		appconversation.WithContacts(contacts),
 		appconversation.WithMessageFeedbacks(feedbackRepo),
-		appconversation.WithModelCalls(calls))
+		appconversation.WithModelCalls(calls),
+		appconversation.WithSkillBuildOutcomes(reposkill.NewSkillBuildOutcomes(db)))
 	conversations.UseMediaDescriptions(descriptions)
 	// The review and builder rooms' turns may use exactly their own
 	// surfaces; every other room stays unbound. skill_manage is
@@ -1145,6 +1147,8 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 			Folders:   appskill.FolderSources{Conversations: convs, Projects: projectRepo, Fallback: home},
 			Library:   eng.skillLibrary,
 			Deletions: skillDeletes,
+			Builds:    reposkill.NewSkillBuildOutcomes(db),
+			Log:       slog.Default(),
 		}, appskill.ManageInput{
 			Action:      in.Action,
 			Kind:        in.Kind,
@@ -1156,18 +1160,12 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 			FilePath:    in.FilePath,
 			FileContent: in.FileContent,
 			Files:       in.Files,
-			Sources: func() []appskill.ManageSource {
-				out := make([]appskill.ManageSource, 0, len(in.Sources))
-				for _, s := range in.Sources {
-					out = append(out, appskill.ManageSource{Name: s.Name, Digest: s.Digest})
-				}
-				return out
-			}(),
-			Genre: in.Genre,
+			Sources:     in.Sources,
+			Genre:       in.Genre,
 			Evidence: appskill.Citation{
 				Kind: in.Evidence.Kind, Quote: in.Evidence.Quote, Call: in.Evidence.Call,
 				Tool: in.Evidence.Tool, Turns: in.Evidence.Turns,
-				Skill: in.Evidence.Skill, Digest: in.Evidence.Digest,
+				Skill: in.Evidence.Skill,
 			},
 			Reason:    in.Reason,
 			Workspace: dservice.HostFolder(ctx),
@@ -1235,6 +1233,9 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	// A session the agent opted in to report ends here: its exit becomes a record
 	// the room reads, and — while idle and under the cap — a turn that reads it.
 	terminals.OnExit(conversations.OnCompletion)
+	// An exit a tool result already returned is read there, so its record is
+	// acknowledged and the room is not woken to repeat it.
+	terminals.OnRead(conversations.AcknowledgeCompletions)
 	return eng, nil
 }
 

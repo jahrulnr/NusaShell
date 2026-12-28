@@ -141,6 +141,28 @@ func TestLeaseNilSupervisorIsNoOp(t *testing.T) {
 	}
 }
 
+func TestLeaseStartWith(t *testing.T) {
+	// A nil lease runs start itself and returns its error.
+	var lease *Lease
+	cmd := exec.Command(os.Args[0], "-test.run=^$")
+	calls := 0
+	startErr := errors.New("start failed")
+	if err := lease.StartWith(cmd, func() error { calls++; return startErr }); !errors.Is(err, startErr) {
+		t.Fatalf("nil lease StartWith err = %v, want %v", err, startErr)
+	}
+	if calls != 1 {
+		t.Fatalf("start called %d times, want 1", calls)
+	}
+	// Lease.Start on a nil lease still starts the command.
+	cmd = exec.Command(os.Args[0], "-test.run=^$")
+	if err := lease.Start(cmd); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestLeaseRefusedWhenUnavailable(t *testing.T) {
 	b := &fakeBackend{probeErr: errors.New("no user bus")}
 	s := newSupervisor(b, 100, testLogger())

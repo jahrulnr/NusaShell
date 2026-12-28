@@ -40,7 +40,7 @@ func (b *failedBrowser) Open(context.Context, string) (dservice.BrowserSession, 
 	return b.session, nil
 }
 func (b *failedBrowser) Session(string) (dservice.BrowserSession, bool) { return b.session, true }
-func (b *failedBrowser) NewTab(context.Context, string, string) (dservice.BrowserSession, error) {
+func (b *failedBrowser) NewTab(context.Context, string, dservice.BrowserLoad) (dservice.BrowserSession, error) {
 	return b.session, nil
 }
 

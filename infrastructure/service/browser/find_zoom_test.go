@@ -36,7 +36,7 @@ func TestFindInPage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Navigate(ctx, srv.URL); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL, Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	before := evalText(t, s, `document.documentElement.outerHTML`)
@@ -94,7 +94,7 @@ func TestZoomKeepsThePictureSharp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Navigate(ctx, tabServer(t).URL+"/other"); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: tabServer(t).URL + "/other", Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	set := func(change func(*dservice.BrowserDevice)) {
@@ -166,7 +166,7 @@ func TestZoomShowsInARunningLiveView(t *testing.T) {
 		_, _ = w.Write([]byte(`<style>body{background:#fff}@media(max-width:420px){body{background:#f00}}@media(min-width:1500px){body{background:#00f}}</style>`))
 	}))
 	t.Cleanup(srv.Close)
-	if err := s.Navigate(ctx, srv.URL); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL, Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	frames := s.Watch(ctx)
@@ -263,7 +263,7 @@ func TestAClickByRefLandsWhenZoomed(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	for _, percent := range []int{50, 150, 200} {
-		if err := s.Navigate(ctx, srv.URL); err != nil {
+		if err := s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL, Wait: true}); err != nil {
 			t.Fatal(err)
 		}
 		if err := s.UpdateDevice(ctx, func(d dservice.BrowserDevice) (dservice.BrowserDevice, error) {

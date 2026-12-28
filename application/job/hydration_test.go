@@ -2049,13 +2049,17 @@ type stubCompletions struct {
 }
 
 func (s *stubCompletions) PendingCompletions(string) []dservice.Completion { return s.pending }
-func (s *stubCompletions) ClearCompletions(_ string, keys []string) {
+func (s *stubCompletions) AcknowledgeCompletions(_ string, list []dservice.Completion) {
+	keys := make([]string, 0, len(list))
+	for _, c := range list {
+		keys = append(keys, c.Key())
+	}
 	s.cleared = append(s.cleared, keys)
 	if s.conv != nil {
 		s.atClear = len(s.conv.Messages())
 	}
 }
-func (s *stubCompletions) WakeDone(string) {}
+func (s *stubCompletions) WakeDone(string, []dservice.Completion) {}
 
 // An origin change and a pending completion at the same boundary bundle
 // into ONE harness message — origin block first, completions second — and
@@ -2124,7 +2128,7 @@ func TestStepBoundaryBundlesOriginAndCompletions(t *testing.T) {
 		t.Fatalf("completions cleared before the note persisted — message count at clear = %d", completions.atClear)
 	}
 	if len(completions.pending) != 1 {
-		t.Fatal("the stub's pending set was consumed — a real store keeps it until ClearCompletions")
+		t.Fatal("the stub's pending set was consumed — a real store keeps it until acknowledgement")
 	}
 }
 

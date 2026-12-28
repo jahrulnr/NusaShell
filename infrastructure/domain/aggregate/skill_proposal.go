@@ -284,13 +284,6 @@ func (p *SkillProposal) SetStoredManifest(files []valueobject.SkillFile, previou
 	return nil
 }
 
-// SetStoredSources restores the merge/delete source records a stored
-// proposal carries: the admitted name, digest, and path, with whatever
-// pre-image the write-ahead record already stored.
-func (p *SkillProposal) SetStoredSources(sources []SkillProposalSource) {
-	p.sources = sources
-}
-
 // RecordSourcePreimage stores the exact bytes and manifest one merge source
 // or delete target is about to lose, so a revert can put them back. It is
 // set before the change applies, like SetPreviousFile, and names must match

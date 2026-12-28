@@ -56,11 +56,11 @@ func TestNativeAnnotateModeArmDisarm(t *testing.T) {
 	}
 
 	nb.reset()
-	if _, err := app.SetAnnotateMode(ctx, "c1", true); err != nil {
+	if _, err := app.SetAnnotateMode(ctx, "c1", true, "dark"); err != nil {
 		t.Fatal(err)
 	}
 	exprs := evalExprs(nb)
-	if len(exprs) != 1 || exprs[0] != pagescript.AnnotatePicker {
+	if len(exprs) != 1 || exprs[0] != pagescript.AnnotatePicker("dark") {
 		t.Fatalf("arm evaluates = %v, want the picker install", exprs)
 	}
 
@@ -83,7 +83,7 @@ func TestNativeAnnotateModeArmDisarm(t *testing.T) {
 
 	nb.reset()
 	nb.evalFunc = nil
-	if _, err := app.SetAnnotateMode(ctx, "c1", false); err != nil {
+	if _, err := app.SetAnnotateMode(ctx, "c1", false, ""); err != nil {
 		t.Fatal(err)
 	}
 	exprs = evalExprs(nb)
@@ -110,7 +110,7 @@ func TestNativeStatusAnnotationPick(t *testing.T) {
 	if _, err := app.Navigate(ctx, "c1", "https://a.test/"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := app.SetAnnotateMode(ctx, "c1", true); err != nil {
+	if _, err := app.SetAnnotateMode(ctx, "c1", true, "dark"); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
@@ -162,7 +162,7 @@ func TestNativeStatusAnnotationResult(t *testing.T) {
 	if _, err := app.Navigate(ctx, "c1", "https://a.test/"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := app.SetAnnotateMode(ctx, "c1", true); err != nil {
+	if _, err := app.SetAnnotateMode(ctx, "c1", true, "dark"); err != nil {
 		t.Fatal(err)
 	}
 	pick := `{"epoch":"e1","seq":3,"x":11.5,"y":22,"kind":"element"}`
@@ -228,14 +228,14 @@ func TestNativeStatusAnnotationResult(t *testing.T) {
 func TestNativeAnnotateModeRefusals(t *testing.T) {
 	ctx := context.Background()
 	app, _, _ := annotationStores(t)
-	if _, err := app.SetAnnotateMode(ctx, "c1", true); appErr(t, err).StatusCode() != http.StatusConflict {
+	if _, err := app.SetAnnotateMode(ctx, "c1", true, "dark"); appErr(t, err).StatusCode() != http.StatusConflict {
 		t.Fatalf("no-lease err = %v", err)
 	} else if !strings.Contains(err.Error(), "live view") {
 		t.Fatalf("no-lease detail = %v", err)
 	}
 
 	app2, _, _, _ := nativeFixture(t)
-	if _, err := app2.SetAnnotateMode(ctx, "c1", true); appErr(t, err).StatusCode() != http.StatusNotFound {
+	if _, err := app2.SetAnnotateMode(ctx, "c1", true, "dark"); appErr(t, err).StatusCode() != http.StatusNotFound {
 		t.Fatalf("no-tab err = %v", err)
 	}
 }
@@ -520,5 +520,53 @@ func TestNativeAnnotateClear(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("clear did not evaluate the pick clearer: %v", evalExprs(nb))
+	}
+}
+
+// The armed theme rides the install: arming "light" evaluates the light
+// program, the status read's re-arm after a null pick rebuilds the same
+// one, and arming again under "dark" changes it.
+func TestNativeAnnotateModeTheme(t *testing.T) {
+	app, conn, _, _ := nativeFixture(t)
+	ctx := context.Background()
+	nb := conn.live(t)
+	if _, err := app.Navigate(ctx, "c1", "https://a.test/"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := app.SetAnnotateMode(ctx, "c1", true, "light"); err != nil {
+		t.Fatal(err)
+	}
+	exprs := evalExprs(nb)
+	if len(exprs) != 1 || exprs[0] != pagescript.AnnotatePicker("light") {
+		t.Fatalf("arm light evaluates = %v", exprs)
+	}
+
+	// A null pick read means the picker died with its document: the
+	// status re-arm rebuilds it under the same theme.
+	nb.reset()
+	nb.evalFunc = func(string, bool, bool) (json.RawMessage, error) { return json.RawMessage("null"), nil }
+	if _, _, err := app.Status(ctx, "c1"); err != nil {
+		t.Fatal(err)
+	}
+	light := pagescript.AnnotatePicker("light")
+	found := false
+	for _, e := range evalExprs(nb) {
+		if e == light {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("re-arm did not evaluate the light picker: %v", evalExprs(nb))
+	}
+
+	nb.reset()
+	nb.evalFunc = nil
+	if _, err := app.SetAnnotateMode(ctx, "c1", true, "dark"); err != nil {
+		t.Fatal(err)
+	}
+	exprs = evalExprs(nb)
+	if len(exprs) != 1 || exprs[0] != pagescript.AnnotatePicker("dark") {
+		t.Fatalf("re-arm dark evaluates = %v", exprs)
 	}
 }

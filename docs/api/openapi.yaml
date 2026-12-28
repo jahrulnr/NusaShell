@@ -359,6 +359,16 @@ paths:
             `limit` combine with it; `projectId`, `channelLinked`, and
             `workerOf` do not (`400` `invalid_argument`). Any other value is
             `400` `invalid_argument`.
+        - name: skillBuilds
+          in: query
+          schema: { type: string, enum: ["true"] }
+          description: |
+            `true` answers the skill builder rooms instead — they are left
+            out of the ordinary list — through the same paged path: `q`,
+            `offset`, and `limit` apply as usual. Combining it with
+            `projectId`, `channelLinked`, `automationRooms`, or `workerOf`
+            is `400` `invalid_argument`, and any other value is `400`
+            `invalid_argument`.
         - name: channelLinked
           in: query
           schema: { type: string, enum: ["true"] }
@@ -1267,7 +1277,11 @@ paths:
         (`owner` entries are never pruned), and a failed or empty fetch
         changes nothing. A catalog fetch or merge failure does not
         change the write's success — the response stays `200` and carries
-        the failure text in `catalogError`.
+        the failure text in `catalogError`. The same refresh owns a
+        model's `pricing` card: it replaces a stored card whenever the
+        catalog's declared price differs, unless the owner wrote that
+        card through this API — an owner card keeps its rates and only
+        gains a per-request price it lacks.
 
         Key material is never returned — the response is the same
         sanitized projection as `GET`, plus the import outcome: `added`
@@ -5580,10 +5594,13 @@ paths:
         agent row the prompt write to the agent's first activity (which may be
         a tool call, not text); a unary harness request has none.
         `outputEstimated` marks an agent row's `output` as an estimate — about
-        four characters per token of the visible answer text, used only when
-        the agent reported no usage — and `outputSpanMs` is the span that text
-        arrived over: the basis of an agent row's speed, printed `~x tok/s` in
-        the WebUI and `0` when the text arrived in fewer than two updates.
+        four characters per token of the reasoning, tool input, and answer it
+        streamed, used only when the agent reported no usage. `modelMs` is the
+        time the model had the work, so `output / modelMs` is the row's speed:
+        the whole request for a harness row, the turn less its tool runs and
+        owner waits for an agent row. It is `0` when unmeasured: an agent row
+        written before migration 0082, or one whose reported `output` covers
+        only part of the turn.
         `rawUsage` always carries `input`, `cacheRead`, `cacheWrite`,
         `cacheCreationInput`, `output`, and `total`; each is null when the
         runtime did not report that counter (rows written before migration
@@ -7029,9 +7046,11 @@ paths:
         would serve (the live-database `409` still applies), `folder` for
         a directory inside the place's folders; a folder outside them or
         behind a symlink that leaves them is `404`, and a folder on a
-        remote thread is `400` (a remote file still answers `file`).
+        remote thread is `400` (a remote file still answers `file`). A
+        missing path is retried without a trailing `:line` or `#fragment`.
       parameters:
         - { name: path, in: query, required: true, schema: { type: string } }
+        - { name: from, in: query, schema: { type: string }, description: "The document the link is written in. A relative `path` resolves from that document's folder instead of the place's primary folder." }
         - { name: download, in: query, schema: { type: string, enum: ["1"] } }
         - { name: resolve, in: query, schema: { type: string, enum: ["1"] }, description: "Answer `{kind, path}` for the link instead of the file's bytes." }
         - $ref: "#/components/parameters/PlaceConversation"
@@ -7061,6 +7080,7 @@ paths:
       description: The same as `GET /api/files`, with the place fixed to the thread (it only changes what a relative `path` resolves against). `resolve=1` answers the linked path's `{kind, path}` the same way.
       parameters:
         - { name: path, in: query, required: true, schema: { type: string } }
+        - { name: from, in: query, schema: { type: string }, description: "The document the link is written in. A relative `path` resolves from that document's folder instead of the place's primary folder." }
         - { name: download, in: query, schema: { type: string, enum: ["1"] } }
         - { name: resolve, in: query, schema: { type: string, enum: ["1"] }, description: "Answer `{kind, path}` for the link instead of the file's bytes." }
       responses:
@@ -7862,7 +7882,10 @@ paths:
       description: |
         Starts the thread's browser for its owner, on `url` when one is
         given and on a blank tab otherwise, and answers as the status read
-        does. A bare host gets `https://`, except a host on the local
+        does; with a `url` it returns as soon as the load has started —
+        `page.loading` and the tab's `loading` still true — rather than
+        when the page finishes, so a slow page never holds up the next
+        address. A bare host gets `https://`, except a host on the local
         network — `localhost`, an IP in a loopback, private, or link-local
         range, a single-label name, or a `.local`/`.lan` name — which gets
         `http://`; only `http` and `https` addresses
@@ -8203,7 +8226,9 @@ paths:
         ends it. Without a live desktop bridge lease the mode belongs to
         the chromedp live view and the call answers `409 conflict`
         (`annotate mode is driven by the live view outside Desktop`); a
-        native room with no tab answers `404 not_found`.
+        native room with no tab answers `404 not_found`. `theme` is
+        required when arming and refused when disarming; the comment card
+        and hover label use it.
       requestBody:
         required: true
         content:
@@ -8213,8 +8238,9 @@ paths:
               required: [armed]
               properties:
                 armed: { type: boolean }
+                theme: { type: string, enum: [dark, light] }
               additionalProperties: false
-            example: { armed: true }
+            example: { armed: true, theme: dark }
       responses:
         "200":
           description: The status read, annotation field included.
@@ -8516,7 +8542,7 @@ paths:
       operationId: newConversationBrowserTab
       tags: [browser]
       summary: Open a tab
-      description: Opens a tab in the active tab's profile, carrying its device, routes, and scripts (the default profile when no browser runs). It becomes active and loads the address when one is given.
+      description: "Opens a tab in the active tab's profile, carrying its device, routes, and scripts (the default profile when no browser runs — the tab is then its first). It becomes active and loads the address when one is given; the answer comes as soon as the load has started, and the tab's `loading` says it is still running. With `reuse: true` and a `url` that a tab of the thread already holds — the page is there, failed there, is loading it, or was redirected from it — that tab becomes active and the answer is `200`; it is loaded again only if its load failed or was stopped. Query and fragment must match. Reuse needs no free slot, so it answers `200` even at the tab limit."
       requestBody:
         required: false
         content:
@@ -8525,7 +8551,17 @@ paths:
               type: object
               properties:
                 url: { type: string, description: "An http or https address; a bare host gets https://, except a local-network host — localhost, a loopback/private/link-local IP, a single-label name, or a .local/.lan name — which gets http://." }
+                reuse: { type: boolean, description: "Activate the tab already holding `url` instead of opening a new one; the answer is then 200 rather than 201." }
       responses:
+        "200":
+          description: With `reuse`, the thread's browser state, with the tab that already held the address active.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/BrowserState" }
         "201":
           description: The thread's browser state, with the new tab active.
           content:
@@ -9262,7 +9298,8 @@ paths:
         characters; `project` optionally names a reference project whose
         folders the sandboxed `exec` may read. `409 busy` while another
         build runs; `409 builder_unavailable` when no model can serve it
-        (`skills.builder.model`, else `models.chat`).
+        (`skills.builder.model`, else `models.chat`); `409 library_full`
+        when the learned library has no room for a new skill.
       requestBody:
         required: true
         content:
@@ -9280,6 +9317,38 @@ paths:
                   conversationId: { type: string, description: The builder room's id. }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+  /api/skill-builds/{id}/submit:
+    post:
+      operationId: submitSkillBuild
+      tags: [skills]
+      summary: Submit a refused skill build again
+      description: |
+        Runs the builder room's last refused `create` again exactly as the
+        builder wrote it — the same recorded call through the same rules,
+        with no model call — and answers `200 {outcome}` with what the
+        submission came to. A second refusal is still `200`: the answer is
+        the result, not a transport failure. `404` when the room is no
+        skill build; `409 busy` while the room has a running or queued
+        turn; `409 nothing_to_submit` when the build has no refused skill
+        to submit.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, description: The builder room's id. }
+      responses:
+        "200":
+          description: The resubmitted create's outcome.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [outcome]
+                properties:
+                  outcome: { $ref: "#/components/schemas/SkillBuildOutcome" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
         "500": { $ref: "#/components/responses/Internal" }
@@ -11048,6 +11117,27 @@ components:
         reason:
           type: string
           description: The owner's reason, optional. It may not open with `superseded:`, the prefix the loop writes for the changes it retires.
+    SkillBuildOutcome:
+      type: object
+      required: [result, skill, at]
+      properties:
+        result:
+          type: string
+          enum: [installed, refused]
+          description: Whether the builder room's create installed its skill or was refused.
+        skill:
+          type: string
+          description: The submitted skill's name.
+        reason:
+          type: string
+          description: Why the create was refused — every violation's message or the error's text. Absent when installed.
+        changeId:
+          type: string
+          description: The applied change's id. Absent when refused.
+        at:
+          type: string
+          format: date-time
+          description: When the outcome was recorded.
     SkillBuildBody:
       type: object
       required: [topic]
@@ -11266,7 +11356,7 @@ components:
         status: { type: integer, example: 404 }
         code:
           type: string
-          enum: [invalid_argument, agent_unavailable, nothing_to_compact, nothing_to_clear, nothing_to_fork, forbidden_origin, unauthenticated, csrf, too_many_attempts, not_found, route_not_mounted, interrupted, busy, builder_unavailable, confirmation_required, conflict, gone, input_too_large, queue_full, internal, upstream_error, quota_exhausted, agent_credential, unavailable, upstream_timeout, not_implemented, owner_password_required, live_database_file, utility_unassigned]
+          enum: [invalid_argument, agent_unavailable, nothing_to_compact, nothing_to_clear, nothing_to_fork, forbidden_origin, unauthenticated, csrf, too_many_attempts, not_found, route_not_mounted, interrupted, busy, builder_unavailable, library_full, nothing_to_submit, confirmation_required, conflict, gone, input_too_large, queue_full, internal, upstream_error, quota_exhausted, agent_credential, unavailable, upstream_timeout, not_implemented, owner_password_required, live_database_file, utility_unassigned]
           description: Stable machine code for programmatic routing.
         detail:
           type: string
@@ -11904,7 +11994,7 @@ components:
         total: { type: integer, nullable: true }
     TelemetryCall:
       type: object
-      required: [id, at, conversationId, title, deleted, runtime, runtimeId, model, purpose, stream, failed, statusCode, errorKind, error, finishReason, input, cacheRead, cacheWrite, output, rawUsage, outputEstimated, outputSpanMs, costUsd, costEstimated, durationMs, ttftMs, requestBytes, messages, tools, toolSchemaBytes]
+      required: [id, at, conversationId, title, deleted, runtime, runtimeId, model, purpose, stream, failed, statusCode, errorKind, error, finishReason, input, cacheRead, cacheWrite, output, rawUsage, outputEstimated, modelMs, costUsd, costEstimated, durationMs, ttftMs, requestBytes, messages, tools, toolSchemaBytes]
       properties:
         id: { type: integer, format: int64 }
         at: { type: string, format: date-time }
@@ -11927,7 +12017,7 @@ components:
         output: { type: integer }
         rawUsage: { $ref: "#/components/schemas/TelemetryRawUsage" }
         outputEstimated: { type: boolean, description: "True when output is an estimate for an ACP agent turn; never feeds cost." }
-        outputSpanMs: { type: integer, format: int64, description: "Agent rows: first to last visible answer-text update, the basis of the speed estimate; 0 when unmeasurable." }
+        modelMs: { type: integer, format: int64, description: "Time the model had the work, the basis of the row's speed; 0 when unmeasured." }
         costUsd: { type: number, format: double, nullable: true, description: "Reported by the provider's rate card or the agent, or estimated (see costEstimated). Null when no price is known." }
         costEstimated: { type: boolean, description: "True when costUsd is estimated from OpenRouter's public price list because neither the provider nor the agent reported a price." }
         durationMs: { type: integer, format: int64 }
@@ -12491,10 +12581,11 @@ components:
           description: Present on a skill review room — the review scope (a project id or `conv:<id>`) its pass ran for. Review rooms are left out of the room list; each pass opens its own, reached from the Skills page and Telemetry.
         build:
           type: object
-          description: Present on a skill builder room (#318) — `source` is `owner` or the id of the review room that nominated it, `project` the reference project whose folders the builder reads.
+          description: Present on a skill builder room (#318) — `source` is `owner` or the id of the review room that nominated it, `project` the reference project whose folders the builder reads, and `outcome` what its submissions came to (#484), present only on the skill builds list.
           properties:
             source: { type: string }
             project: { type: string }
+            outcome: { $ref: "#/components/schemas/SkillBuildOutcome" }
         sandboxed:
           type: boolean
           description: "Present and true on a room a sandboxed automation marked (#395): every turn — the automation's retries, resumes, and continuations, and the owner's own messages — runs confined to the project's folders. The mark never comes off; a move to an agent, a fusion, or another project answers `409 room_sandboxed`, and fork, import, and resume carry it."
@@ -12962,12 +13053,12 @@ components:
             modelId: { type: string }
         turnStats:
           type: object
-          description: 'Present only on the assistant reply that closed a completed turn — never on failed or interrupted turns. `durationMs` is the whole turn''s wall time, tool calls and waits included; `answerTokens` is the server''s estimate of the answer text''s tokens (bytes/4 of the text the turn showed), not provider accounting; `outputSpanMs` is the elapsed time between the first and last visible text updates when measurable — absent when the answer arrived in a single update or the runtime could not time its stream.'
-          required: [durationMs, answerTokens]
+          description: 'Present only on the assistant reply that closed a completed turn — never on failed or interrupted turns. `durationMs` is the whole turn''s wall time, tool calls and waits included; `outputTokens` is what the model generated, reasoning and tool arguments included — reported, or estimated from the streamed text (bytes/4) when the report is missing or clearly partial; `modelMs` is the time the model had the work (the sum of provider requests, or an agent turn less tool runs and owner waits), absent when not measured.'
+          required: [durationMs, outputTokens]
           properties:
             durationMs: { type: integer, format: int64 }
-            answerTokens: { type: integer }
-            outputSpanMs: { type: integer, format: int64, minimum: 1, description: Elapsed time between the first and last visible text updates when measurable. }
+            outputTokens: { type: integer }
+            modelMs: { type: integer, format: int64, minimum: 1, description: Time the model had the work; outputTokens over it is the speed. }
           additionalProperties: false
         noReply:
           type: boolean
@@ -13628,12 +13719,19 @@ components:
           description: |
             The declared rate card — absent when the provider never
             published one, so "no price" reads as unknown rather than
-            free. A declared all-zero card is present and reads
-            `free: true`.
+            free. A declared all-zero card reads `free: true`; the
+            catalog may decline to declare a zero card that cannot
+            price the model's billed surface, which reads the same as
+            undeclared. A catalog refresh replaces it whenever the
+            declared price differs, unless the owner wrote the card
+            through this API.
         free:
           type: boolean
           readOnly: true
-          description: True only for a declared zero rate card with no other charges.
+          description: |
+            True when the declared rate card charges nothing, or, with
+            no declared card, when the id ends in `:free` or `-free` or
+            the model runs on this machine (`away` absent).
         listed:
           type: boolean
           readOnly: true
@@ -15867,12 +15965,13 @@ components:
         warnings: { type: array, items: { type: string } }
     BrowserTab:
       type: object
-      required: [id, url, title, active]
+      required: [id, url, title, active, loading]
       properties:
         id: { type: string, description: "t1, t2, … — unique within the thread while its browser runs." }
         url: { type: string }
         title: { type: string }
         active: { type: boolean, description: "The tab the browser tools and the live view act on." }
+        loading: { type: boolean, description: "Whether the tab's page is still loading." }
         icon: { type: string, description: "Names the site's icon for the tab icon route; absent when the site has none." }
     BrowserState:
       type: object
@@ -15881,7 +15980,7 @@ components:
       properties:
         native: { type: boolean, description: "True while a desktop bridge lease answers: the thread's browser is the desktop shell's Chromium tabs, shown in the Browser panel of the desktop window." }
         tabs: { type: array, items: { $ref: "#/components/schemas/BrowserTab" }, description: "Every tab of the thread, one entry included, on the active tab's state." }
-        page: { type: object, properties: { url: { type: string }, title: { type: string }, width: { type: integer }, height: { type: integer }, loading: { type: boolean, description: Whether the main frame is loading. }, canGoBack: { type: boolean, description: Whether the tab has an earlier history entry. }, canGoForward: { type: boolean, description: Whether the tab has a later history entry. }, error: { type: object, required: [url, code], description: 'Present while the tab shows a page that failed to load.', properties: { url: { type: string, description: The address that failed. }, code: { type: string, description: 'Chromium''s error name without net::, for example ERR_NAME_NOT_RESOLVED.' } } } } }
+        page: { type: object, properties: { url: { type: string }, title: { type: string }, width: { type: integer }, height: { type: integer }, loading: { type: boolean, description: Whether the main frame is loading. }, canGoBack: { type: boolean, description: Whether the tab has an earlier history entry. }, canGoForward: { type: boolean, description: Whether the tab has a later history entry. }, pendingUrl: { type: string, description: 'The address a tab still on its blank page was asked to load; display state only, gone once any page commits.' }, error: { type: object, required: [url, code], description: 'Present while the tab shows a page that failed to load.', properties: { url: { type: string, description: The address that failed. }, code: { type: string, description: 'Chromium''s error name without net::, for example ERR_NAME_NOT_RESOLVED.' } } } } }
         device: { type: object, description: preset, width, height, dpr, mobile, touch, userAgent when set, and zoom in percent when it is not 100. }
         lease: { type: object, properties: { controller: { type: string }, agentLock: { type: boolean } } }
         profile: { type: string }

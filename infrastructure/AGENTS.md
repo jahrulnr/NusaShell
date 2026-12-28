@@ -30,7 +30,9 @@ or use case, then make the mechanism obey that contract.
   frames, the ordered finished-turn hook), `mcp/` (the tool servers threads
   call), `cli/` (admin commands), `transport/` (the shared problem/code
   mapping). Parse requests, invoke application methods, and render
-  responses there; a 5xx is logged where it is rendered.
+  responses there; a 5xx is logged where it is rendered. A tool that
+  writes answers a receipt — ids and what the server decided — never the
+  text the caller sent.
 
 Keep adapters directional: domain ports do not import their implementations.
 Avoid extracting one-use private helpers to satisfy a length target; follow

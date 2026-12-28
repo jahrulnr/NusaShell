@@ -102,9 +102,13 @@ func (f *chromedpFake) TabIcon(string, string) (dservice.BrowserIcon, bool) {
 	f.record("TabIcon")
 	return dservice.BrowserIcon{}, false
 }
-func (f *chromedpFake) NewTab(context.Context, string, string) (dservice.BrowserSession, error) {
+func (f *chromedpFake) NewTab(context.Context, string, dservice.BrowserLoad) (dservice.BrowserSession, error) {
 	f.record("NewTab")
 	return nil, errors.New("chromedp must not serve a native room")
+}
+func (f *chromedpFake) TabHolding(string, string) (string, bool) {
+	f.record("TabHolding")
+	return "", false
 }
 func (f *chromedpFake) SelectTab(string, string) (dservice.BrowserSession, error) {
 	f.record("SelectTab")
@@ -188,7 +192,7 @@ type nativeFake struct {
 	// listFunc and navigateFunc let race tests hold bridge answers until
 	// another tab has become current.
 	listFunc     func(context.Context, string) ([]dservice.NativeBrowserTab, error)
-	navigateFunc func(context.Context, string, string, string) (dservice.BrowserPage, error)
+	navigateFunc func(context.Context, string, string, dservice.BrowserLoad) (dservice.BrowserPage, error)
 	// identityCalls records each Identity's fields; clears records
 	// ProfileClear calls; authAnswers records each AnswerAuth.
 	identityCalls []dservice.NativeIdentity
@@ -440,8 +444,8 @@ func (f *nativeFake) State(_ context.Context, roomID, tabID string) (dservice.Na
 	return state, nil
 }
 
-func (f *nativeFake) Navigate(ctx context.Context, roomID, tabID, url string) (dservice.BrowserPage, error) {
-	f.record("Navigate", url)
+func (f *nativeFake) Navigate(ctx context.Context, roomID, tabID string, load dservice.BrowserLoad) (dservice.BrowserPage, error) {
+	f.record("Navigate", load)
 	if err := f.callErr("Navigate", roomID, tabID); err != nil {
 		return dservice.BrowserPage{}, err
 	}
@@ -449,7 +453,7 @@ func (f *nativeFake) Navigate(ctx context.Context, roomID, tabID, url string) (d
 	hook := f.navigateFunc
 	f.mu.Unlock()
 	if hook != nil {
-		return hook(ctx, roomID, tabID, url)
+		return hook(ctx, roomID, tabID, load)
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -457,8 +461,8 @@ func (f *nativeFake) Navigate(ctx context.Context, roomID, tabID, url string) (d
 	if !ok {
 		return dservice.BrowserPage{}, dservice.ErrTabNotFound
 	}
-	f.tabs[roomID][i].Page.URL = url
-	f.tabs[roomID][i].Page.Title = "Native " + url
+	f.tabs[roomID][i].Page.URL = load.URL
+	f.tabs[roomID][i].Page.Title = "Native " + load.URL
 	f.tabs[roomID][i].Page.Error = f.failed
 	return f.tabs[roomID][i].Page, nil
 }
@@ -2605,8 +2609,8 @@ func TestNativeRoomNormalizesAddress(t *testing.T) {
 	if _, err := app.Navigate(ctx, "c1", "example.com"); err != nil {
 		t.Fatal(err)
 	}
-	if url, _ := nb.argsOf("Navigate"); url != "https://example.com" {
-		t.Fatalf("Navigate url = %v, want https://example.com", url)
+	if load, ok := lastLoad(nb, "Navigate"); !ok || load.URL != "https://example.com" {
+		t.Fatalf("Navigate load = %+v (found %v), want https://example.com", load, ok)
 	}
 
 	// The next Navigate reuses the tab; localhost arrives as http.
@@ -2614,8 +2618,8 @@ func TestNativeRoomNormalizesAddress(t *testing.T) {
 	if _, err := app.Navigate(ctx, "c1", "localhost:3000/a"); err != nil {
 		t.Fatal(err)
 	}
-	if url, _ := nb.argsOf("Navigate"); url != "http://localhost:3000/a" {
-		t.Fatalf("Navigate url = %v, want http://localhost:3000/a", url)
+	if load, ok := lastLoad(nb, "Navigate"); !ok || load.URL != "http://localhost:3000/a" {
+		t.Fatalf("Navigate load = %+v (found %v), want http://localhost:3000/a", load, ok)
 	}
 
 	// Start navigates the current tab the same way; the scheme's case
@@ -2624,8 +2628,8 @@ func TestNativeRoomNormalizesAddress(t *testing.T) {
 	if err := app.Start(ctx, "c1", "HTTPS://example.com/x"); err != nil {
 		t.Fatal(err)
 	}
-	if url, _ := nb.argsOf("Navigate"); url != "https://example.com/x" {
-		t.Fatalf("Start navigate url = %v, want https://example.com/x", url)
+	if load, ok := lastLoad(nb, "Navigate"); !ok || load.URL != "https://example.com/x" {
+		t.Fatalf("Start navigate load = %+v (found %v), want https://example.com/x", load, ok)
 	}
 
 	// NewTab opens another tab on the normalized target.
@@ -2633,8 +2637,8 @@ func TestNativeRoomNormalizesAddress(t *testing.T) {
 	if _, err := app.NewTab(ctx, "c1", "example.com"); err != nil {
 		t.Fatal(err)
 	}
-	if url, _ := nb.argsOf("Navigate"); url != "https://example.com" {
-		t.Fatalf("NewTab Navigate url = %v, want https://example.com", url)
+	if load, ok := lastLoad(nb, "Navigate"); !ok || load.URL != "https://example.com" {
+		t.Fatalf("NewTab Navigate load = %+v (found %v), want https://example.com", load, ok)
 	}
 	cf.assertQuiet(t)
 }
@@ -3661,7 +3665,7 @@ func TestNativeRaceSlowNavigateCannotReplaceOwnerSelection(t *testing.T) {
 	}
 	started, release := make(chan struct{}), make(chan struct{})
 	var first sync.Once
-	nb.navigateFunc = func(_ context.Context, roomID, tabID, target string) (dservice.BrowserPage, error) {
+	nb.navigateFunc = func(_ context.Context, roomID, tabID string, load dservice.BrowserLoad) (dservice.BrowserPage, error) {
 		blocked := false
 		first.Do(func() { blocked = true; close(started) })
 		if blocked {
@@ -3673,8 +3677,8 @@ func TestNativeRaceSlowNavigateCannotReplaceOwnerSelection(t *testing.T) {
 		if !ok {
 			return dservice.BrowserPage{}, dservice.ErrTabNotFound
 		}
-		nb.tabs[roomID][i].Page.URL = target
-		nb.tabs[roomID][i].Page.Title = "Native " + target
+		nb.tabs[roomID][i].Page.URL = load.URL
+		nb.tabs[roomID][i].Page.Title = "Native " + load.URL
 		return nb.tabs[roomID][i].Page, nil
 	}
 	result := make(chan error, 1)
@@ -3703,7 +3707,7 @@ func TestNativeRacePopupAdoptionSurvivesSlowOpenerAnswer(t *testing.T) {
 	opener := nb.lastTabID("c1")
 	started, release := make(chan struct{}), make(chan struct{})
 	var first sync.Once
-	nb.navigateFunc = func(_ context.Context, roomID, tabID, target string) (dservice.BrowserPage, error) {
+	nb.navigateFunc = func(_ context.Context, roomID, tabID string, load dservice.BrowserLoad) (dservice.BrowserPage, error) {
 		blocked := false
 		first.Do(func() { blocked = true; close(started) })
 		if blocked {
@@ -3715,7 +3719,7 @@ func TestNativeRacePopupAdoptionSurvivesSlowOpenerAnswer(t *testing.T) {
 		if !ok {
 			return dservice.BrowserPage{}, dservice.ErrTabNotFound
 		}
-		nb.tabs[roomID][i].Page.URL = target
+		nb.tabs[roomID][i].Page.URL = load.URL
 		return nb.tabs[roomID][i].Page, nil
 	}
 	result := make(chan error, 1)

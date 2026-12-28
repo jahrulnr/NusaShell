@@ -389,6 +389,12 @@ func (d decideDecisions) Commit(ctx context.Context, p *aggregate.SkillProposal,
 		}
 	}
 	d.w.proposals[p.ID()] = p
+	// Only an accept touches ownership, the gate the SQL store's commitRow
+	// keeps: a dismissed change wrote no file, so the skill it named keeps
+	// its row.
+	if p.Status() != enum.SkillProposalAccepted {
+		return nil
+	}
 	if row != nil {
 		copied, err := aggregate.NewSkillOwnership(row.Root(), row.Name(), row.Level(), row.Digest())
 		if err != nil {

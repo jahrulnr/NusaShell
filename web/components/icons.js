@@ -25,8 +25,6 @@ const P = {
   arrowLeft: 'M19 12H5M12 19l-7-7 7-7',
   stop: 'M7 7h10v10H7z',
   x: 'M6 6l12 12M18 6L6 18',
-  more: 'M5 12h.01M12 12h.01M19 12h.01',
-  grip: 'M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01',
   menu: 'M4 6h16M4 12h16M4 18h16',
   sidebar: 'M4 5h16v14H4zM9 5v14',
   panelRight: 'M4 5h16v14H4zM15 5v14',
@@ -132,6 +130,20 @@ const FILLED = {
 };
 
 
+// Dot glyphs: zero-length strokes draw sub-pixel dots, so these render as
+// filled circles instead. Each entry is [radius, [[cx, cy], ...]].
+const DOTS = {
+  more: { r: 2, pts: [[5, 12], [12, 12], [19, 12]] },
+};
+
+// A line is never thinner than one screen pixel: at size s a stroke of w
+// units renders w*s/24 px, so the floor is 24/size.
+const strokeWidth = (size, stroke = 1.75) => Math.max(stroke, 24 / size);
+
+export function hasIcon(name) {
+  return Boolean(P[name] || FILLED[name] || DOTS[name]);
+}
+
 export function hasLogo(name) {
   return Boolean(FILLED[name]);
 }
@@ -143,8 +155,14 @@ export function Icon({ name, size = 16, class: cls = '', stroke = 1.75 }) {
       ${paths.map((d) => html`<path fill-rule="evenodd" d=${d} />`)}
     </svg>`;
   }
+  if (DOTS[name]) {
+    const d = DOTS[name];
+    return html`<svg class=${'shrink-0 ' + cls} width=${size} height=${size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      ${d.pts.map(([cx, cy]) => html`<circle cx=${cx} cy=${cy} r=${d.r} />`)}
+    </svg>`;
+  }
   return html`<svg class=${'shrink-0 ' + cls} width=${size} height=${size} viewBox="0 0 24 24" fill="none"
-    stroke="currentColor" stroke-width=${stroke} stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d=${P[name] || ''} /></svg>`;
+    stroke="currentColor" stroke-width=${strokeWidth(size, stroke)} stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d=${P[name] || ''} /></svg>`;
 }
 
 // iconSVG is the same glyph as Icon as a markup string, for hosts that take
@@ -156,7 +174,11 @@ export function iconSVG(name, size = 14) {
     const paths = Array.isArray(FILLED[name]) ? FILLED[name] : [FILLED[name]];
     return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">${paths.map((d) => `<path fill-rule="evenodd" d="${d}" />`).join('')}</svg>`;
   }
-  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${P[name] || ''}" /></svg>`;
+  if (DOTS[name]) {
+    const d = DOTS[name];
+    return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">${d.pts.map(([cx, cy]) => `<circle cx="${cx}" cy="${cy}" r="${d.r}" />`).join('')}</svg>`;
+  }
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${strokeWidth(size)}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${P[name] || ''}" /></svg>`;
 }
 
 // Logo is the app's mark — the very file the browser tab shows as its icon,

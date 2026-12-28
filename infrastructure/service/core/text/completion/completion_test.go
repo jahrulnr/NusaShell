@@ -1655,6 +1655,68 @@ func TestOmittedAttachmentPlaceholderNamesFileAndReader(t *testing.T) {
 	}
 }
 
+// An attachment the provider proved it refuses leaves the refused
+// placeholder: the same file naming as Omitted, the refusal as the reason,
+// and read_media as the reader for every media kind — the one tool that
+// routes each modality to a model that can read it. File and remote
+// references keep the parts they cannot use: no reader clause without a
+// local path, none for a modality read_media does not take.
+func TestRefusedAttachmentPlaceholderNamesFileAndReader(t *testing.T) {
+	model, err := entity.NewModel("refused")
+	if err != nil {
+		t.Fatal(err)
+	}
+	model.SetInputModalities([]enum.Modality{enum.ModalityText, enum.ModalityImage, enum.ModalityAudio, enum.ModalityVideo, enum.ModalityFile})
+	model = model.RefusingInput([]enum.Modality{enum.ModalityAudio, enum.ModalityVideo, enum.ModalityFile})
+	readers := textwire.Readers{Image: "read_media"}
+
+	cases := []struct {
+		name      string
+		uri       string
+		mediaType string
+		fileName  string
+		readers   textwire.Readers
+		want      string
+	}{
+		{"audio", "file:///tmp/tone.wav", "audio/wav", "tone.wav", readers,
+			`(audio "tone.wav" omitted: this model's provider refused it; saved at "/tmp/tone.wav"; call read_media on that path to have it read for you)`},
+		{"video", "file:///tmp/clip.mp4", "video/mp4", "clip.mp4", readers,
+			`(video "clip.mp4" omitted: this model's provider refused it; saved at "/tmp/clip.mp4"; call read_media on that path to have it read for you)`},
+		{"file has no reader clause", "file:///tmp/brief.pdf", "application/pdf", "brief.pdf", readers,
+			`(file "brief.pdf" omitted: this model's provider refused it; saved at "/tmp/brief.pdf")`},
+		{"audio without a reader", "file:///tmp/tone.wav", "audio/wav", "tone.wav", textwire.Readers{},
+			`(audio "tone.wav" omitted: this model's provider refused it; saved at "/tmp/tone.wav")`},
+		{"remote reference names no path", "https://example.com/tone.wav", "audio/wav", "tone.wav", readers,
+			`(audio "tone.wav" omitted: this model's provider refused it)`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			msg, err := entity.NewMessage(enum.RoleUser, "inspect this")
+			if err != nil {
+				t.Fatal(err)
+			}
+			att, err := valueobject.NewAttachment(tc.uri, tc.mediaType)
+			if err != nil {
+				t.Fatal(err)
+			}
+			att.SetName(tc.fileName)
+			msg.AddAttachment(att)
+			msgs, err := encodeMessage(msg, model, textwire.MediaRoot{Readers: tc.readers})
+			if err != nil {
+				t.Fatal(err)
+			}
+			parts, ok := msgs[0].Content.([]any)
+			if !ok || len(parts) != 2 {
+				t.Fatalf("want text plus placeholder, got %#v", msgs[0].Content)
+			}
+			text, _ := parts[1].(map[string]any)["text"].(string)
+			if text != tc.want {
+				t.Fatalf("placeholder = %q, want %q", text, tc.want)
+			}
+		})
+	}
+}
+
 // The readers are wired through Options: a service built with MediaReaders
 // names the tool that fits the modality, and one built without it names only
 // the file.

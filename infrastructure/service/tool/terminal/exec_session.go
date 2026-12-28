@@ -101,6 +101,9 @@ func (tool *ExecSessionTool) Execute(ctx context.Context, call entity.ToolCall, 
 	delivered := false
 	defer func() {
 		if !delivered {
+			// Nothing reached the model: the kill's exit is not a finish the room
+			// should hear about.
+			sess.Abandon()
 			tool.store.Terminate(convID, sess.ID())
 		}
 	}()
@@ -115,6 +118,11 @@ func (tool *ExecSessionTool) Execute(ctx context.Context, call entity.ToolCall, 
 		return dservice.ToolResult{}, err
 	}
 	delivered = true
+	if !poll.Running {
+		// The exit is in this result, so the model has it: its completion would
+		// only repeat it.
+		sess.AcknowledgeExit()
+	}
 	return dservice.ToolResult{Text: formatPoll(sess.ID(), poll, start, call.OutputWithMiddleTruncateWindow(poll.Output, poll.Output, len(poll.Output), ""))}, nil
 }
 

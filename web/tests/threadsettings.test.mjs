@@ -338,6 +338,21 @@ test('T8f Edit project still opens the project editor', async () => {
   host.remove();
 });
 
+test('T8g a project room offers no Runs on even with machines saved', async () => {
+  // #480: a project thread only ever runs on this computer, so the
+  // Workspace tab names the project and its folders alone — the Runs-on
+  // select and the machine folder field never render for it.
+  state.projects = { items: [{ id: 'prj1', name: 'Proj One', folders: ['/work/alpha'] }] };
+  state.sshTargets = { items: [{ id: 't1', name: 'Build box', host: '192.168.1.20' }], status: 'ready', error: null };
+  const host = await mountChip(providerRoom({}, { projectId: 'prj1' }));
+  const dlg = await openWorkspaceTab(host);
+  assert.equal(dlg.querySelector('select[aria-label="Runs on"]'), null, 'Runs on rendered for a project room');
+  assert.equal(dlg.textContent.includes('Runs on'), false, 'the Workspace tab named Runs on');
+  assert.equal(dlg.textContent.includes('Folder on'), false, 'the machine folder field rendered for a project room');
+  render(null, host);
+  host.remove();
+});
+
 test('T9 warn dot on agent options error', async () => {
   const r = agentRoom({}, {}, { status: 'error', error: 'the agent is not answering', list: [MODE] });
   const host = await mountChip(r);

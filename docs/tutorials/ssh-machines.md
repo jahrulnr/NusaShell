@@ -32,7 +32,9 @@ The same from a terminal: [`nusashell ssh`](../cli-guide.md#machines-over-ssh-nu
 
 Pick the machine in the composer's workspace menu, for a new thread or an existing one. From the next message on, reading, writing, searching, and commands happen there, and `~` is that machine's home.
 
-A project thread on another machine keeps the project's board, memory, permissions, and instructions, but works in the machine's folder instead of the project's folders.
+Machines are for threads outside a project: a project is a set of folders on this computer, so its threads work there and do not offer a machine. A thread on a machine cannot be moved into a project until you bring it back to this computer.
+
+If the machines are greyed out, the thread runs an agent or a fusion that uses one. Pick a provider model first.
 
 What the assistant remembers about a machine stays with that machine: a path or service it noted on the build server does not show up in a thread on this computer, and the other way round. Your preferences are shared everywhere. **Settings → Memory** shows which machine a memory is about and can filter by it. Removing a machine also forgets what was remembered about it; you can restore that for 30 days.
 
@@ -40,7 +42,7 @@ What the assistant remembers about a machine stays with that machine: a path or 
 
 - Files you attach and media the assistant makes are saved here. The assistant can read them in the thread, but a command on the other machine does not see them.
 - The Files, Git, and terminal tabs show this computer only.
-- Agents (Claude, Codex, Cursor, and others), studio rooms, sandboxed automations, and NusaBoss run here only.
+- Agents (Claude, Codex, Cursor, and others), fusions with an agent on either side, project threads, studio rooms, sandboxed automations, and NusaBoss run here only. A persona that suggests an agent still applies on a machine; the thread keeps its model.
 - A contact with limited access cannot use a thread that works on another machine.
 
 ## When it cannot connect

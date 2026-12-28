@@ -280,6 +280,19 @@ func cleanAgentWords(s string) string {
 	return s
 }
 
+// ContentRefusalStatus reports whether status is a provider's refusal of
+// the request's content — 400, 404, 415, or 422: the answers a wire gives
+// when it will not take an input (an unsupported modality, a bad media
+// part), before anything was generated. Auth, rate, and server failures
+// are not refusals.
+func ContentRefusalStatus(status int) bool {
+	switch status {
+	case StatusBadRequest, StatusNotFound, http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity:
+		return true
+	}
+	return false
+}
+
 // As unwraps err into an IAppError via errors.As. Non-AppError causes fall
 // back to a 500 "internal error" — no information leaks to Message.
 func As(err error) IAppError {

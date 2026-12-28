@@ -9,7 +9,7 @@ This tutorial takes you from a fresh machine to the NusaShell home screen. After
 
 ## Install a release
 
-On Linux or macOS:
+On Linux or macOS, or on Windows in Git Bash:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/jahrulnr/NusaShell/master/scripts/install.sh | bash
@@ -49,7 +49,7 @@ Open <http://127.0.0.1:10994>. With no runtime configured, NusaShell opens the s
 ## First-run checklist
 
 1. Connect one of these: an agent found on this computer, an account (ChatGPT plan or OpenRouter), or an API key. NusaShell recognizes most keys and picks the provider for you.
-2. With a provider, pick a model. Prices are per million tokens, and **Free** shows only the free ones. An agent uses its own default model.
+2. With a provider, pick a model. Prices are per million tokens; a model the provider lists at $0 — or, with no listed price, one whose id ends in `:free` or `-free`, or one that runs on this machine, such as one from Ollama, unless it lists a price — shows **Free**, and the rest with no listed price show **No price listed**. An agent uses its own default model.
 3. Wait for its hello. NusaShell sends one short message, and the reply on screen comes from the model itself. If it does not answer, the page shows the provider's error and lets you change the key or the model.
 4. Keep **Also use it to name threads and draft commit messages** ticked unless you want a different model for background work. You can change it later in **Settings → Models → Utility**.
 5. Choose **Start chatting**, or open a project, connect WhatsApp or Telegram, or fill in your profile first.

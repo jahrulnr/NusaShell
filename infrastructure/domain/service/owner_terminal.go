@@ -1,6 +1,11 @@
 package service
 
-import "errors"
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"path/filepath"
+)
 
 // Owner-terminal bounds: how many detachable owner shells one install and
 // one place may hold, and how much scrollback each keeps for a reattach.
@@ -29,6 +34,17 @@ func CheckOwnerTerminalCaps(perPlace, total int) error {
 		return ErrOwnerTerminalInstallCap
 	}
 	return nil
+}
+
+// TerminalHistoryKey names the command history an owner terminal uses: its
+// project's, or, outside a project, its primary folder's, so every thread
+// on one folder shares a history.
+func TerminalHistoryKey(projectID, root string) string {
+	if projectID != "" {
+		return projectID
+	}
+	sum := sha256.Sum256([]byte(filepath.Clean(root)))
+	return "w_" + hex.EncodeToString(sum[:12])
 }
 
 // TerminalScrollback is the bounded replay buffer an owner terminal keeps

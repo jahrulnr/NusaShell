@@ -359,8 +359,9 @@ function navEvent(tab, kind = 'navigate') {
 // history, so Back can never lead to about:blank, not even when the
 // first load ended on the error page. An aborted first load commits
 // nothing and the tab stays blank.
-function navListeners(contents, tab) {
+function navListeners(contents, tab, refreshRequested) {
   contents.on('did-navigate', (_event, url) => {
+    refreshRequested?.();
     tab.loadError = null;
     if (pageURL(url)?.origin !== tab.iconOrigin) dropIcon(tab);
     const blankCommit = tab.blank && url === 'about:blank';
@@ -375,7 +376,9 @@ function navListeners(contents, tab) {
     settleAuthPrompt(tab);
   });
   contents.on('did-navigate-in-page', (_event, _url, isMainFrame) => {
-    if (isMainFrame) navEvent(tab);
+    if (!isMainFrame) return;
+    navEvent(tab);
+    refreshRequested?.();
   });
   contents.on('did-fail-load', (_event, code, description, url, isMainFrame) => {
     if (isMainFrame === false || code === LOAD_ABORTED) return;
@@ -1123,7 +1126,7 @@ class NativeBrowser {
       // The nav ring feeds nav_drain: commits and main-frame in-page
       // moves as 'navigate', finished loads as 'loaded' — subframe
       // navigations are not page navigations.
-      navListeners(contents, tab);
+      navListeners(contents, tab, () => this.#refreshRequested(tab));
       // A navigation can bring a new renderer, which starts throttled again.
       contents.on('did-navigate', () => {
         if (tab.stashed) contents.setBackgroundThrottling(false);
@@ -1358,10 +1361,32 @@ class NativeBrowser {
     return this.#operation(tab, () => deadline(this.#pageResult(tab), 2000), { live: true });
   }
 
-  async navigate({ roomId, tabId, url }) {
+  async navigate({ roomId, tabId, url, wait }) {
     const tab = this.#tab(roomId, tabId);
     const target = pageURL(url);
     if (!target) throw new BrowserToolError('unsupported_url: An HTTP(S) URL without credentials is required');
+    if (!wait) {
+      // A load that is only started is a live operation like reload's:
+      // it never waits on a busy or loading tab and never marks it
+      // busy, so a second link opens while the first still loads.
+      return this.#operation(tab, async () => {
+        const wasBlank = tab.blank;
+        tab.navTarget = target.href;
+        let settled = false;
+        const loading = tab.contents.loadURL(target.href);
+        loading.then(() => { settled = true; }, () => { settled = true; });
+        // A tab's first real load takes the focus open used to give the
+        // page it loaded — at start, so a slow page cannot hold it.
+        if (wasBlank && tab.id === this.#shown) tab.contents.focus();
+        // isLoadingMainFrame can lag the loadURL call by a beat; the
+        // answer's page.loading gets a bounded moment to read true.
+        const loadingBy = Date.now() + 500;
+        while (!settled && !tab.contents.isLoadingMainFrame() && Date.now() < loadingBy) {
+          await sleep(10);
+        }
+        return this.#pageResult(tab);
+      }, { live: true });
+    }
     return this.#operation(tab, async () => {
       const wasBlank = tab.blank;
       tab.navTarget = target.href;
@@ -2018,6 +2043,12 @@ class NativeBrowser {
       // A blank tab's document titles itself after its address; the web
       // client names an untitled about:blank tab "New tab".
       title: failed || tab.blank ? '' : contents.getTitle().slice(0, 512),
+      // While the tab is still blank, the address it was asked to load
+      // is its pending address — kept through a stop so a reload loads
+      // it, gone once any page commits (blank ends on the first commit,
+      // error page included).
+      ...(tab.blank && tab.navTarget && { pendingUrl: tab.navTarget.slice(0, 4096) }),
+      ...(tab.requestedURL && { requestedUrl: tab.requestedURL }),
       width,
       height,
       loading: contents.isLoadingMainFrame(),
@@ -2042,6 +2073,29 @@ class NativeBrowser {
       result.authPrompt = { id: tab.authPrompt.id, origin: tab.authPrompt.origin, realm: tab.authPrompt.realm };
     }
     return result;
+  }
+
+  // #refreshRequested rereads the address the current history entry was
+  // asked for: Page.getNavigationHistory's userTypedURL — the address
+  // before any redirect — dropped when the previous entry was asked for
+  // the same one, which is a pushState move away from the page that was
+  // asked for. Reads are sequenced so a late answer of an older
+  // navigation never overwrites a newer one.
+  #refreshRequested(tab) {
+    const seq = (tab.requestedSeq = (tab.requestedSeq ?? 0) + 1);
+    tab.contents.debugger.sendCommand('Page.getNavigationHistory')
+      .then((history) => {
+        if (this.#tabs.get(tab.id) !== tab || tab.requestedSeq !== seq) return;
+        const entries = history?.entries ?? [];
+        const i = history?.currentIndex ?? -1;
+        let requested = '';
+        if (i >= 0 && i < entries.length) {
+          requested = entries[i].userTypedURL ?? '';
+          if (i > 0 && (entries[i - 1].userTypedURL ?? '') === requested) requested = '';
+        }
+        tab.requestedURL = netText(requested, 4096);
+      })
+      .catch(() => {});
   }
 
   // #viewport answers the CSS-pixel layout viewport. A hung or failed

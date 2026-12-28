@@ -17,6 +17,7 @@ import (
 
 	appskill "github.com/jahrulnr/nusashell/application/skill"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/internal/transport"
+	dtransport "github.com/jahrulnr/nusashell/infrastructure/delivery/transport"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
@@ -69,6 +70,9 @@ type Deps struct {
 	// Build starts a skill builder room (#318). Optional: nil leaves
 	// POST /api/skill-builds unregistered.
 	Build func(ctx context.Context, req appskill.BuildRequest) (string, error)
+	// Submit runs a builder room's last refused create again (#484).
+	// Optional: nil leaves POST /api/skill-builds/:id/submit unregistered.
+	Submit func(ctx context.Context, roomID string) (drepo.SkillBuildOutcome, error)
 }
 
 // Register mounts the routes under /api. The workspace query parameter
@@ -101,6 +105,7 @@ func Register(api *gin.RouterGroup, d Deps) {
 		review:  d.Review,
 		rooms:   d.Rooms,
 		build:   d.Build,
+		submit:  d.Submit,
 	}
 	// The changes are not under /skills. A literal "changes" segment there
 	// would win over :name in gin, so a learned skill named changes could not
@@ -118,6 +123,9 @@ func Register(api *gin.RouterGroup, d Deps) {
 	// their whole segment.
 	if s.build != nil {
 		api.POST("/skill-builds", s.startBuild)
+	}
+	if s.submit != nil {
+		api.POST("/skill-builds/:id/submit", s.submitBuild)
 	}
 }
 
@@ -138,7 +146,8 @@ type server struct {
 	rooms  interface {
 		Info(context.Context, string) (drepo.ConversationInfo, error)
 	}
-	build func(ctx context.Context, req appskill.BuildRequest) (string, error)
+	build  func(ctx context.Context, req appskill.BuildRequest) (string, error)
+	submit func(ctx context.Context, roomID string) (drepo.SkillBuildOutcome, error)
 }
 
 // catalogBudget resolves the budget for one page request. A nil reader
@@ -592,6 +601,18 @@ func (s *server) startBuild(c *gin.Context) {
 		return
 	}
 	c.JSON(202, gin.H{"conversationId": roomID})
+}
+
+// submitBuild runs a builder room's last refused create again with no model
+// call and answers the outcome it left — a second refusal is still a 200,
+// because the answer is the result, not a transport failure.
+func (s *server) submitBuild(c *gin.Context) {
+	outcome, err := s.submit(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(200, gin.H{"outcome": dtransport.MarshalSkillBuildOutcome(outcome)})
 }
 
 // changeRow is one change the loop applied. Status is applied or reverted;

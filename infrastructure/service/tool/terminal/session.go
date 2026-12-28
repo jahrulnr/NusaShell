@@ -71,7 +71,12 @@ type terminalSession struct {
 	// owner stops against the reaper.
 	wake      bool
 	ownerStop bool
-	stopMu    sync.Mutex
+	// exitRead is set once a tool result has returned this session's exit to
+	// the model (AcknowledgeExit). onExitRead acknowledges the exit completion
+	// in the session's room; the store sets it at open, nil outside the store.
+	exitRead   bool
+	onExitRead func()
+	stopMu     sync.Mutex
 
 	done      chan struct{} // closed when Wait() returns
 	readerEOF chan struct{} // closed when the output stream hits EOF
@@ -518,6 +523,36 @@ func (s *terminalSession) finishedPoll(out string, total int) dservice.TerminalP
 		Signal:              s.signal,
 		TotalBytes:          total,
 		KilledByMemoryLimit: s.oomKilled,
+	}
+}
+
+// AcknowledgeExit records that a tool result returned this session's exit to
+// the model. A wake-opted session's exit is then read: its completion is
+// acknowledged, and watchExit reports nothing for it. Only an exited session
+// has an exit to acknowledge.
+func (s *terminalSession) AcknowledgeExit() {
+	if !s.exited.Load() {
+		return
+	}
+	s.markExitRead()
+}
+
+// Abandon marks a session no tool result will ever report — its start was
+// canceled before the id reached the model — so the exit that the kill causes
+// is not reported either, whether or not it already parked.
+func (s *terminalSession) Abandon() {
+	s.markExitRead()
+}
+
+// markExitRead sets exitRead once and acknowledges the session's exit
+// completion in its room.
+func (s *terminalSession) markExitRead() {
+	s.mu.Lock()
+	first := !s.exitRead
+	s.exitRead = true
+	s.mu.Unlock()
+	if first && s.wake && s.onExitRead != nil {
+		s.onExitRead()
 	}
 }
 

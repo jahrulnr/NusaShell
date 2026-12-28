@@ -257,36 +257,37 @@ func ModelID(ctx context.Context) string {
 	return id
 }
 
-type modelModalitiesCtxKey struct{}
+type modelInputsCtxKey struct{}
 
-// WithModelModalities binds the turn model's declared input modalities for
-// the tools that must choose a path by them: a file tool attaches what the
-// model can read and reads it for the model when it cannot. An empty or
-// absent list means the turn declared nothing — callers keep the behaviour
-// they had before the capability existed (attach), and the encoder degrades
-// the attachment afterwards.
-func WithModelModalities(ctx context.Context, modalities []enum.Modality) context.Context {
-	if len(modalities) == 0 {
-		return ctx
-	}
-	return context.WithValue(ctx, modelModalitiesCtxKey{}, modalities)
+// WithModelInputs binds the turn's model — its declared input modalities
+// plus what this room proved the provider refuses — for the tools that
+// must choose a path by them: a file tool attaches what the model can read
+// and reads it for the model when it cannot.
+func WithModelInputs(ctx context.Context, model entity.Model) context.Context {
+	return context.WithValue(ctx, modelInputsCtxKey{}, model)
 }
 
-// modelModalities returns the turn model's declared input modalities, nil
-// when the turn declared none.
-func modelModalities(ctx context.Context) []enum.Modality {
-	mods, _ := ctx.Value(modelModalitiesCtxKey{}).([]enum.Modality)
-	return mods
+// modelInputs returns the turn's model and whether one was bound.
+func modelInputs(ctx context.Context) (entity.Model, bool) {
+	m, ok := ctx.Value(modelInputsCtxKey{}).(entity.Model)
+	return m, ok
 }
 
 // ModelAccepts reports whether the turn's model accepts mod, and whether the
-// turn declared its modalities at all. An undeclared list is "unknown": the
-// caller behaves as it did before the capability existed, and the encoder
-// degrades the attachment afterwards.
+// answer is known: a modality the provider proved it refuses is a definite
+// no, a declared list answers by membership, and an undeclared list is
+// "unknown" — the caller behaves as it did before the capability existed,
+// and the encoder degrades the attachment afterwards.
 func ModelAccepts(ctx context.Context, mod enum.Modality) (accepted, known bool) {
-	mods := modelModalities(ctx)
-	if len(mods) == 0 {
+	m, ok := modelInputs(ctx)
+	if !ok {
 		return true, false
 	}
-	return slices.Contains(mods, mod), true
+	if m.RefusesInput(mod) {
+		return false, true
+	}
+	if len(m.InputModalities()) == 0 {
+		return true, false
+	}
+	return slices.Contains(m.InputModalities(), mod), true
 }

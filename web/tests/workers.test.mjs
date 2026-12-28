@@ -12,6 +12,7 @@ if (!purify.addHook) purify.addHook = () => {};
 if (typeof purify.sanitize !== 'function') purify.sanitize = (h) => String(h);
 const { html, render } = await import('/vendor/preact/htm-preact.mjs');
 const { state } = await import('../lib/store.js');
+const { onResourceChange } = await import('../lib/freshness.js');
 const chat = await import('../lib/chat.js');
 const { paneTabs } = await import('../components/sidepane.js');
 const { sortWorkers, groupWorkers } = await import('../components/workers.js');
@@ -114,8 +115,14 @@ test('a worker activity frame reloads the on-screen parent\'s workers', async ()
   assert.ok(r, 'the parent room exists');
   assert.equal(r.workers.items.length, 1, 'openRoom loaded the worker set');
   calls.length = 0;
+  const edges = [];
+  const off = onResourceChange('activity', ({ changes }) => { edges.push(...changes.map((c) => c.id)); });
   ws.serve({ type: 'conversation.activity', conversationId: 'w_1', turnId: 't9', payload: { state: 'opened', kind: 'send' } });
   await sleep(40);
   const reloads = calls.filter((c) => c.method === 'GET' && c.url === '/api/conversations?workerOf=c_p');
   assert.equal(reloads.length, 1, 'the activity frame reloaded the parent\'s workers once');
+  // The same frame reaches lists outside lib/chat.js, under the room's id.
+  await sleep(300);
+  off();
+  assert.deepEqual(edges, ['w_1']);
 });

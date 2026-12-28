@@ -107,6 +107,8 @@ irm https://raw.githubusercontent.com/jahrulnr/NusaShell/master/scripts/install.
 powershell -ExecutionPolicy Bypass -File install.ps1 -NoService
 ```
 
+In Git Bash on Windows, `install.sh` hands over to `install.ps1` and accepts `--no-service`, `--no-migrate`, `--desktop`, and `--no-desktop`.
+
 > **Known limitation — macOS is untested.** The release binaries, `scripts/install.sh` (including the NusaShell Desktop offer), the launchd LaunchAgent, and in-app update of Core and Desktop for macOS are built and unit-tested on Linux only. No maintainer has run them on a Mac.
 
 On Linux amd64, Windows x64, and macOS with a graphical session, the
@@ -467,7 +469,8 @@ nusashell provider show <id>           detail plus the model catalog
 nusashell provider add <id> [flags]    register a new provider
 nusashell provider set <id> [flags]    edit fields; key flags rotate the credential
 nusashell provider model set <provider-id> <model-id> [flags]
-                                      set or clear one model's usable context window
+                                      set one model's type, and set or clear
+                                      its usable context window
 nusashell provider delete <id>         remove the provider and its vaulted key
 ```
 
@@ -487,7 +490,7 @@ the source of truth):
 | `--style <s>` | wire style: `completion`, `responses`, `messages`, or `generatecontent` |
 | `--endpoint <url>` | provider base URL — the adapter appends its path |
 | `--name <name>` | display name; defaults to the id |
-| `--models a,b,c` | replace the whole catalog |
+| `--models a,b,c` | replace model ids; retained ids keep their settings |
 | `--model <m>` | alias for `--models` with a single entry |
 | `--stream` / `--no-stream` | toggle streaming (on by default) |
 | `--aggregator <a>` | the self-hosted aggregator the endpoint runs: `omniroute`, `9router`, or `none` |
@@ -516,8 +519,9 @@ Rules that bite:
   accept an id whose stored record is corrupt, because re-adding is the
   repair path.
 - `set` is read-modify-write: flags you pass replace fields, everything
-  else keeps its stored value. `--models` swaps the entire catalog rather
-  than appending.
+  else keeps its stored value. `--models` replaces the list of model ids,
+  keeping the settings of ids that stay. New ids start without overrides;
+  the provider catalog still merges on save.
 - `set` and `provider model set` refuse a record that cannot be read —
   repair it with a full `add` or `delete` it. A provider whose key ref
   (`env:NAME` or a vaulted secret) does not resolve in the shell running
@@ -569,16 +573,21 @@ variable exists.
 ```sh
 nusashell provider model set openrouter anthropic/claude-sonnet-4 --usable-window 128000
 nusashell provider model set openrouter anthropic/claude-sonnet-4 --clear-usable-window
+nusashell provider model set ollama embeddinggemma --type embedding
 ```
 
-Pass exactly one of the two flags. The model must already be in the provider's
+Pass at least one flag; `--type` combines with either window flag. `--type`
+takes `text`, `embedding`, `image`, `video`, `speech`, `transcription`,
+`audio`, `music`, `rerank`, `decision`, or `realtime`. The model must already
+be in the provider's
 catalog. The override must be positive and cannot exceed the model's maximum
 context window, when known. It limits compaction budgeting without changing
 that maximum. The command prints the updated model row; `provider show`
 displays the same `usable=` value, and Settings → Providers shows it as
 **Usable window (tokens)**. Clearing the override returns to budgeting from
 the advertised maximum. Catalog refreshes preserve the override for models
-that remain in the catalog.
+that remain in the catalog. A type you set stays: a catalog refresh does not
+change it.
 
 ### Styles, honestly
 
@@ -834,6 +843,8 @@ returns the shipped value (`on` for `default`, off for the rest).
 ## Managing fusions: `nusashell fusion`
 
 Configure the per-Fusion sidekick wait in **Settings → Fusions**; the CLI shows these values and preserves them on edits but has no wait-setting flags. The target defaults to 5 minutes (270 seconds after the 30-second margin). Targets under 5 minutes keep the full minute count. Progress-capable clients may wait without periodic releases by default; the setting can be disabled. External timeouts and cache retention are not guaranteed. See [Pair two runtimes in a fusion](tutorials/fusions.md#configure-the-wait).
+
+A report returned by `sidekick` or `sidekick_wait` counts as read, and so does a question you answer with `sidekick_answer`. An exit that an `exec_session` or `write_stdin` result already returned counts as read too. If an automatic wake fails, unread background completions wait for an ordinary turn or a new completion.
 
 A *fusion* pairs a lead and one sidekick in a thread — the lead the owner
 talks to, and a persistent sidekick the lead hands work to. Each side is
@@ -1676,8 +1687,9 @@ the room or shutting down the server reaps its sessions.
 
 Set `wake: true` to receive a completion when the process exits, fails, or
 is stopped, without polling `write_stdin`. It wakes an idle room or waits
-for the next turn of a busy room. The default is off; opt-in is not needed
-for the tray. `tty:true` upgrades the backend to a real
+for the next turn of a busy room. An exit that the `exec_session` or
+`write_stdin` result already returned is not repeated as a wake. The default
+is off; opt-in is not needed for the tray. `tty:true` upgrades the backend to a real
 pseudo-terminal (Linux) for programs that probe `isatty` — password
 prompts reading `/dev/tty`, REPLs. One-shot `exec` stays the right tool
 for commands that just run to completion.

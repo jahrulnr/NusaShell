@@ -133,8 +133,9 @@ func (app *ConversationApp) CanCompact(ctx context.Context, id string) (bool, er
 // fusion's sidekick room is not one of the owner's threads: it is reached
 // through its lead, so it is not listed. A worker room of a living parent
 // is the same — reached from the parent's Workers tab. A skill review room
-// is machinery the same way — each pass opens its own, reached from the
-// Skills page and Telemetry by id, never from the thread list.
+// and a skill builder room are machinery the same way — each pass opens
+// its own, reached from the Skills page and Telemetry by id, never from
+// the thread list.
 func (app *ConversationApp) List(ctx context.Context) ([]drepo.ConversationInfo, error) {
 	app.refreshConfig()
 	deps := app.depsSnapshot()
@@ -171,10 +172,10 @@ func (app *ConversationApp) List(ctx context.Context) ([]drepo.ConversationInfo,
 		if r.WorkerOf != "" && roomExists[r.WorkerOf] {
 			return true
 		}
-		// A review room belongs to no lead and no resident — the mark on
-		// the room itself is the whole rule, so it never surfaces, orphaned
-		// or not.
-		return r.ReviewOf != ""
+		// A review room and a skill builder room are machinery: the mark
+		// on the room itself is the whole rule, so neither surfaces,
+		// orphaned or not.
+		return r.ReviewOf != "" || !r.Build.IsZero()
 	})
 	if err := app.decorateRows(ctx, deps, rows); err != nil {
 		return nil, err
@@ -198,6 +199,37 @@ func (app *ConversationApp) Workers(ctx context.Context, parentID string) ([]dre
 	rows = slices.DeleteFunc(rows, func(r drepo.ConversationInfo) bool {
 		return r.WorkerOf != parentID
 	})
+	if err := app.decorateRows(ctx, deps, rows); err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+// SkillBuilds answers every skill builder room — the complete set, in the
+// list's order, decorated like list rows. The Skills page's builder
+// section reads it: the ordinary list leaves these rooms out.
+func (app *ConversationApp) SkillBuilds(ctx context.Context) ([]drepo.ConversationInfo, error) {
+	app.refreshConfig()
+	deps := app.depsSnapshot()
+	rows, err := deps.Convs.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows = slices.DeleteFunc(rows, func(r drepo.ConversationInfo) bool {
+		return r.Build.IsZero()
+	})
+	if app.buildOutcomes != nil {
+		outcomes, err := app.buildOutcomes.All(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for i := range rows {
+			if o, ok := outcomes[rows[i].ID]; ok {
+				outcome := o
+				rows[i].BuildOutcome = &outcome
+			}
+		}
+	}
 	if err := app.decorateRows(ctx, deps, rows); err != nil {
 		return nil, err
 	}
@@ -484,7 +516,7 @@ func (app *ConversationApp) Annotate(ctx context.Context, convID string, a Annot
 		return false, fusionOwnedRefusal()
 	}
 	if a.Persona != nil {
-		if a, err = app.withPersona(ctx, a); err != nil {
+		if a, err = app.withPersona(ctx, convID, a); err != nil {
 			return false, err
 		}
 		if owned {
@@ -492,7 +524,7 @@ func (app *ConversationApp) Annotate(ctx context.Context, convID string, a Annot
 		}
 	}
 	if a.Fusion != nil {
-		if a, err = app.withFusion(ctx, a); err != nil {
+		if a, err = app.withFusion(ctx, convID, a); err != nil {
 			return false, err
 		}
 	} else if a.Runtime != nil {
@@ -569,7 +601,7 @@ func pickOf(a Annotation) (drepo.PendingSelection, bool) {
 // to. "" takes the room out of its fusion and keeps its runtime. A lead
 // that is gone refuses the pick, since the room would run something the
 // owner did not choose.
-func (app *ConversationApp) withFusion(ctx context.Context, a Annotation) (Annotation, error) {
+func (app *ConversationApp) withFusion(ctx context.Context, convID string, a Annotation) (Annotation, error) {
 	id := strings.TrimSpace(*a.Fusion)
 	a.Fusion = &id
 	if id == "" {
@@ -586,8 +618,18 @@ func (app *ConversationApp) withFusion(ctx context.Context, a Annotation) (Annot
 		}
 		return a, err
 	}
+	info, err := deps.Convs.Info(ctx, convID)
+	if err != nil {
+		return a, err
+	}
+	if err := f.CheckEnvironment(info.Environment); err != nil {
+		return a, appjob.RoomMoveError(err, "")
+	}
 	scratch, err := aggregate.NewConversation("")
 	if err != nil {
+		return a, err
+	}
+	if err := scratch.SetEnvironment(info.Environment, info.EnvironmentTargetID); err != nil {
 		return a, err
 	}
 	lead := f.Lead().Binding()
@@ -603,7 +645,7 @@ func (app *ConversationApp) withFusion(ctx context.Context, a Annotation) (Annot
 // leaves unset: an
 // explicit pick in the same write is the owner's later word. The persona is
 // named by its stored id, so "default" and "" are one.
-func (app *ConversationApp) withPersona(ctx context.Context, a Annotation) (Annotation, error) {
+func (app *ConversationApp) withPersona(ctx context.Context, convID string, a Annotation) (Annotation, error) {
 	deps := app.depsSnapshot()
 	if deps.Personas == nil {
 		return a, apperror.New(503, "personas are unavailable", nil)
@@ -627,9 +669,18 @@ func (app *ConversationApp) withPersona(ctx context.Context, a Annotation) (Anno
 	// A suggested model that is gone (its provider or agent deleted, or the
 	// catalog dropped it) does not block the switch: the room keeps its own
 	// model, and the persona editor shows the suggestion as missing. The
-	// check is the binding's one applier, run on a scratch room.
+	// check is the binding's one applier, run on a scratch room that runs
+	// where the room runs — an agent suggestion on another machine is one
+	// the room cannot take, so it falls to the same keep-its-own-model path.
+	info, err := deps.Convs.Info(ctx, convID)
+	if err != nil {
+		return a, err
+	}
 	scratch, err := aggregate.NewConversation("")
 	if err != nil {
+		return a, err
+	}
+	if err := scratch.SetEnvironment(info.Environment, info.EnvironmentTargetID); err != nil {
 		return a, err
 	}
 	if err := appjob.BindRuntime(ctx, deps, scratch, b); err != nil {

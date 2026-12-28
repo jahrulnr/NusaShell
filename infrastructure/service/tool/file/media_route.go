@@ -16,6 +16,7 @@ import (
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	"github.com/jahrulnr/nusashell/infrastructure/media"
 	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 )
@@ -28,6 +29,10 @@ const (
 	// is orientation for a model that cannot see: what is shown, every word
 	// of text, and whatever the owner could act on.
 	descriptionPrompt = "Describe this image for a model that cannot see it. Say what it shows, transcribe every piece of text exactly as written and in reading order, and note anything actionable: UI state, error messages, code, table values, diagram labels. Be concrete; do not speculate beyond the image."
+	// videoDescriptionPrompt is the same orientation for a video: what
+	// happens in order, every word on screen and spoken, and whatever the
+	// owner could act on.
+	videoDescriptionPrompt = "Describe this video for a model that cannot see it. Say what happens in order, transcribe every piece of on-screen text exactly as written, report what is said, and note anything actionable: UI state, error messages, code, table values, diagram labels. Be concrete; do not speculate beyond the video."
 )
 
 // Transcriber turns speech in an audio payload into text — the media use
@@ -221,11 +226,12 @@ func (r mediaRoute) attach(ctx context.Context, path string, att valueobject.Att
 	}, nil
 }
 
-// readForModel answers for a model that cannot take the modality: an image is
-// described by the vision role, audio is transcribed by the transcription
-// role, and every other kind is refused with what the harness can and cannot
-// do — never silently dropped. Both readings sit under one send consent, so
-// the owner has one switch to turn on, not one per modality.
+// readForModel answers for a model that cannot take the modality: an image
+// or a video is described by the vision role, audio is transcribed by the
+// transcription role — the vision model is never asked for audio — and
+// every other kind is refused with what the harness can and cannot do,
+// never silently dropped. Both readings sit under one send consent, so the
+// owner has one switch to turn on, not one per modality.
 func (r mediaRoute) readForModel(ctx context.Context, path, mediaType string, modality enum.Modality, prefix []byte, f io.Reader, limit int64) (dservice.ToolResult, error) {
 	raw, err := readRest(prefix, f, limit)
 	if err != nil {
@@ -239,35 +245,35 @@ func (r mediaRoute) readForModel(ctx context.Context, path, mediaType string, mo
 		return dservice.ToolResult{}, fmt.Errorf("could not read the media reading settings: %w", err)
 	}
 	switch modality {
-	case enum.ModalityImage:
-		return r.describe(ctx, path, mediaType, raw, reading)
+	case enum.ModalityImage, enum.ModalityVideo:
+		return r.describe(ctx, path, mediaType, modality, raw, reading)
 	case enum.ModalityAudio:
 		return r.transcribe(ctx, path, mediaType, raw, reading)
 	}
-	return dservice.ToolResult{}, fmt.Errorf("%q is %s and the turn's model does not accept it — nothing can hand %s to this model", path, modality, modality)
+	return dservice.ToolResult{}, fmt.Errorf("You cannot read this media: %q is %s and this model does not accept it — no reader is available for %s", path, modality, modality)
 }
 
-// describe reads an image with the vision role. The owner's two decisions come
-// first (the role names the reader, the switch allows the send), then the
-// assigned model's own capability: nothing leaves the machine before all three
-// agree.
-func (r mediaRoute) describe(ctx context.Context, path, mediaType string, raw []byte, reading dservice.VisionReading) (dservice.ToolResult, error) {
+// describe reads an image or a video with the vision role. The owner's two
+// decisions come first (the role names the reader, the switch allows the
+// send), then the assigned model's own capability for that modality:
+// nothing leaves the machine before all three agree.
+func (r mediaRoute) describe(ctx context.Context, path, mediaType string, modality enum.Modality, raw []byte, reading dservice.VisionReading) (dservice.ToolResult, error) {
 	if reading.ProviderID == "" || reading.ModelID == "" {
-		return dservice.ToolResult{}, errors.New("no vision model is set — choose a provider and model for models.vision in Settings → Models so read_media (or read_file) can describe images")
+		return dservice.ToolResult{}, errors.New("You cannot read this media: no vision model is set — choose a provider and model for models.vision in Settings → Models so read_media (or read_file) can describe images and video")
 	}
 	if !reading.Consent {
 		return dservice.ToolResult{}, fmt.Errorf(
-			"sending files to %s / %s is off — turn on media.reading_consent in Settings → Models to let read_media or read_file send this image (the switch covers image descriptions and audio transcripts)",
-			reading.ProviderID, reading.ModelID)
+			"You cannot read this media: sending files to %s / %s is off — turn on media.reading_consent in Settings → Models to let read_media or read_file send this %s (the switch covers image and video descriptions and audio transcripts)",
+			reading.ProviderID, reading.ModelID, modality)
 	}
 	target, err := r.media.Vision.ResolveModel(ctx, reading.ProviderID, reading.ModelID)
 	if err != nil {
 		return dservice.ToolResult{}, err
 	}
-	if !target.Model.AcceptsInput(enum.ModalityImage) {
+	if !target.Model.AcceptsInput(modality) {
 		return dservice.ToolResult{}, fmt.Errorf(
-			"the vision model %s on %s does not accept images — choose a model that declares image input for models.vision",
-			target.Model.ID(), target.Provider.ID())
+			"You cannot read this media: it is %s, and the vision model %s on %s does not accept %s. Tell the owner; do not retry.",
+			modality, target.Model.ID(), target.Provider.ID(), modality)
 	}
 	key := descriptionKey(raw, reading.ProviderID, reading.ModelID)
 	if text, ok := r.cached(ctx, key); ok {
@@ -276,9 +282,21 @@ func (r mediaRoute) describe(ctx context.Context, path, mediaType string, raw []
 	if r.media.Describer == nil {
 		return dservice.ToolResult{}, errors.New("no media description adapter is wired in this build")
 	}
+	prompt := descriptionPrompt
+	if modality == enum.ModalityVideo {
+		prompt = videoDescriptionPrompt
+	}
 	text, err := r.media.Describer.Describe(ctx, target.Provider, target.Key, target.AccountID, target.Model,
-		dservice.Media{MediaType: mediaType, Data: raw, Name: r.workspace.Paths().Base(path)}, descriptionPrompt)
+		dservice.Media{MediaType: mediaType, Data: raw, Name: r.workspace.Paths().Base(path)}, prompt)
 	if err != nil {
+		// A provider that refuses the media — or a wire family that
+		// cannot carry it at all — will refuse it every time: the model
+		// reads one honest answer instead of a retryable-looking error.
+		if ae := apperror.As(err); apperror.ContentRefusalStatus(ae.StatusCode()) || ae.StatusCode() == apperror.StatusConflict {
+			return dservice.ToolResult{}, fmt.Errorf(
+				"You cannot read this media: the vision model %s on %s refused this %s (%s). Tell the owner; do not retry.",
+				target.Model.ID(), target.Provider.ID(), modality, ae.Error())
+		}
 		return dservice.ToolResult{}, err
 	}
 	r.remember(ctx, key, text)
@@ -305,7 +323,7 @@ func (r mediaRoute) transcribe(ctx context.Context, path, mediaType string, raw 
 	case dservice.SpeechSourceOffline:
 		return r.transcribeOffline(ctx, mediaType, raw)
 	default:
-		return dservice.ToolResult{}, errors.New("no speech-to-text is set — pick a model in Settings → Models (a cloud model, or an installed offline Whisper model)")
+		return dservice.ToolResult{}, errors.New("You cannot read this media: no speech-to-text is set — pick a model in Settings → Models (a cloud model, or an installed offline Whisper model)")
 	}
 }
 
@@ -315,7 +333,7 @@ func (r mediaRoute) transcribe(ctx context.Context, path, mediaType string, raw 
 // happen.
 func (r mediaRoute) transcribeCloud(ctx context.Context, mediaType string, raw []byte, reading dservice.VisionReading, identity string) (dservice.ToolResult, error) {
 	if !reading.Consent {
-		return dservice.ToolResult{}, errors.New("sending audio to the transcription model is off — turn on media.reading_consent in Settings → Models to let read_media or read_file transcribe it (the switch covers image descriptions and audio transcripts)")
+		return dservice.ToolResult{}, errors.New("You cannot read this media: sending audio to the transcription model is off — turn on media.reading_consent in Settings → Models to let read_media or read_file transcribe it (the switch covers image and video descriptions and audio transcripts)")
 	}
 	key := transcriptionKey(raw, identity)
 	if text, ok := r.cached(ctx, key); ok {
@@ -325,7 +343,15 @@ func (r mediaRoute) transcribeCloud(ctx context.Context, mediaType string, raw [
 		Audio: dservice.Media{MediaType: mediaType, Data: raw},
 	})
 	if err != nil {
-		return dservice.ToolResult{}, err
+		// A provider that refuses the audio says so with a content-
+		// refusal status and will refuse it every time: the model reads
+		// one honest answer instead of a retryable-looking error.
+		if ae := apperror.As(err); apperror.ContentRefusalStatus(ae.StatusCode()) {
+			return dservice.ToolResult{}, fmt.Errorf(
+				"You cannot read this media: the speech-to-text model %s refused this audio (%s). Tell the owner; do not retry.",
+				identity, ae.Error())
+		}
+		return dservice.ToolResult{}, fmt.Errorf("You cannot read this media: %w", err)
 	}
 	if strings.TrimSpace(text) == "" {
 		return dservice.ToolResult{Text: "(no speech was heard)"}, nil
@@ -347,7 +373,7 @@ func (r mediaRoute) transcribeOffline(ctx context.Context, mediaType string, raw
 		Audio: dservice.Media{MediaType: mediaType, Data: raw},
 	})
 	if err != nil {
-		return dservice.ToolResult{}, err
+		return dservice.ToolResult{}, fmt.Errorf("You cannot read this media: %w", err)
 	}
 	if strings.TrimSpace(text) == "" {
 		return dservice.ToolResult{Text: "(no speech was heard)"}, nil

@@ -189,7 +189,9 @@ func (r *Decisions) Commit(ctx context.Context, p *aggregate.SkillProposal, row 
 		return apperror.New(409, "the proposal changed since it was read", nil)
 	}
 
-	if row != nil || p.Op() == enum.SkillProposalDelete {
+	// Only an accept touches ownership: a dismissed change wrote no file, so
+	// the skill it named keeps its row.
+	if p.Status() == enum.SkillProposalAccepted {
 		if err := commitRow(ctx, tx, p, row); err != nil {
 			return err
 		}

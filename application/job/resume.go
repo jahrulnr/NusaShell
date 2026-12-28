@@ -148,6 +148,9 @@ func (j *Resume) Execute(execCtx context.Context) (err error) {
 			break
 		}
 		j.fact.sidekickTurn(factTurnID, handed)
+		// The report pointer lands on every exit — success, failure, stop,
+		// panic — from the store the wait reads, detached from the turn's ctx.
+		defer func() { j.fact.sidekickReport(context.WithoutCancel(ctx), d.Convs, convID) }()
 		// A retry is a turn: the pick parked for the next turn belongs to it,
 		// applied before anything reads the room's runtime.
 		consumedAt, applied, err = applyPendingSelection(ctx, d, conv, onEvent)
@@ -262,7 +265,6 @@ func (j *Resume) Execute(execCtx context.Context) (err error) {
 		if err := ex.resume(ctx, d, j, conv, driver, onEvent); err != nil {
 			return err
 		}
-		j.fact.sidekickReport(ctx, d.Convs, convID)
 		// A retried channel turn answers its chat too: the fact carries
 		// the destination the retry re-authorized, and the shared reply
 		// capture picks this turn's answer the way Send's does.

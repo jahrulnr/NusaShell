@@ -165,7 +165,7 @@ func TestChatBrowsersIsolateProfiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := sA.Navigate(ctx, srv.URL); err != nil {
+	if err := sA.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL, Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := sA.Eval(ctx, `document.cookie = "who=alpha; path=/"`); err != nil {
@@ -176,7 +176,7 @@ func TestChatBrowsersIsolateProfiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := sB.Navigate(ctx, srv.URL); err != nil {
+	if err := sB.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL, Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	if cookie := evalString(t, ctx, sB, "document.cookie"); strings.Contains(cookie, "alpha") {
@@ -214,7 +214,7 @@ func TestChatBrowserProfileSurvivesRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Navigate(ctx, srv.URL); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL, Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Eval(ctx, `document.cookie = "persist=yes; Max-Age=3600; path=/"`); err != nil {
@@ -228,7 +228,7 @@ func TestChatBrowserProfileSurvivesRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s2.Navigate(ctx, srv.URL); err != nil {
+	if err := s2.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL, Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	if cookie := evalString(t, ctx, s2, "document.cookie"); !strings.Contains(cookie, "persist=yes") {
@@ -274,7 +274,7 @@ func TestChatBrowserRealProxyRefusesLocal(t *testing.T) {
 	// proof the request travelled through the proxy. The fetch and
 	// WebSocket probes run from that page, whose origin is the listener's
 	// own address, so a working probe would reach it.
-	if err := s.Navigate(ctx, fmt.Sprintf("http://127.0.0.1:%d/", port)); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: fmt.Sprintf("http://127.0.0.1:%d/", port), Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	text := evalString(t, ctx, s, "document.body ? document.body.innerText : ''")
@@ -289,7 +289,7 @@ func TestChatBrowserRealProxyRefusesLocal(t *testing.T) {
 	}
 	time.Sleep(time.Second)
 	// localhost is refused the same way.
-	if err := s.Navigate(ctx, fmt.Sprintf("http://localhost:%d/", port)); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: fmt.Sprintf("http://localhost:%d/", port), Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	text = evalString(t, ctx, s, "document.body ? document.body.innerText : ''")
@@ -314,7 +314,7 @@ func TestChatBrowserRealProxyRefusesLocal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s2.Navigate(ctx, fmt.Sprintf("http://127.0.0.1:%d/", port)); err != nil {
+	if err := s2.Navigate(ctx, dservice.BrowserLoad{URL: fmt.Sprintf("http://127.0.0.1:%d/", port), Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s2.Eval(ctx, fmt.Sprintf(`fetch('http://127.0.0.1:%d/probe').catch(() => 'refused')`, port)); err != nil {
@@ -347,7 +347,7 @@ func TestChatBrowserCannotOpenFileURLs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Navigate(ctx, "about:blank"); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: "about:blank", Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Eval(ctx, `location.href = 'file:///etc/passwd'`); err != nil {
@@ -383,7 +383,7 @@ func TestChatBrowserCannotOpenFileURLs(t *testing.T) {
 	// probe can see such a page; the confinement is what keeps the
 	// script-driven attempts out.
 	if len(tabs) > 0 {
-		if err := tabs[0].Navigate(ctx, "file:///etc/passwd"); err != nil {
+		if err := tabs[0].Navigate(ctx, dservice.BrowserLoad{URL: "file:///etc/passwd", Wait: true}); err != nil {
 			t.Fatalf("DevTools navigation to file:///etc/passwd: %v", err)
 		}
 		text := evalString(t, ctx, tabs[0], "document.documentElement ? document.documentElement.innerText : ''")
@@ -420,7 +420,7 @@ func TestChatBrowserWebRTCStaysProxied(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Navigate(ctx, srv.URL); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL, Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Eval(ctx, fmt.Sprintf(`(() => {
@@ -446,7 +446,7 @@ func TestChatBrowserWebRTCStaysProxied(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s2.Navigate(ctx, srv.URL); err != nil {
+	if err := s2.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL, Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s2.Eval(ctx, fmt.Sprintf(`(() => {
@@ -493,7 +493,7 @@ func TestChatBrowserDownloadIsDenied(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Navigate(ctx, "about:blank"); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: "about:blank", Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	if err := clickDownload(s); err != nil {
@@ -543,7 +543,7 @@ func TestChatBrowserDownloadIsDenied(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s2.Navigate(ctx, "about:blank"); err != nil {
+	if err := s2.Navigate(ctx, dservice.BrowserLoad{URL: "about:blank", Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	if err := clickDownload(s2); err != nil {

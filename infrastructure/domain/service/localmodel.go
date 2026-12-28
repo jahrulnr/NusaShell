@@ -59,6 +59,13 @@ func LocalModelVerdictParts(onThisMachine bool, aggregator enum.Aggregator, mode
 	return LocalModelOK
 }
 
+// ModelFree reports whether calls to the model cost nothing, given its
+// local verdict: Model.IsFree, or no declared card on a model that runs
+// on this machine. A declared card always decides.
+func ModelFree(model entity.Model, verdict LocalModelReason) bool {
+	return model.IsFree() || (verdict == LocalModelOK && !model.Pricing().Declared())
+}
+
 // cloudModelTag reports whether the model id's tag — the part after its
 // last colon — is "cloud" or ends in "-cloud", case-insensitive. Ollama
 // serves cloud models from the same loopback address under such names.

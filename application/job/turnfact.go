@@ -3,7 +3,6 @@ package job
 import (
 	"context"
 	"log/slog"
-	"slices"
 	"sync/atomic"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
@@ -39,11 +38,6 @@ type turnFact struct {
 	failedBefore valueobject.TurnFailure
 	hadFailure   bool
 	fact         valueobject.TurnFact
-	// sidekickBoundary is the id of the last message the room held when its
-	// handoff mark was taken — the turn's prompt side of the window its
-	// report must come from. IDs survive compaction where slice offsets do
-	// not, so the report search bounds by it, never by position alone.
-	sidekickBoundary string
 }
 
 // newTurnFact binds the fact to the turn the job runs under: opts.LiveTurn for
@@ -168,63 +162,34 @@ func (f *turnFact) sidekickTurn(turnID string, prompted bool) {
 		return
 	}
 	f.fact.SidekickTurnID = turnID
-	if msgs := f.conv.Messages(); len(msgs) > 0 {
-		f.sidekickBoundary = msgs[len(msgs)-1].ID()
-	}
 }
 
 // sidekickReport names where the marked turn's report landed: the last
-// assistant line with closing text written after the turn's boundary — its
-// own window, so a silent handoff reports nothing rather than inheriting a
-// predecessor's reply. While the boundary is still in the active tail the
-// stored counts place the reply's sequence exactly; once compaction seals
-// the boundary, the full history — where ids outlive the seal — bounds the
-// window and the reply's index is the sequence itself. A tail the counts
-// cannot vouch for falls back to the message id rather than an invented
-// seq, and a turn that never reached its save keeps "no written report" —
-// its partial text is not the handoff's report.
+// assistant line with closing text the handoff's window holds — the same
+// rule the lead's wait reads, so a failed or stopped turn's partial reply
+// is the report both sides name. The turn still holds the room, so no
+// other turn can have moved it. A turn that never reached its save still
+// reports no written report.
 func (f *turnFact) sidekickReport(ctx context.Context, convs drepo.Conversation, convID string) {
-	if f == nil || f.fact.SidekickTurnID == "" || f.sidekickBoundary == "" {
+	if f == nil || f.fact.SidekickTurnID == "" {
 		return
 	}
-	msgs := f.conv.Messages()
-	boundary := slices.IndexFunc(msgs, func(m entity.Message) bool { return m.ID() == f.sidekickBoundary })
-	if boundary >= 0 {
-		for i := len(msgs) - 1; i > boundary; i-- {
-			m := msgs[i]
-			if m.Role() != enum.RoleAssistant || m.Closing() == "" {
-				continue
-			}
-			if info, err := convs.Info(ctx, convID); err == nil && info.ActiveCount == len(msgs) {
-				seq := info.MessageCount - info.ActiveCount + i
-				f.fact.SidekickReportSeq = &seq
-			} else {
-				f.fact.SidekickReportID = m.ID()
-			}
-			return
-		}
-		return
-	}
-	// The boundary left the active tail: compaction sealed it mid-turn.
-	// LoadAt reads the sealed-plus-active history, where the id still
-	// marks where this turn's window starts.
-	hist, err := convs.LoadAt(ctx, convID, 0, 0)
+	info, err := convs.Info(ctx, convID)
 	if err != nil {
 		return
 	}
-	boundary = slices.IndexFunc(hist, func(m entity.Message) bool { return m.ID() == f.sidekickBoundary })
-	if boundary < 0 {
+	start := max(info.MessageCount-entity.HandoffWindow, 0)
+	hist, err := convs.LoadAt(ctx, convID, start, info.MessageCount)
+	if err != nil {
 		return
 	}
-	for i := len(hist) - 1; i > boundary; i-- {
-		m := hist[i]
-		if m.Role() != enum.RoleAssistant || m.Closing() == "" {
-			continue
-		}
-		seq := i
-		f.fact.SidekickReportSeq = &seq
+	idx, ok := entity.HandoffReport(hist)
+	if !ok {
 		return
 	}
+	seq := start + idx
+	f.fact.SidekickReportID = hist[idx].ID()
+	f.fact.SidekickReportSeq = &seq
 }
 
 // publish is the deferred close of every turn exit, panic included: it fills

@@ -18,7 +18,7 @@ import { cx, Button, Card, Checkbox, Dialog, Disclosure, ErrorBlock, EmptyState,
 import { NumberField } from './fields.js';
 import { MenuButton } from './chat.js';
 import { WindowControls } from './window-controls.js';
-import { fmtUsd } from '../lib/telemetry.js';
+import { priceLabel } from '../lib/setup.js';
 import { Agents } from './agents.js';
 import { Channels } from './channels.js';
 import { Contacts } from './contacts.js';
@@ -641,6 +641,19 @@ function ProviderDialog({ provider, onClose }) {
     () => freeModels.filter((m) => searchMatches(m.id + ' ' + (m.name || ''), q)),
     [freeModels, q],
   );
+  // Models the free filter hides for having no price at all: they match
+  // the same search, are not free, and declare no card. A model on this
+  // machine is free by the server's verdict, so it never lands in this
+  // count.
+  const hiddenNoPrice = useMemo(
+    () => (freeOnly ? models.filter((m) =>
+      m.free !== true && !m.pricing &&
+      searchMatches(m.id + ' ' + (m.name || ''), q)).length : 0),
+    [models, freeOnly, q],
+  );
+  const hiddenText = hiddenNoPrice > 0
+    ? `${hiddenNoPrice} ${hiddenNoPrice === 1 ? 'model' : 'models'} without a price ${hiddenNoPrice === 1 ? 'is' : 'are'} hidden.`
+    : '';
   const badge = credentialBadge(provider?.credential);
   // An account sign-in owns the credential block: the api-key field and
   // its clear checkbox stay for none/api_key, and an oauth provider gets
@@ -804,6 +817,7 @@ function ProviderDialog({ provider, onClose }) {
           }} />
         </div>
         ${models.length > 0 && html`<${Checkbox} checked=${freeOnly} onChange=${setFreeOnly} class="text-xs text-muted">Free models only</${Checkbox}>`}
+        ${shown.length > 0 && hiddenText !== '' && html`<p class="text-xs text-faint">${hiddenText}</p>`}
         ${models.length > 0 && html`<div ref=${listWrap} class=${cx('rounded-lg border border-line [&_[data-windowed-row]+[data-windowed-row]]:border-t [&_[data-windowed-row]+[data-windowed-row]]:border-line',
             shown.length ? 'flex-1 min-h-[108px] grid grid-rows-1' : 'shrink-0')}>
           ${shown.length
@@ -812,8 +826,9 @@ function ProviderDialog({ provider, onClose }) {
                 renderRow=${(m) => html`<${ModelRow} model=${m} providerStyle=${f.style}
                   onChange=${(next) => setModels(models.map((x) => (x === m ? next : x)))}
                   onRemove=${() => setModels(models.filter((x) => x !== m))} />`} />`
-            : html`<div class="px-3 py-2 text-faint">${freeOnly && !freeModels.length ? 'This provider declares no free models.' : 'No model matches.'}</div>`}
+            : html`<div class="px-3 py-2 text-faint">${freeOnly && !freeModels.length ? 'No free model from this provider.' : 'No model matches.'}</div>`}
         </div>`}
+        ${models.length > 0 && shown.length === 0 && hiddenText !== '' && html`<p class="text-xs text-faint">${hiddenText}</p>`}
         ${models.length > 0 && html`<p class="text-xs text-faint">Model changes apply when you save the provider. A media model's options are set in Models.</p>`}
       </div>
     </form>
@@ -862,6 +877,9 @@ function DraftInput({ label, value, placeholder, inputmode, hint, parse, onCommi
 function ModelRow({ model: m, providerStyle, onChange, onRemove }) {
   const [open, setOpen] = useState(false);
   const kind = mediaKind(m);
+  // The Free badge already says the verdict, so a free row carries no
+  // price label; every other row shows its three-state price at the right.
+  const label = m.free === true ? '' : priceLabel(m);
   const media = kind === 'image' || kind === 'video' || kind === 'music';
   const set = optionCount(m.mediaOptions);
   const put = (k, v) => {
@@ -883,15 +901,15 @@ function ModelRow({ model: m, providerStyle, onChange, onRemove }) {
         <${Icon} name=${open ? 'chevronDown' : 'chevronRight'} size=${13} class="text-faint" />
         <span class="truncate">${m.name || m.id}${m.name && m.name !== m.id && html`<span class="ml-2 text-faint font-mono text-xs">${m.id}</span>`}</span>
       </button>
-      ${m.free === true && html`<span class="text-2xs text-ok border border-ok/40 rounded px-1.5 shrink-0" title="Declared zero rate card">Free</span>`}
+      ${m.free === true && html`<span class="text-2xs text-ok border border-ok/40 rounded px-1.5 shrink-0" title=${m.pricing ? 'The provider lists a price of $0' : (m.away || '') === '' ? 'Runs on this machine' : 'Free by its name; the provider lists no price'}>Free</span>`}
       ${m.addedBy === 'owner' && html`<span class="text-2xs text-muted border border-line rounded px-1.5 shrink-0" title="Hand-entered">owner</span>`}
-      ${m.addedBy === 'api' && html`<span class="text-2xs text-muted border border-line rounded px-1.5 shrink-0" title="Catalog import">catalog</span>`}
+      ${m.addedBy === 'api' && html`<span class="hidden sm:inline text-2xs text-muted border border-line rounded px-1.5 shrink-0" title="Catalog import">catalog</span>`}
       ${m.style && m.style !== providerStyle && html`<span class="text-2xs text-accent border border-accent/40 rounded px-1.5 shrink-0" title="Uses its own API style">${STYLE_SHORT[m.style]}</span>`}
       ${m.modelType && m.modelType !== 'text' && html`<span class="text-2xs text-muted border border-line rounded px-1.5 shrink-0">${m.modelType}</span>`}
       ${set > 0 && html`<span class="hidden sm:inline text-2xs text-muted border border-line rounded px-1.5 shrink-0">${set} option${set === 1 ? '' : 's'} set</span>`}
       ${m.listed === false && html`<span class="text-2xs text-faint shrink-0" title="Not offered in the chat picker">hidden</span>`}
-      ${m.contextWindow > 0 && html`<span class="text-xs text-faint shrink-0">${fmtTokens(m.contextWindow)}</span>`}
-      ${m.pricing?.requestUsd != null && html`<span class="text-xs text-faint shrink-0">${fmtUsd(m.pricing.requestUsd)} per request</span>`}
+      ${m.contextWindow > 0 && html`<span class="hidden sm:inline text-xs text-faint shrink-0">${fmtTokens(m.contextWindow)}</span>`}
+      ${label !== '' && html`<span class="hidden sm:inline text-xs text-muted shrink-0">${label}</span>`}
       <button type="button" aria-label=${'Remove ' + m.id} title="Remove from this provider"
         onClick=${onRemove} class="size-6 inline-flex items-center justify-center rounded text-faint hover:text-fg hover:bg-hover shrink-0">
         <${Icon} name="x" size=${13} /></button>

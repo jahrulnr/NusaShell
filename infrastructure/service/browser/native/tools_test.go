@@ -40,7 +40,7 @@ func TestOperations(t *testing.T) {
 	if err != nil || state.Page != testPage() {
 		t.Fatalf("State = %+v, %v", state, err)
 	}
-	page, err = c.Navigate(ctx, testRoomID, testTabID, testPageURL+"next")
+	page, err = c.Navigate(ctx, testRoomID, testTabID, dservice.BrowserLoad{URL: testPageURL + "next", Wait: true})
 	if err != nil || page != testPage() {
 		t.Fatalf("Navigate = %+v, %v", page, err)
 	}
@@ -118,7 +118,7 @@ func TestOperations(t *testing.T) {
 		{"native_browser_show", map[string]any{"roomId": testRoomID, "tabId": testTabID}},
 		{"native_browser_close", map[string]any{"roomId": testRoomID, "tabId": testTabID}},
 		{"native_browser_state", map[string]any{"roomId": testRoomID, "tabId": testTabID}},
-		{"native_browser_navigate", map[string]any{"roomId": testRoomID, "tabId": testTabID, "url": testPageURL + "next"}},
+		{"native_browser_navigate", map[string]any{"roomId": testRoomID, "tabId": testTabID, "url": testPageURL + "next", "wait": true}},
 		{"native_browser_history", map[string]any{"roomId": testRoomID, "tabId": testTabID, "delta": float64(-1)}},
 		{"native_browser_reload", map[string]any{"roomId": testRoomID, "tabId": testTabID, "hard": true, "wait": true}},
 		{"native_browser_reload", map[string]any{"roomId": testRoomID, "tabId": testTabID, "hard": false, "wait": false}},
@@ -425,6 +425,57 @@ func TestListStructuredContent(t *testing.T) {
 				t.Fatalf("OpenerID = %q, want parent-1", tabs[0].OpenerID)
 			}
 		})
+	}
+}
+
+// A blank tab's pendingUrl reaches the page: Address() names it while
+// url stays about:blank.
+func TestListPendingURL(t *testing.T) {
+	page := cannedPage()
+	page["url"] = "about:blank"
+	page["pendingUrl"] = "https://pending.test/"
+	tools := cannedTools()
+	tools["native_browser_list"] = func(json.RawMessage) any {
+		return scResult(map[string]any{"tabs": []any{map[string]any{
+			"tabId": testTabID, "page": page,
+		}}}, true)
+	}
+	b := bridgeTools(t, tools)
+	c := mustConnect(t, b)
+
+	tabs, err := c.List(context.Background(), testRoomID)
+	if err != nil || len(tabs) != 1 {
+		t.Fatalf("List = %+v, %v", tabs, err)
+	}
+	if tabs[0].Page.PendingURL != "https://pending.test/" || tabs[0].Page.Address() != "https://pending.test/" {
+		t.Fatalf("pending page = %+v", tabs[0].Page)
+	}
+}
+
+// A redirected page's requestedUrl reaches the page: Holds answers for
+// the address the page was asked for, before the redirect.
+func TestListRequestedURL(t *testing.T) {
+	page := cannedPage()
+	page["url"] = "https://a.test/new"
+	page["requestedUrl"] = "https://a.test/old"
+	tools := cannedTools()
+	tools["native_browser_list"] = func(json.RawMessage) any {
+		return scResult(map[string]any{"tabs": []any{map[string]any{
+			"tabId": testTabID, "page": page,
+		}}}, true)
+	}
+	b := bridgeTools(t, tools)
+	c := mustConnect(t, b)
+
+	tabs, err := c.List(context.Background(), testRoomID)
+	if err != nil || len(tabs) != 1 {
+		t.Fatalf("List = %+v, %v", tabs, err)
+	}
+	if tabs[0].Page.RequestedURL != "https://a.test/old" {
+		t.Fatalf("requested page = %+v", tabs[0].Page)
+	}
+	if !tabs[0].Page.Holds("https://a.test/old") || !tabs[0].Page.Holds("https://a.test/new") {
+		t.Fatalf("redirected page holds neither address: %+v", tabs[0].Page)
 	}
 }
 
@@ -851,7 +902,7 @@ func TestSecurityToolErrors(t *testing.T) {
 		return toolResultErr("invalid_arguments: url is required")
 	}
 	c = mustConnect(t, bridgeTools(t, tools))
-	if _, err := c.Navigate(ctx, testRoomID, testTabID, "https://x.test/"); !errors.Is(err, dservice.ErrOperation) {
+	if _, err := c.Navigate(ctx, testRoomID, testTabID, dservice.BrowserLoad{URL: "https://x.test/", Wait: true}); !errors.Is(err, dservice.ErrOperation) {
 		t.Fatalf("Navigate invalid_arguments = %v, want ErrOperation", err)
 	}
 
@@ -869,7 +920,7 @@ func TestSecurityToolErrors(t *testing.T) {
 		return toolResultErr("certificate_untrusted: bad.test presented a certificate that is not trusted (net::ERR_CERT_AUTHORITY_INVALID)")
 	}
 	c = mustConnect(t, bridgeTools(t, tools))
-	if _, err := c.Navigate(ctx, testRoomID, testTabID, "https://bad.test/"); !errors.Is(err, dservice.ErrCertificateUntrusted) {
+	if _, err := c.Navigate(ctx, testRoomID, testTabID, dservice.BrowserLoad{URL: "https://bad.test/", Wait: true}); !errors.Is(err, dservice.ErrCertificateUntrusted) {
 		t.Fatalf("Navigate certificate_untrusted = %v, want ErrCertificateUntrusted", err)
 	}
 }

@@ -45,7 +45,7 @@ func TestSession(t *testing.T) {
 	if again, _ := m.Open(ctx, "c1"); again != s {
 		t.Fatal("a second Open must return the same session")
 	}
-	if err := s.Navigate(ctx, srv.URL); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL, Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	if p := s.Page(); p.Title != "Form" || !strings.HasPrefix(p.URL, srv.URL) {
@@ -88,7 +88,7 @@ func TestSession(t *testing.T) {
 		t.Fatalf("stale ref = %v", err)
 	}
 
-	if err := s.Navigate(ctx, srv.URL+"/next"); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL + "/next", Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.WaitText(ctx, "second page", false); err != nil {
@@ -187,7 +187,7 @@ func TestDeviceChangeSurvivesAbandonedScreenshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := sess.(*Session)
-	if err := s.Navigate(ctx, srv.URL); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL, Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -265,7 +265,7 @@ func TestNetworkTools(t *testing.T) {
 	if _, err := s.AddInitScript(ctx, "window.stubbed = 'yes'", "stub", false); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Navigate(ctx, srv.URL); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL, Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	eval := func(expr string) string {
@@ -329,7 +329,7 @@ func TestTypeSecret(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	sess, _ := m.Open(ctx, "c1")
-	if err := sess.Navigate(ctx, srv.URL); err != nil {
+	if err := sess.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL, Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	tree, _ := sess.Snapshot(ctx)

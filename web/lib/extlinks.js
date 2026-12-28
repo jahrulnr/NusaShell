@@ -24,6 +24,9 @@ export function routeExternalClick(event, href) {
   const url = externalURL(href);
   if (!url) return false;
   event?.preventDefault();
+  // A multi-click's repeat activations are prevented but queue nothing:
+  // the first click already asked for the tab.
+  if ((event?.detail ?? 1) > 1) return true;
   requestBrowserURL(url);
   return true;
 }

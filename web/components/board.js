@@ -733,7 +733,7 @@ function BulkStatusMenu({ onPick, disabled }) {
   const [open, setOpen] = useState(false);
   return html`<span class="relative">
     <${Button} class="h-8" disabled=${disabled} aria-expanded=${open} onClick=${() => setOpen(!open)}>
-      Set status <${Icon} name="chevron" size=${12} />
+      Set status <${Icon} name="chevronDown" size=${12} />
     <//>
     <${Popover} open=${open} onClose=${() => setOpen(false)} placement="bottom-start" label="Set status" class="sm:w-44">
       <div class="py-1 text-sm">

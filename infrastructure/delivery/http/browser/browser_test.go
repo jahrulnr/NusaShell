@@ -314,12 +314,14 @@ func TestHistorySuggestions(t *testing.T) {
 type annotateModeService struct {
 	Service
 	armed   []bool
+	themes  []string
 	modeErr error
 	result  *dservice.BrowserAnnotationResult
 }
 
-func (f *annotateModeService) SetAnnotateMode(_ context.Context, _ string, armed bool) (appbrowser.Result, error) {
+func (f *annotateModeService) SetAnnotateMode(_ context.Context, _ string, armed bool, theme string) (appbrowser.Result, error) {
 	f.armed = append(f.armed, armed)
+	f.themes = append(f.themes, theme)
 	return appbrowser.Result{}, f.modeErr
 }
 
@@ -334,28 +336,38 @@ func (f *annotateModeService) Status(context.Context, string) (dservice.BrowserS
 }
 
 // The mode route arms and disarms through the strict body and answers
-// the status, annotation field included.
+// the status, annotation field included. Arming carries the theme the
+// comment card draws in; disarming sends none.
 func TestAnnotateMode(t *testing.T) {
 	svc := &annotateModeService{}
-	for _, armed := range []bool{true, false} {
-		body := `{"armed":` + strconv.FormatBool(armed) + `}`
+	for _, body := range []string{
+		`{"armed":true,"theme":"dark"}`,
+		`{"armed":true,"theme":"light"}`,
+		`{"armed":false}`,
+	} {
 		w := call(t, svc, http.MethodPut, "/api/conversations/c_1/browser/annotate/mode", body)
 		if w.Code != 200 || !strings.Contains(w.Body.String(), `"annotation"`) {
-			t.Fatalf("armed %v: status %d: %s", armed, w.Code, w.Body)
+			t.Fatalf("%s: status %d: %s", body, w.Code, w.Body)
 		}
 	}
-	if len(svc.armed) != 2 || !svc.armed[0] || svc.armed[1] {
+	if len(svc.armed) != 3 || !svc.armed[0] || !svc.armed[1] || svc.armed[2] {
 		t.Fatalf("armed = %v", svc.armed)
+	}
+	if len(svc.themes) != 3 || svc.themes[0] != "dark" || svc.themes[1] != "light" || svc.themes[2] != "" {
+		t.Fatalf("themes = %v", svc.themes)
 	}
 }
 
-// armed must be a JSON boolean; anything else — including a missing
+// armed must be a JSON boolean and theme a "dark"/"light" string that
+// rides only an armed:true body — anything else, including a missing
 // key, null, a number, a string, or an unknown sibling field — is a
 // 400 before the service runs.
 func TestAnnotateModeRefusesBadBodies(t *testing.T) {
 	for _, body := range []string{
 		`{"armed":"yes"}`, `{"armed":1}`, `{"armed":null}`, `{}`,
 		`{"armed":true,"extra":1}`, `{"armed":true} {"armed":false}`, `not-json`,
+		`{"armed":true}`, `{"armed":true,"theme":"blue"}`, `{"armed":true,"theme":null}`,
+		`{"armed":true,"theme":1}`, `{"armed":false,"theme":"dark"}`, `{"armed":false,"theme":null}`,
 	} {
 		svc := &annotateModeService{}
 		w := call(t, svc, http.MethodPut, "/api/conversations/c_1/browser/annotate/mode", body)
@@ -369,7 +381,7 @@ func TestAnnotateModeRefusesBadBodies(t *testing.T) {
 func TestAnnotateModeConflict(t *testing.T) {
 	svc := &annotateModeService{modeErr: apperror.New(http.StatusConflict,
 		"annotate mode is driven by the live view outside Desktop", nil)}
-	w := call(t, svc, http.MethodPut, "/api/conversations/c_1/browser/annotate/mode", `{"armed":true}`)
+	w := call(t, svc, http.MethodPut, "/api/conversations/c_1/browser/annotate/mode", `{"armed":true,"theme":"dark"}`)
 	if w.Code != 409 || !strings.Contains(w.Body.String(), "live view") {
 		t.Fatalf("status %d: %s", w.Code, w.Body)
 	}
@@ -744,5 +756,71 @@ func TestFindAndZoomRoutes(t *testing.T) {
 	}
 	if want := []string{"c_1 a b -1", "c_1 150"}; !reflect.DeepEqual(svc.got, want) {
 		t.Errorf("service got %v, want %v", svc.got, want)
+	}
+}
+
+// openTabService records OpenTab calls and answers a status read.
+type openTabService struct {
+	Service
+	opened []string
+	reused []bool
+	state  dservice.BrowserState
+}
+
+func (f *openTabService) OpenTab(_ context.Context, convID, url string, reuse bool) (bool, error) {
+	f.opened = append(f.opened, convID+" "+url)
+	f.reused = append(f.reused, reuse)
+	return !reuse, nil
+}
+
+func (f *openTabService) Status(context.Context, string) (dservice.BrowserState, bool, error) {
+	return f.state, true, nil
+}
+
+// POST /browser/tabs opens the tab and answers {data: BrowserState}; the
+// load is not waited on, so the route returns even while the page loads —
+// and it works when the thread has no browser yet (OpenTab starts one).
+func TestNewTabRouteOpensWithoutWaiting(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := &openTabService{state: dservice.BrowserState{
+		Page:    dservice.BrowserPage{URL: "https://slow.test/", Loading: true},
+		Profile: "default",
+		Tabs: []dservice.BrowserTab{
+			{ID: "t1", URL: "https://a.test/", Active: false, Loading: false},
+			{ID: "t2", URL: "https://slow.test/", Active: true, Loading: true},
+		},
+	}}
+	r := gin.New()
+	Register(r.Group("/api"), svc)
+	send := func(body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/conversations/c_1/browser/tabs", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+		return w
+	}
+	w := send(`{"url":"slow.test"}`)
+	if w.Code != 201 {
+		t.Fatalf("status = %d: %s", w.Code, w.Body)
+	}
+	if len(svc.opened) != 1 || svc.opened[0] != "c_1 slow.test" {
+		t.Fatalf("opened = %v", svc.opened)
+	}
+	for _, want := range []string{`"data":{`, `"loading":true`, `"active":true`} {
+		if !strings.Contains(w.Body.String(), want) {
+			t.Errorf("body lacks %s: %s", want, w.Body)
+		}
+	}
+	// An empty body opens a blank tab.
+	if w := send(`{}`); w.Code != 201 || len(svc.opened) != 2 || svc.opened[1] != "c_1 " {
+		t.Fatalf("blank tab = %d %v", w.Code, svc.opened)
+	}
+	// reuse asks for the tab already holding the address: it becomes
+	// active and the answer is 200, not 201.
+	if w := send(`{"url":"slow.test","reuse":true}`); w.Code != 200 {
+		t.Fatalf("reuse status = %d: %s", w.Code, w.Body)
+	}
+	if len(svc.opened) != 3 || svc.opened[2] != "c_1 slow.test" || !svc.reused[2] {
+		t.Fatalf("reuse call = %v %v", svc.opened, svc.reused)
 	}
 }

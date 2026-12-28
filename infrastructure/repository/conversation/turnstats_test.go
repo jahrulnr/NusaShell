@@ -23,7 +23,7 @@ func TestTurnStatsRoundTrips(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := valueobject.TurnStats{DurationMS: 42000, AnswerTokens: 840, OutputSpanMS: 4000}
+	want := valueobject.TurnStats{DurationMS: 42000, OutputTokens: 840, ModelMS: 4000}
 	reply.SetTurnStats(want)
 	if _, err := repo.AppendMessage(t.Context(), room.ID(), reply); err != nil {
 		t.Fatal(err)

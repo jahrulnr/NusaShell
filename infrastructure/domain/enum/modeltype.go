@@ -22,6 +22,19 @@ func (t ModelType) String() string {
 	return string(t)
 }
 
+// PerItemBilled reports whether the kind's calls bill per item on a media
+// wire instead of per token — image, video, speech, transcription, audio,
+// and music. A zero token rate card cannot price such a model: its zeros
+// say only "not billed by tokens".
+func (t ModelType) PerItemBilled() bool {
+	switch t {
+	case ModelTypeVideo, ModelTypeImage, ModelTypeSpeech,
+		ModelTypeTranscription, ModelTypeAudio, ModelTypeMusic:
+		return true
+	}
+	return false
+}
+
 func ParseModelType(v string) (ModelType, bool) {
 	switch t := ModelType(v); t {
 	case ModelTypeText, ModelTypeEmbedding, ModelTypeVideo, ModelTypeImage,

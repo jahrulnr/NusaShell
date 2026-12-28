@@ -11,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	appskill "github.com/jahrulnr/nusashell/application/skill"
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	reposkill "github.com/jahrulnr/nusashell/infrastructure/repository/skill"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
@@ -19,6 +20,17 @@ import (
 
 // buildRouter mounts the skill routes with a Build dep the test scripts.
 func buildRouter(t *testing.T, build func(context.Context, appskill.BuildRequest) (string, error)) *gin.Engine {
+	return skillRouteFixture(t, func(d *Deps) { d.Build = build })
+}
+
+// submitRouter mounts the skill routes with only the Submit dep set.
+func submitRouter(t *testing.T, submit func(context.Context, string) (drepo.SkillBuildOutcome, error)) *gin.Engine {
+	return skillRouteFixture(t, func(d *Deps) { d.Submit = submit })
+}
+
+// skillRouteFixture mounts the skill routes over real stores; set adjusts
+// the optional deps the test scripts.
+func skillRouteFixture(t *testing.T, set func(*Deps)) *gin.Engine {
 	t.Helper()
 	db, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "n.db"), migration.Files)
 	if err != nil {
@@ -28,7 +40,7 @@ func buildRouter(t *testing.T, build func(context.Context, appskill.BuildRequest
 	r := gin.New()
 	catalog := reposkill.NewLocal(t.TempDir(), t.TempDir(), t.TempDir(), nil)
 	deletions := reposkill.NewDeletionsAt(db, catalog, t.TempDir())
-	Register(r.Group("/api"), Deps{
+	deps := Deps{
 		Catalog:   catalog,
 		Ownership: reposkill.NewOwnership(db),
 		Proposals: reposkill.NewProposals(db),
@@ -39,8 +51,9 @@ func buildRouter(t *testing.T, build func(context.Context, appskill.BuildRequest
 		Resources: catalog,
 		Folders:   oneWorkspace{},
 		Library:   appskill.NewLibraryWrites(deletions),
-		Build:     build,
-	})
+	}
+	set(&deps)
+	Register(r.Group("/api"), deps)
 	return r
 }
 

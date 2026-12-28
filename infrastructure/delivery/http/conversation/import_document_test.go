@@ -195,7 +195,7 @@ func importMessages(t *testing.T) []messageDTO {
 	}
 	assistant.SetFinishReason(enum.FinishReasonToolCalls)
 	assistant.SetInterruptCause(enum.InterruptCauseUser)
-	assistant.SetTurnStats(valueobject.NewTurnStats(time.Minute, 40, 2500))
+	assistant.SetTurnStats(valueobject.NewTurnStats(time.Minute, 10, 2500))
 	assistant.SetHeartbeat(valueobject.HeartbeatRef{Room: "c_watch", Run: "run_2"})
 	sent, err := valueobject.NewAttachment("file:///data/out/report.txt", "text/plain")
 	if err != nil {
@@ -290,7 +290,7 @@ func TestDecodeImportDocumentCurrentShape(t *testing.T) {
 	if a.FinishReason() != enum.FinishReasonToolCalls || a.InterruptCause() != enum.InterruptCauseUser {
 		t.Fatalf("finish = %q cause = %q", a.FinishReason(), a.InterruptCause())
 	}
-	if stats := a.TurnStats(); stats != (valueobject.TurnStats{DurationMS: 60000, AnswerTokens: 10, OutputSpanMS: 2500}) {
+	if stats := a.TurnStats(); stats != (valueobject.TurnStats{DurationMS: 60000, OutputTokens: 10, ModelMS: 2500}) {
 		t.Fatalf("turnStats = %+v, want duration 60000, tokens 10, span 2500", stats)
 	}
 	if hb := a.Heartbeat(); !hb.Set() || hb.Routine || hb.Room != "c_watch" || hb.Run != "run_2" {

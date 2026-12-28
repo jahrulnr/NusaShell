@@ -113,12 +113,6 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 		dir = ""
 	}
 	ctx = dservice.WithMachine(dservice.WithWorkspaceDir(ctx, dir), driver.Machine())
-	// The model's declared input modalities ride the context: a file tool
-	// attaches what this model can read and reads it for the model when it
-	// cannot — the model never has to know its own capability, and a turn
-	// that declares none keeps the old attach-and-let-the-encoder-degrade
-	// behaviour.
-	ctx = dservice.WithModelModalities(ctx, model.InputModalities())
 	// The room's own model id is updated only after the turn, so the head
 	// reads the model this turn really calls from here.
 	ctx = dservice.WithModelID(ctx, model.ID())
@@ -169,7 +163,21 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 			}
 		}
 	}
-	wireModel := model.ApplyUnknownContextDefaults()
+	// The wire model is the catalog entry as this room may use it: plus
+	// the input modalities this room already proved the provider refuses,
+	// so every request — this turn's sends, a fold, a keep-alive ping —
+	// encodes the same placeholders and the cache prefix stays stable.
+	// The tools bound below read the same model through the context: a
+	// file tool attaches what it can read and reads it for the model when
+	// it cannot — the model never has to know its own capability, and a
+	// turn that declares none keeps the old attach-and-let-the-encoder-
+	// degrade behaviour.
+	providerID := ""
+	if prov != nil {
+		providerID = prov.ID()
+	}
+	wireModel := conv.ModelInRoom(providerID, model.ApplyUnknownContextDefaults())
+	ctx = dservice.WithModelInputs(ctx, wireModel)
 	// The cache lifetime depends on the surface this turn's calls speak —
 	// the provider's style unless the model overrides it.
 	wireStyle := wireModel.Style()
@@ -302,13 +310,12 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 		hitMediaLimit = true
 	}
 	// The reply that closes a completed turn carries what the whole turn
-	// measured: turnStart is the turn's start, answerBytes the answer text
-	// every step appended — a local counter, not a slice index, because
-	// compaction shifts indexes. firstAnswerAt/lastAnswerAt bound the span
-	// the visible answer text arrived over, across every step.
+	// measured: turnStart is the turn's start, modelMS the time its model
+	// requests took, and outputTokens what they generated. Counters rather
+	// than a slice index, because compaction shifts indexes.
 	turnStart := time.Now()
-	answerBytes := 0
-	var firstAnswerAt, lastAnswerAt time.Time
+	var modelMS int64
+	outputTokens := 0
 	if err := d.startOutcome(ctx, conv); err != nil {
 		return err
 	}
@@ -347,7 +354,7 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 		// rate card where the reads pay for themselves.
 		if ccfg.CacheKeepAlive == "on" && lastRequestMessages > 0 && prov != nil && d.Providers != nil {
 			if pinger, ok := svc.(dservice.CachePinger); ok && pinger.CanPingCache(prov, wireModel) {
-				if pings := wireModel.Pricing().CachePings(); pings > 0 {
+				if pings := wireModel.CachePings(); pings > 0 {
 					warm.Ping = d.cachePing(ctx, convID, conv.RequestCopy(lastRequestMessages, lastRequestTools), driver, prov, wireModel, wireStyle, svc)
 					warm.MaxPings = pings
 				}
@@ -537,24 +544,9 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 		var streamCancel context.CancelFunc
 		var parts []entity.MessagePart
 		captureEvent := func(ev event.TurnEvent) {
-			// The arrival stamp is taken at the protocol boundary — before
-			// the journal gate — so the span measures when the text
-			// reached the turn, not when it became durable. Only visible
-			// answer deltas open or extend it; reasoning, tools, and the
-			// finish frame do not.
-			var arrived time.Time
-			if ev.Kind() == enum.TurnEventDelta && ev.Delta() != "" {
-				arrived = time.Now()
-			}
 			if !rs.record(streamCtx, ev) {
 				streamCancel()
 				return
-			}
-			if !arrived.IsZero() {
-				if firstAnswerAt.IsZero() {
-					firstAnswerAt = arrived
-				}
-				lastAnswerAt = arrived
 			}
 			switch ev.Kind() {
 			case enum.TurnEventDelta, enum.TurnEventReasoning, enum.TurnEventReasoningSummary:
@@ -603,7 +595,12 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 				conv.MediaCount(enum.ModalityImage), model.ID(), limit))
 		}
 		offlineBudget := offlineCap
-		for attempt := 0; ; {
+		// sendOnce runs one provider call for the step: fresh stream
+		// context and output capture, the cache-clock re-arm, and the
+		// usage accounting a clean call earns. The media-refusal probes
+		// below reuse it with a model that refuses the probed modalities;
+		// the journal-error latch stays with the caller.
+		sendOnce := func(m entity.Model) error {
 			// Output capture resets per attempt: a retried call rebuilds
 			// parts from its own stream, so nothing the failed attempt
 			// showed can splice into the answer this one commits.
@@ -612,7 +609,8 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 			// The cache lifetime counts from the request's start, so the
 			// stamp is taken before the call, not after it returns.
 			callStarted := time.Now()
-			err = svc.Send(valueobject.WithCallPurpose(streamCtx, enum.CallPurposeTurn), conv, prov, bearerToken, bearerAccountID, wireModel, captureEvent)
+			outputBefore := conv.Usage().OutputTokens()
+			e := svc.Send(valueobject.WithCallPurpose(streamCtx, enum.CallPurposeTurn), conv, prov, bearerToken, bearerAccountID, m, captureEvent)
 			// The stream is over — journal writes already rode their own
 			// detached ctx, so the child can die with the call.
 			streamCancel()
@@ -622,111 +620,215 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 			if prov != nil {
 				endpoint = prov.Endpoint()
 			}
-			cacheExpiresAt = callStarted.Add(wireModel.PromptCacheLifetime(wireStyle, endpoint, conv.PromptCacheRejected()))
+			cacheExpiresAt = callStarted.Add(m.PromptCacheLifetime(wireStyle, endpoint, conv.PromptCacheRejected()))
 			added = conv.Messages()[before:]
-			if rs.err != nil {
-				// The journal refused mid-stream: the latch wins over
-				// whatever the adapter returned. Any suffix it appended
-				// is uncommitted — no domain rollback exists, so it
-				// stays in memory only and the storage error ends the
-				// turn before AppendMessage, Save, or tool execution.
-				// The durable journal prefix remains for startup
-				// recovery; it is deliberately not cleared here.
-				return rs.err
-			}
-			callError := apperror.As(err)
-			canceled = err != nil && (ctx.Err() != nil || (callError.StatusCode() == 408 && !callError.IsUpstream()))
-			if err == nil || canceled {
-				break
-			}
-			status := callError.StatusCode()
-			transient := status == 429 || status >= 500 || (status == 408 && callError.IsUpstream())
-			if callError.Code() == "dns_not_found" {
-				transient = false
-			}
-			// Only an attempt that produced no durable reply may retry:
-			// the client still discards that empty segment on retry_wait.
-			// Once output has journaled, the durable shadow already holds
-			// what the owner watched, so replaying the call would double it;
-			// the failure surfaces with the partial instead. A message the
-			// call already appended blocks the retry the same way.
-			if !transient || len(added) > 0 || rs.started {
-				break
-			}
-			// A provider that cannot be reached while the host itself is
-			// offline is a wait, not a provider failure to burn retries on.
-			// Streamed output excludes the probe: once upstream answered,
-			// the failure is the provider's even when the network then drops.
-			networkFailure := !callError.IsUpstream() && status >= 502 && status <= 504
-			dnsFailure := callError.Code() == "dns_timeout" || callError.Code() == "dns_failure"
-			if (networkFailure || dnsFailure) && !rs.started && d.Network != nil {
-				endpoint := ""
-				if prov != nil {
-					endpoint = prov.Endpoint()
-				}
-				online := d.Network.Online(ctx, endpoint)
-				if dnsFailure {
-					online = d.Network.EndpointResolves(ctx, endpoint)
-				}
-				if !online {
-					if onEvent != nil {
-						onEvent(event.NewStatusEvent(enum.TurnStatusOffline, 0))
+			if e == nil {
+				// A failed attempt counts neither its time nor its tokens. A
+				// provider that reports no usage leaves the streamed bytes.
+				modelMS += time.Since(callStarted).Milliseconds()
+				generated := conv.Usage().OutputTokens() - outputBefore
+				if generated <= 0 {
+					bytes := 0
+					for _, p := range parts {
+						bytes += len(p.Text)
 					}
-					started := time.Now()
-					for {
-						spent := time.Since(started)
-						if ctx.Err() != nil {
-							return apperror.New(408, "turn canceled", ctx.Err())
+					for i := range added {
+						if len(parts) == 0 {
+							bytes += len(added[i].Content())
 						}
-						remaining := offlineBudget - spent
-						if remaining <= 0 {
-							err = apperror.NewCoded(503, "offline", "no internet connection", nil)
-							break
-						}
-						wait := min(offlinePoll, remaining)
-						timer := time.NewTimer(wait)
-						select {
-						case <-ctx.Done():
-							timer.Stop()
-							return apperror.New(408, "turn canceled", ctx.Err())
-						case <-timer.C:
-						}
-						if d.Network.Online(ctx, endpoint) {
-							offlineBudget -= time.Since(started)
-							break
+						for _, tc := range added[i].ToolCalls() {
+							bytes += len(tc.Input())
 						}
 					}
-					if apperror.As(err).Code() == "offline" {
-						break
-					}
-					// The wait is outside the retry budget: the next provider
-					// call is still the same attempt, taken the moment the
-					// network answers.
-					continue
+					generated = bytes / 4
 				}
+				outputTokens += generated
 			}
-			if attempt == len(sendRetryBackoff) {
-				break
-			}
-			// A provider-asked wait (Retry-After) wins over our own
-			// backoff — but only inside maxRateLimitWait. Past that the
-			// provider is dead for a duration no turn should sit out; the
-			// error surfaces so the user's retry or provider change decides.
-			wait := sendRetryBackoff[attempt]
-			var delayed interface{ RetryAfter() time.Duration }
-			if errors.As(err, &delayed) && delayed.RetryAfter() > wait {
-				if delayed.RetryAfter() > maxRateLimitWait {
+			return e
+		}
+		// sendWithRetries runs the bounded transient-retry loop for one
+		// model: rate limits, 5xx, and transport failures wait out
+		// sendRetryBackoff while the offline wait covers a dead network.
+		// It returns the call's error and cancel classification, plus an
+		// abort error for the exits that must leave the turn at once —
+		// a journal refusal or a dead context — exactly as the inline
+		// loop's returns did. The media-refusal probes below reuse it
+		// with a model that refuses the probed modalities, so a transient
+		// probe failure rides the same retry path.
+		sendWithRetries := func(m entity.Model) (err error, canceled bool, abort error) {
+			for attempt := 0; ; {
+				err = sendOnce(m)
+				if rs.err != nil {
+					// The journal refused mid-stream: the latch wins over
+					// whatever the adapter returned. Any suffix it appended
+					// is uncommitted — no domain rollback exists, so it
+					// stays in memory only and the storage error ends the
+					// turn before AppendMessage, Save, or tool execution.
+					// The durable journal prefix remains for startup
+					// recovery; it is deliberately not cleared here.
+					return nil, false, rs.err
+				}
+				callError := apperror.As(err)
+				canceled = err != nil && (ctx.Err() != nil || (callError.StatusCode() == 408 && !callError.IsUpstream()))
+				if err == nil || canceled {
 					break
 				}
-				wait = delayed.RetryAfter()
+				status := callError.StatusCode()
+				transient := status == 429 || status >= 500 || (status == 408 && callError.IsUpstream())
+				if callError.Code() == "dns_not_found" {
+					transient = false
+				}
+				// Only an attempt that produced no durable reply may retry:
+				// the client still discards that empty segment on retry_wait.
+				// Once output has journaled, the durable shadow already holds
+				// what the owner watched, so replaying the call would double it;
+				// the failure surfaces with the partial instead. A message the
+				// call already appended blocks the retry the same way.
+				if !transient || len(added) > 0 || rs.started {
+					break
+				}
+				// A provider that cannot be reached while the host itself is
+				// offline is a wait, not a provider failure to burn retries on.
+				// Streamed output excludes the probe: once upstream answered,
+				// the failure is the provider's even when the network then drops.
+				networkFailure := !callError.IsUpstream() && status >= 502 && status <= 504
+				dnsFailure := callError.Code() == "dns_timeout" || callError.Code() == "dns_failure"
+				if (networkFailure || dnsFailure) && !rs.started && d.Network != nil {
+					endpoint := ""
+					if prov != nil {
+						endpoint = prov.Endpoint()
+					}
+					online := d.Network.Online(ctx, endpoint)
+					if dnsFailure {
+						online = d.Network.EndpointResolves(ctx, endpoint)
+					}
+					if !online {
+						if onEvent != nil {
+							onEvent(event.NewStatusEvent(enum.TurnStatusOffline, 0))
+						}
+						started := time.Now()
+						for {
+							spent := time.Since(started)
+							if ctx.Err() != nil {
+								return nil, false, apperror.New(408, "turn canceled", ctx.Err())
+							}
+							remaining := offlineBudget - spent
+							if remaining <= 0 {
+								err = apperror.NewCoded(503, "offline", "no internet connection", nil)
+								break
+							}
+							wait := min(offlinePoll, remaining)
+							timer := time.NewTimer(wait)
+							select {
+							case <-ctx.Done():
+								timer.Stop()
+								return nil, false, apperror.New(408, "turn canceled", ctx.Err())
+							case <-timer.C:
+							}
+							if d.Network.Online(ctx, endpoint) {
+								offlineBudget -= time.Since(started)
+								break
+							}
+						}
+						if apperror.As(err).Code() == "offline" {
+							break
+						}
+						// The wait is outside the retry budget: the next provider
+						// call is still the same attempt, taken the moment the
+						// network answers.
+						continue
+					}
+				}
+				if attempt == len(sendRetryBackoff) {
+					break
+				}
+				// A provider-asked wait (Retry-After) wins over our own
+				// backoff — but only inside maxRateLimitWait. Past that the
+				// provider is dead for a duration no turn should sit out; the
+				// error surfaces so the user's retry or provider change decides.
+				wait := sendRetryBackoff[attempt]
+				var delayed interface{ RetryAfter() time.Duration }
+				if errors.As(err, &delayed) && delayed.RetryAfter() > wait {
+					if delayed.RetryAfter() > maxRateLimitWait {
+						break
+					}
+					wait = delayed.RetryAfter()
+				}
+				// The owner sees the pause for what it is — a provider asking
+				// for quiet, not a stalled stream. A retry is a model call too,
+				// so the owner's pacing is a floor under it.
+				if err := d.pace(ctx, enum.TurnStatusRetryWait, wait, onEvent); err != nil {
+					return nil, false, err
+				}
+				attempt++
 			}
-			// The owner sees the pause for what it is — a provider asking
-			// for quiet, not a stalled stream. A retry is a model call too,
-			// so the owner's pacing is a floor under it.
-			if err := d.pace(ctx, enum.TurnStatusRetryWait, wait, onEvent); err != nil {
-				return err
+			return err, canceled, nil
+		}
+		err, canceled, abort := sendWithRetries(wireModel)
+		if abort != nil {
+			return abort
+		}
+		// A provider that refuses the request over its media answers a
+		// client-error status before anything was sent back: resend
+		// without one refused modality at a time — newest attachment
+		// first — and the send that lands proves what it would not take.
+		// The room learns the refusal, so this turn's later steps, the
+		// next turn, folds, and keep-alive pings all encode the same
+		// placeholders. A probe is a normal send — no backoff — and a
+		// transient failure inside one still rides the retry path with
+		// the probe model in place.
+		if err != nil && !canceled && len(added) == 0 && !rs.started && apperror.ContentRefusalStatus(apperror.As(err).StatusCode()) {
+			original := err
+			modelID := model.ID()
+			for _, set := range mediaProbeSets(conv.ModelReplay(), wireModel) {
+				if ctx.Err() != nil || canceled || len(added) > 0 || rs.started {
+					break
+				}
+				probeModel := wireModel.RefusingInput(set)
+				perr, pcanceled, pabort := sendWithRetries(probeModel)
+				if pabort != nil {
+					return pabort
+				}
+				canceled = pcanceled
+				if perr == nil {
+					for _, mod := range set {
+						conv.RefuseInput(providerID, modelID, mod)
+					}
+					wireModel = probeModel
+					ctx = dservice.WithModelInputs(ctx, wireModel)
+					if d.Log != nil {
+						d.Log.Info("provider refused media inputs; resending without them",
+							"conversation", convID, "provider", providerID, "model", modelID,
+							"modalities", set)
+					}
+					// The learning is room state: persist it now, so a
+					// crash before the step commits cannot send the
+					// refused media again. Meta carries it; messages
+					// are untouched by Save.
+					if serr := d.Convs.Save(context.WithoutCancel(ctx), conv); serr != nil {
+						return serr
+					}
+					err = nil
+					canceled = false
+					break
+				}
+				err = perr
+				// A probe that got anything back — a message appended or
+				// the stream opened — or one whose failure is not a
+				// content refusal proves nothing about the media: no
+				// further set is worth a request.
+				if len(added) > 0 || rs.started || !apperror.ContentRefusalStatus(apperror.As(perr).StatusCode()) {
+					break
+				}
 			}
-			attempt++
+			// Every probe failed the same way the original did — nothing
+			// appended, nothing streamed — so the turn surfaces the
+			// refusal the original request met, not the last probe's,
+			// and learns nothing: the next turn probes again. Any other
+			// probe outcome is the error the turn reports.
+			if err != nil && !canceled && len(added) == 0 && !rs.started && apperror.ContentRefusalStatus(apperror.As(err).StatusCode()) {
+				err = original
+			}
 		}
 		// The last cleanly ended call leaves the request a keep-alive ping
 		// may resend; a failed or canceled one leaves nothing worth
@@ -837,7 +939,6 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 		for i := range added {
 			if added[i].Role() == enum.RoleAssistant {
 				added[i].SetAuthor(author)
-				answerBytes += len(added[i].Content())
 			}
 		}
 		persistCtx := ctx
@@ -877,7 +978,7 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 				// step that still owes tool output, records none.
 				if conv.Terminal() == "completed" && len(pendingCalls(added[stampIdx])) == 0 {
 					stampNoReply(ctx, origin, &added[i])
-					added[i].SetTurnStats(valueobject.NewTurnStats(time.Since(turnStart), answerBytes, lastAnswerAt.Sub(firstAnswerAt).Milliseconds()))
+					added[i].SetTurnStats(valueobject.NewTurnStats(time.Since(turnStart), outputTokens, modelMS))
 				}
 				if err := rs.persist(persistCtx, &added[i]); err != nil {
 					return err

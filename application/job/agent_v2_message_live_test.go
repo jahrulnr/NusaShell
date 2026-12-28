@@ -142,11 +142,11 @@ func TestAgentV2MessageLiveTurnStoresTheLatestUpsert(t *testing.T) {
 	if !rec.OutputEstimated {
 		t.Fatalf("output estimated = false, want true (the scenario reports no usage): %+v", rec)
 	}
-	if want := len(v2LastAnswerText) / 4; rec.Output != want {
+	if want := (len(v2ThoughtText) + len(v2LastAnswerText)) / 4; rec.Output != want {
 		t.Fatalf("output estimate = %d, want %d (the last text counted once)", rec.Output, want)
 	}
-	if rec.OutputSpanMS <= 0 {
-		t.Fatalf("output span = %d, want > 0", rec.OutputSpanMS)
+	if rec.ModelMS <= 0 {
+		t.Fatalf("output span = %d, want > 0", rec.ModelMS)
 	}
 	// TTFT is not asserted here: this agent answers within the same
 	// millisecond as the prompt write on a fast host, and the row's zero then

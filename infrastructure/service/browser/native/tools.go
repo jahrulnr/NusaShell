@@ -149,9 +149,9 @@ func (c *Client) State(ctx context.Context, roomID, tabID string) (dservice.Nati
 	return state, nil
 }
 
-// Navigate loads url in the tab and returns its new page.
-func (c *Client) Navigate(ctx context.Context, roomID, tabID, url string) (dservice.BrowserPage, error) {
-	return c.pageTool(ctx, "native_browser_navigate", navigateArgs{RoomID: roomID, TabID: tabID, URL: url})
+// Navigate loads load's address in the tab and returns its page.
+func (c *Client) Navigate(ctx context.Context, roomID, tabID string, load dservice.BrowserLoad) (dservice.BrowserPage, error) {
+	return c.pageTool(ctx, "native_browser_navigate", navigateArgs{RoomID: roomID, TabID: tabID, URL: load.URL, Wait: load.Wait})
 }
 
 // History moves one entry back (-1) or forward (1); any other delta is a
@@ -585,6 +585,7 @@ type navigateArgs struct {
 	RoomID string `json:"roomId"`
 	TabID  string `json:"tabId"`
 	URL    string `json:"url"`
+	Wait   bool   `json:"wait"`
 }
 
 type historyArgs struct {
@@ -895,9 +896,12 @@ type pageJSON struct {
 	Width   *int    `json:"width"`
 	Height  *int    `json:"height"`
 	Loading *bool   `json:"loading"`
-	// A shell that predates these reads as no history and no failure.
-	CanGoBack    bool `json:"canGoBack"`
-	CanGoForward bool `json:"canGoForward"`
+	// A shell that predates these reads as no history, no failure, no
+	// pending address, and no requested address.
+	PendingURL   *string `json:"pendingUrl"`
+	RequestedURL *string `json:"requestedUrl"`
+	CanGoBack    bool    `json:"canGoBack"`
+	CanGoForward bool    `json:"canGoForward"`
 	Error        *struct {
 		URL  string `json:"url"`
 		Code string `json:"code"`
@@ -912,6 +916,12 @@ func (p pageJSON) page() (dservice.BrowserPage, error) {
 		URL: *p.URL, Title: *p.Title,
 		Width: *p.Width, Height: *p.Height, Loading: *p.Loading,
 		CanGoBack: p.CanGoBack, CanGoForward: p.CanGoForward,
+	}
+	if p.PendingURL != nil {
+		page.PendingURL = *p.PendingURL
+	}
+	if p.RequestedURL != nil {
+		page.RequestedURL = *p.RequestedURL
 	}
 	if p.Error != nil {
 		page.Error = dservice.NewBrowserLoadError(p.Error.URL, p.Error.Code)

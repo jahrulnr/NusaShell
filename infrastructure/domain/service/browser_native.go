@@ -155,7 +155,7 @@ type NativeBrowser interface {
 	Show(ctx context.Context, roomID, tabID string) (BrowserPage, error)
 	Close(ctx context.Context, roomID, tabID string) error
 	State(ctx context.Context, roomID, tabID string) (NativeTabState, error)
-	Navigate(ctx context.Context, roomID, tabID, url string) (BrowserPage, error)
+	Navigate(ctx context.Context, roomID, tabID string, load BrowserLoad) (BrowserPage, error)
 	// History moves one entry back (-1) or forward (1); any other delta
 	// is a Core bug and fails before the call.
 	History(ctx context.Context, roomID, tabID string, delta int) (BrowserPage, error)

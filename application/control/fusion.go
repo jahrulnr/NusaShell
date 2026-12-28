@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -547,6 +546,7 @@ func (a *App) awaitReport(ctx context.Context, self, sideID string, before int, 
 			if out != nil {
 				out["released"] = "waiting_on_owner"
 				out["next"] = "The sidekick waits on the owner's permission (" + r.Title() + ") in its own thread. Tell the owner plainly. You can end this turn; the sidekick stays paused until the owner answers."
+				a.readSidekickCompletion(ctx, self, sideID, "permission:"+r.ID())
 			}
 			return out, err
 		}
@@ -633,8 +633,19 @@ func (a *App) questionRelease(ctx context.Context, self, sideID string, q valueo
 		} else {
 			out["next"] = next + "You can end your turn while the question is open."
 		}
+		// The release already told the lead this question: its parked
+		// record must not wake the room for it again.
+		a.readSidekickCompletion(ctx, self, sideID, "question:"+q.ID())
 	}
 	return out, err
+}
+
+// readSidekickCompletion acknowledges the exact occurrence delivered by a
+// wait, even when the async publisher has yet to record it.
+func (a *App) readSidekickCompletion(ctx context.Context, self, sideID, occurrence string) {
+	if ctx.Err() == nil && a.completionRead != nil {
+		a.completionRead(self, []dservice.Completion{{Source: "sidekick", ID: sideID, Occurrence: occurrence}})
+	}
 }
 
 // untoldQuestion answers the first open request for input in the sidekick
@@ -722,6 +733,9 @@ func (a *App) SidekickAnswer(ctx context.Context, self string, in AnswerInput) (
 		retell()
 		return nil, err
 	}
+	// The lead gave this answer itself, so the question's parked record is
+	// read: a turn that fails after this call must not tell the lead about it.
+	a.readSidekickCompletion(ctx, self, side.ID, "question:"+id)
 	return map[string]any{
 		"answered": true, "id": id, "action": in.Action,
 		"sidekick": a.thread(ctx, self, side), "runtime": sidekickRuntime(f),
@@ -789,39 +803,37 @@ func toolStatus(c entity.ToolCall) string {
 // stands in for the report. reportSeq names that reply in the thread, for a
 // read of the whole text when it is cut.
 func (a *App) report(ctx context.Context, self, sideID string, done bool) (map[string]any, error) {
+	var settled valueobject.TurnFact
+	if done && a.completionRead != nil {
+		settled = a.turns.LastFinishedTurn(sideID)
+	}
 	info, err := a.rooms.Info(ctx, sideID)
 	if err != nil {
 		return nil, err
 	}
-	start := max(info.MessageCount-maxRead, 0)
+	start := max(info.MessageCount-entity.HandoffWindow, 0)
 	hist, err := a.rooms.History(ctx, sideID, start, info.MessageCount)
 	if err != nil {
 		return nil, err
 	}
-	// The latest handoff is the last message the lead wrote; everything
-	// after it is the sidekick's work on it. Server payloads — reminders,
-	// nudges, checkpoints — are user-role lines too but never the lead's.
-	from := 0
-	for i, h := range slices.Backward(hist) {
-		if h.Role() == enum.RoleUser && !h.UserType().SystemPayload() {
-			from = i + 1
-			break
-		}
-	}
-	final, reportSeq, tools := "", 0, []toolObservation{}
+	// The latest handoff is the last input someone wrote; everything after
+	// it is the sidekick's work on it — the domain's one rule, shared with
+	// the turn fact that names where the report landed.
+	from := entity.HandoffStart(hist)
+	final, reportID, reportSeq, tools := "", "", 0, []toolObservation{}
 	for i := from; i < len(hist); i++ {
 		m := hist[i]
 		if m.Role() != enum.RoleAssistant {
 			continue
-		}
-		if text := m.Closing(); text != "" {
-			final, reportSeq = text, start+i
 		}
 		for _, c := range m.ToolCalls() {
 			tools = append(tools, toolObservation{id: c.ID(), entry: toolEntry{
 				Name: c.Name(), Description: c.Activity(), Status: toolStatus(c),
 			}})
 		}
+	}
+	if idx, ok := entity.HandoffReport(hist); ok {
+		final, reportID, reportSeq = hist[idx].Closing(), hist[idx].ID(), start+idx
 	}
 	out := map[string]any{"sidekick": a.thread(ctx, self, info)}
 	if done {
@@ -842,6 +854,10 @@ func (a *App) report(ctx context.Context, self, sideID string, done bool) (map[s
 		}
 		out["status"] = status
 		out["toolCalls"] = calls
+		if settled.SidekickTurnID != "" && settled.SidekickReportID == reportID {
+			// An empty report ID on both sides covers a silent turn.
+			defer a.readSidekickCompletion(ctx, self, sideID, "turn:"+settled.SidekickTurnID)
+		}
 		if final == "" {
 			out["report"] = "The sidekick's turn ended without a written report (" + status + "). Read its thread for what it did, or send a new brief."
 			return out, nil

@@ -1,7 +1,7 @@
 // Chapter 2 of #453/#454: a fusion-owned room's chip, Model tab, and
 // freshness after a fusion edit.
 import { calls, mockApi, sleep, sockets } from './env.mjs';
-import { installDOM, doc } from './dom.mjs';
+import { installDOM, doc, Ev } from './dom.mjs';
 
 installDOM();
 import { before, beforeEach, test } from 'node:test';
@@ -371,4 +371,93 @@ test('12 fusion notice leaves agent-old catalog names unchanged', async () => {
   ws.serve({ type: 'resource.changed', payload: { kind: 'fusion', id: 'fus_pair' } });
   await sleep(400);
   assert.equal(sideEffort({ agentId: 'agent-old', options: [{ id: 'reasoning_effort', value: 'xhigh' }] }), 'Old Extra');
+});
+
+// An existing SSH room the owner moved back to "This computer" in the
+// picker is still on its machine until the next message carries the move:
+// agents and agent-carrying fusions stay listed, disabled, with the
+// ssh_move reason. A draft has no stored machine, so local picks stay open.
+test('13 ssh room moved to local: agents and agent fusions wait for the move', async () => {
+  state.fusions.items = [
+    { id: 'fus_acp', name: 'AcpApi', lead: { agentId: 'claude', modelId: 'opus' }, sidekick: { providerId: 'or', modelId: 'side-m' } },
+    { id: 'fus_cap', name: 'ApiAcp', lead: { providerId: 'or', modelId: 'lead-m' }, sidekick: { agentId: 'cursor', modelId: 'grok-4.7' } },
+    { id: 'fus_aap', name: 'ApiApi', lead: { providerId: 'or', modelId: 'lead-m' }, sidekick: { providerId: 'or', modelId: 'side-m' } },
+  ];
+  const room = {
+    id: 'c_ssh',
+    sel: { runtime: 'harness', agentId: '', providerId: 'or', modelId: 'lead-m', effort: 'default', upstream: '', environment: 'local', environmentTargetId: '' },
+    info: { runtime: 'harness', providerId: 'or', modelId: 'lead-m', environment: 'ssh', environmentTargetId: 'ssh_1' },
+    ctx: {},
+  };
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  try {
+    render(html`<${ModelBody} room=${room} onClose=${() => {}} />`, host);
+    await sleep(40);
+
+    const chip = (name) => [...host.querySelectorAll('button')].find((b) => b.textContent.trim() === name);
+    chip('Fusions').dispatchEvent(new Ev('click', { bubbles: true }));
+    await sleep(40);
+
+    const fusionRow = (name) => [...host.querySelectorAll('[data-fusion-row]')]
+      .find((b) => b.textContent.includes(name));
+    const reason = 'Send a message on this computer first';
+    for (const name of ['AcpApi', 'ApiAcp']) {
+      const row = fusionRow(name);
+      assert.ok(row, name + ' row missing');
+      assert.notEqual(row.getAttribute('disabled'), null, name + ' stayed enabled');
+      assert.equal(row.getAttribute('title'), reason, name + ' reason');
+    }
+    const api = fusionRow('ApiApi');
+    assert.ok(api, 'ApiApi row missing');
+    assert.equal(api.getAttribute('disabled'), null, 'ApiApi was disabled');
+
+    chip('All').dispatchEvent(new Ev('click', { bubbles: true }));
+    const search = host.querySelector('input[placeholder="Search models"]');
+    search.value = 'opus';
+    search.dispatchEvent(new Ev('input', { bubbles: true }));
+    await sleep(40);
+    const modelRows = [...host.querySelectorAll('[data-model-row]')];
+    assert.ok(modelRows.length > 0, 'no agent model rows for "opus"');
+    for (const row of modelRows) {
+      assert.notEqual(row.getAttribute('disabled'), null, 'agent row stayed enabled: ' + row.textContent);
+      assert.equal(row.getAttribute('title'), reason);
+    }
+
+    search.value = 'Lead Model';
+    search.dispatchEvent(new Ev('input', { bubbles: true }));
+    await sleep(40);
+    const lead = [...host.querySelectorAll('[data-model-row]')].find((b) => b.textContent.includes('Lead Model'));
+    assert.ok(lead, 'provider model row missing');
+    assert.equal(lead.getAttribute('disabled'), null, 'provider model was disabled');
+  } finally {
+    render(null, host);
+    host.remove();
+  }
+
+  // A draft has no stored machine: the same local pick leaves agents open.
+  const draft = {
+    id: '',
+    sel: { runtime: 'harness', agentId: '', providerId: 'or', modelId: 'lead-m', effort: 'default', upstream: '', environment: 'local', environmentTargetId: '' },
+    info: {},
+    ctx: {},
+  };
+  const host2 = doc.createElement('div');
+  doc.body.appendChild(host2);
+  try {
+    render(html`<${ModelBody} room=${draft} onClose=${() => {}} />`, host2);
+    await sleep(40);
+    const search = host2.querySelector('input[placeholder="Search models"]');
+    search.value = 'opus';
+    search.dispatchEvent(new Ev('input', { bubbles: true }));
+    await sleep(40);
+    const rows = [...host2.querySelectorAll('[data-model-row]')];
+    assert.ok(rows.length > 0, 'draft: no agent model rows for "opus"');
+    for (const row of rows) {
+      assert.equal(row.getAttribute('disabled'), null, 'draft agent row disabled: ' + row.textContent);
+    }
+  } finally {
+    render(null, host2);
+    host2.remove();
+  }
 });

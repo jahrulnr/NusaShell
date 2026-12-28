@@ -179,8 +179,8 @@ func TestSkillManageExecutePropagatesUseCaseError(t *testing.T) {
 }
 
 // A merge call carries its sources and its read citation through to the use
-// case: the survivor's name, the skills it absorbs with their digests, and
-// the evidence kind the validator proves against the pass's read log.
+// case: the survivor's name, the skills it absorbs by name alone, and the
+// evidence kind the validator proves against the pass's read log.
 func TestSkillManageExecuteMapsMergeSourcesAndReadEvidence(t *testing.T) {
 	var got ManageRequest
 	tool, err := NewSkillManageTool(func(_ context.Context, in ManageRequest) (ManageResponse, error) {
@@ -194,8 +194,8 @@ func TestSkillManageExecuteMapsMergeSourcesAndReadEvidence(t *testing.T) {
 		"action":"merge","name":"release-notes","description":"Use when writing release notes",
 		"body":"## Steps\n1. read the log\n2. group by area",
 		"files":[{"path":"references/layout.md","content":"# Layout","evidence":{"kind":"quote","quote":"group it like the last notes"}}],
-		"sources":[{"name":"release-digest","digest":"abc123"}],
-		"evidence":{"kind":"read","skill":"release-notes","digest":"abc123"},"reason":"same class as a live skill"}`, enum.TooltypeOrigin)
+		"sources":["release-digest"],
+		"evidence":{"kind":"read","skill":"release-notes"},"reason":"same class as a live skill"}`, enum.TooltypeOrigin)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,10 +206,10 @@ func TestSkillManageExecuteMapsMergeSourcesAndReadEvidence(t *testing.T) {
 	if got.Action != "merge" || got.Name != "release-notes" {
 		t.Fatalf("request = %+v", got)
 	}
-	if len(got.Sources) != 1 || got.Sources[0].Name != "release-digest" || got.Sources[0].Digest != "abc123" {
+	if len(got.Sources) != 1 || got.Sources[0] != "release-digest" {
 		t.Fatalf("sources = %+v", got.Sources)
 	}
-	if got.Evidence.Kind != "read" || got.Evidence.Skill != "release-notes" || got.Evidence.Digest != "abc123" {
+	if got.Evidence.Kind != "read" || got.Evidence.Skill != "release-notes" {
 		t.Fatalf("evidence = %+v", got.Evidence)
 	}
 	if !strings.Contains(res.Text, "sprop_3") {

@@ -21,9 +21,10 @@ func TestMemoriesStayOnTheirMachine(t *testing.T) {
 		}
 		ctx := context.Background()
 		threads := map[string]string{"c_proj": "local", "c_ssh_a": "ssh:st_a", "c_ssh_b": "ssh:st_b"}
+		scopes := map[string]string{"c_proj": "project:p_1", "c_ssh_a": "global", "c_ssh_b": "global"}
 		for conv, machine := range threads {
 			res, err := app.Save(ctx, conv, SaveInput{Name: "nginx", Type: "reference", Description: "deploy root of " + conv, Body: "deploy body of " + conv})
-			if err != nil || !res.Created || res.Memory.Machine != machine || res.Memory.Scope != "project:p_1" {
+			if err != nil || !res.Created || res.Memory.Machine != machine || res.Memory.Scope != scopes[conv] {
 				t.Fatalf("%s: %+v %v", conv, res, err)
 			}
 			for _, s := range res.Similar {
@@ -46,8 +47,18 @@ func TestMemoriesStayOnTheirMachine(t *testing.T) {
 				}
 			}
 			// Only a thread away from this computer is told which lines are
-			// about its machine.
-			if away := machine != "local"; strings.Contains(idx, "- nginx [project] (this machine) — ") != away || strings.Contains(idx, "over SSH") != away {
+			// about its machine; a project thread's line keeps the project
+			// scope, a project-less SSH thread's falls back to global.
+			away := machine != "local"
+			label := "global"
+			if !away {
+				label = "project"
+			}
+			mark := "- nginx [" + label + "]"
+			if away {
+				mark += " (this machine)"
+			}
+			if !strings.Contains(idx, mark+" — ") || strings.Contains(idx, "over SSH") != away {
 				t.Fatalf("%s machine marks:\n%s", conv, idx)
 			}
 			byName, err := app.Recall(ctx, conv, RecallInput{Names: []string{"nginx"}})
@@ -74,7 +85,7 @@ func TestSaveMarkAndForgetPickAMachine(t *testing.T) {
 	ctx := context.Background()
 	save := func(conv, machine, body string) SaveResult {
 		t.Helper()
-		res, err := app.Save(ctx, conv, SaveInput{Name: "freeze", Type: "project", Machine: machine, Description: "d", Body: body})
+		res, err := app.Save(ctx, conv, SaveInput{Name: "freeze", Type: "user", Machine: machine, Description: "d", Body: body})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -145,7 +156,7 @@ func TestSuggestionsCarryTheMachine(t *testing.T) {
 	if m, err := app.repo.Get(ctx, v.AcceptedID); err != nil || m.Machine().String() != "ssh:st_a" {
 		t.Fatalf("accepted memory: %v %v", m, err)
 	}
-	if _, why := suggest("c_ssh_b", suggestion{Op: "stale", Scope: "project", Name: "root", Reason: "moved"}); why == "" {
+	if _, why := suggest("c_ssh_b", suggestion{Op: "stale", Scope: "global", Name: "root", Reason: "moved"}); why == "" {
 		t.Fatal("a thread suggested a change to another machine's memory")
 	}
 }

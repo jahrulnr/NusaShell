@@ -131,9 +131,9 @@ func (r *ConversationRepository) PendingCompletions(ctx context.Context, convID 
 	return book.Pending, nil
 }
 
-// ClearCompletions drops the rendered records and keeps their keys: an exit the
-// room has already read must not be parked again by a replay.
-func (r *ConversationRepository) ClearCompletions(ctx context.Context, convID string, keys []string) error {
+// AcknowledgeCompletions records read keys even if a publisher has yet to
+// write them and drops any matching pending records in the same transaction.
+func (r *ConversationRepository) AcknowledgeCompletions(ctx context.Context, convID string, list []valueobject.Completion) error {
 	if err := validID(convID); err != nil {
 		return err
 	}
@@ -149,16 +149,31 @@ func (r *ConversationRepository) ClearCompletions(ctx context.Context, convID st
 	defer unlock()
 
 	dir := r.convDir(convID)
-	book, ok, err := readCompletions(dir)
+	if _, err := os.Stat(filepath.Join(dir, metaFile)); errors.Is(err, os.ErrNotExist) {
+		return apperror.NewNotFoundError("conversation "+convID, err)
+	} else if err != nil {
+		return err
+	}
+	book, _, err := readCompletions(dir)
 	if err != nil {
 		return err
 	}
-	if !ok {
-		return nil
+	seen := len(book.Seen)
+	known := make(map[string]bool, seen)
+	for _, k := range book.Seen {
+		known[k.key()] = true
 	}
-	drop := make(map[string]bool, len(keys))
-	for _, k := range keys {
-		drop[k] = true
+	drop := make(map[string]bool, len(list))
+	for _, c := range list {
+		if c.Source == "" || c.ID == "" {
+			continue
+		}
+		key := c.Key()
+		drop[key] = true
+		if !known[key] {
+			known[key] = true
+			book.Seen = append(book.Seen, completionKey{Source: c.Source, ID: c.ID, Occurrence: c.Occurrence})
+		}
 	}
 	kept := book.Pending[:0]
 	for _, c := range book.Pending {
@@ -166,8 +181,7 @@ func (r *ConversationRepository) ClearCompletions(ctx context.Context, convID st
 			kept = append(kept, c)
 		}
 	}
-	if len(kept) == len(book.Pending) {
-		// Nothing rendered here: the book stays as it was, byte for byte.
+	if len(kept) == len(book.Pending) && len(book.Seen) == seen {
 		return nil
 	}
 	book.Pending = kept

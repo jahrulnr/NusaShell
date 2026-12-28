@@ -57,7 +57,7 @@ func router(t *testing.T) *gin.Engine {
 			At: now.Add(-30 * time.Minute), ConversationID: "room-gone",
 			Runtime: enum.RuntimeAgent, RuntimeID: "claude", Model: "opus", Purpose: enum.CallPurposeTurn,
 			Failed: true, StatusCode: 429, ErrorKind: "too_many_requests", Error: "rate limited",
-			Input: 10, Output: 5, OutputEstimated: true, DurationMS: 500, OutputSpanMS: 250,
+			Input: 10, Output: 5, OutputEstimated: true, DurationMS: 500, ModelMS: 250,
 		},
 	})
 }
@@ -177,7 +177,7 @@ func TestCallsHappyPathAndNext(t *testing.T) {
 	if row["runtime"] != "agent" || row["failed"] != true || row["errorKind"] != "too_many_requests" || row["costUsd"] != nil {
 		t.Fatalf("newest row: %v", row)
 	}
-	if row["outputEstimated"] != true || row["outputSpanMs"] != float64(250) {
+	if row["outputEstimated"] != true || row["modelMs"] != float64(250) {
 		t.Fatalf("agent telemetry fields: %v", row)
 	}
 	if row["costEstimated"] != false {

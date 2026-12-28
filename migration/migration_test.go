@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -2466,5 +2467,62 @@ func TestMigration0081ModelCallKeepalive(t *testing.T) {
 		if !indexes[want] {
 			t.Fatalf("index %s missing after the rebuild (have %v)", want, indexes)
 		}
+	}
+}
+
+// Migration 0082 turns the answer-text span into the model time: a harness
+// row's is its request, and an agent row's old span measured something else,
+// so it reads unmeasured.
+func TestMigration0082ModelCallModelMS(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "app.db")
+	db, err := store.Open(ctx, path, fsUpTo(t, 81))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO model_calls(at_ms,runtime,runtime_id,purpose,output,duration_ms,output_span_ms)
+		VALUES(1,'harness','p','turn',50,2000,0),(2,'agent','claude','turn',60,9000,87)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if db, err = store.Open(ctx, path, fsUpTo(t, 82)); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for at, want := range map[int]int{1: 2000, 2: 0} {
+		var got, output int
+		if err := db.QueryRowContext(ctx, `SELECT model_ms, output FROM model_calls WHERE at_ms=?`, at).Scan(&got, &output); err != nil {
+			t.Fatal(err)
+		}
+		if got != want || output == 0 {
+			t.Errorf("row %d: model_ms = %d output = %d, want model_ms %d and its output kept", at, got, output, want)
+		}
+	}
+}
+
+// Migration 0083 adds skill_build_outcomes: one row per builder room, its
+// result limited to installed or refused.
+func TestMigration0083SkillBuildOutcomes(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "app.db")
+	cols := columnNames(t, fsUpTo(t, 83), path, "skill_build_outcomes")
+	want := []string{"room_id", "result", "skill", "reason", "change_id", "updated_at"}
+	if !slices.Equal(cols, want) {
+		t.Fatalf("skill_build_outcomes columns = %v, want %v", cols, want)
+	}
+	db, err := store.Open(ctx, path, fsUpTo(t, 83))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(ctx, `INSERT INTO skill_build_outcomes(room_id,result,skill,updated_at)
+		VALUES('c1','refused','demo',1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO skill_build_outcomes(room_id,result,skill,updated_at)
+		VALUES('c2','bogus','demo',1)`); err == nil {
+		t.Fatal("a result outside installed/refused was accepted")
 	}
 }

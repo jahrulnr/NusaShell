@@ -159,7 +159,7 @@ func (m *Manager) SwitchProfile(ctx context.Context, conversationID, profile str
 		return nil, err
 	}
 	if url != "" && url != "about:blank" {
-		_ = active.Navigate(ctx, url)
+		_ = active.Navigate(ctx, dservice.BrowserLoad{URL: url, Wait: true})
 	}
 	return active, nil
 }

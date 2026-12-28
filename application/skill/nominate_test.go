@@ -178,6 +178,43 @@ func TestNominateGateBusyPassesThrough(t *testing.T) {
 	}
 }
 
+// A learned library with no room refuses the nomination before a build
+// starts — and the refusal spends none of today's nominations: the next
+// call, once room exists, starts.
+func TestNominateLibraryFull(t *testing.T) {
+	conv, passes := nominateRoom(t)
+	deps, bd := nominateDeps(t, conv, passes, 2, 0)
+	full := true
+	bd.library = func(context.Context) (int, int, error) {
+		if full {
+			return 1 << 20, 1 << 20, nil
+		}
+		return 0, 1 << 20, nil
+	}
+	in := NominateInput{
+		Topic: "t", Brief: "b",
+		Evidence: Citation{Kind: "quote", Quote: "add a deploy checklist"},
+		Now:      nominateNow(),
+	}
+	_, err := Nominate(nominateCtx(conv.ID()), deps, in)
+	ae := apperror.As(err)
+	if ae == nil || ae.StatusCode() != 409 || ae.Code() != "library_full" {
+		t.Fatalf("err = %v, want 409 library_full", err)
+	}
+	if bd.launch.count() != 0 {
+		t.Fatal("a full library launched a build")
+	}
+	full = false
+	roomID, err := Nominate(nominateCtx(conv.ID()), deps, in)
+	if err != nil {
+		t.Fatalf("nomination after room freed: %v", err)
+	}
+	if roomID == "" {
+		t.Fatal("no room id answered")
+	}
+	waitLaunch(t, bd.launch, 1)
+}
+
 // A room with no bound pass — ordinary or builder — cannot nominate: the
 // manage facts path answers its 409 before anything else runs.
 func TestNominateWithoutAPassIsAnError(t *testing.T) {

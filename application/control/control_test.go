@@ -245,6 +245,8 @@ type fakeTurns struct {
 	cancelled []string
 	// active maps a room to its live transport turn for ActiveTurn.
 	active map[string][2]string
+	// finished maps a sidekick room to the fact published by its turn.
+	finished map[string]valueobject.TurnFact
 	// spawnLabel is the @label the fake store assigns a spawned room; empty
 	// leaves it unlabelled, the state SpawnThread refuses.
 	spawnLabel string
@@ -338,6 +340,12 @@ func (f *fakeTurns) ActiveTurn(convID string) (string, string, bool) {
 		return "", "", false
 	}
 	return t[0], t[1], true
+}
+
+func (f *fakeTurns) LastFinishedTurn(convID string) valueobject.TurnFact {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.finished[convID]
 }
 
 // setBusy stages a room as one whose turn is still running. The hold is the

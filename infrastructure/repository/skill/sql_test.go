@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -650,6 +651,63 @@ func TestSQLCommitDismissalAndValidation(t *testing.T) {
 	}
 	if n != 0 {
 		t.Errorf("a dismissal left a row behind: %d", n)
+	}
+}
+
+// A dismissal writes no file, so it writes no ownership either: a pending
+// delete or merge the owner turns down leaves the target's and every
+// source's rows exactly as they were.
+func TestSQLDismissedDeleteAndMergeKeepOwnershipRows(t *testing.T) {
+	db := openSQL(t)
+	props, decisions := NewProposals(db), NewDecisions(db)
+	ctx := context.Background()
+
+	deleted := sqlDeleteProposal(t, "sprop_dismiss_delete", "gone-skill")
+	merged := sqlMergeProposal(t, "sprop_dismiss_merge", "merge-survivor", sqlMergeSources("merge-survivor")...)
+
+	// The rows each proposal was admitted against.
+	for _, row := range []struct{ name, digest string }{
+		{"gone-skill", "d-target-gone-skill"},
+		{"merge-survivor", "d-target-merge-survivor"},
+		{"merge-survivor-src-a", "d-merge-survivor-src-a"},
+		{"merge-survivor-src-b", "d-merge-survivor-src-b"},
+	} {
+		sqlInsertOwnership(t, db, row.name, row.digest)
+	}
+
+	rows := func() []string {
+		t.Helper()
+		q, err := db.QueryContext(ctx, `SELECT name, level, digest FROM skill_ownership ORDER BY name`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer q.Close()
+		var out []string
+		for q.Next() {
+			var name, level, digest string
+			if err := q.Scan(&name, &level, &digest); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, name+"|"+level+"|"+digest)
+		}
+		return out
+	}
+	before := rows()
+
+	for _, p := range []*aggregate.SkillProposal{deleted, merged} {
+		if err := props.Add(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.Dismiss("not needed", sqlNow.Add(time.Hour), true); err != nil {
+			t.Fatal(err)
+		}
+		if err := decisions.Commit(ctx, p, nil); err != nil {
+			t.Fatalf("commit dismissal %s: %v", p.ID(), err)
+		}
+	}
+
+	if after := rows(); !reflect.DeepEqual(before, after) {
+		t.Fatalf("a dismissal moved ownership rows:\nbefore %v\nafter  %v", before, after)
 	}
 }
 
@@ -1400,5 +1458,354 @@ func TestSQLChangeNotices(t *testing.T) {
 	}
 	if len(got) != 5 || got[3] != bulk || got[4] != bulk {
 		t.Fatalf("decision notices = %+v", got)
+	}
+}
+
+// sqlMergeProposal builds an admitted merge: the survivor is the target at
+// agent level and every source is a learned skill the pass read. The sources
+// carry only admission data — File and Files stay empty until apply records
+// the pre-image.
+func sqlMergeProposal(t *testing.T, id, name string, sources ...aggregate.SkillProposalSource) *aggregate.SkillProposal {
+	t.Helper()
+	p, err := aggregate.NewSkillProposal(id, aggregate.SkillProposalInput{
+		Op: enum.SkillProposalMerge, Kind: enum.SkillKindMethod,
+		Name: name, Description: "Use when merging the " + name + " notes",
+		Body:     "## Steps\n1. read `merged.csv`\n2. group by area",
+		Evidence: name, EvidenceKind: enum.SkillEvidenceRead,
+		Reason:     "the sources are the same class",
+		TargetName: name, TargetDigest: "d-target-" + name, TargetLevel: enum.SkillLevelAgent,
+		Sources: sources,
+	}, sqlNow)
+	if err != nil {
+		t.Fatalf("merge proposal %s: %v", id, err)
+	}
+	return p
+}
+
+// sqlDeleteProposal builds an admitted delete: the target is the skill
+// itself, and its one source record carries the same name and digest.
+func sqlDeleteProposal(t *testing.T, id, name string) *aggregate.SkillProposal {
+	t.Helper()
+	p, err := aggregate.NewSkillProposal(id, aggregate.SkillProposalInput{
+		Op: enum.SkillProposalDelete, Kind: enum.SkillKindMethod,
+		Name: name, Description: "the removed skill's own description",
+		Body:     "the removed skill's own body",
+		Evidence: name, EvidenceKind: enum.SkillEvidenceRead,
+		Reason:     "the procedure is stale",
+		TargetName: name, TargetDigest: "d-target-" + name, TargetLevel: enum.SkillLevelAgent,
+		Sources: []aggregate.SkillProposalSource{{Name: name, Digest: "d-target-" + name, Path: "nusashell/" + name}},
+	}, sqlNow)
+	if err != nil {
+		t.Fatalf("delete proposal %s: %v", id, err)
+	}
+	return p
+}
+
+// sqlMergeSources builds the two-source record a merge admits, with paths
+// like the catalog resolved them.
+func sqlMergeSources(name string) []aggregate.SkillProposalSource {
+	return []aggregate.SkillProposalSource{
+		{Name: name + "-src-a", Digest: "d-" + name + "-src-a", Path: "nusashell/" + name + "-src-a"},
+		{Name: name + "-src-b", Digest: "d-" + name + "-src-b", Path: "nusashell/" + name + "-src-b"},
+	}
+}
+
+// sqlRecordPreimages writes the write-ahead records apply stores before the
+// filesystem write: the survivor's or patch's previous manifest, and every
+// merge source's or delete target's exact bytes and supporting files.
+func sqlRecordPreimages(t *testing.T, p *aggregate.SkillProposal) {
+	t.Helper()
+	if p.Op() == enum.SkillProposalPatch || p.Op() == enum.SkillProposalMerge {
+		if err := p.SetPreviousFile("---\nname: " + p.Name() + "\n---\nthe bytes " + p.Name() + " had\n"); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.SetPreviousFiles(map[string]string{"references/old.md": "the supporting bytes " + p.Name() + " had"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, s := range p.Sources() {
+		if err := p.RecordSourcePreimage(s.Name,
+			"---\nname: "+s.Name+"\n---\nthe bytes "+s.Name+" had\n",
+			map[string]string{"references/" + s.Name + ".md": "the supporting bytes " + s.Name + " had"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// sqlInsertOwnership writes the ownership row a decision's commit reads as
+// its precondition.
+func sqlInsertOwnership(t *testing.T, db *sql.DB, name, digest string) {
+	t.Helper()
+	if _, err := db.ExecContext(context.Background(),
+		`INSERT INTO skill_ownership (root, name, level, digest) VALUES ('nusashell', ?, 'agent', ?)`, name, digest); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// sqlCommitAccepted commits an accepted proposal whose preconditions — the
+// ownership rows the change was read against — the caller already wrote.
+// It returns the row the commit carries, nil for a delete.
+func sqlCommitAccepted(t *testing.T, db *sql.DB, p *aggregate.SkillProposal, at time.Time, digest string) {
+	t.Helper()
+	ctx := context.Background()
+	if err := p.AcceptWithDigest("/learned/"+p.Name()+"/SKILL.md", enum.SkillLevelAgent, at, digest); err != nil {
+		t.Fatal(err)
+	}
+	var row *aggregate.SkillOwnership
+	if p.Op() != enum.SkillProposalDelete {
+		name := p.Name()
+		if p.Op() == enum.SkillProposalPatch || p.Op() == enum.SkillProposalMerge {
+			name = p.TargetName()
+		}
+		var err error
+		row, err = aggregate.NewSkillOwnership(enum.SkillRootNusashell, name, enum.SkillLevelAgent, digest)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := NewDecisions(db).Commit(ctx, p, row); err != nil {
+		t.Fatalf("commit %s: %v", p.ID(), err)
+	}
+}
+
+// sqlCommitPreconditions writes the ownership rows an accepted merge,
+// patch, or delete's commit transaction reads: the survivor or target at
+// the digest the change was admitted against, and for a merge every removed
+// source at its own.
+func sqlCommitPreconditions(t *testing.T, db *sql.DB, p *aggregate.SkillProposal) {
+	t.Helper()
+	if p.Op() == enum.SkillProposalCreate {
+		return
+	}
+	sqlInsertOwnership(t, db, p.TargetName(), p.TargetDigest())
+	if p.Op() == enum.SkillProposalMerge {
+		for _, s := range p.Sources() {
+			sqlInsertOwnership(t, db, s.Name, s.Digest)
+		}
+	}
+}
+
+// sqlRevert records the owner's revert of an accepted change and commits the
+// ownership rows it leaves: the restored skill for a rewrite or delete, none
+// for a create.
+func sqlRevert(t *testing.T, db *sql.DB, p *aggregate.SkillProposal, at time.Time) {
+	t.Helper()
+	if err := p.Revert("the owner wants it back", at); err != nil {
+		t.Fatal(err)
+	}
+	var row *aggregate.SkillOwnership
+	if p.Op() != enum.SkillProposalCreate {
+		var err error
+		row, err = aggregate.NewSkillOwnership(enum.SkillRootNusashell, p.TargetName(), enum.SkillLevelAgent, "d-restored-"+p.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := NewDecisions(db).CommitRevert(context.Background(), p, row); err != nil {
+		t.Fatalf("commit revert %s: %v", p.ID(), err)
+	}
+}
+
+// sqlDriveStatus stores p and walks it to the wanted status through the same
+// repository calls the apply path makes, and answers the proposal state the
+// last write left — what a fresh read must equal.
+func sqlDriveStatus(t *testing.T, db *sql.DB, p *aggregate.SkillProposal, status enum.SkillProposalStatus) *aggregate.SkillProposal {
+	t.Helper()
+	ctx := context.Background()
+	props := NewProposals(db)
+	if err := props.Add(ctx, p); err != nil {
+		t.Fatalf("add %s: %v", p.ID(), err)
+	}
+	at := sqlNow.Add(time.Hour)
+	switch status {
+	case enum.SkillProposalPending:
+		return p
+	case enum.SkillProposalDismissed:
+		if err := p.Dismiss("not needed", at, true); err != nil {
+			t.Fatal(err)
+		}
+		if err := NewDecisions(db).Commit(ctx, p, nil); err != nil {
+			t.Fatalf("commit dismissal %s: %v", p.ID(), err)
+		}
+		return p
+	case enum.SkillProposalApplying:
+		sqlRecordPreimages(t, p)
+		sqlBeginApply(t, NewDecisions(db), p)
+		return p
+	case enum.SkillProposalAccepted, enum.SkillProposalReverted:
+		// Drive the stored copy: pre-images and markers mutate the row the
+		// way apply.go mutates its read, and the commit writes the decision.
+		stored, err := props.Get(ctx, p.ID())
+		if err != nil {
+			t.Fatal(err)
+		}
+		sqlRecordPreimages(t, stored)
+		sqlBeginApply(t, NewDecisions(db), stored)
+		sqlCommitPreconditions(t, db, stored)
+		sqlCommitAccepted(t, db, stored, at, "d-applied-"+stored.Name())
+		if status == enum.SkillProposalReverted {
+			sqlRevert(t, db, stored, sqlNow.Add(2*time.Hour))
+		}
+		return stored
+	default:
+		t.Fatalf("no driver for status %s", status)
+		return nil
+	}
+}
+
+// sqlAssertRoundTrip checks the fields a stored merge or delete must read
+// back exactly: the source records with their pre-images, the manifest
+// pre-image, and every decision field.
+func sqlAssertRoundTrip(t *testing.T, want, got *aggregate.SkillProposal) {
+	t.Helper()
+	if got.Op() != want.Op() || got.Name() != want.Name() || got.Status() != want.Status() {
+		t.Fatalf("round trip drifted: %s %s %s, want %s %s %s",
+			got.Op(), got.Name(), got.Status(), want.Op(), want.Name(), want.Status())
+	}
+	if !reflect.DeepEqual(want.Sources(), got.Sources()) {
+		t.Fatalf("sources = %+v, want %+v", got.Sources(), want.Sources())
+	}
+	if got.PreviousFile() != want.PreviousFile() {
+		t.Fatalf("previous file = %q, want %q", got.PreviousFile(), want.PreviousFile())
+	}
+	if !reflect.DeepEqual(want.PreviousFiles(), got.PreviousFiles()) {
+		t.Fatalf("previous files = %v, want %v", got.PreviousFiles(), want.PreviousFiles())
+	}
+	if got.AcceptedPath() != want.AcceptedPath() || got.AcceptedLevel() != want.AcceptedLevel() ||
+		got.AcceptedDigest() != want.AcceptedDigest() || got.DismissReason() != want.DismissReason() ||
+		got.DecidedOpen() != want.DecidedOpen() {
+		t.Fatalf("decision fields drifted: %q %s %q %q open=%v",
+			got.AcceptedPath(), got.AcceptedLevel(), got.AcceptedDigest(), got.DismissReason(), got.DecidedOpen())
+	}
+	if !got.DecidedAt().Equal(want.DecidedAt()) || !got.RevertedAt().Equal(want.RevertedAt()) || !got.CreatedAt().Equal(want.CreatedAt()) {
+		t.Fatalf("timestamps drifted: decided %v/%v reverted %v/%v created %v/%v",
+			got.DecidedAt(), want.DecidedAt(), got.RevertedAt(), want.RevertedAt(), got.CreatedAt(), want.CreatedAt())
+	}
+}
+
+// A stored merge or delete must hydrate in every status it can hold: the
+// constructor judges the source records, so they have to reach it — the bug
+// this covers read them back only after construction and refused every
+// stored merge and delete.
+func TestSQLMergeAndDeleteSourcesRoundTripInEveryStatus(t *testing.T) {
+	db := openSQL(t)
+	ctx := context.Background()
+	props := NewProposals(db)
+	statuses := []enum.SkillProposalStatus{
+		enum.SkillProposalPending, enum.SkillProposalApplying, enum.SkillProposalAccepted,
+		enum.SkillProposalDismissed, enum.SkillProposalReverted,
+	}
+	for _, status := range statuses {
+		t.Run("merge-"+string(status), func(t *testing.T) {
+			name := "merge-" + string(status)
+			p := sqlMergeProposal(t, "sprop_"+name, name, sqlMergeSources(name)...)
+			want := sqlDriveStatus(t, db, p, status)
+			got, err := props.Get(ctx, p.ID())
+			if err != nil {
+				t.Fatalf("get: %v", err)
+			}
+			sqlAssertRoundTrip(t, want, got)
+		})
+		t.Run("delete-"+string(status), func(t *testing.T) {
+			name := "delete-" + string(status)
+			p := sqlDeleteProposal(t, "sprop_"+name, name)
+			want := sqlDriveStatus(t, db, p, status)
+			got, err := props.Get(ctx, p.ID())
+			if err != nil {
+				t.Fatalf("get: %v", err)
+			}
+			sqlAssertRoundTrip(t, want, got)
+		})
+	}
+}
+
+// The audit reads answer a library holding every op at once: Changes lists
+// each applied change — standing or reverted — Declined lists the reverted
+// and the refused, and Get hydrates each by id with its sources intact.
+func TestSQLChangesDeclinedAndGetAnswerMixedOps(t *testing.T) {
+	db := openSQL(t)
+	ctx := context.Background()
+	props := NewProposals(db)
+
+	create := sqlProposal(t, "sprop_ch_create", "ch-create")
+	patch := sqlPatchProposal(t, "sprop_ch_patch", "ch-patch", "d-ch-patch-target")
+	merge := sqlMergeProposal(t, "sprop_ch_merge", "ch-merge", sqlMergeSources("ch-merge")...)
+	deleted := sqlDeleteProposal(t, "sprop_ch_delete", "ch-delete")
+	refused := sqlProposal(t, "sprop_ch_refused", "ch-refused")
+
+	// Every applied op lands through the same drive; the delete is then
+	// reverted so it stands in both audit lists.
+	driven := map[string]*aggregate.SkillProposal{}
+	for _, p := range []*aggregate.SkillProposal{create, patch, merge, deleted} {
+		driven[p.ID()] = sqlDriveStatus(t, db, p, enum.SkillProposalAccepted)
+	}
+	sqlRevert(t, db, driven["sprop_ch_delete"], sqlNow.Add(2*time.Hour))
+	if err := props.Add(ctx, refused); err != nil {
+		t.Fatal(err)
+	}
+	if err := refused.Dismiss("too narrow", sqlNow.Add(30*time.Minute), true); err != nil {
+		t.Fatal(err)
+	}
+	if err := NewDecisions(db).Commit(ctx, refused, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	changes, err := props.Changes(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// All four decided-at times are equal, so id descending is the order.
+	wantOrder := []string{"sprop_ch_patch", "sprop_ch_merge", "sprop_ch_delete", "sprop_ch_create"}
+	if len(changes) != len(wantOrder) {
+		t.Fatalf("changes = %d rows, want %d", len(changes), len(wantOrder))
+	}
+	for i, id := range wantOrder {
+		if changes[i].ID() != id {
+			t.Fatalf("changes[%d] = %s, want %s", i, changes[i].ID(), id)
+		}
+	}
+	ops := map[string]enum.SkillProposalOp{}
+	for _, p := range changes {
+		ops[p.ID()] = p.Op()
+	}
+	if ops["sprop_ch_merge"] != enum.SkillProposalMerge || ops["sprop_ch_delete"] != enum.SkillProposalDelete ||
+		ops["sprop_ch_create"] != enum.SkillProposalCreate || ops["sprop_ch_patch"] != enum.SkillProposalPatch {
+		t.Fatalf("ops did not round-trip: %v", ops)
+	}
+	// The merge's sources and the delete's one source record hydrate too.
+	for _, p := range changes {
+		switch p.Op() {
+		case enum.SkillProposalMerge:
+			if len(p.Sources()) != 2 || p.Sources()[0].Name != "ch-merge-src-a" || p.Sources()[1].Name != "ch-merge-src-b" {
+				t.Fatalf("merge sources = %+v", p.Sources())
+			}
+		case enum.SkillProposalDelete:
+			if len(p.Sources()) != 1 || p.Sources()[0].Name != "ch-delete" || p.Sources()[0].Digest != p.TargetDigest() {
+				t.Fatalf("delete sources = %+v", p.Sources())
+			}
+		}
+	}
+
+	declined, err := props.Declined(ctx, sqlNow, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The revert orders by when it was reverted; the refusal by its decision.
+	if len(declined) != 2 || declined[0].ID() != "sprop_ch_delete" || declined[1].ID() != "sprop_ch_refused" {
+		ids := []string{}
+		for _, p := range declined {
+			ids = append(ids, p.ID())
+		}
+		t.Fatalf("declined = %v, want the revert then the refusal", ids)
+	}
+
+	for _, id := range []string{"sprop_ch_create", "sprop_ch_patch", "sprop_ch_merge", "sprop_ch_delete", "sprop_ch_refused"} {
+		got, err := props.Get(ctx, id)
+		if err != nil {
+			t.Fatalf("get %s: %v", id, err)
+		}
+		if got.ID() != id {
+			t.Fatalf("get %s answered %s", id, got.ID())
+		}
 	}
 }

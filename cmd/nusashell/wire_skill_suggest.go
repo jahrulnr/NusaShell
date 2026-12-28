@@ -83,6 +83,7 @@ func (e *engine) skillSurface(fallback string) skillSurface {
 		Rooms:     e.convs,
 		Library:   e.skillLibrary,
 		Build:     e.startSkillBuild,
+		Submit:    e.submitSkillBuild,
 	}}
 	// The finished-turn loop is the review pass: it counts each room's tool
 	// iterations since the scope's last pass and, at cadence, launches the

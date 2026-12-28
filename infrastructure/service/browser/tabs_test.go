@@ -114,14 +114,14 @@ func TestTabLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s1.Navigate(ctx, srv.URL+"/"); err != nil {
+	if err := s1.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL + "/", Wait: true}); err != nil {
 		t.Fatal(err)
 	}
-	s2, err := m.NewTab(ctx, "c1", srv.URL+"/other")
+	s2, err := m.NewTab(ctx, "c1", dservice.BrowserLoad{URL: srv.URL + "/other", Wait: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	s3, err := m.NewTab(ctx, "c1", "")
+	s3, err := m.NewTab(ctx, "c1", dservice.BrowserLoad{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +185,7 @@ func TestViewerFollowsATabOpenedWithAnAddress(t *testing.T) {
 	first := s1.Watch(watchCtx)
 	opened := make(chan error, 1)
 	go func() {
-		_, err := m.NewTab(ctx, "c1", srv.URL+"/other")
+		_, err := m.NewTab(ctx, "c1", dservice.BrowserLoad{URL: srv.URL + "/other", Wait: true})
 		opened <- err
 	}()
 	// The first tab's stream ends as the new tab becomes active, before that
@@ -210,14 +210,14 @@ func TestTabCap(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 1; i < maxTabsPerThread; i++ {
-		if _, err := m.NewTab(ctx, "c1", ""); err != nil {
+		if _, err := m.NewTab(ctx, "c1", dservice.BrowserLoad{}); err != nil {
 			t.Fatalf("tab %d: %v", i+1, err)
 		}
 	}
 	if got := len(m.Tabs("c1")); got != maxTabsPerThread {
 		t.Fatalf("tabs = %d, want %d", got, maxTabsPerThread)
 	}
-	if _, err := m.NewTab(ctx, "c1", ""); apperror.As(err).StatusCode() != 409 {
+	if _, err := m.NewTab(ctx, "c1", dservice.BrowserLoad{}); apperror.As(err).StatusCode() != 409 {
 		t.Fatalf("tab past the cap: err = %v, want 409", err)
 	}
 }
@@ -232,7 +232,7 @@ func TestPopupBecomesTab(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s1.Navigate(ctx, srv.URL+"/"); err != nil {
+	if err := s1.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL + "/", Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s1.AddRoute(dservice.BrowserRouteRule{Pattern: srv.URL + "/**", Action: "continue",
@@ -278,7 +278,7 @@ func TestTargetBlankBecomesTab(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s1.Navigate(ctx, srv.URL+"/"); err != nil {
+	if err := s1.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL + "/", Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	clickRole(t, ctx, s1, `link "Blank"`)
@@ -298,10 +298,10 @@ func TestTabStateFollowsTitles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s1.Navigate(ctx, srv.URL+"/"); err != nil {
+	if err := s1.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL + "/", Wait: true}); err != nil {
 		t.Fatal(err)
 	}
-	s2, err := m.NewTab(ctx, "c1", srv.URL+"/other")
+	s2, err := m.NewTab(ctx, "c1", dservice.BrowserLoad{URL: srv.URL + "/other", Wait: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -342,7 +342,7 @@ func TestSwitchProfileTakesTheNewIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s1.Navigate(ctx, srv.URL+"/"); err != nil {
+	if err := s1.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL + "/", Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s1.AddRoute(dservice.BrowserRouteRule{Pattern: srv.URL + "/**", Action: "continue",
@@ -353,7 +353,7 @@ func TestSwitchProfileTakesTheNewIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := moved.Navigate(ctx, srv.URL+"/echo"); err != nil {
+	if err := moved.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL + "/echo", Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := moved.Eval(ctx, `JSON.stringify({ua: navigator.userAgent, lang: navigator.language})`)
@@ -391,10 +391,10 @@ func TestSwitchProfileKeepsOneTab(t *testing.T) {
 	if _, err := m.Open(ctx, "c1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.NewTab(ctx, "c1", ""); err != nil {
+	if _, err := m.NewTab(ctx, "c1", dservice.BrowserLoad{}); err != nil {
 		t.Fatal(err)
 	}
-	active, err := m.NewTab(ctx, "c1", srv.URL+"/other")
+	active, err := m.NewTab(ctx, "c1", dservice.BrowserLoad{URL: srv.URL + "/other", Wait: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -433,7 +433,7 @@ func TestPopupInProfileWithHeaderRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s1.Navigate(ctx, srv.URL+"/"); err != nil {
+	if err := s1.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL + "/", Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	clickRole(t, ctx, s1, `button "Open"`)
@@ -460,10 +460,10 @@ func TestTabsShareALocaleProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s1.Navigate(ctx, srv.URL+"/"); err != nil {
+	if err := s1.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL + "/", Wait: true}); err != nil {
 		t.Fatal(err)
 	}
-	s2, err := m.NewTab(ctx, "c1", srv.URL+"/other")
+	s2, err := m.NewTab(ctx, "c1", dservice.BrowserLoad{URL: srv.URL + "/other", Wait: true})
 	if err != nil {
 		t.Fatalf("a second tab in a locale profile: %v", err)
 	}

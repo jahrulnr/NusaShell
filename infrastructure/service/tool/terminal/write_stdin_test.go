@@ -50,6 +50,8 @@ func (s *pollSession) Write([]byte) error  { return nil }
 func (s *pollSession) Interrupt() error    { return nil }
 func (s *pollSession) Terminate()          {}
 func (s *pollSession) Exited() (bool, int) { return !s.store.poll.Running, s.store.poll.ExitCode }
+func (s *pollSession) AcknowledgeExit()    {}
+func (s *pollSession) Abandon()            {}
 
 func (s *pollSession) Collect(ctx context.Context, maxWait time.Duration, _ func(string)) dservice.TerminalPoll {
 	s.store.waits = append(s.store.waits, maxWait)

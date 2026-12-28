@@ -6,6 +6,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
@@ -24,6 +25,10 @@ const (
 
 // ErrFusionChanged rejects a write based on an out-of-date read.
 var ErrFusionChanged = errors.New("fusion was changed elsewhere")
+
+// ErrFusionNeedsLocal is the binding rule of a fusion with an agent on either
+// side: agents run only on this machine, and the pair shares one place.
+var ErrFusionNeedsLocal = errors.New("this fusion uses an agent, and agents run on this computer only; pick another model, or move the thread to this computer")
 
 // Fusion pairs two runtimes in one thread: a lead the owner talks to, and
 // one persistent sidekick the lead hands work to. Each side is an agent or
@@ -105,6 +110,18 @@ func (f *Fusion) SetWaitSettings(targetMinutes int, unlimitedWithProgress bool) 
 		return errors.New("wait target must be between 1 and 1440 minutes")
 	}
 	f.waitTargetMinutes, f.waitUnlimitedWithProgress = targetMinutes, unlimitedWithProgress
+	return nil
+}
+
+// CheckEnvironment refuses to run the pair away from this machine when
+// either side is an agent.
+func (f Fusion) CheckEnvironment(env enum.Environment) error {
+	if env == enum.EnvironmentLocal {
+		return nil
+	}
+	if f.lead.Binding().Kind() == enum.RuntimeAgent || f.sidekick.Binding().Kind() == enum.RuntimeAgent {
+		return ErrFusionNeedsLocal
+	}
 	return nil
 }
 

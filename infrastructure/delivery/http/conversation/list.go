@@ -76,6 +76,21 @@ func (s *server) list(c *gin.Context) {
 		transport.WriteProblem(c, 400, "invalid_argument", "channelLinked must be true")
 		return
 	}
+	// skillBuilds=true answers the skill builder rooms — machinery the
+	// ordinary list leaves out — through the ordinary paged path: q,
+	// offset, and limit apply as usual. An empty value is absent.
+	builds := c.Query("skillBuilds")
+	switch builds {
+	case "":
+	case "true":
+		if c.Query("projectId") != "" || c.Query("channelLinked") != "" || c.Query("automationRooms") != "" || workersOf != "" {
+			transport.WriteProblem(c, 400, "invalid_argument", "skillBuilds cannot be combined with projectId, channelLinked, automationRooms, or workerOf")
+			return
+		}
+	default:
+		transport.WriteProblem(c, 400, "invalid_argument", "skillBuilds must be true")
+		return
+	}
 	offset, limit, ok := transport.ParsePageParams(c, defaultListLimit, maxLimit)
 	if !ok {
 		return
@@ -85,6 +100,8 @@ func (s *server) list(c *gin.Context) {
 	var err error
 	if workersOf != "" {
 		infos, err = s.reads.Workers(c.Request.Context(), workersOf)
+	} else if builds == "true" {
+		infos, err = s.reads.SkillBuilds(c.Request.Context())
 	} else {
 		infos, err = s.reads.List(c.Request.Context())
 	}

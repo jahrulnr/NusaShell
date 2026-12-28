@@ -197,11 +197,8 @@ func TestAgentV2TelemetryCountsStreamedThenResentMessageOnce(t *testing.T) {
 	sink.update(telemetryUpdate(t, `{"sessionUpdate":"agent_message","messageId":"m1","content":[{"type":"text","text":"hello world"}]}`))
 
 	telemetry := finishTelemetry(t, sink, &events, acp.PromptResult{StopReason: "end_turn"})
-	if want := len("hello world") / 4; telemetry.OutputEstimate != want {
-		t.Fatalf("output estimate = %d, want %d for the message counted once", telemetry.OutputEstimate, want)
-	}
-	if telemetry.OutputSpanMS <= 0 {
-		t.Fatalf("output span = %d, want > 0", telemetry.OutputSpanMS)
+	if want := len("hello world") / 4; telemetry.StreamedTokens != want {
+		t.Fatalf("output estimate = %d, want %d for the message counted once", telemetry.StreamedTokens, want)
 	}
 }
 

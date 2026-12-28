@@ -909,6 +909,15 @@ func (s *server) prompt(id json.RawMessage, sessionID string, prompt []struct {
 		s.respond(id, map[string]any{"stopReason": "end_turn"})
 		return
 	}
+	if strings.Contains(text.String(), "fail-after-text-test") {
+		// Partial answer, then the upstream dies: the turn's report is the
+		// text it managed to write before the failure.
+		s.chunk("partial answer that broke off")
+		s.write(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{
+			"code": -32603, "message": "upstream died mid-answer",
+		}})
+		return
+	}
 	if strings.Contains(text.String(), "fs-demo") {
 		s.fsDemo(id, sessionID)
 		return

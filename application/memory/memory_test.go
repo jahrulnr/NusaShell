@@ -69,7 +69,7 @@ func (r rooms) Info(_ context.Context, id string) (drepo.ConversationInfo, error
 		}
 		return info, nil
 	}
-	// "p_1@st_a" is a thread of project p_1 whose tools run on SSH machine st_a.
+	// "@st_a" is a thread with no project whose tools run on SSH machine st_a.
 	if project, target, remote := strings.Cut(p, "@"); remote {
 		return drepo.ConversationInfo{ID: id, ProjectID: project, Environment: enum.EnvironmentSSH, EnvironmentTargetID: target}, nil
 	}
@@ -124,7 +124,7 @@ func setupWithProjects(t *testing.T, emb dservice.Embedder, projects drepo.Proje
 	mode := "suggest"
 	app := New(Deps{
 		Memories: repomemory.New(db), Proposals: repomemory.NewProposals(db),
-		Projects: projects, Rooms: rooms{"c_web": "", "c_proj": "p_1", "c_other": "p_2", "c_off": "off", "c_sbx": "sandboxed", "c_ssh_a": "p_1@st_a", "c_ssh_b": "p_1@st_b"}, Embed: emb, Redact: redact.String,
+		Projects: projects, Rooms: rooms{"c_web": "", "c_proj": "p_1", "c_other": "p_2", "c_off": "off", "c_sbx": "sandboxed", "c_ssh_a": "@st_a", "c_ssh_b": "@st_b"}, Embed: emb, Redact: redact.String,
 		Enabled: func() bool { return on }, Consolidation: func() string { return mode },
 	})
 	now := time.Date(2026, 11, 23, 10, 0, 0, 0, time.UTC)

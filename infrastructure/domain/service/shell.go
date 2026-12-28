@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"io"
+
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 // Shell is a program on a pseudo-terminal the owner works in — their
@@ -25,6 +27,9 @@ type ShellCommand struct {
 	Dir  string
 	Argv []string
 	Env  map[string]string
+	// History is the command history the owner's login shell uses; nil
+	// leaves the shell its own. A command in Argv ignores it.
+	History *valueobject.TerminalHistory
 }
 
 // Shells opens the owner's terminals.

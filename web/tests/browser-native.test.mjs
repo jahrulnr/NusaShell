@@ -675,7 +675,7 @@ test('native annotate toggle arms and disarms through the mode route, pressed fr
     assert.equal(textButton(host, 'Whole page'), undefined, 'Whole page showed while disarmed');
     toggle.dispatchEvent(new Ev('click'));
     await until('the mode PUT', () => modeCalls().length === 1);
-    assert.deepEqual(modeCalls()[0].body, { armed: true });
+    assert.deepEqual(modeCalls()[0].body, { armed: true, theme: 'dark' });
     await until('the toggle to disable', () => textButton(host, 'Annotate')?.getAttribute('disabled') != null);
     release();
     await until('the answered status applied', () => applied.length === 1);
@@ -1019,7 +1019,7 @@ test('a native draft gets annotate on its browser id', async () => {
     textButton(host, 'Annotate').dispatchEvent(new Ev('click'));
     await until('the mode PUT', () => calls.some((c) => c.method === 'PUT' && c.url === `/api/conversations/${DRAFT}/browser/annotate/mode`));
     const put = calls.find((c) => c.method === 'PUT' && c.url === `/api/conversations/${DRAFT}/browser/annotate/mode`);
-    assert.deepEqual(put.body, { armed: true });
+    assert.deepEqual(put.body, { armed: true, theme: 'dark' });
 
     // A pick the page recorded POSTs annotate on that id, and the
     // card's add lands the mark in the draft's files.
@@ -1367,7 +1367,7 @@ test('a native profile pick with one tab PUTs {profile} without asking', async (
     assert.deepEqual(profilePut()[0].body, { profile: 'work' });
     assert.ok(!state.confirm, 'a single-tab switch still asked to confirm');
     await until('the answered status applied', () => applied.length === 1);
-    assert.equal(applied[0].profile, 'work', 'the route answer was not applied');
+    assert.equal(applied[0].data.profile, 'work', 'the route answer was not applied');
     await sleep(40);
     assert.equal(profilePut().length, 1, 'a second PUT stacked on the pick');
   } finally { done(); }
@@ -1393,7 +1393,7 @@ test('a native profile pick with two tabs asks to confirm, then PUTs', async () 
     await until('the profile PUT', () => profilePut().length === 1);
     assert.deepEqual(profilePut()[0].body, { profile: 'work' });
     await until('the answered status applied', () => applied.length === 1);
-    assert.equal(applied[0].profile, 'work');
+    assert.equal(applied[0].data.profile, 'work');
   } finally { done(); state.confirm = null; }
 });
 

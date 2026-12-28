@@ -81,6 +81,7 @@ type Turns interface {
 	// client that loaded the room should watch — so a delete can report
 	// what force interrupted. ok is false when no turn runs.
 	ActiveTurn(conversationID string) (turnID, kind string, ok bool)
+	LastFinishedTurn(conversationID string) valueobject.TurnFact
 }
 
 // ProjectWriter creates, edits, and deletes projects through the project use
@@ -174,6 +175,9 @@ type App struct {
 	// sidekickSink is where a sidekick's finishes report — the lead room's
 	// completion broker; nil keeps the settlement hooks silent.
 	sidekickSink dservice.CompletionSink
+	// completionRead drops the finishes a lead's own wait already returned,
+	// so they do not wake the room again; nil leaves every record pending.
+	completionRead func(convID string, completions []dservice.Completion)
 	// threadDefault is the owner's live default thread runtime
 	// (models.threads); nil refuses a spawn that names no runtime.
 	threadDefault func() (ThreadDefault, error)

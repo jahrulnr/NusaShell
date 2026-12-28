@@ -124,12 +124,12 @@ type catalogMetadata struct {
 	Tags optional[[]string] `json:"tags"`
 }
 
-// catalogModelSpec is Venice's per-model block: it names the model and
-// its output limit where the flat fields stay empty. Its prices and
-// capabilities are deliberately not read.
+// catalogModelSpec is Venice's per-model block: it names the model, its
+// output limit, and a nested rate card where the flat fields stay empty.
 type catalogModelSpec struct {
-	Name                string `json:"name"`
-	MaxCompletionTokens int    `json:"maxCompletionTokens"`
+	Name                string                               `json:"name"`
+	MaxCompletionTokens int                                  `json:"maxCompletionTokens"`
+	Pricing             optional[map[string]json.RawMessage] `json:"pricing"`
 }
 
 // catalogEntry is the OpenRouter-shaped model payload — also what
@@ -160,10 +160,16 @@ type catalogEntry struct {
 	SupportedEndpoints optional[[]string] `json:"supported_endpoints"`
 	Reasoning          catalogEfforts     `json:"reasoning"`
 	EffortTiers        optional[[]string] `json:"effort_tiers"` // the aggregator's spelling of the same fact
+	// reasoning_efforts is NanoGPT's detailed spelling of the tier list.
+	ReasoningEfforts optional[[]string] `json:"reasoning_efforts"`
 	// pricing is the provider's raw rate map — rates arrive as strings in
 	// arbitrary units and names beyond the four token fields (request,
 	// image, …), so catalogPricing reads it whole rather than naming fields.
 	Pricing optional[map[string]json.RawMessage] `json:"pricing"`
+	// cost is models.dev's rate block (opencode zen/go): USD per 1M
+	// tokens under per-modality legs, read by catalogCostPricing when no
+	// flat pricing map declared a card.
+	Cost optional[json.RawMessage] `json:"cost"`
 
 	// models.dev-shaped entries (opencode zen/go): a model kind, MIME-typed
 	// modality lists, token limits, and reasoning efforts under capabilities.
@@ -177,8 +183,10 @@ type catalogEntry struct {
 
 	// metadata.tags is an aggregator's own vocabulary for what a model
 	// is; category is NanoGPT's audio split. supports_image_in and
-	// supports_video_in are Kimi's declared inputs.
+	// supports_video_in are Kimi's declared inputs. tags is the same
+	// vocabulary spelled at the top level; metadata.tags is read first.
 	Metadata        optional[catalogMetadata]  `json:"metadata"`
+	Tags            optional[[]string]         `json:"tags"`
 	Category        optional[string]           `json:"category"`
 	ModelSpec       optional[catalogModelSpec] `json:"model_spec"`
 	SupportsImageIn optional[*bool]            `json:"supports_image_in"`
@@ -356,7 +364,17 @@ func (e catalogEntry) toCatalogModel() dservice.CatalogModel {
 			}
 		}
 	}
-	m.Pricing = catalogPricing(e.Pricing.value)
+	// Three rate-card spellings, one verdict: the flat pricing map wins,
+	// then models.dev's cost block, then Venice's model_spec.pricing —
+	// the first that declares a card answers, the rest are never read.
+	card := catalogPricing(e.Pricing.value)
+	if card.pricing == nil && len(e.Cost.value) > 0 {
+		card = catalogCostPricing(e.Cost.value)
+	}
+	if card.pricing == nil && len(e.ModelSpec.value.Pricing.value) > 0 {
+		card = catalogSpecPricing(e.ModelSpec.value.Pricing.value)
+	}
+	m.Pricing = card.pricing
 	// With no declared kind, what a model outputs says what it is: one that
 	// makes images or video is not a chat model even when it also answers
 	// in text (Gemini's image models do). Audio output is the domain's
@@ -389,22 +407,58 @@ func (e catalogEntry) toCatalogModel() dservice.CatalogModel {
 	if len(efforts) == 0 {
 		efforts = e.EffortTiers.value
 	}
+	if len(efforts) == 0 {
+		efforts = e.ReasoningEfforts.value
+	}
 	for _, v := range efforts {
 		if eff, ok := enum.ParseEffort(v); ok && !eff.IsUnset() {
 			m.SupportedEfforts = append(m.SupportedEfforts, eff)
 		}
 	}
-	// Zero token legs prove "free" only when they price the wire the
-	// model is served on. A model whose declared endpoints are all
-	// non-chat media wires (OpenRouter's /videos, /images, …) carries
-	// placeholder zeros next to a rate this payload does not carry —
-	// an all-zero card there is unknown price, not free. A declared
-	// nonzero card is untouched, and a catalog that declares no
-	// endpoints keeps today's verdict.
-	if m.Pricing != nil && m.Pricing.IsFree() && mediaOnly(e.Endpoints.value) {
+	// A declared all-zero card reads "free" only when it prices the
+	// surface the model is actually billed on; three shapes cannot:
+	// endpoints that are all non-chat media wires carry placeholder
+	// zeros next to a rate this payload does not carry (OpenRouter's
+	// /videos, /images, …); a card that says type per_token on a
+	// decision model prices a wire the model never takes; and a model
+	// outputting image, video, or audio — or a per-item media kind —
+	// whose card states no zero outside the token slots, where the
+	// zeros only say "not billed by tokens" (PPQ's Lyria models bill
+	// per request upstream). A stated $0 on a non-token leg — Vercel's
+	// request:"0", a per-second transcription cost — is the provider
+	// saying that wire is free too, and keeps the verdict.
+	if m.Pricing != nil && m.Pricing.IsFree() && untrustedZeroCard(m, e, card) {
 		m.Pricing = nil
 	}
 	return m
+}
+
+// untrustedZeroCard reports whether a declared all-zero rate card can be
+// read as the model's price. The endpoint rule has no escape: placeholder
+// zeros on media-only wires are never a price. The per_token decision
+// rule has none either — the card itself says its zeros price tokens a
+// decision model does not spend. Only the media-output rule weighs the
+// card's own evidence: a $0 the provider states on a non-token leg
+// (request, a per-second cost) vouches for the media wire too.
+func untrustedZeroCard(m dservice.CatalogModel, e catalogEntry, card catalogCard) bool {
+	if mediaOnly(e.Endpoints.value) {
+		return true
+	}
+	if card.perTokenType && m.ModelType == enum.ModelTypeDecision {
+		return true
+	}
+	if card.zeroNonToken {
+		return false
+	}
+	return mediaOutputs(m) || m.ModelType.PerItemBilled()
+}
+
+// mediaOutputs reports whether the model's declared output modalities
+// include a media kind — image, video, or audio.
+func mediaOutputs(m dservice.CatalogModel) bool {
+	return slices.Contains(m.OutputModalities, enum.ModalityImage) ||
+		slices.Contains(m.OutputModalities, enum.ModalityVideo) ||
+		slices.Contains(m.OutputModalities, enum.ModalityAudio)
 }
 
 // statedKind reads the kind an entry declares outside its type word and
@@ -442,6 +496,9 @@ func statedKind(e catalogEntry) (enum.ModelType, bool) {
 		return enum.ModelTypeEmbedding, true
 	}
 	tags := e.Metadata.value.Tags.value
+	if tags == nil {
+		tags = e.Tags.value
+	}
 	for _, tag := range tags {
 		if kind, ok := catalogTagKinds[strings.ToLower(strings.TrimSpace(tag))]; ok {
 			return kind, true
@@ -562,10 +619,12 @@ func modelLists(endpoint string) []modelList {
 	case enum.NanoGPT.MatchesEndpoint(endpoint) || enum.NanoGPTAPI.MatchesEndpoint(endpoint):
 		// NanoGPT keeps each media kind in its own list; /models?output_
 		// modalities=transcription is the only filtered view of the text
-		// list. The audio list mixes tools with speech, so only plain
+		// list. detailed=true is what makes the text list declare prices,
+		// limits, modalities, and efforts — the thin list carries none of
+		// them. The audio list mixes tools with speech, so only plain
 		// text-to-speech entries are kept.
 		return []modelList{
-			{path: "models"},
+			{path: "models", query: "detailed=true"},
 			{path: "images/models", kind: enum.ModelTypeImage},
 			{path: "embedding-models", kind: enum.ModelTypeEmbedding},
 			{path: "rerank-models", kind: enum.ModelTypeRerank},
@@ -636,65 +695,633 @@ func perRequestPriced(rates map[string]json.RawMessage) bool {
 	return err == nil && rate > 0 && !math.IsNaN(rate) && !math.IsInf(rate, 0)
 }
 
-// catalogPricing keeps usable token rates even when an additional rate
-// cannot be read. An unknown additional rate blocks a free verdict.
-func catalogPricing(rates map[string]json.RawMessage) *valueobject.Pricing {
-	var input, output, cacheRead, cacheWrite, requestRate float64
-	var declared, otherCharges, unknownOtherRates bool
-	for name, raw := range rates {
-		if name == "discount" || string(raw) == "null" {
-			continue
+// The four token-rate positions a card carries, in Pricing field order.
+const (
+	slotInput = iota
+	slotOutput
+	slotCacheRead
+	slotCacheWrite
+)
+
+// catalogCard is one parsed rate card plus the facts the free verdict
+// still needs from the raw map: whether a non-token leg was declared at
+// $0, and whether the card bills per token.
+type catalogCard struct {
+	pricing      *valueobject.Pricing
+	zeroNonToken bool
+	perTokenType bool
+}
+
+// cardScan accumulates what a rate map says outside the token slots:
+// otherCharges for declared non-token rates, requestRate for the
+// per-request price, tierPositive for a positive rate inside a
+// tier/override/multiplier structure (which counts only when the base
+// token rates are all zero), and unknownOther for a field that cannot be
+// read at all — that one blocks a free verdict. zeroNonToken records a
+// readable scalar 0 in a non-token field — a non-token leg the provider
+// bills at $0 — and perTokenType the card's declared billing type; both
+// feed the all-zero-card verdict in toCatalogModel.
+type cardScan struct {
+	declared     bool
+	otherCharges bool
+	tierPositive bool
+	unknownOther bool
+	requestRate  float64
+	zeroNonToken bool
+	perTokenType bool
+}
+
+// other classifies one field outside the token slots. Card descriptors
+// (unit, note) and thresholds or limits are not rates; "type" keeps only
+// its per_token spelling; "request" keeps its value as the per-request
+// rate; a readable scalar folds into otherCharges; a tier, override, or
+// multiplier structure records a positive rate for the zero-base rule;
+// a structured value's positive numbers fold into otherCharges outright;
+// anything unreadable blocks a free verdict.
+func (c *cardScan) other(name string, raw json.RawMessage) {
+	switch name {
+	case "type":
+		if s, ok := catalogScalarText(raw); ok {
+			c.perTokenType = strings.EqualFold(strings.TrimSpace(s), "per_token")
 		}
-		s := string(raw)
-		if len(raw) > 0 && raw[0] == '"' {
-			if err := json.Unmarshal(raw, &s); err != nil {
-				return nil
-			}
-		}
-		if s == "" {
-			continue
-		}
-		rate, err := strconv.ParseFloat(s, 64)
-		valid := err == nil && rate >= 0 && !math.IsNaN(rate) && !math.IsInf(rate, 0)
-		switch name {
-		case "prompt", "completion", "input_cache_read", "input_cache_write":
-			if !valid {
-				return nil
-			}
-			declared = true
-			switch name {
-			case "prompt":
-				input = rate
-			case "completion":
-				output = rate
-			case "input_cache_read":
-				cacheRead = rate
-			case "input_cache_write":
-				cacheWrite = rate
-			}
-		default:
-			if !valid {
-				unknownOtherRates = true
-				continue
-			}
-			declared = true
-			otherCharges = otherCharges || rate > 0
-			// "request" is the per-item price media generation bills —
-			// kept as a value, unlike the other folded rates.
-			if name == "request" && rate > 0 {
-				requestRate = rate
-			}
-		}
+		return
+	case "unit", "note":
+		return
 	}
-	if !declared || (unknownOtherRates && !otherCharges && input == 0 && output == 0 && cacheRead == 0 && cacheWrite == 0) {
+	if catalogLimitName(name) {
+		return
+	}
+	if name == "request" {
+		rate, valid := catalogScalarRate(raw)
+		if !valid {
+			c.unknownOther = true
+			return
+		}
+		c.declared = true
+		c.otherCharges = c.otherCharges || rate > 0
+		if rate > 0 {
+			c.requestRate = rate
+		} else {
+			c.zeroNonToken = true
+		}
+		return
+	}
+	if text, ok := catalogScalarText(raw); ok {
+		rate, err := strconv.ParseFloat(text, 64)
+		valid := err == nil && rate >= 0 && !math.IsNaN(rate) && !math.IsInf(rate, 0)
+		if !valid {
+			c.unknownOther = true
+			return
+		}
+		c.declared = true
+		c.otherCharges = c.otherCharges || rate > 0
+		if rate == 0 && !catalogTokenUnitName(name) {
+			c.zeroNonToken = true
+		}
+		return
+	}
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		c.unknownOther = true
+		return
+	}
+	if catalogTierName(name) {
+		if catalogPositiveRate(v) {
+			c.tierPositive = true
+			c.declared = true
+		}
+		return
+	}
+	if catalogPositiveInside(v) {
+		c.otherCharges = true
+		c.declared = true
+	}
+}
+
+// finishCard folds the scan into the declared card or reports unknown:
+// a tier rate counts only when every base token rate is zero, and an
+// unreadable other field blocks a free verdict — a card that would read
+// free without it stays undeclared instead.
+func finishCard(slots [4]float64, sawSlot bool, c *cardScan) *valueobject.Pricing {
+	zero := slots[slotInput] == 0 && slots[slotOutput] == 0 &&
+		slots[slotCacheRead] == 0 && slots[slotCacheWrite] == 0
+	if c.tierPositive && zero {
+		c.otherCharges = true
+		c.declared = true
+	}
+	if !(sawSlot || c.declared) || (c.unknownOther && !c.otherCharges && zero) {
 		return nil
 	}
-	p, err := valueobject.NewPricing(input*1_000_000, output*1_000_000, cacheRead*1_000_000, cacheWrite*1_000_000, otherCharges)
+	p, err := valueobject.NewPricing(slots[slotInput], slots[slotOutput],
+		slots[slotCacheRead], slots[slotCacheWrite], c.otherCharges)
 	if err != nil {
 		return nil
 	}
-	p = p.WithRequestRate(requestRate)
+	p = p.WithRequestRate(c.requestRate)
 	return &p
+}
+
+// catalogPricing reads the flat rate map the OpenRouter-shaped catalogs
+// send. Field names decide the unit, never the host: prompt|input,
+// completion|output, input_cache_read and input_cache_write are per
+// token unless the card's unit says per_million_tokens; the
+// *_per_1M_tokens spellings are per 1M, the *Per1kTokens spellings per
+// 1K, and per_million_tokens is an embedding input rate. A per-token
+// rate too large to be one, a negative rate, or a non-USD currency
+// marks the card unknown. Everything else folds into otherCharges or
+// blocks a free verdict when unreadable.
+func catalogPricing(rates map[string]json.RawMessage) catalogCard {
+	if len(rates) == 0 {
+		return catalogCard{}
+	}
+	// unit describes the per-token spellings; read it before the loop so
+	// every rate field sees the same scale.
+	perMillion := false
+	if raw, ok := rates["unit"]; ok {
+		var s string
+		if json.Unmarshal(raw, &s) == nil && strings.EqualFold(strings.TrimSpace(s), "per_million_tokens") {
+			perMillion = true
+		}
+	}
+	var slots [4]float64
+	sawSlot := false
+	sc := &cardScan{}
+	// Sorted names keep the read deterministic when a card spells one
+	// rate twice — an aggregator may send prompt and input together.
+	names := make([]string, 0, len(rates))
+	for name := range rates {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		raw := rates[name]
+		if name == "discount" || string(raw) == "null" {
+			continue
+		}
+		if name == "currency" {
+			var s string
+			if json.Unmarshal(raw, &s) != nil || !strings.EqualFold(strings.TrimSpace(s), "usd") {
+				return catalogCard{}
+			}
+			continue
+		}
+		// An empty string declares nothing — same as an absent field.
+		if s, ok := catalogScalarText(raw); ok && s == "" {
+			continue
+		}
+		if slot, mult, tokenScale, ok := catalogRateSlot(name, perMillion); ok {
+			rate, valid := catalogScalarRate(raw)
+			if !valid {
+				return catalogCard{}
+			}
+			// A per-token rate this large cannot be per token — the
+			// field's unit is unknown, so it blocks a free verdict
+			// without erasing the rates that did read.
+			if tokenScale && rate > 0.001 {
+				sc.unknownOther = true
+				continue
+			}
+			slots[slot] = rate * mult
+			sawSlot = true
+			continue
+		}
+		sc.other(name, raw)
+	}
+	return catalogCard{
+		pricing:      finishCard(slots, sawSlot, sc),
+		zeroNonToken: sc.zeroNonToken,
+		perTokenType: sc.perTokenType,
+	}
+}
+
+// catalogRateSlot names the token-rate position a field declares and the
+// multiplier that turns its value into USD per 1M tokens. tokenScale
+// marks the spellings whose value is per token — the only ones the
+// per-token sanity bound applies to.
+func catalogRateSlot(name string, perMillion bool) (slot int, mult float64, tokenScale bool, ok bool) {
+	switch name {
+	case "prompt", "input":
+		slot = slotInput
+	case "completion", "output":
+		slot = slotOutput
+	case "input_cache_read":
+		slot = slotCacheRead
+	case "input_cache_write":
+		slot = slotCacheWrite
+	default:
+		return catalogDeclaredSlot(name)
+	}
+	if perMillion {
+		return slot, 1, false, true
+	}
+	return slot, 1_000_000, true, true
+}
+
+// catalogDeclaredSlot reads the spellings that carry their scale in the
+// name: the *_per_1M_tokens family, the camelCase *Per1kTokens rates,
+// and per_million_tokens as an embedding input rate. Every other prefix
+// is an other charge, not a token slot.
+func catalogDeclaredSlot(name string) (slot int, mult float64, tokenScale bool, ok bool) {
+	if strings.HasSuffix(name, "_per_1M_tokens") {
+		switch strings.TrimSuffix(name, "_per_1M_tokens") {
+		case "input":
+			return slotInput, 1, false, true
+		case "output":
+			return slotOutput, 1, false, true
+		case "cache_read":
+			return slotCacheRead, 1, false, true
+		case "cache_write":
+			return slotCacheWrite, 1, false, true
+		}
+		return 0, 0, false, false
+	}
+	switch name {
+	case "inputPer1kTokens":
+		return slotInput, 1_000, false, true
+	case "outputPer1kTokens":
+		return slotOutput, 1_000, false, true
+	case "cacheReadInputPer1kTokens":
+		return slotCacheRead, 1_000, false, true
+	case "cacheWriteInputPer1kTokens":
+		return slotCacheWrite, 1_000, false, true
+	case "per_million_tokens":
+		return slotInput, 1, false, true
+	}
+	return 0, 0, false, false
+}
+
+// catalogLimitName reports whether a rate-field name is a threshold or
+// limit — context sizes, billing ceilings, duration caps — which is not
+// a rate and neither charges nor blocks a verdict.
+func catalogLimitName(name string) bool {
+	name = strings.ToLower(name)
+	return strings.Contains(name, "threshold") ||
+		strings.Contains(name, "max_") ||
+		strings.Contains(name, "min_seconds") ||
+		strings.Contains(name, "max_seconds")
+}
+
+// catalogTokenUnitName reports whether a rate-field name bills in token
+// units — reasoning_per_1M_tokens, image_input_per_1M_tokens and the like.
+// Its zero prices tokens, not a non-token leg, so it cannot vouch for a
+// media model's free verdict the way request:"0" or a per-second cost can.
+func catalogTokenUnitName(name string) bool {
+	return strings.Contains(strings.ToLower(name), "token")
+}
+
+// catalogTierName reports whether a field holds conditional pricing —
+// tiers, overrides, and multipliers — whose positive rates count only
+// when the card's base token rates are all zero.
+func catalogTierName(name string) bool {
+	name = strings.ToLower(name)
+	return strings.Contains(name, "tier") ||
+		strings.Contains(name, "override") ||
+		strings.Contains(name, "multiplier") ||
+		strings.Contains(name, "variant")
+}
+
+// catalogScalarText reads a rate field's scalar text — the inside of a
+// JSON string or the bare token — and reports false for structured
+// values, which are never scalar rates.
+func catalogScalarText(raw json.RawMessage) (string, bool) {
+	if len(raw) == 0 || raw[0] == '{' || raw[0] == '[' {
+		return "", false
+	}
+	s := string(raw)
+	if raw[0] == '"' {
+		if err := json.Unmarshal(raw, &s); err != nil {
+			return "", false
+		}
+	}
+	return s, true
+}
+
+// catalogScalarRate reads a JSON string or number as a non-negative
+// finite rate.
+func catalogScalarRate(raw json.RawMessage) (float64, bool) {
+	s, ok := catalogScalarText(raw)
+	if !ok || s == "" {
+		return 0, false
+	}
+	r, err := strconv.ParseFloat(s, 64)
+	return r, err == nil && r >= 0 && !math.IsNaN(r) && !math.IsInf(r, 0)
+}
+
+// catalogPositiveInside reports whether a structured value holds a
+// positive number anywhere inside it, skipping threshold-and-limit keys
+// at every level — those are bounds, not rates.
+func catalogPositiveInside(v any) bool {
+	return catalogScanValue(v, false)
+}
+
+// catalogPositiveRate is catalogPositiveInside restricted to rate-named
+// keys — the reading tier, override, and multiplier structures get, so a
+// token threshold inside one is never read as a rate.
+func catalogPositiveRate(v any) bool {
+	return catalogScanValue(v, true)
+}
+
+func catalogScanValue(v any, ratesOnly bool) bool {
+	switch t := v.(type) {
+	case map[string]any:
+		for k, x := range t {
+			if catalogLimitName(k) {
+				continue
+			}
+			if ratesOnly && !catalogRateKey(k) {
+				if catalogScanValue(x, ratesOnly) {
+					return true
+				}
+				continue
+			}
+			if catalogPositiveScalar(x) || catalogScanValue(x, ratesOnly) {
+				return true
+			}
+		}
+	case []any:
+		for _, x := range t {
+			if catalogScanValue(x, ratesOnly) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// catalogPositiveScalar reports whether a scalar JSON value is a
+// positive finite number — quoted or bare.
+func catalogPositiveScalar(v any) bool {
+	switch t := v.(type) {
+	case float64:
+		return t > 0 && !math.IsNaN(t) && !math.IsInf(t, 0)
+	case string:
+		r, err := strconv.ParseFloat(strings.TrimSpace(t), 64)
+		return err == nil && r > 0 && !math.IsNaN(r) && !math.IsInf(r, 0)
+	}
+	return false
+}
+
+// catalogRateKey reports whether a nested key names a price — the slot
+// spellings plus the price/cost/usd vocabulary catalogs use inside tier
+// structures.
+func catalogRateKey(name string) bool {
+	name = strings.ToLower(name)
+	switch name {
+	case "prompt", "completion", "input", "output",
+		"input_cache_read", "input_cache_write",
+		"cached_prompt", "cached_completion",
+		"cache_input", "cache_write", "cache_read",
+		"request", "cached_request":
+		return true
+	}
+	for _, marker := range []string{
+		"price", "cost", "usd", "diem",
+		"_rate", "rate_", "rates",
+		"per_", "_per_", "per1", "per_m", "permillion", "perthousand",
+		"persecond", "perminute", "perhour", "perchar",
+		"perrequest", "perimage", "pertoken",
+	} {
+		if strings.Contains(name, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// catalogNumber reads a JSON number or numeric string as a rate value.
+func catalogNumber(v any) (float64, bool) {
+	switch t := v.(type) {
+	case float64:
+		return t, !math.IsNaN(t) && !math.IsInf(t, 0)
+	case string:
+		r, err := strconv.ParseFloat(strings.TrimSpace(t), 64)
+		return r, err == nil && !math.IsNaN(r) && !math.IsInf(r, 0)
+	}
+	return 0, false
+}
+
+// catalogCostPricing reads models.dev's cost block: USD per 1M tokens
+// under text.input and text.output — cache read/write ride inside
+// text.input — while every other leg (audio, image, video) and the
+// overrides and multipliers are charges outside the token rates. A leg
+// or sub-price carrying a unit is not a token rate and folds into
+// otherCharges; cache write as an object of lifetimes takes its lowest
+// value.
+func catalogCostPricing(raw json.RawMessage) catalogCard {
+	var cost any
+	if err := json.Unmarshal(raw, &cost); err != nil {
+		return catalogCard{}
+	}
+	obj, ok := cost.(map[string]any)
+	if !ok || len(obj) == 0 {
+		return catalogCard{}
+	}
+	var slots [4]float64
+	saw := false
+	// consumed marks the base-rate paths the walk below must not count
+	// as other charges: the token legs' own price and cache blocks.
+	consumed := map[string]bool{}
+	if text, ok := obj["text"].(map[string]any); ok {
+		for _, leg := range []struct {
+			key   string
+			slot  int
+			cache bool
+		}{{"input", slotInput, true}, {"output", slotOutput, false}} {
+			l, ok := text[leg.key].(map[string]any)
+			if !ok {
+				continue
+			}
+			// A leg that names its billing unit is not a token rate —
+			// its price is an other charge the walk finds on its own.
+			if u, _ := l["unit"].(string); strings.TrimSpace(u) != "" {
+				continue
+			}
+			if v, present := l["price"]; present {
+				rate, ok := catalogNumber(v)
+				if !ok || rate < 0 {
+					return catalogCard{}
+				}
+				slots[leg.slot] = rate
+				saw = true
+				consumed["cost.text."+leg.key+".price"] = true
+			}
+			if !leg.cache {
+				continue
+			}
+			cache, ok := l["cache"].(map[string]any)
+			if !ok {
+				continue
+			}
+			consumed["cost.text.input.cache"] = true
+			if v, present := cache["read"]; present {
+				if rate, ok := catalogNumber(v); ok && rate >= 0 {
+					slots[slotCacheRead] = rate
+					saw = true
+				}
+			}
+			if v, present := cache["write"]; present {
+				if rate, ok := catalogCacheWrite(v); ok {
+					slots[slotCacheWrite] = rate
+					saw = true
+				}
+			}
+		}
+	}
+	var ev costEvidence
+	catalogCostCharges(obj, "cost", consumed, false, &ev)
+	zero := slots[slotInput] == 0 && slots[slotOutput] == 0 &&
+		slots[slotCacheRead] == 0 && slots[slotCacheWrite] == 0
+	otherCharges := ev.other || (ev.tier && zero)
+	if !saw && !otherCharges {
+		return catalogCard{zeroNonToken: ev.zeroNonToken}
+	}
+	p, err := valueobject.NewPricing(slots[slotInput], slots[slotOutput],
+		slots[slotCacheRead], slots[slotCacheWrite], otherCharges)
+	if err != nil {
+		return catalogCard{}
+	}
+	return catalogCard{pricing: &p, zeroNonToken: ev.zeroNonToken}
+}
+
+// costEvidence is what the cost walk found outside the consumed token
+// slots: other for plain charges, tier for rates inside overrides and
+// multipliers — the latter count only on an all-zero base card — and
+// zeroNonToken for a declared $0 on a non-token leg.
+type costEvidence struct {
+	other        bool
+	tier         bool
+	zeroNonToken bool
+}
+
+// catalogCostCharges walks the cost tree for price evidence the base
+// rates never absorbed: a positive "price" anywhere, or a positive
+// cache read/write. Tier-named subtrees mark their finds as tier
+// evidence.
+func catalogCostCharges(v any, path string, consumed map[string]bool, inTier bool, ev *costEvidence) {
+	if m, ok := v.(map[string]any); ok {
+		for k, x := range m {
+			child := k
+			if path != "" {
+				child = path + "." + k
+			}
+			if consumed[child] {
+				continue
+			}
+			tier := inTier || catalogTierName(k)
+			if k == "price" {
+				if catalogPositiveScalar(x) {
+					if tier {
+						ev.tier = true
+					} else {
+						ev.other = true
+					}
+				} else if r, ok := catalogNumber(x); ok && r == 0 {
+					ev.zeroNonToken = true
+				}
+			}
+			if k == "cache" {
+				if cm, ok := x.(map[string]any); ok &&
+					(catalogPositiveInside(cm["read"]) || catalogPositiveInside(cm["write"])) {
+					if tier {
+						ev.tier = true
+					} else {
+						ev.other = true
+					}
+				}
+			}
+			catalogCostCharges(x, child, consumed, tier, ev)
+		}
+		return
+	}
+	if list, ok := v.([]any); ok {
+		for i, x := range list {
+			catalogCostCharges(x, path+"["+strconv.Itoa(i)+"]", consumed, inTier, ev)
+		}
+	}
+}
+
+// catalogCacheWrite reads a cache-write price: a scalar rate, or the
+// lowest of the lifetime-keyed object models.dev sends.
+func catalogCacheWrite(v any) (float64, bool) {
+	if m, ok := v.(map[string]any); ok {
+		best := math.Inf(1)
+		found := false
+		for _, x := range m {
+			if r, ok := catalogNumber(x); ok && r >= 0 && r < best {
+				best, found = r, true
+			}
+		}
+		return best, found
+	}
+	r, ok := catalogNumber(v)
+	return r, ok && r >= 0
+}
+
+// catalogUSDRate reads a Venice {usd, diem} price object — or a bare
+// number — as its USD value.
+func catalogUSDRate(raw json.RawMessage) (float64, bool) {
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return 0, false
+	}
+	if m, ok := v.(map[string]any); ok {
+		return catalogNumber(m["usd"])
+	}
+	return catalogNumber(v)
+}
+
+// catalogSpecPricing reads Venice's model_spec.pricing: USD per 1M
+// tokens under {usd, diem} pairs — input, output, cache_input and
+// cache_write are the token legs, generation is the per-request rate,
+// and every other block (extended tiers, upscale, …) folds into
+// otherCharges by the shared field rules.
+func catalogSpecPricing(rates map[string]json.RawMessage) catalogCard {
+	if len(rates) == 0 {
+		return catalogCard{}
+	}
+	slotOf := map[string]int{
+		"input":       slotInput,
+		"output":      slotOutput,
+		"cache_input": slotCacheRead,
+		"cache_write": slotCacheWrite,
+	}
+	var slots [4]float64
+	sawSlot := false
+	sc := &cardScan{}
+	for name, raw := range rates {
+		if idx, ok := slotOf[name]; ok {
+			rate, ok := catalogUSDRate(raw)
+			if !ok || rate < 0 {
+				return catalogCard{}
+			}
+			slots[idx] = rate
+			sawSlot = true
+			continue
+		}
+		if name == "generation" {
+			rate, ok := catalogUSDRate(raw)
+			if !ok {
+				sc.unknownOther = true
+				continue
+			}
+			if rate > 0 {
+				sc.requestRate = rate
+				sc.otherCharges = true
+				sc.declared = true
+			} else if rate == 0 {
+				sc.zeroNonToken = true
+				sc.declared = true
+			} else {
+				sc.unknownOther = true
+			}
+			continue
+		}
+		sc.other(name, raw)
+	}
+	return catalogCard{
+		pricing:      finishCard(slots, sawSlot, sc),
+		zeroNonToken: sc.zeroNonToken,
+	}
 }
 
 // ListModels reads every page of the provider catalog. Existing provider

@@ -40,6 +40,9 @@ type SessionStore struct {
 	workloads *workload.Supervisor
 	// onExit hears every opted-in session's exit.
 	onExit dservice.CompletionSink
+	// onRead acknowledges the exit completions a tool result already returned to
+	// the model, so the room is not woken to hear them again.
+	onRead func(convID string, completions []dservice.Completion)
 	// onChanged hears the room id whenever its live-session roster
 	// changes — a session registered, exited, or was reaped by eviction.
 	onChanged func(convID string)
@@ -62,6 +65,15 @@ var errOpenReaped = errors.New("conversation terminated during session open")
 func (s *SessionStore) OnExit(fn dservice.CompletionSink) {
 	s.mu.Lock()
 	s.onExit = fn
+	s.mu.Unlock()
+}
+
+// OnRead registers the acknowledgement an exit makes once a tool result has
+// returned it: the completion that would report it is marked read, whether
+// it was parked already or is still on its way to the room.
+func (s *SessionStore) OnRead(fn func(convID string, completions []dservice.Completion)) {
+	s.mu.Lock()
+	s.onRead = fn
 	s.mu.Unlock()
 }
 
@@ -115,6 +127,8 @@ func (s *SessionStore) open(ctx context.Context, convID string, req dservice.Ter
 		s.rooms[convID] = room
 	}
 	sess.id = s.allocID(room)
+	id := sess.id
+	sess.onExitRead = func() { s.acknowledgeExit(convID, id) }
 	room[sess.id] = sess
 	evicted := s.pruneLocked(room)
 	changed := s.onChanged
@@ -171,8 +185,14 @@ func (s *SessionStore) watchExit(convID string, gen, global uint64, sess *termin
 	tail := string(sess.pending)
 	code, signal, oom := sess.exitCode, sess.signal, sess.oomKilled
 	stopped := sess.ownerStop
+	read := sess.exitRead
 	sess.mu.Unlock()
 	sess.stopMu.Unlock()
+	if read {
+		// A tool result already returned this exit to the model: reporting it
+		// again would only wake the room to repeat it.
+		return
+	}
 	if len(tail) > completionTail {
 		tail = tail[len(tail)-completionTail:]
 	}
@@ -195,6 +215,17 @@ func (s *SessionStore) watchExit(convID string, gen, global uint64, sess *termin
 	fn(convID, dservice.Completion{
 		Source: "session", ID: strconv.Itoa(sess.id), Status: status, Detail: detail,
 	})
+}
+
+// acknowledgeExit marks one session's exit completion read in its room, through
+// the registered OnRead hook.
+func (s *SessionStore) acknowledgeExit(convID string, id int) {
+	s.mu.Lock()
+	read := s.onRead
+	s.mu.Unlock()
+	if read != nil {
+		read(convID, []dservice.Completion{{Source: "session", ID: strconv.Itoa(id)}})
+	}
 }
 
 // Interact serializes one write/poll interaction against the session —

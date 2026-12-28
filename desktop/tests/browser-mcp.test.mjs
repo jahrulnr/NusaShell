@@ -145,6 +145,8 @@ test('private browser MCP negotiates the stateless JSON transport and advertises
   assert.deepEqual(fetchAnswer.inputSchema.required, ['roomId', 'tabId', 'requestId', 'action']);
   const reload = list.reply.result.tools.find(({ name }) => name === 'native_browser_reload');
   assert.deepEqual(reload.inputSchema.required, ['roomId', 'tabId', 'hard', 'wait']);
+  const navigateTool = list.reply.result.tools.find(({ name }) => name === 'native_browser_navigate');
+  assert.deepEqual(navigateTool.inputSchema.required, ['roomId', 'tabId', 'url', 'wait']);
   assert.equal(fetchAnswer.inputSchema.properties.requestId.maxLength, 128);
   assert.equal(fetchAnswer.inputSchema.properties.requestId.pattern, undefined);
   assert.deepEqual(fetchAnswer.inputSchema.properties.action.enum, ['fulfill', 'fail', 'continue', 'continueResponse']);
@@ -249,6 +251,7 @@ test('tools/call validates every tool\'s arguments before dispatch', async (t) =
   await invalid('native_browser_wheel', { ...tab, x: 1, y: 1, deltaX: 0, deltaY: 10001 }, /"deltaY" must be at most 10000/);
   await invalid('native_browser_history', { ...tab, delta: 0 }, /"delta" must be one of -1, 1/);
   await invalid('native_browser_history', { ...tab, delta: -2 }, /"delta" must be one of -1, 1/);
+  await invalid('native_browser_navigate', { ...tab, url: 'https://x.test/' }, /invalid_arguments: missing argument "wait"/);
   await invalid('native_browser_device', { ...tab, width: 0, height: 480, dpr: 1, mobile: false, touch: false, userAgent: '' }, /"width" must be at least 1/);
   await invalid('native_browser_device', { ...tab, width: 320, height: 480, dpr: 8.1, mobile: true, touch: true, userAgent: '' }, /"dpr" must be at most 8/);
   await invalid('native_browser_device', { ...tab, width: 320, height: 480, dpr: 1, mobile: false, touch: false, userAgent: 'x'.repeat(513) }, /"userAgent" must be at most 512/);

@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"regexp"
 	"testing"
 )
 
@@ -48,6 +49,22 @@ func TestTerminalScrollbackEmptyWrite(t *testing.T) {
 	r.Write([]byte{})
 	if got := ringSize(r); got != 0 {
 		t.Fatalf("ring holds %d bytes after empty writes", got)
+	}
+}
+
+func TestTerminalHistoryKey(t *testing.T) {
+	if got := TerminalHistoryKey("p_A", "/x"); got != "p_A" {
+		t.Fatalf("project key = %q", got)
+	}
+	if TerminalHistoryKey("", "/x") != TerminalHistoryKey("", "/x/") {
+		t.Fatal("folder keys differ on a trailing slash")
+	}
+	if TerminalHistoryKey("", "/x") == TerminalHistoryKey("", "/y") {
+		t.Fatal("different folders share a key")
+	}
+	folderKey := regexp.MustCompile(`^w_[0-9a-f]{24}$`)
+	if got := TerminalHistoryKey("", "/x"); !folderKey.MatchString(got) {
+		t.Fatalf("folder key %q does not match %s", got, folderKey)
 	}
 }
 

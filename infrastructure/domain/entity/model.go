@@ -66,7 +66,12 @@ type Model struct {
 	contextWindow       int // total context window in tokens, 0 = unknown
 	inputModalities     []enum.Modality
 	outputModalities    []enum.Modality
-	maxImages           int // per-request image cap the serving enforces, 0 = none declared
+	// refusedInputs are the input modalities this model's provider proved it
+	// refuses — learned per conversation by a resend probe, never part of
+	// the catalog. AcceptsInput honors them even when the catalog declared
+	// nothing.
+	refusedInputs []enum.Modality
+	maxImages     int // per-request image cap the serving enforces, 0 = none declared
 	// reasoningSummary and verbosity are the owner's per-model reply settings
 	// on OpenAI surfaces; unset sends the adapter's default.
 	reasoningSummary enum.ReasoningSummary
@@ -94,6 +99,12 @@ type Model struct {
 	// write, catalog through a refresh. Empty with a set type predates
 	// provenance and reads as owner.
 	typeSource enum.TypeSource
+
+	// pricingOwned records that the owner wrote the rate card through
+	// the provider write — a catalog refresh then leaves the card alone.
+	// Records written before the flag existed carry none and read as the
+	// catalog's: no screen or command ever wrote a price before it.
+	pricingOwned bool
 }
 
 // NewModel creates a catalog entry for model id. The entry defaults to
@@ -334,8 +345,36 @@ func (m *Model) ApplyCatalogModelType(catalog enum.ModelType) bool {
 }
 func (m Model) Pricing() valueobject.Pricing      { return m.pricing }
 func (m *Model) SetPricing(v valueobject.Pricing) { m.pricing = v }
-func (m Model) ContextWindow() int                { return m.contextWindow }
-func (m *Model) SetContextWindow(v int)           { m.contextWindow = v }
+
+// PricingOwned reports whether the owner wrote the rate card — true only
+// for a card set through the provider write. Catalog fills and records
+// written before provenance read false, so a refresh may still replace
+// them.
+func (m Model) PricingOwned() bool { return m.pricingOwned }
+
+func (m *Model) SetPricingOwned(v bool) { m.pricingOwned = v }
+
+// IsFree reports whether calls to the model cost nothing. The declared
+// rate card decides; without one, a model is free when its id ends in
+// ":free" or "-free", the two spellings providers use for a free tier.
+func (m Model) IsFree() bool {
+	if m.pricing.Declared() {
+		return m.pricing.IsFree()
+	}
+	id := strings.ToLower(m.id)
+	return strings.HasSuffix(id, ":free") || strings.HasSuffix(id, "-free")
+}
+
+// CachePings is Pricing.CachePings for the model: a free model has
+// nothing to save and answers zero.
+func (m Model) CachePings() int {
+	if m.IsFree() {
+		return 0
+	}
+	return m.pricing.CachePings()
+}
+func (m Model) ContextWindow() int      { return m.contextWindow }
+func (m *Model) SetContextWindow(v int) { m.contextWindow = v }
 
 // UsableContextWindow is the owner's usable window; false means unset.
 func (m Model) UsableContextWindow() (int, bool) {
@@ -554,10 +593,33 @@ func (m Model) ServesType(t enum.ModelType) bool {
 	return true
 }
 
+// RefusingInput returns a copy of the model that no longer accepts mods:
+// what the provider proved by refusing a request, whatever the catalog
+// declared.
+func (m Model) RefusingInput(mods []enum.Modality) Model {
+	m.refusedInputs = slices.Clone(m.refusedInputs)
+	for _, mod := range mods {
+		if !slices.Contains(m.refusedInputs, mod) {
+			m.refusedInputs = append(m.refusedInputs, mod)
+		}
+	}
+	return m
+}
+
+// RefusesInput reports whether mod was refused that way.
+func (m Model) RefusesInput(mod enum.Modality) bool {
+	return slices.Contains(m.refusedInputs, mod)
+}
+
 // AcceptsInput reports whether the model lists mod as an input modality.
 // An empty modality list means the catalog did not declare capabilities,
-// so predicates fail open — the provider remains the final validator.
+// so predicates fail open — the provider remains the final validator —
+// unless the provider already proved it refuses mod, which is knowledge
+// no declaration can override.
 func (m Model) AcceptsInput(mod enum.Modality) bool {
+	if m.RefusesInput(mod) {
+		return false
+	}
 	return accepts(m.inputModalities, mod)
 }
 

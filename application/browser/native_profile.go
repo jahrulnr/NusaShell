@@ -274,13 +274,13 @@ func (a *App) nativeSwitchProfile(ctx context.Context, convID, profile string, n
 			a.mu.Unlock()
 			return Result{Page: cur.Page, Text: "profile: " + profile}, nil
 		}
-		tab, err := a.nativeOpen(ctx, convID, "", profile, nb)
+		tab, err := a.nativeOpen(ctx, convID, "", profile, true, nb)
 		if err != nil {
 			return Result{}, err
 		}
 		return Result{Page: tab.Page, Text: "profile: " + profile}, nil
 	}
-	tab, err := a.nativeOpen(ctx, convID, target, profile, nb)
+	tab, err := a.nativeOpen(ctx, convID, target, profile, true, nb)
 	if err != nil {
 		return Result{}, err
 	}

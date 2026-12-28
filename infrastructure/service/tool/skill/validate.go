@@ -21,6 +21,9 @@ type ValidateResponse struct {
 	Valid      bool              `json:"valid"`
 	Violations []ManageViolation `json:"violations"`
 	Notes      []string          `json:"notes"`
+	// Citable lists the builder room's calls a file citation can rest on;
+	// nil outside a builder room.
+	Citable []string `json:"citable"`
 }
 
 // ValidateFunc is the application/skill.ValidateDir seam, injected by
@@ -43,7 +46,7 @@ func NewSkillValidateTool(validate ValidateFunc) (dservice.Tool, error) {
 	}
 	schema, err := valueobject.NewToolSchema(
 		"skill_validate",
-		"Check a staged skill directory against the rules the learned-skill catalog enforces, without writing anything: the frontmatter keys, the name and description, the genre's body contract (procedure: ## Steps and ## Verify within the size caps; manual: routing sections and every named file shipped), the supporting-file layout under references/, templates/, assets/ and scripts/, the content scan, and overlap with the live catalog. Evidence is not checked here; skill_manage proves it when the skill is submitted. Run it after each edit until it reports no violations.",
+		"Check a staged skill directory against the rules the learned-skill catalog enforces, without writing anything: the frontmatter keys, the name and description, the genre's body contract (procedure: ## Steps and ## Verify within the size caps; manual: routing sections and every named file shipped), the supporting-file layout under references/, templates/, assets/ and scripts/, the content scan, and overlap with the live catalog. Evidence is not checked here; skill_manage proves it when the skill is submitted. In a skill builder thread the result also lists the calls that can be cited as evidence, with their ids. Run it after each edit until it reports no violations.",
 		json.RawMessage(`{"type":"object","properties":{"path":{"type":"string","description":"the skill directory holding SKILL.md: absolute, or relative to the thread's workspace"},"kind":{"type":"string","enum":["tool","method"],"description":"default method"},"genre":{"type":"string","enum":["procedure","manual"],"description":"default procedure"}},"required":["path"]}`),
 		true,
 		enum.ToolPermissionAgent,
@@ -111,6 +114,16 @@ func validateText(res ValidateResponse) string {
 	}
 	for _, n := range res.Notes {
 		fmt.Fprintf(&b, "note: %s\n", n)
+	}
+	if res.Citable != nil {
+		if len(res.Citable) == 0 {
+			b.WriteString("calls you can cite: none yet\n")
+		} else {
+			b.WriteString("calls you can cite (id tool: what):\n")
+			for _, c := range res.Citable {
+				fmt.Fprintf(&b, "- %s\n", c)
+			}
+		}
 	}
 	return b.String()
 }

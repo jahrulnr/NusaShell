@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs the latest NusaShell release on Linux or macOS:
+# Installs the latest NusaShell release on Linux or macOS, or on Windows from Git Bash:
 #
 #   curl -fsSL https://raw.githubusercontent.com/jahrulnr/NusaShell/master/scripts/install.sh | bash
 #
@@ -20,6 +20,9 @@
 # Desktop release into ~/Applications, and Settings → About updates it.
 # --desktop and --no-desktop choose explicitly and are not forwarded to
 # `serve install`.
+#
+# In Git Bash the script hands over to install.ps1, the Windows installer,
+# and passes --no-service, --no-migrate, --desktop, and --no-desktop on.
 #
 # NUSASHELL_RELEASE_MIRROR=<base URL> points every download, the release
 # API, and the APT repository URL (<mirror>/apt) at a server laid out like
@@ -55,6 +58,7 @@ done
 case "$(uname -s)" in
   Linux) os_name=linux ;;
   Darwin) os_name=darwin ;;
+  MINGW* | MSYS* | CYGWIN*) os_name=windows ;;
   *) die "unsupported platform; on Windows run: irm https://raw.githubusercontent.com/jahrulnr/NusaShell/master/scripts/install.ps1 | iex" ;;
 esac
 case "$(uname -m)" in
@@ -63,6 +67,40 @@ case "$(uname -m)" in
   *) die "unsupported architecture: $(uname -m)" ;;
 esac
 command -v curl >/dev/null 2>&1 || die "curl is required"
+
+# Git Bash: Windows has its own installer, so there is one set of rules for
+# the launcher, the logon task, and the Desktop package.
+if [ "$os_name" = windows ]; then
+  ps_args=""
+  case "$desktop_choice" in
+    yes) ps_args=" -Desktop" ;;
+    no) ps_args=" -NoDesktop" ;;
+  esac
+  for arg in "${forward_args[@]}"; do
+    case "$arg" in
+      --no-service) ps_args="$ps_args -NoService" ;;
+      --no-migrate) ps_args="$ps_args -NoMigrate" ;;
+      *) die "not supported on Windows: $arg" ;;
+    esac
+  done
+  command -v powershell.exe >/dev/null 2>&1 || die "powershell.exe is required"
+  script_url="${NUSASHELL_RELEASE_MIRROR:-https://raw.githubusercontent.com/jahrulnr/NusaShell/master/scripts}/install.ps1"
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  curl -fsSL -o "$tmp/install.ps1" "$script_url" || die "download failed: $script_url"
+  # Read as UTF-8 and run as a block: -File would read the script in the
+  # machine's old code page.
+  script_path=$(cygpath -w "$tmp/install.ps1" | sed "s/'/''/g")
+  ps_command="& ([scriptblock]::Create([IO.File]::ReadAllText('$script_path')))$ps_args"
+  status=0
+  # stdin belongs to the piped script, as below.
+  if ( : < /dev/tty ) 2>/dev/null; then
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$ps_command" </dev/tty || status=$?
+  else
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$ps_command" </dev/null || status=$?
+  fi
+  exit "$status"
+fi
 if command -v sha256sum >/dev/null 2>&1; then
   checksum_file() { sha256sum "$1" | awk '{ print $1 }'; }
 elif command -v shasum >/dev/null 2>&1; then

@@ -41,6 +41,14 @@ type Scored struct {
 	Score          float64
 }
 
+// embeddingRole is the embed port the indexer needs: Embedder for the
+// calls, plus the role lookup naming the model a call would use without
+// paying for one — the poll compares it against the swept baseline.
+type embeddingRole interface {
+	dservice.Embedder
+	EmbeddingModel(context.Context) (string, error)
+}
+
 // Indexer embeds thread messages into the vector store. Writes reach it
 // through the Conversation decorator Watch returns; Run sweeps every
 // conversation once at startup, and a coalesced worker re-walks rooms that
@@ -48,23 +56,22 @@ type Scored struct {
 type Indexer struct {
 	convs    drepo.Conversation
 	vectors  drepo.ThreadVectorStore
-	embed    dservice.Embedder
+	embed    embeddingRole
 	backfill func() bool
 	poll     time.Duration
 	log      *slog.Logger
 
-	mu         sync.Mutex
-	model      string
-	floors     map[string]int64
-	dirty      map[string]map[string]struct{}
-	backfillOn bool
-	wake       chan struct{}
-	runCtx     context.Context
-	done       <-chan struct{}
-	once       sync.Once
+	mu     sync.Mutex
+	floors map[string]int64
+	dirty  map[string]map[string]struct{}
+	wake   chan struct{}
+	// backfillModel is the model the last scheduled sweep covered, "" when
+	// none. Run and the loop it starts are its only accessors, in sequence,
+	// so it needs no lock.
+	backfillModel string
 }
 
-func New(convs drepo.Conversation, vectors drepo.ThreadVectorStore, embed dservice.Embedder, backfill func() bool, log *slog.Logger) *Indexer {
+func New(convs drepo.Conversation, vectors drepo.ThreadVectorStore, embed embeddingRole, backfill func() bool, log *slog.Logger) *Indexer {
 	if log == nil {
 		log = slog.Default()
 	}
@@ -79,34 +86,44 @@ func New(convs drepo.Conversation, vectors drepo.ThreadVectorStore, embed dservi
 // verbs keep the index honest.
 func (x *Indexer) Watch() drepo.Conversation { return &watching{Conversation: x.convs, x: x} }
 
-// Run sweeps every conversation once, then keeps draining rooms marked
-// dirty until ctx ends. The sweep and each batch drop vectors of other
-// models once, after the walks that could have written them.
+// Run sweeps every conversation once, then starts the worker that keeps
+// draining rooms marked dirty until ctx ends. The sweep and each batch
+// drop vectors of other models once, after the walks that could have
+// written them — and only while the embedding role still resolves to the
+// model they embedded under. Writes that land during the sweep wait in
+// the dirty queue for the worker.
 func (x *Indexer) Run(ctx context.Context) {
-	x.mu.Lock()
-	x.runCtx = ctx
-	x.done = ctx.Done()
-	x.mu.Unlock()
+	// The role resolves once for the whole sweep; its answer is the
+	// model every walk expects and, once the List succeeds, the baseline
+	// the first poll compares against. The baseline stays unset on a
+	// failed List so the poll retries the sweep instead of suppressing it.
+	model, err := x.embed.EmbeddingModel(ctx)
+	if err != nil {
+		x.log.Warn("threadsearch: could not resolve the embedding model", "err", err)
+		model = ""
+	}
+	on := x.backfill()
 
-	if list, err := x.convs.List(ctx); err == nil {
-		backfill := x.backfill()
-		for _, info := range list {
-			if ctx.Err() != nil {
-				return
+	if model != "" {
+		list, err := x.convs.List(ctx)
+		if err != nil {
+			x.log.Warn("threadsearch: could not list conversations for backfill", "err", err)
+		} else {
+			if on {
+				x.backfillModel = model
 			}
-			x.walk(ctx, info.ID, nil, backfill)
-		}
-		if model := x.currentModel(); model != "" {
-			x.deleteStale(ctx, model)
+			for _, info := range list {
+				if ctx.Err() != nil {
+					return
+				}
+				x.walk(ctx, info.ID, model, nil, on)
+			}
+			if now, err := x.embed.EmbeddingModel(ctx); err == nil && now == model {
+				x.deleteStale(ctx, model)
+			}
 		}
 	}
-	// The sweep is the backfill baseline: rooms it just walked must not
-	// be re-marked by the first poll tick.
-	on := x.backfill()
-	x.mu.Lock()
-	x.backfillOn = on
-	x.mu.Unlock()
-	x.once.Do(func() { go x.loop() })
+	go x.loop(ctx)
 }
 
 // Meaning embeds the query on the embedding role and returns the indexed
@@ -121,7 +138,6 @@ func (x *Indexer) Meaning(ctx context.Context, query string, conversationIDs []s
 	if model == "" || len(vecs) != 1 {
 		return "", nil, nil
 	}
-	x.setModel(model)
 	rows, err := x.vectors.ThreadVectors(ctx, model, conversationIDs, dservice.ThreadSearchWindow)
 	if err != nil {
 		return model, nil, err
@@ -248,7 +264,6 @@ func (x *Indexer) embedOne(ctx context.Context, convID string, seq int, msg enti
 	if model == "" || len(vecs) != 1 {
 		return
 	}
-	x.setModel(model)
 	x.floorFor(ctx, model)
 	if err := x.vectors.PutThreadVectors(ctx, []drepo.ThreadVector{{
 		ConversationID: convID, Seq: seq, Model: model, Vector: vecs[0], CreatedAt: msg.CreatedAt(),
@@ -272,7 +287,6 @@ func (x *Indexer) noteConversation(convID string, exempt map[string]struct{}) {
 	case x.wake <- struct{}{}:
 	default:
 	}
-	x.once.Do(func() { go x.loop() })
 }
 
 // drop removes a room's vectors — the room was cleared, deleted, or
@@ -287,7 +301,7 @@ func (x *Indexer) drop(ctx context.Context, convID string) {
 	}
 }
 
-func (x *Indexer) loop() {
+func (x *Indexer) loop(ctx context.Context) {
 	var tick <-chan time.Time
 	if x.poll > 0 {
 		t := time.NewTicker(x.poll)
@@ -296,84 +310,100 @@ func (x *Indexer) loop() {
 	}
 	for {
 		x.mu.Lock()
-		done := x.done
-		ctx := x.runCtx
 		for len(x.dirty) == 0 {
 			x.mu.Unlock()
 			select {
 			case <-x.wake:
 			case <-tick:
 				x.backfillTick(ctx)
-			case <-done:
+			case <-ctx.Done():
 				return
 			}
 			x.mu.Lock()
-			done = x.done
-			ctx = x.runCtx
 		}
 		batch := x.dirty
 		x.dirty = map[string]map[string]struct{}{}
 		x.mu.Unlock()
-		if ctx == nil {
-			ctx = context.Background()
-		}
 		backfill := x.backfill()
-		for convID, exempt := range batch {
-			x.walk(ctx, convID, exempt, backfill)
+		// The role resolves once for the whole batch: every walk expects
+		// this model, and a lookup failure leaves the rooms for the next
+		// mark rather than guessing at one.
+		model, err := x.embed.EmbeddingModel(ctx)
+		if err != nil {
+			x.log.Warn("threadsearch: could not resolve the embedding model", "err", err)
+			model = ""
 		}
-		if model := x.currentModel(); model != "" {
-			x.deleteStale(ctx, model)
+		for convID, exempt := range batch {
+			x.walk(ctx, convID, model, exempt, backfill)
+		}
+		// Stale rows of other models drop only while the role still
+		// names the model this batch embedded under.
+		if model != "" {
+			if now, err := x.embed.EmbeddingModel(ctx); err == nil && now == model {
+				x.deleteStale(ctx, model)
+			}
 		}
 	}
 }
 
-// backfillTick polls the backfill flag on the worker's idle beat. The
-// off→on edge marks every room dirty so the normal walk embeds what
-// predates the embedding role; the on→off edge only resets the baseline.
-// A tick is not a sweep: it holds no lock across the flag read, List, or
-// the dirty marks.
+// backfillTick polls the backfill flag and the embedding role on the
+// worker's idle beat. With the flag on, a usable role model that differs
+// from the last swept one — a first assignment or a switch — marks every
+// room dirty through the same queue the off→on edge used to take; the
+// baseline moves only after the List succeeds, so a failed lookup or
+// list retries next tick instead of re-listing every tick. Off or an
+// unset role resets the baseline; a lookup error keeps it.
 func (x *Indexer) backfillTick(ctx context.Context) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	now := x.backfill()
-	x.mu.Lock()
-	if now == x.backfillOn {
-		x.mu.Unlock()
+	if !x.backfill() {
+		x.backfillModel = ""
 		return
 	}
-	x.backfillOn = now
-	x.mu.Unlock()
-	if !now {
+	model, err := x.embed.EmbeddingModel(ctx)
+	var sweep string
+	switch {
+	case err != nil:
+		// Transient: keep the baseline, queue nothing.
+	case model == "":
+		// Unset resets so the next assignment sweeps.
+		x.backfillModel = ""
+	case model != x.backfillModel:
+		sweep = model
+	}
+	if sweep == "" {
 		return
 	}
+
 	list, err := x.convs.List(ctx)
 	if err != nil {
 		x.log.Warn("threadsearch: could not list conversations for backfill", "err", err)
 		return
 	}
+	x.backfillModel = sweep
 	for _, info := range list {
 		x.noteConversation(info.ID, nil)
 	}
 }
 
-// walk re-indexes one conversation: it embeds every eligible message that
-// has no valid vector for the current model and removes rows whose
-// position or timestamp no longer matches the message there. It returns
-// the embedding model it used, or "" when the room has nothing to index
-// or no embedding model is set.
-func (x *Indexer) walk(ctx context.Context, convID string, exempt map[string]struct{}, backfill bool) string {
+// walk re-indexes one conversation under model — the embedding role as
+// the caller resolved it for this batch: it embeds every eligible
+// message that has no valid vector for that model and removes rows whose
+// position or timestamp no longer matches the message there. model ""
+// means the role resolved to nothing and the room stays untouched.
+func (x *Indexer) walk(ctx context.Context, convID, model string, exempt map[string]struct{}, backfill bool) {
 	// Every embed below carries this room's words; the room's project is
 	// the content declaration the local-models-only gate reads.
 	ctx = dservice.WithConversationID(ctx, convID)
+	if model == "" {
+		return
+	}
 	info, err := x.convs.Info(ctx, convID)
 	if err != nil || info.MessageCount == 0 {
-		return ""
+		return
 	}
 	hist, err := x.convs.LoadAt(ctx, convID, 0, info.MessageCount)
 	if err != nil {
 		x.log.Warn("threadsearch: could not read history", "conversation", convID, "err", err)
-		return ""
+		return
 	}
 	type candidate struct {
 		seq       int
@@ -389,38 +419,13 @@ func (x *Indexer) walk(ctx context.Context, convID string, exempt map[string]str
 		}
 	}
 	if len(cands) == 0 {
-		return ""
-	}
-
-	model := x.currentModel()
-	var probe *drepo.ThreadVector
-	if model == "" {
-		// First run under whatever model the role resolves to: embed the
-		// newest candidate once — it learns the model and its vector is
-		// reused below when that candidate still needs one.
-		vecs, m, err := x.embed.Embed(ctx, []string{cands[len(cands)-1].text}, dservice.EmbedDocument)
-		if err != nil {
-			if !errors.Is(err, applocalmodel.ErrRefused) {
-				x.log.Warn("threadsearch: could not embed", "conversation", convID, "err", err)
-			}
-			return ""
-		}
-		if m == "" {
-			return ""
-		}
-		model = m
-		x.setModel(model)
-		x.floorFor(ctx, model)
-		if len(vecs) == 1 {
-			c := cands[len(cands)-1]
-			probe = &drepo.ThreadVector{ConversationID: convID, Seq: c.seq, Model: model, Vector: vecs[0], CreatedAt: time.UnixMilli(c.createdMs)}
-		}
+		return
 	}
 
 	rows, err := x.vectors.ThreadVectors(ctx, model, []string{convID}, allRows)
 	if err != nil {
 		x.log.Warn("threadsearch: could not read vectors", "conversation", convID, "err", err)
-		return model
+		return
 	}
 	bySeq := make(map[int]drepo.ThreadVector, len(rows))
 	for _, r := range rows {
@@ -458,15 +463,6 @@ func (x *Indexer) walk(ctx context.Context, convID string, exempt map[string]str
 	}
 
 	var fresh []drepo.ThreadVector
-	if probe != nil {
-		for i, c := range pending {
-			if c.seq == probe.Seq {
-				fresh = append(fresh, *probe)
-				pending = append(pending[:i], pending[i+1:]...)
-				break
-			}
-		}
-	}
 	for i := 0; i < len(pending); i += embedBatch {
 		end := min(i+embedBatch, len(pending))
 		batch := pending[i:end]
@@ -481,20 +477,23 @@ func (x *Indexer) walk(ctx context.Context, convID string, exempt map[string]str
 			}
 			break
 		}
-		if m == "" {
-			break
+		if m != model {
+			// The role moved mid-walk: this walk's index is obsolete, so
+			// nothing it embedded — not even earlier batches — may be
+			// stored or used to delete rows. The next pass under the new
+			// model embeds them.
+			return
 		}
-		x.setModel(m)
 		for j, c := range batch {
 			if j < len(vecs) {
-				fresh = append(fresh, drepo.ThreadVector{ConversationID: convID, Seq: c.seq, Model: m, Vector: vecs[j], CreatedAt: time.UnixMilli(c.createdMs)})
+				fresh = append(fresh, drepo.ThreadVector{ConversationID: convID, Seq: c.seq, Model: model, Vector: vecs[j], CreatedAt: time.UnixMilli(c.createdMs)})
 			}
 		}
 	}
 	if len(fresh) > 0 {
 		if err := x.vectors.PutThreadVectors(ctx, fresh); err != nil {
 			x.log.Warn("threadsearch: could not store vectors", "conversation", convID, "err", err)
-			return model
+			return
 		}
 	}
 
@@ -515,7 +514,7 @@ func (x *Indexer) walk(ctx context.Context, convID string, exempt map[string]str
 		}
 	}
 	if orphans == 0 {
-		return model
+		return
 	}
 	keep := make([]drepo.ThreadVector, 0, len(valid)+len(fresh))
 	for _, r := range valid {
@@ -524,12 +523,11 @@ func (x *Indexer) walk(ctx context.Context, convID string, exempt map[string]str
 	keep = append(keep, fresh...)
 	if err := x.vectors.DeleteThreadVectors(ctx, convID); err != nil {
 		x.log.Warn("threadsearch: could not delete vectors", "conversation", convID, "err", err)
-		return model
+		return
 	}
 	if err := x.vectors.PutThreadVectors(ctx, keep); err != nil {
 		x.log.Warn("threadsearch: could not restore vectors", "conversation", convID, "err", err)
 	}
-	return model
 }
 
 // floorFor is the created-at floor meaning indexing respects while
@@ -562,18 +560,6 @@ func (x *Indexer) floorFor(ctx context.Context, model string) int64 {
 	x.floors[model] = ms
 	x.mu.Unlock()
 	return ms
-}
-
-func (x *Indexer) currentModel() string {
-	x.mu.Lock()
-	defer x.mu.Unlock()
-	return x.model
-}
-
-func (x *Indexer) setModel(model string) {
-	x.mu.Lock()
-	x.model = model
-	x.mu.Unlock()
 }
 
 func (x *Indexer) deleteStale(ctx context.Context, model string) {

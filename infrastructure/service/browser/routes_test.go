@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 )
 
 // loopServer serves a page whose script fetches /loop in several lanes
@@ -52,7 +54,7 @@ func TestAddRouteAnswersFreshState(t *testing.T) {
 	if _, err := s.AddRoute(RouteRule{Pattern: srv.URL + "/armed", Action: RouteContinue}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Navigate(ctx, srv.URL+"/"); err != nil {
+	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: srv.URL + "/", Wait: true}); err != nil {
 		t.Fatal(err)
 	}
 	waitUntil(t, 10*time.Second, "the page's fetch loop", func() bool {

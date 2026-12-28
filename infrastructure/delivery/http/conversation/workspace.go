@@ -26,6 +26,7 @@ type WorkspaceSurface interface {
 	ReferenceCandidates(ctx context.Context, p appconversation.Place, query string, kinds []string) ([]appconversation.ReferenceCandidate, bool, error)
 	OpenFile(ctx context.Context, p appconversation.Place, path string) (io.ReadCloser, fs.FileInfo, string, error)
 	ResolveLinkedPath(ctx context.Context, p appconversation.Place, path string) (appconversation.LinkedPath, error)
+	LinkFrom(ctx context.Context, p appconversation.Place, from, path string) (string, error)
 }
 
 type workspace struct{ svc WorkspaceSurface }
@@ -105,6 +106,22 @@ func (w *workspace) file(c *gin.Context) {
 	if err != nil {
 		transport.RespondError(c, apperror.New(400, err.Error(), err))
 		return
+	}
+	// from names the document a link is written in: a relative path then
+	// resolves from that document's folder instead of the place's primary
+	// folder. The answer is absolute, so the resolve/open branches below
+	// see a path that ignores it.
+	if from := c.Query("from"); from != "" {
+		from, err = localPath(from)
+		if err != nil {
+			transport.RespondError(c, apperror.New(400, err.Error(), err))
+			return
+		}
+		path, err = w.svc.LinkFrom(c.Request.Context(), p, from, path)
+		if err != nil {
+			transport.RespondError(c, err)
+			return
+		}
 	}
 	// resolve=1 asks what the path is instead of streaming it: a file the
 	// preview serves, or a folder inside the place's roots the Files tab

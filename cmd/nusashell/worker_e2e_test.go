@@ -170,6 +170,7 @@ var e2eMarkers = []string{
 	"E2E-CAPS-A", "E2E-CAPS-B",
 	"E2E-RESTART",
 	"E2E-FANOUT",
+	"E2E-EXIT-QUICK", "E2E-EXIT-POLL", "E2E-EXIT-SLOW",
 }
 
 // workerE2EProvider is the scripted OpenAI-shaped endpoint the worker

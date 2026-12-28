@@ -53,6 +53,10 @@ const (
 // ErrUnavailable is a browser that could not do what was asked.
 var ErrUnavailable = errors.New("the browser is unavailable")
 
+// errNavSuperseded marks a navigation that never reached the wire because
+// a newer one was asked for while it was still setting up.
+var errNavSuperseded = errors.New("navigation superseded")
+
 // Session is one tab, bound to a thread.
 type Session struct {
 	id      string
@@ -96,6 +100,9 @@ type Session struct {
 	// blankTarget is the address a tab still on its blank page was last
 	// asked to load; a commit of any other page clears it. Guarded by mu.
 	blankTarget string
+	// navSeq numbers the navigations asked for; a load's late end clears
+	// Loading only while it is still the newest. Guarded by mu.
+	navSeq uint64
 	// historyMu orders the reads of the tab's history, so the last one to
 	// finish is the newest.
 	historyMu sync.Mutex
@@ -174,16 +181,12 @@ func (s *Session) Reload(ctx context.Context, r dservice.BrowserReload) error {
 			return err
 		}
 		if r.Wait {
-			return s.Navigate(ctx, target)
+			return s.Navigate(ctx, dservice.BrowserLoad{URL: target, Wait: true})
 		}
 		// Chrome holds the navigate reply while a sign-in prompt is open,
-		// so the load outlives this call and its caller's context.
-		go func() {
-			if err := s.Navigate(context.WithoutCancel(ctx), target); err != nil {
-				s.log.Debug("reload of a blank tab did not load", "error", err)
-			}
-		}()
-		return nil
+		// so the load outlives this call and its caller's context — and
+		// Navigate{Wait:false} already runs the load off the caller's back.
+		return s.Navigate(ctx, dservice.BrowserLoad{URL: target})
 	}
 	if err := s.stopParkedLoad(ctx); err != nil {
 		return err
@@ -672,7 +675,11 @@ func (s *Session) fail(err error) error {
 func (s *Session) Page() dservice.BrowserPage {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.page
+	p := s.page
+	if p.URL == "about:blank" {
+		p.PendingURL = s.blankTarget
+	}
+	return p
 }
 
 // mainFrameLoading reports whether id is the tab's top frame.
@@ -683,7 +690,8 @@ func (s *Session) mainFrameLoading(id cdp.FrameID) bool {
 }
 
 // setLoading records the main frame's load state and tells viewers only
-// when it flips.
+// when it flips. The thread's tab list follows too, so a background tab's
+// spinner reaches the live view.
 func (s *Session) setLoading(on bool) {
 	s.mu.Lock()
 	if s.page.Loading == on {
@@ -693,6 +701,7 @@ func (s *Session) setLoading(on bool) {
 	s.page.Loading = on
 	s.mu.Unlock()
 	s.changed()
+	s.pageChanged()
 }
 
 // watchDocument keeps Page's address and load error on the document the
@@ -816,8 +825,9 @@ func (s *Session) followNavigation(onLoad func() func(dservice.BrowserLoaded)) {
 	}()
 }
 
-// refreshHistory reads whether the tab can go back and forward, and tells
-// viewers when that changed.
+// refreshHistory reads whether the tab can go back and forward, the
+// address the current entry was asked for, and tells viewers when the
+// first changed.
 func (s *Session) refreshHistory(ctx context.Context) {
 	s.historyMu.Lock()
 	defer s.historyMu.Unlock()
@@ -829,6 +839,17 @@ func (s *Session) refreshHistory(ctx context.Context) {
 	s.mu.Lock()
 	same := s.page.CanGoBack == back && s.page.CanGoForward == forward
 	s.page.CanGoBack, s.page.CanGoForward = back, forward
+	// The requested address is the current entry's userTypedURL — the
+	// address asked for before any redirect — unless the previous entry
+	// was asked for the same one: a pushState move away from the page
+	// that was asked for leaves nothing to find the tab by.
+	s.page.RequestedURL = ""
+	if i := int(hist.CurrentIndex); i >= 0 && i < len(hist.Entries) {
+		if requested := hist.Entries[i].UserTypedURL; requested != "" &&
+			(i == 0 || hist.Entries[i-1].UserTypedURL != requested) {
+			s.page.RequestedURL = requested
+		}
+	}
 	s.mu.Unlock()
 	if !same {
 		s.changed()
@@ -910,24 +931,65 @@ func (s *Session) detachViewers() {
 	s.mu.Unlock()
 }
 
-// Navigate loads url and waits for its load event (a slow page resolves at
-// the timeout). An open sign-in prompt resolves the wait the same way:
-// the load is parked on the challenge, and the prompt's state is what the
-// caller answers. A page that failed to load is not an error here: Page
+// Navigate loads load's address. With Wait it waits for the page's load
+// event (a slow page resolves at the timeout), or for an open sign-in
+// prompt: the load is parked on the challenge, and the prompt's state is
+// what the caller answers. Without Wait it returns as soon as the load has
+// started — Page.Loading is already true — and the load outlives the
+// call's context like Reload's; a page that then fails is on Page as its
+// error. A page that failed to load is not an error here either way: Page
 // carries it.
-func (s *Session) Navigate(ctx context.Context, url string) error {
-	c, cancel := s.call(ctx, navWait+5*time.Second)
-	defer cancel()
+func (s *Session) Navigate(ctx context.Context, load dservice.BrowserLoad) error {
 	// Stop the parked load before declining its prompt; otherwise its 401
 	// page can commit and abort this navigation.
 	if err := s.stopParkedLoad(ctx); err != nil {
 		return err
 	}
 	s.mu.Lock()
-	if s.page.URL == "about:blank" {
-		s.blankTarget = url
+	pending := false
+	if s.page.URL == "about:blank" && s.blankTarget != load.URL {
+		s.blankTarget = load.URL
+		pending = true
 	}
+	s.navSeq++
+	seq := s.navSeq
 	s.mu.Unlock()
+	if pending {
+		// The blank page's pending address is state the viewers and the
+		// tab list show while the load is still on its way.
+		s.changed()
+		s.pageChanged()
+	}
+	if !load.Wait {
+		// The frame events keep Loading honest from here; setting it now
+		// makes Page report the started load on return.
+		s.setLoading(true)
+		go func() {
+			if err := s.navigate(context.WithoutCancel(ctx), load.URL, seq); err != nil {
+				s.log.Debug("navigate did not finish", "error", err)
+				if s.navCurrent(seq) {
+					s.setLoading(false)
+				}
+			}
+		}()
+		return nil
+	}
+	return s.navigate(ctx, load.URL, seq)
+}
+
+// navCurrent reports whether seq is still the newest navigation asked for,
+// so a superseded load's late end cannot clear a newer one's Loading.
+func (s *Session) navCurrent(seq uint64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.navSeq == seq
+}
+
+// navigate is Navigate's load itself: it subscribes before asking so the
+// commit, the load event, and a sign-in prompt cannot be missed.
+func (s *Session) navigate(ctx context.Context, url string, seq uint64) error {
+	c, cancel := s.call(ctx, navWait+5*time.Second)
+	defer cancel()
 	// Subscribe before navigating so the load event cannot be missed; a
 	// slow page resolves when the wait runs out.
 	subCtx, unsub := context.WithTimeout(c, navWait)
@@ -945,12 +1007,21 @@ func (s *Session) Navigate(ctx context.Context, url string) error {
 	}
 	replies := make(chan navReply, 1)
 	go func() {
+		// A navigation a newer one superseded while this one was still
+		// setting up must not reach the wire: last address asked wins.
+		if !s.navCurrent(seq) {
+			replies <- navReply{err: errNavSuperseded}
+			return
+		}
 		res, err := chromedp.Call(c, page.Navigate, page.NavigateParams{URL: url})
 		replies <- navReply{res, err}
 	}()
 	var res page.NavigateResult
 	select {
 	case r := <-replies:
+		if errors.Is(r.err, errNavSuperseded) {
+			return nil
+		}
 		if r.err != nil {
 			return s.fail(r.err)
 		}
@@ -962,15 +1033,24 @@ func (s *Session) Navigate(ctx context.Context, url string) error {
 		return nil
 	}
 	if dservice.BrowserLoadAborted(res.ErrorText) {
-		s.setLoading(false)
+		if s.navCurrent(seq) {
+			s.setLoading(false)
+		}
 		return fmt.Errorf("navigation failed: %s", strings.TrimPrefix(res.ErrorText, "net::"))
 	}
 	if res.ErrorText != "" {
 		s.documentFailed(res.LoaderID, res.ErrorText)
 		s.waitErrorPage(subCtx, loaded, wake)
-		s.setLoading(false)
+		if s.navCurrent(seq) {
+			s.setLoading(false)
+		}
 	} else if res.LoaderID != "" {
 		waitLoad(loaded, wake, subCtx)
+	} else if s.navCurrent(seq) {
+		// A same-document move commits no loader and fires no load
+		// events, so nothing else clears the Loading this navigation
+		// raised; its own return does.
+		s.setLoading(false)
 	}
 	s.refresh()
 	return nil

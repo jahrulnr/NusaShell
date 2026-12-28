@@ -7,17 +7,14 @@
 // A title is a label for a control, not a place to explain a feature: a long
 // instruction turns into a panel over the transcript the reader was reading.
 // Keep them to a few words and put explanations in the interface itself.
+import { topLayerHost } from './toplayer.js';
+
 const DELAY = 450;   // rest before a label appears
 const DWELL = 6000;  // and it leaves on its own; nothing sits over content
 let bubble;
 let timer;
 let dwell;
 let current;
-
-function host(el) {
-  // A modal dialog sits in the top layer: a bubble outside it would be hidden.
-  return el.closest('dialog[open]') || document.body;
-}
 
 function hide() {
   clearTimeout(timer);
@@ -52,7 +49,7 @@ function show(el, text) {
   bubble.style.left = '0';
   bubble.style.top = '0';
   bubble.textContent = text;
-  host(el).appendChild(bubble);
+  topLayerHost(el).appendChild(bubble);
   const r = el.getBoundingClientRect();
   const box = area(r);
   bubble.style.maxWidth = `min(18rem, ${box.right - box.left}px)`;

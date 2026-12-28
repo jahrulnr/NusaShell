@@ -99,6 +99,32 @@ const scrollListToEnd = async (dialog) => {
 // setPrefState writes prefs the way setPref does, minus the localStorage.
 const setPrefState = (prefs) => { state.prefs = { ...state.prefs, ...prefs }; emit(); };
 
+// The scope chips are the rounded-full aria-pressed buttons — pin buttons
+// carry aria-pressed too, but not the chip shape. Fusion rows carry
+// data-fusion-row (model rows keep data-model-row for rows()).
+const chips = (dialog) => [...dialog.querySelectorAll('button[aria-pressed].rounded-full')].map((b) => b.textContent.trim());
+const chip = (dialog, name) => [...dialog.querySelectorAll('button[aria-pressed].rounded-full')].find((b) => b.textContent.trim() === name);
+const fusionRows = (dialog) => [...dialog.querySelectorAll('[data-fusion-row]')];
+const fusion = (id, name, lead, sidekick) => ({ id, name, lead, sidekick });
+// Section and group heads in document order: the shim's comma selector
+// groups arms rather than interleaving them, so the walk collects both
+// attributes itself. Values are the data-picker-section / data-picker-kind
+// payloads — 'cur'/'recent'/'pinned' and 'provider'/'agent'/'fusion'.
+const pickerHeads = (root) => {
+  const out = [];
+  const walk = (n) => {
+    for (const c of n.childNodes || []) {
+      if (c.nodeType !== 1) continue;
+      const sec = c.getAttribute('data-picker-section');
+      const kind = c.getAttribute('data-picker-kind');
+      if (sec) out.push(sec); else if (kind) out.push(kind);
+      walk(c);
+    }
+  };
+  walk(root);
+  return out;
+};
+
 test('M1 empty search: Current, Recent, Pinned heads in order, only when non-empty; unknown ids do not render', async () => {
   state.providers = providers(provider('or', 'OpenRouter', [model('alpha', 'Alpha'), model('beta', 'Beta'), model('gamma', 'Gamma')]));
   state.prefs = { 'models.recent': ['ghost-id', 'beta'], 'models.pinned': ['gamma'] };
@@ -110,8 +136,10 @@ test('M1 empty search: Current, Recent, Pinned heads in order, only when non-emp
     const rec = section(dialog, 'recent');
     const pin = section(dialog, 'pinned');
     assert.ok(cur && rec && pin, 'all three section heads rendered');
-    assert.ok(text.indexOf('Current') < text.indexOf('Recent') && text.indexOf('Recent') < text.indexOf('Pinned'),
-      'the section heads are out of order');
+    // The chips carry a "Recent" label of their own now, so the order is
+    // read off the section elements, not the dialog's text.
+    const secs = [...dialog.querySelectorAll('[data-picker-section]')].map((el) => el.getAttribute('data-picker-section'));
+    assert.deepEqual(secs, ['cur', 'recent', 'pinned'], 'the section heads are out of order');
     assert.equal(text.includes('ghost-id'), false, 'a recent id outside the catalog rendered');
     assert.ok(rows(dialog).some((r) => r.textContent.includes('Beta')), 'the catalog recent rendered');
 
@@ -746,6 +774,358 @@ test('outside the rule the same rows stay enabled', async () => {
     const near = rows(dialog).find((el) => el.textContent.includes('Near'));
     assert.equal(near.hasAttribute('disabled'), false, 'away is ignored outside the rule');
     assert.equal(near.textContent.includes('Runs in the cloud'), false, 'no reason shows');
+  } finally {
+    closePicker({ host });
+  }
+});
+
+// --- Scope chips: Recent and Fusions are first-class scopes (#480 ch.3) ---
+
+const FUSIONS = [
+  fusion('fus_1', 'Pair', { providerId: 'or', modelId: 'alpha' }, { providerId: 'gw', modelId: 'gamma' }),
+  fusion('fus_2', 'Duo', { providerId: 'gw', modelId: 'gamma' }, { providerId: 'or', modelId: 'beta' }),
+];
+
+test('S1 chips order All, Recent, Fusions, then providers; visibility follows the unfiltered lists, not the query', async () => {
+  state.providers = providers(
+    provider('or', 'OpenRouter', [model('alpha', 'Alpha'), model('beta', 'Beta')]),
+    provider('gw', 'Gateway', [model('gamma', 'Gamma')]),
+  );
+  state.fusions = { items: FUSIONS, status: 'ready', error: null };
+  state.prefs = { 'models.recent': ['beta'] };
+  emit();
+  const { host, dialog } = await mountPicker();
+  try {
+    assert.deepEqual(chips(dialog), ['All', 'Recent', 'Fusions', 'OpenRouter', 'Gateway'], 'the chip order is wrong');
+    await typeQuery(dialog, 'zzz');
+    const live = doc.querySelector('[role="dialog"]');
+    assert.deepEqual(chips(live), ['All', 'Recent', 'Fusions', 'OpenRouter', 'Gateway'], 'typing changed the chips');
+    await typeQuery(live, '');
+
+    setPrefState({ 'models.recent': [] });
+    await sleep(30);
+    let d = doc.querySelector('[role="dialog"]');
+    assert.deepEqual(chips(d), ['All', 'Fusions', 'OpenRouter', 'Gateway'], 'an empty recents list kept the Recent chip');
+
+    state.fusions = { items: [], status: 'ready', error: null };
+    emit();
+    await sleep(30);
+    d = doc.querySelector('[role="dialog"]');
+    assert.deepEqual(chips(d), ['All', 'OpenRouter', 'Gateway'], 'an empty fusion list kept the Fusions chip');
+  } finally {
+    closePicker({ host });
+  }
+});
+
+test('S2 a provider scope lists only its group — no Current, Recent, Pinned, or fusion rows', async () => {
+  state.providers = providers(
+    provider('or', 'OpenRouter', [model('alpha', 'Alpha'), model('beta', 'Beta')]),
+    provider('gw', 'Gateway', [model('gamma', 'Gamma')]),
+  );
+  state.fusions = { items: FUSIONS, status: 'ready', error: null };
+  state.prefs = { 'models.recent': ['beta'], 'models.pinned': ['alpha'] };
+  emit();
+  const { host, dialog } = await mountPicker(room({ providerId: 'or', modelId: 'alpha' }, { providerId: 'or', modelId: 'alpha' }));
+  try {
+    chip(dialog, 'OpenRouter').click();
+    await sleep(30);
+    const live = doc.querySelector('[role="dialog"]');
+    assert.equal(chip(live, 'OpenRouter').getAttribute('aria-pressed'), 'true');
+    assert.deepEqual(pickerHeads(live), ['provider'], 'the provider scope kept section or fusion heads');
+    assert.equal(fusionRows(live).length, 0, 'a fusion row rendered under the provider scope');
+    const texts = rows(live).map((r) => r.textContent);
+    assert.ok(texts.some((t) => t.includes('Alpha')) && texts.some((t) => t.includes('Beta')), 'the provider rows are missing');
+    assert.equal(live.textContent.includes('Gamma'), false, 'the other provider still rendered');
+    assert.equal(live.textContent.includes('Pair'), false, 'a fusion still rendered');
+  } finally {
+    closePicker({ host });
+  }
+});
+
+test('S3 the Recent scope lists recents newest-first, current included, provider named; search stays inside it', async () => {
+  state.providers = providers(provider('or', 'OpenRouter', [
+    model('alpha', 'Alpha'), model('beta', 'Beta'), model('gamma', 'Gamma'),
+  ]));
+  state.fusions = { items: FUSIONS, status: 'ready', error: null };
+  state.prefs = { 'models.recent': ['gamma', 'beta', 'alpha'], 'models.pinned': ['beta'] };
+  emit();
+  const { host, dialog } = await mountPicker(room({ providerId: 'or', modelId: 'alpha' }, { providerId: 'or', modelId: 'alpha' }));
+  try {
+    chip(dialog, 'Recent').click();
+    await sleep(30);
+    const live = doc.querySelector('[role="dialog"]');
+    assert.equal(chip(live, 'Recent').getAttribute('aria-pressed'), 'true');
+    assert.deepEqual(pickerHeads(live), [], 'the Recent scope grew a head');
+    const mounted = rows(live);
+    assert.equal(mounted.length, 3, `the Recent scope mounted ${mounted.length} rows`);
+    assert.ok(mounted[0].textContent.includes('Gamma') && mounted[1].textContent.includes('Beta') && mounted[2].textContent.includes('Alpha'),
+      'the recents are not newest-first');
+    assert.ok(mounted.every((r) => r.textContent.includes('OpenRouter')), 'a recent row lost its provider name');
+    assert.equal(fusionRows(live).length, 0, 'a fusion rendered under Recent');
+
+    await typeQuery(live, 'alp');
+    const searched = doc.querySelector('[role="dialog"]');
+    const hits = rows(searched);
+    assert.equal(hits.length, 1, `the Recent search mounted ${hits.length} rows`);
+    assert.ok(hits[0].textContent.includes('Alpha'), 'the Recent search answered outside the recents');
+
+    await typeQuery(searched, 'zzz');
+    const none = doc.querySelector('[role="dialog"]');
+    assert.ok(none.textContent.includes('No models match “zzz”.'), 'the Recent scope lost its no-results line');
+  } finally {
+    closePicker({ host });
+  }
+});
+
+test('S4 the Fusions scope lists only fusions; its empty line names fusions, not models', async () => {
+  state.providers = providers(provider('or', 'OpenRouter', [model('alpha', 'Alpha')]));
+  state.fusions = { items: FUSIONS, status: 'ready', error: null };
+  emit();
+  const { host, dialog } = await mountPicker();
+  try {
+    chip(dialog, 'Fusions').click();
+    await sleep(30);
+    const live = doc.querySelector('[role="dialog"]');
+    assert.equal(chip(live, 'Fusions').getAttribute('aria-pressed'), 'true');
+    assert.deepEqual(pickerHeads(live), [], 'the Fusions scope grew a head');
+    assert.equal(rows(live).length, 0, 'a model row rendered under Fusions');
+    assert.equal(fusionRows(live).length, 2, `the Fusions scope mounted ${fusionRows(live).length} rows`);
+    assert.ok(live.textContent.includes('Pair') && live.textContent.includes('Duo'), 'a fusion is missing');
+    assert.equal(live.textContent.includes('Show all'), false, 'the Fusions scope grew a Show all toggle');
+
+    await typeQuery(live, 'pair');
+    const one = doc.querySelector('[role="dialog"]');
+    assert.equal(fusionRows(one).length, 1, 'the fusion search kept a non-match');
+    assert.ok(fusionRows(one)[0].textContent.includes('Pair'));
+
+    await typeQuery(one, 'zzz');
+    const none = doc.querySelector('[role="dialog"]');
+    assert.ok(none.textContent.includes('No fusions match “zzz”.'), `the fusion no-results line is wrong: ${none.textContent.slice(0, 200)}`);
+    assert.equal(none.textContent.includes('No models match'), false, 'the model no-results line showed under Fusions');
+  } finally {
+    closePicker({ host });
+  }
+});
+
+test('S5 All keeps its order — Current, Recent, Pinned, the Fusions group, then providers — and a picked fusion is the Current row', async () => {
+  state.providers = providers(
+    provider('or', 'OpenRouter', [model('alpha', 'Alpha'), model('beta', 'Beta'), model('gamma', 'Gamma')]),
+    provider('gw', 'Gateway', [model('delta', 'Delta')]),
+  );
+  state.fusions = {
+    items: [1, 2, 3, 4, 5, 6, 7].map((i) => fusion('fus_' + i, 'Fusion ' + i,
+      { providerId: 'or', modelId: 'alpha' }, { providerId: 'gw', modelId: 'delta' })),
+    status: 'ready', error: null,
+  };
+  state.prefs = { 'models.recent': ['beta'], 'models.pinned': ['gamma'] };
+  emit();
+  const { host, dialog } = await mountPicker(room({ fusionId: 'fus_3' }, { fusionId: 'fus_3' }));
+  try {
+    // The window mounts only its slice, so the order is read in positions:
+    // the top carries the sections and the Fusions group head, a mid scroll
+    // carries the group's rows and toggle, the end the provider groups.
+    assert.deepEqual(pickerHeads(dialog), ['cur', 'recent', 'pinned', 'fusion'],
+      'the All heads are out of order at the top');
+    const groupHead = [...dialog.querySelectorAll('div')].find((el) => el.getAttribute('data-picker-kind') === 'fusion');
+    assert.ok(groupHead && groupHead.textContent.includes('Fusions'), 'the Fusions group head is missing');
+    assert.ok(groupHead.textContent.includes('Lead + sidekick'), 'the Fusions head lost its hint badge');
+    const list = dialog.querySelector('.windowed-list');
+    list.scrollTop = 200;
+    list.dispatchEvent(new Ev('scroll'));
+    await sleep(40);
+    const live = doc.querySelector('[role="dialog"]');
+    // Five rows then Show all 7 — the selected fusion is both the Current
+    // row and still inside its group, the way a current model stays put.
+    assert.equal(fusionRows(live).length, 6, `expected 5 group rows + the Current row, got ${fusionRows(live).length}`);
+    const named = fusionRows(live).filter((r) => r.textContent.includes('Fusion 3'));
+    assert.equal(named.length, 2, 'the selected fusion did not stay in its group as well as Current');
+    const more = buttonByText(live, 'Show all 7');
+    assert.ok(more, 'the Fusions group lost its Show all toggle');
+    more.click();
+    await sleep(30);
+    // Expansion pushes the toggle and the provider groups down; the end
+    // of the list mounts both.
+    await scrollListToEnd(doc.querySelector('[role="dialog"]'));
+    const tail = doc.querySelector('[role="dialog"]');
+    assert.ok(buttonByText(tail, 'Show fewer'), 'the expanded Fusions group did not offer Show fewer');
+    assert.deepEqual(pickerHeads(tail), ['provider', 'provider'], 'the provider groups did not tail the All list');
+  } finally {
+    closePicker({ host });
+  }
+});
+
+test('S6 a query matching only fusions shows the fusion rows and no "No models match"', async () => {
+  state.providers = providers(provider('or', 'OpenRouter', [model('alpha', 'Alpha')]));
+  state.fusions = { items: [fusion('fus_z', 'Zebra Pair', { providerId: 'or', modelId: 'alpha' }, { providerId: 'or', modelId: 'alpha' })], status: 'ready', error: null };
+  emit();
+  const { host, dialog } = await mountPicker();
+  try {
+    await typeQuery(dialog, 'zebra');
+    const live = doc.querySelector('[role="dialog"]');
+    assert.equal(fusionRows(live).length, 1, 'the fusion hit did not render first');
+    assert.ok(live.textContent.includes('Zebra Pair'));
+    assert.equal(live.textContent.includes('No models match'), false, '"No models match" showed under fusion hits');
+  } finally {
+    closePicker({ host });
+  }
+});
+
+test('S7 a vanished Fusions chip falls back to All; an agent scope is not reset', async () => {
+  state.providers = providers(provider('or', 'OpenRouter', [model('alpha', 'Alpha')]));
+  state.agents = { items: [{ id: 'dev', name: 'Devin' }], status: 'ready', error: null };
+  state.agentModels = { dev: { status: 'ready', report: 'ready', list: [{ id: 'm1', name: 'M1', current: true }] } };
+  state.fusions = { items: FUSIONS, status: 'ready', error: null };
+  emit();
+  const { host, dialog } = await mountPicker();
+  try {
+    chip(dialog, 'Fusions').click();
+    await sleep(30);
+    assert.equal(chip(doc.querySelector('[role="dialog"]'), 'Fusions').getAttribute('aria-pressed'), 'true');
+
+    state.fusions = { items: [], status: 'ready', error: null };
+    emit();
+    await sleep(40);
+    let live = doc.querySelector('[role="dialog"]');
+    assert.equal(chip(live, 'Fusions'), undefined, 'the vanished Fusions chip still renders');
+    assert.equal(chip(live, 'All').getAttribute('aria-pressed'), 'true', 'the picker did not fall back to All');
+    assert.ok(live.textContent.includes('Alpha'), 'the All scope did not come back');
+
+    chip(live, 'Devin').click();
+    await sleep(30);
+    live = doc.querySelector('[role="dialog"]');
+    assert.equal(chip(live, 'Devin').getAttribute('aria-pressed'), 'true', 'the agent chip did not scope');
+    state.fusions = { items: FUSIONS, status: 'ready', error: null };
+    emit();
+    await sleep(40);
+    live = doc.querySelector('[role="dialog"]');
+    assert.equal(chip(live, 'Devin').getAttribute('aria-pressed'), 'true', 'a returning Fusions chip reset the agent scope');
+    assert.equal(fusionRows(live).length, 0, 'a fusion rendered under the agent scope');
+    assert.ok(live.textContent.includes('M1'), 'the agent rows left the scope');
+  } finally {
+    closePicker({ host });
+  }
+});
+
+test('S8 Left/Right reaches the new chips and Enter picks a fusion from its scope', async () => {
+  state.providers = providers(provider('or', 'OpenRouter', [model('alpha', 'Alpha')]));
+  state.fusions = { items: [FUSIONS[0]], status: 'ready', error: null };
+  emit();
+  const draft = { ...room(), id: '', info: {} };
+  const { host, dialog } = await mountPicker(draft);
+  try {
+    const input = dialog.querySelector('input');
+    input.focus();
+    await key(input, 'ArrowRight');
+    await sleep(20);
+    let live = doc.querySelector('[role="dialog"]');
+    assert.equal(chip(live, 'Fusions').getAttribute('aria-pressed'), 'true', 'ArrowRight skipped the Fusions chip');
+    await key(input, 'ArrowDown');
+    await key(input, 'Enter');
+    await sleep(40);
+    assert.equal(chat.selection(draft).fusionId, 'fus_1', 'Enter did not pick the fusion');
+    assert.equal(chat.selection(draft).runtime, 'harness', 'the fusion lead did not bind');
+    assert.equal(chat.selection(draft).providerId, 'or', 'the fusion lead model did not bind');
+  } finally {
+    closePicker({ host });
+  }
+});
+
+test('S9 5,000 fusions stay windowed under All-after-Show-all and under the Fusions scope', async () => {
+  state.providers = providers(
+    provider('or', 'OpenRouter', [model('alpha', 'Alpha')]),
+    provider('gw', 'Gateway', [model('gamma', 'Gamma')]),
+  );
+  state.fusions = {
+    items: fixtureRows(5000, (i) => fusion('fus_' + i, 'Fusion ' + i,
+      { providerId: 'or', modelId: 'alpha' }, { providerId: 'gw', modelId: 'gamma' })),
+    status: 'ready', error: null,
+  };
+  emit();
+  const { host, dialog } = await mountPicker();
+  try {
+    assert.equal(fusionRows(dialog).length, 5, `the collapsed Fusions group mounted ${fusionRows(dialog).length} rows`);
+    const more = buttonByText(dialog, 'Show all 5000');
+    assert.ok(more, 'the Show all toggle is missing');
+    more.click();
+    await sleep(30);
+    await scrollListToEnd(doc.querySelector('[role="dialog"]'));
+    let live = doc.querySelector('[role="dialog"]');
+    assert.ok(mountedRowCount(live) <= 40, `All-after-Show-all mounted ${mountedRowCount(live)} rows`);
+    assert.ok(fusionRows(live).some((r) => r.textContent.includes('Fusion 4999')), 'the last fusion never mounted at the end');
+
+    chip(live, 'Fusions').click();
+    await sleep(30);
+    await scrollListToEnd(doc.querySelector('[role="dialog"]'));
+    live = doc.querySelector('[role="dialog"]');
+    assert.ok(mountedRowCount(live) <= 40, `the Fusions scope mounted ${mountedRowCount(live)} rows`);
+    assert.ok(fusionRows(live).some((r) => r.textContent.includes('Fusion 4999')), 'the Fusions scope never reached the last fusion');
+  } finally {
+    closePicker({ host });
+  }
+});
+
+test('S10 the automation editor offers the Fusions chip; the fusion side picker does not', async () => {
+  state.providers = providers(provider('or', 'OpenRouter', [model('alpha', 'Alpha')]));
+  state.fusions = { items: FUSIONS, status: 'ready', error: null };
+  emit();
+  const mountSimple = async (allowFusion) => {
+    const h = doc.createElement('div');
+    doc.body.appendChild(h);
+    const picks = [];
+    render(html`<${ModelPicker} simple allowFusion=${allowFusion} value=${{ runtime: 'harness', providerId: 'or', modelId: 'alpha' }} onPick=${(v) => picks.push(v)} />`, h);
+    h.querySelector('button[aria-haspopup="dialog"]').click();
+    await sleep(40);
+    return { h, picks, dialog: doc.querySelector('[role="dialog"]') };
+  };
+  const editor = await mountSimple(true);
+  try {
+    assert.ok(chip(editor.dialog, 'Fusions'), 'the automation picker has no Fusions chip');
+    chip(editor.dialog, 'Fusions').click();
+    await sleep(30);
+    const live = doc.querySelector('[role="dialog"]');
+    assert.equal(fusionRows(live).length, 2, 'the automation Fusions scope did not list the fusions');
+    fusionRows(live)[0].click();
+    await sleep(30);
+    assert.equal(editor.picks.at(-1)?.fusionId, 'fus_1', 'the automation fusion pick did not emit the id');
+    assert.equal(editor.picks.at(-1)?.runtime, 'fusion');
+  } finally {
+    render(null, editor.h);
+    editor.h.remove();
+  }
+  const side = await mountSimple(false);
+  try {
+    assert.equal(chip(side.dialog, 'Fusions'), undefined, 'the side picker grew a Fusions chip');
+    assert.equal(fusionRows(side.dialog).length, 0, 'the side picker lists fusions');
+    assert.ok(side.dialog.textContent.includes('Alpha'), 'the side picker lost its models');
+  } finally {
+    render(null, side.h);
+    side.h.remove();
+  }
+});
+
+test('S11 on an SSH thread, agent-carrying fusions stay disabled with their reason inside the Fusions scope', async () => {
+  state.providers = providers(provider('or', 'OpenRouter', [model('alpha', 'Alpha')]));
+  state.agents = { items: [{ id: 'dev', name: 'Devin' }], status: 'ready', error: null };
+  state.fusions = {
+    items: [
+      fusion('fus_a', 'Agent Pair', { agentId: 'dev', modelId: 'm1' }, { providerId: 'or', modelId: 'alpha' }),
+      fusion('fus_p', 'Api Pair', { providerId: 'or', modelId: 'alpha' }, { providerId: 'or', modelId: 'alpha' }),
+    ],
+    status: 'ready', error: null,
+  };
+  emit();
+  const { host, dialog } = await mountPicker(room({}, { environment: 'ssh' }));
+  try {
+    chip(dialog, 'Fusions').click();
+    await sleep(30);
+    const live = doc.querySelector('[role="dialog"]');
+    const agent = fusionRows(live).find((r) => r.textContent.includes('Agent Pair'));
+    const api = fusionRows(live).find((r) => r.textContent.includes('Api Pair'));
+    assert.ok(agent && api, 'the Fusions scope lost a row');
+    assert.equal(agent.hasAttribute('disabled'), true, 'the agent fusion stayed pickable on SSH');
+    assert.equal(agent.getAttribute('title'), 'Runs on this computer only', 'the disabled fusion lost its reason');
+    assert.ok(agent.textContent.includes('Runs on this computer only'), 'the reason is not on the row');
+    assert.equal(api.hasAttribute('disabled'), false, 'the provider fusion was disabled on SSH');
   } finally {
     closePicker({ host });
   }

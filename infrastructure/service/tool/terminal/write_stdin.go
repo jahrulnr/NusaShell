@@ -256,6 +256,10 @@ func (tool *WriteStdinTool) Execute(ctx context.Context, call entity.ToolCall, e
 			if stopped := stopLine(context.Cause(ctx), time.Since(start)); stopped != "" {
 				text += "\n" + stopped
 			}
+		} else if !poll.Running {
+			// The exit is in this result, so the model has it: its completion
+			// would only repeat it. A canceled call may not reach the model.
+			sess.AcknowledgeExit()
 		}
 		return nil
 	})

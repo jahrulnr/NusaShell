@@ -181,8 +181,11 @@ Common envelope fields:
   `turn.failed` `400` before a user message is persisted. Changing the
   environment without a workspace override clears the previous driver's
   workspace path so the new driver's default applies. `local` and `ssh`
-  are registered by the current binary. An agent, studio, sandboxed, or
-  resident room runs only on `local`.
+  are registered by the current binary. A studio, sandboxed, or resident
+  room runs only on `local`. So does a room on an agent (`turn.failed`
+  `400` `agent_local_only`), one in a project
+  (`turn.failed` `400` `project_local_only`) and one that leads a fusion
+  with an agent on either side (`400` `fusion_local_only`).
 - `payload.environmentTargetId` — optional id of a stored SSH execution
   target the binding names; it pairs with `payload.environment`. A target
   on a non-SSH environment fails the turn `400` ("invalid conversation

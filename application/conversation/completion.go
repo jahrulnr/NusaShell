@@ -127,9 +127,8 @@ func (app *ConversationApp) wake(convID string, idle *worker.Worker) {
 	if w != nil && (w.Depth() > 0 || (!settled && w.Running() != nil)) {
 		return
 	}
-	// A wake with nothing to read would spend one of the three turns the room has
-	// on an empty message.
-	if !app.hasPending(convID) {
+	pending := app.PendingCompletions(convID)
+	if len(pending) == 0 {
 		return
 	}
 	app.mu.Lock()
@@ -139,6 +138,19 @@ func (app *ConversationApp) wake(convID string, idle *worker.Worker) {
 	// second claim used to charge the budget for a wake that read nothing, which
 	// starved the record behind it.
 	if app.wakeQueued[convID] || app.machineTurns[convID] >= maxMachineTurns {
+		app.mu.Unlock()
+		return
+	}
+	// A failed wake kept its batch unread. The idle hook can wake on a
+	// finish that arrived during it, but the failed batch alone must wait.
+	fresh := false
+	for _, c := range pending {
+		if !app.wakeFailed[convID][c.Key()] {
+			fresh = true
+			break
+		}
+	}
+	if !fresh {
 		app.mu.Unlock()
 		return
 	}
@@ -155,12 +167,6 @@ func (app *ConversationApp) wake(convID string, idle *worker.Worker) {
 		}
 		app.mu.Unlock()
 	}
-}
-
-// hasPending reports whether the room has a finish no turn has read yet.
-func (app *ConversationApp) hasPending(convID string) bool {
-	pending, err := app.depsSnapshot().Convs.PendingCompletions(context.Background(), convID)
-	return err == nil && len(pending) > 0
 }
 
 // noteOwnerTurn resets the machine-turn streak: an owner, relay, channel, or
@@ -185,22 +191,50 @@ func (app *ConversationApp) PendingCompletions(convID string) []dservice.Complet
 	return pending
 }
 
-// ClearCompletions drops the records a turn rendered, identified by their keys.
-// The keys stay known in the sidecar: the same exit reported again is still the
-// same record.
-func (app *ConversationApp) ClearCompletions(convID string, keys []string) {
-	if len(keys) == 0 {
+// AcknowledgeCompletions keeps the read receipt even when the completion's
+// producer has not published it yet.
+func (app *ConversationApp) AcknowledgeCompletions(convID string, list []dservice.Completion) {
+	if len(list) == 0 {
 		return
 	}
-	_ = app.depsSnapshot().Convs.ClearCompletions(context.Background(), convID, keys)
+	deps := app.depsSnapshot()
+	if err := deps.Convs.AcknowledgeCompletions(context.Background(), convID, list); err != nil {
+		if deps.Log != nil {
+			deps.Log.Warn("completion acknowledgement failed", "conversation", convID, "error", err)
+		}
+		return
+	}
+	app.mu.Lock()
+	failed := app.wakeFailed[convID]
+	for _, c := range list {
+		delete(failed, c.Key())
+	}
+	if len(failed) == 0 {
+		delete(app.wakeFailed, convID)
+	}
+	app.mu.Unlock()
 }
 
-// WakeDone releases the in-flight mark once a wake turn ended: a failed wake keeps
-// its records, and the next turn may retry them.
-func (app *ConversationApp) WakeDone(convID string) {
+// WakeDone releases the in-flight mark and suppresses automatic retries of
+// the failed batch. New completions and ordinary turns can still read it.
+func (app *ConversationApp) WakeDone(convID string, failed []dservice.Completion) {
 	app.mu.Lock()
 	delete(app.wakeQueued, convID)
-	app.mu.Unlock()
+	defer app.mu.Unlock()
+	if len(failed) == 0 {
+		delete(app.wakeFailed, convID)
+		return
+	}
+	if app.wakeFailed == nil {
+		app.wakeFailed = map[string]map[string]bool{}
+	}
+	// Every wake takes the whole pending batch. Replacing the previous
+	// snapshot drops keys that were no longer pending when this wake started.
+	keys := make(map[string]bool, len(failed))
+	for _, c := range failed {
+		keys[c.Key()] = true
+	}
+	app.wakeFailed[convID] = keys
 }
 
 // forgetCompletions drops a deleted room's records with it — the sidecar goes,
@@ -218,6 +252,7 @@ func (app *ConversationApp) forgetCompletionState(convID string) {
 	app.mu.Lock()
 	delete(app.machineTurns, convID)
 	delete(app.wakeQueued, convID)
+	delete(app.wakeFailed, convID)
 	delete(app.continuePending, convID)
 	if t := app.completionTimers[convID]; t != nil {
 		t.Stop()

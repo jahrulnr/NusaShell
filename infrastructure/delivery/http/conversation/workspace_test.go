@@ -57,6 +57,20 @@ func (f fileWorkspace) ResolveLinkedPath(_ context.Context, _ appconversation.Pl
 	return appconversation.LinkedPath{Kind: "file", Path: path}, nil
 }
 
+// LinkFrom mirrors the application's rule: an absolute path answers
+// cleaned, a relative one joins under the document's folder — a relative
+// from landing on the mock's root, like the primary folder.
+func (f fileWorkspace) LinkFrom(_ context.Context, _ appconversation.Place, from, path string) (string, error) {
+	if !filepath.IsAbs(from) {
+		from = filepath.Join(f.root, from)
+	}
+	from = filepath.Clean(from)
+	if filepath.IsAbs(path) {
+		return filepath.Clean(path), nil
+	}
+	return filepath.Clean(filepath.Join(filepath.Dir(from), path)), nil
+}
+
 func fileRoute(t *testing.T, root string) *gin.Engine {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
@@ -161,6 +175,58 @@ func TestFilesRouteResolve(t *testing.T) {
 	var lp appconversation.LinkedPath
 	if err := json.Unmarshal(rec.Body.Bytes(), &lp); err != nil || lp.Kind != "file" || lp.Path != file {
 		t.Fatalf("file resolve = %+v, %v", lp, err)
+	}
+}
+
+// from names the document a link is written in: a relative path resolves
+// under that document's folder on both files routes, for bytes and for
+// resolve=1 — while a from that is not a local path is a 400.
+func TestFilesRouteFrom(t *testing.T) {
+	root := t.TempDir()
+	docs := filepath.Join(root, "docs")
+	if err := os.MkdirAll(docs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	guide := filepath.Join(docs, "guide.md")
+	readme := filepath.Join(root, "README.md")
+	if err := os.WriteFile(guide, []byte("guide"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(readme, []byte("# Readme\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := fileRoute(t, root)
+	from := urlQuery(guide)
+
+	for _, target := range []string{
+		"/api/files?path=" + urlQuery("../README.md") + "&from=" + from,
+		"/api/conversations/c1/files?path=" + urlQuery("../README.md") + "&from=" + from,
+	} {
+		rec := getFile(t, r, target)
+		if rec.Code != 200 || rec.Body.String() != "# Readme\n" {
+			t.Fatalf("%s = %d %q", target, rec.Code, rec.Body.String())
+		}
+	}
+	for _, target := range []string{
+		"/api/files?path=" + urlQuery("../README.md") + "&from=" + from + "&resolve=1",
+		"/api/conversations/c1/files?path=" + urlQuery("../README.md") + "&from=" + from + "&resolve=1",
+	} {
+		rec := getFile(t, r, target)
+		if rec.Code != 200 {
+			t.Fatalf("%s = %d: %s", target, rec.Code, rec.Body.String())
+		}
+		var lp appconversation.LinkedPath
+		if err := json.Unmarshal(rec.Body.Bytes(), &lp); err != nil {
+			t.Fatalf("resolve body: %v", err)
+		}
+		if lp.Kind != "file" || lp.Path != readme {
+			t.Fatalf("resolve = %+v, want file %s", lp, readme)
+		}
+	}
+
+	rec := getFile(t, r, "/api/files?path="+urlQuery("../README.md")+"&from="+urlQuery("https://x/a.md"))
+	if rec.Code != 400 {
+		t.Fatalf("https from = %d, want 400", rec.Code)
 	}
 }
 

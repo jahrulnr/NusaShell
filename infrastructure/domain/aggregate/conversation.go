@@ -129,6 +129,66 @@ type Conversation struct {
 	// the window. Turn-scoped like toolReplayFilter: never persisted,
 	// only applied to the replay view's copies.
 	speakerBriefs map[string]valueobject.SpeakerNote
+	// refusedInputs is what each bound provider/model proved it refuses in
+	// this room, keyed "providerID/modelID" → input modalities. A turn's
+	// probe learns it when a resend without the media lands; every later
+	// turn, fold, and keep-alive encodes the same placeholders, so the
+	// prompt-cache prefix stays stable. Persisted in meta — the learning
+	// belongs to the room, not the catalog.
+	refusedInputs map[string][]enum.Modality
+}
+
+// refusedInputsKey scopes one provider/model pair's learned refusals.
+func refusedInputsKey(providerID, modelID string) string {
+	return providerID + "/" + modelID
+}
+
+// RefuseInput records that providerID/modelID refused mod in this room —
+// learned by a probe whose resend without mod landed.
+func (c *Conversation) RefuseInput(providerID, modelID string, mod enum.Modality) {
+	key := refusedInputsKey(providerID, modelID)
+	if c.refusedInputs == nil {
+		c.refusedInputs = make(map[string][]enum.Modality)
+	}
+	if !slices.Contains(c.refusedInputs[key], mod) {
+		c.refusedInputs[key] = append(c.refusedInputs[key], mod)
+	}
+}
+
+// RefusedInputs returns the input modalities providerID/modelID refused in
+// this room — empty when it refused nothing or was never probed.
+func (c *Conversation) RefusedInputs(providerID, modelID string) []enum.Modality {
+	return c.refusedInputs[refusedInputsKey(providerID, modelID)]
+}
+
+// RefusedInputsMap is the whole learned set, keyed "providerID/modelID" —
+// the shape the repository persists in meta.
+func (c Conversation) RefusedInputsMap() map[string][]enum.Modality {
+	return cloneModalityMap(c.refusedInputs)
+}
+
+// RestoreRefusedInputs hydrates the stored learned set — meta decode.
+func (c *Conversation) RestoreRefusedInputs(m map[string][]enum.Modality) {
+	c.refusedInputs = cloneModalityMap(m)
+}
+
+// ModelInRoom is the model as this room may use it: the catalog entry plus
+// what this room proved its provider refuses. Every request that encodes
+// the room's history — turn, fold, keep-alive — resolves through it so all
+// of them see the same refusals.
+func (c *Conversation) ModelInRoom(providerID string, model entity.Model) entity.Model {
+	return model.RefusingInput(c.RefusedInputs(providerID, model.ID()))
+}
+
+func cloneModalityMap(m map[string][]enum.Modality) map[string][]enum.Modality {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make(map[string][]enum.Modality, len(m))
+	for k, v := range m {
+		out[k] = slices.Clone(v)
+	}
+	return out
 }
 
 // MarkPromptCacheRejected records that the provider refused the prompt-cache
@@ -224,6 +284,7 @@ func (c Conversation) Fork() (*Conversation, error) {
 	fork.toolFamilies = slices.Clone(c.toolFamilies)
 	fork.head = c.head
 	fork.announced = maps.Clone(c.announced)
+	fork.refusedInputs = cloneModalityMap(c.refusedInputs)
 	return fork, nil
 }
 
@@ -1193,6 +1254,10 @@ var ErrAgentNeedsLocal = errors.New("agents run only in the local environment")
 // kernel, and the resident assistant's folder is its own.
 var ErrRoomNeedsLocal = errors.New("this room runs only on this machine")
 
+// ErrProjectNeedsLocal keeps a project's threads on this machine: a project
+// is a set of folders here, and they mean nothing on another one.
+var ErrProjectNeedsLocal = errors.New("a project thread works in the project's folders on this computer; a thread on an SSH machine cannot be in a project")
+
 // SetEnvironment binds this room to one execution environment and,
 // for SSH, the stored target it runs against. A registered driver is
 // checked by the application before work starts; the domain only
@@ -1215,6 +1280,9 @@ func (c *Conversation) SetEnvironment(environment enum.Environment, targetID str
 	}
 	if environment != enum.EnvironmentLocal && (c.sandboxed || c.resident || c.watchOf != "" || !c.build.IsZero()) {
 		return ErrRoomNeedsLocal
+	}
+	if environment != enum.EnvironmentLocal && c.projectID != "" {
+		return ErrProjectNeedsLocal
 	}
 	if environment != c.environment || targetID != c.environmentTargetID {
 		c.workspace = ""
@@ -1370,6 +1438,9 @@ func (c *Conversation) SetProject(projectID string) error {
 		return ErrResidentNoProject
 	}
 	if projectID != "" {
+		if c.environment != enum.EnvironmentLocal {
+			return ErrProjectNeedsLocal
+		}
 		if err := valueobject.ValidID(projectID); err != nil {
 			return fmt.Errorf("project id: %w", err)
 		}
@@ -1753,13 +1824,6 @@ func (c Conversation) HostWorkspace() string {
 	return c.workspace
 }
 
-// WorksInProjectFolders reports whether the room's turns work in its
-// project's folders. Those are on this machine, so a room that runs
-// elsewhere keeps the project for its board, memory, and instructions, and
-// its own folder for its work.
-func (c Conversation) WorksInProjectFolders() bool {
-	return c.projectID != "" && c.environment == enum.EnvironmentLocal
-}
 func (c Conversation) AgentID() string      { return c.agentID }
 func (c Conversation) AgentSession() string { return c.agentSession }
 func (c Conversation) ProjectID() string    { return c.projectID }

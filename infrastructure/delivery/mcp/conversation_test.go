@@ -23,9 +23,12 @@ import (
 )
 
 type createProjectStub struct {
-	name    string
-	folders []string
-	pinned  bool
+	name          string
+	folders       []string
+	pinned        bool
+	editedID      string
+	editedName    string
+	editedFolders []string
 }
 
 func (s *createProjectStub) Create(_ context.Context, in appproject.CreateInput) (appproject.View, error) {
@@ -34,8 +37,16 @@ func (s *createProjectStub) Create(_ context.Context, in appproject.CreateInput)
 	return appproject.View{ID: "p_new", Name: in.Name, Folders: in.Folders, Instructions: in.Instructions, Pinned: in.Pinned, CreatedAt: at, UpdatedAt: at}, nil
 }
 
-func (s *createProjectStub) Edit(context.Context, string, appproject.EditPatch) (appproject.View, error) {
-	return appproject.View{}, apperror.New(503, "project editing is unavailable", nil)
+func (s *createProjectStub) Edit(_ context.Context, id string, in appproject.EditPatch) (appproject.View, error) {
+	s.editedID = id
+	if in.Name != nil {
+		s.editedName = *in.Name
+	}
+	if in.Folders != nil {
+		s.editedFolders = append([]string(nil), (*in.Folders)...)
+	}
+	at := time.Date(2026, 2, 20, 12, 0, 0, 0, time.UTC)
+	return appproject.View{ID: id, Name: "Renamed", Folders: s.editedFolders, Instructions: "Keep this guidance.", CreatedAt: at, UpdatedAt: at}, nil
 }
 
 func (s *createProjectStub) Delete(context.Context, string) ([]string, error) {
@@ -44,6 +55,13 @@ func (s *createProjectStub) Delete(context.Context, string) ([]string, error) {
 
 func conversationCatalogForCreateProject(creator *createProjectStub) Catalog {
 	app := appcontrol.New(context.Background(), nil, nil, nil, nil, nil, nil, nil, creator, nil, nil, nil, nil, nil)
+	return Conversation(app)
+}
+
+// conversationCatalogForResidentProject wires the same stub behind a
+// resident caller — edit_project is resident-only.
+func conversationCatalogForResidentProject(creator *createProjectStub) Catalog {
+	app := appcontrol.New(context.Background(), stubRooms{infos: map[string]bool{"c_self": true}}, nil, nil, nil, nil, nil, nil, creator, nil, nil, nil, nil, nil)
 	return Conversation(app)
 }
 
@@ -127,7 +145,8 @@ func TestSpawnToolDisclosesWorkerRuntimeRule(t *testing.T) {
 }
 
 // The catalog boundary only decodes and renders: the same values reach the
-// application, and the created project id comes back as JSON for spawn.
+// application, and the write answers a receipt — ok and the project id,
+// never the folders or instructions the caller sent.
 func TestCreateProjectCallDelegatesAndAnswersTheProject(t *testing.T) {
 	creator := &createProjectStub{}
 	cat := conversationCatalogForCreateProject(creator)
@@ -139,16 +158,40 @@ func TestCreateProjectCallDelegatesAndAnswersTheProject(t *testing.T) {
 		t.Fatalf("delegated input = %q %v pinned %v", creator.name, creator.folders, creator.pinned)
 	}
 	var out struct {
-		ID      string   `json:"id"`
-		Name    string   `json:"name"`
-		Folders []string `json:"folders"`
-		Pinned  bool     `json:"pinned"`
+		OK   bool   `json:"ok"`
+		ID   string `json:"id"`
+		Name string `json:"name"`
 	}
 	if err := json.Unmarshal([]byte(res.Text()), &out); err != nil {
-		t.Fatalf("result is not project JSON: %v\n%s", err, res.Text())
+		t.Fatalf("result is not receipt JSON: %v\n%s", err, res.Text())
 	}
-	if out.ID != "p_new" || out.Name != "Site" || len(out.Folders) != 1 || out.Folders[0] != "/tmp/site" || !out.Pinned {
-		t.Fatalf("project = %+v", out)
+	if !out.OK || out.ID != "p_new" || out.Name != "" {
+		t.Fatalf("receipt = %+v\n%s", out, res.Text())
+	}
+	if strings.Contains(res.Text(), "folders") || strings.Contains(res.Text(), "instructions") {
+		t.Fatalf("receipt echoes the project: %s", res.Text())
+	}
+
+	res, err = conversationCatalogForResidentProject(creator).Call(t.Context(), "c_self", "edit_project", json.RawMessage(`{"id":"p_new","name":"Renamed","folders":["/tmp/other"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if creator.editedID != "p_new" || creator.editedName != "Renamed" || len(creator.editedFolders) != 1 || creator.editedFolders[0] != "/tmp/other" {
+		t.Fatalf("delegated edit = %q %q %v", creator.editedID, creator.editedName, creator.editedFolders)
+	}
+	var edit struct {
+		OK   bool   `json:"ok"`
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal([]byte(res.Text()), &edit); err != nil {
+		t.Fatalf("edit result is not receipt JSON: %v\n%s", err, res.Text())
+	}
+	if !edit.OK || edit.ID != "p_new" || edit.Name != "" {
+		t.Fatalf("edit receipt = %+v\n%s", edit, res.Text())
+	}
+	if strings.Contains(res.Text(), "instructions") || strings.Contains(res.Text(), "folders") {
+		t.Fatalf("edit receipt echoes the project: %s", res.Text())
 	}
 }
 

@@ -36,9 +36,24 @@ func builderRoom(t *testing.T) (*aggregate.Conversation, []entity.Message) {
 	t.Helper()
 	brief := newMsg(t, "brief", enum.RoleUser, "build a skill: convert markdown tables to CSV")
 	brief.SetUserType(enum.LLMUserTypeSystem)
+	// The exec run a script's evidence must name (#485): a real passing
+	// result whose command names the script's file.
+	execMsg := newMsg(t, "exec-step", enum.RoleAssistant, "")
+	execCall, err := entity.NewToolCall("exec-step-call", "exec",
+		`{"command":"python3 /staging/md-to-csv/scripts/convert.py < sample.md"}`, enum.TooltypeOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := execMsg.AddToolCall(execCall); err != nil {
+		t.Fatal(err)
+	}
+	if err := execMsg.SetToolOutput("exec-step-call", "name,age\nada,36\n(exit 0, 0.4s)"); err != nil {
+		t.Fatal(err)
+	}
+	execMsg.SetFinishReason(enum.FinishReasonToolCalls)
 	msgs := []entity.Message{
 		brief,
-		callRound(t, "exec-step", "exec", "exit 0", false),
+		execMsg,
 		callRound(t, "fetch-step", "web_fetch", "csv format docs", false),
 		finalReply(t, "done", "submitted"),
 	}
@@ -161,5 +176,37 @@ func TestManageBuilderReferenceCannotCiteExec(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("violations = %+v, want the source-tool message", res.Violations)
+	}
+}
+
+// A builder room submits the skill it was built to make and nothing else:
+// every action but create is refused before the catalog is read, with the
+// builder rule's one message, while its own create still applies.
+func TestManageBuilderMayOnlyCreate(t *testing.T) {
+	w, _ := decideSetup()
+	conv, msgs := builderRoom(t)
+	deps, ctx := builderDepsFor(t, w, conv, msgs)
+	for _, action := range []string{ManagePatch, ManageWriteFile, ManageRemoveFile, ManageMerge, ManageDelete} {
+		res, err := Manage(ctx, deps, ManageInput{Action: action, Now: manageNow()})
+		if err != nil {
+			t.Fatalf("%s: manage: %v", action, err)
+		}
+		if res.Applied || len(res.Violations) != 1 || res.Violations[0].Rule != RuleOp ||
+			res.Violations[0].Message != "a skill builder submits its own skill with create; it does not change or remove other skills" {
+			t.Fatalf("%s: result = %+v, want the builder-only-create refusal", action, res)
+		}
+	}
+	res, err := Manage(ctx, deps, ManageInput{
+		Action: ManageCreate, Kind: "method", Name: "md-to-csv",
+		Description: "Use when converting markdown tables to CSV",
+		Body:        manageBody,
+		Evidence:    Citation{Kind: "quote", Quote: "convert markdown tables"},
+		Reason:      "the build produced a working converter", Now: manageNow(),
+	})
+	if err != nil {
+		t.Fatalf("create: manage: %v", err)
+	}
+	if !res.Applied {
+		t.Fatalf("create result = %+v, want applied", res)
 	}
 }

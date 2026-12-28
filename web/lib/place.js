@@ -2,14 +2,19 @@
 // and for uploads: the open thread, the project being started, or the
 // room's workspace.
 import { state } from './store.js';
+import { selection } from './chat.js';
 
 export function placeParams(r) {
   if (r.id) return { conversationId: r.id };
   if (state.newProjectId) return { projectId: state.newProjectId };
-  const out = r.sel.workspace ? { workspace: r.sel.workspace } : {};
+  // A draft's place is the resolved selection's, not the raw pick's: a
+  // staged machine a here-only room cannot use (project, agent, agent
+  // fusion, studio) is not part of where its references and roots read.
+  const sel = selection(r);
+  const out = sel.workspace ? { workspace: sel.workspace } : {};
   // A draft composing on an SSH machine names its target, so file
   // references and roots read that machine's folders, not this computer's.
-  if (r.sel.environment === 'ssh' && r.sel.environmentTargetId) out.environmentTargetId = r.sel.environmentTargetId;
+  if (sel.environment === 'ssh' && sel.environmentTargetId) out.environmentTargetId = sel.environmentTargetId;
   return out;
 }
 
@@ -18,11 +23,11 @@ export function placeParams(r) {
 // resolve its stored binding — a pick still staged in sel has not reached
 // the server, which keeps answering the old place until the next turn —
 // so the room's info decides and sel only stands in before info lands. A
-// draft has no binding yet: its staged pick is the place, and placeParams
-// names the target for the reads.
+// draft has no binding yet: its resolved pick is the place, and
+// placeParams names the target for the reads.
 export function remotePlace(r) {
-  const env = r.info ? (r.info.environment || 'local') : (r.sel?.environment || 'local');
-  return env === 'ssh';
+  if (r.info) return (r.info.environment || 'local') === 'ssh';
+  return selection(r).environment === 'ssh';
 }
 
 // rootOf is the thread folder a path sits in, or '' when none of them holds it.

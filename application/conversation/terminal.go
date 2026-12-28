@@ -5,7 +5,9 @@ import (
 	"path/filepath"
 	"strings"
 
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
@@ -13,6 +15,14 @@ import (
 func (app *ConversationApp) UseShells(s dservice.Shells) {
 	app.mu.Lock()
 	app.shells = s
+	app.mu.Unlock()
+}
+
+// UseTerminalHistory keeps the owner's terminal history per project. Without
+// it a shell uses its own.
+func (app *ConversationApp) UseTerminalHistory(h drepo.TerminalHistory) {
+	app.mu.Lock()
+	app.termHist = h
 	app.mu.Unlock()
 }
 
@@ -39,11 +49,13 @@ func (app *ConversationApp) OpenTerminal(ctx context.Context, p Place, dir strin
 func (app *ConversationApp) openTerminal(ctx context.Context, p Place, place, dir string, cols, rows int) (*TerminalView, error) {
 	app.mu.Lock()
 	shells := app.shells
+	termHist := app.termHist
+	log := app.deps.Log
 	app.mu.Unlock()
 	if shells == nil {
 		return nil, apperror.New(503, "terminals are unavailable", nil)
 	}
-	roots, err := app.HostRoots(ctx, p)
+	roots, proj, err := app.hostPlace(ctx, p)
 	if err != nil {
 		return nil, err
 	}
@@ -64,7 +76,22 @@ func (app *ConversationApp) openTerminal(ctx context.Context, p Place, place, di
 	if !inside {
 		return nil, apperror.New(400, "the terminal opens in the thread's folders only", nil)
 	}
-	sh, err := shells.Open(ctx, dservice.ShellCommand{Dir: dir}, cols, rows)
+	var history *valueobject.TerminalHistory
+	if termHist != nil {
+		projectID := ""
+		if proj != nil {
+			projectID = proj.ID()
+		}
+		h, err := termHist.Open(dservice.TerminalHistoryKey(projectID, roots[0]))
+		if err != nil {
+			if log != nil {
+				log.Warn("terminal history unavailable", "error", err)
+			}
+		} else {
+			history = &h
+		}
+	}
+	sh, err := shells.Open(ctx, dservice.ShellCommand{Dir: dir, History: history}, cols, rows)
 	if err != nil {
 		return nil, apperror.New(500, "could not start the terminal", err)
 	}

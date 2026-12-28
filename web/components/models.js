@@ -1,9 +1,11 @@
 // Settings → Models: what a new thread starts on, and which model does each
 // job the app runs on its own — answering chat channels, small utility
 // tasks, embeddings, media. One tab per medium: text, image, video, audio.
-import { html, useEffect, useState } from '/vendor/preact/htm-preact.mjs';
+import { html, useEffect, useMemo, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, toast } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
+import { priceLabel } from '../lib/setup.js';
+import { searchMatches } from '../lib/search.js';
 import { readingConsent, rolePatch, offlineRolePatch, setReadingConsent, setRoleEffort, useSettingsDoc, fallbackHint, getPath, roleValue } from '../lib/settings.js';
 import { offlineSnapshot, subscribeOffline, loadOffline } from '../lib/offline.js';
 import { applyModelSettings, loadAgentModels, loadFusions, setProviderModelOptions, navigate } from '../lib/chat.js';
@@ -60,7 +62,7 @@ export const ROLES = [
   // it sends nothing: media.reading_consent is the switch that decides whether
   // a file may leave the app at all.
   { id: 'vision', tab: 'text', icon: 'eye', title: 'Vision', kinds: ['text'], needs: 'image',
-    desc: 'Describes an image for a model that cannot see one. Picking it sends nothing on its own; the switch below decides whether a file may be sent.',
+    desc: 'Describes an image or a video for a model that cannot see one. Picking it sends nothing on its own; the switch below decides whether a file may be sent.',
     none: 'Off' },
   { id: 'image', options: true, tab: 'image', icon: 'image', title: 'Image', kinds: ['image'],
     desc: 'Makes images from text, or from text and images.', none: 'Off' },
@@ -199,9 +201,13 @@ function NoProviderSummary({ utilityAgent }) {
 // keeps its own name here: "(not found)" is for a model the catalog no longer
 // lists, not for one this select filters out.
 const KIND = (m) => m.modelType || '';
-// A model the server marks free says so in the picker; anything else —
-// paid or undeclared — carries no suffix, since absence is not a price.
-const roleModelLabel = (m) => (m.name || m.id) + (m.free === true ? ' · Free' : '');
+// A model's price rides its name in the picker: Free, a rate, "Paid", or
+// "No price listed" — the server's free verdict already counts a model on
+// this machine as free, so those read "Free" like any other.
+const roleModelLabel = (m) => {
+  const label = priceLabel(m);
+  return (m.name || m.id) + (label === '' ? '' : ' · ' + label);
+};
 function roleFits(role, m) {
   // An agent-bound role never offers a model the server marked unlisted.
   if (role.agents && m.listed === false) return false;
@@ -316,7 +322,7 @@ function ReadingConsent({ d, onSaved }) {
       <span class="mt-0.5 size-8 shrink-0 rounded-lg bg-raised flex items-center justify-center text-muted"><${Icon} name="file" size=${16} /></span>
       <div class="flex-1 min-w-0">
         <span class="font-medium">Send files to a model that can read them</span>
-        <p class="text-muted text-sm mt-0.5">When a thread’s model cannot read an image or hear audio, ${' '}
+        <p class="text-muted text-sm mt-0.5">When a thread’s model cannot see an image or video, or hear audio, ${' '}
           <code class="font-mono text-xs">read_media</code> sends the file to ${' '}
           ${visionName ? html`<span class="font-mono text-xs">${visionName}</span>` : 'the vision model above'} for a description, or to the ${' '}
           speech-to-text model ${sttName ? html`(<span class="font-mono text-xs">${sttName}</span>)` : html`(none is set; choose one on the <a href="#/settings/models/audio" class="underline">Audio</a> tab)`} for a transcript.
@@ -394,6 +400,9 @@ function RoleCard({ role, value, d, onSaved }) {
     try { await write(); } finally { setHolds((h) => { const n = { ...h }; delete n[key]; return n; }); }
   };
   const [freeOnly, setFreeOnly] = useState(false);
+  // The role picker's live search text, reported by Select's onSearch, so
+  // the hidden-no-price count answers the same list the filter narrows.
+  const [pickQuery, setPickQuery] = useState('');
   // The two speech roles read the same offline snapshot the Audio tiles
   // keep; every other card ignores it. An install or remove re-reads the
   // status, and the subscribed card's offline group follows.
@@ -429,6 +438,28 @@ function RoleCard({ role, value, d, onSaved }) {
   const hasProviders = s.providers.items.some((p) => !p.broken);
   const offeredModel = options.some((o) => o.options?.length);
   const offeredAgent = options.some((o) => typeof o.value === 'string' && o.value.startsWith('a:'));
+
+  // Models the free filter hides for having no price at all: they would be
+  // listed for this role and search, are not free, and declare no card. A
+  // model on this machine is free by the server's verdict, so it never
+  // lands in this count.
+  const hiddenNoPrice = useMemo(() => {
+    if (!freeOnly) return 0;
+    let n = 0;
+    for (const p of s.providers.items) {
+      if (p.broken) continue;
+      for (const m of p.models) {
+        if (m.free === true || m.pricing) continue;
+        if (!roleFits(role, m)) continue;
+        if (pickQuery !== '' && !searchMatches(`${roleModelLabel(m)} ${m.id}`, pickQuery)) continue;
+        n++;
+      }
+    }
+    return n;
+  }, [s.providers.items, role, freeOnly, pickQuery]);
+  const hiddenText = hiddenNoPrice > 0
+    ? `${hiddenNoPrice} ${hiddenNoPrice === 1 ? 'model' : 'models'} without a price ${hiddenNoPrice === 1 ? 'is' : 'are'} hidden.`
+    : '';
 
   const save = async (next) => {
     setBusy(true);
@@ -515,7 +546,7 @@ function RoleCard({ role, value, d, onSaved }) {
     </div>
     <div class="flex flex-col sm:flex-row gap-2 sm:pl-11">
       <${Select} label=${role.title} search class="flex-1 min-w-0" value=${holds.pick ?? cur} options=${options}
-        onChange=${(v) => hold('pick', v, () => save(decode(v)))} />
+        onChange=${(v) => hold('pick', v, () => save(decode(v)))} onSearch=${setPickQuery} />
       ${!agentId && !fusionId && takesEffort && html`<${Select} label=${role.title + ' effort'} class="sm:w-44" value=${holds.effort ?? effort}
         options=${effortOptions}
         onChange=${(v) => hold('effort', v, () => saveEffort(v))} />`}
@@ -541,6 +572,7 @@ function RoleCard({ role, value, d, onSaved }) {
         onChange=${(on) => hold('backfill', on, () => saveBackfill(on))} />
     </label>`}
     ${hasProviders && html`<div class="sm:pl-11"><${Checkbox} checked=${freeOnly} onChange=${setFreeOnly} class="text-xs text-muted">Free models only</${Checkbox}></div>`}
+    ${offeredModel && hiddenText !== '' && html`<p class="text-xs text-faint sm:pl-11">${hiddenText}</p>`}
     ${offerPresets && html`<${RolePresets} role=${role} />`}
     ${!cur && ROLE_OFF[role.id] && html`<p class="text-xs ${role.id === 'guard' ? 'text-warn' : 'text-faint'} sm:pl-11">${ROLE_OFF[role.id]}</p>`}
     ${role.id === 'chat' && agentId && html`<p class="text-xs text-warn sm:pl-11">
@@ -558,11 +590,12 @@ function RoleCard({ role, value, d, onSaved }) {
     ${role.options && picked && html`<${MediaOptions} media=${role.id} providerId=${value.provider} modelId=${value.model}
       value=${picked.mediaOptions} onSaved=${optionsSaved} />`}
     ${!offeredModel && (freeOnly || !offeredAgent) && (freeOnly && hasProviders
-      ? html`<p role="status" class="text-xs text-faint sm:pl-11">No connected provider declares a free model for this role.</p>`
+      ? html`<p role="status" class="text-xs text-faint sm:pl-11">No free model for this role.</p>`
       : hasProviders
         ? role.needs
           ? html`<p class="text-xs text-faint sm:pl-11">No model in this catalog takes an ${role.needs}. A provider’s catalog says what each model can read; the ones that can will appear here.</p>`
           : html`<p class="text-xs text-faint sm:pl-11">No model is marked as ${role.kinds[0]}. A provider’s catalog marks them when it can; otherwise set a model’s type under <a href="#/settings/providers" class="underline">Providers</a>.</p>`
         : html`<p class="text-xs text-faint sm:pl-11">Add a provider${role.agents ? ' or an agent' : ''} to choose one.</p>`)}
+    ${!offeredModel && hiddenText !== '' && html`<p class="text-xs text-faint sm:pl-11">${hiddenText}</p>`}
   </section>`;
 }

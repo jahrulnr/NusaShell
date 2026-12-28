@@ -101,6 +101,40 @@ func TestPersonaSwitchWaitsForTheNextTurn(t *testing.T) {
 	}
 }
 
+// A persona that suggests an agent cannot move an ssh room onto it: the
+// suggestion drops like any binding the room cannot run, and the switch
+// lands with the room's own provider and model untouched.
+func TestSSHRoomPersonaAgentSuggestionKeepsModel(t *testing.T) {
+	app, _, _ := agentFixture(t, enum.ApprovalPolicyAutoAll)
+	withPersonaStore(t, app)
+	ctx := t.Context()
+	conv, err := aggregate.NewConversation("c_ssh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conv.SetEnvironment(enum.EnvironmentSSH, "ssh_1"); err != nil {
+		t.Fatal(err)
+	}
+	conv.SetProviderID("gw1")
+	conv.SetModelID("m1")
+	if err := app.deps.Convs.Save(ctx, conv); err != nil {
+		t.Fatal(err)
+	}
+	id := "persona_review"
+	parked, err := app.Annotate(ctx, "c_ssh", Annotation{Persona: &id})
+	if err != nil || parked {
+		t.Fatalf("switch = parked %v, %v", parked, err)
+	}
+	info, err := app.deps.Convs.Info(ctx, "c_ssh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.PersonaID != id || info.ProviderID != "gw1" || info.ModelID != "m1" || info.AgentID != "" {
+		t.Fatalf("room = persona %q agent %q provider %q model %q, want persona_review on gw1/m1",
+			info.PersonaID, info.AgentID, info.ProviderID, info.ModelID)
+	}
+}
+
 func TestUnknownPersonaIsRefused(t *testing.T) {
 	app, _, _ := agentFixture(t, enum.ApprovalPolicyAutoAll)
 	withPersonaStore(t, app)

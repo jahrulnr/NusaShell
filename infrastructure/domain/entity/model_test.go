@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 func TestNewModel(t *testing.T) {
@@ -474,6 +475,115 @@ func TestApplyCatalogModelType(t *testing.T) {
 		}
 		if m.ModelType() != tc.wantType || m.TypeSource() != tc.wantSource {
 			t.Fatalf("%s: type/source = %q/%q, want %q/%q", tc.name, m.ModelType(), m.TypeSource(), tc.wantType, tc.wantSource)
+		}
+	}
+}
+
+// IsFree is the declared card's verdict first — a declared zero card is
+// free, a declared charge is not — and only an undeclared card falls back
+// to the id's ":free"/"-free" suffix, case-insensitive. A suffix that is
+// only part of a longer word ("free-model", "x-freeform", "x:free-high")
+// is not the free tier spelling.
+func TestModelIsFree(t *testing.T) {
+	card := func(in, out, cr, cw float64, other bool) valueobject.Pricing {
+		p, err := valueobject.NewPricing(in, out, cr, cw, other)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	for _, tc := range []struct {
+		name    string
+		id      string
+		pricing *valueobject.Pricing
+		want    bool
+	}{
+		{"declared zero card is free", "vendor/x", ptr(card(0, 0, 0, 0, false)), true},
+		{"declared charge beats a free suffix", "vendor/x:free", ptr(card(1, 2, 0, 0, false)), false},
+		{"declared other charge is not free", "vendor/x", ptr(card(0, 0, 0, 0, true)), false},
+		{"undeclared :free suffix", "vendor/x:free", nil, true},
+		{"undeclared -free suffix", "vendor/x-free", nil, true},
+		{"undeclared uppercase suffix", "X-FREE", nil, true},
+		{"free-model is not the suffix", "free-model", nil, false},
+		{"x-freeform is not the suffix", "x-freeform", nil, false},
+		{"x:free-high is not the suffix", "x:free-high", nil, false},
+		{"plain id undeclared", "vendor/x", nil, false},
+	} {
+		m, err := NewModel(tc.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.pricing != nil {
+			m.SetPricing(*tc.pricing)
+		}
+		if got := m.IsFree(); got != tc.want {
+			t.Errorf("%s: IsFree = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// CachePings is the card's keep-warm math with one override: a free
+// model has nothing to save, so it answers zero even when the declared
+// card's arithmetic would not.
+func TestModelCachePings(t *testing.T) {
+	zero, err := valueobject.NewPricing(0, 0, 0, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paid, err := valueobject.NewPricing(3, 15, 0.3, 3.75, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	freeByID, err := NewModel("vendor/x-free")
+	if err != nil {
+		t.Fatal(err)
+	}
+	paidModel, err := NewModel("vendor/x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	paidModel.SetPricing(paid)
+	if got := freeByID.CachePings(); got != 0 {
+		t.Fatalf("free-by-id pings = %d, want 0", got)
+	}
+	if got, want := paidModel.CachePings(), paid.CachePings(); got != want {
+		t.Fatalf("paid pings = %d, want %d", got, want)
+	}
+	freeCard, err := NewModel("vendor/x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	freeCard.SetPricing(zero)
+	if got := freeCard.CachePings(); got != 0 {
+		t.Fatalf("declared-free pings = %d, want 0", got)
+	}
+}
+
+func ptr[T any](v T) *T { return &v }
+
+// RefusingInput derives from a value copy, but the refused list must not
+// share its backing array: once the list has spare capacity, two
+// derivations from the same base each keep their own appended mod, and
+// the base stays clean.
+func TestRefusingInputDerivationsAreIndependent(t *testing.T) {
+	base, err := NewModel("m1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Three refusals leave the slice at len 3 cap 4 — one spare slot, the
+	// shape that lets a shared backing array leak between derivations.
+	base = base.RefusingInput([]enum.Modality{enum.ModalityImage, enum.ModalityAudio, enum.ModalityVideo})
+	withFile := base.RefusingInput([]enum.Modality{enum.ModalityFile})
+	withText := base.RefusingInput([]enum.Modality{enum.ModalityText})
+	if !withFile.RefusesInput(enum.ModalityFile) || withFile.RefusesInput(enum.ModalityText) {
+		t.Fatalf("file derivation = file:%v text:%v", withFile.RefusesInput(enum.ModalityFile), withFile.RefusesInput(enum.ModalityText))
+	}
+	if !withText.RefusesInput(enum.ModalityText) || withText.RefusesInput(enum.ModalityFile) {
+		t.Fatalf("text derivation = file:%v text:%v", withText.RefusesInput(enum.ModalityFile), withText.RefusesInput(enum.ModalityText))
+	}
+	for _, mod := range []enum.Modality{enum.ModalityFile, enum.ModalityText} {
+		if base.RefusesInput(mod) {
+			t.Fatalf("base model picked up refused modality %s", mod)
 		}
 	}
 }

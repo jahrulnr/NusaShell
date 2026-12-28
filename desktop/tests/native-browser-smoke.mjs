@@ -247,8 +247,8 @@ try {
   const roomId = 'room-a';
   const opened = await call('open', { roomId, profile: 'work' });
   const target = { roomId, tabId: opened.tabId };
-  await call('navigate', { ...target, url: 'file:///native-browser-smoke.txt' }, /^unsupported_url:/);
-  const landed = await call('navigate', { ...target, url: `${origin}/seed` });
+  await call('navigate', { ...target, url: 'file:///native-browser-smoke.txt', wait: true }, /^unsupported_url:/);
+  const landed = await call('navigate', { ...target, url: `${origin}/seed`, wait: true });
   assert.equal(landed.page.title, 'Native Browser Fixture');
   assert.ok(landed.page.url.endsWith('/seed'), landed.page.url);
   assert.ok(Number.isInteger(landed.page.width) && Number.isInteger(landed.page.height));
@@ -335,10 +335,10 @@ try {
   assert.deepEqual(await call('remove_init_script', { ...target, identifier: added.identifier }), { removed: true });
   assert.deepEqual(await call('remove_init_script', { ...target, identifier: added.identifier }), { removed: false });
   const persisted = await call('add_init_script', { ...target, source: 'window.__init3 = 3', runImmediately: false });
-  await call('navigate', { ...target, url: `${origin}/page2` });
+  await call('navigate', { ...target, url: `${origin}/page2`, wait: true });
   assert.equal((await evaluate(target, 'window.__init3')).value, 3);
   await call('remove_init_script', { ...target, identifier: persisted.identifier });
-  await call('navigate', { ...target, url: `${origin}/seed` });
+  await call('navigate', { ...target, url: `${origin}/seed`, wait: true });
   console.log('init scripts -> runImmediately eval, per-tab remove, document-start persistence across navigation');
 
   // net_drain: a page fetch lands as request + response events; the
@@ -424,7 +424,7 @@ try {
   console.log(`device -> 320×480 emulated and restored to ${before.page.width}×${before.page.height}, real UA back`);
 
   // history: two navigations, then back and forward.
-  const second = await call('navigate', { ...target, url: `${origin}/page2` });
+  const second = await call('navigate', { ...target, url: `${origin}/page2`, wait: true });
   assert.equal(second.page.title, 'Second Page');
   assert.ok(second.page.url.endsWith('/page2'));
   const back = await call('history', { ...target, delta: -1 });
@@ -464,7 +464,7 @@ try {
   // long after later calls moved the shared id counter past its own.
   const pendingNav = request({ id: ++id, method: 'tools/call', params: {
     name: 'native_browser_navigate',
-    arguments: { ...target, url: `${origin}/slow-body` },
+    arguments: { ...target, url: `${origin}/slow-body`, wait: true },
   } }).then(async (response) => {
     assert.equal(response.status, 200);
     const reply = await response.json();
@@ -492,7 +492,7 @@ try {
 
   const pendingNav2 = request({ id: ++id, method: 'tools/call', params: {
     name: 'native_browser_navigate',
-    arguments: { ...target, url: `${origin}/slow-body` },
+    arguments: { ...target, url: `${origin}/slow-body`, wait: true },
   } }).then(async (response) => {
     assert.equal(response.status, 200);
     const reply = await response.json();
@@ -562,7 +562,7 @@ try {
     // The pending-navigate steps leave the tab on the inline Slow Body
     // page, which has no viewport meta; mobile emulation would lay it out
     // at Chromium's 980 px fallback. Measure presets on the seed page.
-    await call('navigate', { ...target, url: `${origin}/seed` });
+    await call('navigate', { ...target, url: `${origin}/seed`, wait: true });
     const phone = await presetCase('PHONE', {
       width: 390, height: 844, dpr: 3, mobile: true, touch: true, userAgent: PHONE_USER_AGENT, responsive: false, zoom: 100,
     }, 'phone.png');
@@ -611,7 +611,7 @@ try {
   }, 8000);
   const navigateAsync = (url) => request({ id: ++id, method: 'tools/call', params: {
     name: 'native_browser_navigate',
-    arguments: { ...target, url },
+    arguments: { ...target, url, wait: true },
   } }).then(async (response) => {
     assert.equal(response.status, 200);
     const reply = await response.json();
@@ -737,7 +737,7 @@ try {
   assert.deepEqual(await call('fetch_disable', target), { enabled: false });
   const disRes = await disEval;
   assert.equal(disRes.value, 'ok:200', `disable did not continue the queued pause: ${JSON.stringify(disRes)}`);
-  await call('navigate', { ...target, url: `${origin}/page2` });
+  await call('navigate', { ...target, url: `${origin}/page2`, wait: true });
   assert.deepEqual(await call('fetch_wait', { ...target, timeoutMs: 0 }), { request: null },
     'a pause arrived after fetch_disable');
   console.log('fetch disable -> queued pause continued, later navigation unpaused');
@@ -850,8 +850,8 @@ try {
   // P3b1 nav_drain: the ring records main-frame commits and in-page
   // moves. Cursor first so the assertions see only this run's events.
   const navCursor = (await call('nav_drain', { ...target, after: 0, limit: 500 })).last;
-  await call('navigate', { ...target, url: `${origin}/seed` });
-  await call('navigate', { ...target, url: `${origin}/page2` });
+  await call('navigate', { ...target, url: `${origin}/seed`, wait: true });
+  await call('navigate', { ...target, url: `${origin}/page2`, wait: true });
   const navPair = await call('nav_drain', { ...target, after: navCursor, limit: 500 });
   const navEvents = navPair.events.filter((e) => e.kind === 'navigate');
   assert.equal(navEvents.length, 2, `expected exactly two navigate events: ${JSON.stringify(navPair.events)}`);
@@ -899,12 +899,12 @@ try {
 
   // Room isolation and the remaining lifecycle tools.
   await call('show', { ...target, roomId: 'room-b' }, /^tab_not_found:/);
-  await call('navigate', { roomId: 'room-b', tabId: opened.tabId, url: `${origin}/seed` }, /^tab_not_found:/);
-  await call('navigate', { ...target, url: `${origin}/redirect` });
+  await call('navigate', { roomId: 'room-b', tabId: opened.tabId, url: `${origin}/seed`, wait: true }, /^tab_not_found:/);
+  await call('navigate', { ...target, url: `${origin}/redirect`, wait: true });
   await until(async () => (await evaluate(target, `document.getElementById('state')?.textContent`)).value === 'Room cookie present' ? true : null);
   // The rejected file:// redirect leaves Chromium's error page: the answer
   // and every later page shape name the address that failed and its code.
-  const refused = await call('navigate', { ...target, url: `${origin}/redirect-file` });
+  const refused = await call('navigate', { ...target, url: `${origin}/redirect-file`, wait: true });
   assert.equal(refused.page.error?.url, `${origin}/redirect-file`, JSON.stringify(refused.page));
   assert.match(refused.page.error.code, /^ERR_/);
   const shown = await call('show', target);
@@ -920,12 +920,12 @@ try {
   // (i) room B's 'work' tab sees the cookie; a 'other'-profile tab does
   // not. This replaces the retired per-room cookie-isolation check.
   const sharedTab = await call('open', { roomId: 'room-b', profile: 'work' });
-  await call('navigate', { roomId: 'room-b', tabId: sharedTab.tabId, url: `${origin}/room-state` });
+  await call('navigate', { roomId: 'room-b', tabId: sharedTab.tabId, url: `${origin}/room-state`, wait: true });
   const sharedTarget = { roomId: 'room-b', tabId: sharedTab.tabId };
   assert.equal((await evaluate(sharedTarget, `document.getElementById('state').textContent`)).value, 'Room cookie present',
     'a same-profile tab in another room must see the partition cookie');
   const otherTab = await call('open', { roomId: 'room-b', profile: 'other' });
-  await call('navigate', { roomId: 'room-b', tabId: otherTab.tabId, url: `${origin}/room-state` });
+  await call('navigate', { roomId: 'room-b', tabId: otherTab.tabId, url: `${origin}/room-state`, wait: true });
   const otherTarget = { roomId: 'room-b', tabId: otherTab.tabId };
   assert.equal((await evaluate(otherTarget, `document.getElementById('state').textContent`)).value, 'No room cookie',
     'a different-profile tab must not see the partition cookie');
@@ -978,7 +978,7 @@ try {
   await call('close', sharedTarget);
   await call('profile_clear', { profile: 'work' });
   const workTab = await call('open', { roomId: 'room-b', profile: 'work' });
-  await call('navigate', { roomId: 'room-b', tabId: workTab.tabId, url: `${origin}/room-state` });
+  await call('navigate', { roomId: 'room-b', tabId: workTab.tabId, url: `${origin}/room-state`, wait: true });
   const workTarget = { roomId: 'room-b', tabId: workTab.tabId };
   assert.equal((await evaluate(workTarget, `document.getElementById('state').textContent`)).value, 'No room cookie',
     'profile_clear did not remove the partition cookie');
@@ -988,7 +988,7 @@ try {
 
   // (v) nav_drain records a loaded event when the main frame finishes.
   const navCursor2 = (await call('nav_drain', { ...workTarget, after: 0, limit: 500 })).last;
-  await call('navigate', { ...workTarget, url: `${origin}/seed` });
+  await call('navigate', { ...workTarget, url: `${origin}/seed`, wait: true });
   const loadedEv = await until(async () => {
     const d = await call('nav_drain', { ...workTarget, after: navCursor2, limit: 500 });
     return d.events.find((e) => e.kind === 'loaded' && String(e.url).endsWith('/seed')) ?? null;
@@ -1018,7 +1018,7 @@ try {
   const authShot = async (room, prep, url, label) => {
     const tab = await call('open', { roomId: room, profile: 'work' });
     const t = { roomId: room, tabId: tab.tabId };
-    if (prep) await call('navigate', { ...t, url: prep });
+    if (prep) await call('navigate', { ...t, url: prep, wait: true });
     const navT = Date.now();
     const nav = await call('navigate', { ...t, url });
     const navMs = Date.now() - navT;

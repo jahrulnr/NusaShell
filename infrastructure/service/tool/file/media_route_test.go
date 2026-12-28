@@ -3,6 +3,7 @@ package toolfile
 import (
 	"context"
 	"errors"
+	"fmt"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"io"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	repoworkspace "github.com/jahrulnr/nusashell/infrastructure/repository/workspace"
 	coredescription "github.com/jahrulnr/nusashell/infrastructure/service/core/description"
 )
@@ -86,6 +88,20 @@ func (s *scriptedTranscriber) Transcribe(_ context.Context, req service.Transcri
 
 // mp3Fixture is enough of an ID3 header for the sniffer to call it audio.
 var mp3Fixture = []byte("ID3\x04\x00\x00\x00\x00\x00\x00")
+
+// mp4Fixture is enough of an ISO-BMFF header for the sniffer to call it video.
+var mp4Fixture = []byte("\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom")
+
+// describerStub scripts the description adapter's answer — including the
+// provider refusal the media route must translate into a final answer.
+type describerStub struct {
+	text string
+	err  error
+}
+
+func (d describerStub) Describe(context.Context, *aggregate.Provider, string, string, entity.Model, service.Media, string) (string, error) {
+	return d.text, d.err
+}
 
 // memDescriptions is the media-description port over a map, one namespace per
 // conversation — the real store's isolation rule without a disk.
@@ -177,8 +193,16 @@ func (h *mediaHarness) write(t *testing.T, name string, data []byte) {
 // ctx carries the conversation and the turn model's declared modalities —
 // the harness's whole answer to "can this model see?".
 func (h *mediaHarness) ctx(convID string, mods ...enum.Modality) context.Context {
+	model := entity.Model{}
+	model.SetInputModalities(mods)
+	return h.ctxModel(convID, model)
+}
+
+// ctxModel binds an explicit turn model — declared modalities and proven
+// refusals alike — for cases the mods shorthand cannot express.
+func (h *mediaHarness) ctxModel(convID string, model entity.Model) context.Context {
 	ctx := service.WithConversationID(service.WithWorkspaceDir(context.Background(), h.root), convID)
-	return service.WithModelModalities(ctx, mods)
+	return service.WithModelInputs(ctx, model)
 }
 
 func runMedia(t *testing.T, tool service.Tool, ctx context.Context, input string) (service.ToolResult, error) {
@@ -254,7 +278,7 @@ func TestReadMediaRefusesWhenConsentIsOff(t *testing.T) {
 	if err == nil {
 		t.Fatal("read_media sent a file without consent")
 	}
-	for _, want := range []string{"sending files to vision-prov / vision-model is off", "media.reading_consent", "image descriptions and audio transcripts"} {
+	for _, want := range []string{"sending files to vision-prov / vision-model is off", "media.reading_consent", "image and video descriptions and audio transcripts"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("refusal %q does not mention %q", err, want)
 		}
@@ -356,7 +380,7 @@ func TestVisionModelMustAcceptImages(t *testing.T) {
 	h.vision.target.Model.SetInputModalities([]enum.Modality{enum.ModalityText})
 
 	_, err := runMedia(t, h.readMedia(t), h.ctx("c1", enum.ModalityText), `{"path":"shot.png"}`)
-	if err == nil || !strings.Contains(err.Error(), "does not accept images") || !strings.Contains(err.Error(), "vision-model") {
+	if err == nil || !strings.Contains(err.Error(), "does not accept image") || !strings.Contains(err.Error(), "vision-model") {
 		t.Fatalf("refusal = %v, want the capability gap named", err)
 	}
 	if h.text.calls != 0 {
@@ -852,5 +876,121 @@ func TestReadKeepsTextOnTheTextPath(t *testing.T) {
 	}
 	if !strings.Contains(res.Text, "alpha") || len(res.Attachments) != 0 {
 		t.Fatalf("read_file = %+v, want the text and no attachment", res)
+	}
+}
+
+// A model that cannot take video gets the same describe path an image gets:
+// the vision role reads it, under the same consent, with the video prompt —
+// whether the turn model merely declares no video or the provider proved it
+// refuses one.
+func TestReadMediaDescribesVideoForAVisionModel(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ctx  func(h *mediaHarness) context.Context
+	}{
+		{"declared without video", func(h *mediaHarness) context.Context {
+			return h.ctx("c1", enum.ModalityText)
+		}},
+		{"video refused by the provider", func(h *mediaHarness) context.Context {
+			model := entity.Model{}
+			return h.ctxModel("c1", model.RefusingInput([]enum.Modality{enum.ModalityVideo}))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newMediaHarness(t)
+			h.write(t, "clip.mp4", mp4Fixture)
+			h.vision.target.Model.SetInputModalities([]enum.Modality{enum.ModalityText, enum.ModalityImage, enum.ModalityVideo})
+
+			res, err := runMedia(t, h.readMedia(t), tc.ctx(h), `{"path":"clip.mp4"}`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Text != h.text.reply || len(res.Attachments) != 0 {
+				t.Fatalf("result = %+v, want the vision model's description as text", res)
+			}
+			if h.text.calls != 1 {
+				t.Fatalf("vision model calls = %d, want 1", h.text.calls)
+			}
+			seen := h.text.seen
+			if len(seen) != 1 || seen[0].Content() != videoDescriptionPrompt {
+				t.Fatalf("vision call saw %q, want the video describe prompt", seen[0].Content())
+			}
+			atts := seen[0].Attachments()
+			if len(atts) != 1 || atts[0].Modality() != enum.ModalityVideo || atts[0].Name() != "clip.mp4" {
+				t.Fatalf("vision call carried %+v, want the named video", atts)
+			}
+		})
+	}
+}
+
+// The vision model must declare the video's modality: describing for a
+// vision model that takes images only moves the blindness, so the answer
+// names the gap and nothing is sent.
+func TestReadMediaVideoNeedsAVideoCapableVisionModel(t *testing.T) {
+	h := newMediaHarness(t)
+	h.write(t, "clip.mp4", mp4Fixture)
+
+	_, err := runMedia(t, h.readMedia(t), h.ctx("c1", enum.ModalityText), `{"path":"clip.mp4"}`)
+	if err == nil {
+		t.Fatal("read_media described video for an image-only vision model")
+	}
+	for _, want := range []string{"does not accept video", "vision-model", "vision-prov"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("refusal %q does not mention %q", err, want)
+		}
+	}
+	if h.text.calls != 0 {
+		t.Fatalf("vision model called %d times for a modality it cannot take", h.text.calls)
+	}
+}
+
+// A provider that refuses the describe request — a content-refusal status,
+// or the 409 a wire family that cannot carry video answers — will refuse it
+// every time: the model reads one honest final answer instead of a
+// retryable-looking error.
+func TestReadMediaVideoProviderRefusalIsFinal(t *testing.T) {
+	for _, status := range []int{400, apperror.StatusConflict} {
+		t.Run(fmt.Sprintf("status %d", status), func(t *testing.T) {
+			h := newMediaHarness(t)
+			h.write(t, "clip.mp4", mp4Fixture)
+			h.vision.target.Model.SetInputModalities([]enum.Modality{enum.ModalityText, enum.ModalityImage, enum.ModalityVideo})
+			h.media.Describer = describerStub{err: apperror.New(status, "invalid media input", errors.New("refused upstream"))}
+
+			_, err := runMedia(t, h.readMedia(t), h.ctx("c1", enum.ModalityText), `{"path":"clip.mp4"}`)
+			if err == nil {
+				t.Fatal("read_media retried a refused describe")
+			}
+			for _, want := range []string{
+				"the vision model vision-model on vision-prov refused this video",
+				"invalid media input",
+				"Tell the owner; do not retry",
+			} {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("refusal %q does not mention %q", err, want)
+				}
+			}
+		})
+	}
+}
+
+// Audio the provider proved it refuses takes the transcribe path like any
+// other unreadable audio — and the vision model is never asked for it.
+func TestReadMediaTranscribesAudioTheModelRefused(t *testing.T) {
+	h := newMediaHarness(t)
+	h.write(t, "meeting.mp3", mp3Fixture)
+	model := entity.Model{}.RefusingInput([]enum.Modality{enum.ModalityAudio})
+
+	res, err := runMedia(t, h.readMedia(t), h.ctxModel("c1", model), `{"path":"meeting.mp3"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Text != h.transcriber.text || len(res.Attachments) != 0 {
+		t.Fatalf("result = %+v, want the transcript as text", res)
+	}
+	if h.transcriber.calls != 1 {
+		t.Fatalf("transcription calls = %d, want 1", h.transcriber.calls)
+	}
+	if h.text.calls != 0 || len(h.vision.resolved) != 0 {
+		t.Fatalf("the vision bridge saw audio: calls=%d resolved=%v", h.text.calls, h.vision.resolved)
 	}
 }

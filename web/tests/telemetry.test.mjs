@@ -89,15 +89,12 @@ test('delta: flat, new, up, down', () => {
   assert.deepEqual(delta(0, 100), { pct: -100, dir: 'down' });
 });
 
-test('speed needs output and a post-TTFT run', () => {
-  assert.equal(speed({ output: 100, durationMs: 2000, ttftMs: 1000 }), 100);
-  assert.equal(speed({ output: 100, durationMs: 1500, ttftMs: 500 }), 100);
-  assert.equal(speed({ output: 0, durationMs: 2000, ttftMs: 1000 }), null);
-  assert.equal(speed({ output: 10, durationMs: 500, ttftMs: 500 }), null);
+test('speed is output over the model time', () => {
+  assert.equal(speed({ output: 100, modelMs: 2000, ttftMs: 1900, durationMs: 60000 }), 50);
+  assert.equal(speed({ runtime: 'agent', output: 60, modelMs: 2000, durationMs: 60000 }), 30);
+  assert.equal(speed({ output: 0, modelMs: 2000 }), null);
+  assert.equal(speed({ output: 10, modelMs: 0, durationMs: 500 }), null);
   assert.equal(speed(null), null);
-  assert.equal(speed({ runtime: 'agent', output: 60, outputSpanMs: 2000, durationMs: 60000, ttftMs: 3000 }), 30);
-  assert.equal(speed({ runtime: 'agent', output: 60, outputSpanMs: 0, durationMs: 60000 }), null);
-  assert.equal(speed({ runtime: 'agent', output: 0, outputSpanMs: 2000 }), null);
 });
 
 test('series colours stick to the entity when a filter drops a series', () => {

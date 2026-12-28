@@ -2,7 +2,6 @@ package job
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -178,10 +177,7 @@ func BindRuntime(ctx context.Context, d Deps, conv *aggregate.Conversation, b Ru
 			return err
 		}
 		if err := conv.BindAgent(b.AgentID()); err != nil {
-			if errors.Is(err, aggregate.ErrAgentNeedsLocal) {
-				return apperror.New(400, err.Error(), err)
-			}
-			return roomMoveError(err, "invalid agent")
+			return RoomMoveError(err, "invalid agent")
 		}
 		if b.AgentModel() != "" {
 			// The id passes through verbatim — a bracketed id is a split or
@@ -286,7 +282,7 @@ func (j *Annotate) Execute(execCtx context.Context) (err error) {
 				}
 			}
 			if err := conv.SetProject(*j.ProjectID); err != nil {
-				return roomMoveError(err, "invalid project")
+				return RoomMoveError(err, "invalid project")
 			}
 		}
 		if j.Pinned != nil {
@@ -349,7 +345,7 @@ func (j *Annotate) Execute(execCtx context.Context) (err error) {
 		if j.Fusion != nil {
 			fusionBefore = conv.FusionID()
 			if err := conv.SetFusion(*j.Fusion); err != nil {
-				return roomMoveError(err, "invalid fusion")
+				return RoomMoveError(err, "invalid fusion")
 			}
 			fusionAfter = conv.FusionID()
 		}

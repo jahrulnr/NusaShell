@@ -16,7 +16,7 @@
 // keyboard and activation skip them. Extra props land on the root
 // element, so a caller can mark its scroller (data-scroll) without the
 // list knowing why.
-import { html, useLayoutEffect, useMemo, useRef, useState } from '/vendor/preact/htm-preact.mjs';
+import { html, useEffect, useLayoutEffect, useMemo, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { createLru } from '../lib/lru.js';
 
 const restoreStore = createLru(50);
@@ -159,6 +159,19 @@ export function WindowedList({
       }
     }
   };
+
+  // The list can mount before it has a size (inside a dialog that is not
+  // open yet, or a hidden tab) and can be resized without a render of its
+  // own, so the viewport height follows the element.
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root || typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver(() => {
+      if (root.clientHeight > 0) setViewH(root.clientHeight);
+    });
+    ro.observe(root);
+    return () => ro.disconnect();
+  }, []);
 
   useLayoutEffect(() => {
     const root = rootRef.current;

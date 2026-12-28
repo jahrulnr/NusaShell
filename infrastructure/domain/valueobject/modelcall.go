@@ -60,8 +60,8 @@ type ModelCall struct {
 	CacheRead      int
 	CacheWrite     int
 	Output         int
-	// OutputEstimated marks Output as an estimate — bytes/4 of an ACP turn's
-	// visible answer text — rather than a provider-reported count. Estimated
+	// OutputEstimated marks Output as an estimate — bytes/4 of what an ACP
+	// turn streamed — rather than a provider-reported count. Estimated
 	// output never feeds cost.
 	OutputEstimated bool
 	CostUSD         *float64
@@ -70,10 +70,11 @@ type ModelCall struct {
 	CostEstimated bool
 	DurationMS    int64
 	TTFTMS        int64
-	// OutputSpanMS is the measured basis of an agent turn's speed estimate:
-	// the first visible answer-text update to the last one. 0 when the text
-	// arrived in fewer than two updates, so no speed can be derived from it.
-	OutputSpanMS    int64
+	// ModelMS is the time the model had the work, the basis of the row's
+	// speed: the whole request for a harness row, the turn less its tool
+	// runs and owner waits for an agent row. 0 when unmeasured, or when the
+	// agent's reported Output covers only part of the turn.
+	ModelMS         int64
 	RequestBytes    int
 	Messages        int
 	Tools           int
@@ -82,18 +83,29 @@ type ModelCall struct {
 }
 
 // AgentTurnTelemetry is what an ACP session's update stream let one prompt
-// measure: the wait for the agent's first activity, and the span its visible
-// answer text arrived over. TTFTMS and OutputSpanMS are measured latencies;
-// OutputEstimate is an estimate (bytes/4 of the visible answer text — the same
-// heuristic as Conversation.EstimatedTokens) and stays 0 when the prompt
-// result reported usage, because provider accounting always wins.
+// measure: the wait for the agent's first activity, the time the model had
+// the work, and an estimate of what it generated (bytes/4 of the streamed
+// reasoning, tool arguments, and answer text — the same heuristic as
+// Conversation.EstimatedTokens).
 type AgentTurnTelemetry struct {
 	TTFTMS         int64
-	OutputEstimate int
-	OutputSpanMS   int64
+	ModelMS        int64
+	StreamedTokens int
 	// Model is the model the agent reports it served the prompt with; empty when it reports none.
 	Model    string
 	RawUsage RawTokenUsage
+}
+
+// GeneratedTokens answers how many tokens the turn generated, given the
+// output count the agent reported. The report wins unless it is absent or
+// the turn visibly streamed more than half again as much: some agents report
+// only their last model request, and the estimate is then the closer number.
+// The margin keeps the estimate's own error from overruling a full report.
+func (t AgentTurnTelemetry) GeneratedTokens(reported int) (tokens int, estimated bool) {
+	if t.StreamedTokens*2 > reported*3 {
+		return t.StreamedTokens, true
+	}
+	return reported, false
 }
 
 // callPurposeKey tags a context with the purpose of the model calls made

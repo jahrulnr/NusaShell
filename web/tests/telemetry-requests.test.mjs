@@ -17,17 +17,17 @@ const callRow = (patch = {}) => ({
   runtime: 'harness', runtimeId: 'fake', model: 'fake-fast', purpose: 'turn',
   stream: true, failed: false, statusCode: 0, errorKind: '', error: '', finishReason: 'end_turn',
   input: 0, cacheRead: 0, cacheWrite: 0, output: 0, costUsd: null,
-  durationMs: 0, ttftMs: 0, outputEstimated: false, outputSpanMs: 0,
+  durationMs: 0, ttftMs: 0, outputEstimated: false, modelMs: 0,
   requestBytes: 0, messages: 0, tools: 0, toolSchemaBytes: 0,
   ...patch,
 });
 const rows = [
-  callRow({ id: 1, runtime: 'agent', runtimeId: 'claude', model: 'opus', output: 100, outputEstimated: true, outputSpanMs: 2500, ttftMs: 1200, durationMs: 90000 }),
-  callRow({ id: 2, runtime: 'agent', runtimeId: 'claude', model: 'opus', output: 20, outputEstimated: true, outputSpanMs: 0, durationMs: 30000 }),
-  callRow({ id: 3, runtime: 'harness', runtimeId: 'provider', model: 'fast', output: 100, outputSpanMs: 0, ttftMs: 1000, durationMs: 3000,
+  callRow({ id: 1, runtime: 'agent', runtimeId: 'claude', model: 'opus', output: 100, outputEstimated: true, modelMs: 2500, ttftMs: 1200, durationMs: 90000 }),
+  callRow({ id: 2, runtime: 'agent', runtimeId: 'claude', model: 'opus', output: 20, outputEstimated: true, modelMs: 0, durationMs: 30000 }),
+  callRow({ id: 3, runtime: 'harness', runtimeId: 'provider', model: 'fast', output: 100, modelMs: 2000, ttftMs: 1000, durationMs: 2000,
     rawUsage: { input: 10281, cacheRead: null, cacheWrite: 0, cacheCreationInput: null, output: null, total: null } }),
   // No count and no estimate: the zero is an absence, not a measurement.
-  callRow({ id: 4, runtime: 'agent', runtimeId: 'claude', model: 'opus', output: 0, outputEstimated: false, outputSpanMs: 0, durationMs: 20000 }),
+  callRow({ id: 4, runtime: 'agent', runtimeId: 'claude', model: 'opus', output: 0, outputEstimated: false, modelMs: 0, durationMs: 20000 }),
 ];
 
 const routes = () => ({
@@ -80,21 +80,21 @@ test('the expanded row explains TTFT, output, and speed provenance per runtime',
     await settle(() => host.textContent.includes('Estimated — about four characters per token'), 'agent detail never opened');
     let text = host.textContent;
     assert.ok(text.includes('Prompt write to the agent\'s first activity — a tool call counts, not only text'), 'agent TTFT scope missing');
-    assert.ok(text.includes('Visible answer text spanned 2.5 s; narration between tool runs lengthens it'), `agent speed basis missing: ${text}`);
+    assert.ok(text.includes('The model worked for 2.5 s — the turn without its tool runs and owner waits'), `agent speed basis missing: ${text}`);
 
     harness.click();
-    await settle(() => host.textContent.includes('Provider request elapsed after TTFT'), 'harness detail never opened');
+    await settle(() => host.textContent.includes('The whole provider request, first-token wait included'), 'harness detail never opened');
     text = host.textContent;
     assert.ok(text.includes('Provider-reported'), 'harness output provenance missing');
     assert.ok(text.includes('Request sent to the first provider stream payload (a unary request records none)'), 'harness TTFT scope missing');
     assert.match(text, /Raw input10281/, 'a diagnostic raw count must render exactly, not rounded');
     assert.match(text, /Raw cache write0/, 'a reported raw zero must render as 0');
     assert.match(text, /Raw cache readNot reported/, 'an omitted raw counter must render as Not reported');
-    assert.ok(!text.includes('Visible answer text spanned 2.5 s'), 'the agent detail stayed open');
+    assert.ok(!text.includes('The model worked for 2.5 s'), 'the agent detail stayed open');
 
     absent.click();
     await settle(() => host.textContent.includes('Not reported — the turn carried no output count'), 'the empty agent row claims a report');
-    assert.ok(host.textContent.includes('Unmeasured — the answer text arrived in fewer than two updates'), 'the empty agent row lost its span copy');
+    assert.ok(host.textContent.includes('Unmeasured — the model time is unknown'), 'the empty agent row lost its speed copy');
   } finally {
     render(null, host);
   }

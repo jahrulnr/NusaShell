@@ -77,52 +77,115 @@ func TestAgentTelemetrySteerGateDoesNotDistortTTFT(t *testing.T) {
 	}
 }
 
-// Only visible answer text feeds the estimate: thoughts, tool calls and
-// outputs, the owner's echo, media, and plans are working material, not the
-// answer the owner reads.
-func TestAgentTelemetryEstimatesVisibleAnswerTextOnly(t *testing.T) {
+// Everything the model wrote feeds the estimate: reasoning, tool input counted
+// once however often it is re-sent, and the answer. Tool output, the owner's
+// echo, media, and plans are not the model's output.
+func TestAgentTelemetryEstimatesWhatTheModelWrote(t *testing.T) {
 	var events []event.TurnEvent
 	sink := newTelemetrySink(&events)
 	sink.markPrompted(time.Now().Add(-20 * time.Millisecond).UnixMilli())
+	thought, input, answer := "hidden reasoning", `{"file_path":"/tmp/x"}`, "the visible answer the owner reads"
 	for _, body := range []string{
-		`{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"hidden reasoning"}}`,
-		`{"sessionUpdate":"tool_call","toolCallId":"call-1","title":"Read file","kind":"read","status":"in_progress","rawInput":{"file_path":"/tmp/x"}}`,
+		`{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":` + strconv.Quote(thought) + `}}`,
+		`{"sessionUpdate":"tool_call","toolCallId":"call-1","title":"Read file","kind":"read","status":"pending","rawInput":{}}`,
+		`{"sessionUpdate":"tool_call_update","toolCallId":"call-1","rawInput":` + input + `}`,
+		`{"sessionUpdate":"tool_call_update","toolCallId":"call-1","status":"in_progress","rawInput":` + input + `}`,
 		`{"sessionUpdate":"tool_call_update","toolCallId":"call-1","status":"completed","rawOutput":"tool output"}`,
 		`{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"the owner's echo"}}`,
 		`{"sessionUpdate":"agent_message_chunk","content":{"type":"image","data":"","mimeType":"image/png"}}`,
 		`{"sessionUpdate":"plan","entries":[{"content":"Step 1","priority":"high","status":"pending"}]}`,
+		`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":` + strconv.Quote(answer) + `}}`,
 	} {
 		sink.update(telemetryUpdate(t, body))
 	}
-	answer := "the visible answer the owner reads"
-	sink.update(telemetryUpdate(t, `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":`+strconv.Quote(answer)+`}}`))
 
 	telemetry := finishTelemetry(t, sink, &events, acp.PromptResult{StopReason: "end_turn"})
-	if want := len(answer) / 4; telemetry.OutputEstimate != want {
-		t.Fatalf("output estimate = %d, want visible answer only %d", telemetry.OutputEstimate, want)
+	if want := (len(thought) + len(input) + len(answer)) / 4; telemetry.StreamedTokens != want {
+		t.Fatalf("streamed tokens = %d, want %d", telemetry.StreamedTokens, want)
 	}
 }
 
-// Provider-reported output always wins over the bytes/4 estimate. The span
-// still comes from the text stream because the provider does not report it.
-func TestAgentTelemetryExactUsageWins(t *testing.T) {
-	var events []event.TurnEvent
-	sink := newTelemetrySink(&events)
-	sink.markPrompted(time.Now().Add(-20 * time.Millisecond).UnixMilli())
-	sink.update(telemetryUpdate(t, `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"first"}}`))
-	time.Sleep(5 * time.Millisecond)
-	sink.update(telemetryUpdate(t, `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"second"}}`))
+// The model time is the turn without its local work. Each script replays the
+// order real agents send: at is milliseconds after the prompt, and the turn
+// ends at 10 s.
+func TestAgentTelemetryModelTimeLeavesOutLocalWork(t *testing.T) {
+	type step struct {
+		at   int64
+		body string
+	}
+	call := func(kind, id, status, input string) string {
+		b := `{"sessionUpdate":"` + kind + `","toolCallId":"` + id + `","title":"t"`
+		if status != "" {
+			b += `,"status":"` + status + `"`
+		}
+		if input != "" {
+			b += `,"rawInput":` + input
+		}
+		return b + `}`
+	}
+	text := `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"x"}}`
+	for _, tc := range []struct {
+		name  string
+		steps []step
+		want  int64
+	}{
+		{"no tools", []step{{9000, text}}, 10000},
+		{"claude streams the input while pending", []step{
+			{1000, call("tool_call", "a", "pending", `{}`)},
+			{2000, call("tool_call_update", "a", "", `{"c":"sl"}`)},
+			{3000, call("tool_call_update", "a", "", `{"c":"sleep"}`)},
+			{8000, call("tool_call_update", "a", "completed", "")},
+			{9000, text},
+		}, 5000},
+		{"opencode announces, then runs", []step{
+			{1000, call("tool_call", "a", "pending", `{"d":""}`)},
+			{2000, call("tool_call_update", "a", "in_progress", `{"c":"sleep"}`)},
+			{4000, call("tool_call_update", "a", "in_progress", `{"c":"sleep"}`)},
+			{8000, call("tool_call_update", "a", "completed", "")},
+		}, 4000},
+		{"parallel calls count once", []step{
+			{1000, call("tool_call", "a", "in_progress", `{"c":1}`)},
+			{2000, call("tool_call", "b", "in_progress", `{"c":2}`)},
+			{5000, call("tool_call_update", "a", "completed", "")},
+			{7000, call("tool_call_update", "b", "failed", "")},
+		}, 4000},
+		{"a background call stops counting when the model writes", []step{
+			{1000, call("tool_call", "a", "in_progress", `{"c":1}`)},
+			{3000, text},
+			{9000, text},
+		}, 8000},
+		{"a call still open at the end", []step{{4000, call("tool_call", "a", "in_progress", `{"c":1}`)}}, 4000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sink := newTelemetrySink(new([]event.TurnEvent))
+			sink.promptedAt = 1_000_000
+			for _, s := range tc.steps {
+				sink.noteArrivalLocked(telemetryUpdate(t, s.body), sink.promptedAt+s.at)
+			}
+			if got := sink.modelTimeLocked(sink.promptedAt + 10000); got != tc.want {
+				t.Fatalf("model time = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
 
-	res := acp.PromptResult{StopReason: "end_turn", Usage: json.RawMessage(`{"outputTokens":42}`)}
-	telemetry := finishTelemetry(t, sink, &events, res)
-	if telemetry.RawUsage.Output == nil || *telemetry.RawUsage.Output != 42 {
-		t.Fatalf("raw output = %+v, want reported 42", telemetry.RawUsage)
-	}
-	if telemetry.OutputEstimate != 0 {
-		t.Fatalf("output estimate = %d, want none beside exact usage", telemetry.OutputEstimate)
-	}
-	if telemetry.OutputSpanMS <= 0 {
-		t.Fatalf("output span = %d, want the measured text span", telemetry.OutputSpanMS)
+// The time the owner takes to answer a permission request is not the model's.
+func TestAgentTelemetryModelTimeLeavesOutThePermissionWait(t *testing.T) {
+	var events []event.TurnEvent
+	sink := newTurnSink(context.Background(), func(ev event.TurnEvent) { events = append(events, ev) },
+		func(context.Context, valueobject.ApprovalRequest) (string, error) {
+			time.Sleep(200 * time.Millisecond)
+			return "ok", nil
+		})
+	start := time.Now()
+	sink.markPrompted(start.UnixMilli())
+	sink.permission(context.Background(), acp.PermissionRequest{
+		ToolCall: json.RawMessage(`{"toolCallId":"a","title":"run","kind":"execute","rawInput":{"c":1}}`),
+		Options:  []acp.PermissionOption{{OptionID: "ok", Name: "Allow", Kind: "allow_once"}},
+	})
+	telemetry := finishTelemetry(t, sink, &events, acp.PromptResult{StopReason: "end_turn"})
+	if away := time.Since(start).Milliseconds() - telemetry.ModelMS; away < 190 {
+		t.Fatalf("model time = %d, want the 200ms wait left out", telemetry.ModelMS)
 	}
 }
 
@@ -142,6 +205,7 @@ func TestAgentUsageReadsEitherCacheLayout(t *testing.T) {
 		{"codex disjoint", `{"totalTokens":18001,"inputTokens":5279,"cachedReadTokens":12672,"cachedWriteTokens":0,"outputTokens":50,"thoughtTokens":43}`, 5279, 12672, 0, 50},
 		{"codex disjoint, input above cache", `{"totalTokens":1600,"inputTokens":1000,"cachedReadTokens":500,"outputTokens":100}`, 1000, 500, 0, 100},
 		{"devin inclusive", `{"totalTokens":17774,"inputTokens":17746,"outputTokens":28,"cachedReadTokens":10624}`, 7122, 10624, 0, 28},
+		{"opencode, thoughts beside output", `{"inputTokens":15492,"outputTokens":420,"totalTokens":34365,"thoughtTokens":789,"cachedReadTokens":17664}`, 15492, 17664, 0, 1209},
 		{"no total, input below cache", `{"inputTokens":3,"outputTokens":7,"cachedReadTokens":4000}`, 3, 4000, 0, 7},
 		{"no total, inclusive", `{"inputTokens":5000,"outputTokens":7,"cachedReadTokens":4000}`, 1000, 4000, 0, 7},
 	}
@@ -165,23 +229,6 @@ func TestAgentUsageReadsEitherCacheLayout(t *testing.T) {
 	}
 }
 
-// Speed needs a first and a last text update. One update is a count without a
-// measurable span.
-func TestAgentTelemetryOneTextUpdateHasNoSpan(t *testing.T) {
-	var events []event.TurnEvent
-	sink := newTelemetrySink(&events)
-	sink.markPrompted(time.Now().Add(-20 * time.Millisecond).UnixMilli())
-	sink.update(telemetryUpdate(t, `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"whole answer"}}`))
-
-	telemetry := finishTelemetry(t, sink, &events, acp.PromptResult{StopReason: "end_turn"})
-	if telemetry.OutputSpanMS != 0 {
-		t.Fatalf("output span = %d, want none for one text update", telemetry.OutputSpanMS)
-	}
-	if telemetry.OutputEstimate <= 0 {
-		t.Fatal("the single visible answer still feeds the estimate")
-	}
-}
-
 // ACP v2 whole-message updates upsert by message id: the latest text replaces
 // the earlier content instead of appending to the estimate.
 func TestAgentTelemetryV2UpsertReplacesText(t *testing.T) {
@@ -193,8 +240,8 @@ func TestAgentTelemetryV2UpsertReplacesText(t *testing.T) {
 	sink.update(telemetryUpdate(t, `{"sessionUpdate":"agent_message","messageId":"m1","content":[{"type":"text","text":`+strconv.Quote(latest)+`}]}`))
 
 	telemetry := finishTelemetry(t, sink, &events, acp.PromptResult{StopReason: "end_turn"})
-	if want := len(latest) / 4; telemetry.OutputEstimate != want {
-		t.Fatalf("output estimate = %d, want latest upsert only %d", telemetry.OutputEstimate, want)
+	if want := len(latest) / 4; telemetry.StreamedTokens != want {
+		t.Fatalf("output estimate = %d, want latest upsert only %d", telemetry.StreamedTokens, want)
 	}
 }
 
@@ -223,7 +270,7 @@ func TestAgentTelemetryBeforePromptMeasuresNothing(t *testing.T) {
 	sink.markPrompted(time.Now().UnixMilli())
 
 	telemetry := finishTelemetry(t, sink, &events, acp.PromptResult{StopReason: "end_turn"})
-	if telemetry.TTFTMS != 0 || telemetry.OutputEstimate != 0 {
+	if telemetry.TTFTMS != 0 || telemetry.StreamedTokens != 0 {
 		t.Fatalf("pre-prompt telemetry = %+v, want zero", telemetry)
 	}
 }

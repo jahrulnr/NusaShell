@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,35 +14,36 @@ import (
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	appskill "github.com/jahrulnr/nusashell/application/skill"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
 // The sweep's delete closure is the idle-guarded DeleteReport against real
-// storage: an expired review room with no work goes, a busy one is refused
-// — its running turn is not canceled — and an ordinary room of the same
-// age is never offered to the delete at all.
-func TestCleanupReviewRoomsIdleGuardedDelete(t *testing.T) {
+// storage: an expired skill room — review or builder — with no work goes,
+// a busy one is refused — its running turn is not canceled — and an
+// ordinary room of the same age is never offered to the delete at all.
+func TestCleanupSkillRoomsIdleGuardedDelete(t *testing.T) {
 	release := make(chan struct{})
 	var gate atomic.Bool
-	entered := make(chan struct{})
-	var enteredOnce sync.Once
+	entered := make(chan struct{}, 2)
 	dir := t.TempDir()
 	app, _ := fixtureAt(t, dir, func(w http.ResponseWriter, r *http.Request) {
 		if gate.Load() {
-			enteredOnce.Do(func() { close(entered) })
+			entered <- struct{}{}
 			<-release
 		}
 		okHandler(w, r)
 	}, nil)
 	ctx := t.Context()
 
-	save := func(id, reviewOf string) {
+	save := func(id string, mark func(*aggregate.Conversation) error) {
 		conv, err := aggregate.NewConversation(id)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if reviewOf != "" {
-			if err := conv.SetReviewOf(reviewOf); err != nil {
+		if mark != nil {
+			if err := mark(conv); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -51,68 +51,93 @@ func TestCleanupReviewRoomsIdleGuardedDelete(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	save("idle-review", "conv:c_src")
-	save("busy-review", "conv:c_src")
-	save("ordinary", "")
+	review := func(c *aggregate.Conversation) error { return c.SetReviewOf("conv:c_src") }
+	build := func(c *aggregate.Conversation) error {
+		b, err := valueobject.NewSkillBuild(valueobject.SkillBuildOwner, "")
+		if err != nil {
+			return err
+		}
+		return c.SetBuild(b)
+	}
+	save("idle-review", review)
+	save("busy-review", review)
+	save("idle-build", build)
+	save("busy-build", build)
+	save("ordinary", nil)
 
 	// Every room is older than the retention age before its first turn:
 	// the sends below preserve the stored creation time, and age alone
 	// must not make the ordinary room eligible.
 	old := time.Now().Add(-48 * time.Hour)
-	for _, id := range []string{"idle-review", "busy-review", "ordinary"} {
+	for _, id := range []string{"idle-review", "busy-review", "idle-build", "busy-build", "ordinary"} {
 		backdateRoomCreated(t, dir, id, old)
 	}
 
 	if _, err := app.Send(ctx, "idle-review", "gw1", "m1", "idle", nil, appjob.SendOptions{}, nil); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := app.Send(ctx, "idle-build", "gw1", "m1", "idle build", nil, appjob.SendOptions{}, nil); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := app.Send(ctx, "ordinary", "gw1", "m1", "plain", nil, appjob.SendOptions{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	gate.Store(true)
-	sent := make(chan error, 1)
+	sent := make(chan error, 2)
 	go func() {
 		_, err := app.Send(ctx, "busy-review", "gw1", "m1", "hold", nil, appjob.SendOptions{}, nil)
 		sent <- err
 	}()
-	select {
-	case <-entered: // the busy room is provably holding its upstream
-	case <-time.After(10 * time.Second):
-		t.Fatal("busy send did not reach the upstream")
+	go func() {
+		_, err := app.Send(ctx, "busy-build", "gw1", "m1", "hold", nil, appjob.SendOptions{}, nil)
+		sent <- err
+	}()
+	for i := 0; i < 2; i++ {
+		select {
+		case <-entered: // the busy rooms are provably holding their upstream
+		case <-time.After(10 * time.Second):
+			t.Fatal("busy sends did not reach the upstream")
+		}
 	}
 
-	err := appskill.CleanupReviewRooms(ctx, app.deps.Convs, func(delCtx context.Context, id string) error {
+	err := appskill.CleanupSkillRooms(ctx, app.deps.Convs, emptyBuildOutcomes{}, func(delCtx context.Context, id string) error {
 		_, derr := app.DeleteReport(delCtx, id, true)
 		return derr
 	}, time.Now())
 	if err == nil {
-		t.Fatal("the busy room's refusal must surface")
+		t.Fatal("the busy rooms' refusal must surface")
 	}
-	if !strings.Contains(err.Error(), "busy-review") {
-		t.Fatalf("sweep error must name the refused room: %v", err)
+	for _, id := range []string{"busy-review", "busy-build"} {
+		if !strings.Contains(err.Error(), id) {
+			t.Fatalf("sweep error must name the refused room %s: %v", id, err)
+		}
 	}
-	if _, err := app.deps.Convs.Load(ctx, "idle-review"); apperror.As(err).StatusCode() != 404 {
-		t.Fatalf("idle expired review must be gone: %v", err)
+	for _, id := range []string{"idle-review", "idle-build"} {
+		if _, err := app.deps.Convs.Load(ctx, id); apperror.As(err).StatusCode() != 404 {
+			t.Fatalf("idle expired skill room %s must be gone: %v", id, err)
+		}
 	}
-	if _, err := app.deps.Convs.Load(ctx, "busy-review"); err != nil {
-		t.Fatalf("busy review must remain: %v", err)
-	}
-	if _, err := app.deps.Convs.Load(ctx, "ordinary"); err != nil {
-		t.Fatalf("ordinary room must remain: %v", err)
+	for _, id := range []string{"busy-review", "busy-build", "ordinary"} {
+		if _, err := app.deps.Convs.Load(ctx, id); err != nil {
+			t.Fatalf("room %s must remain: %v", id, err)
+		}
 	}
 
-	// The refused delete did not cancel the running job: releasing the
-	// upstream lets it finish cleanly.
+	// The refused deletes did not cancel the running jobs: releasing the
+	// upstream lets them finish cleanly.
 	close(release)
-	select {
-	case err := <-sent:
-		if err != nil {
-			t.Fatalf("busy send after release: %v", err)
+	for i := 0; i < 2; i++ {
+		select {
+		case err := <-sent:
+			if err != nil {
+				t.Fatalf("busy send after release: %v", err)
+			}
+		case <-time.After(15 * time.Second):
+			t.Fatal("busy send did not finish after release")
 		}
-	case <-time.After(15 * time.Second):
-		t.Fatal("busy send did not finish after release")
 	}
 	waitIdle(t, app, "busy-review")
+	waitIdle(t, app, "busy-build")
 }
 
 // backdateRoomCreated rewrites a scratch room's meta.json creation time.
@@ -140,3 +165,13 @@ func backdateRoomCreated(t *testing.T, root, convID string, at time.Time) {
 		t.Fatal(err)
 	}
 }
+
+// emptyBuildOutcomes is the sweep's outcome store with no rows: every
+// builder room reads as having submitted nothing, so the day applies.
+type emptyBuildOutcomes struct{}
+
+func (emptyBuildOutcomes) Record(context.Context, drepo.SkillBuildOutcome) error { return nil }
+func (emptyBuildOutcomes) All(context.Context) (map[string]drepo.SkillBuildOutcome, error) {
+	return map[string]drepo.SkillBuildOutcome{}, nil
+}
+func (emptyBuildOutcomes) Prune(context.Context, []string, time.Time) error { return nil }

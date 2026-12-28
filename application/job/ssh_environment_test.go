@@ -8,6 +8,7 @@ import (
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
@@ -67,6 +68,112 @@ func TestHeadNamesTheMachine(t *testing.T) {
 		}
 	}
 	t.Fatal("no workspace section")
+}
+
+// sshSendDeps is hydrationDeps plus an SSH driver that serves the same
+// scripted model, so a remote room's turn runs end to end.
+func sshSendDeps(t *testing.T, spy *selectionSpy) Deps {
+	t.Helper()
+	d := hydrationDeps(t, spy)
+	d.SSH = func(context.Context, string) (EnvironmentDriver, error) {
+		return EnvironmentBundle{
+			DefaultRoot: t.TempDir(),
+			Services:    map[enum.Style]dservice.TextModelService{enum.StyleCompletion: spy},
+		}, nil
+	}
+	return d
+}
+
+// A project is this machine's folders: a fresh room cannot open inside
+// one on another machine, and the refusal stores nothing.
+func TestFreshRemoteRoomRefusesAProject(t *testing.T) {
+	spy := &selectionSpy{}
+	d := sshSendDeps(t, spy)
+	project, err := aggregate.NewProject("p_x", "", []string{t.TempDir()}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Projects = workspaceProjects{project: project}
+	err = sendFresh(t, d, "room", "gw1", "m1", SendOptions{
+		Environment:         enum.EnvironmentSSH,
+		EnvironmentTargetID: "ssh_1",
+		Project:             project.ID(),
+	})
+	ae := apperror.As(err)
+	if ae == nil || ae.StatusCode() != 400 || ae.Code() != "project_local_only" {
+		t.Fatalf("err = %v, want 400 project_local_only", err)
+	}
+	if _, err := d.Convs.Load(t.Context(), "room"); apperror.As(err).StatusCode() != 404 {
+		t.Fatalf("room stored despite the refusal: %v", err)
+	}
+}
+
+// A fusion with an agent on either side cannot run on another machine —
+// agents live here. The send refuses before the room exists, whichever end
+// leads; a provider pair is fine there.
+func TestFreshRemoteRoomRefusesAgentFusion(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		lead     valueobject.FusionSide
+		sidekick valueobject.FusionSide
+		wantCode string
+	}{
+		{"provider pair", providerSide(t, enum.Effort("")), providerSide(t, enum.Effort("")), ""},
+		{"agent lead", agentSide(t, "claude", "", nil), providerSide(t, enum.Effort("")), "fusion_local_only"},
+		{"agent sidekick", providerSide(t, enum.Effort("")), agentSide(t, "claude", "", nil), "fusion_local_only"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spy := &selectionSpy{}
+			d := sshSendDeps(t, spy)
+			fusions := &memFusions{m: map[string]*aggregate.Fusion{}}
+			d.Fusions = fusions
+			fusionWith(t, fusions, tc.lead, tc.sidekick)
+			err := sendFresh(t, d, "room", "", "", SendOptions{
+				Environment:         enum.EnvironmentSSH,
+				EnvironmentTargetID: "ssh_1",
+				Fusion:              "fusion_t",
+			})
+			if tc.wantCode == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				info, err := d.Convs.Info(t.Context(), "room")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if info.FusionID != "fusion_t" || info.Environment != enum.EnvironmentSSH {
+					t.Fatalf("room = %+v, want fusion_t on ssh", info)
+				}
+				return
+			}
+			ae := apperror.As(err)
+			if ae == nil || ae.StatusCode() != 400 || ae.Code() != tc.wantCode {
+				t.Fatalf("err = %v, want 400 %s", err, tc.wantCode)
+			}
+			if _, err := d.Convs.Load(t.Context(), "room"); apperror.As(err).StatusCode() != 404 {
+				t.Fatalf("room stored despite the refusal: %v", err)
+			}
+		})
+	}
+}
+
+// A plain agent pick is local-only too: the room refuses the bind before
+// it exists, with its own code.
+func TestFreshRemoteRoomRefusesPlainAgent(t *testing.T) {
+	spy := &selectionSpy{}
+	d := sshSendDeps(t, spy)
+	err := sendFresh(t, d, "room", "", "", SendOptions{
+		Environment:         enum.EnvironmentSSH,
+		EnvironmentTargetID: "ssh_1",
+		Agent:               "claude",
+	})
+	ae := apperror.As(err)
+	if ae == nil || ae.StatusCode() != 400 || ae.Code() != "agent_local_only" {
+		t.Fatalf("err = %v, want 400 agent_local_only", err)
+	}
+	if _, err := d.Convs.Load(t.Context(), "room"); apperror.As(err).StatusCode() != 404 {
+		t.Fatalf("room stored despite the refusal: %v", err)
+	}
 }
 
 // A contact's folder grants name folders on this machine, so a restricted

@@ -1311,23 +1311,23 @@ test('senderHead names every foreign kind from its record', () => {
 });
 
 // The reply footer's pace line: duration always, speed only when the
-// server measured the span the answer text arrived over — the token
-// count is an estimate, so the speed always carries "~". A reply with
-// no measurable span, or no estimated tokens, shows the duration alone.
+// server measured the model's own time — tool runs and waits stay out of
+// it. A reply without that time, or without tokens, shows the duration
+// alone.
 test('replyPace formats duration and estimated speed', () => {
-  assert.equal(replyPace({ durationMs: 42000, answerTokens: 840, outputSpanMs: 4000 }), '42s · ~210 tok/s');
-  assert.equal(replyPace({ durationMs: 42000, answerTokens: 840 }), '42s');
-  assert.equal(replyPace({ durationMs: 42000, answerTokens: 840, outputSpanMs: 0 }), '42s');
-  assert.equal(replyPace({ durationMs: 42000, answerTokens: 0, outputSpanMs: 4000 }), '42s');
+  assert.equal(replyPace({ durationMs: 42000, outputTokens: 840, modelMs: 4000 }), '42s · ~210 tok/s');
+  assert.equal(replyPace({ durationMs: 42000, outputTokens: 840 }), '42s');
+  assert.equal(replyPace({ durationMs: 42000, outputTokens: 840, modelMs: 0 }), '42s');
+  assert.equal(replyPace({ durationMs: 42000, outputTokens: 0, modelMs: 4000 }), '42s');
   assert.equal(replyPace(null), '');
-  assert.equal(replyPace({ durationMs: 0, answerTokens: 10, outputSpanMs: 4000 }), '');
+  assert.equal(replyPace({ durationMs: 0, outputTokens: 10, modelMs: 4000 }), '');
 });
 
 // turnEndDetails hands the footer the stored reply's author and turn
 // stats alongside its Markdown, source, and rating — reset between turns.
 test('turnEndDetails carries author and stats of the last sourced text', () => {
   const author = { providerId: 'openrouter', modelId: 'claude-sonnet-4.6' };
-  const stats = { durationMs: 42000, answerTokens: 840 };
+  const stats = { durationMs: 42000, outputTokens: 840 };
   const items = group(joinText(historyItems([
     { id: 'u1', role: 'user', content: 'go' },
     { id: 'm1', role: 'assistant', content: 'first', author, turnStats: stats },

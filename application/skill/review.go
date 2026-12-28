@@ -114,6 +114,10 @@ type ReviewDeps struct {
 	// Instructions is the review brief's instruction asset, rendered with
 	// {{scope}}, {{iterations}}, and {{evidence}}.
 	Instructions string
+	// TriageInstructions is the triage brief's instruction asset, rendered
+	// with {{library}}, {{target}}, and {{index}}; empty disables the
+	// triage pass.
+	TriageInstructions string
 	// Cadence answers how many tool iterations pass between reviews, read
 	// live so a Settings change reaches the next trigger. <= 0 disables
 	// the pass. The pass's compaction threshold is not here: it binds per
@@ -273,6 +277,14 @@ func ReviewTrigger(ctx context.Context, deps ReviewDeps, convID string, origin v
 	if total < cadence {
 		return
 	}
+	// A due review first asks whether the learned library needs room more:
+	// a full library's triage pass takes the place of this one review, on
+	// its own at-most-daily cadence, and the room's count stays for its
+	// next finished turn.
+	if tst, ok := deps.triageDue(ctx, now); ok {
+		go deps.triagePass(tst, now)
+		return
+	}
 	if st.InFlightUntil.After(now) {
 		return
 	}
@@ -342,27 +354,11 @@ func (deps ReviewDeps) reviewPass(st drepo.SkillReviewState, src *aggregate.Conv
 		sourceRoom = src.ID()
 	}
 	finish := func(roomID, result, reason, changeID string, calls, in, out int) {
-		st.LastPassAt = triggerAt
-		st.LastResult = result
-		st.LastReason = reason
-		st.LastChangeID = changeID
-		st.LastCalls = calls
-		st.LastInput = in
-		st.LastOutput = out
-		st.InFlightUntil = time.Time{}
-		if err := deps.State.Save(context.Background(), st); err != nil {
-			deps.log().Warn("skill_review_state", "scope", st.Scope, "err", err)
-		}
-		if sourceRoom != "" {
-			if err := deps.State.ReviewedRoom(context.Background(), st.Scope, sourceRoom, triggerAt); err != nil {
-				deps.log().Warn("skill_review_state", "scope", st.Scope, "err", err)
-			}
-		}
-		deps.log().Info("skill_review", "conv", roomID, "calls", calls, "in", in, "out", out, "result", result)
+		deps.recordPass(st, sourceRoom, triggerAt, roomID, result, reason, changeID, calls, in, out)
 	}
 
 	workspace := reviewWorkspace(ctx, st, src, deps.Projects, deps.Fallback)
-	frozen, err := deps.learnedFrozen(ctx, workspace)
+	frozen, used, budget, err := deps.learnedFrozen(ctx, workspace)
 	if err != nil {
 		finish(st.RoomID, reviewResultUnavailable, err.Error()+" (no turn ran)", "", 0, 0, 0)
 		return
@@ -372,6 +368,55 @@ func (deps ReviewDeps) reviewPass(st drepo.SkillReviewState, src *aggregate.Conv
 		// room is opened and no turn is spent.
 		finish(st.RoomID, reviewResultUnavailable, frozen+" (no turn ran)", "", 0, 0, 0)
 		return
+	}
+	launch := ReviewLaunch{
+		ReviewOf:  st.Scope,
+		Message:   deps.brief(ctx, st, src, since, windowStart, libraryLine(used, budget)),
+		Title:     "Skill review — " + st.Label + " · " + triggerAt.Format("2 Jan 15:04"),
+		Workspace: workspace,
+	}
+	if st.Scope != "" && !strings.HasPrefix(st.Scope, "conv:") {
+		launch.Project = st.Scope
+	}
+	deps.runPass(ctx, st, sourceRoom, triggerAt, launch, passFacts(since))
+}
+
+// recordPass writes one pass's outcome on its state row: the result word,
+// the reason a refusal or a failed pass carries, the change it applied,
+// what the room spent, and — for a room-scoped pass only — the source
+// room's mark so its next window starts here. A pass on the library scope
+// has no source room, so nothing is marked.
+func (deps ReviewDeps) recordPass(st drepo.SkillReviewState, sourceRoom string, triggerAt time.Time, roomID, result, reason, changeID string, calls, in, out int) {
+	st.LastPassAt = triggerAt
+	st.LastResult = result
+	st.LastReason = reason
+	st.LastChangeID = changeID
+	st.LastCalls = calls
+	st.LastInput = in
+	st.LastOutput = out
+	st.InFlightUntil = time.Time{}
+	if err := deps.State.Save(context.Background(), st); err != nil {
+		deps.log().Warn("skill_review_state", "scope", st.Scope, "err", err)
+	}
+	if sourceRoom != "" {
+		if err := deps.State.ReviewedRoom(context.Background(), st.Scope, sourceRoom, triggerAt); err != nil {
+			deps.log().Warn("skill_review_state", "scope", st.Scope, "err", err)
+		}
+	}
+	deps.log().Info("skill_review", "conv", roomID, "calls", calls, "in", in, "out", out, "result", result)
+}
+
+// runPass is the part every skill pass shares: resolve the model, open the
+// pass's own fresh room, bind the facts its citations prove against, send
+// the brief as an event-origin turn, then read the room's own record for
+// what the agent did and record the outcome on the state row. launch
+// carries what differs between a review and a triage pass — the review
+// mark, title, workspace, project, and brief; ConvID, ProviderID, and
+// ModelID are filled here. facts is what the room's skill_manage calls may
+// cite: the source window for a review, nothing for a triage.
+func (deps ReviewDeps) runPass(ctx context.Context, st drepo.SkillReviewState, sourceRoom string, triggerAt time.Time, launch ReviewLaunch, facts Facts) {
+	finish := func(roomID, result, reason, changeID string, calls, in, out int) {
+		deps.recordPass(st, sourceRoom, triggerAt, roomID, result, reason, changeID, calls, in, out)
 	}
 	prov, model, err := deps.Resolve(ctx)
 	if err != nil {
@@ -397,20 +442,12 @@ func (deps ReviewDeps) reviewPass(st drepo.SkillReviewState, src *aggregate.Conv
 		finish(st.RoomID, reviewResultUnavailable, "the review room's binding could not be stored: "+err.Error()+" (no turn ran)", "", 0, 0, 0)
 		return
 	}
-	deps.Passes.bind(st.RoomID, passFacts(since))
+	deps.Passes.bind(st.RoomID, facts)
 	defer deps.Passes.release(st.RoomID)
-	req := ReviewLaunch{
-		ConvID:     st.RoomID,
-		ReviewOf:   st.Scope,
-		ProviderID: prov,
-		ModelID:    model,
-		Message:    deps.brief(ctx, st, src, since, windowStart),
-		Title:      "Skill review — " + st.Label + " · " + triggerAt.Format("2 Jan 15:04"),
-		Workspace:  workspace,
-	}
-	if st.Scope != "" && !strings.HasPrefix(st.Scope, "conv:") {
-		req.Project = st.Scope
-	}
+	req := launch
+	req.ConvID = st.RoomID
+	req.ProviderID = prov
+	req.ModelID = model
 	roomID, err := deps.Launch(ctx, req)
 	if err != nil {
 		// The turn ran and may have spent real calls before it failed: report
@@ -530,10 +567,27 @@ func reviewWorkspace(ctx context.Context, st drepo.SkillReviewState, src *aggreg
 	return fallback
 }
 
+// libraryLine is the brief's {{library}} section: what the learned library
+// holds against its budget. While a new skill still fits it is one line;
+// once it cannot, the line says how much room is left and what the pass may
+// still do — patch what fits, and name the uncovered class instead of
+// spending a change that would be refused.
+func libraryLine(used, budget int) string {
+	if aggregate.LearnedLibraryHasRoom(used, budget) {
+		return fmt.Sprintf("The learned skills use %d of %d bytes (names and descriptions together).", used, budget)
+	}
+	left := budget - used
+	if left < 0 {
+		left = 0
+	}
+	return fmt.Sprintf("The learned skills use %d of %d bytes (names and descriptions together), so only %d bytes are left for a new skill's name and description. A `create` that needs more is refused, and so is every `skill_nominate`. A `patch` that does not lengthen a description still passes. When the evidence teaches a class no skill covers and it does not fit, name that class in your reply and make no change.", used, budget, left)
+}
+
 // brief renders the pass's one user message: the instruction asset with the
-// scope, the counted iterations, the actor attribution of the window, and
-// the evidence digest of the source room's work since the last pass.
-func (deps ReviewDeps) brief(ctx context.Context, st drepo.SkillReviewState, src *aggregate.Conversation, since []entity.Message, windowStart time.Time) string {
+// scope, the counted iterations, the actor attribution of the window, the
+// library's room, and the evidence digest of the source room's work since
+// the last pass.
+func (deps ReviewDeps) brief(ctx context.Context, st drepo.SkillReviewState, src *aggregate.Conversation, since []entity.Message, windowStart time.Time, library string) string {
 	text := deps.Instructions
 	if text == "" {
 		text = "Review the evidence and decide whether it teaches a skill. Write only through skill_manage."
@@ -549,6 +603,7 @@ func (deps ReviewDeps) brief(ctx context.Context, st drepo.SkillReviewState, src
 		"{{scope}}", st.Label,
 		"{{iterations}}", fmt.Sprint(reviewIterations(since)),
 		"{{actors}}", reviewActorsText(actors),
+		"{{library}}", library,
 		"{{evidence}}", reviewDigest(since, srcSegs, deps.evidenceCap()),
 	).Replace(text)
 }

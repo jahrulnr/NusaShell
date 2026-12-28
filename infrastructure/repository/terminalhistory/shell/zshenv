@@ -1,0 +1,35 @@
+# NusaShell starts the owner's zsh with ZDOTDIR on this folder so each
+# project keeps its own history. It gives ZDOTDIR back first, so zsh reads
+# the owner's other startup files from where they are.
+if [[ -n "${NUSASHELL_ZDOTDIR+X}" ]]; then
+  export ZDOTDIR="$NUSASHELL_ZDOTDIR"
+  unset NUSASHELL_ZDOTDIR
+else
+  unset ZDOTDIR
+fi
+if [[ -r "${ZDOTDIR-$HOME}/.zshenv" ]]; then
+  source "${ZDOTDIR-$HOME}/.zshenv"
+fi
+if [[ -o interactive && -n "${NUSASHELL_HISTFILE-}" ]]; then
+  typeset -g __nusashell_histfile="$NUSASHELL_HISTFILE"
+  # The first prompt comes after every startup file, so nothing sets the
+  # history file again behind this.
+  __nusashell_use_history() {
+    precmd_functions=(${precmd_functions:#__nusashell_use_history})
+    # /dev/null is the owner keeping no history.
+    if [[ "${HISTFILE-}" != /dev/null ]]; then
+      (( SAVEHIST > 0 )) || SAVEHIST=10000
+      (( HISTSIZE >= SAVEHIST )) || HISTSIZE=$SAVEHIST
+      fc -p "$__nusashell_histfile" $HISTSIZE $SAVEHIST
+      # A program started from here must not write to this file.
+      typeset -g +x HISTFILE
+      # Closing a terminal kills zsh before its own save, so save per command.
+      [[ -o share_history ]] || setopt inc_append_history
+    fi
+    unset __nusashell_histfile
+    unfunction __nusashell_use_history
+  }
+  typeset -ga precmd_functions
+  precmd_functions+=(__nusashell_use_history)
+fi
+unset NUSASHELL_HISTFILE

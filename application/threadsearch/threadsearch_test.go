@@ -25,6 +25,7 @@ type fakeConvs struct {
 	infos     map[string]drepo.ConversationInfo
 	msgs      map[string][]entity.Message
 	lists     int
+	listErrs  int
 	rewritten []string
 	cleared   []string
 	deleted   []string
@@ -56,6 +57,10 @@ func (f *fakeConvs) List(context.Context) ([]drepo.ConversationInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.lists++
+	if f.listErrs > 0 {
+		f.listErrs--
+		return nil, errors.New("list failed")
+	}
 	out := make([]drepo.ConversationInfo, 0, len(f.infos))
 	for _, info := range f.infos {
 		info.MessageCount = len(f.msgs[info.ID])
@@ -253,13 +258,16 @@ func (f *fakeVectors) count(convID string) int {
 	return n
 }
 
-// fakeEmbed records calls and answers a fixed model, or fails.
+// fakeEmbed records calls and answers a fixed model, or fails. modelErr
+// fails the role lookup only, the way a broken settings read does while
+// embeds still answer.
 type fakeEmbed struct {
-	mu    sync.Mutex
-	model string
-	err   error
-	calls int
-	texts [][]string
+	mu        sync.Mutex
+	model     string
+	err       error
+	lookupErr error
+	calls     int
+	texts     [][]string
 }
 
 func (f *fakeEmbed) Embed(_ context.Context, texts []string, _ dservice.EmbedPurpose) ([][]float32, string, error) {
@@ -277,10 +285,56 @@ func (f *fakeEmbed) Embed(_ context.Context, texts []string, _ dservice.EmbedPur
 	return vecs, f.model, nil
 }
 
+// EmbeddingModel answers the role lookup the way media.App does: the
+// configured model, "" when unset, and lookupErr when the read breaks.
+func (f *fakeEmbed) EmbeddingModel(context.Context) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.lookupErr != nil {
+		return "", f.lookupErr
+	}
+	return f.model, nil
+}
+
+func (f *fakeEmbed) setModel(model string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.model = model
+}
+
+func (f *fakeEmbed) setLookupErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lookupErr = err
+}
+
 func (f *fakeEmbed) callCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.calls
+}
+
+// embedded reports whether any recorded call carried text.
+func (f *fakeEmbed) embedded(text string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, batch := range f.texts {
+		for _, tx := range batch {
+			if tx == text {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// reset clears the call record so a test can prove what a later model
+// embedded without the earlier model's calls in the way.
+func (f *fakeEmbed) reset() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = 0
+	f.texts = nil
 }
 
 func msg(t *testing.T, role enum.Role, text string, at time.Time) entity.Message {
@@ -311,6 +365,7 @@ func TestHookIndexesMessageOnce(t *testing.T) {
 	watch := x.Watch()
 	at := time.Now()
 	convs.put("c1", msg(t, enum.RoleUser, "hello there", at))
+	x.Run(t.Context())
 
 	m := msg(t, enum.RoleAssistant, "hi back", at.Add(time.Second))
 	persisted, err := watch.AppendMessage(context.Background(), "c1", m)
@@ -324,8 +379,8 @@ func TestHookIndexesMessageOnce(t *testing.T) {
 	// A walk over the settled room embeds nothing new: the live hook's
 	// row is valid, and the cached model skips the probe.
 	before := emb.callCount()
-	x.walk(context.Background(), "c1", nil, true)
-	x.walk(context.Background(), "c1", nil, true)
+	x.walk(context.Background(), "c1", "prov/m1", nil, true)
+	x.walk(context.Background(), "c1", "prov/m1", nil, true)
 	if got := emb.callCount(); got != before {
 		t.Fatalf("steady-state walks made %d embed calls, want 0", got-before)
 	}
@@ -340,6 +395,7 @@ func TestPersistStreamMessageIndexesOnce(t *testing.T) {
 	watch := x.Watch()
 	at := time.Now()
 	convs.put("c1", msg(t, enum.RoleUser, "hello there", at))
+	x.Run(t.Context())
 
 	m := msg(t, enum.RoleAssistant, "streamed reply", at.Add(time.Second))
 	inserted, err := watch.PersistStreamMessage(context.Background(), "c1", m)
@@ -366,6 +422,7 @@ func TestFailingEmbedderLeavesMessageUnindexed(t *testing.T) {
 	x := New(convs, vecs, emb, func() bool { return true }, nil)
 	watch := x.Watch()
 	convs.put("c1")
+	x.Run(t.Context())
 
 	m := msg(t, enum.RoleUser, "hello", time.Now())
 	persisted, err := watch.AppendMessage(context.Background(), "c1", m)
@@ -377,7 +434,7 @@ func TestFailingEmbedderLeavesMessageUnindexed(t *testing.T) {
 	if n := vecs.count("c1"); n != 0 {
 		t.Fatalf("vectors = %d, want 0 while the embedder fails", n)
 	}
-	x.walk(context.Background(), "c1", nil, true)
+	x.walk(context.Background(), "c1", "prov/m1", nil, true)
 	if n := vecs.count("c1"); n != 0 {
 		t.Fatalf("vectors after failed walk = %d, want 0", n)
 	}
@@ -389,7 +446,7 @@ func TestBackfillOffFloorsOldMessages(t *testing.T) {
 	old := msg(t, enum.RoleUser, "written before the role", time.Now().Add(-24*time.Hour))
 	convs.put("c1", old)
 
-	x.walk(context.Background(), "c1", nil, false)
+	x.walk(context.Background(), "c1", "prov/m1", nil, false)
 	if n := vecs.count("c1"); n != 0 {
 		t.Fatalf("vectors = %d, want 0: the message predates the floor", n)
 	}
@@ -410,7 +467,7 @@ func TestBackfillOffFloorsOldMessages(t *testing.T) {
 
 	// With backfill on the same walk indexes the old message.
 	x2 := New(convs, vecs, emb, func() bool { return true }, nil)
-	x2.walk(context.Background(), "c1", nil, true)
+	x2.walk(context.Background(), "c1", "prov/m1", nil, true)
 	if n := vecs.count("c1"); n != 1 {
 		t.Fatalf("vectors with backfill = %d, want 1", n)
 	}
@@ -423,7 +480,7 @@ func TestRewriteDeletesTheRoomsVectors(t *testing.T) {
 	at := time.Now()
 	first := msg(t, enum.RoleUser, "first", at)
 	convs.put("c1", first, msg(t, enum.RoleAssistant, "second", at.Add(time.Second)))
-	x.walk(context.Background(), "c1", nil, true)
+	x.walk(context.Background(), "c1", "prov/m1", nil, true)
 	if vecs.count("c1") != 2 {
 		t.Fatalf("vectors = %d, want 2", vecs.count("c1"))
 	}
@@ -449,7 +506,7 @@ func TestCompactedPositionsReembed(t *testing.T) {
 	m1 := msg(t, enum.RoleAssistant, "second", at.Add(time.Second))
 	summary := msg(t, enum.RoleAssistant, "summary", at.Add(500*time.Millisecond))
 	convs.put("c1", m0, m1)
-	x.walk(context.Background(), "c1", nil, true)
+	x.walk(context.Background(), "c1", "prov/m1", nil, true)
 	if vecs.count("c1") != 2 {
 		t.Fatalf("vectors = %d, want 2", vecs.count("c1"))
 	}
@@ -457,7 +514,7 @@ func TestCompactedPositionsReembed(t *testing.T) {
 	// Simulate the post-compact history: summary inserted, tail shifted.
 	convs.put("c1", m0, summary, m1)
 	before := emb.callCount()
-	x.walk(context.Background(), "c1", nil, true)
+	x.walk(context.Background(), "c1", "prov/m1", nil, true)
 	rows, err := vecs.ThreadVectors(context.Background(), "prov/m1", []string{"c1"}, 10)
 	if err != nil {
 		t.Fatal(err)
@@ -485,7 +542,7 @@ func TestMeaningReturnsScoredHits(t *testing.T) {
 	x := New(convs, vecs, emb, func() bool { return true }, nil)
 	at := time.Now()
 	convs.put("c1", msg(t, enum.RoleUser, "hello", at))
-	x.walk(context.Background(), "c1", nil, true)
+	x.walk(context.Background(), "c1", "prov/m1", nil, true)
 
 	model, hits, err := x.Meaning(context.Background(), "hi", []string{"c1"})
 	if err != nil || model != "prov/m1" {
@@ -554,5 +611,205 @@ func TestBackfillOnAtStartupDoesNotRelist(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	if got := convs.listCalls(); got != lists {
 		t.Fatalf("List calls = %d, want %d: ticks must not re-sweep rooms the startup sweep covered", got, lists)
+	}
+}
+
+func TestModelSwitchSweepsHistoryUnderNewModel(t *testing.T) {
+	convs, vecs, emb := newFakeConvs(), &fakeVectors{}, &fakeEmbed{model: "prov/m1"}
+	x := New(convs, vecs, emb, func() bool { return true }, nil)
+	x.poll = 5 * time.Millisecond
+	old := msg(t, enum.RoleUser, "written before the switch", time.Now().Add(-24*time.Hour))
+	reply := msg(t, enum.RoleAssistant, "an older reply", time.Now().Add(-23*time.Hour))
+	convs.put("c1", old, reply)
+
+	ctx := t.Context()
+	x.Run(ctx)
+	waitFor(t, "the startup sweep", func() bool { return vecs.count("c1") == 2 })
+	lists := convs.listCalls()
+	emb.reset()
+
+	// A query on the new model must not suppress the coming sweep: the
+	// backfill baseline lives apart from what Meaning embeds.
+	emb.setModel("prov/m2")
+	if model, _, err := x.Meaning(ctx, "anything", []string{"c1"}); err != nil || model != "prov/m2" {
+		t.Fatalf("early meaning = %q, %v; want prov/m2", model, err)
+	}
+	waitFor(t, "the re-indexed room", func() bool {
+		rows, err := vecs.ThreadVectors(ctx, "prov/m2", []string{"c1"}, allRows)
+		return err == nil && len(rows) == 2
+	})
+	// Rows that were valid under m1 are gone: the sweep embedded every
+	// message under m2 and the cross-model delete ran while the role
+	// still resolved to it.
+	if rows, _ := vecs.ThreadVectors(ctx, "prov/m1", []string{"c1"}, allRows); len(rows) != 0 {
+		t.Fatalf("m1 rows = %d, want 0 after the switch", len(rows))
+	}
+	for _, m := range []entity.Message{old, reply} {
+		if !emb.embedded(vectorText(m.Content())) {
+			t.Fatalf("%q was not re-embedded under the new model", m.Content())
+		}
+	}
+
+	// One List scheduled the sweep; unchanged-model ticks must not
+	// re-list.
+	if got := convs.listCalls(); got != lists+1 {
+		t.Fatalf("List calls = %d, want %d: one sweep for the switch", got, lists+1)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if got := convs.listCalls(); got != lists+1 {
+		t.Fatalf("List calls = %d, want %d: unchanged ticks must not re-sweep", got, lists+1)
+	}
+}
+
+func TestUnsetThenAssignSweeps(t *testing.T) {
+	convs, vecs, emb := newFakeConvs(), &fakeVectors{}, &fakeEmbed{model: ""}
+	x := New(convs, vecs, emb, func() bool { return true }, nil)
+	x.poll = 5 * time.Millisecond
+	convs.put("c1", msg(t, enum.RoleUser, "hello", time.Now()))
+
+	ctx := t.Context()
+	x.Run(ctx)
+	// Unset: no sweep, no lists, and the ticks do nothing.
+	time.Sleep(100 * time.Millisecond)
+	if got := convs.listCalls(); got != 0 {
+		t.Fatalf("List calls = %d with the role unset, want 0", got)
+	}
+	if n := vecs.count("c1"); n != 0 {
+		t.Fatalf("vectors = %d with the role unset, want 0", n)
+	}
+
+	// The first assignment sweeps history under the new model.
+	emb.setModel("prov/m2")
+	waitFor(t, "the assigned model's sweep", func() bool { return vecs.count("c1") == 1 })
+	if rows, _ := vecs.ThreadVectors(ctx, "prov/m2", []string{"c1"}, allRows); len(rows) != 1 {
+		t.Fatalf("m2 rows = %d, want 1", len(rows))
+	}
+}
+
+func TestLookupErrorKeepsTheBaseline(t *testing.T) {
+	convs, vecs, emb := newFakeConvs(), &fakeVectors{}, &fakeEmbed{model: "prov/m1"}
+	x := New(convs, vecs, emb, func() bool { return true }, nil)
+	x.poll = 5 * time.Millisecond
+	convs.put("c1", msg(t, enum.RoleUser, "hello", time.Now()))
+
+	ctx := t.Context()
+	x.Run(ctx)
+	waitFor(t, "the startup sweep", func() bool { return vecs.count("c1") == 1 })
+	lists := convs.listCalls()
+
+	// A broken role read changes nothing: no List, and the baseline
+	// survives so recovery under the same model does not re-sweep.
+	emb.setLookupErr(errors.New("settings store down"))
+	time.Sleep(100 * time.Millisecond)
+	if got := convs.listCalls(); got != lists {
+		t.Fatalf("List calls = %d during lookup errors, want %d", got, lists)
+	}
+	emb.setLookupErr(nil)
+	time.Sleep(100 * time.Millisecond)
+	if got := convs.listCalls(); got != lists {
+		t.Fatalf("List calls = %d after recovery under the same model, want %d: the baseline must survive the error", got, lists)
+	}
+
+	// A real switch still sweeps, exactly once.
+	emb.setModel("prov/m2")
+	waitFor(t, "the switch sweep", func() bool {
+		rows, err := vecs.ThreadVectors(ctx, "prov/m2", []string{"c1"}, allRows)
+		return err == nil && len(rows) == 1
+	})
+	time.Sleep(50 * time.Millisecond)
+	if got := convs.listCalls(); got != lists+1 {
+		t.Fatalf("List calls = %d, want %d: one sweep for the switch", got, lists+1)
+	}
+}
+
+func TestBackfillOffModelSwitchKeepsTheFloor(t *testing.T) {
+	convs, vecs, emb := newFakeConvs(), &fakeVectors{}, &fakeEmbed{model: "prov/m1"}
+	var on atomic.Bool
+	x := New(convs, vecs, emb, on.Load, nil)
+	x.poll = 5 * time.Millisecond
+	watch := x.Watch()
+	old := msg(t, enum.RoleUser, "written before the switch", time.Now().Add(-24*time.Hour))
+	convs.put("c1", old)
+
+	ctx := t.Context()
+	x.Run(ctx)
+	// Off: the old message stays under its floor — nothing embedded.
+	if n := vecs.count("c1"); n != 0 {
+		t.Fatalf("vectors = %d with backfill off, want 0", n)
+	}
+	lists := convs.listCalls()
+
+	// Off-mode A→B: no relist and no historic embeds.
+	emb.setModel("prov/m2")
+	time.Sleep(100 * time.Millisecond)
+	if got := convs.listCalls(); got != lists {
+		t.Fatalf("List calls = %d after the switch while off, want %d", got, lists)
+	}
+	if n := vecs.count("c1"); n != 0 {
+		t.Fatalf("vectors = %d: history embedded under the new model while backfill is off", n)
+	}
+	if emb.embedded(vectorText(old.Content())) {
+		t.Fatal("the pre-switch message was embedded while backfill is off")
+	}
+
+	// An append on B indexes only the new message, under B's own floor.
+	m := msg(t, enum.RoleUser, "fresh on the new model", time.Now())
+	if _, err := watch.AppendMessage(ctx, "c1", m); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the new message's vector", func() bool { return vecs.count("c1") == 1 })
+	rows, err := vecs.ThreadVectors(ctx, "prov/m2", []string{"c1"}, allRows)
+	if err != nil || len(rows) != 1 || rows[0].Seq != 1 {
+		t.Fatalf("m2 rows = %+v, %v; want only the appended message at seq 1", rows, err)
+	}
+	floor, ok, err := vecs.ThreadVectorFloor(ctx, "prov/m2")
+	if err != nil || !ok || !floor.After(old.CreatedAt()) {
+		t.Fatalf("m2 floor = %v, %v, %v; want a floor after the old message", floor, ok, err)
+	}
+	if !emb.embedded(vectorText(m.Content())) {
+		t.Fatal("the appended message was not embedded")
+	}
+	if emb.embedded(vectorText(old.Content())) {
+		t.Fatal("the floored message was embedded under the new model")
+	}
+}
+
+func TestWalkRejectsVectorsOfAnotherModel(t *testing.T) {
+	convs, vecs, emb := newFakeConvs(), &fakeVectors{}, &fakeEmbed{model: "prov/m2"}
+	x := New(convs, vecs, emb, func() bool { return true }, nil)
+	convs.put("c1", msg(t, enum.RoleUser, "hello", time.Now()))
+
+	// The batch expected m1 but the embed answered m2: nothing may be
+	// applied — the next pass under m2 embeds it.
+	x.walk(context.Background(), "c1", "prov/m1", nil, true)
+	if n := vecs.count("c1"); n != 0 {
+		t.Fatalf("vectors = %d, want 0: foreign-model vectors must not be stored", n)
+	}
+	x.walk(context.Background(), "c1", "prov/m2", nil, true)
+	if n := vecs.count("c1"); n != 1 {
+		t.Fatalf("vectors under the matching model = %d, want 1", n)
+	}
+}
+
+func TestStartupListFailureRetriesOnTick(t *testing.T) {
+	convs, vecs, emb := newFakeConvs(), &fakeVectors{}, &fakeEmbed{model: "prov/m1"}
+	x := New(convs, vecs, emb, func() bool { return true }, nil)
+	x.poll = 5 * time.Millisecond
+	convs.put("c1", msg(t, enum.RoleUser, "hello", time.Now()))
+	// The startup sweep's List fails once; the baseline must stay unset
+	// so the first poll retries the sweep instead of suppressing it.
+	convs.listErrs = 1
+
+	ctx := t.Context()
+	x.Run(ctx)
+	waitFor(t, "the recovered sweep", func() bool { return vecs.count("c1") == 1 })
+	// Startup List + exactly one recovery List; the settled baseline
+	// keeps later ticks from listing again.
+	if got := convs.listCalls(); got != 2 {
+		t.Fatalf("List calls = %d, want 2: startup failure plus one recovery", got)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if got := convs.listCalls(); got != 2 {
+		t.Fatalf("List calls = %d, want 2: recovery must list once", got)
 	}
 }

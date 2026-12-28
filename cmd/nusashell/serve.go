@@ -81,7 +81,9 @@ import (
 	repoguard "github.com/jahrulnr/nusashell/infrastructure/repository/guard"
 	repoleaderboard "github.com/jahrulnr/nusashell/infrastructure/repository/leaderboard"
 	reporestore "github.com/jahrulnr/nusashell/infrastructure/repository/restore"
+	reposkill "github.com/jahrulnr/nusashell/infrastructure/repository/skill"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/storagelease"
+	repoterminalhistory "github.com/jahrulnr/nusashell/infrastructure/repository/terminalhistory"
 	repothreadview "github.com/jahrulnr/nusashell/infrastructure/repository/threadview"
 	servicebenchmark "github.com/jahrulnr/nusashell/infrastructure/service/benchmark"
 	servicebrowser "github.com/jahrulnr/nusashell/infrastructure/service/browser"
@@ -312,6 +314,22 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	})
 	eng.conversations.UseShells(shell.Local{})
 	eng.agents.UseShells(shell.Local{})
+	// Owner terminals keep their command history per project under the
+	// storage dir; a deleted project's history goes at the next start, so
+	// Undo keeps it. Neither step may stop the server.
+	termHist := repoterminalhistory.New(filepath.Join(eng.storageDir, "terminal"))
+	eng.conversations.UseTerminalHistory(termHist)
+	if projects, err := eng.projectRepo.List(context.Background()); err != nil {
+		slog.Warn("could not list projects; terminal histories kept", "error", err)
+	} else {
+		keep := make(map[string]bool, len(projects))
+		for _, p := range projects {
+			keep[p.ID()] = true
+		}
+		if err := termHist.PruneProjects(keep); err != nil {
+			slog.Warn("could not prune terminal histories", "error", err)
+		}
+	}
 	eng.conversations.UseThreadViews(repothreadview.New(eng.db))
 	defer hub.Shutdown()
 	// Chat channels run their turns through the hub, so the web sees them
@@ -689,7 +707,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		appcontrol.WorkerCaps{MaxConcurrent: b.Config().Conversation.WorkersMaxConcurrent, MaxPerTurn: b.Config().Conversation.WorkersMaxPerTurn})
 	control.UseFusions(eng.fusionRepo, eng.conversations)
 	control.UseRetainedSidekicks(eng.conversations.RetainedSidekick)
-	control.UseSidekickCompletions(eng.conversations.OnCompletion)
+	control.UseSidekickCompletions(eng.conversations.OnCompletion, eng.conversations.AcknowledgeCompletions)
 	// A spawn that names no runtime resolves from the live models.threads
 	// role, read on each call like the board's owner route below.
 	control.UseThreadDefault(func() (appcontrol.ThreadDefault, error) {
@@ -1150,11 +1168,12 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	// The cost estimator refreshes OpenRouter's public price list daily
 	// and prices calls whose provider or agent reported no cost.
 	go eng.telemetry.RunCostEstimates(ctx)
-	// Skill review rooms are per-pass machinery: the sweep deletes those
-	// older than a day through the idle-guarded delete, so a room mid-pass
-	// is refused and retried by a later sweep. It runs at start and hourly
-	// until the server context ends; each sweep finishes before the next
-	// begins, and shutdown waits on it only through that context.
+	// Skill review and skill builder rooms are per-run machinery: the
+	// sweep deletes those older than a day through the idle-guarded
+	// delete, so a room mid-pass is refused and retried by a later sweep.
+	// It runs at start and hourly until the server context ends; each
+	// sweep finishes before the next begins, and shutdown waits on it only
+	// through that context.
 	go func() {
 		for {
 			deleteIdle := func(delCtx context.Context, convID string) error {
@@ -1162,8 +1181,8 @@ func serve(args []string, svc system.Service) (serveErr error) {
 				return derr
 			}
 			now := time.Now()
-			if err := appskill.CleanupReviewRooms(ctx, eng.convs, deleteIdle, now); err != nil {
-				slog.Warn("skill review room cleanup", "err", err)
+			if err := appskill.CleanupSkillRooms(ctx, eng.convs, reposkill.NewSkillBuildOutcomes(eng.db), deleteIdle, now); err != nil {
+				slog.Warn("skill room cleanup", "err", err)
 			}
 			if err := appconversation.CleanupDetachedSidekicks(ctx, eng.convs, deleteIdle, now); err != nil {
 				slog.Warn("detached sidekick cleanup", "err", err)

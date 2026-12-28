@@ -1904,7 +1904,7 @@ func TestReviewBriefRendersTheActorsSection(t *testing.T) {
 	m := callRound(t, "a1", "search", "hits", false)
 	m.SetCreatedAt(t0.Add(time.Minute))
 
-	out := deps.brief(context.Background(), drepo.SkillReviewState{Label: "ws"}, lead, []entity.Message{m}, t0.Add(-time.Minute))
+	out := deps.brief(context.Background(), drepo.SkillReviewState{Label: "ws"}, lead, []entity.Message{m}, t0.Add(-time.Minute), libraryLine(0, 1<<20))
 	for _, want := range []string{
 		"segment 1", "segment 2", "prov-lead/lead-model · tier frontier · lead",
 		"prov-side/side-model · tier small · sidekick", "c_side", "--- prov-lead/lead-model",
@@ -1915,5 +1915,40 @@ func TestReviewBriefRendersTheActorsSection(t *testing.T) {
 	}
 	if strings.Contains(out, "{{actors}}") || strings.Contains(out, "{{evidence}}") {
 		t.Fatal("a placeholder survived rendering")
+	}
+}
+
+// The brief's library section is one line while a new skill still fits; once
+// it cannot, the line says how much room is left — never negative — and what
+// the pass may still do.
+func TestLibraryLine(t *testing.T) {
+	if got := libraryLine(100, 1000); got != "The learned skills use 100 of 1000 bytes (names and descriptions together)." {
+		t.Fatalf("room line = %q", got)
+	}
+	full := libraryLine(900, 1000)
+	for _, want := range []string{
+		"The learned skills use 900 of 1000 bytes (names and descriptions together), so only 100 bytes are left for a new skill's name and description.",
+		"A `create` that needs more is refused, and so is every `skill_nominate`.",
+		"A `patch` that does not lengthen a description still passes.",
+		"name that class in your reply and make no change.",
+	} {
+		if !strings.Contains(full, want) {
+			t.Fatalf("full line lacks %q:\n%s", want, full)
+		}
+	}
+	if got := libraryLine(1200, 1000); !strings.Contains(got, "so only 0 bytes are left") {
+		t.Fatalf("over-budget line = %q, want a clamped zero", got)
+	}
+}
+
+// The rendered brief carries the library line and leaves no placeholder.
+func TestBriefRendersTheLibraryLine(t *testing.T) {
+	deps := ReviewDeps{Instructions: "Scope {{scope}}.\nLibrary:\n{{library}}\nEvidence:\n{{evidence}}"}
+	out := deps.brief(context.Background(), drepo.SkillReviewState{Label: "ws"}, nil, nil, time.Now(), libraryLine(900, 1000))
+	if !strings.Contains(out, "so only 100 bytes are left") {
+		t.Fatalf("brief lacks the library line:\n%s", out)
+	}
+	if strings.Contains(out, "{{") {
+		t.Fatalf("a placeholder survived rendering:\n%s", out)
 	}
 }

@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 // WithContentOf must copy the parent's declared list: two children of one
@@ -69,6 +71,48 @@ func TestProjectsHolding(t *testing.T) {
 		slices.Sort(got)
 		if !slices.Equal(got, want) {
 			t.Errorf("%q: got %q, want %q", root, got, want)
+		}
+	}
+}
+
+func TestModelFree(t *testing.T) {
+	mustModel := func(id string, pricing *valueobject.Pricing) entity.Model {
+		m, err := entity.NewModel(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pricing != nil {
+			m.SetPricing(*pricing)
+		}
+		return m
+	}
+	mustPricing := func(in, out, cr, cw float64) *valueobject.Pricing {
+		p, err := valueobject.NewPricing(in, out, cr, cw, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &p
+	}
+	zero := mustPricing(0, 0, 0, 0)
+	paid := mustPricing(1, 2, 0.1, 0.2)
+
+	cases := []struct {
+		name    string
+		model   entity.Model
+		verdict LocalModelReason
+		want    bool
+	}{
+		{"no card, on this machine", mustModel("qwen3:8b", nil), LocalModelOK, true},
+		{"no card, cloud provider", mustModel("qwen3:8b", nil), LocalModelCloudProvider, false},
+		{"no card, forwards", mustModel("qwen3:8b", nil), LocalModelForwards, false},
+		{"no card, cloud model tag", mustModel("gpt-oss:120b-cloud", nil), LocalModelCloudModel, false},
+		{":free id, cloud provider", mustModel("vendor/x:free", nil), LocalModelCloudProvider, true},
+		{"positive card, on this machine", mustModel("qwen3:8b", paid), LocalModelOK, false},
+		{"zero card, cloud provider", mustModel("vendor/x", zero), LocalModelCloudProvider, true},
+	}
+	for _, c := range cases {
+		if got := ModelFree(c.model, c.verdict); got != c.want {
+			t.Errorf("%s: ModelFree = %v, want %v", c.name, got, c.want)
 		}
 	}
 }

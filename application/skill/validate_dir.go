@@ -2,19 +2,28 @@ package skill
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"regexp"
+	"strings"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 )
 
 // ValidateDirDeps is what ValidateDir reads: the staged directory, the live
-// catalog for the overlap and name checks, and the learned-skill byte budget.
+// catalog for the overlap and name checks, the learned-skill byte budget,
+// and — in a builder room — the room's own history for the citable calls.
 type ValidateDirDeps struct {
 	Drafts  drepo.SkillDrafts
 	Catalog drepo.Skills
 	Budget  func() int
+	// Convs reads the builder room's persisted calls for the citable list;
+	// nil leaves Citable empty.
+	Convs drepo.Conversation
 }
 
 // ValidateDirInput is one staged skill directory to check. Workspace is the
@@ -35,6 +44,11 @@ type ValidateDirResult struct {
 	Name       string
 	Violations []Violation
 	Notes      []string
+	// Citable lists the builder room's calls a file citation can rest on,
+	// one "<call id> <tool>: <what>" entry each, oldest first. It is filled
+	// only in a builder room — nil anywhere else, so the tool can tell
+	// "none yet" from "not applicable".
+	Citable []string
 }
 
 // ValidateDir checks a staged skill directory against the rules the
@@ -157,5 +171,82 @@ func ValidateDir(ctx context.Context, deps ValidateDirDeps, in ValidateDirInput)
 	if budget > 0 && total > budget {
 		res.Notes = append(res.Notes, fmt.Sprintf("the learned skills plus this draft would hold %d bytes; the budget is %d", total, budget))
 	}
+	if dservice.SkillBuilderFrom(ctx) {
+		if roomID := dservice.ConversationID(ctx); roomID != "" && deps.Convs != nil {
+			citable, err := citableCalls(ctx, deps.Convs, roomID)
+			if err != nil {
+				return ValidateDirResult{}, err
+			}
+			res.Citable = citable
+		}
+	}
 	return res, nil
+}
+
+// citableWhatRunes caps one citable entry's "what" — the command, url,
+// query, or path — at 100 characters, ellipsis included.
+const citableWhatRunes = 100
+
+// citableCallsNewest caps the list at the 40 newest calls, oldest first.
+const citableCallsNewest = 40
+
+var citableNewline = regexp.MustCompile(`[\r\n]+`)
+
+// citableCalls lists the calls a builder room's file citations can rest on
+// (#485): the source reads and the exec runs that passed, each as
+// "<call id> <tool>: <what>". A failed call, a call with no recorded
+// result, and an exec run that did not end exit 0 are absent — citing one
+// would be refused.
+func citableCalls(ctx context.Context, convs drepo.Conversation, roomID string) ([]string, error) {
+	msgs, err := convs.LoadAt(ctx, roomID, 0, 0)
+	if err != nil {
+		return nil, err
+	}
+	var calls []entity.ToolCall
+	for _, m := range msgs {
+		calls = append(calls, m.ToolCalls()...)
+	}
+	out := []string{}
+	for _, tc := range calls {
+		if tc.Failed() || !tc.HasOutput() {
+			continue
+		}
+		var field string
+		switch tc.Name() {
+		case "web_fetch":
+			field = "url"
+		case "web_search":
+			field = "query"
+		case "read_file":
+			field = "path"
+		case "exec":
+			if !dservice.ExecPassed(tc.Output()) {
+				continue
+			}
+			field = "command"
+		default:
+			continue
+		}
+		out = append(out, fmt.Sprintf("%s %s: %s", tc.ID(), tc.Name(), citableWhat(tc.Input(), field)))
+	}
+	if len(out) > citableCallsNewest {
+		out = out[len(out)-citableCallsNewest:]
+	}
+	return out, nil
+}
+
+// citableWhat pulls one input field out of a call's JSON input and clips it
+// for the list: newlines collapse to one space, and the text is cut at
+// citableWhatRunes on a rune boundary with an ellipsis.
+func citableWhat(input, field string) string {
+	var in map[string]any
+	if err := json.Unmarshal([]byte(input), &in); err != nil {
+		return ""
+	}
+	what, _ := in[field].(string)
+	what = strings.TrimSpace(citableNewline.ReplaceAllString(what, " "))
+	if r := []rune(what); len(r) > citableWhatRunes {
+		return string(r[:citableWhatRunes-1]) + "…"
+	}
+	return what
 }

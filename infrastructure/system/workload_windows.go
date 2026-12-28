@@ -49,10 +49,12 @@ func NewWindowsWorkloadGroup(memoryMax int64) (*WindowsWorkloadGroup, error) {
 // Start enrolls a suspended command in the shared CPU job and a private
 // job that only carries KILL_ON_JOB_CLOSE — the memory limit lives on
 // the shared parent, so the kernel bounds their total — then resumes it.
-// The returned stop function closes the private job, killing its
-// descendants; the leader's exit also closes it, including when the
+// start performs the launch itself, for a process os/exec cannot create:
+// it must create the process suspended, with cmd's creation flags, and set
+// cmd.Process. The returned stop function closes the private job, killing
+// its descendants; the leader's exit also closes it, including when the
 // caller is waiting on output pipes inherited by a child.
-func (g *WindowsWorkloadGroup) Start(cmd *exec.Cmd) (func(), error) {
+func (g *WindowsWorkloadGroup) Start(cmd *exec.Cmd, start func() error) (func(), error) {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("create workload process job: %w", err)
@@ -75,17 +77,27 @@ func (g *WindowsWorkloadGroup) Start(cmd *exec.Cmd) (func(), error) {
 	}
 	attr.CreationFlags |= windows.CREATE_SUSPENDED
 	cmd.SysProcAttr = &attr
-	if err := cmd.Start(); err != nil {
+	if err := start(); err != nil {
 		return nil, err
 	}
 
 	// os/exec retains the process handle but closes the primary thread handle.
 	// Pin the real process handle for enrollment and duplicate a wait-only one
-	// so the watcher remains valid even if cmd.Wait returns first.
+	// so the watcher remains valid even if cmd.Wait returns first. The handle
+	// inside cmd.Process is not always up to the job calls: a ConPTY child is
+	// started through os.FindProcess, whose SYNCHRONIZE|QUERY_INFORMATION
+	// handle can neither assign a job nor be duplicated for the watcher. The
+	// child's creator still holds its process handle — Console keeps the
+	// CreateProcess handle until the process ends, os/exec until Wait — so
+	// the pid cannot be recycled; open our own with the rights enrollment
+	// needs.
+	proc, err := windows.OpenProcess(windows.PROCESS_ALL_ACCESS, false, uint32(cmd.Process.Pid))
 	var wait windows.Handle
 	var assignErr error
-	if err := cmd.Process.WithHandle(func(p uintptr) {
-		process := windows.Handle(p)
+	if err != nil {
+		assignErr = fmt.Errorf("open workload process: %w", err)
+	} else {
+		process := windows.Handle(proc)
 		if err := windows.AssignProcessToJobObject(g.job, process); err != nil {
 			assignErr = fmt.Errorf("assign workload CPU job: %w", err)
 		} else if err := windows.AssignProcessToJobObject(job, process); err != nil {
@@ -93,8 +105,7 @@ func (g *WindowsWorkloadGroup) Start(cmd *exec.Cmd) (func(), error) {
 		} else {
 			assignErr = windows.DuplicateHandle(windows.CurrentProcess(), process, windows.CurrentProcess(), &wait, windows.SYNCHRONIZE, false, 0)
 		}
-	}); err != nil {
-		assignErr = err
+		_ = windows.CloseHandle(process)
 	}
 	if assignErr == nil {
 		assignErr = resumeWindowsWorkload(uint32(cmd.Process.Pid))

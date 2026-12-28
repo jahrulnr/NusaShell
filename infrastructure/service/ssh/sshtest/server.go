@@ -36,10 +36,10 @@ type Server struct {
 	IdentityFile string // a private key the host accepts
 	// Execs counts the commands run; Dials the connections signed in.
 	Execs, Dials atomic.Int64
-	// Password, when set before a connection, is also accepted; with
-	// Interactive it is asked through keyboard-interactive instead.
-	Password    string
-	Interactive bool
+	// password, when set before a connection, is also accepted; with
+	// interactive it is asked through keyboard-interactive instead.
+	password    string
+	interactive bool
 	// Lag holds back a command's first output, as a slow link does.
 	Lag time.Duration
 	// BlockKill, when set, refuses both ways a stop signals: the
@@ -79,6 +79,14 @@ func Start(t testing.TB) *Server {
 		}
 	}()
 	return s
+}
+
+// SetPassword makes later connections also accept password; interactive
+// asks through keyboard-interactive instead of password auth.
+func (s *Server) SetPassword(password string, interactive bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.password, s.interactive = password, interactive
 }
 
 // HostKey is the key the host answers with now.
@@ -134,19 +142,22 @@ func (s *Server) serve(raw net.Conn, allowed ssh.PublicKey) {
 		}
 		return nil, nil
 	}}
+	s.mu.Lock()
+	password, interactive := s.password, s.interactive
+	s.mu.Unlock()
 	refused := errors.New("wrong password")
 	switch {
-	case s.Password != "" && s.Interactive:
+	case password != "" && interactive:
 		config.KeyboardInteractiveCallback = func(_ ssh.ConnMetadata, ask ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
 			answers, err := ask("", "", []string{"Password: "}, []bool{false})
-			if err != nil || len(answers) != 1 || answers[0] != s.Password {
+			if err != nil || len(answers) != 1 || answers[0] != password {
 				return nil, refused
 			}
 			return nil, nil
 		}
-	case s.Password != "":
-		config.PasswordCallback = func(_ ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
-			if string(password) != s.Password {
+	case password != "":
+		config.PasswordCallback = func(_ ssh.ConnMetadata, pw []byte) (*ssh.Permissions, error) {
+			if string(pw) != password {
 				return nil, refused
 			}
 			return nil, nil

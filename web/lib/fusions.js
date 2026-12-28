@@ -74,6 +74,13 @@ export function waitEffectiveSeconds(minutes) {
   return minutes < 5 ? minutes * 60 : minutes * 60 - 30;
 }
 
+// fusionHasAgent says whether either side of a fusion runs an agent. Agents
+// run on this computer only, so a fusion carrying one can never leave the
+// local machine — the picker's "away" mark and the Runs on field read this.
+export function fusionHasAgent(f) {
+  return !!(f?.lead?.agentId || f?.sidekick?.agentId);
+}
+
 // roomFusion says which fusion decides how a room runs, or null when the room
 // runs its own picks. A sidekick room names its fusion in sidekickFusionId and
 // runs the sidekick side; a lead names it in the selection and runs the lead

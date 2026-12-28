@@ -122,6 +122,18 @@ export function priceText(model) {
   return '';
 }
 
+// priceLabel is the picker's three-state price verdict: the rate text when
+// the card prices the model, "Paid" when a card exists but no rate reads,
+// and "No price listed" when the provider declares none — the states an
+// owner could not tell apart before. The server's free verdict already
+// covers models on this machine, so they read "Free" here like any other.
+export function priceLabel(model) {
+  const t = priceText(model);
+  if (t !== '') return t;
+  if (model?.pricing) return 'Paid';
+  return 'No price listed';
+}
+
 // The agent catalog step.
 export const CATALOG_HEADING = 'Install an agent';
 export const CATALOG_SUB = 'Free or open-source agents. Run the install line in your terminal, sign in there, then connect it here.';

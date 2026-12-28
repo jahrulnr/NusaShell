@@ -379,6 +379,7 @@ The guard sits in a fixed order with other layers:
   @penguin's estimate is $0.17–0.34 a month, with latency, not money, as
   the real cost. That is why the tool checkpoint covers only sensitive
   categories.
+- **Decision request.** Both endpoints receive the same two-message trajectory: the system message carries NusaShell's guard policy and the owner's stricter instructions, and the user message carries the checkpoint record as JSON. The separate choice question contains only short, fixed instructions and criteria. Models that cannot answer a choice question still fail closed.
 - **Confidence.** The answer carries the model's confidence in its pick,
   and the audit keeps it — but it is information, never a bar: an understood
   `allow` or `deny` stands as the model answered it, at any score or none

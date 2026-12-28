@@ -56,8 +56,9 @@ type modelDTO struct {
 	// Pricing is the declared rate card — absent when the provider never
 	// published one, so "no price" reads as unknown rather than free.
 	Pricing *pricingDTO `json:"pricing,omitempty"`
-	// Free is true only for a declared rate card with no charges at all —
-	// read-only, derived from Pricing, never writable.
+	// Free is true when the declared rate card charges nothing, or, with
+	// no declared card, when the id ends in ":free" or "-free" or the
+	// model runs on this machine; read-only, derived, never writable.
 	Free             bool     `json:"free"`
 	InputModalities  []string `json:"inputModalities,omitempty"`
 	OutputModalities []string `json:"outputModalities,omitempty"`
@@ -109,6 +110,7 @@ func toMediaOptions(o valueobject.MediaOptions) *mediaOptionsDTO {
 
 func toModel(endpoint string, aggregator enum.Aggregator, m entity.Model) modelDTO {
 	p := m.Pricing()
+	verdict := dservice.LocalModelVerdictParts(aggregate.EndpointOnThisMachine(endpoint), aggregator, m.ID(), false)
 	var usable *int
 	if v, ok := m.UsableContextWindow(); ok {
 		usable = &v
@@ -135,8 +137,8 @@ func toModel(endpoint string, aggregator enum.Aggregator, m entity.Model) modelD
 		MaxImages:           m.MaxImages(),
 		MediaOptions:        toMediaOptions(m.MediaOptions()),
 		AddedBy:             m.AddedBy().String(),
-		Away:                dservice.LocalModelVerdictParts(aggregate.EndpointOnThisMachine(endpoint), aggregator, m.ID(), false).Away(),
-		Free:                p.IsFree(),
+		Away:                verdict.Away(),
+		Free:                dservice.ModelFree(m, verdict),
 	}
 	if p.Declared() {
 		out.Pricing = &pricingDTO{

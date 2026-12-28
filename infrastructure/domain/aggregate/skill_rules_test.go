@@ -486,6 +486,27 @@ func TestLearnedCatalogBytesCountsOnlyLearnedSkills(t *testing.T) {
 	}
 }
 
+// Room for a new skill is judged by the largest name and description the
+// draft rules allow: exactly the reserve fits, one byte less does not, and a
+// budget of zero or less never has room.
+func TestLearnedLibraryHasRoom(t *testing.T) {
+	budget := 1000
+	if !LearnedLibraryHasRoom(budget-SkillCreateReserve, budget) {
+		t.Error("exactly the reserve left was refused")
+	}
+	if LearnedLibraryHasRoom(budget-SkillCreateReserve+1, budget) {
+		t.Error("one byte less than the reserve left was admitted")
+	}
+	if LearnedLibraryHasRoom(1, SkillCreateReserve) {
+		t.Error("one used byte over a reserve-sized budget was admitted")
+	}
+	for _, b := range []int{0, -1} {
+		if LearnedLibraryHasRoom(0, b) {
+			t.Errorf("budget %d has room", b)
+		}
+	}
+}
+
 func TestCheckSkillFileFrontmatter(t *testing.T) {
 	if vs := CheckSkillFileFrontmatter(nil); len(vs) != 0 {
 		t.Errorf("no keys was refused: %+v", vs)

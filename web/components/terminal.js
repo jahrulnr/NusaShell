@@ -161,8 +161,22 @@ export function useXterm(box, path, params, gen, failed, enabled = true) {
 
 // termName labels a session tab: the folder its shell works in.
 const termName = (s) => {
-  const parts = (s.cwd || '').split('/').filter(Boolean);
+  const parts = (s.cwd || '').split(/[\\/]/).filter(Boolean);
   return parts[parts.length - 1] || s.cwd || 'terminal';
+};
+
+// termTabNames labels the whole roster once: tabs that share a folder name
+// are numbered in list order — "app", "app 2", "app 3".
+const termTabNames = (sessions) => {
+  const names = new Map();
+  const seen = new Map();
+  for (const s of sessions) {
+    const base = termName(s);
+    const n = (seen.get(base) || 0) + 1;
+    seen.set(base, n);
+    names.set(s.id, n > 1 ? `${base} ${n}` : base);
+  }
+  return names;
 };
 
 // TerminalPane is the place's detachable owner terminals: the server's
@@ -294,23 +308,24 @@ export function TerminalPane({ room: r, place, roots, active }) {
     pick(null);
     setGen((n) => n + 1);
   };
+  const names = termTabNames(list.sessions);
   return html`
     <div class="flex items-center gap-1 h-9 px-2 border-b border-line shrink-0">
       <div class="flex items-center gap-0.5 flex-1 min-w-0 overflow-x-auto">
-        ${list.sessions.map((s) => html`<span key=${s.id} class=${cx('flex items-center shrink-0 rounded-md text-xs', sel === s.id ? 'bg-hover text-fg' : 'text-muted hover:bg-hover hover:text-fg')}>
-          <button type="button" onClick=${() => pick(s.id)} title=${s.cwd} class="h-7 pl-2 pr-1 flex items-center gap-1 max-w-[9rem]">
-            <span class=${cx('size-1.5 rounded-full shrink-0', s.state === 'live' ? 'bg-ok' : 'bg-faint')}></span>
-            <span class="truncate">${termName(s)}</span>
-          </button>
-          <${IconButton} icon="x" size=${11} label=${'Kill ' + termName(s)} onClick=${() => kill(s.id)} class="size-5 mr-0.5" />
-        </span>`)}
+        ${list.sessions.map((s) => {
+          const name = names.get(s.id) || termName(s);
+          return html`<span key=${s.id} class=${cx('flex items-center shrink-0 rounded-md text-xs', sel === s.id ? 'bg-hover text-fg' : 'text-muted hover:bg-hover hover:text-fg')}>
+            <button type="button" onClick=${() => pick(s.id)} title=${s.cwd} class="h-7 pl-2 pr-1 flex items-center gap-1 max-w-[9rem]">
+              <span class=${cx('size-1.5 rounded-full shrink-0', s.state === 'live' ? 'bg-ok' : 'bg-faint')}></span>
+              <span class="truncate">${name}</span>
+            </button>
+            <${IconButton} icon="x" size=${11} label=${'Kill ' + name} onClick=${() => kill(s.id)} class="size-5 mr-0.5" />
+          </span>`;
+        })}
         <${IconButton} icon="plus" size=${14} label="New terminal" onClick=${create} class="size-7 shrink-0" />
       </div>
-      <span class=${cx('size-1.5 rounded-full shrink-0 ml-1', st.status === 'open' ? 'bg-ok' : st.status === 'connecting' ? 'bg-warn' : 'bg-faint')}></span>
-      <div class="min-w-0 max-w-[45%]"><${RootPicker} roots=${roots} path=${where} onPick=${pickFolder} /></div>
-      <${IconButton} icon="refresh" size=${14} label="Reconnect the terminal" onClick=${() => setGen((n) => n + 1)} class="size-7" />
+      ${(roots.list || []).length > 1 && html`<div class="min-w-0 max-w-[45%]"><${RootPicker} roots=${roots} path=${where} onPick=${pickFolder} /></div>`}
     </div>
-    <p class="px-2 py-1 text-2xs text-faint border-b border-line shrink-0">Terminals stop when NusaShell restarts.</p>
     ${notice && html`<div class="flex items-center gap-2 px-3 py-2 border-b border-line text-xs shrink-0" role="status">
       <span class="flex-1 min-w-0">${notice}</span>
       <button type="button" class="h-6 px-2 rounded-md border border-line hover:bg-hover" onClick=${() => setNotice('')}>Dismiss</button>

@@ -77,19 +77,32 @@ func (s *decisionsStub) handler(t *testing.T) http.Handler {
 		}
 		var req struct {
 			Model string `json:"model"`
-			State struct {
-				Checkpoint string `json:"checkpoint"`
-				Subject    string `json:"subject"`
+			State []struct {
+				Role    enum.Role `json:"role"`
+				Content string    `json:"content"`
 			} `json:"state"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
+		// The checkpoint record is the JSON document in the trajectory's
+		// last user message — the system message carries the policy.
+		var checkpoint, subject string
+		for i := len(req.State) - 1; i >= 0; i-- {
+			if req.State[i].Role != enum.RoleUser {
+				continue
+			}
+			var record map[string]string
+			if err := json.Unmarshal([]byte(req.State[i].Content), &record); err == nil {
+				checkpoint, subject = record["checkpoint"], record["subject"]
+			}
+			break
+		}
 		s.mu.Lock()
-		s.requests = append(s.requests, stubRequest{checkpoint: req.State.Checkpoint, subject: req.State.Subject, model: req.Model})
+		s.requests = append(s.requests, stubRequest{checkpoint: checkpoint, subject: subject, model: req.Model})
 		s.mu.Unlock()
-		a := s.script(req.State.Checkpoint, req.State.Subject)
+		a := s.script(checkpoint, subject)
 		answer := map[string]any{"type": "choice", "choice": a.choice}
 		if a.confidence != nil {
 			answer["confidence"] = *a.confidence

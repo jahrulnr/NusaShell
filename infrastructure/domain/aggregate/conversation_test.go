@@ -952,6 +952,43 @@ func TestSandboxedAndBuildRoomsStayLocal(t *testing.T) {
 	}
 }
 
+// A project is a set of folders on this machine, so its room cannot move
+// to another environment — and the refusal leaves the binding untouched.
+func TestProjectRoomStaysOnThisMachine(t *testing.T) {
+	c := mustConv(t)
+	if err := c.SetProject("p_1"); err != nil {
+		t.Fatal(err)
+	}
+	c.SetWorkspace("/rooms/a")
+	err := c.SetEnvironment(enum.EnvironmentSSH, "ssh_1")
+	if !errors.Is(err, ErrProjectNeedsLocal) {
+		t.Fatalf("moving a project room = %v, want ErrProjectNeedsLocal", err)
+	}
+	if c.Environment() != enum.EnvironmentLocal || c.EnvironmentTargetID() != "" ||
+		c.Workspace() != "/rooms/a" || c.ProjectID() != "p_1" {
+		t.Fatalf("refused move mutated the room: env %q target %q workspace %q project %q",
+			c.Environment(), c.EnvironmentTargetID(), c.Workspace(), c.ProjectID())
+	}
+}
+
+// The same rule read the other way: a room on another machine cannot join
+// a project, and clearing one it never had stays free.
+func TestRemoteRoomCannotJoinAProject(t *testing.T) {
+	c := mustConv(t)
+	if err := c.SetEnvironment(enum.EnvironmentSSH, "ssh_1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetProject("p_1"); !errors.Is(err, ErrProjectNeedsLocal) {
+		t.Fatalf("project on an ssh room = %v, want ErrProjectNeedsLocal", err)
+	}
+	if c.ProjectID() != "" {
+		t.Fatalf("project = %q, want empty", c.ProjectID())
+	}
+	if err := c.SetProject(""); err != nil {
+		t.Fatalf("SetProject(\"\") = %v, want nil", err)
+	}
+}
+
 // RequestCopy is the room as one earlier call sent it: the first n
 // messages and that call's tools, under the same prompt, filters, and
 // briefs. A send on the copy — the keep-alive ping's whole point —

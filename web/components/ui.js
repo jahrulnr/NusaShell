@@ -3,6 +3,7 @@ import { html, useEffect, useErrorBoundary, useLayoutEffect, useRef, useState } 
 import SlimSelect from '/vendor/slim-select/slimselect.es.js';
 import { state, emit, useStore, dismissToast, answerNameConflict, setNameConflictAll } from '../lib/store.js';
 import { chooseSide } from '../lib/placement.js';
+import { topLayerHost } from '../lib/toplayer.js';
 import { searchMatches } from '../lib/search.js';
 import { externalURL } from '../lib/mdlinks.js';
 import { Icon } from './icons.js';
@@ -501,20 +502,6 @@ export function Dialog({ open, onClose, title, children, footer, backdrop = fals
   </dialog>`;
 }
 
-// A slim-select list has to live in the same top layer as its select, or a
-// pick is a click outside the panel and the browser dismisses it. A dialog
-// wins, then an open popover, then the document.
-function selectHost(el) {
-  const dialog = el.closest?.('dialog');
-  if (dialog) return dialog;
-  let n = el.parentElement;
-  while (n) {
-    if (n.getAttribute?.('popover') != null) return n;
-    n = n.parentElement;
-  }
-  return document.body;
-}
-
 // inView says whether an element still shows inside the window and inside every
 // box that clips it.
 function inView(el) {
@@ -528,12 +515,16 @@ function inView(el) {
   return true;
 }
 
-// Select wraps slim-select; options: [{ value, text }].
-export function Select({ value, options, onChange, search = false, class: cls = '', label, disabled = false, dense = false, deferSelection = false }) {
+// Select wraps slim-select; options: [{ value, text }]. onSearch reports
+// the list's live filter text — "" again when the list closes, since the
+// search does not survive it.
+export function Select({ value, options, onChange, search = false, class: cls = '', label, disabled = false, dense = false, deferSelection = false, onSearch }) {
   const el = useRef();
   const ss = useRef();
   const cb = useRef(onChange);
   cb.current = onChange;
+  const searchCb = useRef(onSearch);
+  searchCb.current = onSearch;
   // place keeps an open list on its select, which a scroll or a redraw can
   // move. A select that left view takes its list with it.
   const place = () => {
@@ -547,7 +538,7 @@ export function Select({ value, options, onChange, search = false, class: cls = 
       select: el.current,
       // A modal dialog or a top-layer popover sits above the document, so the
       // list must live inside it; fixed positioning keeps viewport coordinates either way.
-      settings: { showSearch: search, contentLocation: selectHost(el.current), contentPosition: 'fixed', openPosition: 'auto', modal: 'off' },
+      settings: { showSearch: search, contentLocation: topLayerHost(el.current), contentPosition: 'fixed', openPosition: 'auto', modal: 'off' },
       events: {
         // deferSelection submits the pick without letting slim-select mark
         // it: the value shows only when the server reflects it back.
@@ -557,8 +548,19 @@ export function Select({ value, options, onChange, search = false, class: cls = 
         // query word must appear in the option text plus the extra
         // `search` data a model option carries (its raw id).
         searchFilter: (opt, query) => searchMatches(`${opt.text} ${opt.data?.search ?? ''}`, query),
+        afterClose: () => searchCb.current?.(''),
       },
     });
+    // The query lives inside slim-select's own input; a caller that needs
+    // it (the free-filter's hidden count) reads it through onSearch. The
+    // native clear button fires `search`, typing fires `input`.
+    const searchInput = ss.current.content?.search?.input;
+    const fireSearch = searchInput && searchCb.current
+      ? (e) => searchCb.current?.(e.target.value) : null;
+    if (fireSearch) {
+      searchInput.addEventListener('input', fireSearch);
+      searchInput.addEventListener('search', fireSearch);
+    }
     // The list has fixed coordinates, so it follows its select. Only a box that
     // holds the select can move it: a transcript following a reply elsewhere on
     // the page is not about this list.
@@ -567,7 +569,14 @@ export function Select({ value, options, onChange, search = false, class: cls = 
       place();
     };
     document.addEventListener('scroll', onScroll, true);
-    return () => { document.removeEventListener('scroll', onScroll, true); ss.current?.destroy(); };
+    return () => {
+      document.removeEventListener('scroll', onScroll, true);
+      if (fireSearch) {
+        searchInput.removeEventListener('input', fireSearch);
+        searchInput.removeEventListener('search', fireSearch);
+      }
+      ss.current?.destroy();
+    };
   }, []);
   useEffect(() => {
     if (!ss.current) return;

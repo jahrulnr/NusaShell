@@ -29,7 +29,7 @@ func (b *windowsBackend) Probe(memoryMax int64) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "cmd.exe", "/D", "/C", "exit 0")
-	stop, err := b.Start(cmd)
+	stop, err := b.Start(cmd, cmd.Start)
 	if err != nil {
 		return err
 	}
@@ -37,9 +37,9 @@ func (b *windowsBackend) Probe(memoryMax int64) error {
 	return cmd.Wait()
 }
 
-func (b *windowsBackend) Start(cmd *exec.Cmd) (func(), error) {
+func (b *windowsBackend) Start(cmd *exec.Cmd, start func() error) (func(), error) {
 	if b.group == nil {
 		return nil, errors.New("windows workload group not probed")
 	}
-	return b.group.Start(cmd)
+	return b.group.Start(cmd, start)
 }

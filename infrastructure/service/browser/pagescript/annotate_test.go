@@ -30,7 +30,7 @@ func TestAnnotateDescribeAtEmbedsPrograms(t *testing.T) {
 // install is idempotent, upgrades a picker an older build left behind,
 // and records viewport CSS pixels with a sequence that grows per pick.
 func TestAnnotatePickerInstall(t *testing.T) {
-	p := AnnotatePicker
+	p := AnnotatePicker("dark")
 	for _, want := range []string{
 		"__nusaAnnotatePicker",     // the installed marker the guard reads
 		"pointerdown", "mousedown", // press: recorded, then cancelled
@@ -95,7 +95,7 @@ func TestAnnotatePickerInstall(t *testing.T) {
 // picker listeners, and the answer lands once on
 // window.__nusaAnnotateResult for the status read.
 func TestAnnotatePickerCard(t *testing.T) {
-	p := AnnotatePicker
+	p := AnnotatePicker("dark")
 	for _, want := range []string{
 		"__nusaAnnotateCard",    // the card host
 		"attachShadow",          // page styles cannot reach the card
@@ -129,6 +129,53 @@ func TestAnnotatePickerCard(t *testing.T) {
 	// return before recording while __nusaAnnotate stands.
 	if !strings.Contains(p, "if (window.__nusaAnnotate) return;\n    if (e.button === 0)") {
 		t.Error("picker records a new pick while one is pending")
+	}
+}
+
+// The theme rides the install expression: the assignment to
+// window.__nusaAnnotateTheme lands before the installer's
+// already-installed guard, so a re-arm under another theme retints the
+// next card; the two themes' programs differ only in that assignment.
+// The card's stylesheet seals the shadow root against inherited page
+// styles and pins the caret and cursor itself.
+func TestAnnotatePickerTheme(t *testing.T) {
+	dark, light := AnnotatePicker("dark"), AnnotatePicker("light")
+	if dark == light {
+		t.Fatal("the two themes produce the same program")
+	}
+	assign := `window.__nusaAnnotateTheme = "`
+	if !strings.Contains(dark, assign+`dark"`) || !strings.Contains(light, assign+`light"`) {
+		t.Fatalf("theme assignment missing: %.80q / %.80q", dark, light)
+	}
+	// Everything after the assignment is the shared installer: the only
+	// double-quoted theme literal is the assignment's JSON value.
+	norm := func(p, theme string) string { return strings.Replace(p, `"`+theme+`"`, `"T"`, 1) }
+	if norm(dark, "dark") != norm(light, "light") {
+		t.Error("the theme programs differ beyond the assignment")
+	}
+	for _, p := range []string{dark, light} {
+		if strings.Index(p, "__nusaAnnotateTheme") > strings.Index(p, "__nusaAnnotatePicker") {
+			t.Error("the theme assignment must precede the install guard")
+		}
+		for _, want := range []string{
+			":host{all:initial}", // no inherited page style reaches the card
+			"caret-color:",       // the text caret is always visible
+			"cursor:text",        // the textarea keeps its own cursor
+			"color-scheme:",      // the card follows the theme
+			"accent-color:",      // the screenshot checkbox
+			":focus-visible",     // buttons and the checkbox keep a ring
+		} {
+			if !strings.Contains(p, want) {
+				t.Errorf("picker lacks %q", want)
+			}
+		}
+	}
+	if !strings.Contains(AnnotatePickerOff, "delete window.__nusaAnnotateTheme") {
+		t.Error("disarm leaves the theme behind")
+	}
+	// A theme value that is not "light" reads as dark in the palette.
+	if !strings.Contains(dark, "=== 'light' ? 'light' : 'dark'") {
+		t.Error("the palette does not default to dark")
 	}
 }
 

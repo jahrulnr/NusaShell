@@ -1340,6 +1340,45 @@ test('a row click reads the detail once and renders the tree, info block, and fo
   assert.ok(calls.some((c) => c.url === '/api/skills/release-notes/files/references/guide.md'), 'the file sub-read was not sent');
 });
 
+test('relative links inside a skill document resolve from the document folder', async () => {
+  skillsBrowseApi({
+    __items: [skill()],
+    'GET /api/skills/release-notes/files/references/guide.md': {
+      data: { path: 'references/guide.md', content: '# Guide\n\n[sib](sibling.md)\n', truncated: false },
+    },
+    'GET /api/skills/release-notes': { data: detail({
+      body: '---\nname: release-notes\ndescription: Use when writing release notes\n---\n\n# Steps\n\nDo the thing. See [the guide](references/guide.md).\n',
+    }) },
+  });
+  mount();
+  await until(() => rowOf('release-notes'), 'the list did not render');
+  rowOf('release-notes').querySelector('button').click();
+  await until(() => doc.body.textContent.includes('Do the thing.'), 'the detail did not render');
+
+  // SKILL.md's own links carry from = its absolute path.
+  await until(() => [...doc.querySelectorAll('a[data-file]')]
+    .some((a) => a.dataset.file === 'references/guide.md'), 'the served document link never rendered');
+  const served = [...doc.querySelectorAll('a[data-file]')]
+    .find((a) => a.dataset.file === 'references/guide.md');
+  const servedHref = new URL(served.getAttribute('href'), 'http://x');
+  assert.equal(servedHref.pathname, '/api/files');
+  assert.equal(servedHref.searchParams.get('path'), 'references/guide.md');
+  assert.equal(servedHref.searchParams.get('from'), '/data/skills/release-notes/SKILL.md');
+
+  // A supporting file's links resolve from that file's own folder.
+  dirBtn('references').click();
+  await until(() => doc.body.textContent.includes('guide.md'), 'the folder did not open');
+  [...doc.querySelectorAll('button')].find((el) => el.textContent.includes('guide.md')).click();
+  await until(() => doc.body.textContent.includes('sib'), 'the supporting file did not render');
+  await until(() => [...doc.querySelectorAll('a[data-file]')]
+    .some((a) => a.dataset.file === 'sibling.md'), 'the supporting file link never rendered');
+  const inner = [...doc.querySelectorAll('a[data-file]')]
+    .find((a) => a.dataset.file === 'sibling.md');
+  const innerHref = new URL(inner.getAttribute('href'), 'http://x');
+  assert.equal(innerHref.searchParams.get('path'), 'sibling.md');
+  assert.equal(innerHref.searchParams.get('from'), '/data/skills/release-notes/references/guide.md');
+});
+
 test('a binary file shows its metadata and is never fetched', async () => {
   skillsBrowseApi({
     __items: [skill()],

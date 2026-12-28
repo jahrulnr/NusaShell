@@ -435,6 +435,33 @@ test('agent, studio, and resident rooms never send environment fields', async ()
   assert.equal('environment' in p, false, 'the resident room sent environment');
 });
 
+test('a staged move back to this computer rides the send under an agent pick', async () => {
+  // #480 fix: an ssh-bound room whose owner staged "This computer" plus an
+  // agent (or agent fusion) before the next send — the move back is a real
+  // pick and must reach the wire, or the server keeps ssh and refuses.
+  state.agents = { items: [{ id: 'devin', name: 'Devin' }], status: 'ready', error: null };
+  state.fusions = { items: [{ id: 'fus_a', name: 'A',
+    lead: { agentId: 'devin', modelId: 'dm' }, sidekick: { providerId: 'or', modelId: 'm2' } }], status: 'ready', error: null };
+  const agent = sendRoom(
+    { runtime: 'agent', agentId: 'devin', providerId: '', modelId: '', environment: 'local', environmentTargetId: '' },
+    { environment: 'ssh', environmentTargetId: 't1', workspace: '/srv/app' });
+  assert.equal(chat.submit(agent, 'hello'), true);
+  let p = lastTurn().payload;
+  assert.equal(p.environment, 'local', 'the move back to this computer stayed off the wire');
+  assert.equal('environmentTargetId' in p, false, 'a target rode a local send');
+  assert.equal(p.agentId, 'devin');
+
+  const fus = chat.room('c_send_fus');
+  fus.info = { id: 'c_send_fus', title: 'T', runtime: 'harness', providerId: 'p', modelId: 'm',
+    workspace: '/srv/app', environment: 'ssh', environmentTargetId: 't1' };
+  fus.sel = { runtime: 'harness', providerId: 'p', modelId: 'm', effort: 'default', upstream: '',
+    environment: 'local', environmentTargetId: '', workspace: '', fusionId: 'fus_a' };
+  assert.equal(chat.submit(fus, 'hello'), true);
+  p = lastTurn().payload;
+  assert.equal(p.environment, 'local', 'the fusion room kept its machine');
+  assert.equal('environmentTargetId' in p, false, 'a target rode a local send');
+});
+
 // ---------- machine folder field ----------
 
 test('the machine folder field refuses a relative path and applies a full one', async () => {
@@ -605,5 +632,124 @@ test('a removed machine pick shows only the select and its line — no folder fi
   assert.equal(gone?.disabled, true, 'the removed machine stayed pickable');
   assert.equal(h.textContent.includes('Folder on'), false, 'the folder field showed for a removed machine');
   assert.equal(buttonByText(h, 'Use this folder'), undefined, 'Use this folder showed for a removed machine');
+  unmount();
+});
+
+// ---------- #480: fusions, personas, and machines ----------
+
+// A fusion carries an agent when EITHER side does — the server refuses the
+// whole fusion on a machine (fusion_local_only), so the picker marks both
+// directions away and Runs on disables its machines. ApiAcp leads with a
+// provider and sides an agent; AcpApi the reverse; ApiApi is all providers.
+const FUS = {
+  apiAcp: { id: 'fus_apiacp', name: 'ApiAcp',
+    lead: { providerId: 'or', modelId: 'm1' }, sidekick: { agentId: 'devin', modelId: 'dm' } },
+  acpApi: { id: 'fus_acpapi', name: 'AcpApi',
+    lead: { agentId: 'devin', modelId: 'dm' }, sidekick: { providerId: 'or', modelId: 'm2' } },
+  apiApi: { id: 'fus_apiapi', name: 'ApiApi',
+    lead: { providerId: 'or', modelId: 'm1' }, sidekick: { providerId: 'or', modelId: 'm2' } },
+};
+const fusionCatalog = () => {
+  state.agents = { items: [{ id: 'devin', name: 'Devin' }], status: 'ready', error: null };
+  state.providers = { items: [{ id: 'or', name: 'OpenRouter', broken: false,
+    models: [{ id: 'm1', name: 'M1', listed: true }, { id: 'm2', name: 'M2', listed: true }] }], status: 'ready', error: null };
+  state.fusions = { items: [FUS.apiAcp, FUS.acpApi, FUS.apiApi], status: 'ready', error: null };
+};
+
+test('a fusion with an agent on either side is away on a machine; a provider pair is not', async () => {
+  state.sshTargets = { items: [T1], status: 'ready', error: null };
+  fusionCatalog();
+  const r = chat.room('c_fus');
+  r.info = { id: 'c_fus', runtime: 'harness', providerId: 'or', modelId: 'm1',
+    environment: 'ssh', environmentTargetId: 't1' };
+  r.sel = { runtime: 'harness', providerId: 'or', modelId: 'm1', effort: 'default', upstream: '',
+    environment: 'ssh', environmentTargetId: 't1' };
+  r.catalog = { status: 'idle', items: [], error: null };
+  r.agentOptions = { status: 'idle', list: [], error: null, at: 0, key: '', failures: 0, toastId: null };
+  const h = mount(html`<${ModelPicker} room=${r} />`);
+  h.querySelector('button[aria-haspopup="dialog"]').click();
+  await until(() => doc.querySelector('[role="dialog"]'), 'the picker never opened');
+  const dialog = doc.querySelector('[role="dialog"]');
+  await until(() => dialog.textContent.includes('ApiAcp'), 'the fusion rows never showed');
+  const row = (name) => [...dialog.querySelectorAll('button')].find((b) => b.textContent.includes(name));
+  for (const name of ['ApiAcp', 'AcpApi']) {
+    const b = row(name);
+    assert.ok(b, `${name} never rendered`);
+    assert.equal(b.disabled === true || b.hasAttribute('disabled'), true, `${name} stayed enabled on a machine`);
+    assert.ok((b.getAttribute('title') || '').includes('Runs on this computer only'), `${name} lost its away reason`);
+  }
+  const api = row('ApiApi');
+  assert.ok(api, 'ApiApi never rendered');
+  assert.equal(api.disabled === true || api.hasAttribute('disabled'), false, 'the provider fusion was disabled on a machine');
+  unmount();
+});
+
+test('a fusion carrying an agent disables the machines with the fusion reason', async () => {
+  state.sshTargets = { items: [T1, T2], status: 'ready', error: null };
+  fusionCatalog();
+  const r = wbRoom({ fusionId: 'fus_apiacp' }, { fusionId: 'fus_apiacp' });
+  const h = mount(html`<${RunsOnField} room=${r} />`);
+  await until(() => h.querySelector('select')?._slim, 'the select never mounted');
+  const data = h.querySelector('select')._slim.data;
+  const machineRows = data.filter((o) => o.value === 't1' || o.value === 't2');
+  assert.equal(machineRows.length, 2);
+  assert.ok(machineRows.every((o) => o.disabled === true), 'machine rows stayed enabled under an agent fusion');
+  assert.ok(h.textContent.includes('This fusion uses an agent, and agents run on this computer only. Pick another model to use a machine.'),
+    'the fusion under-line never showed');
+  assert.equal(h.textContent.includes('Not available with an agent'), false, 'the agent reason showed for a fusion');
+  unmount();
+});
+
+test('a disabled machine row carries its reason in the row, titled, and the closed value stays clean', async () => {
+  state.sshTargets = { items: [T1], status: 'ready', error: null };
+  // The room is bound to the machine AND the agent: the closed select shows
+  // the machine's own row html, so this is also the closed-value check —
+  // the reason lives in data-away (a ::after the option scope alone draws)
+  // and title, never in the option's text or search string.
+  const r = wbRoom(
+    { runtime: 'agent', agentId: 'devin', providerId: '', modelId: '', environment: 'ssh', environmentTargetId: 't1' },
+    { runtime: 'agent', agentId: 'devin', environment: 'ssh', environmentTargetId: 't1', workspace: '/srv/app' });
+  const h = mount(html`<${RunsOnField} room=${r} />`);
+  await until(() => h.querySelector('select')?._slim, 'the select never mounted');
+  const data = h.querySelector('select')._slim.data;
+  const t1 = data.find((o) => o.value === 't1');
+  assert.ok(t1, 'the machine row never rendered');
+  assert.equal(t1.disabled, true, 'the bound machine stayed enabled for an agent');
+  assert.equal(t1.text, 'Build box', 'the row text picked up the reason');
+  assert.equal((t1.data?.search || '').includes('Not available'), false, 'the search text picked up the reason');
+  assert.ok(t1.html.includes('data-away="Not available with an agent"'), 'the row lost its reason mark');
+  assert.ok(t1.html.includes('title="Not available with an agent"'), 'the row lost its title');
+  assert.equal(/>\s*Not available/.test(t1.html), false, 'the reason leaked into the row as text');
+  const local = data.find((o) => o.value === '');
+  assert.notEqual(local.disabled, true, 'This computer was disabled');
+  assert.ok(h.textContent.includes('Agents run on this computer only. Pick a provider model to use a machine.'),
+    'the agent under-line never showed');
+  unmount();
+});
+
+test('an agent persona disables the machines until Default hands the pick back', async () => {
+  state.sshTargets = { items: [T1], status: 'ready', error: null };
+  state.agents = { items: [{ id: 'devin', name: 'Devin' }], status: 'ready', error: null };
+  state.providers = { items: [{ id: 'p', name: 'P', broken: false,
+    models: [{ id: 'm', name: 'M', listed: true }] }], status: 'ready', error: null };
+  state.personas = { items: [
+    { id: 'default', name: 'Default', icon: 'spark', builtin: true },
+    { id: 'pa', name: 'Agent Pal', icon: 'spark', agentId: 'devin', modelId: 'dm' },
+  ], status: 'ready', error: null };
+  mockApi({ ...BASE, 'GET /api/agents/devin/options': { data: [], status: 'ready' } });
+  const r = chat.freshRoom();
+  r.sel = { runtime: 'harness', providerId: 'p', modelId: 'm', effort: 'default', upstream: '' };
+  const h = mount(html`<${RunsOnField} room=${r} />`);
+  const t1 = () => h.querySelector('select')?._slim?.data?.find((o) => o.value === 't1');
+  await until(() => t1(), 'the machine row never rendered');
+  assert.notEqual(t1().disabled, true, 'the machines started disabled');
+
+  await chat.setPersona(r, 'pa');
+  await until(() => t1()?.disabled === true, 'the agent persona did not disable the machines');
+  assert.ok(h.textContent.includes('Agents run on this computer only. Pick a provider model to use a machine.'),
+    'the agent under-line never showed');
+
+  await chat.setPersona(r, 'default');
+  await until(() => t1() && t1().disabled !== true, 'Default did not re-enable the machines');
   unmount();
 });

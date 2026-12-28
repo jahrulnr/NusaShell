@@ -54,7 +54,7 @@ const tools = [
   { name: 'native_browser_show', method: 'show', description: 'Focus a native tab when it is the displayed one and return its page state.', args: { roomId: ID, tabId: ID } },
   { name: 'native_browser_close', method: 'close', description: 'Close a native browser tab.', args: { roomId: ID, tabId: ID } },
   { name: 'native_browser_state', method: 'state', description: 'Read the live page state of a native tab.', args: { roomId: ID, tabId: ID } },
-  { name: 'native_browser_navigate', method: 'navigate', description: 'Navigate a native tab to an HTTP(S) page.', args: { roomId: ID, tabId: ID, url: URL } },
+  { name: 'native_browser_navigate', method: 'navigate', description: 'Navigate a native tab to an HTTP(S) page. wait answers once the page has loaded and fails when it cannot load; without it the call starts the load and answers at once, even on a busy or loading tab.', args: { roomId: ID, tabId: ID, url: URL, wait: BOOL } },
   { name: 'native_browser_history', method: 'history', description: 'Move one entry back (-1) or forward (1) in the tab history.', args: { roomId: ID, tabId: ID, delta: { type: 'integer', enum: [-1, 1] } } },
   { name: 'native_browser_reload', method: 'reload', description: 'Reload the native tab. hard bypasses the browser cache. wait answers once the page has loaded and fails when it cannot load; without it the call answers at once.', args: { roomId: ID, tabId: ID, hard: BOOL, wait: BOOL } },
   { name: 'native_browser_stop', method: 'stop', description: 'Stop the native tab\'s current load.', args: { roomId: ID, tabId: ID } },

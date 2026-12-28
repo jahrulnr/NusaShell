@@ -8,6 +8,7 @@ import (
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/internal/transport"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/mediacodec"
+	dtransport "github.com/jahrulnr/nusashell/infrastructure/delivery/transport"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
@@ -353,18 +354,26 @@ func deref(s *string) string {
 	return *s
 }
 
-// SkillBuildDTO is a builder room's marker on the wire (#318).
+// SkillBuildDTO is a builder room's marker on the wire (#318); Outcome is
+// what its submissions came to (#484), present only on the skill builds
+// list.
 type SkillBuildDTO struct {
-	Source  string `json:"source"`
-	Project string `json:"project,omitempty"`
+	Source  string                               `json:"source"`
+	Project string                               `json:"project,omitempty"`
+	Outcome *dtransport.SkillBuildOutcomePayload `json:"outcome,omitempty"`
 }
 
 // skillBuildDTO projects the marker; a zero value stays off the wire.
-func skillBuildDTO(b valueobject.SkillBuild) *SkillBuildDTO {
+func skillBuildDTO(b valueobject.SkillBuild, o *drepo.SkillBuildOutcome) *SkillBuildDTO {
 	if b.IsZero() {
 		return nil
 	}
-	return &SkillBuildDTO{Source: b.Source, Project: b.Project}
+	out := &SkillBuildDTO{Source: b.Source, Project: b.Project}
+	if o != nil {
+		p := dtransport.MarshalSkillBuildOutcome(*o)
+		out.Outcome = &p
+	}
+	return out
 }
 
 // autoContinueWord is the room's pick as the wire spells it: only on and
@@ -393,7 +402,7 @@ func toConversation(i drepo.ConversationInfo) conversationDTO {
 		WorkerOf:            i.WorkerOf,
 		WorkerGroup:         i.WorkerGroup,
 		ReviewOf:            i.ReviewOf,
-		Build:               skillBuildDTO(i.Build),
+		Build:               skillBuildDTO(i.Build, i.BuildOutcome),
 		Sandboxed:           i.Sandboxed,
 		Runtime:             i.Kind(),
 		AgentID:             i.AgentID,
@@ -591,13 +600,12 @@ type authorDTO struct {
 }
 
 // turnStatsDTO is one completed turn's measurement on the reply that
-// closed it. answerTokens is the server's estimate — bytes/4 of the
-// answer text — never provider accounting; outputSpanMs is the span that
-// text arrived over, absent when no measurable span exists.
+// closed it: outputTokens is what the model generated and modelMs the time
+// it had the work, absent when the turn could not measure it.
 type turnStatsDTO struct {
 	DurationMS   int64 `json:"durationMs"`
-	AnswerTokens int   `json:"answerTokens"`
-	OutputSpanMS int64 `json:"outputSpanMs,omitempty"`
+	OutputTokens int   `json:"outputTokens"`
+	ModelMS      int64 `json:"modelMs,omitempty"`
 }
 
 // feedbackDTO is the owner's rating of one reply.
@@ -655,7 +663,7 @@ func toMessage(m entity.Message, ratings map[string]valueobject.MessageFeedback)
 			out.Author = &authorDTO{AgentID: a.AgentID, ProviderID: a.ProviderID, ModelID: a.ModelID}
 		}
 		if s := m.TurnStats(); !s.IsZero() {
-			out.TurnStats = &turnStatsDTO{DurationMS: s.DurationMS, AnswerTokens: s.AnswerTokens, OutputSpanMS: s.OutputSpanMS}
+			out.TurnStats = &turnStatsDTO{DurationMS: s.DurationMS, OutputTokens: s.OutputTokens, ModelMS: s.ModelMS}
 		}
 		if m.NoReply() {
 			out.NoReply = true

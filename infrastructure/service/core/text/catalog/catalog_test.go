@@ -3,6 +3,7 @@ package catalog
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -264,6 +265,499 @@ func TestCatalogPricingRequestRate(t *testing.T) {
 		p := (catalogEntry{Pricing: optional[map[string]json.RawMessage]{value: rates(kv)}}).toCatalogModel().Pricing
 		if p != nil && p.RequestRate() != nil {
 			t.Errorf("%s: RequestRate = %v, want nil", name, *p.RequestRate())
+		}
+	}
+}
+
+// Every catalog spells its rate card differently and the field names —
+// never the host — decide the unit: Vercel's per-token strings under
+// input/output, PPQ's *_per_1M_tokens numbers, NanoGPT's
+// per_million_tokens unit with per-1K cache names, Venice's {usd, diem}
+// pairs under model_spec, and the per-1M numbers a host like Chutes puts
+// under per-token names, which the sanity bound reads as unknown rather
+// than as USD 100+ per token.
+func TestCatalogPricingSpellings(t *testing.T) {
+	rates := func(kv map[string]any) map[string]json.RawMessage {
+		out := map[string]json.RawMessage{}
+		for k, v := range kv {
+			raw, err := json.Marshal(v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out[k] = raw
+		}
+		return out
+	}
+	for name, tc := range map[string]struct {
+		entry                                      catalogEntry
+		want                                       bool
+		free, otherCharges                         bool
+		input, output, cacheRead, cacheWr, request float64
+	}{
+		// Vercel: USD per token as strings; *_tiers and web_search are
+		// charges outside the token legs.
+		"vercel per-token": {
+			entry: catalogEntry{Pricing: optional[map[string]json.RawMessage]{value: rates(map[string]any{
+				"input": "0.00000125", "output": "0.00001",
+				"input_cache_read": "0.00000013", "input_cache_write": "0.00000125",
+				"input_cache_read_tiers": []any{map[string]any{"cost": "0.0000001", "min": 0, "max": 1000}},
+				"web_search":             "14",
+			})}},
+			want: true, input: 1.25, output: 10, cacheRead: 0.13, cacheWr: 1.25, otherCharges: true,
+		},
+		"vercel free": {
+			entry: catalogEntry{Pricing: optional[map[string]json.RawMessage]{value: rates(map[string]any{
+				"input": "0", "output": "0",
+			})}},
+			want: true, free: true,
+		},
+		// PPQ: already per-1M numbers; type/currency describe the card,
+		// reasoning_per_1M_tokens is a charge outside the four slots.
+		"ppq per-1M": {
+			entry: catalogEntry{Pricing: optional[map[string]json.RawMessage]{value: rates(map[string]any{
+				"type": "per_token", "currency": "USD",
+				"input_per_1M_tokens": 4.22, "output_per_1M_tokens": 21.1,
+				"cache_read_per_1M_tokens": 0.211, "cache_write_per_1M_tokens": 5.275,
+				"reasoning_per_1M_tokens": 21.1,
+			})}},
+			want: true, input: 4.22, output: 21.1, cacheRead: 0.211, cacheWr: 5.275, otherCharges: true,
+		},
+		"ppq free": {
+			entry: catalogEntry{Pricing: optional[map[string]json.RawMessage]{value: rates(map[string]any{
+				"type": "per_token", "currency": "USD", "input_per_1M_tokens": 0,
+			})}},
+			want: true, free: true,
+		},
+		// NanoGPT detailed: unit says the prompt/completion numbers are
+		// already per 1M; the camelCase cache names are per 1K.
+		"nanogpt detailed": {
+			entry: catalogEntry{Pricing: optional[map[string]json.RawMessage]{value: rates(map[string]any{
+				"prompt": 0.25, "completion": 1, "cacheReadInputPer1kTokens": 0.00003,
+				"currency": "USD", "unit": "per_million_tokens",
+			})}},
+			want: true, input: 0.25, output: 1, cacheRead: 0.03,
+		},
+		"nanogpt free": {
+			entry: catalogEntry{Pricing: optional[map[string]json.RawMessage]{value: rates(map[string]any{
+				"prompt": 0, "completion": 0, "cacheReadInputPer1kTokens": 0,
+				"currency": "USD", "unit": "per_million_tokens",
+			})}},
+			want: true, free: true,
+		},
+		// Chutes: per-1M numbers under per-token names — above the
+		// per-token sanity bound, so the card is unknown, never a price.
+		"per-1M under token names": {
+			entry: catalogEntry{Pricing: optional[map[string]json.RawMessage]{value: rates(map[string]any{
+				"prompt": 0.1, "completion": 0.32, "input_cache_read": 0.05,
+			})}},
+		},
+		// The same bound is per field: a card that also spells a valid
+		// per-token rate keeps it, and the unreadable field only blocks
+		// a free verdict.
+		"mixed units keep the readable rate": {
+			entry: catalogEntry{Pricing: optional[map[string]json.RawMessage]{value: rates(map[string]any{
+				"prompt": "0.000001", "input": 1.5,
+			})}},
+			want: true, input: 1,
+		},
+		"mixed units on a zero base stay unknown": {
+			entry: catalogEntry{Pricing: optional[map[string]json.RawMessage]{value: rates(map[string]any{
+				"prompt": "0", "input": 0.5,
+			})}},
+		},
+		// OpenRouter's -1 sentinel and a non-USD currency are unknown.
+		"negative sentinel": {
+			entry: catalogEntry{Pricing: optional[map[string]json.RawMessage]{value: rates(map[string]any{
+				"prompt": "-1", "completion": "-1",
+			})}},
+		},
+		"non-USD currency": {
+			entry: catalogEntry{Pricing: optional[map[string]json.RawMessage]{value: rates(map[string]any{
+				"prompt": "0", "completion": "0", "currency": "EUR",
+			})}},
+		},
+		// A positive rate inside tiers counts only when every base token
+		// rate is zero — it is a charge the card cannot call free.
+		"tier rate on zero base": {
+			entry: catalogEntry{Pricing: optional[map[string]json.RawMessage]{value: rates(map[string]any{
+				"prompt": "0", "completion": "0",
+				"tiers": []any{map[string]any{"min_tokens": 1000, "price": "0.5"}},
+			})}},
+			want: true, free: false, otherCharges: true,
+		},
+		"tier rate on paid base": {
+			entry: catalogEntry{Pricing: optional[map[string]json.RawMessage]{value: rates(map[string]any{
+				"prompt": "0.000001", "completion": "0",
+				"tiers": []any{map[string]any{"min_tokens": 1000, "price": "0.5"}},
+			})}},
+			want: true, input: 1,
+		},
+		// Venice's model_spec.pricing: {usd, diem} pairs per 1M; the
+		// generation leg is the per-request rate.
+		"venice spec pricing": {
+			entry: catalogEntry{ModelSpec: optional[catalogModelSpec]{value: catalogModelSpec{
+				Pricing: optional[map[string]json.RawMessage]{value: rates(map[string]any{
+					"input":       map[string]any{"usd": 5, "diem": 5},
+					"cache_input": map[string]any{"usd": 0.25, "diem": 0.25},
+					"output":      map[string]any{"usd": 25, "diem": 25},
+				})},
+			}}},
+			want: true, input: 5, output: 25, cacheRead: 0.25,
+		},
+		"venice generation is a request rate": {
+			entry: catalogEntry{ModelSpec: optional[catalogModelSpec]{value: catalogModelSpec{
+				Pricing: optional[map[string]json.RawMessage]{value: rates(map[string]any{
+					"input": map[string]any{"usd": 0}, "output": map[string]any{"usd": 0},
+					"generation": map[string]any{"usd": 0.01},
+				})},
+			}}},
+			want: true, otherCharges: true, request: 0.01,
+		},
+	} {
+		p := tc.entry.toCatalogModel().Pricing
+		if !tc.want {
+			if p != nil {
+				t.Errorf("%s: want unknown, got %+v", name, p)
+			}
+			continue
+		}
+		if p == nil {
+			t.Errorf("%s: want a declared card, got nil", name)
+			continue
+		}
+		close := func(a, b float64) bool {
+			d := math.Abs(a - b)
+			return d <= 1e-9 || d <= 1e-9*math.Max(math.Abs(a), math.Abs(b))
+		}
+		if p.IsFree() != tc.free || p.HasOtherCharges() != tc.otherCharges ||
+			!close(p.InputPerM(), tc.input) || !close(p.OutputPerM(), tc.output) ||
+			!close(p.CacheReadPerM(), tc.cacheRead) || !close(p.CacheWritePerM(), tc.cacheWr) {
+			t.Errorf("%s: got free=%v other=%v in=%v out=%v cache=%v/%v",
+				name, p.IsFree(), p.HasOtherCharges(),
+				p.InputPerM(), p.OutputPerM(), p.CacheReadPerM(), p.CacheWritePerM())
+		}
+		if tc.request != 0 && (p.RequestRate() == nil || !close(*p.RequestRate(), tc.request)) {
+			t.Errorf("%s: request rate = %v, want %v", name, p.RequestRate(), tc.request)
+		}
+	}
+}
+
+// models.dev's cost block prices per modality leg in USD per 1M: the
+// text input/output legs are the token rates with cache read/write
+// inside input, cache write as an object of lifetimes takes its lowest
+// value, and every other leg — or a text leg that names a billing unit —
+// is a charge outside the token rates. Tier structures (overrides,
+// multipliers) count only on an all-zero base card.
+func TestCatalogCostPricing(t *testing.T) {
+	cost := func(v any) json.RawMessage {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	for name, tc := range map[string]struct {
+		cost                              any
+		pricing                           map[string]any // a flat card wins over cost
+		want                              bool
+		free, otherCharges                bool
+		input, output, cacheRead, cacheWr float64
+	}{
+		"opencode free": {
+			cost: map[string]any{"text": map[string]any{
+				"input":  map[string]any{"price": 0, "cache": map[string]any{"read": 0, "write": 0}},
+				"output": map[string]any{"price": 0},
+			}},
+			want: true, free: true,
+		},
+		"opencode paid with cache": {
+			cost: map[string]any{
+				"text": map[string]any{
+					"input":  map[string]any{"price": 0.15, "cache": map[string]any{"read": 0.003}},
+					"output": map[string]any{"price": 0.6},
+				},
+				"multipliers": []any{map[string]any{"when": map[string]any{"utc_days": map[string]any{"in": []string{"mon"}}}, "factor": 2}},
+			},
+			want: true, input: 0.15, output: 0.6, cacheRead: 0.003,
+		},
+		"cache write lifetimes take the lowest": {
+			cost: map[string]any{"text": map[string]any{
+				"input": map[string]any{"price": 0.1, "cache": map[string]any{
+					"read":  0.01,
+					"write": map[string]any{"30m": 0.125, "12h": 0.25},
+				}},
+				"output": map[string]any{"price": 0.5},
+			}},
+			want: true, input: 0.1, output: 0.5, cacheRead: 0.01, cacheWr: 0.125,
+		},
+		// Context overrides are tier rates: on this paid base they do
+		// not add a charge.
+		"overrides on paid base": {
+			cost: map[string]any{"text": map[string]any{
+				"input": map[string]any{"price": 0.1, "cache": map[string]any{
+					"read":  0.01,
+					"write": map[string]any{"30m": 0.125},
+				}, "overrides": []any{map[string]any{
+					"when":  map[string]any{"context": map[string]any{"gt": 272000}},
+					"price": 0.2, "cache": map[string]any{"read": 0.02},
+				}}},
+				"output": map[string]any{"price": 0.5, "overrides": []any{map[string]any{"price": 0.75}}},
+			}},
+			want: true, input: 0.1, output: 0.5, cacheRead: 0.01, cacheWr: 0.125,
+		},
+		// A per-minute transcription leg is a charge, not a token rate:
+		// declared, not free, token legs zero.
+		"audio minute leg": {
+			cost:         map[string]any{"audio": map[string]any{"input": map[string]any{"unit": "minute", "price": 0.0045}}},
+			want:         true,
+			otherCharges: true,
+		},
+		// A text leg that names its billing unit is not a token rate.
+		"text leg with unit": {
+			cost: map[string]any{"text": map[string]any{
+				"input":  map[string]any{"unit": "character", "price": 0.001},
+				"output": map[string]any{"price": 0},
+			}},
+			want: true, otherCharges: true,
+		},
+		// Overrides on an all-zero base are the only price the card
+		// has — they make it a charge, not free.
+		"zero base with override price": {
+			cost: map[string]any{"text": map[string]any{
+				"input":  map[string]any{"price": 0, "overrides": []any{map[string]any{"price": 0.2}}},
+				"output": map[string]any{"price": 0},
+			}},
+			want: true, otherCharges: true,
+		},
+		// The flat pricing map wins over cost when both are present.
+		"flat pricing beats cost": {
+			cost:    map[string]any{"text": map[string]any{"input": map[string]any{"price": 9}, "output": map[string]any{"price": 9}}},
+			pricing: map[string]any{"prompt": "0.000001", "completion": "0"},
+			want:    true, input: 1,
+		},
+	} {
+		entry := catalogEntry{Cost: optional[json.RawMessage]{value: cost(tc.cost)}}
+		if tc.pricing != nil {
+			raw := map[string]json.RawMessage{}
+			for k, v := range tc.pricing {
+				b, err := json.Marshal(v)
+				if err != nil {
+					t.Fatal(err)
+				}
+				raw[k] = b
+			}
+			entry.Pricing = optional[map[string]json.RawMessage]{value: raw}
+		}
+		p := entry.toCatalogModel().Pricing
+		if !tc.want {
+			if p != nil {
+				t.Errorf("%s: want unknown, got %+v", name, p)
+			}
+			continue
+		}
+		if p == nil {
+			t.Errorf("%s: want a declared card, got nil", name)
+			continue
+		}
+		if p.IsFree() != tc.free || p.HasOtherCharges() != tc.otherCharges ||
+			p.InputPerM() != tc.input || p.OutputPerM() != tc.output ||
+			p.CacheReadPerM() != tc.cacheRead || p.CacheWritePerM() != tc.cacheWr {
+			t.Errorf("%s: got free=%v other=%v in=%v out=%v cache=%v/%v",
+				name, p.IsFree(), p.HasOtherCharges(),
+				p.InputPerM(), p.OutputPerM(), p.CacheReadPerM(), p.CacheWritePerM())
+		}
+	}
+}
+
+// An all-zero card is "free" only when it prices the surface the model
+// is billed on. PPQ's zeros on Lyria models and decision models mean
+// "not billed by tokens" — the media wire and the decision wire bill
+// elsewhere — so the card is dropped unless the provider also states a
+// $0 outside the token slots, the way Vercel's request:"0" or a
+// per-second transcription cost does. A zero inside another token-unit
+// field (reasoning_per_1M_tokens) vouches for nothing.
+func TestCatalogZeroCardNeedsASettledSurface(t *testing.T) {
+	rates := func(kv map[string]any) map[string]json.RawMessage {
+		out := map[string]json.RawMessage{}
+		for k, v := range kv {
+			raw, err := json.Marshal(v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out[k] = raw
+		}
+		return out
+	}
+	ppqZero := map[string]any{
+		"type": "per_token", "currency": "USD",
+		"input_per_1M_tokens": 0, "output_per_1M_tokens": 0,
+		"reasoning_per_1M_tokens": 0, "image_input_per_1M_tokens": 0,
+	}
+	for name, tc := range map[string]struct {
+		entry    catalogEntry
+		wantCard bool
+		free     bool
+	}{
+		// PPQ's Lyria models answer audio: token zeros cannot price
+		// the audio leg, and no non-token zero is stated.
+		"ppq chat model with audio output": {
+			entry: catalogEntry{
+				Type: optional[string]{value: "chat"},
+				Architecture: optional[catalogArchitecture]{value: catalogArchitecture{
+					OutputModalities: []string{"text", "audio"},
+				}},
+				Pricing: optional[map[string]json.RawMessage]{value: rates(ppqZero)},
+			},
+		},
+		// The same card on a decision model: per_token prices a wire
+		// the model never takes.
+		"ppq decision model per_token": {
+			entry: catalogEntry{
+				Type:    optional[string]{value: "decision"},
+				Pricing: optional[map[string]json.RawMessage]{value: rates(ppqZero)},
+			},
+		},
+		// Without the per_token declaration the same zeros on a
+		// decision model keep the free verdict.
+		"decision zero card without per_token": {
+			entry: catalogEntry{
+				Type: optional[string]{value: "decision"},
+				Pricing: optional[map[string]json.RawMessage]{value: rates(map[string]any{
+					"input_per_1M_tokens": 0, "output_per_1M_tokens": 0,
+				})},
+			},
+			wantCard: true, free: true,
+		},
+		// Vercel's speech model states its non-token leg at $0 —
+		// the zeros price every wire, so free stands.
+		"vercel speech with character cost zero": {
+			entry: catalogEntry{
+				Type: optional[string]{value: "speech"},
+				Pricing: optional[map[string]json.RawMessage]{value: rates(map[string]any{
+					"input": "0", "speech_input_character_cost": "0",
+				})},
+			},
+			wantCard: true, free: true,
+		},
+		"vercel transcription with per-second zero": {
+			entry: catalogEntry{
+				Type: optional[string]{value: "transcription"},
+				Pricing: optional[map[string]json.RawMessage]{value: rates(map[string]any{
+					"input": "0", "output": "0", "request": "0",
+					"transcription_duration_cost_per_second": "0",
+				})},
+			},
+			wantCard: true, free: true,
+		},
+		// Vercel's evaluation kind maps to decision, but the card
+		// never says per_token and request:"0" states the non-token
+		// leg anyway.
+		"vercel evaluation request zero": {
+			entry: catalogEntry{
+				Type: optional[string]{value: "evaluation"},
+				Pricing: optional[map[string]json.RawMessage]{value: rates(map[string]any{
+					"input": "0", "output": "0", "request": "0",
+				})},
+			},
+			wantCard: true, free: true,
+		},
+		// A plain language-kind zero card has no media surface to
+		// doubt.
+		"vercel language zero card": {
+			entry: catalogEntry{
+				Type: optional[string]{value: "language"},
+				Pricing: optional[map[string]json.RawMessage]{value: rates(map[string]any{
+					"input": "0", "output": "0",
+				})},
+			},
+			wantCard: true, free: true,
+		},
+		// models.dev's all-zero cost block on a chat model stays free.
+		"opencode cost zeros on chat": {
+			entry: catalogEntry{
+				Type: optional[string]{value: "chat"},
+				Cost: optional[json.RawMessage]{value: json.RawMessage(
+					`{"text":{"input":{"price":0,"cache":{"read":0,"write":0}},"output":{"price":0}}}`)},
+			},
+			wantCard: true, free: true,
+		},
+		// An image-kind model whose card states no non-token zero:
+		// the zeros cannot price the image wire.
+		"image kind zero card": {
+			entry: catalogEntry{
+				Type: optional[string]{value: "image"},
+				Pricing: optional[map[string]json.RawMessage]{value: rates(map[string]any{
+					"prompt": "0", "completion": "0",
+				})},
+			},
+		},
+		// The same card with request:"0" states the image leg is $0.
+		"image kind zero card with request zero": {
+			entry: catalogEntry{
+				Type: optional[string]{value: "image"},
+				Pricing: optional[map[string]json.RawMessage]{value: rates(map[string]any{
+					"prompt": "0", "completion": "0", "request": "0",
+				})},
+			},
+			wantCard: true, free: true,
+		},
+		// A chat model that also outputs audio is in the same
+		// position as PPQ's Lyria entries.
+		"chat model with audio output": {
+			entry: catalogEntry{
+				Architecture: optional[catalogArchitecture]{value: catalogArchitecture{
+					OutputModalities: []string{"text", "audio"},
+				}},
+				Pricing: optional[map[string]json.RawMessage]{value: rates(map[string]any{
+					"prompt": "0", "completion": "0",
+				})},
+			},
+		},
+		"chat audio output with request zero": {
+			entry: catalogEntry{
+				Architecture: optional[catalogArchitecture]{value: catalogArchitecture{
+					OutputModalities: []string{"text", "audio"},
+				}},
+				Pricing: optional[map[string]json.RawMessage]{value: rates(map[string]any{
+					"prompt": "0", "completion": "0", "request": "0",
+				})},
+			},
+			wantCard: true, free: true,
+		},
+		// Token-unit zeros are not non-token evidence: a speech model
+		// whose card only zeroes token fields stays unknown.
+		"speech kind token zeros only": {
+			entry: catalogEntry{
+				Type: optional[string]{value: "speech"},
+				Pricing: optional[map[string]json.RawMessage]{value: rates(map[string]any{
+					"input": "0", "output": "0", "reasoning_per_1M_tokens": "0",
+				})},
+			},
+		},
+		// The mediaOnly endpoint rule keeps no escape: placeholder
+		// zeros on media-only wires drop even with request:"0".
+		"media-only endpoints still drop": {
+			entry: catalogEntry{
+				Endpoints: optional[[]string]{value: []string{"/api/v1/videos"}},
+				Pricing: optional[map[string]json.RawMessage]{value: rates(map[string]any{
+					"prompt": "0", "completion": "0", "request": "0",
+				})},
+			},
+		},
+	} {
+		p := tc.entry.toCatalogModel().Pricing
+		if !tc.wantCard {
+			if p != nil {
+				t.Errorf("%s: want unknown, got %+v", name, p)
+			}
+			continue
+		}
+		if p == nil {
+			t.Errorf("%s: want a declared card, got nil", name)
+			continue
+		}
+		if p.IsFree() != tc.free {
+			t.Errorf("%s: IsFree = %v, want %v", name, p.IsFree(), tc.free)
 		}
 	}
 }
@@ -1071,7 +1565,7 @@ func TestListModelsNanoGPTReadsEveryList(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantHits := []string{
-		"/api/v1/models?",
+		"/api/v1/models?detailed=true",
 		"/api/v1/images/models?",
 		"/api/v1/embedding-models?",
 		"/api/v1/rerank-models?",
@@ -1300,5 +1794,31 @@ func TestTypeFromIDNewWords(t *testing.T) {
 		if got := mustEntry(t, `{"id":"`+id+`"}`).toCatalogModel().ModelType; got != want {
 			t.Errorf("%s = %q, want %q", id, got, want)
 		}
+	}
+}
+
+// A top-level tags array speaks the same vocabulary as metadata.tags —
+// read only when metadata.tags is absent — with the same chat rule and
+// the same tolerance for foreign shapes.
+func TestCatalogTopLevelTags(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want enum.ModelType
+	}{
+		{"top-level embed", `{"id":"a/b","tags":["embed"]}`, enum.ModelTypeEmbedding},
+		{"top-level rerank", `{"id":"a/b","tags":["rerank"]}`, enum.ModelTypeRerank},
+		{"metadata tags win", `{"id":"a/b","metadata":{"tags":["video-gen"]},"tags":["embed"]}`, enum.ModelTypeVideo},
+		{"metadata chat wins over top embed", `{"id":"a/b","metadata":{"tags":["chat"]},"tags":["embed"]}`, ""},
+		{"top-level chat beats embedding id", `{"id":"openai/text-embedding-3-small","tags":["chat"]}`, ""},
+		{"string-shaped tags undeclared", `{"id":"a/b","tags":"embed"}`, ""},
+		{"object-shaped tags undeclared", `{"id":"a/b","tags":{"kind":"embed"}}`, ""},
+		{"unknown tag", `{"id":"a/b","tags":["frobnicate"]}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := mustEntry(t, tc.raw).toCatalogModel().ModelType; got != tc.want {
+				t.Fatalf("ModelType = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

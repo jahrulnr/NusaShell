@@ -212,6 +212,18 @@ func (r *ConversationRepository) Load(ctx context.Context, convID string) (*aggr
 	// Activation rides ActivateToolFamilies so hydration normalizes the
 	// stored set — sorted, deduplicated — the same way tool_load writes it.
 	c.ActivateToolFamilies(meta.ToolFamilies...)
+	if len(meta.RefusedInputs) > 0 {
+		refused := make(map[string][]enum.Modality, len(meta.RefusedInputs))
+		for key, mods := range meta.RefusedInputs {
+			for _, mod := range mods {
+				if _, ok := enum.ParseModality(mod.String()); !ok {
+					return nil, fmt.Errorf("conversation %s: unknown refusedInputs modality %q", meta.ID, mod)
+				}
+			}
+			refused[key] = mods
+		}
+		c.RestoreRefusedInputs(refused)
+	}
 
 	msgs, err := messagesFromLines(lines)
 	if err != nil {

@@ -11,7 +11,7 @@ import { lexUser, userMarked, withRefSentinels, applyRefHighlights, literalTags 
 import { splitFrontmatter } from './frontmatter.js';
 import { renderImage, localTarget, baseName, externalURL, externalMark } from './mdlinks.js';
 import { CHROME_ATTRS, CHROME_CLASSES, NONCE_ATTR, newNonce, stripForeignChrome, diagramParts } from './mdchrome.js';
-import { fileURL, errorText } from './api.js';
+import { fileURL, linkedFileURL, errorText } from './api.js';
 import { toast } from './store.js';
 import { mentionThread } from './mentions.js';
 import { linkTickets } from './tickets.js';
@@ -390,11 +390,14 @@ const fileHrefFor = (conversationId) => (conversationId ? (path) => fileURL(conv
 // renderInto reconciles `root` against `source`. Blocks keep their DOM when
 // their raw text is unchanged; the trailing block re-renders while streaming.
 // conversationId names the thread whose workspace local paths resolve in;
+// docURL names the files-API URL of the document being rendered, so a
+// relative link or picture inside it resolves from that document's folder;
 // mention is the index that links "@label" to the thread it names.
-export function renderInto(root, source, { conversationId = '', mention = null, ticket = null } = {}) {
+export function renderInto(root, source, { conversationId = '', mention = null, ticket = null, docURL = '' } = {}) {
   let tokens;
   nonce = newNonce();
-  fileHref = fileHrefFor(conversationId);
+  const docHref = docURL && linkedFileURL(docURL, 'x') ? (path) => linkedFileURL(docURL, path) : null;
+  fileHref = docHref || fileHrefFor(conversationId);
   mentionHref = mention?.href ?? null;
   ticketIdx = ticket;
   // A document's YAML header is not Markdown: it is cut off before the lexer
@@ -405,7 +408,7 @@ export function renderInto(root, source, { conversationId = '', mention = null, 
   footnotes = notes;
   // Blocks re-render when the footnote set, the mention index, or the ticket
   // index changes, since references in them resolve against it.
-  const sig = conversationId + '\u0003' + (mention?.key ?? '') + '\u0003' + (ticket?.key ?? '') + '\u0003'
+  const sig = docURL + '\u0003' + conversationId + '\u0003' + (mention?.key ?? '') + '\u0003' + (ticket?.key ?? '') + '\u0003'
     + [...notes].map(([id, v]) => id + '\u0001' + v.n + '\u0001' + v.text).join('\u0002');
   try { tokens = marked.lexer(src); } catch { tokens = [{ type: 'paragraph', raw: src, text: src, tokens: [{ type: 'text', raw: src, text: src }] }]; }
   const blocks = tokens.filter((t) => t.type !== 'space');

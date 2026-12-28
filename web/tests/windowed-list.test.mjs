@@ -228,3 +228,71 @@ test('W9 activating a mounted row calls scrollIntoView with block nearest', asyn
     proto.scrollIntoView = prev;
   }
 });
+
+// The viewport height follows the element through a ResizeObserver: a
+// list mounted at zero size — inside a dialog that is not open yet —
+// fills once the observer reports, a grown box mounts more rows, and
+// unmount disconnects.
+class FakeRO {
+  static instances = [];
+  constructor(cb) { this.cb = cb; this.targets = new Set(); this.disconnected = false; FakeRO.instances.push(this); }
+  observe(el) { this.targets.add(el); }
+  unobserve(el) { this.targets.delete(el); }
+  disconnect() { this.disconnected = true; this.targets.clear(); }
+  fire() { this.cb([], this); }
+}
+globalThis.ResizeObserver = FakeRO;
+
+const sizedRoot = (root, holder) => {
+  Object.defineProperty(root, 'clientHeight', { get: () => holder.h, configurable: true });
+};
+
+test('W12 a list mounted at zero height fills when the observer reports', async () => {
+  const items = fixtureRows(500, (i) => ({ id: `r${i}` }));
+  const host = mount({ height: '100%', estimateRowHeight: 40 }, items);
+  await settle();
+  const root = rootOf(host);
+  const ro = FakeRO.instances.at(-1);
+  assert.ok(ro.targets.has(root), 'the observer watches the list root');
+  assert.equal(mountedRowCount(root), 8, 'unmeasured: overscan rows only');
+
+  const holder = { h: 0 };
+  sizedRoot(root, holder);
+  holder.h = 400;
+  ro.fire();
+  await settle();
+  // 400 px at 40 px rows covers 10 rows; overscan adds 8 below.
+  assert.equal(mountedRowCount(root), 18, 'the reported height mounted its rows plus overscan');
+  render(null, host);
+});
+
+test('W13 a grown list mounts more rows', async () => {
+  const items = fixtureRows(500, (i) => ({ id: `r${i}` }));
+  const host = mount({ height: '100%', estimateRowHeight: 40 }, items);
+  await settle();
+  const root = rootOf(host);
+  const ro = FakeRO.instances.at(-1);
+  const holder = { h: 0 };
+  sizedRoot(root, holder);
+  holder.h = 200;
+  ro.fire();
+  await settle();
+  const small = mountedRowCount(root);
+  holder.h = 400;
+  ro.fire();
+  await settle();
+  const large = mountedRowCount(root);
+  assert.ok(large > small, `200px mounted ${small}, 400px mounted ${large}`);
+  render(null, host);
+});
+
+test('W14 unmount disconnects the observer', async () => {
+  const items = fixtureRows(50, (i) => ({ id: `r${i}` }));
+  const host = mount({}, items);
+  await settle();
+  const ro = FakeRO.instances.at(-1);
+  assert.ok(!ro.disconnected, 'connected while mounted');
+  render(null, host);
+  await settle();
+  assert.ok(ro.disconnected, 'disconnect ran on unmount');
+});

@@ -867,8 +867,9 @@ func TestImportModelsReportsRemoved(t *testing.T) {
 // placeholder pricing read as zero) with a declared all-zero card, so they
 // surfaced as Free. When the corrected catalog declares no pricing for the
 // entry, the merge must clear that placeholder card back to unknown — but
-// only for media kinds: a chat model's zero card and an owner-set nonzero
-// card stay authoritative.
+// only for media kinds and only when the catalog owns the card: a chat
+// model's zero card, an owner-set card, and an owner-set nonzero card
+// stay authoritative.
 func TestRefreshModelsClearsPlaceholderFreeCardOnMediaKind(t *testing.T) {
 	zero, err := valueobject.NewPricing(0, 0, 0, 0, false)
 	if err != nil {
@@ -880,7 +881,8 @@ func TestRefreshModelsClearsPlaceholderFreeCardOnMediaKind(t *testing.T) {
 	}
 	cases := []struct {
 		name        string
-		stored      *valueobject.Pricing
+		stored      *valueobject.Pricing // nil: the PUT carries no card
+		storedVia   string               // "put" writes the card through the API; "catalog" lets a first refresh import it
 		storedType  enum.ModelType
 		catalog     dservice.CatalogModel
 		wantFree    bool // stored card must stay declared-zero
@@ -889,19 +891,30 @@ func TestRefreshModelsClearsPlaceholderFreeCardOnMediaKind(t *testing.T) {
 		{
 			name:        "buggy-sync video card clears",
 			stored:      &zero,
+			storedVia:   "catalog",
 			storedType:  enum.ModelTypeVideo,
 			catalog:     dservice.CatalogModel{ID: "vid", ModelType: enum.ModelTypeVideo},
 			wantUnknown: true,
 		},
 		{
+			name:       "owner-set zero card on media kind stays",
+			stored:     &zero,
+			storedVia:  "put",
+			storedType: enum.ModelTypeVideo,
+			catalog:    dservice.CatalogModel{ID: "vid", ModelType: enum.ModelTypeVideo},
+			wantFree:   true,
+		},
+		{
 			name:       "owner-set nonzero card stays",
 			stored:     &paid,
+			storedVia:  "put",
 			storedType: enum.ModelTypeVideo,
 			catalog:    dservice.CatalogModel{ID: "vid", ModelType: enum.ModelTypeVideo},
 		},
 		{
 			name:       "chat :free keeps its zero card",
 			stored:     &zero,
+			storedVia:  "put",
 			storedType: enum.ModelTypeText,
 			catalog:    dservice.CatalogModel{ID: "chat", ModelType: enum.ModelTypeText, Pricing: &zero},
 			wantFree:   true,
@@ -909,6 +922,7 @@ func TestRefreshModelsClearsPlaceholderFreeCardOnMediaKind(t *testing.T) {
 		{
 			name:       "chat model with silent catalog keeps zero card",
 			stored:     &zero,
+			storedVia:  "put",
 			storedType: enum.ModelTypeText,
 			catalog:    dservice.CatalogModel{ID: "chat", ModelType: enum.ModelTypeText},
 			wantFree:   true,
@@ -922,11 +936,21 @@ func TestRefreshModelsClearsPlaceholderFreeCardOnMediaKind(t *testing.T) {
 				Models: []ModelInput{{
 					ID:        tc.catalog.ID,
 					ModelType: tc.storedType,
-					Pricing:   tc.stored,
 				}},
+			}
+			if tc.storedVia == "put" {
+				in.Models[0].Pricing = tc.stored
 			}
 			if _, err := app.Upsert(t.Context(), in); err != nil {
 				t.Fatal(err)
+			}
+			if tc.storedVia == "catalog" {
+				// The buggy sync's own write: the catalog declared the
+				// zero card, so the stored card is the catalog's.
+				app.catalog = fakeCatalog{list: []dservice.CatalogModel{{
+					ID: tc.catalog.ID, ModelType: tc.storedType, Pricing: tc.stored,
+				}}}
+				app.RefreshModels(t.Context())
 			}
 			app.catalog = fakeCatalog{list: []dservice.CatalogModel{tc.catalog}}
 			app.RefreshModels(t.Context())
@@ -1130,6 +1154,171 @@ func TestRefreshModelsModelTypeProvenance(t *testing.T) {
 		info, _ := app.Get(t.Context(), "p")
 		if info.Models[0].ModelType() != enum.ModelTypeMusic || info.Models[0].TypeSource() != enum.TypeSourceCatalog {
 			t.Fatalf("empty type = %q/%q, want music/catalog", info.Models[0].ModelType(), info.Models[0].TypeSource())
+		}
+	})
+}
+
+// The catalog owns the rate card unless the owner wrote one: a stored
+// card the catalog filled is replaced whenever the catalog's declared
+// price differs — stale prices follow the catalog — while an
+// owner-written card keeps today's behaviour (only a missing per-request
+// rate is filled). A refresh whose catalog card equals the stored one
+// saves nothing.
+func TestRefreshModelsCatalogOwnsTheRateCard(t *testing.T) {
+	card := func(in, out float64) *valueobject.Pricing {
+		p, err := valueobject.NewPricing(in, out, 0, 0, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &p
+	}
+	zero := card(0, 0)
+	paidA, paidB := card(1, 2), card(3, 4)
+
+	t.Run("stale catalog card is replaced", func(t *testing.T) {
+		app, _, _ := newApp(t)
+		if _, err := app.Upsert(t.Context(), ProviderInput{
+			ID: "g", Name: "n", Style: enum.StyleCompletion, Endpoint: "https://x",
+			Models: []ModelInput{{ID: "m"}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		app.catalog = fakeCatalog{list: []dservice.CatalogModel{{ID: "m", Pricing: paidA}}}
+		app.RefreshModels(t.Context())
+		app.catalog = fakeCatalog{list: []dservice.CatalogModel{{ID: "m", Pricing: paidB}}}
+		app.RefreshModels(t.Context())
+		info, err := app.Get(t.Context(), "g")
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := info.Models[0].Pricing()
+		if p.InputPerM() != 3 || p.OutputPerM() != 4 {
+			t.Fatalf("stale card kept: %+v", p)
+		}
+		if info.Models[0].PricingOwned() {
+			t.Fatal("catalog-filled card must not read owner")
+		}
+	})
+
+	t.Run("owner card is kept", func(t *testing.T) {
+		app, _, _ := newApp(t)
+		if _, err := app.Upsert(t.Context(), ProviderInput{
+			ID: "g", Name: "n", Style: enum.StyleCompletion, Endpoint: "https://x",
+			Models: []ModelInput{{ID: "m", Pricing: paidA}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		app.catalog = fakeCatalog{list: []dservice.CatalogModel{{ID: "m", Pricing: paidB}}}
+		app.RefreshModels(t.Context())
+		info, err := app.Get(t.Context(), "g")
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := info.Models[0].Pricing()
+		if p.InputPerM() != 1 || p.OutputPerM() != 2 {
+			t.Fatalf("owner card replaced: %+v", p)
+		}
+		if !info.Models[0].PricingOwned() {
+			t.Fatal("written card must read owner")
+		}
+	})
+
+	t.Run("paid and zero cards swap both ways", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			first    *valueobject.Pricing
+			second   *valueobject.Pricing
+			wantIn   float64
+			wantOut  float64
+			wantFree bool
+		}{
+			{"paid becomes free", paidA, zero, 0, 0, true},
+			{"free becomes paid", zero, paidB, 3, 4, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				app, _, _ := newApp(t)
+				if _, err := app.Upsert(t.Context(), ProviderInput{
+					ID: "g", Name: "n", Style: enum.StyleCompletion, Endpoint: "https://x",
+					Models: []ModelInput{{ID: "m"}},
+				}); err != nil {
+					t.Fatal(err)
+				}
+				app.catalog = fakeCatalog{list: []dservice.CatalogModel{{ID: "m", Pricing: tc.first}}}
+				app.RefreshModels(t.Context())
+				app.catalog = fakeCatalog{list: []dservice.CatalogModel{{ID: "m", Pricing: tc.second}}}
+				app.RefreshModels(t.Context())
+				info, err := app.Get(t.Context(), "g")
+				if err != nil {
+					t.Fatal(err)
+				}
+				m := info.Models[0]
+				if !m.Pricing().Declared() || m.Pricing().InputPerM() != tc.wantIn ||
+					m.Pricing().OutputPerM() != tc.wantOut || m.IsFree() != tc.wantFree {
+					t.Fatalf("card = %+v free=%v, want %v/%v free=%v",
+						m.Pricing(), m.IsFree(), tc.wantIn, tc.wantOut, tc.wantFree)
+				}
+			})
+		}
+	})
+
+	t.Run("unchanged refresh saves nothing", func(t *testing.T) {
+		app, _, _ := newApp(t)
+		if _, err := app.Upsert(t.Context(), ProviderInput{
+			ID: "g", Name: "n", Style: enum.StyleCompletion, Endpoint: "https://x",
+			Models: []ModelInput{{ID: "m"}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		app.catalog = fakeCatalog{list: []dservice.CatalogModel{{ID: "m", Pricing: paidA}}}
+		app.RefreshModels(t.Context())
+		changes := 0
+		app.OnChange(func(string) { changes++ })
+		app.RefreshModels(t.Context())
+		if changes != 0 {
+			t.Fatalf("unchanged refresh notified %d changes, want 0", changes)
+		}
+	})
+
+	t.Run("round trip keeps catalog ownership", func(t *testing.T) {
+		app, _, _ := newApp(t)
+		if _, err := app.Upsert(t.Context(), ProviderInput{
+			ID: "g", Name: "n", Style: enum.StyleCompletion, Endpoint: "https://x",
+			Models: []ModelInput{{ID: "m"}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		app.catalog = fakeCatalog{list: []dservice.CatalogModel{{ID: "m", Pricing: paidA}}}
+		app.RefreshModels(t.Context())
+		// A client reads the provider and writes the same document back —
+		// the resent card equals the stored one, so it must not become
+		// the owner's.
+		info, err := app.Get(t.Context(), "g")
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := info.Models[0].Pricing()
+		app.catalog = nil // isolate the write path from a second import
+		if _, err := app.Upsert(t.Context(), ProviderInput{
+			ID: "g", Name: "n", Style: enum.StyleCompletion, Endpoint: "https://x",
+			Models: []ModelInput{{ID: "m", Pricing: &p}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		info, err = app.Get(t.Context(), "g")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Models[0].PricingOwned() {
+			t.Fatal("echoed catalog card became owner")
+		}
+		app.catalog = fakeCatalog{list: []dservice.CatalogModel{{ID: "m", Pricing: paidB}}}
+		app.RefreshModels(t.Context())
+		info, err = app.Get(t.Context(), "g")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Models[0].Pricing().InputPerM(); got != 3 {
+			t.Fatalf("catalog card no longer replaces: input = %v", got)
 		}
 	})
 }

@@ -110,6 +110,48 @@
    out out-of-flow so reading its scrollHeight never disturbs the editor. */
 .composer-measure { position: absolute; inset: 0 auto auto 0; visibility: hidden; overflow: hidden; pointer-events: none; }
 
+/* The draft's drawn layer: it sits behind the textarea with the same box
+   and typography, so it must wrap exactly like the field — same font, same
+   padding, never another measure. Its width is set to the field's
+   clientWidth from script so a scrollbar cannot shift the wrap. */
+.composer-marks {
+  position: absolute; top: 0; left: 0; height: 100%; overflow: hidden; pointer-events: none;
+  white-space: pre-wrap; overflow-wrap: break-word;
+}
+/* While the layer draws, the field's own glyphs go transparent; the caret
+   and the selection highlight stay. */
+.composer-marked { color: transparent; caret-color: var(--fg); position: relative; }
+.composer-marked::selection { color: transparent; }
+/* A code box reaches 8px past the text on both sides: negative margin and
+   equal padding cancel, so no glyph moves. The box itself is drawn by
+   ::before inset 2px 0 so two boxes in a row never touch. */
+.draft-code {
+  position: relative; isolation: isolate;
+  margin: 0 -8px; padding: 0 8px;
+}
+.draft-code::before {
+  content: ''; position: absolute; inset: 2px 0; z-index: -1;
+  background: var(--code-bg); border-radius: 10px; box-shadow: 0 0 0 1px var(--line);
+}
+.draft-open { position: relative; }
+.draft-codeicon {
+  position: absolute; left: 0; top: 50%; transform: translateY(-50%);
+  display: inline-flex; color: var(--faint); pointer-events: none;
+}
+/* The quote bar is drawn in the field's padding, so the text stays put. */
+.draft-quote { position: relative; color: var(--muted); }
+.draft-quote::before {
+  content: ''; position: absolute; left: 5px; top: 0; bottom: 0; width: 3px;
+  background: var(--line); border-radius: 2px;
+}
+.draft-mark { color: transparent; }
+.draft-info { color: var(--muted); }
+.draft-hint { color: var(--faint); }
+@media (forced-colors: active) {
+  .composer-marks { display: none; }
+  .composer-marked { color: var(--fg); }
+}
+
 /* Animated activity orb used for "working" states. */
 .orb { width: 8px; height: 8px; border-radius: 999px; background: var(--warn); flex: none; }
 .orb.live { animation: orb 1.2s ease-in-out infinite; }
@@ -248,10 +290,12 @@
 .md .md-image { color: var(--muted); }
 /* A local picture, video, sound, or PDF a message shows with ![caption](path):
    a click opens it in the preview overlay, where video and audio play.
-   Several on one line sit side by side. */
-.md .md-embed { display: inline-flex; flex-direction: column; gap: .3em; vertical-align: top; max-width: 100%; margin: .25em .5em .25em 0; }
+   Several on one line sit side by side. The width cap is on the box, not the
+   picture, and the button hugs its content, so the frame ends where the
+   picture does. */
+.md .md-embed { display: inline-flex; flex-direction: column; align-items: flex-start; gap: .3em; vertical-align: top; max-width: min(100%, 520px); margin: .25em .5em .25em 0; }
 .md .md-embed > button { position: relative; display: block; max-width: 100%; padding: 0; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--panel); cursor: zoom-in; }
-.md .md-embed img, .md .md-embed video { display: block; max-width: min(100%, 520px); max-height: 360px; width: auto; height: auto; object-fit: contain; }
+.md .md-embed img, .md .md-embed video { display: block; max-width: 100%; max-height: 360px; width: auto; height: auto; object-fit: contain; }
 .md .md-embed video { pointer-events: none; min-width: 160px; min-height: 90px; background: #000; }
 .md .md-embed .md-embed-play { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #fff; background: rgb(0 0 0 / .25); }
 .md .md-embed .md-embed-play svg { width: 34px; height: 34px; fill: currentColor; filter: drop-shadow(0 1px 3px rgb(0 0 0 / .5)); }
@@ -266,7 +310,7 @@
 .md .md-embed .md-embed-pdf .md-embed-doc span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 22em; }
 .md .md-embed .md-embed-pdf .md-embed-doc small { color: var(--faint); font-size: .78em; }
 .md .md-embed .md-embed-broken svg { color: var(--warn); }
-.md .md-embed .md-embed-caption { font-size: .85em; color: var(--muted); max-width: 520px; }
+.md .md-embed .md-embed-caption { font-size: .85em; color: var(--muted); max-width: 100%; }
 .md dl { margin: .6em 0; } .md dt { font-weight: 600; margin-top: .5em; } .md dd { margin-left: 1.4em; }
 .md kbd { font-family: var(--font-mono); font-size: .82em; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; padding: .05em .4em; background: var(--raised); }
 .md mark { background: color-mix(in srgb, var(--warn) 35%, transparent); color: inherit; border-radius: 3px; padding: 0 .15em; }
@@ -391,6 +435,16 @@
 .ss-content .ss-search input { background-color: transparent; }
 .ss-content .ss-list .ss-option:hover:not(.ss-disabled) { background-color: color-mix(in srgb, var(--fg) 9%, transparent); color: var(--fg); }
 .ss-content .ss-list .ss-option.ss-highlighted, .ss-content .ss-list .ss-option:not(.ss-disabled).ss-selected { background-color: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--fg); }
+/* A "Runs on" machine row a here-only binding disables names the machine on
+   the left and its reason on the right, faint and small — the same idea as
+   the model picker's away reason. The reason lives in data-away and renders
+   only inside an open list row: the closed select and the search text carry
+   the name alone. */
+.ns-machine-row { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; vertical-align: middle; }
+.ss-option .ns-machine-row { display: flex; flex: 1 1 auto; overflow: hidden; }
+.ns-machine-row > svg { flex: none; }
+.ss-option .ns-machine-row .ns-machine-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ss-option .ns-machine-row::after { content: attr(data-away); flex: 0 0 auto; font-size: var(--type-2xs); color: var(--faint); }
 
 /* Dock panels drag from a divider inside their far edge. */
 .thread-sidebar {

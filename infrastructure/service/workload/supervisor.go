@@ -76,8 +76,9 @@ type hostBackend interface {
 type nativeBackend interface {
 	hostBackend
 	// Start launches cmd inside the boundary and returns the stop that
-	// reaps its descendants.
-	Start(cmd *exec.Cmd) (stop func(), err error)
+	// reaps its descendants. start performs the launch itself, for a
+	// process os/exec cannot create.
+	Start(cmd *exec.Cmd, start func() error) (stop func(), err error)
 }
 
 // scopeBackend is the linux platform mechanism the supervisor drives —
@@ -307,9 +308,14 @@ type Lease struct {
 
 // Start launches cmd inside the lease's boundary. A nil lease starts it
 // directly on platforms without native workload isolation.
-func (l *Lease) Start(cmd *exec.Cmd) error {
+func (l *Lease) Start(cmd *exec.Cmd) error { return l.StartWith(cmd, cmd.Start) }
+
+// StartWith is Start with the launch itself done by start, for a process
+// os/exec cannot create: start must create the process cmd describes, with
+// its creation flags, and set cmd.Process.
+func (l *Lease) StartWith(cmd *exec.Cmd, start func() error) error {
 	if l == nil {
-		return cmd.Start()
+		return start()
 	}
 	l.startMu.Lock()
 	defer l.startMu.Unlock()
@@ -324,7 +330,7 @@ func (l *Lease) Start(cmd *exec.Cmd) error {
 	switch b := l.sup.backend.(type) {
 	case nativeBackend:
 		var err error
-		l.nativeStop, err = b.Start(cmd)
+		l.nativeStop, err = b.Start(cmd, start)
 		if err == nil {
 			l.pid = cmd.Process.Pid
 		}
@@ -335,7 +341,7 @@ func (l *Lease) Start(cmd *exec.Cmd) error {
 		}
 		l.sliceReady = true
 		l.applyScope(cmd, b)
-		if err := cmd.Start(); err != nil {
+		if err := start(); err != nil {
 			return err
 		}
 		l.pid = cmd.Process.Pid

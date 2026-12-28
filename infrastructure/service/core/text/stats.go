@@ -153,6 +153,7 @@ func (a *Attempt) Record(ctx context.Context, calls drepo.ModelCalls, conv *aggr
 		CacheWrite:      cacheWrite,
 		Output:          output,
 		DurationMS:      a.elapsed().Milliseconds(),
+		ModelMS:         a.elapsed().Milliseconds(),
 		TTFTMS:          a.ttft().Milliseconds(),
 		RequestBytes:    a.requestBytes,
 		Messages:        a.messages,

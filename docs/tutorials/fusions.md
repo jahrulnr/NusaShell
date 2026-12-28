@@ -12,11 +12,13 @@ Either side can be an API model or an ACP agent, so any of the four pairings wor
 4. For an API sidekick, you can also set its reasoning effort.
 5. Save.
 
+A fusion with an agent on either side runs on this computer only. To use a fusion on an [SSH machine](ssh-machines.md), make both sides API models.
+
 Both sides need a model or agent that is already set up: [connect a provider](connect-a-model.md) or [add an agent](use-an-agent.md) first.
 
 ## Use it in a thread
 
-Open the thread-settings chip in the composer and its **Model** tab. Your fusions are listed at the top, under **NusaShell Fusion**. Pick one, and the thread runs on the fusion's lead. The picker shows both sides, and the chip shows the fusion's name.
+Open the thread-settings chip in the composer and its **Model** tab. Your fusions have their own **Fusions** chip beside the providers, and their own group in the full list. Pick one, and the thread runs on the fusion's lead. The picker shows both sides, and the chip shows the fusion's name.
 
 To make a fusion the default for new threads, pick it in **Settings → Models → New threads**. That choice is exclusive with the agent, provider+model, and effort picks there because the fusion owns its sides' runtimes and efforts; choosing one side clears the other. A new thread then starts as that fusion's lead, while the sidekick still opens only on the first handoff. Chat channels and the task roles do not take a fusion.
 
@@ -61,7 +63,7 @@ Deleting a lead thread also deletes its sidekick thread.
 
 The lead gets four tools, `sidekick`, `sidekick_wait`, `sidekick_answer`, and `sidekick_stop`, from a built-in `fusion` MCP server. NusaShell attaches that server only while a thread leads a fusion: an ACP agent reaches it through its MCP relay, and an API model gets the tools directly. Picking a plain runtime detaches it.
 
-The lead can hand off with `wait: false` and end its turn. A completion names the sidekick and its report when it finishes, or tells the lead when the sidekick asks a question or needs your approval. An idle lead wakes; a busy lead reads it on its next turn. `sidekick_wait` is optional.
+The lead can hand off with `wait: false` and end its turn. A completion names the sidekick and its report when it finishes, or tells the lead when the sidekick asks a question or needs your approval. An idle lead wakes, and a busy lead reads the completion on its next turn. A report the lead already received through `sidekick` or `sidekick_wait` counts as read as soon as the wait returns. If an automatic wake fails, unread completions wait for the next ordinary turn or a new completion.
 
 When the sidekick asks a question with its own ask tool, the lead's wait ends with the question, including its choices and whether it blocks. If an answer fails, the next wait can deliver the open question again. The lead answers what is within its brief with `sidekick_answer`, and brings you what needs your decision. You can also answer it yourself in the sidekick thread; the first answer counts, and an answer from the lead is marked as the lead's. A permission the sidekick asks for is always yours.
 

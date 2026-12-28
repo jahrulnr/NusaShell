@@ -294,7 +294,11 @@ func attachmentParts(a valueobject.Attachment, model entity.Model, fileRoot wire
 		}
 	}
 	if !model.AcceptsInput(a.Modality()) {
-		return []any{PartBody{Type: "input_text", Text: wire.Omitted(a, fileRoot.Readers)}}
+		label := wire.Omitted(a, fileRoot.Readers)
+		if model.RefusesInput(a.Modality()) {
+			label = wire.Refused(a, fileRoot.Readers)
+		}
+		return []any{PartBody{Type: "input_text", Text: label}}
 	}
 	p, err := encodeAttachment(a, fileRoot)
 	if err != nil {

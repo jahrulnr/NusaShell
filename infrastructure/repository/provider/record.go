@@ -35,20 +35,24 @@ type balanceThresholdsRecord struct {
 // modelRecord mirrors every Model field — request params and catalog
 // metadata — so a catalog entry round-trips losslessly.
 type modelRecord struct {
-	ID               string              `json:"id"`
-	Temperature      *float64            `json:"temperature,omitempty"`
-	TopP             *float64            `json:"topP,omitempty"`
-	TopK             *int                `json:"topK,omitempty"`
-	MaxOutputTokens  *int                `json:"maxOutputTokens,omitempty"`
-	PresencePenalty  *float64            `json:"presencePenalty,omitempty"`
-	FrequencyPenalty *float64            `json:"frequencyPenalty,omitempty"`
-	Seed             *int64              `json:"seed,omitempty"`
-	StopSequences    []string            `json:"stopSequences,omitempty"`
-	Effort           string              `json:"effort,omitempty"`
-	ReasoningSummary string              `json:"reasoningSummary,omitempty"`
-	Verbosity        string              `json:"verbosity,omitempty"`
-	ModelType        string              `json:"modelType,omitempty"`
-	TypeSource       string              `json:"typeSource,omitempty"`
+	ID               string   `json:"id"`
+	Temperature      *float64 `json:"temperature,omitempty"`
+	TopP             *float64 `json:"topP,omitempty"`
+	TopK             *int     `json:"topK,omitempty"`
+	MaxOutputTokens  *int     `json:"maxOutputTokens,omitempty"`
+	PresencePenalty  *float64 `json:"presencePenalty,omitempty"`
+	FrequencyPenalty *float64 `json:"frequencyPenalty,omitempty"`
+	Seed             *int64   `json:"seed,omitempty"`
+	StopSequences    []string `json:"stopSequences,omitempty"`
+	Effort           string   `json:"effort,omitempty"`
+	ReasoningSummary string   `json:"reasoningSummary,omitempty"`
+	Verbosity        string   `json:"verbosity,omitempty"`
+	ModelType        string   `json:"modelType,omitempty"`
+	TypeSource       string   `json:"typeSource,omitempty"`
+	// PricingSource is "owner" only when the owner wrote the rate card
+	// through the provider write; absent means the catalog's — records
+	// written before the flag existed carry none and count as catalog.
+	PricingSource    string              `json:"pricingSource,omitempty"`
 	Style            string              `json:"style,omitempty"`
 	ContextWindow    int                 `json:"contextWindow,omitempty"`
 	Pricing          *pricingRecord      `json:"pricing,omitempty"`
@@ -104,6 +108,16 @@ type pricingRecord struct {
 	RequestRate *float64 `json:"requestRate,omitempty"`
 }
 
+// pricingSourceOf is the record spelling of Model.PricingOwned: "owner"
+// when the owner wrote the card, absent otherwise — the catalog's is the
+// default and needs no key.
+func pricingSourceOf(m entity.Model) string {
+	if m.PricingOwned() {
+		return "owner"
+	}
+	return ""
+}
+
 func encodeProvider(g *aggregate.Provider) providerRecord {
 	rec := providerRecord{
 		ID:         g.ID(),
@@ -132,6 +146,7 @@ func encodeProvider(g *aggregate.Provider) providerRecord {
 			Verbosity:        m.Verbosity().String(),
 			ModelType:        m.ModelType().String(),
 			TypeSource:       m.TypeSource().String(),
+			PricingSource:    pricingSourceOf(m),
 			Style:            m.Style().String(),
 			ContextWindow:    m.ContextWindow(),
 			OptionalContent:  m.OptionalContent(),
@@ -320,6 +335,12 @@ func decodeProvider(rec providerRecord, resolved string) (*aggregate.Provider, e
 				return nil, fmt.Errorf("provider %q: model %q: unknown typeSource %q", rec.ID, mr.ID, mr.TypeSource)
 			}
 			m.SetTypeSource(ts)
+		}
+		if mr.PricingSource != "" {
+			if mr.PricingSource != "owner" {
+				return nil, fmt.Errorf("provider %q: model %q: unknown pricingSource %q", rec.ID, mr.ID, mr.PricingSource)
+			}
+			m.SetPricingOwned(true)
 		}
 		if mr.Style != "" {
 			s, ok := enum.ParseStyle(mr.Style)

@@ -147,7 +147,7 @@ func (a *App) ClearAnnotate(ctx context.Context, convID string) {
 // overlay, so the answer is a conflict; with a lease but no tab there
 // is nowhere to install, the same 404 other tab calls answer. The
 // route answers the status either way.
-func (a *App) SetAnnotateMode(ctx context.Context, convID string, armed bool) (Result, error) {
+func (a *App) SetAnnotateMode(ctx context.Context, convID string, armed bool, theme string) (Result, error) {
 	nb, ok := a.nativeLive()
 	if !ok {
 		return Result{}, apperror.New(http.StatusConflict,
@@ -159,7 +159,10 @@ func (a *App) SetAnnotateMode(ctx context.Context, convID string, armed bool) (R
 	}
 	expr := s.Annotate.PickerOff
 	if armed {
-		expr = s.Annotate.Picker
+		if s.Annotate.Picker == nil {
+			return Result{}, errors.New("the native annotate scripts are not wired")
+		}
+		expr = s.Annotate.Picker(theme)
 	}
 	if expr == "" {
 		return Result{}, errors.New("the native annotate scripts are not wired")
@@ -175,7 +178,9 @@ func (a *App) SetAnnotateMode(ctx context.Context, convID string, armed bool) (R
 		return Result{}, err
 	}
 	a.mu.Lock()
-	a.nativeRoomLocked(convID).annotateArmed = armed
+	room := a.nativeRoomLocked(convID)
+	room.annotateArmed = armed
+	room.annotateTheme = theme
 	a.mu.Unlock()
 	return Result{Page: cur.Page}, nil
 }

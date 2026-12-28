@@ -457,7 +457,7 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 				nextTargetID = conv.EnvironmentTargetID()
 			}
 			if err := conv.SetEnvironment(nextEnv, nextTargetID); err != nil {
-				return apperror.New(400, "invalid conversation environment binding", err)
+				return RoomMoveError(err, "invalid conversation environment binding")
 			}
 		}
 		driver, err := d.environment(ctx, conv)
@@ -511,9 +511,13 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 			switch {
 			case err == nil:
 				// The room leads the fusion before its runtime resolves, so
-				// the first turn already runs the lead side's settings.
+				// the first turn already runs the lead side's settings. An
+				// agent on either side is local-only, whichever end leads.
+				if err := f.CheckEnvironment(conv.Environment()); err != nil {
+					return RoomMoveError(err, "invalid fusion")
+				}
 				if err := conv.SetFusion(j.Opts.Fusion); err != nil {
-					return roomMoveError(err, "invalid fusion")
+					return RoomMoveError(err, "invalid fusion")
 				}
 				if err := BindRuntime(ctx, d, conv, f.Lead().Binding()); err != nil {
 					return err
@@ -547,10 +551,7 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		switch {
 		case j.Opts.Agent != "":
 			if err := conv.BindAgent(j.Opts.Agent); err != nil {
-				if errors.Is(err, aggregate.ErrAgentNeedsLocal) {
-					return apperror.New(400, err.Error(), err)
-				}
-				return roomMoveError(err, "invalid agent")
+				return RoomMoveError(err, "invalid agent")
 			}
 		case j.ProviderID != "":
 			conv.UnbindAgent()
@@ -593,6 +594,17 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		if err := ex.rejectEnvironment(conv); err != nil {
 			return err
 		}
+		if conv.Environment() != enum.EnvironmentLocal {
+			f, _, err := d.roomFusion(ctx, conv.FusionID(), conv.SidekickOf())
+			if err != nil {
+				return err
+			}
+			if f != nil {
+				if err := f.CheckEnvironment(conv.Environment()); err != nil {
+					return RoomMoveError(err, "")
+				}
+			}
+		}
 		if j.Opts.Workspace != "" {
 			if driver.Workspace() == nil {
 				return apperror.New(500, "environment workspace unavailable", nil)
@@ -616,7 +628,7 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 				return err
 			}
 			if err := conv.SetProject(j.Opts.Project); err != nil {
-				return roomMoveError(err, "invalid project")
+				return RoomMoveError(err, "invalid project")
 			}
 		}
 		automationChanged := false
@@ -805,7 +817,7 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 				}
 			}
 			if err := conv.SetFusion(j.Opts.Fusion); err != nil {
-				return roomMoveError(err, "invalid fusion")
+				return RoomMoveError(err, "invalid fusion")
 			}
 			// Bind before the first write: a failed send still leaves a room
 			// that can retry without naming a provider or model.
@@ -965,8 +977,10 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		}
 		fact.dispatched(rt.providerID, rt.modelID, rt.fallback != nil)
 		// Marked before the run so a turn that fails or is stopped still
-		// settles for the lead; the report pointer lands after the save.
+		// settles for the lead; the report pointer lands on every exit —
+		// success, failure, stop, panic — from the store the wait reads.
 		fact.sidekickTurn(factTurnID, user.Handoff().Set())
+		defer func() { fact.sidekickReport(context.WithoutCancel(ctx), d.Convs, convID) }()
 		err = ex.run(ctx, d, convID, conv, driver, user, rt, onEvent, j.mailbox(), j.Opts.Origin, j.ModelID)
 		if ex.retireUnconditionally() {
 			ex.retire(d, convID, prevAgent, prevSession, conv)
@@ -988,9 +1002,6 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		if err := d.Convs.Save(ctx, conv); err != nil {
 			return err
 		}
-		// The report is persisted now, so the sidekick fact can name where it
-		// landed — only a turn the lead's handoff prompted settles for it.
-		fact.sidekickReport(ctx, d.Convs, convID)
 		// The pick rode this turn's own save; the claim release runs after this
 		// clear, so a failed save leaves both the file and the projection honest.
 		clearConsumedPending(ctx, d, convID, consumedAt, appliedPending)
@@ -1025,13 +1036,21 @@ func storedMessage(ctx context.Context, convs repository.Conversation, convID st
 	return false
 }
 
-// roomMoveError maps a refused room move: a sandboxed room's attempt to
+// RoomMoveError maps a refused room move: a sandboxed room's attempt to
 // leave its runtime, fusion, or project answers 409 room_sandboxed —
-// the mark is why, and it never comes off (#395). Every other invalid
-// pick stays a 400.
-func roomMoveError(err error, fallback string) error {
-	if errors.Is(err, aggregate.ErrRoomSandboxed) {
+// the mark is why, and it never comes off (#395). A project, an
+// agent-carrying fusion, or a plain agent pick is local-only and answers
+// its own 400 code. Every other invalid pick stays a 400.
+func RoomMoveError(err error, fallback string) error {
+	switch {
+	case errors.Is(err, aggregate.ErrRoomSandboxed):
 		return apperror.NewCoded(409, "room_sandboxed", err.Error(), err)
+	case errors.Is(err, aggregate.ErrProjectNeedsLocal):
+		return apperror.NewCoded(400, "project_local_only", err.Error(), err)
+	case errors.Is(err, aggregate.ErrFusionNeedsLocal):
+		return apperror.NewCoded(400, "fusion_local_only", err.Error(), err)
+	case errors.Is(err, aggregate.ErrAgentNeedsLocal):
+		return apperror.NewCoded(400, "agent_local_only", err.Error(), err)
 	}
 	return apperror.New(400, fallback, err)
 }

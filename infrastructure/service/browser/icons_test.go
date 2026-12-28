@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 )
 
 // TestTabIcons: a tab lists the icon its page names, else the site's
@@ -56,7 +58,7 @@ func TestTabIcons(t *testing.T) {
 	}
 	visit := func(url string) {
 		t.Helper()
-		if err := s.Navigate(ctx, url); err != nil {
+		if err := s.Navigate(ctx, dservice.BrowserLoad{URL: url, Wait: true}); err != nil {
 			t.Fatal(err)
 		}
 	}

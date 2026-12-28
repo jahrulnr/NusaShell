@@ -1533,16 +1533,15 @@ export function formatDuration(ms) {
   return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`;
 }
 
-// replyPace is a finished turn's duration and average answer speed. The
-// speed divides the estimated tokens by the span the answer text arrived
-// over — not the whole turn, whose tools and waits the duration still
-// counts — and shows only when that span was measurable; the "~" marks the
-// token count an estimate either way.
+// replyPace is a finished turn's duration and average model speed: the tokens
+// the model generated over the time it had the work, which leaves out the
+// tool runs and waits the duration still counts. The "~" marks an average
+// that may rest on an estimated count.
 export function replyPace(stats) {
   if (!stats || !stats.durationMs) return '';
   const took = formatDuration(Math.max(1000, stats.durationMs));
-  if (!(stats.outputSpanMs > 0)) return took;
-  const rate = Math.round((stats.answerTokens || 0) / (stats.outputSpanMs / 1000));
+  if (!(stats.modelMs > 0)) return took;
+  const rate = Math.round((stats.outputTokens || 0) / (stats.modelMs / 1000));
   return rate > 0 ? `${took} · ~${rate} tok/s` : took;
 }
 

@@ -231,6 +231,9 @@ func (t fusionDispatchTurns) Run(context.Context, string, string, string, string
 func (t fusionDispatchTurns) Cancel(string) bool                       { return false }
 func (t fusionDispatchTurns) Busy(convID string) bool                  { return t.busy[convID] }
 func (t fusionDispatchTurns) ActiveTurn(string) (string, string, bool) { return "", "", false }
+func (t fusionDispatchTurns) LastFinishedTurn(string) valueobject.TurnFact {
+	return valueobject.TurnFact{}
+}
 
 type fusionDispatchFusions struct {
 	drepo.Fusion

@@ -1790,6 +1790,14 @@ func (r *Runtime) promptBlocks(ctx context.Context, in dservice.AgentPrompt, s *
 		blocks = append(blocks, acp.ContentBlock{Type: "text", Text: "Turn context from NusaShell: this turn came from " + desc +
 			". This is app context, not part of the owner's message."})
 	}
+	// Unread background finishes ride the same context channel as the turn's
+	// origin: app context, never the owner's words. A slash command leaves
+	// them unread — the runtime never calls the provider for one.
+	if !command && in.Completions != nil {
+		if answer := in.Completions(); answer != "" {
+			blocks = append(blocks, acp.ContentBlock{Type: "text", Text: "Background completions from NusaShell — app context, not part of the owner's message.\n\n" + answer})
+		}
+	}
 	// The input checkpoint's denial rides beside the message it judged: the
 	// agent is the one that answers it, in the contact's language, with no
 	// tool run for the request (ADR-0015 §4).

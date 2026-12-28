@@ -3,6 +3,7 @@ package deliverymcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -42,10 +43,14 @@ func (r boardRooms) List(context.Context) ([]drepo.ConversationInfo, error) {
 type boardSpawnFake struct {
 	calls  []appboard.ThreadSpawn
 	thread appboard.SpawnedThread
+	err    error
 }
 
 func (s *boardSpawnFake) SpawnThread(_ context.Context, in appboard.ThreadSpawn) (appboard.SpawnedThread, error) {
 	s.calls = append(s.calls, in)
+	if s.err != nil {
+		return appboard.SpawnedThread{}, s.err
+	}
 	return s.thread, nil
 }
 
@@ -282,15 +287,115 @@ func TestBoardUpdateClearSchemaAndIncidentPayload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !strings.Contains(out, `"ref": "#1"`) || strings.Contains(out, `"body"`) || strings.Contains(out, `"title"`) {
+		t.Fatalf("clear body receipt: %s", out)
+	}
+	out, err = callBoard(t, cat, "c_a", "get", `{"ref":"#1"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !strings.Contains(out, `"body": ""`) || !strings.Contains(out, `"backend"`) {
-		t.Fatalf("clear body: %s", out)
+		t.Fatalf("cleared body not stored: %s", out)
 	}
 	out, err = callBoard(t, cat, "c_a", "update", `{"ref":"#1","clear":["labels"]}`)
 	if err != nil {
 		t.Fatal(err)
 	}
+	out, err = callBoard(t, cat, "c_a", "get", `{"ref":"#1"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !strings.Contains(out, `"labels": null`) {
 		t.Fatalf("clear labels: %s", out)
+	}
+}
+
+// The write tools answer receipts, not the ticket or comment the caller
+// sent: create and update carry ref, id, status, and assignee when set;
+// comment carries the new comment's id; archive and restore carry ok.
+// The stored content is read back through get.
+func TestBoardWriteReceipts(t *testing.T) {
+	cat, spawner := boardCatalogFixture(t)
+
+	out, err := callBoard(t, cat, "c_a", "create", `{"title":"Receipt ticket","body":"the full description","assignee":"@bear"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var created struct {
+		Ref      string `json:"ref"`
+		ID       string `json:"id"`
+		Status   string `json:"status"`
+		Assignee string `json:"assignee"`
+		Title    string `json:"title"`
+		Body     string `json:"body"`
+	}
+	if err := json.Unmarshal([]byte(out), &created); err != nil {
+		t.Fatalf("create receipt is not JSON: %v\n%s", err, out)
+	}
+	if created.Ref != "#1" || created.ID == "" || created.Status != "backlog" || created.Assignee != "@bear" {
+		t.Fatalf("create receipt = %+v\n%s", created, out)
+	}
+	if created.Title != "" || created.Body != "" || strings.Contains(out, "the full description") {
+		t.Fatalf("create receipt echoes the ticket:\n%s", out)
+	}
+	out, err = callBoard(t, cat, "c_a", "get", `{"ref":"#1"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, `"body": "the full description"`) || !strings.Contains(out, `"title": "Receipt ticket"`) {
+		t.Fatalf("get does not show the stored ticket:\n%s", out)
+	}
+
+	out, err = callBoard(t, cat, "c_a", "update", `{"ref":"#1","status":"in_progress"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, `"ref": "#1"`) || !strings.Contains(out, `"status": "in_progress"`) || strings.Contains(out, `"body"`) {
+		t.Fatalf("update receipt = %s", out)
+	}
+
+	out, err = callBoard(t, cat, "c_a", "comment", `{"ref":"#1","body":"a progress note"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var comment struct {
+		OK        bool   `json:"ok"`
+		CommentID string `json:"commentId"`
+		Body      string `json:"body"`
+	}
+	if err := json.Unmarshal([]byte(out), &comment); err != nil {
+		t.Fatalf("comment receipt is not JSON: %v\n%s", err, out)
+	}
+	if !comment.OK || !strings.HasPrefix(comment.CommentID, "cm_") || comment.Body != "" {
+		t.Fatalf("comment receipt = %+v\n%s", comment, out)
+	}
+	out, err = callBoard(t, cat, "c_a", "get", `{"ref":"#1"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "a progress note") {
+		t.Fatalf("get does not show the comment:\n%s", out)
+	}
+
+	for _, tool := range []string{"archive", "restore"} {
+		out, err = callBoard(t, cat, "c_a", tool, `{"ref":"#1"}`)
+		if err != nil {
+			t.Fatalf("%s: %v", tool, err)
+		}
+		if strings.TrimSpace(out) != `{"ok":true}` {
+			t.Fatalf("%s = %s", tool, out)
+		}
+	}
+
+	// assignee "new" names the resolved label on success and reports the
+	// spawn failure on the receipt when no room took the assignment.
+	spawner.err = errors.New("spawn refused")
+	out, err = callBoard(t, cat, "c_a", "create", `{"title":"Delegate","assignee":"new"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "newAgentError") || strings.Contains(out, `"assignee"`) {
+		t.Fatalf("failed new-agent receipt = %s", out)
 	}
 }
 
@@ -423,14 +528,14 @@ func TestBoardBlockedByLinks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, `"blocked": true`) || !strings.Contains(out, `"blockedManual": false`) || !strings.Contains(out, `"ref": "#1"`) {
+	if !strings.Contains(out, `"ref": "#2"`) || !strings.Contains(out, `"blocked": true`) || strings.Contains(out, `"title"`) {
 		t.Fatalf("create with blockedBy: %s", out)
 	}
 	out, err = callBoard(t, cat, "c_a", "get", `{"ref":"#2"}`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, `"blockedBy"`) || !strings.Contains(out, `"title": "Blocker"`) {
+	if !strings.Contains(out, `"blockedBy"`) || !strings.Contains(out, `"blockedManual": false`) || !strings.Contains(out, `"title": "Blocker"`) {
 		t.Fatalf("get blockedBy: %s", out)
 	}
 	// The blocker's own view lists the waiting ticket under blocks.
@@ -450,6 +555,13 @@ func TestBoardBlockedByLinks(t *testing.T) {
 	}
 	// blockedBy: [] clears the set; the ticket is no longer effectively blocked.
 	out, err = callBoard(t, cat, "c_a", "update", `{"ref":"#2","blockedBy":[]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, `"ref": "#2"`) || strings.Contains(out, `"blocked"`) || strings.Contains(out, `"title"`) {
+		t.Fatalf("cleared blockedBy receipt: %s", out)
+	}
+	out, err = callBoard(t, cat, "c_a", "get", `{"ref":"#2"}`)
 	if err != nil {
 		t.Fatal(err)
 	}

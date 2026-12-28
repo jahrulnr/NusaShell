@@ -55,7 +55,7 @@ func TestPasswordSignIn(t *testing.T) {
 	for name, interactive := range map[string]bool{"password": false, "keyboard-interactive": true} {
 		t.Run(name, func(t *testing.T) {
 			s := sshtest.Start(t)
-			s.Password, s.Interactive = "s3cret pass", interactive
+			s.SetPassword("s3cret pass", interactive)
 			p, secrets, tg := signingIn(t, s, enum.SSHAuthPassword)
 
 			if got := p.Check(t.Context(), tg); got.State != dservice.SSHAuthFailed || !strings.Contains(got.Message, "cannot be read") {
@@ -123,7 +123,7 @@ func TestPastedKeySignIn(t *testing.T) {
 // An unknown host is refused before anything secret is sent to it.
 func TestPasswordIsNotSentToAnUnknownHost(t *testing.T) {
 	s := sshtest.Start(t)
-	s.Password = "s3cret"
+	s.SetPassword("s3cret", false)
 	_, secrets, tg := signingIn(t, s, enum.SSHAuthPassword)
 	if err := secrets.Set(t.Context(), drepo.SSHPasswordSecretKey(tg.ID()), "s3cret"); err != nil {
 		t.Fatal(err)

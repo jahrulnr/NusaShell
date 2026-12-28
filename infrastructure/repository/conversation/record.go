@@ -99,6 +99,11 @@ type metaRecord struct {
 	// migration: absent means the next turn builds the head.
 	Head      string            `json:"head,omitempty"`
 	Announced map[string]string `json:"announced,omitempty"`
+	// RefusedInputs is what each bound provider/model proved it refuses in
+	// this room, keyed "providerId/modelId" → input modalities — optional
+	// additive state a probe learns; records that predate it simply have
+	// learned nothing.
+	RefusedInputs map[string][]enum.Modality `json:"refusedInputs,omitempty"`
 }
 
 type retainedSidekickRecord struct {
@@ -208,6 +213,7 @@ func metaFor(conv *aggregate.Conversation) metaRecord {
 		Terminal:            conv.Terminal(),
 		Head:                conv.Head(),
 		Announced:           conv.Announced(),
+		RefusedInputs:       conv.RefusedInputsMap(),
 		// SystemPrompt is deliberately absent: the prompt ships embedded in
 		// the binary, so it is applied in memory, never persisted.
 	}
@@ -379,13 +385,12 @@ type authorRecord struct {
 }
 
 // turnStatsRecord is one completed turn's measurement on the reply that
-// closed it.
+// closed it. A reply stored before outputTokens and modelMs existed keeps
+// only its duration: the older counts measured something else.
 type turnStatsRecord struct {
 	DurationMS   int64 `json:"durationMs"`
-	AnswerTokens int   `json:"answerTokens"`
-	// OutputSpanMS is the answer text's arrival span the speed estimate
-	// divides by; absent on replies recorded before it existed.
-	OutputSpanMS int64 `json:"outputSpanMs,omitempty"`
+	OutputTokens int   `json:"outputTokens,omitempty"`
+	ModelMS      int64 `json:"modelMs,omitempty"`
 }
 
 type referenceRecord struct {
@@ -524,7 +529,7 @@ func encodeMessage(m entity.Message) messageRecord {
 		r.Author = &authorRecord{AgentID: a.AgentID, ProviderID: a.ProviderID, ModelID: a.ModelID}
 	}
 	if s := m.TurnStats(); !s.IsZero() {
-		r.TurnStats = &turnStatsRecord{DurationMS: s.DurationMS, AnswerTokens: s.AnswerTokens, OutputSpanMS: s.OutputSpanMS}
+		r.TurnStats = &turnStatsRecord{DurationMS: s.DurationMS, OutputTokens: s.OutputTokens, ModelMS: s.ModelMS}
 	}
 	if m.NoReply() {
 		r.NoReply = true
@@ -642,7 +647,7 @@ func decodeMessage(r messageRecord) (entity.Message, error) {
 		m.SetAuthor(valueobject.Author{AgentID: a.AgentID, ProviderID: a.ProviderID, ModelID: a.ModelID})
 	}
 	if s := r.TurnStats; s != nil {
-		m.SetTurnStats(valueobject.TurnStats{DurationMS: s.DurationMS, AnswerTokens: s.AnswerTokens, OutputSpanMS: s.OutputSpanMS})
+		m.SetTurnStats(valueobject.TurnStats{DurationMS: s.DurationMS, OutputTokens: s.OutputTokens, ModelMS: s.ModelMS})
 	}
 	if r.NoReply {
 		m.SetNoReply(true)

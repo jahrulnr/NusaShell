@@ -309,6 +309,14 @@ class Doc extends Node {
   createTreeWalker(root, mask = 0xffffffff) { return new ShimTreeWalker(root, mask); }
   querySelector(sel) { return this.documentElement.querySelector(sel); }
   querySelectorAll(sel) { return this.documentElement.querySelectorAll(sel); }
+  // The '#id' selector is not part of the shim's grammar; getElementById
+  // answers it the way a browser does — by the id attribute.
+  getElementById(id) {
+    for (const el of this.documentElement._walk([])) {
+      if (el.nodeType === 1 && (el.getAttribute('id') === id || el.id === id)) return el;
+    }
+    return null;
+  }
 }
 // Ranges and tree walkers: the two pieces the renderer's pass over text nodes
 // uses (lib/usermark.js applyRefHighlights). Only what that pass needs: a range

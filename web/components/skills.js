@@ -5,7 +5,7 @@
 import { html, useEffect, useLayoutEffect, useMemo, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, toast } from '../lib/store.js';
 import { api, ApiError, errorText } from '../lib/api.js';
-import { navigate } from '../lib/chat.js';
+import { navigate, fusionPeerState } from '../lib/chat.js';
 import { renderInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
 import { openFileLink, openDiagramLink, openDiagramKey } from './preview.js';
 import { bytesText } from '../lib/browserprofiles.js';
@@ -18,9 +18,9 @@ import { Icon } from './icons.js';
 import { cx, Button, Dialog, Disclosure, ErrorBlock, EmptyState, Field, IconButton, PageHeader, Popover, Select, Tabs, TextArea, TextInput, relTime } from './ui.js';
 import { ReferenceMenuItem, ReferenceSource } from './reference-source.js';
 import {
-  BUILD_BRIEF_LABEL, BUILD_BRIEF_PLACEHOLDER, BUILD_HEADING, BUILD_OPEN_THREAD, BUILD_PROJECT_HINT,
-  BUILD_PROJECT_LABEL, BUILD_PROJECT_NONE, BUILD_START, BUILD_STARTED, BUILD_STARTING, BUILD_SUB,
-  BUILD_TOPIC_LABEL, BUILD_TOPIC_PLACEHOLDER,
+  BUILD_BRIEF_LABEL, BUILD_BRIEF_PLACEHOLDER, BUILD_HEADING, BUILD_LIST, BUILD_LIST_FAILED, BUILD_NO_SKILL, BUILD_OPEN_THREAD, BUILD_PROJECT_HINT,
+  BUILD_PROJECT_LABEL, BUILD_PROJECT_NONE, BUILD_START, BUILD_STARTED, BUILD_STARTING, BUILD_STILL_REFUSED, BUILD_SUB, BUILD_SUBMITTING,
+  BUILD_TOPIC_LABEL, BUILD_TOPIC_PLACEHOLDER, BUILD_SUBMIT_AGAIN, buildInstalledNotice,
   CHANGE_AFTER, CHANGE_BEFORE, CHANGE_READ_FAILED, CHANGE_REVERTED, CHANGE_UNREADABLE,
   CHANGES_EMPTY, CHANGES_FAILED, CHANGES_HEADING, CHANGES_READING, CHANGES_SUB,
   DELETE_ACTION, DELETE_BUSY, DELETE_KEEP,
@@ -357,6 +357,12 @@ export function Skills({ arg }) {
       setUnknown(false);
     }
   };
+  // A build that installed its skill changed the catalog and the changes
+  // list the way a revert does: both re-read under the sent filters.
+  const buildInstalled = () => {
+    setChangesRev((n) => n + 1);
+    void reloadCatalog();
+  };
   // A finished reset or a reload offer reads the list and the changes
   // again: the summary the reset action gates on is part of the page
   // answer, and the wipe retired every proposal the Changes section lists.
@@ -494,7 +500,7 @@ export function Skills({ arg }) {
     ${tab.id === 'review' && !reviewPending && !reviewFailed && html`<${ReviewSection} rows=${meta.review}
       onViewChange=${(id) => { setFocusChange(id); navigate('#/settings/skills/changes'); }} />`}
 
-    ${tab.id === 'review' && html`<${BuildSection} projects=${s.projects.items} />`}
+    ${tab.id === 'review' && html`<${BuildSection} projects=${s.projects.items} onInstalled=${buildInstalled} />`}
 
     ${tab.id === 'browse' && !settled && html`<div aria-busy="true" class="flex flex-col gap-2">${[0, 1, 2].map((i) => html`<div key=${i} class="skeleton h-[68px] rounded-xl"></div>`)}</div>`}
 
@@ -723,7 +729,7 @@ function SkillDetailBody({ doc, name, workspace, row, onMove, onDeleted, onReloa
       </div>`;
     }
     if (served) {
-      return html`<${ServedPreview} doc=${doc} kind=${kind} raw=${raw} onRaw=${setRaw} />`;
+      return html`<${ServedPreview} doc=${doc} kind=${kind} raw=${raw} onRaw=${setRaw} docPath=${row?.path || ''} />`;
     }
     if (!fstate || fstate.status === 'loading') {
       return html`<div aria-busy="true" class="skeleton h-40 rounded-lg"></div>`;
@@ -731,7 +737,10 @@ function SkillDetailBody({ doc, name, workspace, row, onMove, onDeleted, onReloa
     if (fstate.status === 'error') {
       return html`<${ErrorBlock} title=${SKILL_FILE_FAILED} message=${fstate.error} onRetry=${() => loadFile(node.path)} />`;
     }
-    return html`<${FileBody} kind=${kind} text=${fstate.content} truncated=${fstate.truncated} />`;
+    // The supporting file's own path — the skill's folder plus its tree
+    // path — is the document relative links inside it resolve from.
+    const docPath = row?.path ? row.path.replace(/[^\\/]+$/, '') + node.path : '';
+    return html`<${FileBody} kind=${kind} text=${fstate.content} truncated=${fstate.truncated} docPath=${docPath} />`;
   })();
 
   const canMove = row ? skillMovable(row) : false;
@@ -804,7 +813,7 @@ function TreeNode({ node, selected, onOpen }) {
 // row's one file: the declared frontmatter keys as stacked lines (name and
 // description already sit in the header, so they are not repeated), a
 // raw/formatted toggle, and the body through the shared Markdown profile.
-function ServedPreview({ doc, kind, raw, onRaw }) {
+function ServedPreview({ doc, kind, raw, onRaw, docPath = '' }) {
   const fm = frontmatterRows(doc);
   return html`<div class="flex flex-col gap-3">
     ${fm.length > 0 && html`<div class="rounded-lg border border-line bg-raised/60 px-3 py-2.5">
@@ -816,7 +825,7 @@ function ServedPreview({ doc, kind, raw, onRaw }) {
     ${raw
       ? html`<pre class="max-h-[36rem] overflow-auto whitespace-pre-wrap break-words rounded-lg border border-line bg-raised p-3 font-mono text-xs">${typeof doc.body === 'string' ? doc.body : ''}</pre>`
       : kind === 'markdown'
-        ? html`<${MdBody} text=${skillBodyText(doc.body)} />`
+        ? html`<${MdBody} text=${skillBodyText(doc.body)} docPath=${docPath} />`
         : html`<pre class="max-h-[36rem] overflow-auto whitespace-pre-wrap break-words rounded-lg border border-line bg-raised p-3 font-mono text-xs">${typeof doc.body === 'string' ? doc.body : ''}</pre>`}
   </div>`;
 }
@@ -824,10 +833,10 @@ function ServedPreview({ doc, kind, raw, onRaw }) {
 // FileBody renders one fetched supporting file: Markdown through the shared
 // profile, other text plain in a scroll region, with the cut note when the
 // server says the read was truncated.
-function FileBody({ kind, text, truncated }) {
+function FileBody({ kind, text, truncated, docPath = '' }) {
   return html`<div class="flex flex-col gap-2">
     ${kind === 'markdown'
-      ? html`<${MdBody} text=${text} />`
+      ? html`<${MdBody} text=${text} docPath=${docPath} />`
       : html`<pre class="max-h-[36rem] overflow-auto whitespace-pre-wrap break-words rounded-lg border border-line bg-raised p-3 font-mono text-xs">${text}</pre>`}
     ${truncated && html`<p class="text-xs text-faint">${SKILL_FILE_TRUNCATED}</p>`}
   </div>`;
@@ -835,14 +844,17 @@ function FileBody({ kind, text, truncated }) {
 
 // MdBody renders Markdown through the app's one profile — the same
 // sanitizer, code highlighting, and copy delegation the transcript uses.
-function MdBody({ text, cls = '' }) {
+// docPath is the absolute path of the file being shown: a relative link or
+// picture inside it then resolves from that file's folder, not nowhere.
+function MdBody({ text, cls = '', docPath = '' }) {
   const ref = useRef(null);
+  const docURL = docPath ? '/api/files?' + new URLSearchParams({ path: docPath }) : '';
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    renderInto(el, text || '');
+    renderInto(el, text || '', { docURL });
     return () => disposeTree(el);
-  }, [text]);
+  }, [text, docURL]);
   return html`<div ref=${ref} class=${cx('md text-sm', cls)} onClick=${(e) => { if (!openFileLink(e) && !openDiagramLink(e)) handleCopyClick(e); }} onKeyDown=${openDiagramKey}></div>`;
 }
 
@@ -1065,7 +1077,7 @@ function ReviewSection({ rows, onViewChange }) {
 // caller filters. The draft and the last started room's link are kept in
 // lib/skills.js, so leaving the page and coming back lands where the owner
 // left it. A refused start keeps the draft; an accepted one clears it.
-function BuildSection({ projects }) {
+function BuildSection({ projects, onInstalled }) {
   const kept = skillBuildDraftState();
   const [topic, setTopic] = useState(kept.topic);
   const [brief, setBrief] = useState(kept.brief);
@@ -1142,7 +1154,158 @@ function BuildSection({ projects }) {
         </span>`}
       </div>
     </form>
+    <${BuildList} started=${started} onInstalled=${onInstalled} />
   </section>`;
+}
+
+// The status word a build row carries is the fusion peer read — Working,
+// Waiting on you, Failed — so a build in flight or one that died says so
+// without opening its thread. Idle and empty say nothing.
+const BUILD_STATE_TONE = { accent: 'text-accent', muted: 'text-muted', warn: 'text-warn', bad: 'text-bad', faint: 'text-faint' };
+
+// buildRowTitle drops the room-title prefix the builder stamps on, so the
+// row names the topic; a room with no usable title falls back like the
+// thread list's own.
+function buildRowTitle(row) {
+  return (row?.title || '').replace(/^Skill build · /, '') || 'Untitled thread';
+}
+
+// BuildList is the Skill review tab's index of builder rooms: the threads
+// the ordinary list hides as machinery, newest first, paged like the rest
+// of the app. A row opens its room. It loads on mount, re-reads its head
+// quietly on a conversation notice, on a turn opening or ending, and once
+// after a build starts — the started room is saved by a goroutine after the
+// 202, so the post-start read can still miss it; its turn's opening brings
+// the row, and the section's started link covers a build that never opens.
+// An answered empty list renders nothing at all.
+function BuildList({ started, onInstalled }) {
+  const collRef = useRef(null);
+  if (!collRef.current) {
+    const entry = { ctl: null };
+    entry.ctl = createPagedCollection({
+      key: 'skill-builds',
+      paging: 'offset',
+      pageSize: 10,
+      keyOf: (row) => row.id,
+      fetchPage: async ({ offset, limit, signal }) => {
+        const r = await api.conversations(offset, limit, { skillBuilds: true, signal });
+        const items = Array.isArray(r?.data) ? r.data : null;
+        if (items === null) throw new Error('The skill builds list did not come back as a list.');
+        const total = typeof r?.page?.total === 'number' ? r.page.total : items.length;
+        return { items, hasMore: offset + items.length < total };
+      },
+    });
+    collRef.current = entry;
+  }
+  const ctl = collRef.current.ctl;
+  const [snap, setSnap] = useState(() => ctl.getState());
+  useEffect(() => {
+    const push = () => setSnap(ctl.getState());
+    push();
+    const unsub = ctl.subscribe(push);
+    const st = ctl.getState();
+    if (st.params === undefined) void ctl.loadFirst();
+    else void ctl.refreshHead(true);
+    return () => { unsub(); ctl.dispose(); };
+  }, []);
+  // A conversation notice, or a turn opening or ending anywhere, re-reads the
+  // head quietly; a failed quiet read keeps the held rows. `started` changing means this section's own build
+  // just began — one more quiet head read for the room it minted.
+  useFreshness(['conversation', 'activity'], () => { void ctl.refreshHead(true); });
+  const seenStart = useRef(started);
+  useEffect(() => {
+    if (started === seenStart.current) return;
+    seenStart.current = started;
+    void ctl.refreshHead(true);
+  }, [started]);
+
+  const { rows, hasMore, status, error } = snap;
+  if (status === 'idle' && rows.length === 0) return null;
+  if (status === 'error' && rows.length === 0) {
+    return html`<div class="mt-3"><${ErrorBlock} title=${BUILD_LIST_FAILED} message=${error} onRetry=${() => void ctl.loadFirst()} /></div>`;
+  }
+  return html`<div class="mt-3">
+    <h4 class="text-sm font-medium">${BUILD_LIST}</h4>
+    ${status === 'loading' && rows.length === 0 && html`<div class="mt-2 flex flex-col gap-2" aria-busy="true">
+      ${[1, 2].map((i) => html`<div key=${i} class="skeleton h-14 rounded-xl"></div>`)}
+    </div>`}
+    ${rows.length > 0 && html`<ul class="mt-2 rounded-xl border border-line bg-panel divide-y divide-line">
+      ${rows.map((row) => html`<${BuildRow} key=${row.id} row=${row}
+        refreshHead=${() => ctl.refreshHead(true)} onInstalled=${onInstalled} />`)}
+    </ul>`}
+    ${hasMore && html`<div class="mt-2 flex justify-center">
+      <${Button} kind="ghost" onClick=${() => void ctl.loadNext()}>Load more</${Button}>
+    </div>`}
+    ${status === 'error' && rows.length > 0 && html`<p class="mt-2 text-xs text-bad text-center">Couldn’t refresh — <button type="button" class="underline" onClick=${() => void ctl.refreshHead(true)}>Retry</button></p>`}
+  </div>`;
+}
+
+// BuildRow is one builder room on the builds list. At rest — the state word
+// Idle, empty, or Failed — it says what the build came to: the installed
+// skill, the refusal's reason, or that nothing was submitted. A refused
+// build offers Submit again: the same recorded create runs again through
+// the same rules with no model call. While the room works the row shows
+// only its state word — no outcome, no button.
+function BuildRow({ row, refreshHead, onInstalled }) {
+  const state = fusionPeerState(row);
+  const atRest = !state.word || state.word === 'Idle' || state.word === 'Failed';
+  const showState = state.word && state.word !== 'Idle';
+  const serverOutcome = row.build?.outcome || null;
+  // answered is the outcome a submit just returned; it stands until the
+  // head re-read carries one at least as new.
+  const [answered, setAnswered] = useState(null);
+  const outcome = answered && (!serverOutcome || Date.parse(answered.at || '') >= Date.parse(serverOutcome.at || ''))
+    ? answered : serverOutcome;
+  const [busy, setBusy] = useState(false);
+  const [fault, setFault] = useState('');
+  // inFlight guards the same tick a state flag cannot: two clicks before
+  // the re-render still send one request.
+  const inFlight = useRef(false);
+
+  const submit = async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    setFault('');
+    try {
+      const r = await api.submitSkillBuild(row.id);
+      const o = r?.outcome || null;
+      setAnswered(o);
+      void refreshHead?.();
+      if (o?.result === 'installed') {
+        toast(buildInstalledNotice(o.skill));
+        onInstalled?.();
+      } else {
+        toast(BUILD_STILL_REFUSED);
+      }
+    } catch (err) {
+      setFault(errorText(err));
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  };
+
+  const refused = atRest && outcome?.result === 'refused';
+  return html`<li class="px-4 py-3.5">
+    <div class="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+      <div class="min-w-0 flex-1 flex flex-col gap-1">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="text-sm font-medium break-words">${buildRowTitle(row)}</span>
+          ${row.updatedAt && html`<span class="text-xs text-faint">${relTime(row.updatedAt)}</span>`}
+          ${showState && html`<span class=${cx('text-xs', BUILD_STATE_TONE[state.tone] || 'text-muted')}>${state.word}</span>`}
+        </div>
+        ${atRest && outcome?.result === 'installed' && html`<p class="text-xs text-muted break-words">Installed as <span class="font-mono">${outcome.skill}</span></p>`}
+        ${refused && html`<p class="text-xs text-warn break-words">Not installed: ${outcome.reason}</p>`}
+        ${atRest && !outcome && (state.word === 'Idle' || !state.word) && html`<p class="text-xs text-faint">${BUILD_NO_SKILL}</p>`}
+      </div>
+      <div class="flex items-center gap-3 shrink-0 self-center sm:self-auto">
+        ${refused && html`<${Button} class="h-7 px-2 text-xs" busy=${busy} onClick=${submit}>${busy ? BUILD_SUBMITTING : BUILD_SUBMIT_AGAIN}</${Button}>`}
+        <a class="text-xs text-accent hover:underline" href=${'#/c/' + encodeURIComponent(row.id)}>${BUILD_OPEN_THREAD}</a>
+      </div>
+    </div>
+    ${fault && html`<p class="mt-1 text-xs text-bad break-words">${fault}</p>`}
+  </li>`;
 }
 
 // ChangesSection lists the changes the loop applied, newest first. It loads on

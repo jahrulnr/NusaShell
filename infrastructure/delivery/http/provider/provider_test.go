@@ -478,8 +478,10 @@ func TestDeleteProviderSurvivesRequestCancellation(t *testing.T) {
 // The catalog's raw rate map survives the whole path: a declared all-zero
 // card reads free:true with a non-nil zero pricing, a charge outside the
 // four token fields keeps otherCharges, and a missing, empty, or invalid
-// card stays undeclared — no pricing key, free:false. A read→write
-// round-trip of those stored states preserves each.
+// card stays undeclared — no pricing key; on this loopback endpoint the
+// undeclared ones still read free:true because a model on this machine
+// costs nothing. A read→write round-trip of those stored states preserves
+// each.
 func TestProviderCatalogPricingSurvivesSaveAndRead(t *testing.T) {
 	// catalogEmpty makes the upstream answer an empty catalog, so the
 	// rewrite below cannot re-derive a pricing state a broken write lost.
@@ -500,7 +502,9 @@ func TestProviderCatalogPricingSurvivesSaveAndRead(t *testing.T) {
 			{"id":"fixture/zero-with-unknown-addon","pricing":{"prompt":"0","completion":"0","image":"-1"}},
 			{"id":"fixture/unknown"},
 			{"id":"fixture/empty","pricing":{}},
-			{"id":"fixture/invalid","pricing":{"prompt":"not-a-number"}}
+			{"id":"fixture/invalid","pricing":{"prompt":"not-a-number"}},
+			{"id":"fixture/suffix-free:free"},
+			{"id":"fixture/suffix-high:free-high"}
 		]}`))
 	}))
 	defer upstream.Close()
@@ -526,10 +530,17 @@ func TestProviderCatalogPricingSurvivesSaveAndRead(t *testing.T) {
 		"fixture/other-charge":            {pricing: true, otherCharges: true},
 		"fixture/paid":                    {pricing: true, inputPerM: 1000},
 		"fixture/paid-with-unknown-addon": {pricing: true, inputPerM: 1000},
-		"fixture/zero-with-unknown-addon": {},
-		"fixture/unknown":                 {},
-		"fixture/empty":                   {},
-		"fixture/invalid":                 {},
+		// The endpoint is loopback, so an undeclared card reads free —
+		// a model on this machine costs nothing (ModelFree).
+		"fixture/zero-with-unknown-addon": {free: true},
+		"fixture/unknown":                 {free: true},
+		"fixture/empty":                   {free: true},
+		"fixture/invalid":                 {free: true},
+		// No declared card: the id's ":free"/"-free" suffix decides —
+		// "free-high" ends in neither, and the loopback endpoint makes
+		// it free anyway.
+		"fixture/suffix-free:free":      {free: true},
+		"fixture/suffix-high:free-high": {free: true},
 	}
 	readModels := func(t *testing.T) []map[string]any {
 		t.Helper()
@@ -790,5 +801,76 @@ func TestProviderBalanceThresholdsValidation(t *testing.T) {
 	}
 	if _, present := getPair(t); present {
 		t.Fatal("cleared pair still projects")
+	}
+}
+
+// A model on this machine with no declared card reads free — local
+// inference costs nothing — while the same models behind an aggregator
+// or under a cloud tag do not. The dead loopback catalog only proves the
+// record commits; the verdict is read-side (ModelFree over the local
+// verdict the DTO computes once for away and free).
+func TestProviderLocalModelsReadFree(t *testing.T) {
+	app := appprovider.New(repoprovider.NewProviderRepository(t.TempDir(), nil), nil, catalog.New(nil), nil, nil, nil, nil)
+	r := router(Deps{Reads: app, Writes: app})
+
+	models := `[{"id":"qwen3:8b"},{"id":"llama3.2:3b"},{"id":"gpt-oss:120b-cloud"}]`
+	put := func(aggregator string) {
+		t.Helper()
+		doc := `{"name":"Ollama","style":"completion","stream":false,` +
+			`"endpoint":"http://127.0.0.1:11434/v1","aggregator":"` + aggregator + `","models":` + models + `}`
+		rec := doJSON(r, "PUT", "/api/providers/ollama", doc)
+		if rec.Code != 200 {
+			t.Fatalf("put aggregator %q = %d: %s", aggregator, rec.Code, rec.Body.String())
+		}
+	}
+	read := func(id string) map[string]any {
+		t.Helper()
+		rec := do(r, "GET", "/api/providers/ollama")
+		if rec.Code != 200 {
+			t.Fatalf("get = %d: %s", rec.Code, rec.Body.String())
+		}
+		var doc struct {
+			Models []map[string]any `json:"models"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range doc.Models {
+			if m["id"] == id {
+				return m
+			}
+		}
+		t.Fatalf("model %s missing: %v", id, doc.Models)
+		return nil
+	}
+
+	put("")
+	for _, id := range []string{"qwen3:8b", "llama3.2:3b"} {
+		m := read(id)
+		if m["free"] != true {
+			t.Fatalf("%s free = %v, want true on this machine", id, m["free"])
+		}
+		if _, present := m["pricing"]; present {
+			t.Fatalf("%s pricing present: %v", id, m["pricing"])
+		}
+		if a, _ := m["away"].(string); a != "" {
+			t.Fatalf("%s away = %q, want admitted", id, a)
+		}
+	}
+	cloud := read("gpt-oss:120b-cloud")
+	if cloud["free"] != false {
+		t.Fatalf("gpt-oss:120b-cloud free = %v, want false — a cloud tag is not this machine", cloud["free"])
+	}
+	if cloud["away"] != "cloud_model" {
+		t.Fatalf("gpt-oss:120b-cloud away = %v, want cloud_model", cloud["away"])
+	}
+
+	put("omniroute")
+	m := read("qwen3:8b")
+	if m["free"] != false {
+		t.Fatalf("aggregator qwen3:8b free = %v, want false — an aggregator forwards", m["free"])
+	}
+	if m["away"] != "forwards" {
+		t.Fatalf("aggregator qwen3:8b away = %v, want forwards", m["away"])
 	}
 }

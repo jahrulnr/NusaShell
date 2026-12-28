@@ -239,7 +239,60 @@ test('M8 the empty states keep their copy', async () => {
     assert.ok(freeToggle, 'the Free models only toggle is missing');
     freeToggle.click();
     await sleep(30);
-    await until(() => dialog().textContent.includes('This provider declares no free models.'), 'the no-free-models copy did not render');
+    await until(() => dialog().textContent.includes('No free model from this provider.'), 'the no-free-models copy did not render');
+  } finally { unmount(host); }
+});
+
+test('M8b rows show the three-state price; the badge title says which free', async () => {
+  const host = await mountDialog(prov('m8b', [
+    model('free-zero', 'Free Zero', { free: true, pricing: { inputPerMillionUsd: 0, outputPerMillionUsd: 0 }, away: 'cloud_provider' }),
+    model('free-name', 'Free Name', { free: true, away: 'cloud_provider' }),
+    model('paid-one', 'Paid One', { free: false, pricing: { inputPerMillionUsd: 1, outputPerMillionUsd: 2 }, away: 'cloud_provider' }),
+    model('other-one', 'Other One', { free: false, pricing: { otherCharges: true }, away: 'cloud_provider' }),
+    model('unknown-a', 'Unknown A', { away: 'cloud_provider' }),
+    model('local-one', 'Local One', { free: true, away: '' }),
+  ]));
+  try {
+    const rowOf = (name) => [...dialog().querySelectorAll('[data-windowed-row]')]
+      .find((r) => r.textContent.includes(name));
+    // The Free badge carries the reason; a free row shows no second label.
+    const zeroBadge = [...rowOf('Free Zero').querySelectorAll('span')].find((s) => s.textContent === 'Free');
+    assert.equal(zeroBadge?.getAttribute('title'), 'The provider lists a price of $0');
+    const nameBadge = [...rowOf('Free Name').querySelectorAll('span')].find((s) => s.textContent === 'Free');
+    assert.equal(nameBadge?.getAttribute('title'), 'Free by its name; the provider lists no price');
+    const localBadge = [...rowOf('Local One').querySelectorAll('span')].find((s) => s.textContent === 'Free');
+    assert.equal(localBadge?.getAttribute('title'), 'Runs on this machine');
+    assert.ok(!rowOf('Free Zero').textContent.includes('$0 in'), 'a free row doubled its price label');
+    // Every other row shows its verdict at the right; the local model is
+    // free by the server's verdict, so it carries the badge, not a label.
+    assert.ok(rowOf('Paid One').textContent.includes('$1 in · $2 out'), 'the priced row lost its label');
+    assert.ok(rowOf('Other One').textContent.includes('Paid'), 'the other-charges row is not Paid');
+    assert.ok(rowOf('Unknown A').textContent.includes('No price listed'), 'the unknown row did not say so');
+    assert.ok(!rowOf('Local One').textContent.includes('No price listed'), 'a local model was labelled');
+
+    // The free filter keeps the three free rows — including the local one —
+    // and reports what it hid: unknown-a only; paid and other-charges
+    // declare a card.
+    const freeToggle = [...dialog().querySelectorAll('button')].find((b) => b.textContent.includes('Free models only'));
+    freeToggle.click();
+    await sleep(30);
+    assert.ok(dialog().textContent.includes('1 model without a price is hidden.'), 'the hidden count is missing or wrong');
+    assert.ok(!dialog().textContent.includes('2 models without a price'), 'priced models were counted');
+  } finally { unmount(host); }
+});
+
+test('M8c the free filter empty state is followed by the hidden count', async () => {
+  const host = await mountDialog(prov('m8c', [
+    model('unknown-a', 'Unknown A', { away: 'cloud_provider' }),
+    model('unknown-b', 'Unknown B', { away: 'cloud_provider' }),
+    model('local-paid', 'Local Paid', { free: false, pricing: { inputPerMillionUsd: 1, outputPerMillionUsd: 2 }, away: '' }),
+  ]));
+  try {
+    const freeToggle = [...dialog().querySelectorAll('button')].find((b) => b.textContent.includes('Free models only'));
+    freeToggle.click();
+    await sleep(30);
+    await until(() => dialog().textContent.includes('No free model from this provider.'), 'the empty state did not render');
+    assert.ok(dialog().textContent.includes('2 models without a price are hidden.'), 'the hidden count is missing or wrong');
   } finally { unmount(host); }
 });
 

@@ -82,7 +82,7 @@ func TestAgentFinishedEventCarriesTelemetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	telemetry := valueobject.AgentTurnTelemetry{TTFTMS: 80, OutputEstimate: 12, OutputSpanMS: 900}
+	telemetry := valueobject.AgentTurnTelemetry{TTFTMS: 80, StreamedTokens: 12, ModelMS: 900}
 	cost := 0.0025
 	ev := NewAgentFinishedEvent(enum.FinishReasonStop, u, telemetry, &cost)
 	if ev.Kind() != enum.TurnEventFinished || ev.FinishReason() != enum.FinishReasonStop {

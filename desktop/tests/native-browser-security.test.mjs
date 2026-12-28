@@ -171,7 +171,7 @@ const setup = (t, options = {}) => {
   return made;
 };
 
-const navArgs = (tabId, url) => ({ roomId: ROOM, tabId, url });
+const navArgs = (tabId, url) => ({ roomId: ROOM, tabId, url, wait: true });
 // openAt is the two-step open the bridge now exposes: open commits
 // about:blank, navigate loads the first real page.
 const openAt = async (nb, url, profile = PROFILE) => {

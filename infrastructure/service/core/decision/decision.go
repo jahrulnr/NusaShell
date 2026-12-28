@@ -30,6 +30,14 @@ type question struct {
 	Criteria     map[string]string `json:"criteria"`
 }
 
+// stateMessage is the wire shape of one trajectory message: the request's
+// state is the question's messages as role/content pairs. The adapter
+// owns the wire format; the domain type carries no JSON tags.
+type stateMessage struct {
+	Role    enum.Role `json:"role"`
+	Content string    `json:"content"`
+}
+
 type Service struct{ c *coremedia.Client }
 
 func New(c *coremedia.Client) *Service { return &Service{c: c} }
@@ -55,11 +63,15 @@ func (s *Service) Choose(ctx context.Context, prov *aggregate.Provider, key stri
 	if enum.OpenRouter.MatchesEndpoint(prov.Endpoint()) {
 		path = "/api/alpha/decisions"
 	}
+	state := make([]stateMessage, len(q.State))
+	for i, m := range q.State {
+		state[i] = stateMessage{Role: m.Role, Content: m.Content}
+	}
 	body, err := coremedia.JSON(struct {
 		Model     string              `json:"model"`
-		State     any                 `json:"state"`
+		State     []stateMessage      `json:"state"`
 		Questions map[string]question `json:"questions"`
-	}{model.ID(), q.State, map[string]question{
+	}{model.ID(), state, map[string]question{
 		answerKey: {Type: "choice", Instructions: q.Instructions, Criteria: q.Criteria},
 	}})
 	if err != nil {

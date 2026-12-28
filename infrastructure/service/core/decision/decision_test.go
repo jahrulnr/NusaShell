@@ -49,7 +49,10 @@ func model(id string) entity.Model {
 
 func choiceQuestion() valueobject.ChoiceQuestion {
 	return valueobject.ChoiceQuestion{
-		State:        map[string]any{"checkpoint": "input", "subject": "hello"},
+		State: []valueobject.DecisionMessage{
+			{Role: enum.RoleSystem, Content: "the policy"},
+			{Role: enum.RoleUser, Content: `{"checkpoint":"input","subject":"hello"}`},
+		},
 		Instructions: "judge it",
 		Criteria:     map[string]string{"allow": "fine", "deny": "harmful", "escalate": "unsure"},
 	}
@@ -65,8 +68,11 @@ func TestChoosePostsTheDecisionsShape(t *testing.T) {
 			t.Errorf("%s %s auth %q", r.Method, r.URL.Path, r.Header.Get("Authorization"))
 		}
 		var body struct {
-			Model     string `json:"model"`
-			State     any    `json:"state"`
+			Model string `json:"model"`
+			State []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"state"`
 			Questions map[string]struct {
 				Type         string            `json:"type"`
 				Instructions string            `json:"instructions"`
@@ -79,8 +85,8 @@ func TestChoosePostsTheDecisionsShape(t *testing.T) {
 		if body.Model != "decide-1" {
 			t.Errorf("model = %q", body.Model)
 		}
-		state, _ := body.State.(map[string]any)
-		if state["checkpoint"] != "input" || state["subject"] != "hello" {
+		if len(body.State) != 2 || body.State[0].Role != "system" || body.State[0].Content != "the policy" ||
+			body.State[1].Role != "user" || body.State[1].Content != `{"checkpoint":"input","subject":"hello"}` {
 			t.Errorf("state = %v", body.State)
 		}
 		if len(body.Questions) != 1 {
@@ -223,8 +229,20 @@ func TestChooseSpeaksSystemOneOnAnyHost(t *testing.T) {
 	if body["model"] != "m" {
 		t.Fatalf("body = %v", body)
 	}
+	state, _ := body["state"].([]any)
+	if len(state) != 2 {
+		t.Fatalf("state = %v", body["state"])
+	}
+	msg := func(i int) map[string]any {
+		m, _ := state[i].(map[string]any)
+		return m
+	}
+	if msg(0)["role"] != "system" || msg(0)["content"] != "the policy" ||
+		msg(1)["role"] != "user" || msg(1)["content"] != `{"checkpoint":"input","subject":"hello"}` {
+		t.Fatalf("state = %v", body["state"])
+	}
 	questions, _ := body["questions"].(map[string]any)
-	if q, _ := questions["answer"].(map[string]any); q["type"] != "choice" {
+	if q, _ := questions["answer"].(map[string]any); q["type"] != "choice" || q["instructions"] != "judge it" {
 		t.Fatalf("questions = %v", body["questions"])
 	}
 	// Usage, cost, confidence, and probabilities are all optional off

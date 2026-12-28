@@ -22,6 +22,9 @@
     Binary only, no scheduled task:
         powershell -ExecutionPolicy Bypass -File install.ps1 -NoService
 
+    Without the question about importing NusaMation data:
+        powershell -ExecutionPolicy Bypass -File install.ps1 -NoMigrate
+
     Uninstall (keeps config and data):
         powershell -ExecutionPolicy Bypass -File install.ps1 -Uninstall
 
@@ -31,6 +34,7 @@
 param(
     [string]$Version,
     [switch]$NoService,
+    [switch]$NoMigrate,
     [switch]$Uninstall,
     [switch]$Desktop,
     [switch]$NoDesktop
@@ -212,6 +216,7 @@ try {
     # way install.sh works on Linux.
     $installArgs = @('serve', 'install')
     if ($NoService) { $installArgs += '--no-service' }
+    if ($NoMigrate) { $installArgs += '--no-migrate' }
     & (Join-Path $tmp $assetName) @installArgs
     if ($LASTEXITCODE -ne 0) { throw "serve install exited with code $LASTEXITCODE" }
 }

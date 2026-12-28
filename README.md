@@ -62,7 +62,7 @@ Every clip is a real session in the WebUI, not a mock-up.
 
 ### Install a release
 
-**Linux / macOS**
+**Linux / macOS / Git Bash on Windows**
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/jahrulnr/NusaShell/master/scripts/install.sh | bash

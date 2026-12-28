@@ -251,7 +251,23 @@ pageH:Math.max(de?de.scrollHeight:0,document.body?document.body.scrollHeight:0)}
 // comment, screenshot} — for the status read. While a pick stands no new pick
 // records, the hover stays dark, and the card's own events never reach
 // the picker listeners; the web side's clear consumes both records.
-const AnnotatePicker = `(() => {
+//
+// The card and the hover chip follow NusaShell's own theme: the
+// AnnotatePicker expression stores the theme on
+// window.__nusaAnnotateTheme before the installer runs — ahead of the
+// already-installed guard, so arming again under another theme retints
+// the next card — and one palette below is read each time the chip is
+// shown and each time a card opens. Any theme value but "light" reads
+// as dark.
+const annotatePickerJS = `(() => {
+  const NUSA_PALS = {
+    dark: {bg:'#2e2e2e', line:'#4a4945', fg:'#e8e6e3', muted:'#b8b5b0', field:'#1f1f1f', hover:'#3a3a39', accent:'#5fb8a6', accentHover:'#6fc6b4', accentFg:'#0d1f1b', shadow:'0 12px 32px rgba(0,0,0,.45)'},
+    light: {bg:'#ffffff', line:'#cfccc5', fg:'#1d1c1a', muted:'#565450', field:'#ffffff', hover:'#ebe9e5', accent:'#1d6a5b', accentHover:'#185a4d', accentFg:'#ffffff', shadow:'0 12px 32px rgba(0,0,0,.12)'}
+  };
+  const pal = () => {
+    const t = window.__nusaAnnotateTheme === 'light' ? 'light' : 'dark';
+    return {name: t, p: NUSA_PALS[t]};
+  };
   const prev = window.__nusaAnnotatePicker;
   if (prev && prev.offs) return true;
   if (typeof prev === 'function') {
@@ -267,11 +283,9 @@ const AnnotatePicker = `(() => {
   const box = document.createElement('div');
   box.setAttribute('style', 'position:fixed;display:none;box-sizing:border-box;border:2px solid #5fb8a6;background:color-mix(in srgb,#5fb8a6 3%,transparent);box-shadow:inset 0 0 0 1px rgba(255,255,255,.28);border-radius:3px;pointer-events:none;' + (rm ? '' : 'transition:opacity 150ms cubic-bezier(0.23,1,0.32,1);'));
   const chip = document.createElement('div');
-  chip.setAttribute('style', 'position:fixed;display:none;max-width:16rem;height:18px;line-height:18px;padding:0 6px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;background:#fff;color:rgb(28,28,28);box-shadow:0 2px 4px -1px rgba(0,0,0,.08);border-radius:4px;font:11px/18px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;pointer-events:none;');
+  chip.setAttribute('style', 'position:fixed;display:none;max-width:16rem;height:18px;line-height:18px;padding:0 6px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;border-radius:4px;font:11px/18px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;pointer-events:none;');
   const chipTag = document.createElement('span');
-  chipTag.setAttribute('style', 'color:rgb(28,28,28);');
   const chipLabel = document.createElement('span');
-  chipLabel.setAttribute('style', 'color:rgb(125,125,125);');
   chip.appendChild(chipTag); chip.appendChild(chipLabel);
   host.appendChild(box); host.appendChild(chip);
   (document.documentElement || document.body).appendChild(host);
@@ -284,6 +298,11 @@ const AnnotatePicker = `(() => {
     box.style.background = 'color-mix(in srgb,#5fb8a6 3%,transparent)';
   };
   const showChip = (x, y, tag, text) => {
+    const cp = pal().p;
+    chip.style.background = cp.bg;
+    chip.style.boxShadow = '0 0 0 1px ' + cp.line + ',0 2px 4px -1px rgba(0,0,0,.08)';
+    chipTag.style.color = cp.fg;
+    chipLabel.style.color = cp.muted;
     chip.style.display = 'block';
     chipTag.textContent = tag;
     chipLabel.textContent = text ? ' ' + text : '';
@@ -383,7 +402,26 @@ const AnnotatePicker = `(() => {
       chost.addEventListener(t, (e) => e.stopPropagation());
     }
     const root = chost.attachShadow({mode: 'open'});
-    root.innerHTML = '<style>.nac-card{position:fixed;width:264px;box-sizing:border-box;margin:0;padding:10px;background:#fff;color:rgb(28,28,28);border:1px solid rgba(0,0,0,.1);border-radius:10px;box-shadow:0 10px 28px rgba(0,0,0,.2);font:13px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;z-index:2147483647;pointer-events:auto}.nac-head{margin-bottom:8px;font:600 11px/1.3 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:rgb(100,100,100);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.nac-ta{display:block;width:100%;box-sizing:border-box;margin:0;resize:none;border:1px solid rgba(0,0,0,.15);border-radius:6px;padding:6px 8px;font:13px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;color:inherit;background:#fff;outline:none}.nac-ta:focus{border-color:#5fb8a6;box-shadow:0 0 0 2px rgba(95,184,166,.25)}.nac-shot{display:flex;align-items:center;gap:6px;margin-top:8px;font-size:12px;color:rgb(100,100,100);cursor:pointer;user-select:none}.nac-shot input{margin:0}.nac-btns{display:flex;justify-content:flex-end;gap:8px;margin-top:10px}.nac-btns button{padding:5px 12px;font:12px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif;color:rgb(28,28,28);background:#fff;border:1px solid rgba(0,0,0,.15);border-radius:6px;cursor:pointer}.nac-btns button:hover{background:rgb(246,246,246)}.nac-btns .nac-add{background:#5fb8a6;border-color:#5fb8a6;color:#fff}.nac-btns .nac-add:hover{background:#54a996}</style>' +
+    const th = pal();
+    const cp = th.p;
+    // :host{all:initial} keeps every inherited page style — caret-color,
+    // cursor, fonts — out of the shadow root; the host's own inline
+    // style still wins for position, z-index, and pointer-events.
+    const css = ':host{all:initial}' +
+      '.nac-card{position:fixed;width:264px;box-sizing:border-box;margin:0;padding:10px;background:' + cp.bg + ';color:' + cp.fg + ';border:1px solid ' + cp.line + ';border-radius:10px;box-shadow:' + cp.shadow + ';font:13px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;color-scheme:' + th.name + ';cursor:default;text-align:left;z-index:2147483647;pointer-events:auto}' +
+      '.nac-head{margin-bottom:8px;font:600 11px/1.3 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:' + cp.muted + ';white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
+      '.nac-ta{display:block;width:100%;box-sizing:border-box;margin:0;resize:none;border:1px solid ' + cp.line + ';border-radius:6px;padding:6px 8px;font:13px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;color:' + cp.fg + ';background:' + cp.field + ';caret-color:' + cp.fg + ';outline:none;cursor:text}' +
+      '.nac-ta::placeholder{color:' + cp.muted + ';opacity:1}' +
+      '.nac-ta:focus{border-color:' + cp.accent + ';box-shadow:0 0 0 2px color-mix(in srgb,' + cp.accent + ' 25%,transparent)}' +
+      '.nac-shot{display:flex;align-items:center;gap:6px;margin-top:8px;font-size:12px;color:' + cp.muted + ';cursor:pointer;user-select:none}' +
+      '.nac-shot input{margin:0;accent-color:' + cp.accent + '}' +
+      '.nac-btns{display:flex;justify-content:flex-end;gap:8px;margin-top:10px}' +
+      '.nac-btns button{padding:5px 12px;font:12px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif;color:' + cp.fg + ';background:' + cp.bg + ';border:1px solid ' + cp.line + ';border-radius:6px;cursor:pointer}' +
+      '.nac-btns button:hover{background:' + cp.hover + '}' +
+      '.nac-btns .nac-add{background:' + cp.accent + ';border-color:' + cp.accent + ';color:' + cp.accentFg + '}' +
+      '.nac-btns .nac-add:hover{background:' + cp.accentHover + ';border-color:' + cp.accentHover + '}' +
+      '.nac-btns button:focus-visible,.nac-shot input:focus-visible{outline:2px solid ' + cp.accent + ';outline-offset:2px}';
+    root.innerHTML = '<style>' + css + '</style>' +
       '<div class="nac-card" style="left:0;top:0">' +
       '<div class="nac-head"></div>' +
       '<textarea class="nac-ta" rows="2" maxlength="2000" placeholder="Comment for the agent…"></textarea>' +
@@ -508,6 +546,16 @@ const AnnotatePicker = `(() => {
   return true;
 })()`
 
+// AnnotatePicker answers the install expression for one theme: the
+// theme lands on window.__nusaAnnotateTheme first — before the
+// installer's already-installed guard, so a re-arm under another theme
+// retints the next card without reinstalling — and the comma keeps the
+// pair a single expression whose value is the installer's answer.
+func AnnotatePicker(theme string) string {
+	themeJSON, _ := json.Marshal(theme)
+	return `(window.__nusaAnnotateTheme = ` + string(themeJSON) + `,` + annotatePickerJS + `)`
+}
+
 // AnnotatePickerOff removes every listener the install added, takes the
 // overlay and the comment card down, and deletes the recorded pick and
 // its result. A picker installed by an older build stored the click
@@ -521,6 +569,7 @@ const AnnotatePickerOff = `(() => {
     window.removeEventListener('click', p, true);
   }
   delete window.__nusaAnnotatePicker;
+  delete window.__nusaAnnotateTheme;
   const o = document.getElementById('__nusaAnnotateOverlay');
   if (o) o.remove();
   const c = document.getElementById('__nusaAnnotateCard');

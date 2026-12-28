@@ -103,6 +103,20 @@ func (r *liveRoom) Workers(ctx context.Context, parentID string) ([]drepo.Conver
 	return out, nil
 }
 
+func (r *liveRoom) SkillBuilds(ctx context.Context) ([]drepo.ConversationInfo, error) {
+	rows, err := r.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []drepo.ConversationInfo
+	for _, i := range rows {
+		if !i.Build.IsZero() {
+			out = append(out, i)
+		}
+	}
+	return out, nil
+}
+
 func (r *liveRoom) History(context.Context, string, int, int) ([]entity.Message, error) {
 	if r.histErr != nil {
 		return nil, r.histErr

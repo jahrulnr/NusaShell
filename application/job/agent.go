@@ -401,6 +401,22 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		}
 	}()
 	promptInputs := []entity.Message{input}
+	// Unread background finishes ride the prompt as app context. The closure
+	// remembers the records it rendered so the turn can acknowledge those once
+	// the conversation saved; a failed attempt or a rate-limit retry clears
+	// nothing, and the next prompt reads the same records again.
+	var renderedCompletions []dservice.Completion
+	var completions func() string
+	if !follow && d.Completions != nil {
+		completions = func() string {
+			pending := d.Completions.PendingCompletions(convID)
+			if len(pending) == 0 {
+				return ""
+			}
+			renderedCompletions = pending
+			return RenderCompletions(pending)
+		}
+	}
 	for {
 		if perr := waitAgentPause(ctx, agent.ID(), conv.ModelID(), conv.Upstream(), release); perr != nil {
 			ClearAgentHold(convID)
@@ -538,7 +554,7 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		if follow {
 			err = d.AgentRuntime.Follow(promptCtx, dservice.AgentFollow{Agent: agent, Conversation: conv, Workspace: dir, Elicit: elicit}, emit, approve)
 		} else {
-			err = d.AgentRuntime.Prompt(promptCtx, dservice.AgentPrompt{Agent: agent, Conversation: conv, Transcript: writeTranscript, Workspace: dir, Inputs: promptInputs, Model: attempted, Persona: persona, ProjectInstructions: projectInstructions, ContactBrief: contactBrief, ExtraFolders: extra, RoomFolders: roomFolders, MCPServers: servers, Options: agent.SessionOptions(picks), Elicit: elicit, OnStarted: started, Origin: origin, AlwaysAsk: restricted, GuardFeedback: guardFeedback}, emit, approve)
+			err = d.AgentRuntime.Prompt(promptCtx, dservice.AgentPrompt{Agent: agent, Conversation: conv, Transcript: writeTranscript, Workspace: dir, Inputs: promptInputs, Model: attempted, Persona: persona, ProjectInstructions: projectInstructions, ContactBrief: contactBrief, ExtraFolders: extra, RoomFolders: roomFolders, MCPServers: servers, Options: agent.SessionOptions(picks), Elicit: elicit, OnStarted: started, Origin: origin, AlwaysAsk: restricted, GuardFeedback: guardFeedback, Completions: completions}, emit, approve)
 		}
 		promptCancel()
 		// The attempt is over: disarm the shadow before the turn's own
@@ -575,38 +591,39 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 			return nil
 		}
 		applied, invalidated := applyTurnReturn(conv, pending, err)
-		// The reply's speed estimate divides by the span the attempt's
-		// answer text arrived over — the last finished report's measured
-		// protocol-boundary span, the same number the ledger row records.
-		var outputSpanMS int64
-		for i := len(pending) - 1; i >= 0; i-- {
-			if pending[i].Kind() == enum.TurnEventFinished {
-				outputSpanMS = pending[i].AgentTelemetry().OutputSpanMS
-				break
+		// What this attempt measured, for the ledger row and the reply's stats:
+		// the usage its finished reports carried (the same reports
+		// applyTurnReturn just replayed onto the room) and the
+		// timings beside it.
+		var usage valueobject.Usage
+		var telemetry valueobject.AgentTurnTelemetry
+		for _, ev := range pending {
+			if ev.Kind() == enum.TurnEventFinished {
+				usage = usage.Add(ev.Usage())
+				report := ev.AgentTelemetry()
+				report.ModelMS += telemetry.ModelMS
+				report.StreamedTokens += telemetry.StreamedTokens
+				telemetry = report
 			}
 		}
+		generated, estimated := telemetry.GeneratedTokens(usage.OutputTokens())
 		// Telemetry: one row per Prompt attempt, before any retry branch
-		// can continue the loop — a retried attempt is its own row. Usage
-		// is what this attempt's finished reports carried (the same
-		// reports applyTurnReturn just replayed onto the room). Recording
+		// can continue the loop — a retried attempt is its own row. Recording
 		// never breaks the turn, so a failure is swallowed, and the insert
 		// rides WithoutCancel so a canceled turn still records.
 		if d.Calls != nil {
-			var usage valueobject.Usage
 			var rawUsage valueobject.RawTokenUsage
-			var telemetry valueobject.AgentTurnTelemetry
 			var served string
 			var costUSD float64
 			var costSeen bool
 			for _, ev := range pending {
 				if ev.Kind() == enum.TurnEventFinished {
-					usage = usage.Add(ev.Usage())
-					telemetry = ev.AgentTelemetry()
-					if telemetry.RawUsage != (valueobject.RawTokenUsage{}) {
-						rawUsage = telemetry.RawUsage
+					report := ev.AgentTelemetry()
+					if report.RawUsage != (valueobject.RawTokenUsage{}) {
+						rawUsage = report.RawUsage
 					}
-					if telemetry.Model != "" {
-						served = telemetry.Model
+					if report.Model != "" {
+						served = report.Model
 					}
 					if c := ev.CostUSD(); c != nil {
 						costUSD += *c
@@ -623,7 +640,7 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 				Purpose:        enum.CallPurposeTurn,
 				DurationMS:     time.Since(promptStart).Milliseconds(),
 				TTFTMS:         telemetry.TTFTMS,
-				OutputSpanMS:   outputSpanMS,
+				ModelMS:        telemetry.ModelMS,
 				Input:          usage.InputTokens(),
 				CacheRead:      usage.CacheReadTokens(),
 				CacheWrite:     usage.CacheWriteTokens(),
@@ -635,11 +652,16 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 			if served != "" {
 				call.Model = served
 			}
-			// The visible-output count is an estimate only when the agent reported
-			// none; the row says so, so no reader mistakes it for accounting.
-			if call.Output == 0 && telemetry.OutputEstimate > 0 {
-				call.Output = telemetry.OutputEstimate
-				call.OutputEstimated = true
+			// The count is an estimate only when the agent reported none; the
+			// row says so, so no reader mistakes it for accounting. A report
+			// that covers part of the turn stays, but the whole turn's model
+			// time would make a false speed beside it.
+			if estimated {
+				if call.Output == 0 {
+					call.Output, call.OutputEstimated = generated, true
+				} else {
+					call.ModelMS = 0
+				}
 			}
 			// The agent's own reported cost, summed over the attempt's
 			// finished reports; nil when none carried one.
@@ -773,14 +795,8 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		// Only the reply that closed a completed turn carries the turn's
 		// measurement — a failed or interrupted turn records none.
 		if terminal == "completed" && stampIdx >= 0 {
-			answerBytes := 0
-			for i := range added {
-				if added[i].Role() == enum.RoleAssistant {
-					answerBytes += len(added[i].Content())
-				}
-			}
 			stampNoReply(ctx, origin, &added[stampIdx])
-			added[stampIdx].SetTurnStats(valueobject.NewTurnStats(time.Since(promptStart), answerBytes, outputSpanMS))
+			added[stampIdx].SetTurnStats(valueobject.NewTurnStats(time.Since(promptStart), generated, telemetry.ModelMS))
 		}
 		for i := range added {
 			if i == stampIdx {
@@ -804,6 +820,10 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 			return err
 		}
 		ClearAgentHold(convID)
+		if len(renderedCompletions) > 0 {
+			d.Completions.AcknowledgeCompletions(convID, renderedCompletions)
+			renderedCompletions = nil
+		}
 		lastUpdate = 0
 		rateAttempts = 0
 		if steers == nil {

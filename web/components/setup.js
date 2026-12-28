@@ -26,7 +26,7 @@ import {
   PICK_SEARCH, PICK_NOTE, SAY_HELLO, PICK_NO_MATCH, PICK_EMPTY, PICK_FAILED,
   TRY_AGAIN, CHANGE_KEY, SIGN_IN_AGAIN, PICK_OTHER, CONNECT_OTHER, START,
   UTILITY_LABEL, UTILITY_NOTE, NEXT_LABEL, NEXT,
-  KEY_PROVIDERS, providerForKey, priceText,
+  KEY_PROVIDERS, providerForKey, priceText, priceLabel,
   CATALOG_HEADING, CATALOG_SUB, LOOK_AGAIN, COPY, COPIED,
   PROBE_FAILED, PROBE_TIMEOUT, LOGIN_HINT, LOGIN_GENERIC, CHECK_AGAIN, STILL_LOOKING, POLL_DONE,
   PROBE_BUSY, NOT_FOUND, INSTALL_MISSING, POLL,
@@ -431,7 +431,7 @@ function AccountSection({ onAccount, notice }) {
     ${st.error && html`<${ErrorBlock} title="Could not load the sign-in options" message=${st.error} onRetry=${load} />`}
     ${st.status === 'ready' && !st.error && html`<div class=${boxCls}>
       ${st.presets.map((p) => html`<div key=${p.id} class="flex items-center gap-3 px-3.5 py-3">
-        <span class="size-9 shrink-0 rounded-lg bg-raised border border-line grid place-items-center text-muted"><${Icon} name=${slotIcon(p.id)} size=${18} /></span>
+        <span class="size-9 shrink-0 rounded-lg bg-raised border border-line grid place-items-center text-muted"><${Icon} name=${slotIcon(p.id) || 'key'} size=${18} /></span>
         <span class="flex-1 min-w-0"><span class="block text-sm font-medium truncate">${p.title || p.id}</span><span class="block text-xs text-muted">${ACCOUNT_NOTE[p.id] || p.why || ''}</span></span>
         <${Button} class="max-sm:h-10" busy=${busyId === p.id} disabled=${!!busyId && busyId !== p.id} onClick=${() => connect(p)}>${busyId === p.id ? '…' : 'Sign in'}</${Button}>
       </div>`)}
@@ -829,6 +829,10 @@ function PickStep({ target, draft, onBack, onPick }) {
   const freeCount = models.filter((m) => m.free === true).length;
   const showFree = freeCount > 0 && freeCount < models.length;
   const priced = models.some((m) => { const t = priceText(m); return t !== '' && t !== 'Free'; });
+  // Labels earn their place only when the catalog knows a price for
+  // something: an all-unknown provider lists clean names, not a wall of
+  // "No price listed".
+  const anyPriced = models.some((m) => m.free === true || m.pricing);
   const rows = (() => {
     const pool = freeOnly ? models.filter((m) => m.free === true) : models;
     return searchItems(pool, q, { text: modelText });
@@ -837,7 +841,7 @@ function PickStep({ target, draft, onBack, onPick }) {
 
   const renderModelRow = (m) => {
     const on = m.id === sel;
-    const price = priceText(m);
+    const price = anyPriced ? priceLabel(m) : '';
     return html`<div class=${cx('flex items-center gap-3 px-3.5 py-2.5 border-l-2',
       on ? 'bg-hover border-accent' : cx('border-transparent', m.id === active ? 'bg-hover' : 'hover:bg-hover'))}>
       <span class="flex-1 min-w-0"><span class="block text-sm font-medium truncate">${m.name || m.id}</span><span class="block text-xs text-faint font-mono truncate">${m.id}</span></span>

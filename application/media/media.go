@@ -598,16 +598,12 @@ func (a *App) Capabilities(ctx context.Context, providerID, modelID string, refr
 // told apart. With no embedding model set it answers nothing and no
 // error: callers without vectors fall back to text search.
 func (a *App) Embed(ctx context.Context, texts []string, purpose dservice.EmbedPurpose) (vectors [][]float32, model string, err error) {
-	roles, err := a.roles()
-	if err != nil {
-		return nil, "", apperror.New(500, "could not read the model settings", err)
-	}
-	if a.adapters.Embedding == nil || roles.Embedding.ProviderID == "" || roles.Embedding.ModelID == "" {
-		return nil, "", nil
-	}
-	prov, m, err := a.resolve(ctx, "embedding", enum.ModelTypeEmbedding, func(r Roles) Assignment { return r.Embedding })
+	prov, m, err := a.resolveEmbedding(ctx)
 	if err != nil {
 		return nil, "", err
+	}
+	if prov == nil {
+		return nil, "", nil
 	}
 	if a.gate != nil {
 		if err := a.gate.Admit(ctx, prov, m); err != nil {
@@ -622,7 +618,36 @@ func (a *App) Embed(ctx context.Context, texts []string, purpose dservice.EmbedP
 	if err != nil {
 		return nil, "", err
 	}
-	return vectors, prov.ID() + "/" + m.ID(), nil
+	return vectors, modelIdentity(prov, m), nil
+}
+
+// EmbeddingModel names the model the embedding role resolves to,
+// "provider/model" — "" when this build has no embedding adapter or the
+// role is unset, an error when a set role cannot be resolved. It shares
+// Embed's role read and catalog/type validation but never checks
+// admission, refreshes bearer credentials, or calls the provider:
+// callers key stored vectors by the answer without paying for an embed.
+func (a *App) EmbeddingModel(ctx context.Context) (string, error) {
+	prov, model, err := a.resolveEmbedding(ctx)
+	if err != nil || prov == nil {
+		return "", err
+	}
+	return modelIdentity(prov, model), nil
+}
+
+// resolveEmbedding reads the embedding role once and loads what it
+// names. A nil provider with no error means embedding is off — no
+// adapter in this build or no assignment — and callers treat that as
+// "nothing to embed on", not a failure.
+func (a *App) resolveEmbedding(ctx context.Context) (*aggregate.Provider, entity.Model, error) {
+	roles, err := a.roles()
+	if err != nil {
+		return nil, entity.Model{}, apperror.New(500, "could not read the model settings", err)
+	}
+	if a.adapters.Embedding == nil || roles.Embedding.ProviderID == "" || roles.Embedding.ModelID == "" {
+		return nil, entity.Model{}, nil
+	}
+	return a.resolveAssignment(ctx, "embedding", enum.ModelTypeEmbedding, roles.Embedding)
 }
 
 // Rerank scores documents against query on the rerank role's model, one

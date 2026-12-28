@@ -84,25 +84,24 @@ func storedAssistants(t *testing.T, convs repository.Conversation, convID string
 	return out
 }
 
+// buildTool holds the turn, as a build or a search does.
+type buildTool struct{ quietTool }
+
+func (b buildTool) Execute(ctx context.Context, call entity.ToolCall, emit dservice.ToolEmitter) (dservice.ToolResult, error) {
+	time.Sleep(300 * time.Millisecond)
+	return b.quietTool.Execute(ctx, call, emit)
+}
+
 // A tool step then a final answer: only the reply that closed the turn
-// carries the measurement, and its answer tokens cover both steps' text.
-// The streamed deltas — separated in time — give the turn a measurable
-// answer span.
+// carries the measurement. Its tokens are what the provider reported for both
+// requests and its model time is those requests, not the tool between them.
 func TestCompletedTurnStampsReplyStats(t *testing.T) {
 	d, convs := statsDeps(t)
 	conv := statsRoom(t, convs, "room-stats")
 	svc := &statsSvc{respond: func(call int, conv *aggregate.Conversation, on event.TurnEventHandler) error {
-		text := "final answer"
-		if call == 1 {
-			text = "working"
-		}
-		// Stream the step's text in two updates, as an adapter would;
-		// the pause keeps the arrival span measurable in milliseconds.
-		mid := len(text) / 2
-		on(event.NewDeltaEvent(text[:mid]))
-		time.Sleep(6 * time.Millisecond)
-		on(event.NewDeltaEvent(text[mid:]))
-		m, err := entity.NewMessage(enum.RoleAssistant, text)
+		time.Sleep(20 * time.Millisecond)
+		on(event.NewDeltaEvent("final answer"))
+		m, err := entity.NewMessage(enum.RoleAssistant, "final answer")
 		if err != nil {
 			return err
 		}
@@ -117,9 +116,14 @@ func TestCompletedTurnStampsReplyStats(t *testing.T) {
 			m.SetFinishReason(enum.FinishReasonToolCalls)
 		}
 		conv.Append(m)
+		usage, err := valueobject.NewUsage(10, 0, 0, 100*call)
+		if err != nil {
+			return err
+		}
+		conv.AddUsage(usage)
 		return nil
 	}}
-	driver := EnvironmentBundle{Tools: map[string]dservice.Tool{"quiet": quietTool{}}}
+	driver := EnvironmentBundle{Tools: map[string]dservice.Tool{"quiet": buildTool{}}}
 	if err := d.runTurn(t.Context(), conv.ID(), conv, driver, nil, entity.Model{}, svc, nil, nil, valueobject.TurnOrigin{}); err != nil {
 		t.Fatal(err)
 	}
@@ -131,26 +135,22 @@ func TestCompletedTurnStampsReplyStats(t *testing.T) {
 		t.Fatalf("tool-step reply carries stats: %+v", assistants[0].TurnStats())
 	}
 	stats := assistants[1].TurnStats()
-	if stats.IsZero() || stats.DurationMS < 1 {
-		t.Fatalf("final reply stats = %+v, want a recorded duration", stats)
+	if stats.OutputTokens != 300 {
+		t.Fatalf("outputTokens = %d, want both requests' reported 300", stats.OutputTokens)
 	}
-	// "working" + "final answer" = 19 bytes → 19/4 = 4 estimated tokens.
-	if stats.AnswerTokens != 4 {
-		t.Fatalf("answerTokens = %d, want 4 (both steps' text / 4)", stats.AnswerTokens)
-	}
-	if stats.OutputSpanMS <= 0 {
-		t.Fatalf("outputSpanMs = %d, want the measured answer-text span", stats.OutputSpanMS)
+	if stats.ModelMS < 40 || stats.DurationMS-stats.ModelMS < 290 {
+		t.Fatalf("stats = %+v, want both requests timed and the 300ms tool left out", stats)
 	}
 }
 
-// A turn whose answer arrives in a single update — or whose stream only
-// carried reasoning — has no measurable span: the stats record duration
-// and tokens and a zero span, so the footer shows no tok/s.
-func TestCompletedTurnSingleUpdateHasNoSpan(t *testing.T) {
+// A provider that reports no usage leaves an estimate over what streamed,
+// reasoning included, and one update is enough to be measured.
+func TestCompletedTurnEstimatesUnreportedOutput(t *testing.T) {
 	d, convs := statsDeps(t)
 	conv := statsRoom(t, convs, "room-stats-single")
 	svc := &statsSvc{respond: func(call int, conv *aggregate.Conversation, on event.TurnEventHandler) error {
-		on(event.NewReasoningEvent("thinking it over"))
+		time.Sleep(5 * time.Millisecond)
+		on(event.NewReasoningEvent("thinking"))
 		on(event.NewDeltaEvent("final answer"))
 		m, err := entity.NewMessage(enum.RoleAssistant, "final answer")
 		if err != nil {
@@ -162,16 +162,10 @@ func TestCompletedTurnSingleUpdateHasNoSpan(t *testing.T) {
 	if err := d.runTurn(t.Context(), conv.ID(), conv, EnvironmentBundle{}, nil, entity.Model{}, svc, nil, nil, valueobject.TurnOrigin{}); err != nil {
 		t.Fatal(err)
 	}
-	assistants := storedAssistants(t, convs, conv.ID())
-	if len(assistants) != 1 {
-		t.Fatalf("assistant messages = %d, want 1", len(assistants))
-	}
-	stats := assistants[0].TurnStats()
-	if stats.IsZero() || stats.DurationMS < 1 || stats.AnswerTokens != 3 {
-		t.Fatalf("stats = %+v, want duration and 3 tokens", stats)
-	}
-	if stats.OutputSpanMS != 0 {
-		t.Fatalf("outputSpanMs = %d, want 0 for a single update", stats.OutputSpanMS)
+	stats := storedAssistants(t, convs, conv.ID())[0].TurnStats()
+	// 8 bytes of reasoning + 12 of answer = 20/4.
+	if stats.OutputTokens != 5 || stats.ModelMS <= 0 {
+		t.Fatalf("stats = %+v, want 5 estimated tokens over a measured time", stats)
 	}
 }
 
@@ -210,15 +204,16 @@ func TestFailedTurnRecordsNoStats(t *testing.T) {
 	}
 }
 
-// A completed agent turn stamps its closing reply with the span the
-// session's finished report measured; a turn whose stream cannot measure
-// one — or that never finished — records none. d.Calls stays nil, so no
+// A completed agent turn stamps its closing reply with the model time and
+// token count the session's finished report measured; a report without them
+// records none. d.Calls stays nil, so no
 // telemetry row is written either way.
 func TestAgentTurnStampsReplyStats(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		promptFn func(ctx context.Context, p dservice.AgentPrompt, on event.TurnEventHandler) error
-		wantSpan int64
+		name       string
+		promptFn   func(ctx context.Context, p dservice.AgentPrompt, on event.TurnEventHandler) error
+		wantModel  int64
+		wantTokens int
 	}{
 		{
 			name: "measured",
@@ -226,7 +221,7 @@ func TestAgentTurnStampsReplyStats(t *testing.T) {
 				on(event.NewDeltaEvent("agent "))
 				on(event.NewDeltaEvent("says done"))
 				on(event.NewAgentFinishedEvent(enum.FinishReasonStop, valueobject.Usage{},
-					valueobject.AgentTurnTelemetry{OutputSpanMS: 12}, nil))
+					valueobject.AgentTurnTelemetry{ModelMS: 12, StreamedTokens: 3}, nil))
 				m, err := entity.NewMessage(enum.RoleAssistant, "agent says done")
 				if err != nil {
 					return err
@@ -235,7 +230,8 @@ func TestAgentTurnStampsReplyStats(t *testing.T) {
 				p.Conversation.Append(m)
 				return nil
 			},
-			wantSpan: 12,
+			wantModel:  12,
+			wantTokens: 3,
 		},
 		{
 			name: "unmeasured",
@@ -249,7 +245,6 @@ func TestAgentTurnStampsReplyStats(t *testing.T) {
 				p.Conversation.Append(m)
 				return nil
 			},
-			wantSpan: 0,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -271,12 +266,8 @@ func TestAgentTurnStampsReplyStats(t *testing.T) {
 			if stats.IsZero() || stats.DurationMS < 1 {
 				t.Fatalf("agent reply stats = %+v, want a recorded duration", stats)
 			}
-			// "agent says done" = 15 bytes → 15/4 = 3 estimated tokens.
-			if stats.AnswerTokens != 3 {
-				t.Fatalf("answerTokens = %d, want 3", stats.AnswerTokens)
-			}
-			if stats.OutputSpanMS != tc.wantSpan {
-				t.Fatalf("outputSpanMs = %d, want %d", stats.OutputSpanMS, tc.wantSpan)
+			if stats.OutputTokens != tc.wantTokens || stats.ModelMS != tc.wantModel {
+				t.Fatalf("stats = %+v, want %d tokens over %d ms", stats, tc.wantTokens, tc.wantModel)
 			}
 		})
 	}

@@ -161,13 +161,18 @@ export function openFileLink(ev) {
       toast('Could not open link: unexpected response', 'error');
       return;
     }
-    // The preview keeps the resolve URL's place — its query minus resolve,
-    // with only the path value swapped for the clean one (no editor line).
+    // The preview keeps the resolve URL's place — its query minus resolve
+    // and from, with the path swapped for the absolute one the server
+    // answered, so links inside the opened document resolve from its own
+    // folder. The line survives only when the suffix named a position on
+    // this same file; a fragment-stripped or renamed answer starts at 0.
     const base = dest.url.split('?')[0];
     const params = new URLSearchParams(dest.url.split('?')[1] || '');
     params.delete('resolve');
-    params.set('path', path);
-    openPreview(`${base}?${params.toString()}`, baseName(path), line, a);
+    params.delete('from');
+    params.set('path', lp.path);
+    const name = baseName(lp.path);
+    openPreview(`${base}?${params.toString()}`, name, name === baseName(a.dataset.file) ? 0 : line, a);
   }).catch((err) => {
     if (seq !== linkSeq || state.route !== routeAtClick) return;
     toast('Could not open link: ' + errorText(err), 'error');
@@ -194,9 +199,10 @@ function kindOf(name, type) {
 }
 
 function usePreview(p) {
-  const [st, setSt] = useState({ status: 'loading' });
+  const [held, setHeld] = useState({ status: 'loading' });
   useEffect(() => {
     if (!p) return;
+    const setSt = (next) => setHeld({ ...next, key: p.key });
     // A diagram preview carries its source; there is nothing to fetch.
     if (p.kind === 'diagram') { setSt({ status: 'ready', kind: 'diagram' }); return; }
     setSt({ status: 'loading' });
@@ -234,7 +240,9 @@ function usePreview(p) {
     })();
     return () => { clearTimeout(timer); ctl.abort(); };
   }, [p?.key]);
-  return st;
+  // The held answer belongs to the preview that read it: a replaced preview
+  // never shows the previous file's text under its own address.
+  return held.key === p?.key ? held : { status: 'loading' };
 }
 
 function Code({ name, text, line, truncated }) {
@@ -269,9 +277,9 @@ function Code({ name, text, line, truncated }) {
   </div>`;
 }
 
-function MarkdownDoc({ text, conversationId }) {
+function MarkdownDoc({ text, url }) {
   const ref = useRef();
-  useEffect(() => { renderInto(ref.current, text, { conversationId }); return () => disposeTree(ref.current); }, [text, conversationId]);
+  useEffect(() => { renderInto(ref.current, text, { docURL: url }); return () => disposeTree(ref.current); }, [text, url]);
   // A linked file opens in this overlay first; a picture or video the
   // document shows inline opens on its own.
   const click = (e) => {
@@ -338,9 +346,6 @@ export function FilePreview() {
     emit();
   };
   if (!p) return null;
-  // A thread's file URL names the room, so a relative path the document
-  // shows resolves in that room's workspace rather than nowhere.
-  const conversationId = /\/api\/conversations\/([^/?#]+)\/files/.exec(p.url || '')?.[1] || '';
   // A file still being attached is a local blob: it downloads as it is.
   // A diagram preview has no URL — it is source the page already holds.
   const download = p.url ? (p.url.startsWith('blob:') ? p.url : p.url + (p.url.includes('?') ? '&' : '?') + 'download=1') : '';
@@ -361,7 +366,7 @@ export function FilePreview() {
       : st.kind === 'image' ? html`<${ZoomView} label="Image" class="h-[62dvh]"><img src=${p.url} alt=${p.name} class="block max-w-none" /></${ZoomView}>`
       : st.kind === 'video' || st.kind === 'audio' ? html`<${Player} key=${p.url} kind=${st.kind} src=${p.url} />`
       : st.kind === 'pdf' ? html`<iframe src=${p.url} title=${p.name} class="w-full h-[70dvh] rounded-lg border border-line bg-white"></iframe>`
-      : st.kind === 'markdown' ? html`<${MarkdownDoc} text=${shownText} conversationId=${conversationId} />`
+      : st.kind === 'markdown' ? html`<${MarkdownDoc} text=${shownText} url=${p.url} />`
       : html`<${Code} name=${p.name} text=${shownText} line=${p.line} truncated=${st.truncated} />`;
   const title = p.line > 0 && st.status === 'ready' && st.kind === 'text'
     ? html`<span class="inline-flex items-center gap-2">${p.name}<span class="text-2xs font-normal text-muted border border-line rounded px-1.5 py-0.5">line ${p.line}</span></span>`

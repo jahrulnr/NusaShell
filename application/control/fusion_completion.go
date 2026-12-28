@@ -15,10 +15,13 @@ import (
 
 // UseSidekickCompletions wires the sink a sidekick's finishes report through
 // — the conversation broker's OnCompletion, which parks the record durably
-// and spends at most the usual machine-turn wake on it. Without it the
-// finished-turn and event hooks below do nothing.
-func (a *App) UseSidekickCompletions(sink dservice.CompletionSink) {
+// and spends at most the usual machine-turn wake on it. read acknowledges
+// an occurrence delivered through the lead's own wait, regardless of when
+// the sink receives it. Without the sink the finished-turn and event hooks
+// do nothing.
+func (a *App) UseSidekickCompletions(sink dservice.CompletionSink, read func(convID string, completions []dservice.Completion)) {
 	a.sidekickSink = sink
+	a.completionRead = read
 }
 
 // SidekickSettled hears a finished turn's fact. The job marks only an actual
@@ -63,8 +66,6 @@ func (a *App) settleSidekickTurn(convID string, continued bool, turnErr error, f
 	detail := "conversationId " + convID + ", no written report"
 	if fact.SidekickReportSeq != nil {
 		detail = fmt.Sprintf("conversationId %s, reportSeq %d", convID, *fact.SidekickReportSeq)
-	} else if fact.SidekickReportID != "" {
-		detail = fmt.Sprintf("conversationId %s, report message %s", convID, fact.SidekickReportID)
 	}
 	a.sidekickSink(info.SidekickOf, dservice.Completion{
 		Source:     "sidekick",
@@ -77,9 +78,10 @@ func (a *App) settleSidekickTurn(convID string, continued bool, turnErr error, f
 
 // SidekickEvent hears one turn event of every room. Only the two moments a
 // sidekick's work parks on the owner — a permission request and a request
-// for input — become completions; tool progress and every other kind return
-// before the room is even read. The gate's room read runs off the turn's
-// goroutine: the hook must return quickly.
+// for input — become completions, and the matching resolution reads that
+// completion again; tool progress and every other kind return before the room
+// is even read. The gate's room read runs off the turn's goroutine: the hook
+// must return quickly.
 func (a *App) SidekickEvent(convID string, ev event.TurnEvent) {
 	if a.sidekickSink == nil {
 		return
@@ -111,7 +113,32 @@ func (a *App) SidekickEvent(convID string, ev event.TurnEvent) {
 				return false
 			})
 		}
+	case enum.TurnEventApprovalResolved:
+		if id := ev.Approval().ID(); id != "" {
+			a.resolvedSidekickRequest(convID, "permission:"+id)
+		}
+	case enum.TurnEventElicitationResolved:
+		if e := ev.Elicitation(); e.ID() != "" {
+			a.resolvedSidekickRequest(convID, "question:"+e.ID())
+		}
 	}
+}
+
+// resolvedSidekickRequest reads a parked request that has since been answered,
+// whether the owner answered it in the sidekick's thread or the lead did. The
+// lead no longer owes a wait for it, so its record must not wake the room for
+// it. Only a live sidekick's request has a lead to read for.
+func (a *App) resolvedSidekickRequest(convID, occurrence string) {
+	if a.completionRead == nil {
+		return
+	}
+	go func() {
+		info, err := a.rooms.Info(a.ctx, convID)
+		if err != nil || !a.activeSidekick(info) {
+			return
+		}
+		a.completionRead(info.SidekickOf, []dservice.Completion{{Source: "sidekick", ID: convID, Occurrence: occurrence}})
+	}()
 }
 
 // gateSidekick reports a parked request once the room proves to be a live

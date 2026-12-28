@@ -18,7 +18,7 @@ export const ROLE_OFF = {
   guard: 'Unassigned: every guarded checkpoint denies until you pick a decision model.',
   embedding: 'With Embedding off, memory recall and thread search match words only.',
   rerank: 'With Rerank off, memory recall results stay in search order.',
-  vision: 'With Vision off, read_media and read_file refuse image descriptions for models that cannot see images.',
+  vision: 'With Vision off, read_media and read_file refuse to describe images and video for models that cannot see them.',
   image: 'With Image off, the image generation tool turns the request away with a note to set it here.',
   video: 'With Video off, the video generation tool turns the request away with a note to set it here.',
   speech: 'With Speech off, the speak tool refuses requests to read text aloud.',
@@ -129,6 +129,9 @@ export const AWAY_REASON = {
   agent: 'Agent',
   // A thread on an SSH machine: agents only ever run on this computer.
   ssh: 'Runs on this computer only',
+  // The move back to this computer rides the next message; until then the
+  // stored thread is still on its machine and refuses an agent.
+  ssh_move: 'Send a message on this computer first',
 };
 
 // The composer's refusal line for a fresh thread: an existing room reads

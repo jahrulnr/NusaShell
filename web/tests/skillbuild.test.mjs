@@ -7,6 +7,7 @@
 import { calls, mockApi, sleep } from './env.mjs';
 import { Ev, doc, installDOM } from './dom.mjs';
 import { flushPagedCache } from './growth.mjs';
+import { resourceChanged } from '../lib/freshness.js';
 import { afterEach, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { html, render } from '/vendor/preact/htm-preact.mjs';
@@ -14,8 +15,8 @@ import { dismissToast, state } from '../lib/store.js';
 import { ConfirmHost } from '../components/ui.js';
 import { Skills } from '../components/skills.js';
 import {
-  BUILD_BRIEF_LABEL, BUILD_HEADING, BUILD_OPEN_THREAD, BUILD_PROJECT_LABEL, BUILD_PROJECT_NONE,
-  BUILD_START, BUILD_STARTED, BUILD_SUB, BUILD_TOPIC_LABEL,
+  BUILD_BRIEF_LABEL, BUILD_HEADING, BUILD_LIST, BUILD_LIST_FAILED, BUILD_NO_SKILL, BUILD_OPEN_THREAD, BUILD_PROJECT_LABEL,
+  BUILD_PROJECT_NONE, BUILD_START, BUILD_STARTED, BUILD_STILL_REFUSED, BUILD_SUB, BUILD_TOPIC_LABEL,
   resetSkillBuildDraft, resetSkillsRoute,
 } from '../lib/skills.js';
 
@@ -61,6 +62,7 @@ const skillsApi = (table = {}) => mockApi({
   'GET /api/settings': {},
   'GET /api/skill-changes': { data: [] },
   'GET /api/skills': page([]),
+  'GET /api/conversations': { data: [], page: { offset: 0, limit: 10, total: 0, hasMore: false } },
   ...table,
 });
 
@@ -225,4 +227,248 @@ test('leaving and returning keeps the last started-build link', async () => {
   await until(() => buildOf(), 'the builder section did not render again');
   const link = [...buildOf().querySelectorAll('a')].find((a) => a.textContent === BUILD_OPEN_THREAD);
   assert.equal(link?.getAttribute('href'), '#/c/' + encodeURIComponent('c_build9'), 'the started link did not survive');
+});
+
+// ---------- the builds list (#476) ----------
+
+// buildListOf is the Builds block inside the builder section — absent
+// entirely when the answered list is empty.
+const buildListOf = () => [...buildOf().querySelectorAll('h4')].find((el) => el.textContent === BUILD_LIST)?.parentElement;
+// The sidebar's own list reads share the route, so only skillBuilds counts.
+const buildCalls = () => calls.filter((c) => c.method === 'GET' && c.url.startsWith('/api/conversations?') && c.url.includes('skillBuilds=true'));
+const buildRow = (id, title, extra = {}) => ({
+  id, title, updatedAt: '2025-06-01T10:00:00Z', lifecycle: 'idle', ...extra,
+});
+const convPage = (items, { offset = 0, limit = 10, total } = {}) => ({
+  data: items,
+  page: { offset, limit, total: total ?? items.length, hasMore: offset + items.length < (total ?? items.length) },
+});
+
+test('the builds list asks for skillBuilds and renders rows with stripped titles, states, and links', async () => {
+  skillsApi({
+    'GET /api/conversations': convPage([
+      buildRow('c_fail', 'Skill build · tidy exports', { lifecycle: 'failed' }),
+      buildRow('c_work', 'Skill build · name charts', { activeTurnId: 't1' }),
+      buildRow('c_idle', 'Skill build · quiet study'),
+      buildRow('c_plain', 'A room without the prefix'),
+    ]),
+  });
+  mount();
+  await until(() => buildListOf(), 'the builds list did not render');
+  const req = buildCalls()[0];
+  assert.ok(req.url.includes('skillBuilds=true'), `the list request lacked skillBuilds: ${req.url}`);
+  assert.ok(req.url.includes('offset=0') && req.url.includes('limit=10'), `the list request lacked paging: ${req.url}`);
+  const rows = [...buildListOf().querySelectorAll('li')];
+  assert.equal(rows.length, 4);
+  assert.equal(rows[0].querySelector('.font-medium').textContent, 'tidy exports', 'the prefix was not stripped');
+  assert.equal(rows[3].querySelector('.font-medium').textContent, 'A room without the prefix', 'an unprefixed title changed');
+  const failWord = [...rows[0].querySelectorAll('span')].find((el) => el.textContent === 'Failed');
+  assert.ok(failWord?.className.includes('text-bad'), 'the failed word lost its bad tone');
+  assert.ok([...rows[1].querySelectorAll('span')].some((el) => el.textContent === 'Working'), 'the working word is missing');
+  assert.equal([...rows[2].querySelectorAll('span')].some((el) => el.textContent === 'Idle'), false, 'an idle row showed a state word');
+  const link = rows[0].querySelector('a');
+  assert.equal(link?.getAttribute('href'), '#/c/' + encodeURIComponent('c_fail'));
+  assert.equal(link?.textContent, BUILD_OPEN_THREAD);
+});
+
+test('an answered empty builds list renders nothing at all', async () => {
+  skillsApi();
+  mount();
+  await until(() => buildCalls().length > 0, 'the builds list was never read');
+  await sleep(30);
+  assert.equal(buildOf().querySelector('h4'), null, 'the Builds heading rendered for an empty list');
+  assert.equal(buildOf().textContent.includes(BUILD_LIST_FAILED), false);
+});
+
+test('a failed first load shows the error block and Retry recovers', async () => {
+  let reads = 0;
+  skillsApi({
+    'GET /api/conversations': () => (++reads === 1
+      ? [500, { code: 'internal', detail: 'boom' }]
+      : convPage([buildRow('c_b1', 'Skill build · retry me')])),
+  });
+  mount();
+  await until(() => buildOf().textContent.includes(BUILD_LIST_FAILED), 'the failure did not render');
+  const retry = [...buildOf().querySelectorAll('button')].find((el) => el.textContent === 'Retry');
+  assert.ok(retry, 'no Retry button');
+  retry.dispatchEvent(new Ev('click', { bubbles: true }));
+  await until(() => buildOf().textContent.includes('retry me'), 'the retry did not load the rows');
+});
+
+test('a failed quiet reload keeps the rows', async () => {
+  skillsApi({
+    'GET /api/conversations': () => (buildCalls().length <= 1
+      ? convPage([buildRow('c_keep', 'Skill build · keep me')])
+      : [500, { code: 'internal', detail: 'boom' }]),
+  });
+  mount();
+  await until(() => buildOf().textContent.includes('keep me'), 'the rows did not render');
+  resourceChanged({ kind: 'conversation', id: 'c_elsewhere' });
+  await until(() => buildCalls().length > 1, 'the notice did not re-read');
+  await sleep(30);
+  assert.ok(buildOf().textContent.includes('keep me'), 'the failed quiet reload dropped the rows');
+  assert.equal(buildOf().textContent.includes(BUILD_LIST_FAILED), false, 'a quiet failure raised the error block');
+});
+
+for (const kind of ['conversation', 'activity']) {
+  test(`a ${kind} notice replaces a stale status word`, async () => {
+    let done = false;
+    skillsApi({
+      'GET /api/conversations': () => convPage([buildRow('c_run', 'Skill build · running', done ? { lifecycle: 'failed' } : { activeTurnId: 't1' })]),
+    });
+    mount();
+    await until(() => buildOf().textContent.includes('Working'), 'the running build did not render');
+    done = true;
+    resourceChanged({ kind, id: 'c_run' });
+    await until(() => buildOf().textContent.includes('Failed'), 'the notice did not re-read the row');
+    assert.equal(buildOf().textContent.includes('Working'), false);
+  });
+}
+
+test('Load more pages the builds list', async () => {
+  const first = Array.from({ length: 10 }, (_, i) => buildRow(`c_b${i}`, `Skill build · build ${i}`));
+  const second = [buildRow('c_b10', 'Skill build · build 10')];
+  skillsApi({
+    'GET /api/conversations': (call) => {
+      const offset = Number(new URL(call.url, 'http://x').searchParams.get('offset')) || 0;
+      return convPage(offset === 0 ? first : second, { offset, total: 11 });
+    },
+  });
+  mount();
+  await until(() => buildOf().textContent.includes('build 0'), 'the first page did not render');
+  assert.equal(buildOf().textContent.includes('build 10'), false);
+  const more = [...buildListOf().querySelectorAll('button')].find((el) => el.textContent === 'Load more');
+  assert.ok(more, 'no Load more button');
+  more.dispatchEvent(new Ev('click', { bubbles: true }));
+  await until(() => buildOf().textContent.includes('build 10'), 'the second page did not append');
+  const offsets = buildCalls().map((c) => new URL(c.url, 'http://x').searchParams.get('offset'));
+  assert.deepEqual(offsets, ['0', '10'], `paged reads were ${buildCalls().map((c) => c.url).join(' | ')}`);
+});
+
+test('starting a build re-reads the list once', async () => {
+  skillsApi({ 'POST /api/skill-builds': { conversationId: 'c_start1' } });
+  mount();
+  await until(() => buildCalls().length > 0, 'the builds list was never read');
+  const before = buildCalls().length;
+  type(topicInput(), 'post start read');
+  await sleep(20);
+  submitBuild();
+  await until(() => buildOf().textContent.includes(BUILD_STARTED), 'the build did not start');
+  await until(() => buildCalls().length > before, 'the start did not re-read the builds list');
+});
+
+// ---------- build outcomes (#484) ----------
+
+const buildOutcome = (result, extra = {}) => ({ result, skill: 'demo-skill', at: '2025-06-02T10:00:00Z', ...extra });
+const refusedBuild = (id, title, reason = 'no room', extra = {}) => buildRow(id, title, {
+  build: { source: 'owner', outcome: buildOutcome('refused', { reason, ...extra }) },
+});
+const rowWith = (title) => [...buildListOf().querySelectorAll('li')].find((el) => el.textContent.includes(title));
+const submitButton = (row) => [...(row?.querySelectorAll('button') || [])]
+  .find((el) => /Submit again|Submitting/.test(el.textContent));
+const press = (el) => el.dispatchEvent(new Ev('click', { bubbles: true }));
+
+test('a rest build row says what it came to; a working or waiting row shows neither outcome nor button', async () => {
+  skillsApi({
+    'GET /api/conversations': convPage([
+      buildRow('c_inst', 'Skill build · installed one', { build: { source: 'owner', outcome: buildOutcome('installed', { skill: 'csv-tables' }) } }),
+      refusedBuild('c_ref', 'Skill build · refused one', 'the learned skills would hold 33059 bytes; the budget is 32768'),
+      buildRow('c_none', 'Skill build · empty one', { build: { source: 'owner' } }),
+      buildRow('c_fail', 'Skill build · died one', { lifecycle: 'failed', build: { source: 'owner' } }),
+      buildRow('c_work', 'Skill build · working one', { activeTurnId: 't1', build: { source: 'owner', outcome: buildOutcome('refused', { reason: 'hidden while working' }) } }),
+      buildRow('c_wait', 'Skill build · waiting one', { lifecycle: 'approval', build: { source: 'owner', outcome: buildOutcome('refused', { reason: 'hidden while waiting' }) } }),
+    ]),
+  });
+  mount();
+  await until(() => buildListOf(), 'the builds list did not render');
+  const inst = rowWith('installed one');
+  assert.ok(inst.textContent.includes('Installed as csv-tables'));
+  assert.equal(inst.querySelector('.font-mono')?.textContent, 'csv-tables', 'the skill name lost its monospace');
+  const ref = rowWith('refused one');
+  assert.ok(ref.textContent.includes('Not installed: the learned skills would hold 33059 bytes; the budget is 32768'), 'the whole reason did not render');
+  assert.ok(submitButton(ref), 'the refused row has no Submit again');
+  assert.ok(rowWith('empty one').textContent.includes(BUILD_NO_SKILL), 'the no-outcome idle row lacks its line');
+  const fail = rowWith('died one');
+  assert.ok(fail.textContent.includes('Failed'), 'the failed word is missing');
+  assert.equal(fail.textContent.includes(BUILD_NO_SKILL), false, 'a failed row without outcome says No skill submitted');
+  const work = rowWith('working one');
+  assert.ok(work.textContent.includes('Working'), 'the working word is missing');
+  assert.equal(work.textContent.includes('Not installed'), false, 'a working row showed its outcome');
+  assert.equal(submitButton(work), undefined, 'a working row offered Submit again');
+  const wait = rowWith('waiting one');
+  assert.ok(wait.textContent.includes('Waiting on you'), 'the waiting word is missing');
+  assert.equal(wait.textContent.includes('Not installed'), false, 'a waiting row showed its outcome');
+  assert.equal(submitButton(wait), undefined, 'a waiting row offered Submit again');
+});
+
+test('Submit again installed: the row takes the outcome, toasts, and the catalog re-reads', async () => {
+  let skillsReads = 0;
+  skillsApi({
+    'GET /api/conversations': convPage([refusedBuild('c_ref', 'Skill build · refused build', 'no room')]),
+    'GET /api/skills': () => { skillsReads++; return page([]); },
+    'POST /api/skill-builds/c_ref/submit': { outcome: buildOutcome('installed', { skill: 'csv-tables', changeId: 'sprop_9' }) },
+  });
+  mount();
+  await until(() => buildListOf(), 'the builds list did not render');
+  await until(() => skillsReads > 0, 'the catalog never read');
+  const before = skillsReads;
+  press(submitButton(rowWith('refused build')));
+  await until(() => rowWith('refused build')?.textContent.includes('Installed as csv-tables'), 'the row did not take the installed outcome');
+  assert.ok(calls.some((c) => c.method === 'POST' && c.url === '/api/skill-builds/c_ref/submit'), 'the submit did not post to the room');
+  assert.equal(state.toasts[0]?.message, 'Skill installed: csv-tables');
+  assert.equal(submitButton(rowWith('refused build')), undefined, 'an installed row still offered Submit again');
+  await until(() => skillsReads > before, 'the catalog did not re-read');
+});
+
+test('Submit again refused again shows the new reason, toasts, and re-enables the button', async () => {
+  skillsApi({
+    'GET /api/conversations': convPage([refusedBuild('c_ref', 'Skill build · refused build', 'first reason')]),
+    'POST /api/skill-builds/c_ref/submit': { outcome: buildOutcome('refused', { reason: 'second reason' }) },
+  });
+  mount();
+  await until(() => buildListOf(), 'the builds list did not render');
+  press(submitButton(rowWith('refused build')));
+  await until(() => rowWith('refused build')?.textContent.includes('second reason'), 'the new reason did not render');
+  assert.equal(rowWith('refused build').textContent.includes('first reason'), false, 'the old reason stayed');
+  assert.equal(state.toasts[0]?.message, BUILD_STILL_REFUSED);
+  const btn = submitButton(rowWith('refused build'));
+  assert.ok(btn, 'the refused-again row lost its button');
+  assert.equal(btn.hasAttribute('disabled'), false, 'the button stayed disabled');
+});
+
+test('a busy refusal shows the server message in the row and the next press clears it', async () => {
+  let posts = 0;
+  skillsApi({
+    'GET /api/conversations': convPage([refusedBuild('c_ref', 'Skill build · refused build', 'old reason')]),
+    'POST /api/skill-builds/c_ref/submit': () => (++posts === 1
+      ? [409, { code: 'busy', detail: 'this build is still working; wait until it finishes' }]
+      : { outcome: buildOutcome('refused', { reason: 'still no room' }) }),
+  });
+  mount();
+  await until(() => buildListOf(), 'the builds list did not render');
+  press(submitButton(rowWith('refused build')));
+  await until(() => rowWith('refused build')?.textContent.includes('this build is still working'), 'the busy message did not render');
+  assert.ok(rowWith('refused build').querySelector('.text-bad'), 'the refusal line lost its bad tone');
+  assert.equal(submitButton(rowWith('refused build'))?.hasAttribute('disabled'), false, 'the button stayed disabled after the refusal');
+  press(submitButton(rowWith('refused build')));
+  await until(() => rowWith('refused build')?.textContent.includes('still no room'), 'the second submit did not land');
+  assert.equal(rowWith('refused build').querySelector('.text-bad'), null, 'the error line did not clear on the next press');
+});
+
+test('a double press sends one request', async () => {
+  skillsApi({
+    'GET /api/conversations': convPage([refusedBuild('c_ref', 'Skill build · refused build', 'no room')]),
+    'POST /api/skill-builds/c_ref/submit': async () => {
+      await sleep(30);
+      return { outcome: buildOutcome('installed', { skill: 'csv-tables' }) };
+    },
+  });
+  mount();
+  await until(() => buildListOf(), 'the builds list did not render');
+  const btn = submitButton(rowWith('refused build'));
+  press(btn);
+  press(btn);
+  await sleep(60);
+  const posts = calls.filter((c) => c.method === 'POST' && c.url === '/api/skill-builds/c_ref/submit');
+  assert.equal(posts.length, 1, `a double press sent ${posts.length} requests`);
 });

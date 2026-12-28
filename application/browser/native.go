@@ -84,6 +84,9 @@ type nativeRoom struct {
 	// Session.annotating — held across bridge calls, so it is an
 	// atomic, not a.mu state.
 	annotateArmed bool
+	// annotateTheme is the theme the armed picker was installed with —
+	// the status read's re-arm rebuilds the same program from it.
+	annotateTheme string
 	annotating    atomic.Bool
 	// routes is the room's Fetch interception rule list — Core state
 	// like wsRoutes, the chromedp session's routeRules counterpart.
@@ -543,8 +546,8 @@ func nativeTarget(raw string) (string, error) {
 }
 
 // nativeGo opens target in the room's current tab, or a new tab when
-// none is open, and remembers the answer.
-func (a *App) nativeGo(ctx context.Context, convID, target string, nb dservice.NativeBrowser) (dservice.NativeBrowserTab, error) {
+// none is open, and remembers the answer. wait is the load's Wait.
+func (a *App) nativeGo(ctx context.Context, convID, target string, wait bool, nb dservice.NativeBrowser) (dservice.NativeBrowserTab, error) {
 	_, cur, err := a.nativeTabs(ctx, convID, nb)
 	if err != nil {
 		return dservice.NativeBrowserTab{}, err
@@ -553,9 +556,9 @@ func (a *App) nativeGo(ctx context.Context, convID, target string, nb dservice.N
 		a.mu.Lock()
 		profile := nativeRoomProfile(a.nativeRoomLocked(convID))
 		a.mu.Unlock()
-		return a.nativeOpen(ctx, convID, target, profile, nb)
+		return a.nativeOpen(ctx, convID, target, profile, wait, nb)
 	}
-	page, err := nb.Navigate(ctx, convID, cur.ID, target)
+	page, err := nb.Navigate(ctx, convID, cur.ID, dservice.BrowserLoad{URL: target, Wait: wait})
 	if err != nil {
 		return dservice.NativeBrowserTab{}, a.nativeDo(convID, cur.ID, err)
 	}
@@ -564,11 +567,12 @@ func (a *App) nativeGo(ctx context.Context, convID, target string, nb dservice.N
 	return tab, nil
 }
 
-// nativeOpen opens a tab in profile and loads target when non-empty. The
-// profile's settings and the room's scripts go in while the tab is still
-// blank: a first page that waits on a sign-in prompt answers no script
-// install. A tab whose first load fails stays open, like any other tab.
-func (a *App) nativeOpen(ctx context.Context, convID, target, profile string, nb dservice.NativeBrowser) (dservice.NativeBrowserTab, error) {
+// nativeOpen opens a tab in profile and loads target when non-empty, waiting
+// on the load only when wait says so. The profile's settings and the room's
+// scripts go in while the tab is still blank: a first page that waits on a
+// sign-in prompt answers no script install. A tab whose first load fails
+// stays open, like any other tab.
+func (a *App) nativeOpen(ctx context.Context, convID, target, profile string, wait bool, nb dservice.NativeBrowser) (dservice.NativeBrowserTab, error) {
 	tab, err := nb.Open(ctx, convID, profile)
 	if err != nil {
 		return dservice.NativeBrowserTab{}, a.nativeDo(convID, "", err)
@@ -589,7 +593,7 @@ func (a *App) nativeOpen(ctx context.Context, convID, target, profile string, nb
 	if target == "" {
 		return tab, nil
 	}
-	page, err := nb.Navigate(ctx, convID, tab.ID, target)
+	page, err := nb.Navigate(ctx, convID, tab.ID, dservice.BrowserLoad{URL: target, Wait: wait})
 	if err != nil {
 		return dservice.NativeBrowserTab{}, a.nativeDo(convID, tab.ID, err)
 	}
@@ -687,7 +691,7 @@ func (a *App) nativeNavigate(ctx context.Context, convID, raw string, nb dservic
 	if err != nil {
 		return Result{}, err
 	}
-	tab, err := a.nativeGo(ctx, convID, target, nb)
+	tab, err := a.nativeGo(ctx, convID, target, true, nb)
 	if err != nil {
 		return Result{}, err
 	}
@@ -749,7 +753,7 @@ func (a *App) nativeStart(ctx context.Context, convID, raw string, nb dservice.N
 			a.mu.Lock()
 			profile := nativeRoomProfile(a.nativeRoomLocked(convID))
 			a.mu.Unlock()
-			_, err := a.nativeOpen(ctx, convID, "", profile, nb)
+			_, err := a.nativeOpen(ctx, convID, "", profile, false, nb)
 			return err
 		}
 		page, err := nb.Show(ctx, convID, cur.ID)
@@ -763,7 +767,7 @@ func (a *App) nativeStart(ctx context.Context, convID, raw string, nb dservice.N
 	if err != nil {
 		return err
 	}
-	_, err = a.nativeGo(ctx, convID, target, nb)
+	_, err = a.nativeGo(ctx, convID, target, false, nb)
 	return err
 }
 
@@ -1560,6 +1564,7 @@ func (a *App) nativeClose(convID string, nb dservice.NativeBrowser) {
 		r.tabs = nil
 		r.tabGen++
 		r.annotateArmed = false
+		r.annotateTheme = ""
 		cancelNativeRoutesLocked(r)
 		cancelNativeLoginLocked(r)
 		cancelNativeNavLocked(r)
@@ -1593,6 +1598,7 @@ func (a *App) nativeStatus(ctx context.Context, convID string, nb dservice.Nativ
 	r := a.nativeRooms[convID]
 	device, agentLock := nativeDefaultDevice, false
 	annotateArmed := false
+	annotateTheme := ""
 	var offer *dservice.BrowserLoginOffer
 	if p := a.pending[convID]; p != nil {
 		offer = &p.offer
@@ -1600,6 +1606,7 @@ func (a *App) nativeStatus(ctx context.Context, convID string, nb dservice.Nativ
 	if r != nil {
 		device, agentLock = r.device, r.agentLock
 		annotateArmed = r.annotateArmed
+		annotateTheme = r.annotateTheme
 	}
 	a.mu.Unlock()
 	st := dservice.BrowserState{
@@ -1613,12 +1620,7 @@ func (a *App) nativeStatus(ctx context.Context, convID string, nb dservice.Nativ
 		Native:      true,
 		Annotation:  &dservice.BrowserAnnotation{Armed: annotateArmed},
 	}
-	st.Tabs = make([]dservice.BrowserTab, 0, len(tabs))
-	for _, t := range tabs {
-		st.Tabs = append(st.Tabs, dservice.BrowserTab{
-			ID: t.ID, URL: t.Page.Address(), Title: t.Page.Title, Active: t.ID == cur.ID,
-		})
-	}
+	st.Tabs = nativeTabList(tabs, cur.ID)
 	// While the room's annotate mode is armed the status read doubles
 	// as the picker's poll: the recorded pick rides along, and a null
 	// read means the picker died with its document (navigation, a tab
@@ -1626,7 +1628,7 @@ func (a *App) nativeStatus(ctx context.Context, convID string, nb dservice.Nativ
 	// costs one extra evaluate only while armed and unpicked. A failed
 	// read degrades to armed-without-pick rather than failing status.
 	if annotateArmed {
-		if s, serr := a.scripts(); serr == nil && s.Annotate.PickerRead != "" && s.Annotate.Picker != "" {
+		if s, serr := a.scripts(); serr == nil && s.Annotate.PickerRead != "" && s.Annotate.Picker != nil {
 			pctx, pcancel := context.WithTimeout(ctx, nativeStateWait)
 			// Read-only poll: the live gate lets it answer mid-load.
 			raw, rerr := a.nativeEvalLive(pctx, convID, cur.ID, s.Annotate.PickerRead, nb)
@@ -1634,7 +1636,7 @@ func (a *App) nativeStatus(ctx context.Context, convID string, nb dservice.Nativ
 			if rerr == nil {
 				if nullJSON(raw) {
 					rctx, rcancel := context.WithTimeout(ctx, nativeStateWait)
-					_, _ = a.nativeEval(rctx, convID, cur.ID, s.Annotate.Picker, nb)
+					_, _ = a.nativeEval(rctx, convID, cur.ID, s.Annotate.Picker(annotateTheme), nb)
 					rcancel()
 				} else {
 					var pick dservice.BrowserAnnotationPick

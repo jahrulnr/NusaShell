@@ -105,6 +105,7 @@ const providerUsage = `Usage: nusashell provider <subcommand> [flags]
   set <id> [flags]              edit fields; key flags rotate the credential
   delete <id>                   remove the provider and its vaulted key
   model set <provider-id> <model-id> [flags]
+      --type <type>              set what the model does: text, embedding, image, ...
       --usable-window <tokens>   set the model's usable context window
       --clear-usable-window      clear the override
 
@@ -112,7 +113,8 @@ add/set flags:
   --style <s>         completion | responses | messages | generatecontent
   --endpoint <url>    provider base URL
   --name <name>       display name (default: id)
-  --models a,b,c      model ids to store; provider ids merge on save (providerID = model id)
+  --models a,b,c      replace stored model ids; retained ids keep their settings
+                      provider ids still merge on save
   --model <m>         same as --models with one entry
   --stream            enable streaming
   --no-stream         disable streaming
@@ -253,13 +255,24 @@ func providerWrite(b *Boot, edit bool, args []string, stdout, stderr io.Writer, 
 		in.Name = id
 	}
 	if modelsSet {
+		// --models replaces the id set, not the settings of ids that
+		// stay: a retained id keeps the whole write projection
+		// InputFromInfo built; only a new id starts bare.
+		retained := make(map[string]appprovider.ModelInput, len(in.Models))
+		for _, m := range in.Models {
+			retained[m.ID] = m
+		}
 		in.Models = nil
 		for mid := range strings.SplitSeq(*models, ",") {
 			mid = strings.TrimSpace(mid)
 			if mid == "" {
 				continue
 			}
-			in.Models = append(in.Models, appprovider.ModelInput{ID: mid})
+			if m, ok := retained[mid]; ok {
+				in.Models = append(in.Models, m)
+			} else {
+				in.Models = append(in.Models, appprovider.ModelInput{ID: mid})
+			}
 		}
 	}
 	if aggregatorSet {
@@ -476,21 +489,29 @@ func printCatalogOutcome(stdout, stderr io.Writer, out appprovider.UpsertOutcome
 
 const providerModelUsage = `Usage: nusashell provider model <subcommand> [flags]
 
-  set <provider-id> <model-id> [flags]   set or clear the model's usable context window
+  set <provider-id> <model-id> [flags]   set the model's type, and set or
+                                         clear its usable context window
 
 set flags:
+  --type <type>                  set what the model does: text, embedding,
+                                 image, video, speech, transcription, audio,
+                                 music, rerank, decision, or realtime
   --usable-window <tokens>    set the model's usable context window
   --clear-usable-window       clear the override
 `
 
 const providerModelSetUsage = `Usage: nusashell provider model set <provider-id> <model-id> [flags]
 
+  --type <type>               set what the model does: text, embedding,
+                              image, video, speech, transcription, audio,
+                              music, rerank, decision, or realtime
   --usable-window <tokens>    set the model's usable context window — the
                               total compaction may budget, below contextWindow
   --clear-usable-window       clear the override
 
-Exactly one of the two flags is required. The window must be positive and
-no larger than the model's declared context window.
+At least one flag is required; --type combines with either window flag.
+The window must be positive and no larger than the model's declared
+context window.
 `
 
 // providerModel is the `provider model <sub>` handler — per-model edits
@@ -542,6 +563,7 @@ func providerModelSet(b *Boot, args []string, stdout, stderr io.Writer) int {
 	fs.Usage = func() { fmt.Fprint(stderr, providerModelSetUsage) }
 	window := fs.Int("usable-window", 0, "set the model's usable context window")
 	clearWindow := fs.Bool("clear-usable-window", false, "clear the override")
+	typeFlag := fs.String("type", "", "set what the model does")
 	if err := fs.Parse(args[2:]); err != nil {
 		return 2
 	}
@@ -549,14 +571,32 @@ func providerModelSet(b *Boot, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprint(stderr, providerModelSetUsage)
 		return 2
 	}
-	// Exactly one effective request: --clear-usable-window=false declares
-	// no clear, so it counts as passing neither flag.
-	windowSet := false
+	// Which requests the flags declare: --clear-usable-window=false
+	// declares no clear, so it counts as passing nothing.
+	windowSet, typeSet := false, false
 	fs.Visit(func(f *flag.Flag) {
-		windowSet = windowSet || f.Name == "usable-window"
+		switch f.Name {
+		case "usable-window":
+			windowSet = true
+		case "type":
+			typeSet = true
+		}
 	})
-	if windowSet == *clearWindow {
-		fmt.Fprintln(stderr, "nusashell: pass exactly one of --usable-window and --clear-usable-window")
+	var modelType enum.ModelType
+	if typeSet {
+		var ok bool
+		modelType, ok = enum.ParseModelType(*typeFlag)
+		if !ok {
+			fmt.Fprintf(stderr, "nusashell: unknown model type %q — use text, embedding, image, video, speech, transcription, audio, music, rerank, decision, or realtime\n", *typeFlag)
+			return 2
+		}
+	}
+	if windowSet && *clearWindow {
+		fmt.Fprintln(stderr, "nusashell: pass only one of --usable-window and --clear-usable-window")
+		return 2
+	}
+	if !typeSet && !windowSet && !*clearWindow {
+		fmt.Fprintln(stderr, "nusashell: pass --type, --usable-window, or --clear-usable-window")
 		return 2
 	}
 	info, err := b.providers.Get(context.Background(), id)
@@ -582,9 +622,13 @@ func providerModelSet(b *Boot, args []string, stdout, stderr io.Writer) int {
 	in := appprovider.InputFromInfo(info)
 	for i := range in.Models {
 		if in.Models[i].ID == modelID {
-			if *clearWindow {
+			if typeSet {
+				in.Models[i].ModelType = modelType
+			}
+			switch {
+			case *clearWindow:
 				in.Models[i].UsableContextWindow = nil
-			} else {
+			case windowSet:
 				in.Models[i].UsableContextWindow = window
 			}
 			break

@@ -11,6 +11,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 )
 
 // providerEnv points CONFIG_PATH at a config whose storage.dir is a fresh
@@ -515,5 +518,213 @@ func TestProviderSetCorruptProvider(t *testing.T) {
 	code, _, errOut := runProvider(t, "set", "bad", "--endpoint", "https://example.com/v1")
 	if code != 1 || !strings.Contains(errOut, "is corrupt") {
 		t.Fatalf("corrupt provider: %d %q", code, errOut)
+	}
+}
+
+// `provider model set --type` writes the model's type through the same
+// upsert as the window flags, and combines with either of them.
+func TestProviderModelSetType(t *testing.T) {
+	providerEnv(t)
+	up := &catalogUpstream{body: `{"data":[{"id":"m1","context_length":4096}]}`}
+	srv := httptest.NewServer(up)
+	defer srv.Close()
+	addCatalogProvider(t, srv.URL, "m1")
+
+	// --type alone sets the type and leaves the window untouched.
+	code, out, errOut := runModelSet(t, "gw", "m1", "--type", "embedding")
+	if code != 0 || !strings.Contains(out, "type=embedding") {
+		t.Fatalf("type set: %d out %q err %q", code, out, errOut)
+	}
+	// A window flag alone leaves the type untouched.
+	code, out, errOut = runModelSet(t, "gw", "m1", "--usable-window", "2048")
+	if code != 0 || !strings.Contains(out, "type=embedding") || !strings.Contains(out, "usable=2048") {
+		t.Fatalf("window after type: %d out %q err %q", code, out, errOut)
+	}
+	// --type combines with a window flag.
+	code, out, errOut = runModelSet(t, "gw", "m1", "--type", "rerank", "--usable-window", "1024")
+	if code != 0 || !strings.Contains(out, "type=rerank") || !strings.Contains(out, "usable=1024") {
+		t.Fatalf("type+window: %d out %q err %q", code, out, errOut)
+	}
+	// --type combines with clearing the window.
+	code, out, errOut = runModelSet(t, "gw", "m1", "--type", "image", "--clear-usable-window")
+	if code != 0 || !strings.Contains(out, "type=image") || strings.Contains(out, "usable=") {
+		t.Fatalf("type+clear: %d out %q err %q", code, out, errOut)
+	}
+
+	b, err := LoadBoot(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close() }()
+	info, err := b.providers.Get(context.Background(), "gw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(info.Models) != 1 {
+		t.Fatalf("models: %+v", info.Models)
+	}
+	m := info.Models[0]
+	if m.ModelType().String() != "image" {
+		t.Fatalf("stored type = %q, want image", m.ModelType())
+	}
+	if _, ok := m.UsableContextWindow(); ok {
+		t.Fatal("cleared usable window still stored")
+	}
+}
+
+// Bad values and empty requests are usage errors that never write.
+func TestProviderModelSetTypeRejects(t *testing.T) {
+	providerEnv(t)
+	up := &catalogUpstream{body: `{"data":[{"id":"m1","context_length":4096}]}`}
+	srv := httptest.NewServer(up)
+	defer srv.Close()
+	addCatalogProvider(t, srv.URL, "m1")
+
+	code, _, errOut := runModelSet(t, "gw", "m1", "--type", "bogus")
+	if code != 2 || !strings.Contains(errOut, `nusashell: unknown model type "bogus"`) {
+		t.Fatalf("bad type: %d %q", code, errOut)
+	}
+	code, _, errOut = runModelSet(t, "gw", "m1")
+	if code != 2 || !strings.Contains(errOut, "pass --type, --usable-window, or --clear-usable-window") {
+		t.Fatalf("nothing passed: %d %q", code, errOut)
+	}
+	code, _, errOut = runModelSet(t, "gw", "m1", "--usable-window", "5", "--clear-usable-window")
+	if code != 2 || !strings.Contains(errOut, "pass only one of --usable-window and --clear-usable-window") {
+		t.Fatalf("both window flags: %d %q", code, errOut)
+	}
+
+	code, out, _ := runProvider(t, "show", "gw")
+	if code != 0 || strings.Contains(out, "type=") || strings.Contains(out, "usable=") {
+		t.Fatalf("refused writes mutated the record: %d %q", code, out)
+	}
+}
+
+// A type set through the CLI is owner knowledge: a later catalog refresh
+// that declares a different kind does not undo it.
+func TestProviderModelSetTypeSurvivesCatalogRefresh(t *testing.T) {
+	providerEnv(t)
+	up := &catalogUpstream{body: `{"data":[{"id":"m1","context_length":4096}]}`}
+	srv := httptest.NewServer(up)
+	defer srv.Close()
+	addCatalogProvider(t, srv.URL, "")
+
+	code, _, errOut := runModelSet(t, "gw", "m1", "--type", "embedding")
+	if code != 0 {
+		t.Fatalf("type set: %d %q", code, errOut)
+	}
+
+	// The catalog now calls the same id a chat model; the owner's type
+	// must win the merge.
+	up.set(`{"data":[{"id":"m1","name":"M1","context_length":4096,"type":"chat"}]}`)
+	b, err := LoadBoot(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close() }()
+	outcome, err := b.providers.ImportModels(context.Background(), "gw")
+	if err != nil || outcome.CatalogError != "" {
+		t.Fatalf("refresh: %v %+v", err, outcome)
+	}
+	info, err := b.providers.Get(context.Background(), "gw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(info.Models) != 1 {
+		t.Fatalf("models after refresh: %+v", info.Models)
+	}
+	if got := info.Models[0].ModelType().String(); got != "embedding" {
+		t.Fatalf("type after refresh = %q, want embedding", got)
+	}
+}
+
+// Regression for #478: `provider set --models` replaces the stored id
+// set — an id that stays keeps its settings (type and its source, the
+// usable window, catalog metadata); a new id starts bare; a dropped id
+// loses its record. --model is the same path with one entry.
+func TestProviderSetModelsKeepsRetainedSettings(t *testing.T) {
+	providerEnv(t)
+	up := &catalogUpstream{body: `{"data":[
+		{"id":"qwen3.5-4b","name":"Qwen 3.5 4B","context_length":131072},
+		{"id":"bge-m3","name":"BGE M3","context_length":8192}
+	]}`}
+	srv := httptest.NewServer(up)
+	defer srv.Close()
+	addCatalogProvider(t, srv.URL, "qwen3.5-4b,bge-m3,manual-extra")
+
+	// Owner-side settings a bare-id rebuild would drop.
+	if code, _, errOut := runModelSet(t, "gw", "qwen3.5-4b", "--usable-window", "92000"); code != 0 {
+		t.Fatalf("usable window seed: %d %q", code, errOut)
+	}
+	if code, _, errOut := runModelSet(t, "gw", "bge-m3", "--type", "embedding"); code != 0 {
+		t.Fatalf("type seed: %d %q", code, errOut)
+	}
+
+	// An empty catalog makes the save-time merge skip, so the stored set
+	// is exactly what providerWrite submitted — no enrichment muddies it.
+	up.set(`{"data":[]}`)
+
+	loadModels := func(t *testing.T) map[string]entity.Model {
+		t.Helper()
+		b, err := LoadBoot(false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = b.Close() }()
+		info, err := b.providers.Get(context.Background(), "gw")
+		if err != nil {
+			t.Fatal(err)
+		}
+		byID := map[string]entity.Model{}
+		for _, m := range info.Models {
+			byID[m.ID()] = m
+		}
+		return byID
+	}
+
+	code, out, errOut := runProvider(t, "set", "gw", "--models", "qwen3.5-4b,bge-m3,new-bare")
+	if code != 0 || !strings.Contains(out, "updated provider gw") {
+		t.Fatalf("set --models: %d out %q err %q", code, out, errOut)
+	}
+	byID := loadModels(t)
+	if len(byID) != 3 {
+		t.Fatalf("models after --models: %d entries", len(byID))
+	}
+	if _, ok := byID["manual-extra"]; ok {
+		t.Fatal("dropped id still stored")
+	}
+	qwen := byID["qwen3.5-4b"]
+	if qwen.ContextWindow() != 131072 || qwen.Name() != "Qwen 3.5 4B" {
+		t.Fatalf("qwen catalog metadata lost: ctx=%d name=%q", qwen.ContextWindow(), qwen.Name())
+	}
+	if v, ok := qwen.UsableContextWindow(); !ok || v != 92000 {
+		t.Fatalf("qwen usable window = %d/%v, want 92000", v, ok)
+	}
+	bge := byID["bge-m3"]
+	if bge.ModelType() != enum.ModelTypeEmbedding || bge.TypeSource() != enum.TypeSourceOwner {
+		t.Fatalf("bge-m3 type = %q/%q, want embedding/owner", bge.ModelType(), bge.TypeSource())
+	}
+	fresh := byID["new-bare"]
+	if fresh.ContextWindow() != 0 || fresh.ModelType() != "" {
+		t.Fatalf("new id not bare: ctx=%d type=%q", fresh.ContextWindow(), fresh.ModelType())
+	}
+	if _, ok := fresh.UsableContextWindow(); ok {
+		t.Fatal("new id carries a usable window")
+	}
+
+	// --model is the same path with a single entry.
+	code, out, errOut = runProvider(t, "set", "gw", "--model", "qwen3.5-4b")
+	if code != 0 || !strings.Contains(out, "updated provider gw") {
+		t.Fatalf("set --model: %d out %q err %q", code, out, errOut)
+	}
+	byID = loadModels(t)
+	if len(byID) != 1 {
+		t.Fatalf("models after --model: %d entries", len(byID))
+	}
+	qwen = byID["qwen3.5-4b"]
+	if qwen.ContextWindow() != 131072 {
+		t.Fatalf("alias lost context window: %d", qwen.ContextWindow())
+	}
+	if v, ok := qwen.UsableContextWindow(); !ok || v != 92000 {
+		t.Fatalf("alias lost usable window: %d/%v", v, ok)
 	}
 }

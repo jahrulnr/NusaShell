@@ -148,6 +148,16 @@ func (app *ConversationApp) TurnActive(convID string) bool {
 	return app.running(convID)
 }
 
+// RoomBusy reports whether the room's worker has a running or queued job —
+// the same read the idle-guarded post makes at enqueue, so a caller that
+// must not overlap the room's work sees exactly what a guarded post would.
+func (app *ConversationApp) RoomBusy(convID string) bool {
+	app.mu.Lock()
+	w := app.workers[convID]
+	app.mu.Unlock()
+	return w != nil && (w.Running() != nil || w.Depth() > 0)
+}
+
 // Compacting reports whether the room's history is being folded right now. It
 // is the projection's one compaction field: the owner's /compact, the idle
 // warm-cache fold, and a turn's own mid-turn fold all pass through the same

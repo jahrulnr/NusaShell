@@ -282,11 +282,18 @@ func scanProposal(s interface{ Scan(...any) error }) (*aggregate.SkillProposal, 
 		&previousFile, &reverted, &filesJSON, &previousFilesJSON, &sourcesJSON); err != nil {
 		return nil, err
 	}
+	// The merge/delete source records are admission data: the draft rules
+	// judge them, so they must reach the constructor, not a setter after it.
+	sources, err := parseSkillSourcesJSON(sourcesJSON)
+	if err != nil {
+		return nil, fmt.Errorf("stored skill change %q: %w", id, err)
+	}
 	p, err := aggregate.NewSkillProposal(id, aggregate.SkillProposalInput{
 		Op: enum.SkillProposalOp(op), Kind: enum.SkillKind(kind), Tool: tool,
 		Name: name, Description: desc, Body: body, Reason: reason,
 		Evidence: evidence, EvidenceKind: enum.SkillEvidenceKind(evidenceKind), EvidenceAt: at(evidenceAt),
 		TargetName: targetName, TargetDigest: targetDigest, TargetLevel: enum.SkillLevel(targetLevel),
+		Sources: sources,
 	}, at(created))
 	if err != nil {
 		return nil, fmt.Errorf("stored skill change %q: %w", id, err)
@@ -309,10 +316,5 @@ func scanProposal(s interface{ Scan(...any) error }) (*aggregate.SkillProposal, 
 	if err := p.SetStoredManifest(files, previousFiles); err != nil {
 		return nil, err
 	}
-	sources, err := parseSkillSourcesJSON(sourcesJSON)
-	if err != nil {
-		return nil, err
-	}
-	p.SetStoredSources(sources)
 	return p, nil
 }

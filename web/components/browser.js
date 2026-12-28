@@ -13,7 +13,7 @@ import { loadErrorText } from '../lib/browsererror.js';
 import { zoomStep } from '../lib/browserzoom.js';
 import { inDesktopShell } from '../lib/desktopshell.js';
 import { Icon } from './icons.js';
-import { cx, Button, Checkbox, ErrorBlock, Field, IconButton, Popover, TextInput, Marker, usePopoverOpen, TextArea } from './ui.js';
+import { cx, Button, Checkbox, ErrorBlock, Field, IconButton, Popover, Spinner, TextInput, Marker, usePopoverOpen, TextArea } from './ui.js';
 import { ReferenceSource, ReferenceMenuItem } from './reference-source.js';
 import { FindBar } from './browser-find.js';
 
@@ -42,9 +42,14 @@ export function useBrowser(r, pane, setPane) {
   const startBlocked = !r.id && busy;
   const panel = pane === 'browser';
   const apply = (res) => {
-    const next = { open: !!res.open, page: res.page || null, native: !!res.native, profile: res.profile || null, tabs: res.tabs || null, device: res.device || null, annotation: res.annotation || null, loginOffer: res.loginOffer || null, certificate: res.certificate || null, authPrompt: res.authPrompt || null };
+    // The stateData routes answer {data: BrowserState}: a state answer
+    // exists only while the session does, so the wrapper implies open.
+    const body = res?.data && res.open === undefined ? { ...res.data, open: true } : res;
+    const next = { open: !!body.open, page: body.page || null, native: !!body.native, profile: body.profile || null, tabs: body.tabs || null, device: body.device || null, annotation: body.annotation || null, loginOffer: body.loginOffer || null, certificate: body.certificate || null, authPrompt: body.authPrompt || null };
     setSt((x) => (x.open === next.open && same(x.page, next.page) && x.native === next.native && same(x.profile, next.profile) && same(x.tabs, next.tabs) && same(x.device, next.device) && same(x.annotation, next.annotation) && same(x.loginOffer, next.loginOffer) && same(x.certificate, next.certificate) && same(x.authPrompt, next.authPrompt) ? x : next));
-    seen.current = !!res.open;
+    seen.current = !!body.open;
+    // A session that exists again leaves no link failure to show.
+    if (body.open && r.browserLinkError) { r.browserLinkError = null; emit(); }
   };
   // fromTurn: a turn is running or just ended, so a session that appeared
   // now is the turn's doing and worth showing once. onError hears a failed
@@ -64,9 +69,13 @@ export function useBrowser(r, pane, setPane) {
       return false;
     }
   };
-  // start opens the browser on to. A draft names its browser before the
-  // request, so the request and the thread's first send carry one id.
-  const start = async (to) => {
+  // request is the frame every browser open shares: the draft names its
+  // browser id once — the id its first send carries — the epoch drops an
+  // answer a newer request superseded, and the answered state applies at
+  // once. call builds the request for that id: the address bar's
+  // POST /browser, or a link's POST /browser/tabs. It resolves to the id
+  // the request ran on, or false when a busy draft held it back.
+  const request = async (call) => {
     if (!r.id && isBusy(r)) return false;
     let target = r.id || r.draftBrowserId;
     if (!target) {
@@ -79,7 +88,7 @@ export function useBrowser(r, pane, setPane) {
     starting.current++;
     let res;
     try {
-      res = await api.startBrowser(target, to);
+      res = await call(target);
     } finally {
       starting.current--;
     }
@@ -89,45 +98,89 @@ export function useBrowser(r, pane, setPane) {
       claimed.current = true;
       apply(res);
     }
-    return true;
+    return target;
   };
-  // linkStart is a browser open an external link asked for: the pane is
-  // already up and the start runs the same path the form's does, so the
-  // panel shows its usual pending and error states. The room's
-  // pendingBrowserURL is spent only once its start can run — after the
-  // kept view hydrated, so the pane selection made here is the last word
-  // and no restore overwrites it; once a busy draft's first send settles;
-  // and never over a start still outstanding. r.browserLink is that
-  // room-scoped flight: a remount or the draft's mint still sees it, so a
-  // queued URL waits for the older one instead of racing it, and only the
-  // newest queued object ever starts. A failure the owner cannot see —
-  // a live browser is already up — toasts; the start form keeps its
-  // ErrorBlock.
-  const [linkStart, setLinkStart] = useState(null);
+  // start opens the browser on to — the address bar and the start form.
+  const start = (to) => request((target) => api.startBrowser(target, to));
+  // openLink lands an external link as its own tab — or on the tab
+  // already holding its address. The route does not wait on the load,
+  // so its answer — the thread's state with the tab active — arrives
+  // while the page is still loading.
+  const openLink = (url) => request((target) => api.newBrowserTab(target, url, true));
+  // pendingLinks is every link open still owed — the room's queue plus
+  // the opens in flight — which the pending chips and the loading bar
+  // draw. linkError is the last open's failure, kept on the room so the
+  // start form's ErrorBlock survives a remount.
+  const pendingLinks = [...(r.browserLinks || []), ...(r.pendingBrowserURLs || [])];
+  // The drain effect keys on the queue's head and on whether an open is
+  // in flight, not on the count: a flight ending in the same flush a
+  // link is added leaves the count unchanged, and a count-keyed effect
+  // would never run for the link that just arrived.
+  const queueHead = r.pendingBrowserURLs?.[0] || null;
+  const linkFlying = !!r.browserLinks?.length;
+  // clearFlight drops a url from whichever room record still holds it:
+  // the flight may have ridden the draft's mint onto another room object.
+  const clearFlight = (url) => {
+    for (const held of Object.values(state.rooms)) {
+      const links = held.browserLinks;
+      const at = links ? links.indexOf(url) : -1;
+      if (at >= 0) links.splice(at, 1);
+    }
+  };
   const stRef = useRef(st);
   stRef.current = st;
   useEffect(() => {
-    const req = r.pendingBrowserURL;
-    if (!req?.url) return;
+    const queue = r.pendingBrowserURLs;
+    if (!queue?.length) return;
     if (r.view && !r.view.ready) return;
-    if (startBlocked || r.browserLink) return;
-    r.pendingBrowserURL = null;
-    const flight = { url: req.url };
-    r.browserLink = flight;
+    if (startBlocked) return;
+    // One open at a time: the route answers as soon as the load starts,
+    // and serializing keeps every answered state newer than the last.
+    if (r.browserLinks?.length) return;
+    // The request is spent only now — after the kept view hydrated, so
+    // the pane selection made here is the last word and no restore
+    // overwrites it; once a busy draft's first send settles; and never
+    // over an open still outstanding.
+    const url = queue.shift();
+    const flying = r.browserLinks ||= [];
+    flying.push(url);
+    r.browserLinkError = null;
     emit();
     setPane('browser');
-    setLinkStart({ url: req.url, error: '' });
-    const settle = (err) => {
-      // The flight may have ridden the draft's mint onto another room
-      // object; clear whichever record still holds it.
-      for (const held of Object.values(state.rooms)) if (held.browserLink === flight) held.browserLink = null;
-      emit();
-      const detail = err ? errorText(err) : '';
-      if (err && stRef.current.open) toast('Could not open the browser: ' + detail, 'error');
-      setLinkStart(err ? { url: req.url, error: detail } : null);
+    const owner = () => {
+      for (const held of Object.values(state.rooms)) {
+        const links = held.browserLinks;
+        if (links?.includes(url)) return held;
+      }
+      return r;
     };
-    start(req.url).then(() => settle(null), settle);
-  }, [r.pendingBrowserURL, r.view?.ready, startBlocked, r.browserLink]);
+    openLink(url).then((target) => {
+      if (target === false) {
+        // A busy draft held the open back after all: the address goes
+        // back on the queue and waits for the next pass.
+        clearFlight(url);
+        queue.unshift(url);
+        emit();
+        return;
+      }
+      // The tab is real in the answered state; the flight record clears
+      // in the same flush, so chip and tab never show together.
+      clearFlight(url);
+      emit();
+    }, (err) => {
+      // Find the room still holding the flight before clearing it —
+      // after a draft's mint that is the moved room, not this closure's.
+      const held = owner();
+      clearFlight(url);
+      const detail = errorText(err);
+      // A live browser is already up: the owner sees the panel, so the
+      // failure is a toast. With none, the start form's ErrorBlock and
+      // the filled address carry it instead.
+      if (stRef.current.open) toast('Could not open the link: ' + detail, 'error');
+      else held.browserLinkError = { url, error: detail };
+      emit();
+    });
+  }, [queueHead, linkFlying, r.pendingBrowserURLs?.length, r.view?.ready, startBlocked, r]);
   // liveConnected is set by the panel while its live-view socket is open:
   // that socket already pushes a `state` frame on every change (page,
   // device, lease, profile), so polling the status route on top of it is
@@ -172,7 +225,7 @@ export function useBrowser(r, pane, setPane) {
     const t = setInterval(tick, 1000);
     return () => { stopped = true; clearInterval(t); };
   }, [id, panel, st.native, st.open]);
-  return { ...st, id, panel, claimed, liveConnected, start, startBlocked, linkStart, setPanel: (v) => setPane(v ? 'browser' : null), reload: () => load(false), applyStatus: apply };
+  return { ...st, id, panel, claimed, liveConnected, start, startBlocked, pendingLinks, linkError: r.browserLinkError || null, setPanel: (v) => setPane(v ? 'browser' : null), reload: () => load(false), applyStatus: apply };
 }
 
 // AddressInput is an address bar that suggests pages the profile visited:
@@ -240,18 +293,24 @@ function AddressInput({ value, onInput, onGo, profile, readOnly, class: klass, .
   </div>`;
 }
 
+// linkHost names an address the way the pending chip and the opening
+// state do: its host, or the address itself when it does not parse.
+const linkHost = (url) => { try { return new URL(url).host; } catch { return url; } };
+
 // BrowserStart is the panel before any session: the owner opens a page
 // here, and an agent's browser tools open the same browser.
 function BrowserStart({ room: r, browser: b }) {
   const [url, setUrl] = useState(r.browserUrl || '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  // A link's open runs through the same start path: while it is in flight
-  // the form shows its pending state, and its failure lands in the same
-  // error block a typed address's would.
-  const link = b.linkStart || null;
-  const linkBusy = !!link && !link.error;
-  const shownError = error || link?.error || '';
+  // A link's open runs through the same request path: while one is
+  // queued or in flight the form gives way to the opening state, and
+  // its failure lands in the same error block a typed address's would,
+  // with the link's address filled in.
+  const pending = b.pendingLinks || [];
+  const linkErr = b.linkError || null;
+  const shownError = error || linkErr?.error || '';
+  useEffect(() => { if (linkErr) setUrl(linkErr.url); }, [linkErr]);
   const [offer, setOffer] = useState(null);
   const checkOffer = () => api.browserInstallOffer().then(setOffer, () => { /* the start call says what is wrong */ });
   useEffect(() => { checkOffer(); }, []);
@@ -268,6 +327,16 @@ function BrowserStart({ room: r, browser: b }) {
     }
     setBusy(false);
   };
+  if (pending.length) {
+    const head = pending[0];
+    return html`<div class="flex-1 min-h-0 overflow-y-auto grid place-items-center p-6">
+      <div class="w-full max-w-sm text-center" role="status">
+        <${Spinner} size=${22} class="mx-auto text-muted" />
+        <h3 class="mt-3 font-medium">Opening ${linkHost(head)}…</h3>
+        <p class="mt-1 text-xs font-mono text-muted truncate">${head}</p>
+      </div>
+    </div>`;
+  }
   return html`<div class="flex-1 min-h-0 overflow-y-auto grid place-items-center p-6">
     <div class="w-full max-w-sm text-center">
       <span class="mx-auto size-10 rounded-xl bg-raised flex items-center justify-center text-muted"><${Icon} name="globe" size=${18} /></span>
@@ -278,7 +347,7 @@ function BrowserStart({ room: r, browser: b }) {
       <form noValidate onSubmit=${(e) => { e.preventDefault(); open(url); }} class="mt-4 flex gap-2">
         <${AddressInput} value=${url} onInput=${setUrl} onGo=${(u) => { setUrl(u); open(u); }} aria-label="Address" placeholder="example.com" autofocus
           class="w-full h-8 rounded-lg bg-raised border border-line px-2.5 text-sm outline-none focus:border-accent" />
-        <${Button} kind="primary" type="submit" busy=${busy || linkBusy} disabled=${missing || b.startBlocked || linkBusy}>${url.trim() ? 'Open' : 'Open blank'}</${Button}>
+        <${Button} kind="primary" type="submit" busy=${busy} disabled=${missing || b.startBlocked}>${url.trim() ? 'Open' : 'Open blank'}</${Button}>
       </form>
       ${b.startBlocked && html`<p class="mt-3 text-sm text-muted">The browser opens once this message has started.</p>`}
       ${shownError && html`<${ErrorBlock} class="mt-4 text-left" title="Could not open the browser" message=${shownError} />`}
@@ -411,9 +480,11 @@ export function BrowserPanel({ room: r, browser: b }) {
   const currentProfile = native ? b.profile : st?.profile;
   const desktopShell = inDesktopShell();
   const page = st?.page || b.page || {};
-  // A failed load leaves page.url on the browser's error page; the address
-  // that failed is the error's, which the bar keeps for editing.
-  const address = page.error?.url || page.url || '';
+  // A failed load leaves page.url on the browser's error page; the
+  // address that failed is the error's. A blank page still on its way to
+  // pendingUrl shows that address — the page's own url stays about:blank
+  // until a commit, and nothing security-related reads it.
+  const address = page.error?.url || page.pendingUrl || page.url || '';
   // The certificate banner is desktop-native only; the sign-in dialog
   // shows in both modes. The status carries them for the current tab
   // and the panel renders exactly what it carries — nothing is
@@ -501,7 +572,8 @@ export function BrowserPanel({ room: r, browser: b }) {
   // status, which the panel renders directly, and the badge clear rides
   // along best-effort like mark.set(false) does.
   const setAnnotateMode = (armed) => run('annotateMode', () =>
-    api.setBrowserAnnotateMode(b.id, armed).then((res) => {
+    api.setBrowserAnnotateMode(b.id, armed,
+      armed ? (document.documentElement.dataset.theme === 'light' ? 'light' : 'dark') : undefined).then((res) => {
       if (b.applyStatus) b.applyStatus(res); else b.reload();
       if (!armed) api.clearAnnotate(b.id).catch(() => {});
     }));
@@ -614,7 +686,9 @@ export function BrowserPanel({ room: r, browser: b }) {
     const open = (e) => {
       const url = e.detail?.url;
       if (typeof url !== 'string' || !url) return;
-      api.newBrowserTab(b.id, url).catch((err) => toast(errorText(err), 'error'));
+      api.newBrowserTab(b.id, url).then(
+        (res) => { if (res?.data && b.applyStatus) b.applyStatus(res); else b.reload(); },
+        (err) => toast(errorText(err), 'error'));
     };
     window.addEventListener('nusashell:browser-open', open);
     return () => window.removeEventListener('nusashell:browser-open', open);
@@ -654,10 +728,15 @@ export function BrowserPanel({ room: r, browser: b }) {
   };
   const navigate = async (to) => {
     if (!canAddress || addressStart.current) return;
-    // Native navigation keeps its REST path and status refresh unchanged.
+    // Native navigation keeps its REST path; the route answers as soon
+    // as the load starts, so the bar holds the typed address until the
+    // page reports it — the same guard the socket path uses.
     if (native) {
       setEditingUrl(false); typing.current?.focus({ preventScroll: true });
-      api.startBrowser(b.id, to).then(() => b.reload(), (e) => toast(errorText(e), 'error'));
+      const previous = address;
+      startedAddress.current = { target: to, previous };
+      setUrl(to);
+      api.startBrowser(b.id, to).then(() => b.reload(), (e) => { startedAddress.current = null; toast(errorText(e), 'error'); });
       return;
     }
     if (driving && live.conn === 'open') {
@@ -700,6 +779,10 @@ export function BrowserPanel({ room: r, browser: b }) {
   // Tabs: the strip lists the server's tabs — the live state's, and the
   // status route's under a desktop lease or until the first state arrives.
   const tabs = (native ? b.tabs : st?.tabs || b.tabs) || [];
+  // linkQueue is every link open still owed — queued or in flight —
+  // drawn as chips at the end of the strip until the answered state
+  // lands its real tab.
+  const linkQueue = b.pendingLinks || [];
   const linked = native || live.conn === 'open';
   // The login chip's saved-logins popover names the page's host.
   const pageHost = (() => { try { return new URL(page.url || '').host; } catch { return ''; } })();
@@ -710,6 +793,9 @@ export function BrowserPanel({ room: r, browser: b }) {
   // The tab strip shows no scrollbar: the wheel scrolls it, and the active
   // tab comes into view when it changes, gets a new title, or loses room.
   const strip = useRef(null);
+  // A pending chip is the newest tab on its way: like the active tab it
+  // scrolls into view when it lands past the strip's edge.
+  const pendingCount = linkQueue.length;
   useEffect(() => {
     const el = strip.current;
     const show = () => el?.querySelector('[aria-selected="true"]')?.parentElement.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
@@ -718,24 +804,44 @@ export function BrowserPanel({ room: r, browser: b }) {
     const ro = new ResizeObserver(show);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [activeTab?.id, activeTab?.title]);
+    // pendingCount is a dep so a chip leaving without an active-tab
+    // change — a link that reused a tab — scrolls back to the active tab.
+  }, [activeTab?.id, activeTab?.title, pendingCount]);
+  useEffect(() => {
+    strip.current?.querySelector('[data-pending-tab]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }, [pendingCount]);
   const newTab = async () => {
     try {
-      await api.newBrowserTab(b.id);
+      const res = await api.newBrowserTab(b.id);
+      // The answered state already holds the new tab; under a desktop
+      // lease it is the only feed, so it applies at once. Chromedp's
+      // socket is the source there — the answer can be older than a
+      // state frame already applied, so it is not applied.
+      if (native) { if (res?.data && b.applyStatus) b.applyStatus(res); else b.reload(); }
       // The bar starts empty, as in Chrome. It counts as edited at once, so
       // the previous tab's address cannot come back into it.
       if (canAddress) { setEditingUrl(true); setUrl(''); }
-      if (native) b.reload();
       setTimeout(() => document.getElementById('browser-address')?.focus(), 0);
     } catch (e) { toast(errorText(e), 'error'); }
   };
   const selectTab = async (t) => {
     if (t.active) return;
-    try { await api.selectBrowserTab(b.id, t.id); } catch (e) { toast(errorText(e), 'error'); }
+    try {
+      const res = await api.selectBrowserTab(b.id, t.id);
+      // The route answers the thread's state; under a desktop lease it
+      // applies at once instead of waiting for the next status poll.
+      // Chromedp's socket already pushed the newer state.
+      if (native && res?.data && b.applyStatus) b.applyStatus(res);
+    } catch (e) { toast(errorText(e), 'error'); }
   };
   const closeTab = async (t) => {
     if (!native && tabs.length === 1) return end();
-    try { await api.closeBrowserTab(b.id, t.id); } catch (e) { toast(errorText(e), 'error'); }
+    try {
+      await api.closeBrowserTab(b.id, t.id);
+      // No state comes back with the delete; under a desktop lease the
+      // status read happens now, not at the next poll.
+      if (native) b.reload();
+    } catch (e) { toast(errorText(e), 'error'); }
   };
   // Arrow keys move between tabs, as they do in a tab list.
   const tabKeys = (e) => {
@@ -759,7 +865,7 @@ export function BrowserPanel({ room: r, browser: b }) {
       run('profile', () => api.switchBrowserProfile(b.id, name).then((res) => {
         // The route answers {data: BrowserState} — the same state the
         // status read reports, wrapped like the other stateData routes.
-        if (b.applyStatus) b.applyStatus(res.data); else b.reload();
+        if (b.applyStatus) b.applyStatus(res); else b.reload();
       }));
       return;
     }
@@ -816,7 +922,9 @@ export function BrowserPanel({ room: r, browser: b }) {
       ${tabs.map((t) => {
         const label = tabLabel(t);
         const body = html`
-          <${TabIcon} key=${t.icon} src=${t.icon && api.browserTabIconURL(b.id, t.id, t.icon)} />
+          ${t.loading
+            ? html`<span class="mr-1.5 size-3.5 shrink-0 inline-flex items-center justify-center text-muted" aria-hidden="true"><${Spinner} size=${12} /></span>`
+            : html`<${TabIcon} key=${t.icon} src=${t.icon && api.browserTabIconURL(b.id, t.id, t.icon)} />`}
           <button type="button" id=${'browser-tab-' + t.id} role="tab" aria-selected=${!!t.active} tabIndex=${t.active ? 0 : -1}
             title=${label} disabled=${!linked} onClick=${() => selectTab(t)} class="min-w-0 truncate text-left disabled:opacity-60">${label}</button>
           <${TabMenu} candidate=${browserTabCandidate(t)} active=${!!t.active} />
@@ -826,6 +934,11 @@ export function BrowserPanel({ room: r, browser: b }) {
           t.active ? 'bg-panel border-line text-fg' : 'border-transparent text-muted hover:bg-hover');
         return html`<${ReferenceSource} key=${t.id} candidate=${browserTabCandidate(t)} class=${cls}>${body}</${ReferenceSource}>`;
       })}
+      ${linkQueue.map((url) => html`<span key=${'pending-' + url} data-pending-tab aria-busy="true" title=${url}
+        class="flex items-center shrink-0 max-w-[180px] h-7 rounded-t-md border border-b-0 pl-2.5 pr-1 text-xs bg-panel border-line text-fg">
+        <span class="mr-1.5 size-3.5 shrink-0 inline-flex items-center justify-center text-muted" aria-hidden="true"><${Spinner} size=${12} /></span>
+        <span class="min-w-0 truncate">${linkHost(url)}</span>
+      </span>`)}
       <button type="button" aria-label="New tab" title="New tab" disabled=${!linked} onClick=${newTab}
         class="sticky right-0 h-7 px-2 mb-0.5 rounded-md text-sm text-muted bg-bg hover:text-fg hover:bg-hover shrink-0 disabled:opacity-50">+</button>
     </div>
@@ -838,7 +951,7 @@ export function BrowserPanel({ room: r, browser: b }) {
         onClick=${() => native ? run('forward', () => api.browserHistoryStep(b.id, 1).then(() => b.reload())) : live.send({ type: 'forward' })} />
       <${IconButton} icon=${page.loading ? 'x' : 'refresh'} size=${15} label=${page.loading ? 'Stop loading' : 'Reload'}
         disabled=${!canReload} onClick=${reload} />
-      ${page.loading && html`<span class="browser-loading" aria-hidden="true"></span>`}
+      ${(page.loading || linkQueue.length > 0) && html`<span class="browser-loading" aria-hidden="true"></span>`}
       <form noValidate class="flex-1 min-w-0 flex items-center gap-1 h-7 rounded-md bg-raised border border-line px-1" onSubmit=${(e) => { e.preventDefault(); navigate(url); }}>
         <${SiteChip} url=${page.url} cert=${cert} certCode=${certCode} certError=${certError} certBusy=${!!pending.certificate} onTrust=${trustCert} />
         <${AddressInput} id="browser-address" value=${url} readOnly=${!canAddress} aria-label="Address" profile=${currentProfile}

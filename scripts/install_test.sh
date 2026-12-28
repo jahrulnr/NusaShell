@@ -84,10 +84,17 @@ mkdir -p "$FIX/apt/dists/stable"
 printf 'APT fixture Release\n' > "$FIX/apt/dists/stable/Release"
 printf 'fake public key bytes\n' > "$FIX/apt/nusashell.gpg"
 
+# Fake install.ps1 the Git Bash handoff downloads from the mirror.
+cat > "$FIX/install.ps1" <<'EOF'
+# fake install.ps1 fixture
+Write-Output 'install.ps1 ran'
+EOF
+
 # Stub curl: NUSASHELL_RELEASE_MIRROR points every request at
 # http://mirror.test, which this stub maps onto fixture files laid out like
-# github.com, plus /apt/ for the APT repository. The releases API fixture is
-# selected by $RELEASES_JSON; install.sh must never call it on Linux.
+# github.com, plus /apt/ for the APT repository and /install.ps1 for the
+# Git Bash handoff. The releases API fixture is selected by $RELEASES_JSON;
+# install.sh must never call it on Linux.
 cat > "$FIX/bin/curl" <<'EOF'
 #!/usr/bin/env bash
 out=""
@@ -107,6 +114,9 @@ serve() { # src — copy or cat like curl -o would
   if [ -n "$out" ]; then cp "$1" "$out"; else cat "$1"; fi
 }
 case "$url" in
+  http://mirror.test/install.ps1)
+    serve "$FIXTURE_PS1"
+    ;;
   http://mirror.test/apt/*)
     [ "${APT_DOWN:-0}" = 1 ] && { echo "curl stub: apt down" >&2; exit 22; }
     serve "$FIXTURE_APT/${url#http://mirror.test/apt/}"
@@ -214,6 +224,20 @@ cat > "$FIX/bin/sleep" <<'EOF'
 exit 0
 EOF
 chmod +x "$FIX/bin/uname" "$FIX/bin/launchctl" "$FIX/bin/ditto" "$FIX/bin/pgrep" "$FIX/bin/osascript" "$FIX/bin/sleep"
+
+# Git Bash stubs: powershell.exe records its arguments and exits with
+# PS_EXIT; cygpath answers a fixed Windows path for -w.
+cat > "$FIX/bin/powershell.exe" <<'EOF'
+#!/usr/bin/env bash
+echo "powershell.exe $*" >> "$PS_LOG"
+exit "${PS_EXIT:-0}"
+EOF
+cat > "$FIX/bin/cygpath" <<'EOF'
+#!/usr/bin/env bash
+if [ "$1" = "-w" ]; then echo 'C:\nusashell-test\install.ps1'; exit 0; fi
+exit 1
+EOF
+chmod +x "$FIX/bin/powershell.exe" "$FIX/bin/cygpath"
 
 # pty driver for the prompt cases: a fresh pty per run so /dev/tty works.
 cat > "$FIX/pty_run.py" <<'PYEOF'
@@ -329,6 +353,8 @@ BASE_ENV=(
   "FIXTURE_CORE=$FIX/core"
   "FIXTURE_APT=$FIX/apt"
   "FIXTURE_DL=$FIX/desktop"
+  "FIXTURE_PS1=$FIX/install.ps1"
+  "PS_LOG=$WORK/ps.log"
   "FAKE_ROOT=$WORK/fakeroot"
   "SERVE_INSTALL_LOG=$WORK/serve.log"
   "APT_LOG=$WORK/apt.log"
@@ -362,6 +388,7 @@ reset_logs() {
   : > "$WORK/pgrep.state"
   : > "$WORK/osascript.log"
   : > "$WORK/ditto.log"
+  : > "$WORK/ps.log"
   rm -rf "$WORK/home/Applications"
 }
 
@@ -611,6 +638,49 @@ expect_lacks "D11 mac empty no-flag: no prompt" "$out" "Do you want desktop app?
 expect_lacks "D11 mac empty no-flag: no skip" "$out" "NusaShell Desktop skipped"
 expect_lacks "D11 mac empty no-flag: no zip" "$(file_text "$WORK/curl.log")" "releases/download/"
 expect_has "D11 mac empty no-flag: core ran" "$(file_text "$WORK/serve.log")" "serve install --no-service"
+
+echo "== Git Bash hands over to install.ps1 =="
+
+# G1: plain run fetches install.ps1 from the mirror and calls powershell.exe
+# once with ReadAllText and no switches; the core asset is never downloaded.
+reset_logs
+out=$(env "FAKE_UNAME_S=MINGW64_NT-10.0-26100" "${BASE_ENV[@]}" bash "$INSTALL" 2>&1); code=$?
+expect_eq "mingw plain: exit 0" 0 "$code"
+expect_has "mingw plain: install.ps1 fetched" "$(file_text "$WORK/curl.log")" "install.ps1"
+expect_eq "mingw plain: powershell called once" "1" "$(grep -c . "$WORK/ps.log" || true)"
+expect_has "mingw plain: ReadAllText block" "$(file_text "$WORK/ps.log")" "ReadAllText"
+expect_lacks "mingw plain: no -NoService" "$(file_text "$WORK/ps.log")" "-NoService"
+expect_lacks "mingw plain: no -NoMigrate" "$(file_text "$WORK/ps.log")" "-NoMigrate"
+expect_lacks "mingw plain: no -Desktop" "$(file_text "$WORK/ps.log")" "-Desktop"
+expect_lacks "mingw plain: no -NoDesktop" "$(file_text "$WORK/ps.log")" "-NoDesktop"
+expect_lacks "mingw plain: core asset never downloaded" "$(file_text "$WORK/curl.log")" "latest/download"
+expect_eq "mingw plain: nothing else served" "1" "$(wc -l < "$WORK/curl.log" | tr -d ' ')"
+
+# G2: --no-service --no-migrate --no-desktop become the three switches.
+reset_logs
+out=$(env "FAKE_UNAME_S=MINGW64_NT-10.0-26100" "${BASE_ENV[@]}" bash "$INSTALL" --no-service --no-migrate --no-desktop 2>&1); code=$?
+expect_eq "mingw flags: exit 0" 0 "$code"
+expect_eq "mingw flags: powershell called once" "1" "$(grep -c . "$WORK/ps.log" || true)"
+expect_has "mingw flags: -NoService" "$(file_text "$WORK/ps.log")" "-NoService"
+expect_has "mingw flags: -NoMigrate" "$(file_text "$WORK/ps.log")" "-NoMigrate"
+expect_has "mingw flags: -NoDesktop" "$(file_text "$WORK/ps.log")" "-NoDesktop"
+expect_lacks "mingw flags: no -Desktop" "$(file_text "$WORK/ps.log")" " -Desktop"
+expect_lacks "mingw flags: core asset never downloaded" "$(file_text "$WORK/curl.log")" "latest/download"
+
+# G3: an unknown argument dies before any download.
+reset_logs
+out=$(env "FAKE_UNAME_S=MINGW64_NT-10.0-26100" "${BASE_ENV[@]}" bash "$INSTALL" --foo 2>&1); code=$?
+expect_eq "mingw --foo: exit 1" 1 "$code"
+expect_has "mingw --foo: message" "$out" "not supported on Windows: --foo"
+expect_eq "mingw --foo: nothing downloaded" "" "$(file_text "$WORK/curl.log")"
+expect_eq "mingw --foo: powershell not called" "" "$(file_text "$WORK/ps.log")"
+
+# G4: powershell.exe exiting 7 makes install.sh exit 7.
+reset_logs
+out=$(env "FAKE_UNAME_S=MINGW64_NT-10.0-26100" "PS_EXIT=7" "${BASE_ENV[@]}" bash "$INSTALL" 2>&1); code=$?
+expect_eq "mingw ps exit 7: exit 7" 7 "$code"
+expect_eq "mingw ps exit 7: powershell called once" "1" "$(grep -c . "$WORK/ps.log" || true)"
+expect_lacks "mingw ps exit 7: core asset never downloaded" "$(file_text "$WORK/curl.log")" "latest/download"
 
 echo
 echo "install_test: $PASS passed, $FAIL failed"

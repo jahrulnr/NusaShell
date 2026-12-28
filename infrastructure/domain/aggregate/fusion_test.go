@@ -98,6 +98,48 @@ func TestFusionWaitSettings(t *testing.T) {
 	}
 }
 
+// A fusion with an agent on either side runs only on this machine — the
+// agents do; a provider pair runs wherever the room does.
+func TestFusionCheckEnvironment(t *testing.T) {
+	agent, _ := valueobject.NewAgentBinding("claude", "")
+	model, _ := valueobject.NewHarnessBinding("prov", "m1")
+	side := func(b valueobject.RuntimeBinding) valueobject.FusionSide {
+		s, err := valueobject.NewFusionSide(b, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	for _, tc := range []struct {
+		name           string
+		lead, sidekick valueobject.RuntimeBinding
+		sshRefuses     bool
+	}{
+		{"provider+provider", model, model, false},
+		{"agent+provider", agent, model, true},
+		{"provider+agent", model, agent, true},
+		{"agent+agent", agent, agent, true},
+	} {
+		f, err := NewFusion("", "Pair", time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.SetPair(side(tc.lead), side(tc.sidekick)); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.CheckEnvironment(enum.EnvironmentLocal); err != nil {
+			t.Fatalf("%s local CheckEnvironment = %v, want nil", tc.name, err)
+		}
+		err = f.CheckEnvironment(enum.EnvironmentSSH)
+		if tc.sshRefuses && !errors.Is(err, ErrFusionNeedsLocal) {
+			t.Fatalf("%s ssh CheckEnvironment = %v, want ErrFusionNeedsLocal", tc.name, err)
+		}
+		if !tc.sshRefuses && err != nil {
+			t.Fatalf("%s ssh CheckEnvironment = %v, want nil", tc.name, err)
+		}
+	}
+}
+
 func TestSidekickRoomNeverLeadsAFusion(t *testing.T) {
 	c, _ := NewConversation("")
 	if err := c.SetSidekickOf("c_lead"); err != nil {

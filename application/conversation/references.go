@@ -41,6 +41,9 @@ type binding struct {
 // reference candidates share it, so both see the same machine and project.
 func placeBinding(ctx context.Context, deps appjob.Deps, p Place) (binding, error) {
 	if p.ConversationID == "" {
+		if p.ProjectID != "" && p.TargetID != "" {
+			return binding{}, appjob.RoomMoveError(aggregate.ErrProjectNeedsLocal, "")
+		}
 		b := binding{environment: enum.EnvironmentLocal, targetID: p.TargetID, projectID: p.ProjectID}
 		if p.TargetID != "" {
 			b.environment = enum.EnvironmentSSH
@@ -71,16 +74,23 @@ func (app *ConversationApp) Roots(ctx context.Context, p Place) (drepo.Workspace
 // tab, the owner's terminal. A place on another machine is refused: the
 // same path here is another folder.
 func (app *ConversationApp) HostRoots(ctx context.Context, p Place) ([]string, error) {
+	roots, _, err := app.hostPlace(ctx, p)
+	return roots, err
+}
+
+// hostPlace is HostRoots keeping the project the place resolves to: the
+// owner's terminal keys its command history by it.
+func (app *ConversationApp) hostPlace(ctx context.Context, p Place) ([]string, *aggregate.Project, error) {
 	deps := app.depsSnapshot()
 	b, err := placeBinding(ctx, deps, p)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if b.environment != enum.EnvironmentLocal {
-		return nil, apperror.NewCoded(400, "remote_thread", "this thread works on another machine", nil)
+		return nil, nil, apperror.NewCoded(400, "remote_thread", "this thread works on another machine", nil)
 	}
-	_, roots, _, err := placeRoots(ctx, deps, p, b)
-	return roots, err
+	_, roots, proj, err := placeRoots(ctx, deps, p, b)
+	return roots, proj, err
 }
 
 // placeRoots is the folder half of Roots over an already-bound place: the
@@ -105,7 +115,7 @@ func placeRoots(ctx context.Context, deps appjob.Deps, p Place, b binding) (drep
 	}
 	var roots []string
 	switch {
-	case b.projectID != "" && b.environment == enum.EnvironmentLocal:
+	case b.projectID != "":
 		if proj != nil {
 			roots = proj.Folders()
 		}

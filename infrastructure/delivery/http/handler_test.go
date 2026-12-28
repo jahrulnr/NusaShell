@@ -78,6 +78,16 @@ func (f *fakeConversations) Workers(_ context.Context, parentID string) ([]drepo
 	return out, nil
 }
 
+func (f *fakeConversations) SkillBuilds(context.Context) ([]drepo.ConversationInfo, error) {
+	var out []drepo.ConversationInfo
+	for _, i := range f.infos {
+		if !i.Build.IsZero() {
+			out = append(out, i)
+		}
+	}
+	return out, nil
+}
+
 func (f *fakeConversations) History(_ context.Context, id string, start, end int) ([]entity.Message, error) {
 	if _, err := f.Info(context.Background(), id); err != nil {
 		return nil, err

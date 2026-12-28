@@ -1019,3 +1019,63 @@ func TestModelTypeSourceAbsentReadsOwner(t *testing.T) {
 		t.Fatalf("explicit catalog source not decoded: %q", byID["n"].TypeSource())
 	}
 }
+
+// pricingSource round-trips with the model record: an owner-written card
+// keeps its provenance across save/load, a catalog-filled or pre-feature
+// record carries no key and reads as the catalog's — the refresh rule's
+// "absent means catalog" half.
+func TestModelPricingSourceRoundtrip(t *testing.T) {
+	repo := newRepo(t)
+	g, _ := aggregate.NewProvider("g", "n", "https://x", enum.StyleCompletion)
+	own, _ := entity.NewModel("own-model")
+	p, err := valueobject.NewPricing(1, 2, 0.1, 0.2, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own.SetPricing(p)
+	own.SetPricingOwned(true)
+	cat, _ := entity.NewModel("cat-model")
+	cat.SetPricing(p)
+	g.SetModels([]entity.Model{own, cat})
+	if err := repo.Save(t.Context(), &g); err != nil {
+		t.Fatal(err)
+	}
+	got, err := repo.Load(t.Context(), "g")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]entity.Model{}
+	for _, m := range got.Models() {
+		byID[m.ID()] = m
+	}
+	if !byID["own-model"].PricingOwned() {
+		t.Fatal("owner pricing provenance lost")
+	}
+	if byID["cat-model"].PricingOwned() {
+		t.Fatal("catalog card must not read owner")
+	}
+}
+
+func TestModelPricingSourceAbsentReadsCatalog(t *testing.T) {
+	dir := t.TempDir()
+	rec := `{"id":"g","style":"completion","endpoint":"https://x","stream":true,
+		"models":[{"id":"m","pricing":{"declared":true,"inputPerM":1,"outputPerM":2,"cacheReadPerM":0,"cacheWritePerM":0}},
+			{"id":"n","pricing":{"declared":true,"inputPerM":1,"outputPerM":2,"cacheReadPerM":0,"cacheWritePerM":0},"pricingSource":"owner"}]}`
+	if err := os.WriteFile(filepath.Join(dir, "g.json"), []byte(rec), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g, err := NewProviderRepository(dir, nil).Load(t.Context(), "g")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]entity.Model{}
+	for _, m := range g.Models() {
+		byID[m.ID()] = m
+	}
+	if byID["m"].PricingOwned() {
+		t.Fatal("pre-provenance record must read catalog, got owner")
+	}
+	if !byID["n"].PricingOwned() {
+		t.Fatal("explicit owner source not decoded")
+	}
+}

@@ -2,6 +2,8 @@
 // composer as a reference and answers the R key with the same "Reference
 // in message" path — one candidate, one behavior, wherever it is shown.
 // With drag=false the row offers only the action (global pages use that).
+// The grab cursor and the tooltip say it drags: a handle drawn over the row
+// would cover the row's own icon.
 // ReferenceMenuItem is the matching row a menu offers for the same action.
 import { html } from '/vendor/preact/htm-preact.mjs';
 import { setDrag } from '../lib/dnd.js';
@@ -26,8 +28,6 @@ export function ReferenceSource({ candidate, drag = true, class: cls = '', child
       referenceInMessage(candidate);
     }}
     class=${cx('group/ref relative', drag && 'cursor-grab', cls)}>
-    ${drag && html`<span class="absolute start-1 top-1/2 -translate-y-1/2 text-faint opacity-0 transition-opacity pointer-events-none group-hover/ref:opacity-70 group-focus-within/ref:opacity-70">
-      <${Icon} name="grip" size=${13} /></span>`}
     ${children}
   </div>`;
 }

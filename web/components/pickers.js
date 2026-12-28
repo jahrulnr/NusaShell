@@ -21,7 +21,7 @@ import { WindowedList } from './windowed-list.js';
 import { Button, cx, Popover, Spinner, ErrorBlock, Field, Select, TextInput, Toggle, fmtTokens, usePopoverTrigger } from './ui.js';
 import { COULD_NOT_CHECK, bindingName, catalogChecked, catalogFailed, chipName, fallbackOffer, isBindingBroken, missingRowTitle } from '../lib/binding.js';
 import { AWAY_REASON } from '../lib/disclosures.js';
-import { roomFusion, sideEffort } from '../lib/fusions.js';
+import { roomFusion, sideEffort, fusionHasAgent } from '../lib/fusions.js';
 import { rootOf } from '../lib/place.js';
 
 const ALL_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
@@ -111,6 +111,10 @@ const roomLocalOnly = (room, s) => {
   return !!(pid && (s.projects?.items || []).find((p) => p.id === pid)?.localModelsOnly);
 };
 const PICKER_GROUP_VISIBLE = 5;
+// The Fusions group under All is a provider-shaped group: same head form,
+// the Lead + sidekick hint as its badge, five rows, then Show all. Its
+// expanded-set key follows the kind:id convention every group uses.
+const FUSION_GROUP = { kind: 'fusion', id: 'fusions', name: 'Fusions' };
 
 // studioCatalogGroups is the studio picker's catalog read: exactly the
 // models that positively serve the room's medium, broken providers out —
@@ -234,10 +238,25 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
     : selection(room);
   const studio = !simple && studioKind(room);
   // A room on an SSH machine runs there, but agents only ever run on this
-  // computer: under the pick every agent row and every fusion an agent
-  // leads stays listed, disabled, with its reason — the same away
-  // mechanism the local-models rule uses.
+  // computer: under the pick every agent row and every fusion carrying an
+  // agent — lead or sidekick — stays listed, disabled, with its reason —
+  // the same away mechanism the local-models rule uses.
   const sshRule = !simple && !studio && sel.environment === 'ssh';
+  // A stored SSH room the owner just moved back to this computer in the
+  // picker is still on its machine until the next message carries the
+  // move; agents stay disabled with the reason that says so.
+  const sshMove = !simple && !studio && sel.environment === 'local'
+    && (room?.info?.environment || 'local') !== 'local';
+  // Fusions are a scope of their own now, equal to a provider: a room
+  // picker lists the catalog as held, a form field only when the caller
+  // opts in (the automation editor) and the read is ready — the same rule
+  // the rows always used. The chip, the All group, and the scope all read
+  // this one list, so they can never disagree.
+  const fusionPick = simple && allowFusion;
+  const fusionOffer = useMemo(() => (fusionPick
+    ? (s.fusions.status === 'ready' ? s.fusions.items : [])
+    : (!simple && !studio ? s.fusions.items : [])),
+  [fusionPick, s.fusions.status, s.fusions.items, simple, studio]);
   // In controlled use the owner of the dialog stores the pick; in a room the
   // room binding store owns it. The rows themselves are one implementation.
   // A simple picker is a form field with no controls under its list, so a
@@ -400,6 +419,37 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
   const selKey = [sel.runtime, sel.agentId, sel.providerId, sel.modelId, sel.fusionId, sel.effort, sel.upstream].join('');
   const roomInfo = simple ? null : room?.info;
 
+  // Catalog rows by short id — the Recent and Pinned sections resolve
+  // their stored ids through it, skipping agent bare/unknown answers the
+  // same way they always did.
+  const byId = useMemo(() => {
+    const m = new Map();
+    for (const r of catalog.flat) {
+      if (r.__bare || r.__unknown || m.has(r.id)) continue;
+      m.set(r.id, r);
+    }
+    return m;
+  }, [catalog]);
+  // The Recent chip exists only while at least one stored recent still
+  // names a catalog row — the same rows the Recent scope would list,
+  // current model included.
+  const recentRows = useMemo(
+    () => recents.map((id) => byId.get(id)).filter(Boolean),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [byId, recentsKey]);
+
+  // The chips: All, then Recent and Fusions only while they have rows to
+  // list, then the provider and agent scopes as before. Visibility reads
+  // the unfiltered lists, never the query, so the row does not jump while
+  // the owner types.
+  const chips = useMemo(() => {
+    const out = [{ id: '', name: 'All' }];
+    if (recentRows.length) out.push({ id: 'sec:recent', name: 'Recent' });
+    if (fusionOffer.length) out.push({ id: 'sec:fusions', name: 'Fusions' });
+    for (const c of catalog.scopes.slice(1)) out.push(c);
+    return out;
+  }, [catalog, recentRows, fusionOffer]);
+
   // The flat item list is the picker's one derived collection: an empty
   // query shows Current, Recent, Pinned, then collapsed provider/agent
   // groups; a query is rankModels' flat answer with the provider named on
@@ -427,7 +477,12 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
     // visible, disabled, with its reason — so the owner sees what the
     // project cannot use rather than finding it gone. Agents are always
     // away there: NusaShell cannot see where an agent sends content.
-    const awayFor = (r) => sshRule && r.kind === 'agent' ? 'ssh' : (!localRule ? '' : (r.kind === 'agent' ? 'agent' : (r.away || '')));
+    const awayFor = (r) => {
+      if (r.kind !== 'agent') return !localRule ? '' : (r.away || '');
+      if (sshRule) return 'ssh';
+      if (sshMove) return 'ssh_move';
+      return localRule ? 'agent' : '';
+    };
     const modelItem = (r, key, showProvider) => ({ key, t: 'model', row: r, showProvider, active: rowActive(r), pinned: pinSet.has(r.id), away: awayFor(r) });
 
     if (broken && checked) {
@@ -436,32 +491,45 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
         banner: { title: missingRowTitle(missing), sub: providerRow?.name || info.providerId || '', offer },
       });
     }
-    const fusionPick = simple && allowFusion;
     const loading = provs.status === 'loading' || (!studio && agents.status === 'loading');
     const nothing = !loading && provs.status === 'ready' && !provs.items.length
       && (studio || (agents.status === 'ready' && !agents.items.length));
-    if (loading && !catalog.groups.length) out.push({ key: 'note:loading', t: 'note', note: 'loading' });
-    if (provs.status === 'error') out.push({ key: 'note:perr', t: 'note', note: 'error', which: 'providers', title: 'Providers unavailable', message: provs.error });
-    if (!studio && agents.status === 'error') out.push({ key: 'note:aerr', t: 'note', note: 'error', which: 'agents', title: 'Agents unavailable', message: agents.error });
-    if (nothing && !(fusionPick && s.fusions.status === 'ready' && s.fusions.items.length > 0)) {
-      out.push({ key: 'note:nothing', t: 'note', note: 'nothing' });
+    // The provider/agent status notes belong to the model scopes: the
+    // Recent and Fusions chips list their own rows only. The broken-
+    // binding banner above stays on every scope.
+    const secScope = scope === 'sec:recent' || scope === 'sec:fusions';
+    if (!secScope) {
+      if (loading && !catalog.groups.length) out.push({ key: 'note:loading', t: 'note', note: 'loading' });
+      if (provs.status === 'error') out.push({ key: 'note:perr', t: 'note', note: 'error', which: 'providers', title: 'Providers unavailable', message: provs.error });
+      if (!studio && agents.status === 'error') out.push({ key: 'note:aerr', t: 'note', note: 'error', which: 'agents', title: 'Agents unavailable', message: agents.error });
+      if (nothing && !(fusionPick && fusionOffer.length > 0)) {
+        out.push({ key: 'note:nothing', t: 'note', note: 'nothing' });
+      }
     }
 
-    // Fusions sit above the models: picking one binds the room to its lead
-    // and gives the lead its sidekick. Only a room picker offers them — a
-    // form field (simple) picks one runtime, not a pair — unless the caller
-    // opts into fusions (the automation editor), where the rows come from
-    // the ready catalog only.
+    // Fusions list under All — flat hits ahead of the models on a query,
+    // the provider-style group on the empty view — and alone under their
+    // own chip. A provider, agent, or Recent scope never shows one.
     const fusionMatch = (f) => searchMatches([f.name, f.description, sideLabel(s, f.lead), sideLabel(s, f.sidekick)].join(' '), q);
-    const fusionRows = fusionPick
-      ? (s.fusions.status === 'ready' ? s.fusions.items : []).filter(fusionMatch)
-      : !simple && !studio ? s.fusions.items.filter(fusionMatch) : [];
-    if (fusionRows.length) {
-      out.push({ key: 'fusion:head', t: 'note', note: 'fusion-head' });
-      for (const f of fusionRows) out.push({ key: 'fusion:' + f.id, t: 'fusion', f, active: sel.fusionId === f.id, away: sshRule && f.lead?.agentId ? 'ssh' : (localRule && f.away ? f.away : '') });
-    }
+    const fusionAway = (f) => {
+      if (fusionHasAgent(f)) {
+        if (sshRule) return 'ssh';
+        if (sshMove) return 'ssh_move';
+      }
+      return localRule && f.away ? f.away : '';
+    };
+    const fusionItem = (f, key) => ({ key, t: 'fusion', f, active: sel.fusionId === f.id, away: fusionAway(f) });
+    const flatFusions = (scope === 'sec:fusions' || (scope === '' && searching))
+      ? fusionOffer.filter(fusionMatch).map((f) => fusionItem(f, 'fusion:' + f.id))
+      : [];
+    for (const it of flatFusions) out.push(it);
 
     if (searching) {
+      // The Fusions scope answers with its own rows only.
+      if (scope === 'sec:fusions') {
+        if (!flatFusions.length) out.push({ key: 'note:fusno', t: 'note', note: 'fusion-noresults', text: `No fusions match “${q}”.` });
+        return out;
+      }
       // Agents still starting or failed are not models, so they never rank;
       // their status notes stay visible (scope permitting) ahead of the hits.
       for (const grp of catalog.groups) {
@@ -469,60 +537,85 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
         if (grp.status === 'loading') out.push({ key: 'ast:' + grp.id + ':loading', t: 'note', note: 'agent-loading', grp });
         else if (grp.status === 'error') out.push({ key: 'ast:' + grp.id + ':error', t: 'note', note: 'agent-error', grp });
       }
-      const ranked = rankModels(catalog.flat, q, { scope, pins, recents });
+      const rankPool = scope === 'sec:recent' ? recentRows : catalog.flat;
+      const ranked = rankModels(rankPool, q, { scope: scope === 'sec:recent' ? '' : scope, pins, recents });
       for (const r of ranked) {
-        if (r.__bare) out.push({ key: 'q:bare:' + r.agentId, t: 'bare', row: r, active: sel.runtime === 'agent' && sel.agentId === r.agentId && !sel.modelId, away: sshRule ? 'ssh' : (localRule ? 'agent' : '') });
+        if (r.__bare) out.push({ key: 'q:bare:' + r.agentId, t: 'bare', row: r, active: sel.runtime === 'agent' && sel.agentId === r.agentId && !sel.modelId, away: sshRule ? 'ssh' : (sshMove ? 'ssh_move' : (localRule ? 'agent' : '')) });
         else if (r.__unknown) out.push({ key: 'q:unknown:' + r.agentId, t: 'note', note: 'agent-unknown', row: r });
         else out.push(modelItem(r, 'q:' + rowKey(r), true));
       }
-      if (!ranked.length) out.push({ key: 'note:nores', t: 'note', note: 'noresults', text: `No models match “${q}”.` });
+      // "No models match" only when the scope matched nothing at all — a
+      // list of fusion hits is an answer, not an empty one.
+      if (!ranked.length && !flatFusions.length) out.push({ key: 'note:nores', t: 'note', note: 'noresults', text: `No models match “${q}”.` });
       return out;
     }
 
-    // Empty search: Current (the selection, when the catalog still lists
-    // it), then Recent and Pinned — each filtered to catalog rows, each
-    // deduped against the sections above it — then the provider groups.
-    const byId = new Map();
-    for (const r of catalog.flat) {
-      if (r.__bare || r.__unknown || byId.has(r.id)) continue;
-      byId.set(r.id, r);
-    }
-    const seen = new Set();
-    let curRow = null;
-    if (!sel.fusionId) {
-      if (sel.runtime === 'agent' && sel.agentId) {
-        curRow = catalog.flat.find((r) => r.kind === 'agent' && !r.__bare && !r.__unknown && r.agentId === sel.agentId
-          && (sel.modelId ? r.id === selShort : !!r.current)) || null;
-      } else if (sel.providerId && (sel.runtime === 'harness' || sel.runtime === 'studio')) {
-        curRow = catalog.flat.find((r) => r.kind === 'provider' && r.providerId === sel.providerId
-          && (r.id === selShort || (!!r.variantGroup && (r.variantMembers || []).some((m) => m.id === sel.modelId)))) || null;
-      }
-    }
-    if (curRow) {
-      out.push({ key: 'sec:cur', t: 'section', sec: 'cur' });
-      // The Current row's key is stable across picks: WindowedList keys its
-      // rows, so an id-bearing key would remount the row on every pick —
-      // the panel invariant counts that as a structural removal.
-      out.push(modelItem(curRow, 'sec:cur:row', true));
-      seen.add(rowKey(curRow));
-    }
-    const sectionRows = (ids) => {
-      const rows = [];
-      for (const id of ids) {
-        const r = byId.get(id);
-        if (r && !seen.has(rowKey(r))) { seen.add(rowKey(r)); rows.push(r); }
-      }
-      return rows;
-    };
-    const recentRows = sectionRows(recents);
-    if (recentRows.length) {
-      out.push({ key: 'sec:recent', t: 'section', sec: 'recent' });
+    // Empty search: the Recent and Fusions chips list only their own rows
+    // — no head, no sections — and a provider or agent chip lists only its
+    // group. All keeps Current (a selected fusion draws as the fusion row,
+    // key 'sec:cur:row' like a model's), Recent, and Pinned — each deduped
+    // against the sections above it — then the Fusions group, then the
+    // provider and agent groups.
+    if (scope === 'sec:recent') {
       for (const r of recentRows) out.push(modelItem(r, 'sec:recent:' + rowKey(r), true));
+      return out;
     }
-    const pinRows = sectionRows(pins);
-    if (pinRows.length) {
-      out.push({ key: 'sec:pinned', t: 'section', sec: 'pinned' });
-      for (const r of pinRows) out.push(modelItem(r, 'sec:pinned:' + rowKey(r), true));
+    if (scope === 'sec:fusions') return out;
+    if (!scope) {
+      const seen = new Set();
+      if (sel.fusionId) {
+        const cf = fusionOffer.find((f) => f.id === sel.fusionId);
+        if (cf) {
+          out.push({ key: 'sec:cur', t: 'section', sec: 'cur' });
+          out.push(fusionItem(cf, 'sec:cur:row'));
+        }
+      } else {
+        let curRow = null;
+        if (sel.runtime === 'agent' && sel.agentId) {
+          curRow = catalog.flat.find((r) => r.kind === 'agent' && !r.__bare && !r.__unknown && r.agentId === sel.agentId
+            && (sel.modelId ? r.id === selShort : !!r.current)) || null;
+        } else if (sel.providerId && (sel.runtime === 'harness' || sel.runtime === 'studio')) {
+          curRow = catalog.flat.find((r) => r.kind === 'provider' && r.providerId === sel.providerId
+            && (r.id === selShort || (!!r.variantGroup && (r.variantMembers || []).some((m) => m.id === sel.modelId)))) || null;
+        }
+        if (curRow) {
+          out.push({ key: 'sec:cur', t: 'section', sec: 'cur' });
+          // The Current row's key is stable across picks: WindowedList keys its
+          // rows, so an id-bearing key would remount the row on every pick —
+          // the panel invariant counts that as a structural removal.
+          out.push(modelItem(curRow, 'sec:cur:row', true));
+          seen.add(rowKey(curRow));
+        }
+      }
+      const sectionRows = (ids) => {
+        const rows = [];
+        for (const id of ids) {
+          const r = byId.get(id);
+          if (r && !seen.has(rowKey(r))) { seen.add(rowKey(r)); rows.push(r); }
+        }
+        return rows;
+      };
+      const recentSec = sectionRows(recents);
+      if (recentSec.length) {
+        out.push({ key: 'sec:recent', t: 'section', sec: 'recent' });
+        for (const r of recentSec) out.push(modelItem(r, 'sec:recent:' + rowKey(r), true));
+      }
+      const pinSec = sectionRows(pins);
+      if (pinSec.length) {
+        out.push({ key: 'sec:pinned', t: 'section', sec: 'pinned' });
+        for (const r of pinSec) out.push(modelItem(r, 'sec:pinned:' + rowKey(r), true));
+      }
+      // The Fusions group is a provider-shaped group: same head form, the
+      // Lead + sidekick hint as its badge, five rows, then Show all. A
+      // selected fusion stays in it, the way a current model stays in its
+      // provider group — there is no dedup against groups.
+      if (fusionOffer.length) {
+        const open = expanded.has('fusion:fusions');
+        const shown = open ? fusionOffer : fusionOffer.slice(0, PICKER_GROUP_VISIBLE);
+        out.push({ key: 'head:fusion:fusions', t: 'group', grp: FUSION_GROUP });
+        for (const f of shown) out.push(fusionItem(f, 'grp:fusion:fusions:' + f.id));
+        if (fusionOffer.length > PICKER_GROUP_VISIBLE) out.push({ key: 'more:fusion:fusions', t: 'more', grp: FUSION_GROUP, expanded: open, total: fusionOffer.length });
+      }
     }
     const scoped = scope ? catalog.groups.filter((g) => g.scopeId === scope) : catalog.groups;
     for (const grp of scoped) {
@@ -537,15 +630,23 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
       for (const r of shown) out.push(modelItem(r, 'grp:' + gk + ':' + rowKey(r), false));
       if (grp.rows.length > PICKER_GROUP_VISIBLE) out.push({ key: 'more:' + gk, t: 'more', grp, expanded: open, total: grp.rows.length });
       if (grp.unknown) out.push({ key: 'ast:' + gk + ':unknown', t: 'note', note: 'agent-unknown', grp });
-      if (grp.bare) out.push({ key: 'bare:' + gk, t: 'bare', grp, active: sel.runtime === 'agent' && sel.agentId === grp.id && !sel.modelId, away: sshRule ? 'ssh' : (localRule ? 'agent' : '') });
+      if (grp.bare) out.push({ key: 'bare:' + gk, t: 'bare', grp, active: sel.runtime === 'agent' && sel.agentId === grp.id && !sel.modelId, away: sshRule ? 'ssh' : (sshMove ? 'ssh_move' : (localRule ? 'agent' : '')) });
     }
-    if (!loading && !nothing && !catalog.groups.length && !(fusionPick && fusionRows.length > 0)) {
+    if (!loading && !nothing && !catalog.groups.length && !(fusionPick && fusionOffer.length > 0)) {
       out.push({ key: 'note:empty', t: 'note', note: 'empty' });
     }
     return out;
-  }, [catalog, q, scope, pinsKey, recentsKey, expandedKey, selKey, roomInfo, simple, allowFusion, studio, localRule, sshRule,
-    provs.status, provs.error, agents.status, agents.error, s.fusions.items, s.fusions.status]);
+  }, [catalog, byId, recentRows, fusionOffer, q, scope, pinsKey, recentsKey, expandedKey, selKey, roomInfo, simple, allowFusion, studio, localRule, sshRule, sshMove,
+    provs.status, provs.error, agents.status, agents.error]);
   itemsRef.current = items;
+
+  // A Recent or Fusions chip can disappear under the open picker — the
+  // last recent left the catalog, the last fusion was deleted — and its
+  // scope falls back to All. Provider and agent scopes never fall back:
+  // the agent jump relies on them.
+  useEffect(() => {
+    if ((scope === 'sec:recent' || scope === 'sec:fusions') && !chips.some((c) => c.id === scope)) setScope('');
+  }, [scope, chips]);
 
   // Opened for an agent: the chip scopes the list to that agent, so its
   // group is the first thing the window mounts however deep the provider
@@ -566,11 +667,6 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
   const fusion = ownedRoom?.fusion || null;
   const sideRoom = ownedRoom?.role === 'sidekick';
   const owned = !!ownedRoom;
-  // A form field picks one runtime, not a pair — unless the caller opts into
-  // fusions (the automation editor). There the rows come from the ready
-  // catalog only: an error or a still-loading read offers nothing clickable,
-  // not even items cached from an earlier good read.
-  const fusionPick = simple && allowFusion;
   const info = simple ? {} : room.info || {};
   const pendOpts = agentOptionMap(room?.info?.pending?.options);
 
@@ -619,10 +715,9 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
     }
   };
   const stepScope = (dir) => {
-    const scopes = catalog.scopes;
-    const i = scopes.findIndex((c) => c.id === scope);
-    const j = Math.min(Math.max((i < 0 ? 0 : i) + dir, 0), scopes.length - 1);
-    if (scopes[j] && scopes[j].id !== scope) setScope(scopes[j].id);
+    const i = chips.findIndex((c) => c.id === scope);
+    const j = Math.min(Math.max((i < 0 ? 0 : i) + dir, 0), chips.length - 1);
+    if (chips[j] && chips[j].id !== scope) setScope(chips[j].id);
   };
   const onSearchKey = (e) => {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -669,13 +764,10 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
             return html`<div class="px-3 py-4 text-muted">Nothing to chat with yet. <a class="text-accent underline" href="#/" onClick=${onClose}>Set one up</a>.</div>`;
           case 'noresults':
             return html`<div class="px-3 py-4 text-muted">${item.text}</div>`;
+          case 'fusion-noresults':
+            return html`<div class="px-3 py-4 text-muted">${item.text}</div>`;
           case 'empty':
             return html`<div class="px-3 py-4 text-muted">No models are listed for these providers.</div>`;
-          case 'fusion-head':
-            return html`<div class="px-3 pt-2 pb-1 text-2xs text-faint flex items-center gap-1.5">
-              <span class="truncate">NusaShell Fusion</span>
-              <span class="shrink-0 rounded px-1 border border-line text-2xs leading-4">Lead + sidekick</span>
-            </div>`;
           case 'agent-loading':
             return html`<div class="px-3 h-8 flex items-center text-faint text-xs">Starting agent…</div>`;
           case 'agent-error':
@@ -700,7 +792,7 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
         const grp = item.grp;
         return html`<div class="px-3 pt-2 pb-1 text-2xs text-faint flex items-center gap-1.5" data-picker-kind=${grp.kind}>
           <span class="truncate">${grp.name}</span>
-          <span class="shrink-0 rounded px-1 border border-line text-2xs leading-4">${grp.kind === 'agent' ? 'ACP' : 'API'}</span>
+          <span class="shrink-0 rounded px-1 border border-line text-2xs leading-4">${grp.kind === 'agent' ? 'ACP' : grp.kind === 'fusion' ? 'Lead + sidekick' : 'API'}</span>
           ${grp.broken && html`<span class="text-bad">· broken</span>`}
           ${grp.status === 'loading' && html`<${Spinner} size=${11} />`}
         </div>`;
@@ -739,7 +831,7 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
       case 'fusion': {
         const f = item.f;
         const reason = item.away ? (AWAY_REASON[item.away] || item.away) : '';
-        return html`<button type="button" disabled=${!!item.away} title=${reason || undefined}
+        return html`<button type="button" data-fusion-row disabled=${!!item.away} title=${reason || undefined}
           class=${cx('w-full flex items-center gap-2 px-3 py-1.5 text-left', item.away ? 'text-faint cursor-not-allowed' : 'hover:bg-hover', (item.active || hi) && 'bg-hover')}>
           <${Icon} name="link" size=${14} class=${item.away ? 'text-faint shrink-0' : 'text-accent shrink-0'} />
           <span class="flex-1 min-w-0">
@@ -773,8 +865,8 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
         <input ref=${searchRef} autofocus value=${q} onInput=${(e) => setQ(e.target.value)} onKeyDown=${onSearchKey} placeholder="Search models"
           class="flex-1 bg-transparent outline-none text-sm" />
       </div>
-      ${catalog.scopes.length > 1 && html`<div class="shrink-0 bg-raised flex items-center gap-1 px-3 py-1.5 border-b border-line overflow-x-auto">
-        ${catalog.scopes.map((c) => html`<button key=${c.id || 'all'} type="button" aria-pressed=${scope === c.id} onClick=${() => setScope(c.id)}
+      ${chips.length > 1 && html`<div class="shrink-0 bg-raised flex items-center gap-1 px-3 py-1.5 border-b border-line overflow-x-auto">
+        ${chips.map((c) => html`<button key=${c.id || 'all'} type="button" aria-pressed=${scope === c.id} onClick=${() => setScope(c.id)}
           class=${cx('shrink-0 rounded-full px-2.5 h-6 text-xs border', scope === c.id ? 'border-accent text-accent' : 'border-line text-muted hover:text-fg hover:bg-hover')}>${c.name}</button>`)}
       </div>`}
       <div ref=${bodyRef} class="flex-1 min-h-0 grid grid-rows-1">
@@ -1053,19 +1145,25 @@ function FusionSummary({ s, fusion, room, sideRoom, close }) {
 }
 
 // sshMachines offers the "Runs on" select's machine rows: each saved
-// target by name with the server glyph, disabled while an agent is bound —
-// agents only run on this computer. `removed` is the room's bound target
-// the list no longer holds: it stays visible, disabled, so the owner sees
+// target by name with the server glyph. `awayReason` — the reason a
+// here-only binding (an agent, or a fusion carrying one) keeps every
+// machine off this computer — disables them and rides the row itself:
+// the name stays searchable and closed-select text, while the reason
+// shows only inside the open list, right-aligned and faint, with the
+// row's title for the tooltip. `removed` is the room's bound target the
+// list no longer holds: it stays visible, disabled, so the owner sees
 // what the room points at instead of a silent fallback.
-function sshMachineOptions(s, agentBound, boundId) {
+function sshMachineOptions(s, awayReason, boundId) {
   const items = s.sshTargets?.items || [];
   const esc = (x) => String(x ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const opts = items.map((t) => ({
     value: t.id,
     text: t.name,
     search: `${t.name} ${t.host} ${t.username}`,
-    disabled: agentBound,
-    html: `<span style="display:inline-flex;align-items:center;gap:6px;vertical-align:middle">${iconSVG('server', 13)}<span>${esc(t.name)}</span></span>`,
+    disabled: !!awayReason,
+    html: awayReason
+      ? `<span class="ns-machine-row" title="${esc(awayReason)}" data-away="${esc(awayReason)}">${iconSVG('server', 13)}<span class="ns-machine-name">${esc(t.name)}</span></span>`
+      : `<span style="display:inline-flex;align-items:center;gap:6px;vertical-align:middle">${iconSVG('server', 13)}<span>${esc(t.name)}</span></span>`,
   }));
   if (boundId && !items.some((t) => t.id === boundId)) {
     opts.push({ value: boundId, text: 'Removed machine', disabled: true });
@@ -1090,11 +1188,17 @@ export function RunsOnField({ room }) {
   // computer.
   const UNBOUND = '__ssh-unbound__';
   const value = onMachine ? (boundId || UNBOUND) : '';
-  const agentBound = sel.runtime === 'agent';
+  // Agents run on this computer only — picked directly or carried by the
+  // selected fusion — so a machine stays off while either holds. The
+  // fusion's reason wins when both do: it is the binding the owner sees.
+  const selFusion = sel.fusionId ? (s.fusions?.items || []).find((f) => f.id === sel.fusionId) : null;
+  const fusionAgent = !!(selFusion && fusionHasAgent(selFusion));
+  const agentBound = sel.runtime === 'agent' || fusionAgent;
+  const awayReason = fusionAgent ? 'Not available with this fusion' : 'Not available with an agent';
   const options = [
     { value: '', text: 'This computer' },
     ...(onMachine && !boundId ? [{ value: UNBOUND, text: 'No machine picked', disabled: true }] : []),
-    ...sshMachineOptions(s, agentBound, boundId),
+    ...sshMachineOptions(s, agentBound ? awayReason : '', boundId),
   ];
   const pick = (v) => {
     if (v === UNBOUND) return;
@@ -1111,7 +1215,9 @@ export function RunsOnField({ room }) {
   };
   return html`<div class="flex flex-col gap-1">
     <${Select} label="Runs on" value=${value} options=${options} onChange=${pick} search=${items.length > 6} />
-    ${agentBound && html`<div class="text-2xs text-faint px-0.5">Agents run on this computer only.</div>`}
+    ${agentBound && html`<div class="text-2xs text-faint px-0.5">${fusionAgent
+      ? 'This fusion uses an agent, and agents run on this computer only. Pick another model to use a machine.'
+      : 'Agents run on this computer only. Pick a provider model to use a machine.'}</div>`}
     ${removed && html`<div class="text-2xs text-faint px-0.5">The machine this thread works on was removed.</div>`}
   </div>`;
 }

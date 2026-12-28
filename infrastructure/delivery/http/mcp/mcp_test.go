@@ -414,14 +414,29 @@ func TestEditProjectThroughRelay(t *testing.T) {
 		t.Fatalf("edit_project folders minItems = %d, want 1", got.MinItems)
 	}
 
+	// edit_project answers a receipt — ok and the project id — so the
+	// stored project is read back through the owner route, not the result.
+	editReceipt := func(res mcp.Result) {
+		t.Helper()
+		var receipt struct {
+			OK          bool   `json:"ok"`
+			ID          string `json:"id"`
+			Instructions string `json:"instructions"`
+		}
+		if err := json.Unmarshal([]byte(res.Text()), &receipt); err != nil {
+			t.Fatalf("edit result is not receipt JSON: %v\n%s", err, res.Text())
+		}
+		if !receipt.OK || receipt.ID != created.ID || receipt.Instructions != "" {
+			t.Fatalf("edit receipt = %s", res.Text())
+		}
+	}
+
 	res := call(boss, map[string]any{"id": created.ID, "name": "Renamed"})
 	if res.IsError {
 		t.Fatalf("name edit: %s", res.Text())
 	}
-	var v appproject.View
-	if err := json.Unmarshal([]byte(res.Text()), &v); err != nil {
-		t.Fatalf("edit result is not project JSON: %v\n%s", err, res.Text())
-	}
+	editReceipt(res)
+	v := getProject()
 	if v.Name != "Renamed" || !slices.Equal(v.Folders, created.Folders) || !v.Pinned || v.Instructions != "Keep this guidance." {
 		t.Fatalf("name-only edit = %+v", v)
 	}
@@ -430,9 +445,8 @@ func TestEditProjectThroughRelay(t *testing.T) {
 	if res.IsError {
 		t.Fatalf("folders edit: %s", res.Text())
 	}
-	if err := json.Unmarshal([]byte(res.Text()), &v); err != nil {
-		t.Fatal(err)
-	}
+	editReceipt(res)
+	v = getProject()
 	if v.Name != "Renamed" || len(v.Folders) != 2 || v.Folders[1] != created.Folders[0] || v.Folders[0] == created.Folders[0] ||
 		!v.Pinned || v.Instructions != "Keep this guidance." {
 		t.Fatalf("folders-only edit = %+v", v)
@@ -460,11 +474,8 @@ func TestEditProjectThroughRelay(t *testing.T) {
 	if res.IsError {
 		t.Fatalf("empty edit: %s", res.Text())
 	}
-	var same appproject.View
-	if err := json.Unmarshal([]byte(res.Text()), &same); err != nil {
-		t.Fatal(err)
-	}
-	if !same.UpdatedAt.Equal(stored.UpdatedAt) {
+	editReceipt(res)
+	if same := getProject(); !same.UpdatedAt.Equal(stored.UpdatedAt) {
 		t.Fatalf("empty edit moved updatedAt: %v -> %v", stored.UpdatedAt, same.UpdatedAt)
 	}
 

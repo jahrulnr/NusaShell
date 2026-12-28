@@ -14,6 +14,8 @@ const { Markdown } = await import('../components/transcript.js');
 const { MdEditor } = await import('../components/mdeditor.js');
 const { room } = await import('../lib/chat.js');
 const { FilesPane } = await import('../components/filespane.js');
+const { renderInto, disposeTree } = await import('../lib/markdown.js');
+const { linkedFileURL } = await import('../lib/api.js');
 
 beforeEach(() => {
   state.preview = null;
@@ -73,7 +75,7 @@ test('openFileLink strips the editor position and keeps the room file endpoint',
   e.target = a;
   assert.equal(openFileLink(e), true);
   assert.equal(e.defaultPrevented, true);
-  await until(() => state.preview?.url === '/api/conversations/c1/files?path=web%2Fa.go');
+  await until(() => state.preview?.url === '/api/conversations/c1/files?path=%2Fw%2Fweb%2Fa.go');
   assert.equal(state.preview?.name, 'a.go');
   assert.equal(state.preview?.line, 12);
   // The resolve read asked the same endpoint with resolve=1.
@@ -88,7 +90,7 @@ test('openFileLink strips the editor position and keeps the room file endpoint',
   e2.button = 0;
   e2.target = plain;
   assert.equal(openFileLink(e2), true);
-  await until(() => state.preview?.url === '/api/files?path=x');
+  await until(() => state.preview?.url === '/api/files?path=%2Fw%2Fx');
   assert.equal(state.preview?.line, 0);
 });
 
@@ -101,7 +103,7 @@ test('a transcript file link opens the room file preview at its line', async () 
     assert.ok(a, 'the transcript renders the local file link');
     assert.equal(a.getAttribute('href'), '/api/conversations/c1/files?path=web%2Fc.go%3A7');
     click(a);
-    await until(() => state.preview?.url === '/api/conversations/c1/files?path=web%2Fc.go');
+    await until(() => state.preview?.url === '/api/conversations/c1/files?path=%2Fw%2Fweb%2Fc.go');
     assert.equal(state.preview?.name, 'c.go');
     assert.equal(state.preview?.line, 7);
   } finally {
@@ -119,7 +121,7 @@ test('the markdown editor Preview surface opens a file link in the overlay', asy
     const a = await until(() => host.querySelector('a[data-file]'));
     assert.ok(a, 'Preview renders the local file link');
     click(a);
-    await until(() => state.preview?.url === '/api/files?path=web%2Fd.go');
+    await until(() => state.preview?.url === '/api/files?path=%2Fw%2Fweb%2Fd.go');
     assert.equal(state.preview?.name, 'd.go');
     assert.equal(state.preview?.line, 3);
   } finally {
@@ -366,7 +368,7 @@ test('the preview keeps the link\'s place query and swaps only the path', async 
   await until(() => state.preview?.name === 'x.txt');
   const u = new URL(state.preview.url, 'http://x');
   assert.equal(u.pathname, '/api/files');
-  assert.equal(u.searchParams.get('path'), 'x.txt');
+  assert.equal(u.searchParams.get('path'), '/w/x.txt', 'the preview opens the resolved absolute path');
   assert.equal(u.searchParams.get('conversationId'), 'c_keep', 'the room on screen stayed bound');
   assert.equal(u.searchParams.get('resolve'), null, 'resolve never reaches the preview');
   state.preview = null;
@@ -390,11 +392,188 @@ test('an unpinned link resolves against the room or draft on screen', async () =
   try {
     seen = '';
     assert.equal(openFileLink(primaryClick(fileAnchor('/api/files?path=y.txt', 'y.txt'))), true);
-    await until(() => state.preview?.name === 'y.txt');
+    await until(() => state.preview?.name === 'x.txt', 'the draft link never previewed');
     assert.ok(seen.includes('projectId=proj_1'), `the draft's project bound the place: ${seen}`);
     state.preview = null;
   } finally {
     state.newProjectId = '';
     state.preview = null;
+  }
+});
+
+// ---------- links inside a previewed document (#475) ----------
+
+test('linkedFileURL keeps the document route and place, drops download and resolve', () => {
+  assert.equal(
+    linkedFileURL('/api/conversations/c1/files?path=%2Fw%2Fdocs%2Fguide.md', '../README.md'),
+    '/api/conversations/c1/files?path=..%2FREADME.md&from=%2Fw%2Fdocs%2Fguide.md');
+  assert.equal(
+    linkedFileURL('/api/files?projectId=p1&path=docs%2Fguide.md&download=1&resolve=1', 'img/a.png'),
+    '/api/files?projectId=p1&path=img%2Fa.png&from=docs%2Fguide.md');
+  // A docURL that is not a files-API URL names no document folder.
+  for (const doc of ['blob:abc', '/api/projects/p1/tickets/t1/files/f1', '', '/api/fs/list?path=x']) {
+    assert.equal(linkedFileURL(doc, 'x'), '', doc);
+  }
+});
+
+test('renderInto docURL resolves document-relative links and media from the document folder', () => {
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  try {
+    renderInto(host, '[readme](../README.md)\n\n![pic](../img/a.png)', {
+      docURL: '/api/conversations/c1/files?path=/w/docs/guide.md',
+    });
+    const a = host.querySelector('a[data-file]');
+    assert.ok(a, 'the relative link rendered as a file link');
+    const href = new URL(a.getAttribute('href'), 'http://x');
+    assert.equal(href.pathname, '/api/conversations/c1/files');
+    assert.equal(href.searchParams.get('path'), '../README.md');
+    assert.equal(href.searchParams.get('from'), '/w/docs/guide.md');
+    const media = host.querySelector('[data-media-url]');
+    assert.ok(media, 'the relative picture rendered as an embed');
+    const src = new URL(media.dataset.mediaUrl, 'http://x');
+    assert.equal(src.searchParams.get('path'), '../img/a.png');
+    assert.equal(src.searchParams.get('from'), '/w/docs/guide.md');
+  } finally {
+    disposeTree(host);
+    host.remove();
+  }
+});
+
+test('renderInto re-renders hrefs when the document changes and falls back without a files URL', () => {
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  try {
+    const text = '[readme](../README.md)';
+    renderInto(host, text, { docURL: '/api/files?path=/w/docs/guide.md' });
+    let href = new URL(host.querySelector('a[data-file]').getAttribute('href'), 'http://x');
+    assert.equal(href.searchParams.get('from'), '/w/docs/guide.md');
+    // Identical text under another document re-resolves against it.
+    renderInto(host, text, { docURL: '/api/files?path=/w/other/deep.md' });
+    href = new URL(host.querySelector('a[data-file]').getAttribute('href'), 'http://x');
+    assert.equal(href.searchParams.get('from'), '/w/other/deep.md');
+    // A blob or ticket document has no folder to name: the plain file href.
+    renderInto(host, text, { docURL: 'blob:abc' });
+    href = new URL(host.querySelector('a[data-file]').getAttribute('href'), 'http://x');
+    assert.equal(href.pathname, '/api/files');
+    assert.equal(href.searchParams.get('from'), null);
+    assert.equal(href.searchParams.get('path'), '../README.md');
+    // A thread render with no document keeps the conversation route, no from.
+    renderInto(host, text, { conversationId: 'c1' });
+    href = new URL(host.querySelector('a[data-file]').getAttribute('href'), 'http://x');
+    assert.equal(href.pathname, '/api/conversations/c1/files');
+    assert.equal(href.searchParams.get('from'), null);
+  } finally {
+    disposeTree(host);
+    host.remove();
+  }
+});
+
+test('a previewed markdown document opens its relative links from its own folder', async () => {
+  mockApi({
+    'GET /api/conversations/c1/files': (call) => {
+      const u = new URL(call.url, 'http://x');
+      if (u.searchParams.get('resolve') === '1') return { kind: 'file', path: '/w/README.md' };
+      return new Response('# Guide\n\n[readme](../README.md)\n\n![pic](../img/a.png)\n', {
+        status: 200,
+        headers: { 'content-type': 'text/markdown' },
+      });
+    },
+  });
+  state.preview = {
+    url: '/api/conversations/c1/files?path=' + encodeURIComponent('/w/docs/guide.md'),
+    name: 'guide.md', line: 0, key: 1, back: [],
+  };
+  const host = mount(html`<${FilePreview} />`);
+  try {
+    const a = await until(() => host.querySelector('a[data-file="../README.md"]'), 'the document link never rendered');
+    const href = new URL(a.getAttribute('href'), 'http://x');
+    assert.equal(href.searchParams.get('path'), '../README.md');
+    assert.equal(href.searchParams.get('from'), '/w/docs/guide.md');
+    const media = await until(() => host.querySelector('[data-media-url]'), 'the document image never rendered');
+    const src = new URL(media.dataset.mediaUrl, 'http://x');
+    assert.equal(src.searchParams.get('path'), '../img/a.png');
+    assert.equal(src.searchParams.get('from'), '/w/docs/guide.md');
+
+    // The click resolves through the document's from, then opens the
+    // absolute path the server answered — from is spent, not carried.
+    click(a);
+    await until(() => state.preview?.url?.includes('path=%2Fw%2FREADME.md'), 'the linked document never previewed');
+    const opened = new URL(state.preview.url, 'http://x');
+    assert.equal(opened.searchParams.get('from'), null, 'the opened document carries no from');
+    assert.equal(state.preview.name, 'README.md');
+    // Links inside the opened document resolve from its own folder now.
+    const inner = await until(() => {
+      const el = host.querySelector('a[data-file="../README.md"]');
+      return el && new URL(el.getAttribute('href'), 'http://x').searchParams.get('from') === '/w/README.md' ? el : null;
+    }, 'the opened document kept the old from');
+    assert.ok(inner);
+  } finally {
+    clearPreview(host);
+  }
+});
+
+test('a draft place query survives into document-relative links', async () => {
+  mockApi({
+    'GET /api/files': (call) => {
+      const u = new URL(call.url, 'http://x');
+      if (u.searchParams.get('resolve') === '1') return { kind: 'file', path: '/w/README.md' };
+      return new Response('[readme](../README.md)\n', { status: 200, headers: { 'content-type': 'text/markdown' } });
+    },
+  });
+  state.preview = {
+    url: '/api/files?projectId=proj_1&path=' + encodeURIComponent('/w/docs/guide.md'),
+    name: 'guide.md', line: 0, key: 1, back: [],
+  };
+  const host = mount(html`<${FilePreview} />`);
+  try {
+    const a = await until(() => host.querySelector('a[data-file="../README.md"]'), 'the document link never rendered');
+    const href = new URL(a.getAttribute('href'), 'http://x');
+    assert.equal(href.pathname, '/api/files');
+    assert.equal(href.searchParams.get('projectId'), 'proj_1', 'the draft place stayed bound');
+    assert.equal(href.searchParams.get('path'), '../README.md');
+    assert.equal(href.searchParams.get('from'), '/w/docs/guide.md');
+  } finally {
+    clearPreview(host);
+  }
+});
+
+test('a replaced preview never draws the previous document from the new folder', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  mockApi({
+    'GET /api/files': async (call) => {
+      const path = new URL(call.url, 'http://x').searchParams.get('path');
+      if (path === '/w/b/two.md') await gate;
+      return new Response(path === '/w/a/one.md' ? '![pic](one.png)\n' : '![pic](two.png)\n', {
+        status: 200, headers: { 'content-type': 'text/plain' },
+      });
+    },
+  });
+  // Every picture the page starts loading, whether or not it stays on screen.
+  const pictures = [];
+  const create = doc.createElement;
+  doc.createElement = function (tag, ...rest) {
+    const el = create.call(this, tag, ...rest);
+    if (String(tag).toLowerCase() === 'img') pictures.push(el);
+    return el;
+  };
+  const asked = (name, from) => pictures.some((el) => {
+    const q = new URL(el.src || el.getAttribute('src') || '', 'http://x').searchParams;
+    return q.get('path') === name && q.get('from') === from;
+  });
+  openPreview('/api/files?path=%2Fw%2Fa%2Fone.md', 'one.md');
+  const host = mount(html`<${FilePreview} />`);
+  try {
+    await until(() => asked('one.png', '/w/a/one.md'), 'the first document never drew its picture');
+    await sleep(5); // the next preview's key is the clock's
+    openPreview('/api/files?path=%2Fw%2Fb%2Ftwo.md', 'two.md');
+    await sleep(60);
+    assert.equal(asked('one.png', '/w/b/two.md'), false, 'the old picture was asked for in the new folder');
+    release();
+    await until(() => asked('two.png', '/w/b/two.md'), 'the second document never drew its picture');
+  } finally {
+    doc.createElement = create;
+    clearPreview(host);
   }
 });

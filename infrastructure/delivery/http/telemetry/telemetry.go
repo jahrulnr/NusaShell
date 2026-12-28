@@ -512,7 +512,7 @@ func callJSON(c apptelemetry.CallView) map[string]any {
 		"costEstimated":   m.CostEstimated,
 		"durationMs":      m.DurationMS,
 		"ttftMs":          m.TTFTMS,
-		"outputSpanMs":    m.OutputSpanMS,
+		"modelMs":         m.ModelMS,
 		"requestBytes":    m.RequestBytes,
 		"messages":        m.Messages,
 		"tools":           m.Tools,

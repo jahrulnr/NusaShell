@@ -134,3 +134,20 @@ func (h *Hub) PublishTurnFact(turnID string, fact valueobject.TurnFact) bool {
 	t.fact = fact
 	return true
 }
+
+// LastFinishedTurn reads the latest sealed journal's fact. It is available
+// before any finished listener publishes an asynchronous notification.
+func (h *Hub) LastFinishedTurn(conversationID string) valueobject.TurnFact {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var last *turn
+	for _, t := range h.turns {
+		if t.conversationID == conversationID && t.terminal && (last == nil || t.closedAt.After(last.closedAt)) {
+			last = t
+		}
+	}
+	if last == nil {
+		return valueobject.TurnFact{}
+	}
+	return last.fact
+}

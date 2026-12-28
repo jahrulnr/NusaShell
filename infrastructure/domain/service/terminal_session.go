@@ -66,6 +66,13 @@ type TerminalSession interface {
 	Interrupt() error
 	Collect(ctx context.Context, maxWait time.Duration, sink func(chunk string)) TerminalPoll
 	Exited() (exit bool, code int)
+	// AcknowledgeExit records that a tool result returned this session's exit
+	// to the model. Call it only once that result is going back, and only for
+	// an exit the result carries: the room is then not woken to hear it again.
+	AcknowledgeExit()
+	// Abandon marks a session no tool result will report, before it is killed,
+	// so the kill's exit is not reported to the room either.
+	Abandon()
 	Terminate()
 }
 

@@ -15,12 +15,14 @@ import (
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	appskill "github.com/jahrulnr/nusashell/application/skill"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	"github.com/jahrulnr/nusashell/infrastructure/prompt"
+	reposkill "github.com/jahrulnr/nusashell/infrastructure/repository/skill"
 	"github.com/jahrulnr/nusashell/infrastructure/system"
 	"github.com/jahrulnr/nusashell/infrastructure/system/sandbox"
 	"github.com/jahrulnr/nusashell/infrastructure/system/toolchain"
@@ -117,6 +119,13 @@ func (e *engine) buildDeps() appskill.BuildDeps {
 			return dir, nil
 		},
 		Model: e.resolveBuilderModel,
+		Library: func(ctx context.Context) (int, int, error) {
+			used, err := appskill.LearnedUse(ctx, e.skills, "")
+			if err != nil {
+				return 0, 0, err
+			}
+			return used, e.skillCatalogBudget(), nil
+		},
 		Exec: func() appskill.BuildExec {
 			exec := builderExec(e.auth)
 			if exec.Available {
@@ -396,4 +405,23 @@ func roomToolAllowlister(exec func() bool) func(conv *aggregate.Conversation) ([
 		}
 		return dservice.ReviewRoomTools, true
 	}
+}
+
+// submitSkillBuild runs a builder room's last refused create again through
+// the registered skill_manage tool — the same path the room's own turn
+// took, with no model call (#484).
+func (e *engine) submitSkillBuild(ctx context.Context, roomID string) (drepo.SkillBuildOutcome, error) {
+	return appskill.ResubmitBuild(ctx, appskill.ResubmitDeps{
+		Convs:   e.convs,
+		Builds:  reposkill.NewSkillBuildOutcomes(e.db),
+		Running: e.conversations.RoomBusy,
+		Submit: func(ctx context.Context, call entity.ToolCall) error {
+			tool := e.tools["skill_manage"]
+			if tool == nil {
+				return errors.New("skill_manage is not registered")
+			}
+			_, err := tool.Execute(ctx, call, nil)
+			return err
+		},
+	}, roomID)
 }

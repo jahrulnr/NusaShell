@@ -68,6 +68,7 @@ type buildDeps struct {
 	exec     BuildExec
 	staging  func(roomID string) (string, error)
 	modelErr error
+	library  func(ctx context.Context) (used, budget int, err error)
 	ids      int
 }
 
@@ -96,6 +97,12 @@ func (d *buildDeps) deps() BuildDeps {
 		},
 		Exec:   func() BuildExec { return d.exec },
 		Launch: d.launch.launch,
+		Library: func(ctx context.Context) (int, int, error) {
+			if d.library != nil {
+				return d.library(ctx)
+			}
+			return 0, 1 << 20, nil
+		},
 		NewRoomID: func() string {
 			d.ids++
 			return fmt.Sprintf("c_build%d", d.ids)
@@ -299,6 +306,58 @@ func TestStartBuildRuntimesLine(t *testing.T) {
 		if msg := d.launch.last().Message; !strings.Contains(msg, tc.want) {
 			t.Fatalf("%s: message missing %q:\n%s", tc.name, tc.want, msg)
 		}
+	}
+}
+
+// A full learned library refuses the build before a room id is minted, the
+// gate is claimed, or a staging folder is made — and the gate is still free
+// for a start that has room.
+func TestStartBuildLibraryFull(t *testing.T) {
+	d := newBuildDeps(t)
+	staged := 0
+	d.staging = func(roomID string) (string, error) {
+		staged++
+		return "/store/" + roomID, nil
+	}
+	full := true
+	d.library = func(context.Context) (int, int, error) {
+		if full {
+			return 1 << 20, 1 << 20, nil
+		}
+		return 0, 1 << 20, nil
+	}
+	deps := d.deps()
+	_, err := StartBuild(t.Context(), deps, BuildRequest{Topic: "t", Source: "owner"})
+	ae := apperror.As(err)
+	if ae == nil || ae.StatusCode() != 409 || ae.Code() != "library_full" {
+		t.Fatalf("err = %v, want 409 library_full", err)
+	}
+	if !strings.Contains(ae.Error(), "the skill library is full") || !strings.Contains(ae.Error(), "skills.catalog_max_bytes") {
+		t.Fatalf("library_full message = %q", ae.Error())
+	}
+	if d.ids != 0 || staged != 0 || d.launch.count() != 0 {
+		t.Fatalf("refusal minted %d rooms, staged %d folders, launched %d", d.ids, staged, d.launch.count())
+	}
+	full = false
+	if _, err := StartBuild(t.Context(), deps, BuildRequest{Topic: "t2", Source: "owner"}); err != nil {
+		t.Fatalf("second start after room freed: %v", err)
+	}
+	waitLaunch(t, d.launch, 1)
+}
+
+// A zero or negative budget has its own text: no learned-skill budget is
+// set at all, so nothing can be installed.
+func TestStartBuildNoLibraryBudget(t *testing.T) {
+	d := newBuildDeps(t)
+	d.staging = func(roomID string) (string, error) { return "/store/" + roomID, nil }
+	d.library = func(context.Context) (int, int, error) { return 0, 0, nil }
+	_, err := StartBuild(t.Context(), d.deps(), BuildRequest{Topic: "t", Source: "owner"})
+	ae := apperror.As(err)
+	if ae == nil || ae.StatusCode() != 409 || ae.Code() != "library_full" {
+		t.Fatalf("err = %v, want 409 library_full", err)
+	}
+	if ae.Error() != "no learned-skill budget is set, so a new skill cannot be installed; set skills.catalog_max_bytes" {
+		t.Fatalf("message = %q", ae.Error())
 	}
 }
 

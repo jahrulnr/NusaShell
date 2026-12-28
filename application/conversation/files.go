@@ -16,6 +16,27 @@ import (
 // agent appends to a path it links.
 var lineSuffix = regexp.MustCompile(`(?::[0-9]+){1,2}$`)
 
+// fragSuffix is a heading fragment ("guide.md#install") a document link
+// carries. It is tried only after the path as written and the :line
+// candidate, so a real "a#b.md" name still wins — and "a#b.md:12:4"
+// resolves to "a#b.md", never to "a".
+var fragSuffix = regexp.MustCompile(`#[^/\\]*$`)
+
+// linkedBare lists the paths a missing linked path is retried as: the
+// path minus an editor :line suffix, then minus a #fragment. Each strip
+// applies to the previous answer, so ":12" inside a fragment tail still
+// comes off first.
+func linkedBare(path string) []string {
+	var out []string
+	for _, re := range []*regexp.Regexp{lineSuffix, fragSuffix} {
+		if bare := re.ReplaceAllString(path, ""); bare != path {
+			path = bare
+			out = append(out, bare)
+		}
+	}
+	return out
+}
+
 // LinkedPath is what a linked path resolves to for the owner's surfaces:
 // a file the preview serves, or a folder inside the place's workspace
 // roots the Files tab can list.
@@ -26,8 +47,9 @@ type LinkedPath struct {
 
 // OpenFile opens a local file a thread links to: an absolute path, or one
 // relative to the place's primary folder. A path that is missing as
-// written is retried without an editor :line suffix. The owner sees what
-// the server can read — this serves the owner's own machine to them.
+// written is retried without an editor :line suffix or a #fragment. The
+// owner sees what the server can read — this serves the owner's own
+// machine to them.
 func (app *ConversationApp) OpenFile(ctx context.Context, p Place, path string) (io.ReadCloser, fs.FileInfo, string, error) {
 	ws, roots, err := app.Roots(ctx, p)
 	if err != nil {
@@ -39,9 +61,12 @@ func (app *ConversationApp) OpenFile(ctx context.Context, p Place, path string) 
 	}
 	rc, info, err := ws.OpenHost(ctx, path)
 	if err != nil {
-		if bare := lineSuffix.ReplaceAllString(path, ""); bare != path {
+		for _, bare := range linkedBare(path) {
 			path = bare
 			rc, info, err = ws.OpenHost(ctx, path)
+			if err == nil {
+				break
+			}
 		}
 	}
 	if err != nil {
@@ -80,11 +105,45 @@ func (app *ConversationApp) ResolveLinkedPath(ctx context.Context, p Place, path
 	}
 	lp, err := linkedKind(ctx, ws, roots, remote, abs)
 	if err != nil && apperror.As(err).StatusCode() == apperror.StatusNotFound {
-		if bare := lineSuffix.ReplaceAllString(abs, ""); bare != abs {
+		for _, bare := range linkedBare(abs) {
 			lp, err = linkedKind(ctx, ws, roots, remote, bare)
+			if err == nil || apperror.As(err).StatusCode() != apperror.StatusNotFound {
+				break
+			}
 		}
 	}
 	return lp, err
+}
+
+// LinkFrom answers the absolute path a link written in document `from`
+// names: `path` expanded on the place's machine, an absolute one returned
+// cleaned, a relative one joined under the document's own folder — parent
+// folders included — instead of the place's primary folder. `from` itself
+// resolves the way any linked path does, so a relative document name lands
+// on the primary root and a file: URL names its file. There is no
+// existence check and no confinement: OpenFile and ResolveLinkedPath keep
+// their own rules on the answer.
+func (app *ConversationApp) LinkFrom(ctx context.Context, p Place, from, path string) (string, error) {
+	ws, roots, err := app.Roots(ctx, p)
+	if err != nil {
+		return "", err
+	}
+	paths := ws.Paths()
+	expanded, err := paths.Expand(ctx, path)
+	if err != nil {
+		return "", apperror.New(400, "the path cannot be read", err)
+	}
+	if expanded == "" {
+		return "", apperror.New(400, "a file path is required", nil)
+	}
+	if paths.IsAbs(expanded) {
+		return paths.Clean(expanded), nil
+	}
+	fromAbs, err := linkedAbs(ctx, ws, roots, from)
+	if err != nil {
+		return "", err
+	}
+	return paths.Clean(paths.Join(paths.Dir(fromAbs), expanded)), nil
 }
 
 // linkedAbs resolves a linked path to the absolute cleaned path OpenFile

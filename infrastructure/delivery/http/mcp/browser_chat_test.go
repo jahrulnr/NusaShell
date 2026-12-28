@@ -41,7 +41,7 @@ func (b *chatBrowser) Tabs(string) []dservice.BrowserTab          { return nil }
 // chatSession answers the navigate path with a fixed page and no image.
 type chatSession struct{ dservice.BrowserSession }
 
-func (chatSession) Navigate(context.Context, string) error     { return nil }
+func (chatSession) Navigate(context.Context, dservice.BrowserLoad) error { return nil }
 func (chatSession) Screenshot(context.Context) ([]byte, error) { return nil, nil }
 func (chatSession) Page() dservice.BrowserPage {
 	return dservice.BrowserPage{URL: "https://example.com/", Title: "Example", Width: 800, Height: 600}

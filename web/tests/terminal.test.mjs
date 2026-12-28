@@ -99,7 +99,7 @@ test('T1 an empty place opens one socket with no session and no tabs', async () 
   assert.equal(url.pathname, '/api/conversations/c1/terminal');
   assert.equal(url.searchParams.get('session'), null);
   await until(() => buttons(host).some((b) => b.getAttribute('aria-label') === 'New terminal'), 'the + button');
-  assert.match(texts(host), /Terminals stop when NusaShell restarts\./);
+  assert.ok(!texts(host).includes('Terminals stop when NusaShell restarts.'), 'no restart notice');
 });
 
 test('T2 listed sessions render as tabs and a tab attaches by session id', async () => {
@@ -238,4 +238,58 @@ test('T10 at the cap a folder pick explains and opens no socket', async () => {
   await sleep(50);
   assert.equal(sockets.length, 1, 'no socket for a folder at the cap');
   assert.match(texts(host), /This thread already has 8 terminals\. Kill one to open another\./);
+});
+
+test('T11 a one-folder place shows no folder select and no folder text', async () => {
+  mockApi({ 'GET /api/terminal/sessions': roster([]) });
+  const { host } = mount();
+  await until(() => sockets.length === 1, 'the terminal socket');
+  await sleep(50);
+  assert.equal(folderSelect(host), undefined, 'no folder select with one folder');
+  const header = host.firstElementChild;
+  assert.ok(header, 'the header row');
+  assert.ok(!texts(header).includes('/work'), 'no folder path text in the header');
+});
+
+test('T12 a two-folder place shows the folder select', async () => {
+  mockApi({ 'GET /api/terminal/sessions': roster([]) });
+  const { host } = mount(room(), rootsAB);
+  await until(() => sockets.length === 1, 'the terminal socket');
+  await until(() => folderSelect(host), 'the folder select');
+});
+
+test('T13 tabs sharing a folder name are numbered in list order', async () => {
+  mockApi({
+    'GET /api/terminal/sessions': roster([
+      sess('t1', '/work/app'), sess('t2', '/work/app'), sess('t3', '/work/app'),
+    ]),
+  });
+  const { host } = mount();
+  await until(() => sockets.length === 1, 'the attach socket');
+  const tabText = (name) => buttons(host).find((b) => (b.textContent || '').trim() === name);
+  for (const name of ['app', 'app 2', 'app 3']) {
+    assert.ok(tabText(name), `the ${name} tab`);
+  }
+  for (const name of ['Kill app', 'Kill app 2', 'Kill app 3']) {
+    assert.ok(buttons(host).some((b) => b.getAttribute('aria-label') === name), `the ${name} button`);
+  }
+});
+
+test('T14 tabs in different folders that share a name are numbered too', async () => {
+  mockApi({
+    'GET /api/terminal/sessions': roster([
+      sess('t1', '/a/app'), sess('t2', '/b/app'),
+    ]),
+  });
+  const { host } = mount();
+  await until(() => sockets.length === 1, 'the attach socket');
+  const names = buttons(host).map((b) => (b.textContent || '').trim()).filter((t) => t === 'app' || t === 'app 2');
+  assert.deepEqual(names.sort(), ['app', 'app 2']);
+});
+
+test('T15 a Windows folder path names the tab by its last segment', async () => {
+  mockApi({ 'GET /api/terminal/sessions': roster([sess('t1', 'C:\\work\\app')]) });
+  const { host } = mount();
+  await until(() => sockets.length === 1, 'the attach socket');
+  await until(() => buttons(host).some((b) => (b.textContent || '').trim() === 'app'), 'the app tab');
 });

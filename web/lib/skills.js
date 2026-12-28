@@ -356,6 +356,15 @@ export const BUILD_START = 'Start build';
 export const BUILD_STARTING = 'Starting…';
 export const BUILD_STARTED = 'Build started.';
 export const BUILD_OPEN_THREAD = 'Open build thread';
+export const BUILD_LIST = 'Builds';
+export const BUILD_LIST_FAILED = 'Could not load skill builds';
+// A build row at rest says what it came to, and a refused one can be
+// submitted again — the same recorded call, no model call.
+export const BUILD_SUBMIT_AGAIN = 'Submit again';
+export const BUILD_SUBMITTING = 'Submitting…';
+export const BUILD_NO_SKILL = 'No skill submitted';
+export const BUILD_STILL_REFUSED = 'Still not installed. The reason is on the build.';
+export const buildInstalledNotice = (skill) => `Skill installed: ${skill}`;
 
 // The section's kept draft: an unsent topic, brief, and project pick plus
 // the last started build's room id survive leaving the page, so a revisit

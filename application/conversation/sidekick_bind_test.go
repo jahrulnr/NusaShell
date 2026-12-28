@@ -306,6 +306,54 @@ func TestSidekickAnnotateRefusesFusionOwnedPicks(t *testing.T) {
 	}
 }
 
+// An agent-carrying fusion cannot lead a room on another machine: the
+// annotate refuses with the coded error and the room keeps the fusion
+// and runtime it had.
+func TestSSHRoomAnnotateRefusesAgentFusion(t *testing.T) {
+	app, _ := fixture(t, okHandler)
+	fusions := &memFusions{m: map[string]*aggregate.Fusion{}}
+	app.deps.Fusions = fusions
+	fusionPair(t, fusions, harnessSide(t, "m1"), agentSide(t, "fake", "", nil))
+	old, err := aggregate.NewFusion("fusion_old", "Old", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := old.SetPair(harnessSide(t, "m1"), harnessSide(t, "m1")); err != nil {
+		t.Fatal(err)
+	}
+	fusions.m[old.ID()] = old
+
+	conv, err := aggregate.NewConversation("c_ssh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conv.SetEnvironment(enum.EnvironmentSSH, "ssh_1"); err != nil {
+		t.Fatal(err)
+	}
+	conv.SetProviderID("gw1")
+	conv.SetModelID("m1")
+	if err := conv.SetFusion("fusion_old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.deps.Convs.Save(t.Context(), conv); err != nil {
+		t.Fatal(err)
+	}
+
+	fusionID := "fusion_t"
+	_, err = app.Annotate(t.Context(), "c_ssh", Annotation{Fusion: &fusionID})
+	ae := apperror.As(err)
+	if ae.StatusCode() != 400 || ae.Code() != "fusion_local_only" {
+		t.Fatalf("err = %v, want 400 fusion_local_only", err)
+	}
+	info, err := app.deps.Convs.Info(t.Context(), "c_ssh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.FusionID != "fusion_old" || info.ProviderID != "gw1" || info.ModelID != "m1" || info.AgentID != "" {
+		t.Fatalf("room = %+v, want fusion_old on gw1/m1 untouched", info)
+	}
+}
+
 // Case 12: persistAcceptedLine judges the agent the next turn runs.
 func TestPersistAcceptedLineJudgesTheFusionSidekickAgent(t *testing.T) {
 	app, _, agents := agentFixtureWithRepo(t, config.NewConfig())

@@ -130,7 +130,14 @@ func (d Deps) compact(ctx context.Context, convID string, conv *aggregate.Conver
 	// executor is the fold's; a turn's summary call is refused in
 	// dispatch, and the fold's own loop refuses every other tool name.
 	list := roomToolSchemas(ctx, conv, driver, summary).wire
-	wire := model.ApplyUnknownContextDefaults()
+	// The fold encodes the room's history exactly as the turn does: the
+	// catalog model plus what this room proved the provider refuses, so a
+	// refused attachment folds to the same placeholder the turn sent.
+	providerID := ""
+	if prov != nil {
+		providerID = prov.ID()
+	}
+	wire := conv.ModelInRoom(providerID, model.ApplyUnknownContextDefaults())
 	allowance := wire.CompactionInputAllowance()
 	budget := allowance * compactInputShare / 100
 	scratchOf := func(history []entity.Message) (*aggregate.Conversation, error) {

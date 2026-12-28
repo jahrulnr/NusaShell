@@ -12,11 +12,11 @@ import (
 // embedded interfaces are never reached.
 type startSession struct {
 	dservice.BrowserSession
-	navigated []string
+	loads []dservice.BrowserLoad
 }
 
-func (s *startSession) Navigate(_ context.Context, url string) error {
-	s.navigated = append(s.navigated, url)
+func (s *startSession) Navigate(_ context.Context, load dservice.BrowserLoad) error {
+	s.loads = append(s.loads, load)
 	return nil
 }
 
@@ -47,8 +47,8 @@ func TestStart(t *testing.T) {
 		if err := app.Start(ctx, "c_1", "  "); err != nil {
 			t.Fatal(err)
 		}
-		if len(b.opened) != 1 || b.opened[0] != "c_1" || len(b.session.navigated) != 0 {
-			t.Fatalf("opened=%v navigated=%v", b.opened, b.session.navigated)
+		if len(b.opened) != 1 || b.opened[0] != "c_1" || len(b.session.loads) != 0 {
+			t.Fatalf("opened=%v navigated=%v", b.opened, b.session.loads)
 		}
 	})
 
@@ -57,7 +57,7 @@ func TestStart(t *testing.T) {
 		if err := app.Start(ctx, "c_1", "example.com/docs"); err != nil {
 			t.Fatal(err)
 		}
-		if got := b.session.navigated; len(got) != 1 || got[0] != "https://example.com/docs" {
+		if got := b.session.loads; len(got) != 1 || got[0].URL != "https://example.com/docs" {
 			t.Fatalf("navigated = %v", got)
 		}
 	})
@@ -85,7 +85,7 @@ func TestStart(t *testing.T) {
 			if err := app.Start(ctx, "c_1", tc.in); err != nil {
 				t.Fatalf("%s: %v", tc.in, err)
 			}
-			if got := b.session.navigated; len(got) != 1 || got[0] != tc.want {
+			if got := b.session.loads; len(got) != 1 || got[0].URL != tc.want {
 				t.Fatalf("%s: navigated = %v, want %s", tc.in, got, tc.want)
 			}
 		}

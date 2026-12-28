@@ -127,6 +127,18 @@ func LearnedCatalogBytes(root enum.SkillRoot, name, description string) int {
 	return len(name) + len(description)
 }
 
+// SkillCreateReserve is the most bytes one new learned skill can add to the
+// learned-skill budget when its name and description use every character the
+// draft rules allow in ASCII. A build is started only when this much is free,
+// because its skill's real size is not known until it is written.
+const SkillCreateReserve = SkillNameMax + SkillDescriptionMax
+
+// LearnedLibraryHasRoom reports whether a new learned skill of any allowed
+// size fits beside the used bytes. A budget of zero or less has no room.
+func LearnedLibraryHasRoom(used, budget int) bool {
+	return budget > 0 && used+SkillCreateReserve <= budget
+}
+
 // BudgetChange names the learned skills a change takes out of the learned
 // budget with it: the target a patch, merge, or delete rewrites or removes, the
 // sources a merge removes, and a create's own leftover — the file an interrupted

@@ -235,7 +235,7 @@ func (agentExec) refuse(effort *enum.Effort, upstream *string) error {
 
 func (agentExec) rejectEnvironment(conv *aggregate.Conversation) error {
 	if conv.Environment() != enum.EnvironmentLocal {
-		return apperror.New(400, "agents run only in the local environment", nil)
+		return RoomMoveError(aggregate.ErrAgentNeedsLocal, "")
 	}
 	return nil
 }

@@ -9,6 +9,13 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/service/mcp"
 )
 
+// projectReceipt is what a project write answers: the id the caller can
+// pass on — never the folders or instructions it sent.
+type projectReceipt struct {
+	OK bool   `json:"ok"`
+	ID string `json:"id"`
+}
+
 // Conversation is the "conversation" server: list, read, wait on, send to,
 // stop, and open threads; inspect, create, and edit projects; and list personas.
 func Conversation(app *appcontrol.App) Catalog {
@@ -180,13 +187,21 @@ func Conversation(app *appcontrol.App) Catalog {
 				if err := decode(args, &in); err != nil {
 					return mcp.Result{}, err
 				}
-				return jsonResult(app.CreateProject(ctx, self, in))
+				view, err := app.CreateProject(ctx, self, in)
+				if err != nil {
+					return mcp.Result{}, err
+				}
+				return jsonResult(projectReceipt{OK: true, ID: view.ID}, nil)
 			case "edit_project":
 				var in appcontrol.EditProjectInput
 				if err := decode(args, &in); err != nil {
 					return mcp.Result{}, err
 				}
-				return jsonResult(app.EditProject(ctx, self, in))
+				view, err := app.EditProject(ctx, self, in)
+				if err != nil {
+					return mcp.Result{}, err
+				}
+				return jsonResult(projectReceipt{OK: true, ID: view.ID}, nil)
 			case "delete_project":
 				var in appcontrol.DeleteProjectInput
 				if err := decode(args, &in); err != nil {

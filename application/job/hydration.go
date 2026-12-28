@@ -9,6 +9,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
@@ -112,13 +113,11 @@ func (d Deps) syncContext(ctx context.Context, convID string, conv *aggregate.Co
 	// map, each is delivered once by its key, and the clear runs only
 	// after the record persisted — a failed write leaves them pending
 	// for the next boundary.
-	var completionKeys []string
+	var completions []dservice.Completion
 	if d.Completions != nil {
-		if pending := d.Completions.PendingCompletions(convID); len(pending) > 0 {
-			for _, c := range pending {
-				completionKeys = append(completionKeys, c.Key())
-			}
-			blocks = append(blocks, entity.RecordReminder(CompletionRecord, RenderCompletions(pending)))
+		completions = d.Completions.PendingCompletions(convID)
+		if len(completions) > 0 {
+			blocks = append(blocks, entity.RecordReminder(CompletionRecord, RenderCompletions(completions)))
 		}
 	}
 
@@ -139,8 +138,8 @@ func (d Deps) syncContext(ctx context.Context, convID string, conv *aggregate.Co
 		if _, err := d.Convs.AppendMessage(ctx, convID, user); err != nil {
 			return err
 		}
-		if len(completionKeys) > 0 {
-			d.Completions.ClearCompletions(convID, completionKeys)
+		if len(completions) > 0 {
+			d.Completions.AcknowledgeCompletions(convID, completions)
 		}
 	}
 	for name, text := range announces {

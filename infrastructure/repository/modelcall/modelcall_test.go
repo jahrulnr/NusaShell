@@ -281,7 +281,7 @@ func TestRecordRoundTripsOutputEstimateAndSpan(t *testing.T) {
 	record(t, r, valueobject.ModelCall{
 		At: at, ConversationID: "room-a", Runtime: enum.RuntimeAgent, RuntimeID: "estimated",
 		Model: "opus", Purpose: enum.CallPurposeTurn, Output: 12, OutputEstimated: true,
-		TTFTMS: 80, OutputSpanMS: 900,
+		TTFTMS: 80, ModelMS: 900,
 	})
 	record(t, r, valueobject.ModelCall{
 		At: at.Add(time.Minute), ConversationID: "room-a", Runtime: enum.RuntimeAgent, RuntimeID: "plain",
@@ -297,11 +297,11 @@ func TestRecordRoundTripsOutputEstimateAndSpan(t *testing.T) {
 		byRuntimeID[row.RuntimeID] = row
 	}
 	estimated := byRuntimeID["estimated"]
-	if estimated.Output != 12 || !estimated.OutputEstimated || estimated.OutputSpanMS != 900 || estimated.TTFTMS != 80 {
+	if estimated.Output != 12 || !estimated.OutputEstimated || estimated.ModelMS != 900 || estimated.TTFTMS != 80 {
 		t.Fatalf("estimated row round-trip: %+v", estimated)
 	}
 	plain := byRuntimeID["plain"]
-	if plain.Output != 42 || plain.OutputEstimated || plain.OutputSpanMS != 0 {
+	if plain.Output != 42 || plain.OutputEstimated || plain.ModelMS != 0 {
 		t.Fatalf("plain row round-trip: %+v", plain)
 	}
 }
