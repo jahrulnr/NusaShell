@@ -153,6 +153,13 @@ test('the tray renders the server list — preview, Edit, and remove', async () 
   ];
   const host = mount(html`<${Tray} room=${r} />`);
   try {
+    // Two rows collapse into the tray's one line; the owner opens it once.
+    assert.equal(host.querySelectorAll('[data-tray-row="queued"]').length, 0, 'two queued rows must start folded');
+    const fold = host.querySelector('[data-tray-fold]');
+    assert.ok(fold, 'the fold control is missing');
+    assert.match(fold.textContent, /1 held · 1 queued/);
+    fold.click();
+    await sleep(20);
     const text = host.textContent;
     assert.match(text, /first queued/);
     assert.match(text, /held words/);
@@ -313,6 +320,13 @@ test('the banner names the held count and the rule that parked them', async () =
   r.inputItems = [held('in_1', 'aged'), held('in_2', 'aged')];
   const host = mount(html`<${Tray} room=${r} />`);
   try {
+    // Two rows fold: the line counts the held ones, and the banner waits
+    // behind the one click that opens the tray.
+    assert.equal(host.querySelector('[data-tray-row="held"]'), null, 'the held banner showed on a folded tray');
+    const fold = host.querySelector('[data-tray-fold]');
+    assert.ok(fold && /2 held/.test(fold.textContent), `folded line = ${fold?.textContent}`);
+    fold.click();
+    await sleep(20);
     assert.match(host.textContent, /2 messages are waiting for your decision/);
   } finally {
     render(null, host);

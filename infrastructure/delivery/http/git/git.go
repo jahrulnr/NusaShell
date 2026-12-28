@@ -30,6 +30,8 @@ func Register(api *gin.RouterGroup, d Deps) {
 	}
 	s := &server{app: d.App}
 	api.GET("/git", s.repos)
+	api.GET("/git/install", s.installOffer)
+	api.POST("/git/install", s.install)
 	api.GET("/git/status", s.status)
 	api.GET("/git/diff", s.diff)
 	api.GET("/git/diff/media", s.diffMedia)
@@ -43,6 +45,24 @@ func Register(api *gin.RouterGroup, d Deps) {
 }
 
 type server struct{ app *appgit.App }
+
+func (s *server) installOffer(c *gin.Context) {
+	offer, err := s.app.InstallOffer(c.Request.Context())
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, offer)
+}
+
+func (s *server) install(c *gin.Context) {
+	offer, err := s.app.Install(c.Request.Context())
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, offer)
+}
 
 // pathsBody names a folder and the batch of paths a mutation acts on. All
 // is the whole-index alternative to Paths: the two are exclusive.

@@ -14,7 +14,7 @@ You can close the window at any step. The plugin stays installed and off, and **
 
 ![The Plugins page: installed plugins first, then recommended ones](../assets/webui/plugins-installed.png)
 
-When **Install** is greyed out, a program such as Git is missing on this computer. The card says which one and where to get it. Restart NusaShell after you install it.
+When an entry's **Install** button is unavailable, the card lists its missing requirements.
 
 The recommended list comes with NusaShell and changes only when you update the app. Nothing is installed or downloaded until you click.
 
@@ -27,6 +27,13 @@ To use another marketplace, open **Add another marketplace** and give its Git UR
 The search box at the top looks through installed plugins, recommended ones, and every marketplace you added.
 
 If you already have a link to a single plugin, use **Install from a link or folder**. Under **Options** you can choose a branch, tag, or commit, and a subfolder. When the link turns out to be a marketplace, NusaShell says so and offers to add it.
+
+When Git is missing, **Settings → Plugins** shows **Install Git** or an
+**Installation guide** for the machine running NusaShell. Git URLs are available
+once Git is detected. You can still install from a local folder or use the
+recommended plugins that ship with NusaShell.
+On Arch, the guide gives `pacman -Syu git` if the package database cannot
+resolve Git. Running that command can update other installed packages.
 
 Plugins outside the recommended list are not checked by NusaShell. Read the programs and addresses in the setup window before you turn one on.
 

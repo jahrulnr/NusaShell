@@ -10,6 +10,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 // triageScope is the state row a triage pass runs under. It is no project
@@ -96,6 +97,7 @@ func (deps ReviewDeps) triagePass(st drepo.SkillReviewState, triggerAt time.Time
 	launch := ReviewLaunch{
 		ReviewOf:  triageScope,
 		Title:     "Skill triage · " + triggerAt.Format("2 Jan 15:04"),
+		LabelBase: valueobject.RoleLabel("skill-triage"),
 		Workspace: deps.Fallback,
 		Message:   triageBrief(deps.TriageInstructions, used, budget, target, triageIndex(live)),
 	}

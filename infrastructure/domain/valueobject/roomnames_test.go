@@ -154,3 +154,55 @@ func TestResolveRoomNamesLabelCollisions(t *testing.T) {
 		t.Fatal("same intn gave different picks")
 	}
 }
+
+// A role label is not an animal: a colliding incoming role label keeps its
+// own name and only its number moves — its base is taken, so it takes
+// base-2, and an incoming "role-2" whose base is free drops the number
+// instead of drawing a random animal.
+func TestResolveRoomNamesRoleLabelCollisionsNumberInsteadOfPickingAnAnimal(t *testing.T) {
+	current := []RoomName{
+		{ID: "c1", Label: "automation-daily", Title: "Daily"},
+		{ID: "c2", Label: "whatsapp-ana-2", Title: "Ana"},
+		{ID: "c3", Label: "fox", Title: "Fox room"},
+	}
+	incoming := []RoomName{
+		{ID: "n1", Label: "automation-daily", Title: "Daily copy"},
+		{ID: "n2", Label: "whatsapp-ana-2", Title: "Ana copy"},
+		{ID: "n3", Label: "fox", Title: "Animal copy"},
+	}
+	got := ResolveRoomNames(current, incoming, firstIntn)
+	byID := map[string]RoomRename{}
+	for _, r := range got {
+		byID[r.ID] = r
+	}
+	if r := byID["n1"]; r.Label != "automation-daily-2" || !r.LabelChanged {
+		t.Fatalf("n1 = %+v, want automation-daily-2", r)
+	}
+	if r := byID["n2"]; r.Label != "whatsapp-ana" || !r.LabelChanged {
+		t.Fatalf("n2 = %+v, want its own -2 stripped (whatsapp-ana)", r)
+	}
+	// The animal branch is untouched: a colliding animal gets a fresh animal
+	// from the pool, never a numbered copy of itself.
+	r := byID["n3"]
+	if !r.LabelChanged || r.Label == "fox" || !AnimalLabel(r.Label) {
+		t.Fatalf("n3 = %+v, want a fresh animal label", r)
+	}
+	seen := map[string]bool{}
+	for _, r := range got {
+		if seen[r.Label] {
+			t.Fatalf("two incoming rooms ended with %q", r.Label)
+		}
+		seen[r.Label] = true
+	}
+}
+
+func TestResolveRoomNamesRoleLabelNumbersPastTakenNumbers(t *testing.T) {
+	current := []RoomName{
+		{ID: "c1", Label: "automation-daily", Title: "A"},
+		{ID: "c2", Label: "automation-daily-2", Title: "B"},
+	}
+	got := ResolveRoomNames(current, []RoomName{{ID: "n1", Label: "automation-daily-2", Title: "C"}}, firstIntn)
+	if got[0].Label != "automation-daily-3" || !got[0].LabelChanged {
+		t.Fatalf("got %+v, want automation-daily-3", got[0])
+	}
+}

@@ -19,6 +19,7 @@ import (
 
 	"github.com/skip2/go-qrcode"
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/proto/waCompanionReg"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	wastore "go.mau.fi/whatsmeow/store"
@@ -142,17 +143,22 @@ func (c *Channel) Start(ctx context.Context, handler dservice.InboundHandler) er
 		c.setState("error", err.Error())
 		return err
 	}
-	go c.retain(ctx)
+	go c.upkeep(ctx)
 	if enabled && paired {
 		return c.Connect(ctx)
 	}
 	return nil
 }
 
-// ensureClientLocked opens the device store and client once.
+// ensureClientLocked opens the device store and replaces a client whose
+// device record WhatsApp revoked.
 func (c *Channel) ensureClientLocked(ctx context.Context) error {
 	if c.client != nil {
-		return nil
+		if !c.client.Store.Deleted {
+			return nil
+		}
+		c.client.Disconnect()
+		c.client = nil
 	}
 	if c.container == nil {
 		livedb.Register(c.dbPath)
@@ -177,6 +183,9 @@ func (c *Channel) ensureClientLocked(ctx context.Context) error {
 		client.SetMediaHTTPClient(hc)
 	}
 	client.EnableAutoReconnect = true
+	// Retry a failed first dial for a saved session. Pairing needs to report
+	// dial failures since the library cannot reconnect without a device ID.
+	client.InitialAutoReconnect = device.ID != nil
 	client.AddEventHandler(c.handleEvent)
 	c.client = client
 	if device.ID != nil {
@@ -418,6 +427,13 @@ func (c *Channel) handleEvent(evt any) {
 		c.setState("connected", "")
 		c.log.Info("WhatsApp connected")
 		go c.syncGroupNames()
+		go c.announceActive()
+	case *events.AppStateSyncComplete:
+		// A new link learns its push name here, after Connected, and a
+		// presence cannot be sent without one.
+		if v.Name == appstate.WAPatchCriticalBlock {
+			go c.announceActive()
+		}
 	case *events.QR:
 		// The first QR offer means the pre-login socket is in pairing
 		// mode and can take a PairPhone request.
@@ -447,6 +463,36 @@ func (c *Channel) handleEvent(evt any) {
 		c.setState("error", "WhatsApp connection failure: "+v.Message)
 	case *events.TemporaryBan:
 		c.setState("error", "WhatsApp temporarily banned this connection: "+v.String())
+	}
+}
+
+// activePulse is how long the device shows as online when it announces
+// itself.
+const activePulse = 5 * time.Second
+
+// announceActive marks the linked device as used. The phone's "last
+// active" time moves on an available presence, not on connecting or
+// sending, and WhatsApp logs out a device that stays unused for weeks.
+// Going unavailable again keeps the phone's notifications coming.
+func (c *Channel) announceActive() {
+	c.mu.Lock()
+	ctx, client := c.life, c.client
+	c.mu.Unlock()
+	if client == nil || !client.IsLoggedIn() {
+		return
+	}
+	if err := client.SendPresence(ctx, types.PresenceAvailable); err != nil {
+		if !errors.Is(err, whatsmeow.ErrNoPushName) {
+			c.log.Warn("could not mark the WhatsApp device as active", "error", err)
+		}
+		return
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(activePulse):
+	}
+	if err := client.SendPresence(context.WithoutCancel(ctx), types.PresenceUnavailable); err != nil {
+		c.log.Warn("could not take the WhatsApp device offline again", "error", err)
 	}
 }
 

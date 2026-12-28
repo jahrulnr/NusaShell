@@ -43,9 +43,10 @@ type Projects interface {
 }
 
 type Options struct {
-	Git    dservice.Git
-	Places Places
-	Text   Text
+	Git       dservice.Git
+	Installer dservice.GitInstaller
+	Places    Places
+	Text      Text
 	// Projects is required by Message alone.
 	Projects Projects
 	// Log receives warnings the use case shrugs off; nil means slog.Default.
@@ -54,11 +55,12 @@ type Options struct {
 
 // App is the source-control use case.
 type App struct {
-	git      dservice.Git
-	places   Places
-	text     Text
-	projects Projects
-	log      *slog.Logger
+	git       dservice.Git
+	installer dservice.GitInstaller
+	places    Places
+	text      Text
+	projects  Projects
+	log       *slog.Logger
 	// writing shares one model call between identical Message requests.
 	writing singleflight.Group
 }
@@ -70,7 +72,33 @@ func New(o Options) *App {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &App{git: o.Git, places: o.Places, text: o.Text, projects: o.Projects, log: log}
+	return &App{git: o.Git, installer: o.Installer, places: o.Places, text: o.Text, projects: o.Projects, log: log}
+}
+
+func (a *App) InstallOffer(ctx context.Context) (dservice.GitInstallOffer, error) {
+	if a.installer == nil {
+		return dservice.GitInstallOffer{}, apperror.New(503, "the Git installer is unavailable", nil)
+	}
+	return a.installer.Offer(ctx), nil
+}
+
+func (a *App) Install(ctx context.Context) (dservice.GitInstallOffer, error) {
+	if a.installer == nil {
+		return dservice.GitInstallOffer{}, apperror.New(503, "the Git installer is unavailable", nil)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
+	defer cancel()
+	offer, err := a.installer.Install(ctx)
+	switch {
+	case err == nil:
+		return offer, nil
+	case errors.Is(err, dservice.ErrGitInstallManual):
+		return offer, apperror.NewCoded(409, "git_install_manual", "Follow the Git installation guide for this machine.", err)
+	case errors.Is(err, dservice.ErrGitInstallRunning):
+		return offer, apperror.NewCoded(409, "git_install_running", "Git installation is already running.", err)
+	default:
+		return offer, apperror.New(502, "Could not install Git. Follow the installation guide or try again.", err)
+	}
 }
 
 const (
@@ -183,6 +211,10 @@ func (a *App) Repos(ctx context.Context, p appconversation.Place) ([]RepoView, e
 			return nil, gitError(err)
 		default:
 			view.Reason, view.Detail = locateReason(err)
+		}
+		if view.Reason == dservice.GitMissingBinary {
+			out = append(out, view)
+			continue
 		}
 		found, err := a.git.Discover(ctx, root)
 		var unavailable *dservice.GitUnavailable

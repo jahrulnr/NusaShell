@@ -232,6 +232,9 @@ type runCall struct {
 	// whether that folder existed when the turn ran.
 	workspace      string
 	workspaceReady bool
+	// labelBase is the role label the send asked for; the room's store
+	// turns it into the handle a fresh room takes.
+	labelBase string
 }
 
 // modelText renders an input the way the room's model reads it.
@@ -276,7 +279,7 @@ func (f *fakeRunner) Run(_ context.Context, convID, providerID, modelID, content
 	f.mu.Lock()
 	f.calls = append(f.calls, runCall{convID: convID, provider: providerID, model: modelID, agent: opts.Agent,
 		content: modelText(valueobject.UserInput{Text: content, Chat: opts.Chat}), origin: opts.Origin, effort: opts.Effort,
-		body: content, chat: opts.Chat, workspace: opts.Workspace, workspaceReady: ready})
+		body: content, chat: opts.Chat, workspace: opts.Workspace, workspaceReady: ready, labelBase: opts.LabelBase})
 	f.files = append(f.files, attachments)
 	f.refs = append(f.refs, opts.References)
 	evs, fail := f.events, f.fail
@@ -534,6 +537,9 @@ func TestFirstMessageOpensALinkedThread(t *testing.T) {
 	}
 	if rooms.infos[convID].Title != "Telegram · Ana" {
 		t.Fatalf("title = %q", rooms.infos[convID].Title)
+	}
+	if got := runner.calls[0].labelBase; got != "telegram-ana" {
+		t.Fatalf("label base = %q, want telegram-ana", got)
 	}
 	// A redelivered message is ignored; a new one continues the same room.
 	app.process(ctx, msg("42", "42:1", "hello"))
@@ -2126,5 +2132,129 @@ func TestUpdateSettingsPurgesOnlyWhenTheTokenGoesAway(t *testing.T) {
 	}
 	if ch.updateRaw != nil {
 		t.Fatalf("a missing channel got the write %s", ch.updateRaw)
+	}
+}
+
+// The label a channel asks for names the chat — <channel>-<name>, never an
+// animal: the admitted contact's or group's own name first, then the chat's
+// name, the sender's name, the sender's phone number, and the chat id's
+// local part as the last resort.
+func TestChannelLabelBaseNamesTheChat(t *testing.T) {
+	chat := func(channel, id string) valueobject.ChatRef {
+		c, err := valueobject.NewChatRef(channel, id, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	now := time.Unix(100, 0)
+	contact, err := aggregate.NewContact("contact_1", "Budi Santoso", valueobject.ContactPolicyTrusted, nil, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	group, err := aggregate.NewContactGroup("whatsapp", "120363@g.us", "Kopi Pagi", valueobject.ContactPolicyTrusted, enum.UnknownSenderGuest, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name string
+		in   dservice.InboundMessage
+		adm  aggregate.Admission
+		want string
+	}{
+		{
+			name: "admitted group name wins over the chat name",
+			in:   dservice.InboundMessage{Chat: chat("whatsapp", "120363@g.us"), ChatName: "Old group name", SenderName: "Budi"},
+			adm:  aggregate.Admission{Admit: true, Group: group},
+			want: "whatsapp-kopi-pagi",
+		},
+		{
+			name: "admitted contact name wins",
+			in:   dservice.InboundMessage{Chat: chat("telegram", "42"), ChatName: "budi", SenderName: "budi"},
+			adm:  aggregate.Admission{Admit: true, Contact: contact},
+			want: "telegram-budi-santoso",
+		},
+		{
+			name: "chat name when the admission names nobody",
+			in:   dservice.InboundMessage{Chat: chat("whatsapp", "62811@s.whatsapp.net"), ChatName: "Budi", SenderName: "Budi S"},
+			adm:  aggregate.Admission{Admit: true},
+			want: "whatsapp-budi",
+		},
+		{
+			name: "sender name when the chat has none",
+			in:   dservice.InboundMessage{Chat: chat("telegram", "42"), SenderName: "Ana"},
+			adm:  aggregate.Admission{Admit: true},
+			want: "telegram-ana",
+		},
+		{
+			name: "sender phone number when there is no name",
+			in: dservice.InboundMessage{
+				Chat:   chat("whatsapp", "120363@g.us"),
+				Sender: []valueobject.ContactIdentity{{Channel: "whatsapp", ExternalID: "6281234@s.whatsapp.net"}},
+			},
+			adm:  aggregate.Admission{Admit: true},
+			want: "whatsapp-6281234",
+		},
+		{
+			name: "a LID is not a phone number: the chat id local part answers",
+			in: dservice.InboundMessage{
+				Chat:   chat("whatsapp", "120363@g.us"),
+				Sender: []valueobject.ContactIdentity{{Channel: "whatsapp", ExternalID: "998877@lid"}},
+			},
+			adm:  aggregate.Admission{Admit: true},
+			want: "whatsapp-120363",
+		},
+		{
+			name: "chat id local part last",
+			in:   dservice.InboundMessage{Chat: chat("whatsapp", "120363@g.us")},
+			adm:  aggregate.Admission{Admit: true},
+			want: "whatsapp-120363",
+		},
+		{
+			name: "a name no label can spell falls through to the phone number",
+			in: dservice.InboundMessage{
+				Chat: chat("whatsapp", "998877@lid"), ChatName: "🔥", SenderName: "李雷",
+				Sender: []valueobject.ContactIdentity{{Channel: "whatsapp", ExternalID: "6281234@s.whatsapp.net"}},
+			},
+			adm:  aggregate.Admission{Admit: true},
+			want: "whatsapp-6281234",
+		},
+		{
+			name: "a name no label can spell falls through to the chat id",
+			in:   dservice.InboundMessage{Chat: chat("telegram", "42"), ChatName: "🤖"},
+			adm:  aggregate.Admission{Admit: true},
+			want: "telegram-42",
+		},
+		{
+			name: "a group is not named for the member who wrote first",
+			in: dservice.InboundMessage{
+				Chat: chat("whatsapp", "120363@g.us"), Group: true, SenderName: "Budi",
+				Sender: []valueobject.ContactIdentity{{Channel: "whatsapp", ExternalID: "6281234@s.whatsapp.net"}},
+			},
+			adm:  aggregate.Admission{Admit: true},
+			want: "whatsapp-120363",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := channelLabelBase(tc.in, tc.adm); got != tc.want {
+				t.Fatalf("channelLabelBase = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestChannelLabelBaseStaysWithinTheLabelRoom(t *testing.T) {
+	chat, err := valueobject.NewChatRef("telegram", "42", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := dservice.InboundMessage{Chat: chat, ChatName: strings.Repeat("Kopi Pagi ", 10)}
+	got := channelLabelBase(in, aggregate.Admission{Admit: true})
+	if len(got) > valueobject.RoomLabelMax || !valueobject.ValidLabel(got) {
+		t.Fatalf("label base %q (len %d) is not a valid label within %d", got, len(got), valueobject.RoomLabelMax)
+	}
+	if !strings.HasPrefix(got, "telegram-kopi-pagi-kopi-pagi") {
+		t.Fatalf("label base = %q, want the chat name kept as far as it fits", got)
 	}
 }

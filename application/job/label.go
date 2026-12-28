@@ -2,6 +2,7 @@ package job
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
@@ -17,7 +18,7 @@ func (d Deps) checkLabel(ctx context.Context, convID, raw string) (string, error
 		return "", nil
 	}
 	if !valueobject.ValidLabel(label) {
-		return "", apperror.New(400, "a label is 1–24 of a–z, 0–9 and inner hyphens", nil)
+		return "", apperror.New(400, fmt.Sprintf("a label is 1–%d of a–z, 0–9 and inner hyphens", valueobject.RoomLabelMax), nil)
 	}
 	infos, err := d.Convs.List(ctx)
 	if err != nil {

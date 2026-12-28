@@ -150,12 +150,14 @@ func (c *Channel) indexHistory(evt *events.HistorySync) {
 	}
 }
 
-// retain drops kept messages past Settings.RetentionDays once a day, so a
-// change takes effect without a restart.
-func (c *Channel) retain(ctx context.Context) {
+// upkeep runs once a day: it marks the linked device as active and drops
+// kept messages past Settings.RetentionDays, so a change takes effect
+// without a restart.
+func (c *Channel) upkeep(ctx context.Context) {
 	t := time.NewTicker(24 * time.Hour)
 	defer t.Stop()
 	for {
+		c.announceActive()
 		if days := c.current().RetentionDays; days > 0 && c.index != nil {
 			n, err := c.index.Purge(ctx, name, time.Now().AddDate(0, 0, -days))
 			switch {

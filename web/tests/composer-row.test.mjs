@@ -83,7 +83,7 @@ const button = (host, label) => [...host.querySelectorAll('button')].find((b) =>
 const chipButton = (host) => [...host.querySelectorAll('button')].find((b) => (b.getAttribute('aria-label') || '').startsWith('Thread settings'));
 const capped = (root) => [...root.querySelectorAll('div')].filter((d) => {
   const c = d.getAttribute('class') || '';
-  return c.includes('max-h-[20vh]') && c.includes('sm:max-h-[30vh]') && c.includes('overflow-y-auto');
+  return c.includes('max-h-[20vh]') && c.includes('sm:max-h-[30vh]');
 });
 
 const chatRoom = (key, patch = {}) => {
@@ -220,6 +220,7 @@ test('R6 Tray and the in-box stack carry the height caps only with content', asy
     assert.ok(tray, 'the tray did not render its steer row');
     assert.ok((tray.getAttribute('class') || '').includes('max-h-[20vh]'), 'the tray lost its phone cap');
     assert.ok((tray.getAttribute('class') || '').includes('sm:max-h-[30vh]'), 'the tray lost its desktop cap');
+    assert.ok(tray.querySelector('.overflow-y-auto')?.querySelector('[data-tray-row="steer"]'), 'the tray rows lost their scroll box');
     const wrappers = capped(host);
     assert.equal(wrappers.length, 2, `expected tray + stack wrappers, found ${wrappers.length}`);
   } finally { unmount(host); }

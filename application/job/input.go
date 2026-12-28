@@ -44,6 +44,7 @@ type InputDoc struct {
 	Fusion              string                       `json:"fusion,omitempty"`
 	SidekickOf          string                       `json:"sidekickOf,omitempty"`
 	Title               string                       `json:"title,omitempty"`
+	LabelBase           string                       `json:"labelBase,omitempty"`
 	AgentOptions        valueobject.ConfigSelections `json:"agentOptions,omitempty"`
 	SystemPayload       bool                         `json:"systemPayload,omitempty"`
 	Origin              valueobject.TurnOrigin       `json:"origin"`
@@ -277,6 +278,7 @@ func OwnerInputPayload(j *Send) InputDoc {
 		Fusion:              j.Opts.Fusion,
 		SidekickOf:          j.Opts.SidekickOf,
 		Title:               j.Opts.Title,
+		LabelBase:           j.Opts.LabelBase,
 		AgentOptions:        j.Opts.AgentOptions,
 		SystemPayload:       j.Opts.SystemPayload,
 		Origin:              j.Opts.Origin,

@@ -758,7 +758,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	defer boardApp.Close()
 	// Source control reads the host's git through the place's own folders and
 	// asks the utility model for commit messages; the board is not involved.
-	gitApp := appgit.New(appgit.Options{Git: gitlocal.Local{}, Places: eng.conversations, Text: eng.conversations, Projects: eng.projectRepo, Log: slog.Default()})
+	gitApp := appgit.New(appgit.Options{Git: gitlocal.Local{}, Installer: &gitlocal.Installer{}, Places: eng.conversations, Text: eng.conversations, Projects: eng.projectRepo, Log: slog.Default()})
 	// Instruction rewrites ask the same utility model for one plain answer
 	// and store nothing.
 	enhanceApp := appenhance.New(eng.conversations)

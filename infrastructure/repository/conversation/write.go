@@ -135,7 +135,15 @@ func (r *ConversationRepository) assignLabel(conv *aggregate.Conversation, m *me
 		for label := range used {
 			labels[label] = true
 		}
-		label := valueobject.PickLabel(labels, rand.IntN)
+		// A room that named its role asks for that label and gets it
+		// numbered when another room holds it; every other room draws an
+		// animal from the pool the owner's own threads share.
+		label := ""
+		if base := conv.LabelBase(); base != "" {
+			label = valueobject.UniqueLabel(base, labels)
+		} else {
+			label = valueobject.PickLabel(labels, rand.IntN)
+		}
 		if err := conv.SetLabel(label); err != nil {
 			return err
 		}

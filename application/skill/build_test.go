@@ -147,6 +147,9 @@ func TestStartBuildLaunchesTheRoom(t *testing.T) {
 	if l.Title != "Skill build · convert markdown tables to CSV" {
 		t.Fatalf("title = %q", l.Title)
 	}
+	if l.LabelBase != "skill-builder-reference" {
+		t.Fatalf("label base = %q, want the reference project's name", l.LabelBase)
+	}
 	if l.Workspace != "/store/skill-staging/c_build1" {
 		t.Fatalf("workspace = %q", l.Workspace)
 	}
@@ -167,6 +170,20 @@ func TestStartBuildLaunchesTheRoom(t *testing.T) {
 	}
 	if strings.Contains(l.Message, "{{") {
 		t.Fatalf("unreplaced placeholder in message:\n%s", l.Message)
+	}
+}
+
+// Without a reference project the builder room is named for the topic it was
+// asked about.
+func TestStartBuildLabelNamesTheTopicWithoutAProject(t *testing.T) {
+	d := newBuildDeps(t)
+	d.staging = func(roomID string) (string, error) { return "/store/" + roomID, nil }
+	if _, err := StartBuild(t.Context(), d.deps(), BuildRequest{Topic: "Convert Markdown tables", Source: "owner"}); err != nil {
+		t.Fatal(err)
+	}
+	waitLaunch(t, d.launch, 1)
+	if l := d.launch.last(); l.LabelBase != "skill-builder-convert-markdown-tables" {
+		t.Fatalf("label base = %q, want skill-builder-convert-markdown-tables", l.LabelBase)
 	}
 }
 

@@ -482,6 +482,11 @@ func (a *App) Ensure(ctx context.Context) (string, error) {
 			return "", err
 		}
 		conv.SetTitle("Heartbeat runs")
+		// The watch room names its role: the resident's own handle with
+		// "-heartbeat" after it.
+		if err := conv.SetLabelBase(valueobject.RoleLabel(Label, "heartbeat")); err != nil {
+			return "", err
+		}
 		if dir, err := a.workspace(); err == nil {
 			conv.SetWorkspace(dir)
 		}

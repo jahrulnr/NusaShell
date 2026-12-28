@@ -7,7 +7,7 @@
 import { html, useEffect, useLayoutEffect, useMemo, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { api, errorText } from '../lib/api.js';
 import { askConfirm, emit } from '../lib/store.js';
-import { changeBadge, changeDeleted, changeName, changeTone, commitBlock, repoChoices, splitChanges, useGitRepos } from '../lib/git.js';
+import { changeBadge, changeDeleted, changeName, changeTone, commitBlock, hasMissingGit, repoChoices, splitChanges, useGitRepos } from '../lib/git.js';
 import { generateKey, pendingGenerate, startGenerate, subscribeGenerate, takeSettled } from '../lib/generate.js';
 import { diffSides } from '../lib/gitdiff.js';
 import { useAutoGrow } from '../lib/autogrow.js';
@@ -19,6 +19,7 @@ import { Player } from './player.js';
 import { fileCandidate } from '../lib/references.js';
 import { remotePlace } from '../lib/place.js';
 import { ReferenceSource, ReferenceMenuItem } from './reference-source.js';
+import { GitInstallScreen } from './gitinstall.js';
 
 // revealCls keeps an action out of the way until the pointer rests on its row
 // or the keyboard reaches it; a touch screen has no hover, so there the
@@ -263,6 +264,7 @@ export function GitPane({ place, room: r, roots }) {
   if (repos.status === 'error') {
     return html`<div class="p-3"><${ErrorBlock} title="Could not check this thread's folders" message=${repos.error} onRetry=${repos.reload} /></div>`;
   }
+  if (hasMissingGit(repos.roots)) return html`<${GitInstallScreen} onInstalled=${repos.reload} />`;
   if (!available.length) {
     if (repos.status === 'idle' || repos.status === 'loading') {
       return html`<div class="flex items-center gap-2 p-4 text-muted text-sm" role="status"><${Spinner} size=${12} /> Looking for a repository…</div>`;

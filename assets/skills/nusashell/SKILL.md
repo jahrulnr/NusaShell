@@ -199,6 +199,10 @@ A pre-correction command watcher is retained as `unsupported` and disabled. Neve
 
 ## Plugins
 
+Git-backed plugins and marketplaces use the Git executable on the NusaShell
+host. If it is missing, **Settings → Plugins** and the conversation's **Git**
+tab offer **Install Git** or a guide. Local plugin folders still work.
+
 ```sh
 nusashell plugin marketplace list
 nusashell plugin marketplace show nusashell-recommended

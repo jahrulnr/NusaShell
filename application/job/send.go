@@ -157,6 +157,11 @@ type SendOptions struct {
 	// one — instead of the first-message default. An existing room
 	// ignores it.
 	Title string
+	// LabelBase is the label the room this send creates asks for — a role
+	// label naming what opened it ("automation-daily") instead of an
+	// animal, numbered when another room holds it. An existing room
+	// ignores it. Internal launches only: no user input sets it.
+	LabelBase string
 	// AgentOptions are the agent's session options chosen before the room
 	// existed — its mode, for one. They apply to the room this send opens;
 	// an existing room sets its own through the conversation.
@@ -810,6 +815,13 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 				title = user.Content()
 			}
 			conv.SetTitle(title)
+			// The label the launch asked for rides the fresh room; the
+			// store gives it that handle, numbered if taken.
+			if j.Opts.LabelBase != "" {
+				if err := conv.SetLabelBase(j.Opts.LabelBase); err != nil {
+					return apperror.New(400, "invalid label", err)
+				}
+			}
 			// The room's handle is the store's to give: Save allocates one for
 			// a new room under the lock it writes with, so two rooms created at
 			// the same moment cannot pick the same animal.

@@ -196,6 +196,7 @@ test('a plugin notice re-reads plugins, marketplaces, and the catalog quietly', 
   let fail = false;
   mockApi({
     'GET /api/plugins': () => fail ? [500, { code: 'x', detail: 'down' }] : { data: items },
+    'GET /api/git/install': { installed: true, canInstall: false },
     'GET /api/plugin-marketplaces': { data: [], suggested: [] },
     'GET /api/skills': { data: [] },
     'GET /api/mcp-runtime': { data: {} },

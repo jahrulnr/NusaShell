@@ -120,6 +120,10 @@ func TestFirstHandoffOpensTheSidekickAndReturnsItsReport(t *testing.T) {
 	if r.agent != "codex" || r.model != "gpt-x" || r.opts.SidekickOf != "c_self" || r.project != "p1" {
 		t.Fatalf("sidekick opened as %+v", r)
 	}
+	// The sidekick room asks for its lead's label, suffixed.
+	if r.opts.LabelBase != "otter-sidekick" {
+		t.Fatalf("sidekick label base = %q, want otter-sidekick", r.opts.LabelBase)
+	}
 	// The line is the brief alone; its handoff record frames it for the model.
 	if r.text != "add the endpoint" || r.opts.Handoff == nil || r.opts.Handoff.Kind != enum.HandoffFirst {
 		t.Fatalf("first brief = %q handoff = %+v", r.text, r.opts.Handoff)
@@ -129,6 +133,22 @@ func TestFirstHandoffOpensTheSidekickAndReturnsItsReport(t *testing.T) {
 	}
 	if out["status"] != "completed" || out["delivery"] != "opened" || !strings.Contains(out["report"].(string), "add the endpoint") {
 		t.Fatalf("report = %v", out)
+	}
+}
+
+// A lead with no handle yet still names its sidekick's role: the base is
+// "sidekick" alone, never a suffix on nothing.
+func TestSidekickLabelFallsBackToTheRoleWithoutALeadLabel(t *testing.T) {
+	app, rooms, turns := setupFusion(t, &fakeSteers{})
+	rooms.mu.Lock()
+	rooms.infos[0].Label = ""
+	rooms.mu.Unlock()
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "add the endpoint"}, false); err != nil {
+		t.Fatal(err)
+	}
+	r := <-turns.runs
+	if r.opts.LabelBase != "sidekick" {
+		t.Fatalf("sidekick label base = %q, want sidekick", r.opts.LabelBase)
 	}
 }
 

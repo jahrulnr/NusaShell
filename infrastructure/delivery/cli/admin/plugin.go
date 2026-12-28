@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -23,6 +22,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
 	serviceplugin "github.com/jahrulnr/nusashell/infrastructure/service/plugin"
 	serviceprogram "github.com/jahrulnr/nusashell/infrastructure/service/program"
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 	"github.com/jahrulnr/nusashell/migration"
 	"golang.org/x/term"
 )
@@ -439,7 +439,7 @@ func pluginByteSize(n int64) string {
 func newPluginApp(files *repoplugin.Repository, b *Boot) *appplugin.App {
 	return appplugin.New(appplugin.Deps{Plugins: files, Marketplaces: repoplugin.NewMarketplaceRepository(files), Files: files,
 		Fetcher: serviceplugin.NewFetcher(pluginassets.Recommended()), Secrets: b.Secrets(), Accounts: files,
-		Recommended: pluginassets.Recommended(), LookPath: exec.LookPath, GOOS: runtime.GOOS,
+		Recommended: pluginassets.Recommended(), LookPath: system.LookPath, GOOS: runtime.GOOS,
 		Programs: serviceprogram.New(filepath.Join(b.cfg.Storage.Dir, "plugins", "programs")),
 		Checker:  serviceplugin.NewChecker()})
 }

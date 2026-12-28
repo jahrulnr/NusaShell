@@ -1,6 +1,9 @@
 package service
 
-import "context"
+import (
+	"context"
+	"errors"
+)
 
 // Git runs the host's git for one repository. A repository is named by the
 // work-tree root git itself reports (never by a path's depth), and every
@@ -135,6 +138,26 @@ type GitUnavailable struct {
 	Reason string
 	Detail string
 }
+
+// GitInstallOffer reports the host's Git and the actions the UI can offer.
+type GitInstallOffer struct {
+	Installed  bool     `json:"installed"`
+	CanInstall bool     `json:"canInstall"`
+	Method     string   `json:"method,omitempty"`
+	Guide      string   `json:"guide,omitempty"`
+	Commands   []string `json:"commands,omitempty"`
+	GuideURL   string   `json:"guideUrl,omitempty"`
+}
+
+type GitInstaller interface {
+	Offer(ctx context.Context) GitInstallOffer
+	Install(ctx context.Context) (GitInstallOffer, error)
+}
+
+var (
+	ErrGitInstallRunning = errors.New("a Git installation is already running")
+	ErrGitInstallManual  = errors.New("Git needs to be installed using the guide")
+)
 
 const (
 	GitMissingBinary = "git_missing"

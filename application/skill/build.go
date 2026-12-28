@@ -38,8 +38,8 @@ type BuildExec struct {
 
 // BuildLaunch is a builder room's first turn.
 type BuildLaunch struct {
-	RoomID, ProviderID, ModelID, Title, Workspace, Message string
-	Build                                                  valueobject.SkillBuild
+	RoomID, ProviderID, ModelID, Title, LabelBase, Workspace, Message string
+	Build                                                             valueobject.SkillBuild
 }
 
 type BuildDeps struct {
@@ -103,12 +103,14 @@ func StartBuild(ctx context.Context, deps BuildDeps, req BuildRequest) (string, 
 	// The reference project's folders are the sandboxed exec's read-only
 	// roots; an unknown project is the repository's not-found.
 	var reference []string
+	projectName := ""
 	if req.Project != "" {
 		project, err := deps.Projects.Get(ctx, req.Project)
 		if err != nil {
 			return "", err
 		}
 		reference = project.Folders()
+		projectName = project.Name()
 	}
 	used, budget, err := deps.Library(ctx)
 	if err != nil {
@@ -171,11 +173,18 @@ func StartBuild(ctx context.Context, deps BuildDeps, req BuildRequest) (string, 
 		"{{exec}}", execText,
 		"{{runtimes}}", runtimes,
 	).Replace(deps.Instructions)
+	// The room is named for the project it builds against, else for the
+	// topic it was asked about.
+	labelName := projectName
+	if labelName == "" {
+		labelName = topic
+	}
 	launch := BuildLaunch{
 		RoomID:     roomID,
 		ProviderID: providerID,
 		ModelID:    modelID,
 		Title:      "Skill build · " + topic,
+		LabelBase:  valueobject.RoleLabel("skill-builder", labelName),
 		Workspace:  workspace,
 		Message:    message,
 		Build:      build,

@@ -58,6 +58,16 @@ When a name is already taken, you choose between **Keep both**, which adds a num
 
 Renaming or moving a folder does not change the projects and conversations that use it. Update their folder afterwards.
 
+## Use Git in a conversation
+
+The **Git** tab shows the repositories in your conversation's folders. If Git
+is missing, the tab opens to **Install Git** or an **Installation guide** for
+the machine running NusaShell. On Linux, the button needs root or
+non-interactive sudo access. If NusaShell runs in a container, run the guide's
+commands as root inside that container. On Windows it uses WinGet when available. On
+macOS it uses Homebrew when available, or guides you through Apple's Command
+Line Tools installation. After following the guide, press **Check again**.
+
 ## Keep the sidebar useful
 
 Pin important projects or conversations, collapse project groups you are not using, and search for a conversation from the sidebar. These changes organize the conversation list without changing the underlying files.

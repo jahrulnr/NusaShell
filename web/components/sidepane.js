@@ -13,7 +13,7 @@ import { TerminalPane } from './terminal.js';
 import { BoardPane } from './board.js';
 import { GitPane } from './git.js';
 import { FilesPane } from './filespane.js';
-import { repoChoices, useGitRepos } from '../lib/git.js';
+import { hasMissingGit, repoChoices, useGitRepos } from '../lib/git.js';
 import { placeParams, remotePlace } from '../lib/place.js';
 
 const TABS = [
@@ -58,13 +58,11 @@ export function paneProjectId(r) {
 }
 
 // paneTabs lists the tabs this place offers: the board only inside a project,
-// and Git only when the server reports a folder git serves. Availability is
-// the server's answer — a place still loading, or one whose folders are not
-// repositories, shows no Git tab at all. A remote place drops the tabs that
-// only this computer can serve.
+// and Git when the server reports a repository or the host is missing Git.
+// A remote place drops the tabs that only this computer can serve.
 const LOCAL_PANE_TABS = new Set(['files', 'git', 'terminal']);
 export function paneTabs(projectId, repos, remote = false) {
-  const git = !remote && repoChoices(repos?.roots).length > 0;
+  const git = !remote && (repoChoices(repos?.roots).length > 0 || hasMissingGit(repos?.roots));
   return TABS.filter((t) => (!remote || !LOCAL_PANE_TABS.has(t.id))
     && (t.id !== 'board' || projectId) && (t.id !== 'git' || git));
 }

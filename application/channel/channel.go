@@ -853,7 +853,8 @@ func (a *App) runTurn(ctx context.Context, in dservice.InboundMessage, convID, b
 		}
 	}
 	opts := appjob.SendOptions{Agent: rt.AgentID, Effort: rt.Effort, References: refs, Chat: &source, Workspace: workspace,
-		Origin: valueobject.TurnOrigin{Kind: enum.TurnOriginChannel, Name: chat.Channel()}}
+		LabelBase: channelLabelBase(in, adm),
+		Origin:    valueobject.TurnOrigin{Kind: enum.TurnOriginChannel, Name: chat.Channel()}}
 	a.mu.Lock()
 	a.origins[convID] = chat
 	a.mu.Unlock()
@@ -1279,6 +1280,47 @@ func chatTitle(in dservice.InboundMessage) string {
 		label = "Telegram"
 	}
 	return label + " · " + name
+}
+
+// channelLabelBase names the room a channel opens: <channel>-<name>, so the
+// animal pool stays for the owner's own threads. The name is the first of
+// these a label can spell: the admitted contact's or group's own name, the
+// chat's name, the sender's name, the sender's phone number, the chat id's
+// local part. A name written only in emoji or a non-Latin script spells
+// nothing, so the next one is tried. A group is never named for whoever wrote
+// in it first.
+func channelLabelBase(in dservice.InboundMessage, adm aggregate.Admission) string {
+	names := []string{adm.Brief().Name, in.ChatName}
+	if !in.Group {
+		names = append(names, in.SenderName, senderPhone(in.Sender))
+	}
+	for _, name := range append(names, chatLocalPart(in.Chat.ChatID())) {
+		if valueobject.RoleLabel(name) != "" {
+			return valueobject.RoleLabel(in.Chat.Channel(), name)
+		}
+	}
+	return valueobject.RoleLabel(in.Chat.Channel())
+}
+
+// senderPhone is the sender's phone number when the channel asserted one:
+// the local part of a WhatsApp phone-number JID. A LID's digits are not a
+// phone number and are never read as one.
+func senderPhone(identities []valueobject.ContactIdentity) string {
+	for _, id := range identities {
+		if strings.HasSuffix(id.ExternalID, "@s.whatsapp.net") {
+			if local := chatLocalPart(id.ExternalID); local != "" {
+				return local
+			}
+		}
+	}
+	return ""
+}
+
+// chatLocalPart is the part of a chat or sender address before its "@" — a
+// WhatsApp JID's number, or the id itself for a channel that has none.
+func chatLocalPart(id string) string {
+	local, _, _ := strings.Cut(strings.TrimPrefix(id, "+"), "@")
+	return strings.TrimSpace(local)
 }
 
 // syncMenus puts the room's agent commands on the "/" menu of each chat

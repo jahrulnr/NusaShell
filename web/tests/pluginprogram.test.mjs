@@ -95,6 +95,7 @@ const mount = async ({ plugins = [], markets = [], suggested = [], pluginDetails
   // Extra routes register first: mockApi answers the first startsWith match,
   // so a specific /api/plugins/<id> stub must precede the generic handler.
   mockApi({
+    'GET /api/git/install': { installed: true, canInstall: false },
     ...extra,
     'GET /api/plugin-marketplaces': { data: markets, suggested },
     'GET /api/plugins': (call) => {

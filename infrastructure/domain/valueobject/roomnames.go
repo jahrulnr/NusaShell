@@ -30,10 +30,13 @@ type RoomRename struct {
 // current rooms. An incoming room whose id matches a current room
 // overwrites it: the old room's names stop counting and the incoming
 // room keeps its own archived names. A different id whose label
-// collides with a taken one gets a fresh label via PickLabel; a title
-// collision gets the first free "<title> (2)", "(3)", … . Incoming rooms
-// are processed in ascending id order and each processed room's final
-// names count as taken for the next. Labels compare after
+// collides with a taken one gets a fresh label: an animal label — its own
+// "-N" number aside — takes a new animal via PickLabel, and any other
+// label (a role label such as "automation-daily") takes UniqueLabel on its
+// own base, its number stripped, so it keeps its name and only its number
+// moves. A title collision gets the first free "<title> (2)", "(3)", … .
+// Incoming rooms are processed in ascending id order and each processed
+// room's final names count as taken for the next. Labels compare after
 // NormalizeLabel, titles after strings.TrimSpace; an empty title never
 // collides. intn supplies PickLabel's randomness (rand.IntN in
 // production, a deterministic stub in tests); nil means rand.IntN.
@@ -77,7 +80,11 @@ func ResolveRoomNames(current, incoming []RoomName, intn func(n int) int) []Room
 		if !overwritten[in.ID] {
 			if norm := NormalizeLabel(in.Label); norm != "" {
 				if usedLabels[norm] {
-					r.Label = PickLabel(usedLabels, intn)
+					if AnimalLabel(norm) {
+						r.Label = PickLabel(usedLabels, intn)
+					} else {
+						r.Label = UniqueLabel(labelNumberSuffix.ReplaceAllString(norm, ""), usedLabels)
+					}
 					r.LabelChanged = true
 				} else {
 					r.Label = norm

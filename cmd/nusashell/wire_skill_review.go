@@ -163,6 +163,7 @@ func (e *engine) launchSkillReview(ctx context.Context, req appskill.ReviewLaunc
 		Origin:        valueobject.TurnOrigin{Kind: enum.TurnOriginEvent, Name: "skill_review"},
 		SystemPayload: true,
 		Title:         req.Title,
+		LabelBase:     req.LabelBase,
 		Project:       req.Project,
 		Workspace:     req.Workspace,
 		ReviewOf:      req.ReviewOf,

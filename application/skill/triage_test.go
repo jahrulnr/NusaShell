@@ -113,6 +113,9 @@ func TestTriageTakesTheDueReviewsPlace(t *testing.T) {
 	if !strings.HasPrefix(req.Title, "Skill triage · ") {
 		t.Fatalf("title = %q", req.Title)
 	}
+	if req.LabelBase != "skill-triage" {
+		t.Fatalf("label base = %q, want skill-triage", req.LabelBase)
+	}
 	for _, want := range []string{
 		"learned skills use " + strconv.Itoa(used) + " of " + strconv.Itoa(used) + " bytes",
 		// target = used - (budget - budget/10) = used/10

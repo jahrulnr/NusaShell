@@ -51,3 +51,15 @@ func isFile(path string) bool {
 	st, err := os.Stat(path)
 	return err == nil && !st.IsDir()
 }
+
+func resolveGit(path string, err error) (string, error) {
+	if err == nil {
+		return path, nil
+	}
+	for _, root := range gitBashRoots(gitBashInstallPaths(), "", os.Getenv) {
+		if exe := root + `\cmd\git.exe`; isFile(exe) {
+			return exe, nil
+		}
+	}
+	return "", err
+}

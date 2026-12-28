@@ -63,6 +63,7 @@ type ReviewLaunch struct {
 	ModelID    string
 	Message    string
 	Title      string
+	LabelBase  string // the room's role label: "skill-review-<scope>", "skill-triage"
 	Project    string
 	Workspace  string
 }
@@ -373,6 +374,7 @@ func (deps ReviewDeps) reviewPass(st drepo.SkillReviewState, src *aggregate.Conv
 		ReviewOf:  st.Scope,
 		Message:   deps.brief(ctx, st, src, since, windowStart, libraryLine(used, budget)),
 		Title:     "Skill review — " + st.Label + " · " + triggerAt.Format("2 Jan 15:04"),
+		LabelBase: valueobject.RoleLabel("skill-review", st.Label),
 		Workspace: workspace,
 	}
 	if st.Scope != "" && !strings.HasPrefix(st.Scope, "conv:") {

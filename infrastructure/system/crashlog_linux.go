@@ -160,20 +160,28 @@ func readsSystemJournal() bool {
 // containerized says why the host log is out of sight when NusaShell runs in
 // a container, "" otherwise.
 func containerized() string {
+	if InContainer() {
+		return "NusaShell runs in a container, where the host's crash log is not visible. A container restart still shows as an unclean exit."
+	}
+	return ""
+}
+
+// InContainer recognizes common Linux container markers and cgroups.
+func InContainer() bool {
 	for _, marker := range []string{"/.dockerenv", "/run/.containerenv"} {
 		if _, err := os.Stat(marker); err == nil {
-			return "NusaShell runs in a container, where the host's crash log is not visible. A container restart still shows as an unclean exit."
+			return true
 		}
 	}
 	if raw, err := os.ReadFile("/proc/1/cgroup"); err == nil {
 		s := string(raw)
 		for _, k := range []string{"docker", "kubepods", "containerd", "lxc"} {
 			if strings.Contains(s, k) {
-				return "NusaShell runs in a container, where the host's crash log is not visible. A container restart still shows as an unclean exit."
+				return true
 			}
 		}
 	}
-	return ""
+	return false
 }
 
 func firstNonEmpty(vals ...string) string {

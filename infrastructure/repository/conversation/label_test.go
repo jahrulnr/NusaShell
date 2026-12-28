@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
@@ -151,5 +152,129 @@ func TestParkedRoomKeepsItsLabelAndANewRoomDoesNotTakeIt(t *testing.T) {
 	}
 	if next.Label() == held.Label() {
 		t.Fatal("the new room was given the parked room's label")
+	}
+}
+
+// A room that asks for a role label gets it: the store hands the base out
+// on the fresh save, and the stored record carries it.
+func TestFreshRoomTakesItsRoleLabelBase(t *testing.T) {
+	repo := NewConversationRepository(t.TempDir())
+	conv := unsavedRoom(t)
+	if err := conv.SetLabelBase("automation-daily"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Save(context.Background(), conv); err != nil {
+		t.Fatal(err)
+	}
+	if got := conv.Label(); got != "automation-daily" {
+		t.Fatalf("label = %q, want the role base", got)
+	}
+	stored, err := repo.Load(context.Background(), conv.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := stored.Label(); got != "automation-daily" {
+		t.Fatalf("stored label = %q, want the role base", got)
+	}
+}
+
+// Another room already holds the role base: the store numbers the newcomer
+// and keeps the first room's handle.
+func TestRoleLabelBaseAlreadyTakenIsNumbered(t *testing.T) {
+	repo := NewConversationRepository(t.TempDir())
+	first, second := unsavedRoom(t), unsavedRoom(t)
+	for _, c := range []*aggregate.Conversation{first, second} {
+		if err := c.SetLabelBase("skill-triage"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := repo.Save(context.Background(), first); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Save(context.Background(), second); err != nil {
+		t.Fatal(err)
+	}
+	if first.Label() != "skill-triage" || second.Label() != "skill-triage-2" {
+		t.Fatalf("labels = %q, %q; want the base then its -2", first.Label(), second.Label())
+	}
+}
+
+// A room with no role base still draws an animal from the allocator's pool.
+func TestRoomWithoutARoleBaseStillDrawsAnAnimal(t *testing.T) {
+	repo := NewConversationRepository(t.TempDir())
+	conv := unsavedRoom(t)
+	if err := repo.Save(context.Background(), conv); err != nil {
+		t.Fatal(err)
+	}
+	if label := conv.Label(); label == "" || !valueobject.AnimalLabel(label) {
+		t.Fatalf("label = %q, want an animal from the allocator", label)
+	}
+}
+
+// A label base is a wish for a fresh room only: a room's label is written
+// once, and a later save carrying a base cannot move an existing handle.
+func TestExistingRoomKeepsItsLabelOverALabelBase(t *testing.T) {
+	repo := NewConversationRepository(t.TempDir())
+	conv := unsavedRoom(t)
+	if err := repo.Save(context.Background(), conv); err != nil {
+		t.Fatal(err)
+	}
+	label := conv.Label()
+
+	stored, err := repo.Load(context.Background(), conv.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stored.SetLabelBase("automation-daily"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Save(context.Background(), stored); err != nil {
+		t.Fatal(err)
+	}
+	if got := stored.Label(); got != label {
+		t.Fatalf("label = %q, want the room's own %q", got, label)
+	}
+}
+
+// One base, many rooms at once: the store hands out the base and the
+// smallest free numbers under its write lock, so no two rooms share a label.
+func TestConcurrentCreatesWithOneBaseGetDistinctLabels(t *testing.T) {
+	repo := NewConversationRepository(t.TempDir())
+	const rooms = 12
+	convs := make([]*aggregate.Conversation, rooms)
+	errs := make([]error, rooms)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range rooms {
+		convs[i] = unsavedRoom(t)
+		if err := convs[i].SetLabelBase("automation-daily"); err != nil {
+			t.Fatal(err)
+		}
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			errs[i] = repo.Save(context.Background(), convs[i])
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	owner := make(map[string]string, rooms)
+	for i, conv := range convs {
+		if errs[i] != nil {
+			t.Fatalf("room %d: %v", i, errs[i])
+		}
+		label := conv.Label()
+		if label == "" || !valueobject.ValidLabel(label) {
+			t.Fatalf("room %s got label %q", conv.ID(), label)
+		}
+		if other, taken := owner[label]; taken {
+			t.Fatalf("rooms %s and %s share @%s", other, conv.ID(), label)
+		}
+		owner[label] = conv.ID()
+	}
+	if _, ok := owner["automation-daily"]; !ok {
+		t.Fatalf("no room took the base itself: %v", owner)
 	}
 }

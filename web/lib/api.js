@@ -689,6 +689,8 @@ export const api = {
   // fresh status. Pull and push reach a remote; the server gives them two
   // minutes.
   gitRepos: (place) => request('GET', '/api/git' + q(place), { timeout: GIT_TIMEOUT_MS }),
+  gitInstallOffer: () => request('GET', '/api/git/install'),
+  gitInstall: () => request('POST', '/api/git/install', { timeout: 16 * 60_000 }),
   gitStatus: (place, root) => request('GET', '/api/git/status' + q({ ...place, root }), { timeout: GIT_TIMEOUT_MS }),
   // staged reads a staged record's own sides — HEAD against the index — instead
   // of the working tree's.

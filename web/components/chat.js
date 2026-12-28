@@ -188,9 +188,9 @@ export function ChatView({ id }) {
     ${isBossRoom({ id: r.id, ...r.info }) && html`<${BossStrip} room=${r} />`}
     ${r.info?.sidekickOf && html`<${SidekickStrip} />`}
     ${r.infoStatus === 'error' && html`<div class="px-4 pt-3"><${ErrorBlock} title="Could not load thread details" message=${r.infoError} onRetry=${() => openRoom(r.id)} /></div>`}
-    <div ref=${scroller} class="flex-1 min-h-0 overflow-y-auto">
+    <div ref=${scroller} class="flex-1 min-h-0 overflow-y-auto" style="overflow-anchor:none">
       <div class="mx-auto w-full max-w-3xl px-4 sm:px-6">
-        <${Transcript} room=${r} scroller=${scroller} onAnchorLost=${follow.jump} />
+        <${Transcript} room=${r} scroller=${scroller} away=${follow.away} onAnchorLost=${follow.jump} />
       </div>
     </div>
     <${SelectionBar} room=${r} scroller=${scroller} onHold=${follow.hold} />
@@ -324,7 +324,6 @@ export function HomeView() {
   // scroller and composer row, so the first send draws the transcript in
   // place and the address turning into #/c/<id> moves nothing.
   const scroller = useRef();
-  const follow = useFollow(scroller, { key: r.key, enabled: controls });
   const kind = studioKind(r);
   const headings = { image: 'What should we draw?', video: 'What should we film?', speech: 'What should it say?', music: 'What should it sound like?' };
   // The top-level choice is the path, not the medium: Agent stays its own
@@ -337,6 +336,9 @@ export function HomeView() {
   // the empty state gives way to the same Transcript the thread renders, in
   // the same container, so the swap paints one uninterrupted frame.
   const shown = r.live || r.pendingOpen ? r : state.mintingRoom?.live ? state.mintingRoom : null;
+  // The empty home is a page to read from its top; only a conversation follows,
+  // from its first message on, wherever the home was scrolled.
+  const follow = useFollow(scroller, { key: shown ? r.key : '', enabled: controls && !!shown });
   return html`<div class="flex h-full min-w-0">
     <div class="flex-1 min-w-0 flex flex-col h-full">
       <header class=${cx('flex items-center gap-1 h-12 px-2 sm:px-3 shrink-0 window-drag', controls && 'border-b border-line', !controls && 'md:hidden')}>
@@ -349,9 +351,9 @@ export function HomeView() {
         ${setup ? html`<${SetupWizard} resume=${resume} onHold=${() => setHeld(true)} onDone=${() => { setResume(null); setHeld(false); }} />`
         : html`<div class="min-h-full flex flex-col justify-center mx-auto w-full max-w-2xl px-3 sm:px-4 py-10"><div class="flex items-center justify-center gap-2 text-muted"><${Spinner} /> Loading…</div></div>`}
       </div>`}
-      ${controls && html`<div ref=${scroller} class="flex-1 min-h-0 overflow-y-auto">
+      ${controls && html`<div ref=${scroller} class="flex-1 min-h-0 overflow-y-auto" style="overflow-anchor:none">
         ${shown
-          ? html`<div class="mx-auto w-full max-w-3xl px-4 sm:px-6"><div class="fade-in"><${Transcript} room=${shown} scroller=${scroller} /></div></div>`
+          ? html`<div class="mx-auto w-full max-w-3xl px-4 sm:px-6"><div class="fade-in"><${Transcript} room=${shown} scroller=${scroller} away=${follow.away} /></div></div>`
           : html`<div class="min-h-full flex flex-col mx-auto w-full max-w-3xl px-4 sm:px-6">
           <div data-home-empty class="flex-1 flex flex-col justify-center py-10">
             ${!r.sideOf && html`<div class="flex justify-center mb-5">

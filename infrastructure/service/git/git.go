@@ -21,6 +21,7 @@ import (
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/media"
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
 
 // Local runs the host's git binary for the owner's own repositories. It
@@ -29,7 +30,7 @@ import (
 type Local struct {
 	// Env is the environment git starts with; nil means the server's own.
 	Env []string
-	// LookPath finds the git binary; nil means exec.LookPath.
+	// LookPath finds the git binary; nil uses host Git discovery.
 	LookPath func(string) (string, error)
 }
 
@@ -311,7 +312,7 @@ func (l Local) environ() []string {
 func (l Local) binary() (string, error) {
 	look := l.LookPath
 	if look == nil {
-		look = exec.LookPath
+		look = system.LookPath
 	}
 	bin, err := look("git")
 	if err != nil {

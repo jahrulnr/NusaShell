@@ -319,6 +319,9 @@ func TestEnsureCreatesOneResidentRoomAndKeepsIt(t *testing.T) {
 	if wconv.Workspace() != conv.Workspace() {
 		t.Fatalf("watch workspace = %q, want the resident's %q", wconv.Workspace(), conv.Workspace())
 	}
+	if got := wconv.LabelBase(); got != "nusaboss-heartbeat" {
+		t.Fatalf("watch label base = %q, want nusaboss-heartbeat", got)
+	}
 }
 
 func TestIdleEventStartsATurnOnTheAcceptedLine(t *testing.T) {

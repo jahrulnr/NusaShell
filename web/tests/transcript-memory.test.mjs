@@ -1,4 +1,4 @@
-import { sleep } from './env.mjs';
+import { calls, mockApi, sleep } from './env.mjs';
 // The transcript keeps far rows as placeholders, then remounts the row the
 // owner scrolls back to. The fake observer is controlled by the test because
 // the DOM shim has no viewport or layout.
@@ -98,6 +98,102 @@ test('an idle sentinel offers one deliberate earlier-page load', async () => {
     assert.match(sentinel.textContent, /Load earlier messages/);
     assert.equal(sentinel.textContent.includes('Could not load earlier messages'), false);
   } finally { unmount(host); }
+});
+
+test('earlier pages load by themselves while the top is near, a few per move, in a 5,000-message run', async () => {
+  // Every message is one tool call, so all of them fold into one row and no
+  // page ever pushes the sentinel away.
+  const all = Array.from({ length: 5000 }, (_, i) => ({
+    id: 'a' + i, role: 'assistant', parts: [{ kind: 'tool_call', toolCallId: 't' + i }],
+    toolCalls: [{ id: 't' + i, name: 'exec', input: '{}', output: 'ok', status: 'settled' }],
+  }));
+  mockApi({
+    'GET /api/conversations/': (call) => {
+      const q = new URL(call.url, 'http://localhost').searchParams;
+      const start = Number(q.get('start'));
+      return { messages: all.slice(start, start + Number(q.get('limit'))), effectiveStart: start, total: all.length };
+    },
+  });
+  const starts = () => calls.filter((c) => c.url.includes('/messages?')).map((c) => Number(new URL(c.url, 'http://localhost').searchParams.get('start')));
+  const r = chat.room('c_fill');
+  Object.assign(r, { messages: all.slice(4940), info: { runtime: 'harness' }, infoStatus: 'ready', queue: [] });
+  Object.assign(r.hist, { status: 'ready', more: true, start: 4940, total: 5000 });
+  const scroller = doc.createElement('div');
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  const draw = () => render(html`<${Transcript} room=${r} scroller=${{ current: scroller }} />`, host);
+  // settle answers every observer watching the sentinel the way a browser
+  // does: once, right after observe().
+  const answered = new Set();
+  const settle = async (near) => {
+    for (let i = 0; i < 12; i++) {
+      draw();
+      await tick();
+      for (const io of FakeIntersectionObserver.instances) {
+        const el = [...io.targets].find((t) => t.getAttribute('aria-label') === 'Earlier messages');
+        if (el && !answered.has(io)) { answered.add(io); io.fire(el, near); }
+      }
+      await tick();
+    }
+  };
+  try {
+    await settle(true);
+    assert.deepEqual(starts(), [4880, 4820, 4760, 4700, 4640], 'it stops by itself, not at the whole history');
+
+    const up = { type: 'wheel', deltaY: -40 };
+    scroller.dispatchEvent(up);
+    await settle(true);
+    assert.equal(starts().length, 10, 'moving up loads the next few without a click');
+    assert.equal(new Set(starts()).size, 10, 'no page is read twice');
+    assert.equal(host.querySelectorAll('[data-recycled-row]').length, 1, 'the run is still one row');
+
+    scroller.dispatchEvent(up);
+    await settle(false);
+    assert.equal(starts().length, 11, 'once the top is far, nothing more loads');
+  } finally { unmount(host); }
+});
+
+test('the line being read stays put when a held row above it is drawn at its real height', async () => {
+  const r = chat.room('c_keep');
+  Object.assign(r, {
+    messages: [0, 1, 2].map((i) => ({ id: 'k' + i, role: 'user', content: 'message ' + i })),
+    info: { runtime: 'harness' }, infoStatus: 'ready', queue: [],
+  });
+  Object.assign(r.hist, { status: 'ready', more: false, start: 0 });
+  const Real = globalThis.ResizeObserver;
+  let resized;
+  globalThis.ResizeObserver = class { constructor(fn) { resized = fn; } observe() {} unobserve() {} disconnect() {} };
+  const scroller = doc.createElement('div');
+  const inner = doc.createElement('div');
+  scroller.appendChild(inner);
+  doc.body.appendChild(scroller);
+  const heights = [900, 100, 100];
+  const draw = (away) => render(html`<${Transcript} room=${r} scroller=${{ current: scroller }} away=${away} />`, inner);
+  try {
+    draw(true);
+    await tick();
+    scroller.getBoundingClientRect = () => ({ top: 0, bottom: 200, height: 200 });
+    [...inner.querySelectorAll('[data-row-key]')].forEach((row, i) => {
+      row.getBoundingClientRect = () => {
+        const top = heights.slice(0, i).reduce((a, b) => a + b, 0) - scroller.scrollTop;
+        return { top, bottom: top + heights[i], height: heights[i] };
+      };
+    });
+    scroller.scrollTop = 900;
+    scroller.dispatchEvent({ type: 'scroll' });
+    heights[0] = 300;
+    resized();
+    assert.equal(scroller.scrollTop, 300, 'message 1 is still at the top edge');
+
+    draw(false);
+    heights[0] = 500;
+    resized();
+    assert.equal(scroller.scrollTop, 300, 'a reader at the bottom is left to follow');
+  } finally {
+    render(null, inner);
+    scroller.remove();
+    globalThis.ResizeObserver = Real;
+  }
 });
 
 test('an open thread collapses to the deleting state while its delete is in flight', async () => {

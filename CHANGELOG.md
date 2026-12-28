@@ -8,6 +8,10 @@ NusaShell Desktop releases separately; its notes are in [desktop/CHANGELOG.md](d
 
 ## [Unreleased]
 
+- **WhatsApp recovers from a failed first connection when it starts with a saved link.** After unlinking on the phone, Connect opens a fresh pairing session in the running app.
+- **The WhatsApp link no longer looks unused on your phone.** NusaShell now shows the linked device online for a few seconds after it connects and once a day. Before, **Linked devices** kept the pairing time as its last activity, even while messages were being sent, and WhatsApp logs out a device it thinks is unused.
+- **Core installs on minimal Linux images without `awk`.** The shell installer verifies SHA-256 checksums with Bash and the host's checksum utility.
+- **Install missing Git from the Git tab or Settings → Plugins.** NusaShell offers a host installer when one can run, or shows instructions for Windows, macOS, or the Linux host or container. Git links become available again once Git is detected.
 - **On Windows, `python` in a thread's terminal keeps its arguments intact.** A file name with `&` or `%` in it was cut or run as a second command. The launcher is now a real program instead of a `.cmd` script.
 - **Fewer duplicate memory suggestions.** A new detail about something a memory already covers is now suggested as an update to that memory, not as a second one with another name. When two memories cover the same thing and you mention it, the extra one is suggested as stale. Something already waiting for your review is not suggested again under another name. You still review every suggestion.
 - **One long topic no longer cancels the night's short memory.** When the nightly pass got a topic summary over 200 characters, it saved none of that night's topics. Now only that topic is left out.
@@ -24,7 +28,7 @@ NusaShell Desktop releases separately; its notes are in [desktop/CHANGELOG.md](d
 
 ### Added
 
-- **A fusion can have a critic.** In Settings → Fusions, an optional third side reviews the lead's plan before the work starts and the finished change before the lead says it is done. It only reads and reports, works with API models and agents, and its findings show in the lead thread. A review that fails never stops the work: the lead goes on and tells you. The CLI takes `--critic-*` flags and `--no-critic`. Fusions without a critic behave as before. Existing fusions and usage records carry over (migrations 0084 and 0085). Adding or removing a critic makes each open thread on that fusion pay full price for one request. (#460)
+- **A fusion can have a critic.** In Settings → Fusions, an optional third side reviews the lead's plan before the work starts and the finished change before the lead says it is done. It only reads and reports, works with API models and agents, and its findings open from a **Critic** row above the composer, next to the Sidekick row. A review that fails never stops the work: the lead goes on and tells you. The CLI takes `--critic-*` flags and `--no-critic`. Fusions without a critic behave as before. Existing fusions and usage records carry over (migrations 0084 and 0085). Adding or removing a critic makes each open thread on that fusion pay full price for one request. (#460)
 
 - **Skills bring their own Python and document converter.** NusaShell now prepares a private Python with the Word, Excel, PowerPoint, and PDF packages, plus `office2pdf`, in the background after an install or update, and hands the Python's path to the assistant with every skill. Scripts no longer depend on what this computer has, and checking how a Word or PowerPoint file looks no longer needs LibreOffice. Together they use about 280 MB in the data directory; `skills.runtime_prefetch off` waits until a skill first needs them.
 
@@ -53,6 +57,8 @@ NusaShell Desktop releases separately; its notes are in [desktop/CHANGELOG.md](d
 
 ### Changed
 
+- **Threads NusaShell opens itself are named by what they do.** An automation's thread is now `@automation-<name>`, a chat is `@whatsapp-<name>` or `@telegram-<name>`, skill work is `@skill-review-…`, `@skill-builder-…`, or `@skill-triage`, and a sidekick is its lead's label plus `-sidekick`. A name already in use gets a number. Animal names are left for your own threads. Labels can now be up to 48 characters, and existing threads keep theirs. No migration. (#501)
+- **The tray above the composer stays one line.** With two or more things in it (sidekick, critic, background work, steered or queued messages), they fold into a single line that names them, and anything waiting on you comes first. Click it to see every row, click **Show less** to fold it again. No data change.
 - **Cache timing follows what was really sent.** When NusaShell works out how long a provider keeps a thread's prompt cached, it now uses the lifetime the request carried instead of reading the model's settings a second time. The order of what counts stays the same.
 - **A model's reply enters a thread in one place.** Each provider format used to add the answer, its tokens, and its cache state to the thread on its own. They now hand the reply back, and the thread records it once. Nothing changes in what you see.
 - **A thread catches up the same way however it fell behind.** Reopening a thread, coming back to the window, and losing the connection each had their own rules for finding a running answer again. One set of rules now covers all of them. Nothing changes in what you see.
@@ -89,6 +95,8 @@ NusaShell Desktop releases separately; its notes are in [desktop/CHANGELOG.md](d
 
 - **A tool that is still running no longer says "no result" after a reload.** Opening a thread in the middle of a turn shows the call as running until its answer arrives.
 
+- **A ticket opens at its top.** It jumped to the last comment and hid the title and description. The view now moves to the end only when you send a comment. The New thread page also starts at its top on a short window instead of its bottom.
+- **Earlier messages load by themselves again when you scroll up.** In a thread full of tool calls, a page folds into a row or two, so loading stopped after one page and left a "Load earlier messages" button. Pages now keep coming until the screen is covered, a few at a time. The line you are reading also stays put; it could jump to the bottom of the thread.
 - **The work row in a busy thread holds still.** Between two steps, a running row flipped from "Working" to "Used" and was rebuilt; it now stays one "Working" row until the turn ends. A row you opened also stays open, in place, when earlier messages load in front of it.
 - **Streamed Anthropic Messages replies count their input again.** Some providers name only output tokens in the last usage event, and the input and cache counts from the first one were dropped. Token totals and costs came out too low, and such a thread was never compacted before its prompt cache expired.
 - **Compacting a thread by hand or while idle uses the thread's own settings.** The request left out the reasoning effort, the pinned upstream, and the cache lifetime, so it could miss the prompt cache the thread had just paid for. It now sends what the thread's turns send.

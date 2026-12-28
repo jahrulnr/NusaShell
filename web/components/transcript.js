@@ -43,6 +43,11 @@ function useOpen(id, initial = false) {
 const STEP_PAGE = 40;
 const stepPages = new Map();
 
+// FILL_PAGES is how many earlier pages may load in a row before the reader
+// moves up again. A page of tool calls folds into one row and adds almost no
+// height, so without a limit a long run would pull in its whole history.
+const FILL_PAGES = 5;
+
 // Rows outside the transcript's reading margin are held as measured
 // placeholders instead of keeping their Markdown, media, and tool DOM alive.
 const ROW_MARGIN = 1200;
@@ -93,6 +98,35 @@ export function anchorAt(count, rowAt, viewTop) {
   const row = rowAt(i);
   return { key: row.key, offset: row.top - viewTop };
 }
+
+// topRow is the drawn row at the scroller's top edge, as anchorAt answers it,
+// with the row element for its key.
+function topRow(el, selector) {
+  const rows = el.querySelectorAll(selector);
+  return anchorAt(rows.length, (i) => {
+    const b = rows[i].getBoundingClientRect();
+    return { key: rows[i], top: b.top, bottom: b.bottom };
+  }, el.getBoundingClientRect().top);
+}
+
+// readingLine names what the reader is looking at: the row at the top edge and,
+// when that row starts above it, the block inside it that does not. A box that
+// scrolls on its own moves its content by itself, so the search stops there.
+function readingLine(el) {
+  const row = topRow(el, '[data-row-key]')?.key;
+  if (!row) return null;
+  const viewTop = el.getBoundingClientRect().top;
+  let line = row;
+  while (line.getBoundingClientRect().top < viewTop && line.scrollHeight <= line.clientHeight + 1) {
+    const next = [...line.children].find((c) => c.getBoundingClientRect().bottom > viewTop);
+    if (!next) break;
+    line = next;
+  }
+  return [line, row].map((node) => ({ node, at: placeIn(el, node) }));
+}
+
+// placeIn is where a node starts in the scrolled content, whatever the scroll.
+const placeIn = (el, node) => node.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop;
 
 function estimateRowHeight(it) {
   const text = it.text || it.msg?.content || '';
@@ -1227,7 +1261,7 @@ export function RoomLine({ room }) {
 
 // Stick to the bottom while the reader is there; keep the reading anchor
 // when earlier messages are prepended.
-export function Transcript({ room, scroller, onAnchorLost }) {
+export function Transcript({ room, scroller, away, onAnchorLost }) {
   const r = room;
   let hist = liveHistory(historyItems(r.messages), r.live);
   // Tool cards name the directory the room's tools run in — the server's
@@ -1279,10 +1313,11 @@ export function Transcript({ room, scroller, onAnchorLost }) {
     return end === undefined ? node : html`${node}<div key=${it.id + ':copy'} class="flex mt-1 -ml-1.5 min-w-0 items-center gap-0.5"><${CopyButton} text=${end.md} label="Copy response" />${end.source ? html`<${FeedbackButtons} room=${r} messageId=${end.source} feedback=${end.feedback} />` : null}<${ReplyMeta} author=${end.author} stats=${end.stats} /></div>`;
   };
 
-  // Older pages load as the reader nears the top, one page for one crossing
-  // or click. The distance from the bottom is tracked on every scroll and
-  // re-applied after a prepend, so the line being read stays put.
-  const fromBottom = useRef(0);
+  // Older pages load by themselves as the reader nears the top, and until the
+  // screen is covered. The line being read stays put meanwhile: what grows or
+  // shrinks above it — a page, a held row drawn at its real height, a late
+  // diagram — moves the scroll by the same amount. The browser's own anchoring
+  // is off on this scroller (ChatView): it loses the line when held rows remount.
   const sentinel = useRef();
   // The scroll listener attaches once for the scroller's life, so the room
   // it writes the anchor into is read through a ref — a room switch must
@@ -1294,8 +1329,15 @@ export function Transcript({ room, scroller, onAnchorLost }) {
   // the scroller, not the reader, and must not overwrite the anchor the
   // restore is about to read.
   const restoredFor = useRef(null);
+  const nearTop = useRef(false);
+  const pagesLeft = useRef(FILL_PAGES);
+  const pull = useRef();
+  // A reader at the bottom is follow's to place (lib/follow.js).
+  const awayRef = useRef(away);
+  awayRef.current = away;
+  const keep = useRef(() => {});
   const first = r.messages[0]?.id;
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = scroller.current;
     if (!el) return;
     let anchorQueued = false;
@@ -1307,41 +1349,44 @@ export function Transcript({ room, scroller, onAnchorLost }) {
         room.scrollAnchor = { bottom: true };
         return;
       }
-      const viewTop = el.getBoundingClientRect().top;
-      const rows = el.querySelectorAll('[data-row-key^="hist:"]');
-      // Bottoms rise down the document, so the first row still hanging
-      // below the viewport's top edge is a binary search away — a scroll
-      // fires far more often than the rows number in the thousands, and
-      // rowAt reads a rect only for the rows the search visits.
-      const anchor = anchorAt(rows.length, (i) => {
-        const b = rows[i].getBoundingClientRect();
-        return { key: rows[i].dataset.rowKey, top: b.top, bottom: b.bottom };
-      }, viewTop);
-      if (anchor) room.scrollAnchor = anchor;
+      const anchor = topRow(el, '[data-row-key^="hist:"]');
+      if (anchor) room.scrollAnchor = { key: anchor.key.dataset.rowKey, offset: anchor.offset };
     };
-    const track = () => {
-      fromBottom.current = el.scrollHeight - el.scrollTop;
+    let top = el.scrollTop;
+    let reading = null;
+    keep.current = () => {
+      const held = awayRef.current && reading?.find((x) => x.node.isConnected);
+      const moved = held ? placeIn(el, held.node) - held.at : 0;
+      if (Math.abs(moved) >= 1) {
+        el.scrollTop += moved;
+        top = el.scrollTop;
+      }
+      reading = readingLine(el);
+    };
+    const reach = () => { pagesLeft.current = FILL_PAGES; pull.current(); };
+    const onScroll = () => {
+      // keep() names its own writes, so a smaller scrollTop is the reader.
+      if (el.scrollTop < top) reach();
+      top = el.scrollTop;
+      reading = readingLine(el);
       if (!anchorQueued) { anchorQueued = true; requestAnimationFrame(writeAnchor); }
     };
-    track();
-    el.addEventListener('scroll', track, { passive: true });
-    return () => el.removeEventListener('scroll', track);
+    // A transcript too short to scroll still gets the gesture.
+    const onWheel = (e) => { if (e.deltaY < 0) reach(); };
+    onScroll();
+    const ro = new ResizeObserver(() => keep.current());
+    if (el.firstElementChild) ro.observe(el.firstElementChild);
+    el.addEventListener('scroll', onScroll, { passive: true });
+    el.addEventListener('wheel', onWheel, { passive: true });
+    el.addEventListener('touchmove', reach, { passive: true });
+    return () => {
+      ro.disconnect();
+      el.removeEventListener('scroll', onScroll);
+      el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('touchmove', reach);
+    };
   }, []);
-  const prevFirst = useRef(first);
-  const prevRoom = useRef(r.id);
-  useLayoutEffect(() => {
-    const el = scroller.current;
-    // A room switch never applies the previous room's scroll distance:
-    // the new room's own anchor (or the bottom) decides where it opens.
-    if (prevRoom.current !== r.id) {
-      prevRoom.current = r.id;
-      prevFirst.current = first;
-      fromBottom.current = 0;
-      return;
-    }
-    if (el && prevFirst.current && first !== prevFirst.current) el.scrollTop = el.scrollHeight - fromBottom.current;
-    prevFirst.current = first;
-  }, [first, r.id]);
+  useLayoutEffect(() => keep.current(), [first]);
   // A room re-entry opens where the reader left it: the anchor names the
   // topmost history row and its offset from the scroller's top edge. It
   // runs once per room entry — a refresh flipping hist.status must not
@@ -1369,17 +1414,25 @@ export function Transcript({ room, scroller, onAnchorLost }) {
     el.scrollTop += row.getBoundingClientRect().top - box.top - anchor.offset;
   }, [r.id, histReady]);
   const canLoad = r.hist.more && !r.hist.earlierError && r.hist.status === 'ready';
+  pull.current = () => {
+    if (!nearTop.current || !canLoad || r.hist.loadingEarlier || pagesLeft.current <= 0) return;
+    pagesLeft.current--;
+    loadEarlier(r);
+  };
+  useEffect(() => { pagesLeft.current = FILL_PAGES; }, [r.id]);
   useEffect(() => {
     const el = sentinel.current;
+    nearTop.current = false;
     if (!el || !canLoad) return;
-    // One crossing is one page. Re-observing here would cascade through the
-    // whole history whenever the sentinel stayed visible after a prepend.
+    // Observing again after each page reports a sentinel that is still near,
+    // so short pages keep coming until the screen is covered.
     const io = new IntersectionObserver((entries) => {
-      if (entries.some((e) => e.isIntersecting)) loadEarlier(r);
+      nearTop.current = entries[entries.length - 1].isIntersecting;
+      pull.current();
     }, { root: scroller.current, rootMargin: '600px 0px 0px 0px' });
     io.observe(el);
     return () => io.disconnect();
-  }, [canLoad]);
+  }, [r.id, canLoad, r.hist.start]);
 
   if (r.hist.status === 'loading') {
     return html`<div class="flex flex-col gap-5 pt-6" aria-busy="true" aria-label="Loading messages">

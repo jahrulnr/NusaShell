@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -486,7 +485,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	pluginFiles := repoplugin.New(db, filepath.Join(dir, "plugins"))
 	pluginApp := appplugin.New(appplugin.Deps{Plugins: pluginFiles, Marketplaces: repoplugin.NewMarketplaceRepository(pluginFiles), Files: pluginFiles,
 		Fetcher: serviceplugin.NewFetcher(pluginassets.Recommended()), Secrets: secrets, Accounts: pluginFiles,
-		Recommended: pluginassets.Recommended(), LookPath: exec.LookPath, GOOS: runtime.GOOS,
+		Recommended: pluginassets.Recommended(), LookPath: system.LookPath, GOOS: runtime.GOOS,
 		Programs: serviceprogram.New(filepath.Join(dir, "plugins", "programs")),
 		Checker:  serviceplugin.NewChecker()})
 	// A 0.2.1 install cached the released Email 1.0.0 singleton manifest;

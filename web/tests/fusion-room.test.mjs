@@ -119,6 +119,8 @@ test('the lead row falls back to the lead title, keeps state after a failed read
   const side = chat.room('c_side4');
   side.info = { id: 'c_side4', sidekickOf: 'c_lead4' };
   side.lead = { id: 'c_lead4', title: 'Lead Title', lifecycle: 'idle' };
+  // The roster read would 404 and draw its failure row beside the lead row.
+  side.execSessions = { status: 'ready', items: [], error: '', stopping: {}, stopErrors: {} };
   const host = mount(html`<${Composer} room=${side} />`);
   try {
     await sleep(60);
@@ -132,6 +134,7 @@ test('the lead row falls back to the lead title, keeps state after a failed read
 
     const plain = chat.room('c_plain');
     plain.info = { id: 'c_plain' };
+    plain.execSessions = { status: 'ready', items: [], error: '', stopping: {}, stopErrors: {} };
     const host2 = mount(html`<${Composer} room=${plain} />`);
     try {
       await sleep(20);

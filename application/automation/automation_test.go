@@ -241,6 +241,9 @@ func TestScheduledRunsKeepTheirThread(t *testing.T) {
 	if calls[0].opts.Dispatch == nil || calls[0].opts.Dispatch.Source != valueobject.DispatchSourceAutomation || calls[0].opts.Dispatch.Name != "Standup" {
 		t.Fatalf("dispatch = %+v, want the Standup automation", calls[0].opts.Dispatch)
 	}
+	if calls[0].opts.LabelBase != "automation-standup" {
+		t.Fatalf("label base = %q, want automation-standup", calls[0].opts.LabelBase)
+	}
 	first := calls[0].convID
 	if rooms.titles[first] != "Automation · Standup" {
 		t.Fatalf("title = %q", rooms.titles[first])
@@ -260,6 +263,26 @@ func TestScheduledRunsKeepTheirThread(t *testing.T) {
 	runs, err := app.Runs(ctx, v.ID)
 	if err != nil || len(runs) != 2 || runs[0].Status != "completed" || runs[0].ConversationID != first {
 		t.Fatalf("runs = %+v, %v", runs, err)
+	}
+}
+
+// An automation whose name has nothing a label can spell still names its
+// role: the room asks for "automation" alone.
+func TestAutomationLabelBaseKeepsTheRoleWhenTheNameHasNothingUsable(t *testing.T) {
+	app, runner, _, _, now := setup(t)
+	ctx := context.Background()
+	v, err := app.Create(ctx, Input{Name: "🤖", Prompt: "Hi", ProviderID: "openrouter", ModelID: "openrouter/auto", Schedule: "once",
+		RunAt: now.Add(time.Hour), Thread: "new", Enabled: new(true)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.RunNow(ctx, v.ID); err != nil {
+		t.Fatal(err)
+	}
+	app.wg.Wait()
+	calls := runner.snapshot()
+	if len(calls) != 1 || calls[0].opts.LabelBase != "automation" {
+		t.Fatalf("label base = %q, want automation alone", calls[0].opts.LabelBase)
 	}
 }
 

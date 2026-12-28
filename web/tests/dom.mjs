@@ -157,6 +157,7 @@ export class Element extends Node {
   // Text controls keep a selection the way the browser does, so an editor
   // that transforms the selected text can be driven from a test.
   setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
+  select() { this.setSelectionRange(0, String(this.value ?? this.attributes.value ?? '').length); }
   blur() { if (doc.activeElement === this) doc.activeElement = doc.body; }
   click() { this.dispatchEvent(new Ev('click', { bubbles: true })); }
   // Modal dialogs are elements in the shim too: open is the only state the
@@ -423,6 +424,7 @@ export function installDOM() {
   globalThis.cancelAnimationFrame = globalThis.cancelAnimationFrame || ((id) => clearTimeout(id));
   globalThis.NodeFilter = globalThis.NodeFilter || NODE_FILTER;
   globalThis.Element = Element;
+  globalThis.ResizeObserver = globalThis.ResizeObserver || class { observe() {} unobserve() {} disconnect() {} };
   globalThis.innerHeight = globalThis.innerHeight || 800;
   globalThis.innerWidth = globalThis.innerWidth || 1280;
   return () => {

@@ -14,7 +14,9 @@ import (
 	"strings"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
 
 // Fetcher fetches plugin sources. embedded is the marketplace compiled into
@@ -65,6 +67,10 @@ func (f *Fetcher) Fetch(ctx context.Context, src valueobject.PluginSource) (dir,
 		}
 		return dir, "", cleanup, nil
 	}
+	git, err := system.LookPath("git")
+	if err != nil {
+		return fail(&dservice.GitUnavailable{Reason: dservice.GitMissingBinary, Detail: err.Error()})
+	}
 	checkout := filepath.Join(tmp, "repo")
 	args := []string{"clone", "--quiet"}
 	if src.SHA == "" {
@@ -74,19 +80,19 @@ func (f *Fetcher) Fetch(ctx context.Context, src valueobject.PluginSource) (dir,
 		args = append(args, "--branch", src.Ref)
 	}
 	args = append(args, src.URL, checkout)
-	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd := exec.CommandContext(ctx, git, args...)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fail(fmt.Errorf("git clone: %w: %s", err, strings.TrimSpace(string(out))))
 	}
 	if src.SHA != "" {
-		cmd = exec.CommandContext(ctx, "git", "-C", checkout, "checkout", "--quiet", "--detach", src.SHA)
+		cmd = exec.CommandContext(ctx, git, "-C", checkout, "checkout", "--quiet", "--detach", src.SHA)
 		cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return fail(fmt.Errorf("git checkout %s: %w: %s", src.SHA, err, strings.TrimSpace(string(out))))
 		}
 	}
-	cmd = exec.CommandContext(ctx, "git", "-C", checkout, "rev-parse", "HEAD")
+	cmd = exec.CommandContext(ctx, git, "-C", checkout, "rev-parse", "HEAD")
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	out, err := cmd.Output()
 	if err != nil {

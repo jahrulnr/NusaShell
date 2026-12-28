@@ -218,8 +218,15 @@ not-found view (`MissingView`).
   on approval. That Stop sits beside the sidekick's name, away from
   **Open**, and asks before it stops. Stop affects only that row’s process group or sidekick turn;
   a failed session stop keeps the live row and its error. An ended session
-  leaves the list. Over two rows the tray folds and counts the running
-  items. This is separate from the owner’s Terminal tab.
+  leaves the list. A fusion lead also gets a **Critic** row for the newest
+  review call the room holds — reviewing, reviewed, no review, or stopped —
+  naming the critic, a clock while it runs, and **Open**, which shows the
+  review in a dialog that follows the live review; folding the tray keeps that
+  dialog open. This is separate from the owner’s Terminal tab.
+- **The tray is one line until it is opened.** A single row shows as it is. Two
+  or more fold into one line that names each kind, what needs the owner first;
+  only the owner’s click makes the tray taller, and **Show less** or leaving
+  the room folds it again.
 - **Steering receipts.** Pending steers can be recalled; a fold removes them
   from the tray. Recall and a terminal snapshot that confirms a steer was not
   consumed return its complete input to the draft, not to the queue. An
@@ -375,6 +382,11 @@ not-found view (`MissingView`).
 - **History paging.** A thread opens on its newest 60 messages; older pages
   load automatically as the reader nears the top (skeleton placeholder,
   inline retry on failure) while the line being read stays in place.
+  Pages keep coming while the top is still near, because a page of tool calls
+  folds into one row and adds almost no height; after `FILL_PAGES` in a row it
+  waits for the reader to move up again, and the button is only the fallback.
+  `Transcript` holds the line through every height change above it, so its
+  scroller turns the browser's own anchoring off.
 - **Browser panel.** The tab strip always lists the server's tabs, even
   one, and keeps the active tab in view; closing the last ends the
   session. A tab shows its site's icon from the server (`tab.icon`), never

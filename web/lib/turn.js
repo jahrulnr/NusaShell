@@ -1628,7 +1628,8 @@ export function criticView(item) {
   try { out = JSON.parse(item.output || ''); } catch { /* no result yet, or an error text */ }
   const running = item.status === 'requested' || item.status === 'streaming';
   const asked = args?.checkpoint || /"checkpoint"\s*:\s*"(plan|result)"/.exec(item.input || '')?.[1] || '';
-  const what = { plan: 'the plan', result: 'the result' }[out?.checkpoint || asked] || '';
+  const checkpoint = String(out?.checkpoint || asked || '');
+  const what = { plan: 'the plan', result: 'the result' }[checkpoint] || '';
   const status = running ? 'running' : out?.status || (item.status === 'failed' ? 'refused' : '');
   let verb = what ? `Critic: ${what}` : 'Critic';
   if (running) verb = what ? `Critic is reviewing ${what}` : 'Waiting for the critic';
@@ -1636,7 +1637,7 @@ export function criticView(item) {
   else if (status === 'running') verb = `Critic is still reviewing ${what || 'the work'}`;
   else if (status === 'failed') verb = `Critic could not review ${what || 'the work'}`;
   return {
-    verb, status,
+    verb, status, checkpoint,
     message: typeof args?.message === 'string' ? args.message : '',
     runtime: String(out?.runtime || ''),
     critique: String(out?.critique || ''),
@@ -1644,6 +1645,106 @@ export function criticView(item) {
     // An answer the row cannot read, such as a refusal, is shown as it came.
     note: status === 'completed' || running ? '' : String(out?.error || (out ? '' : item.output) || ''),
   };
+}
+
+// reviewScan counts latestReview passes (calls) and the rows each one looked
+// at (steps), so a test can prove a room that cannot show the Critic row never
+// scans: the composer renders on every key press (web/AGENTS.md → Data growth).
+export const reviewScan = { calls: 0, steps: 0 };
+
+// latestReview is the newest critic call the room holds, for the Critic row above
+// the composer, or null when there is none. state is 'running', 'completed',
+// 'failed' (no review came back), or 'stopped' (the turn ended under it). view is
+// criticView of that call; a call that only kept waiting takes its message and its
+// start from the call that began the review.
+//
+// The data is the review calls the room already has: the live turn's segments
+// first, then the stored messages — newest first, stopping at the first review
+// it needs, never flattening the room's history into transcript items.
+export function latestReview(room) {
+  reviewScan.calls++;
+  if (!room) return null;
+  const live = room.live || null;
+  const liveSegs = live?.segments || [];
+  const messages = room.messages || [];
+  const lastAssistant = messages.findLastIndex((m) => m?.role === 'assistant');
+  const turnRunning = !!(live && !live.terminal);
+
+  // reviewCalls walks the room's tool calls backwards: the live turn's
+  // segments, then each stored message's calls, the newest call of a message
+  // first.
+  function* reviewCalls() {
+    for (let i = liveSegs.length - 1; i >= 0; i--) {
+      const seg = liveSegs[i];
+      if (seg?.kind !== 'tool') continue;
+      reviewScan.steps++;
+      yield {
+        live: true, msgIndex: -1, message: null,
+        startedAt: typeof seg.at === 'number' && seg.at > 0 ? seg.at : 0,
+        item: {
+          id: seg.id, kind: 'tool', callId: seg.callId, name: seg.name, input: seg.input || '', output: seg.output || '',
+          status: seg.status || 'requested', at: typeof seg.at === 'number' ? seg.at : 0,
+        },
+      };
+    }
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      const calls = m?.toolCalls;
+      if (!calls?.length) continue;
+      for (let k = calls.length - 1; k >= 0; k--) {
+        const c = calls[k];
+        reviewScan.steps++;
+        const at = typeof c.calledAt === 'number' ? c.calledAt : Date.parse(c.calledAt || '');
+        yield {
+          live: false, msgIndex: i, message: m,
+          startedAt: Number.isFinite(at) && at > 0 ? at : 0,
+          item: {
+            id: `${m.id}:${c.id}`, kind: 'tool', callId: c.id, name: c.name,
+            input: typeof c.input === 'string' ? c.input : c.input ? JSON.stringify(c.input) : '',
+            output: c.output || '',
+            status: c.status === 'pending' ? 'pending' : c.status === 'failed' ? 'failed' : 'settled',
+            calledAt: c.calledAt || '',
+            turnEnd: m.finishReason === 'interrupted' ? 'stopped' : m.finishReason ? 'finished' : '',
+          },
+        };
+      }
+    }
+  }
+
+  const iter = reviewCalls();
+  let newest = null;
+  for (let n = iter.next(); !n.done; n = iter.next()) {
+    if (criticView(n.value.item)) { newest = n.value; break; }
+  }
+  if (!newest) return null;
+
+  // A call that only kept waiting takes its message, its checkpoint, and its
+  // start from the call that began the review.
+  let start = newest;
+  if (!criticView(newest.item).message) {
+    for (let n = iter.next(); !n.done; n = iter.next()) {
+      if (criticView(n.value.item)?.message) { start = n.value; break; }
+    }
+  }
+  const item = start === newest ? newest.item : { ...newest.item, input: start.item.input };
+  const view = criticView(item);
+
+  // The call belongs to the room's running turn when it is a live segment, or
+  // a call of the last stored assistant message while that turn runs.
+  const inTurn = turnRunning && (newest.live || newest.msgIndex === lastAssistant);
+  const waiting = item.status === 'requested' || item.status === 'streaming' || item.status === 'pending';
+  // The owner's stop: the live turn ended 408, or the stored message it left
+  // was sealed interrupted with the stop's own marker on the call.
+  const stoppedByOwner = newest.live
+    ? live?.terminal?.type === 'turn.failed' && live?.terminal?.payload?.status === 408
+    : newest.message?.finishReason === 'interrupted' && String(item.output || '').trim() === 'interrupted by user';
+  let state;
+  if (waiting) state = inTurn ? 'running' : 'stopped';
+  else if (view.status === 'running') state = inTurn ? 'running' : 'stopped';
+  else if (stoppedByOwner) state = 'stopped';
+  else if (view.status === 'completed') state = 'completed';
+  else state = 'failed';
+  return { id: item.id, item, view, state, startedAt: start.startedAt };
 }
 
 // ROOM_VERBS names the tools whose subject is another room, and the verb the

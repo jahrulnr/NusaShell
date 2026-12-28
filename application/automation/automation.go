@@ -1347,7 +1347,8 @@ func (a *App) launch(ctx context.Context, au aggregate.Automation, run *entity.A
 	}
 	dispatch := valueobject.NewAutomationDispatch(au.ID(), au.Name())
 	opts := appjob.SendOptions{Agent: au.AgentID(), Fusion: au.FusionID(), Project: au.ProjectID(), Sandboxed: au.Sandboxed(), AutomationWorkspace: workspace,
-		Origin: valueobject.TurnOrigin{Kind: enum.TurnOriginAutomation, Name: au.Name()}, Dispatch: &dispatch}
+		LabelBase: valueobject.RoleLabel("automation", au.Name()),
+		Origin:    valueobject.TurnOrigin{Kind: enum.TurnOriginAutomation, Name: au.Name()}, Dispatch: &dispatch}
 	// The reply's final text feeds the changed gate and the chain: deltas
 	// accumulate per assistant message, and a tool boundary means the text
 	// before it was mid-turn narration, not the reply's end.

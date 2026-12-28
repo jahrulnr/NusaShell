@@ -1056,6 +1056,9 @@ command the plugin declares and asks before enabling on a terminal; use
 `--yes` in scripts. Installed files are cached under
 `<storage.dir>/plugins/cache`; persistent plugin data lives under
 `<storage.dir>/plugins/data` and survives `uninstall --keep-data`.
+Git sources use the host's Git. When it is missing, **Settings → Plugins** or
+a conversation's **Git** tab can offer to install it or show host-specific
+instructions. Local folder installs work without Git.
 A recommended plugin may pin a program it needs (the email plugin pins
 Himalaya); `plugin install` downloads it in the same command, `plugin
 program <name@marketplace>` retries or installs it later, `plugin show`

@@ -215,7 +215,7 @@ export function ToolRow({ room, item, cwd }) {
             ${!subject && html`<span class="min-w-0 truncate text-muted">${detail}</span>`}
             ${subject?.detail && html`<span class="min-w-0 truncate text-muted">${subject.detail}</span>`}
             ${subject && subject.names.slice(0, ROOM_NAMES_SHOWN).map((n) => html`<span class="min-w-0 flex items-baseline gap-1">
-              ${n.label && html`<span class="shrink-0 whitespace-nowrap text-accent">@${n.label}</span>`}
+              ${n.label && html`<span class="min-w-0 truncate text-accent">@${n.label}</span>`}
               ${n.title && html`<span class="min-w-0 truncate">“${n.title}”</span>`}
               ${n.short && html`<span class="shrink-0 font-mono text-muted">${n.short}</span>`}
             </span>`)}
@@ -241,9 +241,9 @@ export function ToolRow({ room, item, cwd }) {
         <div class="text-xs text-faint mb-1.5">${subject.names.length === 1 ? 'Thread' : 'Threads'}</div>
         <div class="flex flex-wrap gap-2">
           ${subject.names.filter((n) => n.id).map((n) => html`<a key=${n.id} href=${'#/c/' + encodeURIComponent(n.id)}
-            class="inline-flex items-center gap-1.5 rounded-md border border-line px-2 py-1 text-xs text-accent hover:bg-hover">
+            class="inline-flex items-center gap-1.5 rounded-md border border-line px-2 py-1 text-xs text-accent hover:bg-hover max-w-full min-w-0">
             <${Icon} name="link" size=${12} />
-            ${n.label ? '@' + n.label : n.title ? `“${n.title}”` : n.short || shortHandle(n.id)}
+            <span class="min-w-0 truncate">${n.label ? '@' + n.label : n.title ? `“${n.title}”` : n.short || shortHandle(n.id)}</span>
           </a>`)}
         </div>
       </section>`}
@@ -267,8 +267,9 @@ export function ToolRow({ room, item, cwd }) {
 }
 
 // CriticCard is the body of a fusion lead's review call: the review first, as the
-// owner reads it, then what the critic was sent.
-function CriticCard({ item, view, running }) {
+// owner reads it, then what the critic was sent. The transcript's review card
+// and the tray's Critic dialog render the same body.
+export function CriticCard({ item, view, running }) {
   return html`<section class="px-3 pt-2 pb-3">
       <div class="text-xs text-faint mb-1.5 truncate">Review${view.runtime && html` · ${view.runtime}`}</div>
       ${view.critique

@@ -1178,6 +1178,9 @@ func TestReviewPassesEachOpenTheirOwnRoom(t *testing.T) {
 	if !strings.HasPrefix(first.Title, "Skill review — workspace · ") {
 		t.Fatalf("title = %q, want the label and the pass's time", first.Title)
 	}
+	if first.LabelBase != "skill-review-workspace" {
+		t.Fatalf("label base = %q, want skill-review-workspace", first.LabelBase)
+	}
 
 	// The next pass mints another room: two consecutive passes, two ids.
 	deps.reviewPass(st, conv, nil, time.Time{}, time.Now())
@@ -1312,6 +1315,9 @@ func TestReviewPassProjectScopeNamesProjectAndTitle(t *testing.T) {
 	}
 	if req.Workspace != "/work/alpha" {
 		t.Fatalf("workspace = %q, want the project's primary folder", req.Workspace)
+	}
+	if req.LabelBase != "skill-review-alpha" {
+		t.Fatalf("label base = %q, want skill-review-alpha", req.LabelBase)
 	}
 	if st.Label != "Alpha" {
 		t.Fatalf("label = %q", st.Label)

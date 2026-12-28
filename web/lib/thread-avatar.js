@@ -85,16 +85,35 @@ export const GROUPS = [
 
 const ANIMAL = new Map(GROUPS.flatMap(([icon, names]) => names.split(' ').map((name) => [name, icon])));
 
+// A role label names what NusaShell opened the room for rather than an
+// animal: an automation run, a channel chat, a skill pass. Its title still
+// names the thing itself, so the avatar reads the title's own part instead
+// of a column of "A"s and "W"s.
+const ROLE_LABEL = /^(?:automation|whatsapp|telegram|skill)(?:-|$)/;
+
+// roleTitlePart is the title's part after the role prefix: after
+// "Skill review — ", else after the first " · " ("WhatsApp · Budi" → "Budi").
+// Empty when the title carries neither.
+function roleTitlePart(title) {
+  const text = String(title || '').trim();
+  const review = /^Skill review — (.*)$/.exec(text);
+  if (review) return review[1].trim();
+  const at = text.indexOf(' · ');
+  return at >= 0 ? text.slice(at + 3).trim() : '';
+}
+
 // roomAvatar answers what a room row shows: { kind: 'icon', name } for the
 // Coolicons glyph the label's animal names, { kind: 'letter', text } for the
 // letter fallbacks. A label the allocator gave names its animal, numbered or
-// not ("cat-2" is a cat). Any other label gets the first letter of the title,
-// the label's own letter when there is no title, and "?" when there is
-// neither. The renderer decides how to draw each kind.
+// not ("cat-2" is a cat). Any other label gets the first letter of the title —
+// a role label ("automation-daily", "whatsapp-budi") that of the title's part
+// after its role prefix — the label's own letter when there is no title, and
+// "?" when there is neither. The renderer decides how to draw each kind.
 export function roomAvatar({ label, title } = {}) {
   const handle = String(label || '').trim().toLowerCase();
   const icon = ANIMAL.get(handle.replace(/-\d+$/, ''));
   if (icon) return { kind: 'icon', name: icon };
-  const [first = '?'] = String(title || '').trim() || handle;
+  const source = (ROLE_LABEL.test(handle) && roleTitlePart(title)) || String(title || '').trim() || handle;
+  const [first = '?'] = source;
   return { kind: 'letter', text: first.toUpperCase() };
 }

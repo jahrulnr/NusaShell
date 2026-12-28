@@ -10,6 +10,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
 
 // dependencyDirs are left out of a walk Git cannot steer (no worktree,
@@ -84,7 +86,7 @@ type gitIgnore struct {
 
 // openGitIgnore is nil outside a worktree or without git.
 func openGitIgnore(ctx context.Context, root string) *gitIgnore {
-	git, err := exec.LookPath("git")
+	git, err := system.LookPath("git")
 	if err != nil {
 		return nil
 	}

@@ -98,6 +98,7 @@ const mountScoped = async ({ plugin, extra = {}, rows = [], pluginView, accounts
   mockApi({
     ...extra,
     [`GET ${APIPID}/accounts`]: accounts || accountsRoute(rows),
+    'GET /api/git/install': { installed: true, canInstall: false },
     'GET /api/plugin-marketplaces': { data: [], suggested: [] },
     'GET /api/plugins': (call) => {
       if (call.url === '/api/plugins') return { data: [viewOf()] };

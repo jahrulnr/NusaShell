@@ -35,16 +35,19 @@ export function LabelChip({ room: r }) {
   };
   if (!r.id || !r.info) return null;
   if (editing) {
-    return html`<input ref=${input} value=${draft} aria-label="Thread label" maxlength="24"
+    return html`<input ref=${input} value=${draft} aria-label="Thread label" maxlength="48"
       onInput=${(e) => setDraft(e.target.value)}
       onKeyDown=${(e) => { if (e.key === 'Enter') save('save'); if (e.key === 'Escape') save('cancel'); }}
       onBlur=${() => save('save')}
       class="w-28 h-7 rounded-md bg-raised border border-accent px-1.5 text-xs font-mono outline-none" />`;
   }
+  // A role label can run to 48 characters: the chip truncates instead of
+  // pushing the header's title and badges, and the full handle stays on
+  // the tooltip.
   return html`<button type="button" onClick=${edit}
-    title="Rename · /room @label switches a chat here"
-    class="hidden sm:inline-flex items-center h-6 px-1.5 rounded-md border border-line text-xs font-mono text-muted hover:text-fg hover:bg-hover shrink-0">
-    ${label ? '@' + label : '+ label'}
+    title=${(label ? '@' + label + ' · ' : '') + 'Rename · /room @label switches a chat here'}
+    class="hidden sm:inline-flex items-center h-6 px-1.5 rounded-md border border-line text-xs font-mono text-muted hover:text-fg hover:bg-hover shrink-0 max-w-48">
+    <span class="min-w-0 truncate">${label ? '@' + label : '+ label'}</span>
   </button>`;
 }
 

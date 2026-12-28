@@ -5,6 +5,15 @@
 import { useEffect, useRef } from '/vendor/preact/htm-preact.mjs';
 import { api, errorText } from './api.js';
 import { state, useStore, emit } from './store.js';
+import { useLiveRead } from './freshness.js';
+
+export function useGitInstallOffer() {
+  return useLiveRead(['git-install'], api.gitInstallOffer);
+}
+
+export function hasMissingGit(roots) {
+  return (roots || []).some((r) => r?.reason === 'git_missing');
+}
 
 // gitPlaceKey names the place's entry in the store: a thread, or a draft's
 // project or folder.

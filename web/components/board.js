@@ -780,7 +780,7 @@ function TicketRow({ t, selected, anySelected, onOpen, onToggle }) {
       </span>
       <span class="flex items-center gap-1.5 min-w-0 text-2xs text-muted mt-0.5">
         <${StatusPill} status=${t.status} />
-        <span class="shrink-0">${actorName(t.assignee)}</span>
+        <span class="shrink-0 max-w-32 truncate" title=${actorName(t.assignee)}>${actorName(t.assignee)}</span>
         ${t.blocked && html`<span class="shrink-0 inline-flex items-center gap-0.5 text-warn" title=${blockedTip(t)}><${Icon} name="alert" size=${10} />blocked</span>`}
         ${labels.slice(0, 2).map((l) => html`<span key=${l} class="shrink-0 px-1 rounded border border-line text-muted">${l}</span>`)}
         ${labels.length > 2 && html`<span class="shrink-0 text-faint">+${labels.length - 2}</span>`}
@@ -933,6 +933,8 @@ function TicketBody({ detail, projectId, threads, onOpenTicket, reloadQuiet, mut
   const [depsOpen, setDepsOpen] = useState(() => !!blocked || (t.blockedBy || []).length > 0 || (t.blocks || []).length > 0);
   const [detailsOpen, setDetailsOpen] = useState(() => (t.labels || []).length > 0);
   const depsRef = useRef();
+  // posted is set by the composer and spent by the replies that draw the row.
+  const posted = useRef(false);
   const spawnSeq = useRef(0);
 
   // assignee:"new" waits on the room spawn — the pick is not a stored value,
@@ -1022,9 +1024,9 @@ function TicketBody({ detail, projectId, threads, onOpenTicket, reloadQuiet, mut
         <${Description} t=${t} projectId=${projectId} readonly=${readonly} patch=${patch} reloadQuiet=${reloadQuiet} reloadList=${reloadList} />
       </div>
       <div class="border-t border-line"></div>
-      <${Discussion} ctl=${ctl} projectId=${projectId} t=${t} threads=${threads} scrollRef=${scrollRef} reloadQuiet=${reloadQuiet} />
+      <${Discussion} ctl=${ctl} projectId=${projectId} t=${t} threads=${threads} scrollRef=${scrollRef} posted=${posted} reloadQuiet=${reloadQuiet} />
     </div>
-    ${!archived && html`<${Composer} projectId=${projectId} t=${t} reloadQuiet=${reloadQuiet} reloadList=${reloadList} />`}
+    ${!archived && html`<${Composer} projectId=${projectId} t=${t} posted=${posted} reloadQuiet=${reloadQuiet} reloadList=${reloadList} />`}
   </div>`;
 }
 
@@ -1485,11 +1487,10 @@ function fileIcon(mediaType) {
 const REPLY_WINDOW = 60;
 const REPLY_STEP = 20;
 
-function Discussion({ ctl, projectId, t, threads, scrollRef, reloadQuiet }) {
+function Discussion({ ctl, projectId, t, threads, scrollRef, posted, reloadQuiet }) {
   const [which, setWhich] = useState('comments');
   const [win, setWin] = useState({ comments: REPLY_WINDOW, history: REPLY_WINDOW });
   const [, bump] = useState(0);
-  const pinned = useRef(false);
   const anchor = useRef(null);
   // Subscribing in a layout effect, not an effect: a collection notify
   // that lands between commit and the deferred effect would be missed and
@@ -1518,16 +1519,15 @@ function Discussion({ ctl, projectId, t, threads, scrollRef, reloadQuiet }) {
   const lastKey = rendered.length ? rowKey(rendered[rendered.length - 1]) : '';
   const replySig = () => [which, win[which], rendered.length, firstKey, lastKey].join('|');
 
-  // Pin to the newest once, on the first comments list of this ticket —
-  // later refreshes and older pages never re-pin. The pane's scroll
-  // container is the only scroller, so its bottom is the last reply.
+  // A ticket opens on its post, at the top. Only the owner's own reply brings
+  // the view to the end of the pane's one scroll, once its row has landed.
   useLayoutEffect(() => {
-    if (!ctl || pinned.current || which !== 'comments' || !crows.length) return;
+    if (!posted.current || which !== 'comments') return;
     const el = scrollRef?.current;
     if (!el) return;
-    pinned.current = true;
+    posted.current = false;
     el.scrollTop = el.scrollHeight;
-  }, [ctl, which, crows.length, scrollRef]);
+  }, [which, lastKey]);
 
   // Pages that filter down to nothing still advance the cursor; keep
   // asking until ten visible rows exist or the history ends.
@@ -1703,7 +1703,7 @@ function ActivityItem({ a, threads }) {
 
 // ---------- composer ----------
 
-function Composer({ projectId, t, reloadQuiet, reloadList }) {
+function Composer({ projectId, t, posted, reloadQuiet, reloadList }) {
   const [text, setText] = useState('');
   const [files, setFiles] = useState([]);
   const [error, setError] = useState('');
@@ -1743,6 +1743,7 @@ function Composer({ projectId, t, reloadQuiet, reloadList }) {
       await api.commentTicket(projectId, t.number, form);
       setText('');
       setFiles([]);
+      posted.current = true;
       reloadQuiet();
       reloadList();
     } catch (e) {

@@ -70,8 +70,14 @@ type Conversation struct {
 	// (NusaBoss). It is never deleted, never joins a project, and a fork of
 	// it is an ordinary room.
 	resident  bool
-	memoryOff bool                 // the owner keeps memory out of this room
-	label     string               // short @handle chats use to name the room; "" = none
+	memoryOff bool   // the owner keeps memory out of this room
+	label     string // short @handle chats use to name the room; "" = none
+	// labelBase is the label a room not saved yet asks for — a role label
+	// ("automation-daily") in place of the allocator's animal. It is a wish
+	// the store satisfies when it writes the room: the store hands out the
+	// unique handle, and a room that already exists ignores it. Never
+	// persisted, never on the wire.
+	labelBase string
 	routing   *valueobject.Routing // nil = the server's default routing
 	messages  []entity.Message
 	tools     []valueobject.ToolSchema
@@ -1409,11 +1415,28 @@ func (c *Conversation) SetAutomationID(id string) error {
 // valid; uniqueness across rooms is checked by whoever assigns it. "" clears.
 func (c *Conversation) SetLabel(label string) error {
 	if label != "" && !valueobject.ValidLabel(label) {
-		return fmt.Errorf("invalid label %q: use 1–24 of a–z, 0–9 and inner hyphens", label)
+		return fmt.Errorf("invalid label %q: use 1–%d of a–z, 0–9 and inner hyphens", label, valueobject.RoomLabelMax)
 	}
 	c.label = label
 	return nil
 }
+
+// SetLabelBase asks the store for a label when the room is first saved: a
+// role label naming what opened the room ("automation-daily") instead of
+// an animal, numbered when another room already holds it. It is a wish for
+// a room not saved yet — a room that already exists keeps its handle.
+// Never persisted.
+func (c *Conversation) SetLabelBase(base string) error {
+	if base != "" && !valueobject.ValidLabel(base) {
+		return fmt.Errorf("invalid label base %q: use 1–%d of a–z, 0–9 and inner hyphens", base, valueobject.RoomLabelMax)
+	}
+	c.labelBase = base
+	return nil
+}
+
+// LabelBase is the label the room asks for when it is first saved; "" takes
+// an animal from the allocator.
+func (c Conversation) LabelBase() string { return c.labelBase }
 
 // SetRouting overrides where replies go; nil returns to the default.
 func (c *Conversation) SetRouting(r *valueobject.Routing) {

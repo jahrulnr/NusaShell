@@ -102,9 +102,9 @@ if [ "$os_name" = windows ]; then
   exit "$status"
 fi
 if command -v sha256sum >/dev/null 2>&1; then
-  checksum_file() { sha256sum "$1" | awk '{ print $1 }'; }
+  checksum_file() { sha256sum "$1"; }
 elif command -v shasum >/dev/null 2>&1; then
-  checksum_file() { shasum -a 256 "$1" | awk '{ print $1 }'; }
+  checksum_file() { shasum -a 256 "$1"; }
 else
   die "sha256sum or shasum is required"
 fi
@@ -112,13 +112,25 @@ fi
 # verify_checksum FILE NAME SUMS — silent on success; prints the reason and
 # returns 1 on failure so callers pick their own error path.
 verify_checksum() {
-  local expected actual
-  expected=$(awk -v name="$2" '$2 == name { print $1 }' "$3")
-  actual=$(checksum_file "$1")
+  local expected="" actual digest filename
+  while read -r digest filename || [ -n "$digest$filename" ]; do
+    if [ "$filename" = "$2" ]; then
+      if [ -n "$expected" ]; then
+        echo "$2 has more than one checksum in SHA256SUMS"
+        return 1
+      fi
+      expected=$digest
+    fi
+  done < "$3"
   if [ -z "$expected" ]; then
     echo "$2 is not listed in SHA256SUMS"
     return 1
   fi
+  if ! actual=$(checksum_file "$1"); then
+    echo "could not calculate checksum for $2"
+    return 1
+  fi
+  actual=${actual%%[[:space:]]*}
   if [ "$expected" != "$actual" ]; then
     echo "checksum mismatch for $2"
     return 1

@@ -492,6 +492,7 @@ func replayAcceptedInput(deps appjob.Deps, convID string, rec entity.AcceptedInp
 			Fusion:              doc.Fusion,
 			SidekickOf:          doc.SidekickOf,
 			Title:               doc.Title,
+			LabelBase:           doc.LabelBase,
 			AgentOptions:        doc.AgentOptions,
 			SystemPayload:       doc.SystemPayload,
 			Origin:              doc.Origin,

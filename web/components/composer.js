@@ -13,8 +13,11 @@ import { QuestionDock } from './elicitation.js';
 import { api, errorText } from '../lib/api.js';
 import { useFreshness } from '../lib/freshness.js';
 import { Icon } from './icons.js';
-import { cx, Popover, Kbd, Spinner, Marker, usePopoverOpen } from './ui.js';
-import { chatOrigin, provenance, senderHead } from '../lib/turn.js';
+import { cx, Dialog, Popover, Kbd, Spinner, Marker, usePopoverOpen } from './ui.js';
+import { chatOrigin, latestReview, provenance, senderHead } from '../lib/turn.js';
+import { roomFusion, sidePicked } from '../lib/fusions.js';
+import { sideLabel } from './pickers.js';
+import { CriticCard } from './toolcard.js';
 import { ThreadSettingsChip, ContextBar } from './threadsettings.js';
 import { useReferenceChoices, ReferenceMenu, stepSlashTab } from './references.js';
 import { StudioReferences } from './studio-references.js';
@@ -162,9 +165,6 @@ function QuoteChip({ room, q }) {
   </div>`;
 }
 
-// TRAY_FOLD is how many rows the tray shows before it folds the rest behind
-// one summary line, so a busy room does not push the transcript away.
-const TRAY_FOLD = 2;
 // EXEC_TRAY_WINDOW is how many roster rows the expanded tray mounts at
 // once; Show more grows it by the same step. The roster itself is the
 // server's whole list — the window only bounds the DOM.
@@ -223,6 +223,37 @@ function FusionPeerRow({ room: r, kind }) {
   </div>`;
 }
 
+// criticRowState names the Critic row's word and tone for one review: the
+// review's state and, when the call named one, its checkpoint.
+function criticRowState(review) {
+  const what = { plan: 'the plan', result: 'the result' }[review.view.checkpoint] || '';
+  if (review.state === 'running') return { word: what ? `Reviewing ${what}` : 'Reviewing', tone: 'accent' };
+  if (review.state === 'completed') return { word: what ? `Reviewed ${what}` : 'Reviewed', tone: 'faint' };
+  if (review.state === 'stopped') return { word: 'Stopped', tone: 'warn' };
+  return { word: 'No review', tone: 'warn' };
+}
+
+// CriticRow is the fusion lead's read-only reviewer in the tray: the newest
+// review the room holds — running, done, failed, or stopped — its critic, a
+// live clock while it runs, and the way into its dialog. Open hands the
+// dialog to the Tray, which owns the open state so folding the tray does not
+// close it.
+function CriticRow({ review, label, onOpen }) {
+  const { state, startedAt } = review;
+  const running = state === 'running';
+  const { word, tone } = criticRowState(review);
+  return html`<div data-tray-row="critic" class="flex items-center gap-2 min-w-0">
+    ${running ? html`<${Spinner} size=${14} />` : html`<${Icon} name="link" size=${14} class="text-accent shrink-0" />`}
+    <span class="shrink-0">Critic</span>
+    ${label && html`<span class="min-w-0 truncate font-mono text-xs text-muted">${label}</span>`}
+    <span class="flex-1"></span>
+    ${word && html`<span class=${cx('text-xs shrink-0', TONE[tone])}>${word}</span>`}
+    ${running && startedAt > 0 && html`<span class="text-xs shrink-0 tabular-nums text-faint" aria-hidden="true">${fmtElapsed(Date.now() - startedAt)}</span>`}
+    <button type="button" title="Show the review" aria-label="Open the review" onClick=${onOpen}
+      class="text-xs text-muted hover:text-fg px-1.5 h-6 inline-flex items-center rounded hover:bg-hover shrink-0">Open</button>
+  </div>`;
+}
+
 // ExecRow is one live agent background session in the tray — the label
 // the session carries, how long it has run, and the owner's Stop. The
 // label truncates with its full text on title; the clock and the action
@@ -245,15 +276,35 @@ function ExecRow({ room: r, item }) {
   </div>`;
 }
 
-// Tray stacks what rides beside the composer: the fusion peer, inputs
-// steered into the running turn, and the room's durable queue — the
-// server's list, with held records named for the owner's decision. Past
-// TRAY_FOLD rows it folds to the first one and a line that counts the
-// rest; opening it lists them all.
+// Tray stacks what rides beside the composer: the fusion peers and critic,
+// inputs steered into the running turn, the room's durable queue, and its
+// background work — as many rows as the room holds. One row shows as it is;
+// two or more collapse into one line naming what the room has, which the
+// owner opens and closes with one click, so the tray never pushes the
+// transcript away unasked.
 export function Tray({ room }) {
   const r = room;
-  const [open, setOpen] = useState(false);
+  const s = useStore();
+  // openRoom and criticDialog are the ids of the room whose tray is expanded
+  // and whose review dialog is open: both live here, keyed by room, so the
+  // composer switching rooms never carries one room's open state into the
+  // next — and folding the tray does not close the dialog. Mounting in a room
+  // opens nothing; leaving it closes both.
+  const [openRoom, setOpenRoom] = useState('');
+  const [criticDialog, setCriticDialog] = useState('');
   const [, setClockTick] = useState(0);
+  const trayRoom = useRef(r.id);
+  useEffect(() => {
+    if (trayRoom.current === r.id) return;
+    trayRoom.current = r.id;
+    setOpenRoom('');
+    setCriticDialog('');
+  }, [r.id]);
+  const studio = !!studioKind(r);
+  // Only a fusion lead room reads the review: the composer renders on every
+  // key press, and no other room has a Critic row to draw.
+  const owned = studio ? null : roomFusion(r.info, selection(r), s.fusions);
+  const review = owned?.role === 'lead' ? latestReview(r) : null;
   const sideId = r.info?.sidekickId || '';
   const leadId = r.info?.sidekickOf || '';
   useEffect(() => { if (sideId) loadSidekick(r); }, [r.id, sideId]);
@@ -277,8 +328,12 @@ export function Tray({ room }) {
     pending: agentRoom ? 'Waits for tools — then the next turn' : 'Steered',
     unknown: 'Delivery unknown — check the thread',
   };
-  const sideRows = !studioKind(r)
+  // The critic's label is left out once the fusion has no critic: the row still
+  // shows the review the room holds.
+  const criticLabel = review && sidePicked(owned?.fusion?.critic) ? sideLabel(s, owned.fusion.critic) : '';
+  const sideRows = !studio
     ? [sideId && html`<${FusionPeerRow} key="sidekick" room=${r} kind="sidekick" />`,
+       review && html`<${CriticRow} key="critic" review=${review} label=${criticLabel} onOpen=${() => setCriticDialog(r.id)} />`,
        leadId && html`<${FusionPeerRow} key="lead" room=${r} kind="lead" />`].filter(Boolean)
     : [];
   const steerRows = r.steers.map((s) => html`<div key=${'s:' + s.inputId} data-tray-row="steer" class="flex items-center gap-2 min-w-0">
@@ -310,52 +365,82 @@ export function Tray({ room }) {
     </div>`;
   });
   // The roster is the server's whole list; only the first window mounts,
-  // and Show more grows the window — the fold and its counts below see the
-  // mounted rows, while the running tally also counts what the window has
-  // not reached yet.
+  // and Show more grows the window. The tray's row count also counts the
+  // roster rows the window has not reached.
   const execAll = r.execSessions?.items || [];
   const execShown = r.execShown || EXEC_TRAY_WINDOW;
   const execVisible = execAll.slice(0, execShown);
   const execRows = execVisible.map((item) => html`<${ExecRow} key=${'x:' + item.id} room=${r} item=${item} />`);
-  // unmountedExec counts roster rows the window has not reached — hidden
-  // from the owner exactly like the folded ones, so the counts include it.
   const unmountedExec = execAll.length - execVisible.length;
-  const rows = [...sideRows, ...steerRows, ...queueRows, ...execRows];
-  const folds = rows.length > TRAY_FOLD;
-  const folded = folds && !open;
-  // The folded line names what it hides, by kind, so held messages, a
-  // steer still waiting, or background work still running are never out
-  // of sight — including roster rows the mount window has not reached.
-  const hidden = rows.slice(1);
-  const count = (kind) => hidden.filter((x) => x.key.startsWith(kind)).length;
-  const runningHidden = count('x:') + unmountedExec;
-  const hiddenWords = [
-    count('s:') && `${count('s:')} steered`,
-    count('i:') && `${count('i:')} queued`,
-    runningHidden && `${runningHidden} running`,
-    heldItems.length > 0 && `${heldItems.length} held`,
-  ].filter(Boolean).join(' · ');
+  // A first-read failure is its own row with Retry; it is one of the tray's
+  // rows, not a special case outside the fold.
+  const execFailed = r.execSessions?.status === 'error' && !execAll.length;
+  const errRow = execFailed && html`<div key="err:" data-tray-row="exec-error" class="flex items-center gap-2 text-xs text-muted min-w-0">
+      <span class="flex-1 min-w-0 truncate">Could not load background work</span>
+      <button type="button" onClick=${() => loadExecSessions(r)} class="shrink-0 text-accent hover:underline">Retry</button>
+    </div>`;
+  const rows = [errRow, ...sideRows, ...steerRows, ...queueRows, ...execRows].filter(Boolean);
+  // total counts every row the tray has: the mounted rows and the roster
+  // rows the window has not reached yet.
+  const total = rows.length + unmountedExec;
+  // A tray that drops to one row folds again, so a later second row starts
+  // folded too.
+  useEffect(() => { if (total < 2) setOpenRoom(''); }, [total]);
+  const folds = total > 1;
+  const expanded = folds && openRoom === r.id;
+  const folded = folds && !expanded;
+  // The folded line names what the room has: attention first — what waits on
+  // the owner, in the warn tone (bad for a failed peer) — then what is
+  // working, muted. Each word reads the same state its row draws.
+  const peerWord = (noun, peer) => {
+    const st = fusionPeerState(peer);
+    return {
+      text: st.word ? `${noun} ${st.word[0].toLowerCase()}${st.word.slice(1)}` : noun,
+      tone: st.tone === 'bad' ? 'text-bad' : st.tone === 'warn' ? 'text-warn' : 'text-muted',
+      busy: !!st.busy,
+    };
+  };
+  const peerWords = studio ? []
+    : [...(sideId ? [peerWord('Sidekick', r.sidekick)] : []), ...(leadId ? [peerWord('Lead', r.lead)] : [])];
+  const unknownSteers = r.steers.filter((x) => x.state === 'unknown').length;
+  const steered = r.steers.length - unknownSteers;
+  const queued = inputItems.length - heldItems.length;
+  const criticWord = review
+    ? { running: 'Critic reviewing', completed: 'Critic reviewed', failed: 'Critic no review', stopped: 'Critic stopped' }[review.state] || ''
+    : '';
+  const foldWords = folds ? [
+    ...peerWords.filter((w) => w.tone !== 'text-muted'),
+    heldItems.length > 0 && { text: `${heldItems.length} held`, tone: 'text-warn' },
+    unknownSteers > 0 && { text: `${unknownSteers} undelivered`, tone: 'text-warn' },
+    execFailed && { text: 'Background work not loaded', tone: 'text-warn' },
+    ...peerWords.filter((w) => w.tone === 'text-muted'),
+    criticWord && { text: criticWord, tone: 'text-muted' },
+    execAll.length > 0 && { text: `${execAll.length} running`, tone: 'text-muted' },
+    steered > 0 && { text: `${steered} steered`, tone: 'text-muted' },
+    queued > 0 && { text: `${queued} queued`, tone: 'text-muted' },
+  ].filter(Boolean) : [];
+  // While folded the line spins for whatever is busy — a peer turn, a critic
+  // review, a background session — and rests on the queue mark otherwise.
+  const foldBusy = peerWords.some((w) => w.busy) || review?.state === 'running' || execAll.length > 0;
   // Timed rows are the exec sessions with a start and the fusion peers
   // whose live turn has one — only the rows actually rendered count, so a
   // studio room's unloaded peer records never tick a clock nobody sees.
-  // The tray runs one clock, and only while a timed row is on screen —
-  // folded shows just the first row.
+  // The tray runs one clock, and only while a timed row is on screen: the
+  // folded line carries no clock.
   const timedKeys = new Set();
   if (sideRows.length) {
     if (sideId && fusionPeerElapsed(r.sidekick) > 0) timedKeys.add('sidekick');
     if (leadId && fusionPeerElapsed(r.lead) > 0) timedKeys.add('lead');
+    if (review && review.state === 'running' && review.startedAt > 0) timedKeys.add('critic');
   }
   for (const item of execVisible) if (item.startedAt) timedKeys.add('x:' + item.id);
-  const visibleTimed = folded ? timedKeys.has(rows[0]?.key) : timedKeys.size > 0;
+  const visibleTimed = !folded && timedKeys.size > 0;
   useEffect(() => {
     if (!visibleTimed) return;
     const t = setInterval(() => setClockTick((n) => n + 1), 1000);
     return () => clearInterval(t);
   }, [visibleTimed]);
-  // A first-read failure is its own row with Retry; an empty or unread
-  // roster adds nothing, and a room with nothing else still shows it.
-  const execFailed = r.execSessions?.status === 'error' && !execAll.length;
-  if (!rows.length && !execFailed) return null;
+  if (!total) return null;
   // The held banner heads the tray whenever the server list holds records
   // the owner must decide on — Resume returns them to waiting in order,
   // Cancel recalls each. The reason line names the rule that held them.
@@ -368,26 +453,32 @@ export function Tray({ room }) {
       <button type="button" onClick=${() => cancelHeldInputs(r)} class="text-xs text-muted hover:text-fg">Cancel</button>
     </div>
   </div>`;
-  return html`<div data-tray class="mx-3 mb-0 rounded-t-xl border border-b-0 border-line bg-panel/80 px-3 py-2 flex flex-col gap-1.5 text-sm max-h-[20vh] overflow-y-auto sm:max-h-[30vh]">
-    ${heldBanner}
-    ${execFailed && html`<div data-tray-row="exec-error" class="flex items-center gap-2 text-xs text-muted min-w-0">
-      <span class="flex-1 min-w-0 truncate">Could not load background work</span>
-      <button type="button" onClick=${() => loadExecSessions(r)} class="shrink-0 text-accent hover:underline">Retry</button>
-    </div>`}
-    ${folded ? rows[0] : html`<div class="flex flex-col gap-1.5 max-h-48 overflow-y-auto">
-      ${sideRows}${steerRows}
-      ${queueRows}
-      ${execRows}
-      ${unmountedExec > 0 && html`<button type="button" onClick=${() => { r.execShown = execShown + EXEC_TRAY_WINDOW; emit(); }}
-        class="self-start text-xs text-accent hover:underline px-1 h-6">Show more</button>`}
-    </div>`}
-    ${folds && html`<div class="flex items-center gap-2 text-xs text-faint">
-      <button type="button" onClick=${() => setOpen(!open)} aria-expanded=${open}
-        class="inline-flex items-center gap-1 shrink-0 whitespace-nowrap hover:text-fg">
-        <${Icon} name=${open ? 'chevronUp' : 'chevronDown'} size=${13} />
-        ${open ? 'Show less' : `${hidden.length + unmountedExec} more${hiddenWords ? ' — ' + hiddenWords : ''}`}
-      </button>
-    </div>`}
+  // The fold control is the whole tray while folded and sits at the bottom
+  // while expanded — the same place, so the second click lands where the
+  // first one did. It stays outside the rows' scroll box: a long list never
+  // scrolls it away.
+  const foldLine = (isOpen) => html`<button type="button" data-tray-fold aria-expanded=${isOpen ? 'true' : 'false'}
+    onClick=${() => setOpenRoom(isOpen ? '' : r.id)}
+    class="flex h-6 w-full min-w-0 shrink-0 items-center gap-2 text-left text-xs text-muted">
+    ${foldBusy ? html`<${Spinner} size=${14} />` : html`<${Icon} name="queue" size=${14} class="text-faint shrink-0" />`}
+    <span class="flex-1 min-w-0 truncate text-left">
+      ${isOpen ? 'Show less' : foldWords.map((w, i) => html`${i > 0 ? ' · ' : ''}<span key=${i} class=${w.tone}>${w.text}</span>`)}
+    </span>
+    <${Icon} name=${isOpen ? 'chevronDown' : 'chevronUp'} size=${14} class="shrink-0 text-faint" />
+  </button>`;
+  return html`<div data-tray class="mx-3 mb-0 rounded-t-xl border border-b-0 border-line bg-panel/80 px-3 py-2 flex flex-col gap-1.5 text-sm max-h-[20vh] sm:max-h-[30vh]">
+    ${folded ? foldLine(false) : html`<div class="flex flex-col gap-1.5 min-h-0 overflow-y-auto">
+        ${heldBanner}
+        ${rows}
+        ${unmountedExec > 0 && html`<button type="button" onClick=${() => { r.execShown = execShown + EXEC_TRAY_WINDOW; emit(); }}
+          class="self-start text-xs text-accent hover:underline px-1 h-6">Show more</button>`}
+      </div>
+      ${folds ? foldLine(true) : ''}`}
+    ${criticDialog === r.id && review && html`<${Dialog} open=${true} onClose=${() => setCriticDialog('')} title=${review.view.verb}>
+      ${review.state === 'stopped' && !review.view.critique
+        ? html`<p class="text-sm text-muted">The review stopped when the turn ended.</p>`
+        : html`<${CriticCard} item=${{ ...review.item, id: review.id + ':tray' }} view=${review.view} running=${review.state === 'running'} />`}
+    </${Dialog}>`}
   </div>`;
 }
 

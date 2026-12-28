@@ -5,6 +5,12 @@ This tutorial takes you from a fresh machine to the NusaShell home screen. After
 ## What you need
 
 - Linux, macOS, or Windows.
+- On Linux, the shell installer uses Bash, curl, and `sha256sum` or `shasum`.
+- Local commands, agent sessions, and the WebUI terminal on Linux need a running
+  systemd user manager with the cgroup v2 CPU and memory controllers delegated
+  to it. In an environment without a supported service manager, install with
+  `--no-service` and start the WebUI with `nusashell serve`. See [workload
+  limits](../adapters.md#exec-terminal-execution) for the local execution requirements.
 - A provider account and API key if you plan to use a hosted model, or a local model endpoint such as Ollama. You can also start with an installed ACP agent instead.
 
 ## Install a release

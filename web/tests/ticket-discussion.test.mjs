@@ -2,7 +2,7 @@
 // lists off the ticket-detail controller — the toolbar's ‹ Earlier, the
 // Comments | History switch, the bounded reply window with "Show earlier",
 // the history visible-row guard, and the one-scroll post layout.
-import { installDOM, doc, Ev } from './dom.mjs';
+import { Element, installDOM, doc, Ev } from './dom.mjs';
 installDOM();
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -927,4 +927,30 @@ test('D34 a delete during a pending comment fetch keeps the row gone', async () 
   assert.equal(rows(host).length, 0, 'the late fetch resurrected the row');
   assert.equal(host.textContent.includes('too late'), false, 'the stale body rendered');
   unmount(host);
+});
+
+test('D35 a ticket opens at its top, and only the owner\'s own reply moves to the end', async () => {
+  const real = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollHeight');
+  Object.defineProperty(Element.prototype, 'scrollHeight', { configurable: true, get() { return 1000; } });
+  let last = 3;
+  mockApi({
+    'POST /api/projects/p1/tickets/1/comments': () => { last += 1; return {}; },
+    'GET /api/projects/p1/tickets/1': () => detailDoc({ ...commentPage(1, last, last, false), activity: [], apage: pg(0, false) }),
+    'GET /api/projects/p1/tickets': LIST_EMPTY,
+    'GET /api/projects/p1/conversations': [],
+  });
+  const host = mountTicket();
+  try {
+    await until('the ticket', () => host.textContent.includes('comment-3'));
+    const scroller = [...host.querySelectorAll('div')].find((d) => (d.className || '').includes('overflow-y-auto'));
+    assert.equal(scroller.scrollTop || 0, 0, 'the post is what the owner sees first');
+
+    await type(host.querySelector('textarea[aria-label="Comment"]'), 'mine');
+    tab(host, 'Send').click();
+    await until('the new reply', () => host.textContent.includes('comment-4'));
+    await until('the view at the new reply', () => scroller.scrollTop === 1000);
+  } finally {
+    unmount(host);
+    Object.defineProperty(Element.prototype, 'scrollHeight', real);
+  }
 });

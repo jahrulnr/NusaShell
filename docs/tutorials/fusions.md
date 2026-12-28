@@ -43,9 +43,9 @@ Use a strong model from a different family than the sidekick. A weak critic, or 
 
 - **When it runs.** The lead decides, following its instructions: once for the plan and once for the result. It skips both for small changes. A cheap lead can forget; if a review matters to you, ask for it.
 - **What it sees.** Only what the lead sends and the files it opens. It starts fresh each time and does not know your conversation.
-- **What you see.** A row in the lead thread says that the critic is reviewing. Open it to read the findings, each with its severity, location, consequence, and smallest fix. "No findings" is a valid answer.
+- **What you see.** Once the first review starts, the lead thread shows a **Critic** row above its composer, next to the Sidekick row. It says what the critic is reviewing and for how long, or how the last review ended. Select **Open** to read the findings, each with its severity, location, consequence, and smallest fix. "No findings" is a valid answer.
 - **Who decides.** The lead checks each finding and keeps or rejects it. The sidekick makes the fixes.
-- **When it fails.** The row says **no review**, and the lead goes on and tells you. Stopping the lead's turn stops the review too.
+- **When it fails.** The row says **No review**, and the lead goes on and tells you. Stopping the lead's turn stops the review too.
 
 An API critic can read and search files, and has no other tool. An agent critic must offer a read-only, plan, or ask mode. NusaShell turns that mode on for the review, whatever mode you picked, and refuses its file writes and terminals. An agent with no such mode cannot be a critic, and the review says so.
 
@@ -59,7 +59,7 @@ Progress does not override an external client's hard timeout. The margin cannot 
 
 ## Follow the sidekick
 
-Sidekick threads are not listed with your other threads. Once the first handoff opens one, the lead thread shows a **Sidekick** row above its composer — beside any steered or queued messages — that says whether the sidekick is working, waiting on you, idle, or has handoffs waiting; **Open** takes you to its thread. While it works, the row shows elapsed time; **Stop**, beside the sidekick's name, asks first and then cancels just the sidekick’s turn, even while it waits on you. To start the sidekick over, run `/clear` in its thread: the history and the agent's session are dropped, and the next handoff starts from a fresh context. When the tray holds more than two rows it folds to one, with a line that counts the rest; select it to see them all. The model picker's fusion footer links to the sidekick thread too. A banner at the top of the sidekick thread links back to the lead.
+Sidekick threads are not listed with your other threads. Once the first handoff opens one, the lead thread shows a **Sidekick** row above its composer — beside any steered or queued messages — that says whether the sidekick is working, waiting on you, idle, or has handoffs waiting; **Open** takes you to its thread. While it works, the row shows elapsed time; **Stop**, beside the sidekick's name, asks first and then cancels just the sidekick’s turn, even while it waits on you. To start the sidekick over, run `/clear` in its thread: the history and the agent's session are dropped, and the next handoff starts from a fresh context. When there is more than one thing to show, the rows fold into a single line that names them, such as “Sidekick working · Critic reviewing · 2 running”; select it to see every row, and **Show less** to fold it again. The model picker's fusion footer links to the sidekick thread too. A banner at the top of the sidekick thread links back to the lead.
 
 You can type in the sidekick thread, but that message goes to the sidekick only; the lead does not see it. In most cases, talk to the lead and let it relay.
 

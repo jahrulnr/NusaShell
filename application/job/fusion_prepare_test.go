@@ -76,6 +76,15 @@ func TestAgentFusionLeadPreparesSidekickRoomStoreBeforeFirstBrief(t *testing.T) 
 	if !side.SidekickPrepared || side.SidekickOf != "lead" {
 		t.Fatalf("prepared sidekick projection = %+v", side)
 	}
+	// The reservation names its role: the lead's own label with "-sidekick"
+	// after it, so the room never draws an animal the owner's threads share.
+	lead, err := d.Convs.Load(t.Context(), "lead")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := lead.Label() + "-sidekick"; side.Label != want {
+		t.Fatalf("prepared sidekick label = %q, want %q", side.Label, want)
+	}
 	leadFolder, err := d.Convs.RoomFolder(t.Context(), "lead")
 	if err != nil {
 		t.Fatal(err)

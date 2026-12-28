@@ -417,7 +417,14 @@ expect_has "--desktop empty env: message" "$out" "--desktop needs a graphical se
 
 echo "== --no-desktop: Core only, Desktop never fetched =="
 reset_logs
+cat > "$FIX/bin/awk" <<'EOF'
+#!/bin/sh
+echo 'awk unavailable in this fixture' >&2
+exit 127
+EOF
+chmod +x "$FIX/bin/awk"
 out=$(setsid env "DISPLAY=:99" "${BASE_ENV[@]}" bash "$INSTALL" --no-desktop --no-service 2>&1); code=$?
+rm "$FIX/bin/awk"
 expect_eq "--no-desktop: exit 0" 0 "$code"
 expect_has "--no-desktop: core downloaded" "$out" "nusashell install: downloading nusashell-linux-amd64"
 expect_has "--no-desktop: serve args forwarded without flag" "$(file_text "$WORK/serve.log")" "serve install --no-service"

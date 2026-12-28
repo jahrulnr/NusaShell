@@ -264,6 +264,7 @@ func (a *App) openSidekick(ctx context.Context, lead drepo.ConversationInfo, f *
 	first := valueobject.NewHandoff(enum.HandoffFirst, lead.ID, lead.Label, lead.Title)
 	opts := appjob.SendOptions{
 		Title:               "Sidekick · " + title,
+		LabelBase:           valueobject.RoleLabelSuffix(lead.Label, "sidekick"),
 		Origin:              valueobject.TurnOrigin{Kind: enum.TurnOriginConversation},
 		Handoff:             &first,
 		SidekickOf:          lead.ID,

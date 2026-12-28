@@ -1,7 +1,7 @@
 // Mentions: an "@label" in a message names a thread. mentionIndex resolves a
 // label to the thread it names; mentionThread links every label the index knows
 // inside rendered prose. Labels are the server's (valueobject.RoomLabel): a–z,
-// 0–9, inner hyphens, 24 characters at most.
+// 0–9, inner hyphens, 48 characters at most.
 
 // A thread's hash route: the app's own router opens it on a plain link click.
 const THREAD = '#/c/';

@@ -67,6 +67,7 @@ const SUGGESTED = {
 // prefix route must precede '/api/plugins' when both exist).
 const mount = async ({ plugins = [], markets = [], suggested = [], pluginDetails = {}, pluginsError = false, marketsError = false, extra = {} } = {}) => {
   mockApi({
+    'GET /api/git/install': { installed: true, canInstall: false },
     'GET /api/plugin-marketplaces': marketsError
       ? [500, { code: 'boom', detail: 'marketplaces down' }]
       : { data: markets, suggested },
@@ -91,6 +92,18 @@ const mount = async ({ plugins = [], markets = [], suggested = [], pluginDetails
 };
 
 const buttonByText = (text, root = doc) => [...root.querySelectorAll('button')].find((b) => b.textContent.trim() === text);
+
+test('missing Git blocks Git URLs and opens the platform guide while folder installs remain available', async () => {
+  await mount({ suggested: [SUGGESTED], extra: { 'GET /api/git/install': {
+    installed: false, canInstall: false, guide: 'Run this in Terminal on the Mac.', commands: ['xcode-select --install'],
+  } } });
+  await until(() => buttonByText('Installation guide'), 'the Git guide action never appeared');
+  assert.notEqual(buttonByText('Browse').getAttribute('disabled'), null);
+  buttonByText('Installation guide').click();
+  await until(() => doc.body.textContent.includes('xcode-select --install'), 'the host command never appeared');
+  assert.equal(buttonByText('Install Git'), undefined);
+  assert.ok(buttonByText('Paste a folder path'));
+});
 const cardWith = (text) => [...doc.querySelectorAll('div.rounded-xl')]
   .filter((el) => el.textContent.includes(text))
   .sort((a, b) => a.textContent.length - b.textContent.length)[0];

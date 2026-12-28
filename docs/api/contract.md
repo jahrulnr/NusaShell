@@ -773,13 +773,27 @@ it is a `400` or `422` about too many images in one request.
 
 ### Source control
 
-A thread's side pane has a Git tab over the folders its place holds. Every
-route takes the place as the `conversationId`, `projectId`, or `workspace`
+A thread's side pane has a Git tab over the folders its place holds. Repository
+routes take the place as the `conversationId`, `projectId`, or `workspace`
 query parameters, and `root` names one of the place's folders as
-`GET /api/git` lists it. The tab appears only when some folder has a
-repository. A folder git does not serve carries a `reason` — `git_missing`
-(no git on the machine or the server's PATH), `missing` (the folder does not
+`GET /api/git` lists it. The tab appears when a folder has a repository or
+the server reports that Git is missing. A folder git does not serve carries a `reason` — `git_missing`
+(no usable Git executable on the host), `missing` (the folder does not
 exist), `not_a_repository`, or `error` — and `detail` carries the reason's own words: git's for a refusal, the OS's or the executor's otherwise.
+
+`GET /api/git/install` has no place parameters. It answers `{installed, canInstall}`
+and, when Git is missing, the applicable `method`, `guide`, `commands`, and
+`guideUrl`. The Git tab and Settings → Plugins use the same offer. `POST /api/git/install`
+takes no arguments and resolves the offer again before running it. It answers
+the installed offer once Git is usable. A manual-only offer is `409 git_install_manual`,
+an install in progress is `409 git_install_running`, and a failed installer is `502`.
+Linux only runs package managers as root or with non-interactive sudo access.
+Container guidance shows commands to run as root inside the container. Windows uses WinGet when available.
+macOS uses Homebrew or guides the owner through Apple's Command Line Tools prompt.
+
+Git-backed plugin install, update, and marketplace add or refresh can return
+`409 git_missing` before cloning. Installing an entry from an already-added
+marketplace can also report the missing dependency as `409 plugin_needs_program`.
 
 Git runs as the host's own `git` binary, so the owner's configuration,
 credential helpers, and SSH agent apply. NusaShell stores no git credential.

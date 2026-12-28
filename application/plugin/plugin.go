@@ -506,7 +506,7 @@ func (a *App) entryMissing(entry valueobject.PluginMarketplaceEntry) []MissingNe
 	switch entry.Source.Kind {
 	case enum.PluginSourceGit:
 		if _, err := a.lookPath("git"); err != nil {
-			add("git", "Install Git from git-scm.com, then restart NusaShell.")
+			add("git", gitInstallHint)
 		}
 	case enum.PluginSourceNPM:
 		if _, err := a.lookPath("npm"); err != nil {
@@ -533,6 +533,18 @@ func (a *App) entryMissing(entry valueobject.PluginMarketplaceEntry) []MissingNe
 		}
 	}
 	return missing
+}
+
+const gitInstallHint = "Install Git on the machine running NusaShell from Settings → Plugins or git-scm.com."
+
+func pluginFetchError(err error, fetchMessage string) error {
+	if unavailable, ok := errors.AsType[*dservice.GitUnavailable](err); ok && unavailable.Reason == dservice.GitMissingBinary {
+		return apperror.NewCoded(409, dservice.GitMissingBinary, gitInstallHint, err)
+	}
+	if fetchMessage != "" {
+		return apperror.New(502, fetchMessage, err)
+	}
+	return err
 }
 
 // entryProgramInfo is a builtin entry's program card plus the program's
@@ -686,7 +698,7 @@ func (a *App) AddMarketplace(ctx context.Context, src valueobject.PluginSource) 
 	}
 	fetched, revision, cleanup, err := a.fetcher.Fetch(ctx, src)
 	if err != nil {
-		return MarketplaceView{}, err
+		return MarketplaceView{}, pluginFetchError(err, "")
 	}
 	defer cleanup()
 	name, _, _, _, err := a.files.ReadMarketplace(ctx, os.DirFS(fetched), fetched, src)
@@ -797,7 +809,7 @@ func (a *App) RefreshMarketplace(ctx context.Context, name string) (MarketplaceV
 	}
 	fetched, revision, cleanup, err := a.fetcher.Fetch(ctx, m.Source())
 	if err != nil {
-		return MarketplaceView{}, err
+		return MarketplaceView{}, pluginFetchError(err, "")
 	}
 	defer cleanup()
 	fetchedName, _, _, _, err := a.files.ReadMarketplace(ctx, os.DirFS(fetched), fetched, m.Source())
@@ -978,7 +990,7 @@ func (a *App) fetchInstall(ctx context.Context, src valueobject.PluginSource, ma
 	}
 	dir, revision, cleanup, err := a.fetcher.Fetch(ctx, src)
 	if err != nil {
-		return installReady{}, apperror.New(502, "could not fetch plugin", err)
+		return installReady{}, pluginFetchError(err, "could not fetch plugin")
 	}
 	ready := installReady{src: src, dir: dir, revision: revision, cleanup: cleanup}
 	ready.fallback = fallbackName(src, dir)

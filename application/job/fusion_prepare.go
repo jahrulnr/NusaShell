@@ -5,6 +5,7 @@ import (
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 // prepareFusionSidekick reserves the sidekick room an ACP fusion lead will
@@ -42,6 +43,11 @@ func (d Deps) prepareFusionSidekick(ctx context.Context, conv *aggregate.Convers
 		title = f.Name()
 	}
 	side.SetTitle("Sidekick · " + title)
+	// The sidekick's handle is its lead's, suffixed: the lead's own label
+	// when it has one, "sidekick" alone when it does not.
+	if err := side.SetLabelBase(valueobject.RoleLabelSuffix(conv.Label(), "sidekick")); err != nil {
+		return nil, err
+	}
 	if conv.ProjectID() != "" {
 		if err := side.SetProject(conv.ProjectID()); err != nil {
 			return nil, err

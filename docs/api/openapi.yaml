@@ -4578,7 +4578,7 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409":
           $ref: "#/components/responses/Conflict"
-          description: "Already installed from another source, or code `plugin_source_is_marketplace`: a direct source whose root is a marketplace (marketplace manifest, no plugin manifest) — add it as a marketplace instead."
+          description: "Already installed from another source, `git_missing`, `plugin_needs_program`, or `plugin_source_is_marketplace` when the direct source is a marketplace."
         "500": { $ref: "#/components/responses/Internal" }
 
   /api/plugins/{pluginId}:
@@ -4669,7 +4669,9 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
-        "409": { $ref: "#/components/responses/Conflict" }
+        "409":
+          $ref: "#/components/responses/Conflict"
+          description: "Source conflict or `git_missing` for a Git source."
         "500": { $ref: "#/components/responses/Internal" }
 
   /api/plugins/{pluginId}/config:
@@ -4852,7 +4854,7 @@ paths:
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "409":
           $ref: "#/components/responses/Conflict"
-          description: "Same name from another source, or code `plugin_marketplace_builtin` when the fetched manifest claims the reserved name `nusashell-recommended`."
+          description: "Same name from another source, `git_missing` for a Git source, or `plugin_marketplace_builtin` for the reserved name `nusashell-recommended`."
         "500": { $ref: "#/components/responses/Internal" }
 
   /api/plugin-marketplaces/{marketplaceName}:
@@ -4901,7 +4903,7 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409":
           $ref: "#/components/responses/Conflict"
-          description: "Code `plugin_marketplace_builtin` for the embedded `nusashell-recommended`, which cannot be refreshed."
+          description: "Code `git_missing` for a Git source or `plugin_marketplace_builtin` for the embedded `nusashell-recommended`."
         "500": { $ref: "#/components/responses/Internal" }
 
   /api/mcp-runtime:
@@ -7140,10 +7142,9 @@ paths:
       description: |
         One entry per folder of the place, primary first. `available` says the
         host's git serves the folder. When it does not, `reason` names why —
-        `git_missing` (no git on this machine or the server's PATH), `missing`
+        `git_missing` (no usable Git executable on the host), `missing`
         (the folder does not exist), `not_a_repository`, or `error` — and
-        `detail` carries the reason's own words — git's for a refusal, the OS's or the executor's otherwise. The Git tab appears only when some
-        folder is served.
+        `detail` carries the reason's own words — git's for a refusal, the OS's or the executor's otherwise. The Git tab appears when some folder is served or Git is missing.
       parameters:
         - $ref: "#/components/parameters/PlaceConversation"
         - $ref: "#/components/parameters/PlaceProject"
@@ -7173,6 +7174,34 @@ paths:
         "408": { $ref: "#/components/responses/Interrupted" }
         "500": { $ref: "#/components/responses/Internal" }
         "504": { $ref: "#/components/responses/UpstreamTimeout" }
+
+  /api/git/install:
+    get:
+      operationId: getGitInstallOffer
+      tags: [git]
+      summary: Check host Git and its available installation method
+      responses:
+        "200":
+          description: The host's Git availability and installation guide.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GitInstallOffer" }
+        "503": { description: The Git installer is unavailable. }
+    post:
+      operationId: installGit
+      tags: [git]
+      summary: Install Git on the NusaShell host
+      description: Rechecks the host's offer and runs its installer. Success requires Git to resolve after the installer finishes.
+      responses:
+        "200":
+          description: Git is installed and usable by NusaShell.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GitInstallOffer" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409": { description: git_install_manual or git_install_running. }
+        "502": { description: The installer failed or Git could not be found after installation. }
+        "503": { description: The Git installer is unavailable. }
 
   /api/git/status:
     get:
@@ -10485,6 +10514,17 @@ components:
       description: The saved SSH machine the folder is on, before any thread exists. A thread's own binding wins.
 
   schemas:
+    GitInstallOffer:
+      type: object
+      required: [installed, canInstall]
+      properties:
+        installed: { type: boolean }
+        canInstall: { type: boolean }
+        method: { type: string }
+        guide: { type: string }
+        commands: { type: array, items: { type: string } }
+        guideUrl: { type: string, format: uri }
+
     GitChange:
       type: object
       required: [path]
@@ -13367,7 +13407,8 @@ components:
           description: Pin or unpin the room. Pinned rooms sort first on `GET /api/conversations` (and `?projectId=`).
         label:
           type: string
-          description: "The room's `@handle`; `\"\"` clears it. It must be free."
+          maxLength: 48
+          description: "The room's `@handle`: 1–48 of a–z, 0–9 and inner hyphens, lowercased. `\"\"` clears it. It must be free."
         routing:
           description: "Reply routing override; `null` returns to the server default."
           oneOf:

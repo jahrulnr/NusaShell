@@ -97,6 +97,7 @@ func (e *engine) launchSkillBuild(ctx context.Context, l appskill.BuildLaunch) e
 		Origin:        valueobject.TurnOrigin{Kind: enum.TurnOriginEvent, Name: "skill_build"},
 		SystemPayload: true,
 		Title:         l.Title,
+		LabelBase:     l.LabelBase,
 		Workspace:     l.Workspace,
 		Build:         l.Build,
 	}, nil)

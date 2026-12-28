@@ -4,16 +4,19 @@
 import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { api, errorText } from '../lib/api.js';
 import { useLiveRead } from '../lib/freshness.js';
+import { useGitInstallOffer } from '../lib/git.js';
 import { toast } from '../lib/store.js';
 import { searchItems } from '../lib/search.js';
 import { pollMCPRuntime } from '../lib/mcpruntime.js';
 import { Icon } from './icons.js';
 import { cx, Button, Checkbox, Dialog, Disclosure, ErrorBlock, ExternalLink, PageHeader, Section, Spinner, TextInput, Toggle } from './ui.js';
 import { ConfigField, LONG_COPY, PluginSetup, pluginConfigMissing, pluginNeedsDialog } from './pluginsetup.js';
+import { GitInstallPrompt } from './gitinstall.js';
 
 const card = 'rounded-xl border border-line bg-panel';
 const FORMAT = { claude: 'Claude Code', codex: 'Codex', cursor: 'Cursor', 'agent-plugins': 'Agent Plugins', bare: 'Plain' };
 const arr = (x) => Array.isArray(x) ? x : [];
+const isFolder = (value) => /^(\/|~|[A-Za-z]:[\\/])/.test(value);
 const base = (path) => (path || '').split('/').pop().replace(/\.[^.]+$/, '');
 const sourceText = (s) => s?.kind === 'path' ? s.path : [s?.url || '', s?.subdir || ''].filter(Boolean).join(' · ');
 // originText is the direct-install source line on a plugin card: the folder
@@ -86,6 +89,16 @@ export function Plugins() {
   const pluginsLive = useLiveRead(['plugin'], () => api.plugins());
   const marketsLive = useLiveRead(['plugin'], () => api.marketplaces());
   const catalogLive = useLiveRead(['plugin'], () => api.skills({ group: 'plugin', limit: 200 }));
+  const gitOffer = useGitInstallOffer();
+  const gitReady = gitOffer.data?.installed === true;
+  const gitWasMissing = useRef(false);
+  useEffect(() => {
+    if (gitOffer.data?.installed === false) gitWasMissing.current = true;
+    if (gitReady && gitWasMissing.current) {
+      gitWasMissing.current = false;
+      marketsLive.reload();
+    }
+  }, [gitOffer.data?.installed]);
   const [query, setQuery] = useState('');
   const [shown, setShown] = useState(50);
   const [setup, setSetup] = useState(null);
@@ -317,6 +330,7 @@ export function Plugins() {
   const visibleResults = results.slice(0, shown);
 
   const pluginRow = (p, tag) => html`<${PluginRow} key=${p.id} p=${p} tag=${tag} expanded=${expanded === p.id}
+    updateDisabled=${p.source?.kind === 'git' && !gitReady}
     runtime=${runtime} catalog=${catalog} drafts=${drafts} setDrafts=${setDrafts} busy=${busy} rowError=${rowErrors[p.id]}
     updateTo=${p.marketplace === REC_MARKET && recByName.get(p.name)?.updateAvailable ? recByName.get(p.name).version : ''}
     onExpand=${() => setExpanded(expanded === p.id ? '' : p.id)} onToggle=${togglePlugin} onUpdate=${updatePlugin}
@@ -355,6 +369,7 @@ export function Plugins() {
 
   return html`<div>
     <${Header} />
+    ${!gitReady && gitOffer.status !== 'loading' && html`<div class="mb-4"><${GitInstallPrompt} live=${gitOffer} /></div>`}
     <div class="relative mb-4">
       <div class="absolute left-2.5 top-1/2 -translate-y-1/2 text-faint"><${Icon} name="search" size=${15} /></div>
       <${TextInput} class="pl-8" type="search" aria-label="Search plugins" placeholder="Search plugins"
@@ -364,7 +379,7 @@ export function Plugins() {
       ${!results.length ? html`<div class=${cx(card, 'p-5')}>
         <p class="text-sm text-muted">Nothing matches “${q}”.</p>
         ${!!suggested.length && html`<div class="mt-3 flex flex-col gap-3">${suggested.map((s) => html`<div key=${s.name} class="flex flex-col items-start gap-1">
-          <${Button} onClick=${() => addSuggested(s)}>${`Search ${s.title || s.name}`}</${Button}>
+          <${Button} disabled=${!gitReady} onClick=${() => addSuggested(s)}>${`Search ${s.title || s.name}`}</${Button}>
           ${!!suggestedLine(s) && html`<span class="text-xs text-faint">${suggestedLine(s)}</span>`}
         </div>`)}</div>`}
       </div>` : html`
@@ -377,8 +392,8 @@ export function Plugins() {
         ${recommendedSection()}
         <${MorePlugins} st=${{ status: marketsLive.status, data: marketList, error: marketsLive.error }} suggested=${suggested} suggestBusy=${suggestBusy} onBrowseSuggested=${addSuggested}
           openMarket=${openMarket} setOpenMarket=${setOpenMarket} reload=${loadAll} findPlugin=${findPlugin}
-          onOpen=${openSetup} onUpdate=${updatePlugin} busy=${busy} />
-        <${DirectInstall} onInstall=${(inst) => setSetup({ install: inst })} />
+          onOpen=${openSetup} onUpdate=${updatePlugin} busy=${busy} gitReady=${gitReady} />
+        <${DirectInstall} gitReady=${gitReady} onInstall=${(inst) => setSetup({ install: inst })} />
       </div>
     `}
     ${setup && html`<${PluginSetup} target=${setup} onClose=${() => setSetup(null)} onChanged=${loadAll} />`}
@@ -390,7 +405,7 @@ export function Plugins() {
   </div>`;
 }
 
-function PluginRow({ p, expanded, runtime, catalog, drafts, setDrafts, busy, rowError, tag, updateTo, onExpand, onToggle, onUpdate, onSaveConfig, onClearConfig, onUninstall, onManageAccounts, onEnable, onProgram }) {
+function PluginRow({ p, expanded, runtime, catalog, drafts, setDrafts, busy, rowError, tag, updateTo, updateDisabled, onExpand, onToggle, onUpdate, onSaveConfig, onClearConfig, onUninstall, onManageAccounts, onEnable, onProgram }) {
   const skills = arr(p.components?.skills), commands = arr(p.components?.commands), mcps = arr(p.components?.mcpServers);
   const chips = [[skills.length, 'skill', 'skills'], [commands.length, 'command', 'commands'], [mcps.length, 'MCP server', 'MCP servers']].filter(([n]) => n);
   const direct = p.marketplace === 'direct';
@@ -411,11 +426,11 @@ function PluginRow({ p, expanded, runtime, catalog, drafts, setDrafts, busy, row
         ${p.description && html`<div class="text-xs text-muted truncate mt-1">${p.description}</div>`}
         ${!!chips.length && html`<div class="flex flex-wrap gap-1.5 mt-2">${chips.map(([n, one, many]) => html`<span key=${many} class="text-2xs px-1.5 py-0.5 rounded bg-raised text-muted">${n} ${n === 1 ? one : many}</span>`)}</div>`}
       </button>
-      <div class="ml-auto flex items-center gap-2 shrink-0">${updateTo && html`<${Button} busy=${busy === 'update:' + p.id} onClick=${() => onUpdate(p)}>${busy === 'update:' + p.id ? 'Updating…' : 'Update to ' + updateTo}</${Button}>`}${busy === 'enable:' + p.id || busy === 'disable:' + p.id ? html`<${Spinner} size=${14} />` : !p.enabled && !p.problem && pluginConfigMissing(p) ? html`<${Button} kind="primary" onClick=${() => onToggle(p, true)}>Finish setup</${Button}>` : html`<${Toggle} label=${'Enable ' + name} checked=${p.enabled} disabled=${!!p.problem} onChange=${(on) => onToggle(p, on)} />`}</div>
+      <div class="ml-auto flex items-center gap-2 shrink-0">${updateTo && html`<${Button} disabled=${updateDisabled} busy=${busy === 'update:' + p.id} onClick=${() => onUpdate(p)}>${busy === 'update:' + p.id ? 'Updating…' : 'Update to ' + updateTo}</${Button}>`}${busy === 'enable:' + p.id || busy === 'disable:' + p.id ? html`<${Spinner} size=${14} />` : !p.enabled && !p.problem && pluginConfigMissing(p) ? html`<${Button} kind="primary" onClick=${() => onToggle(p, true)}>Finish setup</${Button}>` : html`<${Toggle} label=${'Enable ' + name} checked=${p.enabled} disabled=${!!p.problem} onChange=${(on) => onToggle(p, on)} />`}</div>
     </div>
     ${p.problem && html`<div class="mt-2 text-xs text-warn flex gap-1.5"><${Icon} name="alert" size=${14} class="mt-px" /><span>${p.problem}</span></div>`}
     ${missingText && html`<div class="mt-2 text-xs text-warn flex gap-1.5"><${Icon} name="alert" size=${14} class="mt-px" /><span>${missingText}</span></div>`}
-    ${expanded && html`<${Details} p=${p} runtime=${runtime} catalog=${catalog} drafts=${drafts} setDrafts=${setDrafts} busy=${busy} rowError=${rowError}
+    ${expanded && html`<${Details} p=${p} runtime=${runtime} catalog=${catalog} drafts=${drafts} setDrafts=${setDrafts} busy=${busy} rowError=${rowError} updateDisabled=${updateDisabled}
       onUpdate=${onUpdate} onSaveConfig=${onSaveConfig} onClearConfig=${onClearConfig} onUninstall=${onUninstall} onManageAccounts=${onManageAccounts} onEnable=${onEnable} onProgram=${onProgram} />`}
   </div>`;
 }
@@ -443,7 +458,7 @@ function ProgramLine({ program, busy, onRetry }) {
   </div>`;
 }
 
-function Details({ p, runtime, catalog, drafts, setDrafts, busy, rowError, onUpdate, onSaveConfig, onClearConfig, onUninstall, onManageAccounts, onEnable, onProgram }) {
+function Details({ p, runtime, catalog, drafts, setDrafts, busy, rowError, updateDisabled, onUpdate, onSaveConfig, onClearConfig, onUninstall, onManageAccounts, onEnable, onProgram }) {
   const prefix = p.name + ':';
   const rows = arr(catalog).filter((r) => r.source === 'plugin' && r.name.startsWith(prefix));
   const names = rows.length ? rows : arr(p.components?.skills).concat(arr(p.components?.commands)).map((path) => ({ name: prefix + base(path), command: arr(p.components?.commands).includes(path) }));
@@ -475,7 +490,7 @@ function Details({ p, runtime, catalog, drafts, setDrafts, busy, rowError, onUpd
         ${rowError.output && html`<details class="mt-2 text-xs"><summary class="cursor-pointer text-muted select-none">Details</summary><pre class="mt-1 text-faint whitespace-pre-wrap break-words">${rowError.output}</pre></details>`}
       </div>`}
       <div class="mt-3"><${Button} kind="primary" busy=${busy === 'config:' + p.id} onClick=${() => onSaveConfig(p)}>Save settings</${Button}></div></div>`}
-    <div class="flex flex-wrap gap-2">${p.accountScoped && html`<${Button} onClick=${() => onManageAccounts(p)}>Manage accounts</${Button}>`}<${Button} busy=${busy === 'update:' + p.id} onClick=${() => onUpdate(p)}>${busy === 'update:' + p.id ? 'Updating…' : 'Update'}</${Button}><${Button} kind="danger" onClick=${onUninstall}>Uninstall</${Button}></div>
+    <div class="flex flex-wrap gap-2">${p.accountScoped && html`<${Button} onClick=${() => onManageAccounts(p)}>Manage accounts</${Button}>`}<${Button} disabled=${updateDisabled} busy=${busy === 'update:' + p.id} onClick=${() => onUpdate(p)}>${busy === 'update:' + p.id ? 'Updating…' : 'Update'}</${Button}><${Button} kind="danger" onClick=${onUninstall}>Uninstall</${Button}></div>
   </div>`;
 }
 
@@ -523,7 +538,7 @@ function EntryActions({ entry, plugin, onOpen, onUpdate, busy }) {
   }
   return html`<div class="flex flex-col gap-2 items-stretch sm:items-end shrink-0">
     ${action}
-    ${entry.updateAvailable && plugin && html`<${Button} busy=${busy === 'update:' + plugin.id} onClick=${() => onUpdate(plugin)}>Update to ${entry.version}</${Button}>`}
+    ${entry.updateAvailable && plugin && html`<${Button} disabled=${missing.some((m) => m.name === 'git')} busy=${busy === 'update:' + plugin.id} onClick=${() => onUpdate(plugin)}>Update to ${entry.version}</${Button}>`}
   </div>`;
 }
 
@@ -584,7 +599,7 @@ function EntryRow({ entry, plugin, origin, onOpen, onUpdate, busy }) {
   </div>`;
 }
 
-function MorePlugins({ st, suggested, suggestBusy, onBrowseSuggested, openMarket, setOpenMarket, reload, findPlugin, onOpen, onUpdate, busy }) {
+function MorePlugins({ st, suggested, suggestBusy, onBrowseSuggested, openMarket, setOpenMarket, reload, findPlugin, onOpen, onUpdate, busy, gitReady }) {
   const [localBusy, setLocalBusy] = useState('');
   const [url, setUrl] = useState('');
   // The built-in recommended catalog is not an added marketplace: it never
@@ -600,9 +615,9 @@ function MorePlugins({ st, suggested, suggestBusy, onBrowseSuggested, openMarket
   };
   const add = async () => {
     const v = url.trim();
-    if (!v) return;
+    if (!v || (!gitReady && !isFolder(v))) return;
     setLocalBusy('add');
-    const source = /^(\/|~|[A-Za-z]:[\\/])/.test(v) ? { kind: 'path', path: v } : { kind: 'git', url: v };
+    const source = isFolder(v) ? { kind: 'path', path: v } : { kind: 'git', url: v };
     try { await api.addMarketplace(source); setUrl(''); reload(); } catch (e) { toast(errorText(e), 'error'); } finally { setLocalBusy(''); }
   };
   return html`<${Section} title="More plugins">
@@ -614,7 +629,7 @@ function MorePlugins({ st, suggested, suggestBusy, onBrowseSuggested, openMarket
             ${s.description && html`<div class="text-xs text-muted mt-0.5">${s.description}</div>`}
             ${!!suggestedFacts(s) && html`<div class="text-xs text-faint mt-1">${suggestedFacts(s)}</div>`}
           </div>
-          <${Button} busy=${suggestBusy === s.name} onClick=${() => onBrowseSuggested(s)}>${suggestBusy === s.name ? 'Downloading…' : 'Browse'}</${Button}>
+          <${Button} disabled=${!gitReady} busy=${suggestBusy === s.name} onClick=${() => onBrowseSuggested(s)}>${suggestBusy === s.name ? 'Downloading…' : 'Browse'}</${Button}>
         </div>`)}
         ${markets.map((m) => html`<div key=${m.name} class="px-4 py-3">
           <div class="flex flex-wrap items-start gap-3">
@@ -624,7 +639,7 @@ function MorePlugins({ st, suggested, suggestBusy, onBrowseSuggested, openMarket
               <div class="text-xs text-muted mt-1">${arr(m.entries).length} plugins${m.updatedAt ? ` · updated ${relTime(m.updatedAt)}` : ''}</div>
               ${m.problem && html`<div class="mt-2 text-xs text-warn flex gap-1.5"><${Icon} name="alert" size=${14} class="mt-px" />${m.problem}</div>`}
             </button>
-            <div class="flex gap-2 ml-auto"><${Button} busy=${localBusy === 'refresh:' + m.name} onClick=${() => refresh(m)}>Refresh</${Button}><${Button} kind="danger" busy=${localBusy === 'remove:' + m.name} onClick=${() => remove(m)}>Remove</${Button}></div>
+            <div class="flex gap-2 ml-auto"><${Button} disabled=${m.source?.kind === 'git' && !gitReady} busy=${localBusy === 'refresh:' + m.name} onClick=${() => refresh(m)}>Refresh</${Button}><${Button} kind="danger" busy=${localBusy === 'remove:' + m.name} onClick=${() => remove(m)}>Remove</${Button}></div>
           </div>
           ${openMarket === m.name && html`<${Browse} m=${m} findPlugin=${findPlugin} onOpen=${onOpen} onUpdate=${onUpdate} busy=${busy} />`}
         </div>`)}
@@ -632,8 +647,8 @@ function MorePlugins({ st, suggested, suggestBusy, onBrowseSuggested, openMarket
         <div class="px-4 py-3">
           <${Disclosure} label="Add another marketplace">
             <div class="flex flex-col sm:flex-row gap-2 mt-2">
-              <${TextInput} placeholder="Marketplace Git URL or folder" value=${url} onInput=${(e) => setUrl(e.target.value)} />
-              <${Button} busy=${localBusy === 'add'} onClick=${add}>Add</${Button}>
+              <${TextInput} placeholder=${gitReady ? 'Marketplace Git URL or folder' : 'Marketplace folder path'} value=${url} onInput=${(e) => setUrl(e.target.value)} />
+              <${Button} disabled=${!url.trim() || (!gitReady && !isFolder(url.trim()))} busy=${localBusy === 'add'} onClick=${add}>Add</${Button}>
               ${localBusy === 'add' && html`<p class="text-xs text-muted sm:basis-full">${LONG_COPY}</p>`}
             </div>
           </${Disclosure}>
@@ -658,25 +673,25 @@ function Browse({ m, findPlugin, onOpen, onUpdate, busy }) {
   </div>`;
 }
 
-function DirectInstall({ onInstall }) {
+function DirectInstall({ onInstall, gitReady }) {
   const [value, setValue] = useState(''), [ref, setRef] = useState(''), [subfolder, setSubfolder] = useState('');
-  const typedSource = (typed, withOptions) => /^(\/|~|[A-Za-z]:[\\/])/.test(typed)
-    ? { kind: 'path', path: typed }
-    : { kind: 'git', url: typed, ...(withOptions && ref.trim() && { ref: ref.trim() }), ...(withOptions && subfolder.trim() && { subdir: subfolder.trim() }) };
+  const typed = value.trim();
+  const folder = isFolder(typed);
+  const disabled = !typed || (!gitReady && !folder);
   const install = () => {
-    const typed = value.trim();
-    if (!typed) return;
-    const source = typedSource(typed, true);
-    onInstall({ body: { source }, source, long: source.kind === 'git' || source.kind === 'npm' });
+    if (disabled) return;
+    const source = folder ? { kind: 'path', path: typed }
+      : { kind: 'git', url: typed, ...(ref.trim() && { ref: ref.trim() }), ...(subfolder.trim() && { subdir: subfolder.trim() }) };
+    onInstall({ body: { source }, source, long: source.kind === 'git' });
   };
   return html`<${Section} title="Install from a link or folder"><div class=${card}>
     <div class="px-4 py-3">
-      <${Disclosure} label="Paste a Git URL or folder path">
+      <${Disclosure} label=${gitReady ? 'Paste a Git URL or folder path' : 'Paste a folder path'}>
         <div class="mt-3">
-          <div class="flex flex-col sm:flex-row gap-2"><${TextInput} placeholder="Git URL or folder path" value=${value} onInput=${(e) => setValue(e.target.value)} /><${Button} kind="primary" onClick=${install}>Install</${Button}></div>
-          <${Disclosure} label="Options" class="mt-2">
+          <div class="flex flex-col sm:flex-row gap-2"><${TextInput} placeholder=${gitReady ? 'Git URL or folder path' : 'Folder path'} value=${value} onInput=${(e) => setValue(e.target.value)} /><${Button} kind="primary" disabled=${disabled} onClick=${install}>Install</${Button}></div>
+          ${gitReady && html`<${Disclosure} label="Options" class="mt-2">
             <div class="grid sm:grid-cols-2 gap-2 mt-2"><${TextInput} placeholder="Ref" value=${ref} onInput=${(e) => setRef(e.target.value)} /><${TextInput} placeholder="Subfolder" value=${subfolder} onInput=${(e) => setSubfolder(e.target.value)} /></div>
-          </${Disclosure}>
+          </${Disclosure}>`}
         </div>
       </${Disclosure}>
     </div>
