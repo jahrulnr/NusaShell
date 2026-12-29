@@ -12,6 +12,13 @@ import (
 // closing it in-process would drop SQLite's locks on it.
 var ErrLiveDatabase = errors.New("this is a live NusaShell database file: opening it inside the server would drop SQLite's locks, so use the nusashell CLI or API instead")
 
+// ErrPathEscapes reports a confined path that resolves outside its
+// session's folder — a link leading out, or a ".." the confinement
+// refused. Callers decide what the escape means; the adapters translate
+// their own escape failures (os.Root's refusal, an SFTP real-path check)
+// onto it.
+var ErrPathEscapes = errors.New("path escapes the workspace folder")
+
 // Workspace provides storage access inside a selected workspace. A different
 // implementation may place that workspace on another machine; tools do not
 // open host files themselves.

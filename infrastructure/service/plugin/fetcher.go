@@ -81,19 +81,19 @@ func (f *Fetcher) Fetch(ctx context.Context, src valueobject.PluginSource) (dir,
 	}
 	args = append(args, src.URL, checkout)
 	cmd := exec.CommandContext(ctx, git, args...)
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	cmd.Env = append(system.LoginEnviron(os.Environ()), "GIT_TERMINAL_PROMPT=0")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fail(fmt.Errorf("git clone: %w: %s", err, strings.TrimSpace(string(out))))
 	}
 	if src.SHA != "" {
 		cmd = exec.CommandContext(ctx, git, "-C", checkout, "checkout", "--quiet", "--detach", src.SHA)
-		cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+		cmd.Env = append(system.LoginEnviron(os.Environ()), "GIT_TERMINAL_PROMPT=0")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return fail(fmt.Errorf("git checkout %s: %w: %s", src.SHA, err, strings.TrimSpace(string(out))))
 		}
 	}
 	cmd = exec.CommandContext(ctx, git, "-C", checkout, "rev-parse", "HEAD")
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	cmd.Env = append(system.LoginEnviron(os.Environ()), "GIT_TERMINAL_PROMPT=0")
 	out, err := cmd.Output()
 	if err != nil {
 		return fail(fmt.Errorf("git rev-parse HEAD: %w", err))
@@ -159,9 +159,13 @@ func (f *Fetcher) fetchBuiltin(src valueobject.PluginSource) (dir, revision stri
 }
 
 func fetchNPM(ctx context.Context, tmp string, src valueobject.PluginSource) (string, error) {
-	pack := exec.CommandContext(ctx, "npm", "pack", src.Package+"@"+src.Version, "--json")
+	npm, err := system.LookPath("npm")
+	if err != nil {
+		return "", fmt.Errorf("npm was not found on the login PATH: %w", err)
+	}
+	pack := exec.CommandContext(ctx, npm, "pack", src.Package+"@"+src.Version, "--json")
 	pack.Dir = tmp
-	pack.Env = append(os.Environ(), "npm_config_update_notifier=false")
+	pack.Env = append(system.LoginEnviron(os.Environ()), "npm_config_update_notifier=false")
 	var stdout, stderr bytes.Buffer
 	pack.Stdout, pack.Stderr = &stdout, &stderr
 	if err := pack.Run(); err != nil {
@@ -177,7 +181,12 @@ func fetchNPM(ctx context.Context, tmp string, src valueobject.PluginSource) (st
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		return "", err
 	}
-	untar := exec.CommandContext(ctx, "tar", "-xzf", filepath.Join(tmp, filepath.Base(packed[0].Filename)), "-C", dir, "--strip-components=1", "--no-same-owner")
+	tar, err := system.LookPath("tar")
+	if err != nil {
+		return "", fmt.Errorf("tar was not found on the login PATH: %w", err)
+	}
+	untar := exec.CommandContext(ctx, tar, "-xzf", filepath.Join(tmp, filepath.Base(packed[0].Filename)), "-C", dir, "--strip-components=1", "--no-same-owner")
+	untar.Env = system.LoginEnviron(os.Environ())
 	if out, err := untar.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("unpack %s@%s: %w: %s", src.Package, src.Version, err, strings.TrimSpace(string(out)))
 	}

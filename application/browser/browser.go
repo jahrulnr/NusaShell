@@ -164,6 +164,11 @@ type App struct {
 	nativeProfileApply map[string]dservice.NativeProfileApply
 	// chats is the browser contacts' chats drive; nil refuses them.
 	chats *App
+
+	// docMu guards the document registry's maps and each capability's
+	// fields; documents stays nil until UseDocuments wires file browsing.
+	docMu     sync.Mutex
+	documents *documentCaps
 }
 
 // New wires the use case. secrets may be nil (references are refused);
@@ -312,7 +317,14 @@ func (a *App) Navigate(ctx context.Context, convID, raw string) (Result, error) 
 	if err != nil {
 		return Result{}, err
 	}
-	if err := s.Navigate(ctx, dservice.BrowserLoad{URL: target, Wait: true}); err != nil {
+	// A dirty document tab is never navigated in place: the owner's
+	// unsaved edits would be lost, so the address opens a new tab.
+	if a.pageDirtyDoc(s.Page()) {
+		s, err = a.browser.NewTab(ctx, convID, dservice.BrowserLoad{URL: target, Wait: true})
+	} else {
+		err = s.Navigate(ctx, dservice.BrowserLoad{URL: target, Wait: true})
+	}
+	if err != nil {
 		return Result{}, err
 	}
 	return shotWithPrompt(ctx, s)
@@ -341,7 +353,12 @@ func (a *App) Start(ctx context.Context, convID, raw string) error {
 		return nil
 	}
 	// The owner's start never waits on the load: a slow page answers at
-	// once and its failure lands on the page, like a link's new tab.
+	// once and its failure lands on the page, like a link's new tab. A
+	// dirty document tab keeps its edits — the address opens a new tab.
+	if a.pageDirtyDoc(s.Page()) {
+		_, err = a.browser.NewTab(ctx, convID, dservice.BrowserLoad{URL: target})
+		return err
+	}
 	return s.Navigate(ctx, dservice.BrowserLoad{URL: target})
 }
 
@@ -405,6 +422,9 @@ func (a *App) History(ctx context.Context, convID string, step int) (Result, err
 	if err != nil {
 		return Result{}, err
 	}
+	if a.pageDirtyDoc(s.Page()) {
+		return Result{}, ErrUnsavedEdits
+	}
 	if err := s.History(ctx, step); err != nil {
 		return Result{}, err
 	}
@@ -415,13 +435,16 @@ func (a *App) History(ctx context.Context, convID string, step int) (Result, err
 // does not wait for the page to load.
 func (a *App) Reload(ctx context.Context, convID string, hard bool) error {
 	if nb, ok := a.nativeLive(); ok {
-		return a.nativePageCall(ctx, convID, nb, func(tabID string) (dservice.BrowserPage, error) {
+		return a.nativePageCall(ctx, convID, nb, true, func(tabID string) (dservice.BrowserPage, error) {
 			return nb.Reload(ctx, convID, tabID, dservice.BrowserReload{Hard: hard})
 		})
 	}
 	s, err := a.openSession(convID)
 	if err != nil {
 		return err
+	}
+	if a.pageDirtyDoc(s.Page()) {
+		return ErrUnsavedEdits
 	}
 	return s.Reload(ctx, dservice.BrowserReload{Hard: hard})
 }
@@ -437,6 +460,9 @@ func (a *App) ReloadPage(ctx context.Context, convID string, hard bool) (Result,
 	if err != nil {
 		return Result{}, err
 	}
+	if a.pageDirtyDoc(s.Page()) {
+		return Result{}, ErrUnsavedEdits
+	}
 	if err := s.Reload(ctx, dservice.BrowserReload{Hard: hard, Wait: true}); err != nil {
 		return Result{}, err
 	}
@@ -446,7 +472,7 @@ func (a *App) ReloadPage(ctx context.Context, convID string, hard bool) (Result,
 // StopLoading stops the current tab's load.
 func (a *App) StopLoading(ctx context.Context, convID string) error {
 	if nb, ok := a.nativeLive(); ok {
-		return a.nativePageCall(ctx, convID, nb, func(tabID string) (dservice.BrowserPage, error) {
+		return a.nativePageCall(ctx, convID, nb, false, func(tabID string) (dservice.BrowserPage, error) {
 			return nb.Stop(ctx, convID, tabID)
 		})
 	}
@@ -1190,16 +1216,30 @@ func (a *App) drive(ctx context.Context, convID string, s dservice.BrowserSessio
 	case "navigate":
 		var target string
 		if target, err = addressTarget(in.URL); err == nil {
-			err = s.Navigate(ctx, dservice.BrowserLoad{URL: target, Wait: true})
+			// Same rule as Navigate: a dirty document tab opens a new
+			// tab rather than losing the owner's edits.
+			if a.pageDirtyDoc(s.Page()) {
+				_, err = a.browser.NewTab(ctx, convID, dservice.BrowserLoad{URL: target, Wait: true})
+			} else {
+				err = s.Navigate(ctx, dservice.BrowserLoad{URL: target, Wait: true})
+			}
 		}
 	case "back", "forward":
 		step := -1
 		if in.Type == "forward" {
 			step = 1
 		}
-		err = s.History(ctx, step)
+		if a.pageDirtyDoc(s.Page()) {
+			err = ErrUnsavedEdits
+		} else {
+			err = s.History(ctx, step)
+		}
 	case "reload":
-		err = s.Reload(ctx, dservice.BrowserReload{Hard: in.Hard})
+		if a.pageDirtyDoc(s.Page()) {
+			err = ErrUnsavedEdits
+		} else {
+			err = s.Reload(ctx, dservice.BrowserReload{Hard: in.Hard})
+		}
 	case "stop":
 		err = s.StopLoading(ctx)
 	case "paste_files":
@@ -1217,16 +1257,21 @@ func (a *App) drive(ctx context.Context, convID string, s dservice.BrowserSessio
 	return false, err
 }
 
-// Status is the thread's browser, if one runs.
+// Status is the thread's browser, if one runs. Document addresses read
+// as the files they show — the raw host never leaves the use case.
 func (a *App) Status(ctx context.Context, convID string) (dservice.BrowserState, bool, error) {
 	if nb, ok := a.nativeLive(); ok {
-		return a.nativeStatus(ctx, convID, nb)
+		st, open, err := a.nativeStatus(ctx, convID, nb)
+		if open && err == nil {
+			st = a.presentState(st)
+		}
+		return st, open, err
 	}
 	s, ok := a.browser.Session(convID)
 	if !ok {
 		return dservice.BrowserState{}, false, nil
 	}
-	return s.State(), true, nil
+	return a.presentState(s.State()), true, nil
 }
 
 // Watch streams the thread's live browser view. The stream follows the active
@@ -1265,6 +1310,10 @@ func (a *App) followTabs(ctx context.Context, convID string, cur *atomic.Pointer
 	defer close(out)
 	for {
 		for f := range cur.Load().s.Watch(ctx) {
+			if f.State != nil {
+				st := a.presentState(*f.State)
+				f.State = &st
+			}
 			select {
 			case out <- f:
 			case <-ctx.Done():
@@ -1288,12 +1337,14 @@ func (a *App) followTabs(ctx context.Context, convID string, cur *atomic.Pointer
 	}
 }
 
-// Close ends the thread's browser session and forgets its secrets.
+// Close ends the thread's browser session, forgets its secrets, and
+// revokes every document capability it held.
 func (a *App) Close(convID string) {
 	if nb, ok := a.nativeLive(); ok {
 		a.nativeClose(convID, nb)
 	}
 	a.browser.Close(convID)
+	a.revokeDocuments(convID)
 	a.mu.Lock()
 	delete(a.masks, convID)
 	delete(a.pending, convID)

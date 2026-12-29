@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	appbrowser "github.com/jahrulnr/nusashell/application/browser"
@@ -27,6 +28,8 @@ func Browser(app *appbrowser.App) Catalog {
 		Tools: []mcp.Tool{
 			{Name: "browser_navigate", Description: "Open a URL in this thread's browser tab (the owner can watch it live in the thread). Returns the page and the saved screenshot's absolute path.",
 				InputSchema: schema(map[string]any{"url": str("http or https URL; a bare host gets https://")}, "url")},
+			{Name: "browser_open_file", Description: "Open a local file in this thread's browser tab, where the owner watches it live: images, video, audio, PDF, Markdown, diagrams, CSV and TSV as a table, text, and HTML as a running page. The tab refreshes by itself when the file changes, so keep it open while you work. Returns the page and the saved screenshot's absolute path.",
+				InputSchema: schema(map[string]any{"path": str("Absolute path, or relative to the thread's primary folder")}, "path")},
 			{Name: "browser_navigate_back", Description: "Go back one page.", InputSchema: schema(map[string]any{})},
 			{Name: "browser_navigate_forward", Description: "Go forward one page.", InputSchema: schema(map[string]any{})},
 			{Name: "browser_reload", Description: "Reload this thread's browser tab. hard (default false) bypasses the browser cache, like Ctrl+Shift+R, so the page refetches its assets. Returns the page the same way browser_navigate does.",
@@ -170,6 +173,9 @@ func Browser(app *appbrowser.App) Catalog {
 			if e := res.Page.Error; e != nil {
 				res.Page.Error = &dservice.BrowserLoadError{URL: target.Mask(key, e.URL), Code: e.Code}
 			}
+			// A document tab's address reads as the file it shows.
+			res.Page = target.PresentPage(res.Page)
+			res.Text = target.PresentText(res.Text)
 			return browserResult(res), nil
 		},
 		// A contact's turn below the owner's reach sees the chat browser's
@@ -193,6 +199,7 @@ func Browser(app *appbrowser.App) Catalog {
 func callBrowser(ctx context.Context, app *appbrowser.App, convID, tool string, args json.RawMessage) (appbrowser.Result, error) {
 	var in struct {
 		URL        string                  `json:"url"`
+		Path       string                  `json:"path"`
 		Key        string                  `json:"key"`
 		Ref        string                  `json:"ref"`
 		Values     []string                `json:"values"`
@@ -221,6 +228,8 @@ func callBrowser(ctx context.Context, app *appbrowser.App, convID, tool string, 
 	switch tool {
 	case "browser_navigate":
 		return app.Navigate(ctx, convID, in.URL)
+	case "browser_open_file":
+		return app.OpenDocument(ctx, convID, in.Path)
 	case "browser_navigate_back":
 		return appbrowser.Reached(app.History(ctx, convID, -1))
 	case "browser_navigate_forward":
@@ -352,6 +361,9 @@ func callBrowser(ctx context.Context, app *appbrowser.App, convID, tool string, 
 	case "browser_get_annotation":
 		return app.Annotation(ctx, convID, in.AnnotationID)
 	case "browser_close":
+		if dirty, err := app.DirtyDocumentTabs(ctx, convID); err == nil && len(dirty) > 0 {
+			return appbrowser.Result{}, appbrowser.ErrUnsavedEdits
+		}
 		app.Close(convID)
 		return appbrowser.Result{Text: "browser closed"}, nil
 	}
@@ -392,6 +404,13 @@ func callTabs(ctx context.Context, app *appbrowser.App, convID, action, id, url 
 	case "close":
 		if id == "" {
 			return appbrowser.Result{}, fmt.Errorf("id is required to close a tab")
+		}
+		dirty, err := app.DirtyDocumentTabs(ctx, convID)
+		if err != nil {
+			return appbrowser.Result{}, err
+		}
+		if slices.Contains(dirty, id) {
+			return appbrowser.Result{}, appbrowser.ErrUnsavedEdits
 		}
 		if err := app.CloseTab(ctx, convID, id); err != nil {
 			return appbrowser.Result{}, err

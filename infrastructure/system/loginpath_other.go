@@ -139,7 +139,7 @@ func unixEnvironmentDValues(systemDirs []string, home, xdgConfig string, vars ma
 	}
 	sort.Strings(names)
 	out := make(map[string]string, len(vars))
-	maps.Copy(out, vars)
+	expansion := maps.Clone(vars)
 	for _, name := range names {
 		raw, err := os.ReadFile(files[name])
 		if err != nil {
@@ -154,7 +154,8 @@ func unixEnvironmentDValues(systemDirs []string, home, xdgConfig string, vars ma
 			if !ok || !validUnixEnvName(key) {
 				continue
 			}
-			out[key] = expandUnixEnvironmentDValue(value, out)
+			out[key] = expandUnixEnvironmentDValue(value, expansion)
+			expansion[key] = out[key]
 		}
 	}
 	return out

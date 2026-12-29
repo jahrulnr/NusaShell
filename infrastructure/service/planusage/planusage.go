@@ -36,6 +36,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/repository/cursortrust"
 	serviceagent "github.com/jahrulnr/nusashell/infrastructure/service/agent"
 	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
 
 const (
@@ -124,7 +125,7 @@ func New(client *http.Client, files drepo.HostCredentials, opts Options) *Source
 }
 
 // RunCommand is the default process runner: it executes name with args in
-// dir, overlays env entries on the process environment, and returns what
+// dir, overlays env entries on the login environment, and returns what
 // the command wrote to stdout and stderr, each kept to the first
 // maxRunOutput bytes. A context deadline kills the whole process group.
 func RunCommand(ctx context.Context, overlay []string, dir string, name string, args ...string) ([]byte, []byte, error) {
@@ -136,9 +137,7 @@ func RunCommand(ctx context.Context, overlay []string, dir string, name string, 
 // stderr arrive on separate goroutines, so onOutput must be safe for
 // concurrent use and must not keep the slice.
 func RunCommandOutput(ctx context.Context, overlay []string, dir string, onOutput func([]byte), name string, args ...string) ([]byte, []byte, error) {
-	cmd := exec.Command(name, args...)
-	cmd.Dir = dir
-	env := os.Environ()
+	env := system.LoginEnviron(os.Environ())
 	for _, kv := range overlay {
 		key, _, _ := strings.Cut(kv, "=")
 		replaced := false
@@ -153,6 +152,12 @@ func RunCommandOutput(ctx context.Context, overlay []string, dir string, onOutpu
 			env = append(env, kv)
 		}
 	}
+	resolved, err := system.LookPathInEnv(name, env)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s was not found on the login PATH: %w", name, err)
+	}
+	cmd := exec.Command(resolved, args...)
+	cmd.Dir = dir
 	cmd.Env = env
 	// The child gets its own process group so a deadline kill reaches
 	// the whole tree; on Windows KillGroup falls back to taskkill /T.

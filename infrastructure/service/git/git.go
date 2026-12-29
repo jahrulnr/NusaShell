@@ -28,7 +28,7 @@ import (
 // inherits the server's environment, so the owner's git config, credential
 // helpers, and SSH agent apply; NusaShell stores no git credential.
 type Local struct {
-	// Env is the environment git starts with; nil means the server's own.
+	// Env is the environment git starts with; nil means the login environment.
 	Env []string
 	// LookPath finds the git binary; nil uses host Git discovery.
 	LookPath func(string) (string, error)
@@ -301,7 +301,7 @@ func (l Local) Push(ctx context.Context, root string) (string, error) {
 func (l Local) environ() []string {
 	base := l.Env
 	if base == nil {
-		base = os.Environ()
+		base = system.LoginEnviron(os.Environ())
 	}
 	return append(slices.Clone(base),
 		"LC_ALL=C", "LANG=C", "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "GIT_EDITOR=true")

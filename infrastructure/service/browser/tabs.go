@@ -36,11 +36,11 @@ type tabIdentity struct {
 	timezone string
 }
 
-// tabSet is one thread's tabs, all in one profile.
+// tabSet is one thread's tabs, all in one profile. Tab numbers come
+// from the manager's tabSeq so they are never reused within a process.
 type tabSet struct {
 	tabs   []*Session // open order
 	recent []*Session // activation order; the last live one is active
-	next   int        // the last tab number handed out
 }
 
 // publishMode says how a tab joins its thread.
@@ -308,8 +308,8 @@ func (m *Manager) publishTab(conversationID string, s *Session, mode publishMode
 	if mode == publishReplace {
 		replaced, set.tabs, set.recent = set.tabs, nil, nil
 	}
-	set.next++
-	s.tabID = "t" + strconv.Itoa(set.next)
+	m.tabSeq[conversationID]++
+	s.tabID = "t" + strconv.Itoa(m.tabSeq[conversationID])
 	set.tabs = append(set.tabs, s)
 	set.recent = append(set.recent, s)
 	m.mu.Unlock()

@@ -78,6 +78,33 @@ func (app *ConversationApp) OpenFile(ctx context.Context, p Place, path string) 
 	return rc, info, path, nil
 }
 
+// AnchorFile opens path's deepest existing parent as a confined session
+// and answers path relative to it — OpenFile's own resolution rules, so
+// a document's reads, writes, and folder assets stay inside the file's
+// directory on whatever machine the place runs.
+func (app *ConversationApp) AnchorFile(ctx context.Context, p Place, path string) (drepo.WorkspaceSession, string, error) {
+	ws, roots, err := app.Roots(ctx, p)
+	if err != nil {
+		return nil, "", err
+	}
+	abs, err := linkedAbs(ctx, ws, roots, path)
+	if err != nil {
+		return nil, "", err
+	}
+	return ws.OpenAnchor(ctx, abs)
+}
+
+// PlaceMachine is the environment target the place's files live on — ""
+// for this computer — the machine a document capability records.
+func (app *ConversationApp) PlaceMachine(ctx context.Context, p Place) (string, error) {
+	deps := app.depsSnapshot()
+	b, err := placeBinding(ctx, deps, p)
+	if err != nil {
+		return "", err
+	}
+	return b.targetID, nil
+}
+
 // ResolveLinkedPath answers what a linked path is without streaming it.
 // The file case is OpenFile's own arbiter — the host open decides, so a
 // path the preview serves resolves "file" and a live database keeps its

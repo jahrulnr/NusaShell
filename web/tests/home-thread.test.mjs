@@ -511,3 +511,158 @@ test('the header toggle opens the side pane on the last-used tab and closes it',
     assert.equal(toggle().getAttribute('aria-pressed'), 'true');
   } finally { unmount(thread); }
 });
+
+test('the Board stays selected when the first send opens the thread before its project record arrives', async () => {
+  const id = 'c_board_mint';
+  const pid = 'p_board_mint';
+  const info = { id, title: 'New Board thread', projectId: pid };
+  const held = Promise.withResolvers();
+  mockApi({
+    [`GET /api/conversations/${id}/messages`]: { messages: [], effectiveStart: 0, total: 0 },
+    [`GET /api/conversations/${id}/view`]: { view: { document: {} } },
+    [`GET /api/conversations/${id}`]: () => held.promise,
+    [`GET /api/projects/${pid}/tickets`]: { tickets: [], total: 0 },
+  });
+  const home = chat.freshRoom();
+  state.newProjectId = pid;
+  home.sel = { runtime: 'harness', providerId: 'p', modelId: 'chat-1' };
+  home.pane = home.paneLast = 'board';
+  const selected = (host) => host.querySelector('[role="tab"][aria-selected="true"]')?.getAttribute('aria-label');
+  const draft = mount(html`<${HomeView} />`);
+  let thread;
+  try {
+    assert.equal(selected(draft), 'Board');
+    assert.equal(chat.submit(home, 'Work on #1'), true);
+    const send = ws.sent.find((f) => f.type === 'turn.send');
+    assert.equal(send.payload.projectId, pid);
+    ws.serve({ type: 'turn.opened', requestId: send.requestId, conversationId: id, turnId: 't_board', seq: 0, payload: {} });
+    await sleep(30);
+    thread = mount(html`<${ChatView} id=${id} />`);
+    await sleep(30);
+    assert.equal(state.rooms[id].info, null, 'metadata was not held');
+    assert.equal(selected(thread), 'Board', 'switched away from Board during the first thread render');
+    ws.serve({ type: 'turn.completed', requestId: send.requestId, conversationId: id, turnId: 't_board', seq: 1, payload: { userMessagePersisted: true } });
+    await sleep(30);
+    assert.equal(selected(thread), 'Board', 'dropped Board when the turn ended before its metadata arrived');
+    held.resolve(info);
+    await sleep(30);
+    assert.equal(state.rooms[id].info?.projectId, pid);
+    assert.equal(selected(thread), 'Board');
+    assert.equal(state.rooms[id].paneLast, 'board');
+  } finally {
+    held.resolve(info);
+    unmount(draft);
+    if (thread) unmount(thread);
+  }
+});
+
+// #521 follow-up: the draft's own browser was already open when the first
+// send minted the thread. The minted room inherits the draft, so the seen
+// flag must ride on the room — a fresh useBrowser mount must not mistake the
+// owner's browser for one the turn just opened and pull the pane off Board.
+test('the Board stays selected when the draft browser was already open at the first send', async () => {
+  const id = 'c_board_browser';
+  const pid = 'p_board_browser';
+  const info = { id, title: 'New Board thread', projectId: pid };
+  const held = Promise.withResolvers();
+  mockApi({
+    [`GET /api/conversations/${id}/browser`]: { open: true, page: { url: 'https://example.com/' } },
+    [`GET /api/conversations/${id}/messages`]: { messages: [], effectiveStart: 0, total: 0 },
+    [`GET /api/conversations/${id}/view`]: { view: { document: {} } },
+    [`GET /api/conversations/${id}`]: () => held.promise,
+    [`GET /api/projects/${pid}/tickets`]: { tickets: [], total: 0 },
+  });
+  const home = chat.freshRoom();
+  state.newProjectId = pid;
+  home.sel = { runtime: 'harness', providerId: 'p', modelId: 'chat-1' };
+  home.draftBrowserId = id;
+  home.pane = home.paneLast = 'board';
+  const selected = (host) => host.querySelector('[role="tab"][aria-selected="true"]')?.getAttribute('aria-label');
+  const draft = mount(html`<${HomeView} />`);
+  let thread;
+  try {
+    await sleep(30); // the draft's browser read lands: the session is seen open
+    assert.equal(selected(draft), 'Board');
+    assert.equal(chat.submit(home, 'Work on #1'), true);
+    const send = ws.sent.find((f) => f.type === 'turn.send');
+    assert.equal(send.payload.projectId, pid);
+    ws.serve({ type: 'turn.opened', requestId: send.requestId, conversationId: id, turnId: 't_bb', seq: 0, payload: {} });
+    await sleep(30);
+    thread = mount(html`<${ChatView} id=${id} />`);
+    await sleep(30);
+    assert.equal(state.rooms[id].info, null, 'metadata was not held');
+    assert.equal(selected(thread), 'Board', 'the already-seen draft browser pulled the pane to Browser');
+    held.resolve(info);
+    await sleep(30);
+    assert.equal(state.rooms[id].info?.projectId, pid);
+    assert.equal(selected(thread), 'Board');
+  } finally {
+    held.resolve(info);
+    unmount(draft);
+    if (thread) unmount(thread);
+  }
+});
+
+// The same seen flag must not swallow the legitimate jump: a session the
+// running turn opens for the first time still selects the Browser tab.
+test('a browser session the running turn opens still selects the Browser tab', async () => {
+  const id = 'c_browser_turn';
+  const r = threadRoom(id);
+  r.live = {
+    turnId: 't1', requestId: 'r1', conversationId: id, kind: 'send', lastSeq: 0,
+    segments: [], phase: null, usage: null, startedAt: Date.now(), terminal: null, n: 0,
+    userText: 'hi', userRefs: null, userFiles: null, userAnnotations: null, userRecording: null,
+  };
+  let open = false;
+  mockApi({
+    [`GET /api/conversations/${id}/browser`]: () => ({ open, ...(open ? { page: { url: 'https://a.test/' } } : {}) }),
+    [`GET /api/conversations/${id}/messages`]: { messages: [], effectiveStart: 0, total: 0 },
+    [`GET /api/conversations/${id}/view`]: { view: { document: {} } },
+  });
+  const thread = mount(html`<${ChatView} id=${id} />`);
+  try {
+    await tick(); // first read: no session yet, so nothing is "seen"
+    open = true;  // the turn opens one while it runs
+    await sleep(3000); // the busy poll reads it on its next tick
+    assert.equal(r.pane, 'browser', 'the turn-opened session did not bring up the Browser tab');
+    assert.equal(thread.querySelector('[role="tab"][aria-label="Browser"]')?.getAttribute('aria-selected'), 'true');
+  } finally { unmount(thread); }
+});
+
+// #521 follow-up: with the pane closed and Board remembered, the header
+// toggle must keep Board while the thread record is still loading — the
+// project is unknown, not absent, so Board is not "no longer offered" yet.
+test('the panel toggle keeps a remembered Board while the thread record is still loading', async () => {
+  const id = 'c_board_wait';
+  const pid = 'p_board_wait';
+  const info = { id, title: 'Board wait', projectId: pid };
+  const held = Promise.withResolvers();
+  mockApi({
+    [`GET /api/conversations/${id}/messages`]: { messages: [], effectiveStart: 0, total: 0 },
+    [`GET /api/conversations/${id}/view`]: { view: { document: {} } },
+    [`GET /api/conversations/${id}`]: () => held.promise,
+    [`GET /api/projects/${pid}/tickets`]: { tickets: [], total: 0 },
+  });
+  const r = chat.room(id);
+  r.paneLast = 'board';
+  chat.loadInfo(r); // the record read is in flight, held open below
+  const selected = (host) => host.querySelector('[role="tab"][aria-selected="true"]')?.getAttribute('aria-label');
+  const thread = mount(html`<${ChatView} id=${id} />`);
+  try {
+    await tick();
+    const toggle = () => [...thread.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Toggle right panel');
+    assert.ok(toggle(), 'the header has no right-panel toggle');
+    toggle().click();
+    await tick();
+    assert.equal(r.pane, 'board', 'the toggle swapped the remembered Board for Browser while the project was unknown');
+    assert.equal(r.paneLast, 'board');
+    held.resolve(info);
+    await sleep(30);
+    assert.equal(state.rooms[id].info?.projectId, pid);
+    assert.equal(selected(thread), 'Board', 'the pane did not land on Board once the record arrived');
+    assert.equal(r.pane, 'board');
+  } finally {
+    held.resolve(info);
+    unmount(thread);
+  }
+});

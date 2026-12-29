@@ -86,6 +86,7 @@ func (e sshEnvironments) driver(ctx context.Context, targetID string) (appjob.En
 	}
 	bundle := e.local
 	bundle.WorkspaceStore, bundle.DefaultRoot, bundle.MachineName = workspace, root, spec.Name
+	bundle.System = func() string { return e.pool.System(target.ID()) }
 	bundle.Tools = maps.Clone(e.local.Tools)
 	for _, tool := range append(tools, media...) {
 		bundle.Tools[tool.Schema().Name()] = tool

@@ -78,6 +78,10 @@ func (a *App) Annotate(ctx context.Context, convID string, in AnnotateInput) (An
 	if err != nil {
 		return AnnotationPick{}, err
 	}
+	// The saved descriptor is an exit too: a document page's address and
+	// title read as the file it shows, never the capability host.
+	d.PageURL = a.PresentText(d.PageURL)
+	d.Title = a.presentDocTitle(d.Title)
 	marker := max(in.Marker, 1)
 	upload, _, err := a.uploads.Save(ctx, kind.String()+"-"+strconv.Itoa(marker)+".png", "image/png", png)
 	if err != nil {

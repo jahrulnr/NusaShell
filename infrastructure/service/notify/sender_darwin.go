@@ -5,6 +5,7 @@ package notify
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 
@@ -25,7 +26,7 @@ func newDarwinSender(bin, app string, runner ...commandRunner) darwinSender {
 }
 
 func platformSender(app, _ string) dservice.Notifier {
-	bin, err := exec.LookPath("osascript")
+	bin, err := lookPath("osascript")
 	if err != nil {
 		return none{reason: "osascript is not installed"}
 	}
@@ -56,7 +57,9 @@ func (s darwinSender) Notify(ctx context.Context, n dservice.Notification) (dser
 }
 
 func runDarwinCommand(ctx context.Context, bin string, args ...string) ([]byte, error) {
-	return exec.CommandContext(ctx, bin, args...).CombinedOutput()
+	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Env = loginEnviron(os.Environ())
+	return cmd.CombinedOutput()
 }
 
 func appleQuote(s string) string {

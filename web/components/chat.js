@@ -6,7 +6,8 @@ import { useCommands } from '../lib/commands.js';
 import { Icon, Logo } from './icons.js';
 import { cx, Popover, IconButton, Dialog, Button, ErrorBlock, Spinner } from './ui.js';
 import { LogoWave } from './wave.js';
-import { Transcript, RoomLine } from './transcript.js';
+import { Transcript, RoomLine, Markdown } from './transcript.js';
+import { latestReview } from '../lib/turn.js';
 import { useFollow } from '../lib/follow.js';
 import { SetupWizard, needsSetup } from './setup.js';
 import { setupWizardVisible } from '../lib/setup.js';
@@ -15,9 +16,9 @@ import { Composer } from './composer.js';
 import { PersonaChips, personaHeading } from './personas.js';
 import { LabelChip, LinksMenu } from './links.js';
 import { useBrowser } from './browser.js';
-import { SidePane, paneTabs, paneProjectId } from './sidepane.js';
+import { SidePane, paneTabs } from './sidepane.js';
 import { useGitRepos } from '../lib/git.js';
-import { placeParams, remotePlace } from '../lib/place.js';
+import { placeParams, paneProjectId, remotePlace } from '../lib/place.js';
 import { SelectionBar } from './selectionbar.js';
 import { WindowControls } from './window-controls.js';
 
@@ -28,12 +29,16 @@ export function MenuButton() {
 // PaneToggle is the header's one pane control: it closes an open side
 // pane and reopens it on the last tab used (browser when none was, or
 // when that tab is no longer offered here — a kept pane can outlive the
-// folder it belonged to).
+// folder it belonged to). A remembered Board is kept even while the
+// thread's project is still unknown: the record has not landed, so Board
+// is not offered yet — that is a wait, not a removal.
 function PaneToggle({ room: r, pane, setPane }) {
   const remote = remotePlace(r);
   const repos = useGitRepos(placeParams(r), !remote);
-  const offered = paneTabs(paneProjectId(r), repos, remote);
-  const last = r.paneLast && offered.some((t) => t.id === r.paneLast) ? r.paneLast : 'browser';
+  const pid = paneProjectId(r);
+  const offered = paneTabs(pid, repos, remote);
+  const known = offered.some((t) => t.id === r.paneLast) || (r.paneLast === 'board' && pid === undefined);
+  const last = r.paneLast && known ? r.paneLast : 'browser';
   return html`<${IconButton} icon="panelRight" size=${15} label="Toggle right panel" title="Right panel"
     aria-pressed=${!!pane} active=${!!pane}
     onClick=${() => setPane(pane ? null : last)} />`;
@@ -209,6 +214,47 @@ export function ChatView({ id }) {
   </div>`;
 }
 
+// The Critic is a one-shot, not a room that accepts messages. Open uses the
+// lead's normal room subscription to show the recorded exchange in order.
+export function CriticConversation({ id }) {
+  useStore();
+  const r = room(id);
+  const review = r.infoStatus === 'notfound' ? null : latestReview(r);
+  const view = review?.view;
+  const back = '#/c/' + encodeURIComponent(id);
+  const error = r.hist.status === 'error' ? r.hist.error : r.infoStatus === 'error' ? r.infoError : '';
+  return html`<div class="flex flex-col h-full min-w-0">
+    <header class="flex items-center gap-2 h-12 px-2 sm:px-4 border-b border-line window-drag shrink-0">
+      <${MenuButton} />
+      <h1 class="font-semibold text-lg min-w-0 truncate flex-1">Critic conversation</h1>
+      <a href=${back} class="text-xs text-accent hover:underline shrink-0 px-1 py-2">Lead thread</a>
+      <${WindowControls} />
+    </header>
+    <div class="flex-1 min-h-0 overflow-y-auto">
+      <div class="mx-auto w-full max-w-3xl px-4 sm:px-6 py-4 flex flex-col gap-4">
+        ${review ? html`
+          ${view.message && html`<section class="min-w-0 ml-auto max-w-full rounded-xl bg-raised px-4 py-3">
+            <h2 class="text-xs text-muted mb-1.5">Lead · Sent to the critic</h2>
+            <${Markdown} text=${view.message} room=${r} />
+          </section>`}
+          <section class="min-w-0">
+            <h2 class="text-xs text-muted mb-1.5" role="status">${review.state === 'stopped' ? 'Critic stopped' : view.verb}</h2>
+            ${view.critique ? html`
+              <${Markdown} text=${view.critique} room=${r} />
+              ${view.cut && html`<p class="text-xs text-warn mt-2">The review was longer than this; the rest was cut.</p>`}`
+              : html`<p class="text-sm text-muted whitespace-pre-wrap break-words">${review.state === 'stopped' ? 'The review stopped when the turn ended.' : view.note || (review.state === 'running' ? 'The critic is still working…' : 'No result recorded.')}</p>`}
+          </section>`
+          : r.infoStatus === 'notfound' ? html`<p class="text-sm text-muted">Lead thread not found.</p>`
+            : error ? html`<${ErrorBlock} title="Could not load the review" message=${error} onRetry=${() => openRoom(id)} />`
+              : r.hist.status === 'loading' ? html`<div role="status" aria-label="Loading the review" class="space-y-4">
+                  <div class="skeleton h-14 w-2/3 ml-auto rounded-xl"></div><div class="skeleton h-8 w-1/2 rounded-lg"></div>
+                </div>`
+                : html`<p class="text-sm text-muted">No critic review is available in this thread.</p>`}
+      </div>
+    </div>
+  </div>`;
+}
+
 // SidekickStrip marks a fusion's sidekick thread: it is reached from its
 // lead, stays out of the thread list, and what the owner types here goes to
 // the sidekick directly — the lead does not see it.
@@ -305,7 +351,7 @@ function StudioTasks({ room }) {
 
 export function HomeView() {
   const s = useStore();
-  const r = freshRoom();
+  const r = s.mintingRoom || freshRoom();
   const recent = s.convs.items.slice(0, 4);
   const [held, setHeld] = useState(false);
   // A key sign-in callback parks its result for the wizard; it is taken
@@ -335,7 +381,7 @@ export function HomeView() {
   // landed yet, and the fresh room the store now holds is empty. Either way
   // the empty state gives way to the same Transcript the thread renders, in
   // the same container, so the swap paints one uninterrupted frame.
-  const shown = r.live || r.pendingOpen ? r : state.mintingRoom?.live ? state.mintingRoom : null;
+  const shown = r.live || r.pendingOpen;
   // The empty home is a page to read from its top; only a conversation follows,
   // from its first message on, wherever the home was scrolled.
   const follow = useFollow(scroller, { key: shown ? r.key : '', enabled: controls && !!shown });
@@ -353,7 +399,7 @@ export function HomeView() {
       </div>`}
       ${controls && html`<div ref=${scroller} class="flex-1 min-h-0 overflow-y-auto" style="overflow-anchor:none">
         ${shown
-          ? html`<div class="mx-auto w-full max-w-3xl px-4 sm:px-6"><div class="fade-in"><${Transcript} room=${shown} scroller=${scroller} away=${follow.away} /></div></div>`
+          ? html`<div class="mx-auto w-full max-w-3xl px-4 sm:px-6"><div class="fade-in"><${Transcript} room=${r} scroller=${scroller} away=${follow.away} /></div></div>`
           : html`<div class="min-h-full flex flex-col mx-auto w-full max-w-3xl px-4 sm:px-6">
           <div data-home-empty class="flex-1 flex flex-col justify-center py-10">
             ${!r.sideOf && html`<div class="flex justify-center mb-5">
@@ -421,7 +467,7 @@ export function HomeView() {
           <${IconButton} icon="x" size=${14} label="Discard the side chat" class="size-7 shrink-0"
             onClick=${() => { r.sideOf = null; r.draft = ''; r.refs = []; r.lostRefs = []; r.quotes = []; emit(); }} />
         </div>`}
-        <${Composer} room=${shown || r} />
+        <${Composer} room=${r} />
       </div>`}
     </div>
     <${SidePane} room=${r} browser=${browser} pane=${pane} setPane=${setPane} />

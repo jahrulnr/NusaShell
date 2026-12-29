@@ -514,7 +514,7 @@ export function Dialog({ open, onClose, title, children, footer, backdrop = fals
   // content area is positioned so sr-only text in it cannot stretch the dialog.
   const outside = (e) => { if (backdrop && e.target === ref.current) onClose(); };
   const width = size === 'wide' ? 'w-[min(1100px,calc(100vw-24px))]' : 'w-[min(640px,calc(100vw-24px))]';
-  return html`<dialog ref=${ref} tabindex="-1" onClose=${onClose} onCancel=${(e) => { e.preventDefault(); onClose(); }} onClick=${outside}
+  return html`<dialog ref=${ref} tabindex="-1" aria-label=${typeof title === 'string' ? title : null} onClose=${(e) => { if (!e.currentTarget.open) onClose(e); }} onCancel=${(e) => { e.preventDefault(); onClose(); }} onClick=${outside}
     class=${cx('bg-panel box-content text-fg outline-none border border-line rounded-2xl shadow-pop p-0 backdrop:bg-black/50 max-h-[min(85dvh,900px)] m-auto', width, cls)}>
     ${open && html`<div class=${cx('flex flex-col max-h-[min(85dvh,900px)]', contentClass)}>
       <header class="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-line">

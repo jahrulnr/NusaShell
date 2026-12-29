@@ -17,17 +17,20 @@ import (
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
 
 // Spawn starts a stdio server and returns its stdin/stdout as one stream.
 // Closing the stream ends the process. Its stderr is discarded into a
 // small tail kept for errors.
 func Spawn(command string, args []string, env map[string]string) (io.ReadWriteCloser, error) {
-	cmd := exec.Command(command, args...)
-	cmd.Env = os.Environ()
-	for k, v := range env {
-		cmd.Env = append(cmd.Env, k+"="+v)
+	childEnv := system.MergeEnv(system.LoginEnviron(os.Environ()), env)
+	resolved, err := system.LookPathInEnv(command, childEnv)
+	if err != nil {
+		return nil, fmt.Errorf("start %s: executable file not found in the login PATH", command)
 	}
+	cmd := exec.Command(resolved, args...)
+	cmd.Env = childEnv
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err

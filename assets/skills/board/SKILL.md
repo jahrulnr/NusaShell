@@ -46,13 +46,24 @@ For large requests, decompose first. Ticket the units that can be handed off or 
 - **Non-goals:** State what is intentionally outside the ticket so it can be completed without speculative work.
 - **Acceptance criteria:** Describe observable pass conditions and the real end-to-end evidence to attach: for example, a transcript, a rendered UI capture, or an actual request and resulting record. Green tests support the evidence; they don't replace it.
 
-### Attach relevant skills
+### Link relevant skills
 
-Before creating a project ticket, discover skills through the active runtime's native mechanism. Consider built-in, user/global, workspace/project, and harness- or agent-specific skills; don't hard-code one catalog or assume skills live only in a built-in directory. Include skills explicitly named by the owner when an exact path is supplied or surfaced by the runtime, plus skills that directly guide the assignee's implementation or verification. Don't attach skills based on loose keyword overlap or guess paths.
+Before creating a project ticket, discover skills through the active runtime's native mechanism. Consider built-in, user/global, workspace/project, and harness- or agent-specific skills; don't hard-code one catalog or assume skills live only in a built-in directory. Include skills the owner names, plus skills that directly guide the assignee's implementation or verification. Don't add skills on loose keyword overlap.
 
-Pass each selected skill's exact entrypoint file (for example, `SKILL.md` or the runtime's native skill/rule file) to the active board integration's ticket-creation operation using its file-attachment input. Use the exact workspace or absolute path surfaced by the runtime or supplied by the owner. Attach referenced supporting files only when needed to apply the skill. The board accepts up to 10 files of 25 MB each. Add a `Relevant skills` subsection to the ticket description with each exact skill name and a short reason it applies. Attachments complement the task description; they don't replace the goal, requirements, or acceptance criteria. If no skill is owner-named or directly applicable, omit both the subsection and the attachments.
+End the description with a `## Relevant skills` section. Give each skill one bullet: a Markdown link from its exact name to the absolute path of its entrypoint file, then a short reason. Keep the backticks around the name; NusaShell reads the names from them.
 
-When starting an assigned ticket, open it through the active board integration and read its attached skill files using the local paths exposed with the ticket; don't make the assignee search its runtime's skill locations to rediscover them. If a relevant skill is identified after ticket creation, attach its file through the board's comment operation using its file-attachment input, and name it in the comment. If attachment fails, state the exact skill name and path in the ticket or comment, and say that it was not attached.
+```markdown
+## Relevant skills
+
+- [`coding-workflow`](/absolute/path/to/coding-workflow/SKILL.md): this changes code and UI.
+- [`house-style`](</path with spaces/house-style/SKILL.md>): the copy follows the house style.
+```
+
+Take the path from the runtime: the skills catalog, the `file` field the `skill` MCP server returns, or the path the owner gave. Never guess it. If you cannot find it, write the name without a link and say the path is unknown, so the assignee does not trust a wrong one. If no skill applies, omit the section.
+
+Do not attach skill files to the ticket. They are already on this machine, and an attached copy goes stale when the skill changes.
+
+When starting an assigned ticket, open each linked skill file before you act; don't search for it by name. If a link does not open, read the skill by name through your runtime's skill tool, and say so in a comment if that fails too. If a relevant skill turns up after the ticket was created, link it in a comment the same way.
 
 ## Update only the fields you intend to change
 

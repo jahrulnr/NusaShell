@@ -26,10 +26,12 @@ func OwnBrowser(ctx context.Context) bool {
 }
 
 // ownBrowserTools act on things only the owner's browser has: named
-// profiles, the login vault, page marks, and a watching owner to lock out.
+// profiles, the login vault, page marks, a watching owner to lock out,
+// and the owner's own files — a contact's browser never opens them.
 var ownBrowserTools = map[string]bool{
 	"browser_profile": true, "browser_vault_fill": true,
 	"browser_get_annotation": true, "browser_lock": true,
+	"browser_open_file": true,
 }
 
 // OwnBrowserTool reports whether a browser tool works only in the owner's

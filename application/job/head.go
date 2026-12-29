@@ -24,6 +24,7 @@ import (
 const (
 	headModel     = "model" // working notes for the turn's model lineage
 	headPersona   = "persona"
+	headSides     = "sides"
 	headProject   = "project"
 	headSkills    = "skills" // the section name is also the catalog tool's
 	headWorkspace = "workspace"
@@ -119,7 +120,7 @@ func (d Deps) HeadPrompt(ctx context.Context, conv *aggregate.Conversation, driv
 // headSections renders the room's standing sections in head order under
 // the context it is given — the canonical unscoped view for committed
 // state, the turn's own view for what this audience's prompt may carry:
-// model notes, persona, project, skills, workspace, the pinned context records, every
+// model notes, persona, fusion sides, project, skills, workspace, the pinned context records, every
 // other admitted tool-context record by name, then the two computed
 // inventories. failed names a section this call could not evaluate (only
 // the skills catalog can fail soft): its announced baseline must survive,
@@ -139,6 +140,13 @@ func (d Deps) headSections(ctx context.Context, conv *aggregate.Conversation, dr
 	if persona != "" {
 		sections = append(sections, headSection{headPersona, persona, nil})
 	}
+	sides, err := d.SideNotes(ctx, conv)
+	if err != nil {
+		return nil, nil, err
+	}
+	if sides != "" {
+		sections = append(sections, headSection{headSides, sides, nil})
+	}
 	instructions, err := d.ProjectInstructions(ctx, conv)
 	if err != nil {
 		return nil, nil, err
@@ -153,16 +161,18 @@ func (d Deps) headSections(ctx context.Context, conv *aggregate.Conversation, dr
 	if skills.text != "" {
 		sections = append(sections, skills)
 	}
+	// The records render before the workspace section: on another machine
+	// they are what connects, and the section says what that machine runs.
+	records, err := headContextRecords(ctx, driver)
+	if err != nil {
+		return nil, nil, err
+	}
 	// The workspace binding keeps the pin's audience rule: a confined
 	// turn that may not read the workspace sees no directory to cite.
 	dir := dservice.WorkspaceDir(ctx)
 	rules, scoped := dservice.ContactAccessFrom(ctx)
 	if !scoped || rules.Unrestricted() || (dir != "" && rules.AllowsTool(valueobject.AccessReadWorkspace)) {
-		sections = append(sections, headSection{headWorkspace, workspaceSectionText(dir, dservice.Machine(ctx), dservice.ExtraFolders(ctx)), nil})
-	}
-	records, err := headContextRecords(ctx, driver)
-	if err != nil {
-		return nil, nil, err
+		sections = append(sections, headSection{headWorkspace, workspaceSectionText(dir, dservice.Machine(ctx), driver.MachineSystem(), dservice.ExtraFolders(ctx)), nil})
 	}
 	sections = append(sections, records...)
 	if text := mcpInventoryText(ctx, conv); text != "" {
@@ -245,9 +255,10 @@ func headSkillsVisible(ctx context.Context, driver EnvironmentDriver) bool {
 
 // workspaceSectionText is the workspace section's content — the same
 // sentence the retired workspace pin recorded, extras and "(unset)"
-// included. A room on another machine is told so, with the one thing that
-// differs: what NusaShell itself saves stays with the owner.
-func workspaceSectionText(dir, machine string, extra []string) string {
+// included. A room on another machine is told so, which shell its commands
+// meet there, and what stays on the owner's computer, out of its reach.
+// system is "" until a connection has learned it.
+func workspaceSectionText(dir, machine, system string, extra []string) string {
 	shown := dir
 	if shown == "" {
 		shown = "(unset)"
@@ -256,7 +267,14 @@ func workspaceSectionText(dir, machine string, extra []string) string {
 		shown += "; also reachable by absolute path: " + strings.Join(extra, ", ")
 	}
 	if machine != "" {
-		return "workspace changed to " + shown + " on the SSH machine " + strconv.Quote(machine) + ".\nFile tools and exec work on that machine, and ~ is the account's home there. Commands run there in /bin/sh, or in cmd.exe when that machine is Windows, whose paths look like C:\\Users\\name. Files NusaShell itself saves for this thread (the owner's attachments, generated media, the full output of a long command) stay on the owner's machine: the file tools read them at the paths they are given with, read-only, and exec does not see them. Skills, memory, the browser, and MCP servers also run on the owner's machine."
+		shell := "Commands run there in /bin/sh, or in cmd.exe when that machine is Windows, whose paths look like C:\\Users\\name."
+		switch {
+		case strings.HasPrefix(system, "Windows"):
+			shell = "It runs " + system + ": commands run in cmd.exe, not a POSIX shell, and paths look like C:\\Users\\name."
+		case system != "":
+			shell = "It runs " + system + ": commands run in /bin/sh."
+		}
+		return "workspace changed to " + shown + " on the SSH machine " + strconv.Quote(machine) + ".\nFile tools and exec work on that machine, and ~ is the account's home there. " + shell + " NusaShell itself, skills, memory, the browser, and MCP servers run on the owner's computer, not on that machine. Files NusaShell saves for this thread (the owner's attachments, generated media, the full output of a long command) stay on the owner's computer: the file tools read them at the paths they are given with, read-only, and exec does not see them. No other file, project, or repository on the owner's computer is within reach of the file tools or exec; work that needs one belongs in a thread on that computer, which conversation_spawn opens."
 	}
 	return "workspace changed to " + shown
 }
@@ -318,23 +336,25 @@ func sectionRank(name string) int {
 		return 0
 	case headPersona:
 		return 1
-	case headProject:
+	case headSides:
 		return 2
-	case headSkills:
+	case headProject:
 		return 3
-	case headWorkspace:
+	case headSkills:
 		return 4
+	case headWorkspace:
+		return 5
 	case mcpInventoryTool:
-		return 9
-	case builtinInventoryTool:
 		return 10
+	case builtinInventoryTool:
+		return 11
 	}
 	for i, pinned := range contextSectionPinned {
 		if name == pinned {
-			return 5 + i
+			return 6 + i
 		}
 	}
-	return 8
+	return 9
 }
 
 // joinHead renders the system prompt the aggregate carries: the base
@@ -357,7 +377,7 @@ func joinHead(base string, sections []headSection) string {
 // context block so the model can tell it from prose.
 func headBlock(s headSection) string {
 	switch s.name {
-	case headModel, headPersona, headProject:
+	case headModel, headPersona, headSides, headProject:
 		return s.text
 	case headSkills:
 		return "# Skills\n\n" + s.text

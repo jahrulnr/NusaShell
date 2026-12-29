@@ -21,6 +21,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	"github.com/jahrulnr/nusashell/infrastructure/service/tool/terminal"
 	"github.com/jahrulnr/nusashell/infrastructure/service/workload"
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
 
 const (
@@ -83,7 +84,7 @@ func (r *Runner) Run(ctx context.Context, req dservice.HookRunRequest) dservice.
 	if req.Dir != "" {
 		cmd.Dir = req.Dir
 	}
-	base := os.Environ()
+	base := system.LoginEnviron(os.Environ())
 	if r.env != nil {
 		base = r.env.Environ()
 	}

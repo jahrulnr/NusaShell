@@ -39,6 +39,10 @@ type Service interface {
 	// OpenTab opens a tab on url — or activates the one already holding it
 	// when reuse says so — and reports whether a tab was opened.
 	OpenTab(ctx context.Context, convID, url string, reuse bool) (bool, error)
+	// OpenDocumentTab opens a local file's document tab for the owner —
+	// the held one selected, else a new one — and reports whether a tab
+	// was opened.
+	OpenDocumentTab(ctx context.Context, convID, path string) (bool, error)
 	SelectTab(ctx context.Context, convID, id string) (appbrowser.Result, error)
 	CloseTab(ctx context.Context, convID, id string) error
 	Profiles() []dservice.BrowserProfile
@@ -341,20 +345,33 @@ func (s *server) tabIcon(c *gin.Context) {
 	c.Data(http.StatusOK, icon.MediaType, icon.Data)
 }
 
-// newTab opens a tab, on the address given if any, and answers the state
-// with it active. With reuse, a tab already holding the address becomes
-// active instead, and the answer is 200 rather than 201. The load is not
-// waited on, so a slow page answers at once; when the thread has no
-// browser yet the tab becomes its first. The body is optional.
+// newTab opens a tab, on the address or file given, and answers the
+// state with it active. With reuse, a tab already holding the address
+// becomes active instead, and the answer is 200 rather than 201. The
+// load is not waited on, so a slow page answers at once; when the
+// thread has no browser yet the tab becomes its first. The body names
+// exactly one of url or path.
 func (s *server) newTab(c *gin.Context) {
 	var body struct {
 		URL   string `json:"url"`
+		Path  string `json:"path"`
 		Reuse bool   `json:"reuse"`
 	}
 	if c.Request.ContentLength != 0 && !transport.DecodeJSON(c, &body) {
 		return
 	}
-	opened, err := s.svc.OpenTab(c.Request.Context(), c.Param("id"), body.URL, body.Reuse)
+	if body.URL != "" && body.Path != "" {
+		transport.WriteProblem(c, http.StatusBadRequest, "invalid_argument",
+			"Send either a url or a path.")
+		return
+	}
+	var opened bool
+	var err error
+	if body.Path != "" {
+		opened, err = s.svc.OpenDocumentTab(c.Request.Context(), c.Param("id"), body.Path)
+	} else {
+		opened, err = s.svc.OpenTab(c.Request.Context(), c.Param("id"), body.URL, body.Reuse)
+	}
 	if err != nil {
 		transport.RespondError(c, err)
 		return

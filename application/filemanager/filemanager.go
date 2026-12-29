@@ -9,8 +9,6 @@ package filemanager
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -26,6 +24,7 @@ import (
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
@@ -33,8 +32,6 @@ import (
 const (
 	// maxPaths is the contract's per-request entry cap.
 	maxPaths = 1000
-	// textMaxBytes caps a text file body — 1 MiB.
-	textMaxBytes = 1 << 20
 	// uploadMaxBytes caps an uploaded body — 4 GiB.
 	uploadMaxBytes = 4 << 30
 	// fileNameMax mirrors the name rule's byte cap for keep-both naming.
@@ -807,17 +804,17 @@ func (a *App) ReadText(ctx context.Context, path string) (TextFile, error) {
 	if !info.Mode().IsRegular() {
 		return TextFile{}, notText(p)
 	}
-	if info.Size() > textMaxBytes {
+	if info.Size() > dservice.TextMaxBytes {
 		return TextFile{}, apperror.New(http.StatusRequestEntityTooLarge, "file is larger than 1 MiB", nil)
 	}
-	data, err := a.fm.ReadFile(p, textMaxBytes)
+	data, err := a.fm.ReadFile(p, dservice.TextMaxBytes)
 	if err != nil {
 		return TextFile{}, a.ioErr(err, p, "read")
 	}
-	if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
+	if !dservice.TextBytes(data) {
 		return TextFile{}, notText(p)
 	}
-	return TextFile{Path: p, Text: string(data), Digest: digestOf(data)}, nil
+	return TextFile{Path: p, Text: string(data), Digest: dservice.Revision(data)}, nil
 }
 
 // WriteText saves text over path atomically — but only when the file's
@@ -840,7 +837,7 @@ func (a *App) WriteText(ctx context.Context, path, text, digest string) (TextFil
 	if !info.Mode().IsRegular() {
 		return TextFile{}, notText(p)
 	}
-	if len(text) > textMaxBytes {
+	if len(text) > dservice.TextMaxBytes {
 		return TextFile{}, apperror.New(http.StatusRequestEntityTooLarge, "text is larger than 1 MiB", nil)
 	}
 	if strings.IndexByte(text, 0) >= 0 {
@@ -849,23 +846,23 @@ func (a *App) WriteText(ctx context.Context, path, text, digest string) (TextFil
 
 	// A file already past the text cap cannot be verified against the
 	// digest — it is file_changed from the stat alone.
-	if info.Size() > textMaxBytes {
+	if info.Size() > dservice.TextMaxBytes {
 		return TextFile{}, fileChanged(p)
 	}
-	current, err := a.fm.ReadFile(p, textMaxBytes)
+	current, err := a.fm.ReadFile(p, dservice.TextMaxBytes)
 	if err != nil {
 		if errors.Is(err, drepo.ErrTooLarge) {
 			return TextFile{}, fileChanged(p)
 		}
 		return TextFile{}, a.ioErr(err, p, "read")
 	}
-	if digestOf(current) != digest {
+	if dservice.Revision(current) != digest {
 		return TextFile{}, fileChanged(p)
 	}
 	if err := a.fm.WriteFile(p, []byte(text)); err != nil {
 		return TextFile{}, a.ioErr(err, p, "write")
 	}
-	return TextFile{Path: p, Text: text, Digest: digestOf([]byte(text))}, nil
+	return TextFile{Path: p, Text: text, Digest: dservice.Revision([]byte(text))}, nil
 }
 
 // CodeWorkspaceImport is the successful read of one workspace file: the
@@ -979,7 +976,7 @@ func (a *App) WriteCodeWorkspace(ctx context.Context, in CodeWorkspaceSave) (str
 		if err != nil {
 			return "", err
 		}
-		if len(data) > textMaxBytes {
+		if len(data) > dservice.TextMaxBytes {
 			return "", apperror.New(http.StatusRequestEntityTooLarge, "workspace file is larger than 1 MiB", nil)
 		}
 		if _, err := a.Upload(ctx, dir, fn.String(), "fail", bytes.NewReader(data)); err != nil {
@@ -1004,7 +1001,7 @@ func (a *App) WriteCodeWorkspace(ctx context.Context, in CodeWorkspaceSave) (str
 	if err != nil {
 		return "", apperror.New(http.StatusBadRequest, "the existing workspace file is malformed", err)
 	}
-	if len(data) > textMaxBytes {
+	if len(data) > dservice.TextMaxBytes {
 		return "", apperror.New(http.StatusRequestEntityTooLarge, "workspace file is larger than 1 MiB", nil)
 	}
 	if _, err := a.WriteText(ctx, target, string(data), in.Digest); err != nil {
@@ -1247,11 +1244,6 @@ func (a *App) fold(p string) string {
 func isFSRoot(p string) bool {
 	rest := strings.TrimPrefix(p, filepath.VolumeName(p))
 	return len(rest) == 1 && (rest[0] == '/' || rest[0] == '\\')
-}
-
-func digestOf(data []byte) string {
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
 }
 
 func interrupted(err error) apperror.IAppError {

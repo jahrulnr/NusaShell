@@ -5,11 +5,14 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
 
 	"github.com/go-audio/wav"
+
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
 
 // sampleRate is whisper.cpp's required input rate.
@@ -37,7 +40,7 @@ func decodeWavInProcess(data []byte) ([]float32, error) {
 // soft dependency: missing ffmpeg surfaces as one actionable error,
 // never a fatal build-time link.
 func decodeViaFFmpegInt16(ctx context.Context, data []byte) ([]int16, error) {
-	ffmpegPath, lookErr := exec.LookPath("ffmpeg")
+	ffmpegPath, lookErr := lookPath("ffmpeg")
 	if lookErr != nil {
 		return nil, fmt.Errorf("Offline transcription needs a WAV recording or ffmpeg on PATH.")
 	}
@@ -49,6 +52,7 @@ func decodeViaFFmpegInt16(ctx context.Context, data []byte) ([]int16, error) {
 		"-i", "pipe:0",
 		"-f", "s16le", "-ar", "16000", "-ac", "1", "pipe:1",
 	)
+	cmd.Env = system.LoginEnviron(os.Environ())
 	cmd.Stdin = bytes.NewReader(data)
 	var out bytes.Buffer
 	cmd.Stdout = &out

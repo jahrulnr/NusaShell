@@ -2,11 +2,9 @@ package appcontrol
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
@@ -24,19 +22,10 @@ type Critic interface {
 // UseCritic wires the use case the critic tool runs its review through.
 func (a *App) UseCritic(critic Critic) { a.critic = critic }
 
-// Limits of one critic review.
-const (
-	// maxCriticCritique bounds the critique text a result carries, in bytes.
-	maxCriticCritique = 32000
-	// criticTick is how often a parked critic wait re-reads new input and the
-	// clock: the review runs on its own goroutine and closes done when it
-	// ends, which the wait selects on directly.
-	criticTick = 500 * time.Millisecond
-)
-
-// criticReviewLimit is how long one review may run before it is cut off as
-// failed — a variable so a test can prove the cap without twenty minutes.
-var criticReviewLimit = 20 * time.Minute
+// criticTick is how often a parked critic wait re-reads new input and the
+// clock: the review runs on its own goroutine and closes done when it
+// ends, which the wait selects on directly.
+const criticTick = 500 * time.Millisecond
 
 // criticWait is the wait window and progress rule one critic wait runs with —
 // waitWindow, snapshotted when the call starts like the sidekick's. A
@@ -187,7 +176,7 @@ func (a *App) Critic(ctx context.Context, self string, in CriticInput, keepAlive
 	if a.critics == nil {
 		a.critics = map[string]*criticReview{}
 	}
-	revCtx, cancel := context.WithTimeout(a.ctx, criticReviewLimit)
+	revCtx, cancel := context.WithCancel(a.ctx)
 	rev = &criticReview{key: key, checkpoint: checkpoint, runtime: sideRuntime(criticSide), done: make(chan struct{}), cancel: cancel}
 	a.critics[self] = rev
 	a.mu.Unlock()
@@ -205,12 +194,6 @@ func (a *App) runCritic(ctx context.Context, cancel context.CancelFunc, lead str
 		Checkpoint:         checkpoint,
 		Message:            message,
 	})
-	// The cap is the review's own outcome: a review cut off at its deadline
-	// failed because it took too long, whatever the use case answered when
-	// its context died.
-	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		err = errors.New("the review took longer than 20 minutes")
-	}
 	a.mu.Lock()
 	rev.text, rev.err, rev.finished = text, err, true
 	a.mu.Unlock()
@@ -277,27 +260,7 @@ func criticAnswer(rev *criticReview) map[string]any {
 			"next":  "Go on without this review and tell the owner that it did not happen, and why.",
 		}
 	}
-	out := map[string]any{"status": "completed", "checkpoint": rev.checkpoint, "runtime": rev.runtime}
-	critique := rev.text
-	if cut, cutOff := cutCritique(critique, maxCriticCritique); cutOff {
-		critique = cut
-		out["critiqueCut"] = true
-	}
-	out["critique"] = critique
-	return out
-}
-
-// cutCritique bounds s to n bytes without splitting a UTF-8 rune, and
-// reports whether anything was left out.
-func cutCritique(s string, n int) (string, bool) {
-	if len(s) <= n {
-		return s, false
-	}
-	cut := n
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut], true
+	return map[string]any{"status": "completed", "checkpoint": rev.checkpoint, "runtime": rev.runtime, "critique": rev.text}
 }
 
 // endCritic forgets a lead's critic review when the lead's turn ends: a

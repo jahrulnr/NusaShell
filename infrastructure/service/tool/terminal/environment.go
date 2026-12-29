@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
 
 // LocalEnvironment supplies the private Python launchers without mutating
@@ -15,14 +16,15 @@ type LocalEnvironment struct {
 }
 
 func (e LocalEnvironment) Environ() []string {
-	// Python launchers precede host PATH so a missing or incomplete host
-	// Python is resolved by the lazy bootstrap.
+	// Python launchers precede the login PATH so a missing or incomplete host
+	// Python is resolved by the lazy bootstrap. The login PATH is rebuilt here
+	// because a service keeps the PATH snapshot from its own start.
 	var paths []string
 	if e.Storage != "" {
 		paths = append(paths, filepath.Join(e.Storage, "runtimes", "bin"))
 	}
 	var env []string
-	for _, kv := range os.Environ() {
+	for _, kv := range system.LoginEnviron(os.Environ()) {
 		key, value, _ := strings.Cut(kv, "=")
 		switch {
 		case strings.EqualFold(key, "PATH"):

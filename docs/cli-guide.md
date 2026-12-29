@@ -1810,10 +1810,12 @@ and a container must
 
 On Linux, `serve install` deliberately does not copy the installer's shell
 `PATH` into the service unit; the daemon receives the service manager's normal
-environment instead of a frozen snapshot. Agent detection, agent launch, and
-ACP `terminal/create` reconstruct the login `PATH` when they need it from the
-standard user and system bin directories (`~/.local/bin`, `~/bin`, `~/go/bin`,
-`~/.local/go/bin`, `~/.cargo/bin`, `~/.bun/bin`, `~/.opencode/bin`), the active
+environment instead of a frozen snapshot. Host programs NusaShell launches —
+agent detection and launch, MCP stdio servers, plugin checks, terminal
+commands, browser and sign-in helpers, and Git/npm helpers — reconstruct the
+login `PATH` when they need it from the standard user and system bin
+directories (`~/.local/bin`, `~/bin`, `~/go/bin`, `~/.local/go/bin`,
+`~/.cargo/bin`, `~/.bun/bin`, `~/.opencode/bin`), the active
 nvm Node, and the service environment as one additional source. A user who
 keeps other directories in `~/.config/environment.d/*.conf` can add them there;
 that file is optional and nothing requires it. On macOS the reconstruction also

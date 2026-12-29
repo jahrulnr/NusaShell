@@ -336,6 +336,12 @@ func WithFusions(fusions drepo.Fusion) Option {
 	return func(app *ConversationApp) { app.deps.Fusions = fusions }
 }
 
+// WithModelInputs sets the public model database lookup the fusion side
+// notes fall back to; nil knows nothing.
+func WithModelInputs(lookup func(ctx context.Context, modelID string) (match string, inputs []enum.Modality)) Option {
+	return func(app *ConversationApp) { app.deps.ModelInputs = lookup }
+}
+
 // WithHooks registers the lifecycle hooks (ADR-0023): the port that answers
 // the hook set a turn starts from — the owner's file with the plugins the
 // owner allowed (§9) — the runner that executes its commands on this host,

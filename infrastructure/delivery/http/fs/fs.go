@@ -33,10 +33,6 @@ import (
 // maxEntries bounds one browse listing — picker feeds stay small.
 const maxEntries = 1000
 
-// textBodyLimit caps the PUT /fs/text body: 1 MiB of text survives JSON
-// escaping with room to spare.
-const textBodyLimit = 8 << 20
-
 type browseDTO struct {
 	Path      string     `json:"path"`
 	Parent    string     `json:"parent,omitempty"`
@@ -313,7 +309,7 @@ func writeText(c *gin.Context, files *filemanager.App) {
 		Text   string `json:"text"`
 		Digest string `json:"digest"`
 	}
-	if !transport.DecodeJSONLimit(c, &in, textBodyLimit, "request body exceeds 8 MiB") {
+	if !transport.DecodeJSONLimit(c, &in, transport.TextBodyLimit, "request body exceeds 8 MiB") {
 		return
 	}
 	t, err := files.WriteText(c.Request.Context(), in.Path, in.Text, in.Digest)
@@ -368,7 +364,7 @@ func writeCodeWorkspace(c *gin.Context, files *filemanager.App) {
 		Nusashell *workspaceProjectDTO `json:"nusashell"`
 		Digest    string               `json:"digest,omitempty"`
 	}
-	if !transport.DecodeJSONLimit(c, &in, textBodyLimit, "request body exceeds 8 MiB") {
+	if !transport.DecodeJSONLimit(c, &in, transport.TextBodyLimit, "request body exceeds 8 MiB") {
 		return
 	}
 	if in.Nusashell == nil {

@@ -2,7 +2,6 @@ package appplugin
 
 import (
 	"context"
-	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -293,7 +292,7 @@ func (a *App) programServers(p *aggregate.Plugin, app *valueobject.PluginApp) []
 	out := make([]ProgramServerView, 0, len(names))
 	for _, name := range names {
 		raw := manifest.Components.MCPServers[name]
-		launched := raw.Launch(vars, os.Environ())
+		launched := raw.Launch(vars, a.launchEnviron())
 		for _, arg := range app.Args(name, vars.Config) {
 			launched.Args = append(launched.Args, vars.Expand(arg))
 		}
@@ -388,9 +387,9 @@ func (a *App) runPluginCheck(ctx context.Context, p *aggregate.Plugin, values va
 	vars.Config = values
 	vars.Program = command
 	server := p.Manifest().Components.MCPServers[app.Check.Server]
-	launched := server.Launch(vars, os.Environ())
-	args := valueobject.PluginMCPServer{Args: app.Check.Args}.Launch(vars, os.Environ())
-	env := mergeLaunchEnv(launched.Env)
+	launched := server.Launch(vars, a.launchEnviron())
+	args := valueobject.PluginMCPServer{Args: app.Check.Args}.Launch(vars, a.launchEnviron())
+	env := a.mergeLaunchEnv(launched.Env)
 	output, runErr := a.checker.Check(ctx, command, args.Args, env)
 	if runErr == nil {
 		return nil, nil
@@ -410,9 +409,9 @@ func (a *App) runPluginCheck(ctx context.Context, p *aggregate.Plugin, values va
 
 // mergeLaunchEnv overlays the launched server's variables on the host
 // environment — later entries win, so plugin values take precedence.
-func mergeLaunchEnv(launch map[string]string) []string {
+func (a *App) mergeLaunchEnv(launch map[string]string) []string {
 	merged := map[string]string{}
-	for _, entry := range os.Environ() {
+	for _, entry := range a.launchEnviron() {
 		if name, value, ok := strings.Cut(entry, "="); ok {
 			merged[name] = value
 		}
@@ -420,9 +419,14 @@ func mergeLaunchEnv(launch map[string]string) []string {
 	for name, value := range launch {
 		merged[name] = value
 	}
+	names := make([]string, 0, len(merged))
+	for name := range merged {
+		names = append(names, name)
+	}
+	sort.Strings(names)
 	out := make([]string, 0, len(merged))
-	for name, value := range merged {
-		out = append(out, name+"="+value)
+	for _, name := range names {
+		out = append(out, name+"="+merged[name])
 	}
 	return out
 }

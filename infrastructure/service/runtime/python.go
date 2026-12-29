@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -19,6 +18,7 @@ import (
 
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
 
 const pythonProbe = `import sys, json, ssl, sqlite3, venv, zipfile, tarfile, csv, urllib.request, subprocess, hashlib, pathlib, asyncio
@@ -42,16 +42,22 @@ type interpreter struct {
 type Python struct {
 	store      drepo.PythonRuntime
 	client     *http.Client
-	candidates []candidate
+	candidates func() []candidate
 	artifact   func(context.Context) (artifact, error)
 }
 
 // NewPython receives the runtime root so its own PATH launchers are excluded
 // from host detection. Probing them would recursively bootstrap Python.
 func NewPython(store drepo.PythonRuntime, root string) dservice.ManagedRuntime {
+	return &Python{store: store, candidates: func() []candidate { return pythonCandidates(root) }, client: &http.Client{Timeout: 10 * time.Minute}, artifact: standaloneArtifact}
+}
+
+// pythonCandidates scans the login PATH when called, so an interpreter
+// installed after the service started is still discovered at the next use.
+func pythonCandidates(root string) []candidate {
 	var candidates []candidate
 	seen := map[string]bool{}
-	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+	for _, dir := range filepath.SplitList(system.LoginPath()) {
 		if dir == "" {
 			continue
 		}
@@ -79,7 +85,7 @@ func NewPython(store drepo.PythonRuntime, root string) dservice.ManagedRuntime {
 			candidates = append(candidates, item)
 		}
 	}
-	return &Python{store: store, candidates: candidates, client: &http.Client{Timeout: 10 * time.Minute}, artifact: standaloneArtifact}
+	return candidates
 }
 
 func probe(ctx context.Context, item candidate) (interpreter, error) {
@@ -110,7 +116,7 @@ func (p *Python) Ensure(ctx context.Context, diagnostics io.Writer) (string, err
 	if p.store == nil {
 		return "", fmt.Errorf("Python runtime repository is required")
 	}
-	for _, item := range p.candidates {
+	for _, item := range p.candidates() {
 		if found, err := probe(ctx, item); err == nil {
 			return found.Executable, nil
 		}

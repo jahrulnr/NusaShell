@@ -2,22 +2,20 @@
 // or the side pane lists. Text is read through a Range request so the
 // server sends at most the window shown; media and PDFs load directly.
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
-import hljs from '/vendor/highlight/highlight.min.mjs';
 import { useStore, state, emit, toast, currentRoomId } from '../lib/store.js';
-import { renderInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
 import { baseName, fileLine } from '../lib/mdlinks.js';
 import { request, errorText } from '../lib/api.js';
 import { room, freshRoom, navigate } from '../lib/chat.js';
 import { placeParams } from '../lib/place.js';
 import { diagramParts } from '../lib/mdchrome.js';
 import { Icon } from './icons.js';
-import { Player } from './player.js';
-import { DiagramPreview } from './diagramview.js';
-import { ZoomView } from './zoom.js';
 import { TextEditor } from './texteditor.js';
-import { cx, Dialog, Spinner, Button } from './ui.js';
+import { Viewer } from './viewers.js';
+import { CsvTable } from './csvtable.js';
+import { Dialog, Spinner, Button } from './ui.js';
 import { askConfirm } from '../lib/store.js';
 import { referenceInMessage } from '../lib/reference-target.js';
+import { openFileInBrowser } from '../lib/files.js';
 
 const CAP = 1024 * 1024; // text window, 1 MB
 const LINE_CAP = 8 * 1024 * 1024; // larger window when jumping to a line
@@ -182,12 +180,6 @@ export function openFileLink(ev) {
 
 const fmtSize = (n) => (n >= 1 << 20 ? (n / (1 << 20)).toFixed(1) + ' MB' : Math.max(1, Math.ceil(n / 1024)) + ' KB');
 const ext = (name) => (/\.([a-z0-9]+)$/i.exec(name)?.[1] || '').toLowerCase();
-const LANG = { js: 'javascript', mjs: 'javascript', cjs: 'javascript', ts: 'typescript', tsx: 'typescript', jsx: 'javascript', py: 'python', rb: 'ruby', rs: 'rust', sh: 'bash', zsh: 'bash', yml: 'yaml', md: 'markdown', htm: 'xml', html: 'xml', svg: 'xml', vue: 'xml', h: 'c', hpp: 'cpp', cc: 'cpp', kt: 'kotlin', cs: 'csharp', ps1: 'powershell', toml: 'ini', conf: 'ini', env: 'ini', dockerfile: 'dockerfile', mod: 'go', sum: 'plaintext' };
-function language(name) {
-  const e = ext(name) || name.toLowerCase();
-  const l = LANG[e] || e;
-  return hljs.getLanguage(l) ? l : '';
-}
 
 function kindOf(name, type) {
   if (type.startsWith('image/')) return 'image';
@@ -197,6 +189,22 @@ function kindOf(name, type) {
   if (ext(name) === 'md' || ext(name) === 'markdown') return 'markdown';
   return 'text';
 }
+
+// headerKind maps the file routes' X-Viewer-Kind — the one viewer rule
+// the document page shares — onto the preview's kinds. HTML reads as its
+// text source; office and unsupported have no viewer here, only the
+// download the footer already offers.
+const HEADER_KIND = {
+  image: 'image', video: 'video', audio: 'audio', pdf: 'pdf',
+  markdown: 'markdown', diagram: 'diagram', table: 'table',
+  html: 'text', text: 'text', office: 'office', unsupported: 'unsupported',
+};
+const OFFICE_TEXT = 'This Word, Excel, or PowerPoint file has no viewer here yet. Download it to open it.';
+const UNSUPPORTED_TEXT = 'There is no viewer for this kind of file. Download it to open it.';
+// An HTML document runs its own scripts on the document host — they can
+// read sibling files (dot files excepted) and send them anywhere, so the
+// action's tooltip says so before the owner clicks.
+const HTML_OPEN_TITLE = "Runs the page's scripts, which can read other files in this folder and send them online.";
 
 function usePreview(p) {
   const [held, setHeld] = useState({ status: 'loading' });
@@ -218,10 +226,13 @@ function usePreview(p) {
           throw new Error(msg);
         }
         const type = (res.headers.get('content-type') || '').split(';')[0].trim();
-        const kind = kindOf(p.name, type);
-        if (kind === 'image' || kind === 'video' || kind === 'audio' || kind === 'pdf') {
+        // The file routes name the viewer the document page would pick;
+        // a blob: or other body keeps the content-type check.
+        const vk = res.headers.get('x-viewer-kind');
+        const kind = vk ? (HEADER_KIND[vk] || 'text') : kindOf(p.name, type);
+        if (kind === 'image' || kind === 'video' || kind === 'audio' || kind === 'pdf' || kind === 'office' || kind === 'unsupported') {
           await res.body?.cancel();
-          setSt({ status: 'ready', kind });
+          setSt({ status: 'ready', kind, viewer: vk || undefined });
           return;
         }
         const total = Number((res.headers.get('content-range') || '').split('/')[1] || res.headers.get('content-length') || 0);
@@ -232,7 +243,11 @@ function usePreview(p) {
         try { text = new TextDecoder('utf-8', { fatal: !truncated }).decode(body); }
         catch { throw new Error('This file is not text, so there is no preview. Download it instead.'); }
         if (/\u0000/.test(text.slice(0, 4096))) throw new Error('This file is not text, so there is no preview. Download it instead.');
-        setSt({ status: 'ready', kind: kind === 'markdown' && !truncated && !p.line ? 'markdown' : 'text', text, truncated, shown: body.byteLength, total });
+        // A cut Markdown or diagram document reads as plain source; a
+        // table keeps its window and the truncated note says so.
+        const view = kind === 'markdown' && !truncated && !p.line ? 'markdown'
+          : kind === 'diagram' && !truncated && !p.line ? 'diagram' : kind === 'table' ? 'table' : 'text';
+        setSt({ status: 'ready', kind: view, viewer: vk || undefined, text, source: view === 'diagram' ? text : undefined, truncated, shown: body.byteLength, total });
       } catch (e) {
         if (ctl.signal.aborted && !(ctl.signal.reason instanceof DOMException && ctl.signal.reason.name === 'TimeoutError')) return;
         setSt({ status: 'error', error: ctl.signal.aborted ? 'The file took too long to load.' : e.message || 'Could not open the file.' });
@@ -245,52 +260,17 @@ function usePreview(p) {
   return held.key === p?.key ? held : { status: 'loading' };
 }
 
-function Code({ name, text, line, truncated }) {
-  const ref = useRef();
-  const rows = text.endsWith('\n') ? text.slice(0, -1).split('\n') : text.split('\n');
-  const target = line > 0 && line <= rows.length ? line : 0;
-  const beyond = line > 0 && line > rows.length;
-  const lang = text.length <= 512 * 1024 ? language(name) : '';
-  let lines = rows.map((r) => ({ __html: null, text: r }));
-  if (lang) {
-    // Highlight each line on its own: spans never straddle rows, at the
-    // cost of multi-line constructs (block comments) losing some color.
-    lines = rows.map((r) => {
-      try { return { __html: hljs.highlight(r, { language: lang, ignoreIllegals: true }).value }; } catch { return { text: r }; }
-    });
-  }
-  // After the dialog has opened: a child's effect runs before its parent's.
-  useEffect(() => {
-    const id = requestAnimationFrame(() => ref.current?.querySelector('[data-selected]')?.scrollIntoView({ block: 'center' }));
-    return () => cancelAnimationFrame(id);
-  }, [target, text]);
-  const width = String(rows.length).length;
-  return html`<div class="flex flex-col gap-2">
-    ${beyond && html`<div class="text-xs text-muted">${truncated
-      ? `Line ${line} is past the part of this file the preview loaded (${rows.length} lines).`
-      : `Line ${line} is past the end of the file (${rows.length} lines).`}</div>`}
-    <pre ref=${ref} class="text-xs leading-[1.55] font-mono overflow-auto"><code class="block min-w-max">${lines.map((l, i) => html`<div key=${i}
-        class=${cx('flex border-l-2', i + 1 === target ? 'border-accent bg-[color-mix(in_srgb,var(--accent)_14%,transparent)]' : 'border-transparent')} data-selected=${i + 1 === target ? '1' : undefined}>
-        <span class=${cx('select-none text-right pr-3 shrink-0', i + 1 === target ? 'text-accent font-semibold' : 'text-faint')} style=${{ width: width + 2 + 'ch' }}>${i + 1}</span>
-        ${l.__html != null ? html`<span class="whitespace-pre" dangerouslySetInnerHTML=${{ __html: l.__html }}></span>` : html`<span class="whitespace-pre">${l.text}</span>`}
-      </div>`)}</code></pre>
-  </div>`;
-}
-
-function MarkdownDoc({ text, url }) {
-  const ref = useRef();
-  useEffect(() => { renderInto(ref.current, text, { docURL: url }); return () => disposeTree(ref.current); }, [text, url]);
-  // A linked file opens in this overlay first; a picture or video the
-  // document shows inline opens on its own.
-  const click = (e) => {
-    if (openFileLink(e)) return;
-    const b = e.target.closest?.('[data-media-url]');
-    if (b) { openPreview(b.dataset.mediaUrl, b.dataset.mediaName, 0, b); return; }
-    if (openDiagramLink(e)) return;
-    handleCopyClick(e);
-  };
-  return html`<div ref=${ref} class="md" onClick=${click} onKeyDown=${openDiagramKey}></div>`;
-}
+// markdownActivate is the preview's claim on rendered-Markdown clicks:
+// file links open in the overlay (or the Files tab for folders), inline
+// media opens its own preview, and diagram canvases open their source.
+// Everything else — copy buttons included — falls through to the viewer.
+const markdownActivate = (e) => {
+  if (openFileLink(e)) return true;
+  const b = e.target.closest?.('[data-media-url]');
+  if (b) { openPreview(b.dataset.mediaUrl, b.dataset.mediaName, 0, b); return true; }
+  if (openDiagramLink(e)) return true;
+  return false;
+};
 
 export function FilePreview() {
   const s = useStore();
@@ -354,6 +334,22 @@ export function FilePreview() {
   const canEdit = !!p.edit?.path && st.status === 'ready'
     && (st.kind === 'text' || st.kind === 'markdown') && !st.truncated;
   const shownText = savedText && savedText.key === p.key ? savedText.text : st.text;
+  // docTarget is what "Open in browser" needs: the preview URL's
+  // conversation files route names the thread, its path parameter — or
+  // the Files pane's edit target — the file. A draft's place-scoped URL
+  // names no thread, so the action stays away until the first send.
+  const docTarget = (() => {
+    if (!p.url || p.url.startsWith('blob:')) return null;
+    const [base, query = ''] = p.url.split('?');
+    const params = new URLSearchParams(query);
+    const conv = /\/api\/conversations\/([^/]+)\/files$/.exec(base)?.[1] || params.get('conversationId') || '';
+    const path = p.edit?.path || params.get('path') || '';
+    if (!conv || !path) return null;
+    // state.rooms, not room(): a lookup must not mint a room for a
+    // conversation the owner never opened.
+    const r = state.rooms[conv];
+    return r?.id ? { room: r, path } : null;
+  })();
   const body = editing && p.edit?.path
     ? html`<${TextEditor} path=${p.edit.path} name=${p.name} ctl=${editCtl}
         onExit=${() => setEditKey(null)} onSaved=${(t) => setSavedText({ key: p.key, text: t })}
@@ -362,12 +358,13 @@ export function FilePreview() {
     ? html`<div class="flex items-center gap-2 text-muted text-sm py-8 justify-center"><${Spinner} /> Loading the file…</div>`
     : st.status === 'error'
       ? html`<div class="flex items-start gap-2 text-sm py-6"><${Icon} name="alert" size=${16} class="text-warn shrink-0 mt-0.5" /><span>${st.error}</span></div>`
-      : st.kind === 'diagram' ? html`<${DiagramPreview} source=${p.source} />`
-      : st.kind === 'image' ? html`<${ZoomView} label="Image" class="h-[62dvh]"><img src=${p.url} alt=${p.name} class="block max-w-none" /></${ZoomView}>`
-      : st.kind === 'video' || st.kind === 'audio' ? html`<${Player} key=${p.url} kind=${st.kind} src=${p.url} />`
-      : st.kind === 'pdf' ? html`<iframe src=${p.url} title=${p.name} class="w-full h-[70dvh] rounded-lg border border-line bg-white"></iframe>`
-      : st.kind === 'markdown' ? html`<${MarkdownDoc} text=${shownText} url=${p.url} />`
-      : html`<${Code} name=${p.name} text=${shownText} line=${p.line} truncated=${st.truncated} />`;
+    : st.kind === 'table'
+      ? html`<div class="h-[min(70dvh,640px)] flex flex-col min-h-0"><${CsvTable} text=${shownText} name=${p.name} /></div>`
+    : st.kind === 'office' || st.kind === 'unsupported'
+      ? html`<div class="flex items-start gap-2 text-sm py-6"><${Icon} name="alert" size=${16} class="text-warn shrink-0 mt-0.5" /><span>${st.kind === 'office' ? OFFICE_TEXT : UNSUPPORTED_TEXT}</span></div>`
+      : html`<${Viewer} kind=${st.kind} name=${p.name} url=${p.url} text=${shownText}
+          source=${p.source ?? st.source} line=${p.line} truncated=${st.truncated}
+          docURL=${p.url} onActivate=${markdownActivate} onKeyDown=${openDiagramKey} />`;
   const title = p.line > 0 && st.status === 'ready' && st.kind === 'text'
     ? html`<span class="inline-flex items-center gap-2">${p.name}<span class="text-2xs font-normal text-muted border border-line rounded px-1.5 py-0.5">line ${p.line}</span></span>`
     : p.name;
@@ -389,6 +386,8 @@ export function FilePreview() {
         class="h-8 w-8 sm:w-auto px-0 sm:px-3 inline-flex items-center justify-center gap-1.5 rounded-lg border border-line text-sm hover:bg-hover shrink-0"><${Icon} name="external" size=${14} /><span class="hidden sm:inline">Open original</span></a>`}
       ${p.candidate && html`<button type="button" aria-label="Reference in message" title="Reference in message" onClick=${() => { if (referenceInMessage(p.candidate)) close(); }}
         class="h-8 w-8 sm:w-auto px-0 sm:px-3 inline-flex items-center justify-center gap-1.5 rounded-lg border border-line text-sm hover:bg-hover shrink-0"><${Icon} name="message" size=${14} /><span class="hidden sm:inline">Reference in message</span></button>`}
+      ${docTarget && html`<button type="button" aria-label="Open in browser" title=${st.viewer === 'html' ? HTML_OPEN_TITLE : 'Open in browser'} onClick=${() => void openFileInBrowser(docTarget.room, docTarget.path)}
+        class="h-8 w-8 sm:w-auto px-0 sm:px-3 inline-flex items-center justify-center gap-1.5 rounded-lg border border-line text-sm hover:bg-hover shrink-0"><${Icon} name="globe" size=${14} /><span class="hidden sm:inline">Open in browser</span></button>`}
       ${p.url && html`<a href=${download} download=${p.name} aria-label="Download" title="Download"
         class="h-8 w-8 sm:w-auto px-0 sm:px-3 inline-flex items-center justify-center gap-1.5 rounded-lg bg-fg text-bg text-sm hover:opacity-90 shrink-0"><${Icon} name="download" size=${14} /><span class="hidden sm:inline">Download</span></a>`}`;
   return html`<${Dialog} open=${true} onClose=${() => void requestClose()} backdrop=${true} title=${title} class="w-[min(1000px,calc(100vw-24px))]"

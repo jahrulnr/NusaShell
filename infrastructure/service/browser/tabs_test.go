@@ -476,3 +476,43 @@ func TestTabsShareALocaleProfile(t *testing.T) {
 		t.Fatalf("second tab identity = %s (%v), want id-ID and Asia/Jakarta", raw, err)
 	}
 }
+
+// A tab number is never handed out twice in one process: the counter
+// lives on the manager, so closing the last tab cannot let the next
+// open reuse an id an ended capability could answer for.
+func TestTabIDsNeverReused(t *testing.T) {
+	m := &Manager{sessions: map[string]*tabSet{}, tabSeq: map[string]int{}}
+	mk := func() *Session {
+		ctx, cancel := context.WithCancel(context.Background())
+		return &Session{
+			ctx: ctx, cancel: cancel,
+			page:       dservice.BrowserPage{URL: "about:blank"},
+			detach:     make(chan struct{}),
+			promptWake: make(chan struct{}),
+			watchers:   map[chan dservice.BrowserFrame]struct{}{},
+			shotTurn:   make(chan struct{}, 1),
+		}
+	}
+
+	s1, err := m.publishTab("c1", mk(), publishOpen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s1.tabID != "t1" {
+		t.Fatalf("first tab id = %s, want t1", s1.tabID)
+	}
+	s1.close()
+	m.dropTab("c1", s1)
+
+	s2, err := m.publishTab("c1", mk(), publishOpen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.close()
+	if s2.tabID == s1.tabID {
+		t.Fatalf("tab id %s was reused after the last tab closed", s2.tabID)
+	}
+	if s2.tabID != "t2" {
+		t.Fatalf("second tab id = %s, want t2", s2.tabID)
+	}
+}

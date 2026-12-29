@@ -38,6 +38,9 @@ type BrowserPage struct {
 	// before any redirect; empty when the page moved on from it by
 	// itself. It only finds a tab again, so no client reads it.
 	RequestedURL string `json:"-"`
+	// File is the local path the page shows when it is a document the
+	// thread opened — empty on an ordinary web page.
+	File string `json:"file,omitempty"`
 }
 
 // Address is where the page was meant to be: the address that failed to
@@ -223,6 +226,9 @@ type BrowserTab struct {
 	Loading bool `json:"loading"`
 	// Icon is the BrowserIcon.ID of the site's icon, empty when it has none.
 	Icon string `json:"icon,omitempty"`
+	// File is the local path the tab shows when it is a document the
+	// thread opened — empty on an ordinary web page.
+	File string `json:"file,omitempty"`
 }
 
 // BrowserState is everything a viewer shows around the picture.

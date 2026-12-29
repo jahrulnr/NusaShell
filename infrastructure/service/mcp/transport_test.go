@@ -8,12 +8,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
 
 var echoServer = Server{
@@ -62,6 +65,57 @@ func TestSpawn(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkEcho(t, conn, `echo {"a":1} stdio`)
+}
+
+func shellSingleQuoted(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
+}
+
+func writePathServer(t *testing.T, dir, name string) {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\nexport ECHO_SUFFIX=\"$PATH\"\nexec " + shellSingleQuoted(exe) + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSpawnResolvesACommandOnTheLoginPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell script")
+	}
+	home := t.TempDir()
+	bin := filepath.Join(home, ".local", "bin")
+	writePathServer(t, bin, "mcp-login-only")
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", t.TempDir())
+	conn, err := Spawn("mcp-login-only", []string{"-test.run=^$"}, map[string]string{"MCP_TEST_SERVE": "1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkEcho(t, conn, `echo {"a":1} `+system.LoginPath())
+}
+
+func TestSpawnConfiguredPathOverridesTheLoginPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell script")
+	}
+	home := t.TempDir()
+	custom := t.TempDir()
+	writePathServer(t, custom, "mcp-custom-path")
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", t.TempDir())
+	conn, err := Spawn("mcp-custom-path", []string{"-test.run=^$"}, map[string]string{"MCP_TEST_SERVE": "1", "PATH": custom})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkEcho(t, conn, `echo {"a":1} `+custom)
 }
 
 // streamable answers each POST: JSON for most requests, an event stream

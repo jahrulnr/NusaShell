@@ -4,7 +4,6 @@ package system
 
 import (
 	"os"
-	"os/exec"
 
 	"golang.org/x/sys/windows/registry"
 )
@@ -13,7 +12,7 @@ import (
 // answers System32\bash.exe, which is WSL.
 func GitBash() string {
 	var gitExe string
-	if p, err := exec.LookPath("git"); err == nil {
+	if p, err := LookPath("git"); err == nil {
 		gitExe = p
 	}
 	for _, root := range gitBashRoots(gitBashInstallPaths(), gitExe, os.Getenv) {

@@ -46,7 +46,7 @@ var pkgManagers = []struct{ id, bin, pkg, label string }{
 	{"zypper", "zypper", "chromium", "openSUSE"},
 }
 
-var lookPath = exec.LookPath
+var lookPath = system.LookPath
 
 // prootLike reports a proot userland (Termux's proot-distro and the like):
 // an Android kernel under a Linux distro, or proot's own environment.
@@ -456,8 +456,13 @@ func pkgArgs(bin, pkg string) ([][]string, bool) {
 func runSteps(ctx context.Context, steps [][]string, log io.Writer) error {
 	for _, args := range steps {
 		fmt.Fprintf(log, "$ %s\n", strings.Join(args, " "))
-		cmd := exec.CommandContext(ctx, args[0], args[1:]...)
-		cmd.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive")
+		env := append(system.LoginEnviron(os.Environ()), "DEBIAN_FRONTEND=noninteractive")
+		resolved, err := system.LookPathInEnv(args[0], env)
+		if err != nil {
+			return fmt.Errorf("%s: %w", args[0], err)
+		}
+		cmd := exec.CommandContext(ctx, resolved, args[1:]...)
+		cmd.Env = env
 		cmd.Stdout, cmd.Stderr = log, log
 		if err := cmd.Run(); err != nil {
 			return fmt.Errorf("%s: %w", strings.Join(args, " "), err)

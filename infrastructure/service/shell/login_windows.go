@@ -4,7 +4,6 @@ package shell
 
 import (
 	"os"
-	"os/exec"
 
 	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
@@ -18,7 +17,7 @@ func loginShell() string {
 		return bash
 	}
 	for _, sh := range []string{"pwsh", "powershell"} {
-		if path, err := exec.LookPath(sh); err == nil {
+		if path, err := system.LookPath(sh); err == nil {
 			return path
 		}
 	}

@@ -39,7 +39,7 @@ func TestSkillPythonIgnoresHostBuildsOnceAndRebuildsForNewLock(t *testing.T) {
 	t.Setenv("FAIL_PIP", fail)
 	store := reporuntime.NewLocal(root)
 	s := NewSkillPython(store, root).(*SkillPython)
-	s.python.candidates = []candidate{{path: writeInterpreter(t, fakeInterpreter)}}
+	s.python.candidates = func() []candidate { return []candidate{{path: writeInterpreter(t, fakeInterpreter)}} }
 	s.python.artifact = func(context.Context) (artifact, error) {
 		return artifact{url: server.URL, sha256: fmt.Sprintf("%x", sha256.Sum256(raw)), version: "3.13.17"}, nil
 	}

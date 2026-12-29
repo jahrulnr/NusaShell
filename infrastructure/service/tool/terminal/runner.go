@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/service/workload"
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 	"github.com/jahrulnr/nusashell/infrastructure/system/sandbox"
 )
 
@@ -47,8 +49,12 @@ func (r LocalRunner) Run(ctx context.Context, command, workspace string, stdin i
 	cmd.Dir = workspace
 	// The sandbox builds the child's environment from scratch; only the
 	// unconfined path takes the configured one.
-	if !sandboxed && r.environment != nil {
-		cmd.Env = r.environment.Environ()
+	if !sandboxed {
+		if r.environment != nil {
+			cmd.Env = r.environment.Environ()
+		} else {
+			cmd.Env = system.LoginEnviron(os.Environ())
+		}
 	}
 	if stdin != nil {
 		cmd.Stdin = stdin

@@ -23,6 +23,11 @@ func addressTarget(raw string) (string, error) {
 	if raw == "" || raw == "about:blank" {
 		return normalizeURL(raw)
 	}
+	// An absolute local path is a file, not an address: the bar refuses
+	// it so the file opens through the file view instead.
+	if localPath(raw) {
+		return "", apperror.New(400, "To open a file, use Open in browser.", nil)
+	}
 	lower := strings.ToLower(raw)
 	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
 		return normalizeURL(raw)
@@ -118,6 +123,21 @@ func addressTarget(raw string) (string, error) {
 		}
 	}
 	return normalizeURL(navigate)
+}
+
+// localPath reports whether raw reads as an absolute local path —
+// "/x", "~/x", "C:\x" — rather than an address or a search. A leading
+// "//" stays a protocol-relative URL's shape, not a path's.
+func localPath(raw string) bool {
+	if strings.HasPrefix(raw, "\\") ||
+		(strings.HasPrefix(raw, "/") && !strings.HasPrefix(raw, "//")) ||
+		strings.HasPrefix(raw, "~/") || strings.HasPrefix(raw, "~\\") {
+		return true
+	}
+	if len(raw) < 3 || raw[1] != ':' || (raw[2] != '\\' && raw[2] != '/') {
+		return false
+	}
+	return raw[0] >= 'A' && raw[0] <= 'Z' || raw[0] >= 'a' && raw[0] <= 'z'
 }
 
 // googleSearch is the address bar's answer to ordinary text: a Google

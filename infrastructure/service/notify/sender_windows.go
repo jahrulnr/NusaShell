@@ -51,7 +51,7 @@ func newWindowsSender(bin, app, icon string, runner ...commandRunner) windowsSen
 }
 
 func platformSender(app, icon string) dservice.Notifier {
-	if bin, err := exec.LookPath("powershell.exe"); err == nil {
+	if bin, err := lookPath("powershell.exe"); err == nil {
 		return newWindowsSender(bin, app, icon)
 	}
 	// Service environments can carry a thin PATH; try the standard location.
@@ -109,6 +109,7 @@ $toast.Group = %s
 
 func runWindowsCommand(ctx context.Context, bin string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Env = loginEnviron(os.Environ())
 	// The server often runs without a console: keep a window from flashing
 	// for each notification.
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000} // CREATE_NO_WINDOW

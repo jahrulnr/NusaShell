@@ -43,13 +43,21 @@ Use a strong model from a different family than the sidekick. A weak critic, or 
 
 - **When it runs.** The lead decides, following its instructions: once for the plan and once for the result. It skips both for small changes. A cheap lead can forget; if a review matters to you, ask for it.
 - **What it sees.** Only what the lead sends and the files it opens. It starts fresh each time and does not know your conversation.
-- **What you see.** Once the first review starts, the lead thread shows a **Critic** row above its composer, next to the Sidekick row. It says what the critic is reviewing and for how long, or how the last review ended. Select **Open** to read the findings, each with its severity, location, consequence, and smallest fix. "No findings" is a valid answer.
+- **What you see.** Once the first review starts, the lead thread shows a **Critic** row above its composer, next to the Sidekick row. It says what the critic is reviewing and for how long, or how the last review ended. Select **Open** to read the latest request and reply in a read-only conversation, or select the review status (such as **Reviewing the plan**) to see the summary without leaving the lead thread. Findings give a severity, location, consequence, and smallest fix. "No findings" is a valid answer.
 - **Who decides.** The lead checks each finding and keeps or rejects it. The sidekick makes the fixes.
 - **When it fails.** The row says **No review**, and the lead goes on and tells you. Stopping the lead's turn stops the review too.
 
 An API critic can read and search files, and has no other tool. An agent critic must offer a read-only, plan, or ask mode. NusaShell turns that mode on for the review, whatever mode you picked, and refuses its file writes and terminals. An agent with no such mode cannot be a critic, and the review says so.
 
 To remove the critic, select **Remove** on its card and save. Adding or removing one changes the lead's tools, so each open thread on the fusion pays full price for its next request once.
+
+## What the lead knows about each side
+
+The lead is told whether its sidekick and critic can read images, so it does not hand a screenshot check to a model that cannot see it. For an API side it is also told the context window, when the provider declares one.
+
+NusaShell takes this from the provider or the agent. When neither says, it looks the model up in the public [models.dev](https://models.dev) list, which it downloads once a day; the request carries nothing about you or your threads. A model found in neither place is reported as unknown, and the lead treats it as unable to see images until it shows otherwise.
+
+Two cases stay unknown for a while. An agent side with no model set, and none picked in its options or defaults, runs on the agent's own default, which NusaShell cannot name. And what an agent reports about its models is read when a session with it opens, so a newly added agent is unknown until then unless models.dev lists its models.
 
 ## Configure the wait
 

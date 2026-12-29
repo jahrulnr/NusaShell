@@ -14,7 +14,7 @@ import (
 const interruptSignal = syscall.Signal(2)
 
 func sessionCommand(command string) *exec.Cmd {
-	cmd := exec.Command("cmd")
+	cmd := exec.Command(cmdProgram())
 	cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: cmdLine(command)}
 	return cmd
 }

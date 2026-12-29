@@ -19,15 +19,6 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/prompt"
 )
 
-// criticCallLimit bounds the provider calls one fusion critic review may make.
-// When the last one still asks for tools, its calls are answered without
-// execution and one final call writes the review.
-const criticCallLimit = 40
-
-// criticNoCallsLeft is the answer a critic's tool call gets once the review
-// has no provider call left to run it in.
-const criticNoCallsLeft = "error: no tool calls are left — write the review now"
-
 // CritiqueInput is one fusion critic review the provider side runs.
 type CritiqueInput struct {
 	// ConversationID is the lead room the review serves: every leg records
@@ -241,7 +232,7 @@ func (d Deps) Critique(ctx context.Context, in CritiqueInput) (string, error) {
 		return text, nil
 	}
 
-	for call := 1; ; call++ {
+	for {
 		if err := leg(); err != nil {
 			return "", err
 		}
@@ -252,19 +243,6 @@ func (d Deps) Critique(ctx context.Context, in CritiqueInput) (string, error) {
 		calls := pendingCalls(*last)
 		if len(calls) == 0 {
 			return answer(last)
-		}
-		if call >= criticCallLimit {
-			// No call is left to run a tool in: every one is answered, and
-			// one final provider call writes the review without executing
-			// anything more.
-			for _, tc := range calls {
-				_ = last.SetToolOutput(tc.ID(), criticNoCallsLeft)
-				_ = last.SetToolFailed(tc.ID(), true)
-			}
-			if err := leg(); err != nil {
-				return "", err
-			}
-			return answer(scratch.Last())
 		}
 		for _, tc := range calls {
 			out, failed := runTool(tc)

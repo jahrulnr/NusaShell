@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"maps"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -583,7 +582,7 @@ func (a *App) accountServers(ctx context.Context, p *aggregate.Plugin) ([]aggreg
 		}
 		for _, serverName := range names {
 			raw := manifest.Components.MCPServers[serverName]
-			launched := raw.Launch(vars, os.Environ())
+			launched := raw.Launch(vars, a.launchEnviron())
 			if launched.Env == nil {
 				launched.Env = map[string]string{}
 			}

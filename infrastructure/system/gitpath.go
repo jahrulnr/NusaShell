@@ -1,11 +1,12 @@
 package system
 
-import "os/exec"
+import "os"
 
-// LookPath uses the host PATH, with platform-specific Git discovery so a
-// fresh installation can be used by the server that requested it.
+// LookPath uses the login PATH reconstructed at call time, with
+// platform-specific Git discovery so a fresh installation can be used by the
+// server that requested it.
 func LookPath(name string) (string, error) {
-	path, err := exec.LookPath(name)
+	path, err := LookPathIn(name, LoginPath(), os.Getenv("PATHEXT"))
 	if name == "git" {
 		return resolveGit(path, err)
 	}

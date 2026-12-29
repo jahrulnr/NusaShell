@@ -101,6 +101,9 @@ func TestSSHEnvironmentTools(t *testing.T) {
 		}
 		return res
 	}
+	if got := driver.MachineSystem(); !strings.HasPrefix(got, "Linux ") {
+		t.Fatalf("system = %q", got)
+	}
 	call("write_file", map[string]any{"path": "notes/a.txt", "content": "one\ntwo\n"})
 	call("apply_patch", map[string]any{"path": "~/notes/a.txt", "old_string": "two", "new_string": "three"})
 	raw, err := os.ReadFile(filepath.Join(server.Home, "notes", "a.txt"))

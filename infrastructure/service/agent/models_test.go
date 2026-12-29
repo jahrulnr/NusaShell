@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
@@ -353,5 +354,69 @@ func TestCatalogModelRowsMemberOptionsOmitDeclaredKeys(t *testing.T) {
 	got := models[0].Members[0].Options
 	if len(got) != 1 || got[0].ID != "effort" || got[0].Value != "high" {
 		t.Fatalf("member options = %+v, want only effort=high (context is declared)", got)
+	}
+}
+
+// A model choice's _meta[cognition.ai/supportsImages] is the agent's own
+// word on what the model reads: true gives text and image, false gives
+// text only, and an absent or non-boolean value gives nil — the agent did
+// not say.
+func TestModelOptionInputModalities(t *testing.T) {
+	raw := json.RawMessage(`[
+		{"id":"model","name":"Model","category":"model","type":"select","currentValue":"sees",
+		 "options":[
+			{"value":"sees","name":"Sees","_meta":{"cognition.ai/supportsImages":true}},
+			{"value":"blind","name":"Blind","_meta":{"cognition.ai/supportsImages":false}},
+			{"value":"silent","name":"Silent"},
+			{"value":"odd","name":"Odd","_meta":{"cognition.ai/supportsImages":"yes"}}
+		]}
+	]`)
+	_, _, models := modelOption(raw)
+	if len(models) != 4 {
+		t.Fatalf("models = %+v", models)
+	}
+	want := map[string][]enum.Modality{
+		"sees":   {enum.ModalityText, enum.ModalityImage},
+		"blind":  {enum.ModalityText},
+		"silent": nil,
+		"odd":    nil,
+	}
+	for _, m := range models {
+		w, ok := want[m.ID]
+		if !ok {
+			t.Fatalf("unexpected row %q", m.ID)
+		}
+		if !reflect.DeepEqual(m.InputModalities, w) {
+			t.Fatalf("%s InputModalities = %v, want %v", m.ID, m.InputModalities, w)
+		}
+	}
+}
+
+// A grouped row keeps input modalities only when every member declares the
+// same ones; one dissenting or silent member drops the row's value to nil.
+func TestCatalogModelRowsModalitiesNeedAgreement(t *testing.T) {
+	img := []enum.Modality{enum.ModalityText, enum.ModalityImage}
+	text := []enum.Modality{enum.ModalityText}
+	advertised := []advertisedModel{
+		{id: "same", name: "Same", modalities: img},
+		{id: "same[fast]", name: "Same Fast", modalities: img},
+		{id: "mixed", name: "Mixed", modalities: img},
+		{id: "mixed[fast]", name: "Mixed Fast", modalities: text},
+		{id: "quiet", name: "Quiet", modalities: img},
+		{id: "quiet[fast]", name: "Quiet Fast"},
+	}
+	models, _ := catalogModelRows(advertised, "", nil)
+	got := map[string][]enum.Modality{}
+	for _, m := range models {
+		got[m.ID] = m.InputModalities
+	}
+	if !reflect.DeepEqual(got["same"], img) {
+		t.Fatalf("same InputModalities = %v, want %v", got["same"], img)
+	}
+	if got["mixed"] != nil {
+		t.Fatalf("mixed InputModalities = %v, want nil", got["mixed"])
+	}
+	if got["quiet"] != nil {
+		t.Fatalf("quiet InputModalities = %v, want nil", got["quiet"])
 	}
 }

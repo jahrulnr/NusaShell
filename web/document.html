@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark light">
+  <title>File</title>
+  <link rel="icon" href="/_ns/app/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/_ns/app/vendor/slim-select/slimselect.css">
+  <link rel="stylesheet" href="/_ns/app/vendor/fonts/fonts.css">
+  <link rel="stylesheet" href="/_ns/app/styles/app.css">
+  <script src="/_ns/app/vendor/tailwind/tailwind.browser.js"></script>
+  <script src="/_ns/app/vendor/pele/pele.global.js"></script>
+  <script src="/_ns/app/theme.js"></script>
+  <style type="text/tailwindcss">
+    @custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *));
+    @theme {
+      --font-sans: Inter, "Bundled Noto Color Emoji", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans", Ubuntu, Cantarell, "DejaVu Sans", "Helvetica Neue", Arial, sans-serif;
+      --font-mono: "JetBrains Mono", "Bundled Noto Color Emoji", "Cascadia Code", SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", monospace;
+      /* The type scale: these six sizes and no others (styles/app.css). */
+      --text-*: initial;
+      --text-2xs: var(--type-2xs);
+      --text-xs: var(--type-xs);
+      --text-xs--line-height: calc(4 / 3);
+      --text-sm: var(--type-sm);
+      --text-base: var(--type-base);
+      --text-lg: var(--type-lg);
+      --text-xl: var(--type-xl);
+      --text-xl--line-height: 1.25;
+      --color-bg: var(--bg);
+      --color-panel: var(--panel);
+      --color-raised: var(--raised);
+      --color-hover: var(--hover);
+      --color-line: var(--line);
+      --color-fg: var(--fg);
+      --color-muted: var(--muted);
+      --color-faint: var(--faint);
+      --color-accent: var(--accent);
+      --color-accent-fg: var(--accent-fg);
+      --color-ok: var(--ok);
+      --color-warn: var(--warn);
+      --color-bad: var(--bad);
+    }
+  </style>
+</head>
+<body class="bg-bg text-fg font-sans antialiased">
+  <div id="app" class="h-dvh"></div>
+  <script type="module" src="/_ns/app/document.js"></script>
+</body>
+</html>

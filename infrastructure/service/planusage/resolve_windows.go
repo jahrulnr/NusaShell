@@ -4,11 +4,14 @@ package planusage
 
 import (
 	"errors"
+	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
 
 func resolveAgentCommand(agent *aggregate.Agent) (string, error) {
@@ -19,17 +22,13 @@ func resolveAgentCommand(agent *aggregate.Agent) (string, error) {
 	if filepath.IsAbs(cmd) {
 		return filepath.EvalSymlinks(cmd)
 	}
-	path := os.Getenv("PATH")
+	path := system.LoginPath()
 	if env := agent.Env(); env != nil {
-		if p := env["PATH"]; p != "" {
-			path = p
+		for _, key := range slices.Sorted(maps.Keys(env)) {
+			if value := env[key]; strings.EqualFold(key, "PATH") && value != "" {
+				path = value
+			}
 		}
 	}
-	if path != "" {
-		if prev := os.Getenv("PATH"); prev != path {
-			os.Setenv("PATH", path)
-			defer os.Setenv("PATH", prev)
-		}
-	}
-	return exec.LookPath(cmd)
+	return system.LookPathIn(cmd, path, os.Getenv("PATHEXT"))
 }

@@ -104,9 +104,23 @@ func CheckReferences(text string, refs []Reference) error {
 	return nil
 }
 
-// ReferenceNote tells the runtime what each selection in a message means.
-// "" when there is nothing to say — a command is the text itself.
+// ReferenceNote tells a provider model what each selection in a message
+// means. "" when there is nothing to say — a command is the text itself.
+// Replays render it again, so its wording is part of the sent prefix.
 func ReferenceNote(refs []Reference) string {
+	return referenceNote(refs, "with read_skill before you act on it.")
+}
+
+// AgentReferenceNote is ReferenceNote for an ACP agent, which has no
+// read_skill tool: it reads skills through the skill MCP server, and a
+// skill that server does not carry through the link the ticket gives.
+func AgentReferenceNote(refs []Reference) string {
+	return referenceNote(refs, "before you act on it: open the file the ticket links under Relevant skills, or use the `skill` MCP server's read tool when there is no link.")
+}
+
+// referenceNote renders the note; readSkills ends the sentence that names
+// a ticket's skills with how this runtime reads them.
+func referenceNote(refs []Reference, readSkills string) string {
 	var lines []string
 	for _, r := range refs {
 		switch r.kind {
@@ -124,7 +138,7 @@ func ReferenceNote(refs []Reference) string {
 			lines = append(lines, fmt.Sprintf("%s refers to the NusaShell project %s; the conversation tools can list its conversations.", r.label, r.id))
 		case enum.ReferenceTicket:
 			if len(r.skills) > 0 {
-				lines = append(lines, fmt.Sprintf("%s refers to the ticket %s on this thread's project board; the board tools can read it (get) and comment on it. Read %s with read_skill before you act on it.", r.label, r.id, skillNamesPhrase(r.skills)))
+				lines = append(lines, fmt.Sprintf("%s refers to the ticket %s on this thread's project board; the board tools can read it (get) and comment on it. Read %s %s", r.label, r.id, skillNamesPhrase(r.skills), readSkills))
 			} else {
 				lines = append(lines, fmt.Sprintf("%s refers to the ticket %s on this thread's project board; the board tools can read it (get) and comment on it.", r.label, r.id))
 			}

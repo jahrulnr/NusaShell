@@ -20,6 +20,8 @@ func (s *startSession) Navigate(_ context.Context, load dservice.BrowserLoad) er
 	return nil
 }
 
+func (s *startSession) Page() dservice.BrowserPage { return dservice.BrowserPage{} }
+
 type startBrowser struct {
 	dservice.Browser
 	session *startSession

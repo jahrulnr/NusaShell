@@ -2,6 +2,7 @@ package repoworkspace
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -129,6 +130,18 @@ func (s *session) Close() error { return s.root.Close() }
 
 func (s *session) FS() fs.FS { return s.root.FS() }
 
+// escapeErr translates os.Root's unexported escape refusal — its leaf
+// error reads "path escapes from parent" — into the port's sentinel, so
+// a caller can tell "a link leaves the folder" from every other failure.
+func escapeErr(err error) error {
+	for e := err; e != nil; e = errors.Unwrap(e) {
+		if e.Error() == "path escapes from parent" {
+			return fmt.Errorf("%w: %w", drepo.ErrPathEscapes, err)
+		}
+	}
+	return err
+}
+
 func (s *session) CreateFile(name string) (io.WriteCloser, error) {
 	if livedb.Holds(s.liveDBPath(name)) {
 		return nil, drepo.ErrLiveDatabase
@@ -140,7 +153,7 @@ func (s *session) CreateFile(name string) (io.WriteCloser, error) {
 	// existing export leaves its old mode, so clamp the descriptor too.
 	f, err := s.root.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
-		return nil, err
+		return nil, escapeErr(err)
 	}
 	if err := f.Chmod(0o600); err != nil {
 		_ = f.Close()
@@ -149,7 +162,10 @@ func (s *session) CreateFile(name string) (io.WriteCloser, error) {
 	return f, nil
 }
 
-func (s *session) Stat(name string) (fs.FileInfo, error) { return s.root.Stat(name) }
+func (s *session) Stat(name string) (fs.FileInfo, error) {
+	info, err := s.root.Stat(name)
+	return info, escapeErr(err)
+}
 
 func (s *session) OpenRegular(name string) (io.ReadCloser, fs.FileInfo, error) {
 	if livedb.Holds(s.liveDBPath(name)) {
@@ -157,7 +173,7 @@ func (s *session) OpenRegular(name string) (io.ReadCloser, fs.FileInfo, error) {
 	}
 	f, err := s.root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, escapeErr(err)
 	}
 	info, err := f.Stat()
 	if err != nil {
@@ -175,7 +191,8 @@ func (s *session) ReadFile(name string) ([]byte, error) {
 	if livedb.Holds(s.liveDBPath(name)) {
 		return nil, drepo.ErrLiveDatabase
 	}
-	return s.root.ReadFile(name)
+	data, err := s.root.ReadFile(name)
+	return data, escapeErr(err)
 }
 
 func (s *session) WriteFile(name string, data []byte, perm fs.FileMode) error {
@@ -187,7 +204,7 @@ func (s *session) WriteFile(name string, data []byte, perm fs.FileMode) error {
 	// to be swapped in and park the writer (ENXIO beats that race).
 	f, err := s.root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NONBLOCK, perm)
 	if err != nil {
-		return err
+		return escapeErr(err)
 	}
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() {
@@ -203,7 +220,8 @@ func (s *session) WriteFile(name string, data []byte, perm fs.FileMode) error {
 }
 
 func (s *session) MkdirAll(name string, perm fs.FileMode) error {
-	return s.root.MkdirAll(name, perm)
+	err := s.root.MkdirAll(name, perm)
+	return escapeErr(err)
 }
 
 func (s *session) AttachmentURI(name string) string {

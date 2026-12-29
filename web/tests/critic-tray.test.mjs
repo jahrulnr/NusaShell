@@ -18,6 +18,7 @@ const { html, render } = await import('/vendor/preact/htm-preact.mjs');
 const { state, emit } = await import('../lib/store.js');
 const chat = await import('../lib/chat.js');
 const { Composer } = await import('../components/composer.js');
+const { CriticConversation } = await import('../components/chat.js');
 const { latestReview, reviewScan } = await import('../lib/turn.js');
 
 let ws;
@@ -75,8 +76,8 @@ const until = async (ok, message, ms = 3000) => {
 };
 
 const criticRow = (host) => host.querySelector('[data-tray-row="critic"]');
-const openButton = (host) => criticRow(host)?.querySelector('button[aria-label="Open the review"]');
-const dialog = (host) => host.querySelector('dialog');
+const summaryButton = (host) => criticRow(host)?.querySelector('button[aria-haspopup="dialog"]');
+const dialog = (host) => host.querySelector('dialog[open]');
 const foldBtn = (host) => host.querySelector('[data-tray-fold]');
 // Two or more tray rows fold into the one fold line; open it to reach a row.
 const expandTray = async (host) => {
@@ -286,11 +287,11 @@ test('a lead room with a running review shows the sidekick row then the critic r
     assert.ok(row.textContent.includes('Reviewing the plan'), `the state word is missing: ${row.textContent}`);
     assert.match(row.textContent, /\d+:\d{2}/, 'the elapsed clock is missing while running');
     assert.ok(row.querySelector('svg.animate-spin'), 'the running row has no spinner');
-    const open = openButton(host);
-    assert.ok(open, 'the Open control is missing');
-    assert.equal(open.getAttribute('title'), 'Show the review');
-    assert.equal(open.textContent.trim(), 'Open');
-    assert.equal(open.tagName, 'BUTTON');
+    const open = row.querySelector('a');
+    assert.equal(open?.textContent.trim(), 'Open');
+    assert.equal(open.getAttribute('href'), '#/c/c_lead_run/critic');
+    assert.equal(host.querySelector('[data-tray-row="sidekick"] a').getAttribute('href'), '#/c/c_side');
+    assert.equal(summaryButton(host)?.textContent, 'Reviewing the plan');
     const stop = [...row.querySelectorAll('button')].find((b) => /Stop/i.test(b.textContent));
     assert.equal(stop, undefined, 'the critic row has no Stop control');
   } finally { render(null, host); host.remove(); }
@@ -350,7 +351,7 @@ test('a lead room shows no critic row before the first review, then shows it whe
   } finally { render(null, host); host.remove(); }
 });
 
-test('Open shows the dialog with the findings, and a review that completes while open shows them', async () => {
+test('The review status opens the summary with the findings, and a review that completes while open shows them', async () => {
   serveThread('c_lead_dialog', { info: { fusionId: 'fus_api', sidekickId: 'c_side' } }, {
     'GET /api/conversations/c_side': peerInfo,
     'GET /api/conversations/c_lead_dialog/exec-sessions': { items: [] },
@@ -363,9 +364,9 @@ test('Open shows the dialog with the findings, and a review that completes while
   const host = mount(html`<${Composer} room=${r} />`);
   try {
     await expandTray(host);
-    await until(() => openButton(host), 'the Open control never rendered');
+    await until(() => summaryButton(host), 'the Summary control never rendered');
     assert.equal(dialog(host), null, 'the dialog opened before Open was clicked');
-    openButton(host).click();
+    summaryButton(host).click();
     await until(() => dialog(host)?.textContent.includes('The critic is still working'), 'the running dialog never showed');
     assert.equal(dialog(host).querySelector('h2').textContent, 'Critic is reviewing the plan');
     assert.ok(dialog(host).textContent.includes('Sent to the critic'), 'the dialog does not show what the critic was sent');
@@ -379,9 +380,44 @@ test('Open shows the dialog with the findings, and a review that completes while
     assert.ok(dialog(host).querySelector('h3'), 'the findings are not rendered as Markdown');
     assert.ok(!dialog(host).textContent.includes('"critique"'), 'raw JSON leaked into the dialog');
 
-    // Closing unmounts the dialog; a different room's review starts closed.
-    dialog(host).querySelector('button[aria-label="Close"]').click();
-    await until(() => !dialog(host), 'the dialog never closed');
+    // Native close keeps the element in place until the browser leaves the
+    // top layer and restores focus to the status button.
+    const summary = dialog(host);
+    summary.querySelector('button[aria-label="Close"]').click();
+    await until(() => !summary.open, 'the dialog never closed natively');
+    assert.equal(host.querySelector('dialog'), summary);
+    assert.equal(summary.querySelector('h2'), null, 'closed findings stayed mounted');
+  } finally { render(null, host); host.remove(); }
+});
+
+// #460 follow-up: the dialog reads in the order it happened — what the
+// critic was sent, then the review — like the transcript's card.
+test('the summary dialog shows the sent message before the review', async () => {
+  const messages = [
+    { id: 'u1', role: 'user', userType: 'origin', content: 'Please add a greeting' },
+    assistant('a1', [storedCall({ status: 'completed', output: answer({ status: 'completed', critique: '### [major] The empty name is not handled' }) })]),
+  ];
+  serveThread('c_lead_order', { messages, info: { fusionId: 'fus_api', sidekickId: 'c_side' } }, {
+    'GET /api/conversations/c_side': peerInfo,
+    'GET /api/conversations/c_lead_order/exec-sessions': { items: [] },
+  });
+  chat.navigate('#/c/c_lead_order');
+  await sleep(40);
+  const r = state.rooms.c_lead_order;
+  const host = mount(html`<${Composer} room=${r} />`);
+  try {
+    await expandTray(host);
+    await until(() => summaryButton(host), 'the Summary control never rendered');
+    summaryButton(host).click();
+    await until(() => dialog(host)?.textContent.includes('Sent to the critic'), 'the dialog never showed the sent message');
+    const text = dialog(host).textContent;
+    const sent = text.indexOf('Sent to the critic');
+    const reviewHead = text.indexOf('Review · ');
+    const message = text.indexOf('Goal: greet a user by name. Plan: add greeting.py.');
+    const critique = text.indexOf('The empty name is not handled');
+    assert.ok(reviewHead !== -1 && message !== -1 && critique !== -1, `dialog text = ${text}`);
+    assert.ok(sent < reviewHead, '"Sent to the critic" must come before "Review · "');
+    assert.ok(sent < message && message < critique, 'the sent message must come before the critique');
   } finally { render(null, host); host.remove(); }
 });
 
@@ -411,7 +447,7 @@ test('two rows fold into one line, a third keeps it expanded, and an open dialog
     assert.match(foldBtn(host).textContent, /^Show less$/, `expanded fold line = ${foldBtn(host).textContent}`);
     assert.equal(foldBtn(host).parentNode, host.querySelector('[data-tray]'), 'the fold control is not the tray\'s own bottom row');
 
-    openButton(host).click();
+    summaryButton(host).click();
     await until(() => dialog(host), 'the dialog never opened');
 
     // A third row keeps the tray open, still naming what it holds.
@@ -458,7 +494,7 @@ test('a stopped review shows the stopped word and the stopped dialog text', asyn
     assert.ok(wordEl, `the stopped word is missing: ${row.textContent}`);
     assert.ok(wordEl.classList.contains('text-warn'), 'the stopped word is not in the warn tone');
     assert.equal(row.querySelector('svg.animate-spin'), null, 'a stopped review still spins');
-    openButton(host).click();
+    summaryButton(host).click();
     await until(() => dialog(host), 'the dialog never opened');
     assert.equal(dialog(host).querySelector('h2').textContent, 'Critic: the plan');
     assert.equal(dialog(host).querySelector('p')?.textContent, 'The review stopped when the turn ended.');
@@ -521,8 +557,8 @@ test('a room change closes the user\'s review dialog, and returning to the room 
   emit();
   const host = mount(html`<${Composer} room=${a} />`);
   try {
-    await until(() => openButton(host), 'the Open control never rendered');
-    openButton(host).click();
+    await until(() => summaryButton(host), 'the Summary control never rendered');
+    summaryButton(host).click();
     await until(() => dialog(host), 'the dialog never opened');
 
     // Another room takes the composer's place; back in the first, the dialog
@@ -536,5 +572,34 @@ test('a room change closes the user\'s review dialog, and returning to the room 
     await sleep(40);
     assert.equal(dialog(host), null, 'returning to the room reopened the dialog');
     assert.ok(criticRow(host), 'the critic row is gone after returning');
+  } finally { render(null, host); host.remove(); }
+});
+
+
+test('the Critic route follows the lead’s review without exposing a composer', async () => {
+  const id = 'c_review_route';
+  serveThread(id, { info: { fusionId: 'fus_api' } });
+  chat.navigate('#/c/' + id + '/critic');
+  await until(() => state.rooms[id]?.hist.status === 'ready', 'the review route did not load its lead');
+  assert.deepEqual(state.route, { view: 'chat', id, critic: true });
+  const r = state.rooms[id];
+  r.draft = 'Keep my draft';
+  r.live = liveTurn([liveCall()]);
+  const host = mount(html`<${CriticConversation} id=${id} />`);
+  try {
+    await until(() => host.textContent.includes('The critic is still working'), 'the conversation does not show the live review');
+    assert.match(host.textContent, /Plan: add greeting.py/);
+    assert.equal(host.querySelector('textarea'), null);
+    assert.equal(host.querySelector('a').getAttribute('href'), '#/c/' + id);
+    const header = host.querySelector('header');
+    r.live.segments[0].status = 'success';
+    r.live.segments[0].output = answer({ status: 'completed', critique: 'No findings.' });
+    emit();
+    await until(() => host.textContent.includes('No findings.'), 'the reply did not update in the conversation');
+    assert.equal(host.querySelector('header'), header);
+    assert.equal(r.draft, 'Keep my draft');
+    chat.navigate('#/c/' + id);
+    await until(() => state.route.critic === undefined, 'the lead link did not leave the Critic route');
+    assert.equal(state.rooms[id], r);
   } finally { render(null, host); host.remove(); }
 });

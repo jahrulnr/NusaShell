@@ -220,9 +220,11 @@ not-found view (`MissingView`).
   a failed session stop keeps the live row and its error. An ended session
   leaves the list. A fusion lead also gets a **Critic** row for the newest
   review call the room holds — reviewing, reviewed, no review, or stopped —
-  naming the critic, a clock while it runs, and **Open**, which shows the
-  review in a dialog that follows the live review; folding the tray keeps that
-  dialog open. This is separate from the owner’s Terminal tab.
+  naming the critic and showing a clock while it runs. **Open** navigates to a
+  read-only conversation backed by the lead room’s latest review, not another
+  model session. Selecting the status opens the live summary dialog without
+  leaving the lead; folding the tray keeps that dialog open. This is separate
+  from the owner’s Terminal tab.
 - **The tray is one line until it is opened.** A single row shows as it is. Two
   or more fold into one line that names each kind, what needs the owner first;
   only the owner’s click makes the tray taller, and **Show less** or leaving

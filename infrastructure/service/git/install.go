@@ -44,8 +44,13 @@ func (i *Installer) Install(ctx context.Context) (dservice.GitInstallOffer, erro
 	}
 	output := &tail{limit: messageLimit}
 	for _, step := range plan.steps {
-		cmd := exec.CommandContext(ctx, step[0], step[1:]...)
-		cmd.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive", "HOMEBREW_NO_AUTO_UPDATE=1")
+		env := append(system.LoginEnviron(os.Environ()), "DEBIAN_FRONTEND=noninteractive", "HOMEBREW_NO_AUTO_UPDATE=1")
+		resolved, err := system.LookPathInEnv(step[0], env)
+		if err != nil {
+			return plan.offer, fmt.Errorf("%s: %w", step[0], err)
+		}
+		cmd := exec.CommandContext(ctx, resolved, step[1:]...)
+		cmd.Env = env
 		cmd.Stdout, cmd.Stderr, cmd.WaitDelay = output, output, waitDelay
 		if err := cmd.Run(); err != nil {
 			return plan.offer, fmt.Errorf("%s: %w\n%s", plan.offer.Method, err, strings.TrimSpace(string(output.bytes())))

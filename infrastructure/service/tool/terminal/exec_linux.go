@@ -10,7 +10,7 @@ import (
 
 // ShellCommand runs command via sh -c.
 func ShellCommand(ctx context.Context, command string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "sh", "-c", command)
+	cmd := exec.CommandContext(ctx, shProgram(), "-c", command)
 	ownProcessGroup(cmd)
 	return cmd
 }

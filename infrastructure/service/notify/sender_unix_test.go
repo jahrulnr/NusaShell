@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -595,7 +596,18 @@ func TestNotifySendProbeReadsTheHelpText(t *testing.T) {
 	}
 }
 
+// useProcessLookPath isolates detection fixtures from desktop tools installed
+// on the host's login PATH. Production lookup is system.LookPath; these tests
+// exercise backend selection, not host discovery.
+func useProcessLookPath(t *testing.T) {
+	t.Helper()
+	old := lookPath
+	lookPath = exec.LookPath
+	t.Cleanup(func() { lookPath = old })
+}
+
 func TestDetectUsesProductionPlatformWiring(t *testing.T) {
+	useProcessLookPath(t)
 	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/fake/session-bus")
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
@@ -619,6 +631,7 @@ func TestDetectUsesProductionPlatformWiring(t *testing.T) {
 }
 
 func TestDetectPrefersGdbusWhenNotifySendCannotPrintIDs(t *testing.T) {
+	useProcessLookPath(t)
 	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/fake/session-bus")
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
@@ -630,6 +643,7 @@ func TestDetectPrefersGdbusWhenNotifySendCannotPrintIDs(t *testing.T) {
 }
 
 func TestDetectKeepsAnOldNotifySendSendingWithoutIDs(t *testing.T) {
+	useProcessLookPath(t)
 	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/fake/session-bus")
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)

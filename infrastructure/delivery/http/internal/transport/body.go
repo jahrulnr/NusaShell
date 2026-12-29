@@ -15,6 +15,12 @@ import (
 // catalog document, far above a settings patch.
 const MaxBodyBytes = 1 << 20
 
+// TextBodyLimit caps a text save's JSON body — 1 MiB of text survives
+// JSON escaping and the envelope around it. /api/fs/text and the
+// document listener's PUT /_ns/text share it; the 1 MiB rule itself
+// stays on the text.
+const TextBodyLimit = 8 << 20
+
 // DecodeJSON enforces the write-body rules shared by every mutating
 // route: Content-Type application/json, ≤ MaxBodyBytes, one JSON
 // document, and no unknown fields. Answers its own problem and returns

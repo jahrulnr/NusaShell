@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -33,6 +32,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/service/codexcli"
 	"github.com/jahrulnr/nusashell/infrastructure/service/core/text/catalog"
 	"github.com/jahrulnr/nusashell/infrastructure/service/openrouter"
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 	"golang.org/x/term"
 )
 
@@ -224,7 +224,7 @@ func OpenBootAfterLease(cfg config.Config, configPath string) (*Boot, error) {
 			secrets, catalog.New(nil), codexcli.NewRefresher(codexcli.TokenURL, nil),
 			// The Codex CLI device login answers for the ChatGPT-plan
 			// backend; every other provider reports sign-in unsupported.
-			deviceAuthorizerFor(cfg.Storage.Dir, exec.LookPath),
+			deviceAuthorizerFor(cfg.Storage.Dir, system.LookPath),
 			// OpenRouter is the one vendor with a browser key sign-in:
 			// its endpoint decides, never the provider id or name.
 			func(p *aggregate.Provider) (appprovider.KeyAuthorizer, bool) {

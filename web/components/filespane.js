@@ -23,7 +23,7 @@ import {
   createFileListing, subscribeFiles, filesSnapshot, setClipboard, clearClipboard,
   pasteClipboard, moveEntries, deleteFiles, enqueueUploads, cancelUploads, cancelFileAction,
   noteFolderChanged, baseName, dirName, fmtSize, fileErrorText, busyAction,
-  collectDropped, DROPPED_FOLDER_TEXT,
+  collectDropped, DROPPED_FOLDER_TEXT, openFileInBrowser,
 } from '../lib/files.js';
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
@@ -393,6 +393,9 @@ export function FilesPane({ room: r, place, roots, active = true }) {
     const items = [
       { label: 'Open', icon: isDir ? 'folder' : 'external', run: () => openEntry(e) },
     ];
+    // A saved thread's browser opens the file as a document tab; a draft
+    // has no thread yet, so the item stays away until the first send.
+    if (!isDir && r.id) items.push({ label: 'Open in browser', icon: 'globe', run: () => void openFileInBrowser(r, e.path) });
     if (canAttachFile(e)) items.push({ label: 'Attach', icon: 'paperclip', run: () => attachWorkspaceFile(r, e, place) });
     items.push({ label: 'Reference in message', icon: 'message', run: () => referenceInMessage(candidateOf(e)) });
     items.push({ sep: true });

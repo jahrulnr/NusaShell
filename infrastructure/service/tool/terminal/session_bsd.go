@@ -13,7 +13,7 @@ const interruptSignal = syscall.SIGINT
 
 // sessionCommand mirrors the linux path — same group-kill discipline.
 func sessionCommand(command string) *exec.Cmd {
-	cmd := exec.Command("sh", "-c", command)
+	cmd := exec.Command(shProgram(), "-c", command)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	return cmd
 }

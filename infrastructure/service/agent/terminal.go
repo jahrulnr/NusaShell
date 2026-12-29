@@ -21,6 +21,7 @@ import (
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/service/agent/acp"
 	"github.com/jahrulnr/nusashell/infrastructure/service/workload"
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
 
 type terminal struct {
@@ -106,7 +107,7 @@ func NewTerminalManager(log *slog.Logger, loginPath func() string, workloads *wo
 		log = slog.Default()
 	}
 	if loginPath == nil {
-		loginPath = func() string { return os.Getenv("PATH") }
+		loginPath = system.LoginPath
 	}
 	tm := &TerminalManager{terms: map[string]*terminal{}, log: log.With("component", "terminals"), loginPath: loginPath, workloads: workloads}
 	go tm.cleanupLoop()

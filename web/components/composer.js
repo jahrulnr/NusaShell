@@ -182,6 +182,8 @@ const fmtElapsed = (ms) => {
   return h ? `${h}:${mm}:${ss}` : `${m}:${ss}`;
 };
 
+const trayLinkClass = 'text-xs text-muted hover:text-fg px-1.5 h-6 inline-flex items-center rounded hover:bg-hover shrink-0';
+
 // FusionPeerRow is one fusion peer in the tray — a lead's sidekick or a
 // sidekick's lead: what the peer is doing now, read from its own room, and
 // the way into that room. A fusion peer stays out of the thread list, so
@@ -219,7 +221,7 @@ function FusionPeerRow({ room: r, kind }) {
     ${state.word && html`<span class=${cx('text-xs shrink-0', TONE[state.tone])}>${state.word}</span>`}
     ${timed > 0 && html`<span class="text-xs shrink-0 tabular-nums text-faint" aria-hidden="true">${fmtElapsed(Date.now() - timed)}</span>`}
     <a href=${'#/c/' + encodeURIComponent(id)} title=${hint}
-      class="text-xs text-muted hover:text-fg px-1.5 h-6 inline-flex items-center rounded hover:bg-hover shrink-0">Open</a>
+      class=${trayLinkClass}>Open</a>
   </div>`;
 }
 
@@ -235,10 +237,9 @@ function criticRowState(review) {
 
 // CriticRow is the fusion lead's read-only reviewer in the tray: the newest
 // review the room holds — running, done, failed, or stopped — its critic, a
-// live clock while it runs, and the way into its dialog. Open hands the
-// dialog to the Tray, which owns the open state so folding the tray does not
-// close it.
-function CriticRow({ review, label, onOpen }) {
+// live clock while it runs, a summary on the status, and an Open link just
+// like the Sidekick row. The Tray owns the summary across folds.
+function CriticRow({ review, label, roomId, onSummary }) {
   const { state, startedAt } = review;
   const running = state === 'running';
   const { word, tone } = criticRowState(review);
@@ -247,10 +248,10 @@ function CriticRow({ review, label, onOpen }) {
     <span class="shrink-0">Critic</span>
     ${label && html`<span class="min-w-0 truncate font-mono text-xs text-muted">${label}</span>`}
     <span class="flex-1"></span>
-    ${word && html`<span class=${cx('text-xs shrink-0', TONE[tone])}>${word}</span>`}
+    <button type="button" title="Review summary" aria-haspopup="dialog" onClick=${onSummary}
+      class=${cx('text-xs shrink-0 whitespace-nowrap h-6 underline decoration-dotted underline-offset-2 hover:text-fg', TONE[tone])}>${word}</button>
     ${running && startedAt > 0 && html`<span class="text-xs shrink-0 tabular-nums text-faint" aria-hidden="true">${fmtElapsed(Date.now() - startedAt)}</span>`}
-    <button type="button" title="Show the review" aria-label="Open the review" onClick=${onOpen}
-      class="text-xs text-muted hover:text-fg px-1.5 h-6 inline-flex items-center rounded hover:bg-hover shrink-0">Open</button>
+    <a href=${'#/c/' + encodeURIComponent(roomId) + '/critic'} title="Open the critic conversation" class=${trayLinkClass}>Open</a>
   </div>`;
 }
 
@@ -333,7 +334,7 @@ export function Tray({ room }) {
   const criticLabel = review && sidePicked(owned?.fusion?.critic) ? sideLabel(s, owned.fusion.critic) : '';
   const sideRows = !studio
     ? [sideId && html`<${FusionPeerRow} key="sidekick" room=${r} kind="sidekick" />`,
-       review && html`<${CriticRow} key="critic" review=${review} label=${criticLabel} onOpen=${() => setCriticDialog(r.id)} />`,
+       review && html`<${CriticRow} key="critic" review=${review} label=${criticLabel} roomId=${r.id} onSummary=${() => setCriticDialog(r.id)} />`,
        leadId && html`<${FusionPeerRow} key="lead" room=${r} kind="lead" />`].filter(Boolean)
     : [];
   const steerRows = r.steers.map((s) => html`<div key=${'s:' + s.inputId} data-tray-row="steer" class="flex items-center gap-2 min-w-0">
@@ -466,7 +467,15 @@ export function Tray({ room }) {
     </span>
     <${Icon} name=${isOpen ? 'chevronDown' : 'chevronUp'} size=${14} class="shrink-0 text-faint" />
   </button>`;
+  // Keep the dialog before the changing rows. Moving an open native dialog
+  // loses its top-layer position, and removing it on Close drops focus.
   return html`<div data-tray class="mx-3 mb-0 rounded-t-xl border border-b-0 border-line bg-panel/80 px-3 py-2 flex flex-col gap-1.5 text-sm max-h-[20vh] sm:max-h-[30vh]">
+    <${Dialog} key="critic-summary" open=${criticDialog === r.id && !!review} onClose=${() => setCriticDialog('')}
+      title=${review?.view.verb || 'Critic summary'} class="overscroll-contain" bodyClass="overscroll-contain">
+      ${review && (review.state === 'stopped' && !review.view.critique
+        ? html`<p class="text-sm text-muted">The review stopped when the turn ended.</p>`
+        : html`<${CriticCard} item=${{ ...review.item, id: review.id + ':tray' }} view=${review.view} running=${review.state === 'running'} />`)}
+    </${Dialog}>
     ${folded ? foldLine(false) : html`<div class="flex flex-col gap-1.5 min-h-0 overflow-y-auto">
         ${heldBanner}
         ${rows}
@@ -474,11 +483,6 @@ export function Tray({ room }) {
           class="self-start text-xs text-accent hover:underline px-1 h-6">Show more</button>`}
       </div>
       ${folds ? foldLine(true) : ''}`}
-    ${criticDialog === r.id && review && html`<${Dialog} open=${true} onClose=${() => setCriticDialog('')} title=${review.view.verb}>
-      ${review.state === 'stopped' && !review.view.critique
-        ? html`<p class="text-sm text-muted">The review stopped when the turn ended.</p>`
-        : html`<${CriticCard} item=${{ ...review.item, id: review.id + ':tray' }} view=${review.view} running=${review.state === 'running'} />`}
-    </${Dialog}>`}
   </div>`;
 }
 

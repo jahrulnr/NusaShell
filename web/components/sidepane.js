@@ -6,7 +6,7 @@ import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs
 import { api, errorText } from '../lib/api.js';
 import { state } from '../lib/store.js';
 import { Icon } from './icons.js';
-import { cx, IconButton } from './ui.js';
+import { cx, ErrorBlock, IconButton } from './ui.js';
 import { PaneSplitter } from './splitter.js';
 import { BrowserPanel } from './browser.js';
 import { TerminalPane } from './terminal.js';
@@ -14,7 +14,8 @@ import { BoardPane } from './board.js';
 import { GitPane } from './git.js';
 import { FilesPane } from './filespane.js';
 import { hasMissingGit, repoChoices, useGitRepos } from '../lib/git.js';
-import { placeParams, remotePlace } from '../lib/place.js';
+import { placeParams, paneProjectId, remotePlace } from '../lib/place.js';
+import { loadInfo } from '../lib/chat.js';
 
 const TABS = [
   { id: 'browser', icon: 'globe', label: 'Browser' },
@@ -48,13 +49,6 @@ export function useRoots(r, needed) {
   }, [needed, key]);
   useEffect(() => () => { gen.current++; }, []);
   return { ...(got.key === key ? got : { status: 'loading', list: [] }), reload: load };
-}
-
-// paneProjectId is the project the board tab belongs to: the place's own
-// project for a draft, else the thread's. Empty means the board is not
-// available here and its tab hides.
-export function paneProjectId(r) {
-  return placeParams(r).projectId ?? r.info?.projectId ?? '';
 }
 
 // paneTabs lists the tabs this place offers: the board only inside a project,
@@ -98,10 +92,13 @@ export function SidePane({ room: r, browser, pane, setPane }) {
   // A pane open on a tab this place no longer offers — the room moved to a
   // machine, or the folder it read went away — switches to the first tab
   // still offered, or closes when none is.
-  const offeredPane = shown.some((t) => t.id === pane) ? pane : (shown[0]?.id || null);
+  // A saved Board can restore before its room's project is known. Keep the
+  // selected pane, but don't mount a Board with a guessed project.
+  const waitingForBoard = pane === 'board' && pid === undefined;
+  const offeredPane = waitingForBoard ? null : shown.some((t) => t.id === pane) ? pane : (shown[0]?.id || null);
   useEffect(() => {
-    if (pane && offeredPane !== pane) setPane(offeredPane);
-  }, [pane, offeredPane, setPane]);
+    if (pane && !waitingForBoard && offeredPane !== pane) setPane(offeredPane);
+  }, [pane, offeredPane, waitingForBoard, setPane]);
   const roots = useRoots(r, offeredPane === 'files' || offeredPane === 'terminal' || offeredPane === 'git');
   // The tab strip shows no scrollbar: the wheel scrolls it, and the active
   // tab comes into view when the pane or the tab count changes, or when the
@@ -131,6 +128,14 @@ export function SidePane({ room: r, browser, pane, setPane }) {
       </div>
       <${IconButton} icon="x" label="Close the side pane" class="shrink-0" onClick=${() => setPane(null)} />
     </div>
+    ${waitingForBoard && html`<div class="px-3 py-4">
+      ${r.infoStatus === 'error'
+        ? html`<${ErrorBlock} title="Could not load the board" message=${r.infoError} onRetry=${() => loadInfo(r, { force: true })} />`
+        : html`<div aria-busy="true" aria-label="Loading the board" class="space-y-3">
+            <div class="skeleton h-8 w-full rounded-md"></div>
+            <div class="skeleton h-12 w-full rounded-md"></div>
+          </div>`}
+    </div>`}
     ${offeredPane === 'browser' && html`<${BrowserPanel} room=${r} browser=${browser} />`}
     ${(tabs.files || offeredPane === 'files') && html`<div key=${'files' + scope} class=${cx('flex-1 min-h-0 flex-col', offeredPane === 'files' ? 'flex' : 'hidden')}><${FilesPane} room=${r} place=${place} roots=${roots} active=${offeredPane === 'files'} /></div>`}
     ${(tabs.git || offeredPane === 'git') && html`<div key=${'git' + scope} class=${cx('flex-1 min-h-0 flex-col', offeredPane === 'git' ? 'flex' : 'hidden')}><${GitPane} place=${place} room=${r} roots=${roots} /></div>`}

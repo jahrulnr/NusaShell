@@ -115,10 +115,11 @@ func TestCheckNamesTheProblem(t *testing.T) {
 		spec aggregate.SSHTargetSpec
 		want dservice.SSHState
 	}{
-		"wrong key":    {aggregate.SSHTargetSpec{Port: s.Port, IdentityFile: other.IdentityFile}, dservice.SSHAuthFailed},
-		"no key":       {aggregate.SSHTargetSpec{Port: s.Port}, dservice.SSHAuthFailed},
-		"missing file": {aggregate.SSHTargetSpec{Port: s.Port, IdentityFile: "/nonexistent"}, dservice.SSHAuthFailed},
-		"no server":    {aggregate.SSHTargetSpec{Port: 1, IdentityFile: s.IdentityFile}, dservice.SSHUnreachable},
+		"wrong key":            {aggregate.SSHTargetSpec{Port: s.Port, IdentityFile: other.IdentityFile}, dservice.SSHAuthFailed},
+		"no key":               {aggregate.SSHTargetSpec{Port: s.Port}, dservice.SSHAuthFailed},
+		"missing file":         {aggregate.SSHTargetSpec{Port: s.Port, IdentityFile: "/nonexistent"}, dservice.SSHAuthFailed},
+		"no server":            {aggregate.SSHTargetSpec{Port: 1, IdentityFile: s.IdentityFile}, dservice.SSHUnreachable},
+		"no key and no server": {aggregate.SSHTargetSpec{Port: 1}, dservice.SSHUnreachable},
 	} {
 		tc.spec.Name, tc.spec.Host, tc.spec.Username = name, "127.0.0.1", "me"
 		tg, err := aggregate.NewSSHTarget("", tc.spec, time.Now(), time.Now())

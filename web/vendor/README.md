@@ -14,6 +14,7 @@ only trailing `sourceMappingURL` comments are stripped.
 | `tailwind/` | `@tailwindcss/browser` | 4.3.5 | MIT | `dist/index.global.js` → `tailwind.browser.js` |
 | `slim-select/` | `slim-select` | 4.7.0 | MIT | `dist/slimselect.es.js`, `dist/slimselect.css` |
 | `pele/` | `pele` | 1.13.0 | MIT | `dist/pele.global.js` (registers `globalThis.pele`) |
+| `pdfjs/` | `pdfjs-dist` | 6.4.299 | Apache-2.0 | `build/pdf.min.mjs`, `build/pdf.worker.min.mjs`, `LICENSE`, plus `cmaps/`, `standard_fonts/`, `wasm/`; loaded when a PDF opens without the browser's own viewer |
 | `xterm/` | `@xterm/xterm` | 6.0.0 | MIT | `lib/xterm.js` (registers `globalThis.Terminal`), `css/xterm.css`; loaded when a terminal opens |
 | `xterm/` | `@xterm/addon-web-links` | 0.12.0 | MIT | `lib/addon-web-links.js` (registers `globalThis.WebLinksAddon`), `LICENSE-web-links` |
 | `fonts/` | Inter v20, Tinos v26 (latin subsets, copied from NusaMation's bundled files) | OFL-1.1 (Inter), Apache-2.0 (Tinos) | `inter-v20-latin-{regular,500,600,700}.woff2`, `tinos-v26-latin-{regular,italic,700,700italic}.woff2`, `fonts.css` (our own `@font-face` and the `data-font` choices) |

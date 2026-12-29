@@ -477,7 +477,7 @@ function KindIcon({ kind, size = 13 }) {
 
 function StatusPill({ status }) {
   const s = STATUS[status] || STATUS.backlog;
-  return html`<span class=${cx('inline-flex items-center h-[18px] px-1.5 rounded border text-2xs font-medium', s.pill)}>${s.label}</span>`;
+  return html`<span class=${cx('shrink-0 whitespace-nowrap inline-flex items-center h-[18px] px-1.5 rounded border text-2xs font-medium', s.pill)}>${s.label}</span>`;
 }
 
 function PriorityMark({ priority }) {
@@ -782,7 +782,7 @@ function TicketRow({ t, selected, anySelected, onOpen, onToggle }) {
         <${StatusPill} status=${t.status} />
         <span class="shrink-0 max-w-32 truncate" title=${actorName(t.assignee)}>${actorName(t.assignee)}</span>
         ${t.blocked && html`<span class="shrink-0 inline-flex items-center gap-0.5 text-warn" title=${blockedTip(t)}><${Icon} name="alert" size=${10} />blocked</span>`}
-        ${labels.slice(0, 2).map((l) => html`<span key=${l} class="shrink-0 px-1 rounded border border-line text-muted">${l}</span>`)}
+        ${labels.slice(0, 2).map((l) => html`<span key=${l} class="min-w-0 truncate px-1 rounded border border-line text-muted" title=${l}>${l}</span>`)}
         ${labels.length > 2 && html`<span class="shrink-0 text-faint">+${labels.length - 2}</span>`}
         <span class="flex-1"></span>
         <span class="shrink-0 text-faint">${relTime(t.updatedAt)}</span>

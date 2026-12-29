@@ -8795,7 +8795,7 @@ paths:
       operationId: newConversationBrowserTab
       tags: [browser]
       summary: Open a tab
-      description: "Opens a tab in the active tab's profile, carrying its device, routes, and scripts (the default profile when no browser runs — the tab is then its first). It becomes active and loads the address when one is given; the answer comes as soon as the load has started, and the tab's `loading` says it is still running. With `reuse: true` and a `url` that a tab of the thread already holds — the page is there, failed there, is loading it, or was redirected from it — that tab becomes active and the answer is `200`; it is loaded again only if its load failed or was stopped. Query and fragment must match. Reuse needs no free slot, so it answers `200` even at the tab limit."
+      description: "Opens a tab in the active tab's profile, carrying its device, routes, and scripts (the default profile when no browser runs — the tab is then its first). It becomes active and loads the address when one is given; the answer comes as soon as the load has started, and the tab's `loading` says it is still running. The body names at most one of `url` or `path` — both is `400` \"Send either a url or a path.\", and neither opens a blank tab. A `path` (an absolute path, or one relative to the thread's primary folder) opens the file as a document: the tab already holding its view is selected, else a new tab opens — the current one is never navigated — and the answer is the same state shape with the tab's `file` naming the path. With `reuse: true` and a `url` that a tab of the thread already holds — the page is there, failed there, is loading it, or was redirected from it — that tab becomes active and the answer is `200`; it is loaded again only if its load failed or was stopped. Query and fragment must match. Reuse needs no free slot, so it answers `200` even at the tab limit."
       requestBody:
         required: false
         content:
@@ -8804,6 +8804,7 @@ paths:
               type: object
               properties:
                 url: { type: string, description: "An http or https address; a bare host gets https://, except a local-network host — localhost, a loopback/private/link-local IP, a single-label name, or a .local/.lan name — which gets http://." }
+                path: { type: string, description: "A local file to open as a document — an absolute path, or one relative to the thread's primary folder." }
                 reuse: { type: boolean, description: "Activate the tab already holding `url` instead of opening a new one; the answer is then 200 rather than 201." }
       responses:
         "200":
@@ -16242,6 +16243,7 @@ components:
         active: { type: boolean, description: "The tab the browser tools and the live view act on." }
         loading: { type: boolean, description: "Whether the tab's page is still loading." }
         icon: { type: string, description: "Names the site's icon for the tab icon route; absent when the site has none." }
+        file: { type: string, description: "The local path the tab shows when it is a document — a file opened in the browser; absent on an ordinary page." }
     BrowserState:
       type: object
       description: The thread's open browser, as the status read reports it.
@@ -16249,7 +16251,7 @@ components:
       properties:
         native: { type: boolean, description: "True while a desktop bridge lease answers: the thread's browser is the desktop shell's Chromium tabs, shown in the Browser panel of the desktop window." }
         tabs: { type: array, items: { $ref: "#/components/schemas/BrowserTab" }, description: "Every tab of the thread, one entry included, on the active tab's state." }
-        page: { type: object, properties: { url: { type: string }, title: { type: string }, width: { type: integer }, height: { type: integer }, loading: { type: boolean, description: Whether the main frame is loading. }, canGoBack: { type: boolean, description: Whether the tab has an earlier history entry. }, canGoForward: { type: boolean, description: Whether the tab has a later history entry. }, pendingUrl: { type: string, description: 'The address a tab still on its blank page was asked to load; display state only, gone once any page commits.' }, error: { type: object, required: [url, code], description: 'Present while the tab shows a page that failed to load.', properties: { url: { type: string, description: The address that failed. }, code: { type: string, description: 'Chromium''s error name without net::, for example ERR_NAME_NOT_RESOLVED.' } } } } }
+        page: { type: object, properties: { url: { type: string }, title: { type: string }, width: { type: integer }, height: { type: integer }, loading: { type: boolean, description: Whether the main frame is loading. }, canGoBack: { type: boolean, description: Whether the tab has an earlier history entry. }, canGoForward: { type: boolean, description: Whether the tab has a later history entry. }, pendingUrl: { type: string, description: 'The address a tab still on its blank page was asked to load; display state only, gone once any page commits.' }, file: { type: string, description: 'The local path the active tab shows when it is a document; absent on an ordinary page.' }, error: { type: object, required: [url, code], description: 'Present while the tab shows a page that failed to load.', properties: { url: { type: string, description: The address that failed. }, code: { type: string, description: 'Chromium''s error name without net::, for example ERR_NAME_NOT_RESOLVED.' } } } } }
         device: { type: object, description: preset, width, height, dpr, mobile, touch, userAgent when set, and zoom in percent when it is not 100. }
         lease: { type: object, properties: { controller: { type: string }, agentLock: { type: boolean } } }
         profile: { type: string }

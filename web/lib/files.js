@@ -17,7 +17,7 @@
 // showing a touched folder. While the upload queue runs the refreshes
 // are throttled to one a second; the queue's end sends a final one.
 import { api, ApiError, errorText } from './api.js';
-import { askConfirm, askNameConflict, toast } from './store.js';
+import { askConfirm, askNameConflict, emit, toast } from './store.js';
 
 const PAGE = 500;
 const CHUNK = 500;
@@ -377,6 +377,24 @@ export function fileErrorText(e, name) {
       if (typeof e === 'string') return e;
       return e?.detail || e?.message || 'Something went wrong.';
   }
+}
+
+// openFileInBrowser sends the file to the thread's browser as a document
+// tab and brings the Browser pane forward — the same open a link in the
+// thread gets. Only a saved thread has a browser, so a draft room answers
+// false without a request.
+export async function openFileInBrowser(r, path) {
+  if (!r?.id || !path) return false;
+  try {
+    await api.newBrowserTab(r.id, null, true, path);
+  } catch (e) {
+    toast(errorText(e), 'error');
+    return false;
+  }
+  r.pane = 'browser';
+  r.paneLast = 'browser';
+  emit();
+  return true;
 }
 
 // conflictInfo words the 409 the same for transfers and uploads.

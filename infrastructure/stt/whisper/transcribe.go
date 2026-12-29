@@ -12,6 +12,7 @@ import (
 	"time"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
 
 // TranscribeOffline runs one local inference: the audio bytes are
@@ -68,6 +69,7 @@ func (e *Engine) TranscribeOffline(ctx context.Context, req dservice.OfflineTran
 	timeoutCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(timeoutCtx, bin, args...)
+	cmd.Env = system.LoginEnviron(os.Environ())
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	start := time.Now()

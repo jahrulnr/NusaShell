@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	repocodeworkspace "github.com/jahrulnr/nusashell/infrastructure/repository/codeworkspace"
@@ -1111,7 +1112,7 @@ func TestReadTextRejections(t *testing.T) {
 	mkdir(t, filepath.Join(root, "adir"))
 	write(t, filepath.Join(root, "bin.dat"), string([]byte{0xff, 0xfe, 0x00}))
 	write(t, filepath.Join(root, "nul.txt"), "a\x00b")
-	write(t, filepath.Join(root, "big.txt"), strings.Repeat("x", textMaxBytes+1))
+	write(t, filepath.Join(root, "big.txt"), strings.Repeat("x", dservice.TextMaxBytes+1))
 
 	if _, err := app.ReadText(context.Background(), filepath.Join(root, "adir")); statusOf(t, err) != 400 {
 		t.Fatalf("folder = %v", err)
@@ -1172,7 +1173,7 @@ func TestWriteText(t *testing.T) {
 	}
 
 	// Oversize text → 413; missing file → 404; folder → 400.
-	if _, err := app.WriteText(context.Background(), p, strings.Repeat("x", textMaxBytes+1), out.Digest); statusOf(t, err) != 413 {
+	if _, err := app.WriteText(context.Background(), p, strings.Repeat("x", dservice.TextMaxBytes+1), out.Digest); statusOf(t, err) != 413 {
 		t.Fatalf("oversize text = %v", err)
 	}
 	if _, err := app.WriteText(context.Background(), filepath.Join(root, "missing.txt"), "x", "d"); statusOf(t, err) != 404 {
@@ -1393,7 +1394,7 @@ func TestWriteTextReviewRules(t *testing.T) {
 	}
 
 	big := filepath.Join(root, "big.txt")
-	write(t, big, strings.Repeat("x", textMaxBytes+1))
+	write(t, big, strings.Repeat("x", dservice.TextMaxBytes+1))
 	if _, err := app.WriteText(context.Background(), big, "x", "d"); statusOf(t, err) != 409 || codeOf(t, err) != "file_changed" {
 		t.Fatalf("oversize current file = %v, want 409 file_changed", err)
 	}

@@ -87,6 +87,10 @@ type AgentPrompt struct {
 	// the session again when they change, and revokes them in words when
 	// they are cleared.
 	ProjectInstructions string
+	// FusionSides is what a fusion lead is told its sides can take in; ""
+	// adds nothing. The runtime tells the session again when it changes,
+	// and revokes it in words when it no longer applies.
+	FusionSides string
 	// ContactBrief is the Standing() text of the channel contact's (or
 	// group's) register brief (ADR-0015 §3); "" adds nothing. The runtime
 	// tells the session again only when it changes, and revokes it in
@@ -254,6 +258,9 @@ type AgentModel struct {
 	// Members lists the advertised ids this group key stands for, in advertised
 	// order. Empty for a plain id and for a split id.
 	Members []AgentModelMember
+	// InputModalities is what the agent itself reports the model reads; nil
+	// when it does not say.
+	InputModalities []enum.Modality
 }
 
 // AgentModelMember is one advertised id of a model group.

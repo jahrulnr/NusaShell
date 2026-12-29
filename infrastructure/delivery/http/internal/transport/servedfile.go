@@ -4,6 +4,8 @@ import (
 	"mime"
 	"net/http"
 	"strings"
+
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 )
 
 // ServeFileHeaders writes the headers one of the owner's files is served
@@ -45,6 +47,9 @@ func ServeFileHeaders(h http.Header, name, kind string, head []byte, download bo
 	}
 	h.Set("Content-Type", contentType)
 	h.Set("X-Content-Type-Options", "nosniff")
+	// The preview picks its viewer off the one kind rule the document
+	// page shares, so a CSV previews as the same table there.
+	h.Set("X-Viewer-Kind", string(dservice.ViewerFor(name, head)))
 	// A served file never runs as a page of this origin (an SVG opened in
 	// a tab would). The browser's PDF viewer does not work sandboxed.
 	if base != "application/pdf" {

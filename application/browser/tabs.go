@@ -10,15 +10,16 @@ import (
 )
 
 // Tabs lists the thread's tabs in open order; nil when no browser runs.
+// A document tab's address and title read as the file it shows.
 func (a *App) Tabs(ctx context.Context, convID string) ([]dservice.BrowserTab, error) {
 	if nb, ok := a.nativeLive(); ok {
 		tabs, cur, err := a.nativeTabs(ctx, convID, nb)
 		if err != nil {
 			return nil, err
 		}
-		return nativeTabList(tabs, cur.ID), nil
+		return a.presentTabs(nativeTabList(tabs, cur.ID)), nil
 	}
-	return a.browser.Tabs(convID), nil
+	return a.presentTabs(a.browser.Tabs(convID)), nil
 }
 
 // nativeTabList turns the bridge's tab list into BrowserTabs — the one

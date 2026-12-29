@@ -55,6 +55,7 @@ import (
 	httpdelivery "github.com/jahrulnr/nusashell/infrastructure/delivery/http"
 	httpboard "github.com/jahrulnr/nusashell/infrastructure/delivery/http/board"
 	httpdesktop "github.com/jahrulnr/nusashell/infrastructure/delivery/http/desktop"
+	httpdocument "github.com/jahrulnr/nusashell/infrastructure/delivery/http/document"
 	httpgit "github.com/jahrulnr/nusashell/infrastructure/delivery/http/git"
 	httpmcp "github.com/jahrulnr/nusashell/infrastructure/delivery/http/mcp"
 	deliverymcp "github.com/jahrulnr/nusashell/infrastructure/delivery/mcp"
@@ -63,6 +64,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	repoappicon "github.com/jahrulnr/nusashell/infrastructure/repository/appicon"
@@ -70,6 +72,7 @@ import (
 	repoauth "github.com/jahrulnr/nusashell/infrastructure/repository/auth"
 	repoautomation "github.com/jahrulnr/nusashell/infrastructure/repository/automation"
 	repoboss "github.com/jahrulnr/nusashell/infrastructure/repository/boss"
+	repobrowserdocument "github.com/jahrulnr/nusashell/infrastructure/repository/browserdocument"
 	repobrowserhistory "github.com/jahrulnr/nusashell/infrastructure/repository/browserhistory"
 	repobrowserlogin "github.com/jahrulnr/nusashell/infrastructure/repository/browserlogin"
 	repobrowserprofile "github.com/jahrulnr/nusashell/infrastructure/repository/browserprofile"
@@ -701,6 +704,32 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	browsers.UseInstaller(browserMgr)
 	browsers.UseHistory(repobrowserhistory.New(eng.db))
 	browsers.UseToolOutputs(eng.toolOutputs)
+	// File browsing: every document capability is a d-<hex>.localhost
+	// address on this loopback listener, bound before UseDocuments so the
+	// capability URLs carry the port. A listen or store failure costs
+	// file browsing only — threads keep their ordinary browser.
+	var docSrv *http.Server
+	var docHandler *httpdocument.Handler
+	docLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		slog.Warn("file browsing is unavailable: its listener did not start", "err", err)
+	} else {
+		docPort := docLn.Addr().(*net.TCPAddr).Port
+		var docs drepo.BrowserDocuments
+		if store, serr := repobrowserdocument.New(eng.storageDir); serr != nil {
+			slog.Warn("file browsing keeps no restart memory: the document store did not open", "err", serr)
+		} else {
+			docs = store
+		}
+		browsers.UseDocuments(documentFiles{conv: eng.conversations}, docs, docPort)
+		docHandler = httpdocument.New(browsers, web.Assets)
+		docSrv = &http.Server{Handler: docHandler}
+		go func() {
+			if err := docSrv.Serve(docLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				slog.Warn("file browsing listener stopped", "err", err)
+			}
+		}()
+	}
 	// Contacts' chats drive a browser of their own: separate processes and
 	// profiles beside the owner's, public addresses only, and none of the
 	// owner's logins, secrets, history, or Desktop tabs wired in.
@@ -901,7 +930,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		}
 		return out, done
 	})
-	eng.conversations.UseBrowser(browserMgr)
+	eng.conversations.UseBrowser(browserTabPresenter{Browser: browserMgr, app: browsers})
 	automationRepo := repoautomation.New(eng.db)
 	// Automation writes announce themselves so an open Automations page
 	// patches what changed instead of polling.
@@ -1111,6 +1140,12 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		// and resyncs. An error here ends the phase, not the barrier.
 		DrainSockets: func(phaseCtx context.Context) error {
 			hub.DrainSockets(phaseCtx)
+			if docSrv != nil {
+				// Document event streams never end on their own; end
+				// them first so Shutdown does not wait out the phase.
+				docHandler.Stop()
+				_ = docSrv.Shutdown(phaseCtx)
+			}
 			if srv == nil {
 				return nil
 			}
@@ -1285,6 +1320,10 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		Lifetime:  ctx,
 	})
 	go leaderboardSvc.Run(ctx)
+	// The public model database refreshes daily on the same lifecycle: a
+	// fusion lead's side notes read it when neither the provider nor the
+	// agent declares a model's inputs.
+	go eng.modelDirectory.Run(ctx)
 	// The desktop shell's bridge registration credential: created once
 	// and kept while valid, never logged — only its path is.
 	bridgeKeyPath, err := desktopkey.Path()
@@ -1547,15 +1586,21 @@ func healthy(authority string) bool {
 // openBrowser asks the desktop to open url and returns at once — the
 // server must not block on a browser that may never answer.
 func openBrowser(url string) {
-	var cmd *exec.Cmd
+	var program string
+	var args []string
 	switch runtime.GOOS {
 	case "darwin":
-		cmd = exec.Command("open", url)
+		program, args = "open", []string{url}
 	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
+		program, args = "rundll32", []string{"url.dll,FileProtocolHandler", url}
 	default:
-		cmd = exec.Command("xdg-open", url)
+		program, args = "xdg-open", []string{url}
 	}
+	if path, err := system.LookPath(program); err == nil {
+		program = path
+	}
+	cmd := exec.Command(program, args...)
+	cmd.Env = system.LoginEnviron(os.Environ())
 	if err := cmd.Start(); err != nil {
 		slog.Warn("could not open the browser", "url", url, "error", err)
 	}
@@ -1651,6 +1696,43 @@ func migrationCount() int {
 		}
 	}
 	return n
+}
+
+// browserTabPresenter is the Browser the conversations' reference
+// resolution sees: the manager underneath, with each tab list
+// presenting a document address as the file it shows.
+type browserTabPresenter struct {
+	dservice.Browser
+	app *appbrowser.App
+}
+
+func (b browserTabPresenter) Tabs(convID string) []dservice.BrowserTab {
+	tabs := b.Browser.Tabs(convID)
+	for i := range tabs {
+		p := b.app.PresentPage(dservice.BrowserPage{URL: tabs[i].URL, Title: tabs[i].Title})
+		tabs[i].URL, tabs[i].Title, tabs[i].File = p.URL, p.Title, p.File
+	}
+	return tabs
+}
+
+// documentFiles adapts ConversationApp's file methods to the browser's
+// DocumentFiles port: OpenFile's rules for reads, AnchorFile's confined
+// session for writes and folder assets, PlaceMachine for the machine
+// the capability records.
+type documentFiles struct {
+	conv *appconversation.ConversationApp
+}
+
+func (d documentFiles) Open(ctx context.Context, convID, path string) (io.ReadCloser, fs.FileInfo, string, error) {
+	return d.conv.OpenFile(ctx, appconversation.Place{ConversationID: convID}, path)
+}
+
+func (d documentFiles) Anchor(ctx context.Context, convID, abs string) (drepo.WorkspaceSession, string, error) {
+	return d.conv.AnchorFile(ctx, appconversation.Place{ConversationID: convID}, abs)
+}
+
+func (d documentFiles) Machine(ctx context.Context, convID string) (string, error) {
+	return d.conv.PlaceMachine(ctx, appconversation.Place{ConversationID: convID})
 }
 
 // browserProfileDir resolves where profile folders live: the configured

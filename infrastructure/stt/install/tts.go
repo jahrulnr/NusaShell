@@ -36,6 +36,7 @@ import (
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/service/download"
 	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
 
 const (
@@ -58,7 +59,13 @@ var (
 // process, returns standard output, and reports a non-zero exit or a spawn
 // failure as an error carrying stderr.
 func execCommand(ctx context.Context, argv []string, stdinText string) (string, error) {
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	env := system.LoginEnviron(os.Environ())
+	resolved, err := system.LookPathInEnv(argv[0], env)
+	if err != nil {
+		return "", err
+	}
+	cmd := exec.CommandContext(ctx, resolved, argv[1:]...)
+	cmd.Env = env
 	if stdinText != "" {
 		cmd.Stdin = strings.NewReader(stdinText)
 	}

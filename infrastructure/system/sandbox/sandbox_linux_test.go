@@ -64,6 +64,8 @@ func probeHelper(h string) int {
 		return probeSocketpair()
 	case h == "pipe":
 		return probePipe()
+	case h == "spawnself":
+		return probeSpawnSelf()
 	case h == "iouring":
 		return probeIOUring()
 	case h == "x32getpid":
@@ -108,6 +110,19 @@ func probePipe() int {
 	}
 	r.Close()
 	w.Close()
+	return 0
+}
+
+func probeSpawnSelf() int {
+	self, err := os.Executable()
+	if err != nil {
+		return 4
+	}
+	cmd := exec.Command(self)
+	cmd.Env = []string{"SANDBOX_TEST_HELPER=pipe"}
+	if err := cmd.Run(); err != nil {
+		return 4
+	}
 	return 0
 }
 
@@ -538,22 +553,25 @@ func TestScopedRestrictionDeniesSignalsOutsideTheDomain(t *testing.T) {
 }
 
 // TestSocketFilterKeepsOrdinaryWork proves the filter's allow path:
-// subprocesses (python3), git, and a real DNS lookup still work.
+// subprocesses, a system binary, and a real DNS lookup still work.
 func TestSocketFilterKeepsOrdinaryWork(t *testing.T) {
 	requireAvailable(t)
 	stage := t.TempDir()
 
-	if _, err := exec.LookPath("git"); err == nil {
-		if out, err := runSandboxed(t, testPolicy(t, stage), "git", "--version"); err != nil {
+	git := ""
+	for _, path := range []string{"/usr/local/bin/git", "/usr/bin/git", "/bin/git"} {
+		if info, err := os.Stat(path); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+			git = path
+			break
+		}
+	}
+	if git != "" {
+		if out, err := runSandboxed(t, testPolicy(t, stage), git, "--version"); err != nil {
 			t.Fatalf("confined git --version failed: %v (%s)", err, out)
 		}
 	}
-	if _, err := exec.LookPath("python3"); err == nil {
-		out, err := runSandboxed(t, testPolicy(t, stage), "python3", "-c",
-			"import subprocess, sys; sys.exit(subprocess.call([sys.executable, '-c', 'pass']))")
-		if err != nil {
-			t.Fatalf("confined python3 subprocess failed: %v (%s)", err, out)
-		}
+	if out, err := runSandboxedHelper(t, stage, "spawnself"); err != nil {
+		t.Fatalf("confined subprocess failed: %v (%s)", err, out)
 	}
 
 	// A real DNS lookup needs a reachable resolver; probe unconfined

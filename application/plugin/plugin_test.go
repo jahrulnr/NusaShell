@@ -74,6 +74,33 @@ func writeAppPackage(t *testing.T, manifest string) string {
 	return dir
 }
 
+type staticCommandEnvironment []string
+
+func (e staticCommandEnvironment) Environ() []string { return append([]string(nil), e...) }
+
+func TestPluginLaunchExpandsTheInjectedCommandEnvironment(t *testing.T) {
+	dir := writeAppPackage(t, `{"name":"demo","version":"1","description":"demo","mcpServers":{"local":{"command":"${PLUGIN_TEST_BIN}/runme"}}}`)
+	app, _, _, _ := openApp(t, fakeFetcher{dir: dir})
+	app.environment = staticCommandEnvironment{"PLUGIN_TEST_BIN=/login/bin"}
+	src := valueobject.PluginSource{Kind: enum.PluginSourcePath, Path: dir}
+	v, err := app.Install(context.Background(), src, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _ := valueobject.ParsePluginID(v.ID)
+	_, err = app.Enable(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	servers, err := app.MCPServers(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(servers) != 1 || servers[0].Command() != "/login/bin/runme" {
+		t.Fatalf("expanded command = %+v", servers)
+	}
+}
+
 func TestInstallStartsDisabledAndReinstallKeepsEnabled(t *testing.T) {
 	dir := writeAppPackage(t, `{"name":"demo","version":"1","description":"demo","mcpServers":{"local":{"command":"runme","args":["--x"]}}}`)
 	app, _, _, _ := openApp(t, fakeFetcher{dir: dir})

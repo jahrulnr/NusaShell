@@ -28,6 +28,7 @@ import (
 	applocalmodel "github.com/jahrulnr/nusashell/application/localmodel"
 	appmedia "github.com/jahrulnr/nusashell/application/media"
 	appmemory "github.com/jahrulnr/nusashell/application/memory"
+	appmodeldirectory "github.com/jahrulnr/nusashell/application/modeldirectory"
 	apppersona "github.com/jahrulnr/nusashell/application/persona"
 	appplugin "github.com/jahrulnr/nusashell/application/plugin"
 	appprofile "github.com/jahrulnr/nusashell/application/profile"
@@ -76,6 +77,7 @@ import (
 	repomemoryshort "github.com/jahrulnr/nusashell/infrastructure/repository/memoryshort"
 	repomessagefeedback "github.com/jahrulnr/nusashell/infrastructure/repository/messagefeedback"
 	repomodelcall "github.com/jahrulnr/nusashell/infrastructure/repository/modelcall"
+	repomodeldatabase "github.com/jahrulnr/nusashell/infrastructure/repository/modeldatabase"
 	repopersona "github.com/jahrulnr/nusashell/infrastructure/repository/persona"
 	repopick "github.com/jahrulnr/nusashell/infrastructure/repository/pick"
 	repoplugin "github.com/jahrulnr/nusashell/infrastructure/repository/plugin"
@@ -112,6 +114,7 @@ import (
 	corevideo "github.com/jahrulnr/nusashell/infrastructure/service/core/video"
 	"github.com/jahrulnr/nusashell/infrastructure/service/forwarding"
 	servicehook "github.com/jahrulnr/nusashell/infrastructure/service/hook"
+	servicemodelsdev "github.com/jahrulnr/nusashell/infrastructure/service/modelsdev"
 	servicenetwork "github.com/jahrulnr/nusashell/infrastructure/service/network"
 	"github.com/jahrulnr/nusashell/infrastructure/service/password"
 	serviceplanusage "github.com/jahrulnr/nusashell/infrastructure/service/planusage"
@@ -178,7 +181,10 @@ type engine struct {
 	personaRepo  *repopersona.Repository
 	fusions      *appfusion.App
 	fusionRepo   *repofusion.Repository
-	auth         *appauth.AuthApp
+	// modelDirectory refreshes the public model database the fusion side
+	// notes fall back to; serve runs its daily refresh.
+	modelDirectory *appmodeldirectory.Service
+	auth           *appauth.AuthApp
 	// db is the application database; the caller closes it after the
 	// conversation app has shut down.
 	db     *sql.DB
@@ -497,7 +503,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		Fetcher: serviceplugin.NewFetcher(pluginassets.Recommended()), Secrets: secrets, Accounts: pluginFiles,
 		Recommended: pluginassets.Recommended(), LookPath: system.LookPath, GOOS: runtime.GOOS,
 		Programs: serviceprogram.New(filepath.Join(dir, "plugins", "programs")),
-		Checker:  serviceplugin.NewChecker(), Runs: hookRunner})
+		Checker:  serviceplugin.NewChecker(), Runs: hookRunner, Environment: commandEnv})
 	// A 0.2.1 install cached the released Email 1.0.0 singleton manifest;
 	// swap it for the embedded account-scoped package before anything
 	// projects plugins. A failure is logged — the old cache keeps working.
@@ -995,6 +1001,16 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	// case over both.
 	hookStore := repohook.New(dir)
 	hooksApp := apphooks.New(hookStore, hookRunner, pluginApp)
+	// The public model database a fusion lead's side notes fall back to
+	// when neither the provider nor the agent declares a model's inputs.
+	modelDBStore, err := repomodeldatabase.New(dir)
+	if err != nil {
+		return nil, fmt.Errorf("model database: %w", err)
+	}
+	modelDirectory := appmodeldirectory.New(appmodeldirectory.Deps{
+		Store:   modelDBStore,
+		Fetcher: servicemodelsdev.New("", nil),
+	})
 	conversations = appconversation.New(threadSearch.Watch(), providers, environments, cfg, repoconfig.NewLocal(), configPath, terminals, summaryTool,
 		appconversation.WithAgents(agentRepo, agentRepo, agentRuntime),
 		appconversation.WithUtilityWorkspace(wsDir),
@@ -1005,6 +1021,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		appconversation.WithPersonas(personaRepo),
 		appconversation.WithLearnedBlocks(memory.LearnedBlocks),
 		appconversation.WithFusions(fusionRepo),
+		appconversation.WithModelInputs(modelDirectory.Resolve),
 		appconversation.WithSkills(skillStore),
 		appconversation.WithBoard(boardRepo),
 		appconversation.WithMedia(mediaModels, cfg.Boss.WorkspaceDir),
@@ -1065,18 +1082,19 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 				return textcatalog.New(nil).ListModels(ctx, &p, "", "")
 			},
 		}),
-		profile:      profileApp,
-		profileStore: profiles,
-		convs:        convs,
-		projects:     appproject.New(projectRepo, workspaceStore, conversations),
-		projectRepo:  projectRepo,
-		projectStore: projectRepo,
-		providers:    providers,
-		personas:     apppersona.New(personaRepo, agentRepo),
-		personaRepo:  personaRepo,
-		hooks:        hooksApp,
-		fusions:      appfusion.New(fusionRepo, providers),
-		fusionRepo:   fusionRepo,
+		profile:        profileApp,
+		profileStore:   profiles,
+		convs:          convs,
+		projects:       appproject.New(projectRepo, workspaceStore, conversations),
+		projectRepo:    projectRepo,
+		projectStore:   projectRepo,
+		providers:      providers,
+		personas:       apppersona.New(personaRepo, agentRepo),
+		personaRepo:    personaRepo,
+		hooks:          hooksApp,
+		fusions:        appfusion.New(fusionRepo, providers),
+		fusionRepo:     fusionRepo,
+		modelDirectory: modelDirectory,
 		agents: appagent.New(agentRepo, agentRuntime,
 			serviceagent.Detector{Run: serviceplanusage.RunCommand, RunOutput: serviceplanusage.RunCommandOutput, LoginPath: system.LoginPath}, slog.Default(),
 			appagent.WithUpdates(repoagentinstall.NPM{},

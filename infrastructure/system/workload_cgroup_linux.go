@@ -740,7 +740,7 @@ func RunWorkloadExec(args []string) error {
 	if err := os.WriteFile(filepath.Join(dir, "cgroup.procs"), []byte("0"), 0); err != nil {
 		return fmt.Errorf("join cgroup %s: %w", dir, err)
 	}
-	path, err := exec.LookPath(argv[0])
+	path, err := LookPathInEnv(argv[0], os.Environ())
 	if err != nil {
 		return err
 	}

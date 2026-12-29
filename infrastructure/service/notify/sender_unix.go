@@ -69,8 +69,8 @@ func newUnixSender(bin, probe, kind, app, icon string, printID bool, runner ...c
 // exists, and a host with only the old binary keeps basic sends working
 // without identity.
 func platformSender(app, icon string) dservice.Notifier {
-	notifySend, notifyErr := exec.LookPath("notify-send")
-	gdbus, gdbusErr := exec.LookPath("gdbus")
+	notifySend, notifyErr := lookPath("notify-send")
+	gdbus, gdbusErr := lookPath("gdbus")
 	if notifyErr == nil && notifySendPrintsID(notifySend) {
 		probe := ""
 		if gdbusErr == nil {
@@ -372,7 +372,7 @@ func sessionBusReachable() bool {
 // environment lacks the address, so a systemd user service still reaches
 // the desktop session.
 func sessionBusEnv() []string {
-	env := os.Environ()
+	env := loginEnviron(os.Environ())
 	if os.Getenv("DBUS_SESSION_BUS_ADDRESS") == "" {
 		sock := "/run/user/" + strconv.Itoa(os.Getuid()) + "/bus"
 		if _, err := os.Stat(sock); err == nil {

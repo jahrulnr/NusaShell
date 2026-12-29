@@ -17,6 +17,16 @@ The browser tool is available to model conversations through NusaShell's built-i
 
 The Browser pane shows the conversation's page. Use it to watch navigation and page changes while a browser-enabled runtime works. Use **Annotate** to mark elements or regions and attach them to your next message.
 
+## Open a local file
+
+Choose **Open in browser** on a file in the Files pane or in the file preview. The assistant does the same with `browser_open_file`. You both see one tab, and it refreshes when the file changes on disk.
+
+Images, video, audio, PDF, Markdown, diagrams, and text show as they do in the preview. CSV and TSV files show as a table you can sort and search. An HTML file runs as a page: its scripts can read the other files in its folder, except dot files, and can reach the internet. Word, Excel, and PowerPoint files have no viewer yet; use **Download file** in the toolbar.
+
+Choose **Edit** to change text, Markdown, diagrams, or CSV. NusaShell never overwrites a newer file: if it changed while you were editing, choose **Reload** or **Save a copy**.
+
+The view ends when you close its tab or the thread's browser. After a restart, the start form offers the file again.
+
 ## Open an address or search
 
 Type in the Browser address bar to find pages you visited in the current browser profile. Suggestions match words in the page title or URL, even out of order. Use the arrow keys and Enter to pick one. Press Enter without picking a suggestion to open a domain or IP directly, or to search Google for text such as `huggingface`.

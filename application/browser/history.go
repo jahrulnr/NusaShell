@@ -27,10 +27,14 @@ func (a *App) UseHistory(h drepo.BrowserHistory) {
 
 // recordVisit keeps a loaded web page. Only http and https pages are
 // places the owner can go back to; blank tabs, data: and file: pages are
-// not.
+// not — and neither is a document capability's host, which is a file,
+// not a place.
 func (a *App) recordVisit(l dservice.BrowserLoaded) {
 	u, err := url.Parse(l.URL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return
+	}
+	if _, ok := dservice.DocumentHostLabel(u.Host); ok {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

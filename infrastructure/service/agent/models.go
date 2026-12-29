@@ -6,10 +6,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/jahrulnr/nusashell/infrastructure/service/agent/acp"
-
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	"github.com/jahrulnr/nusashell/infrastructure/service/agent/acp"
 )
 
 // modelOption reads the session config option in the "model" category: its
@@ -26,8 +26,9 @@ func modelOption(raw json.RawMessage) (id, current string, models []dservice.Age
 		return "", "", nil
 	}
 	type choice struct {
-		Value string `json:"value"`
-		Name  string `json:"name"`
+		Value string          `json:"value"`
+		Name  string          `json:"name"`
+		Meta  json.RawMessage `json:"_meta"`
 	}
 	declared := declaredOptionIDs(raw)
 	for _, o := range opts {
@@ -50,7 +51,7 @@ func modelOption(raw json.RawMessage) (id, current string, models []dservice.Age
 			if c.Value == "" {
 				continue
 			}
-			advertised = append(advertised, advertisedModel{id: c.Value, name: c.Name})
+			advertised = append(advertised, advertisedModel{id: c.Value, name: c.Name, modalities: choiceModalities(c.Meta)})
 		}
 		models, current = catalogModelRows(advertised, current, declared)
 		return o.ID, current, models
@@ -59,10 +60,37 @@ func modelOption(raw json.RawMessage) (id, current string, models []dservice.Age
 }
 
 // advertisedModel is one model id an agent offers, with the display name it
-// gave it.
+// gave it and the input modalities its choice declares — nil when the agent
+// does not say.
 type advertisedModel struct {
-	id   string
-	name string
+	id         string
+	name       string
+	modalities []enum.Modality
+}
+
+// choiceModalities reads a model choice's _meta: cognition.ai/supportsImages
+// true gives text and image, false gives text only, and an absent or
+// non-boolean value gives nil — the agent did not say.
+func choiceModalities(meta json.RawMessage) []enum.Modality {
+	if len(meta) == 0 {
+		return nil
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(meta, &fields) != nil {
+		return nil
+	}
+	raw, ok := fields["cognition.ai/supportsImages"]
+	if !ok {
+		return nil
+	}
+	var supports bool
+	if json.Unmarshal(raw, &supports) != nil {
+		return nil
+	}
+	if supports {
+		return []enum.Modality{enum.ModalityText, enum.ModalityImage}
+	}
+	return []enum.Modality{enum.ModalityText}
 }
 
 // declaredOptionIDs is the set of session-option ids an agent's config
@@ -101,6 +129,10 @@ func catalogModelRows(advertised []advertisedModel, current string, declared map
 	var models []dservice.AgentModel
 	index := map[string]int{}
 	memberSeen := map[string]bool{}
+	// A row keeps input modalities only when every advertised id folded
+	// into it declares the same ones.
+	modAgree := map[int]bool{}
+	modValue := map[int][]enum.Modality{}
 	for _, adv := range advertised {
 		raw := adv.id
 		if raw == "" {
@@ -116,6 +148,8 @@ func catalogModelRows(advertised []advertisedModel, current string, declared map
 			models = append(models, dservice.AgentModel{ID: key})
 			i = len(models) - 1
 			index[key] = i
+			modAgree[i] = true
+			modValue[i] = adv.modalities
 			if member || picks != nil {
 				models[i].Name = base
 			} else {
@@ -125,6 +159,8 @@ func catalogModelRows(advertised []advertisedModel, current string, declared map
 				}
 				models[i].Name = name
 			}
+		} else if !slices.Equal(modValue[i], adv.modalities) {
+			modAgree[i] = false
 		}
 		if member {
 			models[i].Name = base
@@ -146,6 +182,9 @@ func catalogModelRows(advertised []advertisedModel, current string, declared map
 	}
 	for i := range models {
 		models[i].Current = models[i].ID == currentKey
+		if modAgree[i] {
+			models[i].InputModalities = modValue[i]
+		}
 	}
 	return models, currentKey
 }

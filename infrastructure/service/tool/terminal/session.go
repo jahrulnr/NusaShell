@@ -14,6 +14,7 @@ import (
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/service/workload"
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 	"github.com/jahrulnr/nusashell/infrastructure/system/pty"
 )
 
@@ -103,7 +104,7 @@ type terminalSession struct {
 // on last-entry-wins semantics.
 func sessionEnv(parent []string) []string {
 	if parent == nil {
-		parent = os.Environ()
+		parent = system.LoginEnviron(os.Environ())
 	}
 	env := make([]string, 0, len(parent)+len(scrubEnv))
 	for _, kv := range parent {

@@ -28,6 +28,7 @@ import (
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
 
 // Default viewport of a new tab.
@@ -87,10 +88,14 @@ type Manager struct {
 	mu       sync.Mutex
 	browsers map[string]*proc   // by profile, launched on first use
 	sessions map[string]*tabSet // by thread
-	onLogin  func(dservice.BrowserLoginCapture)
-	onLoad   func(dservice.BrowserLoaded)
-	closed   bool
-	quit     chan struct{}
+	// tabSeq is each thread's last handed-out tab number. It lives on
+	// the manager, not the tab set, so the last tab closing cannot
+	// reset it — a reused id would resurrect an ended capability.
+	tabSeq  map[string]int
+	onLogin func(dservice.BrowserLoginCapture)
+	onLoad  func(dservice.BrowserLoaded)
+	closed  bool
+	quit    chan struct{}
 }
 
 // proc is one browser process, serving one profile. userAgent is the
@@ -121,7 +126,7 @@ func New(opts Options) *Manager {
 	if opts.Log == nil {
 		opts.Log = slog.Default()
 	}
-	m := &Manager{opts: opts, log: opts.Log.With("component", "browser"), browsers: map[string]*proc{}, sessions: map[string]*tabSet{}, quit: make(chan struct{})}
+	m := &Manager{opts: opts, log: opts.Log.With("component", "browser"), browsers: map[string]*proc{}, sessions: map[string]*tabSet{}, tabSeq: map[string]int{}, quit: make(chan struct{})}
 	if opts.Idle > 0 {
 		go m.reap()
 	}
@@ -541,6 +546,8 @@ func (m *Manager) launch(ctx context.Context, profile string, settings valueobje
 	}
 	opts := []chromedp.ExecAllocatorOption{
 		chromedp.ExecPath(path),
+		chromedp.NoInheritEnv,
+		chromedp.Env(system.LoginEnviron(os.Environ())...),
 		chromedp.WindowSize(defaultWidth, defaultHeight),
 		chromedp.NoFirstRun,
 		chromedp.NoDefaultBrowserCheck,

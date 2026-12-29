@@ -190,7 +190,7 @@ type session struct {
 func (s *session) at(name string) (string, error) {
 	clean := path.Clean(name)
 	if path.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") || strings.ContainsRune(name, 0) {
-		return "", &fs.PathError{Op: "open", Path: name, Err: errors.New("path escapes the folder")}
+		return "", &fs.PathError{Op: "open", Path: name, Err: drepo.ErrPathEscapes}
 	}
 	full := path.Join(s.real, clean)
 	for probe := full; probe != s.real; probe = path.Dir(probe) {
@@ -206,7 +206,7 @@ func (s *session) at(name string) (string, error) {
 			return "", err
 		}
 		if _, inside := relative(s.real, real, s.conn.Windows()); !inside {
-			return "", &fs.PathError{Op: "open", Path: name, Err: errors.New("path escapes the folder")}
+			return "", &fs.PathError{Op: "open", Path: name, Err: drepo.ErrPathEscapes}
 		}
 		break
 	}

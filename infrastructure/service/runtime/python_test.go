@@ -56,7 +56,9 @@ func TestHostPythonReusedWithoutDownload(t *testing.T) {
 	root := t.TempDir()
 	p := NewPython(reporuntime.NewLocal(root), root).(*Python)
 	valid := writeInterpreter(t, fakeInterpreter)
-	p.candidates = []candidate{{path: writeInterpreter(t, "#!/bin/sh\necho 'old or incomplete python' >&2\nexit 1\n")}, {path: valid}}
+	p.candidates = func() []candidate {
+		return []candidate{{path: writeInterpreter(t, "#!/bin/sh\necho 'old or incomplete python' >&2\nexit 1\n")}, {path: valid}}
+	}
 	p.artifact = func(context.Context) (artifact, error) {
 		t.Fatal("download attempted with suitable host Python")
 		return artifact{}, nil
@@ -70,6 +72,31 @@ func TestHostPythonReusedWithoutDownload(t *testing.T) {
 	}
 }
 
+func TestHostPythonDiscoveredAfterConstruction(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("PATH", t.TempDir())
+	root := t.TempDir()
+	p := NewPython(reporuntime.NewLocal(root), root).(*Python)
+	bin := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	valid := filepath.Join(bin, "python3")
+	if err := os.WriteFile(valid, []byte(fakeInterpreter), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p.artifact = func(context.Context) (artifact, error) {
+		t.Fatal("download attempted with suitable host Python")
+		return artifact{}, nil
+	}
+	got, err := p.Ensure(t.Context(), io.Discard)
+	if err != nil || got != valid {
+		t.Fatalf("ensure=%q %v", got, err)
+	}
+}
+
 func TestDownloadValidatePublishAndOfflineCacheReuse(t *testing.T) {
 	raw := pythonArchive(t, fakeInterpreter)
 	var requests atomic.Int32
@@ -77,7 +104,7 @@ func TestDownloadValidatePublishAndOfflineCacheReuse(t *testing.T) {
 	defer server.Close()
 	root := t.TempDir()
 	p := NewPython(reporuntime.NewLocal(root), root).(*Python)
-	p.candidates = nil
+	p.candidates = func() []candidate { return nil }
 	p.artifact = func(context.Context) (artifact, error) {
 		return artifact{url: server.URL, sha256: fmt.Sprintf("%x", sha256.Sum256(raw))}, nil
 	}
@@ -121,7 +148,7 @@ func TestFailedDownloadNeverPublishesRuntime(t *testing.T) {
 			defer server.Close()
 			root := t.TempDir()
 			p := NewPython(reporuntime.NewLocal(root), root).(*Python)
-			p.candidates = nil
+			p.candidates = func() []candidate { return nil }
 			digest := fmt.Sprintf("%x", sha256.Sum256(raw))
 			if failure == "checksum" {
 				digest = "wrong"
@@ -145,8 +172,11 @@ func TestLauncherExcludedAndCancellationStopsBootstrap(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("PATH", filepath.Join(root, "bin"))
 	p := NewPython(reporuntime.NewLocal(root), root).(*Python)
-	if len(p.candidates) != 0 {
-		t.Fatal("launcher would recursively probe itself")
+	launcherBin := filepath.Join(root, "bin")
+	for _, item := range p.candidates() {
+		if filepath.Dir(item.path) == launcherBin {
+			t.Fatalf("launcher would recursively probe itself: %s", item.path)
+		}
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()

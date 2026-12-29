@@ -14,6 +14,7 @@ import (
 
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
 
 //go:embed skills.lock
@@ -73,7 +74,7 @@ func (s *SkillPython) Ensure(ctx context.Context, diagnostics io.Writer) (string
 		// The owner's package index and proxy still apply, since the lock's
 		// hashes decide what is accepted. Settings that move the install
 		// elsewhere do not.
-		cmd.Env = append(os.Environ(), "PIP_USER=", "PIP_TARGET=", "PIP_PREFIX=", "PIP_ROOT=")
+		cmd.Env = append(system.LoginEnviron(os.Environ()), "PIP_USER=", "PIP_TARGET=", "PIP_PREFIX=", "PIP_ROOT=")
 		var output bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &output, &output
 		if err := cmd.Run(); err != nil {

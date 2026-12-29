@@ -17,10 +17,11 @@ import (
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	"github.com/jahrulnr/nusashell/infrastructure/service/workload"
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
 
 // Local opens shells on this machine. Env is the environment they start
-// with (nil for the server's own); TERM is set for xterm.
+// with (nil for the login environment); TERM is set for xterm.
 type Local struct {
 	Env []string
 	// loginShell is a test seam: nil means the platform's loginShell.
@@ -40,7 +41,14 @@ func (l Local) Open(ctx context.Context, sc dservice.ShellCommand, cols, rows in
 		}
 		argv, histEnv = loginCommand(runtime.GOOS, detect(), sc.History, l.getenv)
 	}
-	program, err := exec.LookPath(argv[0])
+	env := l.Env
+	if env == nil {
+		env = system.LoginEnviron(os.Environ())
+	}
+	env = append([]string(nil), env...)
+	env = system.MergeEnv(env, sc.Env)
+	env = system.MergeEnv(env, histEnv)
+	program, err := system.LookPathInEnv(argv[0], env)
 	if err != nil {
 		return nil, err
 	}
@@ -52,17 +60,6 @@ func (l Local) Open(ctx context.Context, sc dservice.ShellCommand, cols, rows in
 	}
 	cmd := exec.Command(program, argv[1:]...)
 	cmd.Dir = dir
-	env := l.Env
-	if env == nil {
-		env = os.Environ()
-	}
-	env = append([]string(nil), env...)
-	for k, v := range sc.Env {
-		env = append(env, k+"="+v)
-	}
-	for k, v := range histEnv {
-		env = append(env, k+"="+v)
-	}
 	// Later entries win, so the terminal's own settings come last.
 	cmd.Env = append(env, "TERM=xterm-256color", "COLORTERM=truecolor")
 	// The process-wide supervisor wraps the shell in its workload
@@ -91,7 +88,8 @@ func (Local) Blocked() *dservice.WorkloadBlock { return workload.Default().Block
 func (Local) Recheck() { workload.Default().Recheck() }
 
 // getenv reads the environment the shell will start with: l.Env when set,
-// the process environment otherwise — the same choice Open makes below.
+// the process environment otherwise — non-PATH variables pass through the
+// login environment unchanged, the same choice Open makes below.
 func (l Local) getenv(k string) string {
 	if l.Env == nil {
 		return os.Getenv(k)

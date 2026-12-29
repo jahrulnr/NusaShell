@@ -6,7 +6,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
@@ -66,7 +65,7 @@ func setupCriticFusion(t *testing.T, steers Steers, critic Critic) (*App, *fakeR
 const criticRuntimeName = "model prov/m2 · effort high"
 
 // plan and result each complete with the critique, the checkpoint, and the
-// critic's runtime; a critique over the 32000-byte bound is cut and says so.
+// critic's runtime.
 func TestCriticCompletesPlanAndResult(t *testing.T) {
 	critic := &fakeCritic{}
 	app, _, _, _, f := setupCriticFusion(t, &fakeSteers{}, critic)
@@ -78,9 +77,6 @@ func TestCriticCompletesPlanAndResult(t *testing.T) {
 	}
 	if out["status"] != "completed" || out["checkpoint"] != "plan" || out["runtime"] != criticRuntimeName || out["critique"] != "No findings." {
 		t.Fatalf("plan result = %v", out)
-	}
-	if _, cut := out["critiqueCut"]; cut {
-		t.Fatalf("a short critique carried critiqueCut: %v", out)
 	}
 	out, err = app.Critic(ctx, "c_self", CriticInput{Checkpoint: "result", Message: "review the diff"}, false)
 	if err != nil {
@@ -103,22 +99,17 @@ func TestCriticCompletesPlanAndResult(t *testing.T) {
 		}
 	}
 
-	// A critique past the bound is cut at 32000 bytes on a rune boundary.
+	// A long critique comes back whole: a result carries no byte bound.
+	long := strings.Repeat("é", 40000)
 	critic.setRun(func(context.Context, appconversation.CritiqueRequest) (string, error) {
-		return "a" + strings.Repeat("é", maxCriticCritique), nil
+		return long, nil
 	})
 	out, err = app.Critic(ctx, "c_self", CriticInput{Checkpoint: "plan", Message: "a long one"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	critique, _ := out["critique"].(string)
-	if out["critiqueCut"] != true || len(critique) > maxCriticCritique || len(critique) < maxCriticCritique-4 {
-		t.Fatalf("long critique = %d bytes cut=%v, want a cut at the 32000-byte bound", len(critique), out["critiqueCut"])
-	}
-	for _, r := range critique {
-		if r == utf8.RuneError {
-			t.Fatalf("the cut split a rune: %q", critique[len(critique)-8:])
-		}
+	if _, cut := out["critiqueCut"]; cut || out["critique"] != long {
+		t.Fatalf("a long critique came back cut (%d bytes, critiqueCut=%v)", len(long), cut)
 	}
 }
 
@@ -517,33 +508,5 @@ func TestCriticTurnEndedCancelsAndForgets(t *testing.T) {
 	_, err = app.Critic(t.Context(), "c_self", CriticInput{}, false)
 	if ae := apperror.As(err); ae.StatusCode() != 400 || ae.Error() != "there is no review to wait for — send checkpoint and message to start one" {
 		t.Fatalf("wait after TurnEnded err = %v, want nothing to collect", err)
-	}
-}
-
-// A review still running at the cap fails with the cap's message; the limit
-// defaults to twenty minutes.
-func TestCriticReviewCapFailsAtTwentyMinutes(t *testing.T) {
-	if criticReviewLimit != 20*time.Minute {
-		t.Fatalf("criticReviewLimit = %v, want 20 minutes", criticReviewLimit)
-	}
-	old := criticReviewLimit
-	criticReviewLimit = 40 * time.Millisecond
-	t.Cleanup(func() { criticReviewLimit = old })
-
-	critic := &fakeCritic{}
-	critic.setRun(func(ctx context.Context, _ appconversation.CritiqueRequest) (string, error) {
-		<-ctx.Done()
-		return "", ctx.Err()
-	})
-	app, _, _, _, _ := setupCriticFusion(t, &fakeSteers{}, critic)
-	out, err := app.Critic(t.Context(), "c_self", CriticInput{Checkpoint: "plan", Message: "never ends"}, false)
-	if err != nil {
-		t.Fatalf("a capped review is a failed result, not a tool error: %v", err)
-	}
-	if out["status"] != "failed" || out["error"] != "the review took longer than 20 minutes" {
-		t.Fatalf("capped review = %v", out)
-	}
-	if out["next"] != "Go on without this review and tell the owner that it did not happen, and why." {
-		t.Fatalf("next = %v", out["next"])
 	}
 }

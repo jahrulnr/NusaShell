@@ -15,12 +15,21 @@ func cmdLine(command string) string {
 	return "cmd " + system.CmdArgs(command)
 }
 
+// cmdProgram resolves cmd.exe on the login PATH before exec.Command sees it;
+// exec.Command would otherwise use the service's frozen process PATH.
+func cmdProgram() string {
+	if path, err := system.LookPath("cmd.exe"); err == nil {
+		return path
+	}
+	return "cmd.exe"
+}
+
 // ShellCommand runs command via cmd /S /C. CommandContext's default Cancel
 // kills only the immediate process — Windows has no portable
 // process-group kill — but a supervised workload's Job Object reaps the
 // descendants after the leader exits.
 func ShellCommand(ctx context.Context, command string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "cmd")
+	cmd := exec.CommandContext(ctx, cmdProgram())
 	cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: cmdLine(command)}
 	return cmd
 }

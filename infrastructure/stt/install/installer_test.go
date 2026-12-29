@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -18,14 +19,20 @@ import (
 	"time"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
 
-// isolatePath keeps exec.LookPath from finding a real whisper-cli on the
-// developer's PATH — the managed copy under test must be the only engine.
+// isolatePath keeps lookup from finding a real whisper-cli on the
+// developer's login PATH — the managed copy under test must be the only
+// engine. The fixture deliberately uses the process PATH; production's
+// login-PATH lookup is covered by TestEngineResolvableFindsALoginOnlyEngine.
 func isolatePath(t *testing.T) {
 	t.Helper()
 	t.Setenv("PATH", t.TempDir())
 	t.Setenv("WHISPER_BIN", "")
+	old := lookPath
+	lookPath = exec.LookPath
+	t.Cleanup(func() { lookPath = old })
 }
 
 // testModel is a tiny catalog-shaped entry; the fake server serves exactly
@@ -95,6 +102,26 @@ func newFakeServers(t *testing.T, modelPayload []byte) (*Installer, func()) {
 	srv := httptest.NewServer(mux)
 	in := New(t.TempDir(), srv.URL, srv.URL)
 	return in, srv.Close
+}
+
+func TestEngineResolvableFindsALoginOnlyEngine(t *testing.T) {
+	home := t.TempDir()
+	bin := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "whisper-cli"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("WHISPER_BIN", "")
+	old := lookPath
+	lookPath = system.LookPath
+	t.Cleanup(func() { lookPath = old })
+	if !New(t.TempDir(), "", "").EngineResolvable() {
+		t.Fatal("login-only whisper-cli did not resolve")
+	}
 }
 
 func TestInstallSuccess(t *testing.T) {

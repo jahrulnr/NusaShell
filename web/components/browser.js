@@ -5,10 +5,11 @@
 // session.
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { toast, emit, askConfirm, same, state } from '../lib/store.js';
-import { api, errorText } from '../lib/api.js';
+import { api, errorText, fileURL } from '../lib/api.js';
 import { isBusy, annotate, nextMarker, annotationLabel } from '../lib/chat.js';
 import { wasStable } from '../lib/socket.js';
-import { tabLabel, browserTabCandidate } from '../lib/browsertabs.js';
+import { tabLabel, browserTabCandidate, isLocalPath } from '../lib/browsertabs.js';
+import { baseName } from '../lib/mdlinks.js';
 import { loadErrorText } from '../lib/browsererror.js';
 import { zoomStep } from '../lib/browserzoom.js';
 import { inDesktopShell } from '../lib/desktopshell.js';
@@ -25,7 +26,10 @@ import { FindBar } from './browser-find.js';
 export function useBrowser(r, pane, setPane) {
   const id = r.id || r.draftBrowserId || '';
   const [st, setSt] = useState({ open: false, page: null, native: false, profile: null, tabs: null, device: null, annotation: null, loginOffer: null, certificate: null, authPrompt: null });
-  const seen = useRef(false);
+  // browserSeen — "this session was already seen open" — lives on the room,
+  // not a ref: the draft's minted room is a spread of it, so the flag survives
+  // the first send's remount and the owner's own draft browser is not mistaken
+  // for one the turn just opened.
   // claimed: the owner just started this session from the panel, so they
   // take the input over as soon as the live view connects.
   const claimed = useRef(false);
@@ -47,7 +51,7 @@ export function useBrowser(r, pane, setPane) {
     const body = res?.data && res.open === undefined ? { ...res.data, open: true } : res;
     const next = { open: !!body.open, page: body.page || null, native: !!body.native, profile: body.profile || null, tabs: body.tabs || null, device: body.device || null, annotation: body.annotation || null, loginOffer: body.loginOffer || null, certificate: body.certificate || null, authPrompt: body.authPrompt || null };
     setSt((x) => (x.open === next.open && same(x.page, next.page) && x.native === next.native && same(x.profile, next.profile) && same(x.tabs, next.tabs) && same(x.device, next.device) && same(x.annotation, next.annotation) && same(x.loginOffer, next.loginOffer) && same(x.certificate, next.certificate) && same(x.authPrompt, next.authPrompt) ? x : next));
-    seen.current = !!body.open;
+    r.browserSeen = !!body.open;
     // A session that exists again leaves no link failure to show.
     if (body.open && r.browserLinkError) { r.browserLinkError = null; emit(); }
   };
@@ -60,7 +64,7 @@ export function useBrowser(r, pane, setPane) {
     try {
       const res = await api.browser(id);
       if (latest.current !== id || at !== epoch.current || starting.current) return true;
-      if (res.open && !seen.current && fromTurn) setPane('browser');
+      if (res.open && !r.browserSeen && fromTurn) setPane('browser');
       // A session that ended leaves the panel on its start form.
       apply(res);
       return true;
@@ -101,7 +105,11 @@ export function useBrowser(r, pane, setPane) {
     return target;
   };
   // start opens the browser on to — the address bar and the start form.
-  const start = (to) => request((target) => api.startBrowser(target, to));
+  // An absolute local path is a file, not an address: it opens through
+  // the tabs route's path form, which also starts a gone browser.
+  const start = (to) => isLocalPath(to)
+    ? request((target) => api.newBrowserTab(target, null, true, to))
+    : request((target) => api.startBrowser(target, to));
   // openLink lands an external link as its own tab — or on the tab
   // already holding its address. The route does not wait on the load,
   // so its answer — the thread's state with the tab active — arrives
@@ -192,7 +200,7 @@ export function useBrowser(r, pane, setPane) {
   nativeNow.current = !!st.native;
   const prevId = useRef(id);
   useEffect(() => {
-    if (prevId.current && prevId.current !== id) { seen.current = false; setSt({ open: false, page: null, native: false, profile: null, tabs: null, device: null, annotation: null, loginOffer: null, certificate: null, authPrompt: null }); }
+    if (prevId.current && prevId.current !== id) { r.browserSeen = false; setSt({ open: false, page: null, native: false, profile: null, tabs: null, device: null, annotation: null, loginOffer: null, certificate: null, authPrompt: null }); }
     prevId.current = id;
     load(busy);
   }, [id]);
@@ -500,9 +508,10 @@ export function BrowserPanel({ room: r, browser: b }) {
     if (!editingUrl) setUrl(address);
   }, [address, editingUrl]);
   // The last real page is kept with the thread's view, so the start form
-  // offers it again once this session has closed.
+  // offers it again once this session has closed — a document tab's file
+  // path counts, and reopening it goes through the path form.
   useEffect(() => {
-    if (address && /^https?:/i.test(address) && r.browserUrl !== address) { r.browserUrl = address; emit(); }
+    if (address && (/^https?:/i.test(address) || isLocalPath(address)) && r.browserUrl !== address) { r.browserUrl = address; emit(); }
   }, [address]);
   // Saved logins for the page the tab is on, to fill on the owner's pick.
   const [logins, setLogins] = useState([]);
@@ -729,6 +738,16 @@ export function BrowserPanel({ room: r, browser: b }) {
   };
   const navigate = async (to) => {
     if (!canAddress || addressStart.current) return;
+    // A local path is never a URL: the document tab's own path reloads,
+    // any other absolute path opens through the tabs route's path form.
+    if (isLocalPath(to)) {
+      if (page.file && to === address) { reloadFile(); return; }
+      setEditingUrl(false);
+      api.newBrowserTab(b.id, null, true, to).then((res) => {
+        if (native && res?.data && b.applyStatus) b.applyStatus(res); else b.reload();
+      }, (e) => toast(errorText(e), 'error'));
+      return;
+    }
     // Native navigation keeps its REST path; the route answers as soon
     // as the load starts, so the bar holds the typed address until the
     // page reports it — the same guard the socket path uses.
@@ -774,6 +793,12 @@ export function BrowserPanel({ room: r, browser: b }) {
     if (!native) { live.send({ type: page.loading ? 'stop' : 'reload' }); return; }
     run(page.loading ? 'stop' : 'reload', () => (page.loading ? api.browserStop(b.id) : api.browserReload(b.id)).then(() => b.reload()));
   };
+  // reloadFile re-reads a document tab over REST: the socket's reload
+  // frame needs the input lease a file page never takes, so Enter on the
+  // unchanged path and the load error's retry use this on both engines.
+  const reloadFile = () => run('reload', () => api.browserReload(b.id).then((res) => {
+    if (res?.data && b.applyStatus) b.applyStatus(res); else b.reload();
+  }));
   const end = async () => {
     try { await api.closeBrowser(b.id); b.reload(); } catch (e) { toast(errorText(e), 'error'); }
   };
@@ -962,6 +987,10 @@ export function BrowserPanel({ room: r, browser: b }) {
         <${LoginChip} offer=${offer} logins=${logins} host=${pageHost} profile=${currentProfile} canType=${native || driving}
           offerBusy=${!!pending.loginOffer} autofillBusy=${!!pending.autofill} onDecide=${decideOffer} onAutofill=${fillLogin} />
       </form>
+      ${page.file && html`<a href=${fileURL(b.id, page.file, true)} download=${baseName(page.file)}
+        aria-label="Download file" title="Download file"
+        class="h-6 px-2 rounded-md border border-line hover:bg-hover inline-flex items-center gap-1 text-xs shrink-0">
+        <${Icon} name="download" size=${12} /><span class="browser-tool-label">Download file</span></a>`}
       ${(!native || ann) && html`<button type="button" aria-label="Annotate" aria-pressed=${native ? annArmed : mark.on}
         disabled=${native ? !!pending.annotateMode : live.conn !== 'open'}
         title=${native ? (annArmed ? 'Click an element in the page to annotate it' : 'Annotate marks the page for your next message')
@@ -1006,8 +1035,9 @@ export function BrowserPanel({ room: r, browser: b }) {
           onKeyDown=${onKeyDown} onInput=${onInput} onPaste=${onPaste}
           class="absolute left-0 bottom-0 w-px h-px opacity-0 pointer-events-none"></textarea>
       </div>`}
-      ${page.error && (!native || desktopShell) && html`<${LoadError} error=${page.error} disabled=${page.loading || !(canReload || canAddress)}
-        onReload=${() => (canReload ? reload() : navigate(page.error.url))} />`}
+      ${page.error && (!native || desktopShell) && html`<${LoadError} error=${page.error}
+        disabled=${page.loading || (page.file ? false : !(canReload || canAddress))}
+        onReload=${() => (page.file ? reloadFile() : (canReload ? reload() : navigate(page.error.url)))} />`}
       ${cert && !certHidden && html`<${CertificateCard} cert=${cert} code=${certCode} error=${certError} busy=${!!pending.certificate}
         onTrust=${trustCert} onDismiss=${() => setCertDismissed({ host: cert.host, code: cert.code })} />`}
       ${auth && html`<${SignInCard} auth=${auth} busy=${!!pending.auth} host=${authHost} login=${authLogin}

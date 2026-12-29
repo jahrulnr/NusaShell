@@ -12,7 +12,7 @@ import (
 
 // ShellCommand uses a process group so cancellation reaches the shell tree.
 func ShellCommand(ctx context.Context, command string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "sh", "-c", command)
+	cmd := exec.CommandContext(ctx, shProgram(), "-c", command)
 	ownProcessGroup(cmd)
 	return cmd
 }

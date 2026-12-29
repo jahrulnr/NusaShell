@@ -974,3 +974,64 @@ test('a pointercancel instead of pointerup opens no menu', async () => {
   assert.equal(buttons(host, 'Rename').length, 0, 'the menu opened after a cancel');
   unmount(host);
 });
+
+// ---------- Open in browser (chapter 2b) ----------
+
+test('a file row offers Open in browser, which opens the document tab and brings the pane forward', async () => {
+  mockApi({
+    'GET /api/fs/list': listing({ '/w': [entry('/w', 'a.txt'), entry('/w', 'docs', 'folder')] }),
+    'POST /api/conversations/c_f/browser/tabs': [201, { data: { open: true, page: { url: '/w/a.txt', file: '/w/a.txt' } } }],
+    'POST /api/fs/transfer': { done: [], failed: null },
+    'POST /api/fs/delete': { done: [], failed: null },
+    'POST /api/fs/entries': [200, { name: 'x', path: '/w/x', kind: 'file' }],
+    'POST /api/fs/rename': [200, { name: 'x', path: '/w/x', kind: 'file' }],
+    'PUT /api/fs/upload': [200, { done: [], failed: null }],
+  });
+  const r = { id: 'c_f', sel: { runtime: 'harness', workspace: '/w' }, info: {}, files: [], panes: {}, view: null };
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${FilesPane} room=${r} place=${{ workspace: '/w' }}
+    roots=${{ status: 'ready', list: ['/w'], error: null, reload: () => {} }} active=${true} />`, host);
+  try {
+    await until(() => row(host, '/w/a.txt'), 'the listing never rendered');
+    click(byLabel(host, 'Actions for a.txt'));
+    await until(() => buttons(host, 'Open in browser').length === 1, 'the Open in browser item never rendered');
+    // A folder's menu does not offer it.
+    click(byLabel(host, 'Actions for docs'));
+    await until(() => buttons(host, 'Rename').length === 1, 'the folder menu never opened');
+    assert.equal(buttons(host, 'Open in browser').length, 0, 'a folder offered Open in browser');
+    // Back to the file's menu and take the action.
+    fire(doc.body, 'pointerdown', { bubbles: true });
+    await sleep(20);
+    click(byLabel(host, 'Actions for a.txt'));
+    await until(() => buttons(host, 'Open in browser').length === 1, 'the file menu never reopened');
+    click(buttons(host, 'Open in browser')[0]);
+    await until(() => r.pane === 'browser', 'the Browser pane did not come forward');
+    const post = calls.find((c) => c.method === 'POST' && c.url.endsWith('/browser/tabs'));
+    assert.ok(post, 'the tabs route was never called');
+    assert.deepEqual(post.body, { path: '/w/a.txt', reuse: true });
+    assert.equal(r.paneLast, 'browser');
+  } finally { unmount(host); }
+});
+
+test('a draft room\'s file menu offers no Open in browser', async () => {
+  mockApi({
+    'GET /api/fs/list': listing({ '/w': [entry('/w', 'a.txt')] }),
+    'POST /api/fs/transfer': { done: [], failed: null },
+    'POST /api/fs/delete': { done: [], failed: null },
+    'POST /api/fs/entries': [200, { name: 'x', path: '/w/x', kind: 'file' }],
+    'POST /api/fs/rename': [200, { name: 'x', path: '/w/x', kind: 'file' }],
+    'PUT /api/fs/upload': [200, { done: [], failed: null }],
+  });
+  const r = { id: null, sel: { runtime: 'harness', workspace: '/w' }, info: {}, files: [], panes: {}, view: null };
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${FilesPane} room=${r} place=${{ workspace: '/w' }}
+    roots=${{ status: 'ready', list: ['/w'], error: null, reload: () => {} }} active=${true} />`, host);
+  try {
+    await until(() => row(host, '/w/a.txt'), 'the listing never rendered');
+    click(byLabel(host, 'Actions for a.txt'));
+    await until(() => buttons(host, 'Rename').length === 1, 'the row menu never opened');
+    assert.equal(buttons(host, 'Open in browser').length, 0, 'a draft offered Open in browser');
+  } finally { unmount(host); }
+});

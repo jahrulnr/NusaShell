@@ -527,6 +527,7 @@ func (a *App) nativeTabs(ctx context.Context, convID string, nb dservice.NativeB
 			slog.Warn("native adopted tab fetch sync failed", "tab", tabID, "err", nativeErr(err))
 		}
 	}
+	a.reviveNativeDocuments(ctx, convID, tabs, nb)
 	return tabs, cur, nil
 }
 
@@ -552,7 +553,9 @@ func (a *App) nativeGo(ctx context.Context, convID, target string, wait bool, nb
 	if err != nil {
 		return dservice.NativeBrowserTab{}, err
 	}
-	if cur.ID == "" {
+	// A dirty document tab is never navigated in place: the address
+	// opens a new tab so the owner's unsaved edits survive.
+	if cur.ID == "" || a.pageDirtyDoc(cur.Page) {
 		a.mu.Lock()
 		profile := nativeRoomProfile(a.nativeRoomLocked(convID))
 		a.mu.Unlock()
@@ -731,6 +734,9 @@ func (a *App) nativeReloadPage(ctx context.Context, convID string, hard bool, nb
 	}
 	if cur.ID == "" {
 		return Result{}, errNativeNoTab
+	}
+	if a.pageDirtyDoc(cur.Page) {
+		return Result{}, ErrUnsavedEdits
 	}
 	page, err := nb.Reload(ctx, convID, cur.ID, dservice.BrowserReload{Hard: hard, Wait: true})
 	if err != nil {
@@ -1683,6 +1689,9 @@ func (a *App) nativeHistory(ctx context.Context, convID string, step int, nb dse
 	if cur.ID == "" {
 		return Result{}, errNativeNoTab
 	}
+	if a.pageDirtyDoc(cur.Page) {
+		return Result{}, ErrUnsavedEdits
+	}
 	page, err := nb.History(ctx, convID, cur.ID, step)
 	if errors.Is(err, dservice.ErrNoHistoryEntry) {
 		return Result{Page: cur.Page}, nil
@@ -1696,14 +1705,18 @@ func (a *App) nativeHistory(ctx context.Context, convID string, step int, nb dse
 
 // nativePageCall runs a current-tab port call that answers the page —
 // reload and stop share the tab lookup, the no-tab refusal, and the
-// error mapping; only the port method differs.
-func (a *App) nativePageCall(ctx context.Context, convID string, nb dservice.NativeBrowser, call func(tabID string) (dservice.BrowserPage, error)) error {
+// error mapping; only the port method differs. refuseDirty applies the
+// unsaved-edits rule: a dirty document tab refuses reload but not stop.
+func (a *App) nativePageCall(ctx context.Context, convID string, nb dservice.NativeBrowser, refuseDirty bool, call func(tabID string) (dservice.BrowserPage, error)) error {
 	_, cur, err := a.nativeTabs(ctx, convID, nb)
 	if err != nil {
 		return err
 	}
 	if cur.ID == "" {
 		return errNativeNoTab
+	}
+	if refuseDirty && a.pageDirtyDoc(cur.Page) {
+		return ErrUnsavedEdits
 	}
 	page, err := call(cur.ID)
 	if err != nil {

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/service/agent/acp"
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
 
 // checkTimeout bounds one settings check; a program that hangs is killed
@@ -30,7 +31,11 @@ func NewChecker() *Checker { return &Checker{} }
 func (Checker) Check(ctx context.Context, command string, args []string, env []string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
-	cmd := exec.Command(command, args...)
+	resolved, err := system.LookPathInEnv(command, env)
+	if err != nil {
+		return "", err
+	}
+	cmd := exec.Command(resolved, args...)
 	acp.StartInOwnGroup(cmd)
 	cmd.Env = env
 	// A child that keeps the pipe open after the tree is killed must not hold

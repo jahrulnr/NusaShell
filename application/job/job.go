@@ -233,6 +233,9 @@ type Deps struct {
 	LearnedBlocks func(ctx context.Context) (about, style string, err error)
 	// Fusions resolves the fusion a room leads; nil runs every room alone.
 	Fusions drepo.Fusion
+	// ModelInputs looks a model up in the public model database; nil knows
+	// nothing.
+	ModelInputs func(ctx context.Context, modelID string) (match string, inputs []enum.Modality)
 	// Sidekicks ends a lead's persistent sidekick when the fusion binding it
 	// belonged to changes. Nil means the composition has no fusion lifecycle;
 	// applying a fusion change then fails rather than keeping a sidekick of

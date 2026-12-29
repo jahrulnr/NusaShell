@@ -67,6 +67,8 @@ Match the language and form of address already in use between them.
 - Is anything in it that this reader should not see: an internal comment, another
   client's name, a quoted thread below?
 - Read it aloud once. Rewrite whatever sounds like a template.
+- If the draft is a file and the owner may be watching, open it with
+  `browser_open_file` so they read it while you revise.
 
 If any marker is open, start with one line such as "Draft: 3 blanks to fill before
 sending"; people copy the text and stop reading. Then the text, then the markers and

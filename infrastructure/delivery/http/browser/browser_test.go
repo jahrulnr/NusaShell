@@ -759,18 +759,26 @@ func TestFindAndZoomRoutes(t *testing.T) {
 	}
 }
 
-// openTabService records OpenTab calls and answers a status read.
+// openTabService records OpenTab and OpenDocumentTab calls and answers
+// a status read.
 type openTabService struct {
 	Service
-	opened []string
-	reused []bool
-	state  dservice.BrowserState
+	opened    []string
+	reused    []bool
+	docs      []string
+	docOpened bool
+	state     dservice.BrowserState
 }
 
 func (f *openTabService) OpenTab(_ context.Context, convID, url string, reuse bool) (bool, error) {
 	f.opened = append(f.opened, convID+" "+url)
 	f.reused = append(f.reused, reuse)
 	return !reuse, nil
+}
+
+func (f *openTabService) OpenDocumentTab(_ context.Context, convID, path string) (bool, error) {
+	f.docs = append(f.docs, convID+" "+path)
+	return f.docOpened, nil
 }
 
 func (f *openTabService) Status(context.Context, string) (dservice.BrowserState, bool, error) {
@@ -811,9 +819,26 @@ func TestNewTabRouteOpensWithoutWaiting(t *testing.T) {
 			t.Errorf("body lacks %s: %s", want, w.Body)
 		}
 	}
-	// An empty body opens a blank tab.
-	if w := send(`{}`); w.Code != 201 || len(svc.opened) != 2 || svc.opened[1] != "c_1 " {
-		t.Fatalf("blank tab = %d %v", w.Code, svc.opened)
+	// The body names at most one of url or path: both is a 400, neither
+	// opens a blank tab, and a path opens the file's document tab.
+	if w := send(`{"url":"a.test","path":"/tmp/a.csv"}`); w.Code != 400 {
+		t.Fatalf("both = %d %s", w.Code, w.Body)
+	}
+	if w := send(`{}`); w.Code != 201 {
+		t.Fatalf("neither = %d %s", w.Code, w.Body)
+	}
+	if len(svc.opened) != 2 || svc.opened[1] != "c_1 " {
+		t.Fatalf("blank open = %v", svc.opened)
+	}
+	if len(svc.docs) != 0 {
+		t.Fatalf("rejected bodies reached the service: %v", svc.docs)
+	}
+	svc.docOpened = true
+	if w := send(`{"path":"/tmp/a.csv","reuse":true}`); w.Code != 201 {
+		t.Fatalf("path status = %d: %s", w.Code, w.Body)
+	}
+	if len(svc.docs) != 1 || svc.docs[0] != "c_1 /tmp/a.csv" {
+		t.Fatalf("document opens = %v", svc.docs)
 	}
 	// reuse asks for the tab already holding the address: it becomes
 	// active and the answer is 200, not 201.

@@ -18,6 +18,14 @@ export function placeParams(r) {
   return out;
 }
 
+// paneProjectId names the Board and ticket references for this place. A
+// first send already named its project; use it until the room record arrives.
+// Undefined means the record is unknown, distinct from a projectless room.
+export function paneProjectId(r) {
+  if (!r.id) return state.newProjectId || r.info?.projectId || '';
+  return r.info ? r.info.projectId || '' : r.openingProjectId;
+}
+
 // remotePlace says the place the server will serve right now runs on an
 // SSH machine. An existing room's reads (files, git, terminal, roots)
 // resolve its stored binding — a pick still staged in sel has not reached

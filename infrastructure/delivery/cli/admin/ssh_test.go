@@ -52,6 +52,7 @@ func sshMemories(t *testing.T, fn func(ctx context.Context, app *appmemory.App))
 
 func TestSSHCommandKeepsMachines(t *testing.T) {
 	storeSandbox(t, "ssh")
+	t.Setenv("SSH_AUTH_SOCK", "")
 	if got := sshMachines(t); len(got) != 0 {
 		t.Fatalf("a fresh storage lists %+v", got)
 	}

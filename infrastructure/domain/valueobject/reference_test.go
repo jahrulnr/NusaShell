@@ -72,6 +72,13 @@ func TestReferenceNoteTicketSkills(t *testing.T) {
 	if note := ReferenceNote([]Reference{ticket}); note != `Selected references:`+"\n"+`#156 refers to the ticket tk_x on this thread's project board; the board tools can read it (get) and comment on it.` {
 		t.Fatalf("no-skill note = %q", note)
 	}
+	// An ACP agent has no read_skill tool, so its note never names it.
+	if note := AgentReferenceNote([]Reference{two}); strings.Contains(note, "read_skill") || !strings.Contains(note, `Read the "board" and "coding-workflow" skills before you act on it: open the file the ticket links`) || !strings.Contains(note, "`skill` MCP server") {
+		t.Fatalf("agent note = %q", note)
+	}
+	if note := AgentReferenceNote([]Reference{ticket}); note != ReferenceNote([]Reference{ticket}) {
+		t.Fatalf("agent no-skill note = %q", note)
+	}
 	// Skills() hands out a copy: mutating it leaves the reference intact.
 	got := two.Skills()
 	got[0] = "mutated"

@@ -32,7 +32,7 @@ If a check cannot run, say so and explain what remains unverified; never claim a
 For UI changes, verify the actual rendered result:
 
 1. Start the app or open the affected page.
-2. Use a browser automation tool or a desktop screenshot tool available in the environment.
+2. In NusaShell, when the owner may be watching, use the thread's browser tab (`browser_navigate`, or `browser_open_file` for a local file) so they see what you check. A headless run is for test suites, bulk checks, and turns with no person present. Elsewhere, use any browser automation or desktop screenshot tool available.
 3. Inspect the screenshot: scrolling, layout, margins, padding, borders, overflow, truncation, responsive widths, empty/loading/error states, and interactive behavior.
 4. Resize or use device emulation when responsiveness matters; re-check after the change.
 5. Never call UI work correct from code or unit tests alone. If it cannot be rendered in this environment, say which visual checks are still pending.

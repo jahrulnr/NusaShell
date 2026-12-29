@@ -263,3 +263,26 @@ test('an open critic card shows the findings as Markdown and never the raw JSON'
     assert.ok(failed.textContent.includes('the provider is down'));
   } finally { render(null, failed); failed.remove(); }
 });
+
+// #460 follow-up: the card reads in the order it happened — what the critic
+// was sent, then the review — so the request never sits under its answer.
+test('an open critic card shows the sent message before the review', async () => {
+  const item = review({
+    id: 'cr-order',
+    input: JSON.stringify({ checkpoint: 'plan', message: 'Plan: add greeting.py with tests' }),
+    output: answer({ status: 'completed', critique: '### [major] Missing edge case\n\nThe empty name is not handled.' }),
+  });
+  const host = mount(html`<${ToolRow} item=${item} />`);
+  try {
+    host.querySelector('button').click();
+    await sleep(30);
+    const text = host.textContent;
+    const sent = text.indexOf('Sent to the critic');
+    const reviewHead = text.indexOf('Review · ');
+    const message = text.indexOf('Plan: add greeting.py with tests');
+    const critique = text.indexOf('Missing edge case');
+    assert.ok(sent !== -1 && reviewHead !== -1 && message !== -1 && critique !== -1, `card text = ${text}`);
+    assert.ok(sent < reviewHead, '"Sent to the critic" must come before "Review · "');
+    assert.ok(sent < message && message < critique, 'the sent message must come before the critique');
+  } finally { render(null, host); host.remove(); }
+});

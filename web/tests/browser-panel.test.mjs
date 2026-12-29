@@ -454,3 +454,82 @@ test('find in page searches while typing, steps with Enter, and clears its marks
     assert.ok(!sock.sent.some((m) => m.type === 'key'), 'a find key reached the page');
   } finally { done(); }
 });
+
+// ---------- document tabs (chapter 2b) ----------
+
+const docPage = { url: '/tmp/x.csv', file: '/tmp/x.csv', loading: false, width: 1280, height: 800 };
+const downloadLink = (host) => [...host.querySelectorAll('a')]
+  .find((el) => el.getAttribute('aria-label') === 'Download file');
+
+test('a document tab shows its file path, a download control, and remembers the path', async () => {
+  const room = { id: 'c1' };
+  const { host, sock, done } = await mountPanel({ room });
+  try {
+    sock.serve(stateFrame(docPage));
+    await until('the file path in the address bar', () => inputValue(addressInput(host)) === '/tmp/x.csv');
+    const dl = downloadLink(host);
+    assert.ok(dl, 'the Download file control is missing');
+    const href = dl.getAttribute('href') || '';
+    assert.ok(href.includes('/api/conversations/c1/files'), `the download href is ${href}`);
+    assert.ok(href.includes('download=1'), `the download href lacks download=1: ${href}`);
+    assert.ok(href.includes('path='), `the download href lacks the path: ${href}`);
+    await until('the remembered address', () => room.browserUrl === '/tmp/x.csv');
+  } finally { done(); }
+});
+
+test('Enter on the document tab\'s unchanged path reloads it', async () => {
+  mockApi({ 'POST /api/conversations/c1/browser/reload': [200, { data: { open: true, page: docPage } }] });
+  const { host, sock, done } = await mountPanel();
+  try {
+    sock.serve(stateFrame(docPage));
+    await until('the file path', () => inputValue(addressInput(host)) === '/tmp/x.csv');
+    const sent = sock.sent.length;
+    await enterAddress(host, '/tmp/x.csv');
+    await until('the reload request', () => calls.some((c) => c.method === 'POST' && c.url.endsWith('/browser/reload')));
+    assert.equal(calls.some((c) => c.url.endsWith('/browser/tabs')), false, 'the unchanged path opened a tab');
+    assert.equal(sock.sent.slice(sent).some((m) => m.type === 'navigate'), false, 'the path went over the socket as a URL');
+  } finally { done(); }
+});
+
+test('Enter on another absolute path opens it through the path form, never the url form', async () => {
+  mockApi({ 'POST /api/conversations/c1/browser/tabs': [201, { data: { open: true, page: { url: '/other/f.md', file: '/other/f.md' } } }] });
+  const { host, sock, done } = await mountPanel();
+  try {
+    sock.serve(stateFrame(docPage));
+    await until('the file path', () => inputValue(addressInput(host)) === '/tmp/x.csv');
+    await enterAddress(host, '/other/f.md');
+    await until('the tabs request', () => calls.some((c) => c.method === 'POST' && c.url.endsWith('/browser/tabs')));
+    const post = calls.find((c) => c.method === 'POST' && c.url.endsWith('/browser/tabs'));
+    assert.deepEqual(post.body, { path: '/other/f.md', reuse: true });
+    assert.equal(calls.some((c) => c.method === 'POST' && c.url.endsWith('/browser')), false, 'the path went through the url form');
+    assert.equal(sock.sent.some((m) => m.type === 'navigate' && m.url === '/other/f.md'), false);
+  } finally { done(); }
+});
+
+test('a web address still navigates through the socket, never the path form', async () => {
+  const { host, sock, done } = await mountPanel();
+  try {
+    sock.serve(stateFrame(docPage));
+    await until('the file path', () => inputValue(addressInput(host)) === '/tmp/x.csv');
+    await enterAddress(host, 'https://example.test/next');
+    assert.deepEqual(sock.sent.at(-1), { type: 'navigate', url: 'https://example.test/next' });
+    assert.equal(calls.some((c) => c.method === 'POST' && c.url.endsWith('/browser/tabs')), false);
+  } finally { done(); }
+});
+
+test('the load error\'s retry reloads a document tab instead of navigating to the path', async () => {
+  mockApi({ 'POST /api/conversations/c1/browser/reload': [200, { data: { open: true } }] });
+  const { host, sock, done } = await mountPanel();
+  try {
+    sock.serve(stateFrame({
+      url: 'chrome-error://chromewebdata/', file: '/gone.csv', loading: false,
+      error: { url: '/gone.csv', code: 'ERR_ABORTED' }, width: 1280, height: 800,
+    }));
+    await until('the load error card', () => textButton(host, 'Reload'));
+    const sent = sock.sent.length;
+    textButton(host, 'Reload').click();
+    await until('the reload request', () => calls.some((c) => c.method === 'POST' && c.url.endsWith('/browser/reload')));
+    assert.equal(calls.some((c) => c.url.endsWith('/browser/tabs')), false, 'the retry opened a tab');
+    assert.equal(sock.sent.slice(sent).some((m) => m.type === 'navigate'), false, 'the retry navigated over the socket');
+  } finally { done(); }
+});

@@ -12,12 +12,17 @@ package whisper
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
+
+// lookPath is the host lookup, centralized so a service started with a
+// frozen PATH still sees tools a fresh login shell can reach.
+var lookPath = system.LookPath
 
 const (
 	// defaultPrompt biases decoding toward NusaShell vocabulary.
@@ -96,7 +101,7 @@ func (e *Engine) lookupBinary() (string, error) {
 
 // locateBinary accepts a name resolvable on PATH or an existing path.
 func locateBinary(path string) (string, error) {
-	if resolved, err := exec.LookPath(path); err == nil {
+	if resolved, err := lookPath(path); err == nil {
 		return resolved, nil
 	}
 	if fi, err := os.Stat(path); err == nil && !fi.IsDir() {

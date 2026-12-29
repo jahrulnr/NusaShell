@@ -1,8 +1,14 @@
-// TextEditor is the Files pane preview's edit mode: a plain monospace
-// textarea over GET/PUT /api/fs/text. Saves are digest-checked — a 409
-// file_changed offers loading the new version or saving anyway — and
-// mergeLineEndings puts the file's own line endings back on the way out.
-import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
+// TextEditor is the shared text editor: the Files pane preview's edit
+// mode and the document page's Edit button both mount it. Without a
+// source prop it reads and writes through GET/PUT /api/fs/text with a
+// digest check; a host can inject { read, write, saveCopy } instead —
+// read answers { text, revision }, write takes (text, revision) and
+// answers { text, revision }, saveCopy takes the merged text and answers
+// { path, revision }. Saves are revision-checked — a 409 file_changed
+// offers loading the new version or saving anyway (or hands the host
+// onConflict) — and mergeLineEndings puts the file's own line endings
+// back on the way out.
+import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { api, ApiError } from '../lib/api.js';
 import { askConfirm } from '../lib/store.js';
 import { mergeLineEndings, fileIndent } from '../lib/textfile.js';
@@ -13,13 +19,28 @@ import { Button, Spinner } from './ui.js';
 // toLF is what the textarea shows: its value never carries \r.
 const toLF = (text) => String(text || '').replace(/\r\n?/g, '\n');
 
-export function TextEditor({ path, name, ctl, onExit, onSaved, onEditState }) {
+// fsSource is the default: the app's own file API, digest named revision
+// at the seam.
+const fsSource = (path) => ({
+  read: async () => {
+    const t = await api.readText(path);
+    return { text: t.text || '', revision: t.digest || '' };
+  },
+  write: async (text, revision) => {
+    const r = await api.writeText(path, text, revision);
+    return { text: r?.text ?? text, revision: r?.digest || '' };
+  },
+});
+
+export function TextEditor({ path, name, ctl, onExit, onSaved, onEditState, source: sourceProp, confirm, onConflict, unloadGuard = true }) {
+  const source = useMemo(() => sourceProp || fsSource(path), [path, sourceProp]);
+  const ask = confirm || askConfirm;
   const [st, setSt] = useState({ status: 'loading' });
   const [value, setValue] = useState('');
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [problem, setProblem] = useState(null); // { kind: 'conflict' | 'error', text }
-  const orig = useRef({ text: '', digest: '' });
+  const orig = useRef({ text: '', revision: '' });
   const taRef = useRef(null);
   // flight covers a whole save sequence — the write, and for Save anyway
   // the re-read before it — so neither button can start a second one.
@@ -27,14 +48,14 @@ export function TextEditor({ path, name, ctl, onExit, onSaved, onEditState }) {
 
   useEffect(() => {
     let live = true;
-    api.readText(path).then((t) => {
+    source.read().then((t) => {
       if (!live) return;
-      orig.current = { text: t.text || '', digest: t.digest || '' };
+      orig.current = { text: t.text || '', revision: t.revision || '' };
       setValue(toLF(t.text));
       setSt({ status: 'ready' });
     }).catch((e) => { if (live) setSt({ status: 'error', error: fileErrorText(e, name) }); });
     return () => { live = false; };
-  }, [path]);
+  }, [source]);
 
   // Focus goes to the textarea once the file is ready, not to the
   // dialog's close button.
@@ -47,19 +68,20 @@ export function TextEditor({ path, name, ctl, onExit, onSaved, onEditState }) {
   const dirty = st.status === 'ready' && value !== toLF(orig.current.text);
   const statusText = saving ? 'Saving…' : dirty ? 'Unsaved changes' : saved ? 'Saved' : '';
 
-  // write is the digest-checked PUT half of a save; callers hold flight.
+  // write is the revision-checked half of a save; callers hold flight.
   const write = async () => {
     const merged = mergeLineEndings(orig.current.text, value);
-    const res = await api.writeText(path, merged, orig.current.digest);
-    orig.current = { text: res?.text ?? merged, digest: res?.digest ?? '' };
+    const res = await source.write(merged, orig.current.revision);
+    orig.current = { text: res?.text ?? merged, revision: res?.revision ?? '' };
     setSaved(true);
     onSaved?.(merged);
-    noteFolderChanged([dirOf(path)]);
+    if (!sourceProp) noteFolderChanged([dirOf(path)]);
   };
 
   const fail = (e) => {
     if (e instanceof ApiError && e.status === 409 && e.code === 'file_changed') {
-      setProblem({ kind: 'conflict' });
+      if (onConflict) onConflict();
+      else setProblem({ kind: 'conflict' });
     } else {
       setProblem({ kind: 'error', text: fileErrorText(e, name) });
     }
@@ -80,15 +102,15 @@ export function TextEditor({ path, name, ctl, onExit, onSaved, onEditState }) {
     }
   };
 
-  // saveAnyway re-reads the digest — and the file — then saves over it.
+  // saveAnyway re-reads the revision — and the file — then saves over it.
   const saveAnyway = async () => {
     if (flight.current) return;
     flight.current = true;
     setSaving(true);
     setProblem(null);
     try {
-      const t = await api.readText(path);
-      orig.current = { text: t.text || '', digest: t.digest || '' };
+      const t = await source.read();
+      orig.current = { text: t.text || '', revision: t.revision || '' };
       await write();
     } catch (e) {
       fail(e);
@@ -100,18 +122,22 @@ export function TextEditor({ path, name, ctl, onExit, onSaved, onEditState }) {
 
   // loadNew asks before throwing the edits away, then takes the disk
   // version as the new base — and reports it, so leaving the editor shows
-  // the loaded text rather than the stale preview.
-  const loadNew = async () => {
+  // the loaded text rather than the stale preview. reloadDisk is the same
+  // load without the question: the host's banner click is already the
+  // owner's consent.
+  const loadDisk = async (askFirst) => {
     if (flight.current) return;
-    const ok = await askConfirm({
-      title: 'Discard your changes?',
-      body: `“${name}” has changes that are not saved.`,
-      confirm: 'Discard', danger: true,
-    });
-    if (!ok) return;
+    if (askFirst) {
+      const ok = await ask({
+        title: 'Discard your changes?',
+        body: `“${name}” has changes that are not saved.`,
+        confirm: 'Discard', danger: true, cancel: 'Keep editing',
+      });
+      if (!ok) return;
+    }
     try {
-      const t = await api.readText(path);
-      orig.current = { text: t.text || '', digest: t.digest || '' };
+      const t = await source.read();
+      orig.current = { text: t.text || '', revision: t.revision || '' };
       setValue(toLF(t.text));
       setSaved(false);
       setProblem(null);
@@ -120,13 +146,35 @@ export function TextEditor({ path, name, ctl, onExit, onSaved, onEditState }) {
       setProblem({ kind: 'error', text: fileErrorText(e, name) });
     }
   };
+  const loadNew = () => loadDisk(true);
+  const reloadDisk = () => loadDisk(false);
+
+  // saveCopy writes the edits beside the file through the source's own
+  // copy path and answers the write — the host words the receipt.
+  const saveCopy = async () => {
+    if (flight.current || !source.saveCopy) return null;
+    flight.current = true;
+    setSaving(true);
+    setProblem(null);
+    try {
+      const merged = mergeLineEndings(orig.current.text, value);
+      const r = await source.saveCopy(merged);
+      return r || null;
+    } catch (e) {
+      fail(e);
+      return null;
+    } finally {
+      flight.current = false;
+      setSaving(false);
+    }
+  };
 
   const cancel = async () => {
     if (dirty) {
-      const ok = await askConfirm({
+      const ok = await ask({
         title: 'Discard your changes?',
         body: `“${name}” has changes that are not saved.`,
-        confirm: 'Discard', danger: true,
+        confirm: 'Discard', danger: true, cancel: 'Keep editing',
       });
       if (!ok) return;
     }
@@ -138,7 +186,12 @@ export function TextEditor({ path, name, ctl, onExit, onSaved, onEditState }) {
   // change, or the parent's setState would loop the render.
   const lastReport = useRef('');
   useEffect(() => {
-    if (ctl) ctl.current = { save: () => void save(), cancel: () => void cancel() };
+    if (ctl) ctl.current = {
+      save: () => void save(),
+      cancel: () => void cancel(),
+      reload: () => void reloadDisk(),
+      saveCopy: () => saveCopy(),
+    };
     const report = `${dirty}|${saving}|${statusText}`;
     if (report !== lastReport.current) {
       lastReport.current = report;
@@ -146,13 +199,16 @@ export function TextEditor({ path, name, ctl, onExit, onSaved, onEditState }) {
     }
   });
 
-  // Leaving the page with unsaved edits asks the browser to confirm.
+  // Leaving the page with unsaved edits asks the browser to confirm —
+  // unless the host guards exits itself: the document page's tabs are
+  // refused server-side, and a beforeunload would also block its live
+  // refresh reload.
   useEffect(() => {
-    if (!dirty) return;
+    if (!dirty || !unloadGuard) return;
     const h = (e) => { e.preventDefault(); e.returnValue = ''; };
     window.addEventListener('beforeunload', h);
     return () => window.removeEventListener('beforeunload', h);
-  }, [dirty]);
+  }, [dirty, unloadGuard]);
 
   const onKeyDown = (ev) => {
     if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.key.toLowerCase() === 's') {

@@ -27,6 +27,9 @@ type EnvironmentDriver interface {
 	FallbackRoot() string
 	// Machine names the machine this environment is on, "" for this one.
 	Machine() string
+	// MachineSystem names what that machine runs ("Linux x86_64",
+	// "Windows AMD64"), "" while no connection has learned it.
+	MachineSystem() string
 	TextService(enum.Style) (dservice.TextModelService, bool)
 	Tool(string) (dservice.Tool, bool)
 	ToolSchemas() []valueobject.ToolSchema
@@ -105,8 +108,10 @@ type EnvironmentBundle struct {
 	// MachineName is set when the bundle's workspace and commands are on
 	// another machine.
 	MachineName string
-	Services    map[enum.Style]dservice.TextModelService
-	Tools       map[string]dservice.Tool
+	// System answers MachineSystem; nil means not known.
+	System   func() string
+	Services map[enum.Style]dservice.TextModelService
+	Tools    map[string]dservice.Tool
 	// Extra offers tools that change while the server runs (the owner's
 	// MCP servers); nil means none. A fixed tool wins a name clash.
 	Extra ToolSource
@@ -125,6 +130,13 @@ func (b EnvironmentBundle) Workspace() drepo.Workspace { return b.WorkspaceStore
 func (b EnvironmentBundle) FallbackRoot() string { return b.DefaultRoot }
 
 func (b EnvironmentBundle) Machine() string { return b.MachineName }
+
+func (b EnvironmentBundle) MachineSystem() string {
+	if b.System == nil {
+		return ""
+	}
+	return b.System()
+}
 
 func (b EnvironmentBundle) TextService(style enum.Style) (dservice.TextModelService, bool) {
 	s, ok := b.Services[style]

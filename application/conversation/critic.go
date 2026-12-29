@@ -31,8 +31,8 @@ type CritiqueRequest struct {
 }
 
 // Critique runs one fusion critic review and stores nothing in the lead's
-// history: a provider-model critic runs the bounded read-and-search loop
-// under the lead room's own driver, an agent critic runs one read-only
+// history: a provider-model critic runs its read-and-search loop under the
+// lead room's own driver, an agent critic runs one read-only
 // one-shot session on this computer. Either way the review text is the
 // answer, and the agent's call records its own model_calls row under
 // purpose critic with the lead's id.

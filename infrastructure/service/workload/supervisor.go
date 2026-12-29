@@ -33,6 +33,7 @@ import (
 	"time"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
 
 // scopeResolveInterval paces cgroup resolution retries — the slice's
@@ -495,7 +496,7 @@ func workloadName(cmd *exec.Cmd) string {
 // resolves the launcher, Args carries the full wrapped argv.
 func (l *Lease) applyScope(cmd *exec.Cmd, b scopeBackend) {
 	argv := b.Argv(l.unit, l.oom, cmd.Args)
-	if path, err := exec.LookPath(argv[0]); err == nil {
+	if path, err := system.LookPath(argv[0]); err == nil {
 		cmd.Path = path
 	} else {
 		cmd.Path = argv[0]
@@ -682,7 +683,7 @@ func withRuntimeDir(env []string, dir string) []string {
 	}
 	base := env
 	if base == nil {
-		base = os.Environ()
+		base = system.LoginEnviron(os.Environ())
 	}
 	return setEnv(base, "XDG_RUNTIME_DIR", dir)
 }

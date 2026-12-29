@@ -199,9 +199,9 @@ func waitWritable(path string, timeout time.Duration) error {
 	}
 }
 
-// serviceEnv pins PATH on Windows because the launch-time registry merge
-// there still uses the process environment for process-only entries and for
-// non-agent child processes.
+// serviceEnv pins PATH on Windows so the daemon starts with the install
+// dir and the installer's process-only entries; child launches still merge
+// the current registry PATH at launch time.
 func serviceEnv(home, configPath string) map[string]string {
 	return map[string]string{
 		"CONFIG_PATH": configPath,

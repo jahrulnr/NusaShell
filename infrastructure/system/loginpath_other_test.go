@@ -5,6 +5,7 @@ package system
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -50,6 +51,34 @@ func TestLoginPathReconstructsEnvironmentDStandardNvmAndProcessEntries(t *testin
 	}
 	if countPathEntry(entries, "/process/bin") != 1 {
 		t.Fatalf("loginPath() duplicated process entry: %q", got)
+	}
+}
+
+func TestLoginPathPutsUserEntriesBeforeTheProcessPath(t *testing.T) {
+	home := t.TempDir()
+	environ := []string{"HOME=" + home, "PATH=/process/bin"}
+	entries := strings.Split(loginPathIn(home, t.TempDir(), environ, nil), ":")
+	user := slices.Index(entries, filepath.Join(home, ".local", "bin"))
+	process := slices.Index(entries, "/process/bin")
+	if user < 0 || process < 0 || user > process {
+		t.Fatalf("user entry index %d, process entry index %d in %q", user, process, entries)
+	}
+}
+
+func TestLoginPathKeepsEnvironmentDPathAheadOfStandardUserEntries(t *testing.T) {
+	home := t.TempDir()
+	xdg := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(xdg, "environment.d"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(xdg, "environment.d", "60-test.conf"), []byte("PATH=/envd/bin\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	entries := strings.Split(loginPathIn(home, xdg, []string{"HOME=" + home, "PATH=/process/bin"}, nil), ":")
+	envd := slices.Index(entries, "/envd/bin")
+	standard := slices.Index(entries, filepath.Join(home, ".local", "bin"))
+	if envd < 0 || standard < 0 || envd > standard {
+		t.Fatalf("environment.d entry index %d, standard user entry index %d in %q", envd, standard, entries)
 	}
 }
 

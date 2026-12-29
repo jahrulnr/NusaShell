@@ -38,6 +38,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/service/agent/acp"
 	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 	"github.com/jahrulnr/nusashell/infrastructure/service/workload"
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
 
 // cancelGrace is how long a cancelled prompt may take to settle after
@@ -139,7 +140,7 @@ func New(opts Options) *Runtime {
 		opts.Log = slog.Default()
 	}
 	if opts.LoginPath == nil {
-		opts.LoginPath = func() string { return os.Getenv("PATH") }
+		opts.LoginPath = system.LoginPath
 	}
 	return &Runtime{opts: opts, log: opts.Log, procs: map[string]*proc{}, sessions: map[string]*session{}, models: map[string]modelCache{},
 		holds: map[string]chan struct{}{}, launching: map[string]int{},
@@ -227,6 +228,9 @@ type session struct {
 	projectSeen string
 	// briefSeen is the contact brief this session last read; "" = none.
 	briefSeen string
+	// sidesSeen is what this session was last told its fusion's sides can
+	// take in; "" = none.
+	sidesSeen string
 
 	mu       sync.Mutex
 	turn     *turnSink             // the running prompt, nil while idle
@@ -329,6 +333,9 @@ type preamble struct {
 	// brief is the contact brief a prompt carried, or briefCleared when
 	// the prompt told the session the brief was removed.
 	brief string
+	// sides is the fusion-sides note a prompt carried, or sidesCleared
+	// when the prompt told the session it no longer applies.
+	sides string
 	// cut is the note about a previous turn the owner did not stop.
 	cut string
 }
@@ -342,6 +349,10 @@ const projectCleared = "\x00clearedproject"
 
 // briefCleared marks a prompt that told the session its contact brief ended.
 const briefCleared = "\x00clearedbrief"
+
+// sidesCleared marks a prompt that told the session its fusion-sides note
+// ended.
+const sidesCleared = "\x00clearedsides"
 
 func (s *session) activeTurn() *turnSink {
 	s.mu.Lock()
@@ -1249,6 +1260,14 @@ func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent e
 		}
 		s.mu.Unlock()
 	}
+	if err == nil && taken.sides != "" {
+		s.mu.Lock()
+		s.sidesSeen = taken.sides
+		if taken.sides == sidesCleared {
+			s.sidesSeen = ""
+		}
+		s.mu.Unlock()
+	}
 	msg, buildErr := sink.finish(res, err, ctx.Err() != nil)
 	if buildErr != nil {
 		return buildErr
@@ -1776,6 +1795,22 @@ func (r *Runtime) promptBlocks(ctx context.Context, in dservice.AgentPrompt, s *
 			blocks = append(blocks, acp.ContentBlock{Type: "text", Text: "Persona from NusaShell: the owner switched this thread back to the default assistant. " +
 				"Drop the persona you were given before. This is app context, not part of the owner's message."})
 		}
+		// What the fusion's sides can take in, told once and again only
+		// when it changes: a session keeps what it read, so a note that
+		// ended must be revoked in words.
+		s.mu.Lock()
+		sidesSeen := s.sidesSeen
+		s.mu.Unlock()
+		switch {
+		case in.FusionSides != "" && in.FusionSides != sidesSeen:
+			taken.sides = in.FusionSides
+			blocks = append(blocks, acp.ContentBlock{Type: "text", Text: "From NusaShell — what your fusion's sides can take in. " +
+				"App context, not part of the owner's message; it replaces what you were told about them before and is sent again only when it changes.\n\n" + in.FusionSides})
+		case in.FusionSides == "" && sidesSeen != "":
+			taken.sides = sidesCleared
+			blocks = append(blocks, acp.ContentBlock{Type: "text", Text: "From NusaShell: what you were told about your fusion's sides no longer applies, " +
+				"because this thread no longer leads a fusion. App context, not part of the owner's message."})
+		}
 		// The project's instructions, told once and again only when the
 		// owner changes them: a session keeps what it read, so instructions
 		// that ended must be revoked in words.
@@ -1888,7 +1923,7 @@ func (r *Runtime) userBlocks(ctx context.Context, input valueobject.UserInput, w
 			blocks = append(blocks, acp.ContentBlock{Type: "resource_link", URI: (&url.URL{Scheme: "file", Path: ref.ID()}).String(), Name: filepath.Base(ref.ID())})
 		}
 	}
-	if note := valueobject.ReferenceNote(input.References); note != "" {
+	if note := valueobject.AgentReferenceNote(input.References); note != "" {
 		blocks = append(blocks, acp.ContentBlock{Type: "text", Text: note})
 	}
 	return blocks
@@ -2636,6 +2671,7 @@ func (h *handler) OnNotification(method, sessionID string, raw json.RawMessage, 
 		s.personaSeen = ""
 		s.projectSeen = ""
 		s.briefSeen = ""
+		s.sidesSeen = ""
 		if s.instructionsByPreamble {
 			s.preamble.instructions = true
 		}

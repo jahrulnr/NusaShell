@@ -16,7 +16,7 @@ const interruptSignal = syscall.SIGINT
 // keeps the kill discipline identical: the child leads its own group and
 // killGroup reaches the whole tree.
 func sessionCommand(command string) *exec.Cmd {
-	cmd := exec.Command("sh", "-c", command)
+	cmd := exec.Command(shProgram(), "-c", command)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	return cmd
 }
@@ -26,7 +26,7 @@ func sessionCommand(command string) *exec.Cmd {
 // leader (and process-group leader, so killGroup still reaches the
 // tree), Setctty/Ctty:0 attaches stdin as the ctty.
 func ptyCommand(command string, slave *os.File) (*exec.Cmd, error) {
-	cmd := exec.Command("sh", "-c", command)
+	cmd := exec.Command(shProgram(), "-c", command)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
 	cmd.Stdin = slave
 	cmd.Stdout = slave

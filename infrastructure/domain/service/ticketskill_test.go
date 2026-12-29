@@ -17,6 +17,11 @@ func TestTicketRelevantSkills(t *testing.T) {
 			want: []string{"coding-workflow", "board"},
 		},
 		{
+			name: "linked name",
+			body: "## Relevant skills\n- [`coding-workflow`](/home/me/builtin-skills/coding-workflow/SKILL.md): run the workflow\n- [`local`](</home/me/my skills/local/SKILL.md>): house rules\n",
+			want: []string{"coding-workflow", "local"},
+		},
+		{
 			name: "no section",
 			body: "## Summary\nDoes a thing.\n- `coding-workflow`\n",
 			want: nil,

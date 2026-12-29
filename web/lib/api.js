@@ -518,7 +518,7 @@ export const api = {
   // Tabs of the thread's browser: the active one is the browser's target.
   browserTabIconURL: (cid, tab, icon) => `/api/conversations/${id(cid)}/browser/tabs/${id(tab)}/icon/${id(icon)}`,
   browserTabs: (cid) => request('GET', `/api/conversations/${id(cid)}/browser/tabs`),
-  newBrowserTab: (cid, url, reuse) => request('POST', `/api/conversations/${id(cid)}/browser/tabs`, { body: { ...(url ? { url } : {}), ...(reuse ? { reuse: true } : {}) }, timeout: 60_000 }),
+  newBrowserTab: (cid, url, reuse, path) => request('POST', `/api/conversations/${id(cid)}/browser/tabs`, { body: { ...(url ? { url } : {}), ...(path ? { path } : {}), ...(reuse ? { reuse: true } : {}) }, timeout: 60_000 }),
   selectBrowserTab: (cid, tab) => request('PUT', `/api/conversations/${id(cid)}/browser/tabs/${id(tab)}/active`),
   closeBrowserTab: (cid, tab) => request('DELETE', `/api/conversations/${id(cid)}/browser/tabs/${id(tab)}`),
   // The P1 control routes: each answers the status read. browserHistory

@@ -131,19 +131,32 @@ func TestStartableFallsBackToTheLoaderLineWithoutLdd(t *testing.T) {
 }
 
 // A host whose package manager cannot install by capability gets the
-// names: apt's chromium carries its libraries, so the apt method is the way.
+// names: Debian's apt chromium carries its libraries, so there the apt
+// method is the way; Ubuntu's chromium is a snap stub, so its apt-get is not.
 func TestCapabilityErrorNamesTheLibraries(t *testing.T) {
-	oldLook := lookPath
+	release := filepath.Join(t.TempDir(), "os-release")
+	if err := os.WriteFile(release, []byte("ID=debian\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldLook, oldRelease := lookPath, osReleasePath
 	lookPath = func(name string) (string, error) {
 		if name == "apt-get" {
 			return "/usr/bin/apt-get", nil
 		}
 		return "", os.ErrNotExist
 	}
-	t.Cleanup(func() { lookPath = oldLook })
+	osReleasePath = release
+	t.Cleanup(func() { lookPath, osReleasePath = oldLook, oldRelease })
 	err := capabilityError([]string{"libnss3.so", "libnspr4.so"})
 	if err == nil || !strings.Contains(err.Error(), "libnss3.so, libnspr4.so") || !strings.Contains(err.Error(), "apt-get") {
 		t.Fatalf("error = %v, want the libraries named and the apt method suggested", err)
+	}
+	if err := os.WriteFile(release, []byte("ID=ubuntu\nID_LIKE=debian\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err = capabilityError([]string{"libnss3.so", "libnspr4.so"})
+	if err == nil || !strings.Contains(err.Error(), "libnss3.so, libnspr4.so") || strings.Contains(err.Error(), "apt-get") {
+		t.Fatalf("error = %v, want the libraries named without suggesting Ubuntu's snap stub", err)
 	}
 	lookPath = func(string) (string, error) { return "", os.ErrNotExist }
 	if err := capabilityError([]string{"libnss3.so"}); err == nil || !strings.Contains(err.Error(), "libnss3.so") {

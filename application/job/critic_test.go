@@ -514,38 +514,29 @@ func TestCritiqueRetriesTransientFailuresOnly(t *testing.T) {
 	}
 }
 
-// A review that never stops asking for tools ends at the call limit: the
-// last leg's calls are answered with the no-calls-left text, one final
-// provider call is made without executing anything more, and its text is the
-// review.
-func TestCritiqueStepLimitForcesAFinalAnswer(t *testing.T) {
-	driver, read, write, exec := criticToolBundle(t, "body")
+// A provider-model review has no call cap: every call the model makes runs,
+// however many legs that takes, and the review is the answer that asks for
+// no more tools.
+func TestCritiqueHasNoCallCap(t *testing.T) {
+	driver, read, _, _ := criticToolBundle(t, "body")
 	loop := []criticLeg{{calls: []criticCallSpec{{id: "call_r", name: "read_file", input: `{"path":"/work/a.txt"}`}}}}
-	// The script repeats its last leg for every call; the last leg answers
-	// with the review only on the extra call past the limit.
-	svc := &criticScript{legs: append(append([]criticLeg{}, repeatLegs(loop, criticCallLimit)...), criticLeg{text: "forced final review"})}
+	// Forty-one legs each ask for a tool. The script repeats its last leg,
+	// so the answer comes on leg 42.
+	const legs = 41
+	svc := &criticScript{legs: append(append([]criticLeg{}, repeatLegs(loop, legs)...), criticLeg{text: "final review"})}
 	d, _, _, _ := criticFixture(t, svc, driver)
 	res, err := d.Critique(t.Context(), criticInput(t, "plan", "check"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res != "forced final review" {
-		t.Fatalf("review = %q, want the forced final answer", res)
+	if res != "final review" {
+		t.Fatalf("review = %q, want the model's final answer", res)
 	}
-	// Legs 1..criticCallLimit-1 ran their tool; the limit call's call was
-	// answered without execution and the final call ran nothing.
-	if got := len(read.runs()); got != criticCallLimit-1 {
-		t.Fatalf("read_file runs = %d, want %d", got, criticCallLimit-1)
+	if got := len(read.runs()); got != legs {
+		t.Fatalf("read_file runs = %d, want %d: every call runs", got, legs)
 	}
-	if len(write.runs()) != 0 || len(exec.runs()) != 0 {
-		t.Fatalf("unexpected tool runs: write %v exec %v", write.runs(), exec.runs())
-	}
-	if got := len(svc.seen); got != criticCallLimit+1 {
-		t.Fatalf("provider calls = %d, want %d plus the final call", got, criticCallLimit)
-	}
-	last := svc.seen[len(svc.seen)-1]
-	if got := last.outputs["call_r"]; got != criticNoCallsLeft {
-		t.Fatalf("the limit call's tool answer = %q, want the no-calls-left text", got)
+	if got := len(svc.seen); got != legs+1 {
+		t.Fatalf("provider calls = %d, want %d", got, legs+1)
 	}
 }
 

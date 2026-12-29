@@ -129,6 +129,10 @@ where focus goes. Many bugs live there and no still screenshot shows them.
 Say what you did not check. A resized desktop window is not a real phone
 keyboard, and a passing probe is not a screen reader test.
 
+When the owner may be watching, review the screen in the thread's browser tab
+(`browser_open_file` for a local mockup) and keep it open while you change it; the
+tab refreshes when the file changes.
+
 ## Hand off
 
 Report in this order: the decision and why, what changed, the states and sizes

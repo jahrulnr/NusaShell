@@ -52,6 +52,9 @@ type Deps struct {
 	Programs dservice.PluginProgramInstaller
 	// Checker runs the manifest's settings check; nil disables checks.
 	Checker dservice.PluginChecker
+	// Environment resolves the host environment plugin launch templates
+	// expand against; nil uses the process environment.
+	Environment dservice.CommandEnvironment
 	// Runs answers each hook's last run for the hooks view; nil reads as
 	// never run.
 	Runs dservice.HookRunner
@@ -72,6 +75,7 @@ type App struct {
 	onChanged    func(context.Context)
 	programs     dservice.PluginProgramInstaller
 	checker      dservice.PluginChecker
+	environment  dservice.CommandEnvironment
 	runs         dservice.HookRunner
 	jobsMu       sync.Mutex
 	jobs         map[string]*programJob
@@ -101,7 +105,7 @@ func New(d Deps) *App {
 	}
 	return &App{plugins: d.Plugins, marketplaces: d.Marketplaces, files: d.Files, fetcher: d.Fetcher, secrets: d.Secrets,
 		accounts: d.Accounts, recommended: d.Recommended, lookPath: lookPath, goos: goos, now: now, log: log.With("component", "plugins"),
-		programs: d.Programs, checker: d.Checker, runs: d.Runs, programWarn: map[string]bool{}}
+		programs: d.Programs, checker: d.Checker, environment: d.Environment, runs: d.Runs, programWarn: map[string]bool{}}
 }
 
 // UseServersChanged registers the reload the MCP runtime needs after a
@@ -435,7 +439,7 @@ func (a *App) mcpServerAddresses(p *aggregate.Plugin) ([]MCPAddress, error) {
 	sort.Strings(names)
 	var out []MCPAddress
 	for _, name := range names {
-		launched := p.Manifest().Components.MCPServers[name].Launch(vars, os.Environ())
+		launched := p.Manifest().Components.MCPServers[name].Launch(vars, a.launchEnviron())
 		if launched.NormalizedType() == "stdio" || launched.URL == "" {
 			continue
 		}
@@ -1388,7 +1392,7 @@ func (a *App) MCPServers(ctx context.Context) ([]aggregate.MCPServer, error) {
 		sort.Strings(names)
 		for _, serverName := range names {
 			raw := p.Manifest().Components.MCPServers[serverName]
-			launched := raw.Launch(vars, os.Environ())
+			launched := raw.Launch(vars, a.launchEnviron())
 			app := p.App()
 			if app != nil {
 				for _, arg := range app.Args(serverName, vars.Config) {
@@ -1670,4 +1674,15 @@ func (a *App) Update(ctx context.Context, id valueobject.PluginID) (View, bool, 
 		a.serversChanged(ctx)
 	}
 	return view, false, err
+}
+
+// launchEnviron is the host environment plugin launch templates expand
+// against. Production injects the same command environment one-shot tools
+// use; its PATH is reconstructed at launch time rather than copied from the
+// service's frozen start.
+func (a *App) launchEnviron() []string {
+	if a.environment != nil {
+		return a.environment.Environ()
+	}
+	return os.Environ()
 }

@@ -25,6 +25,7 @@ import (
 	appprovider "github.com/jahrulnr/nusashell/application/provider"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
 
 // ClientID is the Codex CLI's public client id. Used for sign-in via the
@@ -106,7 +107,7 @@ func (a *DeviceAuthorizer) Start(ctx context.Context, _ *aggregate.Provider) (ap
 	}
 
 	cmd := exec.Command(path, "login", "--device-auth")
-	cmd.Env = append(os.Environ(), "CODEX_HOME="+home)
+	cmd.Env = append(system.LoginEnviron(os.Environ()), "CODEX_HOME="+home)
 	startInOwnGroup(cmd)
 	pr, pw := io.Pipe()
 	cmd.Stdout = pw

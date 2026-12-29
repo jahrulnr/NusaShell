@@ -5,9 +5,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
 
-func TestEnvironPrefixesManagedRuntimeAndKeepsHostPath(t *testing.T) {
+func TestEnvironPrefixesManagedRuntimeAndUsesLoginPath(t *testing.T) {
 	storage := t.TempDir()
 	e := LocalEnvironment{Storage: storage}
 	t.Setenv("PATH", "/parent/bin")
@@ -22,7 +24,7 @@ func TestEnvironPrefixesManagedRuntimeAndKeepsHostPath(t *testing.T) {
 		values[key] = value
 	}
 	runtimeBin := filepath.Join(storage, "runtimes", "bin")
-	wantPath := runtimeBin + string(os.PathListSeparator) + "/parent/bin"
+	wantPath := runtimeBin + string(os.PathListSeparator) + system.LoginPath()
 	if values["PATH"] != wantPath {
 		t.Fatalf("PATH = %q, want %q", values["PATH"], wantPath)
 	}
@@ -46,8 +48,28 @@ func TestEnvironEmptyStorageEmitsNoRuntimeDir(t *testing.T) {
 		if key == "NUSASHELL_RUNTIME_DIR" {
 			t.Fatal("empty storage must not emit a runtime dir")
 		}
-		if key == "PATH" && value != "/parent/bin" {
-			t.Fatalf("PATH = %q, want the inherited host PATH untouched", value)
+		if key == "PATH" && value != system.LoginPath() {
+			t.Fatalf("PATH = %q, want the reconstructed login PATH", value)
 		}
+	}
+}
+
+func TestEnvironRebuildsLoginEntriesMissingFromTheDaemonPath(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", "/frozen/bin")
+	values := map[string]string{}
+	for _, kv := range (LocalEnvironment{}).Environ() {
+		key, value, _ := strings.Cut(kv, "=")
+		values[key] = value
+	}
+	entries := filepath.SplitList(values["PATH"])
+	loginBin := filepath.Join(home, ".local", "bin")
+	found := false
+	for _, entry := range entries {
+		found = found || entry == loginBin
+	}
+	if !found {
+		t.Fatalf("login PATH entries = %v, want %q in %q", entries, loginBin, values["PATH"])
 	}
 }

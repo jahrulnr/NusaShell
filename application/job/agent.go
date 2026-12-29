@@ -93,7 +93,7 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 	// A follow attaches to the session the room already runs: the persona,
 	// project instructions, contact brief, side picks, and MCP servers a
 	// prompt would send are the session's own, not this turn's to restate.
-	var persona, projectInstructions string
+	var persona, projectInstructions, fusionSides string
 	if !follow {
 		var perr error
 		persona, perr = d.RoomPersona(ctx, conv)
@@ -101,6 +101,10 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 			return perr
 		}
 		projectInstructions, perr = d.ProjectInstructions(ctx, conv)
+		if perr != nil {
+			return perr
+		}
+		fusionSides, perr = d.SideNotes(ctx, conv)
 		if perr != nil {
 			return perr
 		}
@@ -737,7 +741,7 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		if follow {
 			err = d.AgentRuntime.Follow(promptCtx, dservice.AgentFollow{Agent: agent, Conversation: conv, Workspace: dir, Elicit: elicit}, emit, approve)
 		} else {
-			err = d.AgentRuntime.Prompt(promptCtx, dservice.AgentPrompt{Agent: agent, Conversation: conv, Transcript: writeTranscript, Workspace: dir, Inputs: promptInputs, Model: attempted, Persona: persona, ProjectInstructions: projectInstructions, ContactBrief: contactBrief, ExtraFolders: extra, RoomFolders: roomFolders, MCPServers: servers, Options: agent.SessionOptions(picks), Elicit: elicit, OnStarted: started, Origin: origin, Interrupted: cut, AlwaysAsk: restricted, GuardFeedback: guardFeedback, Completions: completions}, emit, approve)
+			err = d.AgentRuntime.Prompt(promptCtx, dservice.AgentPrompt{Agent: agent, Conversation: conv, Transcript: writeTranscript, Workspace: dir, Inputs: promptInputs, Model: attempted, Persona: persona, ProjectInstructions: projectInstructions, FusionSides: fusionSides, ContactBrief: contactBrief, ExtraFolders: extra, RoomFolders: roomFolders, MCPServers: servers, Options: agent.SessionOptions(picks), Elicit: elicit, OnStarted: started, Origin: origin, Interrupted: cut, AlwaysAsk: restricted, GuardFeedback: guardFeedback, Completions: completions}, emit, approve)
 		}
 		promptCancel()
 		// The attempt is over: disarm the shadow before the turn's own

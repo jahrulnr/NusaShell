@@ -2,6 +2,7 @@ package job
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -68,6 +69,47 @@ func TestHeadNamesTheMachine(t *testing.T) {
 		}
 	}
 	t.Fatal("no workspace section")
+}
+
+// The machine is known only once something connects, and the context
+// records are what connects: the first head already names its shell.
+func TestHeadNamesTheMachinesShell(t *testing.T) {
+	const either = "or in cmd.exe when"
+	for system, want := range map[string]string{
+		"Windows AMD64": "It runs Windows AMD64: commands run in cmd.exe, not a POSIX shell",
+		"Linux x86_64":  "It runs Linux x86_64: commands run in /bin/sh.",
+		"":              either,
+	} {
+		learned := ""
+		driver := &connectingDriver{
+			EnvironmentBundle: EnvironmentBundle{DefaultRoot: "~", MachineName: "box", System: func() string { return learned }},
+			connect:           func() { learned = system },
+		}
+		conv := sshRoom(t, "ssh_1")
+		sections, _, err := Deps{}.headSections(Deps{}.headCanonCtx(t.Context(), conv, driver), conv, driver)
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(sections, func(s headSection) bool { return s.name == headWorkspace })
+		if i < 0 {
+			t.Fatalf("%q: no workspace section", system)
+		}
+		if text := sections[i].text; !strings.Contains(text, want) || (system != "" && strings.Contains(text, either)) {
+			t.Errorf("%q: workspace section = %q", system, text)
+		}
+	}
+}
+
+// connectingDriver learns its machine when its context records render, as
+// the project_context record does over SSH.
+type connectingDriver struct {
+	EnvironmentBundle
+	connect func()
+}
+
+func (d *connectingDriver) ToolContexts(context.Context, map[string]bool) ([]ToolContext, error) {
+	d.connect()
+	return nil, nil
 }
 
 // sshSendDeps is hydrationDeps plus an SSH driver that serves the same

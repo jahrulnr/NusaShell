@@ -55,8 +55,14 @@ type Pool struct {
 
 	mu      sync.Mutex
 	conns   map[string]*slot
-	windows map[string]bool // what each target's last connect learned
+	learned map[string]facts // what each target's last connect learned
 	closed  bool
+}
+
+// facts are what a connect learns about the machine itself.
+type facts struct {
+	windows bool
+	system  string
 }
 
 // slot serializes the dials of one target: a burst of calls after a drop
@@ -67,7 +73,7 @@ type slot struct {
 }
 
 func NewPool(keys Keys, secrets drepo.SecretStore) *Pool {
-	return &Pool{keys: keys, secrets: secrets, conns: map[string]*slot{}, windows: map[string]bool{}}
+	return &Pool{keys: keys, secrets: secrets, conns: map[string]*slot{}, learned: map[string]facts{}}
 }
 
 var _ dservice.SSHConnector = (*Pool)(nil)
@@ -257,7 +263,15 @@ func (p *Pool) Check(ctx context.Context, target aggregate.SSHTarget) dservice.S
 func (p *Pool) Windows(targetID string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.windows[targetID]
+	return p.learned[targetID].windows
+}
+
+// System names what the target runs, as its last successful connect
+// learned it: "Linux x86_64", "Windows AMD64". "" until a connect does.
+func (p *Pool) System(targetID string) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.learned[targetID].system
 }
 
 // Trust stores the key the host presents now, when it is still the one the
@@ -315,12 +329,6 @@ func (p *Pool) open(ctx context.Context, target aggregate.SSHTarget) (_ *Conn, h
 	if err != nil {
 		return nil, nil, err
 	}
-	// The agent signs during the handshake; its socket closes with ctx.
-	methods, err := p.authMethods(ctx, target)
-	if err != nil {
-		return nil, nil, &connectError{dservice.SSHAuthFailed, err}
-	}
-
 	addr := address(spec)
 	raw, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
 	if err != nil {
@@ -328,6 +336,13 @@ func (p *Pool) open(ctx context.Context, target aggregate.SSHTarget) (_ *Conn, h
 	}
 	// The handshake reads the socket, not ctx.
 	stop := context.AfterFunc(ctx, func() { _ = raw.Close() })
+	// The agent signs during the handshake; its socket closes with ctx.
+	methods, err := p.authMethods(ctx, target)
+	if err != nil {
+		stop()
+		_ = raw.Close()
+		return nil, nil, &connectError{dservice.SSHAuthFailed, err}
+	}
 	var hostErr error
 	client, chans, reqs, err := ssh.NewClientConn(raw, addr, &ssh.ClientConfig{
 		User: spec.Username,
@@ -378,7 +393,7 @@ func (p *Pool) open(ctx context.Context, target aggregate.SSHTarget) (_ *Conn, h
 		return nil, hostKey, &connectError{dservice.SSHUnreachable, ctx.Err()}
 	}
 	p.mu.Lock()
-	p.windows[target.ID()] = c.windows
+	p.learned[target.ID()] = facts{windows: c.windows, system: c.system}
 	p.mu.Unlock()
 	go c.keepalive()
 	return c, hostKey, nil

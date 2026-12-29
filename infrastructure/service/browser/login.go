@@ -9,6 +9,7 @@ import (
 	"runtime"
 
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
 
 // OpenWindow runs a profile's browser in a visible window with no automation
@@ -63,6 +64,7 @@ func (m *Manager) OpenWindow(profile string, stdout io.Writer) error {
 		args = append(args, "--no-sandbox")
 	}
 	cmd := exec.Command(path, args...)
+	cmd.Env = system.LoginEnviron(os.Environ())
 	if err := cmd.Start(); err != nil {
 		return apperror.New(503, fmt.Sprintf("the browser %s did not start: %v", path, err), err)
 	}

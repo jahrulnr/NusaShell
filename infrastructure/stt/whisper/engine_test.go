@@ -3,9 +3,12 @@ package whisper
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 	"time"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
@@ -13,11 +16,16 @@ import (
 
 // quietEnv isolates the engine from the host: no WHISPER_BIN, no managed
 // copy under testdata, and a PATH with nothing on it unless the test
-// installs a fake.
+// installs a fake. Lookup intentionally uses the process PATH here so a
+// tool installed system-wide cannot leak into the fixture; production uses
+// the login PATH, covered by TestLocateBinaryFindsALoginOnlyEngine.
 func quietEnv(t *testing.T) {
 	t.Helper()
 	t.Setenv("WHISPER_BIN", "")
 	t.Setenv("PATH", t.TempDir())
+	old := lookPath
+	lookPath = exec.LookPath
+	t.Cleanup(func() { lookPath = old })
 }
 
 // fakeWhisper writes a whisper-cli stand-in: it records its argv to
@@ -60,6 +68,28 @@ func modelDirWith(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return dir
+}
+
+func TestLocateBinaryFindsALoginOnlyEngine(t *testing.T) {
+	home := t.TempDir()
+	bin := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(bin, "whisper-cli")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("WHISPER_BIN", "")
+	old := lookPath
+	lookPath = system.LookPath
+	t.Cleanup(func() { lookPath = old })
+	got, err := locateBinary("whisper-cli")
+	if err != nil || got != path {
+		t.Fatalf("locateBinary() = %q, %v; want %q", got, err, path)
+	}
 }
 
 func TestTranscribeRunsWhisperCLI(t *testing.T) {

@@ -26,7 +26,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -35,7 +34,12 @@ import (
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/service/download"
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
+
+// lookPath is the host lookup, centralized so a service started with a
+// frozen PATH still sees tools a fresh login shell can reach.
+var lookPath = system.LookPath
 
 const (
 	whisperReleaseTag = "b4938"
@@ -114,11 +118,11 @@ func (in *Installer) lookupEngine() (path, source string) {
 		return p, "managed"
 	}
 	if e := strings.TrimSpace(os.Getenv("WHISPER_BIN")); e != "" {
-		if p, err := exec.LookPath(e); err == nil {
+		if p, err := lookPath(e); err == nil {
 			return p, "env"
 		}
 	}
-	if p, err := exec.LookPath("whisper-cli"); err == nil {
+	if p, err := lookPath("whisper-cli"); err == nil {
 		return p, "path"
 	}
 	return "", ""

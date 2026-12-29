@@ -106,7 +106,7 @@ func openGitIgnore(ctx context.Context, root string) *gitIgnore {
 		}
 	}
 	g.cmd = exec.CommandContext(ctx, git, "-C", root, "check-ignore", "--stdin", "-z", "--verbose", "--non-matching")
-	g.cmd.Env = append(os.Environ(), "GIT_FLUSH=1")
+	g.cmd.Env = append(system.LoginEnviron(os.Environ()), "GIT_FLUSH=1")
 	if g.in, err = g.cmd.StdinPipe(); err != nil {
 		return nil
 	}

@@ -603,8 +603,13 @@ func HostMemoryBytes() int64 {
 func scopeExec(name string, args ...string) ([]byte, int, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), scopeExecTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Env = scopeEnv()
+	env := scopeEnv()
+	resolved, lookErr := LookPathInEnv(name, env)
+	if lookErr != nil {
+		return nil, -1, lookErr
+	}
+	cmd := exec.CommandContext(ctx, resolved, args...)
+	cmd.Env = env
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		return out, 0, nil
@@ -620,7 +625,7 @@ func scopeExec(name string, args ...string) ([]byte, int, error) {
 // them. XDG_RUNTIME_DIR alone reaches the bus; the address is added for
 // managers that require it.
 func scopeEnv() []string {
-	env := os.Environ()
+	env := LoginEnviron(os.Environ())
 	dir := userRuntimeDir()
 	env = setEnv(env, "XDG_RUNTIME_DIR", dir)
 	if os.Getenv("DBUS_SESSION_BUS_ADDRESS") == "" {

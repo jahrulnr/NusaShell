@@ -7,7 +7,7 @@ import { api } from './api.js';
 import { state, subscribe, emit } from './store.js';
 import { DISMISSED_MAX } from './turn.js';
 import { liveReferences } from './references.js';
-import { placeParams } from './place.js';
+import { paneProjectId } from './place.js';
 import { defaultFilters } from './board.js';
 import { boardSlice, sanitizeBoardSlice } from './board-pane-state.js';
 
@@ -100,16 +100,6 @@ export function applyView(r, doc, wide = true) {
     const kept = doc.dismissedAsks.filter((x) => typeof x === 'string' && x !== '');
     r.dismissedAsks = [...new Set([...kept, ...(r.dismissedAsks || [])])].slice(-DISMISSED_MAX);
   }
-}
-
-// paneProjectId is the same rule components/sidepane.js applies for the
-// board tab — the place's own project for a draft, else the thread's.
-// Duplicated here because lib cannot import a component; placeParams is
-// only asked when its own branches can answer (a bare test room has no
-// sel to read).
-function paneProjectId(r) {
-  const params = r.id || state.newProjectId || r.sel ? placeParams(r) : {};
-  return params.projectId ?? r.info?.projectId ?? '';
 }
 
 // paneSlices is the sanitized r.panes a kept view restores: only the known

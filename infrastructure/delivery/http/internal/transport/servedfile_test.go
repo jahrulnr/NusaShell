@@ -40,29 +40,30 @@ func TestServeFileHeaders(t *testing.T) {
 	utf16 := append([]byte{0xFF, 0xFE, 'h', 0, 'i', 0}, make([]byte, 32)...)
 
 	for _, c := range []struct {
-		name      string
-		file      string
-		kind      string
-		head      []byte
-		download  bool
-		wantType  string
-		wantDisp  string
-		wantCSP   string
-		wantNamed string
+		name       string
+		file       string
+		kind       string
+		head       []byte
+		download   bool
+		wantType   string
+		wantDisp   string
+		wantCSP    string
+		wantNamed  string
+		wantViewer string
 	}{
-		{"markdown", "notes.md", "text/markdown", md, false, "text/plain; charset=utf-8", "inline", sandboxCSP, "notes.md"},
-		{"html shows source", "page.html", "text/html", html, false, "text/plain; charset=utf-8", "inline", sandboxCSP, "page.html"},
-		{"json", "data.json", "application/json", jsonDoc, false, "text/plain; charset=utf-8", "inline", sandboxCSP, "data.json"},
-		{"ts is text not video", "main.ts", "video/mp2t", ts, false, "text/plain; charset=utf-8", "inline", sandboxCSP, "main.ts"},
-		{"mp4 plays", "clip.mp4", "video/mp4", mp4, false, "video/mp4", "inline", sandboxCSP, "clip.mp4"},
-		{"svg sandboxed", "icon.svg", "image/svg+xml", svg, false, "image/svg+xml", "inline", sandboxCSP, "icon.svg"},
-		{"pdf no CSP", "doc.pdf", "application/pdf", pdf, false, "application/pdf", "inline", "", "doc.pdf"},
-		{"zip downloads", "bundle.zip", "application/zip", zip, false, "application/zip", "attachment", sandboxCSP, "bundle.zip"},
-		{"md with download", "notes.md", "text/markdown", md, true, "text/plain; charset=utf-8", "attachment", sandboxCSP, "notes.md"},
-		{"utf16 keeps charset", "old.txt", "text/plain", utf16, false, "text/plain; charset=utf-16le", "inline", sandboxCSP, "old.txt"},
-		{"png off the head", "pic.png", "", png, false, "image/png", "inline", sandboxCSP, "pic.png"},
-		{"spaced name", "my file.md", "text/markdown", md, false, "text/plain; charset=utf-8", "inline", sandboxCSP, "my file.md"},
-		{"non-ascii name", "résumé.md", "text/markdown", md, false, "text/plain; charset=utf-8", "inline", sandboxCSP, "résumé.md"},
+		{"markdown", "notes.md", "text/markdown", md, false, "text/plain; charset=utf-8", "inline", sandboxCSP, "notes.md", "markdown"},
+		{"html shows source", "page.html", "text/html", html, false, "text/plain; charset=utf-8", "inline", sandboxCSP, "page.html", "html"},
+		{"json", "data.json", "application/json", jsonDoc, false, "text/plain; charset=utf-8", "inline", sandboxCSP, "data.json", "text"},
+		{"ts is text not video", "main.ts", "video/mp2t", ts, false, "text/plain; charset=utf-8", "inline", sandboxCSP, "main.ts", "text"},
+		{"mp4 plays", "clip.mp4", "video/mp4", mp4, false, "video/mp4", "inline", sandboxCSP, "clip.mp4", "video"},
+		{"svg sandboxed", "icon.svg", "image/svg+xml", svg, false, "image/svg+xml", "inline", sandboxCSP, "icon.svg", "image"},
+		{"pdf no CSP", "doc.pdf", "application/pdf", pdf, false, "application/pdf", "inline", "", "doc.pdf", "pdf"},
+		{"zip downloads", "bundle.zip", "application/zip", zip, false, "application/zip", "attachment", sandboxCSP, "bundle.zip", "unsupported"},
+		{"md with download", "notes.md", "text/markdown", md, true, "text/plain; charset=utf-8", "attachment", sandboxCSP, "notes.md", "markdown"},
+		{"utf16 keeps charset", "old.txt", "text/plain", utf16, false, "text/plain; charset=utf-16le", "inline", sandboxCSP, "old.txt", "unsupported"},
+		{"png off the head", "pic.png", "", png, false, "image/png", "inline", sandboxCSP, "pic.png", "image"},
+		{"spaced name", "my file.md", "text/markdown", md, false, "text/plain; charset=utf-8", "inline", sandboxCSP, "my file.md", "markdown"},
+		{"non-ascii name", "résumé.md", "text/markdown", md, false, "text/plain; charset=utf-8", "inline", sandboxCSP, "résumé.md", "markdown"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := servedHeaders(t, c.file, c.kind, c.head, c.download)
@@ -78,6 +79,9 @@ func TestServeFileHeaders(t *testing.T) {
 			}
 			if got := h.Get("X-Content-Type-Options"); got != "nosniff" {
 				t.Errorf("nosniff = %q", got)
+			}
+			if got := h.Get("X-Viewer-Kind"); got != c.wantViewer {
+				t.Errorf("X-Viewer-Kind = %q, want %q", got, c.wantViewer)
 			}
 		})
 	}

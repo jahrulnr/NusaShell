@@ -17,7 +17,7 @@ import { createLru } from '../lib/lru.js';
 import { StudioReferences } from './studio-references.js';
 import { mentionIndex } from '../lib/mentions.js';
 import { ticketIndex } from '../lib/tickets.js';
-import { paneProjectId } from './sidepane.js';
+import { paneProjectId } from '../lib/place.js';
 import { editMessage, isBusy, retry, selection, loadEarlier, loadHistory, answerApproval, annotationLabel, navigate, waitingPrompt, roomLine, liveStatus, honestyCard, failureFor, dismissFailure, workingBlind, isBossRoom, applyRoomInfo, storedEditBody, fileAttachments, keptFileChip, buildEditBody, uploadInto, studioKind, referenceAction, useAsReference, studioEvidence, studioIntakeState } from '../lib/chat.js';
 import { BossIntro } from './boss.js';
 import { emit, state, toast, useStore } from '../lib/store.js';

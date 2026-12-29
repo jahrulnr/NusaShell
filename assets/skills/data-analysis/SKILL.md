@@ -108,6 +108,8 @@ Files: the result table and the script
   data isolates the effect.
 - Round for the reader, keep full precision in the file, and use the owner's
   number format.
+- When the owner may be watching, open a CSV or TSV result with `browser_open_file`;
+  it shows as a table they can sort and search.
 
 **Chart** only when a shape matters more than the values. Trend over time: line.
 Compare categories: horizontal bars, sorted. Parts of a whole: stacked bar;

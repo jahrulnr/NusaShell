@@ -266,11 +266,15 @@ export function ToolRow({ room, item, cwd }) {
   </div>`;
 }
 
-// CriticCard is the body of a fusion lead's review call: the review first, as the
-// owner reads it, then what the critic was sent. The transcript's review card
-// and the tray's Critic dialog render the same body.
+// CriticCard is the body of a fusion lead's review call, in the order it
+// happened: what the critic was sent, then the review. The transcript's review
+// card and the tray's Critic dialog render the same body.
 export function CriticCard({ item, view, running }) {
-  return html`<section class="px-3 pt-2 pb-3">
+  return html`${view.message && html`<section class="px-3 pt-2 pb-3">
+      <div class="text-xs text-faint mb-1.5">Sent to the critic</div>
+      <${Clip} id=${item.id + ':in'} text=${view.message} mode="head" markdown />
+    </section>`}
+    <section class=${cx('px-3 pt-2 pb-3', view.message && 'border-t border-line')}>
       <div class="text-xs text-faint mb-1.5 truncate">Review${view.runtime && html` · ${view.runtime}`}</div>
       ${view.critique
         ? html`<${Clip} id=${item.id + ':out'} text=${view.critique} mode="head" markdown />
@@ -278,11 +282,7 @@ export function CriticCard({ item, view, running }) {
         : view.note
           ? html`<${Clip} id=${item.id + ':out'} text=${view.note} mode="head" prose />`
           : html`<div class="text-xs text-faint">${running || view.status === 'running' ? 'The critic is still working…' : 'No result recorded.'}</div>`}
-    </section>
-    ${view.message && html`<section class="px-3 pt-2 pb-3 border-t border-line">
-      <div class="text-xs text-faint mb-1.5">Sent to the critic</div>
-      <${Clip} id=${item.id + ':in'} text=${view.message} mode="head" markdown />
-    </section>`}`;
+    </section>`;
 }
 
 // SubagentCard is the parent run_subagent call. Expand and collapse are its

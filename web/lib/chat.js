@@ -611,9 +611,9 @@ function applyRoute() {
   // The route the address names is applied now, so nothing the previous view
   // held for the frame in between is drawn again (see state.mintingRoom).
   state.mintingRoom = null;
-  const [a, b] = h.split('/');
+  const [a, b, section, extra] = h.split('/');
   if (a === 'c' && b) {
-    try { state.route = { view: 'chat', id: decodeURIComponent(b) }; }
+    try { state.route = { view: 'chat', id: decodeURIComponent(b), ...(section === 'critic' && !extra ? { critic: true } : {}) }; }
     catch (err) {
       if (!(err instanceof URIError)) throw err;
       state.route = { view: 'home' };
@@ -1531,6 +1531,7 @@ export async function loadInfo(r, { force = false, created = false } = {}) {
             break;
           }
           if (!sameRecords(info, r.info)) r.info = info;
+          r.openingProjectId = undefined;
           // The room's queue depth rides its own record. A read is newer than
           // any frame that arrived before it, so it seeds the line — and a leaf
           // the record omits means the queue is empty, not unknown.
@@ -3045,7 +3046,7 @@ function sendNow(r, message) {
     type: 'turn.send',
     conversationId: r.id || r.draftBrowserId || null,
     payload: turnPayload(r, extra),
-  }, text, resolved.reconcile ? { reconcile: resolved.reconcile } : null);
+  }, text, { reconcile: resolved.reconcile, projectId: extra.projectId });
   if (!requestId) return false;
   r.pendingOpen = { requestId, text, references: message.references || [], files: message.files || [], kind: 'send', modelId: s.modelId };
   r.failed = null;
@@ -3753,7 +3754,9 @@ function onOpened(f) {
   if (!r.id) {
     // A fresh view just got its server-minted id: move it under that key.
     // minted keeps what a failed first send must hand back to the home view.
-    const moved = { ...r, key: f.conversationId, id: f.conversationId, info: null, infoStatus: 'loading', draftBrowserId: '', minted: { projectId: state.newProjectId, browserId: r.draftBrowserId || '' } };
+    const projectId = req.projectId || '';
+    const moved = { ...r, key: f.conversationId, id: f.conversationId, info: null, infoStatus: 'loading',
+      openingProjectId: projectId, draftBrowserId: '', minted: { projectId, browserId: r.draftBrowserId || '' } };
     // A first send the stale-pick correction rewrote opens on the default,
     // but the spread above hands the minted room the draft's sel — the dead
     // pick — which would keep showing and sending it. While the inherited
@@ -4007,6 +4010,7 @@ async function onTerminal(r, f) {
     state.newProjectId = r.minted.projectId;
     if (!home.draftBrowserId && r.minted.browserId) home.draftBrowserId = r.minted.browserId;
     if (home.pane === undefined) home.pane = r.pane;
+    home.browserSeen = r.browserSeen;
     delete state.rooms[r.id];
     // The address, not the route: the route follows the address one task
     // later, and a failure can land in between.
