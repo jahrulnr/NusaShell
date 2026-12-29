@@ -232,7 +232,7 @@ func (c *Conn) windowsExec(nonce string, cmd Command) (execLine, lead string) {
 		"args":  system.CmdArgs(cmd.Script),
 	})
 	lead = base64.StdEncoding.EncodeToString(job) + "\n"
-	return c.remoteLine(powershellEncoded(windowsWrapper)+" 2>&1"), lead
+	return c.remoteLine(powershellEncoded(windowsWrapper) + " 2>&1"), lead
 }
 
 // watch reads the channel's exit report. A channel that ends without one
