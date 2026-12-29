@@ -50,26 +50,30 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 	timer := time.NewTimer(s.idle)
 	defer timer.Stop()
 
+	commitCanceled := func() (entity.TextReply, error) {
+		s.logAppend(ctx, "provider.stream", logged)
+		committed, err := s.commitCanceled(ctx, conv, onEvent, text.String(), reason.String(), fns, nil, logged)
+		if err != nil {
+			return committed, err
+		}
+		return committed, wire.ContextError(ctx)
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
-			s.logAppend(ctx, "provider.stream", logged)
-			committed, err := s.commitCanceled(ctx, conv, onEvent, text.String(), reason.String(), fns, nil, logged)
-			if err != nil {
-				return committed, err
-			}
-			return committed, wire.ContextError(ctx)
+			return commitCanceled()
 		case <-timer.C:
-			s.logAppend(ctx, "provider.stream", logged)
 			if ctx.Err() != nil {
-				return entity.TextReply{}, wire.ContextError(ctx)
+				return commitCanceled()
 			}
+			s.logAppend(ctx, "provider.stream", logged)
 			return entity.TextReply{}, wire.StreamIdleError()
 		case err := <-errs:
-			s.logAppend(ctx, "provider.stream", logged)
 			if ctx.Err() != nil {
-				return entity.TextReply{}, wire.ContextError(ctx)
+				return commitCanceled()
 			}
+			s.logAppend(ctx, "provider.stream", logged)
 			if err != nil {
 				emit(onEvent, event.NewErrorEvent(err))
 				return entity.TextReply{}, err

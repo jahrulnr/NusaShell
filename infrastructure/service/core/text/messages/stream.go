@@ -65,25 +65,29 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 	timer := time.NewTimer(s.idle)
 	defer timer.Stop()
 
+	commitCanceled := func() (entity.TextReply, error) {
+		s.logAppend(ctx, "provider.stream", logged)
+		var reply entity.TextReply
+		kept := replayableBlocks(blocks)
+		if blocksHaveContent(kept) {
+			committed, err := s.commitStream(ctx, conv, onEvent, kept, "", usage, logged)
+			if err != nil {
+				return committed, err
+			}
+			reply = committed
+		}
+		return reply, wire.ContextError(ctx)
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
-			s.logAppend(ctx, "provider.stream", logged)
-			var reply entity.TextReply
-			kept := replayableBlocks(blocks)
-			if blocksHaveContent(kept) {
-				committed, err := s.commitStream(ctx, conv, onEvent, kept, "", usage, logged)
-				if err != nil {
-					return committed, err
-				}
-				reply = committed
-			}
-			return reply, wire.ContextError(ctx)
+			return commitCanceled()
 		case <-timer.C:
-			s.logAppend(ctx, "provider.stream", logged)
 			if ctx.Err() != nil {
-				return entity.TextReply{}, wire.ContextError(ctx)
+				return commitCanceled()
 			}
+			s.logAppend(ctx, "provider.stream", logged)
 			// message_stop already proved the turn ended — a stalled
 			// tail after it commits like stream EOF, not a 502.
 			if !stopSeen {
@@ -94,10 +98,10 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 			}
 			return s.commitStream(ctx, conv, onEvent, replayableBlocks(blocks), finish, usage, logged)
 		case err := <-errs:
-			s.logAppend(ctx, "provider.stream", logged)
 			if ctx.Err() != nil {
-				return entity.TextReply{}, wire.ContextError(ctx)
+				return commitCanceled()
 			}
+			s.logAppend(ctx, "provider.stream", logged)
 			// stream closed — only commit when the terminal marker was
 			// seen; EOF or a transport error without one means a
 			// truncated upstream stream. A reset in the tail gap after

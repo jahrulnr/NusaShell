@@ -118,6 +118,7 @@ NusaShell Desktop releases separately; its notes are in [desktop/CHANGELOG.md](d
 
 ### Fixed
 
+- **Stopping a streaming answer keeps the text that already arrived.** On Anthropic, Gemini, and Responses API streams, a connection closing at the same moment as the stop no longer sometimes discards that partial answer.
 - **An agent no longer thinks you rejected a tool when NusaShell stopped.** Claude Code records a call cut by a restart as "the user rejected this, stop and wait". The next message now tells the agent that NusaShell stopped, that you rejected nothing, and to check the call's effect before running it again. The tool card says **NusaShell restarted** instead of showing that text. Turns cut before this update keep the old card. No migration.
 - **An agent's tool output shows without the ` ``` ` lines around it.** Output stored before this update keeps them. No migration.
 - **A short message no longer shows Show less.** Opening a long message left the next one in the thread marked as open.

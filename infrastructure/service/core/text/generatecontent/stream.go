@@ -41,25 +41,29 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 	timer := time.NewTimer(s.idle)
 	defer timer.Stop()
 
+	commitCanceled := func() (entity.TextReply, error) {
+		s.logAppend(ctx, "provider.stream", logged)
+		var reply entity.TextReply
+		kept := completeParts(parts)
+		if partsHaveContent(kept) {
+			committed, err := s.commitStream(ctx, conv, onEvent, kept, "", usage, blocked, logged)
+			if err != nil {
+				return committed, err
+			}
+			reply = committed
+		}
+		return reply, wire.ContextError(ctx)
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
-			s.logAppend(ctx, "provider.stream", logged)
-			var reply entity.TextReply
-			kept := completeParts(parts)
-			if partsHaveContent(kept) {
-				committed, err := s.commitStream(ctx, conv, onEvent, kept, "", usage, blocked, logged)
-				if err != nil {
-					return committed, err
-				}
-				reply = committed
-			}
-			return reply, wire.ContextError(ctx)
+			return commitCanceled()
 		case <-timer.C:
-			s.logAppend(ctx, "provider.stream", logged)
 			if ctx.Err() != nil {
-				return entity.TextReply{}, wire.ContextError(ctx)
+				return commitCanceled()
 			}
+			s.logAppend(ctx, "provider.stream", logged)
 			// finishReason already proved the turn ended — a stalled tail
 			// after the verdict commits like EOF, not a 502.
 			if finish == "" {
@@ -67,10 +71,10 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 			}
 			return s.commitStream(ctx, conv, onEvent, parts, finish, usage, blocked, logged)
 		case err := <-errs:
-			s.logAppend(ctx, "provider.stream", logged)
 			if ctx.Err() != nil {
-				return entity.TextReply{}, wire.ContextError(ctx)
+				return commitCanceled()
 			}
+			s.logAppend(ctx, "provider.stream", logged)
 			// EOF is this wire's terminal marker — commit whatever
 			// accumulated. Unlike completion/messages, a clean EOF
 			// without a finishReason is a complete turn here, not

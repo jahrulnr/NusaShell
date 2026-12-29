@@ -257,27 +257,30 @@ func TestSendNeverChangesTheConversation(t *testing.T) {
 
 				t.Run(w.name+"/stream/cancel-keeps-partial", func(t *testing.T) {
 					payload := w.partialStream
-					ctx, cancel := context.WithCancel(t.Context())
-					defer cancel()
-					reply, err := send(t, func(rw http.ResponseWriter, r *http.Request) {
-						rw.Header().Set("Content-Type", "text/event-stream")
-						if fl, ok := rw.(http.Flusher); ok {
+					const cancelCloseRaceAttempts = 20
+					for range cancelCloseRaceAttempts {
+						ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+						reply, err := send(t, func(rw http.ResponseWriter, r *http.Request) {
+							rw.Header().Set("Content-Type", "text/event-stream")
+							if fl, ok := rw.(http.Flusher); ok {
+								_, _ = io.WriteString(rw, payload)
+								fl.Flush()
+								<-r.Context().Done()
+								return
+							}
 							_, _ = io.WriteString(rw, payload)
-							fl.Flush()
-							<-r.Context().Done()
-							return
+						}, newModel(t), ctx, func(ev event.TurnEvent) {
+							if ev.Kind() == enum.TurnEventDelta {
+								cancel()
+							}
+						})
+						cancel()
+						if err == nil {
+							t.Fatal("a canceled stream must fail the attempt")
 						}
-						_, _ = io.WriteString(rw, payload)
-					}, newModel(t), ctx, func(ev event.TurnEvent) {
-						if ev.Kind() == enum.TurnEventDelta {
-							cancel()
+						if reply.Message == nil || reply.Message.Content() != "part" {
+							t.Fatalf("canceled reply message = %+v, want the kept partial", reply.Message)
 						}
-					})
-					if err == nil {
-						t.Fatal("a canceled stream must fail the attempt")
-					}
-					if reply.Message == nil || reply.Message.Content() != "part" {
-						t.Fatalf("canceled reply message = %+v, want the kept partial", reply.Message)
 					}
 				})
 			} else {
