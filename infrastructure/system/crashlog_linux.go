@@ -166,12 +166,17 @@ func containerized() string {
 	return ""
 }
 
-// InContainer recognizes common Linux container markers and cgroups.
+// InContainer recognizes common Linux container markers and cgroups: the
+// marker files, the `container` environment variable systemd-nspawn and
+// lxc set, and a container name in this process's own cgroup.
 func InContainer() bool {
 	for _, marker := range []string{"/.dockerenv", "/run/.containerenv"} {
 		if _, err := os.Stat(marker); err == nil {
 			return true
 		}
+	}
+	if strings.TrimSpace(os.Getenv("container")) != "" {
+		return true
 	}
 	if raw, err := os.ReadFile("/proc/1/cgroup"); err == nil {
 		s := string(raw)

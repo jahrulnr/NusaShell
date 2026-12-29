@@ -52,6 +52,10 @@
         "deb"
       ]
     },
+    "deb": {
+      "depends": ["libgtk-3-0", "libnotify4", "libnss3", "libxss1", "libxtst6", "xdg-utils", "libatspi2.0-0", "libuuid1", "libsecret-1-0", "ca-certificates", "curl", "git", "unzip"],
+      "recommends": ["libappindicator3-1", "ffmpeg"]
+    },
     "mac": {
       "icon": "../infrastructure/repository/appicon/nusashell-512.png",
       "executableName": "NusaShell",

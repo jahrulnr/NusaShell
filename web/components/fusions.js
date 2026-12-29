@@ -232,7 +232,7 @@ function FusionEditor({ fusion }) {
     <div class="flex flex-col gap-5">
       <div class="grid sm:grid-cols-[1fr_1.4fr] gap-5">
         <${Field} label="Name">
-          <${TextInput} value=${f.name} maxLength=${40} placeholder="e.g. Opus + Codex" onInput=${(e) => set({ name: e.target.value })} />
+          <${TextInput} value=${f.name} maxLength=${40} placeholder="e.g. Opus + Luna" onInput=${(e) => set({ name: e.target.value })} />
         </${Field}>
         <${Field} label="Description" hint="One line the model picker shows.">
           <${TextInput} value=${f.description} maxLength=${160} placeholder="What the pair is for" onInput=${(e) => set({ description: e.target.value })} />

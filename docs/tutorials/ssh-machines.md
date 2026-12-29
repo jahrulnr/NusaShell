@@ -5,7 +5,7 @@ A thread can work on a server or another computer over SSH. The assistant's file
 ## What the machine needs
 
 - An SSH server with SFTP, which OpenSSH has on by default.
-- A POSIX shell at `/bin/sh`: Linux, macOS, a BSD, or WSL.
+- A shell: `/bin/sh` on Linux, macOS, a BSD, or WSL, or Windows 10, 11, or Server with its built-in OpenSSH Server, where commands run in `cmd.exe`.
 - A way to sign in: a key this computer already has, a private key you paste, or a password.
 
 NusaShell itself can run on Linux, macOS, Windows, or WSL. On Windows it uses the OpenSSH agent service or a key file. Inside WSL it uses WSL's own `~/.ssh`, not the Windows one.
@@ -27,6 +27,14 @@ A pasted key or password is stored encrypted on the computer NusaShell runs on a
 The host, port, and user cannot be edited: threads remember the machine, so another address is another machine. Aliases in `~/.ssh/config` are not read, so type the real host name.
 
 The same from a terminal: [`nusashell ssh`](../cli-guide.md#machines-over-ssh-nusashell-ssh).
+
+## Windows machines
+
+Turn on **OpenSSH Server** in Windows (**Settings → System → Optional features**) and start the `sshd` service. If the machine does not answer, check that the Windows firewall rule for SSH covers the network it is on.
+
+Write the folder as `C:\Users\name` or `C:/Users/name`. Commands run in `cmd.exe`, the same shell NusaShell uses when it runs on Windows. A command cannot have a terminal (`tty`) or take Ctrl-C there; stop its session instead.
+
+To sign in as an administrator with a key, put the public key in `C:\ProgramData\ssh\administrators_authorized_keys`, not in the user's `.ssh` folder.
 
 ## Use it in a thread
 

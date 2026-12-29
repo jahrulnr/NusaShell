@@ -5,14 +5,19 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/config"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
 
@@ -23,6 +28,10 @@ func isolateInstallHome(t *testing.T) string {
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("XDG_DATA_HOME", "")
 	t.Setenv("CONFIG_PATH", "")
+	// A test run from inside a NusaShell shell inherits NUSASHELL_ADDR;
+	// dialServer would then talk to that live server instead of the one a
+	// test staged.
+	t.Setenv("NUSASHELL_ADDR", "")
 	t.Setenv("NUSAMATION_DATA_DIR", "")
 	t.Setenv("PATH", "/usr/bin")
 	t.Chdir(t.TempDir())
@@ -49,6 +58,9 @@ type fakeService struct {
 	statusErr  error
 	lingerErr  error
 	calls      []string
+	startsAt   string
+	restartOn  bool
+	block      *dservice.WorkloadBlock
 }
 
 func (f *fakeService) Name() string { return "test service" }
@@ -90,6 +102,16 @@ func (f *fakeService) MainPID(string) int          { return 0 }
 func (f *fakeService) PersistAcrossLogout() error {
 	f.calls = append(f.calls, "linger")
 	return f.lingerErr
+}
+func (f *fakeService) StartsAt() string {
+	if f.startsAt == "" {
+		return "login"
+	}
+	return f.startsAt
+}
+func (f *fakeService) RestartsOnExit(string) bool { return f.restartOn }
+func (f *fakeService) WorkloadBlock() *dservice.WorkloadBlock {
+	return f.block
 }
 
 // writeServeConfig places a user config carrying the given port under
@@ -183,6 +205,25 @@ func TestServeStopDelegatesWithoutConfig(t *testing.T) {
 	}
 	if svc.stopCalls != 1 {
 		t.Fatalf("stop did not reach the manager: %v", svc.calls)
+	}
+}
+
+func TestWaitServerDown(t *testing.T) {
+	// A refused port counts as down — plus the settle for the storage
+	// close that follows the listener.
+	port := freePort(t)
+	start := time.Now()
+	if !waitServerDown(net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), 5*time.Second) {
+		t.Fatal("free port did not count as down")
+	}
+	if time.Since(start) < 1500*time.Millisecond {
+		t.Fatal("returned before the post-listener settle")
+	}
+	// A held listener stays up until its timeout.
+	port, ln := heldPort(t)
+	defer ln.Close()
+	if waitServerDown(net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), 300*time.Millisecond) {
+		t.Fatal("held port counted as down")
 	}
 }
 
@@ -840,6 +881,240 @@ func TestServeInstallNoServicePrintsFallbackNonInteractive(t *testing.T) {
 	for _, c := range svc.calls {
 		if c == "register" {
 			t.Fatalf("--no-service registered: %v", svc.calls)
+		}
+	}
+}
+
+// The install prints the host's workload diagnosis after the service step:
+// the message, the administrator's commands, and what running them ends —
+// the exit code stays 0, nothing is changed on the host.
+func TestWriteWorkloadBlock(t *testing.T) {
+	var buf bytes.Buffer
+	writeWorkloadBlock(&buf, nil)
+	if buf.Len() != 0 {
+		t.Fatalf("a nil block must print nothing, got %q", buf.String())
+	}
+	writeWorkloadBlock(&buf, &dservice.WorkloadBlock{
+		Code:     dservice.WorkloadBlockCPUNotDelegated,
+		Message:  "systemd does not let nsaudit's services limit CPU use, so NusaShell will not start local commands.",
+		Commands: []string{"sudo mkdir -p /etc/systemd/system/user@1000.service.d", "sudo systemctl restart user@1000.service"},
+		Note:     "The last command restarts user@1000.service and ends everything nsaudit runs there, including a desktop session. Restarting the machine later works too.",
+	})
+	out := buf.String()
+	for _, want := range []string{
+		"nusashell: local commands (exec, sessions, the terminal) are unavailable: systemd does not let nsaudit's services limit CPU use, so NusaShell will not start local commands.",
+		"  $ sudo mkdir -p /etc/systemd/system/user@1000.service.d",
+		"  $ sudo systemctl restart user@1000.service",
+		"The last command restarts user@1000.service and ends everything nsaudit runs there, including a desktop session. Restarting the machine later works too.",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output missing %q:\n%s", want, out)
+		}
+	}
+}
+
+// --- OpenRC's root refusals: the CLI texts -------------------------------
+
+func openrcInstallCommands() []string {
+	return []string{
+		"install -m 755 /home/u/.config/nusashell/nusashell.openrc /etc/init.d/nusashell",
+		"rc-update add nusashell default",
+		"rc-service nusashell restart",
+	}
+}
+
+func TestInstallNeedsRootNotRestartedPrintsCommands(t *testing.T) {
+	isolateInstallHome(t)
+	svc := &fakeService{regErr: &system.NeedsRootError{
+		Manager: "OpenRC", What: "install", Commands: openrcInstallCommands(),
+	}}
+	var out, errs bytes.Buffer
+	if code := ServeAdmin([]string{"install"}, nil, &out, &errs, svc); code != 0 {
+		t.Fatalf("install exit %d\n%s\n%s", code, out.String(), errs.String())
+	}
+	want := "nusashell: the service is not installed yet: OpenRC needs root for it. Run these commands, then open http://127.0.0.1:10994/:\n" +
+		"  $ install -m 755 /home/u/.config/nusashell/nusashell.openrc /etc/init.d/nusashell\n" +
+		"  $ rc-update add nusashell default\n" +
+		"  $ rc-service nusashell restart\n"
+	if !strings.HasSuffix(errs.String(), want) {
+		t.Fatalf("stderr =\n%s\nwant the refusal block at the end:\n%s", errs.String(), want)
+	}
+	if strings.Contains(out.String(), "WebUI available") {
+		t.Fatalf("a refused install must not claim the service runs:\n%s", out.String())
+	}
+}
+
+func TestInstallNeedsRootRestartedPrintsCommands(t *testing.T) {
+	isolateInstallHome(t)
+	svc := &fakeService{regErr: &system.NeedsRootError{
+		Manager: "OpenRC", What: "install", Commands: openrcInstallCommands(), Restarted: true,
+	}}
+	var out, errs bytes.Buffer
+	if code := ServeAdmin([]string{"install"}, nil, &out, &errs, svc); code != 0 {
+		t.Fatalf("install exit %d\n%s\n%s", code, out.String(), errs.String())
+	}
+	want := "nusashell: service restarted onto the new binary. Its OpenRC service file also changed, and that needs root. Run these commands:\n" +
+		"  $ install -m 755 /home/u/.config/nusashell/nusashell.openrc /etc/init.d/nusashell\n" +
+		"  $ rc-update add nusashell default\n" +
+		"  $ rc-service nusashell restart\n"
+	if !strings.HasSuffix(errs.String(), want) {
+		t.Fatalf("stderr =\n%s\nwant the refusal block at the end:\n%s", errs.String(), want)
+	}
+	if strings.Contains(out.String(), "WebUI available") {
+		t.Fatalf("a partly refused install must not claim the definition is in place:\n%s", out.String())
+	}
+}
+
+func TestServeStartNeedsRootPrintsCommands(t *testing.T) {
+	home := isolateInstallHome(t)
+	writeServeConfig(t, home, freePort(t))
+	svc := &fakeService{startErr: &system.NeedsRootError{
+		Manager: "OpenRC", What: "start", Commands: []string{"rc-service nusashell start"},
+	}}
+	var out, errs bytes.Buffer
+	if code := ServeAdmin([]string{"start"}, nil, &out, &errs, svc); code != 1 {
+		t.Fatalf("start exit %d, want 1\n%s", code, errs.String())
+	}
+	want := "nusashell: OpenRC needs root to start the service. Run:\n  $ rc-service nusashell start\n"
+	if errs.String() != want {
+		t.Fatalf("stderr =\n%s\nwant\n%s", errs.String(), want)
+	}
+}
+
+func TestServeStopNeedsRootPrintsCommands(t *testing.T) {
+	isolateInstallHome(t)
+	// RestartsOnExit sends stop straight to the manager: no HTTP stop, no
+	// port to dial — the refusal is the manager's.
+	svc := &fakeService{restartOn: true, stopErr: &system.NeedsRootError{
+		Manager: "OpenRC", What: "stop", Commands: []string{"rc-service nusashell stop"},
+	}}
+	var out, errs bytes.Buffer
+	if code := ServeAdmin([]string{"stop"}, nil, &out, &errs, svc); code != 1 {
+		t.Fatalf("stop exit %d, want 1\n%s", code, errs.String())
+	}
+	want := "nusashell: OpenRC needs root to stop the service. Run:\n  $ rc-service nusashell stop\n"
+	if errs.String() != want {
+		t.Fatalf("stderr =\n%s\nwant\n%s", errs.String(), want)
+	}
+}
+
+func TestUninstallNeedsRootRemovesNothing(t *testing.T) {
+	home := isolateInstallHome(t)
+	bin := filepath.Join(home, ".local", "bin", "nusashell")
+	shortcut := filepath.Join(home, ".local", "share", "applications", "nusashell.desktop")
+	for _, path := range []string{bin, shortcut} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc := &fakeService{deregErr: &system.NeedsRootError{
+		Manager: "OpenRC", What: "remove",
+		Commands: []string{"rc-service nusashell stop", "rc-update del nusashell default", "rm /etc/init.d/nusashell"},
+	}}
+	var out, errs bytes.Buffer
+	if code := Uninstall(nil, &out, &errs, svc); code != 1 {
+		t.Fatalf("uninstall exit %d, want 1\n%s", code, errs.String())
+	}
+	want := "nusashell: OpenRC needs root to remove the service. Run these commands, then run \"nusashell uninstall\" again:\n" +
+		"  $ rc-service nusashell stop\n  $ rc-update del nusashell default\n  $ rm /etc/init.d/nusashell\n"
+	if errs.String() != want {
+		t.Fatalf("stderr =\n%s\nwant\n%s", errs.String(), want)
+	}
+	for _, path := range []string{bin, shortcut} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("%s went during a refused uninstall: %v", path, err)
+		}
+	}
+	if strings.Contains(out.String(), "removed ") || strings.Contains(out.String(), "kept config") {
+		t.Fatalf("a refused uninstall printed removal lines:\n%s", out.String())
+	}
+}
+
+func TestInstallSaysStartsAtBoot(t *testing.T) {
+	isolateInstallHome(t)
+	svc := &fakeService{startsAt: "boot"}
+	var out, errs bytes.Buffer
+	if code := ServeAdmin([]string{"install"}, nil, &out, &errs, svc); code != 0 {
+		t.Fatalf("install exit %d\n%s\n%s", code, out.String(), errs.String())
+	}
+	if !strings.Contains(out.String(), "(service started, starts at boot)") {
+		t.Fatalf("stdout = %q, want starts at boot", out.String())
+	}
+}
+
+// countingServer answers every request 401 and counts them — the HTTP stop
+// path, observed from outside.
+func countingServer(t *testing.T) (int, func() int) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hits atomic.Int32
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		http.Error(w, "no", http.StatusUnauthorized)
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	return ln.Addr().(*net.TCPAddr).Port, func() int { return int(hits.Load()) }
+}
+
+// A manager that restarts the service after any exit turns an HTTP stop
+// into a restart, so stop goes straight to the manager: the HTTP server is
+// never asked.
+func TestServeStopSkipsHTTPWhenManagerRestartsOnExit(t *testing.T) {
+	home := isolateInstallHome(t)
+	port, hits := countingServer(t)
+	writeServeConfig(t, home, port)
+	svc := &fakeService{restartOn: true}
+	var out, errs bytes.Buffer
+	if code := ServeAdmin([]string{"stop"}, nil, &out, &errs, svc); code != 0 {
+		t.Fatalf("stop exit %d\n%s", code, errs.String())
+	}
+	if hits() != 0 {
+		t.Fatalf("the HTTP stop was attempted %d times under a restarting manager", hits())
+	}
+	if svc.stopCalls != 1 {
+		t.Fatalf("manager stop calls = %d, want 1 (%v)", svc.stopCalls, svc.calls)
+	}
+}
+
+func TestServeStopUsesHTTPWhenManagerDoesNotRestart(t *testing.T) {
+	home := isolateInstallHome(t)
+	port, hits := countingServer(t)
+	writeServeConfig(t, home, port)
+	svc := &fakeService{}
+	var out, errs bytes.Buffer
+	if code := ServeAdmin([]string{"stop"}, nil, &out, &errs, svc); code != 0 {
+		t.Fatalf("stop exit %d\n%s", code, errs.String())
+	}
+	if hits() == 0 {
+		t.Fatal("the HTTP stop path was skipped for a manager that does not restart on exit")
+	}
+	if svc.stopCalls != 1 {
+		t.Fatalf("manager stop calls = %d, want the fallback to still ask the manager", svc.stopCalls)
+	}
+}
+
+// The diagnosis printed after install is the selected manager's own.
+func TestInstallPrintsSelectedManagersWorkloadBlock(t *testing.T) {
+	isolateInstallHome(t)
+	svc := &fakeService{block: &dservice.WorkloadBlock{
+		Code:    dservice.WorkloadBlockNoUserManager,
+		Message: "the selected manager's diagnosis",
+		Note:    "the selected manager's note",
+	}}
+	var out, errs bytes.Buffer
+	if code := ServeAdmin([]string{"install"}, nil, &out, &errs, svc); code != 0 {
+		t.Fatalf("install exit %d\n%s\n%s", code, out.String(), errs.String())
+	}
+	for _, want := range []string{"the selected manager's diagnosis", "the selected manager's note"} {
+		if !strings.Contains(errs.String(), want) {
+			t.Fatalf("stderr = %q, want %q from the manager's own block", errs.String(), want)
 		}
 	}
 }

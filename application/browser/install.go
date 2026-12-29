@@ -2,6 +2,7 @@ package appbrowser
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
@@ -45,6 +46,13 @@ func (a *App) Install(ctx context.Context, method string) (InstallResult, error)
 	log := &tail{}
 	p, err := a.installer.Install(ctx, method, log)
 	if err != nil {
+		// A method this host cannot run is refused, not reported as a
+		// failed install: the offer already said so, and the message names
+		// the commands an administrator runs instead.
+		var manual *dservice.BrowserInstallManual
+		if errors.As(err, &manual) {
+			return InstallResult{}, apperror.NewCoded(409, "browser_install_manual", manual.Error(), err)
+		}
 		return InstallResult{Error: err.Error(), Log: string(log.buf)}, nil
 	}
 	return InstallResult{ExecPath: p, Log: string(log.buf)}, nil

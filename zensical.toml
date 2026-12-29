@@ -26,6 +26,7 @@ nav = [
     { "Create images, video, and speech" = "tutorials/studio.md" },
     { "Let threads use the web" = "tutorials/web-search.md" },
     { "Install a plugin" = "tutorials/plugins.md" },
+    { "Add hooks" = "tutorials/hooks.md" },
     { "Connect your email" = "tutorials/email.md" },
     { "WhatsApp and Telegram" = "tutorials/chat-channels.md" },
     { "Use the browser" = "tutorials/browser.md" },

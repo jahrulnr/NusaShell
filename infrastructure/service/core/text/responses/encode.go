@@ -138,7 +138,7 @@ func encodeMessage(m entity.Message, model entity.Model, fileRoot wire.MediaRoot
 	origin := m.ToolCalls()
 
 	var text strings.Builder
-	text.WriteString(coretext.UserText(m))
+	text.WriteString(m.ModelText())
 
 	if m.Role() == enum.RoleAssistant {
 		items := assistantItems(m, text.String(), origin)

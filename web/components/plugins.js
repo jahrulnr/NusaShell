@@ -9,9 +9,11 @@ import { toast } from '../lib/store.js';
 import { searchItems } from '../lib/search.js';
 import { pollMCPRuntime } from '../lib/mcpruntime.js';
 import { Icon } from './icons.js';
-import { cx, Button, Checkbox, Dialog, Disclosure, ErrorBlock, ExternalLink, PageHeader, Section, Spinner, TextInput, Toggle } from './ui.js';
+import { cx, Button, Card, Checkbox, Dialog, Disclosure, ErrorBlock, ExternalLink, PageHeader, Section, Spinner, TextInput, Toggle } from './ui.js';
 import { ConfigField, LONG_COPY, PluginSetup, pluginConfigMissing, pluginNeedsDialog } from './pluginsetup.js';
 import { GitInstallPrompt } from './gitinstall.js';
+import { HookText, HookIgnoredList } from './hookrow.js';
+import { PLUGIN_HOOKS } from '../lib/disclosures.js';
 
 const card = 'rounded-xl border border-line bg-panel';
 const FORMAT = { claude: 'Claude Code', codex: 'Codex', cursor: 'Cursor', 'agent-plugins': 'Agent Plugins', bare: 'Plain' };
@@ -67,6 +69,17 @@ const REC_MARKET = 'nusashell-recommended';
 // connectShort words a runtime failure on an installed row; the raw reason
 // stays behind the Details disclosure. Unknown kinds read as a plain failure.
 const connectShort = (kind) => ({ unreachable: 'Did not answer', unauthorized: 'Sign-in refused' })[kind] || 'Could not start';
+// hookTag is the row's one hooks chip, from the server's hooks view: a
+// plugin that runs with its hooks still off is worth a look, and one whose
+// files moved since the owner allowed them has its hooks off until they
+// read the commands again (ADR-0023 §9). Allowed hooks, or a plugin with
+// none, carry no chip.
+const hookTag = (p) => {
+  if (!arr(p.hooks?.items).length) return null;
+  if (p.hooks.state === 'changed') return { text: 'Hooks changed', title: "The plugin's files changed, so its hooks are off.", cls: 'bg-warn/10 text-warn' };
+  if (p.hooks.state === 'off' && p.enabled) return { text: 'Hooks off', title: 'Open the plugin to read and allow its hooks.', cls: 'bg-raised text-muted' };
+  return null;
+};
 
 function Header() {
   return html`<${PageHeader} title="Plugins" desc="Add abilities to every thread. A plugin can bring skills, commands, and tools." />`;
@@ -188,6 +201,29 @@ export function Plugins() {
     setBusy('enable:' + p.id);
     try {
       await api.enablePlugin(p.id);
+      await pluginsLive.reload();
+    } catch (e) { toast(errorText(e), 'error'); } finally { setBusy(''); }
+  };
+
+  // A plugin's hooks answer (ADR-0023 §9): allow sends the digest of the view
+  // the owner is looking at, so the answer holds for the commands they read.
+  // Nothing is patched locally — the reload brings the view's new state. A
+  // 409 plugin_hooks_changed reloads too, so the new commands are on screen.
+  const allowHooks = async (p) => {
+    setBusy('hooks:' + p.id);
+    try {
+      await api.allowPluginHooks(p.id, p.hooks?.digest || '');
+      await pluginsLive.reload();
+    } catch (e) {
+      toast(errorText(e), 'error');
+      if (e?.code === 'plugin_hooks_changed') await pluginsLive.reload();
+    } finally { setBusy(''); }
+  };
+
+  const stopHooks = async (p) => {
+    setBusy('hooks:' + p.id);
+    try {
+      await api.blockPluginHooks(p.id);
       await pluginsLive.reload();
     } catch (e) { toast(errorText(e), 'error'); } finally { setBusy(''); }
   };
@@ -336,7 +372,7 @@ export function Plugins() {
     onExpand=${() => setExpanded(expanded === p.id ? '' : p.id)} onToggle=${togglePlugin} onUpdate=${updatePlugin}
     onSaveConfig=${saveConfig} onClearConfig=${clearConfig} onUninstall=${() => setRemoveAsk({ plugin: p, deleteData: false })}
     onManageAccounts=${() => setSetup({ plugin: p, label: displayName(p) })}
-    onEnable=${enable} onProgram=${programAction} />`;
+    onEnable=${enable} onProgram=${programAction} onAllowHooks=${allowHooks} onStopHooks=${stopHooks} />`;
 
   const resultRow = (r) => {
     if (r.kind === 'plugin') {
@@ -405,9 +441,10 @@ export function Plugins() {
   </div>`;
 }
 
-function PluginRow({ p, expanded, runtime, catalog, drafts, setDrafts, busy, rowError, tag, updateTo, updateDisabled, onExpand, onToggle, onUpdate, onSaveConfig, onClearConfig, onUninstall, onManageAccounts, onEnable, onProgram }) {
+function PluginRow({ p, expanded, runtime, catalog, drafts, setDrafts, busy, rowError, tag, updateTo, updateDisabled, onExpand, onToggle, onUpdate, onSaveConfig, onClearConfig, onUninstall, onManageAccounts, onEnable, onProgram, onAllowHooks, onStopHooks }) {
   const skills = arr(p.components?.skills), commands = arr(p.components?.commands), mcps = arr(p.components?.mcpServers);
   const chips = [[skills.length, 'skill', 'skills'], [commands.length, 'command', 'commands'], [mcps.length, 'MCP server', 'MCP servers']].filter(([n]) => n);
+  const htag = hookTag(p);
   const direct = p.marketplace === 'direct';
   const recommended = p.marketplace === REC_MARKET;
   const name = displayName(p) || p.name;
@@ -424,14 +461,14 @@ function PluginRow({ p, expanded, runtime, catalog, drafts, setDrafts, busy, row
         </div>
         ${origin && html`<div class="text-xs text-faint truncate mt-0.5" title=${origin}>${origin}</div>`}
         ${p.description && html`<div class="text-xs text-muted truncate mt-1">${p.description}</div>`}
-        ${!!chips.length && html`<div class="flex flex-wrap gap-1.5 mt-2">${chips.map(([n, one, many]) => html`<span key=${many} class="text-2xs px-1.5 py-0.5 rounded bg-raised text-muted">${n} ${n === 1 ? one : many}</span>`)}</div>`}
+        ${(!!chips.length || htag) && html`<div class="flex flex-wrap gap-1.5 mt-2">${chips.map(([n, one, many]) => html`<span key=${many} class="text-2xs px-1.5 py-0.5 rounded bg-raised text-muted">${n} ${n === 1 ? one : many}</span>`)}${htag && html`<span class=${cx('text-2xs px-1.5 py-0.5 rounded', htag.cls)} title=${htag.title}>${htag.text}</span>`}</div>`}
       </button>
       <div class="ml-auto flex items-center gap-2 shrink-0">${updateTo && html`<${Button} disabled=${updateDisabled} busy=${busy === 'update:' + p.id} onClick=${() => onUpdate(p)}>${busy === 'update:' + p.id ? 'Updating…' : 'Update to ' + updateTo}</${Button}>`}${busy === 'enable:' + p.id || busy === 'disable:' + p.id ? html`<${Spinner} size=${14} />` : !p.enabled && !p.problem && pluginConfigMissing(p) ? html`<${Button} kind="primary" onClick=${() => onToggle(p, true)}>Finish setup</${Button}>` : html`<${Toggle} label=${'Enable ' + name} checked=${p.enabled} disabled=${!!p.problem} onChange=${(on) => onToggle(p, on)} />`}</div>
     </div>
     ${p.problem && html`<div class="mt-2 text-xs text-warn flex gap-1.5"><${Icon} name="alert" size=${14} class="mt-px" /><span>${p.problem}</span></div>`}
     ${missingText && html`<div class="mt-2 text-xs text-warn flex gap-1.5"><${Icon} name="alert" size=${14} class="mt-px" /><span>${missingText}</span></div>`}
     ${expanded && html`<${Details} p=${p} runtime=${runtime} catalog=${catalog} drafts=${drafts} setDrafts=${setDrafts} busy=${busy} rowError=${rowError} updateDisabled=${updateDisabled}
-      onUpdate=${onUpdate} onSaveConfig=${onSaveConfig} onClearConfig=${onClearConfig} onUninstall=${onUninstall} onManageAccounts=${onManageAccounts} onEnable=${onEnable} onProgram=${onProgram} />`}
+      onUpdate=${onUpdate} onSaveConfig=${onSaveConfig} onClearConfig=${onClearConfig} onUninstall=${onUninstall} onManageAccounts=${onManageAccounts} onEnable=${onEnable} onProgram=${onProgram} onAllowHooks=${onAllowHooks} onStopHooks=${onStopHooks} />`}
   </div>`;
 }
 
@@ -458,7 +495,7 @@ function ProgramLine({ program, busy, onRetry }) {
   </div>`;
 }
 
-function Details({ p, runtime, catalog, drafts, setDrafts, busy, rowError, updateDisabled, onUpdate, onSaveConfig, onClearConfig, onUninstall, onManageAccounts, onEnable, onProgram }) {
+function Details({ p, runtime, catalog, drafts, setDrafts, busy, rowError, updateDisabled, onUpdate, onSaveConfig, onClearConfig, onUninstall, onManageAccounts, onEnable, onProgram, onAllowHooks, onStopHooks }) {
   const prefix = p.name + ':';
   const rows = arr(catalog).filter((r) => r.source === 'plugin' && r.name.startsWith(prefix));
   const names = rows.length ? rows : arr(p.components?.skills).concat(arr(p.components?.commands)).map((path) => ({ name: prefix + base(path), command: arr(p.components?.commands).includes(path) }));
@@ -472,7 +509,6 @@ function Details({ p, runtime, catalog, drafts, setDrafts, busy, rowError, updat
     if (rowError) configRef.current?.querySelector('input')?.focus();
   }, [rowError]);
   const unused = [];
-  if (count(p.components?.hooks)) unused.push('hooks');
   if (count(p.components?.agents)) unused.push('agents');
   unused.push(...arr(p.components?.unsupported));
   return html`<div class="mt-3 pt-3 border-t border-line flex flex-col gap-4">
@@ -482,6 +518,7 @@ function Details({ p, runtime, catalog, drafts, setDrafts, busy, rowError, updat
       const r = runtime[s.runtimeName];
       return html`<div key=${s.name} class="text-sm flex flex-wrap items-center gap-x-2 gap-y-1"><span class="font-mono text-xs">${s.name}</span><${ServerStatus} enabled=${p.enabled} state=${r} onRetry=${() => onEnable(p)} /></div>`;
     })}</div></div>`}
+    <${HookSection} p=${p} busy=${busy} onAllowHooks=${onAllowHooks} onStopHooks=${onStopHooks} />
     ${!!unused.length && html`<div class="text-xs text-faint" title="NusaShell reads these but does not run them yet.">Not used yet: ${unused.join(', ')}</div>`}
     ${p.program && html`<div><div class="text-xs text-faint mb-1.5">Program</div><${ProgramLine} program=${p.program} busy=${'program:' + p.id} onRetry=${() => onProgram(p)} /></div>`}
     ${!p.accountScoped && !!arr(p.config).length && html`<div><div class="text-xs text-faint mb-2">Config</div><div ref=${configRef} class="grid gap-3 sm:grid-cols-2">${arr(p.config).map((row) => html`<${ConfigField} key=${row.key} p=${p} row=${row} drafts=${drafts} setDrafts=${setDrafts} onClear=${onClearConfig} />`)}</div>
@@ -494,6 +531,47 @@ function Details({ p, runtime, catalog, drafts, setDrafts, busy, rowError, updat
   </div>`;
 }
 
+
+// HookSection is the plugin's hooks in Details (ADR-0023 §9): what the
+// package wants to run, the commands, and the owner's one answer for all of
+// them. Which buttons show follows the server's state word — off (allow),
+// changed (read again, then allow), allowed (stop) — and a plugin with a
+// hydration problem offers none. The last run shows only once the hooks are
+// allowed; before that the row would claim a hook did not run though it may
+// not run at all.
+function HookSection({ p, busy, onAllowHooks, onStopHooks }) {
+  const hooks = p.hooks;
+  if (!hooks) return null;
+  const items = arr(hooks.items);
+  const ignored = arr(hooks.ignored);
+  const state = hooks.state;
+  const allowed = state === 'allowed';
+  const working = busy === 'hooks:' + p.id;
+  return html`<div>
+    <div class="text-xs text-faint mb-1.5">Hooks</div>
+    ${items.length > 0 ? html`<div class="flex flex-col gap-2">
+      ${state === 'changed' && html`<p class="text-xs text-warn">The plugin's files changed since you allowed its hooks, so they are off. Read the commands again.</p>`}
+      ${(state === 'off' || state === 'changed') && html`<p class="text-xs text-muted">${PLUGIN_HOOKS}</p>`}
+      ${allowed && html`<p class="text-xs text-muted">Allowed. They run while the plugin is on.</p>`}
+      <${Card}>
+        ${items.map((h, i) => html`<div key=${i} data-hook-row class="px-4 py-3">
+          <${HookText} hook=${h} event=${h.event} showLast=${allowed} />
+        </div>`)}
+      </${Card}>
+      ${!p.problem && html`<div class="flex flex-wrap gap-2">
+        ${allowed
+          ? html`<${Button} busy=${working} onClick=${() => onStopHooks(p)}>Stop hooks</${Button}>`
+          : html`<${Button} kind="primary" busy=${working} onClick=${() => onAllowHooks(p)}>Allow hooks</${Button}>`}
+      </div>`}
+    </div>` : html`
+      ${hooks.problem && html`<p class="text-xs text-muted">${hooks.problem}</p>`}
+    `}
+    ${ignored.length > 0 && html`<details class="mt-3 text-xs">
+      <summary class="cursor-pointer text-muted select-none">Not used (${ignored.length})</summary>
+      <div class="mt-1.5"><${HookIgnoredList} items=${ignored} /></div>
+    </details>`}
+  </div>`;
+}
 
 function ServerStatus({ enabled, state: r, onRetry }) {
   const [late, setLate] = useState(false);

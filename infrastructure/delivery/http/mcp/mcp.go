@@ -27,6 +27,11 @@ type Deps struct {
 	// server/tool/args the real call's. "" runs the call; anything else
 	// is the refusal text the agent reads as the call's failed result.
 	Guard func(ctx, turn context.Context, server, tool string, args json.RawMessage) string
+	// Hooks runs the owner's tool hooks around one relayed call (ADR-0023 §8).
+	// A non-empty refusal is the call's failed result and nothing runs. after
+	// is called once with the call's output and answers what the hooks add to
+	// that same result, "" for nothing. Nil runs no hooks.
+	Hooks func(ctx, turn context.Context, convID, server, tool string, args json.RawMessage) (refusal string, after func(output string, failed bool) string)
 }
 
 // Register mounts GET and POST /api/mcp/:server. Nil grants leave them
@@ -109,17 +114,35 @@ func (s *server) call(c *gin.Context) {
 	if body.KeepAlive {
 		ctx = mcp.WithKeepAlive(ctx)
 	}
-	// A contact-scoped grant's known tool is judged by the turn's guard
-	// before it runs; an owner grant never reaches it, and an unknown
-	// tool spends no guard call — CallWithHint answers it as before.
-	if grant.Scope != nil && cat.Has(body.Tool) {
-		denied := "error: tool not permitted"
-		if s.d.Guard != nil {
-			denied = s.d.Guard(ctx, grant.Scope, cat.Name, body.Tool, body.Arguments)
+	// A known tool is judged before it runs: the turn's guard first (a
+	// contact-scoped grant only), then the owner's tool hooks around the call
+	// itself (ADR-0023 §8). An unknown tool spends neither — CallWithHint
+	// answers it as before.
+	var after func(output string, failed bool) string
+	if cat.Has(body.Tool) {
+		if grant.Scope != nil {
+			denied := "error: tool not permitted"
+			if s.d.Guard != nil {
+				denied = s.d.Guard(ctx, grant.Scope, cat.Name, body.Tool, body.Arguments)
+			}
+			if denied != "" {
+				c.JSON(http.StatusOK, mcp.ErrorResult(denied))
+				return
+			}
 		}
-		if denied != "" {
-			c.JSON(http.StatusOK, mcp.ErrorResult(denied))
-			return
+		if s.d.Hooks != nil {
+			var refusal string
+			refusal, after = s.d.Hooks(ctx, grant.Scope, grant.ConversationID, cat.Name, body.Tool, body.Arguments)
+			if refusal != "" {
+				c.JSON(http.StatusOK, mcp.ErrorResult(refusal))
+				return
+			}
+			if ctx.Err() != nil {
+				// The request ended while the pre hooks ran: the tool never
+				// runs.
+				c.JSON(http.StatusOK, mcp.ErrorResult("the call was canceled"))
+				return
+			}
 		}
 	}
 	res, err := cat.CallWithHint(ctx, grant.ConversationID, body.Tool, body.Arguments)
@@ -128,6 +151,13 @@ func (s *server) call(c *gin.Context) {
 	}
 	if res.Content == nil {
 		res.Content = []mcp.Content{}
+	}
+	// What the post hooks add rides the same result as one more text content;
+	// the content the tool produced is not changed.
+	if after != nil {
+		if added := after(res.Text(), res.IsError); added != "" {
+			res.Content = append(res.Content, mcp.Content{Type: "text", Text: added})
+		}
 	}
 	c.JSON(http.StatusOK, res)
 }

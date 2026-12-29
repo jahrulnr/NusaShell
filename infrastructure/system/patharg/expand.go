@@ -47,6 +47,14 @@ func ExpandPOSIX(home, path string) (string, error) {
 	return expandWith(hostPaths{goos: "linux", sep: "/", home: strings.TrimRight(home, "/")}, path)
 }
 
+// ExpandWindows is Expand for a Windows machine reached over SSH: the
+// same ~ and file: rules against that account's home in native form.
+// %VAR% stays literal — the remote environment is not this host's to
+// read, and a name that happens to look like one is a name.
+func ExpandWindows(home, path string) (string, error) {
+	return expandWith(hostPaths{goos: "windows", sep: `\`, home: strings.TrimRight(home, `/\`)}, path)
+}
+
 // expandWith is Expand against host facts the caller supplies.
 func expandWith(h hostPaths, path string) (string, error) {
 	if path == "" {
@@ -70,7 +78,7 @@ func expandWith(h hostPaths, path string) (string, error) {
 		}
 		return h.home + h.sep + rest, nil
 	}
-	if h.goos == "windows" {
+	if h.goos == "windows" && h.env != nil {
 		return expandEnvPercents(h, path)
 	}
 	return path, nil

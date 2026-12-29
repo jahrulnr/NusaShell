@@ -8,7 +8,7 @@ import { api, errorText } from '../lib/api.js';
 import { onResourceChange } from '../lib/freshness.js';
 import { navigate, loadFusions } from '../lib/chat.js';
 import { Icon } from './icons.js';
-import { cx, Button, Dialog, ErrorBlock, EmptyState, Field, IconButton, PageHeader, Popover, Select, Spinner, TextArea, TextInput, Toggle, relTime } from './ui.js';
+import { cx, Button, CopyButton, Dialog, ErrorBlock, EmptyState, Field, IconButton, PageHeader, Popover, Select, Spinner, TextArea, TextInput, Toggle, relTime } from './ui.js';
 import { ReferenceMenuItem, ReferenceSource } from './reference-source.js';
 import { EnhanceButton } from './enhance.js';
 import { DateTimeField, NumberField, TimeField } from './fields.js';
@@ -186,11 +186,6 @@ function checkStateLine(st) {
   }
 }
 
-function CopyButton({ text, label = 'Copy' }) {
-  const [done, setDone] = useState(false);
-  return html`<${Button} kind="ghost" onClick=${() => navigator.clipboard?.writeText(text).then(() => { setDone(true); setTimeout(() => setDone(false), 1200); })}>
-    <${Icon} name=${done ? 'check' : 'copy'} size=${13} /> ${done ? 'Copied' : label}</${Button}>`;
-}
 
 // ---- list ----
 

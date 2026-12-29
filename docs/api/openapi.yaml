@@ -95,7 +95,7 @@ servers:
 
 tags:
   - name: system
-    description: Liveness.
+    description: Liveness and the owner-initiated shutdown.
   - name: auth
     description: Owner login status, login, and logout.
   - name: conversations
@@ -154,6 +154,8 @@ tags:
     description: Media the owner calls directly, starting with speech to text.
   - name: enhance
     description: Rewriting one of the owner's instruction texts with the utility model.
+  - name: hooks
+    description: The owner's lifecycle hooks - the commands NusaShell runs at fixed points of a turn (ADR-0023).
 
 # Every operation needs an owner session unless it says `security: []`,
 # but only when `server.auth` requires a login at all (see the security
@@ -180,6 +182,29 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Health" }
               example: { status: "ok" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
+  /api/system/stop:
+    post:
+      operationId: stopSystem
+      tags: [system]
+      summary: Begin the server's shutdown sequence
+      description: |
+        Starts the process's one shutdown sequence — admission closes,
+        turns unwind, writers flush, sockets drain, storage closes — and
+        answers `202` while it runs. The listener refuses new connections
+        partway through, so a caller that polls for the port to close
+        knows the drain has passed the socket phase. Repeating the call
+        while a sequence runs joins it rather than starting another.
+        This is the graceful stop `nusashell serve stop` prefers over the
+        service manager's kill.
+      responses:
+        "202":
+          description: The shutdown sequence is running.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ShutdownAccepted" }
+              example: { stopping: true }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
 
   /api/auth/status:
@@ -2535,11 +2560,12 @@ paths:
         releases tagged `desktop-vX.Y.Z`, compared with the version of the
         installed Desktop executable, read on every request. `enabled` is
         false when Desktop is not installed or this platform does not update
-        it here (Linux updates it through apt); `installable` is true on
+        it here (on Linux, apt or the installer updates it); `installable` is true on
         Windows x64 and macOS when this server is the installed binary.
         `installCommand` is the Windows installer with `-Desktop`,
-        `install.sh` with `--desktop` on macOS, or
-        `sudo apt update && sudo apt upgrade` on Linux.
+        `install.sh` with `--desktop` on macOS and on Linux without
+        `apt-get`, or `sudo apt update && sudo apt upgrade` on other Linux
+        systems.
       responses:
         "200":
           description: The Desktop update picture.
@@ -3378,13 +3404,11 @@ paths:
       tags: [agents]
       summary: List the curated harness catalog
       description: |
-        The harnesses the first-run wizard may offer. App knowledge, not
-        owner state — nothing here reads a record, starts an agent, or
-        installs anything. An entry joins only after its install, sign-in,
-        and ACP invocation are verified against the vendor's own
-        documentation; `verifiedAt` is the date of that check. An empty
-        install string means the vendor publishes no line for that platform,
-        and the wizard shows `docsUrl` instead.
+        The harnesses NusaShell can install on this host, each with the
+        command that installs it, the executable when it is already there,
+        and where an install stands. Reading it starts nothing. An entry
+        joins only after its install, sign-in, and ACP invocation are checked
+        against the vendor; `verifiedAt` is the date of that check.
       responses:
         "200":
           description: The catalog entries, in wizard order.
@@ -3397,12 +3421,56 @@ paths:
                   hostPlatform:
                     type: string
                     enum: [darwin, linux, windows]
-                    description: The platform of the machine running the server — the install target. Any other Go OS reports `linux` (the vendor lines are POSIX shell). The wizard renders this platform's install step, not the browser's.
+                    description: The platform of the machine running the server — the install target. Any other Go OS reports `linux`.
                   data:
                     type: array
                     items: { $ref: "#/components/schemas/AgentHarness" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "500": { $ref: "#/components/responses/Internal" }
+
+  /api/agents/catalog/{harnessId}/install:
+    parameters:
+      - name: harnessId
+        in: path
+        required: true
+        schema: { type: string }
+        description: The id of a catalog entry.
+    post:
+      operationId: installAgentHarness
+      tags: [agents]
+      summary: Install a catalog agent
+      description: |
+        Runs the entry's `installCommand` on the machine running the server,
+        as the user that runs it. The request has no body and never carries a
+        command. It answers at once; `GET /api/agents/catalog` shows progress
+        and the result. A second call while an install runs answers that run.
+        The run is stopped after an hour.
+      responses:
+        "202":
+          description: The install is running.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AgentHarnessInstall" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: "`agent_installed` — the agent is already on this machine; `agent_install_unavailable` — there is no installer for this platform."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+    delete:
+      operationId: cancelAgentHarnessInstall
+      tags: [agents]
+      summary: Stop an install, or clear a failed one
+      responses:
+        "200":
+          description: Where the install stands now.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AgentHarnessInstall" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
 
   /api/hello:
     post:
@@ -4672,6 +4740,61 @@ paths:
         "409":
           $ref: "#/components/responses/Conflict"
           description: "Source conflict or `git_missing` for a Git source."
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/plugins/{pluginId}/hooks/allow:
+    parameters:
+      - { name: pluginId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    post:
+      operationId: allowPluginHooks
+      tags: [plugins]
+      summary: Allow a plugin's hooks for the files the owner read
+      description: >
+        Records the owner's answer for a plugin's hooks (ADR-0023 §9): the
+        body carries `digest`, the content digest the owner read the commands
+        for, and the answer holds for exactly that content. It works while the
+        plugin is off — its hooks run when it is on. A plugin with a problem or
+        no runnable hook answers `409` `plugin_hooks_none`; a digest that is no
+        longer the package's answers `409` `plugin_hooks_changed`; an empty
+        digest is `400`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [digest]
+              properties:
+                digest: { type: string, description: The package content digest the owner read the commands for. }
+      responses:
+        "200":
+          description: The plugin view with its hooks state.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Plugin" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: "Code `plugin_hooks_none`: the plugin has no hooks NusaShell can run (a broken hook document, or none at all). Code `plugin_hooks_changed`: the plugin's files changed since the owner opened this."
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/plugins/{pluginId}/hooks/block:
+    parameters:
+      - { name: pluginId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    post:
+      operationId: blockPluginHooks
+      tags: [plugins]
+      summary: Stop a plugin's hooks
+      description: Withdraws the owner's answer; the plugin's hooks run no more until they are allowed again. Idempotent.
+      responses:
+        "200":
+          description: The plugin view with its hooks state.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Plugin" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
         "500": { $ref: "#/components/responses/Internal" }
 
   /api/plugins/{pluginId}/config:
@@ -6138,6 +6261,63 @@ paths:
         "204": { description: Deleted. }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/lifecycle-hooks:
+    get:
+      operationId: getLifecycleHooks
+      tags: [hooks]
+      summary: The owner's lifecycle hooks
+      description: >
+        The hook file (ADR-0023): its path, whether it exists, its exact text
+        and revision for editing, the problem that stops every hook from
+        running when the file cannot run, the `disableAllHooks` switch, every
+        hook in turn order with its last run since the server started, and
+        the parts of the file NusaShell keeps but does not use. `/api/hooks`
+        is the automations' webhook, not this.
+      responses:
+        "200":
+          description: The hook file and its hooks.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LifecycleHooksStatus" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+    put:
+      operationId: saveLifecycleHooks
+      tags: [hooks]
+      summary: Save the hook file
+      description: >
+        Writes the owner's text exactly as sent. Text that runs no hook -
+        invalid JSON, a matcher that is not a regular expression, or an empty
+        command - answers `400` `hooks_invalid` with `problem` beside
+        `detail` in the problem body and writes nothing. A revision that
+        moved since it was read answers `409` `hooks_changed`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text, revision]
+              properties:
+                text: { type: string }
+                revision: { type: string }
+      responses:
+        "200":
+          description: The saved hook file, parsed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LifecycleHooksStatus" }
+        "400":
+          description: "Code `hooks_invalid`: the text runs no hook. `detail` is the plain reason; the problem body also carries `problem` — `{message, line?, column?}` — and nothing was written."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409":
+          description: "Code `hooks_changed`: the file changed since it was read."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
 
   /api/profile:
     get:
@@ -7656,11 +7836,12 @@ paths:
       operationId: openConversationTerminal
       tags: [realtime]
       summary: The owner's terminal in a thread's folder (WebSocket)
-      description: Upgrades to a WebSocket carrying a shell session that starts in the thread's workspace. `session` reattaches a live session — its scrollback replays, then output streams; without it a new session starts. Same-origin rule as `/api/ws`. Needs a pseudo-terminal, which only Linux hosts have for now.
+      description: Upgrades to a WebSocket carrying a shell session that starts in the thread's workspace. `session` reattaches a live session — its scrollback replays, then output streams; without it a new session starts. Same-origin rule as `/api/ws`. Needs a pseudo-terminal, which only Linux hosts have for now. On a Linux host whose workload boundary is unavailable the upgrade is refused before the handshake with `503 workload_unavailable`, the problem carrying the same `blocked` object the terminal list carries.
       responses:
         "101": { description: Switching protocols. }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/WorkloadUnavailable" }
 
   /api/conversations/{conversationId}/view:
     parameters:
@@ -7850,17 +8031,18 @@ paths:
       operationId: openTerminal
       tags: [realtime]
       summary: The owner's terminal (WebSocket)
-      description: Upgrades to a WebSocket carrying a shell outside any thread. `session` reattaches a live session — its scrollback replays, then output streams; without it a new session starts. Same-origin rule as `/api/ws`. Needs a pseudo-terminal, which only Linux hosts have for now.
+      description: Upgrades to a WebSocket carrying a shell outside any thread. `session` reattaches a live session — its scrollback replays, then output streams; without it a new session starts. Same-origin rule as `/api/ws`. Needs a pseudo-terminal, which only Linux hosts have for now. On a Linux host whose workload boundary is unavailable the upgrade is refused before the handshake with `503 workload_unavailable`, the problem carrying the same `blocked` object the terminal list carries.
       responses:
         "101": { description: Switching protocols. }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "503": { $ref: "#/components/responses/WorkloadUnavailable" }
 
   /api/terminal/sessions:
     get:
       operationId: listTerminalSessions
       tags: [realtime]
       summary: The place's owner terminal sessions
-      description: The place comes from the `conversationId`/`projectId`/`workspace` query. Answers the session rows plus the caps that gate a new one; sessions are in memory only.
+      description: The place comes from the `conversationId`/`projectId`/`workspace` query. Answers the session rows plus the caps that gate a new one; sessions are in memory only. `blocked` is present only while the Linux host cannot bound local commands (a browser cannot read the body of a refused WebSocket), and reading the list probes the host again — at most once every few seconds — so a fix needs no server restart.
       parameters:
         - { name: conversationId, in: query, schema: { type: string } }
         - { name: projectId, in: query, schema: { type: string } }
@@ -7886,6 +8068,7 @@ paths:
                   placeMax: { type: integer }
                   totalUsed: { type: integer }
                   totalMax: { type: integer }
+                  blocked: { $ref: "#/components/schemas/WorkloadBlock" }
         "400": { $ref: "#/components/responses/BadRequest" }
 
   /api/terminal/sessions/{id}:
@@ -7916,7 +8099,9 @@ paths:
         state updates (page, device, lease, profile) and takes the owner's
         input once they take over: click, drag, scroll, type, paste (text or
         files), keys, navigation, reload/stop, and a device preset. State
-        carries `page.loading` for the main frame. The agent can lock input
+        carries `page.loading` for the main frame. The `navigate` input
+        resolves addresses and plain text the same way as POST /browser.
+        The agent can lock input
         (`browser_lock`); a takeover ends the lock. Same-origin rule as `/api/ws`.
         A desktop-native room has no live view — the upgrade answers `501
         not_implemented` before it starts.
@@ -7950,12 +8135,14 @@ paths:
         does; with a `url` it returns as soon as the load has started —
         `page.loading` and the tab's `loading` still true — rather than
         when the page finishes, so a slow page never holds up the next
-        address. A bare host gets `https://`, except a host on the local
-        network — `localhost`, an IP in a loopback, private, or link-local
-        range, a single-label name, or a `.local`/`.lan` name — which gets
-        `http://`; only `http` and `https` addresses
-        are accepted, anything else is `400` before a browser starts. The
-        agent's browser tools open the same session, so a page the owner
+        address. A domain or IP without a scheme gets `https://`, except
+        `localhost`, loopback/private/link-local IPs, and `.local`/`.lan`
+        domains, which get `http://`. Other input searches Google; a
+        single-label Docker hostname must include `http://` or `https://`
+        to navigate directly. Malformed explicit HTTP(S) URLs and other
+        `scheme://` addresses are rejected with `400`. Desktop also rejects
+        `about:blank` and URLs with credentials. The agent's browser tools
+        still take addresses and open the same session, so a page the owner
         opens is the one the agent then sees. When no Chrome or Chromium can
         be found the call fails; `GET /api/browser/install` says how to get
         one. Launching Chrome can take several seconds.
@@ -7966,7 +8153,7 @@ paths:
             schema:
               type: object
               properties:
-                url: { type: string, description: Address to open; empty opens a blank tab. }
+                url: { type: string, description: Address or search text; empty opens a blank tab. }
               additionalProperties: false
             example: { url: "example.com" }
       responses:
@@ -8489,9 +8676,10 @@ paths:
       summary: Address-bar suggestions from a profile's history
       description: >-
         Pages the profile's tabs finished loading (http and https only). An
-        empty `q` is the most recent; otherwise pages whose url or title
-        contains it, those starting with it (after the scheme and `www.`)
-        first, then the most visited.
+        empty `q` is the most recent; otherwise each word must match the
+        title or URL in any order. Pages starting with the full query
+        (after the scheme and `www.` for URLs) come first, then the most
+        visited, then the most recent.
       parameters:
         - { name: q, in: query, schema: { type: string } }
         - { name: profile, in: query, description: "The default profile when empty.", schema: { type: string } }
@@ -8920,6 +9108,11 @@ paths:
                   log: { type: string }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409":
+          description: The method needs an administrator on this host (`browser_install_manual`); the detail names its commands.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
         "500": { $ref: "#/components/responses/Internal" }
 
   /api/ws:
@@ -10668,8 +10861,26 @@ components:
         hasReadyAccount:
           type: boolean
           description: "Account-scoped plugins only: at least one account's stored password opens. Enable requires it."
+        hooks:
+          $ref: "#/components/schemas/PluginHooks"
+          description: "The package's hook documents (ADR-0023 §9); present only when the package ships a hook file or inline hooks."
         installedAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
+    PluginHooks:
+      type: object
+      required: [state, digest, items, ignored]
+      properties:
+        state: { type: string, enum: [off, allowed, changed], description: "off: the owner allowed none; allowed: the answer is for the files the package has now; changed: an answer exists but the files moved since." }
+        digest: { type: string, description: "sha256 over the package's sorted files; .git and __pycache__ stay out, node_modules counts as code the package ships; empty when it could not be computed." }
+        items:
+          type: array
+          description: The commands in event order, in the rows Settings → Hooks lists hooks in.
+          items: { $ref: "#/components/schemas/LifecycleHook" }
+        ignored:
+          type: array
+          description: Parts of the hook documents NusaShell keeps but does not use; each where starts with the document's path or `manifest`.
+          items: { $ref: "#/components/schemas/LifecycleHookIgnored" }
+        problem: { type: string, description: "Why the hooks cannot run — a broken hook document, unreadable files, or no runnable hook. The state is off." }
     PluginProgram:
       type: object
       required: [name, version, state, size]
@@ -11233,6 +11444,13 @@ components:
       required: [status]
       properties:
         status: { type: string, const: "ok" }
+      additionalProperties: false
+
+    ShutdownAccepted:
+      type: object
+      required: [stopping]
+      properties:
+        stopping: { type: boolean, const: true }
       additionalProperties: false
 
     ThreadViewBody:
@@ -12307,7 +12525,7 @@ components:
         auth: { type: string, enum: [local, private_key, password], description: 'How NusaShell signs in: this computer''s keys (`local`), or a private key or password kept in the encrypted vault. The key and password are never returned.' }
         identityFile: { type: string, description: With `local`, the path of a private key on the NusaShell machine; empty uses ssh-agent and the default keys in `~/.ssh`. Never the key itself. }
         knownHostsFile: { type: string, description: Path of a known-hosts file on the NusaShell machine; empty is `~/.ssh/known_hosts`. }
-        workspace: { type: string, description: Absolute folder on the machine that threads work in; empty is the account's home. }
+        workspace: { type: string, description: An absolute path on that machine (`/srv/app` or `C:\Users\name`); empty is the account's home. }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time, description: The version an edit is based on. }
       additionalProperties: false
@@ -12335,7 +12553,7 @@ components:
         state:
           type: string
           enum: [ready, unknown_host, changed_host, auth_failed, unreachable, unsupported]
-          description: '`unknown_host`: nobody accepted its key yet. `changed_host`: it answers with another key than the known one. `unsupported`: it let us in but has no POSIX shell or no SFTP.'
+          description: '`unknown_host`: nobody accepted its key yet. `changed_host`: it answers with another key than the known one. `unsupported`: it let us in but has no usable shell (POSIX, or Windows with its built-in OpenSSH Server) or no SFTP.'
         message: { type: string, description: Why the state is not `ready`. }
         hostKey:
           type: object
@@ -15360,19 +15578,19 @@ components:
 
     AgentHarness:
       type: object
-      required: [id, label, binaries, install, login, acpArgs, freeLabel, quotaNote, termsNote, docsUrl, verifiedAt]
+      required: [id, label, installCommand, command, install, login, acpArgs, freeLabel, quotaNote, termsNote, docsUrl, verifiedAt]
       description: |
-        One harness the first-run wizard may offer: how to install it, how
-        to sign in, how to launch it as an ACP server (`binaries` is the
-        argv[0] names the wizard looks for on PATH, `acpArgs` the argv after
-        the binary exactly as the vendor documents it), and what the owner
+        One harness NusaShell can install: the command that does it, how to
+        sign in, how to launch it as an ACP server (`acpArgs` is the argv
+        after the binary, as the vendor documents it), and what the owner
         should know before choosing it.
       properties:
-        id: { type: string, description: "The knownCLIs id this entry launches, when one exists." }
+        id: { type: string, description: The id the detector gives this agent too. }
         label: { type: string }
-        binaries: { type: array, items: { type: string } }
+        installCommand: { type: string, description: "The vendor's own command for `hostPlatform` — a bash line, or PowerShell on Windows. Exactly what an install runs. Empty when there is none." }
+        command: { type: string, description: The detected executable; empty while the agent is not installed. }
         install: { $ref: "#/components/schemas/AgentHarnessInstall" }
-        login: { type: string, description: The command the owner runs to sign in. }
+        login: { type: string, description: The command that signs in from a terminal. }
         acpArgs: { type: array, items: { type: string } }
         freeLabel: { type: string, description: "\"Free tier\", \"Open source\", \"Requires a paid plan\", …" }
         quotaNote: { type: string, description: What usage the plan covers, or that quotas are not published. }
@@ -15382,28 +15600,14 @@ components:
 
     AgentHarnessInstall:
       type: object
-      required: [darwin, linux, windows]
-      description: |
-        The vendor's install step per platform; an empty `text` means the
-        vendor does not publish one for that platform (the wizard then shows
-        docsUrl). `kind` says what `text` is: `command` is a shell line the
-        owner copies into a terminal, `download` is an absolute https URL of
-        a page they open — never a command.
+      required: [state, progress, elapsedSeconds, message, output]
+      description: Where an install stands. It lives in memory; a server restart clears it.
       properties:
-        darwin: { $ref: "#/components/schemas/AgentHarnessInstallStep" }
-        linux: { $ref: "#/components/schemas/AgentHarnessInstallStep" }
-        windows: { $ref: "#/components/schemas/AgentHarnessInstallStep" }
-
-    AgentHarnessInstallStep:
-      type: object
-      required: [kind, text]
-      description: One platform's way to get the binary.
-      properties:
-        kind:
-          type: string
-          enum: [command, download]
-          description: "`command` — text is a shell line to copy; `download` — text is an absolute https URL to open."
-        text: { type: string }
+        state: { type: string, enum: [idle, installing, failed] }
+        progress: { type: integer, nullable: true, minimum: 0, maximum: 100, description: The installer's own percentage; null when it reports none. }
+        elapsedSeconds: { type: integer, description: How long the install has been running; 0 unless installing. }
+        message: { type: string, description: Why the last install failed; empty otherwise. }
+        output: { type: string, description: The end of what a failed installer printed, secrets removed. }
 
     AgentProbeInput:
       type: object
@@ -16058,26 +16262,57 @@ components:
         origin: { type: string }
         username: { type: string }
         updatedAt: { type: string }
+    WorkloadBlock:
+      type: object
+      description: Why this Linux host cannot bound local commands, and the verified fix where one exists.
+      required: [code, message]
+      properties:
+        code: { type: string, enum: [no_user_manager, container_cgroup, cpu_not_delegated, memory_not_delegated, other] }
+        message: { type: string, description: One plain sentence naming the cause. }
+        commands:
+          type: array
+          description: The administrator's commands, in order; empty when there is no verified fix.
+          items: { type: string }
+        note: { type: string, description: 'With `commands`, what running them ends. Without them, what to change, such as the container option for `container_cgroup`.' }
     BrowserInstallOffer:
       type: object
       required: [missing, platform, methods]
       properties:
-        missing: { type: boolean }
+        missing: { type: boolean, description: True while no browser that starts resolves; a browser found but unusable is listed in `unusable` instead. }
         execPath: { type: string }
         searched: { type: string }
         platform: { type: string }
         proot: { type: boolean, description: The browser runs without its sandbox here. }
+        unusable:
+          type: array
+          description: A browser the search found that cannot start on this Linux host, with one plain line saying why.
+          items:
+            type: object
+            required: [path, reason]
+            properties:
+              path: { type: string }
+              reason: { type: string }
+        guide: { type: string, description: Host advice beside the methods — on the RHEL family, chromium comes from EPEL and adding a repository is the administrator's choice. }
+        commands:
+          type: array
+          description: The commands beside `guide`, as an administrator types them.
+          items: { type: string }
         methods:
           type: array
           description: Most preferred first.
           items:
             type: object
-            required: [id, label, detail]
+            required: [id, label, detail, canRun]
             properties:
               id: { type: string, description: "What `POST /api/browser/install` takes as `method`." }
               label: { type: string }
               detail: { type: string, description: "The exact download or command, shown before anything runs." }
               needsRoot: { type: boolean }
+              canRun: { type: boolean, description: Whether NusaShell can run this method here (root, or password-free sudo for these exact steps). }
+              commands:
+                type: array
+                description: When `canRun` is false, the commands an administrator runs instead.
+                items: { type: string }
     Memory:
       type: object
       required: [id, scope, machine, type, name, description, body, source, status, freshness, createdAt, updatedAt, verifiedAt, recalls]
@@ -16275,6 +16510,68 @@ components:
           type: string
           enum: [acp]
         backendAgent: { $ref: "#/components/schemas/WebSearchACPBackendAgent" }
+    LifecycleHookProblem:
+      type: object
+      required: [message]
+      properties:
+        message: { type: string }
+        line: { type: integer, description: Present when the problem is a JSON syntax error. }
+        column: { type: integer, description: Present beside `line`. }
+    LifecycleHookLastRun:
+      type: object
+      required: [at, durationMs, outcome]
+      properties:
+        at: { type: string, format: date-time }
+        durationMs: { type: integer, format: int64 }
+        outcome: { type: string, enum: [ok, blocked, failed] }
+        detail: { type: string, description: The failure cause or the block reason, at most 500 characters. }
+    LifecycleHook:
+      type: object
+      required: [event, matcher, command, timeout]
+      properties:
+        event: { type: string, enum: [UserPromptSubmit, PreToolUse, PostToolUse, Stop] }
+        matcher: { type: string, description: As written in the file; empty matches every tool. }
+        command: { type: string }
+        timeout: { type: integer, description: Seconds; 60 unless the owner set another. }
+        last: { $ref: "#/components/schemas/LifecycleHookLastRun" }
+    LifecycleHookIgnored:
+      type: object
+      required: [where, why]
+      properties:
+        where: { type: string, example: "hooks.PreToolUse[0].hooks[0].async" }
+        why: { type: string }
+    LifecycleHooksStatus:
+      type: object
+      required: [path, exists, text, revision, disabled, hooks, ignored, plugins]
+      properties:
+        path: { type: string, description: Where the hook file lives in the storage root. }
+        exists: { type: boolean }
+        text: { type: string, description: The file's exact text; empty when it does not exist. }
+        revision: { type: string, description: Opaque revision of the text; PUT sends it back. }
+        problem: { $ref: "#/components/schemas/LifecycleHookProblem" }
+        disabled: { type: boolean, description: The file's `disableAllHooks` switch. }
+        hooks:
+          type: array
+          description: Every hook in turn order (UserPromptSubmit, PreToolUse, PostToolUse, Stop).
+          items: { $ref: "#/components/schemas/LifecycleHook" }
+        ignored:
+          type: array
+          description: Parts of the file NusaShell keeps but does not use.
+          items: { $ref: "#/components/schemas/LifecycleHookIgnored" }
+        plugins:
+          type: array
+          description: The plugins whose hooks run now — enabled, healthy, and allowed for the files they have — each with its hooks in the same rows.
+          items: { $ref: "#/components/schemas/LifecyclePluginHooks" }
+    LifecyclePluginHooks:
+      type: object
+      required: [id, name, hooks]
+      properties:
+        id: { type: string, description: "name@marketplace" }
+        name: { type: string }
+        hooks:
+          type: array
+          items: { $ref: "#/components/schemas/LifecycleHook" }
+
     WebSearchStatus:
       type: object
       required: [enabled, backend, provider, model, agent, agentOptions, limit, timeout, maxResponseBytes, maxRawBytes, userAgent, searchIssues, sources, defaults, providers, agents]
@@ -16456,6 +16753,16 @@ components:
             status: 403
             code: "forbidden_origin"
             detail: "Origin does not match the server origin"
+    WorkloadUnavailable:
+      description: The Linux host cannot bound local commands (`workload_unavailable`). `detail` is the diagnosis sentence; the same object rides beside it as `blocked`.
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Problem"
+              - type: object
+                properties:
+                  blocked: { $ref: "#/components/schemas/WorkloadBlock" }
     NotFound:
       description: The addressed resource does not exist.
       content:

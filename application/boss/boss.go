@@ -226,21 +226,22 @@ type Heartbeat struct {
 
 // App is the NusaBoss use case.
 type App struct {
-	rooms    Rooms
-	inbox    Inbox
-	runner   Runner
-	chats    Chats
-	sender   Sender
-	alerts   Alerts
-	settings func() (config.BossConfig, error)
-	route    func() Route
-	state    drepo.BossStateRepository
-	crashes  dservice.HostCrashLog
-	bootTime func() (time.Time, error)
-	dataDir  string
-	log      *slog.Logger
-	now      func() time.Time
-	tick     time.Duration
+	rooms     Rooms
+	inbox     Inbox
+	runner    Runner
+	chats     Chats
+	sender    Sender
+	alerts    Alerts
+	settings  func() (config.BossConfig, error)
+	route     func() Route
+	state     drepo.BossStateRepository
+	crashes   dservice.HostCrashLog
+	shutdowns dservice.HostShutdownLog
+	bootTime  func() (time.Time, error)
+	dataDir   string
+	log       *slog.Logger
+	now       func() time.Time
+	tick      time.Duration
 
 	// saveMu orders saves, so an older snapshot never lands after a newer.
 	saveMu sync.Mutex
@@ -325,6 +326,9 @@ type Deps struct {
 	State drepo.BossStateRepository
 	// Crashes reads the host's crash log; nil watches none.
 	Crashes dservice.HostCrashLog
+	// Shutdowns reads how the host's previous shutdown ended, to tell a
+	// planned restart from a power loss; nil keeps every host reboot urgent.
+	Shutdowns dservice.HostShutdownLog
 	// BootTime is when the host booted, to tell a host crash from a
 	// NusaShell crash; nil leaves them unsplit.
 	BootTime func() (time.Time, error)
@@ -346,7 +350,7 @@ func New(d Deps) *App {
 		log = slog.Default()
 	}
 	return &App{rooms: d.Rooms, inbox: d.Inbox, runner: d.Runner, chats: d.Chats, sender: d.Sender, alerts: d.Alerts,
-		settings: d.Settings, route: d.Route, state: d.State, crashes: d.Crashes, bootTime: d.BootTime,
+		settings: d.Settings, route: d.Route, state: d.State, crashes: d.Crashes, shutdowns: d.Shutdowns, bootTime: d.BootTime,
 		dataDir: d.DataDir, log: log.With("component", "boss"), now: time.Now, tick: time.Minute,
 		incidents: map[string]*Incident{}, crashSeen: map[string]time.Time{}, crashTimes: map[string][]time.Time{},
 		streaks: map[string]*failureStreak{}, wake: make(chan struct{}, 1), enabled: true,
@@ -571,7 +575,7 @@ func (a *App) busy(id string) bool {
 // occurrenceEvent marks the one-off incidents: a crash or shutdown happened
 // once and is not a condition a later sample can still observe.
 func occurrenceEvent(ev valueobject.SystemEvent) bool {
-	return ev.Key == "nusashell.unclean_exit" || ev.Key == "host.unexpected_shutdown" || ev.Key == "host.kernel_panic" || ev.Key == "crash" ||
+	return ev.Key == "nusashell.unclean_exit" || ev.Key == "host.unexpected_shutdown" || ev.Key == "host.planned_restart" || ev.Key == "host.kernel_panic" || ev.Key == "crash" ||
 		strings.HasPrefix(ev.Key, "crash.oom") || strings.HasPrefix(ev.Key, "crash.app.")
 }
 

@@ -30,3 +30,17 @@ test('the shell ships no artifact inside the checkout tree', async () => {
   assert.ok(packageJSON.build.directories.output.startsWith('../bin/'), 'build output must land in bin/');
   assert.deepEqual(packageJSON.build.files, ['src/**/*', 'package.json']);
 });
+
+test('the deb declares the system packages NusaShell needs on top of electron-builder defaults', async () => {
+  const packageJSON = JSON.parse(await readFile(join(electronRoot, 'package.json'), 'utf8'));
+  const deb = packageJSON.build.deb;
+  for (const dep of ['libgtk-3-0', 'libnotify4', 'libnss3', 'libxss1', 'libxtst6',
+    'xdg-utils', 'libatspi2.0-0', 'libuuid1', 'libsecret-1-0']) {
+    assert.ok(deb.depends.includes(dep), `deb depends lost the electron-builder default ${dep}`);
+  }
+  for (const dep of ['ca-certificates', 'curl', 'git', 'unzip']) {
+    assert.ok(deb.depends.includes(dep), `deb depends missing ${dep}`);
+  }
+  assert.ok(deb.recommends.includes('libappindicator3-1'), 'deb recommends lost the electron-builder default');
+  assert.ok(deb.recommends.includes('ffmpeg'), 'deb recommends missing ffmpeg');
+});

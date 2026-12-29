@@ -1,6 +1,7 @@
 package job
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -184,6 +185,43 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		}
 	}
 	dir := TurnWorkspace(conv, driver)
+	// The hooks run from one snapshot per turn (ADR-0023 §2, §8, §9):
+	// send and edit bind it before the prompt is judged; a resume or the
+	// guard's replacement round arrives without one and binds it here. The
+	// room's live turn is registered so a relayed MCP call reaches the same
+	// snapshot from the relay's own goroutine.
+	machine := ""
+	if driver != nil {
+		machine = driver.Machine()
+	}
+	ctx = d.bindHooks(ctx, convID, cmp.Or(strings.TrimSpace(model), conv.ModelID()), dir, machine)
+	ht := hookTurnFrom(ctx)
+	d.HookRooms.setLive(convID, ht)
+	defer func() {
+		d.HookRooms.clearLive(convID, ht)
+		// What this turn added and never got to send waits for the room's
+		// next prompt; a confined turn drops it (ADR-0023 §8).
+		pending := ht.takePendingReminders()
+		if !dservice.ConfinedWorkspace(ctx) {
+			d.HookRooms.hold(convID, pending)
+		}
+	}()
+	// relayedTool reports whether a tool name belongs to a server NusaShell
+	// relays: those calls come back through the relay, which runs the owner's
+	// tool hooks itself (ADR-0023 §8). A follow run knows the names from the
+	// room registry, which keeps them from the last prompt.
+	relayedTool := func(name string) bool {
+		rest, ok := strings.CutPrefix(name, "mcp__")
+		if !ok {
+			return false
+		}
+		for _, srv := range d.HookRooms.relayNames(convID) {
+			if tail, cut := strings.CutPrefix(rest, srv+"__"); cut && tail != "" {
+				return true
+			}
+		}
+		return false
+	}
 	extra = mergeRoomFolders(extra, roomFolders, dir)
 	roots := append([]string{dir}, extra...)
 	// The room's identity rides the context for the local-models-only
@@ -213,6 +251,23 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 	var stream *replyStream
 	var streamCtx context.Context
 	var streamCancel context.CancelFunc
+	// toolHooks tracks the PostToolUse runs for the tools the agent ran itself
+	// (ADR-0023 §8): each runs on its own goroutine, never on the event path
+	// and never under the turn's mutex, and what it answers is dropped — only
+	// each hook's last-run record is left for the owner. The turn waits for
+	// them before its Stop hooks run and before it returns.
+	var toolHooks sync.WaitGroup
+	defer toolHooks.Wait()
+	scheduleToolPost := func(tc entity.ToolCall) {
+		if ht == nil || relayedTool(tc.Name()) {
+			return
+		}
+		toolHooks.Add(1)
+		go func() {
+			defer toolHooks.Done()
+			ht.toolPostEventFor(ctx, tc.Name(), hookToolInput(tc.Input(), nil), tc.ID(), tc.Output(), nil)
+		}()
+	}
 	// emitLocked is the mutex-held body every callback shares: record the
 	// events that would write the room, track the last update stamp, then
 	// publish.
@@ -222,6 +277,12 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		case enum.TurnEventClock:
 			if ev.LastUpdateAt() > 0 {
 				lastUpdate = ev.LastUpdateAt()
+			}
+		case enum.TurnEventToolResult:
+			// The agent reported the outcome of a tool it ran itself: a call
+			// that succeeded runs PostToolUse off this path (ADR-0023 §8).
+			if !ev.ToolFailed() {
+				scheduleToolPost(ev.ToolCall())
 			}
 		}
 		if onEvent != nil {
@@ -241,6 +302,61 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 	// aliases; approve answers a request's mcp__<alias>__<tool> name
 	// against it. Filled once the server list is known, before Prompt.
 	var attached []valueobject.MCPAttachment
+	// hookRequestMu guards the one PreToolUse decision a turn gives per
+	// non-empty call id: a second request for the same call reuses the first
+	// decision and runs nothing (ADR-0023 §8).
+	var hookRequestMu sync.Mutex
+	hookDecisions := map[string]bool{}
+	// hookPermissionRequest judges one permission request with the owner's
+	// PreToolUse hooks (ADR-0023 §8): the request's own name — an attached
+	// server's per-turn alias replaced with the real server name — and its
+	// input made an object. blocked says the hook refused; skip says no hook
+	// runs for the request (a relayed server's tool, or an attached bundled
+	// one, is judged by the relay when the call arrives). A block's reason is
+	// kept as a note and announced once, as the owner's notice.
+	hookPermissionRequest := func(actx context.Context, req valueobject.ApprovalRequest) (blocked, skip bool, err error) {
+		if ht == nil {
+			return false, true, nil
+		}
+		name := req.Name()
+		if at, isAttached := req.Attached(attached); isAttached {
+			if rest, cut := strings.CutPrefix(name, "mcp__"+at.Alias+"__"); cut {
+				name = "mcp__" + at.Server + "__" + rest
+			}
+			if restricted && at.Bundled() {
+				// A bundled server's call is judged by the relay itself.
+				return false, true, nil
+			}
+		}
+		if relayedTool(name) {
+			return false, true, nil
+		}
+		key := req.CallID()
+		if key != "" {
+			hookRequestMu.Lock()
+			prev, ok := hookDecisions[key]
+			hookRequestMu.Unlock()
+			if ok {
+				return prev, false, nil
+			}
+		}
+		decision := ht.toolPreRequest(actx, name, hookToolInput(req.Input(), req.Paths()), key, emit)
+		if actx.Err() != nil {
+			// The request ended while the hooks ran: nothing is answered, and
+			// the caller gets the ctx error.
+			return false, false, actx.Err()
+		}
+		blocked = decision.Block
+		if key != "" {
+			hookRequestMu.Lock()
+			hookDecisions[key] = blocked
+			hookRequestMu.Unlock()
+		}
+		if blocked {
+			emit(event.NewNoticeEvent(enum.NoticeWarning, "A hook blocked a tool call", hookBlockedToolText(name, decision.Reason())))
+		}
+		return blocked, false, nil
+	}
 	approve := func(actx context.Context, req valueobject.ApprovalRequest) (string, error) {
 		if restricted {
 			// An input-denied turn already serves a request the guard
@@ -294,7 +410,29 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 					}
 				}
 			}
+			// The owner's PreToolUse hooks run after the policy and the guard
+			// allowed, and before the request is answered (ADR-0023 §8). A
+			// block is the request's own rejection, as the policy's and the
+			// guard's refusal is.
+			if blocked, skip, herr := hookPermissionRequest(actx, req); herr != nil {
+				return "", herr
+			} else if !skip && blocked {
+				if rej, ok := req.RejectAnswer(); ok {
+					return rej.ID, nil
+				}
+				return "", nil
+			}
 			return ans, nil
+		}
+		// The owner's PreToolUse hooks run before the agent's policy, a stored
+		// rule, or the owner answers (ADR-0023 §8).
+		if blocked, skip, herr := hookPermissionRequest(actx, req); herr != nil {
+			return "", herr
+		} else if !skip && blocked {
+			if rej, ok := req.RejectAnswer(); ok {
+				return rej.ID, nil
+			}
+			return "", nil
 		}
 		if opt, ok := req.AutoAnswer(agent.Policy()); ok {
 			return opt.ID, nil
@@ -363,6 +501,16 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 			}
 			servers = clone
 		}
+		// The relayed server names this prompt hands the agent: a permission
+		// request for one of their tools is judged by the relay, and a follow
+		// run reads the names from the registry (ADR-0023 §8).
+		var relays []string
+		for _, srv := range servers {
+			if srv.Relay {
+				relays = append(relays, srv.Name)
+			}
+		}
+		d.HookRooms.setRelays(convID, relays)
 	}
 	if releaseMCP != nil {
 		defer releaseMCP()
@@ -416,6 +564,28 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 			renderedCompletions = pending
 			return RenderCompletions(pending)
 		}
+	}
+	// A follow run prompts nothing: it attaches to a run the agent started
+	// on its own, so no context is taken for it.
+	if !follow {
+		// A resumed prompt sends the reminder lines stored after its message
+		// again, ahead of any hook context waiting now (ADR-0023 §8).
+		promptInputs = append(promptInputs, hookResend(ctx)...)
+		// The hook context waiting for this prompt — what the room held, this
+		// turn's prompt contexts, then its notes — lands after the message
+		// (ADR-0023 §8). A slash command goes to the agent alone: nothing is
+		// taken and the context waits for the message after it.
+		if taken, terr := d.takeHookContext(ctx, convID, conv, ht, hookTurnCommand(input)); terr != nil {
+			return terr
+		} else {
+			promptInputs = append(promptInputs, taken...)
+		}
+	}
+	// How the room's previous turn was cut rides the first prompt the agent
+	// answers: a rate-limited attempt keeps it for the retry.
+	var cut *valueobject.TurnInterruption
+	if i, ok := conv.Interruption(); ok {
+		cut = &i
 	}
 	for {
 		if perr := waitAgentPause(ctx, agent.ID(), conv.ModelID(), conv.Upstream(), release); perr != nil {
@@ -474,7 +644,8 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 						return
 					}
 					entries := steers.claim()
-					for i, in := range entries {
+					for i := range entries {
+						in := entries[i]
 						// The durable acceptance is claimed with the
 						// mailbox entry; a record the owner withdrew (or
 						// another path consumed) is never steered, and its
@@ -484,6 +655,18 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 								if inputWithdrawn(err) && in.receipt != nil {
 									in.receipt.markRecalled()
 								}
+								continue
+							}
+						}
+						// A steered message is judged when the turn takes it,
+						// once (ADR-0023 §6, §8): a blocked entry is never
+						// given to the agent, and the entry's judged mark
+						// rides a later follow-up claim. A confined turn
+						// keeps no context.
+						if !in.judged && ht != nil && hookPromptJudged(in.input.UserType()) {
+							entries[i].judged = true
+							if herr := ht.userPrompt(ctx, in.input.Text, emit); herr != nil {
+								d.hookBlockedSteer(ctx, convID, entries[i], herr, emit, false)
 								continue
 							}
 						}
@@ -554,7 +737,7 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		if follow {
 			err = d.AgentRuntime.Follow(promptCtx, dservice.AgentFollow{Agent: agent, Conversation: conv, Workspace: dir, Elicit: elicit}, emit, approve)
 		} else {
-			err = d.AgentRuntime.Prompt(promptCtx, dservice.AgentPrompt{Agent: agent, Conversation: conv, Transcript: writeTranscript, Workspace: dir, Inputs: promptInputs, Model: attempted, Persona: persona, ProjectInstructions: projectInstructions, ContactBrief: contactBrief, ExtraFolders: extra, RoomFolders: roomFolders, MCPServers: servers, Options: agent.SessionOptions(picks), Elicit: elicit, OnStarted: started, Origin: origin, AlwaysAsk: restricted, GuardFeedback: guardFeedback, Completions: completions}, emit, approve)
+			err = d.AgentRuntime.Prompt(promptCtx, dservice.AgentPrompt{Agent: agent, Conversation: conv, Transcript: writeTranscript, Workspace: dir, Inputs: promptInputs, Model: attempted, Persona: persona, ProjectInstructions: projectInstructions, ContactBrief: contactBrief, ExtraFolders: extra, RoomFolders: roomFolders, MCPServers: servers, Options: agent.SessionOptions(picks), Elicit: elicit, OnStarted: started, Origin: origin, Interrupted: cut, AlwaysAsk: restricted, GuardFeedback: guardFeedback, Completions: completions}, emit, approve)
 		}
 		promptCancel()
 		// The attempt is over: disarm the shadow before the turn's own
@@ -826,102 +1009,174 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		}
 		lastUpdate = 0
 		rateAttempts = 0
-		if steers == nil {
-			return nil
-		}
-		// One follow-up prompt carries one sender's run: claimRun detaches
-		// only the leading run of same-sender entries, so two contacts
-		// never merge into one unsigned line. Entries behind the run are
-		// claimed by a later iteration — or rescued by the seal when the
-		// turn ends in error.
-		var claimed []steeringEntry
+		cut = nil
+		// Stop hooks and the follow-up prompt (ADR-0023 §8). A completed
+		// reply runs the owner's Stop hooks once no steered message waits, and
+		// a block prompts the agent again with the reason; a message that
+		// arrived while the hooks ran goes first. A follow run has no prompt to
+		// follow and a confined turn runs none. What the follow-up carries is
+		// one sender's run — claimRun detaches only the leading run of
+		// same-sender entries — or the Stop reminder alone.
+		var stopNext *entity.Message
+		stopChecked := false
 		for {
-			run := steers.claimRun()
-			if len(run) == 0 {
-				return nil
-			}
-			// ADR-0006: claim each durable acceptance with its mailbox
-			// entry; a recalled or consumed record is never delivered.
-			// When every entry of the run was withdrawn, the next run is
-			// claimed instead — pending input is never stranded behind
-			// a dead claim.
-			claimed = run[:0]
-			if d.Inputs != nil {
-				claimID, err := valueobject.NewID("cl", "")
-				if err != nil {
-					return err
-				}
-				for _, e := range run {
-					if e.input.InputID == "" {
-						claimed = append(claimed, e)
-						continue
+			if !stopChecked && !follow && ht != nil && !dservice.ConfinedWorkspace(ctx) && !steers.waiting() {
+				stopChecked = true
+				// The tools the agent ran itself finish their PostToolUse
+				// hooks first, so a Stop block is the turn's last word.
+				toolHooks.Wait()
+				if reply := conv.Last(); reply != nil && reply.Role() == enum.RoleAssistant {
+					decision, applied := ht.stop(ctx, reply.Content(), true, emit)
+					if ctx.Err() != nil {
+						// The owner stopped the turn while the hooks ran: the
+						// saved reply stays the completed answer.
+						return nil
 					}
-					if _, err := d.Inputs.Claim(ctx, e.input.InputID, claimID.String(), time.Now()); err != nil {
-						if inputWithdrawn(err) && e.receipt != nil {
-							e.receipt.markRecalled()
+					if applied {
+						line, aerr := d.appendHookReminder(ctx, convID, conv, "hook:Stop", hookStopBody(decision.Reason()))
+						if aerr != nil {
+							return aerr
 						}
-						continue
+						stopNext = &line
 					}
-					claimed = append(claimed, e)
 				}
-			} else {
-				claimed = run
 			}
-			if len(claimed) > 0 {
+			var claimed []steeringEntry
+			if steers != nil {
+				for {
+					run := steers.claimRun()
+					if len(run) == 0 {
+						break
+					}
+					// ADR-0006: claim each durable acceptance with its mailbox
+					// entry; a recalled or consumed record is never delivered.
+					// When every entry of the run was withdrawn, the next run is
+					// claimed instead — pending input is never stranded behind
+					// a dead claim.
+					claimed = run[:0]
+					if d.Inputs != nil {
+						claimID, aerr := valueobject.NewID("cl", "")
+						if aerr != nil {
+							return aerr
+						}
+						for _, e := range run {
+							if e.input.InputID == "" {
+								claimed = append(claimed, e)
+								continue
+							}
+							if _, cerr := d.Inputs.Claim(ctx, e.input.InputID, claimID.String(), time.Now()); cerr != nil {
+								if inputWithdrawn(cerr) && e.receipt != nil {
+									e.receipt.markRecalled()
+								}
+								continue
+							}
+							claimed = append(claimed, e)
+						}
+					} else {
+						claimed = run
+					}
+					// A steered message the running turn never judged is judged
+					// when the follow-up takes it (ADR-0023 §8). A blocked
+					// entry is withdrawn — or, with a record, not given to the
+					// agent — and the next run is taken instead.
+					delivered := claimed[:0]
+					for _, e := range claimed {
+						if !e.judged && ht != nil && hookPromptJudged(e.input.UserType()) {
+							e.judged = true
+							if herr := ht.userPrompt(ctx, e.input.Text, emit); herr != nil {
+								d.hookBlockedSteer(ctx, convID, e, herr, emit, false)
+								continue
+							}
+						}
+						delivered = append(delivered, e)
+					}
+					claimed = delivered
+					if len(claimed) > 0 {
+						break
+					}
+				}
+			}
+			if len(claimed) == 0 {
+				if stopNext == nil {
+					return nil
+				}
+				// The Stop hook sent the turn on: the agent is prompted with
+				// the reminder just stored, and any context waiting rides
+				// after it.
+				input = *stopNext
+				promptInputs = []entity.Message{*stopNext}
+				if taken, terr := d.takeHookContext(ctx, convID, conv, ht, false); terr != nil {
+					return terr
+				} else {
+					promptInputs = append(promptInputs, taken...)
+				}
 				break
 			}
-		}
-		// One accepted message is one line, forever. An input the accept path
-		// already persisted keeps that line: the follow-up prompts with it
-		// instead of writing a second one for the same words.
-		var recorded, plain []steeringEntry
-		for _, e := range claimed {
-			if e.record != nil {
-				recorded = append(recorded, e)
-			} else {
-				plain = append(plain, e)
-			}
-		}
-		next, err := followUpMessage(claimed, plain)
-		if err != nil {
-			return err
-		}
-		committed := true
-		if next != nil {
-			conv.Append(*next)
-			committed, err = d.Convs.AppendMessage(ctx, convID, *next)
-			if err != nil {
-				return err
-			}
-		}
-		for _, in := range claimed {
-			if in.receipt != nil && committed {
-				in.receipt.markPersisted()
-			}
-			if committed && in.input.InputID != "" && d.Inputs != nil {
-				if err := d.Inputs.MarkPersisted(ctx, in.input.InputID, time.Now()); err == nil && d.InputQueueChanged != nil {
-					d.InputQueueChanged(convID)
+			// One accepted message is one line, forever. An input the accept
+			// path already persisted keeps that line: the follow-up prompts
+			// with it instead of writing a second one for the same words.
+			var recorded, plain []steeringEntry
+			for _, e := range claimed {
+				if e.record != nil {
+					recorded = append(recorded, e)
+				} else {
+					plain = append(plain, e)
 				}
 			}
-		}
-		for _, in := range claimed {
-			if in.record != nil {
-				emit(event.NewSteerRecordEvent(*in.record))
-				continue
+			next, ferr := followUpMessage(claimed, plain)
+			if ferr != nil {
+				return ferr
 			}
-			emit(event.NewInputSteerEvent(in.input))
+			committed := true
+			if next != nil {
+				conv.Append(*next)
+				committed, ferr = d.Convs.AppendMessage(ctx, convID, *next)
+				if ferr != nil {
+					return ferr
+				}
+			}
+			for _, in := range claimed {
+				if in.receipt != nil && committed {
+					in.receipt.markPersisted()
+				}
+				if committed && in.input.InputID != "" && d.Inputs != nil {
+					if merr := d.Inputs.MarkPersisted(ctx, in.input.InputID, time.Now()); merr == nil && d.InputQueueChanged != nil {
+						d.InputQueueChanged(convID)
+					}
+				}
+			}
+			for _, in := range claimed {
+				if in.record != nil {
+					emit(event.NewSteerRecordEvent(*in.record))
+					continue
+				}
+				emit(event.NewInputSteerEvent(in.input))
+			}
+			// Every stored record rides the prompt, in the order it was
+			// claimed, and the joined plain line follows when there is one.
+			// The last of those is the input the rest of the turn reads
+			// (contact, guard scope).
+			promptInputs = make([]entity.Message, 0, len(recorded)+1)
+			for _, e := range recorded {
+				promptInputs = append(promptInputs, *e.record)
+			}
+			if next != nil {
+				promptInputs = append(promptInputs, *next)
+			}
+			input = promptInputs[len(promptInputs)-1]
+			// The hook context waiting for this follow-up prompt lands after
+			// its message, and a Stop reminder after that: the message that
+			// arrived while the Stop hooks ran goes first.
+			if taken, terr := d.takeHookContext(ctx, convID, conv, ht, hookTurnCommand(input)); terr != nil {
+				return terr
+			} else {
+				promptInputs = append(promptInputs, taken...)
+			}
+			if stopNext != nil {
+				promptInputs = append(promptInputs, *stopNext)
+			}
+			break
 		}
-		// Every stored record rides the prompt, in the order it was claimed,
-		// and the joined plain line follows when there is one. The last of
-		// those is the input the rest of the turn reads (contact, guard scope).
-		promptInputs = make([]entity.Message, 0, len(recorded)+1)
-		for _, e := range recorded {
-			promptInputs = append(promptInputs, *e.record)
-		}
-		if next != nil {
-			promptInputs = append(promptInputs, *next)
-		}
-		input = promptInputs[len(promptInputs)-1]
 	}
 }
 

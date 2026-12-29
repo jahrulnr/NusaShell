@@ -723,7 +723,7 @@ test('the Embedding card shows search.backfill and writes it on a flip', async (
     const box = backfillSwitch('Embedding');
     assert.equal(box.getAttribute('aria-checked'), 'true', 'the switch did not show the server value');
     assert.ok(roleCard('Embedding').textContent.includes('Search older threads by meaning'), 'the switch lost its label');
-    assert.ok(roleCard('Embedding').textContent.includes('memory recall and thread search match words only'),
+    assert.ok(roleCard('Embedding').textContent.includes('memory and thread search match words only'),
       'the Embedding off line does not name thread search');
     for (const title of ['New threads', 'Chat channels', 'Utility', 'Guard', 'Rerank', 'Vision']) {
       assert.equal(backfillSwitch(title), null, `${title} gained a backfill switch`);

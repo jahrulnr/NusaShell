@@ -520,6 +520,7 @@ document.getElementById('reveal').addEventListener('click', () => {
     if (pathname === '/scaled') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(`<!doctype html><html><head><meta charset="utf-8"><title>E2E Scaled Input</title><style>body{margin:0;height:3200px}#scaled-target{position:absolute;left:85px;top:65px;width:80px;height:50px}</style></head><body>
 <button id="scaled-target" type="button">Scale target</button>
+<i style="position:fixed;right:0;bottom:0;width:60px;height:60px;background:#f0f"></i>
 <script>
 window.lastScaledClick = null; window.lastScaledMove = null;
 const target = document.getElementById('scaled-target');
@@ -1021,7 +1022,12 @@ async function p1ShotSize(convID) {
     { roomId: convID, tabId, format: 'png' });
   const img = (r.content || []).find((c) => c.type === 'image');
   assert.ok(img?.data, 'screenshot returned no image content');
-  return verifyPNGBuffer(Buffer.from(img.data, 'base64'));
+  const png = Buffer.from(img.data, 'base64');
+  const size = verifyPNGBuffer(png);
+  // The color near the bottom-right corner, clear of a scroll bar: a picture
+  // drawn too small or cut off has the right size but not the page's corner.
+  const corner = execFileSync('magick', ['png:-', '-format', `%[hex:p{${size.width - 40},${size.height - 40}}]`, 'info:'], { input: png, encoding: 'utf8' });
+  return { ...size, corner: corner.slice(0, 6) };
 }
 
 const browserHistoryStep = (convID, delta) => httpJSON(
@@ -1058,7 +1064,7 @@ const browserAnnotateClear = (convID) => httpJSON(
   { method: 'POST', headers: apiHeaders() });
 const browserAnnotateMode = (convID, armed) => httpJSON(
   `${coreOrigin()}/api/conversations/${convID}/browser/annotate/mode`,
-  { method: 'PUT', headers: apiHeaders(), body: JSON.stringify({ armed }) });
+  { method: 'PUT', headers: apiHeaders(), body: JSON.stringify(armed ? { armed, theme: 'dark' } : { armed }) });
 // P327: the region annotate takes the drag's rectangle, the same body
 // the chromedp live-view drag posts.
 const browserAnnotateRegion = (convID, x, y, width, height, marker) => httpJSON(
@@ -1877,13 +1883,14 @@ try {
         scaleOne: atOne.width, scaleOneSlot: atOne.slot, scaleOneDevice: atOne.device,
         scaleBelowOne: belowOne.width, scaleBelowOneSlot: belowOne.slot, scaleBelowOneDevice: belowOne.device,
         scaleOneInput, scaledInput, wheelDeltaY: 300, wheelAtOne, wheelScaled,
-        screenshot: { width: shot.width, height: shot.height,
-          matchesDeviceViewport: shot.width === belowOne.device.width && shot.height === belowOne.device.height },
+        screenshot: { width: shot.width, height: shot.height, corner: shot.corner },
       };
       evidence('p1-scaled-input.json', result);
+      assert.deepEqual([shot.width, shot.height, shot.corner], [belowOne.device.width, belowOne.device.height, 'FF00FF'],
+        `the screenshot of a page scaled to fit is not the whole page: ${JSON.stringify(shot)}`);
       assert.equal(wheelScaled, wheelAtOne,
         `wheel scroll changed under scale: scale 1 ${wheelAtOne}px vs scale ${belowOne.width} ${wheelScaled}px`);
-      return `scale 1 click/hover ${JSON.stringify(scaleOneInput.click)}; scale ${belowOne.width.toFixed(3)} click/hover ${JSON.stringify(scaledInput.click)}; wheel 300 -> ${wheelAtOne}px / ${wheelScaled}px; screenshot ${shot.width}x${shot.height} (device ${belowOne.device.width}x${belowOne.device.height}, exact viewport=${result.screenshot.matchesDeviceViewport})`;
+      return `scale 1 click/hover ${JSON.stringify(scaleOneInput.click)}; scale ${belowOne.width.toFixed(3)} click/hover ${JSON.stringify(scaledInput.click)}; wheel 300 -> ${wheelAtOne}px / ${wheelScaled}px; screenshot ${shot.width}x${shot.height}, whole page`;
     } finally {
       setWindow(1040, 760);
       await setNativeDevice(1280, 800).catch(() => {});
@@ -3431,10 +3438,11 @@ try {
           '!!document.querySelector("[data-native-browser-slot]")').catch(() => false),
         15000, 300);
       // The parked tab still shows its blank document: the strip must
-      // name it "New tab", not "about:blank".
-      await waitFor('blank tab labeled "New tab"', async () =>
+      // name the address it waits on, not "about:blank".
+      const label = JSON.stringify(new URL(origin).host);
+      await waitFor(`parked tab labeled ${label}`, async () =>
         cdpEvaluate(mainPage.webSocketDebuggerUrl,
-          '[...document.querySelectorAll("[role=tab]")].some((b) => b.textContent.trim() === "New tab")').catch(() => false),
+          `[...document.querySelectorAll("[role=tab]")].some((b) => b.textContent.trim() === ${label})`).catch(() => false),
         10000, 300);
       fs.mkdirSync('/tmp/ob3/p366/shots', { recursive: true });
       captureWindow(winId, `/tmp/ob3/p366/shots/p366-${tag}-prompt.png`);

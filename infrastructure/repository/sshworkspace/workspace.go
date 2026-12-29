@@ -18,6 +18,7 @@ import (
 	"github.com/pkg/sftp"
 
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	"github.com/jahrulnr/nusashell/infrastructure/system/patharg"
 )
 
@@ -25,9 +26,12 @@ import (
 type Connection interface {
 	SFTP() (*sftp.Client, error)
 	Home() string
+	// Windows reports whether the target is a Windows OpenSSH host.
+	Windows() bool
 	// RealPath answers an existing path with every link in it followed.
 	RealPath(name string) (string, error)
-	// Output runs a POSIX shell script and returns its stdout.
+	// Output runs a script in the machine's script language and returns
+	// its stdout.
 	Output(ctx context.Context, script string, stdin io.Reader) ([]byte, error)
 }
 
@@ -35,6 +39,10 @@ type Connection interface {
 // dialing when there is none.
 type Remote struct {
 	Connect func(ctx context.Context) (Connection, error)
+	// Windows is what the target's last connect learned; paths methods
+	// that cannot connect read it. Expand always connects first, so the
+	// dialect is known for every call after it.
+	Windows func() bool
 	// Target names the machine in the reference of a file on it.
 	Target string
 }
@@ -44,12 +52,20 @@ var _ drepo.Workspace = Remote{}
 func (r Remote) Paths() drepo.Paths { return paths{r} }
 
 // CheckRoot validates the form only: the folder is opened by the call that
-// needs it, which reports a missing one.
+// needs it, which reports a missing one. Both dialects pass — a POSIX
+// absolute path, a Windows drive path, or a "~\..." spelling of the
+// account's home — because the machine's OS is only known after a connect.
 func (r Remote) CheckRoot(dir string) (string, error) {
-	if dir == "" || dir == "~" || strings.HasPrefix(dir, "~/") {
+	if dir == "" || dir == "~" || strings.HasPrefix(dir, "~/") || strings.HasPrefix(dir, `~\`) {
 		return dir, nil
 	}
-	if strings.ContainsRune(dir, 0) || !path.IsAbs(dir) {
+	if strings.ContainsRune(dir, 0) {
+		return "", fmt.Errorf("%q is not an absolute path on the remote machine", dir)
+	}
+	if valueobject.IsWindowsPath(dir) {
+		return cleanWindowsPath(dir), nil
+	}
+	if !path.IsAbs(dir) {
 		return "", fmt.Errorf("%q is not an absolute path on the remote machine", dir)
 	}
 	return path.Clean(dir), nil
@@ -60,7 +76,7 @@ func (r Remote) Open(ctx context.Context, dir string) (drepo.WorkspaceSession, e
 	if err != nil {
 		return nil, err
 	}
-	dir = expandHome(dir, conn.Home())
+	dir = remoteDir(dir, conn)
 	if !path.IsAbs(dir) {
 		return nil, fmt.Errorf("%q is not an absolute path on the remote machine", dir)
 	}
@@ -80,12 +96,16 @@ func (r Remote) Open(ctx context.Context, dir string) (drepo.WorkspaceSession, e
 
 // OpenAnchor opens the deepest existing folder at or above name.
 func (r Remote) OpenAnchor(ctx context.Context, name string) (drepo.WorkspaceSession, string, error) {
-	if !path.IsAbs(name) {
-		return nil, "", fmt.Errorf("path %q must be absolute", name)
-	}
-	_, files, err := r.files(ctx)
+	conn, files, err := r.files(ctx)
 	if err != nil {
 		return nil, "", err
+	}
+	win := conn.Windows()
+	if win {
+		name = valueobject.WindowsToSFTP(name)
+	}
+	if !path.IsAbs(name) {
+		return nil, "", fmt.Errorf("path %q must be absolute", name)
 	}
 	clean := path.Clean(name)
 	for dir := clean; ; dir = path.Dir(dir) {
@@ -96,14 +116,24 @@ func (r Remote) OpenAnchor(ctx context.Context, name string) (drepo.WorkspaceSes
 			if err != nil {
 				return nil, "", err
 			}
-			rel, _ := relative(dir, clean)
+			rel, _ := relative(dir, clean, win)
 			return s, rel, nil
 		case err != nil && !errors.Is(err, fs.ErrNotExist) && !notDir(err):
 			return nil, "", err
-		case dir == "/":
+		case atRoot(dir, win):
 			return nil, "", fmt.Errorf("no existing folder above %q", clean)
 		}
 	}
+}
+
+// atRoot reports the last folder a climb may stop at: "/" everywhere,
+// and a Windows drive root — "/C:" — on a Windows target, since "/" there
+// is the drive list, not a folder to open.
+func atRoot(dir string, windows bool) bool {
+	if dir == "/" {
+		return true
+	}
+	return windows && len(dir) == 3 && valueobject.IsSFTPDrivePath(dir)
 }
 
 // notDir reports SFTP's plain failure: a server has no code for "a parent
@@ -114,19 +144,27 @@ func notDir(err error) bool {
 }
 
 func (r Remote) OpenHost(ctx context.Context, name string) (io.ReadCloser, fs.FileInfo, error) {
-	if !path.IsAbs(name) {
-		return nil, nil, fmt.Errorf("path %q must be absolute", name)
-	}
-	_, files, err := r.files(ctx)
+	conn, files, err := r.files(ctx)
 	if err != nil {
 		return nil, nil, err
+	}
+	if conn.Windows() {
+		name = valueobject.WindowsToSFTP(name)
+	}
+	if !path.IsAbs(name) {
+		return nil, nil, fmt.Errorf("path %q must be absolute", name)
 	}
 	return openRegular(files, name)
 }
 
 // HostURI names a file on the target. Nothing resolves it: a file that
 // reaches a model or the owner is copied to the owner's machine first.
-func (r Remote) HostURI(name string) string { return "ssh://" + r.Target + path.Clean("/"+name) }
+func (r Remote) HostURI(name string) string {
+	if r.Windows != nil && r.Windows() {
+		name = valueobject.WindowsToSFTP(name)
+	}
+	return "ssh://" + r.Target + path.Clean("/"+name)
+}
 
 func (r Remote) files(ctx context.Context) (Connection, *sftp.Client, error) {
 	conn, err := r.Connect(ctx)
@@ -167,7 +205,7 @@ func (s *session) at(name string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if _, inside := relative(s.real, real); !inside {
+		if _, inside := relative(s.real, real, s.conn.Windows()); !inside {
 			return "", &fs.PathError{Op: "open", Path: name, Err: errors.New("path escapes the folder")}
 		}
 		break
@@ -381,29 +419,117 @@ func (d *folder) ReadDir(n int) ([]fs.DirEntry, error) {
 	return out, nil
 }
 
-// paths is the remote machine's path language: POSIX, with ~ as the remote
-// account's home.
+// paths is the remote machine's path language: POSIX with ~ as the
+// account's home, or Windows drive paths when the target is Windows. The
+// model and the owner always see the native spelling; the SFTP server's
+// /C:/... form exists only inside this package.
 type paths struct{ r Remote }
 
+func (p paths) win() bool { return p.r.Windows != nil && p.r.Windows() }
+
 func (p paths) Expand(ctx context.Context, name string) (string, error) {
-	home := ""
-	if strings.HasPrefix(name, "~") {
-		conn, err := p.r.Connect(ctx)
+	// The dialect decides the rules, so the connection is learned first —
+	// for every path, not only the ~ ones.
+	conn, err := p.r.Connect(ctx)
+	if err != nil {
+		return "", err
+	}
+	if conn.Windows() {
+		out, err := patharg.ExpandWindows(valueobject.SFTPToWindows(conn.Home()), name)
 		if err != nil {
 			return "", err
 		}
+		if !valueobject.IsWindowsPath(out) && !valueobject.IsSFTPDrivePath(out) && !path.IsAbs(out) {
+			// A relative name's separators are the session's, which are "/".
+			out = strings.ReplaceAll(out, `\`, "/")
+		}
+		return out, nil
+	}
+	home := ""
+	if strings.HasPrefix(name, "~") {
 		home = conn.Home()
 	}
 	return patharg.ExpandPOSIX(home, name)
 }
 
-func (paths) IsAbs(name string) bool                 { return path.IsAbs(name) }
-func (paths) Clean(name string) string               { return path.Clean(name) }
-func (paths) Join(elem ...string) string             { return path.Join(elem...) }
-func (paths) Dir(name string) string                 { return path.Dir(name) }
-func (paths) Base(name string) string                { return path.Base(name) }
-func (paths) ToSlash(name string) string             { return name }
-func (paths) Rel(base, target string) (string, bool) { return relative(base, target) }
+func (p paths) IsAbs(name string) bool {
+	return path.IsAbs(name) || (p.win() && valueobject.IsWindowsPath(name))
+}
+
+func (p paths) Clean(name string) string {
+	if !p.win() {
+		return path.Clean(name)
+	}
+	switch {
+	case valueobject.IsWindowsPath(name):
+		return cleanWindowsPath(name)
+	case valueobject.IsSFTPDrivePath(name):
+		return cleanWindowsPath(valueobject.SFTPToWindows(path.Clean(name)))
+	default:
+		return path.Clean(strings.ReplaceAll(name, `\`, "/"))
+	}
+}
+
+func (p paths) Join(elem ...string) string {
+	if !p.win() {
+		return path.Join(elem...)
+	}
+	// path.Join knows "/" only; a "..\x" element would stay literal.
+	conv := make([]string, len(elem))
+	for i, e := range elem {
+		conv[i] = strings.ReplaceAll(e, `\`, "/")
+	}
+	joined := path.Join(conv...)
+	if valueobject.IsWindowsPath(joined) || valueobject.IsSFTPDrivePath(joined) {
+		return cleanWindowsPath(valueobject.SFTPToWindows(joined))
+	}
+	return joined
+}
+
+func (p paths) Dir(name string) string {
+	if p.win() && (valueobject.IsWindowsPath(name) || valueobject.IsSFTPDrivePath(name)) {
+		native := strings.ReplaceAll(valueobject.SFTPToWindows(name), "/", `\`)
+		rest := strings.TrimLeft(native[2:], `\`)
+		if i := strings.LastIndexByte(rest, '\\'); i >= 0 {
+			return strings.ToUpper(native[:1]) + `:\` + rest[:i]
+		}
+		return strings.ToUpper(native[:1]) + `:\`
+	}
+	if p.win() {
+		return path.Dir(strings.ReplaceAll(name, `\`, "/"))
+	}
+	return path.Dir(name)
+}
+
+func (p paths) Base(name string) string {
+	if p.win() && (valueobject.IsWindowsPath(name) || valueobject.IsSFTPDrivePath(name)) {
+		native := strings.ReplaceAll(valueobject.SFTPToWindows(name), "/", `\`)
+		if i := strings.LastIndexByte(native, '\\'); i >= 0 {
+			return native[i+1:]
+		}
+		return native
+	}
+	if p.win() {
+		return path.Base(strings.ReplaceAll(name, `\`, "/"))
+	}
+	return path.Base(name)
+}
+
+func (p paths) ToSlash(name string) string {
+	if p.win() {
+		return strings.ReplaceAll(name, `\`, "/")
+	}
+	return name
+}
+
+// Rel answers target as seen from base, "/"-joined and — on Windows —
+// compared without case, the way the filesystem reads it.
+func (p paths) Rel(base, target string) (string, bool) {
+	if !p.win() {
+		return relative(base, target, false)
+	}
+	return relative(valueobject.WindowsToSFTP(base), valueobject.WindowsToSFTP(target), true)
+}
 
 func expandHome(name, home string) string {
 	switch {
@@ -415,15 +541,52 @@ func expandHome(name, home string) string {
 	return name
 }
 
+// expandHomeWindows is expandHome for a Windows target: "~\x" counts as
+// much as "~/x", and the answer stays in the SFTP server's spelling.
+func expandHomeWindows(name, home string) string {
+	switch {
+	case name == "" || name == "~":
+		return home
+	case strings.HasPrefix(name, "~/") || strings.HasPrefix(name, `~\`):
+		return path.Join(home, strings.ReplaceAll(name[2:], `\`, "/"))
+	}
+	return name
+}
+
+// remoteDir answers dir in the SFTP server's spelling: ~ becomes the
+// account's home, and a native Windows path its /C:/... form.
+func remoteDir(dir string, conn Connection) string {
+	if conn.Windows() {
+		return valueobject.WindowsToSFTP(expandHomeWindows(dir, conn.Home()))
+	}
+	return expandHome(dir, conn.Home())
+}
+
+// cleanWindowsPath is the canonical native spelling of a drive path:
+// upper-case drive letter, backslashes, "." and ".." resolved.
+func cleanWindowsPath(dir string) string {
+	drive := strings.ToUpper(dir[:1]) + ":"
+	rest := path.Clean("/" + strings.ReplaceAll(dir[3:], `\`, "/"))
+	return drive + `\` + strings.ReplaceAll(strings.TrimPrefix(rest, "/"), "/", `\`)
+}
+
 // relative answers target as seen from base, and whether it is base or
-// inside it. Both are absolute.
-func relative(base, target string) (string, bool) {
+// inside it. Both are absolute; fold compares without case, the way a
+// Windows filesystem reads its paths.
+func relative(base, target string, fold bool) (string, bool) {
 	base, target = path.Clean(base), path.Clean(target)
-	if target == base {
+	same := func(x, y string) bool {
+		if fold {
+			return strings.EqualFold(x, y)
+		}
+		return x == y
+	}
+	if same(target, base) {
 		return ".", true
 	}
-	if rel, ok := strings.CutPrefix(target, strings.TrimSuffix(base, "/")+"/"); ok {
-		return rel, true
+	prefix := strings.TrimSuffix(base, "/") + "/"
+	if len(target) > len(prefix) && same(target[:len(prefix)], prefix) {
+		return target[len(prefix):], true
 	}
 	return "", false
 }

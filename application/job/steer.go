@@ -97,6 +97,10 @@ type steeringEntry struct {
 	input   valueobject.UserInput
 	receipt *SteeringReceipt
 	record  *entity.Message
+	// judged marks an entry whose UserPromptSubmit hooks already ran, so the
+	// follow-up claim never judges one message twice (ADR-0023 §8). requeue
+	// carries it along.
+	judged bool
 }
 
 // SteeringInput is the exact-turn mid-turn input mailbox shared by the
@@ -139,6 +143,17 @@ func NewSteeringInput() *SteeringInput { return &SteeringInput{} }
 // input fits right now. It is a preflight for accept paths that must not write
 // before a refusal; SubmitBefore still enforces the same decision atomically.
 func (s *SteeringInput) Available(limit int) (open, room bool) { return s.available(limit) }
+
+// waiting reports whether an input still waits in the mailbox — the steered
+// message a Stop hook steps behind (ADR-0023 §8).
+func (s *SteeringInput) waiting() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.pending) > 0
+}
 
 // available is Available's lock-covered body, for jobs that already know their
 // capacity.

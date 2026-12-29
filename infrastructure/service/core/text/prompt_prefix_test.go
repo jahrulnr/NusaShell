@@ -128,6 +128,17 @@ func TestEveryWireKeepsTheSentPrefix(t *testing.T) {
 				}
 				conv.Append(m)
 			}
+			// remind appends one harness reminder the way a lifecycle hook's
+			// context lands (ADR-0023 §7): a user-role harness line whose text
+			// is a <system-reminder> record.
+			remind := func(name, body string) {
+				m, err := entity.NewUserMessage(valueobject.UserInput{Text: entity.ReminderText(entity.RecordReminder(name, body))})
+				if err != nil {
+					t.Fatal(err)
+				}
+				m.SetUserType(enum.LLMUserTypeHarness)
+				conv.Append(m)
+			}
 			say("start")
 			tone, err := valueobject.NewAttachment("file://"+filepath.Join(root, "tone.wav"), "audio/wav")
 			if err != nil {
@@ -165,8 +176,34 @@ func TestEveryWireKeepsTheSentPrefix(t *testing.T) {
 				att, _ := valueobject.NewAttachment("file://"+path, "image/png")
 				att.SetName(filepath.Base(path))
 				last := conv.Last()
-				_ = last.SetToolOutput(calls[0].ID(), fmt.Sprintf("saw %d", n))
-				last.SetToolOutputAttachments(calls[0].ID(), []valueobject.Attachment{att, tone})
+				if n == 2 {
+					// A PreToolUse block is the call's own failed result, and
+					// the context a tool hook added is one reminder after the
+					// step's results: both are appended history, never a
+					// rewrite of what was sent.
+					_ = last.SetToolOutput(calls[0].ID(), "error: a PreToolUse hook blocked this call: exec is off")
+					_ = last.SetToolFailed(calls[0].ID(), true)
+					remind("hook:PostToolUse", "The owner's hook added this about the tool results above:\n\nexec: tests fail")
+				} else {
+					_ = last.SetToolOutput(calls[0].ID(), fmt.Sprintf("saw %d", n))
+					last.SetToolOutputAttachments(calls[0].ID(), []valueobject.Attachment{att, tone})
+				}
+				if n == 1 {
+					// The context a UserPromptSubmit hook added for the
+					// message sits right after it.
+					remind("hook:UserPromptSubmit", "The owner's hook added this for the message above:\n\nbranch: main")
+				}
+				if n == 4 {
+					// A Stop hook sends the turn on: the finished reply and
+					// the reminder that follows it are ordinary appends.
+					done, err := entity.NewMessage(enum.RoleAssistant, "I am done")
+					if err != nil {
+						t.Fatal(err)
+					}
+					done.SetFinishReason(enum.FinishReasonStop)
+					conv.Append(done)
+					remind("hook:Stop", "The owner's Stop hook asks you to keep going before you finish:\n\ntests still fail")
+				}
 				if n%3 == 0 {
 					say(fmt.Sprintf("also check %d", n))
 				}

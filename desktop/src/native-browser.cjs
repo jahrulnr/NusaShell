@@ -1892,14 +1892,31 @@ class NativeBrowser {
       // An on-screen tab keeps the single bounded capture; any other
       // tab is captured inside the stash, which gives the page a real
       // size and a frame Chromium will paint.
-      const image = this.#onScreen(tab)
-        ? await deadline(tab.contents.capturePage(), OPERATION_TIMEOUT_MS)
-        : await this.#captureStashed(tab);
-      if (image.isEmpty()) throw new BrowserToolError('capture_failed: The native tab has no frame to capture');
-      const data = format === 'jpeg' ? image.toJPEG(75) : image.toPNG();
+      const data = this.#onScreen(tab)
+        ? await this.#frame(tab, format, 75, OPERATION_TIMEOUT_MS)
+        : await this.#captureStashed(tab, format);
+      if (!data) throw new BrowserToolError('capture_failed: The native tab has no frame to capture');
       if (data.length > MAX_PNG_BYTES) throw new BrowserToolError('capture_too_large: Resize the tab and try again');
       return { data, mimeType: format === 'jpeg' ? 'image/jpeg' : 'image/png' };
     });
+  }
+
+  // #frame encodes the tab's current picture, or resolves null when it has
+  // none. capturePage sizes its image to the page's viewport but copies the
+  // pixels as they are drawn, so a page drawn at a scale comes out shrunk
+  // into a corner or cut off, and a point read off the image misses its
+  // target. DevTools draws the page at its own size for the shot. That
+  // shows in the pane for a frame or two, so an unscaled page keeps
+  // capturePage.
+  async #frame(tab, format, quality, ms) {
+    if ((tab.appliedScale ?? 1) === 1) {
+      const image = await deadline(tab.contents.capturePage(), ms);
+      if (image.isEmpty()) return null;
+      return format === 'jpeg' ? image.toJPEG(quality) : image.toPNG();
+    }
+    const shot = await this.#send(tab, 'Page.captureScreenshot',
+      format === 'jpeg' ? { format, quality } : { format }, ms);
+    return shot?.data ? Buffer.from(shot.data, 'base64') : null;
   }
 
   // #captureStashed captures a tab that is not on screen. The view sits
@@ -1909,24 +1926,24 @@ class NativeBrowser {
   // until the whole-capture limit. A tab parked on a sign-in prompt runs
   // no script and draws nothing new, so its last frame is taken as it
   // is.
-  async #captureStashed(tab) {
+  async #captureStashed(tab, format) {
     const end = Date.now() + this.#stashCaptureMs;
     for (;;) {
       if (tab.contents.isDestroyed()) {
         throw new BrowserToolError('tab_not_found: No native browser tab with that ID in this room');
       }
       if (!this.#onScreen(tab)) await this.#stash(tab);
-      let image = null;
+      let data = null;
       try {
         if (!tab.authPrompt) {
           await this.#send(tab, 'Runtime.evaluate',
             { expression: FRAMES_DRAWN, awaitPromise: true }, this.#stashAttemptMs);
         }
-        image = await deadline(tab.contents.capturePage(), this.#stashAttemptMs);
+        data = await this.#frame(tab, format, 75, this.#stashAttemptMs);
       } catch {
         // An unanswered or refused attempt is retried like an empty one.
       }
-      if (image && !image.isEmpty()) return image;
+      if (data) return data;
       if (Date.now() >= end) {
         throw new BrowserToolError('capture_failed: The native tab has no frame to capture');
       }
@@ -2166,12 +2183,12 @@ class NativeBrowser {
   async #cover(tab, placement, probe, zoomFactor, run) {
     const z = Number.isFinite(zoomFactor) && zoomFactor > 0 ? zoomFactor : 1;
     try {
-      const image = await deadline(tab.contents.capturePage(), STILL_TIMEOUT_MS);
-      if (!image.isEmpty() && this.#covering === run) {
+      const still = await this.#frame(tab, 'jpeg', 90, STILL_TIMEOUT_MS);
+      if (still && this.#covering === run) {
         this.#still = tab.id;
         await deadline(this.#hostJS(stillPaint({
           tabId: tab.id,
-          url: 'data:image/jpeg;base64,' + image.toJPEG(90).toString('base64'),
+          url: 'data:image/jpeg;base64,' + still.toString('base64'),
           width: placement.bounds.width / z,
           height: placement.bounds.height / z,
           x: placement.bounds.x / z - probe.x,

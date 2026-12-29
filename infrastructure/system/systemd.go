@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 )
 
 // systemd is the Service over `systemctl --user` — user units under
@@ -305,6 +307,18 @@ func (s systemd) PersistAcrossLogout() error {
 	}
 	return fmt.Errorf("linger was not enabled: %s — enable it with: sudo loginctl enable-linger %s", reason, target)
 }
+
+// StartsAt: a user unit starts with the user's login session — or as soon
+// as loginctl linger keeps a manager up for them.
+func (systemd) StartsAt() string { return "login" }
+
+// RestartsOnExit: Restart=on-failure leaves a clean exit stopped, so
+// ending the unit's process is a stop the manager keeps.
+func (systemd) RestartsOnExit(string) bool { return false }
+
+// WorkloadBlock answers the host's delegation diagnosis for the commands
+// the unit would run: the same cheap facts check the install prints.
+func (systemd) WorkloadBlock() *dservice.WorkloadBlock { return WorkloadBlock() }
 
 // run wraps a systemctl call into an error carrying its output.
 func (systemd) run(args ...string) error {

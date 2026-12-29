@@ -10,16 +10,17 @@ import (
 // Plugin is an installed package. Files on disk are the component source of
 // truth; this aggregate is identity, origin, state, and hydration health.
 type Plugin struct {
-	id          valueobject.PluginID
-	version     string
-	source      valueobject.PluginSource
-	dir         string
-	manifest    valueobject.PluginManifest
-	enabled     bool
-	config      valueobject.PluginConfigValues
-	problem     string
-	installedAt time.Time
-	updatedAt   time.Time
+	id            valueobject.PluginID
+	version       string
+	source        valueobject.PluginSource
+	dir           string
+	manifest      valueobject.PluginManifest
+	enabled       bool
+	config        valueobject.PluginConfigValues
+	problem       string
+	hooksApproved string
+	installedAt   time.Time
+	updatedAt     time.Time
 }
 
 func NewPlugin(id valueobject.PluginID, version string, source valueobject.PluginSource, now time.Time) (*Plugin, error) {
@@ -71,6 +72,25 @@ func (p *Plugin) MissingConfig(values valueobject.PluginConfigValues) []string {
 func (p *Plugin) Enable()  { p.enabled = true }
 func (p *Plugin) Disable() { p.enabled = false }
 
+// AllowHooks records the digest of the package content the owner allowed the
+// plugin's hooks for (ADR-0023 §9). The answer holds for that content alone:
+// a change to the files makes it stale, and HooksAllowed says so.
+func (p *Plugin) AllowHooks(digest string) { p.hooksApproved = digest }
+
+// StopHooks withdraws the hooks answer: the plugin's hooks run no more until
+// the owner allows them again.
+func (p *Plugin) StopHooks() { p.hooksApproved = "" }
+
+// HooksApproved is the content digest the owner allowed the plugin's hooks
+// for; "" means its hooks are not allowed.
+func (p *Plugin) HooksApproved() string { return p.hooksApproved }
+
+// HooksAllowed reports whether the plugin's hooks may run for the content its
+// files hash to now: an answer exists and is for exactly that digest.
+func (p *Plugin) HooksAllowed(digest string) bool {
+	return p.hooksApproved != "" && p.hooksApproved == digest
+}
+
 // SetConfig replaces the non-sensitive user-config values stored with the plugin.
 func (p *Plugin) SetConfig(config valueobject.PluginConfigValues) { p.config = config }
 
@@ -90,9 +110,10 @@ func (p *Plugin) Hydrate(dir string, manifest valueobject.PluginManifest, proble
 	p.dir, p.manifest, p.problem = dir, manifest, problem
 }
 
-// HydrateState is the repository-only state restoration path.
-func (p *Plugin) HydrateState(enabled bool, installedAt, updatedAt time.Time) {
-	p.enabled, p.installedAt, p.updatedAt = enabled, installedAt, updatedAt
+// HydrateState is the repository-only state restoration path; hooksApproved
+// carries the content digest the owner allowed the plugin's hooks for, or "".
+func (p *Plugin) HydrateState(enabled bool, installedAt, updatedAt time.Time, hooksApproved string) {
+	p.enabled, p.installedAt, p.updatedAt, p.hooksApproved = enabled, installedAt, updatedAt, hooksApproved
 }
 
 // PluginMarketplace is a fetched marketplace catalog. Files on disk are the

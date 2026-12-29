@@ -47,6 +47,12 @@ type InputQueue interface {
 	// answer is already-consumed.
 	Recall(ctx context.Context, inputID string, at time.Time) error
 
+	// RecallClaimed withdraws a claimed record whose message a hook refused
+	// before its line was stored (ADR-0023 §6): the words never reached the
+	// model, and the record leaves the queue as recalled. A record not in
+	// claimed fails with entity.ErrInputTransition.
+	RecallClaimed(ctx context.Context, inputID string, at time.Time) error
+
 	// Resume returns a held record to waiting at its original sequence
 	// position.
 	Resume(ctx context.Context, inputID string) error

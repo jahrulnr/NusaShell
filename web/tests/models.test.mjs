@@ -6,9 +6,11 @@ import { parseCompositeModelId, shortModelName, groupCatalogModels, modelRowId, 
 import { installDOM, doc, Ev } from './dom.mjs';
 import { html, render } from '/vendor/preact/htm-preact.mjs';
 import { state } from '../lib/store.js';
-import { Models, ROLES } from '../components/models.js';
+import { Models } from '../components/models.js';
 import { resetModelPresets } from '../lib/modelpresets.js';
-import { ACP_CONTACT_NOTICE, ROLE_NEEDS_PROVIDER, ROLE_OFF, STUDIO_NEEDS_PROVIDER } from '../lib/disclosures.js';
+import { offlineSnapshot, resetOffline } from '../lib/offline.js';
+import { openSetting } from '../lib/settings-target.js';
+import { ACP_CONTACT_DETAIL, ACP_CONTACT_RISK, ROLE_OFF } from '../lib/disclosures.js';
 
 installDOM();
 
@@ -257,16 +259,12 @@ test('a fresh install offers free or local connections on every role nothing can
   for (const title of ['New threads', 'Chat channels', 'Utility', 'Guard', 'Embedding', 'Rerank', 'Vision']) {
     assert.ok(roleCard(title)?.textContent.includes('Free or local provider connections'), `${title} does not offer the presets`);
   }
-  assert.ok(roleCard('Utility').textContent.includes('a text model'), 'the utility line names its kind');
-  assert.ok(roleCard('Guard').textContent.includes('a decision model'), 'the guard line names its kind');
-  assert.ok(roleCard('Embedding').textContent.includes('an embedding model'), 'the article follows the kind');
-  assert.ok(roleCard('Vision').textContent.includes('a model that can read images'), 'vision names the modality it needs');
-
   // One memoized fetch serves every card on the page.
   await until(() => calls.some((c) => c.url === '/api/model-presets'), 'the preset fetch never happened');
   await sleep(20); // let every card's effect ask for the same memoized promise
   assert.equal(calls.filter((c) => c.url === '/api/model-presets').length, 1, 'the presets are fetched once for all cards');
-
+  // The offer no longer explains kinds; the popover carries the one
+  // remaining line about picking the model afterwards.
   const utility = roleCard('Utility');
   const offerBtn = [...utility.querySelectorAll('button')].find((b) => b.textContent.includes('Free or local provider connections'));
   assert.ok(offerBtn, 'the utility offer button is missing');
@@ -278,6 +276,9 @@ test('a fresh install offers free or local connections on every role nothing can
   await until(() => [...utility.querySelectorAll('a')].filter((a) => a.textContent.trim() === 'Connect').length === 4,
     'the preset links never opened');
   assert.equal(offerBtn.getAttribute('aria-expanded'), 'true');
+  assert.ok(utility.querySelector('[role="dialog"]')?.textContent.includes('You still pick the model here afterwards.'),
+    'the popover lost its pick-the-model line');
+  assert.ok(!utility.textContent.includes('Connecting one adds a provider'), 'the old explainer paragraph survived');
   const links = [...utility.querySelectorAll('a')].filter((a) => a.textContent.trim() === 'Connect');
   assert.deepEqual(links.map((a) => a.getAttribute('href')).sort(), [
     '#/settings/providers/new',
@@ -307,17 +308,19 @@ test('a provider that fits a role hides its offer; roles it cannot fill keep it'
   assert.equal(calls.filter((c) => c.url === '/api/model-presets').length, 1, 'the presets are fetched once for all cards');
 });
 
-test('an agent-only install still offers presets to the provider-only roles', async () => {
+test('an agent-only install locks the provider-only roles, so no card offers presets', async () => {
   modelsApi({ data: PRESETS });
   state.agents = { items: [{ id: 'claude', name: 'Claude' }], status: 'ready', error: null };
   mountModels();
-  await until(() => roleCard('Guard')?.textContent.includes('Free or local provider connections'), 'the offer never rendered without a provider');
+  await until(() => providerBlock(), 'the provider block never rendered');
+  await sleep(50); // let the preset fetch settle before asserting absence
 
+  // Guard, Embedding, Rerank, and Vision are chips in the block now — no
+  // card exists to carry the offer, and the agent-served cards never had one.
+  assert.ok(!doc.body.textContent.includes('Free or local provider connections'),
+    'a locked or agent-served role still offers presets');
   for (const title of ['Guard', 'Embedding', 'Rerank', 'Vision']) {
-    assert.ok(roleCard(title)?.textContent.includes('Free or local provider connections'), `${title} cannot be served by the agent`);
-  }
-  for (const title of ['New threads', 'Chat channels', 'Utility']) {
-    assert.ok(!roleCard(title)?.textContent.includes('Free or local provider connections'), `${title} is served by the agent`);
+    assert.equal(roleCard(title), undefined, `${title} kept a card on an agent-only install`);
   }
 });
 
@@ -406,7 +409,7 @@ test('a provider list that failed to read does not offer free models', async () 
   // Unknown is not empty: a failed read must not be read as "nothing connected".
   state.providers = { items: [], status: 'error', error: 'providers down' };
   mountModels();
-  await until(() => doc.body.textContent.includes('Small jobs for the app'), 'the utility card never rendered');
+  await until(() => doc.body.textContent.includes('Names threads, drafts commit messages'), 'the utility card never rendered');
   await sleep(50);
 
   assert.ok(!doc.body.textContent.includes('Free or local provider connections'), 'a failed provider read hides every offer');
@@ -464,9 +467,9 @@ test('the free filter empties a role with no declared-free model, writes nothing
     status: 'ready', error: null,
   };
   mountModels();
-  await until(() => doc.body.textContent.includes('Small jobs for the app'), 'the utility card never rendered');
+  await until(() => doc.body.textContent.includes('Names threads, drafts commit messages'), 'the utility card never rendered');
 
-  const utilityNow = () => [...doc.querySelectorAll('section')].find((s) => s.textContent.includes('Small jobs for the app'));
+  const utilityNow = () => [...doc.querySelectorAll('section')].find((s) => s.textContent.includes('Names threads, drafts commit messages'));
   const freeBoxNow = () => [...utilityNow().querySelectorAll('button')].find((b) => b.textContent.includes('Free models only'));
   const utility = utilityNow();
   const freeBox = freeBoxNow();
@@ -507,7 +510,7 @@ test('unassigned text-tab cards state what stops, guard in warn and the rest fai
     status: 'ready', error: null,
   };
   mountModels();
-  await until(() => doc.body.textContent.includes('Small jobs for the app'), 'the models page never rendered');
+  await until(() => doc.body.textContent.includes('Names threads, drafts commit messages'), 'the models page never rendered');
 
   for (const [title, id] of [['Utility', 'utility'], ['Guard', 'guard'], ['Embedding', 'embedding'], ['Rerank', 'rerank'], ['Vision', 'vision']]) {
     const line = roleOffLine(title);
@@ -528,36 +531,40 @@ test('unassigned text-tab cards state what stops, guard in warn and the rest fai
   assert.ok(roleOffLine('Embedding'), 'an unassigned role lost its off line');
 });
 
-test('the audio tab intro and cards carry the speech and transcription consequences', async () => {
+test('the audio tab intro is one short line; the cards carry the off consequences', async () => {
   mockApi({ 'GET /api/settings': { models: {} }, 'GET /api/model-presets': { data: [] } });
   mountModels('audio');
   await until(() => roleCard('Speech to text'), 'the audio tab never rendered');
 
   const intro = tabIntro();
   assert.ok(intro, 'the audio tab has no intro paragraph');
-  assert.ok(intro.textContent.includes(ROLE_OFF.speech), 'the audio intro names what Speech off costs');
-  assert.ok(intro.textContent.includes(ROLE_OFF.transcription), 'the audio intro names what Speech to text off costs');
+  assert.ok(intro.textContent.includes('Used for voice input, reading aloud, and music.'), 'the audio intro kept its old copy');
+  for (const id of ['speech', 'transcription', 'music']) {
+    assert.ok(!intro.textContent.includes(ROLE_OFF[id]), `the audio intro repeats the ${id} off line`);
+  }
   assert.equal(roleOffLine('Speech')?.textContent.trim(), ROLE_OFF.speech);
   assert.equal(roleOffLine('Speech to text')?.textContent.trim(), ROLE_OFF.transcription);
 });
 
-test('the image and video tab intros reuse the same off sentences as the cards', async () => {
+test('the image and video tab intros are one short line each', async () => {
   mockApi({ 'GET /api/settings': { models: {} }, 'GET /api/model-presets': { data: [] } });
   mountModels('image');
   await until(() => roleCard('Image'), 'the image tab never rendered');
   let intro = tabIntro();
-  assert.ok(intro?.textContent.includes(ROLE_OFF.image), 'the image intro names what off costs');
+  assert.ok(intro?.textContent.includes('Used when a thread asks for an image.'), 'the image intro kept its old copy');
+  assert.ok(!intro.textContent.includes(ROLE_OFF.image), 'the image intro repeats the off line');
   assert.equal(roleOffLine('Image')?.textContent.trim(), ROLE_OFF.image);
 
   render(null, host);
   mountModels('video');
   await until(() => roleCard('Video'), 'the video tab never rendered');
   intro = tabIntro();
-  assert.ok(intro?.textContent.includes(ROLE_OFF.video), 'the video intro names what off costs');
+  assert.ok(intro?.textContent.includes('Used when a thread asks for a video.'), 'the video intro kept its old copy');
+  assert.ok(!intro.textContent.includes(ROLE_OFF.video), 'the video intro repeats the off line');
   assert.equal(roleOffLine('Video')?.textContent.trim(), ROLE_OFF.video);
 });
 
-test('the chat role card warns with the shared ACP sentence when it serves an agent', async () => {
+test('the chat role card warns with the risk line and keeps the detail in a disclosure', async () => {
   mockApi({
     'GET /api/settings': { models: { chat: { agent: 'claude' } } },
     'GET /api/model-presets': { data: [] },
@@ -568,9 +575,16 @@ test('the chat role card warns with the shared ACP sentence when it serves an ag
   mountModels();
   await until(() => doc.body.textContent.includes('ACP permissions:'), 'the chat card never warned');
 
-  const notice = [...doc.querySelectorAll('p')].find((p) => p.textContent.includes('ACP permissions:'));
-  assert.equal(notice.textContent.trim().replace(/^ACP permissions:\s*/, ''), ACP_CONTACT_NOTICE,
-    'the chat card renders the shared sentence word for word');
+  const warn = [...doc.querySelectorAll('p')].find((p) => p.textContent.includes('ACP permissions:'));
+  assert.ok(warn.textContent.includes(ACP_CONTACT_RISK), 'the warn line does not carry the risk sentence');
+  assert.ok(!warn.textContent.includes(ACP_CONTACT_DETAIL.slice(0, 30)), 'the detail leaked out of its disclosure');
+  const toggle = [...roleCard('Chat channels').querySelectorAll('button')]
+    .find((b) => b.textContent.includes('How NusaShell handles contacts'));
+  assert.ok(toggle, 'the detail disclosure is missing');
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false', 'the detail disclosure starts closed');
+  toggle.click();
+  await until(() => roleCard('Chat channels').textContent.includes(ACP_CONTACT_DETAIL),
+    'the disclosure never revealed the detail');
 });
 
 // A saved binding whose model the catalog no longer lists is not "off": the
@@ -596,34 +610,78 @@ test('a saved model missing from the catalog stays selectable as (not found) and
   assert.ok(!roleCard('Utility').textContent.includes('Free or local provider connections'), 'a saved binding was offered presets');
 });
 
-// ---------- the agent-only summary (#134) ----------
+// ---------- the agent-only layout (#134) ----------
 
 // The dom shim's selector parser splits on whitespace, so an aria-label
 // value with spaces cannot be selected — match the attribute in JS instead.
-const noProviderSummary = () => [...doc.querySelectorAll('section')]
-  .find((s) => s.getAttribute('aria-label') === 'No API provider connected') || null;
+const providerBlock = () => [...doc.querySelectorAll('section')]
+  .find((s) => s.getAttribute('aria-label') === 'Needs an API provider') || null;
 const oneAgent = () => { state.agents = { items: [{ id: 'claude', name: 'Claude' }], status: 'ready', error: null }; };
-const TAB_HREF = { text: '#/settings/models', image: '#/settings/models/image', video: '#/settings/models/video', audio: '#/settings/models/audio' };
+const OFFLINE_STATUS = (stt = {}, tts = {}) => ({
+  platform: 'linux/amd64',
+  stt: { supported: true, engineInstalled: false, models: [], selectedModel: '', language: 'auto', ready: false, installing: false, ...stt },
+  tts: { supported: true, engineInstalled: false, pythonFound: true, pythonVersion: '3.12.8', voices: [], selectedVoice: '', ready: false, installing: false, ...tts },
+});
 
-test('zero providers and one agent lists every provider-only role, utility, and studio', async () => {
+test('agent-only Text shows the three agent cards and one block naming the rest', async () => {
   modelsApi({ data: [] });
   oneAgent();
   mountModels();
-  await until(() => noProviderSummary(), 'the agent-only summary never rendered');
+  await until(() => providerBlock(), 'the provider block never rendered');
 
-  const text = noProviderSummary().textContent;
-  for (const id of ['guard', 'embedding', 'rerank', 'vision', 'image', 'video', 'speech', 'transcription', 'utility']) {
-    assert.ok(text.includes(ROLE_OFF[id]), `the summary misses the ${id} line`);
+  for (const title of ['New threads', 'Chat channels', 'Utility']) {
+    assert.ok(roleCard(title), `${title} lost its card on an agent-only install`);
   }
-  assert.ok(text.includes(STUDIO_NEEDS_PROVIDER), 'the studio line is missing');
-  assert.ok(text.includes('Settings → Providers'), 'the closing pointer is missing');
-  // threads and chat run on agents — they are never listed as unavailable.
-  for (const title of ['New threads', 'Chat channels']) {
-    assert.ok(![...noProviderSummary().querySelectorAll('a')].some((a) => a.textContent.includes(title)), `${title} must not be listed`);
+  for (const title of ['Skill review', 'Skill builder', 'Guard', 'Embedding', 'Rerank', 'Vision']) {
+    assert.equal(roleCard(title), undefined, `${title} kept a card it cannot use`);
+  }
+  const block = providerBlock();
+  assert.ok(block.textContent.includes('Agents cannot do these jobs.'), 'the block lost its consequence line');
+  assert.ok([...block.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Connect a provider'),
+    'the block lost its Connect a provider button');
+  const chips = [...block.querySelectorAll('li[data-setting-row]')].map((li) => li.textContent.trim());
+  assert.deepEqual(chips.sort(), ['Embedding', 'Guard', 'Rerank', 'Skill builder', 'Skill review', 'Vision'].sort(),
+    'the block chips drifted from the locked text roles');
+});
+
+test('agent-only Image and Video tabs show only the block', async () => {
+  modelsApi({ data: [] });
+  oneAgent();
+  for (const tab of ['image', 'video']) {
+    if (host) render(null, host);
+    mountModels(tab);
+    await until(() => providerBlock(), `the ${tab} tab never rendered its block`);
+    assert.equal(tabIntro(), undefined, `the ${tab} tab kept an intro above the block`);
+    assert.equal(roleCard(tab === 'image' ? 'Image' : 'Video'), undefined, `the ${tab} card rendered without a provider`);
+    const chips = [...providerBlock().querySelectorAll('li[data-setting-row]')].map((li) => li.textContent.trim());
+    assert.deepEqual(chips, [tab === 'image' ? 'Image' : 'Video'], `the ${tab} block names the wrong roles`);
+    assert.ok(providerBlock().textContent.includes('Agents cannot do this job.'),
+      `the ${tab} block kept the plural copy for a single locked role`);
   }
 });
 
-test('one connected provider hides the summary', async () => {
+test('agent-only Audio: an installed offline model lifts Speech to text out of the block', async () => {
+  resetOffline();
+  mockApi({
+    'GET /api/settings': {},
+    'GET /api/model-presets': { data: [] },
+    'GET /api/media/offline': OFFLINE_STATUS({
+      engineInstalled: true, ready: true, selectedModel: 'ggml-tiny',
+      models: [{ id: 'ggml-tiny', label: 'Whisper tiny', sizeBytes: 1, installed: true }],
+    }),
+  });
+  oneAgent();
+  mountModels('audio');
+  await until(() => providerBlock(), 'the audio provider block never rendered');
+  await until(() => offlineSnapshot().status === 'ready', 'the offline snapshot never loaded');
+  await until(() => roleCard('Speech to text'), 'the installed offline model never lifted the card');
+
+  assert.ok(doc.body.textContent.includes('Offline speech-to-text'), 'the offline tile is missing');
+  const chips = [...providerBlock().querySelectorAll('li[data-setting-row]')].map((li) => li.textContent.trim());
+  assert.deepEqual(chips.sort(), ['Music', 'Speech'].sort(), 'Speech to text stayed in the block');
+});
+
+test('a connected provider hides the block and shows every card', async () => {
   modelsApi({ data: [] });
   oneAgent();
   state.providers = {
@@ -633,18 +691,21 @@ test('one connected provider hides the summary', async () => {
   mountModels();
   await until(() => roleCard('Guard'), 'the models page never rendered');
   await sleep(30);
-  assert.equal(noProviderSummary(), null, 'the summary survived a connected provider');
+  assert.equal(providerBlock(), null, 'the block survived a connected provider');
+  for (const title of ['Skill review', 'Skill builder', 'Guard', 'Embedding', 'Rerank', 'Vision']) {
+    assert.ok(roleCard(title), `${title} lost its card with a provider connected`);
+  }
 });
 
-test('zero providers and zero agents shows no summary — the first-run path is untouched', async () => {
+test('no provider and no agent shows no block — the first-run path is untouched', async () => {
   modelsApi({ data: [] });
   mountModels();
   await until(() => roleCard('Guard'), 'the models page never rendered');
   await sleep(30);
-  assert.equal(noProviderSummary(), null, 'the summary rendered on a both-empty install');
+  assert.equal(providerBlock(), null, 'the block rendered on a both-empty install');
 });
 
-test('a loading or failed read of either catalog renders nothing', async () => {
+test('a loading or failed read of either catalog renders no block', async () => {
   modelsApi({ data: [] });
   const cases = [
     ['providers loading', { items: [], status: 'loading', error: null }, null],
@@ -657,68 +718,120 @@ test('a loading or failed read of either catalog renders nothing', async () => {
     state.agents = agents || { items: [{ id: 'claude', name: 'Claude' }], status: 'ready', error: null };
     if (host) render(null, host);
     mountModels();
-    await sleep(50); // effects settle; a skeleton or an error block is fine — the summary is not
-    assert.equal(noProviderSummary(), null, `${label}: the summary rendered on an unknown catalog`);
+    await sleep(50); // effects settle; a skeleton or an error block is fine — the block is not
+    assert.equal(providerBlock(), null, `${label}: the block rendered on an unknown catalog`);
   }
 });
 
-test('the summary rows map to ROLES: provider-only roles always, utility only while not agent-bound', async () => {
-  modelsApi({ data: [] });
-  oneAgent();
-  mountModels();
-  await until(() => noProviderSummary(), 'the agent-only summary never rendered');
-
-  const expected = ROLES.filter((r) => !r.agents || r.id === 'utility');
-  const links = [...noProviderSummary().querySelectorAll('ul a')];
-  assert.equal(links.length, expected.length + 1, 'the summary rows drifted from ROLES');
-  for (const role of expected) {
-    const a = links.find((x) => x.textContent.trim() === role.title);
-    assert.ok(a, `no summary row labelled ${role.title}`);
-    assert.equal(a.getAttribute('href'), TAB_HREF[role.tab], `${role.id} links to the wrong tab`);
-    assert.ok(a.closest('li').querySelector('span')?.textContent.includes(ROLE_OFF[role.id] || ROLE_NEEDS_PROVIDER[role.id]),
-      `${role.id} lost its consequence sentence`);
-  }
-  // Studio has no role card: it points at the providers page.
-  const a = links.find((x) => x.textContent.trim() === 'Studio rooms');
-  assert.ok(a, 'no summary row labelled Studio rooms');
-  assert.equal(a.getAttribute('href'), '#/settings/providers', 'Studio rooms does not link to providers');
-  assert.ok(a.closest('li').textContent.includes(STUDIO_NEEDS_PROVIDER), 'Studio rooms lost its sentence');
-
-  // models.utility naming an agent retires only the utility line.
+test('a stored value keeps its card out of the block', async () => {
   mockApi({
-    'GET /api/settings': { models: { utility: { agent: 'claude', provider: '', model: '' } } },
+    'GET /api/settings': { skills: { review: { model: { agent: 'claude', provider: '', model: '' } } } },
     'GET /api/model-presets': { data: [] },
     'GET /api/agents/claude/models': { status: 'known', data: [] },
   });
+  oneAgent();
   state.agentModels = {};
-  render(null, host);
   mountModels();
-  // The cards render only once the settings doc is ready, so a rendered
-  // card means utilityAgent was computed from the stored binding.
-  await until(() => roleCard('Guard'), 'the remounted models page never rendered');
-  assert.ok(noProviderSummary(), 'the summary vanished with an agent-bound utility');
-  assert.ok(!noProviderSummary().textContent.includes(ROLE_OFF.utility), 'the utility line survived an agent binding');
-  assert.ok(noProviderSummary().textContent.includes(ROLE_OFF.guard), 'an unrelated line was lost');
+  await until(() => providerBlock(), 'the provider block never rendered');
+  await until(() => roleCard('Skill review'), 'the stored skill review pick lost its card');
+  const chips = [...providerBlock().querySelectorAll('li[data-setting-row]')].map((li) => li.textContent.trim());
+  assert.ok(!chips.includes('Skill review'), 'a stored pick stayed in the block');
+  assert.ok(chips.includes('Skill builder'), 'an unrelated locked role left the block');
 });
 
-test('a role line lands on its card: href names the tab and the click focuses role-<id>', async () => {
+test('locked roles carry role-<id> rows that settings search can land on', async () => {
   modelsApi({ data: [] });
   oneAgent();
   mountModels();
-  await until(() => noProviderSummary(), 'the agent-only summary never rendered');
-  await until(() => doc.querySelector('[id="role-guard"]'), 'the guard card has no role-guard id');
+  await until(() => providerBlock(), 'the provider block never rendered');
+  host.setAttribute('data-settings-page', 'models');
 
-  const guardLink = [...noProviderSummary().querySelectorAll('a')]
-    .find((a) => a.textContent.trim() === 'Guard');
-  assert.equal(guardLink.getAttribute('href'), '#/settings/models', 'the guard row links to the text tab');
-  guardLink.click();
-  await sleep(30); // two animation frames plus the hash route's render
-  assert.equal(document.activeElement?.getAttribute('id'), 'role-guard', 'the guard card did not take focus');
+  for (const id of ['guard', 'embedding', 'vision', 'skill-review']) {
+    const li = doc.querySelector(`[id="role-${id}"]`);
+    assert.ok(li, `no role-${id} row for the locked role`);
+    assert.ok(li.hasAttribute('data-setting-row'), `role-${id} is not a settings row`);
+    assert.equal(li.getAttribute('tabindex'), '-1');
+    // The title is the own text of exactly one element — the li itself —
+    // which is what openSetting's rowOf matches.
+    const own = [...li.querySelectorAll('*')].filter((el) =>
+      [...el.childNodes].some((n) => n.nodeType === 3 && n.data.trim()));
+    assert.equal(own.length, 0, `role-${id} wraps its title in another element`);
+  }
 
-  // A media-tab role links to its own tab even though its card is not on this one.
-  const videoLink = [...noProviderSummary().querySelectorAll('a')]
-    .find((a) => a.textContent.trim() === 'Video');
-  assert.equal(videoLink.getAttribute('href'), '#/settings/models/video');
+  openSetting('#/settings/models', { text: 'Guard', advanced: false });
+  const guard = doc.querySelector('[id="role-guard"]');
+  await until(() => guard.hasAttribute('data-found'), 'settings search never landed on the Guard chip');
+});
+
+test('the reading consent hides agent-only unless its switch is on', async () => {
+  modelsApi({ data: [] });
+  oneAgent();
+  mountModels();
+  await until(() => providerBlock(), 'the provider block never rendered');
+  await sleep(30);
+  assert.ok(!doc.body.textContent.includes('Send files to a model that can read them'),
+    'the consent card rendered on an agent-only install');
+
+  mockApi({ 'GET /api/settings': { media: { reading_consent: true } }, 'GET /api/model-presets': { data: [] } });
+  if (host) render(null, host);
+  mountModels();
+  await until(() => doc.body.textContent.includes('Send files to a model that can read them'),
+    'the consent card stayed hidden with its switch on');
+});
+
+test('agent-only hides the empty effort pick; a stored effort or a provider restores it', async () => {
+  modelsApi({ data: [] });
+  oneAgent();
+  mountModels();
+  await until(() => roleCard('Chat channels'), 'the chat card never rendered');
+  await until(() => doc.querySelector('select[aria-label="Chat channels"]')?._slim?.data?.length, 'the chat picker never mounted');
+  assert.equal(doc.querySelector('select[aria-label="New threads effort"]'), null,
+    'the threads effort pick rendered with no provider to spend it on');
+  assert.equal(doc.querySelector('select[aria-label="Chat channels effort"]'), null,
+    'the chat effort pick rendered with no provider to spend it on');
+  const chatOptions = () => doc.querySelector('select[aria-label="Chat channels"]')._slim.data
+    .flatMap((o) => o.options || [o]);
+  assert.ok(chatOptions().some((o) => o.value === '' && o.text === 'Automatic · first agent'),
+    'the chat empty option still names a provider fallback');
+  assert.ok(!chatOptions().some((o) => o.text?.includes('first provider')),
+    'the chat empty option kept the provider fallback');
+
+  // A stored effort keeps its pick even without a provider.
+  render(null, host);
+  mockApi({
+    'GET /api/settings': { models: { threads: { effort: 'high' } } },
+    'GET /api/model-presets': { data: [] },
+  });
+  mountModels();
+  await until(() => doc.querySelector('select[aria-label="New threads effort"]'), 'a stored effort lost its pick');
+  assert.equal(doc.querySelector('select[aria-label="Chat channels effort"]'), null,
+    'an empty chat effort pick rendered without a provider');
+
+  // With a provider the picks and the full empty option return.
+  render(null, host);
+  state.providers = {
+    items: [{ id: 'or', name: 'OpenRouter', models: [{ id: 'm1', name: 'Model One', modelType: 'text' }] }],
+    status: 'ready', error: null,
+  };
+  mockApi({ 'GET /api/settings': {}, 'GET /api/model-presets': { data: [] } });
+  mountModels();
+  await until(() => doc.querySelector('select[aria-label="New threads effort"]'), 'the provider never restored the effort pick');
+  assert.ok(doc.querySelector('select[aria-label="Chat channels effort"]'), 'the chat effort pick stayed hidden with a provider');
+  await until(() => doc.querySelector('select[aria-label="Chat channels"]')?._slim?.data?.length, 'the chat picker never remounted');
+  assert.ok(chatOptions().some((o) => o.value === '' && o.text === 'Automatic · first agent, then first provider'),
+    'the chat empty option lost the provider fallback');
+});
+
+test('the provider block carries titles only — no ROLE_OFF sentence inside', async () => {
+  modelsApi({ data: [] });
+  oneAgent();
+  mountModels();
+  await until(() => providerBlock(), 'the provider block never rendered');
+  const text = providerBlock().textContent;
+  for (const sentence of Object.values(ROLE_OFF)) {
+    assert.ok(!text.includes(sentence), 'the block leaked a ROLE_OFF sentence');
+  }
+  assert.ok(!text.includes('Off:'), 'the block leaked an off marker');
 });
 
 // #193: aggregator variant entries group by the server-sent canonical id;
@@ -1138,20 +1251,17 @@ test('a stored agent on a skill role warns and offers no agent-model select', as
     'a skill role must not ask an agent for its models');
 });
 
-test('the agent-only summary lists both skill roles with their provider sentences', async () => {
+test('agent-only, both skill roles land in the provider block as chips', async () => {
   mockApi({ 'GET /api/settings': {}, 'GET /api/model-presets': { data: [] } });
   oneAgent();
   mountModels();
-  await until(() => noProviderSummary(), 'the agent-only summary never rendered');
+  await until(() => providerBlock(), 'the provider block never rendered');
 
-  const text = noProviderSummary().textContent;
-  assert.ok(text.includes(ROLE_NEEDS_PROVIDER['skill-review']), 'the review row lost its sentence');
-  assert.ok(text.includes(ROLE_NEEDS_PROVIDER['skill-builder']), 'the builder row lost its sentence');
-  const links = [...noProviderSummary().querySelectorAll('ul a')];
+  const chips = [...providerBlock().querySelectorAll('li[data-setting-row]')].map((li) => li.textContent.trim());
   for (const title of ['Skill review', 'Skill builder']) {
-    const a = links.find((x) => x.textContent.trim() === title);
-    assert.ok(a, `no summary row labelled ${title}`);
-    assert.equal(a.getAttribute('href'), '#/settings/models', `${title} links to the wrong tab`);
+    assert.ok(chips.includes(title), `no block chip labelled ${title}`);
+    assert.ok(doc.querySelector(`[id="role-${title === 'Skill review' ? 'skill-review' : 'skill-builder'}"]`),
+      `${title} has no role row for settings search`);
   }
   // ROLE_OFF stays silent on them — an empty pick follows the fallback.
   assert.equal(ROLE_OFF['skill-review'], undefined);

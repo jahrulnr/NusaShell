@@ -53,15 +53,41 @@ chmod +x "$FIX/core/nusashell-linux-amd64"
 for a in arm64 amd64; do cp "$FIX/core/nusashell-linux-amd64" "$FIX/core/nusashell-darwin-$a"; done
 ( cd "$FIX/core" && sha256sum nusashell-linux-amd64 nusashell-darwin-arm64 nusashell-darwin-amd64 | awk '{ print $1 "  " $2 }' > SHA256SUMS )
 
+# Fake published AppImage for the Linux route without apt:
+# --appimage-extract unpacks squashfs-root with the app (carrying the
+# version as a marker), its AppRun and its icon. FAKE_APPIMAGE_FAIL=extract
+# makes the unpack fail, and =noapprun leaves AppRun out of the tree.
+make_appimage() { # path version
+  cat > "$1" <<EOF
+#!/usr/bin/env bash
+# fake published AppImage
+if [ "\${FAKE_APPIMAGE_FAIL:-}" = extract ]; then
+  echo "fake AppImage: cannot extract" >&2
+  exit 1
+fi
+[ "\$1" = "--appimage-extract" ] || exit 1
+mkdir -p squashfs-root/usr/lib
+printf '#!/bin/sh\necho NusaShell-Desktop %s\n' "$2" > squashfs-root/nusashell-desktop
+cp squashfs-root/nusashell-desktop squashfs-root/AppRun
+printf 'icon png\n' > squashfs-root/nusashell-desktop.png
+if [ "\${FAKE_APPIMAGE_FAIL:-}" = noapprun ]; then rm -f squashfs-root/AppRun; fi
+chmod +x squashfs-root/nusashell-desktop squashfs-root/AppRun 2>/dev/null
+EOF
+  chmod +x "$1"
+}
+
 # Fake Desktop release payload for desktop-v0.2.0.
 printf 'fake deb payload\n' > "$FIX/desktop/desktop-v0.2.0/NusaShell-Desktop-0.2.0-linux-amd64.deb"
-( cd "$FIX/desktop/desktop-v0.2.0" && sha256sum NusaShell-Desktop-0.2.0-linux-amd64.deb | awk '{ print $1 "  " $2 }' > SHA256SUMS )
+make_appimage "$FIX/desktop/desktop-v0.2.0/NusaShell-Desktop-0.2.0-linux-x86_64.AppImage" 0.2.0
+( cd "$FIX/desktop/desktop-v0.2.0" && sha256sum NusaShell-Desktop-0.2.0-linux-amd64.deb NusaShell-Desktop-0.2.0-linux-x86_64.AppImage | awk '{ print $1 "  " $2 }' > SHA256SUMS )
 
-# Fake Desktop release payloads for desktop-v0.10.0 — the macOS zip names.
+# Fake Desktop release payloads for desktop-v0.10.0 — the macOS zip names
+# and the Linux AppImage.
 mkdir -p "$FIX/desktop/desktop-v0.10.0"
 printf 'fake arm64 desktop zip\n' > "$FIX/desktop/desktop-v0.10.0/NusaShell-Desktop-0.10.0-mac-arm64.zip"
 printf 'fake x64 desktop zip\n' > "$FIX/desktop/desktop-v0.10.0/NusaShell-Desktop-0.10.0-mac-x64.zip"
-( cd "$FIX/desktop/desktop-v0.10.0" && sha256sum NusaShell-Desktop-0.10.0-mac-arm64.zip NusaShell-Desktop-0.10.0-mac-x64.zip | awk '{ print $1 "  " $2 }' > SHA256SUMS )
+make_appimage "$FIX/desktop/desktop-v0.10.0/NusaShell-Desktop-0.10.0-linux-x86_64.AppImage" 0.10.0
+( cd "$FIX/desktop/desktop-v0.10.0" && sha256sum NusaShell-Desktop-0.10.0-mac-arm64.zip NusaShell-Desktop-0.10.0-mac-x64.zip NusaShell-Desktop-0.10.0-linux-x86_64.AppImage | awk '{ print $1 "  " $2 }' > SHA256SUMS )
 
 # Releases API fixture: only pure desktop-vX.Y.Z tags count; 0.10.0 is the
 # newest Desktop release and 0.11.0 is a Core-only tag that must be ignored.
@@ -76,6 +102,14 @@ cat > "$FIX/releases.json" <<'EOF'
 EOF
 cat > "$FIX/empty-releases.json" <<'EOF'
 []
+EOF
+# The same listing with an older Desktop release only: the second installer
+# run that replaces an installed AppImage.
+cat > "$FIX/old-releases.json" <<'EOF'
+[
+  {"tag_name": "0.11.0"},
+  {"tag_name": "desktop-v0.2.0"}
+]
 EOF
 
 # APT repository fixture: the Release probe and the keyring download map onto
@@ -154,11 +188,29 @@ EOF
 cat > "$FIX/bin/apt-get" <<'EOF'
 #!/usr/bin/env bash
 echo "apt-get $*" >> "$APT_LOG"
+[ -n "${APT_FAIL_MATCH:-}" ] && case "$*" in *"$APT_FAIL_MATCH"*) exit 1 ;; esac
+[ "${APT_EAT_STDIN:-0}" = 1 ] && cat > /dev/null
+exit 0
 EOF
 cat > "$FIX/bin/sudo" <<'EOF'
 #!/usr/bin/env bash
+echo "sudo $*" >> "$SUDO_LOG"
+[ "${SUDO_DENY:-0}" = 1 ] && exit 1
 exec "$@"
 EOF
+# id answers FAKE_ID_U when set (root cases), else the real uid.
+cat > "$FIX/bin/id" <<'EOF'
+#!/usr/bin/env bash
+if [ -n "${FAKE_ID_U:-}" ]; then echo "$FAKE_ID_U"; else exec /usr/bin/id "$@"; fi
+EOF
+# git, unzip and ffmpeg stand in for the system packages install_tools
+# looks for; the package managers log their argv to PM_LOG.
+for t in git unzip ffmpeg; do
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$FIX/bin/$t"
+done
+for pm in dnf yum pacman apk zypper; do
+  printf '#!/usr/bin/env bash\necho "%s $*" >> "$PM_LOG"\nexit "${PM_EXIT:-0}"\n' "$pm" > "$FIX/bin/$pm"
+done
 # install.sh writes the APT keyring and sources.list as root. These stubs
 # redirect writes under /usr and /etc into $FAKE_ROOT so tests never touch
 # the host, and log what was asked. Other paths delegate to the real tools.
@@ -184,6 +236,29 @@ case "$target" in
 esac
 EOF
 chmod +x "$FIX/bin/"*
+
+# realbin holds links to the real tools install.sh and the stubs call, so a
+# test PATH can drop /usr/bin entirely and keep git, unzip, ffmpeg and every
+# package manager out. Package-manager stubs live in $FIX/bin and are linked
+# per case.
+REALBIN=$FIX/realbin
+mkdir -p "$REALBIN"
+for tool in bash env true mktemp mkdir rm cat cp mv sha256sum python3 sed grep sort tail seq dirname ls tr wc; do
+  src=$(type -P "$tool") && ln -sf "$src" "$REALBIN/$tool"
+done
+
+# os-release fixtures for package_manager: ID and ID_LIKE pick the manager.
+mkdir -p "$FIX/os"
+printf 'ID=debian\n' > "$FIX/os/debian"
+printf 'ID=ubuntu\nID_LIKE=debian\n' > "$FIX/os/ubuntu"
+printf 'ID=linuxmint\nID_LIKE="ubuntu debian"\n' > "$FIX/os/linuxmint"
+printf 'ID=fedora\n' > "$FIX/os/fedora"
+printf 'ID=rocky\nID_LIKE="rhel centos fedora"\n' > "$FIX/os/rocky"
+printf 'ID=arch\n' > "$FIX/os/arch"
+printf 'ID=manjaro\nID_LIKE=arch\n' > "$FIX/os/manjaro"
+printf 'ID=alpine\n' > "$FIX/os/alpine"
+printf 'ID=opensuse-tumbleweed\nID_LIKE="opensuse suse"\n' > "$FIX/os/opensuse-tumbleweed"
+printf 'ID=foobar\n' > "$FIX/os/unknown"
 
 # macOS stubs: uname and launchctl steer the platform gates, ditto "unpacks"
 # the fake zip into a marker app, pgrep reads a state file, osascript records
@@ -224,6 +299,36 @@ cat > "$FIX/bin/sleep" <<'EOF'
 exit 0
 EOF
 chmod +x "$FIX/bin/uname" "$FIX/bin/launchctl" "$FIX/bin/ditto" "$FIX/bin/pgrep" "$FIX/bin/osascript" "$FIX/bin/sleep"
+
+# AppImage-route stubs: ldd prints $LDD_OUT (empty means nothing missing),
+# the menu cache refreshers log their call and fail when CACHE_FAIL=1, and
+# mv logs its calls, failing the MV_FAIL_CALL-th one for the swap case.
+cat > "$FIX/bin/ldd" <<'EOF'
+#!/usr/bin/env bash
+[ -z "${LDD_OUT:-}" ] || cat "$LDD_OUT"
+exit 0
+EOF
+cat > "$FIX/bin/gtk-update-icon-cache" <<'EOF'
+#!/usr/bin/env bash
+echo "gtk-update-icon-cache $*" >> "$CACHE_LOG"
+[ "${CACHE_FAIL:-0}" = 1 ] && exit 1
+exit 0
+EOF
+cat > "$FIX/bin/update-desktop-database" <<'EOF'
+#!/usr/bin/env bash
+echo "update-desktop-database $*" >> "$CACHE_LOG"
+[ "${CACHE_FAIL:-0}" = 1 ] && exit 1
+exit 0
+EOF
+cat > "$FIX/bin/mv" <<'EOF'
+#!/usr/bin/env bash
+echo "mv $*" >> "$MV_LOG"
+if [ -n "${MV_FAIL_CALL:-}" ] && [ "$(wc -l < "$MV_LOG")" = "$MV_FAIL_CALL" ]; then
+  exit 1
+fi
+exec /usr/bin/mv "$@"
+EOF
+chmod +x "$FIX/bin/ldd" "$FIX/bin/gtk-update-icon-cache" "$FIX/bin/update-desktop-database" "$FIX/bin/mv"
 
 # Git Bash stubs: powershell.exe records its arguments and exits with
 # PS_EXIT; cygpath answers a fixed Windows path for -w.
@@ -358,6 +463,8 @@ BASE_ENV=(
   "FAKE_ROOT=$WORK/fakeroot"
   "SERVE_INSTALL_LOG=$WORK/serve.log"
   "APT_LOG=$WORK/apt.log"
+  "SUDO_LOG=$WORK/sudo.log"
+  "PM_LOG=$WORK/pm.log"
   "DPKG_LOG=$WORK/dpkg.log"
   "DPKG_QUERY_LOG=$WORK/dpkg-query.log"
   "TEE_LOG=$WORK/tee.log"
@@ -367,6 +474,8 @@ BASE_ENV=(
   "PGREP_STATE=$WORK/pgrep.state"
   "OSASCRIPT_LOG=$WORK/osascript.log"
   "DITTO_LOG=$WORK/ditto.log"
+  "MV_LOG=$WORK/mv.log"
+  "CACHE_LOG=$WORK/cache.log"
 )
 
 # macOS environment: Darwin arm64 in an Aqua login session by default;
@@ -381,6 +490,8 @@ reset_logs() {
   : > "$WORK/curl.log"
   : > "$WORK/serve.log"
   : > "$WORK/apt.log"
+  : > "$WORK/sudo.log"
+  : > "$WORK/pm.log"
   : > "$WORK/dpkg.log"
   : > "$WORK/dpkg-query.log"
   : > "$WORK/tee.log"
@@ -389,6 +500,8 @@ reset_logs() {
   : > "$WORK/osascript.log"
   : > "$WORK/ditto.log"
   : > "$WORK/ps.log"
+  : > "$WORK/mv.log"
+  : > "$WORK/cache.log"
   rm -rf "$WORK/home/Applications"
 }
 
@@ -688,6 +801,533 @@ out=$(env "FAKE_UNAME_S=MINGW64_NT-10.0-26100" "PS_EXIT=7" "${BASE_ENV[@]}" bash
 expect_eq "mingw ps exit 7: exit 7" 7 "$code"
 expect_eq "mingw ps exit 7: powershell called once" "1" "$(grep -c . "$WORK/ps.log" || true)"
 expect_lacks "mingw ps exit 7: core asset never downloaded" "$(file_text "$WORK/curl.log")" "latest/download"
+
+# mkcase DIR EXCLUDE... links every stub but the excluded names into DIR, so
+# a case gets exactly the tools it wants on PATH (with $REALBIN for the real
+# ones). install_tools cases run with PATH=$CB:$REALBIN — no /usr/bin, so no
+# real git, unzip, ffmpeg or package manager can leak in.
+mkcase() {
+  local dir=$1 f b; shift
+  mkdir -p "$dir"
+  for f in "$FIX/bin/"*; do
+    b=${f##*/}
+    case " $* " in *" $b "*) continue ;; esac
+    ln -sf "$f" "$dir/$b"
+  done
+}
+
+echo "== install_tools: system packages =="
+
+printf 'y\nn\n' > "$WORK/in_tools_y"
+printf '\nn\n' > "$WORK/in_tools_enter"
+printf 'n\nn\n' > "$WORK/in_tools_n"
+
+# T1: everything present — the default stubs satisfy all three tools, so
+# install_tools returns before it looks for a package manager or sudo.
+reset_logs
+out=$(setsid env "DISPLAY=:99" "${BASE_ENV[@]}" bash "$INSTALL" --no-service 2>&1); code=$?
+expect_eq "tools all present: exit 0" 0 "$code"
+expect_lacks "tools all present: no list" "$out" "Some NusaShell features"
+expect_eq "tools all present: no apt" "" "$(file_text "$WORK/apt.log")"
+expect_eq "tools all present: no pm" "" "$(file_text "$WORK/pm.log")"
+expect_eq "tools all present: no sudo" "" "$(file_text "$WORK/sudo.log")"
+
+# T2a: user with a terminal answers y — the list names all three, apt-get
+# update runs, then git+unzip, then ffmpeg as its own step; the Desktop
+# offer still follows and 'n' keeps Core only.
+CB=$WORK/c2a; mkcase "$CB" git unzip ffmpeg dnf yum pacman apk zypper
+reset_logs
+out=$(env "DISPLAY=:99" "${BASE_ENV[@]}" "PATH=$CB:$REALBIN" python3 "$FIX/pty_run.py" "$WORK/in_tools_y" bash "$INSTALL" --no-service 2>&1); code=$?
+expect_eq "tools y: exit 0" 0 "$code"
+expect_has "tools y: list header" "$out" "Some NusaShell features need packages this machine does not have:"
+expect_has "tools y: git line" "$out" "git      projects and plugins"
+expect_has "tools y: unzip line" "$out" "unzip    installing Kiro CLI"
+expect_has "tools y: ffmpeg line" "$out" "ffmpeg   offline voice input (a large download)"
+expect_has "tools y: question" "$out" "Install now with apt-get?"
+expect_has "tools y: apt update" "$(file_text "$WORK/apt.log")" "apt-get update"
+expect_has "tools y: base install" "$(file_text "$WORK/apt.log")" "apt-get install -y git unzip"
+expect_has "tools y: media install" "$(file_text "$WORK/apt.log")" "apt-get install -y ffmpeg"
+expect_has "tools y: desktop offer follows" "$out" "Do you want desktop app?"
+expect_lacks "tools y: no desktop install" "$(file_text "$WORK/apt.log")" "nusashell-desktop"
+expect_has "tools y: core installed" "$(file_text "$WORK/serve.log")" "serve install --no-service"
+
+# T2b: Enter means yes too.
+CB=$WORK/c2b; mkcase "$CB" git unzip ffmpeg dnf yum pacman apk zypper
+reset_logs
+out=$(env "DISPLAY=:99" "${BASE_ENV[@]}" "PATH=$CB:$REALBIN" python3 "$FIX/pty_run.py" "$WORK/in_tools_enter" bash "$INSTALL" --no-service 2>&1); code=$?
+expect_eq "tools Enter: exit 0" 0 "$code"
+expect_has "tools Enter: base install" "$(file_text "$WORK/apt.log")" "apt-get install -y git unzip"
+expect_has "tools Enter: media install" "$(file_text "$WORK/apt.log")" "apt-get install -y ffmpeg"
+
+# T3: answer n — nothing is installed, exit 0, the Desktop offer still runs.
+CB=$WORK/c3; mkcase "$CB" git unzip ffmpeg dnf yum pacman apk zypper
+reset_logs
+out=$(env "DISPLAY=:99" "${BASE_ENV[@]}" "PATH=$CB:$REALBIN" python3 "$FIX/pty_run.py" "$WORK/in_tools_n" bash "$INSTALL" --no-service 2>&1); code=$?
+expect_eq "tools n: exit 0" 0 "$code"
+expect_eq "tools n: no apt" "" "$(file_text "$WORK/apt.log")"
+expect_eq "tools n: no sudo" "" "$(file_text "$WORK/sudo.log")"
+expect_has "tools n: question asked" "$out" "Install now with apt-get?"
+expect_has "tools n: desktop offer follows" "$out" "Do you want desktop app?"
+expect_has "tools n: core installed" "$(file_text "$WORK/serve.log")" "serve install --no-service"
+
+# T4: the terminal closes without an answer — same as n. --no-desktop keeps
+# the Desktop question out so the single EOF lands on the tools question.
+CB=$WORK/c4; mkcase "$CB" git unzip ffmpeg dnf yum pacman apk zypper
+reset_logs
+out=$(env "DISPLAY=:99" "${BASE_ENV[@]}" "PATH=$CB:$REALBIN" python3 "$FIX/pty_run.py" "$WORK/in_eof" bash "$INSTALL" --no-service --no-desktop 2>&1); code=$?
+expect_eq "tools EOF: exit 0" 0 "$code"
+expect_eq "tools EOF: no apt" "" "$(file_text "$WORK/apt.log")"
+expect_eq "tools EOF: no sudo" "" "$(file_text "$WORK/sudo.log")"
+expect_has "tools EOF: question asked" "$out" "Install now with apt-get?"
+expect_has "tools EOF: core installed" "$(file_text "$WORK/serve.log")" "serve install --no-service"
+
+# T5: root installs without a question and without sudo.
+CB=$WORK/c5; mkcase "$CB" git unzip ffmpeg dnf yum pacman apk zypper
+reset_logs
+out=$(setsid env "${BASE_ENV[@]}" "PATH=$CB:$REALBIN" "FAKE_ID_U=0" bash "$INSTALL" --no-service 2>&1); code=$?
+expect_eq "tools root: exit 0" 0 "$code"
+expect_has "tools root: list still printed" "$out" "Some NusaShell features"
+expect_lacks "tools root: no question" "$out" "Install now with"
+expect_has "tools root: apt update" "$(file_text "$WORK/apt.log")" "apt-get update"
+expect_has "tools root: base install" "$(file_text "$WORK/apt.log")" "apt-get install -y git unzip"
+expect_has "tools root: media install" "$(file_text "$WORK/apt.log")" "apt-get install -y ffmpeg"
+expect_eq "tools root: no sudo" "" "$(file_text "$WORK/sudo.log")"
+
+# T6: no terminal — the command is printed, nothing runs, exit 0.
+CB=$WORK/c6; mkcase "$CB" git unzip ffmpeg dnf yum pacman apk zypper
+reset_logs
+out=$(setsid env "${BASE_ENV[@]}" "PATH=$CB:$REALBIN" bash "$INSTALL" --no-service 2>&1); code=$?
+expect_eq "tools no-tty: exit 0" 0 "$code"
+expect_has "tools no-tty: command printed" "$out" "To add them, run as root: apt-get install -y git unzip ffmpeg"
+expect_eq "tools no-tty: no apt" "" "$(file_text "$WORK/apt.log")"
+expect_has "tools no-tty: core installed" "$(file_text "$WORK/serve.log")" "serve install --no-service"
+
+# T7: sudo missing — same printed command.
+CB=$WORK/c7; mkcase "$CB" git unzip ffmpeg dnf yum pacman apk zypper sudo
+reset_logs
+out=$(setsid env "${BASE_ENV[@]}" "PATH=$CB:$REALBIN" bash "$INSTALL" --no-service 2>&1); code=$?
+expect_eq "tools no-sudo: exit 0" 0 "$code"
+expect_has "tools no-sudo: command printed" "$out" "To add them, run as root: apt-get install -y git unzip ffmpeg"
+expect_eq "tools no-sudo: no apt" "" "$(file_text "$WORK/apt.log")"
+
+# T8: only ffmpeg missing — one list line, one install step.
+CB=$WORK/c8; mkcase "$CB" ffmpeg dnf yum pacman apk zypper
+reset_logs
+out=$(setsid env "${BASE_ENV[@]}" "PATH=$CB:$REALBIN" "FAKE_ID_U=0" bash "$INSTALL" --no-service 2>&1); code=$?
+expect_eq "tools ffmpeg-only: exit 0" 0 "$code"
+expect_has "tools ffmpeg-only: ffmpeg line" "$out" "ffmpeg   offline voice input"
+expect_lacks "tools ffmpeg-only: no git line" "$out" "git      projects"
+expect_lacks "tools ffmpeg-only: no unzip line" "$out" "unzip    installing"
+expect_eq "tools ffmpeg-only: no base install" "$(file_text "$WORK/apt.log" | grep -c 'install -y git')" "0"
+expect_has "tools ffmpeg-only: media install" "$(file_text "$WORK/apt.log")" "apt-get install -y ffmpeg"
+
+# T9: git and unzip install, ffmpeg fails — exit 0 and the message names
+# only ffmpeg.
+CB=$WORK/c9; mkcase "$CB" git unzip ffmpeg dnf yum pacman apk zypper
+reset_logs
+out=$(setsid env "${BASE_ENV[@]}" "PATH=$CB:$REALBIN" "FAKE_ID_U=0" "APT_FAIL_MATCH=ffmpeg" bash "$INSTALL" --no-service 2>&1); code=$?
+expect_eq "tools ffmpeg-fail: exit 0" 0 "$code"
+expect_has "tools ffmpeg-fail: base still installed" "$(file_text "$WORK/apt.log")" "apt-get install -y git unzip"
+expect_has "tools ffmpeg-fail: message" "$out" "could not install ffmpeg."
+expect_has "tools ffmpeg-fail: rerun hint" "$out" "run as root later: apt-get install -y ffmpeg"
+expect_lacks "tools ffmpeg-fail: git not named" "$out" "could not install git"
+
+# T9b: a refused sudo password is asked for once, not at every step.
+CB=$WORK/c9b; mkcase "$CB" git unzip ffmpeg dnf yum pacman apk zypper
+reset_logs
+out=$(env "DISPLAY=:99" "${BASE_ENV[@]}" "PATH=$CB:$REALBIN" "SUDO_DENY=1" python3 "$FIX/pty_run.py" "$WORK/in_tools_y" bash "$INSTALL" --no-service 2>&1); code=$?
+expect_eq "tools sudo-denied: exit 0" 0 "$code"
+expect_eq "tools sudo-denied: asked once" "sudo true" "$(file_text "$WORK/sudo.log")"
+expect_eq "tools sudo-denied: no apt" "" "$(file_text "$WORK/apt.log")"
+expect_has "tools sudo-denied: message" "$out" "could not install git unzip ffmpeg."
+expect_has "tools sudo-denied: desktop offer follows" "$out" "Do you want desktop app?"
+
+# T9c: a pacman that cannot find the packages needs a synced database, so
+# the printed command upgrades the system.
+CB=$WORK/c9c; mkcase "$CB" git unzip ffmpeg apt-get dnf yum apk zypper
+reset_logs
+out=$(setsid env "${BASE_ENV[@]}" "PATH=$CB:$REALBIN" "FAKE_ID_U=0" "PM_EXIT=1" "OS_RELEASE=$FIX/os/arch" bash "$INSTALL" --no-service 2>&1); code=$?
+expect_eq "tools pacman-fail: exit 0" 0 "$code"
+expect_has "tools pacman-fail: hint" "$out" "run as root later: pacman -Syu --needed git unzip ffmpeg"
+
+# T10: os-release picks the manager; dnf/yum install ffmpeg-free instead.
+run_pm_case() { # name osrelease-fixture pm1 [pm2...]
+  local name=$1 fixture=$2; shift 2
+  local cb=$WORK/pm-$name
+  mkcase "$cb" git unzip ffmpeg apt-get dnf yum pacman apk zypper
+  for pm in "$@"; do ln -sf "$FIX/bin/$pm" "$cb/$pm"; done
+  reset_logs
+  out=$(setsid env "${BASE_ENV[@]}" "PATH=$cb:$REALBIN" "FAKE_ID_U=0" "OS_RELEASE=$FIX/os/$fixture" bash "$INSTALL" --no-service 2>&1)
+  code=$?
+  expect_eq "$name: exit 0" 0 "$code"
+}
+run_pm_case "debian" debian apt-get
+expect_has "debian: update" "$(file_text "$WORK/apt.log")" "apt-get update"
+expect_has "debian: base" "$(file_text "$WORK/apt.log")" "apt-get install -y git unzip"
+expect_has "debian: media" "$(file_text "$WORK/apt.log")" "apt-get install -y ffmpeg"
+expect_eq "debian: no pm log" "" "$(file_text "$WORK/pm.log")"
+
+run_pm_case "ubuntu" ubuntu apt-get
+expect_has "ubuntu: base" "$(file_text "$WORK/apt.log")" "apt-get install -y git unzip"
+expect_has "ubuntu: media" "$(file_text "$WORK/apt.log")" "apt-get install -y ffmpeg"
+
+run_pm_case "linuxmint" linuxmint apt-get
+expect_has "linuxmint: base" "$(file_text "$WORK/apt.log")" "apt-get install -y git unzip"
+
+run_pm_case "fedora" fedora dnf
+expect_has "fedora: base" "$(file_text "$WORK/pm.log")" "dnf install -y git unzip"
+expect_has "fedora: media ffmpeg-free" "$(file_text "$WORK/pm.log")" "dnf install -y ffmpeg-free"
+if grep -q 'install -y ffmpeg$' "$WORK/pm.log"; then bad "fedora: plain ffmpeg installed"; else ok "fedora: no plain ffmpeg"; fi
+expect_eq "fedora: no apt" "" "$(file_text "$WORK/apt.log")"
+
+run_pm_case "rocky-yum" rocky yum
+expect_has "rocky-yum: base" "$(file_text "$WORK/pm.log")" "yum install -y git unzip"
+expect_has "rocky-yum: media ffmpeg-free" "$(file_text "$WORK/pm.log")" "yum install -y ffmpeg-free"
+
+run_pm_case "arch" arch pacman
+expect_has "arch: base" "$(file_text "$WORK/pm.log")" "pacman -S --needed --noconfirm git unzip"
+expect_has "arch: media" "$(file_text "$WORK/pm.log")" "pacman -S --needed --noconfirm ffmpeg"
+
+run_pm_case "manjaro" manjaro pacman
+expect_has "manjaro: base" "$(file_text "$WORK/pm.log")" "pacman -S --needed --noconfirm git unzip"
+
+run_pm_case "alpine" alpine apk
+expect_has "alpine: base" "$(file_text "$WORK/pm.log")" "apk add --no-cache git unzip"
+expect_has "alpine: media" "$(file_text "$WORK/pm.log")" "apk add --no-cache ffmpeg"
+
+run_pm_case "tumbleweed" opensuse-tumbleweed zypper
+expect_has "tumbleweed: base" "$(file_text "$WORK/pm.log")" "zypper --non-interactive install git unzip"
+expect_has "tumbleweed: media" "$(file_text "$WORK/pm.log")" "zypper --non-interactive install ffmpeg"
+
+# T11: arch with apt-get also on PATH still picks pacman — the family's
+# manager is tried before the PATH fallback.
+CB=$WORK/c11; mkcase "$CB" git unzip ffmpeg dnf yum apk zypper
+ln -sf "$FIX/bin/pacman" "$CB/pacman"; ln -sf "$FIX/bin/apt-get" "$CB/apt-get"
+reset_logs
+out=$(setsid env "${BASE_ENV[@]}" "PATH=$CB:$REALBIN" "FAKE_ID_U=0" "OS_RELEASE=$FIX/os/arch" bash "$INSTALL" --no-service 2>&1); code=$?
+expect_eq "arch+apt: exit 0" 0 "$code"
+expect_has "arch+apt: pacman ran" "$(file_text "$WORK/pm.log")" "pacman -S --needed --noconfirm git unzip"
+expect_eq "arch+apt: apt unused" "" "$(file_text "$WORK/apt.log")"
+
+# T12a: unknown distro falls back to a manager on PATH.
+CB=$WORK/c12a; mkcase "$CB" git unzip ffmpeg apt-get dnf yum pacman apk zypper
+ln -sf "$FIX/bin/dnf" "$CB/dnf"
+reset_logs
+out=$(setsid env "${BASE_ENV[@]}" "PATH=$CB:$REALBIN" "FAKE_ID_U=0" "OS_RELEASE=$FIX/os/unknown" bash "$INSTALL" --no-service 2>&1); code=$?
+expect_eq "unknown+dnf: exit 0" 0 "$code"
+expect_has "unknown+dnf: dnf ran" "$(file_text "$WORK/pm.log")" "dnf install -y git unzip"
+
+# T12b: unknown distro and no manager — the sentence, exit 0.
+CB=$WORK/c12b; mkcase "$CB" git unzip ffmpeg apt-get dnf yum pacman apk zypper
+reset_logs
+out=$(setsid env "${BASE_ENV[@]}" "PATH=$CB:$REALBIN" "FAKE_ID_U=0" "OS_RELEASE=$FIX/os/unknown" bash "$INSTALL" --no-service 2>&1); code=$?
+expect_eq "unknown none: exit 0" 0 "$code"
+expect_has "unknown none: sentence" "$out" "Install them with your package manager. NusaShell works without them."
+expect_eq "unknown none: no apt" "" "$(file_text "$WORK/apt.log")"
+expect_eq "unknown none: no pm" "" "$(file_text "$WORK/pm.log")"
+
+# T13: macOS never runs install_tools, even with every tool missing.
+CB=$WORK/c13; mkcase "$CB" git unzip ffmpeg apt-get dnf yum pacman apk zypper sudo
+reset_logs
+out=$(env "${MAC_ENV[@]}" "${BASE_ENV[@]}" "PATH=$CB:$REALBIN" bash "$INSTALL" --no-service 2>&1); code=$?
+expect_eq "mac tools: exit 0" 0 "$code"
+expect_lacks "mac tools: no list" "$out" "Some NusaShell features"
+expect_eq "mac tools: no apt" "" "$(file_text "$WORK/apt.log")"
+expect_eq "mac tools: no pm" "" "$(file_text "$WORK/pm.log")"
+
+# T14: piped through stdin with an apt stub that drains stdin — every apt
+# call carries </dev/null, so the rest of the script still runs.
+CB=$WORK/c14; mkcase "$CB" git unzip ffmpeg dnf yum pacman apk zypper
+reset_logs
+out=$(cat "$INSTALL" | setsid env "${BASE_ENV[@]}" "PATH=$CB:$REALBIN" "FAKE_ID_U=0" "APT_EAT_STDIN=1" bash -s -- --no-service 2>&1); code=$?
+expect_eq "piped stdin: exit 0" 0 "$code"
+expect_has "piped stdin: update ran" "$(file_text "$WORK/apt.log")" "apt-get update"
+expect_has "piped stdin: base install ran" "$(file_text "$WORK/apt.log")" "apt-get install -y git unzip"
+expect_has "piped stdin: media install ran" "$(file_text "$WORK/apt.log")" "apt-get install -y ffmpeg"
+expect_has "piped stdin: script reached the end" "$out" "NusaShell Desktop skipped"
+expect_has "piped stdin: core installed" "$(file_text "$WORK/serve.log")" "serve install --no-service"
+
+echo "== Linux without apt: Desktop from the AppImage =="
+
+# The AppImage route is taken when apt-get or dpkg is missing: $AIBIN holds
+# every stub but apt-get, so install.sh unpacks the published AppImage for
+# the user. $APP_ENV adds a private home and an unset XDG_DATA_HOME.
+AIBIN=$WORK/appimage-bin
+mkcase "$AIBIN" apt-get
+AIHOME=$WORK/aihome
+APP_ENV=("HOME=$AIHOME" "XDG_DATA_HOME=" "PATH=$AIBIN:$REALBIN")
+AI_SHARE=$AIHOME/.local/share
+AI_APP=$AI_SHARE/nusashell-desktop
+
+reset_ai() {
+  rm -rf "$AIHOME"
+  mkdir -p "$AIHOME"
+  reset_logs
+}
+ai_install_old() { # leaves the 0.10.0 app installed with an old marker
+  env "${BASE_ENV[@]}" "${APP_ENV[@]}" "DISPLAY=:99" bash "$INSTALL" --desktop --no-service >/dev/null 2>&1 ||
+    bad "ai_install_old: the 0.10.0 install failed"
+  [ -s "$AI_APP/nusashell-desktop" ] || bad "ai_install_old: no app unpacked"
+  printf 'old\n' > "$AI_APP/marker"
+  reset_logs
+}
+ai_work_dirs() { ls -A "$AI_SHARE" | grep -c '^\.nusashell-desktop' || true; }
+
+# A1: --desktop on a machine without apt downloads the AppImage, unpacks it
+# under the user's data dir, writes the entry and the icon, and runs the
+# existing serve shortcut step.
+reset_ai
+out=$(env "${BASE_ENV[@]}" "${APP_ENV[@]}" "DISPLAY=:99" bash "$INSTALL" --desktop --no-service 2>&1); code=$?
+expect_eq "appimage --desktop: exit 0" 0 "$code"
+expect_has "appimage --desktop: appimage downloaded" "$(file_text "$WORK/curl.log")" "releases/download/desktop-v0.10.0/NusaShell-Desktop-0.10.0-linux-x86_64.AppImage"
+expect_has "appimage --desktop: SHA256SUMS downloaded" "$(file_text "$WORK/curl.log")" "releases/download/desktop-v0.10.0/SHA256SUMS"
+expect_has "appimage --desktop: installed line" "$out" "NusaShell Desktop 0.10.0 installed."
+expect_has "appimage --desktop: app unpacked" "$(file_text "$AI_APP/nusashell-desktop")" "NusaShell-Desktop 0.10.0"
+expect_has "appimage --desktop: AppRun unpacked" "$(file_text "$AI_APP/AppRun")" "NusaShell-Desktop 0.10.0"
+expect_has "appimage --desktop: icon copied" "$(file_text "$AI_SHARE/icons/hicolor/256x256/apps/nusashell-desktop.png")" "icon png"
+want_entry="[Desktop Entry]
+Type=Application
+Name=NusaShell
+Comment=NusaShell Desktop
+Exec=\"$AI_APP/AppRun\" %U
+Icon=nusashell-desktop
+Terminal=false
+Categories=Utility;
+StartupWMClass=nusashell-desktop"
+expect_eq "appimage --desktop: entry verbatim" "$want_entry" "$(file_text "$AI_SHARE/applications/nusashell-desktop.desktop")"
+expect_has "appimage --desktop: icon cache refreshed" "$(file_text "$WORK/cache.log")" "gtk-update-icon-cache -f -t $AI_SHARE/icons/hicolor"
+expect_has "appimage --desktop: desktop database refreshed" "$(file_text "$WORK/cache.log")" "update-desktop-database $AI_SHARE/applications"
+expect_has "appimage --desktop: serve shortcut ran" "$(file_text "$WORK/serve.log")" "serve shortcut"
+expect_has "appimage --desktop: core installed" "$(file_text "$WORK/serve.log")" "serve install --no-service"
+expect_eq "appimage --desktop: no apt call" "" "$(file_text "$WORK/apt.log")"
+expect_eq "appimage --desktop: work dir removed" "0" "$(ai_work_dirs)"
+
+# A2: a failing cache refresh is best effort — the install still says yes.
+reset_ai
+out=$(env "${BASE_ENV[@]}" "${APP_ENV[@]}" "DISPLAY=:99" "CACHE_FAIL=1" bash "$INSTALL" --desktop --no-service 2>&1); code=$?
+expect_eq "appimage cache fail: exit 0" 0 "$code"
+expect_has "appimage cache fail: installed line" "$out" "NusaShell Desktop 0.10.0 installed."
+expect_has "appimage cache fail: app unpacked" "$(file_text "$AI_APP/nusashell-desktop")" "NusaShell-Desktop 0.10.0"
+
+# A3: no flag, a terminal: Enter takes the default yes and installs.
+reset_ai
+out=$(env "${BASE_ENV[@]}" "${APP_ENV[@]}" "DISPLAY=:99" python3 "$FIX/pty_run.py" "$WORK/in_enter" bash "$INSTALL" --no-service 2>&1); code=$?
+expect_eq "appimage prompt Enter: exit 0" 0 "$code"
+expect_has "appimage prompt Enter: prompt text" "$out" "Do you want desktop app? [y/n, default: y]: "
+expect_has "appimage prompt Enter: installed line" "$out" "NusaShell Desktop 0.10.0 installed."
+expect_has "appimage prompt Enter: app unpacked" "$(file_text "$AI_APP/nusashell-desktop")" "NusaShell-Desktop 0.10.0"
+expect_has "appimage prompt Enter: serve shortcut ran" "$(file_text "$WORK/serve.log")" "serve shortcut"
+
+# A4: no flag, answer n: nothing downloaded, Core only.
+reset_ai
+out=$(env "${BASE_ENV[@]}" "${APP_ENV[@]}" "DISPLAY=:99" python3 "$FIX/pty_run.py" "$WORK/in_n" bash "$INSTALL" --no-service 2>&1); code=$?
+expect_eq "appimage prompt n: exit 0" 0 "$code"
+expect_has "appimage prompt n: prompt shown" "$out" "Do you want desktop app?"
+expect_lacks "appimage prompt n: no appimage download" "$(file_text "$WORK/curl.log")" "AppImage"
+expect_lacks "appimage prompt n: no desktop download" "$(file_text "$WORK/curl.log")" "releases/download"
+expect_lacks "appimage prompt n: no installed line" "$out" "installed."
+expect_has "appimage prompt n: core installed" "$(file_text "$WORK/serve.log")" "serve install --no-service"
+
+# A5: the offer with no terminal and with no graphical session prints the
+# skip line and downloads nothing.
+reset_ai
+out=$(setsid env "${BASE_ENV[@]}" "${APP_ENV[@]}" "DISPLAY=:99" bash "$INSTALL" --no-service 2>&1); code=$?
+expect_eq "appimage no-tty: exit 0" 0 "$code"
+expect_has "appimage no-tty: skip line" "$out" "NusaShell Desktop skipped (no graphical session or no terminal). Re-run with --desktop when one is available."
+expect_lacks "appimage no-tty: no appimage download" "$(file_text "$WORK/curl.log")" "AppImage"
+
+reset_ai
+out=$(env -u DISPLAY -u WAYLAND_DISPLAY "${BASE_ENV[@]}" "${APP_ENV[@]}" python3 "$FIX/pty_run.py" "$WORK/in_y" bash "$INSTALL" --no-service 2>&1); code=$?
+expect_eq "appimage headless pty: exit 0" 0 "$code"
+expect_has "appimage headless pty: skip line" "$out" "NusaShell Desktop skipped"
+expect_lacks "appimage headless pty: no prompt" "$out" "Do you want desktop app?"
+expect_lacks "appimage headless pty: no appimage download" "$(file_text "$WORK/curl.log")" "AppImage"
+
+# A6: no flag, root or no glibc or no release: no offer and no word about it.
+reset_ai
+out=$(env "${BASE_ENV[@]}" "${APP_ENV[@]}" "DISPLAY=:99" "FAKE_ID_U=0" python3 "$FIX/pty_run.py" "$WORK/in_y" bash "$INSTALL" --no-service 2>&1); code=$?
+expect_eq "appimage root no flag: exit 0" 0 "$code"
+expect_lacks "appimage root no flag: no prompt" "$out" "Do you want desktop app?"
+expect_lacks "appimage root no flag: no skip line" "$out" "NusaShell Desktop skipped"
+expect_lacks "appimage root no flag: no releases API call" "$(file_text "$WORK/curl.log")" "/repos/"
+
+reset_ai
+out=$(env "${BASE_ENV[@]}" "${APP_ENV[@]}" "DISPLAY=:99" "DESKTOP_GLIBC_LOADER=$WORK/no-such-ld.so" python3 "$FIX/pty_run.py" "$WORK/in_y" bash "$INSTALL" --no-service 2>&1); code=$?
+expect_eq "appimage no glibc no flag: exit 0" 0 "$code"
+expect_lacks "appimage no glibc no flag: no prompt" "$out" "Do you want desktop app?"
+expect_lacks "appimage no glibc no flag: no skip line" "$out" "NusaShell Desktop skipped"
+
+reset_ai
+out=$(env "${BASE_ENV[@]}" "${APP_ENV[@]}" "DISPLAY=:99" "RELEASES_JSON=$FIX/empty-releases.json" python3 "$FIX/pty_run.py" "$WORK/in_y" bash "$INSTALL" --no-service 2>&1); code=$?
+expect_eq "appimage no release no flag: exit 0" 0 "$code"
+expect_lacks "appimage no release no flag: no prompt" "$out" "Do you want desktop app?"
+expect_lacks "appimage no release no flag: no skip line" "$out" "NusaShell Desktop skipped"
+expect_lacks "appimage no release no flag: no desktop download" "$(file_text "$WORK/curl.log")" "releases/download"
+
+# A7: running the installer again replaces the old version.
+reset_ai
+out=$(env "${BASE_ENV[@]}" "${APP_ENV[@]}" "DISPLAY=:99" bash "$INSTALL" --desktop --no-service 2>&1); code=$?
+expect_eq "appimage replace: first run exit 0" 0 "$code"
+expect_has "appimage replace: first version" "$(file_text "$AI_APP/nusashell-desktop")" "NusaShell-Desktop 0.10.0"
+out=$(env "${BASE_ENV[@]}" "${APP_ENV[@]}" "DISPLAY=:99" "RELEASES_JSON=$FIX/old-releases.json" bash "$INSTALL" --desktop --no-service 2>&1); code=$?
+expect_eq "appimage replace: second run exit 0" 0 "$code"
+expect_has "appimage replace: installed 0.2.0" "$out" "NusaShell Desktop 0.2.0 installed."
+expect_has "appimage replace: 0.2.0 appimage downloaded" "$(file_text "$WORK/curl.log")" "desktop-v0.2.0/NusaShell-Desktop-0.2.0-linux-x86_64.AppImage"
+expect_has "appimage replace: app is the new version" "$(file_text "$AI_APP/nusashell-desktop")" "NusaShell-Desktop 0.2.0"
+expect_lacks "appimage replace: old app content gone" "$(file_text "$AI_APP/nusashell-desktop")" "NusaShell-Desktop 0.10.0"
+expect_eq "appimage replace: old app deleted" "" "$(ls -A "$AI_SHARE" | grep -v -e '^nusashell-desktop$' -e '^applications$' -e '^icons$' || true)"
+expect_eq "appimage replace: work dir removed" "0" "$(ai_work_dirs)"
+
+# A8: a data dir with a space — and with $ and % that the entry must quote.
+reset_ai
+SPACE_SHARE="$WORK/ai share/xdg data"
+out=$(env "${BASE_ENV[@]}" "${APP_ENV[@]}" "DISPLAY=:99" "XDG_DATA_HOME=$SPACE_SHARE" bash "$INSTALL" --desktop --no-service 2>&1); code=$?
+expect_eq "appimage space path: exit 0" 0 "$code"
+expect_has "appimage space path: app unpacked" "$(file_text "$SPACE_SHARE/nusashell-desktop/nusashell-desktop")" "NusaShell-Desktop 0.10.0"
+expect_has "appimage space path: quoted Exec" "$(file_text "$SPACE_SHARE/applications/nusashell-desktop.desktop")" "Exec=\"$SPACE_SHARE/nusashell-desktop/AppRun\" %U"
+expect_has "appimage space path: icon under the share" "$(file_text "$SPACE_SHARE/icons/hicolor/256x256/apps/nusashell-desktop.png")" "icon png"
+
+reset_ai
+WEIRD_SHARE="$WORK/a b\$c%d"
+out=$(env "${BASE_ENV[@]}" "${APP_ENV[@]}" "DISPLAY=:99" "XDG_DATA_HOME=$WEIRD_SHARE" bash "$INSTALL" --desktop --no-service 2>&1); code=$?
+expect_eq "appimage special path: exit 0" 0 "$code"
+expect_has "appimage special path: escaped Exec" "$(file_text "$WEIRD_SHARE/applications/nusashell-desktop.desktop")" "Exec=\"$WORK/a b\\\$c%%d/nusashell-desktop/AppRun\" %U"
+expect_has "appimage special path: app unpacked" "$(file_text "$WEIRD_SHARE/nusashell-desktop/nusashell-desktop")" "NusaShell-Desktop 0.10.0"
+
+# A9: a data dir reached through a symlink. /proc/<pid>/exe holds the real
+# path, so the running check must resolve the link before matching.
+reset_ai
+rm -rf "$WORK/data-real" "$WORK/data-link"
+mkdir -p "$WORK/data-real"
+ln -s "$WORK/data-real" "$WORK/data-link"
+LINK_DATA=$WORK/data-link
+out=$(env "${BASE_ENV[@]}" "${APP_ENV[@]}" "DISPLAY=:99" "XDG_DATA_HOME=$LINK_DATA" bash "$INSTALL" --desktop --no-service 2>&1); code=$?
+expect_eq "appimage symlink data dir: install exit 0" 0 "$code"
+expect_has "appimage symlink data dir: app unpacked behind the link" "$(file_text "$WORK/data-real/nusashell-desktop/nusashell-desktop")" "NusaShell-Desktop 0.10.0"
+cp "$(command -v sleep)" "$WORK/data-real/nusashell-desktop/worker"
+"$LINK_DATA/nusashell-desktop/worker" 60 &
+runner=$!
+reset_logs
+out=$(env "${BASE_ENV[@]}" "${APP_ENV[@]}" "DISPLAY=:99" "XDG_DATA_HOME=$LINK_DATA" bash "$INSTALL" --desktop --no-service 2>&1); code=$?
+kill "$runner" 2>/dev/null
+wait "$runner" 2>/dev/null
+expect_eq "appimage symlink data dir running: exit 1" 1 "$code"
+expect_has "appimage symlink data dir running: message" "$out" "Desktop install failed: NusaShell Desktop is running; close its window, or choose Quit in its tray icon, and re-run the installer"
+expect_has "appimage symlink data dir running: core kept" "$out" "NusaShell Core is installed; Desktop was not."
+expect_lacks "appimage symlink data dir running: no appimage download" "$(file_text "$WORK/curl.log")" "AppImage"
+
+echo "== Linux without apt: refusals before Core (--desktop) =="
+
+# R1: root — the AppImage unpacks for the user, never root.
+reset_ai
+out=$(env "${BASE_ENV[@]}" "${APP_ENV[@]}" "DISPLAY=:99" "FAKE_ID_U=0" bash "$INSTALL" --desktop --no-service 2>&1); code=$?
+expect_eq "appimage --desktop root: exit 1" 1 "$code"
+expect_has "appimage --desktop root: message" "$out" "--desktop: run the installer as your own user, not as root"
+expect_eq "appimage --desktop root: nothing downloaded" "" "$(file_text "$WORK/curl.log")"
+
+# R2: no glibc loader.
+reset_ai
+out=$(env "${BASE_ENV[@]}" "${APP_ENV[@]}" "DISPLAY=:99" "DESKTOP_GLIBC_LOADER=$WORK/no-such-ld.so" bash "$INSTALL" --desktop --no-service 2>&1); code=$?
+expect_eq "appimage --desktop no glibc: exit 1" 1 "$code"
+expect_has "appimage --desktop no glibc: message" "$out" "--desktop: NusaShell Desktop needs a Linux system with glibc"
+expect_eq "appimage --desktop no glibc: nothing downloaded" "" "$(file_text "$WORK/curl.log")"
+
+# R3: wrong architecture.
+reset_ai
+out=$(env "${BASE_ENV[@]}" "${APP_ENV[@]}" "DISPLAY=:99" "FAKE_UNAME_M=aarch64" bash "$INSTALL" --desktop --no-service 2>&1); code=$?
+expect_eq "appimage --desktop arm64: exit 1" 1 "$code"
+expect_has "appimage --desktop arm64: message" "$out" "--desktop: Desktop has no Linux amd64 build for this machine"
+expect_eq "appimage --desktop arm64: nothing downloaded" "" "$(file_text "$WORK/curl.log")"
+
+# R4: no published Desktop release.
+reset_ai
+out=$(env "${BASE_ENV[@]}" "${APP_ENV[@]}" "DISPLAY=:99" "RELEASES_JSON=$FIX/empty-releases.json" bash "$INSTALL" --desktop --no-service 2>&1); code=$?
+expect_eq "appimage --desktop no release: exit 1" 1 "$code"
+expect_has "appimage --desktop no release: message" "$out" "--desktop: no NusaShell Desktop release is published"
+expect_lacks "appimage --desktop no release: no core download" "$(file_text "$WORK/curl.log")" "latest/download"
+expect_lacks "appimage --desktop no release: no desktop download" "$(file_text "$WORK/curl.log")" "releases/download"
+
+# R5: the apt route's own gate, with the new text: no root and no sudo.
+CB=$WORK/c-apt-nosudo; mkcase "$CB" sudo
+reset_logs
+out=$(env "${BASE_ENV[@]}" "PATH=$CB:$REALBIN" "DISPLAY=:99" bash "$INSTALL" --desktop 2>&1); code=$?
+expect_eq "apt --desktop no sudo: exit 1" 1 "$code"
+expect_has "apt --desktop no sudo: message" "$out" "--desktop needs root or sudo"
+expect_lacks "apt --desktop no sudo: old text gone" "$out" "apt-get and root"
+expect_eq "apt --desktop no sudo: nothing downloaded" "" "$(file_text "$WORK/curl.log")"
+
+echo "== Linux without apt: refusals after Core keep Core and the old Desktop =="
+
+# F1: a process of this user runs from inside the app dir.
+reset_ai
+ai_install_old
+cp "$(command -v sleep)" "$AI_APP/worker"
+"$AI_APP/worker" 60 &
+runner=$!
+out=$(env "${BASE_ENV[@]}" "${APP_ENV[@]}" "DISPLAY=:99" bash "$INSTALL" --desktop --no-service 2>&1); code=$?
+kill "$runner" 2>/dev/null
+wait "$runner" 2>/dev/null
+expect_eq "appimage running: exit 1" 1 "$code"
+expect_has "appimage running: message" "$out" "Desktop install failed: NusaShell Desktop is running; close its window, or choose Quit in its tray icon, and re-run the installer"
+expect_has "appimage running: core kept" "$out" "NusaShell Core is installed; Desktop was not."
+expect_eq "appimage running: old desktop untouched" "old" "$(file_text "$AI_APP/marker")"
+expect_lacks "appimage running: no appimage download" "$(file_text "$WORK/curl.log")" "AppImage"
+
+# F2: the AppImage cannot be unpacked.
+reset_ai
+ai_install_old
+out=$(env "${BASE_ENV[@]}" "${APP_ENV[@]}" "DISPLAY=:99" "FAKE_APPIMAGE_FAIL=extract" bash "$INSTALL" --desktop --no-service 2>&1); code=$?
+expect_eq "appimage extract fail: exit 1" 1 "$code"
+expect_has "appimage extract fail: message" "$out" "Desktop install failed: could not unpack NusaShell-Desktop-0.10.0-linux-x86_64.AppImage"
+expect_has "appimage extract fail: core kept" "$out" "NusaShell Core is installed; Desktop was not."
+expect_eq "appimage extract fail: old desktop untouched" "old" "$(file_text "$AI_APP/marker")"
+expect_eq "appimage extract fail: work dir removed" "0" "$(ai_work_dirs)"
+
+# F3: the unpack lacks the files every published AppImage has.
+reset_ai
+ai_install_old
+out=$(env "${BASE_ENV[@]}" "${APP_ENV[@]}" "DISPLAY=:99" "FAKE_APPIMAGE_FAIL=noapprun" bash "$INSTALL" --desktop --no-service 2>&1); code=$?
+expect_eq "appimage no AppRun: exit 1" 1 "$code"
+expect_has "appimage no AppRun: message" "$out" "Desktop install failed: could not unpack NusaShell-Desktop-0.10.0-linux-x86_64.AppImage"
+expect_eq "appimage no AppRun: old desktop untouched" "old" "$(file_text "$AI_APP/marker")"
+
+# F4: missing system libraries — named once each, sorted, and nothing replaced.
+reset_ai
+ai_install_old
+cat > "$WORK/ldd-out" <<'EOF'
+	libgtk-3.so.0 => not found
+	libnss3.so => not found
+	libgtk-3.so.0 => not found
+	libasound.so.2 => /lib/x86_64-linux-gnu/libasound.so.2 (0x00007f0000000000)
+EOF
+out=$(env "${BASE_ENV[@]}" "${APP_ENV[@]}" "DISPLAY=:99" "LDD_OUT=$WORK/ldd-out" bash "$INSTALL" --desktop --no-service 2>&1); code=$?
+expect_eq "appimage missing libs: exit 1" 1 "$code"
+expect_has "appimage missing libs: message" "$out" "Desktop install failed: this machine lacks libraries that Desktop needs: libgtk-3.so.0 libnss3.so. Install them with your package manager and re-run with --desktop."
+expect_has "appimage missing libs: core kept" "$out" "NusaShell Core is installed; Desktop was not."
+expect_eq "appimage missing libs: old desktop untouched" "old" "$(file_text "$AI_APP/marker")"
+expect_eq "appimage missing libs: work dir removed" "0" "$(ai_work_dirs)"
+
+# F5: the swap fails after the old app was moved aside — it goes back.
+reset_ai
+ai_install_old
+out=$(env "${BASE_ENV[@]}" "${APP_ENV[@]}" "DISPLAY=:99" "MV_FAIL_CALL=2" bash "$INSTALL" --desktop --no-service 2>&1); code=$?
+expect_eq "appimage swap fail: exit 1" 1 "$code"
+expect_has "appimage swap fail: message" "$out" "Desktop install failed: could not replace $AI_APP"
+expect_has "appimage swap fail: core kept" "$out" "NusaShell Core is installed; Desktop was not."
+expect_eq "appimage swap fail: old desktop back" "old" "$(file_text "$AI_APP/marker")"
+expect_has "appimage swap fail: old app is still the old one" "$(file_text "$AI_APP/nusashell-desktop")" "NusaShell-Desktop 0.10.0"
+expect_eq "appimage swap fail: work dir removed" "0" "$(ai_work_dirs)"
+
+# F6: checksum mismatch — before anything is unpacked.
+reset_ai
+ai_install_old
+printf '0000000000000000000000000000000000000000000000000000000000000000  NusaShell-Desktop-0.10.0-linux-x86_64.AppImage\n' > "$WORK/bad-ai-sums"
+out=$(env "${BASE_ENV[@]}" "${APP_ENV[@]}" "DISPLAY=:99" "SUMS_OVERRIDE=$WORK/bad-ai-sums" bash "$INSTALL" --desktop --no-service 2>&1); code=$?
+expect_eq "appimage checksum: exit 1" 1 "$code"
+expect_has "appimage checksum: message" "$out" "Desktop install failed: checksum mismatch for NusaShell-Desktop-0.10.0-linux-x86_64.AppImage"
+expect_has "appimage checksum: core kept" "$out" "NusaShell Core is installed; Desktop was not."
+expect_eq "appimage checksum: old desktop untouched" "old" "$(file_text "$AI_APP/marker")"
+expect_eq "appimage checksum: work dir removed" "0" "$(ai_work_dirs)"
 
 echo
 echo "install_test: $PASS passed, $FAIL failed"

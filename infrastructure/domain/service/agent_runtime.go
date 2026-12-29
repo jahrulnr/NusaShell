@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
@@ -63,6 +64,9 @@ type AgentPrompt struct {
 	// an automation, or another thread. The runtime sends it as turn
 	// context ahead of the prompt; the zero value adds nothing.
 	Origin valueobject.TurnOrigin
+	// Interrupted is how the room's previous turn was cut, when it was. The
+	// runtime tells the agent when the owner was not the one who stopped it.
+	Interrupted *valueobject.TurnInterruption
 	// Completions answers the background finishes the room has not read yet,
 	// rendered for the agent. The runtime calls it only for a prompt that
 	// carries context, so a slash command leaves them unread. Nil, or "",
@@ -182,6 +186,26 @@ type OptionChoice struct {
 	Description string `json:"description,omitempty"`
 }
 
+// AgentPromptText is the text one prompt input reaches the agent as: a
+// selected path at the very start ("/README.md …") would read as an agent
+// command, so it is prefixed with "Reference: "; only a command selection may
+// lead the text.
+func AgentPromptText(in valueobject.UserInput) string {
+	text := in.Text
+	if len(in.References) > 0 && in.References[0].Start() == 0 && in.References[0].Kind() != enum.ReferenceCommand && strings.HasPrefix(in.References[0].Label(), "/") {
+		text = "Reference: " + text
+	}
+	return text
+}
+
+// AgentPromptCommand reports whether a prompt input reaches the agent as a
+// slash command: the agent takes it as a command, not as a message, so app
+// context — the standing preamble and the owner's hooks alike — waits for the
+// input after it.
+func AgentPromptCommand(in valueobject.UserInput) bool {
+	return strings.HasPrefix(AgentPromptText(in), "/")
+}
+
 // MCPServer is an MCP server an agent gets for a session: a command it
 // launches on stdio, or a URL it reaches over http or sse. An agent that
 // cannot speak a server's transport goes without that server.
@@ -197,6 +221,9 @@ type MCPServer struct {
 	// conversation id into a stdio server's process — one process per
 	// room. Empty is the ordinary shared server.
 	ThreadEnv string
+	// Relay marks one of NusaShell's own servers: its calls come back to this
+	// process, which judges each one itself.
+	Relay bool
 }
 
 // MCPEnvForThread is a server's environment for one conversation: the
@@ -459,6 +486,12 @@ type AgentDetector interface {
 	// output names none; calls may be concurrent. It refuses a command
 	// SelfUpdate refuses.
 	RunSelfUpdate(ctx context.Context, command string, onOutput func(percent int)) error
+	// RunInstall runs one install command from the harness catalog in the
+	// host's own shell — bash, or PowerShell on Windows — and returns once it
+	// has exited. output is the end of what it printed, cleaned for display.
+	// onOutput is called whenever it prints, with the percentage it reported
+	// (0-100), or -1 when that output names none; calls may be concurrent.
+	RunInstall(ctx context.Context, command string, onOutput func(percent int)) (output string, err error)
 }
 
 // AgentPackages reads and installs published agent packages.

@@ -179,6 +179,15 @@ func main() {
 				os.Exit(126)
 			}
 			return
+		// workload-exec is the own-cgroup boundary's helper (linux, #503):
+		// it joins the lease's cgroup and execs the workload argv. Hidden
+		// like sandbox-exec — it is a launch detail, not a command.
+		case "workload-exec":
+			if err := system.RunWorkloadExec(args[1:]); err != nil {
+				fmt.Fprintf(os.Stderr, "nusashell workload-exec: %v\n", err)
+				os.Exit(126)
+			}
+			return
 		case "serve":
 			if len(args) > 1 && admin.IsServeAdmin(args[1]) {
 				os.Exit(admin.ServeAdmin(args[1:], os.Stdin, os.Stdout, os.Stderr, system.New()))

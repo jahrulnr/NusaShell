@@ -319,18 +319,19 @@ func (a *App) Navigate(ctx context.Context, convID, raw string) (Result, error) 
 }
 
 // Start opens the thread's browser for its owner, who may want to drive it
-// before any agent does. It goes to url when one is given, and otherwise
+// before any agent does. It goes to url when one is given — a typed
+// address-bar value, classified once for both engines — and otherwise
 // leaves the new tab blank.
 func (a *App) Start(ctx context.Context, convID, raw string) error {
-	if nb, ok := a.nativeLive(); ok {
-		return a.nativeStart(ctx, convID, raw, nb)
-	}
 	target := ""
 	if strings.TrimSpace(raw) != "" {
 		var err error
-		if target, err = normalizeURL(raw); err != nil {
+		if target, err = addressTarget(raw); err != nil {
 			return err
 		}
+	}
+	if nb, ok := a.nativeLive(); ok {
+		return a.nativeStart(ctx, convID, target, nb)
 	}
 	s, err := a.session(ctx, convID)
 	if err != nil {
@@ -375,6 +376,9 @@ func bareHostScheme(raw string) string {
 		host = h
 	}
 	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	// A trailing root dot does not change which side of the network the
+	// name lives on: printer.local. is still local.
+	host = strings.TrimSuffix(host, ".")
 	lower := strings.ToLower(host)
 	if lower == "localhost" {
 		return "http://"
@@ -1185,7 +1189,7 @@ func (a *App) drive(ctx context.Context, convID string, s dservice.BrowserSessio
 		err = s.Type(ctx, in.Text)
 	case "navigate":
 		var target string
-		if target, err = normalizeURL(in.URL); err == nil {
+		if target, err = addressTarget(in.URL); err == nil {
 			err = s.Navigate(ctx, dservice.BrowserLoad{URL: target, Wait: true})
 		}
 	case "back", "forward":

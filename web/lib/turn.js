@@ -620,6 +620,30 @@ export function reminderBody(text) {
   return t.slice('<system-reminder>'.length, end).trim();
 }
 
+// HOOK_REMINDER_LEADS are the fixed lead sentences a lifecycle hook's
+// context record opens with (ADR-0023 §7); the note shows only what the hook
+// added after them.
+const HOOK_REMINDER_LEADS = [
+  "The owner's hook added this for the message above:\n\n",
+  "The owner's hook added this about the tool results above:\n\n",
+  "The owner's Stop hook asks you to keep going before you finish:\n\n",
+];
+
+// hookReminder reads one harness context record a lifecycle hook wrote:
+// { event, label, text } — or null for every other line. The record name is
+// `hook:<Event>` and the label is what the owner reads on the note.
+export function hookReminder(content) {
+  const body = reminderBody(content);
+  const m = /^Context record "hook:([A-Za-z]+)":\s*\n\s*\n([\s\S]+)$/.exec(body);
+  if (!m) return null;
+  const event = m[1];
+  let text = m[2].trim();
+  for (const lead of HOOK_REMINDER_LEADS) {
+    if (text.startsWith(lead)) { text = text.slice(lead.length).trim(); break; }
+  }
+  return { event, label: event === 'Stop' ? 'Hook asked the model to keep going' : 'Hook added context', text };
+}
+
 // reminderBodies unwraps every <system-reminder> block one harness
 // message carries, in order: a step boundary can bundle several changed
 // records into a single note. [] when the text does not open with the
@@ -863,7 +887,7 @@ const userRow = (m, id) => ({
   // A fallback notice and a guard denial are typed records, not
   // notes: each gets its own calm row and is never read from the
   // message text.
-  kind: m.guard ? 'guard' : m.bindingFallback ? 'fallback' : isPrompt(m) ? 'user' : m.userType === 'compaction' ? 'compaction' : m.userType === 'event' && m.event ? 'event' : 'note',
+  kind: m.guard ? 'guard' : m.bindingFallback ? 'fallback' : isPrompt(m) ? 'user' : m.userType === 'compaction' ? 'compaction' : m.userType === 'event' && m.event ? 'event' : m.userType === 'harness' && hookReminder(m.content) ? 'hooknote' : 'note',
   msg: m,
   fallback: m.bindingFallback,
   guard: m.guard,

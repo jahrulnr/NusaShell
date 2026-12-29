@@ -44,7 +44,7 @@ const musicProviders = () => {
 };
 
 test('the Music role sits on the audio tab with the mandated off copy', () => {
-  assert.equal(ROLE_OFF.music, 'With Music off, the music tool refuses and the music studio is unavailable.');
+  assert.equal(ROLE_OFF.music, 'Off: the music tool and the music studio are unavailable.');
   const role = ROLES.find((r) => r.id === 'music');
   assert.ok(role, 'ROLES lost the music entry');
   assert.equal(role.tab, 'audio');
@@ -60,7 +60,8 @@ test('the audio tab renders the Music card and its off line, intro included', as
   await until(() => roleCard('Music'), 'the audio tab never rendered the Music card');
 
   const intro = tabIntro();
-  assert.ok(intro?.textContent.includes(ROLE_OFF.music), 'the audio intro names what Music off costs');
+  assert.ok(intro?.textContent.includes('Used for voice input, reading aloud, and music.'), 'the audio intro kept its old copy');
+  assert.ok(!intro.textContent.includes(ROLE_OFF.music), 'the audio intro repeats the off line');
   const line = [...(roleCard('Music')?.querySelectorAll('p') || [])]
     .find((p) => p.textContent.trim() === ROLE_OFF.music);
   assert.ok(line, 'the Music card does not state what stops when off');

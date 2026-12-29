@@ -228,6 +228,21 @@ func (i *AcceptedInput) Recall(at time.Time) error {
 	return nil
 }
 
+// RecallClaimed withdraws a claimed input whose message was refused before
+// it was stored — a UserPromptSubmit hook blocked it (ADR-0023 §6). The
+// words never reached the model, so the record leaves the queue as recalled
+// instead of holding up the next one. Only the turn that claimed it may do
+// this, and only before its line commits.
+func (i *AcceptedInput) RecallClaimed(at time.Time) error {
+	if i.status != enum.InputStatusClaimed {
+		return fmt.Errorf("%w: %s -> recalled", ErrInputTransition, i.status)
+	}
+	i.status = enum.InputStatusRecalled
+	i.resolvedAt = at
+	i.dropBody()
+	return nil
+}
+
 // Hold moves waiting → held under the given reason — aged by the
 // evaluation rule, failed by a turn that ended failed or owner-stopped.
 func (i *AcceptedInput) Hold(at time.Time, reason enum.InputHoldReason) error {

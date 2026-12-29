@@ -28,6 +28,7 @@ Follow these short tutorials in order. You will install NusaShell, connect one r
 - Let a conversation use the [built-in browser](tutorials/browser.md).
 - Let a thread [see this computer's screen and use its mouse and keyboard](tutorials/computer-use.md).
 - Start recurring work with [automations](tutorials/automations.md).
+- Run your own command before a message is accepted, before or after a tool runs, or when the model is about to finish, with [hooks](tutorials/hooks.md).
 
 ## How NusaShell fits together
 

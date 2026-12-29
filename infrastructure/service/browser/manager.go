@@ -639,6 +639,15 @@ func (m *Manager) launch(ctx context.Context, profile string, settings valueobje
 		m.log.Warn("browser launch failed", "exec", path, "profile", profile,
 			"took", time.Since(start).Round(time.Millisecond), "err", err)
 		msg := fmt.Sprintf("the browser %s did not start: %v", path, err)
+		// The owner named this executable; when the start check has a plain
+		// reason, say that instead of only the launch error. The check
+		// never blocks a configured browser — the launch already failed.
+		if configured != "" {
+			if reason, ok := startable(path); !ok {
+				msg = fmt.Sprintf("the browser at %s cannot start: %s", path, strings.TrimRight(reason, "."))
+				err = fmt.Errorf("%s: %w", reason, err)
+			}
+		}
 		if hint := profileDirHint(m.opts.ProfileDir); hint != "" {
 			msg += "; " + hint
 		}
@@ -735,22 +744,48 @@ func (m *Manager) reap() {
 	}
 }
 
+// unusableBrowser is a candidate the search found that could not start on
+// this Linux host, with one plain line saying why.
+type unusableBrowser struct {
+	Path   string
+	Reason string
+}
+
 // resolveExec is the configured browser, else the first Chrome or Chromium
 // on PATH, in a standard install location, or downloaded into installDir.
 // source names where configured came from ("browser.exec", or a profile's
 // exec), for the error that says it was not found. searched names where it
 // looked, for an offer to show.
 func resolveExec(configured, source, installDir string) (path, searched string, err error) {
+	path, searched, _, err = searchExec(configured, source, installDir)
+	return path, searched, err
+}
+
+// searchExec is resolveExec plus the candidates it skipped because they
+// could not start on this Linux host. A configured browser is never
+// skipped — it is the owner's pick, and the offer reports it unusable —
+// while the automatic search moves on to the next candidate, so a working
+// browser later in the order still wins over a broken one earlier.
+func searchExec(configured, source, installDir string) (path, searched string, unusable []unusableBrowser, err error) {
+	startableOr := func(p string) bool {
+		reason, ok := startable(p)
+		if !ok {
+			unusable = append(unusable, unusableBrowser{Path: p, Reason: reason})
+		}
+		return ok
+	}
 	if configured != "" {
 		if p, err := lookPath(configured); err == nil {
-			return p, "", nil
+			return p, "", nil, nil
 		}
-		return "", source + " " + configured, apperror.New(503, source+" "+configured+" was not found", nil)
+		return "", source + " " + configured, nil, apperror.New(503, source+" "+configured+" was not found", nil)
 	}
 	names := []string{"google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome", "microsoft-edge", "msedge"}
 	for _, name := range names {
 		if p, err := lookPath(name); err == nil {
-			return p, "", nil
+			if startableOr(p) {
+				return p, "", unusable, nil
+			}
 		}
 	}
 	searched = "PATH (" + strings.Join(names, ", ") + ")"
@@ -776,7 +811,9 @@ func resolveExec(configured, source, installDir string) (path, searched string, 
 	}
 	for _, p := range known {
 		if isExecutableFile(p) {
-			return p, "", nil
+			if startableOr(p) {
+				return p, "", unusable, nil
+			}
 		}
 	}
 	if installDir != "" {
@@ -784,11 +821,21 @@ func resolveExec(configured, source, installDir string) (path, searched string, 
 		matches, _ := filepath.Glob(filepath.Join(installDir, "chrome-headless-shell-*", "chrome-headless-shell*"))
 		for _, p := range matches {
 			if isExecutableFile(p) {
-				return p, "", nil
+				if startableOr(p) {
+					return p, "", unusable, nil
+				}
 			}
 		}
 	}
-	return "", searched, apperror.New(503, "no Chrome or Chromium found: install one from Settings → Tools → Browser or with `nusashell browser install`, or set browser.exec", nil)
+	// A browser the search found and could not start is named with its
+	// reason: "not found" would send the owner looking when the fix is
+	// "this one is broken".
+	if len(unusable) > 0 {
+		u := unusable[0]
+		return "", searched, unusable, apperror.New(503,
+			"the browser at "+u.Path+" cannot start: "+strings.TrimRight(u.Reason, ".")+". Install a working one from Settings → Tools → Browser or with `nusashell browser install`, or set browser.exec", nil)
+	}
+	return "", searched, unusable, apperror.New(503, "no Chrome or Chromium found: install one from Settings → Tools → Browser or with `nusashell browser install`, or set browser.exec", nil)
 }
 
 // profileDirHint explains a launch failure the profile folder caused.

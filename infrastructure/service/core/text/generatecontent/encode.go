@@ -125,7 +125,7 @@ func thinkingConfig(model entity.Model) *ThinkingConfigBody {
 func encodeMessage(m entity.Message, model entity.Model, fileRoot wire.MediaRoot) []ContentBody {
 	origin := m.ToolCalls()
 
-	text := coretext.UserText(m)
+	text := m.ModelText()
 
 	if m.Role() == enum.RoleAssistant {
 		parts := modelParts(m, text, origin)

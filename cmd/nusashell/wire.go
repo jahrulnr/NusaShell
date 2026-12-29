@@ -23,6 +23,7 @@ import (
 	appfilesearch "github.com/jahrulnr/nusashell/application/filesearch"
 	appfusion "github.com/jahrulnr/nusashell/application/fusion"
 	appguard "github.com/jahrulnr/nusashell/application/guard"
+	apphooks "github.com/jahrulnr/nusashell/application/hooks"
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	applocalmodel "github.com/jahrulnr/nusashell/application/localmodel"
 	appmedia "github.com/jahrulnr/nusashell/application/media"
@@ -63,6 +64,7 @@ import (
 	repofiletree "github.com/jahrulnr/nusashell/infrastructure/repository/filetree"
 	repofilevector "github.com/jahrulnr/nusashell/infrastructure/repository/filevector"
 	repofusion "github.com/jahrulnr/nusashell/infrastructure/repository/fusion"
+	repohook "github.com/jahrulnr/nusashell/infrastructure/repository/hook"
 	repoinputqueue "github.com/jahrulnr/nusashell/infrastructure/repository/inputqueue"
 	repoleaderboard "github.com/jahrulnr/nusashell/infrastructure/repository/leaderboard"
 	repolearned "github.com/jahrulnr/nusashell/infrastructure/repository/learned"
@@ -109,6 +111,7 @@ import (
 	coretranscription "github.com/jahrulnr/nusashell/infrastructure/service/core/transcription"
 	corevideo "github.com/jahrulnr/nusashell/infrastructure/service/core/video"
 	"github.com/jahrulnr/nusashell/infrastructure/service/forwarding"
+	servicehook "github.com/jahrulnr/nusashell/infrastructure/service/hook"
 	servicenetwork "github.com/jahrulnr/nusashell/infrastructure/service/network"
 	"github.com/jahrulnr/nusashell/infrastructure/service/password"
 	serviceplanusage "github.com/jahrulnr/nusashell/infrastructure/service/planusage"
@@ -145,6 +148,9 @@ type engine struct {
 	contacts      *appcontact.App
 	// guard is the ADR-0015 §4 use case; part 2 hands it to the jobs.
 	guard *appguard.App
+	// hooks is the owner's lifecycle-hooks settings use case (ADR-0023): the
+	// file in the storage root, its runner, and the last run of each hook.
+	hooks *apphooks.App
 	// decision is the guard's decision-model adapter; calls is the
 	// model-call ledger its telemetry rows land in. localGate is the
 	// ADR-0021 admission check serve hands the guard.
@@ -483,11 +489,15 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		return nil, err
 	}
 	pluginFiles := repoplugin.New(db, filepath.Join(dir, "plugins"))
+	// The hook runner executes the owner's hook commands on this host and
+	// remembers each hook's last run; the plugin view reads those runs beside
+	// the hooks a package ships (ADR-0023 §9).
+	hookRunner := servicehook.New(commandEnv, workloads)
 	pluginApp := appplugin.New(appplugin.Deps{Plugins: pluginFiles, Marketplaces: repoplugin.NewMarketplaceRepository(pluginFiles), Files: pluginFiles,
 		Fetcher: serviceplugin.NewFetcher(pluginassets.Recommended()), Secrets: secrets, Accounts: pluginFiles,
 		Recommended: pluginassets.Recommended(), LookPath: system.LookPath, GOOS: runtime.GOOS,
 		Programs: serviceprogram.New(filepath.Join(dir, "plugins", "programs")),
-		Checker:  serviceplugin.NewChecker()})
+		Checker:  serviceplugin.NewChecker(), Runs: hookRunner})
 	// A 0.2.1 install cached the released Email 1.0.0 singleton manifest;
 	// swap it for the embedded account-scoped package before anything
 	// projects plugins. A failure is logged — the old cache keeps working.
@@ -980,6 +990,11 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	fileSearch := appfilesearch.New(repofilevector.New(db), workspaceStore, repofiletree.NewLocal(), mediaModels, projectRepo, slog.Default())
 	searchFiles.UseFileMeaning(fileSearch)
 	boardRepo := repoboard.New(db)
+	// The lifecycle hooks (ADR-0023): the owner's file in the storage root,
+	// the plugins whose hooks the owner allowed (§9), and the Settings use
+	// case over both.
+	hookStore := repohook.New(dir)
+	hooksApp := apphooks.New(hookStore, hookRunner, pluginApp)
 	conversations = appconversation.New(threadSearch.Watch(), providers, environments, cfg, repoconfig.NewLocal(), configPath, terminals, summaryTool,
 		appconversation.WithAgents(agentRepo, agentRepo, agentRuntime),
 		appconversation.WithUtilityWorkspace(wsDir),
@@ -1010,7 +1025,8 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		appconversation.WithContacts(contacts),
 		appconversation.WithMessageFeedbacks(feedbackRepo),
 		appconversation.WithModelCalls(calls),
-		appconversation.WithSkillBuildOutcomes(reposkill.NewSkillBuildOutcomes(db)))
+		appconversation.WithSkillBuildOutcomes(reposkill.NewSkillBuildOutcomes(db)),
+		appconversation.WithHooks(hooksApp, hookRunner, dir))
 	conversations.UseMediaDescriptions(descriptions)
 	// The review and builder rooms' turns may use exactly their own
 	// surfaces; every other room stays unbound. skill_manage is
@@ -1058,6 +1074,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		providers:    providers,
 		personas:     apppersona.New(personaRepo, agentRepo),
 		personaRepo:  personaRepo,
+		hooks:        hooksApp,
 		fusions:      appfusion.New(fusionRepo, providers),
 		fusionRepo:   fusionRepo,
 		agents: appagent.New(agentRepo, agentRuntime,
@@ -1252,6 +1269,7 @@ func localEnvironment(root string, workspaceStore drepo.Workspace, services map[
 // fileMigrationSteps is every store's file steps as one sequence.
 func fileMigrationSteps() []repofilemigration.Step {
 	steps := append(repoconversation.FileMigrationSteps(), repoleaderboard.FileMigrationSteps()...)
+	steps = append(steps, repoplugin.FileMigrationSteps()...)
 	sort.Slice(steps, func(i, j int) bool { return steps[i].Version < steps[j].Version })
 	return steps
 }

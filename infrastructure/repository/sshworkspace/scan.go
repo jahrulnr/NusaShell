@@ -1,18 +1,23 @@
 package reposshworkspace
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf16"
 
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 // listScript prints a tree as NUL-separated names, folders first and ended
@@ -54,17 +59,23 @@ func (r Remote) Entries(ctx context.Context, dir string, visit func(rel string, 
 	if err != nil {
 		return err
 	}
-	dir = expandHome(dir, conn.Home())
+	dir = remoteDir(dir, conn)
 	if !path.IsAbs(dir) {
 		return fmt.Errorf("%q is not an absolute path on the remote machine", dir)
 	}
-	var prune strings.Builder
-	for _, name := range dependencyDirs {
-		prune.WriteString("-o -name " + quote(name) + " ")
-	}
 	listCtx, cancel := context.WithTimeout(ctx, scanTimeout)
 	defer cancel()
-	out, err := conn.Output(listCtx, fmt.Sprintf(listScript, quote(dir), prune.String()), nil)
+	var out []byte
+	if conn.Windows() {
+		job, _ := json.Marshal(map[string]string{"dir": valueobject.SFTPToWindows(dir)})
+		out, err = conn.Output(listCtx, windowsListScript, windowsJobStdin(job))
+	} else {
+		var prune strings.Builder
+		for _, name := range dependencyDirs {
+			prune.WriteString("-o -name " + quote(name) + " ")
+		}
+		out, err = conn.Output(listCtx, fmt.Sprintf(listScript, quote(dir), prune.String()), nil)
+	}
 	if err != nil {
 		return fmt.Errorf("the folder %s could not be listed: %w", dir, err)
 	}
@@ -234,6 +245,9 @@ func readText(s drepo.WorkspaceSession, name string, limit int64) []byte {
 // with a newline cannot be told apart in the answer and is always kept.
 func candidates(ctx context.Context, conn Connection, dir string, names []string, req drepo.TextScan) (map[string]bool, error) {
 	keep := map[string]bool{}
+	if conn.Windows() {
+		return windowsCandidates(ctx, conn, dir, names, req, keep)
+	}
 	var list strings.Builder
 	for _, name := range names {
 		if strings.ContainsRune(name, '\n') {
@@ -262,3 +276,138 @@ func candidates(ctx context.Context, conn Connection, dir string, names []string
 	}
 	return keep, nil
 }
+
+// windowsCandidates is candidates for a Windows target: a PowerShell
+// script reads the job — dir, literals, fold, size cap, names — as one
+// JSON document on stdin and answers the names that hold a literal, one
+// per line. A file that cannot be read is skipped, the same as a grep
+// that never saw it.
+func windowsCandidates(ctx context.Context, conn Connection, dir string, names []string, req drepo.TextScan, keep map[string]bool) (map[string]bool, error) {
+	var list []string
+	for _, name := range names {
+		if strings.ContainsRune(name, '\n') {
+			keep[name] = true
+			continue
+		}
+		list = append(list, name)
+	}
+	job, _ := json.Marshal(map[string]any{
+		"dir":      valueobject.SFTPToWindows(dir),
+		"literals": req.Literals,
+		"fold":     req.FoldCase,
+		"max":      req.MaxBytes,
+		"names":    list,
+	})
+	out, err := conn.Output(ctx, windowsCandidatesScript, windowsJobStdin(job))
+	if err != nil {
+		return nil, err
+	}
+	for name := range strings.SplitSeq(string(out), "\n") {
+		if name != "" {
+			keep[name] = true
+		}
+	}
+	return keep, nil
+}
+
+// windowsJobStdin frames one JSON job for the Windows scripts: a line
+// holding the job's length in characters, then the job itself. The
+// scripts read exactly that many characters instead of ReadToEnd —
+// Windows OpenSSH can drop the channel's end-of-file, and a script
+// blocked on it would hang the call forever.
+func windowsJobStdin(job []byte) io.Reader {
+	// StreamReader counts UTF-16 code units, not runes: a non-BMP
+	// character is two of them.
+	return io.MultiReader(strings.NewReader(strconv.Itoa(len(utf16.Encode([]rune(string(job)))))+"\n"), bytes.NewReader(job))
+}
+
+// windowsListScript answers the same byte format as listScript — folders
+// NUL-separated, an empty name, files NUL-separated, UTF-8, "/" separators —
+// for a Windows target. The folder arrives as framed JSON on stdin. Inside a Git
+// worktree git decides what is ignored and its own -z output is copied
+// through untouched; elsewhere the tree is walked, skipping .git and the
+// dependency folders, never following reparse points, and leaving out
+// folders that cannot be read.
+const windowsListScript = `$sr=New-Object IO.StreamReader([Console]::OpenStandardInput(),(New-Object System.Text.UTF8Encoding($false)))
+$n=[int]$sr.ReadLine()
+$buf=New-Object char[] $n
+$got=0
+while($got -lt $n){$c=$sr.Read($buf,$got,$n-$got);if($c -le 0){break};$got+=$c}
+$j=[string]::new($buf,0,$got)|ConvertFrom-Json
+$root=$j.dir
+$out=[Console]::OpenStandardOutput()
+$enc=New-Object System.Text.UTF8Encoding($false)
+function W([string]$s){$b=$enc.GetBytes($s);$out.Write($b,0,$b.Length)}
+$deps='node_modules','__pycache__','.venv','venv','.tox','.mypy_cache','.pytest_cache','.ruff_cache','.next','.nuxt','.gradle','.cache'
+$git=$null
+$g=Get-Command git.exe -ErrorAction SilentlyContinue|Select-Object -First 1
+if($g){$git=$g.Source}
+function GitLs([string]$a){
+$psi=[Diagnostics.ProcessStartInfo]::new()
+$psi.FileName=$git
+$psi.WorkingDirectory=$root
+$psi.Arguments='ls-files -z '+$a
+$psi.UseShellExecute=$false
+$psi.RedirectStandardOutput=$true
+$psi.RedirectStandardError=$true
+$psi.CreateNoWindow=$true
+$p=[Diagnostics.Process]::Start($psi)
+$null=$p.StandardError.ReadToEndAsync()
+$p.StandardOutput.BaseStream.CopyTo($out)
+$p.WaitForExit()
+}
+if($git){
+$inside=& $git -C $root rev-parse --is-inside-work-tree 2>$null
+if("$inside" -eq 'true'){
+W ([char]0)
+GitLs '--cached --others --exclude-standard'
+W ([char]0)
+GitLs '--deleted'
+$out.Flush()
+exit 0
+}}
+$dirs=New-Object System.Collections.Generic.List[string]
+$files=New-Object System.Collections.Generic.List[string]
+function Walk([string]$p){
+try{$items=Get-ChildItem -LiteralPath $p -Force -ErrorAction Stop}catch{return}
+foreach($i in $items){
+if($i.Name -ceq '.git' -or $deps -ccontains $i.Name){continue}
+$rel=$i.FullName.Substring($root.Length).TrimStart('\','/') -replace '\\','/'
+if($i.PSIsContainer){
+if($i.Attributes -band [IO.FileAttributes]::ReparsePoint){$files.Add($rel)}else{$dirs.Add($rel);Walk $i.FullName}
+}else{$files.Add($rel)}
+}
+}
+Walk $root
+foreach($d in $dirs){W ($d+[char]0)}
+W ([char]0)
+foreach($f in $files){W ($f+[char]0)}
+$out.Flush()
+`
+
+// windowsCandidatesScript is the Windows answer to candidates: the job —
+// dir, literals, fold, size cap, names — arrives as one JSON document on
+// stdin, and the names holding a literal come back one per line. Matching
+// is ordinal, case-folded when asked, over the file's UTF-8 text, and a
+// file over the cap is skipped the way readText would skip it.
+const windowsCandidatesScript = `$sr=New-Object IO.StreamReader([Console]::OpenStandardInput(),(New-Object System.Text.UTF8Encoding($false)))
+$n=[int]$sr.ReadLine()
+$buf=New-Object char[] $n
+$got=0
+while($got -lt $n){$c=$sr.Read($buf,$got,$n-$got);if($c -le 0){break};$got+=$c}
+$j=[string]::new($buf,0,$got)|ConvertFrom-Json
+$root=$j.dir
+$out=[Console]::OpenStandardOutput()
+$enc=New-Object System.Text.UTF8Encoding($false)
+$cmp=[StringComparison]::Ordinal
+if($j.fold){$cmp=[StringComparison]::OrdinalIgnoreCase}
+$lits=@($j.literals)
+foreach($n in @($j.names)){
+$p=Join-Path $root ($n -replace '/','\')
+try{$i=Get-Item -LiteralPath $p -Force -ErrorAction Stop}catch{continue}
+if($i.PSIsContainer -or $i.Length -gt $j.max){continue}
+try{$t=[IO.File]::ReadAllText($p)}catch{continue}
+foreach($l in $lits){if($t.IndexOf($l,$cmp) -ge 0){$b=$enc.GetBytes($n+[char]10);$out.Write($b,0,$b.Length);break}}
+}
+$out.Flush()
+`

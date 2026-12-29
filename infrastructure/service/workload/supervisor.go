@@ -2,11 +2,12 @@
 // memory boundary and a shared CPU budget. One Supervisor serves every
 // launch path — exec, exec sessions, owner shells, agent terminals and
 // agent processes — so the kernel bounds their total memory without
-// including the NusaShell server. Linux scopes live in per-lease child
-// slices of a per-instance slice inside a shared systemd user slice —
-// the lease slice outlives its scope, so its memory.events stays
-// readable as the OOM record; Windows enrolls each process in nested
-// Job Objects.
+// including the NusaShell server. On Linux the boundary is transient
+// systemd --user scopes when a user manager answers (per-lease child
+// slices of a per-instance slice inside the shared workload slice — the
+// lease slice outlives its scope, so its memory.events stays readable as
+// the OOM record), and NusaShell's own cgroup v2 tree when none does;
+// Windows enrolls each process in nested Job Objects.
 //
 // The domain rule (mode, the out-of-memory policy) lives in
 // infrastructure/domain/service; the host mechanics (systemd-run
@@ -82,36 +83,39 @@ type nativeBackend interface {
 }
 
 // scopeBackend is the linux platform mechanism the supervisor drives —
-// transient systemd scopes over infrastructure/system's scope verbs;
-// tests substitute a fake. Every scope runs inside a per-lease slice
-// that outlives it: the slice's memory.events is the lease's OOM record.
+// transient systemd scopes over infrastructure/system's scope verbs, or
+// NusaShell's own cgroup v2 tree where no user manager answers; tests
+// substitute a fake. Every lease gets its own cgroup that outlives its
+// process: its memory.events is the lease's OOM record.
 type scopeBackend interface {
 	hostBackend
-	// Argv wraps a workload argv in its scope launch inside the lease's
-	// slice, with the scope's OOM policy.
+	// Argv wraps a workload argv in its launch inside the lease's
+	// boundary, with the lease's OOM policy.
 	Argv(unit string, oom dservice.WorkloadOOM, argv []string) []string
-	// EnsureSlice realizes the lease's slice unit — swap disabled —
-	// before the scope launch.
-	EnsureSlice(unit string) error
-	// SliceCgroup resolves the lease slice's cgroup path; "" while it is
-	// not yet visible or already gone.
+	// EnsureSlice realizes the lease's boundary — the slice unit, or the
+	// lease cgroup — with swap disabled and the OOM policy, before the
+	// launch.
+	EnsureSlice(unit string, oom dservice.WorkloadOOM) error
+	// SliceCgroup resolves the lease's cgroup path; "" while it is not
+	// yet visible or already gone.
 	SliceCgroup(unit string) (string, error)
 	// Events reads a cgroup's oom_kill and oom_group_kill counters —
 	// the only authoritative OOM-kill record.
 	Events(cgroup string) (oomKill, oomGroupKill uint64, err error)
-	// AllowSwap lifts the lease slice's swap limit.
+	// AllowSwap lifts the lease's swap limit.
 	AllowSwap(unit string) error
 	// PreferOOMKill makes the kernel choose pid before the server when
 	// the host runs out.
 	PreferOOMKill(pid int) error
-	// StopSlice asks the manager to stop the lease's slice unit once its
-	// events are read; an error means the slice may have leaked.
+	// StopSlice ends the lease's boundary once its events are read; an
+	// error means the boundary may have leaked.
 	StopSlice(unit string) error
 	// Release stops the instance slice with everything still in it and
-	// drops its memory cap.
+	// drops its memory cap, or removes the instance's cgroup tree.
 	Release() error
 	// RuntimeDir is the user runtime dir systemd-run --user resolves
-	// the bus through; injected into scrubbed workload environments.
+	// the bus through, injected into scrubbed workload environments at
+	// launch time; "" when the boundary needs no environment variable.
 	RuntimeDir() string
 }
 
@@ -121,16 +125,22 @@ type scopeBackend interface {
 // windows it always returns a supervisor: mode hard, or unavailable
 // with launches refused.
 type Supervisor struct {
-	log        *slog.Logger
-	backend    hostBackend
-	memoryMax  int64
-	mode       dservice.WorkloadMode
-	probeErr   error
-	runtimeDir string
+	log       *slog.Logger
+	backend   hostBackend
+	memoryMax int64
+	mode      dservice.WorkloadMode
+	probeErr  error
+	block     *dservice.WorkloadBlock // the diagnosis while unavailable
 
 	mu     sync.Mutex
 	leases map[*Lease]struct{}
 	closed bool
+	// lastProbe is when the boundary was last probed; an unavailable host
+	// is probed again on the next Lease call or Check again, but never
+	// more often than recheckInterval. Guarded by mu.
+	lastProbe time.Time
+	// recheckMu serializes probes so two callers asking at once run one.
+	recheckMu sync.Mutex
 	// sliceReleased marks that Close already stopped the instance slice —
 	// finishes after it skip the per-lease slice teardown their slice no
 	// longer needs.
@@ -171,19 +181,116 @@ func newSupervisor(backend hostBackend, memoryMax int64, log *slog.Logger) *Supe
 		mode:      dservice.WorkloadHard,
 		leases:    map[*Lease]struct{}{},
 	}
-	if b, ok := backend.(scopeBackend); ok {
-		s.runtimeDir = b.RuntimeDir()
-	}
-	if err := backend.Probe(memoryMax); err != nil {
-		s.mode = dservice.WorkloadUnavailable
-		s.probeErr = err
-		log.Warn("workload isolation unavailable — local workloads will be refused",
-			"memory_max", memoryMax, "error", err)
-	} else {
-		log.Info("workload isolation", "mode", string(dservice.WorkloadHard),
-			"memory_max", memoryMax)
-	}
+	s.probeOnce()
 	return s
+}
+
+// recheckInterval is the least time between two probes of an unavailable
+// host: a repeated Lease call, a terminal list read, or Check again asks
+// again, but not in a tight loop — a probe launches a scope. A var so
+// tests can shrink it.
+var recheckInterval = 3 * time.Second
+
+// probeOnce runs the host's boundary probe and records its verdict, mode
+// and diagnosis together. The caller holds no lock: probeOnce takes mu to
+// publish the result.
+func (s *Supervisor) probeOnce() {
+	// A zero-value supervisor (tests build one to read a refusal) has no
+	// backend to probe: the boundary is unavailable, nothing more.
+	var err error = dservice.ErrWorkloadUnavailable
+	if s.backend != nil {
+		err = s.backend.Probe(s.memoryMax)
+	}
+	block := blockOf(err)
+	log := s.log
+	if log == nil {
+		log = slog.Default()
+	}
+	s.mu.Lock()
+	prev := s.block
+	s.lastProbe = time.Now()
+	s.probeErr = err
+	if block != nil {
+		s.mode = dservice.WorkloadUnavailable
+		s.block = block
+		s.mu.Unlock()
+		// An unavailable host is probed again on every list read and Lease
+		// call; only a new diagnosis is worth a line — a recheck that finds
+		// the same one stays quiet.
+		if prev == nil || prev.Code != block.Code || prev.Message != block.Message {
+			attrs := []any{"memory_max", s.memoryMax, "code", string(block.Code), "error", err}
+			// A diagnosis that names a cause the sentence does not carry
+			// (the cgroup error behind a container or bare-host block)
+			// keeps it in the log line for whoever debugs the host.
+			var be *dservice.WorkloadBlockError
+			if errors.As(err, &be) && be.Cause != nil {
+				attrs = append(attrs, "cause", be.Cause)
+			}
+			log.Warn("workload isolation unavailable — local workloads will be refused", attrs...)
+		}
+		return
+	}
+	recovered := s.block != nil
+	s.mode = dservice.WorkloadHard
+	s.block = nil
+	s.mu.Unlock()
+	if recovered {
+		log.Info("workload isolation recovered", "mode", string(dservice.WorkloadHard),
+			"memory_max", s.memoryMax)
+		return
+	}
+	log.Info("workload isolation", "mode", string(dservice.WorkloadHard),
+		"memory_max", s.memoryMax)
+}
+
+// blockOf is the diagnosis an error carries: the block a probe or preflight
+// named, or the failure as "other" — a plain sentence naming the cause.
+func blockOf(err error) *dservice.WorkloadBlock {
+	if err == nil {
+		return nil
+	}
+	if b := dservice.BlockedBy(err); b != nil {
+		return b
+	}
+	return &dservice.WorkloadBlock{
+		Code:    dservice.WorkloadBlockOther,
+		Message: "NusaShell could not set up the local command limits on this host: " + err.Error(),
+	}
+}
+
+// Blocked answers the host's diagnosis while the workload boundary is
+// unavailable — nil when local workloads run, and nil on a nil supervisor.
+func (s *Supervisor) Blocked() *dservice.WorkloadBlock {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.mode == dservice.WorkloadHard || s.block == nil {
+		return nil
+	}
+	block := *s.block
+	block.Commands = append([]string(nil), s.block.Commands...)
+	return &block
+}
+
+// Recheck probes an unavailable host again, at most once every
+// recheckInterval — the "check again" a terminal read, a Lease call, or
+// the WebUI's own refresh runs. A host that was fixed recovers without a
+// server restart. A hard host is not probed again.
+func (s *Supervisor) Recheck() {
+	if s == nil {
+		return
+	}
+	s.recheckMu.Lock()
+	defer s.recheckMu.Unlock()
+	s.mu.Lock()
+	skip := s.closed || s.mode == dservice.WorkloadHard || time.Since(s.lastProbe) < recheckInterval
+	s.mu.Unlock()
+	if skip {
+		return
+	}
+	s.probeOnce()
 }
 
 // Mode reports the effective isolation mode.
@@ -216,13 +323,22 @@ func (s *Supervisor) Lease(oom dservice.WorkloadOOM) (*Lease, error) {
 	if s == nil {
 		return nil, nil
 	}
+	// An unavailable host is asked again — a boundary fixed since the last
+	// probe recovers here, rate-limited so a burst of launches pays one
+	// probe. Unavailable still refuses: the block names the cause.
+	s.Recheck()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return nil, fmt.Errorf("%w: workload supervisor is shut down", dservice.ErrWorkloadUnavailable)
 	}
 	if s.mode != dservice.WorkloadHard {
-		return nil, fmt.Errorf("%w: %v", dservice.ErrWorkloadUnavailable, s.probeErr)
+		block := dservice.WorkloadBlock{Code: dservice.WorkloadBlockOther, Message: "local commands are unavailable on this host"}
+		if s.block != nil {
+			block = *s.block
+			block.Commands = append([]string(nil), s.block.Commands...)
+		}
+		return nil, &dservice.WorkloadBlockError{Block: block}
 	}
 	l := &Lease{
 		sup:      s,
@@ -336,8 +452,8 @@ func (l *Lease) StartWith(cmd *exec.Cmd, start func() error) error {
 		}
 		return err
 	case scopeBackend:
-		if err := b.EnsureSlice(l.unit); err != nil {
-			return fmt.Errorf("workload slice for %s: %w", l.unit, err)
+		if err := b.EnsureSlice(l.unit, l.oom); err != nil {
+			return fmt.Errorf("workload boundary for %s: %w", l.unit, err)
 		}
 		l.sliceReady = true
 		l.applyScope(cmd, b)
@@ -371,10 +487,12 @@ func workloadName(cmd *exec.Cmd) string {
 	return ""
 }
 
-// applyScope rewrites cmd to launch inside the scope — the systemd-run
-// prefix, the scope's OOM policy, and the user-bus environment variable
-// systemd-run --user needs. exec.Cmd runs Path, not Args[0], so both are
-// set: Path resolves the launcher, Args carries the full wrapped argv.
+// applyScope rewrites cmd to launch inside the lease's boundary — the
+// scope prefix or the workload-exec helper, with the lease's OOM policy
+// — and adds the user-bus environment variable systemd-run --user needs,
+// read from the backend at launch time: the own-cgroup boundary injects
+// nothing. exec.Cmd runs Path, not Args[0], so both are set: Path
+// resolves the launcher, Args carries the full wrapped argv.
 func (l *Lease) applyScope(cmd *exec.Cmd, b scopeBackend) {
 	argv := b.Argv(l.unit, l.oom, cmd.Args)
 	if path, err := exec.LookPath(argv[0]); err == nil {
@@ -383,7 +501,7 @@ func (l *Lease) applyScope(cmd *exec.Cmd, b scopeBackend) {
 		cmd.Path = argv[0]
 	}
 	cmd.Args = argv
-	cmd.Env = withRuntimeDir(cmd.Env, l.sup.runtimeDir)
+	cmd.Env = withRuntimeDir(cmd.Env, b.RuntimeDir())
 }
 
 // startEventsWatch begins the survives watch: a once-a-second read of

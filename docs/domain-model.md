@@ -190,7 +190,7 @@ indexes.
 | `role` | `enum.Role` — required by `validate()` |
 | `content` | Text body |
 | `userType` | `enum.LLMUserType` — provenance of user-role messages |
-| `relay`, `event`, `handoff`, `dispatch`, `chat` | Provenance records of a user line — the relaying thread, the system event, the fusion lead's brief, the automation or board ticket that sent it, the linked chat. `NewUserMessage` sets the type and the record together, and refuses a `conversation`, `automation`, or `board` input that names no sender. `From()` names the sender in one line. `content` stays the sender's words; `coretext.UserText` renders the head a model reads from these at request time |
+| `relay`, `event`, `handoff`, `dispatch`, `chat` | Provenance records of a user line — the relaying thread, the system event, the fusion lead's brief, the automation or board ticket that sent it, the linked chat. `NewUserMessage` sets the type and the record together, and refuses a `conversation`, `automation`, or `board` input that names no sender. `From()` names the sender in one line. `content` stays the sender's words; `Message.ModelText` renders the head a model reads from these at request time |
 | `finishReason` | `enum.FinishReason` — normalized stop reason for assistant turns |
 | `parts` | Ordered assistant response text, reasoning, and tool-call positions |
 | `toolCalls` | Tool invocations this message produced (`[]ToolCall`) |

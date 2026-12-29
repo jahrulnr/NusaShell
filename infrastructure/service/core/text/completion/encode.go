@@ -141,7 +141,7 @@ func encodeRequest(conv *aggregate.Conversation, model entity.Model, stream bool
 func encodeMessage(m entity.Message, model entity.Model, fileRoot wire.MediaRoot) ([]MessageBody, error) {
 	out := MessageBody{Role: m.Role().String()}
 	var text strings.Builder
-	text.WriteString(coretext.UserText(m))
+	text.WriteString(m.ModelText())
 
 	switch {
 	case len(m.Attachments()) > 0:

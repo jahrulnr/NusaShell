@@ -13,12 +13,12 @@ if (!DOMPurify.addHook) DOMPurify.addHook = () => {};
 
 const { html, render } = await import('/vendor/preact/htm-preact.mjs');
 const { dismissToast, state } = await import('../lib/store.js');
+const { Agents, STATUS_FAILED, STATUS_READING } = await import('../components/agents.js');
 const {
-  Agents,
   ENV_EMPTY, ENV_MASKED_NOTE, METHOD_GONE, REFUSED, SENSITIVE_ASK, SENSITIVE_ENV_KEYS,
-  SENSITIVE_EXACT, SENSITIVE_HEADING, STATUS_FAILED, STATUS_READING, TERMINAL_FAILED,
+  SENSITIVE_EXACT, SENSITIVE_HEADING, TERMINAL_FAILED,
   formatEnvLine, isMaskedEnvValue, runningLine, sensitiveEnvKeys, sensitiveLine,
-} = await import('../components/agents.js');
+} = await import('../components/agentsignin.js');
 
 const until = async (ok, message, ms = 1500) => {
   const end = Date.now() + ms;

@@ -83,25 +83,34 @@ func normalizeSSHTargetSpec(spec SSHTargetSpec) (SSHTargetSpec, error) {
 	if out.Username == "" {
 		return out, errors.New("ssh target username is required")
 	}
+	// A space is legal: Windows accounts carry one ("Test User") and the
+	// SSH protocol passes the name through untouched. Tabs and newlines
+	// stay refused.
 	if strings.IndexFunc(out.Username, func(r rune) bool {
-		return unicode.IsSpace(r) || unicode.IsControl(r)
+		return unicode.IsControl(r) || (unicode.IsSpace(r) && r != ' ')
 	}) >= 0 {
 		return out, fmt.Errorf("ssh target username %q contains whitespace or control characters", out.Username)
 	}
 	if out.Port < 1 || out.Port > 65535 {
 		return out, fmt.Errorf("ssh target port %d is out of range", out.Port)
 	}
-	// The remote workspace is a POSIX path on the target host — filepath
-	// would judge it by this install's separators, and expansion or
-	// credential material has no place in a stored reference.
+	// The remote workspace is a path on the target host — a POSIX path, a
+	// Windows drive path, or a "~\..." spelling of the account's home.
+	// filepath would judge it by this install's separators, and expansion
+	// or credential material has no place in a stored reference. The
+	// value stays as typed (trimmed): the repository's CheckRoot owns the
+	// canonical spelling once the dialect is known.
 	if out.Workspace != "" {
 		if strings.ContainsRune(out.Workspace, 0) {
 			return out, errors.New("ssh target workspace contains a NUL byte")
 		}
-		if !path.IsAbs(out.Workspace) {
+		switch {
+		case strings.HasPrefix(out.Workspace, "~\\"), valueobject.IsWindowsPath(out.Workspace):
+		case path.IsAbs(out.Workspace):
+			out.Workspace = path.Clean(out.Workspace)
+		default:
 			return out, fmt.Errorf("ssh target workspace %q is not an absolute path", out.Workspace)
 		}
-		out.Workspace = path.Clean(out.Workspace)
 	}
 	return out, nil
 }

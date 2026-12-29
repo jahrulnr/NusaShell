@@ -158,3 +158,27 @@ test('an opened prompt stays open when its transcript is mounted again', async (
     assert.match(bars(host)[0]?.textContent || '', /Show less/, 'the prompt is still open');
   } finally { unmount(host); }
 });
+
+// An opened prompt is one message's state: the next live message in the room
+// starts closed, and a line that fits never draws the bar.
+test('a short live prompt after an opened long one draws no bar', async () => {
+  const r = roomWith('c_next', []);
+  const live = (turnId, userText) => ({ turnId, userText, segments: [], phase: null, terminal: null });
+  r.live = live('t_1', 'word '.repeat(200));
+  const host = mount(transcript(r));
+  try {
+    await tick();
+    bars(host)[0].click();
+    await tick();
+    assert.match(bars(host)[0].textContent, /Show less/);
+    r.live = live('t_2', 'lanjut');
+    render(transcript({ ...r }), host);
+    await tick();
+    assert.ok(host.textContent.includes('lanjut'));
+    assert.equal(bars(host).length, 0, 'a one-line prompt has nothing to fold');
+    r.live = live('t_3', 'other '.repeat(200));
+    render(transcript({ ...r }), host);
+    await tick();
+    assert.match(bars(host)[0].textContent, /Show more/, 'the next long prompt starts folded');
+  } finally { unmount(host); }
+});

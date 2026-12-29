@@ -133,7 +133,7 @@ export function OfflineSpeech({ onSaved }) {
     <div class="flex flex-col gap-3 sm:pl-11">
       <div class="flex flex-col gap-1.5">
         <span class="text-xs text-muted">Offline STT model</span>
-        <p class="text-xs text-faint -mt-1">Choose an installed model in Speech to text above.</p>
+        ${stt.models.some((m) => m.installed) && html`<p class="text-xs text-faint -mt-1">Choose an installed model in Speech to text above.</p>`}
         <div class="flex flex-col gap-1">
           ${stt.models.map((m) => html`<div key=${m.id} class="flex items-center gap-2 rounded-lg px-2 py-1.5">
             <span class="flex-1 min-w-0 flex items-baseline gap-2">

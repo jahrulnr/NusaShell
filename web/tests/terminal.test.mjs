@@ -293,3 +293,34 @@ test('T15 a Windows folder path names the tab by its last segment', async () => 
   await until(() => sockets.length === 1, 'the attach socket');
   await until(() => buttons(host).some((b) => (b.textContent || '').trim() === 'app'), 'the app tab');
 });
+
+// A host whose workload boundary is unavailable refuses every open: the
+// pane shows the diagnosis and the administrator's commands instead of a
+// socket that could only fail, and Check again re-reads the list so the
+// host's fix needs no reload.
+test('B1 a blocked host shows the setup state, opens no socket, and Check again recovers', async () => {
+  const block = {
+    code: 'cpu_not_delegated',
+    message: "systemd does not let nsaudit's services limit CPU use, so NusaShell will not start local commands.",
+    commands: ['sudo mkdir -p /etc/systemd/system/user@1000.service.d', 'sudo systemctl restart user@1000.service'],
+    note: 'The last command restarts user@1000.service and ends everything nsaudit runs there, including a desktop session.',
+  };
+  let blocked = block;
+  mockApi({ 'GET /api/terminal/sessions': () => (blocked ? roster([], { blocked }) : roster([])) });
+  const { host } = mount();
+  await until(() => host.querySelector('[data-terminal-blocked]'), 'the blocked setup state');
+  await sleep(30);
+  assert.equal(sockets.length, 0, 'no socket opens while the host is blocked');
+  const text = host.textContent;
+  assert.ok(text.includes('Terminal is not available here'), 'the setup title');
+  assert.ok(text.includes(block.message), 'the host message');
+  assert.ok(text.includes('sudo systemctl restart user@1000.service'), 'the commands in the pre');
+  assert.ok(text.includes(block.note), 'the note');
+  const check = buttons(host).find((b) => b.textContent.trim() === 'Check again');
+  assert.ok(check, 'Check again');
+
+  blocked = null;
+  click(check);
+  await until(() => sockets.length === 1, 'the socket after Check again');
+  assert.equal(host.querySelector('[data-terminal-blocked]'), null, 'the setup state gives way');
+});

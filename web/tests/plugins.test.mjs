@@ -642,3 +642,220 @@ test('an enabled plugin whose server dropped says it reconnects on next use', as
   await until(() => row.textContent.includes('MCP servers'), 'details never expanded', 3000);
   assert.ok(row.textContent.includes('Not connected. It reconnects the next time a thread uses it.'), `wrong dropped-state text: ${row.textContent}`);
 });
+
+// ---------- #510: a plugin's hooks on the Plugins page ----------
+
+const hookItems = (over = {}) => [{
+  event: 'PreToolUse', matcher: 'exec', command: '"${CLAUDE_PLUGIN_ROOT}/hooks/check.sh"', timeout: 60, ...over,
+}];
+
+const hooksView = (over = {}) => ({
+  state: 'off', digest: 'digest-1', items: hookItems(), ignored: [], ...over,
+});
+
+const spanWith = (root, text) => [...root.querySelectorAll('span')].find((s) => s.textContent.trim() === text);
+
+// expandRow opens one installed row's Details: the row's first button is its
+// expander (the text-left block), the toggle sits beside it.
+const expandRow = async (name) => {
+  rowWith(name).querySelector('button.text-left').click();
+  // Every Details ends with its Update and Uninstall buttons.
+  await until(() => !!buttonByText('Uninstall', rowWith(name)), `Details never opened for ${name}`);
+};
+
+test('a plugin with hooks carries one chip: off while enabled, changed either way, none once allowed', async () => {
+  const withHooks = (id, name, over = {}) => plugin({ id: id + '@direct', name, marketplace: 'direct', hooks: hooksView(), ...over });
+  await mount({ plugins: [
+    withHooks('alpha', 'alpha', { enabled: true }),
+    withHooks('beta', 'beta', { enabled: false }),
+    withHooks('gamma', 'gamma', { enabled: false, hooks: hooksView({ state: 'changed' }) }),
+    withHooks('delta', 'delta', { enabled: true, hooks: hooksView({ state: 'changed' }) }),
+    withHooks('epsilon', 'epsilon', { enabled: true, hooks: hooksView({ state: 'allowed' }) }),
+    plugin({ id: 'zeta@direct', name: 'zeta', marketplace: 'direct', enabled: true }),
+  ] });
+
+  // alpha ships no skills, commands, or MCP servers: the chip still shows.
+  const alpha = rowWith('alpha');
+  const off = spanWith(alpha, 'Hooks off');
+  assert.ok(off, `an enabled plugin whose hooks are off shows no chip: ${alpha.textContent}`);
+  assert.equal(off.getAttribute('title'), 'Open the plugin to read and allow its hooks.');
+  assert.ok((off.getAttribute('class') || '').includes('text-muted'), 'the Hooks off chip is not the neutral one');
+
+  assert.equal(spanWith(rowWith('beta'), 'Hooks off'), undefined, 'a disabled plugin shows the Hooks off chip');
+
+  const changed = spanWith(rowWith('gamma'), 'Hooks changed');
+  assert.ok(changed, 'a disabled plugin whose hooks changed shows no chip');
+  assert.equal(changed.getAttribute('title'), "The plugin's files changed, so its hooks are off.");
+  assert.ok((changed.getAttribute('class') || '').includes('text-warn'), 'the Hooks changed chip is not warn-coloured');
+  assert.ok(spanWith(rowWith('delta'), 'Hooks changed'), 'an enabled changed plugin shows no chip');
+
+  assert.equal(spanWith(rowWith('epsilon'), 'Hooks off'), undefined, 'an allowed plugin still shows Hooks off');
+  assert.equal(spanWith(rowWith('epsilon'), 'Hooks changed'), undefined, 'an allowed plugin still shows Hooks changed');
+  assert.equal(spanWith(rowWith('zeta'), 'Hooks off'), undefined, 'a plugin without hooks shows a hooks chip');
+});
+
+test('Details reads a plugin hooks that are off: the warning, the rows, Allow hooks, and no last run', async () => {
+  await mount({ plugins: [plugin({ id: 'alpha@direct', name: 'alpha', marketplace: 'direct', enabled: true, hooks: hooksView() })] });
+  await expandRow('alpha');
+  const body = rowWith('alpha').textContent;
+  assert.ok(body.includes("This plugin wants to run these commands during every thread's turn. They run as you, with no sandbox."), 'the consequence line is missing');
+  assert.ok(body.includes('"${CLAUDE_PLUGIN_ROOT}/hooks/check.sh"'), 'the command is not listed');
+  assert.ok(body.includes('PreToolUse'), 'the event is not shown on the row');
+  assert.ok(body.indexOf('PreToolUse') < body.indexOf('matcher exec'), 'the event is not in front of the matcher');
+  assert.ok(body.includes('timeout 60s'), 'the timeout is missing');
+  assert.ok(!body.includes('Not run since NusaShell started'), 'an off hook claims a last run');
+  assert.ok(buttonByText('Allow hooks'), 'no Allow hooks button');
+  assert.equal(buttonByText('Stop hooks'), undefined, 'an off plugin offers Stop hooks');
+});
+
+test('a changed hooks document is worded as off until read again, then Allow hooks is offered', async () => {
+  const p = plugin({ id: 'alpha@direct', name: 'alpha', marketplace: 'direct', enabled: true, hooks: hooksView({ state: 'changed', items: hookItems({ command: 'check2.sh' }) }) });
+  await mount({ plugins: [p] });
+  await expandRow('alpha');
+  const body = rowWith('alpha').textContent;
+  assert.ok(body.includes("The plugin's files changed since you allowed its hooks, so they are off. Read the commands again."), 'the changed warning is missing');
+  assert.ok(body.includes("This plugin wants to run these commands during every thread's turn. They run as you, with no sandbox."), 'the consequence line is missing after the change warning');
+  assert.ok(body.includes('check2.sh'), 'the changed command is not listed');
+  assert.ok(!body.includes('Not run since NusaShell started'), 'a changed hook claims a last run');
+  assert.ok(buttonByText('Allow hooks'), 'no Allow hooks button');
+  assert.equal(buttonByText('Stop hooks'), undefined);
+});
+
+test('allowed hooks say so, show the last run, and offer Stop hooks', async () => {
+  const at = new Date(Date.now() - 120000).toISOString();
+  const items = [
+    { event: 'PreToolUse', matcher: 'exec', command: 'check.sh', timeout: 60, last: { at, durationMs: 40, outcome: 'ok' } },
+    { event: 'Stop', matcher: '', command: 'stop.sh', timeout: 30 },
+  ];
+  await mount({ plugins: [plugin({ id: 'alpha@direct', name: 'alpha', marketplace: 'direct', enabled: true, hooks: hooksView({ state: 'allowed', items }) })] });
+  await expandRow('alpha');
+  const body = rowWith('alpha').textContent;
+  assert.ok(body.includes('Allowed. They run while the plugin is on.'), 'the allowed line is missing');
+  assert.ok(body.includes('OK · 40 ms · 2m ago'), 'the last run is missing for an allowed hook');
+  assert.ok(body.includes('Not run since NusaShell started'), 'a never-run allowed hook lost its last-run line');
+  assert.ok(buttonByText('Stop hooks'), 'no Stop hooks button');
+  assert.equal(buttonByText('Allow hooks'), undefined, 'an allowed plugin offers Allow hooks again');
+  // The Stop row carries its event too, and no matcher label.
+  assert.ok(body.includes('Stop'), 'the Stop row does not show its event');
+});
+
+test('a plugin whose hooks cannot run reads the problem and offers no buttons', async () => {
+  const p = plugin({ id: 'alpha@direct', name: 'alpha', marketplace: 'direct', enabled: true,
+    hooks: { state: 'off', digest: '', items: [], ignored: [], problem: 'hooks/hooks.json: the file is not valid JSON' } });
+  await mount({ plugins: [p] });
+  rowWith('alpha').querySelector('button.text-left').click();
+  await until(() => rowWith('alpha').textContent.includes('hooks/hooks.json: the file is not valid JSON'), 'the hooks problem never rendered');
+  const body = rowWith('alpha').textContent;
+  assert.ok(!body.includes("This plugin wants to run these commands"), 'a hooks problem still offers the commands');
+  assert.equal(buttonByText('Allow hooks'), undefined, 'a hooks problem offers Allow hooks');
+  assert.equal(buttonByText('Stop hooks'), undefined, 'a hooks problem offers Stop hooks');
+});
+
+test('ignored hook parts list under Not used, and a plugin problem hides the hooks buttons', async () => {
+  const ignored = [
+    { where: 'hooks/hooks.json: hooks.PreToolUse[0].hooks[1].args', why: 'a handler with "args" is not used' },
+    { where: 'hooks/hooks.json: hooks.SessionStart', why: 'event "SessionStart" is not used' },
+  ];
+  await mount({ plugins: [plugin({ id: 'alpha@direct', name: 'alpha', marketplace: 'direct', enabled: true,
+    problem: 'installed files are missing', hooks: hooksView({ ignored }) })] });
+  await expandRow('alpha');
+  const body = rowWith('alpha').textContent;
+  assert.ok(body.includes('Not used'), 'no Not used heading');
+  assert.ok(body.includes('hooks/hooks.json: hooks.SessionStart'), 'the ignored part is not listed');
+  assert.ok(body.includes('event "SessionStart" is not used'), 'the ignored reason is not listed');
+  assert.equal(buttonByText('Allow hooks'), undefined, 'a plugin with a problem offers Allow hooks');
+  assert.equal(buttonByText('Stop hooks'), undefined, 'a plugin with a problem offers Stop hooks');
+});
+
+test('Allow hooks sends the digest the owner read and reloads; Stop hooks calls block', async () => {
+  let allowed = false;
+  const view = () => plugin({ id: 'alpha@direct', name: 'alpha', marketplace: 'direct', enabled: true,
+    hooks: hooksView({ state: allowed ? 'allowed' : 'off', digest: 'digest-1' }) });
+  await mount({
+    plugins: [view()],
+    pluginDetails: { 'alpha@direct': view() },
+    extra: {
+      'POST /api/plugins/': (call) => {
+        if (call.url.endsWith('/hooks/allow')) { allowed = true; return view(); }
+        if (call.url.endsWith('/hooks/block')) { allowed = false; return view(); }
+        return [404, { code: 'not_found', detail: 'no such route' }];
+      },
+      'GET /api/plugins': (call) => {
+        if (call.url === '/api/plugins') return { data: [view()] };
+        const pid = decodeURIComponent(call.url.slice('/api/plugins/'.length));
+        return pid === 'alpha@direct' ? view() : [404, { code: 'not_found', detail: 'no such plugin' }];
+      },
+    },
+  });
+  await expandRow('alpha');
+  buttonByText('Allow hooks').click();
+  await until(() => postsTo('/api/plugins/alpha%40direct/hooks/allow').length === 1, 'Allow hooks was not sent');
+  assert.deepEqual(postsTo('/api/plugins/alpha%40direct/hooks/allow')[0].body, { digest: 'digest-1' });
+  // Nothing patched locally: the reload brings the allowed view.
+  await until(() => buttonByText('Stop hooks'), 'the allowed view never came back after the reload');
+  assert.equal(buttonByText('Allow hooks'), undefined, 'the old Allow button stayed beside Stop hooks');
+  assert.ok(calls.filter((c) => c.method === 'GET' && c.url === '/api/plugins').length >= 2, 'Allow hooks did not reload the list');
+
+  buttonByText('Stop hooks').click();
+  await until(() => postsTo('/api/plugins/alpha%40direct/hooks/block').length === 1, 'Stop hooks was not sent');
+  assert.equal(postsTo('/api/plugins/alpha%40direct/hooks/block')[0].body, undefined, 'block sent a body');
+  await until(() => buttonByText('Allow hooks'), 'the off view never came back after Stop hooks');
+});
+
+test('a 409 plugin_hooks_changed toasts and reloads so the new commands are on screen', async () => {
+  let reads = 0;
+  const p = plugin({ id: 'alpha@direct', name: 'alpha', marketplace: 'direct', enabled: true, hooks: hooksView({ digest: 'old-digest' }) });
+  await mount({
+    plugins: [p],
+    pluginDetails: { 'alpha@direct': p },
+    extra: {
+      'POST /api/plugins/': [409, { code: 'plugin_hooks_changed', detail: "The plugin's files changed since you opened this. Read the commands again." }],
+      'GET /api/plugins': (call) => {
+        if (call.url === '/api/plugins') { reads += 1; return { data: [plugin({ ...p, hooks: hooksView({ state: 'changed', digest: 'new-digest', items: hookItems({ command: 'check2.sh' }) }) })] }; }
+        const pid = decodeURIComponent(call.url.slice('/api/plugins/'.length));
+        return pid === 'alpha@direct' ? p : [404, { code: 'not_found', detail: 'no such plugin' }];
+      },
+    },
+  });
+  await expandRow('alpha');
+  const before = reads;
+  buttonByText('Allow hooks').click();
+  await until(() => state.toasts.some((t) => t.kind === 'error' && t.message.includes("The plugin's files changed since you opened this")), 'the 409 never toasted');
+  await until(() => reads > before, 'a 409 plugin_hooks_changed did not reload');
+  await until(() => doc.body.textContent.includes('check2.sh'), 'the new commands are not on screen after the reload');
+});
+
+test('the Not used yet line no longer names hooks, and still names agents', async () => {
+  const components = { skills: [], commands: [], agents: ['agents/reviewer.md'], hooks: ['hooks/hooks.json'], mcpServers: [], userConfig: [], unsupported: [], missing: [] };
+  await mount({ plugins: [plugin({ id: 'alpha@direct', name: 'alpha', marketplace: 'direct', components })] });
+  await expandRow('alpha');
+  const line = [...rowWith('alpha').querySelectorAll('div')]
+    .filter((d) => d.textContent.trim().startsWith('Not used yet'))
+    .sort((a, b) => a.textContent.length - b.textContent.length)[0];
+  assert.ok(line, 'no Not used yet line');
+  assert.equal(line.textContent.trim(), 'Not used yet: agents');
+  assert.ok(!line.textContent.includes('hooks'), 'the not-used line still names hooks');
+
+  // A plugin that ships only hooks has no not-used line at all.
+  await mount({ plugins: [plugin({ id: 'beta@direct', name: 'beta', marketplace: 'direct', components: { ...components, agents: [] } })] });
+  await expandRow('beta');
+  assert.ok(!rowWith('beta').textContent.includes('Not used yet'), 'a hooks-only plugin still shows the not-used line');
+});
+
+test('the plugin page folds its not-used parts behind a closed Not used (N) disclosure', async () => {
+  const ignored = [
+    { where: 'hooks/hooks.json: hooks.SessionStart', why: 'event "SessionStart" is not used' },
+    { where: 'hooks/hooks.json: hooks.PreToolUse[0].hooks[1].args', why: 'a handler with "args" is not used' },
+  ];
+  await mount({ plugins: [plugin({ id: 'alpha@direct', name: 'alpha', marketplace: 'direct', hooks: hooksView({ ignored }) })] });
+  await expandRow('alpha');
+  const details = rowWith('alpha').querySelector('details');
+  assert.ok(details, 'no details element holds the not-used parts');
+  assert.equal(details.hasAttribute('open'), false, 'the not-used disclosure starts open');
+  const summary = details.querySelector('summary');
+  assert.equal(summary?.textContent.trim(), 'Not used (2)', 'the summary does not carry the count');
+  const cls = summary.getAttribute('class') || '';
+  assert.ok(cls.includes('cursor-pointer') && cls.includes('text-muted') && cls.includes('select-none'), `summary style: ${cls}`);
+  assert.ok(details.querySelector('ul'), 'the shared ignored list is not inside the disclosure');
+  assert.ok(details.textContent.includes('hooks/hooks.json: hooks.SessionStart') && details.textContent.includes('event "SessionStart" is not used'), 'the parts are not listed inside');
+});

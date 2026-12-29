@@ -5,41 +5,26 @@
 
 // What an ACP agent serving contacts costs the owner (ADR-0015 §2): the agent
 // runs its own tools, NusaShell sees only the permission requests it reports,
-// and a non-owner contact's turn needs the harness's always-ask mode.
-export const ACP_CONTACT_NOTICE = "For contacts other than the owner, NusaShell requires always-ask mode and answers reported requests using the contact's access policy. This can be slower. ACP agents run their own tools and can act without asking; NusaShell cannot control what they do not report. If the harness has no always-ask mode, a non-owner contact's turn fails with agent_always_ask_unavailable.";
+// and a non-owner contact's turn needs the harness's always-ask mode. The
+// risk half stands alone as a warn line; the detail half sits in a disclosure.
+export const ACP_CONTACT_RISK = 'ACP agents run their own tools and can act without asking; NusaShell cannot control what they do not report.';
+export const ACP_CONTACT_DETAIL = 'For contacts other than the owner, NusaShell requires always-ask mode and answers reported requests using the contact\'s access policy. This can be slower. If the harness has no always-ask mode, a non-owner contact\'s turn fails with agent_always_ask_unavailable.';
+export const ACP_CONTACT_NOTICE = `${ACP_CONTACT_RISK} ${ACP_CONTACT_DETAIL}`;
 
 // What stops when a Models role is left unassigned, keyed by role id. The
-// RoleCard renders the entry under its picker; the tab intros reuse the media
-// and audio sentences. threads and chat have no entry: their empty value is an
-// automatic pick, not off.
+// RoleCard renders the entry under its picker. threads and chat have no
+// entry: their empty value is an automatic pick, not off.
 export const ROLE_OFF = {
-  utility: 'With Utility off, NusaShell skips automatic thread titles, Git commit message drafts, and memory suggestions after compaction, and Enhance does not work. Skill review follows Utility unless it has its own model.',
-  guard: 'Unassigned: every guarded checkpoint denies until you pick a decision model.',
-  embedding: 'With Embedding off, memory recall and thread search match words only.',
-  rerank: 'With Rerank off, memory recall results stay in search order.',
-  vision: 'With Vision off, read_media and read_file refuse to describe images and video for models that cannot see them.',
-  image: 'With Image off, the image generation tool turns the request away with a note to set it here.',
-  video: 'With Video off, the video generation tool turns the request away with a note to set it here.',
-  speech: 'With Speech off, the speak tool refuses requests to read text aloud.',
-  transcription: 'With Speech to text off, voice input in the composer and transcripts of audio or video files are unavailable.',
-  music: 'With Music off, the music tool refuses and the music studio is unavailable.',
-};
-
-// What an agent-only install leaves closed (ticket #134): the Settings →
-// Models summary lists these beside the ROLE_OFF sentences, each under a
-// label that already names the subject — so they read as fragments, not
-// standalone sentences. A studio room binds provider media models, so with
-// no provider connected it cannot exist.
-export const STUDIO_NEEDS_PROVIDER = 'Bind provider image, video, speech, and music models, so none can be opened.';
-
-// What an agent-only install leaves closed for the skills roles (#368):
-// neither takes an agent, and while their fallback roles are agent-bound or
-// empty nothing provider-side can serve them. They are not ROLE_OFF rows —
-// an empty pick follows the fallback, it is not off — so the agent-only
-// summary names them here instead.
-export const ROLE_NEEDS_PROVIDER = {
-  'skill-review': 'Skill review does not run without one.',
-  'skill-builder': 'Skill builds do not start without one.',
+  utility: 'Off: no automatic thread titles, commit drafts, or memory suggestions, and Enhance does not work.',
+  guard: 'Off: every guarded request is denied.',
+  embedding: 'Off: memory and thread search match words only.',
+  rerank: 'Off: memory results stay in search order.',
+  vision: 'Off: models that cannot see get no description of an image or video.',
+  image: 'Off: threads cannot use the image tool.',
+  video: 'Off: threads cannot use the video tool.',
+  speech: 'Off: NusaShell cannot read text aloud.',
+  transcription: 'Off: no voice input, and no transcripts of audio or video files.',
+  music: 'Off: the music tool and the music studio are unavailable.',
 };
 
 // What an access policy's grants reach, keyed by tool category
@@ -154,3 +139,10 @@ export const localModelsRefusedText = (away, providerID, modelID) => {
 export const PLUGIN_MCP_PROGRAMS = "This plugin runs these programs on this computer, with your account's permissions:";
 
 export const PLUGIN_MCP_ADDRESSES = 'NusaShell will connect to these addresses and send them what a thread asks for:';
+
+// What allowing a plugin's hooks means, shown in the plugin's Hooks section
+// before Allow hooks (ADR-0023 §9, ticket #510). The allow is given for the
+// files the owner read: the answer is kept as the package's content digest,
+// so an update that changes them turns the hooks off until the owner reads
+// the commands again.
+export const PLUGIN_HOOKS = "This plugin wants to run these commands during every thread's turn. They run as you, with no sandbox.";

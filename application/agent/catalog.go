@@ -1,14 +1,14 @@
 package appagent
 
-// HarnessEntry is one harness the first-run wizard may offer: how to install
-// it, how to sign in, how to launch it as an ACP server, and what the owner
-// should know before choosing it. Every field is filled from the vendor's own
-// documentation, and VerifiedAt says when. It is app policy, not domain
-// meaning: nothing here probes the host or installs anything.
+// HarnessEntry is one harness the first-run wizard may offer: the vendor's
+// own install command per platform, how to sign in, how to launch it as an
+// ACP server, and what the owner should know before choosing it. Every field
+// is filled from the vendor's own documentation, and VerifiedAt says when.
+// It is app policy, not domain meaning: this file only describes the
+// harness — nothing here probes the host or installs anything.
 type HarnessEntry struct {
 	ID         string // knownCLIs id this entry launches, when one exists
 	Label      string
-	Binaries   []string // argv[0] names the wizard looks for on PATH
 	Install    InstallCommands
 	Login      string   // the command the owner runs to sign in
 	ACPArgs    []string // argv after the binary, exactly as the vendor documents it
@@ -19,33 +19,40 @@ type HarnessEntry struct {
 	VerifiedAt string // YYYY-MM-DD of the documentation check
 }
 
-// InstallCommand and InstallDownload are the two kinds of install step an
-// entry may offer: a shell command the owner copies, or a page they open.
-// The kind is explicit so the wizard never offers "copy this command" for a
-// download page.
-const (
-	InstallCommand  = "command"
-	InstallDownload = "download"
-)
-
-// InstallStep is one platform's way to get the binary. Text is the vendor's
-// own one-line installer for InstallCommand — a shell line on macOS/Linux,
-// PowerShell on Windows — and an absolute https URL for InstallDownload. A
-// shell line must never be offered where the vendor only publishes a
-// download: the kind is what keeps the wizard honest about which it shows.
-type InstallStep struct {
-	Kind string
-	Text string
-}
-
-// InstallCommands is the vendor's install step per platform; an empty Text
-// means the vendor does not publish one for that platform (the wizard then
-// shows DocsURL).
+// InstallCommands is the vendor's own install command per platform: a bash
+// line on macOS and Linux, PowerShell on Windows. NusaShell runs exactly this
+// text when the owner presses Install, and shows it to an owner who would
+// rather run it. An empty command means there is none for that platform.
 type InstallCommands struct {
-	Darwin  InstallStep
-	Linux   InstallStep
-	Windows InstallStep
+	Darwin  string
+	Linux   string
+	Windows string
 }
+
+// For answers the command for a PlatformOf key.
+func (c InstallCommands) For(platform string) string {
+	switch platform {
+	case "darwin":
+		return c.Darwin
+	case "windows":
+		return c.Windows
+	default:
+		return c.Linux
+	}
+}
+
+// openCodeWindows installs OpenCode's published Windows build the way its
+// installer does on macOS and Linux: into ~/.opencode/bin, on the user's
+// PATH. The vendor publishes a zip for Windows and no PowerShell installer,
+// and its npm package would need Node on the machine first.
+const openCodeWindows = `$dir = "$env:USERPROFILE\.opencode\bin"
+$arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
+$zip = "$env:TEMP\opencode-install.zip"
+Invoke-WebRequest -UseBasicParsing "https://opencode.ai/update/api/latest/cli/opencode/opencode-windows-$arch.zip" -OutFile $zip
+Expand-Archive -Force $zip $dir
+Remove-Item $zip
+$path = [Environment]::GetEnvironmentVariable('Path', 'User')
+if (($path -split ';') -notcontains $dir) { [Environment]::SetEnvironmentVariable('Path', "$dir;$path", 'User') }`
 
 // List answers every harness the wizard may offer. The catalog grows one
 // entry at a time, and an entry joins only after its install, sign-in, and
@@ -56,51 +63,48 @@ func List() []HarnessEntry {
 	return []HarnessEntry{
 		{
 			ID: "agy", Label: "Antigravity CLI (Google)",
-			Binaries: []string{"agy"},
 			Install: InstallCommands{
-				Darwin:  InstallStep{Kind: InstallDownload, Text: "https://antigravity.google/download"},
-				Linux:   InstallStep{Kind: InstallDownload, Text: "https://antigravity.google/download"},
-				Windows: InstallStep{Kind: InstallDownload, Text: "https://antigravity.google/download"},
+				Darwin:  "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+				Linux:   "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+				Windows: "irm https://antigravity.google/cli/install.ps1 | iex",
 			},
 			Login:      "agy acp --login",
 			ACPArgs:    []string{"acp"},
 			FreeLabel:  "Free tier",
-			QuotaNote:  "A personal Google account works on the Free, Pro, and Ultra plans; quotas differ by plan and are published on the pricing page.",
+			QuotaNote:  "Sign in with a Google account. Free, with limits set by your plan.",
 			TermsNote:  "Google account sign-in; Google's Antigravity terms and privacy policy apply.",
 			DocsURL:    "https://antigravity.google/docs/cli/acp",
-			VerifiedAt: "2026-12-11",
+			VerifiedAt: "2026-12-29",
 		},
 		{
 			ID: "opencode", Label: "OpenCode",
-			Binaries: []string{"opencode"},
 			Install: InstallCommands{
-				Darwin:  InstallStep{Kind: InstallCommand, Text: "curl -fsSL https://opencode.ai/v2/install | bash"},
-				Linux:   InstallStep{Kind: InstallCommand, Text: "curl -fsSL https://opencode.ai/v2/install | bash"},
-				Windows: InstallStep{Kind: InstallDownload, Text: "https://opencode.ai/update/api/latest/cli/opencode/opencode-windows-x64.zip"},
+				Darwin:  "curl -fsSL https://opencode.ai/v2/install | bash",
+				Linux:   "curl -fsSL https://opencode.ai/v2/install | bash",
+				Windows: openCodeWindows,
 			},
 			Login:      "opencode auth login",
 			ACPArgs:    []string{"acp"},
 			FreeLabel:  "Open source",
-			QuotaNote:  "OpenCode itself is free; model usage is billed by the provider you connect, or by the optional OpenCode Go plan ($10/month).",
+			QuotaNote:  "Works right away with its free models, or sign in to a provider.",
 			TermsNote:  "Your model provider's terms and data policy apply to requests OpenCode sends.",
 			DocsURL:    "https://opencode.ai/docs/cli/acp/",
-			VerifiedAt: "2026-12-11",
+			VerifiedAt: "2026-12-29",
 		},
 		{
 			ID: "kiro", Label: "Kiro CLI (AWS)",
-			Binaries: []string{"kiro-cli"},
 			Install: InstallCommands{
-				Darwin:  InstallStep{Kind: InstallCommand, Text: "curl -fsSL https://cli.kiro.dev/install | bash"},
-				Linux:   InstallStep{Kind: InstallCommand, Text: "curl -fsSL https://cli.kiro.dev/install | bash"},
-				Windows: InstallStep{Kind: InstallCommand, Text: "irm 'https://cli.kiro.dev/install.ps1' | iex"},
+				Darwin:  "curl -fsSL https://cli.kiro.dev/install | bash",
+				Linux:   "curl -fsSL https://cli.kiro.dev/install | bash",
+				Windows: "irm https://cli.kiro.dev/install.ps1 | iex",
 			},
 			Login:      "kiro-cli",
 			ACPArgs:    []string{"acp", "--agent-engine=v3"},
 			FreeLabel:  "Free tier",
-			QuotaNote:  "Kiro has a free tier; paid plans differ and are documented on kiro.dev/docs/billing.",
+			QuotaNote:  "Sign in to use its free tier.",
 			TermsNote:  "Kiro may use certain content from the free tier and individual subscribers for service improvement; see its data-protection page to opt out.",
 			DocsURL:    "https://kiro.dev/docs/cli/acp/",
-			VerifiedAt: "2026-12-11",
+			VerifiedAt: "2026-12-29",
 		},
 	}
 }
@@ -116,8 +120,8 @@ func Get(id string) (HarnessEntry, bool) {
 }
 
 // PlatformOf maps a Go OS name to the platform key the catalog's install
-// steps use. Every other Unix answers as linux: the vendor lines are POSIX
-// shell there, and the catalog knows no fourth platform.
+// commands use. Every other Unix answers as linux: the vendor lines are
+// POSIX shell there, and the catalog knows no fourth platform.
 func PlatformOf(goos string) string {
 	switch goos {
 	case "darwin":
@@ -129,10 +133,24 @@ func PlatformOf(goos string) string {
 	}
 }
 
-// Catalog is the wizard's offer for this host: the curated harnesses and the
-// platform whose install step applies. The platform is the machine running
-// this server — the one that must hold the binary — never the browser's.
+// CatalogEntry is one curated harness as it stands on this host.
+type CatalogEntry struct {
+	HarnessEntry
+	// InstallCommand is Install for this host's platform.
+	InstallCommand string
+	// Command is the detected executable, empty while the agent is not
+	// installed on this host.
+	Command string
+	// Status is where an install NusaShell runs stands.
+	Status InstallStatus
+}
+
+// Catalog is the wizard's offer for this host: the curated harnesses as
+// they stand on this machine — detected command and install standing
+// included — plus the platform whose install command applies. The platform
+// is the machine running this server — the one that must hold the binary —
+// never the browser's.
 type Catalog struct {
 	HostPlatform string
-	Entries      []HarnessEntry
+	Entries      []CatalogEntry
 }

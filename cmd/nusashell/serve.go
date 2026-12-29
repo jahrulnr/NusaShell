@@ -396,6 +396,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	eng.contacts.UseArchive(chatIndex)
 	hub.OnFinished(chats.TurnFinished)
 	eng.conversations.UseChannelProgress(chats.Progress)
+	eng.conversations.UseChannelRefused(chats.Refused)
 	// The utility model names a thread after its first turn — an agent
 	// (with an optional model pick) or a provider and model.
 	eng.conversations.UseUtility(func() appconversation.UtilityRole {
@@ -985,7 +986,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		WatcherChanged: func(id string) {
 			hub.ResourceChanged(wsconversation.ResourceChange{Kind: "watcher", ID: id})
 		},
-		Crashes: system.NewHostCrashLog(), BootTime: system.BootTime,
+		Crashes: system.NewHostCrashLog(), Shutdowns: system.NewHostShutdownLog(), BootTime: system.BootTime,
 		Settings: func() (config.BossConfig, error) {
 			c, err := liveConfig()
 			return c.Boss, err
@@ -1069,6 +1070,11 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	// closes the listener, serve must not return and let main exit — the
 	// replacement is about to exec, and only it can finish the restart.
 	var restarting atomic.Bool
+	// stopRequested marks a shutdown POST /api/system/stop started: the
+	// barrier runs on its own goroutine so the 202 can leave before the
+	// drain closes the listener, and the flag keeps serve from returning
+	// ahead of the barrier's last phases.
+	var stopRequested atomic.Bool
 	shutdown := appjob.NewBarrier(appjob.BarrierSteps{
 		// Nothing may start once shutdown does.
 		CloseAdmission: func(context.Context) error {
@@ -1117,6 +1123,22 @@ func serve(args []string, svc system.Service) (serveErr error) {
 			return closeLogger()
 		},
 	})
+	// requestStop is the one way a stop begins besides the signal: the
+	// shutdown endpoint and, on Windows, the session-end broadcast both
+	// land here — possibly twice (query, then end), so it runs once. The
+	// barrier runs on its own goroutine so an HTTP answer or a window
+	// message can leave before the drain closes the listener. stopDone
+	// lets serve return even when the barrier ran before the listener
+	// existed — its drain had nothing to close then.
+	stopDone := make(chan struct{})
+	requestStop := sync.OnceFunc(func() {
+		stopRequested.Store(true)
+		go func() {
+			shutdown.Run(context.Background())
+			close(stopDone)
+		}()
+	})
+	system.WatchEndSession(requestStop, stopDone)
 	updates, desktopUpdates, err := newUpdates(svc, ctx, restartHook(shutdown, &restarting))
 	if err != nil {
 		return err
@@ -1313,10 +1335,11 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		TerminalWS:         terminals.Serve,
 		SignInWS:           terminals.ServeSignIn,
 		Terminals:          eng.conversations,
-		MCP:                httpmcp.Deps{Grants: grants, Catalogs: catalogs, Guard: eng.conversations.GuardRelayedCall},
+		MCP:                httpmcp.Deps{Grants: grants, Catalogs: catalogs, Guard: eng.conversations.GuardRelayedCall, Hooks: eng.conversations.RelayedToolHooks},
 		Control:            control,
 		MCPServers:         mcpServers,
 		Plugins:            eng.plugins,
+		LifecycleHooks:     eng.hooks,
 		Approvals:          eng.conversations,
 		Elicitations:       eng.conversations,
 		AgentSurface:       eng.conversations,
@@ -1351,6 +1374,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		WS:          wsdelivery.NewHandler(hub, authorities).Serve,
 		Authorities: authorities,
 		WebAssets:   webAssets(),
+		Shutdown:    requestStop,
 	})
 	// Host aliases only affect request validation; the socket binds
 	// server.bind.
@@ -1400,10 +1424,14 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			return err
 		}
-		if !restarting.Load() {
+		if !restarting.Load() && !stopRequested.Load() {
 			return nil
 		}
 	case <-ctx.Done():
+	case <-stopDone:
+		// The barrier finished before or without draining this listener —
+		// a stop that arrived during startup. Nothing left to wait for.
+		return nil
 	}
 
 	// The signal path runs the same sequence the update path does: one pass,

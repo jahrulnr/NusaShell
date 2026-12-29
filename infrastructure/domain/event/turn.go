@@ -152,6 +152,14 @@ func NewSteerRecordEvent(record entity.Message) TurnEvent {
 	}
 }
 
+// NewSteerRecalledEvent reports a steering input the turn withdrew before
+// folding it: a UserPromptSubmit hook blocked it (ADR-0023 §6). The
+// submission id — the client's requestId — rides in SteerInputID, so the
+// journaled turn.steer_recalled returns the words to the draft.
+func NewSteerRecalledEvent(inputID string) TurnEvent {
+	return TurnEvent{kind: enum.TurnEventSteerRecalled, steerInputID: inputID}
+}
+
 func NewFinishedEvent(reason enum.FinishReason, usage valueobject.Usage) TurnEvent {
 	return TurnEvent{kind: enum.TurnEventFinished, finishReason: reason, usage: usage}
 }

@@ -235,6 +235,10 @@ func New(
 	app.deps.Turns = app
 	app.deps.Sidekicks = app
 	app.deps.Log = slog.Default()
+	// The hooks of agent rooms need a registry beyond one call: the live
+	// turn's snapshot and the context waiting for the next prompt
+	// (ADR-0023 §8). It lives in memory with the app.
+	app.deps.HookRooms = appjob.NewHookRooms()
 	// A job-side queue transition — hold, persist, purge — announces the
 	// room's queue exactly like an app-side one does.
 	app.deps.InputQueueChanged = app.notifyQueue
@@ -272,6 +276,7 @@ func New(
 	// A deleted thread's owner terminals die with it.
 	app.OnDeleted(func(convID string) {
 		app.terms().killPlace("c:" + convID)
+		app.deps.HookRooms.Forget(convID)
 	})
 	return app
 }
@@ -329,6 +334,19 @@ func WithToolOutputs(outputs drepo.ToolOutput) Option {
 // WithFusions lets rooms lead the fusion the owner picked for them.
 func WithFusions(fusions drepo.Fusion) Option {
 	return func(app *ConversationApp) { app.deps.Fusions = fusions }
+}
+
+// WithHooks registers the lifecycle hooks (ADR-0023): the port that answers
+// the hook set a turn starts from — the owner's file with the plugins the
+// owner allowed (§9) — the runner that executes its commands on this host,
+// and the storage root a hook works in when the thread's folder is not on
+// this machine. Nil hooks or a nil runner leaves every turn on no hooks.
+func WithHooks(hooks drepo.TurnHooks, runner dservice.HookRunner, storageDir string) Option {
+	return func(app *ConversationApp) {
+		app.deps.Hooks = hooks
+		app.deps.HookRunner = runner
+		app.deps.StorageDir = storageDir
+	}
 }
 
 // WithPersonas lets rooms run the persona the owner picked for them.
@@ -406,6 +424,14 @@ func (app *ConversationApp) UseGuard(g appjob.GuardChecker) {
 func (app *ConversationApp) UseChannelProgress(fn func(convID string, fact valueobject.ChannelTurnFact, text string)) {
 	app.mu.Lock()
 	app.deps.ChannelProgress = fn
+	app.mu.Unlock()
+}
+
+// UseChannelRefused wires the sink that tells a chat its message was refused
+// by a hook after a running turn took it (ADR-0023 §6).
+func (app *ConversationApp) UseChannelRefused(fn func(source valueobject.ChatSource)) {
+	app.mu.Lock()
+	app.deps.ChannelRefused = fn
 	app.mu.Unlock()
 }
 
@@ -526,6 +552,13 @@ func (app *ConversationApp) UseMCPServers(fn func(ctx context.Context, convID, f
 // is the refusal the agent reads as the call's failed result.
 func (app *ConversationApp) GuardRelayedCall(ctx, turn context.Context, server, tool string, args json.RawMessage) string {
 	return app.depsSnapshot().GuardRelayedCall(ctx, turn, server, tool, args)
+}
+
+// RelayedToolHooks runs the owner's tool hooks around one relayed MCP call
+// (ADR-0023 §8): the room's live turn's snapshot, or the owner's file read
+// fresh when no turn runs.
+func (app *ConversationApp) RelayedToolHooks(ctx, turn context.Context, convID, server, tool string, args json.RawMessage) (string, func(string, bool) string) {
+	return app.depsSnapshot().RelayedToolHooks(ctx, turn, convID, server, tool, args)
 }
 
 // Option configures optional collaborators at construction.

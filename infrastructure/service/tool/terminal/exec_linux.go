@@ -8,8 +8,8 @@ import (
 	"syscall"
 )
 
-// shellCommand runs command via sh -c.
-func shellCommand(ctx context.Context, command string) *exec.Cmd {
+// ShellCommand runs command via sh -c.
+func ShellCommand(ctx context.Context, command string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "sh", "-c", command)
 	ownProcessGroup(cmd)
 	return cmd

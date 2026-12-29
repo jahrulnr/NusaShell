@@ -78,7 +78,7 @@ irm https://raw.githubusercontent.com/jahrulnr/NusaShell/master/scripts/install.
 
 The installer downloads the latest release and verifies its SHA-256 checksum. Start NusaShell with `nusashell` and open the local address it prints (default: <http://127.0.0.1:10994>).
 
-**NusaShell Desktop (optional).** On Linux (amd64), Windows (x64), or macOS with a graphical session, the installer then offers the desktop app: press Enter to install it, or `n` to keep Core only. Scripts can choose with `--desktop` / `--no-desktop` (`-Desktop` / `-NoDesktop` on Windows). For updates, removal, and other details, see the [CLI guide](docs/cli-guide.md#install).
+**NusaShell Desktop (optional).** On Linux (amd64), Windows (x64), or macOS with a graphical session, the installer then offers the desktop app: press Enter to install it, or `n` to keep Core only. Scripts can choose with `--desktop` / `--no-desktop` (`-Desktop` / `-NoDesktop` on Windows). On Linux it comes from the NusaShell APT repository where `apt` exists, and as an unpacked AppImage elsewhere. For updates, removal, and other details, see the [CLI guide](docs/cli-guide.md#install).
 
 Coming from NusaMation? On a fresh install, `nusashell serve install` finds its data directory and offers to migrate it. If you skipped the offer, run `nusashell migrate nusamation --from ~/.nusamation --into <storage.dir>` — step by step in [the migration tutorial](docs/tutorials/migrate-from-nusamation.md), with every flag and exit code in the [CLI guide](docs/cli-guide.md#migrating-from-nusamation).
 

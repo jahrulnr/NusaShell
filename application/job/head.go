@@ -256,7 +256,7 @@ func workspaceSectionText(dir, machine string, extra []string) string {
 		shown += "; also reachable by absolute path: " + strings.Join(extra, ", ")
 	}
 	if machine != "" {
-		return "workspace changed to " + shown + " on the SSH machine " + strconv.Quote(machine) + ".\nFile tools and exec work on that machine, and ~ is the account's home there. Files NusaShell itself saves for this thread (the owner's attachments, generated media, the full output of a long command) stay on the owner's machine: the file tools read them at the paths they are given with, read-only, and exec does not see them. Skills, memory, the browser, and MCP servers also run on the owner's machine."
+		return "workspace changed to " + shown + " on the SSH machine " + strconv.Quote(machine) + ".\nFile tools and exec work on that machine, and ~ is the account's home there. Commands run there in /bin/sh, or in cmd.exe when that machine is Windows, whose paths look like C:\\Users\\name. Files NusaShell itself saves for this thread (the owner's attachments, generated media, the full output of a long command) stay on the owner's machine: the file tools read them at the paths they are given with, read-only, and exec does not see them. Skills, memory, the browser, and MCP servers also run on the owner's machine."
 	}
 	return "workspace changed to " + shown
 }

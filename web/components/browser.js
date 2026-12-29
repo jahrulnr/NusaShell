@@ -315,6 +315,7 @@ function BrowserStart({ room: r, browser: b }) {
   const checkOffer = () => api.browserInstallOffer().then(setOffer, () => { /* the start call says what is wrong */ });
   useEffect(() => { checkOffer(); }, []);
   const missing = !!offer?.missing;
+  const unusable = (offer?.unusable || []).length > 0;
   const open = async (to) => {
     if (b.startBlocked) return;
     setBusy(true);
@@ -342,7 +343,7 @@ function BrowserStart({ room: r, browser: b }) {
       <span class="mx-auto size-10 rounded-xl bg-raised flex items-center justify-center text-muted"><${Icon} name="globe" size=${18} /></span>
       <h3 class="mt-3 font-medium">This thread's browser</h3>
       <p class="text-muted text-sm mt-1">Nothing is open yet. Open a page to watch it and take over the keyboard and mouse. The agent drives the same browser with its browser tools.</p>
-      ${missing && html`<p class="mt-3 text-sm text-warn" role="status">No Chrome or Chromium was found on this machine.
+      ${missing && html`<p class="mt-3 text-sm text-warn" role="status">${unusable ? 'The browser on this machine cannot start.' : 'No Chrome or Chromium was found on this machine.'}
         <a href="#/settings/browser" class="underline">Install one in Settings → Tools → Browser</a>.</p>`}
       <form noValidate onSubmit=${(e) => { e.preventDefault(); open(url); }} class="mt-4 flex gap-2">
         <${AddressInput} value=${url} onInput=${setUrl} onGo=${(u) => { setUrl(u); open(u); }} aria-label="Address" placeholder="example.com" autofocus

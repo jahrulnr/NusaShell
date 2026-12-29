@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -135,6 +136,7 @@ type callRecord struct {
 	emitted    bool   // the tool-call event went out
 	resultSent bool   // the terminal tool_result event went out
 	sent       string // output already streamed
+	cut        bool   // this side canceled the turn while the call ran
 }
 
 func newTurnSink(ctx context.Context, onEvent event.TurnEventHandler, approve dservice.Approver) *turnSink {
@@ -526,6 +528,16 @@ func (t *turnSink) apply(u acp.SessionUpdate) {
 		if raw := strings.TrimSpace(string(u.RawInput)); raw != "" && raw != "null" && raw != "{}" {
 			c.input = raw
 		}
+		// A call that fails once this side canceled the turn did not fail on
+		// its own, and the agent's text for it is a guess at who did it
+		// (Claude Code writes that the user rejected the call). The status
+		// line says who stopped it instead, after what the call had printed.
+		if u.Status == "failed" && t.ctx.Err() != nil && c.status != "completed" && c.status != "failed" {
+			if line := dservice.StopLine(context.Cause(t.ctx), time.Since(c.at)); line != "" {
+				c.cut = true
+				c.output = strings.TrimSpace(c.output + "\n" + line)
+			}
+		}
 		if u.Status != "" {
 			c.status = u.Status
 		}
@@ -535,7 +547,7 @@ func (t *turnSink) apply(u acp.SessionUpdate) {
 			}
 			c.keys["acp.subagent.parent"] = parent
 		}
-		if out := toolOutput(u.Content, u.RawOutput); out != "" && c.keys["acp.subagent.parent"] == "" {
+		if out := toolOutput(u.Content, u.RawOutput); out != "" && !c.cut && c.keys["acp.subagent.parent"] == "" {
 			c.output = out
 		}
 		// A terminal block shows a terminal the agent runs through us:
@@ -912,6 +924,17 @@ func mergeMCPTool(cur string, fields ...string) string {
 	return cur
 }
 
+// completeMCPTool reports whether name is a complete mcp__<server>__<tool>:
+// the prefix, a non-empty server, and a non-empty tool after it.
+func completeMCPTool(name string) bool {
+	rest, ok := strings.CutPrefix(name, "mcp__")
+	if !ok {
+		return false
+	}
+	server, tool, ok := strings.Cut(rest, "__")
+	return ok && server != "" && tool != ""
+}
+
 func (m devinMeta) parent() string { return m.Context.ParentAgentID }
 
 // claudeMeta is the adapter-local recognition table for Claude Code's ACP
@@ -1086,6 +1109,9 @@ func (t *turnSink) progress(c *callRecord) {
 			c.resultSent = true
 			failed := c.status == "failed"
 			tc.SetFailed(failed)
+			// The event carries the call's output so a PostToolUse hook reads
+			// what the tool returned (ADR-0023 §8).
+			tc.SetOutput(c.output)
 			t.emit(event.NewToolResultEvent(tc, failed))
 		}
 	}
@@ -1149,6 +1175,11 @@ func (t *turnSink) permission(ctx context.Context, req acp.PermissionRequest) ac
 	title, kind, input := tool.Title, tool.Kind, strings.TrimSpace(string(tool.RawInput))
 	meta := parseDevinMeta(tool.Meta)
 	mcpName := ""
+	// The name the owner's tool hooks judge the request under: the agent's
+	// own name for the tool, or its ACP kind when it reports none — the same
+	// rule the call record reads — and the MCP tool's own name when the
+	// structured fields agreed on a complete mcp__<server>__<tool>.
+	hookName := ""
 	if tool.ToolCallID != "" {
 		c := t.call(tool.ToolCallID)
 		if title != "" {
@@ -1170,8 +1201,22 @@ func (t *turnSink) permission(ctx context.Context, req acp.PermissionRequest) ac
 			t.emitCall(c)
 		}
 		title, kind, input = c.title, c.kind, c.input
+		hookName = c.name
+		if hookName == "" {
+			hookName = c.kind
+		}
 	} else {
 		mcpName = mergeMCPTool("", tool.Name, meta.PermissionRule, meta.ToolName)
+		hookName = tool.Name
+		if hookName == "" {
+			hookName = tool.Kind
+		}
+	}
+	if hookName == "" {
+		hookName = "tool"
+	}
+	if completeMCPTool(mcpName) {
+		hookName = mcpName
 	}
 	t.mu.Unlock()
 
@@ -1185,6 +1230,7 @@ func (t *turnSink) permission(ctx context.Context, req acp.PermissionRequest) ac
 	}
 	request = request.WithPaths(approvalPaths(tool, input))
 	request = request.WithTool(mcpName)
+	request = request.WithName(hookName)
 	// The request's ctx ends with the process; the turn's ends with the
 	// owner's cancel. Either one withdraws the question.
 	askCtx, cancel := context.WithCancel(ctx)
@@ -1333,7 +1379,11 @@ func (t *turnSink) finish(res acp.PromptResult, callErr error, cancelled bool) (
 		case c.status == "failed" && out == "":
 			out = "failed"
 		case c.status != "completed" && c.status != "failed" && reason == enum.FinishReasonInterrupted:
-			out = strings.TrimSpace(out + "\ninterrupted")
+			line := dservice.StopLine(context.Cause(t.ctx), time.Since(c.at))
+			if line == "" {
+				line = "interrupted"
+			}
+			out = strings.TrimSpace(out + "\n" + line)
 		}
 		failed := c.status != "completed"
 		_ = msg.SetToolOutput(id, out)
@@ -1343,6 +1393,9 @@ func (t *turnSink) finish(res acp.PromptResult, callErr error, cancelled bool) (
 		if !c.resultSent {
 			c.resultSent = true
 			tc.SetFailed(failed)
+			// The event carries the call's output so a PostToolUse hook reads
+			// what the tool returned (ADR-0023 §8).
+			tc.SetOutput(out)
 			t.emit(event.NewToolResultEvent(tc, failed))
 		}
 	}
@@ -1565,8 +1618,33 @@ func usage(raw json.RawMessage) (valueobject.Usage, valueobject.RawTokenUsage) {
 	return v, rawUsage
 }
 
+// openingFence is a Markdown code fence that starts a text, with its info word.
+var openingFence = regexp.MustCompile("^(`{3,})[^`\n]*\n")
+
+// unfence answers the text inside a block that is one whole code fence, and
+// any other text as it is. Agents fence a tool's plain output for clients that
+// render it as Markdown (Claude Code does, for every command); a tool card
+// shows it as it was printed, so the fence would read as output.
+func unfence(text string) string {
+	open := openingFence.FindStringSubmatch(text)
+	if open == nil {
+		return text
+	}
+	body, closed := strings.CutSuffix("\n"+strings.TrimRight(text[len(open[0]):], "\n"), "\n"+open[1])
+	if !closed {
+		return text
+	}
+	// A line inside that closes the fence means the text holds several.
+	for line := range strings.Lines(body) {
+		if rest := strings.TrimLeft(line, " "); strings.HasPrefix(rest, open[1]) && strings.Trim(rest, "` \t\r\n") == "" {
+			return text
+		}
+	}
+	return strings.TrimPrefix(body, "\n")
+}
+
 // toolOutput renders a tool call's content blocks as display text: text
-// blocks verbatim, diffs as a header plus the new text. rawOutput is the
+// blocks without the fence around them, diffs as a header plus the new text. rawOutput is the
 // fallback when the agent sent no content.
 func toolOutput(content, rawOutput json.RawMessage) string {
 	var blocks []struct {
@@ -1582,7 +1660,7 @@ func toolOutput(content, rawOutput json.RawMessage) string {
 			switch b.Type {
 			case "content":
 				if text := acp.DecodeTextContent(b.Content); text != "" {
-					out = append(out, text)
+					out = append(out, unfence(text))
 				}
 			case "diff":
 				verb := "edit"

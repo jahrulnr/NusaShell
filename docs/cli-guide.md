@@ -107,14 +107,27 @@ irm https://raw.githubusercontent.com/jahrulnr/NusaShell/master/scripts/install.
 powershell -ExecutionPolicy Bypass -File install.ps1 -NoService
 ```
 
+On Linux, `install.sh` also checks for the system packages some features call:
+`git` (projects and plugins), `unzip` (installing Kiro CLI), and `ffmpeg`
+(offline voice input). When one is missing it lists them and asks whether to
+install them; Enter means yes. Run as root, it installs them without asking.
+Without a terminal or `sudo` it prints the command instead. The distribution in
+`/etc/os-release` picks the package manager: apt-get, dnf, yum, pacman, apk, or
+zypper. Core is installed first and stays installed whatever happens here.
+The NusaShell Desktop `.deb` declares the same packages, plus `curl` and
+`ca-certificates`, and recommends `ffmpeg` for offline voice input.
+
 In Git Bash on Windows, `install.sh` hands over to `install.ps1` and accepts `--no-service`, `--no-migrate`, `--desktop`, and `--no-desktop`.
 
 > **Known limitation — macOS is untested.** The release binaries, `scripts/install.sh` (including the NusaShell Desktop offer), the launchd LaunchAgent, and in-app update of Core and Desktop for macOS are built and unit-tested on Linux only. No maintainer has run them on a Mac.
 
 On Linux amd64, Windows x64, and macOS with a graphical session, the
-installers offer **NusaShell Desktop** after Core: on Linux from the signed
-NusaShell APT repository (`sudo apt update && sudo apt upgrade` keeps it
-current), on Windows x64 the newest `desktop-v*` release's NSIS `.exe`
+installers offer **NusaShell Desktop** after Core: on Debian, Ubuntu, and
+other apt-based Linux from the signed NusaShell APT repository (`sudo apt
+update && sudo apt upgrade` keeps it current), on other Linux systems with
+glibc the newest `desktop-v*` release's AppImage, unpacked into
+`~/.local/share/nusashell-desktop` (no root and no FUSE; run the installer
+again to update it), on Windows x64 the newest `desktop-v*` release's NSIS `.exe`
 (per-user, no elevation), on macOS (a login session, where `launchctl
 managername` answers `Aqua`) the newest release's
 `NusaShell-Desktop-<version>-mac-<arm64|x64>.zip`, unpacked into
@@ -137,10 +150,10 @@ Install that same binary for the current user. `nusashell serve install`
 copies it to `~/.local/bin/nusashell` on Linux and macOS and to
 `%LOCALAPPDATA%\NusaShell\bin\nusashell.exe` on Windows, then registers a
 WebUI service with the host's service manager — a systemd user unit where
-systemd is available, a launchd LaunchAgent on macOS, a logon Task
-Scheduler task on Windows. The CLI and
+systemd is available, a [system service on OpenRC](#openrc), a launchd
+LaunchAgent on macOS, a logon Task Scheduler task on Windows. The CLI and
 the WebUI are one executable: the service is the binary launched with
-`serve`, and it starts at login. On Windows the install also copies
+`serve`, and it starts at login, or at boot with OpenRC. On Windows the install also copies
 `nusashellw.exe` beside the CLI, a small GUI-subsystem launcher, and the
 task runs that instead: a console program launched at logon opens a
 console window, and closing that window stops the server — the launcher
@@ -197,16 +210,58 @@ The install also writes a per-user menu entry: a
 `~/.local/share/applications/nusashell.desktop` launcher on Linux (with the
 icon under `~/.local/share/icons/hicolor/256x256/apps/`) and a
 `%APPDATA%\Microsoft\Windows\Start Menu\Programs\NusaShell.url` shortcut on
-Windows. `uninstall` removes both. There is no system-wide unit. The listener
+Windows. `uninstall` removes both. Only OpenRC gets a system-wide service. The listener
 stays on loopback; open the URL install prints, or use `serve --open`.
 
 When NusaShell Desktop is installed the `NusaShell` launcher entry opens
 Desktop instead of the WebUI — `serve install` and `serve shortcut` write
 the WebUI entry only while Desktop is absent, and removing Desktop leaves
 the menu without a WebUI entry until `nusashell serve shortcut` writes it
-back. On Linux, remove Desktop with `sudo apt remove nusashell-desktop`,
-`sudo rm /etc/apt/sources.list.d/nusashell.list /usr/share/keyrings/nusashell.gpg`,
-then `nusashell serve shortcut`.
+back. On apt-based Linux, remove Desktop with `sudo apt remove
+nusashell-desktop`, `sudo rm /etc/apt/sources.list.d/nusashell.list
+/usr/share/keyrings/nusashell.gpg`, then `nusashell serve shortcut`. On other
+Linux systems, close Desktop, then run:
+
+```bash
+rm -r ~/.local/share/nusashell-desktop
+rm ~/.local/share/applications/nusashell-desktop.desktop
+rm ~/.local/share/icons/hicolor/256x256/apps/nusashell-desktop.png
+nusashell serve shortcut
+```
+
+### OpenRC
+
+On Alpine and other systems that boot with OpenRC, the service is
+`/etc/init.d/nusashell`. It runs as the user who installed it, starts at
+boot, and restarts after a crash, up to five times a minute. One machine has
+one NusaShell service, so a second user's install is refused.
+
+OpenRC needs root to install, start, stop, or remove a service. As root, or
+when `sudo` needs no password, NusaShell runs those steps itself. Otherwise
+it prints the commands to run:
+
+```console
+$ nusashell serve install
+nusashell: the service is not installed yet: OpenRC needs root for it. Run these commands, then open http://127.0.0.1:10994/:
+  $ doas install -m 755 /home/alice/.config/nusashell/nusashell.openrc /etc/init.d/nusashell
+  $ doas rc-update add nusashell default
+  $ doas rc-service nusashell restart
+```
+
+Run them in a terminal outside NusaShell: stopping the service also ends
+every command NusaShell started. Updating and restarting need no root,
+because OpenRC starts the installed binary again when NusaShell exits.
+
+- The log is `~/.local/state/nusashell/nusashell.log`.
+- `serve install` replaces the service file. Put your own settings in
+  `/etc/conf.d/nusashell`.
+- The service gives its cgroup to your user, which lets NusaShell
+  [limit local commands](./adapters.md#exec-terminal-execution). This needs
+  cgroup v2, the OpenRC default (`rc_cgroup_mode="unified"` in `/etc/rc.conf`).
+- To remove NusaShell, run `nusashell uninstall`, then the commands it
+  prints, then `nusashell uninstall` again.
+
+### Windows and macOS
 
 On Windows the service is a hidden Task Scheduler logon task:
 
@@ -270,7 +325,7 @@ The restart depends on how the WebUI runs:
   as interrupted history on the next boot; whether the turn continues is the
   ordinary restart/auto-continue decision.
 
-**NusaShell Desktop** has its own section in About on Windows and macOS. It compares the installed Desktop with the newest `desktop-vX.Y.Z` release. **Install & reopen** downloads the release file for this machine and checks it against that release's `SHA256SUMS`. On Windows it runs `NusaShell-Desktop-<version>-win-x64.exe` silently; on macOS it unpacks `NusaShell-Desktop-<version>-mac-<arm64|x64>.zip`, quits Desktop, and swaps `~/Applications/NusaShell.app`. Either way the Desktop window closes and reopens on the new version, and Core keeps running. On Linux, Desktop comes from the NusaShell APT repository, so `sudo apt update && sudo apt upgrade` updates it.
+**NusaShell Desktop** has its own section in About on Windows and macOS. It compares the installed Desktop with the newest `desktop-vX.Y.Z` release. **Install & reopen** downloads the release file for this machine and checks it against that release's `SHA256SUMS`. On Windows it runs `NusaShell-Desktop-<version>-win-x64.exe` silently; on macOS it unpacks `NusaShell-Desktop-<version>-mac-<arm64|x64>.zip`, quits Desktop, and swaps `~/Applications/NusaShell.app`. Either way the Desktop window closes and reopens on the new version, and Core keeps running. On Linux, About does not update Desktop. On apt-based systems, `sudo apt update && sudo apt upgrade` updates it; on others, close Desktop and run the installer again with `--desktop`. If the installer says Desktop is still running, choose **Quit** in its tray icon.
 
 There is no rollback. If the new binary does not start, install the previous
 release's binary from its GitHub release page with `nusashell serve install`.
@@ -819,7 +874,8 @@ nusashell ssh edit web --key ""     # back to this computer's keys
 `--store-key` copies the key, so the file is not needed afterwards. A secret
 is read from stdin, never from a flag, and nothing shows it again. Aliases in
 `~/.ssh/config` are not read. The machine needs a
-POSIX shell and SFTP, nothing else. Host, port, and user are fixed once
+POSIX shell, or Windows with its built-in OpenSSH Server, and SFTP, nothing
+else. Host, port, and user are fixed once
 added. `delete` keeps the machine's threads and forgets the memories that hold
 only on it. `check`, `trust`, and `add` end with the state: `ready`,
 `unknown_host`, `changed_host`, `auth_failed`, `unreachable`, or
@@ -890,8 +946,8 @@ offers a read-only, plan, or ask mode; the check happens when a review
 starts, not when you save.
 
 ```sh
-nusashell fusion edit "Opus + Codex" --critic-provider openrouter --critic-model google/gemini-3-pro
-nusashell fusion edit "Opus + Codex" --no-critic
+nusashell fusion edit "Opus + Luna" --critic-provider openrouter --critic-model google/gemini-3-pro
+nusashell fusion edit "Opus + Luna" --no-critic
 ```
 
 These commands manage **definitions only** — they never create, link, or
@@ -1040,6 +1096,8 @@ nusashell plugin config <name@direct> KEY=VALUE … [--unset KEY]…
 nusashell plugin enable <name@direct> [--yes]
 nusashell plugin disable <name@direct>
 nusashell plugin update <name@direct>
+nusashell plugin hooks allow <name@direct> [--yes]
+nusashell plugin hooks block <name@direct>
 nusashell plugin program <name@marketplace> [--json]
 nusashell plugin account list [--query Q] [--offset N] [--limit N] [--json]
 nusashell plugin account add <account> KEY=VALUE… [--password-stdin] [--json]
@@ -1134,6 +1192,15 @@ without echo when stdin is a terminal — so the secret need not sit in shell
 history. A required key with no value or default refuses `enable` until it
 is set.
 
+A plugin's hooks are off until you allow them, also when the plugin is on.
+`plugin hooks allow` prints every command and asks on a terminal; use `--yes`
+in scripts. The answer covers all of the plugin's hooks and holds for the files
+as they are: when one changes, the hooks turn off and `plugin show` says
+`hooks: changed`. `plugin hooks block` takes the answer back. Hook commands get
+the root and data variables below and `CLAUDE_PLUGIN_OPTION_<KEY>` as
+environment variables. See
+[Allow a plugin's hooks](tutorials/plugins.md#allow-a-plugins-hooks).
+
 Plugin text and launches can use `${CLAUDE_PLUGIN_ROOT}`,
 `${PLUGIN_ROOT}`, `${CURSOR_PLUGIN_ROOT}`, `${CLAUDE_PLUGIN_DATA}`,
 `${PLUGIN_DATA}`, and `${user_config.KEY}`. Stdio plugin processes also
@@ -1153,6 +1220,8 @@ have no equivalent.
 
 ## The threads' browser: `nusashell browser`
 
+The Browser pane lets you find visited pages by title or URL and sends plain text to Google when you press Enter without picking a suggestion. Include `http://` or `https://` to open a single-label Docker hostname such as `http://my-container:8080` directly. This is address-bar behavior; browser tools still take addresses.
+
 Threads drive a local Chrome or Chromium. `nusashell browser status` names
 the executable that resolves (`browser.exec`, then PATH, standard install
 locations, and `<storage>/chrome`) or lists the ways to install one;
@@ -1160,6 +1229,20 @@ locations, and `<storage>/chrome`) or lists the ways to install one;
 Testing's headless shell into `<storage>/chrome` (no root), `pkg:<manager>`
 installs `chromium` with the system package manager. Settings → Tools →
 Browser offers the same. No server needs to run.
+
+On Linux a browser counts only when it starts (`<path> --version`): one that
+was found and cannot start is printed with the reason instead of being
+reported as the executable. A method that needs an administrator — root, or
+sudo without a password — prints its commands instead of running, and
+`browser install` refuses it with the same commands. On the RHEL family
+chromium is an EPEL package: `status` names the repository and its commands,
+and enabling it is your choice. `download` needs the glibc loader, so a musl
+system (Alpine) is offered its package manager alone; where `dnf` or `zypper`
+installs by capability, `download` also installs the libraries its archive
+reports missing (`dnf install -y 'libnss3.so()(64bit)'`); on Debian it hands
+the archive's own `deb.deps` list to `apt-get satisfy -y --no-install-recommends`,
+and on Ubuntu the apt method is not offered at all (apt's `chromium` there is
+a snap stub) — the download is the way.
 
 `nusashell browser login [profile]` sign-ins by hand. It opens the profile in a
 visible window with no automation attached (no DevTools channel, no headless
@@ -1715,7 +1798,15 @@ for commands that just run to completion.
 Native Linux commands and terminals — and Windows pipe-based sessions —
 share a CPU quota and a memory cap (`terminal.memory.max`) separate from the
 server. See [the workload limits](./adapters.md#exec-terminal-execution)
-for the default and platform limits.
+for the default and platform limits. When the Linux host's systemd user
+manager was not delegated the cpu (or memory) controller, `nusashell serve
+install` prints the diagnosis and the administrator's commands after the
+service step — the exit code stays 0 — `exec` refuses with the same sentence,
+and the WebUI terminal shows it with a **Check again** button; the fix needs
+no NusaShell restart. Without a systemd user manager, as in an OpenRC
+service or a container, NusaShell sets the same limits through its own cgroup,
+and a container must
+[allow that](./adapters.md#exec-terminal-execution).
 
 On Linux, `serve install` deliberately does not copy the installer's shell
 `PATH` into the service unit; the daemon receives the service manager's normal

@@ -7,8 +7,8 @@ NusaShell provides a browser session that conversations can use through browser 
 ## Set up the browser
 
 1. Open **Settings → Tools → Browser**.
-2. Check which Chrome or Chromium executable NusaShell found.
-3. If it is missing, use the browser install action or follow the [browser CLI guide](../cli-guide.md#the-threads-browser-nusashell-browser).
+2. Check which Chrome or Chromium executable NusaShell found. A browser counts only when it starts: one that was found and cannot start is named with the reason (missing libraries, or an archive that needs glibc on a musl system), never shown as installed.
+3. If it is missing, use a browser install action that NusaShell can run, or run the commands shown for an administrator and press **Check again** — or follow the [browser CLI guide](../cli-guide.md#the-threads-browser-nusashell-browser). On RHEL-family systems chromium comes from EPEL: NusaShell names the repository and its commands, and adding it is yours to decide. On Debian the download installs the libraries it lacks through apt using its own `deb.deps` list; on Ubuntu the apt method is not offered (there apt's `chromium` is a snap stub), so the download is the way.
 4. Start a conversation and open its **Browser** side pane.
 
 The browser tool is available to model conversations through NusaShell's built-in MCP server. A chat contact who may browse gets a separate browser, which this pane does not show; see [who may talk to it](chat-channels.md#who-may-talk-to-it-and-how). ACP agents receive enabled MCP servers when a new agent session starts.
@@ -16,6 +16,12 @@ The browser tool is available to model conversations through NusaShell's built-i
 ## Follow browser activity
 
 The Browser pane shows the conversation's page. Use it to watch navigation and page changes while a browser-enabled runtime works. Use **Annotate** to mark elements or regions and attach them to your next message.
+
+## Open an address or search
+
+Type in the Browser address bar to find pages you visited in the current browser profile. Suggestions match words in the page title or URL, even out of order. Use the arrow keys and Enter to pick one. Press Enter without picking a suggestion to open a domain or IP directly, or to search Google for text such as `huggingface`.
+
+For a Docker or intranet hostname with no dot, include `http://` or `https://`, for example `http://my-container:8080`. `localhost` works without a scheme. These rules also apply to the address field before you open your first tab, in both Web and Desktop.
 
 ## Hard reload
 
@@ -37,7 +43,7 @@ A link or button that opens a new window opens a tab in the Browser pane instead
 
 ## Troubleshooting
 
-- **Browser unavailable:** check the executable path and browser status in **Settings → Tools → Browser**.
+- **Browser unavailable:** check the executable path and browser status in **Settings → Tools → Browser**. A browser listed as unable to start says why; run the commands it shows as an administrator, then press **Check again**.
 - **The agent does not use browser tools:** check that the browser MCP server is enabled for the runtime; ACP agents may need a fresh session after MCP settings change.
 - **"This site can't be reached":** the Browser pane shows this when an address does not load, with the reason and Chromium's error code. Check the address, or start the server it points to, then press **Reload**. An agent that opens the address gets the same code.
 

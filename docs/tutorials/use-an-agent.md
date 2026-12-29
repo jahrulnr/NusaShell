@@ -4,18 +4,19 @@ NusaShell can run an external coding agent that implements the [Agent Client Pro
 
 ![The runtime picker next to the ACP agents NusaShell detected on the machine](../assets/media/nusashell-runtimes.gif)
 
-## Before you start
+## Install an agent
 
-Install an ACP-compatible agent CLI on the same machine and complete its own sign-in. NusaShell can detect supported agent commands on `PATH`; you can also register a command manually.
+1. On first run, choose **Install a free agent**. Later, open **Settings → Providers → ACP agents** and find **Install an agent**.
+2. Press **Install** next to the agent you want. NusaShell runs the vendor's own installer on the machine where NusaShell is installed, and shows its progress. You can leave the page while it runs, or press **Cancel**.
+3. If the agent needs an account, press **Sign in**. The sign-in runs in a terminal inside NusaShell.
 
-## Add an agent
+The agent is added once it is installed. NusaShell can install Antigravity CLI, OpenCode, and Kiro CLI on Linux, macOS (not yet tested on a real Mac), and Windows. OpenCode includes free models and works without an account. To see the exact command, or to run it yourself, open **Or run it yourself** on the agent's card.
 
-1. On first run, choose **Add an agent**, or open **Settings → Providers** and the **ACP agents** tab.
-2. Run agent detection, then select the CLI you installed. If it is not detected, add its executable command and arguments manually.
-3. Set the agent's working directory if it needs a default folder.
-4. Save the agent and select it from the runtime picker in a conversation.
+## Add an agent you installed yourself
 
-An agent reports its available models and session options through ACP. Sign-in and model access are handled by the agent's own CLI.
+NusaShell finds the agent CLIs it knows on `PATH`. In **Settings → Providers → ACP agents**, they are listed under **Found on this machine**. For any other ACP agent, choose **Add agent** and enter its command and arguments.
+
+An agent reports its available models and session options through ACP. Model access is handled by the agent's own CLI.
 
 ## Handle approval requests
 
@@ -30,7 +31,8 @@ This works on Linux and macOS (not yet tested on a real Mac) for the Claude and 
 ## Troubleshooting
 
 - **Agent not detected:** confirm the command works in a terminal opened as the same user that runs NusaShell. A background service may have a different `PATH` from your interactive shell.
-- **Agent needs sign-in:** run that agent's own login command locally, then retry its model list in NusaShell.
+- **An install failed:** the card shows what the installer printed. On Linux, Kiro CLI needs `unzip`; the NusaShell installer offers it, but a build from source or an older install may lack it. Fix what it names, then press **Try again**.
+- **Agent needs sign-in:** open the agent in **Settings → Providers → ACP agents** and press **Sign in**.
 - **No model appears:** check the agent's CLI configuration and its ACP support.
 - **An update keeps waiting:** the agent still has a running turn, background task, or terminal. Let it finish, or stop it with **Restart** on the agent's page.
 - **Cursor says Workspace Trust Required:** Cursor CLI 2026.12.14 and later refuse an ACP session in a folder they have never trusted. When a Cursor room opens, NusaShell writes Cursor's workspace-trust marker for that room's folder. Cursor then treats the folder as trusted and loads its project config. You do not need to run `agent` interactively there, and the agent launch does not need `--yolo`.

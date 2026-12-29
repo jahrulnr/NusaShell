@@ -742,9 +742,11 @@ func (a *App) nativeReloadPage(ctx context.Context, convID string, hard bool, nb
 
 // nativeStart is Start on the native bridge: like Navigate but with
 // no screenshot; an empty address shows the current tab or opens a blank
-// tab in the room's profile when none exists.
-func (a *App) nativeStart(ctx context.Context, convID, raw string, nb dservice.NativeBrowser) error {
-	if strings.TrimSpace(raw) == "" {
+// tab in the room's profile when none exists. target arrives resolved by
+// addressTarget and still answers the bridge's rule — no about:blank, no
+// credentials — before it loads; a search URL is an ordinary https one.
+func (a *App) nativeStart(ctx context.Context, convID, target string, nb dservice.NativeBrowser) error {
+	if target == "" {
 		_, cur, err := a.nativeTabs(ctx, convID, nb)
 		if err != nil {
 			return err
@@ -763,7 +765,7 @@ func (a *App) nativeStart(ctx context.Context, convID, raw string, nb dservice.N
 		a.noteNativeTab(convID, dservice.NativeBrowserTab{ID: cur.ID, Page: page})
 		return nil
 	}
-	target, err := nativeTarget(raw)
+	target, err := nativeTarget(target)
 	if err != nil {
 		return err
 	}

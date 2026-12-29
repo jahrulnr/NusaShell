@@ -125,6 +125,7 @@ const PAGE_FILES = {
   memory: ['memory.js', '../lib/memory.js'],
   skills: ['skills.js'],
   plugins: ['plugins.js'],
+  hooks: ['hooks.js'],
   computer: ['computer.js'],
   ssh: ['sshmachines.js'],
   channels: ['channels.js'],

@@ -202,6 +202,20 @@ func (r *Repository) Recall(ctx context.Context, inputID string, at time.Time) e
 	return saveTransition(ctx, r.db, rec, prior, "", nil)
 }
 
+// RecallClaimed withdraws a claimed record whose message a hook refused
+// before its line was stored (ADR-0023 §6).
+func (r *Repository) RecallClaimed(ctx context.Context, inputID string, at time.Time) error {
+	rec, err := r.load(ctx, r.db, inputID)
+	if err != nil {
+		return err
+	}
+	prior := rec.Status()
+	if err := rec.RecallClaimed(at); err != nil {
+		return err
+	}
+	return saveTransition(ctx, r.db, rec, prior, "", nil)
+}
+
 // Resume returns a held record to waiting at its original position.
 func (r *Repository) Resume(ctx context.Context, inputID string) error {
 	rec, err := r.load(ctx, r.db, inputID)

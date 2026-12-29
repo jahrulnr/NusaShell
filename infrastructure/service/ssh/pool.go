@@ -1,10 +1,11 @@
 // Package ssh keeps the connections SSH threads run over: one multiplexed
 // connection per saved target, carrying file access (SFTP) and commands as
 // separate channels. Nothing is installed on the remote machine; it needs
-// a POSIX shell and the SFTP subsystem.
+// a shell — POSIX, or PowerShell on Windows — and the SFTP subsystem.
 package ssh
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -24,6 +25,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 const (
@@ -51,9 +53,10 @@ type Pool struct {
 	keys    Keys
 	secrets drepo.SecretStore
 
-	mu     sync.Mutex
-	conns  map[string]*slot
-	closed bool
+	mu      sync.Mutex
+	conns   map[string]*slot
+	windows map[string]bool // what each target's last connect learned
+	closed  bool
 }
 
 // slot serializes the dials of one target: a burst of calls after a drop
@@ -64,7 +67,7 @@ type slot struct {
 }
 
 func NewPool(keys Keys, secrets drepo.SecretStore) *Pool {
-	return &Pool{keys: keys, secrets: secrets, conns: map[string]*slot{}}
+	return &Pool{keys: keys, secrets: secrets, conns: map[string]*slot{}, windows: map[string]bool{}}
 }
 
 var _ dservice.SSHConnector = (*Pool)(nil)
@@ -240,8 +243,21 @@ func (p *Pool) Check(ctx context.Context, target aggregate.SSHTarget) dservice.S
 		return out
 	}
 	defer conn.close()
-	out.State, out.System, out.Home = dservice.SSHReady, conn.system, conn.home
+	home := conn.home
+	if conn.windows {
+		home = valueobject.SFTPToWindows(home)
+	}
+	out.State, out.System, out.Home = dservice.SSHReady, conn.system, home
 	return out
+}
+
+// Windows reports whether the target's last successful connect found a
+// Windows OpenSSH server — the dialect its paths and commands speak.
+// False until a connect learns it.
+func (p *Pool) Windows(targetID string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.windows[targetID]
 }
 
 // Trust stores the key the host presents now, when it is still the one the
@@ -345,6 +361,9 @@ func (p *Pool) open(ctx context.Context, target aggregate.SSHTarget) (_ *Conn, h
 		return nil, hostKey, &connectError{dservice.SSHUnreachable, err}
 	}
 	c := &Conn{client: ssh.NewClient(client, chans, reqs), target: target, done: make(chan struct{})}
+	// The server banner says what the machine is before any command runs:
+	// OpenSSH for Windows carries its own name.
+	c.windows = strings.Contains(string(c.client.ServerVersion()), "OpenSSH_for_Windows")
 	go func() {
 		_ = c.client.Wait()
 		c.close()
@@ -358,6 +377,9 @@ func (p *Pool) open(ctx context.Context, target aggregate.SSHTarget) (_ *Conn, h
 		c.close()
 		return nil, hostKey, &connectError{dservice.SSHUnreachable, ctx.Err()}
 	}
+	p.mu.Lock()
+	p.windows[target.ID()] = c.windows
+	p.mu.Unlock()
 	go c.keepalive()
 	return c, hostKey, nil
 }
@@ -415,6 +437,9 @@ type Conn struct {
 	path   string // the login shell's PATH; a bare command channel has the short system one
 	system string
 
+	windows bool // the server is Windows OpenSSH: cmd.exe commands, drive paths
+	psShell bool // its sshd DefaultShell is PowerShell, not cmd.exe
+
 	mu   sync.Mutex
 	sftp *sftp.Client
 }
@@ -438,8 +463,12 @@ func (c *Conn) close() {
 	})
 }
 
-// Home is the remote account's home directory.
+// Home is the remote account's home directory, in the SFTP server's own
+// spelling — "/C:/Users/name" on Windows.
 func (c *Conn) Home() string { return c.home }
+
+// Windows reports whether the server is a Windows OpenSSH host.
+func (c *Conn) Windows() bool { return c.windows }
 
 // SFTP is the connection's shared file channel, opened on first use.
 func (c *Conn) SFTP() (*sftp.Client, error) {
@@ -473,7 +502,11 @@ func (c *Conn) RealPath(name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if strings.HasPrefix(string(c.client.ServerVersion()), "SSH-2.0-OpenSSH") {
+	// Windows' own RealPath does not resolve links, so the manual walk
+	// below is the only correct answer there. SFTP reports a Windows
+	// symlink but not a junction, and Lstat's mode is not trusted on a
+	// Windows target: every component is asked with ReadLink instead.
+	if !c.windows && strings.HasPrefix(string(c.client.ServerVersion()), "SSH-2.0-OpenSSH") {
 		return files.RealPath(name)
 	}
 	real, rest, links := "/", strings.Split(path.Clean(name), "/"), 0
@@ -487,7 +520,36 @@ func (c *Conn) RealPath(name string) (string, error) {
 			real = path.Dir(real)
 			continue
 		}
+		// "/C:" is a drive root: the first real part under it proves the
+		// drive exists, and the bare spelling is not a path the server
+		// stats.
+		if c.windows && real == "/" && valueobject.IsSFTPDrivePath("/"+part) {
+			real = "/" + part
+			continue
+		}
 		next := path.Join(real, part)
+		if c.windows {
+			// Windows SFTP does not report junctions (ReadLink answers only
+			// symlinks), so a junction inside a folder is followed. That is
+			// accepted: a thread on an SSH machine is never confined to its
+			// folders — contact access refuses it — and exec there reaches
+			// every path anyway.
+			to, err := files.ReadLink(next)
+			if err != nil {
+				real = next
+				continue
+			}
+			if links++; links > 40 {
+				return "", fmt.Errorf("%s: too many links", name)
+			}
+			to = strings.ReplaceAll(valueobject.WindowsToSFTP(to), `\`, "/")
+			if !path.IsAbs(to) {
+				to = path.Join(path.Dir(next), to)
+			}
+			real = "/"
+			rest = append(strings.Split(strings.TrimPrefix(to, "/"), "/"), rest...)
+			continue
+		}
 		info, err := files.Lstat(next)
 		if err != nil {
 			return "", err
@@ -515,6 +577,9 @@ func (c *Conn) RealPath(name string) (string, error) {
 // commands run with. Each value ends with a NUL: a login profile that
 // prints something cannot be mistaken for one.
 func (c *Conn) learn(ctx context.Context) error {
+	if c.windows {
+		return c.learnWindows(ctx)
+	}
 	out, err := c.Output(ctx, `p=$( { if command -v bash >/dev/null 2>&1; then bash -lc 'printf "\036%s" "$PATH"'; else sh -lc 'printf "\036%s" "$PATH"'; fi; } 2>/dev/null </dev/null)
 printf '%s\0%s\0%s\0' "$HOME" "${p##*`+"\x1e"+`}" "$(uname -sm)"`, nil)
 	if err != nil {
@@ -527,6 +592,47 @@ printf '%s\0%s\0%s\0' "$HOME" "${p##*`+"\x1e"+`}" "$(uname -sm)"`, nil)
 	c.home, c.path, c.system = facts[0], facts[1], facts[2]
 	_, err = c.SFTP()
 	return err
+}
+
+// learnWindows reads what a thread needs of a Windows machine: the
+// account's home in the SFTP server's own spelling, the processor's name
+// for the system line, and whether sshd's DefaultShell replaced cmd.exe —
+// probed raw because Output already depends on the answer.
+func (c *Conn) learnWindows(ctx context.Context) error {
+	c.psShell = c.defaultShellIsPowerShell(ctx)
+	files, err := c.SFTP()
+	if err != nil {
+		return err
+	}
+	home, err := files.Getwd()
+	if err != nil {
+		return fmt.Errorf("the remote machine did not report its home directory: %w", err)
+	}
+	arch, err := c.Output(ctx, "$env:PROCESSOR_ARCHITECTURE", nil)
+	if err != nil {
+		return fmt.Errorf("the remote machine has no usable PowerShell: %w", err)
+	}
+	c.home = home
+	c.system = "Windows " + strings.TrimSpace(string(arch))
+	return nil
+}
+
+// defaultShellIsPowerShell reports whether the machine's sshd DefaultShell
+// registry value replaced cmd.exe. The probe runs unwrapped — Output
+// already depends on the answer — on a plain session: cmd expands
+// %COMSPEC%, PowerShell prints it literally.
+func (c *Conn) defaultShellIsPowerShell(ctx context.Context) bool {
+	s, err := c.client.NewSession()
+	if err != nil {
+		return false
+	}
+	defer s.Close()
+	var out bytes.Buffer
+	s.Stdout = &out
+	if err := s.Run("echo %COMSPEC%"); err != nil {
+		return false
+	}
+	return strings.Contains(out.String(), "%COMSPEC%")
 }
 
 func (c *Conn) keepalive() {

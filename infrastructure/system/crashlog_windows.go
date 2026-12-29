@@ -5,10 +5,8 @@ package system
 import (
 	"bytes"
 	"context"
-	"encoding/xml"
 	"errors"
 	"fmt"
-	"io"
 	"os/exec"
 	"sort"
 	"strings"
@@ -31,36 +29,6 @@ func NewHostCrashLog() dservice.HostCrashLog { return eventLogCrashLog{} }
 
 func (eventLogCrashLog) Name() string { return "Windows Event Log" }
 
-type winEvent struct {
-	System struct {
-		Provider struct {
-			Name string `xml:"Name,attr"`
-		} `xml:"Provider"`
-		EventID     int `xml:"EventID"`
-		TimeCreated struct {
-			SystemTime string `xml:"SystemTime,attr"`
-		} `xml:"TimeCreated"`
-		RecordID string `xml:"EventRecordID"`
-		Channel  string `xml:"Channel"`
-	} `xml:"System"`
-	Data []struct {
-		Name  string `xml:"Name,attr"`
-		Value string `xml:",chardata"`
-	} `xml:"EventData>Data"`
-}
-
-func (e winEvent) data(name string, index int) string {
-	for _, d := range e.Data {
-		if d.Name == name {
-			return strings.TrimSpace(d.Value)
-		}
-	}
-	if index >= 0 && index < len(e.Data) {
-		return strings.TrimSpace(e.Data[index].Value)
-	}
-	return ""
-}
-
 func (eventLogCrashLog) Since(ctx context.Context, t time.Time) ([]dservice.HostCrash, string, error) {
 	since := t.UTC().Format("2006-01-02T15:04:05.000Z")
 	queries := []struct{ log, ids string }{
@@ -82,15 +50,12 @@ func (eventLogCrashLog) Since(ctx context.Context, t time.Time) ([]dservice.Host
 			failures = append(failures, q.log+": "+strings.TrimSpace(firstNonEmpty(stderr.String(), err.Error())))
 			continue
 		}
-		dec := xml.NewDecoder(io.MultiReader(strings.NewReader("<Events>"), bytes.NewReader(out), strings.NewReader("</Events>")))
-		var all struct {
-			Events []winEvent `xml:"Event"`
-		}
-		if err := dec.Decode(&all); err != nil {
+		all, err := decodeEventLog(out)
+		if err != nil {
 			failures = append(failures, q.log+": "+err.Error())
 			continue
 		}
-		for _, e := range all.Events {
+		for _, e := range all {
 			at, err := time.Parse(time.RFC3339Nano, e.System.TimeCreated.SystemTime)
 			if err != nil || !at.After(t) {
 				continue

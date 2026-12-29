@@ -12,7 +12,6 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
-	coretext "github.com/jahrulnr/nusashell/infrastructure/service/core/text"
 )
 
 // Bounds, in bytes, of the recap a fresh session receives. The recap is an
@@ -85,7 +84,7 @@ func recapEntries(msgs []entity.Message, inputID string) (checkpoint *recapEntry
 			continue
 		case m.Role() == enum.RoleUser:
 			e.label = recapUserLabel(m)
-			e.body = strings.TrimSpace(coretext.UserText(m))
+			e.body = strings.TrimSpace(m.ModelText())
 			var names []string
 			for _, a := range m.Attachments() {
 				names = append(names, a.Name()+" <"+a.URI()+">")

@@ -10,6 +10,7 @@ import (
 
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/internal/transport"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 )
 
 // Service is the registry surface the pane reads and drives.
@@ -57,10 +58,12 @@ func (s *server) list(c *gin.Context) {
 		PlaceMax  int                            `json:"placeMax"`
 		TotalUsed int                            `json:"totalUsed"`
 		TotalMax  int                            `json:"totalMax"`
+		Blocked   *dservice.WorkloadBlock        `json:"blocked,omitempty"`
 	}{
 		Data:      roster.Sessions,
 		PlaceUsed: roster.PlaceUsed, PlaceMax: roster.PlaceMax,
 		TotalUsed: roster.TotalUsed, TotalMax: roster.TotalMax,
+		Blocked: roster.Blocked,
 	})
 }
 

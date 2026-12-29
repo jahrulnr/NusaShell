@@ -50,6 +50,31 @@ export function Button({ children, onClick, kind = 'default', class: cls = '', d
   </button>`;
 }
 
+// CopyButton copies a command or block of text to the clipboard and says so
+// for a moment. One button for every "run this" pre: the browser setup, the
+// terminal's setup commands, an automation's hook.
+export function CopyButton({ text, label = 'Copy' }) {
+  const [done, setDone] = useState(false);
+  return html`<${Button} kind="ghost" onClick=${() => navigator.clipboard?.writeText(text).then(() => { setDone(true); setTimeout(() => setDone(false), 1200); })}>
+    <${Icon} name=${done ? 'check' : 'copy'} size=${13} /> ${done ? 'Copied' : label}</${Button}>`;
+}
+
+// CommandsBlock is one block of commands to paste — the browser setup's
+// administrator steps, a terminal's setup state, an agent sign-in refusal.
+// The pre takes the full width and the Copy button sits on its own row
+// under it, so the commands never wrap mid-word into a narrow column beside
+// the button; text wraps at spaces first and breaks a long word only when
+// it cannot fit (overflow-wrap: anywhere, never break-all).
+export function CommandsBlock({ commands, label = 'Copy commands', class: cls = '' }) {
+  const lines = (commands || []).map((c) => String(c ?? '')).filter((c) => c.trim() !== '');
+  if (!lines.length) return null;
+  const text = lines.join('\n');
+  return html`<div class=${cx('flex flex-col gap-1.5 min-w-0 rounded-md bg-raised p-2', cls)}>
+    <pre class="min-w-0 whitespace-pre-wrap text-xs font-mono [overflow-wrap:anywhere]">${text}</pre>
+    <div class="flex justify-end"><${CopyButton} text=${text} label=${label} /></div>
+  </div>`;
+}
+
 // PageHeader opens a page: its name, one line on what it holds, and its one
 // primary action, which sits under the text on a phone. title is the page's
 // name in the settings sidebar, or the open item's name on an item's own page.

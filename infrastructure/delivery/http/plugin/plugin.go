@@ -25,6 +25,8 @@ type Service interface {
 	Disable(ctx context.Context, id valueobject.PluginID) (appplugin.View, error)
 	Update(ctx context.Context, id valueobject.PluginID) (appplugin.View, bool, error)
 	Configure(ctx context.Context, id valueobject.PluginID, set map[string]string, unset []string) (appplugin.View, error)
+	AllowHooks(ctx context.Context, id valueobject.PluginID, digest string) (appplugin.View, error)
+	StopHooks(ctx context.Context, id valueobject.PluginID) (appplugin.View, error)
 	ListAccounts(ctx context.Context, id valueobject.PluginID, query string, limit, offset int) (appplugin.AccountPage, error)
 	SaveAccount(ctx context.Context, id valueobject.PluginID, alias string, input appplugin.AccountInput, create bool) (appplugin.AccountView, error)
 	RemoveAccount(ctx context.Context, id valueobject.PluginID, alias string) error
@@ -51,6 +53,8 @@ func Register(api *gin.RouterGroup, svc Service) {
 	api.POST("/plugins/:id/disable", s.disable)
 	api.POST("/plugins/:id/update", s.update)
 	api.PATCH("/plugins/:id/config", s.configure)
+	api.POST("/plugins/:id/hooks/allow", s.allowHooks)
+	api.POST("/plugins/:id/hooks/block", s.blockHooks)
 	api.GET("/plugins/:id/accounts", s.listAccounts)
 	api.POST("/plugins/:id/accounts", s.createAccount)
 	api.PATCH("/plugins/:id/accounts/:account", s.updateAccount)
@@ -172,6 +176,42 @@ func (s *server) update(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"view": v, "upToDate": upToDate})
+}
+
+// allowHooks takes {"digest": "…"} — the content digest the owner read the
+// plugin's commands for (ADR-0023 §9) — and answers the plugin view.
+func (s *server) allowHooks(c *gin.Context) {
+	id, ok := pluginID(c)
+	if !ok {
+		return
+	}
+	var body struct {
+		Digest string `json:"digest"`
+	}
+	if !transport.DecodeJSON(c, &body) {
+		return
+	}
+	v, err := s.svc.AllowHooks(c.Request.Context(), id, body.Digest)
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, v)
+}
+
+// blockHooks withdraws the answer a plugin's hooks were allowed for and
+// answers the plugin view; it is idempotent and takes no body.
+func (s *server) blockHooks(c *gin.Context) {
+	id, ok := pluginID(c)
+	if !ok {
+		return
+	}
+	v, err := s.svc.StopHooks(c.Request.Context(), id)
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, v)
 }
 
 func (s *server) configure(c *gin.Context) {

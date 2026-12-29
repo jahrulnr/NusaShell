@@ -10,12 +10,16 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 )
 
 // WorkloadSlice is shared by NusaShell workloads in one systemd user manager.
@@ -63,11 +67,248 @@ func ScopeArgv(slice, unit, oomPolicy string, argv []string) []string {
 // not stall a workload's exit path, which reads these results inline.
 const scopeExecTimeout = 10 * time.Second
 
+// Workload delegation. A user manager bounds workloads only through the
+// controllers systemd delegated to its user@<uid>.service unit; a stock
+// CentOS Stream 9 delegates "memory pids" alone, so no CPU cap can take
+// effect there. The cheap preflight below reads that from host facts,
+// before the full probe launches anything.
+
+// userRuntimeDir is this user's runtime directory — what the user-manager
+// calls (scopeEnv) and the delegation preflight both read: XDG_RUNTIME_DIR
+// when set, /run/user/<uid> otherwise.
+func userRuntimeDir() string {
+	if dir := os.Getenv("XDG_RUNTIME_DIR"); dir != "" {
+		return dir
+	}
+	return "/run/user/" + strconv.Itoa(os.Getuid())
+}
+
+// workloadHostFacts are the cheap facts the preflight reads: the user
+// manager's sockets, the controllers its user@<uid>.service unit received,
+// a session bus address that is not this runtime dir's own, whether
+// systemd booted the host, this process's own cgroup and whether a
+// container put it there. Roots are fields so tests drive a scratch tree.
+type workloadHostFacts struct {
+	uid        int
+	username   string
+	cgroupRoot string // /sys/fs/cgroup
+	runtimeDir string // userRuntimeDir()
+	// sessionBus is DBUS_SESSION_BUS_ADDRESS when it names another bus:
+	// the manager may answer there, so the preflight does not judge it.
+	sessionBus string
+	// systemdBooted is whether systemd booted the host (/run/systemd/
+	// system exists). A bus socket alone does not make a host systemd —
+	// on OpenRC the desktop's bus is someone else's — so the manager is
+	// only looked for on a host systemd booted.
+	systemdBooted bool
+	// selfCgroup is this process's unified cgroup path (the 0:: line of
+	// /proc/self/cgroup), and container whether a container put it there.
+	selfCgroup string
+	container  bool
+}
+
+// hostWorkloadFacts reads this process's uid, user name and runtime dir —
+// the facts the messages, commands and preflight are made from.
+func hostWorkloadFacts() workloadHostFacts {
+	uid := os.Getuid()
+	dir := userRuntimeDir()
+	f := workloadHostFacts{
+		uid:        uid,
+		username:   strconv.Itoa(uid),
+		cgroupRoot: "/sys/fs/cgroup",
+		runtimeDir: dir,
+		selfCgroup: readSelfCgroup(),
+		container:  InContainer(),
+	}
+	if u, err := user.LookupId(strconv.Itoa(uid)); err == nil && u.Username != "" {
+		f.username = u.Username
+	}
+	if bus := strings.TrimSpace(os.Getenv("DBUS_SESSION_BUS_ADDRESS")); bus != "" && bus != "unix:path="+filepath.Join(dir, "bus") {
+		f.sessionBus = bus
+	}
+	if _, err := os.Stat("/run/systemd/system"); err == nil {
+		f.systemdBooted = true
+	}
+	return f
+}
+
+// managerReachable reports whether a systemd user manager answers for this
+// uid: its private socket in the runtime dir — what systemctl --user and
+// systemd-run --user talk to first, present even without
+// dbus-user-session — or, on a host systemd booted, the bus socket a
+// dbus-user-session host also has or a session bus address naming another
+// bus. A bus on a host systemd did not boot is not a systemd manager:
+// that host gets NusaShell's own cgroups.
+func (f workloadHostFacts) managerReachable() bool {
+	if _, err := os.Stat(filepath.Join(f.runtimeDir, filepath.Join("systemd", "private"))); err == nil {
+		return true
+	}
+	if !f.systemdBooted {
+		return false
+	}
+	if f.sessionBus != "" {
+		return true
+	}
+	_, err := os.Stat(filepath.Join(f.runtimeDir, "bus"))
+	return err == nil
+}
+
+// cgroup is the own-cgroup backend over these facts — the boundary left
+// when no user manager answers.
+func (f workloadHostFacts) cgroup() WorkloadCgroup {
+	return WorkloadCgroup{cgroupRoot: f.cgroupRoot, selfCgroup: f.selfCgroup, systemdBooted: f.systemdBooted, openrcBooted: openrcBooted()}
+}
+
+// cgroupBlockCode names the diagnosis a failed own-cgroup attempt gets on
+// a host without a user manager: inside a container the container's
+// cgroup setup is the cause; on a bare host the host offers neither a
+// user manager nor a cgroup tree NusaShell may manage itself.
+func (f workloadHostFacts) cgroupBlockCode() dservice.WorkloadBlockCode {
+	if f.container {
+		return dservice.WorkloadBlockContainerCgroup
+	}
+	return dservice.WorkloadBlockNoUserManager
+}
+
+// controllers answers what the user manager's service unit received, read
+// from user@<uid>.service's cgroup.controllers; nil when it cannot be read
+// (no cgroup v2, or no such unit), which leaves the verdict to the probe.
+func (f workloadHostFacts) controllers() []string {
+	path := filepath.Join(f.cgroupRoot, "user.slice",
+		fmt.Sprintf("user-%d.slice", f.uid),
+		fmt.Sprintf("user@%d.service", f.uid), "cgroup.controllers")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	return strings.Fields(string(raw))
+}
+
+// block answers the delegation diagnosis from the cheap facts alone: nil
+// when they look right or say nothing, and then the full probe decides.
+func (f workloadHostFacts) block() *dservice.WorkloadBlock {
+	if f.managerReachable() {
+		if f.sessionBus != "" {
+			// The manager may answer on that address rather than this
+			// runtime dir's sockets; only the full probe can tell.
+			return nil
+		}
+		controllers := f.controllers()
+		if len(controllers) == 0 {
+			return nil
+		}
+		if !slices.Contains(controllers, "cpu") {
+			return f.blockFor(dservice.WorkloadBlockCPUNotDelegated)
+		}
+		if !slices.Contains(controllers, "memory") {
+			return f.blockFor(dservice.WorkloadBlockMemoryNotDelegated)
+		}
+		return nil
+	}
+	// No user manager answers: the own-cgroup backend is the boundary
+	// left, and its cheap preflight — no write, no launch — already says
+	// whether it can work here.
+	if err := f.cgroup().Preflight(); err != nil {
+		return f.blockFor(f.cgroupBlockCode())
+	}
+	return nil
+}
+
+// blockFor renders the diagnosis and its verified fix for one code. The
+// commands name the exact unit and the note says what restarting it ends;
+// the no_user_manager and container_cgroup cases have no verified fix
+// from inside NusaShell.
+func (f workloadHostFacts) blockFor(code dservice.WorkloadBlockCode) *dservice.WorkloadBlock {
+	switch code {
+	case dservice.WorkloadBlockContainerCgroup:
+		return &dservice.WorkloadBlock{
+			Code:    code,
+			Message: "This container does not let NusaShell limit what local commands use, so NusaShell will not start them. Files, chat, and hosted models still work.",
+			Note:    "To allow it, run NusaShell as root in the container and create the container with writable cgroups: --security-opt writable-cgroups=true on Docker 28 or newer, or --security-opt unmask=/sys/fs/cgroup on Podman. The host must use cgroup v2.",
+		}
+	case dservice.WorkloadBlockNoUserManager:
+		return &dservice.WorkloadBlock{
+			Code:    code,
+			Message: "NusaShell found no systemd user manager for " + f.username + " and may not manage cgroups itself here, so it will not start local commands. Files, chat, and hosted models still work.",
+			Note:    f.openrcNote(),
+		}
+	case dservice.WorkloadBlockCPUNotDelegated, dservice.WorkloadBlockMemoryNotDelegated:
+		what := "CPU"
+		if code == dservice.WorkloadBlockMemoryNotDelegated {
+			what = "memory"
+		}
+		unit := "user@" + strconv.Itoa(f.uid) + ".service"
+		return &dservice.WorkloadBlock{
+			Code:    code,
+			Message: "systemd does not let " + f.username + "'s services limit " + what + " use, so NusaShell will not start local commands.",
+			Commands: []string{
+				"sudo mkdir -p /etc/systemd/system/" + unit + ".d",
+				"printf '[Service]\\nDelegate=cpu memory pids\\n' | sudo tee /etc/systemd/system/" + unit + ".d/nusashell.conf",
+				"sudo systemctl daemon-reload",
+				"sudo systemctl restart " + unit,
+			},
+			Note: "The last command restarts " + unit + " and ends everything " + f.username + " runs there, including a desktop session. Restarting the machine later works too.",
+		}
+	}
+	return nil
+}
+
+// The extra line a no_user_manager block carries on a machine OpenRC
+// booted: cgroup v2 is not the booted mode, or NusaShell is not running
+// inside its OpenRC service yet.
+const (
+	openrcUnifiedNote = `NusaShell needs cgroup v2. In /etc/rc.conf, set rc_cgroup_mode="unified", then restart the machine.`
+	openrcServiceNote = `Run "nusashell serve install" to install NusaShell as an OpenRC service. The service may limit commands.`
+)
+
+// openrcNote answers the extra line a no_user_manager block carries on a
+// machine OpenRC booted; "" on any other machine or when the process
+// already sits in an OpenRC service cgroup.
+func (f workloadHostFacts) openrcNote() string {
+	if !openrcBooted() {
+		return ""
+	}
+	if _, err := os.Stat(filepath.Join(f.cgroupRoot, "cgroup.controllers")); err != nil {
+		return openrcUnifiedNote
+	}
+	if !openrcCgroupAllowed(basePath(f.selfCgroup)) {
+		return openrcServiceNote
+	}
+	return ""
+}
+
+// WorkloadBlock answers the host's delegation diagnosis from the cheap
+// facts alone — what `nusashell serve install` prints, and what the
+// supervisor checks before its full probe. nil when the facts look right.
+func WorkloadBlock() *dservice.WorkloadBlock {
+	return hostWorkloadFacts().block()
+}
+
+// WorkloadManagerReachable reports whether a systemd user manager answers
+// for this uid — the rule the workload backend chooses its host boundary
+// by: systemd scopes when a manager answers, else NusaShell's own cgroups.
+func WorkloadManagerReachable() bool {
+	return hostWorkloadFacts().managerReachable()
+}
+
 // ProbeWorkloadScope configures the shared slice's CPU cap when the
 // operator has not set one, realizes the instance slice, applies the
 // total memory cap to it, and checks the actual cgroup limits through
-// the workload launch path.
+// the workload launch path. The cheap delegation preflight runs first: a
+// host whose user manager was not delegated the controllers cannot pass
+// the probe, and the preflight says why without launching anything.
 func ProbeWorkloadScope(shared, instance string, memoryMax int64) error {
+	if block := WorkloadBlock(); block != nil {
+		return &dservice.WorkloadBlockError{Block: *block}
+	}
+	// A failure the probe cannot name comes back as it is: the supervisor
+	// turns an unnamed error into the "other" block, in one place.
+	return probeWorkloadScope(shared, instance, memoryMax)
+}
+
+// probeWorkloadScope is ProbeWorkloadScope's full proof: it applies the
+// caps and reads them back from inside a probe scope.
+func probeWorkloadScope(shared, instance string, memoryMax int64) error {
 	out, code, err := scopeExec("systemctl", "--user", "show", "--property=CPUQuotaPerSecUSec", "--value", shared)
 	if err != nil {
 		return fmt.Errorf("read CPU quota for %s: %w", shared, err)
@@ -128,6 +369,16 @@ fi
 		return fmt.Errorf("launch workload scope in %s: %w", instance, err)
 	}
 	if code != 0 {
+		// The probe's own finding maps onto the same codes the preflight
+		// uses: a missing controller delegation is the CentOS Stream 9
+		// default, whichever check notices it first.
+		f := hostWorkloadFacts()
+		switch {
+		case strings.Contains(string(out), "no effective CPU quota"):
+			return &dservice.WorkloadBlockError{Block: *f.blockFor(dservice.WorkloadBlockCPUNotDelegated)}
+		case strings.Contains(string(out), "no effective memory limit"):
+			return &dservice.WorkloadBlockError{Block: *f.blockFor(dservice.WorkloadBlockMemoryNotDelegated)}
+		}
 		return fmt.Errorf("probe workload scope in %s (exit %d): %s", instance, code, strings.TrimSpace(string(out)))
 	}
 	return nil
@@ -270,7 +521,14 @@ func SliceAllowSwap(slice string) error {
 // returned; the file exists only while the cgroup does, so a miss means
 // "unknown", never "no kill happened".
 func MemoryEvents(cgroup string) (oomKill, oomGroupKill uint64, err error) {
-	raw, err := os.ReadFile(filepath.Join("/sys/fs/cgroup", cgroup, "memory.events"))
+	return memoryEventsAt("/sys/fs/cgroup", cgroup)
+}
+
+// memoryEventsAt reads memory.events from a cgroup path under root — the
+// shared body of MemoryEvents and the own-cgroup backend's Events, whose
+// root a test drives.
+func memoryEventsAt(root, cgroup string) (oomKill, oomGroupKill uint64, err error) {
+	raw, err := os.ReadFile(filepath.Join(root, cgroup, "memory.events"))
 	if err != nil {
 		return 0, 0, err
 	}
@@ -363,10 +621,7 @@ func scopeExec(name string, args ...string) ([]byte, int, error) {
 // managers that require it.
 func scopeEnv() []string {
 	env := os.Environ()
-	dir := os.Getenv("XDG_RUNTIME_DIR")
-	if dir == "" {
-		dir = "/run/user/" + strconv.Itoa(os.Getuid())
-	}
+	dir := userRuntimeDir()
 	env = setEnv(env, "XDG_RUNTIME_DIR", dir)
 	if os.Getenv("DBUS_SESSION_BUS_ADDRESS") == "" {
 		env = setEnv(env, "DBUS_SESSION_BUS_ADDRESS", "unix:path="+dir+"/bus")

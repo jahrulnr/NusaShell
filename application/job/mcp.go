@@ -249,9 +249,9 @@ func shortMCPDescription(desc string) string {
 // the turn's filtered deferred set, the live driver resolves the current
 // executor, and the call then walks the same permission recheck, contact
 // guard, seam deadline, and result recording a declared tool gets.
-func (d Deps) mcpCall(ctx context.Context, driver EnvironmentDriver, call entity.ToolCall, emit dservice.ToolEmitter, onEvent event.TurnEventHandler, origin valueobject.TurnOrigin) (string, []valueobject.Attachment, bool, error) {
-	invalid := func(format string, args ...any) (string, []valueobject.Attachment, bool, error) {
-		return fmt.Sprintf("error: invalid mcp_call input: "+format, args...), nil, true, nil
+func (d Deps) mcpCall(ctx context.Context, driver EnvironmentDriver, call entity.ToolCall, emit dservice.ToolEmitter, onEvent event.TurnEventHandler, origin valueobject.TurnOrigin) (string, []valueobject.Attachment, bool, hookTarget, error) {
+	invalid := func(format string, args ...any) (string, []valueobject.Attachment, bool, hookTarget, error) {
+		return fmt.Sprintf("error: invalid mcp_call input: "+format, args...), nil, true, hookTarget{}, nil
 	}
 	var in struct {
 		Ref       string          `json:"ref"`
@@ -272,18 +272,18 @@ func (d Deps) mcpCall(ctx context.Context, driver EnvironmentDriver, call entity
 	}
 	byName := deferredNameSet(deferredToolsFrom(ctx))
 	if _, ok := byName[ref]; !ok {
-		return fmt.Sprintf("error: unknown MCP tool ref %q — it may have been removed or is outside this room's access; run mcp_search to list the tools it can reach", ref), nil, true, nil
+		return fmt.Sprintf("error: unknown MCP tool ref %q — it may have been removed or is outside this room's access; run mcp_search to list the tools it can reach", ref), nil, true, hookTarget{}, nil
 	}
 	tool, registered := driver.Tool(ref)
 	if !registered {
-		return fmt.Sprintf("error: MCP tool ref %q is no longer available — the server may have been removed or reloaded; run mcp_search again", ref), nil, true, nil
+		return fmt.Sprintf("error: MCP tool ref %q is no longer available — the server may have been removed or reloaded; run mcp_search again", ref), nil, true, hookTarget{}, nil
 	}
 	live := tool.Schema()
 	// The live schema is the last word, same as the declared path's
 	// executor recheck: a server hot-swapped after the catalog was cut
 	// still answers to its current grant.
 	if !live.CallableByAgent() || !restrictedToolAllowed(ctx, live) {
-		return "error: tool not permitted", nil, true, nil
+		return "error: tool not permitted", nil, true, hookTarget{}, nil
 	}
 	// The guard's tool checkpoint classifies the TARGET schema — the
 	// deferred wrapper's own name says nothing about what runs. A denied
@@ -294,26 +294,38 @@ func (d Deps) mcpCall(ctx context.Context, driver EnvironmentDriver, call entity
 			scope.markTouched()
 			subject := "tool: " + call.Name() + " -> " + ref + " (" + category + ")\narguments: " + call.Input() + "\nrequest: " + scope.requestText()
 			if feedback := d.guardDecide(ctx, scope, scope.query(enum.GuardTool, subject, "")); feedback != nil {
-				return feedback.Text(), nil, true, nil
+				return feedback.Text(), nil, true, hookTarget{}, nil
 			}
 		}
 	}
 	if err := live.ValidateArguments(in.Arguments); err != nil {
-		return fmt.Sprintf("error: invalid arguments for %s: %v", ref, err), nil, true, nil
+		return fmt.Sprintf("error: invalid arguments for %s: %v", ref, err), nil, true, hookTarget{}, nil
+	}
+	// The owner's PreToolUse hooks judge the TARGET — its own wire name and
+	// arguments, never the wrapper's (ADR-0023 §3, §6). A block is the
+	// call's own failed result and the turn goes on.
+	if ht := hookTurnFrom(ctx); ht != nil {
+		decision := ht.toolPre(ctx, ref, string(in.Arguments), call.ID(), onEvent)
+		if ctx.Err() != nil {
+			return "", nil, false, hookTarget{}, apperror.New(408, "turn canceled", ctx.Err())
+		}
+		if decision.Block {
+			return hookPreBlockedText(decision.Reason()), nil, true, hookTarget{}, nil
+		}
 	}
 	// The computer-use server's tools answer to their own gates last,
 	// before the executor: owner-rooms access first, then the owner's
 	// approval for the acting calls.
 	gateOut, gateFailed, proceed, gateErr := d.computerGate(ctx, onEvent, origin, live, call.ID(), string(in.Arguments))
 	if gateErr != nil {
-		return "", nil, false, gateErr
+		return "", nil, false, hookTarget{}, gateErr
 	}
 	if !proceed {
-		return gateOut, nil, gateFailed, nil
+		return gateOut, nil, gateFailed, hookTarget{}, nil
 	}
 	target, err := entity.NewToolCall(call.ID(), ref, string(in.Arguments), call.Type())
 	if err != nil {
-		return "", nil, false, err
+		return "", nil, false, hookTarget{}, err
 	}
 	// The same seam deadline and panic boundary a declared call gets:
 	// only the parent ctx dying cancels the turn.
@@ -337,17 +349,17 @@ func (d Deps) mcpCall(ctx context.Context, driver EnvironmentDriver, call entity
 	deadlineStop()
 	switch {
 	case execErr == nil:
-		return res.Text, res.Attachments, false, nil
+		return res.Text, res.Attachments, false, hookTarget{Name: ref, Input: string(in.Arguments)}, nil
 	case ctx.Err() != nil && res.Text != "":
-		return res.Text, res.Attachments, false, nil
+		return res.Text, res.Attachments, false, hookTarget{Name: ref, Input: string(in.Arguments)}, nil
 	case ctx.Err() != nil:
-		return "", nil, false, apperror.New(408, "turn canceled", ctx.Err())
+		return "", nil, false, hookTarget{}, apperror.New(408, "turn canceled", ctx.Err())
 	case deadlineCtx.Err() == context.DeadlineExceeded:
-		return dservice.ToolCallTimeoutText, nil, true, nil
+		return dservice.ToolCallTimeoutText, nil, true, hookTarget{}, nil
 	default:
 		if d.Log != nil {
 			d.Log.Warn("tool call failed", "tool", ref, "error", execErr)
 		}
-		return ToolFailureText(execErr), nil, true, nil
+		return ToolFailureText(execErr), nil, true, hookTarget{}, nil
 	}
 }

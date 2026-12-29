@@ -9,9 +9,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - **The desktop pet runs on Windows and macOS.** Turn it on in Settings → Desktop pet or the tray, as on Linux. Clicks beside it reach the window behind on both. The macOS version has not been tested on a real Mac. Wayland is still not supported. No Core API or data change. (#416)
+- **The Debian package installs what NusaShell calls.** It now depends on `git`, `unzip`, `curl`, and `ca-certificates`, and recommends `ffmpeg`, which offline voice input needs. `apt upgrade` adds them to an existing install. No data change.
 
 ### Fixed
 
+- **The window appears every time on Linux with Wayland.** On Fedora and CentOS Stream 9, opening NusaShell a second time could start it without a window. No API or data change. (#507)
+- **Screenshots of a scaled Desktop tab show the whole page.** With a device size larger than the panel, or a zoom other than 100%, the picture had the page shrunk into a corner or cut off, so an agent that clicked by the picture missed. The still behind an open menu had the same fault. In these modes the page may flash for a frame when an agent takes a screenshot. No API or data change.
 - **A Desktop tab no longer keeps an old zoom after returning to 100%.** A panel redraw during the reset could put the previous zoom back after it was cleared, leaving the page at the wrong size. No API or data change. (#418)
 
 ## [0.2.1] - 2026-12-25

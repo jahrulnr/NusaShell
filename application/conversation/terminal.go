@@ -93,6 +93,12 @@ func (app *ConversationApp) openTerminal(ctx context.Context, p Place, place, di
 	}
 	sh, err := shells.Open(ctx, dservice.ShellCommand{Dir: dir, History: history}, cols, rows)
 	if err != nil {
+		// A host whose workload boundary is missing refuses with the
+		// diagnosis: 503 workload_unavailable, carrying the block so the
+		// pane can show the cause and the fix.
+		if block := dservice.BlockedBy(err); block != nil {
+			return nil, terminalBlockedError(*block)
+		}
 		return nil, apperror.New(500, "could not start the terminal", err)
 	}
 	s, err := app.terms().open(place, dir, sh)
@@ -100,6 +106,31 @@ func (app *ConversationApp) openTerminal(ctx context.Context, p Place, place, di
 		return nil, ownerTermCapError(err)
 	}
 	return app.terms().attach(s, cols, rows), nil
+}
+
+// terminalBlockedError refuses a terminal on a host whose workload
+// boundary is unavailable: 503 workload_unavailable, the diagnosis beside
+// detail — the same object the terminal list carries, because a browser
+// cannot read the body of a refused WebSocket.
+func terminalBlockedError(block dservice.WorkloadBlock) error {
+	return apperror.NewCodedExtra(503, "workload_unavailable", block.Message, map[string]any{"blocked": block}, dservice.ErrWorkloadUnavailable)
+}
+
+// workloadBlocked is the host's workload diagnosis for the owner's
+// terminals, asking the host again first: reading the list or trying to
+// open is the owner's "is it fixed?" moment, and a fixed machine opens
+// terminals without a server restart. nil when the boundary runs or the
+// shell port cannot report one (a test fake).
+func (app *ConversationApp) workloadBlocked() *dservice.WorkloadBlock {
+	app.mu.Lock()
+	shells := app.shells
+	app.mu.Unlock()
+	reporter, ok := shells.(dservice.WorkloadReporter)
+	if !ok {
+		return nil
+	}
+	reporter.Recheck()
+	return reporter.Blocked()
 }
 
 // ownerTermCapError maps the domain's cap sentinels to the owner-facing

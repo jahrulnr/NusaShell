@@ -27,7 +27,7 @@ import (
 	"golang.org/x/term"
 )
 
-const pluginUsage = `usage: ` + CLIName + ` plugin <list|show|install|enable|disable|uninstall|update|config|marketplace|account> [flags]
+const pluginUsage = `usage: ` + CLIName + ` plugin <list|show|install|enable|disable|uninstall|update|config|marketplace|account|hooks> [flags]
 
 Plugins packaged for Claude Code, Codex, Cursor, or Agent Plugins.
   list [--json]
@@ -40,12 +40,15 @@ Plugins packaged for Claude Code, Codex, Cursor, or Agent Plugins.
   config <name@marketplace> [KEY=VALUE …] [--unset KEY]…
   program <name@marketplace> [--json]
   account <list|add|edit|remove> …   accounts of the built-in email plugin
+  hooks allow <name@marketplace> [--yes] [--json]
+  hooks block <name@marketplace> [--json]
   marketplace add <dir|git-url> [--ref R] [--path subdir] [--json]
   marketplace list [--json]
   marketplace show <name> [--json]
   marketplace refresh <name>
   marketplace remove <name>
 A direct install uses marketplace "direct". New plugins are disabled.
+A plugin's hooks stay off until they are allowed.
 `
 
 type repeatStrings []string
@@ -71,6 +74,8 @@ func Plugin(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return pluginMarketplace(args[1:], stdout, stderr)
 	case "account":
 		return pluginAccount(args[1:], stdin, stdout, stderr)
+	case "hooks":
+		return pluginHooks(args[1:], stdin, stdout, stderr)
 	case "list", "show", "install", "enable", "disable", "uninstall", "update", "config", "program":
 	default:
 		fmt.Fprintf(stderr, "%s: unknown plugin command %q\n", CLIName, op)
@@ -166,6 +171,12 @@ func Plugin(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 				items []string
 			}{{"skills", c.Skills}, {"commands", c.Commands}, {"agents", c.Agents}, {"hooks", c.Hooks}, {"userConfig", c.UserConfig}, {"unsupported", c.Unsupported}, {"missing", c.Missing}}
 			for _, line := range lines {
+				// A package whose hooks parse lists them under the hooks state
+				// line below, each command with its event and timeout; the file
+				// line would only name the same thing twice.
+				if line.name == "hooks" && v.Hooks != nil {
+					continue
+				}
 				if len(line.items) > 0 {
 					fmt.Fprintf(stdout, "  %s: %s\n", line.name, strings.Join(line.items, ", "))
 				}
@@ -177,6 +188,7 @@ func Plugin(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 				}
 				fmt.Fprintf(stdout, "  mcp %s (%s): %s\n", server.Name, server.Type, target)
 			}
+			printPluginHooks(stdout, v.Hooks, "  ")
 		}
 	}
 

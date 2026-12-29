@@ -15,7 +15,7 @@ import (
 // SysProcAttr.CmdLine, so quoted text inside the command survives.
 func TestShellCommandPassesTheLineVerbatim(t *testing.T) {
 	line := `echo "a b" & if "a b"=="a b" exit 3`
-	cmd := shellCommand(t.Context(), line)
+	cmd := ShellCommand(t.Context(), line)
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		t.Fatal("the command did not exit 3")
@@ -52,7 +52,7 @@ func TestShellCommandQuotedPathWithSpace(t *testing.T) {
 	if err := os.WriteFile(target, []byte("space-content"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := shellCommand(t.Context(), `type "`+target+`"`)
+	cmd := ShellCommand(t.Context(), `type "`+target+`"`)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("type failed: %v (%s)", err, out)

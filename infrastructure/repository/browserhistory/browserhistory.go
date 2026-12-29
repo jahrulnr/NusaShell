@@ -5,6 +5,7 @@ package repobrowserhistory
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"strings"
 	"time"
 
@@ -43,15 +44,30 @@ func (r *Repository) Search(ctx context.Context, profile, query string, limit in
 		rows, err = r.db.QueryContext(ctx, `SELECT url, title, visits, visited_at FROM browser_history
 			WHERE profile = ? ORDER BY visited_at DESC LIMIT ?`, profile, limit)
 	} else {
+		escaper := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 		// LIKE's wildcards in the query match themselves.
-		esc := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q)
+		esc := escaper.Replace(q)
+		// Every whitespace-delimited term must occur in the url or the
+		// title, in any order and split across them. The terms ride one
+		// JSON array so the match stays a bounded query, not a profile
+		// scan in Go.
+		var terms []string
+		for _, f := range strings.Fields(q) {
+			terms = append(terms, escaper.Replace(f))
+		}
+		raw, _ := json.Marshal(terms)
 		// A query matches a url after its scheme and "www." too, so
 		// "git" starts "https://github.com/".
 		rows, err = r.db.QueryContext(ctx, `SELECT url, title, visits, visited_at FROM browser_history
-			WHERE profile = ?1 AND (lower(url) LIKE ?2 ESCAPE '\' OR lower(title) LIKE ?2 ESCAPE '\')
-			ORDER BY (lower(url) LIKE ?3 ESCAPE '\' OR lower(url) LIKE 'http://' || ?3 ESCAPE '\' OR lower(url) LIKE 'https://' || ?3 ESCAPE '\'
+			WHERE profile = ?1 AND NOT EXISTS (
+				SELECT 1 FROM json_each(?2) AS je
+				WHERE lower(url) NOT LIKE ('%' || je.value || '%') ESCAPE '\'
+				  AND lower(title) NOT LIKE ('%' || je.value || '%') ESCAPE '\'
+			)
+			ORDER BY (lower(url) LIKE ?3 ESCAPE '\' OR lower(url) LIKE 'http://' || ?3 ESCAPE '\'
+			  OR lower(url) LIKE 'http://www.' || ?3 ESCAPE '\' OR lower(url) LIKE 'https://' || ?3 ESCAPE '\'
 			  OR lower(url) LIKE 'https://www.' || ?3 ESCAPE '\' OR lower(title) LIKE ?3 ESCAPE '\') DESC,
-			  visits DESC, visited_at DESC LIMIT ?4`, profile, "%"+esc+"%", esc+"%", limit)
+			  visits DESC, visited_at DESC LIMIT ?4`, profile, string(raw), esc+"%", limit)
 	}
 	if err != nil {
 		return nil, err

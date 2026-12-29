@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/config"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	repobrowserprofile "github.com/jahrulnr/nusashell/infrastructure/repository/browserprofile"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/storagelease"
@@ -63,32 +64,25 @@ func Browser(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	if op == "status" {
-		fmt.Fprintln(stdout, "No Chrome or Chromium found. Searched:", offer.Searched)
-		if len(offer.Methods) == 0 {
-			fmt.Fprintln(stdout, "\nNo install method works on this host. Install Chrome or Chromium, then put it on PATH or set browser.exec.")
-			return 0
-		}
-		fmt.Fprintln(stdout, "\nInstall options:")
-		for _, me := range offer.Methods {
-			root := ""
-			if me.NeedsRoot {
-				root = " (needs root)"
-			}
-			fmt.Fprintf(stdout, "  %s — %s%s\n      %s\n", me.ID, me.Label, root, me.Detail)
-		}
-		fmt.Fprintf(stdout, "\nRun `%s browser install` for the first, or `%s browser install <id>`.\n", CLIName, CLIName)
-		if offer.Proot {
-			fmt.Fprintln(stdout, "proot: only a package manager works here (there is no linux/arm64 Chrome build), and the browser runs without its sandbox.")
-		}
+		printOffer(stdout, offer)
 		return 0
 	}
-	if len(offer.Methods) == 0 {
-		fmt.Fprintln(stderr, "nusashell: no install method works on this host; install Chrome or Chromium, then put it on PATH or set browser.exec")
-		return 1
+	// The default is the first method NusaShell can run here; a method
+	// that needs an administrator is shown with its commands instead.
+	method := ""
+	for _, me := range offer.Methods {
+		if me.CanRun {
+			method = me.ID
+			break
+		}
 	}
-	method := offer.Methods[0].ID
 	if len(args) == 2 {
 		method = args[1]
+	}
+	if method == "" {
+		printOffer(stderr, offer)
+		fmt.Fprintln(stderr, "nusashell: no install method can run on this host — run the commands above as an administrator, then check again")
+		return 1
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
@@ -99,6 +93,52 @@ func Browser(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintln(stdout, "Done. Threads use", p, "from their next browser session.")
 	return 0
+}
+
+// printOffer writes what the browser offer says: what was found and cannot
+// start, where it looked, each method — with the commands an administrator
+// runs where NusaShell cannot run it — and the host's own advice (the
+// EPEL repository on the RHEL family is a choice, never automatic).
+func printOffer(w io.Writer, offer dservice.BrowserInstallOffer) {
+	for _, u := range offer.Unusable {
+		fmt.Fprintf(w, "Found %s, but it cannot start: %s.\n", u.Path, strings.TrimRight(u.Reason, "."))
+	}
+	if len(offer.Unusable) == 0 {
+		fmt.Fprintln(w, "No Chrome or Chromium found. Searched:", offer.Searched)
+	}
+	if len(offer.Methods) == 0 {
+		fmt.Fprintln(w, "\nNo install method works on this host. Install Chrome or Chromium, then put it on PATH or set browser.exec.")
+	} else {
+		fmt.Fprintln(w, "\nInstall options:")
+		runnable := false
+		for _, me := range offer.Methods {
+			root := ""
+			if me.NeedsRoot {
+				root = " (needs root)"
+			}
+			fmt.Fprintf(w, "  %s — %s%s\n      %s\n", me.ID, me.Label, root, me.Detail)
+			if me.CanRun {
+				runnable = true
+			}
+			if !me.CanRun && len(me.Commands) > 0 {
+				for _, c := range me.Commands {
+					fmt.Fprintf(w, "      $ %s\n", c)
+				}
+			}
+		}
+		if runnable {
+			fmt.Fprintf(w, "\nRun `%s browser install` for the first, or `%s browser install <id>`.\n", CLIName, CLIName)
+		}
+	}
+	if offer.Guide != "" {
+		fmt.Fprintln(w, "\n"+offer.Guide)
+	}
+	for _, c := range offer.Commands {
+		fmt.Fprintf(w, "  $ %s\n", c)
+	}
+	if offer.Proot {
+		fmt.Fprintln(w, "\nproot: only a package manager works here (there is no linux/arm64 Chrome build), and the browser runs without its sandbox.")
+	}
 }
 
 // browserLogin opens one profile in a visible window for a sign-in done by

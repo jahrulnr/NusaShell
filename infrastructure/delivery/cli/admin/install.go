@@ -1,18 +1,22 @@
 package admin
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/config"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	repoconfig "github.com/jahrulnr/nusashell/infrastructure/repository/config"
 	"github.com/jahrulnr/nusashell/infrastructure/system"
 	"golang.org/x/term"
@@ -27,7 +31,7 @@ for the current user, and manage the host service.
 
 install copies this executable to ` + installedBinHint + ` and
 registers the WebUI service with the host manager — the service runs
-this same binary with "serve" and starts at login. Re-running install
+this same binary with "serve" and starts at login, or at boot with OpenRC. Re-running install
 updates the binary and restarts a running service onto it; install and
 update are one command. ` + CLIName + ` uninstall reverses both.
 
@@ -163,6 +167,15 @@ func Uninstall(args []string, stdout, stderr io.Writer, svc system.Service) int 
 		fmt.Fprintf(stderr, "%s: %s\n", CLIName, note)
 	}
 	if err != nil {
+		var rootErr *system.NeedsRootError
+		if errors.As(err, &rootErr) {
+			// The service is still installed: remove nothing else, or the
+			// binary would go from under a service the owner has not
+			// removed yet.
+			writeNeedsRoot(stderr, fmt.Sprintf("%s needs root to %s the service. Run these commands, then run %q again:",
+				rootErr.Manager, rootErr.What, CLIName+" uninstall"), rootErr.Commands)
+			return 1
+		}
 		fmt.Fprintln(stderr, CLIName+":", err)
 		code = 1
 	}
@@ -250,13 +263,86 @@ func serveShortcut(stderr io.Writer) int {
 	return 0
 }
 
-func serveControl(action string, stdout, stderr io.Writer, svc system.Service) int {
-	if action == "stop" {
-		if err := svc.Stop(CLIName); err != nil {
-			fmt.Fprintln(stderr, CLIName+":", err)
+// serveStopTimeout bounds the graceful drain wait. The shutdown barrier's
+// own budget is 25 s; past this the sequence is wedged and the manager's
+// stop is the recourse.
+const serveStopTimeout = 40 * time.Second
+
+// writeNeedsRoot prints a manager's root refusal: the sentence, then the
+// commands one per line in the "$ command" form the other diagnostics use.
+func writeNeedsRoot(stderr io.Writer, sentence string, commands []string) {
+	fmt.Fprintf(stderr, "%s: %s\n", CLIName, sentence)
+	for _, c := range commands {
+		fmt.Fprintf(stderr, "  $ %s\n", c)
+	}
+}
+
+// stopService asks the manager to stop the service and reports the answer:
+// a root refusal names the commands, anything else its own error.
+func stopService(stderr io.Writer, svc system.Service) int {
+	if err := svc.Stop(CLIName); err != nil {
+		var rootErr *system.NeedsRootError
+		if errors.As(err, &rootErr) {
+			writeNeedsRoot(stderr, fmt.Sprintf("%s needs root to %s the service. Run:", rootErr.Manager, rootErr.What), rootErr.Commands)
 			return 1
 		}
-		return 0
+		fmt.Fprintln(stderr, CLIName+":", err)
+		return 1
+	}
+	return 0
+}
+
+// serveStop stops the running service. A manager that restarts the service
+// after every exit — OpenRC's supervise-daemon — would turn an HTTP stop
+// into a restart: the drain ends the process and the manager starts it
+// again. Such a manager is asked to stop it directly. Otherwise the HTTP
+// path is the graceful one on every platform — on Windows a manager stop
+// is a hard kill that leaves the unclean-exit marker the next start
+// reports.
+func serveStop(stderr io.Writer, svc system.Service) int {
+	if svc.RestartsOnExit(CLIName) {
+		return stopService(stderr, svc)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	srv, err := dialServer(ctx, "")
+	if err == nil {
+		addr := strings.TrimPrefix(srv.base, "http://")
+		var out struct {
+			Stopping bool `json:"stopping"`
+		}
+		stopErr := srv.call(ctx, http.MethodPost, "/api/system/stop", nil, nil, &out)
+		srv.close()
+		if stopErr == nil && out.Stopping && waitServerDown(addr, serveStopTimeout) {
+			return 0
+		}
+	}
+	return stopService(stderr, svc)
+}
+
+// waitServerDown polls the listener until it refuses — the drain closes
+// it in the sockets phase, ahead of the storage close that ends the
+// process. The settle covers that tail so a following start finds the
+// storage lease free.
+func waitServerDown(addr string, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		conn, err := net.DialTimeout("tcp", addr, 500*time.Millisecond)
+		if err != nil {
+			time.Sleep(1500 * time.Millisecond)
+			return true
+		}
+		_ = conn.Close()
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
+func serveControl(action string, stdout, stderr io.Writer, svc system.Service) int {
+	if action == "stop" {
+		return serveStop(stderr, svc)
 	}
 	// start and status report against the configured port; stop above
 	// needs no config — a broken config path must not block stopping.
@@ -315,6 +401,11 @@ func serveControl(action string, stdout, stderr io.Writer, svc system.Service) i
 		return 1
 	}
 	if err := svc.Start(CLIName); err != nil {
+		var rootErr *system.NeedsRootError
+		if errors.As(err, &rootErr) {
+			writeNeedsRoot(stderr, fmt.Sprintf("%s needs root to %s the service. Run:", rootErr.Manager, rootErr.What), rootErr.Commands)
+			return 1
+		}
 		if portInUse(port) {
 			fmt.Fprintln(stderr, portHeldMessage(port))
 		} else {
@@ -617,6 +708,15 @@ func installWebService(svc system.Service, restarting, linger bool, stdout, stde
 	// restarted onto the new binary, a stopped one is started — install
 	// and update are one command either way.
 	if err := svc.Register(spec); err != nil {
+		var rootErr *system.NeedsRootError
+		if errors.As(err, &rootErr) {
+			if rootErr.Restarted {
+				writeNeedsRoot(stderr, fmt.Sprintf("service restarted onto the new binary. Its %s service file also changed, and that needs root. Run these commands:", rootErr.Manager), rootErr.Commands)
+			} else {
+				writeNeedsRoot(stderr, fmt.Sprintf("the service is not installed yet: %s needs root for it. Run these commands, then open %s:", rootErr.Manager, localWebURL(configPath)), rootErr.Commands)
+			}
+			return 0
+		}
 		fmt.Fprintln(stderr, CLIName+":", err)
 		return 1
 	}
@@ -624,7 +724,7 @@ func installWebService(svc system.Service, restarting, linger bool, stdout, stde
 	if restarting {
 		action = "service restarted onto the new binary"
 	}
-	fmt.Fprintf(stdout, "%s: WebUI available at %s (%s, starts at login)\n", CLIName, localWebBase(configPath), action)
+	fmt.Fprintf(stdout, "%s: WebUI available at %s (%s, starts at %s)\n", CLIName, localWebBase(configPath), action, svc.StartsAt())
 	if linger {
 		if err := svc.PersistAcrossLogout(); err != nil {
 			if errors.Is(err, system.ErrUnsupported) {
@@ -634,5 +734,25 @@ func installWebService(svc system.Service, restarting, linger bool, stdout, stde
 			}
 		}
 	}
+	// The service is running; a host whose manager does not let it bound
+	// local commands will refuse exec and terminals. The install itself
+	// worked, so the exit code stays 0 — the diagnosis and its commands
+	// go to stderr. Nothing is changed on the host here.
+	writeWorkloadBlock(stderr, svc.WorkloadBlock())
 	return 0
+}
+
+// writeWorkloadBlock renders one diagnosis — message, commands, note — or
+// nothing for a nil block (the host's boundary works).
+func writeWorkloadBlock(w io.Writer, block *dservice.WorkloadBlock) {
+	if block == nil {
+		return
+	}
+	fmt.Fprintf(w, "%s: local commands (exec, sessions, the terminal) are unavailable: %s\n", CLIName, block.Message)
+	for _, c := range block.Commands {
+		fmt.Fprintf(w, "  $ %s\n", c)
+	}
+	if block.Note != "" {
+		fmt.Fprintln(w, block.Note)
+	}
 }

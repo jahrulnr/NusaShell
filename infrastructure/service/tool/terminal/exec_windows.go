@@ -4,20 +4,22 @@ import (
 	"context"
 	"os/exec"
 	"syscall"
+
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
 
 // cmdLine is the raw command line that runs command through cmd.exe
 // (ADR-0019 §3): cmd does not parse by the C runtime rules os/exec escapes
 // for, so the line is passed verbatim and /S strips only the outer quotes.
 func cmdLine(command string) string {
-	return `cmd /S /C "` + command + `"`
+	return "cmd " + system.CmdArgs(command)
 }
 
-// shellCommand runs command via cmd /S /C. CommandContext's default Cancel
+// ShellCommand runs command via cmd /S /C. CommandContext's default Cancel
 // kills only the immediate process — Windows has no portable
 // process-group kill — but a supervised workload's Job Object reaps the
 // descendants after the leader exits.
-func shellCommand(ctx context.Context, command string) *exec.Cmd {
+func ShellCommand(ctx context.Context, command string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "cmd")
 	cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: cmdLine(command)}
 	return cmd

@@ -8,7 +8,7 @@ import { externalMark, externalURL } from '../lib/mdlinks.js';
 import { routeExternalClick } from '../lib/extlinks.js';
 import { tipAt, hideTip } from '../lib/tooltip.js';
 import { Icon } from './icons.js';
-import { cx, IconButton, Spinner } from './ui.js';
+import { cx, Button, CommandsBlock, IconButton, Spinner } from './ui.js';
 import { RootPicker } from './pickers.js';
 
 let xterm = null;
@@ -188,7 +188,7 @@ export function TerminalPane({ room: r, place, roots, active }) {
   const box = useRef();
   const [cwd, setCwd] = useState('');
   const [gen, setGen] = useState(0);
-  const [list, setList] = useState({ status: 'loading', sessions: [], placeUsed: 0, placeMax: 0, totalUsed: 0, totalMax: 0 });
+  const [list, setList] = useState({ status: 'loading', sessions: [], placeUsed: 0, placeMax: 0, totalUsed: 0, totalMax: 0, blocked: null });
   const [sel, setSel] = useState(() => r.panes?.terminal?.session || null);
   const [decided, setDecided] = useState(false);
   const [notice, setNotice] = useState('');
@@ -196,15 +196,20 @@ export function TerminalPane({ room: r, place, roots, active }) {
   const placeKey = JSON.stringify(place) + '|' + (r.id || '');
   const path = r.id ? `/api/conversations/${encodeURIComponent(r.id)}/terminal` : '/api/terminal';
   const params = { ...(r.id ? {} : place), ...(sel ? { session: sel } : {}), ...(cwd ? { cwd } : {}) };
+  // A host whose workload boundary is unavailable refuses every open:
+  // the pane shows why and the administrator's commands instead of a
+  // socket that could only fail.
+  const blocked = list.blocked || null;
   const { st, term } = useXterm(box, path, params, gen,
     sel ? 'That terminal is gone.' : 'Could not start the terminal here. The thread may work on another machine or have no folder.',
-    decided);
+    decided && !blocked);
   useEffect(() => { if (active && term.current) { fit(term.current, box.current); term.current.focus(); } }, [active]);
 
   const applyRoster = (res) => setList({
     status: 'ready', sessions: res.data || [],
     placeUsed: res.placeUsed || 0, placeMax: res.placeMax || 0,
     totalUsed: res.totalUsed || 0, totalMax: res.totalMax || 0,
+    blocked: res.blocked || null,
   });
   const refresh = () => api.terminals(place).then(applyRoster,
     (e) => setList((l) => ({ ...l, status: 'error', error: errorText(e) })));
@@ -295,6 +300,29 @@ export function TerminalPane({ room: r, place, roots, active }) {
       }
     } catch { /* the interval refresh covers it */ }
   };
+
+  // Check again asks the host whether local commands work again: the list
+  // read probes it, and when the block clears the socket starts on the
+  // next render.
+  const [checking, setChecking] = useState(false);
+  const recheck = async () => {
+    setChecking(true);
+    try { applyRoster(await api.terminals(place)); }
+    catch (e) { setNotice(errorText(e)); }
+    setChecking(false);
+  };
+  if (blocked) {
+    return html`<div class="flex-1 min-h-0 overflow-y-auto grid place-items-center p-4" data-terminal-blocked>
+      <div class="w-full max-w-sm text-center">
+        <span class="mx-auto size-10 rounded-xl bg-raised flex items-center justify-center text-muted"><${Icon} name="alert" size=${18} /></span>
+        <h3 class="mt-3 font-medium">Terminal is not available here</h3>
+        <p class="mt-1 text-sm text-muted">${blocked.message}</p>
+        ${blocked.commands?.length > 0 && html`<${CommandsBlock} commands=${blocked.commands} class="mt-3 text-left" />`}
+        ${blocked.note && html`<p class="mt-2 text-left text-xs text-muted">${blocked.note}</p>`}
+        <div class="mt-3"><${Button} kind="ghost" busy=${checking} disabled=${checking} onClick=${recheck}>Check again</${Button}></div>
+      </div>
+    </div>`;
+  }
 
   const where = st.cwd || cwd || roots.list?.[0] || '';
   // A folder pick is a new terminal in that folder: the socket drops the

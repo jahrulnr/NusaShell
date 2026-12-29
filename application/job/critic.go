@@ -84,6 +84,11 @@ func (d Deps) Critique(ctx context.Context, in CritiqueInput) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// A critic has no prompt or stop hook of its own; its read and search
+	// calls run the owner's tool hooks (ADR-0023 §6). One snapshot serves
+	// the review, falling in on the one the lead's turn bound when a review
+	// runs inside it.
+	ctx = d.bindHooks(ctx, in.ConversationID, model.ID(), dir, driver.Machine())
 	// The fusion owns how its critic side runs: its effort and the process's
 	// prompt-cache TTL, the same rule a fusion side's turns follow.
 	side := in.Side
@@ -177,6 +182,18 @@ func (d Deps) Critique(ctx context.Context, in CritiqueInput) (string, error) {
 		if verr := callSchema.ValidateArguments(json.RawMessage(call.Input())); verr != nil {
 			return fmt.Sprintf("error: invalid %s input: %v", call.Name(), verr), true
 		}
+		// The owner's PreToolUse hooks judge a critic's read and search calls
+		// like any other tool call; only a block has an effect here
+		// (ADR-0023 §6).
+		if ht := hookTurnFrom(ctx); ht != nil {
+			decision := ht.toolPreEvent(ctx, call.Name(), call.Input(), call.ID(), nil)
+			if ctx.Err() != nil {
+				return ToolFailureText(ctx.Err()), true
+			}
+			if decision.Block {
+				return hookPreBlockedText(decision.Reason()), true
+			}
+		}
 		deadlineCtx, stop := context.WithTimeout(ctx, toolCallDeadline)
 		defer stop()
 		res, err := func() (res dservice.ToolResult, err error) {
@@ -194,6 +211,12 @@ func (d Deps) Critique(ctx context.Context, in CritiqueInput) (string, error) {
 		}()
 		switch {
 		case err == nil:
+			// PostToolUse runs for the record and the log; what it adds or
+			// says never reaches the review — only a block has an effect in
+			// a critic (ADR-0023 §6).
+			if ht := hookTurnFrom(ctx); ht != nil {
+				ht.toolPostEvent(ctx, call.Name(), call.Input(), call.ID(), res.Text, nil)
+			}
 			return res.Text, false
 		case deadlineCtx.Err() == context.DeadlineExceeded:
 			return dservice.ToolCallTimeoutText, true

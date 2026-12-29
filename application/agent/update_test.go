@@ -138,14 +138,22 @@ func (f *fakePackages) installCalls() []installCall {
 	return append([]installCall(nil), f.installs...)
 }
 
-// fakeDetector scripts the version probe and the self-update verbs.
+// fakeDetector scripts the version probe, the self-update verbs, host
+// detection, and catalog installs.
 type fakeDetector struct {
-	versionFn func(ctx context.Context, command string) (string, bool)
-	selfFn    func(command string) (string, bool)
-	runSelfFn func(ctx context.Context, command string, onOutput func(percent int)) error
+	versionFn    func(ctx context.Context, command string) (string, bool)
+	selfFn       func(command string) (string, bool)
+	runSelfFn    func(ctx context.Context, command string, onOutput func(percent int)) error
+	detectFn     func() []dservice.AgentCandidate
+	runInstallFn func(ctx context.Context, command string, onOutput func(percent int)) (string, error)
 }
 
-func (f fakeDetector) Detect() []dservice.AgentCandidate { return nil }
+func (f fakeDetector) Detect() []dservice.AgentCandidate {
+	if f.detectFn != nil {
+		return f.detectFn()
+	}
+	return nil
+}
 
 func (f fakeDetector) Version(ctx context.Context, command string) (string, bool) {
 	if f.versionFn != nil {
@@ -166,6 +174,13 @@ func (f fakeDetector) RunSelfUpdate(ctx context.Context, command string, onOutpu
 		return f.runSelfFn(ctx, command, onOutput)
 	}
 	return errors.New("no self-update scripted")
+}
+
+func (f fakeDetector) RunInstall(ctx context.Context, command string, onOutput func(percent int)) (string, error) {
+	if f.runInstallFn != nil {
+		return f.runInstallFn(ctx, command, onOutput)
+	}
+	return "", errors.New("no install scripted")
 }
 
 // fakeShell is a sign-in terminal the test ends explicitly.

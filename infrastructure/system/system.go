@@ -1,7 +1,7 @@
 // Package system integrates the app with the host OS. Today that means
-// the user-level service manager keeping the WebUI running — systemd
-// --user on mainstream Linux; later supervisord, OpenRC user services,
-// launchd, or the Windows Task Scheduler.
+// the service manager keeping the WebUI running — systemd --user on
+// mainstream Linux, an OpenRC system service on a machine OpenRC booted,
+// launchd on macOS, or the Windows Task Scheduler.
 //
 // Verbs on Service are intent-shaped ("register", "start"), never the
 // vocabulary of one manager ("enable --now", "bootstrap"). Each
@@ -20,6 +20,9 @@ package system
 import (
 	"errors"
 	"fmt"
+	"strings"
+
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 )
 
 // BackendEnv names the env override for manager selection — a key from
@@ -32,6 +35,22 @@ const BackendEnv = "NUSASHELL_SERVICE_BACKEND"
 // PersistAcrossLogout on a manager with no session concept, Register
 // on a platform with no impl. Callers map it to a warning or a no-op.
 var ErrUnsupported = errors.New("host service operation unsupported")
+
+// NeedsRootError says an operation needs an administrator. Commands are what
+// a person runs; What names the operation: "install", "start", "stop", "remove".
+type NeedsRootError struct {
+	Manager  string
+	What     string
+	Commands []string
+	// Restarted is set when an update already restarted the running service
+	// and only its definition still needs root.
+	Restarted bool
+}
+
+// Error names the manager, the operation and the commands that do it.
+func (e *NeedsRootError) Error() string {
+	return e.Manager + " needs root to " + e.What + " the service: " + strings.Join(e.Commands, " && ")
+}
 
 // Spec describes the program a service manager runs — manager-agnostic.
 // Name is the registration identity; each implementation derives its
@@ -86,6 +105,9 @@ const (
 //     (Environment=, environment=) and compare this process's value.
 //     When no match is possible, returning false degrades to a generic
 //     message — never claim the service holds something it might not.
+//   - A verb that needs an administrator and cannot get one answers a
+//     *NeedsRootError carrying the commands a person runs; nothing is
+//     changed on the host in that case.
 type Service interface {
 	Name() string
 	Available() error
@@ -112,6 +134,17 @@ type Service interface {
 	// Managers without the concept return ErrUnsupported; managers
 	// that inherently persist (cron @reboot) return nil.
 	PersistAcrossLogout() error
+
+	// StartsAt says when the manager starts the service by itself:
+	// "login" or "boot".
+	StartsAt() string
+	// RestartsOnExit reports that the manager starts the service again even
+	// after a clean exit, so ending its process is not a stop. False when
+	// the service is not running under this manager.
+	RestartsOnExit(name string) bool
+	// WorkloadBlock is the diagnosis for commands the service would run,
+	// nil when the service may limit them.
+	WorkloadBlock() *dservice.WorkloadBlock
 }
 
 // unavailable is the Service for a platform or override with no usable
@@ -144,3 +177,6 @@ func (u unavailable) ActiveElsewhere(string) bool { return false }
 func (u unavailable) PersistAcrossLogout() error {
 	return fmt.Errorf("%w: %s", ErrUnsupported, u.name)
 }
+func (u unavailable) StartsAt() string                       { return "login" }
+func (u unavailable) RestartsOnExit(string) bool             { return false }
+func (u unavailable) WorkloadBlock() *dservice.WorkloadBlock { return nil }

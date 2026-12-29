@@ -5,6 +5,8 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +17,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
 
 const (
@@ -55,11 +59,12 @@ type Exit struct {
 
 // Process is one running command. Read drains its merged output.
 type Process struct {
-	conn *Conn
-	ch   ssh.Channel
-	out  io.Reader
-	pid  int
-	tty  bool
+	conn    *Conn
+	ch      ssh.Channel
+	out     io.Reader
+	pid     int
+	tty     bool
+	windows bool
 
 	exited chan struct{} // closed once exit is known
 	ended  sync.Once
@@ -76,30 +81,39 @@ func quote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + 
 // session of its own, which makes that id the process group too.
 func (c *Conn) Start(ctx context.Context, cmd Command) (*Process, error) {
 	nonce := rand.Text()
-	var b strings.Builder
-	switch dir := cmd.Dir; {
-	case dir == "" || dir == "~":
-		b.WriteString("cd || exit 125\n")
-	case strings.HasPrefix(dir, "~/"):
-		b.WriteString(`cd "$HOME"/` + quote(dir[2:]) + " || exit 125\n")
-	default:
-		if !path.IsAbs(dir) {
-			return nil, fmt.Errorf("remote folder %q is not an absolute path", dir)
+	var execLine, lead string
+	if c.windows {
+		if cmd.TTY {
+			return nil, errors.New("tty sessions are unsupported on windows")
 		}
-		b.WriteString("cd " + quote(dir) + " || exit 125\n")
+		execLine, lead = c.windowsExec(nonce, cmd)
+	} else {
+		var b strings.Builder
+		switch dir := cmd.Dir; {
+		case dir == "" || dir == "~":
+			b.WriteString("cd || exit 125\n")
+		case strings.HasPrefix(dir, "~/"):
+			b.WriteString(`cd "$HOME"/` + quote(dir[2:]) + " || exit 125\n")
+		default:
+			if !path.IsAbs(dir) {
+				return nil, fmt.Errorf("remote folder %q is not an absolute path", dir)
+			}
+			b.WriteString("cd " + quote(dir) + " || exit 125\n")
+		}
+		if c.path != "" {
+			b.WriteString("export PATH=" + quote(c.path) + "\n")
+		}
+		for k, v := range cmd.Env {
+			b.WriteString("export " + k + "=" + quote(v) + "\n")
+		}
+		b.WriteString("exec 2>&1\n")
+		if cmd.Stdin == nil && !cmd.TTY {
+			b.WriteString("exec </dev/null\n")
+		}
+		b.WriteString(`printf '\036%s:%s\036\n' ` + nonce + ` "$$"` + "\n")
+		b.WriteString("exec /bin/sh -c " + quote(cmd.Script))
+		execLine = "exec /bin/sh -c " + quote(b.String())
 	}
-	if c.path != "" {
-		b.WriteString("export PATH=" + quote(c.path) + "\n")
-	}
-	for k, v := range cmd.Env {
-		b.WriteString("export " + k + "=" + quote(v) + "\n")
-	}
-	b.WriteString("exec 2>&1\n")
-	if cmd.Stdin == nil && !cmd.TTY {
-		b.WriteString("exec </dev/null\n")
-	}
-	b.WriteString(`printf '\036%s:%s\036\n' ` + nonce + ` "$$"` + "\n")
-	b.WriteString("exec /bin/sh -c " + quote(cmd.Script))
 
 	ch, reqs, err := c.client.OpenChannel("session", nil)
 	if err != nil {
@@ -108,7 +122,7 @@ func (c *Conn) Start(ctx context.Context, cmd Command) (*Process, error) {
 		}
 		return nil, fmt.Errorf("the remote machine refused another command (its limit is MaxSessions in sshd_config; end a session you no longer need): %w", err)
 	}
-	p := &Process{conn: c, ch: ch, tty: cmd.TTY, exited: make(chan struct{})}
+	p := &Process{conn: c, ch: ch, tty: cmd.TTY, windows: c.windows, exited: make(chan struct{})}
 	go p.watch(reqs)
 	// Closing the channel leaves a command running, so a stop that comes
 	// before the command reports in waits a moment for the id to kill. A
@@ -139,9 +153,16 @@ func (c *Conn) Start(ctx context.Context, cmd Command) (*Process, error) {
 	if ctx.Err() != nil {
 		return fail(ctx.Err())
 	}
-	ok, err := ch.SendRequest("exec", true, ssh.Marshal(struct{ Command string }{"exec /bin/sh -c " + quote(b.String())}))
+	ok, err := ch.SendRequest("exec", true, ssh.Marshal(struct{ Command string }{execLine}))
 	if err != nil || !ok {
 		return fail(errors.New("the remote machine refused to run a command"))
+	}
+	if lead != "" {
+		// The Windows wrapper reads its job line before it reports the
+		// pid, so the line must land before the marker can.
+		if _, err := ch.Write([]byte(lead)); err != nil {
+			return fail(err)
+		}
 	}
 	late := time.AfterFunc(startWait, func() { _ = ch.Close() })
 	defer late.Stop()
@@ -185,13 +206,33 @@ func (c *Conn) Start(ctx context.Context, cmd Command) (*Process, error) {
 		p.Kill()
 		return nil, ctx.Err()
 	}
-	if cmd.Stdin != nil {
+	switch {
+	case cmd.Stdin != nil:
 		go func() {
 			_, _ = io.Copy(ch, cmd.Stdin)
 			_ = ch.CloseWrite()
 		}()
+	case c.windows:
+		// The command's stdin is the channel's remainder; with nothing
+		// to feed it, end of file is the honest answer.
+		_ = ch.CloseWrite()
 	}
 	return p, nil
+}
+
+// windowsExec is the exec request and the first stdin line for a Windows
+// target: the PowerShell wrapper runs the command, and its job travels on
+// stdin as one base64 JSON line — {nonce, dir, env, args} — so quoting
+// never crosses a shell boundary twice.
+func (c *Conn) windowsExec(nonce string, cmd Command) (execLine, lead string) {
+	job, _ := json.Marshal(map[string]any{
+		"nonce": nonce,
+		"dir":   cmd.Dir,
+		"env":   cmd.Env,
+		"args":  system.CmdArgs(cmd.Script),
+	})
+	lead = base64.StdEncoding.EncodeToString(job) + "\n"
+	return c.remoteLine(powershellEncoded(windowsWrapper)+" 2>&1"), lead
 }
 
 // watch reads the channel's exit report. A channel that ends without one
@@ -306,6 +347,9 @@ func (p *Process) Interrupt() error {
 	if p.done() {
 		return errors.New("the command already ended")
 	}
+	if p.windows {
+		return errors.New("a Windows machine cannot interrupt a command; stop the session instead")
+	}
 	if p.tty {
 		_, err := p.ch.Write([]byte{3})
 		return err
@@ -373,11 +417,16 @@ func (p *Process) request(name string) error {
 }
 
 // signal runs kill on a channel of its own: the process group, or the one
-// process where the server gave it no group.
+// process where the server gave it no group. Windows has no signals —
+// taskkill ends the wrapper's whole tree, which is what /T is for.
 func (p *Process) signal(name string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
 	defer cancel()
 	id := strconv.Itoa(p.pid)
+	if p.windows {
+		_, err := p.conn.Output(ctx, "taskkill /T /F /PID "+id, nil)
+		return err
+	}
 	_, err := p.conn.Output(ctx, "kill -s "+name+" -- -"+id+" 2>/dev/null || kill -s "+name+" "+id+" 2>/dev/null || :", nil)
 	return err
 }
@@ -393,11 +442,44 @@ func (c *Conn) Output(ctx context.Context, script string, stdin io.Reader) ([]by
 		return nil, err
 	}
 	defer s.Close()
-	stop := context.AfterFunc(ctx, func() { _ = s.Close() })
-	defer stop()
 	var out, errs bytes.Buffer
 	s.Stdin, s.Stdout, s.Stderr = stdin, &out, &errs
-	err = s.Run("exec /bin/sh -c " + quote(script))
+	line := "exec /bin/sh -c " + quote(script)
+	if !c.windows {
+		stop := context.AfterFunc(ctx, func() { _ = s.Close() })
+		defer stop()
+		err = s.Run(line)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if err != nil {
+			if !c.live() {
+				return nil, ErrConnectionLost
+			}
+			if msg := strings.TrimSpace(errs.String()); msg != "" {
+				return nil, fmt.Errorf("%w: %s", err, msg)
+			}
+			return nil, err
+		}
+		return out.Bytes(), nil
+	}
+	// Closing a session leaves the process running on Windows, and sshd may
+	// never report its exit, so the tree is signalled first and the wait is
+	// bounded.
+	line = c.remoteLine(powershellEncoded(script))
+	done := make(chan error, 1)
+	go func() { done <- s.Run(line) }()
+	select {
+	case err = <-done:
+	case <-ctx.Done():
+		_ = s.Signal(ssh.SIGKILL)
+		_ = s.Close()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+		}
+		return nil, ctx.Err()
+	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}

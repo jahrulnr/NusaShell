@@ -18,6 +18,9 @@ const (
 	// TurnStatusSlowDown marks the pause the owner asked for before a model
 	// call (conversation.slow_down). The pause length rides in the event.
 	TurnStatusSlowDown TurnStatus = "slow_down"
+	// TurnStatusRunningHooks marks a wait on the owner's lifecycle hooks
+	// (ADR-0023): the turn reported it once hooks outlasted a second.
+	TurnStatusRunningHooks TurnStatus = "hooks"
 )
 
 func (s TurnStatus) String() string {

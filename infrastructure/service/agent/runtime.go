@@ -36,7 +36,6 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/prompt"
 	"github.com/jahrulnr/nusashell/infrastructure/redact"
 	"github.com/jahrulnr/nusashell/infrastructure/service/agent/acp"
-	coretext "github.com/jahrulnr/nusashell/infrastructure/service/core/text"
 	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 	"github.com/jahrulnr/nusashell/infrastructure/service/workload"
 )
@@ -330,6 +329,8 @@ type preamble struct {
 	// brief is the contact brief a prompt carried, or briefCleared when
 	// the prompt told the session the brief was removed.
 	brief string
+	// cut is the note about a previous turn the owner did not stop.
+	cut string
 }
 
 // personaCleared marks a prompt that told the session its persona ended.
@@ -1212,6 +1213,9 @@ func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent e
 		s.mu.Lock()
 		s.preamble.instructions = s.preamble.instructions || taken.instructions
 		s.preamble.recap = s.preamble.recap || taken.recap
+		if taken.cut != "" {
+			s.preamble.cut = taken.cut
+		}
 		s.mu.Unlock()
 	}
 	if err == nil && taken.profile != "" {
@@ -1721,12 +1725,16 @@ func (r *Runtime) promptBlocks(ctx context.Context, in dservice.AgentPrompt, s *
 	// A selected path at the very start ("/README.md …") would read as an
 	// agent command; userBlocks already prefixes it with "Reference:" —
 	// only a real command or a command selection suppresses the preamble.
-	command := len(user) > 0 && strings.HasPrefix(user[0].Text, "/")
-	if !command {
-		s.mu.Lock()
-		taken, s.preamble = s.preamble, preamble{}
-		s.mu.Unlock()
+	// The same test the owner's hooks read (ADR-0023 §8).
+	command := len(in.Inputs) > 0 && dservice.AgentPromptCommand(inputForAgent(in.Inputs[0]))
+	s.mu.Lock()
+	if in.Interrupted != nil {
+		s.preamble.cut = in.Interrupted.AgentNote()
 	}
+	if !command {
+		taken, s.preamble = s.preamble, preamble{}
+	}
+	s.mu.Unlock()
 	if taken.instructions {
 		blocks = append(blocks, acp.ContentBlock{Type: "text", Text: "Standing instructions for this session, from the app you are connected through. " +
 			"They are not part of the user's message, which follows.\n\n" + s.instructions})
@@ -1806,6 +1814,10 @@ func (r *Runtime) promptBlocks(ctx context.Context, in dservice.AgentPrompt, s *
 		blocks = append(blocks, acp.ContentBlock{Type: "text", Text: "Turn context from NusaShell: this turn came from " + desc +
 			". This is app context, not part of the owner's message."})
 	}
+	if taken.cut != "" {
+		blocks = append(blocks, acp.ContentBlock{Type: "text", Text: "Interruption note from NusaShell: " + taken.cut +
+			" This is app context, not part of the owner's message."})
+	}
 	// Unread background finishes ride the same context channel as the turn's
 	// origin: app context, never the owner's words. A slash command leaves
 	// them unread — the runtime never calls the provider for one.
@@ -1862,12 +1874,7 @@ func (r *Runtime) profileRecord(ctx context.Context, s *session) (string, bool) 
 // references, uploads, and marks as a fresh prompt. An empty text is
 // skipped so an attachment-only input sends no empty text block.
 func (r *Runtime) userBlocks(ctx context.Context, input valueobject.UserInput, workspace string, s *session) []acp.ContentBlock {
-	// A selected path at the very start ("/README.md …") would read as an
-	// agent command; only a command selection may lead the text.
-	text := input.Text
-	if len(input.References) > 0 && input.References[0].Start() == 0 && input.References[0].Kind() != enum.ReferenceCommand && strings.HasPrefix(input.References[0].Label(), "/") {
-		text = "Reference: " + text
-	}
+	text := dservice.AgentPromptText(input)
 	var blocks []acp.ContentBlock
 	if text != "" {
 		blocks = append(blocks, acp.ContentBlock{Type: "text", Text: text})
@@ -1894,7 +1901,7 @@ func (r *Runtime) userBlocks(ctx context.Context, input valueobject.UserInput, w
 // give one message two texts.
 func inputForAgent(m entity.Message) valueobject.UserInput {
 	return valueobject.UserInput{
-		Text:        coretext.UserText(m),
+		Text:        m.ModelText(),
 		References:  m.References(),
 		Attachments: m.Attachments(),
 		Annotations: m.Annotations(),

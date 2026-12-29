@@ -11,7 +11,6 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
-	coretext "github.com/jahrulnr/nusashell/infrastructure/service/core/text"
 )
 
 // replaySvc captures the user texts as a provider would render them at
@@ -22,7 +21,7 @@ type replaySvc struct{ texts []string }
 func (s *replaySvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
 	for _, m := range conv.ModelReplay() {
 		if m.Role() == enum.RoleUser {
-			s.texts = append(s.texts, coretext.UserText(m))
+			s.texts = append(s.texts, m.ModelText())
 		}
 	}
 	reply, _ := entity.NewMessage(enum.RoleAssistant, "done")

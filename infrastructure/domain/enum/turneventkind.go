@@ -22,6 +22,10 @@ const (
 	// TurnEventSteer carries a user steering message folded into the
 	// running turn — the text rides in Delta().
 	TurnEventSteer TurnEventKind = "steer"
+	// TurnEventSteerRecalled reports a steering input the turn withdrew
+	// before folding it — a hook blocked it (ADR-0023 §6). The submission
+	// id rides in SteerInputID.
+	TurnEventSteerRecalled TurnEventKind = "steer_recalled"
 	// TurnEventFinished is the terminal event: finish reason plus usage.
 	TurnEventFinished TurnEventKind = "finished"
 	// TurnEventError reports a mid-stream failure.
@@ -67,7 +71,7 @@ func (k TurnEventKind) String() string {
 
 func ParseTurnEventKind(v string) (TurnEventKind, bool) {
 	switch k := TurnEventKind(v); k {
-	case TurnEventDelta, TurnEventReasoning, TurnEventReasoningSummary, TurnEventToolCall, TurnEventToolOutput, TurnEventToolResult, TurnEventSteer, TurnEventFinished, TurnEventError, TurnEventStatus, TurnEventApproval, TurnEventApprovalResolved, TurnEventPlan, TurnEventElicitation, TurnEventElicitationResolved, TurnEventContext, TurnEventNotice, TurnEventTitle, TurnEventMedia, TurnEventClock:
+	case TurnEventDelta, TurnEventReasoning, TurnEventReasoningSummary, TurnEventToolCall, TurnEventToolOutput, TurnEventToolResult, TurnEventSteer, TurnEventSteerRecalled, TurnEventFinished, TurnEventError, TurnEventStatus, TurnEventApproval, TurnEventApprovalResolved, TurnEventPlan, TurnEventElicitation, TurnEventElicitationResolved, TurnEventContext, TurnEventNotice, TurnEventTitle, TurnEventMedia, TurnEventClock:
 		return k, true
 	}
 	return "", false

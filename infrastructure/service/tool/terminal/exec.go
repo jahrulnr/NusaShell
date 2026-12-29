@@ -236,7 +236,7 @@ func (tool *ExecTool) Execute(ctx context.Context, call entity.ToolCall, emit se
 		case errors.Is(cause, errExecTimeout):
 			line = fmt.Sprintf("(timed out after %s — partial output above; rerun with exec_session if it needs longer)", waitText(timeout))
 		default:
-			if stopped := stopLine(cause, elapsed); stopped != "" {
+			if stopped := service.StopLine(cause, elapsed); stopped != "" {
 				line = stopped
 			}
 		}

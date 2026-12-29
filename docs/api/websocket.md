@@ -653,10 +653,13 @@ the terminal snapshot.
 ```
 
 `turn.steer_recalled` — a `turn.steer_recall` withdrew the input while
-it was still pending. Journaled and sequenced like the ack on the
-first recall; idempotent re-recalls and unattached issuers answer with
-an unsequenced reply, so the client can always converge on "this input
-is withdrawn" without the journal growing per retry.
+it was still pending, or the turn withdrew it itself before folding it
+(a `UserPromptSubmit` hook blocked it, ADR-0023 §6 — the same frame, so
+the words return to the draft the same way). Journaled and sequenced
+like the ack on the first recall; idempotent re-recalls and unattached
+issuers answer with an unsequenced reply, so the client can always
+converge on "this input is withdrawn" without the journal growing per
+retry.
 
 ```json
 {

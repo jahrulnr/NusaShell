@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
@@ -35,6 +36,10 @@ type Repository struct {
 	db       *sql.DB
 	root     string
 	onChange func(id string, deleted bool)
+	// digestMu guards the package digest cache: a turn reads plugin digests
+	// from whatever goroutine it runs on, so the cache is one lock away.
+	digestMu sync.Mutex
+	digests  map[string]digestEntry
 }
 
 func New(db *sql.DB, root string) *Repository { return &Repository{db: db, root: root} }
@@ -50,7 +55,7 @@ func (r *Repository) changed(id string, deleted bool) {
 
 // List answers every stored plugin, hydrated with the manifest currently on disk.
 func (r *Repository) List(ctx context.Context) ([]*aggregate.Plugin, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT id, version, source, install_path, enabled, installed_at, updated_at, config FROM plugins ORDER BY id`)
+	rows, err := r.db.QueryContext(ctx, `SELECT id, version, source, install_path, enabled, installed_at, updated_at, config, hooks_approved FROM plugins ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -67,7 +72,7 @@ func (r *Repository) List(ctx context.Context) ([]*aggregate.Plugin, error) {
 }
 
 func (r *Repository) Get(ctx context.Context, id valueobject.PluginID) (*aggregate.Plugin, error) {
-	row := r.db.QueryRowContext(ctx, `SELECT id, version, source, install_path, enabled, installed_at, updated_at, config FROM plugins WHERE id = ?`, id.String())
+	row := r.db.QueryRowContext(ctx, `SELECT id, version, source, install_path, enabled, installed_at, updated_at, config, hooks_approved FROM plugins WHERE id = ?`, id.String())
 	p, err := r.scan(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, apperror.New(apperror.StatusNotFound, "plugin not found", err)
@@ -78,9 +83,9 @@ func (r *Repository) Get(ctx context.Context, id valueobject.PluginID) (*aggrega
 type scanner interface{ Scan(dest ...any) error }
 
 func (r *Repository) scan(row scanner) (*aggregate.Plugin, error) {
-	var ids, version, sourceRaw, rel, configRaw string
+	var ids, version, sourceRaw, rel, configRaw, hooksApproved string
 	var enabled, installedAt, updatedAt int64
-	if err := row.Scan(&ids, &version, &sourceRaw, &rel, &enabled, &installedAt, &updatedAt, &configRaw); err != nil {
+	if err := row.Scan(&ids, &version, &sourceRaw, &rel, &enabled, &installedAt, &updatedAt, &configRaw, &hooksApproved); err != nil {
 		return nil, err
 	}
 	id, err := valueobject.ParsePluginID(ids)
@@ -95,7 +100,7 @@ func (r *Repository) scan(row scanner) (*aggregate.Plugin, error) {
 	if err != nil {
 		return nil, err
 	}
-	p.HydrateState(enabled != 0, time.Unix(installedAt, 0), time.Unix(updatedAt, 0))
+	p.HydrateState(enabled != 0, time.Unix(installedAt, 0), time.Unix(updatedAt, 0), hooksApproved)
 	config := valueobject.PluginConfigValues{}
 	if configRaw != "" {
 		if err := json.Unmarshal([]byte(configRaw), &config); err != nil {
@@ -133,10 +138,10 @@ func (r *Repository) Save(ctx context.Context, p *aggregate.Plugin) error {
 		return err
 	}
 	rel := filepath.ToSlash(filepath.Join("cache", p.ID().Marketplace(), p.ID().Name(), p.Version()))
-	_, err = r.db.ExecContext(ctx, `INSERT INTO plugins (id, version, source, install_path, enabled, installed_at, updated_at, config)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET version=excluded.version, source=excluded.source, install_path=excluded.install_path, enabled=excluded.enabled, updated_at=excluded.updated_at, config=excluded.config`,
-		p.ID().String(), p.Version(), string(source), rel, boolInt(p.Enabled()), p.InstalledAt().Unix(), p.UpdatedAt().Unix(), string(config))
+	_, err = r.db.ExecContext(ctx, `INSERT INTO plugins (id, version, source, install_path, enabled, installed_at, updated_at, config, hooks_approved)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET version=excluded.version, source=excluded.source, install_path=excluded.install_path, enabled=excluded.enabled, updated_at=excluded.updated_at, config=excluded.config, hooks_approved=excluded.hooks_approved`,
+		p.ID().String(), p.Version(), string(source), rel, boolInt(p.Enabled()), p.InstalledAt().Unix(), p.UpdatedAt().Unix(), string(config), p.HooksApproved())
 	if err != nil {
 		return err
 	}
@@ -858,9 +863,17 @@ func sortUniqueStrings(list *[]string) {
 	*list = out
 }
 
-// copyPackage copies src to final through a temp sibling and rename. .git is
-// skipped, in-package symlinks are materialized, out-of-package symlinks and
-// packages over 200 MiB are refused.
+// skipPackageDir reports whether a directory is left out of an installed
+// package: .git holds history no update should ship, and __pycache__ is
+// Python's own cache — leaving it out means an update cannot deliver one, and
+// Python writes it again when a hook runs.
+func skipPackageDir(name string) bool {
+	return name == ".git" || name == "__pycache__"
+}
+
+// copyPackage copies src to final through a temp sibling and rename. .git and
+// __pycache__ are skipped, a file keeps its executable bit, in-package symlinks are
+// materialized, out-of-package symlinks and packages over 200 MiB are refused.
 func copyPackage(ctx context.Context, src, final string) error {
 	rootEval, err := filepath.EvalSymlinks(src)
 	if err != nil {
@@ -887,7 +900,7 @@ func copyPackage(ctx context.Context, src, final string) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if filepath.Base(rel) == ".git" {
+		if skipPackageDir(filepath.Base(rel)) {
 			return filepath.SkipDir
 		}
 		info, err := os.Lstat(actual)
@@ -923,7 +936,7 @@ func copyPackage(ctx context.Context, src, final string) error {
 				return err
 			}
 			for _, entry := range entries {
-				if entry.Name() == ".git" {
+				if skipPackageDir(entry.Name()) {
 					continue
 				}
 				if err := copyOne(filepath.Join(actual, entry.Name()), filepath.Join(rel, entry.Name())); err != nil {
@@ -946,7 +959,14 @@ func copyPackage(ctx context.Context, src, final string) error {
 		if err != nil {
 			return err
 		}
-		out, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		// Installing a package keeps each file runnable: a file the source
+		// marked executable (any x bit) stays executable (ADR-0023 §9), so a
+		// hook script the package ships can start. Nothing else keeps a mode.
+		mode := os.FileMode(0o600)
+		if info.Mode().Perm()&0o111 != 0 {
+			mode = 0o700
+		}
+		out, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
 		if err != nil {
 			_ = in.Close()
 			return err
@@ -1000,6 +1020,8 @@ func (r *Repository) Store(ctx context.Context, src string, id valueobject.Plugi
 	if err := copyPackage(ctx, src, final); err != nil {
 		return "", err
 	}
+	// The tree was just replaced: its digest is recomputed on the next read.
+	r.forgetDigests(final)
 	versions := filepath.Join(r.root, "cache", id.Marketplace(), id.Name())
 	entries, err := os.ReadDir(versions)
 	if err == nil {
@@ -1035,9 +1057,11 @@ func (r *Repository) Remove(ctx context.Context, id valueobject.PluginID, keepDa
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := os.RemoveAll(filepath.Join(r.root, "cache", id.Marketplace(), id.Name())); err != nil {
+	cache := filepath.Join(r.root, "cache", id.Marketplace(), id.Name())
+	if err := os.RemoveAll(cache); err != nil {
 		return err
 	}
+	r.forgetDigests(cache)
 	if !keepData {
 		return os.RemoveAll(filepath.Join(r.root, "data", id.String()))
 	}

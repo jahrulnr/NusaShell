@@ -81,6 +81,15 @@ func (l Local) Open(ctx context.Context, sc dservice.ShellCommand, cols, rows in
 	return &session{cmd: cmd, con: con, lease: lease}, nil
 }
 
+// Blocked answers the host's workload diagnosis for owner terminals: nil
+// while local commands run, the diagnosis while they are refused. The
+// process-wide supervisor is nil outside a server, which reads as clear.
+func (Local) Blocked() *dservice.WorkloadBlock { return workload.Default().Blocked() }
+
+// Recheck probes the host's workload boundary again, so a machine fixed
+// while the server runs opens terminals without a restart.
+func (Local) Recheck() { workload.Default().Recheck() }
+
 // getenv reads the environment the shell will start with: l.Env when set,
 // the process environment otherwise — the same choice Open makes below.
 func (l Local) getenv(k string) string {

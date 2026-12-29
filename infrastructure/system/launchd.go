@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 )
 
 // launchd is the Service over `launchctl` — per-user LaunchAgents under
@@ -286,6 +288,16 @@ func (launchd) MainPID(name string) int {
 func (launchd) PersistAcrossLogout() error {
 	return fmt.Errorf("%w: launchd", ErrUnsupported)
 }
+
+// StartsAt: a LaunchAgent loads when the user's GUI session logs in.
+func (launchd) StartsAt() string { return "login" }
+
+// RestartsOnExit: the plist's KeepAlive asks for a relaunch only on an
+// unsuccessful exit (SuccessfulExit false), so a clean exit stays stopped.
+func (launchd) RestartsOnExit(string) bool { return false }
+
+// WorkloadBlock: launchd has no cgroup delegation to diagnose.
+func (launchd) WorkloadBlock() *dservice.WorkloadBlock { return nil }
 
 // writeLaunchdAtomic writes path through a same-directory temp file and
 // rename — a plist bootstrap reads must never be a partial file.

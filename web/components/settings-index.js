@@ -20,6 +20,7 @@ const PAGE_WORDS = {
   web: 'search engine internet brave',
   memory: 'remember recall',
   plugins: 'install marketplace extension email home assistant',
+  hooks: 'hook lifecycle command script guard block prompt tool stop submit run',
   computer: 'mouse keyboard screen optimus desktop control',
   ssh: 'remote server host dial connect',
   channels: 'whatsapp telegram bot qr pair phone',
@@ -79,6 +80,10 @@ const SETTINGS = [
   { page: 'plugins', href: '#/settings/plugins', items: [
     { title: 'More plugins', words: 'marketplace anthropic' },
     { title: 'Install from a link or folder', words: 'git url path' },
+  ] },
+  { page: 'hooks', href: '#/settings/hooks', items: [
+    { title: 'Run hooks', words: 'disable off turn all' },
+    { title: 'Add hook', words: 'command matcher event timeout' },
   ] },
   { page: 'computer', href: '#/settings/computer', items: [
     { title: 'Control this computer', words: 'mouse keyboard screen allow' },

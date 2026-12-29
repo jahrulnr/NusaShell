@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -64,18 +63,7 @@ func hostInstallPlan(ctx context.Context) installPlan {
 	return planInstall(runtime.GOOS, os.Geteuid() == 0, system.InContainer(), system.LookPath, func(pacman string) bool {
 		return exec.CommandContext(probe, pacman, "-Si", "git").Run() == nil
 	}, func(sudo string, steps [][]string) bool {
-		// Check for prompt-free root access and permission to run each exact
-		// installer step. Every install step still uses -n at execution time.
-		if err := exec.CommandContext(probe, sudo, "-n", "-k", "--", "/bin/true").Run(); err != nil {
-			return false
-		}
-		for _, step := range steps {
-			args := slices.Concat([]string{"-n", "-k", "-l", "--"}, step)
-			if err := exec.CommandContext(probe, sudo, args...).Run(); err != nil {
-				return false
-			}
-		}
-		return true
+		return system.SudoAllows(probe, sudo, steps)
 	})
 }
 
@@ -113,6 +101,16 @@ func planInstall(goos string, root, container bool, lookup func(string) (string,
 		if container {
 			plan.offer.Guide = "Run these commands as root in the container where NusaShell is running."
 		}
+		// The host's elevation rule: root runs the steps, password-free sudo
+		// runs them, anything else shows the commands. Shared with the
+		// browser installer.
+		sudo := ""
+		if p, err := lookup("sudo"); err == nil {
+			sudo = p
+		}
+		elevated := system.Elevated{Root: root, Container: container, Sudo: sudo, AllowSudo: func(steps [][]string) bool {
+			return allowSudo(sudo, steps)
+		}}
 		for _, pm := range gitPackageManagers {
 			bin, err := lookup(pm.name)
 			if err != nil {
@@ -122,38 +120,10 @@ func planInstall(goos string, root, container bool, lookup func(string) (string,
 			if pm.name == "pacman" && !pacmanHasGit(bin) {
 				// Refreshing the database alone may leave Arch partially upgraded.
 				// A system update is a separate action the owner runs explicitly.
-				command := "pacman -Syu git"
-				if !root && !container {
-					if _, err := lookup("sudo"); err == nil {
-						command = "sudo " + command
-					}
-				}
-				plan.offer.Commands = []string{command}
+				plan.offer.Commands = []string{elevated.Display("pacman", "-Syu", "git")}
 				break
 			}
-			for _, args := range pm.args {
-				plan.steps = append(plan.steps, slices.Concat([]string{bin}, args))
-				command := pm.name + " " + strings.Join(args, " ")
-				if !container && !root {
-					command = "sudo " + command
-				}
-				plan.offer.Commands = append(plan.offer.Commands, command)
-			}
-			if !root {
-				sudo, err := lookup("sudo")
-				if err != nil || !allowSudo(sudo, plan.steps) {
-					plan.steps = nil
-					if err != nil && !container {
-						for i, command := range plan.offer.Commands {
-							plan.offer.Commands[i] = strings.TrimPrefix(command, "sudo ")
-						}
-					}
-				} else {
-					for i, step := range plan.steps {
-						plan.steps[i] = slices.Concat([]string{sudo, "-n", "-k", "--"}, step)
-					}
-				}
-			}
+			plan.steps, plan.offer.Commands = elevated.Plan(bin, pm.name, pm.args)
 			break
 		}
 	default:

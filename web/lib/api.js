@@ -386,11 +386,21 @@ export const api = {
   // model call and answers the outcome it left — a second refusal is still a
   // 200. busy and nothing_to_submit answer 409.
   submitSkillBuild: (roomId) => request('POST', `/api/skill-builds/${id(roomId)}/submit`),
+  // The owner's lifecycle hooks (ADR-0023): GET reads the hook file with
+  // each hook's last run; PUT writes the whole text back under the revision
+  // it was read at. /api/hooks is the automations' webhook, not this.
+  lifecycleHooks: () => request('GET', '/api/lifecycle-hooks'),
+  saveLifecycleHooks: (text, revision) => request('PUT', '/api/lifecycle-hooks', { body: { text, revision } }),
   plugins: () => request('GET', '/api/plugins'),
   plugin: (pid) => request('GET', `/api/plugins/${id(pid)}`),
   installPlugin: (body) => request('POST', '/api/plugins', { body, timeout: 5 * 60_000 }),
   enablePlugin: (pid) => request('POST', `/api/plugins/${id(pid)}/enable`),
   disablePlugin: (pid) => request('POST', `/api/plugins/${id(pid)}/disable`),
+  // A plugin's hooks stay off until the owner allows them for the content
+  // they read: the digest is the view's, and the answer holds for that
+  // content alone (ADR-0023 §9).
+  allowPluginHooks: (pid, digest) => request('POST', `/api/plugins/${id(pid)}/hooks/allow`, { body: { digest } }),
+  blockPluginHooks: (pid) => request('POST', `/api/plugins/${id(pid)}/hooks/block`),
   updatePlugin: (pid) => request('POST', `/api/plugins/${id(pid)}/update`, { timeout: 5 * 60_000 }),
   configurePlugin: (pid, body) => request('PATCH', `/api/plugins/${id(pid)}/config`, { body }),
   // Account-scoped plugins keep their settings on named accounts; the
@@ -558,6 +568,10 @@ export const api = {
   deleteAgent: (aid) => request('DELETE', `/api/agents/${id(aid)}`),
   detectAgents: () => request('GET', '/api/agents/detect'),
   agentCatalog: () => request('GET', '/api/agents/catalog'),
+  // Catalog installs run the vendor's own installer on the server's host;
+  // POST answers 202 with the install record, DELETE stops or clears it.
+  installAgent: (cid) => request('POST', `/api/agents/catalog/${id(cid)}/install`),
+  cancelAgentInstall: (cid) => request('DELETE', `/api/agents/catalog/${id(cid)}/install`),
   // A cold agent launch (initialize + session/new) can take minutes — the
   // same budget agentModels gets, so a slow start is not read as a failure.
   probeAgent: (doc) => request('POST', '/api/agents/probe', { body: doc, timeout: LONG_TIMEOUT_MS }),

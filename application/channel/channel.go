@@ -919,12 +919,36 @@ func (a *App) runTurn(ctx context.Context, in dservice.InboundMessage, convID, b
 	a.syncMenus(ctx, convID)
 }
 
+// hookRefusedText is all a chat hears about a message a hook refused.
+const hookRefusedText = "That message could not be handled."
+
+// Refused tells the chat a steered message came from that a hook refused it
+// (ADR-0023 §6): the turn that took it goes on and answers something else, so
+// no turn error reaches this chat. It returns at once.
+func (a *App) Refused(source valueobject.ChatSource) {
+	if source.Actor == nil {
+		return
+	}
+	chat, err := valueobject.NewChatRef(source.Channel, source.Actor.ChatID, source.Actor.Thread)
+	if err != nil {
+		return
+	}
+	a.wg.Go(func() { a.reply(a.ctx, chat, hookRefusedText) })
+}
+
 // replyTurnError is the chat's answer to a turn that failed: a stop reads
 // as a stop, anything else names the failure. A sender no longer admitted
 // when their turn came up gets nothing, as if they had written just now.
 func (a *App) replyTurnError(ctx context.Context, chat valueobject.ChatRef, err error) {
 	ae := apperror.As(err)
 	if ae.Code() == appcontact.CodeSenderRefused {
+		return
+	}
+	// A hook refused the message (ADR-0023 §6): a contact is told only that
+	// it could not be handled. The reason and the hook's output stay with
+	// the owner — Settings → Hooks and the room's own record.
+	if ae.Code() == appjob.CodeHookBlocked {
+		a.reply(ctx, chat, hookRefusedText)
 		return
 	}
 	if ae.StatusCode() == 408 && !ae.IsUpstream() {

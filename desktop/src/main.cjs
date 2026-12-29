@@ -403,7 +403,9 @@ function createMainWindow(url) {
   nativeBrowser?.attach(window);
   window.webContents.setUserAgent(`${window.webContents.getUserAgent()} NusaShellDesktop/${app.getVersion()}`);
 
-  window.once('ready-to-show', () => window.show());
+  // Shown when the page commits, over backgroundColor. ready-to-show waits
+  // for a first paint, which a hidden window on Wayland may never get.
+  window.webContents.once('did-navigate', () => window.show());
   // A tray/pet hide and show fires no DOM visibilitychange the page can
   // hear; the shell tells it directly so the freshness wake still runs.
   const wake = () => { if (!window.webContents.isDestroyed()) window.webContents.send('nusashell:window-wake'); };

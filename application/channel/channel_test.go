@@ -29,7 +29,6 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
 	repoupload "github.com/jahrulnr/nusashell/infrastructure/repository/upload"
 	repoworkspace "github.com/jahrulnr/nusashell/infrastructure/repository/workspace"
-	coretext "github.com/jahrulnr/nusashell/infrastructure/service/core/text"
 	"github.com/jahrulnr/nusashell/migration"
 )
 
@@ -243,7 +242,7 @@ func modelText(in valueobject.UserInput) string {
 	if err != nil {
 		panic(err)
 	}
-	return coretext.UserText(m)
+	return m.ModelText()
 }
 
 // fakeRunner "runs" a turn by writing a reply into fakeRooms.

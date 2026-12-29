@@ -41,7 +41,7 @@ func (r LocalRunner) Run(ctx context.Context, command, workspace string, stdin i
 		}
 		ownProcessGroup(cmd)
 	} else {
-		cmd = shellCommand(ctx, command)
+		cmd = ShellCommand(ctx, command)
 	}
 	cmd.WaitDelay = waitDelay
 	cmd.Dir = workspace

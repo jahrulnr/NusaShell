@@ -52,6 +52,9 @@ type Deps struct {
 	Programs dservice.PluginProgramInstaller
 	// Checker runs the manifest's settings check; nil disables checks.
 	Checker dservice.PluginChecker
+	// Runs answers each hook's last run for the hooks view; nil reads as
+	// never run.
+	Runs dservice.HookRunner
 }
 
 type App struct {
@@ -69,6 +72,7 @@ type App struct {
 	onChanged    func(context.Context)
 	programs     dservice.PluginProgramInstaller
 	checker      dservice.PluginChecker
+	runs         dservice.HookRunner
 	jobsMu       sync.Mutex
 	jobs         map[string]*programJob
 	programWarn  map[string]bool
@@ -97,7 +101,7 @@ func New(d Deps) *App {
 	}
 	return &App{plugins: d.Plugins, marketplaces: d.Marketplaces, files: d.Files, fetcher: d.Fetcher, secrets: d.Secrets,
 		accounts: d.Accounts, recommended: d.Recommended, lookPath: lookPath, goos: goos, now: now, log: log.With("component", "plugins"),
-		programs: d.Programs, checker: d.Checker, programWarn: map[string]bool{}}
+		programs: d.Programs, checker: d.Checker, runs: d.Runs, programWarn: map[string]bool{}}
 }
 
 // UseServersChanged registers the reload the MCP runtime needs after a
@@ -241,9 +245,12 @@ type View struct {
 	AccountScoped bool `json:"accountScoped,omitempty"`
 	// HasReadyAccount reports — for account-scoped plugins only — whether at
 	// least one account's vault key still opens.
-	HasReadyAccount bool   `json:"hasReadyAccount,omitempty"`
-	InstalledAt     string `json:"installedAt"`
-	UpdatedAt       string `json:"updatedAt"`
+	HasReadyAccount bool `json:"hasReadyAccount,omitempty"`
+	// Hooks is the package's hook documents (ADR-0023 §9): present only when
+	// the package ships a hook file or inline hooks.
+	Hooks       *HooksView `json:"hooks,omitempty"`
+	InstalledAt string     `json:"installedAt"`
+	UpdatedAt   string     `json:"updatedAt"`
 }
 
 type EnableResult struct {
@@ -375,6 +382,7 @@ func (a *App) view(p *aggregate.Plugin) View {
 		}
 	}
 	v.Config = append(v.Config, rows...)
+	v.Hooks = a.hooksView(context.Background(), p)
 	return v
 }
 
@@ -1049,7 +1057,10 @@ func (a *App) storeInstall(ctx context.Context, ready installReady, old *aggrega
 		return View{}, apperror.New(400, "invalid plugin", err)
 	}
 	if old != nil {
-		p.HydrateState(old.Enabled(), old.InstalledAt(), now)
+		// The hooks answer carries over the reinstall: the digest it holds
+		// only matches if the package's files came back the same (ADR-0023
+		// §9), so an update that changed them asks the owner again.
+		p.HydrateState(old.Enabled(), old.InstalledAt(), now, old.HooksApproved())
 		p.SetInstalled(ready.version, now)
 		p.SetConfig(old.Config())
 	}

@@ -42,11 +42,23 @@ func refreshIconCache(theme string) {
 	}
 }
 
+// systemDesktopPath is where the .deb's postinst links the Desktop
+// launcher. Tests point it at a scratch file.
+var systemDesktopPath = "/usr/bin/nusashell-desktop"
+
 // InstalledDesktopPath is the NusaShell Desktop executable when it is
-// installed — the .deb's postinst links its launcher into /usr/bin — and ""
-// otherwise.
+// installed — the .deb's postinst links its launcher into /usr/bin, and
+// install.sh unpacks the Linux AppImage under the user's data dir — and ""
+// otherwise. The system package wins when both exist.
 func InstalledDesktopPath() string {
-	const path = "/usr/bin/nusashell-desktop"
+	if _, err := os.Stat(systemDesktopPath); err == nil {
+		return systemDesktopPath
+	}
+	share, err := userShareDir()
+	if err != nil {
+		return ""
+	}
+	path := filepath.Join(share, "nusashell-desktop", "nusashell-desktop")
 	if _, err := os.Stat(path); err != nil {
 		return ""
 	}

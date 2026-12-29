@@ -3,7 +3,7 @@
 // calls fold into collapsible "work" groups between prose.
 import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { renderInto, renderUserInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
-import { historyItems, liveHistory, liveSegments, joinText, group, joinLiveWork, thoughtRuns, foldGhosts, placeSubagents, applyLiveEnd, toolEnding, chatOrigin, provenance, senderHead, turnEndDetails, turnSeconds, isQuietReply, foldHeartbeats, ownerResolution, reminderBody, reminderBodies, COMPACTING, askInline, replyPace } from '../lib/turn.js';
+import { historyItems, liveHistory, liveSegments, joinText, group, joinLiveWork, thoughtRuns, foldGhosts, placeSubagents, applyLiveEnd, toolEnding, chatOrigin, provenance, senderHead, turnEndDetails, turnSeconds, isQuietReply, foldHeartbeats, ownerResolution, reminderBody, reminderBodies, hookReminder, COMPACTING, askInline, replyPace } from '../lib/turn.js';
 import { queuedFor, watchQueued } from '../lib/queued.js';
 import { ToolRow, SubagentCard, DelegatedRow, Clip } from './toolcard.js';
 import { Attachments, ToolMedia } from './media.js';
@@ -327,7 +327,7 @@ function PromptText({ id, text, refs, room, bleed }) {
       <${UserMarkdown} text=${text} refs=${refs} room=${room} />
       ${clamped && html`<div aria-hidden="true" class="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-linear-to-t from-raised to-transparent"></div>`}
     </div>
-    ${(overflows || open) && html`<div class=${bleed}><${ShowMoreBar} expanded=${open} onToggle=${() => setOpen(!open)} /></div>`}
+    ${overflows && html`<div class=${bleed}><${ShowMoreBar} expanded=${open} onToggle=${() => setOpen(!open)} /></div>`}
   </div>`;
 }
 
@@ -802,6 +802,20 @@ const mediaAction = (r) => (a) => {
     class="text-xs text-muted hover:text-fg">${act.label}</button>` : null;
 };
 
+// HookNote is one lifecycle hook's reminder (ADR-0023 §7): a compact line
+// that opens to what the hook added. It is never drawn as a message or as
+// the raw <system-reminder> record the model reads.
+function HookNote({ msg }) {
+  const rem = hookReminder(msg.content);
+  if (!rem) return null;
+  return html`<details data-hook-note=${rem.event} class="text-sm text-muted py-1">
+    <summary class="list-none cursor-pointer inline-flex items-center gap-1.5 hover:text-fg">
+      <${Icon} name="terminal" size=${13} /> ${rem.label}
+    </summary>
+    <pre class="rawtext mt-1">${rem.text}</pre>
+  </details>`;
+}
+
 // ThoughtNote is one context note inside a Thoughts run: labelled Context,
 // its <system-reminder> blocks unwrapped to escaped text — stacked blocks
 // read in order, split by a rule.
@@ -1071,6 +1085,7 @@ function Status({ room }) {
   // Once the pause is over the call is out: back to Working until it answers.
   else if (live?.phase?.phase === 'slow_down' && left > 0) text = `Slowing down — next call in ${left}s`;
   else if (live?.phase?.phase === 'offline') text = 'Waiting for internet connection';
+  else if (live?.phase?.phase === 'hooks') text = 'Running hooks';
   else if (room.info?.compacting || live?.phase?.phase === 'compacting') text = COMPACTING;
   else if (live?.phase?.phase === 'reasoning') text = 'Thinking';
   const secs = live ? turnSeconds(live) : 0;
@@ -1469,6 +1484,7 @@ export function Transcript({ room, scroller, away, onAnchorLost }) {
           : html`<${UserMessage} key=${it.id} id=${it.id} room=${r} text=${it.text} files=${it.attachments} annotations=${it.annotations}
           steer origin=${provenance(it)} />`;
       }
+      case 'hooknote': return html`<${HookNote} key=${it.id} msg=${it.msg} />`;
       case 'note': {
         // History keeps the same harness line as a note; it renders the
         // same resolution row, while any other harness text stays a note.
@@ -1580,8 +1596,8 @@ export function Transcript({ room, scroller, away, onAnchorLost }) {
         ${withCopy(histEnds)(it, i, false)}
       </${RecycledRow}>`;
     })}
-    ${!!(r.pendingOpen?.text || r.pendingOpen?.files?.length) && r.pendingOpen.kind === 'send' && html`<${UserMessage} id=${'pending:' + r.id} room=${r} text=${r.pendingOpen.text} refs=${r.pendingOpen.references} files=${r.pendingOpen.files} pending enter />`}
-    ${livePrompt && html`<${UserMessage} id=${'live:' + r.id} room=${r} text=${r.live.userText} refs=${r.live.userRefs} files=${r.live.userFiles} annotations=${r.live.userAnnotations} pending=${!r.live.terminal} />`}
+    ${!!(r.pendingOpen?.text || r.pendingOpen?.files?.length) && r.pendingOpen.kind === 'send' && html`<${UserMessage} key=${'pending-prompt:' + r.pendingOpen.requestId} id=${'pending:' + r.pendingOpen.requestId} room=${r} text=${r.pendingOpen.text} refs=${r.pendingOpen.references} files=${r.pendingOpen.files} pending enter />`}
+    ${livePrompt && html`<${UserMessage} key=${'live-prompt:' + r.live.turnId} id=${'live:' + r.live.turnId} room=${r} text=${r.live.userText} refs=${r.live.userRefs} files=${r.live.userFiles} annotations=${r.live.userAnnotations} pending=${!r.live.terminal} />`}
     ${liveGroups.map((it, i) => html`<${RecycledRow} key=${'live:' + it.id} rowKey=${'live:' + it.id} scroller=${scroller} estimate=${estimateRowHeight(it)} initiallyMounted=${i >= liveGroups.length - START_ROWS}>
       ${withCopy(liveEnds)(it, i, !r.live.terminal && i === liveGroups.length - 1)}
     </${RecycledRow}>`)}

@@ -922,6 +922,42 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 				}
 			}
 		}
+		// The owner's lifecycle hooks run for an API turn and an agent turn
+		// alike (ADR-0023 §6, §8): the file is read once here, before the
+		// prompt is judged, so one snapshot serves this message and the turn
+		// it starts. A message someone wrote is judged; a system payload, a
+		// system event, and a harness line are not.
+		hookModel := rt.modelID
+		if hookModel == "" {
+			hookModel = cmp.Or(j.ModelID, conv.ModelID())
+		}
+		ctx = d.bindHooks(ctx, convID, hookModel, TurnWorkspace(conv, driver), driver.Machine())
+		if hookPromptJudged(user.UserType()) {
+			if ht := hookTurnFrom(ctx); ht != nil {
+				if herr := ht.userPrompt(ctx, user.Content(), onEvent); herr != nil {
+					// A block refuses the message: it is not stored and
+					// never reaches the model. The durable input leaves
+					// the queue as recalled so it does not hold up the
+					// next one, and a room that never got its first line
+					// is deleted, as a failed append deletes it. A line
+					// another room already recorded stays in the room.
+					if inputID != "" && d.Inputs != nil {
+						if j.Opts.AcceptedRecord != nil {
+							_ = d.Inputs.MarkPersisted(context.WithoutCancel(ctx), inputID, time.Now())
+						} else if rerr := d.Inputs.RecallClaimed(context.WithoutCancel(ctx), inputID, time.Now()); rerr != nil && d.Log != nil {
+							d.Log.Warn("a blocked message could not leave the queue", "conversation", convID, "input", inputID, "error", rerr)
+						}
+						if d.InputQueueChanged != nil {
+							d.InputQueueChanged(convID)
+						}
+					}
+					if fresh && j.Opts.AcceptedRecord == nil {
+						_ = d.Convs.Delete(context.WithoutCancel(ctx), convID)
+					}
+					return herr
+				}
+			}
+		}
 		appendErr := j.Receipt.appendUserMessage(func() (bool, error) {
 			if j.Opts.AcceptedRecord != nil {
 				return true, nil

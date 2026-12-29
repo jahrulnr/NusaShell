@@ -47,13 +47,19 @@ update` keep following Core releases, which are independent and
 unaffected.
 
 `scripts/install.sh` offers this package on Linux amd64 graphical
-sessions: after Core it adds the NusaShell APT repository
+sessions. Where `dpkg` and `apt-get` exist, it adds the NusaShell APT
+repository after Core
 (`deb [arch=amd64 signed-by=/usr/share/keyrings/nusashell.gpg]
 https://jahrulnr.github.io/NusaShell/apt stable main`) and installs
 `nusashell-desktop` through `apt`, so `sudo apt update && sudo apt
 upgrade` keeps it current. Remove it with `sudo apt remove
 nusashell-desktop`, `sudo rm /etc/apt/sources.list.d/nusashell.list
 /usr/share/keyrings/nusashell.gpg`, then `nusashell serve shortcut`.
+On other Linux systems with glibc it unpacks the newest release's
+AppImage into `~/.local/share/nusashell-desktop` for the current user, so
+it needs neither root nor FUSE, and adds a `nusashell-desktop` menu entry.
+Running the installer again updates it; the [CLI guide](../docs/cli-guide.md)
+has the removal commands.
 `scripts/install.ps1` does the same on Windows x64 desktop sessions with
 the `NusaShell-Desktop-<version>-win-x64.exe` NSIS installer (per-user,
 run with `/S`). `--desktop`/`--no-desktop` (`-Desktop`/`-NoDesktop` on

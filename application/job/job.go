@@ -172,6 +172,22 @@ type Deps struct {
 	// setting a running turn follows: a saved change reaches its next pause,
 	// and the pause already running. Nil keeps Config's value.
 	SlowDown func() time.Duration
+	// Hooks answers the hook set a turn runs from (ADR-0023 §2, §9): the
+	// owner's file composed with the plugins whose hooks the owner allowed. A
+	// turn reads it once when it starts, so an edit applies from the next
+	// turn. Nil runs no hook, as does a nil HookRunner.
+	Hooks drepo.TurnHooks
+	// HookRunner runs the owner's hook commands on this host and remembers
+	// each hook's last run.
+	HookRunner dservice.HookRunner
+	// StorageDir is the storage root — the working directory a hook runs in
+	// when the thread's folder is not on this machine (ADR-0023 §4).
+	StorageDir string
+	// HookRooms is what the hooks of agent rooms need beyond one call: the
+	// live turn's snapshot and the context still waiting for the room's next
+	// prompt (ADR-0023 §8). Nil runs none of those — every method on it
+	// works on a nil receiver.
+	HookRooms *HookRooms
 	// Models carries the configured role assignments fallback resolution reads.
 	// It is refreshed with the rest of the live config on each use.
 	Models config.ModelsConfig
@@ -269,6 +285,10 @@ type Deps struct {
 	// called on the turn's event path, so it must not block. Nil reports
 	// nothing.
 	ChannelProgress func(convID string, fact valueobject.ChannelTurnFact, text string)
+	// ChannelRefused tells the chat a message came from that a hook refused it
+	// after a running turn had already taken it (ADR-0023 §6). It is called on
+	// the turn's path, so it must not block. Nil tells nobody.
+	ChannelRefused func(source valueobject.ChatSource)
 	// Guard is the guard use case (ADR-0015 §4). Nil with a checkpoint on
 	// fails closed: the checkpoint denies.
 	Guard GuardChecker

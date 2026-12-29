@@ -117,6 +117,11 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 	// reads the model this turn really calls from here.
 	ctx = dservice.WithModelID(ctx, model.ID())
 	ctx = dservice.WithConversationID(ctx, convID)
+	// The owner's lifecycle hooks run from one snapshot per turn (ADR-0023
+	// §2). Send and edit bind it before the prompt is judged, so the same
+	// snapshot serves the prompt and the turn; a resume or a replacement
+	// round arrives without one and binds it here.
+	ctx = d.bindHooks(ctx, convID, model.ID(), dir, driver.Machine())
 	// The turn's scratch pad and the room's tool allowlist bind here, once,
 	// before the offered list is cut: every choke point — the wire list,
 	// pending-call admission, hydration, the executor recheck — reads the
@@ -354,6 +359,15 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 		}
 		d.CacheWarm(convID, warm)
 	}()
+	// The context a UserPromptSubmit hook added for this message lands after
+	// the message line, before the first model call (ADR-0023 §7). A
+	// confined turn shows its model no harness reminder, so the snapshot
+	// drops it there.
+	if name, body, ok := hookTurnFrom(ctx).promptHookReminder(ctx); ok {
+		if _, err := d.appendHookReminder(ctx, convID, conv, name, body); err != nil {
+			return err
+		}
+	}
 	for step := 0; step < ccfg.MaxTurnStep; step++ {
 		if err := ctx.Err(); err != nil {
 			return apperror.New(408, "turn canceled", err)
@@ -370,6 +384,11 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 			var perr error
 			hitMediaLimit, perr = d.finishPending(ctx, convID, conv, driver, model, last, onEvent, origin, hitMediaLimit)
 			if perr != nil {
+				return perr
+			}
+			// The step's tool-hook texts land as one reminder after its
+			// results, before the next model call (ADR-0023 §6, §7).
+			if perr := d.flushToolHookNote(ctx, convID, conv, hookTurnFrom(ctx)); perr != nil {
 				return perr
 			}
 			continue
@@ -438,6 +457,22 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 						continue
 					}
 				}
+				ht := hookTurnFrom(ctx)
+				if ht != nil && hookPromptJudged(input.input.UserType()) {
+					// A steered message is judged when the turn takes it, by
+					// the same rule a message sent into the room is
+					// (ADR-0023 §6). A line another room already recorded
+					// stays in the room and the block ends the turn; an
+					// ordinary steer is withdrawn — the turn goes on, the
+					// words return to the owner's draft, and the owner is
+					// told why.
+					if herr := ht.userPrompt(ctx, input.input.Text, onEvent); herr != nil {
+						if d.hookBlockedSteer(ctx, convID, input, herr, onEvent, true) {
+							return herr
+						}
+						continue
+					}
+				}
 				if input.record != nil {
 					// The room wrote this line when it accepted the prompt. The
 					// turn appends it to its own view — so the model reads it on
@@ -456,6 +491,11 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 					}
 					if onEvent != nil {
 						onEvent(event.NewSteerRecordEvent(*input.record))
+					}
+					if name, body, ok := ht.promptHookReminder(ctx); ok {
+						if _, err := d.appendHookReminder(ctx, convID, conv, name, body); err != nil {
+							return err
+						}
 					}
 					continue
 				}
@@ -485,6 +525,11 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 				}
 				if onEvent != nil {
 					onEvent(event.NewSteerRecordEvent(user))
+				}
+				if name, body, ok := ht.promptHookReminder(ctx); ok {
+					if _, err := d.appendHookReminder(ctx, convID, conv, name, body); err != nil {
+						return err
+					}
 				}
 			}
 		}
@@ -932,8 +977,32 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 				added[i].SetAuthor(author)
 			}
 		}
+		// The owner's Stop hooks run when the model has finished with no call
+		// left, before the reply is recorded as the turn's last (ADR-0023
+		// §6). A block sends the reason back and the turn goes on; the owner
+		// pressing stop while the hooks run kills them and commits the
+		// finished reply as the completed turn's answer.
+		stopBlocked, stopCanceled, stopReason := false, false, ""
+		if err == nil && !canceled && ctx.Err() == nil {
+			if reply := conv.Last(); reply != nil && reply.Role() == enum.RoleAssistant &&
+				len(pendingCalls(*reply)) == 0 && reply.FinishReason() != enum.FinishReasonToolCalls {
+				if ht := hookTurnFrom(ctx); ht != nil && !dservice.ConfinedWorkspace(ctx) {
+					decision, applied := ht.stop(ctx, reply.Content(), step < ccfg.MaxTurnStep-1, onEvent)
+					if ctx.Err() != nil {
+						stopCanceled = true
+					} else if applied {
+						stopBlocked, stopReason = true, decision.Reason()
+					}
+				}
+			}
+		}
 		persistCtx := ctx
-		if canceled || ctx.Err() != nil {
+		if stopCanceled {
+			// The model had already finished; the owner stopped the hooks,
+			// not the reply. It commits as the turn's answer.
+			persistCtx = context.WithoutCancel(ctx)
+			conv.SetTerminal("completed")
+		} else if canceled || ctx.Err() != nil {
 			cause := interruptCause(ctx, err)
 			if err := stampInterrupted(ctx, conv.Last()); err != nil {
 				return err
@@ -948,6 +1017,11 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 			// The model asked for tools, so the turn goes on: it has no
 			// outcome yet, and a process that dies running them must not
 			// leave this step reading as a finished turn.
+			conv.SetTerminal("running")
+		} else if stopBlocked {
+			// A Stop hook asked the model to keep going: the reply is not the
+			// turn's last, so it carries no measurement and the room is not
+			// finished yet.
 			conv.SetTerminal("running")
 		} else {
 			conv.SetTerminal("completed")
@@ -991,6 +1065,11 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 		if err := rs.clear(persistCtx); err != nil {
 			return err
 		}
+		if stopCanceled {
+			// The finished reply is committed as the turn's answer; the stop
+			// that arrived while the Stop hooks ran ends nothing else.
+			return nil
+		}
 		if canceled || ctx.Err() != nil {
 			// The partial reply is already persisted. A canceled caller
 			// must not read success or continue into tool execution.
@@ -998,6 +1077,15 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 				return apperror.New(408, "turn canceled", ctx.Err())
 			}
 			return err
+		}
+		if stopBlocked {
+			// The Stop hook's reason goes back as the turn's one reminder,
+			// and the next step calls the model again (ADR-0023 §6). The
+			// end-of-turn media fold waits for a real end.
+			if _, err := d.appendHookReminder(persistCtx, convID, conv, "hook:Stop", hookStopBody(stopReason)); err != nil {
+				return err
+			}
+			continue
 		}
 
 		msgs := conv.Messages()
@@ -1037,6 +1125,11 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 		var perr error
 		hitMediaLimit, perr = d.finishPending(ctx, convID, conv, driver, model, last, onEvent, origin, hitMediaLimit)
 		if perr != nil {
+			return perr
+		}
+		// The step's tool-hook texts land as one reminder after its results,
+		// before the next model call (ADR-0023 §6, §7).
+		if perr := d.flushToolHookNote(ctx, convID, conv, hookTurnFrom(ctx)); perr != nil {
 			return perr
 		}
 	}
@@ -1163,6 +1256,14 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 		// classification — only the storage latch reads tr.err.
 		tr := newToolReplyStream(d.Convs, convID, *last, call.ID())
 		execCtx, execCancel := context.WithCancel(ctx)
+		// What the call settled on, for the PostToolUse hooks that run
+		// after its result is recorded and published (ADR-0023 §6): the
+		// recorded output and whether the call failed, plus the tool that
+		// ran. It stays unset for a call no executor ran (a harness-owned
+		// call, a refusal), and names an mcp_call wrapper's target.
+		var settledOut string
+		var settledFailed bool
+		var ranTool hookTarget
 		var pmu sync.Mutex
 		err := func() (retErr error) {
 			defer func() {
@@ -1331,7 +1432,7 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 				// tools: ref resolution, argument validation, the same
 				// guard/deadline/result path a declared call gets.
 				var aerr error
-				out, outAtts, failed, aerr = d.mcpCall(execCtx, driver, call, emit, onEvent, origin)
+				out, outAtts, failed, ranTool, aerr = d.mcpCall(execCtx, driver, call, emit, onEvent, origin)
 				if aerr != nil {
 					return aerr
 				}
@@ -1356,6 +1457,23 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 			case !registered:
 				out, failed = "error: unknown tool "+call.Name(), true
 			default:
+				// The owner's PreToolUse hooks run after the policy, the
+				// argument check, and the guard, and before an approval is
+				// asked or anything executes (ADR-0023 §6). A block is the
+				// call's own failed result, as a guard denial is, and the
+				// turn goes on.
+				if ht := hookTurnFrom(ctx); ht != nil {
+					decision := ht.toolPre(ctx, call.Name(), call.Input(), call.ID(), onEvent)
+					// A stop that landed while the hooks ran left them
+					// without an answer: the tool must not run on it.
+					if ctx.Err() != nil {
+						return apperror.New(408, "turn canceled", ctx.Err())
+					}
+					if decision.Block {
+						out, failed = hookPreBlockedText(decision.Reason()), true
+						break
+					}
+				}
 				// The computer-use server's tools answer to their own
 				// gates — owner-rooms access, then the owner's approval —
 				// before the seam deadline and executor run; a refused
@@ -1395,6 +1513,7 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 					return tool.Execute(deadlineCtx, call, emit)
 				}()
 				deadlineStop()
+				ranTool = hookTarget{Name: call.Name(), Input: call.Input()}
 				spilled = res.Spilled
 				switch {
 				case err == nil:
@@ -1554,6 +1673,7 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 					if onEvent != nil {
 						onEvent(event.NewToolResultEvent(call, failed))
 					}
+					settledOut, settledFailed = out, failed
 					return nil
 				}
 			}
@@ -1613,6 +1733,15 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 				return hitMediaLimit, err
 			}
 			return hitMediaLimit, apperror.New(408, "turn canceled", ctx.Err())
+		}
+		// The owner's PostToolUse hooks run after a call that succeeded,
+		// after its result is recorded and published (ADR-0023 §6). They
+		// cannot undo the call: a block's reason and any context wait for
+		// the one reminder the step appends before the next model call.
+		if ranTool.Name != "" && !settledFailed {
+			if ht := hookTurnFrom(ctx); ht != nil {
+				ht.toolPost(ctx, ranTool.Name, ranTool.Input, call.ID(), settledOut, onEvent)
+			}
 		}
 	}
 	return hitMediaLimit, nil

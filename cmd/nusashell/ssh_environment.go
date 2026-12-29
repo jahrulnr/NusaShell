@@ -48,9 +48,13 @@ func (e sshEnvironments) driver(ctx context.Context, targetID string) (appjob.En
 		root = sshHome
 	}
 	workspace := reposshworkspace.WithOwnerFiles(
-		reposshworkspace.Remote{Target: target.ID(), Connect: func(ctx context.Context) (reposshworkspace.Connection, error) {
-			return e.pool.Conn(ctx, target)
-		}},
+		reposshworkspace.Remote{
+			Target:  target.ID(),
+			Windows: func() bool { return e.pool.Windows(target.ID()) },
+			Connect: func(ctx context.Context) (reposshworkspace.Connection, error) {
+				return e.pool.Conn(ctx, target)
+			},
+		},
 		e.local.WorkspaceStore,
 		filepath.Join(e.storageDir, "uploads"), filepath.Join(e.storageDir, "conversations"))
 	commands := toolexec.Remote{Store: e.terminals, Connect: func(ctx context.Context) (*servicessh.Conn, error) {

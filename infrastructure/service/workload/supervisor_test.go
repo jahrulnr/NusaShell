@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 )
@@ -17,6 +18,7 @@ import (
 // testable without systemd.
 type fakeBackend struct {
 	probeErr     error
+	probes       int
 	probeMax     int64
 	hostMem      int64
 	cgroup       string
@@ -30,17 +32,22 @@ type fakeBackend struct {
 	allowSwaps   []string
 	calls        []string
 	argvOOM      []dservice.WorkloadOOM
+	ensureOOM    []dservice.WorkloadOOM
 }
 
 func (f *fakeBackend) Probe(memoryMax int64) error {
 	f.probeMax = memoryMax
+	f.probes++
 	return f.probeErr
 }
 func (f *fakeBackend) Argv(unit string, oom dservice.WorkloadOOM, argv []string) []string {
 	f.argvOOM = append(f.argvOOM, oom)
 	return append([]string{"fake-scope", unit, "--"}, argv...)
 }
-func (f *fakeBackend) EnsureSlice(unit string) error { return f.ensureErr }
+func (f *fakeBackend) EnsureSlice(unit string, oom dservice.WorkloadOOM) error {
+	f.ensureOOM = append(f.ensureOOM, oom)
+	return f.ensureErr
+}
 func (f *fakeBackend) SliceCgroup(unit string) (string, error) {
 	return f.cgroup, f.cgroupErr
 }
@@ -74,12 +81,11 @@ func (f *fakeBackend) RuntimeDir() string { return "/run/user/1000" }
 func newTestSupervisor(t *testing.T, b scopeBackend, memoryMax int64, mode dservice.WorkloadMode) *Supervisor {
 	t.Helper()
 	return &Supervisor{
-		log:        testLogger(),
-		backend:    b,
-		memoryMax:  memoryMax,
-		mode:       mode,
-		runtimeDir: "/run/user/1000",
-		leases:     map[*Lease]struct{}{},
+		log:       testLogger(),
+		backend:   b,
+		memoryMax: memoryMax,
+		mode:      mode,
+		leases:    map[*Lease]struct{}{},
 	}
 }
 
@@ -354,5 +360,154 @@ func TestLeaseStartFailsWhenSliceUnavailable(t *testing.T) {
 	l.Finish(nil)
 	if len(b.sliceStops) != 0 {
 		t.Fatalf("Finish stopped %d slices for a slice that never started", len(b.sliceStops))
+	}
+}
+
+// An unavailable supervisor names the host's diagnosis — Blocked() for the
+// API and the UI, and the block error's text for a model relaying it — and
+// a host fixed while the server runs recovers on the next ask, without a
+// restart.
+func TestUnavailableSupervisorCarriesTheBlockAndRecoversOnRecheck(t *testing.T) {
+	old := recheckInterval
+	recheckInterval = time.Millisecond
+	t.Cleanup(func() { recheckInterval = old })
+
+	block := dservice.WorkloadBlock{
+		Code:     dservice.WorkloadBlockCPUNotDelegated,
+		Message:  "systemd does not let nsaudit's services limit CPU use, so NusaShell will not start local commands.",
+		Commands: []string{"sudo systemctl restart user@1000.service"},
+		Note:     "The last command restarts user@1000.service.",
+	}
+	b := &fakeBackend{probeErr: &dservice.WorkloadBlockError{Block: block}}
+	var logs strings.Builder
+	s := newSupervisor(b, 64<<20, slog.New(slog.NewTextHandler(&logs, nil)))
+	if line := logs.String(); !strings.Contains(line, "code=cpu_not_delegated") {
+		t.Fatalf("startup log = %q, want the block code named", line)
+	}
+	if s.Mode() != dservice.WorkloadUnavailable {
+		t.Fatalf("mode = %v, want unavailable", s.Mode())
+	}
+	got := s.Blocked()
+	if got == nil || got.Code != dservice.WorkloadBlockCPUNotDelegated || len(got.Commands) != 1 {
+		t.Fatalf("Blocked = %+v, want the host's diagnosis", got)
+	}
+	if got == s.block {
+		t.Fatal("Blocked must answer a copy, not the supervisor's own block")
+	}
+	_, err := s.Lease(dservice.WorkloadEndsWhole)
+	if !errors.Is(err, dservice.ErrWorkloadUnavailable) {
+		t.Fatalf("lease = %v, want ErrWorkloadUnavailable", err)
+	}
+	if err.Error() != block.Message+" An administrator can fix this; the Terminal tab shows the commands." {
+		t.Fatalf("error text = %q, want the relayable sentence", err.Error())
+	}
+	if dservice.BlockedBy(err) == nil || dservice.BlockedBy(err).Code != dservice.WorkloadBlockCPUNotDelegated {
+		t.Fatalf("BlockedBy = %+v", dservice.BlockedBy(err))
+	}
+
+	// A burst of asks within the interval pays one probe, not one each.
+	before := b.probes
+	for range 5 {
+		if _, err := s.Lease(dservice.WorkloadEndsWhole); !errors.Is(err, dservice.ErrWorkloadUnavailable) {
+			t.Fatalf("lease while blocked = %v", err)
+		}
+	}
+	if b.probes-before > 1 {
+		t.Fatalf("probes in a burst = %d, want at most one", b.probes-before)
+	}
+
+	// The administrator applies the fix: the next ask probes again and the
+	// boundary comes up.
+	b.probeErr = nil
+	time.Sleep(3 * time.Millisecond)
+	l, err := s.Lease(dservice.WorkloadEndsWhole)
+	if err != nil || l == nil {
+		t.Fatalf("lease after the fix = %v, %v", l, err)
+	}
+	l.Finish(nil)
+	if s.Mode() != dservice.WorkloadHard || s.Blocked() != nil {
+		t.Fatalf("mode = %v block = %+v, want hard and no block", s.Mode(), s.Blocked())
+	}
+	// A hard supervisor is not probed again by Recheck.
+	probes := b.probes
+	s.Recheck()
+	if b.probes != probes {
+		t.Fatalf("Recheck probed a hard host: %d probes became %d", probes, b.probes)
+	}
+}
+
+// A blocked host is probed again on every list read and every launch: the
+// same diagnosis is logged once — an open Terminal pane must not fill the
+// log — a changed diagnosis is logged, and a recovery is announced.
+func TestUnavailableSupervisorLogsOnlyNewDiagnosesAndRecovery(t *testing.T) {
+	old := recheckInterval
+	recheckInterval = time.Millisecond
+	t.Cleanup(func() { recheckInterval = old })
+
+	cpu := dservice.WorkloadBlock{Code: dservice.WorkloadBlockCPUNotDelegated, Message: "cpu not delegated"}
+	mem := dservice.WorkloadBlock{Code: dservice.WorkloadBlockMemoryNotDelegated, Message: "memory not delegated"}
+	b := &fakeBackend{probeErr: &dservice.WorkloadBlockError{Block: cpu}}
+	var logs strings.Builder
+	s := newSupervisor(b, 64<<20, slog.New(slog.NewTextHandler(&logs, nil)))
+	count := func(sub string) int { return strings.Count(logs.String(), sub) }
+	if n := count("workload isolation unavailable"); n != 1 {
+		t.Fatalf("startup warnings = %d, want 1: %s", n, logs.String())
+	}
+	for range 3 {
+		time.Sleep(2 * time.Millisecond)
+		_, _ = s.Lease(dservice.WorkloadEndsWhole)
+		s.Recheck()
+	}
+	if n := count("workload isolation unavailable"); n != 1 {
+		t.Fatalf("recheck warnings = %d, want still 1 for the same diagnosis", n)
+	}
+	b.probeErr = &dservice.WorkloadBlockError{Block: mem}
+	time.Sleep(2 * time.Millisecond)
+	s.Recheck()
+	if n := count("workload isolation unavailable"); n != 2 {
+		t.Fatalf("changed-diagnosis warnings = %d, want 2", n)
+	}
+	if !strings.Contains(logs.String(), "code=memory_not_delegated") {
+		t.Fatalf("log = %s, want the new code named", logs.String())
+	}
+	b.probeErr = nil
+	time.Sleep(2 * time.Millisecond)
+	s.Recheck()
+	if n := count("workload isolation recovered"); n != 1 {
+		t.Fatalf("recovery lines = %d, want 1: %s", n, logs.String())
+	}
+	if s.Blocked() != nil || s.Mode() != dservice.WorkloadHard {
+		t.Fatalf("after recovery: mode %v block %+v", s.Mode(), s.Blocked())
+	}
+}
+
+// A probe error that names no block becomes the "other" code with the
+// failure as its sentence.
+func TestUnavailableSupervisorWrapsAnUnnamedFailureAsOther(t *testing.T) {
+	b := &fakeBackend{probeErr: errors.New("no user bus")}
+	s := newSupervisor(b, 64<<20, testLogger())
+	got := s.Blocked()
+	if got == nil || got.Code != dservice.WorkloadBlockOther {
+		t.Fatalf("Blocked = %+v, want other", got)
+	}
+	if !strings.Contains(got.Message, "no user bus") || len(got.Commands) != 0 {
+		t.Fatalf("block = %+v", got)
+	}
+	_, err := s.Lease(dservice.WorkloadEndsWhole)
+	if dservice.BlockedBy(err) == nil || err.Error() != got.Message {
+		t.Fatalf("error = %v, want the block's sentence alone (no commands)", err)
+	}
+}
+
+// A nil supervisor has no diagnosis: callers pass it through unchanged.
+func TestNilSupervisorBlockedIsNil(t *testing.T) {
+	var s *Supervisor
+	if s.Blocked() != nil {
+		t.Fatal("nil supervisor must read as unblocked")
+	}
+	s.Recheck()
+	l, err := s.Lease(dservice.WorkloadEndsWhole)
+	if l != nil || err != nil {
+		t.Fatalf("nil supervisor lease = %v, %v", l, err)
 	}
 }

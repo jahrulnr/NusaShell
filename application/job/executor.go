@@ -1,6 +1,7 @@
 package job
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 
@@ -152,6 +153,16 @@ func (harnessExec) edit(ctx context.Context, d Deps, j *Edit, conv *aggregate.Co
 		}
 		workspace = root
 	}
+	// The owner's UserPromptSubmit hooks judge an edited message like a sent
+	// one, before the rewrite is stored (ADR-0023 §6): a block changes
+	// nothing and ends the edit with the hook's reason. One snapshot then
+	// serves the rest of the turn runTurn starts.
+	ctx = d.bindHooks(ctx, convID, model.ID(), TurnWorkspace(conv, driver), driver.Machine())
+	if ht := hookTurnFrom(ctx); ht != nil {
+		if herr := ht.userPrompt(ctx, j.Input.Text, onEvent); herr != nil {
+			return herr
+		}
+	}
 	if err := d.Convs.RewriteFrom(ctx, convID, j.MsgID, j.Input); err != nil {
 		return err
 	}
@@ -272,6 +283,15 @@ func (agentExec) snapshot(conv *aggregate.Conversation, _, askedModel string) Ac
 
 func (agentExec) edit(ctx context.Context, d Deps, j *Edit, conv *aggregate.Conversation, driver EnvironmentDriver, sealed bool, prevAgent, prevSession string, onEvent event.TurnEventHandler) error {
 	convID := j.ConvID()
+	// The owner's UserPromptSubmit hooks judge an edited message like a sent
+	// one, before the rewrite is stored (ADR-0023 §6, §8): a block changes
+	// nothing and ends the edit with the hook's reason.
+	ctx = d.bindHooks(ctx, convID, cmp.Or(j.ModelID, conv.ModelID()), TurnWorkspace(conv, driver), driver.Machine())
+	if ht := hookTurnFrom(ctx); ht != nil {
+		if herr := ht.userPrompt(ctx, j.Input.Text, onEvent); herr != nil {
+			return herr
+		}
+	}
 	if err := d.Convs.RewriteFrom(ctx, convID, j.MsgID, j.Input); err != nil {
 		return err
 	}
@@ -298,12 +318,30 @@ func (agentExec) edit(ctx context.Context, d Deps, j *Edit, conv *aggregate.Conv
 }
 
 func (agentExec) resume(ctx context.Context, d Deps, j *Resume, conv *aggregate.Conversation, driver EnvironmentDriver, onEvent event.TurnEventHandler) error {
-	last := conv.Last()
+	// Hook reminders stored after the owner's message are not the message:
+	// the trailing harness reminders are skipped to find it, and those lines
+	// are sent again after it (ADR-0023 §8).
+	msgs := conv.Messages()
+	idx := len(msgs) - 1
+	for idx >= 0 && msgs[idx].Role() == enum.RoleUser && msgs[idx].Reminder() {
+		idx--
+	}
+	if idx < 0 {
+		return apperror.New(409, "nothing to retry — send a new message to the agent", nil)
+	}
+	last := msgs[idx]
 	if last.Role() != enum.RoleUser || !(last.Editable() || last.Chat().Set()) {
 		return apperror.New(409, "nothing to retry — send a new message to the agent", nil)
 	}
+	var again []entity.Message
+	for _, m := range msgs[idx+1:] {
+		if m.Role() == enum.RoleUser && m.Reminder() {
+			again = append(again, m)
+		}
+	}
 	j.fact.dispatched("", "", false)
-	if err := d.runAgentTurn(releasePause(ctx), j.ConvID(), conv, driver, *last, onEvent, j.mailbox(), j.Opts.Origin, ""); err != nil {
+	ctx = withHookResend(releasePause(ctx), again)
+	if err := d.runAgentTurn(ctx, j.ConvID(), conv, driver, last, onEvent, j.mailbox(), j.Opts.Origin, ""); err != nil {
 		return err
 	}
 	return d.Convs.Save(ctx, conv)

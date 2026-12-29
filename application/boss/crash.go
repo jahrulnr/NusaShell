@@ -24,7 +24,8 @@ const (
 // reportUnclean tells NusaBoss that the previous process never shut down. On
 // the same host boot NusaShell itself died — killed, out of memory, or a
 // crash; across a reboot the host went down under it. Either way turns that
-// were running were cut, so it is urgent.
+// were running were cut. A reboot the host's own records call planned is a
+// routine record for the heartbeat; anything else is urgent.
 func (a *App) reportUnclean(ctx context.Context, prev drepo.BossRun) {
 	a.mu.Lock()
 	boot := a.run.BootAt
@@ -36,13 +37,19 @@ func (a *App) reportUnclean(ctx context.Context, prev drepo.BossRun) {
 	}
 	down := started.Sub(when).Round(time.Second)
 	hostDown := !boot.IsZero() && !prev.BootAt.IsZero() && absDuration(boot.Sub(prev.BootAt)) > sameBoot
+	planned := hostDown && a.hostShutdownPlanned(ctx, prev.BootAt)
 	var ev valueobject.SystemEvent
 	var b strings.Builder
-	if hostDown {
+	switch {
+	case planned:
+		ev = valueobject.NewSystemEvent("host.planned_restart", SourceNusaShell, enum.EventRoutine,
+			"The host restarted as planned while NusaShell was running")
+		fmt.Fprintf(&b, "The host's own records show the shutdown was initiated — a user restart, an OS update, or a planned stop — not a crash or power loss. This platform gives NusaShell no graceful-stop path, so it was cut off anyway (booted %s).\n", boot.Format(time.RFC3339))
+	case hostDown:
 		ev = valueobject.NewSystemEvent("host.unexpected_shutdown", SourceNusaShell, enum.EventUrgent,
 			"The host went down while NusaShell was running")
 		fmt.Fprintf(&b, "The host rebooted (booted %s) while NusaShell was running, without shutting NusaShell down first: a power loss, a hard reset, a kernel panic, or a reboot that skipped the service stop.\n", boot.Format(time.RFC3339))
-	} else {
+	default:
 		ev = valueobject.NewSystemEvent("nusashell.unclean_exit", SourceNusaShell, enum.EventUrgent,
 			"NusaShell stopped without shutting down")
 		b.WriteString("The previous NusaShell process ended without its shutdown: it crashed, ran out of memory, or was killed (SIGKILL, a container stop past its grace period, a closed terminal).\n")
@@ -53,10 +60,33 @@ func (a *App) reportUnclean(ctx context.Context, prev drepo.BossRun) {
 	if !when.IsZero() {
 		fmt.Fprintf(&b, "Last sign of life: %s (about %s before this start).\n", when.Format(time.RFC3339), down)
 	}
+	if planned {
+		b.WriteString("\nTurns that were running then were interrupted. Check whether any need resuming — this is a record, not an alarm.\n")
+		// Routine like a quiet crash record: the incident stays open for the
+		// next heartbeat instead of costing a turn now.
+		a.note(ev)
+		a.save(ctx)
+		return
+	}
 	b.WriteString("\nTurns that were running then were cut off. Find the cause from evidence — the host crash log, the NusaShell log, the threads that were busy — and say whether anything the owner started needs to be resumed.\n")
 	if _, err := a.Emit(ctx, ev, b.String()); err != nil {
 		a.log.Warn("the unclean exit was not delivered to NusaBoss", "error", err)
 	}
+}
+
+// hostShutdownPlanned reports whether the host's own records say the shutdown
+// that ended the previous boot was initiated — a user, a process, or the OS —
+// rather than a crash or power loss. No evidence keeps the unsafe answer.
+func (a *App) hostShutdownPlanned(ctx context.Context, since time.Time) bool {
+	if a.shutdowns == nil {
+		return false
+	}
+	ending, err := a.shutdowns.Ending(ctx, since, a.now())
+	if err != nil {
+		a.log.Debug("the host shutdown log could not be read", "error", err)
+		return false
+	}
+	return ending == dservice.ShutdownPlanned
 }
 
 func absDuration(d time.Duration) time.Duration {

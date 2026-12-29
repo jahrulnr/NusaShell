@@ -28,6 +28,7 @@ import { Memory } from './memory.js';
 import { Skills } from './skills.js';
 import { WebSearch } from './websearch.js';
 import { Plugins } from './plugins.js';
+import { Hooks } from './hooks.js';
 import { Computer } from './computer.js';
 import { SSHMachines } from './sshmachines.js';
 import { DesktopPet } from './pet.js';
@@ -65,6 +66,7 @@ export const SECTION_GROUPS = [
     { id: 'memory', label: 'Memory', icon: 'layers', desc: 'What threads remember' },
     { id: 'skills', label: 'Skills', icon: 'file', desc: 'Who may change each skill' },
     { id: 'plugins', label: 'Plugins', icon: 'plug', desc: 'Skills, commands, and tools' },
+    { id: 'hooks', label: 'Hooks', icon: 'terminal', desc: 'Commands run at fixed points of a turn' },
     { id: 'computer', label: 'Computer use', icon: 'fit', desc: 'See the screen, click, and type' },
     { id: 'ssh', label: 'SSH machines', icon: 'server', desc: 'Where threads can work over SSH' },
   ] },
@@ -232,6 +234,7 @@ export function SettingsView() {
         ${section === 'memory' && html`<${Memory} arg=${s.route.arg} />`}
         ${!hidden && section === 'skills' && html`<${Skills} arg=${s.route.arg} />`}
         ${section === 'plugins' && html`<${Plugins} />`}
+        ${section === 'hooks' && html`<${Hooks} />`}
         ${section === 'computer' && html`<${Computer} />`}
         ${section === 'ssh' && html`<${SSHMachines} />`}
         ${section === 'web' && html`<${WebSearch} />`}

@@ -36,3 +36,13 @@ type ShellCommand struct {
 type Shells interface {
 	Open(ctx context.Context, cmd ShellCommand, cols, rows int) (Shell, error)
 }
+
+// WorkloadReporter is a Shells whose host bounds local launches inside a
+// workload boundary: Blocked answers why it cannot right now (nil when it
+// can), and Recheck probes the host again so a machine fixed while the
+// server runs recovers without a restart. A Shells without it is treated
+// as unblocked.
+type WorkloadReporter interface {
+	Blocked() *WorkloadBlock
+	Recheck()
+}

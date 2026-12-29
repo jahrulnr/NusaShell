@@ -7,7 +7,7 @@ import { api, errorText } from '../lib/api.js';
 import { useLiveRead } from '../lib/freshness.js';
 import { Icon } from './icons.js';
 import { ReferenceMenuItem, ReferenceSource } from './reference-source.js';
-import { cx, Button, Card, Dialog, EmptyState, ErrorBlock, Field, IconButton, Popover, Section, Spinner, TabIntro, TextInput, Toggle, TextArea } from './ui.js';
+import { cx, Button, Card, CommandsBlock, Dialog, EmptyState, ErrorBlock, Field, IconButton, Popover, Section, Spinner, TabIntro, TextInput, Toggle, TextArea } from './ui.js';
 
 // RefMenu is the hover "more" a server row carries for its one action —
 // the same popover the Files rows use. The button hides until the wrapper
@@ -160,8 +160,16 @@ function ServerDialog({ server: s, onClose, onSaved }) {
   </${Dialog}>`;
 }
 
+// reasonClause is the why of an unusable browser as a sentence's clause:
+// the server's line without its own trailing full stop, so the sentence
+// adds exactly one.
+const reasonClause = (reason) => String(reason || '').replace(/\.+$/, '');
+
 // BrowserSetup shows the Chrome the threads' browser runs, or installs
-// one: the one dependency the binary cannot carry.
+// one: the one dependency the binary cannot carry. A browser that was
+// found but cannot start is explained before the ways to install one, and
+// a method NusaShell cannot run on this host shows its commands for an
+// administrator instead of a button.
 export function BrowserSetup() {
   const [offer, setOffer] = useState({ status: 'loading' });
   const [busy, setBusy] = useState('');
@@ -180,6 +188,9 @@ export function BrowserSetup() {
     } catch (e) { setFailure({ error: errorText(e), log: '' }); }
     setBusy('');
   };
+  const recheck = async () => { setBusy('check'); setFailure(null); await load(); setBusy(''); };
+  const unusable = offer.unusable || [];
+  const primary = (offer.methods || []).find((m) => m.canRun);
   return html`<${Section} title="Browser" desc="The Chrome or Chromium that threads drive with the browser tools.">
     <div class="rounded-xl border border-line bg-panel">
       ${offer.status === 'loading' && html`<div class="px-4 py-3 flex items-center gap-2 text-muted text-sm"><${Spinner} size=${12} /> Looking for a browser…</div>`}
@@ -189,17 +200,28 @@ export function BrowserSetup() {
         <div class="flex-1 min-w-0 text-sm font-mono truncate" title=${offer.execPath}>${offer.execPath}</div>
       </div>`}
       ${offer.status === 'ready' && offer.missing && html`<div class="px-4 py-3 flex flex-col gap-3">
-        <div class="flex items-start gap-2 text-sm"><${Icon} name="alert" size=${14} class="text-warn mt-0.5 shrink-0" />
-          <span>No Chrome or Chromium found, so threads cannot use a browser. Searched ${offer.searched}.</span></div>
-        ${offer.methods.map((m) => html`<div key=${m.id} class="flex items-center gap-3 rounded-lg border border-line px-3 py-2">
-          <div class="flex-1 min-w-0">
-            <div class="text-sm font-medium">${m.label}${m.needsRoot ? ' (needs root)' : ''}</div>
-            <div class="text-xs text-muted font-mono break-all">${m.detail}</div>
+        ${unusable.length > 0
+          ? unusable.map((u) => html`<div key=${u.path} class="flex items-start gap-2 text-sm"><${Icon} name="alert" size=${14} class="text-warn mt-0.5 shrink-0" />
+              <span class="min-w-0">Found <span class="font-mono break-all">${u.path}</span>, but it cannot start: ${reasonClause(u.reason)}.</span></div>`)
+          : html`<div class="flex items-start gap-2 text-sm"><${Icon} name="alert" size=${14} class="text-warn mt-0.5 shrink-0" />
+              <span>No Chrome or Chromium found, so threads cannot use a browser. Searched ${offer.searched}.</span></div>`}
+        ${(offer.methods || []).map((m) => html`<div key=${m.id} class="flex flex-col gap-2 rounded-lg border border-line px-3 py-2">
+          <div class="flex items-center gap-3">
+            <div class="flex-1 min-w-0">
+              <div class="text-sm font-medium">${m.label}${m.needsRoot ? ' (needs root)' : ''}</div>
+              <div class="text-xs text-muted font-mono break-all">${m.detail}</div>
+            </div>
+            ${m.canRun && html`<${Button} kind=${m === primary ? 'primary' : 'default'} busy=${busy === m.id} disabled=${!!busy && busy !== m.id} onClick=${() => install(m)}>Install</${Button}>`}
           </div>
-          <${Button} kind=${m === offer.methods[0] ? 'primary' : 'default'} busy=${busy === m.id} disabled=${!!busy && busy !== m.id} onClick=${() => install(m)}>Install</${Button}>
+          ${!m.canRun && m.commands?.length > 0 && html`<${CommandsBlock} commands=${m.commands} />`}
         </div>`)}
-        <p class="text-xs text-muted">${offer.methods.length ? 'Or install' : 'Install'} Chrome or Chromium yourself, then put it on PATH or set <code>browser.exec</code>.${offer.proot ? ' Under proot only a package manager works (there is no linux/arm64 Chrome build).' : ''}</p>
-        ${busy && html`<p class="text-xs text-muted">This can take a few minutes; keep this page open.</p>`}
+        ${offer.guide && html`<p class="text-xs text-muted">${offer.guide}</p>`}
+        ${offer.commands?.length > 0 && html`<${CommandsBlock} commands=${offer.commands} />`}
+        <div class="flex items-center gap-2">
+          <${Button} kind="ghost" busy=${busy === 'check'} disabled=${!!busy} onClick=${recheck}>Check again</${Button}>
+        </div>
+        <p class="text-xs text-muted">${offer.methods?.length ? 'Or install' : 'Install'} Chrome or Chromium yourself, then put it on PATH or set <code>browser.exec</code>.${offer.proot ? ' Under proot only a package manager works (there is no linux/arm64 Chrome build).' : ''}</p>
+        ${busy && busy !== 'check' && html`<p class="text-xs text-muted">This can take a few minutes; keep this page open.</p>`}
         ${failure && html`<div class="rounded-lg border border-bad/40 p-3 text-sm">
           <div class="text-bad">${failure.error}</div>
           ${failure.log && html`<pre class="mt-2 max-h-48 overflow-auto text-2xs text-muted whitespace-pre-wrap">${failure.log}</pre>`}

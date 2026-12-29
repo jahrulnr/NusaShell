@@ -73,13 +73,33 @@ func TestStart(t *testing.T) {
 			{"172.32.0.1", "https://172.32.0.1"},
 			{"169.254.1.1", "http://169.254.1.1"},
 			{"8.8.8.8", "https://8.8.8.8"},
-			{"nas", "http://nas"},
 			{"printer.local", "http://printer.local"},
 			{"nas.lan", "http://nas.lan"},
 			{"gitlab.telkomsel.co.id/x", "https://gitlab.telkomsel.co.id/x"},
 			{"example.com", "https://example.com"},
 			{"http://192.168.1.10", "http://192.168.1.10"},
 			{"https://nas", "https://nas"},
+		} {
+			app, b := newApp()
+			if err := app.Start(ctx, "c_1", tc.in); err != nil {
+				t.Fatalf("%s: %v", tc.in, err)
+			}
+			if got := b.session.loads; len(got) != 1 || got[0].URL != tc.want {
+				t.Fatalf("%s: navigated = %v, want %s", tc.in, got, tc.want)
+			}
+		}
+	})
+
+	t.Run("searches ordinary text and bare single-label names", func(t *testing.T) {
+		for _, tc := range []struct{ in, want string }{
+			{"huggingface", "https://www.google.com/search?q=huggingface"},
+			{"nas", "https://www.google.com/search?q=nas"},
+			{"nas:8080/docs", "https://www.google.com/search?q=nas%3A8080%2Fdocs"},
+			{"  Hugging Face & tools  ", "https://www.google.com/search?q=Hugging+Face+%26+tools"},
+			{"site:example.com", "https://www.google.com/search?q=site%3Aexample.com"},
+			{"person@example.com", "https://www.google.com/search?q=person%40example.com"},
+			{"docs about https://example.com", "https://www.google.com/search?q=docs+about+https%3A%2F%2Fexample.com"},
+			{"999.999.999.999", "https://www.google.com/search?q=999.999.999.999"},
 		} {
 			app, b := newApp()
 			if err := app.Start(ctx, "c_1", tc.in); err != nil {

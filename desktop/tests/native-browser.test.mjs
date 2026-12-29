@@ -206,6 +206,7 @@ const placeBrowser = async (host, options = {}) => {
       sendCommand: (method, params) => {
         sent.push([method, params]);
         if (method === 'Page.addScriptToEvaluateOnNewDocument') return Promise.resolve({ identifier: `cdp-${++scriptSeq}` });
+        if (method === 'Page.captureScreenshot') return Promise.resolve({ data: Buffer.from('devtools-frame').toString('base64') });
         return Promise.resolve({ cssLayoutViewport: { clientWidth: 1000, clientHeight: 600 } });
       },
     },
@@ -2086,6 +2087,36 @@ test('an on-screen capture is a single attempt and an empty frame fails at once'
   assert.equal(calls, 1, 'the on-screen capture retried');
   assert.equal(view.parent, host, 'the on-screen capture moved the view');
   assert.equal(boundsCalls.length, boundsBefore, 'the on-screen capture changed the bounds');
+});
+
+test('a page drawn at a scale is captured by DevTools, not by capturePage', async () => {
+  // Fit to the pane, page zoom, and window zoom each draw the page at a scale.
+  const cases = [
+    ['fit', { responsive: false, width: 810, height: 1440 }, 100, 1],
+    ['page zoom', { responsive: true, width: 1000, height: 600 }, 200, 1],
+    ['window zoom', { responsive: false, width: 400, height: 300 }, 100, 1.5],
+  ];
+  for (const [name, device, zoom, windowZoom] of cases) {
+    const { browser, opened, sent, ctl } = await placeBrowser();
+    const slot = slotFor(opened.tabId);
+    browser.place(slot, windowZoom);
+    await browser.device({ roomId: 'room-a', tabId: opened.tabId, dpr: 1, mobile: false, touch: false, userAgent: '', ...device, zoom });
+    browser.place(slot, windowZoom);
+    await new Promise((resolve) => setImmediate(resolve));
+    ctl.captureCount = 0;
+    sent.length = 0;
+    const shot = await browser.screenshot({ roomId: 'room-a', tabId: opened.tabId, format: 'jpeg' });
+    assert.deepEqual(shot, { data: Buffer.from('devtools-frame'), mimeType: 'image/jpeg' }, name);
+    assert.deepEqual(sent.filter(([method]) => method === 'Page.captureScreenshot'),
+      [['Page.captureScreenshot', { format: 'jpeg', quality: 75 }]], name);
+    assert.equal(ctl.captureCount, 0, `${name}: capturePage ran on a scaled page`);
+
+    browser.place({ ...slot, covered: true }, windowZoom);
+    await settleCover();
+    assert.ok(ctl.programs.some((p) => p.includes(Buffer.from('devtools-frame').toString('base64'))),
+      `${name}: the still behind a menu is not the whole page`);
+    assert.equal(ctl.captureCount, 0, `${name}: the still came from capturePage`);
+  }
 });
 
 test('a hidden host stashes captures while a minimized one stays on screen', async () => {

@@ -9,6 +9,8 @@ import (
 	"os/user"
 	"strings"
 	"time"
+
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 )
 
 // tasksched is the Service over the Windows Task Scheduler — the
@@ -445,6 +447,18 @@ func (s tasksched) ActiveElsewhere(name string) bool {
 	pid := s.MainPID(name)
 	return pid != 0 && pid != os.Getpid()
 }
+
+// StartsAt: the registration is a logon task — it starts when the user
+// signs in.
+func (tasksched) StartsAt() string { return "login" }
+
+// RestartsOnExit: the task has no restart-on-failure setting, so an exit
+// stays exited.
+func (tasksched) RestartsOnExit(string) bool { return false }
+
+// WorkloadBlock: Windows bounds workloads with Job Objects, not cgroup
+// delegation, so there is nothing to diagnose here.
+func (tasksched) WorkloadBlock() *dservice.WorkloadBlock { return nil }
 
 // PersistAcrossLogout: a logon task lives and dies with the user's
 // session — Task Scheduler has no linger equivalent short of a

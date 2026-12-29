@@ -421,9 +421,12 @@ not-found view (`MissingView`).
   login — and an untrusted certificate is a "Your connection is not
   private" card with Dismiss and Trust and reload; both are
   panel-scoped overlays, not the app Dialog. The address bar suggests
-  pages the session's profile visited (recent on focus, matching while
-  typing; arrows and Enter pick, Esc closes), and so does the start
-  form. **Console** opens a drawer under the live view with the page's
+  pages the session's profile visited (recent on focus; each typed word
+  can match the title or URL; arrows and Enter pick, Esc closes), and so
+  does the start form. Without a picked suggestion, the server opens
+  domains, IPs, `localhost`, and explicit HTTP(S) addresses directly, or
+  sends plain text to Google. Use `http://my-container` for a single-label
+  Docker hostname. **Console** opens a drawer under the live view with the page's
   log, polled every 2 s and starting over with each page, and a prompt
   that runs JavaScript in the page (Enter runs, Shift+Enter adds a
   line, ↑/↓ recall). When the agent clicks, hovers, or scrolls, a

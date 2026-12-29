@@ -41,6 +41,7 @@ type AgentApp struct {
 	installations drepo.AgentInstallations
 	packages      dservice.AgentPackages
 	updates       *updateState
+	installs      *installState
 	log           *slog.Logger
 	mu            sync.Mutex
 }
@@ -63,7 +64,7 @@ func New(agents drepo.Agent, rt dservice.AgentRuntime, detector dservice.AgentDe
 		log = slog.Default()
 	}
 	app := &AgentApp{agents: agents, runtime: rt, detector: detector, hostOS: runtime.GOOS, probeDeadline: ProbeDeadline,
-		updates: newUpdateState(), log: log.With("component", "agents")}
+		updates: newUpdateState(), installs: newInstallState(), log: log.With("component", "agents")}
 	for _, opt := range opts {
 		opt(app)
 	}
@@ -481,10 +482,27 @@ func (app *AgentApp) ImportDetected(ctx context.Context) ([]View, error) {
 	return added, nil
 }
 
-// Catalog answers the first-run wizard: the curated harnesses plus the
-// platform whose install step applies to this machine.
+// Catalog answers the first-run wizard: the curated harnesses as they
+// stand on this host — the install command for its platform, the detected
+// command, and any install NusaShell is running — plus the platform itself.
 func (app *AgentApp) Catalog() Catalog {
-	return Catalog{HostPlatform: PlatformOf(app.hostOS), Entries: List()}
+	platform := PlatformOf(app.hostOS)
+	detected := map[string]string{}
+	if app.detector != nil {
+		for _, c := range app.detector.Detect() {
+			detected[c.ID] = c.Command
+		}
+	}
+	entries := make([]CatalogEntry, 0, len(List()))
+	for _, e := range List() {
+		entries = append(entries, CatalogEntry{
+			HarnessEntry:   e,
+			InstallCommand: e.Install.For(platform),
+			Command:        detected[e.ID],
+			Status:         app.installs.view(e.ID),
+		})
+	}
+	return Catalog{HostPlatform: platform, Entries: entries}
 }
 
 // Model is one model an agent offers, for the picker.
@@ -728,6 +746,12 @@ func (app *AgentApp) SignIn(ctx context.Context, id, methodID string, cols, rows
 	sh, err := shells.Open(ctx, cmd, cols, rows)
 	if err != nil {
 		app.updates.endSignIn(id)
+		// A host whose workload boundary is unavailable refuses like the
+		// owner's terminal does: 503 workload_unavailable with the block,
+		// so the sign-in dialog can say why instead of a generic failure.
+		if block := dservice.BlockedBy(err); block != nil {
+			return nil, apperror.NewCodedExtra(503, "workload_unavailable", block.Message, map[string]any{"blocked": *block}, dservice.ErrWorkloadUnavailable)
+		}
 		return nil, apperror.New(500, "could not start the sign-in command", err)
 	}
 	return &signIn{Shell: sh, done: func() { app.runtime.Reload(id) }, release: func() { app.updates.endSignIn(id) }}, nil

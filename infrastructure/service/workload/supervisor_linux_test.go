@@ -5,6 +5,7 @@ package workload
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,7 +17,22 @@ import (
 	"time"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
+
+// TestMain makes the test binary double as `nusashell workload-exec`: an
+// own-cgroup launch goes through /proc/self/exe, which in a test is the
+// test binary.
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "workload-exec" {
+		if err := system.RunWorkloadExec(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "nusashell workload-exec:", err)
+			os.Exit(126)
+		}
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
 
 // newRealScopeSupervisor builds a supervisor on unique scratch slices —
 // a shared slice for the CPU quota and an instance slice for the memory
@@ -38,7 +54,7 @@ func newRealScopeSupervisor(t *testing.T, memoryMax int64, existingQuota string)
 			t.Skipf("test slice unavailable: %v (%s)", err, out)
 		}
 	}
-	sup := newSupervisor(linuxBackend{shared: shared, instance: instance}, memoryMax, nil)
+	sup := newSupervisor(systemdBackend{shared: shared, instance: instance}, memoryMax, nil)
 	t.Cleanup(sup.Close)
 	if sup.Mode() != dservice.WorkloadHard {
 		t.Skipf("workload scopes unavailable on this host: %v", sup.probeErr)
@@ -403,7 +419,7 @@ func TestSupervisorRealCloseReleasesInstanceSlice(t *testing.T) {
 // OOMPolicy for each domain value and no memory properties — the bound
 // lives on the instance slice, not the scope.
 func TestArgvCarriesOOMPolicy(t *testing.T) {
-	b := linuxBackend{shared: "nswork-shared.slice", instance: "nswork-shared-test.slice"}
+	b := systemdBackend{shared: "nswork-shared.slice", instance: "nswork-shared-test.slice"}
 	for _, tc := range []struct {
 		oom  dservice.WorkloadOOM
 		want string
@@ -528,5 +544,80 @@ func TestSupervisorRealScopeKeepsShellExpansions(t *testing.T) {
 	}
 	if got, want := out.String(), "dir file default\npid\n"; got != want {
 		t.Fatalf("output = %q, want %q", got, want)
+	}
+}
+
+// The linux backend picks the host boundary by the manager rule — systemd
+// scopes when a user manager answers, NusaShell's own cgroup tree when
+// none does — and every later call goes to the backend it picked.
+func TestLinuxBackendPicksByManagerRule(t *testing.T) {
+	old := managerReachable
+	defer func() { managerReachable = old }()
+	for _, tc := range []struct {
+		name      string
+		reachable bool
+	}{
+		{"a user manager answers", true},
+		{"no user manager", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			managerReachable = func() bool { return tc.reachable }
+			sys := &fakeBackend{hostMem: 111}
+			own := &fakeBackend{hostMem: 222}
+			picked, other := sys, own
+			if !tc.reachable {
+				picked, other = own, sys
+			}
+			b := &linuxBackend{systemd: sys, own: own}
+			if got := b.HostMemory(); got != picked.hostMem {
+				t.Fatalf("HostMemory = %d, want the picked backend's %d", got, picked.hostMem)
+			}
+			if err := b.Probe(100); err != nil {
+				t.Fatalf("Probe: %v", err)
+			}
+			if picked.probes != 1 || other.probes != 0 {
+				t.Fatalf("probes = picked %d, other %d; want the picked backend probed once", picked.probes, other.probes)
+			}
+			b.Argv("nswork-1-a", dservice.WorkloadEndsWhole, []string{"true"})
+			if len(picked.argvOOM) != 1 || len(other.argvOOM) != 0 {
+				t.Fatalf("Argv reached picked %d times, other %d times", len(picked.argvOOM), len(other.argvOOM))
+			}
+		})
+	}
+}
+
+// The own-cgroup backend launches through the workload-exec helper and
+// injects no environment variable — the systemd runtime dir is not its
+// business, and the scrubbed environment reaches the workload as it was.
+func TestCgroupBackendArgvAndEnvironment(t *testing.T) {
+	root := "/sys/fs/cgroup/x/" + "nusashellworkloads"
+	b := &cgroupBackend{instance: "abc12345", leaseRoot: filepath.Join(root, "abc12345")}
+	argv := b.Argv("nswork-1-a", dservice.WorkloadEndsWhole, []string{"sh", "-c", "true"})
+	want := []string{"/proc/self/exe", "workload-exec", filepath.Join(b.leaseRoot, "nswork-1-a"), "--", "sh", "-c", "true"}
+	if !slices.Equal(argv, want) {
+		t.Fatalf("Argv = %q, want %q", argv, want)
+	}
+	if got := b.RuntimeDir(); got != "" {
+		t.Fatalf("RuntimeDir = %q, want empty", got)
+	}
+	s := newTestSupervisor(t, b, 100, dservice.WorkloadHard)
+	l, err := s.Lease(dservice.WorkloadEndsWhole)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Finish(nil)
+	cmd := exec.Command("sh", "-c", "echo hi")
+	cmd.Env = []string{"PATH=/usr/bin"}
+	l.applyScope(cmd, b)
+	if cmd.Path != "/proc/self/exe" {
+		t.Fatalf("cmd.Path = %q, want the workload-exec helper", cmd.Path)
+	}
+	if len(cmd.Args) != 7 || cmd.Args[0] != "/proc/self/exe" || cmd.Args[1] != "workload-exec" ||
+		cmd.Args[2] != filepath.Join(b.leaseRoot, l.unit) || cmd.Args[3] != "--" ||
+		cmd.Args[4] != "sh" || cmd.Args[5] != "-c" || cmd.Args[6] != "echo hi" {
+		t.Fatalf("wrapped argv = %q, want the helper, the lease cgroup and the command", cmd.Args)
+	}
+	if !slices.Equal(cmd.Env, []string{"PATH=/usr/bin"}) {
+		t.Fatalf("own-cgroup env = %v, want the workload environment untouched", cmd.Env)
 	}
 }

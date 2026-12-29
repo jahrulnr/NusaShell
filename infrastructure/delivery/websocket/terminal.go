@@ -69,6 +69,28 @@ func (h *TerminalHandler) problem(c *gin.Context, status int, code, detail strin
 	c.AbortWithStatusJSON(status, dtransport.NewProblem(status, code, detail))
 }
 
+// fail answers a refused open with the problem body the contract classes
+// the error into — a blocked host is 503 workload_unavailable — and any
+// display-safe extra fields the error carries beside detail: the blocked
+// diagnosis rides there, the same object the terminal list carries.
+func (h *TerminalHandler) fail(c *gin.Context, err error) {
+	status, code, detail := dtransport.ClassifyError(err)
+	body := dtransport.NewProblem(status, code, detail)
+	payload := gin.H{"type": body.Type, "title": body.Title, "status": body.Status, "code": body.Code}
+	if detail != "" {
+		payload["detail"] = detail
+	}
+	for key, value := range apperror.ExtraFields(err) {
+		switch key {
+		case "type", "title", "status", "code", "detail":
+		default:
+			payload[key] = value
+		}
+	}
+	c.Header("Content-Type", "application/problem+json")
+	c.AbortWithStatusJSON(status, payload)
+}
+
 // Serve is the gin handler for GET /api/conversations/:id/terminal and
 // GET /api/terminal (a draft's projectId or workspace). ?session=<id>
 // reattaches a live session — its scrollback replays, then output
@@ -96,8 +118,7 @@ func (h *TerminalHandler) Serve(c *gin.Context) {
 	defer cancel()
 	view, err := h.svc.OpenTerminal(ctx, p, c.Query("cwd"), clampSize(cols, 80), clampSize(rows, 24), strings.TrimSpace(c.Query("session")))
 	if err != nil {
-		status := apperror.As(err).StatusCode()
-		h.problem(c, status, "invalid_argument", apperror.As(err).Error())
+		h.fail(c, err)
 		return
 	}
 	h.pumpView(ctx, cancel, c, view)
@@ -116,8 +137,7 @@ func (h *TerminalHandler) ServeSignIn(c *gin.Context) {
 	defer cancel()
 	sh, err := h.agents.SignIn(ctx, c.Param("id"), c.Query("methodId"), clampSize(cols, 80), clampSize(rows, 24))
 	if err != nil {
-		ae := apperror.As(err)
-		h.problem(c, ae.StatusCode(), "invalid_argument", ae.Error())
+		h.fail(c, err)
 		return
 	}
 	h.pump(ctx, cancel, c, sh, terminalMessage{Type: "ready"}, "The sign-in")

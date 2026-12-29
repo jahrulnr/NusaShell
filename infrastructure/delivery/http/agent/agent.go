@@ -47,6 +47,12 @@ type Service interface {
 	UpdateStatus(ctx context.Context, id string) (appagent.UpdateStatus, error)
 	// StartUpdate accepts an explicit install of the available update.
 	StartUpdate(ctx context.Context, id string) (appagent.UpdateStatus, error)
+	// StartInstall runs a catalog harness's installer for this host's
+	// platform in the background; the answer is the install's standing.
+	StartInstall(ctx context.Context, id string) (appagent.InstallStatus, error)
+	// CancelInstall stops a running catalog install and answers its
+	// standing once the run has ended.
+	CancelInstall(ctx context.Context, id string) (appagent.InstallStatus, error)
 }
 
 // Register mounts the routes under /api. A nil service registers nothing.
@@ -58,6 +64,8 @@ func Register(api *gin.RouterGroup, svc Service) {
 	api.GET("/agents", s.list)
 	api.GET("/agents/detect", s.detect)
 	api.GET("/agents/catalog", s.catalog)
+	api.POST("/agents/catalog/:id/install", s.startInstall)
+	api.DELETE("/agents/catalog/:id/install", s.cancelInstall)
 	api.POST("/agents/import", s.importDetected)
 	api.POST("/agents/probe", s.probe)
 	api.GET("/agents/:id", s.get)
@@ -156,35 +164,20 @@ func (s *server) delete(c *gin.Context) {
 	c.Status(204)
 }
 
-// catalogInstallStepView is one platform's install step: kind says whether
-// text is a shell command the owner copies ("command") or a page they open
-// ("download"); an empty text means the vendor publishes none for that
-// platform and the wizard shows DocsURL.
-type catalogInstallStepView struct {
-	Kind string `json:"kind"`
-	Text string `json:"text"`
-}
-
-// catalogInstallView is the vendor's install step per platform.
-type catalogInstallView struct {
-	Darwin  catalogInstallStepView `json:"darwin"`
-	Linux   catalogInstallStepView `json:"linux"`
-	Windows catalogInstallStepView `json:"windows"`
-}
-
 // catalogView is the wire shape of one curated harness entry.
 type catalogView struct {
-	ID         string             `json:"id"`
-	Label      string             `json:"label"`
-	Binaries   []string           `json:"binaries"`
-	Install    catalogInstallView `json:"install"`
-	Login      string             `json:"login"`
-	ACPArgs    []string           `json:"acpArgs"`
-	FreeLabel  string             `json:"freeLabel"`
-	QuotaNote  string             `json:"quotaNote"`
-	TermsNote  string             `json:"termsNote"`
-	DocsURL    string             `json:"docsUrl"`
-	VerifiedAt string             `json:"verifiedAt"`
+	ID             string                 `json:"id"`
+	Label          string                 `json:"label"`
+	InstallCommand string                 `json:"installCommand"`
+	Command        string                 `json:"command"`
+	Install        appagent.InstallStatus `json:"install"`
+	Login          string                 `json:"login"`
+	ACPArgs        []string               `json:"acpArgs"`
+	FreeLabel      string                 `json:"freeLabel"`
+	QuotaNote      string                 `json:"quotaNote"`
+	TermsNote      string                 `json:"termsNote"`
+	DocsURL        string                 `json:"docsUrl"`
+	VerifiedAt     string                 `json:"verifiedAt"`
 }
 
 // catalogBody is the catalog with the platform it was answered for. The
@@ -202,17 +195,43 @@ func (s *server) catalog(c *gin.Context) {
 	data := make([]catalogView, 0, len(cat.Entries))
 	for _, e := range cat.Entries {
 		data = append(data, catalogView{
-			ID: e.ID, Label: e.Label, Binaries: e.Binaries,
-			Install: catalogInstallView{
-				Darwin:  catalogInstallStepView{Kind: e.Install.Darwin.Kind, Text: e.Install.Darwin.Text},
-				Linux:   catalogInstallStepView{Kind: e.Install.Linux.Kind, Text: e.Install.Linux.Text},
-				Windows: catalogInstallStepView{Kind: e.Install.Windows.Kind, Text: e.Install.Windows.Text},
-			},
+			ID: e.ID, Label: e.Label,
+			InstallCommand: e.InstallCommand, Command: e.Command, Install: e.Status,
 			Login: e.Login, ACPArgs: e.ACPArgs, FreeLabel: e.FreeLabel,
 			QuotaNote: e.QuotaNote, TermsNote: e.TermsNote, DocsURL: e.DocsURL, VerifiedAt: e.VerifiedAt,
 		})
 	}
 	c.JSON(200, catalogBody{HostPlatform: cat.HostPlatform, Data: data})
+}
+
+// startInstall accepts an install of a catalog harness; it takes no body
+// and answers 202 with the install's standing once the run is claimed.
+func (s *server) startInstall(c *gin.Context) {
+	id, ok := transport.PathID(c)
+	if !ok {
+		return
+	}
+	out, err := s.svc.StartInstall(c.Request.Context(), id)
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(202, out)
+}
+
+// cancelInstall stops a running catalog install; it takes no body and
+// answers 200 with the install's standing.
+func (s *server) cancelInstall(c *gin.Context) {
+	id, ok := transport.PathID(c)
+	if !ok {
+		return
+	}
+	out, err := s.svc.CancelInstall(c.Request.Context(), id)
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(200, out)
 }
 
 func (s *server) detect(c *gin.Context) {

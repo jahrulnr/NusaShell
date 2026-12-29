@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"time"
@@ -44,14 +45,18 @@ func installCommand() string {
 
 // desktopInstallCommand is the terminal one-liner the Desktop update panel
 // offers when installing by hand does not fit the in-app path: the installer
-// script on Windows and macOS, apt on Linux.
+// script on Windows, macOS, and Linux without apt, else apt.
 func desktopInstallCommand() string {
+	const installer = "curl -fsSL https://raw.githubusercontent.com/jahrulnr/NusaShell/master/scripts/install.sh | bash -s -- --desktop"
 	switch runtime.GOOS {
 	case "windows":
 		return "& ([scriptblock]::Create((irm https://raw.githubusercontent.com/jahrulnr/NusaShell/master/scripts/install.ps1))) -Desktop"
 	case "darwin":
-		return "curl -fsSL https://raw.githubusercontent.com/jahrulnr/NusaShell/master/scripts/install.sh | bash -s -- --desktop"
+		return installer
 	default:
+		if _, err := exec.LookPath("apt-get"); err != nil {
+			return installer
+		}
 		return "sudo apt update && sudo apt upgrade"
 	}
 }

@@ -47,6 +47,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/hook"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/internal/transport"
 	httpleaderboard "github.com/jahrulnr/nusashell/infrastructure/delivery/http/leaderboard"
+	httplifecyclehooks "github.com/jahrulnr/nusashell/infrastructure/delivery/http/lifecyclehooks"
 	httpmcp "github.com/jahrulnr/nusashell/infrastructure/delivery/http/mcp"
 	httpmcpserver "github.com/jahrulnr/nusashell/infrastructure/delivery/http/mcpserver"
 	httpmedia "github.com/jahrulnr/nusashell/infrastructure/delivery/http/media"
@@ -172,6 +173,10 @@ type Deps struct {
 	MCPServers httpmcpserver.Service
 	// Plugins manages plugins and marketplaces; nil leaves the routes unregistered.
 	Plugins httpplugin.Service
+	// LifecycleHooks serves Settings → Hooks (ADR-0023). /api/hooks is the
+	// automations' webhook and stays d.Hooks; nil leaves the routes
+	// unregistered.
+	LifecycleHooks httplifecyclehooks.Service
 	// Auth admits requests when the server requires a login and serves
 	// the login routes. Nil admits every request.
 	Auth      authboundary.Service
@@ -249,6 +254,9 @@ type Deps struct {
 	// Authorities are configured host:port pairs accepted in Host and
 	// Origin headers. The listener address remains a separate loopback bind.
 	Authorities []string
+	// Shutdown begins the process's shutdown sequence when POST
+	// /api/system/stop lands; nil leaves the route unregistered.
+	Shutdown func()
 	// WS upgrades GET /api/ws into the conversation hub socket.
 	WS gin.HandlerFunc
 	// WebAssets is the embedded WebUI filesystem served on this origin;
@@ -271,7 +279,7 @@ func NewHandler(d Deps) *gin.Engine {
 	r.Use(recoverProblem(), guard(d.Authorities), authboundary.Middleware(d.Auth))
 
 	api := r.Group("/api")
-	system.Register(api)
+	system.Register(api, system.Deps{Shutdown: d.Shutdown})
 	authboundary.Register(api, d.Auth)
 	conversation.Register(api, conversation.Deps{
 		Reads:           d.Conversations,
@@ -346,6 +354,7 @@ func NewHandler(d Deps) *gin.Engine {
 	}
 	httpmcpserver.Register(api, d.MCPServers)
 	httpplugin.Register(api, d.Plugins)
+	httplifecyclehooks.Register(api, d.LifecycleHooks)
 	if d.FileTree != nil {
 		fsboundary.Register(api, d.FileTree, d.FileManager, d.FileConsent)
 	}

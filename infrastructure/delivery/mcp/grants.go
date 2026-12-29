@@ -180,6 +180,9 @@ func (l Launch) ServerWithToken(name, token string) dservice.MCPServer {
 	return dservice.MCPServer{
 		Name: name, Command: l.Exec, Args: []string{"mcp", "run", name},
 		Env: map[string]string{EnvURL: l.URL, EnvToken: token},
+		// This binary relays the call back to this process, which runs the
+		// owner's hooks on it (ADR-0023 §8).
+		Relay: true,
 	}
 }
 

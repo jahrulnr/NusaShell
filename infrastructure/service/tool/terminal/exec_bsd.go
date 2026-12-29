@@ -10,8 +10,8 @@ import (
 	"syscall"
 )
 
-// shellCommand uses a process group so cancellation reaches the shell tree.
-func shellCommand(ctx context.Context, command string) *exec.Cmd {
+// ShellCommand uses a process group so cancellation reaches the shell tree.
+func ShellCommand(ctx context.Context, command string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "sh", "-c", command)
 	ownProcessGroup(cmd)
 	return cmd

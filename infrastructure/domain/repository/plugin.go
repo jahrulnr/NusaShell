@@ -39,7 +39,7 @@ type PluginAccounts interface {
 	HasReadyAccount(ctx context.Context, id valueobject.PluginID) (bool, error)
 }
 
-// PluginFiles is the installed packages on disk.
+// PluginMarketplace is the stored marketplaces.
 type PluginMarketplace interface {
 	List(ctx context.Context) ([]*aggregate.PluginMarketplace, error)
 	Get(ctx context.Context, name string) (*aggregate.PluginMarketplace, error)
@@ -47,6 +47,16 @@ type PluginMarketplace interface {
 	Delete(ctx context.Context, name string) error
 }
 
+// PluginHooks is what one plugin's hook documents parsed to (ADR-0023 §9):
+// the commands it declares, the parts kept but not used, and the problem
+// that stops the whole plugin from running any hook.
+type PluginHooks struct {
+	Set     valueobject.HookSet
+	Ignored []HookIgnored
+	Problem *HookProblem
+}
+
+// PluginFiles is the installed packages on disk.
 type PluginFiles interface {
 	// Read normalizes the package at dir; fallbackName names a manifest-less one.
 	Read(ctx context.Context, dir, fallbackName string) (valueobject.PluginManifest, error)
@@ -64,6 +74,21 @@ type PluginFiles interface {
 	// settings check renders into it — and answers a cleanup that removes
 	// it and everything in it.
 	ScratchDir(id valueobject.PluginID) (dir string, cleanup func(), err error)
+	// Digest is the content digest of the package at dir (ADR-0023 §9): a
+	// sha256 over sorted slash-relative paths and contents of the regular
+	// files, length-prefixed, with a symlink contributing its target text.
+	// Directories named .git and __pycache__ are skipped at any depth;
+	// node_modules counts — it is code the package brings in, so an update
+	// must not deliver new code through it while the owner's answer stays.
+	// File modes do not count. The answer is cached until the tree's paths,
+	// sizes, or modification times change.
+	Digest(ctx context.Context, dir string) (string, error)
+	// ReadHooks parses every hook file the package declares and every inline
+	// hooks document, in that order (ADR-0023 §9). Ignored.Where and a
+	// problem's message start with the document's relative path (inline: the
+	// word "manifest"). A problem in any one document leaves the whole plugin
+	// with no hooks.
+	ReadHooks(ctx context.Context, dir string, c valueobject.PluginComponents) (PluginHooks, error)
 	// ReadMarketplace normalizes the marketplace manifest at the root of fsys —
 	// a fetched directory (os.DirFS) or the embedded catalog. hostDir is the
 	// filesystem path behind fsys and is required only when source is a path

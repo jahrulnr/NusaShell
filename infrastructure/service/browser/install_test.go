@@ -27,7 +27,7 @@ func TestInstallDownload(t *testing.T) {
 		h := &zip.FileHeader{Name: name, Method: zip.Deflate}
 		h.SetMode(0o755)
 		w, _ := zw.CreateHeader(h)
-		_, _ = io.WriteString(w, "#!/bin/sh\n")
+		_, _ = io.WriteString(w, "#!/bin/sh\necho 'chrome-headless-shell 149.0.0.0'\n")
 		_ = zw.Close()
 		return buf.Bytes()
 	}

@@ -20,8 +20,8 @@ type BrowserHistory interface {
 	// known.
 	Record(ctx context.Context, profile, url, title string, at time.Time) error
 	// Search returns up to limit of a profile's pages. An empty query is
-	// the most recent; otherwise pages whose url or title contains it,
-	// those starting with it first, then the most visited.
+	// the most recent; otherwise each word must match the title or URL.
+	// Rank full-query prefixes first, then visits, then recency.
 	Search(ctx context.Context, profile, query string, limit int) ([]BrowserVisit, error)
 	// DeleteProfile forgets every page a profile visited.
 	DeleteProfile(ctx context.Context, profile string) error

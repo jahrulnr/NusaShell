@@ -303,7 +303,7 @@ func encodeMessage(m entity.Message, model entity.Model, fileRoot wire.MediaRoot
 	origin := m.ToolCalls()
 
 	var text strings.Builder
-	text.WriteString(coretext.UserText(m))
+	text.WriteString(m.ModelText())
 
 	var blocks []any
 	if role == "assistant" {

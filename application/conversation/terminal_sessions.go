@@ -383,6 +383,11 @@ type TerminalRoster struct {
 	PlaceMax  int            `json:"placeMax"`
 	TotalUsed int            `json:"totalUsed"`
 	TotalMax  int            `json:"totalMax"`
+	// Blocked is the host's workload diagnosis when local commands are
+	// refused — nil when they run. A browser cannot read the body of a
+	// refused WebSocket, so the list carries the block for the pane's
+	// setup state; reading the list asks the host again.
+	Blocked *dservice.WorkloadBlock `json:"blocked,omitempty"`
 }
 
 // TerminalSessions lists the place's owner terminals and the caps for
@@ -409,6 +414,7 @@ func (app *ConversationApp) TerminalSessions(ctx context.Context, p Place) (*Ter
 		PlaceMax:  dservice.OwnerTerminalMaxPerPlace,
 		TotalUsed: total,
 		TotalMax:  dservice.OwnerTerminalMaxTotal,
+		Blocked:   app.workloadBlocked(),
 	}, nil
 }
 

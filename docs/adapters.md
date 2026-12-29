@@ -648,7 +648,7 @@ relayed reaches the agent with the same text whether it is folded mid-turn
 (`Steer` / mid-turn prompt) or sent as a follow-up prompt after the turn
 yields. That text is `valueobject.Relay.Head` plus the stored body, assembled
 at request build from the committed provenance record
-(`coretext.UserText`) — never parsed out of the message body, and never a
+(`Message.ModelText`) — never parsed out of the message body, and never a
 third path that omits the head on one timing and adds it on the other. The
 ACP content blocks can carry that full string on both paths; there is no
 protocol reason for mid-turn to strip the head. If a future transport truly
@@ -668,6 +668,8 @@ as another sender's.
 **Room stores are session folders, not workspace state.** An owner ACP turn adds the conversation's own room store — the directory holding `active.jsonl` and `tool-output/` — to the session's folders without adding it to the room's Workspace binding. Agents that advertise `sessionCapabilities.additionalDirectories` receive it in `additionalDirectories` on `session/new`, `session/load`, and `session/resume`; agents that do not are told the same annotated path in the session instructions, and NusaShell's native fs/terminal roots still include it. The room store is never a public project folder. Contact-scoped and AlwaysAsk turns are isolated fresh sessions instead: room-store entries are dropped before session selection, the owner transcript writer is not used, the owner session handle is neither resumed nor overwritten, and the temporary session is released after the prompt. An ACP fusion lead's first session also attaches its prepared sidekick's room store, so it can inspect the sidekick journal and tool output from the first handoff.
 
 When an agent reports that it compacted its own context (`compaction_update` with status `completed`), NusaShell sends the owner profile, the room persona, the project instructions, the contact brief, and, for an agent that takes instructions by preamble, the session instructions again. The re-send lands on the next message that is not a slash command, because a slash command carries no standing context. `failed` and `cancelled` compactions change nothing. NusaShell advertises `session.compaction` in its `initialize` request, so agents report compaction through this signal.
+
+**A cut turn is named by who cut it.** Stopping an agent's turn sends `session/cancel`, and some agents settle the running call with their own guess: Claude Code writes that the user rejected it and that the model must stop and wait. A call that fails after the cancel therefore ends with NusaShell's own status line (`dservice.StopLine`, the one the process tools use) instead of that text. The agent's session keeps its version, so the next prompt that is not a slash command carries an "Interruption note from NusaShell" block (`TurnInterruption.AgentNote`) when the cut was not the owner's Stop. It is sent once, appended with the prompt's other context. A tool text block that is one whole code fence is stored without the fence.
 
 ## `service/core` — capability map
 
@@ -1172,15 +1174,18 @@ including tool output. No age- or process-based sweep removes live history's
 referenced files.
 
 On Linux every local workload — `exec`, `exec_session`, owner shells, agent
-terminals, and locally launched agent processes — starts inside a transient
-systemd `--user` scope (`infrastructure/service/workload` over
-`infrastructure/system`'s scope verbs). There is no limit on how many may run
-at once. The kernel bounds what they use together:
+terminals, and locally launched agent processes — starts inside its own cgroup:
+a transient systemd `--user` scope when a systemd user manager answers, or a
+cgroup NusaShell makes itself when none does (`infrastructure/service/workload`
+over `infrastructure/system`). The limits are the same on both. There is no
+limit on how many may run at once. The kernel bounds what they use together:
 
 - `terminal.memory.max` caps the memory of all workloads of one NusaShell
-  instance; left out (or `0`) it is automatic — 80% of host RAM. The cap sits
-  on a slice named after the instance's data directory, so a second server on
-  the same machine has its own.
+  instance; left out (or `0`) it is automatic — 80% of host RAM, or of the
+  container's memory limit when NusaShell manages the cgroup itself in a
+  container that has one. The cap sits on a slice or cgroup named after the
+  instance's data directory, so a second server on the same machine has its
+  own.
 - Past the cap the kernel ends the process using the most. An `exec`, an
   `exec_session`, and an agent terminal end as a whole. An agent process and
   an owner shell keep running and lose only the process that ran away; the
@@ -1194,10 +1199,33 @@ at once. The kernel bounds what they use together:
 A kill is confirmed by the workload's `memory.events` counters, never inferred
 from the bare signal — and the status line then reads
 `(killed: out of memory, …)`; ordinary exit, timeout, interrupt, and launch
-failure keep their own markers. When the host cannot create scopes the
+failure keep their own markers. When the host allows neither way the
 supervisor reports mode `unavailable` and local launches are refused with the
 probe's cause rather than running unprotected. The boundary never contains
-the server itself and never needs root.
+the server itself. The systemd way never needs root.
+
+When the host cannot bound local commands, NusaShell names the cause in one
+plain sentence and, where a verified fix exists, gives the administrator's
+commands with what running them ends: `cpu_not_delegated` (the user manager
+was not delegated the cpu controller — stock CentOS Stream 9 delegates
+`memory pids` only), `memory_not_delegated`, `container_cgroup` (NusaShell runs
+in a container that may not manage its cgroup; `note` names the option to add),
+`no_user_manager` (no systemd user manager answers for the owner's uid, and
+NusaShell may not manage its own cgroup either), or `other`. Files, chat, and
+hosted models still work. The
+diagnosis is in the `blocked` object of the terminal list and in the refusal
+(`exec`, `exec_session`, an agent sign-in, and opening a terminal on a thread
+answer `503 workload_unavailable`), the WebUI terminal shows it as a setup
+state, and `nusashell serve install` prints it after the service step. On
+the RHEL family the fix is one drop-in that adds the missing controller —
+systemd merges the drop-in's `Delegate=` list with the packaged one (a
+drop-in naming only `cpu` still yields `cpu memory pids`), so nothing the
+distribution delegated is lost; the command spells out `cpu memory pids` so
+the intended list is visible — then a `daemon-reload` and a restart of
+`user@<uid>.service`, which ends everything that user runs under that
+manager, a desktop session included. An unavailable host checks again on the
+next attempt and on **Check again** (at most once every few seconds), so a
+fixed machine needs no NusaShell restart.
 
 All instances share the top-level user slice `nusashellworkloads.slice`,
 separate from the server service. If the slice has no CPU quota, NusaShell
@@ -1205,6 +1233,34 @@ sets a runtime systemd quota equal to half the logical CPUs visible at
 startup (for example, `600%` for twelve CPUs). An existing finite quota is
 kept. The startup probe checks the effective Linux cgroup limits; the user
 manager needs both CPU and memory controllers.
+
+Without a systemd user manager, for example in an OpenRC service or a
+container, NusaShell manages the cgroup it was started in. This needs cgroup v2
+with the CPU and memory controllers, and write access to that cgroup. Which
+cgroup it may use depends on what started the host:
+
+- systemd: only a cgroup that systemd delegated (`Delegate=yes`).
+- OpenRC: only the NusaShell service's own cgroup, which the service file gives
+  to the user before the server starts. A server started by hand there refuses
+  local commands.
+
+NusaShell first moves every process in that cgroup into a child named
+`nusashellcore`, because cgroup v2 does not let a cgroup hold processes and
+limit its children at the same time. `nusashellcore` has no limit. Commands
+run under `nusashellworkloads/<instance>/<command>`, next to it:
+
+| Cgroup | Limit |
+| --- | --- |
+| `nusashellworkloads` | Half of the CPUs available here, counting a container's own CPU limit |
+| `nusashellworkloads/<instance>` | `terminal.memory.max`, or the automatic cap |
+| `nusashellworkloads/<instance>/<command>` | No swap; holds the out-of-memory record |
+
+A default Docker or Podman container mounts its cgroup read-only, so NusaShell
+refuses local commands there. Run it as root in the container, on a host with
+cgroup v2, and create the container with
+`--security-opt writable-cgroups=true` (Docker 28 or newer) or
+`--security-opt unmask=/sys/fs/cgroup` (Podman). With a memory limit on the
+container, the automatic cap leaves 20% of it for NusaShell itself.
 
 On Windows, local commands, pipe-based sessions and locally launched agents
 use nested Job Objects. One parent job caps their combined CPU at half the

@@ -37,6 +37,20 @@ resolve Git. Running that command can update other installed packages.
 
 Plugins outside the recommended list are not checked by NusaShell. Read the programs and addresses in the setup window before you turn one on.
 
+## Allow a plugin's hooks
+
+Some plugins bring [hooks](hooks.md): commands that run during every thread's turn, for example to check a tool call before it runs. They are someone else's commands, so they stay off until you allow them, also when the plugin is on.
+
+1. Open the plugin in **Settings → Plugins**. A plugin whose hooks wait for you says **Hooks off**.
+2. Read the commands under **Hooks**. They run as you, with no sandbox.
+3. Press **Allow hooks**.
+
+They run from the next message, while the plugin is on. **Stop hooks** turns them off again, and **Settings → Hooks** lists the ones that run.
+
+When the plugin's files change, by an update or an edit, its hooks turn off and the plugin says **Hooks changed**. Read the commands again before you allow them. A plugin that writes into its own folder also turns its hooks off this way.
+
+NusaShell runs the events `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, and `Stop`. Anything else the plugin brings is listed under **Not used**. A plugin written for Claude Code looks for its tool names, such as `Bash` and `Write`. NusaShell's own are `exec` and `write_file`, so those checks only work in a thread that runs Claude Code.
+
 ## Update, turn off, or remove
 
 - **The switch** on a plugin turns it on or off. Threads lose its tools, skills, and commands when it is off.
@@ -54,7 +68,9 @@ A plugin that is dropped from the recommended list keeps working for you, but no
 | **Could not start** | Open **Details** for the reason. Often a program the plugin needs is missing. |
 | *… is a marketplace, not a plugin package* | Press **Add marketplace** and install the plugin from its list. |
 | Skills do not appear in the `/` menu | Check that the plugin is on. |
-| *Not used yet* | The package has hooks, agents, or other parts that NusaShell reads but does not run. |
+| **Hooks off** or **Hooks changed** | Open the plugin, read its commands, and press **Allow hooks**. |
+| A hook shows **Failed** | The reason is next to it. A failed hook never stops a thread. |
+| *Not used yet* | The package has agents or other parts that NusaShell reads but does not run. |
 
 ## From the command line
 

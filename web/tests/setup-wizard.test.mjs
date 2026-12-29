@@ -816,27 +816,85 @@ test('a found agent row probes, saves, and goes to hello', async () => {
   } finally { unmount(host); }
 });
 
-test('a found agent that needs sign-in never saves until a clean probe', async () => {
+// A terminal sign-in method saves the agent before the offer — the
+// sign-in terminal needs a stored agent — then Sign in opens the panel,
+// and the post-sign-in re-probe is what reaches hello.
+test('a found agent that needs sign-in saves first, offers Sign in, and hello waits for the clean re-probe', async () => {
+  const method = { id: 'login', name: 'Terminal login', type: 'terminal', command: ['/usr/bin/other', '--login'], env: {} };
   let n = 0;
   const { host } = mount({ routes: {
     'GET /api/agents/detect': { data: [{ id: 'other', name: 'Other Agent', command: '/usr/bin/other', args: ['--acp'] }] },
     'POST /api/agents/probe': () => (++n === 1
-      ? { ok: false, authNeeded: true, authMethods: [{ id: 'x', type: 'terminal', command: 'other --login' }], models: [], error: '' }
+      ? { ok: false, authNeeded: true, authMethods: [method], models: [], error: '' }
       : { ok: true, authNeeded: false, authMethods: [], models: ['m'], error: '' }),
     'PUT /api/agents/other': { id: 'other', name: 'Other Agent' },
     'POST /api/hello': { reply: 'Hi', latencyMs: 30 },
   } });
   try {
     await until(() => text(host).includes('Other Agent'), 'the found row never showed');
+    assert.ok(text(host).includes('Uses the login it already has'), 'the found-row note is missing before any flow');
     const rowBtn = [...host.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Connect' && text(b.closest('div')).includes('Other Agent'));
     assert.ok(rowBtn, 'the found row Connect button is missing');
     rowBtn.dispatchEvent(new Ev('click', { bubbles: true }));
-    await until(() => text(host).includes('other --login'), 'the login command never showed');
-    assert.equal(calls.filter((c) => c.method === 'PUT' && c.url.startsWith('/api/agents/')).length, 0, 'an auth-needed probe saved anyway');
-    const again = [...host.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Check again');
-    assert.ok(again, 'Check again is missing');
-    again.dispatchEvent(new Ev('click', { bubbles: true }));
-    await until(() => calls.some((c) => c.method === 'PUT' && c.url === '/api/agents/other'), 'the clean probe never saved');
-    assert.equal(calls.filter((c) => c.url === '/api/agents/probe').length, 2);
+    await until(() => calls.some((c) => c.method === 'PUT' && c.url === '/api/agents/other'), 'the pre-sign-in save never happened');
+    await until(() => text(host).includes('Other Agent is installed. Sign in to use it.'), 'the sign-in offer never showed');
+    assert.equal(text(host).includes('Uses the login it already has'), false, 'the found-row note contradicted the sign-in offer');
+    assert.equal(calls.some((c) => c.url === '/api/hello'), false, 'hello fired before sign-in');
+    const signIn = [...host.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Sign in');
+    assert.ok(signIn, 'the Sign in button is missing');
+    assert.equal(text(host).includes('Program'), false, 'the panel opened by itself');
+    signIn.dispatchEvent(new Ev('click', { bubbles: true }));
+    await until(() => text(host).includes('Program'), 'the sign-in panel never opened');
+    const open = [...host.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Open terminal');
+    assert.ok(open, 'Open terminal is missing');
+    open.dispatchEvent(new Ev('click', { bubbles: true }));
+    await until(() => doc.body.textContent.includes('Running:'), 'the sign-in terminal never showed');
+    const close = [...host.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Close');
+    assert.ok(close, 'the terminal Close button is missing');
+    close.dispatchEvent(new Ev('click', { bubbles: true }));
+    await until(() => calls.some((c) => c.method === 'POST' && c.url === '/api/hello'), 'hello never fired after sign-in', 4000);
+    assert.equal(calls.filter((c) => c.method === 'PUT' && c.url.startsWith('/api/agents/')).length, 1, 'the agent was saved twice');
+    const probes = calls.filter((c) => c.url === '/api/agents/probe').map((c) => c.body);
+    assert.deepEqual(probes[0], { command: '/usr/bin/other', args: ['--acp'] });
+    assert.deepEqual(probes[1], { id: 'other' });
+    assert.equal(calls.find((c) => c.url === '/api/hello').body.agentId, 'other');
+  } finally { unmount(host); }
+});
+
+// A failed post-sign-in re-probe leaves the row's ProbeResult as the only
+// retry: the header Connect is gone for auth/login/failed, so the row can
+// never offer two Check again buttons or a second save.
+test('a found agent whose post-sign-in probe fails keeps one Check again and no Connect', async () => {
+  const method = { id: 'login', name: 'Terminal login', type: 'terminal', command: ['/usr/bin/other', '--login'], env: {} };
+  let n = 0;
+  const { host } = mount({ routes: {
+    'GET /api/agents/detect': { data: [{ id: 'other', name: 'Other Agent', command: '/usr/bin/other', args: ['--acp'] }] },
+    'POST /api/agents/probe': () => (++n === 1
+      ? { ok: false, authNeeded: true, authMethods: [method], models: [], error: '' }
+      : { ok: false, authNeeded: false, authMethods: [], models: [], error: 'still broken' }),
+    'PUT /api/agents/other': { id: 'other', name: 'Other Agent' },
+  } });
+  try {
+    await until(() => text(host).includes('Other Agent'), 'the found row never showed');
+    const rowBtn = [...host.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Connect' && text(b.closest('div')).includes('Other Agent'));
+    assert.ok(rowBtn, 'the found row Connect button is missing');
+    rowBtn.dispatchEvent(new Ev('click', { bubbles: true }));
+    await until(() => text(host).includes('Other Agent is installed. Sign in to use it.'), 'the sign-in offer never showed');
+    const signIn = [...host.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Sign in');
+    assert.ok(signIn, 'the Sign in button is missing');
+    signIn.dispatchEvent(new Ev('click', { bubbles: true }));
+    await until(() => text(host).includes('Program'), 'the sign-in panel never opened');
+    [...host.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Open terminal').dispatchEvent(new Ev('click', { bubbles: true }));
+    await until(() => doc.body.textContent.includes('Running:'), 'the sign-in terminal never showed');
+    [...host.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Close').dispatchEvent(new Ev('click', { bubbles: true }));
+    await until(() => text(host).includes('The agent did not start.'), 'the failure never showed', 4000);
+    // The row is the smallest div holding both the name and the result.
+    const row = [...host.querySelectorAll('div')]
+      .filter((d) => text(d).includes('Other Agent') && text(d).includes('Check again'))
+      .sort((a, b) => text(a).length - text(b).length)[0];
+    assert.ok(row, 'the found row never resolved');
+    assert.equal(buttons(row, 'Check again').length, 1, 'Check again missing or doubled');
+    assert.equal(buttons(row, 'Connect').length, 0, 'the header Connect stayed after the failure');
+    assert.equal((text(row).match(/The agent did not start\./g) || []).length, 1, 'the failure text doubled');
   } finally { unmount(host); }
 });

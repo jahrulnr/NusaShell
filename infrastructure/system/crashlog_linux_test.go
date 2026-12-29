@@ -73,3 +73,19 @@ func TestBootTime(t *testing.T) {
 		t.Fatalf("boot time = %v, %v", at, err)
 	}
 }
+
+// InContainer reads the `container` environment variable systemd-nspawn
+// and lxc set, beside the marker files and the cgroup names.
+func TestInContainerReadsTheContainerEnv(t *testing.T) {
+	if InContainer() {
+		t.Skip("this host already reports itself a container (markers or cgroup name)")
+	}
+	t.Setenv("container", "")
+	if InContainer() {
+		t.Fatal("an empty container variable is not a container")
+	}
+	t.Setenv("container", "lxc")
+	if !InContainer() {
+		t.Fatal("container=lxc must count as a container")
+	}
+}

@@ -142,6 +142,20 @@ func (h *Hub) onEvent(t *turn, ev event.TurnEvent) {
 			}
 			p.Attachments = payload.Attachments
 		}
+	case enum.TurnEventSteerRecalled:
+		// The turn withdrew a submitted input before folding it — a
+		// UserPromptSubmit hook blocked it (ADR-0023 §6). The journaled
+		// turn.steer_recalled returns the words to the draft, the same
+		// frame an owner's own recall draws.
+		inputID := ev.SteerInputID()
+		if inputID == "" {
+			break
+		}
+		t.live.steerState(inputID, string(appjob.SteeringRecalled))
+		t.live.phase = nil
+		if !h.emitLocked(t, "turn.steer_recalled", steerInputPayload{InputID: inputID}, false) {
+			h.markOverflowedLocked(t)
+		}
 	case enum.TurnEventSteer:
 		// A folded steering line is user input landing mid-turn —
 		// subscribers see it in position rather than on a history

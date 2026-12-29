@@ -147,6 +147,83 @@ func TestUncleanExitIsReportedAndCleanCloseIsNot(t *testing.T) {
 	}
 }
 
+type fakeShutdownLog struct {
+	ending dservice.ShutdownEnding
+	err    error
+	since  []time.Time
+	until  []time.Time
+}
+
+func (f *fakeShutdownLog) Name() string { return "test shutdown log" }
+func (f *fakeShutdownLog) Ending(_ context.Context, since, until time.Time) (dservice.ShutdownEnding, error) {
+	f.since = append(f.since, since)
+	f.until = append(f.until, until)
+	return f.ending, f.err
+}
+
+// A host reboot the OS itself initiated — a user restart, an update — is a
+// routine record for the heartbeat, not an urgent turn. Only a shutdown the
+// host logged as a crash or power loss stays urgent, and so does a log that
+// cannot be read.
+func TestPlannedHostRestartIsARoutineRecord(t *testing.T) {
+	boot := time.Date(2026, 11, 29, 8, 0, 0, 0, time.UTC)
+	prevBoot := boot.Add(-6 * time.Hour)
+	for _, tc := range []struct {
+		name    string
+		ending  dservice.ShutdownEnding
+		err     error
+		wantKey string
+		wantSev enum.EventSeverity
+	}{
+		{"planned restart", dservice.ShutdownPlanned, nil, "host.planned_restart", enum.EventRoutine},
+		{"unexpected ending", dservice.ShutdownUnexpected, nil, "host.unexpected_shutdown", enum.EventUrgent},
+		{"no evidence", dservice.ShutdownUnknown, nil, "host.unexpected_shutdown", enum.EventUrgent},
+		{"unreadable log", dservice.ShutdownUnknown, errors.New("denied"), "host.unexpected_shutdown", enum.EventUrgent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			logs := &fakeShutdownLog{ending: tc.ending, err: tc.err}
+			st := &memState{st: drepo.BossState{Run: drepo.BossRun{Running: true, PID: 41, StartedAt: r.now.Add(-time.Hour), AliveAt: r.now.Add(-5 * time.Minute), BootAt: prevBoot}}}
+			withState(t, r, st, nil, boot)
+			r.app.shutdowns = logs
+			r.app.step(context.Background())
+			if len(logs.since) != 1 || !logs.since[0].Equal(prevBoot) {
+				t.Fatalf("shutdown probe window = %v, want since %v", logs.since, prevBoot)
+			}
+			inc := r.app.Status().Incidents
+			if len(inc) != 1 || inc[0].Key != tc.wantKey || inc[0].Severity != tc.wantSev {
+				t.Fatalf("incidents = %+v; want one %s %s", inc, tc.wantSev, tc.wantKey)
+			}
+			if tc.wantSev == enum.EventRoutine {
+				// A planned restart is a record for the heartbeat, not a turn.
+				if len(r.runner.runs) != 0 {
+					t.Fatal("a planned restart cost a turn")
+				}
+				return
+			}
+			opts := <-r.runner.runs
+			if ev := opts.AcceptedRecord.Event(); ev.Key != tc.wantKey || ev.Severity != tc.wantSev {
+				t.Fatalf("event = %+v; want urgent %s delivered", ev, tc.wantKey)
+			}
+		})
+	}
+
+	// Same boot never consults the shutdown log: nothing rebooted.
+	r := newRig(t)
+	logs := &fakeShutdownLog{ending: dservice.ShutdownPlanned}
+	st := &memState{st: drepo.BossState{Run: drepo.BossRun{Running: true, PID: 41, StartedAt: r.now.Add(-time.Hour), AliveAt: r.now.Add(-5 * time.Minute), BootAt: boot}}}
+	withState(t, r, st, nil, boot)
+	r.app.shutdowns = logs
+	r.app.step(context.Background())
+	if len(logs.since) != 0 {
+		t.Fatal("the shutdown log was read for a same-boot exit")
+	}
+	opts := <-r.runner.runs
+	if ev := opts.AcceptedRecord.Event(); ev.Key != "nusashell.unclean_exit" || ev.Severity != enum.EventUrgent {
+		t.Fatalf("event = %+v; want urgent nusashell.unclean_exit", ev)
+	}
+}
+
 func TestCrashLogPolicy(t *testing.T) {
 	r := newRig(t)
 	logs := &fakeCrashLog{}

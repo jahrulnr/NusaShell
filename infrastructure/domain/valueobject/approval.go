@@ -46,6 +46,9 @@ type ApprovalRequest struct {
 	// — mcp__<server>__<tool> — never read from a title. "" means the
 	// request named none.
 	tool string
+	// name is the name the owner's tool hooks judge the request under: the
+	// agent's own name for the tool, or its ACP kind when it reports none.
+	name string
 }
 
 // NewApprovalRequest validates the request: it needs an id and at least
@@ -95,6 +98,17 @@ func (r ApprovalRequest) WithTool(name string) ApprovalRequest {
 }
 
 func (r ApprovalRequest) Tool() string { return r.tool }
+
+// WithName returns the request carrying the name its tool hooks judge it
+// under. The request is immutable; callers build it once.
+func (r ApprovalRequest) WithName(name string) ApprovalRequest {
+	r.name = name
+	return r
+}
+
+// Name is the agent's own name for the tool, or its ACP kind when it reports
+// none.
+func (r ApprovalRequest) Name() string { return r.name }
 
 // NamesMCPTool reports whether the request named an MCP tool — its tool
 // string starts with mcp__. Only a structured name counts; a title never

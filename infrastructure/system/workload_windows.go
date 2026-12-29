@@ -5,6 +5,7 @@ package system
 import (
 	"errors"
 	"fmt"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"os/exec"
 	"sync"
 	"syscall"
@@ -180,6 +181,16 @@ var (
 	globalMemoryStatusEx = windows.NewLazySystemDLL("kernel32.dll").NewProc("GlobalMemoryStatusEx")
 	getProcessIDOfThread = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetProcessIdOfThread")
 )
+
+// WorkloadBlock answers no delegation diagnosis on Windows: the workload
+// boundary is a Job Object, not systemd's controller delegation.
+func WorkloadBlock() *dservice.WorkloadBlock { return nil }
+
+// RunWorkloadExec is the own-cgroup boundary's helper, which exists only
+// on linux: here the hidden `workload-exec` command refuses.
+func RunWorkloadExec([]string) error {
+	return errors.New("workload-exec is available on linux only")
+}
 
 // WindowsHostMemoryBytes returns total physical memory or zero on a failed probe.
 func WindowsHostMemoryBytes() int64 {

@@ -253,7 +253,7 @@ func (tool *WriteStdinTool) Execute(ctx context.Context, call entity.ToolCall, e
 			// The turn was stopped while the session kept running. What this
 			// call drained is still the answer, and the line names who stopped
 			// it — the session survives, so the model can poll it again.
-			if stopped := stopLine(context.Cause(ctx), time.Since(start)); stopped != "" {
+			if stopped := dservice.StopLine(context.Cause(ctx), time.Since(start)); stopped != "" {
 				text += "\n" + stopped
 			}
 		} else if !poll.Running {

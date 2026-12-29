@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 )
 
 // fakeManager is a minimal Service for selection and restarter tests.
@@ -31,6 +33,11 @@ func (f fakeManager) Active(string) bool          { return false }
 func (f fakeManager) ActiveElsewhere(string) bool { return false }
 func (f fakeManager) MainPID(string) int          { return 0 }
 func (f fakeManager) PersistAcrossLogout() error  { return nil }
+func (f fakeManager) StartsAt() string            { return "login" }
+func (f fakeManager) RestartsOnExit(string) bool  { return false }
+func (f fakeManager) WorkloadBlock() *dservice.WorkloadBlock {
+	return nil
+}
 
 // restartFake is a registered service whose state the test sets directly.
 type restartFake struct {

@@ -676,23 +676,59 @@ type BrowserSession interface {
 // BrowserInstallMethod is one way this host can get a Chromium: the Chrome
 // for Testing download into the data folder (no root), or a package
 // manager. ID is what Install takes; Detail is the exact download or
-// command, shown before anything runs.
+// command, shown before anything runs. CanRun says whether NusaShell can
+// run it here — root, or sudo without a password for exactly these steps;
+// when it cannot, Commands are what an administrator runs instead.
 type BrowserInstallMethod struct {
-	ID        string `json:"id"`
-	Label     string `json:"label"`
-	Detail    string `json:"detail"`
-	NeedsRoot bool   `json:"needsRoot,omitempty"`
+	ID        string   `json:"id"`
+	Label     string   `json:"label"`
+	Detail    string   `json:"detail"`
+	NeedsRoot bool     `json:"needsRoot,omitempty"`
+	CanRun    bool     `json:"canRun"`
+	Commands  []string `json:"commands,omitempty"`
+}
+
+// BrowserUnusable is a browser the search found that cannot start on this
+// host — an old Chrome archive without its libraries, a stub — with one
+// plain line saying why.
+type BrowserUnusable struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
 }
 
 // BrowserInstallOffer says whether a browser executable resolves and, when
 // none does, what was searched and how to get one, most preferred first.
+// Unusable names a browser that was found but cannot start, Guide and
+// Commands carry host-specific advice (the RHEL family's EPEL repository
+// is an administrator's choice, never something NusaShell adds).
 type BrowserInstallOffer struct {
 	Missing  bool                   `json:"missing"`
 	ExecPath string                 `json:"execPath,omitempty"`
 	Searched string                 `json:"searched,omitempty"`
 	Platform string                 `json:"platform"`
 	Proot    bool                   `json:"proot,omitempty"`
+	Unusable []BrowserUnusable      `json:"unusable,omitempty"`
+	Guide    string                 `json:"guide,omitempty"`
+	Commands []string               `json:"commands,omitempty"`
 	Methods  []BrowserInstallMethod `json:"methods"`
+}
+
+// BrowserInstallManual refuses an install method NusaShell cannot run on
+// this host: it needs an administrator. Commands are what the owner runs
+// instead, in the order they run.
+type BrowserInstallManual struct {
+	Commands []string
+}
+
+func (e *BrowserInstallManual) Error() string {
+	if len(e.Commands) == 0 {
+		return "this install method needs an administrator on the machine running NusaShell"
+	}
+	quoted := make([]string, len(e.Commands))
+	for i, c := range e.Commands {
+		quoted[i] = "`" + c + "`"
+	}
+	return "this install method needs an administrator on the machine running NusaShell: run " + strings.Join(quoted, ", then ") + ", then check again"
 }
 
 // BrowserInstaller gets the browser executable the threads' browser runs.

@@ -1,64 +1,26 @@
-// The ACP setup step's catalog cards: they show on an empty detect, a card's
-// Use probes the candidate before anything is saved, the auth-needed and
-// probe-failure answers never save, polling is bounded, and See all
-// discloses the cards once something is already detected.
+// The install-an-agent step's catalog cards: Install posts once and the
+// card follows the server's install standing, an install this list started
+// connects by itself once it answers a command, the shared probe → save →
+// sign-in flow gates every save, the catalog poll runs only while an
+// install is in flight and the page is visible, and the manual form keeps
+// its probe-before-save contract. Settings → ACP agents reuses the same
+// cards through AgentInstallList.
 import { mockApi, sleep, calls } from './env.mjs';
 import { doc, installDOM, Ev } from './dom.mjs';
 import { beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 
 installDOM();
+// settings/agents pulls the markdown sanitizer through chat.js; patch
+// before the component modules load.
+const { default: DOMPurify } = await import('/vendor/dompurify/purify.es.mjs');
+if (!DOMPurify.addHook) DOMPurify.addHook = () => {};
 const { html, render } = await import('/vendor/preact/htm-preact.mjs');
-const { AcpStep } = await import('../components/setup.js');
-const { POLL, POLL_DONE, STILL_LOOKING, LOOK_AGAIN, installFor } = await import('../lib/setup.js');
+const { AcpStep, SetupWizard, needsSetup } = await import('../components/setup.js');
+const { Agents } = await import('../components/agents.js');
+const { state } = await import('../lib/store.js');
 
-const step = (kind, text) => ({ kind, text });
-const CATALOG = { hostPlatform: 'linux', data: [
-  {
-    id: 'agy', label: 'Antigravity CLI (Google)', binaries: ['agy'],
-    install: {
-      darwin: step('download', 'https://antigravity.google/download'),
-      linux: step('download', 'https://antigravity.google/download'),
-      windows: step('download', 'https://antigravity.google/download'),
-    },
-    login: 'agy acp --login', acpArgs: ['acp'], freeLabel: 'Free tier',
-    quotaNote: 'agy quota note', termsNote: 'agy terms note',
-    docsUrl: 'https://antigravity.google/docs/cli/acp', verifiedAt: '2026-12-11',
-  },
-  {
-    id: 'opencode', label: 'OpenCode', binaries: ['opencode'],
-    install: {
-      darwin: step('command', 'curl -fsSL https://opencode.ai/v2/install | bash'),
-      linux: step('command', 'curl -fsSL https://opencode.ai/v2/install | bash'),
-      windows: step('download', 'https://opencode.ai/update/api/latest/cli/opencode/opencode-windows-x64.zip'),
-    },
-    login: 'opencode auth login', acpArgs: ['acp'], freeLabel: 'Open source',
-    quotaNote: 'oc quota note', termsNote: 'oc terms note',
-    docsUrl: 'https://opencode.ai/docs/cli/acp/', verifiedAt: '2026-12-11',
-  },
-  {
-    id: 'kiro', label: 'Kiro CLI (AWS)', binaries: ['kiro-cli'],
-    install: {
-      darwin: step('command', 'curl -fsSL https://cli.kiro.dev/install | bash'),
-      linux: step('command', 'curl -fsSL https://cli.kiro.dev/install | bash'),
-      windows: step('command', "irm 'https://cli.kiro.dev/install.ps1' | iex"),
-    },
-    login: 'kiro-cli', acpArgs: ['acp', '--agent-engine=v3'], freeLabel: 'Free tier',
-    quotaNote: 'kiro quota note', termsNote: 'kiro terms note',
-    docsUrl: 'https://kiro.dev/docs/cli/acp/', verifiedAt: '2026-12-11',
-  },
-] };
-const OC_DETECT = { data: [{ id: 'opencode', name: 'OpenCode', command: '/usr/local/bin/opencode', args: ['acp'] }] };
-const OTHER_DETECT = { data: [{ id: 'other', name: 'Other Agent', command: '/usr/bin/other', args: ['--acp'] }] };
-
-const mount = () => {
-  const host = doc.createElement('div');
-  doc.body.appendChild(host);
-  const saved = [];
-  render(html`<${AcpStep} onBack=${() => {}} onSaved=${(a) => saved.push(a)} />`, host);
-  return { host, saved };
-};
-const until = async (ok, message, ms = 1500) => {
+const until = async (ok, message, ms = 2000) => {
   const end = Date.now() + ms;
   while (!ok()) {
     if (Date.now() > end) assert.fail(message);
@@ -67,231 +29,387 @@ const until = async (ok, message, ms = 1500) => {
 };
 const text = (root) => root.textContent;
 const buttons = (root, label) => [...root.querySelectorAll('button')].filter((b) => b.textContent.trim() === label);
-// The catalog card is the rounded panel holding the entry's install step.
-// (The DOM shim has no comma selectors — query each tag on its own.)
-const cardOf = (root, marker) => [...root.querySelectorAll('code'), ...root.querySelectorAll('a')]
-  .find((el) => text(el).includes(marker))?.closest('div.rounded-xl') || null;
-const detects = () => calls.filter((c) => c.method === 'GET' && c.url === '/api/agents/detect');
-const puts = () => calls.filter((c) => c.method === 'PUT' && c.url.startsWith('/api/agents/'));
-const probes = () => calls.filter((c) => c.method === 'POST' && c.url === '/api/agents/probe');
+// A catalog card is the rounded panel holding the entry's label.
+const cardOf = (root, label) => [...root.querySelectorAll('div.rounded-xl')].find((d) => text(d).includes(label)) || null;
 
-const baseRoutes = (detect, extra = {}) => ({
-  'GET /api/agents/detect': detect,
-  'GET /api/agents/catalog': CATALOG,
+const inst = (over = {}) => ({ state: 'idle', progress: null, elapsedSeconds: 0, message: '', output: '', ...over });
+const OC_CMD = 'curl -fsSL https://opencode.ai/install | bash';
+const PS_CMD = "irm 'https://cli.kiro.dev/install.ps1' | iex";
+const entry = (over = {}) => ({
+  id: 'opencode', label: 'OpenCode', installCommand: OC_CMD, command: '',
+  install: inst(), login: 'opencode auth login', acpArgs: ['acp'],
+  freeLabel: 'Open source', quotaNote: 'Free models included.', termsNote: 'MIT license.',
+  docsUrl: 'https://opencode.ai/docs', verifiedAt: '2026-12-29', ...over,
+});
+// agy publishes no installCommand in this fixture: its card is the
+// docs-link shape every catalog may produce.
+const AGY = entry({ id: 'agy', label: 'Antigravity CLI', installCommand: '', command: '', login: 'agy acp --login', docsUrl: 'https://antigravity.google/docs' });
+const OC = entry();
+const KIRO = entry({ id: 'kiro', label: 'Kiro CLI', installCommand: PS_CMD, login: 'kiro-cli', acpArgs: ['acp', '--agent-engine=v3'], docsUrl: 'https://kiro.dev/docs' });
+const cat = (data, hostPlatform = 'linux') => ({ hostPlatform, data });
+const CATALOG = cat([AGY, OC, KIRO]);
+
+const PROBE_OK = { ok: true, authNeeded: false, authMethods: [], models: ['m'], error: '' };
+
+const baseRoutes = (catalog, extra = {}) => ({
+  'GET /api/agents/catalog': catalog,
   'GET /api/agents': { data: [] },
   'GET /api/usage': { readings: [] },
-  'PUT /api/agents/opencode': { id: 'opencode', name: 'OpenCode' },
+  'PUT /api/agents/': (call) => ({ id: decodeURIComponent(call.url.split('/').pop()), name: 'Agent' }),
   ...extra,
 });
 
+const mount = () => {
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  const saved = [];
+  render(html`<${AcpStep} onBack=${() => {}} onSaved=${(a) => saved.push(a)} />`, host);
+  return { host, saved };
+};
+const mountAgents = () => {
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${Agents} arg=${''} />`, host);
+  return host;
+};
+
+const installs = () => calls.filter((c) => c.method === 'POST' && c.url.includes('/install'));
+const cancels = () => calls.filter((c) => c.method === 'DELETE' && c.url.includes('/install'));
+const puts = () => calls.filter((c) => c.method === 'PUT' && c.url.startsWith('/api/agents/'));
+const probes = () => calls.filter((c) => c.method === 'POST' && c.url === '/api/agents/probe');
+const catalogGets = () => calls.filter((c) => c.method === 'GET' && c.url === '/api/agents/catalog');
+const detects = () => calls.filter((c) => c.method === 'GET' && c.url === '/api/agents/detect');
+
 beforeEach(() => {
   doc.body.innerHTML = '';
+  doc.hidden = false;
+  state.agents = { items: [], status: 'ready', error: null };
+  state.providers = { items: [], status: 'ready', error: null };
 });
 
-test('catalog cards show on an empty detect, with the typed install steps', async () => {
-  mockApi(baseRoutes({ data: [] }));
+test('Install posts once and the card shows the server\'s percent and time', async () => {
+  let started = false;
+  mockApi(baseRoutes(() => cat([AGY,
+    started ? entry({ install: inst({ state: 'installing', progress: 42, elapsedSeconds: 65 }) }) : OC,
+    KIRO]), {
+    'POST /api/agents/catalog/opencode/install': () => {
+      started = true;
+      return inst({ state: 'installing', progress: 42, elapsedSeconds: 65 });
+    },
+  }));
   const { host } = mount();
-  await until(() => cardOf(host, 'opencode.ai/v2/install') !== null, 'the catalog cards never showed');
-  assert.ok(text(host).includes('Install an agent'));
-  assert.ok(text(host).includes('Antigravity CLI (Google)'));
-  assert.ok(text(host).includes('OpenCode'));
-  // opencode's install is a copyable command; agy's is a download page link,
-  // never a copyable line.
-  const ocInstall = [...host.querySelectorAll('code')].find((c) => text(c).includes('opencode.ai/v2/install'));
-  assert.ok(ocInstall, 'opencode install command not rendered as code');
-  const agyLink = host.querySelector('a[href="https://antigravity.google/download"]');
-  assert.ok(agyLink, 'agy download page not rendered as a link');
-  const agyCard = agyLink.closest('div.rounded-xl');
-  assert.equal(agyCard.querySelector('code'), null, 'agy card must not offer a copyable command');
-  assert.equal(buttons(agyCard, 'Copy').length, 0, 'agy card must not offer Copy');
-  // Manual entry stays available below the cards.
-  assert.ok(text(host).includes('Enter a command by hand'));
+  await until(() => cardOf(host, 'OpenCode') !== null, 'the catalog cards never showed');
+  assert.equal(detects().length, 0, 'the install step still calls detect');
+  buttons(cardOf(host, 'OpenCode'), 'Install')[0].click();
+  await until(() => installs().length === 1, 'the install POST never fired');
+  await until(() => text(cardOf(host, 'OpenCode')).includes('Installing'), 'the installing state never showed');
+  const card = cardOf(host, 'OpenCode');
+  assert.ok(text(card).includes('Installing… 42%'), `percent missing: ${text(card)}`);
+  assert.ok(text(card).includes('1:05'), `elapsed missing: ${text(card)}`);
+  assert.ok(text(card).includes('You can leave this page. It keeps going.'));
+  assert.equal(buttons(card, 'Cancel').length, 1, 'Cancel missing while installing');
+  await sleep(60);
+  assert.equal(installs().length, 1, 'the install posted twice');
   render(null, host);
 });
 
-test('Use probes first, then saves — probe before PUT, with the detected argv', async () => {
-  mockApi(baseRoutes(OC_DETECT, {
-    'POST /api/agents/probe': { ok: true, authNeeded: false, authMethods: [], models: ['m'], error: '' },
+test('an install this list started connects by itself once the catalog answers a command', async () => {
+  let done = false;
+  mockApi(baseRoutes(() => cat([AGY,
+    done ? entry({ command: '/usr/local/bin/opencode' }) : OC,
+    KIRO]), {
+    'POST /api/agents/catalog/opencode/install': () => {
+      done = true;
+      return inst({ state: 'installing', progress: 100, elapsedSeconds: 3 });
+    },
+    'POST /api/agents/probe': PROBE_OK,
   }));
   const { host, saved } = mount();
-  await until(() => cardOf(host, 'opencode.ai/v2/install') !== null, 'opencode card never showed');
-  const card = cardOf(host, 'opencode.ai/v2/install');
-  buttons(card, 'Use')[0].click();
-  await until(() => saved.length === 1, 'onSaved never fired');
-  const pi = calls.findIndex((c) => c.method === 'POST' && c.url === '/api/agents/probe');
-  const si = calls.findIndex((c) => c.method === 'PUT' && c.url === '/api/agents/opencode');
-  assert.ok(pi !== -1 && si !== -1 && pi < si, `request order wrong: ${JSON.stringify(calls.map((c) => c.method + ' ' + c.url))}`);
-  assert.deepEqual(calls[pi].body, { command: '/usr/local/bin/opencode', args: ['acp'] });
-  assert.deepEqual(calls[si].body, { name: 'OpenCode', command: '/usr/local/bin/opencode', args: ['acp'], env: {}, policy: 'ask' });
+  await until(() => cardOf(host, 'OpenCode') !== null, 'the catalog cards never showed');
+  buttons(cardOf(host, 'OpenCode'), 'Install')[0].click();
+  await until(() => installs().length === 1, 'the install POST never fired');
+  // The next catalog read — here a visibility re-read, in life the 2 s
+  // poll — finds the command and the idle install, and the card connects
+  // without a second click.
+  doc.dispatchEvent(new Ev('visibilitychange'));
+  await until(() => saved.length === 1, 'the auto-connect never finished', 4000);
+  assert.equal(probes().length, 1, `probes = ${JSON.stringify(probes().map((c) => c.body))}`);
+  assert.deepEqual(probes()[0].body, { command: '/usr/local/bin/opencode', args: ['acp'] });
+  assert.equal(puts().length, 1, `saves = ${puts().length}`);
+  await sleep(60);
+  assert.equal(saved.length, 1, 'onSaved fired twice');
+  assert.equal(probes().length, 1, 'the auto-connect probed twice');
   render(null, host);
 });
 
-test('authNeeded shows the login command and Check again — no save until a clean probe', async () => {
+test('an entry that already had a command on the first read is not auto-connected', async () => {
+  mockApi(baseRoutes(cat([AGY, entry({ command: '/usr/local/bin/opencode' }), KIRO]), {
+    'POST /api/agents/probe': PROBE_OK,
+  }));
+  const { host, saved } = mount();
+  await until(() => cardOf(host, 'OpenCode') !== null, 'the catalog cards never showed');
+  const card = cardOf(host, 'OpenCode');
+  assert.equal(buttons(card, 'Use').length, 1, 'Use missing on an installed entry');
+  await sleep(80);
+  assert.equal(probes().length, 0, 'a pre-existing command auto-connected');
+  assert.equal(puts().length, 0);
+  assert.equal(saved.length, 0);
+  render(null, host);
+});
+
+test('a failed install shows its message and output, and Try again posts again', async () => {
+  const failed = entry({
+    install: inst({ state: 'failed', message: 'The installer failed.', output: 'boom line 1\nboom line 2' }),
+  });
+  mockApi(baseRoutes(cat([AGY, failed, KIRO]), {
+    'POST /api/agents/catalog/opencode/install': inst({ state: 'installing', progress: null, elapsedSeconds: 0 }),
+  }));
+  const { host } = mount();
+  await until(() => cardOf(host, 'OpenCode') !== null, 'the catalog cards never showed');
+  const card = cardOf(host, 'OpenCode');
+  assert.ok(text(card).includes('Could not install OpenCode.'));
+  assert.ok(text(card).includes('The installer failed.'));
+  const said = buttons(card, 'What the installer said');
+  assert.equal(said.length, 1, 'the output disclosure is missing');
+  said[0].click();
+  await until(() => text(cardOf(host, 'OpenCode')).includes('boom line 1'), 'the installer output never opened');
+  assert.equal(installs().length, 0, 'rendering a failure posted an install');
+  buttons(cardOf(host, 'OpenCode'), 'Try again')[0].click();
+  await until(() => installs().length === 1, 'Try again never posted');
+  render(null, host);
+});
+
+test('Cancel sends DELETE and the card returns to Install without an error', async () => {
+  const running = entry({ install: inst({ state: 'installing', progress: 10, elapsedSeconds: 5 }) });
+  mockApi(baseRoutes(cat([AGY, running, KIRO]), {
+    'DELETE /api/agents/catalog/opencode/install': inst(),
+  }));
+  const { host } = mount();
+  await until(() => cardOf(host, 'OpenCode') !== null, 'the catalog cards never showed');
+  buttons(cardOf(host, 'OpenCode'), 'Cancel')[0].click();
+  await until(() => cancels().length === 1, 'the cancel DELETE never fired');
+  await until(() => buttons(cardOf(host, 'OpenCode'), 'Install').length === 1, 'Install never came back');
+  assert.equal(buttons(cardOf(host, 'OpenCode'), 'Cancel').length, 0);
+  assert.ok(!text(host).includes('Could not install'), 'cancel surfaced an error');
+  render(null, host);
+});
+
+test('the catalog poll runs only while an install is in flight and the page is visible', async () => {
+  mockApi(baseRoutes(cat([AGY, entry({ install: inst({ state: 'installing', progress: 10, elapsedSeconds: 5 }) }), KIRO])));
+  const { host } = mount();
+  await until(() => catalogGets().length === 1, 'the first catalog read never happened');
+  await until(() => catalogGets().length >= 3, 'the install poll never ticked', 8000);
+  doc.hidden = true;
+  doc.dispatchEvent(new Ev('visibilitychange'));
+  await sleep(30);
+  const frozen = catalogGets().length;
+  await sleep(2500);
+  assert.equal(catalogGets().length, frozen, 'the poll kept running while the page was hidden');
+  render(null, host);
+  await sleep(2500);
+  assert.equal(catalogGets().length, frozen, 'a poll timer outlived the unmounted list');
+});
+
+test('authNeeded with a terminal method saves once, offers Sign in, and finishes on a clean re-probe', async () => {
+  const method = { id: 'login', name: 'Terminal login', type: 'terminal', command: ['opencode', 'auth', 'login'], env: {} };
   let n = 0;
-  mockApi(baseRoutes(OC_DETECT, {
+  mockApi(baseRoutes(cat([AGY, entry({ command: '/usr/local/bin/opencode' }), KIRO]), {
     'POST /api/agents/probe': () => (++n === 1
-      ? { ok: false, authNeeded: true, authMethods: [{ id: 'x' }], models: [], error: '' }
-      : { ok: true, authNeeded: false, authMethods: [], models: ['m'], error: '' }),
+      ? { ok: false, authNeeded: true, authMethods: [method], models: [], error: '' }
+      : PROBE_OK),
   }));
-  const { host } = mount();
-  await until(() => cardOf(host, 'opencode.ai/v2/install') !== null, 'opencode card never showed');
-  const card = cardOf(host, 'opencode.ai/v2/install');
-  buttons(card, 'Use')[0].click();
-  await until(() => text(host).includes('opencode auth login'), 'login hint never showed');
-  assert.equal(puts().length, 0, 'an auth-needed probe must not save');
-  // The detected row shares the agent's probe state, so scope to the card.
-  const cardChecks = buttons(card, 'Check again');
-  assert.equal(cardChecks.length, 1, 'Check again missing on the card');
-  cardChecks[0].click();
-  await until(() => puts().length === 1, 'second probe never saved');
-  assert.equal(probes().length, 2);
+  const { host, saved } = mount();
+  await until(() => cardOf(host, 'OpenCode') !== null, 'the catalog cards never showed');
+  buttons(cardOf(host, 'OpenCode'), 'Use')[0].click();
+  // The terminal sign-in needs a stored agent, so the save lands before
+  // the offer — but onSaved waits for the clean answer after sign-in.
+  await until(() => puts().length === 1, 'the pre-sign-in save never happened');
+  assert.equal(saved.length, 0, 'onSaved fired before sign-in');
+  await until(() => text(host).includes('OpenCode is installed. Sign in to use it.'), 'the sign-in offer never showed');
+  assert.equal(text(host).includes('Program'), false, 'the sign-in panel opened by itself');
+  buttons(cardOf(host, 'OpenCode'), 'Sign in')[0].click();
+  await until(() => text(host).includes('Program'), 'the sign-in panel never opened');
+  buttons(doc, 'Open terminal')[0].click();
+  await until(() => doc.body.textContent.includes('Running:'), 'the sign-in terminal never showed');
+  buttons(doc, 'Close')[0].click();
+  await until(() => saved.length === 1, 'the post-sign-in probe never finished', 4000);
+  assert.equal(puts().length, 1, 'the agent was saved twice');
+  assert.deepEqual(probes().map((c) => c.body), [
+    { command: '/usr/local/bin/opencode', args: ['acp'] },
+    { id: 'opencode' },
+  ]);
   render(null, host);
 });
 
-test('a failed probe shows the error, keeps the install line, and never saves', async () => {
-  mockApi(baseRoutes(OC_DETECT, {
-    'POST /api/agents/probe': { ok: false, authNeeded: false, authMethods: [], models: [], error: 'boom' },
+test('authNeeded without a terminal method never saves and shows the login command', async () => {
+  mockApi(baseRoutes(cat([AGY, entry({ command: '/usr/local/bin/opencode' }), KIRO]), {
+    'POST /api/agents/probe': { ok: false, authNeeded: true, authMethods: [{ id: 'oauth', name: 'OAuth', type: 'oauth' }], models: [], error: '' },
   }));
   const { host } = mount();
-  await until(() => cardOf(host, 'opencode.ai/v2/install') !== null, 'opencode card never showed');
-  const card = cardOf(host, 'opencode.ai/v2/install');
-  buttons(card, 'Use')[0].click();
-  await until(() => text(host).includes('boom'), 'probe error never showed');
-  assert.equal(puts().length, 0, 'a failed probe must not save');
-  assert.ok(text(host).includes('The agent did not start. The install line stays below.'));
-  assert.ok(cardOf(host, 'opencode.ai/v2/install'), 'install line disappeared after the failed probe');
+  await until(() => cardOf(host, 'OpenCode') !== null, 'the catalog cards never showed');
+  buttons(cardOf(host, 'OpenCode'), 'Use')[0].click();
+  await until(() => text(host).includes('opencode auth login'), 'the login command never showed');
+  assert.equal(puts().length, 0, 'an auth-needed probe without a terminal saved anyway');
+  const card = cardOf(host, 'OpenCode');
+  assert.equal(buttons(card, 'Sign in').length, 0, 'Sign in offered with no terminal method');
+  assert.equal(buttons(card, 'Check again').length, 1, 'Check again missing');
   render(null, host);
 });
 
-test('polling is bounded: POLL.max looks, then POLL_DONE, and unmount leaves no timer', async () => {
-  assert.equal(POLL.everyMs, 3000, 'the shipped poll interval changed — update this test knowingly');
-  assert.equal(POLL.max, 20, 'the shipped poll bound changed — update this test knowingly');
-  const keep = { everyMs: POLL.everyMs, max: POLL.max };
-  POLL.everyMs = 1;
-  POLL.max = 4;
+test('the manual install line follows the server\'s hostPlatform, not the browser\'s', async () => {
+  const open = async (host, label) => {
+    const card = cardOf(host, label);
+    buttons(card, 'Or run it yourself')[0].click();
+    await until(() => text(cardOf(host, label)).includes('install'), 'the disclosure never opened');
+    return cardOf(host, label);
+  };
+  // A Windows host gets the PowerShell line even though the browser
+  // still reports a POSIX platform.
+  const navDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', { value: { platform: 'Linux x86_64' }, configurable: true });
   try {
-    mockApi(baseRoutes({ data: [] }));
-    const { host } = mount();
-    await until(() => text(host).includes('Install an agent'), 'catalog never showed');
-    await until(() => text(host).includes(POLL_DONE), 'POLL_DONE never showed', 3000);
-    // One initial detect plus exactly POLL.max poll ticks.
-    assert.equal(detects().length, 1 + POLL.max, `detect calls = ${detects().length}`);
+    mockApi(baseRoutes(cat([entry({ installCommand: 'powershell -c install-opencode' }), KIRO], 'windows')));
+    let { host } = mount();
+    await until(() => cardOf(host, 'OpenCode') !== null, 'the cards never showed');
+    let card = await open(host, 'OpenCode');
+    assert.ok(text(card).includes('Run this in PowerShell.'), `PowerShell hint missing: ${text(card)}`);
+    assert.ok(!text(card).includes('Run this in a terminal.'), 'the POSIX hint showed on a Windows host');
     render(null, host);
-    await sleep(30);
-    assert.equal(detects().length, 1 + POLL.max, 'a timer outlived the unmounted step');
+
+    // A Linux host gets the terminal line even when the browser claims
+    // to be Windows.
+    Object.defineProperty(globalThis, 'navigator', { value: { platform: 'Win32', userAgent: 'Mozilla/5.0 (Windows NT 10.0)' }, configurable: true });
+    mockApi(baseRoutes(CATALOG));
+    ({ host } = mount());
+    await until(() => cardOf(host, 'OpenCode') !== null, 'the cards never showed');
+    card = await open(host, 'OpenCode');
+    assert.ok(text(card).includes('Run this in a terminal.'), `terminal hint missing: ${text(card)}`);
+    assert.ok(!text(card).includes('Run this in PowerShell.'), 'the PowerShell hint showed on a Linux host');
+    render(null, host);
   } finally {
-    POLL.everyMs = keep.everyMs;
-    POLL.max = keep.max;
+    if (navDesc) Object.defineProperty(globalThis, 'navigator', navDesc);
   }
 });
 
-test('the look-again poll runs while agents are detected too', async () => {
-  const keep = { everyMs: POLL.everyMs, max: POLL.max };
-  POLL.everyMs = 20;
-  POLL.max = 3;
-  try {
-    mockApi(baseRoutes(OC_DETECT));
-    const { host } = mount();
-    await until(() => text(host).includes(STILL_LOOKING), 'STILL_LOOKING never showed with a detection');
-    await until(() => cardOf(host, 'opencode.ai/v2/install') !== null, 'opencode card never showed');
-    await until(() => text(host).includes(POLL_DONE), 'POLL_DONE never showed', 3000);
-    assert.equal(detects().length, 1 + POLL.max, `detect calls = ${detects().length}`);
-    render(null, host);
-  } finally {
-    POLL.everyMs = keep.everyMs;
-    POLL.max = keep.max;
-  }
-});
-
-test('Look again opens a new bounded window of looks', async () => {
-  const keep = { everyMs: POLL.everyMs, max: POLL.max };
-  POLL.everyMs = 1;
-  POLL.max = 2;
-  try {
-    mockApi(baseRoutes({ data: [] }));
-    const { host } = mount();
-    await until(() => text(host).includes(POLL_DONE), 'POLL_DONE never showed', 3000);
-    assert.equal(detects().length, 1 + POLL.max, `detect calls = ${detects().length}`);
-    const again = buttons(host, LOOK_AGAIN);
-    assert.equal(again.length, 1, 'Look again missing after the window ended');
-    // A wider second window keeps STILL_LOOKING on screen long enough to see.
-    POLL.everyMs = 20;
-    POLL.max = 4;
-    again[0].click();
-    await until(() => text(host).includes(STILL_LOOKING), 'STILL_LOOKING never came back', 2000);
-    await until(() => text(host).includes(POLL_DONE), 'the second window never ended', 3000);
-    assert.equal(detects().length, 1 + 2 + POLL.max, `detect calls = ${detects().length}`);
-    render(null, host);
-  } finally {
-    POLL.everyMs = keep.everyMs;
-    POLL.max = keep.max;
-  }
-});
-
-test('a probe in flight pauses the look-again poll', async () => {
-  const keep = { everyMs: POLL.everyMs, max: POLL.max };
-  POLL.everyMs = 1;
-  POLL.max = 50;
-  let release;
-  const gate = new Promise((r) => { release = r; });
-  try {
-    mockApi(baseRoutes(OC_DETECT, {
-      'POST /api/agents/probe': () => gate.then(() => ({ ok: true, authNeeded: false, authMethods: [], models: ['m'], error: '' })),
-      'PUT /api/agents/opencode': { id: 'opencode', name: 'OpenCode' },
-    }));
-    const { host, saved } = mount();
-    await until(() => cardOf(host, 'opencode.ai/v2/install') !== null, 'opencode card never showed');
-    // Let a few poll ticks land before the probe starts.
-    await until(() => detects().length >= 3, 'the poll never ticked');
-    buttons(cardOf(host, 'opencode.ai/v2/install'), 'Use')[0].click();
-    await until(() => probes().length === 1, 'the probe never fired');
-    await sleep(40);
-    const frozen = detects().length;
-    await sleep(60);
-    assert.equal(detects().length, frozen, `detect calls kept coming during the probe: ${frozen} -> ${detects().length}`);
-    release();
-    await until(() => saved.length === 1, 'onSaved never fired');
-    const after = detects().length;
-    await until(() => detects().length > after, 'the poll never resumed after the probe', 2000);
-    render(null, host);
-  } finally {
-    release?.();
-    POLL.everyMs = keep.everyMs;
-    POLL.max = keep.max;
-  }
-});
-
-test('a detect failure shows its error with retry and keeps the cards', async () => {
-  const keep = { everyMs: POLL.everyMs, max: POLL.max };
-  POLL.everyMs = 60000;
-  POLL.max = 50;
-  let n = 0;
-  try {
-    mockApi(baseRoutes({ data: [] }, {
-      'GET /api/agents/detect': () => (++n === 1 ? [500, { code: 'boom', detail: 'detect broke' }] : OC_DETECT),
-    }));
-    const { host } = mount();
-    await until(() => text(host).includes('Could not look for agent CLIs'), 'the detect error never showed');
-    assert.ok(text(host).includes('detect broke'), 'the detect error message missing');
-    // The catalog does not depend on the detect answer — the cards stay.
-    assert.ok(cardOf(host, 'opencode.ai/v2/install') !== null, 'the cards vanished with the detect error');
-    buttons(host, 'Retry')[0].click();
-    await until(() => cardOf(host, 'opencode.ai/v2/install') !== null && !text(host).includes('Could not look for agent CLIs'), 'retry never recovered the detect');
-    assert.equal(detects().length, 2, `detect calls = ${detects().length}`);
-    render(null, host);
-  } finally {
-    POLL.everyMs = keep.everyMs;
-    POLL.max = keep.max;
-  }
-});
-
-test('the cards show over detections with no found list or toggle', async () => {
-  mockApi(baseRoutes(OTHER_DETECT));
+test('an entry without an installCommand offers the docs link and no Install button', async () => {
+  mockApi(baseRoutes(CATALOG));
   const { host } = mount();
-  await until(() => cardOf(host, 'opencode.ai/v2/install') !== null, 'the catalog cards never showed');
-  assert.equal(buttons(host, 'See all options').length, 0, 'See all came back');
-  assert.equal(buttons(host, 'Hide options').length, 0, 'Hide options came back');
-  assert.ok(!text(host).includes('Other Agent'), 'the found-agents list is back inside the install step');
+  await until(() => cardOf(host, 'Antigravity CLI') !== null, 'the cards never showed');
+  const card = cardOf(host, 'Antigravity CLI');
+  assert.equal(buttons(card, 'Install').length, 0, 'Install showed with no installCommand');
+  const link = [...card.querySelectorAll('a')].find((a) => text(a).includes('See how to install it'));
+  assert.ok(link, 'the install docs link is missing');
+  assert.equal(link.getAttribute('href'), 'https://antigravity.google/docs');
+  // The Documentation link sits inside the closed Details disclosure.
+  const docLink = () => [...cardOf(host, 'Antigravity CLI').querySelectorAll('a')].find((a) => text(a).trim() === 'Documentation') || null;
+  assert.equal(docLink(), null, 'Documentation showed before Details opened');
+  buttons(cardOf(host, 'Antigravity CLI'), 'Details')[0].click();
+  await until(() => docLink() !== null, 'the Documentation link never opened');
+  assert.equal(docLink().getAttribute('href'), 'https://antigravity.google/docs');
+  render(null, host);
+});
+
+test('the wizard stays on the install step after the pre-sign-in save', async () => {
+  const method = { id: 'login', name: 'Terminal login', type: 'terminal', command: ['opencode', 'auth'], env: {} };
+  const savedAgents = [];
+  let held = 0;
+  mockApi({
+    'GET /api/agents/detect': { data: [] },
+    'GET /api/agents/catalog': cat([AGY, entry({ command: '/usr/local/bin/opencode' }), KIRO]),
+    'GET /api/agents': () => ({ data: savedAgents }),
+    'GET /api/providers': () => ({ data: state.providers.items }),
+    'GET /api/model-presets': { data: [] },
+    'GET /api/usage': { readings: [] },
+    'PATCH /api/settings': {},
+    'POST /api/agents/probe': { ok: false, authNeeded: true, authMethods: [method], models: [], error: '' },
+    'PUT /api/agents/opencode': (call) => {
+      savedAgents.push({ id: 'opencode', ...call.body });
+      return { id: 'opencode', name: 'OpenCode' };
+    },
+    'POST /api/hello': { reply: 'Hi', latencyMs: 30 },
+  });
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${SetupWizard} onHold=${() => { held += 1; }} onDone=${() => {}} />`, host);
+  try {
+    await until(() => buttons(host, 'Install a free agent').length === 1, 'the install entry never showed');
+    buttons(host, 'Install a free agent')[0].click();
+    await until(() => cardOf(host, 'OpenCode') !== null, 'the install step never showed');
+    buttons(cardOf(host, 'OpenCode'), 'Use')[0].click();
+    await until(() => savedAgents.length === 1, 'the pre-sign-in save never landed');
+    // The save emptied the last needsSetup condition, but the step was
+    // held on entry — the wizard must not vanish into the composer.
+    assert.equal(needsSetup(state), false, 'the save did not flip needsSetup');
+    assert.ok(held >= 1, 'the wizard was never held');
+    assert.ok(text(host).includes('Install an agent'), 'the install step vanished after the save');
+    await until(() => text(host).includes('OpenCode is installed. Sign in to use it.'), 'the sign-in offer never showed');
+    assert.equal(calls.some((c) => c.url === '/api/hello'), false, 'hello fired before sign-in');
+  } finally {
+    render(null, host);
+    host.remove();
+  }
+});
+
+test('Settings lists only what is missing and hides the section when nothing is', async () => {
+  const ag = (id, name) => ({ id, name, command: `/usr/local/bin/${id}`, args: ['acp'], policy: 'ask' });
+  state.agents = { items: [ag('opencode', 'OpenCode'), ag('configured', 'Configured CLI')], status: 'ready', error: null };
+  mockApi({
+    'GET /api/agents/catalog': cat([
+      // A command but not configured and no flow here: not this section's.
+      entry({ id: 'agy', label: 'Antigravity CLI', installCommand: '', command: '/usr/local/bin/agy' }),
+      entry({ command: '/usr/local/bin/opencode' }),
+      entry({ id: 'kiro', label: 'Kiro CLI', installCommand: PS_CMD, login: 'kiro-cli' }),
+      // No command but already configured: the section must not list it.
+      entry({ id: 'configured', label: 'Configured CLI', command: '', installCommand: '' }),
+    ]),
+    'GET /api/agents/detect': { data: [] },
+    'GET /api/agents': { data: state.agents.items },
+    'GET /api/usage': { readings: [] },
+  });
+  let host = mountAgents();
+  await until(() => text(host).includes('Kiro CLI'), 'the missing agent is not listed');
+  const section = [...host.querySelectorAll('section')].find((s) => text(s).includes('Install an agent'));
+  assert.ok(section, 'the Install an agent section is missing');
+  assert.ok(!text(section).includes('OpenCode'), 'an already-configured agent is listed');
+  assert.ok(!text(section).includes('Antigravity CLI'), 'an agent with a command is listed');
+  assert.ok(!text(section).includes('Configured CLI'), 'a configured agent without a command is listed');
+  render(null, host);
+  host.remove();
+
+  // Every entry installed and configured: the section hides entirely.
+  state.agents = {
+    items: [ag('agy', 'Antigravity CLI'), ag('opencode', 'OpenCode'), ag('kiro', 'Kiro CLI'), ag('configured', 'Configured CLI')],
+    status: 'ready', error: null,
+  };
+  mockApi({
+    'GET /api/agents/catalog': cat([
+      entry({ id: 'agy', label: 'Antigravity CLI', installCommand: '', command: '/usr/local/bin/agy' }),
+      entry({ command: '/usr/local/bin/opencode' }),
+      entry({ id: 'kiro', label: 'Kiro CLI', installCommand: PS_CMD, command: '/usr/local/bin/kiro-cli' }),
+      entry({ id: 'configured', label: 'Configured CLI', command: '/usr/local/bin/configured' }),
+    ]),
+    'GET /api/agents/detect': { data: [] },
+    'GET /api/agents': { data: state.agents.items },
+    'GET /api/usage': { readings: [] },
+  });
+  host = mountAgents();
+  await until(() => catalogGets().length === 1, 'the settings catalog read never happened');
+  await until(() => !text(host).includes('Install an agent'), 'the empty install section stayed on screen', 4000);
+  assert.ok(text(host).includes('Found on this machine'), 'the detected section vanished too');
+  assert.ok(text(host).includes('No agent found yet. Install one below, or add a command by hand.'));
+  render(null, host);
+  host.remove();
+});
+
+test('a refused install POST shows its message on the card', async () => {
+  mockApi(baseRoutes(CATALOG, {
+    'POST /api/agents/catalog/opencode/install': [409, { code: 'agent_installed', detail: 'This agent is already installed.' }],
+  }));
+  const { host } = mount();
+  await until(() => cardOf(host, 'OpenCode') !== null, 'the catalog cards never showed');
+  buttons(cardOf(host, 'OpenCode'), 'Install')[0].click();
+  await until(() => text(host).includes('This agent is already installed.'), 'the POST error never showed');
+  assert.equal(buttons(cardOf(host, 'OpenCode'), 'Install').length, 1, 'Install did not come back after the refusal');
   render(null, host);
 });
 
@@ -309,9 +427,8 @@ test('the manual form probes before it saves, and a failure keeps the values', a
     await sleep(15);
   };
   // Clean probe: the save is gated behind it, in order.
-  mockApi(baseRoutes({ data: [] }, {
-    'PUT /api/agents/my-agent': { id: 'my-agent', name: 'My agent' },
-    'POST /api/agents/probe': { ok: true, authNeeded: false, authMethods: [], models: ['m'], error: '' },
+  mockApi(baseRoutes(cat([]), {
+    'POST /api/agents/probe': PROBE_OK,
   }));
   let { host, saved } = mount();
   await until(() => buttons(host, 'Enter a command by hand').length === 1, 'manual toggle never showed');
@@ -334,7 +451,7 @@ test('the manual form probes before it saves, and a failure keeps the values', a
   render(null, host);
 
   // Failed probe: nothing saves and the form keeps what the owner typed.
-  mockApi(baseRoutes({ data: [] }, {
+  mockApi(baseRoutes(cat([]), {
     'POST /api/agents/probe': { ok: false, authNeeded: false, authMethods: [], models: [], error: 'nope' },
   }));
   ({ host } = mount());
@@ -352,119 +469,68 @@ test('the manual form probes before it saves, and a failure keeps the values', a
   render(null, host);
 });
 
-test('installFor answers the platform step — Windows gets PowerShell or a download, never bash', () => {
-  const oc = CATALOG.data.find((e) => e.id === 'opencode');
-  const kiro = CATALOG.data.find((e) => e.id === 'kiro');
-  assert.deepEqual(installFor(oc, 'darwin'), { kind: 'command', text: 'curl -fsSL https://opencode.ai/v2/install | bash' });
-  assert.deepEqual(installFor(oc, 'linux'), { kind: 'command', text: 'curl -fsSL https://opencode.ai/v2/install | bash' });
-  assert.deepEqual(installFor(oc, 'windows'), { kind: 'download', text: 'https://opencode.ai/update/api/latest/cli/opencode/opencode-windows-x64.zip' });
-  assert.deepEqual(installFor(kiro, 'darwin'), { kind: 'command', text: 'curl -fsSL https://cli.kiro.dev/install | bash' });
-  assert.deepEqual(installFor(kiro, 'linux'), { kind: 'command', text: 'curl -fsSL https://cli.kiro.dev/install | bash' });
-  assert.deepEqual(installFor(kiro, 'windows'), { kind: 'command', text: "irm 'https://cli.kiro.dev/install.ps1' | iex" });
-  // A platform the vendor did not cover answers empty — never another
-  // platform's line — and so does an unknown/empty platform key.
-  const winOnly = { install: { darwin: {}, linux: {}, windows: step('command', "irm 'https://example.test/install.ps1' | iex") } };
-  assert.deepEqual(installFor(winOnly, 'linux'), { kind: '', text: '' });
-  assert.deepEqual(installFor(winOnly, 'darwin'), { kind: '', text: '' });
-  assert.deepEqual(installFor(oc, ''), { kind: '', text: '' });
-});
-
-test('the cards follow the server\'s hostPlatform, not the browser', async () => {
-  const zipHref = 'https://opencode.ai/update/api/latest/cli/opencode/opencode-windows-x64.zip';
-  const noTruncate = (el) => {
-    assert.ok(el, 'install element missing');
-    assert.ok(!el.className.includes('truncate'), `install element still truncates: ${el.className}`);
-    assert.ok(el.className.includes('break-all'), `install element does not wrap: ${el.className}`);
-  };
-
-  // hostPlatform windows while the browser still looks like Linux.
-  mockApi(baseRoutes({ data: [] }, { 'GET /api/agents/catalog': { ...CATALOG, hostPlatform: 'windows' } }));
-  let { host } = mount();
-  await until(() => host.querySelector(`a[href="${zipHref}"]`) !== null, 'windows download never showed');
-  assert.ok(cardOf(host, "irm 'https://cli.kiro.dev/install.ps1'"), 'kiro PowerShell line missing');
-  assert.equal(cardOf(host, 'opencode.ai/v2/install'), null, 'the POSIX line showed on a Windows host');
-  noTruncate(host.querySelector(`a[href="${zipHref}"]`));
-  noTruncate(cardOf(host, "irm 'https://cli.kiro.dev/install.ps1'").querySelector('code'));
+// A reload or a second tab can miss the POST but still see the install on
+// a read: the entry counts as seen-installing either way, so the finished
+// install auto-connects once.
+test('an install a catalog read saw still connects once it answers a command', async () => {
+  let reads = 0;
+  mockApi(baseRoutes(() => (++reads === 1
+    ? cat([AGY, entry({ install: inst({ state: 'installing', progress: 10, elapsedSeconds: 5 }) }), KIRO])
+    : cat([AGY, entry({ command: '/usr/local/bin/opencode' }), KIRO])), {
+    'POST /api/agents/probe': PROBE_OK,
+  }));
+  const { host, saved } = mount();
+  await until(() => cardOf(host, 'OpenCode') !== null, 'the catalog cards never showed');
+  await until(() => saved.length === 1, 'the seen-install never auto-connected', 8000);
+  assert.equal(probes().length, 1, `probes = ${probes().length}`);
+  assert.equal(puts().length, 1, `saves = ${puts().length}`);
   render(null, host);
-
-  // hostPlatform linux while the browser claims to be Windows — the
-  // browser's answer must not pick the install line.
-  const navDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
-  Object.defineProperty(globalThis, 'navigator', { value: { platform: 'Win32', userAgent: 'Mozilla/5.0 (Windows NT 10.0)' }, configurable: true });
-  try {
-    mockApi(baseRoutes({ data: [] }));
-    ({ host } = mount());
-    await until(() => cardOf(host, 'opencode.ai/v2/install') !== null, 'linux install line never showed');
-    noTruncate(cardOf(host, 'opencode.ai/v2/install').querySelector('code'));
-    noTruncate(cardOf(host, 'cli.kiro.dev/install').querySelector('code'));
-    assert.equal(host.querySelector(`a[href="${zipHref}"]`), null, 'windows download showed on a linux host');
-    assert.equal(cardOf(host, "irm 'https://cli.kiro.dev/install.ps1'"), null, 'powershell line showed on a linux host');
-    render(null, host);
-  } finally {
-    if (navDesc) Object.defineProperty(globalThis, 'navigator', navDesc);
-  }
 });
 
-test('a platform the vendor did not cover shows no install line', async () => {
-  const winOnly = {
-    id: 'winonly', label: 'WinOnly Agent', binaries: ['winonly'],
-    install: {
-      darwin: {}, linux: {},
-      windows: step('command', "irm 'https://ps.example.test/install.ps1' | iex"),
+// Settings' install section lists only what is missing, but a card with
+// an active flow must stay — the owner has to see the post-sign-in probe
+// fail, not watch the card vanish under them.
+test('Settings keeps the card through sign-in when the re-probe fails', async () => {
+  const method = { id: 'login', name: 'Terminal login', type: 'terminal', command: ['opencode', 'auth'], env: {} };
+  const savedAgents = [];
+  let reads = 0;
+  let pn = 0;
+  mockApi({
+    'GET /api/agents/detect': { data: [] },
+    'GET /api/agents/catalog': () => (++reads === 1
+      ? cat([OC])
+      : cat([entry({ command: '/usr/local/bin/opencode' })])),
+    'GET /api/agents': () => ({ data: savedAgents }),
+    'GET /api/usage': { readings: [] },
+    'POST /api/agents/catalog/opencode/install': inst({ state: 'installing', progress: null, elapsedSeconds: 0 }),
+    'POST /api/agents/probe': () => (++pn === 1
+      ? { ok: false, authNeeded: true, authMethods: [method], models: [], error: '' }
+      : { ok: false, authNeeded: false, authMethods: [], models: [], error: 'still broken' }),
+    'PUT /api/agents/opencode': (call) => {
+      savedAgents.push({ id: 'opencode', ...call.body });
+      return { id: 'opencode' };
     },
-    login: 'winonly login', acpArgs: ['acp'], freeLabel: 'Free tier',
-    quotaNote: 'winonly quota note', termsNote: 'winonly terms note',
-    docsUrl: 'https://docs.example.test/agent', verifiedAt: '2026-12-11',
-  };
-  mockApi(baseRoutes({ data: [] }, {
-    'GET /api/agents/catalog': { ...CATALOG, data: [...CATALOG.data, winOnly] },
-  }));
-  const { host } = mount();
-  // cardOf only searches code/a text; this card has neither for its label,
-  // so find the panel by its rounded-xl class and label text instead.
-  await until(() => [...host.querySelectorAll('div.rounded-xl')].some((d) => text(d).includes('WinOnly Agent')), 'the fourth card never showed');
-  const card = [...host.querySelectorAll('div.rounded-xl')].find((d) => text(d).includes('WinOnly Agent'));
-  assert.ok(text(card).includes('No install step published for this platform — see the docs.'), 'INSTALL_MISSING never showed');
-  assert.ok(!text(host).includes("irm 'https://ps.example.test/install.ps1'"), 'another platform\'s line leaked into the tree');
-  assert.ok(card.querySelector('a[href="https://docs.example.test/agent"]'), 'Documentation link missing');
-  // The covered entries still render their own linux steps.
-  assert.ok(cardOf(host, 'opencode.ai/v2/install'), 'opencode linux step missing');
-  assert.ok(cardOf(host, 'cli.kiro.dev/install'), 'kiro linux step missing');
-  assert.ok(host.querySelector('a[href="https://antigravity.google/download"]'), 'agy download link missing');
-  render(null, host);
-});
-
-test('a timed-out probe shows the timeout line, keeps the install handoff, and never saves', async () => {
-  mockApi(baseRoutes(OC_DETECT, {
-    'POST /api/agents/probe': { ok: false, timedOut: true, error: 'the agent did not answer within 1m30s' },
-  }));
-  const { host } = mount();
-  await until(() => cardOf(host, 'opencode.ai/v2/install') !== null, 'opencode card never showed');
-  const card = cardOf(host, 'opencode.ai/v2/install');
-  buttons(card, 'Use')[0].click();
-  await until(() => text(host).includes('did not answer in time'), 'timeout line never showed');
-  assert.equal(puts().length, 0, 'a timed-out probe must not save');
-  assert.ok(cardOf(host, 'opencode.ai/v2/install'), 'the install line did not survive the timeout');
-  assert.ok(text(host).includes('the agent did not answer within 1m30s'), 'the deadline detail missing');
-  assert.equal(probes().length, 1);
-  // The timeout state offers Check again — the copy promises it — and it
-  // re-probes, never saves.
-  await until(() => buttons(card, 'Check again').length === 1, 'Check again never showed');
-  assert.equal(buttons(card, 'Use').length, 0, 'Use should be replaced by Check again');
-  buttons(card, 'Check again')[0].click();
-  await until(() => probes().length === 2, 'retry never probed again');
-  assert.equal(puts().length, 0, 'the retry saved anyway');
-  render(null, host);
-});
-
-// every catalog id with a FILLED glyph shows it on its card.
-test('every catalog card gets its filled glyph', async () => {
-  mockApi(baseRoutes({ data: [] }));
-  const { host } = mount();
-  await until(() => cardOf(host, 'opencode.ai/v2/install') !== null, 'the catalog cards never showed');
-  for (const marker of ['antigravity.google/download', 'opencode.ai/v2/install', 'cli.kiro.dev/install']) {
-    const card = cardOf(host, marker);
-    assert.equal(card?.querySelector('svg')?.getAttribute('fill'), 'currentColor', `${marker} card lost its glyph`);
+  });
+  const host = mountAgents();
+  const section = () => [...host.querySelectorAll('section')].find((s) => text(s).includes('Install an agent'));
+  try {
+    await until(() => section() && cardOf(section(), 'OpenCode'), 'the install card never showed');
+    buttons(cardOf(section(), 'OpenCode'), 'Install')[0].click();
+    await until(() => probes().length === 1, 'the auto-connect probe never fired', 8000);
+    await until(() => text(host).includes('OpenCode is installed. Sign in to use it.'), 'the sign-in offer never showed');
+    assert.equal(savedAgents.length, 1, 'the pre-sign-in save never landed');
+    buttons(section(), 'Sign in')[0].click();
+    await until(() => text(host).includes('Program'), 'the sign-in panel never opened');
+    buttons(doc, 'Open terminal')[0].click();
+    await until(() => doc.body.textContent.includes('Running:'), 'the sign-in terminal never showed');
+    buttons(doc, 'Close')[0].click();
+    await until(() => section() && text(section()).includes('The agent did not start.'), 'the failure never reached the card', 4000);
+    const card = cardOf(section(), 'OpenCode');
+    assert.ok(card, 'the card vanished after the failed re-probe');
+    assert.equal(buttons(card, 'Check again').length, 1, 'Check again missing or doubled');
+    assert.equal(buttons(card, 'Connect').length, 0, 'a second save path stayed on the card');
+  } finally {
+    render(null, host);
+    host.remove();
   }
-  render(null, host);
 });

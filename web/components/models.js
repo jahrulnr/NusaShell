@@ -10,10 +10,10 @@ import { readingConsent, rolePatch, offlineRolePatch, setReadingConsent, setRole
 import { offlineSnapshot, subscribeOffline, loadOffline } from '../lib/offline.js';
 import { applyModelSettings, loadAgentModels, loadFusions, setProviderModelOptions, navigate } from '../lib/chat.js';
 import { modelPresets, presetHref } from '../lib/modelpresets.js';
-import { ACP_CONTACT_NOTICE, ROLE_NEEDS_PROVIDER, ROLE_OFF, STUDIO_NEEDS_PROVIDER } from '../lib/disclosures.js';
+import { ACP_CONTACT_DETAIL, ACP_CONTACT_RISK, ROLE_OFF } from '../lib/disclosures.js';
 import { SettingField } from './settings.js';
 import { Icon } from './icons.js';
-import { Button, Checkbox, cx, ErrorBlock, PageHeader, Popover, Select, Spinner, TabIntro, Tabs, Toggle, usePopoverTrigger } from './ui.js';
+import { Button, Checkbox, cx, Disclosure, ErrorBlock, PageHeader, Popover, Select, Spinner, TabIntro, Tabs, Toggle, usePopoverTrigger } from './ui.js';
 import { MediaOptions } from './media-options.js';
 import { OfflineSpeech, OfflineVoice } from './offline.js';
 
@@ -25,13 +25,13 @@ import { OfflineSpeech, OfflineVoice } from './offline.js';
 // it, so an embedding picker never offers a chat model.
 export const ROLES = [
   { id: 'threads', tab: 'text', icon: 'plus', title: 'New threads', agents: true, effort: true, kinds: ['text'], fusions: true,
-    desc: 'What a new thread starts on, on every device. Picking another in the composer changes only that thread.',
+    desc: 'What a new thread starts on, on every device.',
     none: 'The last one picked in this browser' },
   { id: 'chat', tab: 'text', icon: 'message', title: 'Chat channels', agents: true, effort: true, kinds: ['text'],
-    desc: 'Answers the threads WhatsApp and Telegram start. An agent or a model, so replies come from the one you chose.',
+    desc: 'Answers your WhatsApp and Telegram chats.',
     none: 'Automatic · first agent, then first provider' },
   { id: 'utility', tab: 'text', icon: 'spark', title: 'Utility', agents: true, kinds: ['text'],
-    desc: 'Small jobs for the app: names a thread after its first reply. An agent or a fast, cheap model is enough.',
+    desc: 'Names threads, drafts commit messages, and suggests memories. A fast, cheap model is enough.',
     none: 'Off' },
   // The skill pass and the skill builder room keep their model picks under
   // skills.* — not models.* — so path names the section and clearsAgent
@@ -40,26 +40,26 @@ export const ROLES = [
   // role while its own pick is empty.
   { id: 'skill-review', tab: 'text', path: 'skills.review.model', clearsAgent: true, icon: 'refresh', title: 'Skill review', kinds: ['text'],
     fallback: { role: 'utility', title: 'Utility', stops: 'skill review does not run' },
-    desc: 'Reviews finished work and writes or updates learned skills. Passes run often and can use many tokens. A model only, not an agent.',
+    desc: 'Reviews finished work and improves learned skills. It runs often and can use many tokens.',
     none: 'Same as Utility' },
   { id: 'skill-builder', tab: 'text', path: 'skills.builder.model', clearsAgent: true, icon: 'file', title: 'Skill builder', kinds: ['text'],
     fallback: { role: 'chat', title: 'Chat channels', stops: 'skill builds do not start' },
-    desc: 'Builds a new skill when you or a review pass asks for one: it researches, writes, and checks it. A model only, not an agent.',
+    desc: 'Researches, writes, and checks a new skill when you ask for one.',
     none: 'Same as Chat channels' },
   { id: 'guard', tab: 'text', icon: 'shield', title: 'Guard', kinds: ['decision'],
-    desc: 'A decision model judges what a contact’s turn may do — their message, sensitive tool calls, and the reply — before it happens. It only picks allow or deny; an unsure allow is a deny. OpenRouter serves them, and so does any host that speaks System One (TypeSafe, Liquid, Ollama).',
-    none: 'Off · every guarded checkpoint denies' },
+    desc: 'Judges what a contact’s turn may do: their message, sensitive tool calls, and the reply. An unsure answer is a deny.',
+    none: 'Off · guarded requests are denied' },
   { id: 'embedding', tab: 'text', icon: 'layers', title: 'Embedding', kinds: ['embedding'],
-    desc: 'Turns text into vectors so threads can recall what was said before.',
+    desc: 'Finds past threads and memories by meaning, not just by words.',
     none: 'Off' },
   { id: 'rerank', tab: 'text', icon: 'layers', title: 'Rerank', kinds: ['rerank'],
-    desc: 'Select a model to rank results by relevance.',
+    desc: 'Sorts search results by relevance.',
     none: 'Off' },
   // Vision reads an image for a thread whose own model cannot see it. Assigning
   // it sends nothing: media.reading_consent is the switch that decides whether
   // a file may leave the app at all.
   { id: 'vision', tab: 'text', icon: 'eye', title: 'Vision', kinds: ['text'], needs: 'image',
-    desc: 'Describes an image or a video for a model that cannot see one. Picking it sends nothing on its own; the switch below decides whether a file may be sent.',
+    desc: 'Describes images and video for a model that cannot see them.',
     none: 'Off' },
   { id: 'image', options: true, tab: 'image', icon: 'image', title: 'Image', kinds: ['image'],
     desc: 'Makes images from text, or from text and images.', none: 'Off' },
@@ -67,13 +67,13 @@ export const ROLES = [
     desc: 'Makes video from text, images, or sound.', none: 'Off' },
   { id: 'speech', options: true, tab: 'audio', icon: 'volume', title: 'Speech', kinds: ['speech'],
     offline: { kind: 'tts', select: 'media.tts_offline_voice' },
-    desc: 'Reads text aloud: text to speech.', none: 'Off' },
+    desc: 'Reads text aloud.', none: 'Off' },
   { id: 'transcription', options: true, tab: 'audio', icon: 'mic', title: 'Speech to text', kinds: ['transcription'],
     offline: { kind: 'stt', select: 'media.stt_offline_model' },
-    desc: 'Turns speech into text: voice input in the composer, and when a thread transcribes an audio or video file.',
+    desc: 'Turns speech into text, for voice input and audio files.',
     none: 'Off' },
   { id: 'music', options: true, tab: 'audio', icon: 'music', title: 'Music', kinds: ['music'],
-    desc: 'Makes music from a prompt, with optional lyrics, a length, and a reference image.', none: 'Off' },
+    desc: 'Makes music from a prompt.', none: 'Off' },
 ];
 
 // TABS are the Models page's tabs, one per medium. #/settings/models opens
@@ -82,13 +82,13 @@ export const ROLES = [
 // away with a note to set it here — each media tab says so in its intro.
 const TABS = [
   { id: 'text', label: 'Text', icon: 'message', href: '#/settings/models',
-    desc: 'What new threads start on, and what runs the jobs the app does on its own.' },
+    desc: 'What new threads start on, and what does the app’s own jobs.' },
   { id: 'image', label: 'Image', icon: 'image', href: '#/settings/models/image',
-    desc: 'Makes images when a thread asks for one. A thread’s model calls it through its media tools. ' + ROLE_OFF.image },
+    desc: 'Used when a thread asks for an image.' },
   { id: 'video', label: 'Video', icon: 'video', href: '#/settings/models/video',
-    desc: 'Makes video when a thread asks for one. A thread’s model calls it through its media tools. ' + ROLE_OFF.video },
+    desc: 'Used when a thread asks for a video.' },
   { id: 'audio', label: 'Audio', icon: 'volume', href: '#/settings/models/audio',
-    desc: 'Speaks text aloud when a thread asks, turns speech into text for voice input and audio files, and makes music when a thread asks for a track. ' + ROLE_OFF.speech + ' ' + ROLE_OFF.transcription + ' ' + ROLE_OFF.music },
+    desc: 'Used for voice input, reading aloud, and music.' },
 ];
 
 // EFFORTS lists every level the harness can send. A model that declares its
@@ -121,7 +121,7 @@ export function Models({ arg }) {
   const wantsFusions = roles.some((r) => r.fusions);
   const lists = s.providers.status === 'loading' || s.agents.status === 'loading'
     || (wantsFusions && s.fusions.status === 'loading');
-  // The agent-only summary is install-wide, so it sits above the tab intro
+  // The agent-only layout is install-wide, so it sits above the tab intro
   // on every tab. A loading or failed read of either catalog is unknown,
   // not empty — it renders nothing.
   const noProvider = s.providers.status === 'ready' && s.providers.items.length === 0
@@ -132,59 +132,68 @@ export function Models({ arg }) {
   useEffect(() => {
     if (wantsFusions && s.fusions.status === 'loading' && !s.fusions.items.length) loadFusions();
   }, [wantsFusions, s.fusions.status, s.fusions.items.length]);
+  // The audio tab's locked-role answer needs the offline snapshot: a speech
+  // role with an installed engine keeps its card. Until that read answers,
+  // the provider block holds a skeleton so the roles never flash into it
+  // and back out.
+  const [offSnap, setOffSnap] = useState(offlineSnapshot());
+  useEffect(() => (tab.id === 'audio' ? subscribeOffline(setOffSnap) : () => {}), [tab.id]);
+  const ready = doc.status === 'ready' && !lists;
+  // While noProvider a role that cannot run on an agent is locked: no card,
+  // its title joins the provider block instead. A stored value — provider,
+  // model, agent, or fusion — or an installed offline engine keeps the card.
+  const locked = (role) => {
+    if (!noProvider || role.agents) return false;
+    const v = roleValue(role, doc.d);
+    if (v && (v.provider || v.model || v.agent || v.fusion)) return false;
+    return offlineGroup(role, offSnap).options.length === 0;
+  };
+  const shown = ready ? roles.filter((r) => !locked(r)) : roles;
+  const lockedRoles = ready ? roles.filter(locked) : [];
+  const offPending = noProvider && tab.id === 'audio'
+    && offSnap.status !== 'ready' && offSnap.status !== 'error';
+  // Image and video describe only provider work, so an agent-only install
+  // gets the block alone there; text and audio keep their intro.
+  const showIntro = !noProvider || (tab.id !== 'image' && tab.id !== 'video');
+  const consentOn = readingConsent(doc.d);
   return html`<div>
     <${PageHeader} title="Models" desc="Which model does each job, by what it works with." />
     <${Tabs} label="Model roles" tabs=${TABS} current=${tab.id} class="mb-5" />
-    ${noProvider && html`<${NoProviderSummary} utilityAgent=${doc.status === 'ready' && !!doc.d?.models?.utility?.agent} />`}
-    <${TabIntro} desc=${tab.desc} />
     ${(doc.status === 'loading' || lists) && html`<div class="flex flex-col gap-2">${roles.map((r) => html`<div key=${r.id} class="skeleton h-[92px] rounded-xl"></div>`)}</div>`}
     ${doc.status === 'error' && html`<${ErrorBlock} title="Could not load settings" message=${doc.error} onRetry=${reload} />`}
-    ${doc.status === 'ready' && !lists && html`<div class="flex flex-col gap-3">
-      ${roles.map((role) => html`<${RoleCard} key=${role.id} role=${role} value=${roleValue(role, doc.d)}
-        d=${doc.d} onSaved=${saved} />`)}
-      ${tab.id === 'text' && html`<${ReadingConsent} d=${doc.d} onSaved=${saved} />`}
+    ${ready && showIntro && html`<${TabIntro} desc=${tab.desc} />`}
+    ${ready && html`<div class="flex flex-col gap-3">
+      ${shown.map((role) => html`<${RoleCard} key=${role.id} role=${role} value=${roleValue(role, doc.d)}
+        d=${doc.d} noProvider=${noProvider} onSaved=${saved} />`)}
       ${tab.id === 'audio' && html`<${OfflineSpeech} onSaved=${saved} /><${OfflineVoice} />`}
+      ${tab.id === 'text' && (!noProvider || consentOn) && html`<${ReadingConsent} d=${doc.d} onSaved=${saved} />`}
+      ${lockedRoles.length > 0 && (offPending
+        ? html`<div class="rounded-xl border border-line bg-panel px-4 py-3.5" aria-busy="true">
+            <div class="skeleton h-5 w-44 rounded"></div>
+            <div class="skeleton h-3.5 w-64 rounded mt-2"></div>
+          </div>`
+        : html`<${ProviderBlock} roles=${lockedRoles} />`)}
     </div>`}
   </div>`;
 }
 
-// NoProviderSummary is the one install-wide answer an agent-only install
-// gets on Models: every role a provider alone can serve, plus studio rooms,
-// which cannot open without one. Each row pairs a
-// short label — the only link, named for the role — with the consequence
-// sentence beside it, so the list scans by name instead of reading eleven
-// accent sentences. The rows derive from ROLES and the consequence maps so
-// the list cannot drift from the cards below; utility is the exception — it
-// takes an agent since #132, so its row shows only while models.utility is
-// not agent-bound. threads and chat never appear: both run on agents.
-function NoProviderSummary({ utilityAgent }) {
-  const rows = ROLES.filter((r) => !r.agents || r.id === 'utility')
-    .filter((r) => r.id !== 'utility' || !utilityAgent);
-  const tabHref = (role) => TABS.find((t) => t.id === role.tab).href;
-  // The link's hash route re-renders the target tab before the card exists,
-  // so the focus waits two frames rather than racing the render.
-  const jump = (role) => () => {
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      const el = document.querySelector('[id="role-' + role.id + '"]');
-      if (!el) return;
-      if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'start' });
-      el.focus({ preventScroll: true });
-    }));
-  };
-  const items = [
-    ...rows.map((role) => ({ key: role.id, label: role.title, text: ROLE_OFF[role.id] || ROLE_NEEDS_PROVIDER[role.id], href: tabHref(role), onClick: jump(role) })),
-    { key: 'studio', label: 'Studio rooms', text: STUDIO_NEEDS_PROVIDER, href: '#/settings/providers' },
-  ];
-  return html`<section aria-label="No API provider connected" class="rounded-xl border border-line bg-panel px-4 py-3.5 mb-5">
-    <p class="text-sm font-medium">No API provider is connected</p>
-    <p class="text-muted text-sm mt-0.5">Threads and chat still run on agents, but these need a provider:</p>
-    <ul class="mt-2.5 flex flex-col gap-2">
-      ${items.map((item) => html`<li key=${item.key} class="grid gap-x-3 gap-y-0.5 sm:grid-cols-[8rem_minmax(0,1fr)] sm:items-baseline">
-        <a href=${item.href} onClick=${item.onClick} class="text-sm font-medium text-accent hover:underline">${item.label}</a>
-        <span class="text-muted text-sm">${item.text}</span>
-      </li>`)}
-    </ul>
-    <p class="text-xs text-muted mt-2.5">Connect one under <a href="#/settings/providers" class="text-accent hover:underline">Settings → Providers</a> — every role card that nothing can serve offers free or local connections.</p>
+// ProviderBlock is the agent-only install's one compact answer: the roles no
+// agent can serve, as quiet chips that settings search can still land on —
+// each li carries data-setting-row and the title as the own text of one
+// element — and the one way forward.
+function ProviderBlock({ roles }) {
+  return html`<section aria-label="Needs an API provider" class="rounded-xl border border-line bg-panel px-4 py-3.5">
+    <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-4">
+      <div class="flex-1 min-w-0">
+        <p class="font-medium">Needs an API provider</p>
+        <p class="text-muted text-sm mt-0.5">${roles.length === 1 ? 'Agents cannot do this job.' : 'Agents cannot do these jobs.'}</p>
+        <ul class="mt-2 flex flex-wrap gap-1.5">
+          ${roles.map((role) => html`<li key=${role.id} id=${'role-' + role.id} data-setting-row tabindex="-1"
+            class="inline-flex items-center gap-1.5 rounded-md bg-raised px-2 py-1 text-xs text-muted"><${Icon} name=${role.icon} size=${12} />${role.title}</li>`)}
+        </ul>
+      </div>
+      <${Button} class="self-start sm:self-auto" onClick=${() => navigate('#/settings/providers')}>Connect a provider</${Button}>
+    </div>
   </section>`;
 }
 
@@ -305,29 +314,32 @@ function ReadingConsent({ d, onSaved }) {
     setHold(undefined);
     setBusy(false);
   };
-  // What is still missing before the switch can keep its promise. One consent
-  // covers both readings, so each role it depends on is named on its own.
-  const needs = [!visionName && 'vision', !sttName && 'transcription'].filter(Boolean);
-  const audioTab = html`<a href="#/settings/models/audio" class="underline">Audio</a>`;
-  const note = needs.length === 2
-    ? html`Needs a vision model above (and a speech-to-text model on the ${audioTab} tab for audio) — without one, <code class="font-mono text-2xs">read_media</code> refuses instead of sending.`
-    : needs[0] === 'vision'
-      ? html`Needs a vision model above — without one, <code class="font-mono text-2xs">read_media</code> refuses instead of sending.`
-      : html`Needs a speech-to-text model on the ${audioTab} tab — without one, <code class="font-mono text-2xs">read_media</code> refuses audio instead of sending.`;
+  // What is still missing before the switch can keep its promise, named the
+  // short way: the vision card sits on this tab, speech-to-text on Audio.
+  const missing = [!visionName && 'vision', !sttName && 'transcription'].filter(Boolean);
+  const warn = !on || missing.length === 0 ? ''
+    : missing.length === 2
+      ? 'Pick a vision model above first. Pick a speech-to-text model on the Audio tab first.'
+      : missing[0] === 'vision'
+        ? 'Pick a vision model above first.'
+        : 'Pick a speech-to-text model on the Audio tab first.';
   return html`<section class="rounded-xl border border-line bg-panel px-4 py-3.5 flex flex-col gap-2.5">
     <div class="flex items-start gap-3">
       <span class="mt-0.5 size-8 shrink-0 rounded-lg bg-raised flex items-center justify-center text-muted"><${Icon} name="file" size=${16} /></span>
       <div class="flex-1 min-w-0">
         <span class="font-medium">Send files to a model that can read them</span>
-        <p class="text-muted text-sm mt-0.5">When a thread’s model cannot see an image or video, or hear audio, ${' '}
-          <code class="font-mono text-xs">read_media</code> sends the file to ${' '}
-          ${visionName ? html`<span class="font-mono text-xs">${visionName}</span>` : 'the vision model above'} for a description, or to the ${' '}
-          speech-to-text model ${sttName ? html`(<span class="font-mono text-xs">${sttName}</span>)` : html`(none is set; choose one on the <a href="#/settings/models/audio" class="underline">Audio</a> tab)`} for a transcript.
-          Off by default. Only a file the model explicitly asks for is sent; each thread caches its answers for itself and never shares them with another thread.</p>
+        <p class="text-muted text-sm mt-0.5">When a thread’s model cannot see or hear a file, ${' '}
+          <code class="font-mono text-xs">read_media</code> sends it to the vision or speech-to-text model for a description.
+          Only a file the model explicitly asks for is sent.</p>
+        ${(visionName || sttName) && html`<p class="text-xs text-faint mt-1">${' '}
+          ${visionName && html`Vision: <span class="font-mono">${visionName}</span>`}
+          ${visionName && sttName && ' · '}
+          ${sttName && html`Speech to text: <span class="font-mono">${sttName}</span>`}
+        </p>`}
       </div>
       <${Toggle} checked=${hold ?? on} disabled=${busy} onChange=${save} label="Send files to a model that can read them" />
     </div>
-    ${on && needs.length > 0 && html`<p class="text-xs text-warn sm:pl-11">${note}</p>`}
+    ${warn && html`<p class="text-xs text-warn sm:pl-11">${warn}</p>`}
     ${error && html`<p role="alert" class="text-xs text-bad sm:pl-11">${error}</p>`}
   </section>`;
 }
@@ -339,7 +351,7 @@ function ReadingConsent({ d, onSaved }) {
 // the owner still picks the model in the select above. The list lives in a
 // popover so five eligible cards do not stack four rows each and shift the
 // page while the one memoized fetch is in flight.
-function RolePresets({ role }) {
+function RolePresets() {
   const [st, setSt] = useState({ status: 'loading', presets: [], error: null });
   const [open, setOpen] = useState(false);
   const press = usePopoverTrigger(open, setOpen);
@@ -352,11 +364,6 @@ function RolePresets({ role }) {
   };
   useEffect(() => { load(); }, []);
   if (st.status === 'ready' && !st.presets.length) return null;
-  // What connecting one might offer this role — vision needs the image
-  // modality on top of a text model, every other role names its first kind.
-  const kind = role.needs === 'image'
-    ? 'a model that can read images'
-    : `${'aeiou'.includes(role.kinds[0][0]) ? 'an' : 'a'} ${role.kinds[0]} model`;
   const loading = st.status === 'loading';
   return html`<div class="sm:pl-11 flex flex-col gap-2">
     <span class="relative self-start inline-flex">
@@ -377,15 +384,15 @@ function RolePresets({ role }) {
           <a href=${presetHref(p)} class="shrink-0 text-xs text-accent underline pt-0.5"
             onClick=${(e) => { e.preventDefault(); navigate(presetHref(p)); }}>Connect</a>
         </div>`)}
+        <p class="px-3 pb-2.5 text-xs text-faint">You still pick the model here afterwards.</p>
       </${Popover}>
     </span>
-    <p class="text-xs text-muted">Connecting one adds a provider. Its catalog determines whether it offers ${kind}, and you still pick the model here.</p>
     ${st.status === 'error' && html`<p class="text-xs text-bad flex items-center gap-2">${st.error}
       <button type="button" class="underline" onClick=${load}>Retry</button></p>`}
   </div>`;
 }
 
-function RoleCard({ role, value, d, onSaved }) {
+function RoleCard({ role, value, d, noProvider, onSaved }) {
   const s = useStore();
   const [busy, setBusy] = useState(false);
   // holds keeps the value each control's own in-flight write carries, so a
@@ -429,7 +436,11 @@ function RoleCard({ role, value, d, onSaved }) {
   // Only the thread-opening roles take an effort: an agent carries its own
   // among its session options, and the app's own jobs keep the model default.
   const takesEffort = !!role.effort;
-  const options = [...rolePicker(role, s.providers.items, s.agents.items, value, s.fusions, freeOnly), ...off.options];
+  // Agent-only installs get a shorter empty option on Chat channels: there
+  // is no provider fallback to name.
+  const pickerRole = noProvider && role.id === 'chat'
+    ? { ...role, none: 'Automatic · first agent' } : role;
+  const options = [...rolePicker(pickerRole, s.providers.items, s.agents.items, value, s.fusions, freeOnly), ...off.options];
   // What the picker actually offers, so the hint below can say which of the
   // two reasons it is: nothing to pick from, or nothing that fits this role.
   const hasProviders = s.providers.items.some((p) => !p.broken);
@@ -544,7 +555,7 @@ function RoleCard({ role, value, d, onSaved }) {
     <div class="flex flex-col sm:flex-row gap-2 sm:pl-11">
       <${Select} label=${role.title} search class="flex-1 min-w-0" value=${holds.pick ?? cur} options=${options}
         onChange=${(v) => hold('pick', v, () => save(decode(v)))} onSearch=${setPickQuery} />
-      ${!agentId && !fusionId && takesEffort && html`<${Select} label=${role.title + ' effort'} class="sm:w-44" value=${holds.effort ?? effort}
+      ${!agentId && !fusionId && takesEffort && (!noProvider || !!effort) && html`<${Select} label=${role.title + ' effort'} class="sm:w-44" value=${holds.effort ?? effort}
         options=${effortOptions}
         onChange=${(v) => hold('effort', v, () => saveEffort(v))} />`}
       ${role.agents && agentId && html`<${Select} label=${role.title + ' agent model'} class=${cx('sm:w-56', am?.status === 'loading' && 'opacity-60')}
@@ -556,30 +567,30 @@ function RoleCard({ role, value, d, onSaved }) {
     ${hint && html`<p class="text-xs ${hint.warn ? 'text-warn' : 'text-faint'} sm:pl-11">${hint.text}</p>`}
     ${role.id === 'skill-review' && html`<div class="-mx-4 sm:pl-11">
       <${SettingField} field=${{ key: 'skills.review.cadence', label: 'Review every', type: 'int', unit: 'tool calls', min: 0, step: 5,
-        desc: 'Tool calls a thread makes before its next review. A higher number means fewer reviews and fewer tokens. 0 turns review off.' }}
+        desc: 'Tool calls between two reviews. Higher means fewer reviews and fewer tokens. 0 turns review off.' }}
         value=${getPath(d, 'skills.review.cadence')}
         onSaved=${(next) => { applyModelSettings(next); onSaved(next); }} />
     </div>`}
     ${role.id === 'embedding' && html`<label class="sm:pl-11 flex items-center gap-4 min-h-11 cursor-pointer">
       <span class="flex-1 min-w-0">
         <span id="role-embedding-backfill" class="block text-sm font-medium">Search older threads by meaning</span>
-        <span class="block text-xs text-muted mt-0.5">Also embeds messages written before the Embedding model was set. Each message costs one embedding call. Off: only newer messages are searchable by meaning.</span>
+        <span class="block text-xs text-muted mt-0.5">Also covers messages from before this model was set. Each one costs an embedding call.</span>
       </span>
       <${Toggle} label="Search older threads by meaning" checked=${holds.backfill ?? backfill} disabled=${busy}
         onChange=${(on) => hold('backfill', on, () => saveBackfill(on))} />
     </label>`}
     ${hasProviders && html`<div class="sm:pl-11"><${Checkbox} checked=${freeOnly} onChange=${setFreeOnly} class="text-xs text-muted">Free models only</${Checkbox}></div>`}
     ${offeredModel && hiddenText !== '' && html`<p class="text-xs text-faint sm:pl-11">${hiddenText}</p>`}
-    ${offerPresets && html`<${RolePresets} role=${role} />`}
+    ${offerPresets && html`<${RolePresets} />`}
     ${!cur && ROLE_OFF[role.id] && html`<p class="text-xs ${role.id === 'guard' ? 'text-warn' : 'text-faint'} sm:pl-11">${ROLE_OFF[role.id]}</p>`}
-    ${role.id === 'chat' && agentId && html`<p class="text-xs text-warn sm:pl-11">
-      <strong>ACP permissions:</strong> ${ACP_CONTACT_NOTICE}
-    </p>`}
+    ${role.id === 'chat' && agentId && html`<div class="sm:pl-11">
+      <p class="text-xs text-warn"><strong>ACP permissions:</strong> ${ACP_CONTACT_RISK}</p>
+      <${Disclosure} label="How NusaShell handles contacts" class="mt-1"><p class="text-xs text-muted mt-1.5">${ACP_CONTACT_DETAIL}</p></${Disclosure}>
+    </div>`}
     ${!agentId && !fusionId && takesEffort && effortUnsupported && html`<p class="text-xs text-warn sm:pl-11">
       ${value.model} does not declare “${effort}”, so the provider may ignore it.
       <button type="button" class="underline" onClick=${() => saveEffort('')}>Use the provider default</button>.
     </p>`}
-    ${!agentId && !fusionId && takesEffort && html`<p class="text-xs text-faint sm:pl-11">The effort list follows what the selected model declares. Reasoning models often do better at medium or higher.</p>`}
     ${fusionId && html`<p class="text-xs text-faint sm:pl-11">New threads start as this fusion’s lead. Its sidekick opens only when the lead first hands work off.</p>`}
     ${am?.status === 'error' && html`<p class="text-xs text-bad sm:pl-11">The agent did not list its models: ${am.error}</p>`}
     ${role.fusions && s.fusions.status === 'error' && html`<p class="text-xs text-bad sm:pl-11">Fusions could not be loaded: ${s.fusions.error}
@@ -592,7 +603,9 @@ function RoleCard({ role, value, d, onSaved }) {
         ? role.needs
           ? html`<p class="text-xs text-faint sm:pl-11">No model in this catalog takes an ${role.needs}. A provider’s catalog says what each model can read; the ones that can will appear here.</p>`
           : html`<p class="text-xs text-faint sm:pl-11">No model is marked as ${role.kinds[0]}. A provider’s catalog marks them when it can; otherwise set a model’s type under <a href="#/settings/providers" class="underline">Providers</a>.</p>`
-        : html`<p class="text-xs text-faint sm:pl-11">Add a provider${role.agents ? ' or an agent' : ''} to choose one.</p>`)}
+        : !cur && ROLE_OFF[role.id]
+          ? null
+          : html`<p class="text-xs text-faint sm:pl-11">Add a provider${role.agents ? ' or an agent' : ''} to choose one.</p>`)}
     ${!offeredModel && hiddenText !== '' && html`<p class="text-xs text-faint sm:pl-11">${hiddenText}</p>`}
   </section>`;
 }
