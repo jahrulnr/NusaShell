@@ -19,59 +19,57 @@ import (
 type requiredFusionKey struct{}
 
 // roomFusion is the fusion a room's part in a fusion comes from: the one the
-// room leads, or the one its lead room leads when the room is a sidekick. The
-// boolean says the room is the sidekick. A fusion that no longer exists is nil;
-// a room that still names it is the caller's to clear.
-func (d Deps) roomFusion(ctx context.Context, fusionID, sidekickOf string) (*aggregate.Fusion, bool, error) {
+// room leads, or the one its lead room leads when the room works for one. A
+// fusion that no longer exists is nil; a room that still names it is the
+// caller's to clear.
+func (d Deps) roomFusion(ctx context.Context, fusionID string, marks valueobject.RoomMarks) (*aggregate.Fusion, error) {
 	if d.Fusions == nil {
-		return nil, false, nil
+		return nil, nil
 	}
-	sidekick := false
-	if lead := sidekickOf; lead != "" {
+	if marks.Role().WorksForLead() {
 		if d.Convs == nil {
-			return nil, true, nil
+			return nil, nil
 		}
-		info, err := d.Convs.Info(ctx, lead)
+		info, err := d.Convs.Info(ctx, marks.Parent())
 		if apperror.As(err).StatusCode() == apperror.StatusNotFound {
-			return nil, true, nil
+			return nil, nil
 		}
 		if err != nil {
-			return nil, true, err
+			return nil, err
 		}
-		fusionID, sidekick = info.FusionID, true
+		fusionID = info.FusionID
 	}
 	if fusionID == "" {
-		return nil, sidekick, nil
+		return nil, nil
 	}
 	f, err := d.Fusions.Get(ctx, fusionID)
 	if apperror.As(err).StatusCode() == apperror.StatusNotFound {
 		// A send that must run on this fusion (an automation's) fails
 		// closed: the room's side must not silently drop to the lead.
 		if want, ok := ctx.Value(requiredFusionKey{}).(string); ok && want == fusionID {
-			return nil, sidekick, err
+			return nil, err
 		}
-		return nil, sidekick, nil
+		return nil, nil
 	}
 	if err != nil {
-		return nil, sidekick, err
+		return nil, err
 	}
-	return f, sidekick, nil
+	return f, nil
 }
 
 // RoomSide is the fusion side a room runs its turns with: a lead room runs its
-// fusion's lead side, and a sidekick room runs the sidekick side of the fusion
-// its lead room leads. A room that runs alone, or whose fusion was deleted, has
-// none and runs on its own picks. Every runtime resolves a turn's side here, so
-// the agent and the model runtime agree on how a fusion's rooms run.
+// fusion's lead side, and a side room runs its role's side of the fusion its
+// lead room leads. A room that runs alone, whose fusion was deleted, or whose
+// role the fusion does not have, has none and runs on its own picks. Every
+// runtime resolves a turn's side here, so the agent and the model runtime
+// agree on how a fusion's rooms run.
 func (d Deps) RoomSide(ctx context.Context, conv *aggregate.Conversation) (valueobject.FusionSide, bool, error) {
-	f, sidekick, err := d.roomFusion(ctx, conv.FusionID(), conv.SidekickOf())
+	f, err := d.roomFusion(ctx, conv.FusionID(), conv.Marks())
 	if err != nil || f == nil {
 		return valueobject.FusionSide{}, false, err
 	}
-	if sidekick {
-		return f.Sidekick(), true, nil
-	}
-	return f.Lead(), true, nil
+	side, ok := f.Side(conv.Role())
+	return side, ok, nil
 }
 
 // applySelection applies a provider turn's settings to its model: the fusion
@@ -89,22 +87,30 @@ func (d Deps) applySelection(ctx context.Context, model *entity.Model, conv *agg
 	return nil
 }
 
-// bindSidekick puts a sidekick room on the runtime its fusion's sidekick side
-// names now, at the start of a turn: the fusion owns the room's runtime, so an
-// edit reaches the room here and nowhere else. The picks the caller carries —
-// a stale tab still sends the model it last drew — are dropped with it. A room
-// that is no sidekick, or whose fusion was deleted, keeps its own binding and
-// the caller's picks. The side's runtime is not checked against a catalog: the
-// executor answers a missing one, with the fallback every room gets.
-func (d Deps) bindSidekick(ctx context.Context, conv *aggregate.Conversation, providerID, modelID *string, opts *SendOptions) error {
-	if conv == nil || conv.SidekickOf() == "" {
+// bindSide puts a side room on the runtime its fusion's side of the room's
+// role names now, at the start of a turn: the fusion owns the room's
+// runtime, so an edit reaches the room here and nowhere else. The picks the
+// caller carries — a stale tab still sends the model it last drew — are
+// dropped with it. A room that works for no lead, or whose fusion was
+// deleted or lacks the room's role, keeps its own binding and the caller's
+// picks. The side's runtime is not checked against a catalog: the executor
+// answers a missing one, with the fallback every room gets.
+func (d Deps) bindSide(ctx context.Context, conv *aggregate.Conversation, providerID, modelID *string, opts *SendOptions) error {
+	if conv == nil || !conv.Role().WorksForLead() {
 		return nil
 	}
-	f, sidekick, err := d.roomFusion(ctx, conv.FusionID(), conv.SidekickOf())
-	if err != nil || !sidekick || f == nil {
+	f, err := d.roomFusion(ctx, conv.FusionID(), conv.Marks())
+	if err != nil {
 		return err
 	}
-	binding := f.Sidekick().Binding()
+	side, ok := valueobject.FusionSide{}, false
+	if f != nil {
+		side, ok = f.Side(conv.Role())
+	}
+	if !ok {
+		return nil
+	}
+	binding := side.Binding()
 	switch binding.Kind() {
 	case enum.RuntimeAgent:
 		if err := conv.BindAgent(binding.AgentID()); err != nil {
@@ -131,20 +137,26 @@ func (d Deps) bindSidekick(ctx context.Context, conv *aggregate.Conversation, pr
 	return nil
 }
 
-// ProjectSidekick puts on a sidekick room's projection the runtime its next
-// turn will run, and names the fusion that decides it. Every reader that asks
-// "what does this room run" before a turn starts goes through here, so none of
-// them answers the binding the last turn left behind. It answers the side's
-// session options; ok is false for a room that runs its own picks.
-func (d Deps) ProjectSidekick(ctx context.Context, info *drepo.ConversationInfo) (options valueobject.ConfigSelections, ok bool, err error) {
-	if info == nil || info.SidekickOf == "" {
+// ProjectSide puts on a side room's projection the runtime its next turn
+// will run, and names the fusion that decides it. Every reader that asks
+// "what does this room run" before a turn starts goes through here, so none
+// of them answers the binding the last turn left behind. It answers the
+// side's session options; ok is false for a room that runs its own picks.
+func (d Deps) ProjectSide(ctx context.Context, info *drepo.ConversationInfo) (options valueobject.ConfigSelections, ok bool, err error) {
+	if info == nil || !info.Role().WorksForLead() {
 		return nil, false, nil
 	}
-	f, sidekick, err := d.roomFusion(ctx, info.FusionID, info.SidekickOf)
-	if err != nil || !sidekick || f == nil {
+	f, err := d.roomFusion(ctx, info.FusionID, info.Marks)
+	if err != nil {
 		return nil, false, err
 	}
-	side := f.Sidekick()
+	side, ok := valueobject.FusionSide{}, false
+	if f != nil {
+		side, ok = f.Side(info.Role())
+	}
+	if !ok {
+		return nil, false, nil
+	}
 	binding := side.Binding()
 	if binding.Kind() == enum.RuntimeAgent {
 		info.AgentID = binding.AgentID()
@@ -156,6 +168,6 @@ func (d Deps) ProjectSidekick(ctx context.Context, info *drepo.ConversationInfo)
 		info.ModelID = binding.ModelID()
 	}
 	info.Runtime = enum.RuntimeOfBinding(info.AgentID, info.Studio)
-	info.SidekickFusionID = f.ID()
+	info.SideFusionID = f.ID()
 	return side.Options(), true, nil
 }

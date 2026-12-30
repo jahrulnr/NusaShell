@@ -2935,7 +2935,7 @@ test('a lead reads its sidekick record and reads it again when the sidekick move
   chat.navigate('#/c/c_lead');
   await sleep(40);
   const r = state.rooms.c_lead;
-  await chat.loadSidekick(r);
+  await chat.loadSide(r, 'sidekick');
   assert.equal(r.sidekick.id, 'c_side');
   assert.equal(chat.fusionPeerState(r.sidekick).word, 'Idle');
   const before = sideReads;
@@ -2970,7 +2970,7 @@ test('a sidekick answer for an id the lead no longer names is dropped', async ()
   chat.navigate('#/c/c_lead3');
   await sleep(40);
   const r = state.rooms.c_lead3;
-  const read = chat.loadSidekick(r);
+  const read = chat.loadSide(r, 'sidekick');
   await sleep(10);
   r.info.sidekickId = 'c_new';
   release();

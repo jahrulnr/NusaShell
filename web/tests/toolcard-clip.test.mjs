@@ -222,18 +222,24 @@ test('subagent report renders markdown: heading, table, code; a script is only t
 });
 
 // #460: the owner sees that a review runs, reads its findings as text, and is
-// told when it did not happen.
+// told when it did not happen. The answer is the side path's report shape:
+// status, checkpoint, runtime, the critique text, and the critic's thread.
 const review = (over) => ({ id: over.id, kind: 'tool', name: 'critic', input: JSON.stringify({ checkpoint: 'plan', message: 'Goal: **ship it**' }), output: '', status: 'settled', ...over });
-const answer = (o) => JSON.stringify({ checkpoint: 'plan', runtime: 'model p/m', ...o });
+const answer = (o) => JSON.stringify({ checkpoint: 'plan', runtime: 'model p/m', critic: { id: 'c_critic', title: 'Critic' }, ...o });
 
-test('a critic call reads as a review: running, done, failed, and released', async () => {
+test('a critic call reads as a review: running, done, failed, stopped, and refused', async () => {
   const cases = [
     [review({ id: 'cr-run', status: 'requested' }), 'Critic is reviewing the plan', 'live'],
+    [review({ id: 'cr-run-all', status: 'requested', input: '{}' }), 'Critic is reviewing the work', 'live'],
     [review({ id: 'cr-done', output: answer({ status: 'completed', critique: 'No findings.' }) }), 'Critic reviewed the plan', 'ok'],
     [review({ id: 'cr-acp', name: 'mcp__fusion__critic', output: answer({ status: 'completed', critique: 'No findings.' }) }), 'Critic reviewed the plan', 'ok'],
     [review({ id: 'cr-fail', output: answer({ status: 'failed', error: 'the provider is down' }) }), 'Critic could not review the plan', 'warn'],
-    [review({ id: 'cr-wait', input: '{}', status: 'requested' }), 'Waiting for the critic', 'live'],
-    [review({ id: 'cr-rel', output: answer({ status: 'running', released: 'new_input' }) }), 'Critic is still reviewing the plan', 'ok'],
+    [review({ id: 'cr-stop', output: answer({ status: 'stopped' }) }), 'The review of the plan was stopped', 'warn'],
+    [review({ id: 'cr-wait', name: 'critic_wait', input: '{}', status: 'requested' }), 'Waiting for the critic', 'live'],
+    [review({ id: 'cr-rel', output: answer({ status: 'running' }) }), 'Critic is still reviewing the plan', 'ok'],
+    // A refused call (409 busy, 400 bad checkpoint) keeps its Critic: verb and
+    // shows the refusal as the note; the row still reads failed.
+    [review({ id: 'cr-refused', status: 'failed', output: 'error 409: the side is busy' }), 'Critic: the plan', 'bad'],
   ];
   for (const [item, words, mark] of cases) {
     const host = mount(html`<${ToolRow} item=${item} />`);
@@ -244,7 +250,7 @@ test('a critic call reads as a review: running, done, failed, and released', asy
   }
 });
 
-test('an open critic card shows the findings as Markdown and never the raw JSON', async () => {
+test('an open critic card shows the findings as Markdown, links the critic room, and an old stored call still renders', async () => {
   const item = review({ id: 'cr-open', output: answer({ status: 'completed', critique: '### [major] Stale cache\n\n- **Where:** a.go:3' }) });
   const host = mount(html`<${ToolRow} item=${item} />`);
   try {
@@ -253,8 +259,21 @@ test('an open critic card shows the findings as Markdown and never the raw JSON'
     assert.ok(host.querySelector('h3')?.textContent.includes('[major] Stale cache'), 'findings are not rendered');
     assert.ok(host.textContent.includes('model p/m'));
     assert.ok(host.textContent.includes('Sent to the critic'));
+    const link = [...host.querySelectorAll('a')].find((a) => a.textContent === "Open the critic's thread");
+    assert.ok(link, 'the card lost its critic-thread link');
+    assert.equal(link.getAttribute('href'), '#/c/c_critic');
     assert.ok(!host.textContent.includes('"critique"'), 'raw JSON leaked');
   } finally { render(null, host); host.remove(); }
+  // A stored call from before the critic became a room names no `critic`
+  // row: it renders the same and offers no thread link.
+  const old = review({ id: 'cr-old', output: JSON.stringify({ checkpoint: 'plan', runtime: 'model p/m', status: 'completed', critique: 'No findings.' }) });
+  const oldHost = mount(html`<${ToolRow} item=${old} />`);
+  try {
+    oldHost.querySelector('button').click();
+    await sleep(30);
+    assert.ok(oldHost.textContent.includes('No findings.'));
+    assert.ok(!oldHost.textContent.includes("Open the critic's thread"), 'a roomless answer invented a link');
+  } finally { render(null, oldHost); oldHost.remove(); }
   const failed = mount(html`<${ToolRow} item=${review({ id: 'cr-open-fail', output: answer({ status: 'failed', error: 'the provider is down' }) })} />`);
   try {
     assert.ok(failed.textContent.includes('no review'));

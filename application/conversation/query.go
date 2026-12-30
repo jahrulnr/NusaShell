@@ -32,10 +32,10 @@ func (app *ConversationApp) Info(ctx context.Context, id string) (drepo.Conversa
 	if err != nil {
 		return info, err
 	}
-	if !info.SidekickDetachedAt.IsZero() || info.SidekickPrepared {
+	if !info.SideDetachedAt.IsZero() || info.SidePrepared {
 		return info, apperror.NewNotFoundError("conversation "+id, nil)
 	}
-	if _, _, err := deps.ProjectSidekick(ctx, &info); err != nil {
+	if _, _, err := deps.ProjectSide(ctx, &info); err != nil {
 		return info, err
 	}
 	info.Runtime = enum.RuntimeOfBinding(info.AgentID, info.Studio)
@@ -63,12 +63,17 @@ func (app *ConversationApp) Info(ctx context.Context, id string) (drepo.Conversa
 	info.BindingStatus, info.BindingFallback, info.ChatLinks = status, fallback, chatLinks
 	resolveCwd(ctx, &info, deps)
 	if info.FusionID != "" {
-		side, ok, err := app.Sidekick(ctx, id)
-		if err != nil {
-			return info, err
-		}
-		if ok && !side.SidekickPrepared {
-			info.SidekickID = side.ID
+		for _, role := range enum.SideRoles() {
+			side, ok, err := app.SideRoom(ctx, id, role)
+			if err != nil {
+				return info, err
+			}
+			if ok && !side.SidePrepared {
+				if info.SideIDs == nil {
+					info.SideIDs = map[enum.RoomRole]string{}
+				}
+				info.SideIDs[role] = side.ID
+			}
 		}
 	}
 	one := []drepo.ConversationInfo{info}
@@ -131,10 +136,7 @@ func (app *ConversationApp) CanCompact(ctx context.Context, id string) (bool, er
 
 // List returns conversation projections ordered by recent activity. A
 // fusion's sidekick room is not one of the owner's threads: it is reached
-// through its lead, so it is not listed. A skill review room and a skill
-// builder room are machinery the same way — each pass opens its own,
-// reached from the Skills page and Telemetry by id, never from the thread
-// list.
+// through its lead, so it is not listed.
 func (app *ConversationApp) List(ctx context.Context) ([]drepo.ConversationInfo, error) {
 	app.refreshConfig()
 	deps := app.depsSnapshot()
@@ -147,60 +149,8 @@ func (app *ConversationApp) List(ctx context.Context) ([]drepo.ConversationInfo,
 		roomExists[r.ID] = true
 	}
 	rows = slices.DeleteFunc(rows, func(r drepo.ConversationInfo) bool {
-		// A detached sidekick is retained only for its original lead's tools:
-		// it never resurfaces as an owner thread, even when the lead is gone.
-		if !r.SidekickDetachedAt.IsZero() || r.SidekickPrepared {
-			return true
-		}
-		// A sidekick whose lead still exists is an implementation detail of
-		// that lead. One whose lead is gone is an orphan: hiding it would make
-		// a failed cascade invisible, so it surfaces as an ordinary row.
-		if r.SidekickOf != "" && roomExists[r.SidekickOf] {
-			return true
-		}
-		// The heartbeat watch room is NusaBoss's own machinery: it opens
-		// from the resident's header and is never one of the owner's
-		// threads. The resident is permanent, so the room it watches is
-		// never orphaned.
-		if r.WatchOf != "" && roomExists[r.WatchOf] {
-			return true
-		}
-		// A review room and a skill builder room are machinery: the mark
-		// on the room itself is the whole rule, so neither surfaces,
-		// orphaned or not.
-		return r.ReviewOf != "" || !r.Build.IsZero()
+		return !r.Listed(func(id string) bool { return roomExists[id] })
 	})
-	if err := app.decorateRows(ctx, deps, rows); err != nil {
-		return nil, err
-	}
-	return rows, nil
-}
-
-// SkillBuilds answers every skill builder room — the complete set, in the
-// list's order, decorated like list rows. The Skills page's builder
-// section reads it: the ordinary list leaves these rooms out.
-func (app *ConversationApp) SkillBuilds(ctx context.Context) ([]drepo.ConversationInfo, error) {
-	app.refreshConfig()
-	deps := app.depsSnapshot()
-	rows, err := deps.Convs.List(ctx)
-	if err != nil {
-		return nil, err
-	}
-	rows = slices.DeleteFunc(rows, func(r drepo.ConversationInfo) bool {
-		return r.Build.IsZero()
-	})
-	if app.buildOutcomes != nil {
-		outcomes, err := app.buildOutcomes.All(ctx)
-		if err != nil {
-			return nil, err
-		}
-		for i := range rows {
-			if o, ok := outcomes[rows[i].ID]; ok {
-				outcome := o
-				rows[i].BuildOutcome = &outcome
-			}
-		}
-	}
 	if err := app.decorateRows(ctx, deps, rows); err != nil {
 		return nil, err
 	}
@@ -479,7 +429,7 @@ type RuntimeBinding = appjob.RuntimeBinding
 // parked reports that a pick waits for the next turn: the difference between
 // "accepted, applies to the next turn" and "done", which a caller must not blur.
 func (app *ConversationApp) Annotate(ctx context.Context, convID string, a Annotation) (parked bool, err error) {
-	owned, err := app.sidekickOwnsRuntime(ctx, convID)
+	owned, err := app.sideOwnsRuntime(ctx, convID)
 	if err != nil {
 		return false, err
 	}
@@ -763,7 +713,7 @@ func (app *ConversationApp) AgentOptions(ctx context.Context, convID string) ([]
 	if err != nil {
 		return nil, dservice.OptionsUnavailable, dservice.OptionsSourceNone, err
 	}
-	sideOpts, owned, err := deps.ProjectSidekick(ctx, &info)
+	sideOpts, owned, err := deps.ProjectSide(ctx, &info)
 	if err != nil {
 		return nil, dservice.OptionsUnavailable, dservice.OptionsSourceNone, err
 	}
@@ -842,7 +792,7 @@ func (app *ConversationApp) optionReport(ctx context.Context, deps appjob.Deps, 
 // the catalog is the only thing standing between the store and a value the
 // agent never took.
 func (app *ConversationApp) SetAgentOption(ctx context.Context, convID, id, value string) (parked bool, err error) {
-	owned, err := app.sidekickOwnsRuntime(ctx, convID)
+	owned, err := app.sideOwnsRuntime(ctx, convID)
 	if err != nil {
 		return false, err
 	}
@@ -910,24 +860,24 @@ func (app *ConversationApp) AgentCommands(ctx context.Context, convID string) []
 	if err != nil {
 		return []dservice.AgentCommand{}
 	}
-	if _, _, err := deps.ProjectSidekick(ctx, &info); err != nil || !info.Kind().MirrorsAgentCommands() {
+	if _, _, err := deps.ProjectSide(ctx, &info); err != nil || !info.Kind().MirrorsAgentCommands() {
 		return []dservice.AgentCommand{}
 	}
 	return deps.AgentRuntime.Commands(ctx, convID, info.AgentID)
 }
 
 func fusionOwnedRefusal() error {
-	return apperror.NewCoded(409, "fusion_owned", "This sidekick runs the model and options its fusion sets. Change them in Settings → Fusions.", nil)
+	return apperror.NewCoded(409, "fusion_owned", "This room runs the model and options its fusion sets. Change them in Settings → Fusions.", nil)
 }
 
-// sidekickOwnsRuntime reports whether the room's next turn runs a fusion's
-// sidekick side. A missing room keeps its current error.
-func (app *ConversationApp) sidekickOwnsRuntime(ctx context.Context, convID string) (bool, error) {
+// sideOwnsRuntime reports whether the room's next turn runs a fusion's
+// side. A missing room keeps its current error.
+func (app *ConversationApp) sideOwnsRuntime(ctx context.Context, convID string) (bool, error) {
 	deps := app.depsSnapshot()
 	info, err := deps.Convs.Info(ctx, convID)
 	if err != nil {
 		return false, err
 	}
-	_, ok, err := deps.ProjectSidekick(ctx, &info)
+	_, ok, err := deps.ProjectSide(ctx, &info)
 	return ok, err
 }

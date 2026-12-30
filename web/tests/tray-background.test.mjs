@@ -208,7 +208,7 @@ test('the sidekick row offers Stop while its turn waits on the owner, never whil
   const stops = [];
   serveThread('c_lead_stop', { info: { fusionId: 'f1', sidekickId: 'c_side' } }, {
     'GET /api/conversations/c_side': () => peer,
-    'POST /api/conversations/c_lead_stop/sidekick/c_side/stop': () => { stops.push(1); return [204]; },
+    'POST /api/conversations/c_lead_stop/sides/c_side/stop': () => { stops.push(1); return [204]; },
   });
   chat.navigate('#/c/c_lead_stop');
   await sleep(40);
@@ -234,7 +234,7 @@ test('the sidekick row offers Stop while its turn waits on the owner, never whil
     stop.click();
     await until(() => state.confirm?.title === 'Stop the sidekick?', 'the stop question never asked');
     assert.equal(stops.length, 0, 'the click stopped the sidekick without asking');
-    assert.equal(getCount('POST', '/api/conversations/c_lead_stop/sidekick/c_side/stop'), 0);
+    assert.equal(getCount('POST', '/api/conversations/c_lead_stop/sides/c_side/stop'), 0);
     answer(false);
     await sleep(20);
     assert.equal(stops.length, 0, 'a no answer stopped the sidekick');
@@ -243,11 +243,11 @@ test('the sidekick row offers Stop while its turn waits on the owner, never whil
     await until(() => state.confirm?.title === 'Stop the sidekick?', 'the second question never asked');
     answer(true);
     await until(() => stops.length === 1, 'the confirmed stop never ran');
-    assert.equal(getCount('POST', '/api/conversations/c_lead_stop/sidekick/c_side/stop'), 1, 'the stop did not address room and sidekick');
+    assert.equal(getCount('POST', '/api/conversations/c_lead_stop/sides/c_side/stop'), 1, 'the stop did not address room and sidekick');
 
     // Idle: no live turn, no Stop — and no clock.
     peer = { id: 'c_side', title: 'Side thread', lifecycle: 'idle' };
-    await chat.loadSidekick(r);
+    await chat.loadSide(r, 'sidekick');
     await until(() => host.querySelector('[data-tray-row="sidekick"]')?.textContent.includes('Idle'), 'the idle state never rendered');
     const idleRow = host.querySelector('[data-tray-row="sidekick"]');
     assert.equal(idleRow.querySelector('button[aria-label="Stop sidekick"]'), null, 'Stop showed on an idle sidekick');
@@ -261,7 +261,7 @@ test('a yes answered after the room names another sidekick stops nothing', async
   serveThread('c_rebind', { info: { fusionId: 'f1', sidekickId: 'c_side' } }, {
     'GET /api/conversations/c_side': () => peer,
     'GET /api/conversations/c_other': () => ({ id: 'c_other', title: 'Other', lifecycle: 'idle' }),
-    'POST /api/conversations/c_rebind/sidekick/c_side/stop': () => { stops.push(1); return [204]; },
+    'POST /api/conversations/c_rebind/sides/c_side/stop': () => { stops.push(1); return [204]; },
   });
   chat.navigate('#/c/c_rebind');
   await sleep(40);
@@ -280,7 +280,7 @@ test('a yes answered after the room names another sidekick stops nothing', async
     q.resolve(true);
     await sleep(30);
     assert.equal(stops.length, 0, 'a stale yes stopped the previous sidekick');
-    assert.equal(getCount('POST', '/api/conversations/c_rebind/sidekick/c_side/stop'), 0);
+    assert.equal(getCount('POST', '/api/conversations/c_rebind/sides/c_side/stop'), 0);
   } finally { render(null, host); host.remove(); state.confirm?.resolve(false); state.confirm = null; }
 });
 

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"path/filepath"
 	"strings"
 
 	appskill "github.com/jahrulnr/nusashell/application/skill"
@@ -61,11 +60,21 @@ func NewReadSkillTool(store drepo.Skills, python string) (dservice.Tool, error) 
 	return &ReadSkillTool{store: store, python: python, schema: schema}, nil
 }
 
+// skillDir answers a skill path's folder in whichever path language the
+// machine that holds it speaks — a remote Windows path keeps its
+// backslashes, which filepath.Dir on this machine would not see.
+func skillDir(path string) string {
+	if i := strings.LastIndexAny(path, `/\`); i >= 0 {
+		return path[:i]
+	}
+	return path
+}
+
 func (tool *SkillsTool) Schema() valueobject.ToolSchema    { return tool.schema }
 func (tool *ReadSkillTool) Schema() valueobject.ToolSchema { return tool.schema }
 
 func (tool *SkillsTool) Execute(ctx context.Context, _ entity.ToolCall, _ dservice.ToolEmitter) (dservice.ToolResult, error) {
-	catalog, err := tool.store.List(ctx, dservice.HostFolder(ctx))
+	catalog, err := tool.store.List(ctx, dservice.WorkspaceDir(ctx))
 	if err != nil {
 		return dservice.ToolResult{}, err
 	}
@@ -101,16 +110,11 @@ func (tool *ReadSkillTool) Execute(ctx context.Context, call entity.ToolCall, _ 
 	if input.Name == "" {
 		return dservice.ToolResult{}, errors.New("name is required")
 	}
-	skill, text, err := tool.store.Read(ctx, dservice.HostFolder(ctx), input.Name)
+	skill, text, err := tool.store.Read(ctx, dservice.WorkspaceDir(ctx), input.Name)
 	if err != nil {
 		return dservice.ToolResult{}, err
 	}
-	// The turn's scratch pad records that this pass saw the skill's text —
-	// the read-before-write rule a managing tool enforces reads it back —
-	// and the manifest digest of what it saw, which a merge or delete
-	// citation is proven against.
-	dservice.TurnStateFrom(ctx).MarkDigest("read", skill.Path, skill.Digest)
-	head := fmt.Sprintf("Skill: %s\nPath: %s\nDirectory: %s\n", skill.Name, skill.Path, filepath.Dir(skill.Path))
+	head := fmt.Sprintf("Skill: %s\nPath: %s\nDirectory: %s\n", skill.Name, skill.Path, skillDir(skill.Path))
 	// The interpreter is on NusaShell's own machine and outside every sandbox,
 	// so a room that runs its commands elsewhere is not pointed at it.
 	if _, sandboxed := dservice.SandboxFrom(ctx); !sandboxed && dservice.Machine(ctx) == "" {

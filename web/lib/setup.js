@@ -60,7 +60,7 @@ export const PICK_OTHER = 'Pick another model';
 export const CONNECT_OTHER = 'Choose something else';
 export const START = 'Start chatting';
 export const UTILITY_LABEL = 'Also use it to name threads and draft commit messages';
-export const UTILITY_NOTE = 'It suggests memories and reviews skills in the background too. These are extra calls to this model.';
+export const UTILITY_NOTE = 'It suggests memories in the background too. These are extra calls to this model.';
 export const NEXT_LABEL = 'Or set up something first';
 export const NEXT = [
   { id: 'project', icon: 'folder', title: 'Open a project', note: 'Work in a folder of yours' },

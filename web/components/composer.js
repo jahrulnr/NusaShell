@@ -7,17 +7,15 @@
 // then the next prompt, not the ordinary queue. Stop is always its own control.
 import { html, useEffect, useLayoutEffect, useMemo, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, emit, toast, askConfirm } from '../lib/store.js';
-import { submit, cancel, roomBusy, canSteer, hasOpenInputs, selection, retryCommand, dismissCommand, recallSteer, recallQueuedInput, editQueuedInput, queuedEditable, resumeHeldInputs, cancelHeldInputs, attachFiles, attachWorkspaceFile, removeFile, navigate, quotedDraft, removeQuote, loadSidekick, loadLead, loadExecSessions, stopExecSession, stopSidekick, fusionPeerState, fusionPeerElapsed, studioKind, studioSeedNotice, studioSeedMissing, studioEvidence, studioIntakeState } from '../lib/chat.js';
+import { submit, cancel, roomBusy, canSteer, hasOpenInputs, selection, retryCommand, dismissCommand, recallSteer, recallQueuedInput, editQueuedInput, queuedEditable, resumeHeldInputs, cancelHeldInputs, attachFiles, attachWorkspaceFile, removeFile, navigate, quotedDraft, removeQuote, loadSide, loadLead, loadExecSessions, stopExecSession, stopSide, fusionPeerState, fusionPeerElapsed, studioKind, studioSeedNotice, studioSeedMissing, studioEvidence, studioIntakeState } from '../lib/chat.js';
 import { openPreview } from './preview.js';
 import { QuestionDock } from './elicitation.js';
 import { api, errorText } from '../lib/api.js';
 import { useFreshness } from '../lib/freshness.js';
 import { Icon } from './icons.js';
-import { cx, Dialog, Popover, Kbd, Spinner, Marker, usePopoverOpen } from './ui.js';
-import { chatOrigin, latestReview, provenance, senderHead } from '../lib/turn.js';
-import { roomFusion, sidePicked } from '../lib/fusions.js';
-import { sideLabel } from './pickers.js';
-import { CriticCard } from './toolcard.js';
+import { cx, Popover, Kbd, Spinner, Marker, usePopoverOpen } from './ui.js';
+import { chatOrigin, provenance, senderHead } from '../lib/turn.js';
+import { SIDES, parentOf } from '../lib/fusions.js';
 import { ThreadSettingsChip, ContextBar } from './threadsettings.js';
 import { useReferenceChoices, ReferenceMenu, stepSlashTab } from './references.js';
 import { StudioReferences } from './studio-references.js';
@@ -184,74 +182,45 @@ const fmtElapsed = (ms) => {
 
 const trayLinkClass = 'text-xs text-muted hover:text-fg px-1.5 h-6 inline-flex items-center rounded hover:bg-hover shrink-0';
 
-// FusionPeerRow is one fusion peer in the tray — a lead's sidekick or a
-// sidekick's lead: what the peer is doing now, read from its own room, and
-// the way into that room. A fusion peer stays out of the thread list, so
-// this row is where the owner finds their way between the two. The clock
-// rides the states that mean the peer's turn is live — Working, or parked
-// on the owner's answer — and Stop is the owner's cancel of a sidekick's
-// live turn; the lead row has no such route.
+// FusionPeerRow is one fusion peer in the tray — a lead's sidekick or
+// critic, a side room's lead, or NusaBoss in its heartbeat watch room:
+// what the peer is doing now, read from its own room, and the way into
+// that room. A fusion peer stays out of the thread list, so this row is
+// where the owner finds their way between the rooms of one fusion. The
+// clock rides the states that mean the peer's turn is live — Working, or
+// parked on the owner's answer — and Stop is the owner's cancel of a
+// side's live turn; the lead row has no such route.
 function FusionPeerRow({ room: r, kind }) {
   const lead = kind === 'lead';
-  const id = lead ? r.info.sidekickOf : r.info.sidekickId;
-  const peer = lead ? r.lead : r.sidekick;
+  const side = lead ? null : SIDES[kind];
+  const id = lead ? parentOf(r.info) : r.info?.[side.id];
+  const peer = lead ? r.lead : r[kind];
   const state = fusionPeerState(peer);
   const label = peer?.label ? '@' + peer.label : '';
-  // The lead's row names its thread when it has no label; the sidekick row
+  // The lead's row names its thread when it has no label; a side row
   // keeps the label alone, as it always has.
   const name = label || (lead ? peer?.title || '' : '');
-  const noun = lead ? 'Lead' : 'Sidekick';
-  const hint = lead
-    ? "Back to the lead's thread"
-    : "Open the sidekick's thread";
+  const watch = lead && !!r.info?.watchOf;
+  const noun = watch ? 'NusaBoss' : lead ? 'Lead' : side.noun;
+  const hint = watch ? 'Back to NusaBoss' : lead ? "Back to the lead's thread" : side.openHint;
   const timed = fusionPeerElapsed(peer);
   const stoppable = !lead && !!peer?.activeTurnId;
-  const stopping = !!r.sidekickStopping;
+  const stopping = !!r.sideStopping?.[kind];
   const stop = async () => {
-    const yes = await askConfirm({ title: 'Stop the sidekick?', body: 'Its current work ends here. What it has read and done stays for the next handoff.', confirm: 'Stop', danger: true });
-    if (yes && r.info?.sidekickId === id) stopSidekick(r);
+    const yes = await askConfirm({ title: side.stopTitle, body: side.stopBody, confirm: 'Stop', danger: true });
+    if (yes && r.info?.[side.id] === id) stopSide(r, kind);
   };
   return html`<div data-tray-row=${kind} class="flex items-center gap-2 min-w-0">
     ${state.busy ? html`<${Spinner} size=${14} />` : html`<${Icon} name="link" size=${14} class="text-accent shrink-0" />`}
     <span class="shrink-0">${noun}</span>
     ${name && html`<span class="min-w-0 truncate font-mono text-xs text-muted">${name}</span>`}
-    ${stoppable && html`<button type="button" disabled=${stopping} aria-label="Stop sidekick" onClick=${stop}
+    ${stoppable && html`<button type="button" disabled=${stopping} aria-label=${'Stop ' + side.noun.toLowerCase()} onClick=${stop}
       class="text-xs text-muted hover:text-fg px-1.5 h-6 rounded hover:bg-hover disabled:opacity-50 shrink-0">${stopping ? 'Stopping…' : 'Stop'}</button>`}
     <span class="flex-1"></span>
     ${state.word && html`<span class=${cx('text-xs shrink-0', TONE[state.tone])}>${state.word}</span>`}
     ${timed > 0 && html`<span class="text-xs shrink-0 tabular-nums text-faint" aria-hidden="true">${fmtElapsed(Date.now() - timed)}</span>`}
     <a href=${'#/c/' + encodeURIComponent(id)} title=${hint}
-      class=${trayLinkClass}>Open</a>
-  </div>`;
-}
-
-// criticRowState names the Critic row's word and tone for one review: the
-// review's state and, when the call named one, its checkpoint.
-function criticRowState(review) {
-  const what = { plan: 'the plan', result: 'the result' }[review.view.checkpoint] || '';
-  if (review.state === 'running') return { word: what ? `Reviewing ${what}` : 'Reviewing', tone: 'accent' };
-  if (review.state === 'completed') return { word: what ? `Reviewed ${what}` : 'Reviewed', tone: 'faint' };
-  if (review.state === 'stopped') return { word: 'Stopped', tone: 'warn' };
-  return { word: 'No review', tone: 'warn' };
-}
-
-// CriticRow is the fusion lead's read-only reviewer in the tray: the newest
-// review the room holds — running, done, failed, or stopped — its critic, a
-// live clock while it runs, a summary on the status, and an Open link just
-// like the Sidekick row. The Tray owns the summary across folds.
-function CriticRow({ review, label, roomId, onSummary }) {
-  const { state, startedAt } = review;
-  const running = state === 'running';
-  const { word, tone } = criticRowState(review);
-  return html`<div data-tray-row="critic" class="flex items-center gap-2 min-w-0">
-    ${running ? html`<${Spinner} size=${14} />` : html`<${Icon} name="link" size=${14} class="text-accent shrink-0" />`}
-    <span class="shrink-0">Critic</span>
-    ${label && html`<span class="min-w-0 truncate font-mono text-xs text-muted">${label}</span>`}
-    <span class="flex-1"></span>
-    <button type="button" title="Review summary" aria-haspopup="dialog" onClick=${onSummary}
-      class=${cx('text-xs shrink-0 whitespace-nowrap h-6 underline decoration-dotted underline-offset-2 hover:text-fg', TONE[tone])}>${word}</button>
-    ${running && startedAt > 0 && html`<span class="text-xs shrink-0 tabular-nums text-faint" aria-hidden="true">${fmtElapsed(Date.now() - startedAt)}</span>`}
-    <a href=${'#/c/' + encodeURIComponent(roomId) + '/critic'} title="Open the critic conversation" class=${trayLinkClass}>Open</a>
+      class=${trayLinkClass}>${watch ? html`<${Icon} name="arrowLeft" size=${13} class="mr-1" />Back` : 'Open'}</a>
   </div>`;
 }
 
@@ -277,38 +246,33 @@ function ExecRow({ room: r, item }) {
   </div>`;
 }
 
-// Tray stacks what rides beside the composer: the fusion peers and critic,
-// inputs steered into the running turn, the room's durable queue, and its
-// background work — as many rows as the room holds. One row shows as it is;
-// two or more collapse into one line naming what the room has, which the
-// owner opens and closes with one click, so the tray never pushes the
-// transcript away unasked.
+// Tray stacks what rides beside the composer: the fusion peers — a lead's
+// sidekick and critic, a side room's lead — inputs steered into the running
+// turn, the room's durable queue, and its background work — as many rows as
+// the room holds. One row shows as it is; two or more collapse into one
+// line naming what the room has, which the owner opens and closes with one
+// click, so the tray never pushes the transcript away unasked.
 export function Tray({ room }) {
   const r = room;
-  const s = useStore();
-  // openRoom and criticDialog are the ids of the room whose tray is expanded
-  // and whose review dialog is open: both live here, keyed by room, so the
-  // composer switching rooms never carries one room's open state into the
-  // next — and folding the tray does not close the dialog. Mounting in a room
-  // opens nothing; leaving it closes both.
+  useStore();
+  // openRoom is the id of the room whose tray is expanded: it lives here,
+  // keyed by room, so the composer switching rooms never carries one room's
+  // open state into the next. Mounting in a room opens nothing; leaving it
+  // closes it.
   const [openRoom, setOpenRoom] = useState('');
-  const [criticDialog, setCriticDialog] = useState('');
   const [, setClockTick] = useState(0);
   const trayRoom = useRef(r.id);
   useEffect(() => {
     if (trayRoom.current === r.id) return;
     trayRoom.current = r.id;
     setOpenRoom('');
-    setCriticDialog('');
   }, [r.id]);
   const studio = !!studioKind(r);
-  // Only a fusion lead room reads the review: the composer renders on every
-  // key press, and no other room has a Critic row to draw.
-  const owned = studio ? null : roomFusion(r.info, selection(r), s.fusions);
-  const review = owned?.role === 'lead' ? latestReview(r) : null;
-  const sideId = r.info?.sidekickId || '';
-  const leadId = r.info?.sidekickOf || '';
-  useEffect(() => { if (sideId) loadSidekick(r); }, [r.id, sideId]);
+  const sidekickId = r.info?.[SIDES.sidekick.id] || '';
+  const criticId = r.info?.[SIDES.critic.id] || '';
+  const leadId = parentOf(r.info);
+  useEffect(() => { if (sidekickId) loadSide(r, 'sidekick'); }, [r.id, sidekickId]);
+  useEffect(() => { if (criticId) loadSide(r, 'critic'); }, [r.id, criticId]);
   useEffect(() => { if (leadId) loadLead(r); }, [r.id, leadId]);
   // The background roster is the room's own read: it loads with the tray,
   // follows exec-sessions notices for this room only, and revalidates
@@ -329,12 +293,9 @@ export function Tray({ room }) {
     pending: agentRoom ? 'Waits for tools — then the next turn' : 'Steered',
     unknown: 'Delivery unknown — check the thread',
   };
-  // The critic's label is left out once the fusion has no critic: the row still
-  // shows the review the room holds.
-  const criticLabel = review && sidePicked(owned?.fusion?.critic) ? sideLabel(s, owned.fusion.critic) : '';
   const sideRows = !studio
-    ? [sideId && html`<${FusionPeerRow} key="sidekick" room=${r} kind="sidekick" />`,
-       review && html`<${CriticRow} key="critic" review=${review} label=${criticLabel} roomId=${r.id} onSummary=${() => setCriticDialog(r.id)} />`,
+    ? [sidekickId && html`<${FusionPeerRow} key="sidekick" room=${r} kind="sidekick" />`,
+       criticId && html`<${FusionPeerRow} key="critic" room=${r} kind="critic" />`,
        leadId && html`<${FusionPeerRow} key="lead" room=${r} kind="lead" />`].filter(Boolean)
     : [];
   const steerRows = r.steers.map((s) => html`<div key=${'s:' + s.inputId} data-tray-row="steer" class="flex items-center gap-2 min-w-0">
@@ -402,27 +363,25 @@ export function Tray({ room }) {
     };
   };
   const peerWords = studio ? []
-    : [...(sideId ? [peerWord('Sidekick', r.sidekick)] : []), ...(leadId ? [peerWord('Lead', r.lead)] : [])];
+    : [...(sidekickId ? [peerWord('Sidekick', r.sidekick)] : []),
+       ...(criticId ? [peerWord('Critic', r.critic)] : []),
+       ...(leadId ? [peerWord(r.info?.watchOf ? 'NusaBoss' : 'Lead', r.lead)] : [])];
   const unknownSteers = r.steers.filter((x) => x.state === 'unknown').length;
   const steered = r.steers.length - unknownSteers;
   const queued = inputItems.length - heldItems.length;
-  const criticWord = review
-    ? { running: 'Critic reviewing', completed: 'Critic reviewed', failed: 'Critic no review', stopped: 'Critic stopped' }[review.state] || ''
-    : '';
   const foldWords = folds ? [
     ...peerWords.filter((w) => w.tone !== 'text-muted'),
     heldItems.length > 0 && { text: `${heldItems.length} held`, tone: 'text-warn' },
     unknownSteers > 0 && { text: `${unknownSteers} undelivered`, tone: 'text-warn' },
     execFailed && { text: 'Background work not loaded', tone: 'text-warn' },
     ...peerWords.filter((w) => w.tone === 'text-muted'),
-    criticWord && { text: criticWord, tone: 'text-muted' },
     execAll.length > 0 && { text: `${execAll.length} running`, tone: 'text-muted' },
     steered > 0 && { text: `${steered} steered`, tone: 'text-muted' },
     queued > 0 && { text: `${queued} queued`, tone: 'text-muted' },
   ].filter(Boolean) : [];
-  // While folded the line spins for whatever is busy — a peer turn, a critic
-  // review, a background session — and rests on the queue mark otherwise.
-  const foldBusy = peerWords.some((w) => w.busy) || review?.state === 'running' || execAll.length > 0;
+  // While folded the line spins for whatever is busy — a peer turn, a
+  // background session — and rests on the queue mark otherwise.
+  const foldBusy = peerWords.some((w) => w.busy) || execAll.length > 0;
   // Timed rows are the exec sessions with a start and the fusion peers
   // whose live turn has one — only the rows actually rendered count, so a
   // studio room's unloaded peer records never tick a clock nobody sees.
@@ -430,9 +389,9 @@ export function Tray({ room }) {
   // folded line carries no clock.
   const timedKeys = new Set();
   if (sideRows.length) {
-    if (sideId && fusionPeerElapsed(r.sidekick) > 0) timedKeys.add('sidekick');
+    if (sidekickId && fusionPeerElapsed(r.sidekick) > 0) timedKeys.add('sidekick');
+    if (criticId && fusionPeerElapsed(r.critic) > 0) timedKeys.add('critic');
     if (leadId && fusionPeerElapsed(r.lead) > 0) timedKeys.add('lead');
-    if (review && review.state === 'running' && review.startedAt > 0) timedKeys.add('critic');
   }
   for (const item of execVisible) if (item.startedAt) timedKeys.add('x:' + item.id);
   const visibleTimed = !folded && timedKeys.size > 0;
@@ -467,15 +426,7 @@ export function Tray({ room }) {
     </span>
     <${Icon} name=${isOpen ? 'chevronDown' : 'chevronUp'} size=${14} class="shrink-0 text-faint" />
   </button>`;
-  // Keep the dialog before the changing rows. Moving an open native dialog
-  // loses its top-layer position, and removing it on Close drops focus.
   return html`<div data-tray class="mx-3 mb-0 rounded-t-xl border border-b-0 border-line bg-panel/80 px-3 py-2 flex flex-col gap-1.5 text-sm max-h-[20vh] sm:max-h-[30vh]">
-    <${Dialog} key="critic-summary" open=${criticDialog === r.id && !!review} onClose=${() => setCriticDialog('')}
-      title=${review?.view.verb || 'Critic summary'} class="overscroll-contain" bodyClass="overscroll-contain">
-      ${review && (review.state === 'stopped' && !review.view.critique
-        ? html`<p class="text-sm text-muted">The review stopped when the turn ended.</p>`
-        : html`<${CriticCard} item=${{ ...review.item, id: review.id + ':tray' }} view=${review.view} running=${review.state === 'running'} />`)}
-    </${Dialog}>
     ${folded ? foldLine(false) : html`<div class="flex flex-col gap-1.5 min-h-0 overflow-y-auto">
         ${heldBanner}
         ${rows}

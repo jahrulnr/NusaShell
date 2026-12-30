@@ -74,7 +74,7 @@ func (a *App) ownerWindowLines(ctx context.Context, now time.Time, lastOK time.T
 		if err != nil {
 			return nil, nil, "", err
 		}
-		if info.MemoryOff || info.Sandboxed {
+		if !info.FeedsMemory() {
 			continue
 		}
 		// A room in a local-models-only project stays out of the pass:

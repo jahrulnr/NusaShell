@@ -12,6 +12,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	coretext "github.com/jahrulnr/nusashell/infrastructure/service/core/text"
+	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 )
 
 func TestSendAccountIDHeader(t *testing.T) {
@@ -104,6 +105,50 @@ func TestSendCodexSessionHeaders(t *testing.T) {
 		}
 		if sent != 2 {
 			t.Fatalf("%s: sent %d requests; want 2", endpoint, sent)
+		}
+	}
+}
+
+// The ChatGPT-plan backend does not serve the instructions field from its
+// cache on every model, so there the system prompt opens the input, ahead of
+// the history. Every other Responses endpoint keeps it in instructions.
+func TestSystemPromptOpensTheInputOnTheCodexPlan(t *testing.T) {
+	const head = "the whole system head"
+	for endpoint, plan := range map[string]bool{
+		"https://chatgpt.com/backend-api/codex": true,
+		"https://api.openai.com/v1":             false,
+	} {
+		conv := newConv(t)
+		conv.SetSystemPrompt(head)
+		m, _ := entity.NewMessage(enum.RoleUser, "hi")
+		conv.Append(m)
+		model, err := entity.NewModel("gpt-x")
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := encodeRequest(conv, model, false, wire.MediaRoot{}, endpoint)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var items []struct{ Role, Content string }
+		for _, raw := range body.Input {
+			var item struct{ Role, Content string }
+			if err := json.Unmarshal(raw, &item); err != nil {
+				t.Fatal(err)
+			}
+			items = append(items, item)
+		}
+		if !plan {
+			if body.Instructions != head || len(items) != 1 {
+				t.Errorf("%s: instructions = %q with %d items; want the head and 1 item", endpoint, body.Instructions, len(items))
+			}
+			continue
+		}
+		if body.Instructions != planInstructions {
+			t.Errorf("%s: instructions = %q", endpoint, body.Instructions)
+		}
+		if len(items) != 2 || items[0].Role != "developer" || items[0].Content != head || items[1].Content != "hi" {
+			t.Errorf("%s: input = %+v; want the head, then the message", endpoint, items)
 		}
 	}
 }

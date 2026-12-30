@@ -58,7 +58,7 @@ func (f *fakeConvWrites) Delete(ctx context.Context, id string) error {
 	return f.err
 }
 
-func (f *fakeConvWrites) ResetSidekick(ctx context.Context, id string) error {
+func (f *fakeConvWrites) ResetSides(ctx context.Context, id string) error {
 	f.ctxErr = ctx.Err()
 	f.resets = append(f.resets, id)
 	return f.err

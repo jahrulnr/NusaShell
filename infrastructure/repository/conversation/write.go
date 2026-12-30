@@ -55,7 +55,7 @@ func (r *ConversationRepository) Save(ctx context.Context, conv *aggregate.Conve
 		// the same write as the first handoff, and no later aggregate save may
 		// resurrect it. A still-prepared record likewise keeps the mark even
 		// when the saving aggregate was built before the reservation.
-		m.SidekickPrepared = prev.SidekickPrepared
+		m.SidePrepared = prev.SidePrepared
 		m.MessageCount = prev.MessageCount
 		m.ActiveCount = prev.ActiveCount
 		m.SealedSegments = prev.SealedSegments
@@ -69,9 +69,9 @@ func (r *ConversationRepository) Save(ctx context.Context, conv *aggregate.Conve
 	// erase it, and a marked room never re-enters the live reverse index.
 	// The live paths cannot load such a room, so reaching this is already
 	// exceptional; preserving the mark is the safe write.
-	detached := prev.SidekickDetachedAt
+	detached := prev.SideDetachedAt
 	if detached != nil {
-		m.SidekickDetachedAt = detached
+		m.SideDetachedAt = detached
 	}
 	// The incarnation identity is minted once and preserved: a fresh room
 	// gets one here, and a record predating the field heals on its next
@@ -84,13 +84,16 @@ func (r *ConversationRepository) Save(ctx context.Context, conv *aggregate.Conve
 	if err := r.assignLabel(conv, &m, fresh, prev); err != nil {
 		return err
 	}
-	previousLead := ""
-	if prevErr == nil {
-		previousLead = prev.SidekickOf
-	}
 	if detached == nil {
-		if err := r.claimSidekickLocked(conv.ID(), m.SidekickOf, previousLead); err != nil {
-			return err
+		marks := conv.Marks()
+		if role := marks.Role(); role.WorksForLead() {
+			previousLead := ""
+			if prevErr == nil {
+				previousLead = sideParentOf(prev, role)
+			}
+			if err := r.claimSideLocked(conv.ID(), role, marks.Parent(), previousLead); err != nil {
+				return err
+			}
 		}
 	}
 	return r.writeMeta(conv.ID(), m)

@@ -153,9 +153,10 @@ func (t *turnSink) emit(ev event.TurnEvent) {
 // pictures, sounds, or files it carried have been shown, and whether a whole
 // message can still replace its text.
 type streamPart struct {
-	part  int  // index in parts
-	media int  // media blocks already shown for this message
-	whole bool // a whole-message update already replaced this part's text
+	part   int    // index in parts
+	media  int    // media blocks already shown for this message
+	whole  bool   // a whole-message update already replaced this part's text
+	prefix string // separator before a distinct adjacent message
 }
 
 // appendText adds streamed text or reasoning, merging into the previous
@@ -669,15 +670,19 @@ func (t *turnSink) writeMessage(w messageWrite) {
 			return
 		}
 		m = &streamPart{part: len(t.parts), whole: w.whole}
+		if n := len(t.parts); n > 0 && t.parts[n-1].Kind == w.kind && w.text != "" {
+			m.prefix = "\n\n"
+		}
 		t.streams[key] = m
-		t.parts = append(t.parts, entity.MessagePart{Kind: w.kind, Text: w.text})
-		t.emitText(w.kind, w.text)
+		t.parts = append(t.parts, entity.MessagePart{Kind: w.kind, Text: m.prefix + w.text})
+		t.emitText(w.kind, m.prefix+w.text)
 	case w.whole:
 		prev := t.parts[m.part].Text
 		m.whole = true
-		t.parts[m.part].Text = w.text
-		if strings.HasPrefix(w.text, prev) {
-			t.emitText(w.kind, w.text[len(prev):])
+		text := m.prefix + w.text
+		t.parts[m.part].Text = text
+		if strings.HasPrefix(text, prev) {
+			t.emitText(w.kind, text[len(prev):])
 		}
 	default:
 		t.parts[m.part].Text += w.text

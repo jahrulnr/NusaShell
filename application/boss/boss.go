@@ -387,7 +387,7 @@ func (a *App) watchRoom(ctx context.Context) string {
 		return ""
 	}
 	for _, info := range infos {
-		if info.WatchOf == id {
+		if info.Role() == enum.RoomWatch && info.Marks.Parent() == id {
 			a.mu.Lock()
 			a.watchID = info.ID
 			a.mu.Unlock()
@@ -407,7 +407,7 @@ func (a *App) Ensure(ctx context.Context) (string, error) {
 	}
 	var residents []drepo.ConversationInfo
 	for _, info := range infos {
-		if info.Resident {
+		if info.Role() == enum.RoomResident {
 			residents = append(residents, info)
 		}
 	}
@@ -422,7 +422,9 @@ func (a *App) Ensure(ctx context.Context) (string, error) {
 			if err != nil {
 				return "", err
 			}
-			conv.SetResident(false)
+			if err := conv.SetResident(false); err != nil {
+				return "", err
+			}
 			if err := a.rooms.Save(ctx, conv); err != nil {
 				return "", err
 			}
@@ -433,7 +435,9 @@ func (a *App) Ensure(ctx context.Context) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		conv.SetResident(true)
+		if err := conv.SetResident(true); err != nil {
+			return "", err
+		}
 		conv.SetTitle(Title)
 		conv.SetPinned(true)
 		taken := slices.ContainsFunc(infos, func(i drepo.ConversationInfo) bool { return i.Label == Label })
@@ -458,7 +462,7 @@ func (a *App) Ensure(ctx context.Context) (string, error) {
 	// ordinary rooms.
 	var watches []drepo.ConversationInfo
 	for _, info := range infos {
-		if info.WatchOf == id {
+		if info.Role() == enum.RoomWatch && info.Marks.Parent() == id {
 			watches = append(watches, info)
 		}
 	}
@@ -471,7 +475,9 @@ func (a *App) Ensure(ctx context.Context) (string, error) {
 			if err != nil {
 				return "", err
 			}
-			conv.SetWatchOf("")
+			if err := conv.SetWatchOf(""); err != nil {
+				return "", err
+			}
 			if err := a.rooms.Save(ctx, conv); err != nil {
 				return "", err
 			}
@@ -1190,7 +1196,7 @@ func (a *App) heartbeatBody() string {
 	if infos, err := a.rooms.List(context.Background()); err == nil {
 		var busy []string
 		for _, info := range infos {
-			if info.Resident || !a.runner.Busy(info.ID) {
+			if info.Role() == enum.RoomResident || !a.runner.Busy(info.ID) {
 				continue
 			}
 			name := info.Title
@@ -1497,7 +1503,9 @@ func (a *App) resolveOccurrences(ctx context.Context, started time.Time) {
 	}
 }
 
-// NotifyOwner is the resident room's explicit report to linked chats. The
+// NotifyOwner is NusaBoss's explicit report to its linked chats, from its
+// own thread or from a heartbeat in the watch room. The chats are linked to
+// the resident room, so the report goes out as that room's either way. The
 // desktop alert follows the same urgency, while chat delivery is tracked and
 // retried as every other report. It answers how many linked chats accepted a
 // delivery record.
@@ -1505,9 +1513,14 @@ func (a *App) NotifyOwner(ctx context.Context, convID, text string, urgent bool)
 	if !a.refreshEnabled(ctx) {
 		return 0, bossOffError()
 	}
-	if convID != a.ConversationID() {
+	info, err := a.rooms.Info(ctx, convID)
+	if err != nil {
+		return 0, err
+	}
+	if !info.Role().NotifiesOwner() {
 		return 0, errors.New("only NusaBoss can notify the owner's chats")
 	}
+	bossID := a.ConversationID()
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return 0, errors.New("text is required")
@@ -1517,11 +1530,11 @@ func (a *App) NotifyOwner(ctx context.Context, convID, text string, urgent bool)
 	}
 	count := 0
 	if a.chats != nil {
-		if links, err := a.chats.ListByConversation(ctx, convID); err == nil {
+		if links, err := a.chats.ListByConversation(ctx, bossID); err == nil {
 			count = len(links)
 		}
 	}
-	a.report(ctx, convID, "", text, urgent)
+	a.report(ctx, bossID, "", text, urgent)
 	return count, nil
 }
 

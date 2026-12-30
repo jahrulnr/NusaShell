@@ -20,7 +20,6 @@ import (
 	repochatindex "github.com/jahrulnr/nusashell/infrastructure/repository/chatindex"
 	repofilevector "github.com/jahrulnr/nusashell/infrastructure/repository/filevector"
 	repofusion "github.com/jahrulnr/nusashell/infrastructure/repository/fusion"
-	reposkill "github.com/jahrulnr/nusashell/infrastructure/repository/skill"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
 	repothreadvector "github.com/jahrulnr/nusashell/infrastructure/repository/threadvector"
 	"github.com/jahrulnr/nusashell/migration"
@@ -903,10 +902,11 @@ func TestMigration0041AddsModelCallEstimates(t *testing.T) {
 
 // Migration 0042 applies on a database at 0041: skill_proposals gains the
 // manifest columns, and a single-file proposal written by the released
-// version still reads — and still reverts — in the new model. The pre-image
-// the old row carries is its previous_file; files and previous_files stay
-// empty, which the new code reads as the SKILL.md-only skill it was.
-func TestMigration0042KeepsReleasedSkillProposalsRevertable(t *testing.T) {
+// version still reads intact in the new model. The pre-image the old row
+// carries is its previous_file; files and previous_files stay empty, which
+// the code of that release read as the SKILL.md-only skill it was. The
+// table itself is dropped by 0087 with the loop it served.
+func TestMigration0042KeepsReleasedSkillProposalIntact(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "app.db")
 	ctx := context.Background()
 	db, err := store.Open(ctx, path, fsUpTo(t, 41))
@@ -943,30 +943,30 @@ func TestMigration0042KeepsReleasedSkillProposalsRevertable(t *testing.T) {
 		t.Fatalf("skill_proposals columns = %v, want files and previous_files", cols)
 	}
 
-	// Hydration reads the current schema, so the database is carried through
-	// every later migration — 0051's sources column among them — before the
-	// released row is read back.
-	db2, err := store.Open(ctx, path, migration.Files)
+	// The database is carried through every later migration before the
+	// takeout — 0051's sources column among them — and the released row is
+	// read back at the last schema that still has the table: 0087 drops it
+	// with the loop it served.
+	db2, err := store.Open(ctx, path, fsUpTo(t, 86))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db2.Close()
 
-	// The released row hydrates through the real proposal store: empty
-	// manifests, the pre-image intact, still an accepted patch — everything
-	// Revert reads before it writes the pre-image back.
-	p, err := reposkill.NewProposals(db2).Get(ctx, "sprop_released")
-	if err != nil {
-		t.Fatalf("hydrating the released row: %v", err)
+	var files, previousFiles, previousFile, status, op string
+	if err := db2.QueryRowContext(ctx, `SELECT files, previous_files, previous_file, status, op
+		FROM skill_proposals WHERE id = 'sprop_released'`).
+		Scan(&files, &previousFiles, &previousFile, &status, &op); err != nil {
+		t.Fatalf("reading the released row: %v", err)
 	}
-	if len(p.Files()) != 0 || len(p.PreviousFiles()) != 0 {
-		t.Fatalf("released row manifests = %v / %v, want empty", p.Files(), p.PreviousFiles())
+	if files != "" || previousFiles != "" {
+		t.Fatalf("released row manifests = %q / %q, want empty", files, previousFiles)
 	}
-	if p.PreviousFile() != previous {
-		t.Fatalf("previous_file = %q, want the stored pre-image", p.PreviousFile())
+	if previousFile != previous {
+		t.Fatalf("previous_file = %q, want the stored pre-image", previousFile)
 	}
-	if p.Status().String() != "accepted" || p.Op().String() != "patch" {
-		t.Fatalf("row = %s/%s, want the accepted patch it was", p.Status(), p.Op())
+	if status != "accepted" || op != "patch" {
+		t.Fatalf("row = %s/%s, want the accepted patch it was", status, op)
 	}
 }
 
@@ -1006,7 +1006,9 @@ func TestMigration0046StripsStoredBodyFrontmatter(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	db2, err := store.Open(ctx, path, migration.Files)
+	// The row is read at the last schema that still has the table: 0087
+	// drops it with the loop it served.
+	db2, err := store.Open(ctx, path, fsUpTo(t, 86))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1036,8 +1038,8 @@ func TestMigration0046StripsStoredBodyFrontmatter(t *testing.T) {
 	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if want := newestVersion(t); version != want {
-		t.Fatalf("user_version = %d, want %d", version, want)
+	if version != 86 {
+		t.Fatalf("user_version = %d, want 86", version)
 	}
 }
 
@@ -1064,12 +1066,14 @@ func TestMigration0048DropsScopeIterations(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	db2, err := store.Open(ctx, path, migration.Files)
+	// The row is read at the last schema that still has the table: 0087
+	// drops it with the loop it served.
+	db2, err := store.Open(ctx, path, fsUpTo(t, 86))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db2.Close()
-	for _, col := range columnNames(t, migration.Files, path, "skill_review_state") {
+	for _, col := range columnNames(t, fsUpTo(t, 86), path, "skill_review_state") {
 		if col == "iterations" {
 			t.Fatal("skill_review_state still carries iterations")
 		}
@@ -1095,8 +1099,8 @@ func TestMigration0048DropsScopeIterations(t *testing.T) {
 	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if want := newestVersion(t); version != want {
-		t.Fatalf("user_version = %d, want %d", version, want)
+	if version != 86 {
+		t.Fatalf("user_version = %d, want 86", version)
 	}
 }
 
@@ -2633,5 +2637,56 @@ func TestMigration0085ModelCallCritic(t *testing.T) {
 		if !indexes[want] {
 			t.Fatalf("index %s missing after the rebuild (have %v)", want, indexes)
 		}
+	}
+}
+
+// Migration 0087 drops the skill loop's five tables (#512): a database at
+// the 0.2.1 schema carrying rows in all of them comes out the other side
+// with the tables gone and everything else untouched.
+func TestMigration0087SkillLoopTakeout(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "app.db")
+	db, err := store.Open(ctx, path, fsUpTo(t, 86))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`INSERT INTO skill_proposals(id,op,kind,name,evidence,evidence_kind,status,created_at) VALUES('sprop_1','create','method','demo','e','quote','pending',1)`,
+		`INSERT INTO skill_ownership(root,name,level,digest) VALUES('nusashell','demo','user','d1')`,
+		`INSERT INTO skill_review_state(scope,label,last_result,room_id) VALUES('p1','Alpha','applied','c_review')`,
+		`INSERT INTO skill_review_room_iterations(scope,source_room,iterations) VALUES('p1','c_src',9)`,
+		`INSERT INTO skill_build_outcomes(room_id,result,skill,updated_at) VALUES('c_build','installed','demo',1)`,
+		`INSERT INTO thread_views(key,document,updated_at) VALUES('k1','{"text":"keep"}',1)`,
+	} {
+		if _, err := db.ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("seed %q: %v", stmt, err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(ctx, path, migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	for _, table := range []string{"skill_proposals", "skill_ownership", "skill_review_state", "skill_review_room_iterations", "skill_build_outcomes"} {
+		var name string
+		err := db2.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&name)
+		if !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("%s still exists (name=%q err=%v)", table, name, err)
+		}
+	}
+	var doc string
+	if err := db2.QueryRowContext(ctx, `SELECT document FROM thread_views WHERE key='k1'`).Scan(&doc); err != nil || doc != `{"text":"keep"}` {
+		t.Fatalf("unrelated row lost: doc=%q err=%v", doc, err)
+	}
+	var version int
+	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if want := newestVersion(t); version != want {
+		t.Fatalf("user_version = %d, want %d", version, want)
 	}
 }

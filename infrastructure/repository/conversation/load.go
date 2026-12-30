@@ -21,11 +21,12 @@ func (r *ConversationRepository) Load(ctx context.Context, convID string) (*aggr
 	if err != nil {
 		return nil, err
 	}
-	if meta.SidekickDetachedAt != nil {
-		return nil, apperror.New(410, "conversation detached", fmt.Errorf("sidekick room %s detached at %s", convID, meta.SidekickDetachedAt.UTC().Format(time.RFC3339)))
+	role := meta.marks().Role()
+	if meta.SideDetachedAt != nil {
+		return nil, apperror.New(410, "conversation detached", fmt.Errorf("%s room %s detached at %s", role, convID, meta.SideDetachedAt.UTC().Format(time.RFC3339)))
 	}
-	if meta.SidekickPrepared {
-		return nil, apperror.New(409, "sidekick waits for its first handoff", fmt.Errorf("prepared sidekick room %s has no first handoff", convID))
+	if meta.SidePrepared {
+		return nil, apperror.New(409, role.String()+" waits for its first handoff", fmt.Errorf("prepared %s room %s has no first handoff", role, convID))
 	}
 	c, err := aggregate.NewConversation(meta.ID)
 	if err != nil {
@@ -89,33 +90,18 @@ func (r *ConversationRepository) Load(ctx context.Context, convID string) (*aggr
 	if err := c.SetPersona(meta.PersonaID); err != nil {
 		return nil, fmt.Errorf("conversation %s: %w", meta.ID, err)
 	}
-	if meta.LastRetainedSidekick != nil {
-		if err := c.SetRetainedSidekick(meta.LastRetainedSidekick.ID, meta.LastRetainedSidekick.ExpiresAt); err != nil {
-			return nil, fmt.Errorf("conversation %s: lastRetainedSidekick: %w", meta.ID, err)
+	for _, retained := range []struct {
+		role enum.RoomRole
+		rec  *retainedSideRecord
+	}{
+		{enum.RoomSidekick, meta.LastRetainedSidekick},
+		{enum.RoomCritic, meta.LastRetainedCritic},
+	} {
+		if retained.rec == nil {
+			continue
 		}
-	}
-	if meta.SidekickOf != "" {
-		if err := c.SetSidekickOf(meta.SidekickOf); err != nil {
-			return nil, fmt.Errorf("conversation %s: %w", meta.ID, err)
-		}
-	}
-	if meta.WatchOf != "" {
-		if err := c.SetWatchOf(meta.WatchOf); err != nil {
-			return nil, fmt.Errorf("conversation %s: %w", meta.ID, err)
-		}
-	}
-	if meta.ReviewOf != "" {
-		if err := c.SetReviewOf(meta.ReviewOf); err != nil {
-			return nil, fmt.Errorf("conversation %s: %w", meta.ID, err)
-		}
-	}
-	if meta.Build != nil {
-		b, err := valueobject.NewSkillBuild(meta.Build.Source, meta.Build.Project)
-		if err != nil {
-			return nil, fmt.Errorf("conversation %s: build: %w", meta.ID, err)
-		}
-		if err := c.SetBuild(b); err != nil {
-			return nil, fmt.Errorf("conversation %s: %w", meta.ID, err)
+		if err := c.SetRetainedSide(retained.role, retained.rec.ID, retained.rec.ExpiresAt); err != nil {
+			return nil, fmt.Errorf("conversation %s: retained side: %w", meta.ID, err)
 		}
 	}
 	if meta.FusionID != "" {
@@ -132,22 +118,20 @@ func (r *ConversationRepository) Load(ctx context.Context, convID string) (*aggr
 	if err := c.SetProject(meta.ProjectID); err != nil {
 		return nil, err
 	}
+	// The role marks restore once, after the bindings claimMarks checks
+	// them against — runtime, fusion, environment, project. A sandboxed
+	// record that contradicts itself still fails here; any other stored
+	// combination opens as written.
+	if err := c.RestoreMarks(meta.marks()); err != nil {
+		return nil, fmt.Errorf("conversation %s: %w", meta.ID, err)
+	}
 	if meta.AutomationID != "" {
 		if err := c.SetAutomationID(meta.AutomationID); err != nil {
 			return nil, fmt.Errorf("conversation %s: %w", meta.ID, err)
 		}
 	}
 	c.SetPinned(meta.Pinned)
-	c.SetResident(meta.Resident)
 	c.SetMemoryOff(meta.MemoryOff)
-	// The sandbox mark hydrates last of the binding markers: every guard
-	// SetSandboxed checks — agent, fusion, review, build — is
-	// already settled, so a corrupt record fails here, not silently.
-	if meta.Sandboxed {
-		if err := c.SetSandboxed(); err != nil {
-			return nil, fmt.Errorf("conversation %s: %w", meta.ID, err)
-		}
-	}
 	c.SetTerminal(meta.Terminal)
 	failure, interruption, err := decodeOutcome(meta)
 	if err != nil {

@@ -10,6 +10,7 @@ import (
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 )
@@ -262,7 +263,7 @@ func TestIdleFoldHeldByBackgroundWork(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := side.SetSidekickOf("room"); err != nil {
+			if err := side.SetSideOf(enum.RoomSidekick, "room"); err != nil {
 				t.Fatal(err)
 			}
 			if err := app.depsSnapshot().Convs.Save(t.Context(), side); err != nil {

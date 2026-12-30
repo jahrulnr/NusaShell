@@ -97,13 +97,10 @@ type App struct {
 	log       *slog.Logger
 	now       func() time.Time
 
-	// sandboxGate refuses a sandboxed save or run the host cannot confine
-	// (#395): nil error means the project may run sandboxed here. Nil
-	// wired means no gate — tests and compositions without a sandbox.
-	sandboxGate func(ctx context.Context, projectID string) error
-	// sandboxProbe answers the host's confinement capability for the
-	// list view's sandbox field; nil reads as unavailable.
-	sandboxProbe func() (available bool, reason string)
+	// confinement answers whether this host can hold a sandboxed run and
+	// refuses a save or run it cannot (#395, ADR-0019 §8): nil refuses —
+	// a marked automation never runs unconfined.
+	confinement *appjob.Confinement
 	// workspaceRoot resolves the configured automation workspace at launch;
 	// nil means the use case cannot prepare one.
 	workspaceRoot func() (string, error)
@@ -130,14 +127,13 @@ func New(repo drepo.Automation, projects drepo.Project, providers drepo.Provider
 // Zone is the server's time zone.
 func (a *App) Zone() string { return a.zone }
 
-// UseSandboxGate wires the confinement check a sandboxed automation's
-// save and run pass through (#395): the composition root's answer for
-// "may this project's folders be confined on this host", with the
-// refusal reason when they may not. Nil leaves saves ungated — only a
-// composition without a sandbox should wire nothing.
-func (a *App) UseSandboxGate(fn func(ctx context.Context, projectID string) error) {
+// UseConfinement wires the host facts a sandboxed automation's save,
+// run, and list sandbox field read through (#395): the composition
+// root's confinement, whose rules refuse what this host cannot hold.
+// Nil refuses every sandboxed save and run.
+func (a *App) UseConfinement(c *appjob.Confinement) {
 	a.mu.Lock()
-	a.sandboxGate = fn
+	a.confinement = c
 	a.mu.Unlock()
 }
 
@@ -150,24 +146,13 @@ func (a *App) UseWorkspaceRoot(fn func() (string, error)) {
 	a.mu.Unlock()
 }
 
-// UseSandboxProbe wires the host capability the automation list reports
-// as sandbox.{available, reason}.
-func (a *App) UseSandboxProbe(fn func() (available bool, reason string)) {
-	a.mu.Lock()
-	a.sandboxProbe = fn
-	a.mu.Unlock()
-}
-
 // SandboxProbe answers what the list view reports: whether this host can
 // confine a sandboxed run, and why not when it cannot.
 func (a *App) SandboxProbe() (bool, string) {
 	a.mu.Lock()
-	probe := a.sandboxProbe
+	c := a.confinement
 	a.mu.Unlock()
-	if probe == nil {
-		return false, "sandboxed runs are unavailable"
-	}
-	return probe()
+	return c.Available()
 }
 
 // Chat names a result chat.
@@ -438,8 +423,8 @@ func (a *App) apply(ctx context.Context, au *aggregate.Automation, in Input, now
 	if err := au.SetSandboxed(in.Sandboxed); err != nil {
 		return invalid(err)
 	}
-	if in.Sandboxed && a.sandboxGate != nil {
-		if err := a.sandboxGate(ctx, au.ProjectID()); err != nil {
+	if in.Sandboxed {
+		if err := a.confinement.Check(ctx, au.ProjectID()); err != nil {
 			return err
 		}
 	}
@@ -1263,8 +1248,8 @@ func (a *App) launch(ctx context.Context, au aggregate.Automation, run *entity.A
 	// host cannot confine its project — the same refusal the save gave,
 	// re-checked live because the host or the project can change
 	// (ADR-0019 §8).
-	if au.Sandboxed() && a.sandboxGate != nil {
-		if err := a.sandboxGate(ctx, au.ProjectID()); err != nil {
+	if au.Sandboxed() {
+		if err := a.confinement.Check(ctx, au.ProjectID()); err != nil {
 			finish(enum.RunFailed, apperror.As(err).Error())
 			return
 		}
@@ -1346,7 +1331,7 @@ func (a *App) launch(ctx context.Context, au aggregate.Automation, run *entity.A
 		a.log.Warn("could not record a run", "automation", au.ID(), "error", err)
 	}
 	dispatch := valueobject.NewAutomationDispatch(au.ID(), au.Name())
-	opts := appjob.SendOptions{Agent: au.AgentID(), Fusion: au.FusionID(), Project: au.ProjectID(), Sandboxed: au.Sandboxed(), AutomationWorkspace: workspace,
+	opts := appjob.SendOptions{Agent: au.AgentID(), Fusion: au.FusionID(), Project: au.ProjectID(), Marks: valueobject.RoomMarks{Sandboxed: au.Sandboxed()}, AutomationWorkspace: workspace,
 		LabelBase: valueobject.RoleLabel("automation", au.Name()),
 		Origin:    valueobject.TurnOrigin{Kind: enum.TurnOriginAutomation, Name: au.Name()}, Dispatch: &dispatch}
 	// The reply's final text feeds the changed gate and the chain: deltas

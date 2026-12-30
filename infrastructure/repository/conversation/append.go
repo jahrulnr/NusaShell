@@ -31,14 +31,15 @@ func (r *ConversationRepository) AppendMessage(ctx context.Context, convID strin
 	if err != nil {
 		return false, err
 	}
-	if meta.SidekickDetachedAt != nil {
-		return false, apperror.New(410, "conversation detached", fmt.Errorf("sidekick room %s detached", convID))
+	role := meta.marks().Role()
+	if meta.SideDetachedAt != nil {
+		return false, apperror.New(410, "conversation detached", fmt.Errorf("%s room %s detached", role, convID))
 	}
 	activatePrepared := false
-	if meta.SidekickPrepared {
+	if meta.SidePrepared {
 		handoff := msg.Handoff()
-		if handoff.Kind != enum.HandoffFirst || handoff.ID != meta.SidekickOf {
-			return false, apperror.New(409, "sidekick waits for its first handoff", fmt.Errorf("prepared sidekick room %s cannot accept a message before its first handoff", convID))
+		if handoff.Kind != enum.HandoffFirst || handoff.ID != meta.marks().Parent() {
+			return false, apperror.New(409, role.String()+" waits for its first handoff", fmt.Errorf("prepared %s room %s cannot accept a message before its first handoff", role, convID))
 		}
 		activatePrepared = true
 	}
@@ -49,7 +50,7 @@ func (r *ConversationRepository) AppendMessage(ctx context.Context, convID strin
 	meta.MessageCount++
 	meta.ActiveCount++
 	if activatePrepared {
-		meta.SidekickPrepared = false
+		meta.SidePrepared = false
 	}
 	if err := r.writeMeta(convID, meta); err != nil {
 		return true, err

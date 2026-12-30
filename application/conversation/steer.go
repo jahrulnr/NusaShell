@@ -333,7 +333,7 @@ func (app *ConversationApp) persistAcceptedLine(ctx context.Context, convID stri
 	// canceled sender must not sneak a line past the agent check.
 	deps := app.depsSnapshot()
 	if info, err := deps.Convs.Info(context.WithoutCancel(ctx), convID); err == nil {
-		if _, _, err := deps.ProjectSidekick(context.WithoutCancel(ctx), &info); err != nil {
+		if _, _, err := deps.ProjectSide(context.WithoutCancel(ctx), &info); err != nil {
 			return nil, err
 		}
 		agent := agentOverride

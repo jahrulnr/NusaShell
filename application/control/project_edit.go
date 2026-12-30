@@ -21,11 +21,11 @@ type EditProjectInput struct {
 func (a *App) EditProject(ctx context.Context, self string, in EditProjectInput) (out appproject.View, err error) {
 	target := ""
 	defer func(start time.Time) { a.note(self, "edit_project", target, start, err) }(time.Now())
-	resident, err := a.IsResident(ctx, self)
+	manages, err := a.ManagesThreads(ctx, self)
 	if err != nil {
 		return appproject.View{}, err
 	}
-	if !resident {
+	if !manages {
 		return appproject.View{}, apperror.New(403, "only the resident conversation may edit projects", nil)
 	}
 	if err := valueobject.ValidID(in.ID); err != nil {

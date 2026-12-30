@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { newTurn, applyFrame, snapshotSegments, historyItems, liveHistory, liveSegments, joinText, group, thoughtRuns, foldGhosts, isGhostTool, toolSummary, toolFailed, closeStatus, toolEnding, userLayout, formatDuration, toolClock, provenance, chatOrigin, handoffTitle, relayName, senderHead, isPrompt, turnEnds, turnEndDetails, replyPace, toolRoom, shortHandle, reminderBody, reminderBodies } from '../lib/turn.js';
+import { newTurn, applyFrame, snapshotSegments, historyItems, liveHistory, liveSegments, joinText, group, thoughtRuns, foldGhosts, isGhostTool, toolSummary, toolFailed, closeStatus, toolEnding, userLayout, formatDuration, toolClock, provenance, chatOrigin, handoffTitle, relayName, senderHead, isPrompt, turnEnds, turnEndDetails, replyPace, toolRoom, shortHandle, reminderBody, reminderBodies, criticView } from '../lib/turn.js';
 
 const turn = () => newTurn({ turnId: 't1', requestId: 'r1', conversationId: 'c1', kind: 'send' });
 const frame = (type, payload, seq) => ({ type, payload, seq });
@@ -390,6 +390,14 @@ test('a lead handoff is read from its record', () => {
   assert.equal(handoffTitle({ kind: 'update' }), 'Update from the lead');
   // a record without a name is no record
   assert.deepEqual(provenance({ userType: 'origin', chat: {}, handoff: {} }), { userType: 'origin' });
+});
+
+// A handoff that carries a checkpoint is the lead's review request — the
+// critic room reads it by what it reviews, not by the handoff's kind.
+test('a checkpointed handoff titles the review request', () => {
+  assert.equal(handoffTitle({ kind: 'first', checkpoint: 'plan' }), 'Review request: the plan');
+  assert.equal(handoffTitle({ kind: 'next', checkpoint: 'result' }), 'Review request: the result');
+  assert.equal(handoffTitle({ kind: 'next' }), 'Next handoff from the lead', 'no checkpoint keeps the brief title');
 });
 
 test('a tool result lists the media the call showed the model', () => {
@@ -932,6 +940,80 @@ test('toolEnding names every ending once', () => {
   assert.equal(toolEnding({ status: 'settled', output: '(exit 1, 1s)' }).code, 1);
   assert.equal(toolEnding({ status: 'settled', output: '(timed out after 120s — x)' }).cap, '120s');
   assert.equal(toolEnding({ status: 'settled', output: '(interrupted by agent after 1s — x)' }).by, 'agent');
+});
+
+// #529: the review call's row and card read one view — the tool names a
+// fusion lead's critic calls go by, the status the server answered, and
+// the critic room the answer names for its thread link.
+const CRITIC_IN = JSON.stringify({ checkpoint: 'plan', message: 'Goal: greet. Plan: add greeting.py.' });
+const CRITIC_OUT = (o) => JSON.stringify({ checkpoint: 'plan', runtime: 'model fake/demo-critic · effort high', ...o });
+const criticCall = (over = {}) => ({
+  id: 'c1', name: 'critic', type: 'origin', input: CRITIC_IN, output: '', status: 'pending',
+  calledAt: '2026-12-28T10:00:00Z', ...over,
+});
+
+test('criticView reads only the review tools, under every name they go by', () => {
+  assert.equal(criticView({ name: 'exec', input: '{}', output: '' }), null, 'an ordinary tool is no review');
+  assert.equal(criticView({ name: 'sidekick', input: '{}', output: '' }), null, 'a sidekick call is no review');
+  for (const name of ['critic', 'critic_wait', 'mcp__fusion__critic', 'mcp__fusion__critic_wait']) {
+    const v = criticView(criticCall({ name, status: 'requested' }));
+    assert.ok(v, `${name} was not read as a review`);
+  }
+});
+
+test('criticView says what the review is doing, by status', () => {
+  const running = criticView(criticCall({ status: 'requested' }));
+  assert.equal(running.status, 'running');
+  assert.equal(running.verb, 'Critic is reviewing the plan');
+  assert.equal(running.checkpoint, 'plan');
+  assert.equal(running.message, 'Goal: greet. Plan: add greeting.py.');
+
+  const waiting = criticView(criticCall({ name: 'critic_wait', status: 'requested' }));
+  assert.equal(waiting.verb, 'Waiting for the critic');
+
+  const done = criticView(criticCall({ status: 'completed', output: CRITIC_OUT({ status: 'completed', critique: 'No findings.', critic: { id: 'c_crit' } }) }));
+  assert.equal(done.status, 'completed');
+  assert.equal(done.verb, 'Critic reviewed the plan');
+  assert.equal(done.critique, 'No findings.');
+  assert.equal(done.room, 'c_crit', 'the answer names the critic room for the thread link');
+
+  const still = criticView(criticCall({ status: 'completed', output: CRITIC_OUT({ status: 'running' }) }));
+  assert.equal(still.verb, 'Critic is still reviewing the plan');
+
+  const failed = criticView(criticCall({ status: 'completed', output: CRITIC_OUT({ status: 'failed', error: 'the provider is down' }) }));
+  assert.equal(failed.status, 'failed');
+  assert.equal(failed.verb, 'Critic could not review the plan');
+  assert.equal(failed.error, 'the provider is down');
+
+  const stopped = criticView(criticCall({ status: 'completed', output: CRITIC_OUT({ status: 'stopped' }) }));
+  assert.equal(stopped.status, 'stopped');
+  assert.equal(stopped.verb, 'The review of the plan was stopped');
+});
+
+test('criticView keeps a refused call readable and an old stored call linkless', () => {
+  const refused = criticView(criticCall({ status: 'failed', output: 'error: tool not permitted' }));
+  assert.equal(refused.status, 'refused');
+  assert.equal(refused.verb, 'Critic: the plan', 'a refused call keeps its plain label');
+  assert.equal(refused.note, 'error: tool not permitted', 'the refusal shows as it came');
+
+  // A call stored before the critic became a room carries no `critic` row:
+  // the view still reads, and the card has no thread to link.
+  const old = criticView(criticCall({ status: 'completed', output: CRITIC_OUT({ status: 'completed', critique: 'Looks good.' }) }));
+  assert.equal(old.status, 'completed');
+  assert.equal(old.room, '', 'an old call names no room');
+});
+
+test('toolEnding marks a review that failed or was stopped as no review', () => {
+  const failed = criticCall({ status: 'completed', output: CRITIC_OUT({ status: 'failed', error: 'down' }) });
+  const stopped = criticCall({ status: 'completed', output: CRITIC_OUT({ status: 'stopped' }) });
+  const done = criticCall({ status: 'completed', output: CRITIC_OUT({ status: 'completed', critique: 'ok' }) });
+  const refused = criticCall({ status: 'failed', output: 'error: tool not permitted' });
+  for (const [item, word] of [[failed, 'no review'], [stopped, 'no review'], [done, ''], [refused, 'failed']]) {
+    const got = toolEnding(item);
+    assert.equal(got.word, word, `${item.output}: ${got.word}`);
+  }
+  assert.equal(toolEnding(failed).kind, 'unreviewed');
+  assert.equal(toolEnding(failed).tone, 'warn');
 });
 
 test('a group counts failures and timeouts, never stops', () => {

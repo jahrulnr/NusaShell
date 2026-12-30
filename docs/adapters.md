@@ -261,7 +261,10 @@ quirks are baked in: on an `opencode.ai` endpoint the adapter sets
 `x-opencode-session` to the conversation ID, and on the ChatGPT-plan backend
 (`chatgpt.com`) the Responses adapter sets `session-id`, `thread-id`, and
 `x-client-request-id` to it. That backend picks the machine holding the prompt
-cache from `session-id`; `prompt_cache_key` in the body is not enough. Quirks
+cache from `session-id`; `prompt_cache_key` in the body is not enough. There
+the system prompt also travels as the first `input` item, role `developer`, and
+`instructions` holds one fixed line: `gpt-6.2-sol` never read `instructions`
+from the cache, so each step paid for the whole prompt again. Quirks
 like these live here precisely so the rest of the system never sees them.
 
 ### Messages, tools, and media on the wire
@@ -665,7 +668,7 @@ owner's plain inputs are joined into one line. Lines with a sender record and
 the owner's plain input never share a prompt, so the owner's words cannot read
 as another sender's.
 
-**Room stores are session folders, not workspace state.** An owner ACP turn adds the conversation's own room store — the directory holding `active.jsonl` and `tool-output/` — to the session's folders without adding it to the room's Workspace binding. Agents that advertise `sessionCapabilities.additionalDirectories` receive it in `additionalDirectories` on `session/new`, `session/load`, and `session/resume`; agents that do not are told the same annotated path in the session instructions, and NusaShell's native fs/terminal roots still include it. The room store is never a public project folder. Contact-scoped and AlwaysAsk turns are isolated fresh sessions instead: room-store entries are dropped before session selection, the owner transcript writer is not used, the owner session handle is neither resumed nor overwritten, and the temporary session is released after the prompt. An ACP fusion lead's first session also attaches its prepared sidekick's room store, so it can inspect the sidekick journal and tool output from the first handoff.
+**Room stores are session folders, not workspace state.** An owner ACP turn adds the conversation's own room store — the directory holding `active.jsonl` and `tool-output/` — to the session's folders without adding it to the room's Workspace binding. Agents that advertise `sessionCapabilities.additionalDirectories` receive it in `additionalDirectories` on `session/new`, `session/load`, and `session/resume`; agents that do not are told the same annotated path in the session instructions, and NusaShell's native fs/terminal roots still include it. The room store is never a public project folder. Contact-scoped and AlwaysAsk turns are isolated fresh sessions instead: room-store entries are dropped before session selection, the owner transcript writer is not used, the owner session handle is neither resumed nor overwritten, and the temporary session is released after the prompt. An ACP fusion lead's first session also attaches the room stores of its prepared sidekick and, when the fusion has one, its critic, so it can inspect their journals and tool output from the first handoff.
 
 When an agent reports that it compacted its own context (`compaction_update` with status `completed`), NusaShell sends the owner profile, the room persona, the project instructions, the contact brief, and, for an agent that takes instructions by preamble, the session instructions again. The re-send lands on the next message that is not a slash command, because a slash command carries no standing context. `failed` and `cancelled` compactions change nothing. NusaShell advertises `session.compaction` in its `initialize` request, so agents report compaction through this signal.
 
@@ -746,11 +749,13 @@ backpressure the tool, and chunks are never persisted.
 Skill discovery uses the injected `repository.Skills` port. The local repository
 reads immediate child directories (including symlinked directories) containing
 `SKILL.md` under `<workspace>/.agents/skills/`, `~/.agents/skills/`,
-`<storage.dir>/builtin-skills/`, and, only in `suggest`, `<storage.dir>/skills/`
-(the learned skills, which the learning loop writes and the owner can revert). YAML frontmatter
+`<storage.dir>/builtin-skills/`, and `<storage.dir>/skills/` (the learned skills,
+which agents write with their own file tools; see [skills.md](skills.md)). In a
+thread on an SSH machine, the workspace root is read over that thread's
+connection. YAML frontmatter
 requires nonempty `name` and `description`; optional metadata and multiline YAML
 descriptions are supported. The effective catalog is sorted by declared name,
-with workspace > global > learned > builtin precedence. Duplicate names within
+with workspace > global > learned > plugin > builtin precedence. Duplicate names within
 one root select the first directory in lexical order and report a diagnostic.
 Missing roots are empty; malformed skills and unreadable roots are reported as
 diagnostics without dropping valid entries. `read_skill` returns the original

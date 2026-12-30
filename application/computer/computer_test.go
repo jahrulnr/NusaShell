@@ -9,12 +9,14 @@ import (
 	"time"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
 type fakeInstaller struct {
 	supported bool
 	version   string
 	command   string
+	check     func(ctx context.Context) error
 	install   func(ctx context.Context, report func(dservice.ComputerInstallProgress)) error
 	removed   bool
 }
@@ -35,6 +37,12 @@ func (f *fakeInstaller) CommandPath() string {
 func (f *fakeInstaller) Install(ctx context.Context, report func(dservice.ComputerInstallProgress)) error {
 	if f.install != nil {
 		return f.install(ctx, report)
+	}
+	return nil
+}
+func (f *fakeInstaller) CheckRequirements(ctx context.Context) error {
+	if f.check != nil {
+		return f.check(ctx)
 	}
 	return nil
 }
@@ -223,6 +231,143 @@ func TestInstallUnsupportedPlatformIs400(t *testing.T) {
 	_ = ae
 	if !strings.Contains(err.Error(), "not available") {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+// A host missing a prerequisite is refused before any download: the
+// typed requirement reaches the caller, no job is scheduled, no frames
+// are emitted, and the slot is released so a retry after remediation
+// runs the normal install.
+func TestInstallRequirementRefusesBeforeDownload(t *testing.T) {
+	blocker := &dservice.ComputerInstallRequirement{
+		Name:     "glibc 2.39 or later",
+		Guidance: "upgrade the distribution",
+	}
+	ready := false
+	installs := 0
+	var in *fakeInstaller
+	in = &fakeInstaller{supported: true, check: func(context.Context) error {
+		if !ready {
+			return blocker
+		}
+		return nil
+	}, install: func(ctx context.Context, report func(dservice.ComputerInstallProgress)) error {
+		installs++
+		report(dservice.ComputerInstallProgress{Phase: dservice.ComputerPhaseDownload, BytesFetched: 1, BytesTotal: 2})
+		in.version = "0.5.2"
+		return nil
+	}}
+	events := make(chan InstallEvent, 16)
+	a := New(Deps{
+		Installer: in,
+		Settings:  func() Settings { return Settings{Pace: "natural", Overlay: true} },
+		Emit:      func(ev InstallEvent) { events <- ev },
+		Spawn:     func(f func()) { go f() },
+	})
+
+	err := a.Install(context.Background())
+	req, ok := errors.AsType[*dservice.ComputerInstallRequirement](err)
+	if !ok || req != blocker {
+		t.Fatalf("Install error = %v, want the typed requirement", err)
+	}
+	if installs != 0 {
+		t.Fatalf("install ran %d times after a refused check", installs)
+	}
+	select {
+	case ev := <-events:
+		t.Fatalf("refusal emitted a frame: %+v", ev)
+	default:
+	}
+	st, err := a.Status(context.Background())
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if st.Installing {
+		t.Fatal("install slot still held after refusal")
+	}
+
+	ready = true
+	if err := a.Install(context.Background()); err != nil {
+		t.Fatalf("second Install: %v", err)
+	}
+	var last InstallEvent
+	deadline := time.After(2 * time.Second)
+wait:
+	for {
+		select {
+		case ev := <-events:
+			last = ev
+			if ev.Phase == dservice.ComputerPhaseDone || ev.Phase == dservice.ComputerPhaseFailed {
+				break wait
+			}
+		case <-deadline:
+			t.Fatal("install never emitted a terminal event")
+		}
+	}
+	if last.Phase != dservice.ComputerPhaseDone {
+		t.Fatalf("last event = %+v, want done", last)
+	}
+	if installs != 1 {
+		t.Fatalf("install ran %d times, want 1", installs)
+	}
+}
+
+// A check that fails for an internal reason is a 500 whose public
+// message is the safe detail — the probe's own error stays server-side.
+func TestInstallCheckFailureIsSafe(t *testing.T) {
+	installs := 0
+	in := &fakeInstaller{supported: true, check: func(context.Context) error {
+		return errors.New("probe read /root/.ssh/id_rsa failed")
+	}, install: func(context.Context, func(dservice.ComputerInstallProgress)) error {
+		installs++
+		return nil
+	}}
+	a, _, events, _ := newApp(t, in, &Settings{Pace: "natural"}, nil, nil)
+	err := a.Install(context.Background())
+	if err == nil {
+		t.Fatal("Install succeeded with a failing check")
+	}
+	ae := apperror.As(err)
+	if ae.StatusCode() != 500 {
+		t.Fatalf("status = %d, want 500", ae.StatusCode())
+	}
+	if ae.Error() != "Could not check Optimus installation requirements." {
+		t.Fatalf("public message = %q", ae.Error())
+	}
+	if strings.Contains(err.Error(), "id_rsa") {
+		t.Fatalf("internal detail leaked into the public error: %v", err)
+	}
+	if installs != 0 || len(*events) != 0 {
+		t.Fatalf("installs=%d events=%v, want none", installs, *events)
+	}
+	st, serr := a.Status(context.Background())
+	if serr != nil {
+		t.Fatalf("Status: %v", serr)
+	}
+	if st.Installing {
+		t.Fatal("install slot still held after a failed check")
+	}
+}
+
+// A request canceled while the check runs never schedules the install.
+func TestInstallCanceledBeforeScheduling(t *testing.T) {
+	installs := 0
+	in := &fakeInstaller{supported: true, install: func(context.Context, func(dservice.ComputerInstallProgress)) error {
+		installs++
+		return nil
+	}}
+	a, _, events, _ := newApp(t, in, &Settings{Pace: "natural"}, nil, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := a.Install(ctx)
+	if err == nil {
+		t.Fatal("Install succeeded on a canceled request")
+	}
+	if ae := apperror.As(err); ae.StatusCode() != 408 {
+		t.Fatalf("status = %d, want 408", ae.StatusCode())
+	}
+	if installs != 0 || len(*events) != 0 {
+		t.Fatalf("installs=%d events=%v, want none", installs, *events)
 	}
 }
 

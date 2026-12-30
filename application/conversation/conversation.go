@@ -139,9 +139,6 @@ type ConversationApp struct {
 	ownerTerms   *ownerTermRegistry
 	views        drepo.ThreadViews
 	channelLinks drepo.ChannelLink
-	// buildOutcomes decorates the skill builds list with what each builder
-	// room's submissions came to (#484); nil leaves the rows bare.
-	buildOutcomes drepo.SkillBuildOutcomes
 	// skills, mcpNames, memories, automations and tickets feed reference search.
 	skills      drepo.Skills
 	mcpNames    func(context.Context) []string
@@ -233,7 +230,7 @@ func New(
 	// The turn claim is the app's own: a job reports the room busy for exactly
 	// as long as its turn runs, which is what a pick has to respect.
 	app.deps.Turns = app
-	app.deps.Sidekicks = app
+	app.deps.Sides = app
 	app.deps.Log = slog.Default()
 	// The hooks of agent rooms need a registry beyond one call: the live
 	// turn's snapshot and the context waiting for the next prompt
@@ -313,10 +310,10 @@ func WithLocalGate(gate appjob.LocalGate) Option {
 	return func(app *ConversationApp) { app.deps.LocalGate = gate }
 }
 
-// WithSkills registers the skills catalog the committed system head
-// renders and diffs.
-func WithSkills(skills drepo.Skills) Option {
-	return func(app *ConversationApp) { app.deps.Skills = skills }
+// WithLearnedSkillsDir registers the learned skill root's absolute path —
+// the folder the learned-skills rule names on this machine.
+func WithLearnedSkillsDir(dir string) Option {
+	return func(app *ConversationApp) { app.deps.LearnedSkillsDir = dir }
 }
 
 // WithBoard registers the ticket store a send reads ticket bodies from
@@ -387,12 +384,6 @@ func WithChatWorkspaceRoot(root func() (string, error)) Option {
 // channel-born room's interactive send would use.
 func WithChannelLinks(links drepo.ChannelLink) Option {
 	return func(app *ConversationApp) { app.channelLinks = links }
-}
-
-// WithSkillBuildOutcomes lets the skill builds list carry each builder
-// room's recorded outcome (#484).
-func WithSkillBuildOutcomes(outcomes drepo.SkillBuildOutcomes) Option {
-	return func(app *ConversationApp) { app.buildOutcomes = outcomes }
 }
 
 // WithInputs wires the durable acceptance queue (ADR-0006): every owner
@@ -861,14 +852,19 @@ func (app *ConversationApp) awaitsBackground(convID string) bool {
 	if len(app.PendingCompletions(convID)) > 0 {
 		return true
 	}
-	side, ok, err := app.Sidekick(context.Background(), convID)
-	if err != nil || !ok {
-		return false
+	for _, role := range enum.SideRoles() {
+		side, ok, err := app.SideRoom(context.Background(), convID, role)
+		if err != nil || !ok {
+			continue
+		}
+		app.mu.Lock()
+		w := app.workers[side.ID]
+		app.mu.Unlock()
+		if w != nil && (w.Running() != nil || w.Depth() > 0) {
+			return true
+		}
 	}
-	app.mu.Lock()
-	w := app.workers[side.ID]
-	app.mu.Unlock()
-	return w != nil && (w.Running() != nil || w.Depth() > 0)
+	return false
 }
 
 func (app *ConversationApp) submit(convID string, j queuedJob, detached bool, refuseIf func(*worker.Worker) bool) (int, error) {
@@ -893,7 +889,7 @@ func (app *ConversationApp) submit(convID string, j queuedJob, detached bool, re
 			x.Deps = deps
 		case *appjob.Delete:
 			x.Deps = deps
-		case *appjob.DetachSidekick:
+		case *appjob.DetachSide:
 			x.Deps = deps
 		case *appjob.Compact:
 			x.Deps = deps

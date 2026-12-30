@@ -63,14 +63,18 @@ func (d Deps) RoomPersona(ctx context.Context, conv *aggregate.Conversation) (st
 	default:
 		standing = persona + "\n\n" + role
 	}
-	// The latest detached sidekick is standing lead context, never a
-	// transcript copy and never contact-scoped context. Its deadline comes
-	// from the detach commit itself, so the notice disappears when retention
-	// ends even if the sweep has not removed the files yet.
+	// The latest detached side rooms are standing lead context, never a
+	// transcript copy and never contact-scoped context. A deadline comes
+	// from the detach commit itself, so the notice disappears when
+	// retention ends even if the sweep has not removed the files yet.
 	if _, scoped := dservice.ContactAccessFrom(ctx); !scoped {
-		if retained := conv.RetainedSidekick(); !retained.IsZero() && time.Now().UTC().Before(retained.ExpiresAt()) {
-			notice := fmt.Sprintf("Previous sidekick %s is detached; retained until %s. Use conversation_read or conversation_export with this conversationId.",
-				retained.ID(), retained.ExpiresAt().UTC().Format(time.RFC3339))
+		for _, role := range enum.SideRoles() {
+			retained := conv.RetainedSide(role)
+			if retained.IsZero() || !time.Now().UTC().Before(retained.ExpiresAt()) {
+				continue
+			}
+			notice := fmt.Sprintf("Previous %s %s is detached; retained until %s. Use conversation_read or conversation_export with this conversationId.",
+				role, retained.ID(), retained.ExpiresAt().UTC().Format(time.RFC3339))
 			if standing != "" {
 				standing += "\n\n"
 			}
@@ -84,7 +88,8 @@ func (d Deps) RoomPersona(ctx context.Context, conv *aggregate.Conversation) (st
 // naming its sidekick, or the sidekick's, naming its lead. "" for a room
 // that runs alone.
 func (d Deps) fusionRole(ctx context.Context, conv *aggregate.Conversation) (string, error) {
-	if lead := conv.SidekickOf(); lead != "" {
+	if name := conv.Role().SidePrompt(); name != "" {
+		lead := conv.Marks().Parent()
 		title, who := "the lead thread", "another runtime"
 		if info, err := d.Convs.Info(ctx, lead); err == nil {
 			if info.Title != "" {
@@ -92,12 +97,12 @@ func (d Deps) fusionRole(ctx context.Context, conv *aggregate.Conversation) (str
 			}
 			who = runtimeName(info.Kind(), info.AgentID, info.ProviderID, info.ModelID)
 		}
-		return strings.NewReplacer("{{LEAD_TITLE}}", title, "{{LEAD}}", who).Replace(prompt.SystemPrompt("fusion-sidekick")), nil
+		return strings.NewReplacer("{{LEAD_TITLE}}", title, "{{LEAD}}", who).Replace(prompt.SystemPrompt(name)), nil
 	}
-	if conv.FusionID() == "" || d.Fusions == nil {
+	if conv.LedFusion() == "" || d.Fusions == nil {
 		return "", nil
 	}
-	f, _, err := d.roomFusion(ctx, conv.FusionID(), conv.SidekickOf())
+	f, err := d.roomFusion(ctx, conv.FusionID(), conv.Marks())
 	if err != nil {
 		return "", err
 	}

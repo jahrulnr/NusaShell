@@ -100,14 +100,6 @@ test('the skills list sends the search, group, and window the page asked for', a
   assert.equal(calls[0].url, '/api/skills?q=deploy&group=learned%2Cowner&offset=100&limit=50');
 });
 
-test('a level move names the skill, the level, the digest the page read, and the workspace', async () => {
-  mockApi({ 'POST /api/skills/': [204, null] });
-  assert.equal(await api.moveSkillLevel('deploy check', { workspace: '/w/a', level: 'agent', digest: 'sha256:abc' }), null);
-  assert.equal(calls[0].method, 'POST');
-  assert.equal(calls[0].url, '/api/skills/deploy%20check/level?workspace=%2Fw%2Fa');
-  assert.deepEqual(calls[0].body, { level: 'agent', digest: 'sha256:abc' });
-});
-
 test('a learned-skill delete sends the digest and workspace', async () => {
   mockApi({ 'DELETE /api/skills/': [204, null] });
   assert.equal(await api.deleteSkill('deploy check', { workspace: '/w/a', digest: 'sha256:abc' }), null);
@@ -116,35 +108,12 @@ test('a learned-skill delete sends the digest and workspace', async () => {
   assert.deepEqual(calls[0].body, { digest: 'sha256:abc' });
 });
 
-test('skill changes are read with an optional limit and workspace', async () => {
-  mockApi({ 'GET /api/skill-changes': { data: [] } });
-  await api.skillChanges({ limit: 20, workspace: '/w/a' });
-  await api.skillChanges();
-  assert.equal(calls[0].url, '/api/skill-changes?workspace=%2Fw%2Fa&limit=20');
-  assert.equal(calls[1].url, '/api/skill-changes');
-});
-
-test('a move on a file that changed since the page loaded rejects with its 409, not a silent success', async () => {
-  // The caller branches on the status to read the digest again; swallowing
-  // the error here would leave the row holding the old digest.
-  mockApi({ 'POST /api/skills/': [409, { code: 'conflict', detail: 'the skill changed since this page loaded' }] });
-  await assert.rejects(api.moveSkillLevel('deploy', { level: 'agent', digest: 'old' }), (err) =>
-    err instanceof ApiError && err.status === 409 && /changed since/.test(err.message));
-});
-
-test('a change is read by id, and a revert sends the owner\'s reason', async () => {
-  mockApi({
-    'GET /api/skill-changes/': { id: 'sprop_1', file: 'body', previousFile: 'old', unreadable: false },
-    'POST /api/skill-changes/': [204, null],
-  });
-  const doc = await api.skillChange('sprop 1', '/w/a');
-  assert.equal(calls[0].url, '/api/skill-changes/sprop%201?workspace=%2Fw%2Fa');
-  assert.equal(doc.previousFile, 'old');
-  assert.equal(await api.revertSkillChange('sprop 1', { workspace: '/w/a', reason: 'wrong steps' }), null);
-  assert.equal(calls[1].url, '/api/skill-changes/sprop%201/revert?workspace=%2Fw%2Fa');
-  assert.deepEqual(calls[1].body, { reason: 'wrong steps' });
-  await api.revertSkillChange('sprop_2');
-  assert.deepEqual(calls[2].body, { reason: '' });
+test('the learned-library reset is the collection delete with no body', async () => {
+  mockApi({ 'DELETE /api/skills': { removedSkills: 3 } });
+  assert.deepEqual(await api.resetSkills(), { removedSkills: 3 });
+  assert.equal(calls[0].method, 'DELETE');
+  assert.equal(calls[0].url, '/api/skills');
+  assert.equal(calls[0].body, undefined);
 });
 
 test('comment edit and delete hit the comment routes with the display ref stripped', async () => {

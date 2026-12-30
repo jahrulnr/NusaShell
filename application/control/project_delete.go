@@ -20,11 +20,11 @@ type DeleteProjectInput struct {
 func (a *App) DeleteProject(ctx context.Context, self string, in DeleteProjectInput) (result map[string]any, err error) {
 	target := ""
 	defer func(start time.Time) { a.note(self, "delete_project", target, start, err) }(time.Now())
-	resident, err := a.IsResident(ctx, self)
+	manages, err := a.ManagesThreads(ctx, self)
 	if err != nil {
 		return nil, err
 	}
-	if !resident {
+	if !manages {
 		return nil, apperror.New(403, "only the resident conversation may delete projects", nil)
 	}
 	if err := valueobject.ValidID(in.ID); err != nil {

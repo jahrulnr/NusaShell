@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
@@ -23,11 +24,11 @@ type RoomDeleter interface {
 	DeleteReport(ctx context.Context, conversationID string, requireIdle bool) (appconversation.DeleteReport, error)
 }
 
-// IsResident reports whether the calling thread is the resident assistant.
-// An unknown or empty caller reads as non-resident; only a real lookup
-// failure is an error, so the MCP tool filter never hides tools on a
-// transient miss.
-func (a *App) IsResident(ctx context.Context, self string) (bool, error) {
+// ManagesThreads reports whether the calling thread may manage the
+// owner's threads and projects — the resident room's reach. An unknown or
+// empty caller reads as without it; only a real lookup failure is an
+// error, so the MCP tool filter never hides tools on a transient miss.
+func (a *App) ManagesThreads(ctx context.Context, self string) (bool, error) {
 	if strings.TrimSpace(self) == "" {
 		return false, nil
 	}
@@ -38,7 +39,7 @@ func (a *App) IsResident(ctx context.Context, self string) (bool, error) {
 		}
 		return false, err
 	}
-	return info.Resident, nil
+	return info.Role().ManagesThreads(), nil
 }
 
 // Delete removes one disposable thread. Only the resident room may call
@@ -62,7 +63,7 @@ func (a *App) Delete(ctx context.Context, self string, in DeleteInput) (result m
 	if err != nil {
 		return nil, err
 	}
-	if !caller.Resident {
+	if !caller.Role().ManagesThreads() {
 		return nil, apperror.New(403, "only the resident conversation may delete threads", nil)
 	}
 	info, err := a.resolve(ctx, thread)
@@ -70,7 +71,7 @@ func (a *App) Delete(ctx context.Context, self string, in DeleteInput) (result m
 		return nil, err
 	}
 	target = info.ID
-	if info.Resident {
+	if info.Role() == enum.RoomResident {
 		return nil, apperror.NewCoded(409, "resident_permanent", "the resident room is permanent — clear or compact it instead of deleting", nil)
 	}
 	var turnID, turnKind string

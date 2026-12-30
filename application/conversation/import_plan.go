@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"math/rand/v2"
+	"slices"
 	"strings"
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
@@ -36,11 +37,13 @@ type ImportFallback struct {
 type importPlan struct {
 	Document ImportDocument
 	Existing *drepo.ConversationInfo
-	// Sidekick is the lead's attached sidekick room found in the same
-	// List — SidekickID is application-decorated, never stored, so the
-	// only way to know it is to scan for the room whose SidekickOf names
-	// this lead. Several claimants is a corrupt store, not a plan.
-	Sidekick *drepo.ConversationInfo
+	// Sides are the lead's attached side rooms found in the same List —
+	// a side room's lead id lives in its marks, and the lead's side ids
+	// are application-decorated, never stored, so the only way to know
+	// them is to scan for rooms that work for this lead. One live room
+	// per role is the contract; several of one role is a corrupt store,
+	// not a plan.
+	Sides []drepo.ConversationInfo
 	// Protected marks an existing room the store itself refuses to
 	// replace — resident, watch, review, or sidekick.
 	Protected bool
@@ -89,16 +92,19 @@ func (app *ConversationApp) planImportDeps(ctx context.Context, deps appjob.Deps
 		if info.ID == doc.ID {
 			continue
 		}
-		// The sidekick's own record names its lead; the lead's sidekick
-		// id is decorated, never stored, so the link is only visible
-		// from this side.
-		if info.SidekickOf == doc.ID {
-			if plan.Sidekick != nil {
-				return importPlan{}, apperror.NewCoded(409, "conversation_import_busy",
-					"several rooms claim "+doc.ID+" as their lead", nil)
+		// A side room's own record names its lead through its marks;
+		// the lead's side ids are decorated, never stored, so the link
+		// is only visible from this side. One room per role may claim
+		// the lead; a second of the same role is a corrupt store.
+		if info.WorksFor(doc.ID) {
+			role := info.Role()
+			for _, side := range plan.Sides {
+				if side.Role() == role {
+					return importPlan{}, apperror.NewCoded(409, "conversation_import_busy",
+						"several rooms claim "+doc.ID+" as their "+role.String()+" lead", nil)
+				}
 			}
-			cp := info
-			plan.Sidekick = &cp
+			plan.Sides = append(plan.Sides, info)
 		}
 	}
 
@@ -109,10 +115,10 @@ func (app *ConversationApp) planImportDeps(ctx context.Context, deps appjob.Deps
 		existing = &cp
 		sameNames = valueobject.NormalizeLabel(doc.Label) == valueobject.NormalizeLabel(info.Label) &&
 			strings.TrimSpace(doc.Title) == strings.TrimSpace(info.Title)
-		// The same kinds the storage seam refuses to replace: resident,
-		// watch, review, and sidekick rooms belong to a live role an import
-		// must not orphan.
-		plan.Protected = info.Resident || info.WatchOf != "" || info.ReviewOf != "" || info.SidekickOf != ""
+		// The same kinds the storage seam refuses to replace: rooms carrying
+		// a live role — resident, watch, sidekick, sandboxed — belong to
+		// that role and an import must not orphan them.
+		plan.Protected = info.Marks.ImportProtected()
 	}
 	plan.Existing = existing
 
@@ -169,6 +175,11 @@ func (app *ConversationApp) planImportDeps(ctx context.Context, deps appjob.Deps
 	} else {
 		rn.Label = valueobject.NormalizeLabel(rn.Label)
 	}
+	// Side order is the role order, so the state hash and every reader
+	// see the same list.
+	slices.SortFunc(plan.Sides, func(a, b drepo.ConversationInfo) int {
+		return slices.Index(enum.SideRoles(), a.Role()) - slices.Index(enum.SideRoles(), b.Role())
+	})
 	plan.Rename = rn
 	plan.Document.Label = rn.Label
 	plan.Document.Title = rn.Title

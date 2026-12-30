@@ -243,28 +243,30 @@ func TestSetWorkerRoleLeavesAreRefused(t *testing.T) {
 	}
 }
 
-func TestSetSkillRoleModelLeaves(t *testing.T) {
+// The skill loop's leaves are retired with it (#512): a settings write
+// cannot put review, builder, improvement, or the catalog budget back —
+// they are refused like any other unknown leaf, while runtime_prefetch,
+// the one skills leaf that remains, still sets.
+func TestSetSkillLoopLeavesAreRefused(t *testing.T) {
 	app, path := newApp(t)
-	// The role path ends in a section named like its leaf — the schema
-	// walker must compare segment positions, not values, or these keys
-	// read as "not a leaf".
-	if _, err := app.SetMany(map[string]string{
-		"skills.review.model.provider":  `"rp"`,
-		"skills.review.model.model":     `"rm"`,
-		"skills.builder.model.provider": `"bp"`,
-		"skills.builder.model.model":    `"bm"`,
-	}); err != nil {
-		t.Fatalf("set skill role models: %v", err)
+	for _, leaf := range []string{
+		"skills.improvement", "skills.catalog_max_bytes",
+		"skills.review.cadence", "skills.review.model.provider",
+		"skills.builder.model.provider", "skills.builder.daily_nominations",
+	} {
+		if _, err := app.Set(leaf, `"x"`); err == nil {
+			t.Fatalf("set %s must be refused — the skill loop is gone", leaf)
+		}
+	}
+	if _, err := app.Set("skills.runtime_prefetch", `"off"`); err != nil {
+		t.Fatalf("set skills.runtime_prefetch: %v", err)
 	}
 	var cfg config.Config
 	if err := cfg.Load(repoconfig.NewLocal(), path); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Skills.Review.Model.Provider != "rp" || cfg.Skills.Review.Model.Model != "rm" {
-		t.Fatalf("review model = %+v", cfg.Skills.Review.Model)
-	}
-	if cfg.Skills.Builder.Model.Provider != "bp" || cfg.Skills.Builder.Model.Model != "bm" {
-		t.Fatalf("builder model = %+v", cfg.Skills.Builder.Model)
+	if cfg.Skills.RuntimePrefetch != "off" {
+		t.Fatalf("runtime_prefetch = %q, want off", cfg.Skills.RuntimePrefetch)
 	}
 }
 

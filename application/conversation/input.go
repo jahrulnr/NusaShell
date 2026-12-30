@@ -178,6 +178,11 @@ func (app *ConversationApp) QueueInput(ctx context.Context, convID, providerID, 
 		position, perr := app.inputPosition(ctx, convID, j.InputID)
 		return position, false, perr
 	}
+	if !opts.Origin.Kind.Machine() {
+		// Counted once, when the input is new: a retried POST is not a
+		// second message.
+		app.noteOwnerTurn(convID)
+	}
 	arrival := valueobject.UserInput{
 		Text:        text,
 		Attachments: attachments,
@@ -227,14 +232,7 @@ func (app *ConversationApp) QueueInput(ctx context.Context, convID, providerID, 
 // payloads, system events, agent handoffs, and machine turns keep their
 // own paths — they are not the owner's words waiting in a queue.
 func durableInput(opts appjob.SendOptions) bool {
-	if opts.SystemPayload || opts.Event != nil || opts.Handoff != nil {
-		return false
-	}
-	switch opts.Origin.Kind {
-	case enum.TurnOriginCompletion, enum.TurnOriginContinue, enum.TurnOriginEvent, enum.TurnOriginAgent:
-		return false
-	}
-	return true
+	return !opts.SystemPayload && opts.Event == nil && opts.Handoff == nil && !opts.Origin.Kind.Machine()
 }
 
 // acceptOwnerInput commits the durable acceptance record before the
@@ -490,7 +488,7 @@ func replayAcceptedInput(deps appjob.Deps, convID string, rec entity.AcceptedInp
 			StudioParams:        doc.StudioParams,
 			Persona:             doc.Persona,
 			Fusion:              doc.Fusion,
-			SidekickOf:          doc.SidekickOf,
+			Marks:               valueobject.RoomMarks{SidekickOf: doc.SidekickOf, CriticOf: doc.CriticOf},
 			Title:               doc.Title,
 			LabelBase:           doc.LabelBase,
 			AgentOptions:        doc.AgentOptions,

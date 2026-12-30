@@ -211,13 +211,13 @@ type stubRooms struct{ infos map[string]bool }
 func (s stubRooms) List(context.Context) ([]drepo.ConversationInfo, error) {
 	out := make([]drepo.ConversationInfo, 0, len(s.infos))
 	for id, resident := range s.infos {
-		out = append(out, drepo.ConversationInfo{ID: id, Resident: resident})
+		out = append(out, drepo.ConversationInfo{ID: id, Marks: valueobject.RoomMarks{Resident: resident}})
 	}
 	return out, nil
 }
 func (s stubRooms) Info(_ context.Context, id string) (drepo.ConversationInfo, error) {
 	if resident, ok := s.infos[id]; ok {
-		return drepo.ConversationInfo{ID: id, Resident: resident}, nil
+		return drepo.ConversationInfo{ID: id, Marks: valueobject.RoomMarks{Resident: resident}}, nil
 	}
 	return drepo.ConversationInfo{}, apperror.NewNotFoundError("conversation "+id, nil)
 }

@@ -432,56 +432,21 @@ func TestReplyMetaWireShape(t *testing.T) {
 	}
 }
 
-// A builder room's projection carries its build marker; an ordinary room
-// omits the key entirely.
-func TestConversationProjectionCarriesBuild(t *testing.T) {
-	builder := toConversation(drepo.ConversationInfo{
-		ID: "c_build",
-		Build: valueobject.SkillBuild{
-			Source:  valueobject.SkillBuildOwner,
-			Project: "p_ref",
-		},
-	})
-	raw, err := json.Marshal(builder)
+// Case 13: the conversation DTO carries sideFusionId and omits it when empty.
+func TestConversationDTOCarriesSideFusionID(t *testing.T) {
+	raw, err := json.Marshal(toConversation(drepo.ConversationInfo{ID: "c_side", SideFusionID: "fusion_t"}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var doc map[string]any
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		t.Fatal(err)
-	}
-	build, ok := doc["build"].(map[string]any)
-	if !ok {
-		t.Fatalf("builder projection lacks build: %s", raw)
-	}
-	if build["source"] != "owner" || build["project"] != "p_ref" {
-		t.Fatalf("build = %v", build)
-	}
-
-	raw, err = json.Marshal(toConversation(drepo.ConversationInfo{ID: "c_plain"}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(raw), `"build"`) {
-		t.Fatalf("an ordinary room's projection carries build: %s", raw)
-	}
-}
-
-// Case 13: the conversation DTO carries sidekickFusionId and omits it when empty.
-func TestConversationDTOCarriesSidekickFusionID(t *testing.T) {
-	raw, err := json.Marshal(toConversation(drepo.ConversationInfo{ID: "c_side", SidekickFusionID: "fusion_t"}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(raw), `"sidekickFusionId":"fusion_t"`) {
-		t.Fatalf("dto = %s, want sidekickFusionId", raw)
+	if !strings.Contains(string(raw), `"sideFusionId":"fusion_t"`) {
+		t.Fatalf("dto = %s, want sideFusionId", raw)
 	}
 	raw, err = json.Marshal(toConversation(drepo.ConversationInfo{ID: "c_plain"}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(raw), `"sidekickFusionId"`) {
-		t.Fatalf("empty sidekickFusionId leaked: %s", raw)
+	if strings.Contains(string(raw), `"sideFusionId"`) {
+		t.Fatalf("empty sideFusionId leaked: %s", raw)
 	}
 }
 

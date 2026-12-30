@@ -26,11 +26,11 @@ func (d Deps) applyProject(ctx context.Context, conv *aggregate.Conversation) (e
 	if err != nil {
 		return nil, err
 	}
-	if conv.Sandboxed() {
+	if conv.Marks().Confined() {
 		// A sandboxed room's file tools and exec must see the same folder
 		// list the sandbox grants (ADR-0019 §8): the project's folders
-		// resolved to real paths, outermost only — the same answer
-		// sandboxFolders gives the turn's rules. The workspace becomes
+		// resolved to real paths, outermost only — the same answer the
+		// confinement's folder rule gives the turn. The workspace becomes
 		// the outermost folder covering the primary, and the rest ride
 		// as extras.
 		primary, extra = sandboxedProjectFolders(primary, extra)

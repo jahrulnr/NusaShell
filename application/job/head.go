@@ -27,6 +27,7 @@ const (
 	headSides     = "sides"
 	headProject   = "project"
 	headSkills    = "skills" // the section name is also the catalog tool's
+	headLearned   = "learned_skills"
 	headWorkspace = "workspace"
 )
 
@@ -59,10 +60,10 @@ type headSection struct {
 // step-boundary reminders — while a room without one commits the canonical
 // join and announces every section silently.
 func (d Deps) syncSystemHead(ctx context.Context, conv *aggregate.Conversation, driver EnvironmentDriver, origin valueobject.TurnOrigin) error {
-	if err := d.reconcileDeletedFusion(ctx, conv); err != nil {
+	if err := d.reconcileFusion(ctx, conv); err != nil {
 		return err
 	}
-	base := prompt.ConversationPrompt(conv.Resident() || conv.WatchOf() != "", "", "")
+	base := prompt.ConversationPrompt(conv.Role().HeadPrompt(), "", "")
 	if dservice.ConfinedWorkspace(ctx) {
 		sections, _, err := d.headSections(ctx, conv, driver)
 		if err != nil {
@@ -114,7 +115,7 @@ func (d Deps) HeadPrompt(ctx context.Context, conv *aggregate.Conversation, driv
 	if err != nil {
 		return "", err
 	}
-	return joinHead(prompt.ConversationPrompt(conv.Resident() || conv.WatchOf() != "", "", ""), sections), nil
+	return joinHead(prompt.ConversationPrompt(conv.Role().HeadPrompt(), "", ""), sections), nil
 }
 
 // headSections renders the room's standing sections in head order under
@@ -160,6 +161,13 @@ func (d Deps) headSections(ctx context.Context, conv *aggregate.Conversation, dr
 	}
 	if skills.text != "" {
 		sections = append(sections, skills)
+	}
+	learned, err := d.learnedSkills(ctx, conv, driver)
+	if err != nil {
+		return nil, nil, err
+	}
+	if learned.Rule != "" {
+		sections = append(sections, headSection{headLearned, learned.Rule, nil})
 	}
 	// The records render before the workspace section: on another machine
 	// they are what connects, and the section says what that machine runs.
@@ -234,14 +242,15 @@ func headContextRecords(ctx context.Context, driver EnvironmentDriver) ([]headSe
 // is not an absent section: it is reported in failed so the announced
 // baseline survives the transient error.
 func (d Deps) headSkillsSection(ctx context.Context, driver EnvironmentDriver) (headSection, map[string]bool, error) {
-	if d.Skills == nil || !headSkillsVisible(ctx, driver) {
+	catalog := driver.Skills()
+	if catalog == nil || !headSkillsVisible(ctx, driver) {
 		return headSection{}, nil, nil
 	}
-	catalog, err := d.Skills.List(ctx, dservice.HostFolder(ctx))
+	listed, err := catalog.List(ctx, dservice.WorkspaceDir(ctx))
 	if err != nil {
 		return headSection{}, map[string]bool{headSkills: true}, nil
 	}
-	return headSection{headSkills, skill.RenderCatalog(catalog), nil}, nil, nil
+	return headSection{headSkills, skill.RenderCatalog(listed), nil}, nil, nil
 }
 
 // headSkillsVisible is the catalog's audience gate, the same verdict the
@@ -274,7 +283,7 @@ func workspaceSectionText(dir, machine, system string, extra []string) string {
 		case system != "":
 			shell = "It runs " + system + ": commands run in /bin/sh."
 		}
-		return "workspace changed to " + shown + " on the SSH machine " + strconv.Quote(machine) + ".\nFile tools and exec work on that machine, and ~ is the account's home there. " + shell + " NusaShell itself, skills, memory, the browser, and MCP servers run on the owner's computer, not on that machine. Files NusaShell saves for this thread (the owner's attachments, generated media, the full output of a long command) stay on the owner's computer: the file tools read them at the paths they are given with, read-only, and exec does not see them. No other file, project, or repository on the owner's computer is within reach of the file tools or exec; work that needs one belongs in a thread on that computer, which conversation_spawn opens."
+		return "workspace changed to " + shown + " on the SSH machine " + strconv.Quote(machine) + ".\nFile tools and exec work on that machine, and ~ is the account's home there. " + shell + " NusaShell itself, memory, the browser, and MCP servers run on the owner's computer, not on that machine. This workspace's own skills, in .agents/skills, are on that machine; every other skill is on the owner's computer, and read_skill reads its text from there. Files NusaShell saves for this thread (the owner's attachments, generated media, the full output of a long command) stay on the owner's computer: the file tools read them at the paths they are given with, read-only, and exec does not see them. No other file, project, or repository on the owner's computer is within reach of the file tools or exec; work that needs one belongs in a thread on that computer, which conversation_spawn opens."
 	}
 	return "workspace changed to " + shown
 }
@@ -342,19 +351,21 @@ func sectionRank(name string) int {
 		return 3
 	case headSkills:
 		return 4
-	case headWorkspace:
+	case headLearned:
 		return 5
+	case headWorkspace:
+		return 6
 	case mcpInventoryTool:
-		return 10
-	case builtinInventoryTool:
 		return 11
+	case builtinInventoryTool:
+		return 12
 	}
 	for i, pinned := range contextSectionPinned {
 		if name == pinned {
-			return 6 + i
+			return 7 + i
 		}
 	}
-	return 9
+	return 10
 }
 
 // joinHead renders the system prompt the aggregate carries: the base
@@ -377,7 +388,7 @@ func joinHead(base string, sections []headSection) string {
 // context block so the model can tell it from prose.
 func headBlock(s headSection) string {
 	switch s.name {
-	case headModel, headPersona, headSides, headProject:
+	case headModel, headPersona, headSides, headProject, headLearned:
 		return s.text
 	case headSkills:
 		return "# Skills\n\n" + s.text

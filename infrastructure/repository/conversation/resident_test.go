@@ -31,14 +31,14 @@ func TestResidentRoomAndEventLineRoundtrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	info, err := repo.Info(ctx, conv.ID())
-	if err != nil || !info.Resident {
-		t.Fatalf("info resident = %v, %v", info.Resident, err)
+	if err != nil || !info.Marks.Resident {
+		t.Fatalf("info resident = %v, %v", info.Marks.Resident, err)
 	}
 	got, err := repo.Load(ctx, conv.ID())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !got.Resident() {
+	if !got.Marks().Resident {
 		t.Fatal("loaded room lost its resident flag")
 	}
 	msgs := got.Messages()

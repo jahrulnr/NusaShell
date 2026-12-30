@@ -138,11 +138,11 @@ func Conversation(app *appcontrol.App) Catalog {
 		// themselves are gated in the use case, so a stale tool list cannot
 		// reach them either.
 		FilterTools: func(ctx context.Context, self string, tools []mcp.Tool) ([]mcp.Tool, error) {
-			resident, err := app.IsResident(ctx, self)
+			manages, err := app.ManagesThreads(ctx, self)
 			if err != nil {
 				return nil, err
 			}
-			if resident {
+			if manages {
 				return tools, nil
 			}
 			out := make([]mcp.Tool, 0, len(tools))

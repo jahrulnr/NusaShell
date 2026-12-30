@@ -69,7 +69,7 @@ func (a *App) ownerActivity(ctx context.Context, now time.Time) (*aggregate.Owne
 		if err != nil {
 			return nil, err
 		}
-		if info.MemoryOff || info.Sandboxed {
+		if !info.FeedsMemory() {
 			continue
 		}
 		// Local-models-only rooms stay out of the learned profile too —

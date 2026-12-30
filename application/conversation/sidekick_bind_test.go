@@ -113,7 +113,7 @@ func seedLeadAndSidekick(t *testing.T, app *ConversationApp, leadID, sideID, pro
 	}
 	side.SetProviderID(provider)
 	side.SetModelID(model)
-	if err := side.SetSidekickOf(leadID); err != nil {
+	if err := side.SetSideOf(enum.RoomSidekick, leadID); err != nil {
 		t.Fatal(err)
 	}
 	if err := app.deps.Convs.Save(t.Context(), side); err != nil {
@@ -142,8 +142,8 @@ func TestIdleSidekickInfoReportsTheEditedFusionRuntime(t *testing.T) {
 	if info.Runtime != enum.RuntimeHarness || info.ProviderID != "gw1" || info.ModelID != "m2" || info.AgentID != "" {
 		t.Fatalf("Info = runtime %q agent %q provider %q model %q, want harness gw1/m2", info.Runtime, info.AgentID, info.ProviderID, info.ModelID)
 	}
-	if info.SidekickFusionID != "fusion_t" {
-		t.Fatalf("SidekickFusionID = %q, want fusion_t", info.SidekickFusionID)
+	if info.SideFusionID != "fusion_t" {
+		t.Fatalf("SideFusionID = %q, want fusion_t", info.SideFusionID)
 	}
 	stored, err := app.deps.Convs.Info(t.Context(), "side")
 	if err != nil {
@@ -189,7 +189,7 @@ func seedAgentLeadAndSidekick(t *testing.T, app *ConversationApp, leadID, sideID
 	if err := side.BindAgent(agent); err != nil {
 		t.Fatal(err)
 	}
-	if err := side.SetSidekickOf(leadID); err != nil {
+	if err := side.SetSideOf(enum.RoomSidekick, leadID); err != nil {
 		t.Fatal(err)
 	}
 	if err := app.deps.Convs.Save(t.Context(), side); err != nil {

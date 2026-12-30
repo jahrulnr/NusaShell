@@ -23,6 +23,7 @@ import (
 	httpproject "github.com/jahrulnr/nusashell/infrastructure/delivery/http/project"
 	deliverymcp "github.com/jahrulnr/nusashell/infrastructure/delivery/mcp"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	repoproject "github.com/jahrulnr/nusashell/infrastructure/repository/project"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
 	repoworkspace "github.com/jahrulnr/nusashell/infrastructure/repository/workspace"
@@ -231,7 +232,7 @@ func TestListFilter(t *testing.T) {
 type projectEditRooms struct{ appcontrol.Rooms }
 
 func (projectEditRooms) Info(_ context.Context, id string) (drepo.ConversationInfo, error) {
-	return drepo.ConversationInfo{ID: id, Resident: id == "c_boss"}, nil
+	return drepo.ConversationInfo{ID: id, Marks: valueobject.RoomMarks{Resident: id == "c_boss"}}, nil
 }
 
 // projectDeleteRooms answers residency and the room list the project delete
@@ -243,7 +244,7 @@ type projectDeleteRooms struct {
 }
 
 func (r *projectDeleteRooms) Info(_ context.Context, id string) (drepo.ConversationInfo, error) {
-	return drepo.ConversationInfo{ID: id, Resident: id == "c_boss"}, nil
+	return drepo.ConversationInfo{ID: id, Marks: valueobject.RoomMarks{Resident: id == "c_boss"}}, nil
 }
 
 func (r *projectDeleteRooms) List(context.Context) ([]drepo.ConversationInfo, error) {

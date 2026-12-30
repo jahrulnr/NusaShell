@@ -19,7 +19,7 @@ const offsets = () => calls
   .map((c) => {
     const url = new URL(c.url, 'http://x');
     return url.searchParams.has('offset') && !url.searchParams.has('channelLinked')
-      && !url.searchParams.has('automationRooms') && !url.searchParams.has('skillBuilds')
+      && !url.searchParams.has('automationRooms')
       ? Number(url.searchParams.get('offset')) : null;
   })
   .filter((n) => n !== null);
@@ -33,7 +33,7 @@ function serveList(list, opts = {}) {
   mockApi({
     'GET /api/conversations': (call) => {
       const url = new URL(call.url, 'http://x');
-      if (url.searchParams.has('channelLinked') || url.searchParams.has('automationRooms') || url.searchParams.has('skillBuilds')) {
+      if (url.searchParams.has('channelLinked') || url.searchParams.has('automationRooms')) {
         return { data: [], page: { offset: 0, limit: 30, total: 0, hasMore: false } };
       }
       const offset = Number(url.searchParams.get('offset') || 0);

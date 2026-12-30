@@ -41,7 +41,10 @@ func (r *fakeRooms) List(context.Context) ([]drepo.ConversationInfo, error) {
 	defer r.mu.Unlock()
 	var out []drepo.ConversationInfo
 	for _, c := range r.convs {
-		out = append(out, drepo.ConversationInfo{ID: c.ID(), Resident: c.Resident(), WatchOf: c.WatchOf(), Label: c.Label(), Workspace: c.Workspace(), ProviderID: c.ProviderID()})
+		out = append(out, drepo.ConversationInfo{ID: c.ID(),
+			Label:      c.Label(),
+			Workspace:  c.Workspace(),
+			ProviderID: c.ProviderID(), Marks: valueobject.RoomMarks{Resident: c.Marks().Resident, WatchOf: c.Marks().WatchOf}})
 	}
 	return out, nil
 }
@@ -57,7 +60,10 @@ func (r *fakeRooms) Info(_ context.Context, id string) (drepo.ConversationInfo, 
 	if c == nil {
 		return drepo.ConversationInfo{}, errors.New("missing")
 	}
-	return drepo.ConversationInfo{ID: c.ID(), Resident: c.Resident(), WatchOf: c.WatchOf(), Workspace: c.Workspace(), ProviderID: c.ProviderID(), AgentID: c.AgentID()}, nil
+	return drepo.ConversationInfo{ID: c.ID(),
+		Workspace:  c.Workspace(),
+		ProviderID: c.ProviderID(),
+		AgentID:    c.AgentID(), Marks: valueobject.RoomMarks{Resident: c.Marks().Resident, WatchOf: c.Marks().WatchOf}}, nil
 }
 
 func (r *fakeRooms) Load(_ context.Context, id string) (*aggregate.Conversation, error) {
@@ -230,10 +236,15 @@ type fakeLinks struct {
 	// calls counts ListByConversation — the hook must never reach it; the
 	// worker calls it once per reportable event turn.
 	calls atomic.Int32
+	// room, when set, is the only room the links belong to.
+	room string
 }
 
-func (l *fakeLinks) ListByConversation(context.Context, string) ([]aggregate.ChannelLink, error) {
+func (l *fakeLinks) ListByConversation(_ context.Context, convID string) ([]aggregate.ChannelLink, error) {
 	l.calls.Add(1)
+	if l.room != "" && convID != l.room {
+		return nil, nil
+	}
 	return l.links, nil
 }
 
@@ -301,8 +312,8 @@ func TestEnsureCreatesOneResidentRoomAndKeepsIt(t *testing.T) {
 	r := newRig(t)
 	id := r.app.ConversationID()
 	conv := r.rooms.convs[id]
-	if !conv.Resident() || conv.Title() != Title || conv.Label() != Label || conv.Workspace() != r.cfg.Workspace {
-		t.Fatalf("room = resident %v title %q label %q workspace %q", conv.Resident(), conv.Title(), conv.Label(), conv.Workspace())
+	if !conv.Marks().Resident || conv.Title() != Title || conv.Label() != Label || conv.Workspace() != r.cfg.Workspace {
+		t.Fatalf("room = resident %v title %q label %q workspace %q", conv.Marks().Resident, conv.Title(), conv.Label(), conv.Workspace())
 	}
 	again, err := r.app.Ensure(context.Background())
 	if err != nil || again != id || len(r.rooms.convs) != 2 {
@@ -313,7 +324,7 @@ func TestEnsureCreatesOneResidentRoomAndKeepsIt(t *testing.T) {
 		t.Fatalf("watch room = %q, want a room other than %q", watch, id)
 	}
 	wconv := r.rooms.convs[watch]
-	if wconv == nil || wconv.WatchOf() != id || wconv.Resident() {
+	if wconv == nil || wconv.Marks().WatchOf != id || wconv.Marks().Resident {
 		t.Fatalf("watch room = %+v; want owned by the resident, not resident itself", wconv)
 	}
 	if wconv.Workspace() != conv.Workspace() {

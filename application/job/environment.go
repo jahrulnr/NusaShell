@@ -22,6 +22,11 @@ import (
 // application never mixes ports from different registered environments.
 type EnvironmentDriver interface {
 	Workspace() drepo.Workspace
+	// Skills is the skill catalog this environment answers for: the local
+	// roots plus, on another machine, that workspace's own .agents/skills.
+	// Callers pass the turn's WorkspaceDir; the catalog knows which machine
+	// that path is on. Nil means the environment has no catalog.
+	Skills() drepo.Skills
 	// FallbackRoot is the working directory a turn reports and executes
 	// in when the room binds no workspace — "" means unset.
 	FallbackRoot() string
@@ -115,6 +120,8 @@ type EnvironmentBundle struct {
 	// Extra offers tools that change while the server runs (the owner's
 	// MCP servers); nil means none. A fixed tool wins a name clash.
 	Extra ToolSource
+	// SkillCatalog is the catalog Skills answers; nil means none.
+	SkillCatalog drepo.Skills
 }
 
 // ToolSource is a changing set of tools, safe for concurrent use.
@@ -124,6 +131,8 @@ type ToolSource interface {
 }
 
 func (b EnvironmentBundle) Workspace() drepo.Workspace { return b.WorkspaceStore }
+
+func (b EnvironmentBundle) Skills() drepo.Skills { return b.SkillCatalog }
 
 // FallbackRoot reports the driver's default working directory — "" when the
 // composition wired none.

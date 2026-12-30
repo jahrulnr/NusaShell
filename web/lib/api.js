@@ -176,11 +176,10 @@ export const api = {
   // threads with projectId. channelLinked asks for every room a chat answers —
   // the server answers that set whole, so it takes no offset and no limit.
   // automationRooms is the ordinary paged list narrowed to project-less
-  // automation rooms. skillBuilds swaps the set for the skill builder rooms,
-  // paged the same way. q is the title search: the server matches and ranks,
+  // automation rooms. q is the title search: the server matches and ranks,
   // the client sends it raw (the helper drops an empty one).
-  conversations: (offset = 0, limit = 30, { projectId, channelLinked, automationRooms, skillBuilds, q: query, signal } = {}) => request('GET', '/api/conversations'
-    + q(channelLinked ? { channelLinked: true } : { offset, limit, projectId, automationRooms, skillBuilds, q: query }), { signal }),
+  conversations: (offset = 0, limit = 30, { projectId, channelLinked, automationRooms, q: query, signal } = {}) => request('GET', '/api/conversations'
+    + q(channelLinked ? { channelLinked: true } : { offset, limit, projectId, automationRooms, q: query }), { signal }),
   conversation: (cid) => request('GET', `/api/conversations/${id(cid)}`),
   messages: (cid, start, limit = 60) => request('GET', `/api/conversations/${id(cid)}/messages` + q({ start, limit })),
   // rateMessage stores the owner's verdict on an assistant reply — reason
@@ -344,7 +343,8 @@ export const api = {
   // skills reads one page of the Skills catalog for a workspace root (none:
   // the owner's roots only): q is the server-side search, group the
   // display-group filter, offset/limit the window. The answer carries the
-  // page's rows plus total, catalog, and per-group counts.
+  // page's rows plus total, catalog, per-group counts, and the learned
+  // root's { dir, count }.
   skills: ({ workspace = '', q: query = '', group = '', offset, limit, signal } = {}) =>
     request('GET', '/api/skills' + q({ workspace, q: query, group, offset, limit }), { signal }),
   // skill is the Skills page's preview read: the row's identity fields, the
@@ -354,38 +354,14 @@ export const api = {
   skill: (name, workspace = '') => request('GET', `/api/skills/${id(name)}` + q({ workspace })),
   skillFile: (name, path, workspace = '') =>
     request('GET', `/api/skills/${id(name)}/files/${String(path || '').split('/').map(encodeURIComponent).join('/')}` + q({ workspace })),
-  // moveSkillLevel records one owner decision: the level the skill moves to and
-  // the digest the page read. A file that changed since answers 409 (an ApiError
-  // with status 409); the caller must read the row's digest again before it
-  // retries, because the same digest sent again answers 409 again.
-  moveSkillLevel: (name, { workspace = '', level, digest }) =>
-    request('POST', `/api/skills/${id(name)}/level` + q({ workspace }), { body: { level, digest } }),
   // deleteSkill removes one learned skill. The body carries the digest the
-  // page showed — the same witness as a level move.
+  // page showed — the file's bytes at read time.
   deleteSkill: (name, { workspace = '', digest }) =>
     request('DELETE', `/api/skills/${id(name)}` + q({ workspace }), { body: { digest } }),
-  // resetSkills wipes the whole learned library — every learned skill
-  // directory and every stored proposal — as one server-side decision.
-  // The answer is what it removed: { removedSkills, removedProposals }.
+  // resetSkills wipes the whole learned library — every folder in the
+  // learned root — as one server-side decision. The answer is what it
+  // removed: { removedSkills }.
   resetSkills: () => request('DELETE', '/api/skills'),
-  // skillChanges lists the changes the loop applied, standing or reverted,
-  // newest first; skillChange is one with the file it wrote and the one it
-  // replaced. Reading writes nothing. revertSkillChange undoes one: the reason
-  // is optional, and a change the server can no longer revert answers 409
-  // with the reason in detail.
-  skillChanges: ({ workspace = '', limit } = {}) => request('GET', '/api/skill-changes' + q({ workspace, limit })),
-  skillChange: (cid, workspace = '') => request('GET', `/api/skill-changes/${id(cid)}` + q({ workspace })),
-  revertSkillChange: (cid, { workspace = '', reason = '' } = {}) =>
-    request('POST', `/api/skill-changes/${id(cid)}/revert` + q({ workspace }), { body: { reason } }),
-  // startSkillBuild opens a skill builder room for one class of task and
-  // answers 202 {conversationId} at once; the build runs in the room's
-  // background. brief and project are sent only when set.
-  startSkillBuild: ({ topic, brief = '', project = '' } = {}) =>
-    request('POST', '/api/skill-builds', { body: { topic, ...(brief ? { brief } : {}), ...(project ? { project } : {}) } }),
-  // submitSkillBuild runs a builder room's last refused create again with no
-  // model call and answers the outcome it left — a second refusal is still a
-  // 200. busy and nothing_to_submit answer 409.
-  submitSkillBuild: (roomId) => request('POST', `/api/skill-builds/${id(roomId)}/submit`),
   // The owner's lifecycle hooks (ADR-0023): GET reads the hook file with
   // each hook's last run; PUT writes the whole text back under the revision
   // it was read at. /api/hooks is the automations' webhook, not this.
@@ -446,11 +422,12 @@ export const api = {
   resumeInput: (cid, inputId) => request('POST', `/api/conversations/${id(cid)}/inputs/${id(inputId)}/resume`, { body: {} }),
   // execSessions is the room's live agent background work — the roster the
   // tray renders; stopExecSession ends one session's process tree by the
-  // id the list answered. stopSidekick is the owner's cancel of the lead's
-  // attached sidekick turn, addressed by the exact room id the row named.
+  // id the list answered. stopSide is the owner's cancel of the lead's
+  // attached side turn — sidekick or critic — addressed by the exact room
+  // id the row named.
   execSessions: (cid) => request('GET', `/api/conversations/${id(cid)}/exec-sessions`),
   stopExecSession: (cid, sid) => request('DELETE', `/api/conversations/${id(cid)}/exec-sessions/${id(sid)}`),
-  stopSidekick: (cid, sid) => request('POST', `/api/conversations/${id(cid)}/sidekick/${id(sid)}/stop`, { body: {} }),
+  stopSide: (cid, sid) => request('POST', `/api/conversations/${id(cid)}/sides/${id(sid)}/stop`, { body: {} }),
   agentOptions: (cid) => request('GET', `/api/conversations/${id(cid)}/agent-options`),
   // agentOptionsFor reads the agent's own session options before a thread
   // exists — the modes and config it reports for a fresh session. A modelId

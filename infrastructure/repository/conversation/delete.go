@@ -44,5 +44,5 @@ func (r *ConversationRepository) Delete(ctx context.Context, convID string) erro
 	if err := os.RemoveAll(filepath.Join(filepath.Dir(r.path), "automation-sandbox", convID)); err != nil {
 		return err
 	}
-	return r.forgetSidekickLocked(convID)
+	return r.forgetSideLocked(convID)
 }

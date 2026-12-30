@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"sync"
 	"time"
 
 	appagent "github.com/jahrulnr/nusashell/application/agent"
@@ -35,7 +36,6 @@ import (
 	appproject "github.com/jahrulnr/nusashell/application/project"
 	appprovider "github.com/jahrulnr/nusashell/application/provider"
 	"github.com/jahrulnr/nusashell/application/setting"
-	appskill "github.com/jahrulnr/nusashell/application/skill"
 	apptelemetry "github.com/jahrulnr/nusashell/application/telemetry"
 	appthreadsearch "github.com/jahrulnr/nusashell/application/threadsearch"
 	appwebsearch "github.com/jahrulnr/nusashell/application/websearch"
@@ -137,6 +137,8 @@ import (
 	sttinstall "github.com/jahrulnr/nusashell/infrastructure/stt/install"
 	"github.com/jahrulnr/nusashell/infrastructure/stt/whisper"
 	"github.com/jahrulnr/nusashell/infrastructure/system"
+	"github.com/jahrulnr/nusashell/infrastructure/system/sandbox"
+	"github.com/jahrulnr/nusashell/infrastructure/system/toolchain"
 	"github.com/jahrulnr/nusashell/migration"
 	"github.com/jahrulnr/searchwire"
 )
@@ -192,6 +194,9 @@ type engine struct {
 	// storageDir is the resolved storage root, for stores composed later
 	// (the WhatsApp device file).
 	storageDir string
+	// confinement is the host-facts object the conversation jobs and the
+	// automation app share for sandboxed runs (ADR-0019 §8).
+	confinement *appjob.Confinement
 	// backupSource is the storage-layout adapter the backup use case
 	// snapshots through.
 	backupSource *repobackup.Source
@@ -230,33 +235,14 @@ type engine struct {
 	skills drepo.Skills
 	// skillResources reads supporting text files through the same catalog.
 	skillResources drepo.SkillResources
-	// skillWriter is the learned-skill write port an accept or delete goes
-	// through. Compose refuses a catalog that cannot write, because pending
-	// proposals stay decidable in every mode.
-	skillWriter drepo.SkillWriter
-	// skillPasses binds each running review pass's source-window facts for
-	// skill_manage; the review deps and the manage tool share it.
-	skillPasses *appskill.ReviewPasses
-	// skillResets is the learned library's whole-reset port, and
-	// skillLibrary the write gate every learned-skill write phase runs
-	// under — the Skills page, skill_manage, and any future candidate pass
-	// share the one instance so a reset serializes against all of them.
-	// skillDeletions is the same adapter as the per-skill delete and the
-	// page's forget of skills deleted on disk; it is concrete because
-	// serve hangs the resource.changed notices off the skill stores.
-	skillResets    drepo.SkillResets
-	skillDeletions *reposkill.Deletions
-	skillLibrary   *appskill.LibraryWrites
-	skillLocal     *reposkill.Local
-	skillProposals *reposkill.Proposals
-	skillOwnership *reposkill.Ownership
-	skillDecisions *reposkill.Decisions
+	// skillLocal is the concrete catalog beneath both ports: the Skills
+	// page's learned-root delete and reset go through it, and serve hangs
+	// the resource.changed notice off it.
+	skillLocal *reposkill.Local
 	// ssh holds the machines threads can run on and the connections to them;
 	// serve builds their use case and closes the connections once nothing
 	// runs over them.
 	ssh sshEnvironments
-	// buildGate admits one skill builder room's build at a time (#318).
-	buildGate *appskill.BuildGate
 	// uploads and picks keep what the owner attaches to a message: files,
 	// and marks made on a thread's live page.
 	uploads drepo.Uploads
@@ -297,11 +283,6 @@ type engine struct {
 	// the built-in "computer" MCP server; serve attaches its progress
 	// sink and HTTP dep once the hub and handler exist.
 	computer *appcomputer.App
-	// configStore and configPath let late-composed readers (the review
-	// pass's model and cadence) load live settings the way serve's
-	// liveConfig does.
-	configStore config.Store
-	configPath  string
 }
 
 // compose wires repositories, provider adapters, the tool catalog, and
@@ -344,17 +325,12 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	if err := reposkill.InstallBuiltins(builtinDir, toolskill.Builtins()); err != nil {
 		return nil, err
 	}
-	nusaRoot, err := learnedSkillRoot(cfg.Skills.Improvement, dir)
+	nusaRoot, err := learnedSkillRoot(dir)
 	if err != nil {
 		return nil, err
 	}
 	var skillStore *reposkill.Local
-	var skillWriter drepo.SkillWriter
-	var skills, readSkill, skillValidate dservice.Tool
-	// eng is declared ahead of the tool catalog so skill_validate's budget
-	// closure can read the same live settings source skill_manage uses; it
-	// is assigned once the engine literal below is built, long before any
-	// tool call can run.
+	var skills, readSkill dservice.Tool
 	writeFile, err := toolfile.NewFileWriteTool(workspaceStore, workspaceRoot)
 	if err != nil {
 		return nil, err
@@ -516,13 +492,6 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		slog.Warn("plugin program sweep failed", "error", err)
 	}
 	skillStore = reposkill.NewLocal(home, nusaRoot, builtinDir, pluginApp.SkillDirs)
-	// accepts and deletes go through this writer in every mode, so a catalog
-	// that cannot write refuses compose here.
-	skillWriter, err = learnedWriter(skillStore)
-	if err != nil {
-		_ = db.Close()
-		return nil, err
-	}
 	skills, err = toolskill.NewSkillsTool(skillStore)
 	if err != nil {
 		_ = db.Close()
@@ -533,80 +502,8 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		_ = db.Close()
 		return nil, err
 	}
-	// skill_validate is the staged-directory half of admission: it reads a
-	// skill directory on disk through the same repository the catalog uses
-	// and reports the rules a create would be judged by, minus evidence.
-	// It writes nothing, so it sits in the shared catalog beside
-	// skills/read_skill rather than behind the review room's allowlist.
-	skillValidate, err = toolskill.NewSkillValidateTool(func(ctx context.Context, path, kind, genre string) (toolskill.ValidateResponse, error) {
-		res, err := appskill.ValidateDir(ctx, appskill.ValidateDirDeps{
-			Drafts:  skillStore,
-			Catalog: skillStore,
-			Budget:  eng.skillCatalogBudget,
-			Convs:   convs,
-		}, appskill.ValidateDirInput{
-			Workspace: dservice.HostFolder(ctx),
-			Dir:       path,
-			Kind:      kind,
-			Genre:     genre,
-		})
-		if err != nil {
-			return toolskill.ValidateResponse{}, err
-		}
-		out := toolskill.ValidateResponse{
-			Name: res.Name, Valid: len(res.Violations) == 0, Notes: res.Notes, Citable: res.Citable,
-		}
-		for _, v := range res.Violations {
-			out.Violations = append(out.Violations, toolskill.ManageViolation{Rule: string(v.Rule), Message: v.Message})
-		}
-		return out, nil
-	})
-	if err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	for _, tool := range []dservice.Tool{searchFiles, writeFile, patchFile, execTool, execSession, writeStdin, projectContext, skills, readSkill, skillValidate, updatePlan} {
+	for _, tool := range []dservice.Tool{searchFiles, writeFile, patchFile, execTool, execSession, writeStdin, projectContext, skills, readSkill, updatePlan} {
 		tools[tool.Schema().Name()] = tool
-	}
-	// The learned library's reset and per-skill delete share one adapter:
-	// it knows the learned root the whole-root quarantine renames beside.
-	skillDeletes := reposkill.NewDeletionsAt(db, skillWriter, nusaRoot)
-	// The proposal, ownership, and decision stores are singletons: the
-	// Skills page, skill_manage, the review pass, and boot recovery all
-	// write through these, so their resource.changed notices see every write.
-	skillProposals := reposkill.NewProposals(db)
-	skillOwnership := reposkill.NewOwnership(db)
-	skillDecisions := reposkill.NewDecisions(db)
-	// A library reset interrupted mid-wipe leaves its quarantine marker.
-	// Settle it before the per-skill and manifest recoveries read the
-	// catalog, so they see the world the reset left — never the one it
-	// found. The live root suggest mode may already have recreated empty
-	// is not touched; only the marker is finished.
-	if err := skillDeletes.RecoverReset(context.Background()); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("recover interrupted skill reset: %w", err)
-	}
-	// Finish or restore any learned-skill delete a crash interrupted before
-	// traffic can read the catalog. The ownership row is the committed truth.
-	if err := skillDeletes.RecoverDeletes(context.Background()); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("recover interrupted skill deletes: %w", err)
-	}
-	// Heal manifest writes a crash left between the commit point and the
-	// recorded removals. Best-effort like the rest of startup recovery:
-	// diagnostics are logged, traffic still comes up.
-	if diagnostics, err := appskill.RecoverManifests(context.Background(), appskill.RecoverDeps{
-		Proposals: skillProposals,
-		Decisions: skillDecisions,
-		Ownership: skillOwnership,
-		Catalog:   skillStore,
-		Writer:    skillWriter,
-	}); err != nil {
-		slog.Default().Warn("skill manifest recovery failed", "error", err)
-	} else {
-		for _, diagnostic := range diagnostics {
-			slog.Default().Warn("skill manifest recovery", "diagnostic", diagnostic)
-		}
 	}
 	auth, err := appauth.New(repoauth.New(db), password.Bcrypt{}, authMode, cfg.Server.Exposed())
 	if err != nil {
@@ -927,12 +824,15 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		},
 	})
 	localEnv := localEnvironment(workspaceRoot, workspaceStore, services, tools, mcpTools)
+	localEnv.SkillCatalog = skillStore
 	environments := map[enum.Environment]appjob.EnvironmentDriver{enum.EnvironmentLocal: localEnv}
 	sshRooms := sshEnvironments{
 		targets: reposshtarget.New(db), secrets: secrets,
 		pool:  servicessh.NewPool(reposshkeys.New(filepath.Join(dir, "ssh", "known_hosts")), secrets),
 		local: localEnv, storageDir: dir,
 		outputs: toolOutputs, terminals: terminals, reading: media, making: mediaMaking,
+		skillPython:   reporuntime.SkillLauncher(filepath.Join(dir, "runtimes")),
+		skillCatalogs: &sync.Map{},
 	}
 
 	// External agents run as child processes speaking ACP; one runtime
@@ -1022,7 +922,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		appconversation.WithLearnedBlocks(memory.LearnedBlocks),
 		appconversation.WithFusions(fusionRepo),
 		appconversation.WithModelInputs(modelDirectory.Resolve),
-		appconversation.WithSkills(skillStore),
+		appconversation.WithLearnedSkillsDir(skillStore.Dir()),
 		appconversation.WithBoard(boardRepo),
 		appconversation.WithMedia(mediaModels, cfg.Boss.WorkspaceDir),
 		appconversation.WithCredentials(credentials),
@@ -1042,24 +942,25 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		appconversation.WithContacts(contacts),
 		appconversation.WithMessageFeedbacks(feedbackRepo),
 		appconversation.WithModelCalls(calls),
-		appconversation.WithSkillBuildOutcomes(reposkill.NewSkillBuildOutcomes(db)),
 		appconversation.WithHooks(hooksApp, hookRunner, dir))
 	conversations.UseMediaDescriptions(descriptions)
-	// The review and builder rooms' turns may use exactly their own
-	// surfaces; every other room stays unbound. skill_manage is
-	// allowlist-only, so naming the room here is also what makes the tool
-	// reachable at all. A builder room loses exec where the host cannot
-	// sandbox it.
-	conversations.UseToolAllowlist(roomToolAllowlister(func() bool { return builderExec(auth).Available }))
-	// A review room's turns run under the pass's compaction budget — the
-	// same rooms the allowlist names, resolved live so a Settings change
-	// lands on the next pass without a restart.
-	conversations.UseTurnLimits(reviewTurnLimiter(func() (config.Config, error) {
-		var c config.Config
-		err := c.Load(repoconfig.NewLocal(), configPath)
-		return c, err
-	}))
-	skillPasses := appskill.NewReviewPasses()
+	// One confinement, built from host facts, serves every consumer: the
+	// conversation jobs bind a confined room's tools and scope from it,
+	// the automation app gates sandboxed saves and runs through it. The
+	// password read stays live — the auth app may gain its password
+	// after this composition.
+	confinement := &appjob.Confinement{
+		Projects:   projectRepo,
+		StorageDir: dir,
+		Home:       home,
+		Probe:      sandbox.Probe,
+		PasswordSet: func() bool {
+			return eng != nil && eng.auth != nil && eng.auth.Required()
+		},
+		// NusaShell's own storage folder is never granted.
+		Runtimes: func() []toolchain.Runtime { return toolchain.Scan(toolchain.LocalHost(dir)) },
+	}
+	conversations.UseConfinement(confinement)
 	eng = &engine{
 		conversations: conversations,
 		contacts:      contacts,
@@ -1105,6 +1006,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		auth:            auth,
 		db:              db,
 		storageDir:      dir,
+		confinement:     confinement,
 		uploads:         uploads,
 		picks:           picks,
 		logger:          logger,
@@ -1124,17 +1026,8 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		settings:        settings,
 		skills:          skillStore,
 		skillResources:  skillStore,
-		skillWriter:     skillWriter,
-		skillPasses:     skillPasses,
-		skillResets:     skillDeletes,
-		skillDeletions:  skillDeletes,
-		skillLibrary:    appskill.NewLibraryWrites(skillDeletes),
 		skillLocal:      skillStore,
-		skillProposals:  skillProposals,
-		skillOwnership:  skillOwnership,
-		skillDecisions:  skillDecisions,
 		ssh:             sshRooms,
-		buildGate:       &appskill.BuildGate{},
 		memory:          memory,
 		memoryRepo:      memoryRepo,
 		memoryProposals: memoryProposals,
@@ -1149,106 +1042,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		media:           mediaModels,
 		offline:         offline,
 		computer:        computerApp,
-		configStore:     repoconfig.NewLocal(),
-		configPath:      configPath,
 	}
-	// A confined room's turns run under its scope: the resolver binds the
-	// room's access rules, builder marker, and exec sandbox scope before
-	// the turn cuts its tool surface — a skill builder room (#318) or a
-	// sandboxed automation's marked room (#395). Every other room resolves
-	// nothing.
-	conversations.UseRoomScope(eng.roomScope)
-	// skill_manage is the review pass's only write tool. It is registered
-	// in the shared catalog but exists only inside a bound tool allowlist —
-	// the review room's resolver above is what names it, so no other room's
-	// turns offer or run it. Every call it takes becomes a validated
-	// proposal applied through the same lifecycle an accepted suggestion
-	// uses; the tool itself never writes a file. The learned-skill budget is read
-	// live on every call, so a Settings change reaches the next manage call
-	// without a restart.
-	skillManage, err := toolskill.NewSkillManageTool(func(ctx context.Context, in toolskill.ManageRequest) (toolskill.ManageResponse, error) {
-		res, err := appskill.Manage(ctx, appskill.ManageDeps{
-			Convs:     convs,
-			Passes:    skillPasses,
-			Catalog:   skillStore,
-			Proposals: eng.skillProposals,
-			Ownership: eng.skillOwnership,
-			Decisions: eng.skillDecisions,
-			Writer:    skillWriter,
-			Budget:    eng.skillCatalogBudget(),
-			Folders:   appskill.FolderSources{Conversations: convs, Projects: projectRepo, Fallback: home},
-			Library:   eng.skillLibrary,
-			Deletions: skillDeletes,
-			Builds:    reposkill.NewSkillBuildOutcomes(db),
-			Log:       slog.Default(),
-		}, appskill.ManageInput{
-			Action:      in.Action,
-			Kind:        in.Kind,
-			Name:        in.Name,
-			Description: in.Description,
-			Body:        in.Body,
-			OldString:   in.OldString,
-			NewString:   in.NewString,
-			FilePath:    in.FilePath,
-			FileContent: in.FileContent,
-			Files:       in.Files,
-			Sources:     in.Sources,
-			Genre:       in.Genre,
-			Evidence: appskill.Citation{
-				Kind: in.Evidence.Kind, Quote: in.Evidence.Quote, Call: in.Evidence.Call,
-				Tool: in.Evidence.Tool, Turns: in.Evidence.Turns,
-				Skill: in.Evidence.Skill,
-			},
-			Reason:    in.Reason,
-			Workspace: dservice.HostFolder(ctx),
-			Now:       time.Now(),
-		})
-		if err != nil {
-			return toolskill.ManageResponse{}, err
-		}
-		out := toolskill.ManageResponse{
-			Applied: res.Applied, ChangeID: res.ChangeID, Digest: res.Digest, Notes: res.Notes,
-		}
-		for _, v := range res.Violations {
-			out.Violations = append(out.Violations, toolskill.ManageViolation{Rule: string(v.Rule), Message: v.Message})
-		}
-		return out, nil
-	})
-	if err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	eng.tools["skill_manage"] = skillManage
-	// skill_nominate is the review pass's hand-off to the skill builder
-	// (#318): the same allowlist-only reach as skill_manage — only a bound
-	// review room's turns offer or run it. Every call proves its evidence
-	// against the pass's facts exactly as skill_manage does, then starts a
-	// builder room through the same BuildDeps the HTTP route uses, bounded
-	// by the one-at-a-time gate and the rolling daily nomination cap.
-	skillNominate, err := toolskill.NewSkillNominateTool(func(ctx context.Context, topic, brief string, ev toolskill.ManageEvidence) (string, error) {
-		return appskill.Nominate(ctx, appskill.NominateDeps{
-			Build: eng.buildDeps(),
-			Manage: appskill.ManageDeps{
-				Convs:  convs,
-				Passes: skillPasses,
-			},
-			Limit:  eng.nominationLimit,
-			Recent: eng.nominationRecent,
-		}, appskill.NominateInput{
-			Topic: topic,
-			Brief: brief,
-			Evidence: appskill.Citation{
-				Kind: ev.Kind, Quote: ev.Quote, Call: ev.Call,
-				Tool: ev.Tool, Turns: ev.Turns,
-			},
-			Now: time.Now(),
-		})
-	})
-	if err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	eng.tools["skill_nominate"] = skillNominate
 	eng.backupSource = repobackup.NewSource(repobackup.SourceConfig{
 		StorageDir: dir, ConfigPath: configPath,
 		BrowserDir: browserProfileDir(cfg.Browser.Dir, dir), Rooms: convs,

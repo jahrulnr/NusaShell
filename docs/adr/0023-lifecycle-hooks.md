@@ -94,9 +94,8 @@ command contract for this, and the owner has scripts written for it.
      limit. `continue: false` ends the turn whatever another hook says. It does not
      run for a turn that failed or was stopped.
 
-   Hooks run for every API turn: threads, automations, channels, and fusion sides.
-   A fusion critic has no prompt or stop of its own; its read and search calls run
-   the tool hooks, and only a block has an effect there. Compaction, titles, the
+   Hooks run for every API turn: threads, automations, channels, and fusion sides,
+   the critic included (#529). Compaction, titles, the
    guard, and keep-alive requests are not turns and run none. A contact is told only that
    the message could not be handled; the reason and the hook's output stay with the
    owner.
@@ -137,8 +136,7 @@ command contract for this, and the owner has scripts written for it.
      agent's final reply stays the last line of its turn. A slash command goes to the
      agent alone, so the context waits for the message after it.
    - An agent's own hooks keep running from its own configuration, unseen. A script
-     set in both places runs twice. An agent critic runs no hooks: its session is
-     read-only and asks for nothing.
+     set in both places runs twice.
 
 9. **Plugin hooks (#510).** A plugin's hooks are someone else's commands, so they stay
    off until the owner allows them, also when the plugin is on.

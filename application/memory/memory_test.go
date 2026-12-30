@@ -13,6 +13,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	"github.com/jahrulnr/nusashell/infrastructure/redact"
 	repomemory "github.com/jahrulnr/nusashell/infrastructure/repository/memory"
@@ -63,7 +64,7 @@ func (r rooms) Info(_ context.Context, id string) (drepo.ConversationInfo, error
 		return drepo.ConversationInfo{ID: id, MemoryOff: true}, nil
 	}
 	if strings.HasPrefix(p, "sandboxed") {
-		info := drepo.ConversationInfo{ID: id, Sandboxed: true}
+		info := drepo.ConversationInfo{ID: id, Marks: valueobject.RoomMarks{Sandboxed: true}}
 		if proj, cut := strings.CutPrefix(p, "sandboxed:"); cut {
 			info.ProjectID = proj
 		}

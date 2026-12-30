@@ -29,12 +29,12 @@ type TurnFact struct {
 	BindingSource enum.TurnBindingSource `json:"bindingSource,omitempty"`
 	// Title is the room's title as loaded.
 	Title string `json:"title,omitempty"`
-	// SidekickOf and WatchOf are the room's role links as loaded — the lead
-	// a sidekick belongs to, the resident a watch room serves. Empty means an
-	// owner-facing room. A listener decides from this instead of reading the
-	// room again: the finished-turn hook must not touch storage.
-	SidekickOf string `json:"sidekickOf,omitempty"`
-	WatchOf    string `json:"watchOf,omitempty"`
+	// Role is the room's role as loaded — owner-facing roles answer the
+	// owner, the rest do not. A listener decides from this instead of
+	// reading the room again: the finished-turn hook must not touch
+	// storage. Empty means a turn that ended before its room was read,
+	// which counts as the owner's.
+	Role enum.RoomRole `json:"role,omitempty"`
 	// LocalOnly marks a room whose project keeps model calls on this
 	// machine — or whose project could not be read, which a listener
 	// treats the same. A listener that would carry the room's title or
@@ -60,15 +60,15 @@ type TurnFact struct {
 	// Channel is the origin and exact assistant reply of a channel turn
 	// — internal hand-off data, never a wire frame.
 	Channel *ChannelTurnFact `json:"-"`
-	// SidekickTurnID, SidekickReportSeq and SidekickReportID mark a sidekick
+	// HandoffTurnID, HandoffReportSeq and HandoffReportID mark a side
 	// room's handoff turn for the lead's completion record: the turn's own
 	// identity and where its report landed, read from the job's aggregate
 	// after the report persisted — never re-read from the store later,
 	// when another turn may already have advanced the room. Internal
 	// hand-off data like Channel, never a wire frame.
-	SidekickTurnID    string `json:"-"`
-	SidekickReportSeq *int   `json:"-"`
-	SidekickReportID  string `json:"-"`
+	HandoffTurnID    string `json:"-"`
+	HandoffReportSeq *int   `json:"-"`
+	HandoffReportID  string `json:"-"`
 }
 
 // ChannelTurnFact is the origin and exact assistant reply of a channel
@@ -94,8 +94,9 @@ func (f ChannelTurnFact) Silent() bool {
 }
 
 // OwnerFacing reports whether the room the turn ran in is one of the owner's
-// own: no sidekick or watch role. It reads the role links the job loaded with
-// the room, so a finished-turn listener decides without touching storage.
+// own. A turn that ended before its room was read counts as the owner's, so
+// its failure is never hidden. It reads the role the job loaded with the
+// room, so a finished-turn listener decides without touching storage.
 func (f TurnFact) OwnerFacing() bool {
-	return f.SidekickOf == "" && f.WatchOf == ""
+	return f.Role == "" || f.Role.OwnerFacing()
 }

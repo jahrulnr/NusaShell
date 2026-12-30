@@ -156,6 +156,9 @@ test('a new fusion drafts the default wait: 5 minutes, unlimited on, 270 seconds
     const input = waitInput(host);
     assert.equal(draft(input), '5');
     assert.equal(input.getAttribute('aria-invalid'), null);
+    assert.ok(input.parentElement.className.split(/\s+/).includes('w-full'), 'wait field copy spans the card');
+    assert.ok(input.className.split(/\s+/).includes('w-28'), 'the numeric input stays compact');
+    assert.ok(!input.className.split(/\s+/).includes('w-full'), 'the compact input does not stretch across the card');
     assert.ok(host.textContent.includes('Effective wait: 270 seconds'));
     await setDraft(input, '1');
     await sleep(20);
@@ -178,7 +181,7 @@ test('a new fusion drafts the default wait: 5 minutes, unlimited on, 270 seconds
     assert.equal(input.getAttribute('aria-describedby'), 'fusion-wait-hint', 'the hint is linked before any error');
     for (const [label, content] of [
       ['How a fusion works', 'attached only while the thread runs this fusion'],
-      ['About this setting', 'Applies to every thread using this fusion, starting with its next wait. It does not limit sidekick work.'],
+      ['About this setting', 'Applies to every thread using this fusion, starting with its next wait. It does not limit sidekick or critic work.'],
     ]) {
       const d = disclosure(host, label);
       assert.ok(d, `${label} disclosure rendered`);
@@ -335,7 +338,7 @@ test('fusion delete confirmation names the 24-hour retained handoff', async () =
     button(host, 'Delete').click();
     await sleep(20);
     assert.equal(state.confirm?.title, 'Delete Wait pair?');
-    assert.match(state.confirm?.body || '', /leaves the thread list/);
+    assert.match(state.confirm?.body || '', /sidekick and critic threads leave the thread list/);
     assert.match(state.confirm?.body || '', /read or export for 24 hours before cleanup/);
     state.confirm.resolve(false);
     state.confirm = null;
@@ -369,12 +372,90 @@ test('the critic card says what the role does and is optional', async () => {
   const host = await mountEditor('new');
   try {
     const card = cardOf(host, 'Critic');
-    for (const text of ['Reviews the plan and the finished change, and only reports. It never edits.',
+    for (const text of ['Reviews the plan and the finished change, and only reports: it is told not to change the project.',
       'Use a strong model from a different family than the sidekick', 'Optional']) {
       assert.ok(card.textContent.includes(text), text);
     }
     assert.ok(!card.textContent.includes('Required'), 'an empty critic reads as missing');
     assert.equal(button(card, 'Remove'), undefined, 'Remove shows with nothing to remove');
+    assert.ok(!card.textContent.includes('Room'), 'the Room field waits for a picked critic');
+  } finally { unmount(host); }
+});
+
+// ---- the critic's room setting ----
+
+// The critic's Room field lives under its "How it runs": New room (the
+// default) empties the critic's room before each review, Reuse room keeps
+// the earlier ones. The choice is a draft field like any other — it makes
+// the form dirty, rides the save body, and survives the critic's removal.
+const roomSelect = (host) => {
+  const card = cardOf(host, 'Critic');
+  return card && [...card.querySelectorAll('select')].find((el) => el.getAttribute('aria-label') === 'Room');
+};
+const pickRoom = async (host, value) => {
+  const sel = roomSelect(host);
+  assert.ok(sel?._slim, 'the Room select did not mount');
+  sel._slim.events.afterChange([{ value }]);
+  await sleep(30);
+};
+
+test('the critic Room field shows only with a critic, defaults to new, and saves its choice', async () => {
+  const host = await mountEditor('new');
+  try {
+    // No critic picked: the card has no "How it runs" and no Room field.
+    assert.equal(roomSelect(host), undefined, 'Room showed before a critic was picked');
+    const name = host.querySelector('input[maxLength="40"]');
+    name.value = 'Room pair';
+    name.dispatchEvent(new Ev('input', { bubbles: true }));
+    await sleep(20);
+    await pickSide(host, 0, 'Lead Model');
+    await pickSide(host, 1, 'Side Model');
+    assert.equal(roomSelect(host), undefined, 'Room showed with no critic picked');
+    await pickSide(host, 2, 'Side Model');
+    await sleep(30);
+    const sel = roomSelect(host);
+    assert.ok(sel, 'the Room field never rendered with a critic picked');
+    assert.equal(sel._value ?? sel.getAttribute('value'), 'new', 'the room defaults to new');
+    assert.equal(sel._slim.render.main.main.getAttribute('aria-describedby'), 'fusion-critic-room-hint', 'the combobox is not tied to its hint');
+    const card = cardOf(host, 'Critic');
+    assert.ok(card.textContent.includes("Each review starts from nothing: the critic's room is emptied first"), 'the new-room hint is missing');
+    // The choice alone makes the form dirty and rides the body.
+    await pickRoom(host, 'reuse');
+    assert.ok(card.textContent.includes('The critic keeps its earlier reviews'), 'the reuse hint did not follow the pick');
+    submitForm(host);
+    await sleep(60);
+    assert.equal(posts().length, 1, 'one create request');
+    assert.equal(posts()[0].body.criticRoom, 'reuse');
+    assert.equal(posts()[0].body.critic.providerId, 'prov', 'the critic side rode along');
+  } finally { unmount(host); }
+});
+
+test('an untouched room choice is not dirty, and removing the critic keeps the draft choice', async () => {
+  const criticFusion = { ...WAIT_FUSION, id: 'fus_critic', name: 'Critic pair',
+    critic: { providerId: 'prov', modelId: 'side-m' }, criticRoom: 'reuse' };
+  state.fusions = { items: [criticFusion], status: 'ready', error: null };
+  mockApi({
+    'GET /api/fusions': { items: [criticFusion] },
+    'PUT /api/fusions/fus_critic': (call) => ({ ...criticFusion, ...call.body, updatedAt: '2026-11-30T00:00:00Z' }),
+  });
+  const host = await mountEditor('fus_critic');
+  try {
+    const sel = roomSelect(host);
+    assert.ok(sel, 'the Room field never rendered for a stored critic');
+    assert.equal(sel._value ?? sel.getAttribute('value'), 'reuse', 'the stored room did not load');
+    assert.ok(cardOf(host, 'Critic').textContent.includes('The critic keeps its earlier reviews'), 'the reuse hint is missing');
+    assert.notEqual(button(host, 'Save').getAttribute('disabled'), null, 'an untouched room choice is not dirty');
+    // Removing the critic keeps the room choice in the draft: the body
+    // still sends criticRoom even though critic is gone.
+    button(cardOf(host, 'Critic'), 'Remove').click();
+    await sleep(30);
+    assert.equal(roomSelect(host), undefined, 'Room stayed after the critic left');
+    submitForm(host);
+    await sleep(60);
+    const puts = calls.filter((c) => c.method === 'PUT' && c.url === '/api/fusions/fus_critic');
+    assert.equal(puts.length, 1, 'one update request');
+    assert.equal(puts[0].body.critic, null, 'the critic was not removed');
+    assert.equal(puts[0].body.criticRoom, 'reuse', 'the room choice did not survive the critic');
   } finally { unmount(host); }
 });
 

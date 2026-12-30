@@ -29,39 +29,27 @@ type ConversationInfo struct {
 	Upstream string
 	// PersonaID is the persona the room runs; empty = the default one.
 	PersonaID string
-	// FusionID is the fusion the room leads; empty = none. SidekickOf is the
-	// lead room this room is the sidekick of; empty = an owner's room.
-	FusionID   string
-	SidekickOf string
-	// SidekickDetachedAt is when this sidekick stopped being its lead's live
-	// sidekick; zero means live or not a sidekick. The lead id stays in
-	// SidekickOf so the original lead can read the room until retention ends.
-	SidekickDetachedAt time.Time
-	// SidekickPrepared marks a reserved sidekick whose first handoff has not
+	// FusionID is the fusion the room leads; empty = none.
+	FusionID string
+	// Marks is the room's stored role marks as one value: resident, the
+	// watch room's resident, the sidekick's lead, and the sandbox mark.
+	Marks valueobject.RoomMarks
+	// SideDetachedAt is when this side room stopped being its lead's live
+	// one; zero means live or not a side room. The lead id stays in the
+	// marks so the original lead can read the room until retention ends.
+	SideDetachedAt time.Time
+	// SidePrepared marks a reserved side room whose first handoff has not
 	// landed. Internal control uses it; public projections never expose it.
-	SidekickPrepared bool
-	// WatchOf is the resident room this room is the heartbeat watch room
-	// of; empty = not a watch room.
-	WatchOf string
-	// ReviewOf is the skill review scope this room ran a pass for; empty =
-	// an ordinary room. A review room is machinery: it never lists among
-	// the owner's threads.
-	ReviewOf string
-	// Build is the skill build this room exists for (#318); zero = an
-	// ordinary room.
-	Build valueobject.SkillBuild
-	// BuildOutcome is what the builder room's submissions came to (#484);
-	// decorated by the application on the skill builds list; storage never
+	SidePrepared bool
+	// SideIDs are the live side rooms of a lead by role, once their first
+	// handoffs opened them. The application decorates it; storage never
 	// holds it.
-	BuildOutcome *SkillBuildOutcome
-	// SidekickID is the sidekick room of a lead, once its first handoff
-	// opened one. The application decorates it; storage never holds it.
-	SidekickID string
-	// SidekickFusionID is the fusion whose sidekick side this sidekick room
-	// runs; empty when the room is no sidekick or its fusion is gone. The
-	// application decorates it; storage never holds it.
-	SidekickFusionID string
-	Workspace        string
+	SideIDs map[enum.RoomRole]string
+	// SideFusionID is the fusion whose side this room runs; empty when the
+	// room is no side room or its fusion is gone. The application
+	// decorates it; storage never holds it.
+	SideFusionID string
+	Workspace    string
 	// Cwd is the directory the room's tools actually run in — the bound
 	// workspace, or the environment driver's default when none is bound.
 	// The application resolves it; storage never holds it.
@@ -88,11 +76,6 @@ type ConversationInfo struct {
 	// room; empty = none.
 	AutomationID string
 	Pinned       bool
-	// Resident marks the permanent resident assistant (NusaBoss).
-	Resident bool
-	// Sandboxed marks a room whose turns run confined to the project's
-	// folders (#395); the mark never comes off.
-	Sandboxed bool
 	// MemoryOff keeps memory out of the room.
 	MemoryOff bool
 	// Label is the room's @handle; empty = none.
@@ -151,13 +134,53 @@ type LocalModelsInfo struct {
 	Refused string
 }
 
-// RetainedSidekickFor reports whether this projection is the detached
-// sidekick leadID may still read at now. The detach timestamp is the sole
+// RetainedSideFor reports whether this projection is the detached side
+// room leadID may still read at now. The detach timestamp is the sole
 // authority: expiry is enforced here even when the periodic sweep has not
 // removed the files yet.
-func (i ConversationInfo) RetainedSidekickFor(leadID string, now time.Time) bool {
-	return leadID != "" && i.SidekickOf == leadID && !i.SidekickDetachedAt.IsZero() &&
-		now.Before(valueobject.SidekickRetentionDeadline(i.SidekickDetachedAt))
+func (i ConversationInfo) RetainedSideFor(leadID string, now time.Time) bool {
+	return i.WorksFor(leadID) && !i.SideDetachedAt.IsZero() &&
+		now.Before(valueobject.SideRetentionDeadline(i.SideDetachedAt))
+}
+
+// Listed reports whether the room shows among the owner's threads. Owner
+// and resident rooms always do; a watch or sidekick room lists only once
+// its parent is gone — and a sidekick that was never briefed, or already
+// detached, never lists: it is the lead's private worker, not a thread.
+func (i ConversationInfo) Listed(exists func(id string) bool) bool {
+	if i.SidePrepared || !i.SideDetachedAt.IsZero() {
+		return false
+	}
+	parent := i.Marks.Parent()
+	return i.Role().Listed(parent != "" && exists(parent))
+}
+
+// FeedsMemory reports whether the room's turns may feed memory: the room
+// must not have memory off, and its marks must allow it — a sandboxed room
+// keeps strangers' text out.
+func (i ConversationInfo) FeedsMemory() bool {
+	return !i.MemoryOff && i.Marks.FeedsMemory()
+}
+
+// LedFusion is the fusion the room leads, or "" when its marks keep it
+// from leading one — a sidekick's stored fusion id is never its own.
+func (i ConversationInfo) LedFusion() string {
+	if i.Marks.LeadsFusion() {
+		return i.FusionID
+	}
+	return ""
+}
+
+// WorksFor reports whether the room belongs to leadID's fusion as one of
+// its side rooms, detached or not.
+func (i ConversationInfo) WorksFor(leadID string) bool {
+	return leadID != "" && i.Role().WorksForLead() && i.Marks.Parent() == leadID
+}
+
+// ActiveSide reports whether the room is a side room still answering its
+// lead — detached side rooms are retained for reading, not working.
+func (i ConversationInfo) ActiveSide() bool {
+	return i.Role().WorksForLead() && i.SideDetachedAt.IsZero()
 }
 
 // ChatLinkInfo is one chat linked to a room, as a room projection carries
@@ -178,6 +201,9 @@ type ChatLinkInfo struct {
 func (i ConversationInfo) AutomationRoom() bool {
 	return valueobject.AutomationRoom(i.AutomationID, i.ProjectID)
 }
+
+// Role is what the room is for, derived from its marks.
+func (i ConversationInfo) Role() enum.RoomRole { return i.Marks.Role() }
 
 // HostWorkspace is the bound folder when it is on this machine.
 func (i ConversationInfo) HostWorkspace() string {
@@ -466,17 +492,18 @@ type Conversation interface {
 	// ask; the answer is stable for the life of the room directory.
 	RoomGeneration(ctx context.Context, convID string) (string, error)
 
-	// Sidekick returns the live sidekick room stored for leadID, or false
-	// when its first handoff has not opened one. The lookup is indexed; it
-	// must not scan every room, and a stale index entry is dropped when its
-	// room no longer exists, no longer works for this lead, or is detached.
-	Sidekick(ctx context.Context, leadID string) (ConversationInfo, bool, error)
+	// SideRoom returns the live side room of role stored for leadID, or
+	// false when its first handoff has not opened one. The lookup is
+	// indexed per role; it must not scan every room, and a stale index
+	// entry is dropped when its room no longer exists, no longer works
+	// for this lead, or is detached.
+	SideRoom(ctx context.Context, leadID string, role enum.RoomRole) (ConversationInfo, bool, error)
 
-	// DetachSidekick marks id, currently leadID's live sidekick, as detached
-	// at the supplied time. The room's files stay intact; only the metadata
-	// mark and reverse-index retirement change. A repeated detach of the
-	// same room never moves the first timestamp.
-	DetachSidekick(ctx context.Context, id, leadID string, at time.Time) error
+	// DetachSide marks id, currently leadID's live side room of role, as
+	// detached at the supplied time. The room's files stay intact; only
+	// the metadata mark and reverse-index retirement change. A repeated
+	// detach of the same room never moves the first timestamp.
+	DetachSide(ctx context.Context, id, leadID string, role enum.RoomRole, at time.Time) error
 
 	// List returns infos for all stored conversations, newest activity
 	// first — backs the conversation list UI.

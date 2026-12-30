@@ -811,7 +811,7 @@ func (a *App) runTurn(ctx context.Context, in dservice.InboundMessage, convID, b
 		// rebind, the resident room and its watch room, and an earlier chat
 		// folder are all bindings this path never touches — once bound, a
 		// room keeps its folder for good.
-		if err == nil && info.Workspace == "" && info.ProjectID == "" && !info.Resident && info.WatchOf == "" {
+		if err == nil && info.Workspace == "" && info.ProjectID == "" && !info.Role().OwnWorkspace() {
 			if workspace, err = a.prepareChatWorkspace(chat); err != nil {
 				a.log.Warn("could not prepare a chat's workspace", "channel", chat.Channel(), "chat", chat.ChatID(), "error", err)
 				a.reply(ctx, chat, "Could not prepare this chat's workspace: "+err.Error())
@@ -1232,7 +1232,9 @@ func (a *App) TurnFinished(convID, kind string, origin valueobject.TurnOrigin, e
 	// not in a turn-origin filter.
 	// An event turn is the resident assistant's: it delivers its own report
 	// to its chats, with its own retry, and keeps a quiet heartbeat silent.
-	if origin.Kind == enum.TurnOriginCompletion || origin.Kind == enum.TurnOriginEvent || origin.Kind == enum.TurnOriginContinue {
+	// An agent's own run ends as a follow, which the send check above
+	// already leaves out.
+	if origin.Kind.Machine() {
 		return
 	}
 	info, ierr := a.rooms.Info(ctx, convID)

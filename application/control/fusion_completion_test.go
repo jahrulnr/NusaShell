@@ -62,11 +62,11 @@ func (s *completionCapture) wait(t *testing.T, n int) []capturedCompletion {
 func sidekickInfo(rooms *fakeRooms) {
 	rooms.mu.Lock()
 	defer rooms.mu.Unlock()
-	rooms.infos = append(rooms.infos, drepo.ConversationInfo{ID: "c_side", SidekickOf: "c_self"})
+	rooms.infos = append(rooms.infos, drepo.ConversationInfo{ID: "c_side", Marks: valueobject.RoomMarks{SidekickOf: "c_self"}})
 }
 
 func sidekickFact(turnID string, seq *int) valueobject.TurnFact {
-	return valueobject.TurnFact{SidekickOf: "c_self", SidekickTurnID: turnID, SidekickReportSeq: seq}
+	return valueobject.TurnFact{Role: enum.RoomSidekick, HandoffTurnID: turnID, HandoffReportSeq: seq}
 }
 
 // An ended handoff turn reports to the lead once, under its own turn's
@@ -76,9 +76,9 @@ func TestSidekickTurnEndReportsToTheLead(t *testing.T) {
 	app, rooms, _ := setupFusion(t, &fakeSteers{})
 	sidekickInfo(rooms)
 	rec := &completionCapture{}
-	app.UseSidekickCompletions(rec.sink, nil)
+	app.UseSideCompletions(rec.sink, nil)
 	seq := 42
-	app.SidekickSettled("c_side", valueobject.TurnOrigin{}, nil, sidekickFact("t_1", &seq))
+	app.SideSettled("c_side", valueobject.TurnOrigin{}, nil, sidekickFact("t_1", &seq))
 	got := rec.wait(t, 1)
 	c := got[0]
 	if c.room != "c_self" {
@@ -102,11 +102,11 @@ func TestSidekickReportNeedsTheSequence(t *testing.T) {
 	app, rooms, _ := setupFusion(t, &fakeSteers{})
 	sidekickInfo(rooms)
 	rec := &completionCapture{}
-	app.UseSidekickCompletions(rec.sink, nil)
-	app.SidekickSettled("c_side", valueobject.TurnOrigin{}, nil,
-		valueobject.TurnFact{SidekickOf: "c_self", SidekickTurnID: "t_2", SidekickReportID: "msg_9"})
-	app.SidekickSettled("c_side", valueobject.TurnOrigin{}, nil,
-		valueobject.TurnFact{SidekickOf: "c_self", SidekickTurnID: "t_3"})
+	app.UseSideCompletions(rec.sink, nil)
+	app.SideSettled("c_side", valueobject.TurnOrigin{}, nil,
+		valueobject.TurnFact{Role: enum.RoomSidekick, HandoffTurnID: "t_2", HandoffReportID: "msg_9"})
+	app.SideSettled("c_side", valueobject.TurnOrigin{}, nil,
+		valueobject.TurnFact{Role: enum.RoomSidekick, HandoffTurnID: "t_3"})
 	got := rec.wait(t, 2)
 	if got[0].c.Detail != "conversationId c_side, no written report" {
 		t.Fatalf("detail = %q", got[0].c.Detail)
@@ -121,12 +121,12 @@ func TestSidekickSettlementStatuses(t *testing.T) {
 	app, rooms, _ := setupFusion(t, &fakeSteers{})
 	sidekickInfo(rooms)
 	rec := &completionCapture{}
-	app.UseSidekickCompletions(rec.sink, nil)
-	app.SidekickSettled("c_side", valueobject.TurnOrigin{}, errors.New("provider blew up"),
+	app.UseSideCompletions(rec.sink, nil)
+	app.SideSettled("c_side", valueobject.TurnOrigin{}, errors.New("provider blew up"),
 		sidekickFact("t_f", nil))
-	app.SidekickSettled("c_side", valueobject.TurnOrigin{}, context.Canceled,
+	app.SideSettled("c_side", valueobject.TurnOrigin{}, context.Canceled,
 		sidekickFact("t_s", nil))
-	app.SidekickSettled("c_side", valueobject.TurnOrigin{}, nil, sidekickFact("t_c", nil))
+	app.SideSettled("c_side", valueobject.TurnOrigin{}, nil, sidekickFact("t_c", nil))
 	got := rec.wait(t, 3)
 	want := map[string]string{"turn:t_f": "failed", "turn:t_s": "stopped", "turn:t_c": "completed"}
 	for _, g := range got {
@@ -142,20 +142,20 @@ func TestSidekickSettlementWaitsOutContinuation(t *testing.T) {
 	app, rooms, _ := setupFusion(t, &fakeSteers{})
 	sidekickInfo(rooms)
 	rec := &completionCapture{}
-	app.UseSidekickCompletions(rec.sink, nil)
+	app.UseSideCompletions(rec.sink, nil)
 	rooms.mu.Lock()
 	rooms.owed = true
 	rooms.mu.Unlock()
-	app.SidekickSettled("c_side", valueobject.TurnOrigin{}, context.Canceled, sidekickFact("t_owed", nil))
+	app.SideSettled("c_side", valueobject.TurnOrigin{}, context.Canceled, sidekickFact("t_owed", nil))
 	// The live mark covers the window the durable record cannot see.
 	rooms.mu.Lock()
 	rooms.owed = false
 	rooms.continuing = true
 	rooms.mu.Unlock()
-	app.SidekickSettled("c_side", valueobject.TurnOrigin{}, context.Canceled, sidekickFact("t_live", nil))
+	app.SideSettled("c_side", valueobject.TurnOrigin{}, context.Canceled, sidekickFact("t_live", nil))
 	// The continuation's own end settles under the same rule that lets it
 	// through: continued turns skip the live-mark check.
-	app.SidekickSettled("c_side", valueobject.TurnOrigin{Kind: enum.TurnOriginContinue}, context.Canceled,
+	app.SideSettled("c_side", valueobject.TurnOrigin{Kind: enum.TurnOriginContinue}, context.Canceled,
 		sidekickFact("t_done", nil))
 	got := rec.wait(t, 1)
 	if got[0].c.Occurrence != "turn:t_done" || got[0].c.Status != "stopped" {
@@ -176,16 +176,17 @@ func TestSidekickSettlementIgnoresNonSidekicks(t *testing.T) {
 	app, rooms, _ := setupFusion(t, &fakeSteers{})
 	rooms.mu.Lock()
 	rooms.infos = append(rooms.infos,
-		drepo.ConversationInfo{ID: "c_detached", SidekickOf: "c_self", SidekickDetachedAt: time.Now()},
+		drepo.ConversationInfo{ID: "c_detached",
+			SideDetachedAt: time.Now(), Marks: valueobject.RoomMarks{SidekickOf: "c_self"}},
 		drepo.ConversationInfo{ID: "c_plain"},
 	)
 	rooms.mu.Unlock()
 	rec := &completionCapture{}
-	app.UseSidekickCompletions(rec.sink, nil)
-	app.SidekickSettled("c_self", valueobject.TurnOrigin{}, nil, sidekickFact("t_lead", nil))
-	app.SidekickSettled("c_plain", valueobject.TurnOrigin{}, nil, sidekickFact("t_plain", nil))
-	app.SidekickSettled("c_detached", valueobject.TurnOrigin{}, nil, sidekickFact("t_det", nil))
-	app.SidekickSettled("c_missing", valueobject.TurnOrigin{}, nil, sidekickFact("t_gone", nil))
+	app.UseSideCompletions(rec.sink, nil)
+	app.SideSettled("c_self", valueobject.TurnOrigin{}, nil, sidekickFact("t_lead", nil))
+	app.SideSettled("c_plain", valueobject.TurnOrigin{}, nil, sidekickFact("t_plain", nil))
+	app.SideSettled("c_detached", valueobject.TurnOrigin{}, nil, sidekickFact("t_det", nil))
+	app.SideSettled("c_missing", valueobject.TurnOrigin{}, nil, sidekickFact("t_gone", nil))
 	time.Sleep(150 * time.Millisecond)
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
@@ -200,9 +201,9 @@ func TestSidekickSettlementNeedsTheTurnMark(t *testing.T) {
 	app, rooms, _ := setupFusion(t, &fakeSteers{})
 	sidekickInfo(rooms)
 	rec := &completionCapture{}
-	app.UseSidekickCompletions(rec.sink, nil)
-	app.SidekickSettled("c_side", valueobject.TurnOrigin{}, nil, valueobject.TurnFact{SidekickOf: "c_self"})
-	app.SidekickSettled("c_side", valueobject.TurnOrigin{}, nil, valueobject.TurnFact{})
+	app.UseSideCompletions(rec.sink, nil)
+	app.SideSettled("c_side", valueobject.TurnOrigin{}, nil, valueobject.TurnFact{Role: enum.RoomSidekick})
+	app.SideSettled("c_side", valueobject.TurnOrigin{}, nil, valueobject.TurnFact{})
 	time.Sleep(100 * time.Millisecond)
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
@@ -219,7 +220,7 @@ func TestSidekickGatesReportWaitingStatuses(t *testing.T) {
 	app, rooms, _ := setupFusion(t, &fakeSteers{})
 	sidekickInfo(rooms)
 	rec := &completionCapture{}
-	app.UseSidekickCompletions(rec.sink, nil)
+	app.UseSideCompletions(rec.sink, nil)
 	req, err := valueobject.NewApprovalRequest("apr_1", "call-1", "Run tests", "", enum.ToolActionExecute,
 		[]valueobject.ApprovalOption{{ID: "allow", Name: "Allow", Choice: enum.ApprovalAllowOnce}})
 	if err != nil {
@@ -230,8 +231,8 @@ func TestSidekickGatesReportWaitingStatuses(t *testing.T) {
 	rooms.approvals = map[string][]valueobject.ApprovalRequest{"c_side": {req}}
 	rooms.questions = map[string][]valueobject.Elicitation{"c_side": {q}}
 	rooms.mu.Unlock()
-	app.SidekickEvent("c_side", event.NewApprovalEvent(req))
-	app.SidekickEvent("c_side", event.NewElicitationEvent(q))
+	app.SideEvent("c_side", event.NewApprovalEvent(req))
+	app.SideEvent("c_side", event.NewElicitationEvent(q))
 	got := rec.wait(t, 2)
 	want := map[string][2]string{
 		"permission:apr_1": {"waiting_on_owner", "permission.id apr_1"},
@@ -254,7 +255,7 @@ func TestSidekickGateReportsNonblockingQuestion(t *testing.T) {
 	app, rooms, _ := setupFusion(t, &fakeSteers{})
 	sidekickInfo(rooms)
 	rec := &completionCapture{}
-	app.UseSidekickCompletions(rec.sink, nil)
+	app.UseSideCompletions(rec.sink, nil)
 	q, err := valueobject.NewQuestionElicitation("eli_nb", "Which region?", enum.AnswerTypeFreeText, nil, true, false)
 	if err != nil {
 		t.Fatal(err)
@@ -265,7 +266,7 @@ func TestSidekickGateReportsNonblockingQuestion(t *testing.T) {
 	rooms.mu.Lock()
 	rooms.questions = map[string][]valueobject.Elicitation{"c_side": {q}}
 	rooms.mu.Unlock()
-	app.SidekickEvent("c_side", event.NewElicitationEvent(q))
+	app.SideEvent("c_side", event.NewElicitationEvent(q))
 	got := rec.wait(t, 1)
 	c := got[0].c
 	if c.Occurrence != "question:eli_nb" || c.Status != "waiting_on_question" || c.Detail != "question.id eli_nb" {
@@ -279,15 +280,15 @@ func TestSidekickGateDropsResolvedRequest(t *testing.T) {
 	app, rooms, _ := setupFusion(t, &fakeSteers{})
 	sidekickInfo(rooms)
 	rec := &completionCapture{}
-	app.UseSidekickCompletions(rec.sink, nil)
+	app.UseSideCompletions(rec.sink, nil)
 	req, err := valueobject.NewApprovalRequest("apr_gone", "call-1", "Run tests", "", enum.ToolActionExecute,
 		[]valueobject.ApprovalOption{{ID: "allow", Name: "Allow", Choice: enum.ApprovalAllowOnce}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	// No pending entry: the approval resolved before the gate read ran.
-	app.SidekickEvent("c_side", event.NewApprovalEvent(req))
-	app.SidekickEvent("c_side", event.NewElicitationEvent(sidekickQuestion(t, "eli_gone")))
+	app.SideEvent("c_side", event.NewApprovalEvent(req))
+	app.SideEvent("c_side", event.NewElicitationEvent(sidekickQuestion(t, "eli_gone")))
 	time.Sleep(150 * time.Millisecond)
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
@@ -302,7 +303,7 @@ func TestSidekickGateRepeatsKeepOneOccurrence(t *testing.T) {
 	app, rooms, _ := setupFusion(t, &fakeSteers{})
 	sidekickInfo(rooms)
 	rec := &completionCapture{}
-	app.UseSidekickCompletions(rec.sink, nil)
+	app.UseSideCompletions(rec.sink, nil)
 	req, err := valueobject.NewApprovalRequest("apr_dup", "call-1", "Run tests", "", enum.ToolActionExecute,
 		[]valueobject.ApprovalOption{{ID: "allow", Name: "Allow", Choice: enum.ApprovalAllowOnce}})
 	if err != nil {
@@ -311,8 +312,8 @@ func TestSidekickGateRepeatsKeepOneOccurrence(t *testing.T) {
 	rooms.mu.Lock()
 	rooms.approvals = map[string][]valueobject.ApprovalRequest{"c_side": {req}}
 	rooms.mu.Unlock()
-	app.SidekickEvent("c_side", event.NewApprovalEvent(req))
-	app.SidekickEvent("c_side", event.NewApprovalEvent(req))
+	app.SideEvent("c_side", event.NewApprovalEvent(req))
+	app.SideEvent("c_side", event.NewApprovalEvent(req))
 	got := rec.wait(t, 2)
 	if got[0].c.Occurrence != "permission:apr_dup" || got[1].c.Occurrence != got[0].c.Occurrence ||
 		got[0].c.Key() != got[1].c.Key() {
@@ -327,7 +328,7 @@ func TestSidekickGateRepeatsKeepOneOccurrence(t *testing.T) {
 func TestSidekickGatesIgnoreNonSidekicks(t *testing.T) {
 	app, rooms, _ := setupFusion(t, &fakeSteers{})
 	rec := &completionCapture{}
-	app.UseSidekickCompletions(rec.sink, nil)
+	app.UseSideCompletions(rec.sink, nil)
 	req, err := valueobject.NewApprovalRequest("apr_x", "call-1", "Run tests", "", enum.ToolActionExecute,
 		[]valueobject.ApprovalOption{{ID: "allow", Name: "Allow", Choice: enum.ApprovalAllowOnce}})
 	if err != nil {
@@ -337,10 +338,10 @@ func TestSidekickGatesIgnoreNonSidekicks(t *testing.T) {
 	rooms.mu.Lock()
 	rooms.infos = append(rooms.infos, drepo.ConversationInfo{ID: "c_plain"})
 	rooms.mu.Unlock()
-	app.SidekickEvent("c_plain", event.NewApprovalEvent(req))
-	app.SidekickEvent("c_self", event.NewApprovalEvent(req))
+	app.SideEvent("c_plain", event.NewApprovalEvent(req))
+	app.SideEvent("c_self", event.NewApprovalEvent(req))
 	// Tool progress and resolved events are not parks.
-	app.SidekickEvent("c_plain", event.TurnEvent{})
+	app.SideEvent("c_plain", event.TurnEvent{})
 	time.Sleep(150 * time.Millisecond)
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
@@ -355,15 +356,15 @@ func TestSidekickResolvedAndOtherEventsStaySilent(t *testing.T) {
 	app, rooms, _ := setupFusion(t, &fakeSteers{})
 	sidekickInfo(rooms)
 	rec := &completionCapture{}
-	app.UseSidekickCompletions(rec.sink, nil)
+	app.UseSideCompletions(rec.sink, nil)
 	req, err := valueobject.NewApprovalRequest("apr_r", "call-1", "Run tests", "", enum.ToolActionExecute,
 		[]valueobject.ApprovalOption{{ID: "allow", Name: "Allow", Choice: enum.ApprovalAllowOnce}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	app.SidekickEvent("c_side", event.NewApprovalResolvedEvent(req, "allow"))
-	app.SidekickEvent("c_side", event.NewElicitationResolvedEvent(sidekickQuestion(t, "eli_r"), "accept", "owner", nil))
-	app.SidekickEvent("c_side", event.NewAgentFinishedEvent(enum.FinishReasonStop, valueobject.Usage{}, valueobject.AgentTurnTelemetry{}, nil))
+	app.SideEvent("c_side", event.NewApprovalResolvedEvent(req, "allow"))
+	app.SideEvent("c_side", event.NewElicitationResolvedEvent(sidekickQuestion(t, "eli_r"), "accept", "owner", nil))
+	app.SideEvent("c_side", event.NewAgentFinishedEvent(enum.FinishReasonStop, valueobject.Usage{}, valueobject.AgentTurnTelemetry{}, nil))
 	time.Sleep(150 * time.Millisecond)
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
@@ -378,8 +379,8 @@ func TestSidekickSettlementMapsRefusalToStopped(t *testing.T) {
 	app, rooms, _ := setupFusion(t, &fakeSteers{})
 	sidekickInfo(rooms)
 	rec := &completionCapture{}
-	app.UseSidekickCompletions(rec.sink, nil)
-	app.SidekickSettled("c_side", valueobject.TurnOrigin{}, apperror.New(408, "send canceled", context.Canceled),
+	app.UseSideCompletions(rec.sink, nil)
+	app.SideSettled("c_side", valueobject.TurnOrigin{}, apperror.New(408, "send canceled", context.Canceled),
 		sidekickFact("t_408", nil))
 	got := rec.wait(t, 1)
 	if got[0].c.Status != "stopped" {
@@ -442,14 +443,14 @@ func TestSidekickWaitReadClearsTheSettledReport(t *testing.T) {
 	app, rooms, turns := setupFusion(t, &fakeSteers{})
 	rec := &completionCapture{}
 	reads := &readCapture{}
-	app.UseSidekickCompletions(rec.sink, reads.read)
+	app.UseSideCompletions(rec.sink, reads.read)
 	type answer struct {
 		out map[string]any
 		err error
 	}
 	done := make(chan answer, 1)
 	go func() {
-		out, err := app.Sidekick(context.Background(), "c_self", HandoffInput{Message: "one"}, false)
+		out, err := app.HandOff(context.Background(), "c_self", enum.RoomSidekick, HandoffInput{Message: "one"}, false)
 		done <- answer{out, err}
 	}()
 	first := <-turns.runs
@@ -459,11 +460,11 @@ func TestSidekickWaitReadClearsTheSettledReport(t *testing.T) {
 	if err != nil || len(hist) != 1 {
 		t.Fatalf("the sidekick's report was not stored: %v", err)
 	}
-	fact.SidekickReportID = hist[0].ID()
+	fact.HandoffReportID = hist[0].ID()
 	turns.mu.Lock()
 	turns.finished = map[string]valueobject.TurnFact{first.conv: fact}
 	turns.mu.Unlock()
-	app.SidekickSettled(first.conv, valueobject.TurnOrigin{}, nil, fact)
+	app.SideSettled(first.conv, valueobject.TurnOrigin{}, nil, fact)
 	got := rec.wait(t, 1)
 	select {
 	case a := <-done:
@@ -490,9 +491,9 @@ func TestSidekickWaitReadClearsQuestionAndPermission(t *testing.T) {
 	app, rooms, turns := setupFusion(t, &fakeSteers{})
 	rec := &completionCapture{}
 	reads := &readCapture{}
-	app.UseSidekickCompletions(rec.sink, reads.read)
+	app.UseSideCompletions(rec.sink, reads.read)
 	wait := false
-	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one", Wait: &wait}, false); err != nil {
+	if _, err := app.HandOff(t.Context(), "c_self", enum.RoomSidekick, HandoffInput{Message: "one", Wait: &wait}, false); err != nil {
 		t.Fatal(err)
 	}
 	first := <-turns.runs
@@ -503,7 +504,7 @@ func TestSidekickWaitReadClearsQuestionAndPermission(t *testing.T) {
 	rooms.mu.Lock()
 	rooms.questions = map[string][]valueobject.Elicitation{side: {sidekickQuestion(t, "eli_1")}}
 	rooms.mu.Unlock()
-	out, err := app.SidekickWait(t.Context(), "c_self", false)
+	out, err := app.AwaitHandoff(t.Context(), "c_self", enum.RoomSidekick, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -529,7 +530,7 @@ func TestSidekickWaitReadClearsQuestionAndPermission(t *testing.T) {
 	}
 	done := make(chan answer, 1)
 	go func() {
-		out, err := app.SidekickWait(context.Background(), "c_self", false)
+		out, err := app.AwaitHandoff(context.Background(), "c_self", enum.RoomSidekick, false)
 		done <- answer{out, err}
 	}()
 	// The wait seeds its already-open set on entry: the request must land
@@ -567,7 +568,7 @@ func TestSidekickWaitReadKeepsADifferentReportsRecord(t *testing.T) {
 	sidekickInfo(rooms)
 	rec := &completionCapture{}
 	reads := &readCapture{}
-	app.UseSidekickCompletions(rec.sink, reads.read)
+	app.UseSideCompletions(rec.sink, reads.read)
 	// Five exchanges put the closing reply at sequence 9.
 	for i := 0; i < 5; i++ {
 		rooms.add("c_side", enum.RoleUser, "brief")
@@ -575,11 +576,11 @@ func TestSidekickWaitReadKeepsADifferentReportsRecord(t *testing.T) {
 	}
 	seq := 9
 	fact := sidekickFact("t_a", &seq)
-	fact.SidekickReportID = "m_replaced_report"
+	fact.HandoffReportID = "m_replaced_report"
 	turns.finished = map[string]valueobject.TurnFact{"c_side": fact}
-	app.SidekickSettled("c_side", valueobject.TurnOrigin{}, nil, fact)
+	app.SideSettled("c_side", valueobject.TurnOrigin{}, nil, fact)
 	rec.wait(t, 1)
-	out, err := app.SidekickWait(t.Context(), "c_self", false)
+	out, err := app.AwaitHandoff(t.Context(), "c_self", enum.RoomSidekick, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -599,13 +600,13 @@ func TestSidekickWaitReadClearsAnUnreportedSettlement(t *testing.T) {
 	sidekickInfo(rooms)
 	rec := &completionCapture{}
 	reads := &readCapture{}
-	app.UseSidekickCompletions(rec.sink, reads.read)
+	app.UseSideCompletions(rec.sink, reads.read)
 	rooms.add("c_side", enum.RoleUser, "brief")
 	fact := sidekickFact("t_nr", nil)
 	turns.finished = map[string]valueobject.TurnFact{"c_side": fact}
-	app.SidekickSettled("c_side", valueobject.TurnOrigin{}, nil, fact)
+	app.SideSettled("c_side", valueobject.TurnOrigin{}, nil, fact)
 	rec.wait(t, 1)
-	out, err := app.SidekickWait(t.Context(), "c_self", false)
+	out, err := app.AwaitHandoff(t.Context(), "c_self", enum.RoomSidekick, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -626,7 +627,7 @@ func TestSidekickWaitReadClearsNothingOnEarlyExits(t *testing.T) {
 	settle := func(t *testing.T, app *App, rooms *fakeRooms, turns *fakeTurns, rec *completionCapture, side string) {
 		t.Helper()
 		seq := 1
-		app.SidekickSettled(side, valueobject.TurnOrigin{}, nil, sidekickFact("t_x", &seq))
+		app.SideSettled(side, valueobject.TurnOrigin{}, nil, sidekickFact("t_x", &seq))
 		rec.wait(t, 1)
 		time.Sleep(50 * time.Millisecond)
 	}
@@ -638,13 +639,13 @@ func TestSidekickWaitReadClearsNothingOnEarlyExits(t *testing.T) {
 		rooms.add("c_side", enum.RoleAssistant, "report")
 		rec := &completionCapture{}
 		reads := &readCapture{}
-		app.UseSidekickCompletions(rec.sink, reads.read)
+		app.UseSideCompletions(rec.sink, reads.read)
 		turns.setBusy("c_side")
 		settle(t, app, rooms, turns, rec, "c_side")
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
 		go func() {
-			_, err := app.awaitReport(ctx, "c_self", "c_side", 0, time.Minute, false)
+			_, err := app.awaitReport(ctx, "c_self", enum.RoomSidekick, "c_side", 0, time.Minute, false)
 			done <- err
 		}()
 		time.Sleep(150 * time.Millisecond)
@@ -662,14 +663,14 @@ func TestSidekickWaitReadClearsNothingOnEarlyExits(t *testing.T) {
 		app, _, turns := setupFusion(t, &fakeSteers{})
 		rec := &completionCapture{}
 		reads := &readCapture{}
-		app.UseSidekickCompletions(rec.sink, reads.read)
+		app.UseSideCompletions(rec.sink, reads.read)
 		wait := false
-		if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one", Wait: &wait}, false); err != nil {
+		if _, err := app.HandOff(t.Context(), "c_self", enum.RoomSidekick, HandoffInput{Message: "one", Wait: &wait}, false); err != nil {
 			t.Fatal(err)
 		}
 		first := <-turns.runs
 		seq := 1
-		app.SidekickSettled(first.conv, valueobject.TurnOrigin{}, nil, sidekickFact("t_wf", &seq))
+		app.SideSettled(first.conv, valueobject.TurnOrigin{}, nil, sidekickFact("t_wf", &seq))
 		rec.wait(t, 1)
 		time.Sleep(100 * time.Millisecond)
 		if n := reads.count(); n != 0 {
@@ -684,14 +685,14 @@ func TestSidekickWaitReadClearsNothingOnEarlyExits(t *testing.T) {
 		rooms.add("c_side", enum.RoleAssistant, "report")
 		rec := &completionCapture{}
 		reads := &readCapture{}
-		app.UseSidekickCompletions(rec.sink, reads.read)
+		app.UseSideCompletions(rec.sink, reads.read)
 		turns.setBusy("c_side")
 		settle(t, app, rooms, turns, rec, "c_side")
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		done := make(chan map[string]any, 1)
 		go func() {
-			out, err := app.awaitReport(ctx, "c_self", "c_side", 0, time.Minute, false)
+			out, err := app.awaitReport(ctx, "c_self", enum.RoomSidekick, "c_side", 0, time.Minute, false)
 			if err != nil {
 				t.Error(err)
 			}
@@ -720,10 +721,10 @@ func TestSidekickWaitReadClearsNothingOnEarlyExits(t *testing.T) {
 		rooms.add("c_side", enum.RoleAssistant, "report")
 		rec := &completionCapture{}
 		reads := &readCapture{}
-		app.UseSidekickCompletions(rec.sink, reads.read)
+		app.UseSideCompletions(rec.sink, reads.read)
 		turns.setBusy("c_side")
 		settle(t, app, rooms, turns, rec, "c_side")
-		out, err := app.awaitReport(t.Context(), "c_self", "c_side", 0, 50*time.Millisecond, false)
+		out, err := app.awaitReport(t.Context(), "c_self", enum.RoomSidekick, "c_side", 0, 50*time.Millisecond, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -744,9 +745,9 @@ func TestSidekickAnswerClearsTheAnsweredQuestionRecord(t *testing.T) {
 	app, rooms, turns := setupFusion(t, &fakeSteers{})
 	rec := &completionCapture{}
 	reads := &readCapture{}
-	app.UseSidekickCompletions(rec.sink, reads.read)
+	app.UseSideCompletions(rec.sink, reads.read)
 	wait := false
-	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one", Wait: &wait}, false); err != nil {
+	if _, err := app.HandOff(t.Context(), "c_self", enum.RoomSidekick, HandoffInput{Message: "one", Wait: &wait}, false); err != nil {
 		t.Fatal(err)
 	}
 	first := <-turns.runs
@@ -754,7 +755,7 @@ func TestSidekickAnswerClearsTheAnsweredQuestionRecord(t *testing.T) {
 	rooms.mu.Lock()
 	rooms.questions = map[string][]valueobject.Elicitation{first.conv: {sidekickQuestion(t, "eli_1")}}
 	rooms.mu.Unlock()
-	if _, err := app.SidekickAnswer(t.Context(), "c_self", AnswerInput{ID: "eli_1", Action: "accept", Content: []byte(`{"store":"sqlite"}`)}); err != nil {
+	if _, err := app.AnswerSide(t.Context(), "c_self", enum.RoomSidekick, AnswerInput{ID: "eli_1", Action: "accept", Content: []byte(`{"store":"sqlite"}`)}); err != nil {
 		t.Fatal(err)
 	}
 	calls := reads.wait(t, 1)
@@ -773,15 +774,15 @@ func TestSidekickResolvedRequestClearsItsRecord(t *testing.T) {
 	sidekickInfo(rooms)
 	rec := &completionCapture{}
 	reads := &readCapture{}
-	app.UseSidekickCompletions(rec.sink, reads.read)
+	app.UseSideCompletions(rec.sink, reads.read)
 	req, err := valueobject.NewApprovalRequest("apr_done", "call-1", "Run tests", "", enum.ToolActionExecute,
 		[]valueobject.ApprovalOption{{ID: "allow", Name: "Allow", Choice: enum.ApprovalAllowOnce}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	app.SidekickEvent("c_side", event.NewApprovalResolvedEvent(req, "allow"))
-	app.SidekickEvent("c_side", event.NewElicitationResolvedEvent(sidekickQuestion(t, "eli_done"), "accept", "owner", nil))
-	app.SidekickEvent("c_plain", event.NewApprovalResolvedEvent(req, "allow"))
+	app.SideEvent("c_side", event.NewApprovalResolvedEvent(req, "allow"))
+	app.SideEvent("c_side", event.NewElicitationResolvedEvent(sidekickQuestion(t, "eli_done"), "accept", "owner", nil))
+	app.SideEvent("c_plain", event.NewApprovalResolvedEvent(req, "allow"))
 	calls := reads.wait(t, 2)
 	got := map[string]bool{}
 	for _, c := range calls {

@@ -11,8 +11,11 @@ import (
 	"time"
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	"github.com/jahrulnr/nusashell/infrastructure/worker"
 )
@@ -80,6 +83,33 @@ func TestCompletionWakesAnIdleRoom(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	if n := recordsInHistory(t, app, "c_wake"); n != 1 {
 		t.Fatalf("a repeated report rendered %d records", n)
+	}
+}
+
+// A quiet record spends no turn of its own, neither when it lands nor when the
+// room settles after a turn. The next finish that does wake the room brings
+// both to the model.
+func TestQuietCompletionWaitsForTheNextTurn(t *testing.T) {
+	app, _ := fixture(t, okHandler)
+	if _, err := app.Send(t.Context(), "c_quiet", "gw1", "m1", "hi", nil, appjob.SendOptions{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	app.OnCompletion("c_quiet", dservice.Completion{Source: "critic", ID: "c_side", Occurrence: "turn:t_1", Status: "stopped", Quiet: true})
+	app.wakeFor("c_quiet")
+	time.Sleep(300 * time.Millisecond) // the batch window is 100 ms
+	if n := recordsInHistory(t, app, "c_quiet"); n != 0 || app.QueueDepth("c_quiet") != 0 {
+		t.Fatalf("a quiet record woke the room: %d records, %d queued", n, app.QueueDepth("c_quiet"))
+	}
+	if got := app.PendingCompletions("c_quiet"); len(got) != 1 || !got[0].Quiet {
+		t.Fatalf("pending = %+v, want the quiet record kept", got)
+	}
+	app.OnCompletion("c_quiet", dservice.Completion{Source: "session", ID: "4242", Status: "exited", Detail: "exit 0"})
+	waitFor(t, "the wake reading both records", func() bool {
+		return recordsInHistory(t, app, "c_quiet") == 1 && len(app.PendingCompletions("c_quiet")) == 0
+	})
+	reminder := completionReminder(t, app, "c_quiet")
+	if !strings.Contains(reminder, "critic c_side: stopped") || !strings.Contains(reminder, "4242") {
+		t.Fatalf("the wake did not carry both records: %q", reminder)
 	}
 }
 
@@ -535,4 +565,246 @@ func TestAcknowledgedFinishNeverWakesTheRoom(t *testing.T) {
 		app.OnCompletion("c_ack", c)
 		assertNoWake(t, app, "c_ack")
 	})
+}
+
+// Every origin kind answers one question at the door: did a message from
+// outside start this turn? The harness's own turns — completion wakes,
+// system events, automatic continuations, agent runs — leave the wake
+// budget and a pending continuation alone; every other kind resets both,
+// through Send, Enqueue, and QueueInput alike. The provider reads the
+// marks while the turn runs: the idle hook after it clears a continuation
+// mark that no longer applies, so a read after the turn would see the
+// wrong answer.
+func TestMachineTurnOriginsKeepTheWakeBudget(t *testing.T) {
+	for _, via := range []string{"send", "enqueue", "queue"} {
+		for _, tc := range []struct {
+			kind    enum.TurnOriginKind
+			machine bool
+		}{
+			{enum.TurnOriginWeb, false},
+			{enum.TurnOriginChannel, false},
+			{enum.TurnOriginAutomation, false},
+			{enum.TurnOriginConversation, false},
+			{enum.TurnOriginBoard, false},
+			{enum.TurnOriginCompletion, true},
+			{enum.TurnOriginEvent, true},
+			{enum.TurnOriginContinue, true},
+			{enum.TurnOriginAgent, true},
+		} {
+			if via == "queue" && tc.kind != enum.TurnOriginWeb {
+				// The queue endpoint is the owner's own send; only the
+				// web kind goes through it here.
+				continue
+			}
+			t.Run(via+"/"+tc.kind.String(), func(t *testing.T) {
+				convID := "c_" + via + "_" + tc.kind.String()
+				var app *ConversationApp
+				var mu sync.Mutex
+				var budget int
+				var continuing, ran bool
+				handler := func(w http.ResponseWriter, r *http.Request) {
+					app.mu.Lock()
+					b := app.machineTurns[convID]
+					app.mu.Unlock()
+					mu.Lock()
+					budget, continuing, ran = b, app.Continuing(convID), true
+					mu.Unlock()
+					okHandler(w, r)
+				}
+				if via == "queue" {
+					app, _, _ = durableFixtureAt(t, t.TempDir(), handler)
+				} else {
+					app, _ = fixture(t, handler)
+				}
+				ctx := t.Context()
+				// The room already had one finished web turn and is idle.
+				// It is seeded in the store rather than by a send, so no
+				// worker ever ran for it: an in-flight idle hook from an
+				// earlier turn would drop the continuation mark below
+				// before the turn under test could read it.
+				conv, err := aggregate.NewConversation(convID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				conv.SetProviderID("gw1")
+				conv.SetModelID("m1")
+				seedIn, err := entity.NewUserMessage(valueobject.UserInput{Text: "seed", Origin: enum.TurnOriginWeb})
+				if err != nil {
+					t.Fatal(err)
+				}
+				conv.Append(seedIn)
+				seedOut, err := entity.NewMessage(enum.RoleAssistant, "pong")
+				if err != nil {
+					t.Fatal(err)
+				}
+				seedOut.SetFinishReason(enum.FinishReasonStop)
+				conv.Append(seedOut)
+				if err := app.deps.Convs.Save(ctx, conv); err != nil {
+					t.Fatal(err)
+				}
+				persistMessages(t, app, convID, conv)
+				app.mu.Lock()
+				app.machineTurns[convID] = maxMachineTurns
+				app.continuePending[convID] = true
+				app.mu.Unlock()
+				mu.Lock()
+				budget, continuing, ran = 0, false, false
+				mu.Unlock()
+
+				text := "turn " + tc.kind.String()
+				opts := appjob.SendOptions{Origin: valueobject.TurnOrigin{Kind: tc.kind}}
+				switch tc.kind {
+				case enum.TurnOriginChannel:
+					admitEverySender(t, app)
+					opts.Chat = ownerPrivateChat()
+				case enum.TurnOriginAutomation:
+					d := valueobject.NewAutomationDispatch("au_1", "nightly")
+					opts.Dispatch = &d
+					opts.AutomationWorkspace = t.TempDir()
+				case enum.TurnOriginBoard:
+					d := valueobject.NewBoardDispatch("tk_1", "#1", "Ticket", "p_1", valueobject.OwnerActor())
+					opts.Dispatch = &d
+				case enum.TurnOriginConversation:
+					r := valueobject.NewRelay("c_from", "lion", "ask")
+					opts.Relay = &r
+					if via == "send" {
+						// A relayed send into an existing room must carry the
+						// line the accepting path wrote — the same record
+						// Enqueue writes for it.
+						record, err := app.persistAcceptedLine(ctx, convID, valueobject.UserInput{
+							Text: text, Relay: &r, Origin: enum.TurnOriginConversation,
+						}, false, "")
+						if err != nil {
+							t.Fatal(err)
+						}
+						opts.AcceptedRecord = record
+					}
+				case enum.TurnOriginEvent:
+					ev := valueobject.NewSystemEvent("k1", "disk", enum.EventRoutine, "disk is full")
+					opts.Event = &ev
+				}
+				switch via {
+				case "send":
+					if _, err := app.Send(ctx, convID, "gw1", "m1", text, nil, opts, nil); err != nil {
+						t.Fatal(err)
+					}
+				case "enqueue":
+					if _, err := app.Enqueue(ctx, convID, "gw1", "m1", text, nil, opts); err != nil {
+						t.Fatal(err)
+					}
+				default:
+					id, err := valueobject.NewID("in", "")
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, created, err := app.QueueInput(ctx, convID, "gw1", "m1", text, nil, opts, id.String()); err != nil || !created {
+						t.Fatalf("QueueInput created=%v err=%v, want a new acceptance", created, err)
+					}
+				}
+				waitIdle(t, app, convID)
+				mu.Lock()
+				defer mu.Unlock()
+				if !ran {
+					t.Fatal("the turn never reached the provider")
+				}
+				wantBudget := 0
+				if tc.machine {
+					wantBudget = maxMachineTurns
+				}
+				if budget != wantBudget {
+					t.Fatalf("%s turn left wake budget %d, want %d", tc.kind, budget, wantBudget)
+				}
+				if continuing != tc.machine {
+					t.Fatalf("%s turn left a pending continuation %v, want %v", tc.kind, continuing, tc.machine)
+				}
+			})
+		}
+	}
+}
+
+// An event turn the harness started — a NusaBoss heartbeat, say — is a
+// machine turn like a completion wake: it must not refill the wake budget
+// the cap already spent, and the completion behind it must keep waiting
+// for a turn with a message from outside.
+func TestEventTurnDoesNotRefillTheWakeBudget(t *testing.T) {
+	app, _ := fixture(t, okHandler)
+	ctx := t.Context()
+	if _, err := app.Send(ctx, "c_event_cap", "gw1", "m1", "hi", nil, appjob.SendOptions{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Three completions spend the budget, one record at a time.
+	for i, id := range []string{"1", "2", "3"} {
+		app.OnCompletion("c_event_cap", dservice.Completion{Source: "session", ID: id, Status: "exited", Detail: "exit 0"})
+		waitFor(t, "the wake turn reading "+id, func() bool {
+			return len(app.PendingCompletions("c_event_cap")) == 0
+		})
+		if n := recordsInHistory(t, app, "c_event_cap"); n != i+1 {
+			t.Fatalf("after %d records the room read %d wake messages, want %d", i+1, n, i+1)
+		}
+	}
+	// The event turn goes through Send and finishes; the budget stays spent.
+	if _, err := app.Send(ctx, "c_event_cap", "gw1", "m1", "tick", nil, appjob.SendOptions{
+		Origin: valueobject.TurnOrigin{Kind: enum.TurnOriginEvent, Name: "heartbeat"},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	// A new completion arrives: it must stay pending, and no wake runs.
+	app.OnCompletion("c_event_cap", dservice.Completion{Source: "session", ID: "4", Status: "exited", Detail: "exit 0"})
+	time.Sleep(300 * time.Millisecond)
+	if n := recordsInHistory(t, app, "c_event_cap"); n != maxMachineTurns {
+		t.Fatalf("the event turn refilled the wake budget: %d wake turns, want %d", n, maxMachineTurns)
+	}
+	if got := app.PendingCompletions("c_event_cap"); len(got) != 1 || got[0].ID != "4" {
+		t.Fatalf("the record after the event turn was lost: %+v", got)
+	}
+	// A web turn reads the waiting record as its own hydration; the
+	// completion after that wakes the room again.
+	if _, err := app.Send(ctx, "c_event_cap", "gw1", "m1", "carry on", nil, appjob.SendOptions{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if pending := app.PendingCompletions("c_event_cap"); len(pending) != 0 {
+		t.Fatalf("the owner turn did not read the waiting record: %+v", pending)
+	}
+	app.OnCompletion("c_event_cap", dservice.Completion{Source: "session", ID: "5", Status: "exited", Detail: "exit 0"})
+	waitFor(t, "the wake after the owner turn reading its record", func() bool {
+		return recordsInHistory(t, app, "c_event_cap") == maxMachineTurns+1 &&
+			len(app.PendingCompletions("c_event_cap")) == 0
+	})
+	waitIdle(t, app, "c_event_cap")
+}
+
+// A retried POST /inputs is a dedupe hit on the input id, not a second
+// owner message: the wake budget is noted once, when the acceptance is
+// new — the retry answers created=false before that point is reached.
+func TestRetriedQueueInputCountsOnce(t *testing.T) {
+	app, _, _ := durableFixtureAt(t, t.TempDir(), okHandler)
+	ctx := t.Context()
+	if _, err := app.Send(ctx, "c_qretry", "gw1", "m1", "seed", nil, appjob.SendOptions{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitIdle(t, app, "c_qretry")
+	inputID, err := valueobject.NewID("in", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := appjob.SendOptions{Origin: valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}}
+	if _, created, err := app.QueueInput(ctx, "c_qretry", "gw1", "m1", "queued words", nil, opts, inputID.String()); err != nil || !created {
+		t.Fatalf("QueueInput created=%v err=%v, want a new acceptance", created, err)
+	}
+	waitIdle(t, app, "c_qretry")
+	// The budget is spent; the retried POST must leave it spent.
+	app.mu.Lock()
+	app.machineTurns["c_qretry"] = maxMachineTurns
+	app.mu.Unlock()
+	if _, created, err := app.QueueInput(ctx, "c_qretry", "gw1", "m1", "queued words", nil, opts, inputID.String()); err != nil {
+		t.Fatal(err)
+	} else if created {
+		t.Fatal("a retried input id was accepted again")
+	}
+	app.mu.Lock()
+	budget := app.machineTurns["c_qretry"]
+	app.mu.Unlock()
+	if budget != maxMachineTurns {
+		t.Fatalf("the retried input refilled the wake budget: %d, want %d", budget, maxMachineTurns)
+	}
 }

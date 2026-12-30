@@ -555,7 +555,9 @@ func (a *App) TurnFinished(convID, _ string, origin valueobject.TurnOrigin, exte
 	// ones with them.
 	// An event turn belongs to the resident assistant, which reports its
 	// own results (Report) and keeps a quiet heartbeat silent.
-	if origin.Kind == enum.TurnOriginCompletion || origin.Kind == enum.TurnOriginAutomation || origin.Kind == enum.TurnOriginEvent || origin.Kind == enum.TurnOriginContinue {
+	// An agent's own run is the exception: it is the result the agent
+	// promised the owner, so it notifies like any reply.
+	if origin.Kind == enum.TurnOriginAutomation || (origin.Kind.Machine() && origin.Kind != enum.TurnOriginAgent) {
 		return
 	}
 	// A turn the owner did not ask for, in a room that is not owner-facing,

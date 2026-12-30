@@ -80,7 +80,7 @@ test('the page name itself ranks first', () => {
 
 test('a page this install does not have finds neither page nor its settings', () => {
   const pages = PAGES.filter((p) => p.id !== 'skills' && p.id !== 'pet');
-  for (const [query, prefix] of [['skill improvement', '#/settings/skills'], ['show the pet', '#/settings/pet']]) {
+  for (const [query, prefix] of [['learned skills', '#/settings/skills'], ['show the pet', '#/settings/pet']]) {
     for (const hit of searchSettings(query, pages)) {
       assert.equal(hit.href.startsWith(prefix), false, `${query} found ${hit.href}`);
     }
@@ -90,7 +90,7 @@ test('a page this install does not have finds neither page nor its settings', ()
 test('the memory and skills settings entries deep-link to their tabs', () => {
   const reset = searchSettings('reset memory', PAGES).find((x) => x.title === 'Reset memory');
   assert.equal(reset?.href, '#/settings/memory/settings');
-  const mode = searchSettings('skill improvement', PAGES).find((x) => x.title === 'Skill improvement');
+  const mode = searchSettings('learned skills', PAGES).find((x) => x.title === 'Learned skills');
   assert.equal(mode?.href, '#/settings/skills/settings');
 });
 

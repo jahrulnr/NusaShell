@@ -13,13 +13,14 @@ second user.
 
 This ADR does not change ADR-0015: the owner's `exec` and a contact's
 granted `exec` still run unconfined as the owner's account. It adds a
-second, confined way to run a command. The skill builder (#318) uses it, and
-so does an automation the owner switched to it (§8).
+second, confined way to run a command. An automation the owner switched to it
+uses it (§8). It was first built for the skill builder (#318), which #512
+removed.
 
 ## Context
 
-The skill builder researches, writes scripts, and runs them by trial and
-error. It must be able to execute code, but nothing it runs may reach the
+The skill builder researched, wrote scripts, and ran them by trial and
+error. It had to be able to execute code, but nothing it runs may reach the
 owner's storage (`~/.config/nusashell`, secrets, the live databases), their
 keys (`~/.ssh`, cloud credentials), or the rest of their home. The exec tool
 today has no sandbox (ADR-0015 §2). The workload supervisor caps memory and
@@ -199,8 +200,7 @@ anything.
   is true.
 - **Landlock ABI below 4:** TCP cannot be confined and `NetworkConfined` is false.
   A consumer whose command could reach the loopback API must gate on this.
-  The skill builder runs sandboxed exec there only when an owner password
-  is set (#318 chapter 3).
+  A sandboxed automation runs there only when an owner password is set (§8).
 
 Windows itself also points `LOCALAPPDATA`, `TEMP`, and `TMP` of an
 AppContainer process at `%LOCALAPPDATA%\Packages\nusashell.sandbox\AC`;
@@ -279,8 +279,8 @@ itself, and a consumer grants what it finds.
   resolves the real path of every module it loads, which reads the drive
   root. The Windows environment therefore carries
   `NODE_OPTIONS=--preserve-symlinks --preserve-symlinks-main`.
-- **The skill builder** grants each found `Root` and `Exe` read-only, puts
-  each `Bin` ahead of `PATH`, and names each `Command` in its prompt.
+- **A sandboxed run** grants each found `Root` and `Exe` read-only and puts
+  each `Bin` ahead of `PATH`.
 
 ### 8. Sandboxed automation runs (#395)
 
@@ -313,8 +313,8 @@ page, mail) with nobody watching. Its owner can switch it to run confined.
   folder adds nothing, and the run could replace it with a link to somewhere
   else before the next turn. Folders are resolved to their real path first,
   and the refusals above apply to that path.
-- **Nothing is learned from it.** A marked room feeds neither memory suggestions
-  nor skill review, because its text comes from strangers.
+- **Nothing is learned from it.** A marked room feeds no memory suggestions and
+  is not told to write skills, because its text comes from strangers.
 - **No fallback.** Where the host cannot confine, or cannot confine the network
   and has no owner password (§5), saving the switch is refused and a stored
   automation fails its run before any model call.
@@ -399,4 +399,4 @@ including Git hooks and scripts the owner runs later without a sandbox.
 - A new internal entry point, `nusashell sandbox-exec`. It is not listed in
   `--help`, and it refuses to run without `NUSASHELL_SANDBOX_POLICY`.
 - On a Linux kernel without Landlock, and on macOS until chapter 2b ships,
-  the skill builder works with files and web only.
+  no sandboxed run starts (§8).

@@ -131,7 +131,6 @@ A plugin can bring hooks. They stay off until you allow them on the plugin's pag
 
 ## What is not covered yet
 
-- A fusion critic that is an agent: its session only reads, and it runs no hooks.
 - Hooks cannot change a tool call's arguments or its output. A hook can block, add context, or send a `Stop` turn on.
 
 The full rules are in [ADR-0023](../adr/0023-lifecycle-hooks.md).

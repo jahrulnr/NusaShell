@@ -5,16 +5,19 @@ import (
 	"log/slog"
 	"maps"
 	"path/filepath"
+	"sync"
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	reposkill "github.com/jahrulnr/nusashell/infrastructure/repository/skill"
 	reposshtarget "github.com/jahrulnr/nusashell/infrastructure/repository/sshtarget"
 	reposshworkspace "github.com/jahrulnr/nusashell/infrastructure/repository/sshworkspace"
 	servicessh "github.com/jahrulnr/nusashell/infrastructure/service/ssh"
 	toolfile "github.com/jahrulnr/nusashell/infrastructure/service/tool/file"
 	toolmedia "github.com/jahrulnr/nusashell/infrastructure/service/tool/media"
 	toolproject "github.com/jahrulnr/nusashell/infrastructure/service/tool/project"
+	toolskill "github.com/jahrulnr/nusashell/infrastructure/service/tool/skill"
 	toolexec "github.com/jahrulnr/nusashell/infrastructure/service/tool/terminal"
 )
 
@@ -34,6 +37,11 @@ type sshEnvironments struct {
 	terminals  *toolexec.SessionStore
 	reading    toolfile.MediaDeps
 	making     toolmedia.Deps
+	// skillPython is the interpreter read_skill advertises on this machine;
+	// skillCatalogs holds one skill overlay per target so its remote scan
+	// cache survives the turns that share the machine.
+	skillPython   string
+	skillCatalogs *sync.Map
 }
 
 // driver reads the target on every call: an edit applies to the next turn.
@@ -84,14 +92,55 @@ func (e sshEnvironments) driver(ctx context.Context, targetID string) (appjob.En
 	if err != nil {
 		return nil, err
 	}
+	catalog := e.skillCatalog(target.ID())
+	skillsTool, err := toolskill.NewSkillsTool(catalog)
+	if err != nil {
+		return nil, err
+	}
+	readSkillTool, err := toolskill.NewReadSkillTool(catalog, e.skillPython)
+	if err != nil {
+		return nil, err
+	}
 	bundle := e.local
 	bundle.WorkspaceStore, bundle.DefaultRoot, bundle.MachineName = workspace, root, spec.Name
 	bundle.System = func() string { return e.pool.System(target.ID()) }
+	bundle.SkillCatalog = catalog
 	bundle.Tools = maps.Clone(e.local.Tools)
 	for _, tool := range append(tools, media...) {
 		bundle.Tools[tool.Schema().Name()] = tool
 	}
+	// The skills tools bound at composition answer the local catalog; on
+	// this machine the overlay answers instead, remote workspace skills
+	// included.
+	bundle.Tools[skillsTool.Schema().Name()] = skillsTool
+	bundle.Tools[readSkillTool.Schema().Name()] = readSkillTool
 	return bundle, nil
+}
+
+// skillCatalog is the target's skill overlay over the local catalog,
+// cached per target so the remote scan's TTL cache serves every turn on
+// the machine. Its workspace port resolves the target on every connect,
+// so an edited target reaches the next scan.
+func (e sshEnvironments) skillCatalog(targetID string) drepo.Skills {
+	if e.skillCatalogs == nil || e.local.SkillCatalog == nil {
+		return e.local.SkillCatalog
+	}
+	if cached, ok := e.skillCatalogs.Load(targetID); ok {
+		return cached.(*reposkill.Remote)
+	}
+	catalog := reposkill.NewRemote(e.local.SkillCatalog, reposshworkspace.Remote{
+		Target:  targetID,
+		Windows: func() bool { return e.pool.Windows(targetID) },
+		Connect: func(ctx context.Context) (reposshworkspace.Connection, error) {
+			target, err := e.targets.Get(ctx, targetID)
+			if err != nil {
+				return nil, err
+			}
+			return e.pool.Conn(ctx, target)
+		},
+	})
+	actual, _ := e.skillCatalogs.LoadOrStore(targetID, catalog)
+	return actual.(*reposkill.Remote)
 }
 
 // forgetSSHMachine archives what was remembered about a removed machine:

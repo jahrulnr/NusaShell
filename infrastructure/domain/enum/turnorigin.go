@@ -29,6 +29,18 @@ const (
 
 func (k TurnOriginKind) String() string { return string(k) }
 
+// Machine reports whether the harness or the room's own agent started the
+// turn, with no message from outside behind it. Such a turn never refills
+// the room's wake budget, and its text is not input waiting in the owner's
+// queue. A new kind is classified here.
+func (k TurnOriginKind) Machine() bool {
+	switch k {
+	case TurnOriginCompletion, TurnOriginEvent, TurnOriginContinue, TurnOriginAgent:
+		return true
+	}
+	return false
+}
+
 func ParseTurnOriginKind(v string) (TurnOriginKind, bool) {
 	switch k := TurnOriginKind(v); k {
 	case TurnOriginWeb, TurnOriginChannel, TurnOriginAutomation, TurnOriginConversation, TurnOriginBoard, TurnOriginCompletion, TurnOriginEvent, TurnOriginContinue, TurnOriginAgent:

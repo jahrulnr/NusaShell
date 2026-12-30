@@ -181,19 +181,18 @@ test('an enabled server that is still starting says Connecting, not an error', a
 const skillRow = (over = {}) => ({
   name: 'release-notes', description: 'Use when writing release notes',
   source: 'nusashell', group: 'learned', path: '/data/skills/release-notes/SKILL.md',
-  level: 'agent', tracked: true, changed: false, changedCause: '', ...over,
+  digest: 'd1', ...over,
 });
 const skillsPage = (items) => ({
   data: items, total: items.length, catalog: items.length,
   counts: { learned: items.length }, offset: 0, limit: 100,
-  diagnostics: [], budget: { limit: 0, used: 0, remaining: 0 },
-  reset: { learnedSkills: 0, proposals: 0, available: false },
+  diagnostics: [],
+  learned: { dir: '/data/skills', count: items.length },
 });
 
 test('a skill row with a path offers the action and R; one without renders plain', async () => {
   mockApi({
     'GET /api/skills': skillsPage([skillRow(), skillRow({ name: 'nopath', path: '' })]),
-    'GET /api/skill-changes': { data: [] },
     'GET /api/settings': {},
   });
   const host = mount(html`<${Skills} />`);
@@ -220,7 +219,6 @@ test('the skill reference menu sits in the row flow beside the selection button'
   mockApi({
     'GET /api/skills/release-notes': { data: { name: 'release-notes', digest: 'd1', tree: [] } },
     'GET /api/skills': skillsPage([skillRow(), skillRow({ name: 'nopath', path: '' })]),
-    'GET /api/skill-changes': { data: [] },
     'GET /api/settings': {},
   });
   const host = mount(html`<${Skills} />`);

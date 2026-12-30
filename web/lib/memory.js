@@ -64,7 +64,7 @@ export function resetBody(scope, name, counts) {
 // A reset that got no answer — the connection dropped, or a gateway's
 // 502/504 that may have passed it on — has an unknown outcome: the server
 // may have written before the answer was lost. Our own problem document
-// is a definite answer. Same rule as a skill's delete or level move.
+// is a definite answer. Same rule as a skill's delete.
 export function resetUnknown(err) {
   if (!(err instanceof ApiError)) return false;
   if (err.status === 0) return true;

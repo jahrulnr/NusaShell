@@ -346,7 +346,7 @@ func TestSideNotesNonLeadRooms(t *testing.T) {
 		t.Fatalf("plain room = %q, %v", got, err)
 	}
 	sidekick, _ := aggregate.NewConversation("side")
-	if err := sidekick.SetSidekickOf("lead"); err != nil {
+	if err := sidekick.SetSideOf(enum.RoomSidekick, "lead"); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := s.d.SideNotes(t.Context(), sidekick); err != nil || got != "" {

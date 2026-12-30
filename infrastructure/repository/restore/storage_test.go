@@ -544,7 +544,7 @@ func TestStorageRestoredLoginMigratesAndCloses(t *testing.T) {
 		t.Fatalf("restored user_version = %d, want %d — the database was not migrated forward", version, len(names))
 	}
 	var table string
-	if err := restored.db.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type='table' AND name='skill_build_outcomes'`).Scan(&table); err != nil {
+	if err := restored.db.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type='table' AND name='ssh_targets'`).Scan(&table); err != nil {
 		t.Fatalf("a table from a later migration is missing: %v", err)
 	}
 	if err := login.Close(); err != nil {

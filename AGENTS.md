@@ -39,6 +39,27 @@ callers. If ownership is unclear, trace the behavior from use case through
 domain port to adapter before editing. Do not place a rule in an outer layer
 merely because that is where the current call site happens to be.
 
+## Adding an agent kind
+
+A new workflow fills in an existing policy. It does not bring a mechanism of
+its own for listing, prompts, tools, memory, or delivery. First decide what
+it is:
+
+| It is | When | Add it to |
+|---|---|---|
+| A room role | It needs a thread that exists for one job, such as NusaBoss, its heartbeat, or a fusion's sidekick | `enum.RoomRole` and `valueobject.RoomMarks`. Every policy is a method there |
+| A turn origin | Something other than the owner starts a turn in a room that already exists, such as a chat channel, an automation, or a system event | `enum.TurnOriginKind` and its predicates |
+| A one-shot text task | One model call with no thread, such as a title, a commit message, or a prompt rewrite | `ConversationApp.Utility`, with its prompt in `infrastructure/prompt` |
+
+Which program runs the turn (`enum.Runtime`), leading a fusion, and the
+sandbox mark are not roles. A room has one role at most, and
+`Conversation.ClaimMarks` refuses a second.
+
+Outside the domain and the conversation store, ask the role or the marks for
+the decision. Never read a raw mark such as `Marks.SidekickOf` to decide
+something: a source test fails on it. When no method answers your question,
+add one in the domain.
+
 ## Method boundaries
 
 Keep a coherent single-use flow in its calling method, even when the method

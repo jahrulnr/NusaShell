@@ -43,6 +43,7 @@ type InputDoc struct {
 	Persona             string                       `json:"persona,omitempty"`
 	Fusion              string                       `json:"fusion,omitempty"`
 	SidekickOf          string                       `json:"sidekickOf,omitempty"`
+	CriticOf            string                       `json:"criticOf,omitempty"`
 	Title               string                       `json:"title,omitempty"`
 	LabelBase           string                       `json:"labelBase,omitempty"`
 	AgentOptions        valueobject.ConfigSelections `json:"agentOptions,omitempty"`
@@ -206,17 +207,22 @@ func (d Deps) ResolveTicketSkills(ctx context.Context, convID string, conv *aggr
 		}
 	}
 	available := func(string) bool { return false }
-	if d.Skills != nil {
-		if catalog, err := d.Skills.List(ctx, dir); err != nil {
-			if d.Log != nil {
-				d.Log.Warn("ticket skill hints: catalog read failed", "conversation", convID, "error", err)
+	// Ticket skill hints name skills the room's catalog could serve; a room
+	// on another machine has no project, so the hints resolve against this
+	// machine's catalog — the local environment's.
+	if local, ok := d.Environments[enum.EnvironmentLocal]; ok && local != nil {
+		if store := local.Skills(); store != nil {
+			if catalog, err := store.List(ctx, dir); err != nil {
+				if d.Log != nil {
+					d.Log.Warn("ticket skill hints: catalog read failed", "conversation", convID, "error", err)
+				}
+			} else {
+				names := make(map[string]bool, len(catalog.Skills))
+				for _, s := range catalog.Skills {
+					names[s.Name] = true
+				}
+				available = func(name string) bool { return names[name] }
 			}
-		} else {
-			names := make(map[string]bool, len(catalog.Skills))
-			for _, s := range catalog.Skills {
-				names[s.Name] = true
-			}
-			available = func(name string) bool { return names[name] }
 		}
 	}
 	for i, r := range refs {
@@ -276,7 +282,8 @@ func OwnerInputPayload(j *Send) InputDoc {
 		StudioParams:        j.Opts.StudioParams,
 		Persona:             j.Opts.Persona,
 		Fusion:              j.Opts.Fusion,
-		SidekickOf:          j.Opts.SidekickOf,
+		SidekickOf:          j.Opts.Marks.SidekickOf,
+		CriticOf:            j.Opts.Marks.CriticOf,
 		Title:               j.Opts.Title,
 		LabelBase:           j.Opts.LabelBase,
 		AgentOptions:        j.Opts.AgentOptions,

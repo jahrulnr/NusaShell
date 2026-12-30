@@ -52,15 +52,15 @@ func headDeps(t *testing.T, store *scriptedSkillsStore) (Deps, EnvironmentBundle
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
-		Skills:      store,
 	}
 	tool, err := toolskill.NewSkillsTool(store)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return d, EnvironmentBundle{
-		DefaultRoot: "/ws",
-		Tools:       map[string]dservice.Tool{"skills": tool},
+		DefaultRoot:  "/ws",
+		SkillCatalog: store,
+		Tools:        map[string]dservice.Tool{"skills": tool},
 	}
 }
 
@@ -239,7 +239,7 @@ func TestHeadAnnouncesWorkspaceSectionWithoutToolRecord(t *testing.T) {
 func TestWorkspaceRebindAnnouncesOneReminder(t *testing.T) {
 	store := &scriptedSkillsStore{}
 	d, driver := headDeps(t, store)
-	d.Skills = nil // no catalog section — isolate the workspace diff
+	driver.SkillCatalog = nil // no catalog section — isolate the workspace diff
 	seedRoom(t, d.Convs, "rebind-room", "seed")
 	svc := &headRecordingSvc{}
 
@@ -338,12 +338,11 @@ func TestFoldRebuildsHeadWithoutAnnouncements(t *testing.T) {
 func TestConfinedTurnBypassesTheCommittedHead(t *testing.T) {
 	d, projects := projectDeps(t)
 	store := &scriptedSkillsStore{catalog: deltaCatalog("alpha")}
-	d.Skills = store
 	tool, err := toolskill.NewSkillsTool(store)
 	if err != nil {
 		t.Fatal(err)
 	}
-	driver := EnvironmentBundle{DefaultRoot: "/ws", Tools: map[string]dservice.Tool{"skills": tool}}
+	driver := EnvironmentBundle{DefaultRoot: "/ws", SkillCatalog: store, Tools: map[string]dservice.Tool{"skills": tool}}
 	p := projectWith(t, projects, "Owner-only project text.")
 	roomInProject(t, d, "confined-room", p)
 	svc := &headRecordingSvc{}
@@ -460,5 +459,48 @@ func TestHeadOmitsModelNotesForOtherLineages(t *testing.T) {
 	}
 	if strings.Contains(head, prompt.ModelPrompt(enum.LineageGPT)) {
 		t.Fatal("a DeepSeek head carries the GPT notes")
+	}
+}
+
+// The resident role belongs to the room, not the runtime: the watch room's
+// head opens with the same resident-bearing base as the resident room's,
+// and an ordinary room's head carries no resident prompt.
+func TestHeadPromptResidentRoleFollowsTheRoom(t *testing.T) {
+	d, driver := headDeps(t, &scriptedSkillsStore{catalog: deltaCatalog("alpha")})
+	base := prompt.ConversationPrompt(enum.RoomResident.HeadPrompt(), "", "")
+	for _, tc := range []struct {
+		name    string
+		prepare func(*aggregate.Conversation) error
+	}{
+		{name: "resident room", prepare: func(c *aggregate.Conversation) error { c.SetResident(true); return nil }},
+		{name: "watch room", prepare: func(c *aggregate.Conversation) error { return c.SetWatchOf("c_resident") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conv, err := aggregate.NewConversation("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.prepare(conv); err != nil {
+				t.Fatal(err)
+			}
+			head, err := d.HeadPrompt(t.Context(), conv, driver)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.HasPrefix(head, base) {
+				t.Fatalf("%s head does not start with the resident-bearing base", tc.name)
+			}
+		})
+	}
+	conv, err := aggregate.NewConversation("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, err := d.HeadPrompt(t.Context(), conv, driver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(head, prompt.SystemPrompt("resident")) {
+		t.Fatal("an ordinary room's head carries the resident prompt")
 	}
 }

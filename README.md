@@ -32,7 +32,7 @@ NusaShell is a local workspace for working with AI. Use an API model or an ACP-c
 - **Models and agents side by side.** Connect an API provider such as OpenAI, Anthropic, Gemini, OpenRouter, or Ollama, or use a coding agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com/). Choose the runtime for each conversation.
 - **A clear view of the work.** Follow responses as they stream, inspect reasoning and tool activity, and handle agent approval requests in the web interface.
 - **Projects with real context.** Group conversations around your work and bind each project to the folders the model or agent should use.
-- **It remembers, and it learns.** Models and agents share one memory of how you work and what your projects decided. With a utility model assigned, NusaShell also turns methods that worked into reusable skills, and you can revert any of them.
+- **It remembers, and it learns.** Models and agents share one memory of how you work and what your projects decided. When an agent works out a method worth keeping, it saves it as a skill that every later thread can use.
 - **A team, not one chat.** Give each project a ticket board, assign tickets to agents, and let threads delegate work to each other while you review the results.
 - **A studio for media.** Generate images, video, speech, and music with the models you connect.
 - **Meet the conversation in chat.** Link WhatsApp or Telegram and continue the same work across the web and chat, with control over where replies go.

@@ -5,7 +5,7 @@
 import { api, errorText } from './api.js';
 import { formatBytes } from './offline.js';
 
-const freshSnapshot = () => ({ status: 'idle', data: null, error: '', install: null, installError: '' });
+const freshSnapshot = () => ({ status: 'idle', data: null, error: '', install: null, installError: '', checking: false });
 
 let snap = freshSnapshot();
 const listeners = new Set();
@@ -62,19 +62,43 @@ export function installStatusText(install) {
   return total ? `${line} · ${installPercent(install)}%` : line;
 }
 
-// installComputer starts the Optimus download; progress arrives as
-// computer.install frames. A refusal (400 unsupported platform, 409
-// already running) lands as the tile's failure and rethrows for the
-// caller's toast.
+// installRequirement reads the 412 the install route answers when the
+// host lacks a prerequisite Optimus needs: the problem's requirement is
+// the blocker the requirements dialog shows. A 412 without a usable
+// requirement is not that contract and stays an ordinary failure.
+function installRequirement(e) {
+  const req = e?.data?.requirement;
+  if (e?.status !== 412 || e?.code !== 'computer_install_requirements') return null;
+  if (!req || typeof req.name !== 'string' || typeof req.guidance !== 'string') return null;
+  return { name: req.name, guidance: req.guidance, url: typeof req.url === 'string' ? req.url : '' };
+}
+
+// installComputer posts the install and resolves to the requirement the
+// server refused on — a 412 computer_install_requirements — or null once
+// the 202 is in and the status re-read. Any other failure lands as the
+// tile's failure and rethrows for the caller's toast. While the POST is
+// in flight `checking` paints "Checking requirements…" on the tile;
+// progress itself only ever comes from the computer.install frames —
+// the client never invents download numbers.
 export async function installComputer() {
-  set({ install: { phase: 'download', fetched: 0, total: 0, message: '' }, installError: '' });
+  set({ checking: true, installError: '' });
+  let requirement = null;
   try {
     await api.computerInstall();
-    await loadComputer();
   } catch (e) {
-    set({ install: null, installError: errorText(e) });
-    throw e;
+    requirement = installRequirement(e);
+    if (!requirement) {
+      set({ checking: false, installError: errorText(e) });
+      throw e;
+    }
   }
+  if (requirement) {
+    set({ checking: false });
+    return requirement;
+  }
+  await loadComputer();
+  set({ checking: false });
+  return null;
 }
 
 // removeComputer deletes the install and turns computer.enabled off,

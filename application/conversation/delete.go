@@ -34,7 +34,7 @@ type DeleteReport struct {
 // The repository delete runs under a background context: a caller who
 // abandons Delete mid-flight must not half-delete a room.
 func (app *ConversationApp) Delete(ctx context.Context, convID string) error {
-	if info, err := app.depsSnapshot().Convs.Info(ctx, convID); err == nil && !info.SidekickDetachedAt.IsZero() {
+	if info, err := app.depsSnapshot().Convs.Info(ctx, convID); err == nil && !info.SideDetachedAt.IsZero() {
 		return apperror.NewNotFoundError("conversation "+convID, nil)
 	}
 	_, err := app.DeleteReport(ctx, convID, false)
@@ -169,7 +169,7 @@ func (app *ConversationApp) DeleteAll(ctx context.Context) (int, error) {
 	deleted := 0
 	var failed []string
 	for _, info := range infos {
-		if info.Resident || info.WatchOf != "" {
+		if info.Role().Permanent() {
 			// The resident room stays — and with it the watch room, which is
 			// the resident's own; their history goes with everything else,
 			// so no line keeps pointing at an upload the purge removes.

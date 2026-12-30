@@ -68,13 +68,10 @@ func sendSidekick(t *testing.T, d Deps, surface *factSurface, convID, agent, mes
 	t.Helper()
 	j := &Send{Deps: d, Ctx: t.Context(), Receipt: NewPersistenceReceipt(),
 		Message: message,
-		Opts: SendOptions{
-			Agent:      agent,
-			SidekickOf: "c_lead",
-			Workspace:  t.TempDir(),
-			Handoff:    sidekickHandoff(),
-			Origin:     valueobject.TurnOrigin{Kind: enum.TurnOriginConversation},
-		}}
+		Opts: SendOptions{Agent: agent,
+			Workspace: t.TempDir(),
+			Handoff:   sidekickHandoff(),
+			Origin:    valueobject.TurnOrigin{Kind: enum.TurnOriginConversation}, Marks: valueobject.RoomMarks{SidekickOf: "c_lead"}}}
 	j.Result = make(chan error, 1)
 	j.Bind(convID, nil)
 	return j
@@ -103,15 +100,15 @@ func storedClosing(t *testing.T, d Deps, convID string) (entity.Message, int) {
 func wantSidekickReport(t *testing.T, surface *factSurface, convID string, d Deps) {
 	t.Helper()
 	fact := surface.last(t)
-	if fact.SidekickTurnID == "" {
-		t.Fatal("the handoff turn published no SidekickTurnID")
+	if fact.HandoffTurnID == "" {
+		t.Fatal("the handoff turn published no HandoffTurnID")
 	}
 	msg, seq := storedClosing(t, d, convID)
-	if fact.SidekickReportID != msg.ID() {
-		t.Fatalf("SidekickReportID = %q, want the stored report %q", fact.SidekickReportID, msg.ID())
+	if fact.HandoffReportID != msg.ID() {
+		t.Fatalf("HandoffReportID = %q, want the stored report %q", fact.HandoffReportID, msg.ID())
 	}
-	if fact.SidekickReportSeq == nil || *fact.SidekickReportSeq != seq {
-		t.Fatalf("SidekickReportSeq = %v, want %d — the report's global seq", fact.SidekickReportSeq, seq)
+	if fact.HandoffReportSeq == nil || *fact.HandoffReportSeq != seq {
+		t.Fatalf("HandoffReportSeq = %v, want %d — the report's global seq", fact.HandoffReportSeq, seq)
 	}
 }
 
@@ -161,11 +158,11 @@ func TestSidekickReportAgentFailureBeforeTextNamesNoReport(t *testing.T) {
 		t.Fatal("a turn whose agent failed before any text succeeded")
 	}
 	fact := surface.last(t)
-	if fact.SidekickTurnID == "" {
-		t.Fatal("the handoff turn published no SidekickTurnID")
+	if fact.HandoffTurnID == "" {
+		t.Fatal("the handoff turn published no HandoffTurnID")
 	}
-	if fact.SidekickReportSeq != nil || fact.SidekickReportID != "" {
-		t.Fatalf("report = seq %v id %q; a turn that wrote nothing must name no report", fact.SidekickReportSeq, fact.SidekickReportID)
+	if fact.HandoffReportSeq != nil || fact.HandoffReportID != "" {
+		t.Fatalf("report = seq %v id %q; a turn that wrote nothing must name no report", fact.HandoffReportSeq, fact.HandoffReportID)
 	}
 }
 
@@ -226,12 +223,9 @@ func TestSidekickReportModelUpstreamFailureKeepsPartialReport(t *testing.T) {
 	d.TurnSurface = surface
 	j := &Send{Deps: d, Ctx: t.Context(), Receipt: NewPersistenceReceipt(), Message: "do the work",
 		ProviderID: "gw1", ModelID: "m1",
-		Opts: SendOptions{
-			SidekickOf: "c_lead",
-			Workspace:  t.TempDir(),
-			Handoff:    sidekickHandoff(),
-			Origin:     valueobject.TurnOrigin{Kind: enum.TurnOriginConversation},
-		}}
+		Opts: SendOptions{Workspace: t.TempDir(),
+			Handoff: sidekickHandoff(),
+			Origin:  valueobject.TurnOrigin{Kind: enum.TurnOriginConversation}, Marks: valueobject.RoomMarks{SidekickOf: "c_lead"}}}
 	j.Result = make(chan error, 1)
 	j.Bind("c_side", nil)
 	if err := j.Execute(t.Context()); err == nil {
@@ -251,12 +245,9 @@ func TestSidekickReportResumeNamesTheHandoffsPartial(t *testing.T) {
 	d.TurnSurface = surface
 	j := &Send{Deps: d, Ctx: t.Context(), Receipt: NewPersistenceReceipt(), Message: "do the work",
 		ProviderID: "gw1", ModelID: "m1",
-		Opts: SendOptions{
-			SidekickOf: "c_lead",
-			Workspace:  t.TempDir(),
-			Handoff:    sidekickHandoff(),
-			Origin:     valueobject.TurnOrigin{Kind: enum.TurnOriginConversation},
-		}}
+		Opts: SendOptions{Workspace: t.TempDir(),
+			Handoff: sidekickHandoff(),
+			Origin:  valueobject.TurnOrigin{Kind: enum.TurnOriginConversation}, Marks: valueobject.RoomMarks{SidekickOf: "c_lead"}}}
 	j.Result = make(chan error, 1)
 	j.Bind("c_side", nil)
 	if err := j.Execute(t.Context()); err == nil {
@@ -277,14 +268,14 @@ func TestSidekickReportResumeNamesTheHandoffsPartial(t *testing.T) {
 		t.Fatal("a resume whose model failed before any text succeeded")
 	}
 	fact := surface2.last(t)
-	if fact.SidekickTurnID == "" {
-		t.Fatal("the resume published no SidekickTurnID")
+	if fact.HandoffTurnID == "" {
+		t.Fatal("the resume published no HandoffTurnID")
 	}
-	if fact.SidekickReportID != partial.ID() {
-		t.Fatalf("SidekickReportID = %q, want the handoff's partial %q", fact.SidekickReportID, partial.ID())
+	if fact.HandoffReportID != partial.ID() {
+		t.Fatalf("HandoffReportID = %q, want the handoff's partial %q", fact.HandoffReportID, partial.ID())
 	}
-	if fact.SidekickReportSeq == nil || *fact.SidekickReportSeq != partialSeq {
-		t.Fatalf("SidekickReportSeq = %v, want %d — the partial's global seq", fact.SidekickReportSeq, partialSeq)
+	if fact.HandoffReportSeq == nil || *fact.HandoffReportSeq != partialSeq {
+		t.Fatalf("HandoffReportSeq = %v, want %d — the partial's global seq", fact.HandoffReportSeq, partialSeq)
 	}
 }
 
@@ -298,12 +289,9 @@ func TestSidekickReportResumeWithOwnReportNamesIt(t *testing.T) {
 	d.TurnSurface = surface
 	j := &Send{Deps: d, Ctx: t.Context(), Receipt: NewPersistenceReceipt(), Message: "do the work",
 		ProviderID: "gw1", ModelID: "m1",
-		Opts: SendOptions{
-			SidekickOf: "c_lead",
-			Workspace:  t.TempDir(),
-			Handoff:    sidekickHandoff(),
-			Origin:     valueobject.TurnOrigin{Kind: enum.TurnOriginConversation},
-		}}
+		Opts: SendOptions{Workspace: t.TempDir(),
+			Handoff: sidekickHandoff(),
+			Origin:  valueobject.TurnOrigin{Kind: enum.TurnOriginConversation}, Marks: valueobject.RoomMarks{SidekickOf: "c_lead"}}}
 	j.Result = make(chan error, 1)
 	j.Bind("c_side", nil)
 	if err := j.Execute(t.Context()); err == nil {

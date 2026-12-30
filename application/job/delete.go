@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 
 	"github.com/jahrulnr/nusashell/infrastructure/worker"
@@ -32,12 +33,12 @@ func (j *Delete) Execute(context.Context) (err error) {
 	// What the agent holds for the room is read before the room is gone.
 	var agentID, agentSession, generation string
 	if info, ierr := j.Deps.Convs.Info(context.Background(), j.ConvID()); ierr == nil {
-		if info.WatchOf != "" {
+		switch info.Role() {
+		case enum.RoomWatch:
 			// The heartbeat watch room is the resident's own: it goes when
 			// the installation does, never before.
 			return apperror.NewCoded(409, "watch_permanent", "the heartbeat watch room is permanent — it is NusaBoss's own", nil)
-		}
-		if info.Resident {
+		case enum.RoomResident:
 			// The resident assistant is permanent: clear and compact are its
 			// only resets.
 			return apperror.NewCoded(409, "resident_permanent", "NusaBoss is permanent — clear or compact it instead of deleting", nil)
@@ -58,8 +59,8 @@ func (j *Delete) Execute(context.Context) (err error) {
 	// a fresh one. Running here — inside the admitted job — is what makes
 	// an idle-guarded delete atomic: a busy room's post is refused before
 	// this ever runs, so its sidekick is never touched.
-	if j.Deps.Sidekicks != nil {
-		if err = j.Deps.Sidekicks.ResetSidekick(context.Background(), j.ConvID()); err != nil {
+	if j.Deps.Sides != nil {
+		if err = j.Deps.Sides.ResetSides(context.Background(), j.ConvID()); err != nil {
 			return err
 		}
 	}

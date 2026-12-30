@@ -36,7 +36,7 @@ func TestNotifyOwnerRoomGateLinksAndOff(t *testing.T) {
 	if got := r.app.Status().Deliveries; len(got) != 1 || got[0].ID == "" {
 		t.Fatalf("deliveries = %+v", got)
 	}
-	if _, err = r.app.NotifyOwner(context.Background(), "another-room", "hello", false); err == nil || err.Error() != "only NusaBoss can notify the owner's chats" {
+	if _, err = r.app.NotifyOwner(context.Background(), otherRoom(t, r), "hello", false); err == nil || err.Error() != "only NusaBoss can notify the owner's chats" {
 		t.Fatalf("non-resident err = %v", err)
 	}
 
@@ -49,6 +49,20 @@ func TestNotifyOwnerRoomGateLinksAndOff(t *testing.T) {
 	r.cfg.Enabled = "off"
 	if _, err = r.app.NotifyOwner(context.Background(), r.app.ConversationID(), "hello", false); apperror.As(err).StatusCode() != 409 || err.Error() != "NusaBoss is off" {
 		t.Fatalf("off err = %v", err)
+	}
+}
+
+// A heartbeat runs in the watch room, which has no chat of its own: its
+// message goes to the chats linked to NusaBoss, and alerts as NusaBoss.
+func TestNotifyOwnerFromAHeartbeatReachesNusaBossChats(t *testing.T) {
+	r := newRig(t, link(t))
+	r.links.room = r.app.ConversationID()
+	count, err := r.app.NotifyOwner(context.Background(), r.app.WatchRoomID(), "a thread is stuck", false)
+	if err != nil || count != 1 {
+		t.Fatalf("NotifyOwner from the watch room = %d, %v; want one linked chat", count, err)
+	}
+	if got := r.app.Status().Deliveries; len(got) != 1 {
+		t.Fatalf("deliveries = %+v", got)
 	}
 }
 

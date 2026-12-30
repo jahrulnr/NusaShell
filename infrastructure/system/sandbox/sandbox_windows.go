@@ -23,7 +23,7 @@ import (
 const (
 	profileName        = "NusaShell.Sandbox"
 	profileDisplayName = "NusaShell sandbox"
-	profileDescription = "Confines commands NusaShell runs for the skill builder (ADR-0019)."
+	profileDescription = "Confines commands NusaShell runs in sandboxed rooms (ADR-0019)."
 )
 
 // procThreadAttributeSecurityCapabilities is

@@ -1,25 +1,35 @@
 package main
 
 import (
-	"log/slog"
+	"os"
+	"path/filepath"
 
-	appjob "github.com/jahrulnr/nusashell/application/job"
-	"github.com/jahrulnr/nusashell/application/skill"
-	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
-	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
-	"github.com/jahrulnr/nusashell/infrastructure/redact"
+	httpskill "github.com/jahrulnr/nusashell/infrastructure/delivery/http/skill"
 )
 
-// wireSkillObserve wires the observe hook in every mode: the finished-turn
-// hook is always registered, and the observer's own live mode read is the
-// gate — only "observe" reaches the store. The in-memory edit evidence is
-// recorded whatever the mode, so a switch to observe after boot still sees
-// the rewrites that happened while it was off.
-func wireSkillObserve(mode func() string, onFinished func(func(convID, kind string, origin valueobject.TurnOrigin, external bool, err error, fact valueobject.TurnFact)), convs drepo.Conversation, log *slog.Logger) appjob.EditEvidence {
-	ev := skill.NewEvidence()
-	obs := skill.NewObserver(convs, ev, redact.String, log, mode)
-	onFinished(func(convID, kind string, origin valueobject.TurnOrigin, _ bool, err error, _ valueobject.TurnFact) {
-		obs.Observe(convID, kind, origin, err)
-	})
-	return ev
+// learnedSkillRoot is the learned skill root — <storage.dir>/skills —
+// created at start so the agents' own file tools always find it. The
+// catalog reads it as an ordinary skill root; reposkill.Local's
+// constructor sweeps the debris an interrupted delete or reset left.
+func learnedSkillRoot(storageDir string) (string, error) {
+	root := filepath.Join(storageDir, "skills")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return "", err
+	}
+	return root, nil
+}
+
+// skillSurface wires the Skills admin surface: the joined catalog the
+// page lists, one skill's preview, and the learned root's delete and
+// whole-library reset.
+func (e *engine) skillSurface() httpskill.Deps {
+	if e == nil {
+		return httpskill.Deps{}
+	}
+	return httpskill.Deps{
+		Catalog:   e.skills,
+		Learned:   e.skillLocal,
+		Resources: e.skillResources,
+		Log:       e.logger,
+	}
 }

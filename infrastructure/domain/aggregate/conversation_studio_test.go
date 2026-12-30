@@ -37,7 +37,7 @@ func TestStudioInvariants(t *testing.T) {
 	if err := c.SetFusion("fusion"); !errors.Is(err, ErrStudioRoom) {
 		t.Fatalf("SetFusion on studio = %v, want ErrStudioRoom", err)
 	}
-	if err := c.SetSidekickOf("lead"); !errors.Is(err, ErrStudioRoom) {
+	if err := c.SetSideOf(enum.RoomSidekick, "lead"); !errors.Is(err, ErrStudioRoom) {
 		t.Fatalf("SetSidekickOf on studio = %v, want ErrStudioRoom", err)
 	}
 	if err := c.SetPersona("persona"); !errors.Is(err, ErrStudioRoom) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -19,18 +20,18 @@ import (
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
 	repoworkspace "github.com/jahrulnr/nusashell/infrastructure/repository/workspace"
 	toolfile "github.com/jahrulnr/nusashell/infrastructure/service/tool/file"
+	"github.com/jahrulnr/nusashell/infrastructure/system/toolchain"
 )
 
-// scopeProbe is the fake exec/skills tool: it records what the bound
-// context carried when the gate let the call through — the sandbox scope,
-// the contact rules, and the builder marker — which is what a real runner
-// would have confined by.
+// scopeProbe is the fake exec/web tool: it records what the bound
+// context carried when the gate let the call through — the sandbox scope
+// and the contact rules — which is what a real runner would have confined
+// by.
 type scopeProbe struct {
 	name      string
 	sandboxed atomic.Bool
 	scope     atomic.Value // dservice.SandboxScope
 	rules     atomic.Value // valueobject.AccessRules
-	builder   atomic.Bool
 	workspace atomic.Value // string
 	ran       atomic.Bool
 }
@@ -46,7 +47,6 @@ func (p *scopeProbe) Schema() valueobject.ToolSchema {
 func (p *scopeProbe) Execute(ctx context.Context, _ entity.ToolCall, _ dservice.ToolEmitter) (dservice.ToolResult, error) {
 	p.ran.Store(true)
 	p.workspace.Store(dservice.WorkspaceDir(ctx))
-	p.builder.Store(dservice.SkillBuilderFrom(ctx))
 	if scope, ok := dservice.SandboxFrom(ctx); ok {
 		p.sandboxed.Store(true)
 		p.scope.Store(scope)
@@ -57,14 +57,14 @@ func (p *scopeProbe) Execute(ctx context.Context, _ entity.ToolCall, _ dservice.
 	return dservice.ToolResult{Text: "probe ok"}, nil
 }
 
-// buildScriptSvc asks for one scripted tool call per provider call and
+// sandboxScriptSvc asks for one scripted tool call per provider call and
 // answers plainly once the script runs out.
-type buildScriptSvc struct {
+type sandboxScriptSvc struct {
 	calls []struct{ name, input string }
 	at    atomic.Int32
 }
 
-func (s *buildScriptSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
+func (s *sandboxScriptSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) (entity.TextReply, error) {
 	var tr entity.TextReply
 	i := int(s.at.Add(1)) - 1
 	if i >= len(s.calls) {
@@ -89,25 +89,26 @@ func (s *buildScriptSvc) Send(_ context.Context, conv *aggregate.Conversation, _
 	return tr, nil
 }
 
-// manageVisibilityProbe is a stand-in for skill_manage: when the gate lets
-// it run, it reads the room's persisted history the way Manage does and
-// records whether an earlier step's exec call is already there with its
-// output — the same-turn evidence question.
-type manageVisibilityProbe struct {
+// webVisibilityProbe is a stand-in for a sandboxed room's web tool: when
+// the gate lets it run, it reads the room's persisted history the way a
+// tool that inspects the room would and records whether an earlier step's
+// exec call is already there with its output — the same-turn evidence
+// question.
+type webVisibilityProbe struct {
 	convs drepo.Conversation
 	found atomic.Bool
 	calls atomic.Int32
 }
 
-func (p *manageVisibilityProbe) Schema() valueobject.ToolSchema {
-	s, err := valueobject.NewToolSchema("skill_manage", "probe skill_manage", nil, true, enum.ToolPermissionAgent)
+func (p *webVisibilityProbe) Schema() valueobject.ToolSchema {
+	s, err := valueobject.NewToolSchema("web_search", "probe web_search", nil, true, enum.ToolPermissionAgent)
 	if err != nil {
 		panic(err)
 	}
 	return s
 }
 
-func (p *manageVisibilityProbe) Execute(ctx context.Context, _ entity.ToolCall, _ dservice.ToolEmitter) (dservice.ToolResult, error) {
+func (p *webVisibilityProbe) Execute(ctx context.Context, _ entity.ToolCall, _ dservice.ToolEmitter) (dservice.ToolResult, error) {
 	p.calls.Add(1)
 	msgs, err := p.convs.LoadAt(ctx, dservice.ConversationID(ctx), 0, 0)
 	if err != nil {
@@ -123,77 +124,60 @@ func (p *manageVisibilityProbe) Execute(ctx context.Context, _ entity.ToolCall, 
 	return dservice.ToolResult{Text: "probe ok"}, nil
 }
 
-// A builder's skill_manage in a later step of the same turn sees the exec
-// call an earlier step made: each call's result is patched into the store
-// before the next step's tools run, so the persisted history the manage
-// use case reads is already complete.
-func TestBuilderManageSeesEarlierStepCalls(t *testing.T) {
-	staging := t.TempDir()
-	convs := repoconversation.NewConversationRepository(t.TempDir())
-	execProbe := &scopeProbe{name: "exec"}
-	manageProbe := &manageVisibilityProbe{convs: convs}
-	driver := EnvironmentBundle{
-		WorkspaceStore: repoworkspace.NewLocal(),
-		DefaultRoot:    staging,
-		Tools: map[string]dservice.Tool{
-			"exec":         execProbe,
-			"skill_manage": manageProbe,
-		},
-	}
-	d := Deps{
+// sandboxRoomDeps builds the Deps a sandboxed automation room turns
+// under: the room's marks decide its allowlist, and the confinement —
+// built from facts for the project whose folder is workspace — resolves
+// its scope.
+func sandboxRoomDeps(t *testing.T, convs drepo.Conversation, workspace string) Deps {
+	return Deps{
 		Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       convs,
 		Config:      config.ConversationConfig{MaxTurnStep: 10},
-		ToolAllowlist: func(conv *aggregate.Conversation) ([]string, bool) {
-			if conv == nil || conv.Build().IsZero() {
-				return nil, false
-			}
-			return dservice.BuilderRoomTools, true
-		},
-		RoomScope: func(conv *aggregate.Conversation) (RoomScope, bool, error) {
-			if conv == nil || conv.Build().IsZero() {
-				return RoomScope{}, false, nil
-			}
-			return RoomScope{
-				Rules: valueobject.AccessRules{
-					Tools: []valueobject.AccessCategory{
-						valueobject.AccessReadWorkspace,
-						valueobject.AccessWriteWorkspace,
-						valueobject.AccessNetwork,
-					},
-					Folders:     []string{conv.Workspace()},
-					Runtimes:    []enum.Runtime{enum.RuntimeHarness},
-					MemoryScope: valueobject.MemoryScopeNone,
-					Guard:       valueobject.GuardRules{GuardCheckpoints: valueobject.NoGuardCheckpoints},
-				},
-				Sandbox: &dservice.SandboxScope{ReadWrite: []string{conv.Workspace()}},
-			}, true, nil
+		Confinement: testConfinement(t, "p_box", []string{workspace}),
+	}
+}
+
+// A sandboxed room's web tool in a later step of the same turn sees the
+// exec call an earlier step made: each call's result is patched into the
+// store before the next step's tools run, so the persisted history the
+// tool reads is already complete.
+func TestSandboxedRoomToolSeesEarlierStepCalls(t *testing.T) {
+	staging := t.TempDir()
+	convs := repoconversation.NewConversationRepository(t.TempDir())
+	execProbe := &scopeProbe{name: "exec"}
+	webProbe := &webVisibilityProbe{convs: convs}
+	driver := EnvironmentBundle{
+		WorkspaceStore: repoworkspace.NewLocal(),
+		DefaultRoot:    staging,
+		Tools: map[string]dservice.Tool{
+			"exec":       execProbe,
+			"web_search": webProbe,
 		},
 	}
+	d := sandboxRoomDeps(t, convs, staging)
 
-	conv := seedRoom(t, convs, "builder", "build a skill")
-	build, err := valueobject.NewSkillBuild(valueobject.SkillBuildOwner, "")
-	if err != nil {
+	conv := seedRoom(t, convs, "sandboxed", "run the job")
+	if err := conv.SetProject("p_box"); err != nil {
 		t.Fatal(err)
 	}
-	if err := conv.SetBuild(build); err != nil {
+	if err := conv.SetSandboxed(); err != nil {
 		t.Fatal(err)
 	}
 	conv.SetWorkspace(staging)
 
-	svc := &buildScriptSvc{calls: []struct{ name, input string }{
+	svc := &sandboxScriptSvc{calls: []struct{ name, input string }{
 		{"exec", `{"command":"printf 'exit 0'"}`},
-		{"skill_manage", `{"action":"create"}`},
+		{"web_search", `{"query":"probe"}`},
 	}}
-	if err := d.runTurn(t.Context(), "builder", conv, driver, nil, entity.Model{}, svc, nil, nil, valueobject.TurnOrigin{}); err != nil {
+	if err := d.runTurn(t.Context(), "sandboxed", conv, driver, nil, entity.Model{}, svc, nil, nil, valueobject.TurnOrigin{}); err != nil {
 		t.Fatal(err)
 	}
-	if manageProbe.calls.Load() == 0 {
-		t.Fatal("skill_manage never ran")
+	if webProbe.calls.Load() == 0 {
+		t.Fatal("web_search never ran")
 	}
-	if !manageProbe.found.Load() {
-		t.Fatal("skill_manage's LoadAt did not see the earlier step's exec call with its output")
+	if !webProbe.found.Load() {
+		t.Fatal("web_search's LoadAt did not see the earlier step's exec call with its output")
 	}
 }
 
@@ -208,10 +192,10 @@ func toolOutputs(conv *aggregate.Conversation) map[string]string {
 	return out
 }
 
-// A builder room's turn runs confined end to end: the file tools reach the
-// staging folder only, exec carries the sandbox scope, and the skill tools
-// pass the gate for the builder marker alone.
-func TestBuilderRoomTurnIsConfined(t *testing.T) {
+// A sandboxed room's turn binds its scope and allowlist end to end: the
+// file tools reach the staging folder only, exec carries the sandbox
+// scope, and an allowlisted tool runs with the room's workspace.
+func TestSandboxedRoomTurnBindsScopeAndAllowlist(t *testing.T) {
 	staging := t.TempDir()
 	outside := t.TempDir()
 	secret := filepath.Join(outside, "secret.txt")
@@ -230,7 +214,7 @@ func TestBuilderRoomTurnIsConfined(t *testing.T) {
 		t.Fatal(err)
 	}
 	execProbe := &scopeProbe{name: "exec"}
-	skillsProbe := &scopeProbe{name: "skills"}
+	webProbe := &scopeProbe{name: "web_search"}
 	driver := EnvironmentBundle{
 		WorkspaceStore: store,
 		DefaultRoot:    staging,
@@ -238,62 +222,41 @@ func TestBuilderRoomTurnIsConfined(t *testing.T) {
 			"write_file": writeTool,
 			"read_file":  readTool,
 			"exec":       execProbe,
-			"skills":     skillsProbe,
+			"web_search": webProbe,
 		},
 	}
 
+	confinement := testConfinement(t, "p_box", []string{staging})
+	confinement.Runtimes = func() []toolchain.Runtime {
+		return []toolchain.Runtime{{
+			Name: "python", Command: "python3",
+			Exe: refDir + "/python3", Bin: refDir + "/bin", Root: refDir,
+		}}
+	}
 	d := Deps{
 		Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 10},
-		ToolAllowlist: func(conv *aggregate.Conversation) ([]string, bool) {
-			if conv == nil || conv.Build().IsZero() {
-				return nil, false
-			}
-			return dservice.BuilderRoomTools, true
-		},
-		RoomScope: func(conv *aggregate.Conversation) (RoomScope, bool, error) {
-			if conv == nil || conv.Build().IsZero() {
-				return RoomScope{}, false, nil
-			}
-			return RoomScope{
-				Rules: valueobject.AccessRules{
-					Tools: []valueobject.AccessCategory{
-						valueobject.AccessReadWorkspace,
-						valueobject.AccessWriteWorkspace,
-						valueobject.AccessNetwork,
-					},
-					Folders:     []string{conv.Workspace()},
-					Runtimes:    []enum.Runtime{enum.RuntimeHarness},
-					MemoryScope: valueobject.MemoryScopeNone,
-					Guard:       valueobject.GuardRules{GuardCheckpoints: valueobject.NoGuardCheckpoints},
-				},
-				Sandbox: &dservice.SandboxScope{
-					ReadOnly:  []string{refDir},
-					ReadWrite: []string{conv.Workspace()},
-				},
-			}, true, nil
-		},
+		Confinement: confinement,
 	}
 
-	conv := seedRoom(t, d.Convs, "builder", "build a skill")
-	build, err := valueobject.NewSkillBuild(valueobject.SkillBuildOwner, "")
-	if err != nil {
+	conv := seedRoom(t, d.Convs, "sandboxed", "run the job")
+	if err := conv.SetProject("p_box"); err != nil {
 		t.Fatal(err)
 	}
-	if err := conv.SetBuild(build); err != nil {
+	if err := conv.SetSandboxed(); err != nil {
 		t.Fatal(err)
 	}
 	conv.SetWorkspace(staging)
 
-	svc := &buildScriptSvc{calls: []struct{ name, input string }{
+	svc := &sandboxScriptSvc{calls: []struct{ name, input string }{
 		{"write_file", `{"path":"out.txt","content":"hello"}`},
 		{"read_file", `{"path":"` + secret + `"}`},
 		{"exec", `{"command":"cat ` + secret + `"}`},
-		{"skills", `{}`},
+		{"web_search", `{"query":"probe"}`},
 	}}
-	if err := d.runTurn(t.Context(), "builder", conv, driver, nil, entity.Model{}, svc, nil, nil, valueobject.TurnOrigin{}); err != nil {
+	if err := d.runTurn(t.Context(), "sandboxed", conv, driver, nil, entity.Model{}, svc, nil, nil, valueobject.TurnOrigin{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -318,21 +281,22 @@ func TestBuilderRoomTurnIsConfined(t *testing.T) {
 		t.Fatal("exec ran without a bound SandboxScope")
 	}
 	scope, _ := execProbe.scope.Load().(dservice.SandboxScope)
-	if len(scope.ReadWrite) != 1 || scope.ReadWrite[0] != staging {
-		t.Fatalf("sandbox ReadWrite = %v, want [%s]", scope.ReadWrite, staging)
+	private := filepath.Join(confinement.StorageDir, "automation-sandbox", conv.ID())
+	if !slices.Equal(scope.ReadWrite, []string{private, staging}) {
+		t.Fatalf("sandbox ReadWrite = %v, want [private %s]", scope.ReadWrite, staging)
 	}
-	if len(scope.ReadOnly) != 1 || scope.ReadOnly[0] != refDir {
-		t.Fatalf("sandbox ReadOnly = %v, want [%s]", scope.ReadOnly, refDir)
+	if want := []string{refDir, refDir + "/python3"}; !slices.Equal(scope.ReadOnly, want) {
+		t.Fatalf("sandbox ReadOnly = %v, want %v", scope.ReadOnly, want)
 	}
 	if execProbe.workspace.Load() != staging {
 		t.Fatalf("exec workspace = %v, want %s", execProbe.workspace.Load(), staging)
 	}
 
-	// (d) skills passed the gate under the builder marker.
-	if !skillsProbe.ran.Load() || !skillsProbe.builder.Load() {
-		t.Fatal("skills did not run under the builder marker")
+	// (d) web_search passed the gate inside the room's allowlist.
+	if !webProbe.ran.Load() {
+		t.Fatal("web_search did not run inside the sandboxed allowlist")
 	}
-	if skillsProbe.workspace.Load() != staging {
-		t.Fatalf("skills workspace = %v, want %s", skillsProbe.workspace.Load(), staging)
+	if webProbe.workspace.Load() != staging {
+		t.Fatalf("web_search workspace = %v, want %s", webProbe.workspace.Load(), staging)
 	}
 }

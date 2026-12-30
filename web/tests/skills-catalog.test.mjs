@@ -24,10 +24,7 @@ const skill = (over = {}) => {
     source,
     group: SKILL_GROUP[source] || source,
     path: '/data/skills/release-notes/SKILL.md',
-    level: 'agent',
-    tracked: true,
-    changed: false,
-    changedCause: '',
+    digest: 'row-digest',
     ...over,
   };
 };
@@ -46,10 +43,7 @@ const page = (items, extra = {}) => {
     offset: extra.offset ?? 0,
     limit: extra.limit ?? 100,
     diagnostics: extra.diagnostics ?? [],
-    ...(extra.budget !== undefined ? { budget: extra.budget } : {}),
-    ...(extra.userSkills !== undefined ? { userSkills: extra.userSkills } : {}),
-    ...(extra.review !== undefined ? { review: extra.review } : {}),
-    ...(extra.reset !== undefined ? { reset: extra.reset } : {}),
+    learned: extra.learned ?? { dir: '/data/skills', count: 0 },
   };
 };
 
@@ -57,9 +51,7 @@ const detail = (over = {}) => ({
   name: 'release-notes',
   description: 'Use when writing release notes',
   source: 'nusashell',
-  group: 'learned',
   digest: 'd1',
-  level: 'agent',
   command: false,
   body: '',
   frontmatter: [],
@@ -99,7 +91,6 @@ const until = async (ok, message, ms = 1500) => {
 const button = (root, text) => [...root.querySelectorAll('button')].find((el) => el.textContent.trim() === text);
 const dialogButton = (text) => [...doc.querySelectorAll('dialog')].filter((d) => d.open)
   .flatMap((d) => [...d.querySelectorAll('button')]).find((el) => el.textContent.trim() === text);
-const submitMove = () => doc.querySelector('form').dispatchEvent(new Ev('submit', { bubbles: true }));
 const rowOf = (name) => [...doc.querySelectorAll('[data-windowed-row]')].find((el) => el.dataset.key === name);
 // Group headers are plain labels now: a div marked data-group-header,
 // never a button, in both the windowed list and the narrow page slice.
@@ -144,7 +135,6 @@ const viewport = (wide) => {
 
 const skillsApi = (table = {}) => mockApi({
   'GET /api/settings': {},
-  'GET /api/skill-changes': { data: [] },
   ...table,
 });
 
@@ -398,37 +388,24 @@ test('the search debounce does not fire after the page unmounts', async () => {
   assert.equal(calls.filter((c) => c.method === 'GET' && /[?&]q=alp/.test(c.url)).length, 0, 'the debounce fired after unmount');
 });
 
-test('S7 move and delete send the detail digest, never a digest off a list row', async () => {
-  // The row deliberately carries a digest field the contract says it does
-  // not have; if the page read it, the witness would be 'row-digest'.
+test('S7 delete sends the detail digest, never a digest off a list row', async () => {
+  // The row and the detail each carry a digest; the delete's witness is
+  // the detail read's — the file the owner is looking at.
   skillsApi({
     'GET /api/skills/release-notes': { data: detail({ digest: 'detail-digest' }) },
     'GET /api/skills': serveCatalog([skill({ digest: 'row-digest' })]),
-    'POST /api/skills/': [204, null],
     'DELETE /api/skills/': [204, null],
   });
   mount();
   await pickSkill('release-notes');
-  await until(() => button(doc.body, 'Change'), 'no change control');
-  button(doc.body, 'Change').click();
-  await until(() => doc.querySelector('[data-level="user"]'), 'the dialog did not open');
-  doc.querySelector('[data-level="user"]').click();
-  await until(() => !button(doc.body, 'Save changes').hasAttribute('disabled'), 'save stayed disabled');
-  submitMove();
-  await until(() => calls.some((c) => c.method === 'POST'), 'no move was sent');
-  assert.deepEqual(calls.find((c) => c.method === 'POST').body, { level: 'user', digest: 'detail-digest' });
-
-  // The move's catalog reload clears the rows until its page lands; the
-  // detail re-read that follows is the settle point — clicking Delete in
-  // the loading window would hit a button the reload is about to unmount.
-  const detailReads = () => calls.filter((c) => c.method === 'GET' && c.url === '/api/skills/release-notes').length;
-  await until(() => detailReads() === 2, 'the detail did not re-read after the move');
   await until(() => button(doc.body, 'Delete'), 'Delete missing');
   button(doc.body, 'Delete').click();
   await until(() => dialogButton('Delete'), 'the delete confirm did not open');
   dialogButton('Delete').click();
   await until(() => calls.some((c) => c.method === 'DELETE' && c.url.startsWith('/api/skills/')), 'no delete was sent');
-  assert.deepEqual(calls.find((c) => c.method === 'DELETE' && c.url.startsWith('/api/skills/')).body, { digest: 'detail-digest' });
+  const del = calls.find((c) => c.method === 'DELETE' && c.url.startsWith('/api/skills/'));
+  assert.equal(del.url, '/api/skills/release-notes');
+  assert.deepEqual(del.body, { digest: 'detail-digest' });
 });
 
 test('S8 a detail 404 falls the selection back to the first loaded row', async () => {

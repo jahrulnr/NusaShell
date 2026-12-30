@@ -138,21 +138,11 @@ type SendOptions struct {
 	// saves before their first event. Internal callers only; a public
 	// fusionId remains a new-room pick.
 	FusionFirstBinding bool
-	// SidekickOf opens the new room as the persistent sidekick of that lead
-	// room. An existing room ignores it.
-	SidekickOf string
-	// ReviewOf marks a new room as a skill review room for that scope; an
-	// existing room ignores it.
-	ReviewOf string
-	// Build marks a new room as a skill builder room (#318); an existing
-	// room ignores it.
-	Build valueobject.SkillBuild
-	// Sandboxed marks a new room as sandbox-confined (#395): every later
-	// turn runs inside the project's folders and the mark never comes
-	// off. An existing room must already carry the mark — a send that
-	// asks for confinement into an unmarked room refuses rather than
-	// running it unconfined.
-	Sandboxed bool
+	// Marks are the marks a new room opens with; an existing room ignores
+	// them, except that a confined send refuses a room that is not
+	// confined. A sidekick mark is claimed with the room, before its
+	// first turn renders.
+	Marks valueobject.RoomMarks
 	// Title names the room this send creates — a cross-thread spawn, for
 	// one — instead of the first-message default. An existing room
 	// ignores it.
@@ -538,7 +528,7 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 			}
 		}
 		if !fresh {
-			if err := d.bindSidekick(ctx, conv, &j.ProviderID, &j.ModelID, &j.Opts); err != nil {
+			if err := d.bindSide(ctx, conv, &j.ProviderID, &j.ModelID, &j.Opts); err != nil {
 				return err
 			}
 		}
@@ -591,7 +581,7 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 			return err
 		}
 		if conv.Environment() != enum.EnvironmentLocal {
-			f, _, err := d.roomFusion(ctx, conv.FusionID(), conv.SidekickOf())
+			f, err := d.roomFusion(ctx, conv.FusionID(), conv.Marks())
 			if err != nil {
 				return err
 			}
@@ -650,29 +640,24 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 				automationChanged = true
 			}
 		}
-		if fresh && j.Opts.ReviewOf != "" {
-			if err := conv.SetReviewOf(j.Opts.ReviewOf); err != nil {
-				return apperror.New(400, "invalid review room", err)
-			}
-		}
-		if fresh && !j.Opts.Build.IsZero() {
-			if err := conv.SetBuild(j.Opts.Build); err != nil {
-				return apperror.New(400, "invalid skill build room", err)
-			}
-		}
-		if j.Opts.Sandboxed {
-			switch {
-			case fresh:
-				if err := conv.SetSandboxed(); err != nil {
+		switch {
+		case fresh:
+			// The room's marks are claimed once, here: a confined mark
+			// keeps every later turn inside the project's folders and
+			// never comes off (#395); a sidekick mark binds the room to
+			// its lead before the first turn.
+			if err := conv.ClaimMarks(j.Opts.Marks); err != nil {
+				if j.Opts.Marks.Confined() {
 					return apperror.New(400, "invalid sandboxed room", err)
 				}
-			case !conv.Sandboxed():
-				// A sandboxed send may only continue a marked room: an
-				// existing room without the mark — restored, raced, or
-				// imported before it carried one — would run the turn
-				// unconfined, so the send refuses instead (#395).
-				return apperror.NewCoded(409, "room_sandboxed", "a sandboxed run needs a sandboxed room", nil)
+				return apperror.New(400, "invalid sidekick", err)
 			}
+		case j.Opts.Marks.Confined() && !conv.Marks().Confined():
+			// A sandboxed send may only continue a marked room: an
+			// existing room without the mark — restored, raced, or
+			// imported before it carried one — would run the turn
+			// unconfined, so the send refuses instead (#395).
+			return apperror.NewCoded(409, "room_sandboxed", "a sandboxed run needs a sandboxed room", nil)
 		}
 		extra, err := d.applyProject(ctx, conv)
 		if err != nil {
@@ -795,11 +780,6 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		if fresh {
 			if err := conv.SetPersona(j.Opts.Persona); err != nil {
 				return apperror.New(400, "invalid persona", err)
-			}
-			if j.Opts.SidekickOf != "" {
-				if err := conv.SetSidekickOf(j.Opts.SidekickOf); err != nil {
-					return apperror.New(400, "invalid sidekick", err)
-				}
 			}
 			if err := conv.SetFusion(j.Opts.Fusion); err != nil {
 				return RoomMoveError(err, "invalid fusion")
@@ -1007,8 +987,8 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		// Marked before the run so a turn that fails or is stopped still
 		// settles for the lead; the report pointer lands on every exit —
 		// success, failure, stop, panic — from the store the wait reads.
-		fact.sidekickTurn(factTurnID, user.Handoff().Set())
-		defer func() { fact.sidekickReport(context.WithoutCancel(ctx), d.Convs, convID) }()
+		fact.handoffTurn(factTurnID, user.Handoff().Set())
+		defer func() { fact.handoffReport(context.WithoutCancel(ctx), d.Convs, convID) }()
 		err = ex.run(ctx, d, convID, conv, driver, user, rt, onEvent, j.mailbox(), j.Opts.Origin, j.ModelID)
 		if ex.retireUnconditionally() {
 			ex.retire(d, convID, prevAgent, prevSession, conv)

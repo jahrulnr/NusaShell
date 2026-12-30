@@ -218,13 +218,10 @@ not-found view (`MissingView`).
   on approval. That Stop sits beside the sidekick's name, away from
   **Open**, and asks before it stops. Stop affects only that row’s process group or sidekick turn;
   a failed session stop keeps the live row and its error. An ended session
-  leaves the list. A fusion lead also gets a **Critic** row for the newest
-  review call the room holds — reviewing, reviewed, no review, or stopped —
-  naming the critic and showing a clock while it runs. **Open** navigates to a
-  read-only conversation backed by the lead room’s latest review, not another
-  model session. Selecting the status opens the live summary dialog without
-  leaving the lead; folding the tray keeps that dialog open. This is separate
-  from the owner’s Terminal tab.
+  leaves the list. A fusion lead whose critic has a room gets a **Critic** row
+  that is the same component with the critic's room: state, clock, **Stop**, and
+  **Open**. NusaBoss’s heartbeat room gets a **NusaBoss** row with **Back**, from
+  the `watchOf` its record carries. This is separate from the owner’s Terminal tab.
 - **The tray is one line until it is opened.** A single row shows as it is. Two
   or more fold into one line that names each kind, what needs the owner first;
   only the owner’s click makes the tray taller, and **Show less** or leaving

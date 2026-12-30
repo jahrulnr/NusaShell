@@ -4,6 +4,8 @@
 //
 // Segment kinds: text | reasoning | tool | steer | user | approval | plan | elicitation | resync.
 
+import { leadOf } from './fusions.js';
+
 // STEER_INPUT is the DTO field a user message carries when a client request
 // submitted it: the inputId of the turn.steer command that wrote it, or the
 // durable acceptance id an ordinary send carries. It is the request/acceptance
@@ -373,8 +375,12 @@ export function chatOrigin(chat) {
 // HANDOFF_TITLE is what a sidekick's line from its lead is, by kind.
 const HANDOFF_TITLE = { first: 'Handoff from the lead', next: 'Next handoff from the lead', update: 'Update from the lead' };
 
-// handoffTitle names a lead's brief on the sidekick's side.
+// handoffTitle names what a lead's handoff reads as on a side's thread: a
+// handoff carrying a checkpoint is the lead's review request; the rest are
+// its briefs.
 export function handoffTitle(handoff) {
+  const what = { plan: 'the plan', result: 'the result' }[handoff?.checkpoint];
+  if (what) return `Review request: ${what}`;
   return HANDOFF_TITLE[handoff?.kind] || 'From the lead';
 }
 
@@ -401,9 +407,10 @@ export function relayName(relay) {
 export function toolEnding(item) {
   if (!item) return { kind: 'ok', mark: 'ok', word: '', tone: '' };
   if (item.status === 'requested' || item.status === 'streaming') return { kind: 'running', mark: 'live', word: '', tone: '' };
-  // A review that failed answers normally so the lead goes on; the row still says
-  // that the owner got no review.
-  if (criticView(item)?.status === 'failed') return { kind: 'unreviewed', mark: 'warn', word: 'no review', tone: 'warn' };
+  // A review that failed or was stopped answers normally so the lead goes
+  // on; the row still says that the owner got no review.
+  const review = criticView(item)?.status;
+  if (review === 'failed' || review === 'stopped') return { kind: 'unreviewed', mark: 'warn', word: 'no review', tone: 'warn' };
   const close = closeStatus(item.output)?.close;
   if (close) {
     switch (close.kind) {
@@ -480,7 +487,7 @@ export function senderHead(origin, room) {
 }
 
 function handoffHead(handoff, room) {
-  const lead = handoff.id || room?.info?.sidekickOf || '';
+  const lead = handoff.id || leadOf(room?.info) || '';
   const detail = handoff.label ? atHandle(handoff.label) : (handoff.title || '');
   return {
     kind: 'handoff', icon: 'link', eyebrow: 'Fusion lead', name: handoffTitle(handoff),
@@ -1636,16 +1643,20 @@ export function toolSummary(name, input) {
   }
 }
 
-// CRITIC_TOOLS are the names a fusion lead's review call goes by: the tool's own
-// on a provider model, and the MCP name an agent gives it.
-const CRITIC_TOOLS = new Set(['critic', 'mcp__fusion__critic']);
+// CRITIC_TOOLS are the names a fusion lead's review calls go by: the tools
+// themselves on a provider model, and the MCP names an agent gives them.
+const CRITIC_TOOLS = new Set(['critic', 'critic_wait', 'mcp__fusion__critic', 'mcp__fusion__critic_wait']);
+const CRITIC_WAITS = new Set(['critic_wait', 'mcp__fusion__critic_wait']);
 
 // criticView reads a review call for its row and card, or null for any other
 // tool: what the row says, the message the critic got, and the review itself.
-// A call that failed or was released before the review ended says so — its own
-// result is a success, because the lead goes on without the review.
+// A call that failed, was stopped, or was released before the review ended
+// says so — its own result is a success, because the lead goes on without
+// the review. Stored calls from before the critic became a room carry no
+// `critic` row; the card links only the room an answer names.
 export function criticView(item) {
   if (!CRITIC_TOOLS.has(item?.name)) return null;
+  const wait = CRITIC_WAITS.has(item.name);
   let args = null;
   try { args = JSON.parse(item.input || '{}'); } catch { /* partial while streaming */ }
   let out = null;
@@ -1654,121 +1665,24 @@ export function criticView(item) {
   const asked = args?.checkpoint || /"checkpoint"\s*:\s*"(plan|result)"/.exec(item.input || '')?.[1] || '';
   const checkpoint = String(out?.checkpoint || asked || '');
   const what = { plan: 'the plan', result: 'the result' }[checkpoint] || '';
+  const subject = what || 'the work';
   const status = running ? 'running' : out?.status || (item.status === 'failed' ? 'refused' : '');
   let verb = what ? `Critic: ${what}` : 'Critic';
-  if (running) verb = what ? `Critic is reviewing ${what}` : 'Waiting for the critic';
-  else if (status === 'completed') verb = `Critic reviewed ${what || 'the work'}`;
-  else if (status === 'running') verb = `Critic is still reviewing ${what || 'the work'}`;
-  else if (status === 'failed') verb = `Critic could not review ${what || 'the work'}`;
+  if (running) verb = wait ? 'Waiting for the critic' : `Critic is reviewing ${subject}`;
+  else if (status === 'completed') verb = `Critic reviewed ${subject}`;
+  else if (status === 'running') verb = `Critic is still reviewing ${subject}`;
+  else if (status === 'failed') verb = `Critic could not review ${subject}`;
+  else if (status === 'stopped') verb = `The review of ${subject} was stopped`;
   return {
     verb, status, checkpoint,
     message: typeof args?.message === 'string' ? args.message : '',
     runtime: String(out?.runtime || ''),
     critique: String(out?.critique || ''),
-    cut: !!out?.critiqueCut,
+    error: String(out?.error || ''),
+    room: String(out?.critic?.id || ''),
     // An answer the row cannot read, such as a refusal, is shown as it came.
-    note: status === 'completed' || running ? '' : String(out?.error || (out ? '' : item.output) || ''),
+    note: status === 'completed' || status === 'running' || status === 'failed' || status === 'stopped' ? '' : String(out?.error || (out ? '' : item.output) || ''),
   };
-}
-
-// reviewScan counts latestReview passes (calls) and the rows each one looked
-// at (steps), so a test can prove a room that cannot show the Critic row never
-// scans: the composer renders on every key press (web/AGENTS.md → Data growth).
-export const reviewScan = { calls: 0, steps: 0 };
-
-// latestReview is the newest critic call the room holds, for the Critic row above
-// the composer, or null when there is none. state is 'running', 'completed',
-// 'failed' (no review came back), or 'stopped' (the turn ended under it). view is
-// criticView of that call; a call that only kept waiting takes its message and its
-// start from the call that began the review.
-//
-// The data is the review calls the room already has: the live turn's segments
-// first, then the stored messages — newest first, stopping at the first review
-// it needs, never flattening the room's history into transcript items.
-export function latestReview(room) {
-  reviewScan.calls++;
-  if (!room) return null;
-  const live = room.live || null;
-  const liveSegs = live?.segments || [];
-  const messages = room.messages || [];
-  const lastAssistant = messages.findLastIndex((m) => m?.role === 'assistant');
-  const turnRunning = !!(live && !live.terminal);
-
-  // reviewCalls walks the room's tool calls backwards: the live turn's
-  // segments, then each stored message's calls, the newest call of a message
-  // first.
-  function* reviewCalls() {
-    for (let i = liveSegs.length - 1; i >= 0; i--) {
-      const seg = liveSegs[i];
-      if (seg?.kind !== 'tool') continue;
-      reviewScan.steps++;
-      yield {
-        live: true, msgIndex: -1, message: null,
-        startedAt: typeof seg.at === 'number' && seg.at > 0 ? seg.at : 0,
-        item: {
-          id: seg.id, kind: 'tool', callId: seg.callId, name: seg.name, input: seg.input || '', output: seg.output || '',
-          status: seg.status || 'requested', at: typeof seg.at === 'number' ? seg.at : 0,
-        },
-      };
-    }
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const m = messages[i];
-      const calls = m?.toolCalls;
-      if (!calls?.length) continue;
-      for (let k = calls.length - 1; k >= 0; k--) {
-        const c = calls[k];
-        reviewScan.steps++;
-        const at = typeof c.calledAt === 'number' ? c.calledAt : Date.parse(c.calledAt || '');
-        yield {
-          live: false, msgIndex: i, message: m,
-          startedAt: Number.isFinite(at) && at > 0 ? at : 0,
-          item: {
-            id: `${m.id}:${c.id}`, kind: 'tool', callId: c.id, name: c.name,
-            input: typeof c.input === 'string' ? c.input : c.input ? JSON.stringify(c.input) : '',
-            output: c.output || '',
-            status: c.status === 'pending' ? 'pending' : c.status === 'failed' ? 'failed' : 'settled',
-            calledAt: c.calledAt || '',
-            turnEnd: m.finishReason === 'interrupted' ? 'stopped' : m.finishReason ? 'finished' : '',
-          },
-        };
-      }
-    }
-  }
-
-  const iter = reviewCalls();
-  let newest = null;
-  for (let n = iter.next(); !n.done; n = iter.next()) {
-    if (criticView(n.value.item)) { newest = n.value; break; }
-  }
-  if (!newest) return null;
-
-  // A call that only kept waiting takes its message, its checkpoint, and its
-  // start from the call that began the review.
-  let start = newest;
-  if (!criticView(newest.item).message) {
-    for (let n = iter.next(); !n.done; n = iter.next()) {
-      if (criticView(n.value.item)?.message) { start = n.value; break; }
-    }
-  }
-  const item = start === newest ? newest.item : { ...newest.item, input: start.item.input };
-  const view = criticView(item);
-
-  // The call belongs to the room's running turn when it is a live segment, or
-  // a call of the last stored assistant message while that turn runs.
-  const inTurn = turnRunning && (newest.live || newest.msgIndex === lastAssistant);
-  const waiting = item.status === 'requested' || item.status === 'streaming' || item.status === 'pending';
-  // The owner's stop: the live turn ended 408, or the stored message it left
-  // was sealed interrupted with the stop's own marker on the call.
-  const stoppedByOwner = newest.live
-    ? live?.terminal?.type === 'turn.failed' && live?.terminal?.payload?.status === 408
-    : newest.message?.finishReason === 'interrupted' && String(item.output || '').trim() === 'interrupted by user';
-  let state;
-  if (waiting) state = inTurn ? 'running' : 'stopped';
-  else if (view.status === 'running') state = inTurn ? 'running' : 'stopped';
-  else if (stoppedByOwner) state = 'stopped';
-  else if (view.status === 'completed') state = 'completed';
-  else state = 'failed';
-  return { id: item.id, item, view, state, startedAt: start.startedAt };
 }
 
 // ROOM_VERBS names the tools whose subject is another room, and the verb the

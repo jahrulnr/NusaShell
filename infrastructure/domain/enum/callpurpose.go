@@ -18,8 +18,6 @@ const (
 	CallPurposeTitle CallPurpose = "title"
 	// CallPurposeGuard is the guard's one judging call (ADR-0015 §4).
 	CallPurposeGuard CallPurpose = "guard"
-	// CallPurposeCritic is one provider leg of a fusion critic's review.
-	CallPurposeCritic CallPurpose = "critic"
 	// CallPurposeUtility is everything else — the default when a call
 	// carries no purpose tag.
 	CallPurposeUtility CallPurpose = "utility"
@@ -38,7 +36,7 @@ func (p CallPurpose) String() string { return string(p) }
 // ParseCallPurpose validates a stored or input purpose.
 func ParseCallPurpose(v string) (CallPurpose, bool) {
 	switch p := CallPurpose(v); p {
-	case CallPurposeTurn, CallPurposeCompact, CallPurposeKeepAlive, CallPurposeTitle, CallPurposeGuard, CallPurposeCritic, CallPurposeUtility,
+	case CallPurposeTurn, CallPurposeCompact, CallPurposeKeepAlive, CallPurposeTitle, CallPurposeGuard, CallPurposeUtility,
 		CallPurposeImage, CallPurposeVideo, CallPurposeSpeech, CallPurposeTranscription, CallPurposeMusic:
 		return p, true
 	}

@@ -407,7 +407,7 @@ func sidekickBrief(t *testing.T, convID, leadID string) *aggregate.Conversation 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := conv.SetSidekickOf(leadID); err != nil {
+	if err := conv.SetSideOf(enum.RoomSidekick, leadID); err != nil {
 		t.Fatal(err)
 	}
 	brief, err := entity.NewUserMessage(valueobject.UserInput{Text: "the brief", Handoff: &valueobject.Handoff{Kind: enum.HandoffFirst}})
@@ -447,20 +447,20 @@ func TestSidekickSettlementMarksHandoffTurn(t *testing.T) {
 	conv := sidekickBrief(t, "c_side", "c_lead")
 	f := newTurnFact(nil, "t_1", "c_side", "send", valueobject.TurnOrigin{}, nil)
 	f.loaded(t.Context(), conv, nil)
-	f.sidekickTurn("t_1", true)
+	f.handoffTurn("t_1", true)
 	reply := sidekickReply(t, conv, "report a")
 	msgs := conv.Messages()
 	convs := infoOnlyConvs{info: repository.ConversationInfo{MessageCount: len(msgs)}, hist: msgs}
-	f.sidekickReport(t.Context(), convs, "c_side")
-	if f.fact.SidekickTurnID != "t_1" {
-		t.Fatalf("SidekickTurnID = %q", f.fact.SidekickTurnID)
+	f.handoffReport(t.Context(), convs, "c_side")
+	if f.fact.HandoffTurnID != "t_1" {
+		t.Fatalf("HandoffTurnID = %q", f.fact.HandoffTurnID)
 	}
 	want := len(msgs) - 1 // the reply's index in history
-	if f.fact.SidekickReportSeq == nil || *f.fact.SidekickReportSeq != want {
-		t.Fatalf("SidekickReportSeq = %v, want %d — the reply's global seq", f.fact.SidekickReportSeq, want)
+	if f.fact.HandoffReportSeq == nil || *f.fact.HandoffReportSeq != want {
+		t.Fatalf("HandoffReportSeq = %v, want %d — the reply's global seq", f.fact.HandoffReportSeq, want)
 	}
-	if f.fact.SidekickReportID != reply.ID() {
-		t.Fatalf("SidekickReportID = %q, want %q", f.fact.SidekickReportID, reply.ID())
+	if f.fact.HandoffReportID != reply.ID() {
+		t.Fatalf("HandoffReportID = %q, want %q", f.fact.HandoffReportID, reply.ID())
 	}
 }
 
@@ -483,16 +483,16 @@ func TestSidekickSettlementReadsTheStoredWindow(t *testing.T) {
 	conv := sidekickBrief(t, "c_side", "c_lead")
 	f := newTurnFact(nil, "t_4", "c_side", "resume", valueobject.TurnOrigin{}, nil)
 	f.loaded(t.Context(), conv, nil)
-	f.sidekickTurn("t_4", true)
+	f.handoffTurn("t_4", true)
 	// MessageCount 105 puts the window's start at index 5; the reply sits
 	// at index 2 of the returned window, so its sequence is 7.
 	convs := infoOnlyConvs{info: repository.ConversationInfo{MessageCount: 105}, hist: []entity.Message{sealed, older, reply}}
-	f.sidekickReport(t.Context(), convs, "c_side")
-	if f.fact.SidekickReportSeq == nil || *f.fact.SidekickReportSeq != 7 {
-		t.Fatalf("SidekickReportSeq = %v, want 7 — the reply's index in history", f.fact.SidekickReportSeq)
+	f.handoffReport(t.Context(), convs, "c_side")
+	if f.fact.HandoffReportSeq == nil || *f.fact.HandoffReportSeq != 7 {
+		t.Fatalf("HandoffReportSeq = %v, want 7 — the reply's index in history", f.fact.HandoffReportSeq)
 	}
-	if f.fact.SidekickReportID != reply.ID() {
-		t.Fatalf("SidekickReportID = %q, want %q", f.fact.SidekickReportID, reply.ID())
+	if f.fact.HandoffReportID != reply.ID() {
+		t.Fatalf("HandoffReportID = %q, want %q", f.fact.HandoffReportID, reply.ID())
 	}
 }
 
@@ -507,16 +507,16 @@ func TestSidekickSettlementSilentTurnReportsNothing(t *testing.T) {
 	sidekickPrompt(t, conv, "the follow-up brief")
 	f := newTurnFact(nil, "t_2", "c_side", "send", valueobject.TurnOrigin{}, nil)
 	f.loaded(t.Context(), conv, nil)
-	f.sidekickTurn("t_2", true)
+	f.handoffTurn("t_2", true)
 	// ...and the turn ends without an assistant closing.
 	msgs := conv.Messages()
 	convs := infoOnlyConvs{info: repository.ConversationInfo{MessageCount: len(msgs)}, hist: msgs}
-	f.sidekickReport(t.Context(), convs, "c_side")
-	if f.fact.SidekickTurnID != "t_2" {
-		t.Fatalf("SidekickTurnID = %q", f.fact.SidekickTurnID)
+	f.handoffReport(t.Context(), convs, "c_side")
+	if f.fact.HandoffTurnID != "t_2" {
+		t.Fatalf("HandoffTurnID = %q", f.fact.HandoffTurnID)
 	}
-	if f.fact.SidekickReportSeq != nil || f.fact.SidekickReportID != "" {
-		t.Fatalf("report mark = seq %v id %q; a silent turn must report nothing", f.fact.SidekickReportSeq, f.fact.SidekickReportID)
+	if f.fact.HandoffReportSeq != nil || f.fact.HandoffReportID != "" {
+		t.Fatalf("report mark = seq %v id %q; a silent turn must report nothing", f.fact.HandoffReportSeq, f.fact.HandoffReportID)
 	}
 }
 
@@ -533,14 +533,14 @@ func TestSidekickSettlementContinuationKeepsOwnReport(t *testing.T) {
 	// names the handoff's last closing reply — the partial one.
 	f := newTurnFact(nil, "t_3", "c_side", "resume", valueobject.TurnOrigin{}, nil)
 	f.loaded(t.Context(), conv, nil)
-	f.sidekickTurn("t_3", true)
-	f.sidekickReport(t.Context(), convs, "c_side")
+	f.handoffTurn("t_3", true)
+	f.handoffReport(t.Context(), convs, "c_side")
 	want := len(msgs) - 1
-	if f.fact.SidekickReportSeq == nil || *f.fact.SidekickReportSeq != want {
-		t.Fatalf("SidekickReportSeq = %v, want %d — the handoff's partial reply %q", f.fact.SidekickReportSeq, want, partial.ID())
+	if f.fact.HandoffReportSeq == nil || *f.fact.HandoffReportSeq != want {
+		t.Fatalf("HandoffReportSeq = %v, want %d — the handoff's partial reply %q", f.fact.HandoffReportSeq, want, partial.ID())
 	}
-	if f.fact.SidekickReportID != partial.ID() {
-		t.Fatalf("SidekickReportID = %q, want the partial reply %q", f.fact.SidekickReportID, partial.ID())
+	if f.fact.HandoffReportID != partial.ID() {
+		t.Fatalf("HandoffReportID = %q, want the partial reply %q", f.fact.HandoffReportID, partial.ID())
 	}
 
 	// A resume that writes its own report names that one.
@@ -549,14 +549,14 @@ func TestSidekickSettlementContinuationKeepsOwnReport(t *testing.T) {
 	convs = infoOnlyConvs{info: repository.ConversationInfo{MessageCount: len(msgs)}, hist: msgs}
 	f2 := newTurnFact(nil, "t_4", "c_side", "resume", valueobject.TurnOrigin{}, nil)
 	f2.loaded(t.Context(), conv, nil)
-	f2.sidekickTurn("t_4", true)
-	f2.sidekickReport(t.Context(), convs, "c_side")
+	f2.handoffTurn("t_4", true)
+	f2.handoffReport(t.Context(), convs, "c_side")
 	want = len(msgs) - 1
-	if f2.fact.SidekickReportSeq == nil || *f2.fact.SidekickReportSeq != want {
-		t.Fatalf("SidekickReportSeq = %v, want %d — the continuation's own reply %q", f2.fact.SidekickReportSeq, want, own.ID())
+	if f2.fact.HandoffReportSeq == nil || *f2.fact.HandoffReportSeq != want {
+		t.Fatalf("HandoffReportSeq = %v, want %d — the continuation's own reply %q", f2.fact.HandoffReportSeq, want, own.ID())
 	}
-	if f2.fact.SidekickReportID != own.ID() {
-		t.Fatalf("SidekickReportID = %q, want %q", f2.fact.SidekickReportID, own.ID())
+	if f2.fact.HandoffReportID != own.ID() {
+		t.Fatalf("HandoffReportID = %q, want %q", f2.fact.HandoffReportID, own.ID())
 	}
 }
 
@@ -569,9 +569,9 @@ func TestSidekickSettlementSkipsUnpromptedTurns(t *testing.T) {
 	f.loaded(t.Context(), conv, nil)
 	convs := infoOnlyConvs{info: repository.ConversationInfo{MessageCount: 3, ActiveCount: 3}}
 	// prompted=false: the same aggregate, a turn that is not the handoff's.
-	f.sidekickTurn("t_1", false)
-	f.sidekickReport(t.Context(), convs, "c_side")
-	if f.fact.SidekickTurnID != "" || f.fact.SidekickReportSeq != nil || f.fact.SidekickReportID != "" {
+	f.handoffTurn("t_1", false)
+	f.handoffReport(t.Context(), convs, "c_side")
+	if f.fact.HandoffTurnID != "" || f.fact.HandoffReportSeq != nil || f.fact.HandoffReportID != "" {
 		t.Fatal("an unprompted turn marked the sidekick settlement")
 	}
 	// An ordinary room never marks, prompted or not.
@@ -581,9 +581,9 @@ func TestSidekickSettlementSkipsUnpromptedTurns(t *testing.T) {
 	}
 	f2 := newTurnFact(nil, "t_2", "c_plain", "send", valueobject.TurnOrigin{}, nil)
 	f2.loaded(t.Context(), plain, nil)
-	f2.sidekickTurn("t_2", true)
-	f2.sidekickReport(t.Context(), convs, "c_plain")
-	if f2.fact.SidekickTurnID != "" {
+	f2.handoffTurn("t_2", true)
+	f2.handoffReport(t.Context(), convs, "c_plain")
+	if f2.fact.HandoffTurnID != "" {
 		t.Fatal("an ordinary room marked the sidekick settlement")
 	}
 }

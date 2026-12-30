@@ -5,36 +5,16 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
-// ListDeps are the reads the Skills page joins. The catalog, the ownership
-// rows, and the changes still pending — an apply in flight, or one a crash
-// left — are each read once — the join lives in
-// memory. Folders, when set, is read once beside them so a name live in
-// another workspace is stale here too. The catalog read covers every
-// workspace root without repeating the fixed roots.
+// ListDeps are the reads the Skills page joins: the effective catalog and
+// the learned root's own report. Both are read once per page.
 type ListDeps struct {
-	Catalog   repository.Skills
-	Ownership repository.SkillOwnership
-	Proposals repository.SkillProposals
-	Folders   SkillFolders
-	// Writer renders a pending create's document, so a leftover of the loop's
-	// own write reads as open. Nil means no file is read that way.
-	Writer repository.SkillWriter
-	// Budget is the learned-skill byte budget — the owner's
-	// skills.catalog_max_bytes, the value validation and apply enforce. The page
-	// reports what the learned rows it shows leave of it.
-	Budget int
-	// Deletions drops the ownership rows of learned skills whose files were
-	// deleted outside NusaShell before the page joins; nil skips the cleanup.
-	Deletions repository.SkillDeletions
-	// Library is the shared write gate the cleanup runs under; nil runs it
-	// ungated.
-	Library *LibraryWrites
+	Catalog repository.Skills
+	Learned repository.LearnedSkills
 }
 
 // SkillRow is one line of the Skills page.
@@ -47,110 +27,42 @@ type SkillRow struct {
 	// learned, owner, builtin, or plugin — derived by enum.SkillRoot.Group.
 	Group string
 	Path  string
-	// Digest is the digest of the whole file on disk — the bytes the page is
-	// showing the owner, and the ones MoveLevel compares a move against.
+	// Digest is the digest of the whole SKILL.md on disk — the bytes the
+	// page is showing the owner, and the one a delete must send back.
 	Digest string
-	// Level is who may change the skill now, user or agent: the row's level
-	// while the row describes the file on disk, user otherwise (see
-	// aggregate.SkillStandingOf). A skill with no ownership row is the
-	// owner's, and a row never speaks for an entry of another root: a
-	// builtin, global or workspace file is the owner's whatever a doctored
-	// or stale row says, because the loop cannot write it there.
-	Level string
-	// Tracked reports that an ownership row exists for the skill.
-	Tracked bool
-	// Changed is true exactly when ChangedCause is not empty: the file is
-	// not the one the row describes, so the row's level no longer applies.
-	Changed bool
-	// ChangedCause is empty when Changed is false. When Changed is true it
-	// is one of the two contract sentences: the loop wrote the file and the
-	// change was not recorded, or the file changed since the row was written.
-	ChangedCause string
 }
 
-// SkillCatalogBudget is what the page says about the learned-skill byte budget.
-// Limit is the owner's, Used what the learned rows on the page count toward it,
-// and Remaining what is left. A zero Limit means the owner set none: the
-// validator then refuses every draft, and the page says so instead of showing a
-// remainder against a budget that does not exist.
-type SkillCatalogBudget struct {
-	Limit     int
-	Used      int
-	Remaining int
-}
-
-// SkillPage is the whole page: every live catalog row joined with its level,
-// sorted by group rank then name, plus the catalog's own diagnostics, one
-// for each ownership row whose file no longer reads as a skill, the learned-skill
-// byte budget as the rows shown leave it, and how many rows are the owner's own
-// skills — listed, but not counted toward the budget.
+// SkillPage is the whole page: every live catalog row, sorted by group rank
+// then name, plus the catalog's own diagnostics and the learned root's
+// report.
 type SkillPage struct {
 	Rows        []SkillRow
 	Diagnostics []string
-	Catalog     SkillCatalogBudget
-	UserSkills  int
+	Learned     LearnedInfo
 }
 
-// List joins the page. A failed read fails the page: a half-joined list would
-// show levels or counts the owner would act on as if they were true.
+// List joins the page. A failed read fails the page: a half-joined list
+// would show rows the owner would act on as if they were true.
 func List(ctx context.Context, deps ListDeps, workspace string) (SkillPage, error) {
-	catalog, taken, err := catalogView(ctx, deps.Catalog, deps.Folders, workspace)
+	catalog, err := deps.Catalog.List(ctx, workspace)
 	if err != nil {
 		return SkillPage{}, err
 	}
-	rows, err := deps.Ownership.List(ctx)
+	learned, err := learnedInfo(ctx, deps.Learned)
 	if err != nil {
 		return SkillPage{}, err
 	}
-	pending, err := deps.Proposals.Pending(ctx)
-	if err != nil {
-		return SkillPage{}, err
-	}
-	// An applying row's file is the loop's write too — the page names it the
-	// same way a pending leftover is named while recovery settles it.
-	applying, err := deps.Proposals.Applying(ctx, recordedChangesScan)
-	if err != nil {
-		return SkillPage{}, err
-	}
-	open := append(pending, applying...)
-	state, err := newLearnedState(catalog.Skills, rows, taken).withOwnDocs(deps.Writer, open)
-	if err != nil {
-		return SkillPage{}, err
-	}
-	page := SkillPage{Rows: make([]SkillRow, 0, len(catalog.Skills)), Diagnostics: catalog.Diagnostics}
+	page := SkillPage{Rows: make([]SkillRow, 0, len(catalog.Skills)), Diagnostics: catalog.Diagnostics, Learned: learned}
 	for _, s := range catalog.Skills {
-		standing := aggregate.SkillStanding{Level: enum.SkillLevelUser}
-		if s.Source == string(enum.SkillRootNusashell) {
-			standing = aggregate.SkillStandingOf(state.rows[s.Name], s.Digest)
-		}
 		page.Rows = append(page.Rows, SkillRow{
-			Name:         s.Name,
-			Command:      s.Command,
-			Description:  s.Description,
-			Source:       s.Source,
-			Group:        string(enum.SkillRoot(s.Source).Group()),
-			Path:         s.Path,
-			Digest:       s.Digest,
-			Level:        string(standing.Level),
-			Tracked:      standing.Tracked,
-			Changed:      standing.Changed,
-			ChangedCause: skillChangedCause(standing, s.Name, open, state.own),
+			Name:        s.Name,
+			Command:     s.Command,
+			Description: s.Description,
+			Source:      s.Source,
+			Group:       string(enum.SkillRoot(s.Source).Group()),
+			Path:        s.Path,
+			Digest:      s.Digest,
 		})
-	}
-	// A row whose file no longer reads as a skill is listed nowhere else, and
-	// the owner could not see that the loop still holds the name. Only a name
-	// no skill carries counts: a builtin, global, or workspace file of the
-	// same name, including one in another workspace folder, is the live
-	// skill, and the validator refuses that name either way.
-	var orphans []string
-	for _, name := range learnedNames(rows) {
-		if _, carried := taken[name]; !carried {
-			orphans = append(orphans, name)
-		}
-	}
-	sort.Strings(orphans)
-	for _, name := range orphans {
-		page.Diagnostics = append(page.Diagnostics, fmt.Sprintf("the name %q is still owned by the loop, but its file no longer reads as a skill", name))
 	}
 	// The catalog port does not promise an order; the page and its tests get
 	// one anyway: group rank, then name, so a page is never a mix of groups
@@ -162,31 +74,13 @@ func List(ctx context.Context, deps ListDeps, workspace string) (SkillPage, erro
 		}
 		return a.Name < b.Name
 	})
-	// Only learned rows count toward the budget — the same rule the validator
-	// applies — so the remainder the page shows is the one the next draft is
-	// judged against. The owner's own rows are counted apart, not budgeted.
-	used := 0
-	for _, r := range page.Rows {
-		used += aggregate.LearnedCatalogBytes(enum.SkillRoot(r.Source), r.Name, r.Description)
-		if enum.SkillRoot(r.Source) != enum.SkillRootNusashell {
-			page.UserSkills++
-		}
-	}
-	page.Catalog = SkillCatalogBudget{Limit: deps.Budget, Used: used, Remaining: max(0, deps.Budget-used)}
 	return page, nil
 }
 
-// The two sentences a skills row may write in changedCause. The loop sentence
-// is the same fact staleCause uses when the file is the loop's own leftover.
-const (
-	changedCauseLoop = "the loop wrote this skill's file, but the change was not recorded"
-	changedCauseRow  = "the skill's file changed since its row was written"
-)
-
 // ReadDeps are the reads one skill preview needs on top of the page join:
-// the same ListDeps List uses — so the row's level is the projection the
-// list endpoint reports, not a second rule — plus the resource port that
-// lists the resolved directory's tree.
+// the same ListDeps List uses — so the row is the projection the list
+// endpoint reports — plus the resource port that lists the resolved
+// directory's tree.
 type ReadDeps struct {
 	ListDeps
 	Resources repository.SkillResources
@@ -205,8 +99,7 @@ type SkillDetail struct {
 }
 
 // ReadSkill answers one skill's preview. The row comes from the same join
-// List runs, so level, tracked, and changed mean exactly what the list
-// shows; a name the catalog does not carry is not found. Reading writes
+// List runs; a name the catalog does not carry is not found. Reading writes
 // nothing.
 func ReadSkill(ctx context.Context, deps ReadDeps, workspace, name string) (SkillDetail, error) {
 	page, err := List(ctx, deps.ListDeps, workspace)
@@ -282,35 +175,4 @@ func ReadSkillFile(ctx context.Context, deps ReadDeps, workspace, name, path str
 		return SkillFileRead{}, err
 	}
 	return SkillFileRead{Path: node.Path, Content: content}, nil
-}
-
-// skillChangedCause is empty exactly when the row still describes the file.
-// A changed file that is the loop's unrecorded write takes that sentence;
-// every other change takes the row sentence and does not say who edited it.
-func skillChangedCause(standing aggregate.SkillStanding, name string, pending []*aggregate.SkillProposal, own map[string]bool) string {
-	if !standing.Changed {
-		return ""
-	}
-	for _, p := range pending {
-		if p.Name() == name && own[p.ID()] {
-			return changedCauseLoop
-		}
-	}
-	return changedCauseRow
-}
-
-// learnedNow reads the catalog and the ownership rows once and joins them the way
-// the page and the queue do, so a decision is judged by the rule the owner sees.
-// pending is the proposals the caller is judging; each create among them is
-// checked for the loop's own leftover.
-func learnedNow(ctx context.Context, skills repository.Skills, folders SkillFolders, owners repository.SkillOwnership, writer repository.SkillWriter, workspace string, pending []*aggregate.SkillProposal) (learnedState, error) {
-	catalog, taken, err := catalogView(ctx, skills, folders, workspace)
-	if err != nil {
-		return learnedState{}, err
-	}
-	rows, err := owners.List(ctx)
-	if err != nil {
-		return learnedState{}, err
-	}
-	return newLearnedState(catalog.Skills, rows, taken).withOwnDocs(writer, pending)
 }

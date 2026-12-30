@@ -117,6 +117,34 @@ func TestAgentV2ChunksThenWholeMessageKeepOnePart(t *testing.T) {
 	}
 }
 
+func TestAgentAdjacentNamedMessagesKeepTheirBoundary(t *testing.T) {
+	var events []event.TurnEvent
+	sink := newTelemetrySink(&events)
+	sink.update(telemetryUpdate(t, `{"sessionUpdate":"agent_message_chunk","messageId":"first","content":{"type":"text","text":"First "}}`))
+	sink.update(telemetryUpdate(t, `{"sessionUpdate":"agent_message_chunk","messageId":"first","content":{"type":"text","text":"update."}}`))
+	sink.update(telemetryUpdate(t, `{"sessionUpdate":"agent_message_chunk","messageId":"second","content":{"type":"text","text":"Second"}}`))
+	sink.update(telemetryUpdate(t, `{"sessionUpdate":"agent_message","messageId":"second","content":[{"type":"text","text":"Second update."}]}`))
+	msg := v2FinishMessage(t, sink)
+	want := "First update.\n\nSecond update."
+	if msg.Content() != want {
+		t.Fatalf("content = %q, want %q", msg.Content(), want)
+	}
+	var streamed string
+	for _, delta := range v2EventTexts(events, enum.TurnEventDelta) {
+		streamed += delta
+	}
+	if streamed != want {
+		t.Fatalf("streamed = %q, want %q", streamed, want)
+	}
+	var stored string
+	for _, part := range v2PartsOfKind(msg, entity.MessagePartText) {
+		stored += part.Text
+	}
+	if stored != want {
+		t.Fatalf("parts = %q, want %q", stored, want)
+	}
+}
+
 func TestAgentV2ThoughtUpsertsShareOneReasoningPart(t *testing.T) {
 	var events []event.TurnEvent
 	sink := newTelemetrySink(&events)

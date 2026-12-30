@@ -23,20 +23,17 @@ func retainedLookup(t *testing.T, app *App, rooms *fakeRooms, detachedAt time.Ti
 	t.Helper()
 	rooms.add("c_side", enum.RoleUser, "handoff")
 	rooms.add("c_side", enum.RoleAssistant, "final handoff")
-	info := drepo.ConversationInfo{
-		ID:                 "c_side",
-		Label:              "fox",
-		Title:              "Detached handoff",
-		SidekickOf:         "c_self",
-		ProjectID:          "p1",
-		MessageCount:       2,
-		SidekickDetachedAt: detachedAt,
-	}
-	app.UseRetainedSidekicks(func(_ context.Context, lead, id string) (drepo.ConversationInfo, error) {
+	info := drepo.ConversationInfo{ID: "c_side",
+		Label:          "fox",
+		Title:          "Detached handoff",
+		ProjectID:      "p1",
+		MessageCount:   2,
+		SideDetachedAt: detachedAt, Marks: valueobject.RoomMarks{SidekickOf: "c_self"}}
+	app.UseRetainedSides(func(_ context.Context, lead, id string) (drepo.ConversationInfo, error) {
 		if calls != nil {
 			*calls++
 		}
-		if id != info.ID || !info.RetainedSidekickFor(lead, time.Now().UTC()) {
+		if id != info.ID || !info.RetainedSideFor(lead, time.Now().UTC()) {
 			return drepo.ConversationInfo{}, apperror.NewNotFoundError("conversation "+id, nil)
 		}
 		return info, nil
@@ -80,9 +77,10 @@ func TestRetainedSidekickFallbackRefusesExpiryOtherLeadScopedAndLabels(t *testin
 		t.Fatalf("other-lead lookup count = %d, want the exact hook consulted once", calls)
 	}
 
-	expired := drepo.ConversationInfo{ID: "c_expired", SidekickOf: "c_self", SidekickDetachedAt: now.Add(-valueobject.SidekickRetention)}
-	app.UseRetainedSidekicks(func(_ context.Context, lead, id string) (drepo.ConversationInfo, error) {
-		if id == expired.ID && expired.RetainedSidekickFor(lead, now) {
+	expired := drepo.ConversationInfo{ID: "c_expired",
+		SideDetachedAt: now.Add(-valueobject.SideRetention), Marks: valueobject.RoomMarks{SidekickOf: "c_self"}}
+	app.UseRetainedSides(func(_ context.Context, lead, id string) (drepo.ConversationInfo, error) {
+		if id == expired.ID && expired.RetainedSideFor(lead, now) {
 			return expired, nil
 		}
 		return drepo.ConversationInfo{}, apperror.NewNotFoundError("conversation "+id, nil)

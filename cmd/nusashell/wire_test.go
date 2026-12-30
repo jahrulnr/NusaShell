@@ -72,27 +72,21 @@ func TestComposeRejectsEmptyWorkspaceRoot(t *testing.T) {
 	}
 }
 
-func TestExistingLearnedRootIsSweptInObserveWithoutBeingCreated(t *testing.T) {
+// The learned root is created at start so the agents' file tools always
+// find it; the sweep of interrupted deletes and resets belongs to the
+// store's constructor, covered in infrastructure/repository/skill.
+func TestLearnedSkillRootIsCreated(t *testing.T) {
 	storage := t.TempDir()
-	if got, err := learnedSkillRoot("observe", storage); err != nil || got != filepath.Join(storage, "skills") {
-		t.Fatalf("missing root = %q, %v", got, err)
-	}
-	if _, err := os.Stat(filepath.Join(storage, "skills")); !os.IsNotExist(err) {
-		t.Fatalf("observe created the learned root: %v", err)
-	}
-	skillDir := filepath.Join(storage, "skills", "demo")
-	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+	got, err := learnedSkillRoot(storage)
+	if err != nil {
 		t.Fatal(err)
 	}
-	orphan := filepath.Join(skillDir, ".skill-orphan")
-	if err := os.WriteFile(orphan, []byte("partial"), 0o644); err != nil {
-		t.Fatal(err)
+	if got != filepath.Join(storage, "skills") {
+		t.Fatalf("learned root = %q", got)
 	}
-	if _, err := learnedSkillRoot("observe", storage); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
-		t.Fatalf("observe left the orphan temp: %v", err)
+	info, err := os.Stat(got)
+	if err != nil || !info.IsDir() {
+		t.Fatalf("learned root missing: %v", err)
 	}
 }
 
@@ -100,7 +94,6 @@ func TestComposeInstallsAndRegistersSkills(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	cfg := config.NewConfig()
 	cfg.Storage.Dir = t.TempDir()
-	cfg.Skills.Improvement = "off"
 	eng := composeTest(t, cfg, nil, "", t.TempDir(), testCredentials{})
 	t.Cleanup(func() { eng.conversations.Shutdown(t.Context()); eng.logger.Close() })
 	if eng.boardRepo == nil || eng.boardFiles == nil {
@@ -128,21 +121,23 @@ func TestComposeInstallsAndRegistersSkills(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(cfg.Storage.Dir, "skills")); !os.IsNotExist(err) {
-		t.Fatalf("off created the learned skill root: %v", err)
+	// The learned root is always created at start — agents write it with
+	// their own file tools.
+	if info, err := os.Stat(filepath.Join(cfg.Storage.Dir, "skills")); err != nil || !info.IsDir() {
+		t.Fatalf("learned skill root missing: %v", err)
 	}
-	off := eng.skillSurface("/srv/root")
-	if off.Hook == nil || off.Page.Catalog == nil || off.Page.Ownership == nil || off.Page.Proposals == nil || off.Page.Decisions == nil || off.Page.Deletions == nil || off.Page.Writer == nil || off.Page.Budget == nil {
-		t.Fatalf("off surface = %+v, want the always-mounted admin page and finished-turn gate", off)
+	surface := eng.skillSurface()
+	if surface.Catalog == nil || surface.Learned == nil || surface.Resources == nil {
+		t.Fatalf("skill surface = %+v, want catalog, learned, and resources", surface)
 	}
 	const mediaGeneration = "media-generation"
-	entry, _, err := off.Page.Catalog.Read(t.Context(), "", mediaGeneration)
+	entry, _, err := surface.Catalog.Read(t.Context(), "", mediaGeneration)
 	if err != nil || entry.Source != "builtin" {
 		t.Fatalf("read %s = %+v, %v; want a builtin skill", mediaGeneration, entry, err)
 	}
 	for _, reference := range []string{"photography", "commercial-visuals", "photo-editing", "illustration-and-diagrams", "video", "music", "nusashell-tools"} {
 		path := "references/" + reference + ".md"
-		if text, err := off.Page.Resources.ReadResource(t.Context(), "", mediaGeneration, path); err != nil || strings.TrimSpace(text) == "" {
+		if text, err := surface.Resources.ReadResource(t.Context(), "", mediaGeneration, path); err != nil || strings.TrimSpace(text) == "" {
 			t.Fatalf("read %s/%s = %q, %v; want a nonempty reference", mediaGeneration, path, text, err)
 		}
 	}
@@ -152,31 +147,6 @@ func TestComposeInstallsAndRegistersSkills(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(cfg.Storage.Dir, "runtimes", "bin", launcher)); err != nil {
 		t.Fatal(err)
-	}
-}
-
-// An explicit catalog_max_bytes of 0 is the owner's "no budget": the
-// normalizer must not rewrite it to the absent-leaf default, and the zero
-// must reach both the engine and the admin surface unchanged.
-func TestExplicitZeroBudgetReachesTheSurface(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	cfg, err := config.Validate([]byte(`{"skills":{"catalog_max_bytes":0}}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Skills.CatalogBudget() != 0 {
-		t.Fatalf("explicit zero normalized to %d, want 0 (no budget)", cfg.Skills.CatalogBudget())
-	}
-	cfg.Storage.Dir = t.TempDir()
-	configPath := writeConfigForTest(t, cfg)
-	eng := composeTest(t, cfg, nil, configPath, t.TempDir(), testCredentials{})
-	t.Cleanup(func() { eng.conversations.Shutdown(t.Context()); eng.logger.Close() })
-	surface := eng.skillSurface("/srv/root")
-	if surface.Page.Budget == nil {
-		t.Fatal("admin page has no live budget reader")
-	}
-	if got := surface.Page.Budget(); got != 0 {
-		t.Fatalf("admin page budget = %d, want fail-closed 0", got)
 	}
 }
 
@@ -199,7 +169,6 @@ func TestComposeWiresTheOwnerProfileBesideTheConfig(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	cfg := config.NewConfig()
 	cfg.Storage.Dir = t.TempDir()
-	cfg.Skills.Improvement = "off"
 	confDir := t.TempDir()
 	eng := composeTest(t, cfg, nil, filepath.Join(confDir, "config.json"), t.TempDir(), testCredentials{})
 	t.Cleanup(func() { eng.conversations.Shutdown(t.Context()); eng.logger.Close() })
@@ -316,7 +285,6 @@ func TestAnnounceWritesBroadcastsStoreNotices(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	cfg := config.NewConfig()
 	cfg.Storage.Dir = t.TempDir()
-	cfg.Skills.Improvement = "off"
 	configPath := writeConfigForTest(t, cfg)
 	eng := composeTest(t, cfg, nil, configPath, t.TempDir(), testCredentials{})
 	t.Cleanup(func() { eng.conversations.Shutdown(t.Context()); eng.logger.Close() })

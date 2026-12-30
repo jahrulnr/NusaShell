@@ -56,6 +56,25 @@ const button = (label) => [...doc.querySelectorAll('button')].find((el) => el.ge
   || el.textContent.trim() === label);
 const text = () => doc.body.textContent;
 const tile = () => [...doc.querySelectorAll('section')].find((el) => el.textContent.includes('Optimus'));
+const dialogButton = (label) => [...doc.querySelectorAll('dialog button')].find((el) => el.textContent.trim() === label);
+
+// The 412 refusal contract: code computer_install_requirements with the
+// requirement object the dialog renders, exactly as the Go Problem
+// extras spell it.
+const REQUIREMENT = {
+  name: 'Microsoft Visual C++ Redistributable (x64)',
+  guidance: "On the Windows computer running NusaShell, run Microsoft's x64 installer and approve the administrator prompt. On a managed computer, ask your IT administrator to install it.",
+  url: 'https://aka.ms/vc14/vc_redist.x64.exe',
+};
+const LINUX_REQUIREMENT = {
+  name: 'glibc 2.39 or later',
+  guidance: 'On the Linux computer running NusaShell, upgrade to a distribution release that includes glibc 2.39 or later, or ask your administrator. Optimus cannot run on a musl-only system.',
+};
+const refused = (requirement = REQUIREMENT) => [412, {
+  code: 'computer_install_requirements',
+  detail: 'Complete this requirement on the machine running NusaShell, then check again.',
+  requirement,
+}];
 
 test('installStatusText reads the frame phases into the ticket’s lines', () => {
   assert.equal(computer.installStatusText(null), '');
@@ -157,6 +176,133 @@ test('a done frame re-reads the status into the installed controls', async () =>
   assert.equal(link?.textContent.trim(), 'MIT licence', 'the licence link lost its name');
   assert.equal(link?.getAttribute('href'), 'https://example.com/mit');
   assert.equal(link?.getAttribute('target'), '_blank');
+  unmount(host);
+});
+
+test('a pending install check shows Checking requirements… and no progress bar', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const host = await mount({
+    'GET /api/computer': status(),
+    'POST /api/computer/install': () => gate.then(() => [202, {}]),
+  });
+  await until(() => text().includes('Not installed'), 'the tile never rendered');
+  const install = button('Install Optimus');
+  install.click();
+  await until(() => text().includes('Checking requirements…'), 'the checking line never rendered');
+  assert.equal(doc.querySelector('[role="progressbar"]'), null, 'the check must not paint a progress bar');
+  assert.equal(text().includes('Downloading…'), false, 'the check must not claim a download');
+  assert.equal(text().includes('Install failed'), false, 'the check must not read as a failure');
+  assert.ok(install.hasAttribute('disabled'), 'the clicked control did not go busy');
+  release();
+  await until(() => !computer.computerSnapshot().checking, 'the check never finished');
+  unmount(host);
+});
+
+test('a 412 refusal opens the requirements dialog with the server’s requirement', async () => {
+  const host = await mount({
+    'GET /api/computer': status(),
+    'POST /api/computer/install': refused(),
+  });
+  await until(() => text().includes('Not installed'), 'the tile never rendered');
+  button('Install Optimus').click();
+  await until(() => doc.querySelector('dialog[open]'), 'the requirements dialog never opened');
+  const dialog = doc.querySelector('dialog');
+  assert.ok(dialog.textContent.includes('Optimus installation requirements'), 'the dialog lost its title');
+  assert.ok(dialog.textContent.includes(REQUIREMENT.name), 'the dialog lost the requirement name');
+  assert.ok(dialog.textContent.includes(REQUIREMENT.guidance), 'the dialog lost the guidance');
+  const link = dialog.querySelector('a');
+  assert.equal(link?.textContent.trim(), 'Open official installer or guide', 'the official link lost its label');
+  assert.equal(link?.getAttribute('href'), REQUIREMENT.url);
+  assert.equal(link?.getAttribute('target'), '_blank');
+  assert.equal(doc.querySelector('[role="progressbar"]'), null, 'a refusal must not paint progress');
+  assert.equal(text().includes('Install failed'), false, 'a refusal must not read as a failure');
+  assert.equal(text().includes('Requirement still missing.'), false, 'the first refusal must not claim a recheck');
+  unmount(host);
+});
+
+test('a repeat 412 keeps one dialog and announces the requirement is still missing, then 202 closes it', async () => {
+  let answer = refused();
+  const host = await mount({
+    'GET /api/computer': status(),
+    'POST /api/computer/install': () => answer,
+  });
+  await until(() => text().includes('Not installed'), 'the tile never rendered');
+  button('Install Optimus').click();
+  await until(() => doc.querySelector('dialog[open]'), 'the requirements dialog never opened');
+  assert.ok(dialogButton('Check again'), 'the dialog lost its Check again button');
+  dialogButton('Check again').click();
+  await until(() => text().includes('Requirement still missing.'), 'the repeat refusal never announced itself');
+  assert.equal(doc.querySelectorAll('dialog[open]').length, 1, 'the repeat refusal opened a second dialog');
+  assert.equal(calls.filter((c) => c.url === '/api/computer/install').length, 2, 'Check again did not post the install check');
+  answer = [202, {}];
+  dialogButton('Check again').click();
+  await until(() => !doc.querySelector('dialog[open]'), 'the dialog never closed on acceptance');
+  computer.computerInstallFrame({ phase: 'download', bytesFetched: 1024 * 1024, bytesTotal: 3 * 1024 * 1024, message: '' });
+  await until(() => text().includes('Downloading… 1.0 MB of 3.0 MB'), 'the real progress never rendered');
+  unmount(host);
+});
+
+test('a dismissed dialog stays closed when a pending recheck lands its 412', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let posts = 0;
+  const host = await mount({
+    'GET /api/computer': status(),
+    'POST /api/computer/install': () => {
+      posts += 1;
+      return posts === 1 ? refused() : gate.then(() => refused());
+    },
+  });
+  await until(() => text().includes('Not installed'), 'the tile never rendered');
+  button('Install Optimus').click();
+  await until(() => doc.querySelector('dialog[open]'), 'the requirements dialog never opened');
+  dialogButton('Check again').click();
+  await until(() => posts === 2 && button('Install Optimus')?.hasAttribute('disabled'),
+    'the recheck never posted or the tile action stayed live during it');
+  dialogButton('Cancel').click();
+  await until(() => !doc.querySelector('dialog'), 'Cancel never closed the dialog');
+  release();
+  await until(() => !computer.computerSnapshot().checking, 'the recheck never finished');
+  assert.equal(doc.querySelector('dialog'), null, 'the landed 412 recreated the dismissed dialog');
+  assert.equal(posts, 2, 'the flow posted more than the install check and one recheck');
+  assert.equal(button('Install Optimus').hasAttribute('disabled'), false, 'the tile action stayed disabled after the check');
+  unmount(host);
+});
+
+test('Cancel dismisses the requirements dialog without another POST, and a requirement without a URL shows no link', async () => {
+  const host = await mount({
+    'GET /api/computer': status(),
+    'POST /api/computer/install': refused(LINUX_REQUIREMENT),
+  });
+  await until(() => text().includes('Not installed'), 'the tile never rendered');
+  const install = button('Install Optimus');
+  install.click();
+  await until(() => doc.querySelector('dialog[open]'), 'the requirements dialog never opened');
+  const dialog = doc.querySelector('dialog');
+  assert.ok(dialog.textContent.includes(LINUX_REQUIREMENT.name), 'the dialog lost the requirement name');
+  assert.ok(dialog.textContent.includes(LINUX_REQUIREMENT.guidance), 'the dialog lost the guidance');
+  assert.equal(dialog.querySelector('a'), null, 'a requirement without a URL must not render a link');
+  const posts = calls.filter((c) => c.url === '/api/computer/install').length;
+  const cancel = dialogButton('Cancel');
+  assert.ok(cancel, 'the dialog lost its Cancel button');
+  cancel.click();
+  await until(() => !doc.querySelector('dialog[open]'), 'Cancel never closed the dialog');
+  assert.equal(calls.filter((c) => c.url === '/api/computer/install').length, posts, 'closing the dialog posted again');
+  await until(() => doc.activeElement === install, 'focus did not return to the Install button');
+  unmount(host);
+});
+
+test('a non-412 install failure stays a tile failure with Retry, not a dialog', async () => {
+  const host = await mount({
+    'GET /api/computer': status(),
+    'POST /api/computer/install': [500, { code: 'internal', detail: 'the installer fell over' }],
+  });
+  await until(() => text().includes('Not installed'), 'the tile never rendered');
+  button('Install Optimus').click();
+  await until(() => text().includes('Install failed: the installer fell over'), 'the failure never rendered');
+  assert.equal(doc.querySelector('dialog[open]'), null, 'a plain failure must not open the requirements dialog');
+  assert.ok(button('Retry Optimus install'), 'the failure lost its Retry button');
   unmount(host);
 });
 

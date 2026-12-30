@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
-	appskill "github.com/jahrulnr/nusashell/application/skill"
 	"github.com/jahrulnr/nusashell/infrastructure/config"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
@@ -20,13 +19,12 @@ import (
 	reposecret "github.com/jahrulnr/nusashell/infrastructure/repository/secret"
 )
 
-// The skill-improvement pass wires CandidateDeps.Generate to the
-// conversation app's utility seam (wire_skill_suggest.go). With no
-// models.utility assigned — the default — that seam is a 409 before any
-// provider is resolved, so the pass cannot reach the room's model or any
-// other provider. This test drives the same Generate value the surface
-// installs, over a real composed engine and a counting upstream.
-func TestSkillImprovementGenerateCannotReachTheRoomModel(t *testing.T) {
+// The utility seam answers the configured models.utility role and refuses
+// with a 409 while none is assigned — before any provider is resolved, so
+// a caller can never reach the room's model or any other provider through
+// it. This test drives the seam over a real composed engine and a
+// counting upstream.
+func TestUtilityCannotReachTheRoomModel(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -76,12 +74,8 @@ func TestSkillImprovementGenerateCannotReachTheRoomModel(t *testing.T) {
 		}
 		return appconversation.UtilityRole{Provider: c.Models.Utility.Provider, Model: c.Models.Utility.Model}
 	})
-	deps := appskill.CandidateDeps{Generate: eng.conversations.Utility}
-	if deps.Generate == nil {
-		t.Fatal("the skill-improvement surface has no Generate")
-	}
 
-	_, err = deps.Generate(t.Context(), "room", "system", "user")
+	_, err = eng.conversations.Utility(t.Context(), "room", "system", "user")
 	ae, ok := errors.AsType[apperror.IAppError](err)
 	if !ok || ae.StatusCode() != 409 {
 		t.Fatalf("skill-improvement Generate without models.utility = %v, want the 409", err)
@@ -93,7 +87,7 @@ func TestSkillImprovementGenerateCannotReachTheRoomModel(t *testing.T) {
 	// Control: the same seam does reach its provider once assigned, so the
 	// zero above is the refusal, not a dead wire.
 	eng.conversations.UseUtility(func() appconversation.UtilityRole { return appconversation.UtilityRole{Provider: "gw1", Model: "m1"} })
-	got, err := deps.Generate(t.Context(), "room", "system", "user")
+	got, err := eng.conversations.Utility(t.Context(), "room", "system", "user")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -46,6 +46,13 @@ func (f *fakeSkills) List(context.Context, string) (drepo.SkillCatalog, error) {
 	return catalog, nil
 }
 
+// withCatalog swaps the local environment's skill catalog for the fake.
+func withCatalog(app *ConversationApp, names ...string) {
+	env := app.deps.Environments[enum.EnvironmentLocal].(appjob.EnvironmentBundle)
+	env.SkillCatalog = &fakeSkills{names: names}
+	app.deps.Environments[enum.EnvironmentLocal] = env
+}
+
 func newTicketForSkills(t *testing.T, body string) *aggregate.Ticket {
 	t.Helper()
 	tk, err := aggregate.NewTicket("", "p_1", "Fix the thing", body, "", "", valueobject.OwnerActor(), time.Now())
@@ -70,7 +77,7 @@ func TestSendStampsTicketSkills(t *testing.T) {
 		okHandler(w, r)
 	})
 	tk := newTicketForSkills(t, "## Summary\nFix it.\n\n## Relevant skills\n- `coding-workflow`: follow the workflow\n")
-	app.deps.Skills = &fakeSkills{names: []string{"board", "coding-workflow"}}
+	withCatalog(app, "board", "coding-workflow")
 	app.deps.Board = &fakeBoard{tickets: map[string]*aggregate.Ticket{tk.ID(): tk}}
 
 	text := "please look at #7 now"
@@ -103,7 +110,7 @@ func TestSendStampsTicketSkills(t *testing.T) {
 func TestSendStampsTicketSkillsBoardOnly(t *testing.T) {
 	app, _ := fixture(t, okHandler)
 	tk := newTicketForSkills(t, "## Summary\nFix it.\n")
-	app.deps.Skills = &fakeSkills{names: []string{"board", "coding-workflow"}}
+	withCatalog(app, "board", "coding-workflow")
 	app.deps.Board = &fakeBoard{tickets: map[string]*aggregate.Ticket{tk.ID(): tk}}
 
 	text := "please look at #7 now"

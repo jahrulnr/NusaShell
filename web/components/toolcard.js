@@ -267,21 +267,28 @@ export function ToolRow({ room, item, cwd }) {
 }
 
 // CriticCard is the body of a fusion lead's review call, in the order it
-// happened: what the critic was sent, then the review. The transcript's review
-// card and the tray's Critic dialog render the same body.
+// happened: what the critic was sent, then the review. The transcript's
+// review card renders this body; the answer's own cut line rides inside the
+// critique text the server sends.
 export function CriticCard({ item, view, running }) {
+  const ended = view.status === 'failed' || view.status === 'stopped';
   return html`${view.message && html`<section class="px-3 pt-2 pb-3">
       <div class="text-xs text-faint mb-1.5">Sent to the critic</div>
       <${Clip} id=${item.id + ':in'} text=${view.message} mode="head" markdown />
     </section>`}
     <section class=${cx('px-3 pt-2 pb-3', view.message && 'border-t border-line')}>
-      <div class="text-xs text-faint mb-1.5 truncate">Review${view.runtime && html` · ${view.runtime}`}</div>
-      ${view.critique
-        ? html`<${Clip} id=${item.id + ':out'} text=${view.critique} mode="head" markdown />
-            ${view.cut && html`<p class="mt-1.5 text-xs text-warn">The review was longer than this; the rest was cut.</p>`}`
-        : view.note
-          ? html`<${Clip} id=${item.id + ':out'} text=${view.note} mode="head" prose />`
-          : html`<div class="text-xs text-faint">${running || view.status === 'running' ? 'The critic is still working…' : 'No result recorded.'}</div>`}
+      <div class="text-xs text-faint mb-1.5 flex items-center gap-2">
+        <span class="min-w-0 truncate">Review${view.runtime && html` · ${view.runtime}`}</span>
+        ${view.room && html`<a href=${'#/c/' + encodeURIComponent(view.room)} class="shrink-0 text-accent hover:underline">Open the critic's thread</a>`}
+      </div>
+      ${ended && view.error
+        ? html`<${Clip} id=${item.id + ':err'} text=${view.error} mode="head" prose />
+            ${view.critique && html`<div class="mt-2"><${Clip} id=${item.id + ':out'} text=${view.critique} mode="head" markdown /></div>`}`
+        : view.critique
+          ? html`<${Clip} id=${item.id + ':out'} text=${view.critique} mode="head" markdown />`
+          : view.note
+            ? html`<${Clip} id=${item.id + ':out'} text=${view.note} mode="head" prose />`
+            : html`<div class="text-xs text-faint">${running || view.status === 'running' ? 'The critic is still working…' : 'No result recorded.'}</div>`}
     </section>`;
 }
 

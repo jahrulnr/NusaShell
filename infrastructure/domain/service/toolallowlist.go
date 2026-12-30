@@ -3,12 +3,13 @@ package service
 import (
 	"context"
 	"slices"
+
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 // toolAllowlistCtxKey carries the exact tool names one room's turns may
 // use. It is bound per turn by the application from the room's recorded
-// allowlist; a context without one is unrestricted — except the tools
-// that exist only inside an allowlist, which no unlisted room may call.
+// allowlist; a context without one is unrestricted.
 type toolAllowlistCtxKey struct{}
 
 // WithToolAllowlist binds the tool names this turn may use. An empty or
@@ -25,32 +26,6 @@ func ToolAllowlistFrom(ctx context.Context) (names []string, ok bool) {
 	return names, ok
 }
 
-// allowlistOnlyTools exist only inside a bound allowlist: a turn that
-// carries none — every ordinary room — may neither offer nor run them, so
-// registering one in the shared catalog never leaks it to a room that was
-// never granted it.
-var allowlistOnlyTools = map[string]bool{
-	"skill_manage":   true,
-	"skill_nominate": true,
-}
-
-// AllowlistOnlyTool reports whether name is a tool no unlisted turn may
-// call. The application reads it at every tool choke point.
-func AllowlistOnlyTool(name string) bool { return allowlistOnlyTools[name] }
-
-// ReviewRoomTools is the exact surface a skill-review room's turns may
-// use: the catalog and file reads it inspects with, skill_manage its only
-// write, and skill_nominate to hand a class to the builder. Every other
-// tool — exec, the generic file writers, browser, conversation, board,
-// memory — is refused at every choke point.
-var ReviewRoomTools = []string{"skills", "read_skill", "read_file", "search", "skill_manage", "skill_nominate"}
-
-// BuilderRoomTools is the exact surface a skill builder room's turns may
-// use (#318): the skill catalog, file tools confined to its staging
-// folder, web research, sandboxed exec, and the validate and submit tools.
-// Exec is dropped from the list on a host where it cannot be sandboxed.
-var BuilderRoomTools = []string{"skills", "read_skill", "read_file", "search", "write_file", "apply_patch", "web_search", "web_fetch", "exec", "skill_validate", "skill_manage"}
-
 // SandboxedRoomTools is the exact surface a sandboxed automation room's
 // turns may use (#395, ADR-0019 §8): the workspace file tools, web
 // research, and sandboxed exec — nothing else. Terminal sessions, the
@@ -60,20 +35,13 @@ var BuilderRoomTools = []string{"skills", "read_skill", "read_file", "search", "
 // room's scope keeps even the offered ones inside the project's folders.
 var SandboxedRoomTools = []string{"read_file", "search", "write_file", "apply_patch", "web_search", "web_fetch", "exec"}
 
-// CriticTools is the exact surface a provider-model critic runs with: it
-// reads files and searches them, and nothing else.
-var CriticTools = []string{"read_file", "search"}
-
-type skillBuilderCtxKey struct{}
-
-// WithSkillBuilder marks the turn as a skill builder room's turn: the
-// confined tool gate lets the skill tools through for it alone.
-func WithSkillBuilder(ctx context.Context) context.Context {
-	return context.WithValue(ctx, skillBuilderCtxKey{}, true)
-}
-
-// SkillBuilderFrom reports whether the turn is a skill builder room's.
-func SkillBuilderFrom(ctx context.Context) bool {
-	v, _ := ctx.Value(skillBuilderCtxKey{}).(bool)
-	return v
+// RoomToolAllowlist answers the exact tool names a room's marks confine
+// its turns to: a confined room gets SandboxedRoomTools and every other
+// room stays unbound. It is the marks-to-tools decision; the scope that
+// confines what those tools may touch is the application's.
+func RoomToolAllowlist(marks valueobject.RoomMarks) (names []string, bound bool) {
+	if marks.Confined() {
+		return SandboxedRoomTools, true
+	}
+	return nil, false
 }

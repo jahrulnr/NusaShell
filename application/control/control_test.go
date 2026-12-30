@@ -58,6 +58,10 @@ type fakeRooms struct {
 	// durable owed verdict, so settlement tests can hold either one.
 	continuing bool
 	owed       bool
+	// clears records each room a side's room mode emptied, in order.
+	clears []string
+	// clearErr, when set, is the error Clear answers instead of clearing.
+	clearErr error
 }
 
 func (f *fakeRooms) List(context.Context) ([]drepo.ConversationInfo, error) {
@@ -269,9 +273,15 @@ func (f *fakeTurns) Run(_ context.Context, convID, provider, model, text string,
 	if !known {
 		// A creation title names the fresh room from its first save —
 		// the send job's Title option mirrors that ordering here.
-		f.rooms.infos = append(f.rooms.infos, drepo.ConversationInfo{ID: convID, AgentID: opts.Agent, ProviderID: provider, ModelID: model, ProjectID: opts.Project, Title: opts.Title, SidekickOf: opts.SidekickOf, Label: f.spawnLabel,
-			FusionID: opts.Fusion, Effort: opts.Effort.String(),
-		})
+		f.rooms.infos = append(f.rooms.infos, drepo.ConversationInfo{ID: convID,
+			AgentID:    opts.Agent,
+			ProviderID: provider,
+			ModelID:    model,
+			ProjectID:  opts.Project,
+			Title:      opts.Title,
+			Label:      f.spawnLabel,
+			FusionID:   opts.Fusion,
+			Effort:     opts.Effort.String(), Marks: opts.Marks})
 	}
 	f.rooms.mu.Unlock()
 	f.rooms.add(convID, enum.RoleUser, text)
@@ -631,7 +641,9 @@ func TestSendIdentifiesOnlyResidentNusaBoss(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			app, rooms, turns := setup(t)
-			rooms.infos = append(rooms.infos, drepo.ConversationInfo{ID: "c_sender", Label: "nusaboss", Title: "NusaBoss", Resident: tc.resident, WatchOf: tc.watchOf})
+			rooms.infos = append(rooms.infos, drepo.ConversationInfo{ID: "c_sender",
+				Label: "nusaboss",
+				Title: "NusaBoss", Marks: valueobject.RoomMarks{Resident: tc.resident, WatchOf: tc.watchOf}})
 			if _, err := app.Send(t.Context(), "c_sender", SendInput{Thread: "c_other", Text: "Sanity-check the feature"}); err != nil {
 				t.Fatal(err)
 			}

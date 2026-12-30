@@ -3,8 +3,10 @@
 const { createHash, randomBytes, randomUUID } = require('node:crypto');
 const { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } = require('node:fs');
 const { dirname, isAbsolute, join } = require('node:path');
-const { BaseWindow, View, WebContentsView, app, clipboard, dialog, session, Notification } = require('electron');
+const { BaseWindow, BrowserWindow, View, WebContentsView, app, clipboard, desktopCapturer, dialog, session, systemPreferences, webContents, Notification } = require('electron');
 const { BrowserToolError } = require('./browser-mcp.cjs');
+const { installWiredDevicePickers } = require('./browser-devices.cjs');
+const { chooseCaptureSource } = require('./capture-picker.cjs');
 const { buildPageMenuTemplate } = require('./context-menu.cjs');
 
 const MAX_TABS = 12;
@@ -731,6 +733,98 @@ function validProfileName(name) {
   return typeof name === 'string' && PROFILE_NAME.test(name);
 }
 
+// grantKey is an approved permission's identity inside one profile
+// entry: the requesting origin, the permission, and the media type for
+// media grants — microphone and camera consent stay separate (#541).
+// Grants live only in the entry's Set for the process lifetime; nothing
+// reaches disk.
+function grantKey(origin, permission, mediaType) {
+  return mediaType === undefined ? `${origin}|${permission}` : `${origin}|${permission}|${mediaType}`;
+}
+
+// pageOrigin reduces a URL or origin string to the grant key's origin,
+// null for anything that is not a real http(s) origin — opaque origins
+// (file:, about:) never hold grants.
+function pageOrigin(value) {
+  return pageURL(value)?.origin ?? null;
+}
+
+// mediaTypesOf is a media request's distinct requested types, exactly
+// as sent — an absent or empty list stays empty; nothing is inferred
+// (#541).
+function mediaTypesOf(details) {
+  const list = Array.isArray(details.mediaTypes) ? details.mediaTypes : [];
+  return [...new Set(list)];
+}
+
+// mediaRequestTypes is the only media request shape the permission
+// flow accepts: a non-empty list whose every entry is exactly 'audio'
+// or 'video'. This runtime surfaces screen capture as media with an
+// empty list and cannot tell it apart from a device request before the
+// gate, so missing, empty, malformed, or unknown types are refused
+// outright — never a dialog, OS consent, or grant (#541).
+function mediaRequestTypes(details) {
+  const list = details.mediaTypes;
+  if (!Array.isArray(list) || list.length === 0) return null;
+  const types = mediaTypesOf(details);
+  return types.every((type) => type === 'audio' || type === 'video') ? types : null;
+}
+
+// neededGrants lists the grant keys a request must already hold to skip
+// the dialog: one per permission, one per media type for media.
+function neededGrants(origin, permission, details) {
+  if (permission === 'media') {
+    return mediaTypesOf(details).map((type) => grantKey(origin, 'media', type));
+  }
+  return [grantKey(origin, permission)];
+}
+
+// permissionCheck is the session's synchronous permission answer:
+// sanitized clipboard writes pass outright; wired-device permissions
+// pass only for a real HTTP(S) requester so Chromium reaches the
+// device chooser — serial additionally requires the main frame, and
+// none of them ever hold grants; every other permission reflects the
+// entry's in-memory grants. A media check honors details.mediaType —
+// audio and video are separate grants, and a missing or unknown type
+// requires both. Origins that do not parse never have grants.
+function permissionCheck(grants) {
+  return (_contents, permission, requestingOrigin, details = {}) => {
+    if (permission === 'clipboard-sanitized-write') return true;
+    if (permission === 'usb' || permission === 'hid') {
+      return pageOrigin(details.securityOrigin || requestingOrigin) !== null;
+    }
+    if (permission === 'serial') {
+      return details.isMainFrame === true
+        && pageOrigin(details.securityOrigin || requestingOrigin) !== null;
+    }
+    const origin = pageOrigin(permission === 'media'
+      ? details.securityOrigin || requestingOrigin
+      : requestingOrigin);
+    if (!origin) return false;
+    if (permission === 'media') {
+      if (details.mediaType === 'audio' || details.mediaType === 'video') {
+        return grants.has(grantKey(origin, 'media', details.mediaType));
+      }
+      return grants.has(grantKey(origin, 'media', 'audio'))
+        && grants.has(grantKey(origin, 'media', 'video'));
+    }
+    return grants.has(grantKey(origin, permission));
+  };
+}
+
+// permissionLabel is the dialog's name for the permission: a media
+// request names the devices it asks for, everything else keeps the raw
+// permission string (#541).
+function permissionLabel(permission, details) {
+  if (permission === 'media') {
+    const types = new Set(mediaTypesOf(details));
+    if (types.has('audio') && types.has('video')) return 'Microphone and camera';
+    if (types.has('audio')) return 'Microphone';
+    if (types.has('video')) return 'Camera';
+  }
+  return permission;
+}
+
 // ProfileSessions caches one persistent Electron session per profile
 // name for the life of the process — persist:nusashell-profile-<name>,
 // shared by every room that opens with it (the per-room ephemeral
@@ -743,12 +837,22 @@ class ProfileSessions {
   #limit;
   #app;
   #dialog;
+  #platform;
+  #systemPreferences;
+  #BrowserWindow;
+  #desktopCapturer;
+  #chooseCaptureSource;
 
   constructor(fromPartition = (partition) => session.fromPartition(partition), limit = MAX_PROFILES, ui = {}) {
     this.#fromPartition = fromPartition;
     this.#limit = limit;
     this.#app = ui.app ?? app;
     this.#dialog = ui.dialog ?? dialog;
+    this.#platform = ui.platform ?? process.platform;
+    this.#systemPreferences = ui.systemPreferences ?? systemPreferences;
+    this.#BrowserWindow = ui.BrowserWindow ?? BrowserWindow;
+    this.#desktopCapturer = ui.desktopCapturer ?? desktopCapturer;
+    this.#chooseCaptureSource = ui.chooseCaptureSource ?? chooseCaptureSource;
   }
 
   entry(name) {
@@ -758,11 +862,67 @@ class ProfileSessions {
       throw new BrowserToolError('profile_limit: Restart Desktop before opening another native browser profile');
     }
     const ses = this.#fromPartition(`persist:nusashell-profile-${name}`);
-    // A persistent partition keeps the same deny-everything security
-    // posture the ephemeral sessions had.
-    ses.setPermissionCheckHandler(() => false);
-    ses.setPermissionRequestHandler((_contents, _permission, reply) => reply(false));
-    ses.setDevicePermissionHandler(() => false);
+    // A persistent partition keeps the deny-everything security posture
+    // the ephemeral sessions had, with one exception: the sanitized
+    // clipboard write a copy button needs is granted outright (#541).
+    // display-capture and media requests without explicit device types
+    // are refused outright; every other permission asks the owner
+    // through a native Allow/Deny dialog, and an approval is remembered
+    // in this entry's memory — keyed by origin, permission, and media
+    // type — so checks and repeat requests reflect it until Desktop
+    // restarts.
+    const grants = new Set();
+    ses.setPermissionCheckHandler(permissionCheck(grants));
+    ses.setPermissionRequestHandler((contents, permission, reply, details) => {
+      // Sanitized clipboard writes need no approval. display-capture
+      // is refused outright on this runtime: a screen-capture request
+      // cannot be told apart before the permission gate, so until
+      // source selection is guaranteed no approval — dialog or grant —
+      // stands in for it (#541).
+      if (permission === 'clipboard-sanitized-write') {
+        reply(true);
+        return;
+      }
+      if (permission === 'display-capture') {
+        reply(false);
+        return;
+      }
+      // Wired-device permissions never take the generic dialog or the
+      // grant Set — their consent is the per-request chooser installed
+      // below, not an approval stored in memory (#541).
+      if (permission === 'usb' || permission === 'hid' || permission === 'serial') {
+        reply(false);
+        return;
+      }
+      // A media request is a device request only when its types are
+      // explicit — this runtime surfaces screen capture as media with
+      // an empty list, so absent, empty, malformed, or unknown types
+      // are refused before any grant lookup, dialog, or OS consent.
+      if (permission === 'media' && mediaRequestTypes(details ?? {}) === null) {
+        reply(false);
+        return;
+      }
+      void this.#answerPermission(grants, contents, permission, reply, details ?? {});
+    });
+    // WebUSB, WebHID, and Web Serial get the same owner chooser (#541):
+    // the session's device-chooser events open the shared picker for
+    // the requesting frame's origin, and Electron's own in-memory
+    // device grants remember the pick — leaving
+    // setDevicePermissionHandler unset keeps that grant and revocation.
+    installWiredDevicePickers({
+      session: ses,
+      BrowserWindow: this.#BrowserWindow,
+      fromFrame: (frame) => webContents?.fromFrame?.(frame),
+      toOrigin: pageOrigin,
+    });
+    // getDisplayMedia gets its own per-request picker (#541): macOS 15+
+    // may hand selection to the OS picker, everywhere else the fallback
+    // enumerates screens and windows for the owner to choose — no source
+    // is ever picked automatically.
+    ses.setDisplayMediaRequestHandler(
+      (request, callback) => { void this.#answerCapture(request, callback); },
+      { useSystemPicker: true },
+    );
     // Downloads stay refused unless the owner picked the address in a
     // tab's context menu: run.save adds it to ownerSaves first. The one
     // allowed download still gets Chromium's Save dialog — never a
@@ -797,9 +957,140 @@ class ProfileSessions {
         report();
       });
     });
-    entry = { session: ses, extensions: new Set(), ownerSaves };
+    entry = { session: ses, extensions: new Set(), ownerSaves, grants };
     this.#entries.set(name, entry);
     return entry;
+  }
+
+  // #answerPermission is the Allow/Deny dialog every permission request
+  // that survives the router's refusals gets (#541): display-capture
+  // and media requests without explicit audio/video types never reach
+  // it. The dialog names the requesting URL and the permission, a
+  // dismissal or failure denies, and nothing is stored for it. A
+  // request whose grants all exist already answers true without
+  // another dialog; an approval stores the request's grants in the
+  // entry's memory — keyed by origin, permission, and media type — so
+  // checks and repeat requests reflect the consent for this process's
+  // lifetime.
+  async #answerPermission(grants, contents, permission, reply, details) {
+    const requestURL = (() => {
+      try { return details.requestingUrl || contents.getURL(); } catch { return ''; }
+    })();
+    const origin = pageOrigin(requestURL);
+    const needed = origin === null ? null : neededGrants(origin, permission, details);
+    if (needed && needed.every((key) => grants.has(key))) {
+      reply(true);
+      return;
+    }
+    let approved = false;
+    try {
+      const { response } = await this.#dialog.showMessageBox({
+        type: 'question',
+        buttons: ['Deny', 'Allow'],
+        defaultId: 1,
+        cancelId: 0,
+        noLink: true,
+        title: 'Permission request',
+        message: 'Allow this site to use this permission?',
+        detail: `${requestURL}\n\nPermission: ${permissionLabel(permission, details)}`,
+      });
+      approved = response === 1;
+    } catch {
+      approved = false;
+    }
+    if (!approved) {
+      reply(false);
+      return;
+    }
+    let granted = false;
+    try {
+      granted = await this.#storeGrants(grants, origin, permission, details);
+    } catch {
+      granted = false;
+    }
+    reply(granted);
+  }
+
+  // #storeGrants settles an approved request: every non-media
+  // permission records its grant outright. A media request is atomic —
+  // each type not already granted needs its OS consent on macOS, and
+  // the request's new grants are stored together only after every
+  // required consent succeeds. A refusal, failure, or ungrantable type
+  // stores none of them; grants from earlier requests remain, and an
+  // origin that does not parse is never cached.
+  async #storeGrants(grants, origin, permission, details) {
+    if (permission !== 'media') {
+      if (origin !== null) grants.add(grantKey(origin, permission));
+      return true;
+    }
+    const pending = [];
+    for (const type of mediaTypesOf(details)) {
+      if (type !== 'audio' && type !== 'video') return false;
+      const key = grantKey(origin, 'media', type);
+      if (!grants.has(key)) pending.push({ type, key });
+    }
+    for (const { type } of pending) {
+      if (!await this.#osMediaAccess(type)) return false;
+    }
+    if (origin !== null) for (const { key } of pending) grants.add(key);
+    return true;
+  }
+
+  // #osMediaAccess is the macOS half of an approved media request: the
+  // type's OS consent — audio is the microphone, video the camera.
+  // Other platforms need no OS call; a refusal or failure denies.
+  async #osMediaAccess(mediaType) {
+    if (this.#platform !== 'darwin') return true;
+    try {
+      return await this.#systemPreferences.askForMediaAccess(
+        mediaType === 'audio' ? 'microphone' : 'camera');
+    } catch {
+      return false;
+    }
+  }
+
+  // #answerCapture is the fallback half of getDisplayMedia (#541): it
+  // enumerates every screen and window, lets the owner pick one in the
+  // capture picker, and answers the callback exactly once — { video:
+  // source } on a selection, plus system loopback audio on Windows when
+  // requested, null on cancel, empty sources, or any failure. Electron
+  // owns selection itself on macOS 15+ through useSystemPicker, where
+  // this handler never runs.
+  async #answerCapture(request, callback) {
+    const answer = (streams) => {
+      try { callback(streams); } catch { /* a dead request must not throw */ }
+    };
+    let sources;
+    try {
+      sources = await this.#desktopCapturer.getSources({
+        types: ['screen', 'window'],
+        thumbnailSize: { width: 240, height: 135 },
+      });
+    } catch {
+      answer(null);
+      return;
+    }
+    if (!Array.isArray(sources) || sources.length === 0) {
+      answer(null);
+      return;
+    }
+    let selected = null;
+    try {
+      selected = await this.#chooseCaptureSource({
+        BrowserWindow: this.#BrowserWindow,
+        sources,
+        origin: request?.securityOrigin,
+      });
+    } catch {
+      selected = null;
+    }
+    if (!selected) {
+      answer(null);
+      return;
+    }
+    const streams = { video: selected };
+    if (request?.audioRequested && this.#platform === 'win32') streams.audio = 'loopback';
+    answer(streams);
   }
 }
 
@@ -2428,6 +2719,6 @@ module.exports = {
   AUTH_PROMPT_TIMEOUT_MS, FETCH_QUEUE_CAP, MAX_PROFILES, NAV_RING_CAP, NativeBrowser, ProfileSessions,
   fetchAnswerPlan, fetchContinueAll, fetchPause, fetchTakeAnswer, fetchWait, iconListener, identityCommands, inputGate,
   listGate, navEvent, navListeners, operationGate, placeNativeView, profileApplyPlan, ringDrain, ringPush,
-  settleAuthPrompt, trustMatch, trustRead, trustWrite, unpackedExtension, urlHost, urlOrigin, validProfileName, PROBE,
+  settleAuthPrompt, trustMatch, trustRead, trustWrite, unpackedExtension, urlHost, urlOrigin, validProfileName, pageOrigin, PROBE,
   stillPaint, STILL_CLEAR,
 };

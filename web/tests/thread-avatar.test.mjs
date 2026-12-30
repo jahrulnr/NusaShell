@@ -71,9 +71,6 @@ test('a role label takes its letter from the title part after the role prefix', 
   assert.deepEqual(roomAvatar({ label: 'automation', title: 'Automation · Standup' }), { kind: 'letter', text: 'S' });
   assert.deepEqual(roomAvatar({ label: 'whatsapp-budi', title: 'WhatsApp · Budi' }), { kind: 'letter', text: 'B' });
   assert.deepEqual(roomAvatar({ label: 'telegram-ana', title: 'Telegram · Ana' }), { kind: 'letter', text: 'A' });
-  assert.deepEqual(roomAvatar({ label: 'skill-builder-release', title: 'Skill build · Convert tables' }), { kind: 'letter', text: 'C' });
-  assert.deepEqual(roomAvatar({ label: 'skill-review-alpha', title: 'Skill review — Alpha · 2 Jan 15:04' }), { kind: 'letter', text: 'A' });
-  assert.deepEqual(roomAvatar({ label: 'skill-triage', title: 'Skill triage · 2 Jan 15:04' }), { kind: 'letter', text: '2' });
 });
 
 // A role label with no title part to read falls back the way any other label

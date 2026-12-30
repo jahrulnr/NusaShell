@@ -8,6 +8,7 @@ import (
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
@@ -43,7 +44,9 @@ func (f *fakeDeleter) callLog() []deleteCall {
 func deleteSetup(t *testing.T) (*App, *fakeRooms, *fakeTurns, *fakeDeleter) {
 	t.Helper()
 	app, rooms, turns := setup(t)
-	rooms.infos = append(rooms.infos, drepo.ConversationInfo{ID: "c_boss", Label: "boss", Title: "Boss", Resident: true})
+	rooms.infos = append(rooms.infos, drepo.ConversationInfo{ID: "c_boss",
+		Label: "boss",
+		Title: "Boss", Marks: valueobject.RoomMarks{Resident: true}})
 	rooms.add("c_boss", enum.RoleUser, "resident")
 	d := &fakeDeleter{report: appconversation.DeleteReport{
 		Messages: 3,
@@ -184,9 +187,10 @@ func TestDeletePropagatesIdleRefusal(t *testing.T) {
 	}
 }
 
-// IsResident answers the tool filter's question: unknown or empty callers
-// are not resident without an error; only a lookup failure is one.
-func TestIsResident(t *testing.T) {
+// ManagesThreads answers the tool filter's question: unknown or empty
+// callers do not manage threads without an error; only a lookup failure
+// is one.
+func TestManagesThreads(t *testing.T) {
 	app, _, _, _ := deleteSetup(t)
 	for _, tc := range []struct {
 		self string
@@ -198,9 +202,9 @@ func TestIsResident(t *testing.T) {
 		{"c_missing", false},
 		{"", false},
 	} {
-		got, err := app.IsResident(t.Context(), tc.self)
+		got, err := app.ManagesThreads(t.Context(), tc.self)
 		if err != nil || got != tc.want {
-			t.Fatalf("IsResident(%q) = %v, %v; want %v, nil", tc.self, got, err, tc.want)
+			t.Fatalf("ManagesThreads(%q) = %v, %v; want %v, nil", tc.self, got, err, tc.want)
 		}
 	}
 }

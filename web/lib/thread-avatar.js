@@ -86,18 +86,15 @@ export const GROUPS = [
 const ANIMAL = new Map(GROUPS.flatMap(([icon, names]) => names.split(' ').map((name) => [name, icon])));
 
 // A role label names what NusaShell opened the room for rather than an
-// animal: an automation run, a channel chat, a skill pass. Its title still
-// names the thing itself, so the avatar reads the title's own part instead
-// of a column of "A"s and "W"s.
-const ROLE_LABEL = /^(?:automation|whatsapp|telegram|skill)(?:-|$)/;
+// animal: an automation run or a channel chat. Its title still names the
+// thing itself, so the avatar reads the title's own part instead of a
+// column of "A"s and "W"s.
+const ROLE_LABEL = /^(?:automation|whatsapp|telegram)(?:-|$)/;
 
-// roleTitlePart is the title's part after the role prefix: after
-// "Skill review — ", else after the first " · " ("WhatsApp · Budi" → "Budi").
-// Empty when the title carries neither.
+// roleTitlePart is the title's part after the role prefix: after the first
+// " · " ("WhatsApp · Budi" → "Budi"). Empty when the title carries neither.
 function roleTitlePart(title) {
   const text = String(title || '').trim();
-  const review = /^Skill review — (.*)$/.exec(text);
-  if (review) return review[1].trim();
   const at = text.indexOf(' · ');
   return at >= 0 ? text.slice(at + 3).trim() : '';
 }

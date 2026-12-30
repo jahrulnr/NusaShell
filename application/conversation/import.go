@@ -354,13 +354,13 @@ type importStateInput struct {
 	Studio string `json:"studio,omitempty"`
 	// The workspace/environment adjustments bind the state for callers
 	// that never see the exact request bytes the transport hashes.
-	WorkspaceAdjusted   bool                 `json:"workspaceAdjusted"`
-	EnvironmentFallback bool                 `json:"environmentFallback"`
-	Renames             []ImportRename       `json:"renames"`
-	Fallbacks           []ImportFallback     `json:"fallbacks"`
-	Existing            *importStateVersion  `json:"existing,omitempty"`
-	ExistingFP          string               `json:"existingFingerprint"`
-	Sidekick            *importStateSidekick `json:"sidekick,omitempty"`
+	WorkspaceAdjusted   bool                `json:"workspaceAdjusted"`
+	EnvironmentFallback bool                `json:"environmentFallback"`
+	Renames             []ImportRename      `json:"renames"`
+	Fallbacks           []ImportFallback    `json:"fallbacks"`
+	Existing            *importStateVersion `json:"existing,omitempty"`
+	ExistingFP          string              `json:"existingFingerprint"`
+	Sides               []importStateSide   `json:"sides,omitempty"`
 }
 
 type importStateUsage struct {
@@ -377,7 +377,8 @@ type importStateVersion struct {
 	MessageCount int       `json:"messageCount"`
 }
 
-type importStateSidekick struct {
+type importStateSide struct {
+	Role       string `json:"role"`
 	ID         string `json:"id"`
 	Generation string `json:"generation"`
 }
@@ -416,8 +417,8 @@ func importStateDigest(comp importComputation) string {
 			UpdatedAt: comp.version.UpdatedAt, MessageCount: comp.version.MessageCount,
 		}
 	}
-	if comp.plan.Sidekick != nil {
-		in.Sidekick = &importStateSidekick{ID: comp.plan.Sidekick.ID, Generation: comp.plan.Sidekick.Generation}
+	for _, side := range comp.plan.Sides {
+		in.Sides = append(in.Sides, importStateSide{Role: side.Role().String(), ID: side.ID, Generation: side.Generation})
 	}
 	raw, err := json.Marshal(in)
 	if err != nil {
@@ -456,16 +457,16 @@ func (app *ConversationApp) importPreview(comp importComputation) ImportPreview 
 		prev.Fallbacks = []ImportFallback{}
 	}
 	ids := []string{doc.ID}
-	if comp.plan.Sidekick != nil {
-		ids = append(ids, comp.plan.Sidekick.ID)
+	for _, side := range comp.plan.Sides {
+		ids = append(ids, side.ID)
 	}
 	prev.Busy = app.importAdmissionBusy(ids...)
 	if prev.WillOverwrite {
 		prev.Warnings = append(prev.Warnings,
 			"overwrite replaces the existing room: its picks and their screenshots, saved thread view, and media descriptions are removed and nothing merges; uploads not linked to picks remain")
-		if comp.plan.Sidekick != nil {
+		for _, side := range comp.plan.Sides {
 			prev.Warnings = append(prev.Warnings,
-				"the attached sidekick room "+comp.plan.Sidekick.ID+" is deleted with the overwrite")
+				"the attached "+side.Role().String()+" room "+side.ID+" is deleted with the overwrite")
 		}
 	}
 	if doc.Runtime == enum.RuntimeStudio {
@@ -551,15 +552,16 @@ func (app *ConversationApp) Import(ctx context.Context, doc ImportDocument, expe
 		return ImportResult{}, apperror.New(503, "conversation store cannot publish imports", nil)
 	}
 
-	// The pre-reservation plan discovers the sidekick the lead carries;
-	// both ids reserve as one operation so no work can slip between them.
+	// The pre-reservation plan discovers the side rooms the lead
+	// carries; every id reserves as one operation so no work can slip
+	// between them.
 	prelim, err := app.planImportDeps(ctx, deps, doc)
 	if err != nil {
 		return ImportResult{}, err
 	}
 	ids := []string{doc.ID}
-	if prelim.Sidekick != nil {
-		ids = append(ids, prelim.Sidekick.ID)
+	for _, side := range prelim.Sides {
+		ids = append(ids, side.ID)
 	}
 	release, err := app.reserveImportRooms(ids...)
 	if err != nil {
@@ -576,9 +578,9 @@ func (app *ConversationApp) Import(ctx context.Context, doc ImportDocument, expe
 	if err != nil {
 		return ImportResult{}, err
 	}
-	// The sidekick found before the reservation must still be the one
+	// The side rooms found before the reservation must still be the ones
 	// the replan sees — a swap in between means the preview is stale.
-	if !sameImportSidekick(prelim.Sidekick, comp.plan.Sidekick) {
+	if !sameImportSides(prelim.Sides, comp.plan.Sides) {
 		return ImportResult{}, importStaleError(doc.ID)
 	}
 	if comp.plan.Protected {
@@ -619,30 +621,30 @@ func (app *ConversationApp) Import(ctx context.Context, doc ImportDocument, expe
 		return ImportResult{}, err
 	}
 
-	// Post-commit cleanup, only for an actual replacement. The sidekick
-	// goes first — the lead's new incarnation must not find the old
-	// sidekick still holding its report — then the old lead incarnation's
-	// queue records, sessions, and artifacts. A failed sidekick delete is
-	// a warning, never a rollback: the lead's swap already committed.
-	var sidekickDeleted bool
+	// Post-commit cleanup, only for an actual replacement. The side
+	// rooms go first — the lead's new incarnation must not find the old
+	// side rooms still holding their reports — then the old lead
+	// incarnation's queue records, sessions, and artifacts. A failed
+	// side delete is a warning, never a rollback: the lead's swap
+	// already committed.
+	var deletedSides []string
 	var postWarnings []string
 	if comp.plan.Existing != nil {
-		if comp.plan.Sidekick != nil {
-			sidekick := comp.plan.Sidekick
-			if derr := deps.Convs.Delete(publishCtx, sidekick.ID); derr != nil {
-				app.importWarn(deps, "import sidekick delete failed",
-					"conversation", sidekick.ID, "error", derr)
+		for _, side := range comp.plan.Sides {
+			if derr := deps.Convs.Delete(publishCtx, side.ID); derr != nil {
+				app.importWarn(deps, "import side delete failed",
+					"conversation", side.ID, "error", derr)
 				postWarnings = append(postWarnings, fmt.Sprintf(
-					"the attached sidekick room %s could not be deleted; it may remain visible", sidekick.ID))
+					"the attached %s room %s could not be deleted; it may remain visible", side.Role(), side.ID))
 			} else {
-				sidekickDeleted = true
-				deps.CleanupRemovedRoom(publishCtx, sidekick.ID, sidekick.Generation,
-					sidekick.AgentID, sidekick.AgentSession, false)
+				deletedSides = append(deletedSides, side.ID)
+				deps.CleanupRemovedRoom(publishCtx, side.ID, side.Generation,
+					side.AgentID, side.AgentSession, false)
 				app.mu.Lock()
-				delete(app.arrivals, sidekick.ID)
+				delete(app.arrivals, side.ID)
 				app.mu.Unlock()
-				app.forgetCompletionState(sidekick.ID)
-				_ = app.cleanupDeletedFiles(publishCtx, sidekick.ID)
+				app.forgetCompletionState(side.ID)
+				_ = app.cleanupDeletedFiles(publishCtx, side.ID)
 			}
 		}
 		old := comp.plan.Existing
@@ -663,8 +665,8 @@ func (app *ConversationApp) Import(ctx context.Context, doc ImportDocument, expe
 	// Notify only after the reservation is gone: a client's reload must
 	// find the committed state, not a half-cleaned one.
 	app.notifyChanged(doc.ID)
-	if sidekickDeleted {
-		app.notifyChanged(comp.plan.Sidekick.ID)
+	for _, id := range deletedSides {
+		app.notifyChanged(id)
 	}
 	return ImportResult{ImportPreview: prev, Overwritten: comp.plan.Existing != nil}, nil
 }
@@ -681,8 +683,8 @@ func (app *ConversationApp) importOpenInputs(ctx context.Context, deps appjob.De
 	if comp.plan.Existing != nil {
 		checks = append(checks, inputCheck{comp.plan.Document.ID, comp.plan.Existing.Generation})
 	}
-	if comp.plan.Sidekick != nil {
-		checks = append(checks, inputCheck{comp.plan.Sidekick.ID, comp.plan.Sidekick.Generation})
+	for _, side := range comp.plan.Sides {
+		checks = append(checks, inputCheck{side.ID, side.Generation})
 	}
 	for _, c := range checks {
 		waiting, err := deps.Inputs.Queue(ctx, c.id, c.gen, time.Now())
@@ -703,14 +705,19 @@ func (app *ConversationApp) importOpenInputs(ctx context.Context, deps appjob.De
 	return nil
 }
 
-// sameImportSidekick reports whether the sidekick the pre-reservation
-// plan found is still the one the replan sees — same room, same
-// incarnation.
-func sameImportSidekick(a, b *drepo.ConversationInfo) bool {
-	if a == nil || b == nil {
-		return a == b
+// sameImportSides reports whether the side rooms the pre-reservation
+// plan found are still the ones the replan sees — same rooms, same
+// incarnations, in the same role order.
+func sameImportSides(a, b []drepo.ConversationInfo) bool {
+	if len(a) != len(b) {
+		return false
 	}
-	return a.ID == b.ID && a.Generation == b.Generation
+	for i := range a {
+		if a[i].ID != b[i].ID || a[i].Generation != b[i].Generation || a[i].Role() != b[i].Role() {
+			return false
+		}
+	}
+	return true
 }
 
 // importRoomFromDocument translates the effective document into the

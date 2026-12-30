@@ -280,3 +280,46 @@ func TestFusionCriticRoundTrip(t *testing.T) {
 		t.Fatalf("cleared critic left %d non-empty columns", cols)
 	}
 }
+
+// The critic room mode persists with the fusion: a pair that never set it
+// reads back "new", an explicit "reuse" survives save, update, and reload,
+// and an unknown stored value fails hydration like any other corrupt field.
+func TestFusionCriticRoomRoundTrip(t *testing.T) {
+	r := open(t)
+	ctx := t.Context()
+
+	plain := storedFusion(t, "Default room")
+	if err := r.Save(ctx, plain, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.Get(ctx, plain.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.CriticRoom() != enum.CriticRoomNew {
+		t.Fatalf("default critic room = %q, want new", got.CriticRoom())
+	}
+
+	reuse := storedFusion(t, "Reuse room")
+	if err := reuse.SetCriticRoom(enum.CriticRoomReuse); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Save(ctx, reuse, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := r.Get(ctx, reuse.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reuse.Touch(stored.UpdatedAt().Add(time.Second))
+	if err := r.Save(ctx, reuse, stored.UpdatedAt()); err != nil {
+		t.Fatalf("update save: %v", err)
+	}
+	got, err = r.Get(ctx, reuse.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.CriticRoom() != enum.CriticRoomReuse {
+		t.Fatalf("critic room round-trip = %q, want reuse", got.CriticRoom())
+	}
+}

@@ -27,7 +27,7 @@ const evt = () => ({ prevented: false, preventDefault() { this.prevented = true;
 const fakeSession = () => ({
   setPermissionCheckHandler() {},
   setPermissionRequestHandler() {},
-  setDevicePermissionHandler() {},
+  setDisplayMediaRequestHandler() {},
   on() {},
   extensions: { loadExtension: () => Promise.resolve({}) },
 });

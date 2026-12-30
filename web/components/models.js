@@ -6,12 +6,11 @@ import { useStore, toast } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { priceLabel } from '../lib/setup.js';
 import { searchMatches } from '../lib/search.js';
-import { readingConsent, rolePatch, offlineRolePatch, setReadingConsent, setRoleEffort, useSettingsDoc, fallbackHint, getPath, roleValue } from '../lib/settings.js';
+import { readingConsent, rolePatch, offlineRolePatch, setReadingConsent, setRoleEffort, useSettingsDoc, roleValue } from '../lib/settings.js';
 import { offlineSnapshot, subscribeOffline, loadOffline } from '../lib/offline.js';
 import { applyModelSettings, loadAgentModels, loadFusions, setProviderModelOptions, navigate } from '../lib/chat.js';
 import { modelPresets, presetHref } from '../lib/modelpresets.js';
 import { ACP_CONTACT_DETAIL, ACP_CONTACT_RISK, ROLE_OFF } from '../lib/disclosures.js';
-import { SettingField } from './settings.js';
 import { Icon } from './icons.js';
 import { Button, Checkbox, cx, Disclosure, ErrorBlock, PageHeader, Popover, Select, Spinner, TabIntro, Tabs, Toggle, usePopoverTrigger } from './ui.js';
 import { MediaOptions } from './media-options.js';
@@ -33,19 +32,6 @@ export const ROLES = [
   { id: 'utility', tab: 'text', icon: 'spark', title: 'Utility', agents: true, kinds: ['text'],
     desc: 'Names threads, drafts commit messages, and suggests memories. A fast, cheap model is enough.',
     none: 'Off' },
-  // The skill pass and the skill builder room keep their model picks under
-  // skills.* — not models.* — so path names the section and clearsAgent
-  // keeps the agent leaf writable for clearing a CLI-set agent. Neither
-  // takes an agent, an effort, or a fusion; each falls back to a models
-  // role while its own pick is empty.
-  { id: 'skill-review', tab: 'text', path: 'skills.review.model', clearsAgent: true, icon: 'refresh', title: 'Skill review', kinds: ['text'],
-    fallback: { role: 'utility', title: 'Utility', stops: 'skill review does not run' },
-    desc: 'Reviews finished work and improves learned skills. It runs often and can use many tokens.',
-    none: 'Same as Utility' },
-  { id: 'skill-builder', tab: 'text', path: 'skills.builder.model', clearsAgent: true, icon: 'file', title: 'Skill builder', kinds: ['text'],
-    fallback: { role: 'chat', title: 'Chat channels', stops: 'skill builds do not start' },
-    desc: 'Researches, writes, and checks a new skill when you ask for one.',
-    none: 'Same as Chat channels' },
   { id: 'guard', tab: 'text', icon: 'shield', title: 'Guard', kinds: ['decision'],
     desc: 'Judges what a contact’s turn may do: their message, sensitive tool calls, and the reply. An unsure answer is a deny.',
     none: 'Off · guarded requests are denied' },
@@ -530,14 +516,9 @@ function RoleCard({ role, value, d, noProvider, onSaved }) {
     && !(role.fusions && (s.fusions.status !== 'ready' || s.fusions.items.length));
 
   // An agent offers its models only once it runs; ask when one is picked —
-  // and only for a role that takes one: a clearsAgent role can still hold a
-  // CLI-set agent, which its hint names rather than its picker serves.
+  // and only for a role that takes one.
   useEffect(() => { if (role.agents && agentId) loadAgentModels(agentId); }, [role.agents, agentId]);
   const am = role.agents && agentId ? s.agentModels[agentId] : null;
-  // A fallback role says which model it really runs on — its own pick, the
-  // fallback's provider model, or why nothing can serve it — so an empty
-  // pick never reads as off.
-  const hint = fallbackHint(role, d);
 
   return html`<section id=${'role-' + role.id} data-setting-row tabindex="-1" class="rounded-xl border border-line bg-panel px-4 py-3.5 flex flex-col gap-3">
     <div class="flex items-start gap-3">
@@ -564,13 +545,6 @@ function RoleCard({ role, value, d, noProvider, onSaved }) {
           ...(am?.list || []).map((m) => ({ value: m.id, text: m.name || m.id }))]}
         onChange=${(m) => hold('agent', m, () => save({ agent: agentId, provider: '', model: m }))} />`}
     </div>
-    ${hint && html`<p class="text-xs ${hint.warn ? 'text-warn' : 'text-faint'} sm:pl-11">${hint.text}</p>`}
-    ${role.id === 'skill-review' && html`<div class="-mx-4 sm:pl-11">
-      <${SettingField} field=${{ key: 'skills.review.cadence', label: 'Review every', type: 'int', unit: 'tool calls', min: 0, step: 5,
-        desc: 'Tool calls between two reviews. Higher means fewer reviews and fewer tokens. 0 turns review off.' }}
-        value=${getPath(d, 'skills.review.cadence')}
-        onSaved=${(next) => { applyModelSettings(next); onSaved(next); }} />
-    </div>`}
     ${role.id === 'embedding' && html`<label class="sm:pl-11 flex items-center gap-4 min-h-11 cursor-pointer">
       <span class="flex-1 min-w-0">
         <span id="role-embedding-backfill" class="block text-sm font-medium">Search older threads by meaning</span>

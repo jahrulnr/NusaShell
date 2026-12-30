@@ -85,7 +85,7 @@ func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *
 	// cache-write premium.
 	if _, own := body.Extra["cache_control"]; !own && !conv.PromptCacheRejected() {
 		switch valueobject.CallPurposeOf(ctx) {
-		case enum.CallPurposeTurn, enum.CallPurposeCompact, enum.CallPurposeKeepAlive, enum.CallPurposeCritic:
+		case enum.CallPurposeTurn, enum.CallPurposeCompact, enum.CallPurposeKeepAlive:
 			body.CacheControl = &CacheControlBody{Type: "ephemeral", TTL: model.MessagesPromptCacheTTL()}
 		}
 	}

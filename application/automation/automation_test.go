@@ -25,6 +25,7 @@ import (
 	repoproject "github.com/jahrulnr/nusashell/infrastructure/repository/project"
 	repoprovider "github.com/jahrulnr/nusashell/infrastructure/repository/provider"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
+	"github.com/jahrulnr/nusashell/infrastructure/system/sandbox"
 	"github.com/jahrulnr/nusashell/migration"
 )
 
@@ -1017,6 +1018,29 @@ func localProject(t *testing.T, projects drepo.Project, id string, on bool) {
 	}
 }
 
+// testConfinement builds the host facts a sandboxed automation's save,
+// run, and probe read: the setup's project store, a probe the test
+// toggles, and a host that can confine when the probe says so.
+func testConfinement(t *testing.T, projects drepo.Project, probe func() sandbox.Capabilities) *appjob.Confinement {
+	t.Helper()
+	return &appjob.Confinement{
+		Projects:    projects,
+		StorageDir:  t.TempDir(),
+		Home:        t.TempDir(),
+		Probe:       probe,
+		PasswordSet: func() bool { return true },
+	}
+}
+
+func confinedProbe(fail *bool, reason string) func() sandbox.Capabilities {
+	return func() sandbox.Capabilities {
+		if *fail {
+			return sandbox.Capabilities{Available: false, Reason: reason}
+		}
+		return sandbox.Capabilities{Available: true, NetworkConfined: true}
+	}
+}
+
 // modelInput is cronInput bound to the setup's local provider and model:
 // an automation inside a local-models-only project cannot name an agent.
 func modelInput(name, prompt, projectID string) Input {
@@ -1772,20 +1796,14 @@ func TestSandboxedSaveGate(t *testing.T) {
 	app, projects, _, _, _ := setupProjects(t)
 	localProject(t, projects, "p_box", false)
 
-	gateErr := apperror.NewCoded(409, "sandbox_unavailable", "this host cannot confine exec", nil)
-	var gated []string
-	app.UseSandboxGate(func(_ context.Context, projectID string) error {
-		gated = append(gated, projectID)
-		return gateErr
-	})
-	app.UseSandboxProbe(func() (bool, string) { return false, "this host cannot confine exec" })
+	fail := true
+	app.UseConfinement(testConfinement(t, projects, confinedProbe(&fail, "this host cannot confine exec")))
 
 	// The gate refuses: nothing is stored.
-	if _, err := app.Create(context.Background(), sandboxedInput("Boxed", "tidy", "p_box")); !errors.Is(err, gateErr) {
+	if _, err := app.Create(context.Background(), sandboxedInput("Boxed", "tidy", "p_box")); err == nil ||
+		apperror.As(err).StatusCode() != 409 || apperror.As(err).Code() != "sandbox_unavailable" ||
+		!strings.Contains(err.Error(), "this host cannot confine exec") {
 		t.Fatalf("sandboxed create err = %v, want the gate's refusal", err)
-	}
-	if len(gated) != 1 || gated[0] != "p_box" {
-		t.Fatalf("gate saw %v, want [p_box]", gated)
 	}
 
 	// Without the project the aggregate refuses before the gate runs.
@@ -1805,7 +1823,7 @@ func TestSandboxedSaveGate(t *testing.T) {
 	}
 
 	// Gate open: the save lands sandboxed.
-	app.UseSandboxGate(func(context.Context, string) error { return nil })
+	fail = false
 	v, err := app.Create(context.Background(), sandboxedInput("Boxed", "tidy", "p_box"))
 	if err != nil {
 		t.Fatal(err)
@@ -1815,6 +1833,7 @@ func TestSandboxedSaveGate(t *testing.T) {
 	}
 
 	// The probe feeds SandboxProbe for the list's sandbox field.
+	fail = true
 	if ok, reason := app.SandboxProbe(); ok || reason != "this host cannot confine exec" {
 		t.Fatalf("probe = %v, %q", ok, reason)
 	}
@@ -1830,12 +1849,7 @@ func TestSandboxedRunGateAndOptions(t *testing.T) {
 	localProject(t, projects, "p_box", false)
 
 	fail := false
-	app.UseSandboxGate(func(context.Context, string) error {
-		if fail {
-			return apperror.NewCoded(409, "sandbox_unavailable", "exec lost confinement", nil)
-		}
-		return nil
-	})
+	app.UseConfinement(testConfinement(t, projects, confinedProbe(&fail, "exec lost confinement")))
 
 	v := mustCreate(t, app, sandboxedInput("Boxed", "tidy the project", "p_box"))
 	fail = true
@@ -1865,7 +1879,7 @@ func TestSandboxedRunGateAndOptions(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("calls = %+v", calls)
 	}
-	if !calls[0].opts.Sandboxed {
+	if !calls[0].opts.Marks.Sandboxed {
 		t.Fatal("SendOptions.Sandboxed = false, want the mark carried")
 	}
 	if calls[0].opts.Project != "p_box" {
@@ -1882,8 +1896,7 @@ func TestSandboxedRunGateAndOptions(t *testing.T) {
 func TestSandboxedFlipClearsThread(t *testing.T) {
 	app, projects, runner, _, _ := setupProjects(t)
 	localProject(t, projects, "p_box", false)
-	app.UseSandboxGate(func(context.Context, string) error { return nil })
-
+	app.UseConfinement(testConfinement(t, projects, confinedProbe(new(bool), "")))
 	in := modelInput("Flipper", "tidy", "p_box")
 	in.Schedule = "webhook"
 	in.Thread = "same"
@@ -1915,7 +1928,7 @@ func TestSandboxedFlipClearsThread(t *testing.T) {
 	}
 	app.wg.Wait()
 	calls = runner.snapshot()
-	if len(calls) != 2 || calls[1].convID == first || !calls[1].opts.Sandboxed {
+	if len(calls) != 2 || calls[1].convID == first || !calls[1].opts.Marks.Sandboxed {
 		t.Fatalf("second run = %+v, want a fresh sandboxed room", calls)
 	}
 
@@ -2094,5 +2107,39 @@ func TestAutomationWorkspacePreparationFailureSkipsRunner(t *testing.T) {
 	}
 	if len(runs) != 1 || runs[0].Status != string(enum.RunFailed) || !strings.Contains(runs[0].Note, "automation workspace is unavailable") {
 		t.Fatalf("nil-root runs = %+v, want the unavailable workspace failure", runs)
+	}
+}
+
+// A nil confinement fails closed: a sandboxed save is refused and a
+// sandboxed run fails before any room or model work — a marked
+// automation never runs unconfined.
+func TestNilConfinementRefusesSandboxedSaveAndRun(t *testing.T) {
+	app, projects, runner, _, _ := setupProjects(t)
+	localProject(t, projects, "p_box", false)
+
+	if _, err := app.Create(context.Background(), sandboxedInput("Boxed", "tidy", "p_box")); err == nil ||
+		apperror.As(err).StatusCode() != 409 || apperror.As(err).Code() != "sandbox_unavailable" {
+		t.Fatalf("sandboxed create err = %v, want 409 sandbox_unavailable", err)
+	}
+
+	// Seed the automation while a working confinement is wired, then
+	// remove it: the run re-checks live and fails.
+	fail := false
+	app.UseConfinement(testConfinement(t, projects, confinedProbe(&fail, "exec lost confinement")))
+	v := mustCreate(t, app, sandboxedInput("Boxed", "tidy the project", "p_box"))
+	app.UseConfinement(nil)
+	if _, err := app.RunNow(context.Background(), v.ID); err != nil {
+		t.Fatal(err)
+	}
+	app.wg.Wait()
+	if calls := runner.snapshot(); len(calls) != 0 {
+		t.Fatalf("a refused run still reached the runner: %+v", calls)
+	}
+	runs, err := app.Runs(context.Background(), v.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 || runs[0].Status != string(enum.RunFailed) || !strings.Contains(runs[0].Note, "sandboxed runs are unavailable") {
+		t.Fatalf("runs = %+v, want one failed run naming the missing confinement", runs)
 	}
 }

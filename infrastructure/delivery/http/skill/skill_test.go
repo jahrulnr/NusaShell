@@ -2,7 +2,6 @@ package skill
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -10,448 +9,409 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/gin-gonic/gin"
 
-	appskill "github.com/jahrulnr/nusashell/application/skill"
-	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
-	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
-	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
-	reposkill "github.com/jahrulnr/nusashell/infrastructure/repository/skill"
-	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
-	"github.com/jahrulnr/nusashell/migration"
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
-// The tests go through the real wiring: a real catalog over real files,
-// real stores over the real migration, and the wire both ways — the
-// digest a move sends back is read from the page's own response, never
-// handed to the test by a shortcut.
-
-func writeSkillFile(t *testing.T, root, name, description, body string) string {
-	t.Helper()
-	dir := filepath.Join(root, name)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	content := "---\nname: " + name + "\ndescription: " + description + "\n---\n\n" + body
-	if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(content), 0644); err != nil {
-		t.Fatal(err)
-	}
-	return content
+// fakeCatalog is the Skills port double: a fixed catalog, one body per
+// name, and a fixed diagnostic list.
+type fakeCatalog struct {
+	skills      []drepo.Skill
+	bodies      map[string]string
+	diagnostics []string
 }
 
-// oneWorkspace is the explicit answer a test gives when it means a single
-// workspace: no other folder holds a skill. Register refuses a nil source, so
-// the answer is written out instead of left out.
-type oneWorkspace struct{}
-
-func (oneWorkspace) Folders(context.Context) ([]string, error) { return nil, nil }
-
-func skillsRouter(t *testing.T, home, nusashell, builtin string) (*gin.Engine, *sql.DB) {
-	t.Helper()
-	return skillsRouterBudget(t, home, nusashell, builtin, 32768)
+func (f fakeCatalog) List(context.Context, string) (drepo.SkillCatalog, error) {
+	return drepo.SkillCatalog{Skills: f.skills, Diagnostics: f.diagnostics}, nil
 }
 
-func skillsRouterBudget(t *testing.T, home, nusashell, builtin string, budget int) (*gin.Engine, *sql.DB) {
-	t.Helper()
-	return skillsRouterBudgetReader(t, home, nusashell, builtin, func() int { return budget })
-}
-
-func skillsRouterBudgetReader(t *testing.T, home, nusashell, builtin string, budget func() int) (*gin.Engine, *sql.DB) {
-	t.Helper()
-	db, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "n.db"), migration.Files)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
-	r := gin.New()
-	catalog := reposkill.NewLocal(home, nusashell, builtin, nil)
-	// One deletions adapter serves the per-skill delete, the whole-library
-	// reset, and the pending check the shared write gate asks — the same
-	// composition wire.go builds.
-	deletions := reposkill.NewDeletionsAt(db, catalog, nusashell)
-	Register(r.Group("/api"), Deps{
-		Catalog:   catalog,
-		Ownership: reposkill.NewOwnership(db),
-		Proposals: reposkill.NewProposals(db),
-		Decisions: reposkill.NewDecisions(db),
-		Deletions: deletions,
-		Resets:    deletions,
-		Writer:    catalog,
-		Resources: catalog,
-		Budget:    budget,
-		Folders:   oneWorkspace{},
-		Library:   appskill.NewLibraryWrites(deletions),
-	})
-	return r, db
-}
-
-func get(t *testing.T, r *gin.Engine, path string) *httptest.ResponseRecorder {
-	t.Helper()
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
-	return w
-}
-
-func post(t *testing.T, r *gin.Engine, path, body string) *httptest.ResponseRecorder {
-	t.Helper()
-	w := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	r.ServeHTTP(w, req)
-	return w
-}
-
-func rowsOf(t *testing.T, rec *httptest.ResponseRecorder) []map[string]any {
-	t.Helper()
-	if rec.Code != 200 {
-		t.Fatalf("the page answered %d: %s", rec.Code, rec.Body)
-	}
-	var doc struct {
-		Data        []map[string]any `json:"data"`
-		Diagnostics []string         `json:"diagnostics"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
-		t.Fatalf("the page is not JSON: %v — %s", err, rec.Body)
-	}
-	if doc.Diagnostics == nil {
-		t.Error("diagnostics must be an array, not null — the page renders it either way")
-	}
-	return doc.Data
-}
-
-func rowByName(t *testing.T, rows []map[string]any, name string) map[string]any {
-	t.Helper()
-	for _, row := range rows {
-		if row["name"] == name {
-			return row
+func (f fakeCatalog) Read(_ context.Context, _, name string) (drepo.Skill, string, error) {
+	for _, s := range f.skills {
+		if s.Name == name {
+			return s, f.bodies[name], nil
 		}
 	}
-	t.Fatalf("the page has no row for %q: %v", name, rows)
+	return drepo.Skill{}, "", apperror.NewNotFoundError("skill "+name, nil)
+}
+
+// fakeLearned is the LearnedSkills port double: a real directory for Dir
+// and count, recorded calls for Delete and Reset.
+type fakeLearned struct {
+	dir      string
+	deleted  []drepo.Skill
+	resetN   int
+	deleteFn func(drepo.Skill, string) error
+}
+
+func (f *fakeLearned) Dir() string { return f.dir }
+
+func (f *fakeLearned) Delete(_ context.Context, skill drepo.Skill, digest string) error {
+	if f.deleteFn != nil {
+		return f.deleteFn(skill, digest)
+	}
+	f.deleted = append(f.deleted, skill)
 	return nil
 }
 
-func TestSkillsPageJoinsTheCatalogEndToEnd(t *testing.T) {
-	home := t.TempDir()
-	nusashell := t.TempDir()
-	builtin := t.TempDir()
-	wsBase := t.TempDir()
-	r, db := skillsRouter(t, home, nusashell, builtin)
-	release := writeSkillFile(t, nusashell, "release-notes", "Use when writing release-notes", "## Steps\n1. read the log")
-	writeSkillFile(t, nusashell, "deploy-day", "Use when deploying", "## Steps\n1. check the calendar")
-	writeSkillFile(t, builtin, "coding-workflow", "Use when changing code", "## Steps\n1. read the guide")
-	writeSkillFile(t, filepath.Join(wsBase, ".agents", "skills"), "ws-skill", "Use when in this workspace", "## Steps\n1. ask the room")
+func (f *fakeLearned) Reset(context.Context) (int, error) { return f.resetN, nil }
 
-	// The row and the pending proposal the page joins: a learned skill at
-	// agent level with one proposal waiting on the owner.
-	row, err := aggregate.NewSkillOwnership(enum.SkillRootNusashell, "release-notes", enum.SkillLevelAgent, valueobject.SkillDigest(release))
+func (f *fakeLearned) Count(context.Context) (int, error) {
+	entries, err := os.ReadDir(f.dir)
+	if os.IsNotExist(err) {
+		return 0, nil
+	}
 	if err != nil {
-		t.Fatal(err)
+		return 0, err
 	}
-	if err := reposkill.NewOwnership(db).Save(context.Background(), row, ""); err != nil {
-		t.Fatal(err)
-	}
-	p, err := aggregate.NewSkillProposal("sprop_page", aggregate.SkillProposalInput{
-		Op: enum.SkillProposalCreate, Kind: enum.SkillKindMethod,
-		Name: "release-notes", Description: "Use when writing release-notes",
-		Body: "## Steps\n1. read the log\n2. group by area", Evidence: "write release notes like the last one",
-		EvidenceKind: enum.SkillEvidenceQuote,
-	}, time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := reposkill.NewProposals(db).Add(context.Background(), p); err != nil {
-		t.Fatal(err)
-	}
-
-	rows := rowsOf(t, get(t, r, "/api/skills"))
-	if len(rows) != 3 {
-		t.Fatalf("the page lists %d rows without a workspace; want the 3 other roots", len(rows))
-	}
-	releaseRow := rowByName(t, rows, "release-notes")
-	if releaseRow["level"] != "agent" {
-		t.Errorf("the join missed the row: %v", releaseRow)
-	}
-	if _, present := releaseRow["digest"]; present {
-		t.Errorf("the list row still carries the digest; the detail read owns it: %v", releaseRow)
-	}
-	if readSkillDoc(t, get(t, r, "/api/skills/release-notes"))["digest"] != valueobject.SkillDigest(release) {
-		t.Errorf("the detail's digest is not the whole file's")
-	}
-	if releaseRow["source"] != "nusashell" || releaseRow["path"] != filepath.Join(nusashell, "release-notes", "SKILL.md") {
-		t.Errorf("the catalog fields did not pass through: %v", releaseRow)
-	}
-	if got := rowByName(t, rows, "deploy-day"); got["level"] != "user" {
-		t.Errorf("a learned skill with no row must read user: %v", got)
-	}
-	if got := rowByName(t, rows, "coding-workflow"); got["level"] != "user" {
-		t.Errorf("a builtin has no level but the owner's: %v", got)
-	}
-
-	rows = rowsOf(t, get(t, r, "/api/skills?workspace="+wsBase))
-	if len(rows) != 4 {
-		t.Fatalf("the page lists %d rows with a workspace; want 4", len(rows))
-	}
-	if got := rowByName(t, rows, "ws-skill"); got["source"] != "workspace" || got["level"] != "user" {
-		t.Errorf("the workspace entry did not join as the owner's: %v", got)
-	}
-}
-
-func TestMoveLevelTakeBackAndRegrantEndToEnd(t *testing.T) {
-	home := t.TempDir()
-	nusashell := t.TempDir()
-	r, db := skillsRouter(t, home, nusashell, t.TempDir())
-	release := writeSkillFile(t, nusashell, "release-notes", "Use when writing release-notes", "## Steps\n1. read the log")
-	row, err := aggregate.NewSkillOwnership(enum.SkillRootNusashell, "release-notes", enum.SkillLevelAgent, valueobject.SkillDigest(release))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ownership := reposkill.NewOwnership(db)
-	if err := ownership.Save(context.Background(), row, ""); err != nil {
-		t.Fatal(err)
-	}
-
-	// Take the skill back: the digest comes from the detail read's response.
-	digest := readSkillDoc(t, get(t, r, "/api/skills/release-notes"))["digest"].(string)
-	rec := post(t, r, "/api/skills/release-notes/level", `{"level":"user","digest":"`+digest+`"}`)
-	if rec.Code != 204 {
-		t.Fatalf("the take-back answered %d: %s", rec.Code, rec.Body)
-	}
-	if got := rowByName(t, rowsOf(t, get(t, r, "/api/skills")), "release-notes"); got["level"] != "user" {
-		t.Fatalf("the page still shows the old level: %v", got)
-	}
-	stored, err := ownership.Get(context.Background(), enum.SkillRootNusashell, "release-notes")
-	if err != nil || stored.Level() != enum.SkillLevelUser {
-		t.Fatalf("the take-back did not persist: %v %v", stored, err)
-	}
-	if stored.Digest() != valueobject.SkillDigest(release) {
-		t.Errorf("a take-back must keep the digest as history: %q", stored.Digest())
-	}
-
-	// A hand edit moves the file on disk; handing the skill back must work
-	// against the bytes the owner now sees, not the row's old digest.
-	hand := writeSkillFile(t, nusashell, "release-notes", "Use when writing release-notes", "## Steps\n1. read the log twice")
-	if valueobject.SkillDigest(hand) == valueobject.SkillDigest(release) {
-		t.Fatal("the hand edit did not change the file")
-	}
-	digest = readSkillDoc(t, get(t, r, "/api/skills/release-notes"))["digest"].(string)
-	if digest != valueobject.SkillDigest(hand) {
-		t.Fatalf("the detail shows a digest the disk does not have: %q", digest)
-	}
-	rec = post(t, r, "/api/skills/release-notes/level", `{"level":"agent","digest":"`+digest+`"}`)
-	if rec.Code != 204 {
-		t.Fatalf("the re-grant answered %d: %s", rec.Code, rec.Body)
-	}
-	stored, err = ownership.Get(context.Background(), enum.SkillRootNusashell, "release-notes")
-	if err != nil || stored.Level() != enum.SkillLevelAgent {
-		t.Fatalf("the re-grant did not persist: %v %v", stored, err)
-	}
-	if stored.Digest() != valueobject.SkillDigest(hand) {
-		t.Errorf("a re-grant must move the digest to the bytes the owner saw: %q", stored.Digest())
-	}
-}
-
-func TestMoveLevelRefusesAStalePageInOwnerWords(t *testing.T) {
-	home := t.TempDir()
-	nusashell := t.TempDir()
-	r, db := skillsRouter(t, home, nusashell, t.TempDir())
-	release := writeSkillFile(t, nusashell, "release-notes", "Use when writing release-notes", "## Steps\n1. read the log")
-	row, err := aggregate.NewSkillOwnership(enum.SkillRootNusashell, "release-notes", enum.SkillLevelAgent, valueobject.SkillDigest(release))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := reposkill.NewOwnership(db).Save(context.Background(), row, ""); err != nil {
-		t.Fatal(err)
-	}
-	// The page loaded, the file moved, the owner decides on the old bytes.
-	writeSkillFile(t, nusashell, "release-notes", "Use when writing release-notes", "## Steps\n1. read the log and the tags")
-	rec := post(t, r, "/api/skills/release-notes/level", `{"level":"user","digest":"`+valueobject.SkillDigest(release)+`"}`)
-	if rec.Code != 409 {
-		t.Fatalf("a stale page answered %d: %s", rec.Code, rec.Body)
-	}
-	var problem map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &problem); err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"changed since this page was opened", "reload the page"} {
-		if detail, _ := problem["detail"].(string); !strings.Contains(detail, want) {
-			t.Errorf("the refusal must tell the owner %q, got %q", want, detail)
+	n := 0
+	for _, entry := range entries {
+		if entry.IsDir() && !strings.HasPrefix(entry.Name(), ".") {
+			n++
 		}
 	}
-	stored, err := reposkill.NewOwnership(db).Get(context.Background(), enum.SkillRootNusashell, "release-notes")
-	if err != nil || stored.Level() != enum.SkillLevelAgent {
-		t.Fatalf("a refused move changed the row: %v %v", stored, err)
+	return n, nil
+}
+
+// fakeResources is the SkillResources port double: a fixed tree and a
+// fixed file map.
+type fakeResources struct {
+	tree  drepo.SkillResourceList
+	files map[string]string
+}
+
+func (f fakeResources) ReadResource(_ context.Context, _, _, path string) (string, error) {
+	if text, ok := f.files[path]; ok {
+		return text, nil
+	}
+	return "", apperror.NewNotFoundError("skill file "+path, nil)
+}
+
+func (f fakeResources) ListResources(context.Context, string, string) (drepo.SkillResourceList, error) {
+	return f.tree, nil
+}
+
+func testSkill(name, source, digest string) drepo.Skill {
+	return drepo.Skill{
+		Name:        name,
+		Description: "does " + name,
+		Path:        "/skills/" + name + "/SKILL.md",
+		Source:      source,
+		Digest:      digest,
 	}
 }
 
-func TestMoveLevelRefusesWhatItCannotMove(t *testing.T) {
-	home := t.TempDir()
-	nusashell := t.TempDir()
-	builtin := t.TempDir()
-	wsBase := t.TempDir()
-	r, db := skillsRouter(t, home, nusashell, builtin)
-	writeSkillFile(t, nusashell, "release-notes", "Use when writing release-notes", "## Steps\n1. read the log")
-	writeSkillFile(t, builtin, "coding-workflow", "Use when changing code", "## Steps\n1. read the guide")
-	writeSkillFile(t, filepath.Join(wsBase, ".agents", "skills"), "ws-skill", "Use when in this workspace", "## Steps\n1. ask the room")
-	row, err := aggregate.NewSkillOwnership(enum.SkillRootNusashell, "release-notes", enum.SkillLevelAgent, "d1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := reposkill.NewOwnership(db).Save(context.Background(), row, ""); err != nil {
-		t.Fatal(err)
-	}
-
-	cases := []struct {
-		name string
-		path string
-		body string
-		code int
-	}{
-		{"a builtin", "/api/skills/coding-workflow/level", `{"level":"user","digest":"d1"}`, 400},
-		{"a workspace skill", "/api/skills/ws-skill/level?workspace=" + wsBase, `{"level":"user","digest":"d1"}`, 400},
-		{"a name that is not live", "/api/skills/ghost-skill/level", `{"level":"user","digest":"d1"}`, 404},
-		{"a level outside user and agent", "/api/skills/release-notes/level", `{"level":"owner","digest":"d1"}`, 400},
-		{"a move without a digest", "/api/skills/release-notes/level", `{"level":"user"}`, 400},
-		{"a body that is not one JSON document", "/api/skills/release-notes/level", `{"level":"user"} trailing`, 400},
-	}
-	for _, c := range cases {
-		rec := post(t, r, c.path, c.body)
-		if rec.Code != c.code {
-			t.Errorf("%s: answered %d, want %d — %s", c.name, rec.Code, c.code, rec.Body)
-		}
-	}
-	// The write-body rules are the shared decode contract: a request that
-	// is not application/json never reaches the use case.
-	raw := httptest.NewRequest(http.MethodPost, "/api/skills/release-notes/level", strings.NewReader(`{"level":"user","digest":"d1"}`))
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, raw)
-	if rec.Code != 400 {
-		t.Errorf("a request without the content type answered %d, want the decode rule's 400 — %s", rec.Code, rec.Body)
-	}
-}
-
-func TestRegisterNeedsEveryPort(t *testing.T) {
-	// A boundary that is half-wired registers nothing: a hand-built
-	// handler without the feature must not answer skill routes at all.
-	db, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "n.db"), migration.Files)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
+// serve mounts Register on a throwaway engine and answers one request.
+func serve(t *testing.T, d Deps, method, target, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	Register(r.Group("/api"), Deps{Catalog: reposkill.NewLocal(t.TempDir(), t.TempDir(), t.TempDir(), nil)})
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/skills", nil))
-	if w.Code != 404 {
-		t.Errorf("a half-wired Deps answered %d; want no route", w.Code)
+	Register(r.Group("/api"), d)
+	req := httptest.NewRequest(method, target, strings.NewReader(body))
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
 	}
-	// Every port but the folder source: the page would judge names by one
-	// workspace without saying so, so it registers nothing either.
-	r = gin.New()
-	Register(r.Group("/api"), Deps{
-		Catalog:   reposkill.NewLocal(t.TempDir(), t.TempDir(), t.TempDir(), nil),
-		Ownership: reposkill.NewOwnership(db),
-		Proposals: reposkill.NewProposals(db),
-	})
-	w = httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/skills", nil))
-	if w.Code != 404 {
-		t.Errorf("a Deps without its folder source answered %d; want no route", w.Code)
-	}
-	// Decisions and Writer are what an accept writes through. Without either
-	// neither the page nor the queue is mounted.
-	catalog := reposkill.NewLocal(t.TempDir(), t.TempDir(), t.TempDir(), nil)
-	whole := Deps{
-		Catalog:   catalog,
-		Ownership: reposkill.NewOwnership(db),
-		Proposals: reposkill.NewProposals(db),
-		Decisions: reposkill.NewDecisions(db),
-		Deletions: reposkill.NewDeletions(db, catalog),
-		Resets:    reposkill.NewDeletionsAt(db, catalog, t.TempDir()),
-		Writer:    catalog,
-		Resources: catalog,
-		Folders:   oneWorkspace{},
-	}
-	noDecisions, noWriter, noResources, noResets := whole, whole, whole, whole
-	noDecisions.Decisions = nil
-	noWriter.Writer = nil
-	noResources.Resources = nil
-	noResets.Resets = nil
-	for name, d := range map[string]Deps{"decisions": noDecisions, "writer": noWriter, "resources": noResources, "resets": noResets} {
-		r := gin.New()
-		Register(r.Group("/api"), d)
-		for _, path := range []string{"/api/skills", "/api/skill-changes"} {
-			w := httptest.NewRecorder()
-			r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
-			if w.Code != 404 {
-				t.Errorf("a Deps without %s answered %d on %s; want no route", name, w.Code, path)
-			}
-		}
-	}
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	return rec
 }
 
-// The page carries the catalog's byte budget beside the rows: the owner's
-// limit, what the rows shown count toward it, and what is left — the same
-// numbers the validator and apply enforce.
-func TestSkillsPageReportsTheCatalogBudget(t *testing.T) {
-	home := t.TempDir()
-	nusashell := t.TempDir()
-	writeSkillFile(t, nusashell, "release-notes", "Use when writing release-notes", "## Steps\n1. read the log")
-	writeSkillFile(t, nusashell, "deploy-day", "Use when deploying", "## Steps\n1. check the calendar")
-	used := len("release-notes") + len("Use when writing release-notes") +
-		len("deploy-day") + len("Use when deploying")
-
-	budgetOf := func(t *testing.T, rec *httptest.ResponseRecorder) pageBudget {
-		t.Helper()
-		if rec.Code != 200 {
-			t.Fatalf("the page answered %d: %s", rec.Code, rec.Body)
-		}
-		var doc struct {
-			Budget pageBudget `json:"budget"`
-		}
-		if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
-			t.Fatalf("the page is not JSON: %v — %s", err, rec.Body)
-		}
-		return doc.Budget
+func decode(t *testing.T, rec *httptest.ResponseRecorder) map[string]any {
+	t.Helper()
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("body is not an object: %v (%s)", err, rec.Body)
 	}
-
-	r, _ := skillsRouterBudget(t, home, nusashell, t.TempDir(), 1000)
-	if got := budgetOf(t, get(t, r, "/api/skills")); got.Limit != 1000 || got.Used != used || got.Remaining != 1000-used {
-		t.Errorf("budget = %+v, want limit 1000, used %d, remaining %d", got, used, 1000-used)
-	}
-
-	r, _ = skillsRouterBudget(t, home, nusashell, t.TempDir(), 0)
-	if got := budgetOf(t, get(t, r, "/api/skills")); got.Limit != 0 || got.Remaining != 0 {
-		t.Errorf("an unset budget answered %+v, want limit 0 and remaining 0", got)
-	}
+	return body
 }
 
-func TestSkillsPageReadsTheBudgetForEachRequest(t *testing.T) {
-	limit := 1000
-	calls := 0
-	r, _ := skillsRouterBudgetReader(t, t.TempDir(), t.TempDir(), t.TempDir(), func() int {
-		calls++
-		return limit
-	})
-	budgetOf := func(t *testing.T, rec *httptest.ResponseRecorder) int {
-		t.Helper()
-		if rec.Code != http.StatusOK {
-			t.Fatalf("the page answered %d: %s", rec.Code, rec.Body)
-		}
-		var doc struct {
-			Budget pageBudget `json:"budget"`
-		}
-		if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+// learnedDirFixture is a real directory with two visible folders and one
+// hidden one, so learned.count answers 2.
+func learnedDirFixture(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, name := range []string{"alpha", "beta", ".hidden"} {
+		if err := os.MkdirAll(filepath.Join(dir, name), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		return doc.Budget.Limit
 	}
-	if got := budgetOf(t, get(t, r, "/api/skills")); got != 1000 || calls != 1 {
-		t.Fatalf("first page budget = %d after %d reads, want 1000 after one", got, calls)
+	return dir
+}
+
+func fullDeps(t *testing.T) (Deps, *fakeLearned) {
+	t.Helper()
+	learned := &fakeLearned{dir: learnedDirFixture(t), resetN: 3}
+	return Deps{
+		Catalog: fakeCatalog{
+			skills: []drepo.Skill{
+				testSkill("zed", "nusashell", "dg-zed"),
+				testSkill("alpha", "nusashell", "dg-alpha"),
+				testSkill("builtin-one", "builtin", "dg-builtin"),
+				testSkill("owner-one", "global", "dg-owner"),
+			},
+			diagnostics: []string{"/skills/bad/SKILL.md: invalid frontmatter"},
+			bodies: map[string]string{
+				"alpha":       "---\nname: alpha\n---\n\nalpha body\n",
+				"builtin-one": "builtin body\n",
+			},
+		},
+		Learned: learned,
+		Resources: fakeResources{
+			tree: drepo.SkillResourceList{Resources: []drepo.SkillResource{
+				{Path: "references/guide.md", Kind: drepo.SkillResourceFile, Preview: drepo.SkillPreviewMarkdown},
+				{Path: "assets/logo.png", Kind: drepo.SkillResourceFile, Preview: drepo.SkillPreviewBinary},
+				{Path: "refs", Kind: drepo.SkillResourceDir},
+			}},
+			files: map[string]string{"references/guide.md": "# guide\n"},
+		},
+	}, learned
+}
+
+// GET /api/skills answers the page contract: rows in group-then-name
+// order, the filtered and catalog counts, diagnostics, and the learned
+// root's report.
+func TestListSkillsPage(t *testing.T) {
+	d, learned := fullDeps(t)
+	rec := serve(t, d, "GET", "/api/skills", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list = %d: %s", rec.Code, rec.Body)
 	}
-	limit = 4096
-	if got := budgetOf(t, get(t, r, "/api/skills")); got != 4096 || calls != 2 {
-		t.Fatalf("second page budget = %d after %d reads, want 4096 after two", got, calls)
+	body := decode(t, rec)
+	for _, key := range []string{"data", "total", "catalog", "counts", "offset", "limit", "diagnostics", "learned"} {
+		if _, ok := body[key]; !ok {
+			t.Fatalf("page missing %q: %v", key, body)
+		}
+	}
+	rows, _ := body["data"].([]any)
+	if len(rows) != 4 {
+		t.Fatalf("rows = %v, want 4", rows)
+	}
+	// learned group first, then owner, then builtin; name inside a group.
+	first := rows[0].(map[string]any)
+	if first["name"] != "alpha" || first["group"] != "learned" || first["source"] != "nusashell" {
+		t.Fatalf("first row = %v, want learned alpha", first)
+	}
+	if first["digest"] != "dg-alpha" || first["path"] != "/skills/alpha/SKILL.md" {
+		t.Fatalf("row missing wire fields: %v", first)
+	}
+	if body["total"].(float64) != 4 || body["catalog"].(float64) != 4 {
+		t.Fatalf("total/catalog = %v/%v, want 4/4", body["total"], body["catalog"])
+	}
+	counts := body["counts"].(map[string]any)
+	if counts["learned"].(float64) != 2 || counts["builtin"].(float64) != 1 || counts["owner"].(float64) != 1 {
+		t.Fatalf("counts = %v", counts)
+	}
+	diags := body["diagnostics"].([]any)
+	if len(diags) != 1 {
+		t.Fatalf("diagnostics = %v", diags)
+	}
+	learnedBlock := body["learned"].(map[string]any)
+	if learnedBlock["dir"] != learned.dir || learnedBlock["count"].(float64) != 2 {
+		t.Fatalf("learned = %v, want dir %s count 2", learnedBlock, learned.dir)
+	}
+}
+
+// ?q filters name, description, and path as one case-insensitive
+// substring; ?group keeps the listed display groups; paging slices the
+// matched rows.
+func TestListSkillsFiltersAndPaging(t *testing.T) {
+	d, _ := fullDeps(t)
+
+	rec := serve(t, d, "GET", "/api/skills?q=DOES+zed", "")
+	body := decode(t, rec)
+	rows := body["data"].([]any)
+	if len(rows) != 1 || rows[0].(map[string]any)["name"] != "zed" {
+		t.Fatalf("q filter rows = %v, want zed", rows)
+	}
+	if body["total"].(float64) != 1 {
+		t.Fatalf("filtered total = %v, want 1", body["total"])
+	}
+	// counts describe the text-matched rows, not the group filter.
+	counts := body["counts"].(map[string]any)
+	if counts["learned"].(float64) != 1 {
+		t.Fatalf("counts after q = %v, want learned 1", counts)
+	}
+
+	rec = serve(t, d, "GET", "/api/skills?group=builtin,owner", "")
+	body = decode(t, rec)
+	rows = body["data"].([]any)
+	if len(rows) != 2 || body["total"].(float64) != 2 {
+		t.Fatalf("group filter rows = %v total %v, want 2", rows, body["total"])
+	}
+	// The catalog count ignores every filter.
+	if body["catalog"].(float64) != 4 {
+		t.Fatalf("catalog = %v under filters, want 4", body["catalog"])
+	}
+
+	rec = serve(t, d, "GET", "/api/skills?group=bogus", "")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("bad group = %d, want 400", rec.Code)
+	}
+
+	rec = serve(t, d, "GET", "/api/skills?limit=2&offset=1", "")
+	body = decode(t, rec)
+	rows = body["data"].([]any)
+	if len(rows) != 2 || rows[0].(map[string]any)["name"] != "zed" {
+		t.Fatalf("page rows = %v, want zed+owner-one", rows)
+	}
+	if body["offset"].(float64) != 1 || body["limit"].(float64) != 2 {
+		t.Fatalf("page window = %v/%v", body["offset"], body["limit"])
+	}
+}
+
+// GET /api/skills/{name} answers the preview row: identity fields with
+// the digest a delete sends back, the expanded body, the declared
+// frontmatter, and the resolved tree.
+func TestReadSkill(t *testing.T) {
+	d, _ := fullDeps(t)
+	rec := serve(t, d, "GET", "/api/skills/alpha", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("read = %d: %s", rec.Code, rec.Body)
+	}
+	data := decode(t, rec)["data"].(map[string]any)
+	if data["name"] != "alpha" || data["digest"] != "dg-alpha" || data["source"] != "nusashell" {
+		t.Fatalf("data = %v", data)
+	}
+	if data["body"] != "---\nname: alpha\n---\n\nalpha body\n" {
+		t.Fatalf("body = %q", data["body"])
+	}
+	tree := data["tree"].([]any)
+	if len(tree) != 3 {
+		t.Fatalf("tree = %v", tree)
+	}
+
+	if rec := serve(t, d, "GET", "/api/skills/nope", ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown skill = %d, want 404", rec.Code)
+	}
+}
+
+// GET /api/skills/{name}/files/{path} serves a tree-listed text file;
+// a path the tree does not list is 404 and a non-text node is 400.
+func TestReadSkillFile(t *testing.T) {
+	d, _ := fullDeps(t)
+	rec := serve(t, d, "GET", "/api/skills/alpha/files/references/guide.md", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("file = %d: %s", rec.Code, rec.Body)
+	}
+	data := decode(t, rec)["data"].(map[string]any)
+	if data["path"] != "references/guide.md" || data["content"] != "# guide\n" {
+		t.Fatalf("file data = %v", data)
+	}
+
+	for path, want := range map[string]int{
+		"/api/skills/alpha/files/references/missing.md": http.StatusNotFound,
+		"/api/skills/alpha/files/assets/logo.png":       http.StatusBadRequest,
+		"/api/skills/alpha/files/refs":                  http.StatusBadRequest,
+		"/api/skills/alpha/files/../../etc/passwd":      http.StatusNotFound,
+	} {
+		if rec := serve(t, d, "GET", path, ""); rec.Code != want {
+			t.Fatalf("%s = %d, want %d", path, rec.Code, want)
+		}
+	}
+}
+
+// DELETE /api/skills/{name} removes a learned skill by the digest the
+// page showed: unknown name 404, another root's skill 400, a moved file
+// 409, and a learned row 204.
+func TestDeleteSkill(t *testing.T) {
+	d, learned := fullDeps(t)
+
+	rec := serve(t, d, "DELETE", "/api/skills/zed", `{"digest":"dg-zed"}`)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("delete = %d: %s", rec.Code, rec.Body)
+	}
+	if len(learned.deleted) != 1 || learned.deleted[0].Name != "zed" {
+		t.Fatalf("learned.Delete calls = %+v", learned.deleted)
+	}
+
+	if rec := serve(t, d, "DELETE", "/api/skills/nope", `{"digest":"x"}`); rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown = %d, want 404", rec.Code)
+	}
+	if rec := serve(t, d, "DELETE", "/api/skills/builtin-one", `{"digest":"dg-builtin"}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("builtin = %d, want 400: %s", rec.Code, rec.Body)
+	}
+	if rec := serve(t, d, "DELETE", "/api/skills/alpha", `{"digest":"stale"}`); rec.Code != http.StatusConflict {
+		t.Fatalf("stale digest = %d, want 409", rec.Code)
+	}
+	if rec := serve(t, d, "DELETE", "/api/skills/alpha", `{}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("missing digest = %d, want 400", rec.Code)
+	}
+	if len(learned.deleted) != 1 {
+		t.Fatalf("refused deletes reached the learned root: %+v", learned.deleted)
+	}
+}
+
+// A learned name a workspace or global skill shadows answers as that
+// root's row — the delete refuses it rather than removing bytes the page
+// did not show.
+func TestDeleteSkillShadowedNameRefuses(t *testing.T) {
+	d, learned := fullDeps(t)
+	// The catalog's effective row for "alpha" is the learned one; make a
+	// variant where the same name resolves to the owner's file instead.
+	d.Catalog = fakeCatalog{skills: []drepo.Skill{testSkill("alpha", "workspace", "dg-ws")}}
+	rec := serve(t, d, "DELETE", "/api/skills/alpha", `{"digest":"dg-ws"}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("shadowed delete = %d, want 400: %s", rec.Code, rec.Body)
+	}
+	if len(learned.deleted) != 0 {
+		t.Fatal("a shadowed name reached the learned root")
+	}
+}
+
+// DELETE /api/skills wipes the learned library and answers the count; an
+// empty one answers 200 and 0.
+func TestResetSkills(t *testing.T) {
+	d, learned := fullDeps(t)
+	rec := serve(t, d, "DELETE", "/api/skills", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reset = %d: %s", rec.Code, rec.Body)
+	}
+	if got := decode(t, rec)["removedSkills"].(float64); got != 3 {
+		t.Fatalf("removedSkills = %v, want 3", got)
+	}
+
+	learned.resetN = 0
+	rec = serve(t, d, "DELETE", "/api/skills", "")
+	if rec.Code != http.StatusOK || decode(t, rec)["removedSkills"].(float64) != 0 {
+		t.Fatalf("empty reset = %d %s, want 200 and 0", rec.Code, rec.Body)
+	}
+}
+
+// The routes the skill loop owned are gone for good.
+func TestRemovedSkillLoopRoutes404(t *testing.T) {
+	d, _ := fullDeps(t)
+	for _, tc := range []struct{ method, path string }{
+		{"POST", "/api/skills/alpha/level"},
+		{"GET", "/api/skill-changes"},
+		{"GET", "/api/skill-changes/sprop_1"},
+		{"POST", "/api/skill-changes/sprop_1/revert"},
+		{"POST", "/api/skill-builds"},
+		{"POST", "/api/skill-builds/bld_1/submit"},
+	} {
+		if rec := serve(t, d, tc.method, tc.path, `{}`); rec.Code != http.StatusNotFound {
+			t.Fatalf("%s %s = %d, want 404", tc.method, tc.path, rec.Code)
+		}
+	}
+}
+
+// Register is all-or-nothing on the surviving ports: a missing Learned or
+// Resources leaves every route unmounted.
+func TestRegisterRequiresEveryPort(t *testing.T) {
+	d, _ := fullDeps(t)
+	for name, mutate := range map[string]func(*Deps){
+		"catalog":   func(d *Deps) { d.Catalog = nil },
+		"learned":   func(d *Deps) { d.Learned = nil },
+		"resources": func(d *Deps) { d.Resources = nil },
+	} {
+		partial := d
+		mutate(&partial)
+		if rec := serve(t, partial, "GET", "/api/skills", ""); rec.Code != http.StatusNotFound {
+			t.Fatalf("without %s the list answered %d, want no route", name, rec.Code)
+		}
+		if rec := serve(t, partial, "DELETE", "/api/skills", ""); rec.Code != http.StatusNotFound {
+			t.Fatalf("without %s the reset answered %d, want no route", name, rec.Code)
+		}
 	}
 }

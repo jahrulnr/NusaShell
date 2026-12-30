@@ -20,10 +20,10 @@ import (
 // SideNotes is what a fusion lead is told its sides can take in; "" for
 // every room that leads no fusion.
 func (d Deps) SideNotes(ctx context.Context, conv *aggregate.Conversation) (string, error) {
-	if conv == nil || conv.SidekickOf() != "" || conv.FusionID() == "" || d.Fusions == nil {
+	if conv == nil || conv.LedFusion() == "" || d.Fusions == nil {
 		return "", nil
 	}
-	f, _, err := d.roomFusion(ctx, conv.FusionID(), conv.SidekickOf())
+	f, err := d.roomFusion(ctx, conv.FusionID(), conv.Marks())
 	if err != nil {
 		return "", err
 	}

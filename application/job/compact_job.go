@@ -83,14 +83,9 @@ func (j *Compact) Execute(execCtx context.Context) (err error) {
 		// cutting the catalog. Without them a scoped room's fold would offer
 		// a wider list than its own turn.
 		var scopeErr error
-		ctx, scopeErr = d.bindRoomScope(ctx, conv)
+		ctx, scopeErr = d.bindRoomPolicy(ctx, conv)
 		if scopeErr != nil {
 			return scopeErr
-		}
-		if d.ToolAllowlist != nil {
-			if names, ok := d.ToolAllowlist(conv); ok {
-				ctx = dservice.WithToolAllowlist(ctx, names)
-			}
 		}
 		// The system prompt is never persisted, so a loaded room carries
 		// none. A room whose head is committed sends exactly that head on
@@ -372,13 +367,13 @@ func (j *Annotate) Execute(execCtx context.Context) (err error) {
 				return apperror.New(500, "the room's waiting pick cannot be read, so nothing was saved", err)
 			}
 		}
-		retainedBefore := conv.RetainedSidekick()
-		if err := DetachSidekickForFusionChange(ctx, d, conv, fusionBefore, fusionAfter); err != nil {
-			return apperror.New(500, "the fusion changed but its old sidekick could not be detached", err)
+		retainedBefore := retainedSidesSnapshot(conv)
+		if err := DetachSidesForFusionChange(ctx, d, conv, fusionBefore, fusionAfter); err != nil {
+			return apperror.New(500, "the fusion changed but its old side could not be detached", err)
 		}
 		if err := d.Convs.Save(ctx, conv); err != nil {
-			if conv.RetainedSidekick() != retainedBefore {
-				return apperror.New(500, "the fusion changed and the old sidekick detached, but the thread state could not be saved", err)
+			if !retainedSidesEqual(conv, retainedBefore) {
+				return apperror.New(500, "the fusion changed and the old side detached, but the thread state could not be saved", err)
 			}
 			return err
 		}

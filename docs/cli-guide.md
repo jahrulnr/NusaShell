@@ -697,8 +697,6 @@ The config file holds tunables — never credentials — under these sections:
 | `leaderboard.thresholds.arena.frontier_min` / `.mid_min` | number | unset | LMArena cutoffs in Elo rating units — the only benchmark source: a matched model is `frontier` at/above `frontier_min`, `mid` at/above `mid_min`, `small` below. A bound left unset follows the fetched snapshot: 100 points below its best rating for `frontier_min`, 200 below for `mid_min` |
 | `leaderboard.overrides` | map | `{}` | `"<providerId>:<modelId>"` → `frontier`, `mid`, or `small`; an owner override wins over every fetched score and needs no benchmark match |
 | `leaderboard.aliases` | map | `{}` | `"<providerId>:<modelId>:<effort>"` (effort = `default` or an effort level) → the exact upstream Arena display name; pins the Arena row for that provider row, and a pinned name absent from the cache reports `alias_not_found` |
-| `skills.improvement` | `"off"`/`"observe"`/`"suggest"` | `"suggest"` | Mode for the finished-turn loop only (D-37): `off` neither observes nor learns; `observe` logs one `skill_observe` line per eligible finished turn that shows a signal; `suggest` (the default, labelled *Learn* on the Skills page) applies what the loop learns at once, and the owner reverts. Skills admin routes and the Skills page stay up in every mode — choosing `off` does not hide them. Projected and writable through `GET`/`PATCH /api/settings`; an illegal value is `400` naming the key. The hooks read the mode on each finished turn, so changes apply without a restart. See [Skill improvement](skills.md) |
-| `skills.catalog_max_bytes` | int | `32768` | the learned-skill byte budget: the sum of `len(name)+len(description)` over learned skills only. Read live for each `skill_manage` call. A draft or an apply that would take the learned skills over it is refused. The owner's own skills are not counted. An absent leaf takes the default; an explicit `0` means no budget — the loop cannot learn a skill, and `skill list` says so. Negative is refused |
 | `skills.runtime_prefetch` | `"on"`/`"off"` | `"on"` | prepare the skills' Python and the `office2pdf` converter in the background when the server starts, after an install or an update; about 280 MB on disk. `off` leaves the download to the first skill script that runs. Read at start. See [Python runtime](adapters.md#python-runtime) |
 | `websearch.enabled` | `"on"`/`"off"` | `"on"` | offer the web tools to models — `web_search`, `web_fetch`, `web_search_media`, and `web_search_products`/`web_search_places` while Serper is enabled with a key; read live |
 | `websearch.backend` | string | `"auto"` | who serves searches: `auto` (the thread's provider when it has web search, else the metasearch), `searchwire` (always the metasearch), `provider` (the provider in `websearch.provider`), `acp` (the agent in `websearch.agent`; fetch stays on the metasearch) |
@@ -939,23 +937,25 @@ to clear one, `--lead-option=`/`--sidekick-option=` to clear a side's
 options, and `--updated-at` carries the RFC3339 version the edit is
 based on (a stale one answers `409`).
 
-The **critic** is optional and read-only: it reviews the lead's plan and
-the finished change, and reports. `edit` keeps the critic you do not
-mention, and `--no-critic` removes it. An agent can be the critic only if it
-offers a read-only, plan, or ask mode; the check happens when a review
-starts, not when you save.
+The **critic** is optional: it reviews the lead's plan and the finished
+change, and reports. `edit` keeps the critic you do not mention, and
+`--no-critic` removes it. `--critic-room` says what it keeps between two
+reviews: `new` (the default) starts each review from nothing, `reuse` keeps
+the earlier ones in its context.
 
 ```sh
 nusashell fusion edit "Opus + Luna" --critic-provider openrouter --critic-model google/gemini-3-pro
+nusashell fusion edit "Opus + Luna" --critic-room reuse
 nusashell fusion edit "Opus + Luna" --no-critic
 ```
 
 These commands manage **definitions only** — they never create, link, or
 delete rooms; a room picks a fusion separately. Pairing is one level
-deep by design: a sidekick thread cannot lead a fusion. `delete` removes
+deep by design: a sidekick or critic thread cannot lead a fusion. `delete` removes
 only the definition — a room on it runs on its lead alone from the
-next turn, and its sidekick thread is deleted then — that context
-belonged to the fusion.
+next turn. Its sidekick and critic threads leave the thread list then
+and stay readable for the lead for 24 hours before cleanup, because that
+context belonged to the fusion.
 
 Rooms pick a fusion in the composer, and the owner can make one the
 default for new WebUI threads in Settings → Models → New threads; the
@@ -997,32 +997,25 @@ keep their existing provider-side domain rules.
 
 ## Managing skills: `nusashell skill`
 
-Learned skills and the changes the loop applied use the same HTTP routes as
-the Skills page. Exit codes match the other admin commands (`0` clean, `1`
-operation failed, `2` usage). A successful write prints one line; a failure
-prints the public message on stderr. The commands work in every
-`skills.improvement` mode — mode only gates whether the loop learns.
+The skill catalog uses the same HTTP routes as the Skills page. Exit codes
+match the other admin commands (`0` clean, `1` operation failed, `2` usage).
+A successful write prints one line; a failure prints the public message on
+stderr.
 
 ```text
 nusashell skill list [--workspace PATH]
 nusashell skill show <name> [--workspace PATH]
-nusashell skill level <name> <user|agent> --digest DIGEST [--workspace PATH]
+nusashell skill read <name> [--workspace PATH]
 nusashell skill delete <name> --digest DIGEST [--workspace PATH]
-nusashell skill change list [--limit N] [--workspace PATH]
-nusashell skill change show <id> [--workspace PATH]
-nusashell skill change revert <id> [--reason TEXT] [--workspace PATH]
 ```
 
-`list` prints one row per catalog skill (name, level), then the learned-skill
-byte budget — `learned skills: <used> of <limit> bytes used, <remaining> left`,
-or that no budget is set — and `your skills: <n>, not counted against the
-budget`, the owner's own skills listed apart. `show` prints one
-skill's detail and digest. `level` and `delete` require `--digest` from
-`show` or the Skills page; `delete` removes only a learned skill. `change
-list` prints the applied changes, newest first, with whether each can be
-reverted; `change show` prints one with the file it wrote; `change revert`
-undoes it, and the optional reason is what the loop reads back. See
-[Skill improvement](skills.md).
+`list` prints one row per catalog skill (name, source, group, path) and the
+learned root's count and path. `show` prints one skill's detail and digest
+as JSON; `read` prints the expanded skill or plugin command body.
+`delete` removes one learned skill — the ones the server learned — and
+requires `--digest` from `show` or the Skills page; a `409` means the file
+moved since that read. Skills of every other root stay. See
+[Skills](skills.md).
 
 ## Managing MCP servers: `nusashell mcp`
 
@@ -1062,9 +1055,11 @@ builtin `mcp-creator` skill's job; see
 
 Computer use — letting a thread see this computer's screen and drive its
 mouse and keyboard through Optimus — is not an `mcp` command's job: it is
-installed, enabled, and tuned on **Settings → Computer use** in the WebUI,
-or with the `computer.*` config keys above. The [Computer use
-tutorial](tutorials/computer-use.md) walks through it.
+installed from **Settings → Computer use** in the WebUI. The Install
+button checks prerequisites on the NusaShell host and shows any steps you
+need to complete there. Enable and tune it on the same page or with the
+`computer.*` config keys above. The [Computer use tutorial](tutorials/computer-use.md)
+walks through it.
 
 ## Managing plugins: `nusashell plugin`
 

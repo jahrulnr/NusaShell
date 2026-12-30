@@ -94,7 +94,6 @@ func (j *Edit) Execute(execCtx context.Context) (err error) {
 	d := j.Deps
 	convID := j.ConvID()
 	applied := false
-	recorded := false
 	var consumedAt time.Time
 	// The room is claimed for the whole turn, like every other turn job: a pick
 	// taken now waits for the next one, and a surface reads the room as working.
@@ -134,16 +133,6 @@ func (j *Edit) Execute(execCtx context.Context) (err error) {
 		// remember it to remove once the agent has a new one.
 		prevAgent, prevSession := conv.AgentID(), conv.AgentSession()
 		sealed := false
-		// The evidence is read before the rewrite drops the tail and handed
-		// over before the rewrite runs: RewriteFrom applies the same refusals
-		// as EditCapture, so a recorded edit always applies. Only a
-		// conversation's rewrite is evidence; a studio's is not.
-		if d.EditEvidence != nil && conv.Runtime().IsConversational() {
-			if previous, tail, ok := conv.EditCapture(j.MsgID); ok {
-				d.EditEvidence.RecordEdit(convID, j.MsgID, previous, tail)
-				recorded = true
-			}
-		}
 		if err := j.resolveRewrite(ctx, d, conv); err != nil {
 			return err
 		}
@@ -168,7 +157,7 @@ func (j *Edit) Execute(execCtx context.Context) (err error) {
 		if err != nil {
 			return err
 		}
-		if err := d.bindSidekick(ctx, conv, &j.ProviderID, &j.ModelID, &j.Opts); err != nil {
+		if err := d.bindSide(ctx, conv, &j.ProviderID, &j.ModelID, &j.Opts); err != nil {
 			return err
 		}
 		j.fact.bound(conv, j.ProviderID, j.ModelID)
@@ -183,9 +172,6 @@ func (j *Edit) Execute(execCtx context.Context) (err error) {
 		}
 		return ex.edit(ctx, d, j, conv, driver, sealed, prevAgent, prevSession, onEvent)
 	}()
-	if err != nil && recorded {
-		d.EditEvidence.DiscardEdit(convID, j.MsgID)
-	}
 	return err
 }
 

@@ -17,6 +17,7 @@ import (
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
 	repofilemigration "github.com/jahrulnr/nusashell/infrastructure/repository/filemigration"
 	repoleaderboard "github.com/jahrulnr/nusashell/infrastructure/repository/leaderboard"
+	repoplugin "github.com/jahrulnr/nusashell/infrastructure/repository/plugin"
 	project "github.com/jahrulnr/nusashell/infrastructure/repository/project"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
 	"github.com/jahrulnr/nusashell/migration"
@@ -111,10 +112,10 @@ func workerArchive(t *testing.T) []byte {
 }
 
 // composeSteps is the merged file-migration list the serve boot runs after
-// the storage lease: the conversation store's steps and the leaderboard's,
-// ordered by version.
+// the storage lease: every store's steps, ordered by version.
 func composeSteps() []repofilemigration.Step {
 	steps := append(repoconversation.FileMigrationSteps(), repoleaderboard.FileMigrationSteps()...)
+	steps = append(steps, repoplugin.FileMigrationSteps()...)
 	sort.Slice(steps, func(i, j int) bool { return steps[i].Version < steps[j].Version })
 	return steps
 }

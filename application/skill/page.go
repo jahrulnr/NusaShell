@@ -3,7 +3,6 @@ package skill
 import (
 	"context"
 	"strings"
-	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 )
@@ -29,8 +28,7 @@ type SkillQuery struct {
 type SkillListing struct {
 	Rows        []SkillRow
 	Diagnostics []string
-	Budget      SkillCatalogBudget
-	UserSkills  int
+	Learned     LearnedInfo
 	Total       int
 	CatalogRows int
 	Counts      map[string]int
@@ -40,13 +38,9 @@ type SkillListing struct {
 
 // ListPage joins the catalog exactly as List does, then answers one page
 // of it: the rows matching the text and group filters in the server's
-// group-then-name order, sliced to the window. The budget stays the whole
-// catalog's — a page never shrinks what the next draft is judged against —
-// and the diagnostics, like the budget, describe the catalog, not the page.
-// The read first forgets learned skills whose files were deleted outside
-// NusaShell; List and ReadSkill stay read-only.
+// group-then-name order, sliced to the window. The diagnostics and the
+// learned report, like the counts, describe the catalog, not the page.
 func ListPage(ctx context.Context, deps ListDeps, workspace string, query SkillQuery) (SkillListing, error) {
-	forgetMissing(ctx, deps.Library, deps.Deletions, time.Now().UTC())
 	page, err := List(ctx, deps, workspace)
 	if err != nil {
 		return SkillListing{}, err
@@ -73,8 +67,7 @@ func ListPage(ctx context.Context, deps ListDeps, workspace string, query SkillQ
 	}
 	listing := SkillListing{
 		Diagnostics: page.Diagnostics,
-		Budget:      page.Catalog,
-		UserSkills:  page.UserSkills,
+		Learned:     page.Learned,
 		Total:       len(matched),
 		CatalogRows: len(page.Rows),
 		Counts:      counts,

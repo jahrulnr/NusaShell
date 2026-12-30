@@ -78,7 +78,8 @@ func (r *fakeRooms) Info(_ context.Context, id string) (drepo.ConversationInfo, 
 	if !hasTitle && !hasRole {
 		return drepo.ConversationInfo{}, apperror.NewNotFoundError("conversation "+id, nil)
 	}
-	info := drepo.ConversationInfo{ID: id, Title: title, SidekickOf: role.SidekickOf, WatchOf: role.WatchOf}
+	info := drepo.ConversationInfo{ID: id,
+		Title: title, Marks: valueobject.RoomMarks{SidekickOf: role.Marks.SidekickOf, WatchOf: role.Marks.WatchOf}}
 	return info, nil
 }
 
@@ -746,8 +747,8 @@ func roleRooms() *fakeRooms {
 
 // sidekickFact and watchFact are the facts a role room's turn publishes: the
 // role links the job loaded with the room.
-func sidekickFact() valueobject.TurnFact { return valueobject.TurnFact{SidekickOf: "lead"} }
-func watchFact() valueobject.TurnFact    { return valueobject.TurnFact{WatchOf: "lead"} }
+func sidekickFact() valueobject.TurnFact { return valueobject.TurnFact{Role: enum.RoomSidekick} }
+func watchFact() valueobject.TurnFact    { return valueobject.TurnFact{Role: enum.RoomWatch} }
 
 func conversationOrigin() valueobject.TurnOrigin {
 	return valueobject.TurnOrigin{Kind: enum.TurnOriginConversation}

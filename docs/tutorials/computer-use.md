@@ -27,14 +27,15 @@ type passwords or 2FA codes.
 Computer use needs a desktop session — the same screen you are looking
 at — and a platform Optimus ships for:
 
-- **Linux** — full support on X11. On Wayland, looking and window listing
-  work, but injected input only reaches apps running through XWayland.
-- **macOS** — supported on Intel and Apple silicon. macOS asks for
-  **Accessibility** and **Screen Recording** for the Optimus app, which
-  Optimus creates and signs itself; the **Request permissions** button on
-  the settings page raises the prompts again.
-- **Windows** — supported on 64-bit Windows, except for windows running
-  as administrator: Windows does not let a normal process drive them.
+- **Linux** — requires glibc 2.39 or later. Optimus brings its own fallback
+  XCB and ALSA libraries, so those do not need a separate install. On
+  Wayland, injected input only reaches apps running through XWayland.
+- **macOS** — requires macOS 12 or later on Intel or Apple silicon. After
+  install, grant **Accessibility** and **Screen Recording** to the Optimus
+  app, which Optimus creates and signs itself. **Request permissions**
+  opens the system prompts again.
+- **Windows** — requires the Microsoft Visual C++ Redistributable (x64).
+  Windows does not let a normal process control apps running as administrator.
 - Anything else shows `Not available on <platform>` — today the pinned
   builds cover Linux amd64/arm64, macOS Intel/Apple silicon, and Windows
   64-bit.
@@ -44,9 +45,12 @@ drive; run it in your desktop session instead.
 
 ## Install and turn it on
 
-Open **Settings → Computer use** and press **Install**. The download,
-checksum verify, and unpack run in the background with progress on the
-page; when it finishes, the tile reads `Installed — version …`. Flip
+Open **Settings → Computer use** and press **Install**. NusaShell checks
+requirements on the machine running it. If something needs to be installed
+or upgraded by an administrator, follow the dialog and select **Check again**.
+NusaShell does not ask for elevation or run system installers itself. When the
+check passes, it downloads and verifies Optimus and unpacks it with its bundled
+libraries. The tile reads `Installed — version …` when it finishes. Flip
 **Control this computer** on — that is the master switch: the `computer`
 server joins the model runtime only while Optimus is installed *and* the
 switch is on. The same three choices exist as config keys —
@@ -97,9 +101,12 @@ are never given it.
 
 ## When something does not work
 
-- **`Could not start: …`** — the runtime tried and Optimus failed; the
-  text after the colon is Optimus's own error. Usually a missing desktop
-  session — see the service and container note above.
+- **`Could not start: …`** — the runtime could not start the Optimus
+  server. If an earlier NusaShell version already installed Optimus on
+  Windows and the connection closes during `initialize`, check the
+  [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vc14/vc_redist.x64.exe)
+  on that computer. After installing it, switch **Control this computer**
+  off and on.
 - **`Optimus did not start within 2 minutes`** — the server needs a
   desktop session. `serve` running as a service, over SSH without a
   display, or inside a container has no screen; run it where your desktop

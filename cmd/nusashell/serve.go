@@ -85,7 +85,6 @@ import (
 	repoleaderboard "github.com/jahrulnr/nusashell/infrastructure/repository/leaderboard"
 	reporestore "github.com/jahrulnr/nusashell/infrastructure/repository/restore"
 	reporuntime "github.com/jahrulnr/nusashell/infrastructure/repository/runtime"
-	reposkill "github.com/jahrulnr/nusashell/infrastructure/repository/skill"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/storagelease"
 	repoterminalhistory "github.com/jahrulnr/nusashell/infrastructure/repository/terminalhistory"
 	repothreadview "github.com/jahrulnr/nusashell/infrastructure/repository/threadview"
@@ -465,16 +464,8 @@ func serve(args []string, svc system.Service) (serveErr error) {
 			}
 		}()
 	})
-	// Skill improvement's finished-turn hooks are wired in every mode: each
-	// gate reads skills.improvement live, so a Settings change applies to
-	// the next finished turn without a restart. The edit evidence is
-	// recorded whatever the mode, so enabling observe later still sees the
-	// rewrites that happened while it was off.
-	eng.conversations.UseEditEvidence(wireSkillObserve(eng.skillImprovementMode, hub.OnFinished, eng.convs, slog.Default()))
-	// The page, decision routes, and review hook mount in every mode; the
-	// live mode read inside each gate decides what a finished turn does.
-	learned := eng.skillSurface(home)
-	hub.OnFinished(learned.Hook)
+	// The Skills page mounts in every mode.
+	learned := eng.skillSurface()
 	eng.conversations.OnDeleted(chats.ForgetRoom)
 	// A deleted thread takes its own memories with it; a deleted project's
 	// are archived, since deleting a project can be undone.
@@ -746,9 +737,8 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	}
 	control := appcontrol.New(context.WithoutCancel(ctx), eng.conversations, hub, eng.conversations, eng.conversations, eng.conversations, eng.uploads, eng.projectRepo, eng.projects, chats, eng.toolOutputs, slog.Default(), eng.agentCatalog, eng.personaRepo)
 	control.UseFusions(eng.fusionRepo, eng.conversations)
-	control.UseCritic(eng.conversations)
-	control.UseRetainedSidekicks(eng.conversations.RetainedSidekick)
-	control.UseSidekickCompletions(eng.conversations.OnCompletion, eng.conversations.AcknowledgeCompletions)
+	control.UseRetainedSides(eng.conversations.RetainedSide)
+	control.UseSideCompletions(eng.conversations.OnCompletion, eng.conversations.AcknowledgeCompletions)
 	// A spawn that names no runtime resolves from the live models.threads
 	// role, read on each call like the board's owner route below.
 	control.UseThreadDefault(func() (appcontrol.ThreadDefault, error) {
@@ -828,9 +818,9 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	}()
 	hub.OnFinished(func(convID, _ string, origin valueobject.TurnOrigin, _ bool, err error, fact valueobject.TurnFact) {
 		control.TurnEnded(convID, err)
-		control.SidekickSettled(convID, origin, err, fact)
+		control.SideSettled(convID, origin, err, fact)
 	})
-	hub.OnEvent(control.SidekickEvent)
+	hub.OnEvent(control.SideEvent)
 	// A tool that quotes a time writes it in this machine's zone: the owner
 	// reads the report where the server runs, not in UTC.
 	chatLoc := time.Local
@@ -1068,10 +1058,10 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	// before it (the explicit Stop below — this defer covers early exits).
 	automations := appautomation.New(automationRepo, eng.projectRepo, eng.providers, eng.fusionRepo, b.Secrets(), hub, eng.conversations, chats, runWatchers,
 		appautomation.Checks{Probe: watchProbe, Broke: alerts.AutomationCheckBroke}, system.LocalTimezone(), slog.Default())
-	// A sandboxed automation's save and run pass the host's confinement
-	// check; the list reports the same capability (ADR-0019 §8).
-	automations.UseSandboxGate(eng.sandboxGate)
-	automations.UseSandboxProbe(eng.sandboxProbe)
+	// A sandboxed automation's save and run pass the same host confinement
+	// the conversation jobs enforce; the list reports its capability
+	// (ADR-0019 §8).
+	automations.UseConfinement(eng.confinement)
 	automations.UseWorkspaceRoot(func() (string, error) {
 		c, err := liveConfig()
 		if err != nil {
@@ -1258,12 +1248,11 @@ func serve(args []string, svc system.Service) (serveErr error) {
 			}
 		}()
 	}
-	// Skill review and skill builder rooms are per-run machinery: the
-	// sweep deletes those older than a day through the idle-guarded
-	// delete, so a room mid-pass is refused and retried by a later sweep.
-	// It runs at start and hourly until the server context ends; each
-	// sweep finishes before the next begins, and shutdown waits on it only
-	// through that context.
+	// Detached side rooms are retained machinery: the sweep deletes
+	// those older than a day through the idle-guarded delete, so a room
+	// mid-turn is refused and retried by a later sweep. It runs at start
+	// and hourly until the server context ends; each sweep finishes before
+	// the next begins, and shutdown waits on it only through that context.
 	go func() {
 		for {
 			deleteIdle := func(delCtx context.Context, convID string) error {
@@ -1271,11 +1260,8 @@ func serve(args []string, svc system.Service) (serveErr error) {
 				return derr
 			}
 			now := time.Now()
-			if err := appskill.CleanupSkillRooms(ctx, eng.convs, reposkill.NewSkillBuildOutcomes(eng.db), deleteIdle, now); err != nil {
-				slog.Warn("skill room cleanup", "err", err)
-			}
-			if err := appconversation.CleanupDetachedSidekicks(ctx, eng.convs, deleteIdle, now); err != nil {
-				slog.Warn("detached sidekick cleanup", "err", err)
+			if err := appconversation.CleanupDetachedSides(ctx, eng.convs, deleteIdle, now); err != nil {
+				slog.Warn("detached side room cleanup", "err", err)
 			}
 			select {
 			case <-ctx.Done():
@@ -1388,7 +1374,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		Uploads:            eng.conversations,
 		Views:              eng.conversations,
 		ExecSessions:       eng.conversations,
-		SidekickStops:      control,
+		SideStops:          control,
 		Feedback:           eng.conversations,
 		Updates:            updates,
 		DesktopUpdates:     desktopUpdates,
@@ -1400,7 +1386,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		FileConsent:        eng.fileSearch,
 		Git:                httpgit.Deps{App: gitApp},
 		Enhance:            enhanceApp,
-		Skills:             learned.Page,
+		Skills:             learned,
 		// Accepted delete/compaction jobs ride the server lifecycle —
 		// a client that abandons a request can't cancel them, but
 		// shutdown does.
@@ -1512,10 +1498,6 @@ func (e *engine) announceWrites(hub *wsconversation.Hub) {
 	e.pluginRepo.OnChange(notice("plugin"))
 	e.projectStore.OnChange(notice("project"))
 	e.skillLocal.OnChange(notice("skill"))
-	e.skillProposals.OnChange(notice("skill"))
-	e.skillOwnership.OnChange(notice("skill"))
-	e.skillDecisions.OnChange(notice("skill"))
-	e.skillDeletions.OnChange(notice("skill"))
 	e.profileStore.OnChange(notice("profile"))
 	e.ssh.targets.OnChange(notice("ssh-target"))
 	// The room id is the notice's id: a client's exec-session list for

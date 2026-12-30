@@ -52,9 +52,13 @@ type View struct {
 	Description string `json:"description"`
 	Lead        Side   `json:"lead"`
 	Sidekick    Side   `json:"sidekick"`
-	// Critic is the optional read-only reviewer; the key is omitted when
+	// Critic is the optional reviewer side; the key is omitted when
 	// the fusion has none.
-	Critic                    *Side     `json:"critic,omitempty"`
+	Critic *Side `json:"critic,omitempty"`
+	// CriticRoom is what the critic keeps between two reviews: "new"
+	// empties its room before each review, "reuse" keeps the earlier
+	// ones.
+	CriticRoom                string    `json:"criticRoom"`
 	WaitTargetMinutes         int       `json:"waitTargetMinutes"`
 	WaitUnlimitedWithProgress bool      `json:"waitUnlimitedWithProgress"`
 	UpdatedAt                 time.Time `json:"updatedAt"`
@@ -77,6 +81,7 @@ func side(s valueobject.FusionSide) Side {
 
 func view(f *aggregate.Fusion) View {
 	v := View{ID: f.ID(), Name: f.Name(), Description: f.Description(), Lead: side(f.Lead()), Sidekick: side(f.Sidekick()),
+		CriticRoom:        f.CriticRoom().String(),
 		WaitTargetMinutes: f.WaitTargetMinutes(), WaitUnlimitedWithProgress: f.WaitUnlimitedWithProgress(),
 		UpdatedAt: f.UpdatedAt()}
 	if critic, ok := f.Critic(); ok {
@@ -92,10 +97,14 @@ type Input struct {
 	Description string `json:"description"`
 	Lead        Side   `json:"lead"`
 	Sidekick    Side   `json:"sidekick"`
-	// Critic is the optional read-only reviewer. Absent, null, or an object
+	// Critic is the optional reviewer side. Absent, null, or an object
 	// naming no runtime all mean no critic; the body is the whole fusion,
 	// so leaving it out on a PUT clears it.
 	Critic *Side `json:"critic,omitempty"`
+	// CriticRoom is what the critic keeps between two reviews: "new"
+	// (the default when absent) empties its room before each review,
+	// "reuse" keeps the earlier ones.
+	CriticRoom string `json:"criticRoom"`
 	// WaitTargetMinutes is the sidekick-wait target in whole minutes and
 	// WaitUnlimitedWithProgress whether a progress-capable client may wait
 	// past it; a nil field takes the fusion default — an explicit false is
@@ -173,6 +182,16 @@ func apply(f *aggregate.Fusion, in Input) error {
 		return apperror.New(400, err.Error(), err)
 	}
 	f.SetCritic(critic)
+	room := enum.CriticRoomNew
+	if in.CriticRoom != "" {
+		var ok bool
+		if room, ok = enum.ParseCriticRoom(in.CriticRoom); !ok {
+			return apperror.New(400, "critic room must be new or reuse", nil)
+		}
+	}
+	if err := f.SetCriticRoom(room); err != nil {
+		return apperror.New(400, err.Error(), err)
+	}
 	target, unlimited := aggregate.FusionWaitTargetDefaultMinutes, aggregate.FusionWaitUnlimitedWithProgressDefault
 	if in.WaitTargetMinutes != nil {
 		target = *in.WaitTargetMinutes

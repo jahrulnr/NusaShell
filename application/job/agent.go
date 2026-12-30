@@ -39,7 +39,7 @@ func (d Deps) agentRoomFolders(ctx context.Context, conv *aggregate.Conversation
 		return nil, nil
 	}
 	ids := []string{conv.ID()}
-	prepared, err := d.prepareFusionSidekick(ctx, conv)
+	prepared, err := d.prepareSides(ctx, conv)
 	if err != nil {
 		return nil, err
 	}
@@ -87,7 +87,7 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		}
 		return err
 	}
-	if err := d.reconcileDeletedFusion(ctx, conv); err != nil {
+	if err := d.reconcileFusion(ctx, conv); err != nil {
 		return err
 	}
 	// A follow attaches to the session the room already runs: the persona,
@@ -181,9 +181,14 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		}
 	}
 	var roomFolders []string
+	var learned dservice.LearnedSkills
 	if !follow && !scoped && !restricted {
 		var err error
 		roomFolders, err = d.agentRoomFolders(ctx, conv)
+		if err != nil {
+			return err
+		}
+		learned, err = d.learnedSkills(ctx, conv, driver)
 		if err != nil {
 			return err
 		}
@@ -227,6 +232,9 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		return false
 	}
 	extra = mergeRoomFolders(extra, roomFolders, dir)
+	if learned.Dir != "" {
+		extra = mergeRoomFolders(extra, []string{learned.Dir}, dir)
+	}
 	roots := append([]string{dir}, extra...)
 	// The room's identity rides the context for the local-models-only
 	// gate, as runTurn binds it for provider turns: the agent runtime's
@@ -741,7 +749,7 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		if follow {
 			err = d.AgentRuntime.Follow(promptCtx, dservice.AgentFollow{Agent: agent, Conversation: conv, Workspace: dir, Elicit: elicit}, emit, approve)
 		} else {
-			err = d.AgentRuntime.Prompt(promptCtx, dservice.AgentPrompt{Agent: agent, Conversation: conv, Transcript: writeTranscript, Workspace: dir, Inputs: promptInputs, Model: attempted, Persona: persona, ProjectInstructions: projectInstructions, FusionSides: fusionSides, ContactBrief: contactBrief, ExtraFolders: extra, RoomFolders: roomFolders, MCPServers: servers, Options: agent.SessionOptions(picks), Elicit: elicit, OnStarted: started, Origin: origin, Interrupted: cut, AlwaysAsk: restricted, GuardFeedback: guardFeedback, Completions: completions}, emit, approve)
+			err = d.AgentRuntime.Prompt(promptCtx, dservice.AgentPrompt{Agent: agent, Conversation: conv, Transcript: writeTranscript, Workspace: dir, Inputs: promptInputs, Model: attempted, Persona: persona, ProjectInstructions: projectInstructions, FusionSides: fusionSides, ContactBrief: contactBrief, ExtraFolders: extra, RoomFolders: roomFolders, LearnedSkills: learned, MCPServers: servers, Options: agent.SessionOptions(picks), Elicit: elicit, OnStarted: started, Origin: origin, Interrupted: cut, AlwaysAsk: restricted, GuardFeedback: guardFeedback, Completions: completions}, emit, approve)
 		}
 		promptCancel()
 		// The attempt is over: disarm the shadow before the turn's own

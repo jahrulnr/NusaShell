@@ -64,7 +64,7 @@ export const SECTION_GROUPS = [
     { id: 'tools', label: 'Tools', icon: 'tool', desc: 'Browser, MCP servers, catalog', also: ['browser', 'catalog'] },
     { id: 'web', label: 'Web search', icon: 'globe', desc: 'Sources, keys, limits' },
     { id: 'memory', label: 'Memory', icon: 'layers', desc: 'What threads remember' },
-    { id: 'skills', label: 'Skills', icon: 'file', desc: 'Who may change each skill' },
+    { id: 'skills', label: 'Skills', icon: 'file', desc: 'What your agents know how to do' },
     { id: 'plugins', label: 'Plugins', icon: 'plug', desc: 'Skills, commands, and tools' },
     { id: 'hooks', label: 'Hooks', icon: 'terminal', desc: 'Commands run at fixed points of a turn' },
     { id: 'computer', label: 'Computer use', icon: 'fit', desc: 'See the screen, click, and type' },
@@ -1701,7 +1701,7 @@ const categoryLabel = (id) => {
 // Desktop notifications show on the machine the server runs on — useful
 // when that is this computer, silent on a headless server. Below it the
 // owner picks which events may notify at all, and whether turns the owner
-// did not ask for still reach the desktop in sidekick and watch rooms — the category list comes from the server, never a copy here.
+// did not ask for still reach the desktop in sidekick, critic, and watch rooms — the category list comes from the server, never a copy here.
 function Notifications({ on, sidekick, onSaved }) {
   const [st, setSt] = useState({ status: 'loading' });
   const [busy, setBusy] = useState('');
@@ -1768,7 +1768,7 @@ function Notifications({ on, sidekick, onSaved }) {
             <${Toggle} checked=${c.on} disabled=${locked || busy === 'notifications.events.' + c.id} onChange=${(v) => toggleLeaf('notifications.events.' + c.id, v)} label=${known ? known[0] : categoryLabel(c.id)} />
           </${Row}>`;
         })}
-        <${Row} inline title="Sidekick turns" desc="Also for turns you did not start, in sidekick and watch rooms.">
+        <${Row} inline title="Sidekick turns" desc="Also for turns you did not start, in sidekick, critic, and watch rooms.">
           <${Toggle} checked=${sidekick} disabled=${locked || busy === 'notifications.sidekick'} onChange=${(v) => toggleLeaf('notifications.sidekick', v)} label="Sidekick turns" />
         </${Row}>
       </${Card}>

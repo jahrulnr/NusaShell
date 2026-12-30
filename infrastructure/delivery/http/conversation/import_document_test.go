@@ -70,7 +70,6 @@ func importConvDTO() conversationDTO {
 		FusionID:        "f_1",
 		SidekickOf:      "c_lead",
 		SidekickID:      "c_side",
-		ReviewOf:        "skill-x",
 		AgentOptions:    &agentOptionsDTO{Status: "ready", Source: "agent", Data: []agentOptionDTO{{ID: "o", Name: "n", Value: "v"}}},
 		AgentClass:      "rate-limit",
 		Retry:           "auto",

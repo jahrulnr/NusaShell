@@ -108,9 +108,8 @@ func TestExistingBoundRoomKeepsItsWorkspace(t *testing.T) {
 	cases := map[string]drepo.ConversationInfo{
 		"owner rebind": {ID: "c_existing", Workspace: "/x"},
 		"in a project": {ID: "c_existing", ProjectID: "p1"},
-		"resident":     {ID: "c_existing", Resident: true},
-		"watch room":   {ID: "c_existing", WatchOf: "c_boss"},
-	}
+		"resident":     {ID: "c_existing", Marks: valueobject.RoomMarks{Resident: true}},
+		"watch room":   {ID: "c_existing", Marks: valueobject.RoomMarks{WatchOf: "c_boss"}}}
 	for name, existing := range cases {
 		app, _, runner, rooms, repo := setup(t)
 		app.UseChatWorkspace(chatsRoot(t.TempDir()))

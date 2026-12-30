@@ -1,7 +1,7 @@
 package enum
 
-// HandoffKind says which brief of a fusion lead a sidekick line carries: the
-// first one opens the sidekick's work, a next one continues it after a report,
+// HandoffKind says which brief of a fusion lead a side room's line carries: the
+// first one opens the side's work, a next one continues it after a report,
 // and an update is folded into work still running.
 type HandoffKind string
 

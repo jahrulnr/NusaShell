@@ -69,11 +69,11 @@ func TestAgentFusionLeadPreparesSidekickRoomStoreBeforeFirstBrief(t *testing.T) 
 	if len(runtime.prompts) != 1 {
 		t.Fatalf("prompts = %d, want only the lead's first prompt", len(runtime.prompts))
 	}
-	side, ok, err := d.Convs.Sidekick(t.Context(), "lead")
+	side, ok, err := d.Convs.SideRoom(t.Context(), "lead", enum.RoomSidekick)
 	if err != nil || !ok {
 		t.Fatalf("prepared sidekick lookup = %+v ok=%v err=%v", side, ok, err)
 	}
-	if !side.SidekickPrepared || side.SidekickOf != "lead" {
+	if !side.SidePrepared || side.Marks.SidekickOf != "lead" {
 		t.Fatalf("prepared sidekick projection = %+v", side)
 	}
 	// The reservation names its role: the lead's own label with "-sidekick"
@@ -121,5 +121,58 @@ func TestMergeRoomFoldersDedupesStableAndDropsCwd(t *testing.T) {
 	want := []string{filepath.Clean(project), filepath.Clean(one), filepath.Clean(two)}
 	if got := mergeRoomFolders(extra, rooms, cwd); !slices.Equal(got, want) {
 		t.Fatalf("merge = %v, want %v", got, want)
+	}
+}
+
+// prepareSides reserves one room per side the fusion has: always the
+// sidekick, the critic only when the fusion carries one — and the ids come
+// back sidekick first, each room prepared under its own role's marks.
+func TestPrepareSidesReservesOneRoomPerFusionSide(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		critic    bool
+		wantRoles []enum.RoomRole
+	}{
+		{"no critic", false, []enum.RoomRole{enum.RoomSidekick}},
+		{"with critic", true, []enum.RoomRole{enum.RoomSidekick, enum.RoomCritic}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spy := &selectionSpy{}
+			d := hydrationDeps(t, spy)
+			fusions := &memFusions{m: map[string]*aggregate.Fusion{}}
+			d.Fusions = fusions
+			f := fusionWith(t, fusions, providerSide(t, enum.Effort("")), providerSide(t, enum.Effort("")))
+			if tc.critic {
+				f.SetCritic(providerSide(t, enum.Effort("")))
+			}
+			conv := seedRoom(t, d.Convs, "lead", "hi")
+			conv.SetTitle("Lead title")
+			if err := conv.SetFusion("fusion_t"); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.Convs.Save(t.Context(), conv); err != nil {
+				t.Fatal(err)
+			}
+			ids, err := d.prepareSides(t.Context(), conv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(ids) != len(tc.wantRoles) {
+				t.Fatalf("prepared ids = %v, want %d rooms", ids, len(tc.wantRoles))
+			}
+			for i, role := range tc.wantRoles {
+				side, ok, err := d.Convs.SideRoom(t.Context(), "lead", role)
+				if err != nil || !ok || side.ID != ids[i] {
+					t.Fatalf("%s room = %+v ok=%v err=%v, want id %s at position %d", role, side, ok, err, ids[i], i)
+				}
+				if !side.SidePrepared || side.Marks.Parent() != "lead" {
+					t.Fatalf("%s prepared projection = %+v", role, side)
+				}
+				wantTitle := role.TitlePrefix() + "Lead title"
+				if side.Title != wantTitle {
+					t.Fatalf("%s title = %q, want %q", role, side.Title, wantTitle)
+				}
+			}
+		})
 	}
 }

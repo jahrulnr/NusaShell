@@ -97,9 +97,67 @@ export function fusionHasAgent(f) {
   return !!(f?.lead?.agentId || f?.sidekick?.agentId);
 }
 
+// SIDES is what the client knows about the two rooms that work for a
+// fusion's lead: the sidekick does the hands-on work, the critic reviews.
+// `of` names the lead's room id on a side room's info, `id` the side
+// room's id on the lead's. The copy that differs per side — the stop
+// dialog, the strip, the open hints — lives here too, so a row or a view
+// reads it instead of branching on the role.
+export const SIDES = {
+  sidekick: {
+    noun: 'Sidekick',
+    of: 'sidekickOf',
+    id: 'sidekickId',
+    stopTitle: 'Stop the sidekick?',
+    stopBody: 'Its current work ends here. What it has read and done stays for the next handoff.',
+    openHint: "Open the sidekick's thread",
+    opensHint: 'Sidekick opens on first handoff',
+    stripWide: 'Fusion sidekick. Its lead hands it work here; a message you type goes to the sidekick only.',
+    stripNarrow: 'Sidekick thread — what you type here goes to the sidekick, not the lead.',
+  },
+  critic: {
+    noun: 'Critic',
+    of: 'criticOf',
+    id: 'criticId',
+    stopTitle: 'Stop the critic?',
+    stopBody: 'This review ends here and the lead goes on without it.',
+    openHint: "Open the critic's thread",
+    stripWide: 'Fusion critic. Its lead asks for reviews here; a message you type goes to the critic only.',
+    stripWideCleared: 'Fusion critic. Its lead asks for reviews here, and the room is emptied before each one. A message you type goes to the critic only.',
+    stripNarrow: 'Critic thread — what you type here goes to the critic, not the lead.',
+  },
+};
+
+// sideRole answers which fusion side a room works for, from the marks its
+// record carries — '' for every other room. A record naming both keeps the
+// sidekick, the same precedence the domain's RoomMarks.Role gives.
+export function sideRole(info) {
+  if (info?.sidekickOf) return 'sidekick';
+  if (info?.criticOf) return 'critic';
+  return '';
+}
+
+// leadOf answers the lead's room id a side room names, or ''.
+export function leadOf(info) {
+  const role = sideRole(info);
+  return role ? info[SIDES[role].of] || '' : '';
+}
+
+// parentField names the info field that points a room at the one it belongs
+// to: a side room's lead, or NusaBoss for its heartbeat watch room. '' for a
+// room that stands alone.
+export function parentField(info) {
+  const role = sideRole(info);
+  if (role) return SIDES[role].of;
+  return info?.watchOf ? 'watchOf' : '';
+}
+
+// parentOf answers the id of the room this one belongs to, or ''.
+export const parentOf = (info) => info?.[parentField(info)] || '';
+
 // roomFusion says which fusion decides how a room runs, or null when the room
-// runs its own picks. A sidekick room names its fusion in sidekickFusionId and
-// runs the sidekick side; a lead names it in the selection and runs the lead
+// runs its own picks. A side room names its fusion in sideFusionId and runs
+// the side its role marks; a lead names it in the selection and runs the lead
 // side. `fusion` and `side` are null while the fusion list is still unread:
 // the room is fusion-owned either way, so no caller offers or shows its own
 // picks in the meantime. A lead's fusion missing from a list that was read is
@@ -108,10 +166,11 @@ export function roomFusion(info, sel, fusions) {
   info = info || {};
   sel = sel || {};
   const items = fusions?.items || [];
-  if (info.sidekickOf && !info.sidekickFusionId) return null;
-  if (info.sidekickFusionId) {
-    const fusion = items.find((f) => f.id === info.sidekickFusionId) || null;
-    return { role: 'sidekick', id: info.sidekickFusionId, fusion, side: fusion?.sidekick || null };
+  const role = sideRole(info);
+  if (role) {
+    if (!info.sideFusionId) return null;
+    const fusion = items.find((f) => f.id === info.sideFusionId) || null;
+    return { role, id: info.sideFusionId, fusion, side: fusion?.[role] || null };
   }
   if (sel.fusionId) {
     const fusion = items.find((f) => f.id === sel.fusionId) || null;

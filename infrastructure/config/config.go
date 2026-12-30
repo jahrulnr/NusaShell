@@ -205,13 +205,13 @@ func validate(raw []byte, strict bool) (Config, error) {
 // "tools":{"paths":[]}, the section is gone and nothing reads it, but
 // config.json is owner-edited and outside the SQL migration path —
 // strict-decoding that dead key would stop those daemons from booting.
-// skills.review.max_iterations never shipped — it only ever existed on
-// rolling development builds, whose owners' files can still carry it —
-// and it capped one review pass's steps while ordinary turns run under
-// conversation.max_turn_steps. "symbols" is the same story for the
+// "symbols" is the same story for the
 // symbol_map hydration record: released builds wrote the section and
 // owners' files still carry it, but the feature is gone and nothing
-// reads the key. "terminal.memory.aggregate_fraction" is the same rolling
+// reads the key. "skills.improvement", "skills.catalog_max_bytes",
+// "skills.review", and "skills.builder" were written by releases up to
+// 0.2.1 for the skill review pass and the skill builder, which are gone.
+// "terminal.memory.aggregate_fraction" is the same rolling
 // development build story: it named the memory pool one workload's cap was
 // reserved against. 0.2.0 wrote terminal.memory.per_job_max and
 // terminal.memory.max_workloads; the count is gone, and the per-workload
@@ -224,7 +224,7 @@ func validate(raw []byte, strict bool) (Config, error) {
 // shipped in 0.2.1 for the read-only workers a thread could spawn; fusions
 // replaced them. Dropping the keys before the strict decode keeps every other
 // unknown key rejected.
-var retiredKeys = []string{"tools", "skills.review.max_iterations", "symbols", "terminal.memory.aggregate_fraction", "terminal.memory.per_job_max", "terminal.memory.max_workloads", "conversation.auto_continue_window", "models.worker", "conversation.workers_max_concurrent", "conversation.workers_max_per_turn"}
+var retiredKeys = []string{"tools", "skills.improvement", "skills.catalog_max_bytes", "skills.review", "skills.builder", "symbols", "terminal.memory.aggregate_fraction", "terminal.memory.per_job_max", "terminal.memory.max_workloads", "conversation.auto_continue_window", "models.worker", "conversation.workers_max_concurrent", "conversation.workers_max_per_turn"}
 
 // dropRetiredKeys removes retired keys from a config document ahead of
 // strict decoding. A document that does not unmarshal as a JSON object is

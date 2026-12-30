@@ -13,7 +13,7 @@ import {
   removeComputer, requestPermissions, installStatusText, installPercent,
 } from '../lib/computer.js';
 import { Icon } from './icons.js';
-import { Button, ErrorBlock, ExternalLink, PageHeader, Select, Spinner, Toggle } from './ui.js';
+import { Button, Dialog, ErrorBlock, ExternalLink, PageHeader, Select, Spinner, Toggle } from './ui.js';
 
 // PACE_OPTIONS are the two speeds Optimus understands; the server
 // normalizes anything else back to natural.
@@ -34,6 +34,10 @@ function Header() {
 export function Computer() {
   const [snap, setSnap] = useState(computerSnapshot());
   const [busy, setBusy] = useState(''); // 'install' | 'remove' | 'permissions' | 'enabled' | 'pace' | 'overlay'
+  // reqDialog is the requirements dialog a 412 install refusal opens:
+  // the server's requirement, the still-missing note a repeat refusal
+  // adds, the last recheck's error, and the control to focus back to.
+  const [reqDialog, setReqDialog] = useState(null);
   useEffect(() => subscribeComputer(setSnap), []);
   useEffect(() => { void loadComputer(); }, []);
 
@@ -58,6 +62,9 @@ export function Computer() {
   const controlsVisible = !!installedVersion && (!installing || installedVersion !== data.pinnedVersion);
   const installPct = installPercent(snap.install);
   const installError = snap.installError;
+  // A POST /install still in flight reads as a check, never as download
+  // progress: real frames win the moment one arrives.
+  const checking = !!snap.checking && !installing;
   // Order matters, as in the offline tiles: an unsupported platform
   // outranks everything, a running install outranks the last failure,
   // and a reported failure outranks the disk state until the next try.
@@ -69,6 +76,7 @@ export function Computer() {
 
   const detail = state === 'unsupported' ? `Not available on ${data.platform}.`
     : state === 'installing' ? installStatusText(snap.install) || 'Installing…'
+    : checking ? 'Checking requirements…'
     : state === 'failed' ? `Install failed: ${installError}`
     : state === 'update' ? `Version ${installedVersion} installed — ${data.pinnedVersion} available`
     : state === 'installed' ? `Installed — version ${installedVersion}`
@@ -76,10 +84,39 @@ export function Computer() {
 
   const act = async (key, fn) => {
     setBusy(key);
-    try { await fn(); } catch (e) { toast(errorText(e), 'error'); await loadComputer(); }
-    setBusy('');
+    try { return await fn(); }
+    catch (e) { toast(errorText(e), 'error'); await loadComputer(); }
+    finally { setBusy(''); }
   };
-  const install = () => act('install', installComputer);
+  // install keeps the clicked control as the dialog's focus return: the
+  // check runs while that control is disabled, so the dialog's own
+  // restore has nowhere to land and closeRequirements hands it back.
+  const install = async (e) => {
+    const invoker = e?.currentTarget;
+    const req = await act('install', installComputer);
+    if (req) setReqDialog({ ...req, stillMissing: false, error: '', checking: false, invoker });
+  };
+  const closeRequirements = () => {
+    const invoker = reqDialog?.invoker;
+    setReqDialog(null);
+    if (invoker?.isConnected) setTimeout(() => invoker.focus(), 0);
+  };
+  // recheck is the dialog's Check again: a repeat 412 keeps the same
+  // dialog and announces the requirement is still missing; a 202 closes
+  // it and the real frames/status take over; any other failure stays in
+  // the dialog beside the guide it belongs to.
+  const recheck = async () => {
+    setReqDialog((d) => (d ? { ...d, checking: true, error: '' } : d));
+    try {
+      const again = await installComputer();
+      // A dismissal while the check was in flight wins: the refusal
+      // updates the dialog only while it is still open.
+      if (again) setReqDialog((d) => (d ? { ...again, stillMissing: true, error: '', checking: false, invoker: d.invoker } : d));
+      else closeRequirements();
+    } catch (e) {
+      setReqDialog((d) => (d ? { ...d, checking: false, error: errorText(e) } : d));
+    }
+  };
   const remove = () => act('remove', async () => {
     const yes = await askConfirm({
       title: 'Remove Optimus?',
@@ -108,19 +145,19 @@ export function Computer() {
               <span class="font-medium">Optimus</span>
               ${state === 'installing' && html`<${Spinner} size=${12} />`}
             </div>
-            <p class="text-muted text-sm mt-0.5" role=${state === 'installing' ? 'status' : undefined}>${detail}</p>
+            <p class="text-muted text-sm mt-0.5" role=${state === 'installing' || checking ? 'status' : undefined}>${detail}</p>
             ${state === 'installing' && html`
               <div class="mt-2 h-1.5 rounded-full bg-line overflow-hidden" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow=${installPct}>
                 <div class="h-full bg-accent transition-all" style=${{ width: installPct + '%' }}></div>
               </div>`}
           </div>
           <div class="flex items-center gap-2 shrink-0">
-            ${state === 'missing' && html`<${Button} kind="primary" busy=${busy === 'install'} disabled=${!!busy} aria-label="Install Optimus" onClick=${install}>Install</${Button}>`}
-            ${state === 'failed' && html`<${Button} kind="primary" busy=${busy === 'install'} disabled=${!!busy} aria-label="Retry Optimus install" onClick=${install}>Retry</${Button}>`}
-            ${state === 'installed' && html`<${Button} busy=${busy === 'remove'} disabled=${!!busy} aria-label="Remove Optimus" onClick=${remove}>Remove</${Button}>`}
+            ${state === 'missing' && html`<${Button} kind="primary" busy=${busy === 'install'} disabled=${!!busy || checking} aria-label="Install Optimus" onClick=${install}>Install</${Button}>`}
+            ${state === 'failed' && html`<${Button} kind="primary" busy=${busy === 'install'} disabled=${!!busy || checking} aria-label="Retry Optimus install" onClick=${install}>Retry</${Button}>`}
+            ${state === 'installed' && html`<${Button} busy=${busy === 'remove'} disabled=${!!busy || checking} aria-label="Remove Optimus" onClick=${remove}>Remove</${Button}>`}
             ${state === 'update' && html`
-              <${Button} kind="primary" busy=${busy === 'install'} disabled=${!!busy} aria-label="Update Optimus" onClick=${install}>Update</${Button}>
-              <${Button} busy=${busy === 'remove'} disabled=${!!busy} aria-label="Remove Optimus" onClick=${remove}>Remove</${Button}>`}
+              <${Button} kind="primary" busy=${busy === 'install'} disabled=${!!busy || checking} aria-label="Update Optimus" onClick=${install}>Update</${Button}>
+              <${Button} busy=${busy === 'remove'} disabled=${!!busy || checking} aria-label="Remove Optimus" onClick=${remove}>Remove</${Button}>`}
           </div>
         </div>
         <p class="text-xs text-faint sm:pl-11">Optimus by Cosmic Stack · <${ExternalLink} href=${data.licence?.url} class="text-accent hover:underline">${data.licence?.name} licence</${ExternalLink}></p>
@@ -152,6 +189,19 @@ export function Computer() {
         </div>
       </section>` : null}
     </div>
+    ${reqDialog && html`<${Dialog} open=${true} onClose=${closeRequirements} title="Optimus installation requirements"
+      footer=${html`<${Button} kind="ghost" onClick=${closeRequirements}>Cancel</${Button}>
+        <${Button} kind="primary" busy=${reqDialog.checking} onClick=${recheck}>${reqDialog.checking ? 'Checking…' : 'Check again'}</${Button}>`}>
+      <div class="flex flex-col gap-3">
+        <div>
+          <div class="font-medium">${reqDialog.name}</div>
+          <p class="text-sm text-muted mt-1">${reqDialog.guidance}</p>
+        </div>
+        ${reqDialog.stillMissing && html`<p class="text-sm text-muted" role="status">Requirement still missing.</p>`}
+        ${reqDialog.error && html`<p class="text-sm text-bad" role="alert">${reqDialog.error}</p>`}
+        ${reqDialog.url && html`<div><${ExternalLink} href=${reqDialog.url} class="text-accent hover:underline">Open official installer or guide</${ExternalLink}></div>`}
+      </div>
+    </${Dialog}>`}
   </div>`;
 }
 

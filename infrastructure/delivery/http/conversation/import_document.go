@@ -270,7 +270,15 @@ func importMessage(dto messageDTO) (entity.Message, error) {
 		if !ok {
 			return entity.Message{}, fmt.Errorf("handoff: unknown kind")
 		}
-		m.SetHandoff(valueobject.NewHandoff(kind, dto.Handoff.ID, dto.Handoff.Label, dto.Handoff.Title))
+		handoff := valueobject.NewHandoff(kind, dto.Handoff.ID, dto.Handoff.Label, dto.Handoff.Title)
+		if dto.Handoff.Checkpoint != "" {
+			checkpoint, ok := enum.ParseCheckpoint(dto.Handoff.Checkpoint)
+			if !ok {
+				return entity.Message{}, fmt.Errorf("handoff: unknown checkpoint")
+			}
+			handoff = handoff.ForReview(checkpoint)
+		}
+		m.SetHandoff(handoff)
 	}
 	if dto.Dispatch != nil {
 		d, ok := valueobject.NormalizeDispatch(*dto.Dispatch)

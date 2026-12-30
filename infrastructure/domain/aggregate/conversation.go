@@ -33,23 +33,22 @@ type Conversation struct {
 	upstream   string      // aggregator backend the owner pinned for the room; "" = the provider decides
 	personaID  string      // the persona the owner picked for the room; "" = DefaultPersonaID
 	fusionID   string      // the fusion the room leads; "" = the room runs alone
-	sidekickOf string      // the lead room this room is the sidekick of; "" = an owner's room
-	// sidekickPrepared marks a room the lead worker reserved before the
+	// marks is what the room is for — resident, watch, a fusion side,
+	// sandboxed — as one value whose Role is the only derivation.
+	// A room holds at most one role; claimMarks is the shared check.
+	marks valueobject.RoomMarks
+	// sidePrepared marks a side room the lead's worker reserved before the
 	// first handoff; storage clears it when that handoff is appended.
-	sidekickPrepared bool
-	// lastRetainedSidekick is the lead's pointer to its newest detached
-	// sidekick; zero on sidekicks themselves and on leads without one.
-	lastRetainedSidekick valueobject.RetainedSidekick
-	watchOf              string                 // the resident room this room is the heartbeat watch room of; "" = not a watch room
-	reviewOf             string                 // the skill review scope this room ran a pass for; "" = an ordinary room
-	build                valueobject.SkillBuild // the skill build this room exists for; zero = an ordinary room
-	sandboxed            bool                   // the room's turns run confined to the project's folders (#395); once set it never comes off — the room keeps strangers' text
-	systemPrompt         string
-	head                 string            // committed system head; "" = not yet committed
-	announced            map[string]string // section name -> text last announced to the model
-	title                string            // optional display title for conversation lists
-	workspace            string            // absolute directory the room's tools work in; empty = the delivery's default
-	environment          enum.Environment
+	sidePrepared bool
+	// retainedSides are a lead's pointers to its newest detached room of
+	// each side; empty on side rooms and on leads without one.
+	retainedSides map[enum.RoomRole]valueobject.RetainedSide
+	systemPrompt  string
+	head          string            // committed system head; "" = not yet committed
+	announced     map[string]string // section name -> text last announced to the model
+	title         string            // optional display title for conversation lists
+	workspace     string            // absolute directory the room's tools work in; empty = the delivery's default
+	environment   enum.Environment
 	// environmentTargetID names the stored execution target the
 	// environment binding points at — an SSH target's id. Empty is legal
 	// in storage for preexisting or imported unbound records; such a room
@@ -66,12 +65,8 @@ type Conversation struct {
 	projectID           string                                  // owning project; empty = none
 	automationID        string                                  // automation that owns the room when it has no project; empty = none
 	pinned              bool                                    // kept at the top of the owner's list
-	// resident marks the one permanent owner-facing assistant room
-	// (NusaBoss). It is never deleted, never joins a project, and a fork of
-	// it is an ordinary room.
-	resident  bool
-	memoryOff bool   // the owner keeps memory out of this room
-	label     string // short @handle chats use to name the room; "" = none
+	memoryOff           bool                                    // the owner keeps memory out of this room
+	label               string                                  // short @handle chats use to name the room; "" = none
 	// labelBase is the label a room not saved yet asks for — a role label
 	// ("automation-daily") in place of the allocator's animal. It is a wish
 	// the store satisfies when it writes the room: the store hands out the
@@ -265,8 +260,8 @@ func (c Conversation) Fork() (*Conversation, error) {
 	fork.effort = c.effort
 	fork.upstream = c.upstream
 	fork.personaID = c.personaID
-	// A fork of a lead runs the same fusion and opens its own sidekick on
-	// its first handoff; a fork of a sidekick is an ordinary room.
+	// A fork of a lead runs the same fusion and opens its own side rooms on
+	// its first handoffs; a fork of a side room is an ordinary room.
 	fork.fusionID = c.fusionID
 	// The bound pair lands before the workspace: a changed environment or
 	// target clears the stored cwd, and the fork keeps its source's.
@@ -277,9 +272,9 @@ func (c Conversation) Fork() (*Conversation, error) {
 	if err := fork.SetProject(c.projectID); err != nil {
 		return nil, err
 	}
-	// The mark copies with the history: a fork of a sandboxed room reads
-	// the same strangers' text, so its turns stay confined too.
-	fork.sandboxed = c.sandboxed
+	// The sandbox mark copies with the history: a fork of a sandboxed
+	// room reads the same strangers' text, so its turns stay confined too.
+	fork.marks.Sandboxed = c.marks.Sandboxed
 	fork.memoryOff = c.memoryOff
 	fork.autoContinue = c.autoContinue
 	fork.toolFamilies = slices.Clone(c.toolFamilies)
@@ -942,8 +937,8 @@ func (c *Conversation) SetPersona(id string) error {
 }
 
 // SetFusion names the fusion the room leads; "" takes the room out of it.
-// A sidekick room never leads a fusion of its own: one level of pairing is
-// the whole design, and a sidekick handing work further down would hide
+// A side room never leads a fusion of its own: one level of pairing is
+// the whole design, and a side handing work further down would hide
 // work from the lead that reviews it.
 func (c *Conversation) SetFusion(id string) error {
 	id = strings.TrimSpace(id)
@@ -951,11 +946,8 @@ func (c *Conversation) SetFusion(id string) error {
 		if c.studio != "" {
 			return ErrStudioRoom
 		}
-		if c.sandboxed {
-			return ErrRoomSandboxed
-		}
-		if c.sidekickOf != "" {
-			return ErrSidekickLeads
+		if !c.marks.LeadsFusion() {
+			return roleBindingRefusal(c.marks)
 		}
 		if err := valueobject.ValidID(id); err != nil {
 			return err
@@ -968,158 +960,87 @@ func (c *Conversation) SetFusion(id string) error {
 // FusionID is the fusion the room leads; "" = none.
 func (c Conversation) FusionID() string { return c.fusionID }
 
-// ErrSidekickLeads refuses a fusion on a sidekick room.
-var ErrSidekickLeads = errors.New("a sidekick thread cannot lead a fusion")
-
-// SetSidekickOf marks the room as the persistent sidekick of the lead room
-// leadID. It is set once, when the lead's first handoff opens the room, and
-// never changes: a sidekick belongs to exactly one lead.
-func (c *Conversation) SetSidekickOf(leadID string) error {
-	if c.studio != "" {
-		return ErrStudioRoom
+// LedFusion is the fusion the room leads, or "" when its marks keep it
+// from leading one: a side room's stored fusion id names its lead's fusion,
+// never its own.
+func (c Conversation) LedFusion() string {
+	if c.marks.LeadsFusion() {
+		return c.fusionID
 	}
+	return ""
+}
+
+// ErrSideLeads refuses a fusion on a side room.
+var ErrSideLeads = errors.New("a thread that works for a fusion lead cannot lead a fusion")
+
+// errSideNeedsLead refuses a side room that names no lead, or itself.
+var errSideNeedsLead = errors.New("a fusion side needs a lead thread other than itself")
+
+// SetSideOf marks the room as the lead leadID's persistent side of role. It
+// is set once, when the room is opened, and never changes: a side room
+// belongs to exactly one lead.
+func (c *Conversation) SetSideOf(role enum.RoomRole, leadID string) error {
 	leadID = strings.TrimSpace(leadID)
-	if leadID == "" || leadID == c.id {
-		return errors.New("a sidekick needs a lead thread other than itself")
+	if leadID == "" || !role.WorksForLead() {
+		return errSideNeedsLead
 	}
-	if err := valueobject.ValidID(leadID); err != nil {
-		return err
+	return c.ClaimMarks(valueobject.SideMarks(role, leadID))
+}
+
+// MarkSidePrepared reserves this side room before its first brief. The room
+// exists so its lead can reach its files, but it is not a runnable
+// conversation until the first handoff lands.
+func (c *Conversation) MarkSidePrepared() error {
+	if !c.Role().WorksForLead() {
+		return errors.New("only a fusion side's thread can be prepared")
 	}
-	c.sidekickOf, c.fusionID = leadID, ""
+	c.sidePrepared = true
 	return nil
 }
 
-// SidekickOf is the lead room this room is the sidekick of; "" = an
-// ordinary room.
-func (c Conversation) SidekickOf() string { return c.sidekickOf }
+// SidePrepared reports whether the room still waits for its first brief.
+func (c Conversation) SidePrepared() bool { return c.sidePrepared }
 
-// MarkSidekickPrepared reserves this sidekick room before its first brief.
-// The room exists so its owner lead can reach its files, but it is not a
-// runnable conversation until the first handoff lands.
-func (c *Conversation) MarkSidekickPrepared() error {
-	if c.sidekickOf == "" {
-		return errors.New("only a sidekick thread can be prepared")
+// SetRetainedSide records the newest detached room of the side role this
+// lead may still read until expiresAt. It is a pointer for the lead's
+// standing context only — it neither reopens nor copies the detached room.
+func (c *Conversation) SetRetainedSide(role enum.RoomRole, id string, expiresAt time.Time) error {
+	if !role.WorksForLead() {
+		return errors.New("only a fusion side's thread is retained for its lead")
 	}
-	c.sidekickPrepared = true
-	return nil
-}
-
-// SidekickPrepared reports whether the room still waits for its first brief.
-func (c Conversation) SidekickPrepared() bool { return c.sidekickPrepared }
-
-// SetRetainedSidekick records the newest detached sidekick this lead may
-// still read until expiresAt. It is a pointer for the lead's standing
-// context only — it neither reopens nor copies the detached room.
-func (c *Conversation) SetRetainedSidekick(id string, expiresAt time.Time) error {
-	retained, err := valueobject.NewRetainedSidekick(id, expiresAt)
+	retained, err := valueobject.NewRetainedSide(id, expiresAt)
 	if err != nil {
 		return err
 	}
-	c.lastRetainedSidekick = retained
+	c.retainedSides = maps.Clone(c.retainedSides)
+	if c.retainedSides == nil {
+		c.retainedSides = map[enum.RoomRole]valueobject.RetainedSide{}
+	}
+	c.retainedSides[role] = retained
 	return nil
 }
 
-// RetainedSidekick is the newest detached sidekick this lead may still
-// read; zero when none is recorded.
-func (c Conversation) RetainedSidekick() valueobject.RetainedSidekick {
-	return c.lastRetainedSidekick
+// RetainedSide is the newest detached room of the side role this lead may
+// still read; zero when none is recorded.
+func (c Conversation) RetainedSide(role enum.RoomRole) valueobject.RetainedSide {
+	return c.retainedSides[role]
 }
-
-// ErrWatchRoomMutation refuses owner-level changes to a watch room: it is
-// owned by the resident assistant, the way a sidekick is owned by its lead.
-var ErrWatchRoomMutation = errors.New("the heartbeat watch room is owned by the resident assistant")
 
 // SetWatchOf marks the room as the heartbeat watch room of the resident
 // room residentID. It is set once, when the resident's Ensure opens the
 // room, and never changes.
 func (c *Conversation) SetWatchOf(residentID string) error {
-	if c.studio != "" {
-		return ErrStudioRoom
-	}
 	residentID = strings.TrimSpace(residentID)
 	if residentID == "" {
 		// Clearing demotes a duplicate the resident's Ensure found; the
 		// link otherwise never changes.
-		c.watchOf = ""
+		c.marks.WatchOf = ""
 		return nil
 	}
-	if residentID == c.id {
-		return errors.New("a watch room needs a resident thread other than itself")
-	}
-	if err := valueobject.ValidID(residentID); err != nil {
-		return err
-	}
-	c.watchOf = residentID
-	return nil
+	next := c.marks
+	next.WatchOf = residentID
+	return c.ClaimMarks(next)
 }
-
-// WatchOf is the resident room this room is the heartbeat watch room of;
-// "" = an ordinary room. A watch room is never deleted and never listed
-// among the owner's threads; it opens from the resident's header.
-func (c Conversation) WatchOf() string { return c.watchOf }
-
-// SetReviewOf marks the room as a skill review room for the review scope
-// (a project id or "conv:<id>"). It is set once, when the pass opens the
-// room, and never changes.
-func (c *Conversation) SetReviewOf(scope string) error {
-	if c.studio != "" {
-		return ErrStudioRoom
-	}
-	scope = strings.TrimSpace(scope)
-	if scope == "" {
-		return errors.New("a review room needs its review scope")
-	}
-	if c.reviewOf != "" && c.reviewOf != scope {
-		return errors.New("a review room's scope never changes")
-	}
-	c.reviewOf = scope
-	return nil
-}
-
-// ReviewOf is the skill review scope this room ran a pass for; "" = an
-// ordinary room. A review room is never listed among the owner's threads;
-// it opens from the Skills page and Telemetry.
-func (c Conversation) ReviewOf() string { return c.reviewOf }
-
-// SetBuild marks the room as a skill builder room (#318): who started the
-// build and which project's folders it may read as references. It is set
-// once, when the build opens the room, and never changes. A room that is
-// already another system kind — a review, sidekick, watch, or resident
-// room, a fusion lead, or a studio — refuses.
-func (c *Conversation) SetBuild(b valueobject.SkillBuild) error {
-	if c.studio != "" {
-		return ErrStudioRoom
-	}
-	if b.IsZero() {
-		return errors.New("a skill build room needs its build marker")
-	}
-	if c.environment != enum.EnvironmentLocal {
-		return ErrRoomNeedsLocal
-	}
-	if c.reviewOf != "" {
-		return errors.New("a skill build room cannot be a review room")
-	}
-	if c.sidekickOf != "" {
-		return errors.New("a skill build room cannot be a sidekick")
-	}
-	if c.watchOf != "" {
-		return errors.New("a skill build room cannot be a watch room")
-	}
-	if c.resident {
-		return errors.New("a skill build room cannot be the resident room")
-	}
-	if c.fusionID != "" {
-		return errors.New("a skill build room cannot lead a fusion")
-	}
-	if c.build.Source != "" && c.build != b {
-		return errors.New("a skill build room's marker never changes")
-	}
-	c.build = b
-	return nil
-}
-
-// Build is the skill build this room exists for; zero = an ordinary room.
-func (c Conversation) Build() valueobject.SkillBuild { return c.build }
 
 // ErrRoomSandboxed refuses a move that would take a marked room off the
 // runtime, fusion, or project its confinement was bound to (#395).
@@ -1130,38 +1051,113 @@ var ErrRoomSandboxed = errors.New("a sandboxed room keeps its runtime, fusion, a
 // the owner writes there by hand — runs inside the project's folders.
 // It is set once, when the room is created, and never removed, because
 // the room keeps the strangers' text its first turns read. A room that is
-// already another system kind refuses, like a build marker does.
+// already another role refuses.
 func (c *Conversation) SetSandboxed() error {
-	if c.studio != "" {
-		return ErrStudioRoom
+	next := c.marks
+	next.Sandboxed = true
+	return c.ClaimMarks(next)
+}
+
+// ErrRoomHasRole refuses a second role on a room: one room does one job.
+var ErrRoomHasRole = errors.New("this thread already has a job of its own in NusaShell and cannot take another")
+
+// roleBindingRefusal names why a room with these marks cannot take the
+// binding a fusion lead or an agent runtime asks for: the sandbox mark
+// keeps its runtime, and a side room works for its lead, never for a
+// fusion of its own.
+func roleBindingRefusal(marks valueobject.RoomMarks) error {
+	if marks.Sandboxed {
+		return ErrRoomSandboxed
 	}
-	if c.reviewOf != "" {
-		return errors.New("a sandboxed room cannot be a review room")
+	return ErrSideLeads
+}
+
+// claimMarks is the one check every role mark passes through: a room
+// holds at most one role, the role must fit the room's runtime, fusion,
+// and environment, and a role with its own workspace leaves any project.
+func (c *Conversation) claimMarks(next valueobject.RoomMarks) error {
+	if next == c.marks {
+		return nil
 	}
-	if c.sidekickOf != "" {
-		return errors.New("a sandboxed room cannot be a sidekick")
+	if next.Conflict() || c.marks != (valueobject.RoomMarks{}) {
+		return ErrRoomHasRole
 	}
-	if c.watchOf != "" {
-		return errors.New("a sandboxed room cannot be a watch room")
+	if !next.RunsOn(c.Runtime()) {
+		if c.Runtime() == enum.RuntimeStudio {
+			return ErrStudioRoom
+		}
+		return roleBindingRefusal(next)
 	}
-	if c.resident {
-		return errors.New("a sandboxed room cannot be the resident room")
+	if c.fusionID != "" && !next.LeadsFusion() {
+		return roleBindingRefusal(next)
 	}
-	if c.fusionID != "" {
-		return errors.New("a sandboxed room cannot lead a fusion")
-	}
-	if c.agentID != "" {
-		return errors.New("a sandboxed room cannot run on an agent")
-	}
-	if c.environment != enum.EnvironmentLocal {
+	if c.environment != enum.EnvironmentLocal && next.LocalOnly() {
 		return ErrRoomNeedsLocal
 	}
-	c.sandboxed = true
+	c.marks = next
+	if next.Role().OwnWorkspace() {
+		c.projectID = ""
+	}
 	return nil
 }
 
-// Sandboxed reports whether the room's turns run confined; absent = false.
-func (c Conversation) Sandboxed() bool { return c.sandboxed }
+// checkMarkLinks validates the role-link ids the way the setters
+// always have: a link names another room and a well-formed id.
+func (c *Conversation) checkMarkLinks(marks valueobject.RoomMarks) error {
+	for _, lead := range []string{marks.SidekickOf, marks.CriticOf} {
+		if lead == "" {
+			continue
+		}
+		if lead == c.id {
+			return errSideNeedsLead
+		}
+		if err := valueobject.ValidID(lead); err != nil {
+			return err
+		}
+	}
+	if marks.WatchOf != "" {
+		if marks.WatchOf == c.id {
+			return errors.New("a watch room needs a resident thread other than itself")
+		}
+		if err := valueobject.ValidID(marks.WatchOf); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ClaimMarks is the one check every role mark passes through, exported for
+// the send path that opens a room already marked: the link ids are checked
+// the way the setters and RestoreMarks check them, then claimMarks decides
+// the role fits the room's runtime, fusion, and environment.
+func (c *Conversation) ClaimMarks(marks valueobject.RoomMarks) error {
+	if err := c.checkMarkLinks(marks); err != nil {
+		return err
+	}
+	return c.claimMarks(marks)
+}
+
+// RestoreMarks hydrates the stored marks. It validates the link ids
+// the way the setters do; a sandboxed record still runs claimMarks, so a
+// record that contradicts itself fails to open. Any other stored
+// combination — two roles on one room — opens as written: released
+// records are not re-judged.
+func (c *Conversation) RestoreMarks(m valueobject.RoomMarks) error {
+	if err := c.checkMarkLinks(m); err != nil {
+		return err
+	}
+	if m.Sandboxed {
+		return c.claimMarks(m)
+	}
+	c.marks = m
+	return nil
+}
+
+// Marks is what the room is for, as stored.
+func (c Conversation) Marks() valueobject.RoomMarks { return c.marks }
+
+// Role is what the room is for — the only derivation callers ask.
+func (c Conversation) Role() enum.RoomRole { return c.marks.Role() }
 
 // PersonaID is the persona the room runs.
 func (c Conversation) PersonaID() string {
@@ -1201,8 +1197,8 @@ func (c *Conversation) SetWorkspace(dir string) {
 var ErrAgentNeedsLocal = errors.New("agents run only in the local environment")
 
 // ErrRoomNeedsLocal keeps the rooms NusaShell runs for itself on this
-// machine: a sandboxed or skill build room is confined by this machine's
-// kernel, and the resident assistant's folder is its own.
+// machine: a sandboxed room is confined by this machine's kernel, and the
+// resident assistant's folder is its own.
 var ErrRoomNeedsLocal = errors.New("this room runs only on this machine")
 
 // ErrProjectNeedsLocal keeps a project's threads on this machine: a project
@@ -1229,7 +1225,7 @@ func (c *Conversation) SetEnvironment(environment enum.Environment, targetID str
 			return fmt.Errorf("environment target id: %w", err)
 		}
 	}
-	if environment != enum.EnvironmentLocal && (c.sandboxed || c.resident || c.watchOf != "" || !c.build.IsZero()) {
+	if environment != enum.EnvironmentLocal && c.marks.LocalOnly() {
 		return ErrRoomNeedsLocal
 	}
 	if environment != enum.EnvironmentLocal && c.projectID != "" {
@@ -1251,8 +1247,8 @@ func (c *Conversation) BindAgent(agentID string) error {
 	if c.studio != "" {
 		return ErrStudioRoom
 	}
-	if c.sandboxed && agentID != "" {
-		return ErrRoomSandboxed
+	if agentID != "" && !c.marks.RunsOn(enum.RuntimeAgent) {
+		return roleBindingRefusal(c.marks)
 	}
 	if err := valueobject.ValidID(agentID); err != nil {
 		return fmt.Errorf("agent id: %w", err)
@@ -1382,10 +1378,10 @@ func cloneAgentOptionsMap(m map[string]valueobject.ConfigSelections) map[string]
 // a project the room works in the project's folders rather than its own
 // workspace binding.
 func (c *Conversation) SetProject(projectID string) error {
-	if c.sandboxed && projectID != c.projectID {
+	if c.marks.Sandboxed && projectID != c.projectID {
 		return ErrRoomSandboxed
 	}
-	if projectID != "" && c.resident {
+	if projectID != "" && c.Role().OwnWorkspace() {
 		return ErrResidentNoProject
 	}
 	if projectID != "" {
@@ -1461,17 +1457,17 @@ func (c Conversation) RoutingOr(def valueobject.Routing) valueobject.Routing {
 var ErrResidentNoProject = errors.New("the resident assistant works in its own workspace and cannot join a project")
 
 // SetResident marks the room as the installation's resident assistant. A
-// resident room leaves any project it was in.
-func (c *Conversation) SetResident(resident bool) {
-	c.resident = resident
-	if resident {
-		c.projectID = ""
+// resident room leaves any project it was in; clearing the mark is always
+// allowed.
+func (c *Conversation) SetResident(resident bool) error {
+	if !resident {
+		c.marks.Resident = false
+		return nil
 	}
+	next := c.marks
+	next.Resident = true
+	return c.ClaimMarks(next)
 }
-
-// Resident reports whether the room is the permanent resident assistant.
-// It cannot be deleted; clear and compact remain available.
-func (c Conversation) Resident() bool { return c.resident }
 
 // SetPinned keeps the room at the top of the owner's list.
 func (c *Conversation) SetPinned(pinned bool) { c.pinned = pinned }
@@ -1519,7 +1515,7 @@ func (c Conversation) AgentContext() valueobject.AgentContext { return c.agentCo
 // kept whole.
 func (c Conversation) ReplayWindow() []entity.Message {
 	start := 0
-	if c.watchOf != "" {
+	if c.Role() == enum.RoomWatch {
 		// The watch room replays one run: the latest heartbeat event line
 		// and everything after it. Earlier runs stay stored for the owner
 		// to inspect, but they are never replayed — each heartbeat starts
@@ -1630,7 +1626,7 @@ func (c Conversation) Unbound() bool {
 }
 
 // ErrStudioRoom refuses chat-room bindings and personas on a studio room:
-// its turns call one media model directly, so no agent, fusion, sidekick
+// its turns call one media model directly, so no agent, fusion, side room
 // role, or non-default persona can own them.
 var ErrStudioRoom = errors.New("a studio room generates media directly and cannot use chat-room bindings")
 
@@ -1646,7 +1642,7 @@ func (c *Conversation) SetStudio(kind enum.ModelType) error {
 	if len(c.messages) > 0 {
 		return errors.New("a studio can only be chosen before the room's first message")
 	}
-	if c.agentID != "" || c.fusionID != "" || c.sidekickOf != "" || c.personaID != "" {
+	if c.agentID != "" || c.fusionID != "" || c.personaID != "" || !c.marks.RunsOn(enum.RuntimeStudio) {
 		return ErrStudioRoom
 	}
 	c.studio = kind

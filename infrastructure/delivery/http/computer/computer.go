@@ -5,12 +5,15 @@ package computer
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
 
 	appcomputer "github.com/jahrulnr/nusashell/application/computer"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/internal/transport"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
 // Service is the computer-use surface. *appcomputer.App satisfies it.
@@ -47,9 +50,19 @@ func (s *server) status(c *gin.Context) {
 }
 
 // install starts the Optimus download in the background and answers
-// 202 — progress rides the WebSocket as computer.install frames.
+// 202 — progress rides the WebSocket as computer.install frames. A host
+// missing a prerequisite is refused with 412 and the requirement the
+// owner must complete; nothing was scheduled or downloaded.
 func (s *server) install(c *gin.Context) {
 	if err := s.svc.Install(c.Request.Context()); err != nil {
+		var req *dservice.ComputerInstallRequirement
+		if errors.As(err, &req) {
+			transport.RespondError(c, apperror.NewCodedExtra(http.StatusPreconditionFailed,
+				"computer_install_requirements",
+				"Complete this requirement on the machine running NusaShell, then check again.",
+				map[string]any{"requirement": req}, err))
+			return
+		}
 		transport.RespondError(c, err)
 		return
 	}

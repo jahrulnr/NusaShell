@@ -335,3 +335,62 @@ func TestCriticIsOptionalAndNeverSetsAway(t *testing.T) {
 		t.Fatalf("provider-only critic err = %v, want 400", err)
 	}
 }
+
+// The critic room mode round-trips through create, read, and update: an
+// absent value means "new", "reuse" persists, and an unknown value is a
+// 400 with the domain rule's text.
+func TestCriticRoomRoundTripsAndRefusesUnknown(t *testing.T) {
+	app, _ := newApp(t)
+	ctx := t.Context()
+
+	// Absent means new.
+	v, err := app.Create(ctx, pairInput())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.CriticRoom != "new" {
+		t.Fatalf("default criticRoom = %q, want new", v.CriticRoom)
+	}
+
+	// Reuse persists through a re-read and an update.
+	in := pairInput()
+	in.CriticRoom = "reuse"
+	in.Name = "Reuse pair"
+	v, err = app.Create(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.CriticRoom != "reuse" {
+		t.Fatalf("created criticRoom = %q, want reuse", v.CriticRoom)
+	}
+	views, err := app.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got View
+	for _, view := range views {
+		if view.ID == v.ID {
+			got = view
+		}
+	}
+	if got.CriticRoom != "reuse" {
+		t.Fatalf("read criticRoom = %q, want reuse", got.CriticRoom)
+	}
+	in.UpdatedAt = got.UpdatedAt
+	in.CriticRoom = "new"
+	got, err = app.Update(ctx, v.ID, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.CriticRoom != "new" {
+		t.Fatalf("updated criticRoom = %q, want new", got.CriticRoom)
+	}
+
+	// An unknown value is refused before anything stores.
+	bad := pairInput()
+	bad.CriticRoom = "keep"
+	if _, err := app.Create(ctx, bad); apperror.As(err).StatusCode() != 400 ||
+		!strings.Contains(err.Error(), "critic room must be new or reuse") {
+		t.Fatalf("unknown criticRoom err = %v, want a 400 naming the rule", err)
+	}
+}

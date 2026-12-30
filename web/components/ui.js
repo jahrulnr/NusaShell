@@ -543,7 +543,7 @@ function inView(el) {
 // Select wraps slim-select; options: [{ value, text }]. onSearch reports
 // the list's live filter text — "" again when the list closes, since the
 // search does not survive it.
-export function Select({ value, options, onChange, search = false, class: cls = '', label, disabled = false, dense = false, deferSelection = false, onSearch }) {
+export function Select({ value, options, onChange, search = false, class: cls = '', label, disabled = false, dense = false, deferSelection = false, onSearch, describedBy }) {
   const el = useRef();
   const ss = useRef();
   const cb = useRef(onChange);
@@ -576,6 +576,8 @@ export function Select({ value, options, onChange, search = false, class: cls = 
         afterClose: () => searchCb.current?.(''),
       },
     });
+    // Slim-select copies the label to the combobox it draws, not the description.
+    if (describedBy) ss.current.render.main.main.setAttribute('aria-describedby', describedBy);
     // The query lives inside slim-select's own input; a caller that needs
     // it (the free-filter's hidden count) reads it through onSearch. The
     // native clear button fires `search`, typing fires `input`.

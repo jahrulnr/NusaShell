@@ -28,10 +28,10 @@ if no row fits, the type is probably not domain.
 
 | Package | Role | Representative members |
 |---|---|---|
-| `aggregate/` | Consistency boundaries: one root per stored record whose invariants must hold together | `Conversation` (dialogue **and** the room's binding/configuration — provider/model/agent, persona, fusion, project, workspace/environment, outcome records), `Provider`, `Agent`, `Project`, `Ticket`, `Automation`, `Watcher`, `Persona`, `Fusion`, `Plugin`, `MCPServer`, `Memory`, skill proposal/ownership roots |
+| `aggregate/` | Consistency boundaries: one root per stored record whose invariants must hold together | `Conversation` (dialogue **and** the room's binding/configuration — provider/model/agent, persona, fusion, project, workspace/environment, outcome records), `Provider`, `Agent`, `Project`, `Ticket`, `Automation`, `Watcher`, `Persona`, `Fusion`, `Plugin`, `MCPServer`, `Memory` |
 | `entity/` | Identity-bearing parts owned by an aggregate | `Message` (+ `MessagePart`), `ToolCall`, `Model`, ticket comment/file/activity, `AutomationRun` |
-| `valueobject/` | Immutable facts compared by value | `Usage`, `Pricing`, `ToolSchema`, `Attachment`, `TurnOrigin`, `TurnFact`, `TurnFailure`, `TurnInterruption`, `Schedule`, `SystemEvent`, `RoomLabel`, `UserInput`, relay/handoff/event payloads |
-| `enum/` | Closed string sets with `String()`; `Parse*()` only where the set is read from input | `Runtime`, `Role`, `LLMUserType`, `FinishReason`, `TurnOriginKind`, `InterruptCause`, `AutoContinue`, `TurnFactResolution` |
+| `valueobject/` | Immutable facts compared by value | `Usage`, `Pricing`, `ToolSchema`, `Attachment`, `TurnOrigin`, `TurnFact`, `TurnFailure`, `TurnInterruption`, `Schedule`, `SystemEvent`, `RoomLabel`, `RoomMarks`, `UserInput`, relay/handoff/event payloads |
+| `enum/` | Closed string sets with `String()`; `Parse*()` only where the set is read from input | `Runtime`, `RoomRole`, `Role`, `LLMUserType`, `FinishReason`, `TurnOriginKind`, `InterruptCause`, `AutoContinue`, `TurnFactResolution` |
 | `event/` | `TurnEvent` + `TurnEventHandler` — the per-turn streaming contract between runtimes and subscribers, one payload per kind | — |
 | `repository/` | Storage **ports** only. Consumers declare the narrow interface they use; these are the shared contracts and secret-key namespaces | `Conversation`, `Provider`, `SecretStore`, `Logger`, `Board`, `Skills`, `Memories`, … |
 | `service/` | External-capability **ports**: model services, agent runtime, tools, channels, browser, terminal | `TextModelService` (one `Send` attempt — fallback/routing is application work), `AgentRuntime`, `Tool`, `Channel` |
@@ -67,8 +67,7 @@ if no row fits, the type is probably not domain.
 8. **Secrets are references, never plaintext.** Persisted values are
    `"env:NAME"` or `"secret:<key>"`, resolved via `SecretStore` at load.
 9. **One error contract, mapped at the edge.** A domain rule reports failure
-   as a plain sentinel error with a stable identity (`ErrSkillExists`,
-   `ErrSkillChanged`, `ErrSkillOwnedByOwner`), so callers decide with
+   as a plain sentinel error with a stable identity, so callers decide with
    `errors.Is` and no aggregate, entity, value object, or domain service
    imports the transport error type. Mapping to `apperror` — public `Message`,
    internal `Cause`, routing `StatusCode` (413 = context overflow → compact,
@@ -98,6 +97,11 @@ if no row fits, the type is probably not domain.
 14. **The aggregate has one writer per turn** (ADR-0008). Domain methods are
     not safe for concurrent use and take no locks; callers on other
     goroutines pass values to the turn's owner, never the aggregate.
+15. **What a room is for is derived, never stored twice.** `RoomMarks` holds
+    the stored links and marks, and `RoomMarks.Role` is the only derivation.
+    A policy is a method on `RoomRole`, or on `RoomMarks` when the sandbox
+    mark changes the answer. A stored record that carries two roles opens as
+    the most confined one.
 
 ## Conventions
 

@@ -22,7 +22,7 @@ import (
 )
 
 // markedCtx builds the context a sandboxed automation room's turn runs
-// under — the same bindings bindRoomScope and the turn make of a marked
+// under — the same bindings bindRoomPolicy and the turn make of a marked
 // room: the confined rules over the project's folders, the private
 // sandbox scope, the room allowlist, and the resolved workspace dir.
 func markedCtx(t *testing.T, folders []string, workspace string) context.Context {
@@ -95,9 +95,6 @@ func TestSandboxedRoomToolTable(t *testing.T) {
 		// Skill and review surfaces.
 		{"skills", mustSchema(t, "skills"), false},
 		{"read_skill", mustSchema(t, "read_skill"), false},
-		{"skill_validate", mustSchema(t, "skill_validate"), false},
-		{"skill_manage", mustSchema(t, "skill_manage"), false},
-		{"skill_nominate", mustSchema(t, "skill_nominate"), false},
 		// Owner memory and media generation.
 		{"memory", mustSchema(t, "memory"), false},
 		{"owner", mustSchema(t, "owner"), false},
@@ -163,7 +160,7 @@ func TestSandboxedRoomToolTable(t *testing.T) {
 			t.Errorf("%s refused without the room allowlist", name)
 		}
 	}
-	for _, name := range []string{"memory", "owner", "exec_session", "skill_manage", "browser_navigate"} {
+	for _, name := range []string{"memory", "owner", "exec_session", "board_create", "browser_navigate"} {
 		if restrictedToolAllowed(unlisted, mustSchema(t, name)) {
 			t.Errorf("%s allowed without the room allowlist", name)
 		}
@@ -178,7 +175,6 @@ func TestSandboxedRoomToolTable(t *testing.T) {
 func TestSandboxedRoomTurnIsConfined(t *testing.T) {
 	project := t.TempDir()
 	extra := t.TempDir()
-	private := t.TempDir()
 	outside := t.TempDir()
 	// A symlink inside the project pointing out is the third escape
 	// shape: the lexical roots admit it, and the workspace session's
@@ -213,39 +209,13 @@ func TestSandboxedRoomTurnIsConfined(t *testing.T) {
 		},
 	}
 
+	confinement := testConfinement(t, "p_work", []string{project, extra})
 	d := Deps{
 		Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 20},
-		ToolAllowlist: func(conv *aggregate.Conversation) ([]string, bool) {
-			if conv == nil || !conv.Sandboxed() {
-				return nil, false
-			}
-			return dservice.SandboxedRoomTools, true
-		},
-		RoomScope: func(conv *aggregate.Conversation) (RoomScope, bool, error) {
-			if conv == nil || !conv.Sandboxed() {
-				return RoomScope{}, false, nil
-			}
-			return RoomScope{
-				Rules: valueobject.AccessRules{
-					Tools: []valueobject.AccessCategory{
-						valueobject.AccessReadWorkspace,
-						valueobject.AccessWriteWorkspace,
-						valueobject.AccessNetwork,
-					},
-					Folders:     []string{project, extra},
-					Runtimes:    []enum.Runtime{enum.RuntimeHarness},
-					MemoryScope: valueobject.MemoryScopeNone,
-					Guard:       valueobject.GuardRules{GuardCheckpoints: valueobject.NoGuardCheckpoints},
-				},
-				Sandbox: &dservice.SandboxScope{
-					ReadOnly:  []string{outside},
-					ReadWrite: []string{private, project, extra},
-				},
-			}, true, nil
-		},
+		Confinement: confinement,
 	}
 
 	conv := seedRoom(t, d.Convs, "marked", "summarize the project")
@@ -257,7 +227,7 @@ func TestSandboxedRoomTurnIsConfined(t *testing.T) {
 	}
 	conv.SetWorkspace(project)
 
-	svc := &buildScriptSvc{calls: []struct{ name, input string }{
+	svc := &sandboxScriptSvc{calls: []struct{ name, input string }{
 		{"write_file", `{"path":"out.txt","content":"hello"}`},
 		{"write_file", `{"path":"` + filepath.Join(extra, "extra.txt") + `","content":"x"}`},
 		{"write_file", `{"path":"../escape.txt","content":"x"}`},
@@ -302,6 +272,7 @@ func TestSandboxedRoomTurnIsConfined(t *testing.T) {
 		t.Fatal("exec did not run under a bound SandboxScope")
 	}
 	scope, _ := execProbe.scope.Load().(dservice.SandboxScope)
+	private := filepath.Join(confinement.StorageDir, "automation-sandbox", conv.ID())
 	if !slices.Equal(scope.ReadWrite, []string{private, project, extra}) {
 		t.Fatalf("sandbox ReadWrite = %v", scope.ReadWrite)
 	}
@@ -339,7 +310,7 @@ func TestSandboxedRoomSurvivesAndRefusesMoves(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !loaded.Sandboxed() {
+	if !loaded.Marks().Sandboxed {
 		t.Fatal("Load lost the sandbox mark")
 	}
 
@@ -347,7 +318,7 @@ func TestSandboxedRoomSurvivesAndRefusesMoves(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !fork.Sandboxed() {
+	if !fork.Marks().Sandboxed {
 		t.Fatal("Fork dropped the sandbox mark")
 	}
 	if fork.ProjectID() != "p_work" {
@@ -362,7 +333,7 @@ func TestSandboxedRoomSurvivesAndRefusesMoves(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !storedFork.Sandboxed() {
+	if !storedFork.Marks().Sandboxed {
 		t.Fatal("the stored fork lost the sandbox mark")
 	}
 
@@ -417,7 +388,7 @@ func TestSandboxedSendRefusesAnUnmarkedRoom(t *testing.T) {
 	send := func(convID string) error {
 		j := &Send{Deps: d, Ctx: t.Context(), Receipt: NewPersistenceReceipt(),
 			ProviderID: "p1", ModelID: "m1", Message: "hi",
-			Opts: SendOptions{Sandboxed: true}}
+			Opts: SendOptions{Marks: valueobject.RoomMarks{Sandboxed: true}}}
 		j.Result = make(chan error, 1)
 		j.Bind(convID, nil)
 		_ = j.Execute(t.Context())

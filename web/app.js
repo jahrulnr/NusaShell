@@ -7,7 +7,7 @@ import { keySignInCallbackPath, finishKeySignIn } from './lib/keysignin.js';
 import { LoginView } from './components/login.js';
 import { Spinner, ErrorBlock, PageBoundary } from './components/ui.js';
 import { Sidebar } from './components/sidebar.js';
-import { ChatView, CriticConversation, HomeView, MissingView } from './components/chat.js';
+import { ChatView, HomeView, MissingView } from './components/chat.js';
 import { SettingsView, SettingsNav } from './components/settings.js';
 import { TelemetryView } from './components/telemetry.js';
 import { LeaderboardView } from './components/leaderboard.js';
@@ -48,8 +48,7 @@ function App() {
   }
   if (s.auth.phase === 'login') return html`<${LoginView} onLoggedIn=${loggedIn} />`;
   const view = s.route.view === 'chat'
-    ? s.route.critic ? html`<${CriticConversation} key=${s.route.id} id=${s.route.id} />`
-      : html`<${ChatView} key=${s.route.id} id=${s.route.id} />`
+    ? html`<${ChatView} key=${s.route.id} id=${s.route.id} />`
     : s.route.view === 'telemetry' ? html`<${TelemetryView} />`
     : s.route.view === 'leaderboard' ? html`<${LeaderboardView} />`
     : s.route.view === 'settings' ? html`<${SettingsView} />`

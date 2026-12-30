@@ -71,37 +71,6 @@ func (d Deps) bindContactAccess(ctx context.Context, conv *aggregate.Conversatio
 	return dservice.WithContactBrief(dservice.WithContactAccess(bound, rules), adm.Brief()), adm, nil
 }
 
-// bindRoomScope confines a scoped room's turn — a skill builder room
-// (#318) or a room a sandboxed automation marked (#395): the resolved
-// rules become the turn's contact access — which is what makes the file
-// tools, the network tools, and the sandboxed exec gate behave — the
-// builder marker opens the skill tools to a builder turn alone, and the
-// sandbox scope confines every exec. Every context-building site that
-// cuts a room's tool surface binds it the same way, so the offered list,
-// pending-call admission, hydration, and the executor recheck can never
-// disagree. A marked room that cannot be confined is refused outright:
-// there is no unconfined fallback (ADR-0019 §8).
-func (d Deps) bindRoomScope(ctx context.Context, conv *aggregate.Conversation) (context.Context, error) {
-	if d.RoomScope == nil {
-		return ctx, nil
-	}
-	scope, ok, err := d.RoomScope(conv)
-	if err != nil {
-		return ctx, err
-	}
-	if !ok {
-		return ctx, nil
-	}
-	ctx = dservice.WithContactAccess(ctx, scope.Rules)
-	if !conv.Build().IsZero() {
-		ctx = dservice.WithSkillBuilder(ctx)
-	}
-	if scope.Sandbox != nil {
-		ctx = dservice.WithSandbox(ctx, *scope.Sandbox)
-	}
-	return ctx, nil
-}
-
 // chatRoomDir answers the folder a room works in when it is that chat's own
 // workspace (chats.workspace/<channel>/<id>), "" for any other room. It is
 // what makes a room's own folder host its turn and what @room resolves to;
@@ -135,8 +104,6 @@ func restrictedToolAllowed(ctx context.Context, schema valueobject.ToolSchema) b
 		if !slices.Contains(names, schema.Name()) {
 			return false
 		}
-	} else if dservice.AllowlistOnlyTool(schema.Name()) {
-		return false
 	}
 	rules, scoped := dservice.ContactAccessFrom(ctx)
 	if !scoped || rules.Unrestricted() {
@@ -172,11 +139,6 @@ func restrictedToolAllowed(ctx context.Context, schema valueobject.ToolSchema) b
 		return has(valueobject.AccessExec) || sandboxed
 	case "exec_session", "write_stdin":
 		return has(valueobject.AccessExec)
-	case "skills", "read_skill", "skill_validate", "skill_manage":
-		// The skill tools exist for the rooms that carry them: a review
-		// room is unscoped and never reaches this case, so only a builder
-		// room's bound marker opens them under a confined grant.
-		return dservice.SkillBuilderFrom(ctx)
 	case "update_plan":
 		return false
 	case dservice.ToolMCPSearch, dservice.ToolMCPCall:

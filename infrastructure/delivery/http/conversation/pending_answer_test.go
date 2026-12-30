@@ -86,20 +86,6 @@ func (r *liveRoom) List(context.Context) ([]drepo.ConversationInfo, error) {
 	return append([]drepo.ConversationInfo{r.info}, r.extra...), nil
 }
 
-func (r *liveRoom) SkillBuilds(ctx context.Context) ([]drepo.ConversationInfo, error) {
-	rows, err := r.List(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var out []drepo.ConversationInfo
-	for _, i := range rows {
-		if !i.Build.IsZero() {
-			out = append(out, i)
-		}
-	}
-	return out, nil
-}
-
 func (r *liveRoom) History(context.Context, string, int, int) ([]entity.Message, error) {
 	if r.histErr != nil {
 		return nil, r.histErr
@@ -174,7 +160,7 @@ func (r *liveRoom) Annotate(_ context.Context, _ string, a appconversation.Annot
 
 func (r *liveRoom) Delete(context.Context, string) error { return nil }
 
-func (r *liveRoom) ResetSidekick(context.Context, string) error { return nil }
+func (r *liveRoom) ResetSides(context.Context, string) error { return nil }
 
 func (r *liveRoom) DeleteAll(context.Context) (int, error) { return 0, nil }
 

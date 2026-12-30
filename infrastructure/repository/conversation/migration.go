@@ -69,6 +69,16 @@ func FileMigrationSteps() []filemigration.Step {
 			Name:    "worker_takeout",
 			Apply:   migrateWorkerTakeout,
 		},
+		{
+			Version: 10,
+			Name:    "skill_loop_takeout",
+			Apply:   migrateSkillLoopTakeout,
+		},
+		{
+			Version: 11,
+			Name:    "watch_room_label",
+			Apply:   migrateWatchRoomLabel,
+		},
 	}
 }
 
@@ -1492,5 +1502,302 @@ func migrateConversationWorkerTakeout(dir, backupDir, convID string) error {
 		return err
 	}
 	slog.Info("file migration worker_takeout", "conversation", convID)
+	return nil
+}
+
+// --- step 10: skill loop takeout --------------------------------------------
+
+// storedSkillResetQuarantine is the hidden sibling a released reset renamed
+// the learned root to. The literal lives here for the same reason
+// storedWorkerIndex does: the feature is gone and only this step reads it.
+const storedSkillResetQuarantine = ".skills-reset-quarantine"
+
+// migrateSkillLoopTakeout retires what the removed skill review pass and
+// skill builder left on disk (#512). It moves — by rename into backupDir,
+// so backing up and removing are one step — every conversations/<id> whose
+// meta.json carries a non-empty reviewOf or a build object, the
+// skill-staging folder, every hidden entry directly under skills (the
+// .archive the loop's reverts moved skills into, and anything else hidden),
+// and a leftover reset quarantine. A missing source is fine; a target that
+// already exists means an earlier attempt got partway, and the move finishes
+// by copying what remains over it before the source goes, so a rerun after a
+// crash never loses either copy. Every other room and every learned skill
+// stays untouched, byte for byte. The room list is a directory scan, so a
+// moved room simply stops listing and no index names it — a sidekick index
+// value is only ever a fresh fusion sidekick, which carries no review or
+// build mark. A meta.json that does not parse fails the step, as the
+// earlier steps do.
+func migrateSkillLoopTakeout(ctx context.Context, storageDir, backupDir string) error {
+	root := filepath.Join(storageDir, "conversations")
+	entries, err := os.ReadDir(root)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	for _, e := range entries {
+		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+		dir := filepath.Join(root, e.Name())
+		raw, err := os.ReadFile(filepath.Join(dir, metaFile))
+		if os.IsNotExist(err) {
+			continue // no meta — nothing marks it
+		}
+		if err != nil {
+			return err
+		}
+		var probe struct {
+			ReviewOf string          `json:"reviewOf"`
+			Build    json.RawMessage `json:"build"`
+		}
+		if err := json.Unmarshal(raw, &probe); err != nil {
+			return fmt.Errorf("conversation %s: meta.json: %w", e.Name(), err)
+		}
+		build := len(probe.Build) > 0 && string(probe.Build) != "null"
+		if probe.ReviewOf == "" && !build {
+			continue
+		}
+		if err := moveAside(dir, filepath.Join(backupDir, "conversations", e.Name())); err != nil {
+			return fmt.Errorf("conversation %s: %w", e.Name(), err)
+		}
+	}
+
+	if err := moveAside(filepath.Join(storageDir, "skill-staging"), filepath.Join(backupDir, "skill-staging")); err != nil {
+		return err
+	}
+
+	skills := filepath.Join(storageDir, "skills")
+	entries, err = os.ReadDir(skills)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		if err := moveAside(filepath.Join(skills, e.Name()), filepath.Join(backupDir, "skills", e.Name())); err != nil {
+			return err
+		}
+	}
+
+	return moveAside(filepath.Join(storageDir, storedSkillResetQuarantine),
+		filepath.Join(backupDir, storedSkillResetQuarantine))
+}
+
+// removeNonDir deletes path when it exists and is not a directory, so a
+// partial copy's file or symlink can be rewritten. A directory is left for
+// the writer to fail on — replacing a tree is never this helper's call.
+func removeNonDir(path string) error {
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		return nil
+	}
+	return os.Remove(path)
+}
+
+// moveAside renames src to dst — the backup and the removal in one step. A
+// missing src is already done. A dst that exists means an earlier attempt
+// moved part of it: the rest is copied over before src goes, so neither
+// copy loses bytes. A rename that fails — the backup on another filesystem
+// is the expected case — falls back to copy-then-remove.
+func moveAside(src, dst string) error {
+	if _, err := os.Lstat(src); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if _, err := os.Lstat(dst); err == nil {
+		if err := copyDirAll(src, dst); err != nil {
+			return err
+		}
+		return removeTreeWritable(src)
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return err
+	}
+	if err := os.Rename(src, dst); err == nil {
+		return nil
+	}
+	if err := copyDirAll(src, dst); err != nil {
+		return err
+	}
+	return removeTreeWritable(src)
+}
+
+// removeTreeWritable deletes a tree that may hold read-only directories
+// (0555): unlink needs write on the parent, so every directory is granted
+// owner rwx before RemoveAll runs. The tree is being deleted either way.
+func removeTreeWritable(root string) error {
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if info.Mode().Perm()&0o700 != 0o700 {
+			return os.Chmod(path, info.Mode().Perm()|0o700)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return os.RemoveAll(root)
+}
+
+// copyDirAll copies a tree for the cross-filesystem fallback: directories
+// keep their shape, regular files their bytes, and symlinks stay links —
+// a backup must not follow one somewhere the live tree never pointed.
+func copyDirAll(src, dst string) error {
+	return filepath.WalkDir(src, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		to := filepath.Join(dst, rel)
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		switch {
+		case d.IsDir():
+			// Owner bits are added so a read-only source mode (0555) can
+			// still be filled; the copy is a backup, not the original.
+			return os.MkdirAll(to, info.Mode().Perm()|0o700)
+		case info.Mode()&os.ModeSymlink != 0:
+			target, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
+				return err
+			}
+			// A rerun after a crash can find the link already there.
+			if err := removeNonDir(to); err != nil {
+				return err
+			}
+			return os.Symlink(target, to)
+		case info.Mode().IsRegular():
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
+				return err
+			}
+			// A partial copy can hold a read-only file (0444) that
+			// WriteFile could not reopen.
+			if err := removeNonDir(to); err != nil {
+				return err
+			}
+			return os.WriteFile(to, raw, info.Mode().Perm())
+		default:
+			return fmt.Errorf("skill_loop_takeout: %s is not a regular file, directory, or symlink", path)
+		}
+	})
+}
+
+// watchRoomLabel is the handle the heartbeat watch room carries.
+const watchRoomLabel = "nusaboss-heartbeat"
+
+// migrateWatchRoomLabel renames a heartbeat watch room that a released
+// version named after an animal. A name the owner chose, or a cleared one,
+// stays; a handle another room holds is numbered, as a new room's is.
+func migrateWatchRoomLabel(ctx context.Context, storageDir, backupDir string) error {
+	r := &ConversationRepository{path: filepath.Join(storageDir, "conversations")}
+	entries, err := os.ReadDir(r.path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	for _, e := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		path := filepath.Join(r.path, e.Name(), metaFile)
+		raw, err := os.ReadFile(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		pairs, err := metaObjectPairs(raw)
+		if err != nil {
+			return fmt.Errorf("conversation %s: meta.json: %w", e.Name(), err)
+		}
+		labelAt, label, watchOf := -1, "", ""
+		for i, p := range pairs {
+			switch p.key {
+			case "label":
+				labelAt, label = i, steerRawString(p.val)
+			case "watchOf":
+				watchOf = steerRawString(p.val)
+			}
+		}
+		if watchOf == "" || !valueobject.AnimalLabel(label) {
+			continue
+		}
+		held, err := r.labelsInUseLocked(e.Name())
+		if err != nil {
+			return err
+		}
+		used := make(map[string]bool, len(held))
+		for l := range held {
+			used[l] = true
+		}
+		next := valueobject.UniqueLabel(watchRoomLabel, used)
+		if pairs[labelAt].val, err = json.Marshal(next); err != nil {
+			return err
+		}
+		var b strings.Builder
+		b.WriteByte('{')
+		for i, p := range pairs {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			key, err := json.Marshal(p.key)
+			if err != nil {
+				return err
+			}
+			b.Write(key)
+			b.WriteByte(':')
+			b.Write(p.val)
+		}
+		b.WriteByte('}')
+		if err := backupMigrationFile(backupDir, e.Name(), path); err != nil {
+			return err
+		}
+		if err := writeFileAtomic(path, []byte(b.String()), 0o600); err != nil {
+			return err
+		}
+		slog.Info("file migration watch_room_label", "conversation", e.Name(), "from", label, "to", next)
+	}
 	return nil
 }

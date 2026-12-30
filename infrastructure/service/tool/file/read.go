@@ -70,9 +70,8 @@ func (tool *FileReadTool) Execute(ctx context.Context, call entity.ToolCall, _ s
 	if err := json.Unmarshal([]byte(call.Input()), &input); err != nil {
 		return service.ToolResult{}, fmt.Errorf("invalid read_file input: %w", err)
 	}
-	// placeOf answers the folder and the relative name; the folder joins
-	// back into the absolute path the turn's read mark records.
-	dir, rel, root, err := placeOf(ctx, tool.store, tool.dir, input.Path)
+	// placeOf answers the folder and the relative name inside its root.
+	_, rel, root, err := placeOf(ctx, tool.store, tool.dir, input.Path)
 	if err != nil {
 		return service.ToolResult{}, err
 	}
@@ -127,9 +126,6 @@ func (tool *FileReadTool) Execute(ctx context.Context, call entity.ToolCall, _ s
 	if err != nil {
 		return service.ToolResult{}, fmt.Errorf("%q: %w", input.Path, err)
 	}
-	// The turn's scratch pad records the resolved path this pass saw — a
-	// managing tool's read-before-write rule reads it back.
-	service.TurnStateFrom(ctx).Mark("read", tool.store.Paths().Join(dir, rel))
 	return service.ToolResult{Text: text}, nil
 }
 

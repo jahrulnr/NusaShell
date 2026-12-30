@@ -247,14 +247,25 @@ func (f fusionDispatchFusions) Get(_ context.Context, id string) (*aggregate.Fus
 	return f.f, nil
 }
 
-type fusionDispatchSidekicks struct{ side drepo.ConversationInfo }
+type fusionDispatchSidekicks struct {
+	side   drepo.ConversationInfo
+	critic drepo.ConversationInfo
+}
 
-func (s fusionDispatchSidekicks) Sidekick(context.Context, string) (drepo.ConversationInfo, bool, error) {
-	return s.side, true, nil
+func (s fusionDispatchSidekicks) SideRoom(_ context.Context, _ string, role enum.RoomRole) (drepo.ConversationInfo, bool, error) {
+	switch role {
+	case enum.RoomSidekick:
+		return s.side, true, nil
+	case enum.RoomCritic:
+		return s.critic, s.critic.ID != "", nil
+	}
+	return drepo.ConversationInfo{}, false, nil
 }
 func (s fusionDispatchSidekicks) LastArrival(string) valueobject.InputArrival {
 	return valueobject.InputArrival{}
 }
+func (s fusionDispatchSidekicks) Clear(context.Context, string) error { return nil }
+func (s fusionDispatchSidekicks) RoomBusy(string) bool                { return false }
 
 // fusionDispatchFixture wires a lead room and its sidekick room with one
 // open native question, the way a fusion mid-wait looks to the tools.
@@ -305,9 +316,8 @@ func fusionDispatchFixtureCritic(t *testing.T, withCritic bool) (*appcontrol.App
 	rooms := &fusionDispatchRooms{
 		infos: map[string]drepo.ConversationInfo{
 			"c_self":  {ID: "c_self", FusionID: f.ID(), Title: "lead"},
-			"c_side":  {ID: "c_side", SidekickOf: "c_self", Title: "sidekick"},
-			"c_plain": {ID: "c_plain", Title: "plain"},
-		},
+			"c_side":  {ID: "c_side", Title: "sidekick", Marks: valueobject.RoomMarks{SidekickOf: "c_self"}},
+			"c_plain": {ID: "c_plain", Title: "plain"}},
 		questions: map[string][]valueobject.Elicitation{},
 		answers:   map[string]valueobject.ElicitationAnswer{},
 	}
@@ -452,23 +462,31 @@ func TestSidekickAnswerMissingIDFailsAndTheNextWaitRetells(t *testing.T) {
 	}
 }
 
-// The critic tool's declaration is the settled text: the description block,
-// the checkpoint enum plan/result, the message string, and no required list
-// — so a call without a message reaches the use case's wait path.
+// The critic tools' declarations are the settled text: the description
+// blocks, the checkpoint enum plan/result, the required checkpoint and
+// message, and wait as an optional boolean — so a call missing either
+// reaches the use case's 400, not the schema's.
 func TestFusionCatalogCriticToolDeclaration(t *testing.T) {
 	cat := Fusion(nil)
-	var tool *mcp.Tool
+	var tool, waitTool *mcp.Tool
 	for i := range cat.Tools {
-		if cat.Tools[i].Name == dservice.ToolCritic {
+		switch cat.Tools[i].Name {
+		case dservice.ToolCritic:
 			tool = &cat.Tools[i]
+		case dservice.ToolCriticWait:
+			waitTool = &cat.Tools[i]
 		}
 	}
-	if tool == nil {
-		t.Fatal("the fusion catalog offers no critic tool")
+	if tool == nil || waitTool == nil {
+		t.Fatal("the fusion catalog offers no critic tools")
 	}
-	want := "Ask your critic, a read-only reviewer, for one review and wait for it. It sees only this message and the files it opens, never the conversation, and it starts from nothing each time. Send the goal, the acceptance criteria, and the plan (checkpoint plan) or the diff and test output (checkpoint result); for a long diff give the absolute path of a file that holds it, because the critic cannot run commands. Returns status completed with the critique, or failed with the reason: then go on without the review and tell the owner it did not happen. Status running means new input or the wait window released the call while the critic still works: call critic without a message to keep waiting. One review runs at a time, and it stops when your turn ends."
+	want := "Ask your critic, an independent reviewer, for one review and wait for it. The critic works in a thread of its own, on the same machine and folders as you. It never sees this conversation, so the message must stand alone: the goal, the acceptance criteria, and the plan (checkpoint plan), or what changed, why, and the test output (checkpoint result). Returns status completed with the critique, or failed or stopped: then go on without the review and tell the owner that it did not happen, and why. The wait ends early with status \"running\" when new input reaches you, when the critic needs the owner's permission or asks a question, or when a configured wait window ends. The review goes on: call critic_wait to wait again. With wait false the call returns status \"running\" as soon as the request is delivered, so you can do other work or end your turn; the room gets a completion when the review ends. Do not poll. The critic takes one review at a time: a call while it works is refused. Collect a review before you ask for the next one, because the next request may remove it."
 	if tool.Description != want {
 		t.Fatalf("critic description = %q", tool.Description)
+	}
+	wantWait := "Wait for the review your critic is working on, after a critic call that returned status \"running\" or had wait false. Returns the same answer as critic, and ends early for the same reasons. When the critic is idle it returns the last review. It is refused when no review was ever asked for."
+	if waitTool.Description != wantWait {
+		t.Fatalf("critic_wait description = %q", waitTool.Description)
 	}
 	var s struct {
 		Properties map[string]struct {
@@ -481,29 +499,39 @@ func TestFusionCatalogCriticToolDeclaration(t *testing.T) {
 	if err := json.Unmarshal(tool.InputSchema, &s); err != nil {
 		t.Fatal(err)
 	}
-	if len(s.Required) != 0 {
-		t.Fatalf("critic schema required = %v, want none", s.Required)
+	if !slices.Equal(s.Required, []string{"checkpoint", "message"}) {
+		t.Fatalf("critic schema required = %v, want checkpoint and message", s.Required)
 	}
 	cp, ok := s.Properties["checkpoint"]
 	if !ok || cp.Type != "string" || !slices.Equal(cp.Enum, []string{"plan", "result"}) ||
-		cp.Description != "What is reviewed: the plan before the work starts, or the finished change. Required with message." {
+		cp.Description != "What is reviewed: the plan before the work starts, or the finished change" {
 		t.Fatalf("checkpoint property = %+v", cp)
 	}
 	msg, ok := s.Properties["message"]
-	if !ok || msg.Type != "string" ||
-		msg.Description != "What to review, complete on its own. Leave it out to wait for the review that is already running." {
+	if !ok || msg.Type != "string" || msg.Description != "What to review, complete on its own" {
 		t.Fatalf("message property = %+v", msg)
+	}
+	wait, ok := s.Properties["wait"]
+	if !ok || wait.Type != "boolean" || !strings.Contains(wait.Description, "Default true") {
+		t.Fatalf("wait property = %+v", wait)
+	}
+	var ws struct {
+		Properties map[string]any `json:"properties"`
+	}
+	if err := json.Unmarshal(waitTool.InputSchema, &ws); err != nil {
+		t.Fatal(err)
+	}
+	if len(ws.Properties) != 0 {
+		t.Fatalf("critic_wait properties = %v, want none", ws.Properties)
 	}
 	sch, err := valueobject.NewToolSchema(tool.Name, tool.Description, tool.InputSchema, true, enum.ToolPermissionAgent)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range []string{`{}`, `{"checkpoint":"plan","message":"review the plan"}`, `{"message":"x"}`} {
-		if err := sch.ValidateArguments(json.RawMessage(args)); err != nil {
-			t.Fatalf("ValidateArguments(%s) = %v, want nil", args, err)
-		}
+	if err := sch.ValidateArguments(json.RawMessage(`{"checkpoint":"plan","message":"review the plan"}`)); err != nil {
+		t.Fatalf("ValidateArguments = %v, want nil", err)
 	}
-	if err := sch.ValidateArguments(json.RawMessage(`{"checkpoint":"bogus"}`)); err == nil {
+	if err := sch.ValidateArguments(json.RawMessage(`{"checkpoint":"bogus","message":"x"}`)); err == nil {
 		t.Fatal("checkpoint outside plan/result passed validation")
 	}
 }
@@ -526,8 +554,10 @@ func TestFusionFilterHidesCriticWithoutACritic(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if slices.Contains(names(listed), dservice.ToolCritic) {
-			t.Fatalf("room %s with no critic was offered the critic tool: %v", room, names(listed))
+		for _, gone := range []string{dservice.ToolCritic, dservice.ToolCriticWait} {
+			if slices.Contains(names(listed), gone) {
+				t.Fatalf("room %s with no critic was offered %s: %v", room, gone, names(listed))
+			}
 		}
 		for _, keep := range []string{dservice.ToolSidekick, dservice.ToolSidekickWait, dservice.ToolSidekickStop, dservice.ToolSidekickAnswer} {
 			if !slices.Contains(names(listed), keep) {
@@ -546,15 +576,19 @@ func TestFusionFilterHidesCriticWithoutACritic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(names(listed), dservice.ToolCritic) {
-		t.Fatalf("a lead with a critic was not offered the critic tool: %v", names(listed))
+	for _, want := range []string{dservice.ToolCritic, dservice.ToolCriticWait} {
+		if !slices.Contains(names(listed), want) {
+			t.Fatalf("a lead with a critic was not offered %s: %v", want, names(listed))
+		}
 	}
 	plain, err := cat.FilterTools(ctx, "c_plain", cat.Tools)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if slices.Contains(names(plain), dservice.ToolCritic) {
-		t.Fatalf("a plain room was offered the critic tool: %v", names(plain))
+	for _, gone := range []string{dservice.ToolCritic, dservice.ToolCriticWait} {
+		if slices.Contains(names(plain), gone) {
+			t.Fatalf("a plain room was offered %s: %v", gone, names(plain))
+		}
 	}
 }
 

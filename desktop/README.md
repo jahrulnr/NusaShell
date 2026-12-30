@@ -254,9 +254,15 @@ popup becomes a tab of the same room and profile when the owner or an agent
 clicked or pressed a key in the page within the last 5 s, one popup per click;
 any other popup is refused. It keeps `window.opener` and starts with its
 opener's device, identity, and init scripts; a script can miss its first
-document. A page's `alert`, `confirm`, and `prompt` are dismissed. Permission
-grants are disabled, and so are downloads, except one the owner saves from the tab's
-right-click menu. The bridge exposes typed primitives
+document. A page's `alert`, `confirm`, and `prompt` are dismissed. Standard copy
+buttons can write text to the clipboard without a prompt. Sites ask before
+using the microphone or camera. Those approvals are scoped to the site and
+browser profile until Desktop exits; macOS can also
+ask for system consent. WebUSB, WebHID, and Web Serial open a picker so the
+owner chooses the device. Web Serial is available only from the top-level
+page. Screen sharing and Web Bluetooth are not available in Desktop tabs.
+Downloads are refused unless the owner saves one from the tab's right-click
+menu. The bridge exposes typed primitives
 only — no raw CDP passthrough, no element references, no Go browser profile
 settings beyond the proxy/extension/identity primitives above, and no
 in-chat control for switching the browser backend.

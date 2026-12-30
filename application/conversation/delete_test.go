@@ -57,7 +57,7 @@ func TestDeleteLeadRemovesSidekickBeforeItsOwnDeleteFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := side.SetSidekickOf("lead"); err != nil {
+	if err := side.SetSideOf(enum.RoomSidekick, "lead"); err != nil {
 		t.Fatal(err)
 	}
 	if err := app.deps.Convs.Save(t.Context(), side); err != nil {
@@ -92,7 +92,7 @@ func TestListShowsOrphanedSidekick(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := side.SetSidekickOf("lead"); err != nil {
+	if err := side.SetSideOf(enum.RoomSidekick, "lead"); err != nil {
 		t.Fatal(err)
 	}
 	if err := app.deps.Convs.Save(t.Context(), side); err != nil {
@@ -631,7 +631,7 @@ func TestIdleGuardedDeleteLeavesBusyLeadAndSidekick(t *testing.T) {
 			t.Fatal(err)
 		}
 		if room.lead != "" {
-			if err := conv.SetSidekickOf(room.lead); err != nil {
+			if err := conv.SetSideOf(enum.RoomSidekick, room.lead); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -685,6 +685,40 @@ func TestIdleGuardedDeleteLeavesBusyLeadAndSidekick(t *testing.T) {
 	for _, id := range []string{"lead", "side"} {
 		if _, err := app.deps.Convs.Info(ctx, id); apperror.As(err).StatusCode() != apperror.StatusNotFound {
 			t.Fatalf("room %s must be gone after the admitted delete: %v", id, err)
+		}
+	}
+}
+
+// A lead delete takes every side room it has — the sidekick and the
+// critic — through the same ResetSides path, not only the first role.
+func TestDeleteLeadRemovesEverySideRoom(t *testing.T) {
+	app, _ := fixture(t, okHandler)
+	lead, err := aggregate.NewConversation("lead")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.deps.Convs.Save(t.Context(), lead); err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range enum.SideRoles() {
+		side, err := aggregate.NewConversation(role.String() + "-side")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := side.SetSideOf(role, "lead"); err != nil {
+			t.Fatal(err)
+		}
+		if err := app.deps.Convs.Save(t.Context(), side); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := app.Delete(t.Context(), "lead"); err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range enum.SideRoles() {
+		id := role.String() + "-side"
+		if _, err := app.deps.Convs.Info(t.Context(), id); apperror.As(err).StatusCode() != 404 {
+			t.Fatalf("%s room still exists after lead delete: %v", role, err)
 		}
 	}
 }

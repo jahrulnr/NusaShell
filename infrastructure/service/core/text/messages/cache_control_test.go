@@ -27,7 +27,6 @@ func TestCacheControlIsSentByDefault(t *testing.T) {
 		{"a turn", enum.CallPurposeTurn, nil, "", "", `{"type":"ephemeral"}`},
 		{"a compaction", enum.CallPurposeCompact, nil, "", "", `{"type":"ephemeral"}`},
 		{"a keep-alive", enum.CallPurposeKeepAlive, nil, "", "", `{"type":"ephemeral"}`},
-		{"a critic leg repeats the last one's prefix", enum.CallPurposeCritic, nil, "", "", `{"type":"ephemeral"}`},
 		{"a one-shot title has no later reader", enum.CallPurposeTitle, nil, "", "", ""},
 		{"a declared 1h is requested", enum.CallPurposeTurn, []string{"1h"}, "", "", `{"type":"ephemeral","ttl":"1h"}`},
 		{"the configured ttl picks among the declared", enum.CallPurposeTurn, []string{"5m", "1h"}, "1h", "", `{"type":"ephemeral","ttl":"1h"}`},

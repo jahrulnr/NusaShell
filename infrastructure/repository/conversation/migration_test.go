@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -950,12 +951,18 @@ func TestAgentOptionsSecondRunNoop(t *testing.T) {
 
 func TestAgentOptionsStepRegistered(t *testing.T) {
 	steps := FileMigrationSteps()
-	if len(steps) != 7 {
-		t.Fatalf("steps = %d, want 7", len(steps))
+	if len(steps) != 9 {
+		t.Fatalf("steps = %d, want 9", len(steps))
 	}
-	last := steps[6]
-	if last.Version != 8 || last.Name != "worker_takeout" || last.Apply == nil {
-		t.Fatalf("step 8 = %+v", last)
+	last := steps[8]
+	if last.Version != 11 || last.Name != "watch_room_label" || last.Apply == nil {
+		t.Fatalf("step 11 = %+v", last)
+	}
+	if prior := steps[7]; prior.Version != 10 || prior.Name != "skill_loop_takeout" || prior.Apply == nil {
+		t.Fatalf("step 10 = %+v", prior)
+	}
+	if prior := steps[6]; prior.Version != 8 || prior.Name != "worker_takeout" || prior.Apply == nil {
+		t.Fatalf("step 8 = %+v", prior)
 	}
 	if prior := steps[5]; prior.Version != 7 || prior.Name != "dispatch_provenance" || prior.Apply == nil {
 		t.Fatalf("step 7 = %+v", prior)
@@ -1225,11 +1232,14 @@ func TestBrowserRecordingTakeoutRemovesRecordingStoreAndIsNoop(t *testing.T) {
 
 func TestBrowserRecordingTakeoutStepRegisteredAndRoomLoads(t *testing.T) {
 	steps := FileMigrationSteps()
-	if len(steps) != 7 || steps[5].Version != 7 || steps[5].Name != "dispatch_provenance" || steps[5].Apply == nil {
+	if len(steps) != 9 || steps[5].Version != 7 || steps[5].Name != "dispatch_provenance" || steps[5].Apply == nil {
 		t.Fatalf("step = %+v", steps)
 	}
 	if steps[6].Version != 8 || steps[6].Name != "worker_takeout" || steps[6].Apply == nil {
 		t.Fatalf("step 8 = %+v", steps[6])
+	}
+	if steps[7].Version != 10 || steps[7].Name != "skill_loop_takeout" || steps[7].Apply == nil {
+		t.Fatalf("step 10 = %+v", steps[7])
 	}
 	if steps[3].Version != 4 || steps[3].Name != "browser_recording_takeout" || steps[3].Apply == nil {
 		t.Fatalf("step 4 = %+v", steps[3])
@@ -1282,5 +1292,264 @@ func TestAgentOptionsConvertedRoomLoads(t *testing.T) {
 	}
 	if effort, _ := got.Value("reasoning_effort"); effort != "max" {
 		t.Fatalf("converted reasoning_effort = %q, want max (picks=%v)", effort, got)
+	}
+}
+
+// --- skill_loop_takeout ----------------------------------------------------
+
+// skillLoopFixture lays out the released shapes the step retires: two
+// skill-loop rooms among ordinary ones, the learned root with a live
+// skill and hidden debris, the builder's staging folder, and a leftover
+// reset quarantine.
+func skillLoopFixture(t *testing.T) (storageDir, backupDir string) {
+	t.Helper()
+	storageDir = t.TempDir()
+	backupDir = filepath.Join(t.TempDir(), "backups", "10_skill_loop_takeout")
+	convRoot := filepath.Join(storageDir, "conversations")
+	base := `"environment":"local","messageCount":0,"activeCount":0,"usage":{},"createdAt":"2025-01-02T03:04:05Z","updatedAt":"2025-01-02T03:04:05Z"`
+	writeMetaRaw(t, filepath.Join(convRoot, "c_review"), `{"id":"c_review","reviewOf":"conv:c_src",`+base+`}`)
+	writeMetaRaw(t, filepath.Join(convRoot, "c_build"), `{"id":"c_build","build":{"source":"owner","project":""},`+base+`}`)
+	writeMetaRaw(t, filepath.Join(convRoot, "c_plain"), `{"id":"c_plain",`+base+`}`)
+	writeMetaRaw(t, filepath.Join(convRoot, "c_sidekick"), `{"id":"c_sidekick","sidekickOf":"c_lead",`+base+`}`)
+	// An empty reviewOf is no mark: the room stays.
+	writeMetaRaw(t, filepath.Join(convRoot, "c_empty_review"), `{"id":"c_empty_review","reviewOf":"",`+base+`}`)
+
+	skills := filepath.Join(storageDir, "skills")
+	if err := os.MkdirAll(filepath.Join(skills, "learned-one"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skills, "learned-one", "SKILL.md"), []byte("---\nname: learned-one\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(skills, ".archive", "old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skills, ".archive", "old", "SKILL.md"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(skills, ".delete-gone"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.MkdirAll(filepath.Join(storageDir, "skill-staging", "c_build"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(storageDir, "skill-staging", "c_build", "draft.md"), []byte("draft"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(storageDir, storedSkillResetQuarantine, "left"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return storageDir, backupDir
+}
+
+func TestSkillLoopTakeout(t *testing.T) {
+	storageDir, backupDir := skillLoopFixture(t)
+	convRoot := filepath.Join(storageDir, "conversations")
+
+	if err := migrateSkillLoopTakeout(t.Context(), storageDir, backupDir); err != nil {
+		t.Fatal(err)
+	}
+
+	// The two loop rooms moved whole into the backup; every other room —
+	// ordinary, sidekick, and the empty-mark one — stays byte for byte.
+	for _, id := range []string{"c_review", "c_build"} {
+		if _, err := os.Stat(filepath.Join(convRoot, id)); !os.IsNotExist(err) {
+			t.Fatalf("%s still live", id)
+		}
+		if _, err := os.Stat(filepath.Join(backupDir, "conversations", id, metaFile)); err != nil {
+			t.Fatalf("%s not backed up: %v", id, err)
+		}
+	}
+	for _, id := range []string{"c_plain", "c_sidekick", "c_empty_review"} {
+		if _, err := os.Stat(filepath.Join(convRoot, id, metaFile)); err != nil {
+			t.Fatalf("%s lost: %v", id, err)
+		}
+	}
+
+	// The learned skill stays; the hidden debris moved aside.
+	if _, err := os.Stat(filepath.Join(storageDir, "skills", "learned-one", "SKILL.md")); err != nil {
+		t.Fatalf("learned skill lost: %v", err)
+	}
+	for _, gone := range []string{".archive", ".delete-gone"} {
+		if _, err := os.Stat(filepath.Join(storageDir, "skills", gone)); !os.IsNotExist(err) {
+			t.Fatalf("skills/%s still live", gone)
+		}
+		if _, err := os.Stat(filepath.Join(backupDir, "skills", gone)); err != nil {
+			t.Fatalf("skills/%s not backed up: %v", gone, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(backupDir, "skills", ".archive", "old", "SKILL.md")); err != nil {
+		t.Fatalf("archived skill bytes lost: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(storageDir, "skill-staging")); !os.IsNotExist(err) {
+		t.Fatal("skill-staging still live")
+	}
+	if _, err := os.Stat(filepath.Join(backupDir, "skill-staging", "c_build", "draft.md")); err != nil {
+		t.Fatalf("staging draft lost: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(storageDir, storedSkillResetQuarantine)); !os.IsNotExist(err) {
+		t.Fatal("reset quarantine still live")
+	}
+	if _, err := os.Stat(filepath.Join(backupDir, storedSkillResetQuarantine, "left")); err != nil {
+		t.Fatalf("quarantine bytes lost: %v", err)
+	}
+
+	// A rerun finds nothing to do.
+	if err := migrateSkillLoopTakeout(t.Context(), storageDir, backupDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(storageDir, "skills", "learned-one", "SKILL.md")); err != nil {
+		t.Fatalf("second run lost the learned skill: %v", err)
+	}
+}
+
+// A crash between two rooms leaves the step half done: the rerun moves
+// what remains and leaves the finished half alone.
+func TestSkillLoopTakeoutResumesHalfDone(t *testing.T) {
+	storageDir, backupDir := skillLoopFixture(t)
+	convRoot := filepath.Join(storageDir, "conversations")
+
+	// Simulate the crash: c_review already moved, c_build still live.
+	if err := os.MkdirAll(filepath.Join(backupDir, "conversations"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(convRoot, "c_review"), filepath.Join(backupDir, "conversations", "c_review")); err != nil {
+		t.Fatal(err)
+	}
+	// And a target that already holds a partial copy of a still-live room:
+	// the rerun must merge the rest over it, not skip or clobber.
+	partial := filepath.Join(backupDir, "conversations", "c_build")
+	if err := os.MkdirAll(filepath.Join(partial, "tool-output"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(partial, "tool-output", "spill.txt"), []byte("spill"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := migrateSkillLoopTakeout(t.Context(), storageDir, backupDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(convRoot, "c_build")); !os.IsNotExist(err) {
+		t.Fatal("c_build still live after resume")
+	}
+	if _, err := os.Stat(filepath.Join(partial, metaFile)); err != nil {
+		t.Fatalf("c_build meta lost in merge: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(partial, "tool-output", "spill.txt")); err != nil {
+		t.Fatalf("existing backup bytes lost: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(backupDir, "conversations", "c_review", metaFile)); err != nil {
+		t.Fatalf("finished half disturbed: %v", err)
+	}
+}
+
+// A rerun after a crash inside the copy fallback finds a partial dst: the
+// same symlink and the same read-only file are already there, and a source
+// directory carries a read-only mode. The merge must finish and the source
+// must go. Mode bits are asserted nowhere — root ignores them anyway.
+func TestMoveAsideResumesPartialCopy(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need privileges on windows")
+	}
+	src := t.TempDir()
+	dst := filepath.Join(t.TempDir(), "partial")
+
+	// The source tree: a read-only directory holding a file, a read-only
+	// file, and a symlink.
+	if err := os.MkdirAll(filepath.Join(src, "sealed"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "sealed", "inner.txt"), []byte("inner"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(src, "sealed"), 0o555); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(filepath.Join(src, "sealed"), 0o755) // let TempDir clean up
+	if err := os.WriteFile(filepath.Join(src, "blob.bin"), []byte("blob"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("blob.bin", filepath.Join(src, "link")); err != nil {
+		t.Fatal(err)
+	}
+
+	// The partial copy already holds the symlink and the read-only file.
+	if err := os.MkdirAll(dst, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("blob.bin", filepath.Join(dst, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dst, "blob.bin"), []byte("blob"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := moveAside(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(src); !os.IsNotExist(err) {
+		t.Fatal("source still present after moveAside")
+	}
+	for _, p := range []string{"sealed/inner.txt", "blob.bin", "link"} {
+		if _, err := os.Lstat(filepath.Join(dst, p)); err != nil {
+			t.Fatalf("dst missing %s: %v", p, err)
+		}
+	}
+	target, err := os.Readlink(filepath.Join(dst, "link"))
+	if err != nil || target != "blob.bin" {
+		t.Fatalf("dst link = %q (%v), want blob.bin", target, err)
+	}
+}
+
+// A meta.json that does not parse fails the step, naming the room.
+func TestSkillLoopTakeoutRejectsCorruptMeta(t *testing.T) {
+	storageDir, _ := skillLoopFixture(t)
+	convRoot := filepath.Join(storageDir, "conversations")
+	if err := os.WriteFile(filepath.Join(convRoot, "c_plain", metaFile), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := migrateSkillLoopTakeout(t.Context(), storageDir, filepath.Join(t.TempDir(), "backups"))
+	if err == nil || !strings.Contains(err.Error(), "c_plain") {
+		t.Fatalf("err = %v, want the room named", err)
+	}
+}
+
+func TestWatchRoomLabelMigration(t *testing.T) {
+	const tail = `"messageCount":0,"activeCount":0,"usage":{},"environment":"local","createdAt":"2025-01-01T00:00:00Z","updatedAt":"2025-01-01T00:00:00Z"}`
+	for _, tc := range []struct {
+		name, room, other, want string
+	}{
+		{"an animal is renamed", `"label":"lion-2","watchOf":"c_boss",`, "cat", "nusaboss-heartbeat"},
+		{"a held name is numbered", `"label":"lion","watchOf":"c_boss",`, "nusaboss-heartbeat", "nusaboss-heartbeat-2"},
+		{"the owner's name stays", `"label":"night-watch","watchOf":"c_boss",`, "cat", "night-watch"},
+		{"another room keeps its animal", `"label":"lion",`, "cat", "lion"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			storageDir, convDir := migStorage(t, "c_watch")
+			backupDir := filepath.Join(t.TempDir(), "backups")
+			writeMetaRaw(t, convDir, `{"id":"c_watch",`+tc.room+`"future":{"keep":1},`+tail)
+			writeMetaRaw(t, filepath.Join(storageDir, "conversations", "c_other"), `{"id":"c_other","label":"`+tc.other+`",`+tail)
+			for range 2 { // the second run finds nothing left to do
+				if err := migrateWatchRoomLabel(t.Context(), storageDir, backupDir); err != nil {
+					t.Fatal(err)
+				}
+				raw, err := os.ReadFile(filepath.Join(convDir, metaFile))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var doc struct {
+					Label  string         `json:"label"`
+					Future map[string]int `json:"future"`
+				}
+				if err := json.Unmarshal(raw, &doc); err != nil {
+					t.Fatal(err)
+				}
+				if doc.Label != tc.want || doc.Future["keep"] != 1 {
+					t.Fatalf("meta = %s, want label %q with every other field kept", raw, tc.want)
+				}
+			}
+		})
 	}
 }

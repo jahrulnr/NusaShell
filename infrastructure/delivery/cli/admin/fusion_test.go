@@ -207,7 +207,7 @@ func TestFusionDeleteNeedsYesAndSaysDefinitionOnly(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("delete --yes: code=%d stderr=%q", code, errs)
 	}
-	if !strings.Contains(out, "only the definition was removed — a room on it runs on its lead alone from the next turn; its sidekick leaves the thread list then and stays available for that lead to read or export for 24 hours before cleanup") {
+	if !strings.Contains(out, "only the definition was removed — a room on it runs on its lead alone from the next turn; its sidekick and critic threads leave the thread list then and stay available for that lead to read or export for 24 hours before cleanup") {
 		t.Fatalf("delete output = %q", out)
 	}
 	for _, v := range listFusions(t) {
@@ -275,7 +275,7 @@ func TestFusionUsage(t *testing.T) {
 		t.Fatalf("--help: code=%d errs=%q", code, errs.String())
 	}
 	text := out.String()
-	for _, want := range []string{"ErrSidekickLeads", "sidekick thread cannot lead a fusion",
+	for _, want := range []string{"ErrSideLeads", "sidekick thread cannot lead a fusion",
 		"definitions only", "no room is created", "--lead-option=/--sidekick-option= to clear"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("help missing %q:\n%s", want, text)
@@ -392,10 +392,71 @@ func TestFusionCriticFlags(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("--help: code=%d", code)
 	}
-	for _, want := range []string{"The critic is optional and read-only: it reviews the lead's plan and the finished change. --no-critic removes it (edit only).", "--critic-agent"} {
+	for _, want := range []string{"The critic is optional: it reviews the lead's plan and the finished change, and reports. --no-critic removes it (edit only).", "--critic-agent", "--critic-room new|reuse"} {
 		if !strings.Contains(usage.String(), want) {
 			t.Fatalf("usage missing %q:\n%s", want, usage.String())
 		}
+	}
+}
+
+// --critic-room sets what the critic keeps between reviews: create stores
+// it, show and create print it beside the critic, an edit that does not
+// name it carries the stored value (the app's apply would default an
+// absent field to "new"), and an unknown value or a --no-critic pairing
+// is a usage error before storage opens.
+func TestFusionCriticRoomFlag(t *testing.T) {
+	storeSandbox(t, "fusion-cli-")
+	created := createFusion(t, "--name", "Rooms", "--lead-agent", "claude",
+		"--sidekick-provider", "gw", "--sidekick-model", "m1",
+		"--critic-provider", "gw", "--critic-model", "m1", "--critic-room", "reuse")
+	if created.CriticRoom != "reuse" {
+		t.Fatalf("criticRoom = %q, want reuse", created.CriticRoom)
+	}
+	code, out, errs := runFusion("show", created.ID)
+	if code != 0 {
+		t.Fatalf("show: code=%d stderr=%q", code, errs)
+	}
+	if !strings.Contains(out, "critic room:") || !strings.Contains(out, "reuse") {
+		t.Fatalf("show missing the critic room line:\n%s", out)
+	}
+
+	// An edit naming no critic flag keeps the stored room; naming one moves it.
+	code, _, errs = runFusion("edit", created.ID, "--name", "Renamed")
+	if code != 0 {
+		t.Fatalf("edit: code=%d stderr=%q", code, errs)
+	}
+	if after := showFusion(t, created.ID); after.CriticRoom != "reuse" {
+		t.Fatalf("an edit not naming --critic-room reset it to %q", after.CriticRoom)
+	}
+	code, _, errs = runFusion("edit", created.ID, "--critic-room", "new")
+	if code != 0 {
+		t.Fatalf("edit --critic-room: code=%d stderr=%q", code, errs)
+	}
+	if after := showFusion(t, created.ID); after.CriticRoom != "new" {
+		t.Fatalf("criticRoom after edit = %q, want new", after.CriticRoom)
+	}
+
+	// The flag prints on create too, and only beside a critic.
+	code, out, _ = runFusion("create", "--name", "Printed", "--lead-agent", "claude",
+		"--sidekick-provider", "gw", "--sidekick-model", "m1",
+		"--critic-provider", "gw", "--critic-model", "m1", "--critic-room", "reuse")
+	if code != 0 {
+		t.Fatalf("create: code=%d", code)
+	}
+	if !strings.Contains(out, "critic room:") || !strings.Contains(out, "reuse") {
+		t.Fatalf("create output missing the critic room line:\n%s", out)
+	}
+
+	// An unknown value and a --no-critic pairing are usage errors before storage.
+	code, _, errs = runFusion("create", "--name", "Bad", "--lead-agent", "claude",
+		"--sidekick-provider", "gw", "--sidekick-model", "m1",
+		"--critic-provider", "gw", "--critic-model", "m1", "--critic-room", "keep")
+	if code != 2 || !strings.Contains(errs, "--critic-room") {
+		t.Fatalf("unknown --critic-room: code=%d stderr=%q", code, errs)
+	}
+	code, _, errs = runFusion("edit", created.ID, "--no-critic", "--critic-room", "reuse")
+	if code != 2 || !strings.Contains(errs, "--no-critic") {
+		t.Fatalf("--no-critic with --critic-room: code=%d stderr=%q", code, errs)
 	}
 }
 

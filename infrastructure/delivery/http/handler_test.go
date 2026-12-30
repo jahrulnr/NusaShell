@@ -18,7 +18,6 @@ import (
 	appprovider "github.com/jahrulnr/nusashell/application/provider"
 	"github.com/jahrulnr/nusashell/infrastructure/config"
 	httpskill "github.com/jahrulnr/nusashell/infrastructure/delivery/http/skill"
-	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
@@ -63,16 +62,6 @@ func (f *fakeConversations) CanCompact(_ context.Context, id string) (bool, erro
 
 func (f *fakeConversations) List(context.Context) ([]drepo.ConversationInfo, error) {
 	return f.infos, f.err
-}
-
-func (f *fakeConversations) SkillBuilds(context.Context) ([]drepo.ConversationInfo, error) {
-	var out []drepo.ConversationInfo
-	for _, i := range f.infos {
-		if !i.Build.IsZero() {
-			out = append(out, i)
-		}
-	}
-	return out, nil
 }
 
 func (f *fakeConversations) History(_ context.Context, id string, start, end int) ([]entity.Message, error) {
@@ -907,12 +896,16 @@ type noSkillCatalog struct{}
 func (noSkillCatalog) List(context.Context, string) (drepo.SkillCatalog, error) {
 	return drepo.SkillCatalog{Skills: []drepo.Skill{}}, nil
 }
-func (noSkillCatalog) ListAcross(context.Context, string, []string) (drepo.SkillCatalog, map[string]string, error) {
-	return drepo.SkillCatalog{Skills: []drepo.Skill{}}, map[string]string{}, nil
-}
 func (noSkillCatalog) Read(context.Context, string, string) (drepo.Skill, string, error) {
 	return drepo.Skill{}, "", apperror.New(404, "no such skill", nil)
 }
+
+type noSkillLearned struct{}
+
+func (noSkillLearned) Dir() string                                       { return "" }
+func (noSkillLearned) Delete(context.Context, drepo.Skill, string) error { return nil }
+func (noSkillLearned) Reset(context.Context) (int, error)                { return 0, nil }
+func (noSkillLearned) Count(context.Context) (int, error)                { return 0, nil }
 
 type noSkillResources struct{}
 
@@ -923,173 +916,30 @@ func (noSkillResources) ListResources(context.Context, string, string) (drepo.Sk
 	return drepo.SkillResourceList{Resources: []drepo.SkillResource{}}, nil
 }
 
-type noSkillOwnership struct{}
-
-func (noSkillOwnership) List(context.Context) ([]*aggregate.SkillOwnership, error) { return nil, nil }
-func (noSkillOwnership) Get(_ context.Context, _ enum.SkillRoot, _ string) (*aggregate.SkillOwnership, error) {
-	return nil, apperror.New(404, "no ownership row for this skill", nil)
-}
-func (noSkillOwnership) Save(context.Context, *aggregate.SkillOwnership, string) error { return nil }
-
-type noSkillProposals struct{}
-
-func (noSkillProposals) Add(context.Context, *aggregate.SkillProposal) error { return nil }
-func (noSkillProposals) Get(context.Context, string) (*aggregate.SkillProposal, error) {
-	return nil, apperror.New(404, "no such skill proposal", nil)
-}
-func (noSkillProposals) Pending(context.Context) ([]*aggregate.SkillProposal, error) { return nil, nil }
-func (noSkillProposals) Applying(context.Context, int) ([]*aggregate.SkillProposal, error) {
-	return nil, nil
-}
-func (noSkillProposals) Seen(context.Context, string, enum.SkillProposalOp, time.Time) (bool, error) {
-	return false, nil
-}
-func (noSkillProposals) Declined(context.Context, time.Time, int) ([]*aggregate.SkillProposal, error) {
-	return nil, nil
-}
-func (noSkillProposals) Changes(context.Context, int) ([]*aggregate.SkillProposal, error) {
-	return nil, nil
-}
-
-// noSkillDecisions and noSkillWriter are the write ports Register requires: an
-// accept writes through them, so without either the feature registers nothing.
-type noSkillDecisions struct{}
-
-func (noSkillDecisions) BeginApply(context.Context, *aggregate.SkillProposal) error { return nil }
-func (noSkillDecisions) ReleaseApply(context.Context, *aggregate.SkillProposal) error {
-	return nil
-}
-func (noSkillDecisions) Commit(context.Context, *aggregate.SkillProposal, *aggregate.SkillOwnership) error {
-	return nil
-}
-func (noSkillDecisions) CommitRevert(context.Context, *aggregate.SkillProposal, *aggregate.SkillOwnership) error {
-	return nil
-}
-
-type noSkillDeletions struct{}
-
-func (noSkillDeletions) DeleteLearned(context.Context, *aggregate.SkillOwnership, *aggregate.SkillProposalRetirement, string) error {
-	return nil
-}
-func (noSkillDeletions) ForgetMissing(context.Context, *aggregate.SkillProposalRetirement) ([]string, error) {
-	return nil, nil
-}
-
-type noSkillWriter struct{}
-
-func (noSkillWriter) Write(context.Context, enum.SkillRoot, drepo.SkillDocument, string) (drepo.SkillWritten, error) {
-	return drepo.SkillWritten{}, nil
-}
-func (noSkillWriter) Render(drepo.SkillDocument) (string, string, error) { return "", "", nil }
-func (noSkillWriter) Digest(drepo.SkillDocument) (string, error)         { return "", nil }
-func (noSkillWriter) DigestManifest(drepo.SkillDocument) (string, error) { return "", nil }
-func (noSkillWriter) WriteManifest(context.Context, enum.SkillRoot, drepo.SkillDocument, map[string]string, string) (drepo.SkillWritten, error) {
-	return drepo.SkillWritten{}, nil
-}
-func (noSkillWriter) WriteManifestFile(context.Context, enum.SkillRoot, string, map[string]string, map[string]string, string) (drepo.SkillWritten, error) {
-	return drepo.SkillWritten{}, nil
-}
-func (noSkillWriter) RemoveManifestFiles(context.Context, enum.SkillRoot, string, map[string]string) error {
-	return nil
-}
-func (noSkillWriter) ReadFiles(context.Context, enum.SkillRoot, string) (map[string]string, error) {
-	return nil, nil
-}
-func (noSkillWriter) ValidateFile(string) (drepo.SkillDocument, string, error) {
-	return drepo.SkillDocument{}, "", nil
-}
-func (noSkillWriter) DigestFile(string) string { return "" }
-func (noSkillWriter) WriteFile(context.Context, enum.SkillRoot, string, string) (drepo.SkillWritten, error) {
-	return drepo.SkillWritten{}, nil
-}
-func (noSkillWriter) Archive(context.Context, enum.SkillRoot, string, string) error {
-	return nil
-}
-func (noSkillWriter) PrepareDelete(context.Context, enum.SkillRoot, string, string) (drepo.SkillFileDelete, error) {
-	return noSkillFileDelete{}, nil
-}
-func (noSkillWriter) PendingDeletes(context.Context, enum.SkillRoot) ([]drepo.SkillFileDelete, error) {
-	return nil, nil
-}
-
-type noSkillResets struct{}
-
-func (noSkillResets) ResetLearned(context.Context) (drepo.SkillResetResult, error) {
-	return drepo.SkillResetResult{}, nil
-}
-func (noSkillResets) ResetSummary(context.Context) (drepo.SkillResetSummary, error) {
-	return drepo.SkillResetSummary{}, nil
-}
-func (noSkillResets) CheckResetPending(context.Context) error { return nil }
-
-type noSkillFileDelete struct{}
-
-func (noSkillFileDelete) Name() string { return "" }
-func (noSkillFileDelete) LiveExists(context.Context) (bool, error) {
-	return false, nil
-}
-func (noSkillFileDelete) Finish(context.Context) error  { return nil }
-func (noSkillFileDelete) Restore(context.Context) error { return nil }
-
-// oneWorkspace is the explicit single-workspace answer: no other folder holds
-// a skill. Register refuses a nil source, so a test writes the answer out.
-type oneWorkspace struct{}
-
-func (oneWorkspace) Folders(context.Context) ([]string, error) { return nil, nil }
-
 func TestSkillsRoutesRegisterThroughTheConstructor(t *testing.T) {
 	full := httpskill.Deps{
 		Catalog:   noSkillCatalog{},
-		Ownership: noSkillOwnership{},
-		Proposals: noSkillProposals{},
-		Decisions: noSkillDecisions{},
-		Deletions: noSkillDeletions{},
-		Resets:    noSkillResets{},
-		Writer:    noSkillWriter{},
+		Learned:   noSkillLearned{},
 		Resources: noSkillResources{},
-		Folders:   oneWorkspace{},
 	}
 	h := newTestHandler(t, Deps{Skills: full})
 	rec := do(t, h, "GET", "/api/skills", "", "")
 	if rec.Code != 200 {
 		t.Fatalf("with the ports wired the page answered %d: %s", rec.Code, rec.Body)
 	}
-	rec = do(t, h, "GET", "/api/skill-changes", "", "")
-	if rec.Code != 200 {
-		t.Fatalf("with the ports wired the changes answered %d: %s", rec.Code, rec.Body)
-	}
-	// The revert route is mounted: an unknown change is the handler's own
-	// 404, not the router's.
-	rec = doBody(t, h, "POST", "/api/skill-changes/sprop_missing/revert", "application/json", `{}`)
-	if rec.Code != 404 || !strings.Contains(rec.Body.String(), "no such skill proposal") {
-		t.Fatalf("revert of a missing change answered %d: %s", rec.Code, rec.Body)
-	}
-	// The owner's queue is gone for good.
-	for _, path := range []string{"/api/skill-proposals", "/api/skill-decisions"} {
-		if rec := do(t, h, "GET", path, "", ""); rec.Code != 404 {
-			t.Fatalf("the retired %s answered %d, want no route: %s", path, rec.Code, rec.Body)
-		}
-	}
 	// Register is all or nothing: a port that is missing leaves the whole
-	// surface unmounted, the page included, so no page judges or decides
-	// with a half of the feature.
-	noDecisions := full
-	noDecisions.Decisions = nil
-	noDeletions := full
-	noDeletions.Deletions = nil
-	noWriter := full
-	noWriter.Writer = nil
-	noResources := full
-	noResources.Resources = nil
-	noFolders := full
-	noFolders.Folders = nil
-	for name, partial := range map[string]httpskill.Deps{"decisions": noDecisions, "deletions": noDeletions, "writer": noWriter, "resources": noResources, "folders": noFolders} {
+	// surface unmounted, so no route answers with a half of the feature.
+	for name, partial := range map[string]httpskill.Deps{
+		"catalog":   {Learned: noSkillLearned{}, Resources: noSkillResources{}},
+		"learned":   {Catalog: noSkillCatalog{}, Resources: noSkillResources{}},
+		"resources": {Catalog: noSkillCatalog{}, Learned: noSkillLearned{}},
+	} {
 		h := newTestHandler(t, Deps{Skills: partial})
 		if rec := do(t, h, "GET", "/api/skills", "", ""); rec.Code != 404 {
 			t.Fatalf("without %s the page answered %d, want no route: %s", name, rec.Code, rec.Body)
 		}
-		if rec := do(t, h, "GET", "/api/skill-changes", "", ""); rec.Code != 404 {
-			t.Fatalf("without %s the changes answered %d, want no route: %s", name, rec.Code, rec.Body)
+		if rec := do(t, h, "DELETE", "/api/skills", "", "http://"+testAuthority); rec.Code != 404 {
+			t.Fatalf("without %s the reset answered %d, want no route: %s", name, rec.Code, rec.Body)
 		}
 	}
 	// Without the ports no route answers at all — a hand-built handler

@@ -21,7 +21,7 @@ import { placeParams } from './place.js';
 import { recordRecentModel } from './model-prefs.js';
 import { offlineInstallFrame } from './offline.js';
 import { computerInstallFrame } from './computer.js';
-import { rememberOptionCatalog, fusionHasAgent } from './fusions.js';
+import { rememberOptionCatalog, fusionHasAgent, SIDES, sideRole, parentField, parentOf, sidePicked } from './fusions.js';
 import { modelRowId } from './models.js';
 import { createPagedCollection } from './paged.js';
 
@@ -70,7 +70,7 @@ function blankRoom(key, id) {
     // landed yet: a 404 on its info read means "not persisted", not
     // "missing". It clears when the record arrives or the turn ends.
     infoPending: false,
-    sidekick: null, lead: null,
+    sidekick: null, critic: null, lead: null,
     messages: [], hist: { status: id ? 'loading' : 'ready', error: null, start: 0, total: 0, more: false },
     // scrollAnchor is where the reader left the transcript — { bottom:
     // true } or { key, offset } naming the topmost visible history row —
@@ -107,10 +107,10 @@ function blankRoom(key, id) {
     // by the same step, never the whole list at once.
     execSessions: { status: 'idle', items: [], error: '', stopping: {}, stopErrors: {} },
     execFlight: null, execAgain: false, execShown: 10,
-    // sidekickStopping marks the owner stop of this lead's sidekick while
-    // its POST is in flight — the row shows Stopping…, never an
-    // optimistic "stopped".
-    sidekickStopping: false,
+    // sideStopping marks the owner stop of this lead's side turn — keyed
+    // by role — while its POST is in flight: the row shows Stopping…, never
+    // an optimistic "stopped".
+    sideStopping: {},
     // command is the native command running on this room right now (its name),
     // and catalog what the server says this room offers: the native commands
     // and its agent's own, with availability. Both follow the room, not a tab.
@@ -611,9 +611,9 @@ function applyRoute() {
   // The route the address names is applied now, so nothing the previous view
   // held for the frame in between is drawn again (see state.mintingRoom).
   state.mintingRoom = null;
-  const [a, b, section, extra] = h.split('/');
+  const [a, b] = h.split('/');
   if (a === 'c' && b) {
-    try { state.route = { view: 'chat', id: decodeURIComponent(b), ...(section === 'critic' && !extra ? { critic: true } : {}) }; }
+    try { state.route = { view: 'chat', id: decodeURIComponent(b) }; }
     catch (err) {
       if (!(err instanceof URIError)) throw err;
       state.route = { view: 'home' };
@@ -1726,6 +1726,43 @@ function touchDeep(r) {
 
 export function resetDeepRoomsForTest() { deepRooms.length = 0; }
 
+// overlapMoved reports whether the held range and a fresh page disagree at
+// every shared position — the signature of a room emptied and rewritten
+// elsewhere (a /clear in another tab, a fusion critic room emptied before
+// its next review), where seq positions alone cannot tell old messages
+// from new ones: the counters restart, so a rewritten room's page can sit
+// inside the held range while naming different messages. A partial
+// mismatch is not a rewrite — one stale or phantom held message is the
+// splice's job, not a reason to drop the earlier pages.
+function overlapMoved(r, page) {
+  const first = Math.max(r.hist.start, page.effectiveStart);
+  const last = Math.min(r.hist.start + r.messages.length, page.effectiveStart + page.messages.length);
+  let shared = 0;
+  let moved = true;
+  for (let seq = first; seq < last; seq++) {
+    shared++;
+    if (r.messages[seq - r.hist.start]?.id === page.messages[seq - page.effectiveStart]?.id) moved = false;
+  }
+  return shared > 0 && moved;
+}
+
+// anchorMoved covers the rewrite overlapMoved cannot see: a room cleared
+// and regrown so the fresh page starts past the last held position and no
+// position is shared. One probe at the last held index decides — a
+// different id there means the held range names messages the room no
+// longer has. The probe only runs when nothing else already verified that
+// position, which takes a page of new messages landing between reads.
+async function anchorMoved(r, page) {
+  if (!r.messages.length) return false;
+  const anchor = r.hist.start + r.messages.length - 1;
+  if (anchor >= page.effectiveStart) return false;
+  try {
+    const probe = await api.messages(r.id, anchor, 1);
+    if (state.rooms[r.id] !== r) return true;
+    return probe?.messages?.[0]?.id !== r.messages[r.messages.length - 1]?.id;
+  } catch { return false; }
+}
+
 // loadHistory refreshes the newest page. A room holding only that page is
 // replaced outright; a room that already paged deeper keeps its earlier
 // pages and merges the tail into them — appending across a small gap, or
@@ -1760,25 +1797,34 @@ export async function loadHistory(r, { force = false } = {}) {
           // The held pages run hist.start..hist.start+messages.length-1;
           // the fresh page covers effectiveStart..total-1. Overlap splices
           // the page over the held tail, a small gap is filled by one read,
-          // and anything else — shrink, overlap before the held range, or a
-          // gap too wide to bridge — replaces what the room holds.
+          // and anything else — shrink, overlap before the held range, a
+          // room rewritten under the held range, or a gap too wide to
+          // bridge — replaces what the room holds.
           const held = r.hist.start + r.messages.length;
           const gap = page.effectiveStart - held;
-          const moved = page.total < held || page.effectiveStart < r.hist.start;
+          let moved = page.total < held || page.effectiveStart < r.hist.start || overlapMoved(r, page);
           let gapPage = null;
           if (!moved && gap > 0 && gap <= 100) {
             try {
-              gapPage = await api.messages(r.id, held, gap);
+              // The read starts one position early, at the held tail's last
+              // index: the same answer bridges the gap and verifies the
+              // held range was not rewritten under it — a different id
+              // there means the splice would keep ghosts.
+              gapPage = await api.messages(r.id, held - 1, gap + 1);
             } catch { /* an unreadable gap falls back to the replace below */ }
             if (state.rooms[r.id] !== r) return;
-            if (gapPage) noteMessages(gapPage.messages);
+            if (gapPage) {
+              noteMessages(gapPage.messages);
+              if (gapPage.messages[0]?.id !== r.messages[r.messages.length - 1]?.id) moved = true;
+            }
           }
+          if (!moved && !gapPage && gap <= 0) moved = await anchorMoved(r, page);
           if (moved || (gap > 0 && !gapPage)) {
             r.messages = page.messages;
             r.hist.start = page.effectiveStart;
             r.scrollAnchor = null;
           } else if (gapPage) {
-            r.messages = [...r.messages, ...gapPage.messages, ...page.messages];
+            r.messages = [...r.messages, ...gapPage.messages.slice(1), ...page.messages];
           } else {
             r.messages = [...r.messages.slice(0, page.effectiveStart - r.hist.start), ...page.messages];
           }
@@ -2656,7 +2702,7 @@ let writes = 0;
 // what a stream of refreshes does all day. A different key is a change, and
 // the record is applied.
 const RECORD_FIELDS = ['title', 'projectId', 'pinned', 'resident', 'memoryOff', 'sandboxed', 'label', 'runtime', 'providerId', 'modelId',
-  'agentId', 'studio', 'studioOptions', 'studioParams', 'effort', 'upstream', 'personaId', 'fusionId', 'sidekickId', 'sidekickOf', 'sidekickFusionId', 'workspace', 'environment', 'environmentTargetId', 'messageCount', 'activeTurnId', 'activeTurnKind', 'pending', 'turnActive', 'compacting',
+  'agentId', 'studio', 'studioOptions', 'studioParams', 'effort', 'upstream', 'personaId', 'fusionId', 'sidekickId', 'sidekickOf', 'criticId', 'criticOf', 'watchOf', 'sideFusionId', 'workspace', 'environment', 'environmentTargetId', 'messageCount', 'activeTurnId', 'activeTurnKind', 'pending', 'turnActive', 'compacting',
   'lifecycle', 'agentClass', 'retry', 'retryAt', 'agentMessage',
   // Binding health is a fact about the room a pull can change (a provider or
   // agent deleted elsewhere): without these two, sameRecords() would call the
@@ -3446,12 +3492,32 @@ export async function cancelHeldInputs(r) {
 // that landed under the room rather than through a turn this tab ran. It
 // answers the page it read; a failed read changes nothing and the next load
 // shows what it missed.
+//
+// Positions, not ids, decide what a shrink means: the held range ends at
+// hist.start + messages.length, and a room cleared elsewhere — a /clear in
+// another tab, a critic room emptied before its next review — answers a
+// total below it, or a page that now reaches behind the held start. The
+// held messages then name seqs the server no longer has, so the fresh page
+// replaces them wholesale instead of merging by id and keeping ghosts.
+// overlapMoved and anchorMoved cover the regrowth cases positions miss:
+// a rewritten room whose page still overlaps the held range, and one that
+// regrew past it before this read.
 async function readNewestPage(r) {
   const page = await api.messages(r.id, -HISTORY_PAGE, HISTORY_PAGE);
   if (state.rooms[r.id] !== r) return null;
-  const fresh = new Map(page.messages.map((m) => [m.id, m]));
-  const known = new Set(r.messages.map((m) => m.id));
-  r.messages = [...r.messages.map((m) => fresh.get(m.id) || m), ...page.messages.filter((m) => !known.has(m.id))];
+  const held = r.hist.start + r.messages.length;
+  const moved = page.total < held || page.effectiveStart < r.hist.start
+    || overlapMoved(r, page) || await anchorMoved(r, page);
+  if (moved) {
+    r.messages = page.messages;
+    r.hist.start = page.effectiveStart;
+    r.hist.more = page.effectiveStart > 0;
+    r.scrollAnchor = null;
+  } else {
+    const fresh = new Map(page.messages.map((m) => [m.id, m]));
+    const known = new Set(r.messages.map((m) => m.id));
+    r.messages = [...r.messages.map((m) => fresh.get(m.id) || m), ...page.messages.filter((m) => !known.has(m.id))];
+  }
   noteMessages(page.messages);
   releaseSteersInHistory(r);
   r.hist.total = page.total;
@@ -3578,10 +3644,10 @@ onResourceChange('fusion', async ({ all }) => {
   // A full pass already marks rooms stale through the conversation listener.
   if (all) return;
   for (const r of Object.values(state.rooms)) {
-    if (r.info?.sidekickOf) r.infoStale = true;
+    if (sideRole(r.info)) r.infoStale = true;
   }
   const visible = state.route.view === 'chat' ? state.rooms[state.route.id] : null;
-  if (!visible?.info?.sidekickOf) { emit(); return; }
+  if (!visible || !sideRole(visible.info)) { emit(); return; }
   // The options read names the agent from the room record. After a fusion
   // edit that record is the only place the new agent appears, so it is
   // read first; otherwise the new list is remembered under the old agent.
@@ -3903,21 +3969,31 @@ function onResync(f) {
   emit();
 }
 
+// leadCouldMiss says a fusion lead's record lacks a side room it could
+// have: the sidekick always could have one, the critic only when the
+// fusion the lead runs — as the loaded list last read it — names one.
+function leadCouldMiss(r) {
+  if (!r.info[SIDES.sidekick.id]) return true;
+  if (r.info[SIDES.critic.id]) return false;
+  const fusion = (state.fusions?.items || []).find((f) => f.id === r.info.fusionId);
+  return !!(fusion && sidePicked(fusion.critic));
+}
+
 function onActivity(f) {
   refreshConversationsSoon();
-  // A list outside this module that shows a room's status (the Skills page's
-  // builds) reads again on the same edge the sidebar does.
-  resourceChanged({ kind: 'activity', id: f.conversationId });
   // A fusion peer's turn moving changes the other room's tray row. The peer
   // is often a room this tab never opened, so each side finds it by the id
-  // its own record names; a lead whose first handoff is opening the sidekick
-  // right now does not name it yet, and reads its own record again to learn it.
+  // its own record names; a lead whose first handoff is opening a side
+  // right now does not name it yet, and reads its own record again to learn
+  // it — for the critic only when the fusion it leads actually has one, so
+  // a lead without a critic does not re-read on every other room's activity.
   for (const room of Object.values(state.rooms)) {
     if (room.id === f.conversationId || !room.info) continue;
-    if (room.info.sidekickOf === f.conversationId) { loadLead(room); continue; }
+    if (parentOf(room.info) === f.conversationId) { loadLead(room); continue; }
     if (!room.info.fusionId) continue;
-    if (room.info.sidekickId === f.conversationId) loadSidekick(room);
-    else if (!room.info.sidekickId && state.route.id === room.id) loadInfo(room, { force: true });
+    if (room.info[SIDES.sidekick.id] === f.conversationId) loadSide(room, 'sidekick');
+    else if (room.info[SIDES.critic.id] === f.conversationId) loadSide(room, 'critic');
+    else if (state.route.id === room.id && leadCouldMiss(room)) loadInfo(room, { force: true });
   }
   const r = state.rooms[f.conversationId];
   if (!r) return;
@@ -4097,10 +4173,10 @@ async function onTerminal(r, f) {
   emit();
 }
 
-// ---------- fusion sidekick ----------
+// ---------- fusion sides ----------
 
 // fusionPeerState is what a fusion row says about its peer — a lead's
-// sidekick or a sidekick's lead — read from the peer room's own record:
+// side or a side's lead — read from the peer room's own record:
 // working while a turn runs there, how many handoffs wait behind it, stopped
 // when its last turn was interrupted, failed when its last turn failed,
 // idle otherwise. An unread record says nothing yet.
@@ -4127,10 +4203,10 @@ export function fusionPeerElapsed(info) {
 }
 
 // loadPeer reads one fusion peer's room record for a tray row: field names
-// the peer's id on this room's info (sidekickId on a lead, sidekickOf on a
-// sidekick) and slot is where the answer lands. A need that lands mid-read
-// is answered by one more read, never by the older answer; a failed read
-// keeps the last known state.
+// the peer's id on this room's info (a side's id on a lead, its `of` mark
+// on a side room) and slot is where the answer lands. A need that lands
+// mid-read is answered by one more read, never by the older answer; a
+// failed read keeps the last known state.
 async function loadPeer(r, field, slot) {
   const flight = slot + 'Flight';
   const again = slot + 'Again';
@@ -4152,29 +4228,39 @@ async function loadPeer(r, field, slot) {
   }
 }
 
-// loadSidekick reads the lead's sidekick record for its tray.
-export function loadSidekick(r) { return loadPeer(r, 'sidekickId', 'sidekick'); }
+// loadSide reads the lead's record for one of its side rooms — the
+// sidekick's or the critic's — for that role's tray row.
+export function loadSide(r, role) {
+  const side = SIDES[role];
+  return side ? loadPeer(r, side.id, role) : Promise.resolve();
+}
 
-// loadLead reads the sidekick's lead record for its tray.
-export function loadLead(r) { return loadPeer(r, 'sidekickOf', 'lead'); }
+// loadLead reads the record of the room r belongs to — a side room's lead,
+// or NusaBoss for its watch room — for its tray.
+export function loadLead(r) {
+  const field = parentField(r.info);
+  return field ? loadPeer(r, field, 'lead') : Promise.resolve();
+}
 
-// stopSidekick is the owner's cancel of this lead's attached sidekick —
+// stopSide is the owner's cancel of this lead's attached side of role —
 // the exact room id the row named, so a stale row cannot stop a
 // replacement. On success the peer re-reads; the turn's own durable
 // notifications carry the terminal outcome, never an optimistic "stopped"
 // here. A refusal toasts the server's reason.
-export async function stopSidekick(r) {
-  const id = r.info?.sidekickId;
-  if (!id || r.sidekickStopping) return;
-  r.sidekickStopping = true;
+export async function stopSide(r, role) {
+  const side = SIDES[role];
+  if (!side) return;
+  const id = r.info?.[side.id];
+  if (!id || r.sideStopping?.[role]) return;
+  r.sideStopping = { ...(r.sideStopping || {}), [role]: true };
   emit();
   try {
-    await api.stopSidekick(r.id, id);
-    await loadSidekick(r);
+    await api.stopSide(r.id, id);
+    await loadSide(r, role);
   } catch (err) {
-    toast('Could not stop the sidekick: ' + errorText(err), 'error');
+    toast(`Could not stop the ${side.noun.toLowerCase()}: ` + errorText(err), 'error');
   } finally {
-    r.sidekickStopping = false;
+    r.sideStopping = { ...(r.sideStopping || {}), [role]: false };
     emit();
   }
 }

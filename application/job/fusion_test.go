@@ -12,8 +12,17 @@ import (
 )
 
 func TestFusionToolsAreOfferedToALeadOnly(t *testing.T) {
+	var sideTools []string
+	for _, role := range enum.SideRoles() {
+		t := dservice.SideToolsOf(role)
+		for _, name := range []string{t.Handoff, t.Wait, t.Stop, t.Answer} {
+			if name != "" {
+				sideTools = append(sideTools, name)
+			}
+		}
+	}
 	tools := map[string]dservice.Tool{}
-	for _, name := range append([]string{"read_file"}, FusionTools...) {
+	for _, name := range append([]string{"read_file"}, sideTools...) {
 		schema, err := valueobject.NewToolSchema(name, name, json.RawMessage(`{"type":"object"}`), true, enum.ToolPermissionAgent)
 		if err != nil {
 			t.Fatal(err)
@@ -38,6 +47,16 @@ func TestFusionToolsAreOfferedToALeadOnly(t *testing.T) {
 	}
 	if got := names(lead); !slices.Equal(got, []string{"read_file", "sidekick", "sidekick_answer", "sidekick_stop", "sidekick_wait", dservice.ToolAskOwner, dservice.ToolMCPSearch, dservice.ToolMCPCall, toolLoadTool}) {
 		t.Fatalf("a lead is offered %v", got)
+	}
+	// A fusion with a critic offers its two tools beside the sidekick's.
+	var withCritic []string
+	for _, s := range RoomTools(lead, driver, true) {
+		withCritic = append(withCritic, s.Name())
+	}
+	for _, want := range []string{dservice.ToolCritic, dservice.ToolCriticWait} {
+		if !slices.Contains(withCritic, want) {
+			t.Fatalf("a lead with a critic is not offered %s: %v", want, withCritic)
+		}
 	}
 }
 

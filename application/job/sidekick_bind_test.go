@@ -77,7 +77,7 @@ func seedProviderSidekick(t *testing.T, d Deps, leadID, sideID, model string) *a
 	side := seedRoom(t, d.Convs, sideID, "do it")
 	side.SetProviderID("gw1")
 	side.SetModelID(model)
-	if err := side.SetSidekickOf(leadID); err != nil {
+	if err := side.SetSideOf(enum.RoomSidekick, leadID); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.Convs.Save(t.Context(), side); err != nil {
@@ -99,7 +99,7 @@ func seedAgentSidekick(t *testing.T, d Deps, leadID, sideID, agent, model, sessi
 	if session != "" {
 		side.SetAgentSession(session)
 	}
-	if err := side.SetSidekickOf(leadID); err != nil {
+	if err := side.SetSideOf(enum.RoomSidekick, leadID); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.Convs.Save(t.Context(), side); err != nil {

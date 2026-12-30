@@ -31,7 +31,8 @@ var ErrFusionChanged = errors.New("fusion was changed elsewhere")
 var ErrFusionNeedsLocal = errors.New("this fusion uses an agent, and agents run on this computer only; pick another model, or move the thread to this computer")
 
 // Fusion pairs two runtimes in one thread: a lead the owner talks to, and
-// one persistent sidekick the lead hands work to. Each side is an agent or
+// one persistent sidekick the lead hands work to. A third side, the critic,
+// is optional. Each side is an agent or
 // a provider model, so a pair is any of agent–agent, model–agent,
 // agent–model, or model–model. A room holds a fusion id, never the fusion:
 // an edit reaches every room that runs it on its next turn, and the room's
@@ -43,6 +44,7 @@ type Fusion struct {
 	lead                      valueobject.FusionSide
 	sidekick                  valueobject.FusionSide
 	critic                    valueobject.FusionSide
+	criticRoom                enum.CriticRoom
 	waitTargetMinutes         int
 	waitUnlimitedWithProgress bool
 	createdAt                 time.Time
@@ -56,6 +58,7 @@ func NewFusion(id, name string, now time.Time) (*Fusion, error) {
 		return nil, err
 	}
 	f := &Fusion{id: vo.String(), createdAt: now, updatedAt: now,
+		criticRoom:                enum.CriticRoomNew,
 		waitTargetMinutes:         FusionWaitTargetDefaultMinutes,
 		waitUnlimitedWithProgress: FusionWaitUnlimitedWithProgressDefault}
 	if err := f.Rename(name); err != nil {
@@ -102,7 +105,7 @@ func (f *Fusion) SetPair(lead, sidekick valueobject.FusionSide) error {
 	return nil
 }
 
-// SetCritic sets the read-only reviewer; the zero side clears it. A critic is
+// SetCritic sets the reviewer; the zero side clears it. A critic is
 // optional: with none, the fusion is its lead and sidekick alone. Any side
 // admits — the same model as the sidekick included — because which model
 // reviews well is the owner's call.
@@ -112,6 +115,15 @@ func (f *Fusion) SetCritic(critic valueobject.FusionSide) {
 		return
 	}
 	f.critic = critic
+}
+
+// SetCriticRoom sets what the critic keeps between two reviews.
+func (f *Fusion) SetCriticRoom(room enum.CriticRoom) error {
+	if _, ok := enum.ParseCriticRoom(room.String()); !ok {
+		return errors.New("critic room must be new or reuse")
+	}
+	f.criticRoom = room
+	return nil
 }
 
 // SetWaitSettings sets the sidekick-wait target in whole minutes — 1
@@ -150,13 +162,33 @@ func (f Fusion) Description() string              { return f.description }
 func (f Fusion) Lead() valueobject.FusionSide     { return f.lead }
 func (f Fusion) Sidekick() valueobject.FusionSide { return f.sidekick }
 
-// Critic is the reviewer side; ok is false when the fusion has none.
-func (f Fusion) Critic() (side valueobject.FusionSide, ok bool) {
-	if f.critic.Binding().IsZero() {
-		return valueobject.FusionSide{}, false
+// Side is the side a room of role runs in this fusion: a side room runs its
+// own side, every other role the lead's. ok is false when the fusion has no
+// such side — a critic the owner left out or removed.
+func (f Fusion) Side(role enum.RoomRole) (side valueobject.FusionSide, ok bool) {
+	switch role {
+	case enum.RoomSidekick:
+		side = f.sidekick
+	case enum.RoomCritic:
+		side = f.critic
+	default:
+		side = f.lead
 	}
-	return f.critic, true
+	return side, !side.Binding().IsZero()
 }
+
+// Critic is the reviewer side; ok is false when the fusion has none.
+func (f Fusion) Critic() (side valueobject.FusionSide, ok bool) { return f.Side(enum.RoomCritic) }
+
+// CriticRoom is what the critic keeps between two reviews.
+func (f Fusion) CriticRoom() enum.CriticRoom { return f.criticRoom }
+
+// ClearsRoom reports whether a room of role is emptied before each handoff.
+// The sidekick always keeps its context; the critic does as the owner set.
+func (f Fusion) ClearsRoom(role enum.RoomRole) bool {
+	return role == enum.RoomCritic && f.criticRoom == enum.CriticRoomNew
+}
+
 func (f Fusion) WaitTargetMinutes() int          { return f.waitTargetMinutes }
 func (f Fusion) WaitUnlimitedWithProgress() bool { return f.waitUnlimitedWithProgress }
 func (f Fusion) CreatedAt() time.Time            { return f.createdAt }

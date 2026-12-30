@@ -1,9 +1,8 @@
 // #439 chapter C: the Skills page follows skill/plugin/setting notices —
-// the catalog re-reads its head quietly in place, an open detail keeps its
-// document (the skeleton is first-load only), the change list survives a
-// failed quiet read, and an open revert sheet keeps its draft.
+// the catalog re-reads its head quietly in place and an open detail keeps
+// its document (the skeleton is first-load only).
 import { calls, mockApi, sleep } from './env.mjs';
-import { installDOM, doc, Ev } from './dom.mjs';
+import { installDOM, doc } from './dom.mjs';
 import { flushPagedCache } from './growth.mjs';
 import { afterEach, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -25,8 +24,6 @@ const until = async (ok, message, ms = 3500) => {
     await sleep(10);
   }
 };
-const fire = (el, type, props = {}) => { const e = new Ev(type, { bubbles: true }); Object.assign(e, props); el.dispatchEvent(e); return e; };
-const button = (root, text) => [...root.querySelectorAll('button')].find((el) => el.textContent.trim() === text);
 const rowOf = (name) => [...doc.querySelectorAll('[data-windowed-row]')].find((el) => el.dataset.key === name);
 
 const skill = (over = {}) => ({
@@ -35,19 +32,14 @@ const skill = (over = {}) => ({
   source: 'nusashell',
   group: 'learned',
   path: '/data/skills/release-notes/SKILL.md',
-  level: 'agent',
-  tracked: true,
-  changed: false,
-  changedCause: '',
+  digest: 'row-digest',
   ...over,
 });
 const detail = (over = {}) => ({
   name: 'release-notes',
   description: 'Use when writing release notes',
   source: 'nusashell',
-  group: 'learned',
   digest: 'd1',
-  level: 'agent',
   command: false,
   body: '',
   frontmatter: [],
@@ -63,32 +55,15 @@ const page = (items) => ({
   offset: 0,
   limit: 100,
   diagnostics: [],
-});
-const change = (over = {}) => ({
-  id: 'sprop_patch',
-  op: 'patch',
-  kind: 'method',
-  skill: 'release-notes',
-  description: 'Use when writing release notes',
-  tool: '',
-  reason: 'the owner corrected the order',
-  evidence: { kind: 'quote', quote: 'group them by area', date: null },
-  status: 'applied',
-  appliedAt: '2026-12-09T10:00:00Z',
-  revertedAt: null,
-  revertReason: '',
-  revertable: true,
-  revertBlock: '',
-  ...over,
+  learned: { dir: '/data/skills', count: 0 },
 });
 
 // live is the server side a test rewrites between reads: rows for the
-// catalog, doc for the detail, changes for the list. The detail route
-// precedes the catalog path so the prefix match lands on it, and every
-// answer carries the envelope api.* unwraps.
+// catalog and doc for the detail. The detail route precedes the catalog
+// path so the prefix match lands on it, and every answer carries the
+// envelope api.* unwraps.
 const liveApi = (live) => ({
   'GET /api/skills/release-notes': () => (live.docFail ? [500, { code: 'x', detail: 'detail down' }] : { data: live.doc }),
-  'GET /api/skill-changes': () => (live.changesFail ? [500, { code: 'x', detail: 'changes down' }] : { data: live.changes }),
   'GET /api/skills': () => page(live.rows),
   'GET /api/settings': {},
 });
@@ -107,9 +82,6 @@ const pickSkill = async (name) => {
   rowOf(name).querySelector('button').click();
 };
 const listCalls = () => calls.filter((c) => c.method === 'GET' && c.url.startsWith('/api/skills?'));
-const changeCalls = () => calls.filter((c) => c.method === 'GET' && c.url.startsWith('/api/skill-changes'));
-const changesSection = () => [...doc.querySelectorAll('section')].find((el) => el.getAttribute('aria-label') === 'Changes the loop made');
-const changeRow = (title) => [...(changesSection()?.querySelectorAll('li') || [])].find((el) => el.textContent.includes(title));
 
 let proto;
 beforeEach(async () => {
@@ -140,7 +112,7 @@ afterEach(() => {
 });
 
 test('a skill notice re-reads the catalog head in place — no skeleton, rows swap', async () => {
-  const live = { rows: [skill(), skill({ name: 'deploy-check', description: 'Use before deploys' })], doc: detail(), changes: [], changesFail: false, docFail: false };
+  const live = { rows: [skill(), skill({ name: 'deploy-check', description: 'Use before deploys' })], doc: detail(), docFail: false };
   mockApi(liveApi(live));
   const h = mount();
   try {
@@ -156,7 +128,7 @@ test('a skill notice re-reads the catalog head in place — no skeleton, rows sw
 });
 
 test('an open detail quiet re-read keeps its document — the skeleton is first-load only', async () => {
-  const live = { rows: [skill()], doc: detail(), changes: [], changesFail: false, docFail: false };
+  const live = { rows: [skill()], doc: detail(), docFail: false };
   const gates = [];
   let reads = 0;
   const table = liveApi(live);
@@ -184,46 +156,5 @@ test('an open detail quiet re-read keeps its document — the skeleton is first-
     await until(() => doc.body.textContent.includes('remote edit'), 'the fresh doc never landed', 4000);
     await sleep(30);
     assert.ok(!doc.body.querySelector('.skeleton'), 'a skeleton flashed after the fresh doc landed');
-  } finally { unmount(); }
-});
-
-test('a revert sheet keeps its draft reason across a notice', async () => {
-  const live = { rows: [skill()], doc: detail(), changes: [change()], changesFail: false, docFail: false };
-  mockApi(liveApi(live));
-  mount('changes');
-  try {
-    await until(() => changeRow('Updated release-notes'), 'the changes list never rendered', 4000);
-    const row = changeRow('Updated release-notes');
-    button(row, 'Revert').click();
-    await until(() => doc.querySelector('textarea[id="revert-reason"]'), 'the revert sheet never opened', 4000);
-    const field = doc.querySelector('textarea[id="revert-reason"]');
-    field.value = 'the owner wants this wording kept';
-    fire(field, 'input');
-    await sleep(30);
-    const before = changeCalls().length;
-    resourceChanged({ kind: 'skill', id: 'release-notes' });
-    await until(() => changeCalls().length > before, 'the notice never re-read the changes', 4000);
-    await sleep(40);
-    const again = doc.querySelector('textarea[id="revert-reason"]');
-    assert.ok(again, 'the notice closed the revert sheet');
-    assert.equal(again.value ?? again.getAttribute('value'), 'the owner wants this wording kept', 'the notice wiped the draft reason');
-    assert.ok(changeRow('Updated release-notes'), 'the change row vanished on the quiet re-read');
-  } finally { unmount(); }
-});
-
-test('a failed quiet read of the changes list keeps its items', async () => {
-  const live = { rows: [skill()], doc: detail(), changes: [change()], changesFail: false, docFail: false };
-  mockApi(liveApi(live));
-  const h = mount('changes');
-  try {
-    await until(() => changeRow('Updated release-notes'), 'the changes list never rendered', 4000);
-    const before = changeCalls().length;
-    live.changesFail = true;
-    resourceChanged({ kind: 'skill', id: 'release-notes' });
-    await until(() => changeCalls().length > before, 'the notice never re-read the changes', 4000);
-    await sleep(50);
-    assert.ok(changeRow('Updated release-notes'), 'the failed quiet read dropped the change items');
-    assert.ok(!h.textContent.includes('Could not load'), 'the failed quiet read surfaced an error');
-    assert.ok(!h.querySelector('.skeleton'), 'a skeleton flashed over the held changes');
   } finally { unmount(); }
 });

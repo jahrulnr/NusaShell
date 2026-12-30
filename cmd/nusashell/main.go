@@ -244,7 +244,7 @@ Usage:
   ` + admin.CLIName + ` restore <...>    restore a backup through the running server — preview/confirm/status/discard
   ` + admin.CLIName + ` chat-import <...>
                                import a conversation export through the running server — preview/confirm
-  ` + admin.CLIName + ` skill <...>       skills through the running server — list/show/level/delete; change list/show/revert
+  ` + admin.CLIName + ` skill <...>       skills through the running server — list/show/read/delete
   ` + admin.CLIName + ` model <thread> [sel]  a thread's runtime binding — agent:<id>[/<model>] or <provider>/<model>
   ` + admin.CLIName + ` conversations <...>
                                work threads through the MCP endpoint — list/projects/search/export/read/wait/send/stop/spawn/report

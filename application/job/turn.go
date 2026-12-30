@@ -100,7 +100,7 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 	// read: the confined rules, the builder marker, and the exec sandbox
 	// all ride this ctx from here on. A marked room that cannot be
 	// confined is refused here, before any provider call.
-	ctx, err = d.bindRoomScope(ctx, conv)
+	ctx, err = d.bindRoomPolicy(ctx, conv)
 	if err != nil {
 		return err
 	}
@@ -122,18 +122,6 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 	// snapshot serves the prompt and the turn; a resume or a replacement
 	// round arrives without one and binds it here.
 	ctx = d.bindHooks(ctx, convID, model.ID(), dir, driver.Machine())
-	// The turn's scratch pad and the room's tool allowlist bind here, once,
-	// before the offered list is cut: every choke point — the wire list,
-	// pending-call admission, hydration, the executor recheck — reads the
-	// same ctx, and the tools a call runs under carry it too. A room with
-	// no allowlist runs unrestricted, bar the tools that exist only inside
-	// one.
-	ctx = dservice.WithTurnState(ctx)
-	if d.ToolAllowlist != nil {
-		if names, ok := d.ToolAllowlist(conv); ok {
-			ctx = dservice.WithToolAllowlist(ctx, names)
-		}
-	}
 	// Provider-capable tools resolve their backend per turn from the bound
 	// provider — the provider id is the provider identity users name. A nil
 	// provider (hand-built deps) binds nothing and tools run provider-free.
@@ -150,18 +138,6 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 		ctx = dservice.WithWebProvider(ctx, dservice.WebProviderOf(prov, model.ID(), bearer.Token, bearerAccountID))
 	}
 	ccfg.Normalize()
-	// A room-bound limit set — the review room's step and compaction
-	// budgets — overrides the shared config for this turn only.
-	if d.TurnLimits != nil {
-		if limits, ok := d.TurnLimits(conv); ok {
-			if limits.MaxSteps > 0 {
-				ccfg.MaxTurnStep = limits.MaxSteps
-			}
-			if limits.CompactBudgetPct > 0 {
-				ccfg.CompactBudgetPct = limits.CompactBudgetPct
-			}
-		}
-	}
 	// The wire model is the catalog entry as this room may use it: plus
 	// the input modalities this room already proved the provider refuses,
 	// so every request — this turn's sends, a fold, a keep-alive ping —
@@ -1285,7 +1261,7 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 			// refused validation is the call's own result — nothing
 			// executes.
 			var directInvalid string
-			if fam := deferredFamily(call.Name(), conv.Resident()); fam != "" && !slices.Contains(conv.ToolFamilies(), fam) {
+			if fam := deferredFamily(call.Name(), conv.Role()); fam != "" && !slices.Contains(conv.ToolFamilies(), fam) {
 				if schema, ok := builtinMemberSchema(call.Name(), driver); ok && roomAdmitsTool(conv, schema, d.FusionHasCritic(ctx, conv)) && restrictedToolAllowed(ctx, schema) {
 					if added := conv.ActivateToolFamilies(fam); len(added) > 0 {
 						if err := d.Convs.Save(context.WithoutCancel(ctx), conv); err != nil {

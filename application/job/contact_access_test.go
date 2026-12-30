@@ -344,52 +344,6 @@ func TestRestrictedToolAllowedSandboxScope(t *testing.T) {
 	}
 }
 
-// A confined builder turn opens the skill tools for the builder marker
-// alone; every other confined turn keeps them refused, and exec still
-// needs its sandbox scope.
-func TestRestrictedToolAllowedSkillBuilder(t *testing.T) {
-	dir := t.TempDir()
-	ctx := dservice.WithContactAccess(
-		dservice.WithWorkspaceDir(context.Background(), dir),
-		contactRules(dir))
-	ctx = dservice.WithToolAllowlist(ctx, dservice.BuilderRoomTools)
-	builder := dservice.WithSkillBuilder(ctx)
-	sandboxed := dservice.WithSandbox(builder, dservice.SandboxScope{ReadWrite: []string{dir}})
-
-	for _, name := range []string{"skills", "read_skill", "skill_validate", "skill_manage"} {
-		if restrictedToolAllowed(ctx, testSchema(t, name)) {
-			t.Errorf("%s must stay refused without the builder marker", name)
-		}
-		if !restrictedToolAllowed(builder, testSchema(t, name)) {
-			t.Errorf("%s must pass under the builder marker", name)
-		}
-	}
-	if restrictedToolAllowed(builder, testSchema(t, "exec")) {
-		t.Error("exec must stay refused without a sandbox scope")
-	}
-	if !restrictedToolAllowed(sandboxed, testSchema(t, "exec")) {
-		t.Error("exec must pass under the bound sandbox scope")
-	}
-}
-
-// skill_nominate is allowlist-only: a turn with no bound allowlist —
-// every ordinary room — refuses it, a review room's list admits it, and
-// the builder's list does not.
-func TestRestrictedToolAllowedSkillNominate(t *testing.T) {
-	schema := testSchema(t, "skill_nominate")
-	if restrictedToolAllowed(context.Background(), schema) {
-		t.Fatal("skill_nominate must stay refused with no bound allowlist")
-	}
-	review := dservice.WithToolAllowlist(context.Background(), dservice.ReviewRoomTools)
-	if !restrictedToolAllowed(review, schema) {
-		t.Fatal("skill_nominate must pass inside the review allowlist")
-	}
-	builder := dservice.WithToolAllowlist(context.Background(), dservice.BuilderRoomTools)
-	if restrictedToolAllowed(builder, schema) {
-		t.Fatal("skill_nominate must stay refused inside the builder allowlist")
-	}
-}
-
 // scriptedTurn asks for one named tool call on its first provider call
 // and answers plainly on the second.
 type scriptedTurn struct {

@@ -27,7 +27,7 @@ var _ drepo.ModelCallCosts = (*Repository)(nil)
 // unpricedCond is the one condition UnpricedModels and EstimateCost share:
 // a text call with tokens, no cost, and a provider- or agent-reported
 // output count.
-const unpricedCond = `cost_usd IS NULL AND model != '' AND output_estimated = 0 AND purpose IN ('turn','compact','keepalive','title','guard','critic','utility') AND input + cache_read + cache_write + output > 0`
+const unpricedCond = `cost_usd IS NULL AND model != '' AND output_estimated = 0 AND purpose IN ('turn','compact','keepalive','title','guard','utility') AND input + cache_read + cache_write + output > 0`
 
 const columns = `id,at_ms,conversation_id,runtime,runtime_id,model,purpose,stream,failed,status_code,error_kind,error,finish_reason,input,cache_read,cache_write,output,cost_usd,cost_estimated,duration_ms,ttft_ms,request_bytes,messages,tools,tool_schema_bytes,output_estimated,model_ms,raw_input,raw_cache_read,raw_cache_write,raw_cache_creation_input,raw_output,raw_total`
 

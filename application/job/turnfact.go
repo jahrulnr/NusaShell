@@ -68,7 +68,7 @@ func (f *turnFact) loaded(ctx context.Context, conv *aggregate.Conversation, pro
 	f.failedBefore, f.hadFailure = conv.Failure()
 	f.storedAgent, f.storedProv, f.storedModel = conv.AgentID(), conv.ProviderID(), conv.ModelID()
 	f.fact.Title = conv.Title()
-	f.fact.SidekickOf, f.fact.WatchOf = conv.SidekickOf(), conv.WatchOf()
+	f.fact.Role = conv.Role()
 	f.fact.LocalOnly = roomUnderLocalRule(ctx, projects, conv.ProjectID())
 	f.fact.Resolution = enum.TurnFactIntended
 	f.fact.BindingSource = enum.TurnBindingStored
@@ -151,27 +151,28 @@ func (f *turnFact) dispatched(providerID, modelID string, usedFallback bool) {
 	f.fact.Resolution = enum.TurnFactResolved
 }
 
-// sidekickTurn marks the fact when this turn is a sidekick's handed work:
-// the room is a sidekick and the turn's own input line carried the lead's
+// handoffTurn marks the fact when this turn is a side room's handed work:
+// the room works for a lead and the turn's own input line carried the
+// lead's
 // handoff. An owner typing into the sidekick's thread directly, or a wake
 // the room spent on its own finishes, is not the lead's work ending — and
 // marking before the run is what lets a failed or stopped turn still
 // settle for the lead.
-func (f *turnFact) sidekickTurn(turnID string, prompted bool) {
-	if f == nil || f.conv == nil || f.conv.SidekickOf() == "" || !prompted {
+func (f *turnFact) handoffTurn(turnID string, prompted bool) {
+	if f == nil || f.conv == nil || !f.conv.Role().WorksForLead() || !prompted {
 		return
 	}
-	f.fact.SidekickTurnID = turnID
+	f.fact.HandoffTurnID = turnID
 }
 
-// sidekickReport names where the marked turn's report landed: the last
+// handoffReport names where the marked turn's report landed: the last
 // assistant line with closing text the handoff's window holds — the same
 // rule the lead's wait reads, so a failed or stopped turn's partial reply
 // is the report both sides name. The turn still holds the room, so no
 // other turn can have moved it. A turn that never reached its save still
 // reports no written report.
-func (f *turnFact) sidekickReport(ctx context.Context, convs drepo.Conversation, convID string) {
-	if f == nil || f.fact.SidekickTurnID == "" {
+func (f *turnFact) handoffReport(ctx context.Context, convs drepo.Conversation, convID string) {
+	if f == nil || f.fact.HandoffTurnID == "" {
 		return
 	}
 	info, err := convs.Info(ctx, convID)
@@ -188,8 +189,8 @@ func (f *turnFact) sidekickReport(ctx context.Context, convs drepo.Conversation,
 		return
 	}
 	seq := start + idx
-	f.fact.SidekickReportID = hist[idx].ID()
-	f.fact.SidekickReportSeq = &seq
+	f.fact.HandoffReportID = hist[idx].ID()
+	f.fact.HandoffReportSeq = &seq
 }
 
 // publish is the deferred close of every turn exit, panic included: it fills

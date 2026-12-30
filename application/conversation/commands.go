@@ -10,7 +10,6 @@ import (
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
-	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
@@ -90,33 +89,13 @@ func (app *ConversationApp) UseTurnSurface(s appjob.TurnSurface) {
 	app.mu.Unlock()
 }
 
-// UseToolAllowlist wires the per-room tool boundary the turn jobs enforce:
-// the resolver names the exact tools one room's turns may use, and a room it
-// does not bind runs the unrestricted catalog. Nil resolves nothing.
-func (app *ConversationApp) UseToolAllowlist(fn func(conv *aggregate.Conversation) ([]string, bool)) {
+// UseConfinement wires what a confined room's turns may touch: the
+// composition root's facts behind the rules the turn jobs enforce — the
+// tool allowlist a room's marks decide and the scope a confined room runs
+// under. Nil refuses every confined turn with sandbox_unavailable.
+func (app *ConversationApp) UseConfinement(c *appjob.Confinement) {
 	app.mu.Lock()
-	app.deps.ToolAllowlist = fn
-	app.mu.Unlock()
-}
-
-// UseTurnLimits wires the per-room turn budgets the turn jobs enforce:
-// the resolver names the step and compaction limits one room's turns run
-// under, and a room it does not bind runs the shared config. Nil resolves
-// nothing.
-func (app *ConversationApp) UseTurnLimits(fn func(conv *aggregate.Conversation) (dservice.TurnLimits, bool)) {
-	app.mu.Lock()
-	app.deps.TurnLimits = fn
-	app.mu.Unlock()
-}
-
-// UseRoomScope wires the per-room confined scope the turn jobs enforce:
-// the resolver names the access rules and exec sandbox one scoped room's
-// turns run under — a skill builder room or a sandboxed automation's —
-// and a room it does not bind runs as an ordinary turn. Nil resolves
-// nothing.
-func (app *ConversationApp) UseRoomScope(fn func(conv *aggregate.Conversation) (appjob.RoomScope, bool, error)) {
-	app.mu.Lock()
-	app.deps.RoomScope = fn
+	app.deps.Confinement = c
 	app.mu.Unlock()
 }
 

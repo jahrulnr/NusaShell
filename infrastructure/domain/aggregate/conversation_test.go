@@ -867,8 +867,8 @@ func TestConversationSandboxed(t *testing.T) {
 	// Each room kind refuses the mark.
 	for name, mark := range map[string]func(*Conversation) error{
 		"studio":   func(c *Conversation) error { return c.SetStudio(enum.ModelTypeImage) },
-		"review":   func(c *Conversation) error { return c.SetReviewOf("conv:c_src") },
-		"sidekick": func(c *Conversation) error { return c.SetSidekickOf("c_lead") },
+		"sidekick": func(c *Conversation) error { return c.SetSideOf(enum.RoomSidekick, "c_lead") },
+		"critic":   func(c *Conversation) error { return c.SetSideOf(enum.RoomCritic, "c_lead") },
 		"watch":    func(c *Conversation) error { return c.SetWatchOf("c_resident") },
 		"resident": func(c *Conversation) error { c.SetResident(true); return nil },
 		"fusion":   func(c *Conversation) error { return c.SetFusion("fusion_x") },
@@ -882,20 +882,20 @@ func TestConversationSandboxed(t *testing.T) {
 			if err := c.SetSandboxed(); err == nil {
 				t.Fatalf("SetSandboxed accepted a %s room", name)
 			}
-			if c.Sandboxed() {
+			if c.Marks().Sandboxed {
 				t.Fatal("a refused mark still landed")
 			}
 		})
 	}
 
 	c := mustConv(t)
-	if c.Sandboxed() {
+	if c.Marks().Sandboxed {
 		t.Fatal("a fresh room must not be sandboxed")
 	}
 	if err := c.SetSandboxed(); err != nil {
 		t.Fatal(err)
 	}
-	if !c.Sandboxed() {
+	if !c.Marks().Sandboxed {
 		t.Fatal("SetSandboxed did not mark the room")
 	}
 	if err := c.SetSandboxed(); err != nil {
@@ -912,6 +912,17 @@ func TestConversationSandboxed(t *testing.T) {
 	if err := c.SetProject("p_other"); !errors.Is(err, ErrRoomSandboxed) {
 		t.Fatalf("SetProject on a marked room = %v, want ErrRoomSandboxed", err)
 	}
+	// A side role on a marked room is a second job: refused for every side
+	// role, and the sandbox mark stays exactly as it was.
+	for _, role := range enum.SideRoles() {
+		if err := c.SetSideOf(role, "c_lead"); !errors.Is(err, ErrRoomHasRole) {
+			t.Fatalf("SetSideOf(%s) on a marked room = %v, want ErrRoomHasRole", role, err)
+		}
+	}
+	if !c.Marks().Sandboxed || c.Role() != enum.RoomOwner {
+		t.Fatalf("marks after refused sides = %+v", c.Marks())
+	}
+
 	// Re-asserting the same project is not a move.
 	if err := c.SetProject(c.ProjectID()); err != nil {
 		t.Fatalf("SetProject with the same id = %v", err)
@@ -927,7 +938,7 @@ func TestConversationSandboxed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !fork.Sandboxed() {
+	if !fork.Marks().Sandboxed {
 		t.Fatal("a fork of a marked room must carry the mark")
 	}
 }

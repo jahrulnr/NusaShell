@@ -21,7 +21,7 @@ import { WindowedList } from './windowed-list.js';
 import { Button, cx, Popover, Spinner, ErrorBlock, Field, Select, TextInput, Toggle, fmtTokens, usePopoverTrigger } from './ui.js';
 import { COULD_NOT_CHECK, bindingName, catalogChecked, catalogFailed, chipName, fallbackOffer, isBindingBroken, missingRowTitle } from '../lib/binding.js';
 import { AWAY_REASON } from '../lib/disclosures.js';
-import { roomFusion, sideEffort, fusionHasAgent, fusionSides, sidePicked } from '../lib/fusions.js';
+import { roomFusion, sideEffort, fusionHasAgent, fusionSides, sidePicked, SIDES, leadOf } from '../lib/fusions.js';
 import { rootOf } from '../lib/place.js';
 
 const ALL_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
@@ -665,7 +665,7 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
 
   const ownedRoom = !simple ? roomFusion(room?.info, sel, s.fusions) : null;
   const fusion = ownedRoom?.fusion || null;
-  const sideRoom = ownedRoom?.role === 'sidekick';
+  const sideRoom = ownedRoom && ownedRoom.role !== 'lead';
   const owned = !!ownedRoom;
   const info = simple ? {} : room.info || {};
   const pendOpts = agentOptionMap(room?.info?.pending?.options);
@@ -1125,8 +1125,19 @@ function VariantControls({ room, group, modelId }) {
 
 // FusionSummary says what a fusion's room runs as, read-only: each side's
 // runtime and effort, with the links that go to the fusion and its other
-// thread. The effort is the fusion's; the picker does not change it.
+// threads. The effort is the fusion's; the picker does not change it. A
+// side room links back to its lead; a lead room links to each side room
+// that exists.
 function FusionSummary({ s, fusion, room, sideRoom, close }) {
+  const link = (href, text, key) => html`<a key=${key} href=${href} onClick=${close} class="text-accent hover:underline">${text}</a>`;
+  const sideLinks = sideRoom
+    ? [link('#/c/' + encodeURIComponent(leadOf(room.info)), 'Lead thread', 'lead')]
+    : ['sidekick', 'critic'].map((role) => {
+        const side = SIDES[role];
+        const id = room.info?.[side.id];
+        if (id) return link('#/c/' + encodeURIComponent(id), side.noun + ' thread', role);
+        return role === 'sidekick' ? html`<span key="sidekick-empty" class="text-faint">${side.opensHint}</span>` : null;
+      }).filter(Boolean);
   return html`<div class=${cx('shrink-0 bg-raised px-3 py-2.5 flex flex-col gap-2 text-xs', !sideRoom && 'border-t border-line')}>
     ${fusionSides(fusion).map(([role, side]) => html`<div key=${role} class="flex items-center gap-2 min-w-0">
       <span class="shrink-0 text-faint w-16">${role}</span>
@@ -1135,11 +1146,7 @@ function FusionSummary({ s, fusion, room, sideRoom, close }) {
     </div>`)}
     <div class="flex items-center gap-3">
       <a href=${'#/settings/fusions/' + encodeURIComponent(fusion.id)} onClick=${close} class="text-accent hover:underline">Edit fusion</a>
-      ${sideRoom
-        ? html`<a href=${'#/c/' + encodeURIComponent(room.info.sidekickOf)} onClick=${close} class="text-accent hover:underline">Lead thread</a>`
-        : room.info?.sidekickId
-          ? html`<a href=${'#/c/' + encodeURIComponent(room.info.sidekickId)} onClick=${close} class="text-accent hover:underline">Sidekick thread</a>`
-          : html`<span class="text-faint">Sidekick opens on first handoff</span>`}
+      ${sideLinks}
     </div>
   </div>`;
 }

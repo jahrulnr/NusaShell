@@ -84,7 +84,7 @@ func TestRunTurnRefusesSummaryCallOutsideCompaction(t *testing.T) {
 		SummaryTool: summary,
 	}
 	conv := seedRoom(t, d.Convs, "room", "hi")
-	driver, _, _, _ := allowlistDriver(t)
+	driver, _, _ := allowlistDriver(t)
 	svc := &summaryCraftedService{t: t, tool: summary.Schema().Name()}
 	if err := d.runTurn(t.Context(), conv.ID(), conv, driver, nil, entity.Model{}, svc, nil, nil, valueobject.TurnOrigin{}); err != nil {
 		t.Fatal(err)

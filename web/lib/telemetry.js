@@ -25,7 +25,6 @@ export const PURPOSE_LABELS = {
   keepalive: 'Cache keep-alive',
   title: 'Title',
   guard: 'Guard',
-  critic: 'Critic review',
   utility: 'Utility',
   image: 'Image',
   video: 'Video',

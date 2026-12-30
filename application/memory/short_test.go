@@ -12,6 +12,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	"github.com/jahrulnr/nusashell/infrastructure/redact"
 	repomemory "github.com/jahrulnr/nusashell/infrastructure/repository/memory"
 	repomemorymaintenance "github.com/jahrulnr/nusashell/infrastructure/repository/memorymaintenance"
@@ -35,7 +36,10 @@ type shortRooms struct {
 }
 
 func (r *shortRooms) Info(_ context.Context, id string) (drepo.ConversationInfo, error) {
-	return drepo.ConversationInfo{ID: id, ProjectID: r.projects[id], MemoryOff: r.off[id], Sandboxed: r.sandboxed[id], Environment: enum.EnvironmentLocal}, nil
+	return drepo.ConversationInfo{ID: id,
+		ProjectID:   r.projects[id],
+		MemoryOff:   r.off[id],
+		Environment: enum.EnvironmentLocal, Marks: valueobject.RoomMarks{Sandboxed: r.sandboxed[id]}}, nil
 }
 
 func (r *shortRooms) LoadAt(_ context.Context, convID string, _, _ int) ([]entity.Message, error) {

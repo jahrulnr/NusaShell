@@ -36,7 +36,9 @@ func (app *ConversationApp) OnCompletion(convID string, c dservice.Completion) {
 		// is a reason to spend a turn.
 		return
 	}
-	app.armCompletionWake(convID)
+	if !c.Quiet {
+		app.armCompletionWake(convID)
+	}
 }
 
 // armCompletionWake holds the room's wake for the batch window. The first
@@ -143,9 +145,10 @@ func (app *ConversationApp) wake(convID string, idle *worker.Worker) {
 	}
 	// A failed wake kept its batch unread. The idle hook can wake on a
 	// finish that arrived during it, but the failed batch alone must wait.
+	// So must a quiet record.
 	fresh := false
 	for _, c := range pending {
-		if !app.wakeFailed[convID][c.Key()] {
+		if !c.Quiet && !app.wakeFailed[convID][c.Key()] {
 			fresh = true
 			break
 		}

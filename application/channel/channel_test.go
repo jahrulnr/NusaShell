@@ -1574,12 +1574,30 @@ func TestMirrorFinalFiltersCompletionOnly(t *testing.T) {
 	if got := ch.take(); len(got) != 1 {
 		t.Fatalf("an automation turn must keep mirroring: %q", got)
 	}
+	// A system event is the resident assistant's own delivery, like a
+	// completion wake: no mirror.
+	app.TurnFinished(convID, "send", valueobject.TurnOrigin{Kind: enum.TurnOriginEvent}, false, nil, valueobject.TurnFact{})
+	if got := ch.take(); len(got) != 0 {
+		t.Fatalf("an event turn must not mirror: %q", got)
+	}
+	// An automatic continuation is machine work too: no mirror.
+	app.TurnFinished(convID, "send", valueobject.TurnOrigin{Kind: enum.TurnOriginContinue}, false, nil, valueobject.TurnFact{})
+	if got := ch.take(); len(got) != 0 {
+		t.Fatalf("a continue turn must not mirror: %q", got)
+	}
+	// An agent's own run ends as a follow, which never mirrors.
+	app.TurnFinished(convID, "follow", valueobject.TurnOrigin{Kind: enum.TurnOriginAgent}, false, nil, valueobject.TurnFact{})
+	if got := ch.take(); len(got) != 0 {
+		t.Fatalf("an agent follow must not mirror: %q", got)
+	}
 }
 
 func TestOwnerPrivateChatTalksToTheResidentRoom(t *testing.T) {
 	app, ch, runner, rooms, repo := setup(t)
 	ctx := context.Background()
-	rooms.infos["c_boss"] = drepo.ConversationInfo{ID: "c_boss", Title: "NusaBoss", Label: "nusaboss", Resident: true}
+	rooms.infos["c_boss"] = drepo.ConversationInfo{ID: "c_boss",
+		Title: "NusaBoss",
+		Label: "nusaboss", Marks: valueobject.RoomMarks{Resident: true}}
 	rooms.infos["c_other"] = drepo.ConversationInfo{ID: "c_other", Title: "Other", Label: "other", ProviderID: "or", ModelID: "auto"}
 	app.UseResident(func() string { return "c_boss" })
 	chat, _ := valueobject.NewChatRef("telegram", "42", "")

@@ -27,7 +27,7 @@ Fusions — a lead and one sidekick paired in a thread — in local storage.
 These commands manage the definitions only: no room is created, linked,
 or deleted here, and rooms pick a fusion separately. Pairing is one
 level deep by design — a sidekick thread cannot lead a fusion
-(ErrSidekickLeads).
+(ErrSideLeads).
 
   list [--json]                 every fusion: id, name, lead, sidekick, critic, updated
   show <id|name> [--json]       one fusion in full
@@ -47,9 +47,12 @@ Side flags (create/edit), the same set for --lead- and --sidekick-:
 Critic flags (create/edit), the same set with a --critic- prefix:
   --critic-agent ID, --critic-provider ID, --critic-model ID,
   --critic-effort E, --critic-option key=value
+  --critic-room new|reuse   what the critic keeps between reviews: new
+                    (default) empties its room before each one, reuse
+                    keeps them
   --no-critic       remove the critic (edit only)
 
-The critic is optional and read-only: it reviews the lead's plan and the finished change. --no-critic removes it (edit only).
+The critic is optional: it reviews the lead's plan and the finished change, and reports. --no-critic removes it (edit only).
 
 A side is an agent xor a provider model, never both and never neither;
 the domain refuses anything else. The fusion owns the sides' settings:
@@ -95,7 +98,7 @@ func Fusion(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	var requireOptions, noOptionsCheck *bool
 	var leadAgent, leadProvider, leadModel, leadEffort *string
 	var sidekickAgent, sidekickProvider, sidekickModel, sidekickEffort *string
-	var criticAgent, criticProvider, criticModel, criticEffort *string
+	var criticAgent, criticProvider, criticModel, criticEffort, criticRoom *string
 	var leadOptions, sidekickOptions, criticOptions valueobject.ConfigSelections
 	switch op {
 	case "list", "show":
@@ -115,6 +118,7 @@ func Fusion(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		criticProvider = fs.String("critic-provider", "", "critic runs this provider")
 		criticModel = fs.String("critic-model", "", "critic's model id")
 		criticEffort = fs.String("critic-effort", "", "critic reasoning effort (provider side)")
+		criticRoom = fs.String("critic-room", "", "what the critic keeps between reviews: new or reuse")
 		if op == "edit" {
 			fs.Bool("no-critic", false, "remove the critic")
 		}
@@ -203,9 +207,15 @@ func Fusion(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// --no-critic is the whole edit of that side; setting fields beside it
 	// would be ambiguous about which wins.
 	if visited["no-critic"] && (visited["critic-agent"] || visited["critic-provider"] || visited["critic-model"] ||
-		visited["critic-effort"] || visited["critic-option"]) {
+		visited["critic-effort"] || visited["critic-option"] || visited["critic-room"]) {
 		fmt.Fprintln(stderr, CLIName+": --no-critic cannot be combined with another --critic-* flag")
 		return 2
+	}
+	if visited["critic-room"] {
+		if _, ok := enum.ParseCriticRoom(*criticRoom); !ok {
+			fmt.Fprintf(stderr, "%s: --critic-room wants new or reuse, not %q\n", CLIName, *criticRoom)
+			return 2
+		}
 	}
 	if op == "delete" && !*yes {
 		fmt.Fprintln(stderr, CLIName+": fusion delete needs --yes")
@@ -276,6 +286,7 @@ func Fusion(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			if len(v.Critic.Options) > 0 {
 				fmt.Fprintf(stdout, "%-18s%s\n", "critic options:", cliterm.Sanitize(fusionOptions(v.Critic.Options)))
 			}
+			fmt.Fprintf(stdout, "%-18s%s\n", "critic room:", v.CriticRoom)
 		}
 		fmt.Fprintf(stdout, "%-18s%s\n", "updated:", fusionUpdated(v))
 		return 0
@@ -299,6 +310,9 @@ func Fusion(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 				Effort: *criticEffort, Options: criticOptions,
 			}
 		}
+		if visited["critic-room"] {
+			in.CriticRoom = *criticRoom
+		}
 		if !*noOptionsCheck && !optionsCheck(stderr, *addr, *requireOptions, fusionOptionsTargets(in, true, true, in.Critic != nil)...) {
 			return 1
 		}
@@ -312,6 +326,7 @@ func Fusion(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "%-18s%s\n", "sidekick:", cliterm.Sanitize(fusionBinding(v.Sidekick)))
 		if v.Critic != nil {
 			fmt.Fprintf(stdout, "%-18s%s\n", "critic:", cliterm.Sanitize(fusionBinding(*v.Critic)))
+			fmt.Fprintf(stdout, "%-18s%s\n", "critic room:", v.CriticRoom)
 		}
 		return 0
 	case "edit":
@@ -324,7 +339,9 @@ func Fusion(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		// field, and UpdatedAt carries the version this edit read so a
 		// fusion moved elsewhere answers 409. The wait settings have no
 		// flags yet; they ride the stored values so an edit never resets
-		// them to the defaults.
+		// them to the defaults. CriticRoom rides too: the app's apply
+		// defaults an absent field to "new", so an edit that does not name
+		// it would silently reset a stored "reuse".
 		waitTarget, waitUnlimited := v.WaitTargetMinutes, v.WaitUnlimitedWithProgress
 		var critic *appfusion.Side
 		if v.Critic != nil {
@@ -334,6 +351,7 @@ func Fusion(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		in := appfusion.Input{
 			Name: v.Name, Description: v.Description,
 			Lead: v.Lead, Sidekick: v.Sidekick, Critic: critic, UpdatedAt: v.UpdatedAt,
+			CriticRoom:                v.CriticRoom,
 			WaitTargetMinutes:         &waitTarget,
 			WaitUnlimitedWithProgress: &waitUnlimited,
 		}
@@ -379,6 +397,8 @@ func Fusion(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 				criticSide().Effort = *criticEffort
 			case "critic-option":
 				criticSide().Options = criticOptions
+			case "critic-room":
+				in.CriticRoom = *criticRoom
 			case "no-critic":
 				in.Critic = nil
 			case "updated-at":
@@ -409,7 +429,7 @@ func Fusion(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			printErr(stderr, err)
 			return 1
 		}
-		fmt.Fprintf(stdout, "fusion %s deleted; only the definition was removed — a room on it runs on its lead alone from the next turn; its sidekick leaves the thread list then and stays available for that lead to read or export for 24 hours before cleanup\n", v.ID)
+		fmt.Fprintf(stdout, "fusion %s deleted; only the definition was removed — a room on it runs on its lead alone from the next turn; its sidekick and critic threads leave the thread list then and stay available for that lead to read or export for 24 hours before cleanup\n", v.ID)
 		return 0
 	}
 	return 2

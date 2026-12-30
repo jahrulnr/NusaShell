@@ -431,12 +431,7 @@ func TestImportRefusesBusyRoom(t *testing.T) {
 }
 
 func TestImportRefusesProtectedRoom(t *testing.T) {
-	for _, info := range []drepo.ConversationInfo{
-		{ID: "c1", Resident: true},
-		{ID: "c1", WatchOf: "c_res"},
-		{ID: "c1", ReviewOf: "skill_x"},
-		{ID: "c1", SidekickOf: "c_lead"},
-	} {
+	for _, info := range []drepo.ConversationInfo{{ID: "c1", Marks: valueobject.RoomMarks{Resident: true}}, {ID: "c1", Marks: valueobject.RoomMarks{WatchOf: "c_res"}}, {ID: "c1", Marks: valueobject.RoomMarks{SidekickOf: "c_lead"}}, {ID: "c1", Marks: valueobject.RoomMarks{Sandboxed: true}}} {
 		doc := importDoc("c1")
 		doc.Title, doc.Label = info.Title, info.Label
 		convs := &importConvs{infos: []drepo.ConversationInfo{info}, loadAt: map[string][]entity.Message{"c1": {}}}
@@ -463,11 +458,15 @@ func TestImportRemovesAttachedSidekick(t *testing.T) {
 	oldMsgs := []entity.Message{importMsg(t, "m1", "old")}
 	doc.Messages = append(oldMsgs, importMsg(t, "m2", "new"))
 	lead := importStoredRoom(t, doc, "g_lead", oldMsgs)
-	sidekick := drepo.ConversationInfo{
-		ID: "s1", Generation: "g_side", SidekickOf: "c1",
-		Title: "Sidekick", Label: "side", AgentID: "ag1", AgentSession: "sess_s",
-		CreatedAt: doc.CreatedAt, UpdatedAt: doc.UpdatedAt, MessageCount: 3,
-	}
+	sidekick := drepo.ConversationInfo{ID: "s1",
+		Generation:   "g_side",
+		Title:        "Sidekick",
+		Label:        "side",
+		AgentID:      "ag1",
+		AgentSession: "sess_s",
+		CreatedAt:    doc.CreatedAt,
+		UpdatedAt:    doc.UpdatedAt,
+		MessageCount: 3, Marks: valueobject.RoomMarks{SidekickOf: "c1"}}
 	convs := &importConvs{
 		infos:  []drepo.ConversationInfo{lead, sidekick},
 		loadAt: map[string][]entity.Message{"c1": oldMsgs, "s1": {}},
@@ -984,11 +983,13 @@ func TestImportSidekickDeleteFailureWarns(t *testing.T) {
 	oldMsgs := []entity.Message{importMsg(t, "m1", "old")}
 	doc.Messages = append(oldMsgs, importMsg(t, "m2", "new"))
 	lead := importStoredRoom(t, doc, "g_lead", oldMsgs)
-	sidekick := drepo.ConversationInfo{
-		ID: "s1", Generation: "g_side", SidekickOf: "c1",
-		Title: "Sidekick", Label: "side",
-		CreatedAt: doc.CreatedAt, UpdatedAt: doc.UpdatedAt, MessageCount: 3,
-	}
+	sidekick := drepo.ConversationInfo{ID: "s1",
+		Generation:   "g_side",
+		Title:        "Sidekick",
+		Label:        "side",
+		CreatedAt:    doc.CreatedAt,
+		UpdatedAt:    doc.UpdatedAt,
+		MessageCount: 3, Marks: valueobject.RoomMarks{SidekickOf: "c1"}}
 	convs := &importConvs{
 		infos:     []drepo.ConversationInfo{lead, sidekick},
 		loadAt:    map[string][]entity.Message{"c1": oldMsgs, "s1": {}},
@@ -1552,5 +1553,67 @@ func TestImportRemoteRoomDropsProject(t *testing.T) {
 	}
 	if conv.ProjectID() != "" {
 		t.Fatalf("projectId = %q, want empty", conv.ProjectID())
+	}
+}
+
+// A lead's import plan carries every attached side room — the sidekick
+// and the critic — reserves, verifies, deletes, and warns about each by
+// its own role, in role order.
+func TestImportRemovesEveryAttachedSideRoom(t *testing.T) {
+	doc := importDoc("c1")
+	doc.Title, doc.Label = "Lead", "lead"
+	oldMsgs := []entity.Message{importMsg(t, "m1", "old")}
+	doc.Messages = append(oldMsgs, importMsg(t, "m2", "new"))
+	lead := importStoredRoom(t, doc, "g_lead", oldMsgs)
+	sidekick := drepo.ConversationInfo{ID: "s1",
+		Generation:   "g_sidekick",
+		Title:        "Sidekick",
+		Label:        "side",
+		CreatedAt:    doc.CreatedAt,
+		UpdatedAt:    doc.UpdatedAt,
+		MessageCount: 3, Marks: valueobject.RoomMarks{SidekickOf: "c1"}}
+	critic := drepo.ConversationInfo{ID: "s2",
+		Generation:   "g_critic",
+		Title:        "Critic",
+		Label:        "crit",
+		CreatedAt:    doc.CreatedAt,
+		UpdatedAt:    doc.UpdatedAt,
+		MessageCount: 2, Marks: valueobject.RoomMarks{CriticOf: "c1"}}
+	convs := &importConvs{
+		infos:  []drepo.ConversationInfo{lead, critic, sidekick},
+		loadAt: map[string][]entity.Message{"c1": oldMsgs, "s1": {}, "s2": {}},
+	}
+	inputs := &importInputs{}
+	app := importUseApp(convs, &planProjects{}, &planProviders{}, &planAgents{}, config.ModelRole{})
+	app.deps.Inputs = inputs
+	var deletedRooms []string
+	app.deps.OnDeleted = func(id string) { deletedRooms = append(deletedRooms, id) }
+
+	prev, err := app.PreviewImport(t.Context(), doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := app.Import(t.Context(), doc, prev.State)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if convs.importCall != 1 {
+		t.Fatalf("ImportLive calls = %d", convs.importCall)
+	}
+	// Both side rooms' own records were deleted, sidekick first, then the
+	// shared cleanup; the lead's delete comes through OnDeleted last.
+	wantDeleted := []string{"s1", "s2"}
+	if len(convs.deleted) != 2 || convs.deleted[0] != wantDeleted[0] || convs.deleted[1] != wantDeleted[1] {
+		t.Fatalf("side deletes = %v, want %v", convs.deleted, wantDeleted)
+	}
+	if len(deletedRooms) != 3 || deletedRooms[2] != "c1" {
+		t.Fatalf("OnDeleted = %v, want both sides then the lead", deletedRooms)
+	}
+	// All three generations' queue records were purged.
+	if len(inputs.purged) != 3 {
+		t.Fatalf("purged = %v, want three rooms", inputs.purged)
+	}
+	if !res.Overwritten {
+		t.Fatal("overwrite not reported")
 	}
 }

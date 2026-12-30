@@ -26,9 +26,6 @@ type Reader interface {
 	Info(ctx context.Context, id string) (drepo.ConversationInfo, error)
 	CanCompact(ctx context.Context, id string) (bool, error)
 	List(ctx context.Context) ([]drepo.ConversationInfo, error)
-	// SkillBuilds answers every skill builder room — the complete set,
-	// decorated like list rows; the ordinary list leaves them out.
-	SkillBuilds(ctx context.Context) ([]drepo.ConversationInfo, error)
 	History(ctx context.Context, id string, start, end int) ([]entity.Message, error)
 	// MessageFeedbacks answers the room's reply ratings keyed by message
 	// id — the feedback field's read half. A room with none answers an
@@ -51,9 +48,9 @@ type Writer interface {
 	// as "done".
 	Annotate(ctx context.Context, id string, a appconversation.Annotation) (parked bool, err error)
 	Delete(ctx context.Context, id string) error
-	// ResetSidekick deletes the sidekick of the lead id; the next handoff
-	// opens a fresh one. A lead without one is already reset.
-	ResetSidekick(ctx context.Context, leadID string) error
+	// ResetSides deletes every side room of the lead id; their next
+	// handoffs open fresh ones. A lead without any is already reset.
+	ResetSides(ctx context.Context, leadID string) error
 	// DeleteAll removes every conversation and purges the artifacts only
 	// threads own (uploads, picks, views); it answers with
 	// the deleted count, or a partial count plus error.
@@ -180,9 +177,9 @@ type Deps struct {
 	// ExecSessions serves the room's live agent background sessions —
 	// list and stop; nil leaves its routes unregistered.
 	ExecSessions ExecSessionSurface
-	// SidekickStops cancels a lead room's attached sidekick for the owner;
+	// SideStops cancels a lead room's attached side turn for the owner;
 	// nil leaves its route unregistered.
-	SidekickStops SidekickStopper
+	SideStops SideStopper
 	// Jobs is the server-lifecycle context for accepted background work
 	// (delete, compact) — decoupled from any single request so a client
 	// disconnect can't cancel accepted work; nil means Background.
@@ -200,7 +197,7 @@ func Register(api *gin.RouterGroup, d Deps) {
 	if jobs == nil {
 		jobs = context.Background()
 	}
-	s := &server{reads: d.Reads, writes: d.Writes, jobs: jobs, live: d.LiveTurns, queue: d.Queue, turns: d.Turns, continuing: d.Continuing, inputs: d.Inputs, clearActivity: d.ActivityClearer, commands: d.Commands, hello: d.Hello, agent: d.Agent, approvals: d.Approvals, elicitations: d.Elicitations, execSessions: d.ExecSessions, sidekickStops: d.SidekickStops}
+	s := &server{reads: d.Reads, writes: d.Writes, jobs: jobs, live: d.LiveTurns, queue: d.Queue, turns: d.Turns, continuing: d.Continuing, inputs: d.Inputs, clearActivity: d.ActivityClearer, commands: d.Commands, hello: d.Hello, agent: d.Agent, approvals: d.Approvals, elicitations: d.Elicitations, execSessions: d.ExecSessions, sideStops: d.SideStops}
 	if d.Approvals != nil {
 		a := &approvals{svc: d.Approvals}
 		api.GET("/conversations/:id/approvals", a.list)
@@ -247,8 +244,8 @@ func Register(api *gin.RouterGroup, d Deps) {
 		api.GET("/conversations/:id/exec-sessions", s.listExecSessions)
 		api.DELETE("/conversations/:id/exec-sessions/:sessionId", s.stopExecSession)
 	}
-	if d.SidekickStops != nil {
-		api.POST("/conversations/:id/sidekick/:sidekickId/stop", s.stopSidekick)
+	if d.SideStops != nil {
+		api.POST("/conversations/:id/sides/:sideId/stop", s.stopSide)
 	}
 	if d.Reads != nil {
 		api.GET("/conversations", s.list)
@@ -285,5 +282,5 @@ type server struct {
 	elicitations  Elicitor
 	inputs        InputSurface
 	execSessions  ExecSessionSurface
-	sidekickStops SidekickStopper
+	sideStops     SideStopper
 }

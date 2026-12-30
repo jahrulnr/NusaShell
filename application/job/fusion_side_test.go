@@ -3,6 +3,7 @@ package job
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -128,7 +129,7 @@ func TestSidekickRoomRunsTheSidekickSide(t *testing.T) {
 		t.Fatal(err)
 	}
 	side := seedRoom(t, d.Convs, "room", "do it")
-	if err := side.SetSidekickOf("lead"); err != nil {
+	if err := side.SetSideOf(enum.RoomSidekick, "lead"); err != nil {
 		t.Fatal(err)
 	}
 	side.SetEffort(enum.EffortMinimal)
@@ -189,8 +190,8 @@ func TestDeletedFusionReturnsTheRoomToItsOwnPicks(t *testing.T) {
 	fusions := &memFusions{m: map[string]*aggregate.Fusion{}}
 	d.Fusions = fusions
 	detachedAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
-	resets := &sidekickResetSpy{info: drepo.ConversationInfo{ID: "side", SidekickDetachedAt: detachedAt}}
-	d.Sidekicks = resets
+	resets := &sideResetSpy{info: drepo.ConversationInfo{ID: "side", SideDetachedAt: detachedAt}}
+	d.Sides = resets
 	fusionWith(t, fusions, providerSide(t, enum.EffortLow), providerSide(t, enum.Effort("")))
 	conv := seedRoom(t, d.Convs, "room", "hi")
 	if err := conv.SetFusion("fusion_t"); err != nil {
@@ -209,34 +210,109 @@ func TestDeletedFusionReturnsTheRoomToItsOwnPicks(t *testing.T) {
 	if len(spy.efforts) != 1 || spy.efforts[0] != enum.EffortHigh {
 		t.Fatalf("efforts = %v, want the room's high once the fusion is gone", spy.efforts)
 	}
-	if len(resets.leads) != 1 || resets.leads[0] != "room" {
-		t.Fatalf("deleted fusion sidekick detaches = %v, want the room once", resets.leads)
+	if len(resets.leads) != 2 || resets.leads[0] != "room:sidekick" || resets.leads[1] != "room:critic" {
+		t.Fatalf("deleted fusion side detaches = %v, want the room's two roles", resets.leads)
 	}
 	reloaded, err := d.Convs.Load(t.Context(), "room")
 	if err != nil {
 		t.Fatal(err)
 	}
-	retained := reloaded.RetainedSidekick()
-	if reloaded.FusionID() != "" || retained.ID() != "side" || !retained.ExpiresAt().Equal(valueobject.SidekickRetentionDeadline(detachedAt)) {
+	retained := reloaded.RetainedSide(enum.RoomSidekick)
+	if reloaded.FusionID() != "" || retained.ID() != "side" || !retained.ExpiresAt().Equal(valueobject.SideRetentionDeadline(detachedAt)) {
 		t.Fatalf("reloaded fusion=%q retained=%+v, want fusion cleared and pointer persisted", reloaded.FusionID(), retained)
 	}
 }
 
-// sidekickResetSpy records the leads whose sidekicks a fusion change detached.
-type sidekickResetSpy struct {
+// Taking the critic out of a fusion ends the critic room at the lead's next
+// turn, the way a deleted fusion ends both: the room keeps its files for the
+// retention window, and the sidekick and the fusion stay.
+func TestCriticTakenOutOfTheFusionLeavesTheLead(t *testing.T) {
+	detachedAt := time.Date(2026, 12, 27, 9, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name       string
+		keepCritic bool
+		openRoom   bool
+		want       []string
+	}{
+		{name: "critic taken out", openRoom: true, want: []string{"room:critic"}},
+		{name: "critic still there", keepCritic: true, openRoom: true},
+		{name: "no critic room yet"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spy := &selectionSpy{}
+			d := hydrationDeps(t, spy)
+			fusions := &memFusions{m: map[string]*aggregate.Fusion{}}
+			d.Fusions = fusions
+			f := fusionWith(t, fusions, providerSide(t, enum.EffortLow), providerSide(t, enum.EffortMax))
+			if tc.keepCritic {
+				f.SetCritic(providerSide(t, enum.EffortHigh))
+			}
+			sides := &sideResetSpy{role: enum.RoomCritic, info: drepo.ConversationInfo{ID: "review", SideDetachedAt: detachedAt}}
+			d.Sides = sides
+			lead := seedRoom(t, d.Convs, "room", "hi")
+			if err := lead.SetFusion("fusion_t"); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.Convs.Save(t.Context(), lead); err != nil {
+				t.Fatal(err)
+			}
+			if tc.openRoom {
+				critic := seedRoom(t, d.Convs, "review", "look at this")
+				if err := critic.SetSideOf(enum.RoomCritic, "room"); err != nil {
+					t.Fatal(err)
+				}
+				if err := d.Convs.Save(t.Context(), critic); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if err := sendInRoom(t, d, "room", SendOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(sides.leads, tc.want) {
+				t.Fatalf("detaches = %v, want %v", sides.leads, tc.want)
+			}
+			reloaded, err := d.Convs.Load(t.Context(), "room")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if reloaded.FusionID() != "fusion_t" {
+				t.Fatalf("the lead left its fusion: %q", reloaded.FusionID())
+			}
+			retained := reloaded.RetainedSide(enum.RoomCritic)
+			if len(tc.want) == 0 {
+				if retained.ID() != "" {
+					t.Fatalf("retained critic = %+v, want none", retained)
+				}
+				return
+			}
+			if retained.ID() != "review" || !retained.ExpiresAt().Equal(valueobject.SideRetentionDeadline(detachedAt)) {
+				t.Fatalf("retained critic = %+v, want the detached room", retained)
+			}
+		})
+	}
+}
+
+// sideResetSpy records the leads whose side rooms a fusion change detached.
+// info is the detached room of role, the sidekick's when role is not set.
+type sideResetSpy struct {
 	leads []string
+	role  enum.RoomRole
 	info  drepo.ConversationInfo
 	err   error
 }
 
-func (s *sidekickResetSpy) ResetSidekick(_ context.Context, leadID string) error {
+func (s *sideResetSpy) ResetSides(_ context.Context, leadID string) error {
 	s.leads = append(s.leads, leadID)
 	return s.err
 }
 
-func (s *sidekickResetSpy) DetachSidekick(_ context.Context, leadID string) (drepo.ConversationInfo, error) {
-	s.leads = append(s.leads, leadID)
-	return s.info, s.err
+func (s *sideResetSpy) DetachSide(_ context.Context, leadID string, role enum.RoomRole) (drepo.ConversationInfo, error) {
+	s.leads = append(s.leads, leadID+":"+role.String())
+	if role == s.role || (s.role == "" && role == enum.RoomSidekick) {
+		return s.info, s.err
+	}
+	return drepo.ConversationInfo{}, s.err
 }
 
 // A parked fusion change ends the sidekick the old fusion opened; re-picking
@@ -252,11 +328,8 @@ func TestParkedFusionChangeSurvivesPreModelFailure(t *testing.T) {
 	if err := d.Convs.Save(t.Context(), conv); err != nil {
 		t.Fatal(err)
 	}
-	d.Sidekicks = &sidekickResetSpy{info: drepo.ConversationInfo{
-		ID:                 "side-old",
-		SidekickOf:         "room",
-		SidekickDetachedAt: time.Date(2026, 12, 27, 9, 0, 0, 0, time.UTC),
-	}}
+	d.Sides = &sideResetSpy{info: drepo.ConversationInfo{ID: "side-old",
+		SideDetachedAt: time.Date(2026, 12, 27, 9, 0, 0, 0, time.UTC), Marks: valueobject.RoomMarks{SidekickOf: "room"}}}
 	next := "fusion_new"
 	if err := d.Convs.SavePendingSelection(t.Context(), "room", drepo.PendingSelection{Fusion: &next}); err != nil {
 		t.Fatal(err)
@@ -273,7 +346,7 @@ func TestParkedFusionChangeSurvivesPreModelFailure(t *testing.T) {
 	if reloaded.FusionID() != next {
 		t.Fatalf("parked fusion = %q, want durable %q", reloaded.FusionID(), next)
 	}
-	retained := reloaded.RetainedSidekick()
+	retained := reloaded.RetainedSide(enum.RoomSidekick)
 	if retained.ID() != "side-old" || retained.ExpiresAt().IsZero() {
 		t.Fatalf("retained pointer after failed turn = %+v", retained)
 	}
@@ -286,15 +359,15 @@ func TestParkedFusionChangeSurvivesPreModelFailure(t *testing.T) {
 	}
 }
 
-func TestPendingFusionChangeResetsOnlyAChangedFusionSidekick(t *testing.T) {
+func TestPendingFusionChangeResetsOnlyAChangedFusionSides(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		before string
 		next   string
 		resets int
 	}{
-		{name: "changed", before: "fusion_old", next: "fusion_new", resets: 1},
-		{name: "removed", before: "fusion_old", next: "", resets: 1},
+		{name: "changed", before: "fusion_old", next: "fusion_new", resets: 2},
+		{name: "removed", before: "fusion_old", next: "", resets: 2},
 		{name: "same", before: "fusion_same", next: "fusion_same", resets: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -303,24 +376,24 @@ func TestPendingFusionChangeResetsOnlyAChangedFusionSidekick(t *testing.T) {
 				t.Fatal(err)
 			}
 			detachedAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
-			reset := &sidekickResetSpy{info: drepo.ConversationInfo{ID: "side", SidekickDetachedAt: detachedAt}}
+			reset := &sideResetSpy{info: drepo.ConversationInfo{ID: "side", SideDetachedAt: detachedAt}}
 			next := tc.next
-			err := ApplyPendingSelection(t.Context(), Deps{Credentials: testCredentials{}, Sidekicks: reset}, conv, drepo.PendingSelection{Fusion: &next}, nil)
+			err := ApplyPendingSelection(t.Context(), Deps{Credentials: testCredentials{}, Sides: reset}, conv, drepo.PendingSelection{Fusion: &next}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if len(reset.leads) != tc.resets {
 				t.Fatalf("resets = %v, want %d", reset.leads, tc.resets)
 			}
-			if tc.resets == 1 && reset.leads[0] != "lead" {
-				t.Fatalf("reset lead = %q", reset.leads[0])
+			if tc.resets == 2 && (reset.leads[0] != "lead:sidekick" || reset.leads[1] != "lead:critic") {
+				t.Fatalf("reset detaches = %v, want the lead's two roles", reset.leads)
 			}
-			retained := conv.RetainedSidekick()
+			retained := conv.RetainedSide(enum.RoomSidekick)
 			if tc.resets == 0 {
 				if !retained.IsZero() {
 					t.Fatalf("same-fusion retained pointer = %+v, want none", retained)
 				}
-			} else if retained.ID() != "side" || !retained.ExpiresAt().Equal(valueobject.SidekickRetentionDeadline(detachedAt)) {
+			} else if retained.ID() != "side" || !retained.ExpiresAt().Equal(valueobject.SideRetentionDeadline(detachedAt)) {
 				t.Fatalf("retained pointer = %+v, want side through the detach deadline", retained)
 			}
 		})
@@ -329,14 +402,14 @@ func TestPendingFusionChangeResetsOnlyAChangedFusionSidekick(t *testing.T) {
 
 // Without the lifecycle dependency the pick fails rather than silently keeping
 // a sidekick of the old fusion.
-func TestPendingFusionChangeRequiresSidekickLifecycle(t *testing.T) {
+func TestPendingFusionChangeRequiresSideLifecycle(t *testing.T) {
 	conv := seedRoom(t, repoconversation.NewConversationRepository(t.TempDir()), "lead", "hi")
 	if err := conv.SetFusion("fusion_old"); err != nil {
 		t.Fatal(err)
 	}
 	next := "fusion_new"
 	err := ApplyPendingSelection(t.Context(), Deps{Credentials: testCredentials{}}, conv, drepo.PendingSelection{Fusion: &next}, nil)
-	if err == nil || !strings.Contains(err.Error(), "old sidekick") {
+	if err == nil || !strings.Contains(err.Error(), "old side rooms") {
 		t.Fatalf("err = %v, want the reset failure", err)
 	}
 }
@@ -468,7 +541,7 @@ func TestSidekickRunsItsFusionsSideOptionsOverAgentDefaults(t *testing.T) {
 	if err := side.SetAgentOption("effort", "high"); err != nil {
 		t.Fatal(err)
 	}
-	if err := side.SetSidekickOf("lead"); err != nil {
+	if err := side.SetSideOf(enum.RoomSidekick, "lead"); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.Convs.Save(t.Context(), side); err != nil {
@@ -541,7 +614,7 @@ func TestFreshSendBindsTheFusionLeadRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rooms) != 1 || rooms[0].SidekickOf != "" {
+	if len(rooms) != 1 || rooms[0].Marks.SidekickOf != "" {
 		t.Fatalf("rooms = %+v, want the one lead room and no sidekick", rooms)
 	}
 }
@@ -939,18 +1012,97 @@ func TestDeletedFusionReconcileReportsDetachThenLeadSaveFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	detachedAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
-	sidekicks := &sidekickResetSpy{info: drepo.ConversationInfo{ID: "side", SidekickDetachedAt: detachedAt}}
+	sides := &sideResetSpy{info: drepo.ConversationInfo{ID: "side", SideDetachedAt: detachedAt}}
 	d := Deps{
 		Credentials: testCredentials{},
 		Convs:       failSaveConvs{Conversation: base, err: errors.New("sqlite locked")},
 		Fusions:     &memFusions{m: map[string]*aggregate.Fusion{}},
-		Sidekicks:   sidekicks,
+		Sides:       sides,
 	}
-	err := d.reconcileDeletedFusion(t.Context(), conv)
-	if err == nil || !strings.Contains(err.Error(), "old sidekick detached but the lead state could not be saved") {
+	err := d.reconcileFusion(t.Context(), conv)
+	if err == nil || !strings.Contains(err.Error(), "old side detached but the lead state could not be saved") {
 		t.Fatalf("reconcile err=%v, want distinct partial mutation", err)
 	}
-	if len(sidekicks.leads) != 1 || sidekicks.leads[0] != "lead" {
-		t.Fatalf("detaches = %v, want lead once before the failed save", sidekicks.leads)
+	if len(sides.leads) != 2 || sides.leads[0] != "lead:sidekick" || sides.leads[1] != "lead:critic" {
+		t.Fatalf("detaches = %v, want the lead's two roles before the failed save", sides.leads)
+	}
+}
+
+// A fresh sidekick's first send claims its marks where the sandbox mark is
+// claimed, ahead of the turn: the request that turn renders is the one a
+// room already carrying the mark produces — same head, same wire tools,
+// same model and effort.
+func TestFreshSidekickFirstTurnSeesItsMarks(t *testing.T) {
+	seedLead := func(t *testing.T, d Deps) {
+		t.Helper()
+		lead := seedRoom(t, d.Convs, "lead", "plan the work")
+		if err := lead.SetFusion("fusion_t"); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.Convs.Save(t.Context(), lead); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deps := func(t *testing.T) (Deps, *selectionSpy) {
+		t.Helper()
+		spy := &selectionSpy{}
+		d := hydrationDeps(t, spy)
+		d.Fusions = &memFusions{m: map[string]*aggregate.Fusion{}}
+		fusionWith(t, d.Fusions.(*memFusions), providerSide(t, enum.EffortLow), providerSide(t, enum.EffortMax))
+		seedLead(t, d)
+		return d, spy
+	}
+	wireOf := func(t *testing.T, d Deps) string {
+		t.Helper()
+		conv, err := d.Convs.Load(t.Context(), "room")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return wireJSON(roomToolSchemas(t.Context(), conv, EnvironmentBundle{}, mustSummaryTool(t), false).wire)
+	}
+
+	// The fresh room: the sidekick mark arrives with the send.
+	dFresh, spyFresh := deps(t)
+	if err := sendFresh(t, dFresh, "room", "gw1", "m1", SendOptions{Marks: valueobject.RoomMarks{SidekickOf: "lead"}}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := dFresh.Convs.Info(t.Context(), "room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Marks.SidekickOf != "lead" {
+		t.Fatalf("stored marks = %+v, want the sidekick mark", info.Marks)
+	}
+
+	// The same room state reached the old way: the mark set before the send.
+	dMarked, spyMarked := deps(t)
+	marked := seedRoom(t, dMarked.Convs, "room", "do it")
+	if err := marked.SetSideOf(enum.RoomSidekick, "lead"); err != nil {
+		t.Fatal(err)
+	}
+	if err := dMarked.Convs.Save(t.Context(), marked); err != nil {
+		t.Fatal(err)
+	}
+	if err := sendInRoom(t, dMarked, "room", SendOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(spyFresh.prompts) != 1 || len(spyMarked.prompts) != 1 {
+		t.Fatalf("prompts = %d and %d, want one request each", len(spyFresh.prompts), len(spyMarked.prompts))
+	}
+	if spyFresh.prompts[0] != spyMarked.prompts[0] {
+		t.Fatalf("first-turn heads differ:\nfresh:  %q\nmarked: %q", spyFresh.prompts[0], spyMarked.prompts[0])
+	}
+	if !strings.Contains(spyFresh.prompts[0], "you are the sidekick") {
+		t.Fatalf("head lacks the sidekick doctrine: %q", spyFresh.prompts[0][:200])
+	}
+	if wireOf(t, dFresh) != wireOf(t, dMarked) {
+		t.Fatal("first-turn wire tools differ between fresh-marked and pre-marked sidekick")
+	}
+	if len(spyFresh.efforts) != 1 || spyFresh.efforts[0] != enum.EffortMax || spyMarked.efforts[0] != enum.EffortMax {
+		t.Fatalf("efforts = %v and %v, want the sidekick side's max on both", spyFresh.efforts, spyMarked.efforts)
+	}
+	if spyFresh.models[0] != spyMarked.models[0] {
+		t.Fatalf("models = %q and %q", spyFresh.models[0], spyMarked.models[0])
 	}
 }

@@ -933,10 +933,6 @@ func (s *server) prompt(id json.RawMessage, sessionID string, prompt []struct {
 		s.fsDemo(id, sessionID)
 		return
 	}
-	if strings.Contains(text.String(), "critic-readonly-probe") {
-		s.criticReadOnlyDemo(id, sessionID)
-		return
-	}
 	if strings.Contains(text.String(), "Hand off the proof task to the sidekick, then read its room journal before finishing this turn.") {
 		s.fusionProofDemo(id, sessionID)
 		return
@@ -976,6 +972,10 @@ func (s *server) prompt(id json.RawMessage, sessionID string, prompt []struct {
 	}
 	if strings.Contains(text.String(), "after-tools-permission") {
 		s.permissionDemo(id, sessionID, cancel)
+		return
+	}
+	if strings.Contains(text.String(), "learned-skill-e2e") {
+		s.learnedSkillDemo(id, sessionID)
 		return
 	}
 	if strings.Contains(text.String(), "info-demo") {
@@ -1819,21 +1819,33 @@ func (s *server) fusionProofDemo(id json.RawMessage, sessionID string) {
 	s.respond(id, map[string]any{"stopReason": "end_turn"})
 }
 
-// criticReadOnlyDemo is the fusion critic's read-only probe: the session
-// tries to write a file and to start a command, reports whether both were
-// refused, and names the mode the session runs in — so a test can prove the
-// read-only pick landed and the session stayed read-only.
-func (s *server) criticReadOnlyDemo(id json.RawMessage, sessionID string) {
+// learnedSkillDemo writes e2e-acp/SKILL.md through the client's
+// fs/write_text_file into the session's first additional directory (the
+// learned-skills folder), then patches it, to exercise the client-side file
+// surface end to end.
+func (s *server) learnedSkillDemo(id json.RawMessage, sessionID string) {
 	s.mu.Lock()
-	cwd := s.cwd
-	mode, _ := s.values["mode"].(string)
+	dirs := append([]string(nil), s.sessionDirs[sessionID]...)
 	s.mu.Unlock()
-	writePath := filepath.Join(cwd, "critic-write.txt")
-	write := s.callClient("fs/write_text_file", map[string]any{"sessionId": sessionID, "path": writePath, "content": "should not be written"})
-	exe, _ := os.Executable()
-	term := s.callClient("terminal/create", map[string]any{"sessionId": sessionID, "command": exe, "args": []string{"--emit-terminal-demo"}})
-	_, statErr := os.Stat(writePath)
-	s.chunk(fmt.Sprintf("mode: %s write-refused: %v file-exists: %v terminal-refused: %v", mode, write == nil, statErr == nil, term == nil))
+	root := s.cwd
+	for _, d := range dirs {
+		if filepath.Base(d) == "skills" {
+			root = d
+			break
+		}
+	}
+	if root == s.cwd && len(dirs) > 0 {
+		root = dirs[len(dirs)-1]
+	}
+	path := filepath.Join(root, "e2e-acp", "SKILL.md")
+	body := "---\nname: e2e-acp\ndescription: E2E ACP learned skill.\n---\n\n# e2e-acp\n\nfirst\n"
+	if raw := s.callClient("fs/write_text_file", map[string]any{"sessionId": sessionID, "path": path, "content": body}); raw == nil {
+		s.chunk("learned-skill write refused")
+	} else {
+		patched := strings.Replace(body, "first", "patched", 1)
+		s.callClient("fs/write_text_file", map[string]any{"sessionId": sessionID, "path": path, "content": patched})
+		s.chunk("learned-skill written+patched " + path)
+	}
 	s.respond(id, map[string]any{"stopReason": "end_turn"})
 }
 

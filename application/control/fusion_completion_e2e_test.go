@@ -1,12 +1,15 @@
 package appcontrol
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -120,7 +123,7 @@ func checkSidekickWaitReadEndToEnd(t *testing.T, publisherFirst bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := side.SetSidekickOf("c_lead"); err != nil {
+	if err := side.SetSideOf(enum.RoomSidekick, "c_lead"); err != nil {
 		t.Fatal(err)
 	}
 	if err := convs.Save(ctx, side); err != nil {
@@ -146,13 +149,13 @@ func checkSidekickWaitReadEndToEnd(t *testing.T, publisherFirst bool) {
 	app := New(ctx, convApp, hub, nil, convApp, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	app.UseFusions(nil, convApp)
 	published := make(chan struct{}, 1)
-	app.UseSidekickCompletions(func(room string, completion dservice.Completion) {
+	app.UseSideCompletions(func(room string, completion dservice.Completion) {
 		convApp.OnCompletion(room, completion)
 		published <- struct{}{}
 	}, convApp.AcknowledgeCompletions)
 	publish := func(fact valueobject.TurnFact) {
 		t.Helper()
-		app.SidekickSettled("c_side", valueobject.TurnOrigin{}, nil, fact)
+		app.SideSettled("c_side", valueobject.TurnOrigin{}, nil, fact)
 		select {
 		case <-published:
 		case <-time.After(5 * time.Second):
@@ -178,7 +181,7 @@ func checkSidekickWaitReadEndToEnd(t *testing.T, publisherFirst bool) {
 	_, seal, turnID := hub.Open("c_side", "send", valueobject.TurnOrigin{})
 	seq := 1
 	fact := sidekickFact(turnID, &seq)
-	fact.SidekickReportID = report.ID()
+	fact.HandoffReportID = report.ID()
 	if !hub.PublishTurnFact(turnID, fact) {
 		t.Fatal("the sidekick journal did not accept the finished fact")
 	}
@@ -194,7 +197,7 @@ func checkSidekickWaitReadEndToEnd(t *testing.T, publisherFirst bool) {
 	// The lead's wait returns that same report — reportSeq 1 is the
 	// assistant line's index in the sidekick's history — and marks the
 	// parked record read.
-	out, err := app.awaitReport(ctx, "c_lead", "c_side", 0, time.Minute, false)
+	out, err := app.awaitReport(ctx, "c_lead", enum.RoomSidekick, "c_side", 0, time.Minute, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -378,7 +381,7 @@ func newBrokenOffRig(t *testing.T) *brokenOffRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := side.SetSidekickOf("c_lead"); err != nil {
+	if err := side.SetSideOf(enum.RoomSidekick, "c_lead"); err != nil {
 		t.Fatal(err)
 	}
 	side.SetProviderID("gw2")
@@ -395,12 +398,12 @@ func newBrokenOffRig(t *testing.T) *brokenOffRig {
 	app := New(ctx, convApp, hub, nil, convApp, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	app.UseFusions(nil, convApp)
 	publish := make(chan struct{})
-	app.UseSidekickCompletions(func(room string, completion dservice.Completion) {
+	app.UseSideCompletions(func(room string, completion dservice.Completion) {
 		<-publish
 		convApp.OnCompletion(room, completion)
 	}, convApp.AcknowledgeCompletions)
 	hub.OnFinished(func(convID string, _ string, origin valueobject.TurnOrigin, _ bool, err error, fact valueobject.TurnFact) {
-		app.SidekickSettled(convID, origin, err, fact)
+		app.SideSettled(convID, origin, err, fact)
 	})
 
 	return &brokenOffRig{
@@ -453,7 +456,7 @@ func (r *brokenOffRig) runBrokenOffSidekick(t *testing.T) (before, reportSeq int
 	deadline := time.Now().Add(15 * time.Second)
 	for {
 		fact := r.hub.LastFinishedTurn("c_side")
-		if fact.SidekickTurnID != "" {
+		if fact.HandoffTurnID != "" {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -553,7 +556,7 @@ func checkBrokenOffWait(t *testing.T, publisherFirst bool) {
 	// The lead's wait returns the broken-off run's partial report and marks
 	// the parked record read — the same occurrence, whichever side published
 	// first.
-	out, err := rig.app.awaitReport(ctx, "c_lead", "c_side", before, time.Minute, false)
+	out, err := rig.app.awaitReport(ctx, "c_lead", enum.RoomSidekick, "c_side", before, time.Minute, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -647,4 +650,229 @@ func TestSidekickBrokenOffRunUnread(t *testing.T) {
 	if len(pending) != 0 {
 		t.Fatalf("the wake left the record pending: %+v", pending)
 	}
+}
+
+// criticRig is the critic's end-to-end stage: the real conversation app,
+// store, queue, and turn path, with the fusion's critic bound to a
+// recording provider. requests keeps every body the critic's provider
+// received, in order.
+type criticRig struct {
+	app     *App
+	convApp *appconversation.ConversationApp
+	convs   *repoconversation.ConversationRepository
+	mu      sync.Mutex
+	bodies  [][]byte
+}
+
+func (r *criticRig) requests() [][]byte {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([][]byte(nil), r.bodies...)
+}
+
+// newCriticRig wires a lead that fronts a fusion whose only exercised side
+// is the critic, on criticRoom's room mode, bound to gw2/m2.
+func newCriticRig(t *testing.T, room enum.CriticRoom) *criticRig {
+	t.Helper()
+	ctx := t.Context()
+
+	rig := &criticRig{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		rig.mu.Lock()
+		rig.bodies = append(rig.bodies, raw)
+		rig.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{
+				"message":       map[string]any{"role": "assistant", "content": "the critique"},
+				"finish_reason": "stop",
+			}},
+			"usage": map[string]any{"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+		})
+	}))
+	t.Cleanup(srv.Close)
+
+	prov, err := aggregate.NewProvider("gw2", "stub-critic", srv.URL, enum.StyleCompletion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prov.SetCredential(valueobject.NewAPIKeyCredential("sk-test"))
+	prov.DisableStream()
+	model, _ := entity.NewModel("m2")
+	prov.SetModels([]entity.Model{model})
+
+	secrets, err := reposecret.New(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { secrets.Close() })
+	providers := repoprovider.NewProviderRepository(t.TempDir(), secrets)
+	if err := providers.Save(ctx, &prov); err != nil {
+		t.Fatal(err)
+	}
+	convs := repoconversation.NewConversationRepository(t.TempDir())
+	convApp := appconversation.New(
+		convs, providers,
+		map[enum.Environment]appjob.EnvironmentDriver{enum.EnvironmentLocal: appjob.EnvironmentBundle{
+			WorkspaceStore: repoworkspace.NewLocal(),
+			Services:       map[enum.Style]dservice.TextModelService{enum.StyleCompletion: textcompletion.New(coretext.Options{})},
+		}},
+		config.NewConfig(), nil, "", nil, nil,
+		appconversation.WithCredentials(e2eCredentials{}),
+	)
+	t.Cleanup(func() {
+		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = convApp.Shutdown(shutdown)
+	})
+
+	leadRuntime, _ := valueobject.NewHarnessBinding("gw1", "m1")
+	leadSide, _ := valueobject.NewFusionSide(leadRuntime, "", nil)
+	sideRuntime, _ := valueobject.NewAgentBinding("codex", "gpt-x")
+	sidekick, _ := valueobject.NewFusionSide(sideRuntime, "", nil)
+	criticRuntime, err := valueobject.NewHarnessBinding("gw2", "m2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	critic, err := valueobject.NewFusionSide(criticRuntime, "high", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := aggregate.NewFusion("fusion_critic", "Critic Pair", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SetPair(leadSide, sidekick); err != nil {
+		t.Fatal(err)
+	}
+	f.SetCritic(critic)
+	if err := f.SetCriticRoom(room); err != nil {
+		t.Fatal(err)
+	}
+
+	lead, err := aggregate.NewConversation("c_lead")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lead.SetFusion(f.ID()); err != nil {
+		t.Fatal(err)
+	}
+	if err := lead.SetLabel("otter"); err != nil {
+		t.Fatal(err)
+	}
+	lead.SetTitle("Planner")
+	if err := convs.Save(ctx, lead); err != nil {
+		t.Fatal(err)
+	}
+
+	hub := wsconversation.NewHub(ctx, convApp)
+	t.Cleanup(hub.Shutdown)
+	convApp.UseTurnSurface(hub)
+	app := New(ctx, convApp, hub, nil, convApp, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	app.UseFusions(fakeFusions{f: f}, convApp)
+	app.UseSideCompletions(convApp.OnCompletion, convApp.AcknowledgeCompletions)
+	hub.OnFinished(func(convID string, _ string, origin valueobject.TurnOrigin, _ bool, err error, fact valueobject.TurnFact) {
+		app.SideSettled(convID, origin, err, fact)
+	})
+	rig.app, rig.convApp, rig.convs = app, convApp, convs
+	return rig
+}
+
+// criticRoomID is the lead's live critic room id.
+func (r *criticRig) criticRoomID(t *testing.T) string {
+	t.Helper()
+	info, ok, err := r.convApp.SideRoom(t.Context(), "c_lead", enum.RoomCritic)
+	if err != nil || !ok {
+		t.Fatalf("no critic room: ok=%v err=%v", ok, err)
+	}
+	return info.ID
+}
+
+// requestWith returns the recorded provider body carrying needle — the
+// turn request that ran that brief.
+func (r *criticRig) requestWith(t *testing.T, needle string) []byte {
+	t.Helper()
+	for _, b := range r.requests() {
+		if bytes.Contains(b, []byte(needle)) {
+			return b
+		}
+	}
+	t.Fatalf("no provider request carried %q; bodies = %d", needle, len(r.requests()))
+	return nil
+}
+
+// review hands the critic a checkpointed brief and waits for its critique.
+func (r *criticRig) review(t *testing.T, brief, checkpoint string) map[string]any {
+	t.Helper()
+	out, err := r.app.HandOff(t.Context(), "c_lead", enum.RoomCritic,
+		HandoffInput{Message: brief, Checkpoint: checkpoint}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out["status"] != "completed" {
+		t.Fatalf("review %q: %v", brief, out)
+	}
+	return out
+}
+
+// Two reviews on the real turn path: the room mode decides what the second
+// request carries. new empties the thread first — the provider's second
+// request holds nothing of the first review — while reuse keeps it, and
+// the room id never changes.
+func TestCriticRoomEndToEnd(t *testing.T) {
+	t.Run("new", func(t *testing.T) {
+		rig := newCriticRig(t, enum.CriticRoomNew)
+		rig.review(t, "review the plan", "plan")
+		room := rig.criticRoomID(t)
+		rig.review(t, "review the result", "result")
+		if got := rig.criticRoomID(t); got != room {
+			t.Fatalf("the room changed: %s then %s", room, got)
+		}
+		second := rig.requestWith(t, "review the result")
+		if bytes.Contains(second, []byte("review the plan")) {
+			t.Fatal("the second request still carries the first review")
+		}
+		if !bytes.Contains(second, []byte("review the result")) {
+			t.Fatal("the second request lacks its own brief")
+		}
+	})
+
+	t.Run("reuse", func(t *testing.T) {
+		rig := newCriticRig(t, enum.CriticRoomReuse)
+		rig.review(t, "review the plan", "plan")
+		room := rig.criticRoomID(t)
+		rig.review(t, "review the result", "result")
+		if got := rig.criticRoomID(t); got != room {
+			t.Fatalf("the room changed: %s then %s", room, got)
+		}
+		second := rig.requestWith(t, "review the result")
+		if !bytes.Contains(second, []byte("review the plan")) {
+			t.Fatal("reuse dropped the first review from the second request")
+		}
+	})
+
+	// wait:false lands the brief and returns running; critic_wait then
+	// collects the same critique the blocking call would have.
+	t.Run("wait false then critic_wait", func(t *testing.T) {
+		rig := newCriticRig(t, enum.CriticRoomReuse)
+		wait := false
+		out, err := rig.app.HandOff(t.Context(), "c_lead", enum.RoomCritic,
+			HandoffInput{Message: "review the plan", Checkpoint: "plan", Wait: &wait}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out["status"] != "running" || out["delivery"] != "opened" {
+			t.Fatalf("wait:false out = %v", out)
+		}
+		again, err := rig.app.AwaitHandoff(t.Context(), "c_lead", enum.RoomCritic, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if again["status"] != "completed" {
+			t.Fatalf("critic_wait = %v", again)
+		}
+		if critique, _ := again["critique"].(string); !strings.Contains(critique, "the critique") {
+			t.Fatalf("critique = %q", critique)
+		}
+	})
 }

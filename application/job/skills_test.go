@@ -10,6 +10,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
@@ -29,14 +30,14 @@ func (s *skillDiscovery) Execute(ctx context.Context, _ entity.ToolCall, _ dserv
 	return dservice.ToolResult{Text: s.text}, s.err
 }
 
-func skillsDriver(t *testing.T) (EnvironmentBundle, *skillDiscovery) {
+func skillsDriver(t *testing.T, store drepo.Skills) (EnvironmentBundle, *skillDiscovery) {
 	t.Helper()
 	schema, err := valueobject.NewToolSchema("skills", "catalog", nil, true, enum.ToolPermissionGeneral)
 	if err != nil {
 		t.Fatal(err)
 	}
 	discovery := &skillDiscovery{schema: schema, text: `{"skills":[{"name":"fixture","description":"Fixture"}]}`}
-	return EnvironmentBundle{DefaultRoot: "/workspace", Tools: map[string]dservice.Tool{"skills": discovery}}, discovery
+	return EnvironmentBundle{DefaultRoot: "/workspace", SkillCatalog: store, Tools: map[string]dservice.Tool{"skills": discovery}}, discovery
 }
 
 // The provider reads the skills catalog inside the committed head from
@@ -49,10 +50,9 @@ func TestRunTurnCarriesSkillsCatalogInTheHead(t *testing.T) {
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
-		Skills:      store,
 	}
 	conv := seedRoom(t, d.Convs, "skills-room", "go")
-	driver, _ := skillsDriver(t)
+	driver, _ := skillsDriver(t, store)
 	svc := &skillsSeeingService{t: t}
 	for turn := range 3 {
 		if turn > 0 {
@@ -95,7 +95,7 @@ func TestAgentCanCallSkillsCatalogAfterHydration(t *testing.T) {
 		Config: config.ConversationConfig{MaxTurnStep: 4},
 	}
 	conv := seedRoom(t, d.Convs, "skills-agent-call", "find a skill")
-	driver, discovery := skillsDriver(t)
+	driver, discovery := skillsDriver(t, nil)
 	svc := &skillsCallingService{t: t}
 	if err := d.runTurn(t.Context(), conv.ID(), conv, driver, nil, entity.Model{}, svc, nil, nil, valueobject.TurnOrigin{}); err != nil {
 		t.Fatal(err)
@@ -183,10 +183,9 @@ func TestSkillsHeadSurvivesCompaction(t *testing.T) {
 				SummaryTool: mustSummaryTool(t),
 				Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 				Config:      config.ConversationConfig{MaxTurnStep: 4, CompactBudgetPct: 100, CompactKeepTail: 1},
-				Skills:      store,
 			}
 			conv := seedRoom(t, d.Convs, "skills-fold", "go")
-			driver, _ := skillsDriver(t)
+			driver, _ := skillsDriver(t, store)
 			schema, _ := valueobject.NewToolSchema("push", "test tool", nil, true, enum.ToolPermissionAgent)
 			driver.Tools["push"] = fatTool{schema: schema}
 			model := entity.Model{}

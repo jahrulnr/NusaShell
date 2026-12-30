@@ -7,13 +7,10 @@ import (
 	"strings"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
-
-// FusionTools are the lead's tools for its sidekick, as the model runtime
-// names them. Only a room that leads a fusion is offered them.
-var FusionTools = []string{dservice.ToolSidekick, dservice.ToolSidekickWait, dservice.ToolSidekickStop, dservice.ToolSidekickAnswer}
 
 // Built-in conversation writes offered only to the resident room. The
 // control use cases recheck residency at execution.
@@ -23,67 +20,117 @@ const (
 	conversationDeleteProjectTool = "conversation_delete_project"
 )
 
-// DetachSidekickForFusionChange retires the sidekick a fusion change leaves
-// behind while keeping its files readable for the retention window. The
-// sidekick's context belongs to the fusion that opened it, not to whatever
-// fusion the room picks next; keeping it live would silently answer as the
-// new fusion while running the old one. Re-picking the same fusion is not a
-// change and keeps the context.
-func DetachSidekickForFusionChange(ctx context.Context, d Deps, conv *aggregate.Conversation, before, after string) error {
+// DetachSidesForFusionChange retires every side room a fusion change
+// leaves behind while keeping its files readable for the retention
+// window. A side room's context belongs to the fusion that opened it, not
+// to whatever fusion the lead picks next; keeping it live would silently
+// answer as the new fusion while running the old one. Re-picking the same
+// fusion is not a change and keeps the context.
+func DetachSidesForFusionChange(ctx context.Context, d Deps, conv *aggregate.Conversation, before, after string) error {
 	if before == after {
 		return nil
 	}
-	if d.Sidekicks == nil {
-		return fmt.Errorf("fusion sidekick lifecycle is unavailable")
+	return d.detachSides(ctx, conv, enum.SideRoles())
+}
+
+// detachSides retires the lead's side rooms of roles and records on the
+// lead where each one stays readable. A role without a room is skipped.
+func (d Deps) detachSides(ctx context.Context, conv *aggregate.Conversation, roles []enum.RoomRole) error {
+	if d.Sides == nil {
+		return fmt.Errorf("fusion side lifecycle is unavailable")
 	}
-	info, err := d.Sidekicks.DetachSidekick(ctx, conv.ID())
+	for _, role := range roles {
+		info, err := d.Sides.DetachSide(ctx, conv.ID(), role)
+		if err != nil {
+			return err
+		}
+		if info.ID != "" && !info.SideDetachedAt.IsZero() {
+			if err := conv.SetRetainedSide(role, info.ID, valueobject.SideRetentionDeadline(info.SideDetachedAt)); err != nil {
+				return fmt.Errorf("old %s detached but the lead's retained pointer is invalid: %w", role, err)
+			}
+		}
+	}
+	return nil
+}
+
+// reconcileFusion brings a lead in line with its fusion as it is now, on a
+// job path: the owner can take a side out of the fusion, or delete it, while
+// the lead is idle. A side the fusion no longer has leaves the lead; a
+// deleted fusion takes every side and the lead's own pick with it. Rendering
+// paths only read the fusion role; this worker-owned step is what commits
+// the change on the lead aggregate.
+func (d Deps) reconcileFusion(ctx context.Context, conv *aggregate.Conversation) error {
+	if conv.LedFusion() == "" || d.Fusions == nil {
+		return nil
+	}
+	f, err := d.roomFusion(ctx, conv.FusionID(), conv.Marks())
 	if err != nil {
 		return err
 	}
-	if info.ID != "" && !info.SidekickDetachedAt.IsZero() {
-		if err := conv.SetRetainedSidekick(info.ID, valueobject.SidekickRetentionDeadline(info.SidekickDetachedAt)); err != nil {
-			return fmt.Errorf("old sidekick detached but the lead's retained pointer is invalid: %w", err)
+	gone := enum.SideRoles()
+	if f != nil {
+		gone = nil
+		for _, role := range enum.SideRoles() {
+			if _, has := f.Side(role); has {
+				continue
+			}
+			_, live, err := d.Convs.SideRoom(ctx, conv.ID(), role)
+			if err != nil {
+				return err
+			}
+			if live {
+				gone = append(gone, role)
+			}
 		}
+		if len(gone) == 0 {
+			return nil
+		}
+	}
+	before := retainedSidesSnapshot(conv)
+	if err := d.detachSides(ctx, conv, gone); err != nil {
+		return err
+	}
+	if f == nil {
+		if err := conv.SetFusion(""); err != nil {
+			return fmt.Errorf("old side detached but the dead fusion could not be cleared: %w", err)
+		}
+	}
+	if err := d.Convs.Save(ctx, conv); err != nil {
+		if !retainedSidesEqual(conv, before) {
+			return fmt.Errorf("old side detached but the lead state could not be saved: %w", err)
+		}
+		return err
 	}
 	return nil
 }
 
-// reconcileDeletedFusion runs the deleted-fusion lifecycle on a job path.
-// Rendering paths only read the fusion role; this worker-owned reconciliation
-// is what detaches the old sidekick, clears the dead fusion, and commits both
-// facts on the lead aggregate.
-func (d Deps) reconcileDeletedFusion(ctx context.Context, conv *aggregate.Conversation) error {
-	if conv.FusionID() == "" || conv.SidekickOf() != "" || d.Fusions == nil {
-		return nil
+// retainedSidesSnapshot copies the lead's retained side pointers so a
+// failed save can tell whether a detach committed before it.
+func retainedSidesSnapshot(conv *aggregate.Conversation) map[enum.RoomRole]valueobject.RetainedSide {
+	out := make(map[enum.RoomRole]valueobject.RetainedSide, len(enum.SideRoles()))
+	for _, role := range enum.SideRoles() {
+		out[role] = conv.RetainedSide(role)
 	}
-	f, _, err := d.roomFusion(ctx, conv.FusionID(), conv.SidekickOf())
-	if err != nil || f != nil {
-		return err
-	}
-	before := conv.RetainedSidekick()
-	if err := DetachSidekickForFusionChange(ctx, d, conv, conv.FusionID(), ""); err != nil {
-		return err
-	}
-	if err := conv.SetFusion(""); err != nil {
-		return fmt.Errorf("old sidekick detached but the dead fusion could not be cleared: %w", err)
-	}
-	if err := d.Convs.Save(ctx, conv); err != nil {
-		if conv.RetainedSidekick() != before {
-			return fmt.Errorf("old sidekick detached but the lead state could not be saved: %w", err)
+	return out
+}
+
+func retainedSidesEqual(conv *aggregate.Conversation, before map[enum.RoomRole]valueobject.RetainedSide) bool {
+	for role, was := range before {
+		if conv.RetainedSide(role) != was {
+			return false
 		}
-		return err
 	}
-	return nil
+	return true
 }
 
 // FusionHasCritic reports whether the room leads a fusion that has a
-// critic: the critic tool is offered only then. A room outside a fusion, a
-// sidekick room, and a fusion deleted or unreadable answer false.
+// critic: the critic tools are offered only then. A room outside a fusion, a
+// side room, and a fusion deleted or unreadable answer false.
 func (d Deps) FusionHasCritic(ctx context.Context, conv *aggregate.Conversation) bool {
-	if conv == nil || conv.FusionID() == "" || conv.SidekickOf() != "" || d.Fusions == nil {
+	if conv == nil || conv.LedFusion() == "" || d.Fusions == nil {
 		return false
 	}
-	f, _, err := d.roomFusion(ctx, conv.FusionID(), conv.SidekickOf())
+	f, err := d.roomFusion(ctx, conv.FusionID(), conv.Marks())
 	if err != nil || f == nil {
 		return false
 	}
@@ -100,16 +147,17 @@ func (d Deps) FusionHasCritic(ctx context.Context, conv *aggregate.Conversation)
 // hasCritic says whether the room's fusion has a critic: the critic tool
 // is offered to a lead only, and only then.
 func roomAdmitsTool(conv *aggregate.Conversation, s valueobject.ToolSchema, hasCritic bool) bool {
-	if conv.FusionID() == "" && slices.Contains(FusionTools, s.Name()) {
-		return false
-	}
-	if s.Name() == dservice.ToolCritic && (!hasCritic || conv.FusionID() == "" || conv.SidekickOf() != "") {
-		return false
+	if role, isSide := dservice.SideOfTool(s.Name()); isSide {
+		// A side's tools are its lead's: the room must lead a fusion, and
+		// the critic's pair only while that fusion has a critic.
+		if conv.LedFusion() == "" || (role == enum.RoomCritic && !hasCritic) {
+			return false
+		}
 	}
 	if s.Name() == dservice.ToolAskOwner {
 		return false
 	}
-	if !conv.Resident() && (s.Name() == conversationDeleteTool || s.Name() == conversationEditProjectTool ||
+	if !conv.Role().ManagesThreads() && (s.Name() == conversationDeleteTool || s.Name() == conversationEditProjectTool ||
 		s.Name() == conversationDeleteProjectTool) {
 		return false
 	}
@@ -140,9 +188,9 @@ func RoomTools(conv *aggregate.Conversation, driver EnvironmentDriver, hasCritic
 	})
 	// Deferred built-in families: a member of an inactive family leaves
 	// the core list here and rejoins — in table order, members in driver
-	// order — once the room activated the family. The resident room's
-	// chat exemption is decided inside deferredFamily.
-	resident := conv.Resident()
+	// order — once the room activated the family. The chat exemption is
+	// decided inside deferredFamily.
+	role := conv.Role()
 	active := make(map[string]bool, len(conv.ToolFamilies()))
 	for _, name := range conv.ToolFamilies() {
 		active[name] = true
@@ -150,7 +198,7 @@ func RoomTools(conv *aggregate.Conversation, driver EnvironmentDriver, hasCritic
 	familyTools := map[string][]valueobject.ToolSchema{}
 	kept := make([]valueobject.ToolSchema, 0, len(all))
 	for _, s := range all {
-		if fam := deferredFamily(s.Name(), resident); fam != "" {
+		if fam := deferredFamily(s.Name(), role); fam != "" {
 			familyTools[fam] = append(familyTools[fam], s)
 			continue
 		}

@@ -105,7 +105,6 @@ func TestStartBossHearsFinishedTurnsInOrder(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	cfg := config.NewConfig()
 	cfg.Storage.Dir = t.TempDir()
-	cfg.Skills.Improvement = "off"
 	eng := composeTest(t, cfg, nil, filepath.Join(t.TempDir(), "config.json"), t.TempDir(), testCredentials{})
 	t.Cleanup(func() { eng.conversations.Shutdown(context.Background()); eng.logger.Close() })
 	ctx, cancel := context.WithCancel(context.Background())

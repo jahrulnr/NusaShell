@@ -43,9 +43,10 @@ project covers the background roles.
    with the switch on, its threads cannot be listed, read, searched, exported, or
    waited on through the conversation tools, NusaBoss included. From inside,
    messages, spawns, reports, and automation chains reach only rooms that are
-   themselves in a project with the switch on. The nightly pass, the learned
-   profile, and skill review leave these threads out. Global memories are not
-   written from them; project and thread memories are.
+   themselves in a project with the switch on. The nightly pass and the learned
+   profile leave these threads out. Global memories are not written from them;
+   project and thread memories are. A learned skill is read by every thread, so
+   these threads are not told to write any (#512).
 6. **Refusals.** A foreground call names the cause and the fix. A background job
    skips quietly, without a warning per attempt: search falls back to words, and
    a thread keeps a plain title.

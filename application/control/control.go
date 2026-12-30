@@ -44,7 +44,7 @@ type Rooms interface {
 	// active turn. It is metadata only and nil when no turn is recording.
 	LiveActivity(convID string) []appjob.LiveToolCall
 	// AnswerElicitation resolves an open request for input; a fusion lead
-	// answers its sidekick's through it (sidekick_answer).
+	// answers its side's through it (sidekick_answer).
 	AnswerElicitation(convID, id string, a valueobject.ElicitationAnswer) error
 	Annotate(ctx context.Context, convID string, a appconversation.Annotation) (bool, error)
 	// Environment is where the target's workspace and commands run: a path
@@ -149,20 +149,15 @@ type App struct {
 	// personas are the ones a spawned thread may run; nil refuses a named
 	// persona instead of ignoring it.
 	personas drepo.Persona
-	// fusions and sidekicks let a fusion's lead hand work to its sidekick;
-	// nil answers that fusions are unavailable. retainedSidekicks is the
-	// narrow exact-id admission for a lead reading a detached sidekick.
-	fusions           drepo.Fusion
-	sidekicks         FusionRooms
-	retainedSidekicks RetainedSidekickLookup
-	// critic runs one fusion critic review; nil answers that critic reviews
-	// are unavailable. critics holds each lead's one review — running, or
-	// finished and unread for the next call that would have joined it.
-	critic  Critic
-	critics map[string]*criticReview
-	// sidekickSink is where a sidekick's finishes report — the lead room's
+	// fusions and sides let a fusion's lead hand work to its side rooms;
+	// nil answers that fusions are unavailable. retainedSides is the
+	// narrow exact-id admission for a lead reading a detached side room.
+	fusions       drepo.Fusion
+	sides         FusionRooms
+	retainedSides RetainedSideLookup
+	// sideSink is where a side's finishes report — the lead room's
 	// completion broker; nil keeps the settlement hooks silent.
-	sidekickSink dservice.CompletionSink
+	sideSink dservice.CompletionSink
 	// completionRead drops the finishes a lead's own wait already returned,
 	// so they do not wake the room again; nil leaves every record pending.
 	completionRead func(convID string, completions []dservice.Completion)
@@ -180,14 +175,17 @@ type App struct {
 	// Settings; entries are metadata only — never message text or args.
 	activity []ActivityEntry
 	// handoffTurns marks the leads whose running turn handed work to their
-	// sidekick; TurnEnded reads and clears it.
-	handoffTurns map[string]bool
-	// sidekickLocks serializes the first-handoff check-and-open per lead;
-	// without it parallel handoffs can both see no sidekick and open two.
-	sidekickLocks map[string]*sync.Mutex
+	// sides, by role; TurnEnded reads and clears it.
+	handoffTurns map[string]map[enum.RoomRole]bool
+	// stoppedWithLead marks the side rooms whose running turn the owner's
+	// stop of the lead took down; SideSettled reads and clears it.
+	stoppedWithLead map[string]bool
+	// sideLocks serializes the first-handoff check-and-open per lead and
+	// role; without it parallel handoffs can both see no room and open two.
+	sideLocks map[sideLockKey]*sync.Mutex
 	// search adds meaning matches to Search; nil keeps word search alone.
 	search ThreadSearcher
-	// toldQuestions holds, per sidekick room, the open requests for input a
+	// toldQuestions holds, per side room, the open requests for input a
 	// lead's wait already released on, so a later wait does not end again
 	// for the same question. Entries leave once the request closes.
 	toldQuestions map[string]map[string]bool
@@ -214,7 +212,7 @@ func New(ctx context.Context, rooms Rooms, turns Turns, deleter RoomDeleter, que
 
 // OnRoomChanged registers fn to hear of a room changing outside a turn —
 // the same notice ConversationApp.OnChanged sends for the broker's own
-// writes, here for a change the control app makes: a sidekick opened or
+// writes, here for a change the control app makes: a side room opened or
 // retired here tells the lead's open tab so its handoff row refreshes.
 func (a *App) OnRoomChanged(fn func(convID string)) {
 	a.roomChanged = fn
@@ -1083,7 +1081,7 @@ func (a *App) relayOrigin(ctx context.Context, self string) *valueobject.Relay {
 		return &r
 	}
 	r := valueobject.NewRelay(self, info.Label, info.Title)
-	r.Resident = info.Resident && info.WatchOf == ""
+	r.Resident = info.Role() == enum.RoomResident
 	return &r
 }
 
@@ -1111,11 +1109,11 @@ func (a *App) resolve(ctx context.Context, ref string) (drepo.ConversationInfo, 
 
 // resolveRetained is the read/export-only resolution ladder: ordinary exact
 // ids and labels first, then — only for an unscoped caller and an exact id —
-// the original lead's retained sidekick admission. List, search, project
+// the original lead's retained side admission. List, search, project
 // export, send, and every mutation stay on the ordinary hidden path.
 func (a *App) resolveRetained(ctx context.Context, self, ref string) (drepo.ConversationInfo, error) {
 	info, err := a.resolve(ctx, ref)
-	if err == nil || apperror.As(err).StatusCode() != apperror.StatusNotFound || a.retainedSidekicks == nil {
+	if err == nil || apperror.As(err).StatusCode() != apperror.StatusNotFound || a.retainedSides == nil {
 		return info, err
 	}
 	if _, scoped := dservice.ContactAccessFrom(ctx); scoped {
@@ -1125,7 +1123,7 @@ func (a *App) resolveRetained(ctx context.Context, self, ref string) (drepo.Conv
 	if strings.HasPrefix(ref, "@") {
 		return info, err
 	}
-	return a.retainedSidekicks(ctx, self, ref)
+	return a.retainedSides(ctx, self, ref)
 }
 
 func (a *App) project(ctx context.Context, ref string) (*aggregate.Project, error) {

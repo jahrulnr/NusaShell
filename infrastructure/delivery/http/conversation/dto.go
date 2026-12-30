@@ -8,7 +8,6 @@ import (
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/internal/transport"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/mediacodec"
-	dtransport "github.com/jahrulnr/nusashell/infrastructure/delivery/transport"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
@@ -42,26 +41,25 @@ type conversationDTO struct {
 	// PersonaID is the persona the room runs; always named, "default"
 	// included.
 	PersonaID string `json:"personaId"`
-	// FusionID is the fusion the room leads; SidekickOf is the lead room a
-	// sidekick room works for. Absent = an ordinary room.
+	// FusionID is the fusion the room leads; SidekickOf and CriticOf are
+	// the lead room a side room works for, one per role. Absent = an
+	// ordinary room.
 	FusionID   string `json:"fusionId,omitempty"`
 	SidekickOf string `json:"sidekickOf,omitempty"`
-	// ReviewOf is the skill review scope a review room ran a pass for.
-	// Absent = an ordinary room; review rooms never list as threads.
-	ReviewOf string `json:"reviewOf,omitempty"`
-	// Build is the skill build a builder room exists for (#318): Source is
-	// "owner" or the nominating proposal id, Project the reference project
-	// whose folders the builder reads. Absent = an ordinary room.
-	Build *SkillBuildDTO `json:"build,omitempty"`
+	CriticOf   string `json:"criticOf,omitempty"`
+	// WatchOf is the NusaBoss room a heartbeat watch room belongs to.
+	WatchOf string `json:"watchOf,omitempty"`
 	// Sandboxed marks a room whose turns run confined to the project's
 	// folders (#395); the mark never comes off. Absent = unconfined.
 	Sandboxed bool `json:"sandboxed,omitempty"`
-	// SidekickID is a lead's sidekick room, once its first handoff opened it.
+	// SidekickID and CriticID are a lead's side rooms, once their first
+	// handoffs opened them.
 	SidekickID string `json:"sidekickId,omitempty"`
-	// SidekickFusionID is the fusion whose sidekick side this room runs: the
-	// fusion owns its runtime, effort, and options. Absent when the room is
-	// no sidekick or its fusion was deleted.
-	SidekickFusionID string `json:"sidekickFusionId,omitempty"`
+	CriticID   string `json:"criticId,omitempty"`
+	// SideFusionID is the fusion whose side this room runs: the fusion
+	// owns its runtime, effort, and options. Absent when the room is no
+	// side room or its fusion was deleted.
+	SideFusionID string `json:"sideFusionId,omitempty"`
 	// Runtime is the kind the server decided. Clients read it. They do
 	// not infer a kind from agentId. AgentID is that kind's identifier.
 	Runtime enum.Runtime `json:"runtime"`
@@ -349,28 +347,6 @@ func deref(s *string) string {
 	return *s
 }
 
-// SkillBuildDTO is a builder room's marker on the wire (#318); Outcome is
-// what its submissions came to (#484), present only on the skill builds
-// list.
-type SkillBuildDTO struct {
-	Source  string                               `json:"source"`
-	Project string                               `json:"project,omitempty"`
-	Outcome *dtransport.SkillBuildOutcomePayload `json:"outcome,omitempty"`
-}
-
-// skillBuildDTO projects the marker; a zero value stays off the wire.
-func skillBuildDTO(b valueobject.SkillBuild, o *drepo.SkillBuildOutcome) *SkillBuildDTO {
-	if b.IsZero() {
-		return nil
-	}
-	out := &SkillBuildDTO{Source: b.Source, Project: b.Project}
-	if o != nil {
-		p := dtransport.MarshalSkillBuildOutcome(*o)
-		out.Outcome = &p
-	}
-	return out
-}
-
 // autoContinueWord is the room's pick as the wire spells it: only on and
 // off override, so anything else — including an unprojected zero — reads
 // inherit, the same rule the repository applies to stored meta.
@@ -391,12 +367,13 @@ func toConversation(i drepo.ConversationInfo) conversationDTO {
 		Upstream:            i.Upstream,
 		PersonaID:           personaOf(i.PersonaID),
 		FusionID:            i.FusionID,
-		SidekickOf:          i.SidekickOf,
-		SidekickID:          i.SidekickID,
-		SidekickFusionID:    i.SidekickFusionID,
-		ReviewOf:            i.ReviewOf,
-		Build:               skillBuildDTO(i.Build, i.BuildOutcome),
-		Sandboxed:           i.Sandboxed,
+		SidekickOf:          i.Marks.SidekickOf,
+		CriticOf:            i.Marks.CriticOf,
+		WatchOf:             i.Marks.WatchOf,
+		SidekickID:          i.SideIDs[enum.RoomSidekick],
+		CriticID:            i.SideIDs[enum.RoomCritic],
+		SideFusionID:        i.SideFusionID,
+		Sandboxed:           i.Marks.Sandboxed,
 		Runtime:             i.Kind(),
 		AgentID:             i.AgentID,
 		Studio:              i.Studio.String(),
@@ -407,7 +384,7 @@ func toConversation(i drepo.ConversationInfo) conversationDTO {
 		ProjectID:           i.ProjectID,
 		AutomationRoom:      i.AutomationRoom(),
 		Pinned:              i.Pinned,
-		Resident:            i.Resident,
+		Resident:            i.Marks.Resident,
 		MemoryOff:           i.MemoryOff,
 		LocalModels:         localModelsDTO{Only: i.LocalModels.Only, Refused: i.LocalModels.Refused},
 		Label:               i.Label,
@@ -691,7 +668,7 @@ func toMessage(m entity.Message, ratings map[string]valueobject.MessageFeedback)
 			out.Event = &eventDTO{Key: e.Key, Source: e.Source, Severity: e.Severity.String(), Title: e.Title}
 		}
 		if h := m.Handoff(); h.Set() {
-			out.Handoff = &handoffDTO{Kind: h.Kind.String(), ID: h.ID, Label: h.Label, Title: h.Title}
+			out.Handoff = &handoffDTO{Kind: h.Kind.String(), ID: h.ID, Label: h.Label, Title: h.Title, Checkpoint: h.Checkpoint.String()}
 		}
 		if d := m.Dispatch(); d.Set() {
 			out.Dispatch = &d
@@ -785,10 +762,11 @@ type heartbeatDTO struct {
 
 // handoffDTO is a fusion lead's brief's provenance.
 type handoffDTO struct {
-	Kind  string `json:"kind"`
-	ID    string `json:"id,omitempty"`
-	Label string `json:"label,omitempty"`
-	Title string `json:"title,omitempty"`
+	Kind       string `json:"kind"`
+	ID         string `json:"id,omitempty"`
+	Label      string `json:"label,omitempty"`
+	Title      string `json:"title,omitempty"`
+	Checkpoint string `json:"checkpoint,omitempty"`
 }
 
 // chatDTO is a linked chat's provenance. sender is "" in a private chat.

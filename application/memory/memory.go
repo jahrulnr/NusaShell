@@ -259,7 +259,7 @@ func (a *App) place(ctx context.Context, convID string) (place, error) {
 	// (#395): what they read — webhook payloads, fetched pages — is not
 	// the owner's to learn from, so the room feeds no memory pass and
 	// keeps no memory reach of its own.
-	if info.Sandboxed {
+	if !info.FeedsMemory() {
 		return place{}, errThreadOff
 	}
 	machine, err := valueobject.MemoryMachineOf(info.Environment, info.EnvironmentTargetID)

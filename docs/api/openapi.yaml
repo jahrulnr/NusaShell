@@ -137,7 +137,7 @@ tags:
   - name: contacts
     description: Who may talk to the assistant on WhatsApp and Telegram — contacts, groups, stranger rules, and senders turned away (ADR-0015).
   - name: fusion
-    description: Fusions — a lead runtime and one persistent sidekick runtime working one thread together, with an optional read-only critic.
+    description: Fusions — a lead runtime and one persistent sidekick runtime working one thread together, with an optional critic that reviews.
   - name: browser
     description: A thread's browser - live view, annotations, saved logins, and installing one.
   - name: workspace
@@ -145,7 +145,7 @@ tags:
   - name: git
     description: Source control of a thread's folders through the host's git binary.
   - name: skills
-    description: The Skills page — learned skills, levels, deletes, and the changes the loop applied with the owner's revert.
+    description: The Skills page — the catalog's browse, detail, and the owner's delete of a learned skill or of the whole learned library.
   - name: memory
     description: Memories the owner lists and rewrites.
   - name: websearch
@@ -384,16 +384,6 @@ paths:
             `limit` combine with it; `projectId` and `channelLinked` do not
             (`400` `invalid_argument`). Any other value is
             `400` `invalid_argument`.
-        - name: skillBuilds
-          in: query
-          schema: { type: string, enum: ["true"] }
-          description: |
-            `true` answers the skill builder rooms instead — they are left
-            out of the ordinary list — through the same paged path: `q`,
-            `offset`, and `limit` apply as usual. Combining it with
-            `projectId`, `channelLinked`, or `automationRooms`
-            is `400` `invalid_argument`, and any other value is `400`
-            `invalid_argument`.
         - name: channelLinked
           in: query
           schema: { type: string, enum: ["true"] }
@@ -5276,7 +5266,7 @@ paths:
                   reason: { type: string, description: Why notifications are unavailable. }
                   sidekick:
                     type: boolean
-                    description: "`notifications.sidekick`: whether a handoff-driven turn in a sidekick or watch room may notify. Off by default; a turn the owner typed there notifies either way."
+                    description: "`notifications.sidekick`: whether a handoff-driven turn in a sidekick, critic, or watch room may notify. Off by default; a turn the owner typed there notifies either way."
                   categories:
                     type: array
                     description: Every category in render order, with its effective state under `notifications.events`.
@@ -5684,7 +5674,7 @@ paths:
         - { name: runtime, in: query, required: false, schema: { type: string, enum: [harness, agent] } }
         - { name: runtimeId, in: query, required: false, schema: { type: string }, description: Provider id or agent id. }
         - { name: model, in: query, required: false, schema: { type: string } }
-        - { name: purpose, in: query, required: false, schema: { type: string, enum: [turn, compact, keepalive, title, guard, critic, utility, image, video, speech, transcription, music] } }
+        - { name: purpose, in: query, required: false, schema: { type: string, enum: [turn, compact, keepalive, title, guard, utility, image, video, speech, transcription, music] } }
         - { name: conversation, in: query, required: false, schema: { type: string }, description: Only calls made for this room. }
       responses:
         "200":
@@ -5781,7 +5771,7 @@ paths:
         - { name: runtime, in: query, required: false, schema: { type: string, enum: [harness, agent] } }
         - { name: runtimeId, in: query, required: false, schema: { type: string }, description: Provider id or agent id. }
         - { name: model, in: query, required: false, schema: { type: string } }
-        - { name: purpose, in: query, required: false, schema: { type: string, enum: [turn, compact, keepalive, title, guard, critic, utility, image, video, speech, transcription, music] } }
+        - { name: purpose, in: query, required: false, schema: { type: string, enum: [turn, compact, keepalive, title, guard, utility, image, video, speech, transcription, music] } }
         - { name: conversation, in: query, required: false, schema: { type: string } }
         - { name: status, in: query, required: false, schema: { type: string, enum: [ok, error] } }
       responses:
@@ -6236,7 +6226,7 @@ paths:
       operationId: updateFusion
       tags: [fusion]
       summary: Rewrite a fusion
-      description: Replaces every field. A room already leading the fusion keeps the lead runtime it was bound to until the fusion is picked again; a new sidekick opens on the new sidekick, while one already opened keeps its runtime.
+      description: Replaces every field. A room already leading the fusion keeps the lead runtime it was bound to until the fusion is picked again; a sidekick or critic room already opened runs its side's new runtime from its next turn.
       requestBody:
         required: true
         content:
@@ -6256,7 +6246,7 @@ paths:
       operationId: deleteFusion
       tags: [fusion]
       summary: Delete a fusion
-      description: A room that led it runs its lead alone from its next turn, without the sidekick tools. Its sidekick leaves ordinary conversation reads and lists immediately; for 24 hours the original lead can still read or export it by exact id through the conversation tools, after which cleanup deletes it.
+      description: A room that led it runs its lead alone from its next turn, without the fusion tools. Its sidekick and critic rooms leave ordinary conversation reads and lists immediately; for 24 hours the original lead can still read or export them by exact id through the conversation tools, after which cleanup deletes them.
       responses:
         "204": { description: Deleted. }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
@@ -6628,8 +6618,9 @@ paths:
         never a JSONL stream. The 200 `state` is an opaque token binding
         the application's plan digest to the SHA-256 of the exact request
         bytes, trailing whitespace included — the confirm echoes it back
-        in `If-Match`. A room that is busy or protected answers a coded
-        `409`. A studio document keeps its binding
+        in `If-Match`. A busy or protected room still previews: `busy` is
+        true, or `warnings` says the room cannot be replaced, and the
+        confirm is what refuses. A studio document keeps its binding
         only when this install's catalog holds that provider+model pair
         serving the exported kind (`image`, `video`, `speech`, or
         `music`); a
@@ -6679,11 +6670,8 @@ paths:
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "409":
           description: >-
-            `conversation_import_protected` (the existing room belongs to
-            a live role), `conversation_import_busy` (a turn, import, or
-            open durable input holds the room — never preempted), or
-            `conversation_import_stale` (the room or its sidekick changed
-            under the plan).
+            `conversation_import_busy`: several rooms claim this one as
+            their lead, so there is no single plan to show.
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -6770,7 +6758,9 @@ paths:
           description: >-
             `conversation_import_stale` (the bytes differ from the
             previewed document, or the room changed since the preview),
-            `conversation_import_protected`, or
+            `conversation_import_protected` (the existing room is
+            NusaBoss, its heartbeat room, a fusion's sidekick or critic, or a
+            sandboxed automation's room), or
             `conversation_import_busy` — a busy room is never preempted.
           content:
             application/problem+json:
@@ -7941,25 +7931,25 @@ paths:
         "500": { $ref: "#/components/responses/Internal" }
         "503": { $ref: "#/components/responses/Unavailable" }
 
-  /api/conversations/{conversationId}/sidekick/{sidekickId}/stop:
+  /api/conversations/{conversationId}/sides/{sideId}/stop:
     parameters:
       - $ref: "#/components/parameters/ConversationId"
-      - name: sidekickId
+      - name: sideId
         in: path
         required: true
         schema: { type: string }
-        description: The sidekick room id the caller's row named — the exact attachment, so a stale row cannot stop a replacement.
+        description: The sidekick or critic room id the caller's row named — the exact attachment, so a stale row cannot stop a replacement.
     post:
-      operationId: stopSidekick
+      operationId: stopSide
       tags: [conversations]
-      summary: Stop a lead room's sidekick turn
+      summary: Stop the running turn of a lead room's sidekick or critic
       description: |
-        The owner's cancel of the sidekick's live turn — the same decision
-        the `sidekick_stop` tool runs, addressed by room id so the web
-        tray's row can stop the work it shows. `204` once the cancel is
-        accepted; the turn's own notifications carry the terminal
-        outcome. A sidekick that is not the room's current attachment
-        answers `404`; an attached one with no live turn answers `409`.
+        The owner's cancel of the live turn in the lead's sidekick or
+        critic room, addressed by room id so the web tray's row can stop
+        the work it shows. `204` once the cancel is accepted; the turn's
+        own notifications carry the terminal outcome. A room that is not
+        a current attachment answers `404`; an attached one with no live
+        turn answers `409`.
         Queued handoffs stay — only the running turn ends. Requires a
         same-origin `Origin` header.
       responses:
@@ -9256,33 +9246,22 @@ paths:
       tags: [skills]
       summary: The Skills page
       description: |
-        One page of the live catalog, joined with who may change it. `level`
-        is the row's level while the row describes the file on disk, and
-        `user` otherwise. `changed` is true exactly when `changedCause` is
-        not empty. `changedCause` is that cause: empty when the row
-        describes the file, `the loop wrote this skill's file, but the
-        change was not recorded` when those bytes are a loop write whose
-        change was not recorded, and `the skill's file changed since its
-        row was written` for any other mismatch. It does not say who
-        edited the file. `data` is one page in group order — `learned`,
-        then `owner`, then `builtin`, then `plugin`, name ascending
-        inside each group; `total` counts the rows matching `q` and
-        `group`, `catalog` the rows with no filter, and `counts` the
+        One page of the live catalog. `data` is one page in group order —
+        `learned`, then `owner`, then `builtin`, then `plugin`, name
+        ascending inside each group; `total` counts the rows matching `q`
+        and `group`, `catalog` the rows with no filter, and `counts` the
         per-`group` totals over the rows matching `q` — the chips'
         numbers, which do not shrink under the `group` filter. Each row
-        carries `source`, the root the skill was found under, and `group`,
-        the display group it maps to (`nusashell` is `learned`; `global`
-        and `workspace` are `owner`). The file digest is not on the row:
-        the detail read carries it, and a level move or a delete sends it
-        back unchanged. `budget.used` counts the whole catalog, never the
-        page. Opening the list first forgets every learned skill whose file
-        is gone from `<storage.dir>/skills`: its ownership row is removed
-        and any change still pending for that name is retired with a
-        `superseded:` cause. A file that is present but cannot be read as a
-        skill keeps its row and is named in `diagnostics`. No skill file is
-        written. Skills admin routes are always mounted when
-        the skill ports are wired (D-37); `skills.improvement` does not hide
-        them. A build without those ports answers `404` with code
+        carries `name`, `description`, `source` — the root the skill was
+        found under — `group`, the display group it maps to (`nusashell`
+        is `learned`; `global` and `workspace` are `owner`), `path`,
+        `command` when it is a plugin command, and `digest` — the whole
+        file on disk, the value a delete sends back. `learned` is the
+        learned root's report: `dir`, its absolute path, and `count`, how
+        many learned skill folders it holds. A file that cannot be read
+        as a skill is named in `diagnostics`. Reading writes nothing.
+        Skills routes are always mounted when the skill ports are wired;
+        a build without those ports answers `404` with code
         `route_not_mounted`. A client matches that code. Matching the
         detail text `no such route` is wrong.
       parameters:
@@ -9332,18 +9311,14 @@ paths:
       tags: [skills]
       summary: Reset the learned skill library
       description: |
-        Wipes the whole learned library as one roll-forward decision: every
-        discoverable skill directory in the nusashell root — `.archive`
-        included — and every stored proposal and nusashell ownership row,
-        pending and decided alike. The root is renamed to a reserved hidden
-        quarantine before the database deletes commit, so an interrupted
-        wipe leaves a marker that fails ordinary library writes closed
-        (`409`) until a retry or the next boot settles it; the summary on
-        `GET /api/skills` still reports what remains while the marker
-        stands. Owner, builtin, plugin, and workspace roots are never
-        touched, so a name another root holds simply becomes visible
-        again. The answer is what the wipe removed. A second reset on an
-        already-empty library is a no-op.
+        Wipes the whole learned library: every folder in the learned root
+        under `<storage.dir>/skills`. The live root is renamed to a
+        reserved hidden quarantine, an empty root is recreated, and the
+        quarantine is removed — a retried reset finishes what an
+        interrupted one started. Owner, builtin, plugin, and workspace
+        roots are never touched, so a name another root holds simply
+        becomes visible again. The answer is how many folders went; an
+        empty library answers zero.
       responses:
         "200":
           description: What the reset removed.
@@ -9359,12 +9334,8 @@ paths:
               schema: { $ref: "#/components/schemas/Problem" }
         "500":
           description: |
-            The wipe was interrupted mid-flight — for example the database
-            decision could not be confirmed or the quarantined files could
-            not be removed. The quarantine marker stands, so the reset is
-            safe to retry and boot recovery finishes it; the summary keeps
-            reporting what remains. Ordinary library writes answer `409`
-            while that marker stands.
+            The wipe failed partway. The reset is safe to retry — a
+            retried reset finishes what an interrupted one started.
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -9374,19 +9345,13 @@ paths:
       tags: [skills]
       summary: Delete a learned skill
       description: |
-        Removes one learned skill under the nusashell root. Deletes that skill's
-        `SKILL.md` (and its empty parent directory), removes the ownership row,
-        and retires every still-pending proposal for the name with a
-        `superseded:` cause so they leave the waiting queue. Decided history
-        rows stay. The body's `digest` witnesses the live `SKILL.md` bytes the
-        page showed — it must match the file on disk now. An ownership row that
-        moved (for example a level change) does not refuse the delete; that
-        row's digest is only the CAS token for level moves. `409` is only when
-        those file bytes changed since the read (before any write). A
-        hand-edited learned skill stays deletable after the page re-reads and
-        sends the new digest. A builtin or an owner-authored file answers `400`
-        and `detail` names which; an unknown name, or one with no ownership
-        row, answers `404`.
+        Removes one learned skill: its folder under the learned root,
+        `SKILL.md` included. The body's `digest` witnesses the live
+        `SKILL.md` bytes the page showed — it must match the file on disk
+        now, and a file that moved since the read answers `409` before any
+        write. A builtin or an owner-authored file answers `400` and
+        `detail` names which; an unknown name, or one that is no longer
+        live, answers `404`.
       parameters:
         - name: name
           in: path
@@ -9422,9 +9387,7 @@ paths:
         user-config values expanded to empty. `frontmatter` lists every
         declared key other than `name` and `description`, sorted by key, as
         `{key, value}` — a scalar as plain text, null as `""`, a nested map or
-        list as compact JSON. `source` and `level` are the values the list
-        row reports; `digest` is the whole file on disk — the value a level
-        move or a delete sends back. `tree` lists the resolved skill
+        list as compact JSON. `digest` is the whole file on disk — the value a delete sends back. `tree` lists the resolved skill
         directory's entries in
         walk order — `{path, kind, size, preview}` with `kind` `file` or
         `dir`, `preview` `text`, `markdown`, `binary`, or `oversize` (empty
@@ -9502,221 +9465,6 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
-        "500": { $ref: "#/components/responses/Internal" }
-
-  /api/skills/{name}/level:
-    post:
-      operationId: moveSkillLevel
-      tags: [skills]
-      summary: Move a learned skill to the owner or to the loop
-      description: |
-        The owner's decision about who a learned skill answers to. `agent` hands
-        the skill to the loop (`Loop may propose`); `user` takes it back. The body
-        carries the digest the page showed, and the move counts only while the file
-        on disk still holds that digest: a file that moved since the page loaded
-        answers `409`, and so does a row another decision moved meanwhile. A move
-        to `agent` grants the loop authority over the bytes the owner saw, so a
-        hand-edited skill can be handed back. A builtin or an owner file answers
-        `400`; a skill that is no longer live, or has no ownership row, answers
-        `404`. The skill file is never written.
-      parameters:
-        - name: name
-          in: path
-          required: true
-          schema: { type: string }
-          description: The learned skill's name.
-        - name: workspace
-          in: query
-          schema: { type: string }
-          description: The workspace folder whose skill root the move reads. Empty means no workspace root.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/SkillMoveBody" }
-      responses:
-        "204": { description: The level moved. }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "409": { $ref: "#/components/responses/Conflict" }
-        "500": { $ref: "#/components/responses/Internal" }
-  /api/skill-builds:
-    post:
-      operationId: startSkillBuild
-      tags: [skills]
-      summary: Start a skill builder room
-      description: |
-        Starts a skill builder room for one class of task and answers
-        `202 {conversationId}` at once; the room's first turn runs the
-        build in the background — it researches with `web_search` and
-        `web_fetch`, writes the skill in its own staging folder, runs its
-        scripts through sandboxed `exec`, validates with `skill_validate`,
-        and submits through `skill_manage`. `topic` is one line of at most
-        200 characters; `brief` is optional context of at most 8000
-        characters; `project` optionally names a reference project whose
-        folders the sandboxed `exec` may read. `409 busy` while another
-        build runs; `409 builder_unavailable` when no model can serve it
-        (`skills.builder.model`, else `models.chat`); `409 library_full`
-        when the learned library has no room for a new skill.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/SkillBuildBody" }
-      responses:
-        "202":
-          description: The builder room was started.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [conversationId]
-                properties:
-                  conversationId: { type: string, description: The builder room's id. }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "409": { $ref: "#/components/responses/Conflict" }
-        "500": { $ref: "#/components/responses/Internal" }
-  /api/skill-builds/{id}/submit:
-    post:
-      operationId: submitSkillBuild
-      tags: [skills]
-      summary: Submit a refused skill build again
-      description: |
-        Runs the builder room's last refused `create` again exactly as the
-        builder wrote it — the same recorded call through the same rules,
-        with no model call — and answers `200 {outcome}` with what the
-        submission came to. A second refusal is still `200`: the answer is
-        the result, not a transport failure. `404` when the room is no
-        skill build; `409 busy` while the room has a running or queued
-        turn; `409 nothing_to_submit` when the build has no refused skill
-        to submit.
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: string, description: The builder room's id. }
-      responses:
-        "200":
-          description: The resubmitted create's outcome.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [outcome]
-                properties:
-                  outcome: { $ref: "#/components/schemas/SkillBuildOutcome" }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "409": { $ref: "#/components/responses/Conflict" }
-        "500": { $ref: "#/components/responses/Internal" }
-  /api/skill-changes:
-    get:
-      operationId: listSkillChanges
-      tags: [skills]
-      summary: The changes the loop applied
-      description: |
-        Every learned-skill change the loop applied, standing or reverted,
-        newest `appliedAt` first. The loop applies a change on its own; the
-        owner reverts one that is wrong. `revertable` says whether a revert
-        would go through now, read against the `workspace` catalog, and
-        `revertBlock` is the one sentence that says why not (empty when
-        revertable): the change was already reverted, the skill is no longer
-        in the library, the skill changed since the change was applied, or no
-        earlier version of the skill was kept for the change. Reading writes
-        nothing.
-      parameters:
-        - name: limit
-          in: query
-          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
-          description: How many rows to return. Defaults to 50, at most 200.
-        - name: workspace
-          in: query
-          schema: { type: string }
-          description: The workspace folder whose catalog `revertable` is read against. Empty means no workspace root.
-      responses:
-        "200":
-          description: The applied changes.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/SkillChangePage" }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
-        "500": { $ref: "#/components/responses/Internal" }
-  /api/skill-changes/{id}:
-    get:
-      operationId: getSkillChange
-      tags: [skills]
-      summary: One applied change with the files it moved between
-      description: |
-        The change's row plus `file`, the whole SKILL.md it wrote, and
-        `previousFile`, the one a patch or merge survivor replaced (empty for
-        a create or delete, and for a rewrite applied before earlier versions
-        were kept). An id that is not
-        an applied change — unknown, or retired without being applied — is
-        `404`. Reading writes nothing.
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: string }
-        - name: workspace
-          in: query
-          schema: { type: string }
-          description: The workspace folder whose catalog `revertable` is read against.
-      responses:
-        "200":
-          description: The change.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/SkillChangeRead" }
-        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "500": { $ref: "#/components/responses/Internal" }
-  /api/skill-changes/{id}/revert:
-    post:
-      operationId: revertSkillChange
-      tags: [skills]
-      summary: Revert an applied change
-      description: |
-        A create is moved to `<storage.dir>/skills/.archive/` and its
-        ownership row removed. A patch or a merge's survivor has the exact
-        bytes it replaced written back, a merge also restores every removed
-        source byte-identical, and a delete recreates the skill from its
-        recorded pre-image; ownership rows follow the restored files. The
-        skill must still be exactly the file the change wrote; a
-        later change or an owner edit answers `409` with the reason and
-        nothing is written. The revert is recorded as the owner's refusal:
-        the loop does not apply a change of the same name and operation for
-        30 days, and the optional `reason` is what the loop reads back.
-
-        When the file moved but the revert could not be recorded, the
-        answer is `500` and the failure is logged.
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: string }
-        - name: workspace
-          in: query
-          schema: { type: string }
-          description: The workspace folder whose catalog the revert is read against.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/SkillRevertBody" }
-      responses:
-        "204": { description: The change was reverted. }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "409":
-          description: The change was already reverted, or the skill is no longer exactly what the change wrote.
-          content:
-            application/problem+json:
-              schema: { $ref: "#/components/schemas/Problem" }
         "500": { $ref: "#/components/responses/Internal" }
 
   /api/memories:
@@ -10605,9 +10353,10 @@ paths:
       tags: [computer]
       summary: Install the pinned Optimus release
       description: |
-        Starts the pinned Optimus download, digest verify, and extract in
-        the background and answers `202` at once; progress and the final
-        `done`/`failed` ride `computer.install` frames on `/api/ws`.
+        Checks requirements on the NusaShell host before starting the pinned
+        Optimus download, digest verification, and extraction. Accepted jobs
+        report progress and the final `done`/`failed` as `computer.install`
+        frames on `/api/ws`.
       responses:
         "202":
           description: The install started.
@@ -10617,7 +10366,27 @@ paths:
                 type: object
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "408": { description: The request was canceled during the requirements check. }
         "409": { $ref: "#/components/responses/Conflict" }
+        "412":
+          description: A host requirement must be completed manually. No download started. Repeat this request after completing the guidance.
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Problem"
+                  - type: object
+                    required: [requirement]
+                    properties:
+                      code: { type: string, enum: [computer_install_requirements] }
+                      requirement:
+                        type: object
+                        required: [name, guidance]
+                        properties:
+                          name: { type: string, description: Name of the missing requirement. }
+                          guidance: { type: string, description: What to do on the machine running NusaShell. }
+                          url: { type: string, format: uri, description: Optional official download or setup guide. }
+        "500": { description: The host requirements check could not complete. }
         "501": { $ref: "#/components/responses/NotImplemented" }
 
   /api/computer/permissions:
@@ -11060,7 +10829,7 @@ components:
         downloadMB: { type: number }
     SkillRow:
       type: object
-      required: [name, description, source, group, path, level, tracked, changed, changedCause]
+      required: [name, description, source, group, path, digest]
       properties:
         name:
           type: string
@@ -11079,26 +10848,12 @@ components:
           description: The display group the source maps to — nusashell is learned; global and workspace are owner; builtin and plugin keep their names. The page's chips filter on this.
         path:
           type: string
-        level:
+        digest:
           type: string
-          enum: [user, agent]
-          description: Who may change the skill now.
-        tracked:
-          type: boolean
-          description: An ownership row exists for the skill.
-        changed:
-          type: boolean
-          description: True exactly when changedCause is not empty. The file on disk is not the one the row was written for, so the level is the owner's.
-        changedCause:
-          type: string
-          description: |
-            Why `changed` is true. Empty when it is false. Otherwise one of
-            `the loop wrote this skill's file, but the change was not recorded`
-            or `the skill's file changed since its row was written`. The label
-            is this sentence. It does not say who edited the file.
+          description: The whole file on disk — the value a delete sends back.
     SkillPage:
       type: object
-      required: [data, total, catalog, counts, offset, limit, diagnostics, budget, reset, review]
+      required: [data, total, catalog, counts, offset, limit, diagnostics, learned]
       properties:
         data:
           type: array
@@ -11123,83 +10878,18 @@ components:
         diagnostics:
           type: array
           items: { type: string }
-          description: The catalog's own diagnostics, then one line for each ownership row that remains although its file does not read as a skill.
-        reset:
-          $ref: "#/components/schemas/SkillResetSummary"
-        budget:
+          description: The catalog's diagnostics — a file that cannot be read as a skill is named here.
+        learned:
           type: object
-          description: The learned-skill byte budget.
-          required: [limit, used, remaining]
+          required: [dir, count]
+          description: The learned root's report.
           properties:
-            limit:
+            dir:
+              type: string
+              description: The learned root's absolute path.
+            count:
               type: integer
-              description: The owner's skills.catalog_max_bytes. 0 means none is set.
-            used:
-              type: integer
-              description: The sum of len(name)+len(description) over the learned (nusashell) rows only — unchanged by q, group, or the page.
-            remaining:
-              type: integer
-              description: What is left of the budget; never negative.
-        userSkills:
-          type: integer
-          description: How many rows are the owner's own (every root but nusashell) over the whole catalog. Listed, never counted toward the budget.
-        review:
-          type: array
-          items: { $ref: "#/components/schemas/SkillReviewPass" }
-          description: |
-            One row per review scope (a project whose finished turns feed the
-            review cadence). A scope that never ran still lists — its empty
-            `lastResult` means the loop exists but has not fired. Empty when
-            the review state port is not wired.
-    SkillReviewPass:
-      type: object
-      required: [scope, label, roomId, lastResult, progress, inFlight]
-      properties:
-        scope:
-          type: string
-          description: The cadence scope key — the project id the pass counts turns for.
-        label:
-          type: string
-          description: The scope's display name, shown on the page.
-        roomId:
-          type: string
-          description: The review room's conversation id; empty until the first pass creates it.
-        lastPassAt:
-          type: [string, "null"]
-          format: date-time
-          description: When the last pass finished. Null when none has run.
-        lastResult:
-          type: string
-          enum: ["", applied, none, rejected, unavailable]
-          description: How the last pass ended; empty before the first pass.
-        lastReason:
-          type: string
-          description: Why a rejected or unavailable pass was refused; omitted otherwise.
-        lastChangeId:
-          type: string
-          description: The skill change the pass applied; links to /api/skill-changes. Omitted when none.
-        progress:
-          type: array
-          description: |
-            Each source room's own count toward the next pass, in room id
-            order — the cadence is per room, so every number names the room
-            it belongs to.
-          items:
-            type: object
-            required: [roomId, name, iterations]
-            properties:
-              roomId:
-                type: string
-                description: The source room's conversation id.
-              name:
-                type: string
-                description: The room's label (@-prefixed), its title, or its id when the room is gone.
-              iterations:
-                type: integer
-                description: Tool iterations that room logged since its own last reviewed mark — its share of the cadence numerator.
-        inFlight:
-          type: boolean
-          description: A pass is running for this scope right now.
+              description: How many learned skill folders the root holds.
     SkillField:
       type: object
       required: [key, value]
@@ -11229,7 +10919,7 @@ components:
           description: The file's preview class; empty on a directory.
     SkillRead:
       type: object
-      required: [name, description, source, digest, level, body, frontmatter, tree, truncated]
+      required: [name, description, source, digest, body, frontmatter, tree, truncated]
       properties:
         name:
           type: string
@@ -11244,11 +10934,7 @@ components:
           description: The root that holds the skill, as the list row reports it.
         digest:
           type: string
-          description: The whole file on disk — the CAS value a level move or a delete sends back.
-        level:
-          type: string
-          enum: [user, agent]
-          description: Who may change the skill now, as the list row reports it.
+          description: The whole file on disk — the value a delete sends back.
         body:
           type: string
           description: The expanded source, frontmatter included.
@@ -11274,46 +10960,13 @@ components:
         truncated:
           type: boolean
           description: Always false — the read refuses files past the preview bound rather than cutting them.
-    SkillMoveBody:
-      type: object
-      required: [level, digest]
-      properties:
-        level:
-          type: string
-          enum: [user, agent]
-        digest:
-          type: string
-          description: The file digest the page showed.
-    SkillResetSummary:
-      type: object
-      required: [learnedSkills, proposals, available]
-      properties:
-        learnedSkills:
-          type: integer
-          description: |
-            Discoverable skill directories counted directly in the learned
-            root — unfiltered by shadowing, because the reset takes the
-            whole root — not the effective catalog rows.
-        proposals:
-          type: integer
-          description: Every stored skill proposal row, pending, applying, and decided alike.
-        available:
-          type: boolean
-          description: |
-            True while a reset has something to remove: residual ownership
-            or proposal rows, learned-root debris such as `.archive`, or an
-            interrupted wipe's quarantine marker — so a history-only
-            library still offers the reset that empties it.
     SkillResetResult:
       type: object
-      required: [removedSkills, removedProposals]
+      required: [removedSkills]
       properties:
         removedSkills:
           type: integer
-          description: The discoverable skill directories the quarantine held.
-        removedProposals:
-          type: integer
-          description: Every proposal row the decision transaction deleted.
+          description: The learned skill folders the reset removed; zero on an already-empty library.
     SkillDeleteBody:
       type: object
       required: [digest]
@@ -11323,123 +10976,7 @@ components:
           description: |
             Digest of the live SKILL.md bytes the page showed. Must match the
             file on disk now. A file that changed since the read is 409 before
-            any write. An ownership-row move does not produce 409.
-    SkillChangeEvidence:
-      type: object
-      required: [kind, quote, date]
-      properties:
-        kind:
-          type: string
-          enum: [quote, repeat, call, rewrite, read]
-        quote:
-          type: string
-          description: The text the change cites as its evidence.
-        date:
-          type: [string, "null"]
-          format: date-time
-          description: When the evidence happened. Null when the turn carried no time.
-    SkillChange:
-      type: object
-      required: [id, op, kind, skill, description, tool, reason, evidence, status, appliedAt, revertedAt, revertReason, revertable, revertBlock]
-      properties:
-        id: { type: string }
-        op:
-          type: string
-          enum: [create, patch, merge, delete]
-        kind: { type: string, enum: [tool, method] }
-        skill:
-          type: string
-          description: The skill the change wrote — a create's own name, a patch's or merge's survivor, a delete's target.
-        description: { type: string }
-        tool:
-          type: string
-          description: The tool a `tool` skill is about. Empty otherwise.
-        reason:
-          type: string
-          description: Why the loop applied the change.
-        evidence: { $ref: "#/components/schemas/SkillChangeEvidence" }
-        status:
-          type: string
-          enum: [applied, reverted]
-        appliedAt: { type: string, format: date-time }
-        revertedAt:
-          type: [string, "null"]
-          format: date-time
-          description: When the owner reverted it. Null while it stands.
-        revertReason:
-          type: string
-          description: The owner's reason for the revert. May be empty.
-        revertable:
-          type: boolean
-          description: Whether a revert would go through now.
-        revertBlock:
-          type: string
-          description: Why a revert would not go through now. Empty when revertable.
-    SkillChangePage:
-      type: object
-      required: [data]
-      properties:
-        data:
-          type: array
-          items: { $ref: "#/components/schemas/SkillChange" }
-    SkillChangeRead:
-      allOf:
-        - $ref: "#/components/schemas/SkillChange"
-        - type: object
-          required: [previousFile, unreadable]
-          properties:
-            file:
-              type: string
-              description: The whole SKILL.md the change wrote. Omitted when unreadable.
-            previousFile:
-              type: string
-              description: The SKILL.md a patch or merge survivor replaced. Empty for a create or delete, and for a rewrite applied before earlier versions were kept.
-            unreadable: { type: boolean }
-            unreadableCause:
-              type: string
-              description: Why the written file could not be rendered. Present only when unreadable is true.
-    SkillRevertBody:
-      type: object
-      additionalProperties: false
-      properties:
-        reason:
-          type: string
-          description: The owner's reason, optional. It may not open with `superseded:`, the prefix the loop writes for the changes it retires.
-    SkillBuildOutcome:
-      type: object
-      required: [result, skill, at]
-      properties:
-        result:
-          type: string
-          enum: [installed, refused]
-          description: Whether the builder room's create installed its skill or was refused.
-        skill:
-          type: string
-          description: The submitted skill's name.
-        reason:
-          type: string
-          description: Why the create was refused — every violation's message or the error's text. Absent when installed.
-        changeId:
-          type: string
-          description: The applied change's id. Absent when refused.
-        at:
-          type: string
-          format: date-time
-          description: When the outcome was recorded.
-    SkillBuildBody:
-      type: object
-      required: [topic]
-      additionalProperties: false
-      properties:
-        topic:
-          type: string
-          description: The class of task the skill covers — one line of at most 200 characters.
-        brief:
-          type: string
-          description: Why the build exists and what is already known — at most 8000 characters.
-        project:
-          type: string
-          description: An optional reference project id whose folders the sandboxed exec may read.
+            any write.
     Health:
       type: object
       required: [status]
@@ -12266,7 +11803,7 @@ components:
         - type: object
           required: [purpose]
           properties:
-            purpose: { type: string, enum: [turn, compact, keepalive, title, guard, critic, utility, image, video, speech, transcription, music] }
+            purpose: { type: string, enum: [turn, compact, keepalive, title, guard, utility, image, video, speech, transcription, music] }
     TelemetryThreadRow:
       allOf:
         - $ref: "#/components/schemas/TelemetryTotals"
@@ -12299,7 +11836,7 @@ components:
         runtime: { type: string, enum: [harness, agent] }
         runtimeId: { type: string, description: "Provider id (harness) or agent id (agent)." }
         model: { type: string }
-        purpose: { type: string, enum: [turn, compact, keepalive, title, guard, critic, utility, image, video, speech, transcription, music] }
+        purpose: { type: string, enum: [turn, compact, keepalive, title, guard, utility, image, video, speech, transcription, music] }
         stream: { type: boolean }
         failed: { type: boolean }
         statusCode: { type: integer }
@@ -12628,7 +12165,7 @@ components:
       additionalProperties: false
     Fusion:
       type: object
-      required: [id, name, description, lead, sidekick, waitTargetMinutes, waitUnlimitedWithProgress, updatedAt]
+      required: [id, name, description, lead, sidekick, criticRoom, waitTargetMinutes, waitUnlimitedWithProgress, updatedAt]
       properties:
         id: { type: string }
         name: { type: string, maxLength: 40 }
@@ -12636,8 +12173,9 @@ components:
         lead: { $ref: "#/components/schemas/FusionSide" }
         sidekick: { $ref: "#/components/schemas/FusionSide" }
         critic:
-          description: The optional read-only reviewer; absent when the fusion has none.
+          description: The optional reviewer; absent when the fusion has none.
           allOf: [{ $ref: "#/components/schemas/FusionSide" }]
+        criticRoom: { type: string, enum: [new, reuse], description: '`new` empties the critic''s room before each review; `reuse` keeps its earlier reviews.' }
         waitTargetMinutes: { type: integer, minimum: 1, maximum: 1440, default: 5, description: Target duration for one wait. Under 5 minutes NusaShell uses the full target; from 5 minutes it subtracts 30 seconds. }
         waitUnlimitedWithProgress: { type: boolean, default: true, description: Allow a progress-capable client to wait without a periodic NusaShell release. }
         updatedAt: { type: string, format: date-time, description: The version a rewrite is based on. }
@@ -12651,9 +12189,10 @@ components:
         lead: { $ref: "#/components/schemas/FusionSide" }
         sidekick: { $ref: "#/components/schemas/FusionSide" }
         critic:
-          description: The optional read-only reviewer. The body is the whole fusion, so an omitted, `null`, or empty critic saves the fusion without one.
+          description: The optional reviewer. The body is the whole fusion, so an omitted, `null`, or empty critic saves the fusion without one.
           nullable: true
           allOf: [{ $ref: "#/components/schemas/FusionSide" }]
+        criticRoom: { type: string, enum: ["", new, reuse], default: new, description: 'What the critic keeps between two reviews; omitted or empty resets to `new`.' }
         waitTargetMinutes: { type: integer, minimum: 1, maximum: 1440, default: 5, description: Whole minutes; omitted or null resets to 5. }
         waitUnlimitedWithProgress: { type: boolean, default: true, description: Omitted or null resets to true; false enforces the window even with progress. }
         updatedAt: { type: string, format: date-time, description: The version the edit was based on; a fusion that moved since is `409`. Omit to skip the check. }
@@ -12862,26 +12401,25 @@ components:
           description: The persona the room runs; always present, `default` included. A room whose persona was deleted runs the default one from its next turn.
         fusionId:
           type: string
-          description: The fusion the room leads; absent for a room that runs alone. The lead gets the `sidekick`, `sidekick_wait`, and `sidekick_stop` tools (the `fusion` MCP server for an agent). A room whose fusion was deleted runs alone from its next turn.
+          description: The fusion the room leads; absent for a room that runs alone. The lead gets the fusion tools (the `fusion` MCP server for an agent). A room whose fusion was deleted runs alone from its next turn.
         sidekickOf:
           type: string
           description: Present on a sidekick room — the lead room that opened it. Sidekick rooms are left out of the room list and deleted with their lead.
         sidekickId:
           type: string
           description: On a lead room, its sidekick room once the first handoff opened it.
-        sidekickFusionId:
+        criticOf:
           type: string
-          description: On a sidekick room, the fusion whose sidekick side it runs. The fusion owns the room's runtime, effort, and session options, so a PATCH that names one is refused with 409 fusion_owned. Absent when the fusion was deleted and the room runs its own picks.
-        reviewOf:
+          description: Present on a critic room — the lead room that opened it. Critic rooms are left out of the room list and deleted with their lead.
+        criticId:
           type: string
-          description: Present on a skill review room — the review scope (a project id or `conv:<id>`) its pass ran for. Review rooms are left out of the room list; each pass opens its own, reached from the Skills page and Telemetry.
-        build:
-          type: object
-          description: Present on a skill builder room (#318) — `source` is `owner` or the id of the review room that nominated it, `project` the reference project whose folders the builder reads, and `outcome` what its submissions came to (#484), present only on the skill builds list.
-          properties:
-            source: { type: string }
-            project: { type: string }
-            outcome: { $ref: "#/components/schemas/SkillBuildOutcome" }
+          description: On a lead room, its critic room once the first review opened it.
+        watchOf:
+          type: string
+          description: Present on the heartbeat watch room — the NusaBoss room it belongs to.
+        sideFusionId:
+          type: string
+          description: On a sidekick or critic room, the fusion whose side it runs. The fusion owns the room's runtime, effort, and session options, so a PATCH that names one is refused with 409 fusion_owned. Absent when the fusion was deleted, or no longer has that side, and the room runs its own picks.
         sandboxed:
           type: boolean
           description: "Present and true on a room a sandboxed automation marked (#395): every turn — the automation's retries, resumes, and continuations, and the owner's own messages — runs confined to the project's folders. The mark never comes off; a move to an agent, a fusion, or another project answers `409 room_sandboxed`, and fork, import, and resume carry it."
@@ -13432,16 +12970,17 @@ components:
 
     Handoff:
       type: object
-      description: 'Present beside `userType: "relay"` on a sidekick''s line: the brief its fusion lead handed over. `content` is the brief alone — the frame a model reads around it (the handoff wording and its `<lead_handoff>`/`<lead_update>` tags) is assembled at request time and never stored or served.'
+      description: 'Present beside `userType: "relay"` on a sidekick''s or critic''s line: the brief its fusion lead handed over. `content` is the brief alone — the frame a model reads around it (the handoff wording and its `<lead_handoff>`, `<lead_update>`, or `<lead_review>` tags) is assembled at request time and never stored or served.'
       required: [kind]
       properties:
         kind:
           type: string
           enum: [first, next, update]
-          description: '`first` opened the sidekick''s work, `next` continues it after a report, `update` was folded into work still running.'
+          description: '`first` opened the side''s work or its emptied room, `next` continues it after a report, `update` was folded into work still running.'
         id: { type: string, description: The lead thread's conversation id. Absent on a line stored before the lead was recorded. }
         label: { type: string, description: The lead's @handle when the brief was written. Absent when it had none. }
         title: { type: string, description: The lead's title when the brief was written. Absent when it had none. }
+        checkpoint: { type: string, enum: [plan, result], description: What a critic is asked to review. Absent on a sidekick's line. }
       additionalProperties: false
 
     Dispatch:
@@ -14564,7 +14103,7 @@ components:
             sidekick:
               type: string
               enum: ["on", "off"]
-              description: "Whether a turn the owner did not start in a sidekick or boss watch room may notify. Off by default; a turn the owner types in such a room notifies regardless."
+              description: "Whether a turn the owner did not start in a sidekick, critic, or boss watch room may notify. Off by default; a turn the owner types in such a room notifies regardless."
             events:
               type: object
               description: Per-category policy. A category left out is on.
@@ -14582,36 +14121,13 @@ components:
           additionalProperties: false
         skills:
           type: object
-          required: [improvement, review, builder]
-          description: Skill improvement mode and the skills jobs' own settings. Finished-turn hooks read them live; a PATCH applies on the next finished turn, review pass, or build without a restart.
+          required: [runtime_prefetch]
+          description: The skills jobs' own settings, read live.
           properties:
-            improvement:
+            runtime_prefetch:
               type: string
-              enum: [off, observe, suggest]
-              description: |
-                Default `suggest`. Mode gates only the finished-turn loop —
-                `off` neither observes nor proposes, `observe` logs only,
-                `suggest` may propose. Skills admin routes stay mounted in
-                every mode (D-37); pending proposals stay decidable. Any other
-                value is `400` and `detail` names `skills.improvement`.
-            review:
-              type: object
-              required: [cadence, model]
-              description: The skill review pass's cadence and model pick.
-              properties:
-                cadence:
-                  type: integer
-                  minimum: 0
-                  description: Tool calls a thread makes before its next review; a higher number means fewer reviews, `0` turns the pass off. Read live.
-                model: { $ref: "#/components/schemas/SkillModelRole" }
-              additionalProperties: false
-            builder:
-              type: object
-              required: [model]
-              description: The skill builder room's model pick.
-              properties:
-                model: { $ref: "#/components/schemas/SkillModelRole" }
-              additionalProperties: false
+              enum: [on, off]
+              description: Whether the server prepares the skills' Python and document converter in the background when it starts; `off` leaves that to the first skill script that runs.
           additionalProperties: false
         memory:
           type: object
@@ -14714,22 +14230,6 @@ components:
       required: [provider, model]
       description: A provider model for an app job — provider-only, never an agent. `embedding` (vectors for memory) and `rerank` (reorders memory search, only while `memory.rerank` is on) are used by memory. `guard` judges what a contact's turn may do (ADR-0015 §4) — a provider and model, no effort. `transcription` (speech to text) is stored for later, and `image`, `video`, `speech`, `music` (media generation) pick the model each media role and studio kind runs. Settings offers each only the models whose `modelType` is the matching kind; a rerank role never takes an untyped model.
       properties:
-        provider: { type: string }
-        model: { type: string }
-      additionalProperties: false
-
-    SkillModelRole:
-      type: object
-      required: [agent, provider, model]
-      description: >-
-        The model for a skills job — the review pass (`skills.review.model`)
-        or the builder room (`skills.builder.model`). Names an agent the CLI
-        may have set — the page clears it, since no agent can serve these
-        jobs, which need the harness tool surface — or a `provider`+`model`
-        pair, never both. Empty follows the role's fallback: `models.utility`
-        for review, `models.chat` for the builder.
-      properties:
-        agent: { type: string }
         provider: { type: string }
         model: { type: string }
       additionalProperties: false

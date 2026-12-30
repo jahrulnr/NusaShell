@@ -142,13 +142,13 @@ func TestFusionCheckEnvironment(t *testing.T) {
 
 func TestSidekickRoomNeverLeadsAFusion(t *testing.T) {
 	c, _ := NewConversation("")
-	if err := c.SetSidekickOf("c_lead"); err != nil {
+	if err := c.SetSideOf(enum.RoomSidekick, "c_lead"); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.SetFusion("fusion_x"); !errors.Is(err, ErrSidekickLeads) {
-		t.Fatalf("err = %v, want ErrSidekickLeads", err)
+	if err := c.SetFusion("fusion_x"); !errors.Is(err, ErrSideLeads) {
+		t.Fatalf("err = %v, want ErrSideLeads", err)
 	}
-	if err := c.SetSidekickOf(c.ID()); err == nil {
+	if err := c.SetSideOf(enum.RoomSidekick, c.ID()); err == nil {
 		t.Fatal("a room became its own sidekick")
 	}
 }
@@ -159,8 +159,8 @@ func TestForkOfALeadKeepsItsFusion(t *testing.T) {
 		t.Fatal(err)
 	}
 	fork, err := c.Fork()
-	if err != nil || fork.FusionID() != "fusion_x" || fork.SidekickOf() != "" {
-		t.Fatalf("fork fusion=%q sidekickOf=%q err=%v", fork.FusionID(), fork.SidekickOf(), err)
+	if err != nil || fork.FusionID() != "fusion_x" || fork.Marks().SidekickOf != "" {
+		t.Fatalf("fork fusion=%q sidekickOf=%q err=%v", fork.FusionID(), fork.Marks().SidekickOf, err)
 	}
 }
 

@@ -62,6 +62,10 @@
       "category": "public.app-category.developer-tools",
       "identity": "-",
       "hardenedRuntime": false,
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "NusaShell needs microphone access for websites you allow.",
+        "NSCameraUsageDescription": "NusaShell needs camera access for websites you allow."
+      },
       "target": [
         { "target": "zip", "arch": ["arm64", "x64"] },
         { "target": "dmg", "arch": ["arm64", "x64"] }

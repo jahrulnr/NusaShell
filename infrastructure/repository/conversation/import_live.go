@@ -25,14 +25,14 @@ func importStale(id, detail string) error {
 		errors.New(detail))
 }
 
-// importProtected refuses to replace a room that belongs to a live role
-// role. Those rooms are managed by the runtime that spawned them; an import
+// importProtected refuses to replace a room that belongs to a live role.
+// Those rooms are managed by the runtime that spawned them; an import
 // overwriting one would orphan work the store cannot see.
 func importProtected(id string, m metaRecord) error {
 	return apperror.NewCoded(409, "conversation_import_protected",
 		"conversation "+id+" is reserved for a live role and cannot be imported over",
-		fmt.Errorf("resident=%v watchOf=%q reviewOf=%q sidekickOf=%q build=%v",
-			m.Resident, m.WatchOf, m.ReviewOf, m.SidekickOf, m.Build != nil))
+		fmt.Errorf("resident=%v watchOf=%q sidekickOf=%q criticOf=%q sandboxed=%v",
+			m.Resident, m.WatchOf, m.SidekickOf, m.CriticOf, m.Sandboxed))
 }
 
 // ImportLive publishes one complete imported room into the live store —
@@ -124,9 +124,9 @@ func (r *ConversationRepository) ImportLive(ctx context.Context, room drepo.Impo
 			m.MessageCount != expected.MessageCount {
 			return importStale(room.ID, "stored room no longer matches the previewed version")
 		}
-		// Resident, watch, review, sidekick, skill build, and sandboxed
-		// rooms belong to a live role; an import never replaces one.
-		if m.Resident || m.WatchOf != "" || m.ReviewOf != "" || m.SidekickOf != "" || m.Build != nil || m.Sandboxed {
+		// Resident, watch, sidekick, and sandboxed rooms belong to a
+		// live role; an import never replaces one.
+		if m.marks().ImportProtected() {
 			return importProtected(room.ID, m)
 		}
 	}

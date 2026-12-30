@@ -10,6 +10,7 @@ import (
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
@@ -29,9 +30,10 @@ type toolFamily struct {
 	// lists members explicitly where no prefix covers exactly the family.
 	prefix string
 	names  []string
-	// residentExempt keeps the family's tools loaded in the resident
-	// room — chat_* is the owner-notification path and never defers.
-	residentExempt bool
+	// chatExempt keeps the family's tools loaded in rooms whose role
+	// LoadsChatTools — chat_* is the owner-notification path and never
+	// defers for them.
+	chatExempt bool
 }
 
 func (f toolFamily) member(tool string) bool {
@@ -51,7 +53,7 @@ func (f toolFamily) member(tool string) bool {
 var toolFamilies = []toolFamily{
 	{name: "browser", prefix: "browser_"},
 	{name: "media", names: []string{"generate_image", "generate_video", "speak", "transcribe", "generate_music", "media_models"}},
-	{name: "chat", prefix: "chat_", residentExempt: true},
+	{name: "chat", prefix: "chat_", chatExempt: true},
 	{name: "board", names: []string{"board_create", "board_archive", "board_restore", "board_delete", "board_watch", "board_unwatch"}},
 	{name: "conversation", names: []string{"conversation_create_project", "conversation_export", "conversation_personas", "conversation_projects", "conversation_report", "conversation_stop"}},
 	{name: "memory", names: []string{"memory_mark", "memory_forget", "memory_recall"}},
@@ -69,11 +71,11 @@ func familyByName(name string) *toolFamily {
 
 // deferredFamily names the family a catalog tool belongs to, "" for a
 // tool no family defers — core tools, the fusion tools, the harness
-// schemas, and the resident room's exempt families all answer "". The
-// resident decision lives here so RoomTools and tool_load read one rule.
-func deferredFamily(tool string, resident bool) string {
+// schemas, and the chat-exempt roles' families all answer "". The role
+// decision lives here so RoomTools and tool_load read one rule.
+func deferredFamily(tool string, role enum.RoomRole) string {
 	for _, f := range toolFamilies {
-		if f.residentExempt && resident {
+		if f.chatExempt && role.LoadsChatTools() {
 			continue
 		}
 		if f.member(tool) {
@@ -146,12 +148,12 @@ func (d Deps) toolLoad(ctx context.Context, convID string, conv *aggregate.Conve
 		}
 		requested[name] = true
 	}
-	// A family the room never defers — chat in the resident room — is
-	// already loaded: it neither activates nor reports members.
-	resident := conv.Resident()
+	// A family the room never defers — chat in a role that loads chat
+	// tools — is already loaded: it neither activates nor reports members.
+	role := conv.Role()
 	activate := []string{}
 	for name := range requested {
-		if f := familyByName(name); !(f.residentExempt && resident) {
+		if f := familyByName(name); !(f.chatExempt && role.LoadsChatTools()) {
 			activate = append(activate, name)
 		}
 	}
@@ -173,7 +175,7 @@ func (d Deps) toolLoad(ctx context.Context, convID string, conv *aggregate.Conve
 	// say) is honestly absent.
 	tools := []string{}
 	for _, s := range roomToolSchemas(ctx, conv, driver, d.SummaryTool, d.FusionHasCritic(ctx, conv)).wire {
-		if fam := deferredFamily(s.Name(), resident); fam != "" && requested[fam] {
+		if fam := deferredFamily(s.Name(), role); fam != "" && requested[fam] {
 			tools = append(tools, s.Name())
 		}
 	}
@@ -201,7 +203,7 @@ const builtinInventoryTool = "builtin_inventory"
 // had deferred members has nothing to say; once it has, an emptied list
 // reports itself so the model never trusts a stale one.
 func builtinInventoryText(ctx context.Context, conv *aggregate.Conversation, driver EnvironmentDriver, hasCritic bool) string {
-	resident := conv.Resident()
+	role := conv.Role()
 	active := make(map[string]bool, len(conv.ToolFamilies()))
 	for _, name := range conv.ToolFamilies() {
 		active[name] = true
@@ -212,7 +214,7 @@ func builtinInventoryText(ctx context.Context, conv *aggregate.Conversation, dri
 	}
 	families := []familyTools{}
 	for _, f := range toolFamilies {
-		if active[f.name] || (f.residentExempt && resident) {
+		if active[f.name] || (f.chatExempt && role.LoadsChatTools()) {
 			continue
 		}
 		members := []string{}

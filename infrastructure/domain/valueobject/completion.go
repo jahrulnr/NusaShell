@@ -21,6 +21,9 @@ type Completion struct {
 	// sidekick's successive turns and parked requests all report under its
 	// room id. Empty keeps the released key bytes: source and id alone.
 	Occurrence string `json:"occurrence,omitempty"`
+	// Quiet leaves the record for the room's next turn without spending a turn
+	// on it: the owner caused this finish by stopping the room itself.
+	Quiet bool `json:"quiet,omitempty"`
 }
 
 // Key is the value that identifies one finish: a producer reporting the same

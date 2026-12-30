@@ -77,16 +77,16 @@ beforeEach(() => {
 const agentRoom = (info = {}, extra = {}) => ({
   id: 'c_side',
   sel: { runtime: 'agent', agentId: 'cursor', providerId: '', modelId: 'grok-4.7', effort: 'default', upstream: '' },
-  info: { runtime: 'agent', agentId: 'cursor', modelId: 'grok-4.7', sidekickOf: 'c_lead', sidekickFusionId: 'fus_opus', ...info },
+  info: { runtime: 'agent', agentId: 'cursor', modelId: 'grok-4.7', sidekickOf: 'c_lead', sideFusionId: 'fus_opus', ...info },
   agentOptions: { status: 'ready', list: [EFFORT('medium')], report: 'ready', error: null, at: 0, key: '', failures: 0, toastId: null },
   ctx: {},
   ...extra,
 });
 
-test('roomFusion owns a sidekick by sidekickFusionId and a lead by sel.fusionId', () => {
+test('roomFusion owns a sidekick by sideFusionId and a lead by sel.fusionId', () => {
   const fusions = state.fusions;
   assert.equal(roomFusion({ sidekickOf: 'c_lead' }, {}, fusions), null);
-  const side = roomFusion({ sidekickOf: 'c_lead', sidekickFusionId: 'fus_opus' }, {}, fusions);
+  const side = roomFusion({ sidekickOf: 'c_lead', sideFusionId: 'fus_opus' }, {}, fusions);
   assert.equal(side.role, 'sidekick');
   assert.equal(side.side.options[0].value, 'xhigh');
   const unread = roomFusion({ fusionId: 'fus_opus' }, { fusionId: 'fus_opus' }, { items: [], status: 'loading' });
@@ -169,7 +169,7 @@ test('6 chip: provider sidekick effort high reads High', () => {
   const r = {
     id: 'c_pside',
     sel: { runtime: 'harness', providerId: 'or', modelId: 'side-m', effort: 'low' },
-    info: { runtime: 'harness', providerId: 'or', modelId: 'side-m', sidekickOf: 'c_lead', sidekickFusionId: 'fus_api', effort: 'low' },
+    info: { runtime: 'harness', providerId: 'or', modelId: 'side-m', sidekickOf: 'c_lead', sideFusionId: 'fus_api', effort: 'low' },
     agentOptions: { status: 'idle', list: [] },
     ctx: {},
   };
@@ -179,7 +179,7 @@ test('6 chip: provider sidekick effort high reads High', () => {
 });
 
 test('7 gone fusion: sidekick shows its own value and the normal model list', async () => {
-  const r = agentRoom({ sidekickFusionId: '' });
+  const r = agentRoom({ sideFusionId: '' });
   r.info.effort = '';
   const l = threadSettingsLabel(r, {});
   assert.equal(l.detail, 'medium');
@@ -239,7 +239,7 @@ test('10 a fusion notice re-reads the open sidekick and leaves other rooms alone
     'GET /api/conversations/c_side/agent-options': () => { optionReads++; return { data: [EFFORT('medium')], status: 'ready' }; },
     'GET /api/conversations/c_side': () => {
       infoReads++;
-      return { id: 'c_side', title: 'Side', runtime: 'agent', agentId: 'cursor', modelId: model, sidekickOf: 'c_lead', sidekickFusionId: 'fus_opus' };
+      return { id: 'c_side', title: 'Side', runtime: 'agent', agentId: 'cursor', modelId: model, sidekickOf: 'c_lead', sideFusionId: 'fus_opus' };
     },
     'GET /api/conversations/c_plain/messages': { messages: [], effectiveStart: 0, total: 0 },
     'GET /api/conversations/c_plain': { id: 'c_plain', title: 'Plain', runtime: 'harness', providerId: 'or', modelId: 'lead-m' },
@@ -317,7 +317,7 @@ test('11 fusion notice: chip names Extra High after the sidekick moves to agent-
     'GET /api/conversations/c_side/agent-options': () => ({ data: [agentId === 'agent-new' ? NEW_EFFORT : OLD_EFFORT], status: 'ready' }),
     'GET /api/conversations/c_side': () => ({
       id: 'c_side', title: 'Side', runtime: 'agent', agentId, modelId,
-      sidekickOf: 'c_lead', sidekickFusionId: 'fus_pair',
+      sidekickOf: 'c_lead', sideFusionId: 'fus_pair',
     }),
     'GET /api/conversations/c_lead': { id: 'c_lead', title: 'Lead', fusionId: 'fus_pair' },
   });
@@ -358,7 +358,7 @@ test('12 fusion notice leaves agent-old catalog names unchanged', async () => {
     'GET /api/conversations/c_side/agent-options': () => ({ data: [agentId === 'agent-new' ? NEW_EFFORT : OLD_EFFORT], status: 'ready' }),
     'GET /api/conversations/c_side': () => ({
       id: 'c_side', title: 'Side', runtime: 'agent', agentId, modelId,
-      sidekickOf: 'c_lead', sidekickFusionId: 'fus_pair',
+      sidekickOf: 'c_lead', sideFusionId: 'fus_pair',
     }),
     'GET /api/conversations/c_lead': { id: 'c_lead', title: 'Lead', fusionId: 'fus_pair' },
   });
@@ -460,4 +460,101 @@ test('13 ssh room moved to local: agents and agent fusions wait for the move', a
     render(null, host2);
     host2.remove();
   }
+});
+
+// #529: the critic is a room like the sidekick — roomFusion reads its
+// mark, the summary links its thread, and the strip says its own words.
+
+const CRITIC_FUSION = {
+  id: 'fus_crit', name: 'CriticPair',
+  lead: { providerId: 'or', modelId: 'lead-m', effort: 'low' },
+  sidekick: { providerId: 'or', modelId: 'side-m', effort: 'high' },
+  critic: { providerId: 'or', modelId: 'critic-m', effort: 'high' },
+  criticRoom: 'new',
+};
+
+test('roomFusion owns a critic room by criticOf and reads its side', () => {
+  state.fusions.items = [CRITIC_FUSION];
+  const room = roomFusion({ criticOf: 'c_lead', sideFusionId: 'fus_crit' }, {}, state.fusions);
+  assert.equal(room.role, 'critic');
+  assert.equal(room.id, 'fus_crit');
+  assert.equal(room.side.modelId, 'critic-m');
+  assert.equal(roomFusion({ criticOf: 'c_lead' }, {}, state.fusions), null, 'no fusion id means no owner');
+  // The lead room still reads as the lead, whatever sides exist.
+  const lead = roomFusion({ fusionId: 'fus_crit' }, { fusionId: 'fus_crit' }, state.fusions);
+  assert.equal(lead.role, 'lead');
+});
+
+test('the fusion summary links each side thread the lead names, and a side room links its lead', async () => {
+  state.fusions.items = [CRITIC_FUSION];
+  const leadRoom = {
+    id: 'c_lead_sum',
+    sel: { runtime: 'harness', providerId: 'or', modelId: 'lead-m', effort: 'low', fusionId: 'fus_crit' },
+    info: { runtime: 'harness', providerId: 'or', modelId: 'lead-m', fusionId: 'fus_crit', sidekickId: 'c_side', criticId: 'c_crit' },
+    agentOptions: { status: 'idle', list: [] },
+    ctx: {},
+  };
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  try {
+    render(html`<${ModelBody} room=${leadRoom} onClose=${() => {}} />`, host);
+    await sleep(40);
+    const links = [...host.querySelectorAll('a')].map((a) => [a.textContent.trim(), a.getAttribute('href')]);
+    assert.ok(links.some(([t, h]) => t === 'Sidekick thread' && h === '#/c/c_side'), `sidekick link missing: ${JSON.stringify(links)}`);
+    assert.ok(links.some(([t, h]) => t === 'Critic thread' && h === '#/c/c_crit'), `critic link missing: ${JSON.stringify(links)}`);
+    assert.ok(!links.some(([t]) => t === 'Lead thread'), 'the lead room grew a link to itself');
+
+    // A critic room's summary links back to its lead through criticOf.
+    const criticRoom = {
+      id: 'c_crit_sum',
+      sel: { runtime: 'harness', providerId: 'or', modelId: 'critic-m', effort: 'high' },
+      info: { runtime: 'harness', providerId: 'or', modelId: 'critic-m', criticOf: 'c_lead_sum', sideFusionId: 'fus_crit' },
+      agentOptions: { status: 'idle', list: [] },
+      ctx: {},
+    };
+    render(html`<${ModelBody} room=${criticRoom} onClose=${() => {}} />`, host);
+    await sleep(40);
+    const back = [...host.querySelectorAll('a')].find((a) => a.textContent.trim() === 'Lead thread');
+    assert.equal(back?.getAttribute('href'), '#/c/c_lead_sum', 'the critic room did not link its lead');
+    assert.ok(![...host.querySelectorAll('a')].some((a) => /thread$/.test(a.textContent.trim()) && a.textContent.trim() !== 'Lead thread'),
+      'a side room listed side links');
+  } finally {
+    render(null, host);
+    host.remove();
+  }
+});
+
+test('the strip gives each side its own words, and a cleared critic room says it empties', async () => {
+  const { SideStrip } = await import('../components/chat.js');
+  state.fusions.items = [CRITIC_FUSION];
+  const room = (info) => ({
+    id: info.sidekickOf ? 'c_sk' : 'c_cr',
+    sel: { runtime: 'harness', providerId: 'or', modelId: 'side-m', effort: 'high' },
+    info,
+    ctx: {},
+  });
+  const strip = (r) => {
+    const host = doc.createElement('div');
+    doc.body.appendChild(host);
+    render(html`<${SideStrip} room=${r} />`, host);
+    const wide = host.querySelector('span[title]')?.getAttribute('title') || '';
+    const text = host.textContent;
+    render(null, host);
+    host.remove();
+    return { wide, text };
+  };
+
+  const sidekick = strip(room({ sidekickOf: 'c_lead', sideFusionId: 'fus_crit' }));
+  assert.equal(sidekick.wide, 'Fusion sidekick. Its lead hands it work here; a message you type goes to the sidekick only.');
+  assert.ok(sidekick.text.includes('Sidekick thread — what you type here goes to the sidekick, not the lead.'), 'the narrow line is missing');
+
+  const criticNew = strip(room({ criticOf: 'c_lead', sideFusionId: 'fus_crit' }));
+  assert.equal(criticNew.wide, 'Fusion critic. Its lead asks for reviews here, and the room is emptied before each one. A message you type goes to the critic only.',
+    'a critic room that empties before each review did not say so');
+  assert.ok(criticNew.text.includes('Critic thread — what you type here goes to the critic, not the lead.'), 'the narrow line is missing');
+
+  state.fusions.items = [{ ...CRITIC_FUSION, criticRoom: 'reuse' }];
+  const criticReuse = strip(room({ criticOf: 'c_lead', sideFusionId: 'fus_crit' }));
+  assert.equal(criticReuse.wide, 'Fusion critic. Its lead asks for reviews here; a message you type goes to the critic only.',
+    'a reused critic room still claimed it empties');
 });

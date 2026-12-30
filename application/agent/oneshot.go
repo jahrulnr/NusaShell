@@ -37,12 +37,6 @@ type OneShotRequest struct {
 	// offers when Options name none — the ceiling a throwaway session
 	// should not exceed. A mode the options name is kept.
 	RestrictMode bool
-	// ReadOnly runs the turn in a fresh session pinned to a read-only
-	// mode — a fusion critic's review. The runtime applies only
-	// the model and thinking-effort picks, tries the agent's read-only,
-	// readonly, plan, and ask modes in that order, confirms the mode before
-	// prompting, and refuses its file writes and terminal commands.
-	ReadOnly bool
 	// Workspace is the directory the agent works in.
 	Workspace string
 	// Instructions replace the standing session guidance for the call.
@@ -121,7 +115,7 @@ func OneShot(ctx context.Context, agents drepo.Agent, runtime dservice.AgentRunt
 	}
 	err = runtime.Prompt(ctx, dservice.AgentPrompt{
 		Agent: agent, Conversation: conv, Workspace: req.Workspace, Inputs: []entity.Message{input},
-		Model: req.Model, Options: options, Instructions: req.Instructions, ReadOnly: req.ReadOnly,
+		Model: req.Model, Options: options, Instructions: req.Instructions,
 	}, onEvent, oneShotApprove)
 	if err != nil {
 		return OneShotResult{}, err

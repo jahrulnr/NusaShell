@@ -121,3 +121,44 @@ func TestOrdinaryPromptKeepsSessionGuidanceAndProfile(t *testing.T) {
 		t.Fatalf("ordinary prompt carried no owner profile: %v", promptBlockTexts(t, trace))
 	}
 }
+
+// The resident role prompt reaches an ACP session for the resident room and
+// its heartbeat watch room — the same rooms the API head renders it for —
+// and stays out of every other room, including an isolated contact turn.
+func TestResidentRolePromptFollowsTheRoom(t *testing.T) {
+	resident := prompt.SystemPrompt("resident")
+	for _, tc := range []struct {
+		name      string
+		resident  bool
+		watch     bool
+		alwaysAsk bool
+		want      int
+	}{
+		{name: "ordinary room", want: 0},
+		{name: "resident room", resident: true, want: 1},
+		{name: "watch room", watch: true, want: 1},
+		{name: "resident room on an isolated turn", resident: true, alwaysAsk: true, want: 0},
+		{name: "watch room on an isolated turn", watch: true, alwaysAsk: true, want: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rt, in := setup(t, "hello")
+			if tc.resident {
+				in.Conversation.SetResident(true)
+			}
+			if tc.watch {
+				if err := in.Conversation.SetWatchOf("c_resident"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			in.AlwaysAsk = tc.alwaysAsk
+			trace := traceTo(t, in.Agent, map[string]string{"FAKE_ACP_SYSTEM_PROMPT": "1", "FAKE_ACP_TRACE_SESSION_PROMPT": "1"})
+			if err := rt.Prompt(timeout(t), in, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			_, got := sessionSystemPrompt(t, trace)
+			if n := strings.Count(got, resident); n != tc.want {
+				t.Fatalf("resident role prompt count = %d, want %d\nsystem prompt:\n%s", n, tc.want, got)
+			}
+		})
+	}
+}

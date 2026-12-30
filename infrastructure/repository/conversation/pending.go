@@ -270,10 +270,11 @@ func heartbeatOf(h valueobject.HeartbeatRef) *heartbeatRecord {
 
 // handoffRecord is the stored provenance of a fusion lead's brief.
 type handoffRecord struct {
-	Kind  string `json:"kind"`
-	ID    string `json:"id,omitempty"`
-	Label string `json:"label,omitempty"`
-	Title string `json:"title,omitempty"`
+	Kind       string `json:"kind"`
+	ID         string `json:"id,omitempty"`
+	Label      string `json:"label,omitempty"`
+	Title      string `json:"title,omitempty"`
+	Checkpoint string `json:"checkpoint,omitempty"`
 }
 
 // handoffOf answers the record for a message's handoff, nil when it carries
@@ -282,7 +283,11 @@ func handoffOf(h valueobject.Handoff) *handoffRecord {
 	if !h.Set() {
 		return nil
 	}
-	return &handoffRecord{Kind: h.Kind.String(), ID: h.ID, Label: h.Label, Title: h.Title}
+	rec := &handoffRecord{Kind: h.Kind.String(), ID: h.ID, Label: h.Label, Title: h.Title}
+	if h.Checkpoint != "" {
+		rec.Checkpoint = h.Checkpoint.String()
+	}
+	return rec
 }
 
 func dispatchOf(d valueobject.Dispatch) *valueobject.Dispatch {

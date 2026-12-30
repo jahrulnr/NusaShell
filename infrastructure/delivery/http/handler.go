@@ -192,9 +192,9 @@ type Deps struct {
 	// ExecSessions lists and stops a room's live agent background
 	// sessions; nil leaves its routes unregistered.
 	ExecSessions conversation.ExecSessionSurface
-	// SidekickStops cancels a lead room's attached sidekick for the owner;
+	// SideStops cancels a lead room's attached side turn for the owner;
 	// nil leaves its route unregistered.
-	SidekickStops conversation.SidekickStopper
+	SideStops conversation.SideStopper
 	// Feedback rates assistant replies; nil leaves the routes unregistered.
 	Feedback feedback.Service
 	// AgentSurface serves rooms' agent options and approval rules.
@@ -297,7 +297,7 @@ func NewHandler(d Deps) *gin.Engine {
 		Uploads:         d.Uploads,
 		Views:           d.Views,
 		ExecSessions:    d.ExecSessions,
-		SidekickStops:   d.SidekickStops,
+		SideStops:       d.SideStops,
 		Agent:           d.AgentSurface,
 		Commands:        d.Commands,
 		Hello:           d.Hello,

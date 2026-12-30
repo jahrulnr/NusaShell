@@ -256,23 +256,16 @@ func (h *hookTurn) toolPre(ctx context.Context, name, input, useID string, onEve
 	if h == nil {
 		return valueobject.HookDecision{}
 	}
-	decision := h.toolPreEvent(ctx, name, input, useID, onEvent)
+	decision := h.toolPreEventFor(ctx, name, runRawInput(input), useID, onEvent)
 	if len(decision.Contexts) > 0 && !dservice.ConfinedWorkspace(ctx) {
 		h.note(name, strings.Join(decision.Contexts, "\n\n"), false)
 	}
 	return decision
 }
 
-// toolPreEvent runs the PreToolUse hooks for one call and answers the
-// decision without keeping what they added — the fusion critic reads hooks
-// for blocks only.
-func (h *hookTurn) toolPreEvent(ctx context.Context, name, input, useID string, onEvent event.TurnEventHandler) valueobject.HookDecision {
-	return h.toolPreEventFor(ctx, name, runRawInput(input), useID, onEvent)
-}
-
-// toolPreEventFor is toolPreEvent with the tool_input already shaped for the
-// payload: the agent's own tools carry an object even when the agent sent
-// something else (ADR-0023 §8).
+// toolPreEventFor runs the PreToolUse hooks with the tool_input already
+// shaped for the payload: the agent's own tools carry an object even when
+// the agent sent something else (ADR-0023 §8).
 func (h *hookTurn) toolPreEventFor(ctx context.Context, name string, toolInput json.RawMessage, useID string, onEvent event.TurnEventHandler) valueobject.HookDecision {
 	if h == nil {
 		return valueobject.HookDecision{}

@@ -75,20 +75,12 @@ type TurnGate interface {
 	ConsumePending(convID string, acceptedAt time.Time)
 }
 
-// EditEvidence hears one owner rewrite: the message it replaced, the text that
-// message held before, and the messages the rewrite drops. The tail is a copy
-// the receiver may keep.
-type EditEvidence interface {
-	RecordEdit(convID, msgID, previous string, tail []entity.Message)
-	DiscardEdit(convID, msgID string)
-}
-
-// SidekickLifecycle owns the persistent sidekick room behind a lead. A
-// fusion change detaches that room for retention; a hard cascade still
-// resets it. Its next handoff opens a fresh one on the fusion then in force.
-type SidekickLifecycle interface {
-	ResetSidekick(ctx context.Context, leadID string) error
-	DetachSidekick(ctx context.Context, leadID string) (drepo.ConversationInfo, error)
+// SideLifecycle owns the persistent side rooms behind a lead. A fusion
+// change detaches them for retention; a hard cascade still resets them.
+// Their next handoffs open fresh rooms on the fusion then in force.
+type SideLifecycle interface {
+	ResetSides(ctx context.Context, leadID string) error
+	DetachSide(ctx context.Context, leadID string, role enum.RoomRole) (drepo.ConversationInfo, error)
 }
 
 // ContactAccess re-resolves a channel turn's asserted sender into a fresh
@@ -236,17 +228,18 @@ type Deps struct {
 	// ModelInputs looks a model up in the public model database; nil knows
 	// nothing.
 	ModelInputs func(ctx context.Context, modelID string) (match string, inputs []enum.Modality)
-	// Sidekicks ends a lead's persistent sidekick when the fusion binding it
-	// belonged to changes. Nil means the composition has no fusion lifecycle;
-	// applying a fusion change then fails rather than keeping a sidekick of
-	// the old fusion.
-	Sidekicks SidekickLifecycle
+	// Sides ends a lead's persistent side rooms when the fusion binding
+	// they belonged to changes. Nil means the composition has no fusion
+	// lifecycle; applying a fusion change then fails rather than keeping
+	// sides of the old fusion.
+	Sides SideLifecycle
 	// Projects resolves the folders of rooms that belong to a project;
 	// nil means projects are not wired and project bindings are ignored.
 	Projects drepo.Project
-	// Skills resolves the catalog the committed head's skills section
-	// renders and diffs; nil means no skills section joins the head.
-	Skills drepo.Skills
+	// LearnedSkillsDir is the learned skill root's absolute path on this
+	// machine — the folder the learned-skills rule names for local rooms.
+	// "" means the room gets no learned-skills rule.
+	LearnedSkillsDir string
 	// Board reads ticket bodies for the skill hints a ticket reference
 	// stamps at send time; nil leaves every ticket reference board-only.
 	Board drepo.Board
@@ -259,10 +252,6 @@ type Deps struct {
 	// OnCompacted runs after a compaction is saved, with the messages it
 	// sealed. It must not block: the turn is waiting.
 	OnCompacted func(convID string, sealed []entity.Message)
-	// EditEvidence hears owner rewrites for the live observe gate. Nil means
-	// rewrite evidence is not captured; the mode gate itself is read by the
-	// finished-turn hook.
-	EditEvidence EditEvidence
 	// MCPServers are the tool servers an agent gets in a room; fusionID is
 	// the fusion the room leads on this turn per the in-memory aggregate —
 	// it can precede the first save of a pre-created unbound room using
@@ -303,33 +292,12 @@ type Deps struct {
 	// row into (provider calls record through their adapters). Nil records
 	// nothing.
 	Calls drepo.ModelCalls
-	// ToolAllowlist resolves the exact tool names one room's turns may
-	// use — the review room's read-and-manage surface, say. ok=false
-	// leaves the room on the unrestricted catalog; a bound list, even an
-	// empty one, is enforced at every tool choke point, and tools that
-	// exist only inside an allowlist stay unreachable for unlisted rooms.
-	// Nil resolves nothing: every room is unrestricted.
-	ToolAllowlist func(conv *aggregate.Conversation) ([]string, bool)
-	// TurnLimits resolves the resource budgets one room's turns run
-	// under — the review room's bounded pass, say. ok=false leaves the
-	// room on the shared conversation config. Nil resolves nothing.
-	TurnLimits func(conv *aggregate.Conversation) (dservice.TurnLimits, bool)
-	// RoomScope resolves what a confined room's turns run under (#318,
-	// #395): the access rules its tools are gated by and, when exec can
-	// be sandboxed, the scope its exec runs in. It answers for skill
-	// builder rooms and for rooms a sandboxed automation marked. ok=false
-	// leaves the room unbound — an ordinary turn; a non-nil error refuses
-	// the turn — a marked room that cannot be confined never runs
-	// unconfined. Nil resolves nothing.
-	RoomScope func(conv *aggregate.Conversation) (RoomScope, bool, error)
-}
-
-// RoomScope is what a confined room's turns run under: the access rules
-// its tools are gated by and, when exec can be sandboxed, the scope its
-// exec runs in.
-type RoomScope struct {
-	Rules   valueobject.AccessRules
-	Sandbox *dservice.SandboxScope
+	// Confinement answers what a confined room's turns may touch and
+	// whether this host can hold them there (#395, ADR-0019 §8): the
+	// composition root fills in facts, the rules live in confinement.go.
+	// Nil refuses every confined turn and compaction
+	// with sandbox_unavailable — a marked room never runs unconfined.
+	Confinement *Confinement
 }
 
 // Base is the shared machinery for room jobs: the bound conversation id,

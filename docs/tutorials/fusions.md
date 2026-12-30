@@ -10,7 +10,7 @@ Either side can be an API model or an ACP agent, so any of the four pairings wor
 2. Give it a name, such as *Opus + Sonnet*, and optionally a one-line description.
 3. Under **Lead**, pick the runtime that should talk with you and plan. Use a strong model here: it judges, decides, and reviews, so its mistakes cost the most. Under **Sidekick**, pick the one that should do the work. A medium-to-low model that can code fits, because this side does the most work. Both lists are the same model picker the composer uses, with API models and ACP agents.
 4. For an API sidekick, you can also set its reasoning effort.
-5. Optionally, under **Critic**, pick a read-only reviewer. See [Add a critic](#add-a-critic).
+5. Optionally, under **Critic**, pick a reviewer. See [Add a critic](#add-a-critic).
 6. Save.
 
 A fusion with an agent as its lead or sidekick runs on this computer only. To use a fusion on an [SSH machine](ssh-machines.md), make both of them API models. An agent critic does not keep the thread here, but it cannot review a thread on another machine.
@@ -37,19 +37,25 @@ Then work with the lead as usual. When the lead decides part of the work should 
 
 ## Add a critic
 
-A critic is a third, optional side. It reviews the lead's plan before the work starts and the finished change before the lead tells you it is done. It only reports: it never edits, never runs a command that changes something, and never talks to you. The sidekick stays the only side the lead gives work to.
+A critic is a third, optional side. It reviews the lead's plan before the work starts and the finished change before the lead tells you it is done. It only reports: it does not change your project and never talks to you. The sidekick stays the only side the lead gives work to.
 
 Use a strong model from a different family than the sidekick. A weak critic, or one from the same family, misses the same things, and a wrong critique costs a second round of work. This is advice: NusaShell saves any choice, also the sidekick's own model.
 
 - **When it runs.** The lead decides, following its instructions: once for the plan and once for the result. It skips both for small changes. A cheap lead can forget; if a review matters to you, ask for it.
-- **What it sees.** Only what the lead sends and the files it opens. It starts fresh each time and does not know your conversation.
-- **What you see.** Once the first review starts, the lead thread shows a **Critic** row above its composer, next to the Sidekick row. It says what the critic is reviewing and for how long, or how the last review ended. Select **Open** to read the latest request and reply in a read-only conversation, or select the review status (such as **Reviewing the plan**) to see the summary without leaving the lead thread. Findings give a severity, location, consequence, and smallest fix. "No findings" is a valid answer.
+- **What it sees.** Only what the lead sends and what it looks up itself. It does not know your conversation.
+- **What you see.** The first review opens a thread for the critic, in the same project, folders, and environment. The lead thread then shows a **Critic** row above its composer, next to the Sidekick row. It works the same way: it says whether the critic is working, **Open** takes you to its thread, and **Stop** cancels the running review. The review itself also shows in the lead's thread, in the card of the `critic` call. Findings give a severity, location, consequence, and smallest fix. "No findings" is a valid answer.
+- **The lead does not have to wait.** It can ask for a review, work on something else, for example in another repository, and collect the review later. The critic takes one review at a time.
 - **Who decides.** The lead checks each finding and keeps or rejects it. The sidekick makes the fixes.
-- **When it fails.** The row says **No review**, and the lead goes on and tells you. Stopping the lead's turn stops the review too.
+- **When it fails.** The lead goes on without the review and tells you. If you stop the lead's turn while it uses the critic, the review stops too.
 
-An API critic can read and search files, and has no other tool. An agent critic must offer a read-only, plan, or ask mode. NusaShell turns that mode on for the review, whatever mode you picked, and refuses its file writes and terminals. An agent with no such mode cannot be a critic, and the review says so.
+**Room** on the Critic card sets what the critic remembers:
 
-To remove the critic, select **Remove** on its card and save. Adding or removing one changes the lead's tools, so each open thread on the fusion pays full price for its next request once.
+- **New room** empties the critic's thread before each review. Every review judges the work without the critic's earlier opinions, and stays cheap. This is the default. Only the latest review stays in the critic's thread; the lead's thread keeps them all.
+- **Reuse room** keeps the thread, so the critic can check what became of its earlier findings. Its context grows with each review.
+
+A critic works with the tools its model or agent has, because an accurate review sometimes needs a test run. Its instructions tell it to change nothing in your project, and to remove any probe it wrote before it answers. NusaShell does not enforce that. To limit an agent critic, pick a mode of its own on the card, such as its plan mode.
+
+To remove the critic, select **Remove** on its card and save. Its thread closes when the lead's next turn starts, and the lead can still read it for 24 hours. Adding or removing one changes the lead's tools, so each open thread on the fusion pays full price for its next request once.
 
 ## What the lead knows about each side
 
@@ -65,34 +71,36 @@ In **Settings → Fusions**, edit **Sidekick wait** for the lead's harness. The 
 
 Progress does not override an external client's hard timeout. The margin cannot guarantee a cache hit: provider retention varies and inference time can consume cache lifetime before the wait starts. A longer wait can miss a cache; a shorter one may require more full-context reads. Choose based on the actual harness and provider rather than assuming a universal optimum.
 
-## Follow the sidekick
+## Follow the sidekick and the critic
 
-Sidekick threads are not listed with your other threads. Once the first handoff opens one, the lead thread shows a **Sidekick** row above its composer — beside any steered or queued messages — that says whether the sidekick is working, waiting on you, idle, or has handoffs waiting; **Open** takes you to its thread. While it works, the row shows elapsed time; **Stop**, beside the sidekick's name, asks first and then cancels just the sidekick’s turn, even while it waits on you. To start the sidekick over, run `/clear` in its thread: the history and the agent's session are dropped, and the next handoff starts from a fresh context. When there is more than one thing to show, the rows fold into a single line that names them, such as “Sidekick working · Critic reviewing · 2 running”; select it to see every row, and **Show less** to fold it again. The model picker's fusion footer links to the sidekick thread too. A banner at the top of the sidekick thread links back to the lead.
+Sidekick and critic threads are not listed with your other threads. Once the first handoff opens one, the lead thread shows a **Sidekick** row above its composer — beside any steered or queued messages — that says whether the sidekick is working, waiting on you, idle, or has handoffs waiting; **Open** takes you to its thread. While it works, the row shows elapsed time; **Stop**, beside the sidekick's name, asks first and then cancels just the sidekick’s turn, even while it waits on you. To start the sidekick over, run `/clear` in its thread: the history and the agent's session are dropped, and the next handoff starts from a fresh context. When there is more than one thing to show, the rows fold into a single line that names them, such as “Sidekick idle · Critic working · 2 running”; select it to see every row, and **Show less** to fold it again. The model picker's fusion footer links to the sidekick thread too. A banner at the top of the sidekick thread links back to the lead.
 
-You can type in the sidekick thread, but that message goes to the sidekick only; the lead does not see it. In most cases, talk to the lead and let it relay.
+The **Critic** row works the same way for the critic's thread.
 
-The sidekick's model, effort, and session options come from the fusion, so its thread does not offer them. Change them in **Settings → Fusions**.
+You can type in either thread, but that message goes to that side only; the lead does not see it. In most cases, talk to the lead and let it relay.
 
-When the sidekick needs your permission for an action, the approval waits in the sidekick thread. The lead is told that the sidekick is waiting on you, and the Sidekick row says **Waiting on you**; open the sidekick thread to answer.
+The model, effort, and session options of both sides come from the fusion, so their threads do not offer them. Change them in **Settings → Fusions**.
+
+When the sidekick or the critic needs your permission for an action, the approval waits in its thread. The lead is told that it is waiting on you, and its row says **Waiting on you**; open the thread to answer.
 
 ## Leave or change a fusion
 
-- **Leave:** pick a plain model or agent in the picker. The thread runs that runtime alone from its next turn, and the sidekick tools go away. Its sidekick leaves the thread list at once: that context belonged to the fusion, so it cannot silently keep working as another runtime. For 24 hours the lead can still read or export its final handoff by id; the room cannot take new work, and cleanup then deletes its files.
-- **Change:** pick another fusion. The old sidekick is detached the same way; the next handoff opens a fresh one on the new fusion. Picking the fusion the thread already runs keeps the sidekick and its context.
-- **Edit:** a changed sidekick applies to the sidekick's next turn, and its thread names the new model right away. It keeps its thread and history. A changed lead applies when you pick the fusion again in a thread.
-- **Delete:** threads that led the fusion run their lead alone from their next turn; their sidekick is detached with the same 24-hour read/export retention.
+- **Leave:** pick a plain model or agent in the picker. The thread runs that runtime alone from its next turn, and the fusion tools go away. The sidekick and critic threads are detached at once: that context belonged to the fusion, so it cannot silently keep working as another runtime. For 24 hours the lead can still read or export them by id; they cannot take new work, and cleanup then deletes their files.
+- **Change:** pick another fusion. The old sidekick and critic are detached the same way; the next handoff opens fresh ones on the new fusion. Picking the fusion the thread already runs keeps them and their context.
+- **Edit:** a changed sidekick or critic applies to its next turn, and its thread names the new model right away. It keeps its thread and history. A changed lead applies when you pick the fusion again in a thread.
+- **Delete:** threads that led the fusion run their lead alone from their next turn; their sidekick and critic are detached with the same 24-hour read/export retention.
 
-Deleting a lead thread also deletes its sidekick thread.
+Deleting a lead thread also deletes its sidekick and critic threads.
 
 ## How it works
 
-With a critic, the lead gets a fifth tool, `critic`. Otherwise it gets four tools, `sidekick`, `sidekick_wait`, `sidekick_answer`, and `sidekick_stop`, from a built-in `fusion` MCP server. NusaShell attaches that server only while a thread leads a fusion: an ACP agent reaches it through its MCP relay, and an API model gets the tools directly. Picking a plain runtime detaches it.
+The lead gets four tools, `sidekick`, `sidekick_wait`, `sidekick_answer`, and `sidekick_stop`, from a built-in `fusion` MCP server. With a critic it also gets `critic` and `critic_wait`. NusaShell attaches that server only while a thread leads a fusion: an ACP agent reaches it through its MCP relay, and an API model gets the tools directly. Picking a plain runtime detaches it.
 
-The lead can hand off with `wait: false` and end its turn. A completion names the sidekick and its report when it finishes, or tells the lead when the sidekick asks a question or needs your approval. An idle lead wakes, and a busy lead reads the completion on its next turn. A report the lead already received through `sidekick` or `sidekick_wait` counts as read as soon as the wait returns. If an automatic wake fails, unread completions wait for the next ordinary turn or a new completion.
+The lead can hand off with `wait: false` and end its turn. A completion names the sidekick and its report when it finishes, or tells the lead when the sidekick asks a question or needs your approval. A review works the same way. An idle lead wakes, and a busy lead reads the completion on its next turn. A report or review the lead already received from a handoff or a wait counts as read as soon as the call returns. If an automatic wake fails, unread completions wait for the next ordinary turn or a new completion.
 
 When the sidekick asks a question with its own ask tool, the lead's wait ends with the question, including its choices and whether it blocks. If an answer fails, the next wait can deliver the open question again. The lead answers what is within its brief with `sidekick_answer`, and brings you what needs your decision. You can also answer it yourself in the sidekick thread; the first answer counts, and an answer from the lead is marked as the lead's. A permission the sidekick asks for is always yours.
 
-Both sides also get role instructions. The lead's cover when to delegate, what a brief must contain (the goal, the settled plan, files not to touch, how to verify, what evidence to return), how to hand work over one chapter at a time, and how to review a report. Rendered evidence is split the same way: the sidekick builds, runs, and captures the screenshots; the lead judges them. The sidekick's cover following the lead's plan, verifying its own work, and reporting with evidence. Only briefs and reports pass between the two; each keeps its own context.
+Each side also gets role instructions. The lead's cover when to delegate, what a brief must contain (the goal, the settled plan, files not to touch, how to verify, what evidence to return), how to hand work over one chapter at a time, and how to review a report. Rendered evidence is split the same way: the sidekick builds, runs, and captures the screenshots; the lead judges them. The sidekick's cover following the lead's plan, verifying its own work, and reporting with evidence. Only briefs and reports pass between the two; each keeps its own context.
 
 ## Related guides
 

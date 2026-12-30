@@ -212,12 +212,8 @@ type session struct {
 	// alwaysAsk marks a session whose permission mode is pinned to ask.
 	// scoped marks a contact-scoped session: it never resumes the owner's,
 	// and the turn's fs and terminal requests pass the contact's access rules.
-	// readOnly marks a critic's review session: it never resumes the owner's,
-	// its mode is pinned to a read-only one, and its file writes and terminal
-	// commands are refused.
 	alwaysAsk bool
 	scoped    bool
-	readOnly  bool
 	// profileSeen is the owner profile record this session last read.
 	profileSeen string
 	// personaSeen is the room persona this session last read; "" = none, so
@@ -692,18 +688,22 @@ type opened struct{ fresh, recovered bool }
 
 // ensureSession returns the conversation's session inside p, restoring the
 // stored one when the agent can, else opening a fresh one.
-func (r *Runtime) ensureSession(ctx context.Context, p *proc, a *aggregate.Agent, conv *aggregate.Conversation, cwd string, extra, roomFolders []string, servers []dservice.MCPServer, instructionOverride string, alwaysAsk, isolated, readOnly bool) (s *session, how opened, err error) {
+func (r *Runtime) ensureSession(ctx context.Context, p *proc, a *aggregate.Agent, conv *aggregate.Conversation, cwd string, extra, roomFolders []string, learned dservice.LearnedSkills, servers []dservice.MCPServer, instructionOverride string, alwaysAsk, isolated bool) (s *session, how opened, err error) {
 	client := p.client
 	// Every extra folder rides the wire only for agents that advertise the
 	// capability. Room stores are different: when the wire cannot carry
 	// them, the client-side fs/terminal roots still include them so the
-	// session-note fallback is real; project folders are not broadened.
+	// session-note fallback is real; project folders are not broadened. The
+	// learned skill folder is a room store of the same kind.
 	listed := extra
 	wireExtra := extra
 	clientExtra := extra
 	if !client.SupportsAdditionalDirectories() {
 		wireExtra = nil
 		clientExtra = roomFolders
+		if learned.Dir != "" {
+			clientExtra = append(slices.Clone(roomFolders), learned.Dir)
+		}
 	}
 	folders := append([]string{cwd}, clientExtra...)
 	mcp := make([]acp.MCPServerConfig, 0, len(servers))
@@ -738,15 +738,18 @@ func (r *Runtime) ensureSession(ctx context.Context, p *proc, a *aggregate.Agent
 	// Agents that take a system prompt get NusaShell's guidance appended
 	// to their own once per session, with the folders the room works in;
 	// the others get the same text ahead of their first input.
-	instructions := prompt.SystemPrompt("agent-session") + workspaceNote(cwd, listed, roomFolders)
+	instructions := prompt.SystemPrompt("agent-session") + workspaceNote(cwd, listed, roomFolders, learned.Dir)
 	if !isolated {
 		instructions += builtinSkillsNote(r.opts.BuiltinSkillsDir)
 	}
-	if conv.Resident() && !isolated {
+	if learned.Rule != "" {
+		instructions += "\n" + learned.Rule
+	}
+	if head := conv.Role().HeadPrompt(); head != "" && !isolated {
 		// The resident assistant's role rides the same standing
-		// instructions; the flag never changes for a room, so a reused
+		// instructions; the answer never changes for a room, so a reused
 		// session already carries it.
-		instructions += "\n\n" + prompt.SystemPrompt("resident")
+		instructions += "\n\n" + prompt.SystemPrompt(head)
 	}
 	if instructionOverride != "" {
 		instructions = instructionOverride
@@ -859,10 +862,10 @@ func (r *Runtime) ensureSession(ctx context.Context, p *proc, a *aggregate.Agent
 	if state.Models != nil {
 		catalogCurrentRaw = state.Models.CurrentModelID
 	}
-	s = &session{convID: conv.ID(), acpID: state.SessionID, proc: p, replaySeq: replaySeq, folders: folders, tools: tools, alwaysAsk: alwaysAsk, scoped: isolated && !readOnly, readOnly: readOnly, configs: state.ConfigOptions, modes: state.Modes,
+	s = &session{convID: conv.ID(), acpID: state.SessionID, proc: p, replaySeq: replaySeq, folders: folders, tools: tools, alwaysAsk: alwaysAsk, scoped: isolated, configs: state.ConfigOptions, modes: state.Modes,
 		configSeq: configSeq, modesSeq: modesSeq, catalogModels: catalogModels, catalogModelsKnown: catalogModelsKnown, catalogCurrent: catalogCurrent, catalogCurrentRaw: catalogCurrentRaw,
 		cost:         agentCost{baseline: !restored},
-		instructions: instructions, instructionsByPreamble: !takesSystemPrompt, warned: map[string]bool{}, preamble: preamble{recap: !restored, instructions: !takesSystemPrompt && (!restored || replaced || len(roomFolders) > 0)},
+		instructions: instructions, instructionsByPreamble: !takesSystemPrompt, warned: map[string]bool{}, preamble: preamble{recap: !restored, instructions: !takesSystemPrompt && (!restored || replaced || len(roomFolders) > 0 || learned.Dir != "")},
 		bgSeen: map[string]bool{}, wake: make(chan struct{})}
 	p.mu.Lock()
 	// Notifications and requests are routed by session id, so an agent that
@@ -890,13 +893,17 @@ func (r *Runtime) ensureSession(ctx context.Context, p *proc, a *aggregate.Agent
 // workspaceNote tells the agent which folders the thread works in when it
 // works in more than one: the first is where commands start, the rest are
 // the project's other folders, which the agent reaches by absolute path.
-func workspaceNote(cwd string, extra, roomFolders []string) string {
+// learnedDir, when set, marks the room's learned skill folder.
+func workspaceNote(cwd string, extra, roomFolders []string, learnedDir string) string {
 	if len(extra) == 0 {
 		return ""
 	}
 	rooms := make(map[string]bool, len(roomFolders))
 	for _, dir := range roomFolders {
 		rooms[filepath.Clean(dir)] = true
+	}
+	if learnedDir != "" {
+		learnedDir = filepath.Clean(learnedDir)
 	}
 	var b strings.Builder
 	b.WriteString("\nThis thread works in several folders, not only the current directory. ")
@@ -907,9 +914,12 @@ func workspaceNote(cwd string, extra, roomFolders []string) string {
 	for _, dir := range extra {
 		b.WriteString("- ")
 		b.WriteString(dir)
-		if rooms[filepath.Clean(dir)] {
+		switch {
+		case rooms[filepath.Clean(dir)]:
 			b.WriteString(" (NusaShell room store)")
 			annotated = true
+		case learnedDir != "" && filepath.Clean(dir) == learnedDir:
+			b.WriteString(" (learned skills)")
 		}
 		b.WriteString("\n")
 	}
@@ -953,14 +963,18 @@ func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent e
 		return apperror.NewInternalError("agent prompt is incomplete", nil)
 	}
 	_, contactScoped := dservice.ContactAccessFrom(ctx)
-	isolated := in.AlwaysAsk || in.ReadOnly || contactScoped
+	isolated := in.AlwaysAsk || contactScoped
 	if isolated {
 		// A scoped or always-ask turn never receives hidden room-store reach.
 		// Drop that subset before the session key is built or opened; the
-		// defense is useless once a session or turn has started.
-		rooms := make(map[string]bool, len(in.RoomFolders))
+		// defense is useless once a session or turn has started. The learned
+		// skill folder is a room store of the same kind.
+		rooms := make(map[string]bool, len(in.RoomFolders)+1)
 		for _, folder := range in.RoomFolders {
 			rooms[filepath.Clean(folder)] = true
+		}
+		if in.LearnedSkills.Dir != "" {
+			rooms[filepath.Clean(in.LearnedSkills.Dir)] = true
 		}
 		kept := make([]string, 0, len(in.ExtraFolders))
 		for _, folder := range in.ExtraFolders {
@@ -970,6 +984,7 @@ func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent e
 		}
 		in.ExtraFolders = kept
 		in.RoomFolders = nil
+		in.LearnedSkills = dservice.LearnedSkills{}
 		in.Transcript = nil
 	}
 	p, end, err := r.acquireProc(ctx, in.Agent)
@@ -977,7 +992,7 @@ func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent e
 		return err
 	}
 	defer end()
-	s, how, err := r.ensureSession(ctx, p, in.Agent, in.Conversation, in.Workspace, in.ExtraFolders, in.RoomFolders, in.MCPServers, in.Instructions, in.AlwaysAsk, isolated, in.ReadOnly)
+	s, how, err := r.ensureSession(ctx, p, in.Agent, in.Conversation, in.Workspace, in.ExtraFolders, in.RoomFolders, in.LearnedSkills, in.MCPServers, in.Instructions, in.AlwaysAsk, isolated)
 	if err != nil {
 		return err
 	}
@@ -996,7 +1011,7 @@ func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent e
 	if err := r.selectModel(ctx, s, in.Model); err != nil {
 		return err
 	}
-	if isolated && !in.ReadOnly {
+	if isolated {
 		// An isolated turn replays no stored option picks — an opaque bypass
 		// config included. Only a restricted contact turn also pins the
 		// agent's advertised always-ask mode; unrestricted contact access
@@ -1055,12 +1070,6 @@ func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent e
 					// The model pick moved this option; its consequence stands
 					// over the agent's default. A room pick still wins.
 					verdict[pick.ID] = pickModelOwned
-					continue
-				}
-				if in.ReadOnly && !r.readOnlyTakes(s, pick.ID) {
-					// Asked again next round: a model pick can publish the
-					// effort this one names.
-					next = append(next, pick)
 					continue
 				}
 				outcome, err := r.applyOption(ctx, s, pick.ID, pick.Value)
@@ -1147,13 +1156,6 @@ func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent e
 				"conversation", in.Conversation.ID(), "picks", pairs(current))
 		}
 	}
-	if in.ReadOnly {
-		// Last, so no other setting can move the mode after it is confirmed.
-		if err := r.requireReadOnly(ctx, s); err != nil {
-			return err
-		}
-	}
-
 	sink := newTurnSink(ctx, onEvent, approve)
 	sink.askedModel = in.Model
 	sink.elicit = in.Elicit
@@ -2731,10 +2733,6 @@ func (h *handler) OnRequest(ctx context.Context, method string, params json.RawM
 		if s == nil {
 			return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: "unknown session"}
 		}
-		if s.readOnly && method == "terminal/create" {
-			// A critic's review session only reads: it starts no command.
-			return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: "this session is read-only"}
-		}
 		if s.alwaysAsk {
 			// The local terminal has no workspace confinement: a contact
 			// turn reaches it only when its grant covers the whole host.
@@ -2806,10 +2804,6 @@ func (h *handler) file(ctx context.Context, method string, params json.RawMessag
 		return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: "path must be absolute"}
 	}
 	write := method == "fs/write_text_file"
-	if write && s.readOnly {
-		// A critic's review session only reads: it writes no file.
-		return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: "this session is read-only"}
-	}
 	clean := filepath.Clean(req.Path)
 	if write && sensitivePath(clean) {
 		return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: "writing secret or execution-control files is refused; do it outside the agent"}

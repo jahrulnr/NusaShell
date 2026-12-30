@@ -141,6 +141,7 @@ its own `act_consequential` call so it is plain in the record.
 | What you see | Meaning and what to do |
 |---|---|
 | No `computer` tools at all | Not installed, switched off, or this turn may not use them. Tell the owner to check Settings → Computer use. |
+| `Optimus installation requirements` | Install is blocked before download. Have the owner follow the dialog on the machine running NusaShell, then select **Check again**. Do not elevate or install system dependencies for them. |
 | `computer use is only available in the owner's own rooms with someone present` | This turn is from a contact, an automation, or has no one to answer. Do not retry; the owner must ask from their own room. |
 | `Optimus is off: …` | Control is not allowed. The text mentions Mercury's `/plugins optimus`; in NusaShell the switch is **Control this computer** in Settings → Computer use. |
 | `Optimus isn't running` / `Optimus restarted; try again` | The process went away. Retry once; if it repeats, tell the owner. |

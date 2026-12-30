@@ -136,7 +136,7 @@ func TestRoomPersonaRetainedSidekickNoticeScopeAndExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 	expires := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
-	if err := conv.SetRetainedSidekick("side", expires); err != nil {
+	if err := conv.SetRetainedSide(enum.RoomSidekick, "side", expires); err != nil {
 		t.Fatal(err)
 	}
 	want := "Previous sidekick side is detached; retained until " + expires.Format(time.RFC3339) + ". Use conversation_read or conversation_export with this conversationId."
@@ -157,7 +157,7 @@ func TestRoomPersonaRetainedSidekickNoticeScopeAndExpiry(t *testing.T) {
 		t.Fatalf("contact-scoped persona carried the retained notice: %q", got)
 	}
 
-	if err := conv.SetRetainedSidekick("side", time.Now().Add(-time.Nanosecond)); err != nil {
+	if err := conv.SetRetainedSide(enum.RoomSidekick, "side", time.Now().Add(-time.Nanosecond)); err != nil {
 		t.Fatal(err)
 	}
 	got, err = d.RoomPersona(t.Context(), conv)
@@ -179,7 +179,7 @@ func TestRetainedSidekickNoticeLandsInNextHarnessReminder(t *testing.T) {
 		t.Fatal(err)
 	}
 	expires := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
-	if err := conv.SetRetainedSidekick("side", expires); err != nil {
+	if err := conv.SetRetainedSide(enum.RoomSidekick, "side", expires); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.Convs.Save(t.Context(), conv); err != nil {
@@ -221,7 +221,7 @@ func TestRetainedSidekickNoticeReachesAgentPromptPersona(t *testing.T) {
 	d := honestDeps(t, stub)
 	conv, input := agentRoom(t, d, "lead-agent", "continue")
 	expires := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
-	if err := conv.SetRetainedSidekick("side", expires); err != nil {
+	if err := conv.SetRetainedSide(enum.RoomSidekick, "side", expires); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.Convs.Save(t.Context(), conv); err != nil {

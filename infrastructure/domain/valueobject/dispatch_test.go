@@ -70,3 +70,50 @@ func TestUserInputUserType(t *testing.T) {
 		}
 	}
 }
+
+// A review handoff renders its own frame: the checkpoint names what the
+// critic reviews, a next review reminds that earlier ones stay in the
+// thread, and the lead line still leads when the handoff carries one.
+func TestHandoffReviewHeads(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		kind       enum.HandoffKind
+		checkpoint enum.Checkpoint
+		wantHead   string
+		wantTail   string
+	}{
+		{"first plan", enum.HandoffFirst, enum.CheckpointPlan,
+			"The lead asks for your review of the plan, before the work starts. Your final message is the review: use the reply format of your instructions.\n\n<lead_review checkpoint=\"plan\">\n",
+			"\n</lead_review>"},
+		{"first result", enum.HandoffFirst, enum.CheckpointResult,
+			"The lead asks for your review of the finished change. Your final message is the review: use the reply format of your instructions.\n\n<lead_review checkpoint=\"result\">\n",
+			"\n</lead_review>"},
+		{"next plan", enum.HandoffNext, enum.CheckpointPlan,
+			"The lead asks for your review of the plan, before the work starts. Your earlier reviews are still in this thread. Your final message is the review: use the reply format of your instructions.\n\n<lead_review checkpoint=\"plan\">\n",
+			"\n</lead_review>"},
+		{"next result", enum.HandoffNext, enum.CheckpointResult,
+			"The lead asks for your review of the finished change. Your earlier reviews are still in this thread. Your final message is the review: use the reply format of your instructions.\n\n<lead_review checkpoint=\"result\">\n",
+			"\n</lead_review>"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := NewHandoff(tc.kind, "", "", "").ForReview(tc.checkpoint)
+			if got := h.Head(); got != tc.wantHead {
+				t.Fatalf("Head() = %q, want %q", got, tc.wantHead)
+			}
+			if got := h.Tail(); got != tc.wantTail {
+				t.Fatalf("Tail() = %q, want %q", got, tc.wantTail)
+			}
+		})
+	}
+	// The lead line still leads a review head, and an update handoff keeps
+	// its own frame even when a checkpoint rides it.
+	lead := NewHandoff(enum.HandoffNext, "c_d", "dragonfly", "Title").ForReview(enum.CheckpointPlan)
+	want := "[From lead thread @dragonfly Title (c_d)]\nThe lead asks for your review of the plan, before the work starts. Your earlier reviews are still in this thread. Your final message is the review: use the reply format of your instructions.\n\n<lead_review checkpoint=\"plan\">\n"
+	if got := lead.Head(); got != want {
+		t.Fatalf("lead review Head() = %q, want %q", got, want)
+	}
+	upd := NewHandoff(enum.HandoffUpdate, "", "", "").ForReview(enum.CheckpointResult)
+	if got := upd.Head(); got != "The lead asks for your review of the finished change. Your final message is the review: use the reply format of your instructions.\n\n<lead_review checkpoint=\"result\">\n" {
+		t.Fatalf("update review Head() = %q", got)
+	}
+}

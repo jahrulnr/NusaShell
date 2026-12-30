@@ -1575,15 +1575,16 @@ func turnPass(t *testing.T, d Deps, convID string, driver EnvironmentDriver) *ag
 // skillsHeadDriver offers a system-callable skills tool — the slot the
 // committed head's catalog section requires, mirroring the gate the
 // retired per-step record applied.
-func skillsHeadDriver(t *testing.T) EnvironmentBundle {
+func skillsHeadDriver(t *testing.T, store drepo.Skills) EnvironmentBundle {
 	t.Helper()
 	schema, err := valueobject.NewToolSchema("skills", "catalog", nil, true, enum.ToolPermissionGeneral)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return EnvironmentBundle{
-		DefaultRoot: "/ws",
-		Tools:       map[string]dservice.Tool{"skills": &skillDiscovery{schema: schema, text: `{}`}},
+		DefaultRoot:  "/ws",
+		SkillCatalog: store,
+		Tools:        map[string]dservice.Tool{"skills": &skillDiscovery{schema: schema, text: `{}`}},
 	}
 }
 
@@ -1635,9 +1636,9 @@ func skillsNotice(t *testing.T, conv *aggregate.Conversation) (added, changed, r
 // removals before the section goes quiet again.
 func TestSkillsHeadDeltaLifecycle(t *testing.T) {
 	store := &scriptedSkillsStore{catalog: deltaCatalog("alpha", "beta")}
-	d := Deps{Credentials: testCredentials{}, Convs: repoconversation.NewConversationRepository(t.TempDir()), Skills: store}
+	d := Deps{Credentials: testCredentials{}, Convs: repoconversation.NewConversationRepository(t.TempDir())}
 	seedRoom(t, d.Convs, "skills-head", "go")
-	driver := skillsHeadDriver(t)
+	driver := skillsHeadDriver(t, store)
 
 	// Commit: the catalog joins the head, announced = its text, silent.
 	conv := turnPass(t, d, "skills-head", driver)
@@ -1712,9 +1713,9 @@ func TestSkillsHeadDeltaLifecycle(t *testing.T) {
 // against.
 func TestSkillsHeadIncomparableBaselineAnnouncesFullCatalog(t *testing.T) {
 	store := &scriptedSkillsStore{catalog: deltaCatalog("alpha")}
-	d := Deps{Credentials: testCredentials{}, Convs: repoconversation.NewConversationRepository(t.TempDir()), Skills: store}
+	d := Deps{Credentials: testCredentials{}, Convs: repoconversation.NewConversationRepository(t.TempDir())}
 	seedRoom(t, d.Convs, "skills-incomparable", "go")
-	driver := skillsHeadDriver(t)
+	driver := skillsHeadDriver(t, store)
 
 	conv := turnPass(t, d, "skills-incomparable", driver)
 	requireAnnounced(t, conv, headSkills, "- alpha [builtin]")
@@ -1747,9 +1748,9 @@ func TestSkillsHeadIncomparableBaselineAnnouncesFullCatalog(t *testing.T) {
 // against what the model was told.
 func TestSkillsHeadCatalogFailureKeepsBaseline(t *testing.T) {
 	store := &scriptedSkillsStore{catalog: deltaCatalog("alpha")}
-	d := Deps{Credentials: testCredentials{}, Convs: repoconversation.NewConversationRepository(t.TempDir()), Skills: store}
+	d := Deps{Credentials: testCredentials{}, Convs: repoconversation.NewConversationRepository(t.TempDir())}
 	seedRoom(t, d.Convs, "skills-failure", "go")
-	driver := skillsHeadDriver(t)
+	driver := skillsHeadDriver(t, store)
 
 	conv := turnPass(t, d, "skills-failure", driver)
 	requireAnnounced(t, conv, headSkills, "- alpha [builtin]")
@@ -1782,10 +1783,11 @@ func TestSkillsHeadRespectsTheCatalogAudience(t *testing.T) {
 		t.Fatal(err)
 	}
 	driver := EnvironmentBundle{
-		DefaultRoot: "/ws",
-		Tools:       map[string]dservice.Tool{"skills": &skillDiscovery{schema: schema, text: `{"skills":[]}`}},
+		DefaultRoot:  "/ws",
+		SkillCatalog: store,
+		Tools:        map[string]dservice.Tool{"skills": &skillDiscovery{schema: schema, text: `{"skills":[]}`}},
 	}
-	d := Deps{Credentials: testCredentials{}, Convs: repoconversation.NewConversationRepository(t.TempDir()), Skills: store}
+	d := Deps{Credentials: testCredentials{}, Convs: repoconversation.NewConversationRepository(t.TempDir())}
 	seedRoom(t, d.Convs, "skills-audience", "go")
 
 	conv := headPass(t, d, "skills-audience", driver)
@@ -1810,13 +1812,13 @@ func TestSkillsHeadRebindDiffsTheCatalog(t *testing.T) {
 			"/ws/b": deltaCatalog("alpha", "beta"),
 		},
 	}
-	d := Deps{Credentials: testCredentials{}, Convs: repoconversation.NewConversationRepository(t.TempDir()), Skills: store}
+	d := Deps{Credentials: testCredentials{}, Convs: repoconversation.NewConversationRepository(t.TempDir())}
 	conv := seedRoom(t, d.Convs, "skills-rebind", "go")
 	conv.SetWorkspace("/ws/a")
 	if err := d.Convs.Save(t.Context(), conv); err != nil {
 		t.Fatal(err)
 	}
-	driver := skillsHeadDriver(t)
+	driver := skillsHeadDriver(t, store)
 
 	conv = turnPass(t, d, "skills-rebind", driver)
 	requireAnnounced(t, conv, headSkills, "- alpha [builtin]")
@@ -1924,16 +1926,18 @@ func TestStepBoundaryBundlesSkillsAndMemoryChanges(t *testing.T) {
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
-		Skills:      store,
 	}
 	skillsSchema, err := valueobject.NewToolSchema("skills", "catalog", nil, true, enum.ToolPermissionGeneral)
 	if err != nil {
 		t.Fatal(err)
 	}
 	driver := &contextScript{
-		DefaultRoot: "/ws",
-		Tools:       map[string]dservice.Tool{"skills": &skillDiscovery{schema: skillsSchema, text: "{}"}},
-		contexts:    []ToolContext{{Name: "memory", Input: `{"path":"/ws"}`, Output: "mem-1"}},
+		EnvironmentBundle: EnvironmentBundle{
+			DefaultRoot:  "/ws",
+			SkillCatalog: store,
+			Tools:        map[string]dservice.Tool{"skills": &skillDiscovery{schema: skillsSchema, text: "{}"}},
+		},
+		contexts: []ToolContext{{Name: "memory", Input: `{"path":"/ws"}`, Output: "mem-1"}},
 	}
 	seedRoom(t, d.Convs, "bundle-room", "seed")
 	svc := &headRecordingSvc{}

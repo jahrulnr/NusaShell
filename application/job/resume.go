@@ -147,17 +147,17 @@ func (j *Resume) Execute(execCtx context.Context) (err error) {
 			handed = m.Handoff().Set()
 			break
 		}
-		j.fact.sidekickTurn(factTurnID, handed)
+		j.fact.handoffTurn(factTurnID, handed)
 		// The report pointer lands on every exit — success, failure, stop,
 		// panic — from the store the wait reads, detached from the turn's ctx.
-		defer func() { j.fact.sidekickReport(context.WithoutCancel(ctx), d.Convs, convID) }()
+		defer func() { j.fact.handoffReport(context.WithoutCancel(ctx), d.Convs, convID) }()
 		// A retry is a turn: the pick parked for the next turn belongs to it,
 		// applied before anything reads the room's runtime.
 		consumedAt, applied, err = applyPendingSelection(ctx, d, conv, onEvent)
 		if err != nil {
 			return err
 		}
-		if err := d.bindSidekick(ctx, conv, &j.ProviderID, &j.ModelID, &j.Opts); err != nil {
+		if err := d.bindSide(ctx, conv, &j.ProviderID, &j.ModelID, &j.Opts); err != nil {
 			return err
 		}
 		j.fact.bound(conv, j.ProviderID, j.ModelID)

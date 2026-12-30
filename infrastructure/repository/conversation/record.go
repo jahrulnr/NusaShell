@@ -28,23 +28,25 @@ type metaRecord struct {
 	PersonaID  string `json:"personaId,omitempty"`
 	FusionID   string `json:"fusionId,omitempty"`
 	SidekickOf string `json:"sidekickOf,omitempty"`
-	// SidekickDetachedAt is optional additive state: absent means the room
-	// is its lead's live sidekick (or no sidekick at all). The pointer keeps
-	// a zero time out of records that predate retention.
-	SidekickDetachedAt *time.Time `json:"sidekickDetachedAt,omitempty"`
-	// SidekickPrepared is optional additive internal state: a reserved
-	// sidekick exists for its lead's runtime but cannot run before its
+	CriticOf   string `json:"criticOf,omitempty"`
+	// SideDetachedAt is optional additive state: absent means the room
+	// is its lead's live side room (or no side room at all). The pointer
+	// keeps a zero time out of records that predate retention. One mark
+	// serves every side role: a room has at most one.
+	SideDetachedAt *time.Time `json:"sidekickDetachedAt,omitempty"`
+	// SidePrepared is optional additive internal state: a reserved
+	// side room exists for its lead's runtime but cannot run before its
 	// first handoff clears the mark.
-	SidekickPrepared bool `json:"sidekickPrepared,omitempty"`
-	// LastRetainedSidekick is a lead's pointer to its newest detached
-	// sidekick; it is absent on ordinary rooms and older leads.
-	LastRetainedSidekick *retainedSidekickRecord `json:"lastRetainedSidekick,omitempty"`
-	WatchOf              string                  `json:"watchOf,omitempty"`
-	ReviewOf             string                  `json:"reviewOf,omitempty"`
-	Build                *skillBuildRecord       `json:"build,omitempty"`
-	Sandboxed            bool                    `json:"sandboxed,omitempty"`
-	Workspace            string                  `json:"workspace,omitempty"`
-	Environment          string                  `json:"environment"`
+	SidePrepared bool `json:"sidekickPrepared,omitempty"`
+	// LastRetainedSidekick and LastRetainedCritic are a lead's pointers
+	// to its newest detached room of each side role; absent on ordinary
+	// rooms and older leads.
+	LastRetainedSidekick *retainedSideRecord `json:"lastRetainedSidekick,omitempty"`
+	LastRetainedCritic   *retainedSideRecord `json:"lastRetainedCritic,omitempty"`
+	WatchOf              string              `json:"watchOf,omitempty"`
+	Sandboxed            bool                `json:"sandboxed,omitempty"`
+	Workspace            string              `json:"workspace,omitempty"`
+	Environment          string              `json:"environment"`
 	// EnvironmentTargetID is the bound execution target's id — an SSH
 	// target's. Absent on records written before targets existed and on
 	// every non-SSH room.
@@ -102,7 +104,7 @@ type metaRecord struct {
 	RefusedInputs map[string][]enum.Modality `json:"refusedInputs,omitempty"`
 }
 
-type retainedSidekickRecord struct {
+type retainedSideRecord struct {
 	ID        string    `json:"id"`
 	ExpiresAt time.Time `json:"expiresAt"`
 }
@@ -144,11 +146,15 @@ type studioParamsRecord struct {
 	GenerateAudio *bool  `json:"generateAudio,omitempty"`
 }
 
-// skillBuildRecord is a builder room's marker (#318): who started the
-// build and the reference project whose folders it may read.
-type skillBuildRecord struct {
-	Source  string `json:"source"`
-	Project string `json:"project,omitempty"`
+// marks projects the record's role marks onto the domain value.
+func (m metaRecord) marks() valueobject.RoomMarks {
+	return valueobject.RoomMarks{
+		Resident:   m.Resident,
+		WatchOf:    m.WatchOf,
+		SidekickOf: m.SidekickOf,
+		CriticOf:   m.CriticOf,
+		Sandboxed:  m.Sandboxed,
+	}
 }
 
 func agentOptionsFromMeta(meta metaRecord) valueobject.ConfigSelections {
@@ -182,11 +188,11 @@ func metaFor(conv *aggregate.Conversation) metaRecord {
 		Upstream:            conv.Upstream(),
 		PersonaID:           personaRecord(conv.PersonaID()),
 		FusionID:            conv.FusionID(),
-		SidekickOf:          conv.SidekickOf(),
-		SidekickPrepared:    conv.SidekickPrepared(),
-		WatchOf:             conv.WatchOf(),
-		ReviewOf:            conv.ReviewOf(),
-		Sandboxed:           conv.Sandboxed(),
+		SidekickOf:          conv.Marks().SidekickOf,
+		CriticOf:            conv.Marks().CriticOf,
+		SidePrepared:        conv.SidePrepared(),
+		WatchOf:             conv.Marks().WatchOf,
+		Sandboxed:           conv.Marks().Sandboxed,
 		Workspace:           conv.Workspace(),
 		Environment:         conv.Environment().String(),
 		EnvironmentTargetID: conv.EnvironmentTargetID(),
@@ -195,7 +201,7 @@ func metaFor(conv *aggregate.Conversation) metaRecord {
 		ProjectID:           conv.ProjectID(),
 		AutomationID:        conv.AutomationID(),
 		Pinned:              conv.Pinned(),
-		Resident:            conv.Resident(),
+		Resident:            conv.Marks().Resident,
 		MemoryOff:           conv.MemoryOff(),
 		Label:               conv.Label(),
 		AgentSession:        conv.AgentSession(),
@@ -209,14 +215,17 @@ func metaFor(conv *aggregate.Conversation) metaRecord {
 		// SystemPrompt is deliberately absent: the prompt ships embedded in
 		// the binary, so it is applied in memory, never persisted.
 	}
-	if retained := conv.RetainedSidekick(); !retained.IsZero() {
-		m.LastRetainedSidekick = &retainedSidekickRecord{ID: retained.ID(), ExpiresAt: retained.ExpiresAt()}
+	for _, role := range enum.SideRoles() {
+		if retained := conv.RetainedSide(role); retained.IsZero() {
+			continue
+		} else if role == enum.RoomSidekick {
+			m.LastRetainedSidekick = &retainedSideRecord{ID: retained.ID(), ExpiresAt: retained.ExpiresAt()}
+		} else {
+			m.LastRetainedCritic = &retainedSideRecord{ID: retained.ID(), ExpiresAt: retained.ExpiresAt()}
+		}
 	}
 	if f, ok := conv.Failure(); ok {
 		m.Failure = &turnFailureRecord{Status: f.Status, Code: f.Code, Message: f.Message, At: f.At, AfterText: f.AfterText}
-	}
-	if b := conv.Build(); !b.IsZero() {
-		m.Build = &skillBuildRecord{Source: b.Source, Project: b.Project}
 	}
 	if i, ok := conv.Interruption(); ok {
 		m.Interruption = &turnInterruptionRecord{Cause: i.Cause.String(), At: i.At, Attempted: i.Attempted}
@@ -667,7 +676,15 @@ func decodeMessage(r messageRecord) (entity.Message, error) {
 		if !ok {
 			return entity.Message{}, fmt.Errorf("unknown handoff kind %q", r.Handoff.Kind)
 		}
-		m.SetHandoff(valueobject.NewHandoff(kind, r.Handoff.ID, r.Handoff.Label, r.Handoff.Title))
+		handoff := valueobject.NewHandoff(kind, r.Handoff.ID, r.Handoff.Label, r.Handoff.Title)
+		if r.Handoff.Checkpoint != "" {
+			checkpoint, ok := enum.ParseCheckpoint(r.Handoff.Checkpoint)
+			if !ok {
+				return entity.Message{}, fmt.Errorf("unknown handoff checkpoint %q", r.Handoff.Checkpoint)
+			}
+			handoff = handoff.ForReview(checkpoint)
+		}
+		m.SetHandoff(handoff)
 	}
 	if r.Dispatch != nil {
 		if r.Dispatch.Source != valueobject.DispatchSourceAutomation && r.Dispatch.Source != valueobject.DispatchSourceBoard {

@@ -193,7 +193,7 @@ export function ThreadSettingsChip({ room, fresh = false, studio = '', onClosed 
       ${warn && html`<span class="size-1.5 rounded-full bg-warn shrink-0" aria-hidden="true" title="Session options can't be read right now"></span>`}
       <${Icon} name="chevronDown" size=${14} class="text-faint shrink-0" />
     </button>
-    <${Popover} open=${open} onClose=${close} layer="top" placement="top-start" label="Thread settings" class=${cx('sm:w-[420px] flex flex-col', runsFusion && room.info?.sidekickFusionId ? 'max-h-[min(75dvh,640px)]' : 'h-[min(75dvh,640px)]')}>
+    <${Popover} open=${open} onClose=${close} layer="top" placement="top-start" label="Thread settings" class=${cx('sm:w-[420px] flex flex-col', runsFusion && room.info?.sideFusionId ? 'max-h-[min(75dvh,640px)]' : 'h-[min(75dvh,640px)]')}>
       <div class="flex items-stretch shrink-0">
         <div role="tablist" aria-label="Thread settings" class="flex flex-1 min-w-0 border-b border-line" onKeyDown=${onTabKey}>
           ${tabs.map((t) => html`<button key=${t.id} ref=${(el) => { tabEls.current[t.id] = el; }}

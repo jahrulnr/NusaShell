@@ -309,11 +309,24 @@ func seedProviders(ctx context.Context, repo drepo.Provider, n int) error {
 }
 
 func seedSkills(ctx context.Context, repo *reposkill.Local, n int) error {
+	// The learned root is an ordinary skill root: a folder per skill with a
+	// SKILL.md is all the catalog reads.
+	root := repo.Dir()
 	for i := range n {
-		_, err := repo.Write(ctx, enum.SkillRootNusashell, drepo.SkillDocument{
-			Name:        fmt.Sprintf("growth-skill-%05d", i),
-			Description: fmt.Sprintf("Growth skill %05d — deterministic seed row for the data-growth harness.", i),
-			Body: fmt.Sprintf(`# Growth skill %05d
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		name := fmt.Sprintf("growth-skill-%05d", i)
+		dir := filepath.Join(root, name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return fmt.Errorf("skill %d: %w", i, err)
+		}
+		content := fmt.Sprintf(`---
+name: %s
+description: Growth skill %05d — deterministic seed row for the data-growth harness.
+---
+
+# Growth skill %05d
 
 Deterministic body written by scripts/seed-growth. It exists so the skills
 catalog has enough rows to exercise windowed lists and paged collections.
@@ -322,9 +335,8 @@ catalog has enough rows to exercise windowed lists and paged collections.
 
 1. Do the seeded thing %05d.
 2. Report the seeded result.
-`, i, i),
-		}, "")
-		if err != nil {
+`, name, i, i, i)
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(content), 0o644); err != nil {
 			return fmt.Errorf("skill %d: %w", i, err)
 		}
 	}

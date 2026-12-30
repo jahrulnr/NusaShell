@@ -37,7 +37,7 @@ func (r *Repository) changed(id string, deleted bool) {
 
 var _ drepo.Fusion = (*Repository)(nil)
 
-const cols = `id, name, description, lead_agent_id, lead_agent_model, lead_provider_id, lead_model_id, lead_effort, lead_options, sidekick_agent_id, sidekick_agent_model, sidekick_provider_id, sidekick_model_id, sidekick_effort, sidekick_options, critic_agent_id, critic_agent_model, critic_provider_id, critic_model_id, critic_effort, critic_options, created_at, updated_at, wait_target_minutes, wait_unlimited_with_progress`
+const cols = `id, name, description, lead_agent_id, lead_agent_model, lead_provider_id, lead_model_id, lead_effort, lead_options, sidekick_agent_id, sidekick_agent_model, sidekick_provider_id, sidekick_model_id, sidekick_effort, sidekick_options, critic_agent_id, critic_agent_model, critic_provider_id, critic_model_id, critic_effort, critic_options, created_at, updated_at, wait_target_minutes, wait_unlimited_with_progress, critic_room`
 
 func (r *Repository) List(ctx context.Context) ([]*aggregate.Fusion, error) {
 	rows, err := r.db.QueryContext(ctx, `SELECT `+cols+` FROM fusions ORDER BY created_at, id`)
@@ -71,9 +71,9 @@ func (r *Repository) Save(ctx context.Context, f *aggregate.Fusion, readAt time.
 		return err
 	}
 	if readAt.IsZero() {
-		_, err := r.db.ExecContext(ctx, `INSERT INTO fusions (`+cols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		_, err := r.db.ExecContext(ctx, `INSERT INTO fusions (`+cols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			append(append([]any{f.ID()}, fields...), f.CreatedAt().UnixNano(), f.UpdatedAt().UnixNano(),
-				f.WaitTargetMinutes(), f.WaitUnlimitedWithProgress())...)
+				f.WaitTargetMinutes(), f.WaitUnlimitedWithProgress(), f.CriticRoom().String())...)
 		if err != nil && r.exists(ctx, f.ID()) {
 			return apperror.New(409, "the fusion was changed elsewhere — reload it and try again", aggregate.ErrFusionChanged)
 		}
@@ -83,8 +83,8 @@ func (r *Repository) Save(ctx context.Context, f *aggregate.Fusion, readAt time.
 		r.changed(f.ID(), false)
 		return nil
 	}
-	res, err := r.db.ExecContext(ctx, `UPDATE fusions SET name = ?, description = ?, lead_agent_id = ?, lead_agent_model = ?, lead_provider_id = ?, lead_model_id = ?, lead_effort = ?, lead_options = ?, sidekick_agent_id = ?, sidekick_agent_model = ?, sidekick_provider_id = ?, sidekick_model_id = ?, sidekick_effort = ?, sidekick_options = ?, critic_agent_id = ?, critic_agent_model = ?, critic_provider_id = ?, critic_model_id = ?, critic_effort = ?, critic_options = ?, updated_at = ?, wait_target_minutes = ?, wait_unlimited_with_progress = ? WHERE id = ? AND updated_at = ?`,
-		append(fields, f.UpdatedAt().UnixNano(), f.WaitTargetMinutes(), f.WaitUnlimitedWithProgress(), f.ID(), readAt.UnixNano())...)
+	res, err := r.db.ExecContext(ctx, `UPDATE fusions SET name = ?, description = ?, lead_agent_id = ?, lead_agent_model = ?, lead_provider_id = ?, lead_model_id = ?, lead_effort = ?, lead_options = ?, sidekick_agent_id = ?, sidekick_agent_model = ?, sidekick_provider_id = ?, sidekick_model_id = ?, sidekick_effort = ?, sidekick_options = ?, critic_agent_id = ?, critic_agent_model = ?, critic_provider_id = ?, critic_model_id = ?, critic_effort = ?, critic_options = ?, updated_at = ?, wait_target_minutes = ?, wait_unlimited_with_progress = ?, critic_room = ? WHERE id = ? AND updated_at = ?`,
+		append(fields, f.UpdatedAt().UnixNano(), f.WaitTargetMinutes(), f.WaitUnlimitedWithProgress(), f.CriticRoom().String(), f.ID(), readAt.UnixNano())...)
 	if err != nil {
 		return err
 	}
@@ -150,10 +150,11 @@ func scan(s scanner) (*aggregate.Fusion, error) {
 	var created, updated int64
 	var waitTarget int
 	var waitUnlimited bool
+	var criticRoom string
 	if err := s.Scan(&id, &name, &desc, &lAgent, &lAgentModel, &lProvider, &lModel, &lEffort, &lOptions,
 		&sAgent, &sAgentModel, &sProvider, &sModel, &sEffort, &sOptions,
 		&cAgent, &cAgentModel, &cProvider, &cModel, &cEffort, &cOptions, &created, &updated,
-		&waitTarget, &waitUnlimited); err != nil {
+		&waitTarget, &waitUnlimited, &criticRoom); err != nil {
 		return nil, err
 	}
 	corrupt := func(err error) error { return fmt.Errorf("fusion %q corrupt: %w", id, err) }
@@ -185,6 +186,13 @@ func scan(s scanner) (*aggregate.Fusion, error) {
 		f.SetCritic(critic)
 	}
 	if err := f.SetWaitSettings(waitTarget, waitUnlimited); err != nil {
+		return nil, corrupt(err)
+	}
+	room, ok := enum.ParseCriticRoom(criticRoom)
+	if !ok {
+		return nil, corrupt(fmt.Errorf("unknown critic room %q", criticRoom))
+	}
+	if err := f.SetCriticRoom(room); err != nil {
 		return nil, corrupt(err)
 	}
 	f.Restore(time.Unix(0, created), time.Unix(0, updated))

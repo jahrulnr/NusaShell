@@ -6,9 +6,9 @@ import { useCommands } from '../lib/commands.js';
 import { Icon, Logo } from './icons.js';
 import { cx, Popover, IconButton, Dialog, Button, ErrorBlock, Spinner } from './ui.js';
 import { LogoWave } from './wave.js';
-import { Transcript, RoomLine, Markdown } from './transcript.js';
-import { latestReview } from '../lib/turn.js';
+import { Transcript, RoomLine } from './transcript.js';
 import { useFollow } from '../lib/follow.js';
+import { SIDES, sideRole, roomFusion } from '../lib/fusions.js';
 import { SetupWizard, needsSetup } from './setup.js';
 import { setupWizardVisible } from '../lib/setup.js';
 import { takeSetupSignInResult } from '../lib/keysignin.js';
@@ -191,7 +191,7 @@ export function ChatView({ id }) {
   <div class="flex-1 flex flex-col h-full min-w-0">
     <${Header} room=${r} pane=${pane} setPane=${setPane} />
     ${isBossRoom({ id: r.id, ...r.info }) && html`<${BossStrip} room=${r} />`}
-    ${r.info?.sidekickOf && html`<${SidekickStrip} />`}
+    ${sideRole(r.info) && html`<${SideStrip} room=${r} />`}
     ${r.infoStatus === 'error' && html`<div class="px-4 pt-3"><${ErrorBlock} title="Could not load thread details" message=${r.infoError} onRetry=${() => openRoom(r.id)} /></div>`}
     <div ref=${scroller} class="flex-1 min-h-0 overflow-y-auto" style="overflow-anchor:none">
       <div class="mx-auto w-full max-w-3xl px-4 sm:px-6">
@@ -214,52 +214,15 @@ export function ChatView({ id }) {
   </div>`;
 }
 
-// The Critic is a one-shot, not a room that accepts messages. Open uses the
-// lead's normal room subscription to show the recorded exchange in order.
-export function CriticConversation({ id }) {
-  useStore();
-  const r = room(id);
-  const review = r.infoStatus === 'notfound' ? null : latestReview(r);
-  const view = review?.view;
-  const back = '#/c/' + encodeURIComponent(id);
-  const error = r.hist.status === 'error' ? r.hist.error : r.infoStatus === 'error' ? r.infoError : '';
-  return html`<div class="flex flex-col h-full min-w-0">
-    <header class="flex items-center gap-2 h-12 px-2 sm:px-4 border-b border-line window-drag shrink-0">
-      <${MenuButton} />
-      <h1 class="font-semibold text-lg min-w-0 truncate flex-1">Critic conversation</h1>
-      <a href=${back} class="text-xs text-accent hover:underline shrink-0 px-1 py-2">Lead thread</a>
-      <${WindowControls} />
-    </header>
-    <div class="flex-1 min-h-0 overflow-y-auto">
-      <div class="mx-auto w-full max-w-3xl px-4 sm:px-6 py-4 flex flex-col gap-4">
-        ${review ? html`
-          ${view.message && html`<section class="min-w-0 ml-auto max-w-full rounded-xl bg-raised px-4 py-3">
-            <h2 class="text-xs text-muted mb-1.5">Lead · Sent to the critic</h2>
-            <${Markdown} text=${view.message} room=${r} />
-          </section>`}
-          <section class="min-w-0">
-            <h2 class="text-xs text-muted mb-1.5" role="status">${review.state === 'stopped' ? 'Critic stopped' : view.verb}</h2>
-            ${view.critique ? html`
-              <${Markdown} text=${view.critique} room=${r} />
-              ${view.cut && html`<p class="text-xs text-warn mt-2">The review was longer than this; the rest was cut.</p>`}`
-              : html`<p class="text-sm text-muted whitespace-pre-wrap break-words">${review.state === 'stopped' ? 'The review stopped when the turn ended.' : view.note || (review.state === 'running' ? 'The critic is still working…' : 'No result recorded.')}</p>`}
-          </section>`
-          : r.infoStatus === 'notfound' ? html`<p class="text-sm text-muted">Lead thread not found.</p>`
-            : error ? html`<${ErrorBlock} title="Could not load the review" message=${error} onRetry=${() => openRoom(id)} />`
-              : r.hist.status === 'loading' ? html`<div role="status" aria-label="Loading the review" class="space-y-4">
-                  <div class="skeleton h-14 w-2/3 ml-auto rounded-xl"></div><div class="skeleton h-8 w-1/2 rounded-lg"></div>
-                </div>`
-                : html`<p class="text-sm text-muted">No critic review is available in this thread.</p>`}
-      </div>
-    </div>
-  </div>`;
-}
-
-// SidekickStrip marks a fusion's sidekick thread: it is reached from its
-// lead, stays out of the thread list, and what the owner types here goes to
-// the sidekick directly — the lead does not see it.
-function SidekickStrip() {
-  const full = 'Fusion sidekick. Its lead hands it work here; a message you type goes to the sidekick only.';
+// SideStrip marks a fusion's side thread — the sidekick's or the critic's:
+// it is reached from its lead, stays out of the thread list, and what the
+// owner types here goes to the side only — the lead does not see it. A
+// critic room emptied before each review says so.
+export function SideStrip({ room: r }) {
+  const s = useStore();
+  const side = SIDES[sideRole(r.info)];
+  const owned = roomFusion(r.info, selection(r), s.fusions);
+  const wide = side.stripWideCleared && owned?.fusion && owned.fusion.criticRoom !== 'reuse' ? side.stripWideCleared : side.stripWide;
   // The long sentence clipped to "…a" on a phone and dropped the one fact
   // that matters there: what you type does not reach the lead. Mobile gets a
   // shorter line that says exactly that, and the strip grows to hold it
@@ -267,9 +230,9 @@ function SidekickStrip() {
   // lead lives in the composer tray, beside the field it explains.
   return html`<div class="flex items-start sm:items-center gap-2 px-3 sm:px-4 py-1.5 sm:py-0 sm:h-9 border-b border-line bg-raised text-xs shrink-0">
     <${Icon} name="link" size=${13} class="text-accent shrink-0 mt-0.5 sm:mt-0" />
-    <span class="flex-1 min-w-0 text-muted leading-snug sm:truncate" title=${full}>
-      <span class="sm:hidden">Sidekick thread — what you type here goes to the sidekick, not the lead.</span>
-      <span class="hidden sm:inline">${full}</span>
+    <span class="flex-1 min-w-0 text-muted leading-snug sm:truncate" title=${wide}>
+      <span class="sm:hidden">${side.stripNarrow}</span>
+      <span class="hidden sm:inline">${wide}</span>
     </span>
   </div>`;
 }

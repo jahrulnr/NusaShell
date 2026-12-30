@@ -13,9 +13,20 @@ This skill provides guidance for creating effective skills.
 
 ## NusaShell discovery and placement
 
-NusaShell discovers immediate child directories containing `SKILL.md` under its
-builtin root, `~/.agents/skills/`, and `<workspace>/.agents/skills/`, with
-workspace skills overriding global and builtin skills of the same name.
+NusaShell discovers immediate child directories containing `SKILL.md` under
+these roots. For the same name, a later root overrides an earlier one:
+
+| Root | Who keeps it |
+| --- | --- |
+| NusaShell's builtin root | NusaShell |
+| Enabled plugins | The plugin |
+| Learned skills | The agents, on their own. Your instructions name the folder when this thread may write there |
+| `~/.agents/skills/` | The owner, for every project |
+| `<workspace>/.agents/skills/` | The owner, for one project |
+
+A skill the owner asks for goes to one of the owner's two roots. A procedure you
+worked out yourself goes to the learned folder.
+
 Frontmatter must provide nonempty YAML string fields `name` and `description`;
 optional metadata and multiline YAML descriptions are supported. `read_skill`
 returns the skill source and directory, so resolve supporting files relative

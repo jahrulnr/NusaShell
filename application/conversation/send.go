@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
@@ -62,9 +61,9 @@ func (app *ConversationApp) Send(
 	opts appjob.SendOptions,
 	onEvent event.TurnEventHandler,
 ) (SendResult, error) {
-	if opts.Origin.Kind != enum.TurnOriginCompletion && opts.Origin.Kind != enum.TurnOriginContinue && opts.Origin.Kind != enum.TurnOriginAgent {
-		// An owner, relay, channel, or automation turn intervenes: the wake
-		// budget fills again.
+	if !opts.Origin.Kind.Machine() {
+		// An owner, relay, channel, board, or automation turn intervenes: the
+		// wake budget fills again.
 		app.noteOwnerTurn(convID)
 	}
 	in := valueobject.UserInput{

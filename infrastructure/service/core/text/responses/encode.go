@@ -19,6 +19,12 @@ import (
 // are stored verbatim — encrypted reasoning blobs must replay byte-exact.
 const itemsKey = "responses.output_items"
 
+// planInstructions fills the instructions field on the ChatGPT-plan backend,
+// where the system prompt itself travels as the first input item. The field
+// stays filled because nothing shows the backend accepts this request shape
+// without it.
+const planInstructions = "Follow the developer message that opens this conversation."
+
 var errUnsupported = errPlain("modality has no carrier on this wire")
 
 // encodeRequest maps domain state onto the wire body. The conversation is
@@ -36,6 +42,18 @@ func encodeRequest(conv *aggregate.Conversation, model entity.Model, stream bool
 	body.PromptCacheKey = conv.ID()
 	if sp := conv.SystemPrompt(); sp != "" {
 		body.Instructions = sp
+		if codexPlanEndpoint(endpoint) {
+			// On this backend gpt-6.2-sol never reads the instructions field
+			// from the cache: every step paid for the whole system prompt
+			// again. The Codex CLI sends its own prompt as the first input
+			// item, which is cached like the history after it.
+			body.Instructions = planInstructions
+			items, err := marshalItem(ItemBody{Type: "message", Role: enum.RoleDeveloper.String(), Content: sp})
+			if err != nil {
+				return nil, err
+			}
+			body.Input = append(body.Input, items...)
+		}
 	}
 	history := conv.ModelReplay()
 	for _, m := range history {

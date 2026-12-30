@@ -22,13 +22,13 @@ func TestSidekickWaitReleasesAfterTerminalFailure(t *testing.T) {
 	turns.endErr = errors.New("provider unavailable")
 	turns.mu.Unlock()
 	wait := false
-	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "recover", Wait: &wait}, false); err != nil {
+	if _, err := app.HandOff(t.Context(), "c_self", enum.RoomSidekick, HandoffInput{Message: "recover", Wait: &wait}, false); err != nil {
 		t.Fatal(err)
 	}
 	<-turns.runs
 	done := make(chan map[string]any, 1)
 	go func() {
-		out, err := app.SidekickWait(t.Context(), "c_self", false)
+		out, err := app.AwaitHandoff(t.Context(), "c_self", enum.RoomSidekick, false)
 		if err != nil {
 			t.Errorf("sidekick_wait: %v", err)
 		}
@@ -51,7 +51,7 @@ func sidekickRoom(t *testing.T, rooms *fakeRooms) string {
 	rooms.mu.Lock()
 	defer rooms.mu.Unlock()
 	for _, i := range rooms.infos {
-		if i.SidekickOf == "c_self" {
+		if i.Marks.SidekickOf == "c_self" {
 			return i.ID
 		}
 	}
@@ -82,7 +82,7 @@ func injectReply(rooms *fakeRooms, convID, content string, parts ...entity.Messa
 // progress narration alone is longer than the report limit.
 func TestHandoffReportIsTheClosingTextOfAnACPReply(t *testing.T) {
 	app, rooms, turns, _ := setupFusionRooms(t, &fakeSteers{})
-	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}, false); err != nil {
+	if _, err := app.HandOff(t.Context(), "c_self", enum.RoomSidekick, HandoffInput{Message: "one"}, false); err != nil {
 		t.Fatal(err)
 	}
 	<-turns.runs
@@ -98,7 +98,7 @@ func TestHandoffReportIsTheClosingTextOfAnACPReply(t *testing.T) {
 	if total := len(progress) * 20; total <= maxHandoffReport {
 		t.Fatalf("fixture too short: %d", total)
 	}
-	out, err := app.SidekickWait(t.Context(), "c_self", false)
+	out, err := app.AwaitHandoff(t.Context(), "c_self", enum.RoomSidekick, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,14 +114,14 @@ func TestHandoffReportIsTheClosingTextOfAnACPReply(t *testing.T) {
 // is the last reply that has text.
 func TestHandoffReportIsTheLastAPIReply(t *testing.T) {
 	app, rooms, turns, _ := setupFusionRooms(t, &fakeSteers{})
-	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}, false); err != nil {
+	if _, err := app.HandOff(t.Context(), "c_self", enum.RoomSidekick, HandoffInput{Message: "one"}, false); err != nil {
 		t.Fatal(err)
 	}
 	<-turns.runs
 	side := sidekickRoom(t, rooms)
 	injectReply(rooms, side, "Let me check the file.")
 	injectReply(rooms, side, "Checked: all tests pass.")
-	out, err := app.SidekickWait(t.Context(), "c_self", false)
+	out, err := app.AwaitHandoff(t.Context(), "c_self", enum.RoomSidekick, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,14 +134,14 @@ func TestHandoffReportIsTheLastAPIReply(t *testing.T) {
 // whole.
 func TestLongHandoffReportIsCutAndNamesItsSeq(t *testing.T) {
 	app, rooms, turns, _ := setupFusionRooms(t, &fakeSteers{})
-	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}, false); err != nil {
+	if _, err := app.HandOff(t.Context(), "c_self", enum.RoomSidekick, HandoffInput{Message: "one"}, false); err != nil {
 		t.Fatal(err)
 	}
 	<-turns.runs
 	side := sidekickRoom(t, rooms)
 	long := strings.Repeat("x", maxHandoffReport+500)
 	injectReply(rooms, side, long, entity.MessagePart{Kind: entity.MessagePartText, Text: long})
-	out, err := app.SidekickWait(t.Context(), "c_self", false)
+	out, err := app.AwaitHandoff(t.Context(), "c_self", enum.RoomSidekick, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func TestLongHandoffReportIsCutAndNamesItsSeq(t *testing.T) {
 // report there, with the seq pointer kept as the alternative.
 func TestLongHandoffReportSpillsItsFullText(t *testing.T) {
 	app, rooms, turns, _ := setupFusionRooms(t, &fakeSteers{})
-	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}, false); err != nil {
+	if _, err := app.HandOff(t.Context(), "c_self", enum.RoomSidekick, HandoffInput{Message: "one"}, false); err != nil {
 		t.Fatal(err)
 	}
 	<-turns.runs
@@ -175,7 +175,7 @@ func TestLongHandoffReportSpillsItsFullText(t *testing.T) {
 	}
 	long := strings.Repeat("r", maxHandoffReport+500)
 	injectReply(rooms, side, long, entity.MessagePart{Kind: entity.MessagePartText, Text: long})
-	out, err := app.SidekickWait(t.Context(), "c_self", false)
+	out, err := app.AwaitHandoff(t.Context(), "c_self", enum.RoomSidekick, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +210,7 @@ func TestLongHandoffReportSpillsItsFullText(t *testing.T) {
 func TestAsyncHandoffReturnsRunningThenWaitReturnsTheReport(t *testing.T) {
 	app, _, turns := setupFusion(t, &fakeSteers{})
 	wait := false
-	out, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "add the endpoint", Wait: &wait}, false)
+	out, err := app.HandOff(t.Context(), "c_self", enum.RoomSidekick, HandoffInput{Message: "add the endpoint", Wait: &wait}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +224,7 @@ func TestAsyncHandoffReturnsRunningThenWaitReturnsTheReport(t *testing.T) {
 	if !strings.Contains(out["next"].(string), "sidekick_wait") {
 		t.Fatalf("next = %v", out["next"])
 	}
-	waited, err := app.SidekickWait(t.Context(), "c_self", false)
+	waited, err := app.AwaitHandoff(t.Context(), "c_self", enum.RoomSidekick, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,13 +241,13 @@ func TestSidekickWaitBlocksUntilTheSidekickFinishes(t *testing.T) {
 	turns.gate = gate
 	turns.mu.Unlock()
 	wait := false
-	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "slow brief", Wait: &wait}, false); err != nil {
+	if _, err := app.HandOff(t.Context(), "c_self", enum.RoomSidekick, HandoffInput{Message: "slow brief", Wait: &wait}, false); err != nil {
 		t.Fatal(err)
 	}
 	<-turns.runs
 	done := make(chan map[string]any, 1)
 	go func() {
-		out, err := app.SidekickWait(t.Context(), "c_self", false)
+		out, err := app.AwaitHandoff(t.Context(), "c_self", enum.RoomSidekick, false)
 		if err != nil {
 			t.Error(err)
 		}
@@ -272,7 +272,7 @@ func TestSidekickWaitBlocksUntilTheSidekickFinishes(t *testing.T) {
 // Every sidekick answer names the runtime the fusion launched the sidekick with.
 func TestSidekickResultsNameTheRuntime(t *testing.T) {
 	app, _, turns := setupFusion(t, &fakeSteers{})
-	out, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}, false)
+	out, err := app.HandOff(t.Context(), "c_self", enum.RoomSidekick, HandoffInput{Message: "one"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,9 +280,9 @@ func TestSidekickResultsNameTheRuntime(t *testing.T) {
 	if out["runtime"] != "agent codex · model gpt-x" {
 		t.Fatalf("runtime = %v", out["runtime"])
 	}
-	stop, err := app.SidekickStop(t.Context(), "c_self")
+	stop, err := app.StopHandoff(t.Context(), "c_self", enum.RoomSidekick)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal(err, enum.RoomSidekick)
 	}
 	if stop["runtime"] != "agent codex · model gpt-x" {
 		t.Fatalf("stop runtime = %v", stop["runtime"])
@@ -292,11 +292,11 @@ func TestSidekickResultsNameTheRuntime(t *testing.T) {
 // The owner's stop names the exact sidekick the row showed: an attached
 // sidekick with no live turn is a conflict, a stale or foreign id is
 // not-found and cancels nothing, and only the running turn's room reaches
-// Cancel — the same tail the sidekick_stop tool shares.
-func TestStopSidekickRequiresTheAttachedLiveTurn(t *testing.T) {
+// Cancel — the same tail the side stop tool shares.
+func TestStopSideRequiresTheAttachedLiveTurn(t *testing.T) {
 	app, rooms, turns := setupFusion(t, &fakeSteers{})
 	sidekickInfo(rooms)
-	if err := app.StopSidekick(t.Context(), "c_self", "c_side"); apperror.As(err).StatusCode() != 409 {
+	if err := app.StopSide(t.Context(), "c_self", "c_side"); apperror.As(err).StatusCode() != 409 {
 		t.Fatalf("idle sidekick stop = %v, want 409", err)
 	}
 	turns.mu.Lock()
@@ -305,7 +305,7 @@ func TestStopSidekickRequiresTheAttachedLiveTurn(t *testing.T) {
 	}
 	turns.busy["c_side"] = true
 	turns.mu.Unlock()
-	if err := app.StopSidekick(t.Context(), "c_self", "c_side"); err != nil {
+	if err := app.StopSide(t.Context(), "c_self", "c_side"); err != nil {
 		t.Fatalf("live sidekick stop = %v", err)
 	}
 	// Cancel is the cancellability probe: the idle attempt above recorded
@@ -322,7 +322,7 @@ func TestStopSidekickRequiresTheAttachedLiveTurn(t *testing.T) {
 		if lead == "c_other" {
 			id = "c_side"
 		}
-		if err := app.StopSidekick(t.Context(), lead, id); apperror.As(err).StatusCode() != 404 {
+		if err := app.StopSide(t.Context(), lead, id); apperror.As(err).StatusCode() != 404 {
 			t.Fatalf("stop(%s, %s) = %v, want 404", lead, id, err)
 		}
 	}

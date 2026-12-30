@@ -74,8 +74,7 @@ const SETTINGS = [
     { title: 'Reset memory', words: 'delete clear forget' },
   ] },
   { page: 'skills', tab: 'Settings', href: '#/settings/skills/settings', items: [
-    { title: 'Skill improvement', words: 'learn observe off loop' },
-    { title: 'Learned library', words: 'reset delete skills' },
+    { title: 'Learned skills', words: 'reset delete folder path library' },
   ] },
   { page: 'plugins', href: '#/settings/plugins', items: [
     { title: 'More plugins', words: 'marketplace anthropic' },

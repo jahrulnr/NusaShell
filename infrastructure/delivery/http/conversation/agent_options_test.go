@@ -39,10 +39,6 @@ func (r roomReads) Workers(context.Context, string) ([]drepo.ConversationInfo, e
 	return nil, nil
 }
 
-func (r roomReads) SkillBuilds(context.Context) ([]drepo.ConversationInfo, error) {
-	return nil, nil
-}
-
 func (r roomReads) History(context.Context, string, int, int) ([]entity.Message, error) {
 	return nil, nil
 }

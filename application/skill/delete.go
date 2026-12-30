@@ -2,57 +2,37 @@ package skill
 
 import (
 	"context"
-	"errors"
-	"fmt"
-	"time"
 
-	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
 // DeleteInput is one learned-skill delete. Digest is the digest of the file
-// the caller read; the file, the ownership row, and the pending proposals all
-// move under that one precondition. Now is the retirement timestamp.
+// the caller read; the learned root re-checks it right before the folder
+// moves, so a file that changed since answers a conflict.
 type DeleteInput struct {
 	Name      string
 	Workspace string
 	Digest    string
-	Now       time.Time
 }
 
-// DeleteDeps is the read-plus-decision graph a learned-skill delete needs.
+// DeleteDeps is what a learned-skill delete needs: the catalog that names
+// the effective row the page showed, the learned root that removes the
+// folder, and the audit log.
 type DeleteDeps struct {
-	Catalog   repository.Skills
-	Ownership repository.SkillOwnership
-	Deletions repository.SkillDeletions
-	Log       repository.Logger
-	// Library is the shared write gate the whole read-decide-write runs
-	// under, so a library reset cannot interleave; nil runs ungated.
-	Library *LibraryWrites
+	Catalog repository.Skills
+	Learned repository.LearnedSkills
+	Log     repository.Logger
 }
 
 // DeleteLearned deletes a learned skill after the contract's vocabulary:
-// unknown or owner-authored first; a missing ownership row is the terminal
-// 404 before either digest precondition can answer a retryable 409. The
-// catalog row is the effective row the page showed: a same-named workspace or
-// global file can shadow the learned file, and in that case the source check
-// refuses the owner's file rather than deleting bytes the page did not show.
-// Pending proposals are retired with the shared superseded vocabulary, and
-// the store adapter makes the row, retirements, and file removal one
-// decision.
+// unknown name first; a skill of another root is refused — the catalog row
+// is the effective row the page showed, so a same-named workspace or global
+// file that shadows the learned one answers as that root's skill, never as
+// a delete of bytes the page did not show. The learned root then removes
+// the folder, re-checking the digest at the last moment.
 func DeleteLearned(ctx context.Context, deps DeleteDeps, in DeleteInput) error {
-	// The whole read-decide-write is one library write phase: a reset that
-	// interleaved between the catalog read and the deletion's commit would
-	// leave the wipe's result and this delete's result fighting over rows
-	// and files neither side saw whole.
-	return deps.Library.Run(ctx, func(ctx context.Context) error {
-		return deleteLearned(ctx, deps, in)
-	})
-}
-
-func deleteLearned(ctx context.Context, deps DeleteDeps, in DeleteInput) error {
 	if in.Name == "" {
 		return apperror.New(400, "a delete names its skill", nil)
 	}
@@ -82,29 +62,10 @@ func deleteLearned(ctx context.Context, deps DeleteDeps, in DeleteInput) error {
 		}
 		return apperror.New(400, "only a learned skill can be deleted; "+in.Name+" is "+what, nil)
 	}
-	row, err := deps.Ownership.Get(ctx, enum.SkillRootNusashell, in.Name)
-	if err != nil {
-		var appErr apperror.IAppError
-		if errors.As(err, &appErr) && appErr.StatusCode() == 404 {
-			return apperror.New(404, "this skill has no learned ownership row — the delete cannot proceed", nil)
-		}
-		return err
-	}
-	// The request digest witnesses only the file the owner read. The ownership
-	// row's digest is historical write authority: an owner edit moves the file
-	// without moving the row, and must not make the learned skill undeletable.
-	// The row is still the transaction's compare-and-swap precondition.
 	if entry.Digest != in.Digest {
 		return apperror.New(409, "the skill moved since you read it — reload it and retry the delete", nil)
 	}
-	if in.Now.IsZero() {
-		in.Now = time.Now().UTC()
-	}
-	retirement, err := aggregate.NewSkillProposalRetirement("the skill was deleted", in.Now)
-	if err != nil {
-		return fmt.Errorf("prepare proposal retirement: %w", err)
-	}
-	if err := deps.Deletions.DeleteLearned(ctx, row, retirement, in.Digest); err != nil {
+	if err := deps.Learned.Delete(ctx, *entry, in.Digest); err != nil {
 		return err
 	}
 	if deps.Log != nil {

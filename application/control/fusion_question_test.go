@@ -46,7 +46,7 @@ func stageQuestions(rooms *fakeRooms, convID string, qs ...valueobject.Elicitati
 // selected option id is recorded as the lead's.
 func TestNativeBlockingQuestionReleaseCarriesItsAnswerContract(t *testing.T) {
 	app, rooms, turns := setupFusion(t, &fakeSteers{})
-	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}, false); err != nil {
+	if _, err := app.HandOff(t.Context(), "c_self", enum.RoomSidekick, HandoffInput{Message: "one"}, false); err != nil {
 		t.Fatal(err)
 	}
 	first := <-turns.runs
@@ -58,7 +58,7 @@ func TestNativeBlockingQuestionReleaseCarriesItsAnswerContract(t *testing.T) {
 		}, true, true).WithDeadline(time.Now().Add(10 * time.Minute))
 	stageQuestions(rooms, first.conv, q)
 
-	out, err := app.SidekickWait(t.Context(), "c_self", false)
+	out, err := app.AwaitHandoff(t.Context(), "c_self", enum.RoomSidekick, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +95,7 @@ func TestNativeBlockingQuestionReleaseCarriesItsAnswerContract(t *testing.T) {
 		t.Fatalf("next = %q, want %q", out["next"], wantNext)
 	}
 
-	res, err := app.SidekickAnswer(t.Context(), "c_self", AnswerInput{ID: "eli_q1", Action: "accept", Content: []byte(`{"selected":["pg"]}`)})
+	res, err := app.AnswerSide(t.Context(), "c_self", enum.RoomSidekick, AnswerInput{ID: "eli_q1", Action: "accept", Content: []byte(`{"selected":["pg"]}`)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestNativeBlockingQuestionReleaseCarriesItsAnswerContract(t *testing.T) {
 // options and takes {"selected": [ids]}.
 func TestNativeNonBlockingQuestionsCarryFreeTextAndMultiSelectContracts(t *testing.T) {
 	app, rooms, turns := setupFusion(t, &fakeSteers{})
-	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}, false); err != nil {
+	if _, err := app.HandOff(t.Context(), "c_self", enum.RoomSidekick, HandoffInput{Message: "one"}, false); err != nil {
 		t.Fatal(err)
 	}
 	first := <-turns.runs
@@ -123,7 +123,7 @@ func TestNativeNonBlockingQuestionsCarryFreeTextAndMultiSelectContracts(t *testi
 
 	free := nativeQuestion(t, "eli_free", "Any constraints?", enum.AnswerTypeFreeText, nil, false, false)
 	stageQuestions(rooms, first.conv, free)
-	out, err := app.SidekickWait(t.Context(), "c_self", false)
+	out, err := app.AwaitHandoff(t.Context(), "c_self", enum.RoomSidekick, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func TestNativeNonBlockingQuestionsCarryFreeTextAndMultiSelectContracts(t *testi
 	if !ok || len(options) != 0 {
 		t.Fatalf("free-text options = %#v, want an empty array", view["options"])
 	}
-	if _, err := app.SidekickAnswer(t.Context(), "c_self", AnswerInput{ID: "eli_free", Action: "accept", Content: []byte(`{"custom":"keep it short"}`)}); err != nil {
+	if _, err := app.AnswerSide(t.Context(), "c_self", enum.RoomSidekick, AnswerInput{ID: "eli_free", Action: "accept", Content: []byte(`{"custom":"keep it short"}`)}); err != nil {
 		t.Fatal(err)
 	}
 	rooms.mu.Lock()
@@ -152,7 +152,7 @@ func TestNativeNonBlockingQuestionsCarryFreeTextAndMultiSelectContracts(t *testi
 			questionOption(t, "c", "Gamma", "third lane"),
 		}, true, false)
 	stageQuestions(rooms, first.conv, multi)
-	out, err = app.SidekickWait(t.Context(), "c_self", false)
+	out, err = app.AwaitHandoff(t.Context(), "c_self", enum.RoomSidekick, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +168,7 @@ func TestNativeNonBlockingQuestionsCarryFreeTextAndMultiSelectContracts(t *testi
 	if gamma["id"] != "c" || gamma["description"] != "third lane" {
 		t.Fatalf("option c = %v", gamma)
 	}
-	if _, err := app.SidekickAnswer(t.Context(), "c_self", AnswerInput{ID: "eli_multi", Action: "accept", Content: []byte(`{"selected":["a","b"]}`)}); err != nil {
+	if _, err := app.AnswerSide(t.Context(), "c_self", enum.RoomSidekick, AnswerInput{ID: "eli_multi", Action: "accept", Content: []byte(`{"selected":["a","b"]}`)}); err != nil {
 		t.Fatal(err)
 	}
 	rooms.mu.Lock()
@@ -184,7 +184,7 @@ func TestNativeNonBlockingQuestionsCarryFreeTextAndMultiSelectContracts(t *testi
 // not swallow a question that is still open.
 func TestIdleSidekickReleasesALateNonBlockingQuestion(t *testing.T) {
 	app, rooms, turns := setupFusion(t, &fakeSteers{})
-	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}, false); err != nil {
+	if _, err := app.HandOff(t.Context(), "c_self", enum.RoomSidekick, HandoffInput{Message: "one"}, false); err != nil {
 		t.Fatal(err)
 	}
 	<-turns.runs
@@ -193,7 +193,7 @@ func TestIdleSidekickReleasesALateNonBlockingQuestion(t *testing.T) {
 	// The wait's first idle tick has already passed; the question lands
 	// inside the settle window, where the settled report used to win.
 	time.AfterFunc(250*time.Millisecond, func() { stageQuestions(rooms, side, q) })
-	out, err := app.SidekickWait(t.Context(), "c_self", false)
+	out, err := app.AwaitHandoff(t.Context(), "c_self", enum.RoomSidekick, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +209,7 @@ func TestIdleSidekickReleasesALateNonBlockingQuestion(t *testing.T) {
 // first is never re-released for a second answer.
 func TestFailedSidekickAnswerLetsTheNextWaitRetellTheQuestion(t *testing.T) {
 	app, rooms, turns := setupFusion(t, &fakeSteers{})
-	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}, false); err != nil {
+	if _, err := app.HandOff(t.Context(), "c_self", enum.RoomSidekick, HandoffInput{Message: "one"}, false); err != nil {
 		t.Fatal(err)
 	}
 	first := <-turns.runs
@@ -222,7 +222,7 @@ func TestFailedSidekickAnswerLetsTheNextWaitRetellTheQuestion(t *testing.T) {
 			questionOption(t, "b", "B", ""),
 		}, true, false)
 	stageQuestions(rooms, first.conv, q)
-	out, err := app.SidekickWait(ctx, "c_self", false)
+	out, err := app.AwaitHandoff(ctx, "c_self", enum.RoomSidekick, false)
 	if err != nil || out["released"] != "waiting_on_question" {
 		t.Fatalf("first release = %v %v", out, err)
 	}
@@ -233,16 +233,16 @@ func TestFailedSidekickAnswerLetsTheNextWaitRetellTheQuestion(t *testing.T) {
 		{ID: "eli_r1", Action: "maybe"},                                           // invalid action
 		{ID: "eli_r1", Action: "accept", Content: []byte(`{"selected":["zzz"]}`)}, // content the question refuses
 	} {
-		if _, err := app.SidekickAnswer(ctx, "c_self", in); apperror.As(err).StatusCode() != 400 {
+		if _, err := app.AnswerSide(ctx, "c_self", enum.RoomSidekick, in); apperror.As(err).StatusCode() != 400 {
 			t.Fatalf("answer %+v = %v, want 400", in, err)
 		}
-		out, err = app.SidekickWait(ctx, "c_self", false)
+		out, err = app.AwaitHandoff(ctx, "c_self", enum.RoomSidekick, false)
 		if view, _ := out["question"].(map[string]any); err != nil || out["released"] != "waiting_on_question" || view["id"] != "eli_r1" {
 			t.Fatalf("re-release after %+v = %v %v", in, out, err)
 		}
 	}
 
-	res, err := app.SidekickAnswer(ctx, "c_self", AnswerInput{ID: "eli_r1", Action: "accept", Content: []byte(`{"selected":["a"]}`)})
+	res, err := app.AnswerSide(ctx, "c_self", enum.RoomSidekick, AnswerInput{ID: "eli_r1", Action: "accept", Content: []byte(`{"selected":["a"]}`)})
 	if err != nil || res["answered"] != true {
 		t.Fatalf("answer = %v %v", res, err)
 	}
@@ -255,7 +255,7 @@ func TestFailedSidekickAnswerLetsTheNextWaitRetellTheQuestion(t *testing.T) {
 	// The answered question is closed: a later wait must not release it again.
 	short, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
-	if _, err := app.SidekickWait(short, "c_self", false); err != context.DeadlineExceeded {
+	if _, err := app.AwaitHandoff(short, "c_self", enum.RoomSidekick, false); err != context.DeadlineExceeded {
 		t.Fatalf("wait after the answer = %v, want it to keep waiting", err)
 	}
 
@@ -267,19 +267,19 @@ func TestFailedSidekickAnswerLetsTheNextWaitRetellTheQuestion(t *testing.T) {
 			questionOption(t, "y", "Y", ""),
 		}, false, true)
 	stageQuestions(rooms, first.conv, q2)
-	out, err = app.SidekickWait(ctx, "c_self", false)
+	out, err = app.AwaitHandoff(ctx, "c_self", enum.RoomSidekick, false)
 	if view, _ := out["question"].(map[string]any); err != nil || out["released"] != "waiting_on_question" || view["id"] != "eli_r2" {
 		t.Fatalf("second question release = %v %v", out, err)
 	}
 	if err := rooms.AnswerElicitation(first.conv, "eli_r2", valueobject.ElicitationAnswer{Action: "decline", ResolvedBy: "owner"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := app.SidekickAnswer(ctx, "c_self", AnswerInput{ID: "eli_r2", Action: "accept", Content: []byte(`{"selected":["x"]}`)}); apperror.As(err).StatusCode() != 409 {
+	if _, err := app.AnswerSide(ctx, "c_self", enum.RoomSidekick, AnswerInput{ID: "eli_r2", Action: "accept", Content: []byte(`{"selected":["x"]}`)}); apperror.As(err).StatusCode() != 409 {
 		t.Fatalf("lead answer after the owner = %v, want 409", err)
 	}
 	short2, cancel2 := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel2()
-	if _, err := app.SidekickWait(short2, "c_self", false); err != context.DeadlineExceeded {
+	if _, err := app.AwaitHandoff(short2, "c_self", enum.RoomSidekick, false); err != context.DeadlineExceeded {
 		t.Fatalf("wait after the owner answered = %v, want no re-release", err)
 	}
 	rooms.mu.Lock()
@@ -294,14 +294,14 @@ func TestFailedSidekickAnswerLetsTheNextWaitRetellTheQuestion(t *testing.T) {
 // schema and the form next text, a URL request its url and url text.
 func TestAcpeQuestionReleasesKeepTheirProjection(t *testing.T) {
 	app, rooms, turns := setupFusion(t, &fakeSteers{})
-	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}, false); err != nil {
+	if _, err := app.HandOff(t.Context(), "c_self", enum.RoomSidekick, HandoffInput{Message: "one"}, false); err != nil {
 		t.Fatal(err)
 	}
 	first := <-turns.runs
 	turns.setBusy(first.conv)
 	form := sidekickQuestion(t, "eli_form")
 	stageQuestions(rooms, first.conv, form)
-	out, err := app.SidekickWait(t.Context(), "c_self", false)
+	out, err := app.AwaitHandoff(t.Context(), "c_self", enum.RoomSidekick, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,7 +318,7 @@ func TestAcpeQuestionReleasesKeepTheirProjection(t *testing.T) {
 		t.Fatal(err)
 	}
 	stageQuestions(rooms, first.conv, url)
-	out, err = app.SidekickWait(t.Context(), "c_self", false)
+	out, err = app.AwaitHandoff(t.Context(), "c_self", enum.RoomSidekick, false)
 	if err != nil {
 		t.Fatal(err)
 	}

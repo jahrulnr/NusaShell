@@ -223,9 +223,15 @@ func (a *App) readiness(ctx context.Context, connected bool, permArgs map[string
 	return Readiness{Checked: true, Ready: true, Text: text}
 }
 
+// computerCheckTimeout bounds the host requirement probe — a stuck
+// check must not hold the install slot.
+const computerCheckTimeout = 5 * time.Second
+
 // Install starts one Optimus install and returns immediately; progress
 // rides Emit as computer.install events ending in done or failed. A
 // second start while one runs is a 409; an unsupported platform a 400.
+// A host missing a prerequisite is refused with the typed
+// *dservice.ComputerInstallRequirement before any download starts.
 func (a *App) Install(ctx context.Context) error {
 	if a.installer == nil {
 		return apperror.New(501, "computer use is not available in this build", nil)
@@ -235,6 +241,23 @@ func (a *App) Install(ctx context.Context) error {
 	}
 	if !a.begin() {
 		return apperror.New(409, "a computer install is already running", nil)
+	}
+	checkCtx, checkCancel := context.WithTimeout(ctx, computerCheckTimeout)
+	checkErr := a.installer.CheckRequirements(checkCtx)
+	checkCancel()
+	if checkErr != nil {
+		a.end()
+		if req, ok := errors.AsType[*dservice.ComputerInstallRequirement](checkErr); ok {
+			return req
+		}
+		if ctx.Err() != nil {
+			return apperror.New(408, "the request was canceled", ctx.Err())
+		}
+		return apperror.NewInternalError("Could not check Optimus installation requirements.", checkErr)
+	}
+	if err := ctx.Err(); err != nil {
+		a.end()
+		return apperror.New(408, "the request was canceled", err)
 	}
 	octx, cancel := context.WithCancel(context.Background())
 	a.mu.Lock()

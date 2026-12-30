@@ -236,3 +236,72 @@ func TestHeartbeatRoutineRoundTrips(t *testing.T) {
 		t.Fatalf("legacy record = %+v, want a set ref with routine clear", hb)
 	}
 }
+
+// A review handoff's checkpoint rides the stored line beside the kind: a
+// fresh repository reads the same checkpoint back, and an unknown stored
+// value fails the read like an unknown kind does.
+func TestHandoffCheckpointRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	repo := NewConversationRepository(dir)
+	room := newConv(t, "c_review")
+	if err := repo.Save(t.Context(), room); err != nil {
+		t.Fatal(err)
+	}
+	for _, checkpoint := range []enum.Checkpoint{enum.CheckpointPlan, enum.CheckpointResult} {
+		h := valueobject.NewHandoff(enum.HandoffNext, "c_lead", "", "").ForReview(checkpoint)
+		msg, err := entity.NewUserMessage(valueobject.UserInput{Text: "review this", Handoff: &h})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repo.AppendMessage(t.Context(), room.ID(), msg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	loaded, err := NewConversationRepository(dir).Load(t.Context(), room.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs := loaded.Messages()
+	if len(msgs) != 2 {
+		t.Fatalf("history = %d messages, want 2", len(msgs))
+	}
+	for i, want := range []enum.Checkpoint{enum.CheckpointPlan, enum.CheckpointResult} {
+		h := msgs[i].Handoff()
+		if h.Checkpoint != want || h.Kind != enum.HandoffNext {
+			t.Fatalf("message %d handoff = %+v, want kind next checkpoint %s", i, h, want)
+		}
+	}
+	// An unknown stored checkpoint is a corrupt record, like an unknown kind.
+	lines, err := os.ReadFile(filepath.Join(repo.convDir(room.ID()), activeFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var docs [][]byte
+	for _, line := range strings.Split(strings.TrimSpace(string(lines)), "\n") {
+		var doc map[string]any
+		if err := json.Unmarshal([]byte(line), &doc); err != nil {
+			t.Fatal(err)
+		}
+		if data, ok := doc["data"].(map[string]any); ok {
+			if h, ok := data["handoff"].(map[string]any); ok {
+				h["checkpoint"] = "bogus"
+			}
+		}
+		out, _ := json.Marshal(doc)
+		docs = append(docs, out)
+	}
+	if err := os.WriteFile(filepath.Join(repo.convDir(room.ID()), activeFile), []byte(strings.Join(stringLines(docs), "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Load(t.Context(), room.ID()); err == nil || !strings.Contains(err.Error(), "unknown handoff checkpoint") {
+		t.Fatalf("bogus checkpoint Load err = %v", err)
+	}
+}
+
+func stringLines(docs [][]byte) []string {
+	out := make([]string, len(docs))
+	for i, d := range docs {
+		out[i] = string(d)
+	}
+	return out
+}

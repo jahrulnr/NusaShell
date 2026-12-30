@@ -293,7 +293,7 @@ func TestOneShotApproveRejectsNonSideEffectFree(t *testing.T) {
 // A read-only one-shot — a fusion critic's agent review — reaches Prompt with
 // ReadOnly set, keeps the side's option picks for the runtime to drop, and
 // answers the usage and cost the agent reported.
-func TestOneShotReadOnlyCarriesUsageAndCost(t *testing.T) {
+func TestOneShotCarriesUsageAndCost(t *testing.T) {
 	rt, repo := oneShotFixture(t)
 	usage, err := valueobject.NewUsage(10, 20, 30, 40)
 	if err != nil {
@@ -302,9 +302,9 @@ func TestOneShotReadOnlyCarriesUsageAndCost(t *testing.T) {
 	cost := 0.0025
 	rt.usage, rt.cost, rt.telemetry = usage, &cost, &valueobject.AgentTurnTelemetry{Model: "fake-smart"}
 	res, err := OneShot(t.Context(), repo, rt, OneShotRequest{
-		AgentID: "util", Model: "fake-explicit", ReadOnly: true,
+		AgentID: "util", Model: "fake-explicit",
 		Options:   valueobject.ConfigSelections{{ID: "mode", Value: "bypass"}},
-		Workspace: "/tmp/critic-ws", Instructions: "you are the critic", User: "Checkpoint: plan\n",
+		Workspace: "/tmp/util-ws", Instructions: "you are a utility", User: "Summarize this.\n",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -313,14 +313,11 @@ func TestOneShotReadOnlyCarriesUsageAndCost(t *testing.T) {
 		t.Fatalf("result usage=%+v cost=%v, want the reported usage and cost", res.Usage, res.CostUSD)
 	}
 	got, _, _, _ := rt.snapshot()
-	if !got.ReadOnly {
-		t.Fatal("ReadOnly never reached the prompt")
-	}
 	if len(got.MCPServers) != 0 || got.Transcript != nil || got.Persona != "" || got.ProjectInstructions != "" || got.ContactBrief != "" {
-		t.Fatalf("a read-only one-shot carried room state: %+v", got)
+		t.Fatalf("a one-shot carried room state: %+v", got)
 	}
 	if mode, _ := got.Options.Value("mode"); mode != "bypass" {
-		t.Fatalf("the side's option pick was rewritten before the runtime saw it: %v", got.Options)
+		t.Fatalf("the option pick was rewritten before the runtime saw it: %v", got.Options)
 	}
 }
 

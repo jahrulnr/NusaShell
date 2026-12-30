@@ -66,9 +66,10 @@ const (
 	ToolSidekickWait   = "sidekick_wait"
 	ToolSidekickStop   = "sidekick_stop"
 	ToolSidekickAnswer = "sidekick_answer"
-	// ToolCritic asks the fusion's read-only reviewer for one review and
-	// waits for it. Offered only to a lead whose fusion has a critic.
-	ToolCritic = "critic"
+	// ToolCritic hands the fusion's critic room a review; ToolCriticWait
+	// waits for it again. Offered only to a lead whose fusion has a critic.
+	ToolCritic     = "critic"
+	ToolCriticWait = "critic_wait"
 	// ToolAskOwner is a provider room's question to the owner. No executor
 	// is registered for it: the application intercepts the call and parks
 	// it on the elicitation broker, so the name only marks the contract.
@@ -88,23 +89,26 @@ const (
 const BoardToolPrefix = "board_"
 
 // Unbounded reports whether a call is exempt from ToolCallDeadline. Three
-// calls qualify, for different reasons. A fusion lead's wait for its
-// sidekick's report parks the lead so it spends nothing while delegated
-// work runs, and it ends when the work ends, when the sidekick needs the
-// owner, or when new input reaches the lead — never on a clock. The
-// critic's wait has its own releases the same way. And
+// calls qualify, for different reasons. A fusion lead's handoff to a side
+// and its wait for that side's report park the lead so it spends nothing
+// while delegated work runs, and they end when the work ends, when the side
+// needs the owner, or when new input reaches the lead — never on a clock. And
 // ask_owner is not an ordinary tool at all: the application intercepts it
 // and parks the question on the elicitation broker under the explicit
 // 15-minute owner-answer deadline, so the 240s ceiling must not kill it —
 // the exemption here is the defensive contract for the Execute seam, which
 // the intercept means never runs. The ceiling's two reasons still hold for
-// the sidekick wait and are accepted: the lead's next request may miss the
+// a side's wait and are accepted: the lead's next request may miss the
 // prompt cache (one cache write instead of a poll every few minutes, each
 // of which re-reads the context and spends output), and a steer releases
 // the wait instead of waiting behind it. Every seam that applies the
 // ceiling asks here.
 func Unbounded(name string) bool {
-	return name == ToolSidekick || name == ToolSidekickWait || name == ToolCritic || name == ToolAskOwner
+	if role, ok := SideOfTool(name); ok {
+		tools := SideToolsOf(role)
+		return name == tools.Handoff || name == tools.Wait
+	}
+	return name == ToolAskOwner
 }
 
 // ToolTimeout is what a tool returns when its own wait on something it
@@ -173,16 +177,6 @@ func WithMachine(ctx context.Context, name string) context.Context {
 func Machine(ctx context.Context) string {
 	name, _ := ctx.Value(machineCtxKey{}).(string)
 	return name
-}
-
-// HostFolder is the turn's working directory when it is on this machine.
-// What reads this machine's disk for itself — skill discovery — asks here:
-// the same path on another machine is another folder.
-func HostFolder(ctx context.Context) string {
-	if Machine(ctx) != "" {
-		return ""
-	}
-	return WorkspaceDir(ctx)
 }
 
 type extraFoldersCtxKey struct{}

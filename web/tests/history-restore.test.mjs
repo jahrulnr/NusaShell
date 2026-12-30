@@ -133,7 +133,9 @@ test('H5 a gap of 20 is bridged by exactly one read and stays contiguous', async
   await chat.loadHistory(r, { force: true });
   const callsFor = messageCalls('c_h5');
   assert.equal(callsFor.length, 2, 'tail page plus one gap read');
-  assert.match(callsFor[1].url, /start=5000&limit=20/);
+  // The gap read begins one position early — at the held tail's last index —
+  // so the same answer bridges the gap and verifies the held range.
+  assert.match(callsFor[1].url, /start=4999&limit=21/);
   assert.equal(r.messages.length, 1340);
   assert.equal(r.hist.start, 3740);
   assert.deepEqual(ids(r), range(3740, 5080).map((m) => m.id), 'contiguous held+gap+page');
@@ -176,7 +178,7 @@ test('H9 a failed gap read falls back to the replace', async () => {
   mockApi({
     'GET /api/conversations/': (call) => {
       const u = new URL(call.url, 'http://test');
-      if (u.searchParams.get('start') === '5000') return [500, { code: 'boom', detail: 'gap read failed' }];
+      if (u.searchParams.get('start') === '4999') return [500, { code: 'boom', detail: 'gap read failed' }];
       const all = db.get('c_h9');
       const start = Number(u.searchParams.get('start'));
       const limit = Number(u.searchParams.get('limit'));

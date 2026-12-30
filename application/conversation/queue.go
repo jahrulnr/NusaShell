@@ -7,7 +7,6 @@ import (
 	"sort"
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
-	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	"github.com/jahrulnr/nusashell/infrastructure/worker"
@@ -41,7 +40,7 @@ func (app *ConversationApp) OnQueueChanged(fn func(convID string)) {
 // runs — a server that stops first loses the message, and its sender was told
 // only that it was accepted.
 func (app *ConversationApp) Enqueue(ctx context.Context, convID, providerID, modelID, text string, attachments []valueobject.Attachment, opts appjob.SendOptions) (int, error) {
-	if opts.Origin.Kind != enum.TurnOriginCompletion && opts.Origin.Kind != enum.TurnOriginEvent && opts.Origin.Kind != enum.TurnOriginContinue && opts.Origin.Kind != enum.TurnOriginAgent {
+	if !opts.Origin.Kind.Machine() {
 		app.noteOwnerTurn(convID)
 	}
 	// Capacity is preflighted before provenance is written: an uncontended full

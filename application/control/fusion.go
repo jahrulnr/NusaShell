@@ -20,25 +20,28 @@ import (
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
-// FusionRooms is what a lead's handoff reads of the rooms: the sidekick room
-// its first handoff opened, and the latest input a room accepted, so a wait
-// can tell the owner's new message from one that was already there.
+// FusionRooms is what a lead's handoff reads of the rooms: the side room of
+// each role its first handoff opened, the latest input a room accepted, so a
+// wait can tell the owner's new message from one that was already there, and
+// the clear a room mode asks for before a brief lands.
 type FusionRooms interface {
-	Sidekick(ctx context.Context, leadID string) (drepo.ConversationInfo, bool, error)
+	SideRoom(ctx context.Context, leadID string, role enum.RoomRole) (drepo.ConversationInfo, bool, error)
 	LastArrival(convID string) valueobject.InputArrival
+	Clear(ctx context.Context, convID string) error
+	RoomBusy(convID string) bool
 }
 
 // Limits of a handoff.
 const (
 	// maxHandoffReport bounds the report text one answer carries; the
-	// sidekick's whole reply stays in its own thread.
+	// side's whole reply stays in its own thread.
 	maxHandoffReport = 16000
 	// settleTicks is how many consecutive idle polls make a handoff done: a
 	// queued brief and the turn it starts can leave the room idle for an
 	// instant between them.
 	settleTicks = 2
 	// landingWait bounds how long a handoff with wait false returns while its
-	// brief is still on the way into the sidekick's room.
+	// brief is still on the way into the side's room.
 	landingWait = 30 * time.Second
 	// waitMargin is subtracted from a target of 5 minutes or more. Shorter
 	// targets keep the full minute count: a 1-minute target minus 30s would
@@ -49,6 +52,11 @@ const (
 	// waitMarginFromMinutes is the first target that takes waitMargin.
 	waitMarginFromMinutes = 5
 )
+
+// sideWait is the wait window and progress rule one side wait runs with —
+// waitWindow, snapshotted when the call starts like the sidekick's. A
+// variable so a test can prove a window release without a minute.
+var sideWait = waitWindow
 
 // waitWindow is the wait window and unlimited flag one call runs with,
 // snapshotted from the fusion's settings as the call resolves them: the
@@ -67,39 +75,84 @@ func waitWindow(f *aggregate.Fusion, keepAlive bool) (time.Duration, bool) {
 	return window, keepAlive && f.WaitUnlimitedWithProgress()
 }
 
-// UseFusions lets a fusion's lead hand work to its sidekick. Without it the
+// UseFusions lets a fusion's lead hand work to its sides. Without it the
 // fusion tools answer that fusions are unavailable.
-func (a *App) UseFusions(fusions drepo.Fusion, sidekicks FusionRooms) {
-	a.fusions, a.sidekicks = fusions, sidekicks
+func (a *App) UseFusions(fusions drepo.Fusion, sides FusionRooms) {
+	a.fusions, a.sides = fusions, sides
 }
 
-// RetainedSidekickLookup admits one exact detached room id for one lead,
+// RetainedSideLookup admits one exact detached room id for one lead,
 // enforcing the room's own retention deadline. It answers the room
 // projection or the same not-found an ordinary hidden room would give.
-type RetainedSidekickLookup func(ctx context.Context, lead, id string) (drepo.ConversationInfo, error)
+type RetainedSideLookup func(ctx context.Context, lead, id string) (drepo.ConversationInfo, error)
 
-// UseRetainedSidekicks wires the narrow retained-read exception. It is not
+// UseRetainedSides wires the narrow retained-read exception. It is not
 // a room source: only Read and explicit single-thread Export consult it
 // after ordinary resolution fails.
-func (a *App) UseRetainedSidekicks(lookup RetainedSidekickLookup) {
-	a.retainedSidekicks = lookup
+func (a *App) UseRetainedSides(lookup RetainedSideLookup) {
+	a.retainedSides = lookup
 }
 
 // HandoffInput is one brief from the lead. Wait false returns as soon as the
 // brief is delivered. The lead can finish its turn and receive a completion;
-// nil means wait.
+// nil means wait. Checkpoint names what a critic reviews — plan or result —
+// and only a role that takes one reads it.
 type HandoffInput struct {
-	Message string `json:"message"`
-	Wait    *bool  `json:"wait,omitempty"`
+	Checkpoint string `json:"checkpoint,omitempty"`
+	Message    string `json:"message"`
+	Wait       *bool  `json:"wait,omitempty"`
 }
 
-// sidekickRuntime names the fusion's configured sidekick binding for results:
-// the agent and its model, or the provider model and its effort.
-func sidekickRuntime(f *aggregate.Fusion) string { return sideRuntime(f.Sidekick()) }
+// sideRuntime names one fusion side the way results carry it: the agent and
+// its reported model, or the provider model and its effort.
+func sideRuntime(side valueobject.FusionSide) string {
+	b := side.Binding()
+	if b.Kind() == enum.RuntimeAgent {
+		s := "agent " + b.AgentID()
+		if m := b.AgentModel(); m != "" {
+			s += " · model " + m
+		}
+		return s
+	}
+	s := "model " + b.ProviderID() + "/" + b.ModelID()
+	if e := side.Effort(); !e.IsUnset() {
+		s += " · effort " + e.String()
+	}
+	return s
+}
+
+// FusionHasCritic reports whether a room leads a fusion that has a
+// critic: the fusion tool catalog hides the critic tools from every room
+// without one. A room outside a fusion, a side room, and a fusion deleted
+// or unreadable answer false.
+func (a *App) FusionHasCritic(ctx context.Context, self string) (bool, error) {
+	if a.fusions == nil || strings.TrimSpace(self) == "" {
+		return false, nil
+	}
+	info, err := a.rooms.Info(ctx, self)
+	if err != nil {
+		if apperror.As(err).StatusCode() == apperror.StatusNotFound {
+			return false, nil
+		}
+		return false, err
+	}
+	if info.LedFusion() == "" {
+		return false, nil
+	}
+	f, err := a.fusions.Get(ctx, info.LedFusion())
+	if err != nil {
+		if apperror.As(err).StatusCode() == apperror.StatusNotFound {
+			return false, nil
+		}
+		return false, err
+	}
+	_, ok := f.Critic()
+	return ok, nil
+}
 
 // lead checks that self leads a fusion and answers the fusion.
 func (a *App) lead(ctx context.Context, self string) (drepo.ConversationInfo, *aggregate.Fusion, error) {
-	if a.fusions == nil || a.sidekicks == nil {
+	if a.fusions == nil || a.sides == nil {
 		return drepo.ConversationInfo{}, nil, apperror.New(503, "fusions are unavailable in this build", nil)
 	}
 	info, err := a.rooms.Info(ctx, self)
@@ -119,116 +172,190 @@ func (a *App) lead(ctx context.Context, self string) (drepo.ConversationInfo, *a
 	return info, f, nil
 }
 
-// Sidekick hands a brief to the lead's persistent sidekick. The first
-// handoff opens the sidekick room on the fusion's sidekick runtime, in the
+// ledSide answers the lead, its fusion, and the fusion's side of role. A room
+// can outlive the side that opened it, so every call asks the fusion first.
+func (a *App) ledSide(ctx context.Context, self string, role enum.RoomRole) (drepo.ConversationInfo, *aggregate.Fusion, valueobject.FusionSide, error) {
+	info, f, err := a.lead(ctx, self)
+	if err != nil {
+		return info, nil, valueobject.FusionSide{}, err
+	}
+	side, ok := f.Side(role)
+	if !ok {
+		return info, nil, side, apperror.New(400, fmt.Sprintf("this fusion has no %s — the owner adds one in Settings → Fusions", role), nil)
+	}
+	return info, f, side, nil
+}
+
+// errNoSideTool refuses a call for a tool the role does not have. The MCP
+// server routes real tool names only.
+func errNoSideTool() error { return apperror.New(400, "unknown tool", nil) }
+
+// HandOff hands a brief to the lead's persistent side of role. The first
+// handoff opens the side room on the fusion's side for that role, in the
 // lead's folders; later ones continue the same context; a brief sent while
-// the sidekick still works joins that work as an update — there is never a
-// second sidekick. It then waits for the report (see awaitReport); keepAlive
-// says the caller's client keeps the call alive itself, which lifts the
-// window when the fusion allows it.
-func (a *App) Sidekick(ctx context.Context, self string, in HandoffInput, keepAlive bool) (result map[string]any, err error) {
+// a folding side still works joins that work as an update — there is never
+// a second room of a role. A side that takes one review at a time refuses
+// a second brief while it works. It then waits for the report (see
+// awaitReport); keepAlive says the caller's client keeps the call alive
+// itself, which lifts the window when the fusion allows it.
+func (a *App) HandOff(ctx context.Context, self string, role enum.RoomRole, in HandoffInput, keepAlive bool) (result map[string]any, err error) {
+	tools := dservice.SideToolsOf(role)
+	if tools.Handoff == "" {
+		return nil, errNoSideTool()
+	}
 	target := ""
-	defer func(start time.Time) { a.note(self, "sidekick", target, start, err) }(time.Now())
+	defer func(start time.Time) { a.note(self, tools.Handoff, target, start, err) }(time.Now())
 	brief := strings.TrimSpace(in.Message)
 	if brief == "" {
-		return nil, apperror.New(400, "message is required: the brief for the sidekick", nil)
+		return nil, apperror.New(400, "message is required: the brief for the "+role.String(), nil)
 	}
-	lead, f, err := a.lead(ctx, self)
+	lead, f, fside, err := a.ledSide(ctx, self, role)
 	if err != nil {
 		return nil, err
 	}
-	// The check-and-open below is one critical section per lead. An agent
-	// lead can issue parallel handoffs; without the lock both can observe
-	// no sidekick and open one each, and the index would name only the first.
-	side, delivery, before, err := func() (drepo.ConversationInfo, string, int, error) {
-		unlock := a.lockSidekick(self)
-		defer unlock()
-		side, ok, err := a.sidekicks.Sidekick(ctx, self)
-		if err != nil {
-			return side, "", 0, err
+	var checkpoint enum.Checkpoint
+	if role.TakesCheckpoint() {
+		c, ok := enum.ParseCheckpoint(strings.TrimSpace(in.Checkpoint))
+		if !ok {
+			return nil, apperror.New(400, "checkpoint is required: plan or result", nil)
 		}
-		// before is the sidekick's message count ahead of this brief: the
+		checkpoint = c
+	}
+	if fside.Binding().Kind() == enum.RuntimeAgent && lead.Environment != "" && lead.Environment != enum.EnvironmentLocal {
+		return nil, apperror.New(409, fmt.Sprintf("the %s is an agent, and agents run on this computer only", role), nil)
+	}
+	// The check-and-open below is one critical section per lead and role. An
+	// agent lead can issue parallel handoffs; without the lock both can
+	// observe no room and open one each, and the index would name only the
+	// first.
+	room, delivery, before, err := func() (drepo.ConversationInfo, string, int, error) {
+		unlock := a.lockSide(self, role)
+		defer unlock()
+		room, ok, err := a.sides.SideRoom(ctx, self, role)
+		if err != nil {
+			return room, "", 0, err
+		}
+		// before is the room's message count ahead of this brief: the
 		// report is the work after it, so the wait does not end until the
 		// brief landed.
-		before := side.MessageCount
+		before := room.MessageCount
 		switch {
 		case !ok:
-			side, err = a.openSidekick(ctx, lead, f, brief)
-			return side, "opened", before, err
-		case side.SidekickPrepared:
-			_, err := a.queueHandoff(ctx, lead, side, brief, enum.HandoffFirst, nil)
+			room, err = a.openSide(ctx, lead, f, role, fside, brief, checkpoint)
+			return room, "opened", before, err
+		case room.SidePrepared:
+			_, err := a.queueHandoff(ctx, lead, room, brief, enum.HandoffFirst, checkpoint, nil)
 			if err == nil {
-				if current, rerr := a.rooms.Info(ctx, side.ID); rerr == nil {
-					side = current
+				if current, rerr := a.rooms.Info(ctx, room.ID); rerr == nil {
+					room = current
 				}
 				if a.roomChanged != nil {
 					a.roomChanged(lead.ID)
 				}
 			}
-			return side, "opened", before, err
-		case a.turns.Busy(side.ID):
-			delivery, err := a.updateSidekick(ctx, lead, side, brief)
-			return side, delivery, before, err
+			return room, "opened", before, err
+		case role.FoldsBriefs() && a.turns.Busy(room.ID):
+			delivery, err := a.updateSide(ctx, lead, room, brief)
+			return room, delivery, before, err
+		case !role.FoldsBriefs() && a.sides.RoomBusy(room.ID):
+			// The room's worker answers, not the live turn: a brief queued a
+			// moment ago has no turn yet, and a clear now would wait behind
+			// it and then remove its review.
+			return room, "", before, apperror.NewCoded(409, "busy",
+				fmt.Sprintf("the %s is still working — call %s for its answer, then ask again", role, tools.Wait), nil)
 		default:
-			if n := len(a.rooms.PendingApprovals(side.ID)); n > 0 {
-				return side, "", before, apperror.New(409, "the sidekick waits on a permission answer from the owner", nil)
+			if n := len(a.rooms.PendingApprovals(room.ID)); n > 0 {
+				return room, "", before, apperror.New(409, fmt.Sprintf("the %s waits on a permission answer from the owner", role), nil)
 			}
-			_, err = a.queueHandoff(ctx, lead, side, brief, enum.HandoffNext, nil)
-			return side, "continued", before, err
+			if f.ClearsRoom(role) && room.MessageCount > 0 {
+				last := a.turns.LastFinishedTurn(room.ID)
+				if err := a.sides.Clear(ctx, room.ID); err != nil {
+					return room, "", before, err
+				}
+				// The last handoff's completion points at messages that are
+				// gone now, so the lead must not be woken for it.
+				if last.HandoffTurnID != "" {
+					a.readSideCompletion(ctx, self, role, room.ID, "turn:"+last.HandoffTurnID)
+				}
+				before, room.MessageCount = 0, 0
+				if a.roomChanged != nil {
+					a.roomChanged(room.ID)
+				}
+			}
+			kind := enum.HandoffNext
+			if room.MessageCount == 0 {
+				kind = enum.HandoffFirst
+			}
+			_, err = a.queueHandoff(ctx, lead, room, brief, kind, checkpoint, nil)
+			return room, "continued", before, err
 		}
 	}()
-	target = side.ID
+	target = room.ID
 	if err != nil {
 		return nil, err
 	}
-	a.handedOff(self)
-	// A brief cannot land while the sidekick is parked on a question, so a
+	a.handedOff(self, role)
+	// A brief cannot land while the side is parked on a question, so a
 	// handoff re-tells any open one: the wait below releases on it at once
 	// instead of sitting until the question expires.
 	a.mu.Lock()
-	delete(a.toldQuestions, side.ID)
+	delete(a.toldQuestions, room.ID)
 	a.mu.Unlock()
-	runtime := sidekickRuntime(f)
+	runtime := sideRuntime(fside)
 	if in.Wait != nil && !*in.Wait {
-		a.awaitLanding(ctx, side.ID, before)
-		if info, err := a.rooms.Info(ctx, side.ID); err == nil {
-			side = info
+		a.awaitLanding(ctx, room.ID, before)
+		if info, err := a.rooms.Info(ctx, room.ID); err == nil {
+			room = info
 		}
-		return map[string]any{
-			"status": "running", "delivery": delivery, "runtime": runtime, "sidekick": a.thread(ctx, self, side),
-			"next": "The sidekick keeps working. You can end this turn; this room receives a completion when it finishes or needs your attention. Call sidekick_wait only if you choose to wait.",
-		}, nil
+		out := map[string]any{
+			"status": "running", "delivery": delivery, "runtime": runtime, role.String(): a.thread(ctx, self, room),
+			"next": fmt.Sprintf("The %s keeps working. You can end this turn; this room receives a completion when it finishes or needs your attention. Call %s only if you choose to wait.", role, tools.Wait),
+		}
+		if checkpoint != "" {
+			out["checkpoint"] = checkpoint.String()
+		}
+		return out, nil
 	}
-	window, unlimited := waitWindow(f, keepAlive)
-	out, err := a.awaitReport(ctx, self, side.ID, before, window, unlimited)
+	window, unlimited := sideWait(f, keepAlive)
+	out, err := a.awaitReport(ctx, self, role, room.ID, before, window, unlimited)
 	if out != nil {
 		out["delivery"] = delivery
 		out["runtime"] = runtime
+		if checkpoint != "" {
+			out["checkpoint"] = checkpoint.String()
+		}
 	}
 	return out, err
 }
 
-// lockSidekick takes the lead's first-handoff lock. The map entry stays for
-// the process lifetime; there is at most one per room, same order as the
-// worker map itself.
-func (a *App) lockSidekick(leadID string) func() {
+// sideLockKey is one lead's first-handoff lock for one side role.
+type sideLockKey struct {
+	lead string
+	role enum.RoomRole
+}
+
+// lockSide takes the lead's first-handoff lock for the role. The map entry
+// stays for the process lifetime; there is at most one per lead and role,
+// same order as the worker map itself.
+func (a *App) lockSide(leadID string, role enum.RoomRole) func() {
+	key := sideLockKey{lead: leadID, role: role}
 	a.mu.Lock()
-	if a.sidekickLocks == nil {
-		a.sidekickLocks = map[string]*sync.Mutex{}
+	if a.sideLocks == nil {
+		a.sideLocks = map[sideLockKey]*sync.Mutex{}
 	}
-	lock := a.sidekickLocks[leadID]
+	lock := a.sideLocks[key]
 	if lock == nil {
 		lock = &sync.Mutex{}
-		a.sidekickLocks[leadID] = lock
+		a.sideLocks[key] = lock
 	}
 	a.mu.Unlock()
 	lock.Lock()
 	return lock.Unlock
 }
 
-// awaitLanding returns once the brief is in the sidekick's hands: its turn
+// awaitLanding returns once the brief is in the side's hands: its turn
 // runs, its queue holds it, or its room grew past before. The bound is for a
-// room that never answers; the lead returns then, and sidekick_wait still
+// room that never answers; the lead returns then, and the wait tool still
 // waits for the report.
 func (a *App) awaitLanding(ctx context.Context, sideID string, before int) {
 	bound := time.NewTimer(landingWait)
@@ -252,22 +379,25 @@ func (a *App) awaitLanding(ctx context.Context, sideID string, before int) {
 	}
 }
 
-// openSidekick opens the sidekick room on its first handoff: the fusion's
-// sidekick runtime, the lead's project and folders, and no relay header —
-// the brief is the sidekick's task, not another thread's data. The line keeps
-// the brief alone; its handoff record frames it for the model.
-func (a *App) openSidekick(ctx context.Context, lead drepo.ConversationInfo, f *aggregate.Fusion, brief string) (drepo.ConversationInfo, error) {
+// openSide opens the side room on its first handoff: the fusion's side for
+// the role, the lead's project and folders, and no relay header — the brief
+// is the side's task, not another thread's data. The line keeps the brief
+// alone; its handoff record frames it for the model.
+func (a *App) openSide(ctx context.Context, lead drepo.ConversationInfo, f *aggregate.Fusion, role enum.RoomRole, fside valueobject.FusionSide, brief string, checkpoint enum.Checkpoint) (drepo.ConversationInfo, error) {
 	title := lead.Title
 	if title == "" {
 		title = f.Name()
 	}
 	first := valueobject.NewHandoff(enum.HandoffFirst, lead.ID, lead.Label, lead.Title)
+	if checkpoint != "" {
+		first = first.ForReview(checkpoint)
+	}
 	opts := appjob.SendOptions{
-		Title:               "Sidekick · " + title,
-		LabelBase:           valueobject.RoleLabelSuffix(lead.Label, "sidekick"),
+		Title:               role.TitlePrefix() + title,
+		LabelBase:           valueobject.RoleLabelSuffix(lead.Label, role.String()),
 		Origin:              valueobject.TurnOrigin{Kind: enum.TurnOriginConversation},
 		Handoff:             &first,
-		SidekickOf:          lead.ID,
+		Marks:               valueobject.SideMarks(role, lead.ID),
 		Project:             lead.ProjectID,
 		Workspace:           lead.Workspace,
 		Environment:         lead.Environment,
@@ -276,7 +406,7 @@ func (a *App) openSidekick(ctx context.Context, lead drepo.ConversationInfo, f *
 	provider, model := "", ""
 	// The first turn starts on this binding and every later turn takes the
 	// side's current one.
-	b := f.Sidekick().Binding()
+	b := fside.Binding()
 	if b.Kind() == enum.RuntimeAgent {
 		opts.Agent, model = b.AgentID(), b.AgentModel()
 	} else {
@@ -288,7 +418,7 @@ func (a *App) openSidekick(ctx context.Context, lead drepo.ConversationInfo, f *
 	}
 	done := a.start(conv.ID(), provider, model, brief, opts)
 	info, err := a.awaitAdmission(ctx, conv.ID(), done)
-	// The lead's record names its sidekick only once it exists, and the lead's
+	// The lead's record names its side only once it exists, and the lead's
 	// open tab read it before this handoff — tell it to read again, even when
 	// the admission failed after the room was made.
 	if a.roomChanged != nil {
@@ -297,31 +427,34 @@ func (a *App) openSidekick(ctx context.Context, lead drepo.ConversationInfo, f *
 	return info, err
 }
 
-// updateSidekick folds a brief into the sidekick's running work. A turn that
+// updateSide folds a brief into the side's running work. A turn that
 // ended in between takes it as its next handoff instead.
-func (a *App) updateSidekick(ctx context.Context, lead, side drepo.ConversationInfo, brief string) (string, error) {
+func (a *App) updateSide(ctx context.Context, lead, room drepo.ConversationInfo, brief string) (string, error) {
 	handoff := valueobject.NewHandoff(enum.HandoffUpdate, lead.ID, lead.Label, lead.Title)
 	if a.steers != nil {
-		taken, record, err := a.steers.SteerInput(ctx, side.ID, valueobject.UserInput{Text: brief, Handoff: &handoff, Origin: enum.TurnOriginConversation})
+		taken, record, err := a.steers.SteerInput(ctx, room.ID, valueobject.UserInput{Text: brief, Handoff: &handoff, Origin: enum.TurnOriginConversation})
 		if err != nil {
 			return "", err
 		}
 		if taken {
 			return "update", nil
 		}
-		return a.queueHandoff(ctx, lead, side, brief, enum.HandoffUpdate, record)
+		return a.queueHandoff(ctx, lead, room, brief, enum.HandoffUpdate, "", record)
 	}
-	return a.queueHandoff(ctx, lead, side, brief, enum.HandoffUpdate, nil)
+	return a.queueHandoff(ctx, lead, room, brief, enum.HandoffUpdate, "", nil)
 }
 
-// queueHandoff starts the sidekick's next turn on the brief through its
+// queueHandoff starts the side's next turn on the brief through its
 // queue, so it keeps arrival order behind anything already waiting there.
-func (a *App) queueHandoff(ctx context.Context, lead, side drepo.ConversationInfo, brief string, kind enum.HandoffKind, accepted *entity.Message) (string, error) {
+func (a *App) queueHandoff(ctx context.Context, lead, room drepo.ConversationInfo, brief string, kind enum.HandoffKind, checkpoint enum.Checkpoint, accepted *entity.Message) (string, error) {
 	if a.queue == nil {
 		return "", apperror.New(503, "thread delivery is unavailable in this build", nil)
 	}
 	handoff := valueobject.NewHandoff(kind, lead.ID, lead.Label, lead.Title)
-	position, err := a.queue.Enqueue(ctx, side.ID, "", "", brief, nil, appjob.SendOptions{
+	if checkpoint != "" {
+		handoff = handoff.ForReview(checkpoint)
+	}
+	position, err := a.queue.Enqueue(ctx, room.ID, "", "", brief, nil, appjob.SendOptions{
 		Origin:         valueobject.TurnOrigin{Kind: enum.TurnOriginConversation},
 		Handoff:        &handoff,
 		AcceptedRecord: accepted,
@@ -335,139 +468,168 @@ func (a *App) queueHandoff(ctx context.Context, lead, side drepo.ConversationInf
 	return "turn", nil
 }
 
-// SidekickWait waits again for the report of the handoff the sidekick is
+// AwaitHandoff waits again for the report of the handoff the side is
 // working on — after new input released an earlier wait — or returns the
-// last one when it is idle. keepAlive as for Sidekick.
-func (a *App) SidekickWait(ctx context.Context, self string, keepAlive bool) (result map[string]any, err error) {
+// last one when it is idle. keepAlive as for HandOff.
+func (a *App) AwaitHandoff(ctx context.Context, self string, role enum.RoomRole, keepAlive bool) (result map[string]any, err error) {
+	tools := dservice.SideToolsOf(role)
+	if tools.Wait == "" {
+		return nil, errNoSideTool()
+	}
 	target := ""
-	defer func(start time.Time) { a.note(self, "sidekick_wait", target, start, err) }(time.Now())
-	_, f, err := a.lead(ctx, self)
+	defer func(start time.Time) { a.note(self, tools.Wait, target, start, err) }(time.Now())
+	_, f, fside, err := a.ledSide(ctx, self, role)
 	if err != nil {
 		return nil, err
 	}
-	side, ok, err := a.sidekicks.Sidekick(ctx, self)
+	room, ok, err := a.sides.SideRoom(ctx, self, role)
 	if err != nil {
 		return nil, err
 	}
-	if !ok || side.SidekickPrepared {
-		return nil, apperror.New(400, "there is no sidekick yet — the first sidekick call opens it", nil)
+	if !ok || room.SidePrepared {
+		return nil, apperror.New(400, fmt.Sprintf("there is no %s yet — the first %s call opens it", role, role), nil)
 	}
-	target = side.ID
-	a.handedOff(self)
-	window, unlimited := waitWindow(f, keepAlive)
-	out, err := a.awaitReport(ctx, self, side.ID, 0, window, unlimited)
+	target = room.ID
+	a.handedOff(self, role)
+	window, unlimited := sideWait(f, keepAlive)
+	out, err := a.awaitReport(ctx, self, role, room.ID, 0, window, unlimited)
 	if out != nil {
-		out["runtime"] = sidekickRuntime(f)
+		out["runtime"] = sideRuntime(fside)
 	}
 	return out, err
 }
 
-// handedOff marks the lead's running turn as one that put work on its
-// sidekick, so TurnEnded can tell an owner's stop of that turn apart.
-func (a *App) handedOff(lead string) {
+// handedOff marks the lead's running turn as one that put work on its side
+// of role, so TurnEnded can tell an owner's stop of that turn apart.
+func (a *App) handedOff(lead string, role enum.RoomRole) {
 	a.mu.Lock()
 	if a.handoffTurns == nil {
-		a.handoffTurns = map[string]bool{}
+		a.handoffTurns = map[string]map[enum.RoomRole]bool{}
 	}
-	a.handoffTurns[lead] = true
+	if a.handoffTurns[lead] == nil {
+		a.handoffTurns[lead] = map[enum.RoomRole]bool{}
+	}
+	a.handoffTurns[lead][role] = true
 	a.mu.Unlock()
 }
 
 // TurnEnded hears a room's turn end. When the owner stopped a lead's turn
-// that handed work to its sidekick, the sidekick stops too: the work was that
+// that handed work to its sides, those sides stop too: the work was that
 // turn's, and nobody is left to review it. Any other end — a report read, a
-// wait released by new input — leaves the sidekick working. The stop is read
+// wait released by new input — leaves the sides working. The stop is read
 // here, from the turn's end, and never from a wait call being canceled: an
 // agent's MCP client may drop a long call on its own clock, and that must
 // not kill the work.
 func (a *App) TurnEnded(convID string, err error) {
-	// A lead's critic review belongs to the turn that asked for it, whatever
-	// ended that turn: it stops here and its unread answer is dropped.
-	a.endCritic(convID)
 	a.mu.Lock()
-	handed := a.handoffTurns[convID]
+	roles := a.handoffTurns[convID]
 	delete(a.handoffTurns, convID)
 	a.mu.Unlock()
-	if !handed || a.sidekicks == nil {
+	if len(roles) == 0 || a.sides == nil {
 		return
 	}
 	// Only the owner's own stop takes the work down with the turn it belonged
 	// to. A completed turn, a failure, a restart, and a caller that went away
-	// all leave the sidekick working.
+	// all leave the side working.
 	ae := apperror.As(err)
 	stopped := (ae.StatusCode() == 408 && !ae.IsUpstream()) ||
 		errors.Is(err, dservice.ErrInterruptedByUser) || errors.Is(err, context.Canceled)
 	if !stopped || errors.Is(err, dservice.ErrServerRestarted) {
 		return
 	}
-	if side, ok, serr := a.sidekicks.Sidekick(a.ctx, convID); serr == nil && ok {
-		a.turns.Cancel(side.ID)
+	for role := range roles {
+		side, ok, serr := a.sides.SideRoom(a.ctx, convID, role)
+		if serr != nil || !ok {
+			continue
+		}
+		// The mark goes first: the side can settle before Cancel returns.
+		a.mu.Lock()
+		if a.stoppedWithLead == nil {
+			a.stoppedWithLead = map[string]bool{}
+		}
+		a.stoppedWithLead[side.ID] = true
+		a.mu.Unlock()
+		if !a.turns.Cancel(side.ID) {
+			a.mu.Lock()
+			delete(a.stoppedWithLead, side.ID)
+			a.mu.Unlock()
+		}
 	}
 }
 
-// SidekickStop stops the sidekick's running work. Its context stays: the
+// StopHandoff stops the side's running work. Its context stays: the
 // next handoff continues it.
-func (a *App) SidekickStop(ctx context.Context, self string) (result map[string]any, err error) {
+func (a *App) StopHandoff(ctx context.Context, self string, role enum.RoomRole) (result map[string]any, err error) {
+	tools := dservice.SideToolsOf(role)
+	if tools.Stop == "" {
+		return nil, errNoSideTool()
+	}
 	target := ""
-	defer func(start time.Time) { a.note(self, "sidekick_stop", target, start, err) }(time.Now())
-	_, f, err := a.lead(ctx, self)
+	defer func(start time.Time) { a.note(self, tools.Stop, target, start, err) }(time.Now())
+	_, _, fside, err := a.ledSide(ctx, self, role)
 	if err != nil {
 		return nil, err
 	}
-	side, ok, err := a.sidekicks.Sidekick(ctx, self)
+	room, ok, err := a.sides.SideRoom(ctx, self, role)
 	if err != nil {
 		return nil, err
 	}
-	if !ok || side.SidekickPrepared {
-		return map[string]any{"stopped": false, "reason": "there is no sidekick yet", "runtime": sidekickRuntime(f)}, nil
+	if !ok || room.SidePrepared {
+		return map[string]any{"stopped": false, "reason": fmt.Sprintf("there is no %s yet", role), "runtime": sideRuntime(fside)}, nil
 	}
-	target = side.ID
-	return map[string]any{"stopped": a.turns.Cancel(side.ID), "sidekick": a.thread(ctx, self, side), "runtime": sidekickRuntime(f)}, nil
+	target = room.ID
+	return map[string]any{"stopped": a.turns.Cancel(room.ID), role.String(): a.thread(ctx, self, room), "runtime": sideRuntime(fside)}, nil
 }
 
-// StopSidekick is the owner's stop of a lead's sidekick — the same cancel
-// sidekick_stop runs, addressed by the exact room the caller saw so a stale
-// row cannot stop a replacement the index now names. A sidekick that is not
-// the lead's current one answers not-found; an attached one with no live
-// turn answers conflict. Queued handoffs stay: only the running turn ends.
-func (a *App) StopSidekick(ctx context.Context, leadID, sidekickID string) error {
-	if a.sidekicks == nil {
+// StopSide is the owner's stop of a lead's side room — the same cancel
+// the side's stop path runs, addressed by the exact room the caller saw
+// so a stale row cannot stop a replacement the index now names. A room
+// that is not the lead's current side of its role answers not-found; an
+// attached one with no live turn answers conflict. Queued handoffs stay:
+// only the running turn ends.
+func (a *App) StopSide(ctx context.Context, leadID, sideID string) error {
+	if a.sides == nil {
 		return apperror.New(503, "fusions are unavailable in this build", nil)
 	}
-	side, ok, err := a.sidekicks.Sidekick(ctx, leadID)
-	if err != nil {
-		return err
+	for _, role := range enum.SideRoles() {
+		side, ok, err := a.sides.SideRoom(ctx, leadID, role)
+		if err != nil {
+			return err
+		}
+		if !ok || side.ID != sideID {
+			continue
+		}
+		if !a.turns.Cancel(side.ID) {
+			return apperror.New(409, "the "+role.String()+" is no longer working", nil)
+		}
+		return nil
 	}
-	if !ok || side.ID != sidekickID {
-		return apperror.New(404, "the sidekick is no longer attached to this room", nil)
-	}
-	if !a.turns.Cancel(side.ID) {
-		return apperror.New(409, "the sidekick is no longer working", nil)
-	}
-	return nil
+	return apperror.New(404, "the side room is no longer attached to this room", nil)
 }
 
-// awaitReport parks the lead until its sidekick settles and answers the
+// awaitReport parks the lead until its side settles and answers the
 // report: the final reply after the latest handoff. A brief handed to the
 // queue lands a moment later than the call returns, and the room is idle in
 // between, so settling counts only once the room holds more than before
 // messages. window bounds one call unless unlimited lifts it: a windowed
 // call releases "wait_window" when the window ends; the client may still
-// end a call sooner, and the sidekick keeps working while
+// end a call sooner, and the side keeps working while
 // the lead calls again. Both arrive as snapshots of the fusion's settings
 // taken when the call started, so a settings edit while the wait runs moves
 // only the next call. The wait also ends early, with
 // status "running", for the things the lead must act on itself — new input
-// reached the lead (the owner, a chat, another thread), the sidekick asks
-// the owner for a permission it did not ask before, or the sidekick asks a
+// reached the lead (the owner, a chat, another thread), the side asks
+// the owner for a permission it did not ask before, or the side asks a
 // question no wait has released on yet (waiting_on_question: the lead
-// answers it with sidekick_answer or takes it to the owner). The input
+// answers it with the role's answer tool when it has one, or takes it to
+// the owner). The input
 // release names the newest arrival and how it reached the room, so the lead
 // can tell a steer it already saw from a queued prompt it has not. A wait the
-// caller abandons returns without touching the sidekick: TurnEnded decides
+// caller abandons returns without touching the side: TurnEnded decides
 // whether the owner stopped it.
-func (a *App) awaitReport(ctx context.Context, self, sideID string, before int, window time.Duration, unlimited bool) (map[string]any, error) {
-	start := a.sidekicks.LastArrival(self).Seq
+func (a *App) awaitReport(ctx context.Context, self string, role enum.RoomRole, sideID string, before int, window time.Duration, unlimited bool) (map[string]any, error) {
+	tools := dservice.SideToolsOf(role)
+	start := a.sides.LastArrival(self).Seq
 	windowStart := time.Now()
 	asked := map[string]bool{}
 	for _, r := range a.rooms.PendingApprovals(sideID) {
@@ -495,12 +657,12 @@ func (a *App) awaitReport(ctx context.Context, self, sideID string, before int, 
 			// non-blocking ask can land as the room goes idle, and the
 			// lead must see it while it is still open.
 			if q, ok := a.untoldQuestion(sideID); ok {
-				return a.questionRelease(ctx, self, sideID, q)
+				return a.questionRelease(ctx, self, role, sideID, q)
 			}
-			return a.report(ctx, self, sideID, true)
+			return a.report(ctx, self, role, sideID, true)
 		}
-		if arrival := a.sidekicks.LastArrival(self); arrival.Seq > start {
-			out, err := a.report(ctx, self, sideID, false)
+		if arrival := a.sides.LastArrival(self); arrival.Seq > start {
+			out, err := a.report(ctx, self, role, sideID, false)
 			if out != nil {
 				input, count := arrivalInput(arrival, start)
 				clause := ""
@@ -513,9 +675,17 @@ func (a *App) awaitReport(ctx context.Context, self, sideID string, before int, 
 				out["released"] = "new_input"
 				out["input"] = input
 				if arrival.Via == "steer" {
-					out["next"] = "New input from " + arrival.Source + " was steered into your running turn while you waited" + clause + " — it usually already shows in your turn. Answer it if you have not yet, then call sidekick_wait; or sidekick to redirect, sidekick_stop to stop."
+					tail := "."
+					if tools.Stop != "" {
+						tail = "; or " + tools.Handoff + " to redirect, " + tools.Stop + " to stop."
+					}
+					out["next"] = "New input from " + arrival.Source + " was steered into your running turn while you waited" + clause + " — it usually already shows in your turn. Answer it if you have not yet, then call " + tools.Wait + tail
 				} else {
-					out["next"] = "New input from " + arrival.Source + " is queued behind your turn" + clause + " — it starts once this turn ends. If it changes the work, redirect with sidekick or stop with sidekick_stop; otherwise call sidekick_wait."
+					tail := "Call " + tools.Wait + " to keep waiting."
+					if tools.Stop != "" {
+						tail = "If it changes the work, redirect with " + tools.Handoff + " or stop with " + tools.Stop + "; otherwise call " + tools.Wait + "."
+					}
+					out["next"] = "New input from " + arrival.Source + " is queued behind your turn" + clause + " — it starts once this turn ends. " + tail
 				}
 			}
 			return out, err
@@ -524,21 +694,21 @@ func (a *App) awaitReport(ctx context.Context, self, sideID string, before int, 
 			if asked[r.ID()] {
 				continue
 			}
-			out, err := a.report(ctx, self, sideID, false)
+			out, err := a.report(ctx, self, role, sideID, false)
 			if out != nil {
 				out["released"] = "waiting_on_owner"
-				out["next"] = "The sidekick waits on the owner's permission (" + r.Title() + ") in its own thread. Tell the owner plainly. You can end this turn; the sidekick stays paused until the owner answers."
-				a.readSidekickCompletion(ctx, self, sideID, "permission:"+r.ID())
+				out["next"] = fmt.Sprintf("The %s waits on the owner's permission (%s) in its own thread. Tell the owner plainly. You can end this turn; the %s stays paused until the owner answers.", role, r.Title(), role)
+				a.readSideCompletion(ctx, self, role, sideID, "permission:"+r.ID())
 			}
 			return out, err
 		}
 		if q, ok := a.untoldQuestion(sideID); ok {
-			return a.questionRelease(ctx, self, sideID, q)
+			return a.questionRelease(ctx, self, role, sideID, q)
 		}
 		// The window is checked last so a release that lands on the same
 		// tick still wins: the lead acts on it, not on the clock.
 		if elapsed := time.Since(windowStart); !unlimited && elapsed >= window {
-			out, err := a.report(ctx, self, sideID, false)
+			out, err := a.report(ctx, self, role, sideID, false)
 			if out != nil {
 				waited := int(elapsed.Seconds())
 				out["released"] = "wait_window"
@@ -546,9 +716,9 @@ func (a *App) awaitReport(ctx context.Context, self, sideID string, before int, 
 				out["waitedSeconds"] = waited
 				out["windowSeconds"] = int(window.Seconds())
 				if out["activity"] == "no_tool_calls_yet" {
-					out["next"] = fmt.Sprintf("The sidekick is still working (waited %ds of this call). No tool calls have been observed yet; empty recentToolCalls means no observed tool activity, not a stall. You can end this turn and receive a completion, or call sidekick_wait to keep waiting. Do not restart the handoff or redo its work.", waited)
+					out["next"] = fmt.Sprintf("The %s is still working (waited %ds of this call). No tool calls have been observed yet; empty recentToolCalls means no observed tool activity, not a stall. You can end this turn and receive a completion, or call %s to keep waiting. Do not restart the handoff or redo its work.", role, waited, tools.Wait)
 				} else {
-					out["next"] = fmt.Sprintf("The sidekick is still working (waited %ds of this call). You can end this turn and receive a completion, or call sidekick_wait to keep waiting. Do not restart the handoff or redo its work.", waited)
+					out["next"] = fmt.Sprintf("The %s is still working (waited %ds of this call). You can end this turn and receive a completion, or call %s to keep waiting. Do not restart the handoff or redo its work.", role, waited, tools.Wait)
 				}
 			}
 			return out, err
@@ -563,8 +733,7 @@ func (a *App) awaitReport(ctx context.Context, self, sideID string, before int, 
 
 // arrivalInput is the input object a release carries for the newest arrival
 // a wait saw: its source, how it reached the room, how many inputs arrived
-// since the wait began, and its id and preview when it has them. The
-// sidekick and critic releases answer the same shape.
+// since the wait began, and its id and preview when it has them.
 func arrivalInput(arrival valueobject.InputArrival, since uint64) (input map[string]any, count uint64) {
 	count = arrival.Seq - since
 	input = map[string]any{"source": arrival.Source, "via": arrival.Via, "count": count}
@@ -577,14 +746,16 @@ func arrivalInput(arrival valueobject.InputArrival, since uint64) (input map[str
 	return input, count
 }
 
-// questionRelease answers a wait with the sidekick's open question: the
+// questionRelease answers a wait with the side's open question: the
 // report so far plus the question's release fields. A form or URL request
 // keeps its ACP projection exactly; a native question also carries the
 // answer contract — answerType, the offered options, allowCustom, and
-// blocking — so the lead can build the {selected, custom} content
-// sidekick_answer validates, and its next text says so.
-func (a *App) questionRelease(ctx context.Context, self, sideID string, q valueobject.Elicitation) (map[string]any, error) {
-	out, err := a.report(ctx, self, sideID, false)
+// blocking — so the lead can build the content the answer tool validates,
+// and its next text says so. A role with no answer tool gets the
+// tell-the-owner text instead.
+func (a *App) questionRelease(ctx context.Context, self string, role enum.RoomRole, sideID string, q valueobject.Elicitation) (map[string]any, error) {
+	tools := dservice.SideToolsOf(role)
+	out, err := a.report(ctx, self, role, sideID, false)
 	if out != nil {
 		view := map[string]any{"id": q.ID(), "mode": q.Mode(), "message": q.Message()}
 		if len(q.Schema()) > 0 {
@@ -613,40 +784,42 @@ func (a *App) questionRelease(ctx context.Context, self, sideID string, q valueo
 		out["released"] = "waiting_on_question"
 		out["question"] = view
 		var next string
-		switch q.Mode() {
-		case "question":
-			next = "The sidekick asked a question: \"" + cut(q.Message(), 300) + "\". " +
-				"Answer with sidekick_answer using question.id. For accept, content is {\"selected\":[\"option-id\"],\"custom\":\"text\"}: " +
+		switch {
+		case tools.Answer == "":
+			next = fmt.Sprintf("The %s asked a question: \"%s\". You cannot answer it from here: tell the owner, who can answer it in the %s's thread. Without an answer it expires, and the %s goes on. You can end your turn while the question is open.", role, cut(q.Message(), 300), role, role)
+		case q.Mode() == "question":
+			next = "The " + role.String() + " asked a question: \"" + cut(q.Message(), 300) + "\". " +
+				"Answer with " + tools.Answer + " using question.id. For accept, content is {\"selected\":[\"option-id\"],\"custom\":\"text\"}: " +
 				"use the selected option IDs and custom text as allowed by question.answerType and question.allowCustom. " +
 				"If the answer needs the owner's decision, ask the owner first. "
-		case "url":
-			next = "The sidekick asked a question and waits for the answer: \"" + cut(q.Message(), 300) + "\". " +
-				"It asks a person to open a page, which you cannot do: tell the owner to open it from the sidekick's thread, or decline it with sidekick_answer if the work does not need it. "
+		case q.Mode() == "url":
+			next = "The " + role.String() + " asked a question and waits for the answer: \"" + cut(q.Message(), 300) + "\". " +
+				"It asks a person to open a page, which you cannot do: tell the owner to open it from the " + role.String() + "'s thread, or decline it with " + tools.Answer + " if the work does not need it. "
 		default:
-			next = "The sidekick asked a question and waits for the answer: \"" + cut(q.Message(), 300) + "\". " +
-				"When the answer is yours to give — implementation, design inside the brief, a direction you set — answer it yourself with sidekick_answer (content must match question.schema). When it needs the owner's decision — scope, a product preference, anything outside your brief — ask the owner, then answer with sidekick_answer in their words, or let them answer it in the sidekick's thread. "
+			next = "The " + role.String() + " asked a question and waits for the answer: \"" + cut(q.Message(), 300) + "\". " +
+				"When the answer is yours to give — implementation, design inside the brief, a direction you set — answer it yourself with " + tools.Answer + " (content must match question.schema). When it needs the owner's decision — scope, a product preference, anything outside your brief — ask the owner, then answer with " + tools.Answer + " in their words, or let them answer it in the " + role.String() + "'s thread. "
 		}
-		if q.Mode() == "question" {
-			out["next"] = next + "A completion will report how the sidekick finishes. Call sidekick_wait only if you choose to wait."
+		if q.Mode() == "question" && tools.Answer != "" {
+			out["next"] = next + "A completion will report how the " + role.String() + " finishes. Call " + tools.Wait + " only if you choose to wait."
 		} else {
 			out["next"] = next + "You can end your turn while the question is open."
 		}
 		// The release already told the lead this question: its parked
 		// record must not wake the room for it again.
-		a.readSidekickCompletion(ctx, self, sideID, "question:"+q.ID())
+		a.readSideCompletion(ctx, self, role, sideID, "question:"+q.ID())
 	}
 	return out, err
 }
 
-// readSidekickCompletion acknowledges the exact occurrence delivered by a
+// readSideCompletion acknowledges the exact occurrence delivered by a
 // wait, even when the async publisher has yet to record it.
-func (a *App) readSidekickCompletion(ctx context.Context, self, sideID, occurrence string) {
+func (a *App) readSideCompletion(ctx context.Context, self string, role enum.RoomRole, sideID, occurrence string) {
 	if ctx.Err() == nil && a.completionRead != nil {
-		a.completionRead(self, []dservice.Completion{{Source: "sidekick", ID: sideID, Occurrence: occurrence}})
+		a.completionRead(self, []dservice.Completion{{Source: role.String(), ID: sideID, Occurrence: occurrence}})
 	}
 }
 
-// untoldQuestion answers the first open request for input in the sidekick
+// untoldQuestion answers the first open request for input in the side
 // room that no wait has released on yet, and marks it told. It is its own
 // step because it reads and prunes state shared by every wait of the lead
 // under a.mu: a question told once does not end a later wait again, and a
@@ -682,7 +855,7 @@ func (a *App) untoldQuestion(sideID string) (valueobject.Elicitation, bool) {
 	return *found, true
 }
 
-// AnswerInput is a lead's answer to its sidekick's open question: the
+// AnswerInput is a lead's answer to its side's open question: the
 // question id from a waiting_on_question release, accept with content
 // matching its form, or decline or cancel.
 type AnswerInput struct {
@@ -691,26 +864,31 @@ type AnswerInput struct {
 	Content json.RawMessage `json:"content,omitempty"`
 }
 
-// SidekickAnswer answers the sidekick's open question in the lead's name.
+// AnswerSide answers the side's open question in the lead's name.
 // Only requests for input are answerable here — a permission stays the
-// owner's — and the answer is recorded as the lead's, so the sidekick's
+// owner's — and the answer is recorded as the lead's, so the side's
 // thread never shows a lead's decision as the owner's. When the owner
-// answered first the call is 409.
-func (a *App) SidekickAnswer(ctx context.Context, self string, in AnswerInput) (result map[string]any, err error) {
+// answered first the call is 409. A role with no answer tool answers
+// unknown tool.
+func (a *App) AnswerSide(ctx context.Context, self string, role enum.RoomRole, in AnswerInput) (result map[string]any, err error) {
+	tools := dservice.SideToolsOf(role)
+	if tools.Answer == "" {
+		return nil, errNoSideTool()
+	}
 	target := ""
-	defer func(start time.Time) { a.note(self, "sidekick_answer", target, start, err) }(time.Now())
-	_, f, err := a.lead(ctx, self)
+	defer func(start time.Time) { a.note(self, tools.Answer, target, start, err) }(time.Now())
+	_, _, fside, err := a.ledSide(ctx, self, role)
 	if err != nil {
 		return nil, err
 	}
-	side, ok, err := a.sidekicks.Sidekick(ctx, self)
+	room, ok, err := a.sides.SideRoom(ctx, self, role)
 	if err != nil {
 		return nil, err
 	}
-	if !ok || side.SidekickPrepared {
-		return nil, apperror.New(400, "there is no sidekick yet — the first sidekick call opens it", nil)
+	if !ok || room.SidePrepared {
+		return nil, apperror.New(400, fmt.Sprintf("there is no %s yet — the first %s call opens it", role, role), nil)
 	}
-	target = side.ID
+	target = room.ID
 	// A failed answer must not strand a question the lead already saw:
 	// forget what waits have told so the next wait releases any still-open
 	// one again — a missing id, content the question refuses, or the owner
@@ -718,7 +896,7 @@ func (a *App) SidekickAnswer(ctx context.Context, self string, in AnswerInput) (
 	// pending, so re-telling is a no-op.
 	retell := func() {
 		a.mu.Lock()
-		delete(a.toldQuestions, side.ID)
+		delete(a.toldQuestions, room.ID)
 		a.mu.Unlock()
 	}
 	id := strings.TrimSpace(in.ID)
@@ -727,21 +905,21 @@ func (a *App) SidekickAnswer(ctx context.Context, self string, in AnswerInput) (
 		return nil, apperror.New(400, "id is required: the question id from the waiting_on_question release", nil)
 	}
 	answer := valueobject.ElicitationAnswer{Action: in.Action, Content: in.Content, ResolvedBy: "lead"}
-	if err := a.rooms.AnswerElicitation(side.ID, id, answer); err != nil {
+	if err := a.rooms.AnswerElicitation(room.ID, id, answer); err != nil {
 		retell()
 		return nil, err
 	}
 	// The lead gave this answer itself, so the question's parked record is
 	// read: a turn that fails after this call must not tell the lead about it.
-	a.readSidekickCompletion(ctx, self, side.ID, "question:"+id)
+	a.readSideCompletion(ctx, self, role, room.ID, "question:"+id)
 	return map[string]any{
 		"answered": true, "id": id, "action": in.Action,
-		"sidekick": a.thread(ctx, self, side), "runtime": sidekickRuntime(f),
-		"next": "The sidekick continues with your answer. You can end this turn and receive a completion, or call sidekick_wait to keep waiting.",
+		role.String(): a.thread(ctx, self, room), "runtime": sideRuntime(fside),
+		"next": fmt.Sprintf("The %s continues with your answer. You can end this turn and receive a completion, or call %s to keep waiting.", role, tools.Wait),
 	}, nil
 }
 
-// toolEntry is one sidekick tool call as the lead reads it: the machine tool
+// toolEntry is one side tool call as the lead reads it: the machine tool
 // name, what the call did, and how it ended — never its raw input or output.
 type toolEntry struct {
 	Name        string `json:"name"`
@@ -794,13 +972,14 @@ func toolStatus(c entity.ToolCall) string {
 	return "completed"
 }
 
-// report reads the sidekick's thread since its latest handoff: the report when
+// report reads the side's thread since its latest handoff: the report when
 // done, else the activity so far. A report is the closing text of the
-// sidekick's last reply that has any (entity.Message.Closing): the text after
+// side's last reply that has any (entity.Message.Closing): the text after
 // its last tool call, so the progress narration a turn writes before it never
 // stands in for the report. reportSeq names that reply in the thread, for a
 // read of the whole text when it is cut.
-func (a *App) report(ctx context.Context, self, sideID string, done bool) (map[string]any, error) {
+func (a *App) report(ctx context.Context, self string, role enum.RoomRole, sideID string, done bool) (map[string]any, error) {
+	tools := dservice.SideToolsOf(role)
 	var settled valueobject.TurnFact
 	if done && a.completionRead != nil {
 		settled = a.turns.LastFinishedTurn(sideID)
@@ -815,17 +994,17 @@ func (a *App) report(ctx context.Context, self, sideID string, done bool) (map[s
 		return nil, err
 	}
 	// The latest handoff is the last input someone wrote; everything after
-	// it is the sidekick's work on it — the domain's one rule, shared with
+	// it is the side's work on it — the domain's one rule, shared with
 	// the turn fact that names where the report landed.
 	from := entity.HandoffStart(hist)
-	final, reportID, reportSeq, tools := "", "", 0, []toolObservation{}
+	final, reportID, reportSeq, observed := "", "", 0, []toolObservation{}
 	for i := from; i < len(hist); i++ {
 		m := hist[i]
 		if m.Role() != enum.RoleAssistant {
 			continue
 		}
 		for _, c := range m.ToolCalls() {
-			tools = append(tools, toolObservation{id: c.ID(), entry: toolEntry{
+			observed = append(observed, toolObservation{id: c.ID(), entry: toolEntry{
 				Name: c.Name(), Description: c.Activity(), Status: toolStatus(c),
 			}})
 		}
@@ -833,10 +1012,17 @@ func (a *App) report(ctx context.Context, self, sideID string, done bool) (map[s
 	if idx, ok := entity.HandoffReport(hist); ok {
 		final, reportID, reportSeq = hist[idx].Closing(), hist[idx].ID(), start+idx
 	}
-	out := map[string]any{"sidekick": a.thread(ctx, self, info)}
+	out := map[string]any{role.String(): a.thread(ctx, self, info)}
+	// The checkpoint the latest input's handoff record carries — a critic's
+	// review names what it judged; a sidekick's brief never has one.
+	if from > 0 {
+		if h := hist[from-1].Handoff(); h.Checkpoint != "" {
+			out["checkpoint"] = h.Checkpoint.String()
+		}
+	}
 	if done {
-		calls := make([]toolEntry, 0, len(tools))
-		for _, t := range tools {
+		calls := make([]toolEntry, 0, len(observed))
+		for _, t := range observed {
 			calls = append(calls, t.entry)
 		}
 		if len(calls) > 12 {
@@ -852,25 +1038,31 @@ func (a *App) report(ctx context.Context, self, sideID string, done bool) (map[s
 		}
 		out["status"] = status
 		out["toolCalls"] = calls
-		if settled.SidekickTurnID != "" && settled.SidekickReportID == reportID {
+		if settled.HandoffTurnID != "" && settled.HandoffReportID == reportID {
 			// An empty report ID on both sides covers a silent turn.
-			defer a.readSidekickCompletion(ctx, self, sideID, "turn:"+settled.SidekickTurnID)
+			defer a.readSideCompletion(ctx, self, role, sideID, "turn:"+settled.HandoffTurnID)
+		}
+		if status == "failed" && info.Failure != nil {
+			out["error"] = info.Failure.Message
+		}
+		if status != "completed" && tools.Missed != "" {
+			out["next"] = tools.Missed
 		}
 		if final == "" {
-			out["report"] = "The sidekick's turn ended without a written report (" + status + "). Read its thread for what it did, or send a new brief."
+			out[tools.Result] = fmt.Sprintf("The %s's turn ended without a written %s (%s). Read its thread for what it did, or send a new brief.", role, tools.Result, status)
 			return out, nil
 		}
-		out["report"] = cut(final, maxHandoffReport)
+		out[tools.Result] = cut(final, maxHandoffReport)
 		out["reportSeq"] = reportSeq
 		if utf8.RuneCountInString(final) > maxHandoffReport {
 			out["reportCut"] = true
-			out["next"] = fmt.Sprintf("The report was longer than %d characters; read it whole with the conversation read tool: conversationId %s, seq %d.", maxHandoffReport, sideID, reportSeq)
+			next := fmt.Sprintf("The %s was longer than %d characters; read it whole with the conversation read tool: conversationId %s, seq %d.", tools.Result, maxHandoffReport, sideID, reportSeq)
 			// A cut report still owes the lead a complete copy: spill the
-			// whole text beside the sidekick's other tool output and name
+			// whole text beside the side's other tool output and name
 			// it, the way a clipped tool result names its spill file. A
 			// spill failure keeps the seq-only answer.
 			if a.outputs != nil {
-				spill, err := a.outputs.Reserve(ctx, sideID, fmt.Sprintf("sidekick-report-%d", reportSeq))
+				spill, err := a.outputs.Reserve(ctx, sideID, fmt.Sprintf("%s-report-%d", role, reportSeq))
 				if err == nil {
 					var werr error
 					if w, err := spill.Open(); err != nil {
@@ -886,10 +1078,14 @@ func (a *App) report(ctx context.Context, self, sideID string, done bool) (map[s
 					if werr == nil {
 						path := spill.Reference()
 						out["reportSpill"] = path
-						out["report"] = cut(final, maxHandoffReport) + fmt.Sprintf("\n\n[report cut at %d characters — full report: %s (read it with read_file or grep it with exec)]", maxHandoffReport, path)
-						out["next"] = fmt.Sprintf("The report was longer than %d characters; its full text is at %s — read it with read_file or grep it with exec. The whole reply is also in the sidekick's thread: conversationId %s, seq %d.", maxHandoffReport, path, sideID, reportSeq)
+						out[tools.Result] = cut(final, maxHandoffReport) + fmt.Sprintf("\n\n[%s cut at %d characters — full report: %s (read it with read_file or grep it with exec)]", tools.Result, maxHandoffReport, path)
+						next = fmt.Sprintf("The %s was longer than %d characters; its full text is at %s — read it with read_file or grep it with exec. The whole reply is also in the %s's thread: conversationId %s, seq %d.", tools.Result, maxHandoffReport, path, role, sideID, reportSeq)
 					}
 				}
+			}
+			// What the lead does about lost work outranks how to read the rest.
+			if out["next"] == nil {
+				out["next"] = next
 			}
 		}
 		return out, nil
@@ -906,7 +1102,7 @@ func (a *App) report(ctx context.Context, self, sideID string, done bool) (map[s
 			Name: l.Name, Description: l.Description, Status: l.Status,
 		}})
 	}
-	recent := mergeToolActivity(tools, live)
+	recent := mergeToolActivity(observed, live)
 	out["recentToolCalls"] = recent
 	out["activity"] = "tool_calls_observed"
 	if len(recent) == 0 {

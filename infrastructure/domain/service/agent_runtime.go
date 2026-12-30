@@ -35,6 +35,15 @@ type ThreadTranscript struct {
 	LiveSeq int
 }
 
+// LearnedSkills is where a room's turns may write learned skills and the
+// rule that says so; both empty when the room gets none.
+type LearnedSkills struct {
+	// Dir is the folder the rule names, in the machine's own path language.
+	Dir string
+	// Rule is the standing instruction rendered for this room's machine.
+	Rule string
+}
+
 // AgentPrompt is one user turn handed to an external agent.
 type AgentPrompt struct {
 	// Agent is the launch configuration, environment resolved.
@@ -52,6 +61,10 @@ type AgentPrompt struct {
 	// stores. Runtime adapters use it only to describe or emulate those
 	// roots; attachment still uses ExtraFolders alone.
 	RoomFolders []string
+	// LearnedSkills is the learned-skill folder this room's agent may write
+	// — already joined into ExtraFolders — and the standing rule that says
+	// so. Isolated turns drop it with the room stores.
+	LearnedSkills LearnedSkills
 	// Transcript writes the whole thread before Input, sealed history
 	// included, to a file the agent can read. The runtime calls it only for
 	// a session that has to be told about earlier messages. Nil, or an
@@ -116,12 +129,6 @@ type AgentPrompt struct {
 	// permission request from the contact's access rules instead of the
 	// owner's policy or broker.
 	AlwaysAsk bool
-	// ReadOnly marks a review-only turn (a fusion critic): the runtime
-	// opens a fresh session that cannot resume the owner's, applies only the
-	// model and thinking-effort picks, requires and confirms a read-only mode
-	// before prompting, and refuses its file writes and terminal commands.
-	ReadOnly bool
-
 	// OnStarted runs once, after the current prompt is sent to the agent.
 	// It must not block. Nil skips the notification.
 	OnStarted func()
