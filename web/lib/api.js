@@ -555,8 +555,9 @@ export const api = {
   importAgents: () => request('POST', '/api/agents/import'),
   // Listing models starts the agent on first use, which can be slow.
   agentStatus: (aid) => request('GET', `/api/agents/${id(aid)}/status`),
-  // Signing in may start the agent and wait on a browser flow.
-  authenticateAgent: (aid, methodId) => request('POST', `/api/agents/${id(aid)}/authenticate`, { body: { methodId }, timeout: 10 * 60_000 }),
+  // Signing in may start the agent and wait on a browser or device flow;
+  // a signal lets the owner cancel the wait without losing the request.
+  authenticateAgent: (aid, methodId, { signal } = {}) => request('POST', `/api/agents/${id(aid)}/authenticate`, { body: { methodId }, timeout: 10 * 60_000, signal }),
   logoutAgent: (aid) => request('POST', `/api/agents/${id(aid)}/logout`, { timeout: 60_000 }),
   restartAgent: (aid) => request('POST', `/api/agents/${id(aid)}/restart`),
   agentModels: (aid) => request('GET', `/api/agents/${id(aid)}/models`, { timeout: 2 * 60_000 }),

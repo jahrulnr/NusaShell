@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // fakeAgentServer answers like a server that asks no login, records every
@@ -313,6 +314,42 @@ func TestAgentAuthenticateClearsStaleAuthNeeded(t *testing.T) {
 	}
 	if !strings.Contains(out, "auth needed: no") || strings.Contains(out, "auth needed: yes") {
 		t.Fatalf("output = %q, want auth needed: no", out)
+	}
+}
+
+// While authenticate is in flight the CLI polls status; the first
+// signInPrompt prints its two lines exactly once, then the wait continues.
+func TestAgentAuthenticatePrintsSignInPromptOnce(t *testing.T) {
+	old := agentAuthPollInterval
+	agentAuthPollInterval = 5 * time.Millisecond
+	t.Cleanup(func() { agentAuthPollInterval = old })
+	statusCalls := 0
+	f := &fakeAgentServer{respond: func(method, path string, call int) (int, string) {
+		switch path {
+		case "/api/agents/x/status":
+			statusCalls++
+			if statusCalls == 1 {
+				return 200, `{"state":"stopped","authMethods":[{"id":"d","name":"Device code","type":"oauth"}]}`
+			}
+			return 200, `{"state":"running","signInPrompt":{"url":"https://example.test/device","message":"Enter code FAKE-1234"},"authMethods":[]}`
+		case "/api/agents/x/authenticate":
+			time.Sleep(80 * time.Millisecond)
+			return 204, ""
+		}
+		return 200, `{}`
+	}}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+
+	code, out, errOut := runAgent(t, srv, "authenticate", "x", "--method", "d")
+	if code != 0 {
+		t.Fatalf("%d %q", code, errOut)
+	}
+	if n := strings.Count(out, "open: https://example.test/device\nEnter code FAKE-1234\n"); n != 1 {
+		t.Fatalf("sign-in prompt printed %d times in %q", n, out)
+	}
+	if !strings.Contains(out, "signed in: x with d") {
+		t.Fatalf("output = %q", out)
 	}
 }
 

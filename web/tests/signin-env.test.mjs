@@ -210,3 +210,38 @@ test('non-terminal methods never open the env panel', async () => {
   assert.equal(textHas(ENV_EMPTY), false);
   assert.equal(textHas(SENSITIVE_HEADING), false);
 });
+
+// A non-terminal sign-in that may open a browser says so, and while the
+// authenticate call runs the wait block shows the parked URL prompt; its
+// Cancel aborts the request without an error toast.
+test('a localBrowser method shows the hint and the wait block; Cancel aborts quietly', async () => {
+  const device = { id: 'chat-gpt-device-code', name: 'Device code', type: 'oauth' };
+  const browser = { id: 'chat-gpt', name: 'ChatGPT', type: 'oauth', localBrowser: true };
+  let rejectAuth;
+  mockApi({
+    'GET /api/agents/claude/status': status({
+      authMethods: [device, browser],
+      signInPrompt: { url: 'https://example.test/device', message: 'Enter code FAKE-1234' },
+    }),
+    'GET /api/agents/claude/authenticate': [204, null],
+    'POST /api/agents/claude/authenticate': () => new Promise((_res, rej) => { rejectAuth = rej; }),
+    'GET /api/agents/detect': [],
+    'GET /api/agents': [{ id: 'claude', name: 'Claude', command: 'claude-agent', args: [], policy: 'ask' }],
+  });
+  mount();
+  await until(() => [...doc.querySelectorAll('button')].filter((b) => b.textContent.trim() === 'Sign in').length === 2, 'the method rows never showed');
+  assert.equal(textHas('Opens a browser on the computer that runs NusaShell.'), true, 'the localBrowser hint is missing');
+  // The second Sign in belongs to the ChatGPT row.
+  const signIns = [...doc.querySelectorAll('button')].filter((b) => b.textContent.trim() === 'Sign in');
+  signIns[1].click();
+  await until(() => calls.some((c) => c.method === 'POST' && String(c.url).includes('/authenticate')), 'authenticate not sent');
+  await until(() => textHas('Enter code FAKE-1234'), 'the sign-in prompt never showed', 4000);
+  assert.equal(textHas('Waiting for you to finish signing in'), true, 'the waiting line is missing');
+  const link = [...doc.querySelectorAll('a')].find((a) => a.textContent.includes('Open the sign-in page'));
+  assert.ok(link, 'the sign-in page link is missing');
+  assert.equal(link.getAttribute('href'), 'https://example.test/device');
+  button(doc, 'Cancel').click();
+  rejectAuth(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+  await until(() => textHas('Waiting for you to finish signing in') === false, 'the wait block stayed after cancel', 4000);
+  assert.equal(state.toasts.some((t) => t.kind === 'error'), false, 'a cancelled sign-in toasted an error');
+});

@@ -8,7 +8,7 @@ NusaShell can run an external coding agent that implements the [Agent Client Pro
 
 1. On first run, choose **Install a free agent**. Later, open **Settings → Providers → ACP agents** and find **Install an agent**.
 2. Press **Install** next to the agent you want. NusaShell runs the vendor's own installer on the machine where NusaShell is installed, and shows its progress. You can leave the page while it runs, or press **Cancel**.
-3. If the agent needs an account, press **Sign in**. The sign-in runs in a terminal inside NusaShell.
+3. If the agent needs an account, press **Sign in** and pick a method. A method that runs in a terminal opens one inside NusaShell; one that may open a browser says so before you pick it; a device-code method shows a link and code you can open on any device.
 
 The agent is added once it is installed. NusaShell can install Antigravity CLI, OpenCode, and Kiro CLI on Linux, macOS (not yet tested on a real Mac), and Windows. OpenCode includes free models and works without an account. To see the exact command, or to run it yourself, open **Or run it yourself** on the agent's card.
 
@@ -32,7 +32,7 @@ This works on Linux and macOS (not yet tested on a real Mac) for the Claude and 
 
 - **Agent not detected:** confirm the command works in a terminal opened as the same user that runs NusaShell. A background service may have a different `PATH` from your interactive shell.
 - **An install failed:** the card shows what the installer printed. On Linux, Kiro CLI needs `unzip`; the NusaShell installer offers it, but a build from source or an older install may lack it. Fix what it names, then press **Try again**.
-- **Agent needs sign-in:** open the agent in **Settings → Providers → ACP agents** and press **Sign in**.
+- **Agent needs sign-in:** open the agent in **Settings → Providers → ACP agents** and press **Sign in**. If the method shows a link and code, open the link on any device and enter the code; **Cancel** stops waiting without signing out of anything.
 - **No model appears:** check the agent's CLI configuration and its ACP support.
 - **An update keeps waiting:** the agent still has a running turn, background task, or terminal. Let it finish, or stop it with **Restart** on the agent's page.
 - **Cursor says Workspace Trust Required:** Cursor CLI 2026.12.14 and later refuse an ACP session in a folder they have never trusted. When a Cursor room opens, NusaShell writes Cursor's workspace-trust marker for that room's folder. Cursor then treats the folder as trusted and loads its project config. You do not need to run `agent` interactively there, and the agent launch does not need `--yolo`.

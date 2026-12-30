@@ -5,13 +5,17 @@
 // the card. Catalog installs run server-side; the list polls only while
 // one is in flight.
 import { html, useCallback, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
-import { useStore } from '../lib/store.js';
+import { useStore, state } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { loadAgents, loadUsage } from '../lib/chat.js';
 import { Icon } from './icons.js';
 import { Button, CopyButton, Disclosure, ErrorBlock, ExternalLink, Section, Spinner } from './ui.js';
 import { SignInPanel } from './agentsignin.js';
-import { CHECK_AGAIN, LOGIN_GENERIC, LOGIN_HINT, PROBE_FAILED, PROBE_TIMEOUT } from '../lib/setup.js';
+import {
+  agentSignInTitle, CANCEL, CHECK_AGAIN, LOCAL_BROWSER_HINT, LOCAL_BROWSER_WAITING,
+  LOGIN_GENERIC, LOGIN_HINT, OR_TERMINAL_SIGN_IN, PROBE_FAILED, PROBE_TIMEOUT,
+  SIGN_IN, SIGN_IN_FAILED_NOTE, SIGN_IN_OPEN_PAGE, SIGN_IN_STILL_OUT, SIGN_IN_WAITING,
+} from '../lib/setup.js';
 
 // The wave slot's icon: the vendor glyph where the icon set has one —
 // ChatGPT plan signs in through Codex — and the name's first letter when
@@ -32,19 +36,24 @@ export const slotIcon = (id) => ICON_BY_ID[id] || '';
 
 // useAgentConnect runs one probe → save → sign-in flow per key. flows maps
 // a caller's key to where its flow stands: probing, auth (saved, waiting
-// on the Sign in button), login (auth needed, no terminal — the login
-// command shows instead), or failed. onSaved fires once, only after a
-// clean probe — the pre-sign-in save for the terminal path does not call
+// on a Sign in button), signing (a non-terminal authenticate in flight,
+// its URL prompt polled into the flow), login (auth needed, no usable
+// method — the login command shows instead), or failed. onSaved fires
+// once, only after a clean probe — the pre-sign-in save does not call
 // it. panel is the SignInPanel vnode to render; it is never opened by
-// itself.
-export function useAgentConnect({ onSaved }) {
+// itself. discardAbandoned (the first-run wizard's uses only) deletes on
+// unmount every agent this hook created whose flow never finished.
+export function useAgentConnect({ onSaved, discardAbandoned = false }) {
   const [flows, setFlows] = useState({});
-  const [signIn, setSignIn] = useState(null);
+  const [panelReq, setPanelReq] = useState(null);
   const flowsRef = useRef(flows);
   flowsRef.current = flows;
   const savedRef = useRef(onSaved);
   savedRef.current = onSaved;
   const busyRef = useRef(false);
+  const aliveRef = useRef(true);
+  // authCtrls holds each signing flow's AbortController by key.
+  const authCtrls = useRef({});
 
   const setFlow = (key, patch) => setFlows((x) => ({ ...x, [key]: { ...(x[key] || {}), ...patch } }));
   const dropFlow = (key) => setFlows((x) => {
@@ -58,26 +67,42 @@ export function useAgentConnect({ onSaved }) {
     savedRef.current?.({ id: saved?.id || cand.id, name: saved?.name || cand.name || cand.id });
   };
   const saveDoc = (cand) => ({ env: {}, policy: 'ask', name: cand.name, command: cand.command, args: cand.args });
+  // usableMethods is the sign-in offer a probe answer carries: terminal
+  // methods that can run (they have a command) plus every non-terminal
+  // one, in the server's own order — never re-sorted here.
+  const usableMethods = (methods) => (methods || []).filter((m) => (m.type === 'terminal' ? !!m.command : true));
+  const agentExists = (id) => (state.agents?.items || []).some((a) => a.id === id);
+  // A save this hook started must not linger when its flow never
+  // finished: the unmount sweep only sees flows already on screen, so a
+  // probe that resolves after unmount deletes its own fresh agent.
+  const dropIfCreated = (cand, existed, saved) => {
+    if (!existed) void api.deleteAgent(saved?.id || cand.id).catch(() => {});
+  };
 
-  // finishProbe applies one probe answer. A clean probe saves and calls
-  // onSaved; a terminal sign-in method saves first — the sign-in terminal
-  // needs a stored agent — then waits for the owner to press Sign in;
-  // auth needed without one, a timeout, and an error all leave the card
-  // its next step without saving.
+  // finishProbe applies one probe answer for a candidate that is not
+  // stored yet. A clean probe saves and calls onSaved; auth needed with
+  // a usable method saves first — sign-in needs a stored agent — then
+  // waits for the owner to pick a method; auth needed without one, a
+  // timeout, and an error all leave the card its next step unsaved.
   const finishProbe = async (key, cand, r) => {
+    if (!aliveRef.current) return;
     if (r?.ok) {
+      const existed = agentExists(cand.id);
       const saved = await api.saveAgent(cand.id, saveDoc(cand));
       await loadAgents();
       await loadUsage();
+      if (!aliveRef.current) { dropIfCreated(cand, existed, saved); return; }
       done(key, cand, saved);
       return;
     }
     if (r?.authNeeded) {
-      const term = (r.authMethods || []).find((m) => m.type === 'terminal' && m.command);
-      if (term) {
+      const methods = usableMethods(r.authMethods);
+      if (methods.length) {
+        const existed = agentExists(cand.id);
         const saved = await api.saveAgent(cand.id, saveDoc(cand));
         await loadAgents();
-        setFlow(key, { phase: 'auth', cand, method: term, agentId: saved?.id || cand.id });
+        if (!aliveRef.current) { dropIfCreated(cand, existed, saved); return; }
+        setFlow(key, { phase: 'auth', cand, agentId: saved?.id || cand.id, methods, created: !existed, note: '' });
         return;
       }
       setFlow(key, { phase: 'login', cand, login: cand.login || '' });
@@ -96,74 +121,226 @@ export function useAgentConnect({ onSaved }) {
       const r = await api.probeAgent({ command: cand.command, args: cand.args });
       await finishProbe(key, cand, r);
     } catch (e) {
-      setFlow(key, { phase: 'failed', cand, text: errorText(e) });
+      if (aliveRef.current) setFlow(key, { phase: 'failed', cand, text: errorText(e) });
     } finally {
       busyRef.current = false;
     }
   };
 
-  // connect starts a flow for a candidate {id, name, command, args,
-  // login?}. checkAgain re-runs the same candidate's probe.
-  const connect = useCallback((key, cand) => {
-    void probe(key, { login: '', args: [], ...cand, name: cand.name || cand.id });
-  }, []);
-  const checkAgain = useCallback((key) => {
-    const f = flowsRef.current[key];
-    if (f?.cand) void probe(key, f.cand);
-  }, []);
-  const openSignIn = useCallback((key) => {
-    const f = flowsRef.current[key];
-    if (!f || f.phase !== 'auth') return;
-    setSignIn({ key, agentId: f.agentId, method: f.method, cand: f.cand });
-  }, []);
-
-  // afterSignIn runs when the panel closes after its terminal was opened:
-  // the stored agent is probed once more by id — ok finishes, still
-  // authNeeded stays in auth, anything else is the card's failure.
-  const afterSignIn = async (s) => {
-    setFlow(s.key, { phase: 'probing' });
+  // probeAfterSignIn re-reads a stored agent once its sign-in attempt is
+  // done: ok finishes the flow, still-authNeeded returns to the method
+  // list with the note, anything else is the card's failure.
+  const probeAfterSignIn = async (key, cand, agentId, note) => {
+    setFlow(key, { phase: 'probing' });
     try {
-      const r = await api.probeAgent({ id: s.agentId });
-      if (r?.ok) { await loadUsage(); done(s.key, s.cand, { id: s.agentId }); return; }
-      if (r?.authNeeded) {
-        const term = (r.authMethods || []).find((m) => m.type === 'terminal' && m.command);
-        setFlow(s.key, { phase: 'auth', cand: s.cand, method: term || s.method, agentId: s.agentId });
+      const r = await api.probeAgent({ id: agentId });
+      if (!aliveRef.current) return;
+      if (r?.ok) {
+        await loadUsage();
+        if (!aliveRef.current) return;
+        done(key, cand, { id: agentId });
         return;
       }
-      setFlow(s.key, { phase: 'failed', cand: s.cand, timedOut: !!r?.timedOut, text: r?.error || '' });
+      if (r?.authNeeded) {
+        const kept = flowsRef.current[key]?.methods || [];
+        const fresh = usableMethods(r.authMethods);
+        const methods = fresh.length ? fresh : kept;
+        if (!methods.length) {
+          setFlow(key, { phase: 'login', cand, login: cand.login || '' });
+          return;
+        }
+        setFlow(key, { phase: 'auth', cand, agentId, methods, note });
+        return;
+      }
+      setFlow(key, { phase: 'failed', cand, timedOut: !!r?.timedOut, text: r?.error || '' });
     } catch (e) {
-      setFlow(s.key, { phase: 'failed', cand: s.cand, text: errorText(e) });
+      if (aliveRef.current) setFlow(key, { phase: 'failed', cand, text: errorText(e) });
     }
   };
 
-  const panel = signIn && html`<${SignInPanel} id=${signIn.agentId} method=${signIn.method}
-    onClose=${() => setSignIn(null)}
-    onRefresh=${() => { const s = signIn; void afterSignIn(s); }} />`;
+  // connect starts a flow for a candidate {id, name, command, args,
+  // login?}.
+  const connect = useCallback((key, cand) => {
+    void probe(key, { login: '', args: [], ...cand, name: cand.name || cand.id });
+  }, []);
+
+  // signInStored signs in an agent that was already stored — the hello
+  // step's Sign in. It never saves: a save would overwrite the owner's
+  // env and policy. The probe's own method list decides: usable methods
+  // mean the auth offer (even when the probe reads ok — a sign-in may
+  // still be owed), ok alone finishes, anything else is login or failed.
+  const signInStored = useCallback((key, agent) => {
+    const cur = flowsRef.current[key];
+    if (cur?.phase === 'probing') return;
+    const cand = { id: agent.id, name: agent.name || agent.id, login: '', args: [] };
+    void (async () => {
+      setFlow(key, { phase: 'probing', cand, agentId: agent.id, stored: true });
+      try {
+        const r = await api.probeAgent({ id: agent.id });
+        if (!aliveRef.current) return;
+        const methods = usableMethods(r?.authMethods);
+        if (methods.length) {
+          setFlow(key, { phase: 'auth', cand, agentId: agent.id, methods, stored: true, note: '' });
+          return;
+        }
+        if (r?.ok) {
+          await loadUsage();
+          if (!aliveRef.current) return;
+          done(key, cand, { id: agent.id });
+          return;
+        }
+        if (r?.authNeeded) {
+          setFlow(key, { phase: 'login', cand, login: '' });
+          return;
+        }
+        setFlow(key, { phase: 'failed', cand, timedOut: !!r?.timedOut, text: r?.error || '' });
+      } catch (e) {
+        if (aliveRef.current) setFlow(key, { phase: 'failed', cand, text: errorText(e) });
+      }
+    })();
+  }, []);
+
+  // checkAgain re-runs the flow's probe — a stored flow re-runs its own
+  // sign-in probe instead of the candidate's command probe.
+  const checkAgain = useCallback((key) => {
+    const f = flowsRef.current[key];
+    if (!f) return;
+    if (f.stored) { signInStored(key, { id: f.agentId, name: f.cand?.name || f.agentId }); return; }
+    if (f.cand) void probe(key, f.cand);
+  }, [signInStored]);
+
+  // signIn starts a stored agent's sign-in from the auth offer: a
+  // terminal method opens the review panel; any other method runs
+  // authenticate in flight while status polls hand the flow the URL
+  // prompt the agent parked (a device code's page).
+  const signIn = useCallback((key, methodId) => {
+    const f = flowsRef.current[key];
+    if (!f || f.phase !== 'auth') return;
+    const method = (f.methods || []).find((m) => m.id === methodId);
+    if (!method) return;
+    if (method.type === 'terminal') {
+      setPanelReq({ key, agentId: f.agentId, method, cand: f.cand });
+      return;
+    }
+    const ctrl = new AbortController();
+    authCtrls.current[key] = ctrl;
+    setFlow(key, { phase: 'signing', method, prompt: null, note: '' });
+    const agentId = f.agentId;
+    const cand = f.cand;
+    const poll = setInterval(() => {
+      api.agentStatus(agentId).then((st) => {
+        if (!aliveRef.current || authCtrls.current[key] !== ctrl) return;
+        const p = st?.signInPrompt || null;
+        setFlows((x) => {
+          const cur = x[key];
+          if (!cur || cur.phase !== 'signing') return x;
+          const same = (cur.prompt?.url || '') === (p?.url || '') && (cur.prompt?.message || '') === (p?.message || '');
+          return same ? x : { ...x, [key]: { ...cur, prompt: p } };
+        });
+      }).catch(() => { /* a missed poll keeps the last prompt */ });
+    }, 2000);
+    api.authenticateAgent(agentId, methodId, { signal: ctrl.signal }).then(async () => {
+      clearInterval(poll);
+      if (!aliveRef.current) return;
+      await probeAfterSignIn(key, cand, agentId, SIGN_IN_STILL_OUT);
+    }).catch(async (e) => {
+      clearInterval(poll);
+      if (!aliveRef.current) return;
+      if (ctrl.signal.aborted || e?.name === 'AbortError') {
+        setFlow(key, { phase: 'auth', note: '' });
+        return;
+      }
+      setFlow(key, { phase: 'auth', note: `${SIGN_IN_FAILED_NOTE} ${errorText(e)}`.trim() });
+    }).finally(() => {
+      clearInterval(poll);
+      if (authCtrls.current[key] === ctrl) delete authCtrls.current[key];
+    });
+  }, []);
+
+  // cancelSignIn aborts a signing flow's authenticate; the catch path
+  // lands the flow back on its method offer without a note.
+  const cancelSignIn = useCallback((key) => {
+    authCtrls.current[key]?.abort();
+  }, []);
+
+  // afterSignIn runs when the terminal panel closes after its terminal
+  // was opened: the stored agent is probed once more by id.
+  const afterSignIn = (s) => { void probeAfterSignIn(s.key, s.cand, s.agentId, ''); };
+
+  const panel = panelReq && html`<${SignInPanel} id=${panelReq.agentId} method=${panelReq.method}
+    onClose=${() => setPanelReq(null)}
+    onRefresh=${() => { const s = panelReq; afterSignIn(s); }} />`;
+
+  // Leaving the surface aborts every sign-in in flight; the first-run
+  // wizard's uses also delete each agent this hook created whose flow
+  // never finished, then reload the agent list. Settings never deletes.
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+      for (const ctrl of Object.values(authCtrls.current)) ctrl.abort();
+      authCtrls.current = {};
+      if (!discardAbandoned) return;
+      const ids = [...new Set(Object.values(flowsRef.current)
+        .filter((f) => f.created && f.agentId)
+        .map((f) => f.agentId))];
+      if (!ids.length) return;
+      void (async () => {
+        for (const id of ids) {
+          try { await api.deleteAgent(id); } catch { /* best effort — the record may already be gone */ }
+        }
+        await loadAgents().catch(() => {});
+      })();
+    };
+  }, [discardAbandoned]);
 
   return {
     flows,
     probing: Object.values(flows).some((f) => f.phase === 'probing'),
     connect,
     checkAgain,
-    openSignIn,
+    signIn,
+    signInStored,
+    cancelSignIn,
     panel,
   };
 }
 
 // ProbeResult is the answer a connect attempt leaves under its trigger:
-// the sign-in offer, the login command, the failure — each announced and
-// each with the way to try again.
-export function ProbeResult({ flow, onCheck, onSignIn }) {
+// the sign-in offer (one button per method the server listed — the first
+// primary, a terminal one opening the review panel, the rest running
+// authenticate), the sign-in wait, the login command, the failure — each
+// announced and each with the way to try again.
+export function ProbeResult({ flow, onCheck, onSignIn, onCancel }) {
   if (!flow) return null;
   const label = flow.cand?.name || '';
   if (flow.phase === 'probing') {
     return html`<p role="status" class="flex items-center gap-1.5 text-xs text-muted"><${Spinner} size=${12} /> Starting ${label}…</p>`;
   }
   if (flow.phase === 'auth') {
+    const methods = flow.methods || [];
+    const browser = methods.some((m) => m.localBrowser);
     return html`<div role="status" class="flex flex-col gap-2">
-      <p class="text-sm">${label} is installed. Sign in to use it.</p>
-      <div><${Button} kind="primary" class="max-sm:h-10" onClick=${onSignIn}>Sign in</${Button}></div>
+      <p class="text-sm">${agentSignInTitle(label)}</p>
+      <div class="flex flex-wrap items-start gap-2">
+        ${methods.map((m, i) => html`<div key=${m.id} class="flex flex-col items-start gap-1">
+          <${Button} kind=${i === 0 ? 'primary' : 'default'} class="max-sm:h-10" onClick=${() => onSignIn(m.id)}>${methods.length === 1 ? SIGN_IN : (m.name || m.id)}</${Button}>
+          ${m.localBrowser && html`<p class="text-xs text-faint">${LOCAL_BROWSER_HINT}</p>`}
+        </div>`)}
+      </div>
+      ${browser && flow.cand?.login && html`<div class="flex flex-col gap-1.5">
+        <p class="text-xs text-faint">${OR_TERMINAL_SIGN_IN}</p>
+        <div class="flex items-center gap-2 flex-wrap">
+          <code class="font-mono text-xs text-muted break-all min-w-0">${flow.cand.login}</code>
+          <${CopyButton} text=${flow.cand.login} />
+          <${Button} class="max-sm:h-10" onClick=${onCheck}>${CHECK_AGAIN}</${Button}>
+        </div>
+      </div>`}
+      ${flow.note && html`<p class="text-xs text-faint">${flow.note}</p>`}
     </div>`;
+  }
+  if (flow.phase === 'signing') {
+    return html`<${SignInWaiting} method=${flow.method} prompt=${flow.prompt} onCancel=${onCancel} />`;
   }
   if (flow.phase === 'login') {
     return html`<div role="status" class="flex flex-col gap-2">
@@ -182,6 +359,26 @@ export function ProbeResult({ flow, onCheck, onSignIn }) {
   </div>`;
 }
 
+// SignInWaiting is the block a non-terminal sign-in shows while the
+// authenticate call runs: the spinner line, the URL prompt the agent
+// parked (its message, an open link, a copy of the URL), the
+// local-browser hint while no prompt has arrived, and Cancel. Settings
+// reuses it for the same wait.
+export function SignInWaiting({ method, prompt, onCancel }) {
+  return html`<div role="status" class="flex flex-col gap-2">
+    <p class="flex items-center gap-1.5 text-sm text-muted"><${Spinner} size=${12} /> ${SIGN_IN_WAITING}</p>
+    ${prompt?.url && html`<div class="flex flex-col gap-1.5">
+      ${prompt.message && html`<p class="text-sm break-words">${prompt.message}</p>`}
+      <div class="flex items-center gap-2 flex-wrap">
+        <${ExternalLink} href=${prompt.url} class="text-sm text-accent hover:underline">${SIGN_IN_OPEN_PAGE}</${ExternalLink}>
+        <${CopyButton} text=${prompt.url} />
+      </div>
+    </div>`}
+    ${!prompt && method?.localBrowser && html`<p class="text-xs text-faint">${LOCAL_BROWSER_WAITING}</p>`}
+    <div><${Button} class="max-sm:h-10" onClick=${onCancel}>${CANCEL}</${Button}></div>
+  </div>`;
+}
+
 const INSTALL_POLL_MS = 2000;
 const elapsedText = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 const candOf = (e) => ({ id: e.id, name: e.label, command: e.command, args: e.acpArgs || [], login: e.login || '' });
@@ -195,9 +392,9 @@ const candOf = (e) => ({ id: e.id, name: e.label, command: e.command, args: e.ac
 // entry and {configured, flow}. `section` wraps the cards in a titled
 // Section for Settings and hides the whole thing when a ready read has
 // nothing to list; without it the list renders bare, as the wizard does.
-export function AgentInstallList({ onSaved, only, section }) {
+export function AgentInstallList({ onSaved, only, section, discardAbandoned }) {
   const s = useStore();
-  const ac = useAgentConnect({ onSaved });
+  const ac = useAgentConnect({ onSaved, discardAbandoned });
   const [cat, setCat] = useState({ status: 'loading', list: [], host: '', error: '' });
   const [visible, setVisible] = useState(() => !document.hidden);
   const [posting, setPosting] = useState({});
@@ -322,7 +519,7 @@ export function AgentInstallList({ onSaved, only, section }) {
       actions = html`<${Button} kind="primary" class="max-sm:h-10" onClick=${() => install(e)}>Try again</${Button}>`;
     } else if (flow) {
       stateBlock = html`<${ProbeResult} flow=${flow}
-        onCheck=${() => ac.checkAgain(e.id)} onSignIn=${() => ac.openSignIn(e.id)} />`;
+        onCheck=${() => ac.checkAgain(e.id)} onSignIn=${(mid) => ac.signIn(e.id, mid)} onCancel=${() => ac.cancelSignIn(e.id)} />`;
     } else if (!e.command) {
       actions = e.installCommand
         ? html`<${Button} kind="primary" class="max-sm:h-10" busy=${!!posting[e.id]} onClick=${() => install(e)}>Install</${Button}>`

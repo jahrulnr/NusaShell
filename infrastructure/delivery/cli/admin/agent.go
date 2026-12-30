@@ -278,6 +278,10 @@ func agentWrite(ctx context.Context, app *appagent.AgentApp, update bool, args [
 	return 0
 }
 
+// agentAuthPollInterval is how often `agent authenticate` re-reads status
+// while the sign-in request is in flight. A var so tests can shrink it.
+var agentAuthPollInterval = 2 * time.Second
+
 // agentRuntime runs the verbs that act on the live server: probe, status,
 // models, options, catalog, restart, authenticate, and logout. Each takes
 // --addr HOST:PORT (else $NUSASHELL_ADDR, else the configured port) and
@@ -536,10 +540,37 @@ func agentRuntime(verb string, args []string, stdout, stderr io.Writer) int {
 		body, _ := json.Marshal(struct {
 			MethodID string `json:"methodId"`
 		}{MethodID: method})
-		if err := srv.call(ctx, http.MethodPost, base+"/authenticate", nil, body, nil); err != nil {
-			printErr(stderr, err)
-			return 1
+		// The sign-in can park a URL for the owner to open (a device-code
+		// flow): while authenticate is in flight, poll status and print the
+		// prompt the first time one appears.
+		done := make(chan error, 1)
+		go func() {
+			done <- srv.call(ctx, http.MethodPost, base+"/authenticate", nil, body, nil)
+		}()
+		printed := false
+		ticker := time.NewTicker(agentAuthPollInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case err := <-done:
+				if err != nil {
+					printErr(stderr, err)
+					return 1
+				}
+				goto authenticated
+			case <-ticker.C:
+				var poll appagent.Status
+				if err := srv.call(ctx, http.MethodGet, base+"/status", nil, nil, &poll); err == nil &&
+					poll.SignInPrompt != nil && !printed {
+					fmt.Fprintf(stdout, "open: %s\n%s\n", poll.SignInPrompt.URL, poll.SignInPrompt.Message)
+					printed = true
+				}
+			case <-ctx.Done():
+				printErr(stderr, ctx.Err())
+				return 1
+			}
 		}
+	authenticated:
 		fmt.Fprintf(stdout, "signed in: %s with %s\n", id, method)
 		var after appagent.Status
 		if err := srv.call(ctx, http.MethodGet, base+"/status", nil, nil, &after); err != nil {

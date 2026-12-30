@@ -56,6 +56,9 @@ type AuthMethod struct {
 	Description string            `json:"description,omitempty"`
 	Args        []string          `json:"args,omitempty"`
 	Env         map[string]string `json:"env,omitempty"`
+	// Meta is the method's _meta object — codex-acp marks its api-key
+	// method with {"api-key":{"provider":"openai"}}.
+	Meta json.RawMessage `json:"_meta,omitempty"`
 }
 
 type InitializeResult struct {
@@ -529,7 +532,7 @@ func DefaultClientCapabilities() ClientCapabilities {
 		FS:          FileSystemCapabilities{ReadTextFile: true, WriteTextFile: true},
 		Terminal:    true,
 		Auth:        AuthClientCapabilities{Terminal: true},
-		Elicitation: map[string]any{"form": map[string]any{}},
+		Elicitation: map[string]any{"form": map[string]any{}, "url": map[string]any{}},
 		// Cursor only exposes model parameters (effort, fast, context, ...) to
 		// clients opting into its parameterized picker. These use the same
 		// config-option updates and setters as our existing dynamic picker.

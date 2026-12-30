@@ -1169,7 +1169,7 @@ func TestAuthenticateAndStatus(t *testing.T) {
 	if st.State != dservice.AgentRunning || !st.AuthNeeded || len(st.AuthMethods) != 2 || !st.CanLogout {
 		t.Fatalf("status = %+v", st)
 	}
-	if m := st.AuthMethods[1]; m.Type != "terminal" || len(m.Command) != 2 || m.Command[1] != "--login" {
+	if m := st.AuthMethods[0]; m.Type != "terminal" || len(m.Command) != 2 || m.Command[1] != "--login" {
 		t.Fatalf("terminal method = %+v", m)
 	}
 	if err := rt.Authenticate(ctx, in.Agent, "fake-terminal"); apperror.As(err).StatusCode() != 400 {
@@ -1778,8 +1778,9 @@ func TestClientCapsAdvertiseOnlyBooleanConfigOptions(t *testing.T) {
 		t.Fatalf("_meta = %s, want the parameterized-model-picker opt-in and nothing else", caps["_meta"])
 	}
 	var elic map[string]json.RawMessage
-	if err := json.Unmarshal(caps["elicitation"], &elic); err != nil || len(elic) != 1 || string(elic["form"]) != "{}" {
-		t.Fatalf("elicitation caps = %s, want only form:{} — url stays unpromised", caps["elicitation"])
+	if err := json.Unmarshal(caps["elicitation"], &elic); err != nil || len(elic) != 2 ||
+		string(elic["form"]) != "{}" || string(elic["url"]) != "{}" {
+		t.Fatalf("elicitation caps = %s, want form:{} and url:{}", caps["elicitation"])
 	}
 	var sess map[string]json.RawMessage
 	if err := json.Unmarshal(caps["session"], &sess); err != nil || len(sess) != 2 {

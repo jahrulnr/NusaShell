@@ -77,11 +77,28 @@ func classFromWords(words string, err error, delay time.Duration) error {
 		return apperror.NewAgentFailure(apperror.AgentClassQuotaExhausted, 402, "quota_exhausted", words, err, delay)
 	case looksRate(words):
 		return apperror.NewAgentFailure(apperror.AgentClassRateLimited, 429, "upstream_error", words, err, delay)
+	case authRequiredCode(err):
+		// The agent's own auth-required answer outranks its words: a
+		// -32000 anywhere in the chain is a credential failure at 401,
+		// whatever the message happens to say.
+		return apperror.NewAgentFailure(apperror.AgentClassCredential, 401, "agent_credential", words, err, 0)
 	case looksCredential(words):
 		return apperror.NewAgentFailure(apperror.AgentClassCredential, 403, "agent_credential", words, err, 0)
 	default:
 		return apperror.NewAgentFailure(apperror.AgentClassUnknown, 502, "upstream_error", words, err, 0)
 	}
+}
+
+// authRequiredCode reports whether an ACP auth-required error (-32000)
+// sits anywhere in the error chain.
+func authRequiredCode(err error) bool {
+	for err != nil {
+		if acp.IsAuthRequired(err) {
+			return true
+		}
+		err = errors.Unwrap(err)
+	}
+	return false
 }
 
 func appStatus(err error) (int, string) {

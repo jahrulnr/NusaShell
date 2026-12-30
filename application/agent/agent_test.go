@@ -247,6 +247,33 @@ func TestStatusProjectsTerminalEnvOnly(t *testing.T) {
 	}
 }
 
+// Status carries the in-flight sign-in prompt and the localBrowser fact
+// through to the wire types.
+func TestStatusProjectsSignInPromptAndLocalBrowser(t *testing.T) {
+	app, rt := fixture(t)
+	if err := save(t, app, Input{}); err != nil {
+		t.Fatal(err)
+	}
+	rt.status = dservice.AgentStatus{
+		State:        dservice.AgentRunning,
+		SignInPrompt: &dservice.AgentSignInPrompt{URL: "https://example.test/device", Message: "Enter code FAKE-1234"},
+		AuthMethods: []dservice.AgentAuthMethod{
+			{ID: "device", Name: "Device code", LocalBrowser: false},
+			{ID: "browser", Name: "Browser", LocalBrowser: true},
+		},
+	}
+	st, err := app.Status(context.Background(), "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.SignInPrompt == nil || st.SignInPrompt.URL != "https://example.test/device" || st.SignInPrompt.Message != "Enter code FAKE-1234" {
+		t.Fatalf("signInPrompt = %+v", st.SignInPrompt)
+	}
+	if len(st.AuthMethods) != 2 || st.AuthMethods[0].LocalBrowser || !st.AuthMethods[1].LocalBrowser {
+		t.Fatalf("localBrowser = %+v", st.AuthMethods)
+	}
+}
+
 // A group catalog row carries its advertised member ids — verbatim, in
 // advertised order, with the undeclared bracket keys as options — to the
 // picker; a plain row stays memberless so the wire omits the key (#285).

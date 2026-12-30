@@ -31,6 +31,8 @@ To find models that cost nothing, use **Free models only** — the checkbox in a
 
 The picker can also select configured ACP agents. A conversation keeps its runtime binding, and you can switch it for a later turn.
 
+An agent that needs a sign-in offers **Sign in** where you connect it — on the first-run page or in **Settings → Providers → ACP agents**. A method that runs in a terminal opens one inside NusaShell; one that may open a browser says so, and a device-code method shows a link and code you can open on any device, including a phone.
+
 A reply from a model that declares audio output (for example `openai/gpt-audio`) includes the spoken reply as an audio file, saved in the conversation's `tool-output` folder and playable under the reply's text.
 
 ![NusaShell runtime picker](../assets/webui/model-picker.png)

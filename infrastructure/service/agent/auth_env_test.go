@@ -64,10 +64,17 @@ func TestTerminalAuthEnvProjectionAndLaunchValues(t *testing.T) {
 	if len(st.AuthMethods) != 2 {
 		t.Fatalf("methods = %+v", st.AuthMethods)
 	}
-	if st.AuthMethods[0].Env != nil {
-		t.Fatalf("non-terminal env = %v, want absent", st.AuthMethods[0].Env)
+	index := map[string]int{}
+	for i, m := range st.AuthMethods {
+		index[m.ID] = i
 	}
-	term := st.AuthMethods[1]
+	if _, ok := index["oauth"]; !ok {
+		t.Fatalf("methods = %+v, want oauth and terminal-login", st.AuthMethods)
+	}
+	if st.AuthMethods[index["oauth"]].Env != nil {
+		t.Fatalf("non-terminal env = %v, want absent", st.AuthMethods[index["oauth"]].Env)
+	}
+	term := st.AuthMethods[index["terminal-login"]]
 	if term.Env == nil {
 		t.Fatal("terminal env is absent")
 	}

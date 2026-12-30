@@ -124,6 +124,23 @@ type agentStatus struct {
 	methods    []acp.AuthMethod
 	logout     bool
 	launch     []string // command and args, for terminal sign-in
+	// openAIKey records whether the environment the process really gets
+	// carries a non-empty CODEX_API_KEY or OPENAI_API_KEY — the fact the
+	// auth-method projection needs to keep or drop the openai api-key
+	// method, without retaining the secrets themselves.
+	openAIKey bool
+	// signIn is the in-flight Authenticate call's sign-in window: its
+	// token and the URL prompt the agent parked for the owner, if any.
+	signIn    *agentSignIn
+	signInSeq uint64
+}
+
+// agentSignIn is one Authenticate call's claim on the agent's sign-in
+// prompt slot. The prompt records the call's token so a returning call
+// clears only its own — a newer call's prompt survives it.
+type agentSignIn struct {
+	token  uint64
+	prompt *dservice.AgentSignInPrompt
 }
 
 // modelCache is the model list and default options probed from one launch
@@ -393,15 +410,15 @@ func fingerprint(a *aggregate.Agent) string {
 func clientCapabilities() *acp.ClientCapabilities {
 	caps := acp.ClientCapabilities{}
 	// The advertised surface: boolean config options (codex fast-mode
-	// gates on it) and form elicitation — the owner-answer contract now
-	// exists. Everything else stays off: fs/terminal are dead surface on
-	// codex, and url is not promised — its presentation still renders if
-	// a request arrives anyway, but no agent has been shown to send one.
+	// gates on it) and form + url elicitation — the owner-answer contract
+	// covers forms, and url carries the sign-in prompt an authenticate
+	// call parks for the owner to open. Everything else stays off: fs and
+	// terminal are served by their own handlers.
 	caps.Session.ConfigOptions = &acp.SessionConfigOptionsCapabilities{Boolean: &struct{}{}}
 	// The agent reports its own compaction; NusaShell re-sends the standing
 	// context a completed one folded away.
 	caps.Session.Compaction = &struct{}{}
-	caps.Elicitation = map[string]any{"form": map[string]any{}}
+	caps.Elicitation = map[string]any{"form": map[string]any{}, "url": map[string]any{}}
 	// Opt into Cursor's parameterized model picker — its effort/fast/context
 	// knobs ride the same config-option updates and setters as the dynamic
 	// picker we already serve. This is the one piece of
@@ -588,6 +605,7 @@ func (r *Runtime) acquireProc(ctx context.Context, a *aggregate.Agent) (p *proc,
 	st.lastErr, st.authNeeded = "", false
 	st.methods, st.logout = client.AuthMethods(), client.Capabilities().SupportsLogout()
 	st.launch = append([]string{a.Command()}, a.Args()...)
+	st.openAIKey = openAIKeyConfigured(env)
 	r.mu.Unlock()
 
 	r.mu.Lock()
@@ -1676,7 +1694,7 @@ func (r *Runtime) Probe(ctx context.Context, a *aggregate.Agent) (dservice.Agent
 		r.mu.Unlock()
 	}()
 	probe := dservice.AgentProbe{
-		AuthMethods: agentAuthMethods(client.AuthMethods(), append([]string{a.Command()}, a.Args()...)),
+		AuthMethods: agentAuthMethods(client.AuthMethods(), append([]string{a.Command()}, a.Args()...), openAIKeyConfigured(env)),
 	}
 	probeCwd := os.TempDir()
 	r.ensureWorkspaceTrust(ctx, a, probeCwd)
@@ -1696,27 +1714,129 @@ func (r *Runtime) Probe(ctx context.Context, a *aggregate.Agent) (dservice.Agent
 	for _, m := range models {
 		probe.Models = append(probe.Models, m.ID)
 	}
+	if client.Capabilities().SupportsAuthStatus() {
+		// The agent can say whether it is signed in: only its own
+		// "unauthenticated" answer marks the probe; any other state or a
+		// failed call leaves the verdict to the model list below.
+		statusCtx, statusCancel := context.WithTimeout(ctx, 15*time.Second)
+		status, statusErr := client.AuthStatus(statusCtx)
+		statusCancel()
+		if statusErr == nil && status.State == "unauthenticated" {
+			probe.AuthNeeded = true
+		}
+	} else if len(probe.Models) == 0 && len(probe.AuthMethods) > 0 {
+		// No auth/status and no model list, but sign-in methods on offer:
+		// the shape of an agent that hides its surface until signed in.
+		probe.AuthNeeded = true
+	}
 	return probe, nil
 }
 
 // agentAuthMethods renders wire auth methods as the status surface carries
 // them: a terminal method gains the launch argv and the redacted env a
-// client may show for approval. launch is the agent's own command line —
-// never a resolved path.
-func agentAuthMethods(methods []acp.AuthMethod, launch []string) []dservice.AgentAuthMethod {
+// client may show for approval, the openai api-key method is dropped unless
+// the agent's launch environment carries a key for it, and the surviving
+// list is ordered for the owner — the device-code flow first, then terminal
+// methods, then the rest, stable within each group. launch is the agent's
+// own command line — never a resolved path.
+func agentAuthMethods(methods []acp.AuthMethod, launch []string, openAIKey bool) []dservice.AgentAuthMethod {
 	if len(methods) == 0 {
 		return nil
 	}
 	out := make([]dservice.AgentAuthMethod, 0, len(methods))
 	for _, m := range methods {
+		provider, apiKey := authMethodAPIKey(m)
+		if m.Type != "terminal" && apiKey && provider == "openai" && !openAIKey {
+			continue
+		}
 		am := dservice.AgentAuthMethod{ID: m.ID, Name: m.Name, Description: m.Description, Type: m.Type}
 		if m.Type == "terminal" {
 			am.Command = append(slices.Clone(launch), m.Args...)
 			am.Env = redactedAuthEnv(m.Env)
+		} else {
+			// An api-key method asks for a key, not a browser; the
+			// device-code flow opens its page on another device.
+			am.LocalBrowser = m.ID != "chat-gpt-device-code" && !apiKey
 		}
 		out = append(out, am)
 	}
+	slices.SortStableFunc(out, func(a, b dservice.AgentAuthMethod) int {
+		return authMethodRank(a) - authMethodRank(b)
+	})
 	return out
+}
+
+// authMethodRank orders the projected methods: the device-code flow first
+// (it needs no browser on this machine), terminal methods next, the rest
+// last.
+func authMethodRank(m dservice.AgentAuthMethod) int {
+	switch {
+	case m.ID == "chat-gpt-device-code":
+		return 0
+	case m.Type == "terminal":
+		return 1
+	default:
+		return 2
+	}
+}
+
+// authMethodAPIKey reads the api-key marker a method's _meta carries —
+// {"api-key":{"provider":"openai"}} — answering the provider it names and
+// whether the marker exists at all.
+func authMethodAPIKey(m acp.AuthMethod) (provider string, ok bool) {
+	if len(m.Meta) == 0 {
+		return "", false
+	}
+	var meta struct {
+		APIKey *struct {
+			Provider string `json:"provider"`
+		} `json:"api-key"`
+	}
+	if json.Unmarshal(m.Meta, &meta) != nil || meta.APIKey == nil {
+		return "", false
+	}
+	return meta.APIKey.Provider, true
+}
+
+// openAIKeyConfigured reports whether the environment an agent process
+// really gets — the login environ overlaid with its launch env, merged the
+// way acp.Process.Start merges it — carries a non-empty CODEX_API_KEY or
+// OPENAI_API_KEY.
+func openAIKeyConfigured(launchEnv map[string]string) bool {
+	env := system.MergeEnv(system.LoginEnviron(os.Environ()), launchEnv)
+	var codex, openAI string
+	var hasCodex, hasOpenAI bool
+	for _, entry := range env {
+		name, value, _ := strings.Cut(entry, "=")
+		switch name {
+		case "CODEX_API_KEY":
+			codex, hasCodex = value, true
+		case "OPENAI_API_KEY":
+			openAI, hasOpenAI = value, true
+		}
+	}
+	return (hasCodex && codex != "") || (hasOpenAI && openAI != "")
+}
+
+// noteSignInPrompt parks a sessionless url elicitation as the agent's
+// sign-in prompt while an Authenticate call is in flight on p, answering
+// true when it was stored. The requestId only marks the elicitation as
+// call-scoped; the URL rule is the elicitation value object's own. Outside
+// a sign-in window — or for any other mode, scheme, or session-bound
+// request — nothing is stored and the caller answers as before.
+func (r *Runtime) noteSignInPrompt(p *proc, message, rawURL string) bool {
+	e, err := valueobject.NewElicitation("signin", "url", message, nil, rawURL)
+	if err != nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	st := r.status[p.agentID]
+	if st == nil || st.signIn == nil {
+		return false
+	}
+	st.signIn.prompt = &dservice.AgentSignInPrompt{URL: e.URL(), Message: e.Message()}
+	return true
 }
 
 // processError adds the agent's last stderr lines to a process failure.
@@ -2051,7 +2171,10 @@ func (r *Runtime) Status(agentID string) dservice.AgentStatus {
 	p := r.procs[agentID]
 	st := r.statusLocked(agentID)
 	out := dservice.AgentStatus{State: dservice.AgentStopped, LastError: st.lastErr, Logs: st.logs.Lines(),
-		CanLogout: st.logout, AuthNeeded: st.authNeeded, AuthMethods: agentAuthMethods(st.methods, st.launch)}
+		CanLogout: st.logout, AuthNeeded: st.authNeeded, AuthMethods: agentAuthMethods(st.methods, st.launch, st.openAIKey)}
+	if st.signIn != nil {
+		out.SignInPrompt = st.signIn.prompt
+	}
 	r.mu.Unlock()
 	switch {
 	case p != nil && !p.isDead() && p.client.Alive():
@@ -2139,11 +2262,26 @@ func (r *Runtime) Authenticate(ctx context.Context, a *aggregate.Agent, methodID
 	if method.Type == "terminal" {
 		return apperror.New(400, "this sign-in method runs in a terminal", nil)
 	}
+	// The sign-in window opens for this call alone: a url elicitation the
+	// agent parks while authenticate runs becomes the agent's sign-in
+	// prompt, and the call's return clears only its own.
+	r.mu.Lock()
+	st := r.statusLocked(a.ID())
+	st.signInSeq++
+	token := st.signInSeq
+	st.signIn = &agentSignIn{token: token}
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		if st.signIn != nil && st.signIn.token == token {
+			st.signIn = nil
+		}
+		r.mu.Unlock()
+	}()
 	if err := p.client.Authenticate(ctx, methodID); err != nil {
 		return apperror.New(502, "agent sign-in failed", err)
 	}
 	r.mu.Lock()
-	st := r.statusLocked(a.ID())
 	st.lastErr, st.authNeeded = "", false
 	delete(r.models, a.ID())
 	r.mu.Unlock()
@@ -2708,9 +2846,19 @@ func (h *handler) OnRequest(ctx context.Context, method string, params json.RawM
 		return h.file(ctx, method, params)
 	case "elicitation/create":
 		var req struct {
-			SessionID string `json:"sessionId"`
+			SessionID string          `json:"sessionId"`
+			RequestID json.RawMessage `json:"requestId"`
+			Mode      string          `json:"mode"`
+			Message   string          `json:"message"`
+			URL       string          `json:"url"`
 		}
 		_ = json.Unmarshal(params, &req)
+		if req.SessionID == "" && len(req.RequestID) > 0 && req.Mode == "url" &&
+			h.runtime.noteSignInPrompt(h.proc, req.Message, req.URL) {
+			// A sign-in call parked this request for the owner: record the
+			// URL and accept at once — there is nobody to ask mid-authenticate.
+			return valueobject.ElicitationAnswer{Action: "accept"}, nil
+		}
 		s := h.session(req.SessionID)
 		if s == nil {
 			return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: "unknown session"}

@@ -456,6 +456,17 @@ type AgentAuthMethod struct {
 	// Env is the terminal method's redacted environment projection. It is
 	// display data only; SignInCommand reads the agent's original values.
 	Env map[string]string
+	// LocalBrowser says signing in with this method may open a browser on
+	// the machine that runs NusaShell — a device-code flow opens one on
+	// another device instead, and terminal/api-key methods open none.
+	LocalBrowser bool
+}
+
+// AgentSignInPrompt is where an agent's in-flight sign-in sends the owner:
+// a URL to open and the message that goes with it.
+type AgentSignInPrompt struct {
+	URL     string
+	Message string
 }
 
 // AgentStatus is an agent process as the owner sees it. Logs are the
@@ -470,6 +481,9 @@ type AgentStatus struct {
 	AuthMethods []AgentAuthMethod
 	CanLogout   bool
 	AuthNeeded  bool
+	// SignInPrompt is the URL an in-flight Authenticate asked the owner to
+	// open; nil when no sign-in is waiting on one.
+	SignInPrompt *AgentSignInPrompt
 }
 
 // AgentCandidate is a known agent CLI found on this host, ready to be

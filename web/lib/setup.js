@@ -145,6 +145,19 @@ export const LOGIN_GENERIC = 'Sign in with this agent in your terminal, then che
 export const CHECK_AGAIN = 'Check again';
 export const PROBE_BUSY = 'Checking the agent…';
 
+// Agent sign-in: the probe's auth offer and the wait while a
+// non-terminal method runs (a device code, a browser flow).
+export const agentSignInTitle = (label) => `${label} is installed. Sign in to use it.`;
+export const SIGN_IN = 'Sign in';
+export const LOCAL_BROWSER_HINT = 'Opens a browser on the computer that runs NusaShell.';
+export const OR_TERMINAL_SIGN_IN = 'Or sign in from a terminal:';
+export const SIGN_IN_WAITING = 'Waiting for you to finish signing in…';
+export const SIGN_IN_OPEN_PAGE = 'Open the sign-in page';
+export const LOCAL_BROWSER_WAITING = 'A browser may have opened on the computer that runs NusaShell. Finish signing in there.';
+export const CANCEL = 'Cancel';
+export const SIGN_IN_STILL_OUT = 'Still signed out. Try again.';
+export const SIGN_IN_FAILED_NOTE = 'Sign-in did not finish.';
+
 // setupWizardVisible decides whether the first-run wizard owns the home
 // pane: a held step, an empty install, or a parked key sign-in result the
 // callback left for it.

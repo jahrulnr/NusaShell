@@ -241,19 +241,138 @@ test('authNeeded with a terminal method saves once, offers Sign in, and finishes
   render(null, host);
 });
 
-test('authNeeded without a terminal method never saves and shows the login command', async () => {
+test('authNeeded with no usable method never saves and shows the login command', async () => {
   mockApi(baseRoutes(cat([AGY, entry({ command: '/usr/local/bin/opencode' }), KIRO]), {
-    'POST /api/agents/probe': { ok: false, authNeeded: true, authMethods: [{ id: 'oauth', name: 'OAuth', type: 'oauth' }], models: [], error: '' },
+    // A terminal method without a command cannot run, so nothing is
+    // offered — the card falls back to the login command.
+    'POST /api/agents/probe': { ok: false, authNeeded: true, authMethods: [{ id: 't', name: 'Terminal', type: 'terminal' }], models: [], error: '' },
   }));
   const { host } = mount();
   await until(() => cardOf(host, 'OpenCode') !== null, 'the catalog cards never showed');
   buttons(cardOf(host, 'OpenCode'), 'Use')[0].click();
   await until(() => text(host).includes('opencode auth login'), 'the login command never showed');
-  assert.equal(puts().length, 0, 'an auth-needed probe without a terminal saved anyway');
+  assert.equal(puts().length, 0, 'an auth-needed probe without a usable method saved anyway');
   const card = cardOf(host, 'OpenCode');
-  assert.equal(buttons(card, 'Sign in').length, 0, 'Sign in offered with no terminal method');
+  assert.equal(buttons(card, 'Sign in').length, 0, 'Sign in offered with no usable method');
   assert.equal(buttons(card, 'Check again').length, 1, 'Check again missing');
   render(null, host);
+});
+
+// A non-terminal method signs in through authenticate: the flow saves
+// first, offers every method the server listed in its own order, polls
+// status for the parked URL prompt, and finishes on the clean re-probe.
+test('authNeeded with non-terminal methods offers each, runs the device sign-in, and finishes', async () => {
+  const DEVICE = { id: 'chat-gpt-device-code', name: 'Device code', type: 'oauth' };
+  const BROWSER = { id: 'chat-gpt', name: 'ChatGPT', type: 'oauth', localBrowser: true };
+  let finishAuth;
+  mockApi({
+    'GET /api/agents/catalog': cat([AGY, entry({ command: '/usr/local/bin/opencode' }), KIRO]),
+    'GET /api/agents/opencode/status': { signInPrompt: { url: 'https://example.test/device', message: 'Enter code FAKE-1234' } },
+    'GET /api/agents': { data: [] },
+    'GET /api/usage': { readings: [] },
+    'POST /api/agents/probe': (call) => (call.body?.id
+      ? PROBE_OK
+      : { ok: false, authNeeded: true, authMethods: [DEVICE, BROWSER], models: [], error: '' }),
+    'PUT /api/agents/opencode': { id: 'opencode', name: 'OpenCode' },
+    'POST /api/agents/opencode/authenticate': () => new Promise((res) => { finishAuth = res; }),
+  });
+  const { host, saved } = mount();
+  await until(() => cardOf(host, 'OpenCode') !== null, 'the catalog cards never showed');
+  buttons(cardOf(host, 'OpenCode'), 'Use')[0].click();
+  await until(() => text(host).includes('OpenCode is installed. Sign in to use it.'), 'the sign-in offer never showed');
+  assert.equal(puts().length, 1, 'the pre-sign-in save never happened');
+  const card = cardOf(host, 'OpenCode');
+  // Server order kept: device code first and primary, ChatGPT second.
+  const device = buttons(card, 'Device code')[0];
+  const browser = buttons(card, 'ChatGPT')[0];
+  assert.ok(device && browser, `method buttons missing: ${text(card)}`);
+  assert.ok(device.className.includes('bg-accent'), 'the first method is not primary');
+  assert.ok(!browser.className.includes('bg-accent'), 'a later method took primary');
+  assert.ok(text(card).includes('Opens a browser on the computer that runs NusaShell.'), 'the localBrowser hint is missing');
+  assert.ok(text(card).includes('Or sign in from a terminal:'), 'the terminal alternative is missing');
+  assert.ok(text(card).includes('opencode auth login'), 'the login command is missing');
+  device.click();
+  await until(() => calls.some((c) => c.method === 'POST' && c.url === '/api/agents/opencode/authenticate'), 'authenticate never fired', 4000);
+  const auth = calls.find((c) => c.url === '/api/agents/opencode/authenticate');
+  assert.deepEqual(auth.body, { methodId: 'chat-gpt-device-code' });
+  await until(() => text(cardOf(host, 'OpenCode')).includes('Enter code FAKE-1234'), 'the sign-in prompt never showed', 6000);
+  assert.ok(text(cardOf(host, 'OpenCode')).includes('Waiting for you to finish signing in'), 'the waiting line is missing');
+  const link = [...cardOf(host, 'OpenCode').querySelectorAll('a')].find((a) => text(a).includes('Open the sign-in page'));
+  assert.ok(link, 'the sign-in page link is missing');
+  assert.equal(link.getAttribute('href'), 'https://example.test/device');
+  finishAuth();
+  await until(() => saved.length === 1, 'the post-sign-in probe never finished', 4000);
+  assert.deepEqual(probes().map((c) => c.body), [
+    { command: '/usr/local/bin/opencode', args: ['acp'] },
+    { id: 'opencode' },
+  ]);
+  render(null, host);
+});
+
+// Cancelling a signing flow aborts authenticate and lands back on the
+// method offer with no note and no error.
+test('cancelling a sign-in returns to the method offer without a note', async () => {
+  const METHOD = { id: 'chat-gpt-device-code', name: 'Device code', type: 'oauth' };
+  let rejectAuth;
+  mockApi({
+    'GET /api/agents/catalog': cat([AGY, entry({ command: '/usr/local/bin/opencode' }), KIRO]),
+    'GET /api/agents': { data: [] },
+    'GET /api/usage': { readings: [] },
+    'POST /api/agents/probe': { ok: false, authNeeded: true, authMethods: [METHOD], models: [], error: '' },
+    'PUT /api/agents/opencode': { id: 'opencode', name: 'OpenCode' },
+    'POST /api/agents/opencode/authenticate': () => new Promise((_res, rej) => { rejectAuth = rej; }),
+  });
+  const { host } = mount();
+  await until(() => cardOf(host, 'OpenCode') !== null, 'the catalog cards never showed');
+  buttons(cardOf(host, 'OpenCode'), 'Use')[0].click();
+  await until(() => buttons(cardOf(host, 'OpenCode'), 'Sign in').length === 1, 'the sign-in offer never showed');
+  buttons(cardOf(host, 'OpenCode'), 'Sign in')[0].click();
+  await until(() => text(host).includes('Waiting for you to finish signing in'), 'the waiting block never showed', 4000);
+  buttons(cardOf(host, 'OpenCode'), 'Cancel')[0].click();
+  // The request's abort surfaces as an AbortError; the flow reads it as
+  // a cancel, not a failure.
+  rejectAuth(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+  await until(() => buttons(cardOf(host, 'OpenCode'), 'Sign in').length === 1, 'the method offer never came back', 4000);
+  const card = cardOf(host, 'OpenCode');
+  assert.ok(!text(card).includes('Sign-in did not finish'), 'a cancelled sign-in showed the failure note');
+  assert.ok(!text(card).includes('Waiting for you'), 'the waiting block stayed after cancel');
+  render(null, host);
+});
+
+// The first-run surfaces delete an agent they created when the owner
+// leaves before the flow finished; an agent that already existed stays.
+test('leaving mid-sign-in deletes a created agent but keeps a pre-existing one', async () => {
+  const method = { id: 'login', name: 'Terminal login', type: 'terminal', command: ['opencode', 'auth'], env: {} };
+  const routes = () => ({
+    'GET /api/agents/catalog': cat([AGY, entry({ command: '/usr/local/bin/opencode' }), KIRO]),
+    'GET /api/agents': { data: state.agents.items },
+    'GET /api/usage': { readings: [] },
+    'POST /api/agents/probe': { ok: false, authNeeded: true, authMethods: [method], models: [], error: '' },
+    'PUT /api/agents/opencode': { id: 'opencode', name: 'OpenCode' },
+    'DELETE /api/agents/opencode': {},
+  });
+  // Created by this flow: the unmount sweep deletes it.
+  mockApi(routes());
+  let { host } = mount();
+  await until(() => cardOf(host, 'OpenCode') !== null, 'the catalog cards never showed');
+  buttons(cardOf(host, 'OpenCode'), 'Use')[0].click();
+  await until(() => text(host).includes('OpenCode is installed. Sign in to use it.'), 'the sign-in offer never showed');
+  render(null, host);
+  host.remove();
+  await until(() => calls.some((c) => c.method === 'DELETE' && c.url === '/api/agents/opencode'), 'the created agent was not deleted', 4000);
+
+  // Already stored before the flow: nothing deletes it.
+  state.agents = { items: [{ id: 'opencode', name: 'OpenCode', command: '/usr/local/bin/opencode', args: ['acp'], policy: 'ask' }], status: 'ready', error: null };
+  calls.length = 0;
+  mockApi(routes());
+  ({ host } = mount());
+  await until(() => cardOf(host, 'OpenCode') !== null, 'the catalog cards never showed');
+  buttons(cardOf(host, 'OpenCode'), 'Use')[0].click();
+  await until(() => text(host).includes('OpenCode is installed. Sign in to use it.'), 'the sign-in offer never showed');
+  render(null, host);
+  host.remove();
+  await sleep(80);
+  assert.equal(calls.some((c) => c.method === 'DELETE'), false, 'a pre-existing agent was deleted');
 });
 
 test('the manual install line follows the server\'s hostPlatform, not the browser\'s', async () => {

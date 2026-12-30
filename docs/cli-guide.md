@@ -821,7 +821,10 @@ answer, it prints `timed out` with the server's reason. It exits 0 only when
 the agent is usable. `restart` and `logout` print the agent's state before
 and after. `authenticate` without `--method` lists the agent's sign-in
 methods. A method that runs in a terminal is refused here: sign in with it
-from Settings → Agents in the web app.
+from Settings → Agents in the web app. While `authenticate` waits, the
+command watches the agent's status; when the agent asks for a sign-in
+page — Codex's device-code flow does — it prints `open: <url>` and the
+agent's message (the code to enter) once, then keeps waiting.
 Updating an agent has no command: open it in Settings → Providers → ACP
 agents in the web app.
 

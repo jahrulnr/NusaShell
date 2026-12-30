@@ -3513,7 +3513,10 @@ paths:
         model list, and closes; nothing is saved and no process is left
         behind. `ok` is true only when the harness initialized, needs no
         sign-in, and reported at least one model. `authNeeded` with
-        `authMethods` is the "installed but not signed in" answer; a launch
+        `authMethods` is the "installed but not signed in" answer: the
+        agent reported `auth/status` `unauthenticated`, or — when it has
+        no auth/status capability — the session opened, no model was
+        listed, and it advertises at least one sign-in method; a launch
         or session failure and an empty model list all arrive as `error` on
         a `200` — the verdict is the payload, not the status. The probe is
         bounded by the server — 90 s, the same budget the ACP client gives
@@ -3703,7 +3706,13 @@ paths:
       operationId: authenticateAgent
       tags: [agents]
       summary: Sign an agent in
-      description: Runs one of the agent's authentication methods. It may start the agent and wait for a browser flow, so it can take minutes.
+      description: |
+        Runs one of the agent's authentication methods. It may start the
+        agent and wait for a browser flow, so it can take minutes. While
+        it runs, a URL elicitation from the agent — the Codex device-code
+        flow — becomes the agent's `signInPrompt` on
+        `GET /api/agents/{agentId}/status` until the call returns, so the
+        owner can open the sign-in page from another device.
       requestBody:
         required: true
         content:
@@ -15016,10 +15025,23 @@ components:
       required: [id, name]
       description: |
         One way to sign the agent in. A `terminal` method always carries
-        `command` and `env`. Other types omit both.
+        `command` and `env`. Other types omit both. The list is ordered:
+        `chat-gpt-device-code` first, then `terminal` methods, then the
+        rest, stable within each group. A non-terminal method carrying an
+        api-key marker for provider `openai` is omitted unless the
+        environment the agent process gets has `CODEX_API_KEY` or
+        `OPENAI_API_KEY`; api-key methods for other providers are never
+        filtered.
       properties:
         id: { type: string }
         name: { type: string }
+        localBrowser:
+          type: boolean
+          description: |
+            Present and true on a non-terminal method whose sign-in may
+            open a browser on the machine that runs NusaShell — every
+            non-terminal method except `chat-gpt-device-code` and
+            api-key-marked methods.
         description: { type: string }
         type:
           type: string
@@ -15055,6 +15077,23 @@ components:
           items: { $ref: "#/components/schemas/AgentAuthMethod" }
         authNeeded: { type: boolean }
         canLogout: { type: boolean }
+        signInPrompt:
+          $ref: "#/components/schemas/AgentSignInPrompt"
+          description: |
+            Present only while a POST authenticate call waits on the
+            agent: the sign-in page the agent asked the owner to open —
+            a URL elicitation, answered `accept` at once. Cleared when
+            that call returns; a newer call replaces it.
+
+    AgentSignInPrompt:
+      type: object
+      required: [url, message]
+      description: |
+        The agent's sign-in page request. `message` carries what the
+        owner must do — for a device code, the code itself.
+      properties:
+        url: { type: string, format: uri }
+        message: { type: string }
 
     AgentUpdate:
       type: object
@@ -15137,7 +15176,10 @@ components:
         candidate definition. `ok` means the harness initialized, needs no
         sign-in, and reported at least one model — the only answer that
         should lead to registration. `authNeeded` with `authMethods` is the
-        "installed but not signed in" state; `error` carries the safe cause
+        "installed but not signed in" state — the agent reported
+        `auth/status` `unauthenticated`, or it has no auth/status
+        capability, the session opened, no model was listed, and it
+        advertises a sign-in method; `error` carries the safe cause
         when the launch or the session failed, or names the empty model
         list.
       properties:

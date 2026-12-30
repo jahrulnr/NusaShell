@@ -490,10 +490,12 @@ func workloadName(cmd *exec.Cmd) string {
 
 // applyScope rewrites cmd to launch inside the lease's boundary — the
 // scope prefix or the workload-exec helper, with the lease's OOM policy
-// — and adds the user-bus environment variable systemd-run --user needs,
-// read from the backend at launch time: the own-cgroup boundary injects
-// nothing. exec.Cmd runs Path, not Args[0], so both are set: Path
-// resolves the launcher, Args carries the full wrapped argv.
+// — and gives it the user-bus environment systemd-run --user needs,
+// read from the backend at launch time: XDG_RUNTIME_DIR is set and the
+// session bus address naming that same bus is removed, so the workload
+// cannot move itself into a scope of its own; the own-cgroup boundary
+// injects nothing. exec.Cmd runs Path, not Args[0], so both are set:
+// Path resolves the launcher, Args carries the full wrapped argv.
 func (l *Lease) applyScope(cmd *exec.Cmd, b scopeBackend) {
 	argv := b.Argv(l.unit, l.oom, cmd.Args)
 	if path, err := system.LookPath(argv[0]); err == nil {
@@ -502,7 +504,7 @@ func (l *Lease) applyScope(cmd *exec.Cmd, b scopeBackend) {
 		cmd.Path = argv[0]
 	}
 	cmd.Args = argv
-	cmd.Env = withRuntimeDir(cmd.Env, b.RuntimeDir())
+	cmd.Env = userBusEnv(cmd.Env, b.RuntimeDir())
 }
 
 // startEventsWatch begins the survives watch: a once-a-second read of
@@ -674,10 +676,13 @@ func endedBySIGKILL(waitErr error) bool {
 	return ok && status.Signaled() && status.Signal() == syscall.SIGKILL
 }
 
-// withRuntimeDir returns env with XDG_RUNTIME_DIR set — the variable
-// systemd-run --user resolves the user bus through, which scrubbed
-// workload environments strip. Other entries pass through untouched.
-func withRuntimeDir(env []string, dir string) []string {
+// userBusEnv is the environment of a workload launched into a systemd user
+// scope. systemd-run finds the user manager through XDG_RUNTIME_DIR. The
+// command must not get DBUS_SESSION_BUS_ADDRESS for that same bus: Chrome
+// reads the variable, asks the manager for a scope of its own, and leaves
+// the workload's limits and cleanup. Other D-Bus clients find the bus
+// through XDG_RUNTIME_DIR. An address that names another bus is kept.
+func userBusEnv(env []string, dir string) []string {
 	if dir == "" {
 		return env
 	}
@@ -685,7 +690,16 @@ func withRuntimeDir(env []string, dir string) []string {
 	if base == nil {
 		base = system.LoginEnviron(os.Environ())
 	}
-	return setEnv(base, "XDG_RUNTIME_DIR", dir)
+	ownBus := "unix:path=" + dir + "/bus"
+	out := make([]string, 0, len(base)+1)
+	for _, kv := range base {
+		if address, ok := strings.CutPrefix(kv, "DBUS_SESSION_BUS_ADDRESS="); ok &&
+			(address == ownBus || strings.HasPrefix(address, ownBus+",")) {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return setEnv(out, "XDG_RUNTIME_DIR", dir)
 }
 
 // setEnv replaces key's value or appends it; exec env is last-wins.

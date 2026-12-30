@@ -115,6 +115,8 @@ NusaShell Desktop releases separately; its notes are in [desktop/CHANGELOG.md](d
 
 ### Fixed
 
+- **You can sign in to Claude and Codex from the first-run page.** A signed-out Claude passed the check and then did not answer, and Codex asked you to sign in with no way to do it. Both now show **Sign in** where you are, and Codex can sign in with a one-time code from a phone or another computer.
+- **Chrome started by a command stays inside NusaShell's limits on Linux.** Chrome moved itself into its own system scope, so the CPU and memory limits did not apply to it and it kept running after the command was cleaned up. It now stays with the command that started it.
 - **Stopping a streaming answer keeps the text that already arrived.** On Anthropic, Gemini, and Responses API streams, a connection closing at the same moment as the stop no longer sometimes discards that partial answer.
 - **An agent no longer thinks you rejected a tool when NusaShell stopped.** Claude Code records a call cut by a restart as "the user rejected this, stop and wait". The next message now tells the agent that NusaShell stopped, that you rejected nothing, and to check the call's effect before running it again. The tool card says **NusaShell restarted** instead of showing that text. Turns cut before this update keep the old card. No migration.
 - **An agent's tool output shows without the ` ``` ` lines around it.** Output stored before this update keeps them. No migration.

@@ -27,7 +27,7 @@ import {
   TRY_AGAIN, CHANGE_KEY, SIGN_IN_AGAIN, PICK_OTHER, CONNECT_OTHER, START,
   UTILITY_LABEL, UTILITY_NOTE, NEXT_LABEL, NEXT,
   KEY_PROVIDERS, providerForKey, priceText, priceLabel,
-  CATALOG_HEADING, CATALOG_SUB, COPY, COPIED, PROBE_BUSY,
+  CATALOG_HEADING, CATALOG_SUB, COPY, COPIED, PROBE_BUSY, SIGN_IN,
 } from '../lib/setup.js';
 import { AgentInstallList, ProbeResult, slotIcon, useAgentConnect } from './agentinstall.js';
 
@@ -185,12 +185,12 @@ export function SetupWizard({ onHold, onDone, resume = null }) {
   const goPick = (pick) => setStep({ id: 'pick', target: pick });
   const goHelloAgent = (agent) => setStep({
     id: 'hello', target: { kind: 'agent', id: agent.id, name: agent.name || agent.id },
-    phase: 'asking', nonce: 0, reply: '', latencyMs: 0, error: '', slow: false,
+    phase: 'asking', nonce: 0, reply: '', latencyMs: 0, error: '', code: '', slow: false,
   });
   const goHelloProvider = (pick, m) => setStep({
     id: 'hello',
     target: { kind: 'provider', pick, modelId: m.id, modelName: m.name || m.id },
-    phase: 'asking', nonce: 0, reply: '', latencyMs: 0, error: '', slow: false,
+    phase: 'asking', nonce: 0, reply: '', latencyMs: 0, error: '', code: '', slow: false,
   });
   const goAcp = () => { onHold(); setStep({ id: 'acp' }); };
   const goConnect = (notice = '') => setStep({ id: 'connect', notice });
@@ -199,7 +199,7 @@ export function SetupWizard({ onHold, onDone, resume = null }) {
   const helloAction = (st, action) => {
     const pick = st.target.pick;
     if (action === 'pick-other') return setStep({ id: 'pick', target: pick });
-    if (action === 'try-again') return setStep({ ...st, phase: 'asking', nonce: (st.nonce || 0) + 1, reply: '', latencyMs: 0, error: '', slow: false });
+    if (action === 'try-again') return setStep({ ...st, phase: 'asking', nonce: (st.nonce || 0) + 1, reply: '', latencyMs: 0, error: '', code: '', slow: false });
     if (action === 'change-key') {
       setKeyForm((x) => ({ ...x, providerId: pick.keyId || 'custom', key: '', manual: true, focusKey: true }));
       return goConnect();
@@ -296,7 +296,7 @@ function ConnectSection({ notice, keyForm, setKeyForm, onHold, onConnectProvider
 // open the catalog/manual AcpStep.
 function FoundSection({ onHold, onAgent, onInstall }) {
   const [det, setDet] = useState({ status: 'loading', list: [], error: '' });
-  const ac = useAgentConnect({ onSaved: onAgent });
+  const ac = useAgentConnect({ onSaved: onAgent, discardAbandoned: true });
 
   const load = async () => {
     setDet((x) => ({ ...x, status: 'loading' }));
@@ -328,7 +328,7 @@ function FoundSection({ onHold, onAgent, onInstall }) {
               onClick=${() => connect(c)}>Connect</${Button}>`}
           </div>
           ${f && f.phase !== 'probing' && html`<div class="px-4 pb-3 flex flex-col gap-2"><${ProbeResult} flow=${f}
-            onCheck=${() => ac.checkAgain(c.id)} onSignIn=${() => ac.openSignIn(c.id)} /></div>`}
+            onCheck=${() => ac.checkAgain(c.id)} onSignIn=${(mid) => ac.signIn(c.id, mid)} onCancel=${() => ac.cancelSignIn(c.id)} /></div>`}
         </div>`;
       })}
     </div>
@@ -514,7 +514,7 @@ export function SignInStep({ providerId, name, onBack, onSignedIn }) {
 }
 
 export function AcpStep({ onBack, onSaved }) {
-  const ac = useAgentConnect({ onSaved });
+  const ac = useAgentConnect({ onSaved, discardAbandoned: true });
   const [manual, setManual] = useState(false);
   const [m, setM] = useState({ name: '', command: '', args: '' });
 
@@ -532,7 +532,7 @@ export function AcpStep({ onBack, onSaved }) {
   return html`<div class="flex flex-col gap-6">
     <${Head} title=${CATALOG_HEADING} sub=${CATALOG_SUB} />
     <${Back} onBack=${onBack} disabled=${probing} />
-    <${AgentInstallList} onSaved=${onSaved} />
+    <${AgentInstallList} onSaved=${onSaved} discardAbandoned />
     ${manual
       ? html`<form noValidate class="flex flex-col gap-3 rounded-xl border border-line bg-panel p-4" onSubmit=${(e) => { e.preventDefault(); if (manualOk && !probing) useManual(); }}>
           <div class="grid sm:grid-cols-2 gap-3">
@@ -547,7 +547,7 @@ export function AcpStep({ onBack, onSaved }) {
             <${TextInput} class="max-sm:h-10" value=${m.name} onInput=${(e) => setM({ ...m, name: e.target.value })} placeholder="My agent" />
           </${Field}>
           ${pm && html`<${ProbeResult} flow=${pm}
-            onCheck=${() => ac.checkAgain('manual')} onSignIn=${() => ac.openSignIn('manual')} />`}
+            onCheck=${() => ac.checkAgain('manual')} onSignIn=${(mid) => ac.signIn('manual', mid)} onCancel=${() => ac.cancelSignIn('manual')} />`}
           <div class="flex justify-end gap-2"><${Button} type="submit" kind="primary" busy=${pm?.phase === 'probing'} disabled=${!manualOk || probing}
             onClick=${(e) => { e.preventDefault(); if (manualOk && !probing) useManual(); }}>${pm?.phase === 'probing' ? PROBE_BUSY : 'Add agent'}</${Button}></div>
         </form>`
@@ -671,6 +671,10 @@ function HelloStep({ step, onUpdate, onBack, onAction, onDone }) {
   const ctrl = useRef(null);
   const updateRef = useRef(onUpdate);
   updateRef.current = onUpdate;
+  // A refused hello on a stored agent offers Sign in through the shared
+  // connect flow — signInStored never saves, so the agent's env and
+  // policy stay the owner's. A finished sign-in retries the hello.
+  const ac = useAgentConnect({ onSaved: () => onAction('try-again'), discardAbandoned: true });
 
   // The ask runs once per target and retry nonce. Leaving or unmounting
   // aborts the request; a late answer from an abandoned one is dropped.
@@ -690,7 +694,7 @@ function HelloStep({ step, onUpdate, onBack, onAction, onDone }) {
     }).catch((e) => {
       clearTimeout(slowTimer);
       if (c.signal.aborted) return;
-      updateRef.current({ phase: 'failed', error: errorText(e), slow: false });
+      updateRef.current({ phase: 'failed', error: errorText(e), code: e?.code || '', slow: false });
     });
     return () => { c.abort(); clearTimeout(slowTimer); };
   }, [askKey]);
@@ -752,20 +756,34 @@ function HelloStep({ step, onUpdate, onBack, onAction, onDone }) {
   if (step.phase === 'failed') {
     const t = target;
     const pick = t.kind === 'agent' ? null : t.pick;
-    const buttons = t.kind === 'agent'
-      ? [['connect-other', CONNECT_OTHER], ['try-again', TRY_AGAIN]]
-      : [
-        [pick.via === 'account' ? 'sign-in-again' : pick.keyId === 'ollama' ? 'connect-other' : 'change-key',
-          pick.via === 'account' ? SIGN_IN_AGAIN : pick.keyId === 'ollama' ? CONNECT_OTHER : CHANGE_KEY],
-        ['pick-other', PICK_OTHER],
-        ['try-again', TRY_AGAIN],
-      ];
+    // A credential refusal on a stored agent gets Sign in in place; the
+    // flow's ProbeResult renders under the buttons while it runs.
+    const credAgent = t.kind === 'agent' && step.code === 'agent_credential';
+    const buttons = credAgent
+      ? [['connect-other', CONNECT_OTHER], ['try-again', TRY_AGAIN], ['agent-sign-in', SIGN_IN]]
+      : t.kind === 'agent'
+        ? [['connect-other', CONNECT_OTHER], ['try-again', TRY_AGAIN]]
+        : [
+          [pick.via === 'account' ? 'sign-in-again' : pick.keyId === 'ollama' ? 'connect-other' : 'change-key',
+            pick.via === 'account' ? SIGN_IN_AGAIN : pick.keyId === 'ollama' ? CONNECT_OTHER : CHANGE_KEY],
+          ['pick-other', PICK_OTHER],
+          ['try-again', TRY_AGAIN],
+        ];
+    const press = (action) => {
+      if (action === 'agent-sign-in') { ac.signInStored('hello', { id: t.id, name }); return; }
+      onAction(action);
+    };
+    const signinFlow = ac.flows.hello || null;
     return html`<div class="flex flex-col gap-6">
       <${Head} title=${failTitle(name)} sub=${FAIL_SUB} />
       <${ErrorBlock} title=${FAIL_DETAIL} message=${step.error} />
       <div class="flex flex-wrap justify-center gap-2">
-        ${buttons.map(([action, label], i) => html`<${Button} key=${action} kind=${i === buttons.length - 1 ? 'primary' : 'default'} class="max-sm:h-10" onClick=${() => onAction(action)}>${label}</${Button}>`)}
+        ${buttons.map(([action, label], i) => html`<${Button} key=${action} kind=${i === buttons.length - 1 ? 'primary' : 'default'} class="max-sm:h-10" onClick=${() => press(action)}>${label}</${Button}>`)}
       </div>
+      ${signinFlow && html`<${ProbeResult} flow=${signinFlow}
+        onCheck=${() => ac.checkAgain('hello')}
+        onSignIn=${(mid) => ac.signIn('hello', mid)}
+        onCancel=${() => ac.cancelSignIn('hello')} />`}
     </div>`;
   }
 

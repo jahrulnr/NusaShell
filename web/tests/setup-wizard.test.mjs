@@ -504,6 +504,67 @@ test('a failed finish save shows the error and stays', async () => {
   unmount(host);
 });
 
+// ---------- agent hello sign-in ----------
+
+// A stored agent whose hello is refused for credentials offers Sign in:
+// the shared flow probes the stored agent (never re-saving it), runs the
+// non-terminal authenticate with its URL prompt, and a clean probe
+// retries the hello by itself.
+test('a refused agent hello offers Sign in and recovers through the stored sign-in flow', async () => {
+  const METHOD = { id: 'chat-gpt-device-code', name: 'Device code', type: 'oauth' };
+  let idProbes = 0;
+  let hellos = 0;
+  let finishAuth;
+  const { host } = mount({ routes: {
+    'GET /api/agents/detect': { data: [{ id: 'fakeagent', name: 'Fake Agent', command: '/bin/fakeagent', args: ['acp'] }] },
+    // /api/agents is a prefix of the status path, so one route dispatches.
+    'GET /api/agents': (call) => (call.url.endsWith('/status')
+      ? { signInPrompt: { url: 'https://example.test/device', message: 'Enter code FAKE-1234' } }
+      : { data: [] }),
+    'POST /api/agents/probe': (call) => {
+      if (call.body?.id === 'fakeagent') {
+        return (++idProbes === 1
+          ? { ok: false, authNeeded: true, authMethods: [METHOD], models: [], error: '' }
+          : { ok: true, authNeeded: false, authMethods: [], models: ['m'], error: '' });
+      }
+      return { ok: true, authNeeded: false, authMethods: [], models: ['m'], error: '' };
+    },
+    'PUT /api/agents/fakeagent': { id: 'fakeagent', name: 'Fake Agent' },
+    'POST /api/agents/fakeagent/authenticate': () => new Promise((res) => { finishAuth = res; }),
+    'POST /api/hello': () => (++hellos === 1
+      ? [401, { code: 'agent_credential', detail: 'Authentication required' }]
+      : { reply: 'Hi there', latencyMs: 42 }),
+  } });
+  try {
+    await until(() => text(host).includes('Fake Agent'), 'the detected agent never showed');
+    const rowBtn = [...host.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Connect' && text(b.closest('div')).includes('Fake Agent'));
+    assert.ok(rowBtn, 'the found row Connect button is missing');
+    rowBtn.dispatchEvent(new Ev('click', { bubbles: true }));
+    await until(() => calls.some((c) => c.method === 'POST' && c.url === '/api/hello'), 'the hello call never fired', 6000);
+    await until(() => text(host).includes('did not answer'), 'the credential failure never showed', 6000);
+    // The agent target with agent_credential gets Sign in as the primary.
+    const signInButtons = buttons(host, 'Sign in');
+    assert.ok(signInButtons.length >= 1, 'Sign in is missing on a credential refusal');
+    assert.ok(signInButtons.at(-1).className.includes('bg-accent'), 'Sign in is not the primary action');
+    signInButtons.at(-1).dispatchEvent(new Ev('click', { bubbles: true }));
+    // signInStored probes the stored agent by id — no second save.
+    await until(() => idProbes === 1, 'the stored-agent probe never ran', 6000);
+    await until(() => text(host).includes('Fake Agent is installed. Sign in to use it.'), 'the sign-in offer never showed', 6000);
+    assert.equal(calls.filter((c) => c.method === 'PUT' && c.url.includes('/api/agents/')).length, 1, 'signInStored saved the agent again');
+    // The single method offers one Sign in; it runs authenticate.
+    const offer = [...host.querySelectorAll('div[role="status"]')].find((d) => text(d).includes('Sign in to use it'));
+    assert.ok(offer, 'the auth offer is missing');
+    button(offer, 'Sign in').dispatchEvent(new Ev('click', { bubbles: true }));
+    await until(() => calls.some((c) => c.method === 'POST' && c.url === '/api/agents/fakeagent/authenticate'), 'authenticate never fired', 6000);
+    await until(() => text(host).includes('Enter code FAKE-1234'), 'the sign-in prompt never showed', 8000);
+    finishAuth();
+    // The clean re-probe finishes the flow and retries the hello itself.
+    await until(() => hellos === 2, 'the hello never retried', 8000);
+    await until(() => text(host).includes('Hi there'), 'the retried hello never answered', 8000);
+    assert.equal(idProbes, 2, `stored-agent probes = ${idProbes}`);
+  } finally { unmount(host); }
+});
+
 // ---------- resume ----------
 
 test('a signed_in resume goes to pick for that provider', async () => {

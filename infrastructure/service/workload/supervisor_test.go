@@ -240,6 +240,100 @@ func TestLeaseApplyWrapsArgvAndEnv(t *testing.T) {
 	}
 }
 
+// A workload launched into a systemd scope loses the session bus address
+// that names that same bus — Chrome would otherwise move itself into a
+// scope of its own — while every other entry, including an address for a
+// different bus, passes through and XDG_RUNTIME_DIR is set.
+func TestUserBusEnvDropsOnlyTheOwnBusAddress(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		env  []string
+		want []string
+	}{
+		{
+			"own bus address",
+			[]string{"PATH=/usr/bin", "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus", "HOME=/home/u"},
+			[]string{"PATH=/usr/bin", "HOME=/home/u", "XDG_RUNTIME_DIR=/run/user/1000"},
+		},
+		{
+			"own bus address with guid",
+			[]string{"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus,guid=abc"},
+			[]string{"XDG_RUNTIME_DIR=/run/user/1000"},
+		},
+		{
+			"another bus address is kept",
+			[]string{"DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/other-bus"},
+			[]string{"DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/other-bus", "XDG_RUNTIME_DIR=/run/user/1000"},
+		},
+		{
+			"a path sharing only the prefix is kept",
+			[]string{"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus2"},
+			[]string{"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus2", "XDG_RUNTIME_DIR=/run/user/1000"},
+		},
+		{
+			"existing runtime dir is replaced",
+			[]string{"XDG_RUNTIME_DIR=/old", "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus"},
+			[]string{"XDG_RUNTIME_DIR=/run/user/1000"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := userBusEnv(tc.env, "/run/user/1000"); !slices.Equal(got, tc.want) {
+				t.Fatalf("userBusEnv = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// dir "" is the own-cgroup boundary: the environment passes through
+// untouched, own-bus address included.
+func TestUserBusEnvEmptyDirReturnsEnvUnchanged(t *testing.T) {
+	env := []string{"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus", "PATH=/usr/bin"}
+	if got := userBusEnv(env, ""); !slices.Equal(got, env) {
+		t.Fatalf("userBusEnv(_, \"\") = %v, want the env unchanged %v", got, env)
+	}
+}
+
+// The returned environment is a new slice: dropping the bus address and
+// setting XDG_RUNTIME_DIR must not rewrite the caller's array.
+func TestUserBusEnvDoesNotMutateItsInput(t *testing.T) {
+	env := []string{"XDG_RUNTIME_DIR=/old", "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus", "KEEP=1"}
+	snapshot := slices.Clone(env)
+	if got := userBusEnv(env, "/run/user/1000"); !slices.Equal(got,
+		[]string{"XDG_RUNTIME_DIR=/run/user/1000", "KEEP=1"}) {
+		t.Fatalf("userBusEnv = %v", got)
+	}
+	if !slices.Equal(env, snapshot) {
+		t.Fatalf("input mutated to %v, want %v", env, snapshot)
+	}
+}
+
+// applyScope is the launch path's contract: the own-bus address is gone
+// from the command's environment while an address for another bus stays.
+func TestLeaseApplyScopeDropsOwnBusAddress(t *testing.T) {
+	b := &fakeBackend{}
+	s := newTestSupervisor(t, b, 1<<20, dservice.WorkloadHard)
+	l, err := s.Lease(dservice.WorkloadEndsWhole)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Finish(nil)
+	cmd := exec.Command("sh", "-c", "echo hi")
+	cmd.Env = []string{
+		"PATH=/usr/bin",
+		"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus",
+		"DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/other-bus",
+	}
+	l.applyScope(cmd, b)
+	if !slices.Contains(cmd.Env, "DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/other-bus") {
+		t.Fatalf("other-bus address dropped: %v", cmd.Env)
+	}
+	for _, kv := range cmd.Env {
+		if strings.HasPrefix(kv, "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus") {
+			t.Fatalf("own-bus address survived applyScope: %v", cmd.Env)
+		}
+	}
+}
+
 func TestEndsWholeKillConfirmedByEvents(t *testing.T) {
 	for _, tc := range []struct {
 		name         string

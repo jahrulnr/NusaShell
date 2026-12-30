@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -103,6 +104,30 @@ func TestClassifyPromptErrorKeepsTheAgentsWords(t *testing.T) {
 			status: 403,
 			code:   "agent_credential",
 			words:  "api key",
+		},
+		{
+			name:   "auth required code",
+			err:    apperror.New(502, "agent turn failed", &acp.RPCError{Code: acp.CodeAuthRequired, Message: "Authentication required"}),
+			class:  apperror.AgentClassCredential,
+			status: 401,
+			code:   "agent_credential",
+			words:  "Authentication required",
+		},
+		{
+			name:   "auth required code nested",
+			err:    apperror.New(502, "agent turn failed", fmt.Errorf("dial: %w", &acp.RPCError{Code: acp.CodeAuthRequired, Message: "sign in to continue"})),
+			class:  apperror.AgentClassCredential,
+			status: 401,
+			code:   "agent_credential",
+			words:  "sign in to continue",
+		},
+		{
+			name:   "auth required code with rate words",
+			err:    apperror.New(502, "agent turn failed", &acp.RPCError{Code: acp.CodeAuthRequired, Message: "rate limit exceeded"}),
+			class:  apperror.AgentClassRateLimited,
+			status: 429,
+			code:   "upstream_error",
+			words:  "rate limit exceeded",
 		},
 		{
 			name:   "uncoded forbidden rpc",

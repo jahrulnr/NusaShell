@@ -643,18 +643,29 @@ type AuthMethod struct {
 	Type        string             `json:"type,omitempty"`
 	Command     []string           `json:"command,omitempty"`
 	Env         *map[string]string `json:"env,omitempty"`
+	// LocalBrowser says signing in may open a browser on the machine that
+	// runs NusaShell.
+	LocalBrowser bool `json:"localBrowser,omitempty"`
+}
+
+// SignInPrompt is where an agent's in-flight sign-in sends the owner: a
+// URL to open and the message that goes with it.
+type SignInPrompt struct {
+	URL     string `json:"url"`
+	Message string `json:"message"`
 }
 
 // Status is the agent process as the settings page shows it.
 type Status struct {
-	State       string       `json:"state"`
-	PID         int          `json:"pid,omitempty"`
-	UptimeMs    int64        `json:"uptimeMs,omitempty"`
-	LastError   string       `json:"lastError,omitempty"`
-	Logs        []string     `json:"logs"`
-	AuthMethods []AuthMethod `json:"authMethods"`
-	AuthNeeded  bool         `json:"authNeeded,omitempty"`
-	CanLogout   bool         `json:"canLogout,omitempty"`
+	State        string        `json:"state"`
+	PID          int           `json:"pid,omitempty"`
+	UptimeMs     int64         `json:"uptimeMs,omitempty"`
+	LastError    string        `json:"lastError,omitempty"`
+	Logs         []string      `json:"logs"`
+	AuthMethods  []AuthMethod  `json:"authMethods"`
+	AuthNeeded   bool          `json:"authNeeded,omitempty"`
+	CanLogout    bool          `json:"canLogout,omitempty"`
+	SignInPrompt *SignInPrompt `json:"signInPrompt,omitempty"`
 }
 
 // Status reports the agent's process without starting it.
@@ -668,6 +679,9 @@ func (app *AgentApp) Status(ctx context.Context, id string) (Status, error) {
 	st := app.runtime.Status(id)
 	out := Status{State: string(st.State), PID: st.PID, UptimeMs: st.Uptime.Milliseconds(), LastError: st.LastError,
 		Logs: st.Logs, AuthNeeded: st.AuthNeeded, CanLogout: st.CanLogout, AuthMethods: []AuthMethod{}}
+	if st.SignInPrompt != nil {
+		out.SignInPrompt = &SignInPrompt{URL: st.SignInPrompt.URL, Message: st.SignInPrompt.Message}
+	}
 	if out.Logs == nil {
 		out.Logs = []string{}
 	}
@@ -680,7 +694,7 @@ func (app *AgentApp) Status(ctx context.Context, id string) (Status, error) {
 // authMethodView is the wire method as the API carries it: a terminal
 // method's env rides along for the owner's approval screen.
 func authMethodView(m dservice.AgentAuthMethod) AuthMethod {
-	am := AuthMethod{ID: m.ID, Name: m.Name, Description: m.Description, Type: m.Type, Command: m.Command}
+	am := AuthMethod{ID: m.ID, Name: m.Name, Description: m.Description, Type: m.Type, Command: m.Command, LocalBrowser: m.LocalBrowser}
 	if m.Type == "terminal" {
 		env := m.Env
 		if env == nil {

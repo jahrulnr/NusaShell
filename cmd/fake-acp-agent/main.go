@@ -92,6 +92,9 @@ type server struct {
 	// clientCaps is the clientCapabilities object of the latest initialize —
 	// agents gate offered options on what the client says it understands.
 	clientCaps map[string]any
+	// authCancels are the done channels of in-flight authenticate calls,
+	// keyed by the request's raw JSON id — $/cancel_request closes them.
+	authCancels map[string]chan struct{}
 	// spamOnce starts the FAKE_ACP_UPDATE_SPAM reporter once per process.
 	spamOnce sync.Once
 }
@@ -149,6 +152,7 @@ func main() {
 		legacy:       os.Getenv("FAKE_ACP_MODES") == "legacy",
 		openSessions: map[string]bool{},
 		sessionDirs:  map[string][]string{},
+		authCancels:  map[string]chan struct{}{},
 	}
 	if os.Getenv("FAKE_ACP_GROUP_MODELS") == "1" {
 		// The #285 design-B surface: bracketed model ids whose keys the
@@ -202,6 +206,15 @@ func main() {
 		// cancel always targets the prompt written before it.
 		switch msg.Method {
 		case "session/prompt":
+			if os.Getenv("FAKE_ACP_AUTH") == "1" && os.Getenv("FAKE_ACP_AUTH_OPEN") == "1" {
+				s.mu.Lock()
+				authed := s.authed
+				s.mu.Unlock()
+				if !authed {
+					s.write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "error": map[string]any{"code": -32000, "message": "Authentication required"}})
+					break
+				}
+			}
 			if os.Getenv("FAKE_ACP_MIDTURN") == "1" && s.isBusy() {
 				go s.steerPrompt(msg)
 				break
@@ -211,6 +224,8 @@ func main() {
 			s.startPrompt(msg, cancel)
 		case "session/cancel":
 			s.closeCancel()
+		case "$/cancel_request":
+			s.cancelRequest(msg)
 		default:
 			go s.handle(msg)
 		}
@@ -329,6 +344,20 @@ func (s *server) handle(msg message) {
 				map[string]any{"id": "fake-terminal", "name": "Terminal login", "type": "terminal", "args": []string{"--login"}},
 			}
 			authCaps["logout"] = map[string]any{}
+			if os.Getenv("FAKE_ACP_AUTH_DEVICE") == "1" && elicitationURL(s.clientCaps) {
+				auths = append(auths, map[string]any{"id": "chat-gpt-device-code", "name": "Fake device code"})
+			}
+			if os.Getenv("FAKE_ACP_AUTH_APIKEY") == "1" {
+				auths = append(auths,
+					map[string]any{"id": "api-key-openai", "name": "OpenAI API key",
+						"_meta": map[string]any{"api-key": map[string]any{"provider": "openai"}}},
+					map[string]any{"id": "api-key-google", "name": "Google API key",
+						"_meta": map[string]any{"api-key": map[string]any{"provider": "google"}}},
+				)
+			}
+		}
+		if os.Getenv("FAKE_ACP_AUTH_STATUS") == "1" {
+			authCaps["status"] = map[string]any{}
 		}
 		if quotaEnabled() {
 			caps["quota"] = map[string]any{}
@@ -341,6 +370,14 @@ func (s *server) handle(msg message) {
 			"agentInfo":         map[string]any{"name": "fake-acp", "title": "Fake ACP Agent", "version": "0.1.0"},
 		})
 	case "authenticate":
+		var authReq struct {
+			MethodID string `json:"methodId"`
+		}
+		_ = json.Unmarshal(msg.Params, &authReq)
+		if authReq.MethodID == "chat-gpt-device-code" && os.Getenv("FAKE_ACP_AUTH_DEVICE") == "1" {
+			s.deviceSignIn(msg)
+			return
+		}
 		s.mu.Lock()
 		s.authed = true
 		s.mu.Unlock()
@@ -356,7 +393,7 @@ func (s *server) handle(msg message) {
 		s.mu.Lock()
 		authed := s.authed
 		s.mu.Unlock()
-		if os.Getenv("FAKE_ACP_AUTH") == "1" && !authed {
+		if os.Getenv("FAKE_ACP_AUTH") == "1" && !authed && os.Getenv("FAKE_ACP_AUTH_OPEN") != "1" {
 			fmt.Fprintln(os.Stderr, "fake-acp: refusing session/new, not signed in")
 			s.write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "error": map[string]any{"code": -32000, "message": "Authentication required"}})
 			return
@@ -586,6 +623,14 @@ func (s *server) handle(msg message) {
 		}
 		s.respond(msg.ID, remembered)
 	case "auth/status":
+		if os.Getenv("FAKE_ACP_AUTH_STATUS_ERR") == "1" {
+			s.write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "error": map[string]any{"code": -32603, "message": "auth status unavailable"}})
+			return
+		}
+		if state := strings.TrimSpace(os.Getenv("FAKE_ACP_AUTH_STATE")); state != "" {
+			s.respond(msg.ID, map[string]any{"state": state})
+			return
+		}
 		s.mu.Lock()
 		authed := s.authed
 		s.mu.Unlock()
@@ -627,7 +672,25 @@ func quotaAnswer() json.RawMessage {
 	return json.RawMessage(`{"pools":[]}`)
 }
 
+// configOptions is the session's option list minus its model surface when
+// FAKE_ACP_NO_MODELS=1 — the signed-out shape of an agent that opens a
+// session but offers nothing to pick.
 func (s *server) configOptions() []any {
+	options := s.configOptionsAll()
+	if os.Getenv("FAKE_ACP_NO_MODELS") != "1" {
+		return options
+	}
+	kept := options[:0]
+	for _, o := range options {
+		if m, ok := o.(map[string]any); ok && m["category"] == "model" {
+			continue
+		}
+		kept = append(kept, o)
+	}
+	return kept
+}
+
+func (s *server) configOptionsAll() []any {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// A boolean option exists so the client's non-select path is exercised:
@@ -1481,6 +1544,12 @@ func (s *server) callClient(method string, params any) json.RawMessage {
 
 // callClientWait is callClient for a request a person answers.
 func (s *server) callClientWait(method string, params any, wait time.Duration) json.RawMessage {
+	return s.callClientWaitDone(method, params, wait, nil)
+}
+
+// callClientWaitDone is callClientWait that also ends early when done
+// closes — the sign-in's $/cancel_request channel.
+func (s *server) callClientWaitDone(method string, params any, wait time.Duration, done <-chan struct{}) json.RawMessage {
 	s.mu.Lock()
 	s.nextID++
 	id := s.nextID
@@ -1491,9 +1560,99 @@ func (s *server) callClientWait(method string, params any, wait time.Duration) j
 	select {
 	case result := <-ch:
 		return result
+	case <-done:
+		return nil
 	case <-time.After(wait):
 		return nil
 	}
+}
+
+// elicitationURL reports whether the client's initialize advertised
+// elicitation url mode — the device-code sign-in only exists then.
+func elicitationURL(caps map[string]any) bool {
+	elic, _ := caps["elicitation"].(map[string]any)
+	v, ok := elic["url"]
+	return ok && v != nil
+}
+
+// armAuthCancel registers a done channel for the authenticate request id
+// so a $/cancel_request can end its sign-in waits.
+func (s *server) armAuthCancel(key string) chan struct{} {
+	done := make(chan struct{})
+	s.mu.Lock()
+	s.authCancels[key] = done
+	s.mu.Unlock()
+	return done
+}
+
+func (s *server) disarmAuthCancel(key string) {
+	s.mu.Lock()
+	delete(s.authCancels, key)
+	s.mu.Unlock()
+}
+
+// cancelRequest closes the done channel of an in-flight authenticate whose
+// raw request id the notification names.
+func (s *server) cancelRequest(msg message) {
+	var p struct {
+		RequestID json.RawMessage `json:"requestId"`
+	}
+	if json.Unmarshal(msg.Params, &p) != nil || len(p.RequestID) == 0 {
+		return
+	}
+	s.mu.Lock()
+	done := s.authCancels[string(p.RequestID)]
+	delete(s.authCancels, string(p.RequestID))
+	s.mu.Unlock()
+	if done != nil {
+		close(done)
+	}
+}
+
+// deviceSignIn runs the FAKE_ACP_AUTH_DEVICE sign-in: a sessionless url
+// elicitation tied to this authenticate request hands the owner the device
+// page, the accept is awaited, then FAKE_ACP_AUTH_DEVICE_DELAY (default
+// 3s) passes before the sign-in lands — a $/cancel_request during either
+// wait ends it unsigned.
+func (s *server) deviceSignIn(msg message) {
+	done := s.armAuthCancel(string(msg.ID))
+	defer s.disarmAuthCancel(string(msg.ID))
+	deviceURL := os.Getenv("FAKE_ACP_AUTH_DEVICE_URL")
+	if deviceURL == "" {
+		deviceURL = "https://example.test/device"
+	}
+	raw := s.callClientWaitDone("elicitation/create", map[string]any{
+		"mode":          "url",
+		"requestId":     msg.ID,
+		"elicitationId": "fake-device",
+		"url":           deviceURL,
+		"message":       "Enter code FAKE-1234",
+	}, 10*time.Minute, done)
+	var answer struct {
+		Action string `json:"action"`
+	}
+	_ = json.Unmarshal(raw, &answer)
+	if raw == nil || answer.Action != "accept" {
+		s.write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "error": map[string]any{"code": -32603, "message": "device sign-in was not accepted"}})
+		return
+	}
+	delay := 3 * time.Second
+	if d, err := time.ParseDuration(strings.TrimSpace(os.Getenv("FAKE_ACP_AUTH_DEVICE_DELAY"))); err == nil && d > 0 {
+		delay = d
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-done:
+		s.write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "error": map[string]any{"code": -32800, "message": "request cancelled"}})
+		return
+	}
+	s.mu.Lock()
+	s.authed = true
+	s.mu.Unlock()
+	fmt.Fprintln(os.Stderr, "fake-acp: signed in")
+	s.respond(msg.ID, map[string]any{})
 }
 
 func (s *server) askPermission(sessionID string, tool fakeTool) string {

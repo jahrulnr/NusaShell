@@ -9,7 +9,8 @@ import { loadAgents, loadAgentModels, loadUsage, navigate, agentOptionList } fro
 import { Icon } from './icons.js';
 import { Button, Card, Dialog, ErrorBlock, Field, Section, Select, Spinner, TextArea, TextInput, Toggle, TabIntro } from './ui.js';
 import { SignInPanel, METHOD_GONE } from './agentsignin.js';
-import { AgentInstallList } from './agentinstall.js';
+import { AgentInstallList, SignInWaiting } from './agentinstall.js';
+import { LOCAL_BROWSER_HINT } from '../lib/setup.js';
 import { DefaultOptions } from './agent-options.js';
 
 
@@ -358,6 +359,8 @@ function AgentRuntime({ id }) {
   const [elapsed, setElapsed] = useState(0);
   const [busy, setBusy] = useState('');
   const [signIn, setSignIn] = useState(null);
+  const [signing, setSigning] = useState('');
+  const authCtrl = useRef(null);
   const [showCmd, setShowCmd] = useState('');
   const [logsOpen, setLogsOpen] = useState(false);
   const logRef = useRef();
@@ -410,6 +413,27 @@ function AgentRuntime({ id }) {
     }
     setSignIn(live);
   };
+  // A non-terminal sign-in runs authenticate in flight — a device code
+  // or a browser flow can take minutes — while the status poll already
+  // running feeds SignInWaiting its URL prompt. Cancel aborts the
+  // request; an abort is not an error.
+  const authenticate = (m) => {
+    const ctrl = new AbortController();
+    authCtrl.current = ctrl;
+    setSigning(m.id);
+    setBusy('auth:' + m.id);
+    api.authenticateAgent(id, m.id, { signal: ctrl.signal }).then(() => {
+      toast('Signed in.');
+    }).catch((e) => {
+      if (!ctrl.signal.aborted) toast(errorText(e), 'error');
+    }).finally(() => {
+      if (authCtrl.current === ctrl) authCtrl.current = null;
+      setSigning('');
+      setBusy('');
+      load();
+    });
+  };
+  const cancelAuth = () => authCtrl.current?.abort();
 
   if (st.status === 'loading') {
     return html`<div class="mt-5 flex flex-col gap-2" aria-busy="true">
@@ -454,10 +478,14 @@ function AgentRuntime({ id }) {
             </div>`}
           </div>`
         : html`<div key=${m.id} class="flex items-center gap-3">
-            <div class="flex-1 min-w-0">${m.name}${m.description && html`<div class="text-xs text-faint">${m.description}</div>`}</div>
+            <div class="flex-1 min-w-0">${m.name}${m.description && html`<div class="text-xs text-faint">${m.description}</div>`}${m.localBrowser && html`<div class="text-xs text-faint">${LOCAL_BROWSER_HINT}</div>`}</div>
             <${Button} busy=${busy === 'auth:' + m.id} disabled=${!!busy}
-              onClick=${() => run('auth:' + m.id, () => api.authenticateAgent(id, m.id), 'Signed in.')}>Sign in</${Button}>
+              onClick=${() => authenticate(m)}>Sign in</${Button}>
           </div>`)}
+      ${signing && html`<${SignInWaiting}
+        method=${d.authMethods.find((x) => x.id === signing) || null}
+        prompt=${d.signInPrompt || null}
+        onCancel=${cancelAuth} />`}
     </div>`}
     ${signIn && html`<${SignInPanel} id=${id} method=${signIn}
       onClose=${() => setSignIn(null)}
