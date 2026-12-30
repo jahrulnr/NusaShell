@@ -277,12 +277,10 @@ function FusionEditor({ fusion }) {
       <details class="rounded-xl bg-raised px-4 py-3 text-xs text-muted">
         <summary class="cursor-pointer select-none text-xs font-medium text-fg">How a fusion works</summary>
         <div class="flex flex-col gap-1 mt-2">
-          <span>The lead gets the <code class="font-mono">sidekick</code>, <code class="font-mono">sidekick_wait</code>, <code class="font-mono">sidekick_answer</code>, and <code class="font-mono">sidekick_stop</code> tools — an agent lead through NusaShell's <code class="font-mono">fusion</code> MCP server, attached only while the thread runs this fusion.</span>
-          <span>The first handoff opens the sidekick thread; later ones continue it. It stays out of the thread list — open it from the Sidekick row above the lead's composer, which also says whether it is working.</span>
-          <span>A permission the sidekick asks for waits in the sidekick thread — the lead tells you when one does. A question the sidekick asks goes to the lead: it answers what is within its brief and brings you what needs your decision. You can also answer in the sidekick thread.</span>
-          <span>With a critic, the lead also gets the <code class="font-mono">critic</code>, <code class="font-mono">critic_wait</code>, and <code class="font-mono">critic_answer</code> tools. It asks for a review before the work starts and before it tells you the work is done; small changes skip both. The critic works in a thread of its own: open it from the Critic row above the lead's composer. If a review fails, the lead goes on and tells you.</span>
-          <span>The critic is told to review only and to remove any test file it wrote. NusaShell does not enforce it: an agent's own Mode option can.</span>
-          <span>Each side runs with the options set here; the thread's model picker shows them but does not change them.</span>
+          <span>The lead coordinates the work and hands tasks to its sidekick. The sidekick keeps its context between tasks and works in the same folders.</span>
+          <span>You can open the sidekick's thread from the Sidekick row above the lead's composer. The row also shows whether it is working.</span>
+          <span>When the sidekick or critic needs your permission, answer in its thread. The lead answers their questions when it can and brings decisions to you when needed. You can also answer questions in their threads.</span>
+          <span>If you add a critic, it reviews the plan and the finished work and reports its findings to the lead. Small changes may skip review. Open its thread from the Critic row above the composer. If a review fails, the lead continues and tells you.</span>
         </div>
       </details>
 

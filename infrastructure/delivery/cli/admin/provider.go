@@ -493,18 +493,20 @@ const providerModelUsage = `Usage: nusashell provider model <subcommand> [flags]
                                          clear its usable context window
 
 set flags:
-  --type <type>                  set what the model does: text, embedding,
-                                 image, video, speech, transcription, audio,
-                                 music, rerank, decision, or realtime
+  --type <type>                  set what the model does: text, text-speech,
+                                 embedding, image, video, speech,
+                                 transcription, audio, music, rerank,
+                                 decision, or realtime
   --usable-window <tokens>    set the model's usable context window
   --clear-usable-window       clear the override
 `
 
 const providerModelSetUsage = `Usage: nusashell provider model set <provider-id> <model-id> [flags]
 
-  --type <type>               set what the model does: text, embedding,
-                              image, video, speech, transcription, audio,
-                              music, rerank, decision, or realtime
+  --type <type>               set what the model does: text, text-speech,
+                              embedding, image, video, speech,
+                              transcription, audio, music, rerank, decision,
+                              or realtime
   --usable-window <tokens>    set the model's usable context window — the
                               total compaction may budget, below contextWindow
   --clear-usable-window       clear the override
@@ -587,7 +589,7 @@ func providerModelSet(b *Boot, args []string, stdout, stderr io.Writer) int {
 		var ok bool
 		modelType, ok = enum.ParseModelType(*typeFlag)
 		if !ok {
-			fmt.Fprintf(stderr, "nusashell: unknown model type %q — use text, embedding, image, video, speech, transcription, audio, music, rerank, decision, or realtime\n", *typeFlag)
+			fmt.Fprintf(stderr, "nusashell: unknown model type %q — use text, text-speech, embedding, image, video, speech, transcription, audio, music, rerank, decision, or realtime\n", *typeFlag)
 			return 2
 		}
 	}

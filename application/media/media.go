@@ -576,6 +576,10 @@ func (a *App) Capabilities(ctx context.Context, providerID, modelID string, refr
 	// for a model that declares nothing.
 	var media enum.ModelType
 	switch t := model.ModelType(); {
+	case t == enum.ModelTypeTextSpeech:
+		// A chat model that also serves the speech wire: its media
+		// surface is speech's.
+		media = enum.ModelTypeSpeech
 	case t == enum.ModelTypeImage, t == enum.ModelTypeVideo, t == enum.ModelTypeSpeech, t == enum.ModelTypeTranscription, t == enum.ModelTypeMusic:
 		media = t
 	case t == "" && slices.Contains(model.OutputModalities(), enum.ModalityImage):

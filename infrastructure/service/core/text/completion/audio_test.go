@@ -241,21 +241,38 @@ func TestChatAudioOpenRouterStream(t *testing.T) {
 	}
 }
 
-func TestChatAudioRefusedOnUnknownHost(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		t.Error("request reached the provider — refusal must happen before send")
-	}))
-	defer srv.Close()
-	svc := audioService(t, srv)
-	prov := audioProvider(t, "https://api.deepseek.com", false)
+func TestChatAudioPlainTextOnUnknownHost(t *testing.T) {
+	var sent map[string]json.RawMessage
+	svc, prov, _ := newService(t, false, func(w http.ResponseWriter, r *http.Request) {
+		json.NewDecoder(r.Body).Decode(&sent)
+		json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{"index": 0, "finish_reason": "stop",
+				"message": map[string]any{"role": "assistant", "content": "hello"}}},
+			"usage": map[string]any{"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+		})
+	})
 
+	// The test server is the endpoint: an unknown host with no verified
+	// chat-audio surface, so the audio-capable model chats in plain text.
 	conv := audioConv(t)
-	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", audioModel(t), nil)
+	ev, h := events()
+	reply, err := svc.Send(t.Context(), conv, prov, "sk-test", "", audioModel(t), h)
 	conv.ApplyReply(reply)
-	if err == nil {
-		t.Fatal("expected refusal")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if ae, ok := err.(interface{ StatusCode() int }); !ok || ae.StatusCode() != 400 {
-		t.Fatalf("err = %v, want 400", err)
+
+	for _, k := range []string{"audio", "modalities"} {
+		if v, ok := sent[k]; ok {
+			t.Fatalf("request carried %q: %s", k, v)
+		}
+	}
+	for _, e := range *ev {
+		if e.Kind() == enum.TurnEventMedia {
+			t.Fatal("media event on a plain text reply")
+		}
+	}
+	if conv.Last().Content() != "hello" {
+		t.Fatalf("content = %q", conv.Last().Content())
 	}
 }

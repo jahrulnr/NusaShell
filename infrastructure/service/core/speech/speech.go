@@ -145,6 +145,13 @@ func (s *Service) Speak(ctx context.Context, prov *aggregate.Provider, key strin
 	if voice == "" && enum.OpenAI.MatchesEndpoint(prov.Endpoint()) {
 		voice = openAIVoice
 	}
+	// A text-speech model's speech leg is the provider's dedicated
+	// endpoint, which local servers (llama.cpp) answer only in wav/pcm;
+	// every other type keeps the mp3 ask.
+	format := "mp3"
+	if model.ModelType() == enum.ModelTypeTextSpeech {
+		format = "wav"
+	}
 	body, err := coremedia.JSON(struct {
 		Model          string   `json:"model"`
 		Input          string   `json:"input"`
@@ -152,7 +159,7 @@ func (s *Service) Speak(ctx context.Context, prov *aggregate.Provider, key strin
 		Instructions   string   `json:"instructions,omitempty"`
 		Speed          *float64 `json:"speed,omitempty"`
 		ResponseFormat string   `json:"response_format"`
-	}{model.ID(), req.Text, voice, req.Instructions, req.Speed, "mp3"})
+	}{model.ID(), req.Text, voice, req.Instructions, req.Speed, format})
 	if err != nil {
 		return dservice.Media{}, err
 	}

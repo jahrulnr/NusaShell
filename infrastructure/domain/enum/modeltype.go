@@ -1,11 +1,13 @@
 package enum
 
-// ModelType is the kind of model a provider's catalog declares. Only text
-// models serve a chat turn — see entity.Model.ServesChat.
+// ModelType is the kind of model a provider's catalog declares. Only the
+// chat kinds — text and text-speech — serve a chat turn; see
+// entity.Model.ServesChat.
 type ModelType string
 
 const (
 	ModelTypeText          ModelType = "text"
+	ModelTypeTextSpeech    ModelType = "text-speech" // text chat plus the provider's speech endpoint
 	ModelTypeEmbedding     ModelType = "embedding"
 	ModelTypeVideo         ModelType = "video"         // text/image/sound to video
 	ModelTypeImage         ModelType = "image"         // text/image to image
@@ -37,7 +39,7 @@ func (t ModelType) PerItemBilled() bool {
 
 func ParseModelType(v string) (ModelType, bool) {
 	switch t := ModelType(v); t {
-	case ModelTypeText, ModelTypeEmbedding, ModelTypeVideo, ModelTypeImage,
+	case ModelTypeText, ModelTypeTextSpeech, ModelTypeEmbedding, ModelTypeVideo, ModelTypeImage,
 		ModelTypeSpeech, ModelTypeTranscription, ModelTypeAudio, ModelTypeMusic,
 		ModelTypeRerank, ModelTypeDecision, ModelTypeRealtime:
 		return t, true

@@ -7,15 +7,34 @@ import { createLru } from './lru.js';
 import { api, errorText } from './api.js';
 import { emit } from './store.js';
 
+// acceptsInput is the client half of entity.Model.AcceptsInput: a model
+// whose catalog declared no input modalities fails open — the provider
+// stays the final validator.
+export const acceptsInput = (model, modality) => {
+  const inputs = model?.inputModalities || [];
+  return !inputs.length || inputs.includes(modality);
+};
+
+// acceptsOutput is the client half of entity.Model.AcceptsOutput, with
+// the same fail-open rule as acceptsInput.
+export const acceptsOutput = (model, modality) => {
+  const outputs = model?.outputModalities || [];
+  return !outputs.length || outputs.includes(modality);
+};
+
 // studioModelServes is the strict positive-evidence read of whether a
 // catalog model may serve a studio kind — the client half of the server's
 // ServesType: a declared modelType decides outright (a wrong one vetoes
-// even promising modalities), and an undeclared one serves image or video
+// even promising modalities), except that text-speech also serves speech
+// while it takes text input, and an undeclared one serves image or video
 // only through declared output modalities. Nothing is inferred from names,
 // and audio output never implies speech or music.
 export function studioModelServes(model, kind) {
   if (!model || !['image', 'video', 'speech', 'music'].includes(kind)) return false;
-  if (model.modelType) return model.modelType === kind;
+  if (model.modelType) {
+    if (model.modelType === 'text-speech') return kind === 'speech' && acceptsInput(model, 'text');
+    return model.modelType === kind;
+  }
   const outputs = model.outputModalities || [];
   return (kind === 'image' || kind === 'video') && outputs.includes(kind);
 }

@@ -28,6 +28,19 @@ it binds every change here. Read it before editing.
 - A refused send keeps the owner's draft; only an accepted one spends it
   (README, *Behavior*).
 
+## Language and audience
+
+For UI copy, onboarding, help, and product explanations, use business
+language: explain what a feature does, its roles and flow, the user's choices,
+and their consequences. Omit internal tool names, code locations, and
+implementation mechanics unless the user's task requires them. Keep the
+explanation accurate and detailed enough for the user's decisions; technical
+terms are appropriate when they serve the intended audience.
+
+Code, technical documentation, prompts, tool and skill descriptions, and
+communication between developers and agents may use the precise technical
+detail needed for the work.
+
 ## Data growth
 
 Design every collection for the install after a year of use, not the first

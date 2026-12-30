@@ -328,6 +328,14 @@ func TestModelServesType(t *testing.T) {
 		{"declared audio does not serve music", typed(enum.ModelTypeAudio, text, audio), enum.ModelTypeMusic, false},
 		{"untyped audio output never serves music", typed("", text, audio), enum.ModelTypeMusic, false},
 		{"undeclared everything never serves music", typed("", nil, nil), enum.ModelTypeMusic, false},
+		{"text-speech serves chat", typed(enum.ModelTypeTextSpeech, text, []enum.Modality{enum.ModalityText, enum.ModalityAudio}), enum.ModelTypeText, true},
+		{"text-speech serves speech", typed(enum.ModelTypeTextSpeech, text, []enum.Modality{enum.ModalityText, enum.ModalityAudio}), enum.ModelTypeSpeech, true},
+		{"text-speech serves its own kind", typed(enum.ModelTypeTextSpeech, text, nil), enum.ModelTypeTextSpeech, true},
+		{"text-speech without text input serves no chat", typed(enum.ModelTypeTextSpeech, audio, []enum.Modality{enum.ModalityText, enum.ModalityAudio}), enum.ModelTypeText, false},
+		{"text-speech without text input serves no speech", typed(enum.ModelTypeTextSpeech, audio, []enum.Modality{enum.ModalityText, enum.ModalityAudio}), enum.ModelTypeSpeech, false},
+		{"text-speech serves no image", typed(enum.ModelTypeTextSpeech, text, nil), enum.ModelTypeImage, false},
+		{"text model with audio output serves no speech", typed(enum.ModelTypeText, text, []enum.Modality{enum.ModalityText, enum.ModalityAudio}), enum.ModelTypeSpeech, false},
+		{"speech model serves no chat", typed(enum.ModelTypeSpeech, text, audio), enum.ModelTypeText, false},
 	} {
 		if got := tc.m.ServesType(tc.t); got != tc.want {
 			t.Errorf("%s: ServesType(%s) = %v, want %v", tc.name, tc.t, got, tc.want)

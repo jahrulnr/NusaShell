@@ -10,6 +10,7 @@ import { readingConsent, rolePatch, offlineRolePatch, setReadingConsent, setRole
 import { offlineSnapshot, subscribeOffline, loadOffline } from '../lib/offline.js';
 import { applyModelSettings, loadAgentModels, loadFusions, setProviderModelOptions, navigate } from '../lib/chat.js';
 import { modelPresets, presetHref } from '../lib/modelpresets.js';
+import { acceptsInput, acceptsOutput } from '../lib/studio-capabilities.js';
 import { ACP_CONTACT_DETAIL, ACP_CONTACT_RISK, ROLE_OFF } from '../lib/disclosures.js';
 import { Icon } from './icons.js';
 import { Button, Checkbox, cx, Disclosure, ErrorBlock, PageHeader, Popover, Select, Spinner, TabIntro, Tabs, Toggle, usePopoverTrigger } from './ui.js';
@@ -23,13 +24,13 @@ import { OfflineSpeech, OfflineVoice } from './offline.js';
 // someone says otherwise; every other role takes only the models typed for
 // it, so an embedding picker never offers a chat model.
 export const ROLES = [
-  { id: 'threads', tab: 'text', icon: 'plus', title: 'New threads', agents: true, effort: true, kinds: ['text'], fusions: true,
+  { id: 'threads', tab: 'text', icon: 'plus', title: 'New threads', agents: true, effort: true, kinds: ['text', 'text-speech'], fusions: true,
     desc: 'What a new thread starts on, on every device.',
     none: 'The last one picked in this browser' },
-  { id: 'chat', tab: 'text', icon: 'message', title: 'Chat channels', agents: true, effort: true, kinds: ['text'],
+  { id: 'chat', tab: 'text', icon: 'message', title: 'Chat channels', agents: true, effort: true, kinds: ['text', 'text-speech'],
     desc: 'Answers your WhatsApp and Telegram chats.',
     none: 'Automatic · first agent, then first provider' },
-  { id: 'utility', tab: 'text', icon: 'spark', title: 'Utility', agents: true, kinds: ['text'],
+  { id: 'utility', tab: 'text', icon: 'spark', title: 'Utility', agents: true, kinds: ['text', 'text-speech'],
     desc: 'Names threads, drafts commit messages, and suggests memories. A fast, cheap model is enough.',
     none: 'Off' },
   { id: 'guard', tab: 'text', icon: 'shield', title: 'Guard', kinds: ['decision'],
@@ -44,14 +45,14 @@ export const ROLES = [
   // Vision reads an image for a thread whose own model cannot see it. Assigning
   // it sends nothing: media.reading_consent is the switch that decides whether
   // a file may leave the app at all.
-  { id: 'vision', tab: 'text', icon: 'eye', title: 'Vision', kinds: ['text'], needs: 'image',
+  { id: 'vision', tab: 'text', icon: 'eye', title: 'Vision', kinds: ['text', 'text-speech'], needs: 'image',
     desc: 'Describes images and video for a model that cannot see them.',
     none: 'Off' },
   { id: 'image', options: true, tab: 'image', icon: 'image', title: 'Image', kinds: ['image'],
     desc: 'Makes images from text, or from text and images.', none: 'Off' },
   { id: 'video', options: true, tab: 'video', icon: 'video', title: 'Video', kinds: ['video'],
     desc: 'Makes video from text, images, or sound.', none: 'Off' },
-  { id: 'speech', options: true, tab: 'audio', icon: 'volume', title: 'Speech', kinds: ['speech'],
+  { id: 'speech', options: true, tab: 'audio', icon: 'volume', title: 'Speech', kinds: ['speech', 'text-speech'],
     offline: { kind: 'tts', select: 'media.tts_offline_voice' },
     desc: 'Reads text aloud.', none: 'Off' },
   { id: 'transcription', options: true, tab: 'audio', icon: 'mic', title: 'Speech to text', kinds: ['transcription'],
@@ -203,9 +204,17 @@ const roleModelLabel = (m) => {
 function roleFits(role, m) {
   // An agent-bound role never offers a model the server marked unlisted.
   if (role.agents && m.listed === false) return false;
+  const kind = KIND(m);
+  // text-speech declares chat plus the speech wire; both legs need text
+  // input — the server's ServesChat/ServesType rule. An undeclared input
+  // list fails open.
+  if (kind === 'text-speech' && !acceptsInput(m, 'text')) return false;
   const text = role.kinds.includes('text');
-  const kind = role.kinds.includes(KIND(m)) || (text && !KIND(m));
-  if (!kind) return false;
+  const fits = role.kinds.includes(kind) || (text && !kind);
+  if (!fits) return false;
+  // The chat leg of text-speech also needs text output — ServesChat's
+  // output check; the speech leg needs text input alone.
+  if (kind === 'text-speech' && text && !acceptsOutput(m, 'text')) return false;
   return !role.needs || (m.inputModalities || []).includes(role.needs);
 }
 

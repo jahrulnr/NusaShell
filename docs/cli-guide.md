@@ -632,8 +632,10 @@ nusashell provider model set ollama embeddinggemma --type embedding
 ```
 
 Pass at least one flag; `--type` combines with either window flag. `--type`
-takes `text`, `embedding`, `image`, `video`, `speech`, `transcription`,
-`audio`, `music`, `rerank`, `decision`, or `realtime`. The model must already
+takes `text`, `text-speech`, `embedding`, `image`, `video`, `speech`,
+`transcription`, `audio`, `music`, `rerank`, `decision`, or `realtime`. `text-speech`
+declares a model that serves both text chat and the provider's speech
+endpoint; audio output alone never implies it. The model must already
 be in the provider's
 catalog. The override must be positive and cannot exceed the model's maximum
 context window, when known. It limits compaction budgeting without changing

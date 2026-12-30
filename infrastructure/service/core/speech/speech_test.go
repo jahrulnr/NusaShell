@@ -61,6 +61,59 @@ func TestAudioSpeechAsksForMP3(t *testing.T) {
 	}
 }
 
+// A text-speech model's speech leg asks for wav — local speech endpoints
+// (llama.cpp) answer only wav/pcm — while a speech model keeps mp3.
+func TestTextSpeechAsksForWAV(t *testing.T) {
+	wav := coremedia.WAV([]byte{1, 2, 3, 4}, 24000, 1)
+	mp3 := []byte("ID3\x04\x00\x00\x00\x00\x00\x00audio")
+	var formats []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		format, _ := body["response_format"].(string)
+		formats = append(formats, format)
+		if format == "wav" {
+			w.Header().Set("Content-Type", "audio/wav")
+			_, _ = w.Write(wav)
+			return
+		}
+		w.Header().Set("Content-Type", "audio/mpeg")
+		_, _ = w.Write(mp3)
+	}))
+	defer srv.Close()
+	s := New(coremedia.New(coremedia.Options{}))
+	prov := provider(t, srv.URL+"/v1", enum.StyleResponses)
+
+	ts, err := entity.NewModel("lfm3-omni-2b-unc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts.SetModelType(enum.ModelTypeTextSpeech)
+	got, err := s.Speak(context.Background(), prov, "k", ts, dservice.SpeechRequest{Text: "halo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.MediaType != "audio/wav" || !bytes.Equal(got.Data, wav) {
+		t.Fatalf("got %s % x", got.MediaType, got.Data)
+	}
+
+	sp, err := entity.NewModel("fish-audio/s2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp.SetModelType(enum.ModelTypeSpeech)
+	got, err = s.Speak(context.Background(), prov, "k", sp, dservice.SpeechRequest{Text: "halo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.MediaType != "audio/mpeg" || !bytes.Equal(got.Data, mp3) {
+		t.Fatalf("got %s %q", got.MediaType, got.Data)
+	}
+	if len(formats) != 2 || formats[0] != "wav" || formats[1] != "mp3" {
+		t.Fatalf("response_format sequence = %v", formats)
+	}
+}
+
 // A PCM answer is wrapped so it plays: Gemini speech is headerless L16.
 func TestGeminiSpeechWrapsPCM(t *testing.T) {
 	pcm := []byte{1, 2, 3, 4}

@@ -647,6 +647,45 @@ test('untyped models serve only through declared output modalities', () => {
   assert.equal(serves(imgOut, 'bogus'), false);
 });
 
+test('text-speech serves the speech kind only while it takes text', () => {
+  const serves = studioCaps.studioModelServes;
+  const dual = { id: 'dual', modelType: 'text-speech', inputModalities: ['text'], outputModalities: ['text', 'audio'] };
+  const dualOpen = { id: 'dual-open', modelType: 'text-speech' };
+  const deaf = { id: 'deaf', modelType: 'text-speech', inputModalities: ['audio'] };
+  const plainSpeech = { id: 'tts', modelType: 'speech' };
+  const plainText = { id: 'chat', modelType: 'text' };
+  const audioChat = { id: 'audio-chat', outputModalities: ['text', 'audio'] };
+  assert.equal(serves(dual, 'speech'), true, 'the declared dual type serves speech');
+  assert.equal(serves(dualOpen, 'speech'), true, 'undeclared inputs fail open, like AcceptsInput');
+  assert.equal(serves(deaf, 'speech'), false, 'no text input, no speech leg');
+  assert.equal(serves(dual, 'image'), false);
+  assert.equal(serves(dual, 'video'), false);
+  assert.equal(serves(dual, 'music'), false);
+  assert.equal(serves(plainSpeech, 'speech'), true, 'a declared speech model still serves');
+  assert.equal(serves(plainText, 'speech'), false, 'a text model is not speech');
+  assert.equal(serves(audioChat, 'speech'), false, 'audio output alone never implies speech');
+});
+
+test('a text-speech model is listed for speech studios and wins the role seed', () => {
+  state.providers = { status: 'ready', error: null, items: [{ id: 'p', name: 'Provider', models: [
+    { id: 'a-tts', name: 'A Speech', modelType: 'speech', inputModalities: ['text'] },
+    { id: 'z-dual', name: 'Z Dual', modelType: 'text-speech', inputModalities: ['text', 'audio'], outputModalities: ['text', 'audio'] },
+    { id: 'm-chat', name: 'M Chat', modelType: 'text' },
+  ] }] };
+  state.agents = { status: 'ready', error: null, items: [] };
+  state.modelRoles = { speech: { provider: 'p', model: 'z-dual' } };
+  const listed = studioCatalogGroups(state.providers.items, 'speech').flatMap((g) => g.models.map((m) => m.id));
+  assert.deepEqual(listed.sort(), ['a-tts', 'z-dual'], 'the speech studio lists speech and text-speech models, not chat');
+  const room = chat.freshRoom();
+  chat.setStudioMode(room, 'speech');
+  const sel = chat.selection(room);
+  assert.equal(sel.providerId, 'p');
+  assert.equal(sel.modelId, 'z-dual', 'the assigned text-speech model resolves for the speech role');
+  const seed = chat.studioSeed(room, 'speech');
+  assert.equal(seed.role.problem, '');
+  assert.equal(seed.role.resolved, true);
+});
+
 test('an untyped model with image modalities is listed and seeded for image only', () => {
   state.providers = { status: 'ready', error: null, items: [{ id: 'p', name: 'Provider', models: [
     { id: 'a-none', name: 'A Untyped Nothing' },

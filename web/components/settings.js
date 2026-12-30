@@ -970,9 +970,11 @@ function ModelRow({ model: m, providerStyle, onChange, onRemove }) {
 }
 
 // A media model is one a media role runs: image, video, speech,
-// speech-to-text, or music. Its options are edited where the role is picked
-// (Settings → Models); image, video, and music take no text-generation fields.
-const MEDIA_TAB = { image: 'image', video: 'video', speech: 'audio', transcription: 'audio', music: 'audio' };
+// speech-to-text, or music — plus text-speech, whose speech options live
+// on the Audio tab while the model stays a chat model too. Its options
+// are edited where the role is picked (Settings → Models); image, video,
+// and music take no text-generation fields.
+const MEDIA_TAB = { image: 'image', video: 'video', speech: 'audio', 'text-speech': 'audio', transcription: 'audio', music: 'audio' };
 const mediaKind = (m) => m.modelType in MEDIA_TAB ? m.modelType
   : !m.modelType && (m.outputModalities || []).includes('image') ? 'image'
     : !m.modelType && (m.outputModalities || []).includes('video') ? 'video' : '';

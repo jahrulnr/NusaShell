@@ -56,22 +56,22 @@ func openRouterBase(endpoint string) bool {
 }
 
 // encodeChatAudio writes the audio request onto the body when the model
-// declares audio output. Each surface has its own shape; a host without
-// a verified one refuses rather than guessing at a wire.
-func encodeChatAudio(body *RequestBody, model entity.Model, endpoint string) error {
+// declares audio output. Each surface has its own shape; an endpoint
+// without a verified one gets a plain text request — the model's audio
+// output is simply not asked for.
+func encodeChatAudio(body *RequestBody, model entity.Model, endpoint string) {
 	if !model.HasAudioOutput() {
-		return nil
+		return
 	}
 	switch chatAudioSurfaceFor(endpoint) {
 	case chatAudioOpenAI:
 		body.Modalities = []string{"text", "audio"}
 	case chatAudioOpenRouter:
 		body.Modalities = []string{"audio", "text"}
-	default:
-		return apperror.New(400, "this provider's API has no chat audio output surface", nil)
+	case chatAudioNone:
+		return
 	}
 	body.Audio = &AudioRequest{Voice: chatAudioVoice, Format: chatAudioFormat}
-	return nil
 }
 
 // chatAudio is the streamed audio a reply carried. Data holds each

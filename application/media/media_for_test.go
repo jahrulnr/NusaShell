@@ -66,6 +66,7 @@ func forCatalog(t *testing.T) *aggregate.Provider {
 		{"video", enum.ModelTypeVideo, []enum.Modality{enum.ModalityVideo}}, {"speech", enum.ModelTypeSpeech, nil}, {"music", enum.ModelTypeMusic, nil},
 		{"transcribe", enum.ModelTypeTranscription, nil}, {"chat", enum.ModelTypeText, []enum.Modality{enum.ModalityText, enum.ModalityImage}},
 		{"novideo", enum.ModelTypeText, []enum.Modality{enum.ModalityText, enum.ModalityImage}},
+		{"both", enum.ModelTypeTextSpeech, []enum.Modality{enum.ModalityText}},
 	}
 	for _, spec := range models {
 		m, err := entity.NewModel(spec.id)
@@ -280,6 +281,22 @@ func TestSpeakForReportsCloudIdentity(t *testing.T) {
 	_, identity, err := app.SpeakFor(context.Background(), "", "", dservice.SpeechRequest{Text: "hello"})
 	if err != nil || identity != "or/speech" {
 		t.Fatalf("identity=%q err=%v", identity, err)
+	}
+}
+
+// A text-speech model serves the speech surface explicitly — the same
+// ServesType answer the role assignment reads — while it stays off the
+// media kinds it does not declare.
+func TestSpeakForAcceptsTextSpeechModel(t *testing.T) {
+	app := New(providers{prov: forCatalog(t)}, func() (Roles, error) {
+		return Roles{}, errors.New("roles must not be read")
+	}, Adapters{Speech: &speechFor{}}, testCredentials{}, nil, nil)
+	out, identity, err := app.SpeakFor(context.Background(), "or", "both", dservice.SpeechRequest{Text: "hi"})
+	if err != nil || identity != "or/both" || out.MediaType != "audio/mpeg" {
+		t.Fatalf("media=%+v identity=%q err=%v", out, identity, err)
+	}
+	if _, _, err := app.GenerateImageFor(context.Background(), "or", "both", dservice.ImageRequest{}); statusFor(err) != 400 {
+		t.Fatalf("text-speech as image: %v", err)
 	}
 }
 

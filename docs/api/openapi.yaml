@@ -13491,7 +13491,7 @@ components:
             `responses`, `verbosity` on `completion`. Absent sends nothing.
         modelType:
           type: string
-          enum: [text, embedding, video, image, speech, music, transcription, audio, rerank, decision, realtime]
+          enum: [text, text-speech, embedding, video, image, speech, music, transcription, audio, rerank, decision, realtime]
         style:
           type: string
           enum: [completion, responses, messages, generatecontent]
@@ -13656,7 +13656,7 @@ components:
             `responses`, `verbosity` on `completion`. Absent sends nothing.
         modelType:
           type: string
-          enum: [text, embedding, video, image, speech, music, transcription, audio, rerank, decision, realtime]
+          enum: [text, text-speech, embedding, video, image, speech, music, transcription, audio, rerank, decision, realtime]
         style:
           type: string
           enum: [completion, responses, messages, generatecontent]
@@ -14237,7 +14237,7 @@ components:
     ModelRole:
       type: object
       required: [provider, model]
-      description: A provider model for an app job — provider-only, never an agent. `embedding` (vectors for memory) and `rerank` (reorders memory search, only while `memory.rerank` is on) are used by memory. `guard` judges what a contact's turn may do (ADR-0015 §4) — a provider and model, no effort. `transcription` (speech to text) is stored for later, and `image`, `video`, `speech`, `music` (media generation) pick the model each media role and studio kind runs. Settings offers each only the models whose `modelType` is the matching kind; a rerank role never takes an untyped model.
+      description: A provider model for an app job — provider-only, never an agent. `embedding` (vectors for memory) and `rerank` (reorders memory search, only while `memory.rerank` is on) are used by memory. `guard` judges what a contact's turn may do (ADR-0015 §4) — a provider and model, no effort. `transcription` (speech to text) is stored for later, and `image`, `video`, `speech`, `music` (media generation) pick the model each media role and studio kind runs. Settings offers each only the models whose `modelType` is the matching kind — `text-speech` also serves the speech role — and a rerank role never takes an untyped model.
       properties:
         provider: { type: string }
         model: { type: string }

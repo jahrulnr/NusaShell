@@ -180,7 +180,7 @@ test('a new fusion drafts the default wait: 5 minutes, unlimited on, 270 seconds
     assert.ok(!host.textContent.includes('These settings apply to every thread'), 'the long scope paragraph is gone from the open page');
     assert.equal(input.getAttribute('aria-describedby'), 'fusion-wait-hint', 'the hint is linked before any error');
     for (const [label, content] of [
-      ['How a fusion works', 'attached only while the thread runs this fusion'],
+      ['How a fusion works', 'hands tasks to its sidekick'],
       ['About this setting', 'Applies to every thread using this fusion, starting with its next wait. It does not limit sidekick or critic work.'],
     ]) {
       const d = disclosure(host, label);
@@ -192,6 +192,23 @@ test('a new fusion drafts the default wait: 5 minutes, unlimited on, 270 seconds
     assert.ok(about.textContent.includes('With progress and the checkbox enabled, NusaShell does not release the wait periodically. Otherwise, it uses the effective wait. Inference time and provider behavior affect caching; shorter waits can cause more full-context reads.'));
     assert.equal(about.getAttribute('open'), null, 'the examples stay inside the initially closed disclosure');
     assert.ok(about.textContent.includes("For example, Claude API's default cache lifetime is 5 minutes; OpenAI's GPT-5.6 and later API models use 30 minutes by default. GLM's cache lifetime is not specified in its documentation. Harness settings and actual cache behavior may differ."), 'the qualified provider examples are inside the disclosure');
+  } finally { unmount(host); }
+});
+
+test('the fusion help explains the flow in product language, without tool names', async () => {
+  const host = await mountEditor('new');
+  try {
+    const help = disclosure(host, 'How a fusion works');
+    assert.ok(help, 'help disclosure rendered');
+    for (const sentence of [
+      'The lead coordinates the work and hands tasks to its sidekick. The sidekick keeps its context between tasks and works in the same folders.',
+      "You can open the sidekick's thread from the Sidekick row above the lead's composer. The row also shows whether it is working.",
+      'When the sidekick or critic needs your permission, answer in its thread. The lead answers their questions when it can and brings decisions to you when needed. You can also answer questions in their threads.',
+      'If you add a critic, it reviews the plan and the finished work and reports its findings to the lead. Small changes may skip review. Open its thread from the Critic row above the composer. If a review fails, the lead continues and tells you.',
+    ]) assert.ok(help.textContent.includes(sentence), sentence);
+    for (const tool of ['sidekick_wait', 'sidekick_answer', 'sidekick_stop', 'critic_wait', 'critic_answer', 'MCP'])
+      assert.ok(!help.textContent.includes(tool), `help must not name ${tool}`);
+    assert.equal(help.querySelectorAll('code').length, 0, 'no inline code in the help');
   } finally { unmount(host); }
 });
 

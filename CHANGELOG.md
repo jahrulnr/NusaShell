@@ -10,6 +10,7 @@ NusaShell Desktop releases separately; its notes are in [desktop/CHANGELOG.md](d
 
 ### Added
 
+- Support models explicitly declared for both text chat and speech; their speech requests ask for WAV, the format local speech servers such as llama.cpp answer.
 - **Fusion leads can answer critic questions.** The critic uses the same question flow as the sidekick; permissions still wait for the owner.
 - **Completed sidekick and critic results are shorter.** Their final report no longer repeats recent tool calls. Running, failed, and stopped results still show tool activity.
 - **Assistants see the workspace OS before choosing commands.** Local API and ACP rooms get the host OS, and SSH rooms use the remote OS when it is known. NusaBoss checks how the running instance is managed before planning a restart.
@@ -120,6 +121,7 @@ NusaShell Desktop releases separately; its notes are in [desktop/CHANGELOG.md](d
 
 ### Fixed
 
+- Allow text chat with audio-capable models on endpoints without a chat-audio surface.
 - **NusaBoss checks who's working before reporting a stalled fusion.** Heartbeats identify the lead, sidekick, and critic. A silent lead waiting for delegated work is normal; the heartbeat checks the linked rooms for a real blocker without interrupting them.
 - **You can sign in to Claude and Codex from the first-run page.** A signed-out Claude passed the check and then did not answer, and Codex asked you to sign in with no way to do it. Both now show **Sign in** where you are, and Codex can sign in with a one-time code from a phone or another computer.
 - **Chrome started by a command stays inside NusaShell's limits on Linux.** Chrome moved itself into its own system scope, so the CPU and memory limits did not apply to it and it kept running after the command was cleaned up. It now stays with the command that started it.

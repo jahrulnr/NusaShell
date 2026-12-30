@@ -1130,3 +1130,20 @@ test('S11 on an SSH thread, agent-carrying fusions stay disabled with their reas
     closePicker({ host });
   }
 });
+
+test('the chat picker offers a text-speech model the server marked listed', async () => {
+  state.providers = providers(provider('or', 'OpenRouter', [
+    model('dual', 'Dual Chat Speech', { modelType: 'text-speech', listed: true }),
+    model('hid', 'Hidden Dual', { modelType: 'text-speech', listed: false }),
+    model('txt', 'Plain Text', { modelType: 'text', listed: true }),
+  ]));
+  const { host, dialog } = await mountPicker(room({ providerId: 'or', modelId: '' }, { providerId: 'or', modelId: '' }));
+  try {
+    const texts = rows(dialog).map((r) => r.textContent);
+    assert.ok(texts.some((t) => t.includes('Dual Chat Speech')), 'a listed text-speech model is not offered for chat');
+    assert.ok(!texts.some((t) => t.includes('Hidden Dual')), 'an unlisted text-speech model rendered anyway');
+    assert.ok(texts.some((t) => t.includes('Plain Text')), 'a listed text model was lost');
+  } finally {
+    closePicker({ host });
+  }
+});

@@ -510,13 +510,15 @@ func (m *Model) SetOutputModalities(v []enum.Modality) { m.outputModalities = v 
 
 // ServesChat reports whether the model can answer a chat turn: it must take
 // text in and give text back. Each declaration the catalog makes has to
-// agree — a declared type must be text (image generators, embedding,
-// rerank, speech, transcription, video, decision, and realtime models are
-// other surfaces even when they also emit some text), and declared input
-// and output modality lists must both include text. A model the catalog
-// says nothing about stays eligible: the provider is the final validator.
+// agree — a declared type must serve chat (text, or text-speech, the
+// explicit declaration for a model that answers chat and the provider's
+// speech endpoint both; image generators, embedding, rerank, speech,
+// transcription, video, decision, and realtime models are other surfaces
+// even when they also emit some text), and declared input and output
+// modality lists must both include text. A model the catalog says nothing
+// about stays eligible: the provider is the final validator.
 func (m Model) ServesChat() bool {
-	if m.mtype != "" && m.mtype != enum.ModelTypeText {
+	if m.mtype != "" && m.mtype != enum.ModelTypeText && m.mtype != enum.ModelTypeTextSpeech {
 		return false
 	}
 	if len(m.outputModalities) > 0 && !slices.Contains(m.outputModalities, enum.ModalityText) {
@@ -530,7 +532,8 @@ func (m Model) ServesChat() bool {
 
 // ServesType reports whether the model can do the job of type t — a
 // media role (image, speech, transcription, video, …) calls a model of
-// that type. A declared type must match; a text type delegates to
+// that type. A declared type must match, except that text-speech also
+// serves speech when it takes text input, and a text type delegates to
 // ServesChat. A model whose type is undeclared stays eligible when its
 // declared modalities agree with the job (fail open, like ServesChat):
 // the provider is the final validator. Rerank, decision, and music are
@@ -541,6 +544,9 @@ func (m Model) ServesChat() bool {
 func (m Model) ServesType(t enum.ModelType) bool {
 	if t == enum.ModelTypeText {
 		return m.ServesChat()
+	}
+	if m.mtype == enum.ModelTypeTextSpeech && t == enum.ModelTypeSpeech {
+		return m.AcceptsInput(enum.ModalityText)
 	}
 	if m.mtype != "" {
 		return m.mtype == t

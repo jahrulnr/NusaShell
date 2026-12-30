@@ -128,9 +128,7 @@ func encodeRequest(conv *aggregate.Conversation, model entity.Model, stream bool
 			body.Extra[name] = raw
 		}
 	}
-	if err := encodeChatAudio(body, model, endpoint); err != nil {
-		return nil, err
-	}
+	encodeChatAudio(body, model, endpoint)
 	return body, nil
 }
 

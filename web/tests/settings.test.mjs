@@ -76,7 +76,7 @@ test('a refused write answers the server’s reason and leaves the switch as it 
 // or an effort would be refused, and the model would be lost with it.
 test('the vision picker writes a provider and a model, and nothing its role cannot hold', () => {
   const vision = role('vision');
-  assert.deepEqual(vision.kinds, ['text'], 'a vision model is a text model that can look, not a kind of its own');
+  assert.deepEqual(vision.kinds, ['text', 'text-speech'], 'a vision model is a chat model that can look, not a kind of its own');
   assert.equal(vision.needs, 'image', 'and the image input is the capability it needs');
   assert.equal(vision.agents, undefined, 'only a thread can run on an agent');
   assert.equal(vision.effort, undefined, 'an effort is for the thread-opening roles');

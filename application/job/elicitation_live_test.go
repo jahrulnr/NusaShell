@@ -301,8 +301,10 @@ func TestElicitationLiveURLStillPresented(t *testing.T) {
 	t.Logf("transcript part: %s", elicitPart(t, conv))
 }
 
-// (f) The first resolution stands: an answer for a settled request is a 404.
-func TestElicitationLiveAnswerAfterResolve404(t *testing.T) {
+// (f) The first resolution stands: an answer for a settled request is a 409
+// while the request's deadline still stands — the loser of the race learns
+// its answer was not used, never a silent 404.
+func TestElicitationLiveAnswerAfterResolveIs409(t *testing.T) {
 	d, conv, broker := liveElicitDeps(t, 15*time.Minute)
 	asked := make(chan valueobject.Elicitation, 1)
 	emit := func(ev event.TurnEvent) {
@@ -322,8 +324,8 @@ func TestElicitationLiveAnswerAfterResolve404(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := broker.Answer(conv.ID(), e.ID(), valueobject.ElicitationAnswer{Action: "decline"})
-	if apperror.As(err).StatusCode() != 404 {
-		t.Fatalf("an answer after resolution = %v, want 404", err)
+	if apperror.As(err).StatusCode() != 409 {
+		t.Fatalf("an answer after resolution = %v, want 409", err)
 	}
 	t.Logf("late answer refused with %v", err)
 }

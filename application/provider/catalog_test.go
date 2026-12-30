@@ -23,9 +23,10 @@ func TestListedModelsFiltersSmallContext(t *testing.T) {
 }
 
 // The picker offers only models that take and give text. Every declared
-// type other than text is another surface — including image generators
-// and realtime models that also emit text — and a declared modality list
-// without text excludes the model. Undeclared metadata stays eligible.
+// type other than the chat kinds is another surface — including image
+// generators and realtime models that also emit text — and a declared
+// modality list without text excludes the model. Undeclared metadata stays
+// eligible.
 func TestListedModelsRequiresTextInAndOut(t *testing.T) {
 	model := func(id string, typ enum.ModelType, in, out []enum.Modality) entity.Model {
 		m, _ := entity.NewModel(id)
@@ -48,12 +49,13 @@ func TestListedModelsRequiresTextInAndOut(t *testing.T) {
 		model("rerank", enum.ModelTypeRerank, nil, nil),
 		model("image-only-out", "", text, []enum.Modality{enum.ModalityImage}),
 		model("no-text-in", enum.ModelTypeText, []enum.Modality{enum.ModalityAudio}, text),
+		model("text-speech", enum.ModelTypeTextSpeech, text, []enum.Modality{enum.ModalityText, enum.ModalityAudio}),
 	}
 	var ids []string
 	for _, m := range ListedModels(cases) {
 		ids = append(ids, m.ID())
 	}
-	want := "chat chat-vision unset unset-text"
+	want := "chat chat-vision unset unset-text text-speech"
 	if got := strings.Join(ids, " "); got != want {
 		t.Fatalf("listed = %q, want %q", got, want)
 	}

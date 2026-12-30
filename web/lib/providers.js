@@ -158,6 +158,7 @@ export function promptCacheTtlValue(raw) {
 export const MODEL_TYPES = [
   { value: '', text: 'Not declared (shown in picker)' },
   { value: 'text', text: 'Text / chat' },
+  { value: 'text-speech', text: 'Text + Speech (TTS)' },
   { value: 'image', text: 'Image' },
   { value: 'audio', text: 'Audio · not used by a role yet' },
   { value: 'decision', text: 'Decision (fixed choices)' },

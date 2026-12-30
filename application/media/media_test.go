@@ -113,7 +113,11 @@ func catalog(t *testing.T) *aggregate.Provider {
 	lyria.SetModelType(enum.ModelTypeMusic)
 	lyria.SetInputModalities([]enum.Modality{enum.ModalityText, enum.ModalityImage})
 	lyria.SetOutputModalities([]enum.Modality{enum.ModalityText, enum.ModalityAudio})
-	p.SetModels([]entity.Model{textOnly, edit, chat, veo, lyria})
+	both, _ := entity.NewModel("both")
+	both.SetModelType(enum.ModelTypeTextSpeech)
+	both.SetInputModalities([]enum.Modality{enum.ModalityText})
+	both.SetOutputModalities([]enum.Modality{enum.ModalityText, enum.ModalityAudio})
+	p.SetModels([]entity.Model{textOnly, edit, chat, veo, lyria, both})
 	return &p
 }
 
@@ -264,6 +268,9 @@ func TestCapabilitiesNamesTheMedia(t *testing.T) {
 	ctx := context.Background()
 	if media, _, err := app.Capabilities(ctx, "or", "veo", false); err != nil || media != enum.ModelTypeVideo {
 		t.Errorf("veo: %q %v", media, err)
+	}
+	if media, _, err := app.Capabilities(ctx, "or", "both", false); err != nil || media != enum.ModelTypeSpeech {
+		t.Errorf("text-speech: %q %v, want its media surface to be speech", media, err)
 	}
 	if _, _, err := app.Capabilities(ctx, "or", "chat", false); apperror.As(err).StatusCode() != 400 {
 		t.Errorf("chat model: %v", err)
