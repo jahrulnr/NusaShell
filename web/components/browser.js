@@ -52,6 +52,24 @@ export function useBrowser(r, pane, setPane) {
     const next = { open: !!body.open, page: body.page || null, native: !!body.native, profile: body.profile || null, tabs: body.tabs || null, device: body.device || null, annotation: body.annotation || null, loginOffer: body.loginOffer || null, certificate: body.certificate || null, authPrompt: body.authPrompt || null };
     setSt((x) => (x.open === next.open && same(x.page, next.page) && x.native === next.native && same(x.profile, next.profile) && same(x.tabs, next.tabs) && same(x.device, next.device) && same(x.annotation, next.annotation) && same(x.loginOffer, next.loginOffer) && same(x.certificate, next.certificate) && same(x.authPrompt, next.authPrompt) ? x : next));
     r.browserSeen = !!body.open;
+    // A page NusaShell opened for the agent brings the pane forward once
+    // per page — the session-open rule's once-only latch, keyed on the
+    // active tab so a second opened page earns it again while the owner
+    // stepping away and back does not. Under lg the pane covers the chat,
+    // so a narrow screen gets a notice whose Open action is the owner's
+    // own forward instead. The mark clears server-side on navigation or
+    // a tab switch; a closed session re-arms the latch.
+    if (body.agentOpened) {
+      const tab = body.tabs?.find((t) => t.active) || body.tabs?.[0];
+      const key = `${id}\n${tab?.id || ''}\n${tab?.url || body.page?.url || ''}`;
+      if (key !== r.browserAgentShown) {
+        r.browserAgentShown = key;
+        if (typeof matchMedia === 'function' && matchMedia('(min-width: 1024px)').matches) setPane('browser');
+        else toast('NusaShell opened a page in the Browser tab.', 'info', 8000, { label: 'Open', run: () => setPane('browser') });
+      }
+    } else if (!body.open) {
+      r.browserAgentShown = '';
+    }
     // A session that exists again leaves no link failure to show.
     if (body.open && r.browserLinkError) { r.browserLinkError = null; emit(); }
   };
@@ -815,7 +833,7 @@ export function BrowserPanel({ room: r, browser: b }) {
   // The shell composites the tab the status marks active; with none, or
   // outside the desktop app, the panel body gets no slot at all.
   const activeTab = tabs.find((t) => t.active) || null;
-  const nativeSlot = native && desktopShell ? activeTab : null;
+  const nativeSlot = native && desktopShell && !page.stopped ? activeTab : null;
   // The tab strip shows no scrollbar: the wheel scrolls it, and the active
   // tab comes into view when it changes, gets a new title, or loses room.
   const strip = useRef(null);
@@ -1021,8 +1039,8 @@ export function BrowserPanel({ room: r, browser: b }) {
         : html`<button type="button" class="h-6 px-2 rounded-md bg-accent text-accent-fg hover:opacity-90 disabled:opacity-50 shrink-0" disabled=${live.conn !== 'open'} onClick=${() => live.send({ type: 'takeover' })}>Take over</button>`}
     </div>`}
     <div class="relative flex-1 min-h-0 min-w-0 flex flex-col">
-      ${nativeSlot && !page.error && html`<div data-native-browser-slot data-conversation-id=${b.id} data-tab-id=${nativeSlot.id} class="flex-1 min-h-0 min-w-0 ml-2"></div>`}
-      ${native && !nativeSlot && html`<div class="flex-1 min-h-0 grid place-items-center w-full">${!desktopShell && html`<span class="text-muted text-sm">This browser runs in NusaShell Desktop.</span>`}</div>`}
+      ${nativeSlot && !page.error && !page.stopped && html`<div data-native-browser-slot data-conversation-id=${b.id} data-tab-id=${nativeSlot.id} class="flex-1 min-h-0 min-w-0 ml-2"></div>`}
+      ${native && !nativeSlot && !page.stopped && html`<div class="flex-1 min-h-0 grid place-items-center w-full">${!desktopShell && html`<span class="text-muted text-sm">This browser runs in NusaShell Desktop.</span>`}</div>`}
       ${!native && html`<div ref=${view} class=${cx('flex-1 min-h-0 flex items-center justify-center bg-raised/40 relative overflow-hidden', fitting ? 'p-0' : 'p-3')}>
         ${live.frame
           ? html`<img ref=${img} src=${live.frame} alt=${'Live view of ' + (page.title || page.url || 'the browser')} draggable="false" ...${pointer}
@@ -1035,7 +1053,8 @@ export function BrowserPanel({ room: r, browser: b }) {
           onKeyDown=${onKeyDown} onInput=${onInput} onPaste=${onPaste}
           class="absolute left-0 bottom-0 w-px h-px opacity-0 pointer-events-none"></textarea>
       </div>`}
-      ${page.error && (!native || desktopShell) && html`<${LoadError} error=${page.error}
+      ${page.stopped && html`<${StoppedPage} onReload=${reloadFile} />`}
+      ${page.error && !page.stopped && (!native || desktopShell) && html`<${LoadError} error=${page.error}
         disabled=${page.loading || (page.file ? false : !(canReload || canAddress))}
         onReload=${() => (page.file ? reloadFile() : (canReload ? reload() : navigate(page.error.url)))} />`}
       ${cert && !certHidden && html`<${CertificateCard} cert=${cert} code=${certCode} error=${certError} busy=${!!pending.certificate}
@@ -1044,6 +1063,17 @@ export function BrowserPanel({ room: r, browser: b }) {
         onAnswer=${answerAuth} onPatch=${(patch) => setAuth((a) => (a ? { ...a, ...patch } : a))} />`}
     </div>
     ${consoleOpen && html`<${ConsolePanel} id=${b.id} page=${page} onClose=${() => setConsoleOpen(false)} />`}
+  </div>`;
+}
+
+// StoppedPage stands in for a page whose local server stopped listening.
+// It covers the view only — the tab strip and address bar stay — and its
+// Reload re-reads the page over REST, which needs no input lease.
+function StoppedPage({ onReload }) {
+  return html`<div role="alert" class="absolute inset-0 overflow-y-auto bg-panel flex flex-col items-center justify-center gap-1.5 p-6 text-center">
+    <span class="text-faint mb-1"><${Icon} name="globe" size=${28} /></span>
+    <div class="text-base font-medium">The server for this page has stopped.</div>
+    <${Button} class="mt-2" onClick=${onReload}>Reload</${Button}>
   </div>`;
 }
 

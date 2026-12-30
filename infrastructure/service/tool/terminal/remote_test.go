@@ -39,7 +39,7 @@ func remoteRunner(t *testing.T) (*sshtest.Server, Remote) {
 	}
 	pool := ssh.NewPool(keys, nil)
 	t.Cleanup(pool.Close)
-	store := NewSessionStore(LocalEnvironment{}, nil)
+	store := NewSessionStore(LocalEnvironment{})
 	t.Cleanup(store.TerminateAll)
 	return s, Remote{Store: store, Connect: func(ctx context.Context) (*ssh.Conn, error) { return pool.Conn(ctx, target) }}
 }

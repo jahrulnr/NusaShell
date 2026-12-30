@@ -100,6 +100,10 @@ type TerminalManager struct {
 	// workloads supervises each terminal's memory boundary; nil runs
 	// terminals unwrapped — the pre-boundary behavior.
 	workloads *workload.Supervisor
+	// convOf resolves the conversation an ACP session id belongs to, so a
+	// terminal can carry the conv:<id> marker the page watcher reads.
+	// Nil marks nothing.
+	convOf func(owner *proc, acpSessionID string) string
 }
 
 func NewTerminalManager(log *slog.Logger, loginPath func() string, workloads *workload.Supervisor) *TerminalManager {
@@ -150,6 +154,14 @@ func (tm *TerminalManager) create(_ context.Context, owner *proc, raw json.RawMe
 	cmd := terminalCommand(req.Command, req.Args, tm.loginPath())
 	cmd.Dir = cwd
 	cmd.Env = terminalEnv(req.Env, tm.loginPath())
+	// The terminal marks its thread: a server it starts — detached or
+	// not — names the conversation it works for. An agent-supplied
+	// NUSASHELL_WORK was already stripped; only this one stands.
+	if tm.convOf != nil {
+		if convID := tm.convOf(owner, req.SessionID); convID != "" {
+			cmd.Env = append(cmd.Env, dservice.AgentPageWorkEnv+"="+dservice.AgentPageMarkerConv+convID)
+		}
+	}
 	// On Unix the child gets its own process group so a kill reaches the
 	// whole tree; on Windows this is a no-op.
 	acp.StartInOwnGroup(cmd)
@@ -381,6 +393,11 @@ func filterEnv(environ []string, extra []acp.EnvVar, loginPath string) []string 
 		}
 		if strings.EqualFold(e.Name, "PATH") {
 			path = e.Value
+			continue
+		}
+		// The workload marker is the runtime's own fact — an agent may
+		// not claim another thread's or another agent's name with it.
+		if strings.EqualFold(e.Name, dservice.AgentPageWorkEnv) {
 			continue
 		}
 		env = append(env, e.Name+"="+e.Value)

@@ -2,8 +2,8 @@ package config
 
 import "fmt"
 
-// TerminalConfig bounds the local workloads the server launches —
-// commands, sessions, shells, agent processes.
+// TerminalConfig bounds supervised local workloads, including shells,
+// agent processes, agent terminals and hooks. Exec tools are not supervised.
 type TerminalConfig struct {
 	Memory TerminalMemoryConfig `json:"memory"`
 }

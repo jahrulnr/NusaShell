@@ -126,7 +126,7 @@ func TestTranscribeRunsWhisperCLI(t *testing.T) {
 	}
 }
 
-func TestTranscribeAutoOmitsLanguage(t *testing.T) {
+func TestTranscribeAutoPassesLanguageAuto(t *testing.T) {
 	quietEnv(t)
 	bin := fakeWhisper(t, "teks")
 	argsFile := filepath.Join(t.TempDir(), "args")
@@ -141,10 +141,17 @@ func TestTranscribeAutoOmitsLanguage(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("lang %q: %v", lang, err)
 		}
-	}
-	raw, _ := os.ReadFile(argsFile)
-	if strings.Contains(string(raw), "-l ") {
-		t.Fatalf("auto language must omit -l: %q", raw)
+		raw, err := os.ReadFile(argsFile)
+		if err != nil {
+			t.Fatalf("lang %q: read args: %v", lang, err)
+		}
+		args := string(raw)
+		if !strings.Contains(args, "-l auto") {
+			t.Fatalf("lang %q must pass -l auto (whisper-cli defaults to en): %q", lang, args)
+		}
+		if strings.Index(args, "-l auto") > strings.Index(args, "--prompt") {
+			t.Fatalf("lang %q: -l must precede --prompt: %q", lang, args)
+		}
 	}
 }
 

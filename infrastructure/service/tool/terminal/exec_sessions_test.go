@@ -95,7 +95,7 @@ func liveIDs(items []dservice.LiveExecSession) map[int]dservice.LiveExecSession 
 // The owner's list shows live work only, labelled by the agent's
 // description or — absent one — its command.
 func TestLiveListsLabelsAndHidesExited(t *testing.T) {
-	store := NewSessionStore(nil, nil)
+	store := NewSessionStore(nil)
 	defer store.TerminateAll()
 	openFake(t, store, "c_live", dservice.TerminalOpenRequest{Command: "sleep 60", Description: "  Run the control tests  ", Wake: true})
 	openFake(t, store, "c_live", dservice.TerminalOpenRequest{Command: "sleep 61"})
@@ -146,7 +146,7 @@ func TestLiveListsLabelsAndHidesExited(t *testing.T) {
 // Stop answers the same gone error for a missing id, another room's
 // session, and one that already exited.
 func TestStopAnswersGone(t *testing.T) {
-	store := NewSessionStore(nil, nil)
+	store := NewSessionStore(nil)
 	defer store.TerminateAll()
 	sess, _ := openFake(t, store, "c_stop", dservice.TerminalOpenRequest{Command: "sleep 60"})
 
@@ -191,7 +191,7 @@ func TestStopAnswersGone(t *testing.T) {
 // A kill that fails propagates and leaves the session live; the retry
 // after the fault clears ends it.
 func TestStopKillErrorLeavesSessionLive(t *testing.T) {
-	store := NewSessionStore(nil, nil)
+	store := NewSessionStore(nil)
 	defer store.TerminateAll()
 	sess, fc := openFake(t, store, "c_killerr", dservice.TerminalOpenRequest{Command: "sleep 60"})
 
@@ -215,7 +215,7 @@ func TestStopKillErrorLeavesSessionLive(t *testing.T) {
 // The owner's stop reaches the whole process tree: a backgrounded child
 // that would have outlived its leader never gets to write its marker.
 func TestStopKillsTheProcessTree(t *testing.T) {
-	store := NewSessionStore(nil, nil)
+	store := NewSessionStore(nil)
 	defer store.TerminateAll()
 	dir := t.TempDir()
 	marker := filepath.Join(dir, "survived")
@@ -272,7 +272,7 @@ func (c *changes) waitFor(t *testing.T, want int, what string) {
 // OnChanged hears registration and exit for opted-in and default
 // sessions alike — the live list's refresh signal.
 func TestOnChangedNoticesRegisterAndExit(t *testing.T) {
-	store := NewSessionStore(nil, nil)
+	store := NewSessionStore(nil)
 	defer store.TerminateAll()
 	ch := &changes{seen: make(chan struct{}, 16)}
 	store.OnChanged(ch.fn)
@@ -291,7 +291,7 @@ func TestOnChangedNoticesRegisterAndExit(t *testing.T) {
 // Roster loss notifies as well: opening past the room cap evicts the
 // oldest session, and its death is a roster change like any other.
 func TestOnChangedNoticesEviction(t *testing.T) {
-	store := NewSessionStore(nil, nil)
+	store := NewSessionStore(nil)
 	defer store.TerminateAll()
 	ch := &changes{seen: make(chan struct{}, 128)}
 	store.OnChanged(ch.fn)
@@ -307,7 +307,7 @@ func TestOnChangedNoticesEviction(t *testing.T) {
 // A successful owner stop on a wake:true session reports exactly one
 // completion — stopped by owner, same session id — and nothing more.
 func TestStopWakeSessionReportsStoppedOnce(t *testing.T) {
-	store := NewSessionStore(nil, nil)
+	store := NewSessionStore(nil)
 	defer store.TerminateAll()
 	var mu sync.Mutex
 	var got []dservice.Completion
@@ -351,7 +351,7 @@ func TestStopWakeSessionReportsStoppedOnce(t *testing.T) {
 // A session that finished cleanly before the owner's kill landed keeps
 // its natural outcome — exit zero is the completed result, not a stop.
 func TestStopLandingOnCleanExitStillReportsExited(t *testing.T) {
-	store := NewSessionStore(nil, nil)
+	store := NewSessionStore(nil)
 	defer store.TerminateAll()
 	var mu sync.Mutex
 	var got []dservice.Completion
@@ -384,7 +384,7 @@ func TestStopLandingOnCleanExitStillReportsExited(t *testing.T) {
 // dies on its own the exit reads as it naturally was — never a stop
 // the owner did not land.
 func TestFailedStopKeepsNaturalExitClassification(t *testing.T) {
-	store := NewSessionStore(nil, nil)
+	store := NewSessionStore(nil)
 	defer store.TerminateAll()
 	var mu sync.Mutex
 	var got []dservice.Completion
@@ -422,7 +422,7 @@ func TestFailedStopKeepsNaturalExitClassification(t *testing.T) {
 // call is parked, so the claim must settle under the stop lock before
 // the exit is classified — one stopped event, never a failed one.
 func TestStopSignalBeforeReturnReportsStoppedOnce(t *testing.T) {
-	store := NewSessionStore(nil, nil)
+	store := NewSessionStore(nil)
 	defer store.TerminateAll()
 	var mu sync.Mutex
 	var got []dservice.Completion
@@ -479,7 +479,7 @@ func TestStopSignalBeforeReturnReportsStoppedOnce(t *testing.T) {
 // clean reap, never a hang or a double claim.
 func TestStopRacesTerminate(t *testing.T) {
 	for i := range 20 {
-		store := NewSessionStore(nil, nil)
+		store := NewSessionStore(nil)
 		sess, _ := openFake(t, store, "c_race", dservice.TerminalOpenRequest{Command: "sleep 60"})
 		var wg sync.WaitGroup
 		var stopErr error
@@ -498,7 +498,7 @@ func TestStopRacesTerminate(t *testing.T) {
 // wait for it returns after the bounded reader reap, and the session
 // still reaps once the process ends on its own.
 func TestReapDoesNotHangOnFailedKill(t *testing.T) {
-	store := NewSessionStore(nil, nil)
+	store := NewSessionStore(nil)
 	defer store.TerminateAll()
 	sess, fc := openFake(t, store, "c_reapfail", dservice.TerminalOpenRequest{Command: "sleep 60"})
 	fc.failKill.Store(true)
@@ -532,7 +532,7 @@ func TestReapDoesNotHangOnFailedKill(t *testing.T) {
 // Without the opt-in a stop ends the session silently — the roster
 // notice still fires, the completion sink hears nothing.
 func TestStopWithoutWakeReportsNoCompletion(t *testing.T) {
-	store := NewSessionStore(nil, nil)
+	store := NewSessionStore(nil)
 	defer store.TerminateAll()
 	var mu sync.Mutex
 	var got []dservice.Completion

@@ -17,13 +17,13 @@ type SideTools struct {
 }
 
 // SideToolsOf answers the lead's tools for the side role. A critic has no stop
-// and no answer tool: the owner stops a review, and a critic asks nothing.
+// tool: the owner stops a review.
 func SideToolsOf(role enum.RoomRole) SideTools {
 	switch role {
 	case enum.RoomSidekick:
 		return SideTools{Handoff: ToolSidekick, Wait: ToolSidekickWait, Stop: ToolSidekickStop, Answer: ToolSidekickAnswer, Result: "report"}
 	case enum.RoomCritic:
-		return SideTools{Handoff: ToolCritic, Wait: ToolCriticWait, Result: "critique",
+		return SideTools{Handoff: ToolCritic, Wait: ToolCriticWait, Answer: ToolCriticAnswer, Result: "critique",
 			Missed: "Go on without this review and tell the owner that it did not happen, and why."}
 	}
 	return SideTools{}

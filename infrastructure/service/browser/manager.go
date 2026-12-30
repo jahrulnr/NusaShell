@@ -159,7 +159,7 @@ func (m *Manager) SwitchProfile(ctx context.Context, conversationID, profile str
 	}
 	// The new tab takes over the thread: the other tabs close, and it carries
 	// the old active tab's routes and scripts.
-	active, err := m.publishTab(conversationID, s, publishReplace)
+	active, err := m.publishTab(conversationID, s, publishReplace, true)
 	if err != nil {
 		return nil, err
 	}

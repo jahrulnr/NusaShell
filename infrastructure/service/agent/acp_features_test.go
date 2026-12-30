@@ -630,17 +630,24 @@ func TestLaunchEnvCarriesLoginPath(t *testing.T) {
 	rt := New(Options{ClientName: "nusashell-test", ClientVersion: "0", LoginPath: func() string { return base }})
 	t.Cleanup(func() { _ = rt.Shutdown(context.Background()) })
 	a, _ := aggregate.NewAgent("claude", "Claude", "claude-agent-acp", nil, enum.ApprovalPolicyAsk)
-	if got := rt.launchEnv(&a); !maps.Equal(got, map[string]string{"PATH": base}) {
-		t.Fatalf("launch env = %v, want only PATH=%q", got, base)
+	marker := dservice.AgentPageMarkerAgent + "claude"
+	if got := rt.launchEnv(&a); !maps.Equal(got, map[string]string{
+		"PATH": base, dservice.AgentPageWorkEnv: marker,
+	}) {
+		t.Fatalf("launch env = %v, want PATH=%q and the agent marker", got, base)
 	}
 
 	_ = a.SetEnv(map[string]string{"Path": "/custom", "HOME": "/home/owner"})
-	if got := rt.launchEnv(&a); !maps.Equal(got, map[string]string{"PATH": "/custom", "HOME": "/home/owner"}) {
+	if got := rt.launchEnv(&a); !maps.Equal(got, map[string]string{
+		"PATH": "/custom", "HOME": "/home/owner", dservice.AgentPageWorkEnv: marker,
+	}) {
 		t.Fatalf("launch env = %v, want the configured PATH under PATH", got)
 	}
 
 	_ = a.SetEnv(map[string]string{"PATH": ""})
-	if got := rt.launchEnv(&a); !maps.Equal(got, map[string]string{"PATH": ""}) {
+	if got := rt.launchEnv(&a); !maps.Equal(got, map[string]string{
+		"PATH": "", dservice.AgentPageWorkEnv: marker,
+	}) {
 		t.Fatalf("launch env = %v, want the empty configured PATH kept", got)
 	}
 }

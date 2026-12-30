@@ -639,13 +639,12 @@ serialization is structural. The interesting consequences — preemption
 semantics, the persistence receipt, 410-on-delete — all fall out of that
 one choice.
 
-**The system prompt is code.** Because it is applied per turn and never
-persisted, upgrading the binary upgrades every room's prompt; because it
-is embedded, a room file is fully user-owned data. Workspace and turn-origin
-context never enter it — the turn injects the active path as a persisted
-`workspace` record and the source as an `origin` record behind the user's
-message instead, so history carries what the room actually saw and the
-cached prompt prefix survives.
+**The system prompt is code.** The API room commits the embedded template
+and its standing context once, and rebuilds that head after compaction.
+The workspace section names the directory and its OS: the local build's
+`runtime.GOOS` or the OS learned by the SSH driver. Changes to the workspace
+section and turn origin reach the model as reminders, preserving the cached
+prompt prefix. ACP sessions get the local OS in their standing instructions.
 
 ## Composition root specifics
 

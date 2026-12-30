@@ -13,7 +13,6 @@ import (
 	"time"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
-	"github.com/jahrulnr/nusashell/infrastructure/service/workload"
 	"github.com/jahrulnr/nusashell/infrastructure/system"
 	"github.com/jahrulnr/nusashell/infrastructure/system/pty"
 )
@@ -101,8 +100,8 @@ type terminalSession struct {
 
 // sessionEnv builds the child environment: the daemon env minus the
 // scrubbed keys, then the scrub values — explicit overwrites beat relying
-// on last-entry-wins semantics.
-func sessionEnv(parent []string) []string {
+// on last-entry-wins semantics — and last the thread's page-watch marker.
+func sessionEnv(parent []string, convID string) []string {
 	if parent == nil {
 		parent = system.LoginEnviron(os.Environ())
 	}
@@ -116,7 +115,7 @@ func sessionEnv(parent []string) []string {
 	for k, v := range scrubEnv {
 		env = append(env, k+"="+v)
 	}
-	return env
+	return agentPageMarkerEnv(env, convID)
 }
 
 // child is the process behind one session: here or on another machine.
@@ -195,13 +194,14 @@ func (s *terminalSession) wait() {
 // localChild runs on this machine.
 type localChild struct {
 	cmd *exec.Cmd
-	tty bool
+	// handle carries the lifecycle gate (unix) or the Job Object close
+	// (windows) from construction through wait — every group signal and
+	// the reap serialize on it, so no signal lands on a recycled group id.
+	handle *procHandle
+	tty    bool
 	// stream is the pty master, which also takes input, or the read end of
 	// the output pipe.
 	stream *os.File
-	// lease is the session's memory boundary — nil when no supervisor
-	// is installed; every Lease method is nil-safe.
-	lease *workload.Lease
 }
 
 // startLocal starts the child detached from any caller ctx, so
@@ -217,24 +217,22 @@ type localChild struct {
 // With one, the child gets a real pseudo-terminal's slave on 0/1/2 inside a
 // fresh session with the pty as controlling terminal, so isatty probes
 // answer true and the kernel owns job control.
-func startLocal(req dservice.TerminalOpenRequest, env []string, workloads *workload.Supervisor) (child, error) {
-	lease, err := workloads.Lease(dservice.WorkloadEndsWhole)
-	if err != nil {
-		return nil, err
-	}
+func startLocal(req dservice.TerminalOpenRequest, env []string, convID string) (child, error) {
 	var stream, far *os.File
 	var cmd *exec.Cmd
+	var handle *procHandle
+	var err error
 	if req.TTY {
 		if stream, far, err = pty.Open(); err == nil {
-			cmd, err = ptyCommand(req.Command, far)
+			cmd, handle, err = ptyCommand(req.Command, far)
 		}
 	} else if stream, far, err = os.Pipe(); err == nil {
-		cmd = sessionCommand(req.Command)
+		cmd, handle = sessionCommand(req.Command)
 		cmd.Stdout, cmd.Stderr = far, far
 	}
 	if err == nil {
-		cmd.Dir, cmd.Env = req.Dir, sessionEnv(env)
-		err = lease.Start(cmd)
+		cmd.Dir, cmd.Env = req.Dir, sessionEnv(env, convID)
+		err = launch(cmd, handle)
 	}
 	// The child holds its own copy of the far end — the parent copy must
 	// close or reads never see EOF after the child exits.
@@ -242,13 +240,12 @@ func startLocal(req dservice.TerminalOpenRequest, env []string, workloads *workl
 		_ = far.Close()
 	}
 	if err != nil {
-		lease.Finish(nil)
 		if stream != nil {
 			_ = stream.Close()
 		}
 		return nil, err
 	}
-	return &localChild{cmd: cmd, tty: req.TTY, stream: stream, lease: lease}, nil
+	return &localChild{cmd: cmd, handle: handle, tty: req.TTY, stream: stream}, nil
 }
 
 // Read reports a pty's far side closing as EIO — that is its end, like EOF.
@@ -263,12 +260,12 @@ func (c *localChild) Interrupt() error {
 		_, err := c.stream.Write([]byte{3})
 		return err
 	}
-	return killGroup(c.cmd.Process.Pid, interruptSignal)
+	return c.interruptGroup()
 }
 
 func (c *localChild) Wait() dservice.ProcessExit {
-	err := c.cmd.Wait()
-	exit := dservice.ProcessExit{KilledByMemoryLimit: c.lease.Finish(err)}
+	err := wait(c.cmd, c.handle)
+	exit := dservice.ProcessExit{}
 	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 		// ExitCode is -1 when a signal reaped the process: not an exit
 		// status, so the signal is recorded instead.

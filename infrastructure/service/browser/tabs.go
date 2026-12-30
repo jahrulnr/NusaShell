@@ -62,7 +62,9 @@ func defaultDevice() dservice.BrowserDevice {
 	return dservice.BrowserDevice{Preset: "responsive", Width: defaultWidth, Height: defaultHeight, DPR: 1}
 }
 
-// activeLocked is the set's active tab: the most recently activated live one.
+// activeLocked is the set's active tab: the most recently activated live
+// one, else the newest live tab in open order — a tab added without
+// activation never enters recent, and a lone tab is still the active one.
 // The caller holds m.mu.
 func activeLocked(set *tabSet) *Session {
 	if set == nil {
@@ -71,6 +73,11 @@ func activeLocked(set *tabSet) *Session {
 	for _, v := range slices.Backward(set.recent) {
 		if !v.ended() {
 			return v
+		}
+	}
+	for i := len(set.tabs) - 1; i >= 0; i-- {
+		if !set.tabs[i].ended() {
+			return set.tabs[i]
 		}
 	}
 	return nil
@@ -144,7 +151,7 @@ func (m *Manager) Open(ctx context.Context, conversationID string) (dservice.Bro
 	if err != nil {
 		return nil, err
 	}
-	active, err := m.publishTab(conversationID, s, publishOpen)
+	active, err := m.publishTab(conversationID, s, publishOpen, true)
 	if err != nil {
 		return nil, err
 	}
@@ -168,6 +175,37 @@ func (m *Manager) TabIcon(conversationID, id string) (dservice.BrowserIcon, bool
 // init scripts and WebSocket routes, or in the default profile when no tab
 // runs. It becomes active and loads load's address when set.
 func (m *Manager) NewTab(ctx context.Context, conversationID string, load dservice.BrowserLoad) (dservice.BrowserSession, error) {
+	return m.addTab(ctx, conversationID, load, true)
+}
+
+// AddTab opens a tab like NewTab; activate false leaves the thread's active
+// tab alone — the new tab joins the strip and loads its address in the
+// background.
+func (m *Manager) AddTab(ctx context.Context, conversationID string, load dservice.BrowserLoad, activate bool) (dservice.BrowserSession, error) {
+	return m.addTab(ctx, conversationID, load, activate)
+}
+
+// NavigateTab loads load's address in the named tab without changing which
+// tab is active.
+func (m *Manager) NavigateTab(ctx context.Context, conversationID, tabID string, load dservice.BrowserLoad) error {
+	m.mu.Lock()
+	tabs, _ := m.tabsOf(conversationID)
+	var s *Session
+	for _, t := range tabs {
+		if t.tabID == tabID {
+			s = t
+		}
+	}
+	m.mu.Unlock()
+	if s == nil {
+		return apperror.NewNotFoundError("browser tab "+tabID, nil)
+	}
+	return s.Navigate(ctx, load)
+}
+
+// addTab is NewTab's body; activate decides whether the new tab enters the
+// thread's activation order.
+func (m *Manager) addTab(ctx context.Context, conversationID string, load dservice.BrowserLoad, activate bool) (dservice.BrowserSession, error) {
 	m.mu.Lock()
 	live, active := m.tabsOf(conversationID)
 	m.mu.Unlock()
@@ -190,7 +228,7 @@ func (m *Manager) NewTab(ctx context.Context, conversationID string, load dservi
 	if err != nil {
 		return nil, err
 	}
-	tab, err := m.publishTab(conversationID, s, mode)
+	tab, err := m.publishTab(conversationID, s, mode, activate)
 	if err != nil {
 		return nil, err
 	}
@@ -277,10 +315,11 @@ func (m *Manager) CloseTab(conversationID, id string) error {
 	return nil
 }
 
-// publishTab adds s to the thread as its newest tab and makes it active. It
-// owns s: on failure s is closed. publishOpen keeps a tab a concurrent open
-// won, and returns that one instead.
-func (m *Manager) publishTab(conversationID string, s *Session, mode publishMode) (*Session, error) {
+// publishTab adds s to the thread as its newest tab; activate puts it in
+// the thread's activation order and makes it the active one. It owns s: on
+// failure s is closed. publishOpen keeps a tab a concurrent open won, and
+// returns that one instead.
+func (m *Manager) publishTab(conversationID string, s *Session, mode publishMode, activate bool) (*Session, error) {
 	m.mu.Lock()
 	set := m.sessions[conversationID]
 	live := liveLocked(set)
@@ -311,13 +350,15 @@ func (m *Manager) publishTab(conversationID string, s *Session, mode publishMode
 	m.tabSeq[conversationID]++
 	s.tabID = "t" + strconv.Itoa(m.tabSeq[conversationID])
 	set.tabs = append(set.tabs, s)
-	set.recent = append(set.recent, s)
+	if activate {
+		set.recent = append(set.recent, s)
+	}
 	m.mu.Unlock()
 
 	for _, t := range replaced {
 		t.close()
 	}
-	if prev != nil && prev != s {
+	if activate && prev != nil && prev != s {
 		prev.detachViewers()
 	}
 	go func() {
@@ -416,7 +457,7 @@ func (m *Manager) adoptPopup(profile string, targetID, openerID target.ID) {
 		return
 	}
 	s.inherit(opener)
-	if _, err := m.publishTab(conversationID, s, publishAdd); err != nil {
+	if _, err := m.publishTab(conversationID, s, publishAdd, true); err != nil {
 		m.log.Warn("a popup was closed", "conversation", conversationID, "err", err)
 		return
 	}

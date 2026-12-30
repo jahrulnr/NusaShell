@@ -2838,3 +2838,51 @@ test('a stashed tab close leaves the stash and shutdown destroys it', async () =
   browser.shutdown();
   assert.equal(stashes[0].destroyed, true);
 });
+
+test('a second Core-opened tab loads in the background until the slot names it', async () => {
+  // The agent-page open: the thread already shows one tab, and Core opens
+  // another without activating — the shell must keep it stashed, refuse
+  // its input, and take no focus, then show it only when the panel's
+  // probe names it.
+  const secondSent = [];
+  const secondLoads = [];
+  let secondFocused = 0;
+  let secondView = null;
+  let secondContents = null;
+  const { browser, opened, host, stashes } = await placeBrowser(undefined, {
+    popupViewFactory: (spec) => {
+      secondContents = popupContents(secondSent, secondLoads);
+      const focus = secondContents.focus;
+      secondContents.focus = () => { secondFocused++; focus(); };
+      secondView = popupView(secondContents);
+      return secondView;
+    },
+  });
+  browser.place(slotFor(opened.tabId), 1);
+
+  const second = await browser.open({ roomId: 'room-a', profile: 'work' });
+  assert.notEqual(second.tabId, opened.tabId);
+  await browser.navigate({ roomId: 'room-a', tabId: second.tabId, url: 'http://127.0.0.1:8123/', wait: false });
+  await delay(0);
+
+  assert.equal(secondView.parent?.name, 'stash', 'the background tab did not stay in the stash');
+  assert.notEqual(secondView.parent, host);
+  assert.equal(secondFocused, 0, 'a hidden tab took focus');
+  assert.deepEqual(secondLoads.map(([u]) => u), ['about:blank', 'http://127.0.0.1:8123/'],
+    'the background tab did not load its page');
+  await assert.rejects(
+    browser.mouse({ roomId: 'room-a', tabId: second.tabId, type: 'move', x: 10, y: 10 }),
+    /tab_hidden/,
+    'input reached a tab the panel does not show',
+  );
+  // The shown tab is untouched: the probe still names the first one.
+  browser.place(slotFor(opened.tabId), 1);
+  assert.equal(secondView.parent?.name, 'stash');
+
+  // The owner's own switch is the probe naming the new tab — then it
+  // takes the slot and its input works.
+  browser.place(slotFor(second.tabId), 1);
+  assert.equal(secondView.parent, host);
+  await browser.mouse({ roomId: 'room-a', tabId: second.tabId, type: 'move', x: 10, y: 10 });
+  assert.equal(secondSent.filter(([m]) => m === 'Input.dispatchMouseEvent').length, 1);
+});

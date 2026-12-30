@@ -16,15 +16,25 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
 
 // Spawn starts a stdio server and returns its stdin/stdout as one stream.
 // Closing the stream ends the process. Its stderr is discarded into a
-// small tail kept for errors.
+// small tail kept for errors. An inherited NUSASHELL_WORK never reaches
+// the child: the marker is this launch's own attribution, and a stale
+// one would name the wrong holder.
 func Spawn(command string, args []string, env map[string]string) (io.ReadWriteCloser, error) {
-	childEnv := system.MergeEnv(system.LoginEnviron(os.Environ()), env)
+	environ := os.Environ()
+	base := environ[:0]
+	for _, e := range environ {
+		if !strings.HasPrefix(e, service.AgentPageWorkEnv+"=") {
+			base = append(base, e)
+		}
+	}
+	childEnv := system.MergeEnv(system.LoginEnviron(base), env)
 	resolved, err := system.LookPathInEnv(command, childEnv)
 	if err != nil {
 		return nil, fmt.Errorf("start %s: executable file not found in the login PATH", command)

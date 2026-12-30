@@ -13,7 +13,6 @@ import (
 	"time"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
-	"github.com/jahrulnr/nusashell/infrastructure/service/workload"
 )
 
 const (
@@ -35,9 +34,6 @@ type SessionStore struct {
 	epoch       map[string]uint64 // bumped when a room is reaped
 	globalEpoch uint64            // bumped by TerminateAll
 	environment dservice.CommandEnvironment
-	// workloads supervises each session's memory boundary; nil runs
-	// sessions unwrapped — the pre-boundary behavior.
-	workloads *workload.Supervisor
 	// onExit hears every opted-in session's exit.
 	onExit dservice.CompletionSink
 	// onRead acknowledges the exit completions a tool result already returned to
@@ -48,12 +44,11 @@ type SessionStore struct {
 	onChanged func(convID string)
 }
 
-func NewSessionStore(environment dservice.CommandEnvironment, workloads *workload.Supervisor) *SessionStore {
+func NewSessionStore(environment dservice.CommandEnvironment) *SessionStore {
 	return &SessionStore{
 		rooms:       map[string]map[int]*terminalSession{},
 		epoch:       map[string]uint64{},
 		environment: environment,
-		workloads:   workloads,
 	}
 }
 
@@ -96,7 +91,7 @@ func (s *SessionStore) Open(ctx context.Context, convID string, req dservice.Ter
 		if s.environment != nil {
 			env = s.environment.Environ()
 		}
-		return startLocal(req, env, s.workloads)
+		return startLocal(req, env, convID)
 	})
 }
 

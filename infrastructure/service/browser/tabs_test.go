@@ -494,7 +494,7 @@ func TestTabIDsNeverReused(t *testing.T) {
 		}
 	}
 
-	s1, err := m.publishTab("c1", mk(), publishOpen)
+	s1, err := m.publishTab("c1", mk(), publishOpen, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -504,7 +504,7 @@ func TestTabIDsNeverReused(t *testing.T) {
 	s1.close()
 	m.dropTab("c1", s1)
 
-	s2, err := m.publishTab("c1", mk(), publishOpen)
+	s2, err := m.publishTab("c1", mk(), publishOpen, true)
 	if err != nil {
 		t.Fatal(err)
 	}

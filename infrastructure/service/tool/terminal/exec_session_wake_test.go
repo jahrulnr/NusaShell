@@ -86,7 +86,7 @@ func waitParked(t *testing.T, b *readBook, n int) []dservice.Completion {
 // a record, and the default call makes none. An exit the call itself returned is
 // read by that call, so it parks nothing.
 func TestExecSessionWakeOptsTheSessionIn(t *testing.T) {
-	store := NewSessionStore(nil, nil)
+	store := NewSessionStore(nil)
 	book := newReadBook()
 	store.OnExit(book.sink)
 	store.OnRead(book.ack)
@@ -132,7 +132,7 @@ func TestExecSessionWakeOptsTheSessionIn(t *testing.T) {
 // write_stdin poll that returns the exit reads it, so the parked record clears
 // and no wake repeats an exit the model already holds.
 func TestWriteStdinPollReadingAnExitClearsItsRecord(t *testing.T) {
-	store := NewSessionStore(nil, nil)
+	store := NewSessionStore(nil)
 	book := newReadBook()
 	store.OnExit(book.sink)
 	store.OnRead(book.ack)
@@ -182,7 +182,7 @@ func TestWriteStdinPollReadingAnExitClearsItsRecord(t *testing.T) {
 // opened. The model never learned that id, so the kill must not park a record
 // that would wake the room about a session nobody can act on.
 func TestCanceledExecSessionStartReportsNothing(t *testing.T) {
-	store := NewSessionStore(nil, nil)
+	store := NewSessionStore(nil)
 	book := newReadBook()
 	store.OnExit(book.sink)
 	store.OnRead(book.ack)

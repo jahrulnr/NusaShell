@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -110,8 +111,8 @@ func TestOrdinaryPromptKeepsSessionGuidanceAndProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, got := sessionSystemPrompt(t, trace)
-	if got != prompt.SystemPrompt("agent-session") {
-		t.Fatalf("ordinary system prompt = %q, want agent-session guidance", got)
+	if base := prompt.SystemPrompt("agent-session"); !strings.HasPrefix(got, base) || !strings.Contains(got[len(base):], "Workspace OS: "+runtime.GOOS+".") {
+		t.Fatalf("ordinary system prompt = %q, want agent-session guidance and workspace OS %q", got, runtime.GOOS)
 	}
 	var hasProfile bool
 	for _, text := range promptBlockTexts(t, trace) {

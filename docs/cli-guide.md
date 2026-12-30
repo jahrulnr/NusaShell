@@ -256,7 +256,7 @@ because OpenRC starts the installed binary again when NusaShell exits.
 - `serve install` replaces the service file. Put your own settings in
   `/etc/conf.d/nusashell`.
 - The service gives its cgroup to your user, which lets NusaShell
-  [limit local commands](./adapters.md#exec-terminal-execution). This needs
+  [limit supervised workloads](./adapters.md#exec-terminal-execution). This needs
   cgroup v2, the OpenRC default (`rc_cgroup_mode="unified"` in `/etc/rc.conf`).
 - To remove NusaShell, run `nusashell uninstall`, then the commands it
   prints, then `nusashell uninstall` again.
@@ -688,7 +688,7 @@ The config file holds tunables — never credentials — under these sections:
 | `service.connect_timeout` | duration | `"15s"` | deadline for DNS lookup and TCP connection; the same bound applies to the TLS handshake; read at startup, so changes require a restart |
 | `service.header_timeout` | duration | `"2m0s"` | deadline for the provider's response headers; read at startup, so changes require a restart |
 | `service.idle_timeout` | duration | `"90s"` | per-progress deadline on streaming and unary response bodies; read at startup, so changes require a restart |
-| `terminal.memory.max` | size | `"0B"` | memory that commands, terminals, and local agents may use together, such as `"16GiB"`; `0` is 80% of RAM. Read at startup, so changes require a restart |
+| `terminal.memory.max` | size | `"0B"` | memory that supervised shells, agent terminals, hooks, and local agents may use together, such as `"16GiB"`; `0` is 80% of RAM. Read at startup, so changes require a restart |
 | `agents.idle_timeout` | duration | `"5m0s"` | how long an agent's process may run no turn before the server stops it (at least `1m`); the next message starts it again. Read every minute, so a change needs no restart. An agent set `--auto-start` is never stopped |
 | `storage.dir` | string | `"./data"` | the data directory above |
 | `automation.workspace` | string | `"~/nusashell/automation"` | root under which each project-less automation keeps its own folder. It must be absolute or start with `~/`, applies to rooms a run newly binds and to a previously unbound reused room, and never moves a room that already has a workspace or belongs to a project |
@@ -712,6 +712,7 @@ The config file holds tunables — never credentials — under these sections:
 | `websearch.<source>.key_ref`, `websearch.github.token_ref` | string | `""` | `env:NAME` or a vault reference — never the key itself; empty reads the source's usual variable (`BRAVE_SEARCH_API_KEY`, `SERPER_API_KEY`, `TAVILY_API_KEY`, `GITHUB_TOKEN`, `PIXABAY_API_KEY`, `PEXELS_API_KEY`, `YOUTUBE_API_KEY`, `GOOGLE_API_KEY`) |
 | `websearch.github.enabled` / `websearch.github.search_issues` | `"on"`/`"off"` | `"on"` | search GitHub repositories, and issues and pull requests too |
 | `computer.enabled` / `computer.pace` / `computer.overlay` | bool / `"natural"` or `"fast"` / bool | `false` / `"natural"` / `true` | computer use — whether threads may see this computer's screen and drive its mouse and keyboard through Optimus, how fast Optimus acts, and the pointer ring it shows while driving; read live, and normally set on Settings → Computer use — see [Computer use](tutorials/computer-use.md) |
+| `browser.showAgentPages` | bool | `true` | whether NusaShell opens the local pages a thread's agent turn starts — a dev server, for one — and a single document or image the turn produced; each opens in the thread's browser tab by itself. Read when a turn starts, so a change applies to the next turn; normally set on Settings → Browser — see [The threads' browser](#the-threads-browser-nusashell-browser) |
 
 A source's key is stored from Settings → Web search, which keeps a pasted
 key in the vault and writes only its reference; `config set
@@ -1793,18 +1794,11 @@ pseudo-terminal (Linux) for programs that probe `isatty` — password
 prompts reading `/dev/tty`, REPLs. One-shot `exec` stays the right tool
 for commands that just run to completion.
 
-Native Linux commands and terminals — and Windows pipe-based sessions —
-share a CPU quota and a memory cap (`terminal.memory.max`) separate from the
-server. See [the workload limits](./adapters.md#exec-terminal-execution)
-for the default and platform limits. When the Linux host's systemd user
-manager was not delegated the cpu (or memory) controller, `nusashell serve
-install` prints the diagnosis and the administrator's commands after the
-service step — the exit code stays 0 — `exec` refuses with the same sentence,
-and the WebUI terminal shows it with a **Check again** button; the fix needs
-no NusaShell restart. Without a systemd user manager, as in an OpenRC
-service or a container, NusaShell sets the same limits through its own cgroup,
-and a container must
-[allow that](./adapters.md#exec-terminal-execution).
+Local `exec` and `exec_session` do not require NusaShell's CPU or memory
+boundary. Owner shells and other supervised workloads still use it; see
+[the workload limits](./adapters.md#exec-terminal-execution) for platform
+behavior and limits. When the Linux boundary is unavailable, the WebUI
+Terminal shows the diagnosis and **Check again**; the exec tools can still run.
 
 On Linux, `serve install` deliberately does not copy the installer's shell
 `PATH` into the service unit; the daemon receives the service manager's normal

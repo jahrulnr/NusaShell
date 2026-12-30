@@ -68,8 +68,9 @@ const (
 	ToolSidekickAnswer = "sidekick_answer"
 	// ToolCritic hands the fusion's critic room a review; ToolCriticWait
 	// waits for it again. Offered only to a lead whose fusion has a critic.
-	ToolCritic     = "critic"
-	ToolCriticWait = "critic_wait"
+	ToolCritic       = "critic"
+	ToolCriticWait   = "critic_wait"
+	ToolCriticAnswer = "critic_answer"
 	// ToolAskOwner is a provider room's question to the owner. No executor
 	// is registered for it: the application intercepts the call and parks
 	// it on the elicitation broker, so the name only marks the contract.

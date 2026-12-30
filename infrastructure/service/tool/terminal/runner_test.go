@@ -6,13 +6,15 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 )
 
 // The three runner outcomes must stay distinct: a nonzero exit is tool
 // evidence, a signal death is reported as a signal (not an exit code), and
 // a command that cannot start is a Go error.
 func TestLocalRunnerExitSignalAndStartFailure(t *testing.T) {
-	runner := NewLocalRunner(nil, nil, "")
+	runner := NewLocalRunner(nil, "")
 	var out bytes.Buffer
 
 	res, err := runner.Run(t.Context(), "exit 5", "", nil, &out)
@@ -38,7 +40,7 @@ func TestLocalRunnerExitSignalAndStartFailure(t *testing.T) {
 // ProcessExit.Err and the tool renders stdlib plumbing as a command
 // error on a successful run. The leader's real exit is 0.
 func TestLocalRunnerStrayPipeHolderIsNotAnError(t *testing.T) {
-	runner := NewLocalRunner(nil, nil, "")
+	runner := NewLocalRunner(nil, "")
 	var out bytes.Buffer
 	res, err := runner.Run(t.Context(), "sleep 6 & echo done", "", nil, &out)
 	if err != nil {
@@ -52,11 +54,27 @@ func TestLocalRunnerStrayPipeHolderIsNotAnError(t *testing.T) {
 	}
 }
 
+// The exec child's environment carries the thread's page-watch marker —
+// conv:<id> from the turn's context — and an inherited NUSASHELL_WORK
+// never survives to impersonate another room.
+func TestLocalRunnerMarksConversation(t *testing.T) {
+	t.Setenv("NUSASHELL_WORK", "agent:someone-else")
+	runner := NewLocalRunner(nil, "")
+	var out bytes.Buffer
+	ctx := dservice.WithConversationID(t.Context(), "c_marked")
+	if _, err := runner.Run(ctx, `printf '%s' "$NUSASHELL_WORK"`, "", nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := out.String(), "conv:c_marked"; got != want {
+		t.Fatalf("NUSASHELL_WORK = %q, want %q", got, want)
+	}
+}
+
 // stdout and stderr share one writer, so the merged text keeps arrival
 // order rather than concatenating the streams.
 func TestLocalRunnerMergesStreams(t *testing.T) {
 	var out bytes.Buffer
-	if _, err := NewLocalRunner(nil, nil, "").Run(t.Context(), "echo o1; echo e1 >&2; echo o2", "", nil, &out); err != nil {
+	if _, err := NewLocalRunner(nil, "").Run(t.Context(), "echo o1; echo e1 >&2; echo o2", "", nil, &out); err != nil {
 		t.Fatal(err)
 	}
 	got := out.String()

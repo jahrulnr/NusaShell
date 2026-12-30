@@ -12,10 +12,10 @@ import (
 const interruptSignal = syscall.SIGINT
 
 // sessionCommand mirrors the linux path — same group-kill discipline.
-func sessionCommand(command string) *exec.Cmd {
+func sessionCommand(command string) (*exec.Cmd, *procHandle) {
 	cmd := exec.Command(shProgram(), "-c", command)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	return cmd
+	return cmd, &procHandle{gate: &procGate{}}
 }
 
 var errPTYUnsupported = errors.New("tty sessions are unsupported on this platform")
@@ -23,8 +23,8 @@ var errPTYUnsupported = errors.New("tty sessions are unsupported on this platfor
 // PTY allocation is linux-only for now — darwin/BSD use different ioctls
 // (TIOCPTYGNAME/TIOCPTYUNLK). Pipe sessions still work; tty requests get
 // a clear refusal instead of a silent fallback.
-func ptyCommand(command string, slave *os.File) (*exec.Cmd, error) {
-	return nil, errPTYUnsupported
+func ptyCommand(command string, slave *os.File) (*exec.Cmd, *procHandle, error) {
+	return nil, nil, errPTYUnsupported
 }
 
 func killGroup(pid int, sig syscall.Signal) error {
@@ -35,5 +35,13 @@ func killGroup(pid int, sig syscall.Signal) error {
 }
 
 func (c *localChild) killTree() error {
-	return killGroup(c.cmd.Process.Pid, syscall.SIGKILL)
+	// The gate serializes against the reap: an observed exit refuses
+	// the group signal, an unconfirmed seal falls back to the leader
+	// pid. Already-gone is success — there is nothing left to kill —
+	// while a real signal error still reaches the caller.
+	err := c.handle.gate.signal(c.cmd, syscall.SIGKILL)
+	if errors.Is(err, os.ErrProcessDone) {
+		return nil
+	}
+	return err
 }

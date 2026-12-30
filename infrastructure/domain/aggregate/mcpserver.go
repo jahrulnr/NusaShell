@@ -42,6 +42,10 @@ type MCPServer struct {
 	headers   map[string]string
 	threadEnv string
 	enabled   bool
+	// builtin marks a server NusaShell itself contributes — the computer
+	// server — as opposed to one the owner or a plugin manages. It is the
+	// one stdio server that gets no NUSASHELL_WORK page-watch marker.
+	builtin   bool
 	createdAt time.Time
 	updatedAt time.Time
 }
@@ -66,7 +70,7 @@ func newMCPServer(id, name string, now time.Time, checkReserved bool) (*MCPServe
 	if err != nil {
 		return nil, err
 	}
-	s := &MCPServer{id: vo.String(), transport: enum.MCPStdio, enabled: true, env: map[string]string{}, headers: map[string]string{}, createdAt: now, updatedAt: now}
+	s := &MCPServer{id: vo.String(), transport: enum.MCPStdio, enabled: true, env: map[string]string{}, headers: map[string]string{}, builtin: !checkReserved, createdAt: now, updatedAt: now}
 	if checkReserved {
 		if err := s.Rename(name); err != nil {
 			return nil, err
@@ -177,5 +181,6 @@ func (s MCPServer) URL() string                  { return s.url }
 func (s MCPServer) Headers() map[string]string   { return maps.Clone(s.headers) }
 func (s MCPServer) Enabled() bool                { return s.enabled }
 func (s MCPServer) ThreadEnv() string            { return s.threadEnv }
+func (s MCPServer) Builtin() bool                { return s.builtin }
 func (s MCPServer) CreatedAt() time.Time         { return s.createdAt }
 func (s MCPServer) UpdatedAt() time.Time         { return s.updatedAt }

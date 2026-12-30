@@ -42,4 +42,23 @@ func (e LocalEnvironment) Environ() []string {
 	return env
 }
 
+// agentPageMarkerEnv marks a local child's environment with the thread it
+// works for — the same conv:<id> mark ACP terminals carry, so a server
+// the command starts names its conversation to the page watcher. Any
+// inherited NUSASHELL_WORK is stripped first: the marker is the runtime's
+// own fact, never an inherited or caller-supplied claim on another
+// thread's name.
+func agentPageMarkerEnv(env []string, convID string) []string {
+	out := make([]string, 0, len(env)+1)
+	for _, kv := range env {
+		if key, _, _ := strings.Cut(kv, "="); !strings.EqualFold(key, dservice.AgentPageWorkEnv) {
+			out = append(out, kv)
+		}
+	}
+	if convID != "" {
+		out = append(out, dservice.AgentPageWorkEnv+"="+dservice.AgentPageMarkerConv+convID)
+	}
+	return out
+}
+
 var _ dservice.CommandEnvironment = LocalEnvironment{}

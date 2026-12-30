@@ -735,6 +735,18 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		})
 		browsers.UseChats(appbrowser.New(chatBrowser, nil, nil, nil))
 	}
+	// The page watcher opens the local pages a thread's agent starts in
+	// the thread's tab; the serve port is never one of them.
+	browsers.UseAgentPages(appbrowser.AgentPageDeps{
+		Ports:    system.NewPortListeners(),
+		OwnPorts: []int{port},
+		// Read on each watch so a Settings change applies without a
+		// restart, like the other live settings above.
+		Enabled: func() bool {
+			c, err := liveConfig()
+			return err == nil && c.Browser.AgentPages()
+		},
+	})
 	control := appcontrol.New(context.WithoutCancel(ctx), eng.conversations, hub, eng.conversations, eng.conversations, eng.conversations, eng.uploads, eng.projectRepo, eng.projects, chats, eng.toolOutputs, slog.Default(), eng.agentCatalog, eng.personaRepo)
 	control.UseFusions(eng.fusionRepo, eng.conversations)
 	control.UseRetainedSides(eng.conversations.RetainedSide)
@@ -921,6 +933,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		return out, done
 	})
 	eng.conversations.UseBrowser(browserTabPresenter{Browser: browserMgr, app: browsers})
+	eng.conversations.UseAgentPages(browsers)
 	automationRepo := repoautomation.New(eng.db)
 	// Automation writes announce themselves so an open Automations page
 	// patches what changed instead of polling.
@@ -1621,7 +1634,7 @@ func (m mcpRuntime) Load(ctx context.Context, list []aggregate.MCPServer) {
 	ext := make([]toolmcp.External, 0, len(list))
 	for _, s := range list {
 		ext = append(ext, toolmcp.External{Name: s.Name(), Transport: s.Transport(), Command: s.Command(), Args: s.Args(),
-			Env: s.Env(), URL: s.URL(), Headers: s.Headers(), ThreadEnv: s.ThreadEnv()})
+			Env: s.Env(), URL: s.URL(), Headers: s.Headers(), ThreadEnv: s.ThreadEnv(), Builtin: s.Builtin()})
 	}
 	m.reg.Load(ctx, ext)
 }

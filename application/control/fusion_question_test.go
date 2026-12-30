@@ -90,7 +90,7 @@ func TestNativeBlockingQuestionReleaseCarriesItsAnswerContract(t *testing.T) {
 	if _, ok := lite["description"]; ok {
 		t.Fatalf("empty description must be omitted: %v", lite)
 	}
-	wantNext := `The sidekick asked a question: "Pick a database.". Answer with sidekick_answer using question.id. For accept, content is {"selected":["option-id"],"custom":"text"}: use the selected option IDs and custom text as allowed by question.answerType and question.allowCustom. If the answer needs the owner's decision, ask the owner first. A completion will report how the sidekick finishes. Call sidekick_wait only if you choose to wait.`
+	wantNext := `The sidekick asked a question: "Pick a database.". Answer with sidekick_answer using question.id. For accept, content is {"selected":["option-id"],"custom":"text"}: use the selected option IDs and custom text as allowed by question.answerType and question.allowCustom. If the answer needs the owner's decision, ask the owner first, or let them answer in the sidekick's thread. A completion will report how the sidekick finishes. Call sidekick_wait only if you choose to wait.`
 	if out["next"] != wantNext {
 		t.Fatalf("next = %q, want %q", out["next"], wantNext)
 	}
@@ -203,90 +203,95 @@ func TestIdleSidekickReleasesALateNonBlockingQuestion(t *testing.T) {
 	}
 }
 
-// A failed sidekick_answer — missing id, invalid action, invalid content —
+// A failed side answer — missing id, invalid action, invalid content —
 // leaves the told question untold, so the next wait releases it again; a
 // successful answer closes it for good, and a question the owner answered
-// first is never re-released for a second answer.
-func TestFailedSidekickAnswerLetsTheNextWaitRetellTheQuestion(t *testing.T) {
-	app, rooms, turns := setupFusion(t, &fakeSteers{})
-	if _, err := app.HandOff(t.Context(), "c_self", enum.RoomSidekick, HandoffInput{Message: "one"}, false); err != nil {
-		t.Fatal(err)
-	}
-	first := <-turns.runs
-	turns.setBusy(first.conv)
-	ctx := t.Context()
+// first is never re-released for a second answer. #547: both side roles
+// take this path.
+func TestFailedSideAnswerLetsTheNextWaitRetellTheQuestion(t *testing.T) {
+	for _, role := range enum.SideRoles() {
+		t.Run(role.String(), func(t *testing.T) {
+			app, rooms, turns, _, _ := setupSidesFusion(t, &fakeSteers{})
+			if _, err := sideHandoff(app, role, "one"); err != nil {
+				t.Fatal(err)
+			}
+			first := <-turns.runs
+			turns.setBusy(first.conv)
+			ctx := t.Context()
 
-	q := nativeQuestion(t, "eli_r1", "Pick one.", enum.AnswerTypeSingleSelect,
-		[]valueobject.ElicitationOption{
-			questionOption(t, "a", "A", ""),
-			questionOption(t, "b", "B", ""),
-		}, true, false)
-	stageQuestions(rooms, first.conv, q)
-	out, err := app.AwaitHandoff(ctx, "c_self", enum.RoomSidekick, false)
-	if err != nil || out["released"] != "waiting_on_question" {
-		t.Fatalf("first release = %v %v", out, err)
-	}
+			q := nativeQuestion(t, "eli_r1", "Pick one.", enum.AnswerTypeSingleSelect,
+				[]valueobject.ElicitationOption{
+					questionOption(t, "a", "A", ""),
+					questionOption(t, "b", "B", ""),
+				}, true, false)
+			stageQuestions(rooms, first.conv, q)
+			out, err := app.AwaitHandoff(ctx, "c_self", role, false)
+			if err != nil || out["released"] != "waiting_on_question" {
+				t.Fatalf("first release = %v %v", out, err)
+			}
 
-	// Each failure must let the next wait tell the still-open question again.
-	for _, in := range []AnswerInput{
-		{Action: "accept", Content: []byte(`{"selected":["a"]}`)},                 // missing id
-		{ID: "eli_r1", Action: "maybe"},                                           // invalid action
-		{ID: "eli_r1", Action: "accept", Content: []byte(`{"selected":["zzz"]}`)}, // content the question refuses
-	} {
-		if _, err := app.AnswerSide(ctx, "c_self", enum.RoomSidekick, in); apperror.As(err).StatusCode() != 400 {
-			t.Fatalf("answer %+v = %v, want 400", in, err)
-		}
-		out, err = app.AwaitHandoff(ctx, "c_self", enum.RoomSidekick, false)
-		if view, _ := out["question"].(map[string]any); err != nil || out["released"] != "waiting_on_question" || view["id"] != "eli_r1" {
-			t.Fatalf("re-release after %+v = %v %v", in, out, err)
-		}
-	}
+			// Each failure must let the next wait tell the still-open question again.
+			for _, in := range []AnswerInput{
+				{Action: "accept", Content: []byte(`{"selected":["a"]}`)},                 // missing id
+				{ID: "eli_r1", Action: "maybe"},                                           // invalid action
+				{ID: "eli_r1", Action: "accept", Content: []byte(`{"selected":["zzz"]}`)}, // content the question refuses
+			} {
+				if _, err := app.AnswerSide(ctx, "c_self", role, in); apperror.As(err).StatusCode() != 400 {
+					t.Fatalf("answer %+v = %v, want 400", in, err)
+				}
+				out, err = app.AwaitHandoff(ctx, "c_self", role, false)
+				if view, _ := out["question"].(map[string]any); err != nil || out["released"] != "waiting_on_question" || view["id"] != "eli_r1" {
+					t.Fatalf("re-release after %+v = %v %v", in, out, err)
+				}
+			}
 
-	res, err := app.AnswerSide(ctx, "c_self", enum.RoomSidekick, AnswerInput{ID: "eli_r1", Action: "accept", Content: []byte(`{"selected":["a"]}`)})
-	if err != nil || res["answered"] != true {
-		t.Fatalf("answer = %v %v", res, err)
-	}
-	rooms.mu.Lock()
-	answered := rooms.answers["eli_r1"]
-	rooms.mu.Unlock()
-	if answered.ResolvedBy != "lead" {
-		t.Fatalf("recorded answer = %+v", answered)
-	}
-	// The answered question is closed: a later wait must not release it again.
-	short, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-	defer cancel()
-	if _, err := app.AwaitHandoff(short, "c_self", enum.RoomSidekick, false); err != context.DeadlineExceeded {
-		t.Fatalf("wait after the answer = %v, want it to keep waiting", err)
-	}
+			res, err := app.AnswerSide(ctx, "c_self", role, AnswerInput{ID: "eli_r1", Action: "accept", Content: []byte(`{"selected":["a"]}`)})
+			if err != nil || res["answered"] != true {
+				t.Fatalf("answer = %v %v", res, err)
+			}
+			rooms.mu.Lock()
+			answered := rooms.answers["eli_r1"]
+			rooms.mu.Unlock()
+			if answered.ResolvedBy != "lead" {
+				t.Fatalf("recorded answer = %+v", answered)
+			}
+			// The answered question is closed: a later wait must not release it again.
+			short, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+			defer cancel()
+			if _, err := app.AwaitHandoff(short, "c_self", role, false); err != context.DeadlineExceeded {
+				t.Fatalf("wait after the answer = %v, want it to keep waiting", err)
+			}
 
-	// The owner answering first wins: the lead's late answer is 409, the
-	// question stays closed, and no wait re-releases it for a second answer.
-	q2 := nativeQuestion(t, "eli_r2", "Pick another.", enum.AnswerTypeSingleSelect,
-		[]valueobject.ElicitationOption{
-			questionOption(t, "x", "X", ""),
-			questionOption(t, "y", "Y", ""),
-		}, false, true)
-	stageQuestions(rooms, first.conv, q2)
-	out, err = app.AwaitHandoff(ctx, "c_self", enum.RoomSidekick, false)
-	if view, _ := out["question"].(map[string]any); err != nil || out["released"] != "waiting_on_question" || view["id"] != "eli_r2" {
-		t.Fatalf("second question release = %v %v", out, err)
-	}
-	if err := rooms.AnswerElicitation(first.conv, "eli_r2", valueobject.ElicitationAnswer{Action: "decline", ResolvedBy: "owner"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := app.AnswerSide(ctx, "c_self", enum.RoomSidekick, AnswerInput{ID: "eli_r2", Action: "accept", Content: []byte(`{"selected":["x"]}`)}); apperror.As(err).StatusCode() != 409 {
-		t.Fatalf("lead answer after the owner = %v, want 409", err)
-	}
-	short2, cancel2 := context.WithTimeout(ctx, 1500*time.Millisecond)
-	defer cancel2()
-	if _, err := app.AwaitHandoff(short2, "c_self", enum.RoomSidekick, false); err != context.DeadlineExceeded {
-		t.Fatalf("wait after the owner answered = %v, want no re-release", err)
-	}
-	rooms.mu.Lock()
-	ownerAnswer := rooms.answers["eli_r2"]
-	rooms.mu.Unlock()
-	if ownerAnswer.Action != "decline" || ownerAnswer.ResolvedBy != "owner" {
-		t.Fatalf("owner's answer was overwritten: %+v", ownerAnswer)
+			// The owner answering first wins: the lead's late answer is 409, the
+			// question stays closed, and no wait re-releases it for a second answer.
+			q2 := nativeQuestion(t, "eli_r2", "Pick another.", enum.AnswerTypeSingleSelect,
+				[]valueobject.ElicitationOption{
+					questionOption(t, "x", "X", ""),
+					questionOption(t, "y", "Y", ""),
+				}, false, true)
+			stageQuestions(rooms, first.conv, q2)
+			out, err = app.AwaitHandoff(ctx, "c_self", role, false)
+			if view, _ := out["question"].(map[string]any); err != nil || out["released"] != "waiting_on_question" || view["id"] != "eli_r2" {
+				t.Fatalf("second question release = %v %v", out, err)
+			}
+			if err := rooms.AnswerElicitation(first.conv, "eli_r2", valueobject.ElicitationAnswer{Action: "decline", ResolvedBy: "owner"}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := app.AnswerSide(ctx, "c_self", role, AnswerInput{ID: "eli_r2", Action: "accept", Content: []byte(`{"selected":["x"]}`)}); apperror.As(err).StatusCode() != 409 {
+				t.Fatalf("lead answer after the owner = %v, want 409", err)
+			}
+			short2, cancel2 := context.WithTimeout(ctx, 1500*time.Millisecond)
+			defer cancel2()
+			if _, err := app.AwaitHandoff(short2, "c_self", role, false); err != context.DeadlineExceeded {
+				t.Fatalf("wait after the owner answered = %v, want no re-release", err)
+			}
+			rooms.mu.Lock()
+			ownerAnswer := rooms.answers["eli_r2"]
+			rooms.mu.Unlock()
+			if ownerAnswer.Action != "decline" || ownerAnswer.ResolvedBy != "owner" {
+				t.Fatalf("owner's answer was overwritten: %+v", ownerAnswer)
+			}
+		})
 	}
 }
 
@@ -328,5 +333,89 @@ func TestAcpeQuestionReleasesKeepTheirProjection(t *testing.T) {
 	}
 	if next, _ := out["next"].(string); !strings.Contains(next, "open a page") {
 		t.Fatalf("url next = %q", next)
+	}
+}
+
+// #547: the critic's question rides the same release-and-answer path —
+// critic_wait carries the whole answer contract naming critic_answer, and
+// the lead's critic_answer records the answer as the lead's and answers
+// with the critic's thread, runtime, and the critic_wait pointer.
+func TestCriticQuestionReleaseCarriesItsAnswerContract(t *testing.T) {
+	app, rooms, turns, _, _ := setupSidesFusion(t, &fakeSteers{})
+	if _, err := sideHandoff(app, enum.RoomCritic, "review the plan"); err != nil {
+		t.Fatal(err)
+	}
+	first := <-turns.runs
+	turns.setBusy(first.conv)
+	q := nativeQuestion(t, "eli_c1", "Pick a database.", enum.AnswerTypeSingleSelect,
+		[]valueobject.ElicitationOption{
+			questionOption(t, "pg", "Postgres", "managed instance"),
+			questionOption(t, "lite", "SQLite", ""),
+		}, true, true).WithDeadline(time.Now().Add(10 * time.Minute))
+	stageQuestions(rooms, first.conv, q)
+
+	out, err := app.AwaitHandoff(t.Context(), "c_self", enum.RoomCritic, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, _ := out["question"].(map[string]any)
+	if out["released"] != "waiting_on_question" || out["status"] != "running" || view == nil {
+		t.Fatalf("out = %v", out)
+	}
+	if view["id"] != "eli_c1" || view["mode"] != "question" || view["message"] != "Pick a database." {
+		t.Fatalf("question view = %v", view)
+	}
+	if view["answerType"] != "single_select" || view["allowCustom"] != true || view["blocking"] != true {
+		t.Fatalf("answer contract = %v", view)
+	}
+	if view["expiresAt"] == nil {
+		t.Fatalf("expiresAt missing: %v", view)
+	}
+	options, _ := view["options"].([]any)
+	if len(options) != 2 {
+		t.Fatalf("options = %v", view["options"])
+	}
+	pg, _ := options[0].(map[string]any)
+	lite, _ := options[1].(map[string]any)
+	if pg["id"] != "pg" || pg["label"] != "Postgres" || pg["description"] != "managed instance" {
+		t.Fatalf("option pg = %v", pg)
+	}
+	if lite["id"] != "lite" || lite["label"] != "SQLite" {
+		t.Fatalf("option lite = %v", lite)
+	}
+	if _, ok := lite["description"]; ok {
+		t.Fatalf("empty description must be omitted: %v", lite)
+	}
+	wantNext := `The critic asked a question: "Pick a database.". Answer with critic_answer using question.id. For accept, content is {"selected":["option-id"],"custom":"text"}: use the selected option IDs and custom text as allowed by question.answerType and question.allowCustom. If the answer needs the owner's decision, ask the owner first, or let them answer in the critic's thread. A completion will report how the critic finishes. Call critic_wait only if you choose to wait.`
+	if out["next"] != wantNext {
+		t.Fatalf("next = %q, want %q", out["next"], wantNext)
+	}
+	if out["runtime"] != wantSideRuntime(enum.RoomCritic) {
+		t.Fatalf("runtime = %v, want %q", out["runtime"], wantSideRuntime(enum.RoomCritic))
+	}
+
+	res, err := app.AnswerSide(t.Context(), "c_self", enum.RoomCritic, AnswerInput{ID: "eli_c1", Action: "accept", Content: []byte(`{"selected":["pg"]}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res["answered"] != true || res["action"] != "accept" {
+		t.Fatalf("answer result = %v", res)
+	}
+	critic, _ := res["critic"].(Thread)
+	if critic.ID != first.conv {
+		t.Fatalf("answer's critic thread = %+v, want the critic room %s", res["critic"], first.conv)
+	}
+	if res["runtime"] != wantSideRuntime(enum.RoomCritic) {
+		t.Fatalf("answer runtime = %v, want %q", res["runtime"], wantSideRuntime(enum.RoomCritic))
+	}
+	wantAnswerNext := "The critic continues with your answer. You can end this turn and receive a completion, or call critic_wait to keep waiting."
+	if res["next"] != wantAnswerNext {
+		t.Fatalf("answer next = %q, want %q", res["next"], wantAnswerNext)
+	}
+	rooms.mu.Lock()
+	got := rooms.answers["eli_c1"]
+	rooms.mu.Unlock()
+	if got.ResolvedBy != "lead" || string(got.Content) != `{"selected":["pg"]}` {
+		t.Fatalf("recorded answer = %+v, want the lead's selection", got)
 	}
 }

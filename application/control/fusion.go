@@ -791,7 +791,7 @@ func (a *App) questionRelease(ctx context.Context, self string, role enum.RoomRo
 			next = "The " + role.String() + " asked a question: \"" + cut(q.Message(), 300) + "\". " +
 				"Answer with " + tools.Answer + " using question.id. For accept, content is {\"selected\":[\"option-id\"],\"custom\":\"text\"}: " +
 				"use the selected option IDs and custom text as allowed by question.answerType and question.allowCustom. " +
-				"If the answer needs the owner's decision, ask the owner first. "
+				"If the answer needs the owner's decision, ask the owner first, or let them answer in the " + role.String() + "'s thread. "
 		case q.Mode() == "url":
 			next = "The " + role.String() + " asked a question and waits for the answer: \"" + cut(q.Message(), 300) + "\". " +
 				"It asks a person to open a page, which you cannot do: tell the owner to open it from the " + role.String() + "'s thread, or decline it with " + tools.Answer + " if the work does not need it. "
@@ -1021,13 +1021,6 @@ func (a *App) report(ctx context.Context, self string, role enum.RoomRole, sideI
 		}
 	}
 	if done {
-		calls := make([]toolEntry, 0, len(observed))
-		for _, t := range observed {
-			calls = append(calls, t.entry)
-		}
-		if len(calls) > 12 {
-			calls = calls[len(calls)-12:]
-		}
 		status := "completed"
 		switch info.Terminal {
 		case "failed":
@@ -1037,7 +1030,18 @@ func (a *App) report(ctx context.Context, self string, role enum.RoomRole, sideI
 			status = "stopped"
 		}
 		out["status"] = status
-		out["toolCalls"] = calls
+		// The tool trail answers for work still unresolved: a completed
+		// handoff reports its closing text alone, key and all.
+		if status != "completed" {
+			calls := make([]toolEntry, 0, len(observed))
+			for _, t := range observed {
+				calls = append(calls, t.entry)
+			}
+			if len(calls) > 12 {
+				calls = calls[len(calls)-12:]
+			}
+			out["toolCalls"] = calls
+		}
 		if settled.HandoffTurnID != "" && settled.HandoffReportID == reportID {
 			// An empty report ID on both sides covers a silent turn.
 			defer a.readSideCompletion(ctx, self, role, sideID, "turn:"+settled.HandoffTurnID)

@@ -79,7 +79,7 @@ func (r *Runner) Run(ctx context.Context, req dservice.HookRunRequest) dservice.
 		// POSIX shell expands them itself and the text stays as written.
 		command = expandWindowsVars(command, req.Command.Env)
 	}
-	cmd := toolexec.ShellCommand(runCtx, command)
+	cmd, _ := toolexec.ShellCommand(runCtx, command)
 	cmd.WaitDelay = hookWaitDelay
 	if req.Dir != "" {
 		cmd.Dir = req.Dir

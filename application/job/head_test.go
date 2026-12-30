@@ -240,11 +240,13 @@ func TestWorkspaceRebindAnnouncesOneReminder(t *testing.T) {
 	store := &scriptedSkillsStore{}
 	d, driver := headDeps(t, store)
 	driver.SkillCatalog = nil // no catalog section — isolate the workspace diff
+	platform := "linux"
+	driver.System = func() string { return platform }
 	seedRoom(t, d.Convs, "rebind-room", "seed")
 	svc := &headRecordingSvc{}
 
 	conv := sendOn(t, t.Context(), d, "rebind-room", "first", driver, svc)
-	requireAnnounced(t, conv, headWorkspace, "workspace changed to /ws")
+	requireAnnounced(t, conv, headWorkspace, "workspace changed to /ws\nWorkspace OS: linux.")
 	if got := len(headReminders(conv)); got != 0 {
 		t.Fatalf("commit reminders = %d, want 0", got)
 	}
@@ -259,7 +261,8 @@ func TestWorkspaceRebindAnnouncesOneReminder(t *testing.T) {
 		t.Fatal("prompt moved with no section change")
 	}
 
-	// Rebind: one reminder naming the new directory.
+	// Rebind: one reminder naming the new directory and its OS.
+	platform = "windows"
 	loaded, err := d.Convs.Load(t.Context(), "rebind-room")
 	if err != nil {
 		t.Fatal(err)
@@ -273,10 +276,10 @@ func TestWorkspaceRebindAnnouncesOneReminder(t *testing.T) {
 	if len(reminders) != 1 {
 		t.Fatalf("rebind reminders = %d, want exactly 1:\n%v", len(reminders), reminders)
 	}
-	if !strings.Contains(reminders[0], `Head section "workspace"`) || !strings.Contains(reminders[0], "/other/dir") {
+	if !strings.Contains(reminders[0], `Head section "workspace"`) || !strings.Contains(reminders[0], "/other/dir\nWorkspace OS: windows.") {
 		t.Fatalf("workspace reminder = %q", reminders[0])
 	}
-	requireAnnounced(t, conv, headWorkspace, "workspace changed to /other/dir")
+	requireAnnounced(t, conv, headWorkspace, "workspace changed to /other/dir\nWorkspace OS: windows.")
 	if svc.calls[2].prompt != prompt1 {
 		t.Fatal("the wire prompt moved on a rebind — the committed head stays frozen until a fold")
 	}

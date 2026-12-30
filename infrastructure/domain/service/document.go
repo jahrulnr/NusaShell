@@ -121,6 +121,19 @@ func (k ViewerKind) Editable() bool {
 	return false
 }
 
+// Visual reports whether the kind is a file the owner looks at — a
+// document, sheet, slides, PDF, image, video, or HTML page — rather than
+// reads as text or plays as sound. The agent-page watcher's file
+// candidates keep only these; a 3D model has no kind yet, so nothing
+// claims it here.
+func (k ViewerKind) Visual() bool {
+	switch k {
+	case ViewerImage, ViewerVideo, ViewerPDF, ViewerHTML, ViewerOffice:
+		return true
+	}
+	return false
+}
+
 // Revision is the content digest a document save names: sha256 hex of
 // the bytes, the same digest filemanager's text read/write uses.
 func Revision(data []byte) string {

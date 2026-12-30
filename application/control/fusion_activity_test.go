@@ -11,6 +11,7 @@ import (
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
@@ -110,7 +111,9 @@ func TestSidekickReportsCarryToolActivity(t *testing.T) {
 		t.Fatalf("running activity = %v", running["activity"])
 	}
 
-	// Finishing the turn answers the identical shape under toolCalls.
+	// A completed report answers with its closing text alone: the tool
+	// trail stays for work still unresolved, so the key is absent here.
+	// The fake turn's own "done:" reply is the closing text.
 	close(gate)
 	doneCtx, stopDone := context.WithTimeout(t.Context(), 10*time.Second)
 	defer stopDone()
@@ -118,22 +121,18 @@ func TestSidekickReportsCarryToolActivity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	calls, ok := done["toolCalls"].([]toolEntry)
-	if !ok || len(calls) != len(want) {
-		t.Fatalf("toolCalls = %#v", done["toolCalls"])
+	if done["status"] != "completed" {
+		t.Fatalf("done status = %v", done["status"])
 	}
-	for i, w := range want {
-		if calls[i] != w {
-			t.Fatalf("completed entry %d = %+v, want %+v", i, calls[i], w)
-		}
+	if _, ok := done["toolCalls"]; ok {
+		t.Fatalf("completed report carries toolCalls: %v", done["toolCalls"])
+	}
+	if done["report"] != "done: run the tests" {
+		t.Fatalf("report = %v, want the closing text", done["report"])
 	}
 	// The finished report is history-only: no live record, no activity word.
 	if _, ok := done["activity"]; ok {
 		t.Fatalf("done payload carries activity: %v", done["activity"])
-	}
-	// A lead reads one entry as the transcript draws it, not as a bare name.
-	if calls[0].Name == calls[0].Description {
-		t.Fatalf("entry reads as a bare tool name: %+v", calls[0])
 	}
 }
 
@@ -271,5 +270,211 @@ func TestAwaitReportWindowNotesNoToolCallsYet(t *testing.T) {
 	next, _ := out["next"].(string)
 	if !strings.Contains(next, "No tool calls have been observed yet") || !strings.Contains(next, "not a stall") {
 		t.Fatalf("next = %q", next)
+	}
+}
+
+// workCall is one finished tool call as a side's reply records it.
+func workCall(t *testing.T, id, name string, failed bool) entity.ToolCall {
+	t.Helper()
+	c, err := entity.NewToolCall(id, name, `{"description":"`+name+` the work","command":"go test"}`, enum.TooltypeOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if failed {
+		c.SetOutput("no such file")
+		c.SetFailed(true)
+	} else {
+		c.SetOutput("ok")
+	}
+	return c
+}
+
+// setTerminal writes the room's recorded turn outcome the way the store
+// would after the turn ends.
+func setTerminal(rooms *fakeRooms, convID, terminal string, failure *valueobject.TurnFailure) {
+	rooms.mu.Lock()
+	defer rooms.mu.Unlock()
+	for i := range rooms.infos {
+		if rooms.infos[i].ID == convID {
+			rooms.infos[i].Terminal, rooms.infos[i].Failure = terminal, failure
+		}
+	}
+}
+
+// The tool trail answers for work still unresolved: a completed handoff —
+// report, cut report, or none written — omits the toolCalls key entirely
+// for both roles, keeping report/critique, status, room, runtime and
+// truncation metadata; failed and stopped keep the bounded toolCalls;
+// running keeps recentToolCalls and activity.
+func TestSideReportsCarryToolCallsOnlyWhileUnresolved(t *testing.T) {
+	for _, role := range enum.SideRoles() {
+		tools := dservice.SideToolsOf(role)
+		handoff := func(t *testing.T) (*App, *fakeRooms, *fakeTurns, string) {
+			t.Helper()
+			app, rooms, turns, _, _ := setupSidesFusion(t, &fakeSteers{})
+			if _, err := sideHandoff(app, role, "do the work"); err != nil {
+				t.Fatal(err)
+			}
+			return app, rooms, turns, (<-turns.runs).conv
+		}
+
+		t.Run(role.String()+" completed omits toolCalls", func(t *testing.T) {
+			app, rooms, _, conv := handoff(t)
+			injectCallReply(t, rooms, conv, workCall(t, "call-1", "exec", false), workCall(t, "call-2", "read_file", true))
+			injectReply(rooms, conv, "all done")
+			out, err := app.AwaitHandoff(t.Context(), "c_self", role, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out["status"] != "completed" {
+				t.Fatalf("status = %v", out["status"])
+			}
+			if _, ok := out["toolCalls"]; ok {
+				t.Fatalf("completed report carries toolCalls: %v", out["toolCalls"])
+			}
+			if got, _ := out[tools.Result].(string); got != "all done" {
+				t.Fatalf("%s = %q, want the closing text", tools.Result, got)
+			}
+			if out["reportSeq"] == nil || out["runtime"] == nil || out[role.String()] == nil {
+				t.Fatalf("metadata lost: %v", out)
+			}
+		})
+
+		t.Run(role.String()+" completed cut report omits toolCalls", func(t *testing.T) {
+			app, rooms, _, conv := handoff(t)
+			injectCallReply(t, rooms, conv, workCall(t, "call-1", "exec", false))
+			long := strings.Repeat("x", maxHandoffReport+500)
+			injectReply(rooms, conv, long, entity.MessagePart{Kind: entity.MessagePartText, Text: long})
+			out, err := app.AwaitHandoff(t.Context(), "c_self", role, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out["status"] != "completed" || out["reportCut"] != true {
+				t.Fatalf("status %v reportCut %v", out["status"], out["reportCut"])
+			}
+			if _, ok := out["toolCalls"]; ok {
+				t.Fatalf("cut completed report carries toolCalls: %v", out["toolCalls"])
+			}
+			if out["reportSeq"] == nil {
+				t.Fatalf("cut report lost reportSeq: %v", out)
+			}
+		})
+
+		t.Run(role.String()+" completed without report omits toolCalls", func(t *testing.T) {
+			app, rooms, _, conv := handoff(t)
+			injectCallReply(t, rooms, conv, workCall(t, "call-1", "exec", false))
+			// The fake turn always closes with "done: <brief>"; a
+			// reportless work left only the call behind, so the brief
+			// and the call reply are all the handoff window holds.
+			rooms.mu.Lock()
+			msgs := rooms.msgs[conv]
+			rooms.msgs[conv] = []entity.Message{msgs[0], msgs[len(msgs)-1]}
+			rooms.mu.Unlock()
+			out, err := app.AwaitHandoff(t.Context(), "c_self", role, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out["status"] != "completed" {
+				t.Fatalf("status = %v", out["status"])
+			}
+			if _, ok := out["toolCalls"]; ok {
+				t.Fatalf("reportless completed answer carries toolCalls: %v", out["toolCalls"])
+			}
+			if got, _ := out[tools.Result].(string); !strings.Contains(got, "without a written "+tools.Result) {
+				t.Fatalf("%s = %q, want the no-written-report notice", tools.Result, got)
+			}
+		})
+
+		t.Run(role.String()+" failed keeps toolCalls", func(t *testing.T) {
+			app, rooms, _, conv := handoff(t)
+			injectCallReply(t, rooms, conv, workCall(t, "call-1", "exec", false), workCall(t, "call-2", "read_file", true))
+			injectReply(rooms, conv, "partial work")
+			setTerminal(rooms, conv, "failed", &valueobject.TurnFailure{Status: 502, Message: "the provider is down"})
+			out, err := app.AwaitHandoff(t.Context(), "c_self", role, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out["status"] != "failed" || out["error"] != "the provider is down" {
+				t.Fatalf("status %v error %v", out["status"], out["error"])
+			}
+			calls, ok := out["toolCalls"].([]toolEntry)
+			if !ok || len(calls) != 2 || calls[0].Name != "exec" || calls[0].Status != "completed" || calls[1].Status != "failed" {
+				t.Fatalf("toolCalls = %#v", out["toolCalls"])
+			}
+			if got, _ := out[tools.Result].(string); got != "partial work" {
+				t.Fatalf("%s = %q, want the closing text kept", tools.Result, got)
+			}
+		})
+
+		t.Run(role.String()+" stopped keeps toolCalls", func(t *testing.T) {
+			app, rooms, _, conv := handoff(t)
+			injectCallReply(t, rooms, conv, workCall(t, "call-1", "exec", false))
+			injectReply(rooms, conv, "half done")
+			setTerminal(rooms, conv, "interrupted", nil)
+			out, err := app.AwaitHandoff(t.Context(), "c_self", role, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out["status"] != "stopped" {
+				t.Fatalf("status = %v", out["status"])
+			}
+			calls, ok := out["toolCalls"].([]toolEntry)
+			if !ok || len(calls) != 1 || calls[0].Name != "exec" {
+				t.Fatalf("toolCalls = %#v", out["toolCalls"])
+			}
+			if _, set := out["error"]; set {
+				t.Fatalf("a stop carries error %v", out["error"])
+			}
+		})
+
+		t.Run(role.String()+" running keeps recentToolCalls", func(t *testing.T) {
+			app, rooms, turns, _, _ := setupSidesFusion(t, &fakeSteers{})
+			gate := make(chan struct{})
+			defer close(gate)
+			turns.mu.Lock()
+			turns.gate = gate
+			turns.mu.Unlock()
+			// wait=false returns at delivery; the gated turn then holds
+			// the room busy for the wait call.
+			wait := false
+			in := HandoffInput{Message: "slow work", Wait: &wait}
+			if role.TakesCheckpoint() {
+				in.Checkpoint = "plan"
+			}
+			if _, err := app.HandOff(t.Context(), "c_self", role, in, false); err != nil {
+				t.Fatal(err)
+			}
+			conv := (<-turns.runs).conv
+			injectCallReply(t, rooms, conv, workCall(t, "call-1", "exec", false))
+			req, err := valueobject.NewApprovalRequest("apr_1", "call-1", "Run tests", "", enum.ToolActionExecute,
+				[]valueobject.ApprovalOption{{ID: "allow", Name: "Allow", Choice: enum.ApprovalAllowOnce}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			time.AfterFunc(400*time.Millisecond, func() {
+				rooms.mu.Lock()
+				rooms.approvals = map[string][]valueobject.ApprovalRequest{conv: {req}}
+				rooms.mu.Unlock()
+			})
+			waitCtx, stopWait := context.WithTimeout(t.Context(), 5*time.Second)
+			defer stopWait()
+			out, err := app.AwaitHandoff(waitCtx, "c_self", role, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out["status"] != "running" {
+				t.Fatalf("status = %v", out["status"])
+			}
+			if _, ok := out["toolCalls"]; ok {
+				t.Fatalf("running report carries toolCalls: %v", out["toolCalls"])
+			}
+			recent, ok := out["recentToolCalls"].([]toolEntry)
+			if !ok || len(recent) != 1 || recent[0].Name != "exec" {
+				t.Fatalf("recentToolCalls = %#v", out["recentToolCalls"])
+			}
+			if out["activity"] != "tool_calls_observed" {
+				t.Fatalf("activity = %v", out["activity"])
+			}
+		})
 	}
 }

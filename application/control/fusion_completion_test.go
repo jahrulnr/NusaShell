@@ -65,6 +65,15 @@ func sidekickInfo(rooms *fakeRooms) {
 	rooms.infos = append(rooms.infos, drepo.ConversationInfo{ID: "c_side", Marks: valueobject.RoomMarks{SidekickOf: "c_self"}})
 }
 
+// sideInfo registers convID as c_self's live side room of role and answers
+// its row — the critic's marks are CriticOf where the sidekick's are
+// SidekickOf (#547).
+func sideInfo(rooms *fakeRooms, role enum.RoomRole, convID string) {
+	rooms.mu.Lock()
+	defer rooms.mu.Unlock()
+	rooms.infos = append(rooms.infos, drepo.ConversationInfo{ID: convID, Marks: valueobject.SideMarks(role, "c_self")})
+}
+
 func sidekickFact(turnID string, seq *int) valueobject.TurnFact {
 	return valueobject.TurnFact{Role: enum.RoomSidekick, HandoffTurnID: turnID, HandoffReportSeq: seq}
 }
@@ -740,70 +749,136 @@ func TestSidekickWaitReadClearsNothingOnEarlyExits(t *testing.T) {
 
 // A question the lead answers is read: its parked record must not wake the room
 // for an answer the lead already gave, even when the turn that gave it fails
-// before the record is rendered.
-func TestSidekickAnswerClearsTheAnsweredQuestionRecord(t *testing.T) {
-	app, rooms, turns := setupFusion(t, &fakeSteers{})
+// before the record is rendered. #547: both side roles take this path.
+func TestSideAnswerClearsTheAnsweredQuestionRecord(t *testing.T) {
+	for _, role := range enum.SideRoles() {
+		t.Run(role.String(), func(t *testing.T) {
+			app, rooms, turns, _, _ := setupSidesFusion(t, &fakeSteers{})
+			rec := &completionCapture{}
+			reads := &readCapture{}
+			app.UseSideCompletions(rec.sink, reads.read)
+			if _, err := sideHandoff(app, role, "one"); err != nil {
+				t.Fatal(err)
+			}
+			first := <-turns.runs
+			turns.setBusy(first.conv)
+			rooms.mu.Lock()
+			rooms.questions = map[string][]valueobject.Elicitation{first.conv: {sidekickQuestion(t, "eli_1")}}
+			rooms.mu.Unlock()
+			if _, err := app.AnswerSide(t.Context(), "c_self", role, AnswerInput{ID: "eli_1", Action: "accept", Content: []byte(`{"store":"sqlite"}`)}); err != nil {
+				t.Fatal(err)
+			}
+			calls := reads.wait(t, 1)
+			want := dservice.Completion{Source: role.String(), ID: first.conv, Occurrence: "question:eli_1"}.Key()
+			if calls[0].room != "c_self" || len(calls[0].keys) != 1 || calls[0].keys[0] != want {
+				t.Fatalf("answer read = %+v, want c_self clearing exactly %q", calls[0], want)
+			}
+		})
+	}
+}
+
+// A permission or question the owner answers in the side's thread is no
+// longer a wait the lead owes. Once the room sees the resolution, its parked
+// record is read, so no later turn tells the lead about a settled request. A
+// room that is not a live side has no lead to read for. #547: the critic's
+// requests read the same way, under Source "critic".
+func TestSideResolvedRequestClearsItsRecord(t *testing.T) {
+	for _, role := range enum.SideRoles() {
+		t.Run(role.String(), func(t *testing.T) {
+			app, rooms, _, _, _ := setupSidesFusion(t, &fakeSteers{})
+			side := "c_" + role.String()
+			sideInfo(rooms, role, side)
+			rec := &completionCapture{}
+			reads := &readCapture{}
+			app.UseSideCompletions(rec.sink, reads.read)
+			req, err := valueobject.NewApprovalRequest("apr_done", "call-1", "Run tests", "", enum.ToolActionExecute,
+				[]valueobject.ApprovalOption{{ID: "allow", Name: "Allow", Choice: enum.ApprovalAllowOnce}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			app.SideEvent(side, event.NewApprovalResolvedEvent(req, "allow"))
+			app.SideEvent(side, event.NewElicitationResolvedEvent(sidekickQuestion(t, "eli_done"), "accept", "owner", nil))
+			app.SideEvent("c_plain", event.NewApprovalResolvedEvent(req, "allow"))
+			calls := reads.wait(t, 2)
+			got := map[string]bool{}
+			for _, c := range calls {
+				if c.room != "c_self" || len(c.keys) != 1 {
+					t.Fatalf("resolution read = %+v, want c_self clearing one key", c)
+				}
+				got[c.keys[0]] = true
+			}
+			for _, occ := range []string{"permission:apr_done", "question:eli_done"} {
+				want := dservice.Completion{Source: role.String(), ID: side, Occurrence: occ}.Key()
+				if !got[want] {
+					t.Fatalf("resolution reads %+v, missing %q", calls, want)
+				}
+			}
+			time.Sleep(100 * time.Millisecond)
+			if n := reads.count(); n != 2 {
+				t.Fatalf("read calls = %d, want exactly the two resolutions", n)
+			}
+			rec.mu.Lock()
+			defer rec.mu.Unlock()
+			if len(rec.got) != 0 {
+				t.Fatalf("a resolution parked a record: %+v", rec.got)
+			}
+		})
+	}
+}
+
+// #547: a critic question that lands while the lead is not waiting parks
+// the same completion a sidekick's does — Source "critic", occurrence
+// question:<id>, detail the bare question id. The critic_wait that releases
+// the question and the lead's critic_answer each mark that record read, so
+// no wake repeats a question the lead already handled.
+func TestCriticQuestionCompletionIsReadByWaitAndAnswer(t *testing.T) {
+	app, rooms, turns, _, _ := setupSidesFusion(t, &fakeSteers{})
 	rec := &completionCapture{}
 	reads := &readCapture{}
 	app.UseSideCompletions(rec.sink, reads.read)
-	wait := false
-	if _, err := app.HandOff(t.Context(), "c_self", enum.RoomSidekick, HandoffInput{Message: "one", Wait: &wait}, false); err != nil {
+	if _, err := sideHandoff(app, enum.RoomCritic, "review the plan"); err != nil {
 		t.Fatal(err)
 	}
 	first := <-turns.runs
 	turns.setBusy(first.conv)
-	rooms.mu.Lock()
-	rooms.questions = map[string][]valueobject.Elicitation{first.conv: {sidekickQuestion(t, "eli_1")}}
-	rooms.mu.Unlock()
-	if _, err := app.AnswerSide(t.Context(), "c_self", enum.RoomSidekick, AnswerInput{ID: "eli_1", Action: "accept", Content: []byte(`{"store":"sqlite"}`)}); err != nil {
-		t.Fatal(err)
-	}
-	calls := reads.wait(t, 1)
-	want := dservice.Completion{Source: "sidekick", ID: first.conv, Occurrence: "question:eli_1"}.Key()
-	if calls[0].room != "c_self" || len(calls[0].keys) != 1 || calls[0].keys[0] != want {
-		t.Fatalf("answer read = %+v, want c_self clearing exactly %q", calls[0], want)
-	}
-}
+	q := nativeQuestion(t, "eli_c1", "Which store?", enum.AnswerTypeSingleSelect,
+		[]valueobject.ElicitationOption{
+			questionOption(t, "pg", "Postgres", ""),
+			questionOption(t, "lite", "SQLite", ""),
+		}, true, true)
+	stageQuestions(rooms, first.conv, q)
 
-// A permission or question the owner answers in the sidekick's thread is no
-// longer a wait the lead owes. Once the room sees the resolution, its parked
-// record is read, so no later turn tells the lead about a settled request. A
-// room that is not a live sidekick has no lead to read for.
-func TestSidekickResolvedRequestClearsItsRecord(t *testing.T) {
-	app, rooms, _ := setupFusion(t, &fakeSteers{})
-	sidekickInfo(rooms)
-	rec := &completionCapture{}
-	reads := &readCapture{}
-	app.UseSideCompletions(rec.sink, reads.read)
-	req, err := valueobject.NewApprovalRequest("apr_done", "call-1", "Run tests", "", enum.ToolActionExecute,
-		[]valueobject.ApprovalOption{{ID: "allow", Name: "Allow", Choice: enum.ApprovalAllowOnce}})
+	// The question's turn event parks the completion the async lead reads.
+	app.SideEvent(first.conv, event.NewElicitationEvent(q))
+	got := rec.wait(t, 1)
+	c := got[0]
+	want := dservice.Completion{
+		Source: "critic", ID: first.conv, Occurrence: "question:eli_c1",
+		Status: "waiting_on_question", Detail: "question.id eli_c1",
+	}
+	if c.room != "c_self" || c.c.Source != want.Source || c.c.ID != want.ID ||
+		c.c.Occurrence != want.Occurrence || c.c.Status != want.Status || c.c.Detail != want.Detail {
+		t.Fatalf("completion = %+v to %q, want %+v", c.c, c.room, want)
+	}
+
+	out, err := app.AwaitHandoff(t.Context(), "c_self", enum.RoomCritic, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	app.SideEvent("c_side", event.NewApprovalResolvedEvent(req, "allow"))
-	app.SideEvent("c_side", event.NewElicitationResolvedEvent(sidekickQuestion(t, "eli_done"), "accept", "owner", nil))
-	app.SideEvent("c_plain", event.NewApprovalResolvedEvent(req, "allow"))
-	calls := reads.wait(t, 2)
-	got := map[string]bool{}
-	for _, c := range calls {
-		if c.room != "c_self" || len(c.keys) != 1 {
-			t.Fatalf("resolution read = %+v, want c_self clearing one key", c)
-		}
-		got[c.keys[0]] = true
+	if out["released"] != "waiting_on_question" {
+		t.Fatalf("wait = %v, want waiting_on_question", out)
 	}
-	for _, occ := range []string{"permission:apr_done", "question:eli_done"} {
-		want := dservice.Completion{Source: "sidekick", ID: "c_side", Occurrence: occ}.Key()
-		if !got[want] {
-			t.Fatalf("resolution reads %+v, missing %q", calls, want)
-		}
+	calls := reads.wait(t, 1)
+	wantQ := dservice.Completion{Source: "critic", ID: first.conv, Occurrence: "question:eli_c1"}.Key()
+	if calls[0].room != "c_self" || len(calls[0].keys) != 1 || calls[0].keys[0] != wantQ {
+		t.Fatalf("wait read = %+v, want c_self clearing exactly %q", calls[0], wantQ)
 	}
-	time.Sleep(100 * time.Millisecond)
-	if n := reads.count(); n != 2 {
-		t.Fatalf("read calls = %d, want exactly the two resolutions", n)
+
+	if _, err := app.AnswerSide(t.Context(), "c_self", enum.RoomCritic, AnswerInput{ID: "eli_c1", Action: "accept", Content: []byte(`{"selected":["pg"]}`)}); err != nil {
+		t.Fatal(err)
 	}
-	rec.mu.Lock()
-	defer rec.mu.Unlock()
-	if len(rec.got) != 0 {
-		t.Fatalf("a resolution parked a record: %+v", rec.got)
+	calls = reads.wait(t, 2)
+	if calls[1].room != "c_self" || len(calls[1].keys) != 1 || calls[1].keys[0] != wantQ {
+		t.Fatalf("answer read = %+v, want c_self clearing exactly %q", calls[1], wantQ)
 	}
 }

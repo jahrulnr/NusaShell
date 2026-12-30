@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -159,9 +160,13 @@ func New(opts Options) *Runtime {
 	if opts.LoginPath == nil {
 		opts.LoginPath = system.LoginPath
 	}
-	return &Runtime{opts: opts, log: opts.Log, procs: map[string]*proc{}, sessions: map[string]*session{}, models: map[string]modelCache{},
+	r := &Runtime{opts: opts, log: opts.Log, procs: map[string]*proc{}, sessions: map[string]*session{}, models: map[string]modelCache{},
 		holds: map[string]chan struct{}{}, launching: map[string]int{},
 		terms: NewTerminalManager(opts.Log, opts.LoginPath, opts.Workloads), status: map[string]*agentStatus{}}
+	// A terminal the agent opens marks itself with the conversation its
+	// ACP session belongs to, so a server it starts names its thread.
+	r.terms.convOf = r.sessionConvID
+	return r
 }
 
 var _ dservice.AgentRuntime = (*Runtime)(nil)
@@ -635,8 +640,30 @@ func (r *Runtime) acquireProc(ctx context.Context, a *aggregate.Agent) (p *proc,
 // launcher finds node through the child's PATH, and the server's PATH is a
 // start-time snapshot that may predate the runtimes the owner installed since,
 // so PATH is always passed explicitly. A PATH the agent configures is its own.
+// NUSASHELL_WORK names the agent, so a server the process starts — and every
+// child that inherits it — is known to be this agent's, whichever thread's
+// turn launched it.
 func (r *Runtime) launchEnv(a *aggregate.Agent) map[string]string {
-	return withPath(a.Env(), r.opts.LoginPath())
+	env := withPath(a.Env(), r.opts.LoginPath())
+	env[dservice.AgentPageWorkEnv] = dservice.AgentPageMarkerAgent + a.ID()
+	return env
+}
+
+// sessionConvID resolves the conversation an ACP session id belongs to —
+// the conv:<id> marker a terminal carries names the thread the session
+// works for. Empty when the session is unknown.
+func (r *Runtime) sessionConvID(owner *proc, acpID string) string {
+	if owner == nil || acpID == "" {
+		return ""
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, s := range owner.sessions {
+		if s.acpID == acpID {
+			return s.convID
+		}
+	}
+	return ""
 }
 
 // withPath returns a copy of env with one PATH entry under the canonical
@@ -756,7 +783,7 @@ func (r *Runtime) ensureSession(ctx context.Context, p *proc, a *aggregate.Agent
 	// Agents that take a system prompt get NusaShell's guidance appended
 	// to their own once per session, with the folders the room works in;
 	// the others get the same text ahead of their first input.
-	instructions := prompt.SystemPrompt("agent-session") + workspaceNote(cwd, listed, roomFolders, learned.Dir)
+	instructions := prompt.SystemPrompt("agent-session") + "\nWorkspace OS: " + runtime.GOOS + ".\n" + workspaceNote(cwd, listed, roomFolders, learned.Dir)
 	if !isolated {
 		instructions += builtinSkillsNote(r.opts.BuiltinSkillsDir)
 	}
@@ -3056,6 +3083,11 @@ func (h *handler) file(ctx context.Context, method string, params json.RawMessag
 		}
 		if err := ws.WriteFile(name, []byte(req.Content), 0o644); err != nil {
 			return nil, &acp.RPCError{Code: acp.CodeInternalError, Message: err.Error()}
+		}
+		// The page watch may open the file at turn's end; it applies the
+		// room's folder rule itself.
+		if w := dservice.AgentPageWatchFrom(t.ctx); w != nil {
+			w.ReportFile(clean)
 		}
 		return map[string]any{}, nil
 	}

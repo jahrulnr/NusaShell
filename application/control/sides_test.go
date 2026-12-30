@@ -533,17 +533,13 @@ func TestSideWaitReleases(t *testing.T) {
 				t.Fatalf("no question in %v", out)
 			}
 			next, _ := out["next"].(string)
-			if tools.Answer == "" {
-				if !strings.Contains(next, "cannot answer it from here") {
-					t.Fatalf("next = %q, want the tell-the-owner text", next)
-				}
-				for _, banned := range []string{tools.Answer, otherTools.Answer, "sidekick_answer", "critic_answer"} {
-					if banned != "" && strings.Contains(next, banned) {
-						t.Fatalf("next names an answer tool %s: %q", banned, next)
-					}
-				}
-			} else if !strings.Contains(next, tools.Answer) {
+			// Every side role has an answer tool (#547): the release names
+			// the role's own and never the other side's.
+			if !strings.Contains(next, tools.Answer) {
 				t.Fatalf("next = %q, want it to name %s", next, tools.Answer)
+			}
+			if strings.Contains(next, otherTools.Answer) {
+				t.Fatalf("next names the other side's answer tool %s: %q", otherTools.Answer, next)
 			}
 		})
 	}
@@ -847,8 +843,10 @@ func TestSideCheckpointRules(t *testing.T) {
 	}
 }
 
-// A wait or a tool the role does not have is refused as an unknown tool —
-// the critic has no stop and no answer, the sidekick has all four.
+// A wait, a stop, or an answer the role does not have is refused as an
+// unknown tool — the critic has no stop, and a room that is no side has
+// none of the four. A tool the role does have but whose room is not open
+// yet gets the role's own refusal text.
 func TestSideToolsTheRoleLacks(t *testing.T) {
 	app, _, _, _, _ := setupSidesFusion(t, &fakeSteers{})
 	ctx := t.Context()
@@ -856,8 +854,13 @@ func TestSideToolsTheRoleLacks(t *testing.T) {
 	if _, err := app.StopHandoff(ctx, "c_self", enum.RoomCritic); apperror.As(err).StatusCode() != 400 {
 		t.Fatalf("critic stop = %v, want 400", err)
 	}
+	// The critic answers questions on the shared path (#547): with no
+	// critic room open yet the call reaches the same no-room refusal its
+	// wait gets.
 	if _, err := app.AnswerSide(ctx, "c_self", enum.RoomCritic, AnswerInput{ID: "eli_1", Action: "accept"}); apperror.As(err).StatusCode() != 400 {
 		t.Fatalf("critic answer = %v, want 400", err)
+	} else if !strings.Contains(err.Error(), "there is no critic yet") {
+		t.Fatalf("critic answer text = %q, want the no-room refusal", err.Error())
 	}
 	// A wait with no room of the role is the role's own refusal text.
 	if _, err := app.AwaitHandoff(ctx, "c_self", enum.RoomCritic, false); apperror.As(err).StatusCode() != 400 {
@@ -869,6 +872,20 @@ func TestSideToolsTheRoleLacks(t *testing.T) {
 		t.Fatalf("sidekick wait with no room = %v, want 400", err)
 	} else if !strings.Contains(err.Error(), "there is no sidekick yet") {
 		t.Fatalf("sidekick wait text = %q", err.Error())
+	}
+	// The owner's own room has no side tools at all: every call is the
+	// unknown-tool refusal.
+	if _, err := app.HandOff(ctx, "c_self", enum.RoomOwner, HandoffInput{Message: "x"}, false); apperror.As(err).StatusCode() != 400 || !strings.Contains(err.Error(), "unknown tool") {
+		t.Fatalf("owner handoff = %v, want unknown tool", err)
+	}
+	if _, err := app.AwaitHandoff(ctx, "c_self", enum.RoomOwner, false); apperror.As(err).StatusCode() != 400 || !strings.Contains(err.Error(), "unknown tool") {
+		t.Fatalf("owner wait = %v, want unknown tool", err)
+	}
+	if _, err := app.StopHandoff(ctx, "c_self", enum.RoomOwner); apperror.As(err).StatusCode() != 400 || !strings.Contains(err.Error(), "unknown tool") {
+		t.Fatalf("owner stop = %v, want unknown tool", err)
+	}
+	if _, err := app.AnswerSide(ctx, "c_self", enum.RoomOwner, AnswerInput{ID: "eli_1", Action: "accept"}); apperror.As(err).StatusCode() != 400 || !strings.Contains(err.Error(), "unknown tool") {
+		t.Fatalf("owner answer = %v, want unknown tool", err)
 	}
 }
 

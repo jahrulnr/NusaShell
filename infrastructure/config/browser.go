@@ -15,6 +15,22 @@ type BrowserConfig struct {
 	// directory (`nusashell/browser`) when the data folder is on one; a folder
 	// set here is used as given, and a launch there fails with advice.
 	Dir string `json:"dir"`
+	// ShowAgentPages is whether NusaShell opens the local pages a thread's
+	// agent starts in the thread's browser tab by itself. A pointer so an
+	// explicit false survives normalization — the default is on.
+	ShowAgentPages *bool `json:"showAgentPages"`
 }
 
-func (c *BrowserConfig) Normalize() {}
+// AgentPages reports whether agent-started local pages open in the
+// thread's browser tab; unset means on.
+func (c BrowserConfig) AgentPages() bool {
+	return c.ShowAgentPages == nil || *c.ShowAgentPages
+}
+
+func (c *BrowserConfig) Normalize() {
+	ApplyDefaults(c)
+	if c.ShowAgentPages == nil {
+		on := true
+		c.ShowAgentPages = &on
+	}
+}

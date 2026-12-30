@@ -8,6 +8,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	textwire "github.com/jahrulnr/nusashell/infrastructure/service/wire"
 )
 
@@ -34,6 +35,71 @@ func TestExplicitMaxCompletionRespectsPromptWindow(t *testing.T) {
 	if *body.MaxTokens+conv.EstimatedTokens() > 4096 {
 		t.Fatalf("max_completion_tokens=%d + prompt≈%d exceeds contextWindow 4096",
 			*body.MaxTokens, conv.EstimatedTokens())
+	}
+}
+
+func TestOpenRouterToolSchemaOmitsUnsupportedUniqueItems(t *testing.T) {
+	parameters := json.RawMessage(`{"type":"object","properties":{"sources":{"type":"array","uniqueItems":true,"minItems":1,"items":{"type":"array","uniqueItems":true,"items":{"type":"string"}}}}}`)
+	tool, err := valueobject.NewToolSchema("search", "", parameters, true, enum.ToolPermissionAgent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	untouchedParameters := json.RawMessage(`{"type":"object", "properties":{"query":{"type":"string"}}}`)
+	untouchedTool, err := valueobject.NewToolSchema("lookup", "", untouchedParameters, true, enum.ToolPermissionAgent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model, err := entity.NewModel("m")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name       string
+		endpoint   string
+		wantUnique bool
+	}{
+		{"OpenRouter", "https://openrouter.ai/api/v1", false},
+		{"other completion provider", "https://api.openai.com/v1", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conv, _ := aggregate.NewConversation("c")
+			conv.SetTools([]valueobject.ToolSchema{tool, untouchedTool})
+			body, err := encodeRequest(conv, model, false, textwire.MediaRoot{}, tc.endpoint)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(body.Tools) != 2 {
+				t.Fatalf("tool count = %d, want 2", len(body.Tools))
+			}
+			var schema map[string]any
+			if err := json.Unmarshal(body.Tools[0].Function.Parameters, &schema); err != nil {
+				t.Fatal(err)
+			}
+			properties, ok := schema["properties"].(map[string]any)
+			if !ok {
+				t.Fatalf("properties = %#v", schema["properties"])
+			}
+			sources, ok := properties["sources"].(map[string]any)
+			if !ok {
+				t.Fatalf("sources = %#v", properties["sources"])
+			}
+			_, sourceUnique := sources["uniqueItems"]
+			items, ok := sources["items"].(map[string]any)
+			if !ok {
+				t.Fatalf("items = %#v", sources["items"])
+			}
+			_, itemUnique := items["uniqueItems"]
+			if sourceUnique != tc.wantUnique || itemUnique != tc.wantUnique {
+				t.Fatalf("uniqueItems at source=%v item=%v, want both %v: %s", sourceUnique, itemUnique, tc.wantUnique, body.Tools[0].Function.Parameters)
+			}
+			if sources["minItems"] != float64(1) {
+				t.Fatalf("minItems changed: %s", body.Tools[0].Function.Parameters)
+			}
+			if got := string(body.Tools[1].Function.Parameters); got != string(untouchedParameters) {
+				t.Fatalf("schema without uniqueItems changed: %s", got)
+			}
+		})
 	}
 }
 

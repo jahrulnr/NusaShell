@@ -442,6 +442,14 @@ func (app *ConversationApp) UseBrowser(b dservice.Browser) {
 	app.mu.Unlock()
 }
 
+// UseAgentPages sets the browser use case's page watcher: a qualifying
+// web turn's local servers open in the thread's tab. Nil watches nothing.
+func (app *ConversationApp) UseAgentPages(p dservice.AgentPages) {
+	app.mu.Lock()
+	app.deps.AgentPages = p
+	app.mu.Unlock()
+}
+
 // OnDeleted adds fn to run after a room is deleted. Use cases built
 // after the broker (chat channels) register here to drop what they keep
 // about the room.

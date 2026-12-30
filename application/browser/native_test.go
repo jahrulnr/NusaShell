@@ -106,6 +106,14 @@ func (f *chromedpFake) NewTab(context.Context, string, dservice.BrowserLoad) (ds
 	f.record("NewTab")
 	return nil, errors.New("chromedp must not serve a native room")
 }
+func (f *chromedpFake) AddTab(context.Context, string, dservice.BrowserLoad, bool) (dservice.BrowserSession, error) {
+	f.record("AddTab")
+	return nil, errors.New("chromedp must not serve a native room")
+}
+func (f *chromedpFake) NavigateTab(context.Context, string, string, dservice.BrowserLoad) error {
+	f.record("NavigateTab")
+	return errors.New("chromedp must not serve a native room")
+}
 func (f *chromedpFake) TabHolding(string, string) (string, bool) {
 	f.record("TabHolding")
 	return "", false

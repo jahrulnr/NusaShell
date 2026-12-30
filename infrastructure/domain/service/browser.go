@@ -41,6 +41,10 @@ type BrowserPage struct {
 	// File is the local path the page shows when it is a document the
 	// thread opened — empty on an ordinary web page.
 	File string `json:"file,omitempty"`
+	// Stopped reports that the local server this page came from stopped
+	// listening — set only on pages NusaShell opened for the thread's
+	// agent, on the active tab.
+	Stopped bool `json:"stopped,omitempty"`
 }
 
 // Address is where the page was meant to be: the address that failed to
@@ -229,6 +233,10 @@ type BrowserTab struct {
 	// File is the local path the tab shows when it is a document the
 	// thread opened — empty on an ordinary web page.
 	File string `json:"file,omitempty"`
+	// Stopped reports that the local server this tab's page came from
+	// stopped listening — set only on pages NusaShell opened for the
+	// thread's agent.
+	Stopped bool `json:"stopped,omitempty"`
 }
 
 // BrowserState is everything a viewer shows around the picture.
@@ -257,6 +265,15 @@ type BrowserState struct {
 	// Annotation is the live-lease annotate mode; nil without a lease —
 	// the chromedp live view drives picks itself and reports none.
 	Annotation *BrowserAnnotation `json:"annotation,omitempty"`
+	// AgentOpened reports that the active tab is a page NusaShell opened
+	// itself for the thread's agent, in the foreground — the client's cue
+	// to bring the pane forward once. It clears when the owner navigates
+	// or switches tabs.
+	AgentOpened bool `json:"agentOpened"`
+	// Stopped reports that the active tab's page came from a local
+	// server that stopped listening — the client shows its stopped
+	// state in place of the view. It clears when the port listens again.
+	Stopped bool `json:"stopped,omitempty"`
 }
 
 // BrowserAnnotation is the annotate mode a live native lease reports:
@@ -414,6 +431,13 @@ type Browser interface {
 	TabIcon(conversationID, id string) (BrowserIcon, bool)
 	// NewTab opens a tab in the thread's profile (default when none runs), carrying the active tab's device, routes, init scripts and WebSocket routes; it becomes active and loads load's address when set.
 	NewTab(ctx context.Context, conversationID string, load BrowserLoad) (BrowserSession, error)
+	// AddTab opens a tab like NewTab; activate false leaves the thread's
+	// active tab alone — the new tab joins the strip and loads load's
+	// address in the background.
+	AddTab(ctx context.Context, conversationID string, load BrowserLoad, activate bool) (BrowserSession, error)
+	// NavigateTab loads load's address in the named tab without changing
+	// which tab is active.
+	NavigateTab(ctx context.Context, conversationID, tabID string, load BrowserLoad) error
 	// TabHolding returns the id of the thread's tab on address — the page is there,
 	// failed there, is loading it, or was redirected from it — the active
 	// one first, else the last in tab order; false when none holds it.
@@ -579,6 +603,9 @@ type BrowserSession interface {
 	UpdateDevice(ctx context.Context, change func(BrowserDevice) (BrowserDevice, error)) error
 	// State is the page, device, lease, and profile together.
 	State() BrowserState
+	// NotifyState pushes the current state to watchers without a page
+	// change — the stopped-server check's signal.
+	NotifyState()
 	Navigate(ctx context.Context, load BrowserLoad) error
 	// Reload reloads the page as r says.
 	Reload(ctx context.Context, r BrowserReload) error

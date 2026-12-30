@@ -61,6 +61,9 @@ func TestLocalEnvironmentBindsDeliveryWorkspaceRoot(t *testing.T) {
 	if got := bundle.FallbackRoot(); got != "/srv/root" {
 		t.Fatalf("FallbackRoot = %q, want /srv/root", got)
 	}
+	if got := bundle.MachineSystem(); got != runtime.GOOS {
+		t.Fatalf("MachineSystem = %q, want %q", got, runtime.GOOS)
+	}
 	if bundle.Workspace() != nil {
 		t.Fatal("Workspace store should pass through untouched")
 	}

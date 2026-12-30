@@ -181,17 +181,24 @@ func (r *fusionDispatchRooms) LiveActivity(string) []appjob.LiveToolCall { retur
 
 // AnswerElicitation mirrors the contract the lead relies on: the request
 // must be open, the action valid, accept content must satisfy the question,
-// and a resolved request leaves the pending set.
+// an answered request refuses a second answer, and a resolved request
+// leaves the pending set.
 func (r *fusionDispatchRooms) AnswerElicitation(convID, id string, a valueobject.ElicitationAnswer) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if !a.Valid() {
+		return apperror.New(400, "invalid elicitation answer action", nil)
+	}
+	if a.Action != "accept" {
+		a.Content = nil
+	}
+	if r.answers[id].Action != "" {
+		return apperror.New(409, "elicitation "+id+" was already answered", nil)
+	}
 	qs := r.questions[convID]
 	for i, q := range qs {
 		if q.ID() != id {
 			continue
-		}
-		if !a.Valid() {
-			return apperror.New(400, "invalid elicitation answer action", nil)
 		}
 		if a.Action == "accept" {
 			if err := q.Check(a.Content); err != nil {
@@ -321,10 +328,17 @@ func fusionDispatchFixtureCritic(t *testing.T, withCritic bool) (*appcontrol.App
 		questions: map[string][]valueobject.Elicitation{},
 		answers:   map[string]valueobject.ElicitationAnswer{},
 	}
+	if withCritic {
+		rooms.infos["c_critic"] = drepo.ConversationInfo{ID: "c_critic", Title: "critic", Marks: valueobject.RoomMarks{CriticOf: "c_self"}}
+	}
 	app := appcontrol.New(t.Context(), rooms,
-		fusionDispatchTurns{busy: map[string]bool{"c_side": true}},
+		fusionDispatchTurns{busy: map[string]bool{"c_side": true, "c_critic": true}},
 		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
-	app.UseFusions(fusionDispatchFusions{f: f}, fusionDispatchSidekicks{side: rooms.infos["c_side"]})
+	sidekicks := fusionDispatchSidekicks{side: rooms.infos["c_side"]}
+	if withCritic {
+		sidekicks.critic = rooms.infos["c_critic"]
+	}
+	app.UseFusions(fusionDispatchFusions{f: f}, sidekicks)
 	return app, rooms, Fusion(app), f
 }
 
@@ -462,6 +476,111 @@ func TestSidekickAnswerMissingIDFailsAndTheNextWaitRetells(t *testing.T) {
 	}
 }
 
+// #547: critic_answer is sidekick_answer's schema exactly — the same
+// optional-at-schema id the handler requires, the same action enum, the
+// same content object — so one answer contract serves both roles.
+func TestCriticAnswerSchemaIsSidekickAnswerSchema(t *testing.T) {
+	tools := map[string]mcp.Tool{}
+	for _, tool := range Fusion(nil).Tools {
+		tools[tool.Name] = tool
+	}
+	sidekick, ok := tools[dservice.ToolSidekickAnswer]
+	if !ok {
+		t.Fatal("no sidekick_answer tool")
+	}
+	critic, ok := tools[dservice.ToolCriticAnswer]
+	if !ok {
+		t.Fatal("no critic_answer tool")
+	}
+	if string(critic.InputSchema) != string(sidekick.InputSchema) {
+		t.Fatalf("critic_answer schema = %s, want sidekick_answer's %s", critic.InputSchema, sidekick.InputSchema)
+	}
+	var s struct {
+		Required []string `json:"required"`
+	}
+	if err := json.Unmarshal(critic.InputSchema, &s); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(s.Required, []string{"action"}) {
+		t.Fatalf("critic_answer required = %v, want [action] — id reaches the handler", s.Required)
+	}
+}
+
+// #547 end to end through the registered tool path: critic_wait releases
+// the critic's open question naming critic_answer, critic_answer records
+// the lead's accept, a second answer is the broker's 409, and an id that
+// names no question — a permission's — is the handler's 404.
+func TestCriticAnswerDispatchesThroughTheCatalog(t *testing.T) {
+	_, rooms, cat, _ := fusionDispatchFixtureCritic(t, true)
+	ctx := t.Context()
+
+	q, err := valueobject.NewQuestionElicitation("eli_c1", "Which store?",
+		enum.AnswerTypeSingleSelect,
+		[]valueobject.ElicitationOption{
+			fusionQuestionOption(t, "pg", "Postgres"),
+			fusionQuestionOption(t, "lite", "SQLite"),
+		}, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rooms.questions["c_critic"] = []valueobject.Elicitation{q}
+
+	res, err := cat.Call(ctx, "c_self", dservice.ToolCriticWait, nil)
+	if err != nil {
+		t.Fatalf("critic_wait = %v", err)
+	}
+	var out map[string]any
+	if err := json.Unmarshal([]byte(res.Text()), &out); err != nil {
+		t.Fatalf("wait result is not JSON: %v\n%s", err, res.Text())
+	}
+	if out["released"] != "waiting_on_question" {
+		t.Fatalf("wait = %v, want waiting_on_question", out)
+	}
+	view, _ := out["question"].(map[string]any)
+	if view["id"] != "eli_c1" {
+		t.Fatalf("released question = %v", view)
+	}
+	if next, _ := out["next"].(string); !strings.Contains(next, dservice.ToolCriticAnswer) {
+		t.Fatalf("next = %q, want it to name %s", next, dservice.ToolCriticAnswer)
+	}
+
+	// An id that names no open question is the handler's refusal — a
+	// permission's id lands here, and permissions stay the owner's.
+	if _, err := cat.Call(ctx, "c_self", dservice.ToolCriticAnswer,
+		json.RawMessage(`{"action":"accept","id":"apr_1","content":{"selected":["pg"]}}`)); apperror.As(err).StatusCode() != 404 {
+		t.Fatalf("permission id answer = %v, want 404", err)
+	}
+
+	res, err = cat.Call(ctx, "c_self", dservice.ToolCriticAnswer,
+		json.RawMessage(`{"action":"accept","id":"eli_c1","content":{"selected":["pg"]}}`))
+	if err != nil {
+		t.Fatalf("critic_answer = %v", err)
+	}
+	var answered map[string]any
+	if err := json.Unmarshal([]byte(res.Text()), &answered); err != nil {
+		t.Fatalf("answer result is not JSON: %v\n%s", err, res.Text())
+	}
+	if answered["answered"] != true || answered["action"] != "accept" {
+		t.Fatalf("answer result = %v", answered)
+	}
+	critic, _ := answered["critic"].(map[string]any)
+	if critic["id"] != "c_critic" {
+		t.Fatalf("answer's critic thread = %v, want the critic room c_critic", answered["critic"])
+	}
+	rooms.mu.Lock()
+	got := rooms.answers["eli_c1"]
+	rooms.mu.Unlock()
+	if got.ResolvedBy != "lead" || got.Action != "accept" {
+		t.Fatalf("recorded answer = %+v, want the lead's accept", got)
+	}
+
+	// The owner answered first wins: the lead's second answer is 409.
+	if _, err := cat.Call(ctx, "c_self", dservice.ToolCriticAnswer,
+		json.RawMessage(`{"action":"decline","id":"eli_c1"}`)); apperror.As(err).StatusCode() != 409 {
+		t.Fatalf("second answer = %v, want 409", err)
+	}
+}
+
 // The critic tools' declarations are the settled text: the description
 // blocks, the checkpoint enum plan/result, the required checkpoint and
 // message, and wait as an optional boolean — so a call missing either
@@ -480,11 +599,11 @@ func TestFusionCatalogCriticToolDeclaration(t *testing.T) {
 	if tool == nil || waitTool == nil {
 		t.Fatal("the fusion catalog offers no critic tools")
 	}
-	want := "Ask your critic, an independent reviewer, for one review and wait for it. The critic works in a thread of its own, on the same machine and folders as you. It never sees this conversation, so the message must stand alone: the goal, the acceptance criteria, and the plan (checkpoint plan), or what changed, why, and the test output (checkpoint result). Returns status completed with the critique, or failed or stopped: then go on without the review and tell the owner that it did not happen, and why. The wait ends early with status \"running\" when new input reaches you, when the critic needs the owner's permission or asks a question, or when a configured wait window ends. The review goes on: call critic_wait to wait again. With wait false the call returns status \"running\" as soon as the request is delivered, so you can do other work or end your turn; the room gets a completion when the review ends. Do not poll. The critic takes one review at a time: a call while it works is refused. Collect a review before you ask for the next one, because the next request may remove it."
+	want := "Ask your critic, an independent reviewer, for one review and wait for it. The critic works in a thread of its own, on the same machine and folders as you. It never sees this conversation, so the message must stand alone: the goal, the acceptance criteria, and the plan (checkpoint plan), or what changed, why, and the test output (checkpoint result). Returns status completed with the critique, or failed or stopped: then go on without the review and tell the owner that it did not happen, and why. The wait ends early with status \"running\" when new input reaches you, when the critic needs the owner's permission or asks a question, or when a configured wait window ends. The review goes on: if this result carries question, answer it with critic_answer before waiting again; if a completion only names a question ID, call critic_wait to receive the question. Otherwise call critic_wait to wait again. With wait false the call returns status \"running\" as soon as the request is delivered, so you can do other work or end your turn; the room gets a completion when the review ends. Do not poll. The critic takes one review at a time: a call while it works is refused. Collect a review before you ask for the next one, because the next request may remove it."
 	if tool.Description != want {
 		t.Fatalf("critic description = %q", tool.Description)
 	}
-	wantWait := "Wait for the review your critic is working on, after a critic call that returned status \"running\" or had wait false. Returns the same answer as critic, and ends early for the same reasons. When the critic is idle it returns the last review. It is refused when no review was ever asked for."
+	wantWait := "Wait for the review your critic is working on, after a critic call that returned status \"running\" or had wait false. Returns the same answer as critic, and ends early for the same reasons. When a completion only names a question ID, call this to receive the question. If a result already carries question, answer it before waiting again. When the critic is idle it returns the last review. It is refused when no review was ever asked for."
 	if waitTool.Description != wantWait {
 		t.Fatalf("critic_wait description = %q", waitTool.Description)
 	}
@@ -554,7 +673,7 @@ func TestFusionFilterHidesCriticWithoutACritic(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, gone := range []string{dservice.ToolCritic, dservice.ToolCriticWait} {
+		for _, gone := range []string{dservice.ToolCritic, dservice.ToolCriticWait, dservice.ToolCriticAnswer} {
 			if slices.Contains(names(listed), gone) {
 				t.Fatalf("room %s with no critic was offered %s: %v", room, gone, names(listed))
 			}
@@ -576,7 +695,7 @@ func TestFusionFilterHidesCriticWithoutACritic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{dservice.ToolCritic, dservice.ToolCriticWait} {
+	for _, want := range []string{dservice.ToolCritic, dservice.ToolCriticWait, dservice.ToolCriticAnswer} {
 		if !slices.Contains(names(listed), want) {
 			t.Fatalf("a lead with a critic was not offered %s: %v", want, names(listed))
 		}
@@ -585,7 +704,7 @@ func TestFusionFilterHidesCriticWithoutACritic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, gone := range []string{dservice.ToolCritic, dservice.ToolCriticWait} {
+	for _, gone := range []string{dservice.ToolCritic, dservice.ToolCriticWait, dservice.ToolCriticAnswer} {
 		if slices.Contains(names(plain), gone) {
 			t.Fatalf("a plain room was offered %s: %v", gone, names(plain))
 		}

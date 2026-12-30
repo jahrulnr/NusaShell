@@ -48,14 +48,26 @@ func TestFusionToolsAreOfferedToALeadOnly(t *testing.T) {
 	if got := names(lead); !slices.Equal(got, []string{"read_file", "sidekick", "sidekick_answer", "sidekick_stop", "sidekick_wait", dservice.ToolAskOwner, dservice.ToolMCPSearch, dservice.ToolMCPCall, toolLoadTool}) {
 		t.Fatalf("a lead is offered %v", got)
 	}
-	// A fusion with a critic offers its two tools beside the sidekick's.
+	// A fusion with a critic offers its three tools beside the sidekick's —
+	// #547 gave the critic the same answer tool the sidekick has.
 	var withCritic []string
 	for _, s := range RoomTools(lead, driver, true) {
 		withCritic = append(withCritic, s.Name())
 	}
-	for _, want := range []string{dservice.ToolCritic, dservice.ToolCriticWait} {
+	for _, want := range []string{dservice.ToolCritic, dservice.ToolCriticWait, dservice.ToolCriticAnswer} {
 		if !slices.Contains(withCritic, want) {
 			t.Fatalf("a lead with a critic is not offered %s: %v", want, withCritic)
+		}
+	}
+	// hasCritic only matters to a lead: a room that leads no fusion is
+	// offered no side tools even when the flag is set.
+	var plainCritic []string
+	for _, s := range RoomTools(plain, driver, true) {
+		plainCritic = append(plainCritic, s.Name())
+	}
+	for _, name := range sideTools {
+		if slices.Contains(plainCritic, name) {
+			t.Fatalf("a room leading no fusion was offered %s: %v", name, plainCritic)
 		}
 	}
 }

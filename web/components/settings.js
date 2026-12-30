@@ -33,7 +33,7 @@ import { Computer } from './computer.js';
 import { SSHMachines } from './sshmachines.js';
 import { DesktopPet } from './pet.js';
 import { hasDesktopPet } from '../lib/desktopshell.js';
-import { McpServers, BrowserSetup, BrowserLogins } from './mcp.js';
+import { McpServers, BrowserSetup, BrowserAgentPages, BrowserLogins } from './mcp.js';
 import { BrowserProfiles } from './browserprofiles.js';
 import { ToolCatalog } from './toolcatalog.js';
 import { Models } from './models.js';
@@ -1791,6 +1791,7 @@ function Tools({ tab }) {
     ${tab === 'tools' && html`<${McpServers} />`}
     ${tab === 'browser' && html`<div class="flex flex-col gap-8">
       <${BrowserSetup} />
+      <${BrowserAgentPages} />
       <${BrowserProfiles} />
       <${BrowserLogins} />
     </div>`}

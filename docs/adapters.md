@@ -1178,108 +1178,35 @@ its conversation; repository deletion removes the whole conversation directory,
 including tool output. No age- or process-based sweep removes live history's
 referenced files.
 
-On Linux every local workload — `exec`, `exec_session`, owner shells, agent
-terminals, and locally launched agent processes — starts inside its own cgroup:
-a transient systemd `--user` scope when a systemd user manager answers, or a
-cgroup NusaShell makes itself when none does (`infrastructure/service/workload`
-over `infrastructure/system`). The limits are the same on both. There is no
-limit on how many may run at once. The kernel bounds what they use together:
+`exec` and `exec_session` do not require the NusaShell workload supervisor
+or its systemd/cgroup resource boundary. They have no NusaShell CPU or memory
+cap; operating-system and container limits still apply. Sandboxed `exec` still
+requires its sandbox and fails closed if it is unavailable. On Unix, cleanup
+signals the command's process group; descendants that change groups or sessions,
+including separate PTY job-control groups, can outlive it. Windows uses a
+lifecycle-only Job Object to end descendants.
 
-- `terminal.memory.max` caps the memory of all workloads of one NusaShell
-  instance; left out (or `0`) it is automatic — 80% of host RAM, or of the
-  container's memory limit when NusaShell manages the cgroup itself in a
-  container that has one. The cap sits on a slice or cgroup named after the
-  instance's data directory, so a second server on the same machine has its
-  own.
-- Past the cap the kernel ends the process using the most. An `exec`, an
-  `exec_session`, and an agent terminal end as a whole. An agent process and
-  an owner shell keep running and lose only the process that ran away; the
-  server logs a warning.
-- If the whole machine runs out first, workloads are chosen before the
-  server: they start with its `oom_score_adj` plus 100.
-- A live workload cannot swap, so a runaway ends quickly instead of slowing
-  the machine down. Files it leaves in a RAM-backed `/tmp` still count toward
-  the cap, but can be swapped out once the command has finished.
+Owner shells, agent terminals, hooks, and locally launched agent processes use
+the workload supervisor. On Linux it uses a systemd user scope when a user
+manager answers, otherwise a directly managed cgroup v2 tree. On Windows it
+uses nested Job Objects; macOS has no workload resource boundary. The server
+itself is outside the boundary.
 
-A kill is confirmed by the workload's `memory.events` counters, never inferred
-from the bare signal — and the status line then reads
-`(killed: out of memory, …)`; ordinary exit, timeout, interrupt, and launch
-failure keep their own markers. When the host allows neither way the
-supervisor reports mode `unavailable` and local launches are refused with the
-probe's cause rather than running unprotected. The boundary never contains
-the server itself. The systemd way never needs root.
+For supervised workloads, `terminal.memory.max` caps their combined memory
+per NusaShell instance. Zero or absent selects 80% of host RAM, or of a
+container's memory limit when the direct-cgroup backend detects one. Linux
+also applies a shared CPU quota of half the available CPUs unless an existing
+systemd quota is finite. Linux workload OOMs are confirmed from cgroup
+`memory.events`; Windows refuses allocations past its memory cap instead.
 
-When the host cannot bound local commands, NusaShell names the cause in one
-plain sentence and, where a verified fix exists, gives the administrator's
-commands with what running them ends: `cpu_not_delegated` (the user manager
-was not delegated the cpu controller — stock CentOS Stream 9 delegates
-`memory pids` only), `memory_not_delegated`, `container_cgroup` (NusaShell runs
-in a container that may not manage its cgroup; `note` names the option to add),
-`no_user_manager` (no systemd user manager answers for the owner's uid, and
-NusaShell may not manage its own cgroup either), or `other`. Files, chat, and
-hosted models still work. The
-diagnosis is in the `blocked` object of the terminal list and in the refusal
-(`exec`, `exec_session`, an agent sign-in, and opening a terminal on a thread
-answer `503 workload_unavailable`), the WebUI terminal shows it as a setup
-state, and `nusashell serve install` prints it after the service step. On
-the RHEL family the fix is one drop-in that adds the missing controller —
-systemd merges the drop-in's `Delegate=` list with the packaged one (a
-drop-in naming only `cpu` still yields `cpu memory pids`), so nothing the
-distribution delegated is lost; the command spells out `cpu memory pids` so
-the intended list is visible — then a `daemon-reload` and a restart of
-`user@<uid>.service`, which ends everything that user runs under that
-manager, a desktop session included. An unavailable host checks again on the
-next attempt and on **Check again** (at most once every few seconds), so a
-fixed machine needs no NusaShell restart.
+If Linux cannot set up the boundary, supervised launches are refused and the
+Terminal pane reports the cause and any known administrator fix. `exec` and
+`exec_session` remain available. Direct cgroup management requires cgroup v2,
+delegated CPU and memory controllers, and write access; default Docker or
+Podman containers normally do not provide this. See the Terminal pane's
+diagnosis before changing the host configuration.
 
-All instances share the top-level user slice `nusashellworkloads.slice`,
-separate from the server service. If the slice has no CPU quota, NusaShell
-sets a runtime systemd quota equal to half the logical CPUs visible at
-startup (for example, `600%` for twelve CPUs). An existing finite quota is
-kept. The startup probe checks the effective Linux cgroup limits; the user
-manager needs both CPU and memory controllers.
-
-Without a systemd user manager, for example in an OpenRC service or a
-container, NusaShell manages the cgroup it was started in. This needs cgroup v2
-with the CPU and memory controllers, and write access to that cgroup. Which
-cgroup it may use depends on what started the host:
-
-- systemd: only a cgroup that systemd delegated (`Delegate=yes`).
-- OpenRC: only the NusaShell service's own cgroup, which the service file gives
-  to the user before the server starts. A server started by hand there refuses
-  local commands.
-
-NusaShell first moves every process in that cgroup into a child named
-`nusashellcore`, because cgroup v2 does not let a cgroup hold processes and
-limit its children at the same time. `nusashellcore` has no limit. Commands
-run under `nusashellworkloads/<instance>/<command>`, next to it:
-
-| Cgroup | Limit |
-| --- | --- |
-| `nusashellworkloads` | Half of the CPUs available here, counting a container's own CPU limit |
-| `nusashellworkloads/<instance>` | `terminal.memory.max`, or the automatic cap |
-| `nusashellworkloads/<instance>/<command>` | No swap; holds the out-of-memory record |
-
-A default Docker or Podman container mounts its cgroup read-only, so NusaShell
-refuses local commands there. Run it as root in the container, on a host with
-cgroup v2, and create the container with
-`--security-opt writable-cgroups=true` (Docker 28 or newer) or
-`--security-opt unmask=/sys/fs/cgroup` (Podman). With a memory limit on the
-container, the automatic cap leaves 20% of it for NusaShell itself.
-
-On Windows, local commands, pipe-based sessions and locally launched agents
-use nested Job Objects. One parent job caps their combined CPU at half the
-available capacity and their combined memory at `terminal.memory.max`, or
-automatic (80% of physical memory) when left out. Past the memory cap Windows
-refuses the next allocation instead of ending a process, so the program that
-asked for it fails with its own error, and that is not reported as an
-out-of-memory kill. When a leader exits, its remaining descendants are
-terminated. A host that refuses Job Objects does not launch these workloads
-unprotected. Windows PTY support and macOS workload isolation remain
-unavailable.
-
-Neither platform caps disk I/O or processes started outside its workload
-boundary.
+Neither boundary caps disk I/O or processes started outside it.
 
 ### `exec_session` / `write_stdin` — terminal sessions
 

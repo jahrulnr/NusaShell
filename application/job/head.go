@@ -264,9 +264,9 @@ func headSkillsVisible(ctx context.Context, driver EnvironmentDriver) bool {
 
 // workspaceSectionText is the workspace section's content — the same
 // sentence the retired workspace pin recorded, extras and "(unset)"
-// included. A room on another machine is told so, which shell its commands
-// meet there, and what stays on the owner's computer, out of its reach.
-// system is "" until a connection has learned it.
+// included. It names the workspace OS when known. A room on another machine
+// also sees which shell its commands use there and what stays on the owner's
+// computer, out of its reach. The SSH system is "" until a connection learns it.
 func workspaceSectionText(dir, machine, system string, extra []string) string {
 	shown := dir
 	if shown == "" {
@@ -276,7 +276,7 @@ func workspaceSectionText(dir, machine, system string, extra []string) string {
 		shown += "; also reachable by absolute path: " + strings.Join(extra, ", ")
 	}
 	if machine != "" {
-		shell := "Commands run there in /bin/sh, or in cmd.exe when that machine is Windows, whose paths look like C:\\Users\\name."
+		shell := "The remote OS and command shell are not known yet; confirm them before using platform-specific commands."
 		switch {
 		case strings.HasPrefix(system, "Windows"):
 			shell = "It runs " + system + ": commands run in cmd.exe, not a POSIX shell, and paths look like C:\\Users\\name."
@@ -285,7 +285,11 @@ func workspaceSectionText(dir, machine, system string, extra []string) string {
 		}
 		return "workspace changed to " + shown + " on the SSH machine " + strconv.Quote(machine) + ".\nFile tools and exec work on that machine, and ~ is the account's home there. " + shell + " NusaShell itself, memory, the browser, and MCP servers run on the owner's computer, not on that machine. This workspace's own skills, in .agents/skills, are on that machine; every other skill is on the owner's computer, and read_skill reads its text from there. Files NusaShell saves for this thread (the owner's attachments, generated media, the full output of a long command) stay on the owner's computer: the file tools read them at the paths they are given with, read-only, and exec does not see them. No other file, project, or repository on the owner's computer is within reach of the file tools or exec; work that needs one belongs in a thread on that computer, which conversation_spawn opens."
 	}
-	return "workspace changed to " + shown
+	text := "workspace changed to " + shown
+	if system != "" {
+		text += "\nWorkspace OS: " + system + "."
+	}
+	return text
 }
 
 // changeBody answers the block body one section contributes at a step

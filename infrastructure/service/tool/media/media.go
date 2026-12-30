@@ -494,6 +494,10 @@ func (d Deps) keep(ctx context.Context, call entity.ToolCall, media []dservice.M
 			return dservice.ToolResult{}, fmt.Errorf("the %s was made but could not be saved: %w", kind, err)
 		}
 		path := strings.TrimPrefix(att.URI(), "file://")
+		// A saved file is a turn-end open candidate for the page watch.
+		if w := dservice.AgentPageWatchFrom(ctx); w != nil {
+			w.ReportFile(path)
+		}
 		line := fmt.Sprintf("- %s (%s, %s)", path, m.MediaType, humanSize(len(m.Data)))
 		if int64(len(m.Data)) > wire.MaxAttachmentBytes(att.Modality()) {
 			line += " — too large to attach; saved only"

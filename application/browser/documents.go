@@ -1019,10 +1019,14 @@ func (a *App) presentTabs(tabs []dservice.BrowserTab) []dservice.BrowserTab {
 	return out
 }
 
-// presentState applies presentation to a whole browser state.
-func (a *App) presentState(st dservice.BrowserState) dservice.BrowserState {
+// presentState applies presentation to a whole browser state, marks the
+// foreground page NusaShell opened for the thread's agent, and flags the
+// pages whose server stopped listening.
+func (a *App) presentState(convID string, st dservice.BrowserState) dservice.BrowserState {
 	st.Page = a.PresentPage(st.Page)
 	st.Tabs = a.presentTabs(st.Tabs)
+	st.AgentOpened = a.agentOpenedForeground(convID, st)
+	a.agentPageStopped(convID, &st)
 	return st
 }
 

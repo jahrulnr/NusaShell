@@ -1335,8 +1335,8 @@ answers over HTTP with
 question the content is the canonical `{selected?, custom?}` answer its
 `answerType` allows. `turn.elicitation_resolved` closes it with the
 `action` — or `""` when the turn ended first — the resolver `by` (`owner`,
-`lead` when a fusion lead answered its sidekick's question with
-`sidekick_answer`, or the machine resolutions `expired` / `unanswered` /
+`lead` when a fusion lead answered its sidekick's or critic's question with
+`sidekick_answer` or `critic_answer`, or the machine resolutions `expired` / `unanswered` /
 `unattended`), and the accepted `content` when the answer was `accept`.
 The room's history keeps the request, its outcome, and the same source as
 `resolvedBy` on the recorded `elicitation` part; an accepted answer also

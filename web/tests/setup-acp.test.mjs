@@ -18,6 +18,7 @@ if (!DOMPurify.addHook) DOMPurify.addHook = () => {};
 const { html, render } = await import('/vendor/preact/htm-preact.mjs');
 const { AcpStep, SetupWizard, needsSetup } = await import('../components/setup.js');
 const { Agents } = await import('../components/agents.js');
+const { AgentInstallList, useAgentConnect } = await import('../components/agentinstall.js');
 const { state } = await import('../lib/store.js');
 
 const until = async (ok, message, ms = 2000) => {
@@ -309,6 +310,40 @@ test('authNeeded with non-terminal methods offers each, runs the device sign-in,
   render(null, host);
 });
 
+// onSaved can unmount the surface in the same commit the flow finishes —
+// the unmount sweep must not read the just-finished flow as abandoned and
+// delete the agent it created and signed in.
+test('a finished sign-in is not deleted when the surface unmounts', async () => {
+  const METHOD = { id: 'chat-gpt-device-code', name: 'Device code', type: 'oauth' };
+  let finishAuth;
+  mockApi({
+    'GET /api/agents/catalog': cat([AGY, entry({ command: '/usr/local/bin/opencode' }), KIRO]),
+    'GET /api/agents': { data: [] },
+    'GET /api/usage': { readings: [] },
+    'POST /api/agents/probe': (call) => (call.body?.id ? PROBE_OK
+      : { ok: false, authNeeded: true, authMethods: [METHOD], models: [], error: '' }),
+    'PUT /api/agents/opencode': { id: 'opencode', name: 'OpenCode' },
+    'POST /api/agents/opencode/authenticate': () => new Promise((res) => { finishAuth = res; }),
+    'DELETE /api/agents/opencode': {},
+  });
+  // onSaved unmounts the surface in the same commit the flow finishes —
+  // the wizard's goHelloAgent does exactly this.
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${AcpStep} onBack=${() => {}} onSaved=${() => render(null, host)} />`, host);
+  await until(() => cardOf(host, 'OpenCode') !== null, 'the catalog cards never showed');
+  buttons(cardOf(host, 'OpenCode'), 'Use')[0].click();
+  await until(() => buttons(cardOf(host, 'OpenCode'), 'Sign in').length === 1, 'the sign-in offer never showed');
+  buttons(cardOf(host, 'OpenCode'), 'Sign in')[0].click();
+  await until(() => text(host).includes('Waiting for you to finish signing in'), 'the waiting block never showed', 4000);
+  finishAuth();
+  await sleep(200);
+  host.remove();
+  await sleep(120);
+  assert.equal(calls.some((c) => c.method === 'DELETE' && c.url === '/api/agents/opencode'), false,
+    'the finished agent was deleted on unmount');
+});
+
 // Cancelling a signing flow aborts authenticate and lands back on the
 // method offer with no note and no error.
 test('cancelling a sign-in returns to the method offer without a note', async () => {
@@ -373,6 +408,180 @@ test('leaving mid-sign-in deletes a created agent but keeps a pre-existing one',
   host.remove();
   await sleep(80);
   assert.equal(calls.some((c) => c.method === 'DELETE'), false, 'a pre-existing agent was deleted');
+});
+
+// The delete rule is three-part: only a first-run surface deletes, only
+// for an agent its own flow created, and never for an id some flow on the
+// page already finished cleanly. Each case below pins one clause.
+
+// Settings wires the same list without discardAbandoned: a probe that
+// answers clean is a ready agent, not an abandoned save — unmounting
+// while the usage read is still out must not delete it.
+test('a clean probe on the Settings surface never deletes the agent it saved', async () => {
+  let releaseUsage;
+  mockApi({
+    'GET /api/agents/catalog': cat([AGY, entry({ command: '/usr/local/bin/opencode' }), KIRO]),
+    'GET /api/agents': { data: state.agents.items },
+    'GET /api/usage': () => new Promise((res) => { releaseUsage = () => res({ readings: [] }); }),
+    'POST /api/agents/probe': PROBE_OK,
+    'PUT /api/agents/opencode': { id: 'opencode', name: 'OpenCode' },
+    'DELETE /api/agents/opencode': {},
+  });
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  // AgentInstallList without discardAbandoned is the Settings → ACP
+  // agents wiring (InstallSection passes no flag).
+  render(html`<${AgentInstallList} onSaved=${() => {}} />`, host);
+  await until(() => cardOf(host, 'OpenCode') !== null, 'the catalog cards never showed');
+  buttons(cardOf(host, 'OpenCode'), 'Use')[0].click();
+  await until(() => puts().length === 1, 'the save never happened');
+  render(null, host);
+  host.remove();
+  releaseUsage?.();
+  await sleep(120);
+  assert.equal(calls.some((c) => c.method === 'DELETE' && c.url === '/api/agents/opencode'), false,
+    'the Settings surface deleted a cleanly probed agent');
+});
+
+// Check again re-probes an agent this flow already saved: the second
+// auth answer must keep the created flag, so leaving still deletes the
+// abandoned save — exactly once.
+test('check again keeps ownership: a still-signed-out created agent deletes once on leave', async () => {
+  const METHOD = { id: 'chat-gpt', name: 'ChatGPT', type: 'oauth', localBrowser: true };
+  const savedAgents = [];
+  mockApi({
+    'GET /api/agents/catalog': cat([AGY, entry({ command: '/usr/local/bin/opencode' }), KIRO]),
+    'GET /api/agents': () => ({ data: savedAgents }),
+    'GET /api/usage': { readings: [] },
+    'POST /api/agents/probe': { ok: false, authNeeded: true, authMethods: [METHOD], models: [], error: '' },
+    'PUT /api/agents/opencode': () => {
+      if (!savedAgents.some((a) => a.id === 'opencode')) savedAgents.push({ id: 'opencode', name: 'OpenCode' });
+      return { id: 'opencode', name: 'OpenCode' };
+    },
+    'DELETE /api/agents/opencode': {},
+  });
+  const { host } = mount();
+  await until(() => cardOf(host, 'OpenCode') !== null, 'the catalog cards never showed');
+  buttons(cardOf(host, 'OpenCode'), 'Use')[0].click();
+  await until(() => buttons(cardOf(host, 'OpenCode'), 'Check again').length === 1, 'the auth offer never showed');
+  assert.equal(savedAgents.length, 1, 'the pre-sign-in save never landed');
+  buttons(cardOf(host, 'OpenCode'), 'Check again')[0].click();
+  await until(() => probes().length === 2, 'check again never re-probed');
+  await until(() => buttons(cardOf(host, 'OpenCode'), 'Check again').length === 1, 'the offer never came back');
+  assert.equal(savedAgents.length, 1, 'the re-probe saved a second agent record');
+  render(null, host);
+  host.remove();
+  await until(() => calls.filter((c) => c.method === 'DELETE' && c.url === '/api/agents/opencode').length === 1,
+    'the abandoned agent was not deleted exactly once', 4000);
+  await sleep(60);
+  assert.equal(calls.filter((c) => c.method === 'DELETE' && c.url === '/api/agents/opencode').length, 1,
+    'the abandoned agent was deleted more than once');
+});
+
+// One flow runs one sign-in at a time: a second signInStored during
+// signing does not re-probe, and a sign-in call replaced in the same
+// tick cannot reset the flow the newer call owns when it finally fails.
+test('a second signInStored during signing is ignored and a replaced sign-in cannot reset the flow', async () => {
+  const METHOD = { id: 'dev', name: 'Device code', type: 'oauth' };
+  const auths = [];
+  mockApi({
+    'POST /api/agents/probe': { ok: false, authNeeded: true, authMethods: [METHOD], models: [], error: '' },
+    'GET /api/agents/fakeagent/status': {},
+    'POST /api/agents/fakeagent/authenticate': () => new Promise((res, rej) => auths.push({ res, rej })),
+    'GET /api/usage': { readings: [] },
+  });
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  let ac;
+  const Harness = () => { ac = useAgentConnect({ discardAbandoned: true }); return null; };
+  render(html`<${Harness} />`, host);
+  try {
+    ac.signInStored('k', { id: 'fakeagent', name: 'Fake Agent' });
+    await until(() => ac.flows.k?.phase === 'auth', 'the stored sign-in offer never showed');
+    // Two sign-ins in the same tick both pass the auth-phase guard —
+    // flowsRef has not re-rendered yet — so the second replaces the
+    // first's controller.
+    ac.signIn('k', 'dev');
+    ac.signIn('k', 'dev');
+    await until(() => ac.flows.k?.phase === 'signing' && auths.length === 2, 'the signing phase never showed', 4000);
+    ac.signInStored('k', { id: 'fakeagent', name: 'Fake Agent' });
+    await sleep(80);
+    assert.equal(probes().length, 1, 'signInStored probed while a sign-in was running');
+    assert.equal(ac.flows.k?.phase, 'signing', 'the running sign-in was replaced');
+    auths[0].rej(new Error('the replaced call failed'));
+    await sleep(80);
+    assert.equal(ac.flows.k?.phase, 'signing', 'a replaced sign-in reset the newer flow');
+    assert.equal(ac.flows.k?.note || '', '', 'a replaced sign-in left a note on the flow');
+  } finally {
+    render(null, host);
+    host.remove();
+  }
+});
+
+// A signed-out flow that created the agent and a second hook that
+// connected the same agent cleanly share the page: when both leave, the
+// clean finish protects the id from the abandoned flow's sweep.
+test('a clean connect on another hook keeps the agent a signed-out flow created', async () => {
+  const METHOD = { id: 'dev', name: 'Device code', type: 'oauth' };
+  const savedAgents = [];
+  let n = 0;
+  mockApi({
+    'GET /api/agents/catalog': cat([AGY, entry({ command: '/usr/local/bin/opencode' }), KIRO]),
+    'GET /api/agents': () => ({ data: savedAgents }),
+    'GET /api/usage': { readings: [] },
+    'POST /api/agents/probe': () => (++n === 1
+      ? { ok: false, authNeeded: true, authMethods: [METHOD], models: [], error: '' }
+      : PROBE_OK),
+    'PUT /api/agents/opencode': () => {
+      if (!savedAgents.some((a) => a.id === 'opencode')) savedAgents.push({ id: 'opencode', name: 'OpenCode' });
+      return { id: 'opencode', name: 'OpenCode' };
+    },
+    'DELETE /api/agents/opencode': {},
+  });
+  const first = mount();
+  const second = mount();
+  try {
+    await until(() => cardOf(first.host, 'OpenCode') !== null && cardOf(second.host, 'OpenCode') !== null,
+      'the catalog cards never showed on both surfaces');
+    buttons(cardOf(first.host, 'OpenCode'), 'Use')[0].click();
+    await until(() => text(first.host).includes('OpenCode is installed. Sign in to use it.'),
+      'the first sign-in offer never showed');
+    assert.equal(first.saved.length, 0, 'the signed-out flow finished early');
+    buttons(cardOf(second.host, 'OpenCode'), 'Use')[0].click();
+    await until(() => second.saved.length === 1, 'the second connect never finished', 4000);
+    render(null, first.host);
+    first.host.remove();
+    render(null, second.host);
+    second.host.remove();
+    await sleep(150);
+    assert.equal(calls.some((c) => c.method === 'DELETE' && c.url === '/api/agents/opencode'), false,
+      'a cleanly connected agent was deleted by the abandoned flow');
+  } finally {
+    render(null, first.host);
+    first.host.remove();
+    render(null, second.host);
+    second.host.remove();
+  }
+});
+
+// A localBrowser method with no login command still gives the owner the
+// terminal way out: the generic sign-in line and Check again, in the same
+// place the command variant uses.
+test('a localBrowser method without a login command shows the generic terminal line and Check again', async () => {
+  const METHOD = { id: 'chat-gpt', name: 'ChatGPT', type: 'oauth', localBrowser: true };
+  mockApi(baseRoutes(cat([AGY, entry({ command: '/usr/local/bin/opencode', login: '' }), KIRO]), {
+    'POST /api/agents/probe': { ok: false, authNeeded: true, authMethods: [METHOD], models: [], error: '' },
+  }));
+  const { host } = mount();
+  await until(() => cardOf(host, 'OpenCode') !== null, 'the catalog cards never showed');
+  buttons(cardOf(host, 'OpenCode'), 'Use')[0].click();
+  await until(() => text(host).includes('OpenCode is installed. Sign in to use it.'), 'the auth offer never showed');
+  const card = cardOf(host, 'OpenCode');
+  assert.ok(text(card).includes('Sign in with this agent in your terminal, then check again.'),
+    'the generic terminal line is missing');
+  assert.equal(buttons(card, 'Check again').length, 1, 'Check again is missing');
+  assert.ok(!text(card).includes('Or sign in from a terminal:'), 'the command variant showed without a command');
+  render(null, host);
 });
 
 test('the manual install line follows the server\'s hostPlatform, not the browser\'s', async () => {

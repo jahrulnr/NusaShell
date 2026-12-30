@@ -74,11 +74,11 @@ func TestHeadNamesTheMachine(t *testing.T) {
 // The machine is known only once something connects, and the context
 // records are what connects: the first head already names its shell.
 func TestHeadNamesTheMachinesShell(t *testing.T) {
-	const either = "or in cmd.exe when"
 	for system, want := range map[string]string{
-		"Windows AMD64": "It runs Windows AMD64: commands run in cmd.exe, not a POSIX shell",
+		"Windows AMD64": "It runs Windows AMD64: commands run in cmd.exe",
 		"Linux x86_64":  "It runs Linux x86_64: commands run in /bin/sh.",
-		"":              either,
+		"Darwin arm64":  "It runs Darwin arm64: commands run in /bin/sh.",
+		"":              "The remote OS and command shell are not known yet",
 	} {
 		learned := ""
 		driver := &connectingDriver{
@@ -94,8 +94,12 @@ func TestHeadNamesTheMachinesShell(t *testing.T) {
 		if i < 0 {
 			t.Fatalf("%q: no workspace section", system)
 		}
-		if text := sections[i].text; !strings.Contains(text, want) || (system != "" && strings.Contains(text, either)) {
-			t.Errorf("%q: workspace section = %q", system, text)
+		text := sections[i].text
+		if !strings.Contains(text, want) {
+			t.Errorf("%q: workspace section = %q, want %q", system, text, want)
+		}
+		if system == "" && (strings.Contains(text, "cmd.exe") || strings.Contains(text, "/bin/sh")) {
+			t.Errorf("unknown OS: workspace section guesses a shell: %q", text)
 		}
 	}
 }

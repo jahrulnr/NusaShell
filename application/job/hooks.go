@@ -463,9 +463,14 @@ func (d Deps) appendHookReminder(ctx context.Context, convID string, conv *aggre
 }
 
 // flushToolHookNote appends the step's one tool-hook reminder, if its hooks
-// added anything (ADR-0023 §6, §7). A confined turn shows its model no
-// harness reminder, so there the texts are dropped.
+// added anything (ADR-0023 §6, §7), and any page notes the turn's watcher
+// earned — each its own appended reminder, so nothing already sent is
+// edited. A confined turn shows its model no harness reminder, so there
+// the texts are dropped.
 func (d Deps) flushToolHookNote(ctx context.Context, convID string, conv *aggregate.Conversation, ht *hookTurn) error {
+	if err := d.drainAgentPageNotes(ctx, convID, conv); err != nil {
+		return err
+	}
 	name, body, ok := ht.toolHookReminder()
 	if !ok || dservice.ConfinedWorkspace(ctx) {
 		return nil
@@ -722,6 +727,13 @@ func (d Deps) takeHookContext(ctx context.Context, convID string, conv *aggregat
 		return nil, nil
 	}
 	items := append(d.HookRooms.takeHeld(convID), ht.takePendingReminders()...)
+	// The page watch's notes ride the same path: each becomes one stored
+	// harness reminder before the prompt.
+	if w := agentPageWatchFrom(ctx); w != nil {
+		for _, body := range w.TakeNotes() {
+			items = append(items, heldHookReminder{Name: agentPageReminderName, Body: body})
+		}
+	}
 	if len(items) == 0 {
 		return nil, nil
 	}

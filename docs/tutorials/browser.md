@@ -17,6 +17,10 @@ The browser tool is available to model conversations through NusaShell's built-i
 
 The Browser pane shows the conversation's page. Use it to watch navigation and page changes while a browser-enabled runtime works. Use **Annotate** to mark elements or regions and attach them to your next message.
 
+## Pages the agent starts
+
+When a task starts a local web page — a dev server, for one — NusaShell opens it in the thread's browser tab by itself; on a wide window the Browser pane comes forward, on a narrow one a notice offers to open it. Keep working in that tab. A single document or image the task made opens the same way. The page stays as long as its server runs; when the server stops, the tab says so and **Reload** tries it again. Turn this off in Settings → Browser. A server that must outlive its command belongs in `exec_session`, not a foreground `exec`. The decision record is [ADR-0025](../adr/0025-agent-pages.md).
+
 ## Open a local file
 
 Choose **Open in browser** on a file in the Files pane or in the file preview. The assistant does the same with `browser_open_file`. You both see one tab, and it refreshes when the file changes on disk.

@@ -9,23 +9,22 @@ import (
 	"os/exec"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
-	"github.com/jahrulnr/nusashell/infrastructure/service/workload"
 	"github.com/jahrulnr/nusashell/infrastructure/system"
 	"github.com/jahrulnr/nusashell/infrastructure/system/sandbox"
 )
 
 type LocalRunner struct {
 	environment dservice.CommandEnvironment
-	workloads   *workload.Supervisor
 	self        string
 }
 
-func NewLocalRunner(environment dservice.CommandEnvironment, workloads *workload.Supervisor, self string) dservice.CommandRunner {
-	return LocalRunner{environment: environment, workloads: workloads, self: self}
+func NewLocalRunner(environment dservice.CommandEnvironment, self string) dservice.CommandRunner {
+	return LocalRunner{environment: environment, self: self}
 }
 
 func (r LocalRunner) Run(ctx context.Context, command, workspace string, stdin io.Reader, output io.Writer) (dservice.ProcessExit, error) {
 	var cmd *exec.Cmd
+	var handle *procHandle
 	sandboxed := false
 	if scope, ok := dservice.SandboxFrom(ctx); ok {
 		// A bound scope confines every exec of the turn (ADR-0019); there
@@ -41,9 +40,9 @@ func (r LocalRunner) Run(ctx context.Context, command, workspace string, stdin i
 		if err != nil {
 			return dservice.ProcessExit{}, fmt.Errorf("sandboxed exec is unavailable on this host: %w", err)
 		}
-		ownProcessGroup(cmd)
+		handle = ownProcessGroup(cmd)
 	} else {
-		cmd = ShellCommand(ctx, command)
+		cmd, handle = ShellCommand(ctx, command)
 	}
 	cmd.WaitDelay = waitDelay
 	cmd.Dir = workspace
@@ -55,6 +54,9 @@ func (r LocalRunner) Run(ctx context.Context, command, workspace string, stdin i
 		} else {
 			cmd.Env = system.LoginEnviron(os.Environ())
 		}
+		// The command's children mark their thread the way ACP terminals
+		// do — a server it starts names the conversation it works for.
+		cmd.Env = agentPageMarkerEnv(cmd.Env, dservice.ConversationID(ctx))
 	}
 	if stdin != nil {
 		cmd.Stdin = stdin
@@ -62,22 +64,17 @@ func (r LocalRunner) Run(ctx context.Context, command, workspace string, stdin i
 	// Sharing the writer makes os/exec merge stdout and stderr in arrival order.
 	cmd.Stdout = output
 	cmd.Stderr = output
-	// The workload boundary wraps the launch — a systemd scope on Linux,
-	// nested Job Objects on Windows — so pipes, process group and exit
-	// status are unchanged. A refused launch (unavailable boundary)
-	// surfaces as the run's error.
-	lease, err := r.workloads.Lease(dservice.WorkloadEndsWhole)
-	if err != nil {
+	// The launch carries the descendant lifecycle the workload boundary
+	// used to give exec — a process group on unix, a kill-on-close Job
+	// Object on Windows — with no CPU or memory limit and no supervisor
+	// probe. A refused launch surfaces as the run's error.
+	if err := launch(cmd, handle); err != nil {
 		return dservice.ProcessExit{}, err
 	}
-	if err := lease.Start(cmd); err != nil {
-		lease.Finish(nil)
-		return dservice.ProcessExit{}, err
-	}
-	err = cmd.Wait()
-	// The slice's oom counters are the only OOM-kill evidence; the flag
-	// rides every non-clean outcome so the status line can name it.
-	oomKilled := lease.Finish(err)
+	// wait ends whatever of the command's tree outlived its leader —
+	// descendants that detached from the output pipes still answer to
+	// the group or the job.
+	err := wait(cmd, handle)
 	// WaitDelay fires when a descendant still holds the inherited pipe
 	// after the leader has exited. A successful process state is the
 	// leader's real status — the delay is not a command failure.
@@ -86,9 +83,9 @@ func (r LocalRunner) Run(ctx context.Context, command, workspace string, stdin i
 	}
 	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 		if code := exitErr.ExitCode(); code > 0 {
-			return dservice.ProcessExit{Code: code, KilledByMemoryLimit: oomKilled}, nil
+			return dservice.ProcessExit{Code: code}, nil
 		}
-		return dservice.ProcessExit{Signal: exitErr.Error(), KilledByMemoryLimit: oomKilled}, nil
+		return dservice.ProcessExit{Signal: exitErr.Error()}, nil
 	}
-	return dservice.ProcessExit{Err: err, KilledByMemoryLimit: oomKilled}, nil
+	return dservice.ProcessExit{Err: err}, nil
 }

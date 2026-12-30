@@ -127,7 +127,7 @@ func (s *server) status(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"open": false})
 		return
 	}
-	out := gin.H{"open": true, "native": st.Native, "page": st.Page, "device": st.Device, "lease": st.Lease, "profile": st.Profile, "tabs": st.Tabs}
+	out := gin.H{"open": true, "native": st.Native, "page": st.Page, "device": st.Device, "lease": st.Lease, "profile": st.Profile, "tabs": st.Tabs, "agentOpened": st.AgentOpened}
 	if st.Annotation != nil {
 		out["annotation"] = st.Annotation
 	}

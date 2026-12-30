@@ -34,6 +34,12 @@ const ICON_BY_ID = {
 };
 export const slotIcon = (id) => ICON_BY_ID[id] || '';
 
+// connectedAgents remembers every agent id a flow on this page finished
+// cleanly. The first-run surfaces delete an abandoned save only when no
+// flow anywhere reached done() for that id — a second surface connecting
+// the same agent keeps it alive for both.
+const connectedAgents = new Set();
+
 // useAgentConnect runs one probe → save → sign-in flow per key. flows maps
 // a caller's key to where its flow stands: probing, auth (saved, waiting
 // on a Sign in button), signing (a non-terminal authenticate in flight,
@@ -63,6 +69,7 @@ export function useAgentConnect({ onSaved, discardAbandoned = false }) {
     return next;
   });
   const done = (key, cand, saved) => {
+    connectedAgents.add(saved?.id || cand.id);
     dropFlow(key);
     savedRef.current?.({ id: saved?.id || cand.id, name: saved?.name || cand.name || cand.id });
   };
@@ -74,9 +81,14 @@ export function useAgentConnect({ onSaved, discardAbandoned = false }) {
   const agentExists = (id) => (state.agents?.items || []).some((a) => a.id === id);
   // A save this hook started must not linger when its flow never
   // finished: the unmount sweep only sees flows already on screen, so a
-  // probe that resolves after unmount deletes its own fresh agent.
+  // probe that resolves after unmount deletes its own fresh agent. Only
+  // the first-run surfaces delete, only for an agent that did not exist
+  // before, and never for an id some flow already finished cleanly.
   const dropIfCreated = (cand, existed, saved) => {
-    if (!existed) void api.deleteAgent(saved?.id || cand.id).catch(() => {});
+    if (!discardAbandoned || existed) return;
+    const id = saved?.id || cand.id;
+    if (connectedAgents.has(id)) return;
+    void api.deleteAgent(id).catch(() => {});
   };
 
   // finishProbe applies one probe answer for a candidate that is not
@@ -89,9 +101,11 @@ export function useAgentConnect({ onSaved, discardAbandoned = false }) {
     if (r?.ok) {
       const existed = agentExists(cand.id);
       const saved = await api.saveAgent(cand.id, saveDoc(cand));
+      if (!existed) connectedAgents.delete(saved?.id || cand.id);
       await loadAgents();
       await loadUsage();
-      if (!aliveRef.current) { dropIfCreated(cand, existed, saved); return; }
+      // A clean probe means ready, not abandoned: nothing deletes here.
+      if (!aliveRef.current) return;
       done(key, cand, saved);
       return;
     }
@@ -100,9 +114,10 @@ export function useAgentConnect({ onSaved, discardAbandoned = false }) {
       if (methods.length) {
         const existed = agentExists(cand.id);
         const saved = await api.saveAgent(cand.id, saveDoc(cand));
+        if (!existed) connectedAgents.delete(saved?.id || cand.id);
         await loadAgents();
         if (!aliveRef.current) { dropIfCreated(cand, existed, saved); return; }
-        setFlow(key, { phase: 'auth', cand, agentId: saved?.id || cand.id, methods, created: !existed, note: '' });
+        setFlow(key, { phase: 'auth', cand, agentId: saved?.id || cand.id, methods, created: !existed || !!flowsRef.current[key]?.created, note: '' });
         return;
       }
       setFlow(key, { phase: 'login', cand, login: cand.login || '' });
@@ -171,7 +186,7 @@ export function useAgentConnect({ onSaved, discardAbandoned = false }) {
   // still be owed), ok alone finishes, anything else is login or failed.
   const signInStored = useCallback((key, agent) => {
     const cur = flowsRef.current[key];
-    if (cur?.phase === 'probing') return;
+    if (cur?.phase === 'probing' || cur?.phase === 'signing') return;
     const cand = { id: agent.id, name: agent.name || agent.id, login: '', args: [] };
     void (async () => {
       setFlow(key, { phase: 'probing', cand, agentId: agent.id, stored: true });
@@ -241,11 +256,11 @@ export function useAgentConnect({ onSaved, discardAbandoned = false }) {
     }, 2000);
     api.authenticateAgent(agentId, methodId, { signal: ctrl.signal }).then(async () => {
       clearInterval(poll);
-      if (!aliveRef.current) return;
+      if (!aliveRef.current || authCtrls.current[key] !== ctrl) return;
       await probeAfterSignIn(key, cand, agentId, SIGN_IN_STILL_OUT);
     }).catch(async (e) => {
       clearInterval(poll);
-      if (!aliveRef.current) return;
+      if (!aliveRef.current || authCtrls.current[key] !== ctrl) return;
       if (ctrl.signal.aborted || e?.name === 'AbortError') {
         setFlow(key, { phase: 'auth', note: '' });
         return;
@@ -282,7 +297,7 @@ export function useAgentConnect({ onSaved, discardAbandoned = false }) {
       authCtrls.current = {};
       if (!discardAbandoned) return;
       const ids = [...new Set(Object.values(flowsRef.current)
-        .filter((f) => f.created && f.agentId)
+        .filter((f) => f.created && f.agentId && !connectedAgents.has(f.agentId))
         .map((f) => f.agentId))];
       if (!ids.length) return;
       void (async () => {
@@ -333,6 +348,12 @@ export function ProbeResult({ flow, onCheck, onSignIn, onCancel }) {
         <div class="flex items-center gap-2 flex-wrap">
           <code class="font-mono text-xs text-muted break-all min-w-0">${flow.cand.login}</code>
           <${CopyButton} text=${flow.cand.login} />
+          <${Button} class="max-sm:h-10" onClick=${onCheck}>${CHECK_AGAIN}</${Button}>
+        </div>
+      </div>`}
+      ${browser && !flow.cand?.login && html`<div class="flex flex-col gap-1.5">
+        <p class="text-xs text-faint">${LOGIN_GENERIC}</p>
+        <div class="flex items-center gap-2 flex-wrap">
           <${Button} class="max-sm:h-10" onClick=${onCheck}>${CHECK_AGAIN}</${Button}>
         </div>
       </div>`}

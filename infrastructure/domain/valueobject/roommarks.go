@@ -106,6 +106,13 @@ func (m RoomMarks) ImportProtected() bool {
 	return m.Sandboxed || m.Role() != enum.RoomOwner
 }
 
+// AgentPages reports whether the marks' room may have NusaShell open the
+// local pages its turns start: the owner's own thread and the resident —
+// never a sandboxed room, and never a room working for a lead.
+func (m RoomMarks) AgentPages() bool {
+	return !m.Sandboxed && m.Role().OwnerFacing()
+}
+
 // FeedsMemory reports whether the marks' room feeds memory; a sandboxed
 // room keeps strangers' text out of it.
 func (m RoomMarks) FeedsMemory() bool { return !m.Sandboxed }

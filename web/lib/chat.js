@@ -4087,6 +4087,7 @@ async function onTerminal(r, f) {
     if (!home.draftBrowserId && r.minted.browserId) home.draftBrowserId = r.minted.browserId;
     if (home.pane === undefined) home.pane = r.pane;
     home.browserSeen = r.browserSeen;
+    home.browserAgentShown = r.browserAgentShown;
     delete state.rooms[r.id];
     // The address, not the route: the route follows the address one task
     // later, and a failure can land in between.

@@ -123,6 +123,10 @@ func (tool *FilePatchTool) Execute(ctx context.Context, call entity.ToolCall, _ 
 	if err := root.WriteFile(rel, []byte(content), info.Mode().Perm()); err != nil {
 		return service.ToolResult{}, err
 	}
+	// The page watch may open the file at turn's end.
+	if w := service.AgentPageWatchFrom(ctx); w != nil {
+		w.ReportFile(input.Path)
+	}
 	occurrence := "occurrences"
 	if count == 1 {
 		occurrence = "occurrence"

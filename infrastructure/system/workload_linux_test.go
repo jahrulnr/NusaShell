@@ -50,7 +50,7 @@ func TestDelegationBlockFromCheapFacts(t *testing.T) {
 		if b == nil || b.Code != dservice.WorkloadBlockNoUserManager {
 			t.Fatalf("block = %+v, want no_user_manager", b)
 		}
-		if b.Message != "NusaShell found no systemd user manager for nsaudit and may not manage cgroups itself here, so it will not start local commands. Files, chat, and hosted models still work." {
+		if b.Message != "NusaShell found no systemd user manager for nsaudit and cannot manage cgroups itself here, so terminals and local agents cannot start. Exec, files, chat, and hosted models still work." {
 			t.Fatalf("message = %q", b.Message)
 		}
 		if len(b.Commands) != 0 || b.Note != "" {
@@ -80,7 +80,7 @@ func TestDelegationBlockFromCheapFacts(t *testing.T) {
 		if b == nil || b.Code != dservice.WorkloadBlockCPUNotDelegated {
 			t.Fatalf("block = %+v, want cpu_not_delegated", b)
 		}
-		if b.Message != "systemd does not let nsaudit's services limit CPU use, so NusaShell will not start local commands." {
+		if b.Message != "systemd does not let nsaudit's services limit CPU use, so terminals and local agents cannot start. Exec still works." {
 			t.Fatalf("message = %q", b.Message)
 		}
 		want := []string{
@@ -101,7 +101,7 @@ func TestDelegationBlockFromCheapFacts(t *testing.T) {
 		if b == nil || b.Code != dservice.WorkloadBlockMemoryNotDelegated {
 			t.Fatalf("block = %+v, want memory_not_delegated", b)
 		}
-		if b.Message != "systemd does not let nsaudit's services limit memory use, so NusaShell will not start local commands." {
+		if b.Message != "systemd does not let nsaudit's services limit memory use, so terminals and local agents cannot start. Exec still works." {
 			t.Fatalf("message = %q", b.Message)
 		}
 		if len(b.Commands) != 4 || !strings.Contains(b.Commands[1], "Delegate=cpu memory pids") {
@@ -131,7 +131,7 @@ func TestDelegationBlockFromCheapFacts(t *testing.T) {
 func TestWorkloadBlockErrorText(t *testing.T) {
 	block := factsIn(t, 1000, "bus", "memory pids").block()
 	err := &dservice.WorkloadBlockError{Block: *block}
-	if !strings.Contains(err.Error(), "NusaShell will not start local commands.") ||
+	if !strings.Contains(err.Error(), "terminals and local agents cannot start. Exec still works.") ||
 		!strings.HasSuffix(err.Error(), "An administrator can fix this; the Terminal tab shows the commands.") {
 		t.Fatalf("error text = %q", err.Error())
 	}
@@ -159,7 +159,7 @@ func TestCgroupBlockFromCheapFacts(t *testing.T) {
 		if b == nil || b.Code != dservice.WorkloadBlockContainerCgroup {
 			t.Fatalf("block = %+v, want container_cgroup", b)
 		}
-		if b.Message != "This container does not let NusaShell limit what local commands use, so NusaShell will not start them. Files, chat, and hosted models still work." {
+		if b.Message != "This container does not let NusaShell limit supervised workloads, so terminals and local agents cannot start. Exec, files, chat, and hosted models still work." {
 			t.Fatalf("message = %q", b.Message)
 		}
 		if b.Note != "To allow it, run NusaShell as root in the container and create the container with writable cgroups: --security-opt writable-cgroups=true on Docker 28 or newer, or --security-opt unmask=/sys/fs/cgroup on Podman. The host must use cgroup v2." {

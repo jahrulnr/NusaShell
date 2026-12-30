@@ -407,55 +407,60 @@ func sidekickQuestion(t *testing.T, id string) valueobject.Elicitation {
 	return q
 }
 
-// A question the sidekick asks ends the lead's wait once, carrying what the
+// A question the side asks ends the lead's wait once, carrying what the
 // lead needs to answer it; the lead's answer is recorded as the lead's, and a
-// second answer to the same question is refused. Before this, a sidekick's
-// question parked the lead forever (#28).
+// second answer to the same question is refused. Before this, a side's
+// question parked the lead forever (#28); #547 gave the critic the same
+// answer path the sidekick has.
 func TestHandoffWaitEndsForAQuestionAndTheLeadAnswersIt(t *testing.T) {
-	app, rooms, turns := setupFusion(t, &fakeSteers{})
-	if _, err := app.HandOff(t.Context(), "c_self", enum.RoomSidekick, HandoffInput{Message: "one"}, false); err != nil {
-		t.Fatal(err)
-	}
-	first := <-turns.runs
-	turns.setBusy(first.conv)
-	q := sidekickQuestion(t, "eli_1")
-	time.AfterFunc(700*time.Millisecond, func() {
-		rooms.mu.Lock()
-		rooms.questions = map[string][]valueobject.Elicitation{first.conv: {q}}
-		rooms.mu.Unlock()
-	})
-	waitCtx, stopWait := context.WithTimeout(t.Context(), 5*time.Second)
-	defer stopWait()
-	out, err := app.AwaitHandoff(waitCtx, "c_self", enum.RoomSidekick, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	view, _ := out["question"].(map[string]any)
-	if out["status"] != "running" || out["released"] != "waiting_on_question" || view["id"] != "eli_1" ||
-		view["message"] != "Which store?" || view["schema"] == nil || !strings.Contains(out["next"].(string), "sidekick_answer") {
-		t.Fatalf("out = %v", out)
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
-	defer cancel()
-	if _, err := app.AwaitHandoff(ctx, "c_self", enum.RoomSidekick, false); err != context.DeadlineExceeded {
-		t.Fatalf("a question already told ended the wait again: %v", err)
-	}
-	res, err := app.AnswerSide(t.Context(), "c_self", enum.RoomSidekick, AnswerInput{ID: "eli_1", Action: "accept", Content: []byte(`{"store":"sqlite"}`)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res["answered"] != true || res["action"] != "accept" {
-		t.Fatalf("answer result = %v", res)
-	}
-	rooms.mu.Lock()
-	got := rooms.answers["eli_1"]
-	rooms.mu.Unlock()
-	if got.ResolvedBy != "lead" || string(got.Content) != `{"store":"sqlite"}` {
-		t.Fatalf("recorded answer = %+v, want the lead's", got)
-	}
-	_, err = app.AnswerSide(t.Context(), "c_self", enum.RoomSidekick, AnswerInput{ID: "eli_1", Action: "decline"})
-	if code := apperror.As(err).StatusCode(); code != 409 {
-		t.Fatalf("a second answer = %v, want 409", err)
+	for _, role := range enum.SideRoles() {
+		t.Run(role.String(), func(t *testing.T) {
+			app, rooms, turns, _, _ := setupSidesFusion(t, &fakeSteers{})
+			if _, err := sideHandoff(app, role, "one"); err != nil {
+				t.Fatal(err)
+			}
+			first := <-turns.runs
+			turns.setBusy(first.conv)
+			q := sidekickQuestion(t, "eli_1")
+			time.AfterFunc(700*time.Millisecond, func() {
+				rooms.mu.Lock()
+				rooms.questions = map[string][]valueobject.Elicitation{first.conv: {q}}
+				rooms.mu.Unlock()
+			})
+			waitCtx, stopWait := context.WithTimeout(t.Context(), 5*time.Second)
+			defer stopWait()
+			out, err := app.AwaitHandoff(waitCtx, "c_self", role, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			view, _ := out["question"].(map[string]any)
+			if out["status"] != "running" || out["released"] != "waiting_on_question" || view["id"] != "eli_1" ||
+				view["message"] != "Which store?" || view["schema"] == nil || !strings.Contains(out["next"].(string), dservice.SideToolsOf(role).Answer) {
+				t.Fatalf("out = %v", out)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
+			defer cancel()
+			if _, err := app.AwaitHandoff(ctx, "c_self", role, false); err != context.DeadlineExceeded {
+				t.Fatalf("a question already told ended the wait again: %v", err)
+			}
+			res, err := app.AnswerSide(t.Context(), "c_self", role, AnswerInput{ID: "eli_1", Action: "accept", Content: []byte(`{"store":"sqlite"}`)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res["answered"] != true || res["action"] != "accept" {
+				t.Fatalf("answer result = %v", res)
+			}
+			rooms.mu.Lock()
+			got := rooms.answers["eli_1"]
+			rooms.mu.Unlock()
+			if got.ResolvedBy != "lead" || string(got.Content) != `{"store":"sqlite"}` {
+				t.Fatalf("recorded answer = %+v, want the lead's", got)
+			}
+			_, err = app.AnswerSide(t.Context(), "c_self", role, AnswerInput{ID: "eli_1", Action: "decline"})
+			if code := apperror.As(err).StatusCode(); code != 409 {
+				t.Fatalf("a second answer = %v, want 409", err)
+			}
+		})
 	}
 }
 
@@ -492,24 +497,29 @@ func TestNewQuestionAndHandoffReleaseTheWait(t *testing.T) {
 }
 
 // Only questions are the lead's to answer: an id that names no open question
-// — a permission's, say — is refused, and nothing is recorded.
-func TestSidekickAnswerRefusesWhatIsNotAnOpenQuestion(t *testing.T) {
-	app, rooms, turns := setupFusion(t, &fakeSteers{})
-	if _, err := app.HandOff(t.Context(), "c_self", enum.RoomSidekick, HandoffInput{Message: "one"}, false); err != nil {
-		t.Fatal(err)
-	}
-	<-turns.runs
-	_, err := app.AnswerSide(t.Context(), "c_self", enum.RoomSidekick, AnswerInput{ID: "apr_1", Action: "accept"})
-	if apperror.As(err).StatusCode() != 404 {
-		t.Fatalf("answer to a permission id = %v, want 404", err)
-	}
-	if _, err := app.AnswerSide(t.Context(), "c_self", enum.RoomSidekick, AnswerInput{Action: "accept"}); apperror.As(err).StatusCode() != 400 {
-		t.Fatalf("answer without an id = %v, want 400", err)
-	}
-	rooms.mu.Lock()
-	defer rooms.mu.Unlock()
-	if len(rooms.answers) != 0 {
-		t.Fatalf("recorded = %v", rooms.answers)
+// — a permission's, say — is refused, and nothing is recorded. #547: both
+// side roles take this path.
+func TestSideAnswerRefusesWhatIsNotAnOpenQuestion(t *testing.T) {
+	for _, role := range enum.SideRoles() {
+		t.Run(role.String(), func(t *testing.T) {
+			app, rooms, turns, _, _ := setupSidesFusion(t, &fakeSteers{})
+			if _, err := sideHandoff(app, role, "one"); err != nil {
+				t.Fatal(err)
+			}
+			<-turns.runs
+			_, err := app.AnswerSide(t.Context(), "c_self", role, AnswerInput{ID: "apr_1", Action: "accept"})
+			if apperror.As(err).StatusCode() != 404 {
+				t.Fatalf("answer to a permission id = %v, want 404", err)
+			}
+			if _, err := app.AnswerSide(t.Context(), "c_self", role, AnswerInput{Action: "accept"}); apperror.As(err).StatusCode() != 400 {
+				t.Fatalf("answer without an id = %v, want 400", err)
+			}
+			rooms.mu.Lock()
+			defer rooms.mu.Unlock()
+			if len(rooms.answers) != 0 {
+				t.Fatalf("recorded = %v", rooms.answers)
+			}
+		})
 	}
 }
 

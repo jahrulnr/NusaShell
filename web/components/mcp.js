@@ -5,9 +5,10 @@ import { html, useEffect, useState } from '/vendor/preact/htm-preact.mjs';
 import { toast } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { useLiveRead } from '../lib/freshness.js';
+import { useSettingsDoc, getPath } from '../lib/settings.js';
 import { Icon } from './icons.js';
 import { ReferenceMenuItem, ReferenceSource } from './reference-source.js';
-import { cx, Button, Card, CommandsBlock, Dialog, EmptyState, ErrorBlock, Field, IconButton, Popover, Section, Spinner, TabIntro, TextInput, Toggle, TextArea } from './ui.js';
+import { cx, Button, Card, CommandsBlock, Dialog, EmptyState, ErrorBlock, Field, IconButton, Popover, Row, Section, Spinner, TabIntro, TextInput, Toggle, TextArea } from './ui.js';
 
 // RefMenu is the hover "more" a server row carries for its one action —
 // the same popover the Files rows use. The button hides until the wrapper
@@ -228,6 +229,29 @@ export function BrowserSetup() {
         </div>`}
       </div>`}
     </div>
+  </${Section}>`;
+}
+
+// BrowserAgentPages is the switch for NusaShell opening, by itself, the
+// local page a task's agent starts in the thread's browser tab.
+export function BrowserAgentPages() {
+  const [doc, { reload, saved }] = useSettingsDoc();
+  const [busy, setBusy] = useState('');
+  // The leaf is a boolean; unset is the default — on.
+  const on = doc.status === 'ready' && getPath(doc.d, 'browser.showAgentPages') !== false;
+  const toggle = async (v) => {
+    setBusy('browser.showAgentPages');
+    try { saved(await api.setSetting('browser.showAgentPages', v)); } catch (e) { toast(errorText(e), 'error'); }
+    setBusy('');
+  };
+  return html`<${Section} title="Agent pages" desc="What NusaShell opens by itself in a thread’s browser tab.">
+    <${Card}>
+      ${doc.status === 'loading' && html`<div class="px-4 py-3 flex items-center gap-2 text-muted text-sm"><${Spinner} size=${12} /> Loading…</div>`}
+      ${doc.status === 'error' && html`<div class="p-3"><${ErrorBlock} title="Could not load settings" message=${doc.error} onRetry=${reload} /></div>`}
+      ${doc.status === 'ready' && html`<${Row} inline title="Show pages the agent starts" desc="When a task starts a local web page, NusaShell opens it in the thread’s browser tab. The page’s scripts run in the thread’s browser profile, with its sign-ins.">
+        <${Toggle} checked=${on} disabled=${busy === 'browser.showAgentPages'} onChange=${toggle} label="Show pages the agent starts" />
+      </${Row}>`}
+    </${Card}>
   </${Section}>`;
 }
 

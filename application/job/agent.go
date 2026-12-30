@@ -215,6 +215,15 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 			d.HookRooms.hold(convID, pending)
 		}
 	}()
+	// The agent's turn marks its run for the page watch's agent-held-port
+	// rule, and a qualifying room's watch starts with the same baseline
+	// rule provider turns use; it ends with the turn, its tail still
+	// catching a server that began listening late.
+	if d.AgentPages != nil {
+		defer d.AgentPages.NoteAgentRun(conv.AgentID(), convID)()
+	}
+	ctx, pageWatch := d.startAgentPageWatch(ctx, convID, conv, driver, origin, conv.AgentID())
+	defer d.finishAgentPageWatch(convID, conv, pageWatch)
 	// relayedTool reports whether a tool name belongs to a server NusaShell
 	// relays: those calls come back through the relay, which runs the owner's
 	// tool hooks itself (ADR-0023 §8). A follow run knows the names from the
@@ -290,7 +299,19 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 			if ev.LastUpdateAt() > 0 {
 				lastUpdate = ev.LastUpdateAt()
 			}
+		case enum.TurnEventToolCall:
+			// The call's start is what lets the page watch scan: a long
+			// call may print nothing before its server is up.
+			if w := agentPageWatchFrom(ctx); w != nil {
+				w.Started()
+			}
 		case enum.TurnEventToolResult:
+			// The page watcher reads the result's text off the event path —
+			// a local server the call just started is what it looks for.
+			// Synchronous: ordered before Finish, and Report is cheap.
+			if w := agentPageWatchFrom(ctx); w != nil {
+				w.Report(ev.ToolCall().Output())
+			}
 			// The agent reported the outcome of a tool it ran itself: a call
 			// that succeeded runs PostToolUse off this path (ADR-0023 §8).
 			if !ev.ToolFailed() {

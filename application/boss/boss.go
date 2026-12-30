@@ -1196,17 +1196,25 @@ func (a *App) heartbeatBody() string {
 	if infos, err := a.rooms.List(context.Background()); err == nil {
 		var busy []string
 		for _, info := range infos {
-			if info.Role() == enum.RoomResident || !a.runner.Busy(info.ID) {
+			if !info.SideDetachedAt.IsZero() || info.SidePrepared || info.Role().Permanent() || !a.runner.Busy(info.ID) {
 				continue
 			}
 			name := info.Title
 			if info.Label != "" {
 				name = "@" + info.Label + " " + name
 			}
-			busy = append(busy, fmt.Sprintf("- %s (%s), last update %s", name, info.ID, info.UpdatedAt.Format(time.RFC3339)))
+			line := fmt.Sprintf("- %s (%s), last saved update %s", name, info.ID, info.UpdatedAt.Format(time.RFC3339))
+			switch {
+			case info.ActiveSide():
+				line += fmt.Sprintf(" — fusion %s of lead %s", info.Role(), info.Marks.Parent())
+			case info.LedFusion() != "":
+				line += " — fusion lead"
+			}
+			busy = append(busy, line)
 		}
 		if len(busy) > 0 {
-			b.WriteString("\nThreads with a running turn:\n")
+			b.WriteString("\nThreads with a running turn (last saved update is not a live progress timestamp):\n")
+			b.WriteString("A fusion lead can stay quiet while its sidekick or critic works. Inspect the linked rooms before diagnosing a stall; this check must not interrupt their turns.\n")
 			b.WriteString(strings.Join(busy, "\n"))
 			b.WriteString("\n")
 		}

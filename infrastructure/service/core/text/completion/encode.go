@@ -1,6 +1,7 @@
 package textcompletion
 
 import (
+	"bytes"
 	"encoding/json"
 	"path"
 	"strings"
@@ -50,7 +51,11 @@ func encodeRequest(conv *aggregate.Conversation, model entity.Model, stream bool
 		tb.Type = "function"
 		tb.Function.Name = t.Name()
 		tb.Function.Description = t.Description()
-		tb.Function.Parameters = t.Parameters()
+		parameters := t.Parameters()
+		if enum.OpenRouter.MatchesEndpoint(endpoint) {
+			parameters = stripOpenRouterUnsupportedUniqueItems(parameters)
+		}
+		tb.Function.Parameters = parameters
 		body.Tools = append(body.Tools, tb)
 	}
 
@@ -127,6 +132,57 @@ func encodeRequest(conv *aggregate.Conversation, model entity.Model, stream bool
 		return nil, err
 	}
 	return body, nil
+}
+
+// OpenRouter can forward tool schemas to provider-specific validators. Liquid
+// rejects the JSON Schema `uniqueItems` keyword, so omit that hint only on
+// OpenRouter requests; keep the stored schema and other endpoints unchanged.
+func stripOpenRouterUnsupportedUniqueItems(raw json.RawMessage) json.RawMessage {
+	if !bytes.Contains(raw, []byte(`"uniqueItems"`)) {
+		return raw
+	}
+
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &object); err == nil && object != nil {
+		changed := false
+		if _, ok := object["uniqueItems"]; ok {
+			delete(object, "uniqueItems")
+			changed = true
+		}
+		for key, value := range object {
+			stripped := stripOpenRouterUnsupportedUniqueItems(value)
+			if !bytes.Equal(stripped, value) {
+				object[key] = stripped
+				changed = true
+			}
+		}
+		if !changed {
+			return raw
+		}
+		if out, err := json.Marshal(object); err == nil {
+			return out
+		}
+		return raw
+	}
+
+	var array []json.RawMessage
+	if err := json.Unmarshal(raw, &array); err == nil && array != nil {
+		changed := false
+		for i, value := range array {
+			stripped := stripOpenRouterUnsupportedUniqueItems(value)
+			if !bytes.Equal(stripped, value) {
+				array[i] = stripped
+				changed = true
+			}
+		}
+		if !changed {
+			return raw
+		}
+		if out, err := json.Marshal(array); err == nil {
+			return out
+		}
+	}
+	return raw
 }
 
 // encodeMessage emits one wire message for plain turns, or an assistant

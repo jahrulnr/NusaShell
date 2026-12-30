@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,9 +43,14 @@ func (r *fakeRooms) List(context.Context) ([]drepo.ConversationInfo, error) {
 	var out []drepo.ConversationInfo
 	for _, c := range r.convs {
 		out = append(out, drepo.ConversationInfo{ID: c.ID(),
-			Label:      c.Label(),
-			Workspace:  c.Workspace(),
-			ProviderID: c.ProviderID(), Marks: valueobject.RoomMarks{Resident: c.Marks().Resident, WatchOf: c.Marks().WatchOf}})
+			Label:        c.Label(),
+			Title:        c.Title(),
+			Workspace:    c.Workspace(),
+			ProviderID:   c.ProviderID(),
+			FusionID:     c.FusionID(),
+			Marks:        c.Marks(),
+			SidePrepared: c.SidePrepared(),
+		})
 	}
 	return out, nil
 }
@@ -972,6 +978,66 @@ func TestHeartbeatCarriesWhereTheOwnerStandsAndTheChecklist(t *testing.T) {
 	}
 	if body := r.app.heartbeatBody(); !strings.Contains(body, "- confirm tonight's deploy finished") {
 		t.Fatalf("heartbeat body lacks the checklist:\n%s", body)
+	}
+}
+
+func TestHeartbeatIdentifiesBusyFusionRooms(t *testing.T) {
+	r := newRig(t)
+	const leadID = "c_lead"
+	r.runner.busyRooms = map[string]bool{
+		leadID: true, "c_sidekick": true, "c_critic": true, "c_prepared": true,
+		"c_plain": true, r.app.WatchRoomID(): true,
+	}
+	for _, tc := range []struct {
+		id, title string
+		role      enum.RoomRole
+	}{
+		{leadID, "Lead", enum.RoomOwner},
+		{"c_sidekick", "Sidekick", enum.RoomSidekick},
+		{"c_critic", "Critic", enum.RoomCritic},
+		{"c_prepared", "Reserved side", enum.RoomSidekick},
+		{"c_plain", "Plain", enum.RoomOwner},
+	} {
+		conv, err := aggregate.NewConversation(tc.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conv.SetTitle(tc.title)
+		if tc.id == leadID {
+			if err := conv.SetFusion("f_pair"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if tc.role.WorksForLead() {
+			if err := conv.SetSideOf(tc.role, leadID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if tc.id == "c_prepared" {
+			if err := conv.MarkSidePrepared(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := r.rooms.Save(t.Context(), conv); err != nil {
+			t.Fatal(err)
+		}
+	}
+	body := r.app.heartbeatBody()
+	rows := map[string]string{}
+	for line := range strings.SplitSeq(body, "\n") {
+		if name, details, ok := strings.Cut(line, ", last saved update "); ok {
+			_, fusionRole, _ := strings.Cut(details, " — ")
+			rows[name] = fusionRole
+		}
+	}
+	want := map[string]string{
+		"- Lead (" + leadID + ")": "fusion lead",
+		"- Sidekick (c_sidekick)": "fusion sidekick of lead " + leadID,
+		"- Critic (c_critic)":     "fusion critic of lead " + leadID,
+		"- Plain (c_plain)":       "",
+	}
+	if !maps.Equal(rows, want) {
+		t.Fatalf("snapshot rooms = %v, want %v\n%s", rows, want, body)
 	}
 }
 

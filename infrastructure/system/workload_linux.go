@@ -223,13 +223,13 @@ func (f workloadHostFacts) blockFor(code dservice.WorkloadBlockCode) *dservice.W
 	case dservice.WorkloadBlockContainerCgroup:
 		return &dservice.WorkloadBlock{
 			Code:    code,
-			Message: "This container does not let NusaShell limit what local commands use, so NusaShell will not start them. Files, chat, and hosted models still work.",
+			Message: "This container does not let NusaShell limit supervised workloads, so terminals and local agents cannot start. Exec, files, chat, and hosted models still work.",
 			Note:    "To allow it, run NusaShell as root in the container and create the container with writable cgroups: --security-opt writable-cgroups=true on Docker 28 or newer, or --security-opt unmask=/sys/fs/cgroup on Podman. The host must use cgroup v2.",
 		}
 	case dservice.WorkloadBlockNoUserManager:
 		return &dservice.WorkloadBlock{
 			Code:    code,
-			Message: "NusaShell found no systemd user manager for " + f.username + " and may not manage cgroups itself here, so it will not start local commands. Files, chat, and hosted models still work.",
+			Message: "NusaShell found no systemd user manager for " + f.username + " and cannot manage cgroups itself here, so terminals and local agents cannot start. Exec, files, chat, and hosted models still work.",
 			Note:    f.openrcNote(),
 		}
 	case dservice.WorkloadBlockCPUNotDelegated, dservice.WorkloadBlockMemoryNotDelegated:
@@ -240,7 +240,7 @@ func (f workloadHostFacts) blockFor(code dservice.WorkloadBlockCode) *dservice.W
 		unit := "user@" + strconv.Itoa(f.uid) + ".service"
 		return &dservice.WorkloadBlock{
 			Code:    code,
-			Message: "systemd does not let " + f.username + "'s services limit " + what + " use, so NusaShell will not start local commands.",
+			Message: "systemd does not let " + f.username + "'s services limit " + what + " use, so terminals and local agents cannot start. Exec still works.",
 			Commands: []string{
 				"sudo mkdir -p /etc/systemd/system/" + unit + ".d",
 				"printf '[Service]\\nDelegate=cpu memory pids\\n' | sudo tee /etc/systemd/system/" + unit + ".d/nusashell.conf",

@@ -25,5 +25,5 @@ Follow the house style. When the recent commits use a convention — a prefix su
 
 - Never copy text out of the diff — changelog entries, docs, comments, or code — into the message. Changelog and doc changes tell you what the change is about; restate it in a commit's voice, much shorter.
 - No Markdown headings, bold, or tables. A body is plain text.
-- No trailers (`Signed-off-by:`, `Co-Authored-By:`, issue footers) unless the recent commits use them.
+- No trailers (`Signed-off-by:`, `Co-Authored-By:`, issue footers).
 - Do not invent motives, tickets, or effects the diff does not support.

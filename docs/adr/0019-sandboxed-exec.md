@@ -23,8 +23,9 @@ The skill builder researched, wrote scripts, and ran them by trial and
 error. It had to be able to execute code, but nothing it runs may reach the
 owner's storage (`~/.config/nusashell`, secrets, the live databases), their
 keys (`~/.ssh`, cloud credentials), or the rest of their home. The exec tool
-today has no sandbox (ADR-0015 §2). The workload supervisor caps memory and
-CPU only.
+today has no sandbox (ADR-0015 §2). At the time of this decision, the workload
+supervisor capped memory and CPU; the later amendment in §6 changes that for
+exec.
 
 Requirements set by the owner:
 
@@ -209,8 +210,10 @@ folder lands there too.
 
 ### 6. Limits and failure
 
-- The workload supervisor's memory and CPU caps wrap the sandboxed command
-  as they wrap any exec.
+Amended for ticket #546: `exec` and `exec_session` do not use the workload
+supervisor's CPU or memory limits. Sandboxed `exec` remains confined by the
+sandbox policy, and any limits imposed by the operating system or an enclosing
+container still apply. Other workload-supervisor consumers retain their limits.
 - When `Probe().Available` is false, callers report that exec is unavailable. They
   never fall back to an unconfined command.
 

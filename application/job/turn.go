@@ -122,6 +122,11 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 	// snapshot serves the prompt and the turn; a resume or a replacement
 	// round arrives without one and binds it here.
 	ctx = d.bindHooks(ctx, convID, model.ID(), dir, driver.Machine())
+	// A qualifying turn's page watch starts here, its baseline read before
+	// the first tool call can start a server; it ends with the turn, its
+	// tail still catching a server that began listening late.
+	ctx, pageWatch := d.startAgentPageWatch(ctx, convID, conv, driver, origin, "")
+	defer d.finishAgentPageWatch(convID, conv, pageWatch)
 	// Provider-capable tools resolve their backend per turn from the bound
 	// provider — the provider id is the provider identity users name. A nil
 	// provider (hand-built deps) binds nothing and tools run provider-free.
@@ -335,6 +340,11 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 		}
 		d.CacheWarm(convID, warm)
 	}()
+	// What the room held for this prompt — a page note whose watch
+	// finished after the last turn — lands before the first model call.
+	if err := d.takeHeldReminders(ctx, convID, conv); err != nil {
+		return err
+	}
 	// The context a UserPromptSubmit hook added for this message lands after
 	// the message line, before the first model call (ADR-0023 §7). A
 	// confined turn shows its model no harness reminder, so the snapshot
@@ -1471,6 +1481,11 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 				if !dservice.Unbounded(call.Name()) {
 					deadlineCtx, deadlineStop = context.WithTimeout(execCtx, toolCallDeadline)
 				}
+				// The page watch learns a call began before it runs — a
+				// long call can print nothing, and its server still counts.
+				if w := agentPageWatchFrom(ctx); w != nil {
+					w.Started()
+				}
 				// The recover boundary for a tool's own bug: a panic becomes
 				// the call's failed result — the model reads an honest error
 				// and the turn continues — while the stack goes to the log,
@@ -1709,6 +1724,11 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 				return hitMediaLimit, err
 			}
 			return hitMediaLimit, apperror.New(408, "turn canceled", ctx.Err())
+		}
+		// The page watcher reads every tool result's text — a local server
+		// the call just started is what it looks for.
+		if w := agentPageWatchFrom(ctx); w != nil {
+			w.Report(settledOut)
 		}
 		// The owner's PostToolUse hooks run after a call that succeeded,
 		// after its result is recorded and published (ADR-0023 §6). They

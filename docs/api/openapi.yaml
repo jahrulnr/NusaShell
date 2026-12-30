@@ -15786,6 +15786,7 @@ components:
         loading: { type: boolean, description: "Whether the tab's page is still loading." }
         icon: { type: string, description: "Names the site's icon for the tab icon route; absent when the site has none." }
         file: { type: string, description: "The local path the tab shows when it is a document — a file opened in the browser; absent on an ordinary page." }
+        stopped: { type: boolean, description: "True while the local server this tab's page came from is not listening; clears when it listens again. Absent otherwise." }
     BrowserState:
       type: object
       description: The thread's open browser, as the status read reports it.
@@ -15793,10 +15794,11 @@ components:
       properties:
         native: { type: boolean, description: "True while a desktop bridge lease answers: the thread's browser is the desktop shell's Chromium tabs, shown in the Browser panel of the desktop window." }
         tabs: { type: array, items: { $ref: "#/components/schemas/BrowserTab" }, description: "Every tab of the thread, one entry included, on the active tab's state." }
-        page: { type: object, properties: { url: { type: string }, title: { type: string }, width: { type: integer }, height: { type: integer }, loading: { type: boolean, description: Whether the main frame is loading. }, canGoBack: { type: boolean, description: Whether the tab has an earlier history entry. }, canGoForward: { type: boolean, description: Whether the tab has a later history entry. }, pendingUrl: { type: string, description: 'The address a tab still on its blank page was asked to load; display state only, gone once any page commits.' }, file: { type: string, description: 'The local path the active tab shows when it is a document; absent on an ordinary page.' }, error: { type: object, required: [url, code], description: 'Present while the tab shows a page that failed to load.', properties: { url: { type: string, description: The address that failed. }, code: { type: string, description: 'Chromium''s error name without net::, for example ERR_NAME_NOT_RESOLVED.' } } } } }
+        page: { type: object, properties: { url: { type: string }, title: { type: string }, width: { type: integer }, height: { type: integer }, loading: { type: boolean, description: Whether the main frame is loading. }, canGoBack: { type: boolean, description: Whether the tab has an earlier history entry. }, canGoForward: { type: boolean, description: Whether the tab has a later history entry. }, pendingUrl: { type: string, description: 'The address a tab still on its blank page was asked to load; display state only, gone once any page commits.' }, file: { type: string, description: 'The local path the active tab shows when it is a document; absent on an ordinary page.' }, stopped: { type: boolean, description: 'True while the local server this page came from is not listening; clears when it listens again. Absent otherwise.' }, error: { type: object, required: [url, code], description: 'Present while the tab shows a page that failed to load.', properties: { url: { type: string, description: The address that failed. }, code: { type: string, description: 'Chromium''s error name without net::, for example ERR_NAME_NOT_RESOLVED.' } } } } }
         device: { type: object, description: preset, width, height, dpr, mobile, touch, userAgent when set, and zoom in percent when it is not 100. }
         lease: { type: object, properties: { controller: { type: string }, agentLock: { type: boolean } } }
         profile: { type: string }
+        agentOpened: { type: boolean, description: "True while the active tab is still the foreground page NusaShell opened for the thread's agent — a local server the turn started, or the single document it produced; absent otherwise. Clears when the owner navigates or switches tabs." }
     BrowserLogin:
       type: object
       required: [id, profile, origin, username, updatedAt]

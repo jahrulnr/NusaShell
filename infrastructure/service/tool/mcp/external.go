@@ -39,6 +39,9 @@ type External struct {
 	// conversation id into a stdio server's process — one child process
 	// per room. Empty is the ordinary shared server.
 	ThreadEnv string
+	// Builtin marks one of NusaShell's own contributed servers: it gets
+	// no NUSASHELL_WORK marker, so its output can never open a page.
+	Builtin bool
 }
 
 // ExternalStatus is how one server is doing.
@@ -345,7 +348,17 @@ func (e *external) connect(ctx context.Context, r *Registry) error {
 		// The shared discovery connection of a threadEnv server gets the
 		// variable present but empty; calls never run on it — they run on
 		// the per-room child, whose environment already names its room.
-		conn, err = mcp.Spawn(e.cfg.Command, e.cfg.Args, dservice.MCPEnvForThread(e.cfg.Env, e.cfg.ThreadEnv, ""))
+		env := dservice.MCPEnvForThread(e.cfg.Env, e.cfg.ThreadEnv, "")
+		if !e.cfg.Builtin {
+			// The page watcher attributes the server's own ports to it:
+			// stamped after the merge so no configured value overrides it.
+			env = maps.Clone(env)
+			if env == nil {
+				env = map[string]string{}
+			}
+			env[dservice.AgentPageWorkEnv] = dservice.AgentPageMarkerMCP + e.cfg.Name
+		}
+		conn, err = mcp.Spawn(e.cfg.Command, e.cfg.Args, env)
 	}
 	if err == nil {
 		client, err = mcp.Connect(ctx, conn, r.clientName, r.version)
@@ -501,6 +514,12 @@ func (t *externalTool) Execute(ctx context.Context, call entity.ToolCall, _ dser
 	res, err := client.Call(ctx, t.name, []byte(args))
 	if err != nil {
 		return dservice.ToolResult{}, err
+	}
+	// The page watch learns which server printed what: a loopback URL in
+	// this result may open a port this server's own marker holds, even
+	// one that was already listening — its web UI from startup.
+	if w := dservice.AgentPageWatchFrom(ctx); w != nil {
+		w.ReportMCP(t.server, res.Text())
 	}
 	return toolResult(ctx, t.reg.outputs, dservice.ConversationID(ctx), call.ID(), res)
 }

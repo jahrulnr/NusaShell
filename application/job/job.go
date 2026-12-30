@@ -288,6 +288,9 @@ type Deps struct {
 	// the room's browser session decides live vs closed. Nil treats every
 	// tab as closed — the client's URL is kept, the send still runs.
 	Browser dservice.Browser
+	// AgentPages is the browser use case's page watcher: a qualifying web
+	// turn's local servers open in the thread's tab. Nil watches nothing.
+	AgentPages dservice.AgentPages
 	// Calls is the telemetry store one agent turn records its model_calls
 	// row into (provider calls record through their adapters). Nil records
 	// nothing.

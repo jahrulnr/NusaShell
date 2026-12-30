@@ -407,6 +407,12 @@ func (s *Session) State() dservice.BrowserState {
 	return s.stateLocked()
 }
 
+// NotifyState rebroadcasts the current state — the app's stopped-server
+// check signals through it when a page's port starts or stops listening.
+func (s *Session) NotifyState() {
+	s.changed()
+}
+
 func (s *Session) stateLocked() dservice.BrowserState {
 	return dservice.BrowserState{Page: s.page, Device: s.device, Lease: s.lease, Profile: s.profile, LoginOffer: s.offer, AgentPointer: s.pointer, Tabs: s.tabs, AuthPrompt: authPromptView(s.authPrompt)}
 }

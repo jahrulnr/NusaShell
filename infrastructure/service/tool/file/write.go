@@ -87,6 +87,11 @@ func (tool *FileWriteTool) Execute(ctx context.Context, call entity.ToolCall, _ 
 	if err := root.WriteFile(rel, []byte(input.Content), 0o600); err != nil {
 		return service.ToolResult{}, err
 	}
+	// The page watch may open the file at turn's end; it resolves the
+	// path against the room's folders itself.
+	if w := service.AgentPageWatchFrom(ctx); w != nil {
+		w.ReportFile(input.Path)
+	}
 	// Confirm, don't echo: the returned string is what the call's output
 	// budget caps, and replaying content would double the evidence noise.
 	return service.ToolResult{Text: fmt.Sprintf("wrote %d bytes to %s", len(input.Content), input.Path)}, nil

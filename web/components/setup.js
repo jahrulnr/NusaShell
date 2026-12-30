@@ -323,7 +323,7 @@ function FoundSection({ onHold, onAgent, onInstall }) {
         return html`<div key=${c.id}>
           <div class="flex items-center gap-3 px-3.5 py-3">
             <span class="size-9 shrink-0 rounded-lg bg-raised border border-line grid place-items-center text-muted"><${Icon} name=${slotIcon(c.id) || 'bot'} size=${18} /></span>
-            <span class="flex-1 min-w-0"><span class="block text-sm font-medium truncate">${c.name || c.id}</span>${!(f && (f.phase === 'auth' || f.phase === 'login')) && html`<span class="block text-xs text-muted truncate">${FOUND_NOTE}</span>`}</span>
+            <span class="flex-1 min-w-0"><span class="block text-sm font-medium truncate">${c.name || c.id}</span>${!f && html`<span class="block text-xs text-muted truncate">${FOUND_NOTE}</span>`}</span>
             ${(!f || f.phase === 'probing') && html`<${Button} class="max-sm:h-10" busy=${busy} disabled=${ac.probing}
               onClick=${() => connect(c)}>Connect</${Button}>`}
           </div>
@@ -759,7 +759,8 @@ function HelloStep({ step, onUpdate, onBack, onAction, onDone }) {
     // A credential refusal on a stored agent gets Sign in in place; the
     // flow's ProbeResult renders under the buttons while it runs.
     const credAgent = t.kind === 'agent' && step.code === 'agent_credential';
-    const buttons = credAgent
+    const signinFlow = ac.flows.hello || null;
+    const buttons = (credAgent
       ? [['connect-other', CONNECT_OTHER], ['try-again', TRY_AGAIN], ['agent-sign-in', SIGN_IN]]
       : t.kind === 'agent'
         ? [['connect-other', CONNECT_OTHER], ['try-again', TRY_AGAIN]]
@@ -768,12 +769,11 @@ function HelloStep({ step, onUpdate, onBack, onAction, onDone }) {
             pick.via === 'account' ? SIGN_IN_AGAIN : pick.keyId === 'ollama' ? CONNECT_OTHER : CHANGE_KEY],
           ['pick-other', PICK_OTHER],
           ['try-again', TRY_AGAIN],
-        ];
+        ]).filter(([action]) => action !== 'agent-sign-in' || !signinFlow);
     const press = (action) => {
       if (action === 'agent-sign-in') { ac.signInStored('hello', { id: t.id, name }); return; }
       onAction(action);
     };
-    const signinFlow = ac.flows.hello || null;
     return html`<div class="flex flex-col gap-6">
       <${Head} title=${failTitle(name)} sub=${FAIL_SUB} />
       <${ErrorBlock} title=${FAIL_DETAIL} message=${step.error} />

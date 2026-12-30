@@ -52,6 +52,7 @@ const SETTINGS = [
   { page: 'tools', tab: 'MCP servers', href: '#/settings/tools', items: [{ title: 'MCP servers', wholeTab: true, words: 'add tool server connector' }] },
   { page: 'tools', tab: 'Browser', href: '#/settings/browser', items: [
     { title: 'Browser', words: 'chrome chromium path' },
+    { title: 'Show pages the agent starts', words: 'local page open automatically agent' },
     { title: 'Browser profiles', words: 'cookies identity proxy user agent' },
     { title: 'Browser logins', words: 'password vault saved' },
   ] },

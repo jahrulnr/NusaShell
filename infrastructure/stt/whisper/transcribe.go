@@ -55,9 +55,12 @@ func (e *Engine) TranscribeOffline(ctx context.Context, req dservice.OfflineTran
 	out := filepath.Join(work, "out") // whisper-cli adds ".txt"
 
 	args := []string{"-m", modelPath, "-f", in, "-nt", "-otxt", "-of", out}
-	if lang := strings.TrimSpace(req.Language); lang != "" && lang != "auto" {
-		args = append(args, "-l", lang)
+	lang := strings.TrimSpace(req.Language)
+	if lang == "" {
+		lang = "auto"
 	}
+	// whisper-cli defaults to -l en when omitted, not auto-detection.
+	args = append(args, "-l", lang)
 	if e.prompt != "" {
 		args = append(args, "--prompt", e.prompt)
 	}

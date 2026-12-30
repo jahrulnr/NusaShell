@@ -25,7 +25,7 @@ func (e *exits) sink(convID string, c dservice.Completion) {
 
 func watchExits(t *testing.T) (*SessionStore, *exits) {
 	t.Helper()
-	store := NewSessionStore(nil, nil)
+	store := NewSessionStore(nil)
 	e := &exits{seen: make(chan struct{}, 8)}
 	store.OnExit(e.sink)
 	return store, e

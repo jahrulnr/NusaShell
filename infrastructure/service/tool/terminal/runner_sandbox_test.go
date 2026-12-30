@@ -43,7 +43,7 @@ func sandboxedRunner(t *testing.T) dservice.CommandRunner {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return NewLocalRunner(nil, nil, self)
+	return NewLocalRunner(nil, self)
 }
 
 func sandboxScope(t *testing.T, stage string) context.Context {

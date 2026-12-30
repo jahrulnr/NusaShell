@@ -165,6 +165,20 @@ type App struct {
 	// chats is the browser contacts' chats drive; nil refuses them.
 	chats *App
 
+	// pageDeps wires the agent-page watcher; nil leaves it off.
+	pageDeps *AgentPageDeps
+	// pageMu guards the watcher's registries: openedPages is the
+	// once-per-(thread,port) record, openedFiles the once-per-(thread,
+	// file) one, agentOpened the foreground page NusaShell opened,
+	// agentRuns the agent turns' spans, pageTrack the stopped-server
+	// poller over the pages still in a tab.
+	pageMu      sync.Mutex
+	openedPages map[string]map[int]bool
+	openedFiles map[string]map[string]bool
+	agentOpened map[string]agentOpenedPage
+	agentRuns   map[string][]*agentRunWindow
+	pageTrack   *agentPageTracker
+
 	// docMu guards the document registry's maps and each capability's
 	// fields; documents stays nil until UseDocuments wires file browsing.
 	docMu     sync.Mutex
@@ -1263,7 +1277,7 @@ func (a *App) Status(ctx context.Context, convID string) (dservice.BrowserState,
 	if nb, ok := a.nativeLive(); ok {
 		st, open, err := a.nativeStatus(ctx, convID, nb)
 		if open && err == nil {
-			st = a.presentState(st)
+			st = a.presentState(convID, st)
 		}
 		return st, open, err
 	}
@@ -1271,7 +1285,7 @@ func (a *App) Status(ctx context.Context, convID string) (dservice.BrowserState,
 	if !ok {
 		return dservice.BrowserState{}, false, nil
 	}
-	return a.presentState(s.State()), true, nil
+	return a.presentState(convID, s.State()), true, nil
 }
 
 // Watch streams the thread's live browser view. The stream follows the active
@@ -1311,7 +1325,7 @@ func (a *App) followTabs(ctx context.Context, convID string, cur *atomic.Pointer
 	for {
 		for f := range cur.Load().s.Watch(ctx) {
 			if f.State != nil {
-				st := a.presentState(*f.State)
+				st := a.presentState(convID, *f.State)
 				f.State = &st
 			}
 			select {
@@ -1349,4 +1363,26 @@ func (a *App) Close(convID string) {
 	delete(a.masks, convID)
 	delete(a.pending, convID)
 	a.mu.Unlock()
+	a.pageMu.Lock()
+	delete(a.openedPages, convID)
+	delete(a.openedFiles, convID)
+	delete(a.agentOpened, convID)
+	track := a.pageTrack
+	for agent, runs := range a.agentRuns {
+		kept := runs[:0]
+		for _, win := range runs {
+			if win.convID != convID {
+				kept = append(kept, win)
+			}
+		}
+		if len(kept) == 0 {
+			delete(a.agentRuns, agent)
+		} else {
+			a.agentRuns[agent] = kept
+		}
+	}
+	a.pageMu.Unlock()
+	if track != nil {
+		track.drop(convID)
+	}
 }

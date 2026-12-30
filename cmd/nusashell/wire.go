@@ -362,14 +362,14 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	if err != nil {
 		return nil, err
 	}
-	execTool, err := toolexec.NewExecTool(toolOutputs, toolexec.NewLocalRunner(commandEnv, workloads, self))
+	execTool, err := toolexec.NewExecTool(toolOutputs, toolexec.NewLocalRunner(commandEnv, self))
 	if err != nil {
 		return nil, err
 	}
 	// One terminal-session registry shared by every conversation — tools
 	// resolve the room from ctx; the app reaps through it on delete and
 	// shutdown.
-	terminals := toolexec.NewSessionStore(commandEnv, workloads)
+	terminals := toolexec.NewSessionStore(commandEnv)
 	execSession, err := toolexec.NewExecSessionTool(terminals)
 	if err != nil {
 		return nil, err
@@ -1072,6 +1072,7 @@ func localEnvironment(root string, workspaceStore drepo.Workspace, services map[
 	return appjob.EnvironmentBundle{
 		WorkspaceStore: workspaceStore,
 		DefaultRoot:    root,
+		System:         func() string { return runtime.GOOS },
 		Services:       services,
 		Tools:          tools,
 		Extra:          extra,

@@ -118,6 +118,35 @@ func TestSpawnConfiguredPathOverridesTheLoginPath(t *testing.T) {
 	checkEcho(t, conn, `echo {"a":1} `+custom)
 }
 
+// printenv answers the child's NUSASHELL_WORK on stdout — empty when the
+// variable is absent, since printenv exits 1 then.
+func spawnedWorkEnv(t *testing.T, env map[string]string) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("uses printenv")
+	}
+	conn, err := Spawn("printenv", []string{"NUSASHELL_WORK"}, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	out, err := io.ReadAll(io.LimitReader(conn, 256))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func TestSpawnWorkMarker(t *testing.T) {
+	t.Setenv("NUSASHELL_WORK", "conv:stale")
+	if got := spawnedWorkEnv(t, nil); got != "" {
+		t.Fatalf("inherited marker reached the child: %q", got)
+	}
+	if got := spawnedWorkEnv(t, map[string]string{"NUSASHELL_WORK": "mcp:docs"}); got != "mcp:docs" {
+		t.Fatalf("configured marker = %q, want mcp:docs", got)
+	}
+}
+
 // streamable answers each POST: JSON for most requests, an event stream
 // for tools/call, 202 for notifications; it checks the session header.
 // The second return reads the User-Agent of every request it saw.

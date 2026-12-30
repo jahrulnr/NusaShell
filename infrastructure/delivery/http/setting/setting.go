@@ -160,6 +160,9 @@ var leaves = map[string]bool{
 	"computer.enabled": true,
 	"computer.pace":    true,
 	"computer.overlay": true,
+	// Whether NusaShell opens the local pages a thread's agent starts in
+	// the thread's browser tab by itself.
+	"browser.showAgentPages": true,
 }
 
 // project reduces the persisted config document to the whitelisted

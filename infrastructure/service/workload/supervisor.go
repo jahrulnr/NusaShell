@@ -227,7 +227,7 @@ func (s *Supervisor) probeOnce() {
 			if errors.As(err, &be) && be.Cause != nil {
 				attrs = append(attrs, "cause", be.Cause)
 			}
-			log.Warn("workload isolation unavailable — local workloads will be refused", attrs...)
+			log.Warn("workload isolation unavailable — supervised workloads will be refused", attrs...)
 		}
 		return
 	}
@@ -255,7 +255,7 @@ func blockOf(err error) *dservice.WorkloadBlock {
 	}
 	return &dservice.WorkloadBlock{
 		Code:    dservice.WorkloadBlockOther,
-		Message: "NusaShell could not set up the local command limits on this host: " + err.Error(),
+		Message: "NusaShell could not set up limits for supervised workloads on this host: " + err.Error(),
 	}
 }
 
@@ -334,7 +334,7 @@ func (s *Supervisor) Lease(oom dservice.WorkloadOOM) (*Lease, error) {
 		return nil, fmt.Errorf("%w: workload supervisor is shut down", dservice.ErrWorkloadUnavailable)
 	}
 	if s.mode != dservice.WorkloadHard {
-		block := dservice.WorkloadBlock{Code: dservice.WorkloadBlockOther, Message: "local commands are unavailable on this host"}
+		block := dservice.WorkloadBlock{Code: dservice.WorkloadBlockOther, Message: "supervised workloads are unavailable on this host"}
 		if s.block != nil {
 			block = *s.block
 			block.Commands = append([]string(nil), s.block.Commands...)

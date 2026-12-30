@@ -51,3 +51,21 @@ func TestMCPServerThreadEnv(t *testing.T) {
 		t.Fatal("SetThreadEnv accepted on a remote server")
 	}
 }
+
+func TestMCPServerBuiltin(t *testing.T) {
+	now := time.Now()
+	owner, err := NewMCPServer("", "docs", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if owner.Builtin() {
+		t.Fatal("an owner server is not builtin")
+	}
+	contributed, err := NewContributedMCPServer("", "computer", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !contributed.Builtin() {
+		t.Fatal("a contributed server is builtin")
+	}
+}

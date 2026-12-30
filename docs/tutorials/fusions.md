@@ -94,7 +94,7 @@ Deleting a lead thread also deletes its sidekick and critic threads.
 
 ## How it works
 
-The lead gets four tools, `sidekick`, `sidekick_wait`, `sidekick_answer`, and `sidekick_stop`, from a built-in `fusion` MCP server. With a critic it also gets `critic` and `critic_wait`. NusaShell attaches that server only while a thread leads a fusion: an ACP agent reaches it through its MCP relay, and an API model gets the tools directly. Picking a plain runtime detaches it.
+The lead gets four tools, `sidekick`, `sidekick_wait`, `sidekick_answer`, and `sidekick_stop`, from a built-in `fusion` MCP server. With a critic it also gets `critic`, `critic_wait`, and `critic_answer` to answer the critic's questions. NusaShell attaches that server only while a thread leads a fusion: an ACP agent reaches it through its MCP relay, and an API model gets the tools directly. Picking a plain runtime detaches it.
 
 The lead can hand off with `wait: false` and end its turn. A completion names the sidekick and its report when it finishes, or tells the lead when the sidekick asks a question or needs your approval. A review works the same way. An idle lead wakes, and a busy lead reads the completion on its next turn. A report or review the lead already received from a handoff or a wait counts as read as soon as the call returns. If an automatic wake fails, unread completions wait for the next ordinary turn or a new completion.
 
