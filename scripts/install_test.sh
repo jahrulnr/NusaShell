@@ -1029,7 +1029,7 @@ expect_eq "unknown none: no pm" "" "$(file_text "$WORK/pm.log")"
 # T13: macOS never runs install_tools, even with every tool missing.
 CB=$WORK/c13; mkcase "$CB" git unzip ffmpeg apt-get dnf yum pacman apk zypper sudo
 reset_logs
-out=$(env "${MAC_ENV[@]}" "${BASE_ENV[@]}" "PATH=$CB:$REALBIN" bash "$INSTALL" --no-service 2>&1); code=$?
+out=$(env "${MAC_ENV[@]}" "${BASE_ENV[@]}" "PATH=$CB:$REALBIN" bash "$INSTALL" --no-service --no-desktop 2>&1); code=$?
 expect_eq "mac tools: exit 0" 0 "$code"
 expect_lacks "mac tools: no list" "$out" "Some NusaShell features"
 expect_eq "mac tools: no apt" "" "$(file_text "$WORK/apt.log")"

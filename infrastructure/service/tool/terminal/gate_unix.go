@@ -101,14 +101,6 @@ func (g *procGate) seal(pid int, observedExit bool) {
 	}
 }
 
-// observeKilled reports whether a kill-path signal asked the exit
-// observer to stop — the BSD kqueue wait polls it between timeouts.
-func (g *procGate) observeKilled() bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.killed
-}
-
 // interruptGroup delivers the session interrupt to the process group —
 // refused once the reap began, reported as process-done like before,
 // with the same leader-only fallback an unconfirmed seal allows.

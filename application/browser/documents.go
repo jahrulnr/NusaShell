@@ -863,7 +863,7 @@ func (a *App) reviveNativeDocuments(ctx context.Context, convID string, tabs []d
 			if rec == nil {
 				continue
 			}
-			a.remintNativeDocument(ctx, convID, t, label, key, *rec, nb)
+			a.remintNativeDocument(ctx, convID, t, key, *rec, nb)
 		}
 	}
 }
@@ -886,7 +886,7 @@ func (a *App) documentRecord(ctx context.Context, convID, key string) *drepo.Bro
 // one for the same file when present — navigates the stale tab to it,
 // and marks the store key revived so a still-committing list does not
 // mint twice.
-func (a *App) remintNativeDocument(ctx context.Context, convID string, tab dservice.NativeBrowserTab, staleLabel, key string, rec drepo.BrowserDocument, nb dservice.NativeBrowser) {
+func (a *App) remintNativeDocument(ctx context.Context, convID string, tab dservice.NativeBrowserTab, key string, rec drepo.BrowserDocument, nb dservice.NativeBrowser) {
 	d := a.docs()
 	var c *documentCap
 	a.docMu.Lock()

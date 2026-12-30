@@ -73,7 +73,6 @@ type agentPageBrowserFake struct {
 	dservice.Browser
 	mu        sync.Mutex
 	tabs      []dservice.BrowserTab
-	active    int
 	sess      *agentPageSessionFake
 	added     []agentPageAdd
 	navigated []agentPageNav
