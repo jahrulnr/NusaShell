@@ -162,14 +162,14 @@ export function DateTimeField({ value, onChange, label, clearable = false, class
           : html`<button key=${d} type="button" aria-label=${`${d} ${MONTHS[view.mo]} ${view.y}`} aria-pressed=${p?.y === view.y && p?.mo === view.mo && p?.d === d}
               onClick=${() => onChange(format({ ...base, y: view.y, mo: view.mo, d }))}
               class=${cx('h-8 rounded-md text-sm hover:bg-hover',
-                p?.y === view.y && p?.mo === view.mo && p?.d === d ? 'bg-accent text-accent-fg hover:bg-accent' : isToday(d) ? 'border border-accent/60' : '')}>${d}</button>`)}
+                p?.y === view.y && p?.mo === view.mo && p?.d === d ? 'bg-primary text-primary-fg hover:bg-primary' : isToday(d) ? 'border border-accent/60' : '')}>${d}</button>`)}
       </div>
       <div class="flex items-center justify-between gap-2 mt-3 pt-3 border-t border-line">
         <span class="flex items-center gap-2 text-muted">Time <${TimeField} label=${label + ' time'} value=${`${pad(base.h)}:${pad(base.mi)}`}
           onChange=${(t) => { const [h, mi] = t.split(':').map(Number); onChange(format({ ...base, h, mi })); }} /></span>
         <span class="flex items-center gap-1">
           ${clearable && p && html`<button type="button" class="h-8 px-2.5 rounded-lg text-muted hover:text-fg hover:bg-hover" onClick=${() => { onChange(''); setOpen(false); }}>Clear</button>`}
-          <button type="button" class="h-8 px-2.5 rounded-lg bg-accent text-accent-fg hover:brightness-110" onClick=${() => setOpen(false)}>Done</button>
+          <button type="button" class="h-8 px-2.5 rounded-lg bg-primary text-primary-fg hover:brightness-110" onClick=${() => setOpen(false)}>Done</button>
         </span>
       </div>
     </${Popover}>

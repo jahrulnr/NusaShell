@@ -19,7 +19,7 @@ const MISMATCH_COPY = 'The passwords do not match.';
 const EMPTY_NOTE = 'Choose at least one category.';
 const FALLBACK_ERROR = 'The backup did not finish. Try again.';
 
-const downloadCls = 'inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-lg bg-accent text-accent-fg text-sm font-medium hover:brightness-110';
+const downloadCls = 'inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-lg bg-primary text-primary-fg text-sm font-medium hover:brightness-110';
 
 const fmtSize = (n) => (n < 1024 ? `${n} B` : n < 1 << 20 ? `${(n / 1024).toFixed(1)} KB` : n < 1 << 30 ? `${(n / (1 << 20)).toFixed(1)} MB` : `${(n / (1 << 30)).toFixed(1)} GB`);
 

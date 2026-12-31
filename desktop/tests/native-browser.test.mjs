@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import vm from 'node:vm';
-import { chooseCaptureSource, CAPTURE_PICKER_CHANNEL } from '../src/capture-picker.cjs';
+import { chooseCaptureSource, choosePermissionPrompt, permissionPromptCopy, CAPTURE_PICKER_CHANNEL } from '../src/capture-picker.cjs';
 import {
   FETCH_QUEUE_CAP, NAV_RING_CAP, MAX_PROFILES, NativeBrowser, PROBE, ProfileSessions, STILL_CLEAR, fetchAnswerPlan,
   fetchContinueAll, fetchPause, fetchTakeAnswer, fetchWait, identityCommands, inputGate, listGate, navEvent, navListeners,
@@ -1644,17 +1644,17 @@ test('ProfileSessions caches one session per profile and caps at MAX_PROFILES', 
 });
 
 // permissionFixture builds a ProfileSessions whose sessions capture the
-// permission handlers while the ui seams record the Allow/Deny dialog and
-// the macOS media consent calls — the surface #541's approval flow runs
-// through. entry(profile) returns that profile's captured handlers and an
-// ask() that fires its request handler; the async dialog/OS answers land
-// after a delay(0) flush. Grants live per entry, so a second profile gets
-// its own handlers through the same fixture.
+// permission handlers while the ui seams record the permission prompt
+// and the macOS media consent calls — the surface #541's approval flow
+// runs through. entry(profile) returns that profile's captured handlers
+// and an ask() that fires its request handler; the async prompt/OS
+// answers land after a delay(0) flush. Grants live per entry, so a
+// second profile gets its own handlers through the same fixture.
 const permissionFixture = ({
-  platform = 'linux', response = 1, dialogImpl, mediaImpl,
+  platform = 'linux', response = 1, chooseImpl, mediaImpl,
   sources = [], getSourcesImpl, pickerImpl, browserWindow,
 } = {}) => {
-  const dialogs = [];
+  const prompts = [];
   const mediaCalls = [];
   const captureCalls = [];
   const pickerCalls = [];
@@ -1678,11 +1678,9 @@ const permissionFixture = ({
     return entries.get(partition).session;
   }, MAX_PROFILES, {
     platform,
-    dialog: {
-      showMessageBox: (options) => {
-        dialogs.push(options);
-        return (dialogImpl ?? (() => Promise.resolve({ response })))(options);
-      },
+    choosePermissionPrompt: (args) => {
+      prompts.push(args);
+      return (chooseImpl ?? (async () => response === 1))(args);
     },
     systemPreferences: {
       askForMediaAccess: (kind) => {
@@ -1713,24 +1711,36 @@ const permissionFixture = ({
     };
     return { handlers, ask };
   };
-  return { entry, dialogs, mediaCalls, captureCalls, pickerCalls, sessions };
+  return { entry, prompts, mediaCalls, captureCalls, pickerCalls, sessions };
 };
 
-// #541: clipboard-sanitized-write is the one permission a profile
-// session grants outright — a copy button must never error. The check
-// handler answers true for it always; every other permission reflects
-// the entry's in-memory grants, which start empty.
+// #541: clipboard-sanitized-write is granted outright — a copy button
+// must never error — and so is persistent-storage, which only asks that
+// the origin's data not be evicted. Every other permission reflects the
+// entry's in-memory grants, which start empty.
 test('profile sessions grant clipboard automatically and checks start denied', async () => {
-  const { entry, dialogs } = permissionFixture();
+  const { entry, prompts } = permissionFixture();
   const { handlers, ask } = entry();
   const replies = ask('clipboard-sanitized-write');
   await delay(0);
-  assert.deepEqual(replies, [true], 'clipboard write must grant without a dialog');
-  assert.equal(dialogs.length, 0, 'the automatic permission opened a dialog');
+  assert.deepEqual(replies, [true], 'clipboard write must grant without a prompt');
+  assert.equal(prompts.length, 0, 'the automatic permission opened a prompt');
   for (const permission of ['clipboard-read', 'media', 'geolocation']) {
     assert.equal(handlers.check(null, permission, 'https://site.test'), false, `check handler answered ${permission}`);
   }
   assert.equal(handlers.check(null, 'clipboard-sanitized-write', 'https://other.test'), true);
+});
+
+// A site asking to keep its storage asks the browser not to evict it; it
+// grants no access, so the profile partition answers it without a dialog.
+test('persistent storage is granted without a prompt', async () => {
+  const { entry, prompts } = permissionFixture();
+  const { handlers, ask } = entry();
+  assert.deepEqual(ask('persistent-storage', { requestingUrl: 'http://127.0.0.1:11597/' }), [true],
+    'persistent-storage must grant without a prompt');
+  await delay(0);
+  assert.equal(prompts.length, 0, 'persistent-storage opened a prompt');
+  assert.equal(handlers.check(null, 'persistent-storage', 'http://127.0.0.1:11597/'), true);
 });
 
 // #541: WebUSB, WebHID, and Web Serial never take the generic dialog or
@@ -1738,7 +1748,7 @@ test('profile sessions grant clipboard automatically and checks start denied', a
 // and the permission check only lets a real HTTP(S) requester reach it
 // (serial additionally requires the main frame).
 test('wired-device permissions reach the chooser route, never the generic grant', async () => {
-  const { entry, dialogs } = permissionFixture();
+  const { entry, prompts } = permissionFixture();
   const { handlers, ask } = entry();
   assert.equal(handlers.device, undefined, 'the deny-all device handler is gone');
   for (const event of ['select-usb-device', 'select-hid-device', 'select-serial-port']) {
@@ -1760,7 +1770,7 @@ test('wired-device permissions reach the chooser route, never the generic grant'
       `${permission} request must refuse — the chooser is the consent path`);
   }
   await delay(0);
-  assert.equal(dialogs.length, 0, 'a wired-device request opened a dialog');
+  assert.equal(prompts.length, 0, 'a wired-device request opened a prompt');
 });
 
 test('an approved permission is remembered for its origin and permission', async () => {
@@ -1769,16 +1779,11 @@ test('an approved permission is remembered for its origin and permission', async
   const granted = work.ask('geolocation', { requestingUrl: 'https://site.test/app' });
   await delay(0);
   assert.deepEqual(granted, [true], 'Allow must grant the request');
-  assert.equal(allow.dialogs.length, 1);
-  assert.deepEqual(allow.dialogs[0], {
-    type: 'question',
-    buttons: ['Deny', 'Allow'],
-    defaultId: 1,
-    cancelId: 0,
-    noLink: true,
-    title: 'Permission request',
-    message: 'Allow this site to use this permission?',
-    detail: 'https://site.test/app\n\nPermission: geolocation',
+  assert.equal(allow.prompts.length, 1);
+  assert.deepEqual(allow.prompts[0].request, {
+    permission: 'geolocation',
+    url: 'https://site.test/app',
+    mediaTypes: undefined,
   });
   assert.equal(allow.mediaCalls.length, 0, 'a non-macOS platform called the OS consent API');
   assert.equal(work.handlers.check(null, 'geolocation', 'https://site.test'), true,
@@ -1788,46 +1793,50 @@ test('an approved permission is remembered for its origin and permission', async
   const again = work.ask('geolocation', { requestingUrl: 'https://site.test/other' });
   await delay(0);
   assert.deepEqual(again, [true]);
-  assert.equal(allow.dialogs.length, 1, 'a granted permission prompted again');
+  assert.equal(allow.prompts.length, 1, 'a granted permission prompted again');
   work.ask('notifications', { requestingUrl: 'https://site.test/' });
   await delay(0);
-  assert.equal(allow.dialogs.length, 2, 'a different permission must still ask');
+  assert.equal(allow.prompts.length, 2, 'a different permission must still ask');
 
   const deny = permissionFixture({ response: 0 });
   const deniedWork = deny.entry();
   const denied = deniedWork.ask('notifications', { requestingUrl: 'https://site.test/' });
   await delay(0);
-  assert.deepEqual(denied, [false], 'Deny must refuse the request');
-  assert.equal(deny.dialogs.length, 1);
+  assert.deepEqual(denied, [false], 'Block must refuse the request');
+  assert.equal(deny.prompts.length, 1);
   assert.equal(deniedWork.handlers.check(null, 'notifications', 'https://site.test'), false,
     'a denial stored a grant');
   deniedWork.ask('notifications', { requestingUrl: 'https://site.test/' });
   await delay(0);
-  assert.equal(deny.dialogs.length, 2, 'a denied permission must ask again');
+  assert.equal(deny.prompts.length, 2, 'a denied permission must ask again');
 
-  const failing = permissionFixture({ dialogImpl: () => Promise.reject(new Error('no display')) });
+  const failing = permissionFixture({ chooseImpl: () => Promise.reject(new Error('no display')) });
   const failedWork = failing.entry();
   const failed = failedWork.ask('geolocation', {});
   await delay(0);
-  assert.deepEqual(failed, [false], 'a failed dialog must refuse the request');
+  assert.deepEqual(failed, [false], 'a failed prompt must refuse the request');
   assert.equal(failedWork.handlers.check(null, 'geolocation', 'https://page.test'), false,
-    'a failed dialog stored a grant');
+    'a failed prompt stored a grant');
 
   const fallback = permissionFixture({ response: 1 });
   const fallbackWork = fallback.entry();
   fallbackWork.ask('geolocation', {});
   await delay(0);
-  assert.equal(fallback.dialogs[0].detail, 'https://page.test/\n\nPermission: geolocation',
-    'the dialog falls back to the page URL without requestingUrl');
+  assert.equal(fallback.prompts[0].request.url, 'https://page.test/',
+    'the prompt falls back to the page URL without requestingUrl');
 });
 
-test('media grants stay separate per type and the dialog names the device kind', async () => {
+test('media grants stay separate per type and the prompt names the requested devices', async () => {
   const fixture = permissionFixture({ response: 1 });
   const work = fixture.entry();
   const mic = work.ask('media', { requestingUrl: 'https://site.test/', mediaTypes: ['audio'] });
   await delay(0);
   assert.deepEqual(mic, [true]);
-  assert.equal(fixture.dialogs[0].detail, 'https://site.test/\n\nPermission: Microphone');
+  assert.deepEqual(fixture.prompts[0].request, {
+    permission: 'media',
+    url: 'https://site.test/',
+    mediaTypes: ['audio'],
+  });
   assert.equal(work.handlers.check(null, 'media', 'https://site.test', { mediaType: 'audio' }), true,
     'the microphone grant must answer its media check');
   assert.equal(work.handlers.check(null, 'media', 'https://site.test', { mediaType: 'video' }), false,
@@ -1840,20 +1849,21 @@ test('media grants stay separate per type and the dialog names the device kind',
   const cam = work.ask('media', { requestingUrl: 'https://site.test/', mediaTypes: ['video'] });
   await delay(0);
   assert.deepEqual(cam, [true]);
-  assert.equal(fixture.dialogs.length, 2, 'camera consent must ask separately after microphone');
-  assert.equal(fixture.dialogs[1].detail, 'https://site.test/\n\nPermission: Camera');
+  assert.equal(fixture.prompts.length, 2, 'camera consent must ask separately after microphone');
+  assert.deepEqual(fixture.prompts[1].request.mediaTypes, ['video']);
   const av = work.ask('media', { requestingUrl: 'https://site.test/', mediaTypes: ['audio', 'video'] });
   await delay(0);
   assert.deepEqual(av, [true]);
-  assert.equal(fixture.dialogs.length, 2, 'a fully granted media request prompted again');
+  assert.equal(fixture.prompts.length, 2, 'a fully granted media request prompted again');
   assert.equal(work.handlers.check(null, 'media', 'https://site.test', {}), true,
     'both media grants must satisfy a typeless check');
 
-  const labels = permissionFixture({ response: 1 });
-  const labeled = labels.entry();
-  labeled.ask('media', { requestingUrl: 'https://a.test/', mediaTypes: ['audio', 'video'] });
+  const combo = permissionFixture({ response: 1 });
+  const comboWork = combo.entry();
+  comboWork.ask('media', { requestingUrl: 'https://a.test/', mediaTypes: ['audio', 'video', 'audio'] });
   await delay(0);
-  assert.equal(labels.dialogs[0].detail, 'https://a.test/\n\nPermission: Microphone and camera');
+  assert.deepEqual(combo.prompts[0].request.mediaTypes, ['audio', 'video'],
+    'a camera-and-microphone request must carry both deduplicated types');
 });
 
 test('grants never cross origins or profiles', async () => {
@@ -1866,7 +1876,7 @@ test('grants never cross origins or profiles', async () => {
     'a grant leaked to another origin');
   work.ask('media', { requestingUrl: 'https://b.test/', mediaTypes: ['audio'] });
   await delay(0);
-  assert.equal(fixture.dialogs.length, 2, 'a new origin must ask for its own consent');
+  assert.equal(fixture.prompts.length, 2, 'a new origin must ask for its own consent');
 
   const personal = fixture.entry('personal');
   personal.ask('geolocation', { requestingUrl: 'https://a.test/' });
@@ -1966,7 +1976,7 @@ test('ambiguous media requests are refused before any consent path', async () =>
   // must not auto-approve.
   work.ask('media', { requestingUrl: 'https://site.test/', mediaTypes: ['audio', 'video'] });
   await delay(0);
-  assert.equal(fixture.dialogs.length, 1, 'the legitimate request must ask once');
+  assert.equal(fixture.prompts.length, 1, 'the legitimate request must ask once');
   assert.deepEqual(fixture.mediaCalls, ['microphone', 'camera'], 'the legitimate request ran OS consent');
   const checksBefore = [
     work.handlers.check(null, 'media', 'https://site.test', { mediaType: 'audio' }),
@@ -1990,7 +2000,7 @@ test('ambiguous media requests are refused before any consent path', async () =>
     await delay(0);
     assert.deepEqual(replies, [false], `${label} mediaTypes must be refused exactly once`);
   }
-  assert.equal(fixture.dialogs.length, 1, 'an ambiguous request opened a dialog');
+  assert.equal(fixture.prompts.length, 1, 'an ambiguous request opened a prompt');
   assert.deepEqual(fixture.mediaCalls, ['microphone', 'camera'],
     'an ambiguous request ran OS consent or changed it');
   assert.deepEqual([
@@ -2001,7 +2011,7 @@ test('ambiguous media requests are refused before any consent path', async () =>
   const valid = work.ask('media', { requestingUrl: 'https://site.test/', mediaTypes: ['audio'] });
   await delay(0);
   assert.deepEqual(valid, [true], 'a legitimate request must still use the stored grants');
-  assert.equal(fixture.dialogs.length, 1, 'the valid request prompted again');
+  assert.equal(fixture.prompts.length, 1, 'the valid request prompted again');
 });
 
 test('media requests on Linux and Windows never call the macOS consent APIs', async () => {
@@ -2025,10 +2035,10 @@ test('origins that do not parse are never cached', async () => {
   work.handlers.request(odd, 'geolocation', (ok) => replies.push(ok), { requestingUrl: 'not a url' });
   await delay(0);
   assert.deepEqual(replies, [true], 'an invalid origin still answers the request');
-  assert.equal(fixture.dialogs.length, 1);
+  assert.equal(fixture.prompts.length, 1);
   work.handlers.request(odd, 'geolocation', (ok) => replies.push(ok), { requestingUrl: 'not a url' });
   await delay(0);
-  assert.equal(fixture.dialogs.length, 2, 'an invalid origin prompted a cached grant');
+  assert.equal(fixture.prompts.length, 2, 'an invalid origin prompted a cached grant');
 });
 
 // captureRequest is the display media handler's request shape; askCapture
@@ -2112,19 +2122,19 @@ test('display capture answers null on cancel, empty sources, and failures', asyn
   assert.deepEqual(failedReplies, [null], 'a picker failure must answer null');
 });
 
-test('display-capture requests are refused without a dialog or a stored grant', async () => {
+test('display-capture requests are refused without a prompt or a stored grant', async () => {
   const fixture = permissionFixture({ response: 1 });
   const work = fixture.entry();
   const replies = work.ask('display-capture', { requestingUrl: 'https://site.test/' });
   await delay(0);
   assert.deepEqual(replies, [false], 'display-capture must be refused on this runtime');
-  assert.equal(fixture.dialogs.length, 0, 'display-capture opened the generic dialog');
+  assert.equal(fixture.prompts.length, 0, 'display-capture opened the generic prompt');
   assert.equal(work.handlers.check(null, 'display-capture', 'https://site.test'), false,
     'display-capture stored a grant');
   const again = work.ask('display-capture', { requestingUrl: 'https://site.test/' });
   await delay(0);
   assert.deepEqual(again, [false], 'a repeated display-capture request must stay refused');
-  assert.equal(fixture.dialogs.length, 0, 'a repeated display-capture request opened the dialog');
+  assert.equal(fixture.prompts.length, 0, 'a repeated display-capture request opened the prompt');
 });
 
 // fakePickerWindow is the BrowserWindow seam chooseCaptureSource drives:
@@ -2208,6 +2218,110 @@ test('chooseCaptureSource settles once on choice, cancel, close, and load failur
   twice.webContents.emit('ipc-message', {}, CAPTURE_PICKER_CHANNEL, { cancel: true });
   twice.emit('closed');
   assert.equal(await pending, sources[0], 'the picker must settle exactly once');
+});
+
+// #541: the permission prompt names every permission in plain language —
+// a media request names the devices its types ask for, and a permission
+// the table does not know falls back to its raw name.
+test('permissionPromptCopy gives each permission its plain-language question and detail', () => {
+  assert.deepEqual(permissionPromptCopy('geolocation'), {
+    question: 'Allow this site to know your location?',
+    detail: 'The site can ask where you are while it is open in this tab.',
+  });
+  assert.deepEqual(permissionPromptCopy('notifications'), {
+    question: 'Allow this site to send you notifications?',
+    detail: 'The site can show desktop notifications while NusaShell is running.',
+  });
+  assert.deepEqual(permissionPromptCopy('media', ['audio']), {
+    question: 'Allow this site to use your microphone?',
+    detail: 'The site can record audio while this tab is open.',
+  });
+  assert.deepEqual(permissionPromptCopy('media', ['video']), {
+    question: 'Allow this site to use your camera?',
+    detail: 'The site can record video while this tab is open.',
+  });
+  assert.deepEqual(permissionPromptCopy('media', ['audio', 'video']), {
+    question: 'Allow this site to use your camera and microphone?',
+    detail: 'The site can record video and audio while this tab is open.',
+  });
+  assert.deepEqual(permissionPromptCopy('carrier-pigeon'), {
+    question: 'Allow this site to use the carrier-pigeon permission?',
+    detail: 'The site asked for a permission NusaShell Desktop has no plain name for. Allow it only if you trust the site.',
+  });
+});
+
+test('choosePermissionPrompt resolves true only on Allow and settles once', async () => {
+  const made = [];
+  const BrowserWindow = function (options) { return fakePickerWindow(made, options); };
+  const request = { permission: 'geolocation', url: 'https://site.test/app' };
+
+  let pending = choosePermissionPrompt({ BrowserWindow, request });
+  await delay(0);
+  const allowed = made.at(-1);
+  const page = decodeURIComponent(allowed.url);
+  assert.match(page, /<title>Allow this site to know your location\?<\/title>/);
+  assert.match(page, /Allow this site to know your location\?/);
+  assert.match(page, /https:\/\/site\.test\/app/);
+  assert.match(page, /The site can ask where you are while it is open in this tab\./);
+  assert.match(page, /remembered until you quit NusaShell Desktop/);
+  assert.match(page, />Block<\/button>/);
+  assert.match(page, /id="allow" type="button">Allow<\/button>/);
+  assert.match(page, /getElementById\('allow'\)\.focus\(\)/, 'Allow must take the default focus');
+  assert.match(page, /Escape/);
+  assert.equal(allowed.options.width, 420);
+  assert.equal(allowed.options.height, 240);
+  assert.equal(allowed.options.resizable, false);
+  assert.equal(allowed.options.alwaysOnTop, true);
+  assert.equal(allowed.options.backgroundColor, '#242424', 'the prompt window starts on the message-bubble surface');
+  assert.match(page, /body \{ background: #242424; color: #e8e6e3; \}/, 'the prompt page paints the user bubble surface');
+  assert.equal(allowed.options.webPreferences.contextIsolation, true);
+  assert.equal(allowed.options.webPreferences.nodeIntegration, false);
+  assert.equal(allowed.options.webPreferences.sandbox, true);
+  assert.equal(allowed.options.webPreferences.webSecurity, true);
+  assert.match(allowed.options.webPreferences.preload, /capture-picker-preload\.cjs$/);
+  allowed.webContents.emit('ipc-message', {}, CAPTURE_PICKER_CHANNEL, { choose: true });
+  allowed.webContents.emit('ipc-message', {}, CAPTURE_PICKER_CHANNEL, { choose: false });
+  allowed.emit('closed');
+  assert.equal(await pending, true, 'Allow must resolve true');
+  assert.equal(allowed.closed, true, 'the prompt stayed open after Allow');
+
+  pending = choosePermissionPrompt({ BrowserWindow, request });
+  await delay(0);
+  made.at(-1).webContents.emit('ipc-message', {}, CAPTURE_PICKER_CHANNEL, { choose: false });
+  assert.equal(await pending, false, 'Block must resolve false');
+
+  pending = choosePermissionPrompt({ BrowserWindow, request });
+  await delay(0);
+  made.at(-1).webContents.emit('ipc-message', {}, CAPTURE_PICKER_CHANNEL, { cancel: true });
+  assert.equal(await pending, false, 'a cancel must resolve false');
+
+  pending = choosePermissionPrompt({ BrowserWindow, request });
+  await delay(0);
+  made.at(-1).emit('closed');
+  assert.equal(await pending, false, 'closing the window must resolve false');
+
+  function FailingWindow(options) {
+    const win = fakePickerWindow(made, options);
+    win.loadURL = () => Promise.reject(new Error('load failed'));
+    return win;
+  }
+  assert.equal(
+    await choosePermissionPrompt({ BrowserWindow: FailingWindow, request }),
+    false, 'a load failure must resolve false');
+
+  const controller = new AbortController();
+  pending = choosePermissionPrompt({ BrowserWindow, request, signal: controller.signal });
+  await delay(0);
+  const aborted = made.at(-1);
+  controller.abort();
+  assert.equal(await pending, false, 'an abort must resolve false');
+  assert.equal(aborted.closed, true, 'an abort must close the prompt');
+
+  const late = new AbortController();
+  late.abort();
+  assert.equal(
+    await choosePermissionPrompt({ BrowserWindow, request, signal: late.signal }),
+    false, 'a pre-aborted signal must resolve false');
 });
 
 test('identityCommands sends the user agent as received — "" clears the override', () => {

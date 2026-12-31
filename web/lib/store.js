@@ -35,9 +35,9 @@ export const state = {
   // answers that set without paging). The sidebar's Channels section reads
   // them; a room's row also appears in the main list and its project.
   channelRooms: { status: 'idle', items: [], error: null, total: 0 },
-  // gitRepos: place key → { status, roots, error }, the answer GET /api/git
-  // gave for that place. The side pane's tab row and its Git pane read one
-  // entry, so the tab appears exactly when a folder is served.
+  // gitRepos: place key → { status, roots, truncated, error }, the answer
+  // GET /api/git gave for that place. The side pane's tab row and its Git
+  // pane read one entry, so the tab appears exactly when a folder is served.
   gitRepos: {},
   newProjectId: '',            // project the next new thread opens in
   // mintingRoom is the room a first send just created while its address is

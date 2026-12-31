@@ -285,6 +285,68 @@ func TestReferenceCandidates(t *testing.T) {
 	}
 }
 
+// A workspace the walk cannot finish inside its budget answers what it
+// visited and reports truncated — not an error, and not a stall.
+func TestReferenceCandidatesWalkBudgetTruncates(t *testing.T) {
+	old := referenceWalkBudget
+	referenceWalkBudget = time.Nanosecond
+	t.Cleanup(func() { referenceWalkBudget = old })
+
+	root := t.TempDir()
+	for _, name := range []string{"one.txt", "two.txt"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app, _ := fixture(t, okHandler)
+	app.deps.Environments[enum.EnvironmentLocal] = appjob.EnvironmentBundle{WorkspaceStore: repoworkspace.NewLocal(), DefaultRoot: root}
+
+	_, truncated, err := app.ReferenceCandidates(t.Context(), Place{}, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !truncated {
+		t.Fatal("truncated = false, want true")
+	}
+}
+
+// spentWorkspace's Entries answers only once its context ends, then reports
+// success — the shape a walk that finishes as the budget expires leaves.
+type spentWorkspace struct {
+	drepo.Workspace
+}
+
+func (spentWorkspace) Entries(ctx context.Context, _ string, _ func(rel string, isDir bool) error) error {
+	<-ctx.Done()
+	return nil
+}
+
+// A spent budget on a root whose walk still answered must not drop the
+// roots queued behind it silently: they went unwalked, so the answer is
+// truncated.
+func TestReferenceCandidatesWalkBudgetFlagsUnwalkedRoots(t *testing.T) {
+	old := referenceWalkBudget
+	referenceWalkBudget = time.Nanosecond
+	t.Cleanup(func() { referenceWalkBudget = old })
+
+	app, _ := fixture(t, okHandler)
+	app.deps.Environments[enum.EnvironmentLocal] = appjob.EnvironmentBundle{
+		WorkspaceStore: spentWorkspace{Workspace: repoworkspace.NewLocal()},
+		DefaultRoot:    "/w",
+	}
+	app.deps.Projects = referenceProjectFolders{referenceProjects: referenceProjects{}, folders: map[string][]string{
+		"p_two": {"/w/one", "/w/two"},
+	}}
+
+	_, truncated, err := app.ReferenceCandidates(t.Context(), Place{ProjectID: "p_two"}, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !truncated {
+		t.Fatal("truncated = false, want true — the second root went unwalked")
+	}
+}
+
 // referenceStores opens the application database the memory and
 // automation candidates read from.
 func referenceStores(t *testing.T) (*repomemory.Repository, *repoautomation.Repository) {

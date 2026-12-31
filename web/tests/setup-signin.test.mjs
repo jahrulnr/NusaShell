@@ -296,7 +296,7 @@ test('the code panel skeletons first, then shows the code once with Open as the 
     const open = host.querySelector('a[target="_blank"]');
     assert.ok(open, 'the open-page link is missing');
     assert.equal(open.getAttribute('href'), 'https://vendor.example/device');
-    assert.ok(open.className.includes('bg-accent'), 'CODE_OPEN is not styled as the primary action');
+    assert.ok(open.className.includes('bg-primary'), 'CODE_OPEN is not styled as the primary action');
     assert.ok(open.className.includes('max-sm:h-10'), 'CODE_OPEN is not 40px on phones');
     assert.ok(buttons(host, 'Copy').length === 1, 'the Copy button is missing');
   } finally { releaseStart?.(); unmount(host); }

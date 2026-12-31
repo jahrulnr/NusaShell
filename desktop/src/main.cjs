@@ -32,6 +32,14 @@ if (process.env.NUSASHELL_ELECTRON_USER_DATA) {
   app.setPath('userData', path.resolve(process.env.NUSASHELL_ELECTRON_USER_DATA));
 }
 
+// Chromium allows six connections per host, and the room's WebSocket, its
+// terminal, and its browser preview each hold one. A single slow endpoint —
+// a repository scan over a large folder, say — then leaves no socket free
+// and every other request waits in the browser, which reads as the whole
+// server hanging. Loopback is this app's own server, so its per-host limit
+// is not needed.
+app.commandLine.appendSwitch('ignore-connections-limit', '127.0.0.1,localhost');
+
 let mainWindow = null;
 let backendProcess = null;
 let backendReady = false;

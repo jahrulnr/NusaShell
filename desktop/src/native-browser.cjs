@@ -6,7 +6,7 @@ const { dirname, isAbsolute, join } = require('node:path');
 const { BaseWindow, BrowserWindow, View, WebContentsView, app, clipboard, desktopCapturer, dialog, session, systemPreferences, webContents, Notification } = require('electron');
 const { BrowserToolError } = require('./browser-mcp.cjs');
 const { installWiredDevicePickers } = require('./browser-devices.cjs');
-const { chooseCaptureSource } = require('./capture-picker.cjs');
+const { chooseCaptureSource, choosePermissionPrompt } = require('./capture-picker.cjs');
 const { buildPageMenuTemplate } = require('./context-menu.cjs');
 
 const MAX_TABS = 12;
@@ -790,6 +790,11 @@ function neededGrants(origin, permission, details) {
 function permissionCheck(grants) {
   return (_contents, permission, requestingOrigin, details = {}) => {
     if (permission === 'clipboard-sanitized-write') return true;
+    // persistent-storage asks the browser to keep this origin's data instead
+    // of evicting it under storage pressure; it grants no access to anything.
+    // A profile partition exists to keep a site's logins and data, so the
+    // check answers true and the request never takes a dialog.
+    if (permission === 'persistent-storage') return true;
     if (permission === 'usb' || permission === 'hid') {
       return pageOrigin(details.securityOrigin || requestingOrigin) !== null;
     }
@@ -812,19 +817,6 @@ function permissionCheck(grants) {
   };
 }
 
-// permissionLabel is the dialog's name for the permission: a media
-// request names the devices it asks for, everything else keeps the raw
-// permission string (#541).
-function permissionLabel(permission, details) {
-  if (permission === 'media') {
-    const types = new Set(mediaTypesOf(details));
-    if (types.has('audio') && types.has('video')) return 'Microphone and camera';
-    if (types.has('audio')) return 'Microphone';
-    if (types.has('video')) return 'Camera';
-  }
-  return permission;
-}
-
 // ProfileSessions caches one persistent Electron session per profile
 // name for the life of the process — persist:nusashell-profile-<name>,
 // shared by every room that opens with it (the per-room ephemeral
@@ -842,6 +834,7 @@ class ProfileSessions {
   #BrowserWindow;
   #desktopCapturer;
   #chooseCaptureSource;
+  #choosePermissionPrompt;
 
   constructor(fromPartition = (partition) => session.fromPartition(partition), limit = MAX_PROFILES, ui = {}) {
     this.#fromPartition = fromPartition;
@@ -853,6 +846,7 @@ class ProfileSessions {
     this.#BrowserWindow = ui.BrowserWindow ?? BrowserWindow;
     this.#desktopCapturer = ui.desktopCapturer ?? desktopCapturer;
     this.#chooseCaptureSource = ui.chooseCaptureSource ?? chooseCaptureSource;
+    this.#choosePermissionPrompt = ui.choosePermissionPrompt ?? choosePermissionPrompt;
   }
 
   entry(name) {
@@ -863,23 +857,26 @@ class ProfileSessions {
     }
     const ses = this.#fromPartition(`persist:nusashell-profile-${name}`);
     // A persistent partition keeps the deny-everything security posture
-    // the ephemeral sessions had, with one exception: the sanitized
-    // clipboard write a copy button needs is granted outright (#541).
+    // the ephemeral sessions had, with two exceptions: the sanitized
+    // clipboard write a copy button needs (#541) and persistent-storage,
+    // which only asks that the origin's data not be evicted, are granted
+    // outright.
     // display-capture and media requests without explicit device types
     // are refused outright; every other permission asks the owner
-    // through a native Allow/Deny dialog, and an approval is remembered
+    // through the app's permission prompt, and an approval is remembered
     // in this entry's memory — keyed by origin, permission, and media
     // type — so checks and repeat requests reflect it until Desktop
     // restarts.
     const grants = new Set();
     ses.setPermissionCheckHandler(permissionCheck(grants));
     ses.setPermissionRequestHandler((contents, permission, reply, details) => {
-      // Sanitized clipboard writes need no approval. display-capture
+      // Sanitized clipboard writes and persistent storage need no approval.
+      // display-capture
       // is refused outright on this runtime: a screen-capture request
       // cannot be told apart before the permission gate, so until
       // source selection is guaranteed no approval — dialog or grant —
       // stands in for it (#541).
-      if (permission === 'clipboard-sanitized-write') {
+      if (permission === 'clipboard-sanitized-write' || permission === 'persistent-storage') {
         reply(true);
         return;
       }
@@ -962,16 +959,16 @@ class ProfileSessions {
     return entry;
   }
 
-  // #answerPermission is the Allow/Deny dialog every permission request
-  // that survives the router's refusals gets (#541): display-capture
-  // and media requests without explicit audio/video types never reach
-  // it. The dialog names the requesting URL and the permission, a
-  // dismissal or failure denies, and nothing is stored for it. A
-  // request whose grants all exist already answers true without
-  // another dialog; an approval stores the request's grants in the
-  // entry's memory — keyed by origin, permission, and media type — so
-  // checks and repeat requests reflect the consent for this process's
-  // lifetime.
+  // #answerPermission is the permission prompt every request that
+  // survives the router's refusals gets (#541): display-capture and
+  // media requests without explicit audio/video types never reach it.
+  // The prompt names the requesting URL and describes the permission in
+  // plain language; a dismissal or failure denies, and nothing is
+  // stored for it. A request whose grants all exist already answers
+  // true without another prompt; an approval stores the request's
+  // grants in the entry's memory — keyed by origin, permission, and
+  // media type — so checks and repeat requests reflect the consent for
+  // this process's lifetime.
   async #answerPermission(grants, contents, permission, reply, details) {
     const requestURL = (() => {
       try { return details.requestingUrl || contents.getURL(); } catch { return ''; }
@@ -984,17 +981,16 @@ class ProfileSessions {
     }
     let approved = false;
     try {
-      const { response } = await this.#dialog.showMessageBox({
-        type: 'question',
-        buttons: ['Deny', 'Allow'],
-        defaultId: 1,
-        cancelId: 0,
-        noLink: true,
-        title: 'Permission request',
-        message: 'Allow this site to use this permission?',
-        detail: `${requestURL}\n\nPermission: ${permissionLabel(permission, details)}`,
+      approved = await this.#choosePermissionPrompt({
+        BrowserWindow: this.#BrowserWindow,
+        request: {
+          permission,
+          url: requestURL,
+          mediaTypes: permission === 'media'
+            ? (mediaRequestTypes(details) ?? undefined)
+            : undefined,
+        },
       });
-      approved = response === 1;
     } catch {
       approved = false;
     }

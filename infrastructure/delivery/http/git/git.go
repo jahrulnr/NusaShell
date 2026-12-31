@@ -92,15 +92,15 @@ func (s *server) repos(c *gin.Context) {
 	if !ok {
 		return
 	}
-	repos, err := s.app.Repos(c.Request.Context(), p)
+	list, err := s.app.Repos(c.Request.Context(), p)
 	if err != nil {
 		transport.RespondError(c, err)
 		return
 	}
-	if repos == nil {
-		repos = []appgit.RepoView{}
+	if list.Roots == nil {
+		list.Roots = []appgit.RepoView{}
 	}
-	c.JSON(http.StatusOK, gin.H{"roots": repos})
+	c.JSON(http.StatusOK, list)
 }
 
 func (s *server) status(c *gin.Context) {

@@ -384,7 +384,7 @@ export function HomeView() {
                       if (cleared) toast(cleared, 'info');
                     }
                   }}
-                  class=${'h-7 px-3.5 rounded-full text-sm transition-colors ' + (on ? 'bg-accent text-accent-fg font-medium' : 'text-muted hover:text-fg')}>${m.label}</button>`;
+                  class=${'h-7 px-3.5 rounded-full text-sm transition-colors ' + (on ? 'bg-primary text-primary-fg font-medium' : 'text-muted hover:text-fg')}>${m.label}</button>`;
                 })}
               </div>
             </div>`}

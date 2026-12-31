@@ -545,7 +545,7 @@ test('a refused agent hello offers Sign in and recovers through the stored sign-
     // The agent target with agent_credential gets Sign in as the primary.
     const signInButtons = buttons(host, 'Sign in');
     assert.ok(signInButtons.length >= 1, 'Sign in is missing on a credential refusal');
-    assert.ok(signInButtons.at(-1).className.includes('bg-accent'), 'Sign in is not the primary action');
+    assert.ok(signInButtons.at(-1).className.includes('bg-primary'), 'Sign in is not the primary action');
     signInButtons.at(-1).dispatchEvent(new Ev('click', { bubbles: true }));
     // signInStored probes the stored agent by id — no second save.
     await until(() => idProbes === 1, 'the stored-agent probe never ran', 6000);

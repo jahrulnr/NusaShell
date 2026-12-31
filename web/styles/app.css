@@ -24,6 +24,8 @@
   --faint: #989692;
   --accent: #5fb8a6;
   --accent-fg: #0d1f1b;
+  --primary: #166f46;
+  --primary-fg: #ffffff;
   --mention: #9be3d4;
   --mention-bg: rgb(95 184 166 / 0.2);
   --ok: #5fbf7f;
@@ -56,6 +58,8 @@
   --faint: #6a6864;
   --accent: #1d6a5b;
   --accent-fg: #ffffff;
+  --primary: #166f46;
+  --primary-fg: #ffffff;
   --mention: #1b6657;
   --mention-bg: rgb(35 122 105 / 0.12);
   --ok: #216838;

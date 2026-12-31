@@ -40,7 +40,7 @@ export function IconButton({ icon, label, onClick, class: cls = '', disabled, si
 export function Button({ children, onClick, kind = 'default', class: cls = '', disabled, busy, type = 'button', ...rest }) {
   const kinds = {
     default: 'bg-raised border border-line hover:bg-hover text-fg',
-    primary: 'bg-accent text-accent-fg hover:brightness-110',
+    primary: 'bg-primary text-primary-fg hover:brightness-110',
     danger: 'bg-bad/15 text-bad hover:bg-bad/25 border border-bad/30',
     ghost: 'text-muted hover:text-fg hover:bg-hover',
   };

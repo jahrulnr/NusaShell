@@ -22,6 +22,8 @@ type gitFakeServer struct {
 	requests []gitRecordedRequest
 	// roots is the raw array GET /api/git answers inside {"roots": ...}.
 	roots string
+	// truncated adds "truncated":true to the GET /api/git answer.
+	truncated bool
 	// messageCode is the status POST /api/git/message answers; 0 means 200.
 	messageCode int
 	// commitCode is the status POST /api/git/commit answers; 0 means 200.
@@ -48,7 +50,11 @@ func (f *gitFakeServer) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == "/api/git":
-		writeJSON(200, `{"roots":`+roots+`}`)
+		answer := `{"roots":` + roots + `}`
+		if f.truncated {
+			answer = `{"roots":` + roots + `,"truncated":true}`
+		}
+		writeJSON(200, answer)
 	case r.Method == http.MethodGet && r.URL.Path == "/api/git/status":
 		writeJSON(200, gitFakeStatus)
 	case r.Method == http.MethodGet && r.URL.Path == "/api/git/diff":
@@ -129,8 +135,27 @@ func TestGitReposPrintsRoots(t *testing.T) {
 	}
 
 	code, out, _ = runGit(t, srv, "repos", "--workspace", "/ws", "--json")
-	if code != 0 || !strings.Contains(out, `"path": "/repo"`) || strings.Contains(out, `"roots"`) {
-		t.Fatalf("repos --json = %d out %q, want the bare array", code, out)
+	if code != 0 || !strings.Contains(out, `"roots"`) || !strings.Contains(out, `"path": "/repo"`) {
+		t.Fatalf("repos --json = %d out %q, want the whole answer object", code, out)
+	}
+}
+
+func TestGitReposTruncatedNotesAndPrintsTheFlag(t *testing.T) {
+	srv, f := newGitFakeServer(t)
+	defer srv.Close()
+	f.truncated = true
+
+	code, out, errOut := runGit(t, srv, "repos", "--workspace", "/ws")
+	if code != 0 || !strings.Contains(out, "/repo") {
+		t.Fatalf("repos = %d out %q", code, out)
+	}
+	if !strings.Contains(errOut, "note: the scan stopped at its time budget") {
+		t.Fatalf("repos stderr = %q, want the truncated note", errOut)
+	}
+
+	code, out, _ = runGit(t, srv, "repos", "--workspace", "/ws", "--json")
+	if code != 0 || !strings.Contains(out, `"truncated": true`) || !strings.Contains(out, `"roots"`) {
+		t.Fatalf("repos --json = %d out %q, want the whole answer with truncated", code, out)
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
@@ -168,6 +169,11 @@ const (
 	referenceWalk      = 50000
 	referenceTicketMax = referencesPerKind + 1
 )
+
+// referenceWalkBudget bounds the filesystem walk behind the file and folder
+// candidates: a root that cannot be walked within it answers what it visited
+// and sets truncated.
+var referenceWalkBudget = 500 * time.Millisecond
 
 // referenceKindRank is the order the picker lists candidate kinds — the
 // owner-confirmed "/" order. command leads the list but only the web emits
@@ -378,9 +384,11 @@ func (app *ConversationApp) ReferenceCandidates(ctx context.Context, p Place, qu
 	walkFolders := want[enum.ReferenceFolder.String()]
 	if walkFiles || walkFolders {
 		visited := 0
-		for _, root := range roots {
+		walkCtx, cancel := context.WithTimeout(ctx, referenceWalkBudget)
+		defer cancel()
+		for i, root := range roots {
 			paths := ws.Paths()
-			err := ws.Entries(ctx, root, func(rel string, isDir bool) error {
+			err := ws.Entries(walkCtx, root, func(rel string, isDir bool) error {
 				visited++
 				if visited > referenceWalk {
 					truncated = true
@@ -401,6 +409,15 @@ func (app *ConversationApp) ReferenceCandidates(ctx context.Context, p Place, qu
 			}
 			if err != nil {
 				truncated = true
+			}
+			if walkCtx.Err() != nil {
+				// The budget is spent: roots still queued went unwalked,
+				// so the answer is truncated even when this root's own
+				// walk reported no error.
+				if i < len(roots)-1 {
+					truncated = true
+				}
+				break
 			}
 			if visited > referenceWalk {
 				break

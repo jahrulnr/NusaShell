@@ -360,8 +360,8 @@ func TestRepos(t *testing.T) {
 			{Path: "/w/b", Reason: dservice.GitNotRepo, Detail: "fatal: not a git repository"},
 			{Path: "/w/c", Reason: dservice.GitMissingBinary, Detail: "executable file not found"},
 		}
-		if fmt.Sprint(got) != fmt.Sprint(want) {
-			t.Fatalf("repos\n got: %+v\nwant: %+v", got, want)
+		if fmt.Sprint(got.Roots) != fmt.Sprint(want) {
+			t.Fatalf("repos\n got: %+v\nwant: %+v", got.Roots, want)
 		}
 	})
 
@@ -382,8 +382,8 @@ func TestRepos(t *testing.T) {
 			{Path: "/w/b", Available: true, RepoRoot: "/w/b"},
 			{Path: "/w/b/z", Available: true, RepoRoot: "/w/b/z"},
 		}
-		if !reflect.DeepEqual(got, want) {
-			t.Fatalf("repos\n got: %+v\nwant: %+v", got, want)
+		if !reflect.DeepEqual(got.Roots, want) {
+			t.Fatalf("repos\n got: %+v\nwant: %+v", got.Roots, want)
 		}
 	})
 
@@ -395,8 +395,8 @@ func TestRepos(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(got) != 2 || got[0].Available || got[0].Reason != dservice.GitNotRepo || got[1].Path != "/w/ws/repo1" || !got[1].Available {
-			t.Fatalf("repos = %+v", got)
+		if len(got.Roots) != 2 || got.Roots[0].Available || got.Roots[0].Reason != dservice.GitNotRepo || got.Roots[1].Path != "/w/ws/repo1" || !got.Roots[1].Available {
+			t.Fatalf("repos = %+v", got.Roots)
 		}
 	})
 
@@ -409,8 +409,8 @@ func TestRepos(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(got) != 1 || got[0].Reason != dservice.GitMissingDir {
-			t.Fatalf("repos = %+v", got)
+		if len(got.Roots) != 1 || got.Roots[0].Reason != dservice.GitMissingDir {
+			t.Fatalf("repos = %+v", got.Roots)
 		}
 	})
 
@@ -423,8 +423,8 @@ func TestRepos(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(got) != 1 || !got[0].Available {
-			t.Fatalf("repos = %+v", got)
+		if len(got.Roots) != 1 || !got.Roots[0].Available {
+			t.Fatalf("repos = %+v", got.Roots)
 		}
 		if text := logs.String(); !strings.Contains(text, "nested repository scan failed") || !strings.Contains(text, `root=/w/a`) || !strings.Contains(text, "too many ignored paths") {
 			t.Fatalf("warning = %q", text)
@@ -438,8 +438,8 @@ func TestRepos(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(got) != 1 || got[0].Available || got[0].Reason != "error" || got[0].Detail != "boom" {
-			t.Fatalf("repos = %+v", got)
+		if len(got.Roots) != 1 || got.Roots[0].Available || got.Roots[0].Reason != "error" || got.Roots[0].Detail != "boom" {
+			t.Fatalf("repos = %+v", got.Roots)
 		}
 	})
 
@@ -459,9 +459,41 @@ func TestRepos(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got == nil || len(got) != 0 {
-			t.Fatalf("repos = %#v, want an empty non-nil list", got)
+		if got.Roots == nil || len(got.Roots) != 0 {
+			t.Fatalf("repos = %#v, want an empty non-nil list", got.Roots)
 		}
+	})
+
+	t.Run("a scan cut at its budget marks the list truncated", func(t *testing.T) {
+		r := newRig("/w/a")
+		r.git.discovered = map[string]dservice.GitDiscovery{
+			"/w/a": {Repos: []string{"/w/a/inner"}, Truncated: true},
+		}
+		got, err := r.app.Repos(ctx, thread)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !got.Truncated {
+			t.Fatalf("truncated = false, want true: %+v", got)
+		}
+	})
+
+	// The place's folders share one discovery budget: a scan that ends on
+	// it answers the folder it stopped in and leaves the rest unscanned.
+	t.Run("a spent place budget answers what it scanned", func(t *testing.T) {
+		r := newRig("/w/a", "/w/b")
+		r.git.discoverErr = map[string]error{"/w/a": context.DeadlineExceeded}
+		got, err := r.app.Repos(ctx, thread)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !got.Truncated {
+			t.Fatalf("truncated = false, want true: %+v", got)
+		}
+		if len(got.Roots) != 1 || got.Roots[0].Path != "/w/a" || !got.Roots[0].Available {
+			t.Fatalf("roots = %+v, want only the answered /w/a", got.Roots)
+		}
+		wantCalls(t, r.git.calls, "Locate /w/a", "Discover /w/a")
 	})
 
 	// A request that was canceled is not a folder that is not a repository:

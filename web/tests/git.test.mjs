@@ -361,6 +361,32 @@ test('the pane renders the branch, its position, and both groups with badges', a
   host.remove();
 });
 
+test('a scan the server cut short says some repositories may be missing', async () => {
+  mockApi({
+    'GET /api/git?workspace=%2Fw': { roots: served.roots, truncated: true },
+    'GET /api/git/status?workspace=%2Fw&root=%2Fw%2Frepo': reading([]),
+  });
+  const host = mountPane();
+  await until(() => host.textContent.includes('This folder is too large to scan fully — some repositories may be missing.'));
+  host.remove();
+});
+
+test('a truncated scan with no repository says so in the empty state', async () => {
+  mockApi({
+    'GET /api/git?workspace=%2Fw': { roots: [served.roots[1]], truncated: true },
+  });
+  const host = mountPane();
+  await until(() => host.textContent.includes('This folder is too large to scan fully — no repository was found in the part that was scanned.'));
+  // Check again re-reads the place's discovery instead of waiting out the TTL.
+  const again = [...host.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Check again');
+  assert.ok(again, 'the empty state offers Check again');
+  const reads = () => calls.filter((c) => c.method === 'GET' && c.url.startsWith('/api/git?')).length;
+  const had = reads();
+  again.click();
+  await until(() => reads() > had, 'Check again did not re-read /api/git');
+  host.remove();
+});
+
 test('staging a path posts it and shows the answering reading', async () => {
   let staged = reading(workingChanges());
   mockApi({

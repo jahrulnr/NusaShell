@@ -30,6 +30,7 @@ class FakeWebContents extends EventEmitter {
 }
 
 const startupErrors = [];
+const switches = [];
 let createdWindow = null;
 let windowCreated = () => {};
 const created = new Promise((resolve) => { windowCreated = resolve; });
@@ -68,7 +69,7 @@ function fakeElectron() {
     quit() {},
     exit() {},
     relaunch() {},
-    commandLine: { getSwitchValue: () => '' },
+    commandLine: { getSwitchValue: () => '', appendSwitch: (name, value) => switches.push([name, value]) },
   });
   class FakeTray extends EventEmitter {
     setToolTip() {}
@@ -138,6 +139,7 @@ test('the main window shows when its page commits, not only on ready-to-show', a
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(startupErrors, [], 'the shell started cleanly');
   assert.equal(window.loadedURL, 'http://127.0.0.1:18620/');
+  assert.deepEqual(switches, [['ignore-connections-limit', '127.0.0.1,localhost']], 'loopback keeps no per-host connection limit');
   assert.equal(window.options.show, false, 'the window is created hidden');
   assert.equal(window.isVisible(), false, 'nothing shows it before the page loads');
 

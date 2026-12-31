@@ -60,9 +60,11 @@ type Git interface {
 type GitRepo struct{ Root string }
 
 // GitDiscovery is the repositories a scan found, as canonical work-tree roots
-// in walk order.
+// in walk order. Truncated reports the scan stopped at its time budget before
+// it walked the whole tree: Repos holds what it found.
 type GitDiscovery struct {
-	Repos []string
+	Repos     []string
+	Truncated bool
 }
 
 // GitStatus is one reading of a repository. Branch is empty when HEAD is

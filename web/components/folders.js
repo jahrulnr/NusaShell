@@ -114,7 +114,7 @@ export function FolderBrowser({ start = '', title = 'Folder', pickLabel = 'Use t
     <div class="flex items-center justify-end gap-2 px-3 py-2 border-t border-line shrink-0">
       <button type="button" onClick=${onCancel} class="h-8 px-3 rounded-lg text-muted hover:bg-hover">Cancel</button>
       <button type="button" disabled=${drives || !dir.path || dir.status !== 'ready'} onClick=${pick}
-        class="h-8 px-3 rounded-lg bg-accent text-accent-fg font-medium disabled:opacity-50">${pickLabel}</button>
+        class="h-8 px-3 rounded-lg bg-primary text-primary-fg font-medium disabled:opacity-50">${pickLabel}</button>
     </div>
   </div>`;
 }

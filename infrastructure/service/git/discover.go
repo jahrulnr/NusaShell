@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 )
@@ -18,6 +19,10 @@ const (
 	discoverRepos = 200
 )
 
+// discoverBudget bounds one scan's wall clock: a root the walk cannot
+// finish in time answers what it found and reports Truncated.
+var discoverBudget = time.Second
+
 type scanFolder struct {
 	path, repo, rel string
 	depth           int
@@ -26,14 +31,18 @@ type scanFolder struct {
 // Discover walks root breadth-first. A folder with its own .git is a
 // repository; the ignore rules of the repository that holds a folder decide
 // which of its children are entered, so an ignored tree contributes nothing.
-// Symlinks are not followed and .git is never entered.
+// Symlinks are not followed and .git is never entered. The walk is bounded
+// in depth, folders, repositories, and wall-clock time; a scan that runs out
+// of time answers what it found and reports Truncated.
 func (l Local) Discover(ctx context.Context, root string) (dservice.GitDiscovery, error) {
+	walkCtx, cancel := context.WithTimeout(ctx, discoverBudget)
+	defer cancel()
 	base, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return dservice.GitDiscovery{}, &dservice.GitUnavailable{Reason: dservice.GitMissingDir, Detail: err.Error()}
 	}
 	start := scanFolder{path: base}
-	if repo, err := l.Locate(ctx, base); err == nil {
+	if repo, err := l.Locate(walkCtx, base); err == nil {
 		start.repo = canonical(repo.Root)
 		start.rel, _ = filepath.Rel(start.repo, base)
 		start.rel = filepath.ToSlash(start.rel)
@@ -45,8 +54,12 @@ func (l Local) Discover(ctx context.Context, root string) (dservice.GitDiscovery
 	ignored := map[string]map[string]bool{}
 	queue, visited := []scanFolder{start}, 1
 	for len(queue) > 0 {
-		if err := ctx.Err(); err != nil {
-			return out, err
+		if walkCtx.Err() != nil {
+			if ctx.Err() != nil {
+				return out, ctx.Err()
+			}
+			out.Truncated = true
+			return out, nil
 		}
 		f := queue[0]
 		queue = queue[1:]
@@ -58,15 +71,19 @@ func (l Local) Discover(ctx context.Context, root string) (dservice.GitDiscovery
 			f.repo, f.rel = f.path, ""
 		}
 		entries, _ := os.ReadDir(f.path)
-		skip, err := l.pruned(ctx, f.repo, ignored)
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return out, ctxErr
+		skip, err := l.pruned(walkCtx, f.repo, ignored)
+		if walkCtx.Err() != nil {
+			if ctx.Err() != nil {
+				return out, ctx.Err()
+			}
+			out.Truncated = true
+			return out, nil
 		}
 		if err != nil {
 			continue
 		}
 		for _, e := range entries {
-			if !e.IsDir() || e.Name() == ".git" {
+			if !e.IsDir() || e.Name() == ".git" || dservice.DiscoverySkipDir(e.Name()) {
 				continue
 			}
 			rel := e.Name()

@@ -46,9 +46,9 @@ const room = ({ project = true } = {}) => ({
   panes: {}, sel: {},
 });
 
-const mountPane = async (r, setPane = () => {}, repo = true, count = 5) => {
+const mountPane = async (r, setPane = () => {}, repo = true, count = 5, answer) => {
   mockApi({
-    'GET /api/git': { roots: repo ? [{ path: '/w', available: true }] : [] },
+    'GET /api/git': answer || { roots: repo ? [{ path: '/w', available: true }] : [] },
     'GET /api/roots': { roots: ['/w'] },
     'GET /api/fs/list': { path: '/w', parent: '/', roots: [], entries: [], total: 0, offset: 0, limit: 500, hasMore: false },
   });
@@ -84,6 +84,13 @@ test('a plain thread drops the gated tabs', async () => {
   const host = await mountPane(room({ project: false }), () => {}, false, 3);
   try {
     assert.deepEqual(tabs(host).map((t) => t.getAttribute('aria-label')), ['Browser', 'Files', 'Terminal']);
+  } finally { unmount(host); }
+});
+
+test('a truncated scan with no repository still offers the Git tab', async () => {
+  const host = await mountPane(room({ project: false }), () => {}, false, 4, { roots: [], truncated: true });
+  try {
+    assert.deepEqual(tabs(host).map((t) => t.getAttribute('aria-label')), ['Browser', 'Files', 'Git', 'Terminal']);
   } finally { unmount(host); }
 });
 

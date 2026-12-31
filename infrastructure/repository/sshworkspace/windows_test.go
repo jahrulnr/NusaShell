@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf16"
+
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 )
 
 // windowsRemote speaks the Windows dialect without a connection: the path
@@ -100,8 +102,8 @@ func TestFixedScriptsFitEncodedCommand(t *testing.T) {
 		}
 	}
 	// The dependency-dir list reaches the walk through the script itself;
-	// it must stay in step with dependencyDirs.
-	for _, dir := range dependencyDirs {
+	// it must stay in step with the shared discovery skip names.
+	for _, dir := range dservice.DiscoverySkipDirNames() {
 		if !strings.Contains(windowsListScript, "'"+dir+"'") {
 			t.Errorf("windowsListScript does not skip %s", dir)
 		}

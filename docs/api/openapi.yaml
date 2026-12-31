@@ -7182,7 +7182,8 @@ paths:
         room whose browser has open tabs, or `browserId` names the browser a
         thread not started yet opened — one `browser_tab` row per tab
         (`id` the server tab id, `name` its title, `detail` its URL), matched
-        against `q`. `kinds` is a comma-separated list of candidate kind
+        against `q`. The file and folder walk stops at a time budget;
+        `truncated` reports that some were left out. `kinds` is a comma-separated list of candidate kind
         names (`skill`, `mcp`, `browser_tab`, `memory`, `automation`,
         `folder`, `file`, `ticket`); omitted or empty it defaults to every
         kind but `ticket`, so `/` and `@` results do not change, and an
@@ -7324,6 +7325,11 @@ paths:
         `git_missing` (no usable Git executable on the host), `missing`
         (the folder does not exist), `not_a_repository`, or `error` — and
         `detail` carries the reason's own words — git's for a refusal, the OS's or the executor's otherwise. The Git tab appears when some folder is served or Git is missing.
+        Dependency and cache folders such as `node_modules`, `.venv`, and
+        `.cache` are not entered. Detection is bounded in folders,
+        repositories, and wall-clock time; a folder whose scan ran out of
+        time is reported with `truncated: true` and the repositories found
+        so far.
       parameters:
         - $ref: "#/components/parameters/PlaceConversation"
         - $ref: "#/components/parameters/PlaceProject"
@@ -7348,6 +7354,7 @@ paths:
                         repoRoot: { type: string }
                         reason: { type: string, enum: [git_missing, missing, not_a_repository, error] }
                         detail: { type: string }
+                  truncated: { type: boolean }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "408": { $ref: "#/components/responses/Interrupted" }

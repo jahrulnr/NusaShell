@@ -369,18 +369,14 @@ func gitRepos(ctx context.Context, srv *serverClient, q url.Values, stdout io.Wr
 		return 1
 	}
 	if jsonOut {
-		var env struct {
-			Roots json.RawMessage `json:"roots"`
-		}
-		if err := json.Unmarshal(raw, &env); err != nil {
-			printErr(stderr, err)
-			return 1
-		}
-		printJSON(stdout, []byte(env.Roots), false)
+		// The whole answer object, as the server sent it — roots and the
+		// truncated flag together.
+		printJSON(stdout, raw, false)
 		return 0
 	}
 	var env struct {
-		Roots []gitRepoWire `json:"roots"`
+		Roots     []gitRepoWire `json:"roots"`
+		Truncated bool          `json:"truncated"`
 	}
 	if err := json.Unmarshal(raw, &env); err != nil {
 		printErr(stderr, err)
@@ -401,6 +397,9 @@ func gitRepos(ctx context.Context, srv *serverClient, q url.Values, stdout io.Wr
 		fmt.Fprintf(tw, "%s\t%s\t%s\n", r.Path, repo, note)
 	}
 	_ = tw.Flush()
+	if env.Truncated {
+		fmt.Fprintln(stderr, "note: the scan stopped at its time budget — some repositories may be missing")
+	}
 	return 0
 }
 

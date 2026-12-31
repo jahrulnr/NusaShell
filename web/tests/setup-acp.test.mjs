@@ -287,8 +287,8 @@ test('authNeeded with non-terminal methods offers each, runs the device sign-in,
   const device = buttons(card, 'Device code')[0];
   const browser = buttons(card, 'ChatGPT')[0];
   assert.ok(device && browser, `method buttons missing: ${text(card)}`);
-  assert.ok(device.className.includes('bg-accent'), 'the first method is not primary');
-  assert.ok(!browser.className.includes('bg-accent'), 'a later method took primary');
+  assert.ok(device.className.includes('bg-primary'), 'the first method is not primary');
+  assert.ok(!browser.className.includes('bg-primary'), 'a later method took primary');
   assert.ok(text(card).includes('Opens a browser on the computer that runs NusaShell.'), 'the localBrowser hint is missing');
   assert.ok(text(card).includes('Or sign in from a terminal:'), 'the terminal alternative is missing');
   assert.ok(text(card).includes('opencode auth login'), 'the login command is missing');

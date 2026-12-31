@@ -25,7 +25,7 @@ export function gitPlaceKey(place) {
 // and the pane both read it, so one answer serves them; opening the thread
 // again after this window re-reads it, which is how a folder that just became
 // a repository gets its tab.
-const gitReposTTL = 5000;
+const gitReposTTL = 60_000;
 
 // pending holds the places a detection request is in flight for, so the tab
 // row and the pane mounting together share one request.
@@ -42,15 +42,15 @@ export async function loadGitRepos(place) {
   // An answer already read stays on screen while a new one is fetched: the
   // tab must not blink out between two reads of the same place.
   if (!state.gitRepos[key]) {
-    state.gitRepos[key] = { status: 'loading', roots: [], error: null, at: Date.now() };
+    state.gitRepos[key] = { status: 'loading', roots: [], truncated: false, error: null, at: Date.now() };
     emit();
   }
   try {
     const res = await api.gitRepos(place);
-    state.gitRepos[key] = { status: 'ready', roots: res?.roots || [], error: null, at: Date.now() };
+    state.gitRepos[key] = { status: 'ready', roots: res?.roots || [], truncated: !!res?.truncated, error: null, at: Date.now() };
   } catch (e) {
     const kept = state.gitRepos[key]?.roots || [];
-    state.gitRepos[key] = { status: 'error', roots: kept, error: errorText(e), at: Date.now() };
+    state.gitRepos[key] = { status: 'error', roots: kept, truncated: false, error: errorText(e), at: Date.now() };
   } finally {
     pending.delete(key);
   }
@@ -73,10 +73,11 @@ export function useGitRepos(place, enabled = true) {
     seen.current = key;
     if (stale) loadGitRepos(place);
   }, [key, stale, enabled]);
-  if (!enabled) return { status: 'idle', roots: [], error: null, reload: () => {} };
+  if (!enabled) return { status: 'idle', roots: [], truncated: false, error: null, reload: () => {} };
   return {
     status: got?.status || 'idle',
     roots: got?.roots || [],
+    truncated: !!got?.truncated,
     error: got?.error || null,
     reload: () => loadGitRepos(place),
   };

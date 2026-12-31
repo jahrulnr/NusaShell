@@ -11,17 +11,9 @@ import (
 	"path/filepath"
 	"strings"
 
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
-
-// dependencyDirs are left out of a walk Git cannot steer (no worktree,
-// or no git): installed dependencies and tool caches, never what anyone
-// means by the workspace's files.
-var dependencyDirs = map[string]bool{
-	"node_modules": true, "__pycache__": true, ".venv": true, "venv": true, ".tox": true,
-	".mypy_cache": true, ".pytest_cache": true, ".ruff_cache": true, ".next": true, ".nuxt": true,
-	".gradle": true, ".cache": true,
-}
 
 // Entries walks dir, leaving out what Git ignores when dir is inside a
 // worktree. Git decides precedence, nested ignore files and the index; one
@@ -62,7 +54,7 @@ func (Local) Entries(ctx context.Context, dir string, visit func(rel string, isD
 		} else if !isDir && !d.Type().IsRegular() {
 			return nil
 		}
-		if ignore == nil && d.IsDir() && dependencyDirs[d.Name()] {
+		if ignore == nil && d.IsDir() && dservice.DiscoverySkipDir(d.Name()) {
 			return fs.SkipDir
 		}
 		if ignore != nil && ignore.ignored(rel, d.IsDir()) {

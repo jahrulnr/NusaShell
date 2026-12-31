@@ -501,7 +501,7 @@ export function SignInStep({ providerId, name, onBack, onSignedIn }) {
       <div class="flex items-center gap-3">
         <${Button} class="max-sm:h-10" onClick=${() => copy(view.userCode)}>${copied === 'code' ? COPIED : COPY}</${Button}>
         ${safeUrl && html`<${ExternalLink} href=${url}
-          class="inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg px-3 h-8 max-sm:h-10 text-sm font-medium bg-accent text-accent-fg hover:brightness-110 transition">${CODE_OPEN}</${ExternalLink}>`}
+          class="inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg px-3 h-8 max-sm:h-10 text-sm font-medium bg-primary text-primary-fg hover:brightness-110 transition">${CODE_OPEN}</${ExternalLink}>`}
       </div>
       <p class="flex items-center gap-1.5 text-xs text-muted"><${Spinner} size=${12} /> ${CODE_WAITING}</p>
     </div>`}

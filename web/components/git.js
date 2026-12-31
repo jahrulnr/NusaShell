@@ -272,6 +272,9 @@ export function GitPane({ place, room: r, roots }) {
     return html`<div class="p-4 text-sm text-muted">
       <p>No folder of this thread is a git repository.</p>
       <p class="mt-2">A folder becomes one with <code class="font-mono text-xs">git init</code>; the tab appears as soon as the server finds one.</p>
+      ${repos.truncated && html`<p class="mt-2">This folder is too large to scan fully — no repository was found in the part that was scanned.</p>`}
+      <button type="button" onClick=${repos.reload}
+        class="mt-2 h-6 px-2 rounded-md text-xs text-muted hover:bg-hover hover:text-fg inline-flex items-center gap-1 transition-colors">Check again</button>
     </div>`;
   }
 
@@ -296,8 +299,9 @@ export function GitPane({ place, room: r, roots }) {
       ${op?.kind === 'push'
         ? html`<span class="inline-flex items-center justify-center size-7"><${Spinner} size=${13} /></span>`
         : html`<${TransferButton} kind="push" count=${status?.ahead || 0} busy=${busy} onClick=${() => transfer('push')} />`}
-      <${IconButton} icon="refresh" size=${14} label="Refresh" class="size-7" disabled=${busy} onClick=${() => load()} />
+      <${IconButton} icon="refresh" size=${14} label="Refresh" class="size-7" disabled=${busy} onClick=${() => { repos.reload(); load(); }} />
     </div>
+    ${repos.truncated && html`<div class="px-2 py-1.5 text-xs text-warn border-b border-line">This folder is too large to scan fully — some repositories may be missing.</div>`}
 
     <div class="px-2 pt-2 pb-2 shrink-0">
       <div class="relative rounded-lg border border-line bg-raised focus-within:border-accent">

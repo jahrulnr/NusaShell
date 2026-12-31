@@ -52,11 +52,12 @@ export function useRoots(r, needed) {
 }
 
 // paneTabs lists the tabs this place offers: the board only inside a project,
-// and Git when the server reports a repository or the host is missing Git.
-// A remote place drops the tabs that only this computer can serve.
+// and Git when the server reports a repository, the host is missing Git, or
+// the server's scan was cut short — the truncated empty state still needs
+// its tab. A remote place drops the tabs that only this computer can serve.
 const LOCAL_PANE_TABS = new Set(['files', 'git', 'terminal']);
 export function paneTabs(projectId, repos, remote = false) {
-  const git = !remote && (repoChoices(repos?.roots).length > 0 || hasMissingGit(repos?.roots));
+  const git = !remote && (repoChoices(repos?.roots).length > 0 || hasMissingGit(repos?.roots) || Boolean(repos?.truncated));
   return TABS.filter((t) => (!remote || !LOCAL_PANE_TABS.has(t.id))
     && (t.id !== 'board' || projectId) && (t.id !== 'git' || git));
 }

@@ -10,6 +10,7 @@ NusaShell Desktop releases separately; its notes are in [desktop/CHANGELOG.md](d
 
 ### Added
 
+- **A slow or stalled request now leaves a record in the server log.** A request the server answers only after three seconds logs `slow request` with its route, status, and elapsed time, and a process that stops running for three seconds logs `server stalled` with the gap. Before, a stall left nothing behind.
 - Support models explicitly declared for both text chat and speech; their speech requests ask for WAV, the format local speech servers such as llama.cpp answer.
 - **Fusion leads can answer critic questions.** The critic uses the same question flow as the sidekick; permissions still wait for the owner.
 - **Completed sidekick and critic results are shorter.** Their final report no longer repeats recent tool calls. Running, failed, and stopped results still show tool activity.
@@ -122,6 +123,7 @@ NusaShell Desktop releases separately; its notes are in [desktop/CHANGELOG.md](d
 
 ### Fixed
 
+- **A large folder no longer stalls the WebUI.** Checking a thread's folders for git repositories and the composer's `/` file picker walked the whole folder with no time limit — about 20 seconds for a Windows home directory and 5 for the picker. Both now stop at a short time budget and say the answer is truncated, the repository scan also skips dependency and cache folders such as `node_modules`, and the Git tab re-reads a folder once a minute instead of every five seconds.
 - Allow text chat with audio-capable models on endpoints without a chat-audio surface.
 - **NusaBoss checks who's working before reporting a stalled fusion.** Heartbeats identify the lead, sidekick, and critic. A silent lead waiting for delegated work is normal; the heartbeat checks the linked rooms for a real blocker without interrupting them.
 - **You can sign in to Claude and Codex from the first-run page.** A signed-out Claude passed the check and then did not answer, and Codex asked you to sign in with no way to do it. Both now show **Sign in** where you are, and Codex can sign in with a one-time code from a phone or another computer.

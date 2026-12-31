@@ -47,8 +47,10 @@ for (const name of ['dark', 'light']) {
     assert.ok(muted / faint >= 1.25, `muted ${muted.toFixed(2)} against faint ${faint.toFixed(2)}`);
   });
 
-  test(`${name}: text on an accent button reaches 4.5:1`, () => {
-    const got = ratio(rgb(t['accent-fg']), rgb(t.accent));
-    assert.ok(got >= 4.5, `--accent-fg on --accent is ${got.toFixed(2)}:1`);
+  test(`${name}: text on an accent or primary button reaches 4.5:1`, () => {
+    for (const pair of [['accent-fg', 'accent'], ['primary-fg', 'primary']]) {
+      const got = ratio(rgb(t[pair[0]]), rgb(t[pair[1]]));
+      assert.ok(got >= 4.5, `--${pair[0]} on --${pair[1]} is ${got.toFixed(2)}:1`);
+    }
   });
 }

@@ -1049,7 +1049,7 @@ export function BrowserPanel({ room: r, browser: b }) {
         onClick=${mark.page} title="Annotate the whole page">Whole page</button>`}
       ${mark.on ? null : driving
         ? html`<button type="button" class="h-6 px-2 rounded-md border border-line hover:bg-hover disabled:opacity-50 shrink-0" disabled=${live.conn !== 'open'} onClick=${() => live.send({ type: 'release' })}>Release</button>`
-        : html`<button type="button" class="h-6 px-2 rounded-md bg-accent text-accent-fg hover:opacity-90 disabled:opacity-50 shrink-0" disabled=${live.conn !== 'open'} onClick=${() => live.send({ type: 'takeover' })}>Take over</button>`}
+        : html`<button type="button" class="h-6 px-2 rounded-md bg-primary text-primary-fg hover:opacity-90 disabled:opacity-50 shrink-0" disabled=${live.conn !== 'open'} onClick=${() => live.send({ type: 'takeover' })}>Take over</button>`}
     </div>`}
     <div class="relative flex-1 min-h-0 min-w-0 flex flex-col">
       ${nativeSlot && !page.error && !page.stopped && html`<div data-native-browser-slot data-conversation-id=${b.id} data-tab-id=${nativeSlot.id} class="flex-1 min-h-0 min-w-0 ml-2"></div>`}
@@ -1131,7 +1131,7 @@ function SiteChip({ url, cert, certCode, certError, certBusy, onTrust }) {
           ${certError && html`<${ErrorBlock} class="mt-1" title="The certificate was not trusted" message=${certError} />`}
           <div class="mt-1.5"><button type="button" disabled=${certBusy}
             onClick=${onTrust}
-            class="h-7 px-2.5 rounded-md bg-accent text-accent-fg text-xs font-medium disabled:opacity-50">Trust and reload</button></div>`}
+            class="h-7 px-2.5 rounded-md bg-primary text-primary-fg text-xs font-medium disabled:opacity-50">Trust and reload</button></div>`}
       </div>
     </${Popover}>
   </span>`;
@@ -1167,7 +1167,7 @@ function LoginChip({ offer, logins, host, profile, canType, offerBusy, autofillB
             <button type="button" disabled=${offerBusy} onClick=${() => { setOpen(false); onDecide(false); }}
               class="h-7 px-2.5 rounded-md text-xs text-muted hover:bg-hover disabled:opacity-50">Not now</button>
             <button type="button" disabled=${offerBusy} onClick=${() => { setOpen(false); onDecide(true); }}
-              class="h-7 px-2.5 rounded-md bg-accent text-accent-fg text-xs font-medium disabled:opacity-50">Save login</button>
+              class="h-7 px-2.5 rounded-md bg-primary text-primary-fg text-xs font-medium disabled:opacity-50">Save login</button>
           </div>`
         : html`<div class="px-3 pt-2 pb-1 text-sm font-medium">Saved logins for ${host}</div>
           <div class="flex flex-col">
@@ -1655,7 +1655,7 @@ function MarkComment({ mark, anchor }) {
     </${Checkbox}>
     <div class="flex justify-end gap-1.5">
       <button type="button" class="h-7 px-2.5 rounded-md text-xs text-muted hover:bg-hover" onClick=${mark.discard}>Cancel</button>
-      <button type="button" class="h-7 px-2.5 rounded-md text-xs bg-accent text-accent-fg hover:opacity-90" onClick=${submit}>Add to message</button>
+      <button type="button" class="h-7 px-2.5 rounded-md text-xs bg-primary text-primary-fg hover:opacity-90" onClick=${submit}>Add to message</button>
     </div>
   </div>`;
 }

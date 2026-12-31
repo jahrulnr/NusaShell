@@ -1445,6 +1445,9 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	srv = &http.Server{Handler: handler}
 	serveDone := make(chan error, 1)
 	go func() { serveDone <- srv.Serve(ln) }()
+	watchCtx, stopWatch := context.WithCancel(ctx)
+	defer stopWatch()
+	go watchStalls(watchCtx)
 
 	login := "no login"
 	if eng.auth.Required() {

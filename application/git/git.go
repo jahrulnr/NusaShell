@@ -187,19 +187,37 @@ type OpView struct {
 	Status StatusView `json:"status"`
 }
 
+// RepoList is a place's repository detection: one RepoView per folder,
+// primary first, each followed by the nested repositories found under it.
+// Truncated reports that some folder's scan stopped at its time budget
+// before walking the whole tree, so a repository may be missing.
+type RepoList struct {
+	Roots     []RepoView `json:"roots"`
+	Truncated bool       `json:"truncated,omitempty"`
+}
+
+// reposDiscoveryBudget bounds the detection of one place: every folder's
+// scan shares it, so a project with many large folders cannot hold the
+// request open. A place that runs out of time answers what it scanned and
+// reports Truncated.
+var reposDiscoveryBudget = 2 * time.Second
+
 // Repos answers one RepoView per folder of the place, primary first, each
 // followed by the nested repositories found under it. A folder git does not
 // serve is an answer, not a failure: only the request's own cancellation or
 // deadline fails the list.
-func (a *App) Repos(ctx context.Context, p appconversation.Place) ([]RepoView, error) {
+func (a *App) Repos(ctx context.Context, p appconversation.Place) (RepoList, error) {
 	ctx, cancel := context.WithTimeout(ctx, localTimeout)
 	defer cancel()
 	roots, err := a.places.HostRoots(ctx, p)
 	if err != nil {
-		return nil, err
+		return RepoList{}, err
 	}
-	out := make([]RepoView, 0, len(roots))
+	discoverCtx, cancelDiscover := context.WithTimeout(ctx, reposDiscoveryBudget)
+	defer cancelDiscover()
+	out := RepoList{Roots: make([]RepoView, 0, len(roots))}
 	seen := map[string]bool{}
+scan:
 	for _, root := range roots {
 		view := RepoView{Path: root}
 		repo, err := a.git.Locate(ctx, root)
@@ -208,31 +226,38 @@ func (a *App) Repos(ctx context.Context, p appconversation.Place) ([]RepoView, e
 			view.Available, view.RepoRoot = true, repo.Root
 			seen[filepath.Clean(repo.Root)] = true
 		case isContextEnd(err):
-			return nil, gitError(err)
+			return RepoList{}, gitError(err)
 		default:
 			view.Reason, view.Detail = locateReason(err)
 		}
 		if view.Reason == dservice.GitMissingBinary {
-			out = append(out, view)
+			out.Roots = append(out.Roots, view)
 			continue
 		}
-		found, err := a.git.Discover(ctx, root)
+		found, err := a.git.Discover(discoverCtx, root)
 		var unavailable *dservice.GitUnavailable
 		switch {
+		case isContextEnd(err) && ctx.Err() != nil:
+			return RepoList{}, gitError(err)
 		case isContextEnd(err):
-			return nil, gitError(err)
+			// The place's discovery budget is spent: answer what was
+			// scanned; the folders still queued go unscanned.
+			out.Truncated = true
+			out.Roots = append(out.Roots, view)
+			break scan
 		case errors.As(err, &unavailable) && unavailable.Reason == dservice.GitMissingDir:
 		case err != nil:
 			a.log.Warn("nested repository scan failed", "root", root, "error", err)
 		}
-		out = append(out, view)
+		out.Roots = append(out.Roots, view)
 		if err == nil {
+			out.Truncated = out.Truncated || found.Truncated
 			for _, nested := range found.Repos {
 				if seen[filepath.Clean(nested)] {
 					continue
 				}
 				seen[filepath.Clean(nested)] = true
-				out = append(out, RepoView{Path: nested, Available: true, RepoRoot: nested})
+				out.Roots = append(out.Roots, RepoView{Path: nested, Available: true, RepoRoot: nested})
 			}
 		}
 	}

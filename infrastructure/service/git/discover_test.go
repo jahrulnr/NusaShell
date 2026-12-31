@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 )
@@ -89,6 +90,42 @@ func TestDiscoverKeepsScanningPastAnUnreadableRepository(t *testing.T) {
 	slices.Sort(got.Repos)
 	if !slices.Equal(got.Repos, []string{broken, ok}) {
 		t.Fatalf("repos = %v", got.Repos)
+	}
+}
+
+func TestDiscoverSkipsDependencyDirsButKeepsHiddenOnes(t *testing.T) {
+	root := t.TempDir()
+	initRepo(t, filepath.Join(root, "node_modules", "pkg"))
+	initRepo(t, filepath.Join(root, ".venv", "lib"))
+	hidden := initRepo(t, filepath.Join(root, ".dotfiles", "repo"))
+
+	got, err := Local{}.Discover(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got.Repos, []string{hidden}) {
+		t.Fatalf("repos = %v, want only the hidden-directory repository %s", got.Repos, hidden)
+	}
+}
+
+func TestDiscoverTimeBudgetAnswersTruncated(t *testing.T) {
+	old := discoverBudget
+	discoverBudget = time.Nanosecond
+	t.Cleanup(func() { discoverBudget = old })
+
+	root := t.TempDir()
+	initRepo(t, filepath.Join(root, "repo"))
+
+	start := time.Now()
+	got, err := Local{}.Discover(context.Background(), root)
+	if err != nil {
+		t.Fatalf("a spent budget is an answer, not an error: %v", err)
+	}
+	if !got.Truncated {
+		t.Fatal("Truncated = false, want true")
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("scan took %v, want under a second", elapsed)
 	}
 }
 

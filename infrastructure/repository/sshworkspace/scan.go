@@ -17,6 +17,7 @@ import (
 	"unicode/utf16"
 
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
@@ -35,11 +36,6 @@ skip -type d
 printf '\0'
 skip \( -type f -o -type l \)
 exit 0`
-
-var dependencyDirs = []string{
-	"node_modules", "__pycache__", ".venv", "venv", ".tox", ".mypy_cache", ".pytest_cache",
-	".ruff_cache", ".next", ".nuxt", ".gradle", ".cache",
-}
 
 func quote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
@@ -71,7 +67,7 @@ func (r Remote) Entries(ctx context.Context, dir string, visit func(rel string, 
 		out, err = conn.Output(listCtx, windowsListScript, windowsJobStdin(job))
 	} else {
 		var prune strings.Builder
-		for _, name := range dependencyDirs {
+		for _, name := range dservice.DiscoverySkipDirNames() {
 			prune.WriteString("-o -name " + quote(name) + " ")
 		}
 		out, err = conn.Output(listCtx, fmt.Sprintf(listScript, quote(dir), prune.String()), nil)
@@ -322,6 +318,10 @@ func windowsJobStdin(job []byte) io.Reader {
 	return io.MultiReader(strings.NewReader(strconv.Itoa(len(utf16.Encode([]rune(string(job)))))+"\n"), bytes.NewReader(job))
 }
 
+// windowsDeps is the PowerShell array literal of the shared discovery skip
+// names, so the remote walk leaves out the same folders the local one does.
+var windowsDeps = "'" + strings.Join(dservice.DiscoverySkipDirNames(), "','") + "'"
+
 // windowsListScript answers the same byte format as listScript — folders
 // NUL-separated, an empty name, files NUL-separated, UTF-8, "/" separators —
 // for a Windows target. The folder arrives as framed JSON on stdin. Inside a Git
@@ -329,7 +329,7 @@ func windowsJobStdin(job []byte) io.Reader {
 // through untouched; elsewhere the tree is walked, skipping .git and the
 // dependency folders, never following reparse points, and leaving out
 // folders that cannot be read.
-const windowsListScript = `$sr=New-Object IO.StreamReader([Console]::OpenStandardInput(),(New-Object System.Text.UTF8Encoding($false)))
+var windowsListScript = `$sr=New-Object IO.StreamReader([Console]::OpenStandardInput(),(New-Object System.Text.UTF8Encoding($false)))
 $n=[int]$sr.ReadLine()
 $buf=New-Object char[] $n
 $got=0
@@ -339,7 +339,7 @@ $root=$j.dir
 $out=[Console]::OpenStandardOutput()
 $enc=New-Object System.Text.UTF8Encoding($false)
 function W([string]$s){$b=$enc.GetBytes($s);$out.Write($b,0,$b.Length)}
-$deps='node_modules','__pycache__','.venv','venv','.tox','.mypy_cache','.pytest_cache','.ruff_cache','.next','.nuxt','.gradle','.cache'
+$deps=` + windowsDeps + `
 $git=$null
 $g=Get-Command git.exe -ErrorAction SilentlyContinue|Select-Object -First 1
 if($g){$git=$g.Source}
