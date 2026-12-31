@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { calls, mockApi, sleep } from './env.mjs';
 import { resourceChanged } from '../lib/freshness.js';
 
@@ -278,7 +279,7 @@ test('D8 opening a ticket is exactly one detail read', async () => {
 });
 
 test('D9 the merged timeline and its pref are gone from web/', () => {
-  const root = new URL('..', import.meta.url).pathname;
+  const root = fileURLToPath(new URL('..', import.meta.url));
   const files = [];
   const walk = (dir) => {
     for (const name of readdirSync(dir)) {
@@ -289,7 +290,7 @@ test('D9 the merged timeline and its pref are gone from web/', () => {
     }
   };
   walk(root);
-  const self = new URL(import.meta.url).pathname;
+  const self = fileURLToPath(import.meta.url);
   for (const f of files) {
     if (f === self) continue; // this file names the removed strings to assert them
     const text = readFileSync(f, 'utf8');

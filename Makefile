@@ -73,11 +73,23 @@ artifacts:
 	  exit 1; \
 	fi
 
+# Both analyze a single GOOS build graph, and the graph the service ships
+# and CI gates on is linux — so golangci-lint pins GOOS=linux/CGO_ENABLED=0
+# everywhere. deadcode executes a helper compiled for the analyzed GOOS, so
+# it can only evaluate the linux graph on a linux host; elsewhere the
+# golangci pass is the dead-code gate and per-OS stubs would read as dead.
 lint-go: deadcode
-	golangci-lint run ./...
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 golangci-lint run ./...
 
+# deadcode runs only on a linux host: it analyzes the linux build graph and
+# executes a helper compiled for that GOOS, which a Windows or macOS host
+# cannot run.
 deadcode:
+ifeq ($(shell go env GOOS),linux)
 	go tool deadcode -test -filter=github.com/jahrulnr/nusashell ./...
+else
+	@echo "deadcode skipped: $(shell go env GOOS) host cannot evaluate the linux build graph"
+endif
 
 # Limit concurrent Node test files so a large suite does not starve the
 # render timers it is exercising on a shared development machine.
